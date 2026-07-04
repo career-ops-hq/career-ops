@@ -1,16 +1,22 @@
 {
   "name": "career-ops",
-  "version": "1.13.0",
+  "version": "1.16.0",
   "description": "AI-powered job search pipeline — works with any AI coding CLI (Claude Code, OpenCode, Gemini, Codex, Qwen)",
   "private": true,
   "scripts": {
     "doctor": "node doctor.mjs",
+    "or": "node openrouter-runner.mjs",
+    "or:scan": "node openrouter-runner.mjs scan",
+    "or:pipeline": "node openrouter-runner.mjs pipeline",
+    "or:eval": "node openrouter-runner.mjs evaluate",
+    "or:apply": "node openrouter-runner.mjs apply",
     "verify": "node verify-pipeline.mjs",
     "normalize": "node normalize-statuses.mjs",
     "dedup": "node dedup-tracker.mjs",
     "merge": "node merge-tracker.mjs",
     "reconcile": "node reconcile-pipeline.mjs",
     "pdf": "node generate-pdf.mjs",
+    "cover-letter": "node generate-cover-letter.mjs --payload",
     "sync-check": "node cv-sync-check.mjs",
     "update:check": "node update-system.mjs check",
     "update:test": "node updater-migration-tests.mjs",
@@ -19,14 +25,23 @@
     "liveness": "node check-liveness.mjs",
     "scan": "node scan.mjs",
     "scan:full": "node scan-ats-full.mjs",
+    "scan:seeds": "node scan-ats-full.mjs --seeds yc,a16z",
+    "scan:yc": "node scan-ats-full.mjs --seeds yc",
     "validate:portals": "node validate-portals.mjs",
     "verify:portals": "node verify-portals.mjs",
     "tracker": "node tracker.mjs",
+    "find": "node find.mjs",
     "patterns": "node analyze-patterns.mjs",
+    "add": "node add-entry.mjs",
+    "reposts": "node detect-reposts.mjs",
     "gemini:eval": "node gemini-eval.mjs",
     "ollama:eval": "node ollama-eval.mjs",
+    "openai:eval": "node openai-eval.mjs",
     "star": "node match-star.mjs",
     "archive": "node archive-posting.mjs",
+    "prepare:application": "node prepare-application.mjs",
+    "build:dashboard": "node build-dashboard.mjs",
+    "serve:dashboard": "cd dashboard && go run . --path ..",
     "postinstall": "npx playwright install chromium --with-deps || npx playwright install chromium --with-deps"
   },
   "keywords": [
@@ -50,6 +65,6 @@
     "@google/generative-ai": "^0.24.1",
     "dotenv": "^17.0.0",
     "js-yaml": "^4.1.1",
-    "playwright": "1.61.0"
+    "playwright": "1.61.1"
   }
 }
