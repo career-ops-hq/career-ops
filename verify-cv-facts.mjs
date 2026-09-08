@@ -19,6 +19,7 @@ import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { findExperienceSections, headingText, boldLineText, toPlainText, normalizePandocLine, isExperienceHeading } from './lib/cv-markdown.mjs';
+import { metricNounIndex, isUnspacedScript } from './cv-lexicons.mjs';
 
 // Two roots, because this gate compares user-layer files against a user-layer
 // config and previously resolved neither from the user's data root.
@@ -169,6 +170,14 @@ const METRIC_NOUNS = [
   // People a candidate mentored or hired: "Mentored 12 interns" against a
   // source saying 3 passed, because none of these nouns was listed (#5348).
   'interns', 'mentees', 'apprentices', 'hires',
+  // Same headcount claim, but counted by the direct reports' own job title
+  // rather than a generic noun ("a team of 6 Commercial Project Managers"
+  // vs. "a team of 6 employees") — a phrasing at least as common on a
+  // management CV as the generic nouns above, and silently unmatched
+  // without these (#cv-drift-check).
+  'managers', 'directors', 'leads', 'specialists', 'analysts', 'coordinators',
+  'supervisors', 'administrators', 'consultants', 'developers', 'designers',
+  'architects', 'associates', 'representatives',
   // Physical assets and scale, for the same reason.
   'facilities', 'sites', 'buildings', 'rooms', 'labs', 'laboratories', 'plants',
   'machines', 'devices', 'instruments', 'vehicles', 'units', 'locations',
@@ -259,7 +268,7 @@ const METRIC_NOUNS = [
 // Four covers the phrasings seen in real CVs ("live Cloud Run deployments",
 // "active monthly paying customers"). Widening cannot hide an invented number:
 // it only ever extracts MORE claims, on both sides. A number is a hard barrier
-// for the chain — modifiers are alphabetic only — so a wider window still
+// for the chain — modifiers are letters only — so a wider window still
 // cannot jump across an intervening figure to bind an unrelated noun.
 const MODIFIER_WINDOW = 4;
 // The number capture takes a magnitude as part of the number, in both the
@@ -343,6 +352,24 @@ const COUNT_NOUN_ALT = [
   ...BASE_COUNT_NOUNS,
 ].join('|');
 
+// A year is not a count. "Led the 2024 migration" is the shape of one and none
+// of its meaning, and every CV has several. Declared here rather than beside
+// the coverage diagnostic because the CLAIM extractor needs it too: in ja/zh/ko
+// a date IS "number + duration noun" ("2024年" = the year 2024), so without
+// this guard every CJK date would extract as a fabricated "2024 years" claim.
+const YEAR_LIKE = /^(?:19|20)\d{2}$/;
+
+// Non-English surface forms, keyed to the canonical English noun they count.
+// See cv-lexicons.mjs for why the table is organised by concept rather than by
+// language: the CV and cv.md need not be in the same language, so "15 Jahren"
+// and "15 years" have to normalize to the same claim.
+const FOREIGN_NOUNS = metricNounIndex();
+const FOREIGN_FORMS = [...FOREIGN_NOUNS.keys()];
+const UNSPACED_NOUNS = FOREIGN_FORMS.filter(isUnspacedScript);
+const escapeAlt = (list) => list.map(form => form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+const SPACED_NOUN_ALT = [COUNT_NOUN_ALT, ...escapeAlt(FOREIGN_FORMS.filter(form => !isUnspacedScript(form)))].join('|');
+const MODIFIER_TOKEN = String.raw`[\p{L}][\p{L}\p{M}'’-]*\s+`;
+const CJK_CLASSIFIER = String.raw`\s*[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]{0,2}\s*`;
 const COUNT_CLAIM_RE = new RegExp(
   // LAZY (`{0,N}?`), so the number binds to the NEAREST noun in the window
   // rather than the farthest. Greedy, the quantifier consumed as many filler
@@ -364,24 +391,9 @@ const COUNT_CLAIM_RE = new RegExp(
   // Cloud Run deployments" still yields "5 deployments", because there is only
   // one noun to bind to.
   //
-  // A number glued to letters by a hyphen is a standard's identifier, not a
-  // count: "EIP-712 signed offers" is not a claim of 712 offers, nor
-  // "ERC-4626 vaults" one of 4626 vaults. Without the lookbehind, a tailored
-  // bullet that drops a word the source had inside the modifier window (so
-  // the source yields no claim and the bullet does) fails the gate.
-  //
-  // 1C is an ERP software name, not a count: "1C warehouse and order workflows"
-  // must not become the invented metric "1 workflows".
-  //
-  // Modifiers are any letters (\p{L}), not ASCII only, so German, French and
-  // Spanish modifiers with diacritics ("veröffentlichte") no longer end the
-  // window. `(?:[\p{L}\p{N}]+-)*` lets the counted noun close a hyphenated
-  // compound ("318 TryHackMe-Rooms"): German writes the modifier and the noun
-  // as one hyphenated token, which a whitespace-only window never saw.
-  // COUNT_NOUN_ALT guards the English singulars added for counts of one so an
-  // attributive use ("30 candidate interviews") leaves the number to the head
-  // noun instead of inventing a candidate count.
-  String.raw`(?<![A-Za-z]-)\b(?!1C\b)(\d[\d,.]*(?:[kKmMbB]\b|\s+(?:${SPELLED_MAGNITUDE_ALT})\b)?)\s*\+?\s*(?:\p{L}[\p{L}\p{M}-]*\s+){0,${MODIFIER_WINDOW}}?(?:[\p{L}\p{N}]+-)*(${COUNT_NOUN_ALT})(?![\p{L}\p{N}])`,
+  String.raw`(?<![A-Za-z]-)(?<![\p{L}\p{N}])(?!1C\b)(\d[\d,.]*(?:[kKmMbB]\b|\s+(?:${SPELLED_MAGNITUDE_ALT})\b)?)\s*\+?\s*` +
+  String.raw`(?:${MODIFIER_TOKEN}){0,${MODIFIER_WINDOW}}?(?:[\p{L}\p{N}]+-)*(${SPACED_NOUN_ALT})(?![\p{L}\p{N}])` +
+  String.raw`|(?<!\p{N})(\d[\d,.]*)${CJK_CLASSIFIER}(${escapeAlt(UNSPACED_NOUNS).join('|')})`,
   'giu'
 );
 const NOUN_SYNONYMS = new Map([
@@ -403,109 +415,13 @@ const NOUN_SYNONYMS = new Map([
   ['engineer', 'engineers'],
   ['location', 'locations'],
   ['offices', 'facilities'],
-  // German forms fold to the English canonical noun (see METRIC_NOUNS).
-  ['mitarbeiter', 'employees'],
-  ['mitarbeitern', 'employees'],
-  ['mitarbeiterinnen', 'employees'],
-  ['mitarbeitende', 'employees'],
-  ['mitarbeitenden', 'employees'],
-  ['teammitglieder', 'employees'],
-  ['teammitgliedern', 'employees'],
-  ['kunden', 'customers'],
-  ['nutzer', 'users'],
-  ['nutzern', 'users'],
-  ['entwickler', 'engineers'],
-  ['entwicklern', 'engineers'],
-  ['entwicklerinnen', 'engineers'],
-  ['ingenieure', 'engineers'],
-  ['ingenieuren', 'engineers'],
-  ['ingenieurinnen', 'engineers'],
-  ['berater', 'consultants'],
-  ['beratern', 'consultants'],
-  ['beraterinnen', 'consultants'],
-  ['bewerber', 'candidates'],
-  ['bewerbern', 'candidates'],
-  ['bewerbungen', 'applications'],
-  ['kandidaten', 'candidates'],
-  ['studenten', 'students'],
-  ['schüler', 'students'],
-  ['schülern', 'students'],
-  ['azubis', 'trainees'],
-  ['schulen', 'schools'],
-  ['standort', 'locations'],
-  ['niederlassungen', 'locations'],
-  ['benutzer', 'users'],
-  ['benutzern', 'users'],
-  ['leute', 'people'],
-  ['leuten', 'people'],
-  ['personen', 'people'],
-  ['ingenieur', 'engineers'],
-  ['büros', 'facilities'],
-  ['bürogebäude', 'buildings'],
-  ['projekte', 'projects'],
-  ['projekten', 'projects'],
-  ['standorte', 'locations'],
-  ['standorten', 'locations'],
-  ['zertifikate', 'certifications'],
-  ['zertifikaten', 'certifications'],
-  ['blogbeiträge', 'posts'],
-  ['blogbeiträgen', 'posts'],
-  ['beiträge', 'posts'],
-  ['beiträgen', 'posts'],
-  ['werkzeuge', 'tools'],
-  ['werkzeugen', 'tools'],
-  // French forms fold to the English canonical noun (see METRIC_NOUNS).
-  ['collaborateurs', 'employees'],
-  ['collaboratrices', 'employees'],
-  ['salariés', 'employees'],
-  ['salariées', 'employees'],
-  ['employés', 'employees'],
-  ['employées', 'employees'],
-  ['personnes', 'people'],
-  ['utilisateurs', 'users'],
-  ['utilisatrices', 'users'],
-  ['ingénieurs', 'engineers'],
-  ['ingénieures', 'engineers'],
-  ['développeurs', 'engineers'],
-  ['développeuses', 'engineers'],
-  ['techniciens', 'technicians'],
-  ['techniciennes', 'technicians'],
-  ['opérateurs', 'operators'],
-  ['opératrices', 'operators'],
-  ['équipes', 'teams'],
-  ['stagiaires', 'interns'],
-  ['apprentis', 'apprentices'],
-  ['alternants', 'apprentices'],
-  ['étudiants', 'students'],
-  ['étudiantes', 'students'],
-  ['apprenants', 'learners'],
-  ['formateurs', 'instructors'],
-  ['enseignants', 'teachers'],
-  ['chercheurs', 'researchers'],
-  ['bénévoles', 'volunteers'],
-  ['entreprises', 'companies'],
-  ['sociétés', 'companies'],
-  ['partenaires', 'partners'],
-  ['fournisseurs', 'vendors'],
-  ['prestataires', 'contractors'],
-  ['sous-traitants', 'contractors'],
-  ['pays', 'countries'],
-  ['projets', 'projects'],
-  ['chantiers', 'sites'],
-  ['usines', 'plants'],
-  ['bâtiments', 'buildings'],
-  ['agences', 'locations'],
-  ['magasins', 'locations'],
-  ['outils', 'tools'],
-  ['serveurs', 'servers'],
-  ['rapports', 'reports'],
-  ['déploiements', 'deployments'],
-  ['formations', 'courses'],
-  ['clientes', 'clients'],
-  ['recrutements', 'hires'],
-  ['candidats', 'candidates'],
-  ['écoles', 'schools'],
-  ['bureaux', 'facilities'],
+  // Every Romance language counts customers with one word (clientes, clients,
+  // clienti), so the lexicon has a single canonical for them. Unifying the two
+  // English spellings here rather than picking a winner keeps that mapping from
+  // silently changing what an English-only CV means: "50 clients" and "50
+  // customers" are the same paraphrase relationship as personnel/staff above,
+  // and the NUMBER still has to match either way.
+  ['clients', 'customers'],
 ]);
 // One claim, however it is spelled (#5348). Each pattern below is a spelling of
 // a percentage, an amount of money or a multiplier, and canonicalMetric() folds
@@ -2184,7 +2100,9 @@ function countMatches(clean, { keepPlanHorizons = false } = {}) {
     if (isDisclosedRequirement(clean, match, allMatches)) return false;
     if (isEmployerFigure(clean, match)) return false;
     if (keepPlanHorizons) return true;
-    if (!TIME_NOUNS.has(match[2].toLowerCase())) return true;
+    // Groups 1-2 are the boundary-delimited branch, 3-4 the unspaced (CJK) one.
+    // TIME_NOUNS holds canonical English nouns, so fold the matched form first.
+    if (!TIME_NOUNS.has(canonicalNoun((match[2] ?? match[4]).toLowerCase()))) return true;
     const lead = clean.slice(Math.max(0, match.index - 40), match.index);
     if (!HORIZON_LEAD_RE.test(lead)) return true;
     return !FORWARD_MARKER_RE.test(clauseAround(clean, match.index));
@@ -3202,13 +3120,17 @@ function isZhPlanHorizon(text, index) {
  * @param {string} clean - text with markup already stripped
  * @returns {string[]}
  */
-function zhCountClaims(clean, { keepPlanHorizons = false } = {}) {
+function zhCountClaims(clean, { keepPlanHorizons = false, coveredSpans = [] } = {}) {
   if (!HAN_RE.test(clean)) return [];
   const claims = [];
   const text = clean.replace(ZH_NUMERAL_RE, numeral => String(zhNumeralValue(numeral)));
   for (const match of text.matchAll(ZH_COUNT_RE)) {
     const [, rawNumber, magnitude, measure] = match;
     if (!magnitude && !measure) continue;
+    // Skip spans already claimed by COUNT_CLAIM_RE's unspaced CJK branch so a
+    // Chinese/Japanese count like "45名员工" or "15年間" is not double-counted
+    // as both an English canonical ("45 employees") and a zh key ("45人").
+    if (!magnitude && coveredSpans.some(([from, to]) => match.index >= from && match.index < to)) continue;
     const number = rawNumber.replace(/,/g, '');
     if (measure === '年' && !magnitude && YEAR_LIKE.test(number)) continue;
     if (!keepPlanHorizons && !magnitude && (measure === '年' || measure === '个月') && isZhPlanHorizon(text, match.index)) continue;
@@ -3216,6 +3138,22 @@ function zhCountClaims(clean, { keepPlanHorizons = false } = {}) {
     claims.push(`${number}${magnitude ?? ''}${unit}`);
   }
   return claims;
+}
+
+/**
+ * Fold a matched noun to the canonical English noun its claim is stated in.
+ *
+ * Two hops, foreign form first: a lexicon entry already names an English
+ * canonical, and that canonical may itself have an English synonym
+ * ("personnel" -> "staff"), so both tables have to apply for a German CV's
+ * count to compare equal to the English cv.md phrasing of the same fact.
+ *
+ * @param {string} noun lowercased surface form as it appeared
+ * @returns {string}
+ */
+function canonicalNoun(noun) {
+  const base = FOREIGN_NOUNS.get(noun) ?? noun;
+  return NOUN_SYNONYMS.get(base) ?? base;
 }
 
 /** Extract metric-like claims that require source evidence. */
@@ -3234,25 +3172,45 @@ export function metricClaims(text, { keepPlanHorizons = false } = {}) {
   for (const pattern of SIMPLE_CLAIM_PATTERNS) {
     for (const match of clean.matchAll(pattern)) claims.add(canonicalMetric(match[0]));
   }
+  const coveredSpans = [];
   for (const match of countMatches(clean, { keepPlanHorizons })) {
-    const noun = match[2].toLowerCase();
-    claims.add(normalizeClaim(`${compactMagnitude(match[1])} ${NOUN_SYNONYMS.get(noun) ?? noun}`));
+    // Groups 1-2 are the boundary-delimited branch, 3-4 the unspaced (CJK) one;
+    // exactly one pair participates in any match.
+    const number = match[1] ?? match[3];
+    const canonical = canonicalNoun((match[2] ?? match[4]).toLowerCase());
+    // "2024年" is the year 2024, not a duration — see YEAR_LIKE. Restricted to
+    // the duration concept so an ordinary count that happens to be four digits
+    // ("2019 users") is still checked.
+    if (canonical === 'years' && YEAR_LIKE.test(number.replace(/[,.]/g, ''))) continue;
+    coveredSpans.push([match.index, match.index + match[0].length]);
+    claims.add(normalizeClaim(`${compactMagnitude(number)} ${canonical}`));
   }
-  for (const claim of zhCountClaims(clean, { keepPlanHorizons })) claims.add(claim);
+  for (const claim of zhCountClaims(clean, { keepPlanHorizons, coveredSpans })) claims.add(claim);
   return claims;
 }
 
 // A number counting a word, in ANY script — the language-agnostic SHAPE of the
-// claims COUNT_CLAIM_RE recognises only when the noun happens to be English.
-// Used solely to answer "were there count claims this gate could not read?",
-// never to build a claim: it has no lexicon, so it cannot say what was counted.
+// claims COUNT_CLAIM_RE recognises only when the noun is in the lexicon. Used
+// solely to answer "were there count claims this gate could not read?", never
+// to build a claim: it has no lexicon, so it cannot say what was counted.
+//
+// The second alternative is the CJK tail. The first requires >= 3 letters after
+// the number, which "45名" (one character) never satisfies, so before this the
+// detector was blind to exactly the scripts most likely to be missing from the
+// lexicon — a ja/zh CV reached 'pass' with neither a claim nor a warning. The
+// lexicon now covers those languages, but this is the backstop for the counter
+// it does not yet know, so it has to see them too.
+//
+// The two alternatives carry their own leading assertion for the same reason
+// COUNT_CLAIM_RE's do: in "3隻の船と45羽の鳥" the second number is preceded by と,
+// a letter, so a shared `(?<![\p{L}\p{N}])` finds only the first count and the
+// two-span floor below is never reached.
 const GENERIC_COUNT_RE = new RegExp(
-  String.raw`(?<![\p{L}\p{N}])(\d[\d,.]*)\s*\+?\s*(?:[\p{L}][\p{L}\p{M}-]*[\s]+){0,${MODIFIER_WINDOW}}([\p{L}][\p{L}\p{M}]{2,})`,
+  String.raw`(?<![\p{L}\p{N}])(\d[\d,.]*)\s*\+?\s*` +
+  String.raw`(?:[\p{L}][\p{L}\p{M}-]*[\s]+){0,${MODIFIER_WINDOW}}([\p{L}][\p{L}\p{M}]{2,})` +
+  String.raw`|(?<!\p{N})(\d[\d,.]*)\s*([\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]{1,3})`,
   'giu',
 );
-// A year is not a count. "Led the 2024 migration" is the shape above and none
-// of its meaning, and every CV has several.
-const YEAR_LIKE = /^(?:19|20)\d{2}$/;
 
 /**
  * Count-shaped spans in `text`, whatever language it is written in.
@@ -3277,11 +3235,13 @@ function countShapedSpans(text) {
 
   const out = [];
   for (const m of clean.matchAll(GENERIC_COUNT_RE)) {
-    if (YEAR_LIKE.test(m[1].replace(/[,.]/g, ''))) continue;
+    // Groups 1-2 are the spaced branch, 3-4 the CJK one; one pair per match.
+    const number = m[1] ?? m[3];
+    if (YEAR_LIKE.test(number.replace(/[,.]/g, ''))) continue;
     // The digits are what a simple pattern would have claimed, so test their
     // position, not the span's — the span starts at the number either way, but
     // a currency match starts one character earlier, at the symbol.
-    if (alreadyChecked(m.index) || alreadyChecked(m.index + m[0].indexOf(m[1]))) continue;
+    if (alreadyChecked(m.index) || alreadyChecked(m.index + m[0].indexOf(number))) continue;
     out.push(m[0].trim());
   }
   return out;
@@ -3290,29 +3250,24 @@ function countShapedSpans(text) {
 /**
  * Whether this document contains count claims the extractor could not read.
  *
- * METRIC_NOUNS is an English word list with German and French forms added.
- * Percentages, currency and multipliers are language-neutral and still checked
- * everywhere — but a COUNT is checked only in those three languages, and this
- * file's own METRIC_NOUNS comment names counts as the class that gets inflated:
- * "Managed 45 staff against a source saying 20 passed the gate silently, which
- * is the exact fabrication class this script exists to catch."
+ * THE BACKSTOP, not the answer. cv-lexicons.mjs supplies noun forms for every
+ * language with a mode set, so counts in those languages are extracted and
+ * compared like English ones — this fires for what the lexicon does NOT reach:
+ * a language shipping no mode set (fi, el, vi, ...), or a noun nobody has added
+ * to the table yet. Percentages, currency and multipliers were always
+ * language-neutral and are checked everywhere regardless.
  *
- * For a CV written in one of the market languages the project ships modes for,
- * that sentence is true of EVERY count, not only the ones outside the list:
- *
- *   ES  "Gestioné 45 empleados en 3 instalaciones."  -> 0 count claims, pass
- *   DE  "Leitete 45 Mitarbeiter an 3 Standorten."    -> 0 count claims, pass
- *   JA  "3拠点で45名のスタッフを管理。"                   -> 0 count claims, pass
- *
- * AGENTS.md makes non-English output a first-class case (`language.output`
- * governs "reports, tracker notes, PDFs, cover letters ... any user-visible
- * prose"), so this is not an edge.
+ * It exists because a count is the class this file's own METRIC_NOUNS comment
+ * names as the one that gets inflated: "Managed 45 staff against a source
+ * saying 20 passed the gate silently, which is the exact fabrication class this
+ * script exists to catch." When the extractor cannot read a document, the
+ * verdict has to say so rather than report a clean scan.
  *
  * Reporting it rather than blocking is the same choice jd-skill-gap.mjs's
  * diagnoseExtraction() and story-provenance-check.mjs's diagnose() make, and
  * for the reason story-provenance states outright: so "an empty/near-empty
  * result isn't misread as 'scanned and clean'". Blocking instead would fail
- * every non-English document, trading a silent gap for a wall.
+ * every document in an uncovered language, trading a silent gap for a wall.
  *
  * DELIBERATELY CONSERVATIVE. It fires only when the document has two or more
  * count-shaped spans and the extractor produced NO count claim at all — a
@@ -3320,27 +3275,12 @@ function countShapedSpans(text) {
  * the language it was written in. Under-reporting is the right direction for a
  * signal added to a gate every generated document already runs.
  *
- * TWO KNOWN BLIND SPOTS, stated rather than implied:
- *
- *   - Partial lexicon. A listed noun ("3 sites") silences the warning for a
- *     document whose other counts use nouns outside the lexicon. The German and
- *     French blocks cover the core forms, not every noun; "45 Spezialisten
- *     beside 10 Schulen" stays under-reported until that noun joins
- *     METRIC_NOUNS. The pinned tests assert this so a later widening is
- *     deliberate.
- *   - CJK. This detector needs whitespace: it locates a count by a digit run
- *     that is not preceded by a letter and is followed by one. Japanese and
- *     Chinese put digits flush against the surrounding text ("3拠点で45名"),
- *     so the second number is preceded by a letter and is not seen at all.
- *     Relaxing the lookbehind to fix that would match digits inside Latin
- *     identifiers, so it needs script-aware segmentation rather than a looser
- *     regex — separate work, and the reason this is a partial answer.
- *
- * So this closes the silent pass for space-delimited languages (de, es, tr, pt,
- * it, pl, ru, ...). Chinese counts are read by zhCountClaims() and compared
- * with the sources like the English ones (#6941); a Chinese count with a
- * measure word outside its list, and every Japanese count, can still reach
- * 'pass' unchecked.
+ * ONE KNOWN BLIND SPOT, stated rather than implied: coincidental coverage. A
+ * single recognised count silences the warning for the whole document, so an
+ * uncovered language that happens to share one noun with a covered one (or with
+ * English) reports nothing about its remaining counts. The lexicon shrank how
+ * often that matters — it no longer describes every non-English CV — but the
+ * shape of the limitation is unchanged.
  *
  * @param {string} targetText
  * @returns {{reason: string, message: string, spans: string[]}|null}
@@ -3362,11 +3302,12 @@ export function diagnoseCoverage(targetText) {
   return {
     reason: 'no-count-claims-recognized',
     message:
-      `${spans.length} count-like claims are present but none matched the metric extractor, whose noun ` +
-      'list is not exhaustive: it reads English, German and French counts, but not every count noun in ' +
-      'those languages, so no count in this document was checked against your sources. ' +
-      'Percentages, currency and multipliers were still checked. Verify the counts by hand, or add ' +
-      'them to allow_metrics in config/cv-facts.json once confirmed.',
+      `${spans.length} count-like claims are present but none matched the metric extractor, so no ` +
+      'count in this document was checked against your sources. The noun tables in cv-lexicons.mjs ' +
+      'cover English plus every language with a mode set under modes/; this document appears to use ' +
+      'nouns outside them. Percentages, currency and multipliers were still checked. Verify the ' +
+      'counts by hand, add the nouns to cv-lexicons.mjs, or list them in allow_metrics in ' +
+      'config/cv-facts.json once confirmed.',
     spans,
   };
 }
