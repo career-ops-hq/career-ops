@@ -75,7 +75,7 @@ node verify-ats.mjs output/cv-jane-smith-acme.html --min-score 80 --json
 Flags:
 
 - `--keywords "a,b,c"` — comma-separated target keywords; reports coverage vs the CV text.
-- `--role "..."` — a role title added to the keyword set as a single phrase (split only on commas, slashes, and the word "and"), matched verbatim against the CV text; it is not tokenized into individual words.
+- `--role "..."` — a role title added to the keyword set as a single phrase (split only on commas, slashes, and a conjunction from `ROLE_CONJUNCTIONS` in `verify-ats.mjs` — English "and" and German "und" today), matched verbatim against the CV text; it is not tokenized into individual words. A non-English compound title whose conjunction isn't in that list stays unsplit and will usually under-report coverage — that's the list to extend, not a reason to translate the title to English before passing it.
 - `--min-score N` — pass threshold (default `70`, range 0-100).
 - `--json` — machine-readable result on stdout (printed on both pass and fail).
 - `--self-test` — run the built-in regression suite.
