@@ -233,3 +233,53 @@ reports/**/*.md
 !test-fixtures/**
 !documents/.gitkeep
 !documents/README.md
+
+# Added by career-ops update-system.mjs.
+# System-owned ignore rules that were missing from this file. Your own rules
+# are never modified, reordered or removed: the updater only appends patterns
+# it cannot already find somewhere in this file. Reordering these lines, or
+# moving them elsewhere in the file, is safe and will not bring them back.
+# Deleting or commenting one out is not: they are system-owned, several of
+# them guard files holding personal data, and the next update re-adds any
+# that is no longer present as a live pattern.
+# Match the root entry itself as well as its contents: the user data root may
+# be a symlink to storage outside the checkout, which child globs cannot reach.
+/data
+!data/.gitkeep
+!data/offers/
+!data/parser-output/
+!data/offers/.gitkeep
+!data/parser-output/**/
+!data/parser-output/.gitkeep
+!data/parser-output/**/.gitkeep
+!reports/.gitkeep
+/output
+!output/.gitkeep
+!batch/logs/.gitkeep
+!batch/tracker-additions/.gitkeep
+# Worker scratch: prefetched JD text plus whatever compile cache the worker CLI
+# drops here. Fetched postings are user data — never stage them.
+batch/tmp/
+/jds
+!jds/.gitkeep
+!interview-prep/
+!interview-prep/.gitkeep
+!interview-prep/sessions/
+!interview-prep/sessions/.gitkeep
+!interview-prep/sessions/README.md
+!writing-samples/README.md
+node_modules
+# Atomic-write temp files, the sibling of the backups above and from the same
+# two writers: `.{name}.{pid}.{ts}.{uuid}.tmp` (tracker-utils.mjs
+# writeFileAtomic, web/src/lib/core/safe-write.ts atomicWrite). They exist only
+# between the write and the rename — but a rename that throws (Windows
+# destination-handle contention, ENOSPC, a read-only mount) leaves one behind
+# holding a byte-for-byte copy of cv.md / profile.yml / portals.yml, under a
+# name the `*.bak*` rule does not match. Same PII, same reflexive `git add .`.
+*.tmp*
+!web/package-lock.json
+!test-fixtures/**
+/documents
+!documents/.gitkeep
+!documents/README.md
+data/agent-inbox.md
