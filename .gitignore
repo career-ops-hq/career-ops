@@ -283,3 +283,47 @@ node_modules
 !documents/.gitkeep
 !documents/README.md
 data/agent-inbox.md
+
+# Added by career-ops update-system.mjs.
+# System-owned ignore rules that were missing from this file. Your own rules
+# are never modified, reordered or removed: the updater only appends patterns
+# it cannot already find somewhere in this file. Reordering these lines, or
+# moving them elsewhere in the file, is safe and will not bring them back.
+# Deleting or commenting one out is not: they are system-owned, several of
+# them guard files holding personal data, and the next update re-adds any
+# that is no longer present as a live pattern.
+# batch/ holds generated worker output. Ignore the directory and allowlist the
+# tracked scaffolding, so a filename a future generator picks is covered by
+# default. AGENTS.md already states the intent this way: "Batch in batch/
+# (gitignored except scripts and prompt)". Enumerating the outputs instead only
+# covers the names that existed when the list was written, which left
+# batch/cv-*.json and batch/cover-*.json stageable, and those carry the
+# candidate's CV content.
+batch/*
+!batch/README.md
+!batch/aggregate-tokens.mjs
+!batch/batch-prompt.md
+!batch/batch-runner.sh
+# No trailing slash, so git descends into the two keeper directories. A slashed
+# pattern matches only a real directory and would miss a symlink.
+!batch/logs
+!batch/tracker-additions
+# tracker-additions never had a blanket child rule, only the **/*.tsv one below,
+# so a non-.tsv file dropped straight into it was stageable. The .gitkeep
+# negations further down still win over this on an already-updated install, not
+# only in a fresh clone: reconcileGitignore() re-emits a negation the install
+# already has after the patterns it appends, which is what #4142 added.
+batch/tracker-additions/*
+!batch/logs/.gitkeep
+!batch/tracker-additions/.gitkeep
+!jds/.gitkeep
+!interview-prep/
+!interview-prep/.gitkeep
+!interview-prep/sessions/
+!interview-prep/sessions/.gitkeep
+!interview-prep/sessions/README.md
+!writing-samples/README.md
+!web/package-lock.json
+!test-fixtures/**
+!documents/.gitkeep
+!documents/README.md
