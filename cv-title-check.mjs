@@ -65,6 +65,8 @@ import { spawnSync } from 'child_process';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
+// Cyclic with lib/cv-variants.mjs (which imports this module); safe, both use the other's exports only when called.
+import { resolveVariant } from './lib/cv-variants.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import {
   boldLineText, findExperienceSections, headingText, toPlainText, EXPERIENCE_HEADING_NAMES,
@@ -832,23 +834,25 @@ never fuzzy). Warn-only: it edits neither file.
   --self-test   run the built-in cases against no payload
   --help, -h    show this message
 `;
-const KNOWN_FLAGS = ['--summary', '--self-test', '--help', '-h'];
+const KNOWN_FLAGS = ['--summary', '--variant', '--self-test', '--help', '-h'];
 
 const summaryMode = args.includes('--summary');
 const selfTestMode = args.includes('--self-test');
-const payloadPathArg = args.find(a => !a.startsWith('--'));
+const variantIdx = args.indexOf('--variant');
+const variantName = variantIdx >= 0 ? args[variantIdx + 1] : undefined;
+const payloadPathArg = args.find((a, i) => !a.startsWith('--') && !(variantIdx >= 0 && i === variantIdx + 1));
 
 if (isMainModule(import.meta.url)) {
   // BEFORE any work: an unrecognized or mistyped flag (`--sumary`) was
   // silently ignored and the check ran in the wrong mode. validateFlags
-  // rejects the unknown flag first, then handles --help/-h. No value-taking
-  // flags here, so no valueFlags/requireOperand options apply.
-  validateFlags(args, KNOWN_FLAGS, USAGE);
+  // rejects the unknown flag first, then handles --help/-h.
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--variant'], requireOperand: true });
   if (selfTestMode) {
     runSelfTest();
   } else {
-    if (!payloadPathArg || !existsSync(payloadPathArg)) {
+    if (!variantName && (!payloadPathArg || !existsSync(payloadPathArg))) {
       console.error('Usage: node cv-title-check.mjs <tailored-cv-payload.json> [--summary]');
+      console.error('       node cv-title-check.mjs --variant <name> [--summary]');
       console.error('       node cv-title-check.mjs --self-test');
       process.exit(1);
     }
@@ -858,17 +862,23 @@ if (isMainModule(import.meta.url)) {
     }
 
     let payload;
-    try {
-      payload = JSON.parse(readFileSync(payloadPathArg, 'utf-8'));
-    } catch (err) {
-      console.error(`Error: could not parse ${payloadPathArg} as JSON: ${err.message}`);
-      process.exit(1);
+    if (!variantName) {
+      try {
+        payload = JSON.parse(readFileSync(payloadPathArg, 'utf-8'));
+      } catch (err) {
+        console.error(`Error: could not parse ${payloadPathArg} as JSON: ${err.message}`);
+        process.exit(1);
+      }
     }
 
     const cvEntries = parseCvExperience(readFileSync(CV_PATH, 'utf-8'));
     let tailoredEntries;
     try {
-      tailoredEntries = parseTailoredExperience(payload);
+      if (variantName) {
+        tailoredEntries = parseCvExperience(readFileSync(resolveVariant(variantName), 'utf-8'));
+      } else {
+        tailoredEntries = parseTailoredExperience(payload);
+      }
     } catch (err) {
       console.error(`Error: ${err.message}`);
       process.exit(1);
