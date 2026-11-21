@@ -85,7 +85,15 @@ export async function prefetchJd(input, run, signal) {
     if (prefetched) return prefetched;
     // A valid miss already ran native resolution; read just the page rather
     // than repeat the same API. A missing/incompatible helper keeps old installs working.
-    const result = await run("fetch-jd", packet ? [url, "--page-only"] : [url], { signal: prefetchSignal });
+    const pageArgs = packet ? [url, "--page-only"] : [url];
+    let result = await run("fetch-jd", pageArgs, { signal: prefetchSignal });
+    // A plain miss means no ATS API and no structured data. The worker's WebFetch is
+    // the next reader, but a hook (context-mode) can intercept it and leave the worker
+    // with no way to read the page (#7507), so read the visible text here first.
+    // Not after a timeout or spawn failure: the retry would fail the same way.
+    if (result.code === 1 && !result.timedOut && !result.spawnFailed && !prefetchSignal.aborted) {
+      result = await run("fetch-jd", [...pageArgs, "--visible"], { signal: prefetchSignal });
+    }
     if (result.timedOut || result.spawnFailed) return miss;
     const out = String(result.stdout ?? "").trim();
     if (result.code === 3) {
