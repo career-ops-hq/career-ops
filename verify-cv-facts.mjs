@@ -4008,6 +4008,7 @@ export function verifyFacts(targetText, {
   cwd = process.cwd(),
   evidence = false,
   allowAsk = [],
+  strictSource = false,
 } = {}) {
   const requestedAsk = [...new Set((Array.isArray(allowAsk) ? allowAsk : [allowAsk]).map(visibilityId).filter(Boolean))];
   // Filled once the sources are read: an id approves an entry only when it names
@@ -4038,7 +4039,10 @@ export function verifyFacts(targetText, {
   // trailing newline would otherwise soft-wrap into the next file's opening
   // line when the drift and authorship checks join soft wraps.
   const sourceText = sourceTexts.join('\n\n');
-  const { missing: configMissing, config } = loadFactConfig(resolveInputPath(configPath, cwd));
+  const { missing: configMissing, config: loaded } = loadFactConfig(resolveInputPath(configPath, cwd));
+  // strictSource: the sources alone support a claim, so no config allowance clears one.
+  // The phrase lists stay, so forbidden and advisory checks still run.
+  const config = strictSource ? { ...loaded, allow_metrics: [], allow_facts: [], allow_swaps: [] } : loaded;
   const allowed = allowedMetricSet(sourceText, config.allow_metrics);
   const targetClaims = metricClaims(targetText);
   const planned = plannedClaims(targetText, planTexts);
@@ -4401,6 +4405,7 @@ function parseCliArgs(args) {
   let json = false;
   let help = false;
   const allowAsk = [];
+  let strictSource = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg.startsWith('--allow-ask=')) {
@@ -4418,6 +4423,8 @@ function parseCliArgs(args) {
       help = true;
     } else if (arg === '--json') {
       json = true;
+    } else if (arg === '--strict-source') {
+      strictSource = true;
     } else if (arg.startsWith('--')) {
       throw new Error(`unknown option: ${arg}`);
     } else if (!targetArg) {
@@ -4426,12 +4433,12 @@ function parseCliArgs(args) {
       throw new Error(`unexpected extra positional argument: ${arg}`);
     }
   }
-  return { targetArg, sourcePaths, configPath, json, help, allowAsk };
+  return { targetArg, sourcePaths, configPath, json, strictSource, help, allowAsk };
 }
 
 /** Return the command-line usage text. */
 function usage() {
-  return `Usage: node verify-cv-facts.mjs <generated-document> [--source path] [--config path] [--allow-ask=<id>[,<id>]] [--json]
+  return `Usage: node verify-cv-facts.mjs <generated-document> [--source path] [--config path] [--strict-source] [--allow-ask=<id>[,<id>]] [--json]
        node verify-cv-facts.mjs --self-test
 
 Checks generated candidate-facing text for unsupported metrics and explicitly asserted
@@ -4447,7 +4454,10 @@ A cv.md entry whose first line under its heading is <!-- visibility: hidden --> 
 evidence, and a document that names it is blocked. <!-- visibility: ask --> works the same
 until the run names it: --allow-ask=<id>, the heading as a slug (lowercase, dashes),
 after the candidate agreed for this application. An id that names no ask-first entry,
-a hidden one, or more than one stops the check with an error.`;
+a hidden one, or more than one stops the check with an error.
+
+--strict-source ignores allow_metrics, allow_facts and allow_swaps, so only the sources
+support a claim; forbidden_phrases and warn_phrases still apply.`;
 }
 
 /** Exercise the metric extraction regressions that the shared gate depends on. */
@@ -5196,6 +5206,7 @@ export function runCli(args = process.argv.slice(2)) {
       configPath: parsed.configPath,
       evidence: parsed.json,
       allowAsk: parsed.allowAsk,
+      strictSource: parsed.strictSource,
     });
     // On stderr, before any verdict line and regardless of it: with no config
     // the phrase lists are empty, so "passed" below means the phrase check never
