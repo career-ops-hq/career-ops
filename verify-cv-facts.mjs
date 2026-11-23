@@ -3934,7 +3934,7 @@ function countShapedSpans(text) {
  * @param {string} targetText
  * @returns {{reason: string, message: string, spans: string[]}|null}
  */
-export function diagnoseCoverage(targetText) {
+export function diagnoseCoverage(targetText, { strictSource = false } = {}) {
   const spans = countShapedSpans(targetText);
   if (spans.length < 2) return null;
   // RAW matches on purpose. This asks "could the extractor read any count here?",
@@ -3954,9 +3954,11 @@ export function diagnoseCoverage(targetText) {
       `${spans.length} count-like claims are present but none matched the metric extractor, so no ` +
       'count in this document was checked against your sources. The noun tables in cv-lexicons.mjs ' +
       'cover English plus every language with a mode set under modes/; this document appears to use ' +
-      'nouns outside them. Percentages, currency and multipliers were still checked. Verify the ' +
-      'counts by hand, add the nouns to cv-lexicons.mjs, or list them in allow_metrics in ' +
-      'config/cv-facts.json once confirmed.',
+      'nouns outside them. Percentages, currency and multipliers were still checked. ' +
+      (strictSource
+        ? 'Compare the counts with the selected source by hand.'
+        : 'Verify the counts by hand, add the nouns to cv-lexicons.mjs, or list them in allow_metrics in ' +
+          'config/cv-facts.json once confirmed.'),
     spans,
   };
 }
@@ -4863,7 +4865,7 @@ export function verifyFacts(targetText, {
   // 'pass' into 'warn' so the caller is told the gate could not read it.
   // One coverage object, so callers that read `coverage.reason` keep working.
   // A count gap keeps its reason and gains the scope sentence.
-  const countGap = diagnoseCoverage(targetText);
+  const countGap = diagnoseCoverage(targetText, { strictSource });
   const priorCoverage = !languageGap ? countGap
     : countGap ? { ...countGap, message: `${countGap.message} ${languageGap}` }
       : { reason: 'scope-not-checked', message: languageGap, spans: [] };
