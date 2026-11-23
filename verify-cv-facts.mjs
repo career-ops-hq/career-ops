@@ -4202,7 +4202,7 @@ function countShapedSpans(text) {
  * @param {string} targetText
  * @returns {{reason: string, message: string, spans: string[]}|null}
  */
-export function diagnoseCoverage(targetText) {
+export function diagnoseCoverage(targetText, { strictSource = false } = {}) {
   const spans = countShapedSpans(targetText);
   if (spans.length < 2) return null;
   // RAW matches on purpose. This asks "could the extractor read any count here?",
@@ -4224,9 +4224,11 @@ export function diagnoseCoverage(targetText) {
       `${spans.length} count-like claims are present but none matched the metric extractor, so no ` +
       'count in this document was checked against your sources. The noun tables in cv-lexicons.mjs ' +
       'cover English plus every language with a mode set under modes/; this document appears to use ' +
-      'nouns outside them. Percentages, currency and multipliers were still checked. Verify the ' +
-      'counts by hand, add the nouns to cv-lexicons.mjs, or list them in allow_metrics in ' +
-      'config/cv-facts.json once confirmed.',
+      'nouns outside them. Percentages, currency and multipliers were still checked. ' +
+      (strictSource
+        ? 'Compare the counts with the selected source by hand.'
+        : 'Verify the counts by hand, add the nouns to cv-lexicons.mjs, or list them in allow_metrics in ' +
+          'config/cv-facts.json once confirmed.'),
     spans,
   };
 }
@@ -5313,7 +5315,7 @@ export function verifyFacts(targetText, {
   const scopeTargetLanguage = scopeLanguage(languageText(targetText));
   // The count gap this document would be flagged with, read here because it
   // decides whether the lexicon-free count claims below are read at all.
-  const countGap = diagnoseCoverage(targetText);
+  const countGap = diagnoseCoverage(targetText, { strictSource });
   // Counts whose noun cv-lexicons.mjs does not name produced no claim, and a
   // document holding one recognised count silenced the coverage warning for
   // the rest (#9641: "33 plugins" passed against a cv.md saying 25). Read those
