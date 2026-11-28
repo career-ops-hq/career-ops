@@ -11,6 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { appendToPipeline, appendToScanHistory, collectSeenCompanyRoles, collectSeenUrls, isOfferSeen, matchesSeenCompanyRole, companyRoleDedupKey, verifyOffers, requisitionIdsForDedup, unrecordedOffers } from '../scan.mjs';
 
 const REMOTE = 'https://mx.linkedin.com/jobs/view/manager-4492212791';
@@ -235,8 +236,12 @@ test('a cached JD whose frontmatter has no safe posting url stays unresolved, ne
     writeFileSync(join(root, 'data', 'scan-history.tsv'), `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n${REMOTE}\t2026-11-26\tapify\tCommodity Manager\tClarios\tadded\n`);
     const seeds = (name) => {
       writeFileSync(join(root, 'data', 'pipeline.md'), `# Pipeline\n\n## Pending\n\n- [ ] local:jds/${name} | Clarios | Commodity Manager\n`);
-      const script = "import('" + join(process.cwd(), 'scan.mjs') + "').then((m) => { const s = m.loadDedupSnapshot({ recheckAfterDays: null }); console.log(JSON.stringify([...(s.seenCompanyRoleRequisitions.get(m.companyRoleDedupKey('Clarios', 'Commodity Manager')) ?? [])])); });";
-      return JSON.parse(execFileSync(process.execPath, ['-e', script], { env: { ...process.env, CAREER_OPS_ROOT: root }, encoding: 'utf8' }).trim().split('\n').pop());
+      // The module is imported through a file URL passed as data, so no path
+      // character can end the script string, and the child gets no data-path
+      // override from the parent's environment.
+      const script = "import(process.argv[1]).then((m) => { const s = m.loadDedupSnapshot({ recheckAfterDays: null }); console.log(JSON.stringify([...(s.seenCompanyRoleRequisitions.get(m.companyRoleDedupKey('Clarios', 'Commodity Manager')) ?? [])])); });";
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('CAREER_OPS_')));
+      return JSON.parse(execFileSync(process.execPath, ['-e', script, pathToFileURL(join(process.cwd(), 'scan.mjs')).href], { env: { ...env, CAREER_OPS_ROOT: root }, encoding: 'utf8' }).trim().split('\n').pop());
     };
     assert.ok(!seeds('ok-0000000001.md').includes('?'));
     for (const name of ['nourl-0000000002.md', 'unsafe-0000000003.md', 'nofront-0000000004.md', 'absent-0000000005.md']) {
@@ -258,4 +263,36 @@ test('the same posting cached under another filename is not queued a second time
     await appendToPipeline([different], { ...f, resolveLocalRef: (ref) => (ref.includes('planner') ? different._remote_url : REMOTE) });
     assert.equal((readFileSync(f.pipelinePath, 'utf8').match(/- \[ \] local:jds\//g) ?? []).length, 2);
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('a queued cached-JD row pins its posting in the seen-url snapshot, and only when it resolves', () => {
+  const pipelineText = '# Pipeline\n\n## Pending\n\n- [ ] local:jds/clarios-commodity-manager-9d93f8d630.md | Clarios | Commodity Manager\n';
+  const resolveLocalRef = (ref) => (ref === 'local:jds/clarios-commodity-manager-9d93f8d630.md' ? REMOTE : null);
+  const pinned = collectSeenUrls({ pipelineText }, {}, { resolveLocalRef });
+  assert.ok([...pinned.seen].some((key) => key.includes('4492212791')), 'the posting is pinned');
+  const unresolved = collectSeenUrls({ pipelineText }, {}, { resolveLocalRef: () => null });
+  assert.equal(unresolved.seen.size, 0, 'an unresolved row pins nothing');
+  assert.equal(collectSeenUrls({ pipelineText }, {}).seen.size, 0, 'no resolver, no change');
+});
+
+test('the data-path overrides in the parent environment do not reach the child snapshot', () => {
+  const saved = { p: process.env.CAREER_OPS_PIPELINE, h: process.env.CAREER_OPS_SCAN_HISTORY };
+  process.env.CAREER_OPS_PIPELINE = join(tmpdir(), 'not-this-pipeline.md');
+  process.env.CAREER_OPS_SCAN_HISTORY = join(tmpdir(), 'not-this-history.tsv');
+  const root = mkdtempSync(join(tmpdir(), 'local-jd-env-'));
+  try {
+    mkdirSync(join(root, 'data')); mkdirSync(join(root, 'jds'));
+    writeFileSync(join(root, 'jds', 'ok-0000000001.md'), `---\nurl: ${REMOTE}\n---\n\nbody\n`);
+    writeFileSync(join(root, 'data', 'scan-history.tsv'), `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n${REMOTE}\t2026-11-26\tapify\tCommodity Manager\tClarios\tadded\n`);
+    writeFileSync(join(root, 'data', 'pipeline.md'), '# Pipeline\n\n## Pending\n\n- [ ] local:jds/ok-0000000001.md | Clarios | Commodity Manager\n');
+    const script = "import(process.argv[1]).then((m) => console.log(JSON.stringify([m.PIPELINE_PATH, m.SCAN_HISTORY_PATH])));";
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('CAREER_OPS_')));
+    const [pipe, hist] = JSON.parse(execFileSync(process.execPath, ['-e', script, pathToFileURL(join(process.cwd(), 'scan.mjs')).href], { env: { ...env, CAREER_OPS_ROOT: root }, encoding: 'utf8' }).trim().split('\n').pop());
+    assert.equal(pipe, join(root, 'data/pipeline.md'));
+    assert.equal(hist, join(root, 'data/scan-history.tsv'));
+  } finally {
+    if (saved.p === undefined) delete process.env.CAREER_OPS_PIPELINE; else process.env.CAREER_OPS_PIPELINE = saved.p;
+    if (saved.h === undefined) delete process.env.CAREER_OPS_SCAN_HISTORY; else process.env.CAREER_OPS_SCAN_HISTORY = saved.h;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
