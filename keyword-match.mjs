@@ -70,7 +70,7 @@ export const SYNONYMS = [
  * @returns {string} Normalized text.
  */
 export function normalizeText(s) {
-  return String(s).toLowerCase().replace(/\s+/g, ' ').trim();
+  return String(s).toLowerCase().normalize('NFC').replace(/\s+/g, ' ').trim();
 }
 
 /**
