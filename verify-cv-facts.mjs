@@ -2698,6 +2698,17 @@ const hasKey = (keys, word) => [...driftKeys(word)].some(key => keys.has(key));
  * or a cover-letter paragraph is free prose, not a restatement of one source
  * bullet, and is left to the checks above.
  */
+/**
+ * True for the skills block of templates/cv-template.tex: one unlabelled `\item`
+ * holding only "Category: items" rows. Those rows list skills, they state no action,
+ * so the verb-drift check must not read them as a bullet (skill names are checked
+ * as claims elsewhere).
+ */
+function isLatexSkillsBlock(content) {
+  if (!/\\textbf\{[^{}]*\}\{: \}/u.test(content)) return false;  // rows as LATEX_SKILL_ROW_RE reads them
+  return content.replace(LATEX_SKILL_ROW_RE, '').replace(/[{}\s]/gu, '') === '';
+}
+
 function renderedBullets(text) {
   const raw = latexBody(text ?? '');
   const bullets = [];
@@ -2709,6 +2720,7 @@ function renderedBullets(text) {
     bullets.push(stripMarkup(match[1]));
   }
   for (const match of raw.matchAll(/\\item\b\s*([\s\S]*?)(?=\\item\b|\\end\{|$)/g)) {
+    if (isLatexSkillsBlock(match[1])) continue;
     bullets.push(stripMarkup(match[1]));
   }
   if (!bullets.length) {
