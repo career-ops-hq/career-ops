@@ -239,9 +239,9 @@ test('a cached JD whose frontmatter has no safe posting url stays unresolved, ne
       // The module is imported through a file URL passed as data, so no path
       // character can end the script string, and the child gets no data-path
       // override from the parent's environment.
-      const script = "import(process.argv[1]).then((m) => { const s = m.loadDedupSnapshot({ recheckAfterDays: null }); console.log(JSON.stringify([...(s.seenCompanyRoleRequisitions.get(m.companyRoleDedupKey('Clarios', 'Commodity Manager')) ?? [])])); });";
+      const script = "import(process.env.SCAN_MODULE_URL).then((m) => { const s = m.loadDedupSnapshot({ recheckAfterDays: null }); console.log(JSON.stringify([...(s.seenCompanyRoleRequisitions.get(m.companyRoleDedupKey('Clarios', 'Commodity Manager')) ?? [])])); });";
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('CAREER_OPS_')));
-      return JSON.parse(execFileSync(process.execPath, ['-e', script, pathToFileURL(join(process.cwd(), 'scan.mjs')).href], { env: { ...env, CAREER_OPS_ROOT: root }, encoding: 'utf8' }).trim().split('\n').pop());
+      return JSON.parse(execFileSync(process.execPath, ['-e', script], { env: { ...env, CAREER_OPS_ROOT: root, SCAN_MODULE_URL: pathToFileURL(join(process.cwd(), 'scan.mjs')).href }, encoding: 'utf8' }).trim().split('\n').pop());
     };
     assert.ok(!seeds('ok-0000000001.md').includes('?'));
     for (const name of ['nourl-0000000002.md', 'unsafe-0000000003.md', 'nofront-0000000004.md', 'absent-0000000005.md']) {
@@ -285,9 +285,9 @@ test('the data-path overrides in the parent environment do not reach the child s
     writeFileSync(join(root, 'jds', 'ok-0000000001.md'), `---\nurl: ${REMOTE}\n---\n\nbody\n`);
     writeFileSync(join(root, 'data', 'scan-history.tsv'), `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n${REMOTE}\t2026-11-26\tapify\tCommodity Manager\tClarios\tadded\n`);
     writeFileSync(join(root, 'data', 'pipeline.md'), '# Pipeline\n\n## Pending\n\n- [ ] local:jds/ok-0000000001.md | Clarios | Commodity Manager\n');
-    const script = "import(process.argv[1]).then((m) => console.log(JSON.stringify([m.PIPELINE_PATH, m.SCAN_HISTORY_PATH])));";
+    const script = "import(process.env.SCAN_MODULE_URL).then((m) => console.log(JSON.stringify([m.PIPELINE_PATH, m.SCAN_HISTORY_PATH])));";
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('CAREER_OPS_')));
-    const [pipe, hist] = JSON.parse(execFileSync(process.execPath, ['-e', script, pathToFileURL(join(process.cwd(), 'scan.mjs')).href], { env: { ...env, CAREER_OPS_ROOT: root }, encoding: 'utf8' }).trim().split('\n').pop());
+    const [pipe, hist] = JSON.parse(execFileSync(process.execPath, ['-e', script], { env: { ...env, CAREER_OPS_ROOT: root, SCAN_MODULE_URL: pathToFileURL(join(process.cwd(), 'scan.mjs')).href }, encoding: 'utf8' }).trim().split('\n').pop());
     assert.equal(pipe, join(root, 'data/pipeline.md'));
     assert.equal(hist, join(root, 'data/scan-history.tsv'));
   } finally {
