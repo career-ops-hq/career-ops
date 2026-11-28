@@ -46,7 +46,7 @@
  */
 
 import { execFile, execFileSync, execSync, spawnSync } from 'child_process';
-import { copyFileSync, readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, lstatSync, statSync, mkdtempSync, realpathSync, writeSync, readlinkSync, symlinkSync, chmodSync, renameSync } from 'fs';
+import { copyFileSync, readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, lstatSync, statSync, mkdtempSync, realpathSync, writeSync, readlinkSync, symlinkSync, chmodSync, renameSync, openSync, closeSync, fstatSync, fchmodSync } from 'fs';
 import { join, dirname, basename, resolve, posix as pathPosix } from 'path';
 import { tmpdir } from 'os';
 import { randomBytes, timingSafeEqual } from 'crypto';
@@ -3557,6 +3557,51 @@ export function refreshPreUpdateSnapshot(statusPaths, indexState, ctx = {}) {
 }
 
 /**
+ * Create a short-named sibling (`.cor-<8 hex>`) with `create(path)`, an
+ * exclusive create (symlinkSync, or openSync with 'wx') that fails rather than
+ * overwrite. Ownership is explicit, not inferred from an error code: the
+ * sibling is ours only once `create` has returned, and we then record its
+ * device/inode. A failure inside `create` never makes the path ours, so
+ * nothing is removed (EEXIST retries under a new name; any other error
+ * propagates with the path untouched). Limit: a path race by another process
+ * between the identity check and rmSync is not prevented.
+ * @param {string} dir
+ * @param {(path: string) => (number|void)} create - May return an open fd it created.
+ * @param {{tempSuffix?: () => string}} [ctx] - Test seam for the random suffix.
+ * @returns {{path: string, dev: bigint, ino: bigint}} The path this call created.
+ */
+function createRestoreSibling(dir, create, ctx = {}) {
+  const suffix = ctx.tempSuffix || (() => randomBytes(4).toString('hex'));
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const path = join(dir, `.cor-${suffix()}`);
+    let fd;
+    try {
+      fd = create(path);
+    } catch (err) {
+      if (err && err.code === 'EEXIST') continue;
+      throw err;
+    }
+    // Identity of the object we created: the open descriptor when we hold one.
+    const st = typeof fd === 'number' ? fstatSync(fd, { bigint: true }) : lstatSync(path, { bigint: true });
+    return { path, fd, dev: st.dev, ino: st.ino };
+  }
+  throw new Error('could not find an unused temporary name for the restore');
+}
+
+/**
+ * Remove a sibling this restore created, but only if the path still is that
+ * same object (device and inode): if something replaced it since, it is not
+ * ours and stays.
+ * @param {{path: string, dev: bigint, ino: bigint}} sibling
+ */
+function removeOwnedSibling(sibling) {
+  try {
+    const st = lstatSync(sibling.path, { bigint: true });
+    if (st.dev === sibling.dev && st.ino === sibling.ino) rmSync(sibling.path, { force: true });
+  } catch { /* already gone: nothing to remove */ }
+}
+
+/**
  * Return every pre-update-dirty path a failed update's checkouts wrote to its
  * exact pre-update state, where revertPaths() deliberately leaves them alone
  * (resetting them to HEAD would destroy an edit the checkout left
@@ -3644,12 +3689,11 @@ export function restoreWrittenDirtyState(entries, state, ctx = {}) {
             if (current !== staged.worktreeSymlink) {
               // Create the replacement first, then rename it over the path, so a
               // failed symlink creation leaves the checkout's file in place.
-              const linkTmp = join(dirname(diskPath), `.cor-${randomBytes(4).toString('hex')}`);
+              const linkTmp = createRestoreSibling(dirname(diskPath), (p) => symlinkSync(staged.worktreeSymlink, p), ctx);
               try {
-                symlinkSync(staged.worktreeSymlink, linkTmp);
-                (ctx.rename || renameSync)(linkTmp, diskPath);
+                (ctx.rename || renameSync)(linkTmp.path, diskPath);
               } catch (err) {
-                rmSync(linkTmp, { force: true });
+                removeOwnedSibling(linkTmp);
                 throw err;
               }
             }
@@ -3676,13 +3720,24 @@ export function restoreWrittenDirtyState(entries, state, ctx = {}) {
               // itself without following it).
               // A short basename in the same directory: appending to the file's own name
               // can exceed NAME_MAX for a long path component.
-              const tmpPath = join(dirname(diskPath), `.cor-${randomBytes(4).toString('hex')}`);
+              // Exclusive create (no overwrite); the bytes are then written
+              // without following a symlink swapped in at that name.
+              const tmp = createRestoreSibling(
+                dirname(diskPath),
+                (p) => openSync(p, 'wx', 0o600),
+                ctx,
+              );
               try {
-                (ctx.writeFile || writeFileSync)(tmpPath, staged.worktreeBytes, { mode: wantedPerms, flag: 'wx' });
-                chmodSync(tmpPath, wantedPerms);
-                (ctx.rename || renameSync)(tmpPath, diskPath);
+                // Write and chmod through the descriptor we created, never by
+                // reopening the pathname.
+                (ctx.writeFile || ((_p, data, fd) => writeFileSync(fd, data)))(tmp.path, staged.worktreeBytes, tmp.fd);
+                fchmodSync(tmp.fd, wantedPerms);
+                closeSync(tmp.fd);
+                tmp.fd = undefined;
+                (ctx.rename || renameSync)(tmp.path, diskPath);
               } catch (err) {
-                rmSync(tmpPath, { force: true });
+                if (tmp.fd !== undefined) { try { closeSync(tmp.fd); } catch { /* ignore */ } }
+                removeOwnedSibling(tmp);
                 throw err;
               }
             }

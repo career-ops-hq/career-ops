@@ -18,7 +18,7 @@
  * preserved file's uncommitted edit; sections 12 and 13, a cleanup that fails.
  */
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync, symlinkSync, lstatSync, chmodSync, readlinkSync } from 'fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, symlinkSync, lstatSync, chmodSync, readlinkSync, renameSync as fsRename } from 'fs';
 import { join } from 'path';
 import { pass, fail, makeUpdaterRepo, captureConsoleErrors, rmSync, ROOT, hermeticGitRunner } from './helpers.mjs';
 import { gitIn, restoreAfterFailedUpdate, restoreBootstrapBackups, backupSystemFiles, checkoutErrorIsBenign, capturePreUpdateIndex, restoreWrittenDirtyState, locallyModifiedSystemFiles, parsePorcelainStatus, gitStatusEntries, refreshPreUpdateSnapshot, preservedCheckoutCollision, preservedSpecCollision } from '../update-system.mjs';
@@ -1250,7 +1250,7 @@ for (const [label, content, withBak] of [['matching the target', 'a v2\n', false
 //    content no commit or blob names (must survive in the object store), an
 //    exec bit that differs from the staged mode, a symlink at the path, and a
 //    capture that could not read the disk (reported, never guessed).
-async function stagedOver(setupWorktree, mutateState) {
+async function stagedOver(setupWorktree, mutateState, ctxOverride = {}) {
   const { dir, g, ctx, target } = makeRepo();
   try {
     write(dir, 'sys/a.md', 'a v1.5\n');
@@ -1263,7 +1263,7 @@ async function stagedOver(setupWorktree, mutateState) {
     if (mutateState) mutateState(initialIndexState.get('sys/a.md'));
     g('checkout', target, '--', 'sys/a.md');
     const checkoutBytes = read(dir, 'sys/a.md');
-    const { result: unrestored } = await captureConsoleErrors(() => restoreWrittenDirtyState(['sys/a.md'], { initialStatusPaths, initialIndexState, backupByFile: new Map(), preservedSet: new Set() }, { ...ctx }));
+    const { result: unrestored } = await captureConsoleErrors(() => restoreWrittenDirtyState(['sys/a.md'], { initialStatusPaths, initialIndexState, backupByFile: new Map(), preservedSet: new Set() }, { ...ctx, ...ctxOverride }));
     return { dir, g, unrestored, checkoutBytes, indexOk: g('rev-parse', ':sys/a.md') === stagedBlob };
   } catch (err) {
     rmSync(dir, { recursive: true, force: true });
@@ -1374,7 +1374,7 @@ for (const [label, ctxOverride] of [
     const initialIndexState = capturePreUpdateIndex(startEntries, { gitRaw: rawOf(g), root: dir });
     g('checkout', target, '--', 'sys/a.md');
     const { result: unrestored } = await captureConsoleErrors(() => restoreWrittenDirtyState(['sys/a.md'], { initialStatusPaths, initialIndexState, backupByFile: new Map(), preservedSet: new Set() }, { ...ctx, ...ctxOverride }));
-    const leftovers = g('ls-files', '-o', '--exclude-standard', 'sys').split('\n').filter((f) => f.includes('.restore-'));
+    const leftovers = g('ls-files', '-o', '--exclude-standard', 'sys').split('\n').filter((f) => f.includes('.cor-'));
     if (unrestored.length === 1 && existsSync(join(dir, 'sys/a.md')) && read(dir, 'sys/a.md') === 'a v2\n' && leftovers.length === 0) {
       pass(`${label}: the file at the path stays, no partial sibling remains, and the path is reported`);
     } else {
@@ -1382,6 +1382,74 @@ for (const [label, ctxOverride] of [
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ── 20u. the temporary sibling name can collide with a file that is not ours.
+//    A collision must never cost that file: the restore picks another name, and
+//    a partial sibling it did create is removed. Runs the real restore with a
+//    fixed suffix sequence, for the byte restore and the symlink restore.
+if (process.platform !== 'win32') {
+  const suffixes = () => { const list = ['aaaa0000', 'bbbb1111', 'cccc2222']; return () => list.shift(); };
+  const collide = (dir) => write(dir, 'sys/.cor-aaaa0000', 'someone else\n');
+  const otherKept = (dir) => existsSync(join(dir, 'sys/.cor-aaaa0000')) && read(dir, 'sys/.cor-aaaa0000') === 'someone else\n';
+  const noStray = (dir) => !existsSync(join(dir, 'sys/.cor-bbbb1111')) && !existsSync(join(dir, 'sys/.cor-cccc2222'));
+  {
+    const r = await stagedOver((dir) => { write(dir, 'sys/a.md', 'a v9 mine\n'); collide(dir); }, null, { tempSuffix: suffixes() });
+    try {
+      if (r.unrestored.length === 0 && r.indexOk && read(r.dir, 'sys/a.md') === 'a v9 mine\n' && otherKept(r.dir) && noStray(r.dir)) pass('byte restore: a colliding temp name is skipped, the other file survives, no sibling is left');
+      else fail(`byte collision wrong: ${JSON.stringify(r.unrestored)} a.md=${JSON.stringify(read(r.dir, 'sys/a.md'))} other=${otherKept(r.dir)}`);
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  }
+  {
+    // collision first, then a write that fails part way on the retry name: the
+    // partial file is ours and goes, the colliding file is not and stays.
+    const r = await stagedOver((dir) => { write(dir, 'sys/a.md', 'a v9 mine\n'); collide(dir); }, null, {
+      tempSuffix: suffixes(),
+      writeFile: (path, data, fd) => {
+        if (path.endsWith('.cor-bbbb1111')) { writeFileSync(path, 'par'); throw new Error('ENOSPC: no space left on device'); }
+        writeFileSync(fd, data);
+      },
+    });
+    try {
+      if (r.unrestored.length === 1 && r.indexOk && read(r.dir, 'sys/a.md') === r.checkoutBytes && otherKept(r.dir) && noStray(r.dir)) pass('byte restore: a partial write is removed, the colliding file survives, the path is reported');
+      else fail(`byte partial wrong: ${JSON.stringify(r.unrestored)} a.md=${JSON.stringify(read(r.dir, 'sys/a.md'))} stray=${!noStray(r.dir)}`);
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  }
+  {
+    const r = await stagedOver((dir) => {
+      write(dir, 'sys/real.md', 'a v2\n');
+      rmSync(join(dir, 'sys/a.md'), { force: true });
+      symlinkSync('real.md', join(dir, 'sys/a.md'));
+      collide(dir);
+    }, null, { tempSuffix: suffixes() });
+    try {
+      const isLink = lstatSync(join(r.dir, 'sys/a.md')).isSymbolicLink();
+      if (r.unrestored.length === 0 && r.indexOk && isLink && readlinkSync(join(r.dir, 'sys/a.md')) === 'real.md' && otherKept(r.dir) && noStray(r.dir)) pass('symlink restore: a colliding temp name is skipped and the other file survives');
+      else fail(`symlink collision wrong: ${JSON.stringify(r.unrestored)} isLink=${isLink}`);
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  }
+  {
+    // The temp file we created is replaced by someone else's file before our
+    // rename fails: cleanup checks identity, so the replacement is not ours.
+    const r = await stagedOver((dir) => write(dir, 'sys/a.md', 'a v9 mine\n'), null, {
+      tempSuffix: suffixes(),
+      rename: (from) => { writeFileSync(from + '.o', 'someone else\n'); fsRename(from + '.o', from); throw new Error('EBUSY: resource busy or locked'); },
+    });
+    try {
+      const swapped = existsSync(join(r.dir, 'sys/.cor-aaaa0000')) && read(r.dir, 'sys/.cor-aaaa0000') === 'someone else\n';
+      if (r.unrestored.length === 1 && r.indexOk && read(r.dir, 'sys/a.md') === r.checkoutBytes && swapped) pass('a path replaced after we created it is not removed by our cleanup');
+      else fail(`swapped path wrong: ${JSON.stringify(r.unrestored)} swapped=${swapped}`);
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  }
+  {
+    // creation itself fails (ENOENT: the name points into a missing directory):
+    // nothing was created, nothing is removed, the path is reported.
+    const r = await stagedOver((dir) => { write(dir, 'sys/a.md', 'a v9 mine\n'); write(dir, 'sys/keep.md', 'keep\n'); }, null, { tempSuffix: () => '../nodir/x' });
+    try {
+      if (r.unrestored.length === 1 && r.indexOk && read(r.dir, 'sys/a.md') === r.checkoutBytes && read(r.dir, 'sys/keep.md') === 'keep\n') pass('a creation failure removes nothing and the path is reported');
+      else fail(`creation failure wrong: ${JSON.stringify(r.unrestored)}`);
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
   }
 }
 
