@@ -22,7 +22,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { postingKey } from '../../url-key.mjs';
 import {
-  extractUrls, isCleanUrl, isAuthenticEmail, parseRoleAtCompany,
+  extractUrls, extractLinkTexts, isCleanUrl, isAuthenticEmail, parseRoleAtCompany,
   getMessageBody, companyFromUrl,
 } from './_helpers.mjs';
 
@@ -167,9 +167,17 @@ export default {
       }
 
       const seed = parseRoleAtCompany(subject);
-      const cleanUrls = extractUrls(getMessageBody(msg.payload)).filter(isCleanUrl);
+      const body = getMessageBody(msg.payload);
+      // Keyed by posting, not exact URL: the plain-text part links the same job
+      // without the HTML part's tracking params and carries no link text.
+      const linkTexts = new Map();
+      for (const [url, text] of extractLinkTexts(body)) {
+        const key = postingKey(url);
+        if (!linkTexts.has(key)) linkTexts.set(key, text);
+      }
+      const cleanUrls = extractUrls(body).filter(isCleanUrl);
       const candidates = cleanUrls.map(url => ({
-        title: seed?.role || 'Job lead (email)',
+        title: seed?.role || linkTexts.get(postingKey(url)) || 'Job lead (email)',
         url,
         company: companyFromUrl(url) || seed?.company || '',
         location: '',
