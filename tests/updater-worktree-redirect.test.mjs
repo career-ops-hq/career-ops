@@ -233,6 +233,24 @@ function runUpdater(cwd, args, env) {
     fail('Step 2 fetch and diff do not use TARGET_DIR');
   }
 
+  // The preview records its commit and the apply command is pinned to it.
+  {
+    const record = updateMd.indexOf('PREVIEW_SHA=$(git -C "$TARGET_DIR" rev-parse "FETCH_HEAD^{commit}")');
+    const apply = updateMd.indexOf('apply --confirm --channel "$UPDATE_CHANNEL" --expect-sha "$PREVIEW_SHA"');
+    if (record !== -1 && apply !== -1 && record < apply) {
+      pass('Step 4 pins apply to the commit the Step 2 preview showed');
+    } else {
+      fail('Step 4 does not pin apply to the previewed commit');
+    }
+  }
+
+  // The worktree suggestion to merge main stays.
+  if (updateMd.includes('suggest `git merge main` in the worktree') && updateMd.includes('Run `git merge main` in this worktree')) {
+    pass('modes/update.md keeps the git merge main suggestion for worktree updates');
+  } else {
+    fail('modes/update.md lost the git merge main suggestion for worktree updates');
+  }
+
   // Step 4.1 captures PRE_UPDATE_REF in TARGET_DIR
   if (/PRE_UPDATE_REF=\$\(git -C ["']?\$TARGET_DIR["']? rev-parse HEAD\)/.test(updateMd)) {
     pass('Step 4.1 captures PRE_UPDATE_REF in TARGET_DIR');

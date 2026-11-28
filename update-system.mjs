@@ -1130,6 +1130,28 @@ export function targetIdentityRefusal(targetSha, authoritativeSha, refspec, ctx 
  * @param {boolean} isReexec - Whether this is the re-exec'd child.
  * @returns {string} A message describing the actual state of the install.
  */
+/**
+ * `apply --expect-sha <sha>`: refuse when the commit this run pinned is not the
+ * one the caller previewed. apply() fetches the target again, so without this
+ * a push between the preview and the apply installs something the user never
+ * saw. Pinned once per run, the SHA is exact: no window is left between the
+ * comparison and the install.
+ *
+ * @param {string} targetSha - Commit apply() pinned from its own fetch.
+ * @param {string|null|undefined} expected - Flag value; undefined means unset.
+ * @returns {string|null} Reason to refuse, or null to continue.
+ */
+export function expectedShaRefusal(targetSha, expected) {
+  if (expected === undefined) return null;
+  if (typeof expected !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(expected)) {
+    return '--expect-sha needs a full commit SHA';
+  }
+  if (expected.toLowerCase() !== targetSha.toLowerCase()) {
+    return `the target moved since the preview (previewed ${expected.slice(0, 12)}, upstream is now ${targetSha.slice(0, 12)}); review the new version and run the update again`;
+  }
+  return null;
+}
+
 export function refusalMessage(targetSha, reason, isReexec) {
   const state = isReexec
     ? 'The self-bootstrap files (update-system.mjs and its import closure) were already\n' +
@@ -4999,6 +5021,8 @@ async function apply() {
     if (!inheritedTarget) {
       const identity = targetIdentityRefusal(targetCommit, authoritativeCommit, targetRefspec);
       if (identity) throw new Error(refusalMessage(targetCommit, identity, isReexec));
+      const moved = expectedShaRefusal(targetCommit, argvFlagValue(process.argv, '--expect-sha'));
+      if (moved) throw new Error(refusalMessage(targetCommit, moved, isReexec));
       if (!authoritativeCommit) {
         console.error(`Note: could not reach the GitHub ref API, so the target could not be cross-checked against upstream ${targetRefspec}.`);
         console.error(`It is still the commit this run fetched from ${CANONICAL_REPO} ${targetRefspec}.`);

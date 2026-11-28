@@ -29,6 +29,8 @@ From a linked git worktree (an agent session's default layout), `update-system.m
    - If in a linked worktree, find the worktree path that has `branch refs/heads/main` from `git worktree list --porcelain`. That path is `TARGET_DIR`.
    - If no checkout has `main` checked out (or the target checkout does not exist), stop the workflow with the message from Step 1 (`worktree-without-main`) and do not run preview, baseline, or validation against the wrong worktree.
 
+After an update applied that way, suggest `git merge main` in the worktree.
+
 ## Step 2 — Show What Changed
 
 Show the user what will change: the release `apply` installs, `career-ops-v{remote}` (or `main` when updating with `--channel main`). Run all fetch and preview commands in the target checkout (`TARGET_DIR`):
@@ -43,6 +45,12 @@ git -C "$TARGET_DIR" fetch https://github.com/career-ops-hq/career-ops.git {targ
 where `{target_ref}` is `main` when `UPDATE_CHANNEL=main`, or `career-ops-v{remote}` when `UPDATE_CHANNEL=release`.
 
 If the fetch fails, stop Step 2 and tell the user you couldn't preview the changes — don't proceed with a stale `FETCH_HEAD`.
+
+Record the commit this preview shows, so Step 4 can tell whether the target moved before it installs anything:
+
+```bash
+PREVIEW_SHA=$(git -C "$TARGET_DIR" rev-parse "FETCH_HEAD^{commit}")
+```
 
 Then, only if the fetch succeeded, for each System Layer file category show a summary against the target checkout's HEAD:
 
@@ -91,13 +99,14 @@ Ask the user for confirmation:
 > "Ready to update. Apply changes? (This can be rolled back with `/career-ops update rollback`)"
 
 If yes:
+0. **Pin the install to the previewed commit.** `apply` fetches the target again, so without a pin it could install a newer commit than Step 2 showed. Pass the commit from Step 2 as `--expect-sha`. `apply` pins its own fetch once and refuses, before changing any file, when that commit differs.
 1. Capture the target checkout's current commit as a run-specific pre-update baseline before apply runs:
    ```bash
    PRE_UPDATE_REF=$(git -C "$TARGET_DIR" rev-parse HEAD)
    ```
    Don't rely on `backup-pre-update-{local}` alone — `update-system.mjs apply` reuses that branch if it already exists, so it may point at an older snapshot. In a linked worktree, capturing `HEAD` in the calling worktree records the feature branch rather than the `main` checkout that `apply` updates.
 2. **Save local CLAUDE.md additions.** CLAUDE.md is a system file. When this install has changed it, `apply` keeps the local version by default: it lists CLAUDE.md under "Keeping your versions" and writes `CLAUDE.md.bak`. It replaces CLAUDE.md with the two-line template (`@AGENTS.md` + the local-additions comment) only with `--force`, or when it does not see the change as a local edit. Before applying, read the current CLAUDE.md in `TARGET_DIR` and save everything after that two-line header, so step 4 can put it back if apply replaced the file. If CLAUDE.md has nothing beyond the two-line header, note that there is nothing to restore.
-3. Run `node update-system.mjs apply --confirm --channel "$UPDATE_CHANNEL"`, capturing its exit code without stopping on failure yet — the restore in step 4 must run either way. The `--confirm` flag is required so scheduled checks can never install files silently. (From a linked worktree, `update-system.mjs apply` automatically redirects execution to `TARGET_DIR`).
+3. Run `node update-system.mjs apply --confirm --channel "$UPDATE_CHANNEL" --expect-sha "$PREVIEW_SHA"`, capturing its exit code without stopping on failure yet — the restore in step 4 must run either way. The `--confirm` flag is required so scheduled checks can never install files silently. (From a linked worktree, `update-system.mjs apply` automatically redirects execution to `TARGET_DIR`).
 4. **Restore local CLAUDE.md additions if apply removed them**, whether step 3 succeeded or failed. Re-read CLAUDE.md in `TARGET_DIR`. If the content saved in step 2 is still in it, which is the default because `apply` kept your version, leave the file as it is: appending the content again would duplicate it, and every later update would add another copy. Only if the saved content is missing, append it after the two-line header.
 5. Now check the exit code captured in step 3:
    - If non-zero, treat apply as failed. Show the captured output and offer:
@@ -126,6 +135,8 @@ If yes:
        > "Your _profile.md references archetype '{old_name}' which was removed in the new _shared.md. Want me to delete the reference or replace it with another archetype?"
 8. Show final status:
    > "✅ Updated to v{version}. Run `node doctor.mjs` anytime to verify setup, or `node verify-pipeline.mjs` to check your data."
+
+   If the update was applied from a linked worktree (`TARGET_DIR` is not `.`), add: "Run `git merge main` in this worktree to bring the update into it."
 
    If the updater printed `Update applied but NOT committed`, relay that complete block instead
    of the plain success line: include the staged state, all three recovery options and their exact
