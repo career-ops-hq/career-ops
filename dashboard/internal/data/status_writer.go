@@ -138,6 +138,20 @@ func runStatusWriter(dataRoot string, app model.CareerApplication, status, note 
 	// outlast the 30s budget below, and this runs inside Bubble Tea's Update, so
 	// waiting froze the TUI and then reported a saved status as timed out.
 	args := []string{script, ids[0].flag, ids[0].value, status, "--detach-jd-archive", "--json"}
+	// --expect-status: the status the picker DISPLAYED. A selector resolved when
+	// the picker was drawn is sent when the key is pressed, so another session
+	// renumbering rows in between can point it at a different application
+	// (#5034: consent belongs to the displayed application, not a reusable row
+	// number). Partial mitigation only — set-status.mjs permits the mismatch
+	// when the row already holds the requested status, so a stale selection
+	// landing on a row that is already there is still written.
+	//
+	// Skipped when the caller built the application without a Status cell:
+	// there is nothing the picker displayed to assert. A value starting with
+	// `--` would be read as the next flag, so it is not sent either.
+	if expect := strings.TrimSpace(app.Status); expect != "" && !strings.HasPrefix(expect, "--") {
+		args = append(args, "--expect-status", expect)
+	}
 	// The flag keeps the two number spaces apart, so report #32 and row #32 are
 	// never one row — but two rows may share tracker #32 (#1704), and both then
 	// answer to `--row 32`, so ownedBy decides whose repair this is. A repair is
@@ -210,7 +224,7 @@ func runStatusWriter(dataRoot string, app model.CareerApplication, status, note 
 		Changed         *bool  `json:"changed"`
 		NewStatus       string `json:"newStatus"`
 		Error           string `json:"error"`
-		StatusLogged    *bool  `json:"statusLogged"`
+		Code            string `json:"code"`
 		StatusLogRepair *struct {
 			Repaired bool   `json:"repaired"`
 			Error    string `json:"error"`
@@ -222,6 +236,11 @@ func runStatusWriter(dataRoot string, app model.CareerApplication, status, note 
 	}
 	parseErr := json.Unmarshal(stdout, &result)
 	if result.Error != "" {
+		// The row the selector named is no longer the row the picker showed.
+		// Callers reload before showing this, so the retry is a fresh look.
+		if result.Code == "status-changed" || result.Code == "row-changed" {
+			return fmt.Errorf("%s — reloaded, pick the status again", result.Error)
+		}
 		return fmt.Errorf("status update: %s", result.Error)
 	}
 	if runErr != nil {
@@ -229,13 +248,6 @@ func runStatusWriter(dataRoot string, app model.CareerApplication, status, note 
 	}
 	if parseErr != nil || result.Changed == nil || result.NewStatus == "" {
 		return fmt.Errorf("set-status.mjs returned no valid result; reload to check whether the change was applied")
-	}
-	// A current set-status.mjs fails the command when the ledger cannot be
-	// written, and puts the tracker row back. This branch remains for a writer
-	// that still commits the row and reports statusLogged false.
-	if result.StatusLogged != nil && !*result.StatusLogged {
-		markPending(true, false)
-		return fmt.Errorf("status saved, but status-log append failed: %s", strings.TrimSpace(stderr.String()))
 	}
 	if repair := result.StatusLogRepair; repair != nil && repair.Error != "" {
 		markPending(true, false)
