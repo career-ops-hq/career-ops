@@ -49,7 +49,23 @@ Før du lager svar, bekreft at skjemaet fortsatt peker på den tiltenkte, aktive
 
 **Svartelistesjekk (#1742):** før noe fylles ut, hvis `data/blacklist.md` finnes, sjekk både den synlige virksomheten og annonsens URL mot den. For `Scope: company` (også standard for tomme eller ukjente scopes) matches virksomheten uten hensyn til store/små bokstaver og tegnsetting. For `Scope: domain` er Company-cellen et vertsnavn-suffiks: sammenlign med vertsnavnet i annonsens URL, uten hensyn til store/små bokstaver og et avsluttende punktum, og match bare eksakt vert eller et underdomene (`ibm.com` matcher `jobs.ibm.com`, aldri `notibm.com`). Hold punktum og bindestrek atskilt. Mangler URL-en eller er den ugyldig, kan domeneregler ikke matche; sjekk likevel virksomhetsreglene. Filen er kandidatens egen liste over virksomheter de ikke vil søke hos -- ved treff, STOPP og vis kandidatens egen registrerte beslutning: "{Company} står på svartelisten din (siden {Since}): *{Reason}*. Vil du fortsatt søke?" Krev et eksplisitt ja før noe lages eller fylles ut -- aldri avvis stille, aldri fortsett stille; kandidatens valg vinner alltid. Ingen fil = hopp over sjekken.
 
-**Duplikatsjekk:** én gang per ny annonse, før du skriver en CV, kjør `node precheck-duplicate.mjs --company "$COMPANY" --title "$TITLE" [--req "$REQ"] [--url "$URL"]` (bare lesing, rådgivende; sett hver variabel fra annonsen med enkle anførselstegn, eller gi en argumentliste, og lim aldri annonsetekst inn i kommandostrengen, siden `$(...)` i en tittel blir ekspandert inne i doble anførselstegn), og vis et eventuelt treff på én linje, f.eks. "Mulig gjentatt utlysning av #N (Applied, dato)". Et Rejected-treff er en advarsel, ikke en blokkering; kandidaten bestemmer.
+**Duplikatsjekk:** én gang per ny annonse, før du skriver en CV, kjør den faste kommandoen nedenfor og vis et eventuelt treff på én linje, f.eks. "Mulig gjentatt utlysning av #N (Applied, dato)". Den bare leser og er rådgivende. Selskap, tittel, stillings-ID og URL er annonsetekst, så skriv dem aldri inn på en kommandolinje, heller ikke i anførselstegn: `$(...)` eller en backtick i et navn kjøres inne i doble anførselstegn, og en apostrof bryter enkle anførselstegn (`modes/oferta.md`, **Command arguments**). Skriv `{"company": "…", "title": "…"}` til en JSON-fil med filverktøyet, legg til `"req"` og `"url"` når annonsen har dem, og kjør kommandoen med filens sti i stedet for `{json-file}`. Den gir hver verdi til skriptet som et eget argument, uten shell imellom:
+
+```bash
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+const fail = msg => { console.error("precheck-duplicate: " + msg); process.exit(1); };
+if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+for (const k of ["company", "title"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+const args = ["precheck-duplicate.mjs", "--company=" + p.company, "--title=" + p.title];
+for (const k of ["req", "url"]) if (p[k] != null) { if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string"); args.push("--" + k + "=" + p[k]); }
+process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+' {json-file}
+```
+
+Et Rejected-treff er en advarsel, ikke en blokkering; kandidaten bestemmer.
 
 **Sjekk på tvers av kanaler (#1596):** før utkastet -- og ALLTID før brukeren gir et byrå fullmakt til å søke på vegne av seg -- sjekk `data/applications.md` for en eksisterende rad med samme virksomhet+rolle under en annen Via (byrå mot direkte, eller to byråer). En dobbel innsending brenner kandidaten hos både byrået og arbeidsgiveren. Finnes en slik rad, stopp og spør hvilken kanal som eier kandidaturen. Er sluttarbeidsgiveren ukjent (Company `?`), kjøres sjekken likevel i forenklet form -- den hoppes aldri stille over:
 

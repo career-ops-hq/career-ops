@@ -50,7 +50,23 @@
 
 **黑名单检查（#1742）：** 开始填写之前，如果存在 `data/blacklist.md`，把页面上的公司名称和职位 URL 都与它比对。对于 `Scope: company`（空白或不支持的 scope 也按这个处理），比对公司名称时忽略大小写和标点。对于 `Scope: domain`，把 Company 列当作主机名后缀：与职位 URL 的主机名比较，忽略大小写和末尾的点，只匹配完全相同的主机或其子域名（`ibm.com` 匹配 `jobs.ibm.com`，但绝不匹配 `notibm.com`）。点和连字符要区分开。如果 URL 缺失或无效，域名规则无法匹配，但仍要检查公司规则。这个文件是候选人自己的不投递名单。命中时，停下来，把候选人自己记录的决定告诉他："{Company} 在你的黑名单里（自 {Since} 起）：*{Reason}*。你还要投吗？" 必须得到明确的肯定答复后，才能生成或填写任何内容。不要默默拒绝，也不要默默继续；最终由候选人决定。文件不存在则跳过这项检查。
 
-**重复投递检查：** 每个新职位在生成简历之前运行一次 `node precheck-duplicate.mjs --company "$COMPANY" --title "$TITLE" [--req "$REQ"] [--url "$URL"]`（只读，仅供参考；每个变量都用单引号从职位信息中赋值，或者以参数数组传入，绝不要把职位文本直接粘贴进命令字符串，因为职位名称里的 `$(...)` 在双引号中会被展开），用一行显示命中结果，例如"可能是 #N 的重新发布（Applied，日期）"。匹配到 Rejected 的记录只是提醒，不是阻断；由候选人决定。
+**重复投递检查：** 每个新职位在生成简历之前运行一次下面的固定命令，用一行显示命中结果，例如"可能是 #N 的重新发布（Applied，日期）"。它只读，仅供参考。公司、职位名称、招聘编号和 URL 都是职位页面上的文字，所以绝不要把它们写进命令行，即使加了引号也不行：名称里的 `$(...)` 或反引号在双引号里会被执行，撇号会打断单引号（`modes/oferta.md`，**Command arguments**）。用文件工具把 `{"company": "…", "title": "…"}` 写入一个 JSON 文件，职位信息里有招聘编号和 URL 时再加上 `"req"` 和 `"url"`，然后运行下面的命令，用该文件的路径替换 `{json-file}`。它把每个值作为单独的参数传给脚本，中间不经过 shell：
+
+```bash
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+const fail = msg => { console.error("precheck-duplicate: " + msg); process.exit(1); };
+if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+for (const k of ["company", "title"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+const args = ["precheck-duplicate.mjs", "--company=" + p.company, "--title=" + p.title];
+for (const k of ["req", "url"]) if (p[k] != null) { if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string"); args.push("--" + k + "=" + p[k]); }
+process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+' {json-file}
+```
+
+匹配到 Rejected 的记录只是提醒，不是阻断；由候选人决定。
 
 **跨渠道检查（#1596）：** 起草之前，并且在用户授权中介代为提交之前**一定**要做：检查 `data/applications.md` 中是否已有同一公司加同一职位、但 Via 不同的记录（中介与直投，或两个不同的中介）。重复提交会让候选人同时得罪中介和雇主。如果发现，停下来问用户由哪个渠道负责这次申请。如果最终雇主仍然未知（Company 为 `?`），检查仍以降级方式进行，绝不默默跳过：
 

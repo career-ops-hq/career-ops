@@ -50,7 +50,23 @@
 
 **黑名單檢查（#1742）：** 開始填寫之前，如果存在 `data/blacklist.md`，把頁面上的公司名稱和職缺 URL 都與它比對。對於 `Scope: company`（空白或不支援的 scope 也按這個處理），比對公司名稱時忽略大小寫和標點。對於 `Scope: domain`，把 Company 欄當作主機名稱的後綴：與職缺 URL 的主機名稱比較，忽略大小寫和結尾的點，只比對完全相同的主機或其子網域（`ibm.com` 符合 `jobs.ibm.com`，但絕不符合 `notibm.com`）。點和連字號要區分開。如果 URL 缺少或無效，網域規則無法比對，但仍要檢查公司規則。這個檔案是求職者自己的不投遞名單。命中時，停下來，把求職者自己記錄的決定告訴他：「{Company} 在你的黑名單裡（自 {Since} 起）：*{Reason}*。你還要投嗎？」必須得到明確的肯定答覆後，才能產生或填寫任何內容。不要默默拒絕，也不要默默繼續；最終由求職者決定。檔案不存在則跳過這項檢查。
 
-**重複投遞檢查：** 每個新職缺在產生履歷之前執行一次 `node precheck-duplicate.mjs --company "$COMPANY" --title "$TITLE" [--req "$REQ"] [--url "$URL"]`（唯讀，僅供參考；每個變數都用單引號從職缺資訊中指定，或者以參數陣列傳入，絕不要把職缺文字直接貼進命令字串，因為職缺名稱裡的 `$(...)` 在雙引號中會被展開），用一行顯示命中結果，例如「可能是 #N 的重新刊登（Applied，日期）」。比對到 Rejected 的紀錄只是提醒，不是阻擋；由求職者決定。
+**重複投遞檢查：** 每個新職缺在產生履歷之前執行一次下面的固定命令，用一行顯示命中結果，例如「可能是 #N 的重新刊登（Applied，日期）」。它唯讀，僅供參考。公司、職缺名稱、招募編號和 URL 都是職缺頁面上的文字，所以絕不要把它們寫進命令列，即使加了引號也不行：名稱裡的 `$(...)` 或反引號在雙引號裡會被執行，撇號會打斷單引號（`modes/oferta.md`，**Command arguments**）。用檔案工具把 `{"company": "…", "title": "…"}` 寫入一個 JSON 檔案，職缺資訊裡有招募編號和 URL 時再加上 `"req"` 和 `"url"`，然後執行下面的命令，用該檔案的路徑取代 `{json-file}`。它把每個值當作單獨的參數傳給腳本，中間不經過 shell：
+
+```bash
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+const fail = msg => { console.error("precheck-duplicate: " + msg); process.exit(1); };
+if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+for (const k of ["company", "title"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+const args = ["precheck-duplicate.mjs", "--company=" + p.company, "--title=" + p.title];
+for (const k of ["req", "url"]) if (p[k] != null) { if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string"); args.push("--" + k + "=" + p[k]); }
+process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+' {json-file}
+```
+
+比對到 Rejected 的紀錄只是提醒，不是阻擋；由求職者決定。
 
 **跨管道檢查（#1596）：** 起草之前，並且在使用者授權仲介代為送出之前**一定**要做：檢查 `data/applications.md` 中是否已有同一公司加同一職缺、但 Via 不同的紀錄（仲介與直接投遞，或兩個不同的仲介）。重複送出會讓求職者同時得罪仲介和雇主。如果發現，停下來問使用者由哪個管道負責這次應徵。如果最終雇主仍然未知（Company 為 `?`），檢查仍以降級方式進行，絕不默默跳過：
 
