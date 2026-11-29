@@ -40,7 +40,8 @@ All User Layer files (such as `cv.md`, `config/profile.yml`, `modes/_profile.md`
 ### Data Root Resolution Order:
 1. **Environment Variables**: Check if `CAREER_OPS_ROOT` or `CAREER_OPS_DATA_DIR` is set. If set, use its value (resolved relative to the repository root if it is a relative path).
 2. **Marker File**: If no environment variable is set, check for a `.career-ops-data` file in the repository root. If it exists and contains a non-empty path, use its value (resolved relative to the repository root if it is a relative path).
-3. **Repository Default**: If neither is set, fall back to the repository root directory as the Data Root.
+3. **Plugin Install Default**: If neither is set and the code runs from a Claude Code plugin install copy, use `~/career-ops-data` (see `docs/CLAUDE_PLUGIN.md`).
+4. **Repository Default**: Otherwise, fall back to the repository root directory as the Data Root.
 
 ### Tracker Path Resolution Order:
 * **Explicit override**: If `CAREER_OPS_TRACKER` is set as an environment variable, use it as the absolute path to the tracker file (resolved relative to the repository root if it is a relative path).
@@ -94,7 +95,7 @@ Decide the Global Score once from these dimensions, applying the user's own scor
 |------|-------|------------------|------------------------|
 | Strong apply | 4.5 to 5.0 | Apply | Apply |
 | Apply | 4.0 to 4.4 | Apply | Apply. Ethical Use in AGENTS.md draws this line at 4.0 |
-| Maybe | 3.0 to 3.9 | Consider | Do not apply unless the user names a reason. Triage still writes the full evaluation at 3.5 and above |
+| Maybe | 3.0 to 3.9 | Consider | Do not apply unless the user names a reason. Triage still writes the full evaluation at or above the triage PASS line (below) |
 | Skip | below 3.0 | Skip | Do not apply |
 
 The same file names the other gates, so they cannot drift from this table:
