@@ -1004,7 +1004,7 @@ export function resolveEarlyStopMs(effectiveAfter, maxAgeDays, now = Date.now())
 // (before is treated as end-of-day). A job with no postedAt passes — same
 // "don't penalize missing data" convention as buildPostingAgeFilter — unless
 // its `minAgeDays` lower bound means it was posted before the after-bound.
-export function buildPostedDateFilter(afterIso, beforeIso, now = Date.now()) {
+export function buildPostedDateFilter(afterIso, beforeIso, now) {
   const afterMs = afterIso ? Date.parse(afterIso) : NaN;
   const beforeMs = beforeIso ? Date.parse(`${beforeIso}T23:59:59.999Z`) : NaN;
   const hasAfter = Number.isFinite(afterMs);
@@ -1012,9 +1012,9 @@ export function buildPostedDateFilter(afterIso, beforeIso, now = Date.now()) {
   if (!hasAfter && !hasBefore) return () => true;
   return (postedAt, minAgeDays) => {
     if (typeof postedAt !== 'number' || !Number.isFinite(postedAt)) {
-      // The newest date the posting could carry. `now` is taken after the
-      // board was read, so it errs toward keeping the posting.
-      const latest = Number.isFinite(minAgeDays) ? now - minAgeDays * 86_400_000 : Infinity;
+      // Use the filtering time by default, after the board was read, so the
+      // latest possible posting date errs toward keeping the posting.
+      const latest = Number.isFinite(minAgeDays) ? (now ?? Date.now()) - minAgeDays * 86_400_000 : Infinity;
       return !(hasAfter && latest < afterMs);
     }
     if (hasAfter && postedAt < afterMs) return false;

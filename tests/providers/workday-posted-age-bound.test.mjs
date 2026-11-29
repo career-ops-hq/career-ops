@@ -70,6 +70,22 @@ try {
     const got = buildPostedDateFilter(after, null, NOW)(undefined, 30);
     if (got === expected) pass(label); else fail(`${label} (after=${after}): got ${got}`);
   }
+  const realNow = Date.now;
+  try {
+    Date.now = () => Date.parse('2026-11-20T23:59:00Z');
+    const startTime = Date.now();
+    const matchesDate = buildPostedDateFilter('2026-10-22', null);
+    const matchesDateAtStart = buildPostedDateFilter('2026-10-22', null, startTime);
+    Date.now = () => Date.parse('2026-11-21T00:00:00Z');
+    if (stale && matchesDate(stale.postedAt, stale.minAgeDays) &&
+        !matchesDateAtStart(stale.postedAt, stale.minAgeDays)) {
+      pass('--posted-after keeps a possible boundary match when the board is read after UTC midnight');
+    } else {
+      fail('--posted-after did not distinguish the filtering time from the injected scan start time');
+    }
+  } finally {
+    Date.now = realNow;
+  }
   if (buildPostedDateFilter(null, '2026-10-01', NOW)(undefined, 30) === true) {
     pass('--posted-before alone keeps an undated 30+ day posting (the bound says nothing about the upper side)');
   } else {
