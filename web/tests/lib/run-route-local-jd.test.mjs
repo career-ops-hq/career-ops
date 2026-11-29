@@ -139,3 +139,25 @@ test("a URL input is unchanged: prefetched, then fetched by URL", async (t) => {
   assert.ok(prompt.includes(JSON.stringify({ url })));
   assert.doesNotMatch(prompt, /jd_reference|\(pasted\)/);
 });
+
+test("a plain PDF or HTML capture reference keeps its existing path: it is the run input, as before #7854", async (t) => {
+  for (const input of ["local:jds/2026-01-05_acme_engineer_0123456789ab.pdf", "local:jds/acme-role.html"]) {
+    fixture(t);
+    const { status } = await run(input);
+    assert.equal(status, 200, input);
+    assert.deepEqual(globalThis.__localJdPrefetches, [input], "the prefetch sees it, as it did before");
+    const prompt = promptOf(globalThis.__localJdLaunches[0]);
+    assert.ok(prompt.includes(JSON.stringify({ url: input })), "the reference is the input, unchanged");
+    assert.doesNotMatch(prompt, /posting_text|\(pasted\)/);
+  }
+});
+
+test("an unsafe PDF or HTML reference is still refused before any worker", async (t) => {
+  for (const input of ["local:jds/../cv.pdf", "local:jds/sub/x.pdf", "local:jds/x y.html"]) {
+    fixture(t);
+    const { status, body } = await run(input);
+    assert.equal(status, 400, input);
+    assert.match(JSON.parse(body).error, /No AI run was started\./);
+    assert.deepEqual(globalThis.__localJdLaunches, [], input);
+  }
+});

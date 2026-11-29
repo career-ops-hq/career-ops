@@ -21,7 +21,7 @@ import { createReportEnvelopeFilter } from "@/lib/report-envelope.mjs";
 import { persistEvaluation, evaluateRunOutcome, evaluationOutcomeEvent } from "@/lib/report-persist.mjs";
 import { buildPrompt, isShellSafeCompanyName } from "@/lib/run-prompts.mjs";
 import { isTruncatedJd, prefetchJd } from "@/lib/jd-prefetch.mjs";
-import { isLocalInput, readLocalJd } from "@/lib/jd-local.mjs";
+import { isLocalInput, isWorkerReadLocalCapture, readLocalJd } from "@/lib/jd-local.mjs";
 import { runCoreCli } from "@/lib/core-cli";
 import { parseCoverRequest } from "@/lib/cover-brief.mjs";
 import { capabilitiesFor } from "@/lib/worker-capabilities.mjs";
@@ -153,10 +153,11 @@ export async function POST(req: Request) {
 
   // A pasted job description is evaluated from its archive under jds/ (#7854):
   // the text is read here, behind the reference and file checks in
-  // jd-local.mjs, and handed to the worker inline, so nothing is fetched. Any
-  // other `local:` input is refused before a worker or a tracker guard exists,
-  // never passed on for the worker to resolve.
-  const localJd = kind === "evaluate" && isLocalInput(input) ? readLocalJd(careerOpsRoot(), input) : null;
+  // jd-local.mjs, and handed to the worker inline, so nothing is fetched. A
+  // plain PDF or HTML capture reference keeps its existing path: it is the run
+  // input, and the worker reads that file itself, as before. Any other `local:`
+  // input is refused before a worker or a tracker guard exists.
+  const localJd = kind === "evaluate" && isLocalInput(input) && !isWorkerReadLocalCapture(input) ? readLocalJd(careerOpsRoot(), input) : null;
   if (localJd && !localJd.ok) {
     return Response.json({ error: localJd.error }, { status: 400 });
   }

@@ -277,6 +277,29 @@ test('findPastedCapture ignores symlinks and directories that carry the identity
   assert.equal(findPastedCapture(path.join(root, 'missing'), id), null);
 });
 
+test('a pipeline row naming a path outside jds/ is never reused as the archive name', async () => {
+  const id = pastedIdentity(JD);
+  for (const evil of [`2026-11-01_x/../../ESCAPED_${id}.md`, `2026-11-01_x/y_${id}.md`, `2026-11-01_x..y_${id}.md`, `2026-11-01_x\\y_${id}.md`]) {
+    const root = scratch(`# Pipeline\n\n## Pending\n\n- [ ] ${JD_REF_PREFIX}${evil} | A | B\n\n## Processed\n`);
+    const result = await paste(root, { pipeline: false });
+    assert.equal(result.ok, true, evil);
+    assert.equal(path.dirname(result.capture), path.join(root, 'jds'), evil);
+    assert.deepEqual(jds(root), [pastedCaptureName({ company: 'Fixture Labs', role: 'Senior Platform Engineer', date: '2026-11-20', text: JD })], evil);
+    assert.deepEqual(readdirSync(root).sort(), ['data', 'jds'], `${evil}: nothing written beside jds/`);
+    assert.deepEqual(readdirSync(path.dirname(root)).filter((n) => n.startsWith('ESCAPED')), [], `${evil}: nothing written above the data root`);
+  }
+});
+
+test('a pipeline row naming a file too long to write is not reused, so the paste still saves', async () => {
+  const id = pastedIdentity(JD);
+  for (const long of [`2026-11-01_${'x'.repeat(220)}_${id}.md`, `2026-11-01_${'語'.repeat(70)}_${id}.md`]) {
+    const root = scratch(`# Pipeline\n\n## Pending\n\n- [ ] ${JD_REF_PREFIX}${long} | A | B\n\n## Processed\n`);
+    const result = await paste(root, { pipeline: false });
+    assert.equal(result.ok, true, `${Buffer.byteLength(long)} bytes: ${result.error}`);
+    assert.deepEqual(jds(root), [pastedCaptureName({ company: 'Fixture Labs', role: 'Senior Platform Engineer', date: '2026-11-20', text: JD })]);
+  }
+});
+
 // --- URL captures unchanged ----------------------------------------------------
 
 test('URL captures keep their row shape and never get a local:jds reference', async () => {

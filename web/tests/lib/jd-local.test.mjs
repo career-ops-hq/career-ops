@@ -7,9 +7,10 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isLocalInput, MAX_LOCAL_JD_BYTES, readLocalJd } from "../../src/lib/jd-local.mjs";
+import { isLocalInput, isWorkerReadLocalCapture, MAX_LOCAL_JD_BYTES, readLocalJd } from "../../src/lib/jd-local.mjs";
 
 const sandbox = mkdtempSync(join(tmpdir(), "co-jd-local-"));
 after(() => rmSync(sandbox, { recursive: true, force: true }));
@@ -112,4 +113,32 @@ test("binary content and a too-short file are refused", () => {
 test("isLocalInput claims every local: input, so none of them is ever fetched", () => {
   for (const input of ["local:jds/a.md", "LOCAL:jds/a.md", "  local:../../etc/passwd", "local:"]) assert.equal(isLocalInput(input), true, input);
   for (const input of ["https://example.com/job", "Acme Senior Engineer", "", null, undefined, 3]) assert.equal(isLocalInput(input), false, String(input));
+});
+
+test("a FIFO named like a capture is refused at once, without waiting for a writer", (t) => {
+  if (process.platform === "win32") return t.skip("no FIFOs on Windows");
+  const r = root();
+  const made = spawnSync("mkfifo", [join(r, "jds", "pipe.md")]);
+  if (made.error || made.status !== 0) return t.skip("mkfifo unavailable");
+  // In a child, with a deadline: a blocking open would stall this process too.
+  const reader = new URL("../../src/lib/jd-local.mjs", import.meta.url).href;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e",
+    `const { readLocalJd } = await import(${JSON.stringify(reader)}); console.log(JSON.stringify(readLocalJd(${JSON.stringify(r)}, "local:jds/pipe.md")));`,
+  ], { encoding: "utf8", timeout: 10_000 });
+  assert.equal(child.signal, null, "the read returned instead of blocking on the FIFO");
+  const result = JSON.parse(child.stdout);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /not a regular file/);
+});
+
+test("isWorkerReadLocalCapture keeps plain PDF and HTML captures on their existing path, and nothing else", () => {
+  for (const input of ["local:jds/2026-01-05_acme_engineer_0123456789ab.pdf", "local:jds/acme-role.html", "local:jds/Société_rôle.pdf"]) {
+    assert.equal(isWorkerReadLocalCapture(input), true, input);
+  }
+  for (const input of [
+    "local:jds/../cv.pdf", "local:jds/sub/x.pdf", "local:jds/a..b.pdf", "local:jds/.hidden.pdf", "local:jds/x.pdf\n", " local:jds/x.pdf",
+    "LOCAL:jds/x.pdf", "local:jds/x.md", "local:jds/x.txt", "local:jds/x.exe", "local:jds/x y.pdf", "local:data/x.pdf", `local:jds/${"a".repeat(300)}.pdf`, null,
+  ]) {
+    assert.equal(isWorkerReadLocalCapture(input), false, String(input));
+  }
 });

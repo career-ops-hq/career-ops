@@ -77,6 +77,9 @@ test("the paste form never starts a worker for Add to pipeline, and evaluates on
   assert.match(src, /if \(evaluate\) \{[\s\S]*?startJob\(\{ \.\.\.labels, kind: "evaluate", input: result\.reference/);
   assert.equal((src.match(/startJob\(/g) || []).length, 1, "one start, inside the evaluate branch");
   assert.match(src, /readOnly=\{busy\}/);
+  assert.match(src, /aria-disabled=\{busy \|\| undefined\}/, "the buttons stay focusable while a save runs");
+  assert.doesNotMatch(src, /disabled=\{busy\}/);
+  assert.match(src, /aria-invalid=\{textInvalid \|\| undefined\}/, "only an error about the text marks the box invalid");
   assert.match(src, /aria-invalid/);
   assert.match(src, /textRef\.current\?\.focus\(\)/, "a refused paste puts focus back on the text");
 });

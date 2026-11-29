@@ -310,7 +310,6 @@ export function pastedIdentity(text) {
   return createHash('sha256').update(normalizePastedText(text), 'utf8').digest('hex').slice(0, 16);
 }
 
-/** The capture filename for a pasted JD: the URL capture's grammar with the text's identity. */
 /**
  * The Inbox row for a pasted job description. Labels are optional, so trailing
  * empty cells are left off rather than written as a dangling "| " (a URL row
@@ -327,6 +326,7 @@ export function pastedRow(reference, company, role) {
   return `- [ ] ${cells.join(' | ')}`;
 }
 
+/** The capture filename for a pasted JD: the URL capture's grammar with the text's identity. */
 export function pastedCaptureName({ company, role, date, text }) {
   assertCaptureDate(date);
   const c = captureSlug(company) || 'unknown';
@@ -342,7 +342,20 @@ function assertCaptureDate(date) {
   }
 }
 
-const PASTED_NAME = /^\d{4}-\d{2}-\d{2}_.+_([0-9a-f]{16})\.md$/u;
+// One plain file name directly under jds/, in the alphabet the web reader's
+// isJdRef accepts. A name read back from pipeline.md is joined to jds/ and
+// written to, so a row naming another folder ("x/../../…") must not match.
+const PASTED_NAME = /^\d{4}-\d{2}-\d{2}_[\p{L}\p{M}\p{N}._-]+_([0-9a-f]{16})\.md$/u;
+// A name this writer makes is at most about 150 bytes. The temporary file
+// beside it adds about 50, and file systems stop at 255 bytes a name, so a
+// longer name from a hand-edited row would fail every later paste of the text.
+const MAX_PASTED_NAME_BYTES = 200;
+
+/** The text identity a capture file name carries, or null when it is not a plain pasted-capture name. */
+function pastedNameIdentity(name) {
+  if (name.includes('..') || Buffer.byteLength(name, 'utf8') > MAX_PASTED_NAME_BYTES) return null;
+  return PASTED_NAME.exec(name)?.[1] ?? null;
+}
 
 /**
  * The capture already written for this identity, if any: a regular file (never
@@ -357,7 +370,7 @@ export function findPastedCapture(jdsDir, identity) {
     return null;
   }
   const hits = entries
-    .filter((name) => PASTED_NAME.exec(name)?.[1] === identity)
+    .filter((name) => pastedNameIdentity(name) === identity)
     .filter((name) => lstatSync(path.join(jdsDir, name), { throwIfNoEntry: false })?.isFile() === true)
     .sort();
   return hits[0] ?? null;
@@ -372,7 +385,7 @@ function pastedRowName(pipelineText, identity) {
     const cell = (cells[index] || '').trim().replace(/^~~/, '').replace(/~~$/, '');
     if (!cell.startsWith(JD_REF_PREFIX)) continue;
     const name = cell.slice(JD_REF_PREFIX.length);
-    if (PASTED_NAME.exec(name)?.[1] === identity) return name;
+    if (pastedNameIdentity(name) === identity) return name;
   }
   return null;
 }

@@ -7,11 +7,15 @@
  *
  *   1. isJdRef: one path segment under jds/, a safe character set, .md or .txt.
  *      Traversal, separators, dot files and every other scheme stop here.
- *   2. The file is opened with O_NOFOLLOW where the platform has it, and the
- *      open handle is what gets checked: a symlink, a directory or a device is
- *      refused, and swapping the path after the check changes nothing.
+ *   2. The file is opened with O_NOFOLLOW where the platform has it, and
+ *      O_NONBLOCK, so a FIFO planted under jds/ cannot hold the open (and the
+ *      server's event loop) waiting for a writer. The open handle is what gets
+ *      checked: a symlink, a directory, a FIFO or a device is refused, and
+ *      swapping the path after the check changes nothing.
  *   3. The file's real path must sit directly in the real jds/ directory, the
- *      backstop for a platform where the open could not refuse a link.
+ *      backstop for a platform where the open could not refuse a link. jds/
+ *      itself may be a symlink the user made: it is followed, the same as the
+ *      capture writer follows it, so a reference reads what was written there.
  *   4. Size is capped before the read, so a planted multi-gigabyte file costs a
  *      stat, not the server's memory.
  *
@@ -32,6 +36,7 @@ export const MAX_LOCAL_JD_BYTES = MAX_JD_CHARS * 4 + 16 * 1024;
 export const MIN_LOCAL_JD_CHARS = 200;
 
 const NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+const NONBLOCK = fs.constants.O_NONBLOCK ?? 0;
 
 /**
  * @param {string} dataRoot the resolved data root (careerOpsRoot())
@@ -53,7 +58,7 @@ export function readLocalJd(dataRoot, ref) {
 
   let fd;
   try {
-    fd = fs.openSync(file, fs.constants.O_RDONLY | NOFOLLOW);
+    fd = fs.openSync(file, fs.constants.O_RDONLY | NOFOLLOW | NONBLOCK);
   } catch (err) {
     const code = /** @type {NodeJS.ErrnoException} */ (err).code;
     if (code === "ENOENT") return { ok: false, error: `The saved job description ${reference} is missing. Paste it again. No AI run was started.` };
@@ -96,4 +101,17 @@ export function readLocalJd(dataRoot, ref) {
 /** Is this run input meant as a local reference at all? Anything `local:` is decided here, never fetched. */
 export function isLocalInput(input) {
   return typeof input === "string" && /^local:/i.test(input.trim());
+}
+
+const WORKER_READ_CAPTURE = /^local:jds\/[\p{L}\p{N}][\p{L}\p{M}\p{N}._-]*\.(?:pdf|html)$/u;
+
+/**
+ * A PDF or HTML capture directly under jds/ (archive-posting.mjs, a URL
+ * capture), cited by a pipeline row. Its text is not read here: as before
+ * #7854, the reference is the run input and the evaluate mode reads the file.
+ * Only a plain one-segment name qualifies; every other `local:` input that
+ * readLocalJd cannot read is refused.
+ */
+export function isWorkerReadLocalCapture(input) {
+  return typeof input === "string" && input.length <= 250 && WORKER_READ_CAPTURE.test(input) && !input.includes("..");
 }

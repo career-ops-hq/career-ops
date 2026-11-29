@@ -20,7 +20,8 @@ export function PasteJobForm({ evaluationSections }: { evaluationSections: strin
   const [company, setCompany] = useState("");
   const [role, setRole] = useState("");
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<{ text: string; error: boolean; link: boolean } | null>(null);
+  // `field` marks an error about the text itself, so only that one sets aria-invalid.
+  const [status, setStatus] = useState<{ text: string; error: boolean; link: boolean; field?: "text" } | null>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
   const id = useId();
   const helpId = `${id}-help`;
@@ -30,7 +31,7 @@ export function PasteJobForm({ evaluationSections }: { evaluationSections: strin
     if (busy) return;
     const request = pasteCaptureRequest({ text, company, role, evaluate });
     if (!request.ok) {
-      setStatus({ text: request.error, error: true, link: false });
+      setStatus({ text: request.error, error: true, link: false, field: "text" });
       textRef.current?.focus();
       return;
     }
@@ -63,6 +64,7 @@ export function PasteJobForm({ evaluationSections }: { evaluationSections: strin
   }
 
   const invalid = status?.error === true;
+  const textInvalid = invalid && status?.field === "text";
   const field = "w-full rounded-lg border border-border bg-surface/70 px-3 py-1.5 outline-none focus:border-brand/50 placeholder:text-faint";
 
   return (
@@ -79,7 +81,7 @@ export function PasteJobForm({ evaluationSections }: { evaluationSections: strin
           rows={8}
           placeholder="Paste the whole posting: title, responsibilities, requirements, location, salary if listed."
           aria-describedby={`${helpId}${status ? ` ${statusId}` : ""}`}
-          aria-invalid={invalid || undefined}
+          aria-invalid={textInvalid || undefined}
           // Read-only while a save is in flight: its success clears the form,
           // which would otherwise erase text typed meanwhile.
           readOnly={busy}
@@ -103,9 +105,11 @@ export function PasteJobForm({ evaluationSections }: { evaluationSections: strin
         <button
           type="button"
           onClick={() => submit(false)}
-          disabled={busy}
+          // aria-disabled, not disabled: a disabled button drops keyboard focus
+          // to the page while the save runs. submit() ignores clicks meanwhile.
+          aria-disabled={busy || undefined}
           title="Saves the job description to your Inbox. No evaluation, no tokens. Evaluate it later from the Pipeline."
-          className="inline-flex items-center gap-1 rounded-full border border-border px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:border-brand/40 hover:text-brand-text disabled:opacity-60"
+          className="inline-flex items-center gap-1 rounded-full border border-border px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:border-brand/40 hover:text-brand-text aria-disabled:opacity-60"
         >
           {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Plus className="size-3.5" aria-hidden />}
           Add to pipeline
@@ -113,8 +117,8 @@ export function PasteJobForm({ evaluationSections }: { evaluationSections: strin
         <button
           type="button"
           onClick={() => submit(true)}
-          disabled={busy}
-          className="rounded-full bg-brand px-4 py-1.5 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200 disabled:opacity-60"
+          aria-disabled={busy || undefined}
+          className="rounded-full bg-brand px-4 py-1.5 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200 aria-disabled:opacity-60"
         >
           Evaluate
         </button>
