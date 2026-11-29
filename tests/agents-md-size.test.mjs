@@ -74,15 +74,12 @@ test('the router stops on dataRootError before it reads the onboarding steps', (
   assert.match(router, /reports `dataRootError`, stop[^\n]*`modes\/_onboarding\.md`/);
 });
 
-test('modes cite "Parallel fan-outs" in modes/_headless.md, where it moved', () => {
-  assert.ok(read('modes/_headless.md').includes('**Parallel fan-outs'), 'modes/_headless.md lost its "Parallel fan-outs" paragraph');
-  assert.ok(!agents.includes('Parallel fan-outs'), 'AGENTS.md has a "Parallel fan-outs" section again; update this test');
-  const citing = readdirSync(join(ROOT, 'modes'), { recursive: true })
-    .filter((f) => f.endsWith('.md') && f !== '_headless.md')
-    .map((f) => `modes/${f}`)
-    .filter((file) => read(file).includes('"Parallel fan-outs"'));
-  assert.ok(citing.length > 0, 'no mode cites "Parallel fan-outs"; drop this test');
-  for (const file of citing) {
-    assert.match(read(file), /`modes\/_headless\.md` → "Parallel fan-outs"/, `${file} cites "Parallel fan-outs" without pointing at modes/_headless.md`);
+test('every quoted AGENTS.md section a mode file cites is in AGENTS.md', () => {
+  const dangling = [];
+  for (const f of readdirSync(join(ROOT, 'modes'), { recursive: true }).filter((f) => f.endsWith('.md'))) {
+    for (const [, name] of read(`modes/${f}`).matchAll(/AGENTS\.md`?\s*(?:→|§|,)?\s*"([^"\n]{3,80})"/g)) {
+      if (!agents.includes(name)) dangling.push(`modes/${f}: "${name}"`);
+    }
   }
+  assert.deepEqual(dangling, [], 'these mode files cite AGENTS.md sections it does not contain (moved sections live in modes/_*.md)');
 });
