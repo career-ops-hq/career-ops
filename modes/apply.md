@@ -68,6 +68,7 @@ This is a reminder, not a gate — surface it and continue drafting immediately;
 2. If a URL is available, verify liveness with Playwright:
    - active posting evidence: title/role + job description or form fields + submit/apply path
    - closed posting evidence: expired/closed/no longer accepting applications, missing JD with only nav/footer, hard redirect to generic careers/search, or 404/410
+   - a Workday link ending in `/apply` that returns 404 is not closed yet: strip `/apply` and the query string, then check that listing URL, as **Workday — a direct `/apply` link can 404 while the posting is live (#6417)** under Known ATS Quirks says
 3. Compare the visible company and posting against the matched report (see **Posting identity** below).
 4. If the identity does not hold, the matched report belongs to a different application. Stop before drafting and ask:
    "The form appears to be for [visible company] — [visible role], which is not the posting in the matched report, [report company] — [report role]. Do you want me to evaluate this posting as a new one, draft answers without saving them to a report, or stop?"
@@ -143,7 +144,7 @@ If a field matches, warn the candidate BEFORE generating or filling an answer fo
 
 ## Step 5e — Fixed-term contract disclosure (#4534)
 
-Before drafting answers, read the matched report's Block G fixed-term finding and any visible JD text. If either explicitly describes the role as fixed-term — for example `18 month contract`, `6-month contract`, `fixed-term`, `fixed-term contract position`, `temporary position/role/assignment`, or `term position` — surface one reminder before the first answer:
+Before drafting answers, read the matched report's Block G fixed-term finding and any visible JD text. On the **Draft without saving** path (Step 5), read only the visible JD text: the matched report was set aside, and its Block G describes another posting. If either explicitly describes the role as fixed-term — for example `18 month contract`, `6-month contract`, `fixed-term`, `fixed-term contract position`, `temporary position/role/assignment`, or `term position` — surface one reminder before the first answer:
 
 > ℹ️ **Fixed-term role reminder:** [Render in {language.output}: quote the exact fixed-term phrase and preserve any stated duration verbatim. State that the role is explicitly time-limited, then suggest confirming renewal expectations, benefits, end-of-term/notice terms, and whether the total package reflects the finite term. If compensation comes up, say only that fixed-term roles can use different compensation structures and that current benchmarks for this market and role should be verified before choosing an anchor.]
 
@@ -216,13 +217,36 @@ tailoring that made the application relevant.
 
 1. **The bundle first, because its path needs no lookup.** An application with a
    bundle keeps its tailored CV at a path derived from the report number, the
-   company and the role, so nothing has to stay in sync for it to resolve:
-   `node application-artifacts.mjs --report {report#} --company "{company}" --role "{role}"`
-   prints every path as JSON, where `cv` → `tailored` → `html` holds the document's
+   company and the role, so nothing has to stay in sync for it to resolve. The
+   company and role are posting text, so never type them into a command line, not
+   even inside quotes: `$(...)` or a backtick in a name runs inside double quotes,
+   and an apostrophe breaks single quotes (`modes/oferta.md`, **Command arguments**).
+   Write `{"report": "{report#}", "company": "{company}", "role": "{role}"}` to a
+   JSON file with your file tool, using the report's company and role as its header
+   gives them, then run the fixed command below with that file's path in place of
+   `{json-file}`. It passes each value to the script as its own argument, with no
+   shell in between:
+
+   ```bash
+   node --input-type=module -e '
+   import { readFileSync } from "node:fs";
+   import { spawnSync } from "node:child_process";
+   const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+   const fail = msg => { console.error("application-artifacts: " + msg); process.exit(1); };
+   if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+   if (!/^[0-9]+$/.test(String(p.report))) fail("report must be a report number");
+   for (const k of ["company", "role"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+   const args = ["application-artifacts.mjs", "--report=" + p.report, "--company=" + p.company, "--role=" + p.role];
+   if (p.version != null) { if (!/^[0-9]+$/.test(String(p.version))) fail("version must be a number"); args.push("--version=" + p.version); }
+   process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+   ' {json-file}
+   ```
+
+   It prints every path as JSON, where `cv` → `tailored` → `html` holds the document's
    path, `cv/tailored/vNNN/cv.html` on disk. That is where `modes/pdf.md` writes it. Read the `.html` and not the `.pdf`: same content,
    readable directly.
 2. Several tailoring versions? The bundle keys them `v001`, `v002`, and so on. Take
-   the highest one that exists on disk, and pass it back as `--version N` when you
+   the highest one that exists on disk, and add `"version": N` to the JSON file when you
    want the other paths beside it.
 3. No bundle, so a flat `output/cv-{candidate}[-{report}]-{company}-{YYYY-MM-DD}.html`.
    `data/pdf-index.tsv` can shorten the search here, but it is a hint and not an
