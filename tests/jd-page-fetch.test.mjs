@@ -491,6 +491,16 @@ test('a prefix redirect onto a page whose JobPosting names another job is still 
   } finally { net.restore(); }
 });
 
+test('a shared tracking id does not make another job\'s JobPosting look like this posting', async () => {
+  const requested = 'https://careers.example.com/careers?jobId=4471&utm_id=campaign123';
+  const net = stubNetwork((u) => u === requested
+    ? new Response(null, { status: 302, headers: { location: 'https://careers.example.com/en/careers?jobId=4471&utm_id=campaign123' } })
+    : html(page(`<p>${BODY}</p>`, { posting: { url: 'https://careers.example.com/en/careers?jobId=4472&utm_id=campaign123' } })));
+  try {
+    assert.equal(await fetchJdFromPage(requested), null);
+  } finally { net.restore(); }
+});
+
 test('a closure banner on the page a prefix redirect lands on is this posting\'s closure', () => {
   const closed = page(`<p>${BODY}</p>`, { body: '<p>This job is no longer available.</p>' });
   assert.ok(pageClosureEvidence(closed, 'https://careers.example.com/jobs/abc123', 'https://careers.example.com/careers-home/jobs/abc123'));
