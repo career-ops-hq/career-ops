@@ -77,7 +77,13 @@ test('the router stops on dataRootError before it reads the onboarding steps', (
 test('every quoted AGENTS.md section a mode file cites is in AGENTS.md', () => {
   const dangling = [];
   for (const f of readdirSync(join(ROOT, 'modes'), { recursive: true }).filter((f) => f.endsWith('.md'))) {
-    for (const [, name] of read(`modes/${f}`).matchAll(/AGENTS\.md`?\s*(?:→|§|,)?\s*"([^"\n]{3,80})"/g)) {
+    const text = read(`modes/${f}`);
+    // AGENTS.md → "X", AGENTS.md, section "X", and "X" in AGENTS.md (one connector word, any language)
+    const cited = [
+      ...text.matchAll(/AGENTS\.md`?\s*(?:→|§|,)?\s*(?:\p{L}+\s+)?"([^"\n]{3,80})"/gu),
+      ...text.matchAll(/"([^"\n]{3,80})"\s+\p{L}+\s+`?AGENTS\.md/gu),
+    ];
+    for (const [, name] of cited) {
       if (!agents.includes(name)) dangling.push(`modes/${f}: "${name}"`);
     }
   }
