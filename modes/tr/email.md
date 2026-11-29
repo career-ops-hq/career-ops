@@ -196,6 +196,7 @@ Taslaktan önce eksik olanları sor:
 3. **Neler denendi:** başka tarayıcı, başka cihaz, başka saat aralıkları, oturum temizleme, bekleyip yeniden deneme.
 4. **Süre baskısı:** değerlendirme penceresi, planlama son tarihi, ilanın kapanış tarihi.
 5. **Adayın görebildiği iletişim adresleri:** önceki e-posta yazışmaları, ATS bildirimlerinin göndericisi, ilandaki veya kariyer sayfasındaki adresler.
+6. **Ekran görüntüsü var mı:** adayın hatanın ekran görüntüsünü alıp almadığı.
 
 ### Taslak yapısı
 
@@ -215,7 +216,7 @@ Hata açıklamasına şunları ekle:
 - Denemelerin zaman damgası + saat dilimi
 - Adım ve tam hata davranışı (varsa hata metni birebir)
 - Neler denendiği
-- "İstenirse ekran görüntüsü paylaşabilirim": bundan bahset, istenmeden asla ekleme
+- "İstenirse ekran görüntüsü paylaşabilirim": yalnızca aday bir ekran görüntüsü olduğunu doğruladıysa bundan bahset; istenmeden asla ekleme
 
 ### İletişim önceliklendirmesi: en az yanlış adresi seçmek
 
@@ -257,8 +258,8 @@ I'm partway through the application process for {Role} ({REQ-ID}) and hit a
 technical issue I can't get past: {broken step} fails on every attempt.
 {Exact observed behavior — quote error text verbatim only if one exists;
 otherwise describe what happens: the page reloads, keeps spinning, shows no
-slots} (tried {date + time + timezone}, {what was retried}). A screenshot is
-available if useful.
+slots} (tried {date + time + timezone}, {what was retried}). {Only when the
+candidate has one: A screenshot is available if useful.}
 
 Could someone schedule the interview manually? Happy to take any slot that
 works for the team.
@@ -407,8 +408,8 @@ Telefon: +1-555-0123
    - `Source: report {NNN}` veya `Source: pasted JD`
    - Varyant
    - Dil
-2. Devre dışı bırakılmadıkça ek kontrol listesi
+2. Ek kontrol listesi (devre dışı bırakıldıysa veya varyant `process_stuck` ya da `confirmed_time_noshow` ise atla, bkz. Adım 2)
 3. Konu ve e-posta gövdesi
 4. Eksik girdileri veya varsayımları belirten tek satırlık bir not
 
-Kullanıcı taslağı kaydetmeyi açıkça istemedikçe hiçbir dosya yazma.
+Kullanıcı taslağı kaydetmeyi açıkça istemedikçe hiçbir dosya yazma. Tek istisna, Adım 1'deki Writing Style kalibrasyonudur; o `modes/_profile.md` dosyasını yazar.

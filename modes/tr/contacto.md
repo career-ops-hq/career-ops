@@ -16,7 +16,7 @@ Bu modun aynı persona motorunu (İK / İşe alım uzmanı → kesin gereksiniml
 0. **Soğuk aramadan önce sıcak bir bağlantı var mı bak (#4691).** Herhangi bir WebSearch'ten önce `data/contacts.tsv` üzerinde `node contact-lookup.mjs --company "{company}" --summary` çalıştır. Bu, kayıtlı kişiler rehberidir: önceki bir `contacto` çalıştırması veya daha önceki, *farklı bir rol* için yapılmış bir başvurudaki `add` tarafından yazılır. Oradaki gerçek bir önceki ilişki, soğuk bir aramadan her zaman daha değerlidir.
 
    - **Bir veya daha fazla eşleşme dönerse:** arama yapmadan önce bunları adaya göster; her birinin adını, unvanını ve onu bu şirkete hangi takipçi #/önceki rolün bağladığını söyle (örn. "Takipçi #042'den kayıtlı Jane Doe (Eng Manager) zaten var; Mart'ta SWE rolü için seninle mülakat yapmıştı. Soğuk arama yerine bu yeni rol için içeriden referans istemek üzere ona ulaşmak ister misin?"). Birden fazla eşleşme varsa her birini kısaca listele ve adayın seçmesine ya da "soğuk ara" demesine izin ver.
-     - Aday evet derse → 1. adımı tamamen atla, kişi türünü **İçeriden Referans (Internal Referral)** olarak ayarla (bkz. 2. adım) ve o personayla 4. adıma geç.
+     - Aday evet derse → 1. adımı tamamen atla ve bu kişiyle gerçek bir önceki etkileşimi (bir mülakat, gerçek bir konuşma) olup olmadığını sor. Olduysa kişi türünü **İçeriden Referans (Internal Referral)** olarak ayarla (bkz. 2. adım). Olmadıysa kişiyi 2. adımda her zamanki gibi sınıflandır: şirket eşleşmesi tek başına bir ilişki değildir (bkz. 7. adım). Ardından o personayla 4. adıma geç.
      - Aday reddederse veya farklı/yeni bir kişi isterse → normal şekilde 1. adıma devam et. Buradaki hiçbir şey 1. adımın davranışını değiştirmez.
    - **Eşleşme yoksa** (boş `data/contacts.tsv` veya bu şirket için satır yok): ek bir şey söyleme, doğrudan 1. adıma geç. Bu kontrol eşleşme olmadığında sessizdir; akışı durdurmak için bir neden değildir.
 
@@ -54,7 +54,7 @@ Bu modun aynı persona motorunu (İK / İşe alım uzmanı → kesin gereksiniml
    ### İş Arkadaşı (Peer - referans)
    - **1. Cümle (İlgi)**: Çalışmalarına içten bir atıf -- blog yazısı, sunum, açık kaynak projesi veya yayın
    - **2. Cümle (Bağlantı)**: Adayın aynı alanda yaptığı bir şey (iş talebi DEĞİL)
-   - **3. Cümle (Eylem Çağrısı / CTA)**: "[Şirket]'te benzer sorunlar üzerinde çalışıyorum, [konu] hakkındaki düşüncelerinizi duymayı çok isterim"
+   - **3. Cümle (Eylem Çağrısı / CTA)**: "Son çalışmalarımda benzer sorunlar üzerinde çalışıyorum, [konu] hakkındaki düşüncelerinizi duymayı çok isterim"
    - **Not**: İş İSTEME. Referans, sohbet akıcı bir şekilde ilerlerse doğal olarak gerçekleşir.
 
    ### Görüşmeci (Mülakat öncesi)
