@@ -220,7 +220,13 @@ test("finds Kimi on PATH like every other runtime", (t) => {
   fs.writeFileSync(exe, "");
   fs.chmodSync(exe, 0o755);
   assert.ok(home);
-  assert.equal(resolveCli("kimi")?.binPath, exe);
+  // PATHEXT lists ".EXE", so Windows resolves "kimi.EXE"; extensions are case-insensitive there.
+  const actual = resolveCli("kimi")?.binPath;
+  assert.ok(actual);
+  assert.equal(
+    process.platform === "win32" ? actual.toLowerCase() : actual,
+    process.platform === "win32" ? exe.toLowerCase() : exe,
+  );
 });
 
 test("reports Kimi as unavailable when the binary is missing", (t) => {
