@@ -81,6 +81,16 @@ try {
   writeFileSync(join(bin, 'curl'), `#!/bin/sh\ncase "$*" in *releases/latest*) printf '{"tag_name":"%s"}' "$(cat '${tagFile}')";; *) exit 22;; esac\n`);
   chmodSync(join(bin, 'curl'), 0o755);
 
+  // A matching apply ends in refreshDependencies(): a real `npm install` and
+  // `npx playwright install chromium`. Shadow both with stubs that succeed, so
+  // this test never installs packages or downloads Chromium. A Chromium left in
+  // the shared cache makes the browser suites that skip when it is missing run
+  // instead, on machines that lack their fonts.
+  for (const tool of ['npm', 'npx']) {
+    writeFileSync(join(bin, tool), '#!/bin/sh\nexit 0\n');
+    chmodSync(join(bin, tool), 0o755);
+  }
+
   const env = {
     ...gitEnv,
     PATH: `${bin}:${process.env.PATH}`,
