@@ -32,7 +32,7 @@
   "devDependencies": {
     "@tailwindcss/postcss": "^4.2.2",
     "@types/js-yaml": "^4.0.9",
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.3.0",
     "postcss": "^8.5.18",
