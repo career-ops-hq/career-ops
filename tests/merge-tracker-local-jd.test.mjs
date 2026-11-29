@@ -84,7 +84,7 @@ test('the same pasted posting evaluated twice more still updates one row', (t) =
   assert.equal(merge(env, { num: 2, notes: `; JD: ${REF_A}` }).length, 1);
   const rows = merge(env, { num: 3, notes: `; JD: ${REF_A}` });
   assert.equal(rows.length, 1, rows.join('\n'));
-  assert.match(rows[0], new RegExp(`JD: ${REF_A.replace(/[.]/g, '\\.')}\\. Re-eval`), 'the note did read with a period after the name');
+  assert.ok(rows[0].includes(`JD: ${REF_A}. Re-eval`), `the note did read with a period after the name:\n${rows[0]}`);
 });
 
 test('a period after the name does not make two different references equal', (t) => {
