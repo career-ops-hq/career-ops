@@ -11,6 +11,8 @@ import { runCoreCli, runSetStatus } from "@/lib/core-cli";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { acquireDirLock } from "@/lib/core/dir-lock.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
+import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
+import { parseApplications } from "@/lib/tracker-table.mjs";
 import { isRealISODate, localISODate } from "@/lib/followups";
 import { atomicWriteWithBackup } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
@@ -27,7 +29,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 const MAX_INPUT = 100_000;
-const yamlDocumentPath = path.join(resolveCodeRoot(process.cwd(), process.env), "lib", "yaml-document.mjs");
+const codeRoot = resolveCodeRoot(process.cwd(), process.env);
+const yamlDocumentPath = path.join(codeRoot, "lib", "yaml-document.mjs");
 const requireRootModule = createRequire(pathToFileURL(yamlDocumentPath));
 const { loadYaml } = requireRootModule(yamlDocumentPath) as { loadYaml: (text: string) => unknown };
 
@@ -133,6 +136,28 @@ export function hasKitMarker(notes: string, id: string): boolean {
   return segments.includes(target);
 }
 
+type TrackerRow = {
+  number: number;
+  company: string;
+  role: string;
+  report: string;
+  notes: string;
+};
+
+function readTrackerRows(root: string): TrackerRow[] {
+  const trackerPath = resolveTrackerPath(root);
+  const content = fs.existsSync(trackerPath) ? fs.readFileSync(trackerPath, "utf8") : "";
+  return parseApplications(content, root, codeRoot)
+    .map((row) => ({
+      number: Number.parseInt(row.n, 10),
+      company: row.company || "",
+      role: row.role || "",
+      report: row.report || "",
+      notes: row.notes || "",
+    }))
+    .filter((row) => Number.isFinite(row.number));
+}
+
 export function loadProfileData() {
   const profilePath = getProfilePath(careerOpsRoot());
   try {
@@ -185,25 +210,15 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   const appsPath = path.join(root, "data", "applications.md");
 
   const defaultHeader = "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n";
-  const content = fs.existsSync(appsPath) ? fs.readFileSync(appsPath, "utf8") : defaultHeader;
-  const lines = content.split(/\r?\n/);
-  const rows: { index: number; parts: string[]; number: number }[] = [];
+  const rows = readTrackerRows(root);
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line.startsWith("|")) continue;
-    const parts = line.split("|").slice(1, -1).map((cell) => cell.trim());
-    const number = Number.parseInt(parts[0], 10);
-    if (!Number.isFinite(number) || parts.length < 8) continue;
-    rows.push({ index: i, parts, number });
-  }
-
-  const identityMatches = rows.filter(({ parts }) => hasKitMarker(parts[8], kit.id));
+  const identityMatches = rows.filter(({ notes }) => hasKitMarker(notes, kit.id));
   if (identityMatches.length > 1) throw new Error(`Ambiguous application-kit identity: ${kit.id}`);
-  const roleMatches = rows.filter(({ parts }) => identityValue(parts[2]) === companyKey && identityValue(parts[3]) === roleKey);
+  const roleMatches = rows.filter(({ company: rowCompany, role: rowRole }) =>
+    identityValue(rowCompany) === companyKey && identityValue(rowRole) === roleKey);
   if (identityMatches.length === 1) {
     const match = identityMatches[0];
-    if (identityValue(match.parts[2]) !== companyKey || identityValue(match.parts[3]) !== roleKey) {
+    if (identityValue(match.company) !== companyKey || identityValue(match.role) !== roleKey) {
       throw new Error(`Application-kit identity conflicts with tracker row: ${kit.id}`);
     }
   } else if (roleMatches.length > 1) {
@@ -214,7 +229,7 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
 
   if (selected) {
     const rowNum = selected.number;
-    const reportLink = selected.parts[7] || "";
+    const reportLink = selected.report;
 
     const statusRes = await runSetStatus([
       "--row",
@@ -285,16 +300,10 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
       fs.writeFileSync(appsPath, defaultHeader, "utf8");
     }
 
-    const operations = [
+    writeAtomicBatch([
       { path: reportPath, content: reportContent },
       { path: tsvPath, content: tsvContent },
-    ];
-    if (kitFile) {
-      kit.trackerNum = rowNum;
-      kit.reportLink = reportLink;
-      operations.push({ path: kitFile, content: `${JSON.stringify(kit, null, 2)}\n` });
-    }
-    writeAtomicBatch(operations);
+    ]);
 
     // Merge through canonical merge-tracker
     const mergeRes = await runCoreCli("merge-tracker", []);
@@ -302,12 +311,24 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
       throw new Error(`merge-tracker failed: ${mergeRes.stderr || mergeRes.stdout}`);
     }
 
+    const mergedRows = readTrackerRows(root).filter(({ notes }) => hasKitMarker(notes, kit.id));
+    if (mergedRows.length !== 1) {
+      throw new Error(`merge-tracker did not produce a unique tracker row for application kit: ${kit.id}`);
+    }
+    const trackerRowNum = mergedRows[0].number;
+
+    kit.trackerNum = trackerRowNum;
+    kit.reportLink = reportLink;
+    if (kitFile) {
+      writeAtomicBatch([{ path: kitFile, content: `${JSON.stringify(kit, null, 2)}\n` }]);
+    }
+
     await releaseReservation();
 
     // Transition status to Applied through canonical set-status
     const statusRes = await runSetStatus([
       "--row",
-      String(rowNum),
+      String(trackerRowNum),
       "Applied",
       "--note",
       marker,
@@ -319,10 +340,10 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
       "--json",
     ]);
     if (statusRes.code !== 0) {
-      throw new Error(`set-status failed for row #${rowNum}: ${statusRes.stderr || statusRes.stdout}`);
+      throw new Error(`set-status failed for row #${trackerRowNum}: ${statusRes.stderr || statusRes.stdout}`);
     }
 
-    return { rowNum, reportLink };
+    return { rowNum: trackerRowNum, reportLink };
   } catch (err) {
     await releaseReservation();
     throw err;

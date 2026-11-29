@@ -306,3 +306,71 @@ test("withKitLock serializes concurrent updates", async () => {
   assert.deepEqual(executionOrder, ["start-1", "end-1", "start-2", "end-2"]);
 });
 
+test("syncKitToTracker resolves header-based columns through CAREER_OPS_TRACKER", async () => {
+  const altRoot = await mkdtemp(join(tmpdir(), "career-ops-kit-tracker-"));
+  const previousRoot = process.env.CAREER_OPS_ROOT;
+  const previousTracker = process.env.CAREER_OPS_TRACKER;
+  const trackerPath = join(altRoot, "custom-tracker.md");
+  const header = "# Applications Tracker\n\n| # | Role | Company | Report | Notes | Status | Date | Score | PDF |\n|---|------|---------|--------|-------|--------|------|-------|-----|\n";
+  await writeFile(trackerPath, `${header}| 1 | Engineer | Example Co | reports/001.md | existing role | Evaluated | 2026-11-01 | 3/5 | ❌ |\n`);
+  process.env.CAREER_OPS_ROOT = altRoot;
+  process.env.CAREER_OPS_TRACKER = trackerPath;
+  try {
+    const result = await syncKitToTracker({
+      id: "kit-header",
+      company: "Example Co",
+      role: "Engineer",
+      appliedAt: "2026-11-18T00:00:00.000Z",
+    });
+    assert.equal(result.rowNum, 1);
+    const tracker = await readFile(trackerPath, "utf8");
+    assert.match(tracker, /\| 1 \| Engineer \| Example Co \|/);
+    assert.match(tracker, /Application kit: kit-header/);
+    const statusLog = await readFile(join(altRoot, "status-log.tsv"), "utf8");
+    assert.match(statusLog, /^1\t.*\tApplied\tweb/m);
+  } finally {
+    if (previousRoot === undefined) delete process.env.CAREER_OPS_ROOT;
+    else process.env.CAREER_OPS_ROOT = previousRoot;
+    if (previousTracker === undefined) delete process.env.CAREER_OPS_TRACKER;
+    else process.env.CAREER_OPS_TRACKER = previousTracker;
+  }
+});
+
+test("syncKitToTracker uses the row chosen by merge-tracker when it renumbers the addition", async () => {
+  const altRoot = await mkdtemp(join(tmpdir(), "career-ops-kit-renumber-"));
+  const previousRoot = process.env.CAREER_OPS_ROOT;
+  const previousTracker = process.env.CAREER_OPS_TRACKER;
+  const trackerPath = join(altRoot, "data", "applications.md");
+  const additionsDir = join(altRoot, "batch", "tracker-additions");
+  const header = "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n";
+  await mkdir(join(altRoot, "data"), { recursive: true });
+  await mkdir(additionsDir, { recursive: true });
+  await writeFile(trackerPath, `${header}| 1 | 2026-11-01 | Existing Co | Existing Role | 3/5 | Evaluated | ❌ | reports/001.md | Existing |\n`);
+  await writeFile(join(additionsDir, "002-aaa.tsv"), [
+    "num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes",
+    "2\t2026-11-01\tOther Co\tOther Role\tEvaluated\t3/5\t❌\t[900](reports/900-aaa.md)\tpreexisting",
+    "",
+  ].join("\n"));
+  delete process.env.CAREER_OPS_TRACKER;
+  process.env.CAREER_OPS_ROOT = altRoot;
+  try {
+    const result = await syncKitToTracker({
+      id: "kit-renumber",
+      company: "Renumber Co",
+      role: "Engineer",
+      appliedAt: "2026-11-18T00:00:00.000Z",
+    });
+    assert.equal(result.rowNum, 3);
+    const tracker = await readFile(trackerPath, "utf8");
+    assert.match(tracker, /\| 3 \| 2026-11-18 \| Renumber Co \| Engineer \|/);
+    assert.match(tracker, /Application kit: kit-renumber/);
+    const statusLog = await readFile(join(altRoot, "data", "status-log.tsv"), "utf8");
+    assert.match(statusLog, /^3\t.*\tApplied\tweb/m);
+  } finally {
+    if (previousRoot === undefined) delete process.env.CAREER_OPS_ROOT;
+    else process.env.CAREER_OPS_ROOT = previousRoot;
+    if (previousTracker === undefined) delete process.env.CAREER_OPS_TRACKER;
+    else process.env.CAREER_OPS_TRACKER = previousTracker;
+  }
+});
+
