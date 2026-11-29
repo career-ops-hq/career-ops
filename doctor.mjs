@@ -1863,7 +1863,9 @@ function unpersonalizedFiles(root) {
         continue;
       }
       const states = sectionState(target, tpl);
-      const unfilled = states.filter((s) => s.state !== 'filled');
+      // An optional section counts as unfilled only once its heading is in the file.
+      const optional = new Set(SECTIONS.filter((s) => s.optional).map((s) => s.heading));
+      const unfilled = states.filter((s) => s.state !== 'filled' && !(optional.has(s.heading) && !userHeadings.has(s.heading)));
       if (unfilled.length > 0) {
         const n = unfilled.length;
         const templateCount = unfilled.filter((s) => s.state === 'template').length;

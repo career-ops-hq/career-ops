@@ -226,6 +226,20 @@ try {
     }
   }
 
+  // 9b. A profile seeded before #824 has no naturalLevel heading. With every
+  //     other section filled, doctor stays quiet: no update adds that heading.
+  {
+    const dir = fixture('pre-824-profile');
+    const legacy = SECTIONS.filter((s) => s.id !== 'naturalLevel').map((s) => `${s.heading}\nFilled in by Jane.\n\n`).join('');
+    writeFileSync(join(dir, 'modes', '_profile.md'), legacy);
+    writeFileSync(join(dir, 'modes', '_brief.md'),
+      '# Jane Smith — Triage Brief\n\n## Identity\nSenior Backend Engineer, US remote.\n');
+    const s = runDoctor(dir);
+    if (s._error) fail(`pre-824-profile: doctor crashed: ${s._error}`);
+    else if (!flagged(s, 'modes/_profile.md')) pass('profile without the naturalLevel heading is not flagged once every other section is filled');
+    else fail(`profile without the naturalLevel heading was flagged: ${JSON.stringify(s.unpersonalized)}`);
+  }
+
   // 10. An empty or whitespace-only file is unpersonalized, not "customized" (#5340).
   for (const [label, file, body] of [
     ['empty-profile', '_profile.md', ''],

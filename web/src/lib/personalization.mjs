@@ -25,7 +25,8 @@
 export const SECTIONS = [
   { id: "targetRoles", heading: "## Your Target Roles" },
   { id: "adaptiveFraming", heading: "## Your Adaptive Framing" },
-  { id: "naturalLevel", heading: "## Your Natural Level & Company-Stage Calibration" },
+  // `optional`: profiles seeded before #824 lack this heading and no update adds it.
+  { id: "naturalLevel", heading: "## Your Natural Level & Company-Stage Calibration", optional: true },
   { id: "exitNarrative", heading: "## Your Exit Narrative" },
   { id: "crossCuttingAdvantage", heading: "## Your Cross-cutting Advantage" },
   { id: "portfolio", heading: "## Your Portfolio / Demo" },
