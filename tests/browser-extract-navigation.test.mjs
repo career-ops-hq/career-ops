@@ -284,6 +284,15 @@ try {
   }
 
   {
+    // A locale redirect that keeps the id, whose page then rewrites its own
+    // address to a slug without it: the document was loaded from a URL that
+    // still carries the id, so it is the posting, not a departure.
+    const slug = 'https://careers.example.com/en_US/careers/senior-platform-engineer';
+    const r = extract({ navigations: 1, landedUrl: LANDED_JD_URL, replaceStateTo: slug, raw: dom('Senior Platform Engineer', QUOTING_BODY) });
+    check('a landed page that keeps the id and then replaceState()s to an id-free slug stays on the posting',
+      r.emitted?.url === slug, r);
+  }
+  {
     // A single-page app that pushState()s its address to a slug without the
     // id has not left the posting: the document read is still the posting's,
     // so a closure phrase in its JD is not a verdict.

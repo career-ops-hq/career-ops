@@ -1302,14 +1302,17 @@ export function leftPosting(fromUrl, toUrl) {
  * jdFailure()'s rules alone, so a live JD quoting a closure phrase is not
  * refused.
  */
-export function landedPageFailure(postingUrl, result, status = 0) {
-  if (!leftPosting(postingUrl, result.url)) return null;
+export function landedPageFailure(postingUrl, result, status = 0, documentUrl = result.url) {
+  // Judged by the URL the landed document was loaded from, not the address
+  // it shows: a replaceState() rewrite after loading (a slug without the id)
+  // does not make the posting's own page a departure.
+  if (!leftPosting(postingUrl, documentUrl)) return null;
   // The landed document's own HTTP status: a 403/429/503 or other 5xx page
   // is uncertain whatever its text, a 404/410 is gone.
   const verdict = classifyLiveness({
     status,
     requestedUrl: postingUrl,
-    finalUrl: result.url,
+    finalUrl: documentUrl,
     bodyText: `${result.text}\n${result.bodyText || ''}`,
   });
   if (verdict.result === 'expired' && CLOSED_POSTING_CODES.has(verdict.code)) {
@@ -1679,7 +1682,7 @@ async function main() {
       // Judged whenever the page loaded another document on its own, whether
       // that landed during the hydration wait or mid-read, and whatever
       // history.replaceState() did to its URL since.
-      const closed = result && loadedAnotherDocument ? landedPageFailure(postingUrl, result, documentStatus) : null;
+      const closed = result && loadedAnotherDocument ? landedPageFailure(postingUrl, result, documentStatus, readDocument.url) : null;
       if (challenge || closed) {
         console.error(JSON.stringify(challenge || closed));
         process.exitCode = 1;
