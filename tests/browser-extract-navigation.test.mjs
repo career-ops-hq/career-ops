@@ -50,13 +50,13 @@ let url = page.url;
 // the URL it was loaded from and its HTTP status.
 // Every new document gets a later time origin.
 let origin = 1000;
-let doc = { url: page.url, status: page.status, timeOrigin: origin };
+let doc = { url: page.url, status: page.status, type: 'navigate', timeOrigin: origin };
 let calls = 0;
 let hydrated = false;
 const land = () => {
   url = page.landedUrl;
   origin += 1000;
-  doc = { url: page.landedUrl, status: page.landedStatus, timeOrigin: origin };
+  doc = { url: page.landedUrl, status: page.landedStatus, type: 'navigate', timeOrigin: origin };
   // The landed page rewrites its own URL with history.replaceState(): the
   // address changes, the document does not.
   if (page.replaceStateTo) url = page.replaceStateTo;
@@ -66,6 +66,9 @@ const tab = {
     // A script redirect that commits before DOMContentLoaded: goto() resolves
     // on the landed page but still returns the posting's response.
     if (page.redirectBeforeGotoResolves) land();
+    // The page reloads itself after goto() resolves but before browser-extract
+    // reads the posting document's time origin: the baseline is the reload's.
+    if (page.reloadBeforeBaseline) { origin += 1000; doc = { url: page.url, status: page.reloadBeforeBaseline, type: 'reload', timeOrigin: origin }; }
     // A navigation response that never replaced the page (a 204, a download),
     // then a hash change: the address moves, the document stays the posting's.
     if (page.nonCommitting) url = page.url + '#apply';
@@ -77,7 +80,7 @@ const tab = {
     // is still the posting's.
     if (page.pushStateTo) url = page.pushStateTo;
     // The page reloads itself onto the same URL: a new document there.
-    if (page.reloadStatus && !hydrated) { hydrated = true; origin += 1000; doc = { url: page.url, status: page.reloadStatus, timeOrigin: origin }; }
+    if (page.reloadStatus && !hydrated) { hydrated = true; origin += 1000; doc = { url: page.url, status: page.reloadStatus, type: 'reload', timeOrigin: origin }; }
   },
   url: () => url,
   evaluate: async (fn) => {
@@ -140,6 +143,7 @@ function extract({
   url = URL_, status = 200, navigations = 0, hydrationNavigation = false, landedUrl = CLOSED_URL, landedStatus = 200,
   raw = dom('Let\'s connect!', CLOSED_BODY), error, nonCommitting = false, args = [],
   redirectBeforeGotoResolves = false, replaceStateTo = null, noNavigationTiming = false, pushStateTo = null, reloadStatus = 0,
+  reloadBeforeBaseline = 0,
 }) {
   const r = spawnSync(NODE, ['--import', pathToFileURL(register).href, join(ROOT, 'browser-extract.mjs'), url, ...args], {
     cwd: dir, encoding: 'utf8', timeout: 60000,
@@ -147,7 +151,7 @@ function extract({
       ...process.env,
       FAKE_PAGE: JSON.stringify({
         url, status, landedUrl, landedStatus, navigations, hydrationNavigation, error, raw, nonCommitting,
-        redirectBeforeGotoResolves, replaceStateTo, noNavigationTiming, pushStateTo, reloadStatus,
+        redirectBeforeGotoResolves, replaceStateTo, noNavigationTiming, pushStateTo, reloadStatus, reloadBeforeBaseline,
       }),
     },
   });
@@ -221,6 +225,11 @@ try {
     const r503 = extract({ reloadStatus: 503, raw: dom('Closed', SHORT_CLOSED_BODY) });
     check('a same-URL reload that returns a 503 short closure page stays retryable (empty_text)',
       r503.status === 1 && r503.error?.code === 'empty_text', r503);
+    // Reloaded before the time-origin baseline is read: the baseline is the
+    // reload's own, but a reload is never goto()'s navigation.
+    const early = extract({ reloadBeforeBaseline: 503, raw: dom('Closed', SHORT_CLOSED_BODY) });
+    check('a same-URL reload before the baseline is read is still another document (503 short closure: empty_text)',
+      early.status === 1 && early.error?.code === 'empty_text', early);
     const r200 = extract({ reloadStatus: 200, raw: dom('Closed', SHORT_CLOSED_BODY) });
     check('a same-URL reload that returns a 200 short closure page is unavailable',
       r200.status === 1 && r200.error?.code === 'unavailable', r200);

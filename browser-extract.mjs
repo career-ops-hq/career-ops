@@ -1520,7 +1520,7 @@ export async function readDom(page) {
     try {
       const entry = performance.getEntriesByType('navigation')[0];
       if (entry && typeof entry.name === 'string') {
-        documentInfo = { url: entry.name, status: Number(entry.responseStatus) || 0, timeOrigin: performance.timeOrigin };
+        documentInfo = { url: entry.name, status: Number(entry.responseStatus) || 0, type: String(entry.type || ''), timeOrigin: performance.timeOrigin };
       }
     } catch { /* no Navigation Timing */ }
 
@@ -1657,15 +1657,19 @@ async function main() {
     // The document read, as it reports itself (readDom). It is another
     // document than the posting's when the page replaced itself: its URL
     // differs (a client-side redirect, landing mid-read, during the hydration
-    // wait or before goto() resolved), or its time origin does (a reload onto
-    // the same URL). A 204 or download never replaces the page, and
-    // pushState()/replaceState() change neither. Without that entry, the page
-    // is judged as before.
+    // wait or before goto() resolved), its time origin does (a reload onto the
+    // same URL after that baseline was read), or it is a reload at all, which
+    // goto()'s own navigation never is (a reload before the baseline). A 204
+    // or download never replaces the page, and pushState()/replaceState()
+    // change none of these. Not caught: a same-URL non-reload navigation
+    // (location.href = location.href) before the baseline, which is judged as
+    // the posting's own page. Without the entry, the page is judged as before.
     const readDocument = raw.document;
     const documentStatus = readDocument?.status || (response?.status() ?? 0);
     const reloaded = typeof postingTimeOrigin === 'number' && typeof readDocument?.timeOrigin === 'number'
       && readDocument.timeOrigin !== postingTimeOrigin;
-    const loadedAnotherDocument = Boolean(readDocument?.url) && (!sameDocumentUrl(readDocument.url, postingUrl) || reloaded);
+    const loadedAnotherDocument = Boolean(readDocument?.url)
+      && (!sameDocumentUrl(readDocument.url, postingUrl) || reloaded || readDocument.type === 'reload');
 
     if (mode === 'listing') {
       process.stdout.write(JSON.stringify(normalizeListing(raw.anchors, finalUrl, max)));
