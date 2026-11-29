@@ -87,6 +87,16 @@ test('default entrypoints load the guard before their generic navigation or fall
   assert.doesNotMatch(auto, /\*\*If any step fails\*\*, continue/);
 });
 
+test('interview-prep URL entry loads the guard before its fetch ladder, in every translation', () => {
+  for (const path of ['modes/interview-prep.md', 'modes/ru/interview-prep.md', 'modes/tr/interview-prep.md', 'modes/ua/interview-prep.md']) {
+    const text = read(path);
+    const guardAt = text.indexOf(guardName);
+    const ladder = text.slice(guardAt).match(/^3\. WebFetch[^\n]*/m);
+    assert.ok(guardAt >= 0 && ladder, path);
+    assert.match(ladder[0], /LinkedIn/, path);
+  }
+});
+
 test('localized gates and repeat-retry hints defer to the same guard', () => {
   for (const path of ['modes/es/oferta.md', 'modes/ja/kyujin.md', 'modes/ru/oferta.md']) {
     const text = read(path);
