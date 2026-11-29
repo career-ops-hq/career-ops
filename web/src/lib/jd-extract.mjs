@@ -341,13 +341,32 @@ const DOCX_REFUSALS = {
 };
 
 /**
+ * An OOXML part is UTF-8 or UTF-16 (ECMA-376 Part 2). Word writes UTF-8, but
+ * other tools may write UTF-16, which read as UTF-8 has no text in it. The
+ * encoding is told from the byte order mark, or from how "<?" is encoded when
+ * there is none (XML 1.0, Appendix F). The bytes are already within the XML
+ * cap, which readZipEntry checks before inflating.
+ *
+ * @param {Buffer} data
+ */
+function decodeXml(data) {
+  const le = (data[0] === 0xff && data[1] === 0xfe) || (data[0] === 0x3c && data[1] === 0x00 && data[2] === 0x3f && data[3] === 0x00);
+  const be = (data[0] === 0xfe && data[1] === 0xff) || (data[0] === 0x00 && data[1] === 0x3c && data[2] === 0x00 && data[3] === 0x3f);
+  if (!le && !be) return data.toString("utf8");
+  const bom = data[0] === 0xff || data[0] === 0xfe ? 2 : 0;
+  // Whole code units only; Buffer has no big-endian decoder, so swap a copy.
+  const units = Buffer.from(data.subarray(bom, bom + ((data.length - bom) & ~1)));
+  return (be ? units.swap16() : units).toString("utf16le");
+}
+
+/**
  * @param {Uint8Array} bytes
  * @returns {Extracted}
  */
 export function extractDocx(bytes) {
   const entry = readZipEntry(bytes, "word/document.xml");
   if (!entry.ok) return fail(DOCX_REFUSALS[entry.reason]);
-  const xml = entry.data.toString("utf8");
+  const xml = decodeXml(entry.data);
   // docxXmlToText reads the w: prefix Word writes. A file that binds the
   // WordprocessingML namespace to any other prefix, or as the default, would
   // lose those elements' text, even with w: text beside it, so it is refused.

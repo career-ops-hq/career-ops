@@ -443,6 +443,30 @@ test("extractDocx: WordprocessingML under a prefix other than w: is refused, not
   assert.deepEqual(extractDocx(zip([["word/document.xml", word]])), { ok: true, text: POSTING.join("\n") });
 });
 
+test("extractDocx: a document.xml in UTF-16 is read, with or without a byte order mark", () => {
+  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const body = POSTING.map((line) => `<w:p><w:r><w:t>${line}</w:t></w:r></w:p>`).join("");
+  const xml = (ns = "w") => `<?xml version="1.0" encoding="UTF-16" standalone="yes"?><${ns}:document xmlns:${ns}="${W}"><${ns}:body>${body.replaceAll("w:", `${ns}:`)}</${ns}:body></${ns}:document>`;
+  const le = (text, bom = true) => Buffer.concat([Buffer.from(bom ? [0xff, 0xfe] : []), Buffer.from(text, "utf16le")]);
+  const be = (text, bom = true) => le(text, bom).swap16();
+  const read = (bytes) => extractDocx(zip([["word/document.xml", bytes]]));
+  for (const [name, bytes] of [
+    ["UTF-16LE with a BOM", le(xml())],
+    ["UTF-16BE with a BOM", be(xml())],
+    ["UTF-16LE without one", le(xml(), false)],
+    ["UTF-16BE without one", be(xml(), false)],
+    ["UTF-8 with a BOM", Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(xml().replace("UTF-16", "UTF-8"))])],
+  ]) {
+    assert.deepEqual(read(bytes), { ok: true, text: POSTING.join("\n") }, name);
+  }
+  // The namespace check reads the decoded text too.
+  assert.match(read(le(xml("ns0"))).error ?? "", /doesn't open/);
+  // The XML cap is on bytes, before inflating, whatever the encoding.
+  const padded = xml().replace("<w:body>", `<w:body>${" ".repeat(MAX_DOCX_XML_BYTES / 2)}`);
+  assert.ok(le(padded).length > MAX_DOCX_XML_BYTES);
+  assert.match(read(le(padded)).error ?? "", /too long to store/);
+});
+
 test("extractDocx: text over the job description cap is refused, not cut", () => {
   const result = extractDocx(docx(["x".repeat(MAX_JD_CHARS + 1)]));
   assert.equal(result.ok, false);
