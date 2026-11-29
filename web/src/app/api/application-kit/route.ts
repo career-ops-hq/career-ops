@@ -207,7 +207,7 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     : "";
   const slug = company.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "application";
   const marker = kitMarker(String(kit.id));
-  const appsPath = path.join(root, "data", "applications.md");
+  const appsPath = resolveTrackerPath(root);
 
   const defaultHeader = "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n";
   const rows = readTrackerRows(root);

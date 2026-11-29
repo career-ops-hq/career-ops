@@ -346,6 +346,33 @@ test("syncKitToTracker resolves header-based columns through CAREER_OPS_TRACKER"
   }
 });
 
+test("syncKitToTracker creates the header at the CAREER_OPS_TRACKER path", async () => {
+  const altRoot = await mkdtemp(join(tmpdir(), "career-ops-kit-tracker-header-"));
+  const previousRoot = process.env.CAREER_OPS_ROOT;
+  const previousTracker = process.env.CAREER_OPS_TRACKER;
+  const trackerPath = join(altRoot, "custom-tracker.md");
+  await writeFile(trackerPath, "");
+  process.env.CAREER_OPS_ROOT = altRoot;
+  process.env.CAREER_OPS_TRACKER = trackerPath;
+  try {
+    await syncKitToTracker({
+      id: "kit-header-create",
+      company: "Header Co",
+      role: "Engineer",
+      appliedAt: "2026-11-18T00:00:00.000Z",
+    });
+    const tracker = await readFile(trackerPath, "utf8");
+    assert.match(tracker, /^# Applications Tracker\n\n\| # \|/);
+    assert.match(tracker, /Header Co \| Engineer/);
+    await assert.rejects(readFile(join(altRoot, "data", "applications.md")), { code: "ENOENT" });
+  } finally {
+    if (previousRoot === undefined) delete process.env.CAREER_OPS_ROOT;
+    else process.env.CAREER_OPS_ROOT = previousRoot;
+    if (previousTracker === undefined) delete process.env.CAREER_OPS_TRACKER;
+    else process.env.CAREER_OPS_TRACKER = previousTracker;
+  }
+});
+
 test("syncKitToTracker uses the row chosen by merge-tracker when it renumbers the addition", async () => {
   const altRoot = await mkdtemp(join(tmpdir(), "career-ops-kit-renumber-"));
   const previousRoot = process.env.CAREER_OPS_ROOT;
