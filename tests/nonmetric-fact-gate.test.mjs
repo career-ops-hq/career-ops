@@ -579,6 +579,20 @@ try {
     fail(`explicit direct-work evidence was ignored: ${JSON.stringify(directlySupported)}`);
   }
 
+  const integrationLayer = 'Built the kiosk integration layer.';
+  for (const direct of [
+    'I built the kiosk login layer.',
+    'I built the kiosk login layer and wrote integration tests.',
+  ]) {
+    writeFileSync(source, `${direct} Teammates implemented the kiosk integration layer.`);
+    const result = verifyFacts(integrationLayer, { sourcePaths: [source], configPath: config });
+    if (result.verdict === 'block' && result.unsupportedFacts.some(claim => claim.kind === 'authorship')) {
+      pass('related direct work cannot verify a different team contribution');
+    } else {
+      fail(`related direct work verified a different team contribution: ${JSON.stringify(result)}`);
+    }
+  }
+
   // Retired claims in an HTML comment must never be the evidence in --json.
   writeFileSync(source, [
     '- Supported the migration.',
@@ -614,7 +628,10 @@ Cut latency by 33\%.
   } else fail('TeX evidence was treated as an HTML comment');
 
   const directClaim = 'Fine-tuned ResNet-50 to 91.0% accuracy.';
-  for (const subject of ['Teammates', 'A teammate', 'The team', 'Our team', 'My team']) {
+  for (const subject of [
+    'Teammates', 'A teammate', 'The team', 'Our team', 'My team',
+    'The engineering team', 'Our cross-functional product team', 'The in-house engineering team',
+  ]) {
     const teamLine = `- ${subject} fine-tuned a ResNet-50 model to 91.0% validation accuracy.`;
     const ownLine = '- User role: built the logistic-regression baseline.';
     writeFileSync(source, [teamLine, ownLine].join('\n'));
@@ -647,12 +664,32 @@ Cut latency by 33\%.
     'Teammates built the kiosk integration layer and I built the login screen.',
     'I built the login screen but teammates built the kiosk integration layer.',
     'I built the login screen and our team built the kiosk integration layer.',
+    'I built the login screen while the engineering team built the kiosk integration layer.',
   ]) {
     writeFileSync(source, mixed);
     if (checkEvidence('Built the login screen.').verdict === 'pass'
         && checkEvidence('Built the kiosk integration layer.').verdict === 'block') {
       pass('conjoined individual and teammate clauses retain their subjects');
     } else fail('conjoined clauses assigned the wrong author');
+  }
+
+  for (const mixed of [
+    'I built the login screen with teammates who built the kiosk integration layer.',
+    'I built the login screen alongside our engineering team, which also built the kiosk integration layer.',
+  ]) {
+    writeFileSync(source, mixed);
+    if (checkEvidence('Built the login screen.').verdict === 'pass'
+        && checkEvidence('Built the kiosk integration layer.').unsupportedFacts.some(c => c.kind === 'authorship')
+        && checkEvidence(mixed).verdict === 'pass') {
+      pass('relative team clauses retain attribution in evidence and claims');
+    } else fail(`relative team work was assigned to the wrong author: ${mixed}`);
+  }
+
+  for (const subject of ['Alex Team', 'The engineer on the team']) {
+    writeFileSync(source, `${subject} built the kiosk integration layer. Our engineering team built the kiosk integration layer.`);
+    if (checkEvidence('Built the kiosk integration layer.').verdict === 'pass') {
+      pass(`individual work by "${subject}" still supports direct authorship`);
+    } else fail(`individual author "${subject}" was treated as a team`);
   }
 
   writeFileSync(source, 'I built the login screen. Teammates implemented the kiosk integration layer.');
