@@ -276,6 +276,7 @@ Before drafting, ask for whatever is missing:
    date.
 5. **Which contact addresses are visible** to the candidate: prior email
    threads, ATS notification sender, addresses on the posting or careers page.
+6. **Whether they have a screenshot** of the failure.
 
 ### Draft structure
 
@@ -299,7 +300,7 @@ Include in the failure description:
 - Timestamp + timezone of the attempt(s)
 - The step and the exact failure behavior (error text verbatim if any)
 - What was already retried
-- "Screenshot available on request" — mention it, never attach unprompted
+- "Screenshot available on request" — only when the candidate confirmed they have one; never attach unprompted
 
 ### Contact triage — picking the least-wrong address
 
@@ -358,8 +359,8 @@ I'm partway through the application process for {Role} ({REQ-ID}) and hit a
 technical issue I can't get past: {broken step} fails on every attempt.
 {Exact observed behavior — quote error text verbatim only if one exists;
 otherwise describe what happens: the page reloads, keeps spinning, shows no
-slots} (tried {date + time + timezone}, {what was retried}). A screenshot is
-available if useful.
+slots} (tried {date + time + timezone}, {what was retried}). {Only when the
+candidate has one: A screenshot is available if useful.}
 
 Could someone schedule the interview manually? Happy to take any slot that
 works for the team.
@@ -539,8 +540,11 @@ Return in this order:
    - `Source: report {NNN}` or `Source: pasted JD`
    - Variant
    - Language
-2. Attachment checklist, unless disabled
+2. Attachment checklist, unless disabled or the variant is `process_stuck` or
+   `confirmed_time_noshow` (Step 2)
 3. Subject and email body
 4. One-line note with any missing inputs or assumptions
 
-Do not write files unless the user explicitly asks to save the draft.
+Do not write files unless the user explicitly asks to save the draft. The one
+exception is the Writing Style calibration in Step 1, which writes
+`modes/_profile.md`.

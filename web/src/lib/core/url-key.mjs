@@ -62,9 +62,14 @@ export function promoteKnownFragmentIdentity(url) {
   if (!jobId) return;
   if (match[2]) {
     const frag = new URLSearchParams(match[2]);
-    for (const name of LANGUAGE_PARAMS) {
-      const value = frag.get(name);
-      if (value && !url.searchParams.has(name)) url.searchParams.append(name, value);
+    const copied = new Set();
+    for (const [name, value] of frag) {
+      const lower = name.toLowerCase();
+      if (!LANGUAGE_PARAMS.includes(lower) || copied.has(lower) || !value) continue;
+      copied.add(lower);
+      if (![...url.searchParams.keys()].some((k) => k.toLowerCase() === lower)) {
+        url.searchParams.append(lower, value);
+      }
     }
   }
   if (url.hostname.toLowerCase() === "app.mokahr.com") {
@@ -72,6 +77,29 @@ export function promoteKnownFragmentIdentity(url) {
     return;
   }
   url.searchParams.append("_career_ops_fragment_job_id", jobId);
+}
+
+/**
+ * Give one Microsoft requisition one URL shape, as the core's
+ * canonicalizeKnownPostingUrl does (#7292): `/careers/job/{pid}` and
+ * `/careers?pid={pid}&domain=microsoft.com` are the same posting. Only the
+ * `apply.careers.microsoft.com` host is read, and a `/careers` results page with
+ * no pid is left alone.
+ *
+ * @param {URL} url
+ */
+export function canonicalizeKnownPostingUrl(url) {
+  const host = foldHostname(url.hostname);
+  if (host !== "apply.careers.microsoft.com") return;
+  const match = /^\/careers(?:\/job\/(\d+))?\/?$/i.exec(url.pathname);
+  if (!match) return;
+  const pid = match[1] ?? url.searchParams.get("pid");
+  if (!pid || !/^\d+$/.test(pid)) return;
+  url.hostname = host;
+  url.pathname = "/careers";
+  url.search = "";
+  url.searchParams.set("pid", pid);
+  url.searchParams.set("domain", "microsoft.com");
 }
 
 /**
@@ -99,6 +127,7 @@ export function normalizeUrl(raw) {
   u.protocol = "https:";
   u.hostname = foldHostname(u.hostname);
   promoteKnownFragmentIdentity(u);
+  canonicalizeKnownPostingUrl(u);
   u.hash = "";
 
   const keep = [];
@@ -244,7 +273,7 @@ export function postingUrlRelation(rawA, rawB) {
   return a.language && b.language ? "distinct" : "one-sided-language";
 }
 
-const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|[\w-]+\.wd[\w-]*\.myworkdayjobs\.com)$/;
+const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|[\w-]+\.wd[\w-]*\.myworkdayjobs\.com|wd[\w-]*\.myworkdaysite\.com)$/;
 
 /**
  * Two normalizeUrl() keys that canonicalJobKey() reads as one posting: an
@@ -362,6 +391,10 @@ export function canonicalJobKey(raw) {
   try { u = new URL(s); } catch { return ""; }
   if (u.protocol !== "http:" && u.protocol !== "https:") return "";
   u.hostname = foldHostname(u.hostname);
+  // A known posting shape is folded first, so its own id wins over a stray
+  // query id (a Microsoft `/careers/job/{pid}?gh_jid=…` link is the pid's
+  // posting, not a Greenhouse one).
+  canonicalizeKnownPostingUrl(u);
 
   const indeed = indeedJobId(u);
   if (indeed) return `indeed.com:${indeed}`;
@@ -396,6 +429,9 @@ export function canonicalJobKey(raw) {
   }
   if (/^[\w-]+\.wd[\w-]*\.myworkdayjobs\.com$/.test(out.hostname)) {
     out.pathname = out.pathname.replace(/^\/[a-z]{2}-[a-z]{2}(?=\/[^/]+\/job\/)/, "");
+  }
+  if (/^wd[\w-]*\.myworkdaysite\.com$/.test(out.hostname)) {
+    out.pathname = out.pathname.replace(/^\/[a-z]{2}-[a-z]{2}(?=\/recruiting\/[^/]+\/[^/]+\/job\/)/, "");
   }
   return out.toString();
 }

@@ -1,9 +1,10 @@
 // @ts-check
 // plugins/_lock.mjs — integrity pinning for plugins (the rug-pull / OWASP-MCP04
-// defense). Pure, side-effect-free import (node:crypto + node:fs only, NO
-// child_process so it stays loadable under plugins/). plugins.lock is a USER-
-// layer file (gitignored) recording, per enabled plugin, the sha256 of EVERY
-// file in its directory + the consented capability surface.
+// defense). Pure, side-effect-free import (node:crypto, node:fs and the
+// dependency-free lib/rename-retry.mjs; NO child_process so it stays loadable
+// under plugins/). plugins.lock is a USER-layer file (gitignored) recording,
+// per enabled plugin, the sha256 of EVERY file in its directory + the
+// consented capability surface.
 //
 // Honest scope: the lock is tamper-EVIDENCE, not containment. A local attacker
 // with write access to plugins.local/ also has write access to plugins.lock and
@@ -12,8 +13,9 @@
 // WITHOUT a version bump (the postmark-mcp class). Stated plainly in README.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, linkSync, mkdtempSync, rmSync, renameSync, readdirSync, lstatSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, linkSync, mkdtempSync, rmSync, readdirSync, lstatSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { renameSyncWithRetry } from '../lib/rename-retry.mjs';
 
 const LOCK_VERSION = 1;
 
@@ -29,13 +31,17 @@ function sha256(buf) {
  * Hash EVERY regular file in a plugin directory tree, recursively. NOT a curated
  * subset — the entry can `import('./anything.mjs')`, so a partial hash would let
  * a rug-pull mutate an un-hashed file. Rejects symlinks (a symlinked file would
- * pass the hash while pointing elsewhere). Excludes node_modules + .git.
+ * pass the hash while pointing elsewhere). Excludes .git, which git refuses to
+ * check out below a clone's root, and node_modules, which a developer's linked
+ * checkout fills with dependencies and symlinks. A community plugin cannot pin
+ * one: install runs plugin-audit.mjs, which fails any tree containing
+ * node_modules. `files` has no prototype, so a file named `__proto__` is kept.
  *
  * @param {string} dir absolute plugin directory
  * @returns {{ files: Record<string,string>, integrity: string }}
  */
 export function hashPluginTree(dir) {
-  const files = {};
+  const files = Object.create(null);
   const walk = (abs, rel) => {
     let entries;
     try { entries = readdirSync(abs, { withFileTypes: true }); }
@@ -196,7 +202,7 @@ function saveLock(dataRoot, lock) {
   const tmp = path.join(dataRoot, `.plugins.lock.${process.pid}.${randomUUID()}.tmp`);
   try {
     writeFileSync(tmp, JSON.stringify(lock, null, 2) + '\n', 'utf8');
-    renameSync(tmp, file);
+    renameSyncWithRetry(tmp, file);
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* the temp file may not exist */ }
     throw err;
