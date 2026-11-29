@@ -3,6 +3,8 @@
 // contributed by @SparshGarg999 in #1203 (with thanks). Files prefixed with _
 // are never discovered as plugins.
 
+import { visibleText } from '../../providers/_html-to-text.mjs';
+
 /**
  * Extract all http/https URLs from a string (plain text or HTML). Normalizes
  * &amp; and strips trailing punctuation. Dedups.
@@ -19,6 +21,28 @@ export function extractUrls(body) {
     urls.push(url);
   }
   return [...new Set(urls)];
+}
+
+/**
+ * Visible text of each `<a href>` in an HTML body, keyed by its URL (with
+ * `&amp;` decoded, as extractUrls returns it). A digest alert (one email, many
+ * jobs, e.g. x28 / jobagent.ch) names each job only in its link text; the
+ * subject names none. First text wins for a URL linked twice.
+ * @param {string} body
+ * @returns {Map<string, string>}
+ */
+export function extractLinkTexts(body) {
+  const texts = new Map();
+  if (!body) return texts;
+  // The inner text is bounded so an `<a>` that never closes cannot make each
+  // match rescan the rest of the body.
+  const re = /<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]{0,2000}?)<\/a>/gi;
+  for (const [, href, inner] of body.matchAll(re)) {
+    const url = href.replace(/&amp;/g, '&');
+    const text = visibleText(inner).slice(0, 200);
+    if (text && !texts.has(url)) texts.set(url, text);
+  }
+  return texts;
 }
 
 /** File types that are page furniture (logos, webfonts, media), never a posting. */

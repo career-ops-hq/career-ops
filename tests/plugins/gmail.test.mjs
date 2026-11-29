@@ -21,7 +21,7 @@ import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
-  getMessageBody, extractUrls, isCleanUrl, isAuthenticEmail, decodeQuotedPrintable,
+  getMessageBody, extractUrls, extractLinkTexts, isCleanUrl, isAuthenticEmail, decodeQuotedPrintable,
 } from '../../plugins/gmail/_helpers.mjs';
 
 const INDEED_FIXTURE = readFileSync(join(ROOT, 'tests', 'fixtures', 'indeed-job-alert.txt'), 'utf-8');
@@ -170,6 +170,27 @@ try {
   fail(`fixture sweep tests crashed: ${err && err.message}`);
 }
 
+console.log('\ngmail — a digest alert names each job in its link text');
+try {
+  // x28 / jobagent.ch shape: the subject names no role, each <a> names its job.
+  const body = '<p>Abonnement</p><a href="https://www.jobagent.ch/mail/job/0001/aa?lang=fr-ch&amp;x=1">'
+    + '<b>Business Analyst 80-100%</b> <span>27 nov. 2026</span> | Dietikon / hybrid | Acme&nbsp;AG</a>'
+    + '<a href="https://www.jobagent.ch/mail/job/0002/bb"><!-- spacer -->Senior SOC Analyst | Z&uuml;rich</a>'
+    + '<a href="https://www.jobagent.ch/mail/job/0002/bb">Duplicate text</a><a href="https://x.test/empty"><img src="a.png"></a>';
+  const texts = extractLinkTexts(body);
+  const first = texts.get('https://www.jobagent.ch/mail/job/0001/aa?lang=fr-ch&x=1');
+  if (first === 'Business Analyst 80-100% 27 nov. 2026 | Dietikon / hybrid | Acme AG') pass('link text is keyed by the &amp;-decoded URL, tags and entities stripped');
+  else fail(`unexpected first link text: ${JSON.stringify(first)}`);
+  if (texts.get('https://www.jobagent.ch/mail/job/0002/bb') === 'Senior SOC Analyst | Zürich') pass('first text wins for a URL linked twice; comments dropped');
+  else fail(`unexpected second link text: ${JSON.stringify(texts.get('https://www.jobagent.ch/mail/job/0002/bb'))}`);
+  if (!texts.has('https://x.test/empty')) pass('a link with no visible text has no entry');
+  else fail('image-only link got a text entry');
+  if (extractLinkTexts('<a href="https://x.test/a">' + 'x'.repeat(50000)).size === 0) pass('an <a> that never closes yields nothing');
+  else fail('unclosed <a> produced an entry');
+} catch (err) {
+  fail(`extractLinkTexts tests crashed: ${err && err.message}`);
+}
+
 console.log('\ngmail — ingest() end to end, with its state isolated');
 try {
   const gmail = (await import(pathToFileURL(join(ROOT, 'plugins/gmail/index.mjs')).href)).default;
@@ -237,4 +258,47 @@ try {
   else fail('a spoofed message reached the pipeline');
 } catch (err) {
   fail(`ingest end-to-end test crashed: ${err && err.message}`);
+}
+
+console.log('\ngmail — a digest alert titles its plain-text links from the HTML part');
+try {
+  const gmail = (await import(pathToFileURL(join(ROOT, 'plugins/gmail/index.mjs')).href)).default;
+  const job = 'https://www.jobagent.ch/mail/job/0001/aa';
+  const html = `<a href="${job}?utm_medium=email&amp;lang=fr-ch">Data Analyst 80% | Zürich | Acme AG</a>`;
+  const digest = {
+    id: 'digest',
+    payload: {
+      mimeType: 'multipart/alternative',
+      headers: [
+        { name: 'Subject', value: 'Abonnement de recherche "analyst" (1 nouvel emploi)' },
+        AR('mx.google.com; dmarc=pass (p=REJECT) header.from=x28.ch'),
+      ],
+      // The plain part comes first and links the job without the tracking params.
+      parts: [plainPayload(`Data Analyst 80%\n${job}?lang=fr-ch`), { mimeType: 'text/html', body: { data: b64(html) } }],
+    },
+  };
+  const sandbox = mkdtempSync(join(tmpdir(), 'gmail-digest-'));
+  const cwd = process.cwd();
+  let jobs;
+  try {
+    process.chdir(sandbox);
+    jobs = await gmail.ingest({
+      dryRun: true, dataRoot: sandbox, settings: {}, log: () => {},
+      env: { GMAIL_CLIENT_ID: 'x', GMAIL_CLIENT_SECRET: 'y', GMAIL_REFRESH_TOKEN: 'z' },
+      fetch: async (url) => ({ ok: true, json: async () => (
+        url.includes('oauth2') ? { access_token: 'fake' }
+          : url.includes('messages?') ? { messages: [{ id: 'digest' }] }
+            : digest) }),
+    });
+  } finally {
+    process.chdir(cwd);
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+  const plain = jobs.find(j => j.url === `${job}?lang=fr-ch`);
+  if (plain && plain.title === 'Data Analyst 80% | Zürich | Acme AG') pass('the plain-text link takes the HTML link text of the same posting');
+  else fail(`plain-text lead = ${JSON.stringify(plain)}`);
+  if (jobs.length && jobs.every(j => j.title !== 'Job lead (email)')) pass('no lead of the digest keeps the placeholder title');
+  else fail(`titles = ${JSON.stringify(jobs.map(j => j.title))}`);
+} catch (err) {
+  fail(`digest ingest test crashed: ${err && err.message}`);
 }
