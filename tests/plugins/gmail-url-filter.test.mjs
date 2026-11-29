@@ -21,6 +21,11 @@ try {
     'https://jobs.lever.co/acme/openpixel-engineer',
     'https://www.jobagent.ch/mail/job/0000000a01/0000b002?lang=fr-ch',
     'https://example.com/?gh_jid=4012345',
+    // A hash-routed board names the posting in the fragment of a root URL.
+    'https://careers.example.com/#/jobs/123',
+    'https://careers.example.com/#/job/123/',
+    'https://careers.example.com/#!/jobs/123?lang=fr',
+    'https://careers.example.com/?utm_source=alert#/jobs/123',
   ]) {
     if (isCleanUrl(url)) pass(`keeps a posting: ${url}`);
     else fail(`dropped a real posting: ${url}`);
@@ -46,6 +51,9 @@ try {
     'https://www.jobagent.ch/?utm_medium=email&utm_source=jobchannel',
     'https://www.jobagent.ch/',
     'https://www.jobagent.ch/?utm_medium=email&lang=fr-ch',
+    // A root URL whose fragment is not a posting route is still the homepage.
+    'https://www.jobagent.ch/#content',
+    'https://careers.example.com/#/jobs',
   ]) {
     if (!isCleanUrl(url)) pass(`still drops: ${url}`);
     else fail(`tracker or non-posting URL kept: ${url}`);
