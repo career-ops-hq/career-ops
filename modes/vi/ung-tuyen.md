@@ -52,6 +52,7 @@ Trước khi tạo bất kỳ câu trả lời nào, xác minh form vẫn trỏ 
 2. Nếu có URL, xác minh liveness bằng Playwright:
    - bằng chứng còn mở: tiêu đề/vai trò + mô tả hoặc ô form + đường dẫn nộp
    - bằng chứng đã đóng: hết hạn/đã đóng/không còn nhận hồ sơ, không có JD và chỉ còn menu/footer, chuyển hướng cứng về trang tuyển dụng/tìm kiếm chung, hoặc 404/410
+   - liên kết Workday kết thúc bằng `/apply` trả về 404 thì chưa phải đã đóng: bỏ `/apply` và chuỗi truy vấn, rồi kiểm tra URL tin tuyển dụng đó, theo mục **Workday — a direct `/apply` link can 404 while the posting is live (#6417)** trong Known ATS Quirks của `modes/apply.md`
 3. So công ty và tin tuyển dụng hiển thị với báo cáo khớp (xem **Posting identity** bên dưới).
 4. Nếu danh tính không khớp, báo cáo khớp thuộc về một đơn ứng tuyển khác. Dừng trước khi soạn và hỏi:
    "Form có vẻ dành cho [công ty hiển thị] — [vai trò hiển thị], không phải tin trong báo cáo khớp, [công ty báo cáo] — [vai trò báo cáo]. Bạn muốn tôi đánh giá tin này như một tin mới, soạn câu trả lời mà không lưu vào báo cáo nào, hay dừng?"
@@ -91,7 +92,7 @@ Chức danh không thuộc danh tính. Tin được đổi tên sau khi đánh g
 
 ## Bước 5e — Nhắc về hợp đồng có thời hạn (#4534)
 
-Trước khi soạn câu trả lời, đọc loại hợp đồng ở Block A và kết luận về thời hạn ở Block G (nếu có) của báo cáo khớp, cùng phần JD đang hiển thị. Nếu một trong hai nêu rõ đây là vị trí có thời hạn, ví dụ `HĐLĐ xác định thời hạn`, `hợp đồng 12 tháng`, `18 month contract`, `6-month contract`, `fixed-term`, `fixed-term contract position`, `temporary position/role/assignment` hoặc `term position`, đưa ra một lời nhắc trước câu trả lời đầu tiên:
+Trước khi soạn câu trả lời, đọc loại hợp đồng ở Block A và kết luận về thời hạn ở Block G (nếu có) của báo cáo khớp, cùng phần JD đang hiển thị. Ở nhánh **Draft without saving** (Bước 5), chỉ đọc phần JD đang hiển thị: báo cáo khớp đã được gác sang một bên, và Block A, Block G của nó mô tả một tin khác. Nếu một trong hai nêu rõ đây là vị trí có thời hạn, ví dụ `HĐLĐ xác định thời hạn`, `hợp đồng 12 tháng`, `18 month contract`, `6-month contract`, `fixed-term`, `fixed-term contract position`, `temporary position/role/assignment` hoặc `term position`, đưa ra một lời nhắc trước câu trả lời đầu tiên:
 
 > ℹ️ **Nhắc về vị trí có thời hạn:** [Viết bằng {language.output}: trích nguyên văn cụm từ nêu thời hạn và giữ nguyên thời hạn được ghi. Nói rõ vị trí này có giới hạn thời gian, rồi gợi ý xác nhận khả năng gia hạn, phúc lợi, điều khoản kết thúc hợp đồng/thời gian báo trước, và tổng đãi ngộ có tính đến thời hạn hữu hạn hay không. Nếu bàn đến lương, chỉ nói rằng vị trí có thời hạn có thể dùng cơ cấu đãi ngộ khác, và cần kiểm tra mức tham chiếu hiện tại của thị trường và vai trò này trước khi chọn con số neo.]
 
@@ -148,7 +149,24 @@ Nếu vai trò trên màn hình khác với vai trò đã đánh giá:
 
 Tài liệu tải lên form là CV đã điều chỉnh mà mode `pdf` tạo cho báo cáo này -- `cv/tailored/vNNN/cv.pdf` của bundle đang hoạt động, hoặc `output/cv-{candidate}-{company}-{YYYY-MM-DD}.pdf`. Nó cố ý không phải `cv.md`: các gạch đầu dòng được chọn lại và sắp xếp lại, framing vai trò được viết lại theo lĩnh vực của nhà tuyển dụng. Người duyệt đọc các trường có cấu trúc cạnh tài liệu đính kèm, nên form điền từ `cv.md` mâu thuẫn với CV đính kèm.
 
-Xác định CV đã điều chỉnh trước khi soạn hay điền gì, đúng các bước của `modes/apply.md` → "Step 4b" (bundle trước bằng `node application-artifacts.mjs --report {report#} --company "{company}" --role "{role}"`, rồi `data/pdf-index.tsv` chỉ như gợi ý, rồi khớp tên file trong `output/` theo ranh giới token công ty). Nếu `output/` có nhiều hơn một CV cho công ty đó, đừng lấy file mới nhất: hỏi CV nào được tạo cho báo cáo này. `cover-…` không bao giờ là CV.
+Xác định CV đã điều chỉnh trước khi soạn hay điền gì, đúng các bước của `modes/apply.md` → "Step 4b" (bundle trước bằng lệnh cố định bên dưới, rồi `data/pdf-index.tsv` chỉ như gợi ý, rồi khớp tên file trong `output/` theo ranh giới token công ty). Nếu `output/` có nhiều hơn một CV cho công ty đó, đừng lấy file mới nhất: hỏi CV nào được tạo cho báo cáo này. `cover-…` không bao giờ là CV.
+
+Công ty và vai trò là chữ của tin tuyển dụng, nên không bao giờ gõ chúng vào dòng lệnh, kể cả trong dấu nháy: `$(...)` hoặc backtick trong tên sẽ chạy bên trong nháy kép, còn dấu nháy đơn trong tên làm hỏng nháy đơn (`modes/oferta.md`, **Command arguments**). Ghi `{"report": "{report#}", "company": "{company}", "role": "{role}"}` vào một file JSON bằng công cụ ghi file, lấy công ty và vai trò theo phần đầu của báo cáo, rồi chạy lệnh cố định dưới đây với đường dẫn file đó thay cho `{json-file}` (thêm `"version": N` để lấy một phiên bản khác). Lệnh truyền từng giá trị cho script thành một tham số riêng, không qua shell:
+
+```bash
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+const fail = msg => { console.error("application-artifacts: " + msg); process.exit(1); };
+if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+if (!/^[0-9]+$/.test(String(p.report))) fail("report must be a report number");
+for (const k of ["company", "role"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+const args = ["application-artifacts.mjs", "--report=" + p.report, "--company=" + p.company, "--role=" + p.role];
+if (p.version != null) { if (!/^[0-9]+$/.test(String(p.version))) fail("version must be a number"); args.push("--version=" + p.version); }
+process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+' {json-file}
+```
 
 ## Bước 6 — Phân tích câu hỏi của form
 
