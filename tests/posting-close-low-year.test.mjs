@@ -12,3 +12,12 @@ test('closesAtIso still applies the offset on ordinary dates', () => {
   assert.equal(closesAtIso('2026-01-01T00:30:00+01:00'), '2025-12-31');
   assert.equal(closesAtIso('0100-01-01T00:00:00Z'), '0100-01-01');
 });
+
+test('closesAtIso keeps year zero when no offset is applied', () => {
+  assert.equal(closesAtIso('0000-01-01T00:00:00Z'), '0000-01-01');
+});
+
+test('closesAtIso drops a UTC year outside 0000-9999', () => {
+  assert.equal(closesAtIso('0000-01-01T00:30:00+01:00'), '');
+  assert.equal(closesAtIso('9999-12-31T23:30:00-01:00'), '');
+});
