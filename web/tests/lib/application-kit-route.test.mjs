@@ -12,6 +12,7 @@ import "../helpers/web-ts-alias-loader.mjs";
 const routeSource = readFileSync(new URL("../../src/app/api/application-kit/route.ts", import.meta.url), "utf8");
 const previousRoot = process.env.CAREER_OPS_ROOT;
 const previousCodeRoot = process.env.CAREER_OPS_CODE_ROOT;
+const previousTracker = process.env.CAREER_OPS_TRACKER;
 const root = await mkdtemp(join(tmpdir(), "career-ops-application-kit-"));
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const kitId = "kit-1";
@@ -33,6 +34,7 @@ const initialKit = {
 
 process.env.CAREER_OPS_ROOT = root;
 process.env.CAREER_OPS_CODE_ROOT = repoRoot;
+delete process.env.CAREER_OPS_TRACKER;
 const {
   GET,
   PATCH,
@@ -65,6 +67,8 @@ after(() => {
   else process.env.CAREER_OPS_ROOT = previousRoot;
   if (previousCodeRoot === undefined) delete process.env.CAREER_OPS_CODE_ROOT;
   else process.env.CAREER_OPS_CODE_ROOT = previousCodeRoot;
+  if (previousTracker === undefined) delete process.env.CAREER_OPS_TRACKER;
+  else process.env.CAREER_OPS_TRACKER = previousTracker;
 });
 
 test("PATCH persists valid edits and leaves unsupported report conclusions absent", async () => {
