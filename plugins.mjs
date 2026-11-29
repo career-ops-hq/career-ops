@@ -751,7 +751,8 @@ function cmdRemove(args) {
   let id = resolved.manifest?.id;
   if (!id) {
     const leftover = path.join(DATA_ROOT, 'plugins.local', token);
-    if (existsSync(leftover) && statSync(leftover).isDirectory()) {
+    const hiddenLeftover = path.join(DATA_ROOT, 'plugins.local', `.removing-${token}`);
+    if ((existsSync(leftover) && statSync(leftover).isDirectory()) || (existsSync(hiddenLeftover) && statSync(hiddenLeftover).isDirectory())) {
       id = token;
     } else {
       console.error(resolved.message);
@@ -759,43 +760,42 @@ function cmdRemove(args) {
     }
   }
   if (!ID_RE.test(id)) { console.error(`✗ Invalid plugin id ${JSON.stringify(id)} (need ^[a-z0-9][a-z0-9-]*$)`); process.exit(1); }
-  // The lock entry goes before the folder. With the folder deleted first, a
-  // torn lock or a failed lock save left a pin for a plugin whose manifest was
-  // already gone, and a second remove could no longer find it to finish the
-  // job. Nothing has changed when this fails, and removeLockEntry is a no-op
-  // for a missing entry, so remove can always be run again. The pin is kept
-  // at hand so the reverse failure — the folder refusing to go once the pin
-  // is already gone — can put it back.
-  const previousPin = readLock(DATA_ROOT, ROOT).plugins?.[id];
+  // Order matters twice over. The pin must outlive anything that could still
+  // load the files, or a plugin run in that gap would repin tampered files as
+  // new. And a failed step must leave remove runnable again. So the folder is
+  // first moved to a dot-named sibling, which discovery skips: from then on
+  // the plugin cannot be found or loaded, the pin is no longer needed, and the
+  // lock entry and the real delete can follow in any order of failure.
+  const dir = path.join(DATA_ROOT, 'plugins.local', id);
+  const hidden = path.join(DATA_ROOT, 'plugins.local', `.removing-${id}`);
+  const hasDir = existsSync(dir);
+  if (hasDir) {
+    try {
+      // A hidden copy left by an earlier attempt holds nothing the live folder
+      // does not; it has to go or the move below has nowhere to land.
+      if (existsSync(hidden)) rmSync(hidden, { recursive: true, force: true });
+      renameSyncWithRetry(dir, hidden);
+    } catch (err) {
+      console.error(`✗ could not move ${dir} aside: ${err.message}\n  Nothing was removed; fix the folder and run remove again.`);
+      process.exit(1);
+    }
+  }
   try {
     removeLockEntry(DATA_ROOT, id, ROOT);
   } catch (err) {
+    if (hasDir) {
+      try { renameSyncWithRetry(hidden, dir); } catch (restoreErr) {
+        console.error(`✗ ${err.message}\n  Moving ${dir} back failed too: ${restoreErr.message}`);
+        process.exit(1);
+      }
+    }
     console.error(`✗ ${err.message}`);
     process.exit(1);
   }
-  const dir = path.join(DATA_ROOT, 'plugins.local', id);
   try {
-    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+    if (existsSync(hidden)) rmSync(hidden, { recursive: true, force: true });
   } catch (err) {
-    // The pin is gone but the files are not. Left like this, the still-enabled
-    // plugin would pin whatever survived on its next run and load that. Put
-    // the pin back so the leftover files stay checked against it; with no pin
-    // to restore, disable the plugin so it cannot load unpinned files.
-    if (previousPin) {
-      try {
-        writeLockEntry(DATA_ROOT, id, previousPin, ROOT);
-        console.error(`✗ could not delete ${dir}: ${err.message}\n  The pin was put back; fix the folder and run remove again.`);
-      } catch (restoreErr) {
-        console.error(`✗ could not delete ${dir}: ${err.message}\n  Putting the pin back failed too: ${restoreErr.message}`);
-      }
-    } else {
-      try {
-        setEnabled(id, false);
-        console.error(`✗ could not delete ${dir}: ${err.message}\n  There was no pin to put back, so ${id} was disabled; fix the folder and run remove again.`);
-      } catch (disableErr) {
-        console.error(`✗ could not delete ${dir}: ${err.message}\n  There was no pin to put back, and disabling ${id} failed too: ${disableErr.message}`);
-      }
-    }
+    console.error(`✗ could not delete ${hidden}: ${err.message}\n  The plugin is already unloadable and unpinned; fix the folder and run remove again.`);
     process.exit(1);
   }
   // The files and the lock entry are already gone, so a config problem must not

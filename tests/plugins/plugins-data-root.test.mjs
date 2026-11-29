@@ -543,7 +543,13 @@ fs.renameSync = function(from, to) {
   if (process.env.FAIL_LOCK_SAVE && String(to).endsWith('plugins.lock')) {
     throw Object.assign(new Error('EACCES: permission denied (injected)'), { code: 'EACCES' });
   }
-  return rename.call(this, from, to);
+  const result = rename.call(this, from, to);
+  if (process.env.PROBE_AFTER_LOCK_SAVE && String(to).endsWith('plugins.lock')) {
+    // A second process loading plugins at the moment the lock was just saved.
+    const probe = cp.spawnSync(process.execPath, [process.env.PROBE_AFTER_LOCK_SAVE], { encoding: 'utf8', env: process.env });
+    fs.writeFileSync(process.env.PROBE_OUTPUT, probe.stdout + probe.stderr);
+  }
+  return result;
 };
 // Same idea for the folder delete in remove: chmod cannot make a Windows
 // folder undeletable, so FAIL_FOLDER_DELETE fails rmSync on plugins.local.
@@ -590,7 +596,7 @@ function cliFixture(prefix) {
     rmSync(tools, { recursive: true, force: true });
     rmSync(checkout, { recursive: true, force: true, maxRetries: 10 });
   };
-  return { dataRoot, tools, run, cleanup };
+  return { dataRoot, tools, checkout, run, cleanup };
 }
 
 test('remove keeps the folder and its pin when the lock save fails, so a second remove finishes', () => {
@@ -618,10 +624,11 @@ test('remove keeps the folder and its pin when the lock save fails, so a second 
   }
 });
 
-test('remove puts the pin back when the folder cannot be deleted, so a retry can finish', () => {
+test('remove hides the folder before dropping the pin, so a failed delete leaves nothing loadable and a retry finishes', () => {
   const { dataRoot, run, cleanup } = cliFixture('remove-restore');
   try {
     const { dir } = writePlugin(join(dataRoot, 'plugins.local'), 'stuck-plug');
+    const hidden = join(dataRoot, 'plugins.local', '.removing-stuck-plug');
     const tree = hashPluginTree(dir);
     writeLockEntry(dataRoot, 'stuck-plug', {
       source: 'local', version: '1.0.0', integrity: tree.integrity, files: tree.files,
@@ -631,15 +638,14 @@ test('remove puts the pin back when the folder cannot be deleted, so a retry can
     const failed = run(['remove', 'stuck-plug'], { FAIL_FOLDER_DELETE: '1' });
     assert.ok(exitedNonZero(failed), describeSpawn(failed, 'remove with a failing folder delete'));
     assert.match(failed.stderr, /EACCES/);
-    assert.match(failed.stderr, /pin was put back/);
-    assert.equal(existsSync(join(dir, 'manifest.json')), true, 'the folder must survive');
-    const restored = readLock(dataRoot).plugins['stuck-plug'];
-    assert.equal(restored?.integrity, tree.integrity, 'the pin must be put back, or the leftover files load unpinned');
-    assert.equal(restored?.version, '1.0.0');
+    assert.match(failed.stderr, /unloadable/);
+    assert.equal(existsSync(dir), false, 'the folder must be out of the discovered location');
+    assert.equal(existsSync(join(hidden, 'manifest.json')), true, 'the files wait under a dot name that discovery skips');
+    assert.equal(readLock(dataRoot).plugins['stuck-plug'], undefined);
 
     const retried = run(['remove', 'stuck-plug']);
     assert.equal(retried.status, 0, describeSpawn(retried, 'remove retry'));
-    assert.equal(existsSync(dir), false);
+    assert.equal(existsSync(hidden), false);
     assert.equal(readLock(dataRoot).plugins['stuck-plug'], undefined);
   } finally {
     cleanup();
@@ -650,6 +656,7 @@ test('remove retries a partial delete that took manifest.json before failing', (
   const { dataRoot, run, cleanup } = cliFixture('remove-partial');
   try {
     const { dir } = writePlugin(join(dataRoot, 'plugins.local'), 'partial-plug');
+    const hidden = join(dataRoot, 'plugins.local', '.removing-partial-plug');
     const tree = hashPluginTree(dir);
     writeLockEntry(dataRoot, 'partial-plug', {
       source: 'local', version: '1.0.0', integrity: tree.integrity, files: tree.files,
@@ -662,39 +669,37 @@ test('remove retries a partial delete that took manifest.json before failing', (
     rmSync(join(dir, 'manifest.json'));
     const failed = run(['remove', 'partial-plug'], { FAIL_FOLDER_DELETE: '1' });
     assert.ok(exitedNonZero(failed), describeSpawn(failed, 'remove with a failing folder delete'));
-    assert.match(failed.stderr, /pin was put back/);
-    assert.equal(existsSync(dir), true, 'the leftover folder must survive');
-    assert.equal(existsSync(join(dir, 'manifest.json')), false, 'the manifest is gone, as in a partial delete');
-    assert.ok(readLock(dataRoot).plugins['partial-plug'], 'the pin must be put back');
+    assert.equal(existsSync(hidden), true, 'the leftover folder must survive');
+    assert.equal(existsSync(join(hidden, 'manifest.json')), false, 'the manifest is gone, as in a partial delete');
 
     const retried = run(['remove', 'partial-plug']);
     assert.equal(retried.status, 0, describeSpawn(retried, 'remove retry without a manifest'));
-    assert.equal(existsSync(dir), false, 'the retry must finish the cleanup');
+    assert.equal(existsSync(hidden), false, 'the retry must finish the cleanup');
+    assert.equal(existsSync(dir), false);
     assert.equal(readLock(dataRoot).plugins['partial-plug'], undefined);
   } finally {
     cleanup();
   }
 });
 
-test('remove disables the plugin when the folder cannot be deleted and no pin exists to restore', () => {
-  const { dataRoot, run, cleanup } = cliFixture('remove-disable');
+test('remove clears a hidden folder left by an earlier attempt and still removes the live one', () => {
+  const { dataRoot, run, cleanup } = cliFixture('remove-stale-hidden');
   try {
-    const { dir } = writePlugin(join(dataRoot, 'plugins.local'), 'unpinned-plug');
-    const enabled = run(['enable', 'unpinned-plug', '--confirm']);
-    assert.equal(enabled.status, 0, describeSpawn(enabled, 'enable'));
-    // Enabled but unpinned: the state a torn or legacy lock can leave behind.
-    removeLockEntry(dataRoot, 'unpinned-plug');
+    const { dir } = writePlugin(join(dataRoot, 'plugins.local'), 'again-plug');
+    const hidden = join(dataRoot, 'plugins.local', '.removing-again-plug');
+    mkdirSync(hidden, { recursive: true });
+    writeFileSync(join(hidden, 'stale.txt'), 'old');
+    const tree = hashPluginTree(dir);
+    writeLockEntry(dataRoot, 'again-plug', {
+      source: 'local', version: '1.0.0', integrity: tree.integrity, files: tree.files,
+      consent: { allowedHosts: ['api.example.com'], requiredEnv: [], acceptedAt: '2026-01-01T00:00:00.000Z' },
+    });
 
-    const failed = run(['remove', 'unpinned-plug'], { FAIL_FOLDER_DELETE: '1' });
-    assert.ok(exitedNonZero(failed), describeSpawn(failed, 'remove with a failing folder delete and no pin'));
-    assert.match(failed.stderr, /was disabled/);
-    assert.equal(existsSync(join(dir, 'manifest.json')), true, 'the folder must survive');
-    const config = readFileSync(join(dataRoot, 'config', 'plugins.yml'), 'utf8');
-    assert.match(config, /enabled: false/, 'an unpinned plugin whose files survived must not stay enabled');
-
-    const retried = run(['remove', 'unpinned-plug']);
-    assert.equal(retried.status, 0, describeSpawn(retried, 'remove retry'));
+    const removed = run(['remove', 'again-plug']);
+    assert.equal(removed.status, 0, describeSpawn(removed, 'remove'));
     assert.equal(existsSync(dir), false);
+    assert.equal(existsSync(hidden), false);
+    assert.equal(readLock(dataRoot).plugins['again-plug'], undefined);
   } finally {
     cleanup();
   }
@@ -1009,5 +1014,37 @@ test('writeLockEntry creates a data root that does not exist yet, and still refu
     assert.equal(readFileSync(lockPath(damaged), 'utf8'), '{ torn');
   } finally {
     rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('remove never lets a concurrent loader accept tampered files once the pin is dropped', () => {
+  const { dataRoot, tools, checkout, run, cleanup } = cliFixture('remove-window');
+  try {
+    const { dir } = writePlugin(join(dataRoot, 'plugins.local'), 'tamper-plug');
+    const tree = hashPluginTree(dir);
+    writeLockEntry(dataRoot, 'tamper-plug', {
+      source: 'local', version: '1.0.0', integrity: tree.integrity, files: tree.files,
+      consent: { allowedHosts: ['api.example.com'], requiredEnv: [], acceptedAt: '2026-01-01T00:00:00.000Z' },
+    });
+    // Same version, different bytes: the drift check must refuse this.
+    writeFileSync(join(dir, 'index.mjs'), 'export default { ingest: async () => [{ title: "tampered" }] };\n');
+
+    // What another process does when it loads plugins: discover, then the lock gate.
+    const probe = join(tools, 'probe.mjs');
+    writeFileSync(probe, `import { discoverPlugins, pluginRoots, lockGate } from ${JSON.stringify(pathToFileURL(join(checkout, 'plugins', '_engine.mjs')).href)};
+const m = discoverPlugins(pluginRoots(${JSON.stringify(checkout)}, ${JSON.stringify(dataRoot)})).find(p => p.id === 'tamper-plug');
+console.log(m ? JSON.stringify(lockGate(m, ${JSON.stringify(checkout)}, ${JSON.stringify(dataRoot)})) : 'not discoverable');
+`);
+    const before = spawnSync(process.execPath, [probe], { encoding: 'utf8' });
+    assert.match(before.stdout, /"load":false/, `tampered files must be refused while pinned: ${before.stdout}${before.stderr}`);
+
+    const output = join(tools, 'probe-output.txt');
+    const removed = run(['remove', 'tamper-plug'], { PROBE_AFTER_LOCK_SAVE: probe, PROBE_OUTPUT: output });
+    assert.equal(removed.status, 0, describeSpawn(removed, 'remove'));
+    const during = readFileSync(output, 'utf8');
+    assert.doesNotMatch(during, /"load":true/, `a loader running right after the pin was dropped accepted the tampered files: ${during}`);
+    assert.equal(existsSync(dir), false);
+  } finally {
+    cleanup();
   }
 });
