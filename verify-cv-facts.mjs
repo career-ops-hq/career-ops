@@ -117,9 +117,17 @@ const LETTER_RE = /\p{L}/u;
 const TOOL_PHRASE_PATTERN = /^(?=.{1,80}$)[\p{L}\p{N}.][\p{L}\p{N}+#./-]*(?:\s+[\p{L}\p{N}.][\p{L}\p{N}+#./-]*){0,2}$/u;
 const DELEGATED_PARTY_RE = /\b(?:vendors?|agenc(?:y|ies)|contractors?|consultanc(?:y|ies)|consultants?|external teams?|outsourc(?:ed|ing)|implementation partners?)\b/i;
 const DELEGATION_RE = /\b(?:commissioned|coordinated|directed|engaged|hired|managed|oversaw|partnered with|supervised)\b/i;
-const DIRECT_AUTHORSHIP_SIGNAL_RE = /\b(?:authored|built|coded|developed|engineered|implemented|programmed|wrote)\b/i;
-const THIRD_PARTY_EXECUTION_RE = /\b(?:vendors?|agenc(?:y|ies)|contractors?|consultanc(?:y|ies)|consultants?|external teams?|outsourc(?:ed|ing)|implementation partners?)\b[^.;!?]{0,120}\b(?:which|who|that)\b[^.;!?]{0,120}\b(?:authored|built|coded|developed|engineered|implemented|programmed|wrote)\b/i;
-const DIRECT_AUTHORSHIP_CLAIM_RE = /\b(authored|built|coded|developed|engineered|implemented|programmed|wrote)\b\s+(?:the\s+|an?\s+|my\s+|our\s+)?([^.;!?]{1,160})/giu;
+const EXECUTION_VERBS = 'authored|built|coded|developed|engineered|fine[- ]tuned|implemented|programmed|wrote';
+const DIRECT_AUTHORSHIP_SIGNAL_RE = new RegExp(String.raw`\b(?:${EXECUTION_VERBS})\b`, 'i');
+const TEAM_SUBJECT_RE = new RegExp(
+  String.raw`^\s*(?:[-*+]\s+)?(?:(?:(?:a|my|our|the)\s+)?teammates?|the team)\s+(?:${EXECUTION_VERBS})\b`, 'i',
+);
+const THIRD_PARTY_EXECUTION_RE = new RegExp(
+  String.raw`${DELEGATED_PARTY_RE.source}[^.;!?]{0,120}\b(?:which|who|that)\b[^.;!?]{0,120}${DIRECT_AUTHORSHIP_SIGNAL_RE.source}`, 'i',
+);
+const DIRECT_AUTHORSHIP_CLAIM_RE = new RegExp(
+  String.raw`\b(${EXECUTION_VERBS})\b\s+(?:the\s+|an?\s+|my\s+|our\s+)?((?:[^.;!?]|\.(?=\d)){1,160})`, 'giu',
+);
 const ATTRIBUTION_STOP_WORDS = new Set([
   'a', 'an', 'and', 'as', 'at', 'authored', 'build', 'built', 'by', 'coded',
   'commissioned', 'coordinated', 'created', 'developed', 'directed', 'engineered',
@@ -1849,17 +1857,21 @@ function attributionTokens(text) {
  * statements that also contain a direct implementation verb are left alone;
  * an explicit relative clause such as "vendor X, which built Y" is treated as
  * third-party execution evidence rather than candidate direct-work evidence.
+ * An explicit teammate subject supplies that attribution without a delegation verb.
  */
 export function delegatedAuthorshipClaims(targetText, sourceText) {
-  const sourceStatements = sourceStatementsOf(sourceText);
+  // Both parties can describe their work in one bullet. Keep the subject
+  // attached to its own clause whichever order the author uses.
+  const subjectBoundary = /(?:\s*[,;]\s*(?:(?:and|but|while)\s+)?|\s+(?:and|but|while)\s+)(?=(?:I|(?:(?:a|my|our|the)\s+)?teammates?|the team)\s)/i;
+  const sourceStatements = sourceStatementsOf(sourceText).flatMap(statement => statement.split(subjectBoundary));
   const directSources = sourceStatements
     .filter(statement => DIRECT_AUTHORSHIP_SIGNAL_RE.test(statement))
-    .filter(statement => !THIRD_PARTY_EXECUTION_RE.test(statement))
+    .filter(statement => !THIRD_PARTY_EXECUTION_RE.test(statement) && !TEAM_SUBJECT_RE.test(statement))
     .map(statement => new Set(attributionTokens(statement)));
   const delegatedSources = sourceStatements
-    .filter(statement => DELEGATED_PARTY_RE.test(statement) && DELEGATION_RE.test(statement))
-    .filter(statement => (
-      !DIRECT_AUTHORSHIP_SIGNAL_RE.test(statement) || THIRD_PARTY_EXECUTION_RE.test(statement)
+    .filter(statement => TEAM_SUBJECT_RE.test(statement) || (
+      DELEGATED_PARTY_RE.test(statement) && DELEGATION_RE.test(statement)
+      && (!DIRECT_AUTHORSHIP_SIGNAL_RE.test(statement) || THIRD_PARTY_EXECUTION_RE.test(statement))
     ))
     .map(statement => ({
       statement,
@@ -1868,9 +1880,9 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
   if (!delegatedSources.length) return [];
 
   const claims = [];
-  for (const statement of factStatements(targetText)) {
+  for (const statement of factStatements(targetText).flatMap(statement => statement.split(subjectBoundary))) {
     // Keeping the third-party attribution is not an authorship escalation.
-    if (DELEGATED_PARTY_RE.test(statement)) continue;
+    if (DELEGATED_PARTY_RE.test(statement) || TEAM_SUBJECT_RE.test(statement)) continue;
     DIRECT_AUTHORSHIP_CLAIM_RE.lastIndex = 0;
     for (const match of statement.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)) {
       const value = normalizeFact(`${match[1]} ${match[2]}`);
@@ -3639,7 +3651,13 @@ export function verifyFacts(targetText, {
   // document, and run on the joined text it would discard every source read
   // ahead of a .tex one as if it were that document's preamble.
   // Read once, so the evidence below cites the same text the gate checked.
-  const rawSources = sourcePaths.map(path => readIfExists(resolveInputPath(path, cwd)));
+  // A retired claim inside an HTML comment cannot support a generated claim.
+  // Keep newlines so --json still cites the original line of visible evidence.
+  const rawSources = sourcePaths.map(path => {
+    const raw = readIfExists(resolveInputPath(path, cwd));
+    return /\.(?:md|markdown|mdown|mkd|html?)$/i.test(path)
+      ? raw.replace(/<!--[\s\S]*?(?:-->|$)/g, blankSpan) : raw;
+  });
   const sourceTexts = rawSources.map(latexBody);
   // Separate files with a blank line, not a bare newline: a file with no
   // trailing newline would otherwise soft-wrap into the next file's opening
@@ -3670,7 +3688,6 @@ export function verifyFacts(targetText, {
   const namedCandidates = [
     ...factClaims(targetText, sourceLookup),
     ...skillClaims.filter(claim => claim.blocking),
-    ...delegatedAuthorshipClaims(targetText, sourceText),
   ];
   const namedFacts = [
     ...namedCandidates,
@@ -3694,7 +3711,14 @@ export function verifyFacts(targetText, {
   // so it runs only on an English document with English sources.
   const driftFacts = (languageGap || scopeTargetLanguage !== 'en' ? [] : bulletDriftClaims(targetText, sourceText, { allowSwaps: config.allow_swaps, allowFacts: config.allow_facts }))
     .filter(({ line }) => !scopeLines.has(line));
-  const comparedFacts = [...scopeFacts, ...driftFacts.filter(({ blocking }) => blocking), ...associations.blocked]
+  // A teammate's sentence can contain the exact wording of an unsupported
+  // authorship claim, so sourceContainsFact must not waive that finding.
+  const comparedFacts = [
+    ...delegatedAuthorshipClaims(targetText, sourceText),
+    ...scopeFacts,
+    ...driftFacts.filter(({ blocking }) => blocking),
+    ...associations.blocked,
+  ]
     .filter(({ value }) => !allowedFacts.has(value));
   // Adoption claims warn instead of block. The phrase list cannot see every
   // way a source states reach, and a block makes the PDF step tell the agent to
