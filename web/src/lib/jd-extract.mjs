@@ -94,10 +94,17 @@ export function readZipEntry(bytes, wanted, { maxBytes = MAX_DOCX_XML_BYTES } = 
   if (!(bytes instanceof Uint8Array) || bytes.length < 22) return { ok: false, reason: "not-zip" };
   const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
-  // The EOCD is last, but a trailing comment can push it up to 64 KiB back.
+  // The EOCD is last, but a trailing comment can push it up to 64 KiB back,
+  // and the comment can hold the same four signature bytes. A candidate is
+  // taken only when the directory it points to is there, ending before it and
+  // starting with a directory record. Failing that, the last candidate is kept,
+  // so a damaged archive gets the same answer as before.
   let eocd = -1;
   for (let i = buf.length - 22, floor = Math.max(0, buf.length - 22 - 0xffff); i >= floor; i--) {
-    if (buf.readUInt32LE(i) === EOCD_SIG && i + 22 + buf.readUInt16LE(i + 20) <= buf.length) {
+    if (buf.readUInt32LE(i) !== EOCD_SIG || i + 22 + buf.readUInt16LE(i + 20) > buf.length) continue;
+    if (eocd === -1) eocd = i;
+    const start = buf.readUInt32LE(i + 16);
+    if (buf.readUInt16LE(i + 10) > 0 && start + buf.readUInt32LE(i + 12) <= i && start + 46 <= i && buf.readUInt32LE(start) === CEN_SIG) {
       eocd = i;
       break;
     }
@@ -266,6 +273,21 @@ export function docxXmlToText(xml, { maxChars = Infinity } = {}) {
   return tidy(out);
 }
 
+/** Declarations of the WordprocessingML namespace, transitional or strict. */
+const WORD_NS = /\bxmlns(?::([A-Za-z_][\w.-]*))?\s*=\s*(["'])(?:http:\/\/schemas\.openxmlformats\.org\/wordprocessingml\/2006\/main|http:\/\/purl\.oclc\.org\/ooxml\/wordprocessingml\/main)\2/g;
+
+/**
+ * Whether the document binds the WordprocessingML namespace to a prefix other
+ * than `w`, or as the default namespace. Only the declarations are checked;
+ * prefixes are not resolved.
+ *
+ * @param {string} xml
+ */
+function otherWordPrefix(xml) {
+  for (const m of xml.matchAll(WORD_NS)) if (m[1] !== "w") return true;
+  return false;
+}
+
 const DOCX_REFUSALS = {
   "not-zip": `That .docx could not be opened. Re-save it from Word, or ${PASTE.toLowerCase()}`,
   missing: `That .docx has no document text in it. Re-save it from Word, or ${PASTE.toLowerCase()}`,
@@ -282,8 +304,13 @@ const DOCX_REFUSALS = {
 export function extractDocx(bytes) {
   const entry = readZipEntry(bytes, "word/document.xml");
   if (!entry.ok) return fail(DOCX_REFUSALS[entry.reason]);
+  const xml = entry.data.toString("utf8");
+  // docxXmlToText reads the w: prefix Word writes. A file that binds the
+  // WordprocessingML namespace to any other prefix, or as the default, would
+  // lose those elements' text, even with w: text beside it, so it is refused.
+  if (otherWordPrefix(xml)) return fail(DOCX_REFUSALS.unsupported);
   // Tidying only shortens text, and not by half for anything but padding.
-  const text = docxXmlToText(entry.data.toString("utf8"), { maxChars: MAX_JD_CHARS * 2 });
+  const text = docxXmlToText(xml, { maxChars: MAX_JD_CHARS * 2 });
   if (text === null) return fail(TOO_LONG);
   return finish(text, `That .docx has no readable text in it. ${PASTE}`);
 }

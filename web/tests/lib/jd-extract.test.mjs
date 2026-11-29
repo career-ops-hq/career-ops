@@ -173,6 +173,16 @@ test("readZipEntry: finds the directory behind a trailing archive comment", () =
   assert.equal(readZipEntry(archive, "word/document.xml").data.toString(), "<x>c</x>");
 });
 
+test("readZipEntry: a decoy end record in the comment that fits is passed over for the real one", () => {
+  // A whole 22-byte end record as the comment's last bytes: one entry, a
+  // 46-byte directory at offset 0, no comment of its own. It passes the length
+  // check, but offset 0 holds a local header, not a directory record.
+  const decoy = "PK\u0005\u0006" + "\u0000\u0000\u0000\u0000" + "\u0001\u0000\u0001\u0000" + "\u002e\u0000\u0000\u0000" + "\u0000\u0000\u0000\u0000" + "\u0000\u0000";
+  const archive = zip([["word/document.xml", "<x>c</x>"]], { comment: `notes ${decoy}` });
+  assert.equal(archive.readUInt32LE(archive.length - 22), 0x06054b50, "the decoy is where a comment-less end record would be");
+  assert.equal(readZipEntry(archive, "word/document.xml").data?.toString(), "<x>c</x>");
+});
+
 test("readZipEntry: junk and a missing entry are answers, not throws", () => {
   for (const bad of [Buffer.alloc(0), Buffer.from("PK"), Buffer.from("not a zip at all, just some bytes padding it out"), Buffer.alloc(100, 0xff), "string", null]) {
     assert.equal(readZipEntry(bad, "word/document.xml").ok, false);
@@ -377,6 +387,27 @@ test("extractDocx: a posting reads end to end; broken files say what to do", () 
   }
 });
 
+test("extractDocx: WordprocessingML under a prefix other than w: is refused, not read in part", () => {
+  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const STRICT = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+  const run = (prefix, text) => `<${prefix}p><${prefix}r><${prefix}t>${text}</${prefix}t></${prefix}r></${prefix}p>`;
+  const kept = POSTING.map((line) => run("w:", line)).join("");
+  for (const xml of [
+    // w: text beside paragraphs under a second prefix for the same namespace
+    `<w:document xmlns:w="${W}" xmlns:ns0="${W}"><w:body>${kept}${run("ns0:", "Requirement 7: on call.")}</w:body></w:document>`,
+    `<ns0:document xmlns:ns0='${STRICT}'><ns0:body>${run("ns0:", "Senior Platform Engineer")}</ns0:body></ns0:document>`,
+    `<document xmlns="${W}"><body>${run("", "Senior Platform Engineer")}</body></document>`,
+  ]) {
+    const result = extractDocx(zip([["word/document.xml", xml]]));
+    assert.equal(result.ok, false, xml.slice(0, 80));
+    assert.match(result.error, /doesn't open/);
+    assert.match(result.error, /paste/i);
+  }
+  // The w: prefix Word writes, beside other namespaces Word declares, still reads.
+  const word = `<w:document xmlns:w="${W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>${kept}</w:body></w:document>`;
+  assert.deepEqual(extractDocx(zip([["word/document.xml", word]])), { ok: true, text: POSTING.join("\n") });
+});
+
 test("extractDocx: text over the job description cap is refused, not cut", () => {
   const result = extractDocx(docx(["x".repeat(MAX_JD_CHARS + 1)]));
   assert.equal(result.ok, false);
@@ -486,15 +517,18 @@ test("extractPdf: a reader stuck in a loop is killed at the time limit, and the 
   // pdf.js parses on the thread that calls it, so a timer in the same process
   // could never fire mid-parse. This child never yields at all.
   const script = childScript("spin", "for (;;) {}");
-  let ticks = 0;
-  const timer = setInterval(() => ticks++, 20);
+  // One callback in this process while the read is pending. Its timer is due
+  // before the kill timer, so it runs before the answer however late the
+  // event loop wakes; no count of firings is assumed.
+  let ranDuringRead = false;
+  const timer = setTimeout(() => { ranDuringRead = true; }, 20);
   const start = performance.now();
   const result = await extractPdf(pdf(), { script, timeoutMs: 400 });
   const ms = performance.now() - start;
-  clearInterval(timer);
+  clearTimeout(timer);
   assert.deepEqual(result, { ok: false, error: "That PDF took too long to read. Paste the posting text instead." });
   assert.ok(ms < 5_000, `answered ${ms.toFixed(0)} ms after the read started`);
-  assert.ok(ticks >= 5, `this process kept running while the child spun (${ticks} ticks)`);
+  assert.ok(ranDuringRead, "this process kept running while the child spun");
 });
 
 test("extractPdf: a reader that runs out of memory is a refusal, not a server crash", async () => {
