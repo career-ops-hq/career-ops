@@ -579,6 +579,72 @@ try {
     fail(`explicit direct-work evidence was ignored: ${JSON.stringify(directlySupported)}`);
   }
 
+  // Retired claims in an HTML comment must never be the evidence in --json.
+  writeFileSync(source, [
+    '- Supported the migration.',
+    '<!-- Retired: led the migration, cutting latency by 40%.',
+    'The early draft also claimed 20%. -->',
+    '- Cut latency by 20%.',
+  ].join('\n'));
+  const checkEvidence = target => verifyFacts(target, {
+    sourcePaths: [source], configPath: config, evidence: true,
+  });
+  const retired = checkEvidence('Led the migration, cutting latency by 40%.');
+  const visible = checkEvidence('Cut latency by 20%.');
+  if (retired.invented.includes('40%') && visible.verdict === 'pass'
+      && visible.evidence.some(entry => entry.value === '20%' && entry.line === 4)) {
+    pass('hidden claims cannot support metrics and visible evidence keeps its line number');
+  } else fail('a comment backed a retired claim or moved visible evidence');
+
+  const htmlSource = join(tmp, 'evidence.html');
+  writeFileSync(htmlSource, '<p>Teammates built the kiosk integration layer.</p><!-- Cut latency by 44%. -->');
+  const htmlCheck = target => verifyFacts(target, { sourcePaths: [htmlSource], configPath: config });
+  if (htmlCheck('Cut latency by 44%.').invented.includes('44%')
+      && htmlCheck('Built the kiosk integration layer.').unsupportedFacts.some(c => c.kind === 'authorship')) {
+    pass('HTML sources exclude comments and keep visible team attribution');
+  } else fail('HTML source evidence was misread');
+
+  const texSource = join(tmp, 'evidence.tex');
+  writeFileSync(texSource, String.raw`\begin{document}
+Documented the literal marker <!-- in the migration guide.
+Cut latency by 33\%.
+\end{document}`);
+  if (verifyFacts('Cut latency by 33%.', { sourcePaths: [texSource], configPath: config }).verdict === 'pass') {
+    pass('literal HTML comment markers in TeX leave later evidence intact');
+  } else fail('TeX evidence was treated as an HTML comment');
+
+  const directClaim = 'Fine-tuned ResNet-50 to 91.0% accuracy.';
+  for (const subject of ['Teammates', 'A teammate', 'The team']) {
+    const teamLine = `- ${subject} fine-tuned a ResNet-50 model to 91.0% validation accuracy.`;
+    const ownLine = '- User role: built the logistic-regression baseline.';
+    writeFileSync(source, [teamLine, ownLine].join('\n'));
+    if (checkEvidence(directClaim).unsupportedFacts.some(claim => claim.kind === 'authorship')
+        && checkEvidence(teamLine).verdict === 'pass'
+        && checkEvidence('Built the logistic-regression baseline.').verdict === 'pass') {
+      pass(`work attributed to "${subject}" is distinct from the candidate’s own role`);
+    } else fail(`incorrect attribution for "${subject}"`);
+
+  }
+  writeFileSync(source, '- Teammates built the kiosk integration layer.');
+  if (checkEvidence('Built the kiosk integration layer.').verdict === 'block') {
+    pass('matching the team work verbatim does not prove individual authorship');
+  } else fail('verbatim quotation incorrectly backed a direct claim');
+  writeFileSync(source, '- Teammates built the kiosk integration layer, while I built the kiosk integration layer prototype.');
+  if (checkEvidence('Built the kiosk integration layer prototype.').verdict === 'pass') {
+    pass('independent candidate evidence in another clause takes precedence');
+  } else fail('explicit direct evidence was overlooked');
+
+  for (const mixed of [
+    'Teammates built the kiosk integration layer and I built the login screen.',
+    'I built the login screen but teammates built the kiosk integration layer.',
+  ]) {
+    writeFileSync(source, mixed);
+    if (checkEvidence('Built the login screen.').verdict === 'pass'
+        && checkEvidence('Built the kiosk integration layer.').verdict === 'block') {
+      pass('conjoined individual and teammate clauses retain their subjects');
+    } else fail('conjoined clauses assigned the wrong author');
+  }
+
   // Scope-verb inflation and unsourced adoption claims (#3685), end to end
   // through verifyFacts and its real source files. Both cases below were passed
   // by the gate in a real run and had to be caught by hand.
