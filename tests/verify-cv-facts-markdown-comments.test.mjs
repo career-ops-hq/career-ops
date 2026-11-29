@@ -13,9 +13,14 @@ for (const [name, example] of [
   ['tilde fence', ['~~~html', '<!--', '~~~']],
   ['quoted fence', ['> ```html', '> <!--', '> ```']],
   ['list fence', ['- ```html', '  <!--', '  ```']],
+  ['list continuation fence', ['- Example:', '', '  ```html', '  <!--', '  ```']],
+  ['ordered list continuation fence', ['12. Example:', '', '    ```html', '    <!--', '    ```']],
+  ['quoted list continuation fence', ['> - Example:', '>', '>   ```html', '>   <!--', '>   ```']],
   ['unclosed quoted fence', ['> ```html', '> <!--']],
   ['indented code block', ['# Examples', '', '    <!--', '']],
   ['escaped opener', [String.raw`- Documented the literal \<!-- marker.`]],
+  ['raw pre block followed by a real fence', ['<pre>', '', '```', '</pre>', '```', '<!--', '```']],
+  ['raw script', ['<script>', 'const marker = "<!--";', '</script>']],
 ]) {
   test(`preserves CV evidence after a Markdown ${name}`, t => {
     const dir = mkdtempSync(join(tmpdir(), 'cv-comment-evidence-'));
@@ -50,8 +55,17 @@ for (const [name, lines] of [
   ['fence-like markers inside a raw HTML block', [
     '<div>', '```', '<!-- Retired: Cut latency by 77%. -->', '```', '</div>',
   ]],
+  ['fence-like markers after a blank line inside a raw pre block', [
+    '<pre>', '', '```', '<!-- Retired: Cut latency by 77%. -->', '```', '</pre>',
+  ]],
+  ['an unclosed list continuation fence ending on dedent', [
+    '- Example:', '', '  ```', '  literal example', '', '<!-- Retired: Cut latency by 77%. -->',
+  ]],
+  ['an unclosed ordered list continuation fence ending on dedent', [
+    '12. Example:', '', '    ~~~', '    literal example', '', '  <!-- Retired: Cut latency by 77%. -->',
+  ]],
 ]) {
-  test(`${name} leave the actual HTML comment ineligible`, t => {
+  test(`${name}: actual HTML comments are ineligible as evidence`, t => {
     const dir = mkdtempSync(join(tmpdir(), 'cv-comment-evidence-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const source = join(dir, 'cv.md');
@@ -64,3 +78,15 @@ for (const [name, lines] of [
     assert.equal(check('Cut memory usage by 41%.').verdict, 'pass');
   });
 }
+
+test('an unclosed top-level fence preserves literal comment markers through EOF', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cv-comment-evidence-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = join(dir, 'cv.md');
+  const configPath = join(dir, 'cv-facts.json');
+  writeFileSync(configPath, '{}');
+  writeFileSync(source, ['```', '<!--', 'Cut latency by 33%.'].join('\n'));
+  const result = verifyFacts('Cut latency by 33%.', { sourcePaths: [source], configPath, evidence: true });
+  assert.equal(result.verdict, 'pass');
+  assert.equal(result.evidence.find(entry => entry.value === '33%')?.line, 3);
+});

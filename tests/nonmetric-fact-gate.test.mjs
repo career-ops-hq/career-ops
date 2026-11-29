@@ -593,6 +593,33 @@ try {
     }
   }
 
+  const teammateAuthorship = 'Teammates built the kiosk integration layer.';
+  writeFileSync(source, `I built the kiosk integration layer. ${teammateAuthorship}`);
+  const authorshipCheck = target => verifyFacts(target, { sourcePaths: [source], configPath: config });
+  if (authorshipCheck('Built the integration layer for the kiosk.').verdict === 'pass') {
+    pass('reordered terms in one direct predicate still support the same work item');
+  } else fail('a reordered object lost its direct evidence');
+
+  for (const negated of [
+    'I never built the kiosk integration layer.',
+    'I had not personally built the kiosk integration layer.',
+    'I hadn’t built the kiosk integration layer.',
+    'I built the login screen but never built the kiosk integration layer.',
+  ]) {
+    writeFileSync(source, `I built the login screen. ${teammateAuthorship}`);
+    const targetResult = authorshipCheck(negated);
+    writeFileSync(source, `${negated} ${teammateAuthorship}`);
+    if (!targetResult.unsupportedFacts.some(c => c.kind === 'authorship')
+        && authorshipCheck(integrationLayer).unsupportedFacts.some(c => c.kind === 'authorship')) {
+      pass(`negation is preserved in the target and the direct-evidence source: ${negated}`);
+    } else fail(`a negated predicate was read as affirmative: ${negated}`);
+  }
+  writeFileSync(source, `I built the login screen but did not build the kiosk integration layer. ${teammateAuthorship}`);
+  if (authorshipCheck('Built the login screen.').verdict === 'pass'
+      && authorshipCheck('I never built the login screen but independently built the kiosk integration layer.').unsupportedFacts.some(c => c.kind === 'authorship')) {
+    pass('negation affects only its own predicate');
+  } else fail('negation affected a coordinated affirmative predicate');
+
   // Retired claims in an HTML comment must never be the evidence in --json.
   writeFileSync(source, [
     '- Supported the migration.',
@@ -617,6 +644,23 @@ try {
       && htmlCheck('Built the kiosk integration layer.').unsupportedFacts.some(c => c.kind === 'authorship')) {
     pass('HTML sources exclude comments and keep visible team attribution');
   } else fail('HTML source evidence was misread');
+
+  writeFileSync(htmlSource, [
+    '<script>const marker = "<!--"; const example = "Cut latency by 88%.";</script>',
+    '<style>p::before { content: "<!--"; }</style>',
+    '<p>Cut latency by 33%.</p>',
+    '<!-- <script>Cut latency by 77%. -->',
+    '<p>Cut memory usage by 41%.</p>',
+  ].join('\n'));
+  const afterScript = verifyFacts('Cut latency by 33%.', {
+    sourcePaths: [htmlSource], configPath: config, evidence: true,
+  });
+  if (afterScript.verdict === 'pass' && afterScript.evidence.some(entry => entry.value === '33%' && entry.line === 3)
+      && htmlCheck('Cut latency by 77%.').invented.includes('77%')
+      && htmlCheck('Cut latency by 88%.').invented.includes('88%')
+      && htmlCheck('Cut memory usage by 41%.').verdict === 'pass') {
+    pass('HTML scripts, styles, and comments cannot hide later visible evidence');
+  } else fail('literal HTML comment markers in scripts or styles erased visible evidence');
 
   const texSource = join(tmp, 'evidence.tex');
   writeFileSync(texSource, String.raw`\begin{document}
