@@ -625,6 +625,15 @@ Cut latency by 33\%.
     } else fail(`incorrect attribution for "${subject}"`);
 
   }
+  for (const prefix of ['•', '‣', '◦', '⁃', '∙', '-', '*', '+']) {
+    const teamWork = `${prefix} Teammates also independently built the kiosk integration layer.`;
+    writeFileSync(source, teamWork + ' I built the login screen.');
+    if (checkEvidence('Built the kiosk integration layer.').unsupportedFacts.some(c => c.kind === 'authorship')
+        && checkEvidence(teamWork).verdict === 'pass'
+        && checkEvidence('Built the login screen.').verdict === 'pass') {
+      pass(`team attribution survives the ${prefix} bullet and intervening adverbs`);
+    } else fail(`lost attribution after ${prefix} or an adverb`);
+  }
   writeFileSync(source, '- Teammates built the kiosk integration layer.');
   if (checkEvidence('Built the kiosk integration layer.').verdict === 'block') {
     pass('matching the team work verbatim does not prove individual authorship');
