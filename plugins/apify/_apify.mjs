@@ -22,10 +22,29 @@ const DEFAULT_RUN_TIMEOUT_MS = 180_000;
 const POLL_INTERVAL_MS = 3_000;
 const PER_REQUEST_TIMEOUT_MS = 15_000;
 const CONNECT_RETRY_ATTEMPTS = 3;
+// How long to wait before asking for a run slot again after Apify answers 402
+// "You will exceed your limit of N concurrent Actor runs". Another run has to
+// finish for a slot to free up, and those take seconds to minutes.
+const CONCURRENCY_RETRY_MS = 5_000;
 const TERMINAL_STATUSES = new Set(['SUCCEEDED', 'FAILED', 'ABORTED', 'TIMED-OUT']);
 
 export function hasToken(token = process.env.APIFY_TOKEN) {
   return Boolean(token);
+}
+
+/**
+ * Apify answers 402 when starting a run would exceed the account's concurrent
+ * Actor run limit ("By launching this job you will exceed your limit of 5
+ * concurrent Actor runs"). 402 is also its out-of-credit answer, which retrying
+ * cannot fix, so the message has to name the concurrency limit.
+ *
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+export function isConcurrencyLimitError(err) {
+  if (!err || err.status !== 402) return false;
+  const message = String(err.message || '');
+  return /concurrent/i.test(message) && /limit|exceed/i.test(message);
 }
 
 // Apify accepts both "user/actor" and "user~actor" in URLs; normalize to `~`.
@@ -184,7 +203,7 @@ async function fetchDatasetItems(runId, token, deadline = null) {
   return items;
 }
 
-export async function runActor(actorId, input, { timeoutMs = DEFAULT_RUN_TIMEOUT_MS, token = process.env.APIFY_TOKEN } = {}) {
+export async function runActor(actorId, input, { timeoutMs = DEFAULT_RUN_TIMEOUT_MS, token = process.env.APIFY_TOKEN, concurrencyRetryMs = CONCURRENCY_RETRY_MS } = {}) {
   if (!token) throw new Error('APIFY_TOKEN not set');
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error(`apify: invalid timeoutMs ${JSON.stringify(timeoutMs)} (must be a positive finite number of milliseconds)`);
@@ -192,7 +211,38 @@ export async function runActor(actorId, input, { timeoutMs = DEFAULT_RUN_TIMEOUT
   // Single deadline shared across startRun → waitForRun → fetchDatasetItems so
   // the caller's timeoutMs is the end-to-end ceiling, not just the wait loop.
   const deadline = Date.now() + timeoutMs;
-  const runId = await startRun(actorId, input, token, deadline);
+  const retryMs = Number.isFinite(concurrencyRetryMs) && concurrencyRetryMs > 0 ? concurrencyRetryMs : CONCURRENCY_RETRY_MS;
+  // An account-wide run limit is per ACCOUNT, not per entry: with more Apify
+  // portals.yml entries than slots, the surplus entries answer 402 "you will
+  // exceed your limit of N concurrent Actor runs". That is back-pressure, not
+  // a broken entry — the slot frees when another run finishes, so wait for it
+  // instead of failing the entry (and reporting it as a permanent failure).
+  // provider_concurrency: { apify: N } in portals.yml is the real fix; this
+  // keeps a mis-set or absent cap from losing the surplus entries.
+  const limitExhausted = (err) => new Error(
+    `apify: account concurrency limit reached and no run slot freed within ${Math.round(timeoutMs / 1000)}s ` +
+    `(${err ? err.message : 'no start response'}). Set provider_concurrency: { apify: <your limit> } in portals.yml ` +
+    `so entries queue under the cap instead of competing for it.`,
+  );
+  let runId;
+  let lastLimitError = null;
+  for (;;) {
+    if (deadline - Date.now() <= 0) throw limitExhausted(lastLimitError);
+    try {
+      runId = await startRun(actorId, input, token, deadline);
+      break;
+    } catch (err) {
+      if (isConcurrencyLimitError(err)) {
+        lastLimitError = err;
+        await sleep(Math.min(retryMs, Math.max(1, deadline - Date.now())));
+        continue;
+      }
+      // The shared budget ran out while waiting for a slot: that is the
+      // concurrency limit, not a transport failure, and it must say so.
+      if (lastLimitError && /budget exhausted/i.test(String(err.message || ''))) throw limitExhausted(lastLimitError);
+      throw err;
+    }
+  }
   const run = await waitForRun(runId, token, deadline, timeoutMs);
   if (run.status !== 'SUCCEEDED') {
     const reason = run.statusMessage ? `: ${run.statusMessage}` : '';

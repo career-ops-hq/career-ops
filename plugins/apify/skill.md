@@ -41,6 +41,28 @@ the job undated, which the scanner treats as "no date to judge" and never
 filters out. A date is never invented. An actor that carries no date therefore
 behaves exactly as it did before this mapping existed.
 
+## Account concurrency
+
+Apify limits concurrent Actor runs per ACCOUNT (5 on its lower tiers), not per
+connection. The scanner fetches 10 entries at once, so with more Apify entries
+than your limit the surplus answers HTTP 402
+`concurrent-runs-limit-exceeded` — before this key existed those entries were
+reported as failures even though nothing was wrong with them.
+
+Declare your account's limit once in `portals.yml`; every `provider: apify`
+entry then shares that many slots:
+
+```yaml
+provider_concurrency:
+  apify: 5
+```
+
+The cap is clamped to `CAREER_OPS_SCAN_CONCURRENCY` (default 10) and applies to
+every entry of the named provider. Omit it and nothing changes. Even without
+it, a 402 raised by the account limit is treated as back-pressure: the provider
+waits for a run slot to free up (within its `timeout_ms` budget) instead of
+failing the entry.
+
 ## Then
 
 `node scan.mjs` runs the provider for that entry and writes the results to the

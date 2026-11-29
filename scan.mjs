@@ -189,8 +189,47 @@ export const SCAN_CONCURRENCY = resolveConcurrency(process.env.CAREER_OPS_SCAN_C
 export const HOST_CONCURRENCY = resolveConcurrency(process.env.CAREER_OPS_SCAN_HOST_CONCURRENCY);
 export const VERIFY_CONCURRENCY = 10;
 
-export function companyFetchHost(company) {
+/**
+ * Per-provider fetch caps declared in portals.yml:
+ *
+ *   provider_concurrency:
+ *     apify: 5     # this account allows 5 concurrent Actor runs
+ *
+ * Some providers meter the whole ACCOUNT, not the connection: Apify counts
+ * concurrent Actor runs (5 on its tiers), so ten entries in flight get 402
+ * "concurrent-runs-limit-exceeded" and lose the extra entries. A hostname
+ * bucket cannot help there — the limit is not per hostname — and the entries
+ * doing the bursting all belong to one provider, so a cap groups every entry
+ * of that provider into a single bucket instead.
+ *
+ * Anything but a positive integer is ignored, so a typo degrades to today's
+ * unlimited-by-provider behaviour instead of stopping the scan (the same
+ * posture resolveConcurrency takes for its env values), and the value is
+ * clamped to the global scan cap, which a per-provider cap can only narrow.
+ *
+ * @param {object|null|undefined} config - Parsed portals.yml.
+ * @param {{ globalLimit?: number }} [opts]
+ * @returns {Map<string, number>} provider id → max entries fetched at once.
+ */
+export function resolveProviderConcurrency(config, { globalLimit = SCAN_CONCURRENCY } = {}) {
+  const limits = new Map();
+  const raw = config?.provider_concurrency;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return limits;
+  const ceiling = Number.isSafeInteger(globalLimit) && globalLimit > 0 ? globalLimit : DEFAULT_CONCURRENCY;
+  for (const [providerId, value] of Object.entries(raw)) {
+    const id = String(providerId).trim();
+    if (!id) continue;
+    const parsed = typeof value === 'number' ? value : Number(String(value ?? '').trim());
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) continue;
+    limits.set(id, Math.min(parsed, ceiling));
+  }
+  return limits;
+}
+
+export function companyFetchHost(company, providerLimits = null) {
   try {
+    const providerId = company?._provider?.id;
+    if (providerLimits && providerId && providerLimits.has(providerId)) return `provider:${providerId}`;
     const group = company?._provider?.fetchConcurrencyGroup;
     if (group) return `provider:${company._provider.id}`;
     const declared = company?._provider?.fetchHost?.(company);
@@ -207,13 +246,15 @@ export function companyFetchHost(company) {
   }
 }
 
-export function companyFetchPoolOptions(targets, hostLimit = HOST_CONCURRENCY) {
+export function companyFetchPoolOptions(targets, hostLimit = HOST_CONCURRENCY, providerLimits = null) {
   const limits = new Map();
   const hosts = targets.map((target) => {
-    const host = companyFetchHost(target);
+    const host = companyFetchHost(target, providerLimits);
     const groupLimit = target?._provider?.fetchConcurrencyGroup?.limit;
-    if (Number.isSafeInteger(groupLimit) && groupLimit > 0) {
-      limits.set(host, Math.min(hostLimit, groupLimit));
+    const providerLimit = providerLimits?.get(target?._provider?.id);
+    const declared = [groupLimit, providerLimit].filter(n => Number.isSafeInteger(n) && n > 0);
+    if (declared.length > 0) {
+      limits.set(host, Math.min(hostLimit, ...declared));
     }
     return host;
   });
@@ -6108,7 +6149,7 @@ async function main() {
   };
 
   const companyFetches = async () => {
-    await parallelFetch(tasks, SCAN_CONCURRENCY, progressTicker(tasks.length), companyFetchPoolOptions(targets));
+    await parallelFetch(tasks, SCAN_CONCURRENCY, progressTicker(tasks.length), companyFetchPoolOptions(targets, HOST_CONCURRENCY, resolveProviderConcurrency(config)));
     await retryTransientFailures();
   };
   if (process.env.CAREER_OPS_HTTP_CACHE === '0') {

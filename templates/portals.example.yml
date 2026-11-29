@@ -422,6 +422,18 @@
 # instead of a portals.yml key: `node scan.mjs --posted-after 2026-07-17
 # --posted-before 2026-07-20`. Same "don't penalize missing data" rule.
 
+# -- Per-provider concurrency cap (optional) --
+# Caps how many entries of one provider are fetched at once. Needed when the
+# provider meters your ACCOUNT rather than the connection: Apify counts
+# concurrent Actor runs (5 on its lower tiers), so the scanner's default of 10
+# in flight answers 402 "concurrent-runs-limit-exceeded" on the surplus
+# entries. The cap puts every entry of that provider in one pool, and is
+# clamped to CAREER_OPS_SCAN_CONCURRENCY (default 10): it can only narrow the
+# scan, never widen it. Anything but a positive integer is ignored.
+#
+# provider_concurrency:
+#   apify: 5
+
 # -- Trust filter (optional) --
 # Enriches each scanned job with a trust score (0-100) and flags.
 # Jobs are NEVER dropped — only annotated. The trust score helps you
