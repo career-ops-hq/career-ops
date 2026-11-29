@@ -26,7 +26,12 @@
 // rest on what the document read says about itself. A navigation replaces
 // that document with `landedUrl`/`landedStatus`, during the hydration wait
 // (`hydrationNavigation`), before goto() resolves, or by rejecting the first
-// `navigations` evaluate() calls. No case opens a browser or the network.
+// `navigations` evaluate() calls.
+//
+// The hook also stands the fake in for lib/hardened-chromium.mjs, whose
+// launch() would otherwise start the egress proxy, a loopback listener, before
+// the fake browser runs. So no case opens a browser, the network, or a socket,
+// and the child refuses to: net.Server#listen throws there.
 import { pass, fail, rmSync, ROOT, NODE } from './helpers.mjs';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -91,12 +96,19 @@ const hooks = join(dir, 'hooks.mjs');
 writeFileSync(hooks, `
 const FAKE = ${JSON.stringify(pathToFileURL(fake).href)};
 export async function resolve(specifier, context, nextResolve) {
-  if (specifier === 'playwright') return { url: FAKE, shortCircuit: true };
+  // Playwright itself, and the hardened wrapper browser-extract.mjs launches
+  // through: its launch() starts the egress proxy first.
+  if (specifier === 'playwright' || specifier === './lib/hardened-chromium.mjs') return { url: FAKE, shortCircuit: true };
   return nextResolve(specifier, context);
 }
 `);
 const register = join(dir, 'register.mjs');
-writeFileSync(register, `import { register } from 'node:module';\nregister(${JSON.stringify(pathToFileURL(hooks).href)});\n`);
+writeFileSync(register, `import { register } from 'node:module';
+import net from 'node:net';
+register(${JSON.stringify(pathToFileURL(hooks).href)});
+// These cases need no socket; one opened anyway is a test that depends on the host.
+net.Server.prototype.listen = function listen() { throw new Error('browser-extract navigation test: a socket was opened'); };
+`);
 
 const URL_ = 'https://careers.example.com/careers/JobDetail?jobId=12345';
 const CLOSED_URL = 'https://careers.example.com/en_US/closedjob';
