@@ -74,6 +74,18 @@ test('liveness log: a newer row written after an older one still wins when parsi
   });
 });
 
+test('liveness log: CRLF rows keep their verdict', () => {
+  const log = [
+    'url\tchecked_at\tresult',
+    'https://a.example.com/j/1\t2026-11-23T10:00:00\texpired',
+  ].join('\r\n') + '\r\n';
+  assert.deepEqual(parseLivenessLog(log).get('https://a.example.com/j/1'), {
+    result: 'expired', day: '2026-11-23', at: '2026-11-23T10:00:00',
+  });
+  const merged = mergeLivenessLog(log, [], '2026-11-24');
+  assert.match(merged, /https:\/\/a\.example\.com\/j\/1\t2026-11-23T10:00:00\texpired/);
+});
+
 test('mergeLivenessLog selects the URL from a conclusive row, not a newer uncertain one', () => {
   const log = [
     'url\tchecked_at\tresult',
