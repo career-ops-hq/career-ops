@@ -451,7 +451,10 @@ async function capturePasted(input) {
     const capturePath = path.join(jdsDir, name);
     const writeArchive = () => {
       const existing = lstatSync(capturePath, { throwIfNoEntry: false });
-      if (existing && !existing.isSymbolicLink()) return; // already archived: keep the original bytes
+      if (existing?.isFile()) return; // already archived: keep the original bytes
+      // A directory, FIFO or socket under that name is no archive: refuse before
+      // any row cites it. A symlink is refused by atomicWrite below.
+      if (existing && !existing.isSymbolicLink()) throw new Error(`Refusing to archive over jds/${name}: it is not a regular file`);
       mkdirSync(jdsDir, { recursive: true });
       atomicWrite(capturePath, pastedBody({ company, role, date, text }), { followSymlinks: false });
       archived = true;

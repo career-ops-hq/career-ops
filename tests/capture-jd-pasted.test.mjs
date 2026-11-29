@@ -2,8 +2,8 @@
 // archived under jds/ and cited as `local:jds/{file}`, keyed on its own text.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, symlinkSync, existsSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, symlinkSync, existsSync, lstatSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -349,6 +349,31 @@ test('a symlink where the capture would go is refused, its target untouched, no 
   await assert.rejects(paste(root), /refus.*symlink/i);
   assert.equal(readFileSync(outside, 'utf-8'), 'do not overwrite');
   assert.equal(readPipeline(root), before);
+});
+
+test('a directory or FIFO where the archive would go is refused, and no row cites it', async (t) => {
+  const name = pastedCaptureName({ company: 'Fixture Labs', role: 'Senior Platform Engineer', date: '2026-11-20', text: JD });
+  for (const kind of ['directory', 'fifo']) {
+    const root = scratch();
+    mkdirSync(path.join(root, 'jds'));
+    const target = path.join(root, 'jds', name);
+    if (kind === 'directory') mkdirSync(target);
+    else {
+      if (process.platform === 'win32') continue;
+      execFileSync('mkfifo', [target]);
+    }
+    const before = readPipeline(root);
+    for (const extra of [{}, { pipeline: false }]) {
+      await assert.rejects(paste(root, extra), (error) => {
+        assert.match(error.message, /not a regular file/);
+        assert.equal(error.message.includes(root), false, 'no server path in the message');
+        return true;
+      }, `${kind} ${JSON.stringify(extra)}`);
+    }
+    assert.equal(readPipeline(root), before, `${kind}: no row`);
+    assert.equal(lstatSync(target).isFile(), false, `${kind}: left as it was`);
+  }
+  t.diagnostic('a regular file there is still reused byte for byte (see the Evaluate/Add tests)');
 });
 
 test('findPastedCapture ignores symlinks and directories that carry the identity', (t) => {

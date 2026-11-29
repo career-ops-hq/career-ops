@@ -161,6 +161,11 @@ export async function POST(req: Request) {
   if (localJd && !localJd.ok) {
     return Response.json({ error: localJd.error }, { status: 400 });
   }
+  // The same guard a prefetched JD gets below: text that carries the cut-off
+  // marker is not a whole posting, so it is not scored as one.
+  if (localJd && isTruncatedJd(localJd.text)) {
+    return Response.json({ error: "This job description says it was cut short (it contains \"[Job description truncated here:\"), so it was not scored. Paste the whole posting and try again. No AI run was started." }, { status: 422 });
+  }
 
   const today = localISODate();
 

@@ -26,8 +26,9 @@ export function spawnHeadlessCli(bin, args, options) {
   (globalThis.__localJdLaunches ??= []).push({ args });
   return spawn(process.execPath, ["-e", "process.exit(1)"], options);
 }`;
+const realPrefetch = new URL("../../src/lib/jd-prefetch.mjs", import.meta.url).href;
 const prefetchStub = `
-export function isTruncatedJd() { return false; }
+export { isTruncatedJd } from ${JSON.stringify(realPrefetch)};
 export async function prefetchJd(input) {
   (globalThis.__localJdPrefetches ??= []).push(input);
   return null;
@@ -114,6 +115,24 @@ for (const [why, input, message] of [
     assert.deepEqual(globalThis.__localJdPrefetches, []);
   });
 }
+
+test("an archive that says it was cut short is refused before any worker; a whole one still runs", async (t) => {
+  const root = fixture(t);
+  const name = "2026-11-20_fixture-labs_platform-engineer_fedcba9876543210.md";
+  fs.writeFileSync(path.join(root, "jds", name), `# Platform Engineer — Fixture Labs\n\n---\n\n${JD}\n\n[Job description truncated here: the page continues]\n`);
+  const { status, body } = await run(`local:jds/${name}`);
+  assert.equal(status, 422);
+  const { error } = JSON.parse(body);
+  assert.match(error, /cut short/);
+  assert.match(error, /No AI run was started\./);
+  assert.deepEqual(globalThis.__localJdLaunches, []);
+  assert.deepEqual(globalThis.__localJdPrefetches, []);
+  assert.equal(fs.existsSync(path.join(root, "data", "applications.md")), false, "no tracker write");
+
+  // The complete archive beside it still runs.
+  assert.equal((await run(REF)).status, 200);
+  assert.equal(globalThis.__localJdLaunches.length, 1);
+});
 
 test("a symlink planted in jds/ is refused before any worker", async (t) => {
   const root = fixture(t);
