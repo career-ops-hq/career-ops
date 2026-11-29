@@ -124,12 +124,16 @@ const DIRECT_AUTHORSHIP_SIGNAL_RE = new RegExp(String.raw`\b(?:${EXECUTION_VERBS
 const TEAM_MODIFIER = String.raw`(?!(?:a|an|the|my|our|his|her|their|and|but|or|while|who|which|that|of|on|in|at|from|for|with|alongside|to|by)\s)[a-z][a-z0-9]*(?:-[a-z0-9]+)*\s+`;
 const TEAM_SUBJECT = String.raw`(?:(?:(?:a|my|our|the)\s+)?teammates?|(?:the|our|my)\s+(?:${TEAM_MODIFIER}){0,3}team)`;
 const TEAM_RELATIVE = String.raw`(?:\s*,\s*|\s+)(?:who|which|that)\s+`;
-const TEAM_PREDICATE = String.raw`(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}(?:${EXECUTION_VERBS})\b`;
+const AUTHORSHIP_ADVERBS = String.raw`(?:(?:also|then|even|ever|once|yet|[a-z]{2,24}ly)\s+){0,2}`;
+const AUTHORSHIP_NEGATION = String.raw`\b(?:never|not(?!\s+only\b)|(?:did|do|does|had|have|has|was|were|is|are)n['’]t)\s+${AUTHORSHIP_ADVERBS}`;
+const NEGATED_AUTHORSHIP_PREFIX_RE = new RegExp(`${AUTHORSHIP_NEGATION}$`, 'i');
+const NEGATED_EXECUTION = String.raw`${AUTHORSHIP_ADVERBS}(?:(?:did|had|have|has)\s+)?${AUTHORSHIP_NEGATION}(?:${EXECUTION_VERBS}|author|build|code|develop|engineer|fine[- ]tune|implement|program|write)\b`;
+const AFFIRMATIVE_EXECUTION = String.raw`${AUTHORSHIP_ADVERBS}(?:${EXECUTION_VERBS})\b`;
 const PREDICATE_BOUNDARY = new RegExp(
-  String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=(?:${EXECUTION_VERBS})\b)`, 'i',
+  String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=${AFFIRMATIVE_EXECUTION}|${NEGATED_EXECUTION})`, 'i',
 );
 const TEAM_SUBJECT_RE = new RegExp(
-  String.raw`^${TEAM_SUBJECT}(?:${TEAM_RELATIVE}|\s+)${TEAM_PREDICATE}`, 'i',
+  String.raw`^${TEAM_SUBJECT}(?:${TEAM_RELATIVE}|\s+)${AFFIRMATIVE_EXECUTION}`, 'i',
 );
 const THIRD_PARTY_EXECUTION_RE = new RegExp(
   String.raw`${DELEGATED_PARTY_RE.source}[^.;!?]{0,120}\b(?:which|who|that)\b[^.;!?]{0,120}${DIRECT_AUTHORSHIP_SIGNAL_RE.source}`, 'i',
@@ -1855,6 +1859,14 @@ function attributionTokens(text) {
     .filter(token => token.length >= 3 && !ATTRIBUTION_STOP_WORDS.has(token));
 }
 
+/** Extract each asserted predicate and its own object. */
+function affirmativeAuthorshipPredicates(statement) {
+  return statement.split(PREDICATE_BOUNDARY).flatMap(part => (
+    [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)]
+      .filter(match => !NEGATED_AUTHORSHIP_PREFIX_RE.test(part.slice(0, match.index)))
+  ));
+}
+
 /**
  * Detect a narrow authorship escalation: a source explicitly attributes
  * execution to a third party, while the generated rewrite claims direct
@@ -1873,19 +1885,21 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
   // attached to its own clause whichever order the author uses.
   const subjectBoundary = new RegExp(
     String.raw`(?:\s*[,;]\s*(?:(?:and|but|while)\s+)?|\s+(?:and|but|while)\s+)(?=(?:I|${TEAM_SUBJECT})\s)`
-    + String.raw`|(?:\s*,\s*|\s+)(?:with|alongside)\s+(?=${TEAM_SUBJECT}${TEAM_RELATIVE}${TEAM_PREDICATE})`, 'i',
+    + String.raw`|(?:\s*,\s*|\s+)(?:with|alongside)\s+(?=${TEAM_SUBJECT}${TEAM_RELATIVE}${AFFIRMATIVE_EXECUTION})`, 'i',
   );
   const splitSubjects = statements => statements.flatMap(statement => statement.split(subjectBoundary).map(stripListMarker));
   const sourceStatements = splitSubjects(sourceStatementsOf(sourceText));
   const directSources = sourceStatements
     .filter(statement => !THIRD_PARTY_EXECUTION_RE.test(statement) && !TEAM_SUBJECT_RE.test(statement))
-    .flatMap(statement => statement.split(PREDICATE_BOUNDARY))
-    .flatMap(part => [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)])
-    .map(match => attributionTokens(match[2]));
+    .flatMap(affirmativeAuthorshipPredicates)
+    .map(match => {
+      const order = attributionTokens(match[2]);
+      return { order, tokens: new Set(order) };
+    });
   const delegatedSources = sourceStatements
     .filter(statement => TEAM_SUBJECT_RE.test(statement) || (
       DELEGATED_PARTY_RE.test(statement) && DELEGATION_RE.test(statement)
-      && (!DIRECT_AUTHORSHIP_SIGNAL_RE.test(statement) || THIRD_PARTY_EXECUTION_RE.test(statement))
+      && (!affirmativeAuthorshipPredicates(statement).length || THIRD_PARTY_EXECUTION_RE.test(statement))
     ))
     .map(statement => ({
       statement,
@@ -1898,17 +1912,17 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
     // Keeping the third-party attribution is not an authorship escalation.
     if (DELEGATED_PARTY_RE.test(statement) || TEAM_SUBJECT_RE.test(statement)) continue;
     // Separate objects only after checking the subject inherited by these predicates.
-    const predicates = statement.split(PREDICATE_BOUNDARY);
-    for (const match of predicates.flatMap(part => [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)])) {
+    for (const match of affirmativeAuthorshipPredicates(statement)) {
       const value = normalizeFact(`${match[1]} ${match[2]}`);
       const workItem = attributionTokens(match[2]);
       const tokens = [...new Set(workItem)];
       if (tokens.length < 2) continue;
-      // Require the claimed work item in a single direct predicate. Related
-      // artifacts can share terms, and separate predicates can each supply one.
-      if (directSources.some(source => source.some((_, start) => (
-        workItem.every((token, offset) => token === source[start + offset])
-      )))) {
+      // The whole phrase may occur in a longer object, or a rewrite can
+      // reorder all the terms of one direct predicate's object.
+      if (directSources.some(source => (
+        (source.tokens.size === tokens.length && tokens.every(token => source.tokens.has(token)))
+        || source.order.some((_, start) => workItem.every((token, offset) => token === source.order[start + offset]))
+      ))) {
         continue;
       }
       const delegatedSource = delegatedSources.find(source => (
@@ -3658,12 +3672,42 @@ export function collapseMarkdownLinks(text, { keepLines = false } = {}) {
   return out;
 }
 
+const MARKDOWN_QUOTE_PREFIX = /(?: {0,3}>[ \t]?)*/.source;
+const MARKDOWN_LIST_MARKER = /(?:[-+*]|\d{1,9}[.)]) {1,4}/.source;
+const MARKDOWN_LIST_PREFIX_RE = new RegExp(`^(${MARKDOWN_QUOTE_PREFIX})( *)(${MARKDOWN_LIST_MARKER})?`);
+
+/** Find the list item that owns an indented fence, if there is one. */
+function markdownFenceIndent(text, token) {
+  const { quotes, padding, list } = token.groups;
+  const quoteDepth = quotes.replace(/[^>]/g, '').length;
+  let availableIndent = padding.length;
+  let start = token.index;
+  let listIndent = 0;
+  while (start > 0 && availableIndent >= 2) {
+    let end = start - 1;
+    if (text[end] === '\n' && text[end - 1] === '\r') end--;
+    start = end;
+    while (start > 0 && !/[\r\n]/.test(text[start - 1])) start--;
+    const line = text.slice(start, end);
+    const [leading, previousQuotes, previousPadding, previousList] = MARKDOWN_LIST_PREFIX_RE.exec(line);
+    if (previousQuotes.replace(/[^>]/g, '').length !== quoteDepth) break;
+    if (!previousList && !line.slice(leading.length).trim()) continue;
+    if (previousList && previousPadding.length + previousList.length <= availableIndent) {
+      listIndent = previousPadding.length + previousList.length;
+      break;
+    }
+    availableIndent = Math.min(availableIndent, previousPadding.length);
+  }
+  if (padding.length > listIndent + 3) return null;
+  return list ? padding.length + list.length : listIndent;
+}
+
 // Use the escape for backticks in the Markdown regexes so the CLI help
 // source check can distinguish them from template literals.
 /** Find the end of a fence, including an unclosed fence inside a container. */
 function markdownFenceEnd(text, start, fence, quoteDepth, listIndent) {
   const nextLine = /(?:\r\n?|\n)([^\r\n]*)/g;
-  const linePrefix = /^((?: {0,3}>[ \t]?)*)( *)/;
+  const linePrefix = new RegExp(`^(${MARKDOWN_QUOTE_PREFIX})( *)`);
   const closer = /^(\x60{3,}|~{3,})[ \t]*$/;
   nextLine.lastIndex = start;
   for (let line; (line = nextLine.exec(text));) {
@@ -3679,61 +3723,73 @@ function markdownFenceEnd(text, start, fence, quoteDepth, listIndent) {
   return text.length;
 }
 
+// Script and style bodies are hidden, and their comment-like text doesn't
+// start HTML comments. Match in source order so comments can also contain tags.
+const HIDDEN_HTML = /(?<hidden><(?<rawTag>script|style)(?=[\s/>])[^>]*>[\s\S]*?(?:<\/\k<rawTag>\s*>|(?![\s\S]))|<!--[\s\S]*?(?:-->|(?![\s\S])))/gi;
+
 /** Blank raw HTML comments without touching literal examples in Markdown code. */
 function maskMarkdownComments(text) {
   if (!text.includes('<!--')) return text;
   // Scan in source order: an open comment owns its contents, as do fenced
   // blocks and matched inline code spans. An unmatched backtick owns nothing.
-  const fenceOpen = /^(?<quotes>(?: {0,3}>[ \t]?)*)(?<padding> {0,3})(?<list>(?:[-+*]|\d{1,9}[.)]) {1,4})?(?:(?<backtickFence>\x60{3,})[^\x60\r\n]*|(?<tildeFence>~{3,})[^\r\n]*)(?=\r?$)/;
+  const fenceOpen = String.raw`^(?<quotes>${MARKDOWN_QUOTE_PREFIX})(?<padding> *)(?<list>${MARKDOWN_LIST_MARKER})?(?:(?<backtickFence>\x60{3,})(?=[^\x60\r\n]*\r?$)|(?<tildeFence>~{3,}))`;
   const indentedLine = /(?: {4}| {0,3}\t)[^\r\n]*/.source;
   // Four spaces inside a list may introduce a real comment. Only treat an
   // indented example as code when the previous block boundary is unambiguous.
   const indentedBlock = String.raw`(?:(?<![\s\S])|(?<=^#{1,6}[ \t][^\r\n]*\r?\n[ \t]*\r?\n))${indentedLine}(?:\r?\n${indentedLine})*`;
   const backtickRun = /(?<span>\x60+)/.source;
   const htmlBlock = /^ {0,3}<\/?(?<html>address|article|aside|blockquote|details|dialog|div|dl|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|li|main|menu|nav|ol|p|section|summary|table|tbody|td|th|thead|tr|ul)(?=[ \t/>]|\r?$)/i;
-  const tokens = new RegExp([fenceOpen.source, indentedBlock, htmlBlock.source, /\\[\\\x60<]|<!--/.source, backtickRun].join('|'), 'gim');
+  const preBlock = /^ {0,3}<(?<pre>pre)(?=[ \t/>]|\r?$)/i;
+  const tokens = new RegExp([indentedBlock, fenceOpen, preBlock.source, htmlBlock.source, /\\[\\\x60<]/.source, HIDDEN_HTML.source, backtickRun].join('|'), 'gim');
   const blockStart = /^ {0,3}(?:<!--|#{1,6}(?=[ \t]|\r?$)|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))/;
   // At CRLF, the regex engine can match ^ between the two characters.
   const blankLine = /^(?<!\r)[ \t]*\r?$/;
   const htmlBlockEnd = new RegExp(blankLine.source, 'gm');
-  const spanBoundaries = new RegExp([fenceOpen.source, htmlBlock.source, blockStart.source, blankLine.source, backtickRun].join('|'), 'gim');
+  const preBlockEnd = /<\/pre>[^\r\n]*/gi;
+  const hiddenHtml = new RegExp(HIDDEN_HTML.source, 'gi');
+  const lineEnd = /[^\r\n]*/y;
+  const spanBoundaries = new RegExp([fenceOpen, preBlock.source, htmlBlock.source, blockStart.source, blankLine.source, backtickRun].join('|'), 'gim');
   let result = '';
   let copied = 0;
-  const maskComment = start => {
-    const close = text.indexOf('-->', start + '<!--'.length);
-    const end = close === -1 ? text.length : close + '-->'.length;
+  const mask = (start, end) => {
     result += text.slice(copied, start) + blankSpan(text.slice(start, end));
     copied = end;
   };
   for (let token; (token = tokens.exec(text));) {
-    const [marker] = token;
-    const { quotes, padding, list, backtickFence, tildeFence, span, html } = token.groups;
+    const { quotes, backtickFence, tildeFence, span, html, pre, hidden } = token.groups;
     const fence = backtickFence ?? tildeFence;
-    if (fence) {
+    const listIndent = fence ? markdownFenceIndent(text, token) : null;
+    const inline = span ?? backtickFence;
+    if (listIndent !== null) {
       const quoteDepth = quotes.replace(/[^>]/g, '').length;
-      const listIndent = list ? padding.length + list.length : 0;
-      tokens.lastIndex = markdownFenceEnd(text, tokens.lastIndex, fence, quoteDepth, listIndent);
-    } else if (span) {
+      lineEnd.lastIndex = tokens.lastIndex;
+      lineEnd.exec(text);
+      tokens.lastIndex = markdownFenceEnd(text, lineEnd.lastIndex, fence, quoteDepth, listIndent);
+    } else if (inline) {
       // Only a run of exactly the same length closes a code span. Stop at a
       // paragraph break or a line beginning a new Markdown block.
       spanBoundaries.lastIndex = tokens.lastIndex;
-      for (let close; (close = spanBoundaries.exec(text)) && close.groups.span;) {
-        if (close.groups.span.length !== span.length) continue;
+      for (let close; (close = spanBoundaries.exec(text));) {
+        const { span, backtickFence, tildeFence } = close.groups;
+        if (!span && (!(backtickFence || tildeFence) || markdownFenceIndent(text, close) !== null)) break;
+        if ((span ?? backtickFence)?.length !== inline.length) continue;
         tokens.lastIndex = spanBoundaries.lastIndex;
         break;
       }
-    } else if (html) {
+    } else if (html || pre) {
       // Markdown delimiters inside a raw HTML block are ordinary text. Blank
       // comments there even if the surrounding text resembles a code fence.
-      htmlBlockEnd.lastIndex = tokens.lastIndex;
-      const end = htmlBlockEnd.exec(text)?.index ?? text.length;
-      for (let start = text.indexOf('<!--', tokens.lastIndex); start !== -1 && start < end; start = text.indexOf('<!--', copied)) {
-        maskComment(start);
+      const boundary = pre ? preBlockEnd : htmlBlockEnd;
+      boundary.lastIndex = tokens.lastIndex;
+      const close = boundary.exec(text);
+      const end = close ? (pre ? boundary.lastIndex : close.index) : text.length;
+      hiddenHtml.lastIndex = tokens.lastIndex;
+      for (let hidden; (hidden = hiddenHtml.exec(text)) && hidden.index < end;) {
+        mask(hidden.index, hiddenHtml.lastIndex);
       }
       tokens.lastIndex = Math.max(end, copied);
-    } else if (marker === '<!--') {
-      maskComment(token.index);
-      tokens.lastIndex = copied;
+    } else if (hidden) {
+      mask(token.index, tokens.lastIndex);
     }
   }
   return result + text.slice(copied);
@@ -3755,7 +3811,7 @@ export function verifyFacts(targetText, {
   const rawSources = sourcePaths.map(path => {
     const raw = readIfExists(resolveInputPath(path, cwd));
     if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) return maskMarkdownComments(raw);
-    return /\.html?$/i.test(path) ? raw.replace(/<!--[\s\S]*?(?:-->|$)/g, blankSpan) : raw;
+    return /\.html?$/i.test(path) ? raw.replace(HIDDEN_HTML, blankSpan) : raw;
   });
   const sourceTexts = rawSources.map(latexBody);
   // Separate files with a blank line, not a bare newline: a file with no
