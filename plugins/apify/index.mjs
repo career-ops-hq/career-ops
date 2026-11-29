@@ -20,10 +20,11 @@
 //       actor: misceres/indeed-scraper
 //       input: { position: "VP of Engineering", location: "Chicago, IL", maxItems: 25 }
 //       field_map:
-//         title:    [positionName, title]    # array = first non-empty wins
-//         url:      url
-//         company:  [company, companyName]
-//         location: [location, formattedLocation]
+//         title:     [positionName, title]    # array = first non-empty wins
+//         url:       url
+//         company:   [company, companyName]
+//         location:  [location, formattedLocation]
+//         posted_at: [pubDate, datePosted]    # feeds --since / --posted-after
 
 import { mkdirSync, writeFileSync, existsSync } from 'fs';
 import { createHash } from 'crypto';
@@ -58,6 +59,56 @@ function pickField(item, spec) {
 }
 
 const ALLOWED_DEFAULT_KEYS = new Set(['title', 'url', 'company', 'location']);
+
+// Actor keys read for a posting date when field_map.posted_at is absent. Actors
+// name this field whatever they like, and a wrong guess is harmless: a value
+// that does not parse stays absent (see parsePostedAt).
+const DEFAULT_POSTED_AT_KEYS = ['postedAt', 'posted_at', 'pubDate', 'datePosted', 'publishedAt', 'published_at', 'createdAt'];
+
+// Nothing a job board posts predates this, and a tiny number is an ID or a
+// counter, not a date. Bounding the low end is what keeps `date: 1` from
+// becoming 1970-01-01T00:00:01Z — a posting --since 3 would drop forever.
+const EARLIEST_POSTING_MS = Date.UTC(2000, 0, 1);
+
+/**
+ * Epoch ms for whatever an actor writes in its date field, or undefined when
+ * the value is absent or cannot be read as a real date. Handles epoch ms (the
+ * Indeed actor's `pubDate` is 1795672800000), epoch seconds, numeric strings,
+ * and ISO/RFC date strings.
+ *
+ * Absent must stay absent: scan.mjs's buildPostingAgeFilter and
+ * buildPostedDateFilter pass an undated posting, so "no date" is the safe
+ * answer, while a fabricated one (NaN, 0, 1970) silently drops a live posting
+ * from a --since window.
+ *
+ * @param {unknown} value
+ * @returns {number|undefined}
+ */
+export function parsePostedAt(value) {
+  if (value == null || value === '') return undefined;
+  if (typeof value === 'object') return undefined;
+
+  let ms;
+  if (typeof value === 'number') {
+    ms = epochToMs(value);
+  } else {
+    const text = String(value).trim();
+    if (!text) return undefined;
+    // A bare digit string is an epoch, not a year: Date.parse('1795672800000')
+    // is NaN, and Date.parse('2026') would invent January 1st.
+    ms = /^\d+(?:\.\d+)?$/.test(text) ? epochToMs(Number(text)) : Date.parse(text);
+  }
+  if (!Number.isFinite(ms) || ms < EARLIEST_POSTING_MS) return undefined;
+  return Math.round(ms);
+}
+
+// Epoch numbers are ms in most payloads and seconds in some (job feeds usually
+// say "published" in seconds). 1e11 ms is 1973 and 1e11 seconds is year 5138, so
+// anything above it can only be milliseconds.
+function epochToMs(n) {
+  if (!Number.isFinite(n) || n <= 0) return NaN;
+  return n >= 1e11 ? n : n * 1000;
+}
 
 // Actors return URLs from arbitrary external sites — treat them as untrusted.
 // Reject anything that isn't https so javascript:/data:/file:/http: URLs can't
@@ -152,11 +203,15 @@ function saveJd(normalized, descriptionBody, sourceLabel, root) {
 }
 
 export function normalizeItem(item, fieldMap, defaults) {
+  const postedAt = parsePostedAt(pickField(item, fieldMap.posted_at ?? DEFAULT_POSTED_AT_KEYS));
   const out = {
     title: String(pickField(item, fieldMap.title) || ''),
     url: String(pickField(item, fieldMap.url) || ''),
     company: fieldMap.company ? String(pickField(item, fieldMap.company) || '') : '',
     location: fieldMap.location ? String(pickField(item, fieldMap.location) || '') : '',
+    // Omitted, not null/NaN, when the actor carries no readable date: scan.mjs
+    // tests `typeof postedAt === 'number'` and passes anything else.
+    ...(postedAt === undefined ? {} : { postedAt }),
   };
   for (const [k, v] of Object.entries(defaults || {})) {
     if (!ALLOWED_DEFAULT_KEYS.has(k)) continue;
@@ -186,11 +241,12 @@ export default {
         !isFieldSpec(entry.field_map.url) ||
         (entry.field_map.company != null && !isFieldSpec(entry.field_map.company)) ||
         (entry.field_map.location != null && !isFieldSpec(entry.field_map.location)) ||
-        (entry.field_map.description != null && !isFieldSpec(entry.field_map.description))
+        (entry.field_map.description != null && !isFieldSpec(entry.field_map.description)) ||
+        (entry.field_map.posted_at != null && !isFieldSpec(entry.field_map.posted_at))
       ) {
         throw new Error(
           `apify: entry ${entry.name} has invalid field_map. Each of title, url, company, ` +
-          `location, description must be a string or a non-empty array of strings. title and url are required.`
+          `location, description, posted_at must be a string or a non-empty array of strings. title and url are required.`
         );
       }
 
