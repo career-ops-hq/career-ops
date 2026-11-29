@@ -97,8 +97,13 @@ test("Paste text: keyboard tabs, validation with focus, Add to pipeline and Eval
   // Evaluate: archived without a row, then the evaluate worker gets the reference.
   await text.fill(JD(2));
   await evaluate.click();
-  const start = Date.now();
-  while (runs.length === 0 && Date.now() - start < 15_000) await page.waitForTimeout(50);
+  // Each action gets its own 15 s, so earlier steps cannot spend a later wait.
+  const waitForRuns = async (count) => {
+    const start = Date.now();
+    while (runs.length < count && Date.now() - start < 15_000) await page.waitForTimeout(50);
+    assert.equal(runs.length, count, `evaluate request ${count} was sent`);
+  };
+  await waitForRuns(1);
   assert.equal(runs.length, 1, "Evaluate started one run");
   assert.equal(runs[0].kind, "evaluate");
   assert.match(runs[0].input, /^local:jds\/[^/]+\.md$/);
@@ -124,7 +129,7 @@ test("Paste text: keyboard tabs, validation with focus, Add to pipeline and Eval
   const firstRef = row.split(" | ")[0].replace(/^- \[ \] /, "");
   await text.fill(JD(1));
   await evaluate.click();
-  while (runs.length < 2 && Date.now() - start < 30_000) await page.waitForTimeout(50);
+  await waitForRuns(2);
   assert.equal(runs[1].input, firstRef);
   assert.equal(fs.readFileSync(pipelinePath, "utf8"), withRows);
   assert.equal(jds().length, 2);
@@ -135,7 +140,7 @@ test("Paste text: keyboard tabs, validation with focus, Add to pipeline and Eval
   assert.equal(await linkTab.getAttribute("aria-selected"), "true");
   await page.getByPlaceholder("Paste a job URL to evaluate…").fill("https://example.com/fixture-url");
   await page.getByRole("tabpanel", { name: "Link" }).getByRole("button", { name: "Evaluate", exact: true }).click();
-  while (runs.length < 3 && Date.now() - start < 45_000) await page.waitForTimeout(50);
+  await waitForRuns(3);
   assert.equal(runs[2].input, "https://example.com/fixture-url");
 
   assert.deepEqual(errors, []);

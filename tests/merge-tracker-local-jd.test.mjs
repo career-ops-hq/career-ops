@@ -77,6 +77,22 @@ test('the same pasted posting evaluated again still updates its row', (t) => {
   assert.match(rows[0], /4\.2\/5/);
 });
 
+test('the same pasted posting evaluated twice more still updates one row', (t) => {
+  // After the first re-evaluation mergeNotes closes the clause with a period:
+  // `JD: local:jds/….md. Re-eval …`. That period is not part of the name.
+  const env = scratch(t, [existing(`; JD: ${REF_A}`)]);
+  assert.equal(merge(env, { num: 2, notes: `; JD: ${REF_A}` }).length, 1);
+  const rows = merge(env, { num: 3, notes: `; JD: ${REF_A}` });
+  assert.equal(rows.length, 1, rows.join('\n'));
+  assert.match(rows[0], new RegExp(`JD: ${REF_A.replace(/[.]/g, '\\.')}\\. Re-eval`), 'the note did read with a period after the name');
+});
+
+test('a period after the name does not make two different references equal', (t) => {
+  const env = scratch(t, [existing(`; JD: ${REF_A}. Re-eval 2026-11-20 (3.1→3.6)`)]);
+  const rows = merge(env, { num: 2, notes: `; JD: ${REF_B}` });
+  assert.equal(rows.length, 2, rows.join('\n'));
+});
+
 test('a reference on one side only is unknown, not different: the rows merge as before', (t) => {
   const env = scratch(t, [existing('recruiter call')]);
   const rows = merge(env, { num: 2, notes: `; JD: ${REF_B}` });

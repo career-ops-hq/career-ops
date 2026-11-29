@@ -436,8 +436,10 @@ async function capturePasted(input) {
   } catch (error) {
     return { ok: false, error: error.message };
   }
-  const company = oneLine(input.company, 80);
-  const role = oneLine(input.role, 80);
+  // The labels go into the archive's header, and jd-local.mjs refuses an
+  // archive with a NUL anywhere in it, so a NUL is dropped here.
+  const company = oneLine(String(input.company ?? '').replace(/\u0000/g, ''), 80);
+  const role = oneLine(String(input.role ?? '').replace(/\u0000/g, ''), 80);
   const identity = pastedIdentity(text);
   const addToPipeline = input.pipeline !== false;
 
@@ -475,6 +477,10 @@ async function capturePasted(input) {
     return appendPendingRowUnlocked(pipelinePath, pastedRow(reference, company, role), reference, writeArchive);
   });
   if (outcome.appended) files.unshift(pipelinePath);
+  // A row that cites an archive Evaluate saved earlier is committed with it, so
+  // the committed row never points at an untracked file. commitCapture leaves
+  // the archive out of the commit when it is already tracked and unchanged.
+  if (outcome.appended && !archived) files.push(path.join(jdsDir, name));
 
   const result = {
     ok: true,

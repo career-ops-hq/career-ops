@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, symlinkSync, existsSync, lstatSync } from 'node:fs';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -52,6 +52,48 @@ const JD = [
 
 const paste = (root, extra = {}) =>
   captureJd({ source: 'pasted', text: JD, company: 'Fixture Labs', role: 'Senior Platform Engineer', dataRoot: root, date: '2026-11-20', ...extra });
+
+// --- labels and commits ------------------------------------------------------
+
+test('a NUL in a label is dropped, so the archive stays readable as text', async () => {
+  const root = scratch();
+  const result = await paste(root, { company: 'Fixture\u0000 Labs', role: 'Senior\u0000 Platform Engineer' });
+  assert.equal(result.ok, true);
+  assert.equal(result.company, 'Fixture Labs');
+  assert.equal(result.role, 'Senior Platform Engineer');
+  assert.equal(readFileSync(result.capture, 'utf-8').includes('\u0000'), false, 'no NUL in the archive');
+  assert.equal(rows(root).some((l) => l.includes('\u0000')), false, 'no NUL in the row');
+});
+
+test('Add with commit after Evaluate commits the reused archive with the row that cites it', async (t) => {
+  // Every git call here, the writer's included, runs without the user's config or hooks.
+  const saved = { ...process.env };
+  t.after(() => { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); });
+  for (const k of Object.keys(process.env)) if (/^GIT_/i.test(k)) delete process.env[k];
+  const hooks = mkdtempSync(path.join(sandbox, 'hooks-'));
+  Object.assign(process.env, {
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(sandbox, 'no-global-config'),
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: hooks, GIT_TERMINAL_PROMPT: '0',
+  });
+  const root = scratch();
+  const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf-8' });
+  assert.equal(git('init', '-q').status, 0);
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'user.name', 'Test');
+  git('config', 'commit.gpgsign', 'false');
+  git('add', '-A');
+  assert.equal(git('commit', '-q', '-m', 'init').status, 0);
+
+  const evaluated = await paste(root, { pipeline: false });
+  assert.equal(evaluated.archived, true);
+  const added = await paste(root, { commit: true });
+  assert.equal(added.appended, true);
+  assert.equal(added.archived, false, 'the archive was reused, not rewritten');
+  assert.equal(added.committed, true, added.gitReason);
+  const name = path.relative(root, added.capture);
+  assert.deepEqual(git('ls-files', '--', name).stdout.trim().split('\n'), [name], 'the cited archive is tracked');
+  assert.equal(git('status', '--porcelain').stdout.trim(), '', 'nothing left uncommitted');
+});
 
 // --- validation --------------------------------------------------------------
 

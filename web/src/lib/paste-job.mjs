@@ -79,14 +79,14 @@ export function readPasteResult(data, { evaluate }) {
   const reference = /** @type {string} */ (d.reference);
   const duplicate = d.duplicate === true;
   if (evaluate) return { ok: true, reference, duplicate, message: "Evaluating — watch it in the Workers tray." };
-  return {
-    ok: true,
-    reference,
-    duplicate,
-    message: duplicate
-      ? "That job description is already in your pipeline — nothing changed."
-      : "Added to pipeline — not evaluated, job description saved.",
-  };
+  let message = "Added to pipeline — not evaluated, job description saved.";
+  if (duplicate) {
+    // The row was there but its saved copy was not: the writer saved it again.
+    message = d.archived === true
+      ? "That job description is already in your pipeline. Its saved copy was missing, so it was saved again; no row was added."
+      : "That job description is already in your pipeline — nothing changed.";
+  }
+  return { ok: true, reference, duplicate, message };
 }
 
 /** The worker title and subtitle for an evaluation of a pasted JD. */

@@ -257,7 +257,9 @@ function isLinkableDestination(href) {
  * @returns {string|null}
  */
 function jdReferenceNote(notes) {
-  const m = String(notes ?? '').match(/(?:^|[;\s])JD:\s*(local:jds\/[^\s;|]+)/);
+  // The name ends in .md or .txt. A period after it is mergeNotes() closing the
+  // clause (`JD: local:jds/a.md. Re-eval …`), not part of the name.
+  const m = String(notes ?? '').match(/(?:^|[;\s])JD:\s*(local:jds\/[^\s;|]+?\.(?:md|txt))(?=\.?(?:[\s;|]|$))/);
   return m ? m[1] : null;
 }
 

@@ -51,7 +51,11 @@ test("a capture answer is accepted only with a strict local:jds reference", () =
   const ok = readPasteResult({ ok: true, reference: REF, duplicate: false }, { evaluate: false });
   assert.deepEqual(ok, { ok: true, reference: REF, duplicate: false, message: "Added to pipeline — not evaluated, job description saved." });
   const dup = readPasteResult({ ok: true, reference: REF, duplicate: true }, { evaluate: false });
-  assert.match(dup.message, /already in your pipeline/);
+  assert.equal(dup.message, "That job description is already in your pipeline — nothing changed.");
+  // The row was there but its saved copy was gone, so the writer saved it again.
+  const restored = readPasteResult({ ok: true, reference: REF, duplicate: true, archived: true }, { evaluate: false });
+  assert.equal(restored.duplicate, true);
+  assert.match(restored.message, /already in your pipeline\. Its saved copy was missing, so it was saved again; no row was added\./);
   assert.match(readPasteResult({ ok: true, reference: REF }, { evaluate: true }).message, /Evaluating/);
   for (const reference of [undefined, "local:jds/../cv.md", "https://example.com/job", "local:jds/a b.md"]) {
     const bad = readPasteResult({ ok: true, reference }, { evaluate: true });
