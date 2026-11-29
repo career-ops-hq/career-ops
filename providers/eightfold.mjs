@@ -73,7 +73,7 @@
 
 import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, sleep } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
-import { markKeywordScope } from '../lib/board-truncation.mjs';
+import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 
 const EIGHTFOLD_HOST_RE = /^[a-z0-9-]+\.eightfold\.ai$/i;
 // A bare DNS name with at least two labels and an alphabetic TLD. That shape
@@ -137,7 +137,10 @@ export function resolveSearch(entry) {
   if (unknown.length > 0) {
     throw new Error(`eightfold: the eightfold: block on ${entry?.name} has unknown key(s) ${unknown.join(', ')} — only eightfold.queries and eightfold.location are read`);
   }
-  const raw = cfg.queries ?? [];
+  // Only an omitted key takes the default: an explicit `queries: null` (a
+  // YAML key left blank) would otherwise start the full walk this block is
+  // there to avoid, and `location: null` would skip the string check.
+  const raw = cfg.queries === undefined ? [] : cfg.queries;
   if (!Array.isArray(raw) || raw.some((q) => typeof q !== 'string')) {
     throw new Error(`eightfold: eightfold.queries on ${entry?.name} must be a list of search strings`);
   }
@@ -154,8 +157,8 @@ export function resolveSearch(entry) {
     // A blank query is the whole board: say so rather than walk it unasked.
     throw new Error(`eightfold: eightfold.queries on ${entry?.name} holds only blank strings — list search terms, or remove it to walk the full board`);
   }
-  const loc = cfg.location ?? null;
-  if (loc !== null && typeof loc !== 'string') {
+  const loc = cfg.location === undefined ? null : cfg.location;
+  if (cfg.location !== undefined && typeof loc !== 'string') {
     throw new Error(`eightfold: eightfold.location on ${entry?.name} must be one string, e.g. "United States"`);
   }
   return { queries, location: loc && loc.trim() ? loc.trim() : null };
@@ -516,9 +519,19 @@ export default {
     // served pages is not a migration signal, and switching mid-walk would
     // splice two endpoints' orderings together (duplicated or skipped postings).
     let api = 'v2';
-    // Pages read across every walk: pacing waits before any request but the first.
+    // List requests started, and pages read, across every walk. Pacing waits
+    // before every list request but the first, including the first page of a
+    // query that follows one whose retries ran out before it read anything.
+    // Pages read decide whether a 429 still leaves a partial board to return.
+    let requestsMade = 0;
     let pagesReadTotal = 0;
-    let partial = false;
+    // Why the board is partial, for markTruncated: a rate limit (retry later),
+    // a failed request, or the page cap (raise max_pages). The most actionable
+    // reason wins when a query run hits more than one.
+    /** @type {Set<'rate-limited'|'fetch-error'|'page-cap'>} */
+    const partialReasons = new Set();
+    /** @type {number|null} */
+    let fullWalkTotal = null;
     // Query runs only: the queries started (the board's queryScope), and
     // google.mjs's outage rule, under which the board throws only when every
     // query it started failed on its first page.
@@ -547,7 +560,8 @@ export default {
 
       for (let page = 0; page < maxPages; page++) {
         const start = page * PAGE_SIZE;
-        if (pagesReadTotal > 0) await sleep(api === 'pcsx' ? PCSX_INTER_PAGE_DELAY_MS : INTER_PAGE_DELAY_MS, ctx);
+        if (requestsMade > 0) await sleep(api === 'pcsx' ? PCSX_INTER_PAGE_DELAY_MS : INTER_PAGE_DELAY_MS, ctx);
+        requestsMade += 1;
 
         /** One request on whichever API this tenant is on. */
         const request = async (/** @type {string} */ which) => {
@@ -567,17 +581,24 @@ export default {
           ));
         };
 
-        let json;
-        try {
-          json = await request(api);
-        } catch (err) {
-          const status = /** @type {any} */ (err)?.status;
-          // A 403 on the classic endpoint is how a migrated tenant announces
-          // itself. It is deterministic, never retried (RFC 9110 §15.5.4, and
-          // _http.mjs's isRetryableError agrees), so it is a safe point to switch
-          // APIS ONCE rather than to give up: before this, every PCSX tenant read
-          // as the WAF case (module header) and the board silently returned zero postings.
-          if (api === 'v2' && pagesReadTotal === 0 && status === 403) {
+        /**
+         * Read this page as `{ positions, count? }`, switching to PCSX on the
+         * first request's 403. Every way the page can fail throws from here, so
+         * the handler below sees all of them: in a query run, one query's
+         * failure (a failed PCSX fallback or a malformed PCSX page included)
+         * must not cost the other queries' postings.
+         */
+        const readPage = async () => {
+          let json;
+          try {
+            json = await request(api);
+          } catch (err) {
+            // A 403 on the classic endpoint is how a migrated tenant announces
+            // itself. It is deterministic, never retried (RFC 9110 §15.5.4, and
+            // _http.mjs's isRetryableError agrees), so it is a safe point to switch
+            // APIS ONCE rather than to give up: before this, every PCSX tenant read
+            // as the WAF case (module header) and the board silently returned zero postings.
+            if (!(api === 'v2' && pagesReadTotal === 0 && /** @type {any} */ (err)?.status === 403)) throw err;
             let pcsxJson = null;
             try {
               pcsxJson = await request('pcsx');
@@ -602,8 +623,26 @@ export default {
               );
             }
             api = 'pcsx';
-            json = { positions: page0.positions, ...(page0.count === undefined ? {} : { count: page0.count }) };
-          } else if (status === 429 && (query === null ? all.length > 0 : pagesReadTotal > 0)) {
+            return { positions: page0.positions, ...(page0.count === undefined ? {} : { count: page0.count }) };
+          }
+          // `in` throws on null or a primitive, so shape-check first: a PCSX page
+          // that decodes to `null` must reach the descriptive error below.
+          if (api === 'pcsx' && !(json && typeof json === 'object' && 'positions' in json)) {
+            const normalized = normalizePcsxPage(json);
+            if (!normalized) {
+              throw new Error(`eightfold: ${entry.name} returned an unrecognized /api/pcsx/search body at start=${start}`);
+            }
+            return { positions: normalized.positions, ...(normalized.count === undefined ? {} : { count: normalized.count }) };
+          }
+          return json;
+        };
+
+        let json;
+        try {
+          json = await readPage();
+        } catch (err) {
+          const status = /** @type {any} */ (err)?.status;
+          if (status === 429 && (query === null ? all.length > 0 : pagesReadTotal > 0)) {
             // Large PCSX tenants rate-limit a sustained walk (measured: Microsoft
             // 429s after ~20 pages at 1 req/s even with backoff). Keep the pages
             // already collected and say the board is partial — never silently.
@@ -613,8 +652,9 @@ export default {
             break;
           } else if (query !== null && !probing && status !== 429) {
             // One query failing (a 5xx or network error after retries, a 403 on
-            // a later query) keeps what the other queries read, as google.mjs
-            // does. A probe still rethrows unwrapped (verify-portals needs it).
+            // a later query, a failed PCSX fallback, a malformed PCSX page)
+            // keeps what the other queries read, as google.mjs does. A probe
+            // still rethrows unwrapped (verify-portals needs it).
             failed = err;
             if (pagesRead === 0) {
               if (firstPageFailures === 0) firstPageError = err;
@@ -624,16 +664,6 @@ export default {
           } else {
             throw err;
           }
-        }
-
-        // `in` throws on null or a primitive, so shape-check first: a PCSX page
-        // that decodes to `null` must reach the descriptive error below.
-        if (api === 'pcsx' && !(json && typeof json === 'object' && 'positions' in json)) {
-          const normalized = normalizePcsxPage(json);
-          if (!normalized) {
-            throw new Error(`eightfold: ${entry.name} returned an unrecognized /api/pcsx/search body at start=${start}`);
-          }
-          json = { positions: normalized.positions, ...(normalized.count === undefined ? {} : { count: normalized.count }) };
         }
 
         const jobs = parseEightfoldResponse(json, tenant, entry.name);
@@ -666,26 +696,27 @@ export default {
         if (total !== null && start + PAGE_SIZE >= total) break;
       }
 
+      if (query === null) fullWalkTotal = total;
       if (rateLimited) {
         console.error(`⚠️  eightfold: ${label} stopped early on HTTP 429 (${read}${total === null ? '' : ` of ${total}`} jobs) — the board is partial, not empty`);
-        partial = true;
+        partialReasons.add('rate-limited');
       } else if (failed) {
         const cause = failed instanceof Error ? failed.message : String(failed);
         console.error(`⚠️  eightfold: ${label} failed after ${read} jobs (${cause}) — the board is partial`);
-        partial = true;
+        partialReasons.add('fetch-error');
       } else if (!probing && total !== null && read < total && maxPages * PAGE_SIZE < total
         && pagesRead === maxPages && lastPageFull) {
         // The walk has to have stopped at max_pages on a full page, as below:
         // `count` is the pre-filter total on some tenants, so a board that ends
         // on a short page under it is complete, not cut.
         console.error(`⚠️  eightfold: ${label} truncated at max_pages=${maxPages} (${read} of ${total} jobs) — raise max_pages on this entry for more`);
-        partial = true;
+        partialReasons.add('page-cap');
       } else if (!probing && total === null && pagesRead === maxPages && lastPageFull) {
         // No `count` to compare with, but the walk read every page max_pages
         // allows and the last one was full: the board may go on, so this is
         // the same cut, warned about and tagged the same way.
         console.error(`⚠️  eightfold: ${label} truncated at max_pages=${maxPages} (${read} jobs; the response gave no count) — raise max_pages on this entry for more`);
-        partial = true;
+        partialReasons.add('page-cap');
       }
 
       if (rateLimited && query !== null) {
@@ -706,12 +737,18 @@ export default {
       throw firstPageError;
     }
 
-    if (partial) {
-      // Tagged on the array, as workday.mjs (workdayTruncated) and
-      // adp-workforcenow.mjs (adpTruncated) do, so a caller can tell this
-      // board from a complete one without reading stderr. A page cap cuts a
-      // board short just as a rate limit does (2,000 of 2,083 on a real
-      // tenant), and so does either one inside any single query.
+    if (partialReasons.size > 0) {
+      // Marked on the array so a caller can tell this board from a complete
+      // one without reading stderr. A page cap cuts a board short just as a
+      // rate limit does (2,000 of 2,083 on a real tenant), and so does either
+      // one inside any single query. The canonical `truncated` says which, so
+      // a caller can tell "raise max_pages" from "scan again later"; the
+      // legacy `eightfoldTruncated` tag stays for callers that read it.
+      const reason = ['rate-limited', 'fetch-error', 'page-cap'].find((r) => partialReasons.has(/** @type {any} */ (r)));
+      markTruncated(all, /** @type {string} */ (reason), {
+        fetched: all.length,
+        ...(fullWalkTotal === null ? {} : { total: fullWalkTotal }),
+      });
       /** @type {any} */ (all).eightfoldTruncated = true;
     }
 

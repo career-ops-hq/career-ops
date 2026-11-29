@@ -852,14 +852,89 @@ try {
         : fail(`all queries failed: ${caught && caught.message}`);
     }
 
-    // A probe rethrows a query's failure unwrapped (verify-portals needs it).
+    // A probe rethrows a query's failure unwrapped: the same error object, since
+    // verify-portals recognizes its page-budget error with instanceof.
     {
-      const { ctx } = recording(() => { throw httpErr(503, 'unavailable'); });
+      const probeError = httpErr(404, 'gone');
+      const { ctx } = recording(() => { throw probeError; });
       let caught = null;
       try { await ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, { ...ctx, maxPages: 1 }); } catch (e) { caught = e; }
-      caught?.status === 503
-        ? pass('eightfold\'s probe rethrows a failed query unwrapped (#7792)')
+      caught === probeError
+        ? pass('eightfold\'s probe rethrows a failed query unwrapped, as the same error object (#7792)')
         : fail(`probe failure: ${caught && caught.message}`);
+    }
+
+    // Pacing: a query whose retries ran out before it read a page still made
+    // requests, so the next query's first request waits like any other.
+    {
+      const sleeps = [];
+      const { ctx, calls } = recording((c) => {
+        if (params(c).get('query') === 'a') throw httpErr(503, 'unavailable');
+        return { positions: rows([1]), count: 1 };
+      });
+      ctx.sleep = async (ms) => { sleeps.push({ ms, before: calls.length }); };
+      await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, ctx));
+      const firstB = calls.findIndex((c) => params(c).get('query') === 'b');
+      firstB > 0 && sleeps.some((s) => s.before === firstB)
+        ? pass('eightfold paces the next query\'s first request after a query that failed before reading a page (#7792)')
+        : fail(`pacing after a failed query: firstB=${firstB} sleeps=${JSON.stringify(sleeps)}`);
+    }
+
+    // A query whose v2 request answers 403 and whose PCSX fallback also fails
+    // is that query's failure: the next query still runs.
+    {
+      let vTried = 0;
+      const { ctx, calls } = recording((c) => {
+        const q = params(c).get('query');
+        if (q === 'a') {
+          vTried += 1;
+          if (c.url.includes('/api/apply/v2/jobs')) throw httpErr(403, 'Forbidden');
+          throw httpErr(503, 'pcsx down');
+        }
+        return { positions: rows([7]), count: 1 };
+      });
+      const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, ctx));
+      vTried > 0 && jobs.length === 1 && jobs.truncated?.reason === 'fetch-error'
+        && calls.some((c) => params(c).get('query') === 'b') && /"a" failed after 0 jobs/.test(errors[0] ?? '')
+        ? pass('eightfold treats a failed PCSX fallback as that query\'s failure, and runs the next query (#7792)')
+        : fail(`pcsx fallback failure: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, errors=${JSON.stringify(errors)}`);
+    }
+
+    // A malformed PCSX page partway through a query keeps what was read and
+    // moves on, instead of discarding the board.
+    {
+      const { ctx, calls } = recording((c) => {
+        if (c.url.includes('/api/apply/v2/jobs')) throw httpErr(403, 'Not authorized for PCSX');
+        const q = params(c).get('query');
+        if (q === 'a' && startOf(c) === 10) return { unexpected: true };
+        return pcsxPage(q === 'a' ? rows(ids(1, 10)) : rows([200]), q === 'a' ? 30 : 1);
+      });
+      const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, ctx));
+      jobs.length === 11 && jobs.truncated?.reason === 'fetch-error'
+        && calls.some((c) => params(c).get('query') === 'b')
+        && /"a" failed after 10 jobs \(.*unrecognized \/api\/pcsx\/search body/.test(errors[0] ?? '')
+        ? pass('eightfold treats a malformed PCSX page as that query\'s failure, keeping its earlier rows (#7792)')
+        : fail(`malformed pcsx page: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, errors=${JSON.stringify(errors)}`);
+    }
+
+    // The partial board says why, in the canonical shape: a rate limit (scan
+    // again later) and a page cap (raise max_pages) are told apart.
+    {
+      const limited = recording((c) => {
+        if (params(c).get('query') === 'a' && startOf(c) === 10) throw httpErr(429, 'slow down');
+        return { positions: rows(ids(1, 10)), count: 40 };
+      });
+      const { result: rl } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a'] } }, limited.ctx));
+      const capped = recording((c) => ({ positions: rows(ids(1 + startOf(c), 10)), count: 100 }));
+      const { result: pc } = await quiet(() => ef.fetch({ ...TENANT, max_pages: 2, eightfold: { queries: ['a'] } }, capped.ctx));
+      const full = recording((c) => ({ positions: rows(ids(1 + startOf(c), 10)), count: 100 }));
+      const { result: fw } = await quiet(() => ef.fetch({ ...TENANT, max_pages: 2 }, full.ctx));
+      rl.truncated?.reason === 'rate-limited' && rl.truncated.fetched === 10 && rl.eightfoldTruncated === true
+        && pc.truncated?.reason === 'page-cap' && pc.truncated.fetched === 20
+        && fw.truncated?.reason === 'page-cap' && fw.truncated.total === 100
+        && boardTruncation(rl)?.reason === 'rate-limited'
+        ? pass('eightfold marks a partial board with markTruncated\'s reason and counts, keeping the legacy tag (#7792)')
+        : fail(`truncated reason: rl=${JSON.stringify(rl.truncated)} pc=${JSON.stringify(pc.truncated)} fw=${JSON.stringify(fw.truncated)}`);
     }
 
     // A posting with no id is deduped by its URL.
@@ -942,6 +1017,10 @@ try {
         { eightfold: { queries: ['ok'], location: ['United States'] } },
         { eightfold: { query: ['data engineer'] } },
         { eightfold: { queries: ['  ', ''] } },
+        // An explicit null (a YAML key left blank) is not an omitted key: it
+        // must not start the full walk the block is there to avoid.
+        { eightfold: { queries: null } },
+        { eightfold: { queries: ['ok'], location: null } },
       ];
       let touched = false;
       const throwing = [];
