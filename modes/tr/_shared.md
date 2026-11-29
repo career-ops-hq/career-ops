@@ -53,7 +53,8 @@ Tüm Kullanıcı Katmanı dosyaları (`cv.md`, `config/profile.yml`, `modes/_pro
 ### Veri Kökü çözümleme sırası:
 1. **Ortam değişkenleri**: `CAREER_OPS_ROOT` veya `CAREER_OPS_DATA_DIR` ayarlı mı bak. Ayarlıysa değerini kullan (göreli bir yolsa depo köküne göre çözümle).
 2. **İşaretçi dosya**: Ortam değişkeni yoksa depo kökünde bir `.career-ops-data` dosyası ara. Varsa ve boş olmayan bir yol içeriyorsa değerini kullan (göreli bir yolsa depo köküne göre çözümle).
-3. **Depo varsayılanı**: İkisi de yoksa Veri Kökü olarak depo kök dizinini kullan.
+3. **Eklenti kurulumu varsayılanı**: İkisi de yoksa ve kod bir Claude Code eklenti kurulum kopyasından çalışıyorsa `~/career-ops-data` kullan (bkz. `docs/CLAUDE_PLUGIN.md`).
+4. **Depo varsayılanı**: Aksi halde Veri Kökü olarak depo kök dizinini kullan.
 
 ### Takipçi yolu çözümleme sırası:
 * **Açık geçersiz kılma**: `CAREER_OPS_TRACKER` ortam değişkeni ayarlıysa takipçi dosyasının yolu olarak onu kullan (göreli bir yolsa depo köküne göre çözümle).
@@ -95,7 +96,7 @@ Global Puan'ı bu boyutlardan bir kez belirle; bunu yaparken kullanıcının `mo
 |------|------|------------------|--------------------------|
 | Strong apply | 4,5 - 5,0 | Apply | Başvur |
 | Apply | 4,0 - 4,4 | Apply | Başvur. AGENTS.md'deki Ethical Use bu çizgiyi 4,0'da çeker |
-| Maybe | 3,0 - 3,9 | Consider | Kullanıcı bir neden söylemedikçe başvurma. Triage 3,5 ve üstünde yine de tam değerlendirmeyi yazar |
+| Maybe | 3,0 - 3,9 | Consider | Kullanıcı bir neden söylemedikçe başvurma. Triage, triage PASS çizgisinde ve üstünde (aşağıya bak) yine de tam değerlendirmeyi yazar |
 | Skip | 3,0'ın altı | Skip | Başvurma |
 
 Aynı dosya diğer kapıları da adlandırır, böylece bu tablodan kopamazlar:
