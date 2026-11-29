@@ -2693,12 +2693,6 @@ function driftKeySet(words) {
 const hasKey = (keys, word) => [...driftKeys(word)].some(key => keys.has(key));
 
 /**
- * Rendered bullets: HTML list items, markdown list lines, and LaTeX
- * `\item` / `\resumeItem{...}`. Only bullets are anchored. A summary sentence
- * or a cover-letter paragraph is free prose, not a restatement of one source
- * bullet, and is left to the checks above.
- */
-/**
  * True for the skills block of templates/cv-template.tex: one unlabelled `\item`
  * holding only "Category: items" rows. Those rows list skills, they state no action,
  * so the verb-drift check must not read them as a bullet (skill names are checked
@@ -2709,6 +2703,12 @@ function isLatexSkillsBlock(content) {
   return content.replace(LATEX_SKILL_ROW_RE, '').replace(/[{}\s]/gu, '') === '';
 }
 
+/**
+ * Rendered bullets: HTML list items, markdown list lines, and LaTeX
+ * `\item` / `\resumeItem{...}`. Only bullets are anchored. A summary sentence
+ * or a cover-letter paragraph is free prose, not a restatement of one source
+ * bullet, and is left to the checks above.
+ */
 function renderedBullets(text) {
   const raw = latexBody(text ?? '');
   const bullets = [];
