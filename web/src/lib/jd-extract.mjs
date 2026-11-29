@@ -135,6 +135,9 @@ export function readZipEntry(bytes, wanted, { maxBytes = MAX_DOCX_XML_BYTES } = 
     }
     p = next;
   }
+  // The records must fill the directory exactly: one hidden past the declared
+  // count (a second word/document.xml, say) would escape the duplicate check.
+  if (p !== dirEnd) return { ok: false, reason: "corrupt" };
   if (!found) return { ok: false, reason: "missing" };
 
   const { flags, method, crc, compSize, size, localOff } = found;
@@ -192,7 +195,7 @@ function decodeXmlEntities(s) {
 }
 
 /**
- * The text of a run (`<w:t>`), the inline tab and breaks (`<w:cr/>` is a
+ * An XML comment (skipped as a whole), the text of a run (`<w:t>`), the inline tab and breaks (`<w:cr/>` is a
  * line break like `<w:br/>`), the three closing tags
  * that carry structure, and the two containers whose contents are not text:
  * `<w:tabs>` (tab stop settings, each one a `<w:tab>`) and `<mc:Fallback>`
@@ -200,7 +203,7 @@ function decodeXmlEntities(s) {
  * the next "<" or ">", so a document full of unclosed tags is still read in
  * linear time.
  */
-const DOCX_TOKEN = /<w:t(?:\s[^<>]*)?>([^<]*)<\/w:t>|<w:(tab|br|cr)\b[^<>]*>|<\/w:(p|tc|tr)>|<(\/?)(w:tabs|mc:Fallback)\b([^<>]*)>/g;
+const DOCX_TOKEN = /(<!--)|<w:t(?:\s[^<>]*)?>([^<]*)<\/w:t>|<w:(tab|br|cr)\b[^<>]*>|<\/w:(p|tc|tr)>|<(\/?)(w:tabs|mc:Fallback)\b([^<>]*)>/g;
 
 /** What each structural token contributes to the plain text. */
 const DOCX_SEPARATOR = { tab: "\t", br: "\n", cr: "\n", p: "\n", tc: "\t", tr: "\n" };
@@ -230,8 +233,18 @@ export function docxXmlToText(xml, { maxChars = Infinity } = {}) {
   let tabStops = 0; // inside <w:tabs>: a <w:tab> there is a setting, not a tab
   let fallback = 0; // inside <mc:Fallback>: a copy of text read from mc:Choice
   let paragraphEnd = false;
-  for (const m of String(xml ?? "").matchAll(DOCX_TOKEN)) {
-    const [, text, inline, close, slash, container, attrs] = m;
+  const source = String(xml ?? "");
+  const token = new RegExp(DOCX_TOKEN.source, "g");
+  for (let m = token.exec(source); m; m = token.exec(source)) {
+    const [, comment, text, inline, close, slash, container, attrs] = m;
+    // An XML comment is not text. Jump past it, so no character is scanned
+    // twice; an unterminated one ends the text there.
+    if (comment) {
+      const end = source.indexOf("-->", m.index + 4);
+      if (end === -1) break;
+      token.lastIndex = end + 3;
+      continue;
+    }
     if (container) {
       if (attrs.endsWith("/")) continue;
       const step = slash ? -1 : 1;
@@ -279,7 +292,10 @@ export function extractDocx(bytes) {
 
 const JD_PDF = {
   maxPages: MAX_PDF_PAGES,
-  maxChars: MAX_JD_CHARS,
+  // A bound on the raw text, which carries a separator after every item and a
+  // blank line after every page. finish() applies the exact cap once it is
+  // tidied, so a posting right at the cap is not refused for its separators.
+  maxChars: MAX_JD_CHARS * 2,
   messages: {
     tooManyPages: `That PDF has more than ${MAX_PDF_PAGES} pages. Upload just the job description, or paste its text.`,
     tooMuchText: TOO_LONG,

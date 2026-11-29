@@ -235,6 +235,10 @@ test("readZipEntry: an entry named twice is refused, so no reader can be shown d
 
 test("readZipEntry: a directory claiming more entries than it holds, or too many, is refused", () => {
   assert.equal(readZipEntry(zip([["word/document.xml", "<x/>"]], { total: 3 }), "word/document.xml").reason, "corrupt");
+  // A second document.xml past the declared count: the directory is not filled
+  // by the records it declares, so it is refused rather than half read.
+  const hidden = zip([["word/document.xml", "<w:t>shown</w:t>"], ["word/document.xml", "<w:t>hidden</w:t>"]], { total: 1 });
+  assert.equal(readZipEntry(hidden, "word/document.xml").reason, "corrupt");
   const many = Array.from({ length: MAX_ZIP_ENTRIES + 1 }, (_, i) => [`f${i}`, "", { store: true }]);
   assert.equal(readZipEntry(zip(many), "word/document.xml").reason, "unsupported");
 });
@@ -249,6 +253,16 @@ test("readZipEntry: entry paths are only compared, never used: traversal names d
 test("docxXmlToText: paragraph structure becomes line breaks", () => {
   const xml = wordXml(["Senior AI Engineer", "Requirements:", "5 years Python", "Kubernetes"]);
   assert.equal(docxXmlToText(xml), "Senior AI Engineer\nRequirements:\n5 years Python\nKubernetes");
+});
+
+test("docxXmlToText: an XML comment is not text, and an unterminated one ends the text", () => {
+  const xml = "<w:p><w:r><w:t>Salary: CAD 150k</w:t></w:r></w:p><!-- <w:p><w:r><w:t>Salary: CAD 90k</w:t></w:r></w:p> --><w:p><w:r><w:t>Remote</w:t></w:r></w:p>";
+  assert.equal(docxXmlToText(xml), "Salary: CAD 150k\nRemote");
+  assert.equal(docxXmlToText("<w:t>Kept</w:t><!-- <w:t>never closed</w:t>"), "Kept");
+  // Linear: many comments, and one unterminated comment at the end of a long run.
+  const { value, ms } = elapsed(() => docxXmlToText("<!-- x --><w:t>y</w:t>".repeat(200_000) + "<!--".repeat(200_000)));
+  assert.equal(value, "y".repeat(200_000));
+  assert.ok(ms < 1_500, `${ms.toFixed(0)} ms`);
 });
 
 test("docxXmlToText: a carriage return (<w:cr/>) is a line break, like <w:br/>", () => {
@@ -390,9 +404,9 @@ test("extractText: invalid UTF-8, NUL bytes and binary are refused", () => {
 
 test("extractText: too much text is refused, the largest files before decoding", () => {
   assert.match(extractText(Buffer.alloc(MAX_JD_CHARS + 1, 0x61)).error, /too long to store/);
-  const { value, ms } = elapsed(() => extractText(Buffer.alloc(9 * 1024 * 1024, 0x61)));
-  assert.match(value.error, /too long to store/);
-  assert.ok(ms < 50, `not decoded (${ms.toFixed(1)} ms)`);
+  // Bytes that are not UTF-8: decoded, they would be refused as not text.
+  // "Too long" says the size check answered first and nothing was decoded.
+  assert.match(extractText(Buffer.alloc(9 * 1024 * 1024, 0xff)).error, /too long to store/);
   assert.equal(extractText(Buffer.alloc(MAX_JD_CHARS, 0x61)).ok, true);
 });
 
@@ -440,7 +454,19 @@ test("readPdf: text past the cap stops the read at the page that crosses it", as
   const result = await readPdf(pdf(), { load });
   assert.equal(result.ok, false);
   assert.match(result.error, /too long to store/);
-  assert.deepEqual(pagesRead, [1, 2, 3, 4], "pages after the one past 200,000 characters are never read");
+  assert.deepEqual(pagesRead, [1, 2, 3, 4, 5, 6, 7], "pages after the one past twice the cap are never read");
+});
+
+test("readPdf: text right at the cap is kept, though its separators take the raw text past it", async () => {
+  // 20,000 nine-letter words: 199,999 characters once tidied, but 200,002 raw
+  // with the space after each word and the blank line after the page.
+  const items = Array.from({ length: 20_000 }, () => ({ str: "abcdefghi", hasEOL: false }));
+  const page = () => ({ getTextContent: async () => ({ items }), cleanup() {} });
+  const load = async () => ({ getDocument: () => ({ promise: Promise.resolve({ numPages: 1, getPage: async () => page() }), destroy: async () => {} }) });
+  const result = await readPdf(pdf(), { load });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.text.length, 199_999);
+  assert.ok(result.text.length <= MAX_JD_CHARS);
 });
 
 test("readPdf: a missing pdf.js is its own message, not a crash (#3770)", async () => {
