@@ -38,7 +38,7 @@ import { atsVendorOf } from './ats-vendor.mjs';
 import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, containedReportTarget, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
-import { normalizeUrl, isAggregatorUrl, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
+import { normalizeUrl, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -2277,17 +2277,20 @@ export async function mergeTracker(options = {}) {
       }
 
       // True when both rows carry a posting URL, the URLs differ, and the pair
-      // crosses boards: at least one is an aggregator, and it is not one
-      // aggregator naming the same posting id. urlDiffers() reads such a pair as
-      // UNKNOWN (#3652), which leaves the fuzzy title as the only evidence.
+      // crosses boards: at least one is an aggregator, and the two are not on
+      // the same aggregator board. urlDiffers() reads such a pair as UNKNOWN
+      // (#3652), which leaves the fuzzy title as the only evidence. Two URLs on
+      // one aggregator are not a cross-board pair even when neither carries an
+      // id: urlDiffers() already separates two different ids there, and a
+      // board with no id rule (Dice) spells one posting with or without `src`.
       const crossBoardUnknown = (cand) => {
         const candPostingUrl = postingUrl(cand);
         const candUrl = normalizeUrl(candPostingUrl);
         if (!addUrl || !candUrl || candUrl === addUrl) return false;
-        if (!isAggregatorUrl(candPostingUrl) && !isAggregatorUrl(addition.url)) return false;
-        const candId = aggregatorPostingId(candPostingUrl);
-        const addId = aggregatorPostingId(addition.url);
-        return !(candId && addId && candId.domain === addId.domain && candId.id === addId.id);
+        const candBoard = aggregatorDomain(candPostingUrl);
+        const addBoard = aggregatorDomain(addition.url);
+        if (!candBoard && !addBoard) return false;
+        return candBoard !== addBoard;
       };
 
       if (!csvImport && !duplicate) {

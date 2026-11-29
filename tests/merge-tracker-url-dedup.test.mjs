@@ -556,6 +556,16 @@ ok('a row added earlier in the same run is kept apart the same way', () => {
   } finally { cleanup(env); }
 });
 
+ok('UNCHANGED: one board with no id extractor, "Senior" on one title only, stays ONE row', () => {
+  // Dice has no posting-id rule in url-key.mjs and normalizeUrl keeps `src`, so
+  // these two spellings of one posting differ as keys. They are on ONE board,
+  // so the seniority check for a pair across two boards does not apply.
+  const rows = mergeTitledPair(
+    { role: 'Senior Technical Account Manager', url: 'https://www.dice.com/job-detail/acme-tam-0001' },
+    { role: 'Technical Account Manager', url: 'https://www.dice.com/job-detail/acme-tam-0001?src=32' });
+  assertMerged(rows, 'two URLs on the same aggregator board are not a cross-board pair');
+});
+
 ok('UNCHANGED: one LinkedIn job id with "Senior" on one title only stays ONE row', () => {
   const rows = mergeTitledPair(
     // Seven digits: a shorter number after a slug reads as a year, not a job id
