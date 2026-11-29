@@ -36,6 +36,7 @@ import { extractSkills } from './skill-extract.mjs';
 import { collapseMarkdownLinks } from './verify-cv-facts.mjs';
 import { headingText, normalizePandocLine, toPlainText } from './lib/cv-markdown.mjs';
 import { NEXT_REPORT_SECTION_RE } from './lib/jd-archive-section.mjs';
+import { decodeEntities } from './providers/_html-entities.mjs';
 
 // A normal path stays readable. A space or other shell syntax is quoted so the
 // example stays one argument.
@@ -586,30 +587,21 @@ export function archivedJdText(reportText, root) {
  * Strip HTML to plain text (zero-dependency) so a tailored CV emitted as HTML
  * (e.g. /tmp/cv-{candidate}-{company}.html from pdf mode) can be scanned as the
  * final, sent document. Removes script/style blocks, drops tags, and decodes
- * the handful of entities that appear in CV templates.
+ * character references in the remaining text.
  *
  * @param {string} html - HTML source.
  * @returns {string} Visible text.
  */
 export function htmlToText(html) {
-  return String(html || '')
+  const text = String(html || '')
     // Strip comments first so a comment can't shelter a tag from the strips below.
     .replace(/<!--[\s\S]*?-->/g, ' ')
     // Match the full opening tag (incl. attributes) before the lazy body, and
     // tolerate whitespace in the closing tag — a stricter filter CodeQL accepts.
     .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ' ')
     .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, ' ')
-    .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag))
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&#0?39;|&apos;/gi, "'")
-    .replace(/&quot;/gi, '"')
-    // Decode &amp; LAST so a nested entity like &amp;lt; resolves to the literal
-    // "&lt;" rather than being re-decoded into a "<" tag character.
-    .replace(/&amp;/gi, '&')
-    .replace(/\s+/g, ' ')
-    .trim();
+    .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag));
+  return decodeEntities(text).replace(/\s+/g, ' ').trim();
 }
 
 /**
