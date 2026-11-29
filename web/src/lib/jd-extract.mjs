@@ -224,15 +224,52 @@ function decodeXmlEntities(s) {
 }
 
 /**
- * An XML comment (skipped as a whole), the text of a run (`<w:t>`), the inline tab and breaks (`<w:cr/>` is a
- * line break like `<w:br/>`), the three closing tags
- * that carry structure, and the two containers whose contents are not text:
- * `<w:tabs>` (tab stop settings, each one a `<w:tab>`) and `<mc:Fallback>`
- * (a second copy of a text box for older readers). Each alternative stops at
- * the next "<" or ">", so a document full of unclosed tags is still read in
- * linear time.
+ * An XML comment or CDATA section (skipped as a whole), the start of a run
+ * (`<w:t>`, whose text readRun reads), the inline tab and breaks (`<w:cr/>` is
+ * a line break like `<w:br/>`), the three closing tags that carry structure,
+ * and the two containers whose contents are not text: `<w:tabs>` (tab stop
+ * settings, each one a `<w:tab>`) and `<mc:Fallback>` (a second copy of a text
+ * box for older readers). XML allows whitespace before a tag's ">". Each
+ * alternative stops at the next "<" or ">", so a document full of unclosed
+ * tags is still read in linear time.
  */
-const DOCX_TOKEN = /(<!--)|<w:t(?:\s[^<>]*)?>([^<]*)<\/w:t>|<w:(tab|br|cr)\b[^<>]*>|<\/w:(p|tc|tr)>|<(\/?)(w:tabs|mc:Fallback)\b([^<>]*)>/g;
+const DOCX_TOKEN = /(<!--|<!\[CDATA\[)|(<w:t)(?:[ \t\r\n]([^<>]*))?>|<w:(tab|br|cr)\b[^<>]*>|<\/w:(p|tc|tr)[ \t\r\n]*>|<(\/?)(w:tabs|mc:Fallback)\b([^<>]*)>/g;
+
+const RUN_END = /<\/w:t[ \t\r\n]*>/y;
+
+/**
+ * The text of a run, read from just past its start tag: character data with
+ * its references resolved, a CDATA section as it stands, a comment skipped.
+ * Returns the text and where reading goes on; text is null when other markup
+ * comes before the end tag, and that markup is read next. end means an
+ * unterminated comment or CDATA section, or no markup at all, runs to the end
+ * of the document. Each character is looked at once.
+ *
+ * @param {string} source
+ * @param {number} from
+ * @returns {{ end: true } | { end?: false, text: string | null, next: number }}
+ */
+function readRun(source, from) {
+  let text = "";
+  for (let at = from; ; ) {
+    const lt = source.indexOf("<", at);
+    if (lt === -1) return { end: true };
+    text += decodeXmlEntities(source.slice(at, lt));
+    if (source.startsWith("<![CDATA[", lt)) {
+      const end = source.indexOf("]]>", lt + 9);
+      if (end === -1) return { end: true };
+      text += source.slice(lt + 9, end);
+      at = end + 3;
+    } else if (source.startsWith("<!--", lt)) {
+      const end = source.indexOf("-->", lt + 4);
+      if (end === -1) return { end: true };
+      at = end + 3;
+    } else {
+      RUN_END.lastIndex = lt;
+      return RUN_END.test(source) ? { text, next: RUN_END.lastIndex } : { text: null, next: lt };
+    }
+  }
+}
 
 /** What each structural token contributes to the plain text. */
 const DOCX_SEPARATOR = { tab: "\t", br: "\n", cr: "\n", p: "\n", tc: "\t", tr: "\n" };
@@ -245,6 +282,9 @@ const DOCX_SEPARATOR = { tab: "\t", br: "\n", cr: "\n", p: "\n", tc: "\t", tr: "
  * single tag-stripping pass would leave behind cannot ride along into the
  * saved file and the evaluation. Deleted revisions (`<w:delText>`) and field
  * codes (`<w:instrText>`) are not runs and are not read.
+ *
+ * A CDATA section in a run is text as it stands; references are resolved
+ * only in ordinary character data.
  *
  * Structure is kept because it separates one requirement from the next:
  * paragraph and row ends become newlines, tabs and cell ends become tabs.
@@ -265,14 +305,25 @@ export function docxXmlToText(xml, { maxChars = Infinity } = {}) {
   const source = String(xml ?? "");
   const token = new RegExp(DOCX_TOKEN.source, "g");
   for (let m = token.exec(source); m; m = token.exec(source)) {
-    const [, comment, text, inline, close, slash, container, attrs] = m;
-    // An XML comment is not text. Jump past it, so no character is scanned
-    // twice; an unterminated one ends the text there.
-    if (comment) {
-      const end = source.indexOf("-->", m.index + 4);
+    const [, skip, run, runAttrs, inline, close, slash, container, attrs] = m;
+    // A comment, or a CDATA section outside a run, is not text. Jump past it,
+    // so no character is scanned twice; an unterminated one ends the text.
+    if (skip) {
+      const end = source.indexOf(skip === "<!--" ? "-->" : "]]>", token.lastIndex);
       if (end === -1) break;
       token.lastIndex = end + 3;
       continue;
+    }
+    let text;
+    if (run) {
+      if (runAttrs?.endsWith("/")) continue; // <w:t/>: an empty run
+      const read = readRun(source, token.lastIndex);
+      if (read.end) break;
+      token.lastIndex = read.next;
+      // Markup inside the run: none of it is read as text, and the tokens
+      // from that markup on are read as usual.
+      if (read.text === null) continue;
+      text = read.text;
     }
     if (container) {
       if (attrs.endsWith("/")) continue;
@@ -288,7 +339,7 @@ export function docxXmlToText(xml, { maxChars = Infinity } = {}) {
     if (paragraphEnd && close !== "tc" && close !== "tr") out += "\n";
     paragraphEnd = close === "p";
     if (paragraphEnd) continue;
-    out += text !== undefined ? decodeXmlEntities(text) : DOCX_SEPARATOR[inline ?? close];
+    out += text ?? DOCX_SEPARATOR[inline ?? close];
     if (out.length > maxChars) return null;
   }
   if (paragraphEnd) out += "\n";
@@ -299,34 +350,48 @@ export function docxXmlToText(xml, { maxChars = Infinity } = {}) {
 const WORD_NS = new Set(["http://schemas.openxmlformats.org/wordprocessingml/2006/main", "http://purl.oclc.org/ooxml/wordprocessingml/main"]);
 
 /**
- * An XML comment, or a namespace declaration and its quoted value. A
- * declaration is an attribute, so whitespace comes before it. The prefix is
- * any run up to a delimiter, since XML names need not be ASCII; it is only
- * compared with "w", so taking more than a valid name refuses nothing extra.
- * Whitespace is XML's own (space, tab, CR, LF), not JavaScript's `\s`, which
- * also matches characters XML allows in names, such as U+FEFF.
+ * What the namespace check reads: a comment or CDATA section (skipped whole),
+ * or the name that opens a start tag, whose attributes NS_ATTRIBUTE then reads
+ * one at a time, so a declaration quoted in the text of the posting is not
+ * taken for one. A name is any run up to a delimiter, since XML names need not
+ * be ASCII. Whitespace is XML's own (space, tab, CR, LF), not JavaScript's
+ * `\s`, which also matches characters XML allows in names, such as U+FEFF. An
+ * attribute value never holds "<", so no step reads past the next "<" and the
+ * scan is linear; attributes are read in a loop, not by one repeated group,
+ * which a tag of a million attributes would overflow.
  */
-const NS_TOKEN = /(<!--)|(?<=[ \t\r\n])xmlns(?::([^ \t\r\n=:<>"'\/]+))?[ \t\r\n]*=[ \t\r\n]*(?:"([^"<]*)"|'([^'<]*)')/g;
+const NS_MARKUP = /<!--|<!\[CDATA\[|<[^ \t\r\n<>!?\/"'=][^ \t\r\n<>\/"'=]*/g;
+const NS_ATTRIBUTE = /[ \t\r\n]+([^ \t\r\n<>\/"'=]+)[ \t\r\n]*=[ \t\r\n]*(?:"([^"<]*)"|'([^'<]*)')/y;
 
 /**
  * Whether the document binds the WordprocessingML namespace to a prefix other
  * than `w`, or as the default namespace. Only the declarations are checked;
  * prefixes are not resolved. A value is compared once its references are
- * resolved, as XML compares namespace names. Comments are skipped the way
- * docxXmlToText skips them, so a declaration there declares nothing.
+ * resolved, as XML compares namespace names. Comments and CDATA sections are
+ * skipped the way docxXmlToText skips them, so a declaration there declares
+ * nothing, and only attributes of start tags are declarations.
  *
  * @param {string} xml
  */
 function otherWordPrefix(xml) {
-  const token = new RegExp(NS_TOKEN.source, "g");
-  for (let m = token.exec(xml); m; m = token.exec(xml)) {
-    if (m[1]) {
-      const end = xml.indexOf("-->", m.index + 4);
+  const markup = new RegExp(NS_MARKUP.source, "g");
+  const attribute = new RegExp(NS_ATTRIBUTE.source, "y");
+  for (let m = markup.exec(xml); m; m = markup.exec(xml)) {
+    if (m[0] === "<!--" || m[0] === "<![CDATA[") {
+      const end = xml.indexOf(m[0] === "<!--" ? "-->" : "]]>", markup.lastIndex);
       if (end === -1) return false;
-      token.lastIndex = end + 3;
+      markup.lastIndex = end + 3;
       continue;
     }
-    if (m[2] !== "w" && WORD_NS.has(decodeXmlEntities(m[3] ?? m[4]))) return true;
+    // A start tag's attributes, one after another, up to the first thing that
+    // is not one. The scan goes on from there.
+    attribute.lastIndex = markup.lastIndex;
+    for (let a = attribute.exec(xml); a; a = attribute.exec(xml)) {
+      markup.lastIndex = attribute.lastIndex;
+      const [, name, double, single] = a;
+      const prefix = name === "xmlns" ? "" : name.startsWith("xmlns:") ? name.slice(6) : null;
+      if (prefix !== null && prefix !== "w" && WORD_NS.has(decodeXmlEntities(double ?? single))) return true;
+    }
   }
   return false;
 }
@@ -483,14 +548,20 @@ function readPdfAnswer(stdout) {
 // A few are stripped (stray bytes from an editor); more than that is binary.
 const CONTROL = /[\u0001-\u0008\u000b\u000e-\u001f\u007f]/g;
 
+/** The most a Markdown or text file may hold: four bytes for each character. */
+export const MAX_TEXT_FILE_BYTES = MAX_JD_CHARS * 4;
+const TEXT_FILE_TOO_LARGE = `That text file is larger than ${MAX_TEXT_FILE_BYTES / 1000} KB, more than this reader takes for one job description. ${PASTE}`;
+
 /**
  * @param {Uint8Array} bytes
  * @returns {Extracted}
  */
 export function extractText(bytes) {
-  // Each character is at most four UTF-8 bytes, so a file this large cannot
-  // fit the character cap, and it is refused before it is decoded.
-  if (bytes.length > MAX_JD_CHARS * 4) return fail(TOO_LONG);
+  // Each character is at most four UTF-8 bytes, so a file this large holds
+  // more characters than the cap even before tidying. It is refused before it
+  // is decoded, with a message that names this limit: tidying might have
+  // shortened it, so "too long to store" would not be known to be true.
+  if (bytes.length > MAX_TEXT_FILE_BYTES) return fail(TEXT_FILE_TOO_LARGE);
   let text;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);

@@ -226,7 +226,8 @@ test("a file at the 10 MB limit is read, in a body Next's proxy passes on whole"
   assert.ok(body.byteLength <= 10 * 1024 * 1024, `${body.byteLength} bytes`);
   const { status, body: answer } = await upload([["big.txt", Buffer.alloc(10_000_000, 0x61)]]);
   assert.equal(status, 400, "the reader's answer, not a 413");
-  assert.match(answer.error, /too long to store/);
+  // A text file this size is refused by the reader's own byte limit.
+  assert.match(answer.error, /larger than 800 KB/);
 });
 
 test("anything but one multipart file is a bad request that says how to go on", async () => {

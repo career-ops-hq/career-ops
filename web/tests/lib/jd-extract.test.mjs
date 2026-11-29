@@ -21,6 +21,7 @@ import { crc32, deflateRawSync } from "node:zlib";
 import {
   MAX_DOCX_XML_BYTES,
   MAX_PDF_PAGES,
+  MAX_TEXT_FILE_BYTES,
   MAX_ZIP_ENTRIES,
   docxXmlToText,
   extractDocx,
@@ -144,11 +145,10 @@ function prng(seed) {
   return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 2 ** 32);
 }
 
-const elapsed = (fn) => {
-  const start = performance.now();
-  const value = fn();
-  return { value, ms: performance.now() - start };
-};
+// Correctness tests assert results, never durations. The tests that guard
+// against quadratic work assert their results too, under this test timeout:
+// the regressions they guard took minutes, and a slow machine takes seconds.
+const LINEAR = { timeout: 60_000 };
 
 /** A stand-in for web/scripts/jd-pdf-text.mjs, to show what the parent does with each kind of child. */
 const scripts = mkdtempSync(join(tmpdir(), "co-jd-pdf-child-"));
@@ -212,9 +212,7 @@ test("readZipEntry: a deflate bomb is refused by its declared size, before any i
   const big = Buffer.alloc(64 * 1024 * 1024, 0x41);
   const archive = zip([["word/document.xml", big]]);
   assert.ok(archive.length < 200_000, `the bomb is small on the wire (${archive.length} bytes)`);
-  const { value, ms } = elapsed(() => readZipEntry(archive, "word/document.xml"));
-  assert.deepEqual(value, { ok: false, reason: "too-large" });
-  assert.ok(ms < 100, `refused without inflating (${ms.toFixed(1)} ms)`);
+  assert.deepEqual(readZipEntry(archive, "word/document.xml"), { ok: false, reason: "too-large" });
 });
 
 test("readZipEntry: a bomb that lies about its size stops at the size it declared", () => {
@@ -222,9 +220,7 @@ test("readZipEntry: a bomb that lies about its size stops at the size it declare
   // Here the declared size is a few KiB, so inflating stops just past it.
   const big = Buffer.alloc(64 * 1024 * 1024, 0x41);
   const archive = zip([["word/document.xml", big, { size: 4096 }]]);
-  const { value, ms } = elapsed(() => readZipEntry(archive, "word/document.xml"));
-  assert.deepEqual(value, { ok: false, reason: "corrupt" });
-  assert.ok(ms < 500, `stopped early (${ms.toFixed(1)} ms)`);
+  assert.deepEqual(readZipEntry(archive, "word/document.xml"), { ok: false, reason: "corrupt" });
 });
 
 test("readZipEntry: an entry at exactly the cap is read, one byte over is refused", () => {
@@ -286,10 +282,37 @@ test("docxXmlToText: an XML comment is not text, and an unterminated one ends th
   const xml = "<w:p><w:r><w:t>Salary: CAD 150k</w:t></w:r></w:p><!-- <w:p><w:r><w:t>Salary: CAD 90k</w:t></w:r></w:p> --><w:p><w:r><w:t>Remote</w:t></w:r></w:p>";
   assert.equal(docxXmlToText(xml), "Salary: CAD 150k\nRemote");
   assert.equal(docxXmlToText("<w:t>Kept</w:t><!-- <w:t>never closed</w:t>"), "Kept");
-  // Linear: many comments, and one unterminated comment at the end of a long run.
-  const { value, ms } = elapsed(() => docxXmlToText("<!-- x --><w:t>y</w:t>".repeat(200_000) + "<!--".repeat(200_000)));
-  assert.equal(value, "y".repeat(200_000));
-  assert.ok(ms < 1_500, `${ms.toFixed(0)} ms`);
+});
+
+test("docxXmlToText: comments and CDATA sections are skipped in linear time", LINEAR, () => {
+  // Many comments, and one unterminated comment at the end of a long run.
+  assert.equal(docxXmlToText("<!-- x --><w:t>y</w:t>".repeat(200_000) + "<!--".repeat(200_000)), "y".repeat(200_000));
+  // CDATA sections in runs that never close, and unterminated ones.
+  assert.equal(docxXmlToText("<w:t><![CDATA[x]]>".repeat(400_000)), "");
+  assert.equal(docxXmlToText("<w:t>y</w:t>" + "<w:t><![CDATA[".repeat(500_000)), "y");
+  assert.equal(docxXmlToText("<![CDATA[<w:t>x</w:t>".repeat(300_000)), "");
+});
+
+test("docxXmlToText: whitespace before a closing tag's > still closes it", () => {
+  const xml = "<w:p><w:r><w:t>Senior Engineer</w:t ></w:r></w:p\n><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Remote</w:t\t></w:r></w:p></w:tc\r\n><w:tc><w:p><w:r><w:t>Canada</w:t></w:r></w:p></w:tc ></w:tr\t></w:tbl><w:p><w:r><w:t>End</w:t></w:r></w:p>";
+  assert.equal(docxXmlToText(xml), "Senior Engineer\nRemote\tCanada\nEnd");
+  // And without the whitespace, as Word writes them.
+  assert.equal(docxXmlToText(xml.replace(/[ \t\r\n]+>/g, ">")), "Senior Engineer\nRemote\tCanada\nEnd");
+});
+
+test("docxXmlToText: a CDATA section in a run is text as it stands", () => {
+  const xml = [
+    "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>Requirements</w:t></w:r></w:p>",
+    "<w:p><w:r><w:t><![CDATA[Know List<T> & &amp; by heart]]></w:t></w:r></w:p>",
+    "<w:p><w:r><w:t>Ship &lt;fast&gt; <![CDATA[<and>]]><!-- not this --> safely</w:t></w:r></w:p>",
+  ].join("");
+  assert.equal(docxXmlToText(xml), "Requirements\nKnow List<T> & &amp; by heart\nShip <fast> <and> safely");
+  // A CDATA section outside a run is not text, and its markup is not read.
+  assert.equal(docxXmlToText("<w:t>Kept</w:t><![CDATA[<w:t>not a run</w:t>]]><w:t> too</w:t>"), "Kept too");
+  // An unterminated one ends the text, like an unterminated comment.
+  assert.equal(docxXmlToText("<w:t>Kept</w:t><w:t><![CDATA[never closed</w:t><w:t>x</w:t>"), "Kept");
+  // Other markup inside a run is not text, and is read as markup.
+  assert.equal(docxXmlToText("<w:t>Kept</w:t><w:t>a<w:br/>b</w:t><w:t>c</w:t>"), "Kept\nc");
 });
 
 test("docxXmlToText: a carriage return (<w:cr/>) is a line break, like <w:br/>", () => {
@@ -349,12 +372,10 @@ test("docxXmlToText: a run carrying attributes is still read", () => {
   assert.equal(docxXmlToText('<w:p><w:r><w:t xml:space="preserve">Senior </w:t><w:t>Engineer</w:t></w:r></w:p>'), "Senior Engineer");
 });
 
-test("docxXmlToText: unclosed tags are read in linear time, not quadratic", () => {
+test("docxXmlToText: unclosed tags are read in linear time, not quadratic", LINEAR, () => {
   // A few MiB of runs that never close: each one stops at the next "<".
   for (const xml of ["<w:t>x".repeat(600_000), "<w:t a".repeat(600_000), "<w:br a".repeat(600_000), `<w:t>${"x".repeat(4_000_000)}`]) {
-    const { value, ms } = elapsed(() => docxXmlToText(xml));
-    assert.equal(value, "");
-    assert.ok(ms < 1_500, `${xml.slice(0, 8)}…: ${ms.toFixed(0)} ms`);
+    assert.equal(docxXmlToText(xml), "", xml.slice(0, 8));
   }
 });
 
@@ -378,10 +399,9 @@ test("docxXmlToText: stops at maxChars instead of building the whole text", () =
   const xml = "<w:t>x</w:t>".repeat(MAX_JD_CHARS * 2 + 1);
   assert.ok(Buffer.byteLength(xml) < MAX_DOCX_XML_BYTES, `${Buffer.byteLength(xml)} bytes`);
   assert.equal(docxXmlToText(xml, { maxChars: MAX_JD_CHARS * 2 }), null);
-  const { value, ms } = elapsed(() => extractDocx(zip([["word/document.xml", xml]])));
-  assert.equal(value.ok, false);
-  assert.match(value.error, /too long to store/);
-  assert.ok(ms < 1_500, `${ms.toFixed(0)} ms`);
+  const result = extractDocx(zip([["word/document.xml", xml]]));
+  assert.equal(result.ok, false);
+  assert.match(result.error, /too long to store/);
 });
 
 test("extractDocx: a posting reads end to end; broken files say what to do", () => {
@@ -435,9 +455,21 @@ test("extractDocx: WordprocessingML under a prefix other than w: is refused, not
     const lookalike = `<w:document xmlns:w="${W}"><w:body ${attribute}="${W}">${kept}</w:body></w:document>`;
     assert.deepEqual(extractDocx(zip([["word/document.xml", lookalike]])), { ok: true, text: POSTING.join("\n") }, attribute);
   }
-  // A declaration inside a comment declares nothing.
-  const commented = `<w:document xmlns:w="${W}"><!-- was xmlns:ns0="${W}" --><w:body>${kept}</w:body></w:document>`;
+  // A declaration inside a comment or a CDATA section declares nothing.
+  const commented = `<w:document xmlns:w="${W}"><!-- was xmlns:ns0="${W}" --><![CDATA[<x xmlns:ns0="${W}">]]><w:body>${kept}</w:body></w:document>`;
   assert.deepEqual(extractDocx(zip([["word/document.xml", commented]])), { ok: true, text: POSTING.join("\n") });
+  // Nor does one quoted in the posting's own text, plain or in CDATA.
+  const quoted = `Write tags such as &lt;ns0:p xmlns:ns0="${W}"&gt; by hand.`;
+  const example = `<w:document xmlns:w="${W}"><w:body>${kept}${run("w:", quoted)}${run("w:", `<![CDATA[<d xmlns="${W}">]]>`)}</w:body></w:document>`;
+  assert.deepEqual(extractDocx(zip([["word/document.xml", example]])), {
+    ok: true,
+    text: [...POSTING, `Write tags such as <ns0:p xmlns:ns0="${W}"> by hand.`, `<d xmlns="${W}">`].join("\n"),
+  });
+  // A declaration after other attributes, and on a tag that closes itself.
+  for (const tag of [`<w:sectPr w:rsidR="00A1" a='1'\n  xmlns:ns0="${W}"/>`, `<x xmlns='${W}' />`]) {
+    const xml = `<w:document xmlns:w="${W}"><w:body>${kept}${tag}</w:body></w:document>`;
+    assert.match(extractDocx(zip([["word/document.xml", xml]])).error ?? "", /doesn't open/, tag);
+  }
   // The w: prefix Word writes, beside other namespaces Word declares, still reads.
   const word = `<w:document xmlns:w="${W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>${kept}</w:body></w:document>`;
   assert.deepEqual(extractDocx(zip([["word/document.xml", word]])), { ok: true, text: POSTING.join("\n") });
@@ -467,6 +499,14 @@ test("extractDocx: a document.xml in UTF-16 is read, with or without a byte orde
   assert.match(read(le(padded)).error ?? "", /too long to store/);
 });
 
+test("extractDocx: the namespace check reads a tag of a million attributes in linear time", LINEAR, () => {
+  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const many = 'a="1" '.repeat(1_000_000);
+  assert.deepEqual(extractDocx(zip([["word/document.xml", `<w:document xmlns:w="${W}" ${many}><w:t>Kept</w:t></w:document>`]])), { ok: true, text: "Kept" });
+  assert.match(extractDocx(zip([["word/document.xml", `<w:document xmlns:w="${W}" ${many}xmlns:ns0="${W}"><w:t>Kept</w:t></w:document>`]])).error ?? "", /doesn't open/);
+  assert.equal(extractDocx(zip([["word/document.xml", '<a b="'.repeat(1_000_000)]])).ok, false);
+});
+
 test("extractDocx: text over the job description cap is refused, not cut", () => {
   const result = extractDocx(docx(["x".repeat(MAX_JD_CHARS + 1)]));
   assert.equal(result.ok, false);
@@ -494,20 +534,27 @@ test("extractText: invalid UTF-8, NUL bytes and binary are refused", () => {
 
 test("extractText: too much text is refused, the largest files before decoding", () => {
   assert.match(extractText(Buffer.alloc(MAX_JD_CHARS + 1, 0x61)).error, /too long to store/);
-  // Bytes that are not UTF-8: decoded, they would be refused as not text.
-  // "Too long" says the size check answered first and nothing was decoded.
-  assert.match(extractText(Buffer.alloc(9 * 1024 * 1024, 0xff)).error, /too long to store/);
   assert.equal(extractText(Buffer.alloc(MAX_JD_CHARS, 0x61)).ok, true);
+  // Past four bytes a character, the file is refused before it is decoded,
+  // with a message naming that limit, not the character cap: tidying might
+  // have shortened it. Bytes that are not UTF-8 would otherwise be refused as
+  // not text, so this message says nothing was decoded.
+  const tooLarge = /larger than 800 KB/;
+  assert.match(extractText(Buffer.alloc(9 * 1024 * 1024, 0xff)).error, tooLarge);
+  assert.match(extractText(Buffer.from(`${" ".repeat(810_000)}${POSTING.join("\n")}`)).error, tooLarge);
+  assert.match(extractText(Buffer.alloc(MAX_TEXT_FILE_BYTES + 1, 0x20)).error, tooLarge);
+  // At the limit it is decoded and tidied: the padding goes, the posting stays.
+  const padded = Buffer.from(`${" ".repeat(MAX_TEXT_FILE_BYTES - POSTING.join("\n").length)}${POSTING.join("\n")}`);
+  assert.equal(padded.length, MAX_TEXT_FILE_BYTES);
+  assert.deepEqual(extractText(padded), { ok: true, text: POSTING.join("\n") });
 });
 
-test("tidying is linear: a long run of spaces that ends in text, not a newline", () => {
+test("tidying is linear: a long run of spaces that ends in text, not a newline", LINEAR, () => {
   // Trailing spaces are trimmed before each newline. Tried at every space of a
   // run that does not end in one, the old pattern rescanned the run each time.
   for (const pad of [" ", "\t", " \t"]) {
     const text = `${POSTING.join("\n")}\n${pad.repeat(Math.floor(600_000 / pad.length))}x \nend`;
-    const { value, ms } = elapsed(() => extractText(Buffer.from(text)));
-    assert.equal(value.ok, false, "over the character cap either way");
-    assert.ok(ms < 1_500, `${JSON.stringify(pad)}: ${ms.toFixed(0)} ms`);
+    assert.equal(extractText(Buffer.from(text)).ok, false, `${JSON.stringify(pad)}: over the character cap either way`);
   }
   assert.equal(extractText(Buffer.from("a  \t \nb\t\n\n\n\nc   x")).text, "a\nb\n\nc   x");
 });
@@ -631,13 +678,16 @@ test("extractPdf: the reader is started without the server's NODE_OPTIONS", asyn
 
 // ── entry point ────────────────────────────────────────────────────────────────
 
-test("extractJdFile: dispatches on the extension, case-insensitively", { skip: skipPdf }, async () => {
+test("extractJdFile: dispatches on the extension, case-insensitively", async () => {
   assert.equal((await extractJdFile(docx(), "Job Description FINAL.DOCX")).text, POSTING.join("\n"));
   assert.equal((await extractJdFile(Buffer.from(POSTING.join("\n")), "posting.md")).ok, true);
   assert.equal((await extractJdFile(Buffer.from(POSTING.join("\n")), "posting.markdown")).ok, true);
   assert.equal((await extractJdFile(Buffer.from(POSTING.join("\n")), "notes.TXT")).ok, true);
-  assert.equal((await extractJdFile(pdf(), "posting.Pdf")).ok, true);
   assert.ok(POSTING.join("\n").length >= MIN_JD_CHARS, "the fixture is a savable posting");
+});
+
+test("extractJdFile: dispatches a PDF on the extension, case-insensitively", { skip: skipPdf }, async () => {
+  assert.equal((await extractJdFile(pdf(), "posting.Pdf")).ok, true);
 });
 
 test("extractJdFile: refuses formats it cannot read, each with its own way out", async () => {
@@ -664,9 +714,9 @@ test("extractJdFile: an empty file, an oversized one and a non-buffer are refuse
   assert.equal((await extractJdFile("not a buffer", "x.md")).ok, false);
 });
 
-test("extractJdFile: never throws on hostile bytes, whatever the extension", { skip: skipPdf, timeout: 120_000 }, async () => {
+/** Fuzzes extractJdFile: each base file, half noise and half a few bytes flipped. */
+async function fuzz(valid) {
   const rand = prng(7854);
-  const valid = { docx: docx(), pdf: pdf(), txt: Buffer.from(POSTING.join("\n")) };
   for (const [ext, base] of Object.entries(valid)) {
     for (let i = 0; i < (ext === "pdf" ? 40 : 300); i++) {
       // Half pure noise, half a valid file with a few bytes flipped.
@@ -682,4 +732,12 @@ test("extractJdFile: never throws on hostile bytes, whatever the extension", { s
       else assert.match(result.error, /\S/);
     }
   }
+}
+
+test("extractJdFile: never throws on hostile bytes, as .docx or text", { timeout: 120_000 }, async () => {
+  await fuzz({ docx: docx(), txt: Buffer.from(POSTING.join("\n")) });
+});
+
+test("extractJdFile: never throws on hostile bytes, as a PDF", { skip: skipPdf, timeout: 120_000 }, async () => {
+  await fuzz({ pdf: pdf() });
 });
