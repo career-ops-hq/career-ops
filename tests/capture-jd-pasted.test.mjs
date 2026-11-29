@@ -175,6 +175,24 @@ test('the same paste twice is one file and one row, even on a later day or with 
   assert.equal(rows(root).length, 1);
 });
 
+test('optional labels leave no dangling empty cells on the row', async () => {
+  for (const [labels, cells] of [
+    [{ company: '', role: '' }, ''],
+    [{ company: 'Fixture Labs', role: '' }, ' | Fixture Labs'],
+    [{ company: '', role: 'Platform Engineer' }, ' |  | Platform Engineer'],
+  ]) {
+    const root = scratch();
+    const result = await paste(root, labels);
+    assert.deepEqual(rows(root), [`- [ ] ${result.reference}${cells}`], JSON.stringify(labels));
+    if (parseInbox) {
+      const [row] = parseInbox(readPipeline(root));
+      assert.equal(row.url, result.reference);
+      assert.equal(row.company ?? '', labels.company);
+      assert.equal(row.role ?? '', labels.role);
+    }
+  }
+});
+
 test('a different text is a different posting', async () => {
   const root = scratch();
   const a = await paste(root);

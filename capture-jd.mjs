@@ -311,6 +311,22 @@ export function pastedIdentity(text) {
 }
 
 /** The capture filename for a pasted JD: the URL capture's grammar with the text's identity. */
+/**
+ * The Inbox row for a pasted job description. Labels are optional, so trailing
+ * empty cells are left off rather than written as a dangling "| " (a URL row
+ * always has both, derived from its URL). An empty company before a role stays
+ * as an empty cell, because the Inbox reads the cells by position.
+ *
+ * @param {string} reference
+ * @param {string} company
+ * @param {string} role
+ */
+export function pastedRow(reference, company, role) {
+  const cells = [reference, company, role];
+  while (cells.length > 1 && !cells.at(-1)) cells.pop();
+  return `- [ ] ${cells.join(' | ')}`;
+}
+
 export function pastedCaptureName({ company, role, date, text }) {
   assertCaptureDate(date);
   const c = captureSlug(company) || 'unknown';
@@ -434,7 +450,7 @@ async function capturePasted(input) {
       return { appended: false, duplicate: true };
     }
     const reference = `${JD_REF_PREFIX}${name}`;
-    return appendPendingRowUnlocked(pipelinePath, `- [ ] ${reference} | ${company} | ${role}`, reference, writeArchive);
+    return appendPendingRowUnlocked(pipelinePath, pastedRow(reference, company, role), reference, writeArchive);
   });
   if (outcome.appended) files.unshift(pipelinePath);
 
