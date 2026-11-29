@@ -2,11 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isNestedCheckout } from '../lib/mjs-files.mjs';
+import { walkTree } from '../lib/walk-tree.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const YAML_PATHS = ['config/profile.yml', 'portals.yml'];
@@ -39,21 +39,18 @@ function fixture(t, overrides = {}) {
   return root;
 }
 
+// Snapshot of a fixture: every file's text by relative path, plus every
+// directory (as null), so an empty folder doctor created would also show. The
+// repo's one directory walker (lib/walk-tree.mjs) does the traversal and skips
+// nested checkouts, as the hand-rolled walker here used to.
 function contents(root) {
-  const entries = [];
-  for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    const path = join(root, entry.name);
-    if (entry.isDirectory()) {
-      if (isNestedCheckout(path)) {
-        entries.push([entry.name, null]);
-        continue;
-      }
-      entries.push([entry.name, contents(path)]);
-    } else {
-      entries.push([entry.name, readFileSync(path, 'utf8')]);
-    }
-  }
-  return entries;
+  const snapshot = {};
+  const key = (abs) => relative(root, abs).split(sep).join('/');
+  walkTree(root, {
+    onDir: (abs) => { snapshot[`${key(abs)}/`] = null; },
+    onFile: (abs) => { snapshot[key(abs)] = readFileSync(abs, 'utf8'); },
+  });
+  return snapshot;
 }
 
 function runDoctor(root, { json = true, target = root, cwd = root, env = {}, extra = [] } = {}) {
