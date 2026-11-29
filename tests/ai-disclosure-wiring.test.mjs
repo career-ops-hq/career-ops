@@ -8,6 +8,7 @@ import { validateProfile } from '../validate-profile.mjs';
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const profile = read('config/profile.example.yml');
 const template = read('modes/_custom.template.md');
+const coverTemplate = new URL('../templates/cover-letter-template.html', import.meta.url);
 const writing = read('modes/_writing.md');
 const modes = Object.fromEntries(['cover', 'email', 'apply'].map((mode) => [mode, read(`modes/${mode}.md`)]));
 
@@ -46,9 +47,9 @@ test('the shipped note survives the cover renderer in the closing before the sig
       signature: { valediction: 'Sincerely,' },
     },
   };
-  assert.ok(!buildHtml(payload).includes(wording));
+  assert.ok(!buildHtml(payload, coverTemplate).includes(wording));
   payload.letter.closing += ` ${wording}`;
-  const html = buildHtml(payload);
+  const html = buildHtml(payload, coverTemplate);
   assert.ok(html.includes(`${payload.letter.closing}</p>`));
   assert.ok(html.indexOf(wording) < html.indexOf('<p class="signature">'));
 });
