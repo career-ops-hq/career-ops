@@ -48,12 +48,15 @@ const page = JSON.parse(process.env.FAKE_PAGE);
 let url = page.url;
 // The document the page shows, as its own Navigation Timing entry reports it:
 // the URL it was loaded from and its HTTP status.
-let doc = { url: page.url, status: page.status };
+// Every new document gets a later time origin.
+let origin = 1000;
+let doc = { url: page.url, status: page.status, timeOrigin: origin };
 let calls = 0;
 let hydrated = false;
 const land = () => {
   url = page.landedUrl;
-  doc = { url: page.landedUrl, status: page.landedStatus };
+  origin += 1000;
+  doc = { url: page.landedUrl, status: page.landedStatus, timeOrigin: origin };
   // The landed page rewrites its own URL with history.replaceState(): the
   // address changes, the document does not.
   if (page.replaceStateTo) url = page.replaceStateTo;
@@ -73,9 +76,14 @@ const tab = {
     // A single-page app rewriting its address with pushState(): the document
     // is still the posting's.
     if (page.pushStateTo) url = page.pushStateTo;
+    // The page reloads itself onto the same URL: a new document there.
+    if (page.reloadStatus && !hydrated) { hydrated = true; origin += 1000; doc = { url: page.url, status: page.reloadStatus, timeOrigin: origin }; }
   },
   url: () => url,
-  evaluate: async () => {
+  evaluate: async (fn) => {
+    // browser-extract reads the posting document's time origin right after
+    // goto(); readDom() is the evaluate that reads text.
+    if (!String(fn).includes('innerText')) return doc.timeOrigin;
     calls += 1;
     process.stderr.write('evaluate#' + calls + '\\n');
     if (calls <= page.navigations) {
@@ -131,7 +139,7 @@ function dom(title, body, pageTitle = title) {
 function extract({
   url = URL_, status = 200, navigations = 0, hydrationNavigation = false, landedUrl = CLOSED_URL, landedStatus = 200,
   raw = dom('Let\'s connect!', CLOSED_BODY), error, nonCommitting = false, args = [],
-  redirectBeforeGotoResolves = false, replaceStateTo = null, noNavigationTiming = false, pushStateTo = null,
+  redirectBeforeGotoResolves = false, replaceStateTo = null, noNavigationTiming = false, pushStateTo = null, reloadStatus = 0,
 }) {
   const r = spawnSync(NODE, ['--import', pathToFileURL(register).href, join(ROOT, 'browser-extract.mjs'), url, ...args], {
     cwd: dir, encoding: 'utf8', timeout: 60000,
@@ -139,7 +147,7 @@ function extract({
       ...process.env,
       FAKE_PAGE: JSON.stringify({
         url, status, landedUrl, landedStatus, navigations, hydrationNavigation, error, raw, nonCommitting,
-        redirectBeforeGotoResolves, replaceStateTo, noNavigationTiming, pushStateTo,
+        redirectBeforeGotoResolves, replaceStateTo, noNavigationTiming, pushStateTo, reloadStatus,
       }),
     },
   });
@@ -205,6 +213,17 @@ try {
     const r = extract({ status: 503, raw: dom('Closed', SHORT_CLOSED_BODY) });
     check('a posting page that never navigates is judged as before (503 with a closure statement: unavailable)',
       r.status === 1 && r.error?.code === 'unavailable' && r.evaluates === 1, r);
+  }
+  {
+    // A reload onto the same URL is a new document too (its time origin
+    // differs), so a short closure statement it serves with a 503 stays
+    // retryable; served with a 200, it is unavailable.
+    const r503 = extract({ reloadStatus: 503, raw: dom('Closed', SHORT_CLOSED_BODY) });
+    check('a same-URL reload that returns a 503 short closure page stays retryable (empty_text)',
+      r503.status === 1 && r503.error?.code === 'empty_text', r503);
+    const r200 = extract({ reloadStatus: 200, raw: dom('Closed', SHORT_CLOSED_BODY) });
+    check('a same-URL reload that returns a 200 short closure page is unavailable',
+      r200.status === 1 && r200.error?.code === 'unavailable', r200);
   }
   {
     // A landed 404 or 410 is gone, whatever its text says.

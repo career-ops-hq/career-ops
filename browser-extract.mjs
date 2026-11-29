@@ -1520,7 +1520,7 @@ export async function readDom(page) {
     try {
       const entry = performance.getEntriesByType('navigation')[0];
       if (entry && typeof entry.name === 'string') {
-        documentInfo = { url: entry.name, status: Number(entry.responseStatus) || 0 };
+        documentInfo = { url: entry.name, status: Number(entry.responseStatus) || 0, timeOrigin: performance.timeOrigin };
       }
     } catch { /* no Navigation Timing */ }
 
@@ -1617,6 +1617,10 @@ async function main() {
     // redirects. Not page.url(): a script that redirects before
     // DOMContentLoaded has already moved the page on when goto() resolves.
     const postingUrl = response?.url() || page.url();
+    // The posting document's time origin, which every new document resets: so
+    // a page that reloads itself onto the same URL still reads as another
+    // document. Null when it cannot be read; the URL comparison still applies.
+    const postingTimeOrigin = await page.evaluate(() => performance.timeOrigin).catch(() => null);
     await page.waitForTimeout(HYDRATION_WAIT_MS); // let SPAs hydrate
 
     // Belt-and-suspenders: never read or emit content from a private final URL.
@@ -1650,15 +1654,18 @@ async function main() {
       if (cannotRead(finalUrl)) return;
       raw = await readDom(page);
     }
-    // The document read, as it reports itself (readDom). Its URL differs
-    // from the posting's when the page replaced itself with another document:
-    // a client-side redirect, landing mid-read, during the hydration wait or
-    // before goto() resolved. A 204 or download never replaces the page, and
-    // pushState()/replaceState() never change the URL a document was loaded
-    // from. Without that entry, the page is judged as before.
+    // The document read, as it reports itself (readDom). It is another
+    // document than the posting's when the page replaced itself: its URL
+    // differs (a client-side redirect, landing mid-read, during the hydration
+    // wait or before goto() resolved), or its time origin does (a reload onto
+    // the same URL). A 204 or download never replaces the page, and
+    // pushState()/replaceState() change neither. Without that entry, the page
+    // is judged as before.
     const readDocument = raw.document;
     const documentStatus = readDocument?.status || (response?.status() ?? 0);
-    const loadedAnotherDocument = Boolean(readDocument?.url) && !sameDocumentUrl(readDocument.url, postingUrl);
+    const reloaded = typeof postingTimeOrigin === 'number' && typeof readDocument?.timeOrigin === 'number'
+      && readDocument.timeOrigin !== postingTimeOrigin;
+    const loadedAnotherDocument = Boolean(readDocument?.url) && (!sameDocumentUrl(readDocument.url, postingUrl) || reloaded);
 
     if (mode === 'listing') {
       process.stdout.write(JSON.stringify(normalizeListing(raw.anchors, finalUrl, max)));
