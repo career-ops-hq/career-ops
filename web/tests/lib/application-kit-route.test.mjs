@@ -4,13 +4,16 @@ import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import * as yaml from "js-yaml";
 
 import "../helpers/web-ts-alias-loader.mjs";
 
 const routeSource = readFileSync(new URL("../../src/app/api/application-kit/route.ts", import.meta.url), "utf8");
 const previousRoot = process.env.CAREER_OPS_ROOT;
+const previousCodeRoot = process.env.CAREER_OPS_CODE_ROOT;
 const root = await mkdtemp(join(tmpdir(), "career-ops-application-kit-"));
+const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const kitId = "kit-1";
 const kitPath = join(root, "data", "application-kits", `${kitId}.json`);
 const initialKit = {
@@ -29,6 +32,7 @@ const initialKit = {
 };
 
 process.env.CAREER_OPS_ROOT = root;
+process.env.CAREER_OPS_CODE_ROOT = repoRoot;
 const {
   GET,
   PATCH,
@@ -59,6 +63,8 @@ before(async () => {
 after(() => {
   if (previousRoot === undefined) delete process.env.CAREER_OPS_ROOT;
   else process.env.CAREER_OPS_ROOT = previousRoot;
+  if (previousCodeRoot === undefined) delete process.env.CAREER_OPS_CODE_ROOT;
+  else process.env.CAREER_OPS_CODE_ROOT = previousCodeRoot;
 });
 
 test("PATCH persists valid edits and leaves unsupported report conclusions absent", async () => {
