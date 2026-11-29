@@ -124,7 +124,7 @@ const PREDICATE_BOUNDARY = new RegExp(
   String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=(?:${EXECUTION_VERBS})\b)`, 'i',
 );
 const TEAM_SUBJECT_RE = new RegExp(
-  String.raw`^\s*(?:[-*+]\s+)?${TEAM_SUBJECT}\s+(?:${EXECUTION_VERBS})\b`, 'i',
+  String.raw`^${TEAM_SUBJECT}\s+(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}(?:${EXECUTION_VERBS})\b`, 'i',
 );
 const THIRD_PARTY_EXECUTION_RE = new RegExp(
   String.raw`${DELEGATED_PARTY_RE.source}[^.;!?]{0,120}\b(?:which|who|that)\b[^.;!?]{0,120}${DIRECT_AUTHORSHIP_SIGNAL_RE.source}`, 'i',
@@ -1869,7 +1869,7 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
   const subjectBoundary = new RegExp(
     String.raw`(?:\s*[,;]\s*(?:(?:and|but|while)\s+)?|\s+(?:and|but|while)\s+)(?=(?:I|${TEAM_SUBJECT})\s)`, 'i',
   );
-  const sourceStatements = sourceStatementsOf(sourceText).flatMap(statement => statement.split(subjectBoundary));
+  const sourceStatements = sourceStatementsOf(sourceText).flatMap(statement => statement.split(subjectBoundary).map(stripListMarker));
   const directSources = sourceStatements
     .filter(statement => DIRECT_AUTHORSHIP_SIGNAL_RE.test(statement))
     .filter(statement => !THIRD_PARTY_EXECUTION_RE.test(statement) && !TEAM_SUBJECT_RE.test(statement))
@@ -1886,7 +1886,7 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
   if (!delegatedSources.length) return [];
 
   const claims = [];
-  for (const statement of factStatements(targetText).flatMap(statement => statement.split(subjectBoundary))) {
+  for (const statement of factStatements(targetText).flatMap(statement => statement.split(subjectBoundary).map(stripListMarker))) {
     // Keeping the third-party attribution is not an authorship escalation.
     if (DELEGATED_PARTY_RE.test(statement) || TEAM_SUBJECT_RE.test(statement)) continue;
     // Separate objects only after checking the subject inherited by these predicates.
