@@ -3658,11 +3658,13 @@ export function collapseMarkdownLinks(text, { keepLines = false } = {}) {
   return out;
 }
 
+// Use the escape for backticks in the Markdown regexes so the CLI help
+// source check can distinguish them from template literals.
 /** Find the end of a fence, including an unclosed fence inside a container. */
 function markdownFenceEnd(text, start, fence, quoteDepth, listIndent) {
   const nextLine = /(?:\r\n?|\n)([^\r\n]*)/g;
   const linePrefix = /^((?: {0,3}>[ \t]?)*)( *)/;
-  const closer = /^(`{3,}|~{3,})[ \t]*$/;
+  const closer = /^(\x60{3,}|~{3,})[ \t]*$/;
   nextLine.lastIndex = start;
   for (let line; (line = nextLine.exec(text));) {
     const [, quotes, padding] = linePrefix.exec(line[1]);
@@ -3682,14 +3684,14 @@ function maskMarkdownComments(text) {
   if (!text.includes('<!--')) return text;
   // Scan in source order: an open comment owns its contents, as do fenced
   // blocks and matched inline code spans. An unmatched backtick owns nothing.
-  const fenceOpen = /^(?<quotes>(?: {0,3}>[ \t]?)*)(?<padding> {0,3})(?<list>(?:[-+*]|\d{1,9}[.)]) {1,4})?(?:(?<backtickFence>`{3,})[^`\r\n]*|(?<tildeFence>~{3,})[^\r\n]*)(?=\r?$)/;
+  const fenceOpen = /^(?<quotes>(?: {0,3}>[ \t]?)*)(?<padding> {0,3})(?<list>(?:[-+*]|\d{1,9}[.)]) {1,4})?(?:(?<backtickFence>\x60{3,})[^\x60\r\n]*|(?<tildeFence>~{3,})[^\r\n]*)(?=\r?$)/;
   const indentedLine = /(?: {4}| {0,3}\t)[^\r\n]*/.source;
   // Four spaces inside a list may introduce a real comment. Only treat an
   // indented example as code when the previous block boundary is unambiguous.
   const indentedBlock = String.raw`(?:(?<![\s\S])|(?<=^#{1,6}[ \t][^\r\n]*\r?\n[ \t]*\r?\n))${indentedLine}(?:\r?\n${indentedLine})*`;
-  const backtickRun = /(?<span>`+)/.source;
+  const backtickRun = /(?<span>\x60+)/.source;
   const htmlBlock = /^ {0,3}<\/?(?<html>address|article|aside|blockquote|details|dialog|div|dl|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|li|main|menu|nav|ol|p|section|summary|table|tbody|td|th|thead|tr|ul)(?=[ \t/>]|\r?$)/i;
-  const tokens = new RegExp([fenceOpen.source, indentedBlock, htmlBlock.source, /\\[\\`<]|<!--/.source, backtickRun].join('|'), 'gim');
+  const tokens = new RegExp([fenceOpen.source, indentedBlock, htmlBlock.source, /\\[\\\x60<]|<!--/.source, backtickRun].join('|'), 'gim');
   const blockStart = /^ {0,3}(?:<!--|#{1,6}(?=[ \t]|\r?$)|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))/;
   // At CRLF, the regex engine can match ^ between the two characters.
   const blankLine = /^(?<!\r)[ \t]*\r?$/;
