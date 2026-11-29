@@ -201,6 +201,16 @@ function isolatedHome(t) {
 
 const SYSTEM_DIRS = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
 
+// PATHEXT lists ".EXE", so Windows resolves "kimi.EXE" for a kimi.exe fixture;
+// extensions are case-insensitive there. Elsewhere the path must match exactly.
+function assertSamePath(actual, expected) {
+  assert.ok(actual);
+  assert.equal(
+    process.platform === "win32" ? actual.toLowerCase() : actual,
+    process.platform === "win32" ? expected.toLowerCase() : expected,
+  );
+}
+
 test("finds Kimi in the Kimi Code install directory without it being on PATH", (t) => {
   const home = isolatedHome(t);
   const binDir = path.join(home, ".kimi-code", "bin");
@@ -209,9 +219,10 @@ test("finds Kimi in the Kimi Code install directory without it being on PATH", (
   fs.writeFileSync(exe, "");
   fs.chmodSync(exe, 0o755);
 
-  assert.equal(resolveCli("kimi")?.binPath, exe);
-  const entry = detectClis().find((cli) => cli.id === "kimi");
-  assert.deepEqual(entry, { id: "kimi", name: "Kimi Code CLI", run: "kimi -p", url: "https://www.kimi.com/code/docs/en/", installed: true, path: exe });
+  assertSamePath(resolveCli("kimi")?.binPath, exe);
+  const { path: entryPath, ...entry } = detectClis().find((cli) => cli.id === "kimi");
+  assert.deepEqual(entry, { id: "kimi", name: "Kimi Code CLI", run: "kimi -p", url: "https://www.kimi.com/code/docs/en/", installed: true });
+  assertSamePath(entryPath, exe);
 });
 
 test("finds Kimi on PATH like every other runtime", (t) => {
@@ -220,13 +231,7 @@ test("finds Kimi on PATH like every other runtime", (t) => {
   fs.writeFileSync(exe, "");
   fs.chmodSync(exe, 0o755);
   assert.ok(home);
-  // PATHEXT lists ".EXE", so Windows resolves "kimi.EXE"; extensions are case-insensitive there.
-  const actual = resolveCli("kimi")?.binPath;
-  assert.ok(actual);
-  assert.equal(
-    process.platform === "win32" ? actual.toLowerCase() : actual,
-    process.platform === "win32" ? exe.toLowerCase() : exe,
-  );
+  assertSamePath(resolveCli("kimi")?.binPath, exe);
 });
 
 test("reports Kimi as unavailable when the binary is missing", (t) => {
