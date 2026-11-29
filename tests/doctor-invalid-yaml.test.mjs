@@ -41,12 +41,15 @@ function fixture(t, overrides = {}) {
 
 // Snapshot of a fixture: every file's text by relative path, plus every
 // directory (as null), so an empty folder doctor created would also show. The
-// repo's one directory walker (lib/walk-tree.mjs) does the traversal and skips
-// nested checkouts, as the hand-rolled walker here used to.
+// repo's one directory walker (lib/walk-tree.mjs) does the traversal.
 function contents(root) {
   const snapshot = {};
   const key = (abs) => relative(root, abs).split(sep).join('/');
   walkTree(root, {
+    // The fixture is a temporary tree this test owns, so a .git-marked folder
+    // in it is not a nested checkout to skip: descend, or a write inside one
+    // would be missing from both snapshots (as in doctor-read-only.test.mjs).
+    allowNestedCheckouts: true,
     onDir: (abs) => { snapshot[`${key(abs)}/`] = null; },
     onFile: (abs) => { snapshot[key(abs)] = readFileSync(abs, 'utf8'); },
   });
