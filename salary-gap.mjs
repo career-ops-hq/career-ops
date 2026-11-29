@@ -122,8 +122,6 @@ const compareIds = (a, b) => {
 const args = process.argv.slice(2);
 const summaryMode = args.includes('--summary');
 const selfTestMode = args.includes('--self-test');
-const statedForFlagIdx = args.indexOf('--stated-for');
-const statedForNum = statedForFlagIdx !== -1 ? args[statedForFlagIdx + 1] : null;
 // Relocation purchasing-power (#4694) — ad hoc mode: compute a comparison
 // directly from CLI inputs, without needing a tracker row or a saved report.
 // This is what modes/oferta.md Signal 17 calls during a FRESH evaluation,
@@ -1713,8 +1711,9 @@ function printSummary(result) {
 function main() {
   if (selfTestMode) { selfTest(); return; }
 
-  if (statedForFlagIdx !== -1) {
-    if (!statedForNum) {
+  if (hasFlag(args, '--stated-for')) {
+    const statedForNum = flagValue(args, '--stated-for');
+    if (!statedForNum || !/^\d+$/.test(statedForNum)) {
       console.error('Usage: node salary-gap.mjs --stated-for <tracker#>');
       process.exit(1);
     }

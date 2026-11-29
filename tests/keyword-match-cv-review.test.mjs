@@ -8,6 +8,16 @@ import { spawnSync } from 'node:child_process';
 import * as coverage from '../keyword-match.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
+
+test('HTML CV coverage matches named, decimal and hexadecimal entities in skills', () => {
+  const html = '<p>C&#43;&#x2b;, Fran&ccedil;ais</p>';
+  const keywords = ['C++', 'Français'];
+  assert.deepEqual(coverage.analyzeCoverage(keywords, coverage.htmlToText(html)).present, keywords);
+});
+
+test('HTML CV text decodes entities once, after dropping markup', () => {
+  assert.equal(coverage.htmlToText('<p>&#60;b&#62; &amp;lt; &#99999999;</p>'), '<b> &lt; &#99999999;');
+});
 const cv = '# Example\n\n## Summary\nRust specialist.\n\n## Core Competencies\nStrategic planning | Stakeholder engagement\n\n## Skills\n- **Languages:** Python, Java, C++\n- **Infrastructure:** k8s; Terraform; AWS\n\n## Experience\nBuilt Rust services.\n';
 
 test('review list reads only the CV skills and competencies, preserving its terms', () => {

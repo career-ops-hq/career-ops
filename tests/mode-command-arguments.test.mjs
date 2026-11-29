@@ -1,17 +1,20 @@
 /**
  * tests/mode-command-arguments.test.mjs — posting values never reach a shell
- * through the archive and keyword-coverage commands the modes document (#5853).
+ * through the archive, keyword-coverage and tailored-CV commands the modes
+ * document (#5853).
  *
- * `modes/oferta.md` defines two fixed commands: the agent writes the posting
- * URL, company slug and report path to a JSON file, and the command checks
- * each value and starts `archive-posting.mjs` / `keyword-match.mjs` with every
- * value as its own argv entry, without a shell. This suite pins:
+ * `modes/oferta.md` defines two fixed commands and `modes/apply.md` Step 4b a
+ * third: the agent writes the posting URL, company, role, slug or report path
+ * to a JSON file, and the command checks each value and starts
+ * `archive-posting.mjs` / `keyword-match.mjs` / `application-artifacts.mjs`
+ * with every value as its own argv entry, without a shell. This suite pins:
  *
  *   1. Parity — every mode that runs either script carries the canonical
  *      command byte for byte (after list indentation), so a localized copy
  *      cannot drift into a weaker form.
  *   2. No splice form — no mode still shows `archive-posting.mjs <url> ...`,
- *      `keyword-match.mjs reports/...` or a quoted path on a command line.
+ *      `keyword-match.mjs reports/...`, a direct `node application-artifacts.mjs`
+ *      run or a quoted path on a command line.
  *   3. Behaviour — the canonical commands, run through a real shell against
  *      stub scripts, deliver hostile values as single arguments, never
  *      evaluate them, refuse a bad slug, report number or report path before
@@ -40,11 +43,19 @@ const LOCALIZED_KEYWORD = [
   'pt/oferta.md', 'ru/oferta.md', 'tr/is-ilani.md', 'ua/oferta.md', 'vi/tuyen-dung.md', 'zh-TW/oferta.md',
   'zh/oferta.md',
 ];
+const LOCALIZED_ARTIFACTS = ['nb/soknad.md', 'vi/ung-tuyen.md', 'zh-TW/apply.md', 'zh/apply.md'];
 const SHARED = ['modes/oferta.md', 'modes/pdf.md', 'batch/batch-prompt.md'];
 // A file listed here that loses its command fails, instead of silently leaving the check.
 const MUST_CARRY = {
+  'application-artifacts.mjs': ['modes/apply.md', ...LOCALIZED_ARTIFACTS.map(f => `modes/${f}`)],
   'archive-posting.mjs': [...SHARED, ...LOCALIZED_ARCHIVE.map(f => `modes/${f}`)],
   'keyword-match.mjs': [...SHARED, ...LOCALIZED_KEYWORD.map(f => `modes/${f}`)],
+};
+// The mode that defines each command; every other carrier copies it byte for byte.
+const CANONICAL_SOURCE = {
+  'application-artifacts.mjs': 'modes/apply.md',
+  'archive-posting.mjs': 'modes/oferta.md',
+  'keyword-match.mjs': 'modes/oferta.md',
 };
 
 const read = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -70,12 +81,13 @@ function scannedFiles() {
 const canonicalText = read('modes/oferta.md');
 const canonical = {};
 for (const script of Object.keys(MUST_CARRY)) {
-  const found = commandBlocks(canonicalText, script);
+  const source = CANONICAL_SOURCE[script];
+  const found = commandBlocks(read(source), script);
   if (found.length === 1) {
     canonical[script] = found[0];
-    pass(`modes/oferta.md defines one canonical ${script} command`);
+    pass(`${source} defines one canonical ${script} command`);
   } else {
-    fail(`modes/oferta.md should define exactly one ${script} JSON-file command, found ${found.length}`);
+    fail(`${source} should define exactly one ${script} JSON-file command, found ${found.length}`);
   }
 }
 
@@ -89,16 +101,16 @@ if (/`\{company-slug\}` = [^\n]*`\^\[a-z0-9-\]\+\$`/.test(canonicalText)) {
 
 // A script name followed by whitespace and anything but a flag is an argument
 // typed into the command line: `archive-posting.mjs <url>`, `keyword-match.mjs "reports/..."`.
-const SPLICE = /(?:archive-posting|keyword-match)\.mjs[ \t]+(?!--)\S/;
+const SPLICE = /(?:application-artifacts|archive-posting|keyword-match)\.mjs[ \t]+(?!--)\S/;
 // `node archive-posting.mjs --company="$(...)"` passes SPLICE (its first argument is a
-// flag), so any direct `node` run of either script is refused too. The canonical
+// flag), so any direct `node` run of these scripts is refused too. The canonical
 // command starts `node --input-type=module` and names the scripts only inside the -e code.
-const DIRECT = /\bnode\s+(?:\S*\/)?(?:archive-posting|keyword-match)\.mjs\b/;
+const DIRECT = /\bnode\s+(?:\S*\/)?(?:application-artifacts|archive-posting|keyword-match)\.mjs\b/;
 
 /** Why `line` runs either script with posting values in shell text, or null. */
 function unsafeCommand(line) {
-  if (DIRECT.test(line)) return 'runs archive-posting/keyword-match directly instead of the JSON-file command';
-  if (SPLICE.test(line)) return 'types an argument into an archive-posting/keyword-match command line';
+  if (DIRECT.test(line)) return 'runs application-artifacts/archive-posting/keyword-match directly instead of the JSON-file command';
+  if (SPLICE.test(line)) return 'types an argument into an application-artifacts/archive-posting/keyword-match command line';
   return null;
 }
 
@@ -110,6 +122,8 @@ const FIXTURES = [
   ['const args = ["archive-posting.mjs", p.url];', false],
   ["node --input-type=module -e '", false],
   ['(printed by the `keyword-match.mjs` command in step 1b)', false],
+  ['`node application-artifacts.mjs --report {report#} --company "{company}" --role "{role}"`', true],
+  ['const args = ["application-artifacts.mjs", "--report=" + p.report, "--company=" + p.company, "--role=" + p.role];', false],
 ];
 for (const [line, unsafe] of FIXTURES) {
   if (Boolean(unsafeCommand(line)) === unsafe) pass(`${unsafe ? 'flags' : 'allows'}: ${line}`);
@@ -157,7 +171,7 @@ for (const rel of ['modes/oferta.md', ...LOCALIZED_ARCHIVE.map(f => `modes/${f}`
 const bash = getBash();
 if (!['posix', 'git-bash', 'path'].includes(bashSource())) {
   warn(`behaviour checks skipped: no native bash (${bashSource()})`);
-} else if (canonical['archive-posting.mjs'] && canonical['keyword-match.mjs']) {
+} else if (Object.keys(MUST_CARRY).every(script => canonical[script])) {
   const dir = mkdtempSync(join(tmpdir(), 'career-ops-mode-args-'));
   try {
     for (const script of Object.keys(MUST_CARRY)) {
@@ -262,6 +276,42 @@ if (!['posix', 'git-bash', 'path'].includes(bashSource())) {
     r = runCommand('keyword-match.mjs', { report, cv: 'exit-7' });
     if (r.status === 7) pass("keyword command exits with the script's own exit code");
     else fail(`keyword command should pass exit code 7 through, got ${r.status}`);
+
+    // Company and role are free posting text: an apostrophe, a leading dash and
+    // shell syntax all have to arrive as one argument each, unevaluated.
+    const hostileCompany = "O'Reilly & Sons $(touch pwned11) `touch pwned12`; touch pwned13";
+    const hostileRole = '-Lead "Platform" Engineer | cat $HOME';
+    const artifactArgv = (extra = []) => [`--report=042`, `--company=${hostileCompany}`, `--role=${hostileRole}`, ...extra];
+    r = runCommand('application-artifacts.mjs', { report: '042', company: hostileCompany, role: hostileRole });
+    if (r.status === 0 && JSON.stringify(r.argv) === JSON.stringify(artifactArgv()) && !pwned()) {
+      pass('tailored-CV command passes a company and role with quotes, $(), backticks, ;, | and a leading dash as single arguments, unevaluated');
+    } else {
+      fail(`tailored-CV command mangled or evaluated its values: status ${r.status}, argv ${JSON.stringify(r.argv)}, pwned ${pwned()}, stderr ${r.stderr}`);
+    }
+
+    r = runCommand('application-artifacts.mjs', { report: '042', company: hostileCompany, role: hostileRole, version: 2 }, { stdin: true });
+    if (r.status === 0 && JSON.stringify(r.argv) === JSON.stringify(artifactArgv(['--version=2'])) && !pwned()) {
+      pass('tailored-CV command reads the JSON on stdin and passes --version');
+    } else {
+      fail(`tailored-CV command with the JSON on stdin and a version: status ${r.status}, argv ${JSON.stringify(r.argv)}, stderr ${r.stderr}`);
+    }
+
+    const badArtifacts = [
+      [{ report: '4a', company: 'Acme', role: 'Engineer' }, 'a non-numeric report'],
+      [{ report: '1; touch pwned14', company: 'Acme', role: 'Engineer' }, 'a report with shell syntax'],
+      [{ company: 'Acme', role: 'Engineer' }, 'a missing report'],
+      [{ report: '042', company: '', role: 'Engineer' }, 'an empty company'],
+      [{ report: '042', company: 'Acme', role: '   ' }, 'a blank role'],
+      [{ report: '042', company: 42, role: 'Engineer' }, 'a non-string company'],
+      [{ report: '042', company: 'Acme', role: 'Engineer', version: '2; touch pwned15' }, 'a version with shell syntax'],
+      [null, 'a JSON null'],
+      [[{ report: '042', company: 'Acme', role: 'Engineer' }], 'a JSON array'],
+    ];
+    for (const [values, label] of badArtifacts) {
+      r = runCommand('application-artifacts.mjs', values);
+      if (r.status === 1 && r.argv === null && !pwned() && r.stderr.startsWith('application-artifacts: ')) pass(`tailored-CV command refuses ${label} before the script starts`);
+      else fail(`tailored-CV command did not refuse ${label}: status ${r.status}, argv ${JSON.stringify(r.argv)}, pwned ${pwned()}, stderr ${r.stderr}`);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
