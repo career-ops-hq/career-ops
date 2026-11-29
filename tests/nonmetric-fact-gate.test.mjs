@@ -614,7 +614,7 @@ Cut latency by 33\%.
   } else fail('TeX evidence was treated as an HTML comment');
 
   const directClaim = 'Fine-tuned ResNet-50 to 91.0% accuracy.';
-  for (const subject of ['Teammates', 'A teammate', 'The team']) {
+  for (const subject of ['Teammates', 'A teammate', 'The team', 'Our team', 'My team']) {
     const teamLine = `- ${subject} fine-tuned a ResNet-50 model to 91.0% validation accuracy.`;
     const ownLine = '- User role: built the logistic-regression baseline.';
     writeFileSync(source, [teamLine, ownLine].join('\n'));
@@ -637,6 +637,7 @@ Cut latency by 33\%.
   for (const mixed of [
     'Teammates built the kiosk integration layer and I built the login screen.',
     'I built the login screen but teammates built the kiosk integration layer.',
+    'I built the login screen and our team built the kiosk integration layer.',
   ]) {
     writeFileSync(source, mixed);
     if (checkEvidence('Built the login screen.').verdict === 'pass'
@@ -644,6 +645,14 @@ Cut latency by 33\%.
       pass('conjoined individual and teammate clauses retain their subjects');
     } else fail('conjoined clauses assigned the wrong author');
   }
+
+  writeFileSync(source, 'I built the login screen. Teammates implemented the kiosk integration layer.');
+  const coordinated = checkEvidence('Built the login screen and implemented the kiosk integration layer.');
+  if (coordinated.unsupportedFacts.some(c => c.kind === 'authorship' && c.value.includes('kiosk'))
+      && !coordinated.unsupportedFacts.some(c => c.kind === 'authorship' && c.value.includes('login'))
+      && checkEvidence('Our team built the login screen and implemented the kiosk integration layer.').verdict === 'pass') {
+    pass('each coordinated claim keeps its object and inherited subject');
+  } else fail('coordinated authorship claims were attributed to the wrong party');
 
   // Scope-verb inflation and unsourced adoption claims (#3685), end to end
   // through verifyFacts and its real source files. Both cases below were passed
