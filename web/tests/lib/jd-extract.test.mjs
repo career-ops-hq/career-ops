@@ -423,14 +423,18 @@ test("extractDocx: WordprocessingML under a prefix other than w: is refused, not
   // A character reference names the same namespace once it is resolved.
   const escaped = `<w:document xmlns:w="${W}" xmlns:ns0="${W.slice(0, -1)}&#110;"><w:body>${kept}${run("ns0:", "Requirement 7: on call.")}</w:body></w:document>`;
   assert.match(extractDocx(zip([["word/document.xml", escaped]])).error ?? "", /doesn't open/);
-  // XML prefixes need not be ASCII: one in the BMP, and one past it.
-  for (const prefix of ["é", "𐐀"]) {
+  // XML prefixes need not be ASCII: one in the BMP, one past it, and ones
+  // holding U+FEFF, a name character in XML that JavaScript's \s matches.
+  for (const prefix of ["é", "𐐀", "a\uFEFFb", "\uFEFFns0"]) {
     const xml = `<w:document xmlns:w="${W}" xmlns:${prefix}="${W}"><w:body>${kept}${run(`${prefix}:`, "Requirement 7: on call.")}</w:body></w:document>`;
     assert.match(extractDocx(zip([["word/document.xml", xml]])).error ?? "", /doesn't open/, `prefix ${prefix}`);
   }
   // Only a real attribute declares: a name that merely ends in "xmlns" does not.
-  const lookalike = `<w:document xmlns:w="${W}"><w:body w:éxmlns:x="${W}">${kept}</w:body></w:document>`;
-  assert.deepEqual(extractDocx(zip([["word/document.xml", lookalike]])), { ok: true, text: POSTING.join("\n") });
+  // U+FEFF is part of a name, not whitespace before a declaration.
+  for (const attribute of ["w:éxmlns:x", "w:a\uFEFFxmlns:x"]) {
+    const lookalike = `<w:document xmlns:w="${W}"><w:body ${attribute}="${W}">${kept}</w:body></w:document>`;
+    assert.deepEqual(extractDocx(zip([["word/document.xml", lookalike]])), { ok: true, text: POSTING.join("\n") }, attribute);
+  }
   // A declaration inside a comment declares nothing.
   const commented = `<w:document xmlns:w="${W}"><!-- was xmlns:ns0="${W}" --><w:body>${kept}</w:body></w:document>`;
   assert.deepEqual(extractDocx(zip([["word/document.xml", commented]])), { ok: true, text: POSTING.join("\n") });

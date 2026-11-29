@@ -303,8 +303,10 @@ const WORD_NS = new Set(["http://schemas.openxmlformats.org/wordprocessingml/200
  * declaration is an attribute, so whitespace comes before it. The prefix is
  * any run up to a delimiter, since XML names need not be ASCII; it is only
  * compared with "w", so taking more than a valid name refuses nothing extra.
+ * Whitespace is XML's own (space, tab, CR, LF), not JavaScript's `\s`, which
+ * also matches characters XML allows in names, such as U+FEFF.
  */
-const NS_TOKEN = /(<!--)|(?<=\s)xmlns(?::([^\s=:<>"'\/]+))?\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/g;
+const NS_TOKEN = /(<!--)|(?<=[ \t\r\n])xmlns(?::([^ \t\r\n=:<>"'\/]+))?[ \t\r\n]*=[ \t\r\n]*(?:"([^"<]*)"|'([^'<]*)')/g;
 
 /**
  * Whether the document binds the WordprocessingML namespace to a prefix other
