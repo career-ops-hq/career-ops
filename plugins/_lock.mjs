@@ -13,7 +13,7 @@
 // WITHOUT a version bump (the postmark-mcp class). Stated plainly in README.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, linkSync, mkdtempSync, rmSync, readdirSync, lstatSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, linkSync, mkdtempSync, rmSync, readdirSync, lstatSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { renameSyncWithRetry } from '../lib/rename-retry.mjs';
 
@@ -201,6 +201,8 @@ function saveLock(dataRoot, lock) {
   const file = lockPath(dataRoot);
   const tmp = path.join(dataRoot, `.plugins.lock.${process.pid}.${randomUUID()}.tmp`);
   try {
+    // A data root named by CAREER_OPS_ROOT may not exist yet on the first pin.
+    mkdirSync(dataRoot, { recursive: true });
     writeFileSync(tmp, JSON.stringify(lock, null, 2) + '\n', 'utf8');
     renameSyncWithRetry(tmp, file);
   } catch (err) {

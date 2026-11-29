@@ -994,3 +994,20 @@ test('migrateLegacyLock never removes a foreign orphan migration dir (ownership 
     rmSync(dataRoot, { recursive: true, force: true });
   }
 });
+
+test('writeLockEntry creates a data root that does not exist yet, and still refuses a damaged lock first', () => {
+  const base = makeSandbox('po-lock-missing-');
+  try {
+    const dataRoot = join(base, 'not', 'created', 'yet');
+    writeLockEntry(dataRoot, 'demo', { version: '1.0.0', files: {} });
+    assert.equal(readLock(dataRoot).plugins.demo.version, '1.0.0');
+
+    const damaged = join(base, 'damaged');
+    mkdirSync(damaged, { recursive: true });
+    writeFileSync(lockPath(damaged), '{ torn');
+    assert.throws(() => writeLockEntry(damaged, 'demo', { version: '1.0.0', files: {} }), /not valid JSON/);
+    assert.equal(readFileSync(lockPath(damaged), 'utf8'), '{ torn');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
