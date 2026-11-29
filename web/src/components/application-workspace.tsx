@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Check, Copy, Download, FileText, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { selectApplicationKit } from "@/lib/application-kit-selection.mjs";
 
 type Outreach = {
   linkedinRecruiterNote?: string;
@@ -270,14 +271,12 @@ export function ApplicationWorkspace() {
   }
 
   function selectKit(k: Kit) {
-    if (kit) {
-      setDrafts(prev => ({ ...prev, [kit.id]: kit }));
-    }
-    const targetKit = drafts[k.id] || k;
-    setKit(targetKit);
-    setJd(targetKit.jobDescription || "");
-    setQuestions(targetKit.formQuestions || "");
-    announce(`Viewing kit for ${targetKit.company} - ${targetKit.role}`);
+    const selection = selectApplicationKit({ activeKit: kit, drafts, savedKit: k });
+    setDrafts(selection.drafts);
+    setKit(selection.kit);
+    setJd(selection.kit.jobDescription || "");
+    setQuestions(selection.kit.formQuestions || "");
+    announce(`Viewing kit for ${selection.kit.company} - ${selection.kit.role}`);
     const kitEl = document.getElementById("application-kit-view");
     if (kitEl) {
       kitEl.scrollIntoView({ behavior: "smooth" });

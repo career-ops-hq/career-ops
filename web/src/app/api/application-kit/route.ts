@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import * as yaml from "js-yaml";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { resolveCli } from "@/lib/clis";
@@ -9,7 +11,7 @@ import { runCoreCli, runSetStatus } from "@/lib/core-cli";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { acquireDirLock } from "@/lib/core/dir-lock.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
-import { localISODate } from "@/lib/followups";
+import { isRealISODate, localISODate } from "@/lib/followups";
 import { atomicWriteWithBackup } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
 import {
@@ -18,12 +20,16 @@ import {
   validateKitContent,
 } from "@/lib/application-kit-contract.mjs";
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
+import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 const MAX_INPUT = 100_000;
+const yamlDocumentPath = path.join(resolveCodeRoot(process.cwd(), process.env), "lib", "yaml-document.mjs");
+const requireRootModule = createRequire(pathToFileURL(yamlDocumentPath));
+const { loadYaml } = requireRootModule(yamlDocumentPath) as { loadYaml: (text: string) => unknown };
 
 type PatchPayload = {
   id: string;
@@ -132,7 +138,7 @@ export function loadProfileData() {
   try {
     if (!fs.existsSync(profilePath)) return {};
     const content = fs.readFileSync(profilePath, "utf8");
-    return (yaml.load(content) as Record<string, any>) || {};
+    return (loadYaml(content) as Record<string, any>) || {};
   } catch (err: any) {
     if (err?.code === "ENOENT") return {};
     throw new Error(`Failed to load profile (${profilePath}): ${err?.message || err}`);
@@ -157,9 +163,16 @@ function defaultOutreach(kit: { company?: string; role?: string }) {
   };
 }
 
+export function applicationDate(appliedAt: unknown) {
+  const value = typeof appliedAt === "string" ? appliedAt.trim() : "";
+  if (isRealISODate(value)) return value;
+  const parsed = value ? new Date(value) : new Date();
+  return Number.isNaN(parsed.getTime()) ? localISODate() : localISODate(parsed);
+}
+
 export async function syncKitToTracker(kit: any, kitFile?: string) {
   const root = careerOpsRoot();
-  const today = kit.appliedAt ? kit.appliedAt.slice(0, 10) : localISODate();
+  const today = applicationDate(kit.appliedAt);
   const company = trackerCell(kit.company || "Company");
   const role = trackerCell(kit.role || "Role");
   const companyKey = identityValue(company);
@@ -265,14 +278,11 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   };
 
   try {
-    // Ensure applications.md exists and has the table separator merge-tracker expects
+    // Ensure applications.md exists
     const currentApps = fs.existsSync(appsPath) ? fs.readFileSync(appsPath, "utf8") : "";
     if (!currentApps.trim()) {
       fs.mkdirSync(path.dirname(appsPath), { recursive: true });
       fs.writeFileSync(appsPath, defaultHeader, "utf8");
-    } else if (!currentApps.includes("|---|")) {
-      const tableLines = currentApps.split(/\r?\n/).filter((l) => l.trim().startsWith("|")).join("\n");
-      fs.writeFileSync(appsPath, `${defaultHeader}${tableLines ? tableLines + "\n" : ""}`, "utf8");
     }
 
     const operations = [
@@ -344,14 +354,23 @@ function extractJson(text: string) {
   return null;
 }
 
-function runCli(binPath: string, args: string[], cwd: string, cliId: string, timeout = 240_000): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
+function runCli(
+  binPath: string,
+  prompt: string,
+  buildArgs: (prompt: string) => string[],
+  cwd: string,
+  cliId: string,
+  timeout = 240_000,
+): Promise<{ stdout: string; stderr: string }> {
+  const fencing = { cliId, capabilities: CAPS.localReadOnly };
+  const spill = spillOversizedPrompt({ prompt, buildArgs, binPath, fencing, root: cwd });
+  return new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
     let settled = false;
     const child = spawnHeadlessCli(
       binPath,
-      args,
+      spill.args,
       { cwd, env: process.env },
-      { cliId, capabilities: CAPS.localReadOnly },
+      fencing,
     );
     let stdout = "";
     let stderr = "";
@@ -389,7 +408,7 @@ function runCli(binPath: string, args: string[], cwd: string, cliId: string, tim
         resolve({ stdout, stderr });
       }
     });
-  });
+  }).finally(() => spill?.cleanup?.());
 }
 
 export async function GET() {
@@ -451,7 +470,7 @@ ${formQuestions || "No questions supplied."}`;
 
   let stdout: string;
   try {
-    const result = await runCli(resolved.binPath, resolved.spec.args(prompt), root, resolved.spec.id);
+    const result = await runCli(resolved.binPath, prompt, (text) => resolved.spec.args(text), root, resolved.spec.id);
     stdout = result.stdout;
   } catch (error: any) {
     return Response.json({ error: error?.message || "Generation failed" }, { status: 500 });

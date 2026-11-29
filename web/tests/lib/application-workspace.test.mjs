@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
+import { selectApplicationKit } from "../../src/lib/application-kit-selection.mjs";
+
 const dir = dirname(fileURLToPath(import.meta.url));
 const workspaceSource = readFileSync(join(dir, "..", "..", "src", "components", "application-workspace.tsx"), "utf8");
 const routeSource = readFileSync(join(dir, "..", "..", "src", "app", "api", "application-kit", "route.ts"), "utf8");
@@ -43,8 +45,22 @@ test("workspace provides polite and assertive live regions", () => {
 });
 
 test("workspace preserves drafts across selection and editing", () => {
-  assert.match(workspaceSource, /drafts/);
-  assert.match(workspaceSource, /drafts\[k\.id\]/);
+  const savedA = { id: "a", company: "A", role: "Engineer", coverLetter: "saved A" };
+  const savedB = { id: "b", company: "B", role: "Engineer", coverLetter: "saved B" };
+  const editedA = { ...savedA, coverLetter: "draft A" };
+  const toB = selectApplicationKit({ activeKit: editedA, drafts: {}, savedKit: savedB });
+  assert.equal(toB.kit, savedB);
+  assert.equal(toB.drafts.a.coverLetter, "draft A");
+
+  const editedB = { ...savedB, coverLetter: "draft B" };
+  const backToA = selectApplicationKit({ activeKit: editedB, drafts: toB.drafts, savedKit: savedA });
+  assert.equal(backToA.kit.coverLetter, "draft A");
+  assert.equal(backToA.drafts.b.coverLetter, "draft B");
+
+  const editedAgainA = { ...savedA, coverLetter: "latest A" };
+  const selectingActiveA = selectApplicationKit({ activeKit: editedAgainA, drafts: backToA.drafts, savedKit: savedA });
+  assert.equal(selectingActiveA.kit.coverLetter, "latest A");
+  assert.equal(selectingActiveA.drafts.a.coverLetter, "latest A");
 });
 
 test("application-kit route derives today via localISODate rather than UTC slice", () => {

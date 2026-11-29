@@ -8,6 +8,7 @@ import * as yaml from "js-yaml";
 
 import "../helpers/web-ts-alias-loader.mjs";
 
+const routeSource = readFileSync(new URL("../../src/app/api/application-kit/route.ts", import.meta.url), "utf8");
 const previousRoot = process.env.CAREER_OPS_ROOT;
 const root = await mkdtemp(join(tmpdir(), "career-ops-application-kit-"));
 const kitId = "kit-1";
@@ -33,6 +34,7 @@ const {
   PATCH,
   syncKitToTracker,
   writeAtomicBatch,
+  applicationDate,
   missingKitSource,
   hasKitMarker,
   loadProfileData,
@@ -82,6 +84,12 @@ test("missing application-kit source files produce actionable errors", () => {
   assert.equal(missingKitSource(root, () => true), null);
 });
 
+test("application-kit route spills oversized prompts before spawning", () => {
+  assert.match(routeSource, /spillOversizedPrompt/);
+  assert.match(routeSource, /spill\.args/);
+  assert.match(routeSource, /spill\?\.cleanup\?\.\(\)/);
+});
+
 test("PATCH rejects malformed values without modifying the kit or tracker", async () => {
   const kitBefore = await readFile(kitPath, "utf8");
   const trackerPath = join(root, "data", "applications.md");
@@ -106,9 +114,10 @@ test("PATCH rejects malformed values without modifying the kit or tracker", asyn
 
 test("tracker preserves unrelated rows and separates roles at the same company", async () => {
   const trackerPath = join(root, "data", "applications.md");
+  const header = "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n";
   const unrelated = "| 8 | 2026-11-01 | Other Co | Other Role |  | Applied |  | reports/008.md | Keep this row |";
   const existingRole = "| 9 | 2026-11-02 | Example Co | Engineer |  |  |  | reports/009.md | Existing role |";
-  await writeFile(trackerPath, `${unrelated}\n${existingRole}\n`);
+  await writeFile(trackerPath, `${header}${unrelated}\n${existingRole}\n`);
   const secondKitPath = join(root, "data", "application-kits", "kit-2.json");
   await writeFile(secondKitPath, "{}\n");
   await syncKitToTracker({
@@ -167,6 +176,41 @@ test("marker token matching prevents prefix collisions like kit-1 matching kit-1
   assert.equal(hasKitMarker("Applied via Workspace; Application kit: kit-10; follow-up", "kit-1"), false);
 });
 
+test("applicationDate uses the local calendar day for timestamped appliedAt values", () => {
+  const timestamp = "2026-11-18T01:00:00.000Z";
+  const parsed = new Date(timestamp);
+  const expected = `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, "0")}-${String(parsed.getDate()).padStart(2, "0")}`;
+  assert.equal(applicationDate("2026-11-18"), "2026-11-18");
+  assert.equal(applicationDate(timestamp), expected);
+});
+
+test("a spaced tracker separator is normalized without rewriting tracker prose", async () => {
+  const trackerPath = join(root, "data", "applications.md");
+  const prose = [
+    "# Applications Tracker",
+    "",
+    "Notes above the table.",
+    "",
+    "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| 8 | 2026-11-01 | Other Co | Other Role |  | Applied |  | reports/008.md | Keep this row |",
+    "",
+  ].join("\n");
+  await writeFile(trackerPath, prose);
+  await syncKitToTracker({
+    id: "kit-spaced",
+    company: "Spaced Co",
+    role: "Engineer",
+    appliedAt: "2026-11-18T00:00:00.000Z",
+  });
+  const tracker = await readFile(trackerPath, "utf8");
+  assert.match(tracker, /Notes above the table\./);
+  assert.match(tracker, /Other Co \| Other Role/);
+  assert.match(tracker, /Spaced Co \| Engineer/);
+  assert.equal(tracker.match(/# Applications Tracker/g)?.length, 1);
+  assert.equal(tracker.match(/\| # \| Date/g)?.length, 1);
+});
+
 test("atomic batch restores earlier files after report or tracker write failures", async () => {
   const dir = await mkdtemp(join(tmpdir(), "career-ops-atomic-"));
   const report = join(dir, "report.md");
@@ -222,6 +266,10 @@ test("profile loading surfaces YAML parse errors and distinguishes ENOENT", asyn
     // Malformed YAML -> throws actionable error
     const profilePath = join(testRoot, "config", "profile.yml");
     await mkdir(join(testRoot, "config"), { recursive: true });
+    await writeFile(profilePath, "");
+    assert.deepEqual(loadProfileData(), {});
+    await writeFile(profilePath, "# comment only\n");
+    assert.deepEqual(loadProfileData(), {});
     await writeFile(profilePath, ": invalid: yaml: {");
     assert.throws(() => loadProfileData(), /Failed to load profile/);
   } finally {
@@ -231,6 +279,12 @@ test("profile loading surfaces YAML parse errors and distinguishes ENOENT", asyn
 });
 
 test("syncKitToTracker delegates status transition to canonical set-status workflow", async () => {
+  await syncKitToTracker({
+    id: kitId,
+    company: "Example Co",
+    role: "Engineer",
+    appliedAt: "2026-11-18T00:00:00.000Z",
+  });
   const statusLogPath = join(root, "data", "status-log.tsv");
   const logContent = await readFile(statusLogPath, "utf8");
   assert.match(logContent, /Applied\tweb/);
