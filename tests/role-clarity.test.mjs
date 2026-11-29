@@ -13,6 +13,16 @@ import { analyzeRoleClarity, MISSING_THRESHOLD, POINTS, SOFT_VERB_PATTERNS } fro
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const status = (r, id) => r.points.find((p) => p.id === id).status;
 
+test('role clarity recognizes heading lines across pasted text line endings', () => {
+  const heading = 'Responsibilities:';
+  const duty = 'Assist with ongoing projects';
+  for (const newline of ['\n', '\r\n', '\r', '\u2028', '\u2029']) {
+    const scope = analyzeRoleClarity([heading, duty].join(newline)).points.find((p) => p.id === 'scope');
+    assert.equal(scope.status, 'partial', JSON.stringify(newline));
+    assert.deepEqual(scope.evidence, [heading, duty]);
+  }
+});
+
 const CLEAR = `Learning Systems Lead, Harborview Institute
 
 This role reports directly to the Director of Learning in the Education Department.
