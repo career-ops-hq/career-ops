@@ -1,160 +1,205 @@
 /**
- * jd-extract.mjs — plain text out of an uploaded job description file.
+ * jd-extract.mjs — plain text out of an uploaded job description file (#7854).
  *
- * "Add job" lets the user hand over the posting as a file, because that is the
- * form a lot of postings actually arrive in: a recruiter's PDF attachment, a
- * DOCX from an internal referral, a .md a scraper already produced. Everything
- * downstream of the upload (jd-source.mjs, the evaluate prompt, the report) works
- * on text, so this module is the whole of the file-format problem.
+ * Add job → Paste text → Choose file reads a posting that arrived as a file: a
+ * recruiter's PDF, a DOCX from a referral, a .md or .txt someone saved. The
+ * text it returns goes into the Paste text box for the user to check, and from
+ * there through the same capture as pasted text. Nothing here writes a file,
+ * and nothing in the document is run.
  *
- * Two extractors, chosen for the same reason intake.mjs chose its one: zero new
- * package.json dependencies.
+ *   .pdf        pdf.js, the reader the CV upload already uses (pdf-text.mjs),
+ *               so there is no external tool to be missing. It runs in a child
+ *               Node process (web/scripts/jd-pdf-text.mjs) with a capped heap,
+ *               killed past a time limit: pdf.js parses on the thread that
+ *               calls it, so only a separate process can be stopped mid-parse.
+ *               Page count and text length are capped too.
+ *   .docx       A central-directory ZIP reader for the one entry that holds the
+ *               text, word/document.xml, and a WordprocessingML text reader.
+ *               Node's zlib inflates it, with the output capped before and
+ *               while it is inflated. Nothing else in the archive is opened,
+ *               and no entry is ever written to disk, so entry paths, links
+ *               and macros are never acted on.
+ *   .md / .txt  Strict UTF-8, refused when it decodes to binary.
  *
- *   .pdf   `pdftotext -layout` (Poppler), the same rung intake.mjs's ladder uses.
- *          Born-digital PDFs — which is every posting a recruiter exports — carry
- *          a text layer it reads directly. No binary on PATH is NOT a crash: the
- *          caller gets a message telling the user to paste the text instead,
- *          which always works and costs them one keystroke.
- *   .docx  A ~50-line reader over the format's own structure. A .docx is a ZIP
- *          holding word/document.xml, and Node ships the two pieces needed to
- *          open one (zlib.inflateRawSync for the entries, Buffer for the record
- *          offsets). Shelling out to `unzip` would add a PATH dependency for a
- *          format that needs none, and a library would add a dependency to a
- *          package.json whose whole discipline is not having them.
+ * Everything else is refused by jd-upload.mjs before it gets here.
  *
- * .doc / .rtf / .odt / .pages are refused with a message, not silently mangled:
- * the legacy binary .doc format in particular yields readable-looking garbage
- * from a naive strings-style read, and a JD that is 30% garbage still scores.
+ * Adapted from the reader in #3770 by Eli Robinson. The review findings fixed
+ * here: numeric entities outside Unicode threw a RangeError; a deflate bomb
+ * inflated without a limit; XML was decoded before its size was checked; PDF
+ * extraction needed pdftotext on PATH; and the entry point could throw.
  *
- * Plain dependency-free .mjs so the ZIP reader is unit-testable under bare
- * `node --test` against a .docx synthesized in the test itself.
+ * Server-only: node:zlib and node:child_process. Plain .mjs so `node --test`
+ * drives it directly.
  */
 
-import { execFileSync } from "node:child_process";
-import { inflateRawSync } from "node:zlib";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { crc32, inflateRawSync } from "node:zlib";
+import { resolveCodeRoot } from "./core/code-root.mjs";
+import { extractPdfText } from "./pdf-text.mjs";
+import { MAX_JD_CHARS } from "./jd-source.mjs";
+import { jdUploadError, jdUploadFormat } from "./jd-upload.mjs";
 
-/** Largest upload accepted. A text-layer JD is kilobytes; 10MB is generous. */
-export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+/** word/document.xml larger than this is not a job description. */
+export const MAX_DOCX_XML_BYTES = 8 * 1024 * 1024;
+/** A .docx has a few dozen entries; a central directory past this is refused. */
+export const MAX_ZIP_ENTRIES = 5_000;
+/** The CV upload's page cap. A posting is a few pages. */
+export const MAX_PDF_PAGES = 30;
+/** pdf.js is given this long before its process is killed and the upload refused. */
+export const PDF_TIMEOUT_MS = 20_000;
+/** The PDF reader's heap, in MiB: a hostile file runs out here, not in the server. */
+export const PDF_HEAP_MB = 256;
 
-/** Extensions handled without any extraction step. */
-const DIRECT_EXTENSIONS = new Set([".md", ".markdown", ".txt", ".text"]);
+const PASTE = "Paste the posting text instead.";
+const TOO_LONG = `That file holds more than ${MAX_JD_CHARS.toLocaleString("en-US")} characters of text, too long to store as one job description. Paste just the posting.`;
 
-/** Extensions we recognize well enough to refuse with a specific reason. */
-const REFUSED = {
-  ".doc": "Old Word .doc files can't be read reliably. Save it as .docx or PDF, or paste the text.",
-  ".rtf": "RTF isn't supported. Save it as .docx or PDF, or paste the text.",
-  ".odt": "OpenDocument .odt isn't supported. Save it as .docx or PDF, or paste the text.",
-  ".pages": "Apple Pages files aren't supported. Export to PDF or Word, or paste the text.",
-};
+/** @typedef {{ ok: true, text: string } | { ok: false, error: string }} Extracted */
 
-/**
- * Lowercase extension including the dot, or "" when the name has none.
- * @param {string} filename
- * @returns {string}
- */
-export function extensionOf(filename) {
-  const dot = String(filename ?? "").lastIndexOf(".");
-  return dot > 0 ? String(filename).slice(dot).toLowerCase() : "";
-}
+/** @param {string} error @returns {{ ok: false, error: string }} */
+const fail = (error) => ({ ok: false, error });
 
-/* ── DOCX ─────────────────────────────────────────────────────────────────── */
+/* ── ZIP ──────────────────────────────────────────────────────────────────── */
 
 const EOCD_SIG = 0x06054b50;
 const CEN_SIG = 0x02014b50;
 const LOC_SIG = 0x04034b50;
 
 /**
- * Read one named entry out of a ZIP archive.
- *
- * Goes through the central directory rather than scanning for local headers,
- * because the central directory is the archive's authoritative index: a local
- * header may carry zeroed sizes with the real ones in a trailing data descriptor
- * (streamed ZIPs, which Word does produce), and only the central directory is
- * guaranteed to have them.
- *
- * @param {Buffer} buf
- * @param {string} wanted  Entry name, e.g. "word/document.xml".
- * @returns {Buffer|null} The entry's uncompressed bytes, or null when the archive
- *   has no such entry (or is not a readable ZIP at all).
+ * @typedef {{ ok: true, data: Buffer }
+ *   | { ok: false, reason: "not-zip" | "missing" | "encrypted" | "too-large" | "unsupported" | "corrupt" }} ZipRead
  */
-export function readZipEntry(buf, wanted) {
-  // The EOCD is last, but a trailing archive comment can push it up to 64KB back,
-  // so scan backwards from the end for its signature.
-  const minEocd = 22;
-  if (!Buffer.isBuffer(buf) || buf.length < minEocd) return null;
-  const scanFloor = Math.max(0, buf.length - minEocd - 0xffff);
+
+/**
+ * Read one named entry out of a ZIP archive held in memory.
+ *
+ * Goes through the central directory, the archive's own index, because a local
+ * header may carry zeroed sizes (streamed ZIPs, which Word writes). Every
+ * offset is bounds-checked against the buffer before it is read. The entry is
+ * refused, never guessed at, when it is:
+ *   - encrypted, ZIP64, or compressed with anything but stored or deflate;
+ *   - named twice in the directory, so two readers could see different text;
+ *   - declared larger than `maxBytes` (checked before inflating), or inflates
+ *     past its declared size (inflateRawSync stops at maxOutputLength);
+ *   - a different file in its local header than in the directory;
+ *   - failing its CRC-32.
+ *
+ * @param {Uint8Array} bytes
+ * @param {string} wanted  Entry name, e.g. "word/document.xml".
+ * @param {{ maxBytes?: number }} [options]
+ * @returns {ZipRead}
+ */
+export function readZipEntry(bytes, wanted, { maxBytes = MAX_DOCX_XML_BYTES } = {}) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 22) return { ok: false, reason: "not-zip" };
+  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+  // The EOCD is last, but a trailing comment can push it up to 64 KiB back.
   let eocd = -1;
-  for (let i = buf.length - minEocd; i >= scanFloor; i--) {
-    if (buf.readUInt32LE(i) === EOCD_SIG) {
+  for (let i = buf.length - 22, floor = Math.max(0, buf.length - 22 - 0xffff); i >= floor; i--) {
+    if (buf.readUInt32LE(i) === EOCD_SIG && i + 22 + buf.readUInt16LE(i + 20) <= buf.length) {
       eocd = i;
       break;
     }
   }
-  if (eocd === -1) return null;
+  if (eocd === -1) return { ok: false, reason: "not-zip" };
 
-  const entries = buf.readUInt16LE(eocd + 10);
-  let p = buf.readUInt32LE(eocd + 16);
-  // 0xFFFFFFFF here means the real value lives in a ZIP64 record. A .docx that
-  // large is not a job description, so refuse rather than grow a ZIP64 parser.
-  if (p === 0xffffffff || p >= buf.length) return null;
+  const total = buf.readUInt16LE(eocd + 10);
+  const dirSize = buf.readUInt32LE(eocd + 12);
+  const dirStart = buf.readUInt32LE(eocd + 16);
+  // Multi-disk and ZIP64 archives are not documents a word processor writes.
+  if (buf.readUInt16LE(eocd + 4) !== 0 || buf.readUInt16LE(eocd + 6) !== 0 || buf.readUInt16LE(eocd + 8) !== total) return { ok: false, reason: "unsupported" };
+  if (total === 0xffff || dirStart === 0xffffffff || dirSize === 0xffffffff) return { ok: false, reason: "unsupported" };
+  if (total > MAX_ZIP_ENTRIES) return { ok: false, reason: "unsupported" };
+  const dirEnd = dirStart + dirSize;
+  if (dirEnd > eocd) return { ok: false, reason: "corrupt" };
 
-  for (let i = 0; i < entries; i++) {
-    if (p + 46 > buf.length || buf.readUInt32LE(p) !== CEN_SIG) return null;
-    const method = buf.readUInt16LE(p + 10);
-    const compSize = buf.readUInt32LE(p + 20);
+  /** @type {{ flags: number, method: number, crc: number, compSize: number, size: number, localOff: number } | null} */
+  let found = null;
+  let p = dirStart;
+  for (let i = 0; i < total; i++) {
+    if (p + 46 > dirEnd || buf.readUInt32LE(p) !== CEN_SIG) return { ok: false, reason: "corrupt" };
     const nameLen = buf.readUInt16LE(p + 28);
-    const extraLen = buf.readUInt16LE(p + 30);
-    const commentLen = buf.readUInt16LE(p + 32);
-    const localOff = buf.readUInt32LE(p + 42);
-    const name = buf.subarray(p + 46, p + 46 + nameLen).toString("utf8");
-
-    if (name === wanted) {
-      if (compSize === 0xffffffff || localOff === 0xffffffff) return null; // ZIP64
-      if (localOff + 30 > buf.length || buf.readUInt32LE(localOff) !== LOC_SIG) return null;
-      // The local header's own name/extra lengths are the authoritative ones for
-      // locating the data: the extra field routinely differs between the local
-      // and central copies of the same entry.
-      const lNameLen = buf.readUInt16LE(localOff + 26);
-      const lExtraLen = buf.readUInt16LE(localOff + 28);
-      const start = localOff + 30 + lNameLen + lExtraLen;
-      const end = start + compSize;
-      if (end > buf.length) return null;
-      const raw = buf.subarray(start, end);
-      if (method === 0) return Buffer.from(raw); // stored
-      if (method !== 8) return null; // anything but deflate is not a .docx we wrote
-      try {
-        return inflateRawSync(raw);
-      } catch {
-        return null;
-      }
+    const next = p + 46 + nameLen + buf.readUInt16LE(p + 30) + buf.readUInt16LE(p + 32);
+    if (next > dirEnd) return { ok: false, reason: "corrupt" };
+    if (buf.toString("utf8", p + 46, p + 46 + nameLen) === wanted) {
+      if (found) return { ok: false, reason: "corrupt" };
+      found = {
+        flags: buf.readUInt16LE(p + 8),
+        method: buf.readUInt16LE(p + 10),
+        crc: buf.readUInt32LE(p + 16),
+        compSize: buf.readUInt32LE(p + 20),
+        size: buf.readUInt32LE(p + 24),
+        localOff: buf.readUInt32LE(p + 42),
+      };
     }
-    p += 46 + nameLen + extraLen + commentLen;
+    p = next;
   }
-  return null;
+  if (!found) return { ok: false, reason: "missing" };
+
+  const { flags, method, crc, compSize, size, localOff } = found;
+  if (flags & 0x1) return { ok: false, reason: "encrypted" };
+  if (compSize === 0xffffffff || size === 0xffffffff || localOff === 0xffffffff) return { ok: false, reason: "unsupported" };
+  if (method !== 0 && method !== 8) return { ok: false, reason: "unsupported" };
+  if (size > maxBytes) return { ok: false, reason: "too-large" };
+
+  if (localOff + 30 > dirStart || buf.readUInt32LE(localOff) !== LOC_SIG) return { ok: false, reason: "corrupt" };
+  const localNameLen = buf.readUInt16LE(localOff + 26);
+  const start = localOff + 30 + localNameLen + buf.readUInt16LE(localOff + 28);
+  const end = start + compSize;
+  if (end > dirStart) return { ok: false, reason: "corrupt" };
+  if (buf.readUInt16LE(localOff + 8) !== method || buf.toString("utf8", localOff + 30, localOff + 30 + localNameLen) !== wanted) return { ok: false, reason: "corrupt" };
+
+  const raw = buf.subarray(start, end);
+  let data;
+  if (method === 0) {
+    if (compSize !== size) return { ok: false, reason: "corrupt" };
+    data = Buffer.from(raw);
+  } else {
+    try {
+      // One byte of headroom: an entry that inflates past its declared size
+      // stops here, at most maxBytes + 1 bytes in, and fails the length check.
+      data = inflateRawSync(raw, { maxOutputLength: size + 1 });
+    } catch {
+      return { ok: false, reason: "corrupt" };
+    }
+  }
+  if (data.length !== size || crc32(data) >>> 0 !== crc) return { ok: false, reason: "corrupt" };
+  return { ok: true, data };
 }
 
-/** The five XML entities that can appear in WordprocessingML text runs. */
+/* ── WordprocessingML ─────────────────────────────────────────────────────── */
+
+/** XML 1.0's Char production: what a character reference may name. */
+function isXmlChar(n) {
+  return n === 0x9 || n === 0xa || n === 0xd || (n >= 0x20 && n <= 0xd7ff) || (n >= 0xe000 && n <= 0xfffd) || (n >= 0x10000 && n <= 0x10ffff);
+}
+
+const NAMED = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
+
+/**
+ * The five predefined entities and numeric character references, in one pass,
+ * so a decoded "&" can never start a second entity ("&amp;lt;" stays "&lt;").
+ * A reference to anything XML does not allow as a character (above U+10FFFF, a
+ * surrogate, NUL, most C0 controls) is dropped instead of thrown on.
+ */
 function decodeXmlEntities(s) {
-  return s
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    // Last, so an escaped "&amp;lt;" survives as the literal "&lt;".
-    .replace(/&amp;/g, "&");
+  return s.replace(/&(?:(lt|gt|quot|apos|amp)|#[xX]([0-9a-fA-F]+)|#([0-9]+));/g, (_, name, hex, dec) => {
+    if (name) return NAMED[name];
+    const n = hex !== undefined ? parseInt(hex, 16) : Number(dec);
+    return Number.isSafeInteger(n) && isXmlChar(n) ? String.fromCodePoint(n) : "";
+  });
 }
 
 /**
- * Every construct in a .docx this reader cares about, as one alternation:
- * the text of a run (`<w:t>`), the two inline break elements, and the three
- * closing tags that carry structure.
+ * The text of a run (`<w:t>`), the two inline breaks, the three closing tags
+ * that carry structure, and the two containers whose contents are not text:
+ * `<w:tabs>` (tab stop settings, each one a `<w:tab>`) and `<mc:Fallback>`
+ * (a second copy of a text box for older readers). Each alternative stops at
+ * the next "<" or ">", so a document full of unclosed tags is still read in
+ * linear time.
  */
-const DOCX_TOKEN = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:(tab|br)\b[^>]*?\/?>|<\/w:(p|tc|tr)>/g;
+const DOCX_TOKEN = /<w:t(?:\s[^<>]*)?>([^<]*)<\/w:t>|<w:(tab|br)\b[^<>]*>|<\/w:(p|tc|tr)>|<(\/?)(w:tabs|mc:Fallback)\b([^<>]*)>/g;
 
 /** What each structural token contributes to the plain text. */
 const DOCX_SEPARATOR = { tab: "\t", br: "\n", p: "\n", tc: "\t", tr: "\n" };
@@ -163,156 +208,248 @@ const DOCX_SEPARATOR = { tab: "\t", br: "\n", p: "\n", tc: "\t", tr: "\n" };
  * WordprocessingML -> plain text.
  *
  * Reads the text OUT of `<w:t>` runs rather than stripping tags off the whole
- * document, which is both the correct reading of the format and the only one
- * that is safe. A single-pass `replace(/<[^>]*>/g, "")` over attacker-supplied
- * markup is incomplete sanitization by construction (CodeQL
- * js/incomplete-multi-character-sanitization): nested angle brackets survive one
- * pass, and this text goes on to be written to a file, rendered in the report
- * view, and read into an agent's context. Only what the format says is text
- * becomes text, so nothing else can ride along.
+ * document: only what the format says is text becomes text, so markup that a
+ * single tag-stripping pass would leave behind cannot ride along into the
+ * saved file and the evaluation. Deleted revisions (`<w:delText>`) and field
+ * codes (`<w:instrText>`) are not runs and are not read.
  *
- * Structure is preserved because it is the only thing separating one
- * requirement from the next: strip it and a list of five requirements reads as
- * one sentence, which is exactly the shape that makes an evaluation misjudge
- * the role. Paragraph and row ends become newlines, tabs and cell ends become
- * tabs.
+ * Structure is kept because it separates one requirement from the next:
+ * paragraph and row ends become newlines, tabs and cell ends become tabs.
+ *
+ * One pass, building the text as it goes. Past `maxChars` it stops and
+ * returns null, so a document of millions of tiny runs is never held as
+ * anything larger than the text it would be refused for.
  *
  * @param {string} xml
- * @returns {string}
+ * @param {{ maxChars?: number }} [options]
+ * @returns {string | null} null when the text runs past maxChars.
  */
-export function docxXmlToText(xml) {
-  /** @type {Array<{kind: "text"|"tab"|"br"|"p"|"tc"|"tr", value?: string}>} */
-  const tokens = [];
-  for (const m of String(xml ?? "").matchAll(DOCX_TOKEN)) {
-    if (m[1] !== undefined) tokens.push({ kind: "text", value: decodeXmlEntities(m[1]) });
-    else tokens.push({ kind: m[2] ?? m[3] });
-  }
-
+export function docxXmlToText(xml, { maxChars = Infinity } = {}) {
   let out = "";
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i];
-    if (t.kind === "text") {
-      out += t.value;
+  let tabStops = 0; // inside <w:tabs>: a <w:tab> there is a setting, not a tab
+  let fallback = 0; // inside <mc:Fallback>: a copy of text read from mc:Choice
+  let paragraphEnd = false;
+  for (const m of String(xml ?? "").matchAll(DOCX_TOKEN)) {
+    const [, text, inline, close, slash, container, attrs] = m;
+    if (container) {
+      if (attrs.endsWith("/")) continue;
+      const step = slash ? -1 : 1;
+      if (container === "w:tabs") tabStops = Math.max(0, tabStops + step);
+      else fallback = Math.max(0, fallback + step);
       continue;
     }
-    // Every table cell wraps its text in a <w:p> of its own, so the plain
-    // paragraph rule would end each cell with a newline and turn a two-column
-    // comp table into "Level\n\tSenior". Inside a table the cell and row
-    // boundaries are the real separators, so a paragraph that ends one is not
-    // also its own line.
-    if (t.kind === "p") {
-      const next = tokens[i + 1]?.kind;
-      if (next === "tc" || next === "tr") continue;
-    }
-    out += DOCX_SEPARATOR[t.kind];
+    if (fallback) continue;
+    if (inline === "tab" && tabStops) continue;
+    // Every table cell wraps its text in a <w:p> of its own. Inside a table the
+    // cell and row ends are the separators, so the paragraph is not a line too.
+    if (paragraphEnd && close !== "tc" && close !== "tr") out += "\n";
+    paragraphEnd = close === "p";
+    if (paragraphEnd) continue;
+    out += text !== undefined ? decodeXmlEntities(text) : DOCX_SEPARATOR[inline ?? close];
+    if (out.length > maxChars) return null;
   }
-
-  return out.replace(/\r\n?/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (paragraphEnd) out += "\n";
+  return tidy(out);
 }
 
+const DOCX_REFUSALS = {
+  "not-zip": `That .docx could not be opened. Re-save it from Word, or ${PASTE.toLowerCase()}`,
+  missing: `That .docx has no document text in it. Re-save it from Word, or ${PASTE.toLowerCase()}`,
+  encrypted: "That .docx is password protected. Save an unlocked copy, or paste the posting text.",
+  "too-large": TOO_LONG,
+  unsupported: `That .docx uses a format this reader doesn't open. Save it again as .docx or PDF, or ${PASTE.toLowerCase()}`,
+  corrupt: `That .docx is damaged and could not be read. Re-save it from Word, or ${PASTE.toLowerCase()}`,
+};
+
 /**
- * @param {Buffer} buf
- * @returns {{ok: true, text: string} | {ok: false, error: string}}
+ * @param {Uint8Array} bytes
+ * @returns {Extracted}
  */
-export function extractDocx(buf) {
-  const xml = readZipEntry(buf, "word/document.xml");
-  if (!xml) {
-    return { ok: false, error: "That .docx could not be opened. Re-save it from Word, or paste the text instead." };
-  }
-  const text = docxXmlToText(xml.toString("utf8"));
-  if (!text) return { ok: false, error: "That .docx has no readable text in it. Paste the posting instead." };
-  return { ok: true, text };
+export function extractDocx(bytes) {
+  const entry = readZipEntry(bytes, "word/document.xml");
+  if (!entry.ok) return fail(DOCX_REFUSALS[entry.reason]);
+  // Tidying only shortens text, and not by half for anything but padding.
+  const text = docxXmlToText(entry.data.toString("utf8"), { maxChars: MAX_JD_CHARS * 2 });
+  if (text === null) return fail(TOO_LONG);
+  return finish(text, `That .docx has no readable text in it. ${PASTE}`);
 }
 
 /* ── PDF ──────────────────────────────────────────────────────────────────── */
 
-const PDF_MISSING =
-  "No PDF text reader is installed, so this PDF can't be read. Install poppler (brew install poppler, or apt install poppler-utils), or paste the posting text instead.";
+const JD_PDF = {
+  maxPages: MAX_PDF_PAGES,
+  maxChars: MAX_JD_CHARS,
+  messages: {
+    tooManyPages: `That PDF has more than ${MAX_PDF_PAGES} pages. Upload just the job description, or paste its text.`,
+    tooMuchText: TOO_LONG,
+    noText: `That PDF has no text layer, so it is probably a scan or an image. ${PASTE}`,
+    password: "That PDF is password protected. Upload an unlocked copy, or paste the posting text.",
+    invalid: `That PDF could not be read. ${PASTE}`,
+    unavailable: `PDF reading isn't available in this install (the web app's dependencies are missing; run npm install in web/). ${PASTE}`,
+  },
+};
+const PDF_TIMEOUT = `That PDF took too long to read. ${PASTE}`;
+const PDF_MESSAGES = new Set(Object.values(JD_PDF.messages));
 
 /**
- * Is Poppler's pdftotext runnable here?
+ * The PDF read itself, in this process. Only web/scripts/jd-pdf-text.mjs calls
+ * it, from the child extractPdf starts, and the tests, through the loader seam.
  *
- * Presence, not exit status: Poppler's pdftotext exits 0 on `-v` but Xpdf's build
- * exits 99, and treating a nonzero exit as absence is the bug intake.mjs already
- * documents (it silently skipped every PDF on a machine where extraction worked).
- * A process that RAN answers the question, whatever it returned.
- *
- * @param {(cmd: string, args: string[], opts: object) => unknown} [run]
- * @returns {boolean}
+ * @param {Uint8Array} bytes
+ * @param {{ load?: () => Promise<{ getDocument: Function }> }} [options]  Test seam.
+ * @returns {Promise<Extracted>}
  */
-export function hasPdfExtractor(run = execFileSync) {
+export async function readPdf(bytes, { load } = {}) {
   try {
-    run("pdftotext", ["-v"], { stdio: ["ignore", "ignore", "ignore"], timeout: 10_000 });
-    return true;
-  } catch (e) {
-    // ENOENT (not installed) / EACCES (not runnable) mean absent. A nonzero exit
-    // sets `status` instead and means the binary is right there.
-    return typeof e === "object" && e !== null && "status" in e && e.status !== null;
+    const text = await extractPdfText(bytes, { ...JD_PDF, ...(load ? { load } : {}) });
+    return finish(text, JD_PDF.messages.noText);
+  } catch (error) {
+    // pdf.js has more failure types than the two it names; any other one is
+    // still a PDF this upload cannot read.
+    const message = error instanceof Error && PDF_MESSAGES.has(error.message) ? error.message : JD_PDF.messages.invalid;
+    return fail(message);
   }
 }
 
+/** The child's script, in the checkout: assembled at run time, like the root scripts. */
+function pdfScript() {
+  return path.join(/* turbopackIgnore: true */ resolveCodeRoot(process.cwd(), process.env), "web", "scripts", `jd-pdf-text${".mjs"}`);
+}
+
 /**
- * @param {Buffer} buf
- * @returns {{ok: true, text: string} | {ok: false, error: string}}
+ * A PDF's text, read in a child Node process that is killed past `timeoutMs`
+ * and whose heap is capped at PDF_HEAP_MB. The bytes go in on stdin and one
+ * JSON answer comes back on stdout. That answer is checked again here: only a
+ * known refusal message is passed on, and text goes through the same tidy and
+ * length check as any other file. A crash, a kill or anything unreadable is
+ * "could not be read".
+ *
+ * @param {Uint8Array} bytes
+ * @param {{ timeoutMs?: number, script?: string }} [options]  Test seams.
+ * @returns {Promise<Extracted>}
  */
-export function extractPdf(buf) {
-  if (!hasPdfExtractor()) return { ok: false, error: PDF_MISSING };
-  // Via a temp file rather than stdin: pdftotext needs to seek (a PDF's xref
-  // table is at the end), and its stdin path is a Poppler-version-dependent
-  // convenience we would be relying on with no way to detect its absence.
-  let dir;
+export function extractPdf(bytes, { timeoutMs = PDF_TIMEOUT_MS, script = pdfScript() } = {}) {
+  if (!existsSync(/* turbopackIgnore: true */ script)) return Promise.resolve(fail(JD_PDF.messages.unavailable));
+  // The server's own NODE_OPTIONS (an inspector, a larger heap) is not the reader's.
+  const env = { ...process.env };
+  delete env.NODE_OPTIONS;
+  return new Promise((resolve) => {
+    const child = execFile(
+      process.execPath,
+      [`--max-old-space-size=${PDF_HEAP_MB}`, script],
+      { env, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: MAX_JD_CHARS * 6 + 4096, windowsHide: true, encoding: "utf8" },
+      (error, stdout) => {
+        if (error) {
+          if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve(fail(TOO_LONG));
+          if (error.killed) return resolve(fail(PDF_TIMEOUT));
+          return resolve(fail(JD_PDF.messages.invalid));
+        }
+        resolve(readPdfAnswer(stdout));
+      },
+    );
+    // A child that exits before reading all of stdin closes the pipe: the
+    // callback above reports that, so the write error is not news.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+  });
+}
+
+/**
+ * The child's one line of JSON, trusted no further than this file's own words.
+ * @param {string} stdout
+ * @returns {Extracted}
+ */
+function readPdfAnswer(stdout) {
+  let answer;
   try {
-    dir = mkdtempSync(join(tmpdir(), "career-ops-jd-"));
-    const pdf = join(dir, "posting.pdf");
-    writeFileSync(pdf, buf);
-    const out = execFileSync("pdftotext", ["-layout", pdf, "-"], {
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 30_000,
-      maxBuffer: 16 * 1024 * 1024,
-    }).toString("utf8");
-    const text = out.replace(/\r\n?/g, "\n").replace(/\f/g, "\n\n").replace(/\n{3,}/g, "\n\n").trim();
-    if (!text) {
-      return {
-        ok: false,
-        error: "That PDF has no text layer, so it is probably a scan or an image. Paste the posting text instead.",
-      };
-    }
-    return { ok: true, text };
+    answer = JSON.parse(stdout);
   } catch {
-    return { ok: false, error: "That PDF could not be read. Paste the posting text instead." };
-  } finally {
-    if (dir) rmSync(dir, { recursive: true, force: true });
+    return fail(JD_PDF.messages.invalid);
   }
+  if (answer?.ok === true && typeof answer.text === "string") return finish(answer.text, JD_PDF.messages.noText);
+  if (answer?.ok === false && PDF_MESSAGES.has(answer.error)) return fail(answer.error);
+  return fail(JD_PDF.messages.invalid);
+}
+
+/* ── Markdown and plain text ──────────────────────────────────────────────── */
+
+// C0 controls other than tab, newline, form feed and carriage return, and DEL.
+// A few are stripped (stray bytes from an editor); more than that is binary.
+const CONTROL = /[\u0001-\u0008\u000b\u000e-\u001f\u007f]/g;
+
+/**
+ * @param {Uint8Array} bytes
+ * @returns {Extracted}
+ */
+export function extractText(bytes) {
+  // Each character is at most four UTF-8 bytes, so a file this large cannot
+  // fit the character cap, and it is refused before it is decoded.
+  if (bytes.length > MAX_JD_CHARS * 4) return fail(TOO_LONG);
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return fail(`That file isn't UTF-8 text. Save it as UTF-8, or ${PASTE.toLowerCase()}`);
+  }
+  const binary = `That file looks like binary data, not text. ${PASTE}`;
+  if (text.includes("\0")) return fail(binary);
+  const stripped = text.replace(CONTROL, "");
+  if (text.length - stripped.length > Math.max(8, text.length / 100)) return fail(binary);
+  return finish(stripped, `That file is empty. ${PASTE}`);
 }
 
 /* ── entry point ──────────────────────────────────────────────────────────── */
 
 /**
- * Plain text out of an uploaded file, dispatched on its extension.
- *
- * Extension, not sniffed content: the user picked the file, the browser reported
- * its name, and a mismatch is far more likely to be a mis-named file the user
- * should hear about than an attack we should quietly handle. Every failure path
- * returns a message that names the workaround, because pasting the text is always
- * available and always works.
- *
- * @param {Buffer} buf
- * @param {string} filename
- * @returns {{ok: true, text: string} | {ok: false, error: string}}
+ * Line endings, page breaks, stray controls, trailing spaces and runs of blank
+ * lines tidied.
+ * @param {string} raw
  */
-export function extractJdFile(buf, filename) {
-  if (!Buffer.isBuffer(buf) || buf.length === 0) return { ok: false, error: "That file is empty." };
-  if (buf.length > MAX_UPLOAD_BYTES) {
-    return { ok: false, error: "That file is larger than 10MB. Upload the posting itself, not a whole brochure." };
+function tidy(raw) {
+  return raw
+    .replace(/\r\n?/g, "\n")
+    .replace(/\f/g, "\n\n")
+    .replace(/[\u0000-\u0008\u000b\u000e-\u001f\u007f]/g, "")
+    // Only from the start of a run: tried at every space of a long run that
+    // ends in text, the plain pattern rescans the rest of it each time.
+    .replace(/(?<![ \t])[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/**
+ * Tidied, then refused when empty or too long to store.
+ * @param {string} raw
+ * @param {string} emptyMessage
+ * @returns {Extracted}
+ */
+function finish(raw, emptyMessage) {
+  const text = tidy(raw);
+  if (!text) return fail(emptyMessage);
+  if (text.length > MAX_JD_CHARS) return fail(TOO_LONG);
+  return { ok: true, text };
+}
+
+/**
+ * Plain text out of an uploaded file, dispatched on its extension after
+ * jd-upload.mjs's checks (type, empty, size). Never throws: any fault in a
+ * reader fed these bytes becomes a refusal that says how to go on.
+ *
+ * @param {Uint8Array} bytes
+ * @param {string} filename
+ * @param {{ pdf?: { timeoutMs?: number, script?: string } }} [options]  Test seam.
+ * @returns {Promise<Extracted>}
+ */
+export async function extractJdFile(bytes, filename, { pdf } = {}) {
+  try {
+    if (!(bytes instanceof Uint8Array)) return fail(`That file could not be read. ${PASTE}`);
+    const refused = jdUploadError({ name: filename, size: bytes.length });
+    if (refused) return fail(refused);
+    const format = jdUploadFormat(filename);
+    if (format === "pdf") return await extractPdf(bytes, pdf);
+    if (format === "docx") return extractDocx(bytes);
+    return extractText(bytes);
+  } catch {
+    return fail(`That file could not be read. ${PASTE}`);
   }
-  const ext = extensionOf(filename);
-  if (DIRECT_EXTENSIONS.has(ext)) {
-    const text = buf.toString("utf8").replace(/\r\n?/g, "\n").trim();
-    if (!text) return { ok: false, error: "That file is empty." };
-    return { ok: true, text };
-  }
-  if (ext === ".docx") return extractDocx(buf);
-  if (ext === ".pdf") return extractPdf(buf);
-  if (ext in REFUSED) return { ok: false, error: REFUSED[ext] };
-  return { ok: false, error: `${ext || "That file type"} isn't supported. Use PDF, DOCX, MD or TXT, or paste the text.` };
 }
