@@ -19,7 +19,17 @@ Conductor (headed browser mode)
   └─ End: tracker-additions dizinini → applications.md + özet (summary) ile birleştir
 ```
 
-Her bir çalışan (worker), temiz bir 200K jetonluk (token) bağlama sahip olan başsız (headless) bir alt süreçtir (child process). Yönlendirici (conductor) sadece orkestrasyon yapar. İlgili CLI komutları için `AGENTS.md` içerisindeki **Headless / Batch Mode** tablosunu incele.
+Her bir çalışan (worker), temiz bir 200K jetonluk (token) bağlama sahip olan başsız (headless) bir alt süreçtir (child process). Yönlendirici (conductor) sadece orkestrasyon yapar. İlgili CLI komutları için `modes/_headless.md` içindeki başsız (headless) komut tablosunu incele.
+
+## Ön eleme kapısı (yalnızca standard / premium seviyeleri)
+
+`spend_tier` değerini `config/profile.yml` dosyasından oku (bkz. `modes/_shared.md` -- Spend Tier bölümü; yoksa varsayılan `standard`).
+
+- **`standard` veya `premium` seviyesi:** Bir çalışan (worker) bir JD üzerinde tam A-F değerlendirmesini çalıştırmadan önce, seviyenin economy karşılığı modeliyle (bkz. `modes/_shared.md` içindeki eşleme tablosu) adayın North Star arketiplerine (`modes/_profile.md`) karşı ucuz bir ön eleme geçişi çalıştır. JD açıkça uyumsuzsa (yanlış alan, yanlış kıdem bandı, eleyici bir lokasyon/vize çakışması), tam değerlendirmeyi atla: işi `batch-state.tsv` içinde tek satırlık bir gerekçeyle `skipped` olarak işaretle ve sıradaki işe geç.
+- **`economy` seviyesi:** Kapı yok. Bu seviye zaten mevcut en ucuz seviyedir; üzerine bir ön eleme çalıştırmak harcamadan tasarruf etmeden gecikme ekler. Her iş doğrudan tam değerlendirmeye gider.
+- Bu kapı yalnızca batch/pipeline işlemesine uygulanır. Tek bir etkileşimli değerlendirmeye asla uygulanmaz (kullanıcı JD'yi yapıştırarak/paylaşarak ona bakmaya değer olduğuna zaten karar vermiştir).
+
+**Eleme günlüğü (denetlenebilir):** Elenen her ilan, ön elemenin asla sessiz bir kara kutu olmaması için tek satırlık bir gerekçeyle günlüğe kaydedilmek ZORUNDADIR. `batch/logs/discard.log` dosyasına (dosya/dizin yoksa oluşturulur) `{ISO8601 timestamp}\t{job id}\t{url}\t{reason}` biçiminde bir satır yazılır; bu, `batch-state.tsv` içine zaten yazılan `skipped` satırına ek olarak yapılır. `batch-runner.sh` bu satırı her `skipped` durumu için kendisi yazar (`log_discard`): bir dealbreaker eşleşmesi (`dealbreaker: "{rule}"`) ve `--min-score` altında kalan bir puan (`below-min-score`; puan durum satırındadır). Getirilemeyen bir JD bir eleme kararı değildir ve buraya kaydedilmez. Yukarıdaki ön eleme kapısını kendisi uygulayan bir conductor da aynı satırı ekler. Bu günlük, kapının neyi neden elediğinin görünür ve denetlenebilir kaydıdır; kapı fazla agresif ya da fazla gevşekse North Star arketiplerini ayarlamak için onu düzenli olarak gözden geçir. `node discard-analytics.mjs --log batch/logs/discard.log` günlüğü özetler: gerekçeye, alan adına ve güne göre sayılar, ayrıca elle kontrol etmek için en çok elenen URL'ler ve son gerekçeleri.
 
 ## Dosyalar
 
@@ -45,7 +55,7 @@ batch/
    d. Bash üzerinden çalıştır:
 
       ```bash
-      # Kendi CLI başsız (headless) komutunu kullan (bkz. AGENTS.md — Headless / Batch Mode)
+      # Kendi CLI başsız (headless) komutunu kullan (bkz. `modes/_headless.md`)
       <headless-cmd> "Process this job. URL: {url}. JD: /tmp/batch-jd-{id}.txt. Report: {num}. ID: {id}"
       ```
 
@@ -90,10 +100,10 @@ batch/batch-runner.sh [OPTIONS]
 ```
 
 Seçenekler (Options):
-- `--cli NAME` — çalışan (worker) CLI'ı: `claude` (varsayılan), `opencode`, `gemini`, `qwen` veya `grok`; `claude` dışındaki her CLI işleri tek tek ve her çalıştırmada tek denemeyle çalıştırır (sonraki bir çalıştırma başarısız bir işi `--max-retries` sınırına kadar yine yeniden dener)
+- `--cli NAME` — çalışan (worker) CLI'ı: `claude` (varsayılan), `opencode`, `gemini`, `qwen` veya `grok`. İşleri paralel çalıştıran yalnızca `claude`'dur. Claude ve `grok` bir kullanım sınırına (rate limit) takılınca yeniden dener. Diğerleri işleri tek tek, her biri için tek denemeyle çalıştırır (sonraki bir çalıştırma başarısız bir işi `--max-retries` sınırına kadar yine yeniden dener)
 - `--dry-run` — bekleyen işleri çalıştırmadan listele
 - `--retry-failed` — sadece başarısız olan işleri yeniden dene
-- `--resume-paused` — Claude oturumu/kullanım sınırı aşıldığı için duraklatılan işlere devam et
+- `--resume-paused` — bir oturum veya kullanım sınırı aşıldığı için duraklatılan işlere devam et
 - `--start-from N` — N numaralı ID'den başla
 - `--limit N` — bu çalışmada işlenecek maksimum iş (job) sayısı
 - `--parallel N` — N adet paralel çalışan (worker) (yalnızca `claude`; diğer CLI'lar her zaman tek çalışan kullanır)
@@ -123,7 +133,7 @@ Geçerli durumlar (statuses) şunlardır: `pending`, `processing`, `completed`, 
 
 ## Çalışanlar (başsız mod)
 
-Her çalışan `batch-prompt.md` dosyasını sistem istemi (system prompt) olarak alır. Kendi içinde tutarlıdır (self-contained). CLI'nıza ait başsız (headless) komutu kullanın — `AGENTS.md` içindeki **Headless / Batch Mode** tablosunu incele.
+Her çalışan `batch-prompt.md` dosyasını sistem istemi (system prompt) olarak alır. Kendi içinde tutarlıdır (self-contained). CLI'nıza ait başsız (headless) komutu kullanın — `modes/_headless.md` içindeki başsız (headless) komut tablosunu incele.
 
 Çalışan (worker) şunları üretir:
 1. `reports/` içinde `.md` raporu.

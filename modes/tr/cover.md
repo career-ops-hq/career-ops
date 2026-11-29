@@ -38,6 +38,8 @@ Eğer varsa `article-digest.md` dosyasını oku — ek kanıt noktaları ve metr
 
 Eğer varsa `modes/_profile.md` dosyasını oku — adayın kişiselleştirme dosyası. Hedef rollerini, uyarlanabilir (adaptive) çerçeveleme ve arketiplerini, çıkış anlatısını (exit narrative), çapraz kesen avantajını (cross-cutting advantage), kanıt noktalarını (proof points), maaş hedeflerini, müzakere metinlerini (negotiation scripts), lokasyon politikasını ve adayın eklediği herhangi bir ses (voice) veya yazım tarzı (writing-style) kuralını barındırır. Buradaki kurallar **mektubun sesini ve yapısını yönetir ve bu moddaki genel (generic) varsayılanları geçersiz kılar (override)**; böylece adayın kişiselleştirmesi asla kaybolmaz.
 
+`modes/_profile.md` içinde `## Writing Style` bölümü yoksa ve `writing-samples/` klasöründe `README.md` dışında bir dosya varsa, taslaktan önce `modes/_writing.md` içindeki Writing Style kalibrasyonunu hemen çalıştır ve sonucu `modes/_profile.md` dosyasına yaz. Bölüm zaten varsa bu adımı atla.
+
 ---
 
 ## Adım 2 — JD'yi Ayrıştır
@@ -304,8 +306,7 @@ JSON yükünü (payload) birleştir:
     "{Adım 6 B yanıtı, olduğu gibi}",
     "{Adım 6 C yanıtı, olduğu gibi}",
     "{Adım 6 D yanıtı, olduğu gibi}"
-  ],
-  "output_path": "output/{company-slug}-{role-slug}-cover.pdf"
+  ]
 }
 ```
 
@@ -315,12 +316,18 @@ Her `achievements[].lead` değeri, sonunda virgül veya başka bir noktalama iş
 
 Yükü (Payload) `/tmp/cover-payload-{company-slug}.json` konumuna yaz.
 
-Çalıştır:
+`output_path` alanını yüke (payload) koyma. Dosya adını betik kendisi verir: bir rapor varsa ad `output/{NNN}-{company-slug}-cover-{candidate-slug}-{YYYY-MM-DD}.pdf` olur (`lib/output-names.mjs` içindeki tek standart); böylece ön yazı aynı başvurunun CV'sinin yanında sıralanır.
+
+Ön yazı taslakları, kapsam raporları ve ajanın diğer çalışma dosyaları teslim edilecek çıktı değildir: bunları `output/` içine dağınık bırakmadan `output/diagnostics/{NNN}-{company-slug}-{kind}.{ext}` konumuna yaz (`DATA_CONTRACT.md` içindeki kural). Başarılı bir render'dan sonra yük JSON dosyasını sil.
+
+Bu rol için bir değerlendirme raporu varsa (slug modu ya da takipçide zaten bulunan herhangi bir rol) rapor numarasını vererek çalıştır:
 ```bash
-node generate-cover-letter.mjs --payload /tmp/cover-payload-{company-slug}.json
+node generate-cover-letter.mjs --payload /tmp/cover-payload-{company-slug}.json --report {NNN}
 ```
 
-Çıktı yolunu (output path) ve dosya boyutunu Raporla.
+Rapor yoksa `--report` parametresini çıkar; dosya adı `output/{company}-{role}-cover.pdf` olur.
+
+Çıktı yolunu (output path) ve dosya boyutunu Raporla. Betik ön yazının sayfa bütçesini aştığını bildirirse hiçbir dosya yazılmamıştır: raporlanacak bir yol ve eklenecek bir `PDF generated` notu yoktur; önce kısalt ve yeniden çalıştır.
 
 ---
 
