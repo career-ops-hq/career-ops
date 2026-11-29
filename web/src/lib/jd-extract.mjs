@@ -67,6 +67,29 @@ const CEN_SIG = 0x02014b50;
 const LOC_SIG = 0x04034b50;
 
 /**
+ * Whether the end record at `at` points to a directory that is there: one to
+ * MAX_ZIP_ENTRIES records, each starting with its signature, that fill the
+ * directory exactly and end before the record. Layout only; what the records
+ * say is checked once a candidate is chosen. Each candidate walks at most
+ * MAX_ZIP_ENTRIES records.
+ *
+ * @param {Buffer} buf
+ * @param {number} at
+ */
+function directoryFits(buf, at) {
+  const total = buf.readUInt16LE(at + 10);
+  const start = buf.readUInt32LE(at + 16);
+  const end = start + buf.readUInt32LE(at + 12);
+  if (total === 0 || total > MAX_ZIP_ENTRIES || end > at) return false;
+  let p = start;
+  for (let n = 0; n < total; n++) {
+    if (p + 46 > end || buf.readUInt32LE(p) !== CEN_SIG) return false;
+    p += 46 + buf.readUInt16LE(p + 28) + buf.readUInt16LE(p + 30) + buf.readUInt16LE(p + 32);
+  }
+  return p === end;
+}
+
+/**
  * @typedef {{ ok: true, data: Buffer }
  *   | { ok: false, reason: "not-zip" | "missing" | "encrypted" | "too-large" | "unsupported" | "corrupt" }} ZipRead
  */
@@ -96,15 +119,14 @@ export function readZipEntry(bytes, wanted, { maxBytes = MAX_DOCX_XML_BYTES } = 
 
   // The EOCD is last, but a trailing comment can push it up to 64 KiB back,
   // and the comment can hold the same four signature bytes. A candidate is
-  // taken only when the directory it points to is there, ending before it and
-  // starting with a directory record. Failing that, the last candidate is kept,
-  // so a damaged archive gets the same answer as before.
+  // taken only when its directory's layout holds (directoryFits). Failing
+  // that, the last candidate is kept, so a damaged archive gets the same
+  // answer as before.
   let eocd = -1;
   for (let i = buf.length - 22, floor = Math.max(0, buf.length - 22 - 0xffff); i >= floor; i--) {
     if (buf.readUInt32LE(i) !== EOCD_SIG || i + 22 + buf.readUInt16LE(i + 20) > buf.length) continue;
     if (eocd === -1) eocd = i;
-    const start = buf.readUInt32LE(i + 16);
-    if (buf.readUInt16LE(i + 10) > 0 && start + buf.readUInt32LE(i + 12) <= i && start + 46 <= i && buf.readUInt32LE(start) === CEN_SIG) {
+    if (directoryFits(buf, i)) {
       eocd = i;
       break;
     }
@@ -273,18 +295,32 @@ export function docxXmlToText(xml, { maxChars = Infinity } = {}) {
   return tidy(out);
 }
 
-/** Declarations of the WordprocessingML namespace, transitional or strict. */
-const WORD_NS = /\bxmlns(?::([A-Za-z_][\w.-]*))?\s*=\s*(["'])(?:http:\/\/schemas\.openxmlformats\.org\/wordprocessingml\/2006\/main|http:\/\/purl\.oclc\.org\/ooxml\/wordprocessingml\/main)\2/g;
+/** The WordprocessingML namespace, transitional and strict. */
+const WORD_NS = new Set(["http://schemas.openxmlformats.org/wordprocessingml/2006/main", "http://purl.oclc.org/ooxml/wordprocessingml/main"]);
+
+/** An XML comment, or a namespace declaration and its quoted value. */
+const NS_TOKEN = /(<!--)|\bxmlns(?::([A-Za-z_][\w.-]*))?\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/g;
 
 /**
  * Whether the document binds the WordprocessingML namespace to a prefix other
  * than `w`, or as the default namespace. Only the declarations are checked;
- * prefixes are not resolved.
+ * prefixes are not resolved. A value is compared once its references are
+ * resolved, as XML compares namespace names. Comments are skipped the way
+ * docxXmlToText skips them, so a declaration there declares nothing.
  *
  * @param {string} xml
  */
 function otherWordPrefix(xml) {
-  for (const m of xml.matchAll(WORD_NS)) if (m[1] !== "w") return true;
+  const token = new RegExp(NS_TOKEN.source, "g");
+  for (let m = token.exec(xml); m; m = token.exec(xml)) {
+    if (m[1]) {
+      const end = xml.indexOf("-->", m.index + 4);
+      if (end === -1) return false;
+      token.lastIndex = end + 3;
+      continue;
+    }
+    if (m[2] !== "w" && WORD_NS.has(decodeXmlEntities(m[3] ?? m[4]))) return true;
+  }
   return false;
 }
 

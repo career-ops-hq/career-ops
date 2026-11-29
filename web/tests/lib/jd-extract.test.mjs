@@ -183,6 +183,23 @@ test("readZipEntry: a decoy end record in the comment that fits is passed over f
   assert.equal(readZipEntry(archive, "word/document.xml").data?.toString(), "<x>c</x>");
 });
 
+test("readZipEntry: a decoy end record pointing at the real directory with the wrong size is passed over", () => {
+  // The decoy names the real directory's start and a directory record is
+  // there, but it claims one entry in a directory of size 0.
+  const real = zip([["word/document.xml", "<x>c</x>"]]);
+  const dirStart = real.readUInt32LE(real.length - 6);
+  const decoy = Buffer.alloc(22);
+  decoy.writeUInt32LE(0x06054b50, 0);
+  decoy.writeUInt16LE(1, 8);
+  decoy.writeUInt16LE(1, 10);
+  decoy.writeUInt32LE(0, 12);
+  decoy.writeUInt32LE(dirStart, 16);
+  const comment = Buffer.concat([Buffer.from("notes "), decoy]);
+  const archive = Buffer.concat([real.subarray(0, real.length - 2), Buffer.from([comment.length, 0]), comment]);
+  assert.equal(archive.readUInt32LE(archive.length - 22), 0x06054b50, "the decoy is where a comment-less end record would be");
+  assert.equal(readZipEntry(archive, "word/document.xml").data?.toString(), "<x>c</x>");
+});
+
 test("readZipEntry: junk and a missing entry are answers, not throws", () => {
   for (const bad of [Buffer.alloc(0), Buffer.from("PK"), Buffer.from("not a zip at all, just some bytes padding it out"), Buffer.alloc(100, 0xff), "string", null]) {
     assert.equal(readZipEntry(bad, "word/document.xml").ok, false);
@@ -403,6 +420,12 @@ test("extractDocx: WordprocessingML under a prefix other than w: is refused, not
     assert.match(result.error, /doesn't open/);
     assert.match(result.error, /paste/i);
   }
+  // A character reference names the same namespace once it is resolved.
+  const escaped = `<w:document xmlns:w="${W}" xmlns:ns0="${W.slice(0, -1)}&#110;"><w:body>${kept}${run("ns0:", "Requirement 7: on call.")}</w:body></w:document>`;
+  assert.match(extractDocx(zip([["word/document.xml", escaped]])).error ?? "", /doesn't open/);
+  // A declaration inside a comment declares nothing.
+  const commented = `<w:document xmlns:w="${W}"><!-- was xmlns:ns0="${W}" --><w:body>${kept}</w:body></w:document>`;
+  assert.deepEqual(extractDocx(zip([["word/document.xml", commented]])), { ok: true, text: POSTING.join("\n") });
   // The w: prefix Word writes, beside other namespaces Word declares, still reads.
   const word = `<w:document xmlns:w="${W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>${kept}</w:body></w:document>`;
   assert.deepEqual(extractDocx(zip([["word/document.xml", word]])), { ok: true, text: POSTING.join("\n") });
