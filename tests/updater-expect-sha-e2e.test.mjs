@@ -3,9 +3,9 @@
  * End-to-end check of `update-system.mjs apply --expect-sha`.
  *
  * The upstream is a local bare repository. Git's url.<base>.insteadOf rewrites
- * the canonical GitHub URL to it for the child process only, and a `curl` that
- * always fails sits first on PATH so the GitHub ref API is never reached. No
- * live remote, no real checkout and no user file is touched: the installation
+ * the canonical GitHub URL to it for the child process only, and a preload
+ * answers the updater's `curl` and package-install calls from inside the updater
+ * process, so the GitHub API is never reached on any platform. No live remote, no real checkout and no user file is touched: the installation
  * under test is a throwaway copy of this tree.
  */
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, rmSync, existsSync, chmodSync } from 'fs';
@@ -74,30 +74,56 @@ try {
     rmSync(join(dir, '.update-lock'), { force: true });
   };
 
-  // A curl that answers only the "latest release" question, from a local file,
-  // and fails everything else, so the GitHub API is never reached.
-  const bin = join(base, 'bin');
-  mkdirSync(bin);
-  writeFileSync(join(bin, 'curl'), `#!/bin/sh\ncase "$*" in *releases/latest*) printf '{"tag_name":"%s"}' "$(cat '${tagFile}')";; *) exit 22;; esac\n`);
-  chmodSync(join(bin, 'curl'), 0o755);
-
-  // A matching apply ends in refreshDependencies(): a real `npm install` and
-  // `npx playwright install chromium`. Shadow both with stubs that succeed, so
-  // this test never installs packages or downloads Chromium. A Chromium left in
-  // the shared cache makes the browser suites that skip when it is missing run
-  // instead, on machines that lack their fonts.
-  for (const tool of ['npm', 'npx']) {
-    writeFileSync(join(bin, tool), '#!/bin/sh\nexit 0\n');
-    chmodSync(join(bin, tool), 0o755);
+  // The updater runs as a child `node`, so the two external programs it would
+  // otherwise reach are answered from inside that process, the same way on every
+  // platform. A preload (NODE_OPTIONS, so the self-bootstrap re-exec inherits it)
+  // replaces child_process.execFile for `curl` and child_process.execSync for the
+  // dependency refresh. update-system.mjs binds both names at import time, after
+  // the preload has run. A PATH shim cannot do this: it must be a shell script on
+  // POSIX, and on Windows execFile('curl') never looks past a real curl.exe, which
+  // then asks the live GitHub API. Anything else passes through untouched.
+  // Every intercepted call is appended to `mockLog` so the test can check the
+  // preload was what answered.
+  const mockLog = join(base, 'mock-calls.log');
+  const preload = join(base, 'mock-child-process.cjs');
+  writeFileSync(preload, `
+const cp = require('child_process');
+const fs = require('fs');
+const log = (line) => fs.appendFileSync(process.env.CO_TEST_MOCK_LOG, line + '\\n');
+const realExecFile = cp.execFile;
+const realExecSync = cp.execSync;
+cp.execFile = function (file, args, opts, cb) {
+  if (file !== 'curl') return realExecFile.apply(this, arguments);
+  const done = typeof opts === 'function' ? opts : cb;
+  const url = String((args || []).slice(-1)[0]);
+  log('curl ' + url);
+  if (url.includes('releases/latest')) {
+    const tag = fs.readFileSync(process.env.CO_TEST_TAG_FILE, 'utf-8').trim();
+    setImmediate(() => done(null, JSON.stringify({ tag_name: tag }), ''));
+  } else {
+    const err = Object.assign(new Error('curl failed'), { code: 22 });
+    setImmediate(() => done(err, '', ''));
   }
+  return { kill() {}, on() {} };
+};
+cp.execSync = function (command) {
+  if (/^(npm install|npx playwright install)\\b/.test(String(command))) { log('exec ' + command); return Buffer.alloc(0); }
+  return realExecSync.apply(this, arguments);
+};
+`);
 
   const env = {
     ...gitEnv,
-    PATH: `${bin}:${process.env.PATH}`,
+    CO_TEST_MOCK_LOG: mockLog,
+    CO_TEST_TAG_FILE: tagFile,
+    // NODE_OPTIONS splits on spaces unless a value is double-quoted, and a temp
+    // dir under a user name with a space is common on Windows.
+    NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --require ${JSON.stringify(preload.replace(/\\/g, '/'))}`.trim(),
     GIT_CONFIG_COUNT: '2',
     GIT_CONFIG_KEY_1: `url.${bare}.insteadOf`,
     GIT_CONFIG_VALUE_1: CANON,
   };
+
   const apply = (cwd, ...flags) => spawnSync(process.execPath, ['update-system.mjs', 'apply', '--confirm', ...flags], { cwd, env, encoding: 'utf-8', timeout: 90000 });
   const state = (dir) => `${git(dir, 'rev-parse', 'HEAD')}|${readFileSync(join(dir, 'VERSION'), 'utf-8').trim()}|${git(dir, 'status', '--porcelain')}`;
   const before = state(inst);
@@ -162,6 +188,13 @@ try {
     const v = readFileSync(join(inst, 'VERSION'), 'utf-8').trim();
     if (r.status === 0 && v === second.v) pass('release channel: the annotated tag resolves to the commit and a matching SHA installs');
     else fail(`release channel: matching install failed (status ${r.status}, VERSION ${v}) ${(r.stderr + r.stdout).slice(-400)}`);
+  }
+  // The preload, not a real curl or npm, answered the updater: the release lookup
+  // and the dependency refresh both went through it.
+  {
+    const calls = existsSync(mockLog) ? readFileSync(mockLog, 'utf-8') : '';
+    if (/^curl .*releases\/latest$/m.test(calls) && /^exec npm install /m.test(calls)) pass('the updater\'s curl and npm calls were answered by the test preload');
+    else fail(`the preload did not answer the updater's curl and npm calls: ${JSON.stringify(calls.slice(0, 300))}`);
   }
 } finally {
   rmSync(base, { recursive: true, force: true });
