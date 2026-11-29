@@ -60,6 +60,9 @@ const FIXTURE_RECORDS = [
 // the escape sequence back into a raw byte in the source.
 const ESC = String.fromCharCode(27);
 const BEL = String.fromCharCode(7);
+const C1_OSC = String.fromCharCode(0x9d);
+const C1_ST = String.fromCharCode(0x9c);
+const ST = ESC + '\\';
 const CRLF = String.fromCharCode(13) + String.fromCharCode(10);
 const EVIL_NAME = `Evil${ESC}[31mRED${ESC}[0m${BEL}Co${CRLF}FORGED  ROW`;
 const EVIL_ID = `12${ESC}[7m34`;
@@ -276,6 +279,13 @@ if (!existsSync(CLEAN_PATH)) {
       fail(`cleanForDisplay null/empty handling failed: null="${cleanForDisplay(null)}" undef="${cleanForDisplay(undefined)}"`);
     }
 
+    // Other falsy values are content, not missing input.
+    if (cleanForDisplay(0) === '0' && cleanForDisplay(false) === 'false') {
+      pass('cleanForDisplay: preserves numeric zero and false');
+    } else {
+      fail(`cleanForDisplay falsy-value handling failed: zero="${cleanForDisplay(0)}" false="${cleanForDisplay(false)}"`);
+    }
+
     // whitespace collapse and trim
     if (cleanForDisplay('  hello   world  \t\n  again  ') === 'hello world again') {
       pass('cleanForDisplay: collapses internal whitespace and trims ends');
@@ -283,13 +293,46 @@ if (!existsSync(CLEAN_PATH)) {
       fail(`cleanForDisplay whitespace collapse failed: "${cleanForDisplay('  hello   world  \t\n  again  ')}"`);
     }
 
-    // control character stripping (C0, DEL, C1)
-    const withControls = `foo${ESC}[31mbar${BEL}${CRLF}baz\x7fqux\x80\x9f`;
+    // A complete CSI sequence is removed without swallowing its visible text.
+    const withCsiColor = `${ESC}[31mbar${ESC}[0m`;
+    if (cleanForDisplay(withCsiColor) === 'bar') {
+      pass('cleanForDisplay: strips CSI sequences and preserves visible text');
+    } else {
+      fail(`cleanForDisplay CSI strip failed: got "${cleanForDisplay(withCsiColor)}"`);
+    }
+
+    // Remaining control characters (C0, DEL, C1) are stripped independently.
+    const withControls = `foo${BEL}${CRLF}baz\x7fqux\x80\x9f`;
     const cleaned = cleanForDisplay(withControls);
-    if (!/[\u0000-\u001f\u007f-\u009f]/.test(cleaned) && cleaned === 'foo[31mbar bazqux') {
+    if (!/[\u0000-\u001f\u007f-\u009f]/.test(cleaned) && cleaned === 'foo bazqux') {
       pass('cleanForDisplay: strips C0, DEL, and C1 control characters');
     } else {
       fail(`cleanForDisplay control character strip failed: got "${cleaned}"`);
+    }
+
+    // Remove the whole OSC command rather than leaving its printable payload.
+    const withOscTitle = `${ESC}]0;forged-title${BEL}hello`;
+    if (cleanForDisplay(withOscTitle) === 'hello') {
+      pass('cleanForDisplay: strips complete OSC terminal commands');
+    } else {
+      fail(`cleanForDisplay OSC strip failed: got "${cleanForDisplay(withOscTitle)}"`);
+    }
+
+    const spacedOscCases = [
+      ['ESC ] through BEL', `${ESC}]0;forged title here${BEL}hello`],
+      ['ESC ] through ST', `${ESC}]0;forged title here${ST}hello`],
+      ['ESC ] through C1 ST', `${ESC}]0;forged title here${C1_ST}hello`],
+      ['C1 OSC through BEL', `${C1_OSC}0;forged title here${BEL}hello`],
+      ['C1 OSC through ST', `${C1_OSC}0;forged title here${ST}hello`],
+      ['C1 OSC through C1 ST', `${C1_OSC}0;forged title here${C1_ST}hello`],
+    ];
+    for (const [label, value] of spacedOscCases) {
+      const result = cleanForDisplay(value);
+      if (result === 'hello') {
+        pass(`cleanForDisplay: strips spaced OSC payload (${label})`);
+      } else {
+        fail(`cleanForDisplay spaced OSC strip failed (${label}): got "${result}"`);
+      }
     }
   } catch (e) {
     fail(`lib/clean.mjs crashed: ${e.message}`);

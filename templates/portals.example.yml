@@ -383,7 +383,7 @@
 # -- Workplace filter (optional) --
 # Filter scanned jobs by workplace model (remote | hybrid | onsite).
 # Set only from the provider's dedicated field (for example Ashby, Lever, Getro,
-# Consider, a16z speedrun).
+# Consider, SmartRecruiters, a16z speedrun).
 #
 # Semantics:
 #   - allow: list of allowed workplace types ('remote', 'hybrid', 'onsite')
@@ -1848,6 +1848,14 @@ search_queries:
 #   max_pages: 200         # optional page cap. The API caps a page at 10 rows
 #                          # no matter what, so 200 pages ≈ 2000 postings
 #                          # (default 200, max 1000). Raise it for a huge board.
+#                          # With eightfold.queries it is the cap per query.
+#   # Optional server-side search, for a board too large to walk in full before
+#   # the host rate-limits it. One walk per query, deduped by posting id; the
+#   # scan reports the board as read through keyword queries only. Without
+#   # queries the whole board is walked, and location alone is ignored.
+#   # eightfold:
+#   #   queries: ["data engineer", "product designer"]
+#   #   location: "United States"   # optional, sent with every query
 #   enabled: true
 #
 # - name: Example Eploy Co
