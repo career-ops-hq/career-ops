@@ -14,19 +14,19 @@
 //   - a closure page the posting LEFT for (new path, job id gone) fails as
 //     `unavailable` whatever its length; a page that stays on the posting
 //     (same path, or the id kept) keeps jdFailure()'s rules;
-//   - a Cloudflare challenge is judged by the status of the document read;
+//   - a Cloudflare challenge is judged by the status of the document read,
+//     as that document reports it (Navigation Timing), not goto()'s;
 //   - Chromium's own error page (a navigation the network refused) is a
 //     retryable navigation_error, not an unsupported URL.
 //
 // The CLI runs against a fake `playwright` (a module hook, as in
-// tests/browser-extract-challenge.test.mjs). goto() reports the posting's
-// response to page.on('response') listeners and then 'framenavigated', as
-// Playwright does before goto resolves, and returns that same object. A
-// navigation that never replaces the page (`nonCommitting`) reports only a
-// response. A navigation moves page.url() to `landedUrl` and reports the
-// landed document's response: during the hydration wait (`hydrationNavigation`)
-// or by rejecting the first `navigations` evaluate() calls. No case opens a
-// browser or the network.
+// tests/browser-extract-challenge.test.mjs). Its page reports the document it
+// shows the way Chromium's Navigation Timing entry does (the URL the document
+// was loaded from, and its HTTP status), and no browser events: the verdicts
+// rest on what the document read says about itself. A navigation replaces
+// that document with `landedUrl`/`landedStatus`, during the hydration wait
+// (`hydrationNavigation`), before goto() resolves, or by rejecting the first
+// `navigations` evaluate() calls. No case opens a browser or the network.
 import { pass, fail, rmSync, ROOT, NODE } from './helpers.mjs';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -41,56 +41,33 @@ const fake = join(dir, 'fake-playwright.mjs');
 writeFileSync(fake, `
 const page = JSON.parse(process.env.FAKE_PAGE);
 let url = page.url;
+// The document the page shows, as its own Navigation Timing entry reports it:
+// the URL it was loaded from and its HTTP status.
+let doc = { url: page.url, status: page.status };
 let calls = 0;
 let hydrated = false;
-const listeners = { response: [], framenavigated: [], domcontentloaded: [] };
-const mainFrame = { url: () => url };
-// Chromium's order for a new document: its response, 'framenavigated' to it,
-// any replaceState() rewrite, then 'domcontentloaded'. A same-document
-// navigation fires 'framenavigated' alone.
-const navigated = () => { for (const fn of listeners.framenavigated) fn(mainFrame); };
-const loaded = () => { for (const fn of listeners.domcontentloaded) fn(); };
-const respond = (status, responseUrl) => {
-  const r = {
-    status: () => status,
-    url: () => responseUrl,
-    request: () => ({ isNavigationRequest: () => true }),
-    frame: () => { if (page.frameThrows) throw new Error('Service Worker requests do not have an associated frame.'); return mainFrame; },
-  };
-  for (const fn of listeners.response) fn(r);
-  return r;
-};
 const land = () => {
-  respond(page.landedStatus, page.landedUrl);
   url = page.landedUrl;
-  navigated();
-  // The landed page rewrites its own URL with history.replaceState(): a
-  // same-document navigation, with no response of its own.
-  if (page.replaceStateTo) { url = page.replaceStateTo; navigated(); }
-  loaded();
+  doc = { url: page.landedUrl, status: page.landedStatus };
+  // The landed page rewrites its own URL with history.replaceState(): the
+  // address changes, the document does not.
+  if (page.replaceStateTo) url = page.replaceStateTo;
 };
 const tab = {
-  on: (event, fn) => { if (listeners[event]) listeners[event].push(fn); },
-  mainFrame: () => mainFrame,
-  // Playwright's goto() returns the same Response object it reported.
   goto: async () => {
-    const own = respond(page.status, page.url);
-    navigated();
-    loaded();
     // A script redirect that commits before DOMContentLoaded: goto() resolves
     // on the landed page but still returns the posting's response.
     if (page.redirectBeforeGotoResolves) land();
-    if (page.nonCommitting) {
-      respond(page.nonCommitting.status, page.nonCommitting.url || page.url);
-      // Then a same-document navigation (a hash change): the frame navigates,
-      // but the document it shows is still the posting's.
-      url = page.url + '#apply';
-      navigated();
-    }
-    return own;
+    // A navigation response that never replaced the page (a 204, a download),
+    // then a hash change: the address moves, the document stays the posting's.
+    if (page.nonCommitting) url = page.url + '#apply';
+    return { status: () => page.status, url: () => page.url };
   },
   waitForTimeout: async () => {
     if (page.hydrationNavigation && !hydrated) { hydrated = true; land(); }
+    // A single-page app rewriting its address with pushState(): the document
+    // is still the posting's.
+    if (page.pushStateTo) url = page.pushStateTo;
   },
   url: () => url,
   evaluate: async () => {
@@ -100,7 +77,7 @@ const tab = {
       land();
       throw new Error(page.error || 'page.evaluate: Execution context was destroyed, most likely because of a navigation');
     }
-    return page.raw;
+    return { ...page.raw, document: page.noNavigationTiming ? null : doc };
   },
 };
 export const chromium = {
@@ -141,16 +118,16 @@ function dom(title, body, pageTitle = title) {
 
 function extract({
   url = URL_, status = 200, navigations = 0, hydrationNavigation = false, landedUrl = CLOSED_URL, landedStatus = 200,
-  raw = dom('Let\'s connect!', CLOSED_BODY), error, frameThrows = false, nonCommitting = null, args = [],
-  redirectBeforeGotoResolves = false, replaceStateTo = null,
+  raw = dom('Let\'s connect!', CLOSED_BODY), error, nonCommitting = false, args = [],
+  redirectBeforeGotoResolves = false, replaceStateTo = null, noNavigationTiming = false, pushStateTo = null,
 }) {
   const r = spawnSync(NODE, ['--import', pathToFileURL(register).href, join(ROOT, 'browser-extract.mjs'), url, ...args], {
     cwd: dir, encoding: 'utf8', timeout: 60000,
     env: {
       ...process.env,
       FAKE_PAGE: JSON.stringify({
-        url, status, landedUrl, landedStatus, navigations, hydrationNavigation, error, raw, frameThrows, nonCommitting,
-        redirectBeforeGotoResolves, replaceStateTo,
+        url, status, landedUrl, landedStatus, navigations, hydrationNavigation, error, raw, nonCommitting,
+        redirectBeforeGotoResolves, replaceStateTo, noNavigationTiming, pushStateTo,
       }),
     },
   });
@@ -267,6 +244,14 @@ try {
   }
 
   {
+    // A single-page app that pushState()s its address to a slug without the
+    // id has not left the posting: the document read is still the posting's,
+    // so a closure phrase in its JD is not a verdict.
+    const r = extract({ url: 'https://jobs.example.com/jobs/12345', pushStateTo: 'https://jobs.example.com/jobs/senior-platform-engineer', raw: dom('Senior Platform Engineer', QUOTING_BODY) });
+    check('a pushState() rewrite to a slug without the id stays on the posting',
+      r.emitted?.url === 'https://jobs.example.com/jobs/senior-platform-engineer', r);
+  }
+  {
     // A tracking value is the longest digit run in the URL; the posting's own
     // id (12345) survives the locale redirect, so this is still the posting.
     const clicked = 'https://jobs.example.com/job/12345?gclid=Cj0KCQ99999999';
@@ -292,27 +277,20 @@ try {
       r.status === 1 && r.error?.code === 'bot_challenge', r);
   }
   {
-    // A navigation response that never replaced the page (a 204, a download)
-    // is not the document read, so its 403 does not make this 200 page a
-    // refused challenge, even after a later hash change makes the frame
-    // navigate.
-    const r = extract({ nonCommitting: { status: 403, url: 'https://careers.example.com/download/12345.pdf' }, raw: dom('Senior Platform Engineer', JD_BODY, 'Just a moment...') });
-    check('a navigation response for another URL does not lend its status to the page read',
+    // A navigation that never replaced the page (a 204, a download), then a
+    // hash change: the address moved, but the document read is still the
+    // posting's 200 page, so its challenge-like title is not refused.
+    const r = extract({ nonCommitting: true, raw: dom('Senior Platform Engineer', JD_BODY, 'Just a moment...') });
+    check('a navigation that never replaced the page leaves the posting\'s own document and status',
       r.emitted?.url === `${URL_}#apply`, r);
   }
   {
-    // The same, with the response that never committed served at the
-    // posting's own URL: the hash change matches it by URL, but it never
-    // reached 'domcontentloaded', so the committed 200 document stands.
-    const r = extract({ nonCommitting: { status: 403 }, raw: dom('Senior Platform Engineer', JD_BODY, 'Just a moment...') });
-    check('a non-committing response at the posting URL, then a hash change, does not replace the committed document',
-      r.emitted?.url === `${URL_}#apply`, r);
-  }
-  {
-    // frame() throws for a service worker's request; the listener must not crash the run.
-    const r = extract({ navigations: 1, landedUrl: LANDED_JD_URL, raw: dom('Senior Platform Engineer', JD_BODY), frameThrows: true });
-    check('a response whose frame() throws is ignored by the status listener',
-      r.emitted?.text?.includes('payments platform'), r);
+    // Without a Navigation Timing entry the document read cannot say what it
+    // is, so it is judged as before this change: by goto()'s status and its
+    // body alone. The long closure page is emitted, as on main.
+    const r = extract({ hydrationNavigation: true, noNavigationTiming: true });
+    check('without a Navigation Timing entry, a landed page is judged as before (no landed-page verdict)',
+      r.emitted?.url === CLOSED_URL, r);
   }
 
   // ── listing mode ──
@@ -357,11 +335,14 @@ try {
     ['https://jobs.example.com/job/4821?utm_source=x&utm_campaign=20261128', 'https://jobs.example.com/closed', false, 'no id once utm_* is set aside'],
     // Another tracking value with a long digit run is read as the id, so only
     // "the path did not change" keeps a reload that strips it on the posting.
-    ['https://jobs.example.com/job/4821?gclid=Cj0KCQ12345678', 'https://jobs.example.com/job/4821', false, 'a reload that strips another tracking parameter'],
+    ['https://jobs.example.com/job/4821?ref=12345678', 'https://jobs.example.com/job/4821', false, 'a reload that strips an unlisted tracking parameter'],
     ['https://jobs.example.com/job/4821?gclid=Cj0KCQ12345678', 'https://jobs.example.com/en/job/4821', false, 'a new path that drops a gclid'],
     ['https://jobs.example.com/job/12345?ref=99999999', 'https://jobs.example.com/en/job/12345', false, 'a new path that keeps one of several id-shaped tokens'],
     ['https://jobs.example.com/job/12345?ref=99999999', 'https://jobs.example.com/closed', true, 'a new path that keeps none of them'],
     ['https://careers.example.com/jobs/senior-engineer', 'https://careers.example.com/closed', false, 'a posting URL with no id'],
+    // A port (or hostname) digit run is not the posting's id.
+    ['http://127.0.0.1:54321/to-closed?jobId=12345', 'http://127.0.0.1:54321/closedjob', true, 'a port that is a 5-digit run'],
+    ['https://careers-20261.example.com/job/12345', 'https://careers-20261.example.com/closed', true, 'a hostname with a 5-digit run'],
     ['not a url', CLOSED_URL, false, 'an unparsable URL'],
   ];
   const wrong = leftCases.filter(([a, b, want]) => leftPosting(a, b) !== want);
