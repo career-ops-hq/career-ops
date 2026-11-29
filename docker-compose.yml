@@ -6,19 +6,15 @@ services:
     image: career-ops:local
     container_name: career-ops
     working_dir: /app
-    # Long-running shell so `docker compose exec` is instant.
     command: ["tail", "-f", "/dev/null"]
     init: true
-    # Mount whole project so edits on host are visible inside the container.
-    # node_modules is kept inside the image to avoid host/container ABI mismatch
-    # (host is ubuntu26.04 where playwright won't install; image is jammy).
-    volumes:
-      - .:/app
-      - career-ops-node-modules:/app/node_modules
+    # No bind mounts - data is embedded in the image via COPY
+    # Config files can be edited separately if needed
     environment:
       - NODE_ENV=development
       - PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-      # Forward common API keys if set on host. Empty values are ignored.
+      - CAREER_OPS_ROOT=/app
+      - CAREER_OPS_DATA_DIR=/app/data
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
@@ -29,5 +25,4 @@ services:
     stdin_open: true
     restart: unless-stopped
 
-volumes:
-  career-ops-node-modules:
+volumes: {}

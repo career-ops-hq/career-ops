@@ -38,6 +38,9 @@ RUN set -eux; \
 
 WORKDIR /app
 
+# Copy data files into the image at build time
+COPY data/ /app/data/
+
 # Prime npm deps in a layer so rebuilds stay fast.
 # Pin playwright to the version that matches the base image's bundled chromium.
 COPY package.json package-lock.json* ./

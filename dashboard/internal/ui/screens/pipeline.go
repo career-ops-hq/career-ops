@@ -3074,20 +3074,18 @@ func truncateCells(s string, width int) string {
 
 // truncateRunes truncates a string to at most maxRunes runes, appending "..." if truncated.
 func truncateRunes(s string, maxRunes int) string {
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
-		return s
-	}
-	if maxRunes <= 3 {
-		return string(runes[:maxRunes])
-	}
-	return string(runes[:maxRunes-3]) + "..."
+    runes := []rune(s)
+    if len(runes) <= maxRunes {
+        return s
+    }
+    if maxRunes < 1 {
+        return s
+    }
+    if maxRunes <= 3 {
+        return string(runes[:maxRunes])
+    }
+    return string(runes[:maxRunes-3]) + "..."
 }
-
-func statusLabel(norm string) string {
-	return i18n.Current.StatusLabel(norm)
-}
-
 // overlayDiscardPicker renders the discard reason picker inline at the bottom
 // of the body (Issue 1380). Predicted reasons (from the report) are listed
 // first, followed by the canonical fallback options, with an "Other…" entry
