@@ -26,7 +26,8 @@ const fake = join(dir, 'fake-playwright.mjs');
 writeFileSync(fake, `
 const page = JSON.parse(process.env.FAKE_PAGE);
 const tab = {
-  goto: async () => ({ status: () => page.status }),
+  on: () => {},
+  goto: async () => ({ status: () => page.status, url: () => page.url }),
   waitForTimeout: async () => {},
   url: () => page.url,
   evaluate: async () => page.raw,

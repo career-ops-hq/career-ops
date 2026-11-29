@@ -53,7 +53,7 @@ import { resolveAtsApi, JD_TEXT_API_ATS } from './liveness-api.mjs';
 import { resolveHimalayasPosting, retrieveHimalayasPosting } from './himalayas-posting.mjs';
 import { fetchJdFromPage } from './lib/jd-page-fetch.mjs';
 import { fetchJson } from './providers/_http.mjs';
-import { classifyLiveness, cloudflareInterstitial } from './liveness-core.mjs';
+import { classifyLiveness, cloudflareInterstitial, jobIdToken } from './liveness-core.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
 import { HTML_TAG_RE, stripHtmlComments } from './providers/_html-to-text.mjs';
 import { isWorkModelOnly } from './providers/greenhouse.mjs';
@@ -69,6 +69,10 @@ const CAREER_OPS = getCareerOpsRoot();
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const HYDRATION_WAIT_MS = 2_000;
+// Playwright's error when the page navigated while page.evaluate() ran: a
+// client-side redirect after DOMContentLoaded (careers.ibm.com sends a closed
+// posting to /closedjob about two seconds in) or a page that reloads itself.
+const NAVIGATED_DURING_READ_RE = /Execution context was destroyed|because of a navigation/i;
 const JD_TEXT_CAP = 12_000;     // plenty for a JD; a fraction of a full snapshot
 const DEFAULT_LISTING_MAX = 200;
 const WORKDAY_TIMEOUT_MS = 10_000;
@@ -1222,6 +1226,82 @@ function emitJd(result, maxChars) {
   process.stdout.write(JSON.stringify(emitted));
 }
 
+// liveness-core verdicts that say the posting itself is gone. Its weaker
+// verdicts (expired_body_soft, deadline_passed, listing_page) are left out:
+// a page that left the posting usually meets its redirected-off-posting check
+// first, and where it does not, they are too weak to make a terminal verdict.
+const CLOSED_POSTING_CODES = new Set(['expired_url', 'expired_body']);
+
+/**
+ * Two URLs name the same document when they differ at most in the fragment.
+ * Pure — exported for tests.
+ */
+export function sameDocumentUrl(a, b) {
+  try {
+    const x = new URL(a);
+    const y = new URL(b);
+    x.hash = '';
+    y.hash = '';
+    return x.href === y.href;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a navigation from the posting's page to `toUrl` left the posting.
+ * Pure — exported for tests.
+ *
+ * Only when the path changed and the posting's job id (liveness-core's
+ * jobIdToken) is gone from the new URL. A reload, or a change to the query
+ * alone, stays on the posting; so does a new path that keeps the id (a locale
+ * redirect). Tracking parameters (utm_*) are not read for the id, since their
+ * values are often long digit runs. A posting URL with no recognizable id is
+ * never judged to have been left.
+ */
+export function leftPosting(fromUrl, toUrl) {
+  let from;
+  let to;
+  try {
+    from = new URL(fromUrl);
+    to = new URL(toUrl);
+  } catch {
+    return false;
+  }
+  if (from.origin === to.origin && from.pathname === to.pathname) return false;
+  for (const key of [...from.searchParams.keys()]) {
+    if (/^utm_/i.test(key)) from.searchParams.delete(key);
+  }
+  const id = jobIdToken(from.href);
+  return Boolean(id) && !to.href.toLowerCase().includes(id);
+}
+
+/**
+ * Why the page a posting navigated to on its own cannot be emitted as its JD,
+ * or null when it can. Pure — exported for tests.
+ *
+ * jdFailure() reclassifies only text below the floor, because a full JD may
+ * quote a closure phrase. A page the posting LEFT for (leftPosting()) is
+ * different: a closed posting that redirects client-side (careers.ibm.com
+ * sends it to /closedjob) lands on a closure page long enough to clear the
+ * floor, which would otherwise be emitted as the JD. So that page is checked
+ * whatever its length. A navigation that stays on the posting gets
+ * jdFailure()'s rules alone, so a live JD quoting a closure phrase is not
+ * refused.
+ */
+export function landedPageFailure(postingUrl, result) {
+  if (!leftPosting(postingUrl, result.url)) return null;
+  const verdict = classifyLiveness({
+    requestedUrl: postingUrl,
+    finalUrl: result.url,
+    bodyText: `${result.text}\n${result.bodyText || ''}`,
+  });
+  if (verdict.result === 'expired' && CLOSED_POSTING_CODES.has(verdict.code)) {
+    return { error: `posting is no longer available (${verdict.reason})`, code: 'unavailable', url: result.url };
+  }
+  return null;
+}
+
 /**
  * Shape a listing-mode result: keep visible anchors that look like individual
  * job postings, deduped by resolved URL, capped at `max`. Pure — exported for
@@ -1503,28 +1583,85 @@ async function main() {
       return route.continue();
     });
     const page = await context.newPage();
+    // Every main-frame document response, in order. A same-document
+    // navigation (pushState, a hash change) makes no request, so it never
+    // lands here.
+    const documents = [];
+    page.on('response', (r) => {
+      // frame() throws for a service worker's request; a throw here would
+      // escape as an uncaught exception, so a response it cannot place is
+      // simply not the main document's.
+      try {
+        if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) documents.push(r);
+      } catch { /* not a main-frame document */ }
+    });
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+    // The posting's page: the response goto() returned, after any server
+    // redirects. Not page.url(): a script that redirects before
+    // DOMContentLoaded has already moved the page on when goto() resolves.
+    const postingUrl = response?.url() || page.url();
+    // A document response after goto()'s own is a navigation the page made on
+    // its own: a client-side redirect or a self-reload.
+    const loadedAnotherDocument = () => {
+      const at = response ? documents.lastIndexOf(response) : -1;
+      return at !== -1 && at < documents.length - 1;
+    };
     await page.waitForTimeout(HYDRATION_WAIT_MS); // let SPAs hydrate
 
-    // Belt-and-suspenders: never emit content read from a private final URL.
-    const finalUrl = page.url();
-    const finalGuard = rejectPrivateOrInvalid(finalUrl);
-    if (finalGuard) {
+    // Belt-and-suspenders: never read or emit content from a private final URL.
+    const cannotRead = (finalUrl) => {
+      // A navigation the network refused (DNS, reset, timeout, or a request the
+      // route guard aborted) commits Chromium's own error page. That is a
+      // failed navigation, worth another attempt, not an unsupported URL.
+      if (/^chrome-error:/i.test(finalUrl)) {
+        console.error(JSON.stringify({ error: `navigation error: the page navigated to ${finalUrl}, which failed to load`, code: 'navigation_error' }));
+        process.exitCode = 1;
+        return true;
+      }
+      const finalGuard = rejectPrivateOrInvalid(finalUrl);
+      if (!finalGuard) return false;
       console.error(JSON.stringify({ error: `blocked final URL: ${finalGuard.reason}`, code: finalGuard.code }));
       process.exitCode = 1;
-      return;
+      return true;
+    };
+    let finalUrl = page.url();
+    if (cannotRead(finalUrl)) return;
+    let raw;
+    try {
+      raw = await readDom(page);
+    } catch (err) {
+      // The page navigated mid-read. Read the page it landed on, once; a second
+      // navigation fails as a navigation_error, as before. evaluate() waits for
+      // the new document's context, and the hydration wait lets it render.
+      if (!NAVIGATED_DURING_READ_RE.test(String(err?.message))) throw err;
+      await page.waitForTimeout(HYDRATION_WAIT_MS);
+      finalUrl = page.url();
+      if (cannotRead(finalUrl)) return;
+      raw = await readDom(page);
     }
-    const raw = await readDom(page);
+    // The last document response is the page read only when it is for the URL
+    // now shown: a navigation response that never replaced the page (a 204, a
+    // download) is not the document's, so its status is not either.
+    const lastDocument = documents.at(-1);
+    const documentStatus = lastDocument && sameDocumentUrl(lastDocument.url(), finalUrl)
+      ? lastDocument.status()
+      : (response?.status() ?? 0);
 
     if (mode === 'listing') {
       process.stdout.write(JSON.stringify(normalizeListing(raw.anchors, finalUrl, max)));
     } else {
-      const challenge = challengeFailure({ status: response?.status() ?? 0, pageTitle: raw.pageTitle, url: finalUrl });
-      if (challenge) {
-        console.error(JSON.stringify(challenge));
+      const challenge = challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, url: finalUrl });
+      const result = challenge ? null : normalizeJd(raw, finalUrl, maxChars);
+      // Judged whenever the page loaded another document on its own, whether
+      // that landed during the hydration wait or mid-read, and whatever
+      // history.replaceState() did to its URL since; a navigation that never
+      // replaced the page leaves the URL on the posting, which is never "left".
+      const closed = result && loadedAnotherDocument() ? landedPageFailure(postingUrl, result) : null;
+      if (challenge || closed) {
+        console.error(JSON.stringify(challenge || closed));
         process.exitCode = 1;
       } else {
-        emitJd(normalizeJd(raw, finalUrl, maxChars), maxChars);
+        emitJd(result, maxChars);
       }
     }
   } catch (err) {
