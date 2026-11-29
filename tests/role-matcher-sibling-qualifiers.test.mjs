@@ -139,6 +139,10 @@ try {
   const cases = [
     ['Technical Account Manager', 'Technical Account Manager', true, 'no seniority on either title'],
     ['Senior Technical Account Manager', 'senior technical account manager (Remote)', true, 'same word, any case'],
+    ['Senior Technical Account Manager', 'Sr. Technical Account Manager', true, '"Sr." stands for Senior'],
+    ['Senior Technical Account Manager', 'Snr Technical Account Manager', true, '"Snr" stands for Senior'],
+    ['Junior Data Analyst', 'Jr. Data Analyst', true, '"Jr." stands for Junior'],
+    ['Sr. Technical Account Manager', 'Technical Account Manager', false, '"Sr." on one title only'],
     ['Senior Technical Account Manager', 'Technical Account Manager', false, 'Senior on one title only'],
     ['Customer Success Manager', 'Principal Customer Success Manager', false, 'Principal on one title only'],
     ['Senior Staff Engineer', 'Staff Engineer', false, 'one extra seniority word'],

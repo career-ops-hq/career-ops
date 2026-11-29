@@ -209,14 +209,30 @@ function extractSeniorities(title) {
  * title alone. merge-tracker uses it where the posting URLs cannot tell one
  * opening from two (two different boards), so the title is the only evidence.
  *
+ * An aggregator often abbreviates the employer's title, so "Sr."/"Snr" and
+ * "Jr." count as the words they stand for here. roleFuzzyMatch does not need
+ * this: it never splits on a seniority word stated on one side only.
+ *
  * @param {string} a - First role title.
  * @param {string} b - Second role title.
  * @returns {boolean} True when both titles state the same set of seniority words, or none.
  */
 export function senioritiesAgree(a, b) {
-  const senA = extractSeniorities(a);
-  const senB = extractSeniorities(b);
+  const senA = statedSeniorities(a);
+  const senB = statedSeniorities(b);
   return senA.size === senB.size && [...senA].every(s => senB.has(s));
+}
+
+const SENIORITY_ABBREVIATIONS = new Map([['sr', 'senior'], ['snr', 'senior'], ['jr', 'junior']]);
+
+function statedSeniorities(title) {
+  return new Set(
+    normalizeTitle(title)
+      .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
+      .split(/\s+/)
+      .map(w => SENIORITY_ABBREVIATIONS.get(w) ?? w)
+      .filter(w => SENIORITY_TOKENS.has(w))
+  );
 }
 
 // Short acronyms are invisible to the tokenizer (it drops every word of three

@@ -519,6 +519,43 @@ ok('UNCHANGED: the same seniority on both titles across two boards stays ONE row
   assertMerged(rows, 'one requisition seen on an aggregator, seniority on both titles');
 });
 
+ok('"Sr." on an aggregator and "Senior" on the employer board stay ONE row', () => {
+  const rows = mergeTitledPair(
+    { role: 'Senior Technical Account Manager', url: 'https://boards.greenhouse.io/acme/jobs/7001' },
+    { role: 'Sr. Technical Account Manager', url: 'https://www.linkedin.com/jobs/view/4001' });
+  assertMerged(rows, 'an abbreviated seniority word is the same word');
+});
+
+ok('a row keyed only by its report\'s URL line is kept apart the same way', () => {
+  const env = makeEnv();
+  try {
+    const employer = 'https://boards.greenhouse.io/acme/jobs/7001';
+    writeFileSync(join(env.reportsDir, '1-acme.md'), `# Acme\n**URL:** ${employer}\n`);
+    writeTracker(env, [
+      '| 1 | 2026-06-01 | Acme | Senior Technical Account Manager | 4.0/5 | Evaluated | ❌ | [1](../reports/1-acme.md) | n |  |',
+    ]);
+    addTsv(env, '2-acme.tsv', ['2', '2026-06-03', 'Acme', 'Technical Account Manager', 'Evaluated', '4.1/5', '❌',
+      '[2](reports/2-acme.md)', 'n', 'https://builtin.com/job/technical-account-manager/10000001']);
+    runMerge(env);
+    const rows = trackerRows(env);
+    assert.equal(rows.length, 2, `expected a second row, got ${rows.length} (the addition was folded in)`);
+    assert.ok(rowNumbered(rows, 1).includes('| 4.0/5 |'), 'original score kept');
+  } finally { cleanup(env); }
+});
+
+ok('a row added earlier in the same run is kept apart the same way', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, []);
+    addTsv(env, '1-acme.tsv', ['1', '2026-06-01', 'Acme', 'Senior Technical Account Manager', 'Evaluated', '4.0/5', '❌',
+      '[1](reports/1-acme.md)', 'n', 'https://boards.greenhouse.io/acme/jobs/7001']);
+    addTsv(env, '2-acme.tsv', ['2', '2026-06-03', 'Acme', 'Technical Account Manager', 'Evaluated', '4.1/5', '❌',
+      '[2](reports/2-acme.md)', 'n', 'https://builtin.com/job/technical-account-manager/10000001']);
+    runMerge(env);
+    assert.equal(trackerRows(env).length, 2, 'two postings queued in one run stay two rows');
+  } finally { cleanup(env); }
+});
+
 ok('UNCHANGED: one LinkedIn job id with "Senior" on one title only stays ONE row', () => {
   const rows = mergeTitledPair(
     // Seven digits: a shorter number after a slug reads as a year, not a job id
