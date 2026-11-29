@@ -119,8 +119,12 @@ const DELEGATED_PARTY_RE = /\b(?:vendors?|agenc(?:y|ies)|contractors?|consultanc
 const DELEGATION_RE = /\b(?:commissioned|coordinated|directed|engaged|hired|managed|oversaw|partnered with|supervised)\b/i;
 const EXECUTION_VERBS = 'authored|built|coded|developed|engineered|fine[- ]tuned|implemented|programmed|wrote';
 const DIRECT_AUTHORSHIP_SIGNAL_RE = new RegExp(String.raw`\b(?:${EXECUTION_VERBS})\b`, 'i');
+const TEAM_SUBJECT = String.raw`(?:(?:(?:a|my|our|the)\s+)?teammates?|(?:the|our|my)\s+team)`;
+const PREDICATE_BOUNDARY = new RegExp(
+  String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=(?:${EXECUTION_VERBS})\b)`, 'i',
+);
 const TEAM_SUBJECT_RE = new RegExp(
-  String.raw`^\s*(?:[-*+]\s+)?(?:(?:(?:a|my|our|the)\s+)?teammates?|the team)\s+(?:${EXECUTION_VERBS})\b`, 'i',
+  String.raw`^\s*(?:[-*+]\s+)?${TEAM_SUBJECT}\s+(?:${EXECUTION_VERBS})\b`, 'i',
 );
 const THIRD_PARTY_EXECUTION_RE = new RegExp(
   String.raw`${DELEGATED_PARTY_RE.source}[^.;!?]{0,120}\b(?:which|who|that)\b[^.;!?]{0,120}${DIRECT_AUTHORSHIP_SIGNAL_RE.source}`, 'i',
@@ -1862,7 +1866,9 @@ function attributionTokens(text) {
 export function delegatedAuthorshipClaims(targetText, sourceText) {
   // Both parties can describe their work in one bullet. Keep the subject
   // attached to its own clause whichever order the author uses.
-  const subjectBoundary = /(?:\s*[,;]\s*(?:(?:and|but|while)\s+)?|\s+(?:and|but|while)\s+)(?=(?:I|(?:(?:a|my|our|the)\s+)?teammates?|the team)\s)/i;
+  const subjectBoundary = new RegExp(
+    String.raw`(?:\s*[,;]\s*(?:(?:and|but|while)\s+)?|\s+(?:and|but|while)\s+)(?=(?:I|${TEAM_SUBJECT})\s)`, 'i',
+  );
   const sourceStatements = sourceStatementsOf(sourceText).flatMap(statement => statement.split(subjectBoundary));
   const directSources = sourceStatements
     .filter(statement => DIRECT_AUTHORSHIP_SIGNAL_RE.test(statement))
@@ -1883,8 +1889,9 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
   for (const statement of factStatements(targetText).flatMap(statement => statement.split(subjectBoundary))) {
     // Keeping the third-party attribution is not an authorship escalation.
     if (DELEGATED_PARTY_RE.test(statement) || TEAM_SUBJECT_RE.test(statement)) continue;
-    DIRECT_AUTHORSHIP_CLAIM_RE.lastIndex = 0;
-    for (const match of statement.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)) {
+    // Separate objects only after checking the subject inherited by these predicates.
+    const predicates = statement.split(PREDICATE_BOUNDARY);
+    for (const match of predicates.flatMap(part => [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)])) {
       const value = normalizeFact(`${match[1]} ${match[2]}`);
       const tokens = [...new Set(attributionTokens(match[2]))];
       if (tokens.length < 2) continue;
