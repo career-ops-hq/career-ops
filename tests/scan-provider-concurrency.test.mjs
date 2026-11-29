@@ -37,15 +37,21 @@ const apifyTarget = (n) => ({ name: `Apify search ${n}`, provider: 'apify', _pro
 const greenhouseTarget = (n) => ({ name: `Employer ${n}`, careers_url: `https://boards-api.greenhouse.io/v1/boards/acme${n}/jobs`, _provider: greenhouse });
 
 test('a portals.yml provider_concurrency cap is read and clamped to the global scan cap', () => {
-  const configured = resolveProviderConcurrency({ provider_concurrency: { apify: 5 } });
+  // Fixed fixtures state the global limit they mean: the resolver's default is
+  // SCAN_CONCURRENCY, which is whatever CAREER_OPS_SCAN_CONCURRENCY says.
+  const configured = resolveProviderConcurrency({ provider_concurrency: { apify: 5 } }, { globalLimit: 10 });
   assert.equal(configured.get('apify'), 5);
 
   // A string number is what a hand-written YAML file often produces.
-  assert.equal(resolveProviderConcurrency({ provider_concurrency: { apify: '3' } }).get('apify'), 3);
+  assert.equal(resolveProviderConcurrency({ provider_concurrency: { apify: '3' } }, { globalLimit: 10 }).get('apify'), 3);
 
   // A cap can only narrow the scan: 50 is the global width, not 50.
   assert.equal(resolveProviderConcurrency({ provider_concurrency: { apify: 50 } }, { globalLimit: 10 }).get('apify'), 10);
-  assert.equal(resolveProviderConcurrency({ provider_concurrency: { apify: 80 } }).get('apify'), SCAN_CONCURRENCY);
+  // The default ceiling is the real global width, whatever the environment says.
+  assert.equal(
+    resolveProviderConcurrency({ provider_concurrency: { apify: 80 } }, { globalLimit: SCAN_CONCURRENCY }).get('apify'),
+    Math.min(80, SCAN_CONCURRENCY),
+  );
 });
 
 test('an absent, misshapen or non-numeric cap leaves the scan as it was', () => {
@@ -68,12 +74,13 @@ test('an absent, misshapen or non-numeric cap leaves the scan as it was', () => 
 
 test('every entry of the capped provider shares one fetch pool', () => {
   const targets = [apifyTarget(1), apifyTarget(2), greenhouseTarget(1)];
-  const pool = companyFetchPoolOptions(targets, 10, resolveProviderConcurrency({ provider_concurrency: { apify: 5 } }));
+  const limits = resolveProviderConcurrency({ provider_concurrency: { apify: 5 } }, { globalLimit: 10 });
+  const pool = companyFetchPoolOptions(targets, 10, limits);
 
   // The bucket is the provider, not a hostname: Apify entries carry no
   // careers_url or api URL at all, so a hostname bucket would be empty and
   // every one of them would run at the global width.
-  assert.equal(companyFetchHost(targets[0], resolveProviderConcurrency({ provider_concurrency: { apify: 5 } })), 'provider:apify');
+  assert.equal(companyFetchHost(targets[0], limits), 'provider:apify');
   assert.equal(pool.hostOf(null, 0), 'provider:apify');
   assert.equal(pool.hostOf(null, 1), 'provider:apify');
   assert.equal(pool.hostLimit('provider:apify'), 5);
@@ -84,7 +91,7 @@ test('every entry of the capped provider shares one fetch pool', () => {
 
 test('a capped provider never exceeds its slots, even with a wider global pool', async () => {
   const targets = [...Array.from({ length: 12 }, (_, i) => apifyTarget(i)), greenhouseTarget(1), greenhouseTarget(2)];
-  const limits = resolveProviderConcurrency({ provider_concurrency: { apify: 5 } });
+  const limits = resolveProviderConcurrency({ provider_concurrency: { apify: 5 } }, { globalLimit: 10 });
   const active = { apify: 0, other: 0 };
   const peak = { apify: 0, other: 0 };
   let overlapped = false;

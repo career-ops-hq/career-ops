@@ -80,6 +80,33 @@ test('reads an ISO date string', async () => {
   assert.equal(job.postedAt, FRESH_MS);
 });
 
+test('an offset-free ISO date-time is read as UTC, not the scanner local zone', async () => {
+  items = [item({ datePosted: '2026-11-26T00:30:00' })];
+
+  const job = await onlyJob();
+
+  // Local-zone parsing would make this 2026-11-25 in Asia/Tokyo and drop it.
+  assert.equal(job.postedAt, Date.UTC(2026, 10, 26, 0, 30));
+  assert.equal(buildPostedDateFilter('2026-11-26', null)(job.postedAt), true);
+});
+
+test('an explicit offset is kept as written', () => {
+  assert.equal(parsePostedAt('2026-11-26T00:30:00-05:00'), Date.UTC(2026, 10, 26, 5, 30));
+  assert.equal(parsePostedAt('2026-11-26T00:30:00+09:00'), Date.UTC(2026, 10, 25, 15, 30));
+  assert.equal(parsePostedAt('2026-11-26T00:30:00Z'), Date.UTC(2026, 10, 26, 0, 30));
+});
+
+test('an impossible calendar date stays absent instead of normalizing', async () => {
+  // Date.parse('2026-11-31') is Dec 1 and Date.parse('2026-02-30') is Mar 2.
+  // A normalized date is a real date the filters then act on.
+  for (const value of ['2026-11-31', '2026-02-30', '2025-02-29', '2026-11-31T10:00:00Z']) {
+    items = [item({ datePosted: value })];
+    const job = await onlyJob();
+    assert.equal('postedAt' in job, false, `${value} must not become a real date`);
+  }
+  assert.equal(parsePostedAt('2024-02-29'), Date.UTC(2024, 1, 29));
+});
+
 test('field_map.posted_at overrides the default actor keys', async () => {
   // pubDate would say 2026-11-03; the entry says the actor's own key is the
   // real one. The entry wins.

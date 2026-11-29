@@ -69,6 +69,32 @@ const DEFAULT_POSTED_AT_KEYS = ['postedAt', 'posted_at', 'pubDate', 'datePosted'
 // counter, not a date. Bounding the low end is what keeps `date: 1` from
 // becoming 1970-01-01T00:00:01Z — a posting --since 3 would drop forever.
 const EARLIEST_POSTING_MS = Date.UTC(2000, 0, 1);
+const ISO_DATE_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})/;
+
+function isRealCalendarDate(year, month, day) {
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+// Epoch ms for a date string, or NaN. Two rules keep the same row the same age
+// on every machine, and keep an impossible date from turning into a real one:
+//   - An ISO date-time with no offset is read as UTC. Date.parse() reads it as
+//     the scanner's LOCAL zone, so "2026-11-26T00:30:00" is 2026-11-26 under
+//     UTC and 2026-11-25 under Asia/Tokyo — the same posting passes
+//     --posted-after 2026-11-26 on one machine and fails on the next. Date-only
+//     strings (spec-defined as UTC) and explicit offsets are left alone.
+//   - The calendar date is checked before parsing. Date.parse('2026-11-31')
+//     silently normalizes to Dec 1, and an impossible date must stay undated
+//     rather than become a real posting date the filters then act on.
+function parseDateText(text) {
+  const calendar = ISO_DATE_PREFIX_RE.exec(text);
+  if (calendar && !isRealCalendarDate(Number(calendar[1]), Number(calendar[2]), Number(calendar[3]))) {
+    return NaN;
+  }
+  const hasTime = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(text);
+  const hasOffset = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text);
+  return Date.parse(hasTime && !hasOffset ? `${text.replace(' ', 'T')}Z` : text);
+}
 
 /**
  * Epoch ms for whatever an actor writes in its date field, or undefined when
@@ -96,7 +122,7 @@ export function parsePostedAt(value) {
     if (!text) return undefined;
     // A bare digit string is an epoch, not a year: Date.parse('1795672800000')
     // is NaN, and Date.parse('2026') would invent January 1st.
-    ms = /^\d+(?:\.\d+)?$/.test(text) ? epochToMs(Number(text)) : Date.parse(text);
+    ms = /^\d+(?:\.\d+)?$/.test(text) ? epochToMs(Number(text)) : parseDateText(text);
   }
   if (!Number.isFinite(ms) || ms < EARLIEST_POSTING_MS) return undefined;
   return Math.round(ms);
