@@ -98,6 +98,13 @@ try {
     ['https://www.paylocity.com/careers', 'www.paylocity.com'],
     ['https://www.rippling.com/careers', 'www.rippling.com'],
     ['https://www.workable.com/careers', 'www.workable.com'],
+    // A fully-qualified host with the root-label dot is the same host, so it
+    // still routes to its provider (and an unknown host keeps that dot off the
+    // label). A doubled trailing dot is not an alias and stays in the long tail.
+    ['https://jobs.lever.co./acme/id', 'lever'],
+    ['https://acme.wd5.myworkdayjobs.com./Careers/job/X/R1', 'workday'],
+    ['https://careers.example.com./jobs/1', 'careers.example.com'],
+    ['https://jobs.lever.co../acme/id', 'jobs.lever.co.'],
   ];
   for (const [url, expected] of cases) assert.equal(atsVendorOf(url), expected, url);
   for (const invalid of ['', null, 'not a url', 'file:///tmp/jobs']) assert.equal(atsVendorOf(invalid), null);
@@ -121,6 +128,10 @@ try {
 
   assert.equal(
     atsBoardUrlOf('https://jobs.lever.co/acme/role-id?lever-source=x', 'lever'),
+    'https://jobs.lever.co/acme',
+  );
+  assert.equal(
+    atsBoardUrlOf('https://jobs.lever.co./acme/role-id?lever-source=x', 'lever'),
     'https://jobs.lever.co/acme',
   );
   assert.equal(
@@ -149,6 +160,10 @@ try {
     atsBoardUrlOf('https://acme.careers.hibob.com/jobs/0b1c2d3e-0000-4000-8000-000000000001/apply', 'hibob'),
     'https://acme.careers.hibob.com',
   );
+  assert.equal(
+    atsBoardUrlOf('https://acme.careers.hibob.com./jobs/0b1c2d3e-0000-4000-8000-000000000001/apply', 'hibob'),
+    'https://acme.careers.hibob.com',
+  );
   for (const refused of [
     'http://acme.careers.hibob.com/jobs/1',
     'https://careers.hibob.com/jobs/1',
@@ -159,6 +174,10 @@ try {
   assert.equal(atsBoardUrlOf('http://acme.bamboohr.com/careers/1', 'bamboohr'), 'http://acme.bamboohr.com');
   assert.equal(
     atsBoardUrlOf('https://acme.recruitmentplatform.com/internal/details.html?jobId=4001&jobTitle=Role', 'talentlink'),
+    'https://acme.recruitmentplatform.com/internal',
+  );
+  assert.equal(
+    atsBoardUrlOf('https://acme.recruitmentplatform.com./internal/details.html?jobId=4001&jobTitle=Role', 'talentlink'),
     'https://acme.recruitmentplatform.com/internal',
   );
   assert.equal(
