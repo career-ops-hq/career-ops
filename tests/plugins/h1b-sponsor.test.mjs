@@ -61,6 +61,7 @@ const FIXTURE_RECORDS = [
 const ESC = String.fromCharCode(27);
 const BEL = String.fromCharCode(7);
 const C1_OSC = String.fromCharCode(0x9d);
+const C1_ST = String.fromCharCode(0x9c);
 const ST = ESC + '\\';
 const CRLF = String.fromCharCode(13) + String.fromCharCode(10);
 const EVIL_NAME = `Evil${ESC}[31mRED${ESC}[0m${BEL}Co${CRLF}FORGED  ROW`;
@@ -320,8 +321,10 @@ if (!existsSync(CLEAN_PATH)) {
     const spacedOscCases = [
       ['ESC ] through BEL', `${ESC}]0;forged title here${BEL}hello`],
       ['ESC ] through ST', `${ESC}]0;forged title here${ST}hello`],
+      ['ESC ] through C1 ST', `${ESC}]0;forged title here${C1_ST}hello`],
       ['C1 OSC through BEL', `${C1_OSC}0;forged title here${BEL}hello`],
       ['C1 OSC through ST', `${C1_OSC}0;forged title here${ST}hello`],
+      ['C1 OSC through C1 ST', `${C1_OSC}0;forged title here${C1_ST}hello`],
     ];
     for (const [label, value] of spacedOscCases) {
       const result = cleanForDisplay(value);
