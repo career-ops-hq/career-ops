@@ -2213,7 +2213,7 @@ const SCOPE_VERB_TIERS = new Map([
 // built: an allow_facts entry a user would actually write ("led the migration")
 // can never match a value that still carries its "- " prefix, which would leave
 // the documented escape hatch unusable on any real bulleted CV.
-const LIST_MARKER_RE = /^[\s•‣◦⁃∙*+-]+/u;
+const LIST_MARKER_RE = /^(?:[\s•‣◦⁃∙*+-]|\d+[.)]\s)+/u;
 
 /** Drop a leading list marker so a bullet and a plain sentence read the same. */
 function stripListMarker(statement) {
