@@ -127,6 +127,8 @@ const LANDED_JD_URL = 'https://careers.example.com/en_US/careers/JobDetail?jobId
 // Long enough to clear the 200-character floor, as IBM's closure page does:
 // only the landed-page check can tell it is not a JD.
 const CLOSED_BODY = `Sorry, this job is closed and we are no longer accepting applications.\n\n${'Stay connected by joining our talent network to hear about roles that match your interests. '.repeat(4)}`;
+// Under the 200-character floor, so jdFailure() classifies it.
+const SHORT_CLOSED_BODY = 'Sorry, this job is closed and we are no longer accepting applications.';
 const JD_BODY = `Senior Platform Engineer\n\n${'You will own the infrastructure that runs our payments platform, from provisioning to deployment. '.repeat(5)}`;
 // A sentence liveness-core reads as a closure statement (expired_body), inside
 // a live JD: only "the page stayed on the posting" keeps it from being refused.
@@ -194,6 +196,26 @@ try {
     const r = extract({ navigations: 1, landedStatus: 503 });
     check('a landed 503 page with closure text is not made terminal',
       r.error?.code !== 'unavailable' && r.status === 0, r);
+  }
+  {
+    // A SHORT closure statement (under the 200-character floor) reaches
+    // jdFailure(), which must also see the landed 503: uncertain, so a
+    // retryable empty_text, not a terminal unavailable.
+    const r = extract({ navigations: 1, landedStatus: 503, raw: dom('Closed', SHORT_CLOSED_BODY) });
+    check('a landed 503 page with a short closure statement stays retryable (empty_text)',
+      r.status === 1 && r.error?.code === 'empty_text', r);
+  }
+  {
+    const r = extract({ navigations: 1, raw: dom('Closed', SHORT_CLOSED_BODY) });
+    check('the same short closure page served as a 200 is unavailable',
+      r.status === 1 && r.error?.code === 'unavailable', r);
+  }
+  {
+    // No navigation: the posting's own page keeps jdFailure()'s body-only
+    // judgement, as on main, whatever its status.
+    const r = extract({ status: 503, raw: dom('Closed', SHORT_CLOSED_BODY) });
+    check('a posting page that never navigates is judged as before (503 with a closure statement: unavailable)',
+      r.status === 1 && r.error?.code === 'unavailable' && r.evaluates === 1, r);
   }
   {
     // A landed 404 or 410 is gone, whatever its text says.

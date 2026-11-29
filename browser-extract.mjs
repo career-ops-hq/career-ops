@@ -1189,8 +1189,13 @@ export function challengeFailure({ status = 0, pageTitle = '', url = '' } = {}) 
  * because the "no longer available" banner usually sits in a header or footer
  * that readDom() strips — so the unstripped body is checked too. A result at or
  * above the floor is never reclassified: a full JD may quote such a phrase.
+ *
+ * `status` is the HTTP status of a document the page navigated to on its
+ * own, when there is one: then a 403/429/503 or other 5xx stays uncertain
+ * (`empty_text`) whatever the body says, and a 404/410 is gone. Without it
+ * (0) the page is judged by its body alone, as it always has been.
  */
-export function jdFailure(result, maxChars) {
+export function jdFailure(result, maxChars, status = 0) {
   const floor = Math.min(MIN_JD_TEXT_CHARS, maxChars);
   if (result.text.length >= floor) return null;
   // The shared liveness classifier, not a second phrase list. Only its
@@ -1198,11 +1203,12 @@ export function jdFailure(result, maxChars) {
   // page that has not rendered yet looks like (liveness-browser treats it the
   // same way), so it stays empty_text and remains worth retrying.
   const verdict = classifyLiveness({
+    status,
     requestedUrl: result.url,
     finalUrl: result.url,
     bodyText: `${result.text}\n${result.bodyText || ''}`,
   });
-  if (verdict.result === 'expired' && (verdict.code === 'expired_body' || verdict.code === 'expired_body_soft')) {
+  if (verdict.result === 'expired' && (verdict.code === 'http_gone' || verdict.code === 'expired_body' || verdict.code === 'expired_body_soft')) {
     return { error: `posting is no longer available (${verdict.reason})`, code: 'unavailable', url: result.url };
   }
   return {
@@ -1213,8 +1219,8 @@ export function jdFailure(result, maxChars) {
   };
 }
 
-function emitJd(result, maxChars) {
-  const failure = jdFailure(result, maxChars);
+function emitJd(result, maxChars, status = 0) {
+  const failure = jdFailure(result, maxChars, status);
   if (failure) {
     console.error(JSON.stringify(failure));
     process.exitCode = 1;
@@ -1676,7 +1682,9 @@ async function main() {
         console.error(JSON.stringify(challenge || closed));
         process.exitCode = 1;
       } else {
-        emitJd(result, maxChars);
+        // The landed document's status, only for a document the page loaded
+        // on its own: the posting's own page keeps its body-only judgement.
+        emitJd(result, maxChars, loadedAnotherDocument ? documentStatus : 0);
       }
     }
   } catch (err) {
