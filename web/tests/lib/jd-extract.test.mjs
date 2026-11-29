@@ -251,6 +251,11 @@ test("docxXmlToText: paragraph structure becomes line breaks", () => {
   assert.equal(docxXmlToText(xml), "Senior AI Engineer\nRequirements:\n5 years Python\nKubernetes");
 });
 
+test("docxXmlToText: a carriage return (<w:cr/>) is a line break, like <w:br/>", () => {
+  const xml = "<w:p><w:r><w:t>Experience required</w:t><w:cr/><w:t>Remote work</w:t><w:br/><w:t>Montreal</w:t></w:r></w:p>";
+  assert.equal(docxXmlToText(xml), "Experience required\nRemote work\nMontreal");
+});
+
 test("docxXmlToText: breaks, tabs, table cells and entities", () => {
   const xml =
     "<w:p><w:r><w:t>R&amp;D</w:t><w:br/><w:t>Pay:</w:t><w:tab/><w:t>&#163;80k</w:t></w:r></w:p>" +
@@ -326,8 +331,12 @@ test("docxXmlToText: tab stop settings and a text box's fallback copy are not te
 test("docxXmlToText: stops at maxChars instead of building the whole text", () => {
   assert.equal(docxXmlToText(wordXml(["abcdef"]), { maxChars: 5 }), null);
   assert.equal(docxXmlToText(wordXml(["abcde"]), { maxChars: 6 }), "abcde");
-  // Millions of one-character runs: refused as soon as the text passes the cap.
-  const xml = "<w:r><w:t>x</w:t></w:r>".repeat(1_000_000);
+  // Hundreds of thousands of one-character runs: refused as soon as the text
+  // passes the cap. Kept under the XML size limit, which gives the same
+  // message, so the refusal comes from the text cap and not from readZipEntry.
+  const xml = "<w:t>x</w:t>".repeat(MAX_JD_CHARS * 2 + 1);
+  assert.ok(Buffer.byteLength(xml) < MAX_DOCX_XML_BYTES, `${Buffer.byteLength(xml)} bytes`);
+  assert.equal(docxXmlToText(xml, { maxChars: MAX_JD_CHARS * 2 }), null);
   const { value, ms } = elapsed(() => extractDocx(zip([["word/document.xml", xml]])));
   assert.equal(value.ok, false);
   assert.match(value.error, /too long to store/);

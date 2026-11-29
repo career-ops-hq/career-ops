@@ -192,17 +192,18 @@ function decodeXmlEntities(s) {
 }
 
 /**
- * The text of a run (`<w:t>`), the two inline breaks, the three closing tags
+ * The text of a run (`<w:t>`), the inline tab and breaks (`<w:cr/>` is a
+ * line break like `<w:br/>`), the three closing tags
  * that carry structure, and the two containers whose contents are not text:
  * `<w:tabs>` (tab stop settings, each one a `<w:tab>`) and `<mc:Fallback>`
  * (a second copy of a text box for older readers). Each alternative stops at
  * the next "<" or ">", so a document full of unclosed tags is still read in
  * linear time.
  */
-const DOCX_TOKEN = /<w:t(?:\s[^<>]*)?>([^<]*)<\/w:t>|<w:(tab|br)\b[^<>]*>|<\/w:(p|tc|tr)>|<(\/?)(w:tabs|mc:Fallback)\b([^<>]*)>/g;
+const DOCX_TOKEN = /<w:t(?:\s[^<>]*)?>([^<]*)<\/w:t>|<w:(tab|br|cr)\b[^<>]*>|<\/w:(p|tc|tr)>|<(\/?)(w:tabs|mc:Fallback)\b([^<>]*)>/g;
 
 /** What each structural token contributes to the plain text. */
-const DOCX_SEPARATOR = { tab: "\t", br: "\n", p: "\n", tc: "\t", tr: "\n" };
+const DOCX_SEPARATOR = { tab: "\t", br: "\n", cr: "\n", p: "\n", tc: "\t", tr: "\n" };
 
 /**
  * WordprocessingML -> plain text.
