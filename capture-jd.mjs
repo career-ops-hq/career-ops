@@ -413,7 +413,10 @@ function pastedBody({ company, role, date, text }) {
 /**
  * Archive a pasted JD under jds/ and, unless `pipeline` is false, record it as
  * one Pending `local:jds/…` row. The same text twice resolves to the same file
- * and the same row, so pasting it again changes nothing.
+ * and the same row, so pasting it again changes nothing. Evaluate (`pipeline:
+ * false`) and Add to pipeline come in either order: the later one finds the
+ * earlier one's archive by the text's identity, under the same lock, and Add
+ * appends the row only when no row cites that archive yet.
  */
 async function capturePasted(input) {
   if (input.url !== undefined && input.url !== null && String(input.url).trim() !== '') {

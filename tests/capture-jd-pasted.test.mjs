@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, symlinkSync, existsSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -217,6 +218,98 @@ test('Evaluate (pipeline: false) archives without an Inbox row, and a later Add 
   assert.equal(later.appended, true);
   assert.equal(later.reference, evaluated.reference, 'found by identity, not re-dated');
   assert.equal(jds(root).length, 1);
+});
+
+// --- Evaluate and Add to pipeline, in either order -----------------------------
+// Evaluate archives without a row; Add to pipeline writes the row. Each is keyed
+// on the text, under the pipeline lock, so the order never matters: one archive
+// and at most one Pending row, however often or however interleaved.
+
+const archive = (root, result) => readFileSync(path.join(root, 'jds', result.reference.slice(JD_REF_PREFIX.length)), 'utf-8');
+
+test('Evaluate, then Add to pipeline: the missing row is written once, citing the archive Evaluate made', async () => {
+  const root = scratch();
+  const evaluated = await paste(root, { pipeline: false, company: '', role: '' });
+  const bytes = archive(root, evaluated);
+  const evaluatedAgain = await paste(root, { pipeline: false, date: '2026-11-21' });
+  assert.equal(evaluatedAgain.reference, evaluated.reference, 'a repeated Evaluate reuses the archive');
+  assert.equal(evaluatedAgain.archived, false);
+  assert.deepEqual(rows(root), []);
+
+  const added = await paste(root, { date: '2026-11-22' });
+  assert.equal(added.appended, true);
+  assert.equal(added.duplicate, false);
+  assert.equal(added.archived, false, 'the archive Evaluate wrote is reused, not rewritten');
+  assert.equal(added.reference, evaluated.reference);
+  assert.deepEqual(rows(root), [`- [ ] ${evaluated.reference} | Fixture Labs | Senior Platform Engineer`]);
+
+  const addedAgain = await paste(root, { date: '2026-11-23' });
+  assert.equal(addedAgain.appended, false);
+  assert.equal(addedAgain.duplicate, true);
+  const evaluatedLast = await paste(root, { pipeline: false, date: '2026-11-24' });
+  assert.equal(evaluatedLast.reference, evaluated.reference);
+  assert.equal(rows(root).length, 1);
+  assert.deepEqual(jds(root), [evaluated.reference.slice(JD_REF_PREFIX.length)]);
+  assert.equal(archive(root, evaluated), bytes, 'the archive bytes never change');
+});
+
+test('Add to pipeline, then Evaluate: Evaluate cites the same archive and leaves the row alone', async () => {
+  const root = scratch();
+  const added = await paste(root);
+  const pipeline = readPipeline(root);
+  const bytes = archive(root, added);
+  for (const date of ['2026-11-21', '2026-11-22']) {
+    const evaluated = await paste(root, { pipeline: false, date });
+    assert.equal(evaluated.ok, true);
+    assert.equal(evaluated.reference, added.reference);
+    assert.equal(evaluated.archived, false);
+    assert.equal(evaluated.appended, false);
+  }
+  const addedAgain = await paste(root, { date: '2026-11-23' });
+  assert.equal(addedAgain.duplicate, true);
+  assert.equal(readPipeline(root), pipeline);
+  assert.equal(jds(root).length, 1);
+  assert.equal(archive(root, added), bytes);
+});
+
+test('once the evaluation checks the row off, Add to pipeline and Evaluate are still duplicates', async () => {
+  // How the evaluation leaves the row: checked, or checked with its report number.
+  for (const done of [(ref) => `- [x] ${ref} | Fixture Labs`, (ref) => `- [x] #012 | ${ref} | Fixture Labs | 4.1/5`]) {
+    const root = scratch();
+    const added = await paste(root);
+    writeFileSync(path.join(root, 'data', 'pipeline.md'), readPipeline(root).replace(/^- \[ \] .*$/m, done(added.reference)));
+    const pipeline = readPipeline(root);
+    const again = await paste(root, { date: '2026-11-25' });
+    assert.equal(again.duplicate, true);
+    assert.equal(again.appended, false);
+    assert.equal((await paste(root, { pipeline: false })).reference, added.reference);
+    assert.equal(readPipeline(root), pipeline, 'no second, Pending row for an evaluated posting');
+    assert.equal(jds(root).length, 1);
+  }
+});
+
+test('Evaluate and Add to pipeline sent together, from separate processes, still make one archive and one row', async () => {
+  // The web runs each capture in its own child process, so the race to guard
+  // against is between processes; only the pipeline lock orders them.
+  const root = scratch();
+  const writer = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'capture-jd.mjs')).href;
+  const run = (extra) => new Promise((resolve, reject) => {
+    const code = `import { captureJd } from ${JSON.stringify(writer)};
+      const r = await captureJd(${JSON.stringify({ source: 'pasted', text: JD, company: 'Fixture Labs', dataRoot: root, date: '2026-11-20', ...extra })});
+      process.stdout.write(JSON.stringify(r));`;
+    execFile(process.execPath, ['--input-type=module', '-e', code], { timeout: 60_000 }, (error, stdout, stderr) => {
+      if (error) reject(new Error(`${error.message}\n${stderr}`));
+      else resolve(JSON.parse(stdout));
+    });
+  });
+  const results = await Promise.all([{ pipeline: false }, {}, { pipeline: false }, {}, {}, { pipeline: false }].map(run));
+  assert.ok(results.every((r) => r.ok), JSON.stringify(results));
+  assert.equal(new Set(results.map((r) => r.reference)).size, 1);
+  assert.equal(results.filter((r) => r.appended).length, 1, 'one Add appended; the others were duplicates');
+  assert.equal(results.filter((r) => r.archived).length, 1, 'one request wrote the archive; the others reused it');
+  assert.equal(rows(root).length, 1);
+  assert.equal(jds(root).length, 1);
+  assert.equal(existsSync(path.join(root, 'data', 'pipeline.md.lock')), false, 'the lock is released');
 });
 
 test('labels cannot break the pipeline table or the capture header', async () => {

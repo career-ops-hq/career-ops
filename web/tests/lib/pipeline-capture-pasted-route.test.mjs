@@ -105,6 +105,55 @@ test("Evaluate's capture (pipeline: false) archives without an Inbox row", async
   assert.ok(jds().includes(data.reference.slice("local:jds/".length)));
 });
 
+// Either order, repeated, and sent together: the route runs each capture in its
+// own process, so this is the same race the Add job form can cause.
+const rowsFor = (reference) => pipeline().split("\n").filter((line) => /^- \[[ xX!]\]/.test(line) && line.includes(reference));
+
+test("Evaluate, then Add to pipeline: one archive and one Pending row, however often either is sent", async () => {
+  const jdsBefore = jds().length;
+  const evaluated = await (await post({ source: "pasted", text: jd(5), pipeline: false })).json();
+  const evaluatedAgain = await (await post({ source: "pasted", text: jd(5), pipeline: false })).json();
+  assert.equal(evaluatedAgain.reference, evaluated.reference);
+  assert.equal(evaluatedAgain.archived, false);
+  assert.deepEqual(rowsFor(evaluated.reference), []);
+
+  const added = await (await post({ source: "pasted", text: jd(5), company: "Acme" })).json();
+  assert.equal(added.appended, true);
+  assert.equal(added.archived, false, "Evaluate's archive is reused");
+  assert.equal(added.reference, evaluated.reference);
+  const addedAgain = await (await post({ source: "pasted", text: jd(5) })).json();
+  assert.equal(addedAgain.duplicate, true);
+  await post({ source: "pasted", text: jd(5), pipeline: false });
+  assert.deepEqual(rowsFor(evaluated.reference), [`- [ ] ${evaluated.reference} | Acme`]);
+  assert.equal(jds().length, jdsBefore + 1);
+});
+
+test("Add to pipeline, then Evaluate: Evaluate cites the row's archive and adds nothing", async () => {
+  const jdsBefore = jds().length;
+  const added = await (await post({ source: "pasted", text: jd(6), role: "Backend Engineer" })).json();
+  const after = pipeline();
+  for (let i = 0; i < 2; i++) {
+    const evaluated = await (await post({ source: "pasted", text: jd(6), pipeline: false })).json();
+    assert.equal(evaluated.reference, added.reference);
+    assert.equal(evaluated.archived, false);
+    assert.equal(evaluated.appended, false);
+  }
+  assert.equal((await (await post({ source: "pasted", text: jd(6) })).json()).duplicate, true);
+  assert.equal(pipeline(), after);
+  assert.equal(jds().length, jdsBefore + 1);
+});
+
+test("Evaluate and Add to pipeline sent at once still make one archive and one row", async () => {
+  const jdsBefore = jds().length;
+  const answers = await Promise.all([false, true, false, true, true].map(async (pipeline) => (await post({ source: "pasted", text: jd(7), pipeline })).json()));
+  assert.ok(answers.every((a) => a.ok), JSON.stringify(answers));
+  assert.equal(new Set(answers.map((a) => a.reference)).size, 1);
+  assert.equal(answers.filter((a) => a.appended).length, 1);
+  assert.equal(answers.filter((a) => a.archived).length, 1);
+  assert.equal(rowsFor(answers[0].reference).length, 1);
+  assert.equal(jds().length, jdsBefore + 1);
+});
+
 test("a refused paste is a 400 with the user-facing reason, and writes nothing", async () => {
   const before = { pipeline: pipeline(), jds: jds().length };
   for (const [body, message] of [

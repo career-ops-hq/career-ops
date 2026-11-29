@@ -105,14 +105,37 @@ test("Paste text: keyboard tabs, validation with focus, Add to pipeline and Eval
   assert.equal(captures.at(-1).pipeline, false);
   assert.equal(fs.readFileSync(pipelinePath, "utf8"), added, "Evaluate adds no Inbox row");
 
+  // Add to pipeline after Evaluate: the missing row, citing Evaluate's archive.
+  const status = (hasText) => panel.getByRole("status").filter({ hasText }).waitFor();
+  await text.fill(JD(2));
+  await add.click();
+  await status("Added to pipeline — not evaluated, job description saved.");
+  const rowsFor = (reference) => fs.readFileSync(pipelinePath, "utf8").split("\n").filter((line) => line.includes(reference));
+  assert.deepEqual(rowsFor(runs[0].input), [`- [ ] ${runs[0].input}`]);
+  assert.equal(jds().length, 2, "no second archive");
+  await text.fill(JD(2));
+  await add.click();
+  await status("That job description is already in your pipeline — nothing changed.");
+  assert.equal(rowsFor(runs[0].input).length, 1);
+
+  // Evaluate after Add to pipeline: the run cites the row's archive, nothing is added.
+  const withRows = fs.readFileSync(pipelinePath, "utf8");
+  const firstRef = row.split(" | ")[0].replace(/^- \[ \] /, "");
+  await text.fill(JD(1));
+  await evaluate.click();
+  while (runs.length < 2 && Date.now() - start < 30_000) await page.waitForTimeout(50);
+  assert.equal(runs[1].input, firstRef);
+  assert.equal(fs.readFileSync(pipelinePath, "utf8"), withRows);
+  assert.equal(jds().length, 2);
+
   // Back to Link with ArrowLeft: the URL flow is the one it always was.
   await pasteTab.focus();
   await page.keyboard.press("ArrowLeft");
   assert.equal(await linkTab.getAttribute("aria-selected"), "true");
   await page.getByPlaceholder("Paste a job URL to evaluate…").fill("https://example.com/fixture-url");
   await page.getByRole("tabpanel", { name: "Link" }).getByRole("button", { name: "Evaluate", exact: true }).click();
-  while (runs.length < 2 && Date.now() - start < 30_000) await page.waitForTimeout(50);
-  assert.equal(runs[1].input, "https://example.com/fixture-url");
+  while (runs.length < 3 && Date.now() - start < 45_000) await page.waitForTimeout(50);
+  assert.equal(runs[2].input, "https://example.com/fixture-url");
 
   assert.deepEqual(errors, []);
 });
