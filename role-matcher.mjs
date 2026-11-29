@@ -202,6 +202,23 @@ function extractSeniorities(title) {
   );
 }
 
+/**
+ * Check whether two titles state the same seniority words.
+ *
+ * Stricter than roleFuzzyMatch, which lets "Senior" or "Principal" stand on one
+ * title alone. merge-tracker uses it where the posting URLs cannot tell one
+ * opening from two (two different boards), so the title is the only evidence.
+ *
+ * @param {string} a - First role title.
+ * @param {string} b - Second role title.
+ * @returns {boolean} True when both titles state the same set of seniority words, or none.
+ */
+export function senioritiesAgree(a, b) {
+  const senA = extractSeniorities(a);
+  const senB = extractSeniorities(b);
+  return senA.size === senB.size && [...senA].every(s => senB.has(s));
+}
+
 // Short acronyms are invisible to the tokenizer (it drops every word of three
 // letters or fewer except SHORT_SPECIALTY), so "Enterprise Account Executive -
 // DNB" and "Enterprise Account Executive - FSI" tokenize identically. Read them
