@@ -63,8 +63,13 @@ process.stdin.on("end", async () => {
     });
     let out = "";
     let err = "";
-    child.stdout.on("data", (d: Buffer) => (out += d.toString()));
-    child.stderr.on("data", (d: Buffer) => (err += d.toString()));
+    // Decoded by the stream, not chunk by chunk: an archive name or a label
+    // can be non-ASCII, and a chunk boundary inside one character would turn
+    // it into U+FFFD and the reference into one that names no file.
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d: string) => (out += d));
+    child.stderr.on("data", (d: string) => (err += d));
     child.on("error", (e) => resolve({ ok: false, error: e instanceof Error ? e.message : "spawn failed" }));
     child.on("close", (code, signal) => resolve(captureWriterResult(out, err, { code, signal }) as CaptureResult));
     // A child that dies before reading stdin (a failed import, say) makes a

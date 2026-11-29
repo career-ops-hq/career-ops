@@ -286,11 +286,14 @@ export function normalizePastedText(text) {
  * in the browser before a request is sent (a parity test keeps the two equal).
  *
  * @param {unknown} text
- * @returns {{ok: true, text: string} | {ok: false, reason: 'empty'|'too-short'|'too-long', error: string}}
+ * @returns {{ok: true, text: string} | {ok: false, reason: 'empty'|'not-text'|'too-short'|'too-long', error: string}}
  */
 export function validatePastedText(text) {
   const t = typeof text === 'string' ? normalizePastedText(text) : '';
   if (!t) return { ok: false, reason: 'empty', error: 'Paste the job description first.' };
+  // jd-local.mjs refuses an archive with a NUL as not text, so one saved here
+  // could never be evaluated.
+  if (t.includes('\u0000')) return { ok: false, reason: 'not-text', error: "That text contains a NUL character, so it can't be saved as a job description. Copy the posting again and paste it here." };
   if (t.length < MIN_PASTED_JD_CHARS) {
     return { ok: false, reason: 'too-short', error: `That is only ${t.length} characters. Paste the whole posting, not just the title.` };
   }

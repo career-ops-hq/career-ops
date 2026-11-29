@@ -68,6 +68,14 @@ test('validatePastedText refuses empty, short and oversized text with distinct r
   assert.equal(validatePastedText('x'.repeat(MAX_PASTED_JD_CHARS)).ok, true, 'the ceiling itself is accepted');
 });
 
+test('validatePastedText refuses a NUL, which the evaluation reader would refuse as not text', () => {
+  const withNul = `${JD.slice(0, 250)}\u0000${JD.slice(250)}`;
+  const refused = validatePastedText(withNul);
+  assert.equal(refused.reason, 'not-text');
+  assert.match(refused.error, /NUL character/);
+  assert.equal(validatePastedText(JD).ok, true, 'the same text without it is accepted');
+});
+
 test('validatePastedText counts the trimmed text, so padding cannot reach the floor', () => {
   const padded = `${' '.repeat(500)}Engineer${'\n'.repeat(500)}`;
   assert.equal(validatePastedText(padded).reason, 'too-short');
@@ -76,7 +84,7 @@ test('validatePastedText counts the trimmed text, so padding cannot reach the fl
 test('a refused paste writes nothing and starts nothing', async () => {
   const root = scratch();
   const before = readPipeline(root);
-  for (const text of ['', 'Staff Engineer', 'x'.repeat(MAX_PASTED_JD_CHARS + 1)]) {
+  for (const text of ['', 'Staff Engineer', 'x'.repeat(MAX_PASTED_JD_CHARS + 1), `${JD}\u0000`]) {
     const result = await captureJd({ source: 'pasted', text, dataRoot: root, date: '2026-11-20' });
     assert.equal(result.ok, false);
     assert.ok(result.reason);

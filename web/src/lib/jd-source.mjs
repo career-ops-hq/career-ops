@@ -91,11 +91,12 @@ export function jdRefPath(ref) {
  * one that counts; these messages are the same words, kept equal by a test.
  *
  * @param {unknown} text
- * @returns {{ok: true, text: string} | {ok: false, reason: "empty" | "too-short" | "too-long", error: string}}
+ * @returns {{ok: true, text: string} | {ok: false, reason: "empty" | "not-text" | "too-short" | "too-long", error: string}}
  */
 export function validateJdText(text) {
   const t = typeof text === "string" ? text.replace(/\r\n?/g, "\n").trim() : "";
   if (!t) return { ok: false, reason: "empty", error: "Paste the job description first." };
+  if (t.includes("\u0000")) return { ok: false, reason: "not-text", error: "That text contains a NUL character, so it can't be saved as a job description. Copy the posting again and paste it here." };
   if (t.length < MIN_JD_CHARS) {
     return { ok: false, reason: "too-short", error: `That is only ${t.length} characters. Paste the whole posting, not just the title.` };
   }

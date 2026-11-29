@@ -40,7 +40,7 @@ export function tabForKey(current, key) {
  *
  * @param {{ text: string, company?: string, role?: string, evaluate: boolean }} args
  * @returns {{ ok: true, body: { source: "pasted", text: string, company: string, role: string, pipeline: boolean } }
- *   | { ok: false, reason: "empty" | "too-short" | "too-long", error: string }}
+ *   | { ok: false, reason: "empty" | "not-text" | "too-short" | "too-long", error: string }}
  */
 export function pasteCaptureRequest({ text, company = "", role = "", evaluate }) {
   const checked = validateJdText(text);

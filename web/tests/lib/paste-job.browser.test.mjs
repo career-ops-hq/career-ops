@@ -89,7 +89,8 @@ test("Paste text: keyboard tabs, validation with focus, Add to pipeline and Eval
   const added = fs.readFileSync(pipelinePath, "utf8");
   const row = added.split("\n").find((line) => line.includes("Fixture Paste Co"));
   assert.match(row ?? "", /^- \[ \] local:jds\/\S+\.md \| Fixture Paste Co \| Platform Engineer$/);
-  assert.ok(added.startsWith(before.trimEnd().split("\n")[0]), "existing rows are kept");
+  const addedLines = new Set(added.split("\n"));
+  for (const line of before.split("\n").filter((l) => l.trim())) assert.ok(addedLines.has(line), `kept: ${line}`);
   assert.equal(jds().length, 1);
   assert.deepEqual(runs, []);
 

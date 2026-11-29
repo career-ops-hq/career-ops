@@ -83,7 +83,8 @@ test("limits and prefix match the core writer", () => {
 
 test("validateJdText answers exactly as the core's validatePastedText", () => {
   const samples = ["", "  \n ", "Senior Engineer", "a".repeat(MIN_JD_CHARS - 1), "a".repeat(MIN_JD_CHARS),
-    ` \r\n${"b".repeat(400)}\r\n `, "c".repeat(MAX_JD_CHARS), "c".repeat(MAX_JD_CHARS + 1), undefined, 7];
+    ` \r\n${"b".repeat(400)}\r\n `, "c".repeat(MAX_JD_CHARS), "c".repeat(MAX_JD_CHARS + 1), undefined, 7,
+    `${"d".repeat(300)}\u0000${"d".repeat(300)}`, "\u0000", `${"e".repeat(MIN_JD_CHARS)}\u0000`];
   for (const sample of samples) {
     assert.deepEqual(validateJdText(sample), core.validatePastedText(sample), String(sample).slice(0, 30));
   }
