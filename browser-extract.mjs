@@ -1226,11 +1226,12 @@ function emitJd(result, maxChars) {
   process.stdout.write(JSON.stringify(emitted));
 }
 
-// liveness-core verdicts that say the posting itself is gone. Its weaker
+// liveness-core verdicts that say the posting itself is gone: a landed 404 or
+// 410, a closure URL, a closure statement. Its weaker
 // verdicts (expired_body_soft, deadline_passed, listing_page) are left out:
 // a page that left the posting usually meets its redirected-off-posting check
 // first, and where it does not, they are too weak to make a terminal verdict.
-const CLOSED_POSTING_CODES = new Set(['expired_url', 'expired_body']);
+const CLOSED_POSTING_CODES = new Set(['http_gone', 'expired_url', 'expired_body']);
 
 /**
  * Two URLs name the same document when they differ at most in the fragment.
@@ -1294,9 +1295,12 @@ export function leftPosting(fromUrl, toUrl) {
  * jdFailure()'s rules alone, so a live JD quoting a closure phrase is not
  * refused.
  */
-export function landedPageFailure(postingUrl, result) {
+export function landedPageFailure(postingUrl, result, status = 0) {
   if (!leftPosting(postingUrl, result.url)) return null;
+  // The landed document's own HTTP status: a 403/429/503 or other 5xx page
+  // is uncertain whatever its text, a 404/410 is gone.
   const verdict = classifyLiveness({
+    status,
     requestedUrl: postingUrl,
     finalUrl: result.url,
     bodyText: `${result.text}\n${result.bodyText || ''}`,
@@ -1589,13 +1593,16 @@ async function main() {
     });
     const page = await context.newPage();
     // The response of the document the main frame shows. Main-frame document
-    // responses are collected as they arrive; when the frame then navigates,
-    // the newest response for its URL is the document it committed. A
-    // navigation response that never replaced the page (a 204, a download)
-    // is never committed, and a same-document navigation (pushState,
-    // replaceState, a hash change) has no response of its own, so the
-    // committed document stays the one it was.
+    // responses are collected as they arrive. Chromium's order for a new
+    // document is: its response, 'framenavigated' to its URL, then any
+    // replaceState() rewrite (another 'framenavigated', with no response),
+    // then 'domcontentloaded'. So the newest response matching the URL at a
+    // 'framenavigated' is the candidate, and it becomes the committed document
+    // at 'domcontentloaded', which only a new document fires. A response that
+    // never replaced the page (a 204, a download), even at the posting's own
+    // URL and followed by a hash change, never reaches 'domcontentloaded'.
     const documents = [];
+    let candidate = null;
     let committed = null;
     page.on('response', (r) => {
       // frame() throws for a service worker's request; a throw here would
@@ -1608,7 +1615,10 @@ async function main() {
     page.on('framenavigated', (frame) => {
       if (frame !== page.mainFrame()) return;
       const shown = frame.url();
-      committed = documents.findLast((r) => sameDocumentUrl(r.url(), shown)) ?? committed;
+      candidate = documents.findLast((r) => sameDocumentUrl(r.url(), shown)) ?? candidate;
+    });
+    page.on('domcontentloaded', () => {
+      if (candidate) committed = candidate;
     });
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
     // The posting's page: the response goto() returned, after any server
@@ -1661,7 +1671,7 @@ async function main() {
       // Judged whenever the page loaded another document on its own, whether
       // that landed during the hydration wait or mid-read, and whatever
       // history.replaceState() did to its URL since.
-      const closed = result && loadedAnotherDocument ? landedPageFailure(postingUrl, result) : null;
+      const closed = result && loadedAnotherDocument ? landedPageFailure(postingUrl, result, documentStatus) : null;
       if (challenge || closed) {
         console.error(JSON.stringify(challenge || closed));
         process.exitCode = 1;

@@ -43,10 +43,13 @@ const page = JSON.parse(process.env.FAKE_PAGE);
 let url = page.url;
 let calls = 0;
 let hydrated = false;
-const listeners = { response: [], framenavigated: [] };
+const listeners = { response: [], framenavigated: [], domcontentloaded: [] };
 const mainFrame = { url: () => url };
-// Chromium's order: a document's response, then the frame navigates to it.
+// Chromium's order for a new document: its response, 'framenavigated' to it,
+// any replaceState() rewrite, then 'domcontentloaded'. A same-document
+// navigation fires 'framenavigated' alone.
 const navigated = () => { for (const fn of listeners.framenavigated) fn(mainFrame); };
+const loaded = () => { for (const fn of listeners.domcontentloaded) fn(); };
 const respond = (status, responseUrl) => {
   const r = {
     status: () => status,
@@ -64,6 +67,7 @@ const land = () => {
   // The landed page rewrites its own URL with history.replaceState(): a
   // same-document navigation, with no response of its own.
   if (page.replaceStateTo) { url = page.replaceStateTo; navigated(); }
+  loaded();
 };
 const tab = {
   on: (event, fn) => { if (listeners[event]) listeners[event].push(fn); },
@@ -72,11 +76,12 @@ const tab = {
   goto: async () => {
     const own = respond(page.status, page.url);
     navigated();
+    loaded();
     // A script redirect that commits before DOMContentLoaded: goto() resolves
     // on the landed page but still returns the posting's response.
     if (page.redirectBeforeGotoResolves) land();
     if (page.nonCommitting) {
-      respond(page.nonCommitting.status, page.nonCommitting.url);
+      respond(page.nonCommitting.status, page.nonCommitting.url || page.url);
       // Then a same-document navigation (a hash change): the frame navigates,
       // but the document it shows is still the posting's.
       url = page.url + '#apply';
@@ -184,6 +189,19 @@ try {
       r.status === 1 && r.error?.code === 'unavailable', r);
   }
   {
+    // The landed document's own status reaches the liveness check: a 503
+    // closure-worded page is uncertain (access blocked), not a verdict.
+    const r = extract({ navigations: 1, landedStatus: 503 });
+    check('a landed 503 page with closure text is not made terminal',
+      r.error?.code !== 'unavailable' && r.status === 0, r);
+  }
+  {
+    // A landed 404 or 410 is gone, whatever its text says.
+    const r = extract({ navigations: 1, landedStatus: 404, raw: dom('Page not found', `We could not find that page.\n\n${'Browse our open roles or search by team, location and level to find your next role. '.repeat(4)}`) });
+    check('a landed 404 page the posting left for fails as unavailable',
+      r.status === 1 && r.error?.code === 'unavailable' && /HTTP 404/.test(r.error.error), r);
+  }
+  {
     // Left the posting (new path, id gone) but no closure statement on the
     // page: not enough for a terminal verdict, so it is emitted as main does.
     const r = extract({ navigations: 1, raw: dom('Senior Platform Engineer', JD_BODY) });
@@ -258,6 +276,14 @@ try {
     // navigate.
     const r = extract({ nonCommitting: { status: 403, url: 'https://careers.example.com/download/12345.pdf' }, raw: dom('Senior Platform Engineer', JD_BODY, 'Just a moment...') });
     check('a navigation response for another URL does not lend its status to the page read',
+      r.emitted?.url === `${URL_}#apply`, r);
+  }
+  {
+    // The same, with the response that never committed served at the
+    // posting's own URL: the hash change matches it by URL, but it never
+    // reached 'domcontentloaded', so the committed 200 document stands.
+    const r = extract({ nonCommitting: { status: 403 }, raw: dom('Senior Platform Engineer', JD_BODY, 'Just a moment...') });
+    check('a non-committing response at the posting URL, then a hash change, does not replace the committed document',
       r.emitted?.url === `${URL_}#apply`, r);
   }
   {
