@@ -60,10 +60,13 @@ test("the proxy runs the data-root check after the origin guard, and answers API
 
 test("the refusal page names the setting and the folder, escaped", () => {
   const html = refusalPage(refused.message);
-  assert.match(html, /^<!doctype html>/);
+  assert.ok(html.startsWith("<!doctype html>"));
   assert.ok(html.includes(refused.message.replace(/'/g, "&#39;")), "the full message, as text");
   assert.match(html, /CAREER_OPS_ROOT points inside a Claude Code plugin install/);
-  const hostile = refusalPage('CAREER_OPS_ROOT points inside (/tmp/<script>alert("x")</script>)');
-  assert.doesNotMatch(hostile, /<script>/);
-  assert.match(hostile, /&#60;script&#62;/);
+  // Every markup character in the message arrives as an entity, so the exact
+  // escaped text is present and the raw text is not.
+  const raw = `/tmp/<b class="x">'&'</b>`;
+  const hostile = refusalPage(`CAREER_OPS_ROOT points inside (${raw})`);
+  assert.ok(hostile.includes("/tmp/&#60;b class=&#34;x&#34;&#62;&#39;&#38;&#39;&#60;/b&#62;"), "escaped as entities");
+  assert.ok(!hostile.includes(raw), "the raw markup is not in the page");
 });
