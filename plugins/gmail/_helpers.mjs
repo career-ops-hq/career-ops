@@ -3,6 +3,8 @@
 // contributed by @SparshGarg999 in #1203 (with thanks). Files prefixed with _
 // are never discovered as plugins.
 
+import { fragmentPostingId } from '../../url-key.mjs';
+
 /**
  * Extract all http/https URLs from a string (plain text or HTML). Normalizes
  * &amp; and strips trailing punctuation. Dedups.
@@ -45,7 +47,8 @@ const TRACKER_HOST_PARTS = [
  */
 const TRACKER_WORDS = new Set([
   'click', 'clicks', 'newsletter', 'newsletters', 'openpixel', 'opt-out', 'optout',
-  'subscribe', 'track', 'tracker', 'tracking', 'unsubscribe',
+  'profile', 'subscribe', 'subscription', 'subscriptions', 'track', 'tracker', 'tracking',
+  'unsubscribe',
 ]);
 
 /** Host-plus-path fragments that are account or legal pages, not postings. */
@@ -93,6 +96,11 @@ export function isCleanUrl(url) {
     // file. Only reachable since quoted-printable parts are decoded — before that
     // the URL arrived cut at the fold (`https://subscriptio=`).
     if (/^subscriptions?\./.test(host)) return false;
+    // A board's homepage (alert footers link it, often with utm_ or language tags)
+    // is never a posting; a root URL carrying a real query such as `?gh_jid=` is kept,
+    // and so is a hash-routed posting such as `/#/jobs/123`.
+    if (path === '/' && !fragmentPostingId(u.hash)
+      && [...u.searchParams.keys()].every(k => /^(utm_|lang$|locale$|hl$)/i.test(k))) return false;
     return u.protocol === 'https:';
   } catch {
     return false;
