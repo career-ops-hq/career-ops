@@ -45,7 +45,8 @@ const TRACKER_HOST_PARTS = [
  */
 const TRACKER_WORDS = new Set([
   'click', 'clicks', 'newsletter', 'newsletters', 'openpixel', 'opt-out', 'optout',
-  'subscribe', 'track', 'tracker', 'tracking', 'unsubscribe',
+  'profile', 'subscribe', 'subscription', 'subscriptions', 'track', 'tracker', 'tracking',
+  'unsubscribe',
 ]);
 
 /** Host-plus-path fragments that are account or legal pages, not postings. */
@@ -93,6 +94,9 @@ export function isCleanUrl(url) {
     // file. Only reachable since quoted-printable parts are decoded — before that
     // the URL arrived cut at the fold (`https://subscriptio=`).
     if (/^subscriptions?\./.test(host)) return false;
+    // A board's homepage (alert footers link it, often with utm_ or language tags)
+    // is never a posting; a root URL carrying a real query such as `?gh_jid=` is kept.
+    if (path === '/' && [...u.searchParams.keys()].every(k => /^(utm_|lang$|locale$|hl$)/i.test(k))) return false;
     return u.protocol === 'https:';
   } catch {
     return false;

@@ -19,6 +19,8 @@ try {
     'https://clickup.wd5.myworkdayjobs.com/en-US/careers/job/123',
     'https://jobs.lever.co/acme/123?utm_medium=click&utm_source=subscribe',
     'https://jobs.lever.co/acme/openpixel-engineer',
+    'https://www.jobagent.ch/mail/job/0000000a01/0000b002?lang=fr-ch',
+    'https://example.com/?gh_jid=4012345',
   ]) {
     if (isCleanUrl(url)) pass(`keeps a posting: ${url}`);
     else fail(`dropped a real posting: ${url}`);
@@ -38,6 +40,12 @@ try {
     'https://ad.doubleclick.net/ddm/trackclk/abc',
     'https://www.linkedin.com/help/linkedin/answer/123',
     'https://github.com/login?return_to=x',
+    // x28 / jobagent.ch alert footer: the recipient's alert-delete, profile and homepage links.
+    'https://www.jobagent.ch/user/subscriptions/search/delete?id=abc&lang=fr-ch',
+    'https://www.jobagent.ch/mail/profile/0000c003?lang=fr-ch#content',
+    'https://www.jobagent.ch/?utm_medium=email&utm_source=jobchannel',
+    'https://www.jobagent.ch/',
+    'https://www.jobagent.ch/?utm_medium=email&lang=fr-ch',
   ]) {
     if (!isCleanUrl(url)) pass(`still drops: ${url}`);
     else fail(`tracker or non-posting URL kept: ${url}`);
