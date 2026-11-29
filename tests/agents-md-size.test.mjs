@@ -12,7 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SYSTEM_PATHS } from '../lib/update-manifest.mjs';
 
@@ -72,4 +72,17 @@ test('the router sends a first run to the onboarding steps', () => {
 test('the router stops on dataRootError before it reads the onboarding steps', () => {
   const router = read('.agents/skills/career-ops/SKILL.md');
   assert.match(router, /reports `dataRootError`, stop[^\n]*`modes\/_onboarding\.md`/);
+});
+
+test('modes cite "Parallel fan-outs" in modes/_headless.md, where it moved', () => {
+  assert.ok(read('modes/_headless.md').includes('**Parallel fan-outs'), 'modes/_headless.md lost its "Parallel fan-outs" paragraph');
+  assert.ok(!agents.includes('Parallel fan-outs'), 'AGENTS.md has a "Parallel fan-outs" section again; update this test');
+  const citing = readdirSync(join(ROOT, 'modes'), { recursive: true })
+    .filter((f) => f.endsWith('.md') && f !== '_headless.md')
+    .map((f) => `modes/${f}`)
+    .filter((file) => read(file).includes('"Parallel fan-outs"'));
+  assert.ok(citing.length > 0, 'no mode cites "Parallel fan-outs"; drop this test');
+  for (const file of citing) {
+    assert.match(read(file), /`modes\/_headless\.md` → "Parallel fan-outs"/, `${file} cites "Parallel fan-outs" without pointing at modes/_headless.md`);
+  }
 });
