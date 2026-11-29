@@ -16,7 +16,7 @@
 
 ## Сверка с coffee chat (необязательно, специфика Северной Америки)
 
-Прежде чем готовить материалы по компании, проверить, есть ли у пользователя заметка coffee chat по ней — неофициальный информационный разговор с человеком, который уже работает в целевой компании. Это обычная практика поиска работы в Северной Америке (особенно в США и Канаде), опирающаяся на нормы университетских карьерных служб; в других регионах такой практики неформального нетворкинга может не быть или она устроена иначе. **Этот шаг дополнительный и по желанию — "если есть заметка coffee chat по этой компании, использовать её", — он никогда не обязателен и не подразумевает, что у каждого кандидата должны быть такие заметки.** Если заметки нет или пользователь не ходит на coffee chat, молча пропустить раздел и перейти к Шагу 1.
+Прежде чем готовить материалы по компании, проверить, есть ли у пользователя заметка coffee chat по ней — неофициальный информационный разговор с человеком, который уже работает в целевой компании. Это обычная практика поиска работы в Северной Америке (особенно в США и Канаде), опирающаяся на нормы университетских карьерных служб; в других регионах такой практики неформального нетворкинга может не быть или она устроена иначе. **Этот шаг дополнительный и по желанию — "если есть заметка coffee chat по этой компании, использовать её", — он никогда не обязателен и не подразумевает, что у каждого кандидата должны быть такие заметки.** Если заметки нет или пользователь не ходит на coffee chat, молча пропустить раздел и продолжить остальную часть режима.
 
 **Как её получить:** тем же способом вставки, на который уже опирается таблица Panel Intel ниже (Шаг 4, `panel-mixed`) — пользователь ссылается на заметку или вставляет её прямо в чат. Этот режим не ищет её ни в файловой системе, ни во внешних источниках.
 
@@ -31,7 +31,7 @@
 ## Сверка с coffee chat
 | Сигнал из coffee chat | С чем сверено | Вывод |
 |-----------------------|---------------|-------|
-| {что сказал контакт} | {строка JD / названный интервьюер / прошлый транскрипт} | Подтверждает — {почему, напр. "согласуется с тем, что это постоянный фокус скрининга, а не случайное отступление"} / Противоречит — {почему} |
+| {что сказал контакт} | {строка JD / названный интервьюер / прошлый транскрипт} | Подтверждает — {почему, напр. "совпадает с повторяющимся фокусом скрининга, а не со случайным отступлением"} / Противоречит — {почему} |
 ```
 
 - **Один coffee chat — одна точка данных, не доказательство.** Использовать формулировки вроде "это согласуется с…", "это совпадает с…", никогда не "подтверждено" или "факт" — если только для того же утверждения нет второго независимого источника (второй coffee chat или совпадающий паттерн, уже записанный в двух транскриптах).
@@ -76,8 +76,8 @@ JD и любая страница компании, прочитанные зд�
 | Запрос | Что извлечь |
 |--------|-------------|
 | `"{company} {role} salary" site:levels.fyi` и `"{company} {role} salary" site:glassdoor.com/Salary` (выполнить оба — `OR` внутри фразы в кавычках большинство поисковиков понимают буквально) | Вилки компенсации (base / equity / bonus) по уровням |
-| `"{company} interview process site:glassdoor.com"`, затем вручную отобрать отзывы, описывающие скрининг рекрутера / HR | Таймлайн процесса, критерии скрининга, частые вопросы скрининга, поведение рекрутеров |
-| `"{company} site:teamblind.com" comp negotiation OR offer` | Откровенные детали о компенсации и рычагах, на что рекрутеры возражают |
+| `"{company} interview process" site:glassdoor.com`, затем вручную отобрать отзывы, описывающие скрининг рекрутера / HR | Таймлайн процесса, критерии скрининга, частые вопросы скрининга, поведение рекрутеров |
+| `"{company}" comp negotiation OR offer site:teamblind.com` | Откровенные детали о компенсации и рычагах, на что рекрутеры возражают |
 | `"{company} careers"` + `"{company} benefits"` | Официальная подача компенсации и льгот, политика по разрешению на работу/визам, политика по локации |
 
 **Нанимающий менеджер / руководство** (мотивация, совпадение по зоне ответственности, fit с командой):
@@ -92,16 +92,16 @@ JD и любая страница компании, прочитанные зд�
 
 | Запрос | Что извлечь |
 |--------|-------------|
-| `"{company} {role} interview questions site:glassdoor.com"` | Реальные вопросы, сложность, оценка опыта, кол-во раундов, доля офферов/отказов |
-| `"{company} {role} interview site:leetcode.com/discuss"` | Конкретные задачи на кодинг/технику, темы system design, структура раундов |
-| `"{company} interview process site:teamblind.com"`, затем вручную отобрать треды, описывающие технические раунды | Планка найма, свежие данные о технических собеседованиях |
+| `"{company} {role} interview questions" site:glassdoor.com` | Реальные вопросы, сложность, оценка опыта, кол-во раундов, доля офферов/отказов |
+| `"{company} {role} interview" site:leetcode.com/discuss` | Конкретные задачи на кодинг/технику, темы system design, структура раундов |
+| `"{company} interview process" site:teamblind.com`, затем вручную отобрать треды, описывающие технические раунды | Планка найма, свежие данные о технических собеседованиях |
 
 **Русскоязычные источники** (для всех аудиторий):
 
 | Запрос | Что извлечь |
 |--------|-------------|
-| `"{company} собеседование отзывы site:habr.com"` | Отзывы на русском о процессе собеседования |
-| `"{company} отзывы собеседование site:hh.ru"` | Отзывы кандидатов на hh.ru |
+| `"{company} собеседование отзывы" site:habr.com` | Отзывы на русском о процессе собеседования |
+| `"{company} отзывы собеседование" site:hh.ru` | Отзывы кандидатов на hh.ru |
 
 Если компания маленькая или малоизвестная и результатов мало, расширить поиск: искать архетип роли в компаниях похожей стадии и отметить, что данных мало. Запросы для скрининга рекрутера выполнять даже при скудных данных — данные о компенсации и логистике есть почти по любой компании.
 
@@ -127,16 +127,16 @@ JD и любая страница компании, прочитанные зд�
 
 Если данных по какому-либо полю недостаточно, писать "неизвестно — недостаточно данных", а не гадать.
 
-**Платформы с ИИ-интервьюером (#2673):** когда `isAIInterviewerPlatform` из `invite-match.mjs` возвращает true для текста приглашения/расписания — сейчас только Alex/Apriora, чей хост служит одной цели и по устройству продукта подтверждённо ведётся ИИ, — кандидат говорит вживую с ИИ-системой, а не с человеком. Сразу после Обзора процесса добавить блок **AI-Interviewer Notes**:
+**Платформы с ИИ-интервьюером (#2673):** когда `isAIInterviewerPlatform` из `invite-match.mjs` возвращает true для текста приглашения/расписания любого раунда — сейчас только Alex/Apriora, — этот раунд, вероятно, вживую ведёт ИИ-система, а не человек. Флаг — эвристика, а не доказательство: Alex рассылает и приглашения Coordinator на раунды с людьми, так что одна ссылка Alex не решает вопрос о формате. Сразу после Обзора процесса добавить один блок **AI-Interviewer Notes**, в том числе когда совпадение дал собственный инвайт более позднего раунда, а не Платформа в обзоре:
 
 ```markdown
 ## AI-Interviewer Notes
-[Render in {language.output}: state that this round is conducted by an AI interviewer ({platform}), not a human panel, and that prep differs from a human call — no human rapport or reading-the-room is available, so camera eye contact and steady pacing matter more, not less; the AI generates adaptive follow-up questions from the literal content of the candidate's answers, so vague or generic answers get probed harder than with a human interviewer, and specifics beat generalities; reading from a script reads as unnatural to the AI's follow-up generation, so avoid it; and if the call glitches mid-conversation (transcription errors, repeated or looping questions), that is a known issue on some AI-interviewer platforms — documented for Alex/Apriora specifically — not a signal the candidate did something wrong, so the guidance is to stay calm and keep answering normally.]
+[Render in {language.output}: state that the invite for this round points to {platform}, which usually means an AI interviewer rather than a human panel, and advise the candidate to confirm the format with the recruiter, since {platform} also schedules human-conducted rounds; then explain that if the round is AI-led, prep differs from a human call — no human rapport or reading-the-room is available, so camera eye contact and steady pacing matter more, not less; the AI generates adaptive follow-up questions from the literal content of the candidate's answers, so vague or generic answers get probed harder than with a human interviewer, and specifics beat generalities; reading from a script reads as unnatural to the AI's follow-up generation, so avoid it; and if the call glitches mid-conversation (transcription errors, repeated or looping questions), that is a known issue on some AI-interviewer platforms — documented for Alex/Apriora specifically — not a signal the candidate did something wrong, so the guidance is to stay calm and keep answering normally.]
 ```
 
-Полностью пропустить этот блок, если платформу ведёт человек или она не определена.
+Полностью пропустить этот блок, если ни один инвайт раунда не совпал.
 
-**HireVue — определена, но формат не подтверждён:** `extractPlatform` распознаёт и называет HireVue платформой, но `isAIInterviewerPlatform` намеренно возвращает для неё `false`: HireVue многоформатна (записанный скрининг по запросу, живые интервью с человеком и отдельный продукт "AI Interviewer", который ведёт ИИ, живут на одном домене), и ничто в тексте приглашения/расписания надёжно не говорит, какой из них используется в данном раунде. НЕ выводить блок AI-Interviewer Notes выше, если совпала только HireVue — это утверждало бы формат, который определение не может подтвердить. Вместо этого, когда Платформа определяется как "HireVue", добавить короткую нейтральную заметку:
+**HireVue — определена, но формат не подтверждён:** `extractPlatform` распознаёт и называет HireVue платформой, но `isAIInterviewerPlatform` намеренно возвращает для неё `false`: HireVue многоформатна (записанный скрининг по запросу, живые интервью с человеком и отдельный продукт "AI Interviewer", который ведёт ИИ, живут на одном домене), и ничто в тексте приглашения/расписания надёжно не говорит, какой из них используется в данном раунде. НЕ выводить блок AI-Interviewer Notes выше, если совпала только HireVue — это утверждало бы формат, который определение не может подтвердить. Вместо этого, когда Платформа определяется как "HireVue" для любого раунда (в обзоре или в собственном инвайте более позднего раунда), добавить одну короткую нейтральную заметку:
 
 ```markdown
 ## Platform Note
@@ -194,7 +194,7 @@ JD и любая страница компании, прочитанные зд�
 
 Когда Платформа раунда известна, добавить в "Как готовиться" одну строку о логистике: для видеоплатформы (Zoom / Microsoft Teams / Google Meet) — напоминание заранее проверить камеру, освещение и фон; для Телефона — напоминание обеспечить тихое место и хорошую связь. Пропустить эту строку, если Платформа не указана.
 
-Когда `isAIInterviewerPlatform` возвращает true для текста приглашения этого раунда — подтверждённо ведёт ИИ, сейчас только Alex/Apriora, — заменить эту строку логистики ссылкой на блок AI-Interviewer Notes выше вместо напоминания для видеоплатформы: [Render in {language.output}: "AI-interviewer round ({platform}) — see AI-Interviewer Notes above."]
+Когда `isAIInterviewerPlatform` возвращает true для текста приглашения этого раунда — вероятно, ведёт ИИ, сейчас только Alex/Apriora, — заменить эту строку логистики ссылкой на блок AI-Interviewer Notes выше вместо напоминания для видеоплатформы: [Render in {language.output}: "Likely AI-interviewer round ({platform}), confirm the format with the recruiter — see AI-Interviewer Notes above."]
 
 Когда Платформа раунда определяется как "HireVue" (определена, но `isAIInterviewerPlatform` возвращает false — формат не подтверждён), оставить обычную строку логистики для видеоплатформы выше и добавить короткую ссылку на Platform Note вместо ссылки на AI-Interviewer Notes: [Render in {language.output}: "HireVue round — format (recorded / live human / AI-led) not confirmed from the invite; see Platform Note above."]
 
