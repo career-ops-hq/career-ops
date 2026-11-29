@@ -29,6 +29,11 @@ test('ideas mode reports no gaps found on empty list without claiming full cover
   assert.match(MODE, /Do not report full\s+coverage/i);
 });
 
+test('ideas mode asks the user to populate an empty but readable cv.md instead of scoring against the example', () => {
+  assert.match(MODE, /readable, but is empty/);
+  assert.match(MODE, /ask the user to populate it/);
+});
+
 test('ideas mode never writes to user profile files directly', () => {
   assert.match(MODE, /Nothing\s+is written to `cv\.md`, `article-digest\.md`, or `config\/profile\.yml`/);
   assert.match(MODE, /\/career-ops add/);

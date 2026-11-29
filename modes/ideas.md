@@ -20,6 +20,7 @@ Resolve the JD text first: pasted text used as-is; a URL fetched the same way ot
 
 Before running `upskill.mjs`, verify whether `cv.md` exists and is readable with your file tool:
 - If `cv.md` exists but cannot be read, stop and ask the user to fix it rather than running the gap analysis against `cv-example.md`.
+- If `cv.md` exists, is readable, but is empty, `upskill.mjs` falls back to `cv-example.md` the same as a missing file — stop and ask the user to populate it rather than silently scoring gaps against the example CV.
 - If `cv.md` does not exist, preserve the existing behavior (using `cv-example.md` by design) and note that in the output.
 
 Then run:
