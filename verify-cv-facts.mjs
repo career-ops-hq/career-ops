@@ -2693,13 +2693,20 @@ function driftKeySet(words) {
 const hasKey = (keys, word) => [...driftKeys(word)].some(key => keys.has(key));
 
 /**
- * True for the skills block of templates/cv-template.tex: one unlabelled `\item`
- * holding only "Category: items" rows. Those rows list skills, they state no action,
- * so the verb-drift check must not read them as a bullet (skill names are checked
- * as claims elsewhere).
+ * True for the skills block of templates/cv-template.tex: an `\item` of a list
+ * declared with `label={}` that holds only skills rows, "{Category}{: }{items} \\"
+ * or, for an entry without a category, "{items} \\" (build-cv-latex.mjs). Those
+ * rows list skills, they state no action, so the verb-drift check must not read
+ * them as a bullet (skill names are checked as claims elsewhere). The template's
+ * real bullets are `\resumeItem`s, and an `\item` in a labelled list is always
+ * read, whatever its formatting.
  */
-function isLatexSkillsBlock(content) {
-  if (!/\\textbf\{[^{}]*\}\{: \}/u.test(content)) return false;  // rows as LATEX_SKILL_ROW_RE reads them
+function isLatexSkillsBlock(raw, index, content) {
+  const before = raw.slice(0, index);
+  const open = before.lastIndexOf('\\begin{itemize}');
+  if (open < 0 || before.includes('\\end{itemize}', open)) return false;
+  if (!/^\\begin\{itemize\}\s*\[[^\]]*\blabel\s*=\s*\{\s*\}[^\]]*\]/u.test(before.slice(open))) return false;
+  if (!content.match(LATEX_SKILL_ROW_RE)) return false;
   return content.replace(LATEX_SKILL_ROW_RE, '').replace(/[{}\s]/gu, '') === '';
 }
 
@@ -2720,7 +2727,7 @@ function renderedBullets(text) {
     bullets.push(stripMarkup(match[1]));
   }
   for (const match of raw.matchAll(/\\item\b\s*([\s\S]*?)(?=\\item\b|\\end\{|$)/g)) {
-    if (isLatexSkillsBlock(match[1])) continue;
+    if (isLatexSkillsBlock(raw, match.index, match[1])) continue;
     bullets.push(stripMarkup(match[1]));
   }
   if (!bullets.length) {

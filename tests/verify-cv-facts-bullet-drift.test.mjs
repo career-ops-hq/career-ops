@@ -239,6 +239,17 @@ check('still reads a real \\item bullet next to the skills block',
     .replace('\\end{document}', '\\begin{itemize}\\item Rebuilt the payments service\n\\end{itemize}\\end{document}')).length === 1, null);
 check('a bullet that only starts with a bold label is still a bullet',
   drift('\\begin{document}\\begin{itemize}\\item \\textbf{Payments}{: }Rebuilt the payments service\n\\end{itemize}\\end{document}').length === 1, null);
+check('reads it the same when no row has a category',
+  skillsDrift(['{Python, Docker, Kubernetes}', '{Static analysis, fuzzing}']).length === 0,
+  skillsDrift(['{Python, Docker, Kubernetes}', '{Static analysis, fuzzing}']));
+check('reads it the same with the list options on the \\begin line',
+  bulletDriftClaims(SKILLS_TEX(['\\textbf{Security}{: }{Static analysis, fuzzing}']).replace('\\begin{itemize}\n[', '\\begin{itemize}['),
+    SKILLS_SOURCE).length === 0, null);
+check('a bullet shaped like a skills row in a labelled list is still a bullet',
+  drift('\\begin{document}\\begin{itemize}\\item{\n\\textbf{Payments}{: }{Rebuilt the payments service} \\\\\n}\n\\end{itemize}\\end{document}').length === 1, null);
+check('a skills-shaped item after a closed unlabelled list is still a bullet',
+  drift(SKILLS_TEX(['\\textbf{Data}{: }{Kafka ingestion, billing service}'])
+    .replace('\\end{document}', '\\begin{itemize}\\item{\\textbf{Payments}{: }{Rebuilt the payments service} \\\\}\n\\end{itemize}\\end{document}')).length === 1, null);
 check('reads markdown bullets',
   drift('## Experience\n- Spearheaded the 2024 repricing analysis\n').length === 1, null);
 check('prose outside a list is not anchored',
