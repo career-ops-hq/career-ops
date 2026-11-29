@@ -20,8 +20,10 @@
 //
 // The CLI runs against a fake `playwright` (a module hook, as in
 // tests/browser-extract-challenge.test.mjs). goto() reports the posting's
-// response to page.on('response') listeners, as Playwright does before goto
-// resolves, and returns that same object. A navigation moves page.url() to `landedUrl` and reports the
+// response to page.on('response') listeners and then 'framenavigated', as
+// Playwright does before goto resolves, and returns that same object. A
+// navigation that never replaces the page (`nonCommitting`) reports only a
+// response. A navigation moves page.url() to `landedUrl` and reports the
 // landed document's response: during the hydration wait (`hydrationNavigation`)
 // or by rejecting the first `navigations` evaluate() calls. No case opens a
 // browser or the network.
@@ -41,8 +43,10 @@ const page = JSON.parse(process.env.FAKE_PAGE);
 let url = page.url;
 let calls = 0;
 let hydrated = false;
-const listeners = [];
-const mainFrame = {};
+const listeners = { response: [], framenavigated: [] };
+const mainFrame = { url: () => url };
+// Chromium's order: a document's response, then the frame navigates to it.
+const navigated = () => { for (const fn of listeners.framenavigated) fn(mainFrame); };
 const respond = (status, responseUrl) => {
   const r = {
     status: () => status,
@@ -50,25 +54,34 @@ const respond = (status, responseUrl) => {
     request: () => ({ isNavigationRequest: () => true }),
     frame: () => { if (page.frameThrows) throw new Error('Service Worker requests do not have an associated frame.'); return mainFrame; },
   };
-  for (const fn of listeners) fn(r);
+  for (const fn of listeners.response) fn(r);
   return r;
 };
 const land = () => {
-  url = page.landedUrl;
   respond(page.landedStatus, page.landedUrl);
-  // The landed page rewrites its own URL with history.replaceState(): no request.
-  if (page.replaceStateTo) url = page.replaceStateTo;
+  url = page.landedUrl;
+  navigated();
+  // The landed page rewrites its own URL with history.replaceState(): a
+  // same-document navigation, with no response of its own.
+  if (page.replaceStateTo) { url = page.replaceStateTo; navigated(); }
 };
 const tab = {
-  on: (event, fn) => { if (event === 'response') listeners.push(fn); },
+  on: (event, fn) => { if (listeners[event]) listeners[event].push(fn); },
   mainFrame: () => mainFrame,
   // Playwright's goto() returns the same Response object it reported.
   goto: async () => {
     const own = respond(page.status, page.url);
+    navigated();
     // A script redirect that commits before DOMContentLoaded: goto() resolves
     // on the landed page but still returns the posting's response.
     if (page.redirectBeforeGotoResolves) land();
-    if (page.nonCommitting) respond(page.nonCommitting.status, page.nonCommitting.url);
+    if (page.nonCommitting) {
+      respond(page.nonCommitting.status, page.nonCommitting.url);
+      // Then a same-document navigation (a hash change): the frame navigates,
+      // but the document it shows is still the posting's.
+      url = page.url + '#apply';
+      navigated();
+    }
     return own;
   },
   waitForTimeout: async () => {
@@ -213,6 +226,16 @@ try {
       r.emitted?.url === landed, r);
   }
 
+  {
+    // A tracking value is the longest digit run in the URL; the posting's own
+    // id (12345) survives the locale redirect, so this is still the posting.
+    const clicked = 'https://jobs.example.com/job/12345?gclid=Cj0KCQ99999999';
+    const landed = 'https://jobs.example.com/en/job/12345';
+    const r = extract({ url: clicked, navigations: 1, landedUrl: landed, raw: dom('Senior Platform Engineer', QUOTING_BODY) });
+    check('a redirect that drops an ad-click id but keeps the posting id stays on the posting',
+      r.emitted?.url === landed, r);
+  }
+
   // ── which document's status ──
   {
     const r = extract({ navigations: 1, landedUrl: LANDED_JD_URL, landedStatus: 403, raw: dom('Humans only', CHALLENGE_BODY, 'Just a moment...') });
@@ -220,12 +243,22 @@ try {
       r.status === 1 && r.stdout === '' && r.error?.code === 'bot_challenge' && r.evaluates === 2, r);
   }
   {
+    // The challenge document rewrites its own URL: still its status, not goto()'s.
+    const r = extract({
+      navigations: 1, landedUrl: LANDED_JD_URL, landedStatus: 403, replaceStateTo: `${LANDED_JD_URL}&locale=en`,
+      raw: dom('Humans only', CHALLENGE_BODY, 'Just a moment...'),
+    });
+    check('a challenge page that rewrites its URL with replaceState() keeps its own HTTP status',
+      r.status === 1 && r.error?.code === 'bot_challenge', r);
+  }
+  {
     // A navigation response that never replaced the page (a 204, a download)
     // is not the document read, so its 403 does not make this 200 page a
-    // refused challenge.
+    // refused challenge, even after a later hash change makes the frame
+    // navigate.
     const r = extract({ nonCommitting: { status: 403, url: 'https://careers.example.com/download/12345.pdf' }, raw: dom('Senior Platform Engineer', JD_BODY, 'Just a moment...') });
     check('a navigation response for another URL does not lend its status to the page read',
-      r.emitted?.url === URL_, r);
+      r.emitted?.url === `${URL_}#apply`, r);
   }
   {
     // frame() throws for a service worker's request; the listener must not crash the run.
@@ -277,6 +310,9 @@ try {
     // Another tracking value with a long digit run is read as the id, so only
     // "the path did not change" keeps a reload that strips it on the posting.
     ['https://jobs.example.com/job/4821?gclid=Cj0KCQ12345678', 'https://jobs.example.com/job/4821', false, 'a reload that strips another tracking parameter'],
+    ['https://jobs.example.com/job/4821?gclid=Cj0KCQ12345678', 'https://jobs.example.com/en/job/4821', false, 'a new path that drops a gclid'],
+    ['https://jobs.example.com/job/12345?ref=99999999', 'https://jobs.example.com/en/job/12345', false, 'a new path that keeps one of several id-shaped tokens'],
+    ['https://jobs.example.com/job/12345?ref=99999999', 'https://jobs.example.com/closed', true, 'a new path that keeps none of them'],
     ['https://careers.example.com/jobs/senior-engineer', 'https://careers.example.com/closed', false, 'a posting URL with no id'],
     ['not a url', CLOSED_URL, false, 'an unparsable URL'],
   ];

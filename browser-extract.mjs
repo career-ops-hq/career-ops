@@ -53,7 +53,7 @@ import { resolveAtsApi, JD_TEXT_API_ATS } from './liveness-api.mjs';
 import { resolveHimalayasPosting, retrieveHimalayasPosting } from './himalayas-posting.mjs';
 import { fetchJdFromPage } from './lib/jd-page-fetch.mjs';
 import { fetchJson } from './providers/_http.mjs';
-import { classifyLiveness, cloudflareInterstitial, jobIdToken } from './liveness-core.mjs';
+import { classifyLiveness, cloudflareInterstitial, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
 import { HTML_TAG_RE, stripHtmlComments } from './providers/_html-to-text.mjs';
 import { isWorkModelOnly } from './providers/greenhouse.mjs';
@@ -1248,16 +1248,20 @@ export function sameDocumentUrl(a, b) {
   }
 }
 
+// Query parameters that carry click or campaign tracking, never a posting
+// id. Their values are often long digit runs that would read as one.
+const TRACKING_PARAM_RE = /^(?:utm_.*|gclid|gbraid|wbraid|dclid|fbclid|msclkid|yclid|igshid|mc_cid|mc_eid|_hsenc|_hsmi)$/i;
+
 /**
  * Whether a navigation from the posting's page to `toUrl` left the posting.
  * Pure — exported for tests.
  *
- * Only when the path changed and the posting's job id (liveness-core's
- * jobIdToken) is gone from the new URL. A reload, or a change to the query
- * alone, stays on the posting; so does a new path that keeps the id (a locale
- * redirect). Tracking parameters (utm_*) are not read for the id, since their
- * values are often long digit runs. A posting URL with no recognizable id is
- * never judged to have been left.
+ * Only when the path changed and every id-shaped token of the posting's URL
+ * (liveness-core's JOB_ID_PATTERN: a 5+ digit run or a UUID) is gone from the
+ * new URL. A reload, or a change to the query alone, stays on the posting; so
+ * does a new path that keeps any of those tokens (a locale redirect).
+ * Tracking parameters are not read for tokens. A posting URL with no
+ * id-shaped token is never judged to have been left.
  */
 export function leftPosting(fromUrl, toUrl) {
   let from;
@@ -1270,10 +1274,11 @@ export function leftPosting(fromUrl, toUrl) {
   }
   if (from.origin === to.origin && from.pathname === to.pathname) return false;
   for (const key of [...from.searchParams.keys()]) {
-    if (/^utm_/i.test(key)) from.searchParams.delete(key);
+    if (TRACKING_PARAM_RE.test(key)) from.searchParams.delete(key);
   }
-  const id = jobIdToken(from.href);
-  return Boolean(id) && !to.href.toLowerCase().includes(id);
+  const ids = from.href.match(new RegExp(JOB_ID_PATTERN, 'gi')) ?? [];
+  const landed = to.href.toLowerCase();
+  return ids.length > 0 && ids.every((id) => !landed.includes(id.toLowerCase()));
 }
 
 /**
@@ -1583,10 +1588,15 @@ async function main() {
       return route.continue();
     });
     const page = await context.newPage();
-    // Every main-frame document response, in order. A same-document
-    // navigation (pushState, a hash change) makes no request, so it never
-    // lands here.
+    // The response of the document the main frame shows. Main-frame document
+    // responses are collected as they arrive; when the frame then navigates,
+    // the newest response for its URL is the document it committed. A
+    // navigation response that never replaced the page (a 204, a download)
+    // is never committed, and a same-document navigation (pushState,
+    // replaceState, a hash change) has no response of its own, so the
+    // committed document stays the one it was.
     const documents = [];
+    let committed = null;
     page.on('response', (r) => {
       // frame() throws for a service worker's request; a throw here would
       // escape as an uncaught exception, so a response it cannot place is
@@ -1595,17 +1605,16 @@ async function main() {
         if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) documents.push(r);
       } catch { /* not a main-frame document */ }
     });
+    page.on('framenavigated', (frame) => {
+      if (frame !== page.mainFrame()) return;
+      const shown = frame.url();
+      committed = documents.findLast((r) => sameDocumentUrl(r.url(), shown)) ?? committed;
+    });
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
     // The posting's page: the response goto() returned, after any server
     // redirects. Not page.url(): a script that redirects before
     // DOMContentLoaded has already moved the page on when goto() resolves.
     const postingUrl = response?.url() || page.url();
-    // A document response after goto()'s own is a navigation the page made on
-    // its own: a client-side redirect or a self-reload.
-    const loadedAnotherDocument = () => {
-      const at = response ? documents.lastIndexOf(response) : -1;
-      return at !== -1 && at < documents.length - 1;
-    };
     await page.waitForTimeout(HYDRATION_WAIT_MS); // let SPAs hydrate
 
     // Belt-and-suspenders: never read or emit content from a private final URL.
@@ -1639,13 +1648,10 @@ async function main() {
       if (cannotRead(finalUrl)) return;
       raw = await readDom(page);
     }
-    // The last document response is the page read only when it is for the URL
-    // now shown: a navigation response that never replaced the page (a 204, a
-    // download) is not the document's, so its status is not either.
-    const lastDocument = documents.at(-1);
-    const documentStatus = lastDocument && sameDocumentUrl(lastDocument.url(), finalUrl)
-      ? lastDocument.status()
-      : (response?.status() ?? 0);
+    const documentStatus = committed ? committed.status() : (response?.status() ?? 0);
+    // A committed document other than goto()'s is a navigation the page made
+    // on its own: a client-side redirect or a self-reload.
+    const loadedAnotherDocument = committed !== null && response !== null && committed !== response;
 
     if (mode === 'listing') {
       process.stdout.write(JSON.stringify(normalizeListing(raw.anchors, finalUrl, max)));
@@ -1654,9 +1660,8 @@ async function main() {
       const result = challenge ? null : normalizeJd(raw, finalUrl, maxChars);
       // Judged whenever the page loaded another document on its own, whether
       // that landed during the hydration wait or mid-read, and whatever
-      // history.replaceState() did to its URL since; a navigation that never
-      // replaced the page leaves the URL on the posting, which is never "left".
-      const closed = result && loadedAnotherDocument() ? landedPageFailure(postingUrl, result) : null;
+      // history.replaceState() did to its URL since.
+      const closed = result && loadedAnotherDocument ? landedPageFailure(postingUrl, result) : null;
       if (challenge || closed) {
         console.error(JSON.stringify(challenge || closed));
         process.exitCode = 1;
