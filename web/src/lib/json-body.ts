@@ -24,7 +24,14 @@ export async function readJsonObject<T extends object = Record<string, unknown>>
 }
 
 async function readTextUpTo(req: Request, maxBytes: number): Promise<string | null> {
-  if (!req.body) return "";
+  const bytes = await readBytesUpTo(req, maxBytes);
+  return bytes === null ? null : new TextDecoder().decode(bytes);
+}
+
+// The body's bytes, counted as they arrive: past `maxBytes` the stream is
+// cancelled and the answer is null, so an oversized body is never held in full.
+export async function readBytesUpTo(req: Request, maxBytes: number): Promise<Uint8Array | null> {
+  if (!req.body) return new Uint8Array(0);
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -44,5 +51,5 @@ async function readTextUpTo(req: Request, maxBytes: number): Promise<string | nu
     all.set(c, at);
     at += c.byteLength;
   }
-  return new TextDecoder().decode(all);
+  return all;
 }
