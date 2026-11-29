@@ -358,7 +358,7 @@ test("syncKitToTracker uses the row chosen by merge-tracker when it renumbers th
       id: "kit-renumber",
       company: "Renumber Co",
       role: "Engineer",
-      appliedAt: "2026-11-18T00:00:00.000Z",
+      appliedAt: "2026-11-18",
     });
     assert.equal(result.rowNum, 3);
     const tracker = await readFile(trackerPath, "utf8");
