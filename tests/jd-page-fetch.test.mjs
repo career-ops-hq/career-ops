@@ -475,6 +475,9 @@ test('sameDocument accepts a prefix redirect only when it keeps the job id, the 
   assert.equal(sameDocument('https://careers.example.com/careers#/job/123', 'https://careers.example.com/en/careers'), false, 'an id only in the fragment never reaches the server');
   assert.equal(sameDocument(req, 'https://careers.example.com/jobs/999/jobs/abc123'), false, 'a prefix that names another id');
   assert.equal(sameDocument(req, 'https://careers.example.com/jobs//abc123'), false, 'an empty segment is still a different path');
+  assert.equal(sameDocument(req, 'https://careers.example.com/careers-home//jobs/abc123'), false, 'an empty segment in the added prefix');
+  assert.equal(sameDocument('https://careers.example.com/careers?utm_id=campaign123', 'https://careers.example.com/en/careers?utm_id=campaign123'), false, 'a tracking parameter is not a job id');
+  assert.equal(sameDocument('https://careers.example.com/careers?jobId=4471&utm_id=campaign123', 'https://careers.example.com/en/careers?jobId=4471&utm_id=campaign123'), true, 'a real jobId still counts next to a tracking parameter');
 });
 
 test('a prefix redirect onto a page whose JobPosting names another job is still a miss', async () => {
