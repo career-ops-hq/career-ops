@@ -298,8 +298,13 @@ export function docxXmlToText(xml, { maxChars = Infinity } = {}) {
 /** The WordprocessingML namespace, transitional and strict. */
 const WORD_NS = new Set(["http://schemas.openxmlformats.org/wordprocessingml/2006/main", "http://purl.oclc.org/ooxml/wordprocessingml/main"]);
 
-/** An XML comment, or a namespace declaration and its quoted value. */
-const NS_TOKEN = /(<!--)|\bxmlns(?::([A-Za-z_][\w.-]*))?\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/g;
+/**
+ * An XML comment, or a namespace declaration and its quoted value. A
+ * declaration is an attribute, so whitespace comes before it. The prefix is
+ * any run up to a delimiter, since XML names need not be ASCII; it is only
+ * compared with "w", so taking more than a valid name refuses nothing extra.
+ */
+const NS_TOKEN = /(<!--)|(?<=\s)xmlns(?::([^\s=:<>"'\/]+))?\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/g;
 
 /**
  * Whether the document binds the WordprocessingML namespace to a prefix other
