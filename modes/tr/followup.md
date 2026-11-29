@@ -141,9 +141,11 @@ Yalnızca her **gecikmiş (overdue)** veya **acil (urgent)** giriş için:
 - İlk takibin içeriğini tekrar etme
 - Yine de spesifik olarak role atıfta bulun
 
-### Soğuk Başvuru (Cold Application) (followupCount >= 2)
+### Soğuk Başvuru (Cold Application) (urgency `cold`)
 
-Başka bir takip taslağı OLUŞTURMA. Bunun yerine şunu öner:
+Takip betiği yalnızca `Applied` satırlarını, aşağıdaki takip tablosundaki sınıra (varsayılan olarak 2 takip) ulaştıklarında soğuk olarak işaretler. `Responded`, `Assessment` ve `Interview` satırlarında sınır yoktur; onlar için taslak oluşturmaya devam et.
+
+Soğuk bir satır için başka bir takip taslağı OLUŞTURMA. Bunun yerine şunu öner:
 > "Bu başvuruya yanıt alınamayan {N} adet takip yapıldı. Şunları düşünebilirsiniz:
 > - Rol dolmuş gibi görünüyorsa durumu `Discarded` olarak güncellemek
 > - `/career-ops contacto` üzerinden farklı bir kişi denemek
