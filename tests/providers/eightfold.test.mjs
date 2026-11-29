@@ -917,6 +917,40 @@ try {
         : fail(`malformed pcsx page: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, errors=${JSON.stringify(errors)}`);
     }
 
+    // A 2xx query page with no positions list is a failed page, not an empty
+    // one: the board is marked partial instead of reading as complete. An
+    // empty list is still a real end of results.
+    {
+      const { ctx } = recording((c) => {
+        const q = params(c).get('query');
+        if (q === 'a') return { error: 'unavailable' };
+        if (q === 'b') return { positions: null, count: 3 };
+        return { positions: rows([9]), count: 1 };
+      });
+      const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b', 'c'] } }, ctx));
+      const empty = recording(() => ({ positions: [], count: 0 }));
+      const { result: none } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a'] } }, empty.ctx));
+      jobs.length === 1 && jobs.truncated?.reason === 'fetch-error' && errors.filter((e) => /no positions list/.test(e)).length === 2
+        && none.length === 0 && none.truncated === undefined
+        ? pass('eightfold treats a query page with no positions list as a failed page, and an empty list as the end (#7792)')
+        : fail(`no positions list: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, errors=${JSON.stringify(errors)}, empty=${none.length}/${JSON.stringify(none.truncated)}`);
+    }
+
+    // A probe of a query walk with a budget above one page rethrows a 429
+    // after a page, unwrapped, instead of returning a partial board.
+    {
+      const limit = httpErr(429, 'slow down');
+      const { ctx } = recording((c) => {
+        if (startOf(c) === 10) throw limit;
+        return { positions: rows(ids(1, 10)), count: 40 };
+      });
+      let caught = null;
+      try { await ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, { ...ctx, maxPages: 3 }); } catch (e) { caught = e; }
+      caught === limit
+        ? pass('eightfold\'s probe of a query walk rethrows a 429 after a page, as the same error object (#7792)')
+        : fail(`probe 429 after a page: ${caught ? caught.message : 'returned instead of throwing'}`);
+    }
+
     // The partial board says why, in the canonical shape: a rate limit (scan
     // again later) and a page cap (raise max_pages) are told apart.
     {

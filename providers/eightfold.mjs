@@ -634,6 +634,14 @@ export default {
             }
             return { positions: normalized.positions, ...(normalized.count === undefined ? {} : { count: normalized.count }) };
           }
+          // In a query walk, a 2xx body with no `positions` list (an error
+          // object, `positions: null`) is a failed page, not an empty one:
+          // read as empty, it would end the query as complete and leave the
+          // board unmarked. An empty list stays a real end of results. The
+          // full walk keeps its existing reading.
+          if (query !== null && !Array.isArray(json?.positions)) {
+            throw new Error(`eightfold: ${entry.name} returned a ${api === 'pcsx' ? '/api/pcsx/search' : '/api/apply/v2/jobs'} body with no positions list at start=${start}`);
+          }
           return json;
         };
 
@@ -642,7 +650,9 @@ export default {
           json = await readPage();
         } catch (err) {
           const status = /** @type {any} */ (err)?.status;
-          if (status === 429 && (query === null ? all.length > 0 : pagesReadTotal > 0)) {
+          // A probe of a query walk rethrows even after a page, unwrapped, as
+          // ADDING_A_PROVIDER.md requires; the full walk keeps its existing rule.
+          if (status === 429 && (query === null ? all.length > 0 : pagesReadTotal > 0 && !probing)) {
             // Large PCSX tenants rate-limit a sustained walk (measured: Microsoft
             // 429s after ~20 pages at 1 req/s even with backoff). Keep the pages
             // already collected and say the board is partial — never silently.
