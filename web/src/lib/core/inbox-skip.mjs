@@ -2,7 +2,7 @@
  * inbox-skip.mjs — the Inbox Skip/undo write to data/pipeline.md (#5269).
  *
  * Skip flips `- [ ]` to `- [x]` on the Pending rows whose posting URL is one
- * URL, and undo flips it back. Only the checkbox character changes: company,
+ * URL (or whose `local:jds/` reference is one reference), and undo flips it back. Only the checkbox character changes: company,
  * role and every other line stay byte-identical. The URL is a matcher, never a
  * filesystem path.
  *
@@ -53,6 +53,42 @@ export function postingUrl(raw) {
 }
 
 /**
+ * A `local:jds/{file}` reference (modes/_files.md), trimmed, when it names one
+ * plain file directly under jds/; null otherwise. A pasted job description has
+ * no URL (#7854), so its inbox row is cited this way and is matched the same
+ * way a URL is: whole cell, exact string. Same rule as isJdRef in
+ * web/src/lib/jd-source.mjs. The reference is a matcher here, never a path.
+ *
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+export function jdReference(raw) {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (!s.startsWith(JD_REF_PREFIX)) return null;
+  const name = s.slice(JD_REF_PREFIX.length);
+  if (name.length > MAX_JD_NAME_LEN || name.includes("..") || !JD_NAME.test(name)) return null;
+  return s;
+}
+
+const JD_REF_PREFIX = "local:jds/";
+const MAX_JD_NAME_LEN = 240;
+// One segment: a letter or digit first (no dot file), then letters, marks,
+// digits, `.`, `_` or `-`, ending in .md or .txt. No separator, space or control.
+const JD_NAME = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}._-]*\.(?:md|txt)$/u;
+
+/**
+ * What a Skip or undo may target: a posting URL (postingUrl) or a
+ * `local:jds/` reference (jdReference).
+ *
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+export function inboxRowTarget(raw) {
+  return postingUrl(raw) ?? jdReference(raw);
+}
+
+/**
  * Job URL on a pipeline checkbox line: the first `|` cell, same rule as the
  * web inbox's reader. The whole cell must be an http(s) posting URL; a
  * substring elsewhere on the line is not a match.
@@ -96,12 +132,12 @@ function candidateLines(lines) {
  * Flip `- [ ]` ↔ `- [x]` on Pending rows whose job URL equals `url`.
  *
  * @param {string} text pipeline.md contents
- * @param {string} url posting URL already accepted by postingUrl()
+ * @param {string} url posting URL or `local:jds/` reference (inboxRowTarget)
  * @param {boolean} done true = Skip (`[x]`), false = undo (`[ ]`)
  * @returns {{ ok: true, text: string, matched: number, changed: number } | { ok: false, error: string }}
  */
 export function applyInboxSkip(text, url, done) {
-  const parsed = postingUrl(url);
+  const parsed = inboxRowTarget(url);
   if (!parsed) return { ok: false, error: "invalid-url" };
 
   const nl = text.includes("\r\n") ? "\r\n" : "\n";
@@ -119,8 +155,8 @@ export function applyInboxSkip(text, url, done) {
     const m = lines[i].match(CHECKBOX_LINE);
     if (!m) continue;
     const rest = m[3];
-    const jobUrl = jobUrlFromRest(rest);
-    if (jobUrl !== parsed) continue;
+    const target = inboxRowTarget(rest.split("|")[0]);
+    if (target !== parsed) continue;
     matched += 1;
     const currentlyDone = m[2].toLowerCase() === "x";
     if (currentlyDone === done) continue;
@@ -192,7 +228,7 @@ function atomicWrite(file, content) {
  *   | { ok: false, error: "invalid-url" | "unmatched" | "not-found" | "busy" }>}
  */
 export async function setInboxSkip(pipelinePath, url, done, withLock, lockOptions = {}) {
-  const parsed = postingUrl(url);
+  const parsed = inboxRowTarget(url);
   if (!parsed) return { ok: false, error: "invalid-url" };
 
   const run = () => {

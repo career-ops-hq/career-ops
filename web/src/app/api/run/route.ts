@@ -21,6 +21,7 @@ import { createReportEnvelopeFilter } from "@/lib/report-envelope.mjs";
 import { persistEvaluation, evaluateRunOutcome, evaluationOutcomeEvent } from "@/lib/report-persist.mjs";
 import { buildPrompt, isShellSafeCompanyName } from "@/lib/run-prompts.mjs";
 import { isTruncatedJd, prefetchJd } from "@/lib/jd-prefetch.mjs";
+import { isLocalInput, readLocalJd } from "@/lib/jd-local.mjs";
 import { runCoreCli } from "@/lib/core-cli";
 import { parseCoverRequest } from "@/lib/cover-brief.mjs";
 import { capabilitiesFor } from "@/lib/worker-capabilities.mjs";
@@ -150,6 +151,16 @@ export async function POST(req: Request) {
     );
   }
 
+  // A pasted job description is evaluated from its archive under jds/ (#7854):
+  // the text is read here, behind the reference and file checks in
+  // jd-local.mjs, and handed to the worker inline, so nothing is fetched. Any
+  // other `local:` input is refused before a worker or a tracker guard exists,
+  // never passed on for the worker to resolve.
+  const localJd = kind === "evaluate" && isLocalInput(input) ? readLocalJd(careerOpsRoot(), input) : null;
+  if (localJd && !localJd.ok) {
+    return Response.json({ error: localJd.error }, { status: 400 });
+  }
+
   const today = localISODate();
 
   // Precompute deterministic scratch + final paths so the agent never chooses
@@ -224,7 +235,7 @@ export async function POST(req: Request) {
     // board that renders its JD from script data looks like an empty shell to the
     // worker and the run ends as "Needs review" on a live posting. null (plain
     // boards, any miss) leaves the worker on its WebFetch path.
-    const prefetch = kind === "evaluate" ? await prefetchJd(input, runCoreCli, req.signal) : null;
+    const prefetch = kind === "evaluate" && !localJd ? await prefetchJd(input, runCoreCli, req.signal) : null;
     // The caller went away while the JD was being read: do not start a worker for nobody.
     if (req.signal.aborted) {
       if (writeToken !== null) releaseTrackerWrite(writeToken);
@@ -259,6 +270,7 @@ export async function POST(req: Request) {
       evaluationInstructions: instructionFile?.reference,
       prefetchedJd,
       closedEvidence,
+      localJd: localJd?.ok ? { reference: localJd.reference, text: localJd.text } : null,
     });
 
     const isClaude = cliId === "claude";
