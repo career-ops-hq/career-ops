@@ -21,6 +21,7 @@ import { tmpdir } from 'os';
 import { execFileSync } from 'child_process';
 import { listTree } from '../lib/walk-tree.mjs';
 import { pass, fail, warn, QUICK, NODE, ROOT, toolUnavailable } from './helpers.mjs';
+import { REQUIRED_TOOL_ENV, toolRequired } from './required-tools.mjs';
 
 console.log('\nCV templates — the headline survives the PDF text layer');
 
@@ -47,8 +48,16 @@ function headlineIntact(text) {
   return HEADLINE_WORDS.every((word) => new RegExp(`(^|[^A-Z])${word}([^A-Z]|$)`).test(flat));
 }
 
-// Locate pdftotext. Absent, the check reports itself as unavailable rather than
-// passing: a skip that reads as coverage is the failure this suite avoids.
+// Locate Poppler's pdftotext. Absent, the check reports itself as unavailable
+// rather than passing: a skip that reads as coverage is the failure this suite
+// avoids.
+//
+// Only Poppler counts. Poppler exits 0 on `-v`, Xpdf exits 99, so the probe
+// below passes Xpdf over, and that is on purpose here even though intake.mjs
+// accepts Xpdf for extraction. Xpdf 4.00 (the build Git for Windows ships) read
+// the leadership and executive headlines whole at their old 0.12em and 0.14em,
+// where pdfjs-dist split them into letters, so it would pass the very
+// regression this suite exists for.
 function findPdftotext() {
   const candidates = [
     process.env.PDFTOTEXT,
@@ -61,7 +70,7 @@ function findPdftotext() {
       execFileSync(candidate, ['-v'], { stdio: 'ignore' });
       return candidate;
     } catch {
-      // try the next one; -v exits 0 on poppler, so a throw means it is not here
+      // not Poppler, or not here: try the next one
     }
   }
   try {
@@ -102,7 +111,13 @@ const pdftotext = QUICK ? null : findPdftotext();
 if (QUICK) {
   warn(`headline PDF check skipped under --quick (${templates.length} templates carry a headline)`);
 } else if (!pdftotext) {
-  toolUnavailable('pdftotext', `headline PDF check skipped: pdftotext is not installed (${templates.length} templates carry a headline)`);
+  // tests/required-tools.mjs registers no pdftotext, and toolUnavailable()
+  // throws on a name it does not know. The tool-suites job's image carries
+  // Poppler next to Chromium, so where that job requires the browser a missing
+  // Poppler fails too; anywhere else it is a skip.
+  const skipped = `headline PDF check skipped: Poppler's pdftotext is not installed (${templates.length} templates carry a headline)`;
+  if (toolRequired('browser')) fail(`${skipped} — ${REQUIRED_TOOL_ENV.browser}=1, and the image that provides the browser provides Poppler too`);
+  else warn(skipped);
 } else {
   const workDir = mkdtempSync(join(tmpdir(), 'career-ops-headline-'));
   let browser;
