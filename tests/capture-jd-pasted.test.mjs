@@ -90,7 +90,8 @@ test('Add with commit after Evaluate commits the reused archive with the row tha
   assert.equal(added.appended, true);
   assert.equal(added.archived, false, 'the archive was reused, not rewritten');
   assert.equal(added.committed, true, added.gitReason);
-  const name = path.relative(root, added.capture);
+  // Git names indexed files with forward slashes, on Windows too.
+  const name = path.relative(root, added.capture).split(path.sep).join('/');
   assert.deepEqual(git('ls-files', '--', name).stdout.trim().split('\n'), [name], 'the cited archive is tracked');
   assert.equal(git('status', '--porcelain').stdout.trim(), '', 'nothing left uncommitted');
 });
