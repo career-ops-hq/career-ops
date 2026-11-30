@@ -14,6 +14,7 @@ import { FirstRunHome } from "@/components/home/first-run-home";
 import { TodayDashboard, type LoopResult } from "@/components/home/today-dashboard";
 import { readFollowupsCadence } from "@/lib/followups-cadence";
 import { readWhatsNew } from "@/lib/whats-new-read";
+import { firstPaintWaitMs } from "@/lib/first-paint-wait.mjs";
 
 export const dynamic = "force-dynamic"; // always read fresh local files at request time (never at build — CI has no user data)
 
@@ -22,20 +23,21 @@ export const dynamic = "force-dynamic"; // always read fresh local files at requ
 // Same code and cache as /api/followups and /api/whats-new. The cadence run can
 // shell out, so wait at most LOOP_WAIT_MS; past that the dashboard asks for it
 // after paint, as before. The reads start before the reports are read; the
-// wait counts from when the page is otherwise ready.
+// wait counts from when the page is otherwise ready. A wait of 0
+// (CAREER_OPS_WEB_FIRST_PAINT_WAIT_MS, lib/first-paint-wait.mjs) skips both reads.
 const LOOP_WAIT_MS = 150;
 function startLoop(read: () => Promise<{ status: number; body: unknown }>): Promise<LoopResult | undefined> {
   return read()
     .then(({ status, body }): LoopResult => ({ ok: status >= 200 && status < 300, body }))
     .catch(() => undefined);
 }
-async function settleLoops(loops: Promise<LoopResult | undefined>[]): Promise<(LoopResult | undefined)[]> {
+async function settleLoops(loops: Promise<LoopResult | undefined>[], waitMs: number): Promise<(LoopResult | undefined)[]> {
   // Each loop that is ready by the deadline is kept, so one slow read does not drop the other.
   const settled: (LoopResult | undefined)[] = loops.map(() => undefined);
   loops.forEach((loop, i) => void loop.then((r) => { settled[i] = r; }));
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<undefined>((resolve) => {
-    timer = setTimeout(resolve, LOOP_WAIT_MS, undefined);
+    timer = setTimeout(resolve, waitMs, undefined);
   });
   try {
     return (await Promise.race([Promise.all(loops), timeout])) ?? [...settled];
@@ -54,7 +56,10 @@ export default async function Home() {
   if (showFirstRunHome(phase, snapshot.inbox.length)) return <FirstRunHome />;
 
   // Started now, so they run while the reports below are read.
-  const loops = [startLoop(() => readFollowupsCadence(false)), startLoop(() => readWhatsNew(new URLSearchParams()))];
+  const loopWaitMs = firstPaintWaitMs(LOOP_WAIT_MS);
+  const loops = loopWaitMs === 0
+    ? []
+    : [startLoop(() => readFollowupsCadence(false)), startLoop(() => readWhatsNew(new URLSearchParams()))];
   const { inbox, applications } = todaySnapshot(snapshot, scoreNum);
   const reasons: Record<string, CardReason> = {};
   const legitimacy: Record<string, string> = {};
@@ -64,7 +69,14 @@ export default async function Home() {
   const readApp = (app: (typeof applications)[number]) => {
     const hit = loaded.get(app.n);
     if (hit) return hit;
-    const report = readReport(app);
+    // One unreadable report (a directory, a permissions error) costs that card
+    // its reason, never the whole page: the report page shows the error itself.
+    let report: ReturnType<typeof readReport> = null;
+    try {
+      report = readReport(app);
+    } catch {
+      report = null;
+    }
     const content = report?.content ?? "";
     const parsed = parseReport(content);
     const entry = {
@@ -115,7 +127,7 @@ export default async function Home() {
   // portals-missing user is nudged rather than told "all caught up".
   // Once there is a tracker or an inbox, that work leads. Setup stays on the
   // page, under the queue, until the profile panel is complete.
-  const [initialFollowups, initialFresh] = await settleLoops(loops);
+  const [initialFollowups, initialFresh] = loops.length ? await settleLoops(loops, loopWaitMs) : [];
   const dashboard = (
     <TodayDashboard applications={applications} reasons={reasons} legitimacy={legitimacy} inbox={inbox} inBetween={phase === "in-between"} applyFacts={applyFacts} ages={ages} applyDay={applyDay} initialFollowups={initialFollowups} initialFresh={initialFresh} />
   );

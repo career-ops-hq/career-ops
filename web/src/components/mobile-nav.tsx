@@ -229,9 +229,13 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
             >
               <Bug className="size-5 shrink-0 text-brand-text" aria-hidden />
               <span className="shrink-0 whitespace-nowrap">Report a bug</span>
-              <span className="ml-auto min-w-0 truncate font-mono text-[11px] text-faint">
-                {beta.version} · {beta.channel}
-              </span>
+              {/* Only while open: the closed drawer stays in the DOM, and a second
+                  copy of the desktop pill's text would be found twice. */}
+              {open && (
+                <span className="ml-auto min-w-0 truncate font-mono text-[11px] text-faint">
+                  {beta.version} · {beta.channel}
+                </span>
+              )}
             </button>
           )}
         </div>

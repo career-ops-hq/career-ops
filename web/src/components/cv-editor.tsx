@@ -121,6 +121,11 @@ export function CvEditor({ initial }: { initial?: CvInitial } = {}) {
     pump();
   }, [pump]);
 
+  // The textarea arrives in the server HTML; until hydration, anything typed
+  // into it would be replaced by the server text when React takes over.
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
+
   useEffect(() => {
     const given = initialRef.current;
     if (given) {
@@ -264,6 +269,7 @@ export function CvEditor({ initial }: { initial?: CvInitial } = {}) {
           <textarea
             aria-label="CV Markdown"
             disabled={importing}
+            readOnly={!hydrated}
             value={state.content}
             onChange={(e) => dispatch({ type: "edit", content: e.target.value })}
             spellCheck={false}

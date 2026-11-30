@@ -84,9 +84,9 @@ test("visible labels are part of accessible names, and shell content sits in lan
     assert.equal(norm(headerName), norm(headerText));
   });
 
-  const jobsLoaded = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/scheduled-jobs");
+  // The schedule usually arrives in the server HTML, with a client fetch only
+  // when the server read is slow, so wait for the rendered state, not a request.
   await page.goto(`${origin.origin}/scheduled-scans`);
-  await jobsLoaded;
   await t.test("/scheduled-scans: heading levels never skip", async () => {
     await page.getByText("No scheduled scans found").waitFor();
     const levels = await page.evaluate(() => [...document.querySelectorAll("h1, h2, h3, h4, h5, h6")].map((h) => Number(h.tagName[1])));

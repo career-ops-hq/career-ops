@@ -42,7 +42,10 @@ process.env.TMPDIR = fs.realpathSync(os.tmpdir());
 // suite → its URL var, its data-root var (when it reads the root itself), and
 // the fixture generator for the root. Suites whose header asks only for
 // "disposable data" get blank: no tracker, and the fictional cv.md
-// assistant-focus needs.
+// assistant-focus needs. `serverEnv` is extra env for that suite's server.
+// The two suites that guard the after-paint fetch (busy table while it is held,
+// an error with Retry when it fails) turn off the first-paint seed: with a warm
+// cache the server answers in time on every load and the page never fetches.
 const SUITES = {
   "role-change-radar": { url: "RADAR_TEST_URL", fixture: "pipeline-status" },
   "accessible-names": { url: "ACCESSIBLE_NAMES_TEST_URL", fixture: "pipeline-status" },
@@ -67,11 +70,11 @@ const SUITES = {
   "dialog-focus": { url: "DIALOG_FOCUS_TEST_URL", fixture: "pipeline-status" },
   "employer-preset": { url: "EXPLORE_EMPLOYER_TEST_URL", fixture: "blank" },
   "evaluation-options": { url: "EVALUATION_OPTIONS_TEST_URL", fixture: "inbox-undo" },
-  "followups-loading": { url: "FOLLOWUPS_LOADING_TEST_URL", root: "FOLLOWUPS_LOADING_TEST_ROOT", fixture: "pipeline-status" },
+  "followups-loading": { url: "FOLLOWUPS_LOADING_TEST_URL", root: "FOLLOWUPS_LOADING_TEST_ROOT", fixture: "pipeline-status", serverEnv: { CAREER_OPS_WEB_FIRST_PAINT_WAIT_MS: "0" } },
   "inbox-sort-pref": { url: "INBOX_SORT_PREF_TEST_URL", fixture: "inbox-undo" },
   "inbox-keys": { url: "INBOX_KEYS_TEST_URL", root: "INBOX_KEYS_TEST_ROOT", fixture: "inbox-undo" },
   "inbox-undo": { url: "INBOX_UNDO_TEST_URL", root: "INBOX_UNDO_TEST_ROOT", fixture: "inbox-undo" },
-  "loading-transition": { url: "LOADING_TRANSITION_TEST_URL", root: "LOADING_TRANSITION_TEST_ROOT", fixture: "pipeline-status" },
+  "loading-transition": { url: "LOADING_TRANSITION_TEST_URL", root: "LOADING_TRANSITION_TEST_ROOT", fixture: "pipeline-status", serverEnv: { CAREER_OPS_WEB_FIRST_PAINT_WAIT_MS: "0" } },
   "mobile-nav-drawer": { url: "MOBILE_NAV_TEST_URL", fixture: "blank" },
   "pipeline-inline-status": { url: "PIPELINE_STATUS_TEST_URL", root: "PIPELINE_STATUS_TEST_ROOT", fixture: "pipeline-status" },
   "pipeline-report-states": { url: "PIPELINE_REPORT_STATES_TEST_URL", root: "PIPELINE_REPORT_STATES_TEST_ROOT", fixture: "pipeline-report-states" },
@@ -115,9 +118,10 @@ const WINDOWS = process.platform === "win32";
 // process group that stop() can signal in one call. Not on Windows: there
 // detached gives the child a console window of its own, one per suite, and
 // there is no process group to signal; stop() kills the tree instead.
-function startServer(root, port, log) {
+function startServer(root, port, log, serverEnv = {}) {
   const env = { ...process.env, CAREER_OPS_ROOT: root, NEXT_TELEMETRY_DISABLED: "1" };
-  for (const name of ["CAREER_OPS_DATA_DIR", "CAREER_OPS_TRACKER", "CAREER_OPS_WEB_ALLOWED_HOSTS", ...SUITE_VARS]) delete env[name];
+  for (const name of ["CAREER_OPS_DATA_DIR", "CAREER_OPS_TRACKER", "CAREER_OPS_WEB_ALLOWED_HOSTS", "CAREER_OPS_WEB_FIRST_PAINT_WAIT_MS", ...SUITE_VARS]) delete env[name];
+  Object.assign(env, serverEnv);
   const child = spawn(process.execPath, ["server.mjs", "start", "-p", String(port)], {
     cwd: WEB, env, detached: !WINDOWS, windowsHide: true, stdio: ["ignore", log, log],
   });
@@ -215,7 +219,7 @@ async function attempt(name) {
     const url = `http://127.0.0.1:${port}`;
     logPath = path.join(root, "..", `${path.basename(root)}-server.log`);
     const log = fs.openSync(logPath, "w");
-    server = startServer(root, port, log);
+    server = startServer(root, port, log, suite.serverEnv);
     fs.closeSync(log);
     await waitReady(url, server);
     // FORCE_COLOR=0: an inherited FORCE_COLOR colors the reporter's summary

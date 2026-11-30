@@ -1,5 +1,7 @@
 // Optional live regression: use the disposable pipeline-status fixture and a
 // localhost server, then set FOLLOWUPS_LOADING_TEST_URL and FOLLOWUPS_LOADING_TEST_ROOT.
+// Start the server with CAREER_OPS_WEB_FIRST_PAINT_WAIT_MS=0 so the page leaves the
+// cadence to its after-paint fetch, the path this suite holds (tests/browser-suites.mjs).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
