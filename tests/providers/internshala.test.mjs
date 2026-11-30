@@ -15,7 +15,7 @@ try {
   if (internshala.id === 'internshala') pass('internshala.id is "internshala"');
   else fail(`internshala.id is ${JSON.stringify(internshala.id)}`);
 
-  // detect() — positive: any internshala.com careers URL.
+  // detect() — positive: an internshala.com jobs URL.
   const hit = internshala.detect({ name: 'X', careers_url: 'https://internshala.com/jobs' });
   if (hit && hit.url === 'https://internshala.com/jobs_ajax/page-1') {
     pass('internshala.detect() resolves an internshala.com careers_url to the jobs_ajax listing');
@@ -35,6 +35,13 @@ try {
     pass('internshala.detect() rejects a hostname-suffix spoof');
   } else {
     fail('internshala.detect() must NOT detect hostname-suffix spoofs');
+  }
+
+  // detect() — the internships board is a separate source and must not be claimed.
+  if (internshala.detect({ name: 'X', careers_url: 'https://internshala.com/internships_ajax/' }) === null) {
+    pass('internshala.detect() returns null for the internships board route');
+  } else {
+    fail('internshala.detect() must NOT detect the /internships_ajax/ route');
   }
 
   // filterPath() — keyword / location / combined URL segment building.
@@ -58,6 +65,12 @@ try {
   } else {
     fail(`filterPath(location) returned ${JSON.stringify(mod.filterPath({ searchLocation: 'Pune' }))}`);
   }
+  // URL-encoding of reserved characters in filter segments.
+  if (mod.filterPath({ searchKeywords: 'C#' }) === '/c%23-jobs') {
+    pass('filterPath() URL-encodes reserved characters in the keyword');
+  } else {
+    fail(`filterPath(C#) returned ${JSON.stringify(mod.filterPath({ searchKeywords: 'C#' }))}`);
+  }
 
   // parseSalaryText — INR ranges, annual vs monthly.
   const annual = mod.parseSalaryText('₹ 2,40,000 - 3,60,000');
@@ -78,6 +91,13 @@ try {
     pass('parseSalaryText returns undefined for no-salary text');
   } else {
     fail('parseSalaryText should return undefined for non-salary text');
+  }
+
+  // Unsupported decimal notation (₹ 2.4 - 3.6 LPA) must not become a wrong range.
+  if (mod.parseSalaryText('₹ 2.4 - 3.6 LPA') === undefined) {
+    pass('parseSalaryText returns undefined for decimal LPA notation');
+  } else {
+    fail('parseSalaryText must NOT parse decimal LPA into a range');
   }
 
   // parseCard — a minimal job card fixture (fields the live page carries).
@@ -105,12 +125,35 @@ try {
   } else {
     fail(`parseCard url is ${JSON.stringify(row?.url)}`);
   }
+  // listingIdentity comes from the card's internshipId attribute.
+  if (row && row.listingIdentity === 'internshala:3339731') {
+    pass('parseCard sets listingIdentity from the internshipId attribute');
+  } else {
+    fail(`parseCard listingIdentity is ${JSON.stringify(row?.listingIdentity)}`);
+  }
+  // The about-job teaser must not be exposed as the description.
+  if (row && !Object.prototype.hasOwnProperty.call(row, 'description')) {
+    pass('parseCard does not expose the about-job teaser as description');
+  } else {
+    fail('parseCard must not set description from the teaser');
+  }
 
   // parseCard — a bare card with no detail href must yield null.
   if (mod.parseCard('<div class="container-fluid individual_internship">no link</div>', 'u') === null) {
     pass('parseCard returns null for a card with no detail href');
   } else {
     fail('parseCard should return null when there is no detail href');
+  }
+
+  // parseCard — a card with an empty employer must be rejected.
+  const emptyCompanyCard = `<div class="container-fluid individual_internship" id="individual_internship_5" internshipId="5" data-href='/job/detail/some-role-in-delhi-at-acme1234567'>
+    <h2 class="job-internship-name"><a href="/job/detail/some-role-in-delhi-at-acme1234567">Some Role</a></h2>
+    <div class="heading_6 company_name"><p class="company-name">  </p></div>
+  </div>`;
+  if (mod.parseCard(emptyCompanyCard, 'u') === null) {
+    pass('parseCard rejects a card with an empty employer');
+  } else {
+    fail('parseCard should return null when the employer is empty');
   }
 
   // parseJobPostingLd — inline JobPosting JSON-LD fixture.
@@ -122,17 +165,18 @@ try {
     fail(`parseJobPostingLd returned ${JSON.stringify(ld)}`);
   }
 
-  // parseJobsPayload — shape + empty-list tail page behavior.
+  // parseJobsPayload — { rows, rawCount } shape + empty-list tail page behavior.
   const payload = JSON.stringify({ internship_list_html: cardHtml + cardHtml });
-  const rows = mod.parseJobsPayload(payload, 'https://internshala.com/jobs_ajax/page-1');
-  if (rows.length === 2) pass('parseJobsPayload parses two cards from one payload');
-  else fail(`parseJobsPayload returned ${rows.length} rows`);
+  const parsed = mod.parseJobsPayload(payload, 'https://internshala.com/jobs_ajax/page-1');
+  if (parsed.rows.length === 2 && parsed.rawCount === 2) pass('parseJobsPayload parses two cards from one payload');
+  else fail(`parseJobsPayload returned ${JSON.stringify(parsed)}`);
 
   const emptyPayload = JSON.stringify({ internship_list_html: '' });
-  if (mod.parseJobsPayload(emptyPayload, 'https://internshala.com/jobs_ajax/page-140').length === 0) {
-    pass('parseJobsPayload returns [] for an empty tail page');
+  const emptyParsed = mod.parseJobsPayload(emptyPayload, 'https://internshala.com/jobs_ajax/page-140');
+  if (emptyParsed.rows.length === 0 && emptyParsed.rawCount === 0) {
+    pass('parseJobsPayload returns empty rows/rawCount for an empty tail page');
   } else {
-    fail('parseJobsPayload should return [] for an empty payload');
+    fail(`parseJobsPayload empty returned ${JSON.stringify(emptyParsed)}`);
   }
 } catch (e) {
   fail(`internshala provider import or assertion crashed: ${e?.stack || e}`);
