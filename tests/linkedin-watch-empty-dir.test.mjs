@@ -37,6 +37,19 @@ test('--dir "" exits 1 instead of reading the default alert folder', () => {
   }
 });
 
+test('--dir "" fails before --help exits 0', () => {
+  for (const args of [['--dir', '', '--help'], ['-h', '--dir', '']]) {
+    const r = run(...args);
+    assert.equal(r.status, 1, `${args.join(' ')}\n${describeSpawn(r)}`);
+    assert.match(r.stderr, /--dir requires a value/);
+  }
+});
+
+test('control: plain --help still exits 0', () => {
+  const r = run('--help');
+  assert.equal(r.status, 0, describeSpawn(r));
+});
+
 test('control: without --dir, a missing default folder still exits 0', () => {
   const r = run('--dry-run');
   assert.equal(r.status, 0, describeSpawn(r));
