@@ -856,7 +856,8 @@ function resolvedOverlayMerge(pending) {
  *
  * @param {string} file - Repo-relative path.
  * @param {Buffer|string} content
- * @param {{root?: string}} [ctx]
+ * @param {{root?: string, rename?: Function}} [ctx] - `rename` replaces the
+ *   file (renameSyncWithRetry in apply(), for Windows sharing contention).
  */
 export function writeOverlayFile(file, content, ctx = {}) {
   const root = ctx.root || ROOT;
@@ -869,7 +870,8 @@ export function writeOverlayFile(file, content, ctx = {}) {
   try {
     writeFileSync(temp, content, { flag: 'wx' });
     chmodSync(temp, stat.mode & 0o777);
-    renameSync(temp, destination);
+    // apply() passes renameSyncWithRetry (#3046), which it lazy-imports.
+    (ctx.rename || renameSync)(temp, destination);
   } catch (err) {
     rmSync(temp, { force: true });
     throw err;
@@ -7077,8 +7079,10 @@ async function apply() {
     // converted to its checkout form only now, under the attributes the
     // checkout just installed, and written only over a regular file.
     try {
+      // Lazy, like the .gitignore write: see the top-of-file self-loading note.
+      const { renameSyncWithRetry } = overlayMerges.length > 0 ? await import('./tracker-utils.mjs') : {};
       for (const { file, content, copy } of overlayMerges) {
-        writeOverlayFile(file, overlayCheckoutForm(file, content));
+        writeOverlayFile(file, overlayCheckoutForm(file, content), { rename: renameSyncWithRetry });
         console.log(`Merged your overlay into the new upstream version: ${file} (your version before the merge: ${copy})`);
       }
     } catch (err) {
