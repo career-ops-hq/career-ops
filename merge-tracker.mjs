@@ -29,7 +29,7 @@ import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { normalizeReportLink as normalizeLink } from './tracker-links.mjs';
 import { getCareerOpsRoot, resolveBatchStatePaths, resolveTrackerPathForWrite, canonicalizeTrackerPath } from './path-resolver.mjs';
-import { roleFuzzyMatch } from './role-matcher.mjs';
+import { roleFuzzyMatch, senioritiesAgree } from './role-matcher.mjs';
 import { parsePdfIndex, livePdfIndex, normNum } from './find.mjs';
 import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, extractCellUrl, parseMarkdownLinks } from './tracker-parse.mjs';
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
@@ -38,7 +38,7 @@ import { atsVendorOf } from './ats-vendor.mjs';
 import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, containedReportTarget, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
-import { normalizeUrl, isAggregatorUrl, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
+import { normalizeUrl, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -2276,6 +2276,23 @@ export async function mergeTracker(options = {}) {
         );
       }
 
+      // True when both rows carry a posting URL, the URLs differ, and the pair
+      // crosses boards: at least one is an aggregator, and the two are not on
+      // the same aggregator board. urlDiffers() reads such a pair as UNKNOWN
+      // (#3652), which leaves the fuzzy title as the only evidence. Two URLs on
+      // one aggregator are not a cross-board pair even when neither carries an
+      // id: urlDiffers() already separates two different ids there, and a
+      // board with no id rule (Dice) spells one posting with or without `src`.
+      const crossBoardUnknown = (cand) => {
+        const candPostingUrl = postingUrl(cand);
+        const candUrl = normalizeUrl(candPostingUrl);
+        if (!addUrl || !candUrl || candUrl === addUrl) return false;
+        const candBoard = aggregatorDomain(candPostingUrl);
+        const addBoard = aggregatorDomain(addition.url);
+        if (!candBoard && !addBoard) return false;
+        return candBoard !== addBoard;
+      };
+
       if (!csvImport && !duplicate) {
         // Company + role fuzzy match
         // Two passes, exact company first. With a single find() the wider
@@ -2298,6 +2315,13 @@ export async function mergeTracker(options = {}) {
           // the #1524 req-number guard, and the tier where an unkeyed addition is
           // also held back from claiming a row whose posting is known.
           if (urlBlocksHeuristic(app)) return false;
+          // Across two boards the URLs say nothing, so the title is the only
+          // evidence left, and the leniency roleFuzzyMatch allows ("Senior" or
+          // "Principal" on one title alone) is too weak to fold two postings on.
+          // "Technical Account Manager" on Built In folded into an employer row
+          // for "Senior Technical Account Manager" with its own req number,
+          // taking over that row's report link. Fail toward a second row.
+          if (crossBoardUnknown(app) && !senioritiesAgree(addition.role, app.role)) return false;
           // Cross-channel guard (#1596): unknown-employer rows (`?`) all normalize
           // to the same empty company key, but the same role via two DIFFERENT
           // agencies is two real submissions — merging them silently is exactly

@@ -271,6 +271,20 @@ export function isAggregatorUrl(raw) {
 }
 
 /**
+ * The aggregator board a posting URL is on, as its listed domain.
+ *
+ * Answers "are these two URLs on the same board?" when neither carries a
+ * posting id this module can extract. Region and www hosts fold onto one
+ * domain (`uk.indeed.com` and `www.indeed.com` are both `indeed.com`).
+ *
+ * @param {string} raw - A posting URL (or any string) from a tracker row / TSV.
+ * @returns {string|null} The aggregator domain, or null when the URL is not on one.
+ */
+export function aggregatorDomain(raw) {
+  return parseAggregator(raw)?.domain ?? null;
+}
+
+/**
  * Extract the requisition identity an aggregator URL carries.
  *
  * Two of these are comparable ONLY when `domain` matches: one opening is listed
