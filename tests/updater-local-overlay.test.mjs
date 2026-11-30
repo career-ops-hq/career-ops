@@ -6,13 +6,14 @@
  * apply() is not exported and fetches the canonical repo, so it cannot run
  * here (see updater-failed-checkout-restore.test.mjs). The overlay decisions
  * live in exported functions that apply() calls unchanged. Sections 1 to 14
- * drive them against throwaway repos through several updates, replaying only
- * the checkout and commit apply() performs for every system file. Section 15
- * asserts against apply()'s source that it calls them in that order.
+ * and 16 drive them against throwaway repos through several updates,
+ * replaying only the checkout and commit apply() performs for every system
+ * file. Section 15 asserts against apply()'s source that it calls them in
+ * that order.
  */
 
-import { mkdirSync, readFileSync, writeFileSync, copyFileSync, existsSync, utimesSync } from 'fs';
-import { join } from 'path';
+import { mkdirSync, readFileSync, writeFileSync, copyFileSync, existsSync, utimesSync, symlinkSync, lstatSync } from 'fs';
+import { join, dirname } from 'path';
 import { pass, fail, makeUpdaterRepo, sealProcessGitEnv, rmSync, ROOT } from './helpers.mjs';
 import {
   SYSTEM_OVERLAY_FILE,
@@ -33,6 +34,10 @@ import {
   pruneOverlayRuns,
   restoreOverlayCopies,
   updateCommitMessage,
+  overlayCheckoutForm,
+  writeOverlayFile,
+  recordOverlayBase,
+  settleOverlayBase,
 } from '../update-system.mjs';
 
 // mergeSystemOverlays runs git with the process environment.
@@ -240,10 +245,13 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
     if (read(dir, FILE) === before) pass('conflict: the local file is untouched');
     else fail('a conflicting merge changed the local file');
 
-    //    The run records the conflict. Unchanged, the file conflicts again;
-    //    with markers left in, the update says so; resolved, the resolution
-    //    is taken as merged with v4 instead of conflicting again.
-    const pending = { [FILE]: { local: third.local, upstream: third.upstream } };
+    //    The run records the conflict and its .merge file. Unchanged, the file
+    //    conflicts again; with markers left in, the update says so. Only a
+    //    resolved .merge file counts as a resolution: an edit to the file
+    //    alone conflicts again.
+    const conflictRun = join(overlayArtifactRoot(dir), 'backup-pre-update-4.0.0-20260104T000000Z');
+    const mergeFile = saveOverlayArtifact(conflictRun, FILE, { content: third.content, suffix: '.merge' });
+    const pending = { [FILE]: { local: third.local, upstream: third.upstream, merge: mergeFile } };
     const [again] = mergeSystemOverlays([FILE], c4, { root: dir, pending });
     if (again.status === 'conflict' && again.content !== undefined) pass('an unresolved conflict conflicts again');
     else fail(`unresolved conflict: ${again.status}`);
@@ -255,12 +263,31 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
       fail(`markers left in: ${JSON.stringify(markers)}`);
     }
     write(dir, FILE, RESOLVED4);
-    const [resolved] = mergeSystemOverlays([FILE], c4, { root: dir, pending });
-    if (resolved.status === 'merged' && String(resolved.content) === RESOLVED4) {
-      pass('a resolved conflict is accepted on the next run, without --force');
+    const [editedOnly] = mergeSystemOverlays([FILE], c4, { root: dir, pending });
+    if (editedOnly.status === 'conflict' && editedOnly.content !== undefined) {
+      pass('editing the overlaid file without resolving the .merge file conflicts again');
     } else {
-      fail(`resolved conflict: ${resolved.status} ${JSON.stringify(String(resolved.content))}`);
+      fail(`an edit alone must not count as a resolution: ${editedOnly.status}`);
     }
+    write(dir, FILE, MERGED3);
+    writeFileSync(mergeFile, RESOLVED4);
+    const [resolved] = mergeSystemOverlays([FILE], c4, { root: dir, pending });
+    write(dir, FILE, RESOLVED4);
+    const [copied] = mergeSystemOverlays([FILE], c4, { root: dir, pending });
+    if (resolved.status === 'merged' && String(resolved.content) === RESOLVED4
+        && copied.status === 'merged' && String(copied.content) === RESOLVED4) {
+      pass('a resolved .merge file is installed on the next run, with the file untouched or holding it');
+    } else {
+      fail(`resolved conflict: ${resolved.status}/${copied.status} ${JSON.stringify(String(resolved.content))}`);
+    }
+    write(dir, FILE, `${MERGED3}extra\n`);
+    const [diverged] = mergeSystemOverlays([FILE], c4, { root: dir, pending });
+    if (diverged.status === 'conflict' && /does not have those changes/.test(diverged.reason)) {
+      pass('a file edited apart from the resolution is reported, not overwritten by it');
+    } else {
+      fail(`diverged file: ${JSON.stringify(diverged)}`);
+    }
+    rmSync(conflictRun, { recursive: true, force: true });
     const [forced] = mergeSystemOverlays([FILE], c4, { root: dir, planOnly: true });
     if (forced.status === 'changed' && forced.content === undefined) pass('--force plans without running a merge');
     else fail(`planOnly: ${JSON.stringify(forced)}`);
@@ -353,12 +380,20 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
     g('config', 'core.autocrlf', 'true');
     write(dir, FILE, LOCAL1.replace(/\n/g, '\r\n'));
     const [crlf] = mergeSystemOverlays([FILE], c2, { root: dir });
-    if (crlf.status === 'merged' && String(crlf.content) === MERGED2.replace(/\n/g, '\r\n')) {
+    // The merge stays in stored form until it is written, after the checkout,
+    // under the attributes in force then.
+    const written = crlf.content === undefined ? '' : String(overlayCheckoutForm(FILE, crlf.content, { root: dir }));
+    if (crlf.status === 'merged' && String(crlf.content) === MERGED2 && written === MERGED2.replace(/\n/g, '\r\n')) {
       pass('a CRLF worktree merges line by line, and the merge is written back as CRLF');
     } else {
-      fail(`CRLF worktree: ${crlf.status} ${JSON.stringify(String(crlf.content))}`);
+      fail(`CRLF worktree: ${crlf.status} ${JSON.stringify(String(crlf.content))} → ${JSON.stringify(written)}`);
     }
     g('config', 'core.autocrlf', 'false');
+    if (String(overlayCheckoutForm(FILE, crlf.content, { root: dir })) === MERGED2) {
+      pass('the checkout form follows the attributes at write time, not at planning time');
+    } else {
+      fail('overlayCheckoutForm must read the attributes in force when it runs');
+    }
 
     write(dir, FILE, V1);
     const [unedited] = mergeSystemOverlays([FILE], c2, { root: dir });
@@ -421,6 +456,9 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
     // 10. A parent from before overlays passes nothing but saved <file>.bak
     //     (#2337). Only a copy this run wrote is used.
     copyFileSync(join(runDir, 'sys', 'a.txt'), join(dir, `${FILE}.bak`));
+    // Pinned just after BACKUP_1's timestamp, so the host clock plays no part.
+    const justAfter = new Date('2026-01-01T00:00:05Z');
+    utimesSync(join(dir, `${FILE}.bak`), justAfter, justAfter);
     const fresh = bootstrapOverlaySources([FILE], { runDir, backupBranch: BACKUP_1, targetRef: c2, root: dir });
     if (fresh.sources.get(FILE) === join(dir, 'sys', 'a.txt.bak') && fresh.lost.length === 0) {
       pass('without a handoff, a .bak this run wrote is the local version');
@@ -545,9 +583,10 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
   const configured = at('snapshotConfiguredTemplateVariantsAcrossProfiles(');
   const boundary = at('refreshPreUpdateSnapshot(initialStatusPaths, initialIndexState);', configured);
   const lostStop = at('replaced overlaid file(s) without saving a copy');
+  const settle = at('settleOverlayBase()');
   const plan = at('mergeSystemOverlays(overlayFiles, targetCommit');
-  if (configured !== -1 && boundary > configured && lostStop > boundary && lostStop < plan && /if \(overlayLost\.length > 0 && !updateForce\) \{\s*throw new Error/.test(body)) {
-    pass('child: stops before merging an updater file a legacy parent replaced without a copy');
+  if (configured !== -1 && boundary > configured && settle > boundary && lostStop > settle && lostStop < plan && /if \(overlayLost\.length > 0 && !updateForce\) \{\s*throw new Error/.test(body)) {
+    pass('child: records any bases the last update saved, then stops before merging an updater file a legacy parent replaced without a copy');
   } else {
     fail('the lost-copy stop must come before the merge plan');
   }
@@ -557,9 +596,9 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
   const conflictStop = at('throw new Error(`Overlay merge conflict', keepConfigured);
   const checkout = at('checkoutSystemPathsBatched(', conflictStop);
   const writeMerged = at('for (const { file, content, copy } of overlayMerges)', checkout);
-  const writeRestore = at('restoreOverlayCopies(overlayMerges)', at('Update stopped while writing a merged overlay', writeMerged));
+  const writeRestore = at('restoreOverlayCopies(overlaySaved)', at('Update stopped while writing a merged overlay', writeMerged));
   const commit = at('updateCommitMessage(remote, overlayMerges', writeRestore);
-  const record = at('writeOverlayBase(nextOverlayBase(overlayResults, preservedSet, targetCommit))', commit);
+  const record = at('recordOverlayBase(nextOverlayBase(overlayResults, preservedSet, targetCommit))', commit);
   if (plan !== -1 && bootstrapStop > plan && localEdits > bootstrapStop && keepConfigured > localEdits
       && conflictStop > keepConfigured && checkout > conflictStop && writeMerged > checkout
       && writeRestore > writeMerged && commit > writeRestore && record > commit) {
@@ -576,12 +615,12 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
     fail(`declarations must use the union manifest: ${JSON.stringify(declarations)}`);
   }
   const checkoutFail = at('Update stopped while checking out');
-  const checkoutRestore = at('restoreOverlayCopies(overlayMerges)', checkoutFail);
-  const restores = body.split('restoreOverlayCopies(overlayMerges)').length - 1;
+  const checkoutRestore = at('restoreOverlayCopies(overlaySaved)', checkoutFail);
+  const restores = body.split('restoreOverlayCopies(overlaySaved)').length - 1;
   // Both safety reverts catch each repair's error, so a restore placed after
   // them runs even when a revert fails partway.
-  const afterReverts = body.match(/\} catch \(restoreErr\) \{\s*revertFailures\.push\(restoreErr\.message\);\s*\}\s*(?:\/\/[^\n]*\n\s*)*restoreOverlayCopies\(overlayMerges\);\s*if \(revertFailures\.length > 0\)/g) || [];
-  if (checkoutFail !== -1 && checkoutRestore > checkoutFail && checkoutRestore < at('throw err;', checkoutFail) + 20
+  const afterReverts = body.match(/\} catch \(restoreErr\) \{\s*revertFailures\.push\(restoreErr\.message\);\s*\}\s*(?:\/\/[^\n]*\n\s*)*restoreOverlayCopies\(overlaySaved\);\s*if \(revertFailures\.length > 0\)/g) || [];
+  if (checkoutFail !== -1 && checkoutRestore > checkoutFail && checkoutRestore < at('throw err;', checkoutFail)
       && restores === 4 && afterReverts.length === 2) {
     pass('saved overlays are put back on every failure path, after a revert that fails too');
   } else {
@@ -596,10 +635,11 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
   }
 
   const rollbackBody = source.slice(source.indexOf('function rollback() {'));
-  if (/try \{\s*restoreOverlayBase\(latest, \{ keep: overlaySkipped \}\);\s*\} catch/.test(rollbackBody)
+  if (/try \{\s*restoreOverlayBase\(latest, \{ keep: overlaySkipped \}\);[\s\S]{0,200}?discardOverlayBaseRetry\(\);\s*\} catch/.test(rollbackBody)
+      && /const overlaySkipped = baseFiles \? leftAsUpdated\.filter\(\(file\) => baseFiles\.has\(file\)\) : leftAsUpdated;/.test(rollbackBody)
       && /let overlayBaseRestored = overlaySkipped\.length === 0;/.test(rollbackBody)
       && rollbackBody.includes('Rollback incomplete. ${summary} Overlaid files or their merge base')) {
-    pass('rollback restores the overlay base, keeps it for skipped files, and reports either failure');
+    pass('rollback restores the overlay base, keeps it for files left as updated (all of them if the lookup fails), and reports either failure');
   } else {
     fail('rollback must call restoreOverlayBase and report its failure');
   }
@@ -607,5 +647,110 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
     pass(`${SYSTEM_OVERLAY_FILE} is gitignored`);
   } else {
     fail(`${SYSTEM_OVERLAY_FILE} must be gitignored`);
+  }
+}
+
+// ── 16. Rolled-back updates, regular files, retired entries, base retries ──
+{
+  const install = makeInstall([V1, V2]);
+  const { dir, g, commits } = install;
+  const [c1, c2] = commits;
+  try {
+    const v1Blob = g('rev-parse', `${c1}:${FILE}`);
+    const v2Blob = g('rev-parse', `${c2}:${FILE}`);
+
+    // An update (here a forced one, which records no merge) and its rollback.
+    // The update commit stays in history, but rollback put back what the
+    // backup had: the ancestor is v1 again, so a retry still merges v2's change.
+    g('branch', BACKUP_1);
+    g('checkout', c2, '--', 'sys/');
+    g('commit', '-qm', 'chore: auto-update system files to v2');
+    g('checkout', BACKUP_1, '--', 'sys/');
+    g('commit', '-qm', `chore: rollback system files from ${BACKUP_1}`);
+    write(dir, FILE, LOCAL1);
+    const [retry] = mergeSystemOverlays([FILE], c2, { root: dir });
+    if (overlayBaseBlob(FILE, c2, { git: g }) === v1Blob && retry.status === 'merged' && String(retry.content) === MERGED2) {
+      pass('a rolled-back update is no ancestor: the retry merges its changes instead of reading them as reverts');
+    } else {
+      fail(`after rollback: base ${overlayBaseBlob(FILE, c2, { git: g })}, ${retry.status}`);
+    }
+    g('branch', '-D', BACKUP_1);
+    if (overlayBaseBlob(FILE, c2, { git: g }) !== v2Blob) {
+      pass('with the rolled-back backup branch gone, the starting point is used, never the undone update');
+    } else {
+      fail('the undone update\'s blob must not be the ancestor');
+    }
+
+    // A file the update no longer manages is kept, even where the target still
+    // has it: nothing would stage a merge written into it.
+    const [retired] = mergeSystemOverlays([FILE], c2, { root: dir, retired: new Set([FILE]) });
+    if (retired.status === 'kept' && /no longer ships it as a system file/.test(retired.reason)) {
+      pass('an edited overlay the update no longer manages is reported and kept');
+    } else {
+      fail(`retired overlay: ${JSON.stringify(retired)}`);
+    }
+
+    // Upstream turns the file into a symbolic link: never merged as text.
+    const linkTarget = join(dir, 'link-target.tmp');
+    writeFileSync(linkTarget, 'other.txt');
+    const linkBlob = g('hash-object', '-w', linkTarget);
+    rmSync(linkTarget);
+    g('checkout', '-q', '-f', 'upstream');
+    g('update-index', '--cacheinfo', `120000,${linkBlob},${FILE}`);
+    g('commit', '-qm', 'upstream makes a.txt a link');
+    const linkCommit = g('rev-parse', 'HEAD');
+    g('checkout', '-q', '-f', 'main');
+    write(dir, FILE, LOCAL1);
+    const [linked] = mergeSystemOverlays([FILE], linkCommit, { root: dir });
+    if (linked.status === 'kept' && /symbolic link/.test(linked.reason)) {
+      pass('an overlay upstream ships as a symbolic link is kept, not merged');
+    } else {
+      fail(`upstream link: ${JSON.stringify(linked)}`);
+    }
+
+    writeOverlayFile(FILE, 'merged\n', { root: dir });
+    if (read(dir, FILE) === 'merged\n' && lstatSync(join(dir, FILE)).isFile()) {
+      pass('merged text replaces a regular file');
+    } else {
+      fail('writeOverlayFile did not write a regular file');
+    }
+    let canLink = true;
+    try {
+      symlinkSync('other.txt', join(dir, 'sys', 'link.txt'));
+    } catch {
+      canLink = false;
+    }
+    if (canLink) {
+      const err = threw(() => writeOverlayFile('sys/link.txt', 'merged\n', { root: dir }));
+      const [localLink] = mergeSystemOverlays(['sys/link.txt'], c2, { root: dir });
+      if (err && /not a regular file/.test(err.message) && read(dir, 'sys/other.txt') === 'other\n'
+          && localLink.status === 'kept' && /not a regular file/.test(localLink.reason)) {
+        pass('merged text is never written through a link, and a local link is never merged');
+      } else {
+        fail(`link destination: ${err?.message} ${JSON.stringify(localLink)}`);
+      }
+    } else {
+      console.log('  (skipped: this system cannot create symbolic links)');
+    }
+
+    // A base the update could not record is saved, and written before the
+    // next merge; while it still cannot be written, that update stops.
+    const lock = join(dir, '.git', 'refs', 'career-ops', 'overlay-base.lock');
+    mkdirSync(dirname(lock), { recursive: true });
+    writeFileSync(lock, '');
+    const entries = new Map([[FILE, v2Blob]]);
+    const recorded = recordOverlayBase(entries, { root: dir });
+    const blocked = threw(() => settleOverlayBase({ root: dir }));
+    rmSync(lock);
+    const settled = settleOverlayBase({ root: dir });
+    if (recorded.error && recorded.saved && blocked && /nothing was changed/.test(blocked.message)
+        && settled === true && g('rev-parse', `${OVERLAY_BASE_REF}:${FILE}`) === v2Blob
+        && settleOverlayBase({ root: dir }) === false) {
+      pass('a failed base write is saved, blocks the next merge until written, then clears');
+    } else {
+      fail(`base retry: ${JSON.stringify({ error: recorded.error?.message, saved: recorded.saved, blocked: blocked?.message, settled })}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }

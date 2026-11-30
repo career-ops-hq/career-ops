@@ -588,6 +588,10 @@ const OVERLAY_BASE_BACKUP_PREFIX = 'refs/backup-pre-update-overlay-base/';
 // Marks an update commit that wrote merged content into these files, so the
 // history fallback in overlayBaseBlob() never mistakes it for upstream's blob.
 const OVERLAY_MERGED_TRAILER = 'Career-Ops-Overlay-Merged: ';
+// rollback()'s commit subject, followed by the backup branch it restored.
+const ROLLBACK_COMMIT_SUBJECT = 'chore: rollback system files from ';
+// A merge that could not record its bases saves them here for the next run.
+const OVERLAY_BASE_RETRY_FILE = 'base-retry.json';
 // The base commits are bookkeeping, not the user's work: a fixed identity
 // keeps them from depending on, or reading as, the user's git config.
 const OVERLAY_COMMIT_IDENTITY = {
@@ -678,12 +682,12 @@ export function saveOverlayArtifact(dir, file, { from, content, suffix = '' }) {
 
 /**
  * Conflicts the user was asked to resolve, by file: the local blob at the
- * time and the upstream blob it conflicted with. A later run that finds the
- * file changed (and free of markers) merges it against that upstream blob,
- * which the resolution already contains, instead of conflicting again.
+ * time, the upstream blob it conflicted with, and the conflict file (`merge`).
+ * Once the user resolves that file, a later run merges the resolution against
+ * that upstream blob, which it already contains, instead of conflicting again.
  *
  * @param {string} artifactRoot - overlayArtifactRoot().
- * @returns {Record<string, {local: string, upstream: string}>}
+ * @returns {Record<string, {local: string, upstream: string, merge?: string}>}
  */
 export function readOverlayPending(artifactRoot) {
   try {
@@ -755,22 +759,44 @@ export function overlayBaseBlob(file, upstreamRef, ctx = {}) {
       return null;
     }
   };
+  blobAt.commit = (ref) => {
+    try {
+      return runGit('rev-parse', '--verify', '--quiet', `${ref}^{commit}`) || null;
+    } catch {
+      return null;
+    }
+  };
   const recorded = blobAt(OVERLAY_BASE_REF);
   if (recorded) return recorded;
   try {
-    const log = runGit(
-      'log', '--format=%x1e%H%n%B', '--grep=^chore: auto-update system files', 'HEAD', '--', file,
-    );
-    for (const entry of log.split('\x1e').slice(1)) {
-      const [commit, ...body] = entry.trim().split('\n');
-      const trailer = body.find((line) => line.startsWith(OVERLAY_MERGED_TRAILER));
-      let merged = [];
-      try {
-        merged = trailer ? JSON.parse(trailer.slice(OVERLAY_MERGED_TRAILER.length)) : [];
-      } catch {
-        continue; // An unreadable trailer cannot vouch for upstream's blob.
+    // A rollback commit put the file back as it was on its backup branch, so
+    // the update it undid is no ancestor of what is on disk: the walk goes on
+    // from that branch, past it. With the branch gone, the starting point is
+    // the only safe answer.
+    let rev = 'HEAD';
+    for (let hops = 0; rev && hops < 32; hops++) {
+      const log = runGit(
+        'log', '--format=%x1e%H%n%B', '--grep=^chore: auto-update system files',
+        `--grep=^${ROLLBACK_COMMIT_SUBJECT}`, rev, '--', file,
+      );
+      let next = null;
+      for (const entry of log.split('\x1e').slice(1)) {
+        const [commit, subject = '', ...body] = entry.trim().split('\n');
+        if (subject.startsWith(ROLLBACK_COMMIT_SUBJECT)) {
+          const branch = subject.slice(ROLLBACK_COMMIT_SUBJECT.length).trim();
+          next = BACKUP_BRANCH_RE.test(branch) ? blobAt.commit(`refs/heads/${branch}`) : null;
+          break;
+        }
+        const trailer = body.find((line) => line.startsWith(OVERLAY_MERGED_TRAILER));
+        let merged = [];
+        try {
+          merged = trailer ? JSON.parse(trailer.slice(OVERLAY_MERGED_TRAILER.length)) : [];
+        } catch {
+          continue; // An unreadable trailer cannot vouch for upstream's blob.
+        }
+        if (!merged.includes(file)) return blobAt(commit.trim());
       }
-      if (!merged.includes(file)) return blobAt(commit.trim());
+      rev = next;
     }
   } catch {
     // Unreadable history: fall back to the starting point.
@@ -782,6 +808,72 @@ export function overlayBaseBlob(file, upstreamRef, ctx = {}) {
 /** Whether text still carries both ends of a conflict block. */
 function hasConflictMarkers(text) {
   return /^<{7}(?: |$)/m.test(text) && /^>{7}(?: |$)/m.test(text);
+}
+
+/**
+ * What a checkout of `content` (git's stored form, LF for text) writes at
+ * `file` under the attributes in force now, so a path a checkout gives CRLF
+ * (`eol=crlf`, `core.autocrlf=true`) keeps CRLF on disk.
+ *
+ * @param {string} file - Repo-relative path whose attributes apply.
+ * @param {Buffer|string} content
+ * @param {{root?: string}} [ctx]
+ * @returns {Buffer}
+ */
+export function overlayCheckoutForm(file, content, ctx = {}) {
+  const root = ctx.root || ROOT;
+  const id = execFileSync('git', ['hash-object', '-w', '--no-filters', '--stdin'], {
+    cwd: root, input: content, encoding: 'utf-8', timeout: gitTimeoutMs(['hash-object']),
+  }).trim();
+  return execFileSync('git', ['cat-file', '--filters', `--path=${file}`, id], {
+    cwd: root, timeout: gitTimeoutMs(['cat-file']), maxBuffer: 256 * 1024 * 1024,
+  });
+}
+
+/**
+ * The conflict file a pending entry names, once the user has resolved it: a
+ * regular file with no conflict markers left. Null while it is unresolved or
+ * gone, so the conflict is reported again.
+ *
+ * @param {{merge?: string}} pending - A readOverlayPending() entry.
+ * @returns {string|null}
+ */
+function resolvedOverlayMerge(pending) {
+  if (typeof pending?.merge !== 'string' || pending.merge === '') return null;
+  try {
+    if (!lstatSync(pending.merge).isFile()) return null;
+    return hasConflictMarkers(readFileSync(pending.merge, 'utf-8')) ? null : pending.merge;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Write merged text over an overlaid file after the checkout, never through a
+ * link: the path must still be a regular file under no symlinked directory.
+ * The bytes go to a sibling first and replace the file by rename, which keeps
+ * its mode and never follows the destination.
+ *
+ * @param {string} file - Repo-relative path.
+ * @param {Buffer|string} content
+ * @param {{root?: string}} [ctx]
+ */
+export function writeOverlayFile(file, content, ctx = {}) {
+  const root = ctx.root || ROOT;
+  const linked = symlinkedAncestor(file, root);
+  if (linked) throw new Error(`${linked} is a symlink; not writing ${file} through it`);
+  const destination = join(root, ...file.split('/'));
+  const stat = lstatSync(destination);
+  if (!stat.isFile()) throw new Error(`${file} is not a regular file after the checkout; not writing to it`);
+  const temp = `${destination}.career-ops-merge-${process.pid}`;
+  try {
+    writeFileSync(temp, content, { flag: 'wx' });
+    chmodSync(temp, stat.mode & 0o777);
+    renameSync(temp, destination);
+  } catch (err) {
+    rmSync(temp, { force: true });
+    throw err;
+  }
 }
 
 /**
@@ -797,7 +889,8 @@ function hasConflictMarkers(text) {
  *   - `none`: nothing to merge (no local edit, or the file is gone locally).
  *     The ordinary update path handles it.
  *   - `changed`: with `planOnly` (`--force`), a local edit no merge was run for.
- *   - `merged`: `content` is the clean merge, to write after the checkout.
+ *   - `merged`: `content` is the clean merge in git's stored form, to convert
+ *     (overlayCheckoutForm) and write after the checkout.
  *   - `conflict`: `content` carries diff3 conflict markers; without `content`,
  *     the file still holds the markers of an earlier conflict (`reason`).
  *   - `kept`: no merge is possible (`reason`); the caller treats the file like
@@ -806,11 +899,13 @@ function hasConflictMarkers(text) {
  * @param {string[]} files - localOverlayPaths() entries in this update.
  * @param {string} targetRef - The pinned target commit.
  * @param {{root?: string, localSources?: Map<string, string>,
- *   pending?: Record<string, {local: string, upstream: string}>, planOnly?: boolean}} [ctx] -
+ *   pending?: Record<string, {local: string, upstream: string, merge?: string}>,
+ *   planOnly?: boolean, retired?: Set<string>}} [ctx] -
  *   `root` is a test seam. `localSources` maps a file to the path holding this
  *   install's version when the worktree no longer does (the self-bootstrap
  *   checkout replaced it). `pending` is readOverlayPending(). `planOnly` skips
- *   running merges.
+ *   running merges. `retired` lists files the update no longer manages: an
+ *   edited one is kept, never merged, since nothing would stage the result.
  * @returns {{file: string, status: string, base?: string|null, local?: string,
  *   upstream?: string, content?: Buffer, conflicts?: number, reason?: string}[]}
  */
@@ -828,43 +923,69 @@ export function mergeSystemOverlays(files, targetRef, ctx = {}) {
       return false;
     }
   };
-  // The merge runs on blobs, which hold git's stored form (LF for text). The
-  // worktree gets what a checkout of that content would write, so a path a
-  // checkout gives CRLF (`eol=crlf`, `core.autocrlf=true`) keeps CRLF on disk.
-  const checkoutForm = (file, content) => {
-    const id = execFileSync('git', ['hash-object', '-w', '--no-filters', '--stdin'], {
-      cwd: root, input: content, encoding: 'utf-8', timeout: gitTimeoutMs(['hash-object']),
-    }).trim();
-    return execFileSync('git', ['cat-file', '--filters', `--path=${file}`, id], {
-      cwd: root, timeout: gitTimeoutMs(['cat-file']), maxBuffer: 256 * 1024 * 1024,
-    });
-  };
   const scratch = mkdtempSync(join(tmpdir(), 'career-ops-overlay-'));
   try {
     return files.map((file) => {
       const source = ctx.localSources?.get(file) || join(root, ...file.split('/'));
       let base = overlayBaseBlob(file, targetRef, { git: runGit });
-      if (!existsSync(source)) return { file, status: 'none', base };
-      if (statSync(source).isDirectory()) return { file, status: 'kept', base, reason: 'it is a directory' };
-      const local = runGit('hash-object', '-w', `--path=${file}`, '--', source);
+      let sourceStat = null;
+      try {
+        sourceStat = lstatSync(source);
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+      if (!sourceStat) return { file, status: 'none', base };
+      // Merged text is only ever written to a regular file: a link would send
+      // the write to whatever it points at.
+      if (!sourceStat.isFile()) return { file, status: 'kept', base, reason: 'it is not a regular file' };
+      let local = runGit('hash-object', '-w', `--path=${file}`, '--', source);
       const pending = ctx.pending?.[file];
-      if (pending && pending.local !== local) {
+      if (pending) {
         if (hasConflictMarkers(readFileSync(source, 'utf-8'))) {
           return { file, status: 'conflict', base, local, reason: 'it still holds the conflict markers of the last update' };
         }
-        // The user resolved the last conflict, so the file now holds that
-        // upstream version: merge against it, not the older ancestor.
-        if (BLOB_ID_RE.test(String(pending.upstream)) && readable(pending.upstream)) base = pending.upstream;
+        // A resolution counts only when the user resolved the conflict file
+        // the last run wrote: an edit to the file itself says nothing about the
+        // conflicting lines. Once accepted, it already holds that upstream
+        // version, so it is merged against it, not the older ancestor.
+        const resolution = resolvedOverlayMerge(pending);
+        if (resolution && BLOB_ID_RE.test(String(pending.upstream)) && readable(pending.upstream)) {
+          const resolved = runGit('hash-object', '-w', `--path=${file}`, '--', resolution);
+          if (local !== pending.local && local !== resolved) {
+            return {
+              file, status: 'conflict', base, local,
+              reason: `it changed since the conflict, and your resolution in ${resolution} does not have those changes: `
+                + 'add them there, or undo them in the file',
+            };
+          }
+          local = resolved;
+          base = pending.upstream;
+        }
       }
       if (!base) return { file, status: 'kept', base, reason: 'no earlier upstream version to merge against' };
       if (local === base) return { file, status: 'none', base };
+      if (ctx.retired?.has(file)) {
+        return { file, status: 'kept', base, local, reason: 'upstream no longer ships it as a system file' };
+      }
       let upstream = null;
+      let upstreamMode = null;
       try {
-        upstream = runGit('rev-parse', '--verify', '--quiet', `${targetRef}:${file}`) || null;
+        // The parent tree's own listing, matched by name: ls-tree reads path
+        // arguments as patterns.
+        const slash = file.lastIndexOf('/');
+        const name = file.slice(slash + 1);
+        for (const entry of runGit('ls-tree', '-z', `${targetRef}:${slash === -1 ? '' : file.slice(0, slash)}`).split('\0')) {
+          const tab = entry.indexOf('\t');
+          const [mode, type, id] = entry.slice(0, tab).split(' ');
+          if (tab !== -1 && type === 'blob' && entry.slice(tab + 1) === name) [upstream, upstreamMode] = [id, mode];
+        }
       } catch {
         upstream = null;
       }
       if (!upstream) return { file, status: 'kept', base, local, reason: 'upstream no longer ships it' };
+      if (upstreamMode !== '100644' && upstreamMode !== '100755') {
+        return { file, status: 'kept', base, local, reason: 'upstream ships it as a symbolic link, not a regular file' };
+      }
       if (ctx.planOnly) return { file, status: 'changed', base, local, upstream };
 
       const sides = ['local', 'base', 'upstream'].map((name) => join(scratch, name));
@@ -880,9 +1001,12 @@ export function mergeSystemOverlays(files, targetRef, ctx = {}) {
       // merge-file exits with the number of conflicts (at most 127), or a
       // negative value on error, which a binary file produces.
       const sideIds = { base, local, upstream };
-      if (result.status === 0) return { file, status: 'merged', ...sideIds, content: checkoutForm(file, result.stdout) };
+      // A clean merge stays in git's stored form: the checkout may install new
+      // attributes for the file, so it is converted when written, after it
+      // (overlayCheckoutForm). A conflict is written now, for the user.
+      if (result.status === 0) return { file, status: 'merged', ...sideIds, content: result.stdout };
       if (result.status > 0 && result.status < 128) {
-        return { file, status: 'conflict', ...sideIds, content: checkoutForm(file, result.stdout), conflicts: result.status };
+        return { file, status: 'conflict', ...sideIds, content: overlayCheckoutForm(file, result.stdout, { root }), conflicts: result.status };
       }
       return { file, status: 'kept', ...sideIds, reason: `git merge-file could not merge it (${String(result.stderr).trim() || `exit ${result.status}`})` };
     });
@@ -1021,6 +1145,68 @@ export function writeOverlayBase(entries, ctx = {}) {
 }
 
 /**
+ * writeOverlayBase() after an update committed, made retryable: the entries
+ * are saved under the artifact root first and removed once the ref holds
+ * them. If the ref write fails, the next update writes them before it merges
+ * anything (settleOverlayBase()); merging against the older bases would read
+ * this update's upstream changes as local edits.
+ *
+ * @param {Map<string, string>} entries - file → blob id.
+ * @param {{root?: string}} [ctx]
+ * @returns {{saved: boolean, error?: Error}} `error` when the ref was not
+ *   written; `saved` whether a later run can retry it.
+ */
+export function recordOverlayBase(entries, ctx = {}) {
+  const root = ctx.root || ROOT;
+  let retryFile = null;
+  try {
+    const artifacts = overlayArtifactRoot(root);
+    mkdirSync(artifacts, { recursive: true });
+    retryFile = join(artifacts, OVERLAY_BASE_RETRY_FILE);
+    writeFileSync(retryFile, `${JSON.stringify(Object.fromEntries(entries), null, 2)}\n`);
+  } catch {
+    retryFile = null;
+  }
+  try {
+    writeOverlayBase(entries, { root });
+  } catch (error) {
+    return { saved: retryFile !== null, error };
+  }
+  if (retryFile) rmSync(retryFile, { force: true });
+  return { saved: retryFile !== null };
+}
+
+/**
+ * Write the bases an earlier update saved but could not record. Throws when
+ * that still fails, so the caller stops before merging against stale bases.
+ *
+ * @param {{root?: string}} [ctx]
+ * @returns {boolean} Whether a saved set was written.
+ */
+export function settleOverlayBase(ctx = {}) {
+  const root = ctx.root || ROOT;
+  const retryFile = join(overlayArtifactRoot(root), OVERLAY_BASE_RETRY_FILE);
+  if (!existsSync(retryFile)) return false;
+  try {
+    const saved = JSON.parse(readFileSync(retryFile, 'utf-8'));
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw new Error('not a file → blob map');
+    writeOverlayBase(new Map(Object.entries(saved)), { root });
+  } catch (err) {
+    throw new Error(
+      `The last update could not record ${OVERLAY_BASE_REF}, and writing it now failed too (${err.message}). `
+      + `Overlaid files are not merged until it is: nothing was changed. The bases it needs are in ${retryFile}.`,
+    );
+  }
+  rmSync(retryFile, { force: true });
+  return true;
+}
+
+/** Drop bases saved for a retry: rollback has put back the ref they would replace. */
+export function discardOverlayBaseRetry(ctx = {}) {
+  rmSync(join(overlayArtifactRoot(ctx.root || ROOT), OVERLAY_BASE_RETRY_FILE), { force: true });
+}
+
+/**
  * Pair this run's backup branch with the overlay base in force before it, so
  * rollback can put that one back. Written as soon as the backup is paired
  * with its target, before anything can make rollback select it. "No base yet"
@@ -1134,7 +1320,17 @@ export function restoreOverlayCopies(overlays, ctx = {}) {
   for (const { file, copy } of overlays) {
     if (!copy) continue;
     try {
-      copyFileSync(copy, join(root, ...file.split('/')));
+      // As restoreBytesWithoutFollowingLinks(): a link the checkout left at the
+      // path is replaced, and a symlinked parent is refused.
+      const linked = symlinkedAncestor(file, root);
+      if (linked) throw new Error(`${linked} is a symlink; not writing through it`);
+      const destination = join(root, ...file.split('/'));
+      try {
+        if (lstatSync(destination).isSymbolicLink()) unlinkSync(destination);
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+      copyFileSync(copy, destination);
       console.error(`Put back your local version of ${file} (the copy in ${copy} stays).`);
     } catch (err) {
       failed.push(file);
@@ -6270,7 +6466,11 @@ async function apply() {
       // The override's profile and the data root's own: the templates directory
       // is the data root's, so a variant either one selects must survive.
       profilePaths = [getProfilePath(), getProfilePath(dataRoot)];
-    } catch {
+    } catch (err) {
+      // A refused root is a misconfiguration the resolver exists to report:
+      // falling back would read the overlay list and profile from the code
+      // root without a word.
+      if (err?.name === 'UnsafeDataRootError') throw err;
       // Very old targets may not have path-resolver.mjs yet; ROOT is the
       // historical data root and remains the safe compatibility fallback.
     }
@@ -6589,10 +6789,19 @@ async function apply() {
     // files go in this run's directory under the git dir (overlayArtifactRoot),
     // where the parent also saved any overlaid updater file before its
     // bootstrap checkout: that copy, not the worktree, holds the local version.
-    const overlayFiles = localOverlayPaths(ROOT, overlayManifest, dataRoot, overlayShipped)
-      .filter((file) => updatePaths.some((path) => pathMatchesManifest(file, path)));
+    // A declared file this update no longer manages (upstream dropped it from
+    // the manifest) is still planned, so an edited one is reported and kept
+    // with the other local edits instead of being skipped without a word. It
+    // stays out of the checkout, which only covers updatePaths.
+    const overlayFiles = localOverlayPaths(ROOT, overlayManifest, dataRoot, overlayShipped);
+    const overlayRetired = new Set(
+      overlayFiles.filter((file) => !updatePaths.some((path) => pathMatchesManifest(file, path))),
+    );
     const overlayArtifacts = overlayFiles.length > 0 ? overlayArtifactRoot() : '';
     const overlayRunDir = overlayArtifacts ? join(overlayArtifacts, backupBranch) : '';
+    // Bases an earlier update saved but could not record go in first: every
+    // merge below reads them. Failing that, stop before anything is written.
+    if (overlayArtifacts && settleOverlayBase()) console.log(`Recorded the overlay merge bases the last update could not (${OVERLAY_BASE_REF}).`);
     const { sources: overlayLocalSources, lost: overlayLost } = overlayFiles.length > 0
       ? bootstrapOverlaySources(overlayFiles, {
         // Trusted only from an authenticated parent; without it, only a .bak
@@ -6618,7 +6827,7 @@ async function apply() {
     // --force takes upstream's version, so no merge is run for it to wait on.
     const overlayResults = overlayFiles.length > 0
       ? mergeSystemOverlays(overlayFiles, targetCommit, {
-        localSources: overlayLocalSources, pending: overlayPending, planOnly: updateForce,
+        localSources: overlayLocalSources, pending: overlayPending, planOnly: updateForce, retired: overlayRetired,
       })
       : [];
     // An overlaid updater file the bootstrap already replaced cannot be kept
@@ -6651,6 +6860,9 @@ async function apply() {
       }
       overlayMerges.push(r);
     }
+    // Every saved copy, for the failure paths. --force clears overlayMerges, but
+    // a forced overlay's copy may be the only one left if its .bak failed too.
+    const overlaySaved = overlayMerges.filter((r) => r.copy);
     if (updateForce) {
       const replaced = overlayMerges.filter((r) => r.copy);
       if (replaced.length > 0) {
@@ -6695,9 +6907,11 @@ async function apply() {
     // it would be left uncommitted; it keeps its local version instead.
     overlayMerges = overlayMerges.filter(({ file }) => !preservedPaths.includes(file));
     // Any conflict left stops the update here, before the checkout. The run
-    // records which upstream version each conflict was against, so once the
-    // user resolves the file the next run merges the resolution against that
-    // version instead of conflicting again (mergeSystemOverlays' `pending`).
+    // records which upstream version each conflict was against and where its
+    // conflict file is. Resolving that file is the explicit step: the next run
+    // merges the resolution against that version instead of conflicting again
+    // (mergeSystemOverlays' `pending`), while an edit to the overlaid file
+    // alone conflicts again.
     const overlayConflicts = overlayMerges.filter((r) => r.status === 'conflict');
     if (overlayConflicts.length > 0) {
       console.log('');
@@ -6708,12 +6922,13 @@ async function apply() {
           continue;
         }
         const merge = saveOverlayArtifact(overlayRunDir, r.file, { content: r.content, suffix: '.merge' });
-        overlayPending[r.file] = { local: r.local, upstream: r.upstream };
+        overlayPending[r.file] = { local: r.local, upstream: r.upstream, merge };
         console.log(`  ${r.file}  (${r.conflicts} conflict(s); the merge with markers is in ${merge})`);
       }
       writeOverlayPending(overlayArtifacts, overlayPending);
-      console.log('Resolve the markers, copy the result over the file, and run the update again:');
-      console.log('the next run takes your resolution as merged with this upstream version.');
+      console.log('Resolve the markers in that .merge file, leave it where it is, and run the update again:');
+      console.log('the next run installs your resolution, merged with this upstream version. Your file itself');
+      console.log('can stay as it is, or hold the same resolution; other edits to it conflict again.');
       console.log('Or run `node update-system.mjs apply --force --confirm` to take the upstream version.');
       throw new Error(`Overlay merge conflict in ${overlayConflicts.map((r) => r.file).join(', ')}`);
     }
@@ -6844,7 +7059,7 @@ async function apply() {
           // reset; their exact pre-update state (worktree bytes and index
           // entry) is restored separately here.
           restoreWrittenDirtyState(mergePathLists(written, [path]), { initialStatusPaths, initialIndexState, backupByFile, preservedSet });
-          restoreOverlayCopies(overlayMerges);
+          restoreOverlayCopies(overlaySaved);
           throw err;
         }
         skippedPaths.push(path);
@@ -6858,10 +7073,12 @@ async function apply() {
     // with the clean merge planned in 3b. The file's manifest entry is in
     // `updated`, so the update commit stages the merged content. A write that
     // fails is handled like a failed checkout: restore what the update wrote,
-    // then put each overlay's saved local version back over it.
+    // then put each overlay's saved local version back over it. The merge is
+    // converted to its checkout form only now, under the attributes the
+    // checkout just installed, and written only over a regular file.
     try {
       for (const { file, content, copy } of overlayMerges) {
-        writeFileSync(join(ROOT, ...file.split('/')), content);
+        writeOverlayFile(file, overlayCheckoutForm(file, content));
         console.log(`Merged your overlay into the new upstream version: ${file} (your version before the merge: ${copy})`);
       }
     } catch (err) {
@@ -6869,7 +7086,7 @@ async function apply() {
       const written = mergePathLists(updated, batchAttempted);
       restoreAfterFailedUpdate(written, initialStatusPaths, { what: 'system path(s) it had already updated', exclude: restoreExclusions });
       restoreWrittenDirtyState(written, { initialStatusPaths, initialIndexState, backupByFile, preservedSet });
-      restoreOverlayCopies(overlayMerges);
+      restoreOverlayCopies(overlaySaved);
       throw err;
     }
 
@@ -7033,7 +7250,7 @@ async function apply() {
       // Both repairs above are caught, so this always runs: a revert that
       // failed partway may already have reset an overlay to HEAD, and its
       // uncommitted version is only in the saved copy (#4326).
-      restoreOverlayCopies(overlayMerges);
+      restoreOverlayCopies(overlaySaved);
       if (revertFailures.length > 0) {
         // If the revert itself fails (likely whatever broke `git
         // status` also broke `git checkout --`), don't lose the
@@ -7068,7 +7285,7 @@ async function apply() {
       } catch (restoreErr) {
         revertFailures.push(restoreErr.message);
       }
-      restoreOverlayCopies(overlayMerges);
+      restoreOverlayCopies(overlaySaved);
       if (revertFailures.length > 0) {
         // If the revert itself fails, don't lose the safety-violation
         // diagnostic — chain it via `cause` so the user sees both.
@@ -7242,11 +7459,19 @@ async function apply() {
     // Record each overlaid file's next merge ancestor (#4326): the target's
     // blob where the file received it, its previous base where the update kept
     // the local version. A resolved conflict is merged now, so none is pending.
+    // A ref write that fails is retried by the next update before it merges
+    // anything (recordOverlayBase(), settleOverlayBase()).
     try {
-      writeOverlayBase(nextOverlayBase(overlayResults, preservedSet, targetCommit));
+      const { saved, error } = recordOverlayBase(nextOverlayBase(overlayResults, preservedSet, targetCommit));
+      if (error) {
+        console.error(`Updater warning: could not record ${OVERLAY_BASE_REF} (${error.message}).`);
+        console.error(saved
+          ? 'The next update records it before merging any overlaid file.'
+          : 'Saving it for a retry failed too: the next update merges overlaid files against older bases, and they may conflict.');
+      }
       if (overlayArtifacts) writeOverlayPending(overlayArtifacts, {});
     } catch (err) {
-      console.error(`Updater warning: could not record ${OVERLAY_BASE_REF} (${err.message}).`);
+      console.error(`Updater warning: could not clear the overlay conflicts this update resolved (${err.message}).`);
     }
 
     // Verify the update actually produced a coherent install before claiming
@@ -7673,20 +7898,33 @@ function rollback() {
     // An overlaid file the loop above left untouched still holds the update's
     // content: it keeps its current base, and the rollback is incomplete.
     const restoredSet = new Set(restored);
-    const overlaySkipped = restoreFiles.filter((file) => {
-      if (restoredSet.has(file)) return false;
-      try {
-        return Boolean(git('rev-parse', '--verify', '--quiet', `${OVERLAY_BASE_REF}:${file}`));
-      } catch {
-        return false;
-      }
-    });
+    const removedSet = new Set(removed);
+    // Files still holding the update's content: one the loops above did not
+    // restore, and a target-only file they left on disk (an untracked one).
+    const leftAsUpdated = mergePathLists(
+      restoreFiles.filter((file) => !restoredSet.has(file)),
+      targetFiles.filter((file) => !restoredSet.has(file) && !removedSet.has(file) && existsSync(join(ROOT, file))),
+    );
+    // Which of them have a base entry. Only for-each-ref's empty answer means
+    // "no base"; a lookup that fails keeps every such file's current base.
+    let baseFiles = null;
+    try {
+      const baseCommit = overlayRefTarget(OVERLAY_BASE_REF, git);
+      baseFiles = new Set(baseCommit ? gitRaw('ls-tree', '-r', '-z', '--name-only', baseCommit).split('\0').filter(Boolean) : []);
+    } catch (err) {
+      console.error(`Rollback warning: could not read ${OVERLAY_BASE_REF} (${err.message}).`);
+    }
+    const overlaySkipped = baseFiles ? leftAsUpdated.filter((file) => baseFiles.has(file)) : leftAsUpdated;
     let overlayBaseRestored = overlaySkipped.length === 0;
     if (!overlayBaseRestored) {
-      console.error(`Rollback warning: overlaid file(s) left at the updated version: ${overlaySkipped.join(', ')}. Fix the paths named above and run rollback again.`);
+      console.error(baseFiles
+        ? `Rollback warning: overlaid file(s) left at the updated version: ${overlaySkipped.join(', ')}. Fix the paths named above and run rollback again.`
+        : `Rollback warning: kept the current merge base of ${overlaySkipped.length} file(s) rollback left at the updated version. Fix the paths named above and run rollback again.`);
     }
     try {
       restoreOverlayBase(latest, { keep: overlaySkipped });
+      // Bases a failed record saved for a retry belong to the update undone.
+      discardOverlayBaseRetry();
     } catch (err) {
       overlayBaseRestored = false;
       console.error(`Rollback warning: could not restore ${OVERLAY_BASE_REF} for ${latest} (${err.message}).`);
