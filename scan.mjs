@@ -5924,7 +5924,7 @@ async function main() {
     const websearchProvider = makeWebsearchProvider({ skipUrl: (url) => checkAggregatorRepost({ url }, aggregators) });
     for (const t of searchQueryTargets(config)) {
       if (filterCompany && !t.name.toLowerCase().includes(filterCompany)) continue;
-      targets.push({ ...t, _provider: websearchProvider, _isBoard: false, _targetId: targets.length });
+      targets.push({ ...t, _provider: websearchProvider, _isBoard: false, _isWebsearch: true, _targetId: targets.length });
       companyFilterMatched = true;
     }
     if (!verify) console.warn('--search-queries without --verify: web-search hits can be weeks stale and reach pipeline.md unchecked');
@@ -6458,13 +6458,13 @@ async function main() {
         const employerRejected = company._isBoard && employerLocationRejected.has(locationUrl)
           && !employerLocationAccepted.has(locationUrl);
         if (employerRejected || !locationFilter(job.location, job.url, job.title, job)) {
-          if (!company._isBoard) employerLocationRejected.add(locationUrl);
+          if (!company._isBoard && !company._isWebsearch) employerLocationRejected.add(locationUrl);
           totalFilteredLocation++;
           st.location++;
           if (!dryRun) locationFilteredOffers.push({ ...job, source: sourceName });
           continue;
         }
-        if (!company._isBoard) employerLocationAccepted.add(locationUrl);
+        if (!company._isBoard && !company._isWebsearch) employerLocationAccepted.add(locationUrl);
         // A list with no date (iCIMS, Radancy, JibeApply) gets one detail-page read
         // for a posting this scan would otherwise keep, so it enters history
         // with its real posted date. A posting already seen, or one the salary,
