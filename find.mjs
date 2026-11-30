@@ -156,7 +156,8 @@ export function livePdfIndex(pdfIndex, dataRoot, warn = () => {}) {
  * @param {ReturnType<typeof parseTrackerRows>} rows
  * @param {string} query - Report#, tracker#, or company/role fragment.
  * @param {Map<string,string>} [pdfIndex] - From parsePdfIndex().
- * @returns {Array<object>} Matching rows, each augmented with `pdfPath` (null when no PDF is indexed for its report).
+ * @returns {Array<object>} Matching rows, each augmented with `pdfPath` (null when no PDF is indexed for its report,
+ *   or, for a row with no report, under `tracker:<#>` by attach-pdf.mjs).
  */
 export function findMatches(rows, query, pdfIndex = new Map()) {
   const q = String(query ?? '').trim();
@@ -176,7 +177,8 @@ export function findMatches(rows, query, pdfIndex = new Map()) {
   }
   return hits.map(r => ({
     ...r,
-    pdfPath: (r.reportNum !== null && pdfIndex.get(r.reportNum)) || null,
+    // A row with no report finds a PDF added with attach-pdf.mjs under its tracker number.
+    pdfPath: (r.reportNum !== null && pdfIndex.get(r.reportNum)) || pdfIndex.get(`tracker:${r.trackerNum}`) || null,
   }));
 }
 
