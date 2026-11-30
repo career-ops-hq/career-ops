@@ -764,7 +764,7 @@ export function findPreviousScan(outDir, today) {
     };
   }
   const unread = skipped.length ? ` that could be read (skipped ${skipped.join(', ')})` : '';
-  return { status: 'none', source: null, date: null, at: null, file: null, detail: `no earlier output/github-evidence-*.json${unread} and no --since` };
+  return { status: 'none', source: null, date: null, at: null, file: null, detail: `no earlier github-evidence-*.json in output/diagnostics/ or output/${unread} and no --since` };
 }
 
 /**

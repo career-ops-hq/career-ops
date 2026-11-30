@@ -182,7 +182,8 @@ language:
 # Optional, off by default. The stale GitHub evidence check
 # (`node evidence-freshness.mjs`) that `oferta` and `auto-pipeline` run before
 # Block A, and the batch runner runs once per batch run. It compares the newest
-# output/github-evidence-*.json from `expand` with the PRs you authored and
+# github-evidence-*.json from `expand` (in output/diagnostics/, or output/ for
+# older scans) with the PRs you authored and
 # merged since then in repos you do not own, through one `gh search prs` call
 # with your logged-in `gh`. Stale at min_new_merged_prs PRs or once the scan is
 # older than max_age_days; with no scan on record, as soon as there is a merged

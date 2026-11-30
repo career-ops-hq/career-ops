@@ -165,10 +165,10 @@ function evidence({ since = SINCE, commitSearch = { status: 'ok', total: 7, read
 // ── 4. No baseline, and the commit search's limits ──────────────────
 
 {
-  const none = { status: 'none', source: null, date: null, at: null, file: null, detail: 'no earlier output/github-evidence-*.json and no --since' };
+  const none = { status: 'none', source: null, date: null, at: null, file: null, detail: 'no earlier github-evidence-*.json in output/diagnostics/ or output/ and no --since' };
   const result = evidence({ since: none });
   check(result.claimCheck.namedWithNewActivity.length === 0 && result.since.status === 'none', 'no previous scan and no --since: the list is skipped');
-  check(renderMarkdown(result).includes('Skipped: no earlier output/github-evidence-*.json and no --since. Rerun with `--since YYYY-MM-DD`'),
+  check(renderMarkdown(result).includes('Skipped: no earlier github-evidence-*.json in output/diagnostics/ or output/ and no --since. Rerun with `--since YYYY-MM-DD`'),
     'and the Markdown says so');
 
   const cut = evidence({ commitSearch: { status: 'partial', total: 5000, read: 1000, detail: 'cap' }, f: (() => {
@@ -301,7 +301,7 @@ function cli(root, args = ['--json'], runGh = fakeGh().runner) {
     const printed = JSON.parse(res.out);
     check(res.code === 0 && printed.since.status === 'none' && printed.claimCheck.namedWithNewActivity.length === 0,
       'CLI without a previous scan: exit 0, the list is skipped');
-    check(/no earlier output\/github-evidence-\*\.json and no --since: skipping new activity/.test(res.err), 'CLI without a previous scan: stderr says so');
+    check(/no earlier github-evidence-\*\.json in output\/diagnostics\/ or output\/ and no --since: skipping new activity/.test(res.err), 'CLI without a previous scan: stderr says so');
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
