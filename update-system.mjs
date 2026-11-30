@@ -427,6 +427,7 @@ export const USER_PATHS = [
   'config/plugins.yml',
   'plugins.local/',
   'plugins.lock',
+  'templates.lock',
   'opencode.json',
   '.claude/settings.json',
   '.claude/hooks/',
