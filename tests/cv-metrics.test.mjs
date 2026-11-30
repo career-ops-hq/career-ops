@@ -11,7 +11,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { findMarkedNumbers, formatLike, refreshMetrics, roundDown } from '../cv-metrics.mjs';
+import { findMarkedNumbers, formatLike, main, refreshMetrics, roundDown } from '../cv-metrics.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -51,7 +51,10 @@ test('formatLike keeps separators, k/M suffixes and the plus sign', () => {
   assert.equal(formatLike(15_000, { digits: '12,000', suffix: '', plus: '+' }), '15,000+');
   assert.equal(formatLike(3_400, { digits: '1.2', suffix: 'k', plus: '+' }), '3.4k+');
   assert.equal(formatLike(3_000, { digits: '1.2', suffix: 'k', plus: '' }), '3k');
-  assert.equal(formatLike(1_900_000, { digits: '2', suffix: 'M', plus: '+' }), '1M+');
+  assert.equal(formatLike(1_900_000, { digits: '2', suffix: 'M', plus: '+' }), '1.9M+');
+  assert.equal(formatLike(900_000, { digits: '2', suffix: 'M', plus: '+' }), '0.9M+');
+  assert.equal(formatLike(85_000_000, { digits: '1.5', suffix: 'M', plus: '' }), '85M');
+  assert.equal(formatLike(40, { digits: '1', suffix: 'k', plus: '+' }), '40+');
   assert.equal(formatLike(13_000_000, { digits: '5', suffix: 'k', plus: '' }), '13M');
   assert.equal(formatLike(280, { digits: '300', suffix: '', plus: '+' }), '280+');
   assert.equal(formatLike(12_000, { digits: '9500', suffix: '', plus: '' }), '12,000');
@@ -104,11 +107,43 @@ test('bad markers are reported without a network call', async () => {
   assert.match(results[2].error, /a marker is <!-- metric: <source> <id> -->/);
 });
 
+test('an inherited property name is an unknown source, not a crash', async () => {
+  const { results } = await refreshMetrics('- 5 things <!-- metric: constructor x -->\n', { fetcher: async () => 1 });
+  assert.match(results[0].error, /unknown source "constructor"/);
+});
+
+test('two markers on one number: the same source applies once, different ones apply neither', async () => {
+  const same = await refreshMetrics('- 300 stars <!-- metric: github-stars a/b --> <!-- metric: github-stars a/b -->\n', { fetcher: async () => 4_500 });
+  assert.equal(same.text, '- 4500 stars <!-- metric: github-stars a/b --> <!-- metric: github-stars a/b -->\n');
+  const clash = await refreshMetrics('- 300 stars <!-- metric: github-stars a/b --> <!-- metric: npm-downloads-year c -->\n', { fetcher: async () => 4_500 });
+  assert.deepEqual(clash.results.map((r) => r.status), ['error', 'error']);
+  assert.ok(clash.text.startsWith('- 300 stars'));
+});
+
 test('the same source is fetched once even when quoted twice', async () => {
   let calls = 0;
   const md = '- 300+ stars <!-- metric: github-stars a/b -->\n- again, 300+ stars <!-- metric: github-stars a/b -->\n';
   await refreshMetrics(md, { fetcher: async () => { calls += 1; return 450; } });
   assert.equal(calls, 1);
+});
+
+test('--write leaves cv.md alone when it was saved during the refresh', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cv-metrics-race-'));
+  try {
+    const cv = join(dir, 'cv.md');
+    writeFileSync(cv, '- 300+ stars <!-- metric: github-stars a/b -->\n');
+    const fetcher = async () => {
+      writeFileSync(cv, '- 300+ stars <!-- metric: github-stars a/b -->\n- a line saved meanwhile\n');
+      return 450;
+    };
+    const code = await main(['--cv', cv, '--write'], { fetcher });
+    assert.equal(code, 1);
+    assert.equal(readFileSync(cv, 'utf-8'), '- 300+ stars <!-- metric: github-stars a/b -->\n- a line saved meanwhile\n');
+    assert.equal(await main(['--cv', cv, '--write'], { fetcher: async () => 450 }), 0);
+    assert.match(readFileSync(cv, 'utf-8'), /^- 450\+ stars/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the CLI makes no network call when cv.md has no markers, and refuses unknown flags', () => {

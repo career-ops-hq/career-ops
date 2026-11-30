@@ -132,11 +132,15 @@ export function formatLike(value, { digits, suffix, plus }) {
     suffix = suffix.replace(/k/i, 'M');
   }
   let text;
-  if (unit === 'k' || unit === 'm') {
-    const scale = unit === 'k' ? 1e3 : 1e6;
-    const decimals = digits.includes('.') ? 1 : 0;
-    const scaled = Math.floor((value / scale) * 10 ** decimals) / 10 ** decimals;
-    text = decimals ? scaled.toFixed(1).replace(/\.0$/, '') : String(scaled);
+  // Precision comes from the rounded value, not the old text: 1,900,000 under
+  // "2M+" is "1.9M+", never "1M+". One decimal at most, floored, so it never
+  // rounds up. A value too small for the suffix (900 under "k") is written plain.
+  const scaled = unit === 'k' || unit === 'm' ? Math.floor((value / (unit === 'k' ? 1e3 : 1e6)) * 10) / 10 : 0;
+  if (scaled > 0) {
+    text = Number.isInteger(scaled) || scaled >= 100 ? String(Math.floor(scaled)) : scaled.toFixed(1);
+  } else if (unit === 'k' || unit === 'm') {
+    suffix = '';
+    text = value >= 10_000 ? value.toLocaleString('en-US') : String(value);
   } else if (digits.includes(',') || (value >= 10_000 && !/^\d{5,}$/.test(digits))) {
     text = value.toLocaleString('en-US');
   } else {
@@ -166,7 +170,7 @@ export function findMarkedNumbers(text) {
       const last = numbers.at(-1);
       const entry = { line: i + 1, source, id, index: -1, old: '', parts: { digits: '', suffix: '', plus: '' } };
       if (words.length !== 2) entry.problem = `a marker is <!-- metric: <source> <id> -->, not "${m[0]}"`;
-      else if (!ID_SHAPES[source]) entry.problem = `unknown source "${source}" (known: ${SOURCES.join(', ')})`;
+      else if (!Object.hasOwn(ID_SHAPES, source)) entry.problem = `unknown source "${source}" (known: ${SOURCES.join(', ')})`;
       else if (!ID_SHAPES[source].test(id)) entry.problem = `"${id}" is not a valid id for ${source}`;
       else if (!last) entry.problem = 'no number before the marker on this line';
       if (last) {
@@ -211,11 +215,28 @@ export async function refreshMetrics(text, { fetcher = fetchMetric } = {}) {
     }
     results.push(result);
   }
-  // Apply from the end so earlier indexes stay valid.
+  // One number can carry two markers. The same source and id twice is applied
+  // once; two different ones disagree about what the number is, so neither is.
+  const bySpan = new Map();
+  items.forEach((item, i) => {
+    if (item.index < 0) return;
+    if (!bySpan.has(item.index)) bySpan.set(item.index, []);
+    bySpan.get(item.index).push(i);
+  });
+  for (const indexes of bySpan.values()) {
+    const keys = new Set(indexes.map((i) => `${items[i].source} ${items[i].id}`));
+    if (keys.size > 1) {
+      for (const i of indexes) {
+        Object.assign(results[i], { status: 'error', new: null, error: `the number ${items[i].old} has markers for ${[...keys].join(' and ')}; keep one` });
+      }
+    }
+  }
+  // Apply from the end so earlier indexes stay valid, each number once.
   let updated = text;
-  [...items].map((item, i) => ({ item, r: results[i] }))
+  [...bySpan.entries()]
+    .map(([index, indexes]) => ({ index, item: items[indexes[0]], r: results[indexes[0]] }))
     .filter(({ r }) => r.status === 'higher' || r.status === 'lower')
-    .sort((a, b) => b.item.index - a.item.index)
+    .sort((a, b) => b.index - a.index)
     .forEach(({ item, r }) => {
       updated = updated.slice(0, item.index) + r.new + updated.slice(item.index + item.old.length);
     });
@@ -231,7 +252,7 @@ function parseLoose(s) {
   return n * (unit === 'k' ? 1e3 : unit === 'm' ? 1e6 : 1);
 }
 
-export async function main(args = process.argv.slice(2)) {
+export async function main(args = process.argv.slice(2), { fetcher = fetchMetric } = {}) {
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true, usageExitCode: 2 });
   const cvPath = flagValue(args, '--cv') ?? join(getCareerOpsRoot(), 'cv.md');
   if (!existsSync(cvPath)) {
@@ -239,11 +260,19 @@ export async function main(args = process.argv.slice(2)) {
     return 1;
   }
   const text = readFileSync(cvPath, 'utf-8');
-  const { results, text: updated } = await refreshMetrics(text);
+  const { results, text: updated } = await refreshMetrics(text, { fetcher });
   const changed = results.filter((r) => r.status === 'higher' || r.status === 'lower');
   const failed = results.filter((r) => r.status === 'error');
   const write = args.includes('--write');
-  if (write && changed.length) writeFileAtomic(cvPath, updated);
+  if (write && changed.length) {
+    // The refresh waits on the network. If cv.md was saved in the meantime, the
+    // refreshed text would undo that edit: keep the user's file and say so.
+    if (readFileSync(cvPath, 'utf-8') !== text) {
+      console.error(`cv-metrics: ${cvPath} changed while the numbers were being fetched; nothing was written. Run it again.`);
+      return 1;
+    }
+    writeFileAtomic(cvPath, updated);
+  }
 
   if (args.includes('--json')) {
     console.log(JSON.stringify({ cv: cvPath, written: write && changed.length > 0, results }, null, 2));
