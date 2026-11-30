@@ -125,8 +125,8 @@ Eğer final puanı >= 4.5 ise, başvuru formu için yanıt taslakları oluşturu
 
 ## Adım 5 — Takipçiyi Güncelle
 
-Takipçiye `is-ilani` modunun yaptığı gibi kaydedin ("Takipçiye Kaydet"): `node merge-tracker.mjs` ile birleştirilen bir takipçi eki TSV'si; `data/applications.md` dosyasına asla elle satır yazmayın. Rapor bağlantısı ve PDF ✅ dahil her alanı doldurun.
+Takipçiye `is-ilani` modunun yaptığı gibi kaydedin ("Takipçiye Kaydet"): `node merge-tracker.mjs` ile birleştirilen bir takipçi eki TSV'si; `data/applications.md` dosyasına asla elle satır yazmayın. Rapor bağlantısı dahil her alanı doldurun. PDF alanı: PDF oluşturulduysa ✅, oluşturulamadıysa ❌.
 
-**JD ve kapılar çözüldükten sonra bir yapay ürün (artifact) oluşturma adımı başarısız olursa**, sonraki adımlarla devam edin ve başarısız olan adımı takipçide beklemede (pending) olarak işaretleyin. Ulaşılamayan bir JD veya çözülmemiş bir geçerlilik/onay kapısı, süreci değerlendirmeden ve tüm yapay ürün/takipçi yazımlarından önce durdurur.
+**JD ve kapılar çözüldükten sonra bir yapay ürün (artifact) oluşturma adımı başarısız olursa**, sonraki adımlarla devam edin ve başarısız olan adımı takipçide beklemede (pending) olarak işaretleyin. Ulaşılamayan bir JD veya çözülmemiş bir geçerlilik/onay kapısı, süreci değerlendirmeden ve tüm yapay ürün/takipçi yazımlarından önce durdurur. Tek istisna: gözetimsiz bir çalıştırmada, ajans aracılı olmayan bir ilandaki dealbreaker eşleşmesi yalnızca kontrolün SKIP takipçi satırını yazar (Adım 0.7). Ajans aracılı bir ilanda hiçbir şey yazılmaz.
 
 **Son adım: topluluk isteği (yalnızca etkileşimli çalıştırmalar).** `auto-pipeline` tek başına çalıştığında (`pipeline` içinde değil; o, çalıştırmasının sonunda bir kez sorar) ve bu çalıştırma değerlendirme raporunu kaydettiyse, `node community-asks.mjs next` ile bitirin ve `modes/_community-asks.md` dosyasını izleyin.
