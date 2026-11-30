@@ -3,8 +3,11 @@ import { statusToken } from "./pipeline-sankey.mjs";
 import { postingHref, soleMarkdownLinkTarget } from "./posting-url.mjs";
 
 function reportNumberFromTarget(cell) {
-  const target = soleMarkdownLinkTarget(cell);
-  const match = target?.match(/(?:^|[/\\])(\d+)-(?!RESERVED\.md$)[^/\\]+\.md$/);
+  const target = soleMarkdownLinkTarget(cell)?.trim().replace(/^<|>$/g, "");
+  // The client cannot load tracker-parse.mjs. Mirror its rejection of URL
+  // schemes and protocol-relative targets, also treating UNC paths as remote.
+  if (!target || /^(?:[a-z][a-z\d+.-]*:|[/\\]{2})/i.test(target)) return null;
+  const match = target.match(/(?:^|[/\\])(\d+)-(?!RESERVED\.md$)[^/\\]+\.md$/);
   return match ? Number(match[1]) : null;
 }
 
@@ -28,6 +31,7 @@ export function jobResultTargets(job, applications, inbox) {
   const standaloneReport = hasReport && linked.length === 0 && !applications.some((item) => Number(item.n) === reportN);
   const reportId = app?.n ?? (standaloneReport ? String(reportN) : null);
   const discard = app?.status.trim() && statusToken(app.status) === "EVALUATED" ? app : null;
-  const skipUrl = !hasReport && urlKey ? inbox.find((item) => !item.done && normalizeUrl(item.url) === urlKey)?.url ?? null : null;
+  const pending = !hasReport && urlKey ? inbox.filter((item) => !item.done && normalizeUrl(item.url) === urlKey) : [];
+  const skipUrl = pending.length === 1 ? pending[0].url : null;
   return { posting: urlKey ? href : "", reportId, discard, skipUrl };
 }
