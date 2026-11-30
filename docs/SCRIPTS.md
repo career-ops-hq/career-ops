@@ -60,6 +60,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run tracker` | `tracker.mjs` | SQLite derived index over applications.md — sync/query/history/export |
 | `npm run find` | `find.mjs` | Resolve a report#/tracker#/company query to its full pipeline identity |
 | `npm run ics-interview -- invite.ics` | `ics-interview.mjs` | Read an interview invite's `.ics` (first VEVENT: start/end/length, time zone, link, organizer) and print a row to paste into `data/active-interviews.md` (read-only) |
+| `npm run plan-ics -- plan.json --out interview-prep/acme-analyst-plan.ics` | `plan-ics.mjs` | Write the `interview/plan` time blocks and the interview as one `.ics` to import into a calendar |
 | `npm run panelist-roles -- invite.txt` | `panelist-roles.mjs` | Classify the panelists named in an interview invite (pasted text or `.ics`) by title into recruiter / hiring manager / privacy-compliance / technical / peer / executive, with a one-line prep focus per role (offline, read-only) |
 | `npm run invite-match` | `invite-match.mjs` | Fuzzy-match a pasted interview-invite email against `data/applications.md`; invites also get a draft-only clarification email (`--no-clarification-draft` to omit) |
 | `npm run application:init` | `application-artifacts.mjs` | Initialize one versioned application-scoped JD/CV/PDF artifact bundle |
@@ -1551,6 +1552,32 @@ node ics-interview.mjs < invite.ics
 - A cancellation (`METHOD:CANCEL` or `STATUS:CANCELLED`) gives no row and a `cancelled` warning, since it carries the same start and end as the invite it cancels.
 - `--match` hands the invite text (or a file holding it) to `invite-match.mjs` to suggest the tracker row; Company and Role are filled in only when exactly one candidate matches the company exactly. The length shown comes from the `.ics`.
 - Hand-written parser for the handful of properties needed; zero-LLM, no dependency.
+
+## plan-ics
+
+Writes the time blocks of an `interview/plan` prep plan as one calendar file, so the candidate imports the plan in one step instead of copying each block into a calendar by hand. The mode writes the blocks as JSON; the script checks them and writes the `.ics` (RFC 5545).
+
+```bash
+node plan-ics.mjs plan.json --out interview-prep/acme-data-analyst-plan.ics
+node plan-ics.mjs - --tz Europe/Lisbon < plan.json          # print to stdout
+```
+
+```json
+{
+  "company": "Acme", "role": "Data Analyst",
+  "interview": { "start": "2026-12-03T14:00", "minutes": 60 },
+  "blocks": [
+    { "start": "2026-12-02T09:00", "minutes": 90, "title": "Lock your narrative", "notes": "Timeline; why Acme" }
+  ]
+}
+```
+
+- Times are wall-clock times in `--tz`, else `config/profile.yml` `location.timezone`, else the machine zone (the same order as `ics-interview`), and are written as UTC, so no `VTIMEZONE` is needed.
+- Each event's UID comes from the company, role and block number: importing a rebuilt plan updates the same events. A rebuilt plan with fewer blocks leaves the extra old ones in the calendar.
+- `interview` is optional; when given it becomes its own event, and a block ending after it starts is warned about, as are overlapping blocks.
+- An impossible time, a length outside 1 to 1440 minutes or a missing title stops it with every problem listed.
+
+**Exit codes:** `0` written, `1` unreadable or invalid plan, `2` bad arguments. Zero LLM, zero network.
 
 ## panelist-roles
 

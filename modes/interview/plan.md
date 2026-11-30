@@ -164,6 +164,8 @@ At the end of the plan, produce a one-page quick-reference the candidate can ski
 
 Save the plan to `interview-prep/{company-slug}-{role-slug}.md` if a file doesn't exist, or append a `## Prep Plan` section if it does.
 
+**Calendar file (when the interview date and time are known).** Offer the blocks as a calendar file the candidate can import in one step. Give each block a start time in the candidate's local time, its length in minutes, its title and a one-line note, write them as the JSON shown in `docs/SCRIPTS.md` § plan-ics (with the interview itself under `interview`), and run `node plan-ics.mjs <that JSON> --out interview-prep/{company-slug}-{role-slug}-plan.ics`. Keep the JSON out of the repository (pipe it with `-`, or use a temporary file). Show the warnings it prints (overlapping blocks, a block that runs into the interview) and fix the times rather than ignoring them. Skip this when the interview time is unknown.
+
 ---
 
 ## Step 6 — Assignment Checklist (only when Input 11 is present)

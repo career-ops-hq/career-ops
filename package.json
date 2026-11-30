@@ -77,6 +77,7 @@
     "invite-match": "node invite-match.mjs",
     "ics-interview": "node ics-interview.mjs",
     "panelist-roles": "node panelist-roles.mjs",
+    "plan-ics": "node plan-ics.mjs",
     "paste-reply": "node paste-reply.mjs",
     "pii:scrub": "node pii-workspace.mjs scrub",
     "pii:restore": "node pii-workspace.mjs restore",
