@@ -32,3 +32,28 @@ test('a parse error keeps its line number after a block comment', () => {
     (err) => /line 5/.test(err.message),
   );
 });
+
+test('a parse error keeps its line number after a block comment with lone \\r line breaks', () => {
+  const source = '{\r/* first\rsecond */\r"a":1\r"b":2\r}';
+
+  assert.throws(
+    () => parseJsonc(source),
+    (err) => /line 5/.test(err.message),
+  );
+});
+
+test('a parse error keeps its line number after a block comment with \\r\\n line breaks', () => {
+  const source = [
+    '{',
+    '  /* a comment',
+    '     that spans lines */',
+    '  "a": 1',
+    '  "b": 2',
+    '}',
+  ].join('\r\n');
+
+  assert.throws(
+    () => parseJsonc(source),
+    (err) => /line 5/.test(err.message),
+  );
+});
