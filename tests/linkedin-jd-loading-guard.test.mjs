@@ -102,11 +102,16 @@ test('localized gates and repeat-retry hints defer to the same guard', () => {
 });
 
 test('parallel WebFetch steps in translated pipelines keep LinkedIn with the guard', () => {
-  for (const path of ['modes/pt/pipeline.md', 'modes/ru/pipeline.md']) {
+  for (const [path, exclusion, noFetch, oneAttempt] of [
+    ['modes/pt/pipeline.md', /URLs do LinkedIn ficam fora dessa divisão/, /nenhum agente de WebFetch ou WebSearch recebe a URL/, /uma única tentativa de navegador/],
+    ['modes/ru/pipeline.md', /URL LinkedIn в эту схему не входят/, /WebFetch-агенты их не получают/, /после одной попытки браузера/],
+  ]) {
     const step = read(path).match(/^3\. .*WebFetch.*$/m);
     assert.ok(step, path);
-    const guardAt = step[0].indexOf(guardName);
-    assert.ok(guardAt > step[0].indexOf('LinkedIn') && step[0].indexOf('LinkedIn') >= 0, path);
+    const excludedAt = step[0].search(exclusion);
+    assert.ok(excludedAt >= 0 && step[0].indexOf(guardName) > excludedAt, path);
+    assert.match(step[0], noFetch, path);
+    assert.match(step[0], oneAttempt, path);
     assert.match(step[0], /`\[!\]`/, path);
   }
 });
