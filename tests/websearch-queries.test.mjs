@@ -87,6 +87,18 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
     check(threw, `fetch throws on ${label}, so the query is recorded as an error, not empty`);
   }
 
+  for (const result of ['[truncated', 'no postings found', undefined]) {
+    const p = m.makeWebsearchProvider({ run: async () => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result }), log: () => {} });
+    let threw = false;
+    try { await p.fetch(targets[0]); } catch { threw = true; }
+    check(threw, `fetch throws on a success envelope whose result is ${JSON.stringify(result)}, not a JSON array`);
+  }
+  {
+    const p = m.makeWebsearchProvider({ run: async () => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: '[]' }), log: () => {} });
+    const empty = await p.fetch(targets[0]);
+    check(Array.isArray(empty) && empty.length === 0, 'a parsed empty array stays a successful empty result');
+  }
+
   // scan.mjs wiring: flag is known and opt-in
   const scanSrc = readFileSync(join(ROOT, 'scan.mjs'), 'utf-8');
   check(/'--search-queries'/.test(scanSrc.slice(scanSrc.indexOf('const KNOWN_FLAGS'), scanSrc.indexOf('const VALUE_FLAGS'))), 'scan.mjs accepts --search-queries');
