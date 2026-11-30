@@ -22,12 +22,11 @@
  *                             at the list-page level; populated downstream.
  * @property {string} location May be empty.
  * @property {'remote' | 'hybrid' | 'onsite'} [workplaceType]
- *                               Workplace model, populated ONLY when the source
- *                               exposes a dedicated field (`ashby.mjs`, `lever.mjs`,
- *                               `getro.mjs`, `a16z-speedrun-talent.mjs` and
- *                               `consider.mjs`, from its `remote` and `hybrid`
- *                               flags, are producers; most providers omit it).
- *                               Normalized to lowercase: 'remote' | 'hybrid' | 'onsite'.
+ *                               Workplace model, set only when the source
+ *                               exposes a dedicated work-model field; a
+ *                               provider without one omits it. Normalized to
+ *                               lowercase: 'remote' | 'hybrid' | 'onsite'
+ *                               (`_workplace-type.mjs` has the shared normalizer).
  *                               Never inferred from location text, title, or
  *                               `isRemote`. Omitted when unknown or unspecified.
  *                               Consumed by scan.mjs's opt-in `workplace_filter`.

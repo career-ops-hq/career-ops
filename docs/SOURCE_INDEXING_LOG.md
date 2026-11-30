@@ -65,7 +65,7 @@ First source reviewed under the written policy. The operator proposing their own
 | | |
 |---|---|
 | **Proposed by** | @justma16ze (community contributor, not affiliated with the source) |
-| **Provider** | `providers/a16z-speedrun.mjs` |
+| **Provider** | `providers/a16z-speedrun-talent.mjs` |
 | **PR** | [#2231](https://github.com/santifer/career-ops/pull/2231) |
 | **Merged** | 2026-07-29 |
 | **Status** | Listed |

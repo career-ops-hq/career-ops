@@ -33,11 +33,11 @@ language:
   modes_dir: modes/id
 ```
 
-Ingatkan Claude pada sesi pertamamu ("Lihat di `profile.yml`, saya sudah mengatur `language.modes_dir`"). Claude akan otomatis memakai mode Bahasa Indonesia.
+Router career-ops membaca `language.modes_dir` dari `config/profile.yml` di setiap sesi dan memuat sendiri mode dari `modes/id/`. Kamu tidak perlu mengingatkan agen.
 
 ## Mode apa saja yang diterjemahkan?
 
-Iterasi pertama ini mencakup empat mode berdampak tertinggi:
+Iterasi pertama ini mencakup mode-mode berdampak tertinggi:
 
 | File | Diterjemahkan dari | Peran |
 |------|--------------------|-------|
@@ -45,6 +45,7 @@ Iterasi pertama ini mencakup empat mode berdampak tertinggi:
 | `lowongan.md` | `modes/oferta.md` (EN) | Evaluasi lengkap sebuah lowongan (Blok A-H) |
 | `melamar.md` | `modes/apply.md` (EN) | Asisten live untuk mengisi formulir lamaran |
 | `pipeline.md` | `modes/pipeline.md` (EN) | Inbox URL / Second Brain untuk lowongan yang dikumpulkan |
+| `interview/` | `modes/interview/` (EN) | Wawancara: rencana persiapan, latihan dengan umpan balik, debrief |
 
 Mode lain (`scan`, `batch`, `pdf`, `tracker`, `auto-pipeline`, `deep`, `contacto`, `ofertas`, `project`, `training`) tetap dalam EN/ES. Isinya sebagian besar tooling, path, dan perintah -- harus tetap independen dari bahasa.
 

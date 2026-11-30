@@ -10,7 +10,7 @@
 // sits right on that floor, so requests race the timeout and abort. We give
 // Ashby a longer timeout plus a backoff+jitter retry (the backoff spaces
 // requests out to dodge rate-limiting).
-// See .planning/codebase/ashby-scan-abort-diagnosis.md.
+// Diagnosis: https://github.com/career-ops-hq/career-ops/pull/755
 import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
