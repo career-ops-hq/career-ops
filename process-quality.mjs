@@ -33,7 +33,7 @@
  * Issue #1466 — github.com/career-ops-hq/career-ops
  */
 
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, statSync } from 'fs';
 import { join } from 'path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { flagValue, validateFlags, safeIntFlag } from './lib/cli-flags.mjs';
@@ -235,9 +235,19 @@ export function aggregateProcessQuality(rows, minThreshold = 1) {
   return results;
 }
 
-function loadActiveInterviews(path = ACTIVE_INTERVIEWS_PATH) {
-  if (!existsSync(path)) return [];
-  return parseActiveInterviews(readFileSync(path, 'utf-8'));
+function loadActiveInterviews(path, allowMissing) {
+  let content;
+  try {
+    if (!statSync(path).isFile()) throw new Error('expected a regular file');
+    content = readFileSync(path, 'utf-8');
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+      if (allowMissing) return [];
+      throw new Error(`file not found: ${path}`, { cause: error });
+    }
+    throw new Error(`cannot read ${path}: ${error.message}`, { cause: error });
+  }
+  return parseActiveInterviews(content);
 }
 
 // --- Summary mode ---
@@ -378,12 +388,14 @@ if (isMainModule(import.meta.url)) {
 
   // An explicit --file names the data to report on, so a path that does not
   // exist is an error. Only the default path may be absent (no interviews yet).
-  if (fileFlagValue !== undefined && !existsSync(fileFlagValue)) {
-    console.error(`process-quality: file not found: ${fileFlagValue}`);
+  let rows;
+  try {
+    rows = loadActiveInterviews(ACTIVE_INTERVIEWS_PATH, fileFlagValue === undefined);
+  } catch (error) {
+    console.error(`process-quality: ${error.message}`);
     process.exit(1);
   }
 
-  const rows = loadActiveInterviews();
   const signals = aggregateProcessQuality(rows, MIN_THRESHOLD);
 
   if (summaryMode) {
