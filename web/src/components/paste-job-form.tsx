@@ -5,7 +5,7 @@ import { Loader2, Plus, Upload } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
 import { pasteCaptureRequest, pasteJobLabels, readPasteResult } from "@/lib/paste-job.mjs";
 import { MIN_JD_CHARS } from "@/lib/jd-source.mjs";
-import { JD_UPLOAD_ACCEPT, jdUploadError, readExtractResult, shortFileName, uploadedTextStatus } from "@/lib/jd-upload.mjs";
+import { JD_UPLOAD_ACCEPT, jdUploadError, requestJdExtract, shortFileName, uploadedTextStatus } from "@/lib/jd-upload.mjs";
 
 // Add job → Paste text (#7854): for a posting with no URL worth keeping (an
 // email from a recruiter, a PDF someone forwarded, a closed careers page).
@@ -47,10 +47,8 @@ export function PasteJobForm({ evaluationSections }: { evaluationSections: strin
     setReading(true);
     setStatus({ text: `Reading ${shortFileName(file.name)}…`, error: false, link: false });
     try {
-      const form = new FormData();
-      form.append("file", file);
-      const res = await fetch("/api/jd/extract", { method: "POST", body: form });
-      const result = readExtractResult(await res.json().catch(() => null));
+      // Bounded: a stalled answer ends as a refusal, the draft untouched.
+      const result = await requestJdExtract(file);
       if (!result.ok) return refuse(result.message);
       const read = uploadedTextStatus({ name: file.name, text: result.text, replaced: text.trim() !== "" });
       setText(result.text);

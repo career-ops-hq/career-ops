@@ -5,6 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import {
   JD_UPLOAD_ACCEPT,
   MAX_JD_UPLOAD_BYTES,
@@ -12,6 +13,7 @@ import {
   jdUploadError,
   jdUploadFormat,
   readExtractResult,
+  requestJdExtract,
   shortFileName,
   uploadedTextStatus,
 } from "../../src/lib/jd-upload.mjs";
@@ -82,4 +84,82 @@ test("uploadedTextStatus: counts what was read, says when it replaced text, flag
   const short = uploadedTextStatus({ name: "scan.pdf", text: "Engineer", replaced: false });
   assert.equal(short.error, true);
   assert.match(short.message, /Read only 8 characters from scan\.pdf, too few/);
+});
+
+// A real server on loopback, so the deadline is checked against Node's own
+// fetch: the abort has to end both a request with no answer and an answer
+// whose body stopped arriving.
+async function withServer(handler, run) {
+  const server = createServer(handler);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const fetchImpl = (path, init) => fetch(base + path, init);
+  try {
+    return await run(fetchImpl);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+const posting = () => new Blob(["Senior engineer posting"], { type: "text/plain" });
+
+test("requestJdExtract: a request with no answer ends at the deadline as a refusal", async () => {
+  await withServer(
+    () => {},
+    async (fetchImpl) => {
+      const result = await requestJdExtract(posting(), { fetchImpl, timeoutMs: 200 });
+      assert.deepEqual(result, { ok: false, message: "Reading that file took too long. Paste the posting text instead." });
+    },
+  );
+});
+
+test("requestJdExtract: an answer whose body stops arriving ends at the deadline too", async () => {
+  await withServer(
+    (req, res) => {
+      req.resume();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write('{"text":"Senior');
+    },
+    async (fetchImpl) => {
+      const result = await requestJdExtract(posting(), { fetchImpl, timeoutMs: 200 });
+      assert.deepEqual(result, { ok: false, message: "Reading that file took too long. Paste the posting text instead." });
+    },
+  );
+});
+
+test("requestJdExtract: the route's text and refusals come through; no server is its own message", async () => {
+  await withServer(
+    (req, res) => {
+      let size = 0;
+      req.on("data", (chunk) => (size += chunk.length));
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(size > 0 ? { text: "The posting text." } : { error: "empty" }));
+      });
+    },
+    async (fetchImpl) => {
+      assert.deepEqual(await requestJdExtract(posting(), { fetchImpl, timeoutMs: 5_000 }), { ok: true, text: "The posting text." });
+    },
+  );
+  await withServer(
+    (req, res) => {
+      req.resume();
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "That PDF could not be read. Paste the posting text instead." }));
+    },
+    async (fetchImpl) => {
+      assert.deepEqual(await requestJdExtract(posting(), { fetchImpl, timeoutMs: 5_000 }), {
+        ok: false,
+        message: "That PDF could not be read. Paste the posting text instead.",
+      });
+    },
+  );
+  const refused = async () => {
+    throw new TypeError("fetch failed");
+  };
+  assert.deepEqual(await requestJdExtract(posting(), { fetchImpl: refused, timeoutMs: 5_000 }), {
+    ok: false,
+    message: "Could not reach career-ops to read that file.",
+  });
 });

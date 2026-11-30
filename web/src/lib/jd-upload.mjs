@@ -74,6 +74,43 @@ export function readExtractResult(data) {
 }
 
 /**
+ * How long the form waits for /api/jd/extract, from sending the file to the
+ * last byte of the answer. The route's slowest reader is a PDF, whose child
+ * process is killed at 20 s (PDF_TIMEOUT_MS in jd-extract.mjs), so this leaves
+ * room for the upload itself. Past it the request is aborted, which also ends
+ * a body that stopped arriving, and the form unlocks.
+ */
+export const JD_EXTRACT_TIMEOUT_MS = 60_000;
+
+const EXTRACT_TIMED_OUT = "Reading that file took too long. Paste the posting text instead.";
+const EXTRACT_UNREACHABLE = "Could not reach career-ops to read that file.";
+
+/**
+ * Sends one file to /api/jd/extract and reads the answer, within a deadline.
+ * Never throws: a timeout, a network failure and a refusal are each a message.
+ * @param {Blob} file
+ * @param {{ fetchImpl?: typeof fetch, timeoutMs?: number }} [options]  Test seams.
+ * @returns {Promise<{ ok: true, text: string } | { ok: false, message: string }>}
+ */
+export async function requestJdExtract(file, { fetchImpl = globalThis.fetch, timeoutMs = JD_EXTRACT_TIMEOUT_MS } = {}) {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  try {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await fetchImpl("/api/jd/extract", { method: "POST", body: form, signal: abort.signal });
+    // The signal also ends the body: an abort here rejects res.json().
+    const data = await res.json().catch(() => null);
+    if (abort.signal.aborted) return { ok: false, message: EXTRACT_TIMED_OUT };
+    return readExtractResult(data);
+  } catch {
+    return { ok: false, message: abort.signal.aborted ? EXTRACT_TIMED_OUT : EXTRACT_UNREACHABLE };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * A file name fit for a status line: no folders, at most 60 characters.
  * @param {string} name
  */
