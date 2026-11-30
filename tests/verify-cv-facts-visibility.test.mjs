@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { verifyFacts, withheldEntries, visibilityId } from '../verify-cv-facts.mjs';
+import { approvedAskIds, verifyFacts, withheldEntries, withheldEntryClaims, visibilityId } from '../verify-cv-facts.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -112,6 +112,45 @@ test('a name inside a longer word is not a match', () => {
     const result = check(ul('Built a weather dashboard in React used by 1,200 people for Harbor Scanners Inc'));
     assert.equal(result.unsupportedFacts.some(({ kind }) => kind === 'hidden'), false);
   });
+});
+
+test('the marker may sit directly under the heading or after blank lines', () => {
+  assert.deepEqual(withheldEntries('### A\n<!-- visibility: hidden -->\n- x\n').map((e) => e.id), ['a']);
+  assert.deepEqual(withheldEntries('### A\n\n\n<!-- visibility: ask -->\n- x\n').map((e) => e.id), ['a']);
+});
+
+test('a closing # run needs a space before it, so "C#" keeps its name', () => {
+  assert.deepEqual(withheldEntries('### C#\n<!-- visibility: hidden -->\n').map((e) => [e.id, e.title]), [['c', 'C#']]);
+  assert.deepEqual(withheldEntries('### Closed heading ##\n<!-- visibility: hidden -->\n').map((e) => e.title), ['Closed heading']);
+  withSources((check) => {
+    // A withheld "C#" must not block every CV that says "C".
+    const md = '### C#\n<!-- visibility: hidden -->\n- A C# tool\n';
+    assert.equal(withheldEntryClaims(ul('Wrote C code daily'), withheldEntries(md)).length, 0);
+    assert.equal(withheldEntryClaims(ul('Built it in C#'), withheldEntries(md)).length, 1);
+    assert.ok(check);
+  });
+});
+
+test('a # line inside a fenced code block is not a heading', () => {
+  const md = '### Notes\n\n```sh\n# setup\n<!-- visibility: hidden -->\n```\n- Visible text\n';
+  assert.deepEqual(withheldEntries(md), []);
+  const tilde = '~~~\n## Fake\n~~~\n## Real\n<!-- visibility: ask -->\n';
+  assert.deepEqual(withheldEntries(tilde).map((e) => e.id), ['real']);
+});
+
+test('an --allow-ask id that names nothing, a hidden entry, or two entries approves nothing and warns', () => {
+  withSources((check) => {
+    const typo = check(ul('Built a weather dashboard in React used by 1,200 people'), { allowAsk: ['pantry-jr'] });
+    assert.equal(typo.verdict, 'warn');
+    assert.match(typo.visibilityWarnings.join('\n'), /--allow-ask=pantry-jr names no ask-first entry/);
+    const hidden = check(ul('Built a weather dashboard in React used by 1,200 people'), { allowAsk: ['harbor-scanner'] });
+    assert.match(hidden.visibilityWarnings.join('\n'), /names a hidden entry/);
+  });
+  const twice = [{ id: 'jar', visibility: 'ask' }, { id: 'jar', visibility: 'ask' }];
+  const warnings = [];
+  assert.deepEqual(approvedAskIds(['jar'], twice, warnings), []);
+  assert.match(warnings[0], /names 2 ask-first entries/);
+  assert.deepEqual(approvedAskIds(['jar'], [{ id: 'jar', visibility: 'ask' }], []), ['jar']);
 });
 
 test('visibilityId slugs a heading', () => {

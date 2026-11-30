@@ -3719,13 +3719,19 @@ function markdownFenceEnd(text, start, fence, quoteDepth, listIndent) {
 }
 
 // ── Fact visibility (hidden / ask-first entries in cv.md) ───────────────────
-// A cv.md entry whose first line under its heading is `<!-- visibility: hidden -->`
-// never reaches a CV; `<!-- visibility: ask -->` reaches one only when the run
-// names it (--allow-ask=<id>), after the candidate agreed for this application.
+// A cv.md entry whose first non-blank line under its heading is
+// `<!-- visibility: hidden -->` never reaches a CV; `<!-- visibility: ask -->`
+// reaches one only when the run names it (--allow-ask=<id>), after the candidate
+// agreed for this application. The marker is read in every Markdown source the
+// gate reads (cv.md, article-digest.md). The id is the heading as a slug, so
+// renaming the heading changes the id and an approval for the old one no longer
+// applies.
 // The entry still belongs to the candidate's files, for interviews and the
 // profile: the gate only stops a generated document from using it.
 const VISIBILITY_MARKER_RE = /^[ \t]*<!--[ \t]*visibility:[ \t]*(hidden|ask)[ \t]*-->[ \t]*$/i;
-const ENTRY_HEADING_RE = /^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/;
+// A closing run of # counts only after a space, as in CommonMark: "C#" stays "C#".
+const ENTRY_HEADING_RE = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
+const FENCE_RE = /^ {0,3}(\x60{3,}|~{3,})/; // \x60 is a backtick
 
 /** The id of a cv.md entry, from its heading: lowercase ASCII letters and digits, single dashes. */
 export function visibilityId(title) {
@@ -3750,9 +3756,23 @@ export function withheldEntries(markdown) {
     lines.push({ raw, line: raw.replace(/\r?\n$/, ''), start: offset });
     offset += raw.length;
   }
+  // A `#` line inside a fenced code block is code, not a heading.
+  const inFence = [];
+  let fence = null;
+  for (const { line } of lines) {
+    const open = FENCE_RE.exec(line);
+    if (fence) {
+      inFence.push(true);
+      if (open && open[1][0] === fence[0] && open[1].length >= fence.length && !line.trim().slice(open[1].length).trim()) fence = null;
+    } else {
+      inFence.push(false);
+      if (open) fence = open[1];
+    }
+  }
+  const headingAt = (index) => (inFence[index] ? null : ENTRY_HEADING_RE.exec(lines[index].line));
   const entries = [];
   lines.forEach((entry, index) => {
-    const heading = ENTRY_HEADING_RE.exec(entry.line);
+    const heading = headingAt(index);
     if (!heading) return;
     const level = heading[1].length;
     let next = index + 1;
@@ -3761,7 +3781,7 @@ export function withheldEntries(markdown) {
     if (!marker) return;
     let end = text.length;
     for (let after = index + 1; after < lines.length; after++) {
-      const other = ENTRY_HEADING_RE.exec(lines[after].line);
+      const other = headingAt(after);
       if (other && other[1].length <= level) { end = lines[after].start; break; }
     }
     const title = heading[2].trim();
@@ -3804,6 +3824,29 @@ export function withheldEntryClaims(targetText, entries, allowAsk = []) {
     claims.push({ kind: entry.visibility === 'hidden' ? 'hidden' : 'ask-first', value: entry.title, id: entry.id });
   }
   return claims;
+}
+
+/**
+ * The requested --allow-ask ids that approve something: each must name exactly
+ * one withheld entry across the sources, and that entry must be ask-first. Every
+ * other id is dropped with a warning, so a typo or a renamed heading is visible
+ * instead of leaving the same block with no hint.
+ *
+ * @param {string[]} requested - Slugged ids from --allow-ask.
+ * @param {Array<{id: string, visibility: string}>} entries - Withheld entries of every source.
+ * @param {string[]} warnings - Receives one message per dropped id.
+ * @returns {string[]}
+ */
+export function approvedAskIds(requested, entries, warnings) {
+  const approved = [];
+  for (const id of requested) {
+    const matches = entries.filter((entry) => entry.id === id);
+    if (matches.length === 0) warnings.push(`--allow-ask=${id} names no ask-first entry (a typo, or a renamed heading?)`);
+    else if (matches.some((entry) => entry.visibility === 'hidden')) warnings.push(`--allow-ask=${id} names a hidden entry, which no run can approve`);
+    else if (matches.length > 1) warnings.push(`--allow-ask=${id} names ${matches.length} ask-first entries; rename one heading so each id names one entry. None was approved`);
+    else approved.push(id);
+  }
+  return approved;
 }
 
 /** Why a hidden or ask-first claim blocked, and what to do about it. */
@@ -3881,7 +3924,11 @@ export function verifyFacts(targetText, {
   evidence = false,
   allowAsk = [],
 } = {}) {
-  const allowedAsk = [...new Set((Array.isArray(allowAsk) ? allowAsk : [allowAsk]).map(visibilityId).filter(Boolean))];
+  const requestedAsk = [...new Set((Array.isArray(allowAsk) ? allowAsk : [allowAsk]).map(visibilityId).filter(Boolean))];
+  // Filled once the sources are read: an id approves an entry only when it names
+  // exactly one ask-first entry and nothing hidden.
+  const allowedAsk = [];
+  const visibilityWarnings = [];
   const withheld = [];
   // Per file, before the join: stripMarkup keeps only the body of a LaTeX
   // document, and run on the joined text it would discard every source read
@@ -3891,11 +3938,14 @@ export function verifyFacts(targetText, {
   // Keep newlines so --json still cites the original line of visible evidence.
   const rawSources = sourcePaths.map(path => {
     const raw = readIfExists(resolveInputPath(path, cwd));
+    if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) withheld.push(...withheldEntries(raw));
+    return raw;
+  }).map((raw, index) => {
+    if (index === 0) allowedAsk.push(...approvedAskIds(requestedAsk, withheld, visibilityWarnings));
+    const path = sourcePaths[index];
     if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) {
       // A hidden or not-approved ask-first entry is no evidence, like a retired claim.
-      const entries = withheldEntries(raw);
-      withheld.push(...entries);
-      return maskMarkdownComments(maskWithheldEntries(raw, entries, allowedAsk));
+      return maskMarkdownComments(maskWithheldEntries(raw, withheldEntries(raw), allowedAsk));
     }
     return /\.html?$/i.test(path) ? raw.replace(/<!--[\s\S]*?(?:-->|$)/g, blankSpan) : raw;
   });
@@ -4014,7 +4064,7 @@ export function verifyFacts(targetText, {
     ),
   } : {};
   return {
-    verdict: blocked ? 'block' : (warnings.length || advisoryFacts.length || coverage) ? 'warn' : 'pass',
+    verdict: blocked ? 'block' : (warnings.length || visibilityWarnings.length || advisoryFacts.length || coverage) ? 'warn' : 'pass',
     invented,
     unsupportedFacts,
     advisoryFacts,
@@ -4027,6 +4077,8 @@ export function verifyFacts(targetText, {
     configMissing,
     // The entries cv.md marks hidden or ask-first, and whether this run approved each.
     withheld: withheld.map(({ id, title, visibility }) => ({ id, title, visibility, approved: visibility === 'ask' && allowedAsk.includes(id) })),
+    // --allow-ask ids that approved nothing, and why.
+    visibilityWarnings,
     ...evidenceFields,
   };
 }
@@ -4996,6 +5048,7 @@ export function printAdvisoryFacts(facts = [], print = console.warn) {
  */
 export function printFactWarnings(result, print = console.warn) {
   for (const phrase of result.warnings ?? []) print(`  - advisory phrase: ${phrase}`);
+  for (const message of result.visibilityWarnings ?? []) print(`  - ${message}`);
   printAdvisoryFacts(result.advisoryFacts, print);
   if (result.coverage) {
     print(`  - not checked: ${result.coverage.message}`);

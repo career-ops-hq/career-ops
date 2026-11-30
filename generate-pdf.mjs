@@ -1907,7 +1907,18 @@ async function generatePDF() {
       strictFactCheck = true;
     } else if (arg.startsWith('--allow-ask=')) {
       // An ask-first cv.md entry the candidate approved for this document (verify-cv-facts.mjs).
-      allowAsk.push(...arg.slice('--allow-ask='.length).split(',').map((id) => id.trim()).filter(Boolean));
+      const ids = arg.slice('--allow-ask='.length).split(',').map((id) => id.trim()).filter(Boolean);
+      // Rejected like verify-cv-facts.mjs does: an empty list is a typo, and
+      // dropping it would render with no approval and no message.
+      if (!ids.length) {
+        console.error('Invalid --allow-ask "". Name the entry, e.g. --allow-ask=pantry-jar.');
+        process.exit(1);
+      }
+      allowAsk.push(...ids);
+    } else if (arg === '--allow-ask') {
+      // The space form would otherwise fall through to the positional arms.
+      console.error('--allow-ask takes its id after "=": --allow-ask=<id>.');
+      process.exit(1);
     } else if (arg === '--skip-fact-check') {
       skipFactCheck = true;
     } else if (arg === '--upload-copy') {
