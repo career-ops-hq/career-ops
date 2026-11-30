@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadRegistry, loadRegistryFiles, validateRegistryEntry } from './lib/templates-registry.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 
 const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
 const DEFAULT_ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -47,12 +48,12 @@ if (isMainModule(import.meta.url)) {
     ].join('\n'));
     process.exit(0);
   }
-  const i = argv.indexOf('--root');
-  if (i >= 0 && (!argv[i + 1] || argv[i + 1].startsWith('-'))) {
+  const rootArg = flagValue(argv, '--root');
+  if (hasFlag(argv, '--root') && (!rootArg || rootArg.startsWith('-'))) {
     process.stderr.write('Usage: node validate-template-registry.mjs [--root <dir>]\n--root needs a directory\n');
     process.exit(2);
   }
-  const root = i >= 0 ? path.resolve(argv[i + 1]) : DEFAULT_ROOT;
+  const root = rootArg ? path.resolve(rootArg) : DEFAULT_ROOT;
   const problems = validateRegistry(root);
   if (problems.length) { for (const p of problems) console.error(`✗ ${p}`); process.exit(1); }
   console.log('✓ template registry is valid');
