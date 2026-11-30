@@ -8,6 +8,10 @@ test('unknown and terminal statuses have no lifecycle order in either direction'
   assert.deepEqual(compareLifecycle('rejected', 'waiting-on-client'), incomparable);
 });
 
+test('identical unknown statuses agree without needing a lifecycle order', () => {
+  assert.deepEqual(compareLifecycle('waiting-on-client', 'waiting-on-client'), { comparable: true, cmp: 0 });
+});
+
 test('a terminal interview outcome leaves an unknown tracker status for manual review', () => {
   const tracker = [{
     num: 101, company: 'Example Company', role: 'Engineer', status: 'Waiting on Client', lineNum: 5,
