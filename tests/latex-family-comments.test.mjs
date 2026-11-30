@@ -23,3 +23,10 @@ test('an escaped percent does not hide live LaTeX after it', () => {
   assert.equal(detectFamily(String.raw`25\% \resumeSubheading{Acme} \resumeItem{Built tools}`),
     'resumeSubheading');
 });
+
+test('a percent inside a \\verb argument does not hide live LaTeX after it', () => {
+  assert.equal(detectFamily(String.raw`\verb|50%| \resumeSubheading{Acme} \resumeItem{Built tools}`),
+    'resumeSubheading');
+  assert.equal(detectFamily(String.raw`\verb*+a%b+ \resumeSubheading{Acme} \resumeItem{Built tools}`),
+    'resumeSubheading');
+});
