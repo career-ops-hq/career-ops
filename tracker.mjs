@@ -951,7 +951,14 @@ async function query(args, ctx) {
 
   let sql = 'SELECT id, date, company, role, score, status, pdf, report, notes FROM applications'
     + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY id DESC';
-  const limit = parseInt(flagValue(args, '--limit') || '0', 10);
+  // parseInt read `--limit abc`, `--limit -1` and `--limit ""` as no limit and
+  // printed every row at exit 0, and `--limit 1.5` as 1, while `--limit=` was
+  // refused. A given --limit must be a positive integer, the same rule as --id.
+  let limit = 0;
+  if (args.some(arg => arg === '--limit' || arg.startsWith('--limit='))) {
+    limit = parseApplicationId(flagValue(args, '--limit'));
+    if (limit === null) { ctx.error('Error: --limit must be a positive integer'); throw new TrackerExit(1); }
+  }
   // Limit after the company filter. A SQL LIMIT taken first can hide the
   // suffix match behind a page of unrelated substring hits, or drop it when
   // the LIKE matches nothing.
