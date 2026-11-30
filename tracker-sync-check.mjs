@@ -186,20 +186,16 @@ export function normalizeInterviewStatus(raw) {
  * @param {string} b - Already-normalized canonical status.
  */
 export function compareLifecycle(a, b) {
-  if (a === b) return { comparable: true, cmp: 0 };
-
-  const aTerm = TERMINAL_STATUSES.has(a);
-  const bTerm = TERMINAL_STATUSES.has(b);
-
-  if (aTerm && bTerm) return { comparable: false, cmp: 0 }; // two different terminal outcomes — ambiguous
-  if (aTerm && !bTerm) return { comparable: true, cmp: 1 };
-  if (bTerm && !aTerm) return { comparable: true, cmp: -1 };
-
   const ai = LIFECYCLE_ORDER.indexOf(a);
   const bi = LIFECYCLE_ORDER.indexOf(b);
-  if (ai === -1 || bi === -1) return { comparable: false, cmp: 0 }; // unrecognized status — ambiguous
+  const aTerm = TERMINAL_STATUSES.has(a);
+  const bTerm = TERMINAL_STATUSES.has(b);
+  if ((!aTerm && ai === -1) || (!bTerm && bi === -1)) return { comparable: false, cmp: 0 };
 
-  if (ai === bi) return { comparable: true, cmp: 0 };
+  if (a === b) return { comparable: true, cmp: 0 };
+  if (aTerm && bTerm) return { comparable: false, cmp: 0 }; // two different terminal outcomes — ambiguous
+  if (aTerm) return { comparable: true, cmp: 1 };
+  if (bTerm) return { comparable: true, cmp: -1 };
   return { comparable: true, cmp: ai > bi ? 1 : -1 };
 }
 
