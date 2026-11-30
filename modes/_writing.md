@@ -147,8 +147,9 @@ wording makes an unsupported claim, surface it to the candidate and leave the
 note out until corrected.
 
 Place it once at the close, before any signature. Keep it out of the opening,
-subject, headline, and CV. Describe career-ops as the open-source tool the
-candidate uses without implying they authored it. If `include_repo_link` is
-absent or `true`, link to `https://github.com/career-ops-hq/career-ops`
-when the channel can carry the link. If it is `false` or the channel can mangle
-URLs, keep the wording and omit the link, including any link in custom wording.
+subject, headline, and CV. Only the YAML boolean `include_repo_link: true`
+opts in to naming career-ops as the open-source tool the candidate uses.
+When opted in, link to `https://github.com/career-ops-hq/career-ops` if the
+channel preserves URLs. When the setting is missing or false, omit both the
+tool name and repository link, including in custom wording. Preserve the rest
+of the disclosure. Never imply the candidate authored the tool.
