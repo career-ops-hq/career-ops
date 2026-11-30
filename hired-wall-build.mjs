@@ -273,6 +273,15 @@ async function main() {
   if (args.includes('--help') || args.includes('-h')) { console.log(USAGE); return; }
   const bad = validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
   if (bad) { process.exitCode = 1; return; }
+  // `--root ""` (a shell variable that expanded to nothing) passes
+  // requireOperand, which refuses only `--root=` and a swallowed flag. Read as
+  // absent, it fell back to this checkout, so `--rebuild` or `--add` rewrote
+  // the checkout's HIRED.md and wall assets instead of the root asked for.
+  if (flagValue(args, '--root') === '') {
+    console.error('Error: --root requires a value');
+    process.exitCode = 1;
+    return;
+  }
   // Writing is opt-in: a bare run (or one with only modifiers such as
   // --fetch-avatars) would otherwise fall through to the rebuild below and
   // rewrite three tracked files, bumping updatedAt to today (#4896).
