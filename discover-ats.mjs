@@ -625,6 +625,21 @@ export function isDefinitiveAbsence(probeError) {
 }
 
 /**
+ * Whether an EMPTY answer to a slug probe establishes nothing, for a candidate
+ * URL that buildCandidateUrls built. SmartRecruiters' public postings API
+ * answers 200 with totalFound:0 for ANY slug, including one that does not
+ * exist (#4179), so an empty SmartRecruiters probe is not a board. The other
+ * probed vendors refuse an unknown slug. resolveCompany and
+ * confirm-at-employer.mjs both apply it.
+ *
+ * @param {string} careersUrl
+ * @returns {boolean}
+ */
+export function emptyProbeProvesNothing(careersUrl) {
+  try { return new URL(careersUrl).hostname === VENDORS.smartrecruiters.host; } catch { return false; }
+}
+
+/**
  * Resolve a Workday board from parsed coordinates. Probes each candidate host
  * (one, when the instance is known; a bounded list otherwise) via the real
  * providers/workday.mjs fetch, capped to a single CXS page (ctx.maxPages: 1 —
@@ -710,7 +725,7 @@ export async function resolveCompany(company, { vendors = VENDOR_ORDER, ctx, inc
       if (cfg.api) resolved.api = cfg.api(candidate.slug);
       return { resolved };
     }
-    if (result.status === 'empty' && candidate.vendor === 'smartrecruiters') {
+    if (result.status === 'empty' && emptyProbeProvesNothing(candidate.careers_url)) {
       // SmartRecruiters' public postings API answers 200 with totalFound:0
       // for ANY slug, including one that does not exist — unlike every other
       // probed vendor, "empty" here establishes nothing. Counting it in
