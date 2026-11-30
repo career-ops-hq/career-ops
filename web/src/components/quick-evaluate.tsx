@@ -76,7 +76,10 @@ export function QuickEvaluate() {
 
   return (
     <div className="mt-7">
-      <div className="flex max-w-xl items-center gap-2 rounded-full border border-border bg-surface/70 py-1.5 pl-4 pr-1.5 shadow-sm focus-within:border-brand/50">
+      {/* Below sm the field takes the whole first row and the two buttons share
+          a second one, so a phone gets a usable input; sm+ is the single pill. */}
+      <div className="flex max-w-xl items-center gap-2 rounded-full border border-border bg-surface/70 py-1.5 pl-4 pr-1.5 shadow-sm focus-within:border-brand/50 max-sm:flex-wrap max-sm:rounded-2xl max-sm:p-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2 max-sm:basis-full max-sm:px-2">
         <Sparkles className="size-4 shrink-0 text-brand-text/70" />
         <input
           value={url}
@@ -94,21 +97,22 @@ export function QuickEvaluate() {
           readOnly={capturing}
           className="min-w-0 flex-1 bg-transparent py-1.5 text-sm outline-none placeholder:text-faint"
         />
+        </div>
         <button
           type="button"
           onClick={capture}
           disabled={capturing}
           title="Saves the posting to your Inbox. No evaluation, no tokens. Evaluate it later from the Pipeline."
-          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:border-brand/40 hover:text-brand-text disabled:opacity-60"
+          className="inline-flex shrink-0 items-center justify-center gap-1 rounded-full border border-border px-3 py-1.5 max-sm:flex-1 text-sm font-medium text-foreground transition-colors hover:border-brand/40 hover:text-brand-text disabled:opacity-60"
         >
           {capturing ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
-          <span className="max-sm:sr-only">Add to pipeline</span>
+          <span className="whitespace-nowrap">Add<span className="max-sm:sr-only"> to pipeline</span></span>
         </button>
         <button
           type="button"
           onClick={run}
           disabled={capturing}
-          className="shrink-0 rounded-full bg-brand px-4 py-1.5 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200 disabled:opacity-60"
+          className="shrink-0 rounded-full bg-brand px-4 py-1.5 max-sm:flex-1 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200 disabled:opacity-60"
         >
           Evaluate
         </button>

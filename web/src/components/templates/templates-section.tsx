@@ -159,7 +159,7 @@ export function TemplatesSection({ kind = "cv" }: { kind?: "cv" | "cover" }) {
               <div className="mt-2 flex items-center justify-between gap-2">
                 <span className="truncate text-sm font-medium">{t.displayName}</span>
                 {t.isDefault ? (
-                  <span className="inline-flex items-center gap-1 text-xs text-muted">
+                  <span className="inline-flex items-center gap-1 border border-transparent py-1 text-xs text-muted">
                     <Check className="size-3" aria-hidden /> Default
                   </span>
                 ) : (
@@ -273,6 +273,20 @@ export function TemplatesSection({ kind = "cv" }: { kind?: "cv" | "cover" }) {
   );
 }
 
+// Each preview parses and lays out a whole CV page when its frame is inserted,
+// which costs a dropped frame on a slow CPU if it lands mid-scroll. Insert it
+// once scrolling has paused (or at once when the page is not scrolling).
+const SCROLL_IDLE_MS = 150;
+let lastScrollAt = 0;
+if (typeof window !== "undefined") {
+  window.addEventListener("scroll", () => { lastScrollAt = performance.now(); }, { passive: true, capture: true });
+}
+function afterScrollIdle(run: () => void) {
+  const wait = SCROLL_IDLE_MS - (performance.now() - lastScrollAt);
+  if (wait <= 0) run();
+  else window.setTimeout(() => afterScrollIdle(run), wait);
+}
+
 // One template filled with the sample resume. The page is fetched and handed to
 // the frame as srcDoc (as the CV Studio preview does) rather than loaded by URL,
 // and only once the card scrolls into view, since each preview is a render.
@@ -298,7 +312,7 @@ function Thumb({ kind, name, title }: { kind: "cv" | "cover"; name: string; titl
         if (!r.ok) throw new Error(String(r.status));
         return r.text();
       })
-      .then((h) => live && setHtml(h))
+      .then((h) => afterScrollIdle(() => live && setHtml(h)))
       .catch(() => live && setFailed(true));
     return () => {
       live = false;
@@ -309,7 +323,7 @@ function Thumb({ kind, name, title }: { kind: "cv" | "cover"; name: string; titl
     <div
       ref={box}
       className="relative overflow-hidden rounded-md bg-white shadow-sm"
-      style={{ width: THUMB_WIDTH, height: (PAGE_HEIGHT * THUMB_WIDTH) / PAGE_WIDTH }}
+      style={{ width: THUMB_WIDTH, height: (PAGE_HEIGHT * THUMB_WIDTH) / PAGE_WIDTH, contain: "strict" }}
     >
       {failed && <p className="p-3 text-xs text-neutral-500">Preview unavailable.</p>}
       {html !== null && (

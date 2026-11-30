@@ -2,6 +2,7 @@ import { coreProfileEnv } from "@/lib/core/profile-path.mjs";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
+import { coreRunCache, dataRootDeps } from "@/lib/core-run-cache.mjs";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { unsafeDataRootMessage } from "@/lib/core/data-root.mjs";
 
@@ -25,6 +26,17 @@ function doctorEnv(): NodeJS.ProcessEnv {
   }
 }
 
+// The watched files for the cache. A refused data root has none to resolve, so
+// that verdict is keyed on the env alone and still expires with the TTL.
+function doctorDeps(): string[] {
+  try {
+    return dataRootDeps(careerOpsRoot());
+  } catch (err) {
+    if (!unsafeDataRootMessage(err)) throw err;
+    return [];
+  }
+}
+
 // Orchestrates the core's own cold-start check (doctor.mjs --json) — the SAME
 // source of truth the CLI uses to decide onboarding. We never reimplement the
 // prerequisite list; we read the core's verdict.
@@ -42,11 +54,20 @@ export async function GET() {
   // "Doctor didn't answer" must surface as available:false, never as a clean
   // bill of health.
   const env = doctorEnv();
-  const { exitedWithError, stdout } = await new Promise<{ exitedWithError: boolean; stdout: string }>((resolve) => {
-    execFile(process.execPath, [doctor, "--json"], { cwd: resolveCodeRoot(process.cwd(), process.env), env, timeout: 10_000, windowsHide: true }, (err, out) =>
-      resolve({ exitedWithError: !!err, stdout: out || "" }),
-    );
-  });
+  // Reused while doctor.mjs and the user-layer files are unchanged
+  // (lib/core-run-cache.mjs). A silent or failed run is not cached, so the next
+  // request asks again.
+  const { exitedWithError, stdout } = await coreRunCache.get(
+    "doctor",
+    [doctor, ...doctorDeps()],
+    () =>
+      new Promise<{ exitedWithError: boolean; stdout: string }>((resolve) => {
+        execFile(process.execPath, [doctor, "--json"], { cwd: resolveCodeRoot(process.cwd(), process.env), env, timeout: 10_000, windowsHide: true }, (err, out) =>
+          resolve({ exitedWithError: !!err, stdout: out || "" }),
+        );
+      }),
+    { cacheIf: (r) => !r.exitedWithError && !!r.stdout.trim() },
+  );
   if (!stdout.trim()) return Response.json(UNAVAILABLE);
   try {
     const j = JSON.parse(stdout.trim().split("\n").pop() || "");

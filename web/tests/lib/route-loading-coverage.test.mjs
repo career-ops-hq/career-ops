@@ -1,4 +1,5 @@
-// Every routable page has a loading state beside it.
+// Every routable page has a loading state beside it, except the sidebar routes
+// named in PROGRESS_BAR_ROUTES below.
 //
 // #4338 added one per route. Next guarantees what a loading.tsx DOES; what
 // nothing guarantees is that the next route added gets one — and the failure is
@@ -64,6 +65,29 @@ function codeOnly(src) {
 
 const routes = routeDirs(APP);
 
+// Sidebar routes that deliberately have NO loading.tsx. Their server render is
+// a few local file reads (well under 150 ms), and any Suspense fallback costs
+// more than it saves: once a skeleton commits, React holds the real page back
+// for its ~300 ms fallback throttle even when the data arrived in 10 ms.
+// Without a boundary the click is a plain transition: the previous page stays
+// up under the top route-progress bar (components/route-progress.tsx) until the
+// new one commits, which measured ~15-30 ms instead of ~310 ms.
+// A route that shells out or can render slowly keeps its loading.tsx.
+const PROGRESS_BAR_ROUTES = new Set([
+  "/",
+  "analytics",
+  "config",
+  "cv",
+  "documents",
+  "explore",
+  "followups",
+  "output",
+  "pipeline",
+  "portals",
+  "scheduled-scans",
+]);
+const routeName = (d) => relative(APP, d).split(sep).join("/") || "/";
+
 test("the app still has the routes this check is meant to cover", () => {
   // A guard on the guard: if routeDirs() ever stops finding pages — a rename, a
   // move into a route group — every assertion below would pass over an empty
@@ -73,6 +97,7 @@ test("the app still has the routes this check is meant to cover", () => {
 
 test("every page has a loading state beside it", () => {
   const missing = routes
+    .filter((d) => !PROGRESS_BAR_ROUTES.has(routeName(d)))
     .filter((d) => {
       try {
         statSync(join(d, "loading.tsx"));
@@ -89,6 +114,30 @@ test("every page has a loading state beside it", () => {
     "these routes have a page.tsx but no loading.tsx, so navigating to them leaves " +
       `the previous page on screen with no feedback:\n    ${missing.join("\n    ")}`,
   );
+});
+
+test("the routes without a loading state are real, skeleton-free, and have the progress bar", () => {
+  // A stale entry would let a later route slip through without a loading
+  // state, and a listed route that grew a loading.tsx again would make the list
+  // lie about why it is there.
+  const names = new Set(routes.map(routeName));
+  const stale = [...PROGRESS_BAR_ROUTES].filter((r) => !names.has(r));
+  assert.deepEqual(stale, [], `PROGRESS_BAR_ROUTES names routes that no longer exist: ${stale.join(", ")}`);
+  const both = routes
+    .filter((d) => PROGRESS_BAR_ROUTES.has(routeName(d)))
+    .filter((d) => {
+      try {
+        statSync(join(d, "loading.tsx"));
+        return true;
+      } catch {
+        return false;
+      }
+    })
+    .map(routeName);
+  assert.deepEqual(both, [], `listed as progress-bar routes but still ship a loading.tsx: ${both.join(", ")}`);
+  // The feedback these routes rely on instead of a skeleton.
+  const shell = readFileSync(join(WEB, "src", "app", "layout.tsx"), "utf8");
+  assert.match(shell, /RouteProgressHost/, "the root layout must mount the route-progress bar");
 });
 
 test("every loading state exports a component", () => {

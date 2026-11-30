@@ -25,6 +25,14 @@ function readVersion(): string {
   return "";
 }
 
+// Every page's beta banner asks for this, and the answer changes only when the
+// checkout moves: keep the commit for a minute instead of running git each time.
+let shaCache: { at: number; sha: Promise<string> } | null = null;
+function cachedSha(): Promise<string> {
+  if (!shaCache || Date.now() - shaCache.at >= 60_000) shaCache = { at: Date.now(), sha: shortSha() };
+  return shaCache.sha;
+}
+
 function shortSha(): Promise<string> {
   // execFile with an argv array, never a shell string: the argument list is
   // fixed here, but the web layer does not hand a shell a command line at all
@@ -56,5 +64,5 @@ export async function GET() {
   // stay visible until the web graduates to 1.0.
   const channel = m ? m[1].toLowerCase() : web && /^0\./.test(web) ? "alpha" : "stable";
   const version = web ? `web ${web}` : coreVersion;
-  return Response.json({ version, coreVersion, channel, sha: await shortSha() });
+  return Response.json({ version, coreVersion, channel, sha: await cachedSha() });
 }

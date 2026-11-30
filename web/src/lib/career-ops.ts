@@ -527,12 +527,12 @@ export function doctorState(snapshot?: Pick<PipelineSummary, "applications" | "i
     try {
       if (rel === "portals.yml") file = portalsConfigPath(root);
       else if (rel === "config/profile.yml") file = getProfilePath(root);
-      else file = path.join(root, rel);
+      else file = path.join(/* turbopackIgnore: true */ root, rel);
     } catch {
       missing.push(label);
       continue;
     }
-    if (!fs.existsSync(file)) {
+    if (!fs.existsSync(/* turbopackIgnore: true */ file)) {
       missing.push(label);
       continue;
     }
@@ -540,7 +540,7 @@ export function doctorState(snapshot?: Pick<PipelineSummary, "applications" | "i
       try {
         // Mirror core's hasYamlContent. Malformed or unreadable files are
         // diagnosed elsewhere and must not be offered for replacement.
-        const source = fs.readFileSync(file, "utf8");
+        const source = fs.readFileSync(/* turbopackIgnore: true */ file, "utf8");
         const hasContent = source.split("\n").some((line) => {
           const trimmed = line.trim();
           return trimmed !== "" && !trimmed.startsWith("#");

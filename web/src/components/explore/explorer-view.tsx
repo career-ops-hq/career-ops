@@ -49,6 +49,11 @@ export function ExplorerView({
       ? `Scanned ${companiesScanned.toLocaleString()}${companiesAvailable > companiesScanned ? ` of ${companiesAvailable.toLocaleString()}` : ""} compan${companiesScanned === 1 ? "y" : "ies"}${partial ? " · some sources were unreachable" : ""}.`
       : undefined;
   const inited = useRef(false);
+  // Until the init effect below has run, the provider still holds DEFAULT_FILTERS:
+  // render the server seed instead so SSR already shows the seeded "Roles to find"
+  // chips and the fields under them do not shift when they arrive (CLS).
+  const [initDone, setInitDone] = useState(false);
+  const shownFilters = initDone ? filters : seed.filters;
   const [refineOpen, setRefineOpen] = useState(false);
   const [cli, setCli] = useState<{ id: string | null; name?: string }>({ id: null });
   const [firstRun, setFirstRun] = useState(false);
@@ -89,6 +94,7 @@ export function ExplorerView({
         void discover();
       }
     }
+    setInitDone(true);
   }, [seed.filters, initFilters, setMode, setAiIntent, discover, loadFresh]);
 
   const enriched: EnrichedOffer[] = useMemo(() => {
@@ -178,14 +184,14 @@ export function ExplorerView({
               </button>
               {refineOpen && (
                 <div className="space-y-4 border-t border-border p-4">
-                  <FilterBuilder filters={filters} onChange={setFilters} seededFrom={seed.seededFrom} disabled={running} />
+                  <FilterBuilder filters={shownFilters} onChange={setFilters} seededFrom={seed.seededFrom} disabled={running} />
                   <DiscoverBar canDiscover={canDiscover} onDiscover={discover} label="Re-cast (free)" filters={filters} />
                 </div>
               )}
             </div>
           ) : (
             <div className="mb-6 rounded-2xl border border-border bg-surface/30 p-5">
-              <FilterBuilder filters={filters} onChange={setFilters} seededFrom={seed.seededFrom} disabled={running} />
+              <FilterBuilder filters={shownFilters} onChange={setFilters} seededFrom={seed.seededFrom} disabled={running} />
               <div className="mt-5">
                 <DiscoverBar canDiscover={canDiscover} onDiscover={discover} label="Discover (free)" filters={filters} />
               </div>
@@ -270,7 +276,7 @@ function DiscoverBar({ canDiscover, onDiscover, label, filters }: { canDiscover:
         aria-disabled={!canDiscover}
         aria-describedby={filters.preset === CHINA_PRESET ? "employer-selection" : undefined}
         onClick={() => { if (canDiscover) onDiscover(); }}
-        className="inline-flex items-center gap-2 rounded-xl bg-brand px-5 py-2.5 text-sm font-semibold text-brand-foreground shadow-sm transition-all hover:brightness-110 disabled:opacity-50 max-sm:min-h-[44px]"
+        className="inline-flex items-center gap-2 rounded-xl bg-brand px-5 py-2.5 text-sm font-semibold text-brand-foreground shadow-sm transition-[filter,opacity] duration-150 ease-out hover:brightness-110 disabled:opacity-50 max-sm:min-h-[44px]"
       >
         <Compass className="size-4" /> {label}
       </button>

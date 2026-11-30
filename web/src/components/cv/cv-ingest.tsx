@@ -3,8 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import dynamic from "next/dynamic";
 import { noMarkdownImages } from "@/lib/markdown-options.mjs";
 import { Upload, FileText, Loader2, Check, AlertTriangle, Lock, ArrowRight, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/cn";
@@ -16,6 +15,8 @@ import { cvIngestSaveBody } from "@/lib/cv-write.mjs";
 import { canReviewIngest, planIngestSave } from "@/lib/cv-ingest-base.mjs";
 import { DEFAULT_FILTERS, filtersToParams } from "@/lib/explore";
 import { CV_UPLOAD_ACCEPT, cvUploadError } from "@/lib/cv/upload.mjs";
+// react-markdown + remark-gfm load in their own chunk, off the route entry.
+const ReactMarkdown = dynamic(() => import("@/components/gfm-markdown"));
 
 type Phase = "input" | "parsing" | "review" | "saving" | "error";
 
@@ -28,9 +29,9 @@ function cliId(): string | null {
 }
 
 const STYLE = `
-.co-cvdrop{position:relative;border:1.5px dashed color-mix(in srgb, var(--fg) 22%, transparent);border-radius:1rem;transition:border-color .2s,background .2s}
+.co-cvdrop{position:relative;border:1.5px dashed color-mix(in srgb, var(--fg) 22%, transparent);border-radius:1rem;transition:border-color .15s ease-out,background-color .15s ease-out}
 .co-cvdrop[data-over="true"]{border-color:hsl(26 73% 51%);background:hsl(26 73% 51% /.05)}
-.co-cvtrace{animation:co-rise .4s ease both}
+.co-cvtrace{animation:co-rise .24s cubic-bezier(.22,1,.36,1) both}
 `;
 
 export function CvIngest({ onSaved, onSavingChange, variant = "onboarding" }: { onSaved?: (content: string) => void; onSavingChange?: (saving: boolean) => void; variant?: "onboarding" | "editor" }) {
@@ -445,7 +446,7 @@ export function CvIngest({ onSaved, onSavingChange, variant = "onboarding" }: { 
           className="h-72 w-full resize-none rounded-lg border border-border bg-surface/40 p-3 font-mono text-[12px] leading-relaxed outline-none focus:border-brand/40"
         />
         <div className="prose prose-sm dark:prose-invert h-72 max-w-none [&_p]:whitespace-pre-line overflow-y-auto rounded-lg border border-border bg-surface/40 p-3 text-[13px]">
-          <ReactMarkdown remarkPlugins={[remarkGfm]} {...noMarkdownImages}>{md}</ReactMarkdown>
+          <ReactMarkdown {...noMarkdownImages}>{md}</ReactMarkdown>
         </div>
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-3">

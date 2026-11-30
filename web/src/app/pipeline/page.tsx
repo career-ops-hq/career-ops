@@ -1,4 +1,3 @@
-import { Suspense } from "react";
 import { pdfReadyReportNumbers, pipelineSummary, readTrackerShape, withAppliedDates, withCloseDates, type InboxJob } from "@/lib/career-ops";
 import { reportNumberFromCell } from "@/lib/apply/cv-selection.mjs";
 import { pendingInbox } from "@/lib/inbox-pending.mjs";
@@ -36,17 +35,16 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
     const ready = await pdfReadyReportNumbers(new Set(rowReports.map((r) => r.report)));
     for (const r of rowReports) if (ready.has(r.report)) cvRows.push(r.n);
   }
+  // No <Suspense> around the view: see app/followups/page.tsx.
   return (
-    <Suspense>
-      <PipelineView
-        applications={applications}
-        inbox={fitted ? fitted.jobs : null}
-        inboxCount={pending.length}
-        inboxFitError={fitted?.error ?? null}
-        trackerShape={trackerShape}
-        cvRows={cvRows}
-      />
-    </Suspense>
+    <PipelineView
+      applications={applications}
+      inbox={fitted ? fitted.jobs : null}
+      inboxCount={pending.length}
+      inboxFitError={fitted?.error ?? null}
+      trackerShape={trackerShape}
+      cvRows={cvRows}
+    />
   );
 }
 

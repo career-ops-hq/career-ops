@@ -35,6 +35,17 @@ const PROVIDERS = [
 ] as const;
 
 
+// Rows in the detected list: one per CLI in KNOWN (src/lib/clis.ts, server-only).
+// The loading skeleton renders this many so nothing below shifts when it resolves.
+const CLI_SKELETON_ROWS = 11;
+
+const CLI_FOOTNOTE = (
+  <p className="mt-2 text-[11px] leading-relaxed text-faint">
+    Best on <span className="text-muted">Claude Code</span> (live progress, the agentic apply + AI search,
+    reliable evaluation persistence). Other CLIs work for the core flows with reduced features.
+  </p>
+);
+
 export function ConfigForm() {
   const [mode, setMode] = useState<Mode>("cli");
   const [clis, setClis] = useState<Cli[] | null>(null);
@@ -130,8 +141,29 @@ export function ConfigForm() {
             </p>
             <p className="mb-3 text-xs text-faint">Works with Claude Code, Codex, OpenCode and more — free ones work great.</p>
             {clis === null ? (
-              <div className="flex items-center gap-2 text-sm text-muted">
-                <Loader2 className="size-4 animate-spin" /> Checking what&apos;s on your computer…
+              // Same rows, spacing and footnote as the detected list below, so the
+              // sections under it do not move when /api/clis answers (CLS).
+              <div className="space-y-2" aria-busy="true">
+                {Array.from({ length: CLI_SKELETON_ROWS }, (_, i) => (
+                  <div
+                    key={i}
+                    className="flex items-center gap-3 rounded-xl border border-border/60 bg-surface/20 px-4 py-3 text-sm"
+                  >
+                    {i === 0 ? (
+                      <Loader2 className="size-4 shrink-0 animate-spin text-muted" />
+                    ) : (
+                      <span aria-hidden className="size-4 shrink-0 rounded-full bg-surface-hover" />
+                    )}
+                    <span className="flex flex-1 items-center gap-2 max-sm:min-h-[44px]">
+                      {i === 0 ? (
+                        <span role="status" className="text-muted">Checking what&apos;s on your computer…</span>
+                      ) : (
+                        <span aria-hidden className="h-3 w-32 rounded bg-surface-hover" />
+                      )}
+                    </span>
+                  </div>
+                ))}
+                {CLI_FOOTNOTE}
               </div>
             ) : installed.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border bg-surface/30 p-4 text-sm text-muted">
@@ -208,10 +240,7 @@ export function ConfigForm() {
                     No supported CLI found on your PATH. Install one (e.g. Claude Code, Gemini CLI, OpenCode) to get started.
                   </p>
                 )}
-                <p className="mt-2 text-[11px] leading-relaxed text-faint">
-                  Best on <span className="text-muted">Claude Code</span> (live progress, the agentic apply + AI search,
-                  reliable evaluation persistence). Other CLIs work for the core flows with reduced features.
-                </p>
+                {CLI_FOOTNOTE}
               </div>
             )}
           </div>

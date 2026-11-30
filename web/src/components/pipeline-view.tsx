@@ -20,6 +20,7 @@ import { PageFrame } from "@/components/page-frame";
 import { PIPELINE_TABS, pipelineQuery, pipelineTab, pipelineTabCounts, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref } from "@/lib/pipeline-navigation.mjs";
 import { isSearchOnlyWrite, queryWithLiveSearch } from "@/lib/list-search-sync.mjs";
 import { useListSearch } from "@/lib/use-list-search";
+import { useIntentPrefetch } from "@/lib/use-intent-prefetch";
 import { COMPARE_MAX } from "@/lib/pipeline-compare.mjs";
 import { postingHref, postingLabel } from "@/lib/posting-url.mjs";
 import { trackerCsv, trackerCsvFilename } from "@/lib/tracker-csv.mjs";
@@ -697,7 +698,7 @@ export function PipelineView({
 
   return (
     <PageFrame width="wide">
-      <div className="flex items-end justify-between gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
         <div>
           <h1 className="font-display text-2xl tracking-tight text-landing">Pipeline</h1>
           <p className="mt-1 text-sm text-muted">
@@ -707,8 +708,8 @@ export function PipelineView({
         </div>
         {/* the tracker has its own search; the inbox brings its own facet filters */}
         {visibleTab !== "INBOX" && (
-          <div className="flex items-center gap-2">
-            <div className="relative w-64 max-w-[40vw]">
+          <div className="flex items-center gap-2 max-sm:w-full">
+            <div className="relative w-64 max-w-[40vw] max-sm:max-w-none max-sm:flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-faint" />
               <input
                 ref={searchInput}
@@ -750,7 +751,9 @@ export function PipelineView({
         )}
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center gap-2">
+      {/* min-h matches the Score select, so the tabs below do not shift when the
+          Inbox tab (which has no score filter) is switched in or out. */}
+      <div className="mt-4 flex min-h-[1.875rem] flex-wrap items-center gap-2">
         {visibleTab !== "INBOX" && <label className="inline-flex items-center gap-2 text-xs text-muted">
           Score
           <select
@@ -809,7 +812,7 @@ export function PipelineView({
       </div>
 
       {/* tabs */}
-      <div className="mt-6 flex min-w-0 flex-nowrap gap-1 overflow-x-auto overflow-y-hidden border-b border-border">
+      <div className="mt-6 flex min-w-0 flex-nowrap gap-1 overflow-x-auto overflow-y-hidden border-b border-border max-md:pr-8 max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-2.5rem),transparent)]">
         {PIPELINE_TABS.map((t) => {
           const count =
             t === "INBOX"
@@ -863,8 +866,13 @@ export function PipelineView({
         </p>
       )}
 
-      {visibleTab !== "INBOX" && selectedRows.length > 0 && (
-        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface/60 px-3 py-2 text-sm">
+      {/* One fixed-height slot holds the key hint or, while rows are selected, the
+          bulk bar, so selecting a row does not push the table down under the
+          pointer (which also threw off the next shift-click). */}
+      {visibleTab !== "INBOX" && (
+        <div className="mt-2 flex min-h-10 items-end max-sm:min-h-12">
+        {selectedRows.length > 0 ? (
+        <div className="flex w-full flex-wrap items-center gap-2 rounded-xl border border-border bg-surface/60 px-3 py-1 text-sm">
           <span className="tabular-nums">{selectedRows.length} selected</span>
           <select
             aria-label="Status for selected applications"
@@ -898,6 +906,14 @@ export function PipelineView({
           <button type="button" onClick={() => setSelected(new Set())} className="text-xs text-muted hover:text-foreground">
             Clear
           </button>
+        </div>
+        ) : (
+          <p className="text-xs text-faint">
+            {/* Phones have no keys to press: the slot keeps its height, so say what it holds there. */}
+            <span className="max-sm:hidden">j and k move. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.</span>
+            <span className="sm:hidden">Tick rows to change their status together.</span>
+          </p>
+        )}
         </div>
       )}
 
@@ -935,10 +951,6 @@ export function PipelineView({
         </div>
       )}
 
-      {visibleTab !== "INBOX" && (
-        <p className="mt-2 text-xs text-faint">j and k move. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.</p>
-      )}
-
       {visibleTab === "INBOX" ? (
         /* ── Inbox: the triage surface (Abundance → Triage → Shortlist → Score) ── */
         <>
@@ -971,7 +983,7 @@ export function PipelineView({
           <table
             aria-label="Tracked applications"
             aria-rowcount={filtered.length + 1}
-            className="w-full min-w-[44rem] text-sm min-[1440px]:table-fixed min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[4.5rem] min-[1440px]:[&_th:nth-child(3)]:w-[26%] min-[1440px]:[&_th:nth-child(4)]:w-[28%] min-[1440px]:[&_th:nth-child(5)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(6)]:w-[14rem] min-[1440px]:[&_th:nth-child(7)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(8)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(9)]:w-[4.75rem]"
+            className="w-full min-w-[44rem] text-sm min-[1440px]:table-fixed min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[7rem] min-[1440px]:[&_th:nth-child(3)]:w-[26%] min-[1440px]:[&_th:nth-child(4)]:w-[28%] min-[1440px]:[&_th:nth-child(5)]:w-[5.75rem] min-[1440px]:[&_th:nth-child(6)]:w-[14rem] min-[1440px]:[&_th:nth-child(7)]:w-[7.75rem] min-[1440px]:[&_th:nth-child(8)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(9)]:w-[4.75rem]"
           >
             <thead className="bg-surface/60 text-left text-xs uppercase tracking-wide text-faint">
               <tr aria-rowindex={1}>
@@ -1115,6 +1127,8 @@ const TrackerRow = memo(function TrackerRow({
   const posting = postingHref(r.url);
   const open = (event: MouseEvent<HTMLAnchorElement>) => onOpen(event, r.n);
   const arm = (event: PointerEvent<HTMLAnchorElement>) => onArm(event, r.n);
+  // Three links per row share one detail route; prefetch it on intent only.
+  const intent = useIntentPrefetch(detailHref);
   return (
     <tr data-application-key={key} aria-rowindex={rowIndex + 2} data-tracker-cursor={isCursor ? "true" : undefined} className={cn("group transition-colors hover:bg-surface/40", isCursor && "bg-brand-soft/60")}>
       <td className="w-8 px-3 py-3">
@@ -1129,19 +1143,19 @@ const TrackerRow = memo(function TrackerRow({
         />
       </td>
       <td className="whitespace-nowrap px-4 py-3 font-medium tabular-nums">
-        <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="transition-colors group-hover:text-brand-text">
+        <Link href={detailHref} prefetch={false} {...intent} tabIndex={-1} onPointerDown={arm} onClick={open} className="transition-colors group-hover:text-brand-text">
           #{r.n}
         </Link>
       </td>
       <td className="px-4 py-3 font-medium">
-        <Link href={detailHref} onPointerDown={arm} onClick={open} className="flex items-center gap-2.5 min-w-0 transition-colors group-hover:text-brand-text min-[1440px]:w-full">
+        <Link href={detailHref} prefetch={false} {...intent} onPointerDown={arm} onClick={open} className="flex items-center gap-2.5 min-w-0 transition-colors group-hover:text-brand-text min-[1440px]:w-full">
           <CompanyLogo name={company.logoName} size={20} />
           <span className="block max-w-64 truncate min-[1440px]:min-w-0 min-[1440px]:flex-1 min-[1440px]:max-w-none" title={company.label}>{company.label}</span>
         </Link>
       </td>
       <td className="min-w-0 px-4 py-3 text-muted min-[1440px]:overflow-hidden">
         <div className="flex min-w-0 items-center gap-2">
-          <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="block max-w-72 truncate min-[1440px]:min-w-[8rem] min-[1440px]:flex-1 min-[1440px]:max-w-none" title={r.role}>{r.role}</Link>
+          <Link href={detailHref} prefetch={false} {...intent} tabIndex={-1} onPointerDown={arm} onClick={open} className="block max-w-72 truncate min-[1440px]:min-w-[8rem] min-[1440px]:flex-1 min-[1440px]:max-w-none" title={r.role}>{r.role}</Link>
           {r.closesAt ? (
             <span className="whitespace-nowrap text-faint tabular-nums">Closes {r.closesAt}</span>
           ) : null}
@@ -1244,7 +1258,7 @@ function EmptyTracker({
 // honest for devs (the CLI/file path stays, demoted to progressive transparency).
 function InboxEmpty({ tracked }: { tracked: number }) {
   return (
-    <div className="dot-bg mt-4 overflow-hidden rounded-2xl border border-border bg-surface/50 bg-origin-border bg-gradient-to-tr from-brand/10 via-transparent to-transparent shadow-lg">
+    <div className="dot-bg mx-auto mt-4 max-w-3xl overflow-hidden rounded-2xl border border-border bg-surface/50 bg-origin-border bg-gradient-to-tr from-brand/10 via-transparent to-transparent shadow-lg">
       <div className="flex items-center gap-2 border-b border-foreground/10 px-5 py-3">
         <span className="size-2.5 rounded-full bg-foreground/15" aria-hidden="true" />
         <span className="size-2.5 rounded-full bg-foreground/15" aria-hidden="true" />
@@ -1267,7 +1281,7 @@ function InboxEmpty({ tracked }: { tracked: number }) {
         <p className="mx-auto mt-2 max-w-sm text-sm text-muted">Find roles that match your CV — free, no tokens spent.</p>
         <Link
           href={pipelineFindRolesHref()}
-          className="mt-5 inline-flex items-center gap-2 rounded-full bg-brand px-5 py-2.5 text-sm font-medium text-brand-foreground shadow-sm transition-all duration-200 hover:bg-brand-200 hover:-translate-y-0.5 hover:shadow-md"
+          className="mt-5 inline-flex items-center gap-2 rounded-full bg-brand px-5 py-2.5 text-sm font-medium text-brand-foreground shadow-sm transition-[background-color,transform,box-shadow] duration-150 ease-out hover:bg-brand-200 hover:-translate-y-0.5 hover:shadow-md"
         >
           <Compass className="size-4" /> Find roles <ArrowRight className="size-4" />
         </Link>

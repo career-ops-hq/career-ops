@@ -380,6 +380,7 @@ export function AssistantConsole() {
       try {
         const data = await chatRequest("/api/assistant/chats");
         let restored;
+        let migratedToDisk = false;
         const legacy = localStorage.getItem(CHAT_KEY);
         if (legacy) {
           const migrated = cleanMessages(JSON.parse(legacy));
@@ -395,6 +396,7 @@ export function AssistantConsole() {
                 method: "PUT", headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ id, revision: 0, messages: migrated }),
               });
+              migratedToDisk = true;
             }
           }
           localStorage.removeItem(CHAT_KEY); // only after a successful disk write
@@ -406,7 +408,9 @@ export function AssistantConsole() {
         savedSnapshot.current = JSON.stringify(next);
         messagesRef.current = next;
         setMessages(next);
-        await refreshChats();
+        // The list fetched above is current unless the migration just wrote a chat.
+        if (migratedToDisk) await refreshChats();
+        else { setChats(data.chats); setChatWarnings(data.errors); }
         setChatReady(true);
       } catch (e) { if (!cancelled) setSaveError(e instanceof Error ? e.message : "Could not load conversations"); }
     }
@@ -866,7 +870,18 @@ export function AssistantConsole() {
       if (msg) setTimeout(() => sendRef.current(msg), 80);
     }
     window.addEventListener("co-assistant", onOpen);
-    return () => window.removeEventListener("co-assistant", onOpen);
+    // Replay a request made before this (lazily loaded) console mounted.
+    const w = window as Window & { __coAssistantReady?: boolean; __coAssistantPending?: unknown };
+    w.__coAssistantReady = true;
+    if (w.__coAssistantPending !== undefined) {
+      const detail = w.__coAssistantPending;
+      w.__coAssistantPending = undefined;
+      onOpen(new CustomEvent("co-assistant", { detail }));
+    }
+    return () => {
+      w.__coAssistantReady = false;
+      window.removeEventListener("co-assistant", onOpen);
+    };
   }, []);
 
   // ── proactive suggestion chips (onboarding + offer-driven next steps) ──
@@ -908,9 +923,10 @@ export function AssistantConsole() {
           onClick={(e) => openAssistant(e.currentTarget)}
           onPointerEnter={loadMarkdown}
           onFocus={loadMarkdown}
-          className="fixed bottom-5 right-5 z-50 flex items-center justify-center gap-2 rounded-full border border-border bg-surface/90 py-1.5 pl-1.5 pr-4 shadow-lg backdrop-blur transition-colors hover:bg-surface-hover max-sm:min-h-[44px] md-tall:bottom-24 md-tall:left-3 md-tall:right-auto md-tall:max-w-[13.5rem]"
+          className="fixed bottom-[calc(1.25rem+env(safe-area-inset-bottom))] right-5 z-40 flex items-center justify-center gap-2 rounded-full border border-border bg-surface/90 py-1.5 pl-1.5 pr-4 shadow-lg transition-colors hover:bg-surface-hover max-md:hidden md-tall:bottom-24 md-tall:left-3 md-tall:right-auto md-tall:max-w-[13.5rem]"
         >
           <CoMark size={26} />
+          {/* Below md there is no floating launcher: the mobile top bar has an Ask button. */}
           <span className="text-sm font-medium">Ask<span className="sr-only"> the assistant</span></span>
         </button>
       )}
@@ -1232,7 +1248,7 @@ export function AssistantConsole() {
         isOpen={deleteModalOpen}
         onClose={() => setDeleteModalOpen(false)}
         labelledBy="delete-chat-title"
-        overlayClassName="z-[60] bg-black/50 backdrop-blur-sm"
+        overlayClassName="bg-black/50"
         panelClassName="max-w-md p-5"
       >
         <div className="space-y-3">

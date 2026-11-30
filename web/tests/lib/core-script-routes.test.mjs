@@ -153,11 +153,12 @@ test("the six analytics routes launch with process.execPath and windowsHide", as
 // Every route that calls execFile, found by reading the route tree. The tests
 // above drive exactly these; a route added later that execFiles a core script
 // fails here until it is driven there too. version execFiles git rather than a
-// core script, so it is driven for the launch shape alone.
+// core script, so it is driven for the launch shape alone. followups is driven
+// above too, but its launch lives in lib/followups-cadence.ts (shared with the
+// home page), so it is checked as a delegate rather than found by the walk.
 const DRIVEN_ROUTES = [
   "company-history",
   "doctor",
-  "followups",
   "followups/cadence",
   "keyword-match",
   "patterns",
@@ -185,6 +186,9 @@ test("census: the routes driven above are every route that calls execFile", () =
   // Premise: the walk sees the route tree at all
   assert.ok(found.includes("doctor"), `the census walk found no doctor route under ${apiRoot}`);
   assert.deepEqual(found.sort(), DRIVEN_ROUTES);
+  const delegate = fileURLToPath(new URL("../../src/lib/followups-cadence.ts", import.meta.url));
+  assert.match(readFileSync(delegate, "utf8"), /\bexecFile\(/, "followups-cadence.ts no longer launches the cadence");
+  assert.match(readFileSync(`${apiRoot}/followups/route.ts`, "utf8"), /readFollowupsCadence\(/, "followups route no longer delegates to followups-cadence.ts");
 });
 
 // ---------------------------------------------------------------------------

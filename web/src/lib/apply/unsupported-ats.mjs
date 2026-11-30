@@ -28,7 +28,7 @@ function atsVendorFile() {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
     resolveRootScript(resolveCodeRoot(process.cwd(), process.env), "ats-vendor"),
-    resolveRootScript(path.resolve(process.cwd()), "ats-vendor"),
+    resolveRootScript(path.resolve(/* turbopackIgnore: true */ process.cwd()), "ats-vendor"),
     resolveRootScript(path.resolve(here, "../../../.."), "ats-vendor"),
   ];
   return candidates.find((file) => existsSync(file)) || candidates[0];

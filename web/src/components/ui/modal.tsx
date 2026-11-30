@@ -73,9 +73,14 @@ export function Modal({
   }, [initialFocusRef, isOpen]);
 
   if (!isOpen) return null;
+  // Stacking scale: floating launchers (Ask, back-to-top, alpha pill) z-40 <
+  // open assistant panel z-50 < mobile nav scrim/drawer z-60/61 < modals z-70.
+  // The command palette is a native <dialog> in the top layer, above all of it.
+  // No backdrop blur: under a dark scrim it barely shows, and re-blurring a
+  // full desktop viewport every frame halved the frame rate while a modal was open.
   return (
     <div
-      className={cn("fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md transition-opacity", overlayClassName)}
+      className={cn("fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 transition-opacity", overlayClassName)}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

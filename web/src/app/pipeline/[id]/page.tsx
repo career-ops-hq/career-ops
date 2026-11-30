@@ -24,11 +24,15 @@ export default async function ReportPage({ params, searchParams }: {
   // application number, never as a company: a report with no tracker row has no
   // identity to match on, and guessing one from the id would surface another
   // offer's cover.
-  const coverReady = (await resolveTailoredCover(app?.company, id)) !== null;
   // Same name the View link puts in ?company=, so a slug match here is the file that link would open.
   const companyName = app?.company || parseReport(report?.content ?? "").title || "";
   const reportNum = reportNumberFor(id, app, report?.file ?? null);
-  const disk = await readCvDiskState(id, companyName, (app?.pdf ?? "").includes("✅"), reportNum);
+  // Independent disk lookups: resolve them side by side.
+  const [cover, disk] = await Promise.all([
+    resolveTailoredCover(app?.company, id),
+    readCvDiskState(id, companyName, (app?.pdf ?? "").includes("✅"), reportNum),
+  ]);
+  const coverReady = cover !== null;
   const pdfFileReady = disk.exists;
   return (
     <ReportView

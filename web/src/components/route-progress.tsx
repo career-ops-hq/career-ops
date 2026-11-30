@@ -17,8 +17,9 @@ export function startRouteProgress() {
 /**
  * App Router does not expose the old router event API. This small client
  * indicator listens for internal link clicks and completes when the committed
- * pathname or query string changes, while route-level `loading.tsx` supplies
- * the detailed skeleton underneath it.
+ * pathname or query string changes. Sidebar routes have no `loading.tsx`
+ * (see tests/lib/route-loading-coverage.test.mjs), so this bar is their only
+ * pending feedback: it stays up until the new page commits.
  */
 export function RouteProgress() {
   const pathname = usePathname();

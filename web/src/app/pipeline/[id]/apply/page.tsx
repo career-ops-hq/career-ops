@@ -78,8 +78,7 @@ export default async function ApplyPage({
   const suffix = query ? `?${query}` : "";
   const company = app?.company || parseReport(report?.content ?? "").title || `Report #${id}`;
   const trackerMarked = (app?.pdf ?? "").includes("✅");
-  const disk = await readCvDiskState(id, company, trackerMarked, reportNum);
-  const blockedAts = await unsupportedInAppAts(postingUrl);
+  const [disk, blockedAts] = await Promise.all([readCvDiskState(id, company, trackerMarked, reportNum), unsupportedInAppAts(postingUrl)]);
   const blockedTip = blockedAts ? PORTAL_TIPS.find((tip) => tip.portal === blockedAts.label)?.tip ?? "" : "";
   const blocked = blockedAts
     ? { label: blockedAts.label, message: unsupportedAtsMessage(blockedAts), tip: blockedTip }

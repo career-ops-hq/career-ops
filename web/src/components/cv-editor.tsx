@@ -1,9 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import dynamic from "next/dynamic";
 import { SkillGaps } from "@/components/skill-gaps";
-import remarkGfm from "remark-gfm";
 import { noMarkdownImages } from "@/lib/markdown-options.mjs";
 import { Check, Loader2, Upload } from "lucide-react";
 import { cn } from "@/lib/cn";
@@ -19,6 +18,8 @@ import {
   saveFollowUp,
   shouldSave,
 } from "@/lib/cv-editor-state.mjs";
+// react-markdown + remark-gfm load in their own chunk, off the route entry.
+const ReactMarkdown = dynamic(() => import("@/components/gfm-markdown"));
 
 const DRAFT_KEY = "career-ops.cv-draft";
 const AUTOSAVE_MS = 600;
@@ -33,8 +34,22 @@ function readDraft() {
   }
 }
 
-export function CvEditor() {
-  const [state, dispatch] = useReducer(editorReducer, initialEditor());
+const LOAD_ERROR = "The CV could not be loaded. Reload the page before editing, so an empty page cannot replace it.";
+
+/** cv.md as the server read it for the first render; absent, the editor fetches it. */
+export type CvInitial = { ok: true; content: string; exists: boolean } | { ok: false };
+
+function editorFrom(initial: CvInitial | undefined) {
+  if (!initial) return initialEditor();
+  // No sessionStorage draft here: the server cannot see it, and the first client
+  // render has to match the server's. The mount effect restores it.
+  if (!initial.ok) return editorReducer(initialEditor(), { type: "load-failed", error: LOAD_ERROR });
+  return editorReducer(initialEditor(), { type: "loaded", content: initial.content, exists: initial.exists, draft: null });
+}
+
+export function CvEditor({ initial }: { initial?: CvInitial } = {}) {
+  const [state, dispatch] = useReducer(editorReducer, initial, editorFrom);
+  const initialRef = useRef(initial);
   const [importing, setImporting] = useState(false);
   const [importSaving, setImportSaving] = useState(false);
   const stateRef = useRef(state);
@@ -107,6 +122,14 @@ export function CvEditor() {
   }, [pump]);
 
   useEffect(() => {
+    const given = initialRef.current;
+    if (given) {
+      // The text came with the page; only an unsaved draft from this tab is left
+      // to apply, through the same "loaded" rule a fetched CV goes through.
+      const draft = given.ok ? readDraft() : null;
+      if (given.ok && draft) dispatch({ type: "loaded", content: given.content, exists: given.exists, draft });
+      return;
+    }
     let live = true;
     fetch("/api/cv")
       .then(async (res) => {
@@ -126,7 +149,7 @@ export function CvEditor() {
         if (!live) return;
         dispatch({
           type: "load-failed",
-          error: "The CV could not be loaded. Reload the page before editing, so an empty page cannot replace it.",
+          error: LOAD_ERROR,
         });
       });
     return () => {
@@ -185,7 +208,10 @@ export function CvEditor() {
           >
             <Upload className="size-4" /> {importing ? "Close upload" : "Upload PDF / TeX"}
           </button>
-          <p role="status" className="text-sm text-muted">
+          {/* Fixed widths: the label and the Save icon change on every keystroke
+              ("Saved" ↔ "Unsaved"), and a few pixels was enough to re-wrap this
+              row on a phone and jump the editor up and down while typing. */}
+          <p role="status" className="min-w-[5.5rem] text-sm text-muted">
             {status.label}
           </p>
           <button
@@ -199,7 +225,7 @@ export function CvEditor() {
                 : "border border-border bg-surface text-muted",
             )}
           >
-            {status.label === "Saving" ? <Loader2 className="size-4 animate-spin" /> : status.label === "Saved" ? <Check className="size-4" /> : null}
+            {status.label === "Saving" ? <Loader2 className="size-4 animate-spin" /> : status.label === "Saved" ? <Check className="size-4" /> : <span aria-hidden className="size-4" />}
             Save
           </button>
         </div>
@@ -246,7 +272,7 @@ export function CvEditor() {
           />
           <article className="report-prose min-h-[60vh] [&_p]:whitespace-pre-line overflow-auto rounded-2xl border border-border bg-surface/30 p-5">
             {state.content.trim() ? (
-              <ReactMarkdown remarkPlugins={[remarkGfm]} {...noMarkdownImages}>{state.content}</ReactMarkdown>
+              <ReactMarkdown {...noMarkdownImages}>{state.content}</ReactMarkdown>
             ) : (
               <p className="text-muted">Preview appears here.</p>
             )}

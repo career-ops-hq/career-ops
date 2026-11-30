@@ -13,16 +13,14 @@ const pipeline = read("components/pipeline-view.tsx");
 test("wide pages grow to 1800px and reading pages stay on the 1152px cap", () => {
   assert.match(frame, /default:\s*"max-w-6xl"/);
   assert.match(frame, /wide:\s*"max-w-\[1800px\]"/);
-  assert.match(frame, /px-4 py-6 sm:px-6 sm:py-8 max-sm:pb-24/);
+  // Bottom clearance for the floating launchers lives on <main> (app-shell).
+  assert.match(frame, /px-4 py-6 sm:px-6 sm:py-8"/);
   assert.match(pipeline, /<PageFrame width="wide">/);
   assert.match(read("components/analytics-view.tsx"), /<PageFrame width="wide">/);
   for (const rel of [
     "components/explore/explorer-view.tsx",
     "components/scheduled-jobs-view.tsx",
     "app/documents/page.tsx",
-    "app/explore/loading.tsx",
-    "app/scheduled-scans/loading.tsx",
-    "components/page-loading-skeletons.tsx",
   ]) {
     assert.match(read(rel), /pageFrameWidthClass\.wide/, rel);
   }
@@ -31,7 +29,6 @@ test("wide pages grow to 1800px and reading pages stay on the 1152px cap", () =>
   assert.match(read("components/report-view.tsx"), /<PageFrame className="max-w-3xl/);
   assert.match(read("components/report-view.tsx"), reportWidths);
   assert.doesNotMatch(read("components/report-view.tsx"), /width="wide"/);
-  assert.match(read("app/cv/loading.tsx"), /max-w-6xl/);
   assert.match(read("app/pipeline/[id]/loading.tsx"), reportWidths);
 });
 

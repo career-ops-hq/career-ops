@@ -331,7 +331,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       setStatus(`${acc.length} fresh role${acc.length === 1 ? "" : "s"} found — free.`);
       window.setTimeout(() => {
         if (runs.current.owns(run)) setPhase("results");
-      }, 850);
+      }, 400);
     } else if (sawError) {
       setError(sawError);
       setScannerMissing(sawScannerMissing);
@@ -573,7 +573,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       setStatus(`${acc.length} candidate${acc.length === 1 ? "" : "s"} found.`);
       window.setTimeout(() => {
         if (runs.current.owns(run)) setPhase("results");
-      }, 850);
+      }, 400);
     } else if (aborted) {
       setPhase("idle");
       setStatus("");

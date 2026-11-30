@@ -31,10 +31,12 @@ const PLAN_TTL_MS = 5 * 60_000;
 const PLAN_RETRY_MS = 30_000;
 const scanner = createUsageScanner({ root: path.join(os.homedir(), ".claude", "projects") });
 
-// Wait this long for a fresh plan lookup before answering with what is cached.
-// A normal lookup takes under a second; a slow or hung one (each candidate binary
-// can take up to its timeout) must not hold up the estimate or hide the meter.
+// On a cold start, wait this long for the first plan lookup before answering
+// without one. A normal lookup takes under a second; a slow or hung one (each
+// candidate binary can take up to its timeout) must not hold up the estimate or
+// hide the meter. Later refreshes never wait: the cached plan answers at once.
 const PLAN_GRACE_MS = 1500;
+let coldGraceUsed = false;
 
 async function plan(): Promise<Plan> {
   if (planCache && Date.now() - planCache.at < (planCache.ok ? PLAN_TTL_MS : PLAN_RETRY_MS)) return planCache.plan;
@@ -53,19 +55,40 @@ async function plan(): Promise<Plan> {
         planInFlight = null;
       });
   }
-  // The lookup keeps running and fills the cache for later polls; if it is slow
-  // the response carries the last known plan (or none, so the estimate shows).
-  const stale = planCache?.plan ?? null;
+  // The lookup keeps running and fills the cache for later polls. Once any
+  // lookup has finished, answer at once with the last known plan (or none, so
+  // the estimate shows): a refresh that can take seconds must not hold every
+  // page's meter request open. Only the first request after start waits; later
+  // ones answer at once while that first lookup is still running.
+  if (planCache || coldGraceUsed) return planCache?.plan ?? null;
+  coldGraceUsed = true;
   let timer: ReturnType<typeof setTimeout>;
   const grace = new Promise<Plan>((resolve) => {
-    timer = setTimeout(() => resolve(stale), PLAN_GRACE_MS);
+    timer = setTimeout(() => resolve(null), PLAN_GRACE_MS);
   });
   return Promise.race([planInFlight, grace]).finally(() => clearTimeout(timer));
 }
 
+// Concurrent requests (the desktop and mobile meters, two tabs) share one scan.
+let scanInFlight: Promise<Usage> | null = null;
+function usage(): Promise<Usage> {
+  if (cache && Date.now() - cache.at < 60_000) return Promise.resolve(cache.data);
+  if (scanInFlight) return scanInFlight;
+  const run: Promise<Usage> = scanner
+    .compute()
+    .then((data: Usage) => {
+      cache = { at: Date.now(), data };
+      return data;
+    })
+    .finally(() => {
+      scanInFlight = null;
+    });
+  scanInFlight = run;
+  return run;
+}
+
 export async function GET() {
-  if (!cache || Date.now() - cache.at >= 60_000) {
-    cache = { at: Date.now(), data: await scanner.compute() };
-  }
-  return NextResponse.json({ ...cache.data, plan: await plan() });
+  // The scan and the plan lookup are independent: run them side by side.
+  const [data, p] = await Promise.all([usage(), plan()]);
+  return NextResponse.json({ ...data, plan: p });
 }

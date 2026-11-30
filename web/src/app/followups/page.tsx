@@ -1,11 +1,31 @@
 import Link from "next/link";
-import { Suspense } from "react";
 import { FollowupsView } from "@/components/followups/followups-view";
 import { readFollowupsEnabled } from "@/lib/followups-server";
+import { readFollowupsCadence } from "@/lib/followups-cadence";
 
 export const dynamic = "force-dynamic"; // cadence is computed fresh per request
 
-export default function FollowupsPage() {
+// The full cadence for the first HTML, from the same cached run as
+// GET /api/followups?full=1, so the table paints with the page instead of after a
+// client fetch. The core script can be slow on a cold cache: wait at most
+// CADENCE_WAIT_MS, then let the view fetch it after paint as before.
+const CADENCE_WAIT_MS = 150;
+async function readInitialCadence(): Promise<Record<string, unknown> | undefined> {
+  const run = readFollowupsCadence(true)
+    .then((r) => (r.status === 200 ? r.body : undefined))
+    .catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(resolve, CADENCE_WAIT_MS, undefined);
+  });
+  try {
+    return await Promise.race([run, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export default async function FollowupsPage() {
   if (!readFollowupsEnabled()) {
     return (
       <div className="mx-auto max-w-2xl px-6 py-10">
@@ -18,9 +38,8 @@ export default function FollowupsPage() {
       </div>
     );
   }
-  return (
-    <Suspense>
-      <FollowupsView />
-    </Suspense>
-  );
+  // No <Suspense> here: this route renders per request, so useSearchParams needs
+  // none, and an empty boundary would commit blank and then hold the view for
+  // React's ~300ms fallback throttle on a first visit.
+  return <FollowupsView initial={await readInitialCadence()} />;
 }
