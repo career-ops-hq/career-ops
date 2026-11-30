@@ -83,3 +83,48 @@ export function buildSavePayload({ stored = {}, questions = [], state }) {
     files: asList(stored.files),
   };
 }
+
+/**
+ * Build the payload for a save against what the report holds NOW.
+ *
+ * Drafting runs a planner for minutes. In that window the CLI `apply` mode can
+ * fill a real form against the same report: it writes the three groups this
+ * panel does not edit and can flip the section to `submitted`. A payload built
+ * from the read taken when the page opened then writes the OLD empty groups over
+ * the new ones and drops the section back to `filled` - the exact loss
+ * `buildSavePayload` exists to prevent, arriving through time instead of through
+ * a missing field. So the snapshot the save carries is read at save time, not
+ * remembered from page load.
+ *
+ * The refusal is re-checked on that fresh read for the same reason: a section
+ * that was readable when the page opened can be replaced by one that is not
+ * while the planner runs.
+ *
+ * `freeText` still comes from the request, not from the fresh read: the answers
+ * on screen are the edit the candidate is making, and the route's own merge
+ * (answer-sync.mjs) is what protects keystrokes landed during the draft.
+ *
+ * @param {{readCurrent: () => Promise<StoredSnapshot & {readable?: boolean, present?: boolean}> | (StoredSnapshot & {readable?: boolean, present?: boolean}),
+ *   questions: Array<{question: string, answer: string}>, state?: string}} opts
+ *   `readCurrent` re-reads the stored section at save time.
+ * @returns {Promise<{conflict: boolean, payload: ReturnType<typeof buildSavePayload> | null}>}
+ *   `conflict: true` when the current section exists and could not be read;
+ *   the caller answers 409 and writes nothing.
+ */
+export async function buildSaveFromCurrent({ readCurrent, questions = [], state }) {
+  const current = await readCurrent();
+  if (!mayReplaceSection(current)) return { conflict: true, payload: null };
+  return {
+    conflict: false,
+    payload: buildSavePayload({
+      stored: {
+        state: current.state,
+        selections: current.selections,
+        fieldValues: current.fieldValues,
+        files: current.files,
+      },
+      questions,
+      state,
+    }),
+  };
+}

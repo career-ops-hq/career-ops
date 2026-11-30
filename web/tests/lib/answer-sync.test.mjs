@@ -16,7 +16,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mergeDraftedAnswers, sameAnswers } from "../../src/lib/apply/answer-sync.mjs";
+import { canSaveAnswers, mergeDraftedAnswers, sameAnswers } from "../../src/lib/apply/answer-sync.mjs";
 
 const q = (question, answer = "") => ({ question, answer });
 
@@ -141,4 +141,17 @@ test("sameAnswers with nothing on disk is false, not a crash", () => {
   assert.equal(sameAnswers(null, [q("Why us?")]), false);
   assert.equal(sameAnswers(undefined, []), false);
   assert.equal(sameAnswers([], []), true, "two empty lists genuinely do match");
+});
+
+test("saving is blocked until the saved answers have loaded", () => {
+  // #8061 review: a save replaces the stored section with the list on screen,
+  // so before the first successful read the screen holds an empty list over a
+  // section it knows nothing about.
+  assert.equal(canSaveAnswers({ loaded: false, busy: null, count: 3 }), false);
+  assert.equal(canSaveAnswers({ loaded: true, busy: null, count: 3 }), true);
+  // A failed load and a slow one are the same answer.
+  assert.equal(canSaveAnswers({ loaded: false, busy: null, count: 0 }), false);
+  // Busy or empty stays disabled either way.
+  assert.equal(canSaveAnswers({ loaded: true, busy: "save", count: 3 }), false);
+  assert.equal(canSaveAnswers({ loaded: true, busy: null, count: 0 }), false);
 });

@@ -109,3 +109,22 @@ export function sameAnswers(a, b) {
     (item, i) => questionOf(item) === questionOf(b[i]) && answerOf(item) === answerOf(b[i]),
   );
 }
+
+/**
+ * Whether a save (or a draft, which ends in a save) may run.
+ *
+ * A save replaces the stored section with the list on screen, so the saved
+ * answers are the base the save is written against. Until they have loaded -
+ * the first fetch is in flight or failed - the screen is showing an empty list
+ * over a section it knows nothing about, and saving writes that emptiness over
+ * real answers. The server has its own refusal for a section it cannot read;
+ * this gate is for the section the CLIENT has not read. `busy` is included so
+ * the button's disabled state is one answer, not three conditions that can
+ * drift apart.
+ *
+ * @param {{loaded: boolean, busy: unknown, count: number}} opts
+ * @returns {boolean}
+ */
+export function canSaveAnswers({ loaded, busy, count }) {
+  return loaded === true && busy === null && count > 0;
+}

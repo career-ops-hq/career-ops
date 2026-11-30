@@ -11,7 +11,8 @@ import { readJsonObject } from "@/lib/json-body";
 import { buildAnswerPrompt } from "@/lib/apply/answer-prompt.mjs";
 import { runPlanner, type PlannerField } from "@/lib/apply/planner";
 import { toAnswers } from "@/lib/apply/planner-answers.mjs";
-import { buildSavePayload, mayReplaceSection } from "@/lib/apply/answers-snapshot.mjs";
+import { buildSaveFromCurrent, buildSavePayload, mayReplaceSection } from "@/lib/apply/answers-snapshot.mjs";
+import { readAnswersSection } from "@/lib/apply/answers-read.mjs";
 import { sanitizeQuestions, wordCapFrom, type Question } from "@/lib/apply/questions.mjs";
 import { isSensitiveQuestion } from "@/lib/apply/sensitive-questions.mjs";
 import { extractJsonObject } from "@/lib/extract-json-object.mjs";
@@ -55,14 +56,11 @@ type Stored = {
 
 const EMPTY_REST = { selections: [], fieldValues: [], files: [] };
 
-/**
- * The section heading, matched here rather than through the core module.
- *
- * The whole point of this check is to work when the core reader does not, so it
- * cannot go through it. One anchored line, the same one
- * `parseApplicationAnswersSection` looks for.
- */
-const SECTION_HEADING = /^## Application Answers\s*$/m;
+const UNREADABLE_SECTION =
+  "this report already has an Application Answers section that could not be read, and saving replaces the whole section. Update application-answers.mjs in your career-ops checkout, then try again.";
+
+const SECTION_CHANGED =
+  "the Application Answers section on this report changed or became unreadable while you worked, and saving replaces the whole section. Reload the page, then try again.";
 
 /**
  * Load application-answers.mjs out of the user's career-ops checkout.
@@ -77,17 +75,14 @@ async function loadCore(): Promise<Record<string, Function> | null> {
 }
 
 /**
- * Coerce an untrusted list into questions with a definite (possibly empty)
- * answer, so nothing downstream has to keep testing for `undefined`.
+ * Read the stored section through the core parser, the module that owns the format.
+ *
+ * fs and the dynamic import live here; what the bytes mean lives in
+ * answers-read.mjs, which is also where `readable` gets its strict meaning: a
+ * section that only partially parsed still renders (the page is editable), but
+ * no save replaces it.
  */
-function asQuestions(raw: unknown): Question[] {
-  return sanitizeQuestions(raw).map((q) => ({ ...q, answer: q.answer ?? "" }));
-}
-
-/** Read the stored section through the core parser, the module that owns the format. */
 async function readStored(file: string): Promise<Stored> {
-  const blank = { present: false, date: "", state: "", freeText: [], rest: EMPTY_REST };
-
   let text: string;
   try {
     text = fs.readFileSync(file, "utf8");
@@ -95,59 +90,11 @@ async function readStored(file: string): Promise<Stored> {
     // The report cannot be opened at all, so whether it holds a section is
     // unknowable. Assume it does: a refused save is recoverable, a replaced
     // section is not.
-    return { ...blank, readable: false, present: true };
+    return { present: true, readable: false, date: "", state: "", freeText: [], rest: EMPTY_REST };
   }
 
   const mod = await loadCore();
-  // An older application-answers.mjs in the user's checkout can still be written
-  // to while exporting no reader. That is a normal, expected state (this route
-  // handles the same skew for parseDraftAnswersBlockH below), and it is exactly
-  // the state in which a save must not replace what it could not read.
-  if (!mod?.parseApplicationAnswersSection) {
-    return { ...blank, readable: false, present: SECTION_HEADING.test(text) };
-  }
-
-  try {
-    // Lenient on purpose. The strict reader exists for modes/apply.md, which is
-    // about to send a real application and should refuse a section it cannot
-    // fully read. Here the user is looking at an editable page, so a section
-    // with one bad line should still render the lines that are fine.
-    const parsed = mod.parseApplicationAnswersSection(text) as null | Record<string, unknown>;
-    if (parsed) {
-      return {
-        present: true,
-        readable: true,
-        date: String(parsed.date ?? ""),
-        state: String(parsed.state ?? ""),
-        freeText: asQuestions(parsed.freeText),
-        source: "saved",
-        rest: {
-          selections: Array.isArray(parsed.selections) ? parsed.selections : [],
-          fieldValues: Array.isArray(parsed.fieldValues) ? parsed.fieldValues : [],
-          files: Array.isArray(parsed.files) ? parsed.files : [],
-        },
-      };
-    }
-    // Nothing saved yet. The evaluation may already have drafted answers in
-    // Block H, and modes/apply.md treats those as a legitimate base for a real
-    // application, so seed from them rather than showing an empty page. Nothing
-    // is written until the user saves, which is why `source` is reported back:
-    // the panel labels seeded content as a suggestion, not as a record.
-    //
-    // Optional call, not an oversight. This module is imported from the user's
-    // own checkout at runtime, which may predate the Block H reader; seeding is
-    // then simply skipped.
-    const draft = mod.parseDraftAnswersBlockH?.(text) as null | { freeText?: unknown };
-    const seeded = asQuestions(draft?.freeText);
-    if (seeded.length > 0) {
-      return { ...blank, readable: true, freeText: seeded, source: "block-h" };
-    }
-    // Read cleanly, and there is genuinely no section yet. The first save creates
-    // one, which destroys nothing.
-    return { ...blank, readable: true };
-  } catch {
-    return { ...blank, readable: false, present: SECTION_HEADING.test(text) };
-  }
+  return readAnswersSection(mod, text) as Stored;
 }
 
 /**
@@ -216,21 +163,30 @@ export async function POST(req: Request) {
   const questions = sanitizeQuestions(body.questions);
   if (questions.length === 0) return Response.json({ error: "add at least one question" }, { status: 400 });
 
+  // Read once up front only to refuse early, before planner minutes are spent.
+  // The save itself re-reads: drafting takes minutes, and the CLI `apply` mode
+  // can write the other answer groups or flip the section's state against the
+  // same report in that window (see buildSaveFromCurrent).
   const stored = await readStored(file);
   if (!mayReplaceSection(stored)) {
-    return Response.json(
-      {
-        error:
-          "this report already has an Application Answers section that could not be read, and saving replaces the whole section. Update application-answers.mjs in your career-ops checkout, then try again.",
-      },
-      { status: 409 },
-    );
+    return Response.json({ error: UNREADABLE_SECTION }, { status: 409 });
   }
-  const save = (qs: Question[]) =>
-    writeStored(file, buildSavePayload({ stored: { state: stored.state, ...stored.rest }, questions: qs, state: body.state }));
+  const save = async (qs: Question[]) => {
+    const planned = await buildSaveFromCurrent({
+      readCurrent: () => readStored(file),
+      questions: qs,
+      state: body.state,
+    });
+    if (planned.conflict || !planned.payload) {
+      return { ok: false as const, conflict: true as const };
+    }
+    const written = await writeStored(file, planned.payload);
+    return { ...written, conflict: false as const };
+  };
 
   if (!body.draft) {
     const saved = await save(questions);
+    if (saved.conflict) return Response.json({ error: SECTION_CHANGED }, { status: 409 });
     if (!saved.ok) return Response.json({ error: `could not save: ${saved.error}` }, { status: 500 });
     return Response.json({ ok: true, questions, drafted: 0 });
   }
@@ -255,6 +211,7 @@ export async function POST(req: Request) {
   const todo = blank.filter((q) => !isSensitiveQuestion(q.question)).map((q, i) => ({ q, id: `q${i}` }));
   if (todo.length === 0) {
     const saved = await save(questions);
+    if (saved.conflict) return Response.json({ error: SECTION_CHANGED }, { status: 409 });
     if (!saved.ok) return Response.json({ error: `could not save: ${saved.error}` }, { status: 500 });
     return Response.json({
       ok: true,
@@ -339,6 +296,7 @@ export async function POST(req: Request) {
   const drafted = drafts.size;
 
   const saved = await save(merged);
+  if (saved.conflict) return Response.json({ error: SECTION_CHANGED }, { status: 409 });
   if (!saved.ok) return Response.json({ error: `drafted, but could not save: ${saved.error}` }, { status: 500 });
   return Response.json({
     ok: true,

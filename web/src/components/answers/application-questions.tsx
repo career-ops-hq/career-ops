@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Loader2, Plus, Sparkles, Trash2, Check } from "lucide-react";
 import { splitQuestions, wordCapFrom } from "@/lib/apply/questions.mjs";
 import { isSensitiveQuestion } from "@/lib/apply/sensitive-questions.mjs";
-import { mergeDraftedAnswers, sameAnswers } from "@/lib/apply/answer-sync.mjs";
+import { canSaveAnswers, mergeDraftedAnswers, sameAnswers } from "@/lib/apply/answer-sync.mjs";
 
 // Application follow-up questions, on the job page.
 //
@@ -62,6 +62,10 @@ export function ApplicationQuestions({ n }: { n: string }) {
   const [busy, setBusy] = useState<null | "save" | "draft">(null);
   const [error, setError] = useState<string | null>(null);
   const [source, setSource] = useState<"saved" | "block-h" | null>(null);
+  // True only after the saved answers have actually loaded. A save replaces
+  // what is stored, so until then saving (and drafting, which ends in a save)
+  // stays blocked: the screen would be writing an unread report.
+  const [loadedOk, setLoadedOk] = useState(false);
   // The list as the report last confirmed holding it, or null while nothing has
   // been written. "Saved" is then a comparison rather than a flag, so no edit
   // path can forget to clear it and an edit typed and undone goes back to saved.
@@ -71,6 +75,7 @@ export function ApplicationQuestions({ n }: { n: string }) {
     try {
       const r = await fetch(`/api/answers?n=${encodeURIComponent(n)}`);
       const j = await r.json();
+      if (!r.ok) throw new Error(String(j?.error || r.status));
       if (Array.isArray(j.freeText)) {
         setQuestions(j.freeText);
         // Only a saved section is on disk. Block H content is a draft from the
@@ -78,8 +83,13 @@ export function ApplicationQuestions({ n }: { n: string }) {
         if (j.source === "saved") setOnDisk(j.freeText);
       }
       if (j.source === "saved" || j.source === "block-h") setSource(j.source);
+      setLoadedOk(true);
+      setError(null);
     } catch {
-      /* best effort: an empty section is the normal starting state */
+      // A failed read is not an empty section. Saving is blocked until the
+      // saved answers load, or a paste-and-save writes over what was never shown.
+      setLoadedOk(false);
+      setError("The saved answers could not be loaded. Saving stays blocked until they are.");
     } finally {
       setLoading(false);
     }
@@ -249,7 +259,7 @@ export function ApplicationQuestions({ n }: { n: string }) {
           <button
             type="button"
             onClick={() => post({ draft: true, cliId: cli }, "draft")}
-            disabled={busy !== null || draftable === 0 || !cli}
+            disabled={!loadedOk || busy !== null || draftable === 0 || !cli}
             title={
               !cli
                 ? "Choose an AI tool in Config first"
@@ -268,7 +278,7 @@ export function ApplicationQuestions({ n }: { n: string }) {
           <button
             type="button"
             onClick={() => post({}, "save")}
-            disabled={busy !== null || questions.length === 0}
+            disabled={!canSaveAnswers({ loaded: loadedOk, busy, count: questions.length })}
             className="inline-flex items-center gap-1.5 rounded-full border border-border px-3.5 py-1.5 text-xs text-muted transition-colors hover:text-foreground disabled:opacity-50"
           >
             {busy === "save" ? <Loader2 className="size-3.5 animate-spin" /> : saved ? <Check className="size-3.5" /> : null}
@@ -283,6 +293,15 @@ export function ApplicationQuestions({ n }: { n: string }) {
           Those are yours to answer.
         </p>
         {error && <p className="mt-2 text-xs text-rose-400">{error}</p>}
+        {!loadedOk && (
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-border px-3.5 py-1.5 text-xs text-muted transition-colors hover:text-foreground"
+          >
+            Try loading the saved answers again
+          </button>
+        )}
       </div>
     </section>
   );

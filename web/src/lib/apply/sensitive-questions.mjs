@@ -61,9 +61,14 @@ export const SENSITIVE_PATTERNS = [
     // Pay. "compensation" is included knowing it also catches a question about
     // designing someone else's comp plan; that answer is one the candidate can
     // write, and the alternative is an invented salary expectation.
+    //
+    // Every compound takes an optional plural: "expectation" ends in a word
+    // character, so the trailing \b makes the singular alone miss "pay
+    // expectations" - the phrasing real forms actually use - while "salary
+    // expectations" only ever matched by accident of the bare `salary`.
     category: "salary",
     pattern:
-      /\b(salary|salaries|compensation|remuneration|current pay|expected pay|desired pay|pay expectation|pay range|expected rate|desired rate|rate expectation|hourly rate|day rate|equity expectation|bonus expectation)\b/i,
+      /\b(salary|salaries|compensation|remuneration|current pay|expected pay|desired pay|salary expectations?|pay expectations?|pay range|expected rate|desired rate|rate expectations?|hourly rate|day rate|equity expectations?|bonus expectations?)\b/i,
   },
   {
     // Protected characteristics, plus the self-identification blocks that carry

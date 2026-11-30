@@ -118,3 +118,17 @@ test("empty and non-string input is not sensitive, and does not throw", () => {
     assert.equal(sensitiveCategory(bad), null, `${JSON.stringify(bad)} must be null`);
   }
 });
+
+test("plural pay wording is refused the same as the singular", () => {
+  // #8061 review: "expectation" ends in a word character, so a pattern that
+  // only carries the singular misses the phrasing forms actually use.
+  for (const question of [
+    "What are your salary expectations?",
+    "What are your pay expectations?",
+    "Your rate expectations for this contract?",
+    "What are your equity expectations?",
+    "Bonus expectations?",
+  ]) {
+    assert.equal(sensitiveCategory(question), "salary", `must never be drafted: ${question}`);
+  }
+});

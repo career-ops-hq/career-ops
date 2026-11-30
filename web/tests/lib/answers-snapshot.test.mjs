@@ -19,7 +19,12 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildSavePayload, mayReplaceSection, resolveState } from "../../src/lib/apply/answers-snapshot.mjs";
+import {
+  buildSaveFromCurrent,
+  buildSavePayload,
+  mayReplaceSection,
+  resolveState,
+} from "../../src/lib/apply/answers-snapshot.mjs";
 
 const STORED = {
   state: "submitted",
@@ -126,4 +131,48 @@ test("only a literal true counts as readable", () => {
       `readable: ${JSON.stringify(sloppy)} must not be read as "we know what is there"`,
     );
   }
+});
+
+test("a save merges with what the report holds NOW, not what the page first read", async () => {
+  // Drafting runs the planner for minutes. In that window the CLI apply mode
+  // filled a real form against the same report: it wrote the three groups and
+  // marked the section submitted. A payload built from the page-load read would
+  // write the old empty groups over them and reopen a sent application.
+  const writtenWhileDrafting = {
+    readable: true,
+    present: true,
+    state: "submitted",
+    selections: STORED.selections,
+    fieldValues: STORED.fieldValues,
+    files: STORED.files,
+  };
+  const planned = await buildSaveFromCurrent({
+    readCurrent: async () => writtenWhileDrafting,
+    questions: [{ question: "Why us?", answer: "Drafted in the panel." }],
+  });
+  assert.equal(planned.conflict, false);
+  assert.deepEqual(planned.payload.selections, STORED.selections);
+  assert.deepEqual(planned.payload.fieldValues, STORED.fieldValues);
+  assert.deepEqual(planned.payload.files, STORED.files);
+  assert.equal(planned.payload.state, "submitted");
+  // The answers themselves still come from the request: they are the edit.
+  assert.deepEqual(planned.payload.freeText, [{ question: "Why us?", answer: "Drafted in the panel." }]);
+});
+
+test("a section that became unreadable while drafting refuses the save instead", async () => {
+  const planned = await buildSaveFromCurrent({
+    readCurrent: async () => ({ readable: false, present: true }),
+    questions: [{ question: "Why us?", answer: "Drafted in the panel." }],
+  });
+  assert.equal(planned.conflict, true);
+  assert.equal(planned.payload, null);
+});
+
+test("an explicit state request still wins over the fresh read", async () => {
+  const planned = await buildSaveFromCurrent({
+    readCurrent: async () => ({ readable: true, present: true, ...STORED, state: "filled" }),
+    questions: [],
+    state: "submitted",
+  });
+  assert.equal(planned.payload.state, "submitted");
 });
