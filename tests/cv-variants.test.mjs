@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveVariant, checkVariant, auditCvVariants, variantForArchetype } from '../lib/cv-variants.mjs';
+import { resolveVariant, checkVariant, auditCvVariants, variantForArchetype, attributionProblems } from '../lib/cv-variants.mjs';
 
 const CV = `# Jane Doe
 
@@ -404,4 +404,18 @@ test('a condensed moved bullet that keeps the numbers is still an attribution pr
   const root = workspace({ 'a.md': moved });
   writeFileSync(join(root, 'cv.md'), cv);
   assert.ok(checkVariant('a', { root }).problems.some((p) => p.type === 'attribution'));
+});
+
+const twoJobs = (acme, globex) => `# Jane Doe\n\n## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2020-2024\n\n- ${acme}\n\n### Globex -- Sydney\n\n**Engineer**\n2018-2020\n\n- ${globex}\n`;
+
+test('a moved bullet with a changed metric is an attribution problem, not own-employer rewording (#6792)', () => {
+  const cv = twoJobs('Reduced average API response latency by 30% with targeted database query optimisations', 'Reduced average API response latency by 40% with targeted database query optimisations');
+  const variant = twoJobs('Reduced average API response latency by 40% with targeted database query optimisations', 'Reduced average API response latency by 40% with targeted database query optimisations');
+  assert.equal(attributionProblems(variant, cv).length, 1);
+  assert.match(attributionProblems(variant, cv)[0].detail, /Acme Corp/);
+});
+
+test('a deletion-only condensation of its own bullet is not an attribution problem (#6792)', () => {
+  const cv = twoJobs('Built internal APIs in Python and Go', 'Built APIs in Python');
+  assert.deepEqual(attributionProblems(twoJobs('Built APIs in Python', 'Built APIs in Python'), cv), []);
 });
