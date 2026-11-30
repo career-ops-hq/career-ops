@@ -678,11 +678,10 @@ export function getCompanyCard(result, companyName, aggregators) {
 // established here per artemtrofymenko's PR #2788 review). Originally set to
 // 'no-response-friction' (the signal name); renamed to 'company-history' per
 // a follow-up (weak-preference, non-blocking) suggestion from the same
-// reviewer: the existing precedent is interview-redflag.mjs, which emits 4
-// different signal types under the RFC's enum but always tags
-// `sourceDetector: 'interview-redflag'` — the TOOL name, not any one signal
-// name. sourceDetector identifies the producing script, not the specific
-// signal type it happened to emit. This also future-proofs the value:
+// reviewer: the RFC thread's own 'interview-redflag' value names the
+// detector (modes/interview-redflag.md, which covers 4 different signal
+// types), not any one signal. sourceDetector identifies the producing
+// detector, not the specific signal type it happened to emit. This also future-proofs the value:
 // company-history.mjs already computes two independent axes
 // (responsiveness and postingChurn); only responsiveness feeds a signal
 // today (no-response-friction), but if postingChurn ever feeds a second
