@@ -60,6 +60,14 @@ test('an invite that opens with "thank you for your application" is still an inv
   assert.equal(e.receipt, false);
 });
 
+test('a direct invitation describing our hiring process is still an invite', () => {
+  const e = inviteEvidence({ from: 'Jane Doe <jane@acme.example>', subject: 'Your application at Acme',
+    text: 'As part of our hiring process, we would like to invite you to a first interview on 12.11.2026 at 10:30.', date: REF });
+  assert.equal(e.invite, true, e.reasons.join('; '));
+  assert.equal(e.when, '2026-11-12T10:30');
+  assert.equal(e.receipt, false);
+});
+
 test('a German invitation is read', () => {
   const e = inviteEvidence({ from: 'Jana Koch <jana.koch@beispiel.example>', subject: 'Einladung zum Kennenlerngespräch',
     text: 'Wir möchten Sie gerne zu einem ersten Gespräch einladen, am 05.11.2026 um 14:00 Uhr.', date: REF });
