@@ -957,7 +957,8 @@ if (isMainModule(import.meta.url)) {
       console.log(JSON.stringify({ ...result, unverified, ...(variantName ? { attribution } : {}) }, null, 2));
     }
 
-    // Warn-only: a title mismatch is never a failing exit code.
-    process.exit(0);
+    // Warn-only: a title mismatch is never a failing exit code. A bullet moved
+    // to another employer is a different claim, so it fails a variant run (#6792).
+    process.exit(attribution.length ? 1 : 0);
   }
 }
