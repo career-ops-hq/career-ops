@@ -41,7 +41,7 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
   check(Number(argValue(args, '--max-turns')) <= 3, 'turns are bounded', argValue(args, '--max-turns'));
   check(argValue(args, '--tools') === 'WebSearch', '--tools removes Read/Glob/Grep, which --allowedTools alone leaves available', argValue(args, '--tools'));
   check(m.parseSearchResult('[{"title":"t","url":"https://www.jooble.org/jdp/1","company":"c"},{"title":"t","url":"https://jobs.lever.co/acme/1"}]',
-    { skipUrl: (u) => new URL(u).hostname.endsWith('jooble.org') }).map((j) => j.company).join() === 'acme', 'skipUrl drops aggregator hits');
+    { skipUrl: (u) => new URL(u).hostname === 'www.jooble.org' }).map((j) => j.company).join() === 'acme', 'skipUrl drops aggregator hits');
 
   // parseSearchResult
   const parsed = m.parseSearchResult(`Here you go:
@@ -146,15 +146,17 @@ tracked_companies: []
       }
     };
 
+    // Whole-token match: the URL is one cell of a pipeline line.
+    const urlsIn = (text) => new Set(text.split(/\s+/));
     const off = runScan([]);
-    check(off.runs === 0 && !off.pipeline.includes(HIT), 'without --search-queries, no claude run and no search hit', off);
+    check(off.runs === 0 && !urlsIn(off.pipeline).has(HIT), 'without --search-queries, no claude run and no search hit', off);
 
     const on = runScan(['--search-queries']);
     check(on.runs === 1, 'with --search-queries, one claude run per enabled query', on);
-    check(on.pipeline.includes(HIT), 'the search hit reaches pipeline.md through the normal path', on);
+    check(urlsIn(on.pipeline).has(HIT), 'the search hit reaches pipeline.md through the normal path', on);
     check(/\tsearch: Lever Platform\treachable/.test(on.health), 'portal-health.tsv records the query run', on.health);
     for (const host of ['www.linkedin.com', 'www.indeed.com', 'www.glassdoor.com']) {
-      check(on.pipeline.includes(`https://${host}/`), `a ${host} search hit is kept, not dropped as an aggregator`, on.pipeline);
+      check([...urlsIn(on.pipeline)].some((t) => URL.canParse(t) && new URL(t).hostname === host), `a ${host} search hit is kept, not dropped as an aggregator`, on.pipeline);
     }
   }
 }
