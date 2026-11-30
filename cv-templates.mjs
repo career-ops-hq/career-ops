@@ -9,7 +9,6 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
 import { getProfilePath, getCareerOpsRoot } from './path-resolver.mjs';
 import {
@@ -1527,6 +1526,11 @@ const USAGE = `Usage: node cv-templates.mjs <list|resolve|lint> <cv|cover> [name
 
 const isMain = isMainModule(import.meta.url);
 if (isMain) {
+  // Loaded here, not as a static import: the self-updater imports this module
+  // (REEXEC_FALLBACK_FILES) and checks out its static import closure, which
+  // installed v1.37 parents must cover from legacyParentManifest(). The CLI
+  // flag helpers are needed only when this file runs as a script.
+  const { flagValue, validateFlags } = await import('./lib/cli-flags.mjs');
   const argv = process.argv.slice(2);
   // An unrecognised flag used to be discarded (`--formt=tex` rendered HTML),
   // and `--format tex` made `tex` the template name. Exit 2 for a usage
