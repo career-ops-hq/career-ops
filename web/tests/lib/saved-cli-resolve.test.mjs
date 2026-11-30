@@ -178,3 +178,51 @@ test("the /api/clis fetch is bounded, and a timeout falls back to the saved id",
   assert.equal(await resolveCliId(), "claude");
   assert.ok(init?.signal instanceof AbortSignal, "fetch('/api/clis') must carry an AbortSignal");
 });
+
+test("a Config save made while /api/clis is pending is not overwritten by the fallback", async () => {
+  const store = stubEnv({ saved: "opencode" });
+  globalThis.fetch = async () => {
+    // The user saves Config while the lookup is in flight.
+    store.set(CONFIG_KEY, JSON.stringify({ mode: "cli", cliId: "codex" }));
+    return { ok: true, status: 200, json: async () => ({ clis: [{ id: "claude", installed: true }, { id: "opencode", installed: false }] }) };
+  };
+  const calls = [];
+  assert.equal(await resolveCliId((...a) => calls.push(a)), "claude", "the return value is unchanged");
+  assert.equal(savedCliId(store), "codex", "the newer Config save survives");
+  assert.deepEqual(calls, [["opencode", "claude"]]);
+});
+
+test("a saved Kimi Code CLI pick that is still installed is kept", async () => {
+  const store = stubEnv({
+    saved: "kimi",
+    clis: [
+      { id: "claude", installed: true },
+      { id: "kimi", installed: true },
+    ],
+  });
+  assert.equal(await resolveCliId(), "kimi");
+  assert.equal(savedCliId(store), "kimi");
+});
+
+test("a sole installed Kimi Code CLI is picked and persisted when nothing is saved", async () => {
+  const store = stubEnv({
+    clis: [
+      { id: "claude", installed: false },
+      { id: "kimi", installed: true },
+    ],
+  });
+  assert.equal(await resolveCliId(), "kimi");
+  assert.equal(savedCliId(store), "kimi");
+});
+
+test("a saved Kimi Code CLI pick that was uninstalled is replaced", async () => {
+  const store = stubEnv({
+    saved: "kimi",
+    clis: [
+      { id: "codex", installed: true },
+      { id: "kimi", installed: false },
+    ],
+  });
+  assert.equal(await resolveCliId(), "codex");
+  assert.equal(savedCliId(store), "codex");
+});

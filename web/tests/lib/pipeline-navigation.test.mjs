@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pipelineQuery, pipelineTab, rowOnPipelineTab, PIPELINE_TABS } from "../../src/lib/pipeline-navigation.mjs";
+import { pipelineQuery, pipelineTab, pipelineTabCounts, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref, PIPELINE_TABS } from "../../src/lib/pipeline-navigation.mjs";
 import { classifyLeaf } from "../../src/lib/pipeline-sankey.mjs";
 
 test("direct report visits retain the default Pipeline destination", () => {
@@ -12,6 +12,12 @@ test("the client and server round trip every existing list filter", () => {
   const query = "tab=EVALUATED&min=3.5&sort=company&dir=1&q=Fixture";
   assert.equal(pipelineQuery(query), query);
   assert.equal(pipelineQuery(Object.fromEntries(new URLSearchParams(query))), query);
+});
+
+test("a row link uses the search typed now, even when the deferred link is still old", () => {
+  assert.equal(trackerDetailHref("11", "tab=ALL&q=old", "new"), "/pipeline/11?tab=ALL&q=new");
+  assert.equal(trackerDetailHref("11", "tab=ALL&q=old", ""), "/pipeline/11?tab=ALL");
+  assert.equal(trackerDetailHref("a/b", "tab=ALL", "R&D"), "/pipeline/a%2Fb?tab=ALL&q=R%26D");
 });
 
 test("local typing overrides a stale URL search and an explicit clear removes it", () => {
@@ -67,9 +73,53 @@ test("tabs read a status the way the Analytics sankey does", () => {
   }
 });
 
+test("a selected tab scrolls inside the strip and a visible tab stays put", () => {
+  const strip = { left: 100, right: 400 };
+  assert.equal(tabStripScrollLeft(strip, { left: 40, right: 120 }, 80), 20);
+  assert.equal(tabStripScrollLeft(strip, { left: 360, right: 460 }, 80), 140);
+  assert.equal(tabStripScrollLeft(strip, { left: 120, right: 200 }, 80), 80);
+});
+
 test("pipelineTab falls back to INBOX and reads the first repeated value", () => {
   assert.deepEqual(
     [pipelineTab(undefined), pipelineTab(""), pipelineTab("FOO"), pipelineTab("applied"), pipelineTab(["INBOX", "APPLIED"]), pipelineTab(["foo", "ALL"])],
     ["INBOX", "INBOX", "INBOX", "APPLIED", "INBOX", "INBOX"],
   );
+});
+
+// pipelineTabCounts replaces the tab strip's per-tab row scans. It must agree
+// with rowOnPipelineTab exactly, including the two cases a naive tally gets
+// wrong: an unknown status is OTHER, and an EMPTY status tokenizes to DISCARDED
+// rather than OTHER. These assert the two functions against each other over the
+// same rows rather than against hand-written numbers, so neither can drift.
+test("pipelineTabCounts agrees with rowOnPipelineTab on every tab", () => {
+  const rows = [
+    { status: "Evaluated" }, { status: "Evaluated" }, { status: "Applied" },
+    { status: "Aplicado 2026-08-20" }, { status: "Interview" }, { status: "Offer" },
+    { status: "Hired" }, { status: "Rejected" }, { status: "Discarded" },
+    { status: "SKIP" }, { status: "Responded" }, { status: "Assessment" },
+    { status: "Paused" }, { status: "" }, { status: "**Applied**" },
+  ];
+  const counts = pipelineTabCounts(rows);
+  for (const tab of PIPELINE_TABS) {
+    if (tab === "INBOX" || tab === "ALL") continue;
+    const viaScan = rows.filter((r) => rowOnPipelineTab(r.status, tab)).length;
+    assert.equal(counts.get(tab) ?? 0, viaScan, `tab ${tab}`);
+  }
+  let sum = 0;
+  for (const value of counts.values()) sum += value;
+  assert.equal(sum, rows.length, "every row is counted exactly once");
+});
+
+test("pipelineTabCounts puts an unknown status under OTHER and an empty one under DISCARDED", () => {
+  const counts = pipelineTabCounts([{ status: "Paused" }, { status: "" }, { status: "Evaluated" }]);
+  assert.equal(counts.get("OTHER"), 1);
+  assert.equal(counts.get("DISCARDED"), 1);
+  assert.equal(counts.get("EVALUATED"), 1);
+});
+
+test("pipelineTabCounts on no rows is an empty tally", () => {
+  const counts = pipelineTabCounts([]);
+  assert.equal(counts.size, 0);
+  for (const tab of PIPELINE_TABS) assert.equal(counts.get(tab) ?? 0, 0);
 });

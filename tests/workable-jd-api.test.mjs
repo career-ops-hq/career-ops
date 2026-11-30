@@ -116,7 +116,7 @@ test('real CLIs use shared API dispatch: success and silent fetch-jd miss', () =
   try {
     const preload = join(dir, 'fetch-fixture.mjs');
     writeFileSync(preload, `globalThis.fetch = async (url, options) => {
-      if (process.env.FIXTURE_MISS) return new Response('', {status:404});
+      if (process.env.FIXTURE_MISS) return new Response('', {status:500});
       if (String(url) === ${JSON.stringify(SHORT)}) return new Response(null,{status:302,headers:{location:'/fictional-employer/j/FIXTURE123'}});
       if (String(url) !== ${JSON.stringify(API)}) throw new Error('unexpected request');
       return new Response(${JSON.stringify(JSON.stringify({ ...posting, description: '<p>' + 'x'.repeat(4500) + '</p>' }))});
@@ -229,3 +229,33 @@ for (const phase of ['fetch', 'body']) {
     assert.deepEqual(calls, [SHORT, API]);
   });
 }
+
+test('a share-link redirect whose body never ends still lets the posting through', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls = [];
+  let redirectEnded = false;
+  let reading;
+  const draining = new Promise(resolve => { reading = resolve; });
+  const result = await mocked(async (url, { signal }) => {
+    calls.push(url);
+    if (signal.aborted) throw signal.reason; // as fetch does with a spent budget
+    if (url !== SHORT) return response();
+    const body = new ReadableStream({
+      start(stream) {
+        signal.addEventListener('abort', () => { redirectEnded = true; stream.error(signal.reason); }, { once: true });
+      },
+      pull() { reading(); return new Promise(() => {}); },
+      cancel() { redirectEnded = true; },
+    }, { highWaterMark: 0 });
+    return new Response(body, { status: 302, headers: { location: '/fictional-employer/j/FIXTURE123' } });
+  }, async () => {
+    const pending = fetchJdViaKnownApi(SHORT, 20000, 100);
+    await Promise.race([draining, pending]);
+    t.mock.timers.tick(100); // The shared budget runs out while the redirect's body is read.
+    return pending;
+  });
+  assert.equal(result?.ats, 'workable-short');
+  assert.match(result.text, /BENEFITS_MARKER/);
+  assert.deepEqual(calls, [SHORT, API]);
+  assert.equal(redirectEnded, true); // and the body was not left open
+});

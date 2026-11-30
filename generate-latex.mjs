@@ -33,7 +33,9 @@ const ROOT = dirname(fileURLToPath(import.meta.url));
 
 const INSTALL_HINT = 'node install-latex-engine.mjs';
 
-const MIN_SECTIONS = 4;
+// Education, Projects and Skills. Work Experience is optional since #2504: build-cv-latex.mjs
+// drops the section, header included, when a payload has no experience.
+const MIN_SECTIONS = 3;
 
 const REQUIRED_COMMANDS = [
   '\\\\resumeSubheading',
@@ -123,7 +125,7 @@ export function validateLatexContent(content, compileOnly, engine = null) {
 
   const sectionCount = (content.match(/\\section\{/g) || []).length;
   if (sectionCount < MIN_SECTIONS) {
-    issues.push(`Expected at least ${MIN_SECTIONS} \\section{} blocks (Education, Work Experience, Projects, Skills — or localized equivalents), found ${sectionCount}`);
+    issues.push(`Expected at least ${MIN_SECTIONS} \\section{} blocks (Education, Projects, Skills, and Work Experience when there is any — or localized equivalents), found ${sectionCount}`);
   }
 
   if (CJK_RE.test(content)) {
@@ -258,6 +260,12 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
 
     report.compiled = false;
     report.compileError = latexError;
+  } finally {
+    // The patched copy is a build input, not output: a failed compile left it
+    // in the user's directory.
+    if (engine === 'tectonic') {
+      await rm(compilePath).catch(() => {});
+    }
   }
 
   if (report.compiled) {
@@ -276,15 +284,14 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
         sizeKB: parseFloat((pdfStat.size / 1024).toFixed(1)),
       };
     } catch (err) {
+      // The engine ran, but there is no PDF at the target, so the run failed.
+      report.compiled = false;
       report.postCompileError = `Failed to finalize PDF: ${err.message}`;
     }
 
     const auxExts = ['.aux', '.log', '.out', '.fls', '.fdb_latexmk', '.synctex.gz'];
     for (const ext of auxExts) {
       await rm(join(texDir, `${compileBase}${ext}`)).catch(() => {});
-    }
-    if (engine === 'tectonic') {
-      await rm(compilePath).catch(() => {});
     }
   }
 
@@ -311,7 +318,8 @@ export async function runLatexFactGate(content, { root = getCareerOpsRoot(), ext
   if (!existsSync(cvPath)) return { verdict: 'skipped', reason: `no cv.md in ${root}` };
   // Imported lazily, as generate-pdf.mjs does: a test that copies this script
   // alone into a temp workspace has no cv.md and never reaches the import.
-  const { assertFacts } = await import('./verify-cv-facts.mjs');
+  const { assertFacts, stripMarkup } = await import('./verify-cv-facts.mjs');
+  const { voiceIssues, voiceTellMessage, voiceDashWarning, candidateOwnWords } = await import('./cv-voice.mjs');
   // An explicit --source that does not exist is a mistyped path, not an empty
   // source. Read as empty, it would leave the claims it was passed to back
   // unsupported and blame the CV instead of the path.
@@ -319,9 +327,25 @@ export async function runLatexFactGate(content, { root = getCareerOpsRoot(), ext
   const missing = extraPaths.filter(p => !existsSync(p));
   if (missing.length) return { verdict: 'block', reason: `--source file not found: ${missing.join(', ')}` };
   const sourcePaths = [cvPath, join(root, 'article-digest.md'), ...extraPaths];
+  // The voice check allows wording the candidate wrote: cv.md, any --source
+  // file, voice-dna.md, and the cv-facts allow lists. article-digest.md
+  // backs facts, not phrasing.
+  // Strip each file on its own. Joined first, one \begin{document} in a
+  // --source .tex file drops the cv.md lines that came before it.
+  let voiceSource = '';
+  for (const sourcePath of [cvPath, ...extraPaths]) {
+    const source = await readFile(sourcePath, 'utf-8');
+    voiceSource += `\n${stripMarkup(source, { keepLineBreaks: true })}`;
+  }
+  voiceSource += `\n${candidateOwnWords(root)}`;
+  const voiceIssuesFound = voiceIssues(content, voiceSource);
+  const voiceError = voiceTellMessage(voiceIssuesFound, label);
+  if (voiceError) return { verdict: 'block', reason: voiceError };
+  const voiceWarning = voiceDashWarning(voiceIssuesFound, label);
   try {
     const result = assertFacts(content, { sourcePaths, configPath: join(root, 'config', 'cv-facts.json'), label });
-    return { verdict: result.verdict, result };
+    if (result.verdict === 'block' || !voiceWarning) return { verdict: result.verdict, result };
+    return { verdict: 'warn', result, reason: voiceWarning, voiceWarning };
   } catch (err) {
     return { verdict: 'block', reason: err.message };
   }
@@ -420,18 +444,22 @@ async function main() {
   if (factCheck.result?.configMissing) {
     console.error('⚠️  No config/cv-facts.json — forbidden/advisory phrase checks did not run.');
   }
-  if (factCheck.verdict === 'warn') {
+  if (factCheck.voiceWarning) console.error(`⚠️  ${factCheck.voiceWarning}`);
+  if (factCheck.verdict === 'warn' && factCheck.result) {
     const { printFactWarnings } = await import('./verify-cv-facts.mjs');
     console.error(`⚠️  CV fact check warning: ${basename(absPath)}`);
     printFactWarnings(factCheck.result, console.error);
   }
 
   const report = await compileLatexFile(absPath, content, outputPath || null, compileOnly);
-  report.factCheck = factCheck.result
-    ? { verdict: factCheck.verdict, configMissing: factCheck.result.configMissing }
-    : { verdict: factCheck.verdict, reason: factCheck.reason };
+  report.factCheck = {
+    verdict: factCheck.verdict,
+    ...(factCheck.reason ? { reason: factCheck.reason } : {}),
+    ...(factCheck.result ? { configMissing: factCheck.result.configMissing } : {}),
+  };
   console.log(JSON.stringify(report, null, 2));
-  process.exit(report.compiled ? 0 : (report.valid ? 1 : 1));
+  if (report.postCompileError) console.error(report.postCompileError);
+  process.exit(report.compiled ? 0 : 1);
 }
 
 if (isMainModule(import.meta.url)) {

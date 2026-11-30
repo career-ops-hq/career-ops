@@ -29,22 +29,23 @@ Añade en `config/profile.yml`:
 
 ```yaml
 language:
-  primary: es
+  output: es
   modes_dir: modes/es
 ```
 
-Recuérdaselo al agente en tu primera sesión ("Mira en `profile.yml`, he configurado `language.modes_dir`"). El agente usará automáticamente los modos en español.
+El router de career-ops lee `language.modes_dir` de `config/profile.yml` en cada sesión y carga por sí mismo los modos de `modes/es/`. No hace falta recordárselo al agente.
 
 ## ¿Qué modos están traducidos?
 
-Esta primera iteración cubre los cuatro modos de mayor impacto:
+Esta primera iteración cubre los modos de mayor impacto:
 
 | Archivo | Traducido desde | Rol |
 |---------|-----------------|-----|
 | `_shared.md` | `modes/_shared.md` (EN) | Contexto compartido, arquetipos, reglas globales, especificidades del mercado hispanohablante |
-| `oferta.md` | `modes/oferta.md` (ES) | Evaluación completa de una oferta (Bloques A-F) |
+| `oferta.md` | `modes/oferta.md` (EN) | Evaluación completa de una oferta (Bloques A-H) |
 | `aplicar.md` | `modes/apply.md` (EN) | Asistente en vivo para rellenar formularios de candidatura |
-| `pipeline.md` | `modes/pipeline.md` (ES) | Bandeja de URLs / Second Brain para las ofertas recopiladas |
+| `pipeline.md` | `modes/pipeline.md` (EN) | Bandeja de URLs / Second Brain para las ofertas recopiladas |
+| `interview/` | `modes/interview/` (EN) | Entrevistas: plan de preparación, práctica con feedback, debrief |
 
 Los demás modos (`scan`, `batch`, `pdf`, `tracker`, `auto-pipeline`, `deep`, `contacto`, `ofertas`, `project`, `training`) se mantienen en EN/ES. Su contenido es principalmente tooling, rutas y comandos — debe permanecer independiente del idioma.
 
@@ -101,5 +102,5 @@ Para mejorar una traducción o añadir un modo:
 1. Abre un Issue con tu propuesta (ver `CONTRIBUTING.md`)
 2. Respeta el glosario anterior para mantener un tono coherente
 3. Traduce de forma idiomática — sin traducción palabra por palabra
-4. Conserva los elementos estructurales (Bloques A-F, tablas, bloques de código, instrucciones de herramientas) tal cual
+4. Conserva los elementos estructurales (Bloques A-H, tablas, bloques de código, instrucciones de herramientas) tal cual
 5. Prueba con una oferta hispanohablante real (InfoJobs, LinkedIn ES, Indeed ES) antes de enviar el PR

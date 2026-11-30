@@ -17,10 +17,11 @@ Mode tương tác dành cho lúc ứng viên đang điền form ứng tuyển tr
 1. DETECT      → Mở tin trong trình duyệt Playwright của dự án này
 2. IDENTIFY    → Trích công ty + vai trò từ trang
 3. SEARCH      → Đối chiếu với các báo cáo hiện có trong reports/
-4. LOAD        → Đọc báo cáo đầy đủ + Block H / Application Answers (nếu có)
+4. LOAD        → Đọc báo cáo đầy đủ + Block H / Application Answers (nếu có), sau khi **Posting identity** được xác nhận
 4b. TAILORED   → Xác định CV đã điều chỉnh cho báo cáo đó; nó, không phải cv.md, là nguồn cho các trường kinh nghiệm
-5. PREFLIGHT   → Xác nhận tin còn mở + công ty/vai trò khớp trước khi soạn
+5. PREFLIGHT   → Xác nhận tin còn mở + form là tin của báo cáo (**Posting identity**: cùng nhà tuyển dụng, cùng tin; chức danh đổi thì sang Bước 3) trước khi soạn
 5b. PRE-SCAN   → Quét trang tìm câu hỏi loại trực tiếp (bằng cấp, kinh nghiệm, quyền làm việc/visa, bảo lãnh, mức lương sàn)
+5e. FIXED TERM → Trước khi soạn, nhắc thông tin thời hạn hợp đồng mà JD nêu tường minh (chỉ nhắc, rồi tiếp tục)
 6. ANALYZE     → Xác định MỌI câu hỏi đang hiển thị trong form
 7. GENERATE    → Với mỗi câu hỏi, tạo câu trả lời cá nhân hóa
 7b. SWEEP      → Liệt kê các ô bắt buộc của bước hiện tại và xác nhận từng ô không rỗng trước khi Save/Next/Continue/Submit
@@ -51,13 +52,24 @@ Trước khi tạo bất kỳ câu trả lời nào, xác minh form vẫn trỏ 
 2. Nếu có URL, xác minh liveness bằng Playwright:
    - bằng chứng còn mở: tiêu đề/vai trò + mô tả hoặc ô form + đường dẫn nộp
    - bằng chứng đã đóng: hết hạn/đã đóng/không còn nhận hồ sơ, không có JD và chỉ còn menu/footer, chuyển hướng cứng về trang tuyển dụng/tìm kiếm chung, hoặc 404/410
-3. So công ty và vai trò hiển thị với báo cáo khớp.
-4. Nếu công ty hay chức danh thay đổi đáng kể, dừng trước khi soạn và hỏi:
-   "Form có vẻ dành cho [công ty hiển thị] — [vai trò hiển thị], nhưng báo cáo khớp là [công ty báo cáo] — [vai trò báo cáo]. Bạn muốn đánh giá lại, điều chỉnh với sự lệch này, hay dừng?"
-5. Nếu tin có vẻ đã đóng, từ chối tạo bản cuối trừ khi ứng viên bỏ qua tường minh với lý do đã biết.
-6. Nếu không xác minh được liveness vì ứng viên chỉ dán câu hỏi hoặc ảnh chụp, nêu giới hạn này và yêu cầu ứng viên xác nhận công ty, vai trò và tin còn mở trước khi soạn.
+   - liên kết Workday kết thúc bằng `/apply` trả về 404 thì chưa phải đã đóng: bỏ `/apply` và chuỗi truy vấn, rồi kiểm tra URL tin tuyển dụng đó, theo mục **Workday — a direct `/apply` link can 404 while the posting is live (#6417)** trong Known ATS Quirks của `modes/apply.md`
+3. So công ty và tin tuyển dụng hiển thị với báo cáo khớp (xem **Posting identity** bên dưới).
+4. Nếu danh tính không khớp, báo cáo khớp thuộc về một đơn ứng tuyển khác. Dừng trước khi soạn và hỏi:
+   "Form có vẻ dành cho [công ty hiển thị] — [vai trò hiển thị], không phải tin trong báo cáo khớp, [công ty báo cáo] — [vai trò báo cáo]. Bạn muốn tôi đánh giá tin này như một tin mới, soạn câu trả lời mà không lưu vào báo cáo nào, hay dừng?"
+   - **Evaluate as new** (đánh giá như tin mới): chạy auto-pipeline cho tin hiển thị. Nó ghi báo cáo và dòng tracker riêng; tiếp tục với báo cáo đó.
+   - **Draft without saving** (soạn mà không lưu): gác báo cáo khớp và CV đã điều chỉnh của nó sang một bên trước khi soạn, và chỉ soạn từ tin hiển thị, `cv.md` và hồ sơ của ứng viên. Các block, Block H và CV đã điều chỉnh của báo cáo đó được viết cho tin khác. Bước 8 không ghi `## Application Answers` và Bước 9 không đặt trạng thái nào, vì không có báo cáo nào thuộc về đơn này.
+   - Không bao giờ điều chỉnh câu trả lời của báo cáo khớp cho tin này: chúng được soạn cho tin khác, và lưu vào đó sẽ ghi đè hồ sơ của đơn mà báo cáo đó thuộc về.
+5. Nếu danh tính khớp nhưng chức danh đổi, Bước 3 quyết định: điều chỉnh câu trả lời theo chức danh mới hay đánh giá lại.
+6. Nếu tin có vẻ đã đóng, từ chối tạo bản cuối trừ khi ứng viên bỏ qua tường minh với lý do đã biết.
+7. Nếu không xác minh được liveness vì ứng viên chỉ dán câu hỏi hoặc ảnh chụp, nêu giới hạn này và yêu cầu ứng viên xác nhận công ty, vai trò và tin còn mở trước khi soạn.
 
 Không sang Bước 6 cho đến khi preflight được giải quyết.
+
+**Posting identity (#5854).** Báo cáo khớp và form là cùng một đơn ứng tuyển khi cả hai điều sau đúng:
+- **Cùng nhà tuyển dụng**: công ty hiển thị là công ty của báo cáo, bỏ qua hoa thường và dấu câu, hoặc ứng viên xác nhận đó là cùng nhà tuyển dụng dưới tên khác (công ty con, thương hiệu, tên mới, hoặc agency đăng tuyển cho khách hàng đó).
+- **Cùng tin tuyển dụng**: URL hoặc req ID hiển thị là tin của báo cáo, hoặc ứng viên xác nhận như vậy. Form nộp đơn thường nằm trên host khác với `**URL:**` của báo cáo, nên chỉ đổi host không làm mất khớp. Một req ID khác, hoặc một tin khác ở cùng nhà tuyển dụng, thì có.
+
+Chức danh không thuộc danh tính. Tin được đổi tên sau khi đánh giá vẫn là cùng đơn ứng tuyển, và câu trả lời của nó vẫn thuộc về báo cáo của nó.
 
 ## Bước 5b — Quét sơ bộ câu hỏi loại trực tiếp
 
@@ -78,6 +90,19 @@ Không sang Bước 6 cho đến khi preflight được giải quyết.
 
 **Các kiểm tra theo khu vực pháp lý (Bước 5c/5d trong `modes/apply.md`):** kiểm tra nội dung bị cấm (`templates/jurisdiction-prohibited-content.yml`) và kiểm tra yêu cầu tình trạng nhập cư (`templates/immigration-status-requirements.yml`) đều là bảng tra theo khu vực. Hiện hai bảng chưa có dòng cho Việt Nam, nên với khu vực Việt Nam hai bước này bỏ qua một cách im lặng. Khi có dòng khớp, áp dụng đúng quy tắc trong `modes/apply.md`: chỉ cảnh báo, không tự trả lời hay tự bỏ qua, không bao giờ khẳng định nhà tuyển dụng vi phạm luật.
 
+## Bước 5e — Nhắc về hợp đồng có thời hạn (#4534)
+
+Trước khi soạn câu trả lời, đọc loại hợp đồng ở Block A và kết luận về thời hạn ở Block G (nếu có) của báo cáo khớp, cùng phần JD đang hiển thị. Ở nhánh **Draft without saving** (Bước 5), chỉ đọc phần JD đang hiển thị: báo cáo khớp đã được gác sang một bên, và Block A, Block G của nó mô tả một tin khác. Nếu một trong hai nêu rõ đây là vị trí có thời hạn, ví dụ `HĐLĐ xác định thời hạn`, `hợp đồng 12 tháng`, `18 month contract`, `6-month contract`, `fixed-term`, `fixed-term contract position`, `temporary position/role/assignment` hoặc `term position`, đưa ra một lời nhắc trước câu trả lời đầu tiên:
+
+> ℹ️ **Nhắc về vị trí có thời hạn:** [Viết bằng {language.output}: trích nguyên văn cụm từ nêu thời hạn và giữ nguyên thời hạn được ghi. Nói rõ vị trí này có giới hạn thời gian, rồi gợi ý xác nhận khả năng gia hạn, phúc lợi, điều khoản kết thúc hợp đồng/thời gian báo trước, và tổng đãi ngộ có tính đến thời hạn hữu hạn hay không. Nếu bàn đến lương, chỉ nói rằng vị trí có thời hạn có thể dùng cơ cấu đãi ngộ khác, và cần kiểm tra mức tham chiếu hiện tại của thị trường và vai trò này trước khi chọn con số neo.]
+
+**Quy tắc bắt buộc:**
+
+- Chỉ dựa trên cụm từ có mặt tường minh: không bao giờ suy ra thời hạn từ một chữ "hợp đồng"/"contract" đứng riêng hay `contract position` không kèm thời hạn, kể cả khi nó nói về hợp đồng với khách hàng, quản lý hợp đồng, luật hợp đồng hay tư cách nhà thầu.
+- Nhắc một lần rồi tiếp tục ngay. Không bao giờ tự trả lời hay sửa ô nào trong form, không chặn hay can ngăn việc ứng tuyển, và không đòi ứng viên xác nhận.
+- Không bao giờ bịa ra thời hạn, tỷ lệ phụ trội, mức giá thị trường, quyền lợi, quy định trợ cấp thôi việc/báo trước hay kết luận pháp lý. Đây là lời nhắc về thời hạn vị trí và gợi ý đàm phán, không phải tư vấn pháp lý.
+- Nếu báo cáo đã có cùng lời nhắc này, không lặp lại toàn văn; nhắc một dòng lúc ứng tuyển, kèm liên kết/tham chiếu tới mục đó trong báo cáo.
+
 ## Bước 1 — Phát hiện tin
 
 **Với Playwright:** Chạy `node apply-scope.mjs launch-options`, mở tin trong cửa sổ đó, rồi đọc tiêu đề, URL và nội dung hiển thị.
@@ -91,7 +116,7 @@ Không sang Bước 6 cho đến khi preflight được giải quyết.
 
 1. Trích tên công ty và chức danh từ trang
 2. Tìm trong `reports/` theo tên công ty (grep không phân biệt hoa thường)
-3. Nếu khớp → nạp báo cáo đầy đủ
+3. Nếu khớp → chỉ đọc phần đầu của từng báo cáo khớp (công ty, vai trò, `**URL:**`). Nếu nhiều báo cáo khớp công ty, trước hết so URL hoặc req ID của tin với `**URL:**` của từng báo cáo. Báo cáo có tin khớp là báo cáo đúng, kể cả khi vai trò đã lưu khác: tin có thể đã được đổi tên, và Bước 3 xử lý việc đó. Chỉ dùng vai trò để thu hẹp các báo cáo mà URL hoặc req ID không phân định được. Nếu vẫn còn nhiều hơn một, hỏi ứng viên báo cáo nào thuộc về form này trước khi nạp: Bước 8 ghi vào báo cáo được nạp ở đây. Chỉ nạp báo cáo đầy đủ, câu trả lời (mục 4), Block H và CV đã điều chỉnh (Bước 4b) khi Bước 5 đã xác nhận **Posting identity**: Bước 5 chỉ cần phần đầu để so sánh. Với tin khác, Bước 5 đưa ra **Evaluate as new** hoặc **Draft without saving**, và không nạp gì ngoài phần đầu.
 4. Nếu có mục `## Application Answers` → khôi phục bằng bộ đọc nghiêm ngặt, không bao giờ bằng cách đọc lại markdown đã render như văn xuôi:
 
    ```bash
@@ -100,7 +125,7 @@ Không sang Bước 6 cho đến khi preflight được giải quyết.
 
    - **Exit 0** → JSON trên stdout là bản nền của các câu trả lời trước đó. `null` nghĩa là báo cáo không có mục này; coi như đơn mới.
    - **Exit khác 0** → mục bị đọc một phần và chế độ strict từ chối, nêu từng dòng không đọc được trên stderr. KHÔNG quay về đọc như văn xuôi và KHÔNG tiếp tục với bản nền thiếu. Cho ứng viên xem các dòng bị nêu và hỏi sửa báo cáo trước hay tiếp tục không có các câu trả lời đó.
-   - **Block H** (`## H) Draft Application Answers`, soạn lúc đánh giá khi chưa thấy form) có bộ đọc riêng:
+   - **Block H** (`## H) Draft Application Answers (draft)`, soạn lúc đánh giá khi chưa thấy form) có bộ đọc riêng. Bộ đọc tìm khối theo dấu `(draft)` ở cuối tiêu đề trước, nên tiêu đề đã dịch vẫn tìm được; báo cáo viết trước khi có dấu này được tìm theo tên tiếng Anh hoặc chữ `H)`:
 
      ```bash
      node application-answers.mjs --report reports/NNN-company-role-date.md --read-draft
@@ -112,6 +137,8 @@ Không sang Bước 6 cho đến khi preflight được giải quyết.
 
 ## Bước 3 — Phát hiện thay đổi vai trò
 
+Bước này chỉ áp dụng khi form vẫn là tin của báo cáo (Bước 5 → **Posting identity**: cùng nhà tuyển dụng, cùng tin) nhưng vai trò trên màn hình khác với vai trò đã đánh giá. Một nhà tuyển dụng khác, hoặc một tin khác ở cùng nhà tuyển dụng, không phải là đổi vai trò: Bước 5 xử lý trường hợp đó, và không nhánh nào dưới đây áp dụng.
+
 Nếu vai trò trên màn hình khác với vai trò đã đánh giá:
 - **Thông báo cho ứng viên**: "Vai trò đã đổi từ [X] sang [Y]. Bạn muốn tôi đánh giá lại hay điều chỉnh câu trả lời theo chức danh mới?"
 - **Nếu điều chỉnh**: điều chỉnh câu trả lời theo vai trò mới mà không đánh giá lại, chỉ sau khi ứng viên chấp nhận tường minh sự lệch này
@@ -122,7 +149,24 @@ Nếu vai trò trên màn hình khác với vai trò đã đánh giá:
 
 Tài liệu tải lên form là CV đã điều chỉnh mà mode `pdf` tạo cho báo cáo này -- `cv/tailored/vNNN/cv.pdf` của bundle đang hoạt động, hoặc `output/cv-{candidate}-{company}-{YYYY-MM-DD}.pdf`. Nó cố ý không phải `cv.md`: các gạch đầu dòng được chọn lại và sắp xếp lại, framing vai trò được viết lại theo lĩnh vực của nhà tuyển dụng. Người duyệt đọc các trường có cấu trúc cạnh tài liệu đính kèm, nên form điền từ `cv.md` mâu thuẫn với CV đính kèm.
 
-Xác định CV đã điều chỉnh trước khi soạn hay điền gì, đúng các bước của `modes/apply.md` → "Step 4b" (bundle trước bằng `node application-artifacts.mjs --report {report#} --company "{company}" --role "{role}"`, rồi `data/pdf-index.tsv` chỉ như gợi ý, rồi khớp tên file trong `output/` theo ranh giới token công ty). Nếu `output/` có nhiều hơn một CV cho công ty đó, đừng lấy file mới nhất: hỏi CV nào được tạo cho báo cáo này. `cover-…` không bao giờ là CV.
+Xác định CV đã điều chỉnh trước khi soạn hay điền gì, đúng các bước của `modes/apply.md` → "Step 4b" (bundle trước bằng lệnh cố định bên dưới, rồi `data/pdf-index.tsv` chỉ như gợi ý, rồi khớp tên file trong `output/` theo ranh giới token công ty). Nếu `output/` có nhiều hơn một CV cho công ty đó, đừng lấy file mới nhất: hỏi CV nào được tạo cho báo cáo này. `cover-…` không bao giờ là CV.
+
+Công ty và vai trò là chữ của tin tuyển dụng, nên không bao giờ gõ chúng vào dòng lệnh, kể cả trong dấu nháy: `$(...)` hoặc backtick trong tên sẽ chạy bên trong nháy kép, còn dấu nháy đơn trong tên làm hỏng nháy đơn (`modes/oferta.md`, **Command arguments**). Ghi `{"report": "{report#}", "company": "{company}", "role": "{role}"}` vào một file JSON bằng công cụ ghi file, lấy công ty và vai trò theo phần đầu của báo cáo, rồi chạy lệnh cố định dưới đây với đường dẫn file đó thay cho `{json-file}` (thêm `"version": N` để lấy một phiên bản khác). Lệnh truyền từng giá trị cho script thành một tham số riêng, không qua shell:
+
+```bash
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+const fail = msg => { console.error("application-artifacts: " + msg); process.exit(1); };
+if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+if (!/^[0-9]+$/.test(String(p.report))) fail("report must be a report number");
+for (const k of ["company", "role"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+const args = ["application-artifacts.mjs", "--report=" + p.report, "--company=" + p.company, "--role=" + p.role];
+if (p.version != null) { if (!/^[0-9]+$/.test(String(p.version))) fail("version must be a number"); args.push("--version=" + p.version); }
+process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+' {json-file}
+```
 
 ## Bước 6 — Phân tích câu hỏi của form
 
@@ -134,6 +178,8 @@ Xác định MỌI câu hỏi đang hiển thị:
 - Có/Không (chuyển nơi ở, visa, làm việc ngoài giờ...)
 - Ô lương (khoảng, kỳ vọng)
 - Ô tải lên (CV, PDF cover letter)
+
+Ở nhánh **Draft without saving** (Bước 5), không có báo cáo nào thuộc về tin này: coi mọi câu hỏi là câu hỏi mới, và không dùng báo cáo khớp, Block H, `## Application Answers` hay CV đã điều chỉnh của nó trong câu trả lời.
 
 Phân loại từng câu hỏi:
 - **Đã có trong Block H hoặc `## Application Answers`** → điều chỉnh câu trả lời có sẵn
@@ -163,6 +209,8 @@ Với mọi ô văn bản tự do, kiểm tra **ô điều khiển đã render**
 
 ## Bước 7 — Tạo câu trả lời
 
+Ở nhánh **Draft without saving** (Bước 5), bỏ qua mục 1 và 2 bên dưới cùng CV đã điều chỉnh: chúng đến từ báo cáo khớp, vốn thuộc về tin khác. Tạo câu trả lời từ tin hiển thị, `cv.md` và hồ sơ của ứng viên.
+
 Với mỗi câu hỏi, tạo câu trả lời theo:
 
 1. **Ngữ cảnh báo cáo**: dùng proof point từ block B, câu chuyện STAR từ block F
@@ -181,6 +229,7 @@ Trước khi đánh dấu một câu trả lời tự do là sẵn sàng sao ch�
 ## Responses for [Công ty] — [Vai trò]
 
 Based on: Report #NNN | Score: X.X/5 | Archetype: [loại]
+[Ở nhánh **Draft without saving**, thay dòng trên bằng: "Không có báo cáo: bản nháp cho tin này, không lưu"]
 
 ---
 
@@ -220,6 +269,8 @@ Nếu một ô bắt buộc không thể điền từ nguồn của chính ứng
 
 Sau khi câu trả lời cuối được điền vào form hoặc bàn giao cho ứng viên sao chép, cập nhật báo cáo khớp bằng mục `## Application Answers` thêm vào. Nếu ứng viên sau đó xác nhận đã nộp, cập nhật cùng mục đó từ `filled` sang `submitted`.
 
+**Chỉ ghi vào báo cáo của tin này (Write only to the report of this posting, #5854).** Trước mỗi lần ghi, ở đây và ở Bước 9, kiểm tra form vẫn là tin mà Bước 5 đã xác nhận (**Posting identity**); nếu không còn khớp, dừng và hỏi trước khi ghi. Cùng nhà tuyển dụng và cùng tin → ghi vào báo cáo khớp, kể cả khi chức danh đổi và ứng viên chọn điều chỉnh (metadata báo cáo và dòng tracker giữ chức danh đã đánh giá) hoặc sau khi Bước 3 đánh giá lại (báo cáo được cập nhật tại chỗ). Nhà tuyển dụng khác hoặc tin khác → không bao giờ ghi vào báo cáo khớp: ghi vào báo cáo mà auto-pipeline đã viết cho tin hiển thị ở Bước 5, hoặc không ghi gì khi ứng viên chọn soạn mà không lưu, và nói rõ điều đó.
+
 Mục phải gồm:
 - `**Date:** YYYY-MM-DD`
 - `**State:** filled` hoặc `**State:** submitted`
@@ -238,7 +289,7 @@ node application-answers.mjs --report reports/NNN-company-role-date.md --input a
 
 ## Bước 9 — Sau khi nộp (tùy chọn)
 
-Nếu ứng viên xác nhận đã nộp đơn:
+Nếu ứng viên xác nhận đã nộp đơn, mọi bước dưới đây áp dụng cho báo cáo mà Bước 8 đã ghi vào, chọn theo cùng kiểm tra ở Bước 8 (**Write only to the report of this posting**). Khi Bước 8 không ghi vào báo cáo nào (ứng viên soạn cho tin khác mà không lưu), không đặt trạng thái cho dòng của báo cáo khớp: dòng đó là đơn khác. Báo cho ứng viên rằng đơn này chưa được theo dõi, và đề xuất mode `tracker` để thêm nó.
 1. Cập nhật trạng thái sang Applied bằng CLI chuẩn: `node set-status.mjs --report <report#> Applied` (không bao giờ sửa tay bảng). Nếu ứng viên nộp vào ngày khác hôm nay, thêm `--on YYYY-MM-DD` với ngày nộp thực tế.
 2. Gieo lịch follow-up: chạy `node followup-seed.mjs {num} --json` (`{num}` là số dòng tracker). Nếu ứng viên nộp vào ngày khác hôm nay, truyền `--date YYYY-MM-DD` với ngày nộp thực tế. Lệnh idempotent, chạy lại an toàn.
 3. Làm mới mục `## Application Answers` của báo cáo với giá trị trường cuối cùng và `**State:** submitted`

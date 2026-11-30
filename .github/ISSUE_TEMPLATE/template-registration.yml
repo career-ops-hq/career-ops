@@ -34,7 +34,7 @@ body:
     id: kinds
     attributes:
       label: Kinds, theme count and ATS status
-      description: Which kinds it ships (cv, cover), how many themes, and whether each one passes the ATS lint.
+      description: Which kinds it ships (cv, cover, or both), how many themes, and whether each one passes the ATS lint.
     validations:
       required: true
   - type: checkboxes

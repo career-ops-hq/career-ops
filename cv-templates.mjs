@@ -853,9 +853,10 @@ const isScopeBarrier = (e) => (e.ns === 'html' ? HTML_SCOPE.has(e.name) : isSpec
 // Where script data ends. The tokenizer's escape states change what a `</script` means: after
 // `<!--` it is still script data, and after `<script` inside that it ends only the inner script.
 function scriptEnd(html, from) {
-  // `--!>` is deliberately absent: it ends a comment (see scanHtml) but not the escaped
-  // states, where the tokenizer reads `--!` as text and stays escaped (probed).
-  const marks = /<!--|-->|<\/?script(?=[\t\n\f\r />])/gi;
+  // `--!>` is matched so the comment-end pattern is complete, but it changes no state: it ends
+  // a comment (see scanHtml) but not the escaped states, where the tokenizer reads `--!` as
+  // text and stays escaped (probed).
+  const marks = /<!--|--!?>|<\/?script(?=[\t\n\f\r />])/gi;
   marks.lastIndex = from;
   let state = 0; // 0 script data, 1 escaped, 2 double escaped
   for (let m; (m = marks.exec(html));) {
@@ -863,6 +864,8 @@ function scriptEnd(html, from) {
     if (mark === '<!--') {
       if (state === 0) state = 1;
       marks.lastIndex = m.index + 2; // its two dashes can open `-->`
+    } else if (mark === '--!>') {
+      // deliberately no state change: `--!` is text in the escaped states (probed)
     } else if (mark[0] === '-') {
       if (state !== 0) state = 0;
     } else if (mark === '<script') {
@@ -1408,10 +1411,26 @@ export function auditUserTemplates({ dir = DEFAULT_TEMPLATES_DIR, userDir = DEFA
 export function loadProfileDefault(kind, { profilePath = DEFAULT_PROFILE_PATH, strict = false } = {}) {
   const cfg = KINDS[kind];
   if (!cfg) throw new Error(`Unknown template kind: ${kind}`);
-  if (!existsSync(profilePath)) return null;
+  // Read first and treat only ENOENT as "no profile". existsSync() also
+  // answers false when the file exists but cannot be reached (e.g. its parent
+  // directory is not searchable), and a strict caller would then silently get
+  // the base template for a profile that names another one.
+  let source;
+  try {
+    source = readFileSync(profilePath, 'utf-8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    if (strict) {
+      throw new Error(
+        `Failed to read profile at ${profilePath} (${err?.code || 'unknown error'}). Check that the file is readable. ${err?.message || err}`,
+        { cause: err },
+      );
+    }
+    return null;
+  }
   let doc;
   try {
-    doc = loadYaml(readFileSync(profilePath, 'utf-8')) || {};
+    doc = loadYaml(source) || {};
   } catch (err) {
     if (strict) {
       throw new Error(
@@ -1435,11 +1454,19 @@ export function resolveTemplate(kind, name, opts = {}) {
     format = 'html',
     profilePath = DEFAULT_PROFILE_PATH,
     fallback = false,
+    // strict: a profile that exists but is not valid YAML throws instead of
+    // reading as "no default configured". Off by default so existing callers
+    // keep their behaviour; the cover-letter renderer opts in (#6370).
+    strict = false,
   } = opts;
   assertFormat(format);
 
   const explicit = Boolean(name && String(name).trim());
-  let chosen = kebab(explicit ? name : loadProfileDefault(kind, { profilePath }) || 'standard');
+  // Strict callers parse the profile even when a name was passed, so a broken
+  // config/profile.yml is reported on every strict path rather than only when
+  // the profile happens to supply the name.
+  const profileDefault = (!explicit || strict) ? loadProfileDefault(kind, { profilePath, strict }) : null;
+  let chosen = kebab(explicit ? name : profileDefault || 'standard');
   const fileFor = (n) => (n === 'standard' ? `${cfg.prefix}.${format}` : `${cfg.prefix}.${n}.${format}`);
 
   // Resolution goes through the same discovery as listTemplates, so a name that
@@ -1490,26 +1517,40 @@ export function resolveTemplate(kind, name, opts = {}) {
 }
 
 // ---- CLI ----
+const USAGE = `Usage: node cv-templates.mjs <list|resolve|lint> <cv|cover> [name] [flags]
+
+  --format <html|tex>  template format (default html; lint reads html only)
+  --fallback           resolve/lint: use the standard template when [name] is not found
+  --render             lint: report what the PDF renderer drops instead of the ATS rules
+  --help, -h           print this and exit`;
+
 const isMain = isMainModule(import.meta.url);
 if (isMain) {
+  // Loaded here, not as a static import: the self-updater imports this module
+  // (REEXEC_FALLBACK_FILES) and checks out its static import closure, which
+  // installed v1.37 parents must cover from legacyParentManifest(). The CLI
+  // flag helpers are needed only when this file runs as a script.
+  const { flagValue, validateFlags } = await import('./lib/cli-flags.mjs');
   const argv = process.argv.slice(2);
+  // An unrecognised flag used to be discarded (`--formt=tex` rendered HTML),
+  // and `--format tex` made `tex` the template name. Exit 2 for a usage
+  // error, as below: exit 1 here means the work itself failed.
+  validateFlags(argv, ['--fallback', '--format', '--help', '--render', '-h'], USAGE, {
+    valueFlags: ['--format'], requireOperand: true, usageExitCode: 2,
+  });
   const cmd = argv[0];
   const kind = argv[1];
-  const flags = Object.fromEntries(
-    argv.filter((a) => a.startsWith('--')).map((a) => {
-      const [k, v] = a.replace(/^--/, '').split('=');
-      return [k, v ?? true];
-    })
-  );
-  const positionals = argv.slice(2).filter((a) => !a.startsWith('--'));
-  const format = flags.format || 'html';
+  // `--format tex` (space form) leaves `tex` as its own token: not a name.
+  const positionals = argv.filter((a, i) => i >= 2 && !a.startsWith('--') && argv[i - 1] !== '--format');
+  const format = flagValue(argv, '--format') ?? 'html';
+  const fallback = argv.includes('--fallback');
   try {
     if (cmd === 'list') {
       const items = listTemplates(kind, { format }).map(({ name, displayName }) => ({ name, displayName }));
       process.stdout.write(JSON.stringify(items, null, 2) + '\n');
     } else if (cmd === 'resolve') {
       const name = positionals[0];
-      process.stdout.write(resolveTemplate(kind, name, { format, fallback: Boolean(flags.fallback) }) + '\n');
+      process.stdout.write(resolveTemplate(kind, name, { format, fallback }) + '\n');
     } else if (cmd === 'lint') {
       // Advisory by construction: exit 0 whatever it finds. resolveTemplate is
       // deliberately left alone — a lint finding must never block a render.
@@ -1522,11 +1563,11 @@ if (isMain) {
       }
       const name = positionals[0];
       // No process.exit after the write: on a pipe it can cut the JSON short.
-      const path = resolveTemplate(kind, name, { format, fallback: Boolean(flags.fallback) });
-      const report = flags.render ? renderLint(path) : atsLint(path, kind);
+      const path = resolveTemplate(kind, name, { format, fallback });
+      const report = argv.includes('--render') ? renderLint(path) : atsLint(path, kind);
       process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     } else {
-      process.stderr.write('Usage: node cv-templates.mjs <list|resolve|lint> <cv|cover> [name] [--format=html|tex] [--fallback] [--render]\n');
+      process.stderr.write(`${USAGE}\n`);
       process.exit(2);
     }
   } catch (err) {
@@ -1534,4 +1575,3 @@ if (isMain) {
     process.exit(1);
   }
 }
-
