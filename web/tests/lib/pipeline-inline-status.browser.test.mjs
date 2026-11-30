@@ -38,7 +38,11 @@ test("inline Pipeline status browser flow (disposable data only)", { skip: liveS
   page.on("request", (request) => {
     if (request.url().endsWith("/api/status") && request.method() === "POST") posts.push(request.postDataJSON());
   });
-  const row = (n) => page.locator("tbody tr").filter({ has: page.getByRole("link", { name: `#${n}`, exact: true }) });
+  // On a slow runner the page can hold a second, hidden copy of the table for a
+  // moment: rows and edit buttons are matched only where they are visible.
+  const visibleRows = page.locator("tbody tr").filter({ visible: true });
+  const editButtons = page.getByRole("button", { name: /^Edit status/ }).filter({ visible: true });
+  const row = (n) => visibleRows.filter({ has: page.getByRole("link", { name: `#${n}`, exact: true }) });
   const tab = (name) => page.getByRole("button", { name: new RegExp(`^${name} \\d+$`) });
   const edit = (n) => row(n).getByRole("button", { name: /^Edit status/ });
   const select = (n) => row(n).getByRole("combobox");
@@ -52,8 +56,9 @@ test("inline Pipeline status browser flow (disposable data only)", { skip: liveS
 
   await page.goto(`${origin.origin}/pipeline?tab=ALL`);
   await edit(11).waitFor();
-  assert.equal(await page.locator("tbody tr").count(), 3);
-  assert.equal(await page.getByRole("button", { name: /^Edit status/ }).count(), 3);
+  await until(async () => await visibleRows.count() === 3);
+  assert.equal(await visibleRows.count(), 3);
+  assert.equal(await editButtons.count(), 3);
 
   await t.test("pencil, Cancel, Escape and same-value selection do not write", async () => {
     await edit(11).focus();
@@ -90,6 +95,7 @@ test("inline Pipeline status browser flow (disposable data only)", { skip: liveS
     });
     await edit(11).click();
     await select(11).selectOption("Applied");
+    await row(11).getByRole("button", { name: "Yes, mark applied" }).click();
     assert.equal(await select(11).isDisabled(), true);
     assert.equal(await row(11).getByRole("button", { name: /^Cancel editing/ }).isDisabled(), true);
     assert.equal(await edit(12).isEnabled(), true);
@@ -119,6 +125,7 @@ test("inline Pipeline status browser flow (disposable data only)", { skip: liveS
     });
     await edit(11).click();
     await select(11).selectOption("Applied");
+    await row(11).getByRole("button", { name: "Yes, mark applied" }).click();
     await until(() => row(11).count().then((count) => count === 0));
     await until(() => tab("EVALUATED").innerText().then((text) => /^EVALUATED\s+1$/.test(text)));
     assert.match(await tab("APPLIED").innerText(), /^APPLIED\s+2$/);
@@ -195,6 +202,22 @@ test("inline Pipeline status browser flow (disposable data only)", { skip: liveS
     assert.equal(await detailSelect.inputValue(), "Responded");
   });
 
+  await t.test("status sorting keeps the keyboard cursor on the same application", async () => {
+    await page.goto(`${origin.origin}/pipeline?tab=ALL&sort=status&dir=1`);
+    await edit(11).waitFor();
+    await page.keyboard.press("k");
+    assert.equal(await row(11).getAttribute("data-tracker-cursor"), "true");
+    await page.keyboard.press("7");
+    await until(async () => (await visibleRows.first().innerText()).includes("Fixture Alpha"));
+    assert.equal(await row(11).getAttribute("data-tracker-cursor"), "true");
+    await until(() => fs.readFileSync(tracker, "utf8").includes("4.2/5 | Discarded"));
+    await page.keyboard.press("4");
+    await until(() => fs.readFileSync(tracker, "utf8").includes("4.2/5 | Interview"));
+    assert.equal(await row(11).getAttribute("data-tracker-cursor"), "true");
+    assert.match(await row(12).innerText(), /Offer/);
+    assert.match(await row(13).innerText(), /Rejected/);
+  });
+
   await t.test("narrow-screen editor stays reachable by horizontal scroll; inbox has no editor", async () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${origin.origin}/pipeline?tab=ALL`);
@@ -205,7 +228,8 @@ test("inline Pipeline status browser flow (disposable data only)", { skip: liveS
     await select(11).press("Escape");
     await tab("INBOX").click();
     await page.waitForURL((value) => !value.searchParams.has("tab"));
-    assert.equal(await page.getByRole("button", { name: /^Edit status/ }).count(), 0);
+    await until(async () => await editButtons.count() === 0);
+    assert.equal(await editButtons.count(), 0);
   });
   assert.deepEqual(errors, []);
 });

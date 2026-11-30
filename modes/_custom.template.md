@@ -28,7 +28,7 @@
      - Always write evaluation summaries in British English.
      - Never include a photo in my CV (US / ATS-first market).
      - Cap each batch run at 20 listings unless I say otherwise.
-     - If a report scores below 6, skip the cover letter. -->
+     - If a report scores below 4.0/5, skip the cover letter. -->
 
 (none yet -- add yours above)
 
@@ -50,6 +50,19 @@
      - Save PDFs date-first: YYYY-MM-DD-company.pdf -->
 
 (none yet -- add yours above)
+
+## AI-use disclosure (optional)
+
+<!-- Enable this in config/profile.yml with ai_disclosure.enabled: true.
+     Leave ai_disclosure.wording blank for the standard wording, or put your
+     own wording there. Use the note only if these statements are true for you:
+
+     I use AI to search for and evaluate postings and to tailor applications.
+     I ground the material in my actual experience, review every application
+     before submitting it, and stand behind what I send. I apply selectively
+     to roles that match my experience and interests.
+
+     If you link career-ops, describe it as the open-source tool you use. -->
 
 ## Off-Limits
 

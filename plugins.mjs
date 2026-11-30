@@ -17,7 +17,8 @@
  */
 
 import path from 'path';
-import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync } from 'fs';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync, rmSync, mkdirSync, statSync } from 'fs';
 import { fileURLToPath } from 'url';
 import * as yaml from 'js-yaml';
 import { hasYamlContent, loadYaml } from './lib/yaml-document.mjs';
@@ -29,22 +30,28 @@ import {
   warnConfigLeftInCodeRoot, ID_RE,
 } from './plugins/_engine.mjs';
 import { loadRegistry, findInRegistry, classifySource, sourceBadge, successorFor } from './plugins/_registry.mjs';
-import { readLock, writeLockEntry, removeLockEntry, hashPluginTree, consentSurface } from './plugins/_lock.mjs';
+import { readLock, readLockForUpdate, writeLockEntry, removeLockEntry, hashPluginTree, consentSurface } from './plugins/_lock.mjs';
 import { installFromRepo, scaffoldNew, parseRepoArg } from './plugin-install.mjs';
 import { appendToPipeline, appendToScanHistory, PORTALS_PATH } from './scan.mjs';
 import { createAdmissionGate, formatSkipCounts } from './lib/admission-gate.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { postingKey } from './url-key.mjs';
+import { canonicalJobKey } from './url-key.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { resolveColumns, parseTrackerRow, isHeaderRow, isSeparatorRow } from './tracker-parse.mjs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 // The same read resolution as set-status.mjs and every other tracker reader:
 // CAREER_OPS_TRACKER, then data/applications.md, then the legacy root copy.
 const APPLICATIONS_PATH = resolveTrackerPath(DATA_ROOT);
-const PIPELINE_PATH = path.join(DATA_ROOT, 'data', 'pipeline.md');
+// The same resolution as scan.mjs's PIPELINE_PATH, so the CAREER_OPS_PIPELINE
+// lane is honored by the de-dup read, the export snapshot, the write and the
+// log line alike (#6353). Passed to appendToPipeline() explicitly rather than
+// left to its default, so all four always agree on one file.
+const PIPELINE_PATH = process.env.CAREER_OPS_PIPELINE || path.join(DATA_ROOT, 'data', 'pipeline.md');
+const PIPELINE_LABEL = process.env.CAREER_OPS_PIPELINE ? PIPELINE_PATH : 'data/pipeline.md';
 
 // A misbehaving plugin's stray rejection should be attributed and not silently
 // crash the host (the engine's per-hook try/catch handles the common case; this
@@ -104,7 +111,7 @@ function trackerSnapshotRows(md) {
   return rows;
 }
 
-/** URLs already present in data/pipeline.md, for additive de-duplication. */
+/** URLs already present in the pipeline (data/pipeline.md or the CAREER_OPS_PIPELINE lane), for additive de-duplication. */
 function existingPipelineUrls() {
   const urls = new Set();
   if (!existsSync(PIPELINE_PATH)) return urls;
@@ -126,9 +133,9 @@ function loadPortalsConfig() {
 
 /** Jobs whose posting is not in the pipeline yet, one per posting. */
 export function newPipelineJobs(found, pipelineUrls) {
-  const seen = new Set([...pipelineUrls].map(postingKey));
+  const seen = new Set([...pipelineUrls].map((url) => canonicalJobKey(url) || url));
   return found.filter((j) => {
-    const key = postingKey(j.url) || j.url;
+    const key = canonicalJobKey(j.url) || j.url;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -147,7 +154,7 @@ export function newPipelineJobs(found, pipelineUrls) {
  * interview events titled "Interview with Acme") would lose every row to a
  * title filter written for job titles, so they skip those filters.
  *
- * @param {Array<object>} found - Sanitized hook results.
+ * @param {Array<object>} found - Hook results, validated before admission.
  * @param {object} options
  * @param {string} options.id - Plugin id, recorded as the posting's source.
  * @param {boolean} [options.jobPostings] - The manifest's jobPostings flag.
@@ -156,11 +163,17 @@ export function newPipelineJobs(found, pipelineUrls) {
  * @param {object} [options.gateOptions] - Overrides for createAdmissionGate (tests).
  */
 export function admitPluginJobs(found, { id, jobPostings = false, pipelineUrls = new Set(), config = {}, gateOptions = {} }) {
+  found = found.map(sanitizeJob).filter(Boolean);
   const discoveryFilters = jobPostings
     ? { config }
     : { titleFilter: () => true, locationFilter: () => true, blacklist: new Map() };
   const gate = createAdmissionGate({ ...discoveryFilters, ...gateOptions });
-  const { admitted } = gate.partition(newPipelineJobs(found, pipelineUrls).map(j => ({ ...j, source: `plugin:${id}` })));
+  // Dedup against the pipeline entries the gate still holds as seen. A
+  // checked-off entry whose scan-history rows the recheck window released is
+  // not one of them, so it comes back through plugin ingest as it does through
+  // scan.mjs. A pending entry always is, and with no window every entry is.
+  const pinned = new Set([...pipelineUrls].filter((url) => gate.isSeen({ url })));
+  const { admitted } = gate.partition(newPipelineJobs(found, pinned).map(j => ({ ...j, source: `plugin:${id}` })));
   return { jobs: admitted, counts: gate.counts };
 }
 
@@ -260,24 +273,40 @@ async function cmdRun(args) {
   if (hook === 'ingest' || hook === 'search') {
     const payload = hook === 'search' ? positional.slice(hookArgStart).join(' ') : undefined;
     if (hook === 'search' && !payload) { console.error(`search needs a query: node plugins.mjs run ${id} search "<query>"`); process.exit(1); }
-    const results = filterResultsForId(await runHook(hook, payload, { root: ROOT, dataRoot: DATA_ROOT, dryRun, pluginId: id }), id);
-    const found = results.filter(r => r.ok && Array.isArray(r.result)).flatMap(r => r.result).map(sanitizeJob).filter(Boolean);
-    const { jobs, counts } = admitPluginJobs(found, {
+    const admissionOptions = {
       id,
       jobPostings: manifest.jobPostings,
       pipelineUrls: existingPipelineUrls(),
       config: manifest.jobPostings ? loadPortalsConfig() : {},
-    });
+    };
+    const results = filterResultsForId(await runHook(hook, payload, {
+      root: ROOT, dataRoot: DATA_ROOT, dryRun, pluginId: id,
+      admitJobs: jobs => admitPluginJobs(jobs, admissionOptions).jobs,
+    }), id);
+    exitIfPluginDidNotRun(results, id, hook);
+    const failed = results.filter(r => !r.ok);
+    if (failed.length) {
+      for (const r of failed) console.error(`${r.id} ${hook} failed: ${r.error}`);
+      process.exit(1);
+    }
+    // export and notify return a non-array on success. Only ingest and search promise Job[].
+    const notJobs = results.filter(r => !Array.isArray(r.result));
+    if (notJobs.length) {
+      for (const r of notJobs) console.error(`${r.id} ${hook} failed: expected an array of jobs`);
+      process.exit(1);
+    }
+    const found = results.filter(r => r.ok && Array.isArray(r.result)).flatMap(r => r.result).map(sanitizeJob).filter(Boolean);
+    const { jobs, counts } = admitPluginJobs(found, admissionOptions);
     const skipped = formatSkipCounts(counts);
     console.log(`${id} ${hook}: ${found.length} found, ${jobs.length} new${skipped ? ` (skipped: ${skipped})` : ''}.`);
     if (dryRun) { jobs.slice(0, 20).forEach(j => console.log(`  • ${j.title} — ${j.url}`)); console.log('(--dry-run: pipeline not written)'); return; }
     if (jobs.length) {
-      await appendToPipeline(jobs);
+      await appendToPipeline(jobs, { pipelinePath: PIPELINE_PATH });
       // Recorded so the next ingest, and every scanner, sees these as known.
       // Only postings: an interview event in scan-history would read as a
       // scanned job everywhere scan-history is counted.
       if (manifest.jobPostings) await appendToScanHistory(jobs, localToday(), 'added');
-      console.log(`→ Appended ${jobs.length} to data/pipeline.md. Run /career-ops pipeline to evaluate.`);
+      console.log(`→ Appended ${jobs.length} to ${PIPELINE_LABEL}. Run /career-ops pipeline to evaluate.`);
     }
     return;
   }
@@ -290,19 +319,43 @@ async function cmdRun(args) {
     const rowCount = snapshot.applications.length;
     const timeoutMs = Math.min(120_000, Math.max(15_000, rowCount * 3_000));
     const results = filterResultsForId(await runHook('export', snapshot, { root: ROOT, dataRoot: DATA_ROOT, dryRun, timeoutMs, pluginId: id }), id);
+    exitIfPluginDidNotRun(results, id, 'export');
+    let failed = false;
     for (const r of results) {
       if (r.ok) console.log(`${r.id} export: pushed ${r.result?.pushed ?? 0} record(s).`);
-      else console.log(`${r.id} export: failed — ${r.error}`);
+      else {
+        console.error(`${r.id} export failed: ${r.error}`);
+        failed = true;
+      }
     }
+    if (failed) process.exit(1);
     return;
   }
 
   if (hook === 'notify') {
     const message = positional.slice(hookArgStart).join(' ') || '(career-ops notification)';
     const results = filterResultsForId(await runHook('notify', { message }, { root: ROOT, dataRoot: DATA_ROOT, dryRun, pluginId: id }), id);
-    for (const r of results) console.log(r.ok ? `${r.id} notify: sent.` : `${r.id} notify: failed — ${r.error}`);
+    exitIfPluginDidNotRun(results, id, 'notify');
+    let failed = false;
+    for (const r of results) {
+      if (r.ok) console.log(`${r.id} notify: sent.`);
+      else {
+        console.error(`${r.id} notify failed: ${r.error}`);
+        failed = true;
+      }
+    }
+    if (failed) process.exit(1);
     return;
   }
+}
+
+// An empty result list means the selected plugin never ran. The integrity
+// gate and a failed import already printed why. A hook that ran and returned
+// no jobs is a one-element ok result, not an empty list.
+function exitIfPluginDidNotRun(results, id, hook) {
+  if (results.length > 0) return;
+  console.error(`${id} ${hook} did not run.`);
+  process.exit(1);
 }
 
 function findManifest(id) {
@@ -420,12 +473,157 @@ function readPluginConfigListError(root) {
 // the user's other plugins or non-secret settings).
 export function setPluginEnabled(root, id, on, settings) {
   const file = path.join(root, 'config', 'plugins.yml');
-  const cfg = parsePluginConfig(existsSync(file) ? readFileSync(file, 'utf8') : null, file);
+  // existsSync is false for ELOOP and EACCES as well as a missing file.
+  // Read the path and keep every error except ENOENT, so a long symlink
+  // chain is not replaced with an empty configuration.
+  let raw = null;
+  try {
+    raw = readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  const cfg = parsePluginConfig(raw, file);
   if (!cfg.plugins || typeof cfg.plugins !== 'object') cfg.plugins = {};
   const prev = (cfg.plugins[id] && typeof cfg.plugins[id] === 'object') ? cfg.plugins[id] : {};
   cfg.plugins[id] = { ...prev, ...(settings || {}), enabled: on };
   mkdirSync(path.join(root, 'config'), { recursive: true });
-  writeFileSync(file, '# career-ops plugin activation — see config/plugins.example.yml\n' + yaml.dump(cfg), 'utf8');
+  const text = '# career-ops plugin activation — see config/plugins.example.yml\n' + yaml.dump(cfg);
+  // Node's default mode is 0o666, and the mode passed to writeFileSync is
+  // still narrowed by the umask. chmod restores the exact bits, so a 0640
+  // config stays 0640 after the rename.
+  const dest = resolvedConfigFile(file);
+  let mode;
+  try {
+    mode = statSync(dest).mode & 0o777;
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  const tmp = path.join(path.dirname(dest), `.plugins.yml.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(tmp, text, mode == null ? 'utf8' : { encoding: 'utf8', mode });
+    if (mode != null) chmodSync(tmp, mode);
+    renameSyncWithRetry(tmp, dest);
+  } catch (err) {
+    try { rmSync(tmp, { force: true }); } catch {}
+    throw err;
+  }
+}
+
+/**
+ * The file rename publishes onto. A symlink stays a symlink: follow the whole
+ * chain and rename onto the last file, even when that file is not there yet.
+ * Directory links are resolved before "..", including ".." inside the link
+ * target, so the save hits the same file the reader loads. A cycle stops
+ * the walk so an intermediate link is not replaced.
+ *
+ * @param {string} file
+ * @returns {string}
+ */
+function resolvedConfigFile(file) {
+  const seen = new Set();
+  let current = path.resolve(file);
+  for (;;) {
+    if (seen.has(current)) return current;
+    seen.add(current);
+    let link;
+    try {
+      if (!lstatSync(current).isSymbolicLink()) return current;
+      link = readlinkSync(current);
+    } catch (err) {
+      if (err?.code === 'ENOENT') return current;
+      throw err;
+    }
+    current = resolveLinkTarget(path.dirname(current), link);
+  }
+}
+
+/**
+ * Walk one symlink target in filesystem order. ".." is applied after a
+ * directory link, and a missing final file stays a missing final file.
+ * A missing or non-directory step fails the save instead of picking another file.
+ *
+ * @param {string} parentDir
+ * @param {string} link
+ * @param {Set<string>} expanding
+ * @param {boolean} [intermediate] true when this link is a step, not the final file
+ * @returns {string}
+ */
+function resolveLinkTarget(parentDir, link, expanding = new Set(), intermediate = false) {
+  let base = parentDir;
+  try {
+    base = realpathSync(parentDir);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  const root = path.parse(path.isAbsolute(link) ? link : base).root;
+  let current = path.isAbsolute(link) ? root : base;
+  const body = path.isAbsolute(link) ? link.slice(root.length) : link;
+  // On POSIX a backslash is a filename character. Windows accepts both separators.
+  const separators = path.sep === '\\' ? /[/\\]/ : /\//;
+  // Keep ".". Dropping it turns "regular/." into "regular" and the save
+  // overwrites that file. A dot after a non-directory fails below.
+  const segments = body.split(separators).filter((seg) => seg !== '');
+  // "regular/" is a directory lookup. Splitting drops the empty tail, so
+  // remember the separator and do not treat a file as the final name.
+  const directoryRequired = body.endsWith('/') || (path.sep === '\\' && body.endsWith('\\'));
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (seg === '..') {
+      current = path.dirname(current);
+      continue;
+    }
+    const next = path.join(current, seg);
+    const last = i === segments.length - 1;
+    let st;
+    try {
+      st = lstatSync(next);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+      // A missing final file is created. A missing step in the middle is ENOENT,
+      // the same as the reader, so "missing/../target.yml" does not pick another file.
+      if (!last || directoryRequired) throw Object.assign(new Error(`missing path component: ${next}`), { code: 'ENOENT' });
+      return next;
+    }
+    if (!last && st.isSymbolicLink()) {
+      if (expanding.has(next)) throw Object.assign(new Error(`symlink cycle: ${next}`), { code: 'ELOOP' });
+      expanding.add(next);
+      try {
+        current = resolveLinkTarget(path.dirname(next), readlinkSync(next), expanding, true);
+        try {
+          current = realpathSync(current);
+        } catch (err) {
+          if (err?.code !== 'ENOENT') throw err;
+          throw Object.assign(new Error(`dangling link: ${current}`), { code: 'ENOENT' });
+        }
+      } finally {
+        expanding.delete(next);
+      }
+      if (!lstatSync(current).isDirectory()) {
+        throw Object.assign(new Error(`not a directory: ${current}`), { code: 'ENOTDIR' });
+      }
+      continue;
+    }
+    if (!last && !st.isDirectory()) {
+      throw Object.assign(new Error(`not a directory: ${next}`), { code: 'ENOTDIR' });
+    }
+    current = next;
+  }
+  if (!directoryRequired) return current;
+  let st;
+  try {
+    st = lstatSync(current);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+    throw Object.assign(new Error(`missing path component: ${current}`), { code: 'ENOENT' });
+  }
+  const probe = st.isSymbolicLink() ? realpathSync(current) : current;
+  if (!lstatSync(probe).isDirectory()) {
+    throw Object.assign(new Error(`not a directory: ${current}`), { code: 'ENOTDIR' });
+  }
+  // alias -> "nested/" is a directory the rest of the path still walks.
+  // plugins.yml -> "nested/" is the destination, and that stays EISDIR.
+  if (intermediate) return current;
+  throw Object.assign(new Error(`directory: ${current}`), { code: 'EISDIR' });
 }
 
 const setEnabled = (id, on, settings) => setPluginEnabled(DATA_ROOT, id, on, settings);
@@ -547,6 +745,15 @@ function cmdRemove(args) {
   if (!resolved.manifest) { console.error(resolved.message); process.exit(1); }
   const id = resolved.manifest.id;
   if (!ID_RE.test(id)) { console.error(`✗ Invalid plugin id ${JSON.stringify(id)} (need ^[a-z0-9][a-z0-9-]*$)`); process.exit(1); }
+  // A torn lock throws from removeLockEntry. Checking it after the directory
+  // is gone skips the disable step and reports failure for a plugin that is
+  // already deleted.
+  try {
+    readLockForUpdate(ROOT);
+  } catch (err) {
+    console.error(`✗ ${err.message}`);
+    process.exit(1);
+  }
   const dir = path.join(ROOT, 'plugins.local', id);
   if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
   removeLockEntry(ROOT, id);
@@ -605,6 +812,7 @@ async function cmdAdd(args) {
     consent: consentSurface(installed.manifest),
   });
   console.log(`✓ Installed plugins.local/${installed.id}  (${approved ? '✓ approved' : '❓ unverified'}, pinned ${String(useSha).slice(0, 7)})`);
+  for (const w of installed.warnings) console.log(`⚠ ${w}`);
   console.log(capabilityCard(installed.manifest, approved ? 'approved' : 'unverified'));
   if (confirm) { setEnabled(installed.id, true); console.log(`\n✅ Enabled.${installed.manifest.requiredEnv.length ? ' Add keys to .env: ' + installed.manifest.requiredEnv.join(', ') : ''}`); }
   else console.log(`\n  To enable it (grants the above), run:  node plugins.mjs enable ${installed.id} --confirm`);
@@ -686,7 +894,7 @@ async function main() {
 
 // Named exports for the test suite — not part of the CLI API.
 export const _testPaths = Object.freeze({ APPLICATIONS_PATH, PIPELINE_PATH });
-export { buildSnapshot as _testBuildSnapshot };
+export { buildSnapshot as _testBuildSnapshot, existingPipelineUrls as _testExistingPipelineUrls };
 
 if (isMainModule(import.meta.url)) {
   main().catch(err => { console.error('Fatal:', err.message); process.exit(1); });
