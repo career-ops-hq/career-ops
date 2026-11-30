@@ -790,12 +790,20 @@ test('cv-templates.mjs --help --bogus still errors', () => {
 });
 
 test('cv-templates.mjs reads --format tex the same as --format=tex', () => {
-  const spaced = runScript('cv-templates.mjs', 'resolve', 'cv', '--format', 'tex');
-  const joined = runScript('cv-templates.mjs', 'resolve', 'cv', '--format=tex');
-  assert.equal(joined.status, 0, describeSpawn(joined, 'resolve --format=tex failed'));
-  assert.equal(spaced.status, 0, describeSpawn(spaced, 'resolve --format tex failed'));
-  assert.match(joined.stdout.trim(), /\.tex$/);
-  assert.equal(spaced.stdout, joined.stdout, '`tex` was read as a template name');
+  // An empty data root: no user templates and no profile can change which
+  // file resolves, so only the flag form differs between the two runs.
+  const root = mkdtempSync(join(tmpdir(), 'co-cv-templates-format-'));
+  const env = { CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: '' };
+  try {
+    const spaced = runScriptWithEnv(env, 'cv-templates.mjs', 'resolve', 'cv', '--format', 'tex');
+    const joined = runScriptWithEnv(env, 'cv-templates.mjs', 'resolve', 'cv', '--format=tex');
+    assert.equal(joined.status, 0, describeSpawn(joined, 'resolve --format=tex failed'));
+    assert.equal(spaced.status, 0, describeSpawn(spaced, 'resolve --format tex failed'));
+    assert.match(joined.stdout.trim(), /\.tex$/);
+    assert.equal(spaced.stdout, joined.stdout, '`tex` was read as a template name');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('cv-templates.mjs rejects --format with no value', () => {
