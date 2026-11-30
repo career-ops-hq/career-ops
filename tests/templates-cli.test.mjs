@@ -384,6 +384,27 @@ test('available and list answer with a zero exit against a scratch root', async 
   assert.ok(e.out.some((l) => /demo/.test(l)), e.out.join('\n'));
 });
 
+test('templates.lock lives under lockRoot while the pack files stay under root', async () => {
+  const e = addEnv();
+  const data = mk('tpl-data-');
+  assert.equal(await runCommand(e.r, 'add', ['demo'], { clone: e.clone, log: e.log, lockRoot: data }), 0);
+  assert.equal(existsSync(join(e.r, 'templates', 'demo', 'cv-template.plain.html')), true);
+  assert.equal(existsSync(join(e.r, 'templates.lock')), false);
+  assert.equal(readLock(data).packs.demo.sha, SHA);
+  assert.deepEqual(installedPacks(e.r, { lockRoot: data }).map((p) => [p.id, p.modified]), [['demo', []]]);
+  assert.equal(await runCommand(e.r, 'remove', ['demo'], { log: e.log, lockRoot: data }), 0);
+  assert.equal(existsSync(join(e.r, 'templates', 'demo', 'cv-template.plain.html')), false);
+  assert.deepEqual(readLock(data).packs, {});
+});
+
+test('the CLI reads templates.lock from the data root (CAREER_OPS_ROOT)', () => {
+  const data = mk('tpl-data-');
+  writeFileSync(join(data, 'templates.lock'), JSON.stringify({ lockfileVersion: 1, packs: { 'from-data-root': { version: '1.0.0', sha: SHA, source: 'registry', files: {} } } }));
+  const r = spawnSync('node', ['templates.mjs', 'list'], { cwd: ROOT, encoding: 'utf-8', env: { ...process.env, CAREER_OPS_ROOT: data } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /from-data-root/);
+});
+
 test('a corrupt templates.lock is reported and never overwritten', () => {
   const r = root();
   writeFileSync(join(r, 'templates.lock'), '{ "packs": { "keep": ');

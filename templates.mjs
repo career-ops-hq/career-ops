@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadRegistry } from './lib/templates-registry.mjs';
 import { installPack, installedPacks, removePack } from './lib/templates-install.mjs';
+import { getCareerOpsRoot } from './path-resolver.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -41,8 +42,8 @@ function parseArgs(args, allowed) {
   return { positional, flags, sha };
 }
 
-function cmdList(root, log) {
-  const packs = installedPacks(root);
+function cmdList(root, log, lockRoot) {
+  const packs = installedPacks(root, { lockRoot });
   if (!packs.length) { log.log('No template packs installed.'); return 0; }
   for (const p of packs) {
     const flag = p.modified.length ? `  ⚠️ ${p.modified.length} file(s) changed since install` : '';
@@ -51,17 +52,17 @@ function cmdList(root, log) {
   return 0;
 }
 
-function cmdAvailable(root, log) {
+function cmdAvailable(root, log, lockRoot) {
   const reg = loadRegistry(root).packs;
   if (!reg.length) { log.log('No packs in the registry yet.'); return 0; }
-  const have = new Set(installedPacks(root).map((p) => p.id));
+  const have = new Set(installedPacks(root, { lockRoot }).map((p) => p.id));
   for (const e of reg) {
     log.log(`${e.id.padEnd(20)} v${e.version}  ${e.themes} theme(s)  ${e.kind.join('+')}  ats=${e.ats}  ${e.sha.slice(0, 10)}${have.has(e.id) ? '  ✓ installed' : ''}`);
   }
   return 0;
 }
 
-async function cmdAdd(root, args, { clone, log }) {
+async function cmdAdd(root, args, { clone, log, lockRoot }) {
   const parsed = parseArgs(args, ['--sha', '--confirm', '--force']);
   if ('error' in parsed) { log.error(`${parsed.error}\n${USAGE}`); return 2; }
   const { positional, flags, sha } = parsed;
@@ -71,14 +72,14 @@ async function cmdAdd(root, args, { clone, log }) {
   let result;
   if (registered) {
     if (sha) { log.error('--sha applies to an unregistered owner/repo; a registered pack installs at its pinned commit.'); return 2; }
-    result = installPack(root, { entry: registered, clone, force: flags.has('--force') });
+    result = installPack(root, { entry: registered, clone, force: flags.has('--force'), lockRoot });
   } else if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(target) || target.startsWith('https://')) {
     if (!sha || !flags.has('--confirm')) {
       log.error(`"${target}" is not in the registry. To install it as unverified, pass --sha <40-hex commit> --confirm after reading its templates.`);
       return 2;
     }
     const repoUrl = target.startsWith('https://') ? target : `https://github.com/${target}`;
-    result = installPack(root, { repoUrl, sha, clone, force: flags.has('--force') });
+    result = installPack(root, { repoUrl, sha, clone, force: flags.has('--force'), lockRoot });
   } else {
     log.error(`No registered pack "${target}". Run \`node templates.mjs available\`.`);
     return 1;
@@ -87,12 +88,12 @@ async function cmdAdd(root, args, { clone, log }) {
   return 0;
 }
 
-function cmdRemove(root, args, { log }) {
+function cmdRemove(root, args, { log, lockRoot }) {
   const parsed = parseArgs(args, ['--force']);
   if ('error' in parsed) { log.error(`${parsed.error}\n${USAGE}`); return 2; }
   const id = parsed.positional[0];
   if (!id || parsed.positional.length > 1) { log.error(USAGE); return 2; }
-  const res = removePack(root, id, { force: parsed.flags.has('--force') });
+  const res = removePack(root, id, { force: parsed.flags.has('--force'), lockRoot });
   log.log(`✓ removed ${res.id}: ${res.removed.length} file(s)`);
   return 0;
 }
@@ -100,17 +101,18 @@ function cmdRemove(root, args, { log }) {
 /**
  * Run one command against `root` and return the exit code. `clone` and `log`
  * are injectable so tests can drive the same path the CLI takes, without the
- * network.
+ * network. Packs install under `root`, where cv-templates.mjs discovers them;
+ * templates.lock is user-layer state and lives under `lockRoot`, the data root.
  */
-export async function runCommand(root, cmd, args, { clone = null, log = console } = {}) {
+export async function runCommand(root, cmd, args, { clone = null, log = console, lockRoot = root } = {}) {
   switch (cmd) {
-    case 'list': case undefined: return cmdList(root, log);
-    case 'available': return cmdAvailable(root, log);
+    case 'list': case undefined: return cmdList(root, log, lockRoot);
+    case 'available': return cmdAvailable(root, log, lockRoot);
     case 'add': {
       const cloneFn = clone || (await import('./plugin-install.mjs')).safeClone;
-      return cmdAdd(root, args, { clone: cloneFn, log });
+      return cmdAdd(root, args, { clone: cloneFn, log, lockRoot });
     }
-    case 'remove': return cmdRemove(root, args, { log });
+    case 'remove': return cmdRemove(root, args, { log, lockRoot });
     default: log.error(USAGE); return 2;
   }
 }
@@ -119,7 +121,7 @@ if (isMainModule(import.meta.url)) {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === '--help' || cmd === '-h') { process.stdout.write(`${USAGE}\n`); process.exit(0); }
   try {
-    process.exit(await runCommand(ROOT, cmd, rest));
+    process.exit(await runCommand(ROOT, cmd, rest, { lockRoot: getCareerOpsRoot() }));
   } catch (err) {
     console.error(`✗ ${err.message}`);
     process.exit(1);
