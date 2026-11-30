@@ -122,7 +122,8 @@ function toEpochMs(value) {
 function usableBoardJobs(json, entry) {
   if (json && Array.isArray(json.jobs)) {
     return json.jobs.filter(/** @param {any} job */ job => (
-      typeof job?.absolute_url === 'string' && job.absolute_url.trim() !== ''
+      typeof job?.title === 'string' && job.title.trim() !== ''
+      && typeof job.absolute_url === 'string' && job.absolute_url.trim() !== ''
     ));
   }
   const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : json === null ? 'null' : typeof json;
@@ -282,7 +283,7 @@ export default {
     listUrl.searchParams.delete('content');
     const json = /** @type {any} */ (await ctx.fetchJson(assertGreenhouseUrl(listUrl.href), { redirect: 'error' }));
     return usableBoardJobs(json, entry)
-      .map(/** @param {any} j */ j => ({ title: j.title || '', url: j.absolute_url, postedAt: toEpochMs(j.first_published) }));
+      .map(/** @param {any} j */ j => ({ title: j.title, url: j.absolute_url, postedAt: toEpochMs(j.first_published) }));
   },
 
   async fetch(entry, ctx) {
@@ -329,7 +330,7 @@ export default {
         // visa, country eligibility) cannot judge these postings. Say so.
         if (!probing) console.warn(`[greenhouse] ${entry.name}: board too large for content=true; read without descriptions, so description-based filters (content_filter, visa, country eligibility) cannot judge these postings.${fetchDetails ? '' : ' Set greenhouse.fetchDetails: true on this entry to fetch bodies for title-matched postings.'}`);
       } else {
-        const wanted = usable.filter(/** @param {any} j */ j => j.id != null && titleWanted(j.title || ''));
+        const wanted = usable.filter(/** @param {any} j */ j => j.id != null && titleWanted(j.title));
         const candidates = wanted.slice(0, detailLimit);
         let attempted = 0;
         let filled = 0;
@@ -401,7 +402,7 @@ export default {
       const locations = [...new Set(places)];
       const description = contentToText(j.content);
       return {
-        title: j.title || '',
+        title: j.title,
         url: j.absolute_url,
         company: entry.name,
         listingIdentity: boardSlug && (typeof j.id === 'string' || (typeof j.id === 'number' && Number.isSafeInteger(j.id)))
