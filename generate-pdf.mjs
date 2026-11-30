@@ -1453,16 +1453,23 @@ export async function measurePageFill(page, format) {
     await page.setViewportSize({ width, height: Math.round(height) });
     const bottom = await page.evaluate(() => {
       let max = 0;
+      // Hidden content keeps its layout boxes but does not print. checkVisibility()
+      // reads the element's own computed visibility, so a visible child of a
+      // hidden parent still counts.
+      const shown = (el) => el && (typeof el.checkVisibility === 'function'
+        ? el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+        : getComputedStyle(el).visibility === 'visible');
       const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
       const range = document.createRange();
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (!node.textContent.trim()) continue;
+        if (!node.textContent.trim() || !shown(node.parentElement)) continue;
         range.selectNodeContents(node);
         for (const rect of range.getClientRects()) {
           if (rect.width > 0 && rect.height > 0) max = Math.max(max, rect.bottom);
         }
       }
       for (const el of document.querySelectorAll('img, svg, canvas')) {
+        if (!shown(el)) continue;
         const rect = el.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0) max = Math.max(max, rect.bottom);
       }
