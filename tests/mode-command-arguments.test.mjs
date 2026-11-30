@@ -56,6 +56,7 @@ const MUST_CARRY = {
     'modes/apply.md', 'modes/latex.md', 'modes/pdf.md', 'modes/text.md',
     ...LOCALIZED_PRECHECK.map(f => `modes/${f}`),
   ],
+  'cv-title-check.mjs': ['modes/pdf.md'],
 };
 // The mode that defines each command; every other carrier copies it byte for byte.
 const CANONICAL_SOURCE = {
@@ -63,6 +64,7 @@ const CANONICAL_SOURCE = {
   'archive-posting.mjs': 'modes/oferta.md',
   'keyword-match.mjs': 'modes/oferta.md',
   'precheck-duplicate.mjs': 'modes/pdf.md',
+  'cv-title-check.mjs': 'modes/pdf.md',
 };
 
 const read = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -139,6 +141,10 @@ for (const [line, unsafe] of FIXTURES) {
   if (Boolean(unsafeCommand(line)) === unsafe) pass(`${unsafe ? 'flags' : 'allows'}: ${line}`);
   else fail(`unsafeCommand should ${unsafe ? 'flag' : 'allow'}: ${line}`);
 }
+
+// The archetype is posting text, so no mode shows it inside a quoted shell argument.
+if (/cv-title-check\.mjs --archetype\s+["'$<{]/.test(read('modes/pdf.md'))) fail('modes/pdf.md puts the archetype on a cv-title-check command line');
+else pass('modes/pdf.md keeps the archetype off the cv-title-check command line');
 
 for (const rel of scannedFiles()) {
   const text = read(rel);
@@ -355,6 +361,28 @@ if (!['posix', 'git-bash', 'path'].includes(bashSource())) {
       r = runCommand('precheck-duplicate.mjs', values);
       if (r.status === 1 && r.argv === null && !pwned() && r.stderr.startsWith('precheck-duplicate: ')) pass(`duplicate-check command refuses ${label} before the script starts`);
       else fail(`duplicate-check command did not refuse ${label}: status ${r.status}, argv ${JSON.stringify(r.argv)}, pwned ${pwned()}, stderr ${r.stderr}`);
+    }
+
+    // The evaluated archetype can come from the posting (#6792).
+    const hostileArchetype = "Backend $(touch pwned17) `touch pwned18`; \"Lead\" | cat $HOME";
+    r = runCommand('cv-title-check.mjs', { archetype: hostileArchetype });
+    if (r.status === 0 && JSON.stringify(r.argv) === JSON.stringify([`--archetype=${hostileArchetype}`, '--summary']) && !pwned()) {
+      pass('title-check command passes a hostile archetype as one argument, unevaluated');
+    } else {
+      fail(`title-check command mangled or evaluated the archetype: status ${r.status}, argv ${JSON.stringify(r.argv)}, pwned ${pwned()}, stderr ${r.stderr}`);
+    }
+
+    const badTitleCheck = [
+      [{}, 'a missing archetype'],
+      [{ archetype: '   ' }, 'a blank archetype'],
+      [{ archetype: 42 }, 'a non-string archetype'],
+      [null, 'a JSON null'],
+      [[{ archetype: 'Backend' }], 'a JSON array'],
+    ];
+    for (const [values, label] of badTitleCheck) {
+      r = runCommand('cv-title-check.mjs', values);
+      if (r.status === 1 && r.argv === null && !pwned() && r.stderr.startsWith('cv-title-check: ')) pass(`title-check command refuses ${label} before the script starts`);
+      else fail(`title-check command did not refuse ${label}: status ${r.status}, argv ${JSON.stringify(r.argv)}, pwned ${pwned()}, stderr ${r.stderr}`);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
