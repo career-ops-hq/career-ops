@@ -185,7 +185,7 @@ try {
       },
       {
         id: 102,
-        // no title → '' ; no location → '' ; no first_published → postedAt undefined
+        title: 'Undated Role',
         absolute_url: 'https://job-boards.greenhouse.io/acme/jobs/102',
       },
       { id: 103, title: 'Ghost Role' },                                    // no absolute_url — dropped
@@ -236,8 +236,8 @@ try {
     pass('greenhouse.fetch() emits locations for a single location and omits it when empty');
   else fail(`greenhouse.fetch() locations row 0 = ${JSON.stringify(fetched[0]?.locations)}, row 1 = ${JSON.stringify(fetched[1]?.locations)}`);
 
-  if (fetched[1]?.title === '' && fetched[1]?.location === '' && fetched[1]?.postedAt === undefined)
-    pass('greenhouse.fetch() defaults missing title/location to "" and omits postedAt when first_published is absent');
+  if (fetched[1]?.title === 'Undated Role' && fetched[1]?.location === '' && fetched[1]?.postedAt === undefined)
+    pass('greenhouse.fetch() defaults a missing location to "" and omits postedAt when first_published is absent');
   else fail(`greenhouse.fetch() row 1 = ${JSON.stringify(fetched[1])}`);
 
   if (fetched[2]?.postedAt === undefined)

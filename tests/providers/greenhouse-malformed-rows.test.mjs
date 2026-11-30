@@ -21,7 +21,16 @@ for (const method of ['fetch', 'fetchListing']) {
   test(`greenhouse ${method} keeps usable jobs among malformed rows`, async () => {
     const jobs = await greenhouse[method](entry, {
       fetchJson: async () => ({
-        jobs: [null, valid, false, { absolute_url: {} }, undated],
+        jobs: [
+          null,
+          valid,
+          false,
+          { title: 'Bad URL', absolute_url: {} },
+          { absolute_url: 'https://job-boards.greenhouse.io/example/jobs/3' },
+          { title: {}, absolute_url: 'https://job-boards.greenhouse.io/example/jobs/4' },
+          { title: ' \t ', absolute_url: 'https://job-boards.greenhouse.io/example/jobs/5' },
+          undated,
+        ],
       }),
     });
 
