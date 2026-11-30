@@ -27,9 +27,9 @@ const CV = `# Jane Doe
 - Built an NLP pipeline with 94% accuracy
 `;
 
-function workspace(variants = {}) {
+function workspace(variants = {}, cv = CV) {
   const root = mkdtempSync(join(tmpdir(), 'co-variants-'));
-  writeFileSync(join(root, 'cv.md'), CV);
+  writeFileSync(join(root, 'cv.md'), cv);
   mkdirSync(join(root, 'data', 'cv-variants'), { recursive: true });
   mkdirSync(join(root, 'config'), { recursive: true });
   for (const [file, text] of Object.entries(variants)) writeFileSync(join(root, 'data', 'cv-variants', file), text);
@@ -258,6 +258,24 @@ test('a bullet moved under another employer is an attribution problem (#6792)', 
   assert.ok(attr, JSON.stringify(problems));
   assert.match(attr.detail, /Acme Corp/);
   assert.match(attr.detail, /Beta Ltd/);
+});
+
+test('a reworded bullet moved under another employer is an attribution problem (#6792)', () => {
+  const moved = OMIT_AND_REORDER.replace('- Led a team of 3 engineers', '- Led a team of 3 engineers\n- Built a NLP pipeline with 94% accuracy');
+  const attr = checkVariant('a', { root: workspace({ 'a.md': moved }) }).problems.find((p) => p.type === 'attribution');
+  assert.ok(attr);
+  assert.match(attr.detail, /Beta Ltd/);
+});
+
+test('a reworded bullet under its own employer is not an attribution problem (#6792)', () => {
+  const own = OMIT_AND_REORDER.replace('Built an NLP pipeline with 94% accuracy', 'Built a NLP pipeline with 94% accuracy');
+  assert.deepEqual(checkVariant('a', { root: workspace({ 'a.md': own }) }).problems.filter((p) => p.type === 'attribution'), []);
+});
+
+test('a similar bullet that cv.md also has under the variant\'s own employer is not a move (#6792)', () => {
+  const cv = CV.replace('- Led a team of 3 engineers', '- Led a team of 3 engineers\n- Built an NLP pipeline with 94% accuracy and docs');
+  const moved = OMIT_AND_REORDER.replace('- Led a team of 3 engineers', '- Led a team of 3 engineers\n- Built a NLP pipeline with 94% accuracy and docs');
+  assert.deepEqual(checkVariant('a', { root: workspace({ 'a.md': moved }, cv) }).problems.filter((p) => p.type === 'attribution'), []);
 });
 
 test('a condensed variant with its own bullets has no attribution problem (#6792)', () => {
