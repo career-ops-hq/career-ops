@@ -61,8 +61,16 @@ test('a bullet moved under another employer is reported in a variant run (#6792)
   const cv = `${CV}\n### Beta Ltd -- Remote\n\n**Engineer**\n2018-2020\n\n- Built an NLP pipeline with 94% accuracy\n`;
   const moved = `${CV}- Built an NLP pipeline with 94% accuracy\n`;
   const r = run(['--variant', 'a', '--summary'], { 'a.md': moved }, cv);
-  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.status, 1, r.stdout);
   assert.match(r.stdout, /under Beta Ltd in cv\.md/);
+});
+
+test('a reworded bullet moved under another employer fails the check (#6792)', () => {
+  const cv = `${CV}\n### Beta Ltd -- Remote\n\n**Engineer**\n2018-2020\n\n- Built an NLP pipeline with 94% accuracy\n`;
+  const moved = `${CV}- Built a NLP pipeline with 94% accuracy\n`;
+  const r = run(['--variant', 'a', '--summary'], { 'a.md': moved }, cv);
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /Beta Ltd/);
 });
 
 // --archetype (#6792): the variant comes from cv.variants in config/profile.yml.
