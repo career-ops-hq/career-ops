@@ -107,7 +107,7 @@ hermes chat -q "<prompt>" --oneshot -Q --no-restore-cwd
 
 This returns one plain-text answer without resuming an unrelated session. The worker inherits Hermes's configured tools, approvals, memory, and project-context rules. Career-ops has no verified per-worker permission adapter for Hermes, so it applies no additional tool or approval restrictions.
 
-The web UI allows Hermes for evaluation, research, CV drafting, and cover-letter drafting. The evaluation worker returns its report in the reply, and the web backend saves it. The web UI rejects Hermes for write-capable workers such as portal repair. Batch ranking rejects `--cli hermes`. Do not use Hermes for unattended mutation workflows.
+The web UI allows Hermes for evaluation, research, CV drafting, and cover-letter drafting. The evaluation worker returns its report in the reply, and the web backend saves it. The web UI refuses Hermes for any worker whose capability record declares `writes: true`, such as portal repair. That is a check on the declared capability, not a limit on the workers it allows: those still run with Hermes's configured tools. Batch ranking rejects `--cli hermes`. Do not use Hermes for unattended mutation workflows.
 
 The interactive workflow remains available for tasks that benefit from session continuity.
 
