@@ -1,0 +1,160 @@
+// tests/websearch-queries.test.mjs — `scan.mjs --search-queries` executor.
+// Offline: the claude runner is injected; no process is spawned.
+import { pass, fail, warn, ROOT } from './helpers.mjs';
+import { join } from 'path';
+import { pathToFileURL } from 'url';
+import { existsSync, readFileSync } from 'fs';
+
+console.log('\nwebsearch-queries — headless search_queries executor');
+
+// lib/websearch-queries.mjs imports web/src/lib, so the suite needs web/.
+if (!existsSync(join(ROOT, 'web', 'src'))) {
+  warn('web/ not present in this checkout — skipping the websearch-queries checks');
+} else {
+  const m = await import(pathToFileURL(join(ROOT, 'lib/websearch-queries.mjs')).href);
+  const { argValue, toolNames } = await import(pathToFileURL(join(ROOT, 'web/src/lib/claude-invocation.mjs')).href);
+  const check = (ok, msg, detail) => (ok ? pass(msg) : fail(`${msg}${detail === undefined ? '' : ` — ${JSON.stringify(detail)}`}`));
+
+  // searchQueryTargets
+  const targets = m.searchQueryTargets({
+    search_queries: [
+      { name: 'Lever Platform', query: 'site:jobs.lever.co "Platform"', enabled: true },
+      { name: 'Off', query: 'x', enabled: false },
+      { name: 'Empty', query: '   ' },
+      { query: 'no name query' },
+      null,
+    ],
+  });
+  check(targets.length === 2, 'searchQueryTargets keeps enabled, non-empty queries only', targets);
+  check(targets[0].name === 'search: Lever Platform' && targets[0].query === 'site:jobs.lever.co "Platform"', 'target name is prefixed, query verbatim', targets[0]);
+  check(targets[1].searchName === 'no name query', 'an unnamed query is named by its query text', targets[1]);
+  check(m.searchQueryTargets({}).length === 0 && m.searchQueryTargets(null).length === 0, 'missing search_queries yields no targets');
+
+  // argv: WebSearch only, the rest denied by name, no MCP
+  const args = m.buildClaudeArgs('q', 'haiku');
+  const allowed = toolNames(argValue(args, '--allowedTools'));
+  const denied = toolNames(argValue(args, '--disallowedTools'));
+  check(allowed.length === 1 && allowed[0] === 'WebSearch', 'only WebSearch is allowed', allowed);
+  check(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'WebFetch', 'Task'].every((t) => denied.includes(t)), 'write tools, Bash, WebFetch and Task are denied by name', denied);
+  check(args.includes('--strict-mcp-config') && !args.some((a) => a.startsWith('--mcp-config')), 'no MCP server is loaded');
+  check(argValue(args, '-p').includes('q') && argValue(args, '--output-format') === 'json', 'prompt carries the query; output is json');
+  check(Number(argValue(args, '--max-turns')) <= 3, 'turns are bounded', argValue(args, '--max-turns'));
+  check(argValue(args, '--tools') === 'WebSearch', '--tools removes Read/Glob/Grep, which --allowedTools alone leaves available', argValue(args, '--tools'));
+  check(m.parseSearchResult('[{"title":"t","url":"https://www.jooble.org/jdp/1","company":"c"},{"title":"t","url":"https://jobs.lever.co/acme/1"}]',
+    { skipUrl: (u) => new URL(u).hostname.endsWith('jooble.org') }).map((j) => j.company).join() === 'acme', 'skipUrl drops aggregator hits');
+
+  // parseSearchResult
+  const parsed = m.parseSearchResult(`Here you go:
+[
+  {"title":"Director, Platform","url":"https://jobs.lever.co/acme/abc","company":"","location":"Remote"},
+  {"title":"Head of Platform","url":"https://example.com/jobs/1","company":"Example Co"},
+  {"title":"No company","url":"https://example.com/jobs/2","company":""},
+  {"title":"Plain http","url":"http://jobs.lever.co/acme/x","company":"Acme"},
+  {"title":"","url":"https://jobs.lever.co/acme/y","company":"Acme"},
+  {"title":"Creds","url":"https://u:p@jobs.lever.co/acme/z","company":"Acme"},
+  {"title":"Director, Platform","url":"https://jobs.lever.co/acme/abc","company":"acme"},
+  "junk", 7
+]`);
+  check(parsed.length === 2, 'keeps only titled https postings with a company, deduped', parsed);
+  check(parsed[0].company === 'acme' && parsed[0].location === 'Remote', 'company falls back to the ATS board slug', parsed[0]);
+  check(parsed[1].company === 'Example Co', 'stated company is kept', parsed[1]);
+  check(m.parseSearchResult('no json here').length === 0 && m.parseSearchResult('[not json').length === 0 && m.parseSearchResult(undefined).length === 0, 'prose or malformed output yields no jobs');
+  const many = JSON.stringify(Array.from({ length: 40 }, (_, i) => ({ title: `t${i}`, url: `https://jobs.ashbyhq.com/co/${i}` })));
+  check(m.parseSearchResult(many).length === m.MAX_RESULTS_PER_QUERY, 'results are capped per query');
+  check(m.companyFromAtsUrl(new URL('https://boards.greenhouse.io/acme/jobs/1')) === 'acme'
+    && m.companyFromAtsUrl(new URL('https://www.indeed.com/viewjob?jk=1')) === '', 'slug fallback only for board-slug ATS hosts');
+
+  // provider fetch
+  const logs = [];
+  const okProvider = m.makeWebsearchProvider({
+    run: async (argv) => {
+      if (!argv.includes('WebSearch')) throw new Error('argv not fenced');
+      return JSON.stringify({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.0123, result: '[{"title":"Platform Manager","url":"https://jobs.ashbyhq.com/co/1"}]' });
+    },
+    log: (msg) => logs.push(msg),
+  });
+  const jobs = await okProvider.fetch(targets[0]);
+  check(jobs.length === 1 && jobs[0].company === 'co', 'fetch returns parsed jobs', jobs);
+  check(logs[0] === 'websearch "Lever Platform": 1 result(s) cost=$0.0123', 'fetch logs a per-query count line', logs);
+
+  for (const [label, out] of [
+    ['an error envelope', JSON.stringify({ subtype: 'error_max_turns', is_error: true })],
+    ['non-JSON output', 'oops'],
+  ]) {
+    const p = m.makeWebsearchProvider({ run: async () => out, log: () => {} });
+    let threw = false;
+    try { await p.fetch(targets[0]); } catch { threw = true; }
+    check(threw, `fetch throws on ${label}, so the query is recorded as an error, not empty`);
+  }
+
+  // scan.mjs wiring: flag is known and opt-in
+  const scanSrc = readFileSync(join(ROOT, 'scan.mjs'), 'utf-8');
+  check(/'--search-queries'/.test(scanSrc.slice(scanSrc.indexOf('const KNOWN_FLAGS'), scanSrc.indexOf('const VALUE_FLAGS'))), 'scan.mjs accepts --search-queries');
+  check(/if \(args\.includes\('--search-queries'\)\)/.test(scanSrc), 'search targets are added only behind --search-queries');
+
+  // End to end: a sandboxed scan.mjs with a fake claude. Every inherited
+  // CAREER_OPS_* variable is dropped so the run sees only the sandbox.
+  {
+    const { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } = await import('fs');
+    const { tmpdir } = await import('os');
+    const { execFileSync } = await import('child_process');
+    const { NODE } = await import('./helpers.mjs');
+    const HIT = 'https://jobs.lever.co/acmeco/platform-director-fixture';
+    const TRACKER = '# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n';
+    const PORTALS = `title_filter:
+  positive:
+    - "Platform"
+search_queries:
+  - name: Lever Platform
+    query: 'site:jobs.lever.co "Platform"'
+    enabled: true
+tracked_companies: []
+`;
+    const runScan = (extra) => {
+      const dir = mkdtempSync(join(tmpdir(), 'co-websearch-'));
+      try {
+        mkdirSync(join(dir, 'data'), { recursive: true });
+        writeFileSync(join(dir, 'data', 'applications.md'), TRACKER);
+        const portals = join(dir, 'portals.yml');
+        writeFileSync(portals, PORTALS);
+        const marker = join(dir, 'claude-runs.txt');
+        const childEnv = { ...process.env };
+        for (const name of Object.keys(childEnv)) if (name.toUpperCase().startsWith('CAREER_OPS_')) delete childEnv[name];
+        let out = '';
+        try {
+          out = execFileSync(NODE, [join(ROOT, 'scan.mjs'), ...extra], {
+            cwd: dir,
+            env: {
+              ...childEnv, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: portals, CO_TEST_CLAUDE_MARKER: marker,
+              CAREER_OPS_CLAUDE_BIN: join(ROOT, 'tests', 'fixtures', 'fake-claude-websearch.mjs'),
+            },
+            encoding: 'utf-8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+        } catch (err) {
+          out = `${err.stdout || ''}${err.stderr || ''}`;
+        }
+        const read = (p) => (existsSync(p) ? readFileSync(p, 'utf-8') : '');
+        return {
+          out,
+          runs: read(marker).split('\n').filter(Boolean).length,
+          pipeline: read(join(dir, 'data', 'pipeline.md')),
+          health: read(join(dir, 'data', 'portal-health.tsv')),
+        };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+
+    const off = runScan([]);
+    check(off.runs === 0 && !off.pipeline.includes(HIT), 'without --search-queries, no claude run and no search hit', off);
+
+    const on = runScan(['--search-queries']);
+    check(on.runs === 1, 'with --search-queries, one claude run per enabled query', on);
+    check(on.pipeline.includes(HIT), 'the search hit reaches pipeline.md through the normal path', on);
+    check(/\tsearch: Lever Platform\treachable/.test(on.health), 'portal-health.tsv records the query run', on.health);
+    for (const host of ['www.linkedin.com', 'www.indeed.com', 'www.glassdoor.com']) {
+      check(on.pipeline.includes(`https://${host}/`), `a ${host} search hit is kept, not dropped as an aggregator`, on.pipeline);
+    }
+  }
+}
