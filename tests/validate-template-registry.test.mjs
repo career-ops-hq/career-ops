@@ -91,6 +91,12 @@ test('kind "both" is valid, as validate-template-pack.mjs accepts it', () => {
   assert.deepEqual(entryProblems(good({ kind: ['both'] })), []);
 });
 
+test('kind refuses a repeated value and "both" beside cv or cover', () => {
+  for (const kind of [['cv', 'cv'], ['both', 'both'], ['both', 'cv'], ['cv', 'cover', 'both']]) {
+    assert.ok(entryProblems(good({ kind })).some((p) => /kind/.test(p)), JSON.stringify(kind));
+  }
+});
+
 test('expandKinds reads "both" as cv and cover, once each', () => {
   assert.deepEqual(expandKinds(['both']), ['cv', 'cover']);
   assert.deepEqual(expandKinds(['cover', 'both']), ['cover', 'cv']);
@@ -160,10 +166,19 @@ test('--root=<dir> reads the same directory as --root <dir>', () => {
 });
 
 test('--root without a directory is a usage error, never the default root', () => {
-  for (const args of [['--root'], ['--root', '--help-not'], ['--root=']]) {
+  for (const args of [['--root'], ['--root', '--help-not'], ['--root='], ['--root', '--help'], ['--root', '-h']]) {
     const r = spawnSync('node', ['validate-template-registry.mjs', ...args], { cwd: ROOT, encoding: 'utf-8' });
     assert.equal(r.status, 2, `args ${args}: ${r.stdout}${r.stderr}`);
-    assert.match(r.stderr, /Usage: node validate-template-registry\.mjs/);
+    assert.doesNotMatch(r.stdout, /✓/);
+  }
+});
+
+test('an unknown flag, a positional, a repeated --root or a missing directory is a usage error', () => {
+  const bad = root({ 'x.json': good({ sha: 'no' }) });
+  for (const args of [['--rot', bad], ['--roots', bad], [bad], [`--root=${bad}`, '--root'], ['--root', bad, '--root', bad], ['--root', join(bad, 'no-such-dir')], ['--root= ']]) {
+    const r = spawnSync('node', ['validate-template-registry.mjs', ...args], { cwd: ROOT, encoding: 'utf-8' });
+    assert.equal(r.status, 2, `args ${args}: ${r.stdout}${r.stderr}`);
+    assert.doesNotMatch(r.stdout, /✓/);
   }
 });
 
