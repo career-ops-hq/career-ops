@@ -81,6 +81,7 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { machineSummarySection } from './lib/machine-summary-section.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { parseAmount, parseAnnualCompensation, compensationPeriod, compensationCurrency } from './providers/_salary-text.mjs';
+import { homePlace, locationBanded, parsePayBands, pickPayBand } from './lib/pay-bands.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 const OBS_PATH = join(CAREER_OPS, 'data/salary-observations.tsv');
@@ -243,7 +244,10 @@ const yamlStr = (body, key) => {
 // --- Report-derived advertised observations ---
 // Extracts advertised_comp + company + role from one report's Machine Summary.
 // num/date come from the filename ({###}-{slug}-{YYYY-MM-DD}.md).
-export function reportToObservation(content, num, date) {
+// `home` is the candidate's place ({city?, state}, from homePlace()). A
+// posting that lists one range per location is read as the home band; with
+// no band for home, the amount stays unparseable and the bands are listed.
+export function reportToObservation(content, num, date, home = null) {
   const fence = machineSummarySection(content).match(FENCE_RE);
   if (!fence) return null;
   const body = fence[1];
@@ -266,12 +270,28 @@ export function reportToObservation(content, num, date) {
   // codes ("USD equivalent: 100k CAD", "USD 60-80 万人民币") are UNKNOWN too:
   // which one the parsed amount is in cannot be told from the text.
   const currencyGuess = adv ? (compensationCurrency(adv) || 'UNKNOWN') : null;
+  let parsed = parseAnnualCompensation(adv);
+  let note = 'from report Machine Summary';
+  let bands = null;
+  if (adv && parsed === null) {
+    const found = parsePayBands(adv);
+    if (locationBanded(found)) {
+      const pick = pickPayBand(found, home);
+      if (pick) {
+        parsed = { min: pick.min, max: pick.max, mid: (pick.min + pick.max) / 2 };
+        note += `, band: ${pick.label}`;
+      } else {
+        bands = found.map((b) => ({ label: b.label, min: b.min, max: b.max }));
+      }
+    }
+  }
   return {
     company, role, postingLocation,
     observation: adv === null ? null : {
       num, date, type: 'advertised', amount: adv, currency: currencyGuess,
-      source: 'jd', note: 'from report Machine Summary', parsed: parseAnnualCompensation(adv),
+      source: 'jd', note, parsed,
       period: compensationPeriod(adv), postingLocation,
+      ...(bands ? { bands } : {}),
     },
   };
 }
@@ -598,7 +618,7 @@ export function fold(observations, apps, profileDesired) {
   const currencyMismatches = [];
   const unparseable = observations
     .filter(o => o.parsed === null && o.amount && o.amount !== '?')
-    .map(o => ({ num: normalizeId(o.num), type: o.type, raw: o.amount }));
+    .map(o => ({ num: normalizeId(o.num), type: o.type, raw: o.amount, ...(o.bands ? { bands: o.bands } : {}) }));
   // pickEffective only trusts sources in TRUST[type]'s vocabulary — anything else
   // (e.g. the `recruiter_verbal` underscore typo) must be reported, not silently
   // dropped. Report-derived obs are always `jd` and profile obs `profile`, so in
@@ -1503,13 +1523,14 @@ export function mapTrackerToApps(rows, reportsByNum) {
 function readReportsByNum() {
   const reportsByNum = new Map();
   if (!existsSync(REPORTS_DIR)) return reportsByNum;
+  const home = homePlace(loadProfileLocation());
   for (const file of readdirSync(REPORTS_DIR)) {
     const m = file.match(REPORT_FILE_RE);
     if (!m) continue;
     const [, num, date] = m;
     let content;
     try { content = readFileSync(join(REPORTS_DIR, file), 'utf-8'); } catch { continue; }
-    const r = reportToObservation(content, num, date);
+    const r = reportToObservation(content, num, date, home);
     // A report with no Machine Summary is still a real application, so it
     // registers with null company/role rather than being dropped.
     reportsByNum.set(normalizeId(num), r ?? { company: null, role: null, observation: null });
@@ -1654,7 +1675,10 @@ function printSummary(result) {
   console.log('\n  Data quality:');
   if (quality.unparseable.length) {
     console.log(`  ⚠ ${quality.unparseable.length} unparseable amount${quality.unparseable.length === 1 ? '' : 's'} (excluded from all math):`);
-    for (const u of quality.unparseable) console.log(`      #${u.num} ${u.type}: "${u.raw}"`);
+    for (const u of quality.unparseable) {
+      console.log(`      #${u.num} ${u.type}: "${u.raw}"`);
+      if (u.bands) console.log(`        no band for your location; posted bands: ${u.bands.map((b) => `${b.label ?? 'unlabelled'} ${fmtVal(b.min)}-${fmtVal(b.max)}`).join('; ')}`);
+    }
   } else {
     console.log('  unparseable amounts: none');
   }
