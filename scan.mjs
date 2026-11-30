@@ -401,19 +401,14 @@ export function buildTitleFilterWithOverrides(titleFilter, overridesMap) {
   const overrides = overridesMap instanceof Map ? overridesMap : new Map();
   if (overrides.size === 0) return (title) => base(title);
 
-  const normalize = (arr) => (Array.isArray(arr) ? arr : [])
-    .filter(k => typeof k === 'string')
-    .map(k => k.trim().toLowerCase())
-    .filter(k => k.length > 0)
-    .map(compileKeyword);
-  const negative = normalize(titleFilter?.negative);
+  const negativeOnly = buildTitleFilter({ negative: titleFilter?.negative });
 
   return (title, companySlug) => {
     if (base(title)) return true;
     const extra = overrides.get(String(companySlug ?? '').trim().toLowerCase());
     if (!extra || extra.length === 0) return false;
     const lower = String(title ?? '').toLowerCase();
-    if (negative.some(m => m(lower))) return false;
+    if (!negativeOnly(title)) return false;
     return extra.some(m => m(lower));
   };
 }
