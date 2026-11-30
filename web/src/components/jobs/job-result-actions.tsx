@@ -34,7 +34,7 @@ export function JobResultActions({ job, query }: { job: Job; query: string }) {
     setError("");
     try {
       if (discard) {
-        await saveStatus(discard.n, discard.status, "Discarded");
+        await saveStatus(discard, discard.status, "Discarded");
         setNotice("Application discarded.");
       } else if (skipUrl) {
         await queueInboxSkip(skipChain.current, skipUrl, true);
