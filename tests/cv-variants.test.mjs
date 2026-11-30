@@ -397,3 +397,11 @@ test('a moved bullet that differs only by a final full stop is still an attribut
   const root = workspace({ 'a.md': moved });
   assert.ok(checkVariant('a', { root }).problems.some((p) => p.type === 'attribution'));
 });
+
+test('a condensed moved bullet that keeps the numbers is still an attribution problem (#6792)', () => {
+  const cv = CV.replace('- Built an NLP pipeline with 94% accuracy', '- Led the design and delivery of an NLP pipeline reaching 94% accuracy across the whole platform');
+  const moved = OMIT_AND_REORDER.replace('- Led a team of 3 engineers', '- Led a team of 3 engineers\n- Built an NLP pipeline, 94% accuracy');
+  const root = workspace({ 'a.md': moved });
+  writeFileSync(join(root, 'cv.md'), cv);
+  assert.ok(checkVariant('a', { root }).problems.some((p) => p.type === 'attribution'));
+});
