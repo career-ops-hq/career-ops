@@ -91,6 +91,12 @@ const MISMATCH = [
   ['kind', { kind: ['cv'] }, /kind/],
   ['id', { id: 'other', name: 'career-ops-template-other' }, /id/],
 ];
+test('a registry kind of ["both"] agrees with a pack whose templates cover cv and cover', () => {
+  const r = root();
+  installPack(r, { entry: reg({ kind: ['both'] }), clone: cloner(() => packDir()) });
+  assert.equal(existsSync(join(r, 'templates', 'demo')), true);
+});
+
 for (const [label, over, re] of MISMATCH) {
   test(`a registry entry that disagrees with pack.json on ${label} is refused`, () => {
     const r = root();

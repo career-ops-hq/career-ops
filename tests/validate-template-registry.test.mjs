@@ -9,7 +9,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { validateRegistry } from '../validate-template-registry.mjs';
-import { loadRegistry, loadRegistryFiles, validateRegistryEntry } from '../lib/templates-registry.mjs';
+import { expandKinds, loadRegistry, loadRegistryFiles, validateRegistryEntry } from '../lib/templates-registry.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -87,6 +87,16 @@ test('ats false and a single kind are valid', () => {
   assert.deepEqual(entryProblems(good({ ats: false, kind: ['cover'], themes: 1 })), []);
 });
 
+test('kind "both" is valid, as validate-template-pack.mjs accepts it', () => {
+  assert.deepEqual(entryProblems(good({ kind: ['both'] })), []);
+});
+
+test('expandKinds reads "both" as cv and cover, once each', () => {
+  assert.deepEqual(expandKinds(['both']), ['cv', 'cover']);
+  assert.deepEqual(expandKinds(['cover', 'both']), ['cover', 'cv']);
+  assert.deepEqual(expandKinds(['cv']), ['cv']);
+});
+
 test('an empty or missing registry directory is valid', () => {
   assert.deepEqual(validateRegistry(root()), []);
   assert.deepEqual(validateRegistry(root({})), []);
@@ -143,8 +153,14 @@ test('the CLI exits 0 on a valid registry and 1 with problems on a bad one', () 
   assert.match(bad.stderr, /sha must be a 40-hex/);
 });
 
+test('--root=<dir> reads the same directory as --root <dir>', () => {
+  const bad = spawnSync('node', [join(ROOT, 'validate-template-registry.mjs'), `--root=${root({ 'x.json': good({ sha: 'no' }) })}`], { encoding: 'utf-8' });
+  assert.equal(bad.status, 1, bad.stdout);
+  assert.match(bad.stderr, /sha must be a 40-hex/);
+});
+
 test('--root without a directory is a usage error, never the default root', () => {
-  for (const args of [['--root'], ['--root', '--help-not']]) {
+  for (const args of [['--root'], ['--root', '--help-not'], ['--root=']]) {
     const r = spawnSync('node', ['validate-template-registry.mjs', ...args], { cwd: ROOT, encoding: 'utf-8' });
     assert.equal(r.status, 2, `args ${args}: ${r.stdout}${r.stderr}`);
     assert.match(r.stderr, /Usage: node validate-template-registry\.mjs/);

@@ -5,6 +5,7 @@
 // The launcher finds web/ next to its own directory, so each test copies it and
 // the modules it imports into a throwaway tree.
 import { test } from 'node:test';
+import { listenOnSafePort } from './helpers/listen-safe-port.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -34,7 +35,7 @@ function launcherTree() {
 
 async function freePort() {
   const server = createServer();
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await listenOnSafePort(server);
   const { port } = server.address();
   await new Promise((resolve) => server.close(resolve));
   return port;
@@ -78,5 +79,14 @@ test('a server that exits during startup is not blamed on the port', async () =>
     assert.match(run.stderr, /exited with code 3 before it was ready/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an unknown or mistyped flag is rejected before anything starts', () => {
+  for (const arg of ['--prot=4000', '--no-opne', 'extra']) {
+    const run = spawnSync(process.execPath, [join(ROOT, 'scripts', 'ui-server.mjs'), arg], { encoding: 'utf-8', timeout: 15_000 });
+    assert.equal(run.status, 1, describeSpawn(run));
+    assert.match(run.stderr, /Unknown argument/);
+    assert.doesNotMatch(run.stdout, /Web UI:/);
   }
 });

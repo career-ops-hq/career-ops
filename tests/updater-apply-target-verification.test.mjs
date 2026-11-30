@@ -28,10 +28,11 @@
 import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { runInThisContext } from 'vm';
 import { pass, fail, makeUpdaterRepo, hermeticGitRunner } from './helpers.mjs';
 import {
   pinRefToCommit, pinInheritedTarget, versionAtRef, downgradeRefusal,
-  isComparableVersion, targetIdentityRefusal, refusalMessage,
+  isComparableVersion, targetIdentityRefusal, refusalMessage, expectedShaRefusal,
   authoritativeShaFromRefBody, refspecForTarget, locallyModifiedSystemFiles, pathFullyPreserved,
 } from '../update-system.mjs';
 
@@ -266,6 +267,20 @@ console.log('\n🧪 Testing that apply() verifies its update target (#3052)...')
   } else {
     fail('the shape check rejects a legitimate version');
   }
+}
+
+// ── 2b'. expectedShaRefusal: apply installs what the preview showed ──
+{
+  const a = 'a'.repeat(40);
+  const b = 'b'.repeat(40);
+  if (expectedShaRefusal(a, undefined) === null) pass('no --expect-sha leaves apply unchanged');
+  else fail('an unset --expect-sha refused');
+  if (expectedShaRefusal(a, a.toUpperCase()) === null) pass('a matching previewed SHA is accepted');
+  else fail('a matching previewed SHA was refused');
+  if (/moved since the preview/.test(expectedShaRefusal(b, a) || '')) pass('a target that moved after the preview is refused');
+  else fail('a moved target was not refused');
+  if (expectedShaRefusal(a, null) && expectedShaRefusal(a, 'abc123')) pass('a missing or short --expect-sha is refused');
+  else fail('a missing or short --expect-sha was accepted');
 }
 
 // ── 2c. targetIdentityRefusal: the target must BE upstream main ──
@@ -622,7 +637,9 @@ console.log('\n🧪 Testing that apply() verifies its update target (#3052)...')
   if (start < 0 || end < 0) {
     fail('could not locate the preserved VERSION completion banner');
   } else {
-    const render = new Function('preservedSet', 'local', 'remote', 'localVersion', 'console', source.slice(start, end));
+    const render = runInThisContext(
+      `(function (preservedSet, local, remote, localVersion, console) {\n${source.slice(start, end)}\n})`,
+    );
     for (const scenario of ['normal', 'force', 'preserved']) {
       const { dir, g, ctx } = makeRepo('co-3052-banner-');
       try {

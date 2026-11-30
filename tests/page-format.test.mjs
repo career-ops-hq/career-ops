@@ -131,15 +131,17 @@ test('the owner pins its own values', () => {
 });
 
 test('the web agrees with the CLI about the sheet', async (t) => {
-  // web/src/lib/page-formats.mjs keeps its own copy of these two constants, and
+  // web/src/lib/page-formats.mjs keeps its own copy of these constants, and
   // wiring it to this module means loading it at runtime, so it stays out of
   // scope here. The two agree today and nothing says they still will, which is
-  // the drift this file exists to stop, one boundary out. It costs two lines.
+  // the drift this file exists to stop, one boundary out. It costs three lines.
   const webOwner = join(ROOT, 'web', 'src', 'lib', 'page-formats.mjs');
   if (!existsSync(webOwner)) return t.skip('this checkout carries no web/');
   const web = await import(pathToFileURL(webOwner).href);
   assert.equal(web.DEFAULT_PAGE_FORMAT, DEFAULT_PAGE_FORMAT);
   assert.deepEqual([...web.PAGE_FORMATS].sort(), [...PAGE_FORMATS].sort());
+  // The width the web's pdf prompt tells its agent to lay the body out at.
+  assert.deepEqual(web.PAGE_WIDTHS, PAGE_WIDTHS);
 });
 
 // --- the four consumers -------------------------------------------------
@@ -260,6 +262,7 @@ function coverSandbox() {
     copyFileSync(join(ROOT, f), join(dir, f));
   }
   copyFileSync(join(ROOT, 'lib', 'is-main-module.mjs'), join(dir, 'lib', 'is-main-module.mjs'));
+  copyFileSync(join(ROOT, 'lib', 'cv-markdown.mjs'), join(dir, 'lib', 'cv-markdown.mjs'));
   copyFileSync(join(ROOT, 'lib', 'yaml-document.mjs'), join(dir, 'lib', 'yaml-document.mjs'));
   // cv-templates.mjs decodes HTML entities when it reads a template's meta
   // block, so the sandbox needs this too. Without it the copied script dies at
@@ -274,7 +277,10 @@ function coverSandbox() {
   // assertion below and not on a missing module. Resolving early is the quiet
   // form of this bug: it reads no profile path, so every letter gets the
   // project default while its CV keeps the user's configured size.
+  copyFileSync(join(ROOT, 'lib', 'output-names.mjs'), join(dir, 'lib', 'output-names.mjs'));
   copyFileSync(join(ROOT, 'lib', 'page-format.mjs'), join(dir, 'lib', 'page-format.mjs'));
+  // lib/cv-section-aliases.mjs holds the section-title table generate-pdf.mjs imports.
+  copyFileSync(join(ROOT, 'lib', 'cv-section-aliases.mjs'), join(dir, 'lib', 'cv-section-aliases.mjs'));
   copyFileSync(
     join(ROOT, 'templates', 'cover-letter-template.html'),
     join(dir, 'templates', 'cover-letter-template.html'),
@@ -286,6 +292,8 @@ function coverSandbox() {
     "import { writeFileSync } from 'node:fs';",
     "import { dirname, join } from 'node:path';",
     "import { fileURLToPath } from 'node:url';",
+    'export const normalizeTextForATS = (html) => ({ html, replacements: {} });',
+    'export const reportAtsReplacements = () => {};',
     'export async function renderHtmlToPdf(html, outputPath, opts = {}) {',
     "  const here = dirname(fileURLToPath(import.meta.url));",
     "  writeFileSync(join(here, 'render-opts.json'), JSON.stringify({ format: opts.format ?? null }));",

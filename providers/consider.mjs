@@ -1,7 +1,9 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-import { BROWSER_LIKE_USER_AGENT } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, fetchResponseWithRetry, sleep } from './_http.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
+import { workplaceField } from './_workplace-type.mjs';
 
 // Consider provider — multi-employer board adapter for `job_boards:`.
 // VC "talent network" portfolio boards built on Consider (consider.com) and
@@ -32,8 +34,24 @@ import { BROWSER_LIKE_USER_AGENT } from './_http.mjs';
 // id would save no request. `consider_board: <id>` on the entry wins over the
 // page; it is needed only when the page stops carrying the id.
 //
-// `consider_size` (default 500) caps how many newest/featured jobs are pulled in
-// the single request. Boards larger than that are truncated (rare for VC boards).
+// `consider_size` (default 500, maximum 1000) is how many jobs one request pulls.
+// A full page carries `meta.sequence`, a cursor sent back in the next request's
+// `meta`, so the walk reads the whole board up to `max_pages` (default 10, hard
+// cap 100). The API orders jobs by its own score, so the newest jobs come first
+// only roughly, and the walk has no age cutoff of its own.
+//
+// `consider_posted_since` (optional, off by default) is the board's own
+// "Posted" filter: an ISO 8601 duration such as "P7D", sent as
+// `query.postedSince`. The board then returns only jobs posted in that window,
+// so a large board (Lightspeed lists about 17,700 jobs) is read for the window,
+// and cut at `max_pages` only if the window holds more jobs than that. An entry without it reads the whole board, as
+// before.
+//
+// `salary` is read from the job's `salary` object when its period is a year.
+//
+// All requests are retried on a transient failure, through the shared helpers
+// in _http.mjs. A verify-portals probe (ctx.maxPages set) gets no retries, so it
+// receives a failure at once.
 
 // Consider's `timeStamp` arrives as epoch ms on some boards and an ISO string
 // on others, so both shapes are handled. Non-positive values are treated as
@@ -52,6 +70,16 @@ function toEpochMs(value) {
 
 const ENDPOINT_PATH = '/api-boards/search-jobs';
 const DEFAULT_SIZE = 500;
+// The API answers HTTP 500 to a larger size, so an entry's value is clamped to it.
+const MAX_SIZE = 1000;
+// Page ceiling, independent of what `total` and `meta.sequence` report. 10 pages
+// of the default size is 5,000 postings.
+const DEFAULT_MAX_PAGES = 10;
+const MAX_PAGES_CAP = 100;
+// An ISO 8601 duration: P, then years, months, weeks and days, then T and
+// hours, minutes and seconds. At least one number, and a number after each T.
+const ISO_DURATION = /^P(?=\d|T\d)(?:\d+Y)?(?:\d+M)?(?:\d+W)?(?:\d+D)?(?:T(?=\d)(?:\d+H)?(?:\d+M)?(?:\d+S)?)?$/;
+const INTER_PAGE_DELAY_MS = 250;
 // Budget for the anonymous GET that seeds the session cookie and csrfToken.
 // Shorter than the POST budget so a slow board page can't eat the full timeout.
 const HANDSHAKE_TIMEOUT_MS = 8_000;
@@ -143,6 +171,16 @@ function extractBoard(data) {
 // unguarded request.
 const NO_HANDSHAKE = Object.freeze({ cookie: null, csrfToken: null, board: null });
 
+/** A verify-portals probe sets ctx.maxPages. */
+function isProbe(ctx) {
+  return Number(ctx?.maxPages) > 0;
+}
+
+/** The retry policy for one request: none for a probe, the shared default otherwise. */
+function retryPolicy(ctx) {
+  return isProbe(ctx) ? { retries: 0 } : {};
+}
+
 async function acquireCsrfHandshake(origin, ctx) {
   if (typeof ctx.fetchResponse !== 'function') return NO_HANDSHAKE;
   try {
@@ -156,11 +194,11 @@ async function acquireCsrfHandshake(origin, ctx) {
     // only refuse it, so 'error' is the simpler choice — the resulting
     // TypeError is caught below as a degraded handshake (all null), which is
     // correct.
-    const res = await ctx.fetchResponse(`${origin}/jobs`, {
+    const res = await fetchResponseWithRetry(ctx, `${origin}/jobs`, {
       headers: { 'user-agent': BROWSER_LIKE_USER_AGENT, accept: 'text/html,*/*' },
       redirect: 'error',
       timeoutMs: HANDSHAKE_TIMEOUT_MS,
-    });
+    }, retryPolicy(ctx));
     // ctx.fetchResponse throws on a non-2xx, so this only fires for a ctx that
     // hands one back anyway. Either way a refused GET must not be scraped.
     if (!res.ok) return NO_HANDSHAKE;
@@ -207,6 +245,89 @@ function locationString(job) {
   return job.remote ? 'Remote' : '';
 }
 
+/**
+ * The workplace type from the board's own `remote` and `hybrid` flags. A role
+ * with both flags can be done either way, and a role with neither can be
+ * onsite or an unflagged hybrid, so neither case sets a type.
+ * @param {any} job
+ */
+function workplaceOf(job) {
+  if (job.remote === true && job.hybrid !== true) return workplaceField('remote');
+  if (job.hybrid === true && job.remote !== true) return workplaceField('hybrid');
+  return {};
+}
+
+/**
+ * The salary from the board's `salary` object, or null. Only a yearly figure
+ * counts, as in getro.mjs: an hourly or monthly one is not annual, and this
+ * provider does not convert it. A one-sided range fills the other bound.
+ * @param {any} job
+ */
+function salaryOf(job) {
+  const s = job.salary;
+  if (!s || typeof s !== 'object') return null;
+  if (s.period?.value !== 'year') return null;
+  const currency = typeof s.currency?.value === 'string' ? s.currency.value.trim().toUpperCase() : '';
+  if (!/^[A-Z]{3}$/.test(currency)) return null;
+  const bound = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
+  const lo = bound(s.minValue);
+  const hi = bound(s.maxValue);
+  if (lo === undefined && hi === undefined) return null;
+  return {
+    min: Math.min(lo ?? hi, hi ?? lo),
+    max: Math.max(lo ?? hi, hi ?? lo),
+    currency,
+    period: 'year',
+    posted: { ...(lo !== undefined ? { min: lo } : {}), ...(hi !== undefined ? { max: hi } : {}) },
+  };
+}
+
+/** A job row from the search response, or null when it has no usable URL. */
+function toRow(job, origin, entry) {
+  const rawUrl = job.url || job.applyUrl || '';
+  if (!rawUrl) return null;
+  // Normalize to an absolute URL so the dedup key matches what the
+  // ashby/greenhouse providers emit (Consider returns absolute ATS links,
+  // but resolve defensively in case a relative path ever appears).
+  let url;
+  try {
+    url = new URL(rawUrl, origin).toString();
+  } catch {
+    return null;
+  }
+  const salary = salaryOf(job);
+  return {
+    title: job.title || '',
+    url,
+    company: job.companyName || entry.name,
+    location: locationString(job),
+    postedAt: toEpochMs(job.timeStamp),
+    ...workplaceOf(job),
+    ...(salary ? { salary } : {}),
+  };
+}
+
+function resolveMaxPages(entry) {
+  const value = entry?.max_pages;
+  return Number.isInteger(value) && value > 0 ? Math.min(value, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
+}
+
+/**
+ * The entry's `consider_posted_since`, or null when it has none. A value that
+ * is not an ISO 8601 duration throws, because sending it would make the board
+ * answer an error or ignore it, and the scan would read the whole board.
+ * @param {any} entry
+ * @returns {string | null}
+ */
+function resolvePostedSince(entry) {
+  const value = entry?.consider_posted_since;
+  if (value == null || value === '') return null;
+  if (typeof value !== 'string' || !ISO_DURATION.test(value.trim())) {
+    throw new Error(`consider: ${entry.name} — consider_posted_since must be an ISO 8601 duration such as "P7D"`);
+  }
+  return value.trim();
+}
+
 /** @type {Provider} */
 export default {
   id: 'consider',
@@ -222,7 +343,9 @@ export default {
   async fetch(entry, ctx) {
     const origin = resolveOrigin(entry);
     if (!origin) throw new Error(`consider: ${entry.name} needs an https careers_url on a public host`);
-    const size = Number.isInteger(entry.consider_size) && entry.consider_size > 0 ? entry.consider_size : DEFAULT_SIZE;
+    const size = Number.isInteger(entry.consider_size) && entry.consider_size > 0
+      ? Math.min(entry.consider_size, MAX_SIZE) : DEFAULT_SIZE;
+    const postedSince = resolvePostedSince(entry);
 
     // Perform the CSRF handshake before the POST. ctx._acquireHandshake is a
     // test seam: set it to a stub in unit tests so no real network call is made.
@@ -243,46 +366,75 @@ export default {
     if (cookie) csrfHeaders.cookie = cookie;
     if (csrfToken) csrfHeaders['x-csrf-token'] = csrfToken;
 
-    const json = await ctx.fetchJson(origin + ENDPOINT_PATH, {
-      method: 'POST',
-      // redirect:'error' so a 3xx from the (config-driven) board host can't be
-      // followed to a private/metadata IP — the host guard above pins the first hop.
-      redirect: 'error',
-      headers: {
-        'content-type': 'application/json',
-        accept: 'application/json',
-        referer: origin + '/jobs',
-        ...csrfHeaders,
-      },
-      body: JSON.stringify({
-        meta: { size },
-        board: { id: board.id, isParent: board.isParent },
-        query: { promoteFeatured: true },
-      }),
-    });
+    const maxPages = resolveMaxPages(entry);
+    const probing = isProbe(ctx);
+    const pagesToFetch = probing ? Math.min(maxPages, Number(ctx.maxPages)) : maxPages;
 
-    const jobs = Array.isArray(json?.jobs) ? json.jobs : [];
-    return jobs
-      .map(j => {
-        const rawUrl = j.url || j.applyUrl || '';
-        if (!rawUrl) return null;
-        // Normalize to an absolute URL so the dedup key matches what the
-        // ashby/greenhouse providers emit (Consider returns absolute ATS links,
-        // but resolve defensively in case a relative path ever appears).
-        let url;
-        try {
-          url = new URL(rawUrl, origin).toString();
-        } catch {
-          return null;
-        }
-        return {
-          title: j.title || '',
-          url,
-          company: j.companyName || entry.name,
-          location: locationString(j),
-          postedAt: toEpochMs(j.timeStamp),
-        };
-      })
-      .filter(Boolean);
+    const rows = [];
+    let total = null;
+    let sequence = null;
+    let page = 0;
+    for (; page < pagesToFetch; page++) {
+      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+
+      let json;
+      try {
+        json = await fetchJsonWithRetry(ctx, origin + ENDPOINT_PATH, {
+          method: 'POST',
+          // redirect:'error' so a 3xx from the (config-driven) board host can't be
+          // followed to a private/metadata IP — the host guard above pins the first hop.
+          redirect: 'error',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json',
+            referer: origin + '/jobs',
+            ...csrfHeaders,
+          },
+          body: JSON.stringify({
+            meta: sequence ? { size, sequence } : { size },
+            board: { id: board.id, isParent: board.isParent },
+            query: postedSince ? { promoteFeatured: true, postedSince } : { promoteFeatured: true },
+          }),
+        }, retryPolicy(ctx));
+      } catch (err) {
+        // The first page failing means the board is unreachable, and a probe
+        // must see the rejection as it is. A later page keeps what was read.
+        if (probing || page === 0) throw err;
+        const attempts = err?.attempts;
+        const attemptsText = attempts === undefined
+          ? 'an unknown number of attempts'
+          : `${attempts} attempt${attempts === 1 ? '' : 's'}`;
+        const cause = err instanceof Error ? err.message : String(err);
+        console.error(`⚠️  consider: ${entry.name} truncated at page ${page + 1} of ${pagesToFetch} after ${attemptsText} (${rows.length} jobs): ${cause}`);
+        // Partly read, so the result says so: scan.mjs logs the board partial,
+        // not reachable (lib/board-truncation.mjs).
+        return markTruncated(rows, 'fetch-error', { fetched: rows.length });
+      }
+
+      const jobs = Array.isArray(json?.jobs) ? json.jobs : [];
+      if (Number.isInteger(json?.total)) total = json.total;
+      for (const job of jobs) {
+        const row = toRow(job, origin, entry);
+        if (row) rows.push(row);
+      }
+
+      // The board ended: a short page, no cursor, or a cursor that does not move.
+      // Leaves `page` below the ceiling, so the check after the loop stays silent.
+      const next = json?.meta?.sequence;
+      if (jobs.length < size || !next || next === sequence) break;
+      sequence = next;
+    }
+
+    if (!probing && page >= maxPages) {
+      const of = total !== null ? ` of ${total}` : '';
+      // At the hard ceiling a higher max_pages is clamped back to it, so raising
+      // the entry's value would read nothing more.
+      const advice = maxPages >= MAX_PAGES_CAP
+        ? `the ${MAX_PAGES_CAP}-page hard cap, so raising max_pages reads no more`
+        : 'raise max_pages on this entry for more';
+      console.error(`⚠️  consider: ${entry.name} truncated at max_pages=${maxPages} (${rows.length}${of} jobs) — ${advice}`);
+      markTruncated(rows, 'page-cap', { fetched: rows.length });
+    }
+    return rows;
   },
 };

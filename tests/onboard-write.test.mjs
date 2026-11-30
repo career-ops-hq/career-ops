@@ -185,8 +185,11 @@ test('an accented negative rejects the same title without accents', () => {
   } finally { cleanup(dir); }
 });
 
-test('AGENTS.md states remote-only location labels will not match a country allow-list', () => {
-  const agents = readFileSync(join(ROOT, 'AGENTS.md'), 'utf8');
+// The onboarding steps moved from AGENTS.md to modes/_onboarding.md (#6693).
+const readOnboarding = () => readFileSync(join(ROOT, 'modes', '_onboarding.md'), 'utf8');
+
+test('the onboarding steps state remote-only location labels will not match a country allow-list', () => {
+  const agents = readOnboarding();
   assert.match(agents, /posting labeled only ["']Remote["']/i);
   assert.match(agents, /do not add ["']Remote["'] as an unconditional country match/i);
 });
@@ -341,9 +344,8 @@ test('Remote or Hybrid as a location exits 1, since an allow-list entry admits e
   }
 });
 
-test('AGENTS.md onboarding calls the writer and builds the finish from doctor', () => {
-  const agents = readFileSync(join(ROOT, 'AGENTS.md'), 'utf8');
-  const first = agents.split('### First Run')[1].split('### Personalization')[0];
+test('the onboarding steps call the writer and build the finish from doctor', () => {
+  const first = readOnboarding();
   const steps23 = first.split('#### Step 2')[1].split('#### Step 4')[0];
   assert.match(steps23, /node onboard-write\.mjs --answers/);
   assert.match(steps23, /do not edit `portals\.yml`[^.]*afterward/i);
@@ -356,8 +358,7 @@ test('AGENTS.md onboarding calls the writer and builds the finish from doctor', 
 });
 
 test('the Step 3 yaml example is what the writer writes for a US-only answer', () => {
-  const agents = readFileSync(join(ROOT, 'AGENTS.md'), 'utf8');
-  const step3 = agents.split('#### Step 3: Portals')[1].split('#### Step 4')[0];
+  const step3 = readOnboarding().split('#### Step 3: Portals')[1].split('#### Step 4')[0];
   const example = yaml.load(step3.match(/```yaml\n([\s\S]*?)```/)[1]);
   const answers = { ...ANSWERS, portals: { ...ANSWERS.portals, countries: ['United States', 'USA'] } };
   const { dir, res, read } = run(answers);
@@ -403,6 +404,44 @@ test('experience_filter with no action is written as label', () => {
     assert.equal(res.status, 0, describeSpawn(res));
     assert.deepEqual(yaml.load(read('portals.yml')).experience_filter, { enabled: true, stretch_years: 1, action: 'label' });
   } finally { cleanup(dir); }
+});
+
+test('no cv answer leaves the page budget commented out (#6325)', () => {
+  const { dir, res, read } = run(ANSWERS);
+  try {
+    assert.equal(res.status, 0, describeSpawn(res));
+    const profile = read('config/profile.yml');
+    assert.equal(yaml.load(profile).cv.max_pages, undefined);
+    assert.equal(yaml.load(profile).cv.strict_pages, undefined);
+    assert.match(profile, /^ {2}# max_pages: 1$/m);
+  } finally { cleanup(dir); }
+});
+
+test('an early-career cv answer writes a one-page budget (#6325)', () => {
+  const answers = {
+    ...ANSWERS,
+    candidate: { ...ANSWERS.candidate, years_of_experience: 1 },
+    cv: { max_pages: 1, strict_pages: true },
+  };
+  const { dir, res, read } = run(answers);
+  try {
+    assert.equal(res.status, 0, describeSpawn(res));
+    const cv = yaml.load(read('config/profile.yml')).cv;
+    assert.equal(cv.max_pages, 1);
+    assert.equal(cv.strict_pages, true);
+    assert.equal(cv.output_format, 'html', 'the rest of the cv: block is untouched');
+  } finally { cleanup(dir); }
+});
+
+test('an unusable cv answer exits 1 and writes nothing (#6325)', () => {
+  for (const cv of [{ max_pages: 0 }, { max_pages: 1.5 }, { strict_pages: 'yes' }]) {
+    const { dir, res } = run({ ...ANSWERS, cv });
+    try {
+      assert.equal(res.status, 1, describeSpawn(res));
+      assert.match(res.stderr, /cv\.(max_pages|strict_pages)/);
+      assert.equal(existsSync(join(dir, 'config', 'profile.yml')), false);
+    } finally { cleanup(dir); }
+  }
 });
 
 test('experience_filter without years of experience exits 1 and writes nothing', () => {

@@ -22,6 +22,9 @@ Two gates must both be satisfied for a plugin to run: it must be **enabled**
 (`node plugins.mjs enable <id> --confirm`, which records your consent) **and** its
 keys must be in your `.env`. `node doctor.mjs` shows what's missing.
 
+LinkedIn job alerts do not need a plugin. Paste the email on the dashboard, or
+run `node linkedin-import.mjs`. See [Add LinkedIn jobs](LINKEDIN_JOBS.md).
+
 ### Trust badges
 
 | Badge | Meaning |
@@ -39,10 +42,12 @@ when a directory has only one. You can tell an edit to your code from new files
 beside it.
 
 The files under a plugin's directory count toward its hash, except inside
-directories named `node_modules` or `.git`, which are skipped. That includes git
-worktrees and tool logs kept there. If you link a plugin checkout into
+directories named `node_modules` or `.git`, which are skipped. Everything else
+counts, including git worktrees and tool logs. If you link a plugin checkout into
 `plugins.local/`, keep worktrees and logs outside the plugin's own directory, for
-example `git worktree add ../my-plugin-worktrees/fix-1`.
+example `git worktree add ../my-plugin-worktrees/fix-1`. A community plugin
+cannot rely on that skip: `plugins.mjs add` refuses any plugin that contains a
+`node_modules` directory, so registry plugins stay dependency-free.
 
 ## Writing a plugin
 
@@ -106,7 +111,7 @@ directory.
    commit we approved.
 
 Broadly-useful, low/zero-key plugins may be shipped **bundled** in `plugins/`
-(e.g. `apify`, `gmail`, `notion`). Bundled plugins are **reference seeds**:
+(e.g. `apify`, `gmail`, `notion`; the Notion setup is in [NOTION_SETUP.md](NOTION_SETUP.md)). Bundled plugins are **reference seeds**:
 reviewed in-tree, always present, and a working example to copy — kept minimal
 and stable on purpose, **not** a home for ongoing feature work.
 
@@ -144,7 +149,7 @@ Every community plugin in the registry is reviewed and pinned to an exact commit
 
 | Plugin | What it does | Hooks | Keys needed | Author |
 | --- | --- | --- | --- | --- |
-| [career-ops-plugin-tavily](https://github.com/Schlaflied/career-ops-plugin-tavily) | Tavily search/extract for job scanning, liveness checks, and company research. | search | `TAVILY_API_KEY` | @Schlaflied |
+| [career-ops-plugin-tavily](https://github.com/Schlaflied/career-ops-plugin-tavily) | Tavily web search for job scanning. | search | `TAVILY_API_KEY` | @Schlaflied |
 | [career-ops-plugin-google-calendar](https://github.com/Schlaflied/career-ops-plugin-google-calendar) | Google Calendar ingest — detect upcoming interview events and surface them in the career-ops pipeline. | ingest | `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET`, `GOOGLE_CALENDAR_REFRESH_TOKEN` | @Schlaflied |
 | [career-ops-plugin-linkedin-alerts](https://github.com/Schlaflied/career-ops-plugin-linkedin-alerts) | LinkedIn job alert ingest — parse LinkedIn alert emails from your Gmail inbox, normalize tracking links to canonical job URLs, and surface them in the career-ops pipeline. | ingest | `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN` | @Schlaflied |
 | [career-ops-plugin-outlook-interviews](https://github.com/Schlaflied/career-ops-plugin-outlook-interviews) | Outlook interview ingest — detect interview invitation emails via Microsoft Graph, extract company / role / meeting link, and surface them in the career-ops pipeline. | ingest | `MSGRAPH_CLIENT_ID`, `MSGRAPH_REFRESH_TOKEN` (optional: `MSGRAPH_CLIENT_SECRET`) | @Schlaflied |
