@@ -304,7 +304,9 @@ export function ReportView({
               report prose: it is an editable working surface, not a rendered
               block, and it must work even when the apply flow cannot open the
               employer's form. */}
-          <ApplicationQuestions n={id} />
+          <div className="print:hidden">
+            <ApplicationQuestions n={id} />
+          </div>
           <div className="print:hidden">
             <ScoreMethodology />
           </div>
