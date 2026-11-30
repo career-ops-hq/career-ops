@@ -44,26 +44,26 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
   // Closed postings leave the tracker tabs by default. Only an open decision
   // has its report read for a posting URL; a Discarded or Skip row is closed by
   // its note or URL cell.
+  // Read on INBOX too: the EVALUATED and ALL tab counts there must match what
+  // opening those tabs lists.
   const hiddenRows: Record<string, string> = {};
-  if (!onInbox) {
-    const readReport = requestReportReader();
-    const candidates = applications.filter((a) => hideableStatus(a.status));
-    const ages = await readAwaitingAges(candidates, localDay(), (app) => {
-      if (!openDecisionStatus(app.status)) return "";
-      // One unreadable report must not take the whole list down: its row only loses the closed check.
-      let content = "";
-      try {
-        content = readReport(app)?.content ?? "";
-      } catch {
-        // The report page shows the read error itself.
-      }
-      const reportUrl = parseReport(content).fields.find((field) => field.label === "URL")?.value ?? "";
-      return applyPostingUrl(reportUrl, app.url, app.applyLink);
-    });
-    for (const app of candidates) {
-      const reason = rowHiddenReason(app, ages[app.n]);
-      if (reason) hiddenRows[app.n] = reason;
+  const readReport = requestReportReader();
+  const candidates = applications.filter((a) => hideableStatus(a.status));
+  const ages = await readAwaitingAges(candidates, localDay(), (app) => {
+    if (!openDecisionStatus(app.status)) return "";
+    // One unreadable report must not take the whole list down: its row only loses the closed check.
+    let content = "";
+    try {
+      content = readReport(app)?.content ?? "";
+    } catch {
+      // The report page shows the read error itself.
     }
+    const reportUrl = parseReport(content).fields.find((field) => field.label === "URL")?.value ?? "";
+    return applyPostingUrl(reportUrl, app.url, app.applyLink);
+  });
+  for (const app of candidates) {
+    const reason = rowHiddenReason(app, ages[app.n]);
+    if (reason) hiddenRows[app.n] = reason;
   }
   return (
     <Suspense>
