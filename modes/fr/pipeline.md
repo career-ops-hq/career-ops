@@ -7,7 +7,7 @@ Traite les URLs d'offres accumulees dans `data/pipeline.md`. Le candidat ajoute 
 1. **Lire** `data/pipeline.md` (chercher avec `grep -n -m 20 '^- \[ \] ' data/pipeline.md` et relancer la recherche après chaque lot jusqu'à ce qu'elle ne montre que des items laissés en attente pendant ce passage, ne pas lire tout le fichier) -> trouver les items `- [ ]` dans la section "En attente" / "Pending" / "Pendientes"
 2. **Pour chaque URL en attente** :
    a. Reserver le prochain `REPORT_NUM` sequentiel de maniere atomique en executant `node reserve-report-num.mjs` (et liberer le sentinel en executant `node reserve-report-num.mjs --release <num>` une fois le rapport ecrit)
-   b. **Extraire l'offre** avec Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch
+   b. **Extraire l'offre** : pour une URL LinkedIn, appliquer d'abord AGENTS.md → **LinkedIn JD loading guard (#4121)** ; son budget d'une seule tentative prime sur la chaîne de repli générale et se conserve lors du passage à `auto-pipeline`. Sinon, avec Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch
    c. Si l'URL n'est pas accessible -> marquer comme `- [!]` avec une note et continuer
    d. **Executer l'auto-pipeline complet** : Evaluation A-F -> Report .md -> PDF (si score >= 3.0) -> Tracker
    e. **Deplacer de "En attente" vers "Traitees"** : `- [x] #NNN | URL | Entreprise | Role | Score/5 | PDF oui/non`
@@ -41,7 +41,7 @@ Traite les URLs d'offres accumulees dans `data/pipeline.md`. Le candidat ajoute 
 3. **WebSearch (dernier recours) :** Chercher sur des portails secondaires qui indexent l'offre.
 
 **Cas particuliers :**
-- **LinkedIn** : Peut necessiter un login -> marquer `[!]` et demander au candidat de coller le texte
+- **LinkedIn** : Suivre AGENTS.md → **LinkedIn JD loading guard (#4121)** : une seule tentative de navigateur, partagée entre les modes. Si l'offre reste un squelette de chargement ou illisible, ne pas renaviguer ; laisser l'URL d'origine en `[!]` et demander au candidat de coller le texte ou d'indiquer une source autorisée chez l'employeur/l'ATS. Un échec de chargement ne prouve pas que l'offre est close
 - **PDF** : Si l'URL pointe vers un PDF, le lire directement avec le Read tool
 - **Prefixe `local:`** : Lire le fichier local. Exemple : `local:jds/linkedin-pm-ai.md` -> lire `jds/linkedin-pm-ai.md`
 - **Welcome to the Jungle / Indeed FR / APEC** : Portails francophones courants. Playwright gere bien les cookie banners

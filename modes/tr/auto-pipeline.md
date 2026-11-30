@@ -6,6 +6,8 @@ Kullanıcı açık bir alt komut (sub-command) olmadan bir İş Tanımı (JD) (m
 
 Girdi bir **URL** ise (yapıştırılmış JD metni değilse), içeriği çıkarmak için şu stratejiyi izleyin:
 
+**LinkedIn:** gezinmeden veya yedek yola geçmeden önce AGENTS.md → **LinkedIn JD loading guard (#4121)** uygula. Önceki modun içeriğini ve deneme hakkını devral. Yükleme iskeletinde kalan veya okunamayan bir JD kapanmış değil, doğrulanmamıştır; yeniden gezinme ve gerçek JD metni gelene kadar Adım 1'den önce dur.
+
 **Öncelik sırası:**
 
 1. **Playwright (tercih edilen):** Çoğu iş portalı (Lever, Ashby, Greenhouse, Workday) SPA'dır (Tek Sayfalık Uygulama). JD'yi oluşturmak ve okumak için `browser_navigate` + `browser_snapshot` kullanın.

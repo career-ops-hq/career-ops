@@ -8,6 +8,8 @@ Khi ứng viên dán tin tuyển dụng (văn bản hoặc URL), LUÔN trả đ�
 
 Khi ứng viên dán một **URL** (không phải văn bản tin), trước hết xác nhận tin còn mở rồi mới bắt đầu đánh giá. Một liên kết chết không được phép đi tới Block A: tin hết hạn hoặc 404 sẽ làm phí một lượt đánh giá A-G, báo cáo và PDF.
 
+**LinkedIn:** áp dụng AGENTS.md → **LinkedIn JD loading guard (#4121)** trước khi mở trang hoặc dùng đường dự phòng. Dùng lại nội dung và lượt thử từ mode trước. JD vẫn là khung tải hoặc không đọc được thì là chưa xác nhận, không phải đã đóng; không mở lại trang và dừng trước Block A cho đến khi có văn bản JD thật.
+
 1. Lấy nội dung trang: nếu đến từ `auto-pipeline` (bước 0.5 đã mở và kiểm tra liên kết), dùng lại snapshot đó, không mở lại. Với URL nhập trực tiếp, mở bằng Playwright (`browser_navigate` + `browser_snapshot`) và đọc tiêu đề, URL và nội dung hiển thị. **Tùy chọn:** nếu `config/profile.yml` có `scan.extractor: cli`, chạy `node browser-extract.mjs <url>` (mặc định `--mode jd`) và dùng `{ "url", "title", "text" }` gọn của nó, **âm thầm quay về** `browser_navigate` + `browser_snapshot` nếu lệnh lỗi hoặc không có.
    - Bộ trích xuất CLI chỉ đọc tài liệu ngoài cùng. Nếu đầu ra của nó không có JD thật hoặc đường dẫn ứng tuyển, dùng Playwright kiểm tra iframe nhúng trước khi kết luận đóng tin, kể cả khi bộ trích xuất trả về thành công.
 2. Phân loại tin:
