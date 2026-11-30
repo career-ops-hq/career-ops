@@ -100,3 +100,13 @@ test('localized gates and repeat-retry hints defer to the same guard', () => {
     assert.doesNotMatch(rule, /多次失[败敗]/);
   }
 });
+
+test('parallel WebFetch steps in translated pipelines keep LinkedIn with the guard', () => {
+  for (const path of ['modes/pt/pipeline.md', 'modes/ru/pipeline.md']) {
+    const step = read(path).match(/^3\. .*WebFetch.*$/m);
+    assert.ok(step, path);
+    const guardAt = step[0].indexOf(guardName);
+    assert.ok(guardAt > step[0].indexOf('LinkedIn') && step[0].indexOf('LinkedIn') >= 0, path);
+    assert.match(step[0], /`\[!\]`/, path);
+  }
+});
