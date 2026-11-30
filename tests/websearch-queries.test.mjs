@@ -111,6 +111,11 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
   check(/'--search-queries'/.test(scanSrc.slice(scanSrc.indexOf('const KNOWN_FLAGS'), scanSrc.indexOf('const VALUE_FLAGS'))), 'scan.mjs accepts --search-queries');
   check(/if \(args\.includes\('--search-queries'\)\)/.test(scanSrc), 'search targets are added only behind --search-queries');
 
+  check(/_isWebsearch: true/.test(scanSrc)
+    && /!company\._isBoard && !company\._isWebsearch\) employerLocationRejected\.add/.test(scanSrc)
+    && /!company\._isBoard && !company\._isWebsearch\) employerLocationAccepted\.add/.test(scanSrc),
+  'a WebSearch hit never feeds the employer-location veto sets that deferred boards read');
+
   // End to end: a sandboxed scan.mjs with a fake claude. Every inherited
   // CAREER_OPS_* variable is dropped so the run sees only the sandbox.
   {
