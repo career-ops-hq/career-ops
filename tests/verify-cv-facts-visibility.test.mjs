@@ -153,6 +153,34 @@ test('an --allow-ask id that names nothing, a hidden entry, or two entries appro
   assert.deepEqual(approvedAskIds(['jar'], [{ id: 'jar', visibility: 'ask' }], []), ['jar']);
 });
 
+test('a fence inside an HTML comment does not hide the headings after it', () => {
+  const md = '<!-- old notes ``` -->\n### Harbor Scanner\n<!-- visibility: hidden -->\n- x\n<!--\n```\n-->\n### Pantry Jar\n<!-- visibility: ask -->\n';
+  assert.deepEqual(withheldEntries(md).map((e) => e.id), ['harbor-scanner', 'pantry-jar']);
+  // A heading inside a comment is not an entry.
+  assert.deepEqual(withheldEntries('<!--\n### Ghost\n-->\n<!-- visibility: hidden -->\n'), []);
+});
+
+test('names match after the PDF punctuation fold, and an employer heading matches by its employer', () => {
+  const entries = withheldEntries('### Harbor\u2013Scanner\n<!-- visibility: hidden -->\n### TechFin Corp -- Austin, TX\n<!-- visibility: hidden -->\n### Python - Data tool\n<!-- visibility: hidden -->\n');
+  const kindsOf = (text) => withheldEntryClaims(ul(text), entries).map((c) => c.id);
+  assert.deepEqual(kindsOf('Built Harbor-Scanner'), ['harbor-scanner']);
+  assert.deepEqual(kindsOf('Engineer at TechFin Corp'), ['techfin-corp-austin-tx']);
+  // A single hyphen is not a separator: "Python" alone does not name "Python - Data tool".
+  assert.deepEqual(kindsOf('Five years of Python'), []);
+});
+
+test('non-Latin and symbol-only headings get a usable id', () => {
+  assert.equal(visibilityId('项目'), '项目');
+  assert.equal(visibilityId('Café Ölund'), 'cafe-olund');
+  assert.match(visibilityId('★★★'), /^entry-[0-9a-f]{8}$/);
+  assert.equal(visibilityId('★★★'), visibilityId('★★★'));
+  withSources((check, dir) => {
+    writeFileSync(join(dir, 'cv.md'), '### 项目\n<!-- visibility: ask -->\n- 一个项目\n');
+    const result = check(ul('项目'), { allowAsk: ['项目'] });
+    assert.equal(result.withheld[0].approved, true, JSON.stringify(result.withheld));
+  });
+});
+
 test('visibilityId slugs a heading', () => {
   assert.equal(visibilityId('The Self-Aware Jar'), 'the-self-aware-jar');
   assert.equal(visibilityId('Café Ölund'), 'cafe-olund');

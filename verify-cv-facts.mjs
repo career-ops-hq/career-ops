@@ -12,6 +12,7 @@
  *   node verify-cv-facts.mjs --self-test
  */
 
+import { createHash } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
 import { isAbsolute, join, basename } from 'path';
 import { fileURLToPath } from 'url';
@@ -3735,9 +3736,15 @@ const FENCE_RE = /^ {0,3}(\x60{3,}|~{3,})/; // \x60 is a backtick
 
 /** The id of a cv.md entry, from its heading: lowercase ASCII letters and digits, single dashes. */
 export function visibilityId(title) {
-  return String(title ?? '')
+  const text = String(title ?? '');
+  // Letters of any script are kept, so "项目" has an id; Latin accents are
+  // folded first, so ASCII ids stay what they were ("Café Ölund" -> cafe-olund).
+  const slug = text
     .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
+  if (slug || !text.trim()) return slug;
+  // A title with no letter or digit at all (symbols, emoji) still gets a stable id.
+  return `entry-${createHash('sha256').update(text.trim()).digest('hex').slice(0, 8)}`;
 }
 
 /**
@@ -3756,20 +3763,46 @@ export function withheldEntries(markdown) {
     lines.push({ raw, line: raw.replace(/\r?\n$/, ''), start: offset });
     offset += raw.length;
   }
-  // A `#` line inside a fenced code block is code, not a heading.
+  // A `#` line inside a fenced code block is code, not a heading, and a fence or
+  // heading inside an HTML comment is neither: the comment owns its text. Fences
+  // and headings are read from each line with its comments blanked; the
+  // visibility marker, itself a comment, is read from the raw line.
   const inFence = [];
+  const visible = [];
   let fence = null;
+  let inComment = false;
   for (const { line } of lines) {
-    const open = FENCE_RE.exec(line);
     if (fence) {
       inFence.push(true);
-      if (open && open[1][0] === fence[0] && open[1].length >= fence.length && !line.trim().slice(open[1].length).trim()) fence = null;
-    } else {
-      inFence.push(false);
-      if (open) fence = open[1];
+      visible.push('');
+      const close = FENCE_RE.exec(line);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length && !line.trim().slice(close[1].length).trim()) fence = null;
+      continue;
     }
+    let out = '';
+    let rest = line;
+    while (rest) {
+      if (inComment) {
+        const endAt = rest.indexOf('-->');
+        if (endAt < 0) { out += ' '.repeat(rest.length); rest = ''; break; }
+        out += ' '.repeat(endAt + 3);
+        rest = rest.slice(endAt + 3);
+        inComment = false;
+      } else {
+        const startAt = rest.indexOf('<!--');
+        if (startAt < 0) { out += rest; rest = ''; break; }
+        out += rest.slice(0, startAt);
+        rest = rest.slice(startAt + 4);
+        out += '    ';
+        inComment = true;
+      }
+    }
+    inFence.push(false);
+    visible.push(out);
+    const open = FENCE_RE.exec(out);
+    if (open) fence = open[1];
   }
-  const headingAt = (index) => (inFence[index] ? null : ENTRY_HEADING_RE.exec(lines[index].line));
+  const headingAt = (index) => (inFence[index] ? null : ENTRY_HEADING_RE.exec(visible[index]));
   const entries = [];
   lines.forEach((entry, index) => {
     const heading = headingAt(index);
@@ -3811,15 +3844,18 @@ export function maskWithheldEntries(markdown, entries, allowAsk = []) {
  * unsourced; this catches its name, which a document can carry on its own.
  */
 export function withheldEntryClaims(targetText, entries, allowAsk = []) {
-  const plain = normalizeFact(stripMarkup(targetText));
+  const plain = normalizeFact(foldPdfPunctuation(stripMarkup(targetText)));
   const seen = new Set();
   const claims = [];
   for (const entry of entries) {
     if (!entryWithheld(entry, allowAsk) || seen.has(entry.id)) continue;
-    const name = normalizeFact(stripMarkup(entry.title));
-    if (!name) continue;
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (!new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'u').test(plain)) continue;
+    const names = withheldNames(entry.title);
+    if (!names.length) continue;
+    const named = names.some((name) => {
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'u').test(plain);
+    });
+    if (!named) continue;
     seen.add(entry.id);
     claims.push({ kind: entry.visibility === 'hidden' ? 'hidden' : 'ask-first', value: entry.title, id: entry.id });
   }
@@ -3847,6 +3883,38 @@ export function approvedAskIds(requested, entries, warnings) {
     else approved.push(id);
   }
   return approved;
+}
+
+/**
+ * The punctuation generate-pdf.mjs rewrites before the gate reads a PDF's HTML
+ * (sanitizeText: dashes, smart quotes, ellipsis, zero-width, nbsp, arrows),
+ * folded the same way on both sides so "Harbor–Scanner" still matches.
+ */
+function foldPdfPunctuation(text) {
+  return String(text ?? '')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/\u2026/g, '...')
+    .replace(/[\u200B\u200C\u200D\u2060\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s*\u2192\s*/g, ' to ')
+    .replace(/\s*\u2190\s*/g, ' from ')
+    .replace(/\s*[\u2191\u2193]\s*/g, ' ');
+}
+
+// "TechFin Corp -- Austin, TX" (examples/cv-example.md): the name before the
+// separator is the employer a document would carry on its own. Only "--" and an
+// em dash count; a single hyphen is too often part of a name.
+const HEADING_SEPARATOR_RE = /\s+(?:--|\u2014)\s+/;
+
+/** The names a document could use for a withheld entry: the full title, and its first component. */
+function withheldNames(title) {
+  const raw = stripMarkup(title);
+  const full = normalizeFact(foldPdfPunctuation(raw));
+  if (!full) return [];
+  const first = normalizeFact(foldPdfPunctuation(raw.split(HEADING_SEPARATOR_RE)[0]));
+  return first && first !== full && first.length >= 3 ? [full, first] : [full];
 }
 
 /** Why a hidden or ask-first claim blocked, and what to do about it. */
