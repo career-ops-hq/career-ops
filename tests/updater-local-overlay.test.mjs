@@ -270,6 +270,22 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
       fail(`an edit alone must not count as a resolution: ${editedOnly.status}`);
     }
     write(dir, FILE, MERGED3);
+    // Each marker counts on its own: a .merge file with any one left is
+    // unresolved, including a bare ======= line.
+    const halfResolved = [
+      text.replace(/^>{7} .*\n/m, ''),
+      text.replace(/^<{7} .*\n/m, ''),
+      text.replace(/^\|{7} .*\n/m, ''),
+      text.replace(/^(?:<{7}|\|{7}|>{7}) .*\n/gm, ''),
+    ].map((partial) => {
+      writeFileSync(mergeFile, partial);
+      return mergeSystemOverlays([FILE], c4, { root: dir, pending })[0];
+    });
+    if (halfResolved.every((r) => r.status === 'conflict' && r.content !== undefined)) {
+      pass('a .merge file with any conflict marker left is not taken as a resolution');
+    } else {
+      fail(`partly resolved .merge file accepted: ${halfResolved.map((r) => r.status).join(', ')}`);
+    }
     writeFileSync(mergeFile, RESOLVED4);
     const [resolved] = mergeSystemOverlays([FILE], c4, { root: dir, pending });
     write(dir, FILE, RESOLVED4);
@@ -564,18 +580,25 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
   const body = source.slice(source.indexOf('async function apply() {'), source.indexOf('function rollback() {'));
   const at = (needle, from = 0) => body.indexOf(needle, from);
 
+  // Saved bases are settled once, before the backup is paired with any base:
+  // pairing the live ref while a retry file holds newer bases would let
+  // rollback restore bases older than the files it restores.
+  const settle = at('if (settleOverlayBase({ hint:');
   const targetPair = at("git('update-ref', pairedTargetRef, targetCommit)");
   const basePair = at('pairOverlayBase(backupBranch)', targetPair);
   const dataRoot = at('dataRoot = getCareerOpsRoot()', basePair);
   const bootstrapCopy = at('saveOverlayArtifact(overlayRunDir, file, { from: source })', dataRoot);
   const copyFailStop = at('Could not save your overlaid', bootstrapCopy);
   const bootstrapCheckout = at("git('--literal-pathspecs', 'checkout', targetCommit, '--', ...reexecFiles)", copyFailStop);
-  const copyRestore = at('for (const { file, copy } of overlayCopies)', bootstrapCheckout);
-  if (targetPair !== -1 && basePair > targetPair && dataRoot > basePair && bootstrapCopy > dataRoot
-      && copyFailStop > bootstrapCopy && bootstrapCheckout > copyFailStop && copyRestore > bootstrapCheckout) {
-    pass('parent: pairs the base, reads the data root, copies overlays (or stops) before its checkout, restores them on failure');
+  // The guarded restore, which never writes through a link left at the path.
+  const copyRestore = at('restoreOverlayCopies(overlayCopies)', bootstrapCheckout);
+  if (settle !== -1 && body.split('settleOverlayBase({').length === 2
+      && targetPair > settle && basePair > targetPair && dataRoot > basePair && bootstrapCopy > dataRoot
+      && copyFailStop > bootstrapCopy && bootstrapCheckout > copyFailStop && copyRestore > bootstrapCheckout
+      && !body.includes('copyFileSync(copy, join(ROOT')) {
+    pass('parent: settles saved bases, pairs the base, reads the data root, copies overlays (or stops) before its checkout, restores them guarded on failure');
   } else {
-    fail(`parent order broken: ${JSON.stringify({ targetPair, basePair, dataRoot, bootstrapCopy, copyFailStop, bootstrapCheckout, copyRestore })}`);
+    fail(`parent order broken: ${JSON.stringify({ settle, targetPair, basePair, dataRoot, bootstrapCopy, copyFailStop, bootstrapCheckout, copyRestore })}`);
   }
 
   // The configured-template snapshot runs first; 3b then re-takes the
@@ -583,10 +606,9 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
   const configured = at('snapshotConfiguredTemplateVariantsAcrossProfiles(');
   const boundary = at('refreshPreUpdateSnapshot(initialStatusPaths, initialIndexState);', configured);
   const lostStop = at('replaced overlaid file(s) without saving a copy');
-  const settle = at('settleOverlayBase()');
   const plan = at('mergeSystemOverlays(overlayFiles, targetCommit');
-  if (configured !== -1 && boundary > configured && settle > boundary && lostStop > settle && lostStop < plan && /if \(overlayLost\.length > 0 && !updateForce\) \{\s*throw new Error/.test(body)) {
-    pass('child: records any bases the last update saved, then stops before merging an updater file a legacy parent replaced without a copy');
+  if (configured !== -1 && boundary > configured && lostStop > boundary && lostStop < plan && /if \(overlayLost\.length > 0 && !updateForce\) \{\s*throw new Error/.test(body)) {
+    pass('child: stops before merging an updater file a legacy parent replaced without a copy');
   } else {
     fail('the lost-copy stop must come before the merge plan');
   }
@@ -635,11 +657,13 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
   }
 
   const rollbackBody = source.slice(source.indexOf('function rollback() {'));
-  if (/try \{\s*restoreOverlayBase\(latest, \{ keep: overlaySkipped \}\);[\s\S]{0,200}?discardOverlayBaseRetry\(\);\s*\} catch/.test(rollbackBody)
+  // Saved bases are written before the restore, never discarded after it.
+  if (/try \{\s*(?:\/\/[^\n]*\n\s*)*settleOverlayBase\(\);\s*restoreOverlayBase\(latest, \{ keep: overlaySkipped \}\);\s*\} catch/.test(rollbackBody)
+      && !rollbackBody.includes('discardOverlayBaseRetry')
       && /const overlaySkipped = baseFiles \? leftAsUpdated\.filter\(\(file\) => baseFiles\.has\(file\)\) : leftAsUpdated;/.test(rollbackBody)
       && /let overlayBaseRestored = overlaySkipped\.length === 0;/.test(rollbackBody)
       && rollbackBody.includes('Rollback incomplete. ${summary} Overlaid files or their merge base')) {
-    pass('rollback restores the overlay base, keeps it for files left as updated (all of them if the lookup fails), and reports either failure');
+    pass('rollback settles saved bases, restores the overlay base, keeps it for files left as updated (all of them if the lookup fails), and reports either failure');
   } else {
     fail('rollback must call restoreOverlayBase and report its failure');
   }
@@ -729,6 +753,17 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
       } else {
         fail(`link destination: ${err?.message} ${JSON.stringify(localLink)}`);
       }
+      // A saved copy goes back over a link left at the path, not through it
+      // (the bootstrap failure path uses this too).
+      const linkCopy = saveOverlayArtifact(join(overlayArtifactRoot(dir), BACKUP_3), 'sys/link.txt', { content: 'saved\n' });
+      const notRestored = restoreOverlayCopies([{ file: 'sys/link.txt', copy: linkCopy }], { root: dir });
+      if (notRestored.length === 0 && !lstatSync(join(dir, 'sys', 'link.txt')).isSymbolicLink()
+          && read(dir, 'sys/link.txt') === 'saved\n' && read(dir, 'sys/other.txt') === 'other\n') {
+        pass('a saved overlay copy replaces a link at its path instead of writing through it');
+      } else {
+        fail(`restore over a link: ${JSON.stringify(notRestored)} ${read(dir, 'sys/other.txt')}`);
+      }
+      rmSync(join(overlayArtifactRoot(dir), BACKUP_3), { recursive: true, force: true });
     } else {
       console.log('  (skipped: this system cannot create symbolic links)');
     }
@@ -743,14 +778,129 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
     const blocked = threw(() => settleOverlayBase({ root: dir }));
     rmSync(lock);
     const settled = settleOverlayBase({ root: dir });
-    if (recorded.error && recorded.saved && blocked && /nothing was changed/.test(blocked.message)
+    if (recorded.error && recorded.saved && blocked && /The bases it needs are in .*base-retry\.json/.test(blocked.message)
         && settled === true && g('rev-parse', `${OVERLAY_BASE_REF}:${FILE}`) === v2Blob
         && settleOverlayBase({ root: dir }) === false) {
       pass('a failed base write is saved, blocks the next merge until written, then clears');
     } else {
       fail(`base retry: ${JSON.stringify({ error: recorded.error?.message, saved: recorded.saved, blocked: blocked?.message, settled })}`);
     }
+
+    // The v2 update paired v1, then saved v2's bases when its ref write
+    // failed. The next update settles them before it pairs its own backup, so
+    // rolling that update back restores v2's bases, not v1's.
+    const retryFile = join(overlayArtifactRoot(dir), 'base-retry.json');
+    const failV2Record = () => {
+      writeOverlayBase(new Map([[FILE, v1Blob]]), { root: dir });
+      pairOverlayBase(BACKUP_2, { root: dir });
+      writeFileSync(lock, '');
+      try {
+        recordOverlayBase(new Map([[FILE, v2Blob]]), { root: dir });
+      } finally {
+        rmSync(lock);
+      }
+    };
+    failV2Record();
+    settleOverlayBase({ root: dir });
+    pairOverlayBase(BACKUP_3, { root: dir });
+    if (g('rev-parse', `${overlayBaseRefForBackup(BACKUP_3)}:${FILE}`) === v2Blob && !existsSync(retryFile)) {
+      pass('a saved base is settled before the next backup is paired, so the pair holds it');
+    } else {
+      fail(`pair after a failed record: ${g('rev-parse', `${overlayBaseRefForBackup(BACKUP_3)}:${FILE}`)}`);
+    }
+
+    // Rolling v2 back while its bases are only in the retry file: a file
+    // rollback left at v2 keeps v2's base, and no retry file is left for a
+    // later apply to write over the restored ref.
+    failV2Record();
+    settleOverlayBase({ root: dir });
+    restoreOverlayBase(BACKUP_2, { git: g, root: dir, keep: [FILE] });
+    const keptV2 = g('rev-parse', `${OVERLAY_BASE_REF}:${FILE}`) === v2Blob;
+    failV2Record();
+    settleOverlayBase({ root: dir });
+    restoreOverlayBase(BACKUP_2, { git: g, root: dir });
+    const restoredV1 = g('rev-parse', `${OVERLAY_BASE_REF}:${FILE}`) === v1Blob;
+    if (keptV2 && restoredV1 && !existsSync(retryFile) && settleOverlayBase({ root: dir }) === false) {
+      pass('rollback keeps saved bases for files it leaves as updated, restores the rest, and leaves no retry to settle');
+    } else {
+      fail(`rollback over a saved base: kept v2 ${keptV2}, restored v1 ${restoredV1}, retry left ${existsSync(retryFile)}`);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ── 17. An install with history unrelated to upstream has no ancestor ──
+{
+  // The install's first commit already holds the customization. Taking that
+  // commit as the ancestor would read the file as unedited and check
+  // upstream's version out over it; with no ancestor, it is kept.
+  const { dir, g } = makeUpdaterRepo({ prefix: 'co-overlay-unrelated-', includeRoot: true });
+  try {
+    write(dir, FILE, LOCAL1);
+    g('add', '-A');
+    g('commit', '-qm', 'copied install, customized');
+    g('checkout', '-q', '--orphan', 'upstream');
+    write(dir, FILE, V2);
+    g('add', '-A');
+    g('commit', '-qm', 'upstream v2');
+    const target = g('rev-parse', 'HEAD');
+    g('checkout', '-q', '-f', 'main');
+    const [result] = mergeSystemOverlays([FILE], target, { root: dir });
+    if (overlayBaseBlob(FILE, target, { git: g }) === null && result.status === 'kept'
+        && /no earlier upstream version/.test(result.reason) && read(dir, FILE) === LOCAL1) {
+      pass('unrelated history: the install\'s own first commit is never the ancestor; the overlay is kept');
+    } else {
+      fail(`unrelated history: ${JSON.stringify({ ...result, content: undefined })}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ── 18. A resolution that conflicts with a newer target keeps the file's identity ──
+{
+  const W2 = lines('A', 'B', 'C', 'D', 'E', 'F', 'G up2');
+  const W3 = lines('A', 'B', 'C', 'D', 'E', 'F', 'G up3');
+  const R2 = lines('A', 'B', 'C', 'D', 'E', 'F', 'G local and up2');
+  const R3 = lines('A', 'B', 'C', 'D', 'E', 'F', 'G local and up3');
+  const install = makeInstall([V1, W2, W3]);
+  const { dir, commits } = install;
+  const [, c2, c3] = commits;
+  try {
+    write(dir, FILE, LOCAL1);
+    // apply() records each conflict as below: `local` is the file's own blob.
+    const recordConflict = (r, backup) => {
+      const merge = saveOverlayArtifact(join(overlayArtifactRoot(dir), backup), FILE, { content: r.content, suffix: '.merge' });
+      return { [FILE]: { local: r.worktree, upstream: r.upstream, merge } };
+    };
+    const [first] = mergeSystemOverlays([FILE], c2, { root: dir });
+    let pending = recordConflict(first, BACKUP_2);
+    writeFileSync(pending[FILE].merge, R2);
+    // v3 changes the line the v2 resolution touched: a second conflict, with
+    // the file itself still as the user left it.
+    const [second] = mergeSystemOverlays([FILE], c3, { root: dir, pending });
+    pending = recordConflict(second, BACKUP_3);
+    writeFileSync(pending[FILE].merge, R3);
+    const [unchanged] = mergeSystemOverlays([FILE], c3, { root: dir, pending });
+    write(dir, FILE, `${LOCAL1}extra\n`);
+    const [edited] = mergeSystemOverlays([FILE], c3, { root: dir, pending });
+    write(dir, FILE, LOCAL1);
+    if (first.status === 'conflict' && second.status === 'conflict' && second.content !== undefined
+        && second.worktree === first.worktree && second.local !== second.worktree
+        && unchanged.status === 'merged' && String(unchanged.content) === R3
+        && edited.status === 'conflict' && /does not have those changes/.test(edited.reason)) {
+      pass('after a resolution conflicts again, the unchanged file is accepted with the new resolution; a separate edit is not');
+    } else {
+      fail(`second conflict: ${JSON.stringify([first, second, unchanged, edited].map((r) => ({ ...r, content: undefined })))}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const source = readFileSync(join(ROOT, 'update-system.mjs'), 'utf-8');
+  if (/overlayPending\[r\.file\] = \{ local: r\.worktree, upstream: r\.upstream, merge \}/.test(source)) {
+    pass('apply() records the file\'s own blob for a pending conflict, not the merge input');
+  } else {
+    fail('apply() must record r.worktree as the pending local blob');
   }
 }
