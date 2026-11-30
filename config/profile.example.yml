@@ -391,7 +391,7 @@ cover_letter:
 # profile and set enabled to true only if the statements reflect your process.
 # ai_disclosure:
 #   enabled: false
-#   include_repo_link: true
+#   include_repo_link: false
 #   wording: ""                 # Optional replacement. Blank uses the standard wording.
 
 # ── Proposal Drafts ─────────────────────────────────────────────────────────
