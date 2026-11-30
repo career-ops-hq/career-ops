@@ -584,12 +584,11 @@ export function AssistantConsole() {
 
   function appendCards(info: DoneInfo) {
     const ids = info.jobIds ?? [];
-    if (!ids.length) {
-      if (info.note) appendParts([{ type: "note", text: info.note }]);
-      return;
-    }
-    if (info.batchId && ids.length > 1) appendParts([{ type: "batch", batchId: info.batchId, jobIds: ids }]);
-    else appendParts(ids.map((jobId) => ({ type: "card" as const, jobId })));
+    const parts: Part[] = info.batchId && ids.length > 1
+      ? [{ type: "batch", batchId: info.batchId, jobIds: ids }]
+      : ids.map((jobId) => ({ type: "card", jobId }));
+    if (info.note) parts.push({ type: "note", text: info.note });
+    if (parts.length) appendParts(parts);
   }
 
   function buildCtx(): ActionCtx {
@@ -600,8 +599,7 @@ export function AssistantConsole() {
       inbox: pipelineRef.current.inbox,
       applications: pipelineRef.current.applications,
       jobForUrl: (url) => {
-        const m = jobsRef.current.filter((j) => j.input === url).sort((a, b) => b.startedAt - a.startedAt);
-        return m[0];
+        return jobsRef.current.find((j) => j.kind === "evaluate" && j.input === url);
       },
       estimateCost: (kind, count) => estimateRunCost(jobsRef.current, kind, count),
       rememberFact: (fact) => {
@@ -724,6 +722,7 @@ export function AssistantConsole() {
           if (info.batchId && info.jobIds.length > 1) parts.push({ type: "batch", batchId: info.batchId, jobIds: info.jobIds });
           else parts.push(...info.jobIds.map((jobId) => ({ type: "card" as const, jobId })));
         }
+        if (info?.note) parts.push({ type: "note", text: info.note });
         return { ...m, parts };
       }),
     );
