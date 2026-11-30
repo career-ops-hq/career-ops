@@ -3718,6 +3718,101 @@ function markdownFenceEnd(text, start, fence, quoteDepth, listIndent) {
   return text.length;
 }
 
+// ── Fact visibility (hidden / ask-first entries in cv.md) ───────────────────
+// A cv.md entry whose first line under its heading is `<!-- visibility: hidden -->`
+// never reaches a CV; `<!-- visibility: ask -->` reaches one only when the run
+// names it (--allow-ask=<id>), after the candidate agreed for this application.
+// The entry still belongs to the candidate's files, for interviews and the
+// profile: the gate only stops a generated document from using it.
+const VISIBILITY_MARKER_RE = /^[ \t]*<!--[ \t]*visibility:[ \t]*(hidden|ask)[ \t]*-->[ \t]*$/i;
+const ENTRY_HEADING_RE = /^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/;
+
+/** The id of a cv.md entry, from its heading: lowercase ASCII letters and digits, single dashes. */
+export function visibilityId(title) {
+  return String(title ?? '')
+    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+/**
+ * The cv.md entries marked hidden or ask-first. An entry runs from its heading to
+ * the next heading of the same or a higher level; the marker must be the first
+ * non-blank line under the heading.
+ *
+ * @param {string} markdown
+ * @returns {Array<{id: string, title: string, visibility: 'hidden'|'ask', start: number, end: number}>}
+ */
+export function withheldEntries(markdown) {
+  const text = String(markdown ?? '');
+  const lines = [];
+  let offset = 0;
+  for (const raw of text.split(/(?<=\n)/)) {
+    lines.push({ raw, line: raw.replace(/\r?\n$/, ''), start: offset });
+    offset += raw.length;
+  }
+  const entries = [];
+  lines.forEach((entry, index) => {
+    const heading = ENTRY_HEADING_RE.exec(entry.line);
+    if (!heading) return;
+    const level = heading[1].length;
+    let next = index + 1;
+    while (next < lines.length && !lines[next].line.trim()) next++;
+    const marker = next < lines.length ? VISIBILITY_MARKER_RE.exec(lines[next].line) : null;
+    if (!marker) return;
+    let end = text.length;
+    for (let after = index + 1; after < lines.length; after++) {
+      const other = ENTRY_HEADING_RE.exec(lines[after].line);
+      if (other && other[1].length <= level) { end = lines[after].start; break; }
+    }
+    const title = heading[2].trim();
+    entries.push({ id: visibilityId(title), title, visibility: marker[1].toLowerCase(), start: entry.start, end });
+  });
+  return entries;
+}
+
+/** Whether a withheld entry stays out of this run: hidden always, ask unless named in allowAsk. */
+function entryWithheld(entry, allowAsk) {
+  return entry.visibility === 'hidden' || !allowAsk.includes(entry.id);
+}
+
+/** Blank the withheld entries of a cv.md text, keeping line breaks so line numbers stay put. */
+export function maskWithheldEntries(markdown, entries, allowAsk = []) {
+  let text = String(markdown ?? '');
+  for (const entry of [...entries].sort((a, b) => b.start - a.start)) {
+    if (!entryWithheld(entry, allowAsk)) continue;
+    text = text.slice(0, entry.start) + blankSpan(text.slice(entry.start, entry.end)) + text.slice(entry.end);
+  }
+  return text;
+}
+
+/**
+ * A generated document that names a withheld entry. The entry's own wording is
+ * no longer evidence (it is masked), so most of what it says already fails as
+ * unsourced; this catches its name, which a document can carry on its own.
+ */
+export function withheldEntryClaims(targetText, entries, allowAsk = []) {
+  const plain = normalizeFact(stripMarkup(targetText));
+  const seen = new Set();
+  const claims = [];
+  for (const entry of entries) {
+    if (!entryWithheld(entry, allowAsk) || seen.has(entry.id)) continue;
+    const name = normalizeFact(stripMarkup(entry.title));
+    if (!name) continue;
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'u').test(plain)) continue;
+    seen.add(entry.id);
+    claims.push({ kind: entry.visibility === 'hidden' ? 'hidden' : 'ask-first', value: entry.title, id: entry.id });
+  }
+  return claims;
+}
+
+/** Why a hidden or ask-first claim blocked, and what to do about it. */
+export function withheldClaimAdvice({ kind, id }) {
+  return kind === 'hidden'
+    ? 'cv.md marks this entry hidden: it never goes in a generated document'
+    : `cv.md marks this entry ask-first: use it only after the candidate agrees for this application, then rerun with --allow-ask=${id}`;
+}
+
 /** Blank raw HTML comments without touching literal examples in Markdown code. */
 function maskMarkdownComments(text) {
   if (!text.includes('<!--')) return text;
@@ -3784,7 +3879,10 @@ export function verifyFacts(targetText, {
   configPath = DEFAULT_CONFIG,
   cwd = process.cwd(),
   evidence = false,
+  allowAsk = [],
 } = {}) {
+  const allowedAsk = [...new Set((Array.isArray(allowAsk) ? allowAsk : [allowAsk]).map(visibilityId).filter(Boolean))];
+  const withheld = [];
   // Per file, before the join: stripMarkup keeps only the body of a LaTeX
   // document, and run on the joined text it would discard every source read
   // ahead of a .tex one as if it were that document's preamble.
@@ -3793,7 +3891,12 @@ export function verifyFacts(targetText, {
   // Keep newlines so --json still cites the original line of visible evidence.
   const rawSources = sourcePaths.map(path => {
     const raw = readIfExists(resolveInputPath(path, cwd));
-    if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) return maskMarkdownComments(raw);
+    if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) {
+      // A hidden or not-approved ask-first entry is no evidence, like a retired claim.
+      const entries = withheldEntries(raw);
+      withheld.push(...entries);
+      return maskMarkdownComments(maskWithheldEntries(raw, entries, allowedAsk));
+    }
     return /\.html?$/i.test(path) ? raw.replace(/<!--[\s\S]*?(?:-->|$)/g, blankSpan) : raw;
   });
   const sourceTexts = rawSources.map(latexBody);
@@ -3871,7 +3974,7 @@ export function verifyFacts(targetText, {
     // test as a blocking tool: the phrase in cv.md word for word is not a finding.
     ...skillClaims.filter(claim => !claim.blocking).filter(unsourced),
   ].filter(({ value }) => !allowedFacts.has(value));
-  const unsupportedFacts = [...namedFacts, ...comparedFacts]
+  const unsupportedFacts = [...withheldEntryClaims(targetText, withheld, allowedAsk), ...namedFacts, ...comparedFacts]
     .filter((claim, index, claims) => claims.findIndex(other => other.kind === claim.kind && other.value === claim.value) === index);
   const forbidden = config.forbidden_phrases
       .filter(Boolean)
@@ -3922,6 +4025,8 @@ export function verifyFacts(targetText, {
     // finding. It rides along so a caller can say the phrase lists were never
     // loaded instead of printing a clean result the reader takes for "checked".
     configMissing,
+    // The entries cv.md marks hidden or ask-first, and whether this run approved each.
+    withheld: withheld.map(({ id, title, visibility }) => ({ id, title, visibility, approved: visibility === 'ask' && allowedAsk.includes(id) })),
     ...evidenceFields,
   };
 }
@@ -4145,6 +4250,7 @@ export function assertFacts(targetText, options = {}) {
       const { kind, value, sourceLine } = claim;
       if (kind === 'scope') return `${kind}=${value} (source says: ${sourceLine}; ${scopeClaimAdvice(claim)})`;
       if (kind === 'drift') return `${kind}=${value} (source says: ${sourceLine}; ${driftClaimAdvice(claim)})`;
+      if (kind === 'hidden' || kind === 'ask-first') return `${kind}=${value} (${withheldClaimAdvice(claim)})`;
       return sourceLine ? `${kind}=${value} (source says: ${sourceLine})` : `${kind}=${value}`;
     }).join(', ')}`);
     if (result.forbidden.length) details.push(`forbidden phrases found: ${result.forbidden.join(', ')}`);
@@ -4160,8 +4266,15 @@ function parseCliArgs(args) {
   let configPath = DEFAULT_CONFIG;
   let json = false;
   let help = false;
+  const allowAsk = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
+    if (arg.startsWith('--allow-ask=')) {
+      const ids = arg.slice('--allow-ask='.length).split(',').map((id) => id.trim()).filter(Boolean);
+      if (!ids.length) throw new Error('--allow-ask= requires an entry id');
+      allowAsk.push(...ids);
+      continue;
+    }
     if (arg === '--source' || arg === '--config') {
       const next = args[i + 1];
       if (!next || next.startsWith('-')) throw new Error(`${arg} requires a path`);
@@ -4179,12 +4292,12 @@ function parseCliArgs(args) {
       throw new Error(`unexpected extra positional argument: ${arg}`);
     }
   }
-  return { targetArg, sourcePaths, configPath, json, help };
+  return { targetArg, sourcePaths, configPath, json, help, allowAsk };
 }
 
 /** Return the command-line usage text. */
 function usage() {
-  return `Usage: node verify-cv-facts.mjs <generated-document> [--source path] [--config path] [--json]
+  return `Usage: node verify-cv-facts.mjs <generated-document> [--source path] [--config path] [--allow-ask=<id>[,<id>]] [--json]
        node verify-cv-facts.mjs --self-test
 
 Checks generated candidate-facing text for unsupported metrics and explicitly asserted
@@ -4195,7 +4308,11 @@ Default sources: cv.md and article-digest.md.
 A cover letter also reads the answers supplied for that letter, which support
 only a number the letter states as a plan. The rendered letter is not a source.
 Default config:  config/cv-facts.json (optional)
---json also lists, under "evidence", the source line behind each claim that passed.`;
+--json also lists, under "evidence", the source line behind each claim that passed.
+A cv.md entry whose first line under its heading is <!-- visibility: hidden --> is never
+evidence, and a document that names it is blocked. <!-- visibility: ask --> works the same
+until the run names it: --allow-ask=<id>, the heading as a slug (lowercase, dashes),
+after the candidate agreed for this application.`;
 }
 
 /** Exercise the metric extraction regressions that the shared gate depends on. */
@@ -4943,6 +5060,7 @@ export function runCli(args = process.argv.slice(2)) {
       sourcePaths: parsed.sourcePaths.length ? parsed.sourcePaths : DEFAULT_SOURCES,
       configPath: parsed.configPath,
       evidence: parsed.json,
+      allowAsk: parsed.allowAsk,
     });
     // On stderr, before any verdict line and regardless of it: with no config
     // the phrase lists are empty, so "passed" below means the phrase check never
@@ -4977,6 +5095,10 @@ export function runCli(args = process.argv.slice(2)) {
         if (sourceLine) console.error(`      source: ${sourceLine}`);
         if (kind === 'scope' || kind === 'drift') {
           const advice = kind === 'scope' ? scopeClaimAdvice(claim) : driftClaimAdvice(claim);
+          console.error(`      ${advice[0].toUpperCase()}${advice.slice(1)}`);
+        }
+        if (kind === 'hidden' || kind === 'ask-first') {
+          const advice = withheldClaimAdvice(claim);
           console.error(`      ${advice[0].toUpperCase()}${advice.slice(1)}`);
         }
       }
