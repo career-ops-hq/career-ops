@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -50,11 +50,12 @@ test('UIDs are stable per company, role and block number', () => {
   const a = planEvents(PLAN, 'UTC').events.map((e) => e.uid);
   const moved = { ...PLAN, blocks: PLAN.blocks.map((b) => ({ ...b, start: b.start.replace('T09', 'T08').replace('T11', 'T10') })) };
   assert.deepEqual(planEvents(moved, 'UTC').events.map((e) => e.uid), a);
-  assert.deepEqual(a, [
-    'plan-northwind-grocers-data-analyst-1@career-ops',
-    'plan-northwind-grocers-data-analyst-2@career-ops',
-    'interview-northwind-grocers-data-analyst@career-ops',
-  ]);
+  assert.match(a[0], /^plan-northwind-grocers-data-analyst-[0-9a-f]{10}-1@career-ops$/);
+  assert.match(a[2], /^interview-northwind-grocers-data-analyst-[0-9a-f]{10}@career-ops$/);
+  // Different pairs that slug the same keep different UIDs.
+  const one = planEvents({ company: 'A-B', role: 'C', blocks: [PLAN.blocks[0]] }, 'UTC').events[0].uid;
+  const two = planEvents({ company: 'A', role: 'B-C', blocks: [PLAN.blocks[0]] }, 'UTC').events[0].uid;
+  assert.notEqual(one, two);
 });
 
 test('the calendar reads back through ics-interview.mjs', () => {
@@ -94,6 +95,15 @@ test('overlapping blocks and a block running into the interview are warned about
   };
   const { warnings } = planEvents(plan, 'UTC');
   assert.ok(warnings.some((w) => w.includes('overlap')), warnings.join('\n'));
+  // A long block overlaps a later one even when a short block sits between them.
+  const nested = planEvents({ company: 'A', role: 'B', blocks: [
+    { start: '2026-12-02T09:00', minutes: 180, title: 'Long' },
+    { start: '2026-12-02T09:30', minutes: 30, title: 'Short' },
+    { start: '2026-12-02T10:30', minutes: 30, title: 'Later' },
+    { start: '2026-12-02T12:00', minutes: 30, title: 'Touching' },
+  ] }, 'UTC').warnings;
+  assert.ok(nested.some((w) => w.includes('"Prep: Long (A)" and "Prep: Later (A)" overlap')), nested.join('\n'));
+  assert.ok(!nested.some((w) => w.includes('Touching')), nested.join('\n'));
   assert.ok(warnings.some((w) => w.includes('"Prep: Too late (Northwind Grocers)" ends after the interview starts')), warnings.join('\n'));
 });
 
@@ -119,5 +129,20 @@ test('the CLI writes --out, reads stdin, and fails on a bad plan', () => {
     assert.equal(run([planPath, '--bogus']).status, 2);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a relative --out lands in the data root, not the working directory', () => {
+  const root = mkdtempSync(join(tmpdir(), 'plan-ics-dataroot-'));
+  try {
+    mkdirSync(join(root, 'interview-prep'));
+    const done = spawnSync(process.execPath, [SCRIPT, '-', '--tz=UTC', '--out', 'interview-prep/plan.ics'], {
+      encoding: 'utf-8', input: JSON.stringify(PLAN), cwd: tmpdir(), timeout: 60_000,
+      env: { ...process.env, CAREER_OPS_ROOT: root },
+    });
+    assert.equal(done.status, 0, done.stderr);
+    assert.match(readFileSync(join(root, 'interview-prep', 'plan.ics'), 'utf-8'), /^BEGIN:VCALENDAR/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

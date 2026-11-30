@@ -26,11 +26,15 @@
  * built from the company, role and block number, so importing a rebuilt plan
  * updates the same events instead of adding copies.
  *
- * Without --out the calendar goes to stdout. Zero LLM, zero network; it reads
+ * Without --out the calendar goes to stdout; a relative --out is resolved
+ * against the data root. Zero LLM, zero network; it reads
  * only the plan and the profile's time zone.
  */
 
 import { readFileSync, writeFileSync } from 'fs';
+import { createHash } from 'crypto';
+import { isAbsolute, resolve } from 'path';
+import { getCareerOpsRoot } from './path-resolver.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { resolveDisplayZone, wallToInstant } from './ics-interview.mjs';
@@ -127,7 +131,10 @@ export function planEvents(plan, zone) {
     return { startMs, endMs: startMs + minutes * 60000 };
   };
 
-  const base = `${slug(company)}-${slug(role)}`;
+  // The slugs keep the UID readable; the digest of the exact pair keeps it unique,
+  // since "A-B"/"C" and "A"/"B-C" slug the same and non-Latin names slug to "x".
+  const digest = createHash('sha256').update(JSON.stringify([company, role])).digest('hex').slice(0, 10);
+  const base = `${slug(company)}-${slug(role)}-${digest}`;
   const events = [];
   (Array.isArray(plan.blocks) ? plan.blocks : []).forEach((block, i) => {
     const where = `block ${i + 1}`;
@@ -157,9 +164,13 @@ export function planEvents(plan, zone) {
   }
   if (problems.length) throw new Error(problems.join('\n'));
 
+  // Compared with the block that ends last so far, not only the one before:
+  // 09:00-12:00 overlaps 10:30-11:00 even with 09:30-10:00 between them.
   const sorted = [...events].sort((a, b) => a.startMs - b.startMs);
+  let latest = sorted[0];
   for (let i = 1; i < sorted.length; i += 1) {
-    if (sorted[i].startMs < sorted[i - 1].endMs) warnings.push(`"${sorted[i - 1].summary}" and "${sorted[i].summary}" overlap`);
+    if (sorted[i].startMs < latest.endMs) warnings.push(`"${latest.summary}" and "${sorted[i].summary}" overlap`);
+    if (sorted[i].endMs > latest.endMs) latest = sorted[i];
   }
   if (interview) {
     for (const e of events) {
@@ -221,7 +232,10 @@ export function main(args = process.argv.slice(2)) {
   }
 
   const zoneWarnings = [];
-  const { zone } = resolveDisplayZone(flagValue(args, '--tz'), zoneWarnings);
+  const { zone, source } = resolveDisplayZone(flagValue(args, '--tz'), zoneWarnings);
+  if (source === 'machine') {
+    zoneWarnings.push({ message: `times read in this machine's zone (${zone}): no --tz and no location.timezone in config/profile.yml. Pass --tz if the candidate is elsewhere.` });
+  }
   let result;
   try {
     result = planEvents(plan, zone);
@@ -235,8 +249,11 @@ export function main(args = process.argv.slice(2)) {
   const text = buildCalendar(result.events);
   const out = flagValue(args, '--out');
   if (out) {
-    writeFileSync(out, text);
-    console.error(`Wrote ${result.events.length} event(s) to ${out} (times in ${zone}).`);
+    // A relative path is a data-root path (interview-prep/...), not one under the
+    // working directory, so the file lands with the candidate's other prep files.
+    const target = isAbsolute(out) ? out : resolve(getCareerOpsRoot(), out);
+    writeFileSync(target, text);
+    console.error(`Wrote ${result.events.length} event(s) to ${target} (times in ${zone}).`);
   } else {
     process.stdout.write(text);
   }

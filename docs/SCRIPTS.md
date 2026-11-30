@@ -1573,7 +1573,8 @@ node plan-ics.mjs - --tz Europe/Lisbon < plan.json          # print to stdout
 ```
 
 - Times are wall-clock times in `--tz`, else `config/profile.yml` `location.timezone`, else the machine zone (the same order as `ics-interview`), and are written as UTC, so no `VTIMEZONE` is needed.
-- Each event's UID comes from the company, role and block number: importing a rebuilt plan updates the same events. A rebuilt plan with fewer blocks leaves the extra old ones in the calendar.
+- A relative `--out` is resolved against the data root. With no `--tz` and no profile zone it warns that the machine's zone was used.
+- Each event's UID comes from the company, role (slugs plus a digest of the exact pair) and block number: importing a rebuilt plan updates the same events. A rebuilt plan with fewer blocks leaves the extra old ones in the calendar.
 - `interview` is optional; when given it becomes its own event, and a block ending after it starts is warned about, as are overlapping blocks.
 - An impossible time, a length outside 1 to 1440 minutes or a missing title stops it with every problem listed.
 
