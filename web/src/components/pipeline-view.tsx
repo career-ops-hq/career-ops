@@ -17,6 +17,7 @@ import { PipelineTableRowsSkeleton } from "@/components/page-loading-skeletons";
 import { startRouteProgress } from "@/components/route-progress";
 import { sortRows } from "@/lib/core/pipeline-sort.mjs";
 import { PageFrame } from "@/components/page-frame";
+import { listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
 import { PIPELINE_TABS, pipelineQuery, pipelineTab, pipelineTabCounts, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref } from "@/lib/pipeline-navigation.mjs";
 import { isSearchOnlyWrite, queryWithLiveSearch } from "@/lib/list-search-sync.mjs";
 import { useListSearch } from "@/lib/use-list-search";
@@ -45,6 +46,8 @@ const VIEWS_KEY = "career-ops:pipeline-views";
 const REMOVAL_WARNING = "This removal is not saved yet. Reloading brings the view back.";
 type SortKey = (typeof SORT_KEYS)[number];
 
+const NO_HIDDEN_ROWS: Record<string, string> = {};
+
 export function PipelineView({
   applications,
   inbox,
@@ -53,6 +56,7 @@ export function PipelineView({
   trackerShape = "rows",
   cvRows = [],
   inboxAges = {},
+  hiddenRows = NO_HIDDEN_ROWS,
 }: {
   applications: Application[];
   inbox: InboxJob[] | null;
@@ -63,6 +67,8 @@ export function PipelineView({
   cvRows?: string[];
   /** Found, posted, and open facts per pending inbox URL. */
   inboxAges?: Record<string, AwaitingAge>;
+  /** Tracker rows whose posting is closed, by row number. Listed only on the Discarded and Skip tabs, or with `?closed=1`. */
+  hiddenRows?: Record<string, string>;
 }) {
   const hasCv = useMemo(() => new Set(cvRows), [cvRows]);
   const params = useSearchParams();
@@ -367,7 +373,12 @@ export function PipelineView({
     };
   }, []);
   // Tab counts depend on the row list alone, never on the query or the sort.
+  const showHidden = params.get("closed") === "1";
   const tabCounts = useMemo(() => pipelineTabCounts(visibleApplications), [visibleApplications]);
+  const hiddenCounts = useMemo(
+    () => pipelineTabCounts(visibleApplications.filter((r) => hiddenRows[r.n])),
+    [visibleApplications, hiddenRows],
+  );
   const needle = query.toLowerCase();
   const matchesFilters = useCallback(
     (r: Application) => {
@@ -380,11 +391,13 @@ export function PipelineView({
     [minFilter, needle, scoreOf, searchTextOf],
   );
 
-  const tabRows = useMemo(() => {
+  const onTab = useMemo(() => {
     if (tab === "INBOX") return [];
     if (tab === "ALL") return visibleApplications;
     return visibleApplications.filter((r) => rowOnPipelineTab(r.status, tab));
   }, [visibleApplications, tab]);
+  const tabRows = useMemo(() => listedRows(onTab, hiddenRows, tab, showHidden), [onTab, hiddenRows, tab, showHidden]);
+  const hiddenOnTab = tabHidesRows(tab) ? onTab.length - listedRows(onTab, hiddenRows, tab, false).length : 0;
 
   const filtered = useMemo(
     () =>
@@ -823,8 +836,10 @@ export function PipelineView({
             t === "INBOX"
               ? inboxCount
               : t === "ALL"
-                ? visibleApplications.length
-                : (tabCounts.get(t) ?? 0);
+                ? listedRows(visibleApplications, hiddenRows, "ALL", showHidden).length
+                : showHidden || !tabHidesRows(t)
+                  ? (tabCounts.get(t) ?? 0)
+                  : (tabCounts.get(t) ?? 0) - (hiddenCounts.get(t) ?? 0);
           if (t === "OTHER" && count === 0 && visibleTab !== "OTHER") return null;
           return (
             <button
@@ -847,6 +862,17 @@ export function PipelineView({
           );
         })}
       </div>
+
+      {tab !== "INBOX" && hiddenOnTab > 0 && (
+        <button
+          type="button"
+          aria-pressed={showHidden}
+          onClick={() => setParams({ closed: showHidden ? null : "1" })}
+          className="mt-2 text-xs text-brand-text underline-offset-2 hover:underline max-sm:min-h-[44px]"
+        >
+          {`${showHidden ? "Hide" : "Show"} ${hiddenOnTab} ${tab === "ALL" ? "closed, skipped, or discarded" : "closed"} ${hiddenOnTab === 1 ? "posting" : "postings"}`}
+        </button>
+      )}
 
       <p role="status" className="sr-only">{announcement}</p>
 
