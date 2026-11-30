@@ -457,3 +457,11 @@ test('an attribution problem names the dates of the entry the bullet came from (
   const variant = cv.replace('- Built APIs in Python', '- Built APIs in Python\n- Reduced latency by 30% across the payment API platform');
   assert.match(attributionProblems(variant, cv)[0].detail, /under Acme Corp \(2020-2024\) in cv\.md/);
 });
+
+test('a bullet under a renamed employer that cv.md states under another is an attribution problem (#6792)', () => {
+  const cv = twoJobs('Reduced latency by 30% across the payment API platform', 'Built APIs in Python');
+  const renamed = cv.replace('### Acme Corp -- Sydney', '### Initech -- Sydney');
+  const p = attributionProblems(renamed, cv);
+  assert.equal(p.length, 1);
+  assert.match(p[0].detail, /under Acme Corp \(2020-2024\)/);
+});
