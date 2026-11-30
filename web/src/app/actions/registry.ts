@@ -55,10 +55,10 @@ export type ActionCtx = {
   setApplyField: (idOrLabel: string, value: string) => void; // edit an apply-proxy answer
   startApply: (url: string) => void; // open the apply form-proxy for a posting URL
   applyExplore?: (patch: Record<string, unknown>, opts?: { merge?: boolean; run?: boolean }) => void; // build a FREE discovery search
-  // Both resolve to null once the route confirms the write, else to a sentence saying it was not saved.
+  // These resolve to null once the route confirms the write, else to a sentence saying it was not saved.
   writeProfile?: (patch: Record<string, unknown>) => Promise<string | null>; // merge-safe config/profile.yml write
   writePortals?: (roles: string[], location?: string[]) => Promise<string | null>; // merge-safe portals.yml title_filter write
-  writePersonalization?: (patch: Record<string, unknown>) => void; // section-safe modes/_profile.md write
+  writePersonalization?: (patch: Record<string, unknown>) => Promise<string | null>; // section-safe modes/_profile.md write
 };
 
 export type ProfilePatch = {
@@ -215,19 +215,20 @@ const ACTIONS: Record<string, ActionDef> = {
       const postings = [...new Map(matches.map((j) => [j.url, j])).values()];
       const candidates = postings.map((job) => ({ job, block: evaluationBlock(ctx.jobForUrl(job.url), rerun) }));
       const pending = candidates.filter(({ block }) => block === null).map(({ job }) => job).slice(0, cap);
-      const blocks = candidates.map(({ block }) => block);
-
       if (pending.length === 0) {
         return {
           status: "ignored",
-          note: evaluationBatchNote(company, blocks) || (matches.length > 0 ? `Already evaluated every ${company} posting.` : `No pending ${company} postings in your inbox.`),
+          note: evaluationBatchNote(company, candidates.map(({ block }) => block)) || (matches.length > 0 ? `Already evaluated every ${company} posting.` : `No pending ${company} postings in your inbox.`),
         };
       }
 
       const fire = (): DoneInfo => {
-        // A worker may have started or stopped while the spend card was open.
-        const current = pending.map((job) => ({ job, block: evaluationBlock(ctx.jobForUrl(job.url), rerun) }));
-        const eligible = current.filter(({ block }) => block === null).map(({ job }) => job);
+        // Reclassify every posting before any launch, but only spend on workers
+        // that were selected when the confirmation card opened.
+        const selected = new Set(pending);
+        const current = postings.map((job) => ({ job, block: evaluationBlock(ctx.jobForUrl(job.url), rerun) }));
+        const eligible = current.filter(({ job, block }) => selected.has(job) && block === null).map(({ job }) => job);
+        const note = evaluationBatchNote(company, current.map(({ block }) => block));
         const batchId = eligible.length > 1 ? genBatchId() : undefined;
         const ids = eligible
           .map((j) =>
@@ -241,7 +242,6 @@ const ACTIONS: Record<string, ActionDef> = {
             }),
           )
           .filter((x): x is string => !!x);
-        const note = evaluationBatchNote(company, [...blocks, ...current.map(({ block }) => block)]);
         return { jobIds: ids, batchId, note: note || (!eligible.length ? "These postings were already evaluated." : undefined) };
       };
 
@@ -398,10 +398,10 @@ const ACTIONS: Record<string, ActionDef> = {
       return {
         status: "confirm",
         summary: `Save your personalization? (${labels.join(", ")})`,
-        run: () => {
-          ctx.writePersonalization!(p);
-          return { note: "Personalization saved — evaluations now score against YOUR targeting." };
-        },
+        run: () => ({
+          note: "Personalization saved — evaluations now score against YOUR targeting.",
+          failure: ctx.writePersonalization!(p),
+        }),
       };
     },
   },
