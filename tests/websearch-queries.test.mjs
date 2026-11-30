@@ -129,13 +129,14 @@ search_queries:
     enabled: true
 tracked_companies: []
 `;
-    const runScan = (extra) => {
+    const runScan = (extra, history = '') => {
       const dir = mkdtempSync(join(tmpdir(), 'co-websearch-'));
       try {
         mkdirSync(join(dir, 'data'), { recursive: true });
         writeFileSync(join(dir, 'data', 'applications.md'), TRACKER);
         const portals = join(dir, 'portals.yml');
         writeFileSync(portals, PORTALS);
+        if (history) writeFileSync(join(dir, 'data', 'scan-history.tsv'), history);
         const marker = join(dir, 'claude-runs.txt');
         const childEnv = { ...process.env };
         for (const name of Object.keys(childEnv)) if (name.toUpperCase().startsWith('CAREER_OPS_')) delete childEnv[name];
@@ -174,6 +175,14 @@ tracked_companies: []
     check(on.runs === 1, 'with --search-queries, one claude run per enabled query', on);
     check(urlsIn(on.pipeline).has(HIT), 'the search hit reaches pipeline.md through the normal path', on);
     check(/\tsearch: Lever Platform\treachable/.test(on.health), 'portal-health.tsv records the query run', on.health);
+    {
+      const seeded = runScan(['--search-queries'],
+        `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n${HIT}\t2026-11-04\twebsearch-api\tOld title\tAcme Co\tskipped_title\n`);
+      const cells = seeded.out.split('\n').find((l) => /^\s+\(tracked companies\)/.test(l))?.trim().split(/\s{2,}/).slice(1).map(Number) || [];
+      const [fetched, source, title, location, age, other, seen, added] = cells;
+      check(title === 1 && fetched === source + title + location + age + other + seen + added,
+        'a historical title skip lands in the title column, so the source row balances', seeded.out);
+    }
     for (const host of ['www.linkedin.com', 'www.indeed.com', 'www.glassdoor.com']) {
       check([...urlsIn(on.pipeline)].some((t) => URL.canParse(t) && new URL(t).hostname === host), `a ${host} search hit is kept, not dropped as an aggregator`, on.pipeline);
     }
