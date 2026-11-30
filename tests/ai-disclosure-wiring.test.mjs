@@ -17,8 +17,10 @@ test('the example profile documents a recognized, disabled disclosure', () => {
   const commentedExample = profile.match(/^# ai_disclosure:\r?\n(?:^#   [^\r\n]*\r?\n)+/m)?.[0];
   assert.ok(commentedExample);
   const example = commentedExample.replace(/^# /gm, '');
-  assert.deepEqual(load(example).ai_disclosure, { enabled: false, include_repo_link: true, wording: '' });
+  assert.deepEqual(load(example).ai_disclosure, { enabled: false, include_repo_link: false, wording: '' });
   assert.deepEqual(validateProfile(example.replace('enabled: false', 'enabled: true'), profile).findings, []);
+  assert.match(writing, /Only the YAML boolean `include_repo_link: true`/);
+  assert.match(writing, /missing or false, omit both the\s+tool name and repository link, including in custom wording/);
   assert.match(writing, /Only the YAML\s+boolean `enabled: true` opts in/);
 });
 
