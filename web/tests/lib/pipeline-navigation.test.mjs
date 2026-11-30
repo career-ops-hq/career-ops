@@ -123,3 +123,8 @@ test("pipelineTabCounts on no rows is an empty tally", () => {
   assert.equal(counts.size, 0);
   for (const tab of PIPELINE_TABS) assert.equal(counts.get(tab) ?? 0, 0);
 });
+
+test("the closed-postings toggle survives a trip to a row and back", () => {
+  assert.equal(trackerDetailHref("11", "tab=ALL&closed=1", ""), "/pipeline/11?tab=ALL&closed=1");
+  assert.equal(pipelineQuery("tab=ALL&closed=1"), "tab=ALL&closed=1");
+});
