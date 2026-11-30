@@ -6,6 +6,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveCli } from "@/lib/clis";
 import { careerOpsRoot, rootScript, findReportFile, readMemory } from "@/lib/career-ops";
+import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { readJsonObject } from "@/lib/json-body";
 import { buildAnswerPrompt } from "@/lib/apply/answer-prompt.mjs";
 import { runPlanner, type PlannerField } from "@/lib/apply/planner";
 import { toAnswers } from "@/lib/apply/planner-answers.mjs";
@@ -70,7 +72,7 @@ const SECTION_HEADING = /^## Application Answers\s*$/m;
  * Mirrors the loader in lib/core/text-key.ts.
  */
 async function loadCore(): Promise<Record<string, Function> | null> {
-  const core = path.join(careerOpsRoot(), "application-answers.mjs");
+  const core = path.join(resolveCodeRoot(process.cwd(), process.env), "application-answers.mjs");
   return import(/* webpackIgnore: true */ pathToFileURL(core).href).catch(() => null);
 }
 
@@ -159,10 +161,12 @@ function writeStored(file: string, snapshot: ReturnType<typeof buildSavePayload>
   const tmp = path.join(os.tmpdir(), `co-answers-${process.pid}-${randomUUID()}.json`);
   fs.writeFileSync(tmp, payload);
   return new Promise((resolve) => {
+    // process.execPath + windowsHide: see api/doctor/route.ts — a stale inherited
+    // console kills every child with 0xC0000142 on Windows; never inherit one.
     execFile(
-      "node",
+      process.execPath,
       [rootScript("application-answers"), "--report", file, "--input", tmp, "--state", state],
-      { cwd: careerOpsRoot(), timeout: 20_000 },
+      { cwd: resolveCodeRoot(process.cwd(), process.env), timeout: 20_000, windowsHide: true },
       (err, _out, stderr) => {
         try {
           fs.unlinkSync(tmp);
@@ -201,12 +205,8 @@ export async function GET(req: Request) {
  * report is the only thing written.
  */
 export async function POST(req: Request) {
-  let body: { n?: string; questions?: unknown; draft?: boolean; cliId?: string; state?: string };
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "bad json" }, { status: 400 });
-  }
+  const body = await readJsonObject<{ n?: string; questions?: unknown; draft?: boolean; cliId?: string; state?: string }>(req);
+  if (!body) return Response.json({ error: "bad json" }, { status: 400 });
 
   const n = String(body.n ?? "").trim();
   if (!n) return Response.json({ error: "a report number is required" }, { status: 400 });
