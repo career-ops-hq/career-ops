@@ -10,10 +10,11 @@
 // sits right on that floor, so requests race the timeout and abort. We give
 // Ashby a longer timeout plus a backoff+jitter retry (the backoff spaces
 // requests out to dodge rate-limiting).
-// See .planning/codebase/ashby-scan-abort-diagnosis.md.
+// Diagnosis: https://github.com/career-ops-hq/career-ops/pull/755
 import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { departmentTeamFields } from './_department-team.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { workplaceField } from './_workplace-type.mjs';
 import { isWorkModelOnly } from './greenhouse.mjs';
@@ -654,6 +655,7 @@ export default {
         // "FullTime" | "PartTime" | "Intern" | "Contract" | "Temporary".
         // Left off when absent or unrecognized (_employment-type.mjs).
         ...employmentTypeField(j.employmentType),
+        ...departmentTeamFields(j.department, j.team),
       };
     });
   },

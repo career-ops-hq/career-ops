@@ -39,16 +39,16 @@ language:
   modes_dir: modes/hi
 ```
 
-पहले session में Claude को यह setting याद दिलाएं ("profile.yml में देखो, मैंने `language.modes_dir` set किया है")। इसके बाद Claude automatically हिन्दी मोड्स use करेगा।
+career-ops router हर session में `config/profile.yml` से `language.modes_dir` पढ़ता है और `modes/hi/` से modes खुद load करता है। Agent को यह याद दिलाने की ज़रूरत नहीं है।
 
 ## कौन से Modes Translated हैं?
 
 | File | Translated From | Purpose |
 |------|-----------------|---------|
 | `_shared.md` | `modes/_shared.md` (EN) | Shared context, archetypes, global rules, India market specifics |
-| `naukri.md` | `modes/oferta.md` (ES) | Single job offer का complete evaluation (Blocks A-H) |
+| `naukri.md` | `modes/oferta.md` (EN) | Single job offer का complete evaluation (Blocks A-H) |
 | `aavedan.md` | `modes/apply.md` (EN) | Application form के लिए live assistant |
-| `pipeline.md` | `modes/pipeline.md` (ES) | URL inbox / collected offers के लिए second brain |
+| `pipeline.md` | `modes/pipeline.md` (EN) | URL inbox / collected offers के लिए second brain |
 
 बाकी modes (`scan`, `batch`, `pdf`, `tracker`, `auto-pipeline`, `deep`, `contacto`, `ofertas`, `project`, `training`) EN/ES originals से काम करते रहते हैं — उनकी content mostly tooling, paths, और configuration commands हैं जो language-independent रहनी चाहिए।
 
