@@ -8144,7 +8144,14 @@ if (!hasBrowser) {
     const startedAt = Date.now();
     const archiveOut = run('node', ['archive-posting.mjs', liveJobUrl], { timeout: 60000 });
 
-    if (archiveOut === null) {
+    const archiveFailure = archiveOut === null ? lastRunFailure() : null;
+    // A dropped connection to a third-party site says nothing about the script,
+    // so it must not fail the suite; any other non-zero exit still does.
+    const networkDrop = archiveFailure
+      && /net::ERR_|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN/.test(`${archiveFailure.stdout}\n${archiveFailure.stderr}`);
+    if (networkDrop) {
+      warn('live archive skipped — network error reaching the live URL');
+    } else if (archiveOut === null) {
       fail('live archive: script exited non-zero on live URL');
     } else {
       pass('live archive: exited 0');
