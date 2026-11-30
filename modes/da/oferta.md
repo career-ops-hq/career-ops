@@ -139,9 +139,9 @@ Signaler (detaljer i `modes/oferta.md` -> Block G):
 - **Signaltabel:** hvert signal med fund og vægt (Positive / Neutral / Concerning)
 - **Kontekst:** forbehold (nicherolle, offentlig stilling, løbende rekruttering osv.)
 
-**Prior-contact FYI (påvirker ikke scoren):** kør `node company-history.mjs --company "<virksomhed>"` og følg `responsiveness.label` som beskrevet i `modes/oferta.md`. Ændrer hverken score eller Assessment.
+**Tidligere kontakt (kun til orientering):** kør `node company-history.mjs --company "<virksomhed>"` med virksomhedsnavnet som ét separat argument. Følg `responsiveness.label` og noteformatet i `modes/oferta.md`. Ved `silent-on-you` bruges den seneste ansøgning uden svar. Ved `mixed` bruges den seneste ansøgning med svar til felterne om svar og den seneste ansøgning uden svar til felterne om manglende svar. Er der flere ansøgninger i en kategori, angives antallet af øvrige ansøgninger særskilt for hver kategori i samme note. Ved `responded-before` eller `no-history` udelades noten. Den ændrer hverken score eller Assessment.
 
-**Særtilfælde:** offentlige stillinger og universiteter (60-90 dage er normalt), løbende rekruttering, niche- og lederroller, startups med uklart scope. Uden dato og uden andre advarselssignaler: `Proceed with Caution` med en note om begrænsede data -- aldrig `Suspicious` uden evidens.
+**Særtilfælde:** offentlige stillinger og universiteter (60-90 dage er normalt), løbende rekruttering samt niche- og lederroller. Vægt vage stillingsbeskrivelser mindre hos startups i tidlig fase eller uden omsætning, hvor rollen endnu kan være uafklaret. Uden dato og uden andre advarselssignaler: `Proceed with Caution` med en note om begrænsede data -- aldrig `Suspicious` uden evidens.
 
 ## Konklusion (lead)
 
@@ -155,7 +155,7 @@ Skriv en blok `## Konklusion (lead)` lige efter blok G og før `## Risk Summary`
 
 ## Risk Summary
 
-Efter `## Konklusion (lead)` skrives en blok `## Risk Summary`: én række pr. risikosignal, i den faste rækkefølge og med rækkenavnene fra `modes/oferta.md` -> Risk Summary (forbliver på engelsk, webvisningen læser dem). Kun aggregering, ingen ny vurdering. Tre tilstande: `✅ {fund}` / `⚠️ {fund}` / `— not evaluated`; for Interview red flags `— no interview sessions yet`. Spejles i Machine Summary som `risk_summary:` (skema i `batch/batch-prompt.md`).
+Efter `## Konklusion (lead)` skrives en blok `## Risk Summary`: brug rækkefølgen, de engelske rækkenavne og de tilladte statusværdier fra tabellen i `modes/oferta.md` -> Risk Summary. Medtag rækken `AI-screening disclosure`, når rapporten indeholder kontrollen fra signal 15, og brug statusreglerne for den række i tabellen. Blokken opsummerer eksisterende fund uden en ny vurdering. Spejl rækkerne i Machine Summary som `risk_summary:` (skema i `batch/batch-prompt.md`).
 
 ## Score Evidence
 

@@ -45,7 +45,7 @@ language:
 `modes_dir` 只提供台灣的市場脈絡，`output` 才決定產出文字的語言。若只設 `modes_dir` 而不設 `output`，
 助理會載入台灣規則、但仍以預設語言（`en`）產出文字。
 
-第一次會談時提醒助理遵循這兩個欄位即可。
+career-ops 路由器每次會談都會讀取 `config/profile.yml` 中的這兩個欄位，並自動載入 `modes/zh-TW/` 下的模式，不需要提醒助理。
 
 ## 翻譯了哪些檔案？
 

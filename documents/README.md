@@ -11,6 +11,7 @@ source-annotated additions to `config/profile.yml` / `cv.md` /
 | `linkedin/` | LinkedIn "Save to PDF" export |
 | `diplomas/` | Transcripts, degree certificates |
 | `references/` | Reference letters |
+| `ai-export/` | What an AI assistant you used knows about you, from the prompt in `docs/INTAKE_AI_EXPORT.md` (`.md` or `.txt`) |
 
 Your source documents here are **user layer**: gitignored, never touched by
 the updater, never leaving your machine. `README.md` and `.gitkeep` are the

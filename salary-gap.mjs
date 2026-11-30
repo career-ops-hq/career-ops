@@ -79,7 +79,7 @@ import { resolveColumns, parseTrackerRow, extractTrackerReportLinks, extractTrac
 import { loadYaml } from './lib/yaml-document.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { machineSummarySection } from './lib/machine-summary-section.mjs';
-import { flagValue, hasFlag } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { parseAmount, compensationPeriod, isCurrencyCode } from './providers/_salary-text.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -122,8 +122,6 @@ const compareIds = (a, b) => {
 const args = process.argv.slice(2);
 const summaryMode = args.includes('--summary');
 const selfTestMode = args.includes('--self-test');
-const statedForFlagIdx = args.indexOf('--stated-for');
-const statedForNum = statedForFlagIdx !== -1 ? args[statedForFlagIdx + 1] : null;
 // Relocation purchasing-power (#4694) — ad hoc mode: compute a comparison
 // directly from CLI inputs, without needing a tracker row or a saved report.
 // This is what modes/oferta.md Signal 17 calls during a FRESH evaluation,
@@ -547,7 +545,11 @@ export function computeRelocationAdjustment({ grossAnnual, homeCode, destCode, j
 export function relocationForApplication(a, { jurisdictions, homeLocation }) {
   const postingLocation = a?.advertised?.postingLocation;
   if (!jurisdictions || !homeLocation || !postingLocation || !a?.advertised) return null;
-  if (a.advertised.period !== 'annual') return null;
+  // parseAmount() already refuses every explicitly non-annual period. A
+  // periodless figure is annual only at annual-scale magnitude, so an
+  // unlabelled hourly rate cannot silently become a gross salary.
+  if (a.advertised.period && a.advertised.period !== 'annual') return null;
+  if (a.advertised.period === null && !(a.advertised.value >= 10000)) return null;
   const homeCode = matchJurisdiction(homeLocation, jurisdictions);
   const destCode = matchJurisdiction(postingLocation, jurisdictions);
   return computeRelocationAdjustment({
@@ -1709,8 +1711,9 @@ function printSummary(result) {
 function main() {
   if (selfTestMode) { selfTest(); return; }
 
-  if (statedForFlagIdx !== -1) {
-    if (!statedForNum) {
+  if (hasFlag(args, '--stated-for')) {
+    const statedForNum = flagValue(args, '--stated-for');
+    if (!statedForNum || !/^\d+$/.test(statedForNum)) {
       console.error('Usage: node salary-gap.mjs --stated-for <tracker#>');
       process.exit(1);
     }
@@ -1753,13 +1756,10 @@ function main() {
     }
     if (relocPostingLocationFileFlagPresent) {
       // The flag is present — require a real operand before ever touching
-      // the filesystem. Missing (`--posting-location-file` as the last
-      // token, or `--posting-location-file=`) and operand-looks-like-another-flag
-      // (`--posting-location-file --home-location "X"`, which would otherwise
-      // silently read `--home-location` as the path) both fail here with a
-      // distinct, specific message — never falling through to
-      // --posting-location or to a confusing "Could not read" error about a
-      // flag name instead of a path.
+      // the filesystem. validateFlags (requireOperand) has already rejected a
+      // missing operand, `--posting-location-file=`, and a following long
+      // flag; this catches a single-dash operand (`-x`) it leaves through, so
+      // a flag-shaped token is never read as a path.
       if (!relocPostingLocationFile || relocPostingLocationFile.startsWith('-')) {
         console.error(
           `Usage: --posting-location-file requires a file path operand (got ${
@@ -1826,19 +1826,33 @@ function main() {
 // describe an option that does not exist.
 const USAGE = `Usage:
   node salary-gap.mjs [--summary] [--stated-for <tracker#>] [--self-test]
+  node salary-gap.mjs --relocation --gross <amount>
+      (--posting-location "<city, province>" | --posting-location-file <path> | --posting-location-b64 <base64>)
+      [--home-location "<city, province>"] [--currency <code>]
 
   --summary                human-readable table instead of JSON
   --stated-for <tracker#>  prior stated-comp observations for one tracked row
   --self-test              run the built-in checks
+  --relocation             purchasing-power comparison from the flags below
+  --gross <amount>         annual gross to compare
+  --posting-location <loc> posting location, inline
+  --posting-location-file <path>  posting location, read from a file
+  --posting-location-b64 <base64> posting location, base64-encoded
+  --home-location <loc>    home location (default: config/profile.yml)
+  --currency <code>        currency of --gross
   --help, -h               print this and exit`;
 
+const VALUE_FLAGS = [
+  '--currency', '--gross', '--home-location', '--posting-location',
+  '--posting-location-b64', '--posting-location-file', '--stated-for',
+];
+const KNOWN_FLAGS = [...VALUE_FLAGS, '--help', '--relocation', '--self-test', '--summary', '-h'];
+
 if (isMainModule(import.meta.url)) {
-  // BEFORE any work. Unhandled, `--help` fell through to the analysis: this
-  // script printed a full report for it, which is not what the flag asks for
-  // and hides that it was never recognised.
-  if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
-    console.log(USAGE);
-    process.exit(0);
-  }
+  // BEFORE any work. An unrecognised flag used to be discarded, so a typo
+  // (`--sumary`) printed the full JSON report at exit 0, and a value flag with
+  // no operand took the next flag as its value (`--posting-location
+  // --home-location X` compared against a city named "--home-location").
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
   main();
 }

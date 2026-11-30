@@ -678,11 +678,10 @@ export function getCompanyCard(result, companyName, aggregators) {
 // established here per artemtrofymenko's PR #2788 review). Originally set to
 // 'no-response-friction' (the signal name); renamed to 'company-history' per
 // a follow-up (weak-preference, non-blocking) suggestion from the same
-// reviewer: the existing precedent is interview-redflag.mjs, which emits 4
-// different signal types under the RFC's enum but always tags
-// `sourceDetector: 'interview-redflag'` — the TOOL name, not any one signal
-// name. sourceDetector identifies the producing script, not the specific
-// signal type it happened to emit. This also future-proofs the value:
+// reviewer: the RFC thread's own 'interview-redflag' value names the
+// detector (modes/interview-redflag.md, which covers 4 different signal
+// types), not any one signal. sourceDetector identifies the producing
+// detector, not the specific signal type it happened to emit. This also future-proofs the value:
 // company-history.mjs already computes two independent axes
 // (responsiveness and postingChurn); only responsiveness feeds a signal
 // today (no-response-friction), but if postingChurn ever feeds a second
@@ -1737,6 +1736,17 @@ if (isMainModule(import.meta.url)) {
       process.exit(1);
     });
   } else {
+    // An explicit --scan-history or --followups names the data to report on, so
+    // a path that does not exist is an error, not "no history": the card would
+    // otherwise read no-history / no-scan-data for a file that was never read.
+    // Only the default paths may be absent. Same rule as rejection-latency
+    // (#7840) and process-quality (#7781).
+    for (const [flag, value] of [['--scan-history', scanHistoryOverride], ['--followups', followupsOverride]]) {
+      if (value && !existsSync(value)) {
+        console.error(`company-history: ${flag} not found: ${value}`);
+        process.exit(1);
+      }
+    }
     const run = async () => {
       // DATA_ROOT, not CAREER_OPS: these three read data/applications.md,
       // data/follow-ups.md and data/scan-history.tsv, which are USER layer and

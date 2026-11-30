@@ -209,6 +209,14 @@ test('comma-separated tracker row IDs accept only the selected proposals', t => 
   assert.deepEqual(read(f).recommendations.map(row => row.num), [7]);
 });
 
+test('a tracker row with no Notes cell still gets its proposal read', t => {
+  const f = fixture(t);
+  drop(f);
+  const rows = apps(f).map(({ notes, ...row }) => row);
+  const result = readReplyProposals(f.data, f.tracker, rows, STATES);
+  assert.deepEqual(result.recommendations.map(row => row.num), [7]);
+});
+
 test('identical files deduplicate despite key order; accepted source cannot replay after a later reversal', t => {
   const f = fixture(t);
   const p = proposal(f);
