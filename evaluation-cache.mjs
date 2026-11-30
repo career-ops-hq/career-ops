@@ -11,6 +11,7 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { acquireTrackerLock, trackerLockDirFor, renameSyncWithRetry } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
+import * as identity from './listing-fingerprint.mjs';
 
 export const JOB_FACTS_TTL_MS = 24 * 60 * 60 * 1000;
 const LIVENESS_TTL_MS = 5 * 60 * 1000;
@@ -74,16 +75,6 @@ export function extractJobFacts(markdown) {
   return parsed ? publicFacts(parsed.summary) : null;
 }
 
-async function identityModule() {
-  try { return await import('./listing-fingerprint.mjs'); }
-  catch (error) {
-    // This dependent draft can be installed before #1030. No substitute key,
-    // URL heuristic or local copy: reuse stays disabled until it is installed.
-    if (error.code === 'ERR_MODULE_NOT_FOUND' && error.url === new URL('./listing-fingerprint.mjs', import.meta.url).href) return null;
-    throw error;
-  }
-}
-
 function livenessValid(identity, fingerprint, liveness, now) {
   if (!isObject(liveness) || !['active', 'expired', 'uncertain'].includes(liveness.result)) return false;
   const checked = timestamp(liveness.checked_at);
@@ -101,10 +92,8 @@ function livenessValid(identity, fingerprint, liveness, now) {
   } catch { return false; }
 }
 
-async function contextFor({ fingerprint, liveness, now }) {
+function contextFor({ fingerprint, liveness, now }) {
   if (!Number.isFinite(now)) throw new TypeError('now must be a finite timestamp');
-  const identity = await identityModule();
-  if (!identity) return { failure: miss('listing-identity-unavailable') };
   let key;
   try { key = identity.listingKey(fingerprint); }
   catch { return { failure: miss('invalid-identity') }; }
@@ -147,7 +136,7 @@ function reportRecord(path, identity, key) {
 
 /** Read-only lookup. Call invalidateJobFacts on a confirmed liveness miss. */
 export async function lookupJobFacts({ reportsDir = join(getCareerOpsRoot(), 'reports'), fingerprint, liveness, now = Date.now() } = {}) {
-  const { identity, key, failure } = await contextFor({ fingerprint, liveness, now });
+  const { identity, key, failure } = contextFor({ fingerprint, liveness, now });
   if (failure) return failure;
   if (liveness.result !== 'active') return miss(`liveness-${liveness.result}`);
   const records = reportFiles(reportsDir).map(path => reportRecord(path, identity, key)).filter(Boolean);
@@ -166,7 +155,7 @@ export async function lookupJobFacts({ reportsDir = join(getCareerOpsRoot(), 're
 
 /** Persist tombstones in all matching reports; no separate cache store. */
 export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(), 'reports'), fingerprint, liveness, now = Date.now() } = {}) {
-  const { identity, key, failure } = await contextFor({ fingerprint, liveness, now });
+  const { identity, key, failure } = contextFor({ fingerprint, liveness, now });
   if (failure) return failure;
   if (liveness.result !== 'expired' || !EXPLICIT_CLOSURE_CODES.has(liveness.code)) {
     throw new TypeError('invalidation requires explicit closure evidence');
