@@ -28,9 +28,12 @@ function localToEpochMs(parts, timezone) {
   return guess;
 }
 
-function nextDailyRun(startAt, every, timezone, nowMs) {
+function nextDailyRun(first, every, timezone, nowMs) {
   try {
-    const start = localParts(Date.parse(startAt), timezone);
+    const start = localParts(first, timezone);
+    // The saved start is an exact instant. Converting its wall time back
+    // during a fall-back overlap can select the other occurrence.
+    if (first > nowMs) return new Date(first).toISOString();
     const current = localParts(nowMs, timezone);
     const anchor = Date.UTC(start.year, start.month - 1, start.day, start.hour, start.minute, start.second);
     const localNow = Date.UTC(current.year, current.month - 1, current.day, current.hour, current.minute, current.second);
@@ -56,7 +59,7 @@ export function nextScheduledRun(startAt, every, unit, nowMs = Date.now(), timez
   const first = Date.parse(startAt);
   const interval = intervalMs(every, unit);
   if (!Number.isFinite(first) || !interval) return null;
-  if (unit === "days") return nextDailyRun(startAt, every, timezone, nowMs);
+  if (unit === "days") return nextDailyRun(first, every, timezone, nowMs);
   if (first > nowMs) return new Date(first).toISOString();
   const steps = Math.floor((nowMs - first) / interval) + 1;
   return new Date(first + steps * interval).toISOString();
