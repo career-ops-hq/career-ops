@@ -40,10 +40,12 @@ export function InboxTriage({
   inbox,
   ages = {},
   triage,
+  scoreStates = {},
 }: {
   inbox: InboxJob[];
   ages?: Record<string, AwaitingAge>;
   triage?: TriageProfile;
+  scoreStates?: Record<string, { state: string; detail: string; startedAt: string }>;
 }) {
   const router = useRouter();
   // Stable references: the hooks below depend on them, and a fresh [] per render
@@ -509,6 +511,7 @@ export function InboxTriage({
               targetSeniority={targetSeniority}
               scored={scoreByUrl.get(e.job.url)}
               postingAge={ages[e.job.url]}
+              scoreState={scoreStates[e.job.url]}
               selected={selected.has(e.job.url)}
               shortlisted={isShortlisted(e.job.url)}
               onToggleSelect={() => toggleSelect(e.job.url)}
