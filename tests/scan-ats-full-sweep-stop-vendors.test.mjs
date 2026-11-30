@@ -53,6 +53,10 @@ test('--vendors selects sources like --ats and --skip-vendors removes them', () 
   const rest = parseArgs(argv('--skip-vendors', 'paylocity')).ats;
   assert.ok(rest.length === Object.keys(SOURCES).length - 1 && !rest.includes('paylocity') && rest.includes('greenhouse'));
   assert.deepEqual(parseArgs(argv('--ats', 'lever,paylocity', '--skip-vendors', 'paylocity')).ats, ['lever']);
+  // History seeds are still a source when every directory is skipped.
+  const historyOnly = parseArgs(argv('--history-seeds', '--skip-vendors', Object.keys(SOURCES).join(',')));
+  assert.deepEqual(historyOnly.ats, []);
+  assert.equal(historyOnly.historySeeds, true);
 });
 
 test('bad vendor flags exit 1 with a clear line', () => {

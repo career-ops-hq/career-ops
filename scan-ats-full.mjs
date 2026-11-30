@@ -813,7 +813,9 @@ export function parseArgs(argv) {
     process.exit(1);
   }
   for (let i = ats.length - 1; i >= 0; i--) if (skipped.includes(ats[i])) ats.splice(i, 1);
-  if (skipped.length && ats.length === 0 && seeds.length === 0) {
+  // History seeds are still a source unless an explicit --ats/--vendors list scoped them away.
+  const historyLeft = args.includes('--history-seeds') && !atsArg;
+  if (skipped.length && ats.length === 0 && seeds.length === 0 && !historyLeft) {
     console.error('Error: --skip-vendors removed every source; nothing left to scan.');
     process.exit(1);
   }
