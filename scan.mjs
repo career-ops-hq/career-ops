@@ -6109,6 +6109,7 @@ async function main() {
 
         if (isWebsearchTitleSkip(job.url, sourceName, dedupSnapshot.websearchTitleSkips)) {
           totalFilteredTitle++;
+          st.title++;
           continue;
         }
 
