@@ -156,4 +156,19 @@ test('helpers: index key, names, missing rows', () => {
   assert.equal(attachedName(row, { kind: 'cv', date: '2026-01-02', candidate: '', reportsDir: '/nonexistent' }), 'cafe-olund-cv-2026-01-02.pdf');
   const rows = [{ trackerNum: 1, reportNum: '1' }, { trackerNum: 2, reportNum: null }];
   assert.deepEqual(rowsMissingCv(rows, new Map([['tracker:2', 'x']])).map((r) => r.trackerNum), [1]);
+  // A row that gained a report after its CV was attached is not missing (find.mjs reads both keys).
+  assert.deepEqual(rowsMissingCv([{ trackerNum: 2, reportNum: '12' }], new Map([['tracker:2', 'x']])), []);
+});
+
+test('an index that cannot be written leaves no copy behind', () => {
+  const fx = makeRoot();
+  try {
+    mkdirSync(join(fx.root, 'data', 'pdf-index.tsv'));
+    const done = run(fx.root, ['2', fx.pdf]);
+    assert.equal(done.status, 1, done.stdout);
+    assert.match(done.stderr, /Nothing was attached/);
+    assert.deepEqual(readdirSync(join(fx.root, 'output')), []);
+  } finally {
+    fx.cleanup();
+  }
 });

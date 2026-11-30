@@ -27,7 +27,7 @@
  * import. Zero LLM, zero network.
  */
 
-import { copyFileSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync } from 'fs';
+import { copyFileSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, unlinkSync } from 'fs';
 import { basename, dirname, join, relative, sep } from 'path';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
 import { resolvePdfIndexPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
@@ -85,9 +85,14 @@ export function attachedName(row, { kind, date, candidate, reportsDir }) {
   return `${parts.join('-')}.pdf`;
 }
 
-/** Tracker rows whose index key has no CV row. */
+/**
+ * Tracker rows with no CV in the index. Checks the report number, then
+ * `tracker:<#>`, as find.mjs does, so a row that gained a report after its CV
+ * was attached still counts as having one.
+ */
 export function rowsMissingCv(rows, pdfIndex) {
-  return rows.filter((row) => !pdfIndex.has(indexKeyFor(row)));
+  return rows.filter((row) => !((row.reportNum !== null && row.reportNum !== undefined && pdfIndex.get(row.reportNum))
+    || pdfIndex.get(`tracker:${row.trackerNum}`)));
 }
 
 function candidateName(dataRoot) {
@@ -198,11 +203,19 @@ export async function main(argv = process.argv.slice(2)) {
   mkdirSync(outputDir, { recursive: true });
   mkdirSync(dirname(manifestPath), { recursive: true });
   copyFileSync(file, target, constants.COPYFILE_EXCL);
-  await withPipelineLock(manifestPath, () => {
-    const existing = readIndex().split('\n');
-    const lines = applyManifestRow(existing, { reportNum: key, pdf: relTarget, html: '', format: '', date, kind: opts.kind });
-    writeFileAtomic(manifestPath, `${MANIFEST_HEADER}\n${lines.join('\n')}\n`);
-  });
+  try {
+    await withPipelineLock(manifestPath, () => {
+      const existing = readIndex().split('\n');
+      const lines = applyManifestRow(existing, { reportNum: key, pdf: relTarget, html: '', format: '', date, kind: opts.kind });
+      writeFileAtomic(manifestPath, `${MANIFEST_HEADER}\n${lines.join('\n')}\n`);
+    });
+  } catch (err) {
+    // Not indexed: remove the copy made above, so running the command again is not
+    // stopped by its own leftover file.
+    try { unlinkSync(target); } catch { /* already gone */ }
+    console.error(`❌ Could not update ${relative(workspaceRoot, manifestPath).split(sep).join('/')}: ${err.message}. Nothing was attached.`);
+    return 1;
+  }
   console.log(`✅ #${row.trackerNum} ${row.company} — ${row.role}: ${relTarget}, indexed under ${key} (${opts.kind}).`);
   return 0;
 }
