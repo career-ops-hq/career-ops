@@ -42,6 +42,14 @@ test('an empty --csv or --company exits 1 instead of falling back', () => {
   }
 });
 
+test('an empty --csv or --company fails before --help exits 0', () => {
+  for (const args of [['--help', '--csv', ''], ['--company', '', '-h']]) {
+    const r = run(...args);
+    assert.equal(r.status, 1, `${args.join(' ')}\n${describeSpawn(r)}`);
+    assert.match(r.stderr, /--(csv|company) requires a value/);
+  }
+});
+
 test('control: a real --csv and --company still run', () => {
   const r = run('--summary', '--csv', csv, '--company', 'Acme');
   assert.equal(r.status, 0, describeSpawn(r));
