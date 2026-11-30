@@ -26,6 +26,8 @@
  * real module under Node without a TypeScript runner.
  */
 
+import { explicitSeniority, SENIORITY_ORDER } from "./seniority.mjs";
+
 /**
  * Extract candidate search keywords from a parsed profile.yml's `target_roles`
  * block: `primary[]` plus `archetypes[].name`. Order is preserved and matches
@@ -66,20 +68,6 @@ export function profileAuthorizedRegions(profile) {
   return [...new Set(out.map((r) => r.trim().toLowerCase()))];
 }
 
-const SENIORITY_ORDER = ["lead", "staff", "senior", "mid", "junior", "intern"];
-
-/** Map one level/title phrase to the shared seniority scale (null when nothing matches). */
-function mapSeniority(phrase) {
-  const t = ` ${String(phrase).toLowerCase()} `;
-  if (/\b(head|vp|vice president|director|chief|manager|mgr|lead)\b/.test(t)) return "lead";
-  if (/\b(staff|principal|distinguished|fellow|architect)\b/.test(t)) return "staff";
-  if (/\b(senior|sr\.?|snr)\b/.test(t)) return "senior";
-  if (/\b(mid|intermediate)\b/.test(t)) return "mid";
-  if (/\b(junior|jr\.?|entry|graduate|associate)\b/.test(t)) return "junior";
-  if (/\b(intern|internship|working student|apprentice)\b/.test(t)) return "intern";
-  return null;
-}
-
 /**
  * The candidate's target seniority BOUNDARY, for the inbox's below-target flag.
  * Reads every level named in `target_roles.archetypes[].level` (and the primary
@@ -101,7 +89,7 @@ export function profileTargetSeniority(profile) {
   for (const phrase of phrases) {
     // one phrase can name two levels ("Mid-Senior", "Senior/Staff"); keep the least senior.
     for (const tok of phrase.split(/[\s/,()+&-]+/)) {
-      const s = mapSeniority(tok);
+      const s = explicitSeniority(tok);
       if (s && (boundary == null || SENIORITY_ORDER.indexOf(s) > SENIORITY_ORDER.indexOf(boundary))) boundary = s;
     }
   }

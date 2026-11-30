@@ -1,9 +1,11 @@
 // Pure, client-side derivations for the inbox triage view. Every signal here is
-// FREE — parsed from data the raw posting already carries (URL host, title text,
-// first_seen date). 🔴 None of this ranks or scores relevance; it only labels and
-// buckets so the cheap facet filters can narrow the firehose with zero tokens.
+// free: URL host, title text, location, and first_seen date. These helpers only
+// label a row, for the facet chips and the row's warnings; none of them orders
+// the list. Fit order lives in core/inbox-rank.mjs, one rule
+// for the inbox and what's new. Do not add a second sort here.
 
 import type { AtsSource } from "@/lib/explore";
+import { explicitSeniority, SENIORITY_ORDER as BASE_ORDER } from "./seniority.mjs";
 
 /** Which ATS a posting lives on, derived from its URL host (0 tokens, no network).
  *  Matches on the registrable domain anchored at a dot boundary (host === base OR
@@ -27,8 +29,10 @@ export function sourceFromUrl(url: string): AtsSource | null {
 // Coarse seniority buckets, detected from the title. Ordered senior→junior so the
 // facet chips read top-down; a title that matches nothing gets no tag (still shows,
 // just untagged). We only ever surface buckets that actually appear in the data.
-export type Seniority = "lead" | "staff" | "senior" | "mid" | "junior" | "intern";
-export const SENIORITY_ORDER: Seniority[] = ["lead", "staff", "senior", "mid", "junior", "intern"];
+// The scale and its level words live in seniority.mjs, shared with the profile's
+// target level (profile-keywords.mjs) so the below-target warning compares like with like.
+export type Seniority = (typeof BASE_ORDER)[number];
+export const SENIORITY_ORDER: Seniority[] = [...BASE_ORDER];
 export const SENIORITY_LABEL: Record<Seniority, string> = {
   lead: "Lead / Mgr",
   staff: "Staff+",
@@ -39,14 +43,10 @@ export const SENIORITY_LABEL: Record<Seniority, string> = {
 };
 
 export function seniorityFromTitle(title: string): Seniority | null {
-  const t = ` ${title.toLowerCase()} `;
-  if (/\b(head|vp|vice president|director|chief|manager|mgr|lead)\b/.test(t)) return "lead";
-  if (/\b(staff|principal|distinguished|fellow|architect)\b/.test(t)) return "staff";
-  if (/\b(senior|sr\.?|snr)\b/.test(t)) return "senior";
-  if (/\b(junior|jr\.?|entry|graduate|associate)\b/.test(t)) return "junior";
-  if (/\b(intern|internship|working student|apprentice)\b/.test(t)) return "intern";
+  const explicit = explicitSeniority(title);
+  if (explicit) return explicit;
   // an untagged IC role sits in the broad middle
-  if (/\b(engineer|developer|scientist|designer|analyst|manager|specialist|consultant)\b/.test(t)) return "mid";
+  if (/\b(engineer|developer|scientist|designer|analyst|manager|specialist|consultant)\b/.test(` ${title.toLowerCase()} `)) return "mid";
   return null;
 }
 
@@ -97,41 +97,24 @@ export function eligibilityFromLocation(
   return authorizedRegions.length > 0 ? "warn" : null;
 }
 
-// Generic role words carry no stack signal; drop them before matching a title.
-const STACK_STOP = new Set([
-  "engineer", "engineering", "developer", "development", "senior", "sr", "snr", "staff",
-  "principal", "lead", "junior", "jr", "mid", "of", "and", "the", "role", "software", "dev",
-]);
-
-/** Which of the candidate's target keywords literally appear in a job title — a
- *  cheap, honest "why this might fit" signal (a real list of hits, never a
- *  fabricated match%). Splits multi-word target roles into meaningful tokens,
- *  drops generic role words, and matches short tokens on a word boundary. */
-export function stackHits(title: string, keywords: string[]): string[] {
-  if (!title || !keywords || keywords.length === 0) return [];
-  const t = ` ${title.toLowerCase()} `;
-  const seen = new Set<string>();
-  const hits: string[] = [];
-  for (const kw of keywords) {
-    for (const tok of kw.split(/[\s/,()+&|-]+/)) {
-      const w = tok.trim();
-      const lw = w.toLowerCase();
-      if (w.length < 2 || STACK_STOP.has(lw) || seen.has(lw)) continue;
-      seen.add(lw);
-      const escaped = lw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const matched = lw.length <= 3 ? new RegExp(`\\b${escaped}\\b`).test(t) : t.includes(lw);
-      if (matched) hits.push(w);
-    }
-  }
-  return hits;
-}
-
 /** Whole days between an ISO date (YYYY-MM-DD) and now; null if unparseable. */
 export function daysSince(iso: string | undefined, now: number): number | null {
   if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
-  const t = Date.parse(`${iso}T00:00:00Z`);
-  if (Number.isNaN(t)) return null;
-  return Math.floor((now - t) / 86_400_000);
+  const then = Date.parse(`${iso}T00:00:00Z`);
+  if (Number.isNaN(then)) return null;
+  const current = new Date(now);
+  const today = Date.UTC(current.getFullYear(), current.getMonth(), current.getDate());
+  const days = Math.round((today - then) / 86_400_000);
+  // A job-board posted_at is the UTC day. On a US evening that day is already
+  // tomorrow, so the raw difference is -1. The row is still today.
+  return days < 0 ? 0 : days;
+}
+
+/** An Explore card's age label for a job-board postedAt, or "" when it is not a date. */
+export function postedAgo(postedAt: string, now: number): string {
+  const days = daysSince(postedAt, now);
+  if (days == null) return "";
+  return days === 0 ? "today" : days === 1 ? "1d ago" : `${days}d ago`;
 }
 
 // Freshness windows mirror the Explore "posted within" segmented control so the two

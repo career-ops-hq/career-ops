@@ -15,7 +15,8 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { tmpdir } from 'os';
 import { execFileSync } from 'child_process';
-import { matchInvite, normalizeCompanyName, extractCompany, extractPlatform, isAIInterviewerPlatform, classifyEmail, analyzeInvite, applyRejectionStatus, selectApplyTarget } from '../invite-match.mjs';
+import { parseTrackerRow, resolveColumns, trackerRowIdentity } from '../tracker-parse.mjs';
+import { matchInvite, normalizeCompanyName, companySimilarity, extractCompany, extractInterviewer, extractDate, extractInterviewDate, formatInviteNote, extractReqId, extractPlatform, isAIInterviewerPlatform, classifyEmail, analyzeInvite, applyStatusUpdate, applyRejectionStatus, applyInviteStatus, selectApplyTarget } from '../invite-match.mjs';
 import { pass, fail } from './helpers.mjs';
 
 console.log('\ninvite-match.mjs — interview invite matching');
@@ -291,6 +292,42 @@ function makeSandboxTracker(rows) {
   rmSync(sb.dir, { recursive: true, force: true });
 }
 
+// --- #1960: --apply-to-Interview path (applyInviteStatus, real sandboxed tracker) ---
+
+{
+  const sb = makeSandboxTracker([
+    '| 1 | 2026-06-01 | Fabrikam | Engineer | 4.0/5 | Applied | ❌ | — | — |',
+  ]);
+  const applied = applyInviteStatus(1, { date: '2026-06-15', interviewer: 'Jane Doe' }, { appsFile: sb.tracker });
+  eq('applyInviteStatus reports the Interview transition', applied.newStatus, 'Interview');
+  eq('applyInviteStatus reports changed:true', applied.changed, true);
+  const content = readFileSync(sb.tracker, 'utf-8');
+  eq('applyInviteStatus actually writes Interview to the tracker on disk', /\|\s*Interview\s*\|/.test(content), true);
+  eq('applyInviteStatus records date and interviewer in the notes column', content.includes('Interview: 2026-06-15 with Jane Doe'), true);
+  rmSync(sb.dir, { recursive: true, force: true });
+}
+
+{
+  // Re-running against an already-Interview row must be a safe no-op.
+  const sb = makeSandboxTracker([
+    '| 1 | 2026-06-01 | Fabrikam | Engineer | 4.0/5 | Interview | ❌ | — | Interview: 2026-06-15 with Jane Doe |',
+  ]);
+  const applied = applyInviteStatus(1, { date: '2026-06-15', interviewer: 'Jane Doe' }, { appsFile: sb.tracker });
+  eq('applyInviteStatus is idempotent — no-op re-run reports changed:false', applied.changed, false);
+  eq('applyInviteStatus idempotent re-run still reports newStatus Interview', applied.newStatus, 'Interview');
+  rmSync(sb.dir, { recursive: true, force: true });
+}
+
+{
+  // A tracker # that doesn't exist must fail structured, not throw uncaught.
+  const sb = makeSandboxTracker([
+    '| 1 | 2026-06-01 | Fabrikam | Engineer | 4.0/5 | Applied | ❌ | — | — |',
+  ]);
+  const applied = applyInviteStatus(999, {}, { appsFile: sb.tracker });
+  eq('applyInviteStatus on a nonexistent tracker # reports a structured error, not a thrown exception', typeof applied.error, 'string');
+  rmSync(sb.dir, { recursive: true, force: true });
+}
+
 // --- #2100 CodeRabbit major finding: --apply's sole-candidate branch must
 // require a confidence gate, not auto-select any single fuzzy match ---
 
@@ -465,3 +502,353 @@ const mistypedResult = runCli(['--sumary']);
 eq('CLI: mistyped flag (--sumary) exits non-zero (code 1)', mistypedResult.status, 1);
 eq('CLI: mistyped flag stderr names the mistyped flag', mistypedResult.stderr.includes('--sumary'), true);
 
+// --- Cases ported from invite-match.mjs runSelfTest() (#5182) ---
+
+// normalizeCompanyName: corporate suffixes, branding, whitespace, and Unicode script preservation
+eq('strips "Corp." suffix', normalizeCompanyName('Acme Corp.'), 'acme');
+eq('strips chained suffixes', normalizeCompanyName('Acme Technologies Inc.'), 'acme');
+eq('drops parenthetical branding', normalizeCompanyName('Acme (Example Group)'), 'acme');
+eq('"&" normalizes the same as "and"', normalizeCompanyName('Acme & Co') === normalizeCompanyName('Acme and Co'), true);
+eq('trims and lowercases whitespace-padded input', normalizeCompanyName('  ACME   '), 'acme');
+eq('a Japanese company name survives normalization', normalizeCompanyName('アクメ株式会社'), 'アクメ株式会社');
+eq('a Cyrillic company name survives normalization and case-folds', normalizeCompanyName('Яндекс'), 'яндекс');
+eq('two different non-Latin companies keep distinct keys', normalizeCompanyName('北京字节跳动') !== normalizeCompanyName('アクメ株式会社'), true);
+eq('NFKC folds full-width to half-width', normalizeCompanyName('ＡＣＭＥ') === normalizeCompanyName('ACME'), true);
+eq('a Korean company name survives normalization', normalizeCompanyName('삼성전자'), '삼성전자');
+eq('a Ukrainian company name survives normalization and case-folds', normalizeCompanyName('Київстар'), 'київстар');
+eq('an Arabic company name survives normalization, spaces intact', normalizeCompanyName('شركة النور'), 'شركة النور');
+eq('a Devanagari name survives normalization', normalizeCompanyName('हिन्दी टेक'), 'हिन्दी टेक');
+eq('Devanagari names differing only in matras keep distinct keys', normalizeCompanyName('कंपनी') !== normalizeCompanyName('कपनी'), true);
+{
+  const nonLatinRows = [
+    { num: 1, company: 'アクメ株式会社', role: 'エンジニア', status: 'Applied', notes: '' },
+    { num: 2, company: 'Acme Inc', role: 'Engineer', status: 'Applied', notes: '' },
+  ];
+  const jp = matchInvite({ company: 'アクメ株式会社' }, nonLatinRows);
+  eq('an invite from a non-Latin company matches its own tracker row', jp.length === 1 && jp[0].appNumber === 1, true);
+  const latin = matchInvite({ company: 'Acme Inc' }, nonLatinRows);
+  eq('the Latin path still matches its own row, unchanged', latin.length === 1 && latin[0].appNumber === 2, true);
+}
+
+// companySimilarity
+eq('identical strings score 1', companySimilarity('acme', 'acme'), 1);
+eq('substring containment scores high', companySimilarity('acme example', 'acme') > 0.5, true);
+eq('unrelated names score 0', companySimilarity('acme', 'globex'), 0);
+eq('empty string never matches', companySimilarity('', 'acme'), 0);
+
+// extractCompany heuristics
+eq('extracts from "Company:" line', extractCompany('Company: Example Industries\nRole: Analyst'), 'Example Industries');
+eq('extracts from generic "Schedule Your Phone Screen" subject', extractCompany('Schedule Your Phone Screen – Acme Opportunity'), 'Acme');
+eq('extracts from "interviewing with X" phrasing', extractCompany('Looking forward to interviewing with Example Corp for the role.'), 'Example Corp');
+eq('returns null when nothing plausible is found', extractCompany('no company signal here at all'), null);
+
+// extractDate
+eq('extracts ISO date', extractDate('Interview scheduled for 2026-07-09 at 4pm'), '2026-07-09');
+eq('extracts named-month date', extractDate('See you on July 9, 2026'), '2026-07-09');
+eq('returns null when no date is present', extractDate('no date mentioned'), null);
+// A day the calendar does not have is never reported as the interview date.
+eq('skips an impossible named-month date', extractDate('Interview on February 31, 2026'), null);
+eq('skips a 31st in a 30-day month', extractDate('See you June 31, 2026'), null);
+eq('skips an impossible ISO date', extractDate('Ref 2026-13-45'), null);
+eq('skips Feb 29 off a leap year', extractDate('Interview on 2027-02-29'), null);
+eq('keeps Feb 29 in a leap year', extractDate('Interview on February 29, 2028'), '2028-02-29');
+eq('a bad ISO date does not hide a real one after it', extractDate('Ref 2026-02-30. Interview on 2026-07-09'), '2026-07-09');
+eq('a bad ISO date does not hide a real named date', extractDate('Ref 2026-02-30. See you on July 9, 2026'), '2026-07-09');
+eq('reads a lower-case month name', extractDate('see you on july 9, 2026'), '2026-07-09');
+
+// extractReqId: labels, separator guards, and ReDoS probe
+eq('extracts "Req ID:" token', extractReqId('Req ID: R260013984'), 'R260013984');
+eq('extracts "Job ID:" token', extractReqId('Job ID: 43683'), '43683');
+eq('returns null when no req-like token is present', extractReqId('no id here'), null);
+eq('extracts a bare "requisition" label', extractReqId('requisition 26023019'), '26023019');
+eq('extracts an abbreviated "Req" label', extractReqId('Req 32807'), '32807');
+eq('extracts a letter-prefixed token via the labelled branch', extractReqId('Job Requisition ID: JR1234'), 'JR1234');
+eq('returns null for empty text', extractReqId(''), null);
+eq('a date after "job" is not a req id', extractReqId('your job application on 2026-08-16'), null);
+eq('a colon before "id" does not make a req label', extractReqId('req:id 12345'), null);
+eq('a hash before "id" does not make a req label', extractReqId('req#id 999888'), null);
+eq('the job branch still requires whitespace before "id"', extractReqId('job#id 43683'), null);
+eq('req: followed by id12345 captures the whole token, letters included', extractReqId('req:id12345'), 'id12345');
+{
+  const redosProbe = `Requisition ${' '.repeat(64000)}x`;
+  const redosStart = Date.now();
+  eq('a long non-matching run still yields null', extractReqId(redosProbe), null);
+  const redosMs = Date.now() - redosStart;
+  eq(`extractReqId does not backtrack quadratically (64K-space probe took ${redosMs}ms, was ~2.8s)`, redosMs < 1000, true);
+}
+
+// extractPlatform edge cases
+eq('returns null for empty text (extractPlatform)', extractPlatform(''), null);
+
+// matchInvite signal and tiebreak variations
+{
+  const fixtureRows = [
+    { num: 101, company: 'Example Industries', role: 'Training Coordinator', status: 'Applied', date: '2026-06-01', notes: 'Req EX9001' },
+    { num: 102, company: 'Example Industries', role: 'HR Generalist', status: 'Rejected', date: '2026-05-10', notes: 'Rejected 2026-05-20' },
+    { num: 103, company: 'Acme Corp', role: 'Program Coordinator', status: 'Interview', date: '2026-06-15', notes: '' },
+    { num: 104, company: 'Globex LLC', role: 'Analyst', status: 'Applied', date: '2026-06-20', notes: '' },
+  ];
+  const noSignal = matchInvite({ company: null, date: null, reqId: null }, fixtureRows);
+  eq('no company signal → no candidates', noSignal.length, 0);
+
+  const acmeMatch = matchInvite({ company: 'Acme Corp.', date: null, reqId: null }, fixtureRows);
+  eq('matches "Acme Corp." to the Acme Corp tracker row despite suffix punctuation', acmeMatch.length === 1 && acmeMatch[0].appNumber === 103, true);
+
+  const exampleMatch = matchInvite({ company: 'Example Industries', date: null, reqId: null }, fixtureRows);
+  const reqBoosted = matchInvite({ company: 'Example Industries', date: null, reqId: 'EX9001' }, fixtureRows);
+  eq('a req ID found in notes boosts that candidate\'s confidence', reqBoosted[0].appNumber === 101 && reqBoosted[0].matchConfidence > exampleMatch[0].matchConfidence, true);
+
+  const noMatch = matchInvite({ company: 'Totally Unrelated Co', date: null, reqId: null }, fixtureRows);
+  eq('unrelated company name returns no candidates', noMatch.length, 0);
+}
+
+// analyzeInvite end-to-end signal extraction
+{
+  const fixtureRows = [
+    { num: 103, company: 'Acme Corp', role: 'Program Coordinator', status: 'Interview', date: '2026-06-15', notes: '' },
+  ];
+  const fullText = 'Schedule Your Phone Screen – Acme Opportunity\nInterview scheduled for 2026-07-09.\nJoin via Zoom: https://zoom.us/j/1234567890';
+  const res = analyzeInvite(fullText, fixtureRows);
+  eq('analyzeInvite extracts company end-to-end', res.signals.company, 'Acme');
+  eq('analyzeInvite extracts date end-to-end', res.signals.date, '2026-07-09');
+  eq('analyzeInvite extracts platform end-to-end', res.signals.platform, 'Zoom');
+  eq('analyzeInvite returns the matched candidate end-to-end', res.candidates.length === 1 && res.candidates[0].appNumber === 103, true);
+}
+
+// classifyEmail phrase variants, precedence, and demoted phrases
+eq('detects "decided not to move forward" as rejection', classifyEmail('Unfortunately, we have decided not to move forward with your application.').classification, 'rejection');
+eq('detects "regret to inform" / "not been selected to advance" as rejection', classifyEmail('Thank you for your interest. We regret to inform you that you have not been selected to advance.').classification, 'rejection');
+eq('detects "move forward with other candidates" as rejection', classifyEmail('After careful consideration, we have decided to move forward with other candidates whose qualifications more closely align with this role.').classification, 'rejection');
+eq('detects "not able to offer you a position" as rejection', classifyEmail('Unfortunately, we are not able to offer you a position at this time.').classification, 'rejection');
+eq('detects invite phrasing as "invite"', classifyEmail('We would like to invite you to schedule your phone screen for next week.').classification, 'invite');
+eq('detects "interviewing with" as "invite"', classifyEmail('Looking forward to interviewing with you next Tuesday.').classification, 'invite');
+eq('unrelated text classifies as "unknown"', classifyEmail('Thanks for your recent purchase, here is your receipt.').classification, 'unknown');
+eq('empty text classifies as "unknown"', classifyEmail('').classification, 'unknown');
+eq('rejection language wins when both invite and rejection phrasing appear (references a past interview)', classifyEmail('Thank you for interviewing with us last week. Unfortunately, we will not be moving forward with your application.').classification, 'rejection');
+
+{
+  const rescheduleOnly = classifyEmail('Unfortunately we need to push your interview to next Tuesday due to a scheduling conflict.');
+  eq('"unfortunately"-only reschedule email classifies as unknown, not invite or rejection', rescheduleOnly.classification, 'unknown');
+
+  const weakPlusStrong = classifyEmail('Unfortunately, we have decided not to move forward with your application at this time.');
+  eq('matchedPhrases includes both the weak and strong phrase that co-occurred', weakPlusStrong.matchedPhrases.includes('unfortunately') && weakPlusStrong.matchedPhrases.includes('decided not to move forward'), true);
+}
+
+{
+  const fixtureRows = [
+    { num: 101, company: 'Example Industries', role: 'Training Coordinator', status: 'Applied', date: '2026-06-01', notes: '' },
+    { num: 102, company: 'Example Industries', role: 'HR Generalist', status: 'Rejected', date: '2026-05-10', notes: '' },
+  ];
+  const rejectionText = 'Dear Candidate,\n\nCompany: Example Industries\nThank you for applying. Unfortunately, we have decided not to move forward with your application at this time.';
+  const rejectionResult = analyzeInvite(rejectionText, fixtureRows);
+  eq('analyzeInvite classifies a rejection email as "rejection"', rejectionResult.classification, 'rejection');
+  eq('a rejection email still returns ranked candidates (matching is unaffected by classification), active row ranked first', rejectionResult.candidates.length === 2 && rejectionResult.candidates[0].appNumber === 101, true);
+  eq('analyzeInvite exposes matchedPhrases for a rejection classification', Array.isArray(rejectionResult.matchedPhrases) && rejectionResult.matchedPhrases.length > 0, true);
+}
+
+// classifyEmail phraseStrength & demoted phrases
+eq('a strong rejection phrase reports phraseStrength "strong"', classifyEmail('We are sorry to inform you that we have decided not to move forward with your application.').phraseStrength, 'strong');
+eq('an interview-specific invite reports strong phraseStrength', classifyEmail('We would like to invite you to schedule your phone screen.').phraseStrength, 'strong');
+eq('an unknown classification reports phraseStrength null', classifyEmail('Thanks for your recent purchase.').phraseStrength, null);
+eq('"not successful" alone (demoted phrase, unrelated context) does not classify as rejection', classifyEmail('We are sorry to report the negotiation was not successful.').classification !== 'rejection', true);
+eq('"regret to inform" alone (demoted phrase, non-candidate-directed context) does not classify as rejection', classifyEmail('We regret to inform all staff that the downtown office lease will not be renewed.').classification !== 'rejection', true);
+eq('"will not be moving forward" alone (demoted phrase, unrelated project context) does not classify as rejection', classifyEmail('Please note the Q3 expansion will not be moving forward due to budget constraints.').classification !== 'rejection', true);
+eq('"unable to offer you" alone (demoted phrase, non-rejection context) does not classify as rejection', classifyEmail('We are currently unable to offer you a start date earlier than March.').classification !== 'rejection', true);
+
+// matchInvite nameScore & selectApplyTarget gate variations
+{
+  const exactNameRows = [{ num: 501, company: 'Example Industries', role: 'Analyst', status: 'Applied', date: null, notes: '' }];
+  const exactNameMatch = matchInvite({ company: 'Example Industries', date: null, reqId: null }, exactNameRows);
+  eq('matchInvite exposes nameScore 1 for an exact company-name match', exactNameMatch[0].nameScore, 1);
+  const fuzzyNameRows = [{ num: 502, company: 'Example Industries Global Holdings', role: 'Analyst', status: 'Applied', date: null, notes: '' }];
+  const fuzzyNameMatch = matchInvite({ company: 'Example Industries', date: null, reqId: null }, fuzzyNameRows);
+  eq('matchInvite exposes nameScore < 1 for a partial/fuzzy company-name match', fuzzyNameMatch[0].nameScore < 1, true);
+
+  const weakOnlySelection = selectApplyTarget(
+    { candidates: [{ appNumber: 502, nameScore: 1 }], phraseStrength: 'weak' },
+    null
+  );
+  eq('selectApplyTarget refuses to auto-apply a sole candidate when the rejection classification is only weak, even with an exact company match', !!weakOnlySelection.error && weakOnlySelection.code === 2, true);
+
+  const idOverrideSelection = selectApplyTarget(
+    { candidates: [{ appNumber: 503, nameScore: 0.4 }], phraseStrength: 'weak' },
+    503
+  );
+  eq('selectApplyTarget honors an explicit --id even when the sole-candidate confidence gate would otherwise refuse', !idOverrideSelection.error && idOverrideSelection.target.appNumber === 503, true);
+
+  const noCandidateSelection = selectApplyTarget({ candidates: [], phraseStrength: 'strong' }, null);
+  eq('selectApplyTarget refuses with code 2 when no candidates matched', !!noCandidateSelection.error && noCandidateSelection.code === 2, true);
+
+  const ambiguousSelection = selectApplyTarget(
+    { candidates: [{ appNumber: 601, nameScore: 1 }, { appNumber: 602, nameScore: 1 }], phraseStrength: 'strong' },
+    null
+  );
+  eq('selectApplyTarget refuses with code 3 when multiple candidates matched', !!ambiguousSelection.error && ambiguousSelection.code === 3, true);
+  eq('selectApplyTarget exposes the ranked candidate list on an ambiguous refusal', Array.isArray(ambiguousSelection.candidates) && ambiguousSelection.candidates.length === 2, true);
+}
+
+// --- #1960: extractInterviewer & formatInviteNote ---
+
+eq('extractInterviewer: "Interviewer: Jane Doe"', extractInterviewer('Interviewer: Jane Doe'), 'Jane Doe');
+eq('extractInterviewer: "Speaking with: Bob Smith"', extractInterviewer('Speaking with: Bob Smith'), 'Bob Smith');
+eq('extractInterviewer: conversational speaking with', extractInterviewer('You will be speaking with Sarah Connor on Tuesday'), 'Sarah Connor');
+eq('extractInterviewer: conversational meeting with', extractInterviewer('You\'ll be meeting with David Miller to discuss the role'), 'David Miller');
+eq('extractInterviewer: preserves accented characters', extractInterviewer('Interviewer: René Descartes'), 'René Descartes');
+eq('extractInterviewer: avoids matching the company name', extractInterviewer('Your interview with Acme Corp on Monday', 'Acme Corp'), null);
+eq('extractInterviewer: filters out generic non-person phrases', extractInterviewer('Looking forward to speaking with the team'), null);
+eq('extractInterviewer: returns null for empty text', extractInterviewer(''), null);
+
+eq('formatInviteNote: date and interviewer combined', formatInviteNote({ date: '2026-06-15', interviewer: 'Jane Doe' }), 'Interview: 2026-06-15 with Jane Doe');
+eq('formatInviteNote: date only', formatInviteNote({ date: '2026-06-15', interviewer: null }), 'Interview: 2026-06-15');
+eq('formatInviteNote: interviewer only', formatInviteNote({ date: null, interviewer: 'Jane Doe' }), 'Interview with Jane Doe');
+eq('formatInviteNote: neither date nor interviewer present', formatInviteNote({}), 'Interview scheduled');
+
+// --- #1960, #5016: extractDate ---
+
+eq('extractInterviewDate: ignores email Sent: header date and extracts scheduled interview date',
+  extractInterviewDate('Sent: Monday, June 1, 2026 10:00 AM\nSubject: Interview\n\nYour interview with Acme is scheduled for 2026-06-20.'),
+  '2026-06-20');
+eq('extractInterviewDate: ignores email Date: header date',
+  extractInterviewDate('Date: 2026-06-01\n\nWe look forward to speaking with you on June 20, 2026.'),
+  '2026-06-20');
+eq('extractInterviewDate: returns null when email only contains sent date and no interview date',
+  extractInterviewDate('Sent: 2026-06-01\nPlease use this link to book your interview: https://calendly.com/acme'),
+  null);
+eq('extractInterviewDate: returns null when date refers to application submission rather than interview schedule',
+  extractInterviewDate('Thank you for applying on 2026-05-15. We would love to chat!'),
+  null);
+eq('extractInterviewDate: extracts named date tied to "see you on"',
+  extractInterviewDate('See you on July 9, 2026 for the technical screen.'),
+  '2026-07-09');
+
+// --- #5016: classifyEmail phraseStrength on invite ---
+
+eq('classifyEmail: strong invite phrase reports phraseStrength "strong"',
+  classifyEmail('We would like to invite you to interview with Acme.').phraseStrength,
+  'strong');
+eq('classifyEmail: weak invite phrase reports phraseStrength "weak"',
+  classifyEmail('Please book a time to speak with our recruiter.').phraseStrength,
+  'weak');
+
+// --- #1960, #5016: selectApplyTarget invite confidence & safety gates ---
+
+const inviteExactResult = {
+  candidates: [{ appNumber: 701, nameScore: 1, status: 'Applied' }],
+  classification: 'invite',
+  phraseStrength: 'strong',
+};
+const inviteExactSel = selectApplyTarget(inviteExactResult, null);
+eq('selectApplyTarget auto-applies a sole exact-company candidate for invite classification', !inviteExactSel.error && inviteExactSel.target.appNumber, 701);
+
+const inviteClosedRejectedResult = {
+  candidates: [{ appNumber: 703, nameScore: 1, status: 'Rejected' }],
+  classification: 'invite',
+  phraseStrength: 'strong',
+};
+const inviteClosedRejectedSel = selectApplyTarget(inviteClosedRejectedResult, null);
+eq('selectApplyTarget refuses to auto-apply an invite to an already Rejected row', !!inviteClosedRejectedSel.error && inviteClosedRejectedSel.code === 2, true);
+eq('selectApplyTarget exposes candidate on closed Rejected refusal', inviteClosedRejectedSel.candidate && inviteClosedRejectedSel.candidate.appNumber, 703);
+
+const inviteClosedDiscardedResult = {
+  candidates: [{ appNumber: 704, nameScore: 1, status: 'Discarded' }],
+  classification: 'invite',
+  phraseStrength: 'strong',
+};
+const inviteClosedDiscardedSel = selectApplyTarget(inviteClosedDiscardedResult, null);
+eq('selectApplyTarget refuses to auto-apply an invite to an already Discarded row', !!inviteClosedDiscardedSel.error && inviteClosedDiscardedSel.code === 2, true);
+
+const inviteClosedSkipResult = {
+  candidates: [{ appNumber: 705, nameScore: 1, status: 'Skip' }],
+  classification: 'invite',
+  phraseStrength: 'strong',
+};
+const inviteClosedSkipSel = selectApplyTarget(inviteClosedSkipResult, null);
+eq('selectApplyTarget refuses to auto-apply an invite to a Skip row', !!inviteClosedSkipSel.error && inviteClosedSkipSel.code === 2, true);
+
+const inviteWeakPhraseResult = {
+  candidates: [{ appNumber: 706, nameScore: 1, status: 'Applied' }],
+  classification: 'invite',
+  phraseStrength: 'weak',
+};
+const inviteWeakPhraseSel = selectApplyTarget(inviteWeakPhraseResult, null);
+eq('selectApplyTarget refuses to auto-apply an invite with only weak phrase strength', !!inviteWeakPhraseSel.error && inviteWeakPhraseSel.code === 2, true);
+
+const inviteClosedOverrideSel = selectApplyTarget(inviteClosedRejectedResult, 703);
+eq('selectApplyTarget honors explicit --id to apply invite to closed row', !inviteClosedOverrideSel.error && inviteClosedOverrideSel.target.appNumber, 703);
+
+const inviteFuzzyResult = {
+  candidates: [{ appNumber: 702, nameScore: 0.6, status: 'Applied' }],
+  classification: 'invite',
+  phraseStrength: 'strong',
+};
+const inviteFuzzySel = selectApplyTarget(inviteFuzzyResult, null);
+eq('selectApplyTarget refuses to auto-apply a sole fuzzy candidate for invite classification', !!inviteFuzzySel.error && inviteFuzzySel.code === 2, true);
+eq('selectApplyTarget exposes candidate on fuzzy invite refusal', inviteFuzzySel.candidate && inviteFuzzySel.candidate.appNumber, 702);
+
+const inviteIdSel = selectApplyTarget(inviteFuzzyResult, 702);
+eq('selectApplyTarget honors explicit --id for invite classification even with fuzzy candidate', !inviteIdSel.error && inviteIdSel.target.appNumber, 702);
+
+// --- #5016: applyStatusUpdate shared helper ---
+
+{
+  const sb = makeSandboxTracker([
+    '| 1 | 2026-06-01 | Fabrikam | Engineer | 4.0/5 | Applied | ❌ | [Report](reports/042-fabrikam.md) | — |',
+  ]);
+  const applied = applyStatusUpdate(1, 'Interview', { note: 'Interview scheduled', appsFile: sb.tracker });
+  eq('applyStatusUpdate reports newStatus Interview', applied.newStatus, 'Interview');
+  eq('applyStatusUpdate records note in tracker', readFileSync(sb.tracker, 'utf-8').includes('Interview scheduled'), true);
+  const refused = applyStatusUpdate(1, 'Interview', { expectStatus: 'Applied', appsFile: sb.tracker });
+  eq('an already applied interview update remains idempotent', refused.changed, false);
+  const oldTracker = readFileSync(sb.tracker, 'utf8');
+  const lines = oldTracker.split('\n');
+  const originalRow = parseTrackerRow(lines.find(line => line.startsWith('| 1 |')), resolveColumns(lines));
+  const replacement = oldTracker.replace('Fabrikam', 'Replacement');
+  writeFileSync(sb.tracker, replacement);
+  const replaced = applyInviteStatus(1, {}, { expectStatus: 'Interview', expectRow: trackerRowIdentity(originalRow), appsFile: sb.tracker });
+  eq('a changed tracker row is refused even when the status matches', replaced.code, 'row-changed');
+  eq('refusing the replacement leaves the tracker untouched', readFileSync(sb.tracker, 'utf8'), replacement);
+  writeFileSync(sb.tracker, oldTracker);
+  applyStatusUpdate(1, 'Rejected', { appsFile: sb.tracker });
+  const stale = applyInviteStatus(1, {}, { expectStatus: 'Applied', appsFile: sb.tracker });
+  eq('a stale invite cannot reopen a rejected tracker row', stale.code, 'status-changed');
+  rmSync(sb.dir, { recursive: true, force: true });
+}
+
+// --- #1960: CLI --apply on invite text ---
+
+{
+  const sb = makeSandboxTracker([
+    '| 1 | 2026-06-01 | Fabrikam | Engineer | 4.0/5 | Applied | ❌ | — | — |',
+  ]);
+  const inviteEmail = 'Schedule your interview with Fabrikam\nInterview scheduled for 10 a.m. on June 20, 2026. Reply by 2026-06-10.\nInterviewer: Alex Rivera';
+  try {
+    const stdout = execFileSync(process.execPath, [SCRIPT_PATH, '--apply'], {
+      encoding: 'utf-8',
+      cwd: dirname(SCRIPT_PATH),
+      env: { ...process.env, CAREER_OPS_TRACKER: sb.tracker },
+      input: inviteEmail,
+    });
+    const parsed = JSON.parse(stdout);
+    eq('CLI: --apply on invite text advances status to Interview', parsed.applied.newStatus, 'Interview');
+    eq('CLI: --apply on invite text marks changed: true', parsed.applied.changed, true);
+    const content = readFileSync(sb.tracker, 'utf-8');
+    eq('CLI: --apply on invite text actually writes to tracker file', /\|\s*Interview\s*\|/.test(content), true);
+    eq('CLI: --apply on invite text writes date and interviewer note', content.includes('Interview: 2026-06-20 with Alex Rivera'), true);
+  } finally {
+    rmSync(sb.dir, { recursive: true, force: true });
+  }
+}
+
+
+{
+  const webinar = analyzeInvite('Company: Fabrikam\nWe would like to invite you to our webinar.', [
+    { num: 900, company: 'Fabrikam', role: 'Developer', status: 'Applied' },
+  ]);
+  eq('a generic webinar invitation is weak', webinar.phraseStrength, 'weak');
+  eq('a webinar invitation cannot automatically update the tracker', selectApplyTarget(webinar, null).code, 2);
+}
+
+for (const status of ['**Rejected**', 'Rejected 2026-06-20', '**Discarded**', 'Skip 2026-06-20']) {
+  const result = { classification: 'invite', phraseStrength: 'strong', candidates: [{ appNumber: 900, nameScore: 1, status }] };
+  eq(`closed display status ${status} needs explicit confirmation`, selectApplyTarget(result, null).code, 2);
+}

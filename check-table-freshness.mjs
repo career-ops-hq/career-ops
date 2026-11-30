@@ -32,7 +32,7 @@
  * copies the row's `sources` so whoever picks it up knows exactly where to
  * re-verify.
  *
- * Thresholds are strict positive integers: an invalid --max-age-months value
+ * Thresholds are safe positive integers: an invalid --max-age-months value
  * is a usage error (exit 1, fail-fast — never a silent fallback); an invalid
  * config table_freshness.max_age_months is reported as a warning and the
  * default applies.
@@ -53,11 +53,12 @@
 import { readFileSync, readdirSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import * as yaml from 'js-yaml';
-import { flagValue, validateFlags } from './lib/cli-flags.mjs';
+import { loadYaml } from './lib/yaml-document.mjs';
+import { flagValue, safeIntFlag, validateFlags } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
+import { parseDate } from './lib/parse-date.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -95,35 +96,22 @@ const todayFlag = flagValue(args, '--today') ?? null;
 // number of months, so anything else is rejected outright (null). Accepts
 // number values too (YAML config yields real numbers, not strings).
 export function parsePositiveInt(value) {
-  if (typeof value === 'number') {
-    return Number.isInteger(value) && value > 0 ? value : null;
-  }
-  const s = String(value ?? '').trim();
-  if (!/^\d+$/.test(s)) return null;
-  const n = Number(s);
-  return n > 0 ? n : null;
+  const months = typeof value === 'string' ? safeIntFlag(value, null) : value;
+  return Number.isSafeInteger(months) && months > 0 ? months : null;
 }
 
 // --- Date helpers (UTC-midnight calendar math — no time-of-day drift) ---
-export function parseDate(dateStr) {
-  const iso = String(dateStr ?? '').trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
-  const date = new Date(`${iso}T00:00:00Z`);
-  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== iso) return null;
-  return date;
-}
-
 const isoDay = (date) => date.toISOString().slice(0, 10);
 
 // Shift a UTC-midnight date by whole calendar months, clamping the day to the
 // target month's length (2026-03-31 minus 1 month is 2026-02-28, never a
 // rollover into March).
 export function addMonthsUTC(date, deltaMonths) {
-  const y = date.getUTCFullYear();
-  const m = date.getUTCMonth();
-  const d = date.getUTCDate();
-  const daysInTarget = new Date(Date.UTC(y, m + deltaMonths + 1, 0)).getUTCDate();
-  return new Date(Date.UTC(y, m + deltaMonths, Math.min(d, daysInTarget)));
+  const result = new Date(date);
+  result.setUTCMonth(date.getUTCMonth() + deltaMonths + 1, 0);
+  result.setUTCDate(Math.min(date.getUTCDate(), result.getUTCDate()));
+  result.setUTCHours(0, 0, 0, 0);
+  return result;
 }
 
 // --- Row extraction ---
@@ -184,7 +172,11 @@ export function extractRows(doc) {
 // Returns { tablesScanned, rowsChecked, findings, warnings }. Pure function
 // over already-parsed data so the self-test runs entirely on its own fixtures.
 export function checkFreshness(tables, todayDate, maxAgeMonths = DEFAULT_MAX_AGE_MONTHS) {
-  const reviewCutoff = addMonthsUTC(todayDate, -maxAgeMonths);
+  // A cutoff before year 0000 predates every YYYY-MM-DD value parseDate accepts.
+  const monthsSinceYearZero = todayDate.getUTCFullYear() * 12 + todayDate.getUTCMonth();
+  const reviewCutoff = maxAgeMonths > monthsSinceYearZero
+    ? null
+    : addMonthsUTC(todayDate, -maxAgeMonths);
   const findings = [];
   const warnings = [];
   let tablesScanned = 0;
@@ -244,7 +236,7 @@ export function checkFreshness(tables, todayDate, maxAgeMonths = DEFAULT_MAX_AGE
       }
 
       // review-due: nobody has re-verified the row in maxAgeMonths.
-      if (asOf < reviewCutoff) {
+      if (reviewCutoff !== null && asOf < reviewCutoff) {
         findings.push({
           type: 'review-due', file, jurisdiction, field: 'as_of',
           detail: `as_of ${isoDay(asOf)} is older than ${maxAgeMonths} months (review cutoff ${isoDay(reviewCutoff)})`,
@@ -270,7 +262,7 @@ function loadTables(dir = TEMPLATES_DIR) {
     try {
       // CRLF-safe: normalize line endings before parsing so Windows checkouts
       // and LF checkouts see byte-identical documents.
-      doc = yaml.load(readFileSync(join(dir, file), 'utf-8').replace(/\r\n/g, '\n'));
+      doc = loadYaml(readFileSync(join(dir, file), 'utf-8').replace(/\r\n/g, '\n'));
     } catch (e) {
       parseWarnings.push({
         type: 'warning', file, jurisdiction: null, field: null,
@@ -289,10 +281,10 @@ function loadTables(dir = TEMPLATES_DIR) {
 // partially parsed or silently swallowed: months stays null (default applies)
 // and a warning entry reports the rejected value.
 function loadConfigMaxAge() {
-  const profilePath = join(DATA_ROOT, 'config/profile.yml');
+  const profilePath = getProfilePath();
   if (!existsSync(profilePath)) return { months: null, warning: null };
   try {
-    const profile = yaml.load(readFileSync(profilePath, 'utf-8'));
+    const profile = loadYaml(readFileSync(profilePath, 'utf-8'));
     if (!Object.hasOwn(profile?.table_freshness ?? {}, 'max_age_months')) {
       return { months: null, warning: null };
     }
@@ -303,7 +295,7 @@ function loadConfigMaxAge() {
         months: null,
         warning: {
           type: 'warning', file: 'config/profile.yml', jurisdiction: null, field: 'table_freshness.max_age_months',
-          detail: `invalid value ${JSON.stringify(raw)} — expected a positive integer (whole months); using default ${DEFAULT_MAX_AGE_MONTHS}`,
+          detail: `invalid value ${JSON.stringify(raw)} — expected a safe positive integer (whole months); using default ${DEFAULT_MAX_AGE_MONTHS}`,
         },
       };
     }
@@ -368,7 +360,7 @@ function runSelfTest() {
   check(today !== null, 'fixture today parses');
 
   // Fictional jurisdictions only (XX-TEST / YY-TEST, Acme-style sources).
-  const NESTED_TABLE = yaml.load([
+  const NESTED_TABLE = loadYaml([
     'covenants:',
     '  # expired: next_effective passed, row not re-verified since',
     '  - jurisdiction: "XX-TEST"',
@@ -411,13 +403,13 @@ function runSelfTest() {
     '    rule: "test missing as_of"',
   ].join('\n'));
 
-  const TOP_LEVEL_ARRAY_TABLE = yaml.load([
+  const TOP_LEVEL_ARRAY_TABLE = loadYaml([
     '- jurisdiction: "SS-TEST"',
     '  rule: "top-level-array shape"',
     '  as_of: "2026-06-25"',
   ].join('\n'));
 
-  const NOT_A_TABLE = yaml.load([
+  const NOT_A_TABLE = loadYaml([
     'states:',
     '  - name: "Evaluated"',
     '  - name: "Applied"',
@@ -430,7 +422,7 @@ function runSelfTest() {
   // synthesize it. (This shape has no real-world table consumer at present
   // — kept as generic, self-tested discovery support for any future
   // mapping-keyed jurisdiction table.)
-  const MAPPING_TABLE = yaml.load([
+  const MAPPING_TABLE = loadYaml([
     'jurisdictions:',
     '  QQ-TEST:',
     '    rule: "test mapping-shaped fresh row"',
@@ -552,7 +544,7 @@ function runSelfTest() {
     const p = join(TEMPLATES_DIR, file);
     if (!existsSync(p)) continue; // template set can evolve; only pin what ships
     let doc = null;
-    try { doc = yaml.load(readFileSync(p, 'utf-8').replace(/\r\n/g, '\n')); } catch { /* parse error = not a table either */ }
+    try { doc = loadYaml(readFileSync(p, 'utf-8').replace(/\r\n/g, '\n')); } catch { /* parse error = not a table either */ }
     check(extractRows(doc).length === 0, `existing template ${file} does not qualify as a jurisdiction table`);
   }
 
@@ -590,7 +582,7 @@ if (isMainModule(import.meta.url)) {
   if (maxAgeRaw !== null) {
     maxAgeMonths = parsePositiveInt(maxAgeRaw);
     if (maxAgeMonths === null) {
-      console.error(`Error: invalid --max-age-months value ${JSON.stringify(maxAgeRaw ?? null)} — expected a positive integer (whole months)`);
+      console.error(`Error: invalid --max-age-months value ${JSON.stringify(maxAgeRaw ?? null)} — expected a safe positive integer (whole months)`);
       process.exit(1);
     }
   } else {

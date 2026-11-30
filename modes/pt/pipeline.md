@@ -4,14 +4,14 @@ Processa URLs de vagas acumuladas em `data/pipeline.md`. O candidato adiciona UR
 
 ## Workflow
 
-1. **Ler** `data/pipeline.md` → buscar itens `- [ ]` na seção "Pendentes"
+1. **Ler** `data/pipeline.md` (busque com `grep -n -m 20 '^- \[ \] ' data/pipeline.md` e repita a busca após cada lote até mostrar apenas itens que você deixou em Pendentes nesta rodada, não leia o arquivo inteiro) → buscar itens `- [ ]` na seção "Pendentes"
 2. **Para cada URL pendente**:
    a. Reservar o próximo `REPORT_NUM` sequencial de forma atômica executando `node reserve-report-num.mjs` (e liberar o sentinel executando `node reserve-report-num.mjs --release <num>` após a gravação do relatório)
    b. **Extrair JD** usando Playwright (browser_navigate + browser_snapshot) → WebFetch → WebSearch
    c. Se a URL não for acessível → marcar como `- [!]` com nota e continuar
    d. **Executar auto-pipeline completa**: Avaliação A-F → Report .md → PDF (se score >= 3.0) → Tracker
    e. **Mover de "Pendentes" para "Processadas"**: `- [x] #NNN | URL | Empresa | Vaga | Score/5 | PDF ✅/❌`
-3. **Se houver 3+ URLs pendentes**, lançar agentes em paralelo apenas para etapas sem Playwright (ex.: organização, WebSearch/WebFetch).
+3. **Se houver 3+ URLs pendentes**, lançar agentes em paralelo apenas para etapas sem Playwright (ex.: organização, WebSearch/WebFetch). **URLs do LinkedIn ficam fora dessa divisão:** a extração segue AGENTS.md → **LinkedIn JD loading guard (#4121)** com uma única tentativa de navegador, e nenhum agente de WebFetch ou WebSearch recebe a URL. Se o JD do LinkedIn continuar ilegível, a URL fica em Pendentes como `[!]` e o candidato cola o texto ou indica uma fonte do empregador/ATS.
    Se a extração exigir Playwright, processar serialmente (1 vaga por vez) para evitar conflito de sessão.
 4. **Ao terminar**, mostrar tabela resumo:
 
