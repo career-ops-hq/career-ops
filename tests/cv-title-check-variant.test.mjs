@@ -62,7 +62,8 @@ test('a bullet moved under another employer is reported in a variant run (#6792)
   const moved = `${CV}- Built an NLP pipeline with 94% accuracy\n`;
   const r = run(['--variant', 'a', '--summary'], { 'a.md': moved }, cv);
   assert.equal(r.status, 1, r.stdout);
-  assert.match(r.stdout, /under Beta Ltd in cv\.md/);
+  assert.match(r.stdout, /under Beta Ltd \(2018-2020\) in cv\.md/);
+  assert.match(r.stdout, /❌ Moved to another employer/);
 });
 
 test('a reworded bullet moved under another employer fails the check (#6792)', () => {
