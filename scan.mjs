@@ -401,19 +401,14 @@ export function buildTitleFilterWithOverrides(titleFilter, overridesMap) {
   const overrides = overridesMap instanceof Map ? overridesMap : new Map();
   if (overrides.size === 0) return (title) => base(title);
 
-  const normalize = (arr) => (Array.isArray(arr) ? arr : [])
-    .filter(k => typeof k === 'string')
-    .map(k => k.trim().toLowerCase())
-    .filter(k => k.length > 0)
-    .map(compileKeyword);
-  const negative = normalize(titleFilter?.negative);
+  const negativeOnly = buildTitleFilter({ negative: titleFilter?.negative });
 
   return (title, companySlug) => {
     if (base(title)) return true;
     const extra = overrides.get(String(companySlug ?? '').trim().toLowerCase());
     if (!extra || extra.length === 0) return false;
     const lower = String(title ?? '').toLowerCase();
-    if (negative.some(m => m(lower))) return false;
+    if (!negativeOnly(title)) return false;
     return extra.some(m => m(lower));
   };
 }
@@ -903,14 +898,19 @@ export function buildLocationFilter(locationFilter) {
 // Optional opt-in. If `max_posting_age_days` is absent (or not a positive
 // integer) in portals.yml, every offer passes. An offer is skipped only when
 // the provider supplied a postedAt (epoch ms) AND it is older than N days.
-// Offers with no date always pass — same "don't penalize missing data"
-// convention as the location filter. `now` is injectable for deterministic tests.
+// Offers with no date pass — same "don't penalize missing data" convention as
+// the location filter — unless the provider gave a lower bound on the age
+// (`minAgeDays`, e.g. Workday's "Posted 30+ Days Ago") that already puts the
+// offer outside the window (#7514). `now` is injectable for deterministic tests.
 export function buildPostingAgeFilter(maxAgeDays, now = Date.now()) {
   const max = Number(maxAgeDays);
   if (!Number.isInteger(max) || max <= 0) return () => true;
   const cutoff = now - max * 24 * 60 * 60 * 1000; // N days in ms, subtracted from now
-  return (postedAt) => {
-    if (typeof postedAt !== 'number' || !Number.isFinite(postedAt)) return true;
+  return (postedAt, minAgeDays) => {
+    if (typeof postedAt !== 'number' || !Number.isFinite(postedAt)) {
+      // Strictly greater: "30+" against a 30-day window could still be day 30.
+      return !(Number.isFinite(minAgeDays) && minAgeDays > max);
+    }
     return postedAt >= cutoff;
   };
 }
@@ -1017,16 +1017,22 @@ export function resolveEarlyStopMs(effectiveAfter, maxAgeDays, now = Date.now())
 // ── Absolute posted-date filter ─────────────────────────────────────
 // CLI-only (--posted-after / --posted-before), unlike the config-driven
 // relative max_posting_age_days above. Both bounds optional and inclusive
-// (before is treated as end-of-day). A job with no postedAt always passes —
-// same "don't penalize missing data" convention as buildPostingAgeFilter.
-export function buildPostedDateFilter(afterIso, beforeIso) {
+// (before is treated as end-of-day). A job with no postedAt passes — same
+// "don't penalize missing data" convention as buildPostingAgeFilter — unless
+// its `minAgeDays` lower bound means it was posted before the after-bound.
+export function buildPostedDateFilter(afterIso, beforeIso, now) {
   const afterMs = afterIso ? Date.parse(afterIso) : NaN;
   const beforeMs = beforeIso ? Date.parse(`${beforeIso}T23:59:59.999Z`) : NaN;
   const hasAfter = Number.isFinite(afterMs);
   const hasBefore = Number.isFinite(beforeMs);
   if (!hasAfter && !hasBefore) return () => true;
-  return (postedAt) => {
-    if (typeof postedAt !== 'number' || !Number.isFinite(postedAt)) return true;
+  return (postedAt, minAgeDays) => {
+    if (typeof postedAt !== 'number' || !Number.isFinite(postedAt)) {
+      // Use the filtering time by default, after the board was read, so the
+      // latest possible posting date errs toward keeping the posting.
+      const latest = Number.isFinite(minAgeDays) ? (now ?? Date.now()) - minAgeDays * 86_400_000 : Infinity;
+      return !(hasAfter && latest < afterMs);
+    }
     if (hasAfter && postedAt < afterMs) return false;
     if (hasBefore && postedAt > beforeMs) return false;
     return true;
@@ -2572,7 +2578,8 @@ export function extractPipelineCompanyRole(line) {
   const cells = entry.body.split('|').map(cell => cell.trim());
   if (cells[0].startsWith('#--')) return null;
 
-  const urlIndex = cells.findIndex(cell => PIPELINE_URL_RE.test(cell));
+  // A cached-JD row leads with its local reference instead of an http(s) url.
+  const urlIndex = cells.findIndex(cell => PIPELINE_URL_RE.test(cell) || LOCAL_JD_REF.test(cell));
   if (urlIndex === -1) return null;
 
   const [company = '', role = '', third = ''] = cells.slice(urlIndex + 1);
@@ -2616,7 +2623,7 @@ function pipelineRowIsFinished(line, inProcessed) {
   return inProcessed || /^\s*- \[x\]/i.test(line);
 }
 
-export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor } = {}) {
+export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, resolveLocalRef = null } = {}) {
   const { scanHistoryText = '', pipelineText = '', applicationsText = '', historyRows = null } = sources;
   const seen = new Set();
   // Which language versions each seen URL key stands for — read by
@@ -2743,7 +2750,13 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor } = 
   let inProcessed = false;
   for (const line of pipelineText.split('\n')) {
     inProcessed = processedSectionAfter(line, inProcessed);
-    const url = extractPipelineUrl(line);
+    let url = extractPipelineUrl(line);
+    if (!url && typeof resolveLocalRef === 'function') {
+      // A cached-JD row has no http url of its own. Its JD file names the
+      // posting, so the row pins that posting like any queued url would.
+      const pair = extractPipelineCompanyRole(line);
+      url = pair && LOCAL_JD_REF.test(pair.url) ? resolveLocalRef(pair.url) : null;
+    }
     if (!url) continue;
     const key = seenJobKey(url);
     if (pipelineRowIsFinished(line, inProcessed) && recheckCandidates.has(key)) continue;
@@ -2785,12 +2798,13 @@ export function loadSeenUrls(policy = {}, {
   pipelinePath = PIPELINE_PATH,
   applicationsPath = APPLICATIONS_PATH,
   extraTokensFor,
+  resolveLocalRef = localJdPostingUrl,
 } = {}) {
   return collectSeenUrls({
     scanHistoryText: readIfExists(scanHistoryPath),
     pipelineText: readIfExists(pipelinePath),
     applicationsText: readIfExists(applicationsPath),
-  }, policy, { extraTokensFor });
+  }, policy, { extraTokensFor, resolveLocalRef });
 }
 
 /**
@@ -3583,7 +3597,7 @@ function recordLanguages(languagesByKey, key, requisitions, languages) {
  * the id it may have had is missing rather than absent.
  * @returns {Set<string>} Existing company+role dedupe keys.
  */
-export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize = defaultCompanyNormalizer, { includeLocation = false, locatedBases = null, requisitionsByBase = null, locatedRequisitionsByBase = null, languagesByBase = null, locatedLanguagesByBase = null } = {}) {
+export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize = defaultCompanyNormalizer, { includeLocation = false, locatedBases = null, requisitionsByBase = null, locatedRequisitionsByBase = null, languagesByBase = null, locatedLanguagesByBase = null, resolveLocalRef = null } = {}) {
   const { applicationsText = '', scanHistoryText = '', pipelineText = '', historyRows = null } = sources;
   const seen = new Set();
   const postingAttributes = collectPostingAttributes(scanHistoryText, historyRows);
@@ -3682,9 +3696,13 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   for (const line of pipelineText.split('\n')) {
     const pair = extractPipelineCompanyRole(line);
     if (!pair) continue;
-    const attributes = attributesFor(pair.url);
-    let requisition = requisitionIdsForDedup({ url: pair.url, requisitionId: attributes.requisitionId });
-    if (requisition.length === 0 && typeof pair.url === 'string' && pair.url && !recordedInHistory(pair.url)) {
+    // A cached-JD row names its local file, but history is keyed by the posting
+    // url. Resolve the file's own posting url when the caller can read it; a row
+    // it cannot resolve stays unrecorded, the conservative reading.
+    const postingUrl = (typeof resolveLocalRef === 'function' && LOCAL_JD_REF.test(pair.url) && resolveLocalRef(pair.url)) || pair.url;
+    const attributes = attributesFor(postingUrl);
+    let requisition = requisitionIdsForDedup({ url: postingUrl, requisitionId: attributes.requisitionId });
+    if (requisition.length === 0 && typeof postingUrl === 'string' && postingUrl && !recordedInHistory(postingUrl)) {
       requisition = [UNRECORDED_REQUISITION];
     }
     add(pair.company, pair.role, pair.location, requisition,
@@ -3871,7 +3889,9 @@ export function formatTrustSegment(offer) {
 }
 
 export function formatPipelineOffer(offer) {
-  const url = sanitizePipelineUrl(offer.url);
+  const url = LOCAL_JD_REF.test(offer?.url ?? '') && offerPostingUrl(offer)
+    ? offer.url
+    : sanitizePipelineUrl(offer.url);
   // No safe http(s) URL, no row: an offer the board could not describe as a
   // posting must not become a line the pipeline mode then tries to evaluate.
   if (!url) return '';
@@ -3920,7 +3940,7 @@ function postedAtIsoDate(postedAt) {
 }
 export function formatScanHistoryRow(offer, date, status = 'added') {
   const record = {
-    url: safePostingUrl(offer.url),
+    url: offerPostingUrl(offer),
     first_seen: date,
     portal: offer.source,
     title: offer.title,
@@ -3988,7 +4008,7 @@ export function refreshListingKey(offer) {
 
 
 export function isOfferSeen(offer, seenUrls, identityPromotableUrls = null) {
-  const urlToken = seenJobKey(offer?.url);
+  const urlToken = seenJobKey(offerPostingUrl(offer) || offer?.url);
   const identityToken = listingIdentityToken(offer);
   if (seenUrls.has(urlToken)) {
     const historicalKeys = identityPromotableUrls?.get(urlToken);
@@ -4001,7 +4021,7 @@ export function isOfferSeen(offer, seenUrls, identityPromotableUrls = null) {
 }
 
 export function markOfferSeen(offer, seenUrls, { includeIdentity = true } = {}) {
-  const urlToken = seenJobKey(offer?.url);
+  const urlToken = seenJobKey(offerPostingUrl(offer) || offer?.url);
   const identityToken = listingIdentityToken(offer);
   seenUrls.add(urlToken);
   if (identityToken && includeIdentity) {
@@ -4131,7 +4151,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   const { seen, recheckEligible, identityPromotableUrls, variants: seenUrlVariants } = collectSeenUrls(
     { scanHistoryText, pipelineText, applicationsText, historyRows },
     policy,
-    { extraTokensFor: (_url, _portal, listingKey) => listingKey ? `listing:${listingKey}` : null },
+    { extraTokensFor: (_url, _portal, listingKey) => listingKey ? `listing:${listingKey}` : null, resolveLocalRef: localJdPostingUrl },
   );
   // Preserve the exported snapshot field for existing callers. The scanner's
   // decision uses locatedRequisitionsByBase, not this legacy set.
@@ -4149,6 +4169,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
     locatedRequisitionsByBase,
     languagesByBase: seenCompanyRoleLanguages,
     locatedLanguagesByBase,
+    resolveLocalRef: localJdPostingUrl,
   });
   const fingerprintHistory = collectFingerprintHistory(scanHistoryText, historyRows);
   return { seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory };
@@ -4173,6 +4194,44 @@ function sameJobWriteKey(url) {
   // non-empty key, so it was written to pipeline.md and scan-history.tsv —
   // exactly the board-authored text the sanitizer above exists to keep out.
   return canonicalJobKey(url);
+}
+
+// An offer whose JD the plugin cached carries `url: local:jds/<file>.md` and the
+// posting's own link in `_remote_url`. The posting link is what identifies the
+// job, so it supplies the dedup key and the scan-history url; the pipeline row
+// keeps the local reference, as it did before #7591. Only that exact shape
+// counts: any other non-http(s) url stays refused.
+const LOCAL_JD_REF = /^local:jds\/[A-Za-z0-9._-]+\.md$/;
+
+// The posting url a cached JD file recorded in its frontmatter when it was
+// saved. Null when the file is missing, unreadable or carries no safe url.
+function localJdPostingUrl(ref, root = DATA_ROOT) {
+  if (typeof ref !== 'string' || !LOCAL_JD_REF.test(ref)) return null;
+  try {
+    const text = readFileSync(path.join(root, ref.slice('local:'.length)), 'utf-8');
+    const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+    return front ? safePostingUrl(loadYaml(front[1])?.url) : null;
+  } catch {
+    return null;
+  }
+}
+
+// The url that liveness checks and their guard must look at: the posting itself
+// for a cached-JD offer, so a local reference is never mistaken for a rejected
+// protocol and recorded against the posting as a permanent status.
+function verifyTargetUrl(offer) {
+  return (LOCAL_JD_REF.test(offer?.url ?? '') && offerPostingUrl(offer)) || offer.url;
+}
+
+function offerPostingUrl(offer) {
+  const direct = safePostingUrl(offer?.url);
+  if (direct) return direct;
+  if (typeof offer?.url === 'string' && LOCAL_JD_REF.test(offer.url)) return safePostingUrl(offer._remote_url);
+  return '';
+}
+
+function offerWriteKey(offer) {
+  return sameJobWriteKey(offerPostingUrl(offer));
 }
 
 // Keys whose history rows no longer pin. A still-pinning row of the same
@@ -4206,12 +4265,18 @@ function releasedHistoryKeys(historyText, policy) {
   return released;
 }
 
-function keysInPipeline(text, released = new Set()) {
+function keysInPipeline(text, released = new Set(), resolveLocalRef = null) {
   const keys = new Set();
   let inProcessed = false;
   for (const line of String(text ?? '').split('\n')) {
     inProcessed = processedSectionAfter(line, inProcessed);
-    const url = extractPipelineUrl(line);
+    let url = extractPipelineUrl(line);
+    if (!url && typeof resolveLocalRef === 'function') {
+      // A cached-JD row has no http url of its own. Its JD file names the posting,
+      // so the same posting cached under another filename still matches.
+      const ref = pipelineEntry(line, PIPELINE_CHECKBOX_RE)?.body.split('|').map((cell) => cell.trim()).find((cell) => LOCAL_JD_REF.test(cell));
+      url = ref ? resolveLocalRef(ref) : null;
+    }
     if (!url) continue;
     const key = sameJobWriteKey(url);
     if (!key) continue;
@@ -4223,12 +4288,33 @@ function keysInPipeline(text, released = new Set()) {
   return keys;
 }
 
-function offersMissingFromPipeline(offers, pipelineText, historyText = '', policy = {}) {
-  const keys = keysInPipeline(pipelineText, releasedHistoryKeys(historyText, policy));
+// Same pinning rule as keysInPipeline, for a row that carries the local JD
+// reference instead of an http(s) url: an open row stays pinned, a finished
+// one (under ## Processed or ticked) only until history releases the posting.
+function localRefPinned(pipelineText, ref, key, released) {
+  let inProcessed = false;
+  for (const line of String(pipelineText ?? '').split('\n')) {
+    inProcessed = processedSectionAfter(line, inProcessed);
+    // Read the row body the way the http parser does, so a struck-through
+    // row (`- [ ] ~~local:jds/a.md | Company | Role~~`) still matches.
+    const body = pipelineEntry(line, PIPELINE_CHECKBOX_RE)?.body;
+    if (!body || !body.split('|').some((cell) => cell.trim() === ref)) continue;
+    if (pipelineRowIsFinished(line, inProcessed) && released.has(key)) continue;
+    return true;
+  }
+  return false;
+}
+
+function offersMissingFromPipeline(offers, pipelineText, historyText = '', policy = {}, resolveLocalRef = null) {
+  const released = releasedHistoryKeys(historyText, policy);
+  const keys = keysInPipeline(pipelineText, released, resolveLocalRef);
   const fresh = [];
   for (const offer of offers) {
-    const key = sameJobWriteKey(offer?.url);
+    const key = offerWriteKey(offer);
     if (!key || keys.has(key)) continue;
+    // A row that already carries this offer's local JD reference has no http
+    // key of its own, so it is matched on the reference itself.
+    if (LOCAL_JD_REF.test(offer?.url ?? '') && localRefPinned(pipelineText, offer.url, key, released)) continue;
     keys.add(key);
     fresh.push(offer);
   }
@@ -4256,7 +4342,7 @@ function offersMissingFromHistory(offers, status, historyText, policy = {}) {
   const keys = keysInScanHistory(historyText, status, policy);
   const fresh = [];
   for (const offer of offers) {
-    const key = sameJobWriteKey(offer?.url);
+    const key = offerWriteKey(offer);
     if (!key || keys.has(key)) continue;
     keys.add(key);
     fresh.push(offer);
@@ -4277,6 +4363,7 @@ export async function appendToPipeline(offers, {
   pipelinePath = PIPELINE_PATH,
   scanHistoryPath = SCAN_HISTORY_PATH,
   historyPolicy = null,
+  resolveLocalRef = localJdPostingUrl,
 } = {}) {
   if (offers.length === 0) return 0;
 
@@ -4297,7 +4384,7 @@ export async function appendToPipeline(offers, {
     } catch (err) {
       if (err?.code !== 'EISDIR') throw err;
     }
-    const fresh = offersMissingFromPipeline(offers, text, historyText, policy);
+    const fresh = offersMissingFromPipeline(offers, text, historyText, policy, resolveLocalRef);
     if (fresh.length === 0) return 0;
     // formatPipelineOffer returns '' for an offer with no safe http(s) URL. The
     // filter is belt-and-braces: offersMissingFromPipeline already drops those
@@ -4376,7 +4463,7 @@ export async function appendToScanHistory(offers, date, status = 'added', {
     // http(s). sameJobWriteKey already drops those; the filter keeps a future
     // caller from writing a row with an empty url, which every reader skips
     // silently and so would look like data loss.
-    const recorded = fresh.filter(o => safePostingUrl(o.url));
+    const recorded = fresh.filter(o => offerPostingUrl(o));
     if (recorded.length === 0) return 0;
 
     const lines = recorded.map(o => formatScanHistoryRow(o, date, status)).join('\n') + '\n';
@@ -4877,13 +4964,13 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
   // reorders the output or the subsequent sequential browser checks.
   const verdicts = new Array(offers.length);
   await parallelFetch(offers.map((offer, i) => async () => {
-    const guard = rejectPrivateOrInvalid(offer.url);
+    const guard = rejectPrivateOrInvalid(verifyTargetUrl(offer));
     if (guard) {
       verdicts[i] = { result: 'uncertain', ...guard };
       return;
     }
     try {
-      verdicts[i] = await checkApi(offer.url);
+      verdicts[i] = await checkApi(verifyTargetUrl(offer));
     } catch (err) {
       console.warn(`  ⚠️ API verification failed for ${offer.url}; falling back to Playwright: ${err.message}`);
       verdicts[i] = null;
@@ -4962,7 +5049,7 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
       // as in check-liveness.mjs. Only an inconclusive null needs the browser.
       if (!verdict) {
         offerPage = await browserForOffer();
-        verdict = await checkPage(offerPage, offer.url);
+        verdict = await checkPage(offerPage, verifyTargetUrl(offer));
       }
       const { result, code, reason } = verdict;
       if (result === 'expired') {
@@ -5919,13 +6006,13 @@ async function main() {
           continue;
         }
         if (!company._isBoard) employerLocationAccepted.add(locationUrl);
-        if (!postingAgeFilter(job.postedAt)) {
+        if (!postingAgeFilter(job.postedAt, job.minAgeDays)) {
           totalFilteredPostingAge++;
           st.age++;
           if (!dryRun) ageFilteredOffers.push({ ...job, source: sourceName });
           continue;
         }
-        if (!postedDateFilter(job.postedAt)) {
+        if (!postedDateFilter(job.postedAt, job.minAgeDays)) {
           totalFilteredPostedDate++;
           st.age++;
           continue;
@@ -5968,7 +6055,7 @@ async function main() {
           st.other++;
           continue;
         }
-        const dedupUrl = seenJobKey(job.url);
+        const dedupUrl = seenJobKey(offerPostingUrl(job) || job.url);
         const language = languageFormsForDedup(job.language);
         // A seen URL key passes only as a language version of that posting no
         // seen row was in; a match on the provider's listing identity stays a
@@ -6468,7 +6555,7 @@ async function main() {
     console.log(`No apply control:      ${droppedOffers.length} dropped`);
     console.log(`Invalid (guarded):     ${invalidOffers.length} dropped`);
   }
-  const unsafeCount = verifiedOffers.filter(offer => !safePostingUrl(offer?.url)).length;
+  const unsafeCount = verifiedOffers.filter(offer => !offerPostingUrl(offer)).length;
   // A dry run has no write to count, so it previews the number of offers this
   // boundary would carry, minus the ones it refuses for the same reason.
   const addedCount = dryRun ? verifiedOffers.length - unsafeCount : pipelined;
