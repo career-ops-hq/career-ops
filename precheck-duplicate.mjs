@@ -235,11 +235,19 @@ function formatLine(c) {
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
+  const company = flagValue(args, '--company');
+  const url = flagValue(args, '--url');
+  for (const [flag, value] of [['--company', company], ['--url', url]]) {
+    if (value?.trim() === '') {
+      console.error(`precheck-duplicate: ${flag} requires a value.\n${USAGE}`);
+      process.exit(1);
+    }
+  }
   const input = {
-    company: flagValue(args, '--company') || '',
+    company: company ?? '',
     title: flagValue(args, '--title') || '',
     req: flagValue(args, '--req') || '',
-    url: flagValue(args, '--url') || '',
+    url: url ?? '',
   };
   const json = args.includes('--json');
   if (!input.company && !input.url) {
