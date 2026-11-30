@@ -44,6 +44,20 @@ for (const [bullet, word] of [
     claims.length === 1 && claims[0].kind === 'drift' && claims[0].added.includes(word), claims);
 }
 
+// A bullet that opens with a defined term names the work: "Learning" in
+// "Learning Management System (LMS)" is part of a name, not a verb.
+const LMS_SOURCE = '- Took ownership of the failing outsourced migration to ASP.NET, diagnosed and resolved critical issues, stabilized the platform, and successfully delivered the upgraded system.\n';
+const lms = bulletDriftClaims(ul('<strong>Learning Management System (LMS) migration,</strong> took ownership of the failing outsourced migration to ASP.NET, diagnosed and resolved critical issues, stabilized the platform and delivered the upgraded system.'), LMS_SOURCE);
+check('a defined term with its acronym is not read as an opening verb', lms.length === 0, lms);
+const lmsDrift = bulletDriftClaims(ul('Learning Management System (LMS) migration, rebuilt the platform and delivered the upgraded system'), LMS_SOURCE);
+check('the clauses after a defined term are still checked',
+  lmsDrift.length === 1 && lmsDrift[0].added.includes('rebuilt') && !lmsDrift[0].added.includes('learning'), lmsDrift);
+for (const bullet of ['Building Kafka pipelines for event ingestion in the billing service', 'Building Kafka Pipelines (KP) for event ingestion in the billing service']) {
+  const claims = drift(ul(bullet));
+  check(`an -ing verb before a name that is not a defined term still counts ("${bullet.slice(0, 30)}...")`,
+    claims.length === 1 && claims[0].added.includes('building'), claims);
+}
+
 const kafka = drift(ul('Led a Kafka migration for the billing service'))[0];
 check('quotes the anchored source bullet, not the whole source',
   kafka?.sourceLine === 'Used Kafka for event ingestion in the billing service', kafka);
