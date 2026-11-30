@@ -74,7 +74,7 @@ import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
-import { compileKeyword, compileNegativeKeyword, compilePositiveKeyword, compileContentKeyword, buildTitleFilter, foldTitle, foldContentText, compileContentTraits } from './title-keywords.mjs';
+import { compileKeyword, compilePositiveKeyword, compileContentKeyword, buildTitleFilter, foldTitle, foldContentText, compileContentTraits } from './title-keywords.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { withPortalHealthLock } from './portal-health-lock.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -401,19 +401,14 @@ export function buildTitleFilterWithOverrides(titleFilter, overridesMap) {
   const overrides = overridesMap instanceof Map ? overridesMap : new Map();
   if (overrides.size === 0) return (title) => base(title);
 
-  const normalize = (arr) => (Array.isArray(arr) ? arr : [])
-    .filter(k => typeof k === 'string')
-    .map(k => k.trim().toLowerCase())
-    .filter(k => k.length > 0)
-    .map(compileNegativeKeyword);
-  const negative = normalize(titleFilter?.negative);
+  const negativeOnly = buildTitleFilter({ negative: titleFilter?.negative });
 
   return (title, companySlug) => {
     if (base(title)) return true;
     const extra = overrides.get(String(companySlug ?? '').trim().toLowerCase());
     if (!extra || extra.length === 0) return false;
     const lower = String(title ?? '').toLowerCase();
-    if (negative.some(m => m(lower))) return false;
+    if (!negativeOnly(title)) return false;
     return extra.some(m => m(lower));
   };
 }

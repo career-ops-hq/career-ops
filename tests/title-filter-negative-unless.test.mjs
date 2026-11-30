@@ -38,3 +38,10 @@ const withExtra = buildTitleFilterWithOverrides(
 );
 if (withExtra('Surveillance Alert Manager', 'acme') && !withExtra('Surveillance Alert Analyst', 'acme')) pass('negative unless: per-company positive_extra honors the exception');
 else fail('negative unless: per-company positive_extra ignored the exception');
+
+const accented = buildTitleFilterWithOverrides(
+  { positive: ['Compliance'], negative: ['Alert unless Directeur Général'] },
+  new Map([['acme', [compileKeyword('surveillance')]]]),
+);
+if (accented('Surveillance Alert Directeur General', 'acme') && !accented('Surveillance Alert Analyst', 'acme')) pass('negative unless: per-company override folds accents in the exception');
+else fail('negative unless: per-company override did not fold accents in the exception');
