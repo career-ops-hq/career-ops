@@ -171,7 +171,9 @@ provider.fetch = async (entry) => {
     assert.ok(n >= 8 && n <= 10, `fetched ${n} boards before stopping`);
     assert.match(r.stderr + r.stdout, /boards in a row still answered HTTP 429/);
     assert.ok(existsSync(checkpoint(dir)), 'resume point kept');
-    assert.ok(!existsSync(join(dir, 'data', 'empty-boards.tsv')) || !readFileSync(join(dir, 'data', 'empty-boards.tsv'), 'utf-8').includes('Pay'), 'a throttled board is never recorded as empty');
+    const store = join(dir, 'data', 'empty-boards.tsv');
+    const rows = existsSync(store) ? readFileSync(store, 'utf-8').split('\n').slice(1).filter(Boolean) : [];
+    assert.deepEqual(rows, [], 'a throttled board is never recorded as empty');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
