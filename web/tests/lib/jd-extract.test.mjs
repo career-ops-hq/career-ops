@@ -146,9 +146,22 @@ function prng(seed) {
 }
 
 // Correctness tests assert results, never durations. The tests that guard
-// against quadratic work assert their results too, under this test timeout:
-// the regressions they guard took minutes, and a slow machine takes seconds.
-const LINEAR = { timeout: 60_000 };
+// against quadratic work assert their results too, and measure themselves
+// against a budget: a test timeout cannot stop synchronous work, which runs
+// to its end before the runner's timer can fire. The budget is generous, so a
+// slow machine does not fail a linear reader; the regressions these guard
+// took minutes.
+const LINEAR_BUDGET_MS = 60_000;
+
+/** A test whose whole body must finish within LINEAR_BUDGET_MS. */
+function linear(name, fn) {
+  test(name, () => {
+    const start = performance.now();
+    fn();
+    const ms = performance.now() - start;
+    assert.ok(ms < LINEAR_BUDGET_MS, `took ${(ms / 1000).toFixed(1)} s, over the ${LINEAR_BUDGET_MS / 1000} s budget for linear work`);
+  });
+}
 
 /** A stand-in for web/scripts/jd-pdf-text.mjs, to show what the parent does with each kind of child. */
 const scripts = mkdtempSync(join(tmpdir(), "co-jd-pdf-child-"));
@@ -284,7 +297,7 @@ test("docxXmlToText: an XML comment is not text, and an unterminated one ends th
   assert.equal(docxXmlToText("<w:t>Kept</w:t><!-- <w:t>never closed</w:t>"), "Kept");
 });
 
-test("docxXmlToText: comments and CDATA sections are skipped in linear time", LINEAR, () => {
+linear("docxXmlToText: comments and CDATA sections are skipped in linear time", () => {
   // Many comments, and one unterminated comment at the end of a long run.
   assert.equal(docxXmlToText("<!-- x --><w:t>y</w:t>".repeat(200_000) + "<!--".repeat(200_000)), "y".repeat(200_000));
   // CDATA sections in runs that never close, and unterminated ones.
@@ -372,7 +385,7 @@ test("docxXmlToText: a run carrying attributes is still read", () => {
   assert.equal(docxXmlToText('<w:p><w:r><w:t xml:space="preserve">Senior </w:t><w:t>Engineer</w:t></w:r></w:p>'), "Senior Engineer");
 });
 
-test("docxXmlToText: unclosed tags are read in linear time, not quadratic", LINEAR, () => {
+linear("docxXmlToText: unclosed tags are read in linear time, not quadratic", () => {
   // A few MiB of runs that never close: each one stops at the next "<".
   for (const xml of ["<w:t>x".repeat(600_000), "<w:t a".repeat(600_000), "<w:br a".repeat(600_000), `<w:t>${"x".repeat(4_000_000)}`]) {
     assert.equal(docxXmlToText(xml), "", xml.slice(0, 8));
@@ -499,7 +512,7 @@ test("extractDocx: a document.xml in UTF-16 is read, with or without a byte orde
   assert.match(read(le(padded)).error ?? "", /too long to store/);
 });
 
-test("extractDocx: the namespace check reads a tag of a million attributes in linear time", LINEAR, () => {
+linear("extractDocx: the namespace check reads a tag of a million attributes in linear time", () => {
   const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
   const many = 'a="1" '.repeat(1_000_000);
   assert.deepEqual(extractDocx(zip([["word/document.xml", `<w:document xmlns:w="${W}" ${many}><w:t>Kept</w:t></w:document>`]])), { ok: true, text: "Kept" });
@@ -549,7 +562,7 @@ test("extractText: too much text is refused, the largest files before decoding",
   assert.deepEqual(extractText(padded), { ok: true, text: POSTING.join("\n") });
 });
 
-test("tidying is linear: a long run of spaces that ends in text, not a newline", LINEAR, () => {
+linear("tidying is linear: a long run of spaces that ends in text, not a newline", () => {
   // Trailing spaces are trimmed before each newline. Tried at every space of a
   // run that does not end in one, the old pattern rescanned the run each time.
   for (const pad of [" ", "\t", " \t"]) {
