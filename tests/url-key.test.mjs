@@ -154,12 +154,22 @@ ok('recognizes an aggregator at its apex and on any subdomain', () => {
     'https://uk.indeed.com/viewjob?jk=abc',
     'https://www.glassdoor.com/job-listing/x',
     'https://www.ziprecruiter.com/c/Acme/Job/Director-of-Marketing',
+    'https://www.flexjobs.com/job/1',
+    'https://www.career.com/job/2',
+    'https://app.resuminder.com/j/3',
+    'https://jobs.chicagobusiness.com/job/4',
+    'https://www.builtinchicago.org/job/5',
+    'https://jobs.lever.co/jobgether/abc',
+    'https://jobs.eu.lever.co/Jobgether/abc',
+    'https://joblink.delaware.gov/job/6',
+    'https://jobs.accel.com/companies/x/jobs/7',
   ]) assert.equal(isAggregatorUrl(u), true, `${u} must be recognized`);
 });
 ok('employer-controlled boards are never aggregators', () => {
   for (const u of [
     'https://boards.greenhouse.io/acme/jobs/7001',
     'https://jobs.lever.co/acme/abc-123',
+    'https://jobs.lever.co/jobgetherx/abc-123',
     'https://jobs.ashbyhq.com/acme/abc',
     'https://acme.wd1.myworkdayjobs.com/acme/job/Remote/Director_R1',
     'https://careers.acme.example/jobs/7001',

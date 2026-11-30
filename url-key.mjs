@@ -252,6 +252,11 @@ function parseAggregator(raw) {
   for (const d of aggregatorDomains()) {
     if (host === d || host.endsWith(`.${d}`)) { domain = d; break; }
   }
+  // Jobgether posts for partner employers it does not name, on its own Lever
+  // board, so only the board's path tells it apart from an employer's.
+  if (!domain && /^jobs(\.eu)?\.lever\.co$/.test(host) && url.pathname.split('/')[1]?.toLowerCase() === 'jobgether') {
+    domain = 'jobgether.com';
+  }
   return domain ? { url, domain } : null;
 }
 
