@@ -4119,8 +4119,9 @@ export function loadFingerprintHistory(historyPath = SCAN_HISTORY_PATH) {
  *   forEachScanHistoryLine for a path, forEachScanHistoryTextLine for text.
  * @param {{attributeKeys?: Set<string>|null, fingerprints?: boolean, rows?: boolean, ageCutoff?: number|null}} [want]
  */
-function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false, rows = false, ageCutoff = null } = {}) {
+function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false, rows = false, ageCutoff = null, websearchSkips = false } = {}) {
   const historyRows = [];
+  const websearchTitleSkips = new Set();
   const postingAttributes = new Map();
   const fingerprintHistory = [];
   const wantAttributes = attributeKeys && attributeKeys.size > 0;
@@ -4129,6 +4130,10 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
     if (!line.trim()) return;
     if (ages) ages.add(line);
     const observational = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(scanHistoryCell(line, 'status') || 'added');
+    if (websearchSkips && scanHistoryCell(line, 'status') === 'skipped_title') {
+      const skipped = parseScanHistoryLine(line);
+      if (/^websearch(?:-|$)/.test(skipped.portal)) websearchTitleSkips.add(normalizeUrlForDedup(skipped.url));
+    }
     const keepRow = rows && !observational;
     const keepFingerprint = fingerprints && scanHistoryCell(line, 'fingerprint').trim() !== '';
     const keepAttributes = wantAttributes
@@ -4142,7 +4147,27 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
       if (record) fingerprintHistory.push(record);
     }
   });
-  return { historyRows, postingAttributes, fingerprintHistory, historyDates: ages ? ages.dates : new Map() };
+  return { historyRows, postingAttributes, fingerprintHistory, websearchTitleSkips, historyDates: ages ? ages.dates : new Map() };
+}
+
+/**
+ * URLs a web-search run already rejected on title. A search result's title is
+ * the model's wording and can change between runs, so a rejected posting must
+ * not come back because its title was reworded.
+ */
+export function collectWebsearchTitleSkips(scanHistoryText) {
+  const urls = new Set();
+  for (const line of scanHistoryDataLines(scanHistoryText)) {
+    const row = parseScanHistoryLine(line);
+    if (row.status === 'skipped_title' && /^websearch(?:-|$)/.test(row.portal)) {
+      urls.add(normalizeUrlForDedup(row.url));
+    }
+  }
+  return urls;
+}
+
+export function isWebsearchTitleSkip(url, source, skippedUrls) {
+  return /^websearch(?:-|$)/.test(source) && skippedUrls.has(normalizeUrlForDedup(url));
 }
 
 /**
@@ -4178,9 +4203,9 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   // One streamed pass over the history, keeping only what the readers below
   // use (seen URLs, posting attributes, company roles, fingerprints). The file
   // is never held whole: at a few hundred MB that alone cost over a GB.
-  const { historyRows, postingAttributes, fingerprintHistory, historyDates } = readDedupHistory(
+  const { historyRows, postingAttributes, fingerprintHistory, websearchTitleSkips, historyDates } = readDedupHistory(
     (fn) => forEachScanHistoryLine(scanHistoryPath, fn),
-    { rows: true, fingerprints: true, ageCutoff, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
+    { rows: true, fingerprints: true, websearchSkips: true, ageCutoff, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
   );
   const { seen, recheckEligible, identityPromotableUrls, variants: seenUrlVariants } = collectSeenUrls(
     { pipelineText, applicationsText, historyRows },
@@ -4206,7 +4231,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
     resolveLocalRef: localJdPostingUrl,
     postingAttributes,
   });
-  return { seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates };
+  return { websearchTitleSkips, seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates };
 }
 
 // Standard skeleton created on fresh install — matches the format documented
@@ -5175,7 +5200,7 @@ function guardStatusFor(code) {
 const KNOWN_FLAGS = [
   '--dry-run', '--verify', '--headed-fallback', '--throttle', '--rediscover-404',
   '--include-blacklisted', '--company', '--posted-after', '--posted-before',
-  '--since', '--quiet', '--json', '--help', '-h',
+  '--since', '--quiet', '--json', '--help', '-h', '--search-queries',
 ];
 
 // Flags whose space-separated value is the NEXT argv token (the `--flag=value`
@@ -5237,6 +5262,7 @@ const USAGE = `Usage:
   node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
   node scan.mjs --json                       # emit one machine-readable receipt on stdout
+  node scan.mjs --search-queries             # also run portals.yml search_queries (one headless WebSearch run each; uses LLM quota)
   node scan.mjs --quiet                      # suppress the manifesto footer
   node scan.mjs --help                       # print this usage block and exit
 
@@ -5597,6 +5623,24 @@ async function main() {
 
   resolveEntries(companies);
   resolveEntries(boards, { isBoard: true });
+
+  // Opt-in: portals.yml search_queries, one headless WebSearch run per query.
+  // Not boards: a query that returns nothing is recorded as `empty`.
+  if (args.includes('--search-queries')) {
+    const { makeWebsearchProvider, searchQueryTargets } = await import('./lib/websearch-queries.mjs');
+    // Drop hits on known aggregator hosts (data-static/aggregator-domains.txt):
+    // a search engine surfaces reposts far more often than an ATS feed does.
+    // LinkedIn, Indeed and Glassdoor are not on that list, and their hits are
+    // kept on purpose (tests/websearch-queries.test.mjs guards it).
+    const aggregators = loadAggregatorDomains();
+    const websearchProvider = makeWebsearchProvider({ skipUrl: (url) => checkAggregatorRepost({ url }, aggregators) });
+    for (const t of searchQueryTargets(config)) {
+      if (filterCompany && !t.name.toLowerCase().includes(filterCompany)) continue;
+      targets.push({ ...t, _provider: websearchProvider, _isBoard: false, _targetId: targets.length });
+      companyFilterMatched = true;
+    }
+    if (!verify) console.warn('--search-queries without --verify: web-search hits can be weeks stale and reach pipeline.md unchecked');
+  }
 
   if (filterCompanyRaw != null && !companyFilterMatched) {
     console.error(`Error: no tracked company matches "${filterCompanyRaw}"`);
@@ -6053,6 +6097,11 @@ async function main() {
               ? `${label} — ${job.note}`
               : label;
           }
+        }
+
+        if (isWebsearchTitleSkip(job.url, sourceName, dedupSnapshot.websearchTitleSkips)) {
+          totalFilteredTitle++;
+          continue;
         }
 
         // #3438. Absent filter_on → normalizeFilterOn returns ["title"] and
