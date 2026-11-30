@@ -126,3 +126,23 @@ test('--archetype with no mapping prints parseable JSON without --summary', () =
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout), { variant: null });
 });
+
+test('--archetype=<name> selects the variant like the spaced form (#6792)', () => {
+  const r = runMapped(['--archetype=backend engineer', '--summary']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^Variant: backend \(from archetype "backend engineer"\)/m);
+});
+
+test('a variant run reads the data root cv.md, not one in the working directory (#6792)', () => {
+  const elsewhere = mkdtempSync(join(tmpdir(), 'co-title-cwd-'));
+  writeFileSync(join(elsewhere, 'cv.md'), CV.replace('**Engineer**', '**CTO**'));
+  const dir = mkdtempSync(join(tmpdir(), 'co-title-root-'));
+  writeFileSync(join(dir, 'cv.md'), CV);
+  mkdirSync(join(dir, 'data', 'cv-variants'), { recursive: true });
+  writeFileSync(join(dir, 'data', 'cv-variants', 'a.md'), CV);
+  const r = spawnSync(process.execPath, [join(ROOT, 'cv-title-check.mjs'), '--variant', 'a', '--summary'], {
+    cwd: elsewhere, encoding: 'utf-8', env: { ...process.env, CAREER_OPS_ROOT: dir },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /No title drift/);
+});
