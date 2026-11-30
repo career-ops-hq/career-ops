@@ -1435,16 +1435,22 @@ function selfTest() {
 
 async function main() {
   const args = process.argv.slice(2);
-  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
-  // `--register ""` (a shell variable that expanded to nothing) passes
-  // requireOperand, which refuses only `--register=` and a swallowed flag.
-  // Read as absent, it checked the default register instead of the file asked
-  // for, at exit 0.
-  if (flagValue(args, '--register') === '') {
-    console.error('Error: --register requires a value');
-    process.exitCode = 1;
-    return;
+  // An empty value (`--register ""`, a shell variable that expanded to
+  // nothing) passes requireOperand, which refuses only `--register=` and a
+  // swallowed flag. Read as absent, `--register ""` checked the default
+  // register instead of the file asked for, and `--company ""` answered
+  // "not-found" for a query that named no company, both at exit 0. Checked
+  // before validateFlags, which exits 0 on --help: requireOperand reports an
+  // operand error ahead of help, so `--company "" --help` fails as
+  // `--company= --help` does.
+  for (const flag of ['--register', '--company']) {
+    if (flagValue(args, flag) === '') {
+      console.error(`Error: ${flag} requires a value`);
+      process.exitCode = 1;
+      return;
+    }
   }
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
   if (hasFlag(args, '--self-test')) { selfTest(); return; }
 
