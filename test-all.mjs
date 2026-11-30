@@ -15238,8 +15238,8 @@ try {
 \\resumeProjectHeading
 \\end{document}
 `);
-  if (tooFew && tooFew.issues.some((i) => /at least 4/i.test(i))) {
-    pass('fewer than 4 sections is still flagged');
+  if (tooFew && tooFew.issues.some((i) => /at least 3/i.test(i))) {
+    pass('fewer than 3 sections is still flagged (Work Experience is optional, #2504)');
   } else {
     fail('section-count check did not flag a CV with too few sections');
   }
