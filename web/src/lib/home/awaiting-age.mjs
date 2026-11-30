@@ -43,6 +43,20 @@ export function awaitingAge(facts, today, closesAt = "") {
   };
 }
 
+/**
+ * Age facts for a list of posting URLs, keyed by URL. `lookup` returns the
+ * posting-facts record for a URL, or null.
+ *
+ * @param {string[]} urls
+ * @param {(url: string) => Parameters<typeof awaitingAge>[0]} lookup
+ * @param {string} today YYYY-MM-DD
+ */
+export function agesByUrl(urls, lookup, today) {
+  const out = {};
+  for (const url of urls) out[url] = awaitingAge(lookup(url), today);
+  return out;
+}
+
 const ago = (n) => (n === 0 ? "today" : `${n} ${n === 1 ? "day" : "days"} ago`);
 
 export function ageLabels(age) {

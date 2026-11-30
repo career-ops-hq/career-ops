@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { Bookmark, BookmarkCheck, Loader2, X, CirclePause } from "lucide-react";
-import type { InboxJob } from "@/lib/career-ops";
+import type { AwaitingAge, InboxJob } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
 import { ATS_LABEL } from "@/lib/explore";
 import { unscoredInboxHref } from "@/lib/posting-url.mjs";
 import { Badge } from "@/components/ui/badge";
 import { CompanyLogo } from "@/components/company-logo";
 import { cn } from "@/lib/cn";
+import { ageLabels } from "@/lib/home/awaiting-age.mjs";
 import { inboxScoreTarget } from "@/lib/inbox-score-target.mjs";
 
 export type RowScore = { score: number | null; tone: "good" | "warn" | "bad" | "muted"; jobId: string; running: boolean; reportN?: number | null; needsReview?: boolean };
@@ -33,6 +34,7 @@ export function TriageRow({
   age,
   reason,
   scored,
+  postingAge,
   selected,
   shortlisted,
   onToggleSelect,
@@ -46,6 +48,8 @@ export function TriageRow({
   age: number | null;
   reason?: string;
   scored?: RowScore;
+  /** Days since found, days since posted, and the last open or closed check. */
+  postingAge?: AwaitingAge;
   selected: boolean;
   shortlisted: boolean;
   onToggleSelect: () => void;
@@ -53,6 +57,7 @@ export function TriageRow({
   onSkip: () => void;
 }) {
   const ago = agoLabel(age);
+  const labels = postingAge ? ageLabels(postingAge) : null;
   const target = inboxScoreTarget(scored);
   const evaluated = target.evaluated;
   const postingHref = unscoredInboxHref(job.url, evaluated);
@@ -98,6 +103,13 @@ export function TriageRow({
           {job.location && <span className="truncate">{job.location}</span>}
           {source && <span className="rounded bg-surface-hover px-1 py-px font-medium text-muted">{ATS_LABEL[source]}</span>}
           {ago && <span>{ago}</span>}
+          {labels && (
+            <span data-testid="row-age" className="flex flex-wrap gap-x-2 tabular-nums">
+              <span>{labels.found}</span>
+              <span>{labels.posted}</span>
+              <span className={cn("font-medium", postingAge?.open.state === "closed" ? "text-red-700 dark:text-red-400" : postingAge?.open.state === "open" ? "text-emerald-800 dark:text-emerald-400" : undefined)}>{labels.open}</span>
+            </span>
+          )}
           {reason ? <span className="text-muted">{reason}</span> : null}
           {!evaluated && <span className="italic text-muted">not scored</span>}
         </p>
