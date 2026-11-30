@@ -384,6 +384,16 @@ cover_letter:
 #   # default_sender_note: "the email used to send this message"
 #   # signature_name: "Jane Smith"
 
+# ── AI-use disclosure ───────────────────────────────────────────────────────
+#
+# Optional closing note for cover letters, formal application emails, and
+# suitable free-text fields in application forms. Copy the block into your
+# profile and set enabled to true only if the statements reflect your process.
+# ai_disclosure:
+#   enabled: false
+#   include_repo_link: false
+#   wording: ""                 # Optional replacement. Blank uses the standard wording.
+
 # ── Proposal Drafts ─────────────────────────────────────────────────────────
 #
 # Used by `/career-ops proposal` to choose where draft markdown files are saved.
