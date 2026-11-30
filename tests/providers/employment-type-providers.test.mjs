@@ -226,6 +226,15 @@ const expect = (label, got, want) => {
   );
   expect('workable: an Internship experience level makes the row an internship; another level leaves employment_type in charge',
     types(levels), ['internship', 'full_time']);
+  // A non-string experience must not throw: one bad optional field would
+  // otherwise drop every posting on the board, the valid rows included.
+  const poisoned = parseWorkableWidget(
+    { name: 'Fixture Labs', jobs: [row('FFF666', 'Full-time', { toString: null }), row('GGG777', 'Full-time', 'Internship')] },
+    'Fixture Labs',
+    'fixture-labs',
+  );
+  expect('workable: a non-string experience does not drop the board; a string Internship still decides',
+    types(poisoned), ['full_time', 'internship']);
 }
 
 // ── SmartRecruiters (/v1/companies/<slug>/postings) ─────────────────
