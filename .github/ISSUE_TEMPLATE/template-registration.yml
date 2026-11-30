@@ -1,6 +1,5 @@
 name: Template pack registration
 description: Register your career-ops-template-<name> repo so it can be listed as an approved community template pack
-labels: ["template-submission"]
 body:
   - type: markdown
     attributes:

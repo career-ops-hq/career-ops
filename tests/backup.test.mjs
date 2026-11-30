@@ -310,9 +310,11 @@ try {
   // plugins.lock is a User Layer file despite the .lock suffix.
   const lockRoot = join(tmp, 'lock-root');
   put(lockRoot, 'plugins.lock', '{}');
+  put(lockRoot, 'templates.lock', '{}');
   put(lockRoot, 'other.lock', 'x');
   const lockRun = b.runBackup({ dataRoot: lockRoot, dest: join(tmp, 'backup', 'lock') });
   assert.equal(existsSync(join(tmp, 'backup', 'lock', 'plugins.lock')), true);
+  assert.equal(existsSync(join(tmp, 'backup', 'lock', 'templates.lock')), true);
   assert.equal(existsSync(join(tmp, 'backup', 'lock', 'other.lock')), false);
   assert.equal(lockRun.failed.length, 0);
 

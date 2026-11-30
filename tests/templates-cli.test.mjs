@@ -91,6 +91,20 @@ const MISMATCH = [
   ['kind', { kind: ['cv'] }, /kind/],
   ['id', { id: 'other', name: 'career-ops-template-other' }, /id/],
 ];
+test('a registry kind of ["both"] is refused for a pack that ships only a cv template', () => {
+  const r = root();
+  const cvOnly = () => packDir(manifest({ templates: [{ ...manifest().templates[0], kind: 'cv', files: { cv: 'templates/cv-template.plain.html' } }] }));
+  assert.throws(() => installPack(r, { entry: reg({ kind: ['both'] }), clone: cloner(cvOnly) }), /kind/);
+  assert.equal(existsSync(join(r, 'templates', 'demo')), false);
+});
+
+test('add creates a data root that does not exist yet before writing templates.lock', async () => {
+  const e = addEnv();
+  const data = join(mk('tpl-data-parent-'), 'career-ops-data');
+  assert.equal(await runCommand(e.r, 'add', ['demo'], { clone: e.clone, log: e.log, lockRoot: data }), 0, e.out.join('\n'));
+  assert.equal(readLock(data).packs.demo.sha, SHA);
+});
+
 test('a registry kind of ["both"] agrees with a pack whose templates cover cv and cover', () => {
   const r = root();
   installPack(r, { entry: reg({ kind: ['both'] }), clone: cloner(() => packDir()) });

@@ -5,11 +5,12 @@
 // and by the template-registry-validate CI. Shape and uniqueness only: no
 // network, and no pack content is read.
 
+import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadRegistry, loadRegistryFiles, validateRegistryEntry } from './lib/templates-registry.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { flagValue, hasFlag } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 
 const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
 const DEFAULT_ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -38,22 +39,22 @@ export function validateRegistry(root) {
 
 if (isMainModule(import.meta.url)) {
   const argv = process.argv.slice(2);
-  if (argv.includes('--help') || argv.includes('-h')) {
-    process.stdout.write([
-      'Usage: node validate-template-registry.mjs [--root <dir>]',
-      '',
-      'Shape gate for templates-registry/<id>.json. Exits 0 when every entry is valid,',
-      '1 with one line per problem otherwise. No network; no pack content is read.',
-      '',
-    ].join('\n'));
-    process.exit(0);
-  }
+  const usage = [
+    'Usage: node validate-template-registry.mjs [--root <dir>]',
+    '',
+    'Shape gate for templates-registry/<id>.json. Exits 0 when every entry is valid,',
+    '1 with one line per problem otherwise. No network; no pack content is read.',
+  ].join('\n');
+  const fail = (msg) => { process.stderr.write(`${usage}\n${msg}\n`); process.exit(2); };
+  validateFlags(argv, ['--root', '--help', '-h'], usage, { valueFlags: ['--root'], requireOperand: true, usageExitCode: 2 });
   const rootArg = flagValue(argv, '--root');
-  if (hasFlag(argv, '--root') && (!rootArg || rootArg.startsWith('-'))) {
-    process.stderr.write('Usage: node validate-template-registry.mjs [--root <dir>]\n--root needs a directory\n');
-    process.exit(2);
-  }
+  const rootFlags = argv.filter((a) => a === '--root' || a.startsWith('--root='));
+  if (rootFlags.length > 1) fail('--root given more than once');
+  const operandAt = argv.indexOf('--root') + 1;
+  if (argv.some((a, i) => !a.startsWith('-') && !(i === operandAt && operandAt > 0))) fail('unexpected argument');
+  if (hasFlag(argv, '--root') && !rootArg?.trim()) fail('--root needs a directory');
   const root = rootArg ? path.resolve(rootArg) : DEFAULT_ROOT;
+  if (!existsSync(root) || !statSync(root).isDirectory()) fail(`--root ${root} is not a directory`);
   const problems = validateRegistry(root);
   if (problems.length) { for (const p of problems) console.error(`✗ ${p}`); process.exit(1); }
   console.log('✓ template registry is valid');
