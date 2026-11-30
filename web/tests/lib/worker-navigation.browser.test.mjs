@@ -171,7 +171,7 @@ test("an evaluation result opens its posting and report and sends decisions to t
   assert.deepEqual(writes, []);
   await actions.getByRole("button", { name: "Discard application" }).click();
   await actions.getByText("Application discarded.", { exact: true }).waitFor();
-  assert.deepEqual(writes, [{ n: "7", status: "Discarded", expectStatus: "Evaluated" }]);
+  assert.deepEqual(writes, [{ n: "7", status: "Discarded", expectStatus: "Evaluated", expectReport: "[041](../reports/041-fixture.md)" }]);
 
   await page.goto(`${url}/jobs/fixture-inbox`);
   await actions.getByRole("button", { name: "Skip inbox posting" }).click();
