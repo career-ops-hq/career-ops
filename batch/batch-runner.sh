@@ -839,12 +839,17 @@ liveness_gate_check() {
   local url="$1"
   local script="${LIVENESS_CHECK_SCRIPT:-$PROJECT_DIR/check-liveness.mjs}"
   [[ -f "$script" ]] || return 0
-  local out
+  local out rc=0
   if command -v timeout >/dev/null 2>&1; then
-    out=$(timeout 120 node "$script" --no-record --no-fallback "$url" 2>/dev/null) || true
+    out=$(timeout 120 node "$script" --no-record --no-fallback "$url" 2>/dev/null) || rc=$?
   else
-    out=$(node "$script" --no-record --no-fallback "$url" 2>/dev/null) || true
+    out=$(node "$script" --no-record --no-fallback "$url" 2>/dev/null) || rc=$?
   fi
+  # An expired result exits 1 after printing the Results: summary, which comes
+  # only after cleanup. Any other status (timeout 124, a signal, a fatal error
+  # before the summary) is an unfinished check, so the worker runs.
+  [[ "$rc" -eq 1 ]] || return 0
+  printf '%s\n' "$out" | grep -q '^Results: ' || return 0
   local reason
   reason=$(printf '%s\n' "$out" | awk '/^❌ expired/ { getline; sub(/^[[:space:]]+/, ""); print; exit }')
   if printf '%s\n' "$out" | grep -q '^❌ expired'; then

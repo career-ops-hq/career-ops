@@ -68,7 +68,9 @@ if (!bash || !gateFn) {
       "import { appendFileSync } from 'node:fs';",
       "appendFileSync(process.env.STUB_TRACE, JSON.stringify(process.argv.slice(2)) + '\\n');",
       "const m = process.env.STUB_MODE;",
-      "if (m === 'expired') { console.log('Checking 1 URL(s)...\\n'); console.log('❌ expired    (api) https://example.com/job/1'); console.log('           ATS reports the posting closed'); process.exitCode = 1; }",
+      "if (m === 'expired') { console.log('Checking 1 URL(s)...\\n'); console.log('❌ expired    (api) https://example.com/job/1'); console.log('           ATS reports the posting closed'); console.log('\\nResults: 0 active  1 expired  0 uncertain  (1 via API, no browser)'); process.exitCode = 1; }",
+      // Verdict printed, then cleanup failed before the summary: not a finished check.
+      "else if (m === 'expired-unfinished') { console.log('❌ expired    (api) https://example.com/job/1'); console.log('           ATS reports the posting closed'); console.error('Fatal: close failed'); process.exitCode = 1; }",
       "else if (m === 'uncertain') { console.log('⚠️ uncertain     https://example.com/job/1'); console.log('           blocked host'); process.exitCode = 1; }",
       "else if (m === 'active') { console.log('✅ active     (api) https://example.com/job/1'); }",
       "else if (m === 'crash') { console.error('Fatal: boom'); process.exitCode = 2; }",
@@ -87,7 +89,7 @@ if (!bash || !gateFn) {
     if (dead.rc === 3 && dead.out === 'ATS reports the posting closed') pass('an expired verdict returns 3 with the reason');
     else fail(`expired verdict: rc=${dead.rc} out=${JSON.stringify(dead.out)}`);
 
-    for (const mode of ['active', 'uncertain', 'crash', 'none']) {
+    for (const mode of ['active', 'uncertain', 'crash', 'expired-unfinished', 'none']) {
       const r = runGate(mode);
       if (r.rc === 0 && r.out === '') pass(`${mode}: the worker still runs (rc 0, nothing printed)`);
       else fail(`${mode}: rc=${r.rc} out=${JSON.stringify(r.out)}`);
@@ -111,6 +113,8 @@ if (!bash || !gateFn) {
     } else {
       fail('check-liveness.mjs output shape changed: update liveness_gate_check');
     }
+    if (/console\.log\(`\\nResults: /.test(live)) pass('check-liveness.mjs still ends a finished run with a "Results:" line');
+    else fail('check-liveness.mjs no longer prints "Results:": update liveness_gate_check');
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
