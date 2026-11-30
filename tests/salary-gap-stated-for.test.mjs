@@ -31,7 +31,12 @@ test('salary-gap accepts both stated-for spellings and rejects missing tracker n
   for (const args of [['--stated-for='], ['--stated-for'], ['--stated-for', '--summary']]) {
     const result = run(...args);
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /Usage: node salary-gap\.mjs --stated-for <tracker#>/);
+    assert.match(result.stderr, /--stated-for requires a value/);
     assert.equal(result.stdout, '');
   }
+
+  const nonNumeric = run('--stated-for', 'abc');
+  assert.equal(nonNumeric.status, 1);
+  assert.match(nonNumeric.stderr, /Usage: node salary-gap\.mjs --stated-for <tracker#>/);
+  assert.equal(nonNumeric.stdout, '');
 });
