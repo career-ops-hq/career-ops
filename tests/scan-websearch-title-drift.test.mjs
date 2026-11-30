@@ -1,5 +1,8 @@
 import { pass, fail } from './helpers.mjs';
-import { collectWebsearchTitleSkips, isWebsearchTitleSkip } from '../scan.mjs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { collectWebsearchTitleSkips, isWebsearchTitleSkip, unrecordedOffers, appendToScanHistory } from '../scan.mjs';
 
 const url = 'https://example.com/jobs/12088702';
 const history = [
@@ -16,4 +19,30 @@ for (const [label, actual, expected] of [
   ['URL normalization ignores tracking', isWebsearchTitleSkip(url + '?utm_source=search', 'websearch-api', skipped), true],
 ]) {
   if (actual === expected) pass(label); else fail(label);
+}
+
+// A native skipped_title row for the same URL must not stop a WebSearch
+// rejection from being recorded, or the URL never joins the WebSearch skip set.
+{
+  const header = 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n';
+  const nativeOnly = header + 'https://example.com/jobs/9\t2026-11-04\tgreenhouse-api\tJob\tAcme\tskipped_title\n';
+  const hit = { url: 'https://example.com/jobs/9', source: 'websearch-api', title: 'Reworded', company: 'Acme' };
+  const kept = unrecordedOffers([hit], 'skipped_title', nativeOnly);
+  if (kept.length === 1) pass('a native skipped_title row does not block a WebSearch rejection'); else fail('unrecordedOffers dropped the WebSearch rejection');
+
+  const both = nativeOnly + 'https://example.com/jobs/9\t2026-11-05\twebsearch-api\tJob\tAcme\tskipped_title\n';
+  if (unrecordedOffers([hit], 'skipped_title', both).length === 0) pass('a recorded WebSearch rejection is not written twice');
+  else fail('WebSearch rejection recorded twice');
+
+  const dir = mkdtempSync(join(tmpdir(), 'co-wstitle-'));
+  try {
+    const file = join(dir, 'scan-history.tsv');
+    writeFileSync(file, nativeOnly);
+    await appendToScanHistory([hit], '2026-11-06', 'skipped_title', { historyPath: file });
+    const text = readFileSync(file, 'utf-8');
+    if (collectWebsearchTitleSkips(text).has('https://example.com/jobs/9')) pass('the written row joins the WebSearch skip set');
+    else fail('appendToScanHistory skipped the WebSearch row because a native row existed');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
