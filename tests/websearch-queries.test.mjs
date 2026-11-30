@@ -99,6 +99,13 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
     check(Array.isArray(empty) && empty.length === 0, 'a parsed empty array stays a successful empty result');
   }
 
+  {
+    const { SYSTEM_PATHS } = await import('../lib/update-manifest.mjs');
+    for (const dep of ['web/src/lib/claude-invocation.mjs', 'web/src/lib/worker-capabilities.mjs']) {
+      check(SYSTEM_PATHS.includes(dep), `updater ships ${dep}, which lib/websearch-queries.mjs imports`);
+    }
+  }
+
   // scan.mjs wiring: flag is known and opt-in
   const scanSrc = readFileSync(join(ROOT, 'scan.mjs'), 'utf-8');
   check(/'--search-queries'/.test(scanSrc.slice(scanSrc.indexOf('const KNOWN_FLAGS'), scanSrc.indexOf('const VALUE_FLAGS'))), 'scan.mjs accepts --search-queries');
