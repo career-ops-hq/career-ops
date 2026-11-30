@@ -39,6 +39,14 @@ test('an empty --file, --company or --baseline exits 1', () => {
   }
 });
 
+test('an empty --file, --company or --baseline fails before --help exits 0', () => {
+  for (const flag of ['--file', '--company', '--baseline']) {
+    const r = run(flag, '', '--help');
+    assert.equal(r.status, 1, `${flag} "" --help\n${describeSpawn(r)}`);
+    assert.match(r.stderr, new RegExp(`${flag} requires a value`));
+  }
+});
+
 test('control: the default portals.yml is still audited without the flags', () => {
   const r = run('--summary');
   assert.equal(r.status, 0, describeSpawn(r));
