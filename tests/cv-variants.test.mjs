@@ -419,3 +419,41 @@ test('a deletion-only condensation of its own bullet is not an attribution probl
   const cv = twoJobs('Built internal APIs in Python and Go', 'Built APIs in Python');
   assert.deepEqual(attributionProblems(twoJobs('Built APIs in Python', 'Built APIs in Python'), cv), []);
 });
+
+test('a moved bullet written with a • or – marker is an attribution problem (#6792)', () => {
+  const cv = twoJobs('Reduced latency by 30% across the payment API platform', 'Built APIs in Python');
+  for (const marker of ['•', '–']) {
+    const variant = cv.replace('- Built APIs in Python', `- Built APIs in Python\n${marker} Reduced latency by 30% across the payment API platform`);
+    assert.equal(attributionProblems(variant, cv).length, 1, marker);
+  }
+});
+
+test('a moved bullet followed by an unindented label line is still an attribution problem (#6792)', () => {
+  const cv = twoJobs('Reduced latency by 30% across the payment API platform', 'Built APIs in Python');
+  const variant = cv.replace('- Built APIs in Python', '- Built APIs in Python\n- Reduced latency by 30% across the payment API platform\n**Stack:** Python, Go, Kubernetes, Terraform, AWS');
+  assert.equal(attributionProblems(variant, cv).length, 1);
+});
+
+test('a condensed moved bullet without numbers is an attribution problem, a short generic one is not (#6792)', () => {
+  const cv = twoJobs('Built Python ingestion pipelines for weekly finance reporting', 'Led a team of engineers across two time zones');
+  assert.equal(attributionProblems(cv.replace('- Led a team', '- Built Python ingestion pipelines\n- Led a team'), cv).length, 1);
+  const generic = twoJobs('Led a team of engineers across two time zones', 'Built APIs in Python');
+  assert.deepEqual(attributionProblems(generic.replace('- Built APIs in Python', '- Built APIs in Python\n- Led a team'), generic), []);
+});
+
+test('a moved bullet whose number only loses its thousands comma is an attribution problem (#6792)', () => {
+  const cv = twoJobs('Grew the platform to 1,000 active users in six months', 'Built APIs in Python');
+  const variant = cv.replace('- Built APIs in Python', '- Built APIs in Python\n- Grew the platform to 1000 active users in six months');
+  assert.equal(attributionProblems(variant, cv).length, 1);
+});
+
+test('concurrent roles with the same company and dates are not attribution problems (#6792)', () => {
+  const cv = `# Jane Doe\n\n## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2020-2024\n\n- Led the platform team through two cloud migrations\n\n### Acme Corp -- Sydney\n\n**Board Advisor**\n2020-2024\n\n- Advised the board on cloud strategy and annual spend\n`;
+  assert.deepEqual(attributionProblems(cv, cv), []);
+});
+
+test('an attribution problem names the dates of the entry the bullet came from (#6792)', () => {
+  const cv = twoJobs('Reduced latency by 30% across the payment API platform', 'Built APIs in Python');
+  const variant = cv.replace('- Built APIs in Python', '- Built APIs in Python\n- Reduced latency by 30% across the payment API platform');
+  assert.match(attributionProblems(variant, cv)[0].detail, /under Acme Corp \(2020-2024\) in cv\.md/);
+});
