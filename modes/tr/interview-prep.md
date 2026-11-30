@@ -44,7 +44,7 @@ Yukarıdaki girdiler rapor önceliklidir, ama yaygın bir yol değerlendirmeyi t
 **Tetikleyici — iki koşulun ikisi de gerekli:**
 
 1. Kullanıcı **açıkça hazırlık ister** ve bir JD URL'si verir (örn. "bunun için beni hazırla", "interview prep: <URL>", `/career-ops interview-prep <URL>`). Tek başına yapıştırılmış bir URL yeterli DEĞİLDİR — AGENTS.md'ye göre çıplak bir URL buraya değil, `auto-pipeline`'a yönlendirilir.
-2. O şirket+rol için `reports/` içinde **eşleşen bir rapor yoktur**. Rapor VARSA, URL'yi getirmeyi yok say ve raporu kullan — rapor yetkili kaynak olarak kalır.
+2. O şirket+rol için `reports/` içinde **eşleşen bir rapor yoktur**. Rapor VARSA, URL'yi getirmeyi yok say ve raporu kullan — rapor yetkili kaynak olarak kalır. Yalnızca URL veren bir istekte önce raporu `**URL:**` başlığıyla ara. URL eşleşmesi yoksa JD'yi getir, şirket ve rolü ondan oku ve devam etmeden önce `reports/` içini yeniden kontrol et.
 
 **LinkedIn URL'leri:** önce AGENTS.md → **LinkedIn JD loading guard (#4121)** kuralını uygula; bu kural aşağıdaki sıranın önüne geçer, yani WebFetch LinkedIn için asla yedek değildir. JD erişilemez kalırsa, kullanıcıdan JD metnini yapıştırmasını veya aynı rolün işveren/ATS URL'sini vermesini iste ve gerçek JD metni gelene kadar hazırlık dosyası yazma. Bu yol inbox öğesi tutmaz.
 

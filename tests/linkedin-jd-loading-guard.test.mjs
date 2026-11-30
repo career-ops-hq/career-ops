@@ -88,12 +88,17 @@ test('default entrypoints load the guard before their generic navigation or fall
 });
 
 test('interview-prep URL entry loads the guard before its fetch ladder, in every translation', () => {
-  for (const path of ['modes/interview-prep.md', 'modes/ru/interview-prep.md', 'modes/tr/interview-prep.md', 'modes/ua/interview-prep.md']) {
+  for (const [path, prohibition] of [
+    ['modes/interview-prep.md', /never for LinkedIn/],
+    ['modes/ru/interview-prep.md', /никогда для LinkedIn/],
+    ['modes/tr/interview-prep.md', /LinkedIn için asla/],
+    ['modes/ua/interview-prep.md', /ніколи для LinkedIn/],
+  ]) {
     const text = read(path);
     const guardAt = text.indexOf(guardName);
     const ladder = text.slice(guardAt).match(/^3\. WebFetch[^\n]*/m);
     assert.ok(guardAt >= 0 && ladder, path);
-    assert.match(ladder[0], /LinkedIn/, path);
+    assert.match(ladder[0], prohibition, path);
   }
 });
 

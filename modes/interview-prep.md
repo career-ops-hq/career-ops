@@ -44,7 +44,7 @@ The inputs above are report-first, but a common path skips evaluation entirely: 
 **Trigger — both conditions required:**
 
 1. The user **explicitly asks to prep** and provides a JD URL (e.g. "prep me for this", "interview prep: <URL>", `/career-ops interview-prep <URL>`). A pasted URL alone is NOT enough — per AGENTS.md, a bare URL routes to `auto-pipeline`, not here.
-2. **No matching report exists** in `reports/` for that company+role. If a report DOES exist, ignore the URL fetch and use the report — the report stays authoritative.
+2. **No matching report exists** in `reports/` for that company+role. If a report DOES exist, ignore the URL fetch and use the report — the report stays authoritative. A request that gives only a URL looks for a report by its `**URL:**` header first. With no URL match, fetch the JD, read the company and role from it, and check `reports/` again before going on.
 
 **LinkedIn URLs:** first apply AGENTS.md → **LinkedIn JD loading guard (#4121)**; it overrides the ladder below, so WebFetch is never a fallback for LinkedIn. If the JD stays unavailable, ask the user to paste it or to give the same role's employer/ATS URL, and write no prep file until real JD text arrives. This path keeps no inbox item.
 
