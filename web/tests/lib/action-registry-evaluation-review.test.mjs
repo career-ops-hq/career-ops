@@ -79,3 +79,24 @@ test("company confirmation rechecks jobs that stopped while the card was open", 
   assert.deepEqual(started, [second.url]);
   assert.match(confirmed.note, /1 Fixture Co posting needs review/);
 });
+
+test("company confirmation reports current states without expanding the selected launch set", () => {
+  const [first, second, third, fourth, fifth] = [1, 2, 3, 4, 5].map(posting);
+  const running = { kind: "evaluate", status: "running" };
+  const previous = new Map([[first.url, running], [fifth.url, gated]]);
+  const { ctx, started } = context([first, second, third, fourth, fifth], previous);
+  const result = dispatch("evaluateCompany", { company: "Fixture Co", max: 2 }, ctx);
+  assert.equal(result.status, "confirm");
+  previous.set(first.url, gated);
+  previous.set(second.url, running);
+  previous.delete(fifth.url);
+  const start = ctx.startJob;
+  ctx.startJob = (input) => {
+    previous.set(input.input, running);
+    return start(input);
+  };
+  const confirmed = result.run();
+  assert.deepEqual(started, [third.url]);
+  assert.match(confirmed.note, /1 Fixture Co posting needs review/);
+  assert.match(confirmed.note, /1 Fixture Co evaluation is already running/);
+});

@@ -136,9 +136,10 @@ test("a real reload still ends the run and the restored job reads as interrupted
 test("an evaluation result opens its posting and report and sends decisions to the matching writer", {
   skip, timeout: 120_000,
 }, async (t) => {
-  const { page } = await setup(t);
+  const { page, errors } = await setup(t);
   const posting = "https://example.com/fixture-alpha";
   const inboxUrl = "https://example.com/fixture-beta";
+  const report = "[041](../reports/041-fixture.md)";
   await page.addInitScript(({ posting, inboxUrl }) => {
     const done = { kind: "evaluate", status: "done", steps: [], text: "", startedAt: 1 };
     localStorage.setItem("career-ops:jobs", JSON.stringify([
@@ -149,8 +150,8 @@ test("an evaluation result opens its posting and report and sends decisions to t
   let status = "Evaluated";
   let inboxDone = false;
   await page.route("**/api/pipeline", (route) => route.fulfill({ json: {
-    applications: [{ n: "7", status, report: "[041](../reports/041-fixture.md)" }],
-    inbox: [{ url: inboxUrl, done: inboxDone }],
+    applications: [{ n: "7", company: "Fixture Alpha", role: "Engineer", score: "4/5", status, report, url: posting }],
+    inbox: [{ url: inboxUrl, company: "Fixture Beta", role: "Designer", done: inboxDone }],
   } }));
   const writes = [];
   await page.route("**/api/status", (route) => {
@@ -171,11 +172,12 @@ test("an evaluation result opens its posting and report and sends decisions to t
   assert.deepEqual(writes, []);
   await actions.getByRole("button", { name: "Discard application" }).click();
   await actions.getByText("Application discarded.", { exact: true }).waitFor();
-  assert.deepEqual(writes, [{ n: "7", status: "Discarded", expectStatus: "Evaluated", expectReport: "[041](../reports/041-fixture.md)" }]);
+  assert.deepEqual(writes, [{ n: "7", status: "Discarded", expectStatus: "Evaluated", expectReport: report }]);
 
   await page.goto(`${url}/jobs/fixture-inbox`);
   await actions.getByRole("button", { name: "Skip inbox posting" }).click();
   await actions.getByText("Posting skipped in the inbox.", { exact: true }).waitFor();
   assert.equal(await actions.getByRole("link", { name: "Open report" }).count(), 0);
   assert.deepEqual(writes.at(-1), { url: inboxUrl, done: true });
+  assert.deepEqual(errors, []);
 });
