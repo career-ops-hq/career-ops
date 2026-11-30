@@ -51,6 +51,13 @@ test('an empty --dir is refused before --self-test runs, as --dir= is', () => {
   }
 });
 
+test('a --dir that does not exist is refused before --self-test runs', () => {
+  const r = run('--self-test', '--dir', join(root, 'sesions'));
+  assert.equal(r.status, 1, describeSpawn(r));
+  assert.match(r.stderr, /--dir not found: .*sesions/);
+  assert.doesNotMatch(r.stdout, /weekly-digest self-test/);
+});
+
 test('control: an existing empty --dir, and the absent default, still print the digest', () => {
   for (const args of [['--dir', sessions], []]) {
     const r = run(...args);
