@@ -44,9 +44,9 @@ export function AnalyticsShell({ total, view, children }: {
             A read on the roles you are pursuing, the funnel they move through, and the patterns worth acting on.
           </p>
         </div>
-        <div className="flex items-center gap-2 text-xs text-faint">
+        <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-xs text-faint">
           <span className="size-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
-          <span className="tabular-nums">{total}</span> tracked evaluation{total === 1 ? "" : "s"}
+          <span><span className="tabular-nums">{total}</span> tracked evaluation{total === 1 ? "" : "s"}</span>
         </div>
       </header>
 
@@ -72,7 +72,7 @@ function AnalyticsTab({ href, active, icon, children }: { href: string; active: 
     <Link
       href={href}
       aria-current={active ? "page" : undefined}
-      className={`-mb-px inline-flex min-h-11 shrink-0 items-center gap-2 border-b-2 px-3 text-xs font-semibold transition-colors ${
+      className={`-mb-px inline-flex min-h-11 shrink-0 items-center gap-2 border-b-2 px-3 text-xs font-semibold transition-colors max-sm:px-2 max-sm:[&>svg]:hidden ${
         active ? "border-brand text-foreground" : "border-transparent text-muted hover:border-border hover:text-foreground"
       }`}
     >
@@ -104,7 +104,7 @@ export function ProgressPanel({ metrics }: { metrics: ProgressMetrics }) {
         </Panel>
 
         <Panel eyebrow="Conversion" title="Rates that matter" description="Response, interview and offer rates use Applied as the denominator.">
-          <div className="mt-5 grid grid-cols-3 gap-2 sm:gap-3 xl:grid-cols-1 xl:gap-0">
+          <div className="mt-5 grid grid-cols-1 lg:grid-cols-3 lg:gap-3 xl:grid-cols-1 xl:gap-0">
             <RateRow label="Response" value={metrics.responseRate} />
             <RateRow label="Interview" value={metrics.interviewRate} />
             <RateRow label="Offer" value={metrics.offerRate} />
@@ -196,12 +196,12 @@ function RateRow({ label, value }: { label: string; value: number | null }) {
   // An em dash for a rate taken over nothing. `0.0%` here would be the view
   // stating a measurement it never made — see computeProgressMetrics.
   const absent = value === null;
-  return <div className="flex items-center justify-between gap-3 border-b border-border py-3 last:border-0 xl:first:pt-0"><span className="text-sm text-muted">{label} rate</span><span className="font-mono text-lg font-semibold tabular-nums text-foreground" title={absent ? NO_RATE_EXPLANATION : undefined}>{absent ? <><span aria-hidden="true">—</span><span className="sr-only">{NO_RATE_EXPLANATION}</span></> : `${value.toFixed(1)}%`}</span></div>;
+  return <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border py-3 last:border-0 xl:first:pt-0"><span className="min-w-0 text-sm text-muted">{label} rate</span><span className="font-mono text-lg font-semibold tabular-nums text-foreground" title={absent ? NO_RATE_EXPLANATION : undefined}>{absent ? <><span aria-hidden="true">—</span><span className="sr-only">{NO_RATE_EXPLANATION}</span></> : `${value.toFixed(1)}%`}</span></div>;
 }
 
 function BarRow({ label, count, pct, widthPct, tone }: { label: string; count: number; pct?: number; widthPct: number; tone: string }) {
   const accessibleValue = pct === undefined ? `${label}: ${count}` : `${label}: ${count}, ${Math.round(pct)} percent`;
-  return <div className="grid grid-cols-[minmax(94px,0.45fr)_minmax(80px,1fr)_auto] items-center gap-3"><span className="break-words text-xs text-muted" title={label}>{label}</span><div className="h-2 overflow-hidden rounded-full bg-surface-hover" role="img" aria-label={accessibleValue}><div className={`h-full rounded-full ${tone} transition-[width] duration-500`} style={{ width: `${Math.min(100, Math.max(0, widthPct))}%` }} /></div><span className="min-w-16 text-right font-mono text-xs tabular-nums text-foreground">{count}{pct === undefined ? null : <> <span className="text-faint">({Math.round(pct)}%)</span></>}</span></div>;
+  return <div className="grid grid-cols-[minmax(94px,0.45fr)_minmax(80px,1fr)_auto] items-center gap-3"><span className="break-words text-xs text-muted" title={label}>{label}</span><div className="h-2 overflow-hidden rounded-full bg-surface-hover" role="img" aria-label={accessibleValue}><div className={`h-full rounded-full ${tone} transition-[width] duration-200 ease-out`} style={{ width: `${Math.min(100, Math.max(0, widthPct))}%` }} /></div><span className="min-w-16 text-right font-mono text-xs tabular-nums text-foreground">{count}{pct === undefined ? null : <> <span className="text-faint">({Math.round(pct)}%)</span></>}</span></div>;
 }
 
 function Distribution({ rows, emptyLabel = "No distribution data" }: { rows: { label: string; count: number; pct: number }[]; emptyLabel?: string }) {

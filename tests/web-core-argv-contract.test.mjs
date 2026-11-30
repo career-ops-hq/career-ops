@@ -40,7 +40,7 @@ console.log('\nweb → core argv contract');
 //                  bottom stays complete.
 const CALL_SITES = [
   {
-    source: 'web/src/app/api/followups/route.ts',
+    source: 'web/src/lib/followups-cadence.ts',
     script: 'followup-cadence.mjs',
     args: ['--json'],
     probe: 'run',

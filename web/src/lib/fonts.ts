@@ -32,4 +32,7 @@ export const instrumentSerifItalic = localFont({
   }],
   variable: "--font-instrument-serif-italic",
   display: "swap",
+  // Only the opt-in .font-serif-italic class uses this face, and no first-paint
+  // UI does, so don't spend a preload on every route; it loads on first use.
+  preload: false,
 });

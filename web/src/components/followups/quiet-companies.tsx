@@ -17,13 +17,28 @@ import type { QuietModel, QuietCompany } from "@/lib/quiet-companies.mjs";
 // the sentence bounding the claim; a heading like "companies that ghosted you"
 // would turn a day count into an accusation about a named third party, in a tool
 // whose output people paste into messages.
+// The panel only mounts once the follow-ups list has loaded, so the page starts
+// this request beside that one instead of after it. A preloaded answer is used
+// once; a later mount asks again.
+let preloaded: Promise<Parameters<typeof quietModel>[0]> | null = null;
+function requestQuiet(): Promise<Parameters<typeof quietModel>[0]> {
+  return fetch("/api/quiet-companies").then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))));
+}
+export function preloadQuietCompanies() {
+  // Always a fresh request: one left unused by an earlier visit is dropped.
+  const request = requestQuiet();
+  request.catch(() => {}); // the panel handles the error when it consumes it
+  preloaded = request;
+}
+
 export function QuietCompanies() {
   const [model, setModel] = useState<QuietModel | null>(null);
 
   useEffect(() => {
     let alive = true;
-    fetch("/api/quiet-companies")
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+    const request = preloaded ?? requestQuiet();
+    preloaded = null;
+    request
       .then((d) => alive && setModel(quietModel(d)))
       .catch(() => alive && setModel(quietModel(null)));
     return () => {

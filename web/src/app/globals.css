@@ -109,12 +109,52 @@ button:not(:disabled),
   }
 }
 
+/* Side-scroller edge fade: a right-edge mask that says "there's more" and
+   eases out as you reach the end. Pure CSS via a scroll-driven animation; a
+   scroller that doesn't overflow has an inactive timeline, so the base value
+   (no fade) applies. Browsers without scroll timelines get no fade. */
+@property --scroll-fade-w {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@supports (animation-timeline: scroll()) {
+  .scroll-fade-x {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - var(--scroll-fade-w)), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - var(--scroll-fade-w)), transparent);
+    animation: scroll-fade-x linear both;
+    animation-timeline: scroll(self inline);
+  }
+}
+@keyframes scroll-fade-x {
+  0%, 85% { --scroll-fade-w: 2.5rem; }
+  100% { --scroll-fade-w: 0px; }
+}
+
+/* A "Scroll →" hint outside a side-scroller that fades as the scroller nears
+   its end. The container names the scroller's timeline (.scroll-hint-scope),
+   so a sibling of the scroller can follow it. No timeline support → the hint
+   just stays, as before. */
+.scroll-hint-scope { timeline-scope: --scroll-hint; }
+.scroll-hint-source { scroll-timeline: --scroll-hint inline; }
+@supports (animation-timeline: scroll()) {
+  .scroll-hint {
+    animation: scroll-hint-out linear both;
+    animation-timeline: --scroll-hint;
+  }
+}
+@keyframes scroll-hint-out {
+  0%, 80% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
 /* ── Animations ported from the docs home ───────────────────────────────── */
 @keyframes fade-in-delayed {
   from { opacity: 0; }
   to { opacity: 1; }
 }
-.animate-fade-in-delayed { animation: fade-in-delayed 700ms ease 200ms both; }
+/* Decorative (hero glow, already deferred to idle): no extra delay. */
+.animate-fade-in-delayed { animation: fade-in-delayed 450ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 
 @keyframes cli-cursor-pulse {
   0%, 50% { opacity: 1; }
@@ -123,10 +163,17 @@ button:not(:disabled),
 .cli-cursor { animation: cli-cursor-pulse 1s infinite; }
 
 @keyframes terminal-popup-in {
-  from { opacity: 0; transform: translateY(-2.5rem); }
+  from { opacity: 0; transform: translateY(-4px); }
   to { opacity: 1; transform: translateY(0); }
 }
-.animate-terminal-popup { animation: terminal-popup-in 300ms ease both; }
+.animate-terminal-popup { animation: terminal-popup-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* Small dropdown/menu entrance: a quick fade + scale from the trigger corner. */
+@keyframes menu-pop-in {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+.animate-menu-pop { transform-origin: top right; animation: menu-pop-in 120ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 
 /* Worker-pill indeterminate progress bar — a brand sweep (hero aesthetic). */
 @keyframes job-progress {
@@ -192,7 +239,7 @@ button:not(:disabled),
 .route-bar[data-state="done"] {
   opacity: 0;
   transform: scaleX(1);
-  transition: transform 0.2s ease-out, opacity 0.35s ease-out 0.15s;
+  transition: transform 0.18s ease-out, opacity 0.22s ease-out 0.1s;
 }
 
 .route-bar[data-state="idle"] {
@@ -203,12 +250,27 @@ button:not(:disabled),
 @media (prefers-reduced-motion: reduce) {
   .cli-cursor,
   .animate-terminal-popup,
+  .animate-menu-pop,
   .animate-fade-in-delayed {
     animation: none;
   }
   .job-indeterminate::after { animation: none; width: 100%; opacity: 0.35; }
   .skeleton::after { animation: none; }
   .route-bar[data-state="loading"] { animation: none; transform: scaleX(0.9); }
+  /* Global guard: every other animation/transition (component-scoped keyframes,
+     Tailwind transitions) finishes instantly at its end state, so nothing is
+     left hidden at an opacity:0 start frame. Spinners keep turning: they carry
+     meaning (work in progress) rather than decoration. */
+  *:not(.animate-spin),
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* ── Report / CV markdown prose (theme-aware) ───────────────────────────── */

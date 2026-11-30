@@ -28,6 +28,7 @@ import { scheduledScansBody } from "@/lib/scheduled-scans-phase.mjs";
 import { isSchedulerStatusPayload } from "@/lib/scheduled-scheduler-status.mjs";
 
 type Store = { jobs: ScheduledJob[]; runs: JobRun[] };
+export type ScheduledJobsInitial = Store;
 type SchedulerStatus = {
   platform: "win32" | "darwin" | "linux" | string;
   available: boolean;
@@ -47,11 +48,11 @@ const OS_SCHEDULERS: Record<string, { title: string; install: string } | undefin
   linux: { title: "Linux cron Integration", install: "sh web/scripts/install-scan-schedule.sh" },
 };
 
-export function ScheduledJobsView() {
-  const [store, setStore] = useState<Store>({ jobs: [], runs: [] });
-  const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
+export function ScheduledJobsView({ initial, initialScheduler }: { initial?: ScheduledJobsInitial; initialScheduler?: SchedulerStatus } = {}) {
+  const [store, setStore] = useState<Store>(initial ?? { jobs: [], runs: [] });
+  const [scheduler, setScheduler] = useState<SchedulerStatus | null>(initialScheduler ?? null);
+  const [loading, setLoading] = useState(!initial);
+  const [phase, setPhase] = useState<"loading" | "ready" | "error">(initial ? "ready" : "loading");
   const [filterTab, setFilterTab] = useState<"all" | "active" | "paused">("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -87,8 +88,23 @@ export function ScheduledJobsView() {
     }
   };
 
+  // With the jobs already in the page, only the OS scheduler status is left to
+  // ask for: it can shell out to launchctl/schtasks, so it never holds up the list.
+  const loadScheduler = async () => {
+    try {
+      const response = await fetch("/api/scheduler", { cache: "no-store" });
+      const body = await response.json().catch(() => null);
+      if (response.ok && isSchedulerStatusPayload(body)) setScheduler(body as SchedulerStatus);
+      else if (!response.ok && body?.error) setError(body.error);
+    } catch {
+      // Same as loadData: a missing status only hides the scheduler banner.
+    }
+  };
+
   useEffect(() => {
-    void loadData();
+    if (!initial) void loadData();
+    else if (!initialScheduler) void loadScheduler();
+    // Mount only: later refreshes go through loadData.
   }, []);
 
   const handleToggleStatus = async (id: string, currentStatus: string) => {
@@ -202,7 +218,7 @@ export function ScheduledJobsView() {
       {error && <div role="alert" className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-600 dark:text-rose-400">{error}</div>}
 
       {/* Stats Cards */}
-      <div className="grid gap-3.5 sm:grid-cols-4">
+      <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard label="Active scans" value={activeJobs.length} subtitle={`${jobsList.length} total jobs`} icon={<Zap className="size-4 text-emerald-500" />} />
         <StatCard label="Executed runs" value={totalRuns} subtitle={`${successRuns} successful`} icon={<Layers className="size-4 text-brand-text" />} />
         <StatCard label="Roles discovered" value={totalRolesFound} subtitle="Pushed to pipeline" icon={<Sparkles className="size-4 text-amber-500" />} />
@@ -218,13 +234,13 @@ export function ScheduledJobsView() {
                 <Clock className="size-5" />
               </div>
               <div>
-                <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-semibold text-foreground">
                   {osScheduler?.title ?? "Manual scans"}
                   <span
                     className={
                       scheduler.task.exists && scheduler.task.enabled
-                        ? "rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-400"
-                        : "rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300"
+                        ? "whitespace-nowrap rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-400"
+                        : "whitespace-nowrap rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300"
                     }
                   >
                     {!osScheduler

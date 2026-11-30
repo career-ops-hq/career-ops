@@ -37,6 +37,8 @@ export function TodayDashboard({
   applyFacts = {},
   ages = {},
   applyDay,
+  initialFollowups,
+  initialFresh,
 }: {
   applications: Application[];
   reasons: Record<string, CardReason>;
@@ -49,68 +51,74 @@ export function TodayDashboard({
   ages?: Record<string, AwaitingAge>;
   /** Server calendar day. Apply next does not read the browser clock. */
   applyDay: string;
+  /** /api/followups as the page read it for the first HTML; absent when it was not ready in time. */
+  initialFollowups?: LoopResult;
+  /** /api/whats-new as the page read it for the first HTML; absent when it was not ready in time. */
+  initialFresh?: LoopResult;
 }) {
-  const [followups, setFollowups] = useState<FollowUp[]>([]);
-  const [overdue, setOverdue] = useState(0);
-  const [followupsLoading, setFollowupsLoading] = useState(true);
-  const [followupsError, setFollowupsError] = useState(false);
-  const [followupsEnabled, setFollowupsEnabled] = useState(true);
-  const [upcoming, setUpcoming] = useState<FollowUp[]>([]);
-  const [fresh, setFresh] = useState<DiscoveredOffer[]>([]);
-  const [freshCount, setFreshCount] = useState(0);
-  const [freshLoading, setFreshLoading] = useState(true);
-  const [freshError, setFreshError] = useState(false);
+  // The page reads both loops for the first HTML when they answer quickly
+  // (app/page.tsx). Seeded here, the sections and the headline paint in place
+  // instead of arriving after hydration and pushing the page down.
+  const seededFollowups = initialFollowups ? followupsState(initialFollowups) : null;
+  const seededFresh = initialFresh ? freshState(initialFresh) : null;
+  const [followups, setFollowups] = useState<FollowUp[]>(seededFollowups?.entries ?? []);
+  const [overdue, setOverdue] = useState(seededFollowups?.overdue ?? 0);
+  const [followupsLoading, setFollowupsLoading] = useState(!seededFollowups);
+  const [followupsError, setFollowupsError] = useState(seededFollowups?.error ?? false);
+  const [followupsEnabled, setFollowupsEnabled] = useState(seededFollowups?.enabled ?? true);
+  const [upcoming, setUpcoming] = useState<FollowUp[]>(seededFollowups?.upcoming ?? []);
+  const [fresh, setFresh] = useState<DiscoveredOffer[]>(seededFresh?.offers ?? []);
+  const [freshCount, setFreshCount] = useState(seededFresh?.count ?? 0);
+  const [freshLoading, setFreshLoading] = useState(!seededFresh);
+  const [freshError, setFreshError] = useState(seededFresh?.error ?? false);
   const [decisionUndo, setDecisionUndo] = useState<{ n: string; label: string; busy?: boolean; error?: string } | null>(null);
   const requestGeneration = useRef(0);
+  const seededOnMount = useRef({ followups: Boolean(seededFollowups), fresh: Boolean(seededFresh) });
   const router = useRouter();
   const dateLabel = useMemo(() => new Date().toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" }), []);
 
-  const refetch = useCallback(() => {
+  const load = useCallback((which: { followups: boolean; fresh: boolean }) => {
     const generation = ++requestGeneration.current;
     const isLatest = () => generation === requestGeneration.current;
-    setFollowupsLoading(true);
-    setFollowupsError(false);
-    fetch("/api/followups")
-      .then((r) => {
-        if (!r.ok) throw new Error("Follow-ups request failed");
-        return r.json();
-      })
-      .then((d) => {
-        if (!isLatest()) return;
-        // The cadence route reports engine failures as HTTP 200 with
-        // available:false; that is unavailable, not an empty action queue.
-        if (d.available === false) throw new Error("Follow-ups unavailable");
-        // /api/followups already filters to urgency 'urgent'/'overdue' — due
-        // now, never 'waiting'/'cold' (#86). Both count toward "due"; a
-        // missing metadata.overdue must read as 0 due, never as "every entry
-        // is overdue" (the old `?? d.entries?.length` fallback).
-        setFollowups(Array.isArray(d.entries) ? d.entries : []);
-        setOverdue((d.metadata?.overdue ?? 0) + (d.metadata?.urgent ?? 0));
-        setFollowupsEnabled(d.followupsEnabled !== false);
-        setUpcoming(Array.isArray(d.upcoming) ? d.upcoming : []);
-      })
-      .catch(() => { if (isLatest()) setFollowupsError(true); })
-      .finally(() => { if (isLatest()) setFollowupsLoading(false); });
-    setFreshLoading(true);
-    setFreshError(false);
-    fetch("/api/whats-new")
-      .then((r) => {
-        if (!r.ok) throw new Error("Fresh matches request failed");
-        return r.json();
-      })
-      .then((d) => {
-        if (!isLatest()) return;
-        const offers = Array.isArray(d.offers) ? d.offers : [];
-        const count = Number(d.count);
-        setFresh(offers);
-        setFreshCount(Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : offers.length);
-      })
-      .catch(() => { if (isLatest()) setFreshError(true); })
-      .finally(() => { if (isLatest()) setFreshLoading(false); });
+    if (which.followups) {
+      setFollowupsLoading(true);
+      setFollowupsError(false);
+      fetch("/api/followups")
+        .then(async (r) => {
+          if (!isLatest()) return;
+          const next = followupsState({ ok: r.ok, body: r.ok ? await r.json() : null });
+          if (!isLatest()) return;
+          if (next.error) { setFollowupsError(true); return; }
+          setFollowups(next.entries);
+          setOverdue(next.overdue);
+          setFollowupsEnabled(next.enabled);
+          setUpcoming(next.upcoming);
+        })
+        .catch(() => { if (isLatest()) setFollowupsError(true); })
+        .finally(() => { if (isLatest()) setFollowupsLoading(false); });
+    }
+    if (which.fresh) {
+      setFreshLoading(true);
+      setFreshError(false);
+      fetch("/api/whats-new")
+        .then(async (r) => {
+          if (!isLatest()) return;
+          const next = freshState({ ok: r.ok, body: r.ok ? await r.json() : null });
+          if (!isLatest()) return;
+          if (next.error) { setFreshError(true); return; }
+          setFresh(next.offers);
+          setFreshCount(next.count);
+        })
+        .catch(() => { if (isLatest()) setFreshError(true); })
+        .finally(() => { if (isLatest()) setFreshLoading(false); });
+    }
   }, []);
+  const refetch = useCallback(() => load({ followups: true, fresh: true }), [load]);
 
   useEffect(() => {
-    refetch();
+    // Only the loops the server could not answer in time are fetched on mount.
+    const seeded = seededOnMount.current;
+    if (!seeded.followups || !seeded.fresh) load({ followups: !seeded.followups, fresh: !seeded.fresh });
     // A worker (evaluate/pdf) just wrote a real tracker row — refresh the server
     // snapshot (applications/inbox props) + the client loops so the freshly-scored
     // role appears in "Awaiting your decision" without a manual reload.
@@ -123,7 +131,7 @@ export function TodayDashboard({
       window.removeEventListener("co-job-done", onDone);
       requestGeneration.current += 1;
     };
-  }, [refetch, router]);
+  }, [load, refetch, router]);
 
   // A Skip or Applied click removes its card on refresh, so the undo lives here.
   useEffect(() => {
@@ -323,7 +331,7 @@ export function TodayDashboard({
           {awaitingGroups.map(([label, group]) => (
             <div key={label} className="mb-3">
               <h3 className="mb-2 text-xs font-medium text-faint">{label}</h3>
-              <div className="grid gap-2.5 sm:grid-cols-2">
+              <div className="grid gap-2.5 sm:grid-cols-2 md:max-lg:grid-cols-1">
                 {group.map((a) => (
                   <DecisionCard
                     key={a.n}
@@ -391,13 +399,44 @@ export function TodayDashboard({
   );
 }
 
+/** A loop's response: whether it was 2xx, and its JSON body. */
+export type LoopResult = { ok: boolean; body: unknown };
+
+// One reading of /api/followups for the seed and every refetch.
+function followupsState({ ok, body }: LoopResult) {
+  const d = (body ?? {}) as { available?: boolean; entries?: unknown; upcoming?: unknown; metadata?: { overdue?: number; urgent?: number } | null; followupsEnabled?: boolean };
+  // The cadence route reports engine failures as HTTP 200 with
+  // available:false; that is unavailable, not an empty action queue.
+  const error = !ok || !body || d.available === false;
+  return {
+    error,
+    // /api/followups already filters to urgency 'urgent'/'overdue' — due
+    // now, never 'waiting'/'cold' (#86). Both count toward "due"; a
+    // missing metadata.overdue must read as 0 due, never as "every entry
+    // is overdue" (the old `?? d.entries?.length` fallback).
+    entries: !error && Array.isArray(d.entries) ? (d.entries as FollowUp[]) : [],
+    overdue: error ? 0 : (d.metadata?.overdue ?? 0) + (d.metadata?.urgent ?? 0),
+    enabled: error ? true : d.followupsEnabled !== false,
+    upcoming: !error && Array.isArray(d.upcoming) ? (d.upcoming as FollowUp[]) : [],
+  };
+}
+
+// One reading of /api/whats-new for the seed and every refetch.
+function freshState({ ok, body }: LoopResult) {
+  const d = (body ?? {}) as { offers?: unknown; count?: unknown };
+  const error = !ok || !body;
+  const offers = !error && Array.isArray(d.offers) ? (d.offers as DiscoveredOffer[]) : [];
+  const count = Number(d.count);
+  return { error, offers, count: Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : offers.length };
+}
+
 function Section({ icon: Icon, title, hint, children }: { icon: React.ComponentType<{ className?: string }>; title: string; hint: string; children: React.ReactNode }) {
   return (
     <section className="mt-10">
-      <div className="mb-3 flex items-center gap-2">
-        <Icon className="size-4 text-brand-text" />
+      <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1">
+        <Icon className="size-4 shrink-0 text-brand-text" />
         <h2 className="text-sm font-semibold uppercase tracking-[0.16em] text-muted">{title}</h2>
-        <span className="text-xs text-faint">· {hint}</span>
+        <span className="basis-full text-xs text-faint sm:basis-auto"><span className="hidden sm:inline">· </span>{hint}</span>
       </div>
       {children}
     </section>

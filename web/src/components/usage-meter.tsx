@@ -32,6 +32,55 @@ function tone(pct: number): string {
   return "bg-emerald-400";
 }
 
+// One poll for every mounted meter (the sidebar and the mobile drawer both
+// render one), paused while the tab is hidden and refreshed when it returns.
+const POLL_MS = 60_000;
+const listeners = new Set<(u: Usage) => void>();
+let last: Usage | null = null;
+let lastAt = 0;
+let inFlight = false;
+let timer: ReturnType<typeof setInterval> | null = null;
+
+function loadUsage() {
+  if (inFlight) return;
+  inFlight = true;
+  fetch("/api/usage")
+    .then((r) => r.json())
+    .then((d: Usage) => {
+      last = d;
+      lastAt = Date.now();
+      listeners.forEach((l) => l(d));
+    })
+    .catch(() => {})
+    .finally(() => {
+      inFlight = false;
+    });
+}
+
+function onVisibility() {
+  if (document.visibilityState === "visible" && Date.now() - lastAt >= POLL_MS) loadUsage();
+}
+
+function subscribeUsage(listener: (u: Usage) => void): () => void {
+  listeners.add(listener);
+  if (last) listener(last);
+  if (listeners.size === 1) {
+    if (Date.now() - lastAt >= POLL_MS) loadUsage();
+    timer = setInterval(() => {
+      if (document.visibilityState === "visible") loadUsage();
+    }, POLL_MS);
+    document.addEventListener("visibilitychange", onVisibility);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) {
+      if (timer) clearInterval(timer);
+      timer = null;
+      document.removeEventListener("visibilitychange", onVisibility);
+    }
+  };
+}
+
 export function UsageMeter() {
   const [data, setData] = useState<Usage | null>(null);
   const [cli, setCli] = useState<string | null>(null);
@@ -48,22 +97,7 @@ export function UsageMeter() {
     }
   }, []);
 
-  useEffect(() => {
-    let alive = true;
-    const load = () =>
-      fetch("/api/usage")
-        .then((r) => r.json())
-        .then((d) => {
-          if (alive) setData(d);
-        })
-        .catch(() => {});
-    load();
-    const id = setInterval(load, 60_000);
-    return () => {
-      alive = false;
-      clearInterval(id);
-    };
-  }, []);
+  useEffect(() => subscribeUsage(setData), []);
 
   // The usage source is Claude's local logs; only meaningful when Claude is the CLI.
   if (cli && cli !== "claude") return null;
@@ -109,7 +143,7 @@ export function UsageMeter() {
             </div>
             <div className="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-surface-hover">
               <div
-                className={cn("h-full rounded-full transition-all", tone(r.pct))}
+                className={cn("h-full rounded-full transition-[width,background-color] duration-200 ease-out", tone(r.pct))}
                 style={{ width: `${Math.max(r.pct, 2)}%` }}
               />
             </div>

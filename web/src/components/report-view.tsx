@@ -144,7 +144,7 @@ export function ReportView({
           </div>
         )}
       </header>
-      {app && <RoleChangeRadar id={id} company={app.company} title={app.role} />}
+      {app && <div className="max-w-4xl"><RoleChangeRadar id={id} company={app.company} title={app.role} /></div>}
 
       {report ? (
         <>
@@ -293,6 +293,8 @@ export function ReportView({
           {/* After the report body: the reader has just decided whether the
               offer is worth applying to, and this answers the next question —
               whether the CV they would send reads as a match for it. */}
+          {/* One reading column: these cards line up with the report body above. */}
+          <div className="max-w-4xl">
           <KeywordCoverage reportId={id} />
           {/* Then the company itself. Only with a tracker row: the card is keyed
               on a company name, and a report with no row has none to look up —
@@ -301,6 +303,7 @@ export function ReportView({
           {app?.company && <CompanyEvidence company={app.company} />}
           <div className="print:hidden">
             <ScoreMethodology />
+          </div>
           </div>
         </>
       ) : (

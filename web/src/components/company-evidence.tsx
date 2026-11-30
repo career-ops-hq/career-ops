@@ -38,8 +38,13 @@ export function CompanyEvidence({ company }: { company: string }) {
   if (!model) {
     return (
       <section className="mt-8 rounded-2xl border border-border bg-surface/40 px-5 py-4">
-        <div className="h-5 w-40 animate-pulse rounded bg-muted/25" aria-hidden />
-        <div className="mt-3 h-12 w-full animate-pulse rounded bg-muted/25" aria-hidden />
+        {/* Shaped like the loaded card (title + the two verdict rows, measured per
+            breakpoint) so the report below does not jump when it arrives. */}
+        <div className="h-6 w-48 animate-pulse rounded bg-muted/25" aria-hidden />
+        <div className="mt-3 grid gap-2.5" aria-hidden>
+          <div className="h-[52px] w-full animate-pulse rounded bg-muted/25 md:h-11 lg:h-9" />
+          <div className="h-[52px] w-full animate-pulse rounded bg-muted/25 md:h-11 lg:h-9" />
+        </div>
       </section>
     );
   }

@@ -29,7 +29,7 @@ function rootScriptFile(name: string): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
     resolveRootScript(resolveCodeRoot(process.cwd(), process.env), name),
-    resolveRootScript(path.resolve(process.cwd()), name),
+    resolveRootScript(path.resolve(/* turbopackIgnore: true */ process.cwd()), name),
     resolveRootScript(path.resolve(here, "../../../.."), name),
   ];
   return candidates.find((file) => existsSync(file)) || candidates[0];

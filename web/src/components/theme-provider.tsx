@@ -19,7 +19,15 @@ function currentTheme(): Theme {
 }
 
 function applyTheme(theme: Theme) {
+  // Swap every colour in the same frame. Without this, elements that carry
+  // transition-colors fade from the old palette while the rest snaps, so text
+  // briefly renders dark-on-dark (or light-on-light) mid-switch.
+  const freeze = document.createElement("style");
+  freeze.textContent = "*,*::before,*::after{transition:none!important}";
+  document.head.appendChild(freeze);
   document.documentElement.classList.toggle("dark", theme === "dark");
+  void window.getComputedStyle(document.body).color; // commit the new palette with transitions off
+  requestAnimationFrame(() => requestAnimationFrame(() => freeze.remove()));
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", THEME_COLORS[theme]);
   window.dispatchEvent(new Event("themechange"));
 }

@@ -25,7 +25,10 @@ function Logo({ company }: { company: string }) {
     <img
       src={`/api/logo?company=${encodeURIComponent(company)}`}
       alt=""
+      width={36}
+      height={36}
       loading="lazy"
+      decoding="async"
       onError={() => setFailed(true)}
       className="size-9 shrink-0 rounded-lg border border-border bg-surface object-contain p-1"
     />
@@ -77,7 +80,7 @@ export function DiscoveryCard({
   return (
     <div
       className={cn(
-        "co-rise group flex min-w-0 rounded-xl border border-border bg-surface/40 text-left transition-all hover:-translate-y-0.5 hover:border-brand/30 hover:shadow-sm",
+        "co-rise group flex min-w-0 rounded-xl border border-border bg-surface/40 text-left transition-[transform,border-color,box-shadow] duration-150 ease-out hover:-translate-y-0.5 hover:border-brand/30 hover:shadow-sm",
         row ? "flex-wrap items-center gap-x-4 gap-y-1.5 p-3" : "flex-col gap-2.5 p-3.5",
       )}
     >

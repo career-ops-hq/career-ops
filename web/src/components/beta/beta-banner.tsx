@@ -5,6 +5,7 @@ import { Bug, X, ShieldCheck, ThumbsUp, Search, Loader2 } from "lucide-react";
 import { collect, fingerprint, issueBody, issueUrl, type Diag } from "@/lib/report/report";
 import { searchIssues } from "@/lib/beta/issue-search.mjs";
 import { Modal } from "@/components/ui/modal";
+import { BUG_REPORT_EVENT, BETA_META_EVENT, type BetaMeta } from "@/lib/bug-report-events";
 import "@/lib/report/logbuf"; // install the client error ring-buffer (side-effect)
 
 type SimilarIssue = { number: number; title: string; url: string };
@@ -59,7 +60,14 @@ export function BetaBanner() {
     fetch("/api/version")
       .then((r) => r.json())
       .then((d) => {
-        if (d?.channel && d.channel !== "stable") setMeta(d);
+        if (d?.channel && d.channel !== "stable") {
+          setMeta(d);
+          // Below md the pill is hidden and the mobile drawer shows "Report a
+          // bug" instead; it reads the version from here (see mobile-nav.tsx).
+          const w = window as Window & { __coBetaMeta?: BetaMeta };
+          w.__coBetaMeta = { version: d.version, channel: d.channel };
+          window.dispatchEvent(new CustomEvent(BETA_META_EVENT));
+        }
       })
       .catch(() => {});
   }, []);
@@ -78,17 +86,32 @@ export function BetaBanner() {
     });
   };
 
+  // The mobile drawer's "Report a bug" item opens the same dialog.
+  const openRef = useRef(openReport);
+  openRef.current = openReport;
+  useEffect(() => {
+    const onReport = () => void openRef.current();
+    window.addEventListener(BUG_REPORT_EVENT, onReport);
+    return () => window.removeEventListener(BUG_REPORT_EVENT, onReport);
+  }, []);
+
   if (!meta) return null;
 
   return (
     <>
-      <aside aria-label="Pre-release build" className="fixed bottom-3 left-3 z-[70] flex items-center gap-2 rounded-full border border-brand/30 bg-surface/90 px-3 py-1.5 text-xs shadow-lg backdrop-blur-md md:w-[13.5rem] md:min-w-0 md:max-w-[13.5rem] md:flex-wrap">
+      {/* Desktop only: below md the pill would cover page content, so the mobile
+          drawer carries "Report a bug" instead and opens this same dialog. */}
+      <aside aria-label="Pre-release build" className="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] left-3 z-40 flex items-center gap-2 rounded-full border border-brand/30 bg-surface/90 px-3 py-1.5 text-xs shadow-lg max-md:hidden md:w-[13.5rem] md:min-w-0 md:max-w-[13.5rem] md:flex-wrap">
         <span className="flex items-center gap-1.5 font-medium text-brand-text">
-          <span className="size-1.5 animate-pulse rounded-full bg-brand" /> {meta.version} · {meta.channel}
+          <span className="size-1.5 animate-pulse rounded-full bg-brand [animation-iteration-count:3]" /> {meta.version} · {meta.channel}
         </span>
-        {meta.sha && <span className="hidden font-mono text-faint sm:inline">{meta.sha}</span>}
-        <button onClick={openReport} className="ml-1 inline-flex items-center justify-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 font-medium text-brand-text transition-colors hover:bg-brand/15 max-sm:min-h-[44px]">
-          <Bug className="size-3" /> Report a bug
+        {meta.sha && <span className="hidden font-mono text-faint md:inline">{meta.sha}</span>}
+        <button
+          onClick={openReport}
+          title={`${meta.version} · ${meta.channel}${meta.sha ? ` (${meta.sha})` : ""} · Report a bug`}
+          className="ml-1 inline-flex items-center justify-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 font-medium text-brand-text transition-colors hover:bg-brand/15"
+        >
+          <Bug className="size-3" aria-hidden /> <span>Report a bug</span>
         </button>
       </aside>
 
@@ -98,12 +121,12 @@ export function BetaBanner() {
           onClose={() => setOpen(false)}
           labelledBy="bug-report-title"
           initialFocusRef={descRef}
-          overlayClassName="z-[96] bg-black/60 backdrop-blur-sm"
+          overlayClassName="bg-black/60"
           panelClassName="max-w-lg bg-[var(--bg)] p-5"
         >
             <div className="mb-3 flex items-center gap-2">
               <Bug className="size-4 text-brand-text" />
-              <h2 id="bug-report-title" className="text-sm font-semibold text-foreground">Report a bug · {diag.channel}</h2>
+              <h2 id="bug-report-title" className="text-sm font-semibold text-foreground">Report a bug · {meta.version} · {diag.channel}</h2>
               <button onClick={() => setOpen(false)} aria-label="Close" className="ml-auto text-faint transition-colors hover:text-foreground">
                 <X className="size-4" />
               </button>

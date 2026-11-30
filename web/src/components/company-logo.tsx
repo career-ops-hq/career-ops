@@ -10,6 +10,22 @@ import { CONFIG_KEY, subscribeConfig } from "@/lib/config-events.mjs";
 // the always-rendered base layer (SSR-safe + offline floor); the logo fades in
 // on top once loaded, and any failure (404/offline/disabled) just leaves the
 // monogram showing. See lib/company.ts + /api/logo.
+/** Logos are on unless the saved config turns them off (browser only). */
+export function readLogosEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(CONFIG_KEY);
+    const v = raw ? JSON.parse(raw) : null;
+    return v?.logos !== false; // default ON unless explicitly disabled
+  } catch {
+    return true;
+  }
+}
+
+/** The one URL a company's mark loads from. */
+export function companyLogoSrc(name: string): string {
+  return `/api/logo?company=${encodeURIComponent(name)}`;
+}
+
 export function CompanyLogo({
   name,
   size = 20,
@@ -24,15 +40,7 @@ export function CompanyLogo({
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
-    function read() {
-      try {
-        const raw = localStorage.getItem(CONFIG_KEY);
-        const v = raw ? JSON.parse(raw) : null;
-        setEnabled(v?.logos !== false); // default ON unless explicitly disabled
-      } catch {
-        setEnabled(true);
-      }
-    }
+    const read = () => setEnabled(readLogosEnabled());
     read();
     return subscribeConfig(window, read);
   }, []);
@@ -63,11 +71,12 @@ export function CompanyLogo({
       {showImg && (
         // eslint-disable-next-line @next/next/no-img-element
         <img
-          src={`/api/logo?company=${encodeURIComponent(name)}`}
+          src={companyLogoSrc(name)}
           alt=""
           width={size}
           height={size}
           loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           onLoad={() => setLoaded(true)}
           onError={() => setFailed(true)}

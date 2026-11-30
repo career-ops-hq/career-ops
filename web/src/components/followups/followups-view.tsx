@@ -1,15 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { isSearchOnlyWrite, queryWithLiveSearch } from "@/lib/list-search-sync.mjs";
 import { useListSearch } from "@/lib/use-list-search";
 import { CalendarClock, ChevronDown, ChevronRight, Loader2, Pin, Search, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { CompanyLogo } from "@/components/company-logo";
+import { LazyCompanyLogo } from "@/components/followups/lazy-company-logo";
 import { LogDialog } from "@/components/followups/log-dialog";
-import { QuietCompanies } from "@/components/followups/quiet-companies";
+import { QuietCompanies, preloadQuietCompanies } from "@/components/followups/quiet-companies";
 import { NextDateDialog } from "@/components/followups/next-date-dialog";
 import { FollowupStatusSelect } from "@/components/followups/followup-status-select";
 import { scoreTone } from "@/lib/format";
@@ -50,6 +50,23 @@ const COLUMNS = [
   { key: "since", label: "Days since F/U" },
 ] as const;
 type SortKey = (typeof COLUMNS)[number]["key"];
+// table-layout: fixed with set widths, so the header does not shift when the
+// skeleton rows give way to real ones. Company and Role share what is left.
+const COL_WIDTHS: Record<SortKey, string | undefined> = {
+  company: undefined,
+  role: undefined,
+  score: "w-18",
+  status: "w-34",
+  urgency: "w-22",
+  days: "w-28",
+  next: "w-32",
+  count: "w-28",
+  since: "w-28",
+};
+// A long tracker renders its rows in slices so the first paint is not one
+// long task: enough rows to fill a tall screen, then ROW_STEP per macrotask.
+const FIRST_ROWS = 30;
+const ROW_STEP = 30;
 const SORT_KEYS = COLUMNS.map((c) => c.key);
 
 /** Sortable value per column; null means "always last, either direction". */
@@ -89,13 +106,13 @@ type CadenceResponse = {
   error?: string;
 };
 
-export function FollowupsView() {
+export function FollowupsView({ initial }: { initial?: Record<string, unknown> } = {}) {
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
   const [isPending, startTransition] = useTransition();
 
-  const [data, setData] = useState<CadenceResponse | null>(null);
+  const [data, setData] = useState<CadenceResponse | null>(initial ? ({ ...(initial as CadenceResponse), refreshFailed: false }) : null);
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [dialogFor, setDialogFor] = useState<CadenceEntry | null>(null);
   const [pinFor, setPinFor] = useState<CadenceEntry | null>(null);
@@ -110,7 +127,13 @@ export function FollowupsView() {
       })
       .catch(() => setData((current) => followupsAfterRefreshFailure(current)));
   }, []);
-  useEffect(refetch, [refetch]);
+  // Server-read cadence (app/followups/page.tsx) needs no fetch on mount.
+  useEffect(() => {
+    if (!initial) refetch();
+    // Mount only: later refreshes call refetch directly.
+  }, []);
+  // Start the quiet-companies check now; its panel mounts after this list loads.
+  useEffect(preloadQuietCompanies, []);
 
   // URL is the source of truth for tab/sort/dir (Pipeline convention); search
   // stays local for snappy typing, seeded from the URL. No sort param → the
@@ -173,7 +196,34 @@ export function FollowupsView() {
     });
   }, [entries, tab, q, sortKey, dir]);
 
-  const removeLogged = async (num: number) => {
+  const tabCounts = useMemo(() => {
+    const counts: Record<UrgencyTab, number> = { ALL: entries.length, OVERDUE: 0, URGENT: 0, WAITING: 0, COLD: 0 };
+    for (const e of entries) {
+      const t = e.urgency.toUpperCase() as UrgencyTab;
+      if (t in counts && t !== "ALL") counts[t]++;
+    }
+    return counts;
+  }, [entries]);
+
+  const [rowLimit, setRowLimit] = useState(FIRST_ROWS);
+  // A new tab, search or sort starts the slices over: switching from a 4-row
+  // tab back to ALL otherwise mounted ~300 rows in one long task, and a sort
+  // reordered them all at once. The header is not sticky, so whoever clicks a
+  // sort is at the top of the table and the rows below refill out of view.
+  const sliceKey = `${tab}|${q}|${sortKey}|${dir}`;
+  const [slicedFor, setSlicedFor] = useState(sliceKey);
+  if (slicedFor !== sliceKey) {
+    setSlicedFor(sliceKey);
+    setRowLimit(FIRST_ROWS);
+  }
+  useEffect(() => {
+    if (rowLimit >= filtered.length) return;
+    const id = window.setTimeout(() => setRowLimit((n) => n + ROW_STEP), 0);
+    return () => window.clearTimeout(id);
+  }, [rowLimit, filtered.length]);
+  const shownRows = useMemo(() => filtered.slice(0, rowLimit), [filtered, rowLimit]);
+
+  const removeLogged = useCallback(async (num: number) => {
     setActionError(null);
     try {
       const res = await fetch("/api/followups/log", {
@@ -189,15 +239,20 @@ export function FollowupsView() {
       setActionError("Couldn't remove the follow-up.");
     }
     refetch();
-  };
+  }, [refetch]);
 
-  const toggleExpand = (num: number) =>
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(num)) next.delete(num);
-      else next.add(num);
-      return next;
-    });
+  // Stable callbacks + a memoized row: each slice of rows then renders only
+  // the new rows, not every row already on screen.
+  const toggleExpand = useCallback(
+    (num: number) =>
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        if (next.has(num)) next.delete(num);
+        else next.add(num);
+        return next;
+      }),
+    [],
+  );
 
   const subtitle = !data ? (
     <span className="inline-flex items-center gap-1.5">
@@ -217,15 +272,15 @@ export function FollowupsView() {
 
   return (
     <div className="mx-auto max-w-none px-6 py-8">
-      <div className="flex items-end justify-between gap-4">
-        <div>
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+        <div className="min-w-0">
           <h1 className="font-display text-2xl tracking-tight text-landing">Follow-ups</h1>
           <p className="mt-1 text-sm text-muted">{subtitle}</p>
           <p className="mt-2 max-w-3xl text-xs leading-relaxed text-faint">
             Use <span className="font-medium text-muted">Log</span> after you actually send an email, LinkedIn message, or call. The count and next date update automatically; status changes recalculate urgency, while <span className="font-medium text-muted">Next date</span> lets you pin a custom reminder.
           </p>
         </div>
-        <div className="relative w-56 max-w-[35vw]">
+        <div className="relative w-full shrink-0 sm:max-w-xs lg:w-56">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-faint" />
           <input
             value={q}
@@ -243,7 +298,7 @@ export function FollowupsView() {
         due: (meta?.overdue ?? 0) + (meta?.urgent ?? 0),
       }) === "reserved" ? (
         <div className="mt-5 rounded-xl border border-transparent px-4 py-3 text-sm leading-5" aria-hidden="true">
-          <div className="h-10" />
+          <div className="h-15 xl:h-10" />
         </div>
       ) : (
         meta && !filtering && <NarrativeCard meta={meta} entries={entries} />
@@ -252,7 +307,7 @@ export function FollowupsView() {
       {/* urgency filter */}
       <div className="mt-6 flex flex-wrap gap-1 border-b border-border">
         {URGENCY_TABS.map((t) => {
-          const count = t === "ALL" ? entries.length : entries.filter((e) => e.urgency.toUpperCase() === t).length;
+          const count = tabCounts[t];
           return (
             <button
               key={t}
@@ -287,10 +342,17 @@ export function FollowupsView() {
         )
       ) : (
         <div className="mt-4 overflow-x-auto rounded-2xl border border-border">
-          <table className="w-full min-w-[880px] text-sm">
-            <thead className="bg-surface/60 text-left text-xs uppercase tracking-wide text-faint">
+          <table className="w-full min-w-[1240px] table-fixed text-sm">
+            <colgroup>
+              <col className="w-9" />
+              {COLUMNS.map((c) => (
+                <col key={c.key} className={COL_WIDTHS[c.key]} />
+              ))}
+              <col className="w-37" />
+            </colgroup>
+            <thead className="bg-surface/60 text-left align-bottom text-xs uppercase tracking-wide text-faint">
               <tr>
-                <th className="w-8 px-2 py-2.5"><span className="sr-only">Expand</span></th>
+                <th className="px-2 py-2.5"><span className="sr-only">Expand</span></th>
                 {COLUMNS.map((c) => {
                   const active = sortKey === c.key;
                   return (
@@ -312,20 +374,20 @@ export function FollowupsView() {
                     </th>
                   );
                 })}
-                <th className="sticky right-0 z-10 bg-background px-2.5 py-2.5 font-medium shadow-[-10px_0_12px_-10px_rgb(28_25_23/0.25)]">
+                <th className="sticky right-0 z-10 bg-[color-mix(in_srgb,var(--surface)_60%,var(--bg))] px-2.5 py-2.5 font-medium shadow-[-10px_0_12px_-10px_rgb(28_25_23/0.25)]">
                   Actions
                 </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border" aria-busy={!data || isPending}>
-              {!data || isPending ? <FollowupsTableRowsSkeleton /> : filtered.map((e) => (
+              {!data || isPending ? <FollowupsTableRowsSkeleton /> : shownRows.map((e) => (
                 <FollowupRow
                   key={e.num}
                   entry={e}
                   expanded={expanded.has(e.num)}
-                  onToggle={() => toggleExpand(e.num)}
-                  onLog={() => setDialogFor(e)}
-                  onPin={() => setPinFor(e)}
+                  onToggle={toggleExpand}
+                  onLog={setDialogFor}
+                  onPin={setPinFor}
                   onStatusSaved={refetch}
                   onRemove={removeLogged}
                 />
@@ -387,13 +449,16 @@ function NarrativeCard({ meta, entries }: { meta: CadenceMetadata; entries: Cade
         "mt-5 rounded-xl border border-border border-l-4 bg-surface/40 px-4 py-3 text-sm text-muted",
         meta.overdue > 0 ? "border-l-red-500" : "border-l-amber-500",
       )}
+      title={parts.join(" — ")}
     >
-      {parts.join(" — ")}
+      {/* Same height as the reserved slot while loading, so the tabs and the
+          table below do not move when the sentence arrives. */}
+      <p className="min-h-15 leading-5 xl:min-h-10">{parts.join(" — ")}</p>
     </div>
   );
 }
 
-function FollowupRow({
+const FollowupRow = memo(function FollowupRow({
   entry: e,
   expanded,
   onToggle,
@@ -404,21 +469,41 @@ function FollowupRow({
 }: {
   entry: CadenceEntry;
   expanded: boolean;
-  onToggle: () => void;
-  onLog: () => void;
-  onPin: () => void;
+  onToggle: (num: number) => void;
+  onLog: (entry: CadenceEntry) => void;
+  onPin: (entry: CadenceEntry) => void;
   onStatusSaved: () => void;
   onRemove: (num: number) => void;
 }) {
   const statusLabel = e.status.charAt(0).toUpperCase() + e.status.slice(1);
+  const router = useRouter();
+  const prefetch = useCallback(() => router.prefetch(`/pipeline/${e.num}`), [router, e.num]);
+  // Hover waits a beat: a wheel scroll slides every row under a resting
+  // pointer, and each pointerenter would otherwise prefetch that row.
+  const hoverTimer = useRef<number | null>(null);
+  const onHover = useCallback(() => {
+    hoverTimer.current ??= window.setTimeout(prefetch, 120);
+  }, [prefetch]);
+  const onLeave = useCallback(() => {
+    if (hoverTimer.current != null) window.clearTimeout(hoverTimer.current);
+    hoverTimer.current = null;
+  }, []);
   const Chevron = expanded ? ChevronDown : ChevronRight;
   return (
     <>
-      <tr className="group transition-colors hover:bg-surface/40">
+      {/* No color transition on the row or its company link: a wheel scroll
+          moves :hover across a row per frame, and each one started two
+          transitions (restyle + repaint every frame on a slow CPU).
+          `relative` makes each row its own paint layer. Without it, every
+          ~1200px of scroll moved the page's cull rect and Chrome re-recorded
+          ~150 rows in one frame (Paint ≈20ms on a 4x-throttled phone, the only
+          frames over 32ms); as layers, rows already painted reuse their cached
+          display items and only the rows entering the cull rect are painted. */}
+      <tr className="group relative hover:bg-surface/40">
         <td className="px-2 py-3">
           <button
             type="button"
-            onClick={onToggle}
+            onClick={() => onToggle(e.num)}
             aria-expanded={expanded}
             aria-label={`${expanded ? "Hide" : "Show"} follow-up history for ${e.company}`}
             className="rounded p-1 text-faint transition hover:text-foreground"
@@ -426,16 +511,30 @@ function FollowupRow({
             <Chevron className="size-4" />
           </button>
         </td>
-        <td className="px-2.5 py-3 font-medium">
+        {/* The company column shares what the fixed columns leave of the
+            table (wider on phones, which scroll it anyway); a long name
+            truncates instead of running into Role. */}
+        <td className="px-2.5 py-3 font-medium" title={e.company}>
           {e.reportPath ? (
-            <Link href={`/pipeline/${e.num}`} className="flex items-center gap-2.5 transition-colors group-hover:text-brand-text">
-              <CompanyLogo name={e.company} size={20} />
-              {e.company}
+            // Viewport prefetch fetched a /pipeline/N route for every row a
+            // scroll passed (138 requests in one flick of a 324-row list), and
+            // parsing them landed on the scroll frames. Prefetch on intent.
+            <Link
+              href={`/pipeline/${e.num}`}
+              prefetch={false}
+              onPointerEnter={onHover}
+              onPointerLeave={onLeave}
+              onTouchStart={prefetch}
+              onFocus={prefetch}
+              className="flex min-w-0 items-center gap-2.5 group-hover:text-brand-text"
+            >
+              <LazyCompanyLogo name={e.company} size={20} />
+              <span className="truncate">{e.company}</span>
             </Link>
           ) : (
-            <span className="flex items-center gap-2.5">
-              <CompanyLogo name={e.company} size={20} />
-              {e.company}
+            <span className="flex min-w-0 items-center gap-2.5">
+              <LazyCompanyLogo name={e.company} size={20} />
+              <span className="truncate">{e.company}</span>
             </span>
           )}
         </td>
@@ -481,7 +580,7 @@ function FollowupRow({
           <span className="inline-flex items-center gap-0.5">
             <button
               type="button"
-              onClick={onLog}
+              onClick={() => onLog(e)}
               aria-label={`Log follow-up for ${e.company}`}
               title="Log a follow-up (date, channel, contact, notes)"
               className="rounded-md px-2 py-1 text-xs font-medium text-muted transition-colors hover:bg-brand-soft hover:text-brand-text"
@@ -490,7 +589,7 @@ function FollowupRow({
             </button>
             <button
               type="button"
-              onClick={onPin}
+              onClick={() => onPin(e)}
               aria-label={`Next date for ${e.company}`}
               title={e.nextOverride ? `Next date pinned to ${e.nextOverride} — change or clear` : "Pin a custom next follow-up date"}
               className={cn(
@@ -513,7 +612,8 @@ function FollowupRow({
       )}
     </>
   );
-}
+});
+
 
 function HistoryPanel({ entry: e, onRemove }: { entry: CadenceEntry; onRemove: (num: number) => void }) {
   // Tolerate an older core engine (CAREER_OPS_ROOT can point at a separate

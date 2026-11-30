@@ -1,27 +1,46 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { PanelLeftClose, PanelLeftOpen, MoveHorizontal } from "lucide-react";
 import { cycleWidth } from "@/lib/appearance"; // same store as the Config page; ignored until saved settings have loaded
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/cn";
 import { CoMark } from "@/components/co-mark";
-import { AssistantConsole } from "@/components/assistant-console";
 import { MobileNav } from "@/components/mobile-nav";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { BackToTop } from "@/components/back-to-top";
-import { CommandPalette } from "@/components/command-palette";
 import { JobsProvider } from "@/components/jobs/job-store";
 import { PipelineProvider } from "@/components/pipeline/pipeline-provider";
 import { ApplyProvider } from "@/components/apply/apply-provider";
 import { ExploreProvider } from "@/components/explore/explore-provider";
-import { FirstScoreView } from "@/components/explore/first-score-view";
-import { BetaBanner } from "@/components/beta/beta-banner";
 import { WorkerPills } from "@/components/jobs/worker-pills";
 import { UsageMeter } from "@/components/usage-meter";
 import { instrumentSerif } from "@/lib/fonts";
 import { visibleNavItems, isActivePath } from "@/lib/nav-items";
+// Installed here, not by the lazily loaded BetaBanner, so the client error
+// ring-buffer still catches errors from the very first render.
+import "@/lib/report/logbuf";
+
+// Shell widgets that are closed or idle on first paint get their own chunks, so
+// every route's entry JS no longer carries the assistant console (~1.4k lines),
+// the command palette, the first-score overlay and the beta reporter. They still
+// render on the server; only their client code is split out of the route entry.
+const AssistantConsole = dynamic(() => import("@/components/assistant-console").then((m) => m.AssistantConsole));
+const CommandPalette = dynamic(() => import("@/components/command-palette").then((m) => m.CommandPalette));
+const FirstScoreView = dynamic(() => import("@/components/explore/first-score-view").then((m) => m.FirstScoreView));
+const BetaBanner = dynamic(() => import("@/components/beta/beta-banner").then((m) => m.BetaBanner));
+
+// The console's chunk can arrive after the buttons that open it have hydrated.
+// Keep the last "co-assistant" request made before it mounts; the console
+// replays it on mount (see assistant-console.tsx), so an early click is not lost.
+if (typeof window !== "undefined") {
+  const w = window as Window & { __coAssistantReady?: boolean; __coAssistantPending?: unknown };
+  window.addEventListener("co-assistant", (e) => {
+    if (!w.__coAssistantReady) w.__coAssistantPending = (e as CustomEvent).detail ?? {};
+  });
+}
 
 export function AppShell({ children, followupsEnabled }: { children: React.ReactNode; followupsEnabled: boolean }) {
   const pathname = usePathname();
@@ -54,7 +73,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
         Skip to content
       </a>
       <MobileNav followupsEnabled={followupsEnabled} />
-      <div className="flex min-h-screen">
+      <div className="flex md:min-h-screen">
         <aside className={cn("sticky top-0 hidden print:hidden h-screen w-60 shrink-0 flex-col overflow-y-auto border-r border-border bg-surface/30 p-4", !collapsed && "md:flex")}>
           <Link href="/" className="mb-8 flex items-center gap-2.5 px-1">
             <CoMark size={32} />
@@ -99,7 +118,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
 
           <WorkerPills />
 
-          <div className="mt-auto space-y-3 pb-16 pt-4 md-tall:pb-40">
+          <div className="mt-auto space-y-3 pb-20 pt-4 md-tall:pb-40">
             <UsageMeter />
             <ThemeToggle showLabel />
           </div>
@@ -110,7 +129,9 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             <PanelLeftOpen className="size-4" />
           </button>
         )}
-        <main id="main-content" tabIndex={-1} className="flex-1 overflow-x-hidden focus:outline-none">{children}</main>
+        {/* With the sidebar hidden, the fixed "Show sidebar" button sits in the
+            page's top-left corner; the gutter keeps it off full-width page titles. */}
+        <main id="main-content" tabIndex={-1} className={cn(collapsed && "md:pl-12 print:pl-0", "min-w-0 flex-1 overflow-x-hidden pb-[calc(1.5rem+env(safe-area-inset-bottom))] focus:outline-none md:pb-8 md-tall:pb-0 [[data-long-page]_&]:pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:[[data-long-page]_&]:pb-24")}>{children}</main>
         <div className="print:hidden">
           <AssistantConsole />
           <BackToTop />

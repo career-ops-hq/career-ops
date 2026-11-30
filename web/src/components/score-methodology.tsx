@@ -18,8 +18,8 @@ export function ScoreMethodology() {
   return (
     <details className="group mt-10 overflow-hidden rounded-2xl border border-border bg-surface/30">
       <summary className="flex cursor-pointer list-none items-center gap-2 px-5 py-3.5 text-sm font-medium transition-colors hover:bg-surface-hover">
-        How career-ops scored this, and why it is for <span className="text-landing">you</span>
-        <ChevronDown className="ml-auto size-4 text-faint transition-transform group-open:rotate-180" />
+        <span className="min-w-0">How career-ops scored this, and why it is for <span className="text-landing">you</span></span>
+        <ChevronDown className="ml-auto size-4 shrink-0 text-faint transition-transform group-open:rotate-180" />
       </summary>
       <div className="space-y-5 border-t border-border px-5 py-4 text-sm">
         <p className="text-muted">

@@ -18079,7 +18079,7 @@ try {
   // slugs, a regex boundary class — all legitimate), and a check that shouts at
   // correct code gets silenced. Here the same expression would be the bug.
   const keySurfaces = [
-    { file: join(ROOT, 'web', 'src', 'app', 'api', 'whats-new', 'route.ts'), needs: 'getNormalizeTextKey', how: 'derive from the live core' },
+    { file: join(ROOT, 'web', 'src', 'lib', 'whats-new-read.ts'), needs: 'getNormalizeTextKey', how: 'derive from the live core' },
     { file: join(ROOT, 'web', 'src', 'components', 'explore', 'explorer-view.tsx'), needs: 'normalize-text-key', how: 'import the shared mirror (client cannot reach the core)' },
     { file: join(ROOT, 'web', 'src', 'app', 'actions', 'registry.ts'), needs: 'normalize-text-key', how: 'import the shared mirror' },
   ];

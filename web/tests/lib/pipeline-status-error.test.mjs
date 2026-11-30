@@ -10,7 +10,8 @@ const source = readFileSync(
 );
 
 test("a failed status save is shown when no rows are checked", () => {
-  const toolbarAt = source.indexOf('visibleTab !== "INBOX" && selectedRows.length > 0 &&');
+  // The bulk toolbar shares one slot with the key hint (no table jump on select).
+  const toolbarAt = source.indexOf("{selectedRows.length > 0 ? (");
   const confirmAt = source.indexOf('visibleTab !== "INBOX" && appliedAsk &&');
   const alertAt = source.indexOf('visibleTab !== "INBOX" && bulkError &&');
   assert.ok(toolbarAt > 0 && confirmAt > toolbarAt && alertAt > confirmAt);

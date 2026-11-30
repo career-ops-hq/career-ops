@@ -225,7 +225,7 @@ export async function materializeTailoredCv({
 
     let html;
     try {
-      html = fs.readFileSync(scratch.html, "utf8");
+      html = fs.readFileSync(/* turbopackIgnore: true */ scratch.html, "utf8");
     } catch (err) {
       return { ok: false, error: `The tailored CV HTML was not written: ${err.message}` };
     }
@@ -241,7 +241,7 @@ export async function materializeTailoredCv({
           template,
         ]);
         if (rebuilt.ok) {
-          html = fs.readFileSync(scratch.html, "utf8");
+          html = fs.readFileSync(/* turbopackIgnore: true */ scratch.html, "utf8");
           warnings.push(...repair.warnings);
         }
       } catch {

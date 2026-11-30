@@ -63,7 +63,9 @@ export async function GET(req: NextRequest) {
     if (buf.byteLength > 0) {
       return new Response(new Uint8Array(buf), { status: 200, headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=604800" } });
     }
-    return new Response("no logo", { status: 404 });
+    // A known miss is cached on disk for good, so the browser may keep it too
+    // instead of asking again for every card on every page.
+    return new Response("no logo", { status: 404, headers: { "Cache-Control": "public, max-age=86400" } });
   } catch {
     /* not cached yet → resolve below */
   }

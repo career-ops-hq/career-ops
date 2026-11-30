@@ -11,7 +11,8 @@ test("scheduled scans shows loading and load errors instead of the empty create 
   assert.equal(scheduledScansBody("ready", 0), "empty");
   assert.equal(scheduledScansBody("loading", 2), "list");
   assert.equal(scheduledScansBody("error", 2), "list");
-  assert.match(view, /useState<"loading" \| "ready" \| "error">\("loading"\)/);
+  // Without server-read jobs the page starts loading, never on the empty state.
+  assert.match(view, /useState<"loading" \| "ready" \| "error">\(initial \? "ready" : "loading"\)/);
   assert.match(view, /Loading scheduled scans…/);
   assert.match(view, /scheduledScansBody\(phase, store\.jobs\.length\) === "loading"/);
   assert.match(view, /scheduledScansBody\(phase, store\.jobs\.length\) === "error"/);

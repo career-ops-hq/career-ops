@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu, X } from "lucide-react";
+import { Bug, Menu, MessageCircle, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { CoMark } from "@/components/co-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -12,9 +12,12 @@ import { UsageMeter } from "@/components/usage-meter";
 import { instrumentSerif } from "@/lib/fonts";
 import { visibleNavItems, isActivePath } from "@/lib/nav-items";
 import { useJobs } from "@/components/jobs/job-store";
+import { BETA_META_EVENT, BUG_REPORT_EVENT, readBetaMeta, type BetaMeta } from "@/lib/bug-report-events";
 
 // Mobile navigation (< md): a glass top bar + a right-side slide-over drawer that
-// mirrors the desktop sidebar (nav + workers + usage + theme). Premium details:
+// mirrors the desktop sidebar (nav + workers + usage + theme). Phones have no
+// floating launchers, since they covered page content: "Ask" sits in the top bar
+// and "Report a bug" (pre-release builds only) at the bottom of the drawer. Premium details:
 // spring slide, scrim blur, swipe-to-close, body scroll-lock, Escape, focus move,
 // safe-area insets (notch / home bar), worker pulse, reduced-motion aware.
 // Motion/inset CSS is co-located (env() insets + the Tailwind v4 stale-CSS HMR gotcha).
@@ -24,11 +27,11 @@ const STYLE = `
    on iOS, esp. dark). Top padding = the notch inset PLUS a comfortable base, so
    the title never sits flush/cramped at the top (env() is 0 in browser mode). */
 .co-mnav{position:sticky;top:0;z-index:30;background:var(--bg);padding-top:calc(env(safe-area-inset-top) + .8rem)}
-.co-mscrim{position:fixed;inset:0;z-index:60;background:rgba(8,8,12,.45);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px);opacity:0;pointer-events:none;transition:opacity .3s ease}
+.co-mscrim{position:fixed;inset:0;z-index:60;background:rgba(8,8,12,.45);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px);opacity:0;pointer-events:none;transition:opacity .2s ease-out}
 .co-mscrim.open{opacity:1;pointer-events:auto}
 /* Unlayered, so no display here or it beats md:hidden. Closed, the extra 6rem
    moves the shadow's blur and the html scrollbar gutter off screen. */
-.co-mdrawer{position:fixed;top:0;right:0;bottom:0;z-index:61;width:min(20rem,86vw);overflow-y:auto;overscroll-behavior:contain;transform:translateX(calc(100% + 6rem));transition:transform .34s cubic-bezier(.32,.72,0,1);will-change:transform;box-shadow:-16px 0 48px -16px rgba(0,0,0,.4);padding-top:calc(env(safe-area-inset-top) + .25rem)}
+.co-mdrawer{position:fixed;top:0;right:0;bottom:0;z-index:61;width:min(20rem,86vw);overflow-y:auto;overscroll-behavior:contain;transform:translateX(calc(100% + 6rem));transition:transform .26s cubic-bezier(.32,.72,0,1);will-change:transform;box-shadow:-16px 0 48px -16px rgba(0,0,0,.4);padding-top:calc(env(safe-area-inset-top) + .25rem)}
 .co-mdrawer.open{transform:translateX(0)}
 .co-msafe{padding-bottom:calc(1rem + env(safe-area-inset-bottom))}
 .co-pulse{animation:co-pulse 1.6s ease-in-out infinite}
@@ -43,6 +46,16 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
   const panelRef = useRef<HTMLElement>(null);
   const { jobs } = useJobs();
   const running = jobs.filter((j) => j.status === "running").length;
+  const [beta, setBeta] = useState<BetaMeta | null>(null);
+
+  // The bug reporter loads lazily and publishes the build only on pre-release
+  // channels, so the drawer item appears exactly where the desktop pill would.
+  useEffect(() => {
+    const sync = () => setBeta(readBetaMeta());
+    sync();
+    window.addEventListener(BETA_META_EVENT, sync);
+    return () => window.removeEventListener(BETA_META_EVENT, sync);
+  }, []);
 
   // Close on route change.
   useEffect(() => {
@@ -124,6 +137,15 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
           <span className={`${instrumentSerif.className} relative -top-px text-xl text-landing`}>career-ops</span>
         </Link>
         <div className="ml-auto flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent("co-assistant"))}
+            aria-label="Ask the assistant"
+            title="Ask the assistant"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md p-2 text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+          >
+            <MessageCircle className="size-5" aria-hidden />
+          </button>
           <ThemeToggle />
           <button
             type="button"
@@ -196,6 +218,22 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
         <div className="co-msafe mt-auto space-y-3 border-t border-border px-4 pt-4">
           <UsageMeter />
           <ThemeToggle showLabel className="bg-surface-hover/40" />
+          {beta && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                window.dispatchEvent(new CustomEvent(BUG_REPORT_EVENT));
+              }}
+              className="flex min-h-[44px] w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-[15px] text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+            >
+              <Bug className="size-5 shrink-0 text-brand-text" aria-hidden />
+              <span className="shrink-0 whitespace-nowrap">Report a bug</span>
+              <span className="ml-auto min-w-0 truncate font-mono text-[11px] text-faint">
+                {beta.version} · {beta.channel}
+              </span>
+            </button>
+          )}
         </div>
       </aside>
     </>

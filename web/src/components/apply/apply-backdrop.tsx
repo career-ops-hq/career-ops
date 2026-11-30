@@ -7,7 +7,7 @@
 const CSS = `
 .co-bd{position:fixed;top:0;right:0;bottom:0;left:0;z-index:0;overflow:hidden;pointer-events:none;background:var(--bg)}
 @media(min-width:768px){.co-bd{left:15rem}}
-.co-bd__img{position:absolute;inset:-15%;width:130%;height:130%;object-fit:cover;object-position:center top;filter:blur(48px) saturate(1.25);transition:opacity .9s ease}
+.co-bd__img{position:absolute;inset:-15%;width:130%;height:130%;object-fit:cover;object-position:center top;filter:blur(48px) saturate(1.25);transition:opacity .4s ease-out}
 .co-bd__tint{position:absolute;inset:0;background:
   radial-gradient(120% 90% at 50% -10%, transparent, color-mix(in srgb, var(--bg) 82%, transparent) 80%),
   linear-gradient(180deg, color-mix(in srgb, var(--bg) 28%, transparent), color-mix(in srgb, var(--bg) 68%, transparent))}
@@ -38,8 +38,8 @@ html:not(.dark) .co-bd.is-soft .co-bd__img{opacity:.10}
 @keyframes co-halo-a{0%{transform:translate3d(-12%,-8%,0) scale(1)}50%{transform:translate3d(22%,16%,0) scale(1.32)}100%{transform:translate3d(-12%,-8%,0) scale(1)}}
 @keyframes co-halo-b{0%{transform:translate3d(26%,30%,0) scale(1.12)}50%{transform:translate3d(-10%,-12%,0) scale(.82)}100%{transform:translate3d(26%,30%,0) scale(1.12)}}
 @keyframes co-halo-c{0%{transform:translate3d(38%,-22%,0) scale(.9)}50%{transform:translate3d(8%,28%,0) scale(1.18)}100%{transform:translate3d(38%,-22%,0) scale(.9)}}
-@keyframes co-rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
-.co-rise{animation:co-rise .5s ease both}
+@keyframes co-rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+.co-rise{animation:co-rise .24s cubic-bezier(.22,1,.36,1) both}
 @media (prefers-reduced-motion: reduce){.co-bd__halo{animation:none}.co-rise{animation:none}}
 `;
 
@@ -49,7 +49,7 @@ export function ApplyBackdrop({ image, intense }: { image?: string; intense: boo
       <style>{CSS}</style>
       {image && (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={image} alt="" className="co-bd__img" />
+        <img src={image} alt="" decoding="async" className="co-bd__img" />
       )}
       <div className="co-bd__tint" />
       <div className="co-bd__dots" />

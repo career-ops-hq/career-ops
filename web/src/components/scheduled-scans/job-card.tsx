@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AlertCircle, CheckCircle2, Clock, Edit3, Globe, Loader2, MoreVertical, Pause, Play, Trash2, Zap } from "lucide-react";
 import type { ScheduledJob } from "@/lib/scheduled-jobs";
 import { scanEngineLabel, scheduleCadenceLabel } from "@/lib/schedule-label.mjs";
 import { cn } from "@/lib/cn";
 import { instrumentSerif } from "@/lib/fonts";
+
+const noSubscribe = () => () => {};
 
 export function JobCard({
   job,
@@ -23,6 +25,9 @@ export function JobCard({
   const [running, setRunning] = useState(false);
   const [runMessage, setRunMessage] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  // The card can arrive server-rendered; the run time is formatted in the
+  // browser's locale and zone only, so the server HTML never disagrees with it.
+  const inBrowser = useSyncExternalStore(noSubscribe, () => true, () => false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -68,7 +73,7 @@ export function JobCard({
   const letter = (job.name || "S").trim().charAt(0).toUpperCase();
 
   return (
-    <div className="co-rise group flex min-w-0 flex-col justify-between h-full gap-2.5 rounded-xl border border-border bg-surface/40 p-3.5 text-left transition-all hover:-translate-y-0.5 hover:border-brand/30 hover:shadow-sm">
+    <div className="co-rise group flex min-w-0 flex-col justify-between h-full gap-2.5 rounded-xl border border-border bg-surface/40 p-3.5 text-left transition-[transform,border-color,box-shadow] duration-150 ease-out hover:-translate-y-0.5 hover:border-brand/30 hover:shadow-sm">
       <div className="space-y-2.5">
         {/* Top Header: Logo + Title + 3-Dots Menu */}
         <div className="flex items-start gap-3">
@@ -100,7 +105,7 @@ export function JobCard({
             </button>
 
             {menuOpen && (
-              <div role="menu" className="absolute right-0 top-full z-20 mt-1 w-36 overflow-hidden rounded-xl border border-border bg-surface shadow-xl backdrop-blur-md animate-in fade-in zoom-in-95">
+              <div role="menu" className="absolute right-0 top-full z-20 mt-1 w-36 overflow-hidden rounded-xl border border-border bg-surface shadow-xl backdrop-blur-md animate-menu-pop">
                 <button
                   type="button"
                   role="menuitem"
@@ -175,7 +180,7 @@ export function JobCard({
           ) : job.lastRunAt ? (
             <p className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-400">
               <CheckCircle2 className="size-3.5 shrink-0" />
-              Last run {new Date(job.lastRunAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} ·{" "}
+              Last run{inBrowser && ` ${new Date(job.lastRunAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`} ·{" "}
               {job.rolesFoundCount || 0} roles found
             </p>
           ) : (

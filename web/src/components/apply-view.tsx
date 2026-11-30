@@ -18,10 +18,10 @@ import { Fragment, useEffect, useId, useRef, useState } from "react";
 // Co-located UI animations (HMR-proof vs Tailwind v4's stale globals.css):
 // field cascade-in, per-field "just drafted" flash, skeleton shimmer, hero orb.
 const STYLE = `
-@keyframes co-rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
-.co-rise{animation:co-rise .55s cubic-bezier(.22,1,.36,1) both}
+@keyframes co-rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+.co-rise{animation:co-rise .24s cubic-bezier(.22,1,.36,1) both}
 @keyframes co-flash{0%{box-shadow:0 0 0 0 hsl(26 82% 55% / 0)}22%{box-shadow:0 0 0 3px hsl(26 82% 55% / .38)}100%{box-shadow:0 0 0 0 hsl(26 82% 55% / 0)}}
-.co-flash{animation:co-flash 1.15s ease both;border-radius:.6rem}
+.co-flash{animation:co-flash .9s ease-out both;border-radius:.6rem}
 @keyframes co-shim{0%{background-position:-200% 0}100%{background-position:200% 0}}
 .co-skel{background:linear-gradient(90deg, color-mix(in srgb,var(--fg) 5%, transparent) 25%, color-mix(in srgb,var(--fg) 12%, transparent) 37%, color-mix(in srgb,var(--fg) 5%, transparent) 63%);background-size:200% 100%;animation:co-shim 1.6s linear infinite;border-radius:.5rem}
 @keyframes co-orb{0%,100%{transform:scale(1);opacity:.55}50%{transform:scale(1.35);opacity:.9}}
@@ -144,7 +144,7 @@ export function ApplyView() {
       {driving && <DrivePanel steps={a.driveSteps} />}
 
       {a.error && (
-        <p className="co-rise mb-3 flex items-start gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 backdrop-blur-sm dark:text-amber-400">
+        <p className="co-rise mb-3 flex items-start gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-400">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" /> {a.error}
         </p>
       )}
@@ -154,7 +154,7 @@ export function ApplyView() {
           <ApplyIssues issues={a.issues} />
           {/* drafting banner while the planner writes the answers */}
           {prefilling && (
-            <div className="mb-4 flex items-center gap-3 rounded-xl border border-brand/30 bg-brand-soft/60 px-4 py-3 backdrop-blur-sm">
+            <div className="mb-4 flex items-center gap-3 rounded-xl border border-brand/30 bg-brand-soft/60 px-4 py-3">
               <span className="relative grid size-8 shrink-0 place-items-center">
                 <span className="co-orb absolute inset-0 rounded-full bg-brand/40 blur-[6px]" />
                 <Sparkles className="size-4 text-brand-text" />
@@ -180,7 +180,7 @@ export function ApplyView() {
           </div>
 
           {(prefilling || a.prefillLog.length > 0) && (
-            <details className="mb-4 rounded-lg border border-border bg-surface/60 backdrop-blur-sm" open={false}>
+            <details className="mb-4 rounded-lg border border-border bg-surface/60" open={false}>
               <summary className="flex cursor-pointer select-none items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-muted">
                 <Terminal className="size-3.5" /> Pre-fill diagnostics
                 {prefilling && <Loader2 className="size-3 animate-spin text-brand-text" />}
@@ -203,7 +203,7 @@ export function ApplyView() {
               flashes brand-orange the instant its drafted answer lands */}
           <div className="space-y-1 rounded-2xl border border-border/70 bg-surface/80 p-2 shadow-2xl shadow-black/10 backdrop-blur-md sm:p-3">
             {a.fields.map((f, i) => (
-              <div key={f.id} className="co-rise rounded-xl px-3 py-2.5" style={{ animationDelay: `${Math.min(i * 45, 700)}ms` }}>
+              <div key={f.id} className="co-rise rounded-xl px-3 py-2.5" style={{ animationDelay: `${Math.min(i * 20, 150)}ms` }}>
                 <FieldRow
                   field={f}
                   value={a.answers[f.id] ?? ""}
@@ -222,7 +222,7 @@ export function ApplyView() {
             <button
               onClick={a.fill}
               disabled={filling || prefilling}
-              className="inline-flex items-center gap-2 rounded-full bg-brand px-5 py-2.5 text-sm font-medium text-brand-foreground shadow-lg shadow-brand/25 transition-all hover:bg-brand-200 hover:shadow-brand/40 disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-full bg-brand px-5 py-2.5 text-sm font-medium text-brand-foreground shadow-lg shadow-brand/25 transition-[background-color,box-shadow] duration-150 ease-out hover:bg-brand-200 hover:shadow-brand/40 disabled:opacity-50"
             >
               {filling ? <Loader2 className="size-4 animate-spin" /> : <ArrowUpRight className="size-4" />}
               {filling ? "Filling the real form…" : "Fill the real form & review"}
@@ -251,7 +251,7 @@ export function ApplyView() {
                   <figure key={i} className="shrink-0">
                     {s.thumb ? (
                       // eslint-disable-next-line @next/next/no-img-element
-                      <img src={s.thumb} alt="" className="h-24 w-36 rounded-md border border-border object-cover" />
+                      <img src={s.thumb} alt="" width={144} height={96} loading="lazy" decoding="async" className="h-24 w-36 rounded-md border border-border object-cover" />
                     ) : (
                       <div className="flex h-24 w-36 items-center justify-center rounded-md border border-dashed border-border text-faint">…</div>
                     )}
@@ -262,7 +262,7 @@ export function ApplyView() {
             </div>
           )}
           {prefilled && (
-            <div className="co-rise mt-4 flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm backdrop-blur-sm">
+            <div className="co-rise mt-4 flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm">
               <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-emerald-500" />
               <div>
                 <span className="font-medium text-emerald-800 dark:text-emerald-400">The real form is now in front, pre-filled.</span>{" "}
@@ -352,7 +352,7 @@ function ApplyExitBar() {
 
   if (confirming) {
     return (
-      <div className="co-rise mt-8 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 backdrop-blur-sm">
+      <div className="co-rise mt-8 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4">
         <p className="text-sm font-medium text-foreground">Leave this application?</p>
         <p className="mt-1 text-xs text-muted">Your drafted answers live only on this page. Going back discards them and closes the form.</p>
         <div className="mt-3 flex flex-wrap gap-2">
@@ -418,12 +418,12 @@ function DrivePanel({ steps, filling }: { steps: DriveStep[]; filling?: boolean 
       </div>
       {last?.thumb ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={last.thumb} alt="" className="w-full rounded-xl border border-border shadow-xl shadow-black/10" />
+        <img src={last.thumb} alt="" decoding="async" className="w-full rounded-xl border border-border shadow-xl shadow-black/10" />
       ) : (
         <div className="co-skel h-56 w-full rounded-xl" />
       )}
       {steps.length > 0 && (
-        <ol className="mt-3 space-y-1.5 rounded-xl border border-border/70 bg-surface/70 p-3 backdrop-blur-sm">
+        <ol className="mt-3 space-y-1.5 rounded-xl border border-border/70 bg-surface/70 p-3">
           {steps.map((s, i) => (
             <li key={i} className={cn("flex items-center gap-2 text-xs", i === steps.length - 1 ? "text-foreground" : "text-muted")}>
               <span className="grid size-5 shrink-0 place-items-center rounded-full bg-brand-soft text-[10px] font-semibold text-brand-text">{s.turn}</span>
@@ -457,7 +457,7 @@ function ApplyIssues({ issues }: { issues: ApplyIssue[] }) {
   return (
     <div className="mb-4 space-y-2">
       {warns.length > 0 && (
-        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 backdrop-blur-sm">
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3">
           <div className="mb-1.5 flex items-center gap-1.5 text-sm font-medium text-amber-800 dark:text-amber-400">
             <AlertTriangle className="size-4" /> A few things to check
           </div>
@@ -509,7 +509,7 @@ function PhaseRail({ phase }: { phase: number }) {
             </div>
             {i < steps.length - 1 && (
               <span className="relative h-px flex-1 overflow-hidden rounded bg-border">
-                <span className={cn("absolute inset-y-0 left-0 bg-brand transition-all duration-700", i < phase ? "w-full" : "w-0")} />
+                <span className={cn("absolute inset-y-0 left-0 w-full origin-left bg-brand transition-transform duration-300 ease-out", i < phase ? "scale-x-100" : "scale-x-0")} />
               </span>
             )}
           </Fragment>
@@ -557,7 +557,7 @@ function ProcessingHero({ title, subtitle }: { title: string; subtitle: string }
 
 function FieldSkeleton() {
   return (
-    <div className="co-rise space-y-3 rounded-2xl border border-border/70 bg-surface/70 p-5 backdrop-blur-md" style={{ animationDelay: "120ms" }}>
+    <div className="co-rise space-y-3 rounded-2xl border border-border/70 bg-surface/70 p-5 backdrop-blur-md" style={{ animationDelay: "60ms" }}>
       {[64, 80, 48, 72, 56].map((w, i) => (
         <div key={i} className="space-y-2">
           <div className="co-skel h-3" style={{ width: `${w}px` }} />
@@ -639,7 +639,7 @@ function FieldRow({
   // written; it flashes into the real value the instant the draft lands.
   const writing = drafting && !value && f.type !== "file";
   return (
-    <div className={flash ? "co-flash" : ""} style={flash ? { animationDelay: `${Math.min(index * 70, 900)}ms` } : undefined}>
+    <div className={flash ? "co-flash" : ""} style={flash ? { animationDelay: `${Math.min(index * 30, 300)}ms` } : undefined}>
       <div className="mb-1.5 flex items-center gap-1 text-sm font-medium">
         {f.type === "file" || f.type === "checkbox" ? (
           <span className={f.label ? undefined : "text-faint"}>{labelText}</span>

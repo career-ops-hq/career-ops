@@ -96,9 +96,9 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
         onClick={(event) => {
           if (event.target === event.currentTarget) event.currentTarget.close();
         }}
-        className="mx-auto mt-[12vh] w-[36rem] max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-0 text-foreground shadow-xl backdrop:bg-black/40"
+        className="mx-auto mt-[12vh] w-[36rem] max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-0 text-foreground shadow-xl backdrop:bg-black/50"
       >
-        <div className="flex items-center gap-3 border-b border-border px-4">
+        <div className="flex items-center gap-3 border-b border-border px-4 max-sm:gap-2 max-sm:px-3">
           <Search className="size-4 shrink-0 text-faint" />
           <input
             role="combobox"
@@ -115,7 +115,7 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
               setActive(0);
             }}
             onKeyDown={onInputKeyDown}
-            className="h-12 w-full bg-transparent text-sm outline-none placeholder:text-faint"
+            className="h-12 w-full min-w-0 text-ellipsis bg-transparent text-sm outline-none placeholder:text-faint"
           />
         </div>
         <ul ref={listRef} id={listId} role="listbox" aria-label="Results" className="max-h-[min(60vh,24rem)] overflow-y-auto p-1.5">
@@ -143,7 +143,7 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
         {results.length === 0 && (
           <p className="px-4 pb-4 pt-1 text-sm text-muted">No page or application matches {`"${query.trim()}"`}</p>
         )}
-        {loading && applications.length === 0 && <p className="px-4 pb-3 text-xs text-faint">Loading applications</p>}
+        {loading && applications.length === 0 && <p className="border-t border-border px-4 py-2.5 text-xs text-faint">Loading applications</p>}
       </dialog>,
       document.body,
       )}
