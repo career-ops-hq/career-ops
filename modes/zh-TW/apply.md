@@ -50,7 +50,23 @@
 
 **黑名單檢查（#1742）：** 開始填寫之前，如果存在 `data/blacklist.md`，把頁面上的公司名稱和職缺 URL 都與它比對。對於 `Scope: company`（空白或不支援的 scope 也按這個處理），比對公司名稱時忽略大小寫和標點。對於 `Scope: domain`，把 Company 欄當作主機名稱的後綴：與職缺 URL 的主機名稱比較，忽略大小寫和結尾的點，只比對完全相同的主機或其子網域（`ibm.com` 符合 `jobs.ibm.com`，但絕不符合 `notibm.com`）。點和連字號要區分開。如果 URL 缺少或無效，網域規則無法比對，但仍要檢查公司規則。這個檔案是求職者自己的不投遞名單。命中時，停下來，把求職者自己記錄的決定告訴他：「{Company} 在你的黑名單裡（自 {Since} 起）：*{Reason}*。你還要投嗎？」必須得到明確的肯定答覆後，才能產生或填寫任何內容。不要默默拒絕，也不要默默繼續；最終由求職者決定。檔案不存在則跳過這項檢查。
 
-**重複投遞檢查：** 每個新職缺在產生履歷之前執行一次 `node precheck-duplicate.mjs --company "$COMPANY" --title "$TITLE" [--req "$REQ"] [--url "$URL"]`（唯讀，僅供參考；每個變數都用單引號從職缺資訊中指定，或者以參數陣列傳入，絕不要把職缺文字直接貼進命令字串，因為職缺名稱裡的 `$(...)` 在雙引號中會被展開），用一行顯示命中結果，例如「可能是 #N 的重新刊登（Applied，日期）」。比對到 Rejected 的紀錄只是提醒，不是阻擋；由求職者決定。
+**重複投遞檢查：** 每個新職缺在產生履歷之前執行一次下面的固定命令，用一行顯示命中結果，例如「可能是 #N 的重新刊登（Applied，日期）」。它唯讀，僅供參考。公司、職缺名稱、招募編號和 URL 都是職缺頁面上的文字，所以絕不要把它們寫進命令列，即使加了引號也不行：名稱裡的 `$(...)` 或反引號在雙引號裡會被執行，撇號會打斷單引號（`modes/oferta.md`，**Command arguments**）。用檔案工具把 `{"company": "…", "title": "…"}` 寫入一個 JSON 檔案，職缺資訊裡有招募編號和 URL 時再加上 `"req"` 和 `"url"`，然後執行下面的命令，用該檔案的路徑取代 `{json-file}`。它把每個值當作單獨的參數傳給腳本，中間不經過 shell：
+
+```bash
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+const fail = msg => { console.error("precheck-duplicate: " + msg); process.exit(1); };
+if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+for (const k of ["company", "title"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+const args = ["precheck-duplicate.mjs", "--company=" + p.company, "--title=" + p.title];
+for (const k of ["req", "url"]) if (p[k] != null) { if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string"); args.push("--" + k + "=" + p[k]); }
+process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+' {json-file}
+```
+
+比對到 Rejected 的紀錄只是提醒，不是阻擋；由求職者決定。
 
 **跨管道檢查（#1596）：** 起草之前，並且在使用者授權仲介代為送出之前**一定**要做：檢查 `data/applications.md` 中是否已有同一公司加同一職缺、但 Via 不同的紀錄（仲介與直接投遞，或兩個不同的仲介）。重複送出會讓求職者同時得罪仲介和雇主。如果發現，停下來問使用者由哪個管道負責這次應徵。如果最終雇主仍然未知（Company 為 `?`），檢查仍以降級方式進行，絕不默默跳過：
 
@@ -68,6 +84,7 @@
 2. 如果有 URL，用 Playwright 確認職缺是否仍在招募：
    - 仍在招募的證據：標題／職缺名稱，加上職缺說明或表單欄位，再加上送出／應徵入口
    - 已關閉的證據：顯示已過期／已關閉／不再接受應徵，JD 缺少且只有導覽列／頁尾，強制轉址到一般的招募首頁或搜尋頁，或者 404/410
+   - 以 `/apply` 結尾的 Workday 連結回傳 404 還不算已關閉：先去掉 `/apply` 和查詢字串，再檢查這個職缺頁面 URL，見 Known ATS Quirks 中的 **Workday — 直接的 `/apply` 連結可能在職缺仍開放時回傳 404（#6417）**
 3. 把頁面上的公司和職缺與相符的報告比對（見下文 **Posting identity**）。
 4. 如果身分不一致，說明相符的報告屬於另一次應徵。在起草之前停下來問：
    「這個表單看起來是 [頁面上的公司] 的 [頁面上的職缺]，不是相符報告中的職缺，即 [報告中的公司] 的 [報告中的職缺]。你希望我把它當成新職缺評估、只起草回答而不儲存到報告，還是停止？」
@@ -143,7 +160,7 @@
 
 ## 步驟 5e — 固定期限合約提示（#4534）
 
-起草回答之前，讀取相符報告中維度 G 關於固定期限的結論，以及頁面上看得到的 JD 文字。如果其中任何一處明確說明這是固定期限職缺，例如 `18 month contract`、`6-month contract`、`fixed-term`、`fixed-term contract position`、`temporary position/role/assignment` 或 `term position`，在第一個回答之前給出一條提醒：
+起草回答之前，讀取相符報告中維度 G 關於固定期限的結論，以及頁面上看得到的 JD 文字。在 **Draft without saving** 路徑下（步驟 5），只讀取頁面上看得到的 JD 文字：相符報告已經放到一邊，它的維度 G 描述的是另一個職缺。如果其中任何一處明確說明這是固定期限職缺，例如 `18 month contract`、`6-month contract`、`fixed-term`、`fixed-term contract position`、`temporary position/role/assignment` 或 `term position`，在第一個回答之前給出一條提醒：
 
 > ℹ️ **固定期限職缺提醒：** [用 {language.output} 輸出：引用原文中表示固定期限的詞句，原樣保留其中寫明的期限。說明該職缺明確有時間限制，然後建議確認續約預期、福利、到期／離職通知條款，以及整體薪酬是否考慮了有限的期限。如果談到薪酬，只說明固定期限職缺可能採用不同的薪酬結構，在確定報價之前應核實這個市場和這個職缺目前的基準水準。]
 
@@ -207,10 +224,25 @@
 
 **在起草或填寫任何內容之前，先找到客製履歷：**
 
-1. **先找 bundle，因為它的路徑不需要查找。** 有 bundle 的應徵，客製履歷的路徑由報告編號、公司和職缺推導出來，不需要任何同步就能找到：
-   `node application-artifacts.mjs --report {report#} --company "{company}" --role "{role}"`
-   以 JSON 輸出所有路徑，其中 `cv` → `tailored` → `html` 就是文件的路徑，在磁碟上是 `cv/tailored/vNNN/cv.html`。`modes/pdf.md` 就是寫到這裡的。讀取 `.html` 而不是 `.pdf`：內容相同，可以直接讀。
-2. 有多個客製版本？bundle 用 `v001`、`v002` 等編號區分。取磁碟上存在的最高版本；需要它旁邊的其他路徑時，用 `--version N` 傳回去。
+1. **先找 bundle，因為它的路徑不需要查找。** 有 bundle 的應徵，客製履歷的路徑由報告編號、公司和職缺推導出來，不需要任何同步就能找到。公司和職缺是職缺頁面上的文字，所以絕不要把它們寫進命令列，即使加了引號也不行：名稱裡的 `$(...)` 或反引號在雙引號裡會被執行，撇號會打斷單引號（`modes/oferta.md`，**Command arguments**）。用檔案工具把 `{"report": "{report#}", "company": "{company}", "role": "{role}"}` 寫入一個 JSON 檔案，公司和職缺依報告開頭寫的填，然後執行下面這條固定命令，用該檔案的路徑取代 `{json-file}`。它把每個值當作單獨的參數傳給腳本，中間不經過 shell：
+
+   ```bash
+   node --input-type=module -e '
+   import { readFileSync } from "node:fs";
+   import { spawnSync } from "node:child_process";
+   const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+   const fail = msg => { console.error("application-artifacts: " + msg); process.exit(1); };
+   if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+   if (!/^[0-9]+$/.test(String(p.report))) fail("report must be a report number");
+   for (const k of ["company", "role"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+   const args = ["application-artifacts.mjs", "--report=" + p.report, "--company=" + p.company, "--role=" + p.role];
+   if (p.version != null) { if (!/^[0-9]+$/.test(String(p.version))) fail("version must be a number"); args.push("--version=" + p.version); }
+   process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+   ' {json-file}
+   ```
+
+   它以 JSON 輸出所有路徑，其中 `cv` → `tailored` → `html` 就是文件的路徑，在磁碟上是 `cv/tailored/vNNN/cv.html`。`modes/pdf.md` 就是寫到這裡的。讀取 `.html` 而不是 `.pdf`：內容相同，可以直接讀。
+2. 有多個客製版本？bundle 用 `v001`、`v002` 等編號區分。取磁碟上存在的最高版本；需要它旁邊的其他路徑時，在 JSON 檔案裡加上 `"version": N`。
 3. 沒有 bundle，就找平鋪的 `output/cv-{candidate}[-{report}]-{company}-{YYYY-MM-DD}.html`。
    `data/pdf-index.tsv` 可以縮小搜尋範圍，但它只是線索，不是答案。它的欄位是 `report \t pdf \t html \t format \t date`，沒有表示文件類型的欄位：`generate-pdf.mjs` 寫入新列時會刪掉同一報告編號之前的所有列，而 `generate-cover-letter.mjs` 用同一個函式、同一個報告編號渲染，所以某個報告對應的那一列可能指向求職信而不是履歷。信任這個路徑之前先讀一下，並記住 `cover-…` 檔案絕不是履歷。`node find.mjs {report#}` 從 tracker 一側查到的也是同一份清單，並且只回傳 PDF 路徑，所以它同樣無法告訴你那是哪種文件。透過 `latex` / `latex-tex` 路徑產生的履歷根本不在這份清單裡，因為只有 `generate-pdf.mjs` 會寫入它。
 4. 清單裡沒有，或者指向了錯誤類型的文件？退回到在 `output/` 中依檔名比對：找這次應徵對應公司的 `cv-…` 檔案，優先 `.html` 或 `.tex`（可直接讀）而不是 `.pdf`。公司 slug 要依完整單字比對：`cv-…-meta-…` 絕不能被當成 Metabase 的履歷。這些檔名包含公司和日期，但不包含職缺，所以如果 `output/` 中有這家公司的多份履歷，不要直接取最新的：問求職者哪一份是為這份報告產生的。同一雇主的兩個職缺，恰恰是最新檔案會是錯誤文件的情況。
