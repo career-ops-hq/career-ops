@@ -17,7 +17,7 @@ export const FROZEN_EVALUATION_MODES = new Set([
 export const KNOWN_EVALUATION_MODES = [
   'ar/fursah.md', 'da/oferta.md', 'de/angebot.md', 'es/oferta.md', 'fr/offre.md', 'hi/naukri.md',
   'id/lowongan.md', 'it/annuncio.md', 'ja/kyujin.md', 'ko/gonggo.md', 'nb/stilling.md', 'nl/vacature.md', 'pl/oferta.md',
-  'pt/oferta.md', 'ru/oferta.md', 'tr/is-ilani.md', 'ua/oferta.md', 'zh-TW/oferta.md', 'zh/oferta.md',
+  'pt/oferta.md', 'ru/oferta.md', 'tr/is-ilani.md', 'ua/oferta.md', 'vi/tuyen-dung.md', 'zh-TW/oferta.md', 'zh/oferta.md',
 ];
 
 const REQUIRED_HEADINGS = ['A)', 'B)', 'C)', 'D)', 'E)', 'F)', 'G)', 'Risk Summary', 'H)'];

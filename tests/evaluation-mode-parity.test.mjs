@@ -68,6 +68,17 @@ test('every evaluation mode, frozen ones included, writes the exact **URL:** lab
   }
 });
 
+// A locale written before a pre-Block-A rule landed in modes/oferta.md skips
+// that rule for every user whose language.modes_dir selects it.
+test('every evaluation mode names the dealbreaker gate and the GitHub evidence freshness check', () => {
+  for (const file of ['oferta.md', ...discoverEvaluationModes(ROOT)]) {
+    const text = readModeText(ROOT, `modes/${file}`);
+    for (const marker of ['Dealbreaker gate', 'node evidence-freshness.mjs', '**GitHub evidence:**']) {
+      assert.ok(text.includes(marker), `${file}: missing ${marker}`);
+    }
+  }
+});
+
 // keyword-match.mjs reads every locale's keyword heading; a mode without the
 // block and its step never asks for the coverage check at all.
 test('canonical and re-synced locales embed ## Keyword Coverage and run keyword-match', () => {
