@@ -117,9 +117,26 @@ const LETTER_RE = /\p{L}/u;
 const TOOL_PHRASE_PATTERN = /^(?=.{1,80}$)[\p{L}\p{N}.][\p{L}\p{N}+#./-]*(?:\s+[\p{L}\p{N}.][\p{L}\p{N}+#./-]*){0,2}$/u;
 const DELEGATED_PARTY_RE = /\b(?:vendors?|agenc(?:y|ies)|contractors?|consultanc(?:y|ies)|consultants?|external teams?|outsourc(?:ed|ing)|implementation partners?)\b/i;
 const DELEGATION_RE = /\b(?:commissioned|coordinated|directed|engaged|hired|managed|oversaw|partnered with|supervised)\b/i;
-const DIRECT_AUTHORSHIP_SIGNAL_RE = /\b(?:authored|built|coded|developed|engineered|implemented|programmed|wrote)\b/i;
-const THIRD_PARTY_EXECUTION_RE = /\b(?:vendors?|agenc(?:y|ies)|contractors?|consultanc(?:y|ies)|consultants?|external teams?|outsourc(?:ed|ing)|implementation partners?)\b[^.;!?]{0,120}\b(?:which|who|that)\b[^.;!?]{0,120}\b(?:authored|built|coded|developed|engineered|implemented|programmed|wrote)\b/i;
-const DIRECT_AUTHORSHIP_CLAIM_RE = /\b(authored|built|coded|developed|engineered|implemented|programmed|wrote)\b\s+(?:the\s+|an?\s+|my\s+|our\s+)?([^.;!?]{1,160})/giu;
+const EXECUTION_VERBS = 'authored|built|coded|developed|engineered|fine[- ]tuned|implemented|programmed|wrote';
+const DIRECT_AUTHORSHIP_SIGNAL_RE = new RegExp(String.raw`\b(?:${EXECUTION_VERBS})\b`, 'i');
+// Allow department and descriptive modifiers before "team". Exclude clause
+// and phrase connectors so "the engineer on our team" stays an individual subject.
+const TEAM_MODIFIER = String.raw`(?!(?:a|an|the|my|our|his|her|their|and|but|or|while|who|which|that|of|on|in|at|from|for|with|alongside|to|by)\s)[a-z][a-z0-9]*(?:-[a-z0-9]+)*\s+`;
+const TEAM_SUBJECT = String.raw`(?:(?:(?:a|my|our|the)\s+)?teammates?|(?:the|our|my)\s+(?:${TEAM_MODIFIER}){0,3}team)`;
+const TEAM_RELATIVE = String.raw`(?:\s*,\s*|\s+)(?:who|which|that)\s+`;
+const TEAM_PREDICATE = String.raw`(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}(?:${EXECUTION_VERBS})\b`;
+const PREDICATE_BOUNDARY = new RegExp(
+  String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=(?:${EXECUTION_VERBS})\b)`, 'i',
+);
+const TEAM_SUBJECT_RE = new RegExp(
+  String.raw`^${TEAM_SUBJECT}(?:${TEAM_RELATIVE}|\s+)${TEAM_PREDICATE}`, 'i',
+);
+const THIRD_PARTY_EXECUTION_RE = new RegExp(
+  String.raw`${DELEGATED_PARTY_RE.source}[^.;!?]{0,120}\b(?:which|who|that)\b[^.;!?]{0,120}${DIRECT_AUTHORSHIP_SIGNAL_RE.source}`, 'i',
+);
+const DIRECT_AUTHORSHIP_CLAIM_RE = new RegExp(
+  String.raw`\b(${EXECUTION_VERBS})\b\s+(?:the\s+|an?\s+|my\s+|our\s+)?((?:[^.;!?]|\.(?=\d)){1,160})`, 'giu',
+);
 const ATTRIBUTION_STOP_WORDS = new Set([
   'a', 'an', 'and', 'as', 'at', 'authored', 'build', 'built', 'by', 'coded',
   'commissioned', 'coordinated', 'created', 'developed', 'directed', 'engineered',
@@ -1849,17 +1866,26 @@ function attributionTokens(text) {
  * statements that also contain a direct implementation verb are left alone;
  * an explicit relative clause such as "vendor X, which built Y" is treated as
  * third-party execution evidence rather than candidate direct-work evidence.
+ * An explicit teammate subject supplies that attribution without a delegation verb.
  */
 export function delegatedAuthorshipClaims(targetText, sourceText) {
-  const sourceStatements = sourceStatementsOf(sourceText);
+  // Both parties can describe their work in one bullet. Keep the subject
+  // attached to its own clause whichever order the author uses.
+  const subjectBoundary = new RegExp(
+    String.raw`(?:\s*[,;]\s*(?:(?:and|but|while)\s+)?|\s+(?:and|but|while)\s+)(?=(?:I|${TEAM_SUBJECT})\s)`
+    + String.raw`|(?:\s*,\s*|\s+)(?:with|alongside)\s+(?=${TEAM_SUBJECT}${TEAM_RELATIVE}${TEAM_PREDICATE})`, 'i',
+  );
+  const splitSubjects = statements => statements.flatMap(statement => statement.split(subjectBoundary).map(stripListMarker));
+  const sourceStatements = splitSubjects(sourceStatementsOf(sourceText));
   const directSources = sourceStatements
-    .filter(statement => DIRECT_AUTHORSHIP_SIGNAL_RE.test(statement))
-    .filter(statement => !THIRD_PARTY_EXECUTION_RE.test(statement))
-    .map(statement => new Set(attributionTokens(statement)));
+    .filter(statement => !THIRD_PARTY_EXECUTION_RE.test(statement) && !TEAM_SUBJECT_RE.test(statement))
+    .flatMap(statement => statement.split(PREDICATE_BOUNDARY))
+    .flatMap(part => [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)])
+    .map(match => attributionTokens(match[2]));
   const delegatedSources = sourceStatements
-    .filter(statement => DELEGATED_PARTY_RE.test(statement) && DELEGATION_RE.test(statement))
-    .filter(statement => (
-      !DIRECT_AUTHORSHIP_SIGNAL_RE.test(statement) || THIRD_PARTY_EXECUTION_RE.test(statement)
+    .filter(statement => TEAM_SUBJECT_RE.test(statement) || (
+      DELEGATED_PARTY_RE.test(statement) && DELEGATION_RE.test(statement)
+      && (!DIRECT_AUTHORSHIP_SIGNAL_RE.test(statement) || THIRD_PARTY_EXECUTION_RE.test(statement))
     ))
     .map(statement => ({
       statement,
@@ -1868,17 +1894,21 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
   if (!delegatedSources.length) return [];
 
   const claims = [];
-  for (const statement of factStatements(targetText)) {
+  for (const statement of splitSubjects(factStatements(targetText))) {
     // Keeping the third-party attribution is not an authorship escalation.
-    if (DELEGATED_PARTY_RE.test(statement)) continue;
-    DIRECT_AUTHORSHIP_CLAIM_RE.lastIndex = 0;
-    for (const match of statement.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)) {
+    if (DELEGATED_PARTY_RE.test(statement) || TEAM_SUBJECT_RE.test(statement)) continue;
+    // Separate objects only after checking the subject inherited by these predicates.
+    const predicates = statement.split(PREDICATE_BOUNDARY);
+    for (const match of predicates.flatMap(part => [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)])) {
       const value = normalizeFact(`${match[1]} ${match[2]}`);
-      const tokens = [...new Set(attributionTokens(match[2]))];
+      const workItem = attributionTokens(match[2]);
+      const tokens = [...new Set(workItem)];
       if (tokens.length < 2) continue;
-      // Explicit direct-work evidence wins over a nearby delegated project
-      // that happens to use the same technology or artifact vocabulary.
-      if (directSources.some(source => tokens.filter(token => source.has(token)).length >= 2)) {
+      // Require the claimed work item in a single direct predicate. Related
+      // artifacts can share terms, and separate predicates can each supply one.
+      if (directSources.some(source => source.some((_, start) => (
+        workItem.every((token, offset) => token === source[start + offset])
+      )))) {
         continue;
       }
       const delegatedSource = delegatedSources.find(source => (
@@ -2194,7 +2224,7 @@ const SCOPE_VERB_TIERS = new Map([
 // built: an allow_facts entry a user would actually write ("led the migration")
 // can never match a value that still carries its "- " prefix, which would leave
 // the documented escape hatch unusable on any real bulleted CV.
-const LIST_MARKER_RE = /^[\s•‣◦⁃∙*+-]+/u;
+const LIST_MARKER_RE = /^(?:[\s•‣◦⁃∙*+-]|\d+[.)]\s)+/u;
 
 /** Drop a leading list marker so a bullet and a plain sentence read the same. */
 function stripListMarker(statement) {
@@ -2663,6 +2693,24 @@ function driftKeySet(words) {
 const hasKey = (keys, word) => [...driftKeys(word)].some(key => keys.has(key));
 
 /**
+ * True for the skills block of templates/cv-template.tex: an `\item` of a list
+ * declared with `label={}` that holds only skills rows, "{Category}{: }{items} \\"
+ * or, for an entry without a category, "{items} \\" (build-cv-latex.mjs). Those
+ * rows list skills, they state no action, so the verb-drift check must not read
+ * them as a bullet (skill names are checked as claims elsewhere). The template's
+ * real bullets are `\resumeItem`s, and an `\item` in a labelled list is always
+ * read, whatever its formatting.
+ */
+function isLatexSkillsBlock(raw, index, content) {
+  const before = raw.slice(0, index);
+  const open = before.lastIndexOf('\\begin{itemize}');
+  if (open < 0 || before.includes('\\end{itemize}', open)) return false;
+  if (!/^\\begin\{itemize\}\s*\[[^\]]*\blabel\s*=\s*\{\s*\}[^\]]*\]/u.test(before.slice(open))) return false;
+  if (!content.match(LATEX_SKILL_ROW_RE)) return false;
+  return content.replace(LATEX_SKILL_ROW_RE, '').replace(/[{}\s]/gu, '') === '';
+}
+
+/**
  * Rendered bullets: HTML list items, markdown list lines, and LaTeX
  * `\item` / `\resumeItem{...}`. Only bullets are anchored. A summary sentence
  * or a cover-letter paragraph is free prose, not a restatement of one source
@@ -2679,6 +2727,7 @@ function renderedBullets(text) {
     bullets.push(stripMarkup(match[1]));
   }
   for (const match of raw.matchAll(/\\item\b\s*([\s\S]*?)(?=\\item\b|\\end\{|$)/g)) {
+    if (isLatexSkillsBlock(raw, match.index, match[1])) continue;
     bullets.push(stripMarkup(match[1]));
   }
   if (!bullets.length) {
@@ -2749,6 +2798,25 @@ const DRIFT_PASSIVE_PREPOSITIONS = new Set([
   'by', 'on', 'in', 'with', 'from', 'into', 'upon', 'around', 'across', 'via', 'through', 'under', 'over', 'within', 'atop',
 ]);
 
+// A clause that opens with a defined term, a capitalized name followed by its
+// own acronym in parentheses ("Learning Management System (LMS) migration"),
+// names the work the way a label does. Its first word is part of that name, so
+// "Learning" or "Building" there is a noun, not the candidate's verb. Only the
+// opening word is spared: the clauses after the term are still checked.
+// Requiring the acronym to spell the name's initials keeps a real verb before
+// a capitalized object ("Building Kafka pipelines") in predicate position.
+const DEFINED_TERM_RE = /^((?:\p{Lu}[\p{L}\p{N}'’-]*\s+(?:(?:of|and|for|the|&)\s+)?)+)\((\p{Lu}[\p{Lu}\p{N}&]+)\)/u;
+
+function opensWithDefinedTerm(clause) {
+  const match = String(clause).match(DEFINED_TERM_RE);
+  if (!match) return false;
+  const initials = match[1].trim().split(/\s+/u)
+    .filter(word => /^\p{Lu}/u.test(word))
+    .map(word => word[0])
+    .join('');
+  return initials.length >= 2 && initials === match[2].replace(/[^\p{Lu}]/gu, '');
+}
+
 function predicateWords(statement) {
   const words = [];
   const isVerbal = word => /ed$/u.test(word) || IRREGULAR_FORMS.has(word);
@@ -2769,6 +2837,7 @@ function predicateWords(statement) {
     if (tokens[0] === 'to' && tokens.length > 1) tokens = tokens.slice(1);
     const [first, next] = tokens;
     if (!first || DRIFT_FUNCTION_WORDS.has(first) || !/\p{L}/u.test(first)) return;
+    if (opensWithDefinedTerm(clause)) return;
     // The statement-initial word always counts. It blocks when it reads as a
     // verb (a past or "-ing" form, or any word before an object opener:
     // "Lead the migration"); otherwise it may be an opening modifier from the
@@ -3628,6 +3697,87 @@ export function collapseMarkdownLinks(text, { keepLines = false } = {}) {
   return out;
 }
 
+// Use the escape for backticks in the Markdown regexes so the CLI help
+// source check can distinguish them from template literals.
+/** Find the end of a fence, including an unclosed fence inside a container. */
+function markdownFenceEnd(text, start, fence, quoteDepth, listIndent) {
+  const nextLine = /(?:\r\n?|\n)([^\r\n]*)/g;
+  const linePrefix = /^((?: {0,3}>[ \t]?)*)( *)/;
+  const closer = /^(\x60{3,}|~{3,})[ \t]*$/;
+  nextLine.lastIndex = start;
+  for (let line; (line = nextLine.exec(text));) {
+    const [, quotes, padding] = linePrefix.exec(line[1]);
+    const depth = quotes.replace(/[^>]/g, '').length;
+    if (depth < quoteDepth || (listIndent > padding.length && line[1].slice(quotes.length).trim())) {
+      return nextLine.lastIndex - line[1].length;
+    }
+    if (depth !== quoteDepth || padding.length > listIndent + 3) continue;
+    const close = closer.exec(line[1].slice(quotes.length + padding.length))?.[1];
+    if (close?.[0] === fence[0] && close.length >= fence.length) return nextLine.lastIndex;
+  }
+  return text.length;
+}
+
+/** Blank raw HTML comments without touching literal examples in Markdown code. */
+function maskMarkdownComments(text) {
+  if (!text.includes('<!--')) return text;
+  // Scan in source order: an open comment owns its contents, as do fenced
+  // blocks and matched inline code spans. An unmatched backtick owns nothing.
+  const fenceOpen = /^(?<quotes>(?: {0,3}>[ \t]?)*)(?<padding> {0,3})(?<list>(?:[-+*]|\d{1,9}[.)]) {1,4})?(?:(?<backtickFence>\x60{3,})[^\x60\r\n]*|(?<tildeFence>~{3,})[^\r\n]*)(?=\r?$)/;
+  const indentedLine = /(?: {4}| {0,3}\t)[^\r\n]*/.source;
+  // Four spaces inside a list may introduce a real comment. Only treat an
+  // indented example as code when the previous block boundary is unambiguous.
+  const indentedBlock = String.raw`(?:(?<![\s\S])|(?<=^#{1,6}[ \t][^\r\n]*\r?\n[ \t]*\r?\n))${indentedLine}(?:\r?\n${indentedLine})*`;
+  const backtickRun = /(?<span>\x60+)/.source;
+  const htmlBlock = /^ {0,3}<\/?(?<html>address|article|aside|blockquote|details|dialog|div|dl|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|li|main|menu|nav|ol|p|section|summary|table|tbody|td|th|thead|tr|ul)(?=[ \t/>]|\r?$)/i;
+  const tokens = new RegExp([fenceOpen.source, indentedBlock, htmlBlock.source, /\\[\\\x60<]|<!--/.source, backtickRun].join('|'), 'gim');
+  const blockStart = /^ {0,3}(?:<!--|#{1,6}(?=[ \t]|\r?$)|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))/;
+  // At CRLF, the regex engine can match ^ between the two characters.
+  const blankLine = /^(?<!\r)[ \t]*\r?$/;
+  const htmlBlockEnd = new RegExp(blankLine.source, 'gm');
+  const spanBoundaries = new RegExp([fenceOpen.source, htmlBlock.source, blockStart.source, blankLine.source, backtickRun].join('|'), 'gim');
+  let result = '';
+  let copied = 0;
+  const maskComment = start => {
+    const close = text.indexOf('-->', start + '<!--'.length);
+    const end = close === -1 ? text.length : close + '-->'.length;
+    result += text.slice(copied, start) + blankSpan(text.slice(start, end));
+    copied = end;
+  };
+  for (let token; (token = tokens.exec(text));) {
+    const [marker] = token;
+    const { quotes, padding, list, backtickFence, tildeFence, span, html } = token.groups;
+    const fence = backtickFence ?? tildeFence;
+    if (fence) {
+      const quoteDepth = quotes.replace(/[^>]/g, '').length;
+      const listIndent = list ? padding.length + list.length : 0;
+      tokens.lastIndex = markdownFenceEnd(text, tokens.lastIndex, fence, quoteDepth, listIndent);
+    } else if (span) {
+      // Only a run of exactly the same length closes a code span. Stop at a
+      // paragraph break or a line beginning a new Markdown block.
+      spanBoundaries.lastIndex = tokens.lastIndex;
+      for (let close; (close = spanBoundaries.exec(text)) && close.groups.span;) {
+        if (close.groups.span.length !== span.length) continue;
+        tokens.lastIndex = spanBoundaries.lastIndex;
+        break;
+      }
+    } else if (html) {
+      // Markdown delimiters inside a raw HTML block are ordinary text. Blank
+      // comments there even if the surrounding text resembles a code fence.
+      htmlBlockEnd.lastIndex = tokens.lastIndex;
+      const end = htmlBlockEnd.exec(text)?.index ?? text.length;
+      for (let start = text.indexOf('<!--', tokens.lastIndex); start !== -1 && start < end; start = text.indexOf('<!--', copied)) {
+        maskComment(start);
+      }
+      tokens.lastIndex = Math.max(end, copied);
+    } else if (marker === '<!--') {
+      maskComment(token.index);
+      tokens.lastIndex = copied;
+    }
+  }
+  return result + text.slice(copied);
+}
+
 export function verifyFacts(targetText, {
   sourcePaths = DEFAULT_SOURCES,
   planTexts = [],
@@ -3639,7 +3789,13 @@ export function verifyFacts(targetText, {
   // document, and run on the joined text it would discard every source read
   // ahead of a .tex one as if it were that document's preamble.
   // Read once, so the evidence below cites the same text the gate checked.
-  const rawSources = sourcePaths.map(path => readIfExists(resolveInputPath(path, cwd)));
+  // A retired claim inside an HTML comment cannot support a generated claim.
+  // Keep newlines so --json still cites the original line of visible evidence.
+  const rawSources = sourcePaths.map(path => {
+    const raw = readIfExists(resolveInputPath(path, cwd));
+    if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) return maskMarkdownComments(raw);
+    return /\.html?$/i.test(path) ? raw.replace(/<!--[\s\S]*?(?:-->|$)/g, blankSpan) : raw;
+  });
   const sourceTexts = rawSources.map(latexBody);
   // Separate files with a blank line, not a bare newline: a file with no
   // trailing newline would otherwise soft-wrap into the next file's opening
@@ -3670,7 +3826,6 @@ export function verifyFacts(targetText, {
   const namedCandidates = [
     ...factClaims(targetText, sourceLookup),
     ...skillClaims.filter(claim => claim.blocking),
-    ...delegatedAuthorshipClaims(targetText, sourceText),
   ];
   const namedFacts = [
     ...namedCandidates,
@@ -3694,7 +3849,14 @@ export function verifyFacts(targetText, {
   // so it runs only on an English document with English sources.
   const driftFacts = (languageGap || scopeTargetLanguage !== 'en' ? [] : bulletDriftClaims(targetText, sourceText, { allowSwaps: config.allow_swaps, allowFacts: config.allow_facts }))
     .filter(({ line }) => !scopeLines.has(line));
-  const comparedFacts = [...scopeFacts, ...driftFacts.filter(({ blocking }) => blocking), ...associations.blocked]
+  // A teammate's sentence can contain the exact wording of an unsupported
+  // authorship claim, so sourceContainsFact must not waive that finding.
+  const comparedFacts = [
+    ...delegatedAuthorshipClaims(targetText, sourceText),
+    ...scopeFacts,
+    ...driftFacts.filter(({ blocking }) => blocking),
+    ...associations.blocked,
+  ]
     .filter(({ value }) => !allowedFacts.has(value));
   // Adoption claims warn instead of block. The phrase list cannot see every
   // way a source states reach, and a block makes the PDF step tell the agent to

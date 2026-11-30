@@ -647,6 +647,440 @@ try {
       : fail(`pcsx pacing: pcsx=${JSON.stringify(sleeps)} v2=${JSON.stringify(v2Sleeps)}`);
   }
 
+  // ── eightfold.queries: opt-in keyword search (#7792) ─────────────────────
+  // A large tenant's full walk is long enough for Eightfold's edge to 429 it
+  // partway. An entry may list search terms instead: one walk per query, the
+  // results deduped by posting id, and the board reported as read by keyword.
+  {
+    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+    const { resolveSearch, buildPcsxUrl } = mod;
+    const params = (c) => new URL(c.url).searchParams;
+    const startOf = (c) => Number(params(c).get('start') || 0);
+    const rows = (list) => list.map((id) => position(String(id), `Role ${id}`));
+    const ids = (from, n) => Array.from({ length: n }, (_, i) => from + i);
+    const quiet = async (fn) => {
+      const errors = [];
+      const before = console.error;
+      console.error = (...args) => { errors.push(args.join(' ')); };
+      try {
+        return { result: await fn(), errors };
+      } finally {
+        console.error = before;
+      }
+    };
+
+    // The default is unchanged: no eightfold block means a full walk with no
+    // search parameters and no query scope.
+    {
+      const { ctx, calls } = recording(() => ({ positions: rows([1, 2]), count: 2 }));
+      const jobs = await ef.fetch(TENANT, ctx);
+      calls.length === 1 && !params(calls[0]).has('query') && !params(calls[0]).has('location')
+        && jobs.length === 2 && jobs.queryScope === undefined
+        ? pass('eightfold without eightfold.queries walks the full board with no query/location and no queryScope (#7792)')
+        : fail(`default walk: ${calls.map((c) => c.url).join(' ')} scope=${JSON.stringify(jobs.queryScope)}`);
+
+      // The cross-query dedupe is scoped to query runs: this PR leaves the full
+      // walk's output as it was, row for row (scan.mjs dedupes by URL later).
+      const repeat = recording((c) => ({ positions: startOf(c) === 0 ? rows(ids(1, 10)) : rows([10, 11]), count: 12 }));
+      const walked = await ef.fetch(TENANT, repeat.ctx);
+      walked.length === 12
+        ? pass('eightfold\'s full walk output is unchanged: the query-run dedupe does not apply to it (#7792)')
+        : fail(`default walk repeat: ${walked.length} jobs (expected 12)`);
+    }
+
+    // Multi-query run: each query is its own paginated walk, and a posting both
+    // queries return appears once.
+    {
+      const boards = {
+        'data engineer': { count: 15, pages: { 0: rows(ids(1, 10)), 10: rows(ids(11, 5)) } },
+        'product designer': { count: 12, pages: { 0: rows([3, 4, ...ids(100, 8)]), 10: rows([108, 109]) } },
+      };
+      const { ctx, calls } = recording((c) => {
+        const b = boards[params(c).get('query')];
+        return { positions: b.pages[startOf(c)] ?? [], count: b.count };
+      });
+      const entry = { ...TENANT, eightfold: { queries: ['data engineer', 'product designer'], location: 'United States' } };
+      const jobs = await ef.fetch(entry, ctx);
+      const asked = calls.map((c) => `${params(c).get('query')}@${startOf(c)}`);
+      const unique = new Set(jobs.map((j) => j.externalId));
+      JSON.stringify(asked) === JSON.stringify(['data engineer@0', 'data engineer@10', 'product designer@0', 'product designer@10'])
+        ? pass('eightfold walks each eightfold.queries entry with its own start= pagination (#7792)')
+        : fail(`multi-query requests: ${JSON.stringify(asked)}`);
+      jobs.length === 25 && unique.size === 25 && jobs.filter((j) => j.externalId === '3').length === 1
+        ? pass('eightfold dedupes postings by id across queries (27 rows, 2 shared -> 25 jobs) (#7792)')
+        : fail(`dedupe: ${jobs.length} jobs, ${unique.size} unique ids`);
+      calls.every((c) => params(c).get('location') === 'United States' && c.opts?.redirect === 'error' && hostOf(c.url) === 'microsoft.eightfold.ai')
+        ? pass('eightfold sends eightfold.location on every query request, on the pinned host with redirect:"error" (#7792)')
+        : fail(`location/host/redirect: ${calls.map((c) => c.url).join(' ')}`);
+      jobs.queryScope?.config === 'eightfold.queries'
+        && JSON.stringify(jobs.queryScope.queries) === JSON.stringify(['data engineer', 'product designer'])
+        && jobs.eightfoldTruncated === undefined
+        ? pass('eightfold reports a query run as queryScope eightfold.queries, untagged when every query finished (#7792)')
+        : fail(`query scope: ${JSON.stringify(jobs.queryScope)} tag=${jobs.eightfoldTruncated}`);
+    }
+
+    // A query's short-page stop reads the source's own page, not the count left
+    // after dedupe: a second query whose first page the first query already
+    // returned still walks its deeper pages.
+    {
+      const { ctx, calls } = recording((c) => {
+        const q = params(c).get('query');
+        const start = startOf(c);
+        if (q === 'a') return { positions: start === 0 ? rows(ids(1, 10)) : [], count: 10 };
+        return { positions: start === 0 ? rows(ids(1, 10)) : rows([50]), count: 11 };
+      });
+      const jobs = await ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, ctx);
+      calls.filter((c) => params(c).get('query') === 'b').length === 2 && jobs.some((j) => j.externalId === '50')
+        ? pass('eightfold keeps walking a query whose first page another query already returned (#7792)')
+        : fail(`overlap walk: ${calls.map((c) => `${params(c).get('query')}@${startOf(c)}`).join(' ')}`);
+    }
+
+    // A 429 partway through a query: the postings read so far are kept, the
+    // board is tagged partial (so scan.mjs logs it partial, not reachable), the
+    // warning names the query, and the remaining queries are skipped, since
+    // each would spend a full retry cycle on a host that is throttling.
+    {
+      const { ctx, calls } = recording((c) => {
+        const q = params(c).get('query');
+        const start = startOf(c);
+        if (q === 'first' && start === 10) throw httpErr(429, 'slow down');
+        if (q === 'first') return { positions: rows(ids(1, 10)), count: 40 };
+        return { positions: rows([200]), count: 1 };
+      });
+      const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['first', 'second'] } }, ctx));
+      jobs.length === 10 && jobs.eightfoldTruncated === true && boardTruncation(jobs) !== null
+        ? pass('eightfold keeps the pages read before a mid-query 429 and tags the board partial (#7792)')
+        : fail(`mid-query 429: ${jobs.length} jobs, tag=${jobs.eightfoldTruncated}, truncation=${JSON.stringify(boardTruncation(jobs))}`);
+      !calls.some((c) => params(c).get('query') === 'second')
+        && JSON.stringify(jobs.queryScope?.queries) === JSON.stringify(['first'])
+        ? pass('eightfold skips the remaining queries after a 429, and its queryScope names only the queries started (#7792)')
+        : fail(`after 429: scope=${JSON.stringify(jobs.queryScope)} queries=${calls.map((c) => params(c).get('query')).join(',')}`);
+      errors.length === 2 && /"first" stopped early on HTTP 429 \(10 of 40 jobs\)/.test(errors[0])
+        && /skipped 1 remaining query after HTTP 429 \("second"\)/.test(errors[1])
+        ? pass('eightfold names the query a 429 cut short, and the queries it skipped, in its warnings (#7792)')
+        : fail(`429 warning: ${JSON.stringify(errors)}`);
+    }
+
+    // The same on the PCSX API, which is the one large tenants rate-limit.
+    {
+      const { ctx, calls } = recording((c) => {
+        if (c.url.includes('/api/apply/v2/jobs')) throw httpErr(403, 'Not authorized for PCSX');
+        const q = params(c).get('query');
+        if (q === 'first' && startOf(c) === 10) throw httpErr(429, 'slow down');
+        return pcsxPage(q === 'first' ? rows(ids(1, 10)) : rows([200]), q === 'first' ? 40 : 1);
+      });
+      const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['first', 'second'] } }, ctx));
+      jobs.length === 10 && jobs.eightfoldTruncated === true
+        && !calls.some((c) => params(c).get('query') === 'second')
+        && calls.filter((c) => c.url.includes('/api/apply/v2/jobs')).length === 1
+        && errors.length === 2 && /"first" stopped early on HTTP 429/.test(errors[0])
+        ? pass('eightfold handles a mid-query 429 on PCSX the same way: rows kept, board tagged, remaining queries skipped (#7792)')
+        : fail(`pcsx mid-query 429: ${jobs.length} jobs, tag=${jobs.eightfoldTruncated}, calls=${calls.map((c) => `${c.url.includes('pcsx') ? 'pcsx' : 'v2'}:${params(c).get('query')}@${startOf(c)}`).join(' ')}, errors=${JSON.stringify(errors)}`);
+    }
+
+    // A 429 on the very first request has read nothing: rethrown, as for the
+    // full walk, rather than an empty board that looks complete.
+    {
+      const { ctx } = recording(() => { throw httpErr(429, 'slow down'); });
+      let caught = null;
+      try { await ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, ctx); } catch (e) { caught = e; }
+      caught?.status === 429
+        ? pass('eightfold rethrows a 429 on the first query\'s first page (#7792)')
+        : fail(`first-request 429 with queries: ${caught && caught.message}`);
+    }
+
+    // A later query's first page answering 429 keeps the earlier queries'
+    // postings and tags the board partial, instead of throwing them away.
+    {
+      const { ctx, calls } = recording((c) => {
+        const q = params(c).get('query');
+        if (q === 'second') throw httpErr(429, 'slow down');
+        return q === 'first' ? { positions: rows(ids(1, 5)), count: 5 } : { positions: rows([300]), count: 1 };
+      });
+      const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['first', 'second', 'third'] } }, ctx));
+      jobs.length === 5 && jobs.eightfoldTruncated === true
+        && JSON.stringify(jobs.queryScope?.queries) === JSON.stringify(['first', 'second'])
+        && !calls.some((c) => params(c).get('query') === 'third')
+        && errors.length === 2 && /"second" stopped early on HTTP 429 \(0 jobs\)/.test(errors[0])
+        ? pass('eightfold keeps earlier queries\' postings when a later query\'s first page answers 429 (#7792)')
+        : fail(`later-query first-page 429: ${jobs.length} jobs, tag=${jobs.eightfoldTruncated}, queries=${calls.map((c) => params(c).get('query')).join(',')}, errors=${JSON.stringify(errors)}`);
+    }
+
+    // A query that matched nothing still read a page, so a 429 on the next
+    // query is a partial board, not an outage: the guard counts pages read,
+    // not postings.
+    {
+      const { ctx } = recording((c) => {
+        if (params(c).get('query') === 'second') throw httpErr(429, 'slow down');
+        return { positions: [], count: 0 };
+      });
+      let caught = null;
+      let jobs = null;
+      try {
+        ({ result: jobs } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['first', 'second'] } }, ctx)));
+      } catch (e) { caught = e; }
+      caught === null && jobs?.length === 0 && jobs.eightfoldTruncated === true
+        ? pass('eightfold reads a 429 after a query that matched nothing as a partial board, not a thrown error (#7792)')
+        : fail(`429 after an empty query: caught=${caught && caught.message}, jobs=${jobs?.length}, tag=${jobs?.eightfoldTruncated}`);
+    }
+
+    // Any other failure in one query (a 5xx after retries, a network error)
+    // keeps what the other queries read and moves on, as google.mjs does.
+    {
+      const { ctx, calls } = recording((c) => {
+        const q = params(c).get('query');
+        if (q === 'second') throw httpErr(503, 'unavailable');
+        return q === 'first' ? { positions: rows(ids(1, 5)), count: 5 } : { positions: rows([300]), count: 1 };
+      });
+      const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['first', 'second', 'third'] } }, ctx));
+      jobs.length === 6 && jobs.eightfoldTruncated === true
+        && calls.some((c) => params(c).get('query') === 'third')
+        && JSON.stringify(jobs.queryScope?.queries) === JSON.stringify(['first', 'second', 'third'])
+        && errors.length === 1 && /"second" failed after 0 jobs \(HTTP 503\)/.test(errors[0])
+        ? pass('eightfold keeps the other queries\' postings when one query fails with a 5xx, and runs the rest (#7792)')
+        : fail(`5xx in one query: ${jobs.length} jobs, tag=${jobs.eightfoldTruncated}, queries=${calls.map((c) => params(c).get('query')).join(',')}, errors=${JSON.stringify(errors)}`);
+    }
+
+    // Every query failing on its first page is an outage: thrown, so the board
+    // reads as an error and not as an empty board.
+    {
+      const { ctx } = recording(() => { throw httpErr(503, 'unavailable'); });
+      let caught = null;
+      try { await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, ctx)); } catch (e) { caught = e; }
+      caught?.status === 503
+        ? pass('eightfold rethrows when every query fails on its first page (#7792)')
+        : fail(`all queries failed: ${caught && caught.message}`);
+    }
+
+    // A probe rethrows a query's failure unwrapped: the same error object, since
+    // verify-portals recognizes its page-budget error with instanceof.
+    {
+      const probeError = httpErr(404, 'gone');
+      const { ctx } = recording(() => { throw probeError; });
+      let caught = null;
+      try { await ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, { ...ctx, maxPages: 1 }); } catch (e) { caught = e; }
+      caught === probeError
+        ? pass('eightfold\'s probe rethrows a failed query unwrapped, as the same error object (#7792)')
+        : fail(`probe failure: ${caught && caught.message}`);
+    }
+
+    // Pacing: a query whose retries ran out before it read a page still made
+    // requests, so the next query's first request waits like any other.
+    {
+      const sleeps = [];
+      const { ctx, calls } = recording((c) => {
+        if (params(c).get('query') === 'a') throw httpErr(503, 'unavailable');
+        return { positions: rows([1]), count: 1 };
+      });
+      ctx.sleep = async (ms) => { sleeps.push({ ms, before: calls.length }); };
+      await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, ctx));
+      const firstB = calls.findIndex((c) => params(c).get('query') === 'b');
+      firstB > 0 && sleeps.some((s) => s.before === firstB)
+        ? pass('eightfold paces the next query\'s first request after a query that failed before reading a page (#7792)')
+        : fail(`pacing after a failed query: firstB=${firstB} sleeps=${JSON.stringify(sleeps)}`);
+    }
+
+    // A query whose v2 request answers 403 and whose PCSX fallback also fails
+    // is that query's failure: the next query still runs.
+    {
+      let vTried = 0;
+      const { ctx, calls } = recording((c) => {
+        const q = params(c).get('query');
+        if (q === 'a') {
+          vTried += 1;
+          if (c.url.includes('/api/apply/v2/jobs')) throw httpErr(403, 'Forbidden');
+          throw httpErr(503, 'pcsx down');
+        }
+        return { positions: rows([7]), count: 1 };
+      });
+      const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, ctx));
+      vTried > 0 && jobs.length === 1 && jobs.truncated?.reason === 'fetch-error'
+        && calls.some((c) => params(c).get('query') === 'b') && /"a" failed after 0 jobs/.test(errors[0] ?? '')
+        ? pass('eightfold treats a failed PCSX fallback as that query\'s failure, and runs the next query (#7792)')
+        : fail(`pcsx fallback failure: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, errors=${JSON.stringify(errors)}`);
+    }
+
+    // A malformed PCSX page partway through a query keeps what was read and
+    // moves on, instead of discarding the board.
+    {
+      const { ctx, calls } = recording((c) => {
+        if (c.url.includes('/api/apply/v2/jobs')) throw httpErr(403, 'Not authorized for PCSX');
+        const q = params(c).get('query');
+        if (q === 'a' && startOf(c) === 10) return { unexpected: true };
+        return pcsxPage(q === 'a' ? rows(ids(1, 10)) : rows([200]), q === 'a' ? 30 : 1);
+      });
+      const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, ctx));
+      jobs.length === 11 && jobs.truncated?.reason === 'fetch-error'
+        && calls.some((c) => params(c).get('query') === 'b')
+        && /"a" failed after 10 jobs \(.*unrecognized \/api\/pcsx\/search body/.test(errors[0] ?? '')
+        ? pass('eightfold treats a malformed PCSX page as that query\'s failure, keeping its earlier rows (#7792)')
+        : fail(`malformed pcsx page: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, errors=${JSON.stringify(errors)}`);
+    }
+
+    // A 2xx query page with no positions list is a failed page, not an empty
+    // one: the board is marked partial instead of reading as complete. An
+    // empty list is still a real end of results.
+    {
+      const { ctx } = recording((c) => {
+        const q = params(c).get('query');
+        if (q === 'a') return { error: 'unavailable' };
+        if (q === 'b') return { positions: null, count: 3 };
+        return { positions: rows([9]), count: 1 };
+      });
+      const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b', 'c'] } }, ctx));
+      const empty = recording(() => ({ positions: [], count: 0 }));
+      const { result: none } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a'] } }, empty.ctx));
+      jobs.length === 1 && jobs.truncated?.reason === 'fetch-error' && errors.filter((e) => /no positions list/.test(e)).length === 2
+        && none.length === 0 && none.truncated === undefined
+        ? pass('eightfold treats a query page with no positions list as a failed page, and an empty list as the end (#7792)')
+        : fail(`no positions list: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, errors=${JSON.stringify(errors)}, empty=${none.length}/${JSON.stringify(none.truncated)}`);
+    }
+
+    // A probe of a query walk with a budget above one page rethrows a 429
+    // after a page, unwrapped, instead of returning a partial board.
+    {
+      const limit = httpErr(429, 'slow down');
+      const { ctx } = recording((c) => {
+        if (startOf(c) === 10) throw limit;
+        return { positions: rows(ids(1, 10)), count: 40 };
+      });
+      let caught = null;
+      try { await ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, { ...ctx, maxPages: 3 }); } catch (e) { caught = e; }
+      caught === limit
+        ? pass('eightfold\'s probe of a query walk rethrows a 429 after a page, as the same error object (#7792)')
+        : fail(`probe 429 after a page: ${caught ? caught.message : 'returned instead of throwing'}`);
+    }
+
+    // The partial board says why, in the canonical shape: a rate limit (scan
+    // again later) and a page cap (raise max_pages) are told apart.
+    {
+      const limited = recording((c) => {
+        if (params(c).get('query') === 'a' && startOf(c) === 10) throw httpErr(429, 'slow down');
+        return { positions: rows(ids(1, 10)), count: 40 };
+      });
+      const { result: rl } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a'] } }, limited.ctx));
+      const capped = recording((c) => ({ positions: rows(ids(1 + startOf(c), 10)), count: 100 }));
+      const { result: pc } = await quiet(() => ef.fetch({ ...TENANT, max_pages: 2, eightfold: { queries: ['a'] } }, capped.ctx));
+      const full = recording((c) => ({ positions: rows(ids(1 + startOf(c), 10)), count: 100 }));
+      const { result: fw } = await quiet(() => ef.fetch({ ...TENANT, max_pages: 2 }, full.ctx));
+      rl.truncated?.reason === 'rate-limited' && rl.truncated.fetched === 10 && rl.eightfoldTruncated === true
+        && pc.truncated?.reason === 'page-cap' && pc.truncated.fetched === 20
+        && fw.truncated?.reason === 'page-cap' && fw.truncated.total === 100
+        && boardTruncation(rl)?.reason === 'rate-limited'
+        ? pass('eightfold marks a partial board with markTruncated\'s reason and counts, keeping the legacy tag (#7792)')
+        : fail(`truncated reason: rl=${JSON.stringify(rl.truncated)} pc=${JSON.stringify(pc.truncated)} fw=${JSON.stringify(fw.truncated)}`);
+    }
+
+    // A posting with no id is deduped by its URL.
+    {
+      const noId = (n) => ({ name: `No-id role ${n}`, canonicalPositionUrl: `https://microsoft.eightfold.ai/careers/job/noid-${n}`, locations: ['Redmond, WA'] });
+      const { ctx } = recording((c) => ({ positions: params(c).get('query') === 'a' ? [noId(1), noId(2)] : [noId(2), noId(3)], count: 2 }));
+      const jobs = await ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, ctx);
+      jobs.length === 3 && new Set(jobs.map((j) => j.url)).size === 3
+        ? pass('eightfold dedupes a posting with no id by its URL across queries (#7792)')
+        : fail(`url-key dedupe: ${jobs.map((j) => j.url).join(' ')}`);
+    }
+
+    // max_pages is per query, and a query it cuts short tags the board.
+    {
+      const { ctx, calls } = recording((c) => {
+        const q = params(c).get('query');
+        const start = startOf(c);
+        return q === 'big'
+          ? { positions: rows(ids(1000 + start, 10)), count: 100 }
+          : { positions: rows([1]), count: 1 };
+      });
+      const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, max_pages: 2, eightfold: { queries: ['small', 'big'] } }, ctx));
+      calls.filter((c) => params(c).get('query') === 'big').length === 2 && jobs.length === 21
+        && jobs.eightfoldTruncated === true && errors.length === 1 && /"big" truncated at max_pages=2 \(20 of 100 jobs\)/.test(errors[0])
+        ? pass('eightfold applies max_pages per query and tags/warns for the query it cut (#7792)')
+        : fail(`per-query cap: ${calls.length} calls, ${jobs.length} jobs, tag=${jobs.eightfoldTruncated}, errors=${JSON.stringify(errors)}`);
+    }
+
+    // A verify-portals probe (ctx.maxPages) runs the first query only.
+    {
+      const { ctx, calls } = recording(() => ({ positions: rows(ids(1, 10)), count: 50 }));
+      const jobs = await ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, { ...ctx, maxPages: 1 });
+      calls.length === 1 && params(calls[0]).get('query') === 'a'
+        && JSON.stringify(jobs.queryScope?.queries) === '["a"]' && jobs.eightfoldTruncated === undefined
+        ? pass('eightfold probes only the first query, for one page (#7792)')
+        : fail(`probe with queries: ${calls.map((c) => c.url).join(' ')} scope=${JSON.stringify(jobs.queryScope)}`);
+    }
+
+    // A PCSX tenant gets the same search parameters on /api/pcsx/search, and the
+    // API switch happens once for the whole run, not once per query.
+    {
+      const { ctx, calls } = recording((c) => {
+        if (c.url.includes('/api/apply/v2/jobs')) throw httpErr(403, 'Not authorized for PCSX');
+        return pcsxPage(rows([params(c).get('query') === 'a' ? 1 : 2]), 1);
+      });
+      const jobs = await ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'], location: 'United States' } }, ctx);
+      const pcsx = calls.filter((c) => c.url.includes('/api/pcsx/search'));
+      const v2 = calls.filter((c) => c.url.includes('/api/apply/v2/jobs'));
+      jobs.length === 2 && v2.length === 1 && pcsx.length === 2
+        && pcsx.map((c) => params(c).get('query')).join(',') === 'a,b'
+        && pcsx.every((c) => params(c).get('location') === 'United States')
+        ? pass('eightfold forwards query/location to PCSX and switches APIs once per run (#7792)')
+        : fail(`pcsx queries: ${calls.map((c) => c.url).join(' ')}`);
+    }
+
+    // Search terms come from portals.yml: URLSearchParams encodes them, so a
+    // term cannot add or override a parameter.
+    {
+      const url = buildPcsxUrl({ host: 'acme.eightfold.ai', domain: null }, 0, { query: 'a&start=999#x', location: 'São Paulo' });
+      const p = new URL(url).searchParams;
+      p.get('query') === 'a&start=999#x' && p.getAll('start').join() === '0' && p.get('location') === 'São Paulo' && hostOf(url) === 'acme.eightfold.ai'
+        ? pass('eightfold encodes search terms with URLSearchParams (no parameter injection) (#7792)')
+        : fail(`encoded search url: ${url}`);
+    }
+
+    // resolveSearch: trims, drops blanks and repeats; an empty list is the full
+    // walk; a malformed block throws before any request is made.
+    {
+      const s = resolveSearch({ eightfold: { queries: [' Data Engineer ', '', 'data engineer', 'b'], location: ' United States ' } });
+      JSON.stringify(s) === JSON.stringify({ queries: ['Data Engineer', 'b'], location: 'United States' })
+        && JSON.stringify(resolveSearch({})) === JSON.stringify({ queries: [], location: null })
+        && resolveSearch({ eightfold: { queries: [] } }).queries.length === 0
+        ? pass('resolveSearch() trims, drops blank and repeated queries (case-insensitively, first spelling kept), and reads no block as the full walk (#7792)')
+        : fail(`resolveSearch: ${JSON.stringify(s)}`);
+
+      const bad = [
+        { eightfold: 'data engineer' },
+        { eightfold: { queries: 'data engineer' } },
+        { eightfold: { queries: ['ok', 42] } },
+        { eightfold: { queries: ['ok'], location: ['United States'] } },
+        { eightfold: { query: ['data engineer'] } },
+        { eightfold: { queries: ['  ', ''] } },
+        // An explicit null (a YAML key left blank) is not an omitted key: it
+        // must not start the full walk the block is there to avoid.
+        { eightfold: { queries: null } },
+        { eightfold: { queries: ['ok'], location: null } },
+      ];
+      let touched = false;
+      const throwing = [];
+      for (const extra of bad) {
+        try {
+          await ef.fetch({ ...TENANT, ...extra }, { transport: 'http', sleep: async () => {}, fetchJson: async () => { touched = true; return {}; } });
+        } catch (e) {
+          if (/eightfold\.(queries|location)|eightfold: block/.test(e.message)) throwing.push(extra);
+        }
+      }
+      throwing.length === bad.length && !touched
+        ? pass(`eightfold rejects ${bad.length} malformed eightfold blocks before any request (#7792)`)
+        : fail(`malformed config: ${throwing.length}/${bad.length} threw, fetchJson called=${touched}`);
+    }
+
+    // location without queries narrows nothing: the full board is read, and the
+    // entry is told why its location had no effect.
+    {
+      const { ctx, calls } = recording(() => ({ positions: rows([1]), count: 1 }));
+      const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { location: 'United States' } }, ctx));
+      !params(calls[0]).has('location') && jobs.queryScope === undefined && errors.some((e) => /eightfold\.location.*eightfold\.queries/.test(e))
+        ? pass('eightfold warns that eightfold.location applies only with eightfold.queries, and walks the full board (#7792)')
+        : fail(`location only: ${calls[0]?.url} errors=${JSON.stringify(errors)}`);
+    }
+  }
+
 } catch (e) {
   fail(`eightfold provider tests crashed: ${e.message}`);
 }

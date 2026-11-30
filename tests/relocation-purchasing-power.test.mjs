@@ -175,7 +175,7 @@ function withTempFile(content, fn) {
 }
 
 test('ad hoc --relocation mode: --posting-location-file resolves the same jurisdiction as --posting-location with the same text', () => {
-  withTempFile('Halifax, NS', (file) => {
+  withTempFile('Halifax, NS\n', (file) => {
     const r = run([
       '--relocation', '--gross', '60000',
       '--posting-location-file', file,
@@ -281,7 +281,7 @@ test('ad hoc --relocation mode: a trailing --posting-location-b64 with no operan
     '--posting-location-b64',
   ]);
   assert.ok(exitedNonZero(r), describeSpawn(r, 'a missing operand must not silently succeed'));
-  assert.match(r.stderr, /--posting-location-b64 requires a base64 operand/);
+  assert.match(r.stderr, /--posting-location-b64 requires a value/);
 });
 
 test('ad hoc --relocation mode: --posting-location-file takes precedence over --posting-location when both are given', () => {
@@ -327,7 +327,7 @@ test('ad hoc --relocation mode: a trailing --posting-location-file with no opera
     '--posting-location-file',
   ]);
   assert.ok(exitedNonZero(r), describeSpawn(r, 'a missing operand must not silently succeed'));
-  assert.match(r.stderr, /--posting-location-file requires a file path operand/);
+  assert.match(r.stderr, /--posting-location-file requires a value/);
   assert.doesNotMatch(r.stderr, /Could not read --posting-location-file/,
     'a missing operand is a distinct usage error, not a failed file read');
 });
@@ -339,7 +339,7 @@ test('ad hoc --relocation mode: --posting-location-file followed by another flag
     '--currency', 'CAD',
   ]);
   assert.ok(exitedNonZero(r), describeSpawn(r, 'an operand that looks like another flag must not be read as a path'));
-  assert.match(r.stderr, /--posting-location-file requires a file path operand/);
+  assert.match(r.stderr, /--posting-location-file requires a value/);
   assert.doesNotMatch(r.stderr, /Could not read --posting-location-file '--home-location'/,
     'must reject before ever attempting to read "--home-location" as a file');
 });
@@ -352,7 +352,7 @@ test('ad hoc --relocation mode: --posting-location-file= with an empty operand i
     '--currency', 'CAD',
   ]);
   assert.ok(exitedNonZero(r), describeSpawn(r, 'expected a non-zero exit'));
-  assert.match(r.stderr, /--posting-location-file requires a file path operand/);
+  assert.match(r.stderr, /--posting-location-file requires a value/);
 });
 
 // ── #4696 CodeRabbit finding #2 (follow-up round): matchJurisdiction must

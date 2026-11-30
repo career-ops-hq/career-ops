@@ -95,7 +95,10 @@ test('stock undici.Agent sends ALPN http/1.1 while withConnectionScope omits ALP
   const port = server.address().port;
 
   try {
-    // Control: stock undici.Agent advertises ALPN ['http/1.1'] and gets 429.
+    // Control: stock undici.Agent advertises ALPN and gets 429. undici 7 offers
+    // ['http/1.1']; undici 8 enables allowH2 by default and offers
+    // ['http/1.1', 'h2']. Either way http/1.1 comes first, and the scoped and
+    // direct connectors below must send no ALPN at all.
     const stockAgent = new Agent({ connect: { ca: cert } });
     try {
       const blocked = await undiciFetch(`https://127.0.0.1:${port}/wday/cxs/acme/site/jobs`, {
@@ -105,7 +108,11 @@ test('stock undici.Agent sends ALPN http/1.1 while withConnectionScope omits ALP
       });
       assert.equal(blocked.status, 429);
       assert.equal(seen.length, 1);
-      assert.deepEqual(seen[0].protocols, ['http/1.1']);
+      assert.equal(seen[0].protocols[0], 'http/1.1');
+      assert.ok(
+        seen[0].protocols.every((p) => p === 'http/1.1' || p === 'h2'),
+        `unexpected ALPN offer: ${JSON.stringify(seen[0].protocols)}`,
+      );
     } finally {
       await stockAgent.destroy();
     }

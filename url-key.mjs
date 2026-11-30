@@ -271,6 +271,20 @@ export function isAggregatorUrl(raw) {
 }
 
 /**
+ * The aggregator board a posting URL is on, as its listed domain.
+ *
+ * Answers "are these two URLs on the same board?" when neither carries a
+ * posting id this module can extract. Region and www hosts fold onto one
+ * domain (`uk.indeed.com` and `www.indeed.com` are both `indeed.com`).
+ *
+ * @param {string} raw - A posting URL (or any string) from a tracker row / TSV.
+ * @returns {string|null} The aggregator domain, or null when the URL is not on one.
+ */
+export function aggregatorDomain(raw) {
+  return parseAggregator(raw)?.domain ?? null;
+}
+
+/**
  * Extract the requisition identity an aggregator URL carries.
  *
  * Two of these are comparable ONLY when `domain` matches: one opening is listed
@@ -289,6 +303,23 @@ export function aggregatorPostingId(raw) {
   return id ? { domain: agg.domain, id } : null;
 }
 
+// A hash-routed board names its posting in the fragment: `#/job/{id}`,
+// `#/jobs/{id}`, with an optional trailing slash, `#!` prefix and query.
+const FRAGMENT_POSTING_ROUTE = /^#!?\/jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i;
+
+/**
+ * The posting id a recognized `#/job/{id}` or `#/jobs/{id}` fragment route
+ * carries, the same routes promoteKnownFragmentIdentity keys on.
+ *
+ * @param {string} hash - A URL's `hash`, leading `#` included.
+ * @returns {string|null} null when the fragment is not a posting route.
+ */
+export function fragmentPostingId(hash) {
+  const match = FRAGMENT_POSTING_ROUTE.exec(hash);
+  if (!match) return null;
+  try { return decodeURIComponent(match[1]) || null; } catch { return null; }
+}
+
 /**
  * Promote a known identity-bearing SPA fragment into a functional query key
  * before generic URL normalization drops the fragment. Most fragments are
@@ -303,16 +334,21 @@ export function aggregatorPostingId(raw) {
  * @param {URL} url
  */
 export function promoteKnownFragmentIdentity(url) {
-  const match = /^#!?\/jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i.exec(url.hash);
+  const match = FRAGMENT_POSTING_ROUTE.exec(url.hash);
   if (!match) return;
   let jobId;
   try { jobId = decodeURIComponent(match[1]); } catch { return; }
   if (!jobId) return;
   if (match[2]) {
     const frag = new URLSearchParams(match[2]);
-    for (const name of LANGUAGE_PARAMS) {
-      const value = frag.get(name);
-      if (value && !url.searchParams.has(name)) url.searchParams.append(name, value);
+    const copied = new Set();
+    for (const [name, value] of frag) {
+      const lower = name.toLowerCase();
+      if (!LANGUAGE_PARAMS.includes(lower) || copied.has(lower) || !value) continue;
+      copied.add(lower);
+      if (![...url.searchParams.keys()].some((k) => k.toLowerCase() === lower)) {
+        url.searchParams.append(lower, value);
+      }
     }
   }
   if (url.hostname.toLowerCase() === 'app.mokahr.com') {

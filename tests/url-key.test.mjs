@@ -26,7 +26,7 @@ import { readFileSync } from 'node:fs';
 const inheritedDomainsPath = process.env.CAREER_OPS_AGGREGATOR_DOMAINS;
 process.env.CAREER_OPS_AGGREGATOR_DOMAINS =
   fileURLToPath(new URL('../data-static/aggregator-domains.txt', import.meta.url));
-const { normalizeUrl, isAggregatorUrl, aggregatorPostingId, postingLanguageKey, postingUrlRelation, canonicalJobKey } =
+const { normalizeUrl, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingLanguageKey, postingUrlRelation, canonicalJobKey } =
   await import('../url-key.mjs?shipped-aggregator-list');
 // Put the environment back: the suites after this one share the process.
 if (inheritedDomainsPath === undefined) delete process.env.CAREER_OPS_AGGREGATOR_DOMAINS;
@@ -72,6 +72,12 @@ ok('a language query inside the fragment keeps two versions apart', () => {
   assert.equal(postingUrlRelation(
     'https://jobs.example.com/careers#/jobs/123?lang=en',
     'https://jobs.example.com/careers#/jobs/123?lang=de'), 'distinct');
+});
+ok('a fragment language param is recognized regardless of its query-name case', () => {
+  const en = 'https://jobs.example.com/careers#/jobs/123?Lang=en';
+  const de = 'https://jobs.example.com/careers#/jobs/123?Lang=de';
+  assert.notEqual(normalizeUrl(en), normalizeUrl(de));
+  assert.equal(normalizeUrl(en), normalizeUrl('https://jobs.example.com/careers#/jobs/123?lang=en'));
 });
 ok('lang in the fragment and lang in the query name the same job', () => {
   assert.equal(postingUrlRelation(
@@ -223,6 +229,19 @@ ok('the supplement survives: boards the shared list deliberately omits', () => {
     'https://dice.com/jobs/detail/1',
     'https://wellfound.com/jobs/1',
   ]) assert.equal(isAggregatorUrl(u), true, `${u} must stay an aggregator`);
+});
+
+// ───────────────────────── aggregatorDomain (unit) ─────────────────────────
+console.log('\naggregatorDomain()');
+ok('names the board, folding region and www hosts onto one domain', () => {
+  assert.equal(aggregatorDomain('https://www.dice.com/job-detail/acme-tam-0001?src=32'), 'dice.com');
+  assert.equal(aggregatorDomain('https://uk.indeed.com/viewjob?jk=abc123'), 'indeed.com');
+  assert.equal(aggregatorDomain('https://www.indeed.com/viewjob?jk=abc123'), 'indeed.com');
+});
+ok('is null off an aggregator, and on a look-alike host', () => {
+  assert.equal(aggregatorDomain('https://boards.greenhouse.io/acme/jobs/7001'), null);
+  assert.equal(aggregatorDomain('https://linkedin.com.evil.example/jobs/view/4000001'), null);
+  assert.equal(aggregatorDomain('not a url'), null);
 });
 
 // ───────────────────────── aggregatorPostingId (unit) ─────────────────────────
