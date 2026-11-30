@@ -2174,7 +2174,7 @@ function unrecordedOffersByStatus(buckets, eachLine) {
   const wanted = new Map();
   for (const [status, offers] of buckets) {
     if (!wanted.has(status)) wanted.set(status, new Set());
-    for (const offer of offers) wanted.get(status).add(seenJobKey(offer.url));
+    for (const offer of offers) wanted.get(status).add(historyScope(status, offer.source) + seenJobKey(offer.url));
   }
   const recorded = new Map([...wanted.keys()].map((status) => [status, new Set()]));
   eachLine((line) => {
@@ -2184,13 +2184,13 @@ function unrecordedOffersByStatus(buckets, eachLine) {
     if (!keys) return;
     const url = scanHistoryRawCell(line, 0);
     if (!url) return;
-    const key = seenJobKey(url);
+    const key = historyScope(rowStatus, scanHistoryRawCell(line, 2)) + seenJobKey(url);
     if (keys.has(key)) recorded.get(rowStatus).add(key);
   });
   return buckets.map(([status, offers]) => {
     const seenHere = new Set(recorded.get(status));
     return offers.filter((offer) => {
-      const key = seenJobKey(offer.url);
+      const key = historyScope(status, offer.source) + seenJobKey(offer.url);
       if (seenHere.has(key)) return false;
       seenHere.add(key);
       return true;
@@ -4373,6 +4373,13 @@ function offersMissingFromPipeline(offers, pipelineText, historyRows = [], polic
   return fresh;
 }
 
+// A WebSearch title rejection is its own record: collectWebsearchTitleSkips
+// reads only websearch rows, so a native skipped_title row for the same URL
+// must not stand in for it.
+function historyScope(status, portal) {
+  return status === 'skipped_title' && /^websearch(?:-|$)/.test(portal || '') ? 'websearch|' : '';
+}
+
 // Only keys in `candidates` (the offers about to be written) are kept, so a
 // skip bucket with millions of rows costs a pass, not a set of millions.
 function keysInScanHistory(eachLine, status, policy = {}, candidates = null) {
@@ -4387,7 +4394,7 @@ function keysInScanHistory(eachLine, status, policy = {}, candidates = null) {
     if (!url) return;
     if (recheckable && !shouldDedupScanHistoryRow({ firstSeen: scanHistoryCell(line, 'first_seen'), status }, policy)) return;
     const key = sameJobWriteKey(url);
-    if (key && (!candidates || candidates.has(key))) keys.add(key);
+    if (key && (!candidates || candidates.has(key))) keys.add(historyScope(status, scanHistoryCell(line, 'portal')) + key);
   });
   return keys;
 }
@@ -4398,7 +4405,8 @@ function offersMissingFromHistory(offers, status, eachLine, policy = {}) {
   const keys = keysInScanHistory(eachLine, status, policy, candidates);
   const fresh = [];
   for (const offer of offers) {
-    const key = offerWriteKey(offer);
+    const base = offerWriteKey(offer);
+    const key = base && historyScope(status, offer.source) + base;
     if (!key || keys.has(key)) continue;
     keys.add(key);
     fresh.push(offer);
