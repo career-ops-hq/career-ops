@@ -99,7 +99,7 @@ provider.fetch = async (entry) => {
     });
     assert.equal(result.status, 143, result.err.slice(-600));
     assert.match(result.err, /SIGTERM: sweep stopped — 1 matches so far, saved to pipeline, checkpoint written \(continue with --resume\)/);
-    assert.ok(readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8').includes(FIRST));
+    assert.ok(readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8').split(/\s+/).some((token) => token === FIRST));
     assert.ok(existsSync(checkpoint(dir)));
     assert.equal(JSON.parse(readFileSync(checkpoint(dir), 'utf-8')).offers.length, 1);
     assert.ok(fetchedNames(fetched).length >= 1);
