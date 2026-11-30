@@ -19,6 +19,16 @@ export function wholeDaysSince(from, today) {
   return Math.round((b - a) / DAY_MS);
 }
 
+// scan.mjs writes posted_at as the UTC day, which is already tomorrow on a US
+// evening, so one day ahead of the local `today` still means posted today.
+function postedDaysSince(postedAt, today) {
+  const days = wholeDaysSince(postedAt, today);
+  if (days !== null) return days;
+  const a = toUtc(postedAt);
+  const b = toUtc(today);
+  return a !== null && b !== null && a - b === DAY_MS ? 0 : null;
+}
+
 /**
  * @param {{firstSeen?: string, postedAt?: string, check?: {result: string, day: string}|null}|null|undefined} facts
  * @param {string} today YYYY-MM-DD
@@ -38,7 +48,7 @@ export function awaitingAge(facts, today, closesAt = "") {
   } else if (check?.result === "active") state = "open";
   return {
     foundDays: wholeDaysSince(facts?.firstSeen, today),
-    postedDays: wholeDaysSince(facts?.postedAt, today),
+    postedDays: postedDaysSince(facts?.postedAt, today),
     open: { state, checkedDays },
   };
 }

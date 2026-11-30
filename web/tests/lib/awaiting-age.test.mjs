@@ -90,3 +90,10 @@ test("agesByUrl gives every listing found, posted, and open facts, and never gue
   assert.equal(ages["https://a.example/2"].postedDays, null);
   assert.deepEqual(ages["https://a.example/3"], { foundDays: null, postedDays: null, open: { state: "unchecked", checkedDays: null } });
 });
+
+test("a posted day one ahead of today (UTC evening skew) reads as posted today", () => {
+  assert.equal(awaitingAge({ postedAt: "2026-11-24" }, TODAY).postedDays, 0);
+  assert.equal(ageLabels(awaitingAge({ postedAt: "2026-11-24" }, TODAY)).posted, "Posted today");
+  assert.equal(awaitingAge({ postedAt: "2026-11-25" }, TODAY).postedDays, null, "two days ahead stays unknown");
+  assert.equal(awaitingAge({ firstSeen: "2026-11-24" }, TODAY).foundDays, null, "found day is not clamped");
+});
