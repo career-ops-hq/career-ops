@@ -927,3 +927,11 @@ test('cut and reduced are one verb group in a moved-verb check (#6792)', () => {
   assert.deepEqual(run('Reduced latency 30% and cut costs 40%', 'Reduced latency 30% and costs 40%'), []);
   assert.deepEqual(run('Increased latency 30% and cut costs 40%', 'Increased latency 30% and costs 40%'), ['metric']);
 });
+
+test('a source clause with no verb of its own inherits the one before it (#6792)', () => {
+  const cv = (...bs) => `# Jane Doe\n\n## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2020-2024\n\n${bs.map((b) => `- ${b}`).join('\n')}\n`;
+  const src = cv('Increased revenue 20% and profit 30%', 'Cut costs 40%');
+  const run = (v) => attributionProblems(cv(v), src).map((x) => x.type);
+  assert.deepEqual(run('Cut costs 40% and profit 30%'), ['metric']);
+  for (const v of ['Increased revenue 20% and profit 30%', 'Increased profit 30%', 'Grew profit 30%', 'Cut costs 40%']) assert.deepEqual(run(v), [], v);
+});
