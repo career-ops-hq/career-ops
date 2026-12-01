@@ -20,24 +20,27 @@
  *     ]
  *   }
  *
- * Times are wall-clock times in the plan's zone: --tz, else config/profile.yml
- * location.timezone, else the machine zone (the same order as ics-interview.mjs).
- * They are written as UTC, so no VTIMEZONE block is needed. Each event's UID is
+ * Every time, the interview's included, is a wall-clock time in the plan's zone:
+ * --tz, else config/profile.yml location.timezone, else the machine zone (the
+ * same order as ics-interview.mjs). A time the zone skips when the clocks go
+ * forward is reported as a problem. Times are written as UTC, so no VTIMEZONE
+ * block is needed. Each event's UID is
  * built from the company, role and block number, so importing a rebuilt plan
  * updates the same events instead of adding copies.
  *
  * Without --out the calendar goes to stdout; a relative --out is resolved
- * against the data root. Zero LLM, zero network; it reads
- * only the plan and the profile's time zone.
+ * against the data root, and a missing folder is created. Zero LLM, zero
+ * network; it reads only the plan and the profile's time zone.
  */
 
-import { readFileSync, writeFileSync } from 'fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { createHash } from 'crypto';
-import { isAbsolute, resolve } from 'path';
+import { dirname, isAbsolute, resolve } from 'path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { resolveDisplayZone, wallToInstant } from './ics-interview.mjs';
+import { formatInZone, resolveDisplayZone, wallToInstant } from './ics-interview.mjs';
+import { foldLine } from './contacts.mjs';
 
 const KNOWN_FLAGS = ['--out', '--tz', '--help', '-h', '-'];
 const VALUE_FLAGS = ['--out', '--tz'];
@@ -70,26 +73,6 @@ export function escapeText(value) {
     .replace(/;/g, '\\;')
     .replace(/,/g, '\\,')
     .replace(/\r\n|\r|\n/g, '\\n');
-}
-
-/** Fold a content line at 75 octets without splitting a UTF-8 character (RFC 5545 3.1). */
-export function foldLine(line) {
-  const out = [];
-  let current = '';
-  let octets = 0;
-  for (const ch of line) {
-    const size = Buffer.byteLength(ch, 'utf8');
-    const limit = out.length === 0 ? 75 : 74; // continuation lines start with a space
-    if (octets + size > limit) {
-      out.push(current);
-      current = '';
-      octets = 0;
-    }
-    current += ch;
-    octets += size;
-  }
-  out.push(current);
-  return out.map((part, i) => (i === 0 ? part : ` ${part}`)).join('\r\n');
 }
 
 /** Epoch ms as an RFC 5545 UTC date-time, e.g. 20261202T090000Z. */
@@ -128,6 +111,16 @@ export function planEvents(plan, zone) {
     }
     if (!wall || !Number.isInteger(minutes)) return null;
     const startMs = wallToInstant(wall, zone);
+    // A time in the hour the clocks skip has no instant: wallToInstant gives the
+    // one after the gap, so the event would start an hour late with no warning.
+    const back = formatInZone(startMs, zone);
+    const [bh, bmi] = back.time.split(':').map(Number);
+    const pad = (n) => String(n).padStart(2, '0');
+    // `% 24`, as offsetMs() in ics-interview.mjs does: some engines print midnight as 24.
+    if (back.date !== `${wall.y}-${pad(wall.mo)}-${pad(wall.d)}` || bh % 24 !== wall.h || bmi !== wall.mi) {
+      problems.push(`${where}: ${JSON.stringify(item.start)} does not exist in ${zone}: the clocks go forward over it. Pick a time outside that gap`);
+      return null;
+    }
     return { startMs, endMs: startMs + minutes * 60000 };
   };
 
@@ -252,7 +245,13 @@ export function main(args = process.argv.slice(2)) {
     // A relative path is a data-root path (interview-prep/...), not one under the
     // working directory, so the file lands with the candidate's other prep files.
     const target = isAbsolute(out) ? out : resolve(getCareerOpsRoot(), out);
-    writeFileSync(target, text);
+    try {
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, text);
+    } catch (e) {
+      console.error(`plan-ics: cannot write ${target} (${e.code ?? e.message})`);
+      return 1;
+    }
     console.error(`Wrote ${result.events.length} event(s) to ${target} (times in ${zone}).`);
   } else {
     process.stdout.write(text);

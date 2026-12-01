@@ -1572,13 +1572,13 @@ node plan-ics.mjs - --tz Europe/Lisbon < plan.json          # print to stdout
 }
 ```
 
-- Times are wall-clock times in `--tz`, else `config/profile.yml` `location.timezone`, else the machine zone (the same order as `ics-interview`), and are written as UTC, so no `VTIMEZONE` is needed.
-- A relative `--out` is resolved against the data root. With no `--tz` and no profile zone it warns that the machine's zone was used.
+- Every time, the interview's included, is a wall-clock time in `--tz`, else `config/profile.yml` `location.timezone`, else the machine zone (the same order as `ics-interview`); times are written as UTC, so no `VTIMEZONE` is needed. An interview time stated in another zone (an invite's, say) must be converted to that zone first: `ics-interview` prints an invite's start in the `--tz` zone. With no `--tz` and no profile zone it warns that the machine's zone was used.
+- A relative `--out` is resolved against the data root, and a missing folder is created. A file that cannot be written stops it with a message (exit `1`).
 - Each event's UID comes from the company, role (slugs plus a digest of the exact pair) and block number: importing a rebuilt plan updates the same events. A rebuilt plan with fewer blocks leaves the extra old ones in the calendar.
 - `interview` is optional; when given it becomes its own event, and a block ending after it starts is warned about, as are overlapping blocks.
-- An impossible time, a length outside 1 to 1440 minutes or a missing title stops it with every problem listed.
+- An impossible time, a time the zone skips when the clocks go forward (02:30 on the night New York moves to summer time, say), a length outside 1 to 1440 minutes or a missing title stops it with every problem listed. A time the zone repeats when the clocks go back is read as its first occurrence.
 
-**Exit codes:** `0` written, `1` unreadable or invalid plan, `2` bad arguments. Zero LLM, zero network.
+**Exit codes:** `0` written, `1` unreadable or invalid plan, or an `--out` that cannot be written, `2` bad arguments. Zero LLM, zero network.
 
 ## panelist-roles
 

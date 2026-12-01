@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { buildCalendar, escapeText, foldLine, parseWall, planEvents } from '../plan-ics.mjs';
+import { buildCalendar, escapeText, parseWall, planEvents } from '../plan-ics.mjs';
 import { parseIcs } from '../ics-interview.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -72,9 +72,13 @@ test('the calendar reads back through ics-interview.mjs', () => {
 
 test('text is escaped and long lines are folded at 75 octets without splitting a character', () => {
   assert.equal(escapeText('a,b;c\\d\ne'), 'a\\,b\\;c\\\\d\\ne');
-  const folded = foldLine(`DESCRIPTION:${'é'.repeat(60)}`);
-  for (const line of folded.split('\r\n')) assert.ok(Buffer.byteLength(line, 'utf8') <= 75, line);
-  assert.equal(folded.split('\r\n').map((l, i) => (i ? l.slice(1) : l)).join(''), `DESCRIPTION:${'é'.repeat(60)}`);
+  // Folding is contacts.mjs's foldLine(), shared with the vCard export.
+  const notes = `${'é'.repeat(60)} ${'项'.repeat(40)}`;
+  const text = buildCalendar(planEvents({ ...PLAN, blocks: [{ ...PLAN.blocks[0], notes }] }, 'UTC').events, { now: 0 });
+  const lines = text.split('\r\n');
+  for (const line of lines) assert.ok(Buffer.byteLength(line, 'utf8') <= 75, line);
+  assert.ok(lines.some((line) => line.startsWith(' ')), 'the long DESCRIPTION was not folded');
+  assert.ok(text.replace(/\r\n /g, '').includes(`\r\nDESCRIPTION:${notes}\r\n`));
 });
 
 test('impossible times, bad lengths and missing fields are all reported', () => {
@@ -86,6 +90,22 @@ test('impossible times, bad lengths and missing fields are all reported', () => 
     (err) => ['"role" is missing', '"start" must be a real', '"minutes" must be a whole number', '"title" is missing']
       .every((part) => err.message.includes(part)),
   );
+});
+
+test('a time the clocks skip is reported, not moved an hour later', () => {
+  // New York skips 02:00-03:00 on 2027-03-14; Lord Howe skips 02:00-02:30 on 2026-10-04.
+  const at = (start, zone, where = 'blocks') => () => planEvents(where === 'blocks'
+    ? { company: 'A', role: 'B', blocks: [{ start, minutes: 30, title: 'T' }] }
+    : { company: 'A', role: 'B', blocks: [{ start: '2027-03-13T09:00', minutes: 30, title: 'T' }], interview: { start, minutes: 60 } }, zone);
+  assert.throws(at('2027-03-14T02:30', 'America/New_York'), /block 1: "2027-03-14T02:30" does not exist in America\/New_York/);
+  assert.throws(at('2027-03-14T02:00', 'America/New_York', 'interview'), /interview: "2027-03-14T02:00" does not exist/);
+  assert.throws(at('2026-10-04T02:15', 'Australia/Lord_Howe'), /does not exist in Australia\/Lord_Howe/);
+  assert.equal(new Date(planEvents({ company: 'A', role: 'B', blocks: [{ start: '2026-10-04T02:30', minutes: 30, title: 'T' }] }, 'Australia/Lord_Howe').events[0].startMs).toISOString(), '2026-10-03T15:30:00.000Z');
+  // Either side of the gap, midnight, and a repeated hour (its first occurrence) are fine.
+  for (const start of ['2027-03-14T01:59', '2027-03-14T03:00', '2027-03-14T00:00', '2027-11-07T01:30']) {
+    assert.doesNotThrow(at(start, 'America/New_York'), start);
+  }
+  assert.equal(new Date(planEvents({ company: 'A', role: 'B', blocks: [{ start: '2027-11-07T01:30', minutes: 30, title: 'T' }] }, 'America/New_York').events[0].startMs).toISOString(), '2027-11-07T05:30:00.000Z');
 });
 
 test('overlapping blocks and a block running into the interview are warned about', () => {
@@ -135,13 +155,29 @@ test('the CLI writes --out, reads stdin, and fails on a bad plan', () => {
 test('a relative --out lands in the data root, not the working directory', () => {
   const root = mkdtempSync(join(tmpdir(), 'plan-ics-dataroot-'));
   try {
-    mkdirSync(join(root, 'interview-prep'));
+    // interview-prep/ does not exist yet: it is created.
     const done = spawnSync(process.execPath, [SCRIPT, '-', '--tz=UTC', '--out', 'interview-prep/plan.ics'], {
       encoding: 'utf-8', input: JSON.stringify(PLAN), cwd: tmpdir(), timeout: 60_000,
       env: { ...process.env, CAREER_OPS_ROOT: root },
     });
     assert.equal(done.status, 0, done.stderr);
     assert.match(readFileSync(join(root, 'interview-prep', 'plan.ics'), 'utf-8'), /^BEGIN:VCALENDAR/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an --out that cannot be written stops with a message, not a stack trace', () => {
+  const root = mkdtempSync(join(tmpdir(), 'plan-ics-unwritable-'));
+  try {
+    writeFileSync(join(root, 'interview-prep'), 'a file where the folder should be');
+    const done = spawnSync(process.execPath, [SCRIPT, '-', '--tz=UTC', '--out', 'interview-prep/plan.ics'], {
+      encoding: 'utf-8', input: JSON.stringify(PLAN), timeout: 60_000,
+      env: { ...process.env, CAREER_OPS_ROOT: root },
+    });
+    assert.equal(done.status, 1);
+    assert.match(done.stderr, /plan-ics: cannot write .*plan\.ics \((?:EEXIST|ENOTDIR)\)/);
+    assert.doesNotMatch(done.stderr, /\n\s+at /);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
