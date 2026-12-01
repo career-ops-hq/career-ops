@@ -757,7 +757,10 @@ test('merging or reordering plain figures passes, swapping the noun after a figu
 });
 
 test('a year dropped into a segment it did not share is condensing, but a swapped one fails (#6792)', () => {
-  assert.deepEqual(attributionProblems(...variantOf('Cut costs 30% after the 2022 migration', 'Cut costs 30% in 2022')), []);
+  // 2022 dates the migration, not the cost cut: a new date claim is not condensing.
+  assert.deepEqual(attributionProblems(...variantOf('Cut costs 30% after the 2022 migration', 'Cut costs 30% in 2022')).map((x) => x.type), ['metric']);
+  assert.deepEqual(attributionProblems(...variantOf('Cut costs 30% after the 2022 migration', 'Cut costs 30%')), []);
+  assert.deepEqual(attributionProblems(...variantOf('Cut costs 30% in 2022', 'Cut costs 30% in 2022')), []);
   assert.deepEqual(attributionProblems(...variantOf('Shipped v2 in 2022 and v3 in 2023', 'Shipped v3 in 2022')).map((x) => x.type), ['metric']);
 });
 
@@ -887,4 +890,16 @@ test('a modifier or article opening a clause is not its verb (#6792)', () => {
 test('a repeated figure is flagged only when no clause holding it supports the variant (#6792)', () => {
   const a = 'Increased revenue 20% and profit 30%, keeping profit 30% above target';
   assert.deepEqual(attributionProblems(...variantOf(a, a)), []);
+});
+
+// Review round 9 (#6792)
+test('unchanged bullets with ! or ?, and swaps after an unlisted abbreviation (#6792)', () => {
+  for (const b of ['Cut costs 40%! Reduced latency 30%', 'Why wait? Cut costs 40% and latency 30%']) assert.deepEqual(attributionProblems(...variantOf(b, b)), [], b);
+  const swap = (a, v) => attributionProblems(...variantOf(a, v)).map((x) => x.type);
+  for (const ab of ['approx.', 'est.', 'avg.', 'max.', 'incl.']) assert.deepEqual(swap(`Cut costs ${ab} 40% and latency 30%`, `Cut costs ${ab} 30% and latency 40%`), ['metric'], ab);
+});
+
+test('the variant lead verb skips adverbs, and only a source clause with the same outcome vetoes (#6792)', () => {
+  assert.deepEqual(attributionProblems(...variantOf('Successfully increased throughput 30% and increased revenue 20%', 'Successfully increased throughput 30% and revenue 20%')), []);
+  assert.deepEqual(attributionProblems(...variantOf('Increased latency 30% and cut costs 40%; served 30% of customers', 'Cut costs 40% and latency 30%')).map((x) => x.type), ['metric']);
 });
