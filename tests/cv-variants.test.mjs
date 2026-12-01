@@ -580,3 +580,15 @@ test('condensing or rewording an own bullet keeps its metrics valid (#6792)', ()
     assert.deepEqual(attributionProblems(cv.replace('- Reduced latency by 30% with costs down 40% across the platform', `- ${v}`), cv), [], v);
   }
 });
+
+test('another employer\'s outcome with the same metric is an attribution problem (#6792)', () => {
+  for (const [a, b] of [
+    ['Reduced latency by 30% with caching', 'Reduced costs by 30% with caching'],
+    ['Reworked onboarding, leading to 30% higher retention', 'Reworked onboarding, leading to 30% higher conversion'],
+    ['Cut latency 30% on payments', 'Cut costs 30% on payments'],
+  ]) {
+    const cv = twoJobs(a, b);
+    assert.equal(attributionProblems(cv.replace(`- ${a}`, `- ${b}`), cv).length, 1, a);
+    assert.deepEqual(attributionProblems(cv, cv), [], a);
+  }
+});
