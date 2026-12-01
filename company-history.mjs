@@ -139,11 +139,18 @@ const USAGE = `Usage:
  *   non-empty string `company`.
  */
 export function readCompanyInput(file) {
-  let parsed;
+  let text;
   try {
-    parsed = JSON.parse(readFileSync(file, 'utf-8'));
+    text = readFileSync(file, 'utf-8');
   } catch (err) {
     throw new Error(`cannot read --input ${file}: ${err.message}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // JSON.parse's message quotes the start of the file; keep it out of stderr.
+    throw new Error(`--input ${file} is not valid JSON`);
   }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)
     || typeof parsed.company !== 'string' || parsed.company.trim() === '') {

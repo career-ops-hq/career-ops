@@ -82,6 +82,14 @@ for (const [name, content] of [
   });
 }
 
+test('--input with invalid JSON does not echo the file contents', () => {
+  const root = fixture();
+  const r = run(root, ['--input', inputFile(root, 'secret-token-abc123 trailing text')]);
+  assert.equal(r.status, 1, describeSpawn(r));
+  assert.match(r.stderr, /is not valid JSON/);
+  assert.doesNotMatch(r.stderr, /secret/);
+});
+
 test('--input with a missing file exits 1', () => {
   const root = fixture();
   const r = run(root, ['--input', join(root, 'absent.json')]);
