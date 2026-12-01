@@ -191,3 +191,30 @@ contribution does not edit this file: maintainers regenerate it on main with
 - 2026-11-24 `2026-11-24-santifer.97` (283 boards, source `web-index:commoncrawl@2026-11-22`): Hosts from the Common Crawl URL index (Common Crawl terms of use)
 - 2026-11-24 `2026-11-24-santifer.98` (223 boards, source `web-index:commoncrawl@2026-11-22`): Sites from the Common Crawl URL index, CC-MAIN-2026-34, -39 and -43 (Common Crawl terms of use)
 - 2026-11-24 `2026-11-24-santifer.99` (179 boards, source `ats-directory`): ATS Career Page URLs by Latmay, CC BY 4.0: https://latmay.com
+- 2026-11-27 `2026-11-27-santifer` (24 boards, source `web-index:wayback@2026-11-14`): Found by the project's discoverer in a public web index
+- 2026-11-27 `2026-11-27-santifer.2` (2 boards, source `web-index:wayback@2026-11-12`): Found by the project's discoverer in a public web index
+- 2026-11-27 `2026-11-27-santifer.3` (17 boards, source `ats-directory`): open-jobs, repository elliottdehn/open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs
+- 2026-11-27 `2026-11-27-santifer.4` (9 boards, source `web-index:wayback@2026-11-14`): Found by the project's discoverer in a public web index
+- 2026-11-27 `2026-11-27-santifer.5` (7 boards, source `web-index:wayback@2026-11-14`): Found by the project's discoverer in a public web index
+- 2026-11-27 `2026-11-27-santifer.6` (2 boards, source `web-index:wayback@2026-11-14`): Found by the project's discoverer in a public web index
+- 2026-11-27 `2026-11-27-santifer.7` (1 board, source `web-index:openai-web-search@2026-11-17`): Found with an assistant's web search
+- 2026-11-27 `2026-11-27-santifer.9` (1 board, source `ats-directory`): ats-directory, repository moonie0201/ats-directory, CC0-1.0: https://github.com/moonie0201/ats-directory
+- 2026-11-28 `2026-11-28-santifer` (16 boards, source `ats-directory`): ATS Career Page URLs by Latmay, CC BY 4.0: https://latmay.com
+- 2026-11-28 `2026-11-28-santifer.2` (12 boards, source `ats-directory`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-11-28 `2026-11-28-santifer.3` (16 boards, source `web-index:commoncrawl@2026-11-24`): Hosts from the Common Crawl web graph, cc-main-2026-aug-sep-oct (Common Crawl terms of use)
+- 2026-11-28 `2026-11-28-santifer.5` (51 boards, source `web-index:commoncrawl@2026-11-23`): Sites from the Common Crawl URL index, CC-MAIN-2026-43 (Common Crawl terms of use)
+- 2026-11-28 `2026-11-28-santifer.6` (38 boards, source `web-index:commoncrawl@2026-11-23`): Sites from the Common Crawl URL index, CC-MAIN-2026-43 (Common Crawl terms of use)
+- 2026-11-29 `2026-11-29-santifer` (1954 boards, source `ats-directory`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-11-29 `2026-11-29-santifer.2` (59 boards, source `ats-directory`): ATS Career Page URLs by Latmay, CC BY 4.0: https://latmay.com
+- 2026-11-29 `2026-11-29-santifer.3` (21 boards, source `web-index:wayback@2026-11-14`): Found by the project's discoverer in a public web index
+- 2026-11-29 `2026-11-29-santifer.4` (1 board, source `web-index:wikidata@2026-11-21`): Employer websites from Wikidata, CC0
+- 2026-11-29 `2026-11-29-santifer.5` (1537 boards, source `ats-directory`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-11-29 `2026-11-29-santifer.6` (12 boards, source `ats-directory`): ATS Career Page URLs by Latmay, CC BY 4.0: https://latmay.com
+- 2026-11-29 `2026-11-29-santifer.7` (6 boards, source `web-index:wayback@2026-11-14`): Found by the project's discoverer in a public web index
+- 2026-11-30 `2026-11-30-santifer` (250 boards, source `web-index:commoncrawl@2026-11-21`): Hosts from the Common Crawl web graph, cc-main-2026-aug-sep-oct (Common Crawl terms of use)
+- 2026-11-30 `2026-11-30-santifer.2` (16 boards, source `ats-directory`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-11-30 `2026-11-30-santifer.3` (2 boards, source `ats-directory`): ATS Career Page URLs by Latmay, CC BY 4.0: https://latmay.com
+- 2026-11-30 `2026-11-30-santifer.15` (3 boards, source `web-index:crt-sh@2026-11-23`): Certificate Transparency logs via crt.sh
+- 2026-11-30 `2026-11-30-santifer.16` (7 boards, source `web-index:commoncrawl@2026-11-22`): Sites from the Common Crawl URL index, CC-MAIN-2026-34, -39 and -43 (Common Crawl terms of use)
+- 2026-11-30 `2026-11-30-santifer.21` (4 boards, source `ats-directory`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-11-30 `2026-11-30-santifer.22` (4 boards, source `ats-directory`): ATS Career Page URLs by Latmay, CC BY 4.0: https://latmay.com

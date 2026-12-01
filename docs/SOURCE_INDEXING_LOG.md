@@ -65,7 +65,7 @@ First source reviewed under the written policy. The operator proposing their own
 | | |
 |---|---|
 | **Proposed by** | @justma16ze (community contributor, not affiliated with the source) |
-| **Provider** | `providers/a16z-speedrun.mjs` |
+| **Provider** | `providers/a16z-speedrun-talent.mjs` |
 | **PR** | [#2231](https://github.com/santifer/career-ops/pull/2231) |
 | **Merged** | 2026-07-29 |
 | **Status** | Listed |
@@ -325,6 +325,31 @@ Startup jobs. The provider reads Wellfound in two ways: the jobs page of one com
 
 ---
 
+## net-empregos.com
+
+| | |
+|---|---|
+| **Proposed by** | @SalvadorCorreia in issue [#7827](https://github.com/career-ops-hq/career-ops/issues/7827) (not the operator) |
+| **Provider** | `providers/netempregos.mjs` |
+| **PR** | this PR · issue [#7827](https://github.com/career-ops-hq/career-ops/issues/7827) |
+| **Status** | Proposed |
+
+A Portuguese job board for every sector. Its listing pages are server-rendered HTML, 18 cards a page, walked with `page=N`: the category and area pages (`/empregos-portugal-informatica-programacao.asp?categoria=5&zona=0`) and the search (`/pesquisa-empregos.asp?chaves=...`). The provider reads the listing URL a user copies from the site. The pages are ISO-8859-1, so this PR also lets `fetchText` decode a named charset (`opts.charset`); without it every accented letter arrives as U+FFFD. The RSS feed (`/rss.asp`) holds only the newest 1,000 offers of the whole board (on 2026-11-26, the last 17 hours), so the provider does not use it.
+
+**Rule 1 (real listings, identifiable employer, free for candidates).** Every card has an employer line. In the programming category on 2026-11-26, 2 of 807 named no employer ("Anónimo", "Confidencial"); on the first three pages of the Lisbon listing for all categories, 4 of 54 ("Confidencial"). The provider counts those under `no_employer` and does not return them. Offers are free to read without an account, and the site's terms (section 11) state that its services are free for every user. The posting page shows the application email or link only to signed-in candidates (a free account), as on Computrabajo: in the page's script the link button opens the login form, and the email button asks `/2get_email_x.asp` for the address and opens the login form when that answers `login-registo`. In a sample of 8 programming offers, 5 apply through a link to the employer's site or applicant tracking system and 3 by email.
+
+**Rule 2 (canonical URL).** The listing card links only the Net-Empregos posting page (`https://www.net-empregos.com/<id>/<slug>/`), and the provider uses it. An external application link, when there is one, is on that page behind a Net-Empregos redirect (`redirect.net-empregos.com/redirect.asp?ref=<id>&lnk=...`) and opens only for signed-in candidates.
+
+**Rule 3 (complete inventory, no paid placement).** Employers can buy featured ads ("Oferta em Destaque"), which the site shows first on page 1 of a listing. They are the same cards as the rest and are not repeated further on. Walking every page of the programming category on 2026-11-26 read 807 cards in 45 pages, the "807 ofertas encontradas" the page states (801 distinct: 6 moved to the next page as new ads arrived during the walk). The provider walks every page up to `max_pages`, warns when the cap cuts a listing short, and leaves ranking to the scanner.
+
+**Rule 4 (operator declared).** Cenário Virtual, Unipessoal Lda (NIF 508040175, Funchal), per the site's privacy policy and terms of use; the footer reads "Net-Empregos | Cenário Virtual Lda". The proposer is not the operator but a candidate using the board.
+
+**Rule 5 (aggregation stays in core).** Employers publish their offers on the site (`empresa.net-empregos.com`, "Publicar Oferta"). None of the 8 sampled offers led to another job board. The provider reads only net-empregos.com.
+
+**Rule 6 (read what is public).** The listing pages read without signing in, and no CAPTCHA appeared. `www.net-empregos.com/robots.txt` (read 2026-11-26) states no `Crawl-delay` and, under `User-agent: *`, disallows `/pesquisa-empregos.asp?*chaves=` and `/*?*chaves=`, so a search URL with keywords is disallowed and the category and area pages are not. Under rule 6 since 2026-11-08, `robots.txt` is not a stop for a provider reading on the job seeker's machine. On 2026-11-26 the site answered every page with its candidate login page (HTTP 200) for about 26 minutes after a walk of about 50 pages at 250 ms, which followed about 60 earlier requests that hour, most of them 1.5 s apart. The provider therefore reads one page at a time, 1.5 s apart, by default at most 50 pages a listing, and stops with a named error when it gets the login page, rather than reading past it. Walks of 47 and 20 pages at that pace were served in full. The terms (section 8) limit access to the offers to active job search, which is what the provider is for. No request from the operator not to be read was found in the issues.
+
+---
+
 ## itjobs.pt
 
 | | |
@@ -348,3 +373,27 @@ Portugal's IT job board. The provider reads the board's public RSS feed, `https:
 
 **Rule 6 (read what is public).** The feed and the offer pages need no login, and no request got a CAPTCHA. `www.itjobs.pt/robots.txt` (read 2026-11-23) sets `Crawl-delay: 1` and disallows search and filter query strings on the site, which the provider does not request; `feeds.itjobs.pt` serves no `robots.txt` (404). The provider makes one request per scan.
 
+---
+
+## jobindex.dk
+
+| | |
+|---|---|
+| **Proposed by** | @SalvadorCorreia in issue [#7677](https://github.com/career-ops-hq/career-ops/issues/7677) (not the operator) |
+| **Provider** | `providers/jobindex.mjs` |
+| **PR** | this PR · issue [#7677](https://github.com/career-ops-hq/career-ops/issues/7677) |
+| **Status** | Proposed |
+
+A Danish job board. Every search page has an RSS twin, `https://www.jobindex.dk/jobsoegning.rss`, with the same query parameters (`q`, `subid`, `geoareaid`, `jobage`, `lang`), 20 items a page and `page=N` to walk them. Search URLs that put filters in the path (`/jobsoegning/it/...`) have no RSS twin (404), and the provider refuses them with a message.
+
+**Rule 1 (real listings, identifiable employer, free for candidates).** Each item is either an ad placed on Jobindex (card class `PaidJob`) or a posting Jobindex collects from elsewhere (`jix_robotjob`). The provider keeps only the placed ads. For `q=python` on 2026-11-24, all 87 placed ads named their employer. Reading needs no account. In a sample of 10 placed ads (2026-11-23), 8 link to the employer's applicant tracking system (hr-manager.net, emply.com) through a Jobindex click redirect, 1 names the employer's own careers page in the ad text, and 1 showed no apply link in the static HTML. Jobindex also offers employers a free application form (QuickApply); whether a candidate needs an account for it was not checked.
+
+**Rule 2 (canonical URL).** The feed links only the Jobindex posting page (`https://www.jobindex.dk/vis-job/<id>`), and the provider uses it. When an ad has an external application link, it is on that page behind a Jobindex click redirect (`/c?t=e<id>`), not in the feed; resolving it would take one request per posting, which this first version does not make.
+
+**Rule 3 (complete inventory, no paid placement).** Employers pay Jobindex to place ads (price list: https://www.jobindex.dk/virksomheder/prisliste); no product sold as a higher position in search results was found. The feed lists the placed ads before the collected postings, and marks each item's kind. Walking every page of `q=python` returned 202 distinct items on 2026-11-24 (87 placed, 115 collected), equal to the `hitcount` the search page reports (205 on 2026-11-23). The provider walks every page up to `max_pages`, warns when the cap cuts a search short, and leaves ranking to the scanner.
+
+**Rule 4 (operator declared).** Jobindex A/S (CVR 21367087), per the site footer. The proposer is not the operator but a candidate using the board.
+
+**Rule 5 (aggregation stays in core).** Following "Se jobbet" on 12 collected postings (2026-11-23): 3 lead to the employer's own site or ATS, 3 to other job boards (jobbank.dk, it-jobbank.dk, thehub.io) and 6 show the ad on Jobindex itself. That is cross-source aggregation (#6471), so the provider leaves the collected postings out and counts them under `collected` in the scan summary. What it reads is Jobindex's own inventory, the ads employers place there, as with jobs.cz and prace.cz (#5627).
+
+**Rule 6 (read what is public).** The feed, the search pages and the posting pages read without signing in, and no CAPTCHA appeared over a few dozen requests. `www.jobindex.dk/robots.txt` (read 2026-11-24) states no `Crawl-delay` and, under `User-agent: *`, disallows search URLs carrying `page=`, `geoareaid=`, `subid=` and `jobage=` (patterns such as `/jobsoegning*page=`). Those patterns also match the feed URL whenever it carries one of these parameters, which is every page after the first. Under rule 6 since 2026-11-08, `robots.txt` is not a stop for a provider reading on the job seeker's machine. The provider reads one page at a time, 250 ms apart, and by default at most 25 pages a search. No request from the operator not to be read was found in the issues.

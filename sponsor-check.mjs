@@ -1435,6 +1435,22 @@ function selfTest() {
 
 async function main() {
   const args = process.argv.slice(2);
+  // An empty value (`--register ""`, a shell variable that expanded to
+  // nothing) passes requireOperand, which refuses only `--register=` and a
+  // swallowed flag. Read as absent, `--register ""` checked the default
+  // register instead of the file asked for, and `--company ""` answered
+  // "not-found" for a query that named no company, both at exit 0. Checked
+  // before validateFlags, which exits 0 on --help: requireOperand reports an
+  // operand error ahead of help, so `--company "" --help` fails as
+  // `--company= --help` does. A company of only spaces is the same mistake:
+  // lookupSponsor trims it to nothing. A register path is not trimmed.
+  const emptyFlag = flagValue(args, '--register') === '' ? '--register'
+    : flagValue(args, '--company')?.trim() === '' ? '--company' : null;
+  if (emptyFlag) {
+    console.error(`Error: ${emptyFlag} requires a value`);
+    process.exitCode = 1;
+    return;
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
   if (hasFlag(args, '--self-test')) { selfTest(); return; }

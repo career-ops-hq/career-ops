@@ -283,3 +283,16 @@ test("argValue: absent or dangling flags yield an empty string, not a crash", ()
   assert.equal(argValue(["-p", "x"], "--allowedTools"), "");
   assert.equal(argValue(["--allowedTools"], "--allowedTools"), "");
 });
+
+test("claudeCliArgs: --add-dir names the code root only when one is given", () => {
+  // Given a split-root install, whose worker runs in the data root
+  const split = claudeCliArgs({ kind: "pdf", prompt: "p", codeRoot: "/srv/code" });
+  // Then the code root is granted to the worker, after the tool flags
+  assert.equal(argValue(split, "--add-dir"), "/srv/code");
+  assert.ok(split.indexOf("--add-dir") > split.indexOf("--disallowedTools"));
+
+  // And a single-root install gets the argv it always had
+  const single = claudeCliArgs({ kind: "pdf", prompt: "p" });
+  assert.ok(!single.includes("--add-dir"));
+  assert.deepEqual(single, split.slice(0, single.length));
+});

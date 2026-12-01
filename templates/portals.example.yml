@@ -383,7 +383,7 @@
 # -- Workplace filter (optional) --
 # Filter scanned jobs by workplace model (remote | hybrid | onsite).
 # Set only from the provider's dedicated field (for example Ashby, Lever, Getro,
-# Consider, a16z speedrun).
+# Consider, SmartRecruiters, a16z speedrun).
 #
 # Semantics:
 #   - allow: list of allowed workplace types ('remote', 'hybrid', 'onsite')
@@ -698,6 +698,15 @@ title_filter:
   # One entry replaces the whole {level} x {separator} x {domain word} matrix.
   # An entry with no " + " behaves exactly as before, and a literal "+" without
   # surrounding spaces is left alone — "C++" stays the keyword C++.
+  #
+  # A NEGATIVE entry may name exceptions with " unless ", terms separated by "|":
+  #
+  #   - "Alert unless Manager | Director"   drops "Alert Review Analyst",
+  #                                         keeps "Alert Tuning Manager"
+  #
+  # The entry vetoes a title only when no exception term is present. Each side
+  # takes the usual `word:` and `stem:` prefixes. A bare "unless" is still an
+  # ordinary keyword.
   positive:
     # [CUSTOMIZE] Add keywords matching YOUR target roles
     # -- AI/ML roles --
@@ -1475,8 +1484,10 @@ search_queries:
 #   factorial       <tenant>.factorialhr.com, <tenant>.factorial.com or another Factorial domain (.factorialhr.pt, .factorial.es, ...)  (Factorial ATS careers site; any path, the board is always read from the tenant's home page)
 #   homerun         <slug>.homerun.co or feed.homerun.co/<slug>  (branded careers domain → api: https://feed.homerun.co/<slug>)
 #   computrabajo    <country>.computrabajo.com/<search path>  (LatAm board; e.g. co.computrabajo.com/trabajo-de-sistemas)
+#   netempregos     www.net-empregos.com/<listing page>  (Portuguese board; a category, area or search page, e.g. /empregos-portugal-informatica-programacao.asp?categoria=5&zona=0)
 #   magneto         www.magneto365.com/co/<search path>       (Colombia board; e.g. /co/trabajos/buscar/tecnologia)
 #   bulldogjob      bulldogjob.pl/companies/jobs[/s/<filters>]  (Polish tech board; filters live in the path, e.g. /s/role,devops/city,Remote)
+#   jobindex        www.jobindex.dk/jobsoegning?<query>  (Danish board; filters as query parameters, e.g. ?q=python&geoareaid=15182)
 #   paycom          www.paycomonline.net/v4/ats/web.php/portal/<client-key>/career-page  (or a posting link under the
 #                   same /portal/<client-key>/ path; or provider: paycom with client_key:)
 #   paylocity       recruiting.paylocity.com/Recruiting/Jobs/All/<board-guid>  (or api: field; a posting's
@@ -1625,6 +1636,12 @@ search_queries:
 # - name: Example TalentLink Branded Co
 #   careers_url: https://careers.exampleco.example/jobsearch.html   # the employer's page that embeds the TalentLink job list
 #   provider: talentlink   # branded domains are never auto-detected
+#   enabled: true
+#
+# - name: Example Talents Connect Co
+#   careers_url: https://karriere.exampleco.example/   # the "powered by Talents Connect" career site; keep a language path such as /en/
+#   provider: talents-connect   # every tenant is on its own domain, never auto-detected
+#   max_pages: 20          # optional page cap (250 jobs/page, default 20, max 200)
 #   enabled: true
 #
 # - name: Example Collage HR Co
@@ -1841,6 +1858,14 @@ search_queries:
 #   max_pages: 200         # optional page cap. The API caps a page at 10 rows
 #                          # no matter what, so 200 pages ≈ 2000 postings
 #                          # (default 200, max 1000). Raise it for a huge board.
+#                          # With eightfold.queries it is the cap per query.
+#   # Optional server-side search, for a board too large to walk in full before
+#   # the host rate-limits it. One walk per query, deduped by posting id; the
+#   # scan reports the board as read through keyword queries only. Without
+#   # queries the whole board is walked, and location alone is ignored.
+#   # eightfold:
+#   #   queries: ["data engineer", "product designer"]
+#   #   location: "United States"   # optional, sent with every query
 #   enabled: true
 #
 # - name: Example Eploy Co
@@ -2122,6 +2147,17 @@ search_queries:
 #   max_pages: 20          # optional page cap (100 roles/page, default 20, max 100)
 #   enabled: true
 #
+# - name: Google                          # Google Careers (Alphabet companies included)
+#   provider: google
+#   google:
+#     queries: ["business strategy", "business operations"]   # query mode (the default)
+#     location: "United States"
+#     # full_board: true     # walk the whole listing (no q) instead of the queries;
+#     #                      # location still applies, queries are unused
+#   max_pages: 10          # pages per query (20 cards/page, default 10, max 50);
+#                          # full_board: pages for the one walk (default 200, max 300)
+#   enabled: true
+#
 # -- Job boards / aggregators  (→ job_boards:; set provider: explicitly unless the host auto-detects) --
 #
 # - name: Amazon / AWS                    # global amazon.jobs board
@@ -2176,9 +2212,19 @@ search_queries:
 #   max_jobs: 100                         # optional (default 100, max 500)
 #   enabled: true                         # random 1-2s pause between pages
 #
+# - name: Example Net-Empregos            # Portuguese general board, many employers
+#   careers_url: https://www.net-empregos.com/empregos-portugal-informatica-programacao.asp?categoria=5&zona=0  # auto-detected; a category, area or search page
+#   max_pages: 50                         # optional page cap (18 jobs/page, default 50, max 200)
+#   enabled: true                         # 1.5s pacing between pages
+#
 # - name: Example Bulldogjob              # Polish tech board, many employers
 #   careers_url: https://bulldogjob.pl/companies/jobs/s/role,devops/experienceLevel,medium/city,Remote  # auto-detected; any search URL
 #   max_pages: 5                          # optional page cap (50 jobs/page, default 25, max 100)
+#   enabled: true                         # 250ms pacing between pages
+#
+# - name: Example Jobindex                # Danish general board, many employers
+#   careers_url: https://www.jobindex.dk/jobsoegning?q=python  # auto-detected; filters as query parameters
+#   max_pages: 25                         # optional page cap (20 jobs/page, default 25, max 250)
 #   enabled: true                         # 250ms pacing between pages
 #
 # - name: The Hub                         # Nordic/EU startup board
@@ -3245,6 +3291,12 @@ tracked_companies:
     notes: "Paris / Berlin / Barcelona / Milan. SMB neobank, MLOps for AI Product roles. Moved from Lever to Ashby (qonto.com/en/careers links here)."
     enabled: true
 
+  - name: Deutsche Börse
+    careers_url: https://careers.deutsche-boerse.com/
+    provider: talents-connect
+    notes: "Frankfurt / Prague / Luxembourg. Exchange and post-trade group (Clearstream, Eurex), IT and QA roles, English postings."
+    enabled: false
+
   # -- DACH logistics / mobility --
 
   - name: Forto
@@ -3391,6 +3443,8 @@ tracked_companies:
 
   - name: Vinted
     careers_url: https://careers.vinted.com
+    scan_method: websearch
+    scan_query: 'site:careers.vinted.com/jobs'
     notes: "Vilnius LT / Berlin. C2C marketplace unicorn, data science & ML roles. Greenhouse-backed custom board."
     enabled: true
 
@@ -3838,7 +3892,8 @@ tracked_companies:
   #
   # The scanner reads LatAm job boards (Get on Board, OCC, Gupy, HiringRoom),
   # but no LatAm employer was tracked here. These companies publish through
-  # Greenhouse, Lever, Ashby and Workable, whose public zero-auth APIs the
+  # Greenhouse, Lever, Ashby, Workable, Teamtailor, SuccessFactors and
+  # Magneto365, whose public zero-auth endpoints the
   # scanner already reads. The note on each says where it actually hires, so a
   # candidate in Colombia doesn't enable a board that only posts in Brazil.
   # Left `enabled: false` like every other example.
@@ -3893,6 +3948,33 @@ tracked_companies:
     notes: "Remote LatAm + US. Financial reconciliation."
     enabled: false
 
+  - name: La Haus
+    careers_url: https://jobs.lever.co/lahaus
+    notes: "Colombia (Bogotá / Medellín). Proptech. Verified 2026-11-07: small board, 2 postings."
+    enabled: false
+
+  - name: Sofka
+    careers_url: https://oportunidades.sofka.com.co
+    provider: teamtailor
+    notes: "Colombia / Panama / Honduras. Software services and QA. Branded Teamtailor domain. Verified 2026-11-07: 37 postings."
+    enabled: false
+
+  - name: Habi
+    careers_url: https://www.magneto365.com/co/empresas/habi/empleos
+    notes: "Colombia (Bogotá / Cali). Proptech. Company page on Magneto365, mostly commercial roles. Verified 2026-11-07: 10 postings."
+    enabled: false
+
+  - name: Davivienda
+    careers_url: https://www.magneto365.com/co/empresas/davivienda/empleos
+    notes: "Colombia, several cities. Bank. Company page on Magneto365. Verified 2026-11-07: 20 postings."
+    enabled: false
+
+  - name: Bancolombia
+    careers_url: https://empleo.grupobancolombia.com/bancolombia
+    provider: successfactors
+    notes: "Colombia. Bank. Branded SuccessFactors board; /bancolombia scopes it to the bank within the Grupo Bancolombia tenant. Verified 2026-11-07: 42 postings."
+    enabled: false
+    
   # -- Cybersecurity (vendors, offensive security, bug bounty) --
   #
   # No security employer was tracked here, though a SOC analyst, pentester or

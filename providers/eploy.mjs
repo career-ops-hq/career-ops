@@ -26,6 +26,7 @@ import { intInRange } from './_config-utils.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
 
 const FEED_PATH = '/live-jobs.xml';
 const JOB_PATH_RE = /^\/vacancies\/(\d+)\/([^/?#]+)\.html\/?$/i;
@@ -157,19 +158,6 @@ function locationFromAddress(address) {
   return [...new Set([
     text(address.addressLocality), text(address.addressRegion), country,
   ].filter(Boolean))].join(', ');
-}
-
-/** @param {any} value */
-function isJobPosting(value) {
-  const type = value?.['@type'];
-  return type === 'JobPosting' || (Array.isArray(type) && type.includes('JobPosting'));
-}
-
-/** @param {any} value @returns {any[]} */
-function flattenJsonLd(value) {
-  if (Array.isArray(value)) return value.flatMap(flattenJsonLd);
-  if (!value || typeof value !== 'object') return [];
-  return [value, ...flattenJsonLd(value['@graph'])];
 }
 
 /**

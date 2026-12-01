@@ -82,13 +82,30 @@ jobs:
       - name: Force LF checkout on Windows
         if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
+      # The checkout is on D:, local NVMe. Temp and the caches default to C:,
+      # which is restored from a snapshot as the job runs, so the suites'
+      # fixture trees competed with that restore for I/O (#7909). Everything
+      # after this step writes them under RUNNER_TEMP on D: instead. A job-level
+      # env: cannot read runner.temp, hence a step.
+      - name: Keep temp and caches on the D drive on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/tmp"
+          {
+            echo "TEMP=$RUNNER_TEMP\\tmp"
+            echo "TMP=$RUNNER_TEMP\\tmp"
+            echo "npm_config_cache=$RUNNER_TEMP\\npm-cache"
+            echo "GOCACHE=$RUNNER_TEMP\\go-build"
+          } >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Test code (fork code, in a merge_group) must not find a token in .git/config.
           persist-credentials: false
       # The declared floor (lib/node-floor.mjs, package.json engines). Exact on
       # purpose: a bare '22' resolves to the newest 22.x and tests nothing.
-      # Renovate is told to leave node-version in this file alone (renovate.json);
+      # Dependabot bumps the `uses:` refs here, never `node-version:`, so nothing
+      # moves the floor but a person;
       # tests/node-floor.test.mjs fails if this drifts from NODE_MIN.
       - name: Set up the Node floor (22.13) for syntax compatibility
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -193,6 +210,22 @@ jobs:
       - name: Force LF checkout on Windows
         if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
+      # The checkout is on D:, local NVMe. Temp and the caches default to C:,
+      # which is restored from a snapshot as the job runs, so the suites'
+      # fixture trees competed with that restore for I/O (#7909). Everything
+      # after this step writes them under RUNNER_TEMP on D: instead. A job-level
+      # env: cannot read runner.temp, hence a step.
+      - name: Keep temp and caches on the D drive on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/tmp"
+          {
+            echo "TEMP=$RUNNER_TEMP\\tmp"
+            echo "TMP=$RUNNER_TEMP\\tmp"
+            echo "npm_config_cache=$RUNNER_TEMP\\npm-cache"
+            echo "GOCACHE=$RUNNER_TEMP\\go-build"
+          } >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Test code (fork code, in a merge_group) must not find a token in .git/config.
@@ -278,6 +311,22 @@ jobs:
       - name: Force LF checkout on Windows
         if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
+      # The checkout is on D:, local NVMe. Temp and the caches default to C:,
+      # which is restored from a snapshot as the job runs, so the suites'
+      # fixture trees competed with that restore for I/O (#7909). Everything
+      # after this step writes them under RUNNER_TEMP on D: instead. A job-level
+      # env: cannot read runner.temp, hence a step.
+      - name: Keep temp and caches on the D drive on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/tmp"
+          {
+            echo "TEMP=$RUNNER_TEMP\\tmp"
+            echo "TMP=$RUNNER_TEMP\\tmp"
+            echo "npm_config_cache=$RUNNER_TEMP\\npm-cache"
+            echo "GOCACHE=$RUNNER_TEMP\\go-build"
+          } >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Test code (fork code, in a merge_group) must not find a token in .git/config.
@@ -502,6 +551,12 @@ jobs:
         run: node upgrade-tests.mjs --local-edit
       - name: Local-edit canary (an inverted --force branch must go red)
         run: node upgrade-tests.mjs --local-edit-canary
+      - name: A failed later fallback batch aborts and restores the earlier writes (#3825)
+        run: node upgrade-tests.mjs --fallback-batch-failure
+      - name: A blocked restore still removes the failed path's additions (#3825)
+        run: node upgrade-tests.mjs --fallback-persistent-rewrite-blocker
+      - name: A file/directory collision is refused, earlier fallback writes restored (#7250)
+        run: node upgrade-tests.mjs --fallback-collision-refusal
 
   dependency-audit:
     name: Dependency audit

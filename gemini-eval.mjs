@@ -441,7 +441,7 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
   // still counted toward the budget once (#3950, as in openai-eval.mjs).
   jdInContext: false,
   noCompress,
-  maxTokens: 1_048_576, // gemini-2.5-flash context window
+  maxTokens: 1_048_576, // gemini-3.6-flash input token limit
 });
 
 if (contextOnly) {

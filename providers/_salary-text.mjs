@@ -6,7 +6,7 @@
 // with _ are never loaded as providers (see _registry.mjs).
 
 /**
- * Rewrite a number's separators into a form parseFloat reads correctly.
+ * Rewrite a number's separators into a form Number reads correctly.
  *
  * Both separators mean different things in different markets: Spain, Germany,
  * Italy, the Netherlands and Brazil group thousands with a period ("35.000" is
@@ -136,9 +136,9 @@ function parseChineseAmount(raw) {
   const toNum = (numStr, unit) => {
     // "2.5万" is a decimal, never period-grouped thousands.
     const n = /[万萬]/.test(unit ?? '')
-      ? (/^\d+(?:\.\d+)?$/.test(numStr) ? parseFloat(numStr) : NaN)
-      : parseFloat(canonicalizeSeparators(numStr));
-    return Number.isNaN(n) ? null : n * (unit ? ZH_UNIT[unit] : 1);
+      ? (/^\d+(?:\.\d+)?$/.test(numStr) ? Number(numStr) : NaN)
+      : Number(canonicalizeSeparators(numStr));
+    return Number.isFinite(n) ? n * (unit ? ZH_UNIT[unit] : 1) : null;
   };
   const lo = toNum(bounds[1], bounds[2] || bounds[4]); // "60-80 万": 万 applies to both
   const hi = bounds[3] === undefined ? lo : toNum(bounds[3], bounds[4] || bounds[2]);
@@ -221,9 +221,9 @@ export function parseAmount(raw) {
     .trim();
   s = stripAnnual(s);
   const toNum = (numStr, kFlag) => {
-    const n = parseFloat(canonicalizeSeparators(numStr));
+    const n = Number(canonicalizeSeparators(numStr));
     // "80k (in thousands)" names two magnitudes; neither reading is safe.
-    if (Number.isNaN(n) || (kFlag && scale !== 1)) return null;
+    if (!Number.isFinite(n) || (kFlag && scale !== 1)) return null;
     return n * (kFlag ? 1000 : scale);
   };
   const range = s.match(/^([\d.,]+)\s*(k)?\s*[-–—]\s*([\d.,]+)\s*(k)?$/i);

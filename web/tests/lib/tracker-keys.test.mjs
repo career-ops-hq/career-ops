@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { rangeKeys, selectionAfterFailedSave, trackerCommand } from "../../src/lib/tracker-keys.mjs";
+import { rangeKeys, selectionAfterFailedSave, trackerCommand, trackerCursorIndex } from "../../src/lib/tracker-keys.mjs";
+
+test("the Pipeline cursor follows an application when a status save reorders it", () => {
+  const anchor = { index: 2, key: "11" };
+  const reordered = ["10", "12", "13", "11"];
+  assert.equal(reordered[trackerCursorIndex(reordered, anchor)], "11");
+  assert.equal(trackerCursorIndex(["10", "12", "13"], { index: 3, key: "11" }), 2);
+  assert.equal(trackerCursorIndex([], anchor), -1);
+  assert.equal(trackerCursorIndex(reordered, { index: -1, key: "" }), -1);
+});
 
 test("digits set a canonical status and 7 archives as Discarded", () => {
   assert.deepEqual(trackerCommand({ key: "1" }), { name: "status", status: "Evaluated" });

@@ -12,11 +12,11 @@ Career-ops is AI-agnostic and runs on several command-line agent tools. The core
 | Antigravity CLI | `AGENTS.md` | Interactive: `agy` (then `/career-ops`). Headless: `agy -p "prompt"`. Batch: not supported by `batch/batch-runner.sh` yet, see [Antigravity CLI and batch](#antigravity-cli-and-batch) |
 | Grok Build CLI | `AGENTS.md` | Interactive: `grok` (then `/career-ops`). Headless/Batch: `grok -p "prompt"` |
 | Qwen | `AGENTS.md` | Interactive: `qwen`. Headless/Batch: `qwen -p "prompt"` |
-| Kimi | `KIMI.md` | Interactive: `kimi` |
+| Kimi Code CLI | `KIMI.md` | Interactive: `kimi`. Web read-only workers: `kimi -p "prompt"`. Batch: unsupported. See [Kimi Code CLI](#kimi-code-cli) |
 | GitHub Copilot CLI | `AGENTS.md` | Headless/Batch: `copilot -p "prompt"` |
 | Gemini | `GEMINI.md` | Legacy wrapper redirecting to `AGENTS.md` (transitioned to Antigravity CLI). |
 | Hermes Agent | `AGENTS.md` | Interactive: `hermes` (then ask for a career-ops task). Web read-only workers: `hermes chat -q "prompt" --oneshot -Q --no-restore-cwd`. Batch ranking: unsupported. |
-| Oh My Pi | `.omp/AGENTS.md` | Interactive: `omp` (then `/skill:career-ops`). Headless/Batch: `omp -p "prompt"` |
+| Oh My Pi | `.omp/AGENTS.md` | Interactive: `omp` (then `/skill:career-ops`). Headless/Batch: `omp -p "prompt"` (no evaluation, research, cover letter or CV PDF workers: see `modes/_headless.md`) |
 
 ## Antigravity CLI and batch
 
@@ -29,9 +29,17 @@ Two more things the next attempt will meet: a denied action still exits 0 (the r
 
 If `agy` later gets a permission check that covers the whole command line, [#7527](https://github.com/career-ops-hq/career-ops/issues/7527) is the place to pick this up again.
 
+## Kimi Code CLI
+
+The web UI runs Kimi Code CLI through its one-shot mode, `kimi -p "prompt"`, and adds `--output-format stream-json` when it parses the run's events. That mode never asks before a tool call: file writes and shell commands are approved automatically, and only the `deny` rules in your own Kimi `config.toml` still apply. career-ops has no verified way to pass a per-worker restriction to Kimi, so the web refuses it for any worker whose capability record has `writes: true`, and for the `pdf` worker, which must never regain Bash (#2172). It runs the other kinds with a notice that Kimi cannot be permission-restricted.
+
+The workers Kimi is allowed to run are not filesystem-sandboxed. "Read-only" describes what career-ops asks the worker to do, not something it enforces: Kimi runs with your user account's access, in the career-ops data folder, and can still write files or run shell commands if the model decides to. Before each Kimi launch, complete the **Kimi workers** checklist in `modes/_headless.md` against the configuration that run will load: Kimi 2.6.0 or later; `Bash`, `Write` and `Edit` blocked, through `[tools] disabled` or `deny` rules in `[[permission.rules]]`; every MCP tool unable to run, with stdio servers set to `"enabled": false`; and no hook configured, since any `[[hooks]]` entry fails the check. The web UI does not run this check for you. If you cannot complete it, or any part fails, run that worker from the web UI with Claude Code, or in an interactive `kimi` session you are watching.
+
+The official installer puts the binary in `~/.kimi-code/bin` (`%USERPROFILE%\.kimi-code\bin` on Windows); career-ops looks there as well as on `PATH`. `batch/batch-runner.sh` does not support Kimi.
+
 ## Hermes Agent
 
-Hermes runs the same pipeline as every other CLI here. Trust the checkout once with `hermes skills trust` before interactive use. The web UI uses Hermes's one-shot mode (`hermes chat -q ... --oneshot -Q --no-restore-cwd`) only for explicitly non-writing workers; evaluation and portal-repair workers reject it because no verified Hermes permission adapter exists. Batch ranking does not support Hermes. Hermes project-context scanning still applies; see [`docs/HERMES.md`](HERMES.md) for its rules and limitations.
+Trust the checkout once with `hermes skills trust` before interactive use. The web UI uses Hermes's one-shot mode for evaluation, research, CV drafting, and cover-letter drafting. The web backend saves evaluation reports. Workers inherit the tools and approvals configured in Hermes because career-ops has no verified per-worker permission adapter. The web UI rejects Hermes for portal repair, and batch ranking does not support it. See [the Hermes guide](HERMES.md#headless-workers) for invocation and project-context details.
 
 ## Pi
 
@@ -66,5 +74,5 @@ Oh My Pi discovers `.agents/skills/career-ops/SKILL.md` automatically via its `a
 ```bash
 cd career-ops
 omp                                          # interactive
-omp -p "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"
+omp -p "Summarize my career-ops tracker"
 ```
