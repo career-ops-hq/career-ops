@@ -101,6 +101,69 @@ const AGGREGATOR_SUPPLEMENT = [
   'nodesk.co',          // multi-employer remote board, board-controlled URLs; providers/nodesk.mjs
   'themuse.com',        // multi-employer board, board-controlled URLs; providers/themuse.mjs
   'echojobs.io',        // multi-employer board; providers/echojobs.mjs is retired (#2976), so historical rows only
+  // Job boards and search sites that list many employers' jobs under their own URLs.
+  // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
+  'builtinchicago.org',   // board (Built In city site)
+  'builtinnyc.com',       // board (Built In city site)
+  'builtinseattle.com',   // board (Built In city site)
+  'builtincharlotte.com', // board (Built In city site)
+  'builtinlondon.uk',     // board (Built In city site)
+  'builtinbristol.uk',    // board (Built In city site)
+  'jobs.recruiter.com',   // board
+  'jobs.net',             // board (DirectEmployers network)
+  'dejobs.org',           // board (DirectEmployers network)
+  'jobgether.com',        // board, lists jobs for partner employers it does not name
+  'tealhq.com',           // board
+  'jobs.chicagobusiness.com', // board
+  'startup.jobs',         // board
+  'mediabistro.com',      // board
+  'jobs.nodegree.com',    // board
+  'ziprecruiter.ie',      // board (regional ZipRecruiter)
+  'simplyhired.ie',       // board (regional SimplyHired)
+  'resumegeni.com',       // board
+  'findroles.com',        // board
+  'app.welcometothejungle.com', // board
+  'aijobs.net',           // board
+  'aijobs.app',           // board
+  'voiceaispace.com',     // board
+  'theladders.com',       // board
+  'resuminder.com',       // board
+  'itviec.com',           // board
+  'itjobswatch.co.uk',    // board
+  'flexjobs.com',         // board
+  'career.com',           // board
+  'tryapplynow.com',      // board
+  'simplify.jobs',        // board
+  'remotestack.in',       // board
+  'pnet.co.za',           // board
+  'legalalphabet.com',    // board
+  'hirebase.org',         // board
+  'founditgulf.com',      // board
+  'found.dev',            // board
+  'expertini.work',       // board (regional Expertini)
+  'careerjet.co.in',      // board (regional Careerjet)
+  'jobsora.com',          // board
+  'thejob.dev',           // board
+  'talentmate.com',       // board
+  'jobera.com',           // board
+  'efinancialcareers.com', // board
+  'careerbeacon.com',     // board
+  'ai-governance-jobs.com', // board
+  'source-mate.jobboardly.com', // board (a Jobboardly-hosted board)
+  // Public job banks run by a state.
+  'illinoisjoblink.illinois.gov', // job bank
+  'joblink.delaware.gov', // job bank
+  // Venture-capital portfolio boards.
+  'jobs.airtree.vc',      // portfolio board
+  'jobs.dawncapital.com', // portfolio board
+  'jobs.sapphireventures.com', // portfolio board
+  'jobs.accel.com',       // portfolio board
+  'jobs.foundationcapital.com', // portfolio board
+  'jobs.dcg.co',          // portfolio board
+  // Association boards.
+  'careers.acams.org',    // association board
+  'jobs.garp.org',        // association board
+  'jobs.hiringourheroes.org', // association board
 ];
 
 /** Path to the shared scraper list, overridable the same way scan.mjs allows. */
