@@ -51,8 +51,8 @@ try {
     const { loadProviders, resolveProvider } = await import(pathToFileURL(join(ROOT, 'providers', '_registry.mjs')).href);
     const providers = await loadProviders(join(ROOT, 'providers'));
     const url = 'https://careers.epam.com/en/jobs/germany';
-    const viaUrl = resolveProvider({ name: 'EPAM', careers_url: url, scan_method: 'websearch' }, providers);
-    const viaId = resolveProvider({ name: 'EPAM', careers_url: url, provider: 'epam' }, providers);
+    const viaUrl = resolveProvider({ name: 'Acme', careers_url: url, scan_method: 'websearch' }, providers);
+    const viaId = resolveProvider({ name: 'Acme', careers_url: url, provider: 'epam' }, providers);
     if (viaUrl?.provider?.id !== 'epam' && viaId?.provider?.id === 'epam') pass('epam is selected by provider: epam and never claimed by the careers.epam.com URL alone');
     else fail(`epam registry resolution: url -> ${JSON.stringify(viaUrl)}, provider -> ${viaId?.provider?.id}`);
   }
@@ -334,6 +334,13 @@ try {
     markOfferSeen(first, seen);
     if (isOfferSeen(moved, seen)) pass('epam: the same posting under another site locale URL is already seen');
     else fail('epam: same uid at a second URL should be one listing');
+    // Control: without listingIdentity the URL dedup alone treats the second URL as new.
+    const { listingIdentity: _id, ...bareFirst } = first;
+    const { listingIdentity: _id2, ...bareMoved } = moved;
+    const urlOnly = new Set();
+    markOfferSeen(bareFirst, urlOnly);
+    if (!isOfferSeen(bareMoved, urlOnly)) pass('epam: the second URL is new to URL dedup alone, so the identity is what matches it');
+    else fail('epam: the second URL is already deduped by URL; the identity test proves nothing');
   }
 } catch (err) {
   fail(`epam test crashed: ${err.stack || err.message}`);
