@@ -947,7 +947,7 @@ if (isMainModule(import.meta.url)) {
           console.log(`    tailored CV titles:  ${a.tailoredTitles.map(t => `"${t}"`).join(', ')}`);
         }
       }
-      for (const a of attribution) console.log(`\n❌ Moved to another employer: ${a.detail}`);
+      for (const a of attribution) console.log(`\n❌ ${a.type === 'metric' ? 'Metric paired with another outcome' : 'Moved to another employer'}: ${a.detail}`);
       if (variantName) for (const e of result.unmatchedTailored) console.log(`\n❌ Not in cv.md: ${e.company} (${e.dates})`);
       else if (result.unmatchedTailored.length > 0) {
         console.log(`\n  (${result.unmatchedTailored.length} tailored entr${result.unmatchedTailored.length === 1 ? 'y has' : 'ies have'} no matching {company, dates} in cv.md — not checked)`);

@@ -604,3 +604,44 @@ test('a metric does not borrow a word across "with" in its own bullet (#6792)', 
   assert.equal(attributionProblems(cv.replace('- Reduced latency by 30% with costs held steady', '- Reduced costs by 30%'), cv).length, 1);
   assert.deepEqual(attributionProblems(cv.replace('- Reduced latency by 30% with costs held steady', '- Reduced latency by 30%'), cv), []);
 });
+
+test('metrics swapped between outcomes under the same employer are a metric problem (#6792)', () => {
+  const cv = twoJobs('Reduced latency by 30% and costs by 40%', 'Built APIs in Python');
+  const p = attributionProblems(cv.replace('- Reduced latency by 30% and costs by 40%', '- Reduced latency by 40% and costs by 30%'), cv);
+  assert.equal(p.length, 1);
+  assert.equal(p[0].type, 'metric');
+  assert.match(p[0].detail, /Acme Corp \(2020-2024\): "reduced latency by 40% and costs by 30%" pairs a figure with a different outcome than cv\.md/);
+});
+
+test('rewording that keeps each metric with its outcome is not a metric problem (#6792)', () => {
+  for (const [o, v] of [
+    ['Reduced latency by 30% and costs by 40%', 'Cut latency by 30% and costs by 40%'],
+    ['Saved 40% of cloud spend', 'Saved cloud spend: 40% lower'],
+    ['Improved conversion 12% across checkout', '12% conversion uplift'],
+    ['Grew $2.5M ARR in two years', 'Grew ARR of $2.5M'],
+    ['Reduced latency by 30% and costs by 40%', 'Reduced costs by 40%'],
+  ]) {
+    const cv = twoJobs(o, 'Built APIs in Python');
+    assert.deepEqual(attributionProblems(cv.replace(`- ${o}`, `- ${v}`), cv), [], v);
+  }
+});
+
+test('a single figure reworded or a dropped year is not a metric problem (#6792)', () => {
+  for (const [o, v] of [['Shipped builds 40% faster', '40% reduction in build time'], ['Saved $2M migrating billing to AWS in 2021', 'Saved $2M migrating billing to AWS']]) {
+    const cv = twoJobs(o, 'Built APIs in Python');
+    assert.deepEqual(attributionProblems(cv.replace(`- ${o}`, `- ${v}`), cv), [], v);
+  }
+});
+
+test('an outcome swap joined by "as", "after" or "so" is an attribution problem (#6792)', () => {
+  for (const j of ['as', 'after', 'so']) {
+    const cv = twoJobs(`Reduced latency by 30% ${j} costs fell`, 'Reduced costs by 30% overall');
+    assert.equal(attributionProblems(cv.replace(`- Reduced latency by 30% ${j} costs fell`, `- Reduced costs by 30% ${j} latency fell`), cv).length, 1, j);
+    assert.deepEqual(attributionProblems(cv, cv), [], j);
+  }
+});
+
+test('a number-first own bullet reworded verb-first is not moved (#6792)', () => {
+  const cv = twoJobs('30% of tickets resolved in week one', 'Resolved 30% of invoices in week one');
+  assert.deepEqual(attributionProblems(cv.replace('- 30% of tickets resolved in week one', '- Resolved 30% of tickets in week one'), cv), []);
+});
