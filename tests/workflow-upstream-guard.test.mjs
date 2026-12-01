@@ -24,7 +24,7 @@ import { ROOT } from './helpers.mjs';
 const DIR = join(ROOT, '.github/workflows');
 const GUARD = "github.repository == 'career-ops-hq/career-ops'";
 const EXEMPT = new Set(['codeql.yml']);
-const ALWAYS_GUARDED = new Set(['release.yml']);
+const ALWAYS_GUARDED = new Set(['release.yml', 'sbom.yml', 'manifesto-guestbook.yml']);
 
 const workflows = readdirSync(DIR)
   .filter((f) => f.endsWith('.yml') || f.endsWith('.yaml'))
