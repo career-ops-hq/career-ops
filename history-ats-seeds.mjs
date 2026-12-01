@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'fs';
 import path from 'path';
 import { atsVendorOf } from './ats-vendor.mjs';
-import { parseScanHistoryLine } from './lib/scan-history-columns.mjs';
+import { forEachScanHistoryLine, forEachScanHistoryTextLine, scanHistoryCell } from './lib/scan-history-columns.mjs';
 import { detectColumns, extractCellUrl, isHeaderRow, isSeparatorRow, linkedReportNumbers, reportUrlForNumbers as reportUrlFromReports } from './tracker-parse.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { hireHiveTenantOf } from './providers/hirehive.mjs';
@@ -213,14 +213,20 @@ export function parseTrackerAtsSeeds(text, { reportsRoot } = {}) {
 export function parseScanHistoryAtsSeeds(text) {
   if (typeof text !== 'string' || !text) return [];
   const seeds = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const row = parseScanHistoryLine(line);
-    if (row.url.trim().toLowerCase() === 'url') continue;
-    const seed = seedOf(row.company, row.url, 'scan-history');
-    if (seed) seeds.push(seed);
-  }
+  eachScanHistorySeed((fn) => forEachScanHistoryTextLine(text, fn), (seed) => seeds.push(seed));
   return seeds;
+}
+
+// The seed of each history line, in file order. Reads the two cells it needs
+// without parsing the rest of the row.
+function eachScanHistorySeed(eachLine, onSeed) {
+  eachLine((line) => {
+    if (!line.trim()) return;
+    const url = scanHistoryCell(line, 'url');
+    if (url.trim().toLowerCase() === 'url') return;
+    const seed = seedOf(scanHistoryCell(line, 'company'), url, 'scan-history');
+    if (seed) onSeed(seed);
+  });
 }
 
 function readIfPresent(file) {
@@ -238,14 +244,17 @@ export function loadHistoryAtsSeeds({
   scanHistoryPath = process.env.CAREER_OPS_SCAN_HISTORY || path.join(dataRoot, 'data/scan-history.tsv'),
 } = {}) {
   const reportsRoot = path.join(resolveWorkspaceRoot(trackerPath), 'reports');
-  const combined = [
-    ...parseTrackerAtsSeeds(readIfPresent(trackerPath), { reportsRoot }),
-    ...parseScanHistoryAtsSeeds(readIfPresent(scanHistoryPath)),
-  ];
   const unique = new Map();
-  for (const seed of combined) {
+  const keep = (seed) => {
     const key = `${seed.vendor}\t${seed.careersUrl}`;
     if (!unique.has(key)) unique.set(key, seed);
-  }
+  };
+  for (const seed of parseTrackerAtsSeeds(readIfPresent(trackerPath), { reportsRoot })) keep(seed);
+  // Streamed and deduplicated as it is read: the history can hold millions of
+  // rows, and the old whole-file read plus a seed per row cost gigabytes. An
+  // unreadable history gives no seed, as readIfPresent's '' did.
+  try {
+    eachScanHistorySeed((fn) => forEachScanHistoryLine(scanHistoryPath, fn), keep);
+  } catch { /* no history seeds */ }
   return [...unique.values()];
 }
