@@ -750,10 +750,13 @@ function cmdRemove(args) {
   // data-root local-plugin leftover that remove may finish cleaning up.
   let id = resolved.manifest?.id;
   if (!id) {
-    const leftover = path.join(DATA_ROOT, 'plugins.local', token);
-    const hiddenLeftover = path.join(DATA_ROOT, 'plugins.local', `.removing-${token}`);
-    if ((existsSync(leftover) && statSync(leftover).isDirectory()) || (existsSync(hiddenLeftover) && statSync(hiddenLeftover).isDirectory())) {
-      id = token;
+    const regId = findInRegistry(ROOT, token)?.id;
+    const candidates = [token];
+    if (typeof regId === 'string' && regId !== token && ID_RE.test(regId)) candidates.push(regId);
+    const isDir = (p) => existsSync(p) && statSync(p).isDirectory();
+    const found = candidates.find((c) => isDir(path.join(DATA_ROOT, 'plugins.local', c)) || isDir(path.join(DATA_ROOT, 'plugins.local', `.removing-${c}`)));
+    if (found) {
+      id = found;
     } else {
       console.error(resolved.message);
       process.exit(1);

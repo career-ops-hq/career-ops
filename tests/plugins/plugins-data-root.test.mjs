@@ -682,6 +682,38 @@ test('remove retries a partial delete that took manifest.json before failing', (
   }
 });
 
+
+test('remove retry finds the leftover when addressed by registry name', () => {
+  const { dataRoot, checkout, run, cleanup } = cliFixture('remove-partial');
+  try {
+    writeFileSync(join(checkout, 'plugins-registry.json'), JSON.stringify({ registryVersion: 1, plugins: [{ id: 'partial-reg', name: 'career-ops-plugin-partial-reg' }] }));
+    const { dir } = writePlugin(join(dataRoot, 'plugins.local'), 'partial-reg');
+    const hidden = join(dataRoot, 'plugins.local', '.removing-partial-reg');
+    const tree = hashPluginTree(dir);
+    writeLockEntry(dataRoot, 'partial-reg', {
+      source: 'local', version: '1.0.0', integrity: tree.integrity, files: tree.files,
+      consent: { allowedHosts: ['api.example.com'], requiredEnv: [], acceptedAt: '2026-01-01T00:00:00.000Z' },
+    });
+
+    // Node's recursive delete removes children one by one, so a failure can
+    // land after manifest.json is already gone. Stand that state up directly:
+    // the leftover folder has no manifest to resolve on the retry.
+    rmSync(join(dir, 'manifest.json'));
+    const failed = run(['remove', 'partial-reg'], { FAIL_FOLDER_DELETE: '1' });
+    assert.ok(exitedNonZero(failed), describeSpawn(failed, 'remove with a failing folder delete'));
+    assert.equal(existsSync(hidden), true, 'the leftover folder must survive');
+    assert.equal(existsSync(join(hidden, 'manifest.json')), false, 'the manifest is gone, as in a partial delete');
+
+    const retried = run(['remove', 'career-ops-plugin-partial-reg']);
+      assert.equal(retried.status, 0, describeSpawn(retried, 'remove retry without a manifest'));
+    assert.equal(existsSync(hidden), false, 'the retry must finish the cleanup');
+    assert.equal(existsSync(dir), false);
+    assert.equal(readLock(dataRoot).plugins['partial-reg'], undefined);
+  } finally {
+    cleanup();
+  }
+});
+
 test('remove clears a hidden folder left by an earlier attempt and still removes the live one', () => {
   const { dataRoot, run, cleanup } = cliFixture('remove-stale-hidden');
   try {
