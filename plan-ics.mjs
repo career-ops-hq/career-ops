@@ -23,7 +23,8 @@
  * Every time, the interview's included, is a wall-clock time in the plan's zone:
  * --tz, else config/profile.yml location.timezone, else the machine zone (the
  * same order as ics-interview.mjs). A time the zone skips when the clocks go
- * forward is reported as a problem. Times are written as UTC, so no VTIMEZONE
+ * forward is reported as a problem; one it repeats when they go back is read as
+ * its first occurrence, with a warning. Times are written as UTC, so no VTIMEZONE
  * block is needed. Each event's UID is
  * built from the company, role and block number, so importing a rebuilt plan
  * updates the same events instead of adding copies.
@@ -120,6 +121,15 @@ export function planEvents(plan, zone) {
     if (back.date !== `${wall.y}-${pad(wall.mo)}-${pad(wall.d)}` || bh % 24 !== wall.h || bmi !== wall.mi) {
       problems.push(`${where}: ${JSON.stringify(item.start)} does not exist in ${zone}: the clocks go forward over it. Pick a time outside that gap`);
       return null;
+    }
+    // A time the zone repeats when the clocks go back is read as its first
+    // occurrence. Said, because an invite may mean the second one.
+    const sameWall = (ms) => {
+      const later = formatInZone(ms, zone);
+      return later.date === back.date && later.time === back.time;
+    };
+    if (sameWall(startMs + 30 * 60000) || sameWall(startMs + 60 * 60000)) {
+      warnings.push(`${where}: ${JSON.stringify(item.start)} happens twice in ${zone} (the clocks go back); it is read as the first one`);
     }
     return { startMs, endMs: startMs + minutes * 60000 };
   };

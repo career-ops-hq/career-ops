@@ -1576,7 +1576,7 @@ node plan-ics.mjs - --tz Europe/Lisbon < plan.json          # print to stdout
 - A relative `--out` is resolved against the data root, and a missing folder is created. A file that cannot be written stops it with a message (exit `1`).
 - Each event's UID comes from the company, role (slugs plus a digest of the exact pair) and block number: importing a rebuilt plan updates the same events. A rebuilt plan with fewer blocks leaves the extra old ones in the calendar.
 - `interview` is optional; when given it becomes its own event, and a block ending after it starts is warned about, as are overlapping blocks.
-- An impossible time, a time the zone skips when the clocks go forward (02:30 on the night New York moves to summer time, say), a length outside 1 to 1440 minutes or a missing title stops it with every problem listed. A time the zone repeats when the clocks go back is read as its first occurrence.
+- An impossible time, a time the zone skips when the clocks go forward (02:30 on the night New York moves to summer time, say), a length outside 1 to 1440 minutes or a missing title stops it with every problem listed. A time the zone repeats when the clocks go back is read as its first occurrence, with a warning: an interview meant for the second one is better added from the invite.
 
 **Exit codes:** `0` written, `1` unreadable or invalid plan, or an `--out` that cannot be written, `2` bad arguments. Zero LLM, zero network.
 

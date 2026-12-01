@@ -108,6 +108,19 @@ test('a time the clocks skip is reported, not moved an hour later', () => {
   assert.equal(new Date(planEvents({ company: 'A', role: 'B', blocks: [{ start: '2027-11-07T01:30', minutes: 30, title: 'T' }] }, 'America/New_York').events[0].startMs).toISOString(), '2027-11-07T05:30:00.000Z');
 });
 
+test('a time the clocks repeat is read as its first occurrence, with a warning', () => {
+  const plan = { company: 'A', role: 'B', blocks: [{ start: '2027-11-06T09:00', minutes: 30, title: 'T' }], interview: { start: '2027-11-07T01:30', minutes: 60 } };
+  const { events, warnings } = planEvents(plan, 'America/New_York');
+  assert.equal(new Date(events.at(-1).startMs).toISOString(), '2027-11-07T05:30:00.000Z');
+  assert.deepEqual(warnings, ['interview: "2027-11-07T01:30" happens twice in America/New_York (the clocks go back); it is read as the first one']);
+  // Lord Howe goes back 30 minutes: 01:30-01:59 repeat, 02:00 does not.
+  const at = (start) => planEvents({ company: 'A', role: 'B', blocks: [{ start, minutes: 30, title: 'T' }] }, 'Australia/Lord_Howe').warnings;
+  assert.equal(at('2027-04-04T01:45').length, 1);
+  assert.deepEqual(at('2027-04-04T02:00'), []);
+  assert.deepEqual(at('2027-04-04T01:29'), []);
+  assert.deepEqual(planEvents(PLAN, 'America/New_York').warnings, []);
+});
+
 test('overlapping blocks and a block running into the interview are warned about', () => {
   const plan = {
     ...PLAN,
