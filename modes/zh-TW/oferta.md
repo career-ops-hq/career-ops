@@ -2,6 +2,24 @@
 
 當求職者輸入職缺描述（JD 文字或 URL 連結）時，**一律**輸出以下七個維度的深度評估結果（A–F 評估 ＋ G 真實性）：
 
+## 維度 A 之前的關卡
+
+依 `modes/oferta.md` 中的原文套用以下各節，全部在維度 A 之前執行。在那裡停下的關卡，在這裡也停下。
+
+- **Liveness gate**：求職者貼的是 URL 時，先確認職缺仍然有效（LinkedIn 連結先套用 AGENTS.md → **LinkedIn JD loading guard**）。已關閉的職缺在此停止；讀不到內容的頁面是「未確認」，不是「已關閉」。
+- **Blacklist gate**：若存在 `data/blacklist.md`，比對公司與職缺 URL。命中時停下，向求職者出示其本人記錄的決定，詢問是否仍要評估。黑名單絕不改變任何分數。
+- **Dealbreaker gate**：把 JD 與求職者本人的硬性規則比對（`config/profile.yml` → `dealbreakers` 與 `compensation.minimum`、`modes/_profile.md`、`modes/_custom.md`）。命中需要同時有一條硬性規則，和一句直接陳述違反事實的 JD 原文；推斷出的事實不算命中，未寫明的薪資也絕不構成違反薪資底線。互動式工作階段中停下，引用規則與 JD 原文，並詢問「這違反你的規則：{規則}。仍要評估嗎？」。Headless 執行時不提問：依 `modes/oferta.md` 寫入 SKIP 列與 `needs_confirmation` 行（保持英文）。
+- **Agency confirmation gate**：JD 暗示有仲介或獵頭居中（「我們的客戶」、仲介網域、未寫明雇主）時，先詢問職缺來自哪家仲介，等到明確回答後才寫入 tracker、報告或履歷。依 `modes/_shared.md` → **Agency confirmation handoff** 處理。
+
+## GitHub 證據新鮮度檢查
+
+各道關卡之後、維度 A 之前，執行一次 `node evidence-freshness.mjs`（`modes/oferta.md` → **GitHub evidence freshness**）。它只讀取、需主動開啟：`config/profile.yml` 沒有 `evidence_freshness.enabled: true` 時，它輸出 `disabled`，不發出任何呼叫。批次 worker 不執行它，只讀取 runner 提供的結果（`batch/batch-prompt.md` → Step 1.7）。
+
+- **`"stale": true`** → 把腳本輸出的英文 `notice` 翻譯成 `language.output`，作為回覆的第一行，接著用 `language.output` 寫出「要不要先執行 `expand`，再重新評估？」的對應說法；不等回答，繼續評估。無人值守執行時不要提問。
+- **其他任何結果** → 什麼都不說，繼續。
+- 絕不從這裡執行 `expand` 或 `github-evidence.mjs`，也絕不因為這項檢查更動任何分數、維度或決定。
+- 寫進報告：Machine Summary 的 `evidence_freshness` 欄位；僅在 stale 時，在報告標頭加上 `**GitHub evidence:**` 一行，內容為翻譯後的 `notice`。腳本無法執行時，記為 `not_evaluated` 並繼續。
+
 ## 步驟 0 — 職缺原型辨識
 
 將該職缺歸類為 6 種原型之一（參見 `_shared.md`）。若為混合型，標明最接近的 2 種。這會決定：
@@ -265,6 +283,7 @@
 **決定:** {應徵 | 考慮 | 先調查 | 略過}
 **Legitimacy:** {高信心 | 審慎推進 | 疑似虛假}
 **PDF:** {CV 產生狀態，如 ❌ 或 ✅}
+**GitHub evidence:** {檢查輸出的 `notice`，譯成 `language.output`；僅在 stale 時有這一行}
 
 {`## 結論 (lead)` 的那一句，逐字複製}
 

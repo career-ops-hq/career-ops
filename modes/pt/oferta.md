@@ -37,9 +37,28 @@ Se `data/blacklist.md` existir, verifique tanto a empresa da vaga quanto a URL d
 2. Aguarde uma resposta explícita — nunca recuse silenciosamente, nunca prossiga silenciosamente. A decisão do candidato sempre prevalece (mesmo espírito HITL da regra score < 4.0): um sim explícito executa a avaliação A-H completa normalmente (anote a sobrescrita nas notas do report); qualquer outra resposta para aqui sem avaliação, report ou currículo.
 3. Sem match, ou sem `data/blacklist.md` → prossiga. Uma entrada na blacklist nunca altera qualquer pontuação em lugar nenhum — é um gate, não um sinal.
 
+## Dealbreaker gate
+
+Antes do Bloco A, confira o JD contra as regras duras do próprio candidato (`config/profile.yml` → `dealbreakers` e `compensation.minimum`, `modes/_profile.md`, `modes/_custom.md`), conforme `modes/oferta.md` → **Dealbreaker gate**. Uma preferência com peso (por exemplo "5 days on site: 3.0") não é regra dura: pontue no Bloco A como de costume.
+
+Um hit exige uma regra dura e uma frase do JD que afirme o fato que a quebra; um fato inferido não é hit. Um salário ausente nunca quebra um piso, e uma faixa salarial publicada quebra `compensation.minimum` só quando o topo fica abaixo do mínimo na mesma moeda e período.
+
+1. Em um hit, **pare antes do Bloco A**: sem pesquisa, sem report nem currículo. Em sessão interativa, sem linha de tracker: cite cada regra quebrada e a frase do JD que a quebra, e pergunte "Isto quebra sua regra: {regra}. Avalio mesmo assim?". Em uma execução headless, não pergunte: escreva a linha SKIP e termine com a linha `needs_confirmation` exatamente como `modes/oferta.md` descreve (em inglês).
+2. Um sim explícito, ou uma nova execução que diga "evaluate anyway", roda a avaliação completa; registre a exceção no report.
+3. Sem hit, ou sem regras duras → prossiga.
+
 ## Agency confirmation gate (#1596, #4359)
 
 Antes do Bloco A ou de qualquer escrita de tracker, report ou currículo, se o JD sugerir um intermediário de agência/recrutador ("nosso cliente", domínio de agência, nenhum empregador nomeado), pergunte por qual agência esta vaga veio e aguarde uma resposta explícita. Siga `modes/_shared.md` → **Agency confirmation handoff**: um worker delegado/headless retorna `needs_confirmation` com a identidade da vaga, evidência e pergunta, então para sem artefatos. O parent pergunta e retoma apenas com a resposta explícita do usuário para esta vaga. Nunca escreva `Empresa: ?` / Via primeiro e busque confirmação depois. Após confirmação, mantenha `?` para empregador desconhecido e a agência confirmada em Via.
+
+## GitHub evidence freshness
+
+Depois dos gates e antes do Bloco A, rode uma vez `node evidence-freshness.mjs` (`modes/oferta.md` → **GitHub evidence freshness**). Um worker de batch não roda o script: lê o resultado do runner (`batch/batch-prompt.md` → Step 1.7). É somente leitura e opt-in: sem `evidence_freshness.enabled: true` em `config/profile.yml`, imprime `disabled` e não faz nenhuma chamada.
+
+- **`"stale": true`** → traduza a `notice` do script (em inglês) para `language.output` e use-a como primeira linha da resposta, seguida do equivalente a "Rodo o `expand` e reavalio?" em `language.output`; continue a avaliação sem esperar. Em uma execução não assistida, não pergunte.
+- **Qualquer outro resultado** → não diga nada e continue.
+- Nunca rode `expand` nem `github-evidence.mjs` daqui, e nunca altere uma pontuação, um bloco ou uma decisão por causa dessa verificação.
+- Registre no report: campo `evidence_freshness` do Machine Summary e, só quando stale, a linha de cabeçalho `**GitHub evidence:**` com a `notice` traduzida. Se o script não puder rodar, registre `not_evaluated` e continue.
 
 ## Orçamento de Pesquisa Limitado
 
@@ -671,6 +690,7 @@ Salvar avaliação completa em `reports/{###}-{company-slug}-{YYYY-MM-DD}.md`.
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **PDF:** {caminho ou pendente}
+**GitHub evidence:** {a `notice` da verificação, traduzida para `language.output`; esta linha só quando stale}
 
 {a frase de candidatar ou não, copiada palavra por palavra}
 

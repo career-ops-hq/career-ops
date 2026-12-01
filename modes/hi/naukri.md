@@ -9,6 +9,7 @@
 यह file Indian market की layer है: vocabulary, market checks और report template। Procedure वही canonical है जो `modes/oferta.md` में है। Block A से पहले वह file पढ़ें और ये sections वैसे ही लागू करें जैसे वहाँ लिखे हैं:
 
 - **Unattended runs**, **Liveness gate** (LinkedIn URL के लिए पहले AGENTS.md → **LinkedIn JD loading guard**), **Local public facts reuse**, **Blacklist gate**, **Dealbreaker gate** और **Agency confirmation gate** — सभी Block A से पहले। जो gate रुकता है, वह यहाँ भी रुकता है।
+- **GitHub evidence freshness**: gates के बाद और Block A से पहले `node evidence-freshness.mjs` एक बार चलाएँ। Batch worker इसे नहीं चलाता, वह runner का नतीजा पढ़ता है (`batch/batch-prompt.md` → Step 1.7)। `"stale": true` हो तो script का English `notice` `language.output` में अनुवाद करके जवाब की पहली पंक्ति बनाएँ, उसके बाद `language.output` में "`expand` चलाकर फिर से evaluate करूँ?" का समकक्ष जोड़ें, और रुके बिना evaluation जारी रखें (unattended run में न पूछें)। किसी भी दूसरे नतीजे पर कुछ न कहें। यहाँ से कभी `expand` या `github-evidence.mjs` न चलाएँ, और इस check की वजह से कभी कोई score, block या decision न बदलें। नतीजा Machine Summary के `evidence_freshness` field में लिखें; सिर्फ़ stale होने पर report header में `**GitHub evidence:**` पंक्ति जोड़ें।
 - **Bounded Research Budget**: Block D और G मिलाकर अधिकतम 5 WebSearch queries, कोई `deep` नहीं, कोई subagent नहीं।
 - Step 0 और Blocks A-G के detailed rules (हर block में नीचे बताए गए), **Verdict (lead)**, **Risk Summary**, **Cover Letter Draft** और **Post-evaluation**।
 
@@ -188,7 +189,7 @@ Report save करने और tracker में record करने के ब
 - `{YYYY-MM-DD}` = आज की date
 - Agency के ज़रिए, बिना ज्ञात employer के (#1596): slug `confidential-{agency-slug}`। Employer बाद में पता चलने पर भी file का नाम कभी नहीं बदलता।
 
-Header के field names (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`) और `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` और `## Job Description (archived verbatim)` English में ही रहते हैं: scripts और web view उन्हें नाम से पढ़ते हैं।
+Header के field names (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`, `GitHub evidence`) और `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` और `## Job Description (archived verbatim)` English में ही रहते हैं: scripts और web view उन्हें नाम से पढ़ते हैं।
 
 **Report format:**
 
@@ -204,6 +205,7 @@ Header के field names (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `P
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **PDF:** {path या pending}
+**GitHub evidence:** {check का `notice`, `language.output` में अनुवादित; यह पंक्ति सिर्फ़ stale होने पर}
 
 {आवेदन वाला वाक्य, ज्यों का त्यों}
 

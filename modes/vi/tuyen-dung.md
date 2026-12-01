@@ -29,9 +29,28 @@ Nếu có file `data/blacklist.md`, đối chiếu cả công ty lẫn URL của
 2. Chờ câu trả lời tường minh: không từ chối trong im lặng, cũng không tiếp tục trong im lặng. Quyết định của ứng viên luôn có trọng lượng hơn: "có" rõ ràng thì chạy đầy đủ A-G như bình thường (ghi nhận việc bỏ qua vào ghi chú báo cáo); mọi câu trả lời khác thì dừng, không đánh giá, không báo cáo, không CV.
 3. Không khớp hoặc không có `data/blacklist.md` thì tiếp tục. Việc có trong danh sách đen không bao giờ thay đổi điểm: đó là cổng, không phải tín hiệu.
 
+## Cổng dealbreaker (Dealbreaker gate)
+
+Trước Block A, đối chiếu JD với các quy tắc cứng của chính ứng viên (`config/profile.yml` → `dealbreakers` và `compensation.minimum`, `modes/_profile.md`, `modes/_custom.md`), theo `modes/oferta.md` → **Dealbreaker gate**. Một sở thích có trọng số (ví dụ "5 days on site: 3.0") không phải quy tắc cứng: chấm điểm nó ở Block A như bình thường.
+
+Một lần khớp cần có một quy tắc cứng và một câu trong JD nêu rõ sự thật vi phạm quy tắc đó; sự thật suy ra không tính là khớp. Lương không được nêu không bao giờ vi phạm mức sàn, và một khoảng lương được nêu chỉ vi phạm `compensation.minimum` khi mức trên của nó thấp hơn mức tối thiểu, cùng loại tiền và cùng kỳ.
+
+1. Khi khớp, **dừng trước Block A**: không nghiên cứu, không viết báo cáo hay CV. Trong phiên tương tác, cũng không ghi dòng tracker: trích từng quy tắc bị vi phạm và câu JD vi phạm nó, rồi hỏi "Tin này vi phạm quy tắc của bạn: {quy tắc}. Vẫn đánh giá chứ?". Trong lần chạy headless, không hỏi: ghi dòng SKIP và kết thúc bằng dòng `needs_confirmation` đúng như `modes/oferta.md` mô tả (giữ tiếng Anh).
+2. Một câu "có" rõ ràng, hoặc lần chạy lại có ghi "evaluate anyway", sẽ chạy đánh giá đầy đủ; ghi chú ngoại lệ này trong báo cáo.
+3. Không khớp, hoặc không có quy tắc cứng → tiếp tục.
+
 ## Cổng xác nhận agency (#1596, #4359)
 
 Trước Block A hoặc bất kỳ thao tác ghi tracker, báo cáo hay CV nào, nếu JD gợi ý có trung gian agency/recruiter ("our client", domain agency, không nêu nhà tuyển dụng), hỏi tin đến từ agency nào và chờ câu trả lời tường minh. Theo `modes/_shared.md` → **Agency confirmation handoff**: worker ủy quyền/headless trả `needs_confirmation` kèm danh tính tin, bằng chứng và câu hỏi, rồi dừng không tạo artifact. Bên cha chỉ tiếp tục với câu trả lời tường minh của người dùng cho đúng tin này. Không bao giờ ghi `Company: ?` / Via trước rồi mới xin xác nhận. Sau khi xác nhận, giữ `?` cho nhà tuyển dụng chưa rõ và agency đã xác nhận ở Via.
+
+## Độ mới của bằng chứng GitHub
+
+Sau các cổng và trước Block A, chạy `node evidence-freshness.mjs` một lần (`modes/oferta.md` → **GitHub evidence freshness**). Batch worker không chạy script này mà đọc kết quả runner cung cấp (`batch/batch-prompt.md` → Step 1.7). Script chỉ đọc và là opt-in: không có `evidence_freshness.enabled: true` trong `config/profile.yml` thì nó in `disabled` và không gọi gì.
+
+- **`"stale": true`** → dịch `notice` (tiếng Anh) của script sang `language.output` và đặt làm dòng đầu của câu trả lời, tiếp theo là câu tương đương "Chạy `expand` rồi đánh giá lại nhé?" bằng `language.output`; tiếp tục đánh giá mà không chờ. Trong lần chạy không giám sát, đừng hỏi.
+- **Mọi kết quả khác** → không nói gì và tiếp tục.
+- Không bao giờ chạy `expand` hay `github-evidence.mjs` từ đây, và không bao giờ đổi điểm, block hay quyết định vì kiểm tra này.
+- Ghi vào báo cáo: trường `evidence_freshness` trong Machine Summary, và chỉ khi stale, dòng header `**GitHub evidence:**` với `notice` đã dịch. Nếu script không chạy được, ghi `not_evaluated` và tiếp tục.
 
 ## Ngân sách nghiên cứu có giới hạn
 
@@ -683,6 +702,7 @@ Lưu bản đánh giá đầy đủ vào `reports/{###}-{company-slug}-{YYYY-MM-
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **PDF:** {đường dẫn hoặc pending}
+**GitHub evidence:** {`notice` của kiểm tra, dịch sang `language.output`; dòng này chỉ khi stale}
 
 {câu của `## Kết luận (lead)`, chép nguyên văn}
 
