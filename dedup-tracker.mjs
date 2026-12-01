@@ -421,6 +421,8 @@ const releaseClaims = [];
 // a real status change for that row number, so it gets the status hooks once
 // the write has landed.
 const promotions = [];
+// Removed row number -> the row that kept its place, for the follow-up log.
+const removedInto = [];
 let COLMAP;
 if (!DRY_RUN) {
   try {
@@ -681,6 +683,7 @@ for (const [company, companyEntries] of groups) {
       const lineIdx = dup.lineIdx;
       if (lineIdx !== undefined) {
         linesToRemove.add(lineIdx);
+        removedInto.push({ from: dup.num, to: keeper.num });
         removed++;
         console.log(`🗑️  Remove #${dup.num} (${dup.company} — ${dup.role}, ${dup.score}) → kept #${keeper.num} (${keeper.score})`);
       }
@@ -759,6 +762,27 @@ if (!DRY_RUN && removed > 0) {
 // wrote, and the follow-up seeder takes its own lock.
 try {
   if (committed) {
+    // The removed rows' follow-ups were already sent for this application.
+    // Left under the old number the kept row shows none, and the Applied
+    // seeding below would start its cadence over.
+    if (removedInto.length > 0) {
+      try {
+        const { rekeyContacts } = await import('./lib/contacts-rekey.mjs');
+        const { moved } = rekeyContacts(join(dirname(APPS_FILE), 'contacts.tsv'), removedInto);
+        if (moved > 0) console.log(`📇 ${moved} contact${moved === 1 ? '' : 's'} moved to the kept row`);
+      } catch (err) {
+        console.error(`⚠ contacts were not moved to the kept row: ${err.message}`);
+      }
+      try {
+        const { reassignFollowups } = await import('./followup-seed.mjs');
+        const { moved } = await reassignFollowups(removedInto, {
+          followupsPath: process.env.CAREER_OPS_FOLLOWUPS || join(dirname(APPS_FILE), 'follow-ups.md'),
+        });
+        if (moved > 0) console.log(`📅 ${moved} follow-up entr${moved === 1 ? 'y' : 'ies'} moved to the kept row`);
+      } catch (err) {
+        console.error(`⚠ follow-ups were not moved to the kept row: ${err.message}`);
+      }
+    }
     for (const p of promotions) {
       const to = resolveCanonicalState(p.to, CANONICAL_STATES);
       const keeper = { ...p.keeper, status: p.to };

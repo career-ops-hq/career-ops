@@ -1244,6 +1244,26 @@ async function exportMd(args, ctx) {
 
 // ── Main ────────────────────────────────────────────────────────────
 
+// Follow-ups and contacts logged for a row stay in their files under its number
+// after the row is gone. Say so, so the user knows they now belong to no
+// application.
+async function followupNote(ctx, num) {
+  const parts = [];
+  const path = process.env.CAREER_OPS_FOLLOWUPS || join(dirname(ctx.mdPath), 'follow-ups.md');
+  if (existsSync(path)) {
+    const { parseFollowups } = await import('./followup-cadence.mjs');
+    const count = parseFollowups(readFileSync(path, 'utf-8')).filter(f => f.appNum === Number(num)).length;
+    if (count > 0) parts.push(`${count} follow-up entr${count === 1 ? 'y' : 'ies'} for #${num} in ${path}`);
+  }
+  const contactsPath = join(dirname(ctx.mdPath), 'contacts.tsv');
+  if (existsSync(contactsPath)) {
+    const count = readFileSync(contactsPath, 'utf-8').split('\n')
+      .filter(l => l && !l.startsWith('#') && (l.split('\t')[7] ?? '').trim() === String(num)).length;
+    if (count > 0) parts.push(`${count} contact${count === 1 ? '' : 's'} for #${num} in ${contactsPath}`);
+  }
+  return parts.length ? `${parts.join(' and ')} will belong to no application` : '';
+}
+
 // `delete --num N` removes one application row from applications.md and rebuilds
 // the derived index. The markdown stays the source of truth: callers (incl. the
 // web) orchestrate this script rather than editing applications.md directly.
@@ -1266,6 +1286,8 @@ async function deleteApp(args, ctx) {
     }
     ctx.error(`Would remove application ${num} (${removedCount} row${removedCount > 1 ? 's' : ''}) from ${ctx.mdPath}.`);
     if (report) ctx.error(`(report file would be orphaned: ${report})`);
+    const followups = await followupNote(ctx, num);
+    if (followups) ctx.error(`(${followups})`);
     return;
   }
 
@@ -1310,6 +1332,8 @@ async function deleteApp(args, ctx) {
   ctx.error(`Removed application ${num} (${removedCount} row${removedCount > 1 ? 's' : ''}) from ${ctx.mdPath} and reindexed.`);
   ctx.error(`Tracker as it was before the delete: ${backupPath}`);
   if (report) ctx.error(`Note: report file may now be orphaned — ${report}`);
+  const followups = await followupNote(ctx, num);
+  if (followups) ctx.error(`Note: ${followups}`);
 }
 
 const COMMANDS = { sync, query, history, export: exportMd, delete: deleteApp };

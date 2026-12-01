@@ -457,6 +457,72 @@ export async function replaceNextPin(appNum, options = {}) {
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
 
+/**
+ * Re-attribute follow-up entries from rows that no longer exist to the row that
+ * replaced them, so the kept row inherits the follow-ups already sent.
+ *
+ * Table rows change their appNum, legacy `#N` bullets change their number, and
+ * a pin on a removed row moves to the kept row unless that row already has its
+ * own pin. Nothing else in the file is touched.
+ *
+ * @param {Array<{from: number, to: number}>} moves
+ * @param {object} [options]
+ * @param {string} [options.followupsPath]
+ * @returns {Promise<{moved: number}>}
+ */
+export async function reassignFollowups(moves, options = {}) {
+  const target = new Map();
+  for (const { from, to } of moves) {
+    if (Number.isInteger(from) && Number.isInteger(to) && from !== to) target.set(from, to);
+  }
+  if (target.size === 0) return { moved: 0 };
+  const followupsPath = resolveFollowupsPath(options.followupsPath);
+  return withFollowupsLock(followupsPath, () => {
+    if (!existsSync(followupsPath)) return { moved: 0 };
+    const existing = readFileSync(followupsPath, 'utf8');
+    const lines = existing.split('\n');
+    const pinned = new Set();
+    for (const line of lines) {
+      const m = line.match(PIN_LINE);
+      if (m) pinned.add(Number(m[1]));
+    }
+    let moved = 0;
+    const out = [];
+    for (const line of lines) {
+      const pin = line.match(PIN_LINE);
+      if (pin && target.has(Number(pin[1]))) {
+        const to = target.get(Number(pin[1]));
+        moved++;
+        if (pinned.has(to)) continue;
+        pinned.add(to);
+        out.push(line.replace(/#\d+/, `#${to}`));
+        continue;
+      }
+      if (line.startsWith('|')) {
+        const parts = line.split('|');
+        const appNum = parseInt(parts[2]);
+        if (parts.length >= 9 && target.has(appNum)) {
+          parts[2] = ` ${target.get(appNum)} `;
+          moved++;
+          out.push(parts.join('|'));
+          continue;
+        }
+      } else {
+        const bullet = line.match(/^(-\s+\d{4}-\d{2}-\d{2}\s+·\s+#)(\d+)(\s.*)$/);
+        if (bullet && target.has(Number(bullet[2]))) {
+          moved++;
+          out.push(`${bullet[1]}${target.get(Number(bullet[2]))}${bullet[3]}`);
+          continue;
+        }
+      }
+      out.push(line);
+    }
+    if (moved === 0) return { moved: 0 };
+    writeFileAtomic(followupsPath, out.join('\n'));
+    return { moved };
+  }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
+}
+
 export async function clearNextPin(appNum, options = {}) {
   if (!Number.isInteger(appNum) || appNum <= 0) {
     throw new SeedError('USAGE', `Invalid appNum: ${appNum}`);
