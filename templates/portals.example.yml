@@ -3443,6 +3443,8 @@ tracked_companies:
 
   - name: Vinted
     careers_url: https://careers.vinted.com
+    scan_method: websearch
+    scan_query: 'site:careers.vinted.com/jobs'
     notes: "Vilnius LT / Berlin. C2C marketplace unicorn, data science & ML roles. Greenhouse-backed custom board."
     enabled: true
 
