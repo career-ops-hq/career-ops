@@ -592,3 +592,9 @@ test('another employer\'s outcome with the same metric is an attribution problem
     assert.deepEqual(attributionProblems(cv, cv), [], a);
   }
 });
+
+test('own bullets joined into one are not moved when another employer has the joined wording (#6792)', () => {
+  const cv = twoJobs('Built Kafka pipelines\n- Reduced latency by 30%', 'Built Kafka pipelines and reduced latency by 30%');
+  assert.deepEqual(attributionProblems(cv.replace('- Built Kafka pipelines\n- Reduced latency by 30%', '- Built Kafka pipelines and reduced latency by 30%'), cv), []);
+  assert.equal(attributionProblems(cv.replace('- Built Kafka pipelines\n- Reduced latency by 30%', '- Built Kafka pipelines and reduced costs by 30%'), cv).length, 1);
+});
