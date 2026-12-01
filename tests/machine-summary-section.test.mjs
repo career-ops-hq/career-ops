@@ -83,3 +83,8 @@ test('the job-facts cache refuses a report whose JD carries a second summary', (
   assert.equal(extractJobFacts(LAYOUTS['summary last (#6156)']), null);
   assert.equal(extractJobFacts(HEADER + SECTIONS + jd('Plain posting text.\n') + REAL).company, 'Northwind');
 });
+
+test('a line of inline code in the JD does not open a fence', () => {
+  const report = HEADER + SECTIONS + jd('```npm install``` sets it up.\n') + REAL;
+  assert.equal(machineSummaryStart(report), report.lastIndexOf('## Machine Summary'));
+});
