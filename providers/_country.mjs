@@ -111,13 +111,19 @@ const US_COUNTRY_PLACE_TOKENS = new Set(['us', 'usa', 'u.s.', 'u.s.a.', 'united 
 const WORKPLACE_PLACE_WORDS = new Set(['remote', 'hybrid', 'onsite', 'on', 'site', 'in', 'office', 'based', 'work', 'from', 'home', 'anywhere', 'global', 'worldwide']);
 const cityWords = (head) => head.replace(/[-–—:|/]+/g, ' ').split(/\s+/).filter(word => word && !WORKPLACE_PLACE_WORDS.has(word));
 const regionLabel = (head) => /^(?:eu|europe|asia|africa|emea|apac|latam|(?:north|south|latin) america)$/.test(cityWords(head).join(' '));
+// Places in one location string. Besides ";", "·" and "|", a slash or dash
+// with a space on each side separates places: "San Francisco, CA / Seattle, WA"
+// and "Remote - Austin, TX - Denver, CO" are each several "City, ST" places, so
+// their state codes are not read as Canada or Colombia. A dash or slash with no
+// spaces stays inside one place ("Winston-Salem, NC", "Dallas/Fort Worth, TX").
+const PLACE_SEPARATOR = /[;·|]|\s[/\u2013\u2014-]\s/;
 const trailingUspsCode = (head) => {
   const match = /(?:^|[^\p{L}\p{M}\p{N}])([a-z]{2})$/u.exec(head);
   return match && USPS_STATE_CODES.has(match[1]) ? match[1] : '';
 };
 const uspsStateCodesBeatingIso = (text) => {
   const ignore = new Set();
-  for (const raw of text.split(/[;·|]/)) {
+  for (const raw of text.split(PLACE_SEPARATOR)) {
     const place = raw.trim();
     if (!place) continue;
     const parts = place.split(',').map(part => part.trim()).filter(Boolean);
@@ -167,7 +173,7 @@ const cityHeadIsoTokens = (segment) => {
 const countries = (text, codes = false) => {
   const found = new Set([...COUNTRY_NAMES, ...COUNTRY_ALIASES].filter(c => c.match.test(text)).map(c => c.code));
   if (codes) {
-    for (const raw of text.split(/[;·|]/)) {
+    for (const raw of text.split(PLACE_SEPARATOR)) {
       const segment = raw.trim();
       if (!segment) continue;
       const stateCodes = uspsStateCodesBeatingIso(withoutTrailingHybrid(segment));
@@ -189,7 +195,7 @@ const isoCountryCode = (token) => {
   const name = fold(countryNameFromIso(token));
   return COUNTRY_NAMES.find(country => country.name === name)?.code || '';
 };
-const placeSegments = (text) => text.split(/[;·|]/).map(part => part.trim()).filter(Boolean);
+const placeSegments = (text) => text.split(PLACE_SEPARATOR).map(part => part.trim()).filter(Boolean);
 const recognizedStateCodes = (text) => {
   const found = new Set();
   for (const segment of placeSegments(text)) {
