@@ -645,3 +645,37 @@ test('a number-first own bullet reworded verb-first is not moved (#6792)', () =>
   const cv = twoJobs('30% of tickets resolved in week one', 'Resolved 30% of invoices in week one');
   assert.deepEqual(attributionProblems(cv.replace('- 30% of tickets resolved in week one', '- Resolved 30% of tickets in week one'), cv), []);
 });
+
+test('condensing or reordering a figure list is not a metric problem (#6792)', () => {
+  for (const [o, v] of [
+    ['Cut costs 20% in Q1 and 30% in Q2', 'Cut costs 30% in Q2'],
+    ['Cut costs 20% in Q1 and 30% in Q2', 'Cut costs 30% in Q2 and 20% in Q1'],
+    ['Delivered 3-5x throughput and 20% lower cost', 'Delivered 20% lower cost and 3-5x throughput'],
+  ]) {
+    const cv = twoJobs(o, 'Built APIs in Python');
+    assert.deepEqual(attributionProblems(cv.replace(`- ${o}`, `- ${v}`), cv), [], v);
+  }
+});
+
+test('a reversed "from X to Y" is a metric problem (#6792)', () => {
+  for (const [o, v] of [['Raised coverage from 40% to 90%', 'Raised coverage from 90% to 40%'], ['Cut deploy time from 2 weeks to 4 hours', 'Cut deploy time from 4 hours to 2 weeks']]) {
+    const cv = twoJobs(o, 'Built APIs in Python');
+    const p = attributionProblems(cv.replace(`- ${o}`, `- ${v}`), cv);
+    assert.equal(p.length, 1, v);
+    assert.equal(p[0].type, 'metric', v);
+  }
+});
+
+test('figures swapped across two of the employer\'s own bullets are a metric problem (#6792)', () => {
+  const cv = twoJobs('Cut latency 30% on payments\n- Cut costs 40% on risk', 'Built APIs in Python');
+  for (const v of ['Cut latency 40% and costs 30% on payments', 'Cut latency 40% on payments']) {
+    assert.equal(attributionProblems(cv.replace('- Cut latency 30% on payments\n- Cut costs 40% on risk', `- ${v}`), cv).length, 1, v);
+  }
+});
+
+test('another employer\'s figure paired with its other outcome is an attribution problem (#6792)', () => {
+  const cv = twoJobs('Built APIs in Python', 'Cut latency by 30% and costs by 40%');
+  const p = attributionProblems(cv.replace('- Built APIs in Python', '- Cut costs by 30%'), cv);
+  assert.equal(p.length, 1);
+  assert.match(p[0].detail, /under Globex/);
+});
