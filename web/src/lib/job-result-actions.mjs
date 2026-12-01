@@ -7,7 +7,8 @@ function reportNumberFromTarget(cell) {
   // The client cannot load tracker-parse.mjs. Mirror its rejection of URL
   // schemes and protocol-relative targets, also treating UNC paths as remote.
   if (!target || /^(?:[a-z][a-z\d+.-]*:|[/\\]{2})/i.test(target)) return null;
-  const match = target.match(/(?:^|[/\\])(\d+)-(?!RESERVED\.md$)[^/\\]+\.md$/);
+  const pathname = target.split(/[?#]/, 1)[0];
+  const match = pathname.match(/(?:^|[/\\])(\d+)-(?!RESERVED\.md$)[^/\\]+\.md$/);
   return match ? Number(match[1]) : null;
 }
 
