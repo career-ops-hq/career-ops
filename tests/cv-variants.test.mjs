@@ -748,3 +748,15 @@ test('merging or reordering plain figures passes, swapping the noun after a figu
   ]) assert.deepEqual(attributionProblems(...variantOf(a, v)), [], v);
   assert.deepEqual(attributionProblems(...variantOf('Led 12 engineers across 3 squads', 'Led 3 engineers across 12 squads')).map((x) => x.type), ['metric']);
 });
+
+test('a year dropped into a segment it did not share is condensing, but a swapped one fails (#6792)', () => {
+  assert.deepEqual(attributionProblems(...variantOf('Cut costs 30% after the 2022 migration', 'Cut costs 30% in 2022')), []);
+  assert.deepEqual(attributionProblems(...variantOf('Shipped v2 in 2022 and v3 in 2023', 'Shipped v3 in 2022')).map((x) => x.type), ['metric']);
+});
+
+test('"up from" and "down from" read as a from-to pair (#6792)', () => {
+  const a = 'Grew ARR to $5m, up from $1m';
+  assert.deepEqual(attributionProblems(...variantOf(a, 'Grew ARR from $5m to $1m')).map((x) => x.type), ['metric']);
+  assert.deepEqual(attributionProblems(...variantOf(a, 'Grew ARR from $1m to $5m')), []);
+  assert.deepEqual(attributionProblems(...variantOf(a, a)), []);
+});
