@@ -21,8 +21,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { estimateCost, normalizeGeminiUsage, RATES, TokenAccumulator } from '../utils/token-tracker.mjs';
-import { evaluateWithRetry, spendTierToModel } from '../batch-evaluate-gemini.mjs';
+import { estimateCost, normalizeGeminiUsage, RATES } from '../utils/token-tracker.mjs';
+import { spendTierToModel } from '../batch-evaluate-gemini.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -79,12 +79,29 @@ test('2.5 Flash-Lite is priced at its own rate, not 2.5 Flash\'s', () => {
   assert.notEqual(estimateCost('gemini-2.5-flash-lite', usage, 'gemini'), estimateCost('gemini-2.5-flash', usage, 'gemini'));
 });
 
-test('the batch evaluator records each call\'s usage, thought tokens included', async () => {
-  const tracker = new TokenAccumulator();
-  const generate = async () => ({ response: { text: () => 'evaluation text', usageMetadata: META } });
-  assert.equal(await evaluateWithRetry('Synthetic JD', 1, generate, tracker), 'evaluation text');
-  assert.equal(await evaluateWithRetry('Synthetic JD', 1, generate, tracker), 'evaluation text');
-  assert.deepEqual(tracker.getTotals(), {
+test('the batch evaluator records each call\'s usage, thought tokens included', () => {
+  // A child with its own data root: evaluateWithRetry runs the privacy gate
+  // before the stubbed call, and the gate reads config/privacy.yml from the
+  // data root, so in this process it would read the developer's own.
+  const dir = mkdtempSync(join(tmpdir(), 'co-gemini-batch-usage-'));
+  sandboxes.push(dir);
+  const child = join(dir, 'batch-usage.mjs');
+  writeFileSync(child, `
+import { TokenAccumulator } from ${JSON.stringify(pathToFileURL(join(ROOT, 'utils', 'token-tracker.mjs')).href)};
+import { evaluateWithRetry } from ${JSON.stringify(pathToFileURL(join(ROOT, 'batch-evaluate-gemini.mjs')).href)};
+const tracker = new TokenAccumulator();
+const generate = async () => ({ response: { text: () => 'evaluation text', usageMetadata: ${JSON.stringify(META)} } });
+const texts = [await evaluateWithRetry('Synthetic JD', 1, generate, tracker), await evaluateWithRetry('Synthetic JD', 1, generate, tracker)];
+console.log(JSON.stringify({ texts, totals: tracker.getTotals() }));
+`);
+  const r = spawnSync(process.execPath, [child], {
+    cwd: dir, encoding: 'utf-8', timeout: 60_000,
+    env: { PATH: process.env.PATH, HOME: dir, CAREER_OPS_ROOT: dir, DOTENV_CONFIG_QUIET: 'true' },
+  });
+  assert.equal(r.status, 0, describeSpawn(r));
+  const { texts, totals } = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.deepEqual(texts, ['evaluation text', 'evaluation text']);
+  assert.deepEqual(totals, {
     prompt_tokens: 4000, completion_tokens: 8000, total_tokens: 12000, cached_tokens: 1000,
   });
 });
