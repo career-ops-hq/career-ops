@@ -624,7 +624,10 @@ function bestObservedDate(item, now) {
 
 function withinMonths(date, months, now) {
   const cutoff = new Date(now.getTime());
+  cutoff.setUTCDate(1);
   cutoff.setUTCMonth(cutoff.getUTCMonth() - months);
+  const lastDay = new Date(Date.UTC(cutoff.getUTCFullYear(), cutoff.getUTCMonth() + 1, 0)).getUTCDate();
+  cutoff.setUTCDate(Math.min(now.getUTCDate(), lastDay));
   return date >= cutoff && date <= now;
 }
 
