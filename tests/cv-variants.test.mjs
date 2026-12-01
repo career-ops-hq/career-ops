@@ -465,3 +465,9 @@ test('a bullet under a renamed employer that cv.md states under another is an at
   assert.equal(p.length, 1);
   assert.match(p[0].detail, /under Acme Corp \(2020-2024\)/);
 });
+
+test('an own-employer condensation that only adds function words is not an attribution problem (#6792)', () => {
+  const cv = twoJobs('Built Python ETL pipelines for financial reporting', 'Built financial reporting pipelines in Python for regulatory reporting');
+  const variant = cv.replace('- Built Python ETL pipelines for financial reporting', '- Built financial reporting pipelines in Python');
+  assert.deepEqual(attributionProblems(variant, cv), []);
+});
