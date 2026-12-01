@@ -25,14 +25,17 @@
  *
  * The new number is ROUNDED DOWN to two significant figures (1,234 -> 1,200)
  * and keeps the old one's style: thousands separators, a k/M suffix, a trailing
- * "+". A CV never claims more than the source shows.
+ * "+". A value under one unit of the suffix is written plain (850,000 under
+ * "2M+" is "850,000+"). A CV never claims more than the source shows.
  *
  *   node cv-metrics.mjs [--cv <path>]           # show what would change (default)
  *   node cv-metrics.mjs --write [--cv <path>]   # write the refreshed numbers into cv.md
  *   node cv-metrics.mjs --json                  # machine-readable result
  *
  * No marker in cv.md means no network call at all. A source that fails leaves
- * its number untouched and the run exits 1; the others are still refreshed.
+ * its number untouched and the run exits 1; every other number is still
+ * refreshed, and the failed source is asked again for the next number that
+ * names it.
  * Only the number is changed; the marker and the rest of the line stay as written.
  */
 
@@ -133,12 +136,15 @@ export function formatLike(value, { digits, suffix, plus }) {
   }
   let text;
   // Precision comes from the rounded value, not the old text: 1,900,000 under
-  // "2M+" is "1.9M+", never "1M+". One decimal at most, floored, so it never
-  // rounds up. A value too small for the suffix (900 under "k") is written plain.
-  const scaled = unit === 'k' || unit === 'm' ? Math.floor((value / (unit === 'k' ? 1e3 : 1e6)) * 10) / 10 : 0;
-  if (scaled > 0) {
+  // "2M+" is "1.9M+", never "1M+". From one unit up, two significant figures
+  // need one decimal at most, floored, so it never rounds up. A value under one
+  // unit (850,000 under "2M", 900 under "2k") is written plain, so it keeps both
+  // its figures: "0.8M" would understate it, and "2M" overstate it.
+  const unitSize = unit === 'k' ? 1e3 : unit === 'm' ? 1e6 : 0;
+  if (unitSize && value >= unitSize) {
+    const scaled = Math.floor((value / unitSize) * 10) / 10;
     text = Number.isInteger(scaled) || scaled >= 100 ? String(Math.floor(scaled)) : scaled.toFixed(1);
-  } else if (unit === 'k' || unit === 'm') {
+  } else if (unitSize) {
     suffix = '';
     text = value >= 10_000 ? value.toLocaleString('en-US') : String(value);
   } else if (digits.includes(',') || (value >= 10_000 && !/^\d{5,}$/.test(digits))) {
@@ -189,47 +195,58 @@ export function findMarkedNumbers(text) {
  * Refresh every marked number. Never throws for a failed source: it is reported
  * and its number kept.
  *
+ * Each number is fetched for once and has one outcome, shared by every marker
+ * on it, so the results always describe the text that comes back. A source and
+ * id that answered is not asked again; one that failed is retried for the next
+ * number that names it, and every other number is refreshed regardless.
+ *
  * @param {string} text
  * @param {{ fetcher?: (source:string, id:string) => Promise<number> }} [opts]
  */
 export async function refreshMetrics(text, { fetcher = fetchMetric } = {}) {
   const items = findMarkedNumbers(text);
-  const cache = new Map();
-  const results = [];
-  for (const item of items) {
-    const result = { line: item.line, source: item.source, id: item.id, old: item.old, live: null, new: null, status: 'unchanged', error: null };
-    if (item.problem) {
-      results.push({ ...result, status: 'error', error: item.problem });
-      continue;
-    }
-    const key = `${item.source} ${item.id}`;
-    try {
-      if (!cache.has(key)) cache.set(key, fetcher(item.source, item.id));
-      result.live = await cache.get(key);
-      result.new = formatLike(roundDown(result.live), item.parts);
-      if (result.new !== item.old) result.status = parseLoose(result.new) < parseLoose(item.old) ? 'lower' : 'higher';
-    } catch (e) {
-      cache.delete(key);
-      result.status = 'error';
-      result.error = e instanceof Error ? e.message : String(e);
-    }
-    results.push(result);
-  }
-  // One number can carry two markers. The same source and id twice is applied
-  // once; two different ones disagree about what the number is, so neither is.
+  const results = items.map((item) => ({
+    line: item.line, source: item.source, id: item.id, old: item.old, live: null, new: null,
+    status: item.problem ? 'error' : 'unchanged', error: item.problem ?? null,
+  }));
+  // The markers on each number, in the order the numbers appear.
   const bySpan = new Map();
   items.forEach((item, i) => {
     if (item.index < 0) return;
     if (!bySpan.has(item.index)) bySpan.set(item.index, []);
     bySpan.get(item.index).push(i);
   });
+  const answered = new Map();
   for (const indexes of bySpan.values()) {
+    // A malformed marker on a number leaves the number alone: it may have been
+    // meant for another source.
+    if (indexes.some((i) => items[i].problem)) {
+      for (const i of indexes) {
+        if (!items[i].problem) Object.assign(results[i], { status: 'error', error: `another marker on ${items[i].old} is not valid; fix it first` });
+      }
+      continue;
+    }
+    // The same source and id twice is applied once; two different ones disagree
+    // about what the number is, so neither is.
     const keys = new Set(indexes.map((i) => `${items[i].source} ${items[i].id}`));
     if (keys.size > 1) {
       for (const i of indexes) {
-        Object.assign(results[i], { status: 'error', new: null, error: `the number ${items[i].old} has markers for ${[...keys].join(' and ')}; keep one` });
+        Object.assign(results[i], { status: 'error', error: `the number ${items[i].old} has markers for ${[...keys].join(' and ')}; keep one` });
       }
+      continue;
     }
+    const item = items[indexes[0]];
+    const [key] = keys;
+    const outcome = { live: null, new: null, status: 'unchanged', error: null };
+    try {
+      if (!answered.has(key)) answered.set(key, await fetcher(item.source, item.id));
+      outcome.live = answered.get(key);
+      outcome.new = formatLike(roundDown(outcome.live), item.parts);
+      if (outcome.new !== item.old) outcome.status = parseLoose(outcome.new) < parseLoose(item.old) ? 'lower' : 'higher';
+    } catch (e) {
+      Object.assign(outcome, { live: null, new: null, status: 'error', error: e instanceof Error ? e.message : String(e) });
+    }
+    for (const i of indexes) Object.assign(results[i], outcome);
   }
   // Apply from the end so earlier indexes stay valid, each number once.
   let updated = text;

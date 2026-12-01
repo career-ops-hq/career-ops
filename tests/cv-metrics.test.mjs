@@ -52,13 +52,26 @@ test('formatLike keeps separators, k/M suffixes and the plus sign', () => {
   assert.equal(formatLike(3_400, { digits: '1.2', suffix: 'k', plus: '+' }), '3.4k+');
   assert.equal(formatLike(3_000, { digits: '1.2', suffix: 'k', plus: '' }), '3k');
   assert.equal(formatLike(1_900_000, { digits: '2', suffix: 'M', plus: '+' }), '1.9M+');
-  assert.equal(formatLike(900_000, { digits: '2', suffix: 'M', plus: '+' }), '0.9M+');
+  assert.equal(formatLike(1_000_000, { digits: '2', suffix: 'M', plus: '+' }), '1M+');
   assert.equal(formatLike(85_000_000, { digits: '1.5', suffix: 'M', plus: '' }), '85M');
   assert.equal(formatLike(40, { digits: '1', suffix: 'k', plus: '+' }), '40+');
   assert.equal(formatLike(13_000_000, { digits: '5', suffix: 'k', plus: '' }), '13M');
   assert.equal(formatLike(280, { digits: '300', suffix: '', plus: '+' }), '280+');
   assert.equal(formatLike(12_000, { digits: '9500', suffix: '', plus: '' }), '12,000');
   assert.equal(formatLike(12_000, { digits: '95000', suffix: '', plus: '' }), '12000');
+});
+
+test('formatLike writes a value under one unit plainly, with both its figures', () => {
+  // "0.8M+" for 850,000 would understate it, and keeping "2M+" overstate it.
+  assert.equal(formatLike(850_000, { digits: '2', suffix: 'M', plus: '+' }), '850,000+');
+  assert.equal(formatLike(150_000, { digits: '1.5', suffix: 'M', plus: '' }), '150,000');
+  assert.equal(formatLike(990_000, { digits: '1', suffix: ' M', plus: '+' }), '990,000+');
+  assert.equal(formatLike(850, { digits: '2', suffix: 'k', plus: '+' }), '850+');
+  assert.equal(formatLike(9_900, { digits: '2', suffix: 'M', plus: '' }), '9900');
+  // Nothing written under a unit starts with "0.".
+  for (const value of [10, 99, 100, 990, 9_900, 99_000, 990_000]) {
+    for (const suffix of ['k', 'M']) assert.doesNotMatch(formatLike(value, { digits: '2', suffix, plus: '' }), /^0/, `${value} ${suffix}`);
+  }
 });
 
 test('each marker takes the last number before it on its line; unmarked numbers are ignored', () => {
@@ -118,6 +131,45 @@ test('two markers on one number: the same source applies once, different ones ap
   const clash = await refreshMetrics('- 300 stars <!-- metric: github-stars a/b --> <!-- metric: npm-downloads-year c -->\n', { fetcher: async () => 4_500 });
   assert.deepEqual(clash.results.map((r) => r.status), ['error', 'error']);
   assert.ok(clash.text.startsWith('- 300 stars'));
+});
+
+test('markers on one number share one fetch, so results and text agree even when it fails', async () => {
+  const md = '- 300 stars <!-- metric: github-stars a/b --> <!-- metric: github-stars a/b -->\n';
+  let calls = 0;
+  const failOnce = async () => {
+    calls += 1;
+    if (calls === 1) throw new Error('HTTP 502 from api.github.com');
+    return 4_500;
+  };
+  const { results, text } = await refreshMetrics(md, { fetcher: failOnce });
+  assert.equal(calls, 1);
+  assert.deepEqual(results.map((r) => [r.status, r.new]), [['error', null], ['error', null]]);
+  assert.equal(text, md);
+});
+
+test('a source that failed is retried for the next number that names it; other sources are unaffected', async () => {
+  const md = '- 300+ stars <!-- metric: github-stars a/b -->\n- 12,000+ downloads <!-- metric: npm-downloads-year c -->\n- again, 300+ stars <!-- metric: github-stars a/b -->\n';
+  const calls = [];
+  const flaky = async (source) => {
+    calls.push(source);
+    if (source === 'github-stars' && calls.filter((c) => c === source).length === 1) throw new Error('HTTP 502 from api.github.com');
+    return source === 'github-stars' ? 450 : 15_873;
+  };
+  const { results, text } = await refreshMetrics(md, { fetcher: flaky });
+  assert.deepEqual(calls, ['github-stars', 'npm-downloads-year', 'github-stars']);
+  assert.deepEqual(results.map((r) => r.status), ['error', 'higher', 'higher']);
+  assert.match(results[0].error, /502/);
+  assert.equal(text, '- 300+ stars <!-- metric: github-stars a/b -->\n- 15,000+ downloads <!-- metric: npm-downloads-year c -->\n- again, 450+ stars <!-- metric: github-stars a/b -->\n');
+});
+
+test('a malformed marker on a number leaves that number alone, without a fetch', async () => {
+  let calls = 0;
+  const { results, text } = await refreshMetrics('- 300 stars <!-- metric: github-stars a/b --> <!-- metric: github-stars -->\n', { fetcher: async () => { calls += 1; return 4_500; } });
+  assert.equal(calls, 0);
+  assert.deepEqual(results.map((r) => r.status), ['error', 'error']);
+  assert.match(results[0].error, /another marker on 300 is not valid/);
+  assert.match(results[1].error, /a marker is <!-- metric: <source> <id> -->/);
+  assert.ok(text.startsWith('- 300 stars'));
 });
 
 test('the same source is fetched once even when quoted twice', async () => {
