@@ -20,7 +20,10 @@
  *     `tracker:<#>` when the row has none (find.mjs reads that key; readers that
  *     resolve report numbers skip it, since it is not a number). The html and
  *     format columns stay empty: the PDF was not rendered here, so nothing can
- *     regenerate it, and it never passed career-ops' fact gate;
+ *     regenerate it, and it never passed career-ops' fact gate. A report that
+ *     already has a CV indexed (a generated one, say) gets the attached file in
+ *     its place: the generated PDF stays in output/, unindexed, and generating
+ *     the CV again replaces the attached row in turn;
  *   - leaves the tracker row itself unchanged.
  *
  * --missing lists the tracker rows with no CV in the index, to work through an
