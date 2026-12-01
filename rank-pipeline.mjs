@@ -729,6 +729,18 @@ function selfTest() {
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
+  // requireOperand refuses `--cli=` and a swallowed flag, but not an empty
+  // string after the flag (a shell variable that expanded to nothing). Read as
+  // absent, `--cli ""` ranked with whichever CLI was detected, ignoring
+  // CAREER_OPS_RANK_CLI too, and `--model ""` with the CLI's default model.
+  // Checked before validateFlags and main, which exit 0 on --help, so
+  // `--cli "" --help` fails as `--cli= --help` does.
+  for (const flag of ['--cli', '--model']) {
+    if (flagValue(args, flag)?.trim() === '') {
+      console.error(`Error: ${flag} requires a value`);
+      process.exit(1);
+    }
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, {
     valueFlags: VALUE_FLAGS,
     requireOperand: true,
