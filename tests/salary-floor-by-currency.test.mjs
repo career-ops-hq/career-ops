@@ -53,6 +53,27 @@ check('invalid entries are skipped with one warning each', warnings.length, 2);
 check('a valid entry beside invalid ones still applies', bad({ max: 10_000, currency: 'GBP' }), false);
 check('a skipped entry leaves its currency unfiltered', bad({ max: 1, currency: 'USD' }), true);
 
+// null and "" must not become a floor of 0 (Number() turns both into 0).
+{
+  const warned = [];
+  console.error = (...a) => warned.push(a.join(' '));
+  const blanks = buildSalaryFilter({ min_by_currency: { USD: null, EUR: '', GBP: 50_000 } });
+  console.error = origError;
+  check('null and empty-string floors are rejected with a warning each', warned.length, 2);
+  check('a null floor leaves its currency unfiltered', blanks({ max: 1, currency: 'USD' }), true);
+  check('an empty-string floor leaves its currency unfiltered', blanks({ max: 1, currency: 'EUR' }), true);
+}
+
+// An array is not a map: warn and ignore it instead of reading it as entries.
+{
+  const warned = [];
+  console.error = (...a) => warned.push(a.join(' '));
+  const arr = buildSalaryFilter({ min_by_currency: [60_000, 70_000] });
+  console.error = origError;
+  check('an array min_by_currency warns once', warned.length, 1);
+  check('an array min_by_currency does not filter', arr({ max: 1, currency: 'USD' }), true);
+}
+
 // Backward compatibility: the flat form behaves exactly as before.
 const flat = buildSalaryFilter({ min: 100_000, currency: 'USD' });
 check('flat form still rejects a currency mismatch', flat({ min: 150_000, max: 200_000, currency: 'EUR' }), false);

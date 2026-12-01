@@ -1069,10 +1069,17 @@ export function buildSalaryFilter(salaryFilter) {
   // in another. Either way those roles drop out of the scan silently.
   // Here a job in a currency with no listed floor passes, the same conservative
   // default as a job with no salary data.
-  if (salaryFilter.min_by_currency && typeof salaryFilter.min_by_currency === 'object') {
+  const byCurrency = salaryFilter.min_by_currency;
+  const isPlainMap = byCurrency !== null && typeof byCurrency === 'object' && !Array.isArray(byCurrency);
+  if (byCurrency != null && !isPlainMap) {
+    console.error('Warning: salary_filter.min_by_currency must be a map of currency -> floor, ignored');
+  }
+  if (isPlainMap) {
     const floors = new Map();
-    for (const [cur, val] of Object.entries(salaryFilter.min_by_currency)) {
-      const n = Number(val);
+    for (const [cur, val] of Object.entries(byCurrency)) {
+      // Number(null) and Number('') are 0, which would silently become a floor of 0.
+      const blank = val == null || (typeof val === 'string' && val.trim() === '');
+      const n = blank ? NaN : Number(val);
       if (!Number.isFinite(n) || n < 0) {
         console.error(`Warning: salary_filter.min_by_currency.${cur} must be a non-negative number, entry ignored`);
         continue;
