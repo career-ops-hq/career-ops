@@ -32,6 +32,11 @@ test('Mon D, YYYY in abbreviated, full, ordinal and no-comma spellings', () => {
   assert.deepEqual(dates('closes on Fri Oct 23, 2026'), ['2026-10-23']);
 });
 
+test('a lead-in of two connecting words still reaches the date', () => {
+  assert.deepEqual(dates('The deadline is on October 22, 2026.'), ['2026-10-22']);
+  assert.deepEqual(dates('deadline is on Fri, Oct 23'), ['2026-10-23']);
+});
+
 test('Mon D uses this year, and rolls to next year only past the grace window', () => {
   assert.deepEqual(dates('deadline Nov 4'), ['2026-11-04']);
   // Passed 17 days ago: still this year (overdue), not next year.
