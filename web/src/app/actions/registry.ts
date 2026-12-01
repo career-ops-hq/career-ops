@@ -14,6 +14,7 @@ import { normalizeTextKey } from "@/lib/core/normalize-text-key.mjs";
 import { normalizeMemoryFact } from "@/lib/memory-fact.mjs";
 import { coercePersonalization, SECTIONS } from "@/lib/personalization.mjs";
 import { formatBatchSpendConfirmation, requiresBatchSpendConfirmation } from "@/lib/run-cost-estimate.mjs";
+import { evaluationNeedsReview } from "@/lib/job-gate.mjs";
 
 /** Tracker numbers compare numerically, so "007" finds row 7. */
 function applicationByNumber<T extends { n: string }>(apps: T[], n: string): T | undefined {
@@ -54,10 +55,10 @@ export type ActionCtx = {
   setApplyField: (idOrLabel: string, value: string) => void; // edit an apply-proxy answer
   startApply: (url: string) => void; // open the apply form-proxy for a posting URL
   applyExplore?: (patch: Record<string, unknown>, opts?: { merge?: boolean; run?: boolean }) => void; // build a FREE discovery search
-  // Both resolve to null once the route confirms the write, else to a sentence saying it was not saved.
+  // These resolve to null once the route confirms the write, else to a sentence saying it was not saved.
   writeProfile?: (patch: Record<string, unknown>) => Promise<string | null>; // merge-safe config/profile.yml write
   writePortals?: (roles: string[], location?: string[]) => Promise<string | null>; // merge-safe portals.yml title_filter write
-  writePersonalization?: (patch: Record<string, unknown>) => void; // section-safe modes/_profile.md write
+  writePersonalization?: (patch: Record<string, unknown>) => Promise<string | null>; // section-safe modes/_profile.md write
 };
 
 export type ProfilePatch = {
@@ -120,6 +121,24 @@ function genBatchId(): string {
   return `batch-${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
 }
 
+type EvaluationBlock = "review" | "running" | "evaluated" | null;
+
+function evaluationBlock(job: Job | undefined, rerun: boolean): EvaluationBlock {
+  if (evaluationNeedsReview(job)) return "review";
+  if (job?.status === "running") return "running";
+  if (job?.status === "done" && !rerun) return "evaluated";
+  return null;
+}
+
+function evaluationBatchNote(company: string, blocks: EvaluationBlock[]) {
+  const stopped = blocks.filter((block) => block === "review").length;
+  const running = blocks.filter((block) => block === "running").length;
+  return [
+    stopped ? `${stopped} ${company} ${stopped === 1 ? "posting needs" : "postings need"} review. Open the stopped evaluations in Workers to see why.` : "",
+    running ? `${running} ${company} ${running === 1 ? "evaluation is" : "evaluations are"} already running.` : "",
+  ].filter(Boolean).join(" ");
+}
+
 // ── actions ──────────────────────────────────────────────────────────────
 type ActionDef = {
   sideEffect: "none" | "spend" | "write";
@@ -163,7 +182,10 @@ const ACTIONS: Record<string, ActionDef> = {
       const url = raw.url;
       if (!isStr(url) || !/^https?:\/\//i.test(url)) return { status: "ignored", note: "invalid url" };
       const ex = ctx.jobForUrl(url);
-      if (ex && ex.status !== "error" && !raw.rerun) return { status: "ignored", note: "already evaluated" };
+      const block = evaluationBlock(ex, raw.rerun === true);
+      if (block === "review") return { status: "ignored", note: "The evaluation stopped at a condition. Open its Needs review worker to see what stopped it." };
+      if (block === "running") return { status: "ignored", note: "An evaluation is already running for this posting." };
+      if (block === "evaluated") return { status: "ignored", note: "This posting was already evaluated." };
       const id = ctx.startJob({
         title: isStr(raw.title) ? String(raw.title) : "Evaluate",
         subtitle: isStr(raw.subtitle) ? String(raw.subtitle) : undefined,
@@ -190,24 +212,25 @@ const ACTIONS: Record<string, ActionDef> = {
         const c = normCompany(j.company);
         return c === target || c.includes(target) || target.includes(c);
       });
-      const pending = matches
-        .filter((j) => {
-          if (rerun) return true;
-          const ex = ctx.jobForUrl(j.url);
-          return !ex || ex.status === "error";
-        })
-        .slice(0, cap);
-
+      const postings = [...new Map(matches.map((j) => [j.url, j])).values()];
+      const candidates = postings.map((job) => ({ job, block: evaluationBlock(ctx.jobForUrl(job.url), rerun) }));
+      const pending = candidates.filter(({ block }) => block === null).map(({ job }) => job).slice(0, cap);
       if (pending.length === 0) {
         return {
           status: "ignored",
-          note: matches.length > 0 ? `Already evaluated every ${company} posting.` : `No pending ${company} postings in your inbox.`,
+          note: evaluationBatchNote(company, candidates.map(({ block }) => block)) || (matches.length > 0 ? `Already evaluated every ${company} posting.` : `No pending ${company} postings in your inbox.`),
         };
       }
 
       const fire = (): DoneInfo => {
-        const batchId = pending.length > 1 ? genBatchId() : undefined;
-        const ids = pending
+        // Reclassify every posting before any launch, but only spend on workers
+        // that were selected when the confirmation card opened.
+        const selected = new Set(pending);
+        const current = postings.map((job) => ({ job, block: evaluationBlock(ctx.jobForUrl(job.url), rerun) }));
+        const eligible = current.filter(({ job, block }) => selected.has(job) && block === null).map(({ job }) => job);
+        const note = evaluationBatchNote(company, current.map(({ block }) => block));
+        const batchId = eligible.length > 1 ? genBatchId() : undefined;
+        const ids = eligible
           .map((j) =>
             ctx.startJob({
               title: `Evaluate · ${j.company}`,
@@ -219,7 +242,7 @@ const ACTIONS: Record<string, ActionDef> = {
             }),
           )
           .filter((x): x is string => !!x);
-        return { jobIds: ids, batchId };
+        return { jobIds: ids, batchId, note: note || (!eligible.length ? "These postings were already evaluated." : undefined) };
       };
 
       if (!requiresBatchSpendConfirmation(pending.length)) return { status: "done", ...fire() };
@@ -375,10 +398,10 @@ const ACTIONS: Record<string, ActionDef> = {
       return {
         status: "confirm",
         summary: `Save your personalization? (${labels.join(", ")})`,
-        run: () => {
-          ctx.writePersonalization!(p);
-          return { note: "Personalization saved — evaluations now score against YOUR targeting." };
-        },
+        run: () => ({
+          note: "Personalization saved — evaluations now score against YOUR targeting.",
+          failure: ctx.writePersonalization!(p),
+        }),
       };
     },
   },

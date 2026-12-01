@@ -5,9 +5,8 @@ import "../helpers/web-ts-alias-loader.mjs";
 
 const { dispatch } = await import("../../src/app/actions/registry.ts");
 
-// setProfile / setPortals return a `failure` promise with their DoneInfo, so
-// the console can mark the confirmation that started the write as failed
-// instead of reporting "saved" for a write the route refused.
+// File writes return a `failure` promise with their DoneInfo so the console
+// can report the outcome on the confirmation that started the write.
 function context({ profile = null, portals = null } = {}) {
   const calls = [];
   return {
@@ -55,4 +54,13 @@ test("setPortals hands back the scan-target write's own failure", async () => {
   const { ctx } = context({ portals: "Your scan targets were NOT saved: portals.yml contains invalid YAML." });
   const info = dispatch("setPortals", { roles: ["Engineer"] }, ctx).run();
   assert.equal(await info.failure, "Your scan targets were NOT saved: portals.yml contains invalid YAML.");
+});
+
+test("setPersonalization waits for the confirmed write's result", async () => {
+  const { ctx } = context();
+  const failure = "Your personalization was NOT saved: the profile changed.";
+  ctx.writePersonalization = async () => failure;
+  const result = dispatch("setPersonalization", { compTargets: "Example preference" }, ctx);
+  assert.equal(result.status, "confirm");
+  assert.equal(await result.run().failure, failure);
 });
