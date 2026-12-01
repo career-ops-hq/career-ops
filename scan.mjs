@@ -121,6 +121,7 @@ import { applyEntryResponseCap } from './lib/entry-response-cap.mjs';
 import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
 import { boardTruncation, describeTruncation, partialBoardsNote, partialRepeatHints } from './lib/board-truncation.mjs';
+import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
 
 export const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || path.join(DATA_ROOT, 'portals.yml');
 // An explicit override wins; otherwise the root fixed above, since the .env just
@@ -5024,7 +5025,7 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
         ({ chromium } = await loadPlaywright());
       } catch (err) {
         throw new Error(
-          `--verify requires Playwright with Chromium (run "npx playwright install chromium"): ${err.message}`,
+          `--verify requires Playwright with Chromium (${playwrightInstallHint()}): ${err.message}`,
           { cause: err },
         );
       }
@@ -5037,7 +5038,7 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
         );
       } catch (err) {
         throw new Error(
-          `--verify could not launch Chromium (run "npx playwright install chromium" or re-run without --verify): ${err.message}`,
+          `--verify could not launch Chromium (${playwrightInstallHint()}, or re-run without --verify): ${err.message}`,
           { cause: err },
         );
       }
