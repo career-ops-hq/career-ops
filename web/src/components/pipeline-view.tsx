@@ -422,8 +422,8 @@ export function PipelineView({
   // inputs as the table filter so a keystroke, while the deferred query is
   // unchanged, does not scan the tracker again.
   const matchesInAll = useMemo(
-    () => visibleApplications.filter(matchesFilters).length,
-    [visibleApplications, matchesFilters],
+    () => listedRows(visibleApplications, hiddenRows, "ALL", showHidden).filter(matchesFilters).length,
+    [visibleApplications, hiddenRows, showHidden, matchesFilters],
   );
   const emptyState =
     filtered.length > 0
