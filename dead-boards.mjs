@@ -12,6 +12,26 @@ export const DEAD_BOARD_RECHECK_DAYS = 30;
 
 function key(ats, board) { return `${ats}\t${board}`; }
 
+export const RECHECK_JITTER = 0.25;
+
+/**
+ * Stable per-board factor in [1 - RECHECK_JITTER, 1 + RECHECK_JITTER], so boards
+ * retired together (a first sweep records thousands at once) come due on
+ * different days instead of all re-probing in one run. Derived from the board
+ * key, so a board keeps its own offset across runs.
+ * @param {string} ats
+ * @param {string} board
+ * @returns {number}
+ */
+export function recheckJitter(ats, board) {
+  let h = 2166136261;
+  for (const ch of key(ats, board)) h = Math.imul(h ^ ch.codePointAt(0), 16777619) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 2246822507) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 3266489909) >>> 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  return 1 - RECHECK_JITTER + (h / 0xffffffff) * 2 * RECHECK_JITTER;
+}
+
 export function loadDeadBoards(file, now = Date.now()) {
   const rows = new Map();
   if (!existsSync(file)) return rows;
@@ -31,7 +51,7 @@ export function boardKey(entry) {
 
 export function shouldSkipDeadBoard(rows, ats, board, now = Date.now()) {
   const row = rows.get(key(ats, board));
-  return Boolean(row && row.misses >= DEAD_BOARD_MISSES && now - row.lastChecked < DEAD_BOARD_RECHECK_DAYS * 86_400_000);
+  return Boolean(row && row.misses >= DEAD_BOARD_MISSES && now - row.lastChecked < DEAD_BOARD_RECHECK_DAYS * 86_400_000 * recheckJitter(ats, board));
 }
 
 export function recordBoardResult(rows, ats, board, status, now = Date.now()) {

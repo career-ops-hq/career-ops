@@ -11,7 +11,7 @@ import { readTrackerFile, resolveTrackerPath, trackerLinkDirs } from "@/lib/core
 import { cachedFileValue } from "@/lib/stat-file-cache.mjs";
 import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { classifyTracker, parseApplications } from "@/lib/tracker-table.mjs";
-import { awaitingAge } from "@/lib/home/awaiting-age.mjs";
+import { awaitingAge, agesByUrl } from "@/lib/home/awaiting-age.mjs";
 import { parseStatusLog } from "@/lib/pipeline-sankey.mjs";
 import { appliedDatesByRow } from "@/lib/application-dates.mjs";
 // Pipeline rows are parsed in a plain .mjs for the same reason as
@@ -288,6 +288,17 @@ export async function readAwaitingAges(
     ages[app.n] = awaitingAge(facts as Parameters<typeof awaitingAge>[0], today, app.closesAt ?? "");
   }
   return ages;
+}
+
+/** Same facts as readAwaitingAges, for raw inbox listings keyed by URL. */
+export async function readInboxAges(urls: string[], today: string): Promise<Record<string, AwaitingAge>> {
+  const mod = await loadPostingFactsModule();
+  const index = mod ? mod.postingFactsIndex(read("data/scan-history.tsv") ?? "", read("data/liveness-checks.tsv") ?? "") : null;
+  return agesByUrl(
+    urls,
+    (url) => (mod && index ? (mod.postingFactsForUrl(index, url) as Parameters<typeof awaitingAge>[0]) : null),
+    today,
+  );
 }
 
 export type Application = {

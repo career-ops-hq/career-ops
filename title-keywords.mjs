@@ -217,6 +217,29 @@ export function compileContentTraits(value) {
   return traits;
 }
 
+// A negative entry may name exceptions: "alert unless manager | director".
+// The entry vetoes a title only when none of the exception terms is present,
+// so "Alert Tuning Manager" passes while "AML Alert Analyst" is still dropped.
+// Each side keeps compileKeyword's rule (`word:`, `stem:`, short acronyms).
+// An old build reads the whole entry as one substring that no title contains,
+// so the entry fails open there rather than vetoing too much.
+export const UNLESS_SEPARATOR = /\s+unless\s+/;
+
+/**
+ * Compile one `title_filter.negative` entry into a matcher.
+ *
+ * @param {string} kw - already trimmed and lowercased.
+ * @returns {(lower: string) => boolean} true when the entry vetoes the title.
+ */
+export function compileNegativeKeyword(kw) {
+  const parts = kw.split(UNLESS_SEPARATOR);
+  if (parts.length !== 2 || !parts[0].trim()) return compileKeyword(kw);
+  const veto = compileKeyword(parts[0].trim());
+  const exceptions = parts[1].split('|').map(t => t.trim()).filter(Boolean).map(compileKeyword);
+  if (exceptions.length === 0) return veto;
+  return (lower) => veto(lower) && !exceptions.some(m => m(lower));
+}
+
 // An AND-group: " + " (whitespace-delimited) between terms means EVERY term
 // must appear in the title, in any order. `title_filter.positive` is otherwise
 // matched by compileKeyword — a plain substring, EXCEPT for a 2-3 letter
@@ -402,7 +425,7 @@ export function buildTitleFilter(titleFilter) {
   // is a veto, and " + " there would read as "reject when both appear", which
   // is a different and much easier thing to write as two entries.
   const positive = normalizeKeywords(titleFilter?.positive, compilePositiveKeyword);
-  const negative = normalizeKeywords(titleFilter?.negative, compileKeyword);
+  const negative = normalizeKeywords(titleFilter?.negative, compileNegativeKeyword);
 
   return (title) => {
     // String(), not `title || ''`: openrouter-runner used String(title ?? '')

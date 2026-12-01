@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, realpathSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, realpathSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -82,6 +82,29 @@ test('batch sync can still create an ordinary missing nested input', () => {
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(readFileSync(input, 'utf8'), /1\thttps:\/\/example.com\/new\tpipeline\t/);
   } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 10 });
+  }
+});
+
+test('batch sync ignores a lock root another account left in a shared temp dir', t => {
+  if (typeof process.getuid !== 'function' || process.getuid() === 0) { t.skip('needs a non-root POSIX account'); return; }
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-batch-foreign-')));
+  try {
+    const sharedTmp = join(root, 'tmp');
+    const foreign = join(sharedTmp, 'career-ops-batch-input-locks');
+    mkdirSync(foreign, { recursive: true });
+    chmodSync(foreign, 0o555);
+    const input = join(root, 'input.tsv');
+    const pipeline = join(root, 'pipeline.md');
+    writeFileSync(pipeline, '## Pending\n- [ ] https://example.com/new | Fictional | Engineer\n');
+    const result = spawnSync(process.execPath, [join(ROOT, 'sync-batch-input.mjs'), '--pipeline', pipeline, '--input', input, '--state', join(root, 'state.tsv')], {
+      env: { ...process.env, CAREER_OPS_ROOT: root, TMPDIR: sharedTmp, CAREER_OPS_PIPELINE_LOCK_TIMEOUT_MS: '200', CAREER_OPS_PIPELINE_LOCK_MAX_WAIT_MS: '400' }, encoding: 'utf8', timeout: 10000,
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(readFileSync(input, 'utf8'), /1\thttps:\/\/example.com\/new\tpipeline\t/);
+  } finally {
+    chmodSync(join(root, 'tmp', 'career-ops-batch-input-locks'), 0o755);
     rmSync(root, { recursive: true, force: true, maxRetries: 10 });
   }
 });

@@ -8112,6 +8112,28 @@ runRejects(NODE, ['archive-posting.mjs', '--pipeline', '--report=42'], { stderr:
   ? pass('--report with --pipeline: rejected (report keys one posting)')
   : fail(`--report with --pipeline: should exit 1 with the --pipeline conflict message${formatRunFailure()}`);
 
+// archive-posting.mjs ends a failed run with `❌  Failed: <message>` (per URL)
+// or `❌  Fatal: <message>`. Only that terminal line says why it failed; an
+// earlier warning that happens to name ENOTFOUND must not turn a 404 into a
+// skip, and a refused restricted-host redirect is not a network drop.
+const LIVE_TERMINAL_RE = /❌\s+(?:Failed|Fatal):\s*(.*)/g;
+const LIVE_NETWORK_RE = /net::ERR_(?!BLOCKED_BY_CLIENT)|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|Timeout \d+ms exceeded/;
+function isLiveNetworkDrop(stdout, stderr) {
+  const lines = [...`${stdout}\n${stderr}`.matchAll(LIVE_TERMINAL_RE)].map(m => m[1]);
+  return lines.length > 0 && lines.every(l => LIVE_NETWORK_RE.test(l));
+}
+const dnsWarn = 'Blocked request to restricted destination (DNS): https://cdn.example.test/x - getaddrinfo ENOTFOUND cdn.example.test';
+isLiveNetworkDrop('', '   ❌  Failed: page.goto: net::ERR_CONNECTION_RESET at https://example.test')
+  && isLiveNetworkDrop('', '   ❌  Failed: page.goto: Timeout 30000ms exceeded.')
+  && isLiveNetworkDrop('', '❌  Fatal: getaddrinfo ENOTFOUND example.test')
+  ? pass('live archive classifier: terminal connection failure warns')
+  : fail('live archive classifier: terminal connection failure should warn');
+!isLiveNetworkDrop(`${dnsWarn}\n`, '   ❌  Failed: refusing to archive: HTTP 404')
+  && !isLiveNetworkDrop('', '   ❌  Failed: page.goto: net::ERR_BLOCKED_BY_CLIENT at https://example.test')
+  && !isLiveNetworkDrop(dnsWarn, '')
+  ? pass('live archive classifier: earlier network tokens and refused redirects stay failures')
+  : fail('live archive classifier: only the terminal line may classify a network drop');
+
 // live render: gated behind Playwright executable availability
 let hasBrowser = false;
 try {
@@ -8144,7 +8166,13 @@ if (!hasBrowser) {
     const startedAt = Date.now();
     const archiveOut = run('node', ['archive-posting.mjs', liveJobUrl], { timeout: 60000 });
 
-    if (archiveOut === null) {
+    const archiveFailure = archiveOut === null ? lastRunFailure() : null;
+    // A dropped connection to a third-party site says nothing about the script,
+    // so it must not fail the suite; any other non-zero exit still does.
+    const networkDrop = archiveFailure && isLiveNetworkDrop(archiveFailure.stdout, archiveFailure.stderr);
+    if (networkDrop) {
+      warn('live archive skipped — network error reaching the live URL');
+    } else if (archiveOut === null) {
       fail('live archive: script exited non-zero on live URL');
     } else {
       pass('live archive: exited 0');

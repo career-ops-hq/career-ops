@@ -59,6 +59,7 @@ import { intInRange } from './_config-utils.mjs';
 import { coerceId } from './_ids.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { flattenJsonLd } from './_json-ld.mjs';
 import { compensationPeriod, parseAmount } from './_salary-text.mjs';
 
 const HOST_RE = /^[a-z0-9][a-z0-9-]*\.applicantpro\.com$/;
@@ -203,13 +204,6 @@ export function parseListResponse(json, origin, companyName) {
     });
   }
   return jobs;
-}
-
-/** @param {any} value @returns {any[]} */
-function flattenJsonLd(value) {
-  if (Array.isArray(value)) return value.flatMap(flattenJsonLd);
-  if (!value || typeof value !== 'object') return [];
-  return [value, ...flattenJsonLd(value['@graph'])];
 }
 
 // Tenants write every `validThrough` as "2026-11-24 00:00:00T23:59": a date,

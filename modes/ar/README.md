@@ -33,7 +33,7 @@ language:
   modes_dir: modes/ar
 ```
 
-ثم ذكّر الوكيل بذلك في أول محادثة ("انظر في ملف `profile.yml` لقد قمت بتعيين `language.modes_dir`"). سيستخدم النظام الأنماط العربية تلقائياً.
+يقرأ موجّه career-ops قيمة `language.modes_dir` من `config/profile.yml` في كل جلسة ويحمّل الأنماط من `modes/ar/` بنفسه. لا حاجة إلى تذكير الوكيل بذلك.
 
 ---
 

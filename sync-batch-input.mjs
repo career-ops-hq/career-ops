@@ -72,9 +72,12 @@ function canonicalInputPath(inputPath) {
 
 // A writable input can live in a read-only directory. Keep its lock in the
 // OS temp directory, with the same identity for direct paths and symlink aliases.
+// The lock root is per uid: on a shared /tmp another account's 0755 root would
+// make every mkdir fail with EACCES and the sync would wait out its timeout.
 export function batchInputLockTarget(inputPath) {
   const identity = createHash('sha256').update(canonicalInputPath(resolve(inputPath))).digest('hex');
-  return join(realpathSync(tmpdir()), 'career-ops-batch-input-locks', identity);
+  const uid = typeof process.getuid === 'function' ? `-${process.getuid()}` : '';
+  return join(realpathSync(tmpdir()), `career-ops-batch-input-locks${uid}`, identity);
 }
 
 const SECTION_RE = /^##\s+/;
