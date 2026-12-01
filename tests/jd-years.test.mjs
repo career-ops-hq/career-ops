@@ -66,6 +66,9 @@ const PARSE_CASES = [
   // Required vs preferred
   ['Ideally 4+ years in a strategy role', 'preferred-only', null, false, 'pref 4+'],
   ['Preferred qualifications:\n- 8 years of experience in strategy', 'preferred-only', null, false, 'pref 8+'],
+  ['7+ years of experience (10+ preferred)', 'stated', 7, true, '7+'],
+  ['Requirements:\n- 5+ years of experience in finance (8+ is a plus)', 'stated', 5, true, '5+'],
+  ['5 years of experience (preferred)', 'preferred-only', null, false, 'pref 5+'],
   ['Minimum qualifications:\n- 5 years of experience in finance\nPreferred qualifications:\n- 8 years of experience in strategy', 'stated', 5, true, '5+'],
   // The same lists with each item's text on a new line (`<li>\n<p>`), as many
   // Greenhouse and Lever descriptions write them: every bar stays under its heading
