@@ -1455,10 +1455,19 @@ export async function measurePageFill(page, format) {
       let max = 0;
       // Hidden content keeps its layout boxes but does not print. checkVisibility()
       // reads the element's own computed visibility, so a visible child of a
-      // hidden parent still counts.
-      const shown = (el) => el && (typeof el.checkVisibility === 'function'
-        ? el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
-        : getComputedStyle(el).visibility === 'visible');
+      // hidden parent still counts. An element with display:contents has no box,
+      // so checkVisibility() is always false for it, yet its text prints in the
+      // nearest ancestor that has a box: read its own visibility, then ask that
+      // ancestor about display, content-visibility and opacity.
+      const shown = (el) => {
+        if (!el) return false;
+        const style = getComputedStyle(el);
+        if (typeof el.checkVisibility !== 'function') return style.visibility === 'visible';
+        if (style.display !== 'contents') return el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+        let box = el.parentElement;
+        while (box && getComputedStyle(box).display === 'contents') box = box.parentElement;
+        return style.visibility === 'visible' && (!box || box.checkVisibility({ opacityProperty: true }));
+      };
       const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
       const range = document.createRange();
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {

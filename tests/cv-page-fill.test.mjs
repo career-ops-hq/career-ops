@@ -69,6 +69,15 @@ try {
     if (hidden.fill > 0.4 && hidden.fill < 0.6) pass(`hidden text does not count, a visible child of a hidden parent does (${hidden.fill})`);
     else fail(`hidden text: ${JSON.stringify(hidden)}`);
 
+    // display:contents elements have no box, so checkVisibility() is false for
+    // them; their text still prints. A hidden one, or one inside an element
+    // with opacity 0, does not count.
+    const contents = await measure(0, '<div style="position:absolute;top:500px"><span style="display:contents">contents</span></div>'
+      + '<div style="position:absolute;top:900px"><span style="display:contents;visibility:hidden">hidden</span></div>'
+      + '<div style="position:absolute;top:950px;opacity:0"><span style="display:contents"><span style="display:contents">faded</span></span></div>');
+    if (contents.fill > 0.4 && contents.fill < 0.6) pass(`text inside display:contents counts, unless hidden or faded out (${contents.fill})`);
+    else fail(`display:contents text: ${JSON.stringify(contents)}`);
+
     const half = await measure(Math.round(USABLE * 0.5));
     if (half.pages === 1 && half.fill > 0.5 && half.fill < 0.6) pass(`a half-page block plus two lines measures just over half (${half.fill})`);
     else fail(`half page: ${JSON.stringify(half)}`);
