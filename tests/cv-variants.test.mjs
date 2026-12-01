@@ -816,3 +816,9 @@ test('a clause that drops the verb governing its figure cannot take another (#67
   assert.deepEqual(attributionProblems(...variantOf(a, 'Cut costs 40% and latency 30%')).map((x) => x.type), ['metric']);
   for (const v of [a, 'Cut costs 40% and increased latency 30%', 'Increased latency 30%', 'Cut costs 40%']) assert.deepEqual(attributionProblems(...variantOf(a, v)), [], v);
 });
+
+test('a short abbreviation full stop does not end a segment (#6792)', () => {
+  const a = 'Cut costs in the U.S. by 30% and latency by 20%';
+  assert.deepEqual(attributionProblems(...variantOf(a, 'Cut costs in the U.S. by 20% and latency by 30%')).map((x) => x.type), ['metric']);
+  for (const v of [a, 'Cut costs in the U.S. by 30%']) assert.deepEqual(attributionProblems(...variantOf(a, v)), [], v);
+});
