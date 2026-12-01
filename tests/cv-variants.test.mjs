@@ -935,3 +935,23 @@ test('a source clause with no verb of its own inherits the one before it (#6792)
   assert.deepEqual(run('Cut costs 40% and profit 30%'), ['metric']);
   for (const v of ['Increased revenue 20% and profit 30%', 'Increased profit 30%', 'Grew profit 30%', 'Cut costs 40%']) assert.deepEqual(run(v), [], v);
 });
+
+// Review round 12 (#6792)
+test('the variant governing verb is tracked per clause, and carried through figure-free source clauses (#6792)', () => {
+  const cv = (...bs) => `# Jane Doe\n\n## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2020-2024\n\n${bs.map((b) => `- ${b}`).join('\n')}\n`;
+  const check = (src, v) => attributionProblems(cv(v), cv(...src)).map((x) => x.type);
+  const a = 'Increased throughput 30% and cut costs 40% and increased revenue 20%';
+  assert.deepEqual(check([a], 'Increased throughput 30% and cut costs 40% and revenue 20%'), ['metric']);
+  for (const v of [a, 'Increased throughput 30% and cut costs 40%']) assert.deepEqual(check([a], v), [], v);
+  const b = ['Increased throughput and capacity 30%', 'Cut costs 40%'];
+  assert.deepEqual(check(b, 'Cut costs 40% and capacity 30%'), ['metric']);
+  for (const v of [b[0], 'Increased capacity 30%']) assert.deepEqual(check(b, v), [], v);
+  assert.deepEqual(check(['Advanced analytics increased revenue 20%'], 'Increased revenue 20%'), []);
+});
+
+test('a full stop after a figure ends the sentence even before another figure (#6792)', () => {
+  const a = 'Cut costs 40%. 30% latency reduction';
+  assert.deepEqual(attributionProblems(...variantOf(a, 'Cut costs 30%. 40% latency reduction')).map((x) => x.type), ['metric']);
+  assert.deepEqual(attributionProblems(...variantOf(a, a)), []);
+  assert.deepEqual(attributionProblems(...variantOf('Cut costs 1.5x', 'Cut costs 1.5x')), []);
+});
