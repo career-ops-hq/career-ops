@@ -15,8 +15,7 @@ import { normalizeMemoryFact } from "@/lib/memory-fact.mjs";
 import { coercePersonalization, SECTIONS } from "@/lib/personalization.mjs";
 import { formatBatchSpendConfirmation, requiresBatchSpendConfirmation } from "@/lib/run-cost-estimate.mjs";
 import { evaluationNeedsReview } from "@/lib/job-gate.mjs";
-import { interpolate } from "@/lib/i18n/core.mjs";
-import type { T, Vars } from "@/lib/i18n";
+import { interpolate, type T, type Vars } from "@/lib/i18n";
 
 /** Tracker numbers compare numerically, so "007" finds row 7. */
 function applicationByNumber<T extends { n: string }>(apps: T[], n: string): T | undefined {
