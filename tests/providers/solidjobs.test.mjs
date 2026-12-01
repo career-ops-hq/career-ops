@@ -213,6 +213,44 @@ try {
   } else {
     fail(`solidjobs.fetch() malformed members handling failed: ${JSON.stringify(safeParsed)}`);
   }
+
+  // the API holds pageSize offers per response; later pages need pageSize and pageIndex
+  const all = Array.from({ length: 1310 }, (_, i) => ({
+    title: `Role ${i}`, url: `https://solid.jobs/o/${i}/career-ops`, company: 'Acme', locations: [],
+  }));
+  const pagedStub = (requested) => async (url) => {
+    requested.push(url);
+    const q = new URL(url).searchParams;
+    const size = q.has('pageSize') ? Number(q.get('pageSize')) : 500;
+    // pageIndex is ignored unless pageSize is sent too, like the live API
+    const index = q.has('pageSize') ? Number(q.get('pageIndex') || 0) : 0;
+    return { jobs: all.slice(index * size, (index + 1) * size), pageIndex: index, pageSize: size, totalCount: all.length, totalPages: Math.ceil(all.length / size) };
+  };
+  const pagedEntry = { name: 'SolidJobs IT', careers_url: 'https://solid.jobs/public-api/offers/it?campaign=career-ops' };
+  {
+    const requested = [];
+    const got = await sj.fetch(pagedEntry, { fetchJson: pagedStub(requested) });
+    if (got.length === 1310) pass('solidjobs.fetch() reads every page of the API');
+    else fail(`solidjobs.fetch() returned ${got.length} of 1310 offers`);
+    const idx = requested.map((u) => new URL(u).searchParams.get('pageIndex'));
+    if (JSON.stringify(idx) === JSON.stringify([null, '1', '2'])) pass('solidjobs.fetch() stops at totalPages and keeps the campaign parameter');
+    else fail(`solidjobs.fetch() requested pageIndex ${JSON.stringify(idx)}`);
+    if (requested.every((u) => new URL(u).searchParams.get('campaign') === 'career-ops')) pass('solidjobs.fetch() sends campaign on every page');
+    else fail('solidjobs.fetch() dropped the campaign parameter on a later page');
+  }
+  {
+    const requested = [];
+    const got = await sj.fetch(pagedEntry, { fetchJson: pagedStub(requested), maxPages: 1 });
+    if (got.length === 500 && requested.length === 1) pass('solidjobs.fetch() respects a one-page probe');
+    else fail(`solidjobs one-page probe: ${got.length} offers, ${requested.length} requests`);
+  }
+  {
+    let calls = 0;
+    const same = { jobs: all.slice(0, 3), pageSize: 3, totalCount: 99, totalPages: 33 };
+    const got = await sj.fetch(pagedEntry, { fetchJson: async () => { calls += 1; return same; } });
+    if (got.length === 3 && calls === 2) pass('solidjobs.fetch() stops when a page repeats offers it already has');
+    else fail(`solidjobs repeat page: ${got.length} offers, ${calls} requests`);
+  }
 } catch (e) {
   fail(`solidjobs provider tests crashed: ${e.message}`);
 }
