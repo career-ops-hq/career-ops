@@ -509,6 +509,13 @@ test('a bold-only claim line after the dates line is an attribution problem (#67
   assert.equal(attributionProblems(variant, cv).length, 1);
 });
 
+test('a bold localised dates line ends the header; a bold-only claim after it is an attribution problem (#6792)', () => {
+  const cv = twoJobs('Built APIs in Python', 'Reduced latency by 30% across the payment API platform').replace('2020-2024', '**Febrero 2021 – Actualidad**');
+  assert.deepEqual(attributionProblems(cv, cv), []);
+  const variant = cv.replace('- Built APIs in Python', '**Reduced latency by 30% across the payment API platform**\n\n- Built APIs in Python');
+  assert.equal(attributionProblems(variant, cv).length, 1);
+});
+
 test('a short clause with a number moved from another employer is an attribution problem (#6792)', () => {
   const cv = twoJobs('Cut latency by 30% and costs by 40%', 'Built APIs in Python');
   const variant = cv.replace('- Built APIs in Python', '- Built APIs in Python\n- Cut latency by 30%');
