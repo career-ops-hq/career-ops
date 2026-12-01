@@ -178,6 +178,64 @@ try {
   } else {
     fail(`parseJobsPayload empty returned ${JSON.stringify(emptyParsed)}`);
   }
+
+  // fetch() — offline stub-context contract test (maintainer request).
+  // A populated page followed by an empty page: the walk stops at the empty
+  // tail, requests page-1 then page-2, uses redirect:'error', paces 1000 ms
+  // between the two pages, and returns the one normalized row.
+  const fetchedUrls = [];
+  const sleepCalls = [];
+  const stubCtx = {
+    maxPages: 5,
+    fetchText: async (url, opts) => {
+      fetchedUrls.push({ url, opts });
+      const m = url.match(/page-(\d+)/);
+      const page = m ? Number(m[1]) : 1;
+      return page === 1
+        ? JSON.stringify({ internship_list_html: cardHtml })
+        : JSON.stringify({ internship_list_html: '' });
+    },
+    sleep: async (ms) => { sleepCalls.push(ms); },
+  };
+  const fetched = await internshala.fetch({}, stubCtx);
+  if (fetched.length === 1 && fetched[0].title === 'Sales Associate') {
+    pass('fetch() returns the populated page rows and stops at the empty tail');
+  } else {
+    fail(`fetch() returned ${fetched.length} rows`);
+  }
+  const reqUrls = fetchedUrls.map((r) => r.url);
+  if (reqUrls.length === 2 && reqUrls[0].endsWith('/jobs_ajax/page-1') && reqUrls[1].endsWith('/jobs_ajax/page-2')) {
+    pass('fetch() requests page-1 then page-2 and stops at the empty tail');
+  } else {
+    fail(`fetch() requested ${JSON.stringify(reqUrls)}`);
+  }
+  if (fetchedUrls.every((r) => r.opts && r.opts.redirect === 'error')) {
+    pass('fetch() uses redirect:"error" on every page request');
+  } else {
+    fail('fetch() must request with redirect:"error"');
+  }
+  if (sleepCalls.length === 1 && sleepCalls[0] === 1000) {
+    pass('fetch() paces 1000 ms between the populated pages');
+  } else {
+    fail(`fetch() sleep calls ${JSON.stringify(sleepCalls)}`);
+  }
+
+  // fetch() — malformed envelope must reject, not silently return zero jobs.
+  let rejected = false;
+  try {
+    await internshala.fetch({}, {
+      maxPages: 2,
+      fetchText: async () => 'not json at all',
+      sleep: async () => {},
+    });
+  } catch {
+    rejected = true;
+  }
+  if (rejected) {
+    pass('fetch() rejects a malformed response envelope');
+  } else {
+    fail('fetch() must reject a malformed envelope instead of returning zero jobs');
+  }
 } catch (e) {
   fail(`internshala provider import or assertion crashed: ${e?.stack || e}`);
 }
