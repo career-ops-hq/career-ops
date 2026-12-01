@@ -361,9 +361,17 @@ machine needs to stay awake long enough to reach the next one.
 
 `--resume` exits 1 straight away when it cannot continue: there is no
 checkpoint, or the checkpoint was written with different flags (`--ats`,
-`--limit`, `--include-undated`) or before a `portals.yml` filter changed. The
-retry has to handle that case by starting a fresh sweep. Pass `--resume` the same
-flags as the original run, or it will refuse for the second reason.
+`--limit`, `--include-undated`) or before a `portals.yml` filter changed. An
+unexpected fatal error exits 1 as well, so the wrapper cannot tell those cases
+apart and must not answer exit 1 by starting a fresh sweep: that would overwrite
+a good checkpoint. It stops and reports instead. Pass `--resume` the same flags
+as the original run, or it will refuse for the second reason.
+
+The checkpoint lives under the data root, not the checkout: `scan-ats-full.mjs`
+writes it to `data/cache/ats-full-checkpoint.json` inside the folder named by
+`CAREER_OPS_ROOT`, or `CAREER_OPS_DATA_DIR` when that is unset. The wrapper looks
+there too. If you point the data root at a folder with the `.career-ops-data`
+marker file instead, set `DATA_ROOT` in the wrapper to that folder.
 
 A wrapper to point cron or launchd at (save it as
 `scripts/scan-ats-full-resume.sh` in your own checkout, or anywhere you like):
@@ -371,7 +379,12 @@ A wrapper to point cron or launchd at (save it as
 ```bash
 #!/bin/sh
 cd /path/to/career-ops || exit 1
-SWEEP="node scan-ats-full.mjs --since 3"   # your usual flags, identical every run
+# Schedulers often run with a minimal PATH: use the absolute path from `which node`.
+SWEEP="/usr/local/bin/node scan-ats-full.mjs --since 3"   # your usual flags, identical every run
+
+# Same data root the script uses (CAREER_OPS_ROOT wins over CAREER_OPS_DATA_DIR).
+DATA_ROOT="${CAREER_OPS_ROOT:-${CAREER_OPS_DATA_DIR:-.}}"
+CHECKPOINT="$DATA_ROOT/data/cache/ats-full-checkpoint.json"
 
 # Keep the machine awake while the sweep runs.
 case "$(uname)" in
@@ -379,13 +392,17 @@ case "$(uname)" in
   *)      AWAKE="systemd-inhibit --what=sleep --why=career-ops-ats-sweep" ;;
 esac
 
-if [ -f data/cache/ats-full-checkpoint.json ]; then
+if [ -f "$CHECKPOINT" ]; then
   $AWAKE $SWEEP --resume
   rc=$?
-  # Exit 1 means --resume refused at startup (settings or filters changed), so
-  # run a fresh sweep. Any other code, including a signal from a sleep or a
-  # kill (above 128), keeps the checkpoint for the next attempt.
-  [ "$rc" -eq 1 ] && exec $AWAKE $SWEEP
+  # Exit 1 is either a refused --resume (flags or filters changed) or a fatal
+  # error. Do not start over from board 0: that overwrites the checkpoint. Stop
+  # and report; fix the cause, or delete the checkpoint to accept a fresh sweep.
+  if [ "$rc" -eq 1 ]; then
+    echo "scan-ats-full --resume exited 1; checkpoint kept at $CHECKPOINT" >&2
+  fi
+  # Any other code, including a signal from a sleep or a kill (above 128),
+  # keeps the checkpoint for the next attempt.
   exit "$rc"
 fi
 exec $AWAKE $SWEEP
@@ -396,9 +413,9 @@ exec $AWAKE $SWEEP
 from sleeping a laptop on battery, so leave the lid open or run this on power.
 
 Two limits to know about. The checkpoint is written every 500 boards, so a kill
-costs up to 499 boards of progress, not the whole run. And exit 1 also covers an
-unexpected fatal error, in which case the fallback starts a fresh sweep, which is
-the right retry for that too.
+costs up to 499 boards of progress, not the whole run. And a wrapper that stops on
+exit 1 needs you to look at it: if the checkpoint cannot be resumed, delete it
+and the next run starts from board 0, and that progress is lost.
 
 ---
 
