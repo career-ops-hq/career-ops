@@ -417,7 +417,7 @@ export const ALLOWED_BASH = [
   'node check-jd-archive.mjs',
   // Read-only checks the oferta flow runs: modes/_shared.md (first evaluation
   // of a session) and modes/oferta.md § Prior-contact FYI
-  // (`node company-history.mjs --company <company>`). The rule is a prefix, so
+  // (`node company-history.mjs --input {json-file}`). The rule is a prefix, so
   // company-history's arguments pass; DENY_BASH refuses its path overrides.
   'node cv-sync-check.mjs',
   'node company-history.mjs',

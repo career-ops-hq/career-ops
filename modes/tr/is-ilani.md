@@ -190,19 +190,7 @@ Ayrıca ekle:
 
 **Bağlam Notları:** İlgili uyarılar (niş rol, kamu kurumu ilanı, sürekli açık pozisyon vb.).
 
-**Prior-contact FYI (puanı etkilemez):** şirket adını asla bir komut satırına yazma, tırnak içinde bile: ad `$`, ters tırnak, tırnak ya da `;` içerebilir. Adı dosya aracınla bir JSON dosyasına yaz (`{"company": "…"}`) ve `company-history.mjs`'i shell olmadan, adı tek bir argüman olarak vererek çalıştır:
-
-```bash
-node --input-type=module -e '
-import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
-if (p === null || typeof p !== "object" || typeof p.company !== "string" || p.company.trim() === "") { console.error("company-history: company must be a non-empty string"); process.exit(1); }
-process.exit(spawnSync(process.execPath, ["company-history.mjs", "--company", p.company], { stdio: "inherit" }).status ?? 1);
-' {json-file}
-```
-
-Ardından `responsiveness.label` değerine göre `modes/oferta.md` → **Prior-contact FYI** bölümünde anlatıldığı gibi davran. Ne puanı ne de değerlendirme kademesini değiştirir.
+**Prior-contact FYI (puanı etkilemez):** şirket adını asla bir komut satırına yazma, tırnak içinde bile: ad `$`, ters tırnak, tırnak ya da `;` içerebilir. Adı dosya aracınla bir JSON dosyasına yaz (`{"company": "…"}`) ve `node company-history.mjs --input {json-file}` çalıştır. Ardından `responsiveness.label` değerine göre `modes/oferta.md` → **Prior-contact FYI** bölümünde anlatıldığı gibi davran. Ne puanı ne de değerlendirme kademesini değiştirir.
 
 **Role-clarity check (bilgi amaçlı, puanı etkilemez):** `modes/oferta.md` → **Role-clarity check** bölümünü uygula (`node role-clarity.mjs jds/{slug}.md`) ve sonucu Blok G içinde kısa bir alt bölüm olarak raporla.
 
