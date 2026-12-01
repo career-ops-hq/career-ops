@@ -10,6 +10,7 @@ These files contain your personal data, customizations, and work product. Update
 |------|---------|
 | `.career-ops-web/chats/*.json` | Local assistant conversation history (gitignored, not verified profile facts); only the chat API writes these files |
 | `.career-ops-web/cv-studio/*.json` | Your CV Studio edits to a tailored CV, one file per report number (gitignored); only the CV Studio API writes these files |
+| `.career-ops-web/runs/*.md` | Local logs for finished web worker runs, one file per job ID. A stopped evaluation records its reason, whether confirmation is required, and the message shown to the user. These files are gitignored, preserved by updates, and included in user-layer backups. Only `POST /api/runs/save` writes them. |
 | `cv.md` | Your CV in markdown |
 | `config/profile.yml` | Your identity, targets, comp range |
 | `config/cv-facts.json` | Your CV fact-check allowlist and forbidden phrases |
