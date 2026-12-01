@@ -849,3 +849,42 @@ test('a dropped governing verb is caught across separate source bullets (#6792)'
   assert.deepEqual(run('Cut costs 40% and latency 30%'), ['metric']);
   assert.deepEqual(run('Cut costs 40% and increased latency 30%'), []);
 });
+
+test('a variant clause with a verb of its own is a reword, not a dropped verb (#6792)', () => {
+  const a = 'Increased latency 30% and cut costs 40%';
+  for (const v of ['Increased latency 30% while cutting costs 40%', 'Increased latency 30% and cutting costs 40%', 'Increased latency 30% and reduced costs 40%']) assert.deepEqual(attributionProblems(...variantOf(a, v)), [], v);
+  const b = 'Increased throughput 30% and cut costs 40%';
+  assert.deepEqual(attributionProblems(...variantOf(b, 'Cut costs 40% and boosted throughput 30%')), []);
+  assert.deepEqual(attributionProblems(...variantOf(b, 'Successfully cut costs 40% and throughput 30%')).map((x) => x.type), ['metric']);
+  assert.deepEqual(attributionProblems(...variantOf(b, 'Successfully cut costs 40% and increased throughput 30%')), []);
+  const c = 'Led migration to AWS, cutting costs 30% and latency 20%';
+  assert.deepEqual(attributionProblems(...variantOf(c, 'Cut costs 30% and latency 20%')), []);
+});
+
+test('ms and a lone capital letter do not count as abbreviations (#6792)', () => {
+  const swap = (a, v) => attributionProblems(...variantOf(a, v)).map((x) => x.type);
+  assert.deepEqual(swap('Cut latency 30% to 200 ms. Reduced costs 40%', 'Cut latency 40% to 200 ms. Reduced costs 30%'), ['metric']);
+  assert.deepEqual(swap('Cut latency 30% on Plan B. Reduced costs 40%', 'Cut latency 40% on Plan B. Reduced costs 30%'), ['metric']);
+});
+
+test('an abbreviation full stop is not a sentence end in the whole-bullet split (#6792)', () => {
+  for (const b of ['Worked at Acme Inc. delivering 3 products', 'Worked at Acme Ltd. delivering 3 products', 'Presented at Acme Corp. running 3 sessions',
+    'Led delivery for Sr. managers across 5 teams', 'Partnered with Dr. Smith to deliver 3 products', 'Delivered 3 products vs. plan of 5. Cut costs 40%',
+    'Worked at Acme Inc. Delivered 3 products']) assert.deepEqual(attributionProblems(...variantOf(b, b)), [], b);
+});
+
+test('a modifier or article opening a clause is not its verb (#6792)', () => {
+  for (const [a, v] of [
+    ['Delivered a major migration of 40 services and a significant redesign of 3 portals', 'Delivered migration of 40 services and redesign of 3 portals'],
+    ['Built a scalable platform serving 2m users and a robust API handling 5k rps', 'Built platform serving 2m users and API handling 5k rps'],
+    ['Delivered 40 services and a new billing system for 3 regions', 'Delivered 40 services and billing system for 3 regions'],
+    ['Managed a large $2m budget and a distributed team of 12 engineers', 'Managed $2m budget and team of 12 engineers'],
+    ['Reduced latency 30% and overall costs 40%', 'Reduced latency 30% and costs 40%'],
+    ['Reduced latency by 30% and total costs by 40%', 'Reduced latency by 30% and costs by 40%'],
+    ['Hired 12 engineers and a new head of data in 2022', 'Hired 12 engineers and head of data in 2022']]) assert.deepEqual(attributionProblems(...variantOf(a, v)), [], v);
+});
+
+test('a repeated figure is flagged only when no clause holding it supports the variant (#6792)', () => {
+  const a = 'Increased revenue 20% and profit 30%, keeping profit 30% above target';
+  assert.deepEqual(attributionProblems(...variantOf(a, a)), []);
+});
