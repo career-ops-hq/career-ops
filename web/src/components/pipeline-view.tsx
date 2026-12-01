@@ -99,6 +99,10 @@ export function PipelineView({
   // tiles' deep links AND the assistant's filterPipeline/navigate actions drive
   // the table identically (no useState mirror → no desync).
   const tab: Tab = pipelineTab(params.get("tab"));
+  // An empty inbox with tracked rows opens on All. Choosing Inbox then writes
+  // tab=INBOX, so that choice survives a reload and is not redirected again.
+  const inboxDefaultsAll = inboxCount === 0 && applications.length > 0;
+  const inboxParam = inboxDefaultsAll ? "INBOX" : null;
   const visibleTab = isPending && pendingTab ? pendingTab : tab;
   const pMin = parseFloat(params.get("min") ?? "");
   const minFilter: number | null = Number.isFinite(pMin) ? pMin : null;
@@ -157,9 +161,23 @@ export function PipelineView({
     if (!isPending) setPendingTab(null);
   }, [isPending]);
 
+  // No tab in the URL and nothing in the inbox: open the tracker instead of an
+  // empty Inbox. Through the URL, so the server sends the All-tab data (PDF links).
+  const tabParamMissing = !params.has("tab");
+  useEffect(() => {
+    if (tabParamMissing && inboxDefaultsAll) commitParams({ tab: "ALL" });
+  }, [tabParamMissing, inboxDefaultsAll, commitParams]);
+
+  const [stripFade, setStripFade] = useState({ start: false, end: false });
   useLayoutEffect(() => {
     const strip = activeTab.current?.parentElement;
     if (!strip) return;
+    // Fade an edge only while there are tabs scrolled past it.
+    const updateFade = () => {
+      const start = strip.scrollLeft > 1;
+      const end = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1;
+      setStripFade((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+    };
     // The tab value does not change when the window narrows, so the strip
     // measures itself again when its width changes.
     const place = () => {
@@ -167,11 +185,16 @@ export function PipelineView({
       if (!button || button.parentElement !== strip) return;
       const left = tabStripScrollLeft(strip.getBoundingClientRect(), button.getBoundingClientRect(), strip.scrollLeft);
       if (left !== strip.scrollLeft) strip.scrollLeft = left;
+      updateFade();
     };
     place();
     const observer = new ResizeObserver(place);
     observer.observe(strip);
-    return () => observer.disconnect();
+    strip.addEventListener("scroll", updateFade, { passive: true });
+    return () => {
+      observer.disconnect();
+      strip.removeEventListener("scroll", updateFade);
+    };
   }, [tab]);
 
   useEffect(() => {
@@ -259,7 +282,8 @@ export function PipelineView({
 
   function applySaved(view: SavedView) {
     setQ(view.q);
-    setParams(viewUpdates(view));
+    const updates = viewUpdates(view);
+    setParams(view.tab === "INBOX" ? { ...updates, tab: inboxParam } : updates);
   }
 
   // The table filters on a deferred copy of the search text. The input shows
@@ -294,10 +318,17 @@ export function PipelineView({
   const stampDetail = useCallback((event: PointerEvent<HTMLAnchorElement>, n: string) => {
     event.currentTarget.href = trackerDetailHref(n, paramsRef.current, qRef.current);
   }, []);
+  // Read through a ref so onStatusSaved keeps its identity across tab switches
+  // and a memoized row on both tabs does not re-render for it.
+  const tabRef = useRef(tab);
+  useLayoutEffect(() => {
+    tabRef.current = tab;
+  }, [tab]);
   const onStatusSaved = useCallback(
     (r: Application, status: string, restoreFocus: boolean) => {
       const key = applicationKey(r);
       const focusedRow = document.activeElement?.closest("tr");
+      const tab = tabRef.current;
       if (tab !== "ALL" && !rowOnPipelineTab(status, tab) && (restoreFocus || focusedRow?.dataset.applicationKey === key)) {
         activeTab.current?.focus();
       }
@@ -307,7 +338,7 @@ export function PipelineView({
         router.refresh();
       });
     },
-    [tab, router, showSavedStatus],
+    [router, showSavedStatus],
   );
   const onHeldSave = useCallback((
     key: string,
@@ -452,7 +483,7 @@ export function PipelineView({
   // The checkbox, the sortable columns and the resume column.
   const columnCount = SORT_KEYS.length + 2;
   // Same test as the selection bar's selectedRows.length > 0.
-  const hasSelection = filtered.some((r) => selected.has(applicationKey(r)));
+  const hasSelection = useMemo(() => filtered.some((r) => selected.has(applicationKey(r))), [filtered, selected]);
 
   // A failed save for a row that is off screen, the bulk-save error and the
   // selection bar all render above the table and move it. Remeasure then.
@@ -504,7 +535,9 @@ export function PipelineView({
     };
   }, [filterKey, filtered.length, rowPx, heldSaves, bulkError, hasSelection]);
 
-  const selectedRows = filtered.filter((r) => selected.has(applicationKey(r)));
+  // Memoized so a render that changes neither the rows nor the selection
+  // (a tab-switch pending state, a cursor move) does not rescan the list.
+  const selectedRows = useMemo(() => filtered.filter((r) => selected.has(applicationKey(r))), [filtered, selected]);
   const allSelected = filteredKeys.length > 0 && filteredKeys.every((k) => selected.has(k));
 
   // Same function every render, so a checkbox tick repaints one row.
@@ -631,24 +664,46 @@ export function PipelineView({
         isContentEditable: target instanceof HTMLElement && target.isContentEditable,
         closestDialog: Boolean(target.closest("dialog, [role='dialog']")),
       } : null);
+      const element = target instanceof Element ? target : null;
+      // A radio group, listbox, menu or tab list keeps its own arrow keys.
+      const ownsArrows = (event.key === "ArrowDown" || event.key === "ArrowUp") && Boolean(
+        element?.closest("[role='listbox'], [role='menu'], [role='menubar'], [role='tablist'], [role='radiogroup'], [role='grid'], [role='slider']")
+        || (element instanceof HTMLInputElement && element.type === "radio"),
+      );
       const command = trackerCommand({
         key: event.key,
-        typing,
+        typing: typing || ownsArrows,
+        // A focused link or button activates on Enter by itself.
+        control: Boolean(element?.closest("a, button, summary, [role='button'], [role='link'], [role='tab'], [role='option'], [role='menuitem']")),
         composing: event.isComposing || event.key === "Process",
         metaKey: event.metaKey,
         ctrlKey: event.ctrlKey,
         altKey: event.altKey,
+        shiftKey: event.shiftKey,
         pending: state.isPending,
         repeat: event.repeat,
       });
       if (!command) return;
       if (command.name === "next" || command.name === "prev") {
+        // With no rows the arrows keep scrolling the page.
+        if (state.filtered.length === 0) return;
         event.preventDefault();
         const delta = command.name === "next" ? 1 : -1;
         setCursorAnchor((anchor) => {
           const index = moveCursor(trackerCursorIndex(state.filteredKeys, anchor), state.filteredKeys.length, delta);
           return { index, key: state.filteredKeys[index] ?? "" };
         });
+        return;
+      }
+      if (command.name === "open") {
+        const row = state.cursor >= 0 ? state.filtered[state.cursor] : undefined;
+        if (!row) return;
+        event.preventDefault();
+        // Click the row's own link so the list entry and typed search are
+        // recorded the same way as a pointer click.
+        const link = document.querySelector<HTMLAnchorElement>('[data-tracker-cursor="true"] a[data-row-open]');
+        if (link) link.click();
+        else routerRef.current.push(trackerDetailHref(row.n, paramsRef.current, qRef.current));
         return;
       }
       const rows = state.selectedRows.length > 0
@@ -702,8 +757,8 @@ export function PipelineView({
 
   return (
     <PageFrame width="wide">
-      <div className="flex items-end justify-between gap-4">
-        <div>
+      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
+        <div className="shrink-0">
           <h1 className="font-display text-2xl tracking-tight text-landing">Pipeline</h1>
           <p className="mt-1 text-sm text-muted">
             <span className="tabular-nums">{inboxCount}</span> in inbox ·{" "}
@@ -712,8 +767,8 @@ export function PipelineView({
         </div>
         {/* the tracker has its own search; the inbox brings its own facet filters */}
         {visibleTab !== "INBOX" && (
-          <div className="flex items-center gap-2">
-            <div className="relative w-64 max-w-[40vw]">
+          <div className="flex min-w-0 items-center gap-2 max-sm:w-full">
+            <div className="relative w-64 min-w-0 max-w-full max-sm:flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-faint" />
               <input
                 ref={searchInput}
@@ -746,7 +801,7 @@ export function PipelineView({
               onClick={downloadCsv}
               disabled={isPending || filtered.length === 0}
               title={`Download the ${filtered.length} row${filtered.length === 1 ? "" : "s"} shown as a CSV file`}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-surface/60 px-3 py-2 text-sm text-muted transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50 max-sm:min-h-[44px] max-sm:min-w-[44px] max-sm:justify-center max-sm:px-0"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-surface/60 px-3 py-2 text-sm text-muted transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50 max-sm:min-h-[44px] max-sm:min-w-[44px] max-sm:justify-center max-sm:px-0 pointer-coarse:min-h-[44px]"
             >
               <Download aria-hidden="true" className="size-4" />
               <span className="max-sm:sr-only">Download CSV</span>
@@ -762,7 +817,7 @@ export function PipelineView({
             aria-label="Minimum score"
             value={minFilter ?? ""}
             onChange={(event) => setParams({ min: event.target.value === "" ? null : event.target.value })}
-            className="rounded-md border border-border bg-surface px-2 py-1 text-sm text-foreground"
+            className="rounded-md border border-border bg-surface px-2 py-1 text-sm text-foreground pointer-coarse:min-h-[44px]"
           >
             <option value="">Any</option>
             {minFilter != null && !SCORE_FLOORS.includes(minFilter) && (
@@ -801,11 +856,11 @@ export function PipelineView({
               onChange={(event) => setDraftName(event.target.value)}
               className="w-36 rounded-md border border-border bg-surface px-2 py-1 text-sm outline-none focus:border-brand/50"
             />
-            <button type="submit" className="text-xs font-medium text-brand-text">Save</button>
-            <button type="button" onClick={() => { setNaming(false); setDraftName(""); setViewError(""); }} className="text-xs text-muted">Cancel</button>
+            <button type="submit" className="text-xs font-medium text-brand-text pointer-coarse:min-h-[44px] pointer-coarse:px-2">Save</button>
+            <button type="button" onClick={() => { setNaming(false); setDraftName(""); setViewError(""); }} className="text-xs text-muted pointer-coarse:min-h-[44px] pointer-coarse:px-2">Cancel</button>
           </form>
         ) : (
-          <button type="button" onClick={() => { setViewError(""); setNaming(true); }} className="rounded-full border border-border px-2.5 py-1 text-xs font-medium text-muted hover:text-foreground">
+          <button type="button" onClick={() => { setViewError(""); setNaming(true); }} className="rounded-full border border-border px-2.5 py-1 text-xs font-medium text-muted hover:text-foreground pointer-coarse:min-h-[44px] pointer-coarse:px-4">
             Save view
           </button>
         )}
@@ -814,7 +869,10 @@ export function PipelineView({
       </div>
 
       {/* tabs */}
-      <div className="mt-6 flex min-w-0 flex-nowrap gap-1 overflow-x-auto overflow-y-hidden border-b border-border">
+      {/* The edge fade only shows when the strip is wider than the page, so
+          a cut-off tab reads as scrollable. */}
+      <div className="mt-6 border-b border-border">
+      <div className="-mb-px flex min-w-0 flex-nowrap gap-1 overflow-x-auto overflow-y-hidden" style={tabStripFade(stripFade)}>
         {PIPELINE_TABS.map((t) => {
           const count =
             t === "INBOX"
@@ -829,11 +887,11 @@ export function PipelineView({
               type="button"
               ref={tab === t ? activeTab : undefined}
               aria-pressed={visibleTab === t}
-              onClick={() => setParams({ tab: t === "INBOX" ? null : t })}
+              onClick={() => setParams({ tab: t === "INBOX" ? inboxParam : t })}
               className={cn(
                 // gap-1, not a whitespace text node: flex containers drop
                 // whitespace-only anonymous items, which rendered "INBOX0".
-                "-mb-px inline-flex shrink-0 items-center justify-center gap-1 border-b-2 px-3 py-2 text-xs font-medium transition-colors max-sm:min-h-[44px]",
+                "inline-flex shrink-0 items-center justify-center gap-1 border-b-2 px-3 py-2 text-xs font-medium transition-colors max-sm:min-h-[44px] pointer-coarse:min-h-[44px]",
                 visibleTab === t
                   ? "border-brand text-foreground"
                   : "border-transparent text-muted hover:text-foreground",
@@ -843,6 +901,7 @@ export function PipelineView({
             </button>
           );
         })}
+      </div>
       </div>
 
       <p role="status" className="sr-only">{announcement}</p>
@@ -941,7 +1000,7 @@ export function PipelineView({
       )}
 
       {visibleTab !== "INBOX" && (
-        <p className="mt-2 text-xs text-faint">j and k move. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.</p>
+        <p className="mt-2 text-xs text-faint pointer-coarse:hidden">j and k (or the arrow keys) move, Enter opens. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.</p>
       )}
 
       {visibleTab === "INBOX" ? (
@@ -971,35 +1030,39 @@ export function PipelineView({
            overflow-x-auto, not overflow-hidden: the rounded corners still clip,
            but a table too wide for the viewport can now be scrolled to instead
            of being silently cut off. min-w keeps the columns readable rather
-           than letting w-full crush them on a phone. */
-        <div className="mt-4 overflow-x-auto rounded-2xl border border-border">
+           than letting w-full crush them on a phone. Below sm each row is
+           a card instead (same DOM, so the row window still measures it). */
+        <div className="mt-4 overflow-x-auto rounded-2xl border border-border" style={TABLE_SCROLL_HINT}>
           <table
             aria-label="Tracked applications"
             aria-rowcount={filtered.length + 1}
-            className="w-full min-w-[44rem] text-sm min-[1440px]:table-fixed min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[4.5rem] min-[1440px]:[&_th:nth-child(3)]:w-[26%] min-[1440px]:[&_th:nth-child(4)]:w-[28%] min-[1440px]:[&_th:nth-child(5)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(6)]:w-[14rem] min-[1440px]:[&_th:nth-child(7)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(8)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(9)]:w-[4.75rem]"
+            className="w-full min-w-[44rem] text-sm max-sm:block max-sm:min-w-0 min-[1440px]:table-fixed min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[4.5rem] min-[1440px]:[&_th:nth-child(3)]:w-[26%] min-[1440px]:[&_th:nth-child(4)]:w-[28%] min-[1440px]:[&_th:nth-child(5)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(6)]:w-[14rem] min-[1440px]:[&_th:nth-child(7)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(8)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(9)]:w-[4.75rem]"
           >
-            <thead className="bg-surface/60 text-left text-xs uppercase tracking-wide text-faint">
-              <tr aria-rowindex={1}>
-                <th className="w-8 px-3 py-2.5">
-                  <input
-                    type="checkbox"
-                    aria-label="Select all shown applications"
-                    checked={allSelected}
-                    onChange={() => setSelected(allSelected ? new Set() : new Set(filteredKeys))}
-                  />
+            <thead className="bg-surface/60 text-left text-xs uppercase tracking-wide text-faint max-sm:block">
+              <tr aria-rowindex={1} className="max-sm:flex max-sm:flex-wrap max-sm:items-center max-sm:gap-x-1 max-sm:px-1">
+                <th className="w-8 px-3 py-2.5 max-sm:px-2">
+                  <label className={CHECK_HIT}>
+                    <input
+                      type="checkbox"
+                      aria-label="Select all shown applications"
+                      checked={allSelected}
+                      onChange={() => setSelected(allSelected ? new Set() : new Set(filteredKeys))}
+                      className={CHECK_BOX}
+                    />
+                  </label>
                 </th>
                 {SORT_KEYS.map((k) => (
                   <th
                     key={k}
                     aria-sort={sort.key === k ? (sort.dir === 1 ? "ascending" : "descending") : "none"}
                     className={cn(
-                      "whitespace-nowrap px-4 py-2.5 font-medium",
+                      "whitespace-nowrap px-4 py-2.5 font-medium max-sm:px-2",
                       (k === "date" || k === "applied") && "hidden lg:table-cell",
                     )}
                   >
                     <button
                       type="button"
-                      className="inline-flex cursor-pointer select-none items-center gap-1 uppercase tracking-wide hover:text-foreground"
+                      className="inline-flex cursor-pointer select-none items-center gap-1 uppercase tracking-wide hover:text-foreground pointer-coarse:min-h-11"
                       onClick={() => setParams({ sort: k, dir: sort.key === k ? sort.dir * -1 : -1 })}
                     >
                       {COLUMN_LABELS[k] ?? k}
@@ -1007,15 +1070,15 @@ export function PipelineView({
                     </button>
                   </th>
                 ))}
-                <th className="whitespace-nowrap px-4 py-2.5 font-medium">resume</th>
+                <th className="whitespace-nowrap px-4 py-2.5 font-medium max-sm:hidden">resume</th>
               </tr>
             </thead>
             {/* Keep editors mounted while query navigation is pending: sorting
                 must not discard an open editor or an in-flight status save. */}
-            <tbody ref={bodyRef} className="divide-y divide-border" hidden={isPending} aria-busy={false}>
+            <tbody ref={bodyRef} className="divide-y divide-border max-sm:block" hidden={isPending} aria-busy={false}>
               {span.start > 0 && (
-                <tr aria-hidden="true">
-                  <td colSpan={columnCount} style={{ height: span.start * rowPx, padding: 0, border: 0 }} />
+                <tr aria-hidden="true" className="max-sm:block">
+                  <td colSpan={columnCount} className="max-sm:block" style={{ height: span.start * rowPx, padding: 0, border: 0 }} />
                 </tr>
               )}
               {mountedRows.map((r, i) => {
@@ -1041,13 +1104,13 @@ export function PipelineView({
                 );
               })}
               {span.end < filtered.length && (
-                <tr aria-hidden="true">
-                  <td colSpan={columnCount} style={{ height: (filtered.length - span.end) * rowPx, padding: 0, border: 0 }} />
+                <tr aria-hidden="true" className="max-sm:block">
+                  <td colSpan={columnCount} className="max-sm:block" style={{ height: (filtered.length - span.end) * rowPx, padding: 0, border: 0 }} />
                 </tr>
               )}
             </tbody>
             {isPending && (
-              <tbody className="divide-y divide-border" aria-busy="true">
+              <tbody className="divide-y divide-border max-sm:block" aria-busy="true">
                 <PipelineTableRowsSkeleton trackerColumn />
               </tbody>
             )}
@@ -1082,6 +1145,32 @@ export function PipelineView({
     </PageFrame>
   );
 }
+
+// Row checkboxes get a 44px hit area on touch screens, phone or tablet.
+const CHECK_HIT = "inline-flex items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11";
+const CHECK_BOX = "pointer-coarse:size-5";
+// Below sm a row is a card: checkbox | company, #, score / role / status, PDF.
+// The status cell (6th) is placed from here so its own class list stays as is.
+const CARD_ROW = "max-sm:grid max-sm:grid-cols-[auto_minmax(0,1fr)_auto_auto] max-sm:items-start max-sm:gap-x-3 max-sm:gap-y-1.5 max-sm:px-3 max-sm:py-3 max-sm:[grid-template-areas:'check_company_num_score'_'check_role_role_role'_'check_status_status_cv'] max-sm:[&>td:nth-child(6)]:min-w-0 max-sm:[&>td:nth-child(6)]:whitespace-normal max-sm:[&>td:nth-child(6)]:p-0 max-sm:[&>td:nth-child(6)]:[grid-area:status]";
+
+const FADE_PX = 28;
+function tabStripFade({ start, end }: { start: boolean; end: boolean }) {
+  if (!start && !end) return undefined;
+  const mask = `linear-gradient(to right, ${start ? "transparent" : "#000"}, #000 ${start ? FADE_PX : 0}px, #000 calc(100% - ${end ? FADE_PX : 0}px), ${end ? "transparent" : "#000"})`;
+  return { maskImage: mask, WebkitMaskImage: mask };
+}
+
+// Right/left shadows that show only while the table has columns scrolled out
+// of view: the "local" covers scroll with the content and hide each shadow at
+// its end of the scroll. Below sm the rows are cards and nothing scrolls.
+const TABLE_SCROLL_HINT = {
+  background: [
+    "linear-gradient(to right, var(--bg) 30%, transparent) left center / 2.5rem 100% no-repeat local",
+    "linear-gradient(to left, var(--bg) 30%, transparent) right center / 2.5rem 100% no-repeat local",
+    "radial-gradient(farthest-side at 0 50%, color-mix(in srgb, var(--fg) 22%, transparent), transparent) left center / 0.875rem 100% no-repeat scroll",
+    "radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--fg) 22%, transparent), transparent) right center / 0.875rem 100% no-repeat scroll",
+  ].join(", "),
+} as const;
 
 const TrackerRow = memo(function TrackerRow({
   r,
@@ -1121,31 +1210,34 @@ const TrackerRow = memo(function TrackerRow({
   const open = (event: MouseEvent<HTMLAnchorElement>) => onOpen(event, r.n);
   const arm = (event: PointerEvent<HTMLAnchorElement>) => onArm(event, r.n);
   return (
-    <tr data-application-key={key} aria-rowindex={rowIndex + 2} data-tracker-cursor={isCursor ? "true" : undefined} className={cn("group transition-colors hover:bg-surface/40", isCursor && "bg-brand-soft/60")}>
-      <td className="w-8 px-3 py-3">
-        <input
-          type="checkbox"
-          aria-label={`Select ${company.label}, ${r.role} (#${r.n})`}
-          checked={selected}
-          onChange={(event) => {
-            const native = event.nativeEvent;
-            onToggle(key, "shiftKey" in native && native.shiftKey === true);
-          }}
-        />
+    <tr data-application-key={key} aria-rowindex={rowIndex + 2} data-tracker-cursor={isCursor ? "true" : undefined} className={cn("group transition-colors hover:bg-surface/40", CARD_ROW, isCursor && "bg-brand-soft/60")}>
+      <td className="w-8 px-3 py-3 max-sm:w-auto max-sm:p-0 max-sm:[grid-area:check]">
+        <label className={CHECK_HIT}>
+          <input
+            type="checkbox"
+            aria-label={`Select ${company.label}, ${r.role} (#${r.n})`}
+            checked={selected}
+            onChange={(event) => {
+              const native = event.nativeEvent;
+              onToggle(key, "shiftKey" in native && native.shiftKey === true);
+            }}
+            className={CHECK_BOX}
+          />
+        </label>
       </td>
-      <td className="whitespace-nowrap px-4 py-3 font-medium tabular-nums">
+      <td className="whitespace-nowrap px-4 py-3 font-medium tabular-nums max-sm:self-center max-sm:p-0 max-sm:text-xs max-sm:text-faint max-sm:[grid-area:num]">
         <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="transition-colors group-hover:text-brand-text">
           #{r.n}
         </Link>
       </td>
-      <td className="px-4 py-3 font-medium">
-        <Link href={detailHref} onPointerDown={arm} onClick={open} className="flex items-center gap-2.5 min-w-0 transition-colors group-hover:text-brand-text min-[1440px]:w-full">
+      <td className="px-4 py-3 font-medium max-sm:min-w-0 max-sm:self-center max-sm:p-0 max-sm:[grid-area:company]">
+        <Link href={detailHref} data-row-open="" onPointerDown={arm} onClick={open} className="flex items-center gap-2.5 min-w-0 transition-colors group-hover:text-brand-text min-[1440px]:w-full">
           <CompanyLogo name={company.logoName} size={20} />
           <span className="block max-w-64 truncate min-[1440px]:min-w-0 min-[1440px]:flex-1 min-[1440px]:max-w-none" title={company.label}>{company.label}</span>
         </Link>
       </td>
-      <td className="min-w-0 px-4 py-3 text-muted min-[1440px]:overflow-hidden">
-        <div className="flex min-w-0 items-center gap-2">
+      <td className="min-w-0 px-4 py-3 text-muted min-[1440px]:overflow-hidden max-sm:p-0 max-sm:[grid-area:role]">
+        <div className="flex min-w-0 items-center gap-2 max-sm:flex-wrap max-sm:gap-y-0.5 max-sm:[&>a:first-child]:max-w-full">
           <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="block max-w-72 truncate min-[1440px]:min-w-[8rem] min-[1440px]:flex-1 min-[1440px]:max-w-none" title={r.role}>{r.role}</Link>
           {r.closesAt ? (
             <span className="whitespace-nowrap text-faint tabular-nums">Closes {r.closesAt}</span>
@@ -1164,10 +1256,12 @@ const TrackerRow = memo(function TrackerRow({
           )}
         </div>
       </td>
-      <td className="px-4 py-3">
+      <td className="px-4 py-3 max-sm:self-center max-sm:p-0 max-sm:[grid-area:score]">
         <Badge tone={scoreTone(r.score)}>{r.score || "—"}</Badge>
       </td>
       <td className="whitespace-nowrap px-4 py-3 text-muted">
+        {/* contents: no box of its own, only the touch-size rules for the editor. */}
+        <div className="contents pointer-coarse:[&_[data-status-editor]_button]:min-h-11 pointer-coarse:[&_[data-status-editor]_button]:min-w-11 pointer-coarse:[&_select]:min-h-11">
         <StatusSelect
           n={r.n}
           current={r.status}
@@ -1177,10 +1271,11 @@ const TrackerRow = memo(function TrackerRow({
           onHeldSave={(event) => onHeldSave(key, r.n, event)}
           onSaved={(status, restoreFocus) => onSaved(r, status, restoreFocus)}
         />
+        </div>
       </td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.date}</td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.appliedDate || "—"}</td>
-      <td className="whitespace-nowrap px-4 py-3">
+      <td className="whitespace-nowrap px-4 py-3 max-sm:self-center max-sm:p-0 max-sm:[grid-area:cv]">
         {hasCv ? (
           <a
             href={`/api/cv-pdf?application=${encodeURIComponent(r.n)}`}

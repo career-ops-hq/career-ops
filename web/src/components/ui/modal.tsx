@@ -75,7 +75,7 @@ export function Modal({
   if (!isOpen) return null;
   return (
     <div
-      className={cn("fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md transition-opacity", overlayClassName)}
+      className={cn("co-modal-in fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-4", overlayClassName)}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -85,7 +85,7 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={labelledBy}
-        className={cn("relative max-h-[90vh] w-full overflow-y-auto rounded-2xl border border-border bg-surface p-6 shadow-2xl", panelClassName)}
+        className={cn("co-modal-panel-in relative max-h-[90dvh] w-full overflow-y-auto overscroll-contain rounded-2xl border border-border bg-surface p-6 shadow-2xl", panelClassName)}
       >
         {children}
       </div>

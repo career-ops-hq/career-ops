@@ -59,8 +59,8 @@ export function SkillGaps() {
   if (!model) {
     return (
       <section className="mt-8 rounded-2xl border border-border bg-surface/40 px-5 py-4">
-        <div className="h-5 w-48 animate-pulse rounded bg-muted/25" aria-hidden />
-        <div className="mt-3 h-24 w-full animate-pulse rounded bg-muted/25" aria-hidden />
+        <div className="h-5 w-48 motion-safe:animate-pulse rounded bg-muted/25" aria-hidden />
+        <div className="mt-3 h-24 w-full motion-safe:animate-pulse rounded bg-muted/25" aria-hidden />
       </section>
     );
   }

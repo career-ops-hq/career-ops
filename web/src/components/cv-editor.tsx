@@ -199,7 +199,7 @@ export function CvEditor() {
                 : "border border-border bg-surface text-muted",
             )}
           >
-            {status.label === "Saving" ? <Loader2 className="size-4 animate-spin" /> : status.label === "Saved" ? <Check className="size-4" /> : null}
+            {status.label === "Saving" ? <Loader2 className="size-4 motion-safe:animate-spin" /> : status.label === "Saved" ? <Check className="size-4" /> : null}
             Save
           </button>
         </div>
@@ -232,7 +232,9 @@ export function CvEditor() {
       )}
 
       {state.phase === "loading" ? (
-        <div className="mt-6 text-sm text-muted">Loading…</div>
+        // Same footprint as the loaded editor (two 60vh panes, stacked below lg)
+        // so the swap does not push the gap panel down.
+        <div className="mt-6 min-h-[calc(120vh+1rem)] text-sm text-muted lg:min-h-[60vh]" role="status">Loading…</div>
       ) : state.phase === "load-error" ? null : (
         <div className="mt-6 grid gap-4 lg:grid-cols-2">
           <textarea

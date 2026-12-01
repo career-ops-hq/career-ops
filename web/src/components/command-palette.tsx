@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { OPEN_PALETTE_EVENT } from "@/lib/palette-event";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { Search } from "lucide-react";
@@ -52,8 +53,17 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
       if (dialogRef.current?.open) dialogRef.current.close();
       else open();
     };
+    // The mobile header has its own Search button; the sidebar (and this
+    // trigger) is hidden below md, so it asks for the palette by event.
+    const onOpenRequest = () => {
+      if (!dialogRef.current?.open) open();
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener(OPEN_PALETTE_EVENT, onOpenRequest);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener(OPEN_PALETTE_EVENT, onOpenRequest);
+    };
   }, []);
 
   useEffect(() => {
@@ -86,17 +96,22 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
         <Search className="size-4" />
         Search
         {shortcut && (
-          <kbd className="ml-auto rounded border border-border px-1.5 py-0.5 font-mono text-[10px] text-faint">{shortcut}</kbd>
+          <kbd className="ml-auto rounded border border-border px-1.5 py-0.5 font-mono text-[11px] text-faint">{shortcut}</kbd>
         )}
       </button>
 
       {canPortal && createPortal(
       <dialog
         ref={dialogRef}
+        onClose={() => {
+          // Opened with Ctrl+K from the page body, the browser hands focus back
+          // to <body>; land keyboard and remote users on the main region instead.
+          if (document.activeElement === document.body) document.getElementById("main-content")?.focus({ preventScroll: true });
+        }}
         onClick={(event) => {
           if (event.target === event.currentTarget) event.currentTarget.close();
         }}
-        className="mx-auto mt-[12vh] w-[36rem] max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-0 text-foreground shadow-xl backdrop:bg-black/40"
+        className="co-modal-panel-in mx-auto mt-[12vh] w-[36rem] max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-0 text-foreground shadow-xl backdrop:bg-black/40"
       >
         <div className="flex items-center gap-3 border-b border-border px-4">
           <Search className="size-4 shrink-0 text-faint" />
@@ -134,7 +149,7 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
             >
               <span className="shrink-0">{item.label}</span>
               {item.detail && <span className="truncate text-xs text-muted">{item.detail}</span>}
-              <span className="ml-auto shrink-0 font-mono text-[10px] text-faint">
+              <span className="ml-auto shrink-0 font-mono text-[11px] text-faint">
                 {item.tag}
               </span>
             </li>

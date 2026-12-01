@@ -12,7 +12,10 @@ const pipeline = read("components/pipeline-view.tsx");
 
 test("wide pages grow to 1800px and reading pages stay on the 1152px cap", () => {
   assert.match(frame, /default:\s*"max-w-6xl"/);
-  assert.match(frame, /wide:\s*"max-w-\[1800px\]"/);
+  assert.match(frame, /wide:\s*"max-w-\[1800px\] min-\[2560px\]:max-w-\[2400px\]"/);
+  // The Page width toggle (globals.css) only widens the standard max-w classes.
+  assert.match(frame, /reading:\s*"max-w-5xl"/);
+  assert.match(frame, /data-page-frame=\{width\}/);
   assert.match(frame, /px-4 py-6 sm:px-6 sm:py-8 max-sm:pb-24/);
   assert.match(pipeline, /<PageFrame width="wide">/);
   assert.match(read("components/analytics-view.tsx"), /<PageFrame width="wide">/);
@@ -26,13 +29,13 @@ test("wide pages grow to 1800px and reading pages stay on the 1152px cap", () =>
   ]) {
     assert.match(read(rel), /pageFrameWidthClass\.wide/, rel);
   }
-  // The report loader stands in for report-view, so both carry the same widths.
-  const reportWidths = /max-w-3xl xl:max-w-5xl 2xl:max-w-\[1600px\]/;
-  assert.match(read("components/report-view.tsx"), /<PageFrame className="max-w-3xl/);
-  assert.match(read("components/report-view.tsx"), reportWidths);
-  assert.doesNotMatch(read("components/report-view.tsx"), /width="wide"/);
+  // One width for the whole report page: every section shares the frame's cap.
+  const report = read("components/report-view.tsx");
+  assert.match(report, /<PageFrame width="reading">/);
+  assert.doesNotMatch(report, /max-w-4xl|max-w-\[1600px\]/);
+  assert.match(read("components/followups/followups-view.tsx"), /<PageFrame width="wide">/);
+  assert.doesNotMatch(read("components/followups/followups-view.tsx"), /max-w-none/);
   assert.match(read("app/cv/loading.tsx"), /max-w-6xl/);
-  assert.match(read("app/pipeline/[id]/loading.tsx"), reportWidths);
 });
 
 test("pipeline company and role use the wide row and the date cell stays put", () => {

@@ -126,7 +126,7 @@ export function PortalsView({
                   <span className="truncate font-mono text-xs text-faint">{c.detail}</span>
                   <div className="ml-auto flex shrink-0 items-center gap-2">
                     {c.status === "broken" && <FixAffordance company={c.name} job={fixByCompany.get(c.name)} onFix={() => startJob({ title: `Fix · ${c.name}`, subtitle: "repair portal slug", kind: "fix-portal", input: c.name, page: "/portals" })} />}
-                    <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-semibold", t.chip)}>{t.label}</span>
+                    <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-semibold", t.chip)}>{t.label}</span>
                   </div>
                 </li>
               );
@@ -178,7 +178,7 @@ function WatchedList({ watched }: { watched: WatchedCompany[] }) {
             <span className="shrink-0 text-sm font-medium">{c.name}</span>
             <span className="truncate font-mono text-xs text-faint">{c.host}</span>
             {!c.enabled && (
-              <span className="ml-auto shrink-0 rounded bg-surface-hover px-1.5 py-0.5 text-[10px] font-semibold text-muted">
+              <span className="ml-auto shrink-0 rounded bg-surface-hover px-1.5 py-0.5 text-[11px] font-semibold text-muted">
                 paused
               </span>
             )}

@@ -40,7 +40,12 @@ export function CvStudio({ n }: { n: string }) {
   useEffect(() => {
     let live = true;
     fetch(`/api/cv-studio/${encodeURIComponent(n)}`)
-      .then(async (r) => (r.ok ? { kind: "ready" as const, data: (await r.json()) as Loaded } : { kind: "error" as const, reason: ((await r.json().catch(() => ({}))) as { error?: string }).error ?? "failed" }))
+      .then(async (r): Promise<LoadState> => {
+        const body = (await r.json().catch(() => ({}))) as Loaded & { exists?: boolean; error?: string };
+        // 200 with exists:false is the route's quiet "no tailored CV yet".
+        if (r.ok && body.exists !== false) return { kind: "ready", data: body };
+        return { kind: "error", reason: body.error ?? "failed" };
+      })
       .catch(() => ({ kind: "error" as const, reason: "failed" }))
       .then((s) => live && setLoad(s));
     return () => {
@@ -53,7 +58,7 @@ export function CvStudio({ n }: { n: string }) {
       <BackLink href={reportHref} className="inline-flex items-center gap-1.5 text-sm text-muted transition-colors hover:text-brand-text">
         <ArrowLeft className="size-4" /> Report #{n}
       </BackLink>
-      {load.kind === "loading" && <div className="mt-6 h-[70vh] animate-pulse rounded-2xl bg-muted/15" aria-label="Loading the CV Studio" />}
+      {load.kind === "loading" && <div className="mt-6 h-[70vh] motion-safe:animate-pulse rounded-2xl bg-muted/15" aria-label="Loading the CV Studio" />}
       {load.kind === "error" && (
         <div className="mt-8 max-w-xl rounded-2xl border border-border bg-surface/40 px-6 py-5">
           <h1 className="font-display text-xl text-landing">{REASONS[load.reason]?.title ?? "The CV Studio could not open this CV"}</h1>
@@ -313,7 +318,7 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
             disabled={save.kind === "saving"}
             className="inline-flex items-center gap-1.5 rounded-full bg-brand px-4 py-1.5 text-sm font-medium text-brand-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
           >
-            {save.kind === "saving" ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />} Save for apply
+            {save.kind === "saving" ? <Loader2 className="size-4 motion-safe:animate-spin" /> : <Check className="size-4" />} Save for apply
           </button>
         </div>
       </header>

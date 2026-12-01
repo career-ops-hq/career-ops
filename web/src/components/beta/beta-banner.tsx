@@ -64,10 +64,12 @@ export function BetaBanner() {
       .catch(() => {});
   }, []);
 
+  // Open at once and fill in the diagnostics when they arrive: collecting them
+  // took up to a few seconds, which read as a dead button.
   const openReport = async () => {
+    setOpen(true);
     const d = await collect();
     setDiag(d);
-    setOpen(true);
     // One exact-match search by fingerprint: same bug already filed → the
     // strongest dedupe signal, shown before the user types a word.
     // Fired without the user asking, so a failure here stays silent: an error
@@ -82,25 +84,30 @@ export function BetaBanner() {
 
   return (
     <>
-      <aside aria-label="Pre-release build" className="fixed bottom-3 left-3 z-[70] flex items-center gap-2 rounded-full border border-brand/30 bg-surface/90 px-3 py-1.5 text-xs shadow-lg backdrop-blur-md md:w-[13.5rem] md:min-w-0 md:max-w-[13.5rem] md:flex-wrap">
-        <span className="flex items-center gap-1.5 font-medium text-brand-text">
-          <span className="size-1.5 animate-pulse rounded-full bg-brand" /> {meta.version} · {meta.channel}
+      <aside aria-label="Pre-release build" className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-[max(0.75rem,env(safe-area-inset-left))] z-40 flex items-center gap-2 rounded-full border border-brand/30 bg-surface/95 px-3 py-1.5 text-xs shadow-lg max-sm:px-1.5 max-sm:py-0.5 md:w-[13.5rem] md:min-w-0 md:max-w-[13.5rem] md:flex-wrap">
+        <span className="flex items-center gap-1.5 font-medium text-brand-text max-sm:sr-only [@media(max-height:500px)]:sr-only">
+          <span className="size-1.5 rounded-full bg-brand motion-safe:animate-pulse" /> {meta.version} · {meta.channel}
         </span>
         {meta.sha && <span className="hidden font-mono text-faint sm:inline">{meta.sha}</span>}
-        <button onClick={openReport} className="ml-1 inline-flex items-center justify-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 font-medium text-brand-text transition-colors hover:bg-brand/15 max-sm:min-h-[44px]">
-          <Bug className="size-3" /> Report a bug
+        <button onClick={openReport} className="ml-1 inline-flex items-center justify-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 font-medium text-brand-text transition-colors hover:bg-brand/15 max-sm:ml-0 max-sm:min-h-[44px] max-sm:min-w-[44px] [@media(pointer:coarse)]:min-h-[44px]">
+          <Bug className="size-3 max-sm:size-4" /> <span className="max-sm:sr-only [@media(max-height:500px)]:sr-only">Report a bug</span>
         </button>
       </aside>
 
-      {open && diag && (
+      {open && (
         <Modal
           isOpen
           onClose={() => setOpen(false)}
           labelledBy="bug-report-title"
           initialFocusRef={descRef}
-          overlayClassName="z-[96] bg-black/60 backdrop-blur-sm"
+          overlayClassName="z-[96] bg-black/60"
           panelClassName="max-w-lg bg-[var(--bg)] p-5"
         >
+          {!diag ? (
+            <p role="status" className="flex items-center gap-2 text-sm text-muted">
+              <Loader2 className="size-4 animate-spin" /> Collecting diagnostics…
+            </p>
+          ) : (<>
             <div className="mb-3 flex items-center gap-2">
               <Bug className="size-4 text-brand-text" />
               <h2 id="bug-report-title" className="text-sm font-semibold text-foreground">Report a bug · {diag.channel}</h2>
@@ -153,7 +160,7 @@ export function BetaBanner() {
               </div>
             )}
             <p className="mt-2 flex items-start gap-1.5 text-[11px] text-faint">
-              <ShieldCheck className="mt-px size-3.5 shrink-0 text-emerald-500" /> Opens a GitHub issue you confirm — nothing is sent until you click. NEVER includes your CV, profile, application answers, or job URLs.
+              <ShieldCheck className="mt-px size-3.5 shrink-0 text-emerald-500" /> Opens a GitHub issue you confirm — your description is sent only when you click. To spot duplicates, an anonymous error fingerprint is searched against public issues when this opens. NEVER includes your CV, profile, application answers, or job URLs.
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button onClick={() => setOpen(false)} className="rounded-full px-4 py-2 text-sm text-muted transition-colors hover:text-foreground">
@@ -169,6 +176,7 @@ export function BetaBanner() {
                 <Bug className="size-4" /> Open GitHub issue
               </a>
             </div>
+          </>)}
         </Modal>
       )}
     </>

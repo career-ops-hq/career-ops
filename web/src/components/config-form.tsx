@@ -1,5 +1,6 @@
 "use client";
 
+import { ReserveHeight } from "@/components/ui/reserve-height";
 import { useEffect, useState } from "react";
 import {
   Check,
@@ -35,9 +36,12 @@ const PROVIDERS = [
 ] as const;
 
 
-export function ConfigForm() {
+// The page detects installed CLIs on the server (a PATH lookup, ~15ms) and passes
+// them in, so the list is in the first paint instead of landing ~2s later and
+// pushing every section below it down the page.
+export function ConfigForm({ initialClis = null, initialRemembered = null }: { initialClis?: Cli[] | null; initialRemembered?: string | null } = {}) {
   const [mode, setMode] = useState<Mode>("cli");
-  const [clis, setClis] = useState<Cli[] | null>(null);
+  const [clis, setClis] = useState<Cli[] | null>(initialClis);
   const [cliId, setCliId] = useState<string>("");
   const [provider, setProvider] = useState("anthropic");
   const [apiKey, setApiKey] = useState("");
@@ -62,23 +66,27 @@ export function ConfigForm() {
     }
   }, []);
 
-  // Detect installed CLIs
+  // Detect installed CLIs (server-provided on first render; fetched otherwise).
   useEffect(() => {
+    const apply = (list: Cli[], remembered: unknown) => {
+      setClis(list);
+      setCliId((prev) => {
+        // A restored id whose CLI is no longer installed must not stick: it
+        // would stay selected and save() would write it straight back, so
+        // "open Config and click Save config" could never clear it (#4012).
+        if (keepIfInstalled(prev, list)) return prev;
+        return pickDefaultInstalled(list, typeof remembered === "string" ? remembered : null) ?? "";
+      });
+    };
+    if (initialClis) {
+      apply(initialClis, initialRemembered);
+      return;
+    }
     fetch("/api/clis")
       .then((r) => r.json())
-      .then((d) => {
-        const list: Cli[] = d.clis ?? [];
-        setClis(list);
-        setCliId((prev) => {
-          // A restored id whose CLI is no longer installed must not stick: it
-          // would stay selected and save() would write it straight back, so
-          // "open Config and click Save config" could never clear it (#4012).
-          if (keepIfInstalled(prev, list)) return prev;
-          return pickDefaultInstalled(list, typeof d.remembered === "string" ? d.remembered : null) ?? "";
-        });
-      })
+      .then((d) => apply(d.clis ?? [], d.remembered))
       .catch(() => setClis([]));
-  }, []);
+  }, [initialClis, initialRemembered]);
 
   // Persist the highlighted CLI when Config was never saved. Highlight-only
   // looks configured while jobs still read empty localStorage, so whatever is
@@ -129,9 +137,12 @@ export function ConfigForm() {
               career-ops uses an AI tool you already have — signed in, your own usage, nothing to paste.
             </p>
             <p className="mb-3 text-xs text-faint">Works with Claude Code, Codex, OpenCode and more — free ones work great.</p>
+            <ReserveHeight id="config-cli-list">
             {clis === null ? (
-              <div className="flex items-center gap-2 text-sm text-muted">
-                <Loader2 className="size-4 animate-spin" /> Checking what&apos;s on your computer…
+              // Holds roughly one detected-tool row's height so the list or the
+              // "No AI tool yet" card does not shove the form down when it lands.
+              <div className="flex min-h-[3.25rem] items-center gap-2 text-sm text-muted" role="status">
+                <Loader2 className="size-4 motion-safe:animate-spin" /> Checking what&apos;s on your computer…
               </div>
             ) : installed.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border bg-surface/30 p-4 text-sm text-muted">
@@ -214,6 +225,7 @@ export function ConfigForm() {
                 </p>
               </div>
             )}
+            </ReserveHeight>
           </div>
         )}
 
@@ -299,13 +311,15 @@ export function ConfigForm() {
         </span>
       </button>
 
-      <CadenceSettings />
+      {/* Each of these loads its data after first paint; reserving last visit's
+          height keeps everything below from jumping when it lands. */}
+      <ReserveHeight id="config-cadence"><CadenceSettings /></ReserveHeight>
 
-      <PageFormatSettings />
+      <ReserveHeight id="config-page-format"><PageFormatSettings /></ReserveHeight>
 
-      <TemplatesSection kind="cv" />
+      <ReserveHeight id="config-templates-cv"><TemplatesSection kind="cv" /></ReserveHeight>
 
-      <TemplatesSection kind="cover" />
+      <ReserveHeight id="config-templates-cover"><TemplatesSection kind="cover" /></ReserveHeight>
 
       <div className="mt-8 flex items-center gap-3">
         <button

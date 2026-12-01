@@ -55,7 +55,11 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
       </a>
       <MobileNav followupsEnabled={followupsEnabled} />
       <div className="flex min-h-screen">
-        <aside className={cn("sticky top-0 hidden print:hidden h-screen w-60 shrink-0 flex-col overflow-y-auto border-r border-border bg-surface/30 p-4", !collapsed && "md:flex")}>
+        <aside className={cn("sticky top-0 hidden print:hidden h-screen w-60 shrink-0 flex-col border-r border-border bg-surface/30", !collapsed && "md:flex")}>
+          {/* The nav scrolls in its own region; the strip below it stays clear for the
+              fixed pre-release pill (and the Ask button on tall screens), so neither
+              can sit on top of a nav link on a short screen. */}
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 pb-2">
           <Link href="/" className="mb-8 flex items-center gap-2.5 px-1">
             <CoMark size={32} />
             <span className={`${instrumentSerif.className} relative -top-px text-2xl font-normal tracking-tight text-landing`}>
@@ -88,7 +92,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
                   <Icon className="size-4" />
                   {label}
                   {chip && (
-                    <span className="ml-auto rounded-full border border-brand/30 bg-brand-soft px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-brand-text">
+                    <span className="ml-auto rounded-full border border-brand/30 bg-brand-soft px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-brand-text">
                       {chip}
                     </span>
                   )}
@@ -99,10 +103,12 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
 
           <WorkerPills />
 
-          <div className="mt-auto space-y-3 pb-16 pt-4 md-tall:pb-40">
+          <div className="mt-auto space-y-3 pt-4">
             <UsageMeter />
             <ThemeToggle showLabel />
           </div>
+          </div>
+          <div aria-hidden className="h-24 shrink-0 md-tall:h-40" />
         </aside>
         {collapsed && (
           <button type="button" onClick={toggleSidebar} aria-label="Show sidebar" title="Show sidebar"
@@ -110,7 +116,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             <PanelLeftOpen className="size-4" />
           </button>
         )}
-        <main id="main-content" tabIndex={-1} className="flex-1 overflow-x-hidden focus:outline-none">{children}</main>
+        <main id="main-content" tabIndex={-1} className={cn("flex-1 overflow-x-hidden focus:outline-none", collapsed && "md:pl-12")}>{children}</main>
         <div className="print:hidden">
           <AssistantConsole />
           <BackToTop />
