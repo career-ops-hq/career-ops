@@ -1,0 +1,490 @@
+// career-ops index: the provider (request, parsing, paging, 429, failures)
+// and lib/career-ops-index.mjs (switch, one-time consent, filters, state,
+// debug, doctor). Hermetic: every request goes to a stub, none to the network.
+// Fixture cards are made up (Acme, ExampleCo), shaped like the server's short cards.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+
+import provider, {
+  INDEX_ARGUMENT_KEYS, INDEX_ENDPOINT, INDEX_MAX_PAGES_PER_SEARCH, INDEX_MAX_REQUESTS, INDEX_PAGE_SIZE,
+  INDEX_STATUS_URL, assertIndexUrl, buildIndexRequest, cardToJob, parseSearchResponse,
+} from '../../providers/career-ops-index.mjs';
+import {
+  INDEX_CONSENT_QUESTION, INDEX_DEFAULT, INDEX_EMPLOYER_COUNT, askIndexConsent, buildIndexSearches,
+  checkIndexServer, decideIndexUse, formatIndexDebug, indexUnavailableLine, keywordToQuery, parseConsentAnswer,
+  readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
+} from '../../lib/career-ops-index.mjs';
+import { isOfferSeen, markOfferSeen } from '../../scan.mjs';
+
+const SINCE = '2026-11-24T00:00:00Z';
+const BUILT = '2026-12-01T00:51:18Z';
+
+function card(n, extra = {}) {
+  return {
+    id: `jc_${String(n).padStart(24, '0')}`,
+    title: `Platform Engineer ${n}`,
+    employer: { name: 'Acme' },
+    locations: ['Madrid, Spain'],
+    url: `https://jobs.example.com/acme/${n}`,
+    first_seen_at: '2026-11-30T10:00:00Z',
+    ...extra,
+  };
+}
+
+function answer(results, { next = null, builtAt = BUILT, extra = {} } = {}) {
+  const structured = { notice: 'third-party data', results, total: results.length, catalog: { built_at: builtAt, contracts: { index: '1.0' } }, next_step: 'x', ...extra };
+  if (next) structured.next_cursor = next;
+  return { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'notice' }, { type: 'text', text: JSON.stringify(structured) }], structuredContent: structured, isError: false } };
+}
+
+function fullPage(start) {
+  return Array.from({ length: INDEX_PAGE_SIZE }, (_, i) => card(start + i));
+}
+
+/** A ctx whose fetchJson answers from `respond(call)`; records every call. */
+function stubCtx(respond) {
+  const calls = [];
+  const sleeps = [];
+  return {
+    calls,
+    sleeps,
+    ctx: {
+      sleep: async (ms) => { sleeps.push(ms); },
+      fetchJson: async (url, opts) => {
+        const body = JSON.parse(opts.body);
+        calls.push({ url, opts, body });
+        return respond({ url, opts, body, n: calls.length });
+      },
+    },
+  };
+}
+
+const entry = (searches = [{ query: 'engineer*', first_seen_since: SINCE, limit: 50 }]) => ({
+  name: 'career-ops index', __careerOpsIndex: true, indexSearches: searches,
+});
+
+const httpError = (status, retryAfter = null) => Object.assign(new Error(`HTTP ${status}`), { status, retryAfter });
+
+// ── provider ────────────────────────────────────────────────────────
+
+test('provider id, and detect() never claims a portals.yml entry', () => {
+  assert.equal(provider.id, 'career-ops-index');
+  assert.equal(provider.detect({ careers_url: INDEX_ENDPOINT }), null);
+  assert.equal(provider.detect(null), null);
+});
+
+test('a hand-written job_boards entry is refused before any request', async () => {
+  const { ctx, calls } = stubCtx(() => answer([]));
+  await assert.rejects(provider.fetch({ name: 'x', provider: 'career-ops-index' }, ctx), /index: on/);
+  assert.equal(calls.length, 0);
+});
+
+test('the URL guard accepts only the fixed https host', () => {
+  assert.equal(assertIndexUrl(INDEX_ENDPOINT), INDEX_ENDPOINT);
+  assert.throws(() => assertIndexUrl('http://mcp.career-ops.org/mcp'), /non-https/);
+  assert.throws(() => assertIndexUrl('https://mcp.career-ops.org.evil.example/mcp'), /host/);
+  assert.throws(() => assertIndexUrl('https://evil.example/mcp'), /host/);
+  assert.throws(() => assertIndexUrl('https://mcp.career-ops.org:8443/mcp'), /port/);
+  assert.throws(() => assertIndexUrl('not a url'));
+});
+
+test('buildIndexRequest: POST, the three protocol headers, and only allowed argument keys', () => {
+  const req = buildIndexRequest({ query: 'engineer*', first_seen_since: SINCE, limit: 50 }, 7);
+  assert.equal(req.method, 'POST');
+  assert.equal(req.url, INDEX_ENDPOINT);
+  assert.equal(req.headers['Content-Type'], 'application/json');
+  assert.equal(req.headers['MCP-Protocol-Version'], '2025-06-18');
+  const body = JSON.parse(req.body);
+  assert.deepEqual(body, { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'search_postings', arguments: { query: 'engineer*', first_seen_since: SINCE, limit: 50 } } });
+  assert.throws(() => buildIndexRequest({ cv: 'my whole CV' }), /not allowed/);
+  assert.throws(() => buildIndexRequest({ context: 'I am 34 and live in Madrid' }), /not allowed/);
+});
+
+test('buildIndexSearches sends only filters from the search config, never profile or CV fields', () => {
+  const config = {
+    title_filter: { positive: ['AI Engineer', 'word:Intern', 'AI Engineer'], negative: ['Junior'] },
+    workplace_filter: { allow: ['remote', 'hybrid'], include_unknown: false },
+    employment_type_filter: { allow: ['full_time'], include_unknown: false },
+    location_filter: { allow: ['Spain', 'Remote'] },
+    salary_filter: { min: 90000, currency: 'EUR' },
+    // Fields that must never travel, even if someone put them here.
+    candidate: { full_name: 'Jane Doe', email: 'jane@example.com' },
+    cv: 'whole CV text',
+  };
+  const { searches } = buildIndexSearches(config, { firstSeenSince: SINCE });
+  assert.equal(searches.length, 2, 'duplicates collapse');
+  for (const s of searches) {
+    assert.deepEqual(Object.keys(s).sort(), ['candidate_country', 'employment_type', 'first_seen_since', 'limit', 'query', 'workplace']);
+    for (const key of Object.keys(s)) assert.ok(INDEX_ARGUMENT_KEYS.includes(key));
+    assert.deepEqual(s.workplace, ['remote', 'hybrid']);
+    assert.deepEqual(s.employment_type, ['full_time']);
+    assert.equal(s.candidate_country, 'ES');
+    assert.equal(s.first_seen_since, SINCE);
+  }
+  assert.deepEqual(searches.map((s) => s.query), ['AI Engineer*', 'Intern']);
+  const sent = JSON.stringify(searches);
+  for (const secret of ['Jane', 'jane@', 'whole CV', 'Junior', '90000']) assert.ok(!sent.includes(secret), secret);
+});
+
+test('buildIndexSearches leaves out a filter the server would apply more strictly than the scan', () => {
+  const { searches } = buildIndexSearches({
+    title_filter: { positive: ['Engineer'] },
+    workplace_filter: { allow: ['remote'] }, // include_unknown defaults to true
+    employment_type_filter: { allow: ['contract'], include_unknown: true },
+    location_filter: { allow: ['Madrid'] }, // a city, not one country
+  }, { firstSeenSince: SINCE });
+  assert.deepEqual(searches, [{ query: 'Engineer*', first_seen_since: SINCE, limit: 50 }]);
+  assert.ok(!('countries' in searches[0]));
+  // No usable keyword: one search over the filters alone.
+  assert.deepEqual(buildIndexSearches({}, { firstSeenSince: SINCE }).searches, [{ first_seen_since: SINCE, limit: 50 }]);
+});
+
+test('keywordToQuery maps title_filter syntax to whole words and prefixes', () => {
+  assert.equal(keywordToQuery('Product Manager'), 'Product* Manager*');
+  assert.equal(keywordToQuery('word:Intern'), 'Intern');
+  assert.equal(keywordToQuery('stem:smart contract'), 'smart* contract*');
+  assert.equal(keywordToQuery('Director + Engineering'), 'Director* Engineering*');
+  assert.equal(keywordToQuery('AI'), 'AI');
+  assert.equal(keywordToQuery('C++'), 'C++');
+  assert.equal(keywordToQuery('a b c d e f g h i j k'), null);
+  assert.equal(keywordToQuery(42), null);
+});
+
+test('parseSearchResponse reads structuredContent and tolerates new fields', () => {
+  const json = answer([card(1, { brand_new_field: { x: 1 } })], { extra: { summary: { by: {} }, left_out: { workplace: 3 }, something_new: true } });
+  json.result.extra_result_field = 'ok';
+  json.unknown_top_level = 1;
+  const parsed = parseSearchResponse(json);
+  assert.equal(parsed.results.length, 1);
+  assert.equal(parsed.builtAt, BUILT);
+  assert.equal(parsed.nextCursor, null);
+});
+
+test('parseSearchResponse falls back to the JSON text block, and throws on errors and wrong shapes', () => {
+  const json = answer([card(1)], { next: 'c1' });
+  delete json.result.structuredContent;
+  assert.equal(parseSearchResponse(json).nextCursor, 'c1');
+  assert.throws(() => parseSearchResponse({ jsonrpc: '2.0', id: 1, error: { code: -32602, message: 'bad args' } }), /-32602: bad args/);
+  assert.throws(() => parseSearchResponse({ jsonrpc: '2.0', id: 1, result: { isError: true, structuredContent: { error: 'cursor belongs to another search', next_step: 'x' } } }), /cursor belongs/);
+  assert.throws(() => parseSearchResponse({ jsonrpc: '2.0', id: 1, result: { structuredContent: { items: [] } } }), /expected results\[\], got: \[items\]/);
+  assert.throws(() => parseSearchResponse('<html>'), /unexpected response/);
+  assert.throws(() => parseSearchResponse({ jsonrpc: '2.0' }), /expected result/);
+  // Present and empty is an empty answer, not an error.
+  assert.deepEqual(parseSearchResponse(answer([])).results, []);
+});
+
+test('cardToJob maps a card and drops a malformed one', () => {
+  const job = cardToJob(card(3, {
+    countries: ['ES'], workplace: 'hybrid', employment_type: 'full_time', posted_on: '2026-11-28',
+    salary: { currency: 'eur', period: 'year', min: 60000, max: 80000 }, locations: ['Madrid, Spain', 'Remote'],
+  }));
+  assert.equal(job.title, 'Platform Engineer 3');
+  assert.equal(job.company, 'Acme');
+  assert.equal(job.url, 'https://jobs.example.com/acme/3');
+  assert.equal(job.location, 'Madrid, Spain; Remote');
+  assert.equal(job.country, 'ES');
+  assert.equal(job.workplaceType, 'hybrid');
+  assert.equal(job.employmentType, 'full_time');
+  assert.equal(job.postedAt, Date.parse('2026-11-28'));
+  assert.deepEqual(job.salary, { min: 60000, max: 80000, currency: 'EUR', period: 'year', posted: { min: 60000, max: 80000 } });
+  assert.deepEqual(job.listingIdentity, { ats_provider: 'career-ops-index', board_slug: 'catalog', posting_id: 'jc_000000000000000000000003' });
+  assert.equal(cardToJob(card(4, { salary: { currency: 'EUR', period: 'hour', min: 20 } })).salary, undefined);
+  assert.equal(cardToJob(card(5, { title: '' })), null);
+  assert.equal(cardToJob(card(6, { url: 'javascript:alert(1)' })), null);
+  assert.equal(cardToJob(card(7, { listed: false })), null);
+  assert.equal(cardToJob(card(8, { id: ' padded ' })).listingIdentity, undefined);
+  assert.equal(cardToJob(null), null);
+});
+
+test('one posting at a second URL is already seen through its card id', () => {
+  const seen = new Set();
+  markOfferSeen(cardToJob(card(9)), seen);
+  const moved = cardToJob(card(9, { url: 'https://careers.example.org/other-path/999' }));
+  assert.ok(isOfferSeen(moved, seen));
+});
+
+test('fetch follows the cursor, sends POST with redirect:error every time, and paces requests', async () => {
+  const { ctx, calls, sleeps } = stubCtx(({ n }) => (n === 1 ? answer(fullPage(0), { next: 'c2' }) : answer([card(900), card(901)])));
+  const jobs = await provider.fetch(entry(), ctx);
+  assert.equal(jobs.length, INDEX_PAGE_SIZE + 2);
+  assert.equal(calls.length, 2);
+  for (const c of calls) {
+    assert.equal(c.url, INDEX_ENDPOINT);
+    assert.equal(c.opts.method, 'POST');
+    assert.equal(c.opts.redirect, 'error');
+    assert.equal(c.opts.headers['Content-Type'], 'application/json');
+  }
+  assert.equal(calls[0].body.params.arguments.cursor, undefined);
+  assert.equal(calls[1].body.params.arguments.cursor, 'c2');
+  assert.equal(calls[1].body.params.arguments.query, 'engineer*', 'later pages keep the same arguments');
+  assert.equal(sleeps.length, 1, 'one gap, before the second request only');
+  assert.deepEqual(jobs.indexRead, { builtAt: BUILT, stop: 'complete', reason: null, requests: 2 });
+  assert.ok(!Object.keys(jobs).includes('indexRead'));
+});
+
+test('the page ceiling holds when the server keeps handing out cursors', async () => {
+  let page = 0;
+  const { ctx, calls } = stubCtx(() => answer(fullPage(++page * 100), { next: `c${page}` }));
+  const jobs = await provider.fetch(entry(), ctx);
+  assert.equal(calls.length, INDEX_MAX_PAGES_PER_SEARCH);
+  assert.equal(jobs.indexRead.stop, 'page-cap');
+});
+
+test('the request ceiling holds over many searches', async () => {
+  let page = 0;
+  const searches = Array.from({ length: 10 }, (_, i) => ({ query: `word${i}`, first_seen_since: SINCE, limit: 50 }));
+  const { ctx, calls } = stubCtx(() => answer(fullPage(++page * 100), { next: `c${page}` }));
+  const jobs = await provider.fetch(entry(searches), ctx);
+  assert.equal(calls.length, INDEX_MAX_REQUESTS);
+  assert.equal(jobs.indexRead.stop, 'request-cap');
+});
+
+test('a probe (ctx.maxPages: 1) makes exactly one request and sees errors unwrapped', async () => {
+  const { ctx, calls } = stubCtx(() => answer(fullPage(0), { next: 'c2' }));
+  await provider.fetch(entry(), { ...ctx, maxPages: 1 });
+  assert.equal(calls.length, 1);
+  const boom = new Error('budget');
+  const failing = stubCtx(() => { throw boom; });
+  await assert.rejects(provider.fetch(entry(), { ...failing.ctx, maxPages: 1 }), (err) => err === boom);
+});
+
+test('429 with a short Retry-After waits that long and retries once', async () => {
+  const { ctx, calls, sleeps } = stubCtx(({ n }) => {
+    if (n === 1) throw httpError(429, '3');
+    return answer([card(1)]);
+  });
+  const jobs = await provider.fetch(entry(), ctx);
+  assert.equal(jobs.length, 1);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(sleeps, [3000]);
+});
+
+test('429 with a long Retry-After (the daily cap) gives up at once', async () => {
+  const { ctx, calls, sleeps } = stubCtx(() => { throw httpError(429, '43200'); });
+  await assert.rejects(provider.fetch(entry(), ctx), (err) => err.indexReason === 'rate limited, retry after 43200 s');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(sleeps, []);
+});
+
+test('a failure after some pages keeps them and says why it stopped', async () => {
+  const { ctx } = stubCtx(({ n }) => {
+    if (n === 1) return answer(fullPage(0), { next: 'c2' });
+    throw httpError(429, '600');
+  });
+  const jobs = await provider.fetch(entry(), ctx);
+  assert.equal(jobs.length, INDEX_PAGE_SIZE);
+  assert.equal(jobs.indexRead.stop, 'rate-limited');
+  assert.match(jobs.indexRead.reason, /rate limited/);
+});
+
+test('server down: 5xx is retried once, then the read fails for the caller to report', async () => {
+  const { ctx, calls } = stubCtx(() => { throw httpError(503); });
+  await assert.rejects(provider.fetch(entry(), ctx), /HTTP 503/);
+  assert.equal(calls.length, 2);
+  const malformed = stubCtx(() => ({ hello: 'world' }));
+  await assert.rejects(provider.fetch(entry(), malformed.ctx), /unexpected response/);
+  assert.equal(indexUnavailableLine('HTTP 503'), '⚠️  career-ops index: not reachable (HTTP 503); this scan used your portals only.');
+});
+
+// ── switch and consent ──────────────────────────────────────────────
+
+test('the default lives in one constant and is off on this branch', () => {
+  assert.equal(INDEX_DEFAULT, 'off');
+  assert.deepEqual(resolveIndexSetting({}), { setting: 'off', explicit: false, warning: null });
+  assert.equal(resolveIndexSetting({ index: 'on' }).setting, 'on');
+  assert.equal(resolveIndexSetting({ index: 'ASK' }).setting, 'ask');
+  assert.equal(resolveIndexSetting({ index: true }).setting, 'on');
+  assert.equal(resolveIndexSetting({ index: false }).setting, 'off');
+  const bad = resolveIndexSetting({ index: 'maybe' });
+  assert.equal(bad.setting, 'off');
+  assert.match(bad.warning, /on, off or ask/);
+});
+
+test('decideIndexUse: the config wins over the stored answer; ask asks only with a terminal and no answer', () => {
+  assert.deepEqual(decideIndexUse({ setting: 'on', stored: 'no', interactive: false }).use, true);
+  assert.deepEqual(decideIndexUse({ setting: 'off', stored: 'yes', interactive: true }).use, false);
+  assert.equal(decideIndexUse({ setting: 'off', stored: null, interactive: true }).ask, false);
+  assert.equal(decideIndexUse({ setting: 'ask', stored: 'yes', interactive: false }).use, true);
+  assert.equal(decideIndexUse({ setting: 'ask', stored: 'no', interactive: true }).use, false);
+  assert.deepEqual(decideIndexUse({ setting: 'ask', stored: null, interactive: true }), { use: false, ask: true, why: 'ask' });
+  const noTty = decideIndexUse({ setting: 'ask', stored: null, interactive: false });
+  assert.equal(noTty.use, false);
+  assert.equal(noTty.ask, false);
+});
+
+test('the question is word for word, and Enter is yes', () => {
+  assert.equal(INDEX_EMPLOYER_COUNT, '32,000');
+  assert.equal(INDEX_CONSENT_QUESTION, 'Search the open map too? (32,000 employers) Only your search filters are sent — never your CV. [Y/n] ');
+  assert.equal(parseConsentAnswer(''), 'yes');
+  assert.equal(parseConsentAnswer('  '), 'yes');
+  assert.equal(parseConsentAnswer('Y'), 'yes');
+  assert.equal(parseConsentAnswer('yes'), 'yes');
+  assert.equal(parseConsentAnswer('n'), 'no');
+  assert.equal(parseConsentAnswer('No'), 'no');
+  assert.equal(parseConsentAnswer('whatever'), 'no');
+});
+
+async function ask(typed) {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let shown = '';
+  output.on('data', (d) => { shown += d; });
+  const pending = askIndexConsent({ input, output });
+  if (typed === null) input.end(); else input.write(typed);
+  return { answer: await pending, shown };
+}
+
+test('askIndexConsent: prints the question, reads one line; closed input is a no', async () => {
+  assert.deepEqual(await ask('\n'), { answer: 'yes', shown: INDEX_CONSENT_QUESTION });
+  assert.equal((await ask('y\n')).answer, 'yes');
+  assert.equal((await ask('n\n')).answer, 'no');
+  assert.equal((await ask(null)).answer, 'no');
+});
+
+function dataRoot() {
+  return mkdtempSync(join(tmpdir(), 'co-index-state-'));
+}
+
+test('settleIndexUse asks once, stores yes, and does not ask again', async () => {
+  const root = dataRoot();
+  try {
+    let asked = 0;
+    const askYes = async () => { asked++; return 'yes'; };
+    const first = await settleIndexUse({ setting: 'ask', dataRoot: root, interactive: true, ask: askYes });
+    assert.deepEqual(first, { use: true, asked: true, why: 'you said yes' });
+    assert.equal(readIndexState(root).consent, 'yes');
+    const second = await settleIndexUse({ setting: 'ask', dataRoot: root, interactive: true, ask: askYes });
+    assert.equal(second.use, true);
+    assert.equal(second.asked, false);
+    assert.equal(asked, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('settleIndexUse stores no, and a no is never asked again', async () => {
+  const root = dataRoot();
+  try {
+    let asked = 0;
+    const askNo = async () => { asked++; return 'no'; };
+    assert.equal((await settleIndexUse({ setting: 'ask', dataRoot: root, interactive: true, ask: askNo })).use, false);
+    assert.equal((await settleIndexUse({ setting: 'ask', dataRoot: root, interactive: true, ask: askNo })).use, false);
+    assert.equal(asked, 1);
+    assert.equal(readIndexState(root).consent, 'no');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('settleIndexUse with Enter (the prompt default) is a yes', async () => {
+  const root = dataRoot();
+  try {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    output.resume();
+    const pending = settleIndexUse({ setting: 'ask', dataRoot: root, interactive: true, ask: () => askIndexConsent({ input, output }) });
+    input.write('\n');
+    assert.equal((await pending).use, true);
+    assert.equal(readIndexState(root).consent, 'yes');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('settleIndexUse without a terminal neither asks, sends nor stores', async () => {
+  const root = dataRoot();
+  try {
+    const result = await settleIndexUse({ setting: 'ask', dataRoot: root, interactive: false, ask: async () => assert.fail('asked') });
+    assert.equal(result.use, false);
+    assert.ok(!existsSync(join(root, 'data', '.career-ops-index.json')));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('settleIndexUse: on/off in the config win over the stored answer, and the default off never asks', async () => {
+  const root = dataRoot();
+  try {
+    const never = async () => assert.fail('asked');
+    writeIndexState(root, { consent: 'yes' });
+    assert.equal((await settleIndexUse({ setting: 'off', dataRoot: root, interactive: true, ask: never })).use, false);
+    writeIndexState(root, { consent: 'no' });
+    assert.equal((await settleIndexUse({ setting: 'on', dataRoot: root, interactive: true, ask: never })).use, true);
+    const fresh = dataRoot();
+    try {
+      const { setting } = resolveIndexSetting({});
+      assert.equal((await settleIndexUse({ setting, dataRoot: fresh, interactive: true, ask: never })).use, false);
+    } finally {
+      rmSync(fresh, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('settleIndexUse under --dry-run asks but stores nothing', async () => {
+  const root = dataRoot();
+  try {
+    assert.equal((await settleIndexUse({ setting: 'ask', dataRoot: root, interactive: true, dryRun: true, ask: async () => 'yes' })).use, true);
+    assert.equal(readIndexState(root).consent, null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('state file: merged writes, broken file read as empty, watermark drives first_seen_since', () => {
+  const root = dataRoot();
+  try {
+    writeIndexState(root, { consent: 'yes', consentAt: '2026-12-01T10:00:00.000Z' });
+    writeIndexState(root, { lastBuiltAt: BUILT });
+    const raw = JSON.parse(readFileSync(join(root, 'data', '.career-ops-index.json'), 'utf-8'));
+    assert.deepEqual(raw, { consent: 'yes', consent_at: '2026-12-01T10:00:00.000Z', last_catalog_built_at: BUILT });
+    assert.equal(resolveFirstSeenSince(readIndexState(root).lastBuiltAt, Date.parse('2026-12-02T00:00:00Z')), BUILT);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  const now = Date.parse('2026-12-01T12:00:00Z');
+  assert.equal(resolveFirstSeenSince(null, now), '2026-11-24T12:00:00Z');
+  assert.equal(resolveFirstSeenSince('2027-01-01T00:00:00Z', now), '2026-11-24T12:00:00Z', 'a future watermark is ignored');
+});
+
+// ── debug and doctor ────────────────────────────────────────────────
+
+test('formatIndexDebug prints URL, headers and body of each first page', () => {
+  const plan = buildIndexSearches({ title_filter: { positive: ['Engineer', 'Designer'] } }, { firstSeenSince: SINCE });
+  const out = formatIndexDebug({ setting: 'off', decision: decideIndexUse({ setting: 'off', interactive: true }), ...plan });
+  assert.match(out, /nothing is sent\. index = off/);
+  assert.equal(out.match(/^POST https:\/\/mcp\.career-ops\.org\/mcp$/gm).length, 2);
+  assert.match(out, /^MCP-Protocol-Version: 2025-06-18$/m);
+  assert.match(out, /^Content-Type: application\/json$/m);
+  assert.ok(out.includes(JSON.stringify(JSON.parse(buildIndexRequest(plan.searches[0], 1).body))));
+});
+
+test('doctor: off and ask-without-yes say so and never call the server', async () => {
+  const never = async () => assert.fail('called the server');
+  assert.deepEqual(await checkIndexServer({ setting: 'off', fetchJson: never }), { pass: true, label: 'career-ops index: off (server not checked)' });
+  assert.match((await checkIndexServer({ setting: 'ask', stored: null, fetchJson: never })).label, /ask, not answered yet/);
+  assert.match((await checkIndexServer({ setting: 'ask', stored: 'no', fetchJson: never })).label, /answered no/);
+});
+
+test('doctor: on checks /status with a short timeout, OK or a warning', async () => {
+  const calls = [];
+  const ok = await checkIndexServer({
+    setting: 'on',
+    fetchJson: async (url, opts) => { calls.push({ url, opts }); return { available: true, catalog: { built_at: BUILT }, new_field: 1 }; },
+  });
+  assert.deepEqual(ok, { pass: true, label: `career-ops index: on, server OK (catalog built ${BUILT})` });
+  assert.equal(calls[0].url, INDEX_STATUS_URL);
+  assert.equal(calls[0].opts.redirect, 'error');
+  assert.ok(calls[0].opts.timeoutMs <= 5000);
+  const down = await checkIndexServer({ setting: 'on', fetchJson: async () => { throw httpError(502); } });
+  assert.equal(down.warn, true);
+  assert.equal(down.label, 'career-ops index: on, server not reachable (HTTP 502); scans use your portals only');
+  const yes = await checkIndexServer({ setting: 'ask', stored: 'yes', fetchJson: async () => ({ catalog: {} }) });
+  assert.equal(yes.label, 'career-ops index: on, server OK');
+});

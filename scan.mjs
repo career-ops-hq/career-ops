@@ -96,6 +96,11 @@ import { robotsAllows } from './robots-check.mjs';
 import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
 import { buildStaffingAgencyFilter, AGENCY_FLAG_NOTE } from './lib/staffing-agency-filter.mjs';
+import {
+  INDEX_TARGET_NAME, buildIndexSearches, decideIndexUse, formatIndexDebug, indexUnavailableLine,
+  readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
+} from './lib/career-ops-index.mjs';
+import { INDEX_PROVIDER_ID, describeIndexFailure } from './providers/career-ops-index.mjs';
 
 const CODE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_ROOT = getCareerOpsRoot();
@@ -5260,7 +5265,7 @@ function guardStatusFor(code) {
 const KNOWN_FLAGS = [
   '--dry-run', '--verify', '--headed-fallback', '--throttle', '--rediscover-404',
   '--include-blacklisted', '--company', '--posted-after', '--posted-before',
-  '--since', '--quiet', '--json', '--help', '-h',
+  '--since', '--quiet', '--json', '--index-debug', '--help', '-h',
 ];
 
 // Flags whose space-separated value is the NEXT argv token (the `--flag=value`
@@ -5323,6 +5328,7 @@ const USAGE = `Usage:
   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
   node scan.mjs --json                       # emit one machine-readable receipt on stdout
   node scan.mjs --quiet                      # suppress the manifesto footer
+  node scan.mjs --index-debug                # print the career-ops index requests without sending them, then exit
   node scan.mjs --help                       # print this usage block and exit
 
 Exit status: 0 when the scan ran, 1 on a configuration or fatal error, 2 when
@@ -5507,6 +5513,20 @@ async function main() {
   // vanish without a word (#8786): the run reports success having ignored it.
   const ignoredScanSettings = ignoredSettings(config, 'scan.mjs');
   warnIgnoredSettings(ignoredScanSettings, 'scan.mjs');
+  // career-ops index (lib/career-ops-index.mjs): portals.yml `index` is on,
+  // off or ask; with ask, the user's one stored answer decides.
+  const indexSetting = resolveIndexSetting(config);
+  if (indexSetting.warning) console.error(`Warning: ${indexSetting.warning}`);
+  const indexState = readIndexState(DATA_ROOT);
+  const indexInteractive = Boolean(process.stdin.isTTY && process.stdout.isTTY) && !jsonMode && !process.env.CI;
+  let indexDecision = decideIndexUse({ setting: indexSetting.setting, stored: indexState.consent, interactive: indexInteractive });
+  const indexPlan = buildIndexSearches(config, { firstSeenSince: resolveFirstSeenSince(indexState.lastBuiltAt) });
+  if (args.includes('--index-debug')) {
+    // Prints what a scan would send and stops: no question, no request, no write.
+    console.log(formatIndexDebug({ setting: indexSetting.setting, decision: indexDecision, ...indexPlan }));
+    return;
+  }
+
   const companies = Array.isArray(config.tracked_companies) ? config.tracked_companies : [];
   const boards = Array.isArray(config.job_boards) ? config.job_boards : [];
   const titleFilter = buildTitleFilter(config.title_filter);
@@ -5676,6 +5696,27 @@ async function main() {
   resolveEntries(companies);
   resolveEntries(boards, { isBoard: true });
 
+  // The index runs on a whole scan only, never with --company. With ask and no
+  // stored answer, the question comes before any request, and only a yes sends.
+  let indexTarget = null;
+  if (filterCompanyRaw == null && indexDecision.ask) {
+    indexDecision = { ...indexDecision, ...(await settleIndexUse({ setting: indexSetting.setting, dataRoot: DATA_ROOT, interactive: indexInteractive, dryRun })) };
+  }
+  if (filterCompanyRaw == null && indexDecision.use && providers.has(INDEX_PROVIDER_ID)) {
+    indexTarget = {
+      name: INDEX_TARGET_NAME,
+      __careerOpsIndex: true,
+      indexSearches: indexPlan.searches,
+      _provider: providers.get(INDEX_PROVIDER_ID),
+      _isBoard: true,
+      _index: true,
+      _targetId: targets.length,
+    };
+    targets.push(indexTarget);
+  }
+  /** @type {null | { state: 'read' | 'partial' | 'unavailable', found: number, reason?: string, builtAt?: string | null }} */
+  let indexOutcome = null;
+
   if (filterCompanyRaw != null && !companyFilterMatched) {
     console.error(`Error: no tracked company matches "${filterCompanyRaw}"`);
     process.exit(1);
@@ -5774,9 +5815,10 @@ async function main() {
   }
 
   const localParserCount = targets.filter(t => t._provider.id === 'local-parser').length;
-  const companyCount = targets.length - boardCount;
+  const companyCount = targets.length - boardCount - (indexTarget ? 1 : 0);
   const parts = [`${companyCount} companies`];
   if (boardCount > 0) parts.push(`${boardCount} job boards`);
+  if (indexTarget) parts.push(INDEX_TARGET_NAME);
   parts.push(`${localParserCount} local parser`);
   parts.push(`${skippedCount} skipped — no provider matched`);
   console.log(`Scanning ${parts.join('; ')} via providers`);
@@ -5900,7 +5942,7 @@ async function main() {
     registerRunFailureSnapshot(() => ({
       timestamp: new Date().toISOString(),
       companies: targets.filter(t => !t._isBoard).length,
-      boards: targets.filter(t => t._isBoard).length,
+      boards: targets.filter(t => t._isBoard && !t._index).length,
       found: totalFound, filteredTitle: totalFilteredTitle, filteredTier: totalFilteredTier,
       filteredLocation: totalFilteredLocation, filteredPostingAge: totalFilteredPostingAge,
       filteredSalary: totalFilteredSalary, filteredWorkplace: totalFilteredWorkplace,
@@ -5962,6 +6004,8 @@ async function main() {
     retriedStat.failures = Math.max(0, (retriedStat.failures || 0) - 1);
     retriedStat.error = retriedStat.failures > 0;
   };
+  /** @type {null | (() => Promise<void>)} */
+  let indexDeferred = null;
   const tasks = targets.map(company => async () => {
     let provider = company._provider;
     const st = boardStat(company);
@@ -6008,6 +6052,13 @@ async function main() {
     applyEntryTimeout(ctx, company);
     let sourceName = provider.id === 'local-parser' ? 'local-parser' : `${provider.id}-api`;
     const recordError = (err, { retryable = false } = {}) => {
+      // The index never fails a scan: one line in the summary, no error row,
+      // no portal-health row, no retry pass.
+      if (company._index) {
+        st.error = true;
+        indexOutcome = { state: 'unavailable', found: 0, reason: describeIndexFailure(err) };
+        return;
+      }
       failedTargets++;
       st.failures = (st.failures || 0) + 1;
       st.error = true;
@@ -6350,7 +6401,16 @@ async function main() {
         });
       }
       };
-      if (company._isBoard) {
+      if (company._index) {
+        const read = jobs.indexRead || {};
+        const partial = read.stop === 'rate-limited' || read.stop === 'fetch-error';
+        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, builtAt: read.builtAt ?? null };
+        // Last of all, so every portal of the user (companies and boards) has
+        // already claimed its postings and the index copies count as seen.
+        indexDeferred = async () => {
+          try { await processJobs(); } catch (err) { recordError(err); }
+        };
+      } else if (company._isBoard) {
         // Never await an employer barrier inside a fetch worker: enough fast
         // boards could occupy every worker before the employer can start.
         deferredBoards.push(async () => {
@@ -6437,6 +6497,16 @@ async function main() {
   // failure there goes back into failedBoards through recordError.
   for (const company of retriedTargets) {
     if (!failedBoards.has(company._targetId)) recoveredBoards.set(company._targetId, company.name);
+  }
+  if (indexDeferred) await indexDeferred();
+  // A read that reached its natural end, or its own page cap, moves the
+  // watermark: the next scan asks only for what the catalog saw since then.
+  if (!dryRun && indexOutcome?.state === 'read' && indexOutcome.builtAt) {
+    try {
+      writeIndexState(DATA_ROOT, { lastBuiltAt: indexOutcome.builtAt });
+    } catch (err) {
+      console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
+    }
   }
   // --dry-run leaves no trace, this cache included.
   if (!dryRun) {
@@ -6635,7 +6705,7 @@ async function main() {
   // 7. Print summary
   printScanSummaryHeader('Portal Scan', date);
   const summaryCompanies = targets.filter(t => !t._isBoard).length;
-  const summaryBoards = targets.filter(t => t._isBoard).length;
+  const summaryBoards = targets.filter(t => t._isBoard && !t._index).length;
   console.log(`Companies scanned:     ${summaryCompanies}`);
   if (summaryBoards > 0) console.log(`Job boards scanned:    ${summaryBoards}`);
   console.log(`Total jobs found:      ${totalFound}`);
@@ -6700,6 +6770,13 @@ async function main() {
       : `Experience filter:     label only, nothing removed (band: JD minimum ≤ ${band})`);
   }
   console.log(`Duplicates:            ${totalDupes} skipped`);
+  if (indexOutcome?.state === 'unavailable') {
+    console.log(indexUnavailableLine(indexOutcome.reason));
+  } else if (indexOutcome?.state === 'partial') {
+    console.log(`⚠️  career-ops index: stopped early (${indexOutcome.reason}); kept the ${indexOutcome.found} offer(s) it had read.`);
+  } else if (indexOutcome) {
+    console.log(`career-ops index:      ${indexOutcome.found} read (your portals win on duplicates)`);
+  }
   if (blacklist.size > 0) {
     if (includeBlacklisted) {
       console.log(`Blacklisted:           ${annotatedBlacklisted} let through annotated (--include-blacklisted)`);
@@ -6842,6 +6919,7 @@ async function main() {
     errors.filter((e) => e.kind).map((e) => [e.company, e.kind])
   );
   for (const t of targets) {
+    if (t._index) continue;
     const isEmpty = emptyTargets.includes(t.name);
     const isUnverifiedZero = unverifiedZeroTargets.includes(t.name);
 
@@ -7025,6 +7103,7 @@ async function main() {
       // them while another scan path does (#8786), so automation can tell two
       // runs of the same portals.yml apart instead of guessing.
       ...(ignoredScanSettings.length ? { ignored_settings: ignoredScanSettings } : {}),
+      ...(indexOutcome ? { index: { state: indexOutcome.state, found: indexOutcome.found, ...(indexOutcome.reason ? { reason: indexOutcome.reason } : {}) } } : {}),
       dry_run: dryRun,
     }, errors.length > 0 ? 2 : 0);
   }
@@ -7036,7 +7115,7 @@ async function main() {
   // config tried nothing and still exits 0. This runs after the bookkeeping
   // above, so the scan-runs and portal-health rows are already written; the
   // message goes to stderr last, where a scheduler reads the cause.
-  const attempted = targets.length + resolveErrors.length;
+  const attempted = targets.filter(t => !t._index).length + resolveErrors.length;
   const everyTargetFailed = attempted > 0 && failedTargets + resolveErrors.length === attempted;
   if (everyTargetFailed && !jsonMode) {
     console.error(`Error: every scan target failed (${attempted} of ${attempted}); no board could be read. See the errors above.`);
