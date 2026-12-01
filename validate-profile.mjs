@@ -312,6 +312,15 @@ function runSelfTest() {
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
+  // requireOperand refuses `--profile=` and a swallowed flag, but not an empty
+  // string after the flag (a shell variable that expanded to nothing). Read as
+  // absent, `--profile ""` validated the default profile instead of the one
+  // asked for. Checked before validateFlags, which exits 0 on --help, so
+  // `--profile "" --help` fails as `--profile= --help` does.
+  if (flagValue(args, '--profile')?.trim() === '') {
+    console.error('Error: --profile requires a value');
+    process.exit(1);
+  }
   // Before anything else, --self-test included: an unknown flag (`--jsno`) used
   // to be ignored, and `--profile=path` fell through to the default profile
   // because indexOf() cannot see the `=` spelling. requireOperand: `--profile`
