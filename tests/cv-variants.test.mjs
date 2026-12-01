@@ -801,3 +801,12 @@ test('a figure the own entry lacks but another employer holds is an attribution 
     assert.deepEqual(attributionProblems(cv.replace(`- ${a}`, `- ${v}`), cv).map((x) => x.type), ['attribution'], v);
   }
 });
+
+// Review round 9 (#6792)
+test('a sentence boundary bounds a figure outcome, decimals stay whole (#6792)', () => {
+  const a = 'Cut latency 30%. Reduced costs 40%';
+  assert.deepEqual(attributionProblems(...variantOf(a, 'Cut latency 40%. Reduced costs 30%')).map((x) => x.type), ['metric']);
+  for (const v of [a, 'Reduced costs 40%. Cut latency 30%']) assert.deepEqual(attributionProblems(...variantOf(a, v)), [], v);
+  const d = 'Cut build time 2.5x. Saved $1.2m';
+  assert.deepEqual(attributionProblems(...variantOf(d, d)), []);
+});
