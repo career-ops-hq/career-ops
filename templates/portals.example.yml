@@ -2154,6 +2154,8 @@ search_queries:
 #     location: "United States"
 #     # full_board: true     # walk the whole listing (no q) instead of the queries;
 #     #                      # location still applies, queries are unused
+#     # feed: true          # read the public jobs/feed.xml instead: 1 request, full job text and dates;
+#     #                     # location is filtered client-side; wins over full_board and queries
 #   max_pages: 10          # pages per query (20 cards/page, default 10, max 50);
 #                          # full_board: pages for the one walk (default 200, max 300)
 #   enabled: true
