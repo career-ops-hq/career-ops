@@ -1,6 +1,8 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 import { decodeEntities } from './_html-entities.mjs';
+import { sleep } from './_http.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 // Empfehlungsbund provider — public, server-rendered search pages at
 // https://en.empfehlungsbund.de/jobs/search. The site has no documented
@@ -14,8 +16,9 @@ const SOURCE_HOST = 'en.empfehlungsbund.de';
 const TRUSTED_HOSTS = new Set(['www.empfehlungsbund.de', SOURCE_HOST]);
 const SEARCH_PATH = '/jobs/search';
 const DEFAULT_SEARCH_URL = `https://${SOURCE_HOST}${SEARCH_PATH}`;
-const DEFAULT_MAX_PAGES = 3;
+const DEFAULT_MAX_PAGES = 100;
 const MAX_PAGES_CAP = 100;
+const DETAIL_PACE_MS = 150;
 
 /** @param {string} value */
 function clean(value) {
@@ -24,7 +27,7 @@ function clean(value) {
 
 /** @param {string} tag @param {string} name */
 function attribute(tag, name) {
-  const match = tag.match(new RegExp(`\\b${name}=(?:"([^"]*)"|'([^']*)')`, 'i'));
+  const match = tag.match(new RegExp(`(?:^|\\s)${name}=(?:"([^"]*)"|'([^']*)')`, 'i'));
   return match ? (match[1] ?? match[2] ?? '') : '';
 }
 
@@ -43,6 +46,42 @@ export function resolveSearchUrl(entry) {
   }
 }
 
+const JOB_ELEMENT_OPEN_RE = /<div\b(?=[^>]*\sclass=(?:"[^"]*\bjob-element\b[^"]*"|'[^']*\bjob-element\b[^']*'))[^>]*>/gi;
+const DIV_TAG_RE = /<(\/?)div\b[^>]*>/gi;
+const SEARCH_SHELL_RE = /\sid=(?:"(?:search_btn|domain_job_tiles|search_radius)"|'(?:search_btn|domain_job_tiles|search_radius)')/i;
+
+/**
+ * Extract the inner HTML of each balanced `<div class="...job-element...">...</div>`
+ * card. Unclosed cards are skipped instead of slicing to EOF.
+ *
+ * @param {string} html
+ * @returns {string[]}
+ */
+function extractCardFragments(html) {
+  const fragments = [];
+  JOB_ELEMENT_OPEN_RE.lastIndex = 0;
+  let openMatch;
+  while ((openMatch = JOB_ELEMENT_OPEN_RE.exec(html)) !== null) {
+    const start = openMatch.index + openMatch[0].length;
+    DIV_TAG_RE.lastIndex = start;
+    let depth = 1;
+    let tagMatch;
+    while ((tagMatch = DIV_TAG_RE.exec(html)) !== null) {
+      depth += tagMatch[1] === '/' ? -1 : 1;
+      if (depth === 0) {
+        fragments.push(html.slice(start, tagMatch.index));
+        break;
+      }
+    }
+  }
+  return fragments;
+}
+
+/** @param {string} html */
+function isRecognizedSearchPage(html) {
+  return typeof html === 'string' && SEARCH_SHELL_RE.test(html);
+}
+
 /**
  * Parse one public search page into raw job rows. Every card is parsed in
  * isolation so an employer or location cannot be paired with the next card.
@@ -53,12 +92,12 @@ export function resolveSearchUrl(entry) {
  */
 export function parseJobCards(html, origin) {
   if (typeof html !== 'string') return [];
-  const cards = html.split(/<div\b[^>]*\bclass=(?:"[^"]*\bjob-element\b[^"]*"|'[^']*\bjob-element\b[^']*')[^>]*>/i).slice(1);
+  const cards = extractCardFragments(html);
   const out = [];
   const seen = new Set();
 
   for (const card of cards) {
-    const link = /<a\b[^>]*\bclass=(?:"[^"]*\bstretched-link\b[^"]*"|'[^']*\bstretched-link\b[^']*')[^>]*>([\s\S]*?)<\/a>/i.exec(card);
+    const link = /<a\b[^>]*\sclass=(?:"[^"]*\bstretched-link\b[^"]*"|'[^']*\bstretched-link\b[^']*')[^>]*>([\s\S]*?)<\/a>/i.exec(card);
     if (!link || link.index == null) continue;
     const tag = link[0].slice(0, link[0].indexOf('>') + 1);
     const href = attribute(tag, 'href');
@@ -78,13 +117,67 @@ export function parseJobCards(html, origin) {
     const company = companyAnchor ? clean(attribute(companyAnchor[0], 'title')) : '';
     if (!company) continue;
     const afterTitle = card.slice(link.index + link[0].length);
-    const locationMatch = /<div\b[^>]*\bclass=(?:"[^"]*\btext-muted\b[^"]*\bsmall\b[^"]*"|'[^']*\btext-muted\b[^']*\bsmall\b[^']*')[^>]*>([\s\S]*?)<\/div>/i.exec(afterTitle);
+    const locationMatch = /<div\b[^>]*\sclass=(?:"[^"]*\btext-muted\b[^"]*\bsmall\b[^"]*"|'[^']*\btext-muted\b[^']*\bsmall\b[^']*')[^>]*>([\s\S]*?)<\/div>/i.exec(afterTitle);
     const location = locationMatch ? clean(locationMatch[1]) : '';
 
     seen.add(idMatch[1]);
     out.push({ id: idMatch[1], title, url: `${url.origin}${url.pathname}`, company, location });
   }
   return out;
+}
+
+/**
+ * Extract and validate the employer's own posting URL from the `#apply_form`
+ * `<apply-card data-job="...">` payload on an Empfehlungsbund job page.
+ *
+ * @param {string} html
+ * @returns {string | null}
+ */
+export function parseApplyCardLink(html) {
+  if (typeof html !== 'string') return null;
+  const applyFormMatch = /<[a-z]+\b[^>]*\bid=(?:"apply_form"|'apply_form')[^>]*>([\s\S]*)/i.exec(html);
+  if (!applyFormMatch) return null;
+  const cardMatch = /<apply-card\b[^>]*>/i.exec(applyFormMatch[1]);
+  if (!cardMatch) return null;
+  const raw = attribute(cardMatch[0], 'data-job');
+  if (!raw) return null;
+
+  let parsed;
+  try {
+    parsed = JSON.parse(decodeEntities(raw));
+  } catch {
+    return null;
+  }
+  const link = typeof parsed?.link === 'string' ? parsed.link.trim() : '';
+  if (!link) return null;
+  try {
+    const url = new URL(link);
+    if (url.protocol !== 'https:' || url.username || url.password) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @param {{ title: string, url: string, company: string, location: string }[]} jobs
+ * @param {any} ctx
+ */
+async function resolveEmployerUrls(jobs, ctx) {
+  // Detail fetches are sequential and paced (up to ~10 per page).
+  for (let i = 0; i < jobs.length; i++) {
+    if (i > 0) await sleep(DETAIL_PACE_MS, ctx);
+    try {
+      const html = await ctx.fetchText(jobs[i].url, {
+        headers: { accept: 'text/html' },
+        redirect: 'error',
+      });
+      const employerUrl = parseApplyCardLink(html);
+      if (employerUrl) jobs[i].url = employerUrl;
+    } catch (err) {
+      if (ctx?.signal?.aborted || err?.name === 'AbortError' || err?.name === 'TimeoutError') throw err;
+    }
+  }
 }
 
 /** @param {object} entry */
@@ -107,10 +200,13 @@ export default {
     const resolved = resolveSearchUrl(entry);
     if (!resolved) throw new Error(`empfehlungsbund: cannot resolve public search URL for ${entry.name}`);
     const maxPages = resolveMaxPages(entry);
+    const ctxCap = Number(ctx?.maxPages) > 0 ? Number(ctx.maxPages) : Infinity;
+    const pagesToFetch = Math.min(maxPages, ctxCap);
     const seen = new Set();
     const jobs = [];
+    let hitCeiling = true;
 
-    for (let page = 1; page <= maxPages; page++) {
+    for (let page = 1; page <= pagesToFetch; page++) {
       const url = new URL(resolved);
       url.searchParams.set('page', String(page));
       const html = await ctx.fetchText(url.href, {
@@ -119,7 +215,11 @@ export default {
       });
       const rows = parseJobCards(html, url.origin);
       if (rows.length === 0) {
-        if (page === 1) console.warn(`empfehlungsbund: page 1 returned no job cards for ${entry.name} — markup may have changed`);
+        const isBlank = typeof html !== 'string' || !html.trim();
+        if (!isBlank && !isRecognizedSearchPage(html)) {
+          throw new Error(`empfehlungsbund: unrecognized search page response on page ${page} for ${entry.name}`);
+        }
+        hitCeiling = false;
         break;
       }
 
@@ -135,7 +235,19 @@ export default {
           location: row.location,
         });
       }
-      if (fresh === 0) break;
+      if (fresh === 0) {
+        hitCeiling = false;
+        break;
+      }
+    }
+
+    if (!Number.isFinite(ctxCap)) {
+      await resolveEmployerUrls(jobs, ctx);
+    }
+
+    if (hitCeiling && !(ctxCap <= maxPages)) {
+      console.error(`⚠️  empfehlungsbund: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length} jobs) — raise max_pages on this entry for more`);
+      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
     }
     return jobs;
   },

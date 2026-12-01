@@ -7,11 +7,47 @@ console.log('\nProvider — Empfehlungsbund (public SSR search)');
 
 try {
   const mod = await import(pathToFileURL(join(ROOT, 'providers/empfehlungsbund.mjs')).href);
+  const { resolveProvider } = await import(pathToFileURL(join(ROOT, 'providers/_registry.mjs')).href);
   const provider = mod.default;
-  const { resolveSearchUrl, parseJobCards } = mod;
+  const { resolveSearchUrl, parseJobCards, parseApplyCardLink } = mod;
 
   if (provider.id === 'empfehlungsbund') pass('empfehlungsbund.id is "empfehlungsbund"');
   else fail(`empfehlungsbund.id is ${JSON.stringify(provider.id)}`);
+
+  const apiHit = provider.detect({ name: 'Empfehlungsbund', api: 'https://www.empfehlungsbund.de/jobs/search?q=java' });
+  const careersHit = provider.detect({ name: 'Empfehlungsbund', careers_url: 'https://en.empfehlungsbund.de/jobs/search' });
+  if (apiHit?.url === 'https://www.empfehlungsbund.de/jobs/search?q=java'
+      && careersHit?.url === 'https://en.empfehlungsbund.de/jobs/search') {
+    pass('empfehlungsbund.detect() claims recognized api and careers_url entries');
+  } else {
+    fail(`empfehlungsbund.detect() trusted URLs = ${JSON.stringify({ apiHit, careersHit })}`);
+  }
+
+  const detectMisses = [
+    provider.detect({ name: 'X' }),
+    provider.detect({ name: 'Untrusted', careers_url: 'https://evil.example/jobs/search' }),
+    provider.detect({ name: 'Path spoof', careers_url: 'https://evil.example/en.empfehlungsbund.de/jobs/search' }),
+    provider.detect({ name: 'Suffix spoof', careers_url: 'https://www.empfehlungsbund.de.evil.example/jobs/search' }),
+    provider.detect({ name: 'HTTP', careers_url: 'http://en.empfehlungsbund.de/jobs/search' }),
+    provider.detect({ name: 'Non-string', careers_url: 42 }),
+    provider.detect({ name: 'Malformed', api: 'not a valid url' }),
+    provider.detect(null),
+  ];
+  if (detectMisses.every(hit => hit === null)) {
+    pass('empfehlungsbund.detect() returns null for missing, spoofed, http, non-string, and malformed inputs');
+  } else {
+    fail(`empfehlungsbund.detect() misses = ${JSON.stringify(detectMisses)}`);
+  }
+
+  const resolved = resolveProvider(
+    { name: 'Empfehlungsbund', careers_url: 'https://en.empfehlungsbund.de/jobs/search' },
+    new Map([['empfehlungsbund', provider]]),
+  );
+  if (resolved && 'provider' in resolved && resolved.provider === provider) {
+    pass('provider registry dispatches empfehlungsbund.detect() for trusted URLs');
+  } else {
+    fail(`provider registry did not dispatch empfehlungsbund.detect(): ${JSON.stringify(resolved)}`);
+  }
 
   if (resolveSearchUrl({ api: 'https://www.empfehlungsbund.de/jobs/search?q=java' }) === 'https://en.empfehlungsbund.de/jobs/search?q=java') {
     pass('resolveSearchUrl() routes the trusted German URL to the Node-accessible public search and preserves its query');
@@ -60,13 +96,20 @@ try {
 
   const pages = [pageHtml, card('303009', 'Example GmbH', 'IT Support', 'Leipzig')];
   const requested = [];
-  let calls = 0;
+  let searchCalls = 0;
   const jobs = await provider.fetch(
     { name: 'Empfehlungsbund', api: 'https://en.empfehlungsbund.de/jobs/search?fid=0', max_pages: 5 },
-    { fetchText: async (url, options) => { requested.push({ url, redirect: options?.redirect }); return pages[calls++] ?? pages[1]; } },
+    {
+      sleep: async () => {},
+      fetchText: async (url, options) => {
+        requested.push({ url, redirect: options?.redirect });
+        if (url.includes('/jobs/search')) return pages[searchCalls++] ?? pages[1];
+        return '<html></html>';
+      },
+    },
   );
-  if (jobs.length === 2 && calls === 2) pass('fetch() stops when the next page has no fresh job IDs');
-  else fail(`fetch() returned ${jobs.length} jobs after ${calls} calls`);
+  if (jobs.length === 2 && searchCalls === 2) pass('fetch() stops when the next page has no fresh job IDs');
+  else fail(`fetch() returned ${jobs.length} jobs after ${searchCalls} search calls`);
   if (requested[0]?.url === 'https://en.empfehlungsbund.de/jobs/search?fid=0&page=1'
       && requested[1]?.url === 'https://en.empfehlungsbund.de/jobs/search?fid=0&page=2') {
     pass('fetch() retains configured query parameters while paging');
@@ -78,7 +121,7 @@ try {
 
   // A board card without a partner name has no verified employer and must not
   // become a candidate listing.
-  const noPartnerHtml = '<div class="job-element bg-white">'
+  const noPartnerHtml = '<div id="search_btn"></div><div class="job-element bg-white">'
     + '<h3><a class="stretched-link" href="/jobs/303010/unknown-employer">Support Engineer</a></h3>'
     + '<div class="text-muted small">Remote</div></div>';
   const noPartnerJobs = await provider.fetch(
@@ -90,6 +133,213 @@ try {
   } else {
     fail(`fetch() must drop cards without an employer: ${JSON.stringify(noPartnerJobs)}`);
   }
+
+  // Default pagination traverses beyond 3 pages until results end.
+  let multiCalls = 0;
+  const multiJobs = await provider.fetch(
+    { name: 'Empfehlungsbund' },
+    {
+      sleep: async () => {},
+      fetchText: async (url) => {
+        if (!url.includes('/jobs/search')) return '<html></html>';
+        multiCalls++;
+        return multiCalls <= 4 ? card(String(400000 + multiCalls), 'Co GmbH', `Role ${multiCalls}`, 'Berlin') : '<div id="search_btn"></div>';
+      },
+    },
+  );
+  if (multiJobs.length === 4 && multiCalls === 5 && !multiJobs.truncated) {
+    pass('fetch() traverses past 3 pages by default until an empty page ends pagination');
+  } else {
+    fail(`fetch() default pagination returned ${multiJobs.length} jobs in ${multiCalls} calls, truncated=${JSON.stringify(multiJobs.truncated)}`);
+  }
+
+  // ctx.maxPages: 1 health probe stops after 1 request without warning, truncation mark, or detail fetches.
+  const origError = console.error;
+  const errors = [];
+  console.error = (...args) => errors.push(args.join(' '));
+  try {
+    const probeUrls = [];
+    const probeJobs = await provider.fetch(
+      { name: 'Empfehlungsbund', max_pages: 5 },
+      {
+        maxPages: 1,
+        fetchText: async (url) => {
+          probeUrls.push(url);
+          return card(String(500000 + probeUrls.length), 'Co GmbH', `Probe ${probeUrls.length}`, 'Berlin');
+        },
+      },
+    );
+    if (probeUrls.length === 1 && probeJobs.length === 1 && !probeJobs.truncated && errors.length === 0) {
+      pass('fetch() honors ctx.maxPages=1 with 1 list request, 0 detail fetches, no warning, and no truncated mark');
+    } else {
+      fail(`fetch() ctx.maxPages=1 urls=${JSON.stringify(probeUrls)}, jobs=${probeJobs.length}, truncated=${JSON.stringify(probeJobs.truncated)}, errors=${JSON.stringify(errors)}`);
+    }
+
+    // entry.max_pages ceiling warns and marks jobs.truncated when it stops fresh pages.
+    errors.length = 0;
+    let cappedCalls = 0;
+    const cappedJobs = await provider.fetch(
+      { name: 'Empfehlungsbund', max_pages: 2 },
+      {
+        sleep: async () => {},
+        fetchText: async (url) => {
+          if (!url.includes('/jobs/search')) return '<html></html>';
+          cappedCalls++;
+          return card(String(600000 + cappedCalls), 'Co GmbH', `Capped ${cappedCalls}`, 'Munich');
+        },
+      },
+    );
+    if (cappedCalls === 2 && cappedJobs.length === 2
+        && cappedJobs.truncated?.reason === 'page-cap' && cappedJobs.truncated?.fetched === 2
+        && errors.some(line => line.includes('raise max_pages on this entry'))) {
+      pass('fetch() warns and marks truncated when entry.max_pages stops pagination');
+    } else {
+      fail(`fetch() capped calls=${cappedCalls}, truncated=${JSON.stringify(cappedJobs.truncated)}, errors=${JSON.stringify(errors)}`);
+    }
+  } finally {
+    console.error = origError;
+  }
+
+  // parseApplyCardLink() — encoded data-job extraction & validation.
+  const applyPage = (dataJobAttr) =>
+    `<div id="apply_form"><div class="card"><apply-card data-is-open="true" data-job="${dataJobAttr}"></apply-card></div></div>`;
+  const encodedPayload = '{&quot;title&quot;:&#34;Dev&#x27;s Role&#34;,&quot;link&quot;:&quot;https://karriere.example.de/job/1?a=1&amp;b=2&quot;}';
+  if (parseApplyCardLink(applyPage(encodedPayload)) === 'https://karriere.example.de/job/1?a=1&b=2') {
+    pass('parseApplyCardLink() decodes &quot;, &#34;, &amp;, &#x27; and extracts https link');
+  } else {
+    fail(`parseApplyCardLink() encoded = ${JSON.stringify(parseApplyCardLink(applyPage(encodedPayload)))}`);
+  }
+
+  const applyInvalidCases = [
+    ['null link', applyPage('{&quot;link&quot;:null}')],
+    ['empty link', applyPage('{&quot;link&quot;:&quot;   &quot;}')],
+    ['missing apply-card', '<div id="apply_form"><div>no card</div></div>'],
+    ['missing #apply_form', '<apply-card data-job="{&quot;link&quot;:&quot;https://karriere.example.de/job/1&quot;}"></apply-card>'],
+    ['http link', applyPage('{&quot;link&quot;:&quot;http://karriere.example.de/job/1&quot;}')],
+    ['malformed URL', applyPage('{&quot;link&quot;:&quot;not a url&quot;}')],
+    ['credentials in URL', applyPage('{&quot;link&quot;:&quot;https://user:pass@karriere.example.de/job/1&quot;}')],
+  ];
+  if (applyInvalidCases.every(([, html]) => parseApplyCardLink(html) === null)) {
+    pass('parseApplyCardLink() returns null for null, empty, missing, http://, malformed, and credentialed URLs');
+  } else {
+    fail(`parseApplyCardLink() invalid cases failed: ${JSON.stringify(applyInvalidCases.map(([label, html]) => [label, parseApplyCardLink(html)]))}`);
+  }
+
+  // Detail resolution: one rejects while another resolves; sleep runs only between detail fetches.
+  const detailEvents = [];
+  const detailJobs = await provider.fetch(
+    { name: 'Empfehlungsbund', max_pages: 1 },
+    {
+      sleep: async (ms) => { detailEvents.push(`sleep:${ms}`); },
+      fetchText: async (url) => {
+        if (url.includes('/jobs/search')) return pageHtml;
+        detailEvents.push(`detail:${url}`);
+        if (url.includes('/jobs/303008/')) {
+          return applyPage('{&quot;link&quot;:&quot;https://careers.mgm.example/jobs/303008&quot;}');
+        }
+        throw new Error('detail fetch failed');
+      },
+    },
+  );
+  if (detailJobs[0]?.url === 'https://careers.mgm.example/jobs/303008'
+      && detailJobs[1]?.url === 'https://en.empfehlungsbund.de/jobs/303009/it%20support') {
+    pass('fetch() resolves employer link and falls back to Empfehlungsbund URL when a detail fetch rejects');
+  } else {
+    fail(`fetch() detail resolution urls = ${JSON.stringify(detailJobs.map(j => j.url))}`);
+  }
+  if (detailEvents.length === 3
+      && detailEvents[0].startsWith('detail:')
+      && detailEvents[1].startsWith('sleep:')
+      && detailEvents[2].startsWith('detail:')) {
+    pass('fetch() runs sleep between detail fetches and not before the first');
+  } else {
+    fail(`fetch() detailEvents = ${JSON.stringify(detailEvents)}`);
+  }
+
+  // Abort/timeout errors from detail fetches propagate instead of falling back.
+  let abortThrew = false;
+  try {
+    const abortErr = new Error('aborted');
+    abortErr.name = 'AbortError';
+    await provider.fetch(
+      { name: 'Empfehlungsbund', max_pages: 1 },
+      {
+        sleep: async () => {},
+        fetchText: async (url) => {
+          if (url.includes('/jobs/search')) return card('303011', 'Co GmbH', 'Role', 'Berlin');
+          throw abortErr;
+        },
+      },
+    );
+  } catch (err) {
+    abortThrew = err?.name === 'AbortError';
+  }
+  if (abortThrew) pass('fetch() rethrows AbortError from detail fetch instead of falling back');
+  else fail('fetch() should rethrow AbortError from detail fetch');
+
+  // Decoy data-href / data-class / x-data-job attributes must not match.
+  const decoyHtml = '<div data-class="job-element">'
+    + '<a data-class="stretched-link" data-href="/jobs/999001/decoy" href="https://evil.test/nope">Decoy</a>'
+    + '</div>'
+    + '<div class="job-element bg-white">'
+    + '<a title="Real Co" data-href="/partner_profil/999002" href="/partner_profil/999002">logo</a>'
+    + '<h3><a data-class="stretched-link" class="stretched-link" data-href="/jobs/999003/wrong" href="/jobs/999002/real-role">Real Role</a></h3>'
+    + '<div data-class="text-muted small" class="text-muted small">Hamburg</div>'
+    + '</div>';
+  const decoyRows = parseJobCards(decoyHtml, 'https://en.empfehlungsbund.de');
+  if (decoyRows.length === 1 && decoyRows[0].id === '999002' && decoyRows[0].location === 'Hamburg') {
+    pass('parseJobCards() ignores data-href and data-class decoys');
+  } else {
+    fail(`parseJobCards() decoyRows = ${JSON.stringify(decoyRows)}`);
+  }
+  const decoyApplyHtml = '<div id="apply_form"><apply-card x-data-job="{&quot;link&quot;:&quot;https://evil.example/x&quot;}" data-job="{&quot;link&quot;:&quot;https://real.example/job&quot;}"></apply-card></div>';
+  if (parseApplyCardLink(decoyApplyHtml) === 'https://real.example/job') {
+    pass('parseApplyCardLink() ignores x-data-job decoy');
+  } else {
+    fail(`parseApplyCardLink() decoy = ${JSON.stringify(parseApplyCardLink(decoyApplyHtml))}`);
+  }
+
+  // Card missing a field cannot borrow from later markup, followed by a complete card.
+  const missingFieldHtml = '<div class="job-element">'
+    + '<h3><a class="stretched-link" href="/jobs/888001/missing-co">Missing Co</a></h3>'
+    + '</div>'
+    + '<div class="outside"><a title="Trailing Co" href="/partner_profil/999">logo</a><div class="text-muted small">Nowhere</div></div>'
+    + card('888002', 'Valid GmbH', 'Backend Dev', 'Dresden');
+  const boundedRows = parseJobCards(missingFieldHtml, 'https://en.empfehlungsbund.de');
+  if (boundedRows.length === 1 && boundedRows[0].id === '888002' && boundedRows[0].company === 'Valid GmbH') {
+    pass('parseJobCards() bounds cards to balanced divs and skips card missing company');
+  } else {
+    fail(`parseJobCards() boundedRows = ${JSON.stringify(boundedRows)}`);
+  }
+
+  // Unclosed job-element div is skipped instead of slicing to EOF.
+  const unclosedHtml = '<div class="job-element">'
+    + '<a title="Unclosed Co" href="/partner_profil/777001">logo</a>'
+    + '<h3><a class="stretched-link" href="/jobs/777001/unclosed">Unclosed</a></h3>'
+    + '<div class="text-muted small">Berlin</div>';
+  if (parseJobCards(unclosedHtml, 'https://en.empfehlungsbund.de').length === 0) {
+    pass('parseJobCards() skips an unclosed job-element div');
+  } else {
+    fail('parseJobCards() should skip an unclosed job-element div');
+  }
+
+  // Blank body -> [], recognized empty page -> [], malformed non-empty page -> throws.
+  const blankJobs = await provider.fetch({ name: 'Empfehlungsbund' }, { fetchText: async () => '   \n  ' });
+  if (blankJobs.length === 0) pass('fetch() returns [] for a blank body');
+  else fail(`fetch() blankJobs = ${JSON.stringify(blankJobs)}`);
+
+  const emptyShellJobs = await provider.fetch({ name: 'Empfehlungsbund' }, { fetchText: async () => '<html><body><div id="domain_job_tiles"></div></body></html>' });
+  if (emptyShellJobs.length === 0) pass('fetch() returns [] for a recognized empty search page');
+  else fail(`fetch() emptyShellJobs = ${JSON.stringify(emptyShellJobs)}`);
+
+  let malformedThrew = false;
+  try {
+    await provider.fetch({ name: 'Empfehlungsbund' }, { fetchText: async () => '<html><body>Access denied</body></html>' });
+  } catch (err) {
+    malformedThrew = /unrecognized search page response/i.test(err.message);
+  }
+  if (malformedThrew) pass('fetch() throws a descriptive error on unrecognized non-empty HTML');
+  else fail('fetch() should throw on unrecognized non-empty HTML');
 } catch (err) {
   fail(`empfehlungsbund provider tests crashed: ${err.message}`);
 }
