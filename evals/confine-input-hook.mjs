@@ -64,7 +64,13 @@ function insideSandbox(file, sandbox) {
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
 }
 
+const USAGE = 'Usage: node evals/confine-input-hook.mjs <sandbox>  (PreToolUse hook for evals/record-claude.mjs; reads the hook event on stdin)';
+
 if (isMainModule(import.meta.url)) {
+  if (process.argv.includes('--help') || process.argv.includes('-h')) {
+    console.log(USAGE);
+    process.exit(0);
+  }
   const sandbox = process.argv[2];
   let reason;
   if (!sandbox) {

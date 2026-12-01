@@ -65,6 +65,11 @@ try {
   const noSandbox = run('node merge-tracker.mjs', []);
   check(JSON.parse(noSandbox.stdout || '{}').hookSpecificOutput?.permissionDecision === 'deny',
     'without a sandbox argument the hook denies every call', noSandbox.stdout + noSandbox.stderr);
+  for (const flag of ['--help', '-h']) {
+    const help = run('node merge-tracker.mjs', [flag]);
+    check(help.status === 0 && help.stdout.startsWith('Usage: node evals/confine-input-hook.mjs') && !help.stdout.includes('hookSpecificOutput'),
+      `${flag} prints usage, exits 0 and writes no decision`, help.stdout + help.stderr);
+  }
 } catch (e) {
   fail(`confine-input-hook tests crashed: ${e.stack || e.message}`);
 } finally {
