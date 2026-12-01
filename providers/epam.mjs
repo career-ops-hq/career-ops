@@ -247,6 +247,11 @@ export default {
     let stopReason = 'complete';
     let page = 0;
     let lastPageFull = false;
+    // Rows the source returned (before malformed ones are dropped) and the last valid
+    // `data.total`; together they tell a board that ends exactly on a full page at the cap.
+    let rawRows = 0;
+    /** @type {number | undefined} */
+    let total;
     for (; page < pagesToFetch; page++) {
       if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
       let json;
@@ -266,12 +271,16 @@ export default {
       }
 
       out.push(...parseSearchPage(json, entry?.name));
-      // The source's own row count decides the stop; `total` is not trusted.
+      // The source's own row count decides the stop; `total` never ends or extends the walk.
+      rawRows += json.data.jobs.length;
       lastPageFull = json.data.jobs.length >= PAGE_SIZE;
+      total = Number.isSafeInteger(json.data.total) && json.data.total >= 0 ? json.data.total : undefined;
       if (!lastPageFull) break;
     }
-    // Only a full page at the entry's own cap is a truncation; a probe never reports one.
-    if (stopReason === 'complete' && lastPageFull && page === maxPages && ctxCap === Infinity) stopReason = 'cap';
+    // Only a full page at the entry's own cap is a truncation, unless a valid `total` shows the
+    // board ended on that page; a probe never reports one.
+    const endedAtCap = total !== undefined && rawRows >= total;
+    if (stopReason === 'complete' && lastPageFull && page === maxPages && ctxCap === Infinity && !endedAtCap) stopReason = 'cap';
     if (stopReason === 'cap') {
       console.error(`⚠️  epam: ${entry?.name} truncated at max_pages=${maxPages} (${out.length} jobs) — raise max_pages on this entry for more`);
     }

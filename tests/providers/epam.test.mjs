@@ -30,7 +30,8 @@ try {
     sd_requisition_id: null,
     ...over,
   });
-  const page = (rows) => ({ data: { total: rows.length, jobs: rows, facets: {} } });
+  // `total` is the whole board's count, as the API reports it on every page.
+  const page = (rows, total = rows.length) => ({ data: { total, jobs: rows, facets: {} } });
   const countriesBody = {
     results: [
       { id: DE_ID, name: 'Germany', iso_code: 'DE', type: 'Country' },
@@ -159,8 +160,9 @@ try {
   } else fail(`epam.resolveMaxPages = ${[{}, { max_pages: 3 }, { max_pages: 5000 }, { max_pages: -1 }, { max_pages: '7' }].map(resolveMaxPages).join(',')}`);
 
   // ── fetch() ──
-  // `searchPages(from)` returns the rows for one offset; `failOn` maps a 0-based search call to an HTTP status.
-  const makeCtx = ({ searchPages = () => [row(1)], failOn = {}, countries = countriesBody, maxPages, idCache } = {}) => {
+  // `searchPages(from)` returns the rows for one offset; `failOn` maps a 0-based search call to an HTTP status;
+  // `total` is the whole-board count every page reports (default: larger than any board walked here).
+  const makeCtx = ({ searchPages = () => [row(1)], failOn = {}, countries = countriesBody, maxPages, idCache, total = 100000 } = {}) => {
     const state = { search: [], countries: 0, sleeps: 0, ctx: null };
     state.ctx = {
       sleep: async () => { state.sleeps++; },
@@ -176,7 +178,7 @@ try {
           /** @type {any} */ (err).status = failOn[n];
           throw err;
         }
-        return page(searchPages(Number(new URL(url).searchParams.get('from'))));
+        return page(searchPages(Number(new URL(url).searchParams.get('from'))), total);
       },
       fetchText: async () => { throw new Error('epam must not call fetchText'); },
     };
@@ -268,6 +270,23 @@ try {
     const run = await captureStderr(() => provider.fetch({ name: 'Acme', max_pages: 2 }, s.ctx));
     if (s.search.length === 2 && run.lines.length === 0 && run.result.truncated === undefined) pass('epam: a short page at the cap is a complete board, not a truncation');
     else fail(`epam short-at-cap: truncated=${JSON.stringify(run.result.truncated)}, stderr ${JSON.stringify(run.lines)}`);
+  }
+  // A full page at the cap: a valid whole-board total of exactly the rows read is a complete
+  // board; one more row, or no usable total, is still a truncation.
+  {
+    const atCap = async (total) => {
+      const s = makeCtx({ searchPages: fullPage, total });
+      return captureStderr(() => provider.fetch({ name: 'Acme', max_pages: 1 }, s.ctx));
+    };
+    const exact = await atCap(50);
+    if (exact.result.length === 50 && exact.lines.length === 0 && exact.result.truncated === undefined) pass('epam: total 50 with 50 rows at max_pages 1 is a complete board');
+    else fail(`epam total 50: truncated=${JSON.stringify(exact.result.truncated)}, stderr ${JSON.stringify(exact.lines)}`);
+    const more = await atCap(51);
+    if (more.result.truncated?.reason === 'page-cap' && more.lines.some((l) => l.includes('raise max_pages'))) pass('epam: total 51 with 50 rows at max_pages 1 is marked page-cap');
+    else fail(`epam total 51: truncated=${JSON.stringify(more.result.truncated)}, stderr ${JSON.stringify(more.lines)}`);
+    const unknown = await atCap('50');
+    if (unknown.result.truncated?.reason === 'page-cap') pass('epam: a full page at the cap with no usable total is marked page-cap');
+    else fail(`epam unusable total: truncated=${JSON.stringify(unknown.result.truncated)}`);
   }
   // A transient 503 is retried; a later page that keeps failing keeps the earlier pages.
   {
