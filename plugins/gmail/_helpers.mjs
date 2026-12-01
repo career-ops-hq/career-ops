@@ -257,15 +257,34 @@ const partHeader = (part, name) =>
   (part?.headers || []).find(h => h.name?.toLowerCase() === name)?.value || '';
 
 /**
+ * Whether text still reads as quoted-printable: it has an `=`, and every `=`
+ * opens an escape (two uppercase hex digits, RFC 2045 §6.7) or a soft line
+ * break. Encoded text can hold no other `=`, since a literal one is written
+ * `=3D`. Decoded text almost always has one: any query string does
+ * (`from=ja`, `q=python`).
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function stillQuotedPrintable(text) {
+  return text.includes('=') && !/=(?![0-9A-F]{2}|\r?\n)/.test(text);
+}
+
+/**
  * Decode one MIME part's own body: base64url off the wire, then its declared
- * transfer encoding.
+ * transfer encoding when the body still carries it.
  *
  * Only a part that *declares* quoted-printable is decoded. Sniffing the content
- * for a trailing-`=` fold looks tempting and is wrong in the common case: RFC 2045
- * makes 7bit the default, plenty of senders omit the header entirely, and an
- * ordinary 7bit body that happens to wrap after `?gh_src=` would then have the
- * fold eaten and `=ab` read as a byte. Gmail's `format=full` gives every part its
- * headers, so a part that really is quoted-printable says so.
+ * of an undeclared part for a trailing-`=` fold looks tempting and is wrong in
+ * the common case: RFC 2045 makes 7bit the default, plenty of senders omit the
+ * header entirely, and an ordinary 7bit body that happens to wrap after
+ * `?gh_src=` would then have the fold eaten and `=ab` read as a byte.
+ *
+ * The declaration alone is not enough either. Gmail's `format=full` usually
+ * hands a part over already decoded while its header still reads
+ * `quoted-printable`; decoding that a second time reads every `=XX` that
+ * happens to follow an `=` as a byte, so `jk=2e3cae2d81bbe264` loses its `jk`
+ * parameter and the posting URL is gone. A declared part is therefore decoded
+ * only while it still reads as encoded (stillQuotedPrintable).
  * @param {any} part
  * @returns {string}
  */
@@ -274,7 +293,7 @@ function decodePartText(part) {
   const base64 = part.body.data.replace(/-/g, '+').replace(/_/g, '/');
   const text = Buffer.from(base64, 'base64').toString('utf-8');
   const encoding = partHeader(part, 'content-transfer-encoding').trim().toLowerCase();
-  return encoding === 'quoted-printable' ? decodeQuotedPrintable(text) : text;
+  return encoding === 'quoted-printable' && stillQuotedPrintable(text) ? decodeQuotedPrintable(text) : text;
 }
 
 /**
