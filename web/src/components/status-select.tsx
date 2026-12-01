@@ -9,6 +9,7 @@ import { isStaleRowError, saveStatus } from "@/lib/pipeline-status.mjs";
 import { appliedWriteAllowed, statusEditAction } from "@/lib/applied-confirm.mjs";
 import { savedLabel, statusFeedback } from "@/lib/status-feedback.mjs";
 import { useT } from "@/components/i18n-provider";
+import { translateStatus } from "@/lib/i18n";
 
 // Status writeback control. Updates the existing tracker row (status cell) via
 // /api/status — never adds rows. Reverts on failure; confirms with the
@@ -209,7 +210,7 @@ function StatusEditor({ n, current, inline = false, applicationLabel, onSaved, h
       )}
     >
       {!known && <option value={shown}>{shown}</option>}
-      {CANONICAL_STATES.map((s) => <option key={s} value={s}>{s}</option>)}
+      {CANONICAL_STATES.map((s) => <option key={s} value={s}>{translateStatus(t, s)}</option>)}
     </select>
   );
   return (
@@ -229,7 +230,7 @@ function StatusEditor({ n, current, inline = false, applicationLabel, onSaved, h
           <>
             <span className="flex min-w-0 items-center gap-1.5">
               <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", statusDot(shown))} />
-              <span className="min-w-0 truncate" title={shown}>{shown}</span>
+              <span className="min-w-0 truncate" title={translateStatus(t, shown)}>{translateStatus(t, shown)}</span>
             </span>
             <button ref={pencil} type="button" aria-label={t("Edit status for {label}", { label })} title={t("Edit status")} onClick={() => { setError(""); onHeldSave?.({ type: "clear" }); setEditing(true); }} className={buttonClass}>
               <Pencil aria-hidden="true" className="size-4" />

@@ -35,6 +35,7 @@ import { trackerEmptyMessage } from "@/lib/tracker-empty.mjs";
 import { listEntrySync } from "@/lib/history-back.mjs";
 import { pipelineFindRolesHref } from "@/lib/scan-on-load.mjs";
 import { useT } from "@/components/i18n-provider";
+import { translateStatus } from "@/lib/i18n";
 import { rich } from "@/lib/i18n/rich";
 
 type Tab = (typeof PIPELINE_TABS)[number];
@@ -334,7 +335,7 @@ export function PipelineView({
       if (tab !== "ALL" && !rowOnPipelineTab(status, tab) && (restoreFocus || focusedRow?.dataset.applicationKey === key)) {
         activeTab.current?.focus();
       }
-      setAnnouncement(t("Application #{n} status saved as {status}.", { n: r.n, status }));
+      setAnnouncement(t("Application #{n} status saved as {status}.", { n: r.n, status: translateStatus(t, status) }));
       startTransition(() => {
         showSavedStatus({ key, status });
         router.refresh();
@@ -614,7 +615,7 @@ export function PipelineView({
         }));
       }
       if (saved.length > 0 || failed.length > 0) {
-        setAnnouncement(t.n(saved.length, "{n} application set to {status}.", "{n} applications set to {status}.", { status }));
+        setAnnouncement(t.n(saved.length, "{n} application set to {status}.", "{n} applications set to {status}.", { status: translateStatus(t, status) }));
       }
       // A row saved here no longer has an older failure to show.
       const savedKeys = write.filter((row) => savedNums.has(row.n)).map((row) => applicationKey(row));
@@ -947,7 +948,7 @@ export function PipelineView({
           >
             <option value="">{t("Set status…")}</option>
             {CANONICAL_STATES.map((s) => (
-              <option key={s} value={s}>{s}</option>
+              <option key={s} value={s}>{translateStatus(t, s)}</option>
             ))}
           </select>
           <button

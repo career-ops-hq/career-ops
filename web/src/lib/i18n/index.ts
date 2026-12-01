@@ -28,3 +28,4 @@ export const normalizeLocale = coreNormalize as (value: unknown, fallback?: Loca
 export const makeT = coreMakeT as (locale: Locale) => T;
 export const intlLocale = coreIntlLocale as (locale: Locale) => string;
 export const interpolate = coreInterpolate as (text: string, vars?: Vars) => string;
+export { translateStatus } from "./status";

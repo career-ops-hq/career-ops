@@ -15,7 +15,7 @@ import { normalizeMemoryFact } from "@/lib/memory-fact.mjs";
 import { coercePersonalization, SECTIONS } from "@/lib/personalization.mjs";
 import { formatBatchSpendConfirmation, requiresBatchSpendConfirmation } from "@/lib/run-cost-estimate.mjs";
 import { evaluationNeedsReview } from "@/lib/job-gate.mjs";
-import { interpolate, type T, type Vars } from "@/lib/i18n";
+import { interpolate, translateStatus, type T, type Vars } from "@/lib/i18n";
 
 /** Tracker numbers compare numerically, so "007" finds row 7. */
 function applicationByNumber<T extends { n: string }>(apps: T[], n: string): T | undefined {
@@ -46,35 +46,6 @@ export type StartJobInput = {
 /** User-facing copy in the viewer's language (falls back to the English source). */
 function tx(ctx: ActionCtx, key: string, vars?: Vars): string {
   return ctx.t ? ctx.t(key, vars) : interpolate(key, vars);
-}
-
-function translateCanonStatus(ctx: ActionCtx, status: string): string {
-  switch (status) {
-    case "Evaluated":
-      return tx(ctx, "Evaluated");
-    case "Speculative":
-      return tx(ctx, "Speculative");
-    case "Applied":
-      return tx(ctx, "Applied");
-    case "Responded":
-      return tx(ctx, "Responded");
-    case "Assessment":
-      return tx(ctx, "Assessment");
-    case "Interview":
-      return tx(ctx, "Interview");
-    case "Offer":
-      return tx(ctx, "Offer");
-    case "Hired":
-      return tx(ctx, "Hired");
-    case "Rejected":
-      return tx(ctx, "Rejected");
-    case "Discarded":
-      return tx(ctx, "Discarded");
-    case "SKIP":
-      return tx(ctx, "SKIP");
-    default:
-      return status;
-  }
 }
 
 export type ActionCtx = {
@@ -346,7 +317,7 @@ const ACTIONS: Record<string, ActionDef> = {
       if (!n || !canon) return { status: "ignored", note: "need an application # and a canonical status" };
       const app = applicationByNumber(ctx.applications, n);
       const label = app ? `${app.company} · ${app.role}` : `#${n}`;
-      const statusLabel = translateCanonStatus(ctx, canon);
+      const statusLabel = translateStatus((key) => tx(ctx, key), canon);
       return {
         status: "confirm",
         summary: tx(ctx, "Mark {label} → {status}?", { label, status: statusLabel }),
