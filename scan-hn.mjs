@@ -89,6 +89,15 @@ export function buildHnTitleFilter(keywords, titleFilter = {}) {
 // location, so the location filter must not judge it.
 const UNKNOWN_LOCATION = 'Remote/Unknown';
 
+// A YAML reply can hold a list (`location: [Remote, NYC]`) or a number
+// (`company: 1010`) where a string is asked for. Calling .trim() on one threw,
+// and the keyword-matched posting was dropped without being counted. A list is
+// joined; anything that is not text is treated as missing.
+function yamlText(value) {
+  const scalar = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+  return Array.isArray(value) ? value.map(scalar).filter(Boolean).join(', ') : scalar(value);
+}
+
 // ── AI Extraction Layer ─────────────────────────────────────────
 export async function extractWithAI(rawText, model) {
   const prompt = `--- BEGIN UNTRUSTED DATA ---\n${rawText.substring(0, 2000)}\n--- END UNTRUSTED DATA ---`;
@@ -115,9 +124,9 @@ export async function extractWithAI(rawText, model) {
 
     if (!parsed || typeof parsed !== 'object') return null;
     return {
-      company: (parsed.company || parsed.COMPANY || '').trim(),
-      title: (parsed.title || parsed.TITLE || '').trim(),
-      location: (parsed.location || parsed.LOCATION || 'Remote/Unknown').trim()
+      company: yamlText(parsed.company || parsed.COMPANY),
+      title: yamlText(parsed.title || parsed.TITLE),
+      location: yamlText(parsed.location || parsed.LOCATION) || UNKNOWN_LOCATION,
     };
   } catch {
     return null;
