@@ -491,6 +491,17 @@ try {
     ).jobs,
     (jobs) => jobs.length === 1 && jobs[0].url.endsWith('career_job_req_id=7'),
   );
+
+  // epam.parseSearchPage — for…of over data.jobs; the seo.url slug ends the posting URL.
+  const { parseSearchPage: parseEpamPage } = await load('epam.mjs');
+  check(
+    'epam.parseSearchPage',
+    () => parseEpamPage({ data: { jobs: [
+      { name: 'Bad', seo: { url: `/en/vacancy/bad-${LONE}_en` } },
+      { name: 'Good', seo: { url: '/en/vacancy/good-blt1_en' } },
+    ] } }, 'Acme'),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://careers.epam.com/en/vacancy/good-blt1_en',
+  );
 } catch (e) {
   fail(`per-provider surrogate tests crashed: ${e.message}`);
 }
@@ -528,6 +539,7 @@ try {
     'darwinbox.mjs',
     'deel.mjs',
     'dover.mjs',
+    'epam.mjs',
     'feishu-jobs.mjs',
     'garena.mjs',
     'hibob.mjs',
