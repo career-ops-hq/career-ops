@@ -252,6 +252,31 @@ test('a heading written as a link, or with an attribute block, is matched by wha
   });
 });
 
+test('a backtick line with a backtick in its info string is not a fence', () => {
+  const md = '```example`text\n### Harbor Scanner\n<!-- visibility: hidden -->\n- Cut audit time by 40%\n';
+  assert.deepEqual(withheldEntries(md).map((e) => e.id), ['harbor-scanner']);
+  withSources((check, dir) => {
+    writeFileSync(join(dir, 'cv.md'), md);
+    assert.equal(check(ul('Cut audit time by 40%')).verdict, 'block');
+  });
+  // A tilde fence may hold a backtick in its info string, and still hides a # line.
+  assert.deepEqual(withheldEntries('~~~ a`b\n### Ghost\n<!-- visibility: hidden -->\n~~~\n'), []);
+  assert.deepEqual(withheldEntries('```js\n### Ghost\n<!-- visibility: hidden -->\n```\n'), []);
+});
+
+test('a heading written as a code span is matched by its contents', () => {
+  const md = '### `Harbor Scanner`\n<!-- visibility: hidden -->\n### ``Pantry `Jar` ``\n<!-- visibility: ask -->\n### A ` lone tick\n<!-- visibility: hidden -->\n';
+  const entries = withheldEntries(md);
+  const idsOf = (text, allowAsk = []) => withheldEntryClaims(ul(text), entries, allowAsk).map((c) => c.id);
+  assert.deepEqual(idsOf('Built Harbor Scanner'), [entries[0].id]);
+  assert.deepEqual(idsOf('Built Pantry `Jar`'), [entries[1].id]);
+  assert.deepEqual(idsOf('Built Pantry `Jar`', [entries[1].id]), []);
+  // An unmatched backtick stays part of the name.
+  assert.deepEqual(idsOf('A ` lone tick'), [entries[2].id]);
+  assert.deepEqual(idsOf('Built Harbor'), []);
+  assert.equal(entries[0].title, '`Harbor Scanner`');
+});
+
 test('non-Latin and symbol-only headings get a usable id', () => {
   assert.equal(visibilityId('项目'), '项目');
   assert.equal(visibilityId('Café Ölund'), 'cafe-olund');

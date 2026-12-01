@@ -3787,8 +3787,10 @@ export function withheldEntries(markdown) {
     }
     inFence.push(false);
     visible.push(line);
+    // A backtick fence's info string may not contain a backtick (CommonMark):
+    // "\x60\x60\x60a\x60b" is inline code, not a fence that hides the lines after it.
     const open = FENCE_RE.exec(line);
-    if (open) fence = open[1];
+    if (open && !(open[1][0] === '\x60' && line.slice(open[0].length).includes('\x60'))) fence = open[1];
   }
   const headingAt = (index) => (inFence[index] ? null : ENTRY_HEADING_RE.exec(visible[index]));
   const entries = [];
@@ -3908,9 +3910,13 @@ const HEADING_SEPARATOR_RE = /\s+(?:--|\u2014)\s+/;
 
 /** The names a document could use for a withheld entry: the full title, and for an employment entry its employer. */
 function withheldNames(title, employment = false) {
-  // What a document shows for the heading: a link's label, not its target, and
-  // no trailing Pandoc attribute block ("{#id .class}").
-  const raw = stripMarkup(collapseMarkdownLinks(String(title).replace(/\s*\{[^{}]*\}\s*$/, '')));
+  // What a document shows for the heading: a link's label, not its target; a
+  // code span's contents without the backticks ("\x60Harbor Scanner\x60" is
+  // "Harbor Scanner"), while a backtick run with no closing run of the same
+  // length stays as written; and no trailing Pandoc attribute block ("{#id .class}").
+  const shown = String(title).replace(/\s*\{[^{}]*\}\s*$/, '')
+    .replace(/(?<!\x60)(\x60+)(?!\x60)([\s\S]*?[^\x60])\1(?!\x60)/g, (_, ticks, code) => code.trim());
+  const raw = stripMarkup(collapseMarkdownLinks(shown));
   const full = normalizeFact(foldPdfPunctuation(raw));
   if (!full) return [];
   if (!employment) return [full];
