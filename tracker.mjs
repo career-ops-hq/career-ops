@@ -1446,6 +1446,20 @@ if (isMainModule(import.meta.url)) {
   // return the exit status and write only to the streams it was given.
   if (Object.hasOwn(SUBCOMMAND_FLAGS, command)) {
     const { known, valueFlags, usage } = SUBCOMMAND_FLAGS[command];
+    // requireOperand refuses `--company=` and a swallowed flag, but not an
+    // empty string after the flag (a shell variable that expanded to
+    // nothing). Read as absent, `query --company ""` dropped the filter and
+    // printed every row, and `export --out ""` wrote to stdout instead of a
+    // file, both at exit 0. The numeric flags (--id, --limit, --min-score,
+    // --num) already refuse an empty value with their own message. Checked
+    // before validateFlags, which exits 0 on --help, so `--company "" --help`
+    // fails as `--company= --help` does.
+    const empty = ['--status', '--company', '--role', '--since', '--out']
+      .find(flag => valueFlags.includes(flag) && flagValue(args, flag)?.trim() === '');
+    if (empty) {
+      console.error(`Error: ${empty} requires a value`);
+      process.exit(1);
+    }
     // requireOperand: `query --company --json` must be a usage error, not an
     // unfiltered listing — no subcommand has a richer check of its own.
     validateFlags(args, known, usage, { valueFlags, requireOperand: true });
