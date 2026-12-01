@@ -239,12 +239,12 @@ html:has([role="dialog"][aria-modal="true"]:not([inert], [inert] *, [hidden])) {
 /* A visible keyboard focus ring on everything focusable. Components that draw
    their own ring keep it: :where() has no specificity, so utilities win. The ring
    grows on big screens, where remote-control and couch users need to find it. */
-:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+:where(a, button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
   outline: 2px solid var(--color-brand);
   outline-offset: 2px;
 }
 @media (min-width: 1800px) {
-  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible { outline-width: 3px; outline-offset: 3px; }
+  :where(a, button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])):focus-visible { outline-width: 3px; outline-offset: 3px; }
 }
 
 /* iOS Safari zooms the page when a field under 16px takes focus (phones in

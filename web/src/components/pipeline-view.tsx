@@ -99,10 +99,6 @@ export function PipelineView({
   // tiles' deep links AND the assistant's filterPipeline/navigate actions drive
   // the table identically (no useState mirror → no desync).
   const tab: Tab = pipelineTab(params.get("tab"));
-  // An empty inbox with tracked rows opens on All. Choosing Inbox then writes
-  // tab=INBOX, so that choice survives a reload and is not redirected again.
-  const inboxDefaultsAll = inboxCount === 0 && applications.length > 0;
-  const inboxParam = inboxDefaultsAll ? "INBOX" : null;
   const visibleTab = isPending && pendingTab ? pendingTab : tab;
   const pMin = parseFloat(params.get("min") ?? "");
   const minFilter: number | null = Number.isFinite(pMin) ? pMin : null;
@@ -161,12 +157,6 @@ export function PipelineView({
     if (!isPending) setPendingTab(null);
   }, [isPending]);
 
-  // No tab in the URL and nothing in the inbox: open the tracker instead of an
-  // empty Inbox. Through the URL, so the server sends the All-tab data (PDF links).
-  const tabParamMissing = !params.has("tab");
-  useEffect(() => {
-    if (tabParamMissing && inboxDefaultsAll) commitParams({ tab: "ALL" });
-  }, [tabParamMissing, inboxDefaultsAll, commitParams]);
 
   const [stripFade, setStripFade] = useState({ start: false, end: false });
   useLayoutEffect(() => {
@@ -283,7 +273,7 @@ export function PipelineView({
   function applySaved(view: SavedView) {
     setQ(view.q);
     const updates = viewUpdates(view);
-    setParams(view.tab === "INBOX" ? { ...updates, tab: inboxParam } : updates);
+    setParams(updates);
   }
 
   // The table filters on a deferred copy of the search text. The input shows
@@ -665,14 +655,9 @@ export function PipelineView({
         closestDialog: Boolean(target.closest("dialog, [role='dialog']")),
       } : null);
       const element = target instanceof Element ? target : null;
-      // A radio group, listbox, menu or tab list keeps its own arrow keys.
-      const ownsArrows = (event.key === "ArrowDown" || event.key === "ArrowUp") && Boolean(
-        element?.closest("[role='listbox'], [role='menu'], [role='menubar'], [role='tablist'], [role='radiogroup'], [role='grid'], [role='slider']")
-        || (element instanceof HTMLInputElement && element.type === "radio"),
-      );
       const command = trackerCommand({
         key: event.key,
-        typing: typing || ownsArrows,
+        typing,
         // A focused link or button activates on Enter by itself.
         control: Boolean(element?.closest("a, button, summary, [role='button'], [role='link'], [role='tab'], [role='option'], [role='menuitem']")),
         composing: event.isComposing || event.key === "Process",
@@ -685,7 +670,6 @@ export function PipelineView({
       });
       if (!command) return;
       if (command.name === "next" || command.name === "prev") {
-        // With no rows the arrows keep scrolling the page.
         if (state.filtered.length === 0) return;
         event.preventDefault();
         const delta = command.name === "next" ? 1 : -1;
@@ -887,7 +871,7 @@ export function PipelineView({
               type="button"
               ref={tab === t ? activeTab : undefined}
               aria-pressed={visibleTab === t}
-              onClick={() => setParams({ tab: t === "INBOX" ? inboxParam : t })}
+              onClick={() => setParams({ tab: t === "INBOX" ? null : t })}
               className={cn(
                 // gap-1, not a whitespace text node: flex containers drop
                 // whitespace-only anonymous items, which rendered "INBOX0".
@@ -1000,7 +984,7 @@ export function PipelineView({
       )}
 
       {visibleTab !== "INBOX" && (
-        <p className="mt-2 text-xs text-faint pointer-coarse:hidden">j and k (or the arrow keys) move, Enter opens. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.</p>
+        <p className="mt-2 text-xs text-faint pointer-coarse:hidden">j and k move, Enter opens. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.</p>
       )}
 
       {visibleTab === "INBOX" ? (

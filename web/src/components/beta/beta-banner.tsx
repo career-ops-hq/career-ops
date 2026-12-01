@@ -64,12 +64,21 @@ export function BetaBanner() {
       .catch(() => {});
   }, []);
 
-  // Open at once and fill in the diagnostics when they arrive: collecting them
-  // took up to a few seconds, which read as a dead button.
+  // Collecting diagnostics can take a moment: the button shows a spinner
+  // meanwhile so it never reads as dead, and the dialog opens with its text box
+  // ready to take focus.
+  const [collecting, setCollecting] = useState(false);
   const openReport = async () => {
-    setOpen(true);
-    const d = await collect();
+    if (collecting) return;
+    setCollecting(true);
+    let d: Diag;
+    try {
+      d = await collect();
+    } finally {
+      setCollecting(false);
+    }
     setDiag(d);
+    setOpen(true);
     // One exact-match search by fingerprint: same bug already filed → the
     // strongest dedupe signal, shown before the user types a word.
     // Fired without the user asking, so a failure here stays silent: an error
@@ -90,11 +99,11 @@ export function BetaBanner() {
         </span>
         {meta.sha && <span className="hidden font-mono text-faint sm:inline">{meta.sha}</span>}
         <button onClick={openReport} className="ml-1 inline-flex items-center justify-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 font-medium text-brand-text transition-colors hover:bg-brand/15 max-sm:ml-0 max-sm:min-h-[44px] max-sm:min-w-[44px] [@media(pointer:coarse)]:min-h-[44px]">
-          <Bug className="size-3 max-sm:size-4" /> <span className="max-sm:sr-only [@media(max-height:500px)]:sr-only">Report a bug</span>
+          {collecting ? <Loader2 className="size-3 animate-spin max-sm:size-4" /> : <Bug className="size-3 max-sm:size-4" />} <span className="max-sm:sr-only [@media(max-height:500px)]:sr-only">Report a bug</span>
         </button>
       </aside>
 
-      {open && (
+      {open && diag && (
         <Modal
           isOpen
           onClose={() => setOpen(false)}
@@ -103,11 +112,6 @@ export function BetaBanner() {
           overlayClassName="z-[96] bg-black/60"
           panelClassName="max-w-lg bg-[var(--bg)] p-5"
         >
-          {!diag ? (
-            <p role="status" className="flex items-center gap-2 text-sm text-muted">
-              <Loader2 className="size-4 animate-spin" /> Collecting diagnostics…
-            </p>
-          ) : (<>
             <div className="mb-3 flex items-center gap-2">
               <Bug className="size-4 text-brand-text" />
               <h2 id="bug-report-title" className="text-sm font-semibold text-foreground">Report a bug · {diag.channel}</h2>
@@ -176,7 +180,6 @@ export function BetaBanner() {
                 <Bug className="size-4" /> Open GitHub issue
               </a>
             </div>
-          </>)}
         </Modal>
       )}
     </>

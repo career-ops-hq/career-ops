@@ -27,15 +27,9 @@ test("j and k move the focused tracker row", () => {
   assert.deepEqual(trackerCommand({ key: "k" }), { name: "prev" });
 });
 
-test("ArrowDown and ArrowUp move the cursor like j and k, outside fields only", () => {
-  assert.deepEqual(trackerCommand({ key: "ArrowDown" }), { name: "next" });
-  assert.deepEqual(trackerCommand({ key: "ArrowUp" }), { name: "prev" });
-  assert.deepEqual(trackerCommand({ key: "ArrowDown", repeat: true }), { name: "next" });
-  assert.deepEqual(trackerCommand({ key: "ArrowDown", control: true }), { name: "next" }, "a focused checkbox or button has no arrow action");
-  assert.equal(trackerCommand({ key: "ArrowDown", typing: true }), null, "a select or text field keeps its arrows");
-  assert.equal(trackerCommand({ key: "ArrowUp", shiftKey: true }), null);
-  assert.equal(trackerCommand({ key: "ArrowDown", altKey: true }), null);
-  assert.equal(trackerCommand({ key: "ArrowDown", pending: true }), null);
+test("arrow keys stay with the browser so the page still scrolls", () => {
+  assert.equal(trackerCommand({ key: "ArrowDown" }), null);
+  assert.equal(trackerCommand({ key: "ArrowUp" }), null);
   assert.equal(trackerCommand({ key: "ArrowLeft" }), null);
 });
 
