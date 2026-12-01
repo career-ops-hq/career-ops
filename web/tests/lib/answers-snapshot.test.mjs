@@ -142,9 +142,9 @@ test("a save merges with what the report holds NOW, not what the page first read
     readable: true,
     present: true,
     state: "submitted",
-    selections: STORED.selections,
+    rest: { selections: STORED.selections,
     fieldValues: STORED.fieldValues,
-    files: STORED.files,
+    files: STORED.files },
   };
   const planned = await buildSaveFromCurrent({
     readCurrent: async () => writtenWhileDrafting,
@@ -170,7 +170,7 @@ test("a section that became unreadable while drafting refuses the save instead",
 
 test("an explicit state request still wins over the fresh read", async () => {
   const planned = await buildSaveFromCurrent({
-    readCurrent: async () => ({ readable: true, present: true, ...STORED, state: "filled" }),
+    readCurrent: async () => ({ readable: true, present: true, rest: { selections: STORED.selections, fieldValues: STORED.fieldValues, files: STORED.files }, state: "filled" }),
     questions: [],
     state: "submitted",
   });

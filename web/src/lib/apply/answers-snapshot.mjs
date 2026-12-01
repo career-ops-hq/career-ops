@@ -119,9 +119,9 @@ export async function buildSaveFromCurrent({ readCurrent, questions = [], state 
     payload: buildSavePayload({
       stored: {
         state: current.state,
-        selections: current.selections,
-        fieldValues: current.fieldValues,
-        files: current.files,
+        selections: current.rest.selections,
+        fieldValues: current.rest.fieldValues,
+        files: current.rest.files,
       },
       questions,
       state,
