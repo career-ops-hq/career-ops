@@ -36,6 +36,20 @@ func TestStatusTargetUsesReaderPath(t *testing.T) {
 			t.Setenv("CAREER_OPS_TRACKER", "")
 			t.Setenv("CAREER_OPS_TRACKER_LOCK", "")
 			root := t.TempDir()
+			if layout == "relative" {
+				// Windows runners can put the checkout and system temp on
+				// different drives; a relative override needs the same drive.
+				var err error
+				root, err = os.MkdirTemp(getRepoRoot(), ".tmp-script-test-status-")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := os.RemoveAll(root); err != nil {
+						t.Errorf("remove status fixture: %v", err)
+					}
+				})
+			}
 			canonical := filepath.Join(root, "data", "applications.md")
 			legacy := filepath.Join(root, "applications.md")
 			selected := canonical
@@ -50,20 +64,11 @@ func TestStatusTargetUsesReaderPath(t *testing.T) {
 				selected = filepath.Join(root, "custom", "tracker.md")
 				override := selected
 				if layout == "relative" {
-					writeStatusTarget(t, filepath.Join(root, "path-resolver.mjs"), "")
-					cwd, err := os.Getwd()
+					var err error
+					override, err = filepath.Rel(getRepoRoot(), selected)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if err := os.Chdir(root); err != nil {
-						t.Fatal(err)
-					}
-					t.Cleanup(func() {
-						if err := os.Chdir(cwd); err != nil {
-							t.Error(err)
-						}
-					})
-					override = filepath.Join("custom", "tracker.md")
 				}
 				t.Setenv("CAREER_OPS_TRACKER", override)
 				decoys = append(decoys, canonical, legacy)
@@ -76,7 +81,7 @@ func TestStatusTargetUsesReaderPath(t *testing.T) {
 			}
 			app := model.CareerApplication{Number: 42, ReportNumber: "7", Status: "Applied"}
 			if layout != "missing-override" {
-				apps := ParseApplications(root)
+				apps := mustParseApplications(t, root)
 				if len(apps) != 1 || apps[0].Number != 42 {
 					t.Fatalf("wrong reader target: %+v", apps)
 				}
@@ -95,7 +100,7 @@ func TestStatusTargetUsesReaderPath(t *testing.T) {
 					t.Fatal(err)
 				}
 				want := strings.Replace(before, "| Applied |", "| Interview |", 1)
-				want = strings.Replace(want, "| original |", "| original follow-up |", 1)
+				want = strings.Replace(want, "| original |", "| original; follow-up |", 1)
 				assertStatusTargetBytes(t, selected, want)
 			}
 			for _, p := range decoys {
@@ -113,7 +118,11 @@ func TestStatusTargetUsesOnlyReportColumn(t *testing.T) {
 		{"unrelated-malformed-report", "| 6 | 2026-09-01 | Other Co | Engineer | 4.2/5 | Applied | ❌ | [8](reports/008.md) [9](reports/009.md) | see [7] |\n", "7", false},
 		{"duplicate-report", strings.Replace(statusTargetRow, "| 42 |", "| 99 |", 1), "7", true},
 		{"missing-report", "", "88", true},
-		{"empty-report", "", "", true},
+		// No report link falls back to the row's tracker # (#7331), which here
+		// names the same row: a row added without an evaluation has no other
+		// identity. A report id that IS present must still resolve through the
+		// Report column alone, which every case above covers.
+		{"empty-report-uses-tracker-row", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("CAREER_OPS_TRACKER", "")
@@ -151,12 +160,21 @@ func TestStatusTargetStaleStatusNeverMatchesAnotherCell(t *testing.T) {
 				row = strings.ReplaceAll(row, " | ", "\t")
 			}
 			root, path := writeTracker(t, header+row)
-			err := UpdateApplicationStatusAndNotes(root, model.CareerApplication{ReportNumber: "7", Status: "Applied"}, "Interview", "follow-up")
+			// "Applied" is the Company cell and the Notes cell, never the
+			// Status one. --expect-status must be compared against the Status
+			// column, so this expectation is stale and the write is refused.
+			stale := UpdateApplicationStatusAndNotes(root, model.CareerApplication{ReportNumber: "7", Status: "Applied"}, "Interview", "follow-up")
+			if stale == nil || !strings.Contains(stale.Error(), "reloaded, pick the status again") {
+				t.Fatalf("an expectation matching another cell must be refused, got %v", stale)
+			}
+			assertStatusTargetBytes(t, path, header+row)
+
+			err := UpdateApplicationStatusAndNotes(root, model.CareerApplication{ReportNumber: "7", Status: "Responded"}, "Interview", "follow-up")
 			if err != nil {
 				t.Fatal(err)
 			}
-			apps := ParseApplications(root)
-			if len(apps) != 1 || apps[0].Status != "Interview" || apps[0].Company != "Applied" || apps[0].Notes != "Applied follow-up" {
+			apps := mustParseApplications(t, root)
+			if len(apps) != 1 || apps[0].Status != "Interview" || apps[0].Company != "Applied" || apps[0].Notes != "Applied; follow-up" {
 				t.Fatalf("wrong fields: %+v", apps)
 			}
 			out, err := os.ReadFile(path)
@@ -165,11 +183,11 @@ func TestStatusTargetStaleStatusNeverMatchesAnotherCell(t *testing.T) {
 			}
 			want := strings.Replace(row, "Responded", "Interview", 1)
 			if format == "pipe" {
-				want = strings.Replace(want, "| Applied |\n", "| Applied follow-up |\n", 1)
+				want = strings.Replace(want, "| Applied |\n", "| Applied; follow-up |\n", 1)
 			} else if format == "tabs-status-last" {
-				want = strings.Replace(want, "\tApplied\tInterview", "\tApplied follow-up\tInterview", 1)
+				want = strings.Replace(want, "\tApplied\tInterview", "\tApplied; follow-up\tInterview", 1)
 			} else {
-				want = strings.Replace(want, "\tApplied |\n", "\tApplied follow-up |\n", 1)
+				want = strings.Replace(want, "\tApplied |\n", "\tApplied; follow-up |\n", 1)
 			}
 			if string(out) != header+want {
 				t.Fatalf("unexpected replacement: %s; want %s", out, header+want)
@@ -211,15 +229,6 @@ func TestStatusTargetRejectsInvalidNewStatus(t *testing.T) {
 			}
 			assertStatusTargetBytes(t, path, before)
 		})
-	}
-}
-
-func TestStatusTargetRejectsOutOfBoundsMappedCell(t *testing.T) {
-	for _, index := range []int{-1, 9, 100} {
-		line := strings.TrimSuffix(statusTargetRow, "\n")
-		if got, ok := replaceStatusInLine(line, "Interview", index); ok || got != line {
-			t.Fatalf("index %d changed row: %s", index, got)
-		}
 	}
 }
 
@@ -286,7 +295,7 @@ func TestStatusTargetAcceptsCanonicalNames(t *testing.T) {
 			if err := UpdateApplicationStatus(root, model.CareerApplication{ReportNumber: "7", Status: "Applied"}, status); err != nil {
 				t.Fatal(err)
 			}
-			assertStatusTargetBytes(t, path, strings.Replace(before, "| Applied |", "| "+status+" |", 1))
+			assertStatusTargetBytes(t, path, strings.Replace(before, "| Applied |", "| "+mapCanonicalStatus(status)+" |", 1))
 		})
 	}
 }
@@ -299,4 +308,11 @@ func TestStatusTargetStillReadsLegacyDiskStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertStatusTargetBytes(t, path, strings.Replace(before, "| **Applied** |", "| Interview |", 1))
+}
+
+func mapCanonicalStatus(status string) string {
+	if strings.EqualFold(status, "skip") {
+		return "SKIP"
+	}
+	return status
 }

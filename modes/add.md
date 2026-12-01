@@ -15,11 +15,14 @@ preview it, and — after you confirm — append it to `cv.md` and (for projects
 > - **Zero-key, local.** Use only public, no-auth fetches (GitHub's public API,
 >   WebFetch). No API keys, no third-party services.
 
+**Unattended runs** (`modes/_shared.md` → **Unattended runs**): never ask and never wait. With no source, end with `needs_confirmation: add_input source - rerun with the project, article or link to add`. Otherwise, unless the prompt already approves this entry by title, show the preview, write nothing to `cv.md` or `article-digest.md`, and end with `needs_confirmation: approval {entry title} - rerun with the same source and "approve {entry title}" to add it`.
+
 ## Input
 
 `$mode` after `add` is the source. Accept any of:
 - a **GitHub repo URL** (`github.com/<owner>/<repo>`)
 - a **paper / publication link** (arXiv, DOI, journal, personal page)
+- a **certification / credential link** (Credly, Coursera, cloud provider, etc.)
 - a **project / portfolio page URL**
 - **plain text** the user pastes describing the work
 
@@ -72,15 +75,18 @@ If no source was given, ask the user for one.
 |------------|------------|
 | a code project / repo / tool | `Projects` |
 | a paper / publication / preprint | `Publications` (create if absent) |
+| a certification / credential | `Certifications` (create if absent) |
 | an internship / job / role | `Work Experience` |
-| a talk / course / certification | `Education` (or ask if unclear) |
+| a talk / academic course | `Education` (or ask if unclear) |
 
 `add-entry.mjs` creates the section heading if it doesn't exist yet, so a new
-`## Publications` is fine.
+`## Publications` or `## Certifications` is fine.
 
 ## Payload schema (input to `add-entry.mjs`)
 
 Both keys optional; provide at least one. `articleDigest` is for projects only.
+For `Certifications`, format `entry` as a single bullet matching `cv.md`
+(e.g., `- **<Certification Name>** (<Issuer>, <Date>) — <verification URL or credential ID if provided>`).
 
 ```json
 {

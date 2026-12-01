@@ -1,8 +1,9 @@
-import { NextRequest, NextResponse } from "next/server";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { careerOpsRoot, readApplications, rootScript, type Application } from "@/lib/career-ops";
+import { careerOpsRoot, readApplications, readStatusLog, rootScript, type Application } from "@/lib/career-ops";
+import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { readJsonObject } from "@/lib/json-body";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +30,7 @@ export type Internship = {
   workAuth?: string;
   gradEligibility?: string;
   resumeFile?: string;
+  statusLog?: { date: string; from: string; to: string; note?: string }[];
 };
 
 /** Status mapping: internship UI statuses → canonical tracker states */
@@ -85,7 +87,10 @@ function encodeNoteTags(fields: Record<string, string | undefined>, plainNotes: 
 }
 
 /** Convert an Application row to an Internship view. */
-export function appToInternship(app: Application): Internship {
+export function appToInternship(
+  app: Application,
+  statusLog?: { date: string; from: string; to: string; note?: string }[],
+): Internship {
   const tags = parseNoteTags(app.notes);
   return {
     id: app.n,
@@ -104,35 +109,54 @@ export function appToInternship(app: Application): Internship {
     workAuth: tags.workAuth,
     gradEligibility: tags.gradEligibility,
     resumeFile: tags.resumeFile,
+    ...(statusLog && statusLog.length > 0 ? { statusLog } : {}),
   };
 }
 
 // GET: return all internships (optionally filtered by source)
-export async function GET(req: NextRequest) {
+export async function GET(req: Request) {
   const apps = readApplications();
+  const statusLogRows = readStatusLog();
+  const logsByNum = new Map<string, { date: string; from: string; to: string; note?: string }[]>();
+  for (const row of statusLogRows) {
+    const key = String(row.num);
+    let list = logsByNum.get(key);
+    if (!list) {
+      list = [];
+      logsByNum.set(key, list);
+    }
+    list.push({
+      date: row.date,
+      from: CANONICAL_TO_STATUS[row.from] ?? "unknown",
+      to: CANONICAL_TO_STATUS[row.to] ?? "unknown",
+      ...(row.note ? { note: row.note } : {}),
+    });
+  }
+
   const { searchParams } = new URL(req.url);
   const sourceFilter = searchParams.get("source");
 
-  let internships = apps.map(appToInternship);
+  let internships = apps.map((app) => {
+    const key = /^\d+$/.test(app.n) ? String(Number(app.n)) : app.n;
+    return appToInternship(app, logsByNum.get(key));
+  });
   if (sourceFilter) {
     internships = internships.filter((i) => i.source === sourceFilter);
   }
-  return NextResponse.json(internships);
+  return Response.json(internships);
 }
 
 // POST: add a new internship by writing a TSV and running merge-tracker
-export async function POST(req: NextRequest) {
-  let body: Record<string, string | undefined>;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "bad json" }, { status: 400 });
+export async function POST(req: Request) {
+  const body = await readJsonObject<Record<string, string | undefined>>(req);
+  if (!body) {
+    return Response.json({ error: "bad json" }, { status: 400 });
   }
 
   const company = body.company ?? "";
   const role = body.role ?? "";
   if (!company || !role) {
-    return NextResponse.json({ error: "company and role required" }, { status: 400 });
+    return Response.json({ error: "company and role required" }, { status: 400 });
   }
 
   // Dedup: check if company+role already exists
@@ -143,7 +167,7 @@ export async function POST(req: NextRequest) {
     (a) => a.company.toLowerCase() === normC && a.role.toLowerCase() === normR,
   );
   if (existing) {
-    return NextResponse.json(appToInternship(existing), { status: 200 });
+    return Response.json(appToInternship(existing), { status: 200 });
   }
 
   const status = STATUS_TO_CANONICAL[body.status ?? "wishlist"] ?? "Evaluated";
@@ -165,12 +189,14 @@ export async function POST(req: NextRequest) {
 
   // Reserve a report number for the new row
   const root = careerOpsRoot();
+  const codeRoot = resolveCodeRoot(process.cwd(), process.env);
   let num: string;
   try {
     num = execFileSync(process.execPath, [rootScript("reserve-report-num"), "--count", "1"], {
-      cwd: root,
+      cwd: codeRoot,
       encoding: "utf8",
       timeout: 10000,
+      windowsHide: true,
     }).trim().split("-")[0];
   } catch {
     // Fallback: find max # from existing apps + 1
@@ -186,7 +212,7 @@ export async function POST(req: NextRequest) {
   const tsvFile = path.join(tsvDir, tsvName);
   // Guard: ensure the resolved path stays inside the target directory
   if (!tsvFile.startsWith(tsvDir + path.sep)) {
-    return NextResponse.json({ error: "invalid company name" }, { status: 400 });
+    return Response.json({ error: "invalid company name" }, { status: 400 });
   }
   const header = "num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl";
   const row = [
@@ -206,14 +232,15 @@ export async function POST(req: NextRequest) {
   // Run merge-tracker
   try {
     execFileSync(process.execPath, [rootScript("merge-tracker")], {
-      cwd: root,
+      cwd: codeRoot,
       encoding: "utf8",
       timeout: 30000,
+      windowsHide: true,
     });
   } catch (err) {
     // Clean up TSV on merge failure
     try { fs.unlinkSync(tsvFile); } catch { /* ignore */ }
-    return NextResponse.json(
+    return Response.json(
       { error: `merge failed: ${err instanceof Error ? err.message : String(err)}` },
       { status: 500 },
     );
@@ -224,30 +251,28 @@ export async function POST(req: NextRequest) {
   const added = updated.find(
     (a) => a.company.toLowerCase() === normC && a.role.toLowerCase() === normR,
   );
-  return NextResponse.json(added ? appToInternship(added) : { id: num, company, role, status: body.status ?? "wishlist" }, { status: 201 });
+  return Response.json(added ? appToInternship(added) : { id: num, company, role, status: body.status ?? "wishlist" }, { status: 201 });
 }
 
 // PUT: update status and/or resumeFile via set-status.mjs
-export async function PUT(req: NextRequest) {
-  let body: Record<string, string>;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "bad json" }, { status: 400 });
+export async function PUT(req: Request) {
+  const body = await readJsonObject<Record<string, string>>(req);
+  if (!body) {
+    return Response.json({ error: "bad json" }, { status: 400 });
   }
 
   const id = body.id; // tracker row #
   const newStatus = body.status;
   const resumeFile = "resumeFile" in body ? body.resumeFile : undefined;
-  if (!id) return NextResponse.json({ error: "id required" }, { status: 400 });
+  if (!id) return Response.json({ error: "id required" }, { status: 400 });
 
-  const root = careerOpsRoot();
+  const codeRoot = resolveCodeRoot(process.cwd(), process.env);
 
   // If resumeFile is being updated, rebuild the Notes column tags
   if (resumeFile !== undefined) {
     const apps = readApplications();
     const app = apps.find((a) => a.n === id);
-    if (!app) return NextResponse.json({ error: "not found" }, { status: 404 });
+    if (!app) return Response.json({ error: "not found" }, { status: 404 });
 
     const tags = parseNoteTags(app.notes);
     const oldNotes = app.notes;
@@ -286,12 +311,13 @@ export async function PUT(req: NextRequest) {
       }
       try {
         execFileSync(process.execPath, args, {
-          cwd: root,
+          cwd: codeRoot,
           encoding: "utf8",
           timeout: 30000,
+          windowsHide: true,
         });
       } catch (err) {
-        return NextResponse.json(
+        return Response.json(
           { error: `update failed: ${err instanceof Error ? err.message : String(err)}` },
           { status: 500 },
         );
@@ -299,8 +325,8 @@ export async function PUT(req: NextRequest) {
       // Status was already handled in the same set-status call
       const updated = readApplications();
       const updatedApp = updated.find((a) => a.n === id);
-      if (!updatedApp) return NextResponse.json({ error: "not found" }, { status: 404 });
-      return NextResponse.json(appToInternship(updatedApp));
+      if (!updatedApp) return Response.json({ error: "not found" }, { status: 404 });
+      return Response.json(appToInternship(updatedApp));
     }
   }
 
@@ -315,12 +341,13 @@ export async function PUT(req: NextRequest) {
         "--source", "web",
         "--json",
       ], {
-        cwd: root,
+        cwd: codeRoot,
         encoding: "utf8",
         timeout: 30000,
+        windowsHide: true,
       });
     } catch (err) {
-      return NextResponse.json(
+      return Response.json(
         { error: `status update failed: ${err instanceof Error ? err.message : String(err)}` },
         { status: 500 },
       );
@@ -330,15 +357,15 @@ export async function PUT(req: NextRequest) {
   // Read back updated row
   const apps = readApplications();
   const app = apps.find((a) => a.n === id);
-  if (!app) return NextResponse.json({ error: "not found" }, { status: 404 });
-  return NextResponse.json(appToInternship(app));
+  if (!app) return Response.json({ error: "not found" }, { status: 404 });
+  return Response.json(appToInternship(app));
 }
 
 // DELETE: delegate to tracker.mjs delete
-export async function DELETE(req: NextRequest) {
+export async function DELETE(req: Request) {
   const { searchParams } = new URL(req.url);
   const id = searchParams.get("id");
-  if (!id) return NextResponse.json({ error: "id required" }, { status: 400 });
+  if (!id) return Response.json({ error: "id required" }, { status: 400 });
 
   try {
     execFileSync(process.execPath, [
@@ -346,16 +373,17 @@ export async function DELETE(req: NextRequest) {
       "delete",
       "--num", id,
     ], {
-      cwd: careerOpsRoot(),
+      cwd: resolveCodeRoot(process.cwd(), process.env),
       encoding: "utf8",
       timeout: 30000,
+      windowsHide: true,
     });
   } catch (err) {
-    return NextResponse.json(
+    return Response.json(
       { error: `delete failed: ${err instanceof Error ? err.message : String(err)}` },
       { status: 500 },
     );
   }
 
-  return NextResponse.json({ ok: true });
+  return Response.json({ ok: true });
 }

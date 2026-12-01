@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/cn";
+import { computeInternshipFunnel } from "@/lib/internships-analytics.mjs";
 
 type Internship = {
   id: string;
@@ -77,12 +78,8 @@ export function AnalyticsView({ internships }: { internships: Internship[] }) {
     const accepted = byStatus("accepted");
     const rejected = byStatus("rejected");
 
-    const totalApplications =
-      applied.length +
-      interviewing.length +
-      offered.length +
-      accepted.length +
-      rejected.length;
+    const funnelCounts: Record<string, number> = computeInternshipFunnel(internships);
+    const totalApplications = funnelCounts.applied;
 
     const responded =
       interviewing.length +
@@ -92,21 +89,12 @@ export function AnalyticsView({ internships }: { internships: Internship[] }) {
 
     const responseRate = totalApplications > 0 ? responded / totalApplications : 0;
 
-    const reachedInterview =
-      interviewing.length + offered.length + accepted.length;
+    const reachedInterview = funnelCounts.interviewing;
     const interviewRate =
       totalApplications > 0 ? reachedInterview / totalApplications : 0;
 
     const activePipeline =
       byStatus("wishlist").length + applied.length + interviewing.length;
-
-    // Funnel counts: each stage includes everyone who reached it or beyond
-    const funnelCounts: Record<string, number> = {
-      applied: totalApplications,
-      interviewing: reachedInterview,
-      offered: offered.length + accepted.length,
-      accepted: accepted.length,
-    };
 
     // Track breakdown
     const tracks = new Map<string, Internship[]>();

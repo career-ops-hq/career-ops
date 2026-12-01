@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronLeft, ChevronRight, Target } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/cn";
+import { formatLocalDate, getUpcomingEvents } from "@/lib/internships-calendar.mjs";
 
 type Internship = {
   id: string;
@@ -32,7 +33,7 @@ const EVENT_STYLES: Record<CalendarEvent["type"], { bg: string; dot: string; lab
   deadline: { bg: "bg-red-500/15 text-red-700 dark:text-red-400", dot: "bg-red-400", label: "Deadline" },
   applied: { bg: "bg-sky-500/15 text-sky-700 dark:text-sky-400", dot: "bg-sky-400", label: "Applied" },
   added: { bg: "bg-zinc-500/10 text-zinc-600 dark:text-zinc-400", dot: "bg-zinc-400", label: "Added" },
-  opened: { bg: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400", dot: "bg-emerald-400", label: "Opened" },
+  opened: { bg: "bg-emerald-500/15 text-emerald-800 dark:text-emerald-400", dot: "bg-emerald-400", label: "Opened" },
 };
 
 const TRACK_COLORS: Record<string, string> = {
@@ -72,18 +73,15 @@ function getFirstDayOfWeek(year: number, month: number): number {
 
 export function CalendarView({
   internships,
-  onTailor,
 }: {
   internships: Internship[];
-  onTailor: (id: string) => void;
 }) {
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth());
 
   const events = buildEvents(internships);
-  // Use local date to avoid UTC/local mismatch at day boundaries
-  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const todayStr = formatLocalDate(now);
 
   const daysInMonth = getDaysInMonth(year, month);
   const firstDay = getFirstDayOfWeek(year, month);
@@ -118,11 +116,8 @@ export function CalendarView({
   // Pad to fill last row
   while (cells.length % 7 !== 0) cells.push(null);
 
-  // Upcoming events (next 14 days)
-  const fourteenDaysOut = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
-  const upcoming = events
-    .filter((e) => e.date >= todayStr && e.date <= fourteenDaysOut)
-    .sort((a, b) => a.date.localeCompare(b.date));
+  // Upcoming events (next 14 days in local calendar)
+  const upcoming = getUpcomingEvents(events, now, 14);
 
   return (
     <div className="space-y-6">
@@ -208,18 +203,17 @@ export function CalendarView({
                   {dayEvents.map((ev, i) => {
                     const style = EVENT_STYLES[ev.type];
                     return (
-                      <button
+                      <div
                         key={`${ev.internshipId}-${ev.type}-${i}`}
-                        onClick={() => onTailor(ev.internshipId)}
                         className={cn(
-                          "flex w-full items-center gap-1 rounded px-1 py-0.5 text-left text-[10px] leading-tight transition-opacity hover:opacity-80",
+                          "flex w-full items-center gap-1 rounded px-1 py-0.5 text-left text-[10px] leading-tight",
                           style.bg,
                         )}
                         aria-label={`${ev.company} — ${ev.role} (${style.label})`}
                       >
                         <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", style.dot)} />
                         <span className="truncate">{ev.company}</span>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -236,8 +230,7 @@ export function CalendarView({
           <div className="space-y-2">
             {upcoming.map((ev, idx) => {
               const style = EVENT_STYLES[ev.type];
-              const evDate = new Date(ev.date + "T12:00:00");
-              const daysAway = Math.ceil((evDate.getTime() - now.getTime()) / 86400000);
+              const daysAway = ev.daysAway;
               return (
                 <div
                   key={`${ev.internshipId}-${ev.type}-${idx}`}
@@ -266,12 +259,6 @@ export function CalendarView({
                         {daysAway === 0 ? "Today" : `${daysAway}d`} · {ev.date}
                       </p>
                     </div>
-                    <button
-                      onClick={() => onTailor(ev.internshipId)}
-                      className="rounded p-1 text-muted hover:text-brand hover:bg-brand/10 transition-colors"
-                    >
-                      <Target className="h-3.5 w-3.5" />
-                    </button>
                   </div>
                 </div>
               );

@@ -1,16 +1,16 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { Plus, GraduationCap, ExternalLink, Trash2, FileText, ChevronDown, AlertTriangle, Clock, Bell, RefreshCw, Filter, Target, Search, BarChart3, Send } from "lucide-react";
+import { Plus, GraduationCap, ExternalLink, Trash2, FileText, ChevronDown, AlertTriangle, Clock, Bell, RefreshCw, Filter, Search, BarChart3, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/cn";
 import { AddInternshipModal } from "./add-internship-modal";
 import { ResumeViewer } from "./resume-viewer";
-import { TailorPanel } from "./tailor-panel";
 import { CalendarView } from "./calendar-view";
 import { AnalyticsView } from "./analytics-view";
+import { computeCompanyDiversity, isActiveInternshipStatus } from "@/lib/internships-diversity.mjs";
 
 type Internship = {
   id: string;
@@ -108,7 +108,6 @@ export function InternshipsView() {
   const [loading, setLoading] = useState(true);
   const [showAdd, setShowAdd] = useState(false);
   const [viewResume, setViewResume] = useState<Internship | null>(null);
-  const [tailorId, setTailorId] = useState<string | null>(null);
   const [view, setView] = useState<"board" | "table" | "calendar" | "updates" | "analytics">("board");
   const [trackFilter, setTrackFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("active");
@@ -119,16 +118,7 @@ export function InternshipsView() {
       const res = await fetch("/api/internships");
       if (res.ok) {
         const data = await res.json();
-        if (Array.isArray(data) && data.length === 0) {
-          // Auto-seed from Claude tracker on first load
-          const seedRes = await fetch("/api/internships/seed", { method: "POST" });
-          if (seedRes.ok) {
-            const refetch = await fetch("/api/internships");
-            if (refetch.ok) setInternships(await refetch.json());
-          }
-        } else {
-          setInternships(data);
-        }
+        setInternships(Array.isArray(data) ? data : []);
       }
     } finally {
       setLoading(false);
@@ -178,18 +168,14 @@ export function InternshipsView() {
   const tracks = [...new Set(internships.map((i) => i.track).filter(Boolean))] as string[];
 
   // Diversity tracking: flag companies with multiple active applications
-  const activeStatuses = new Set<string>(["wishlist", "applied", "interviewing", "offered", "unknown", "not_posted"]);
-  const companyCounts = new Map<string, number>();
-  for (const i of internships) {
-    if (!activeStatuses.has(i.status)) continue;
-    const key = i.company.trim().toLowerCase();
-    companyCounts.set(key, (companyCounts.get(key) ?? 0) + 1);
-  }
-  const duplicateCompanies = [...companyCounts.entries()]
-    .filter(([, count]) => count > 1)
-    .map(([name, count]) => ({ name, count }));
-  const uniqueCompanies = companyCounts.size;
-  const totalActive = [...companyCounts.values()].reduce((a, b) => a + b, 0);
+  const {
+    uniqueCompanies,
+    totalActive,
+    diversityRatio,
+    diversityPct,
+    duplicateCompanies,
+    duplicateCompanyNames,
+  } = computeCompanyDiversity(internships);
 
   // Updates: deadlines approaching, stale verifications, actionable items
   const today = new Date().toISOString().slice(0, 10);
@@ -223,7 +209,7 @@ export function InternshipsView() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">
-            <GraduationCap className="mr-2 inline-block h-6 w-6 text-brand" />
+            <GraduationCap className="mr-2 inline-block h-6 w-6 text-brand-text" />
             Internships
           </h1>
           <p className="mt-1 text-sm text-muted">
@@ -345,8 +331,8 @@ export function InternshipsView() {
             <span className="text-muted"> active applications</span>
           </div>
           {totalActive > 0 && uniqueCompanies > 0 && (
-            <Badge tone={uniqueCompanies / totalActive >= 0.8 ? "good" : uniqueCompanies / totalActive >= 0.5 ? "warn" : "bad"}>
-              {Math.round((uniqueCompanies / totalActive) * 100)}% diverse
+            <Badge tone={diversityRatio >= 0.8 ? "good" : diversityRatio >= 0.5 ? "warn" : "bad"}>
+              {diversityPct}% diverse
             </Badge>
           )}
         </div>
@@ -355,7 +341,7 @@ export function InternshipsView() {
       {/* Duplicate company warning */}
       {duplicateCompanies.length > 0 && (
         <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3">
-          <div className="flex items-center gap-2 text-sm font-medium text-amber-700 dark:text-amber-400">
+          <div className="flex items-center gap-2 text-sm font-medium text-amber-800 dark:text-amber-400">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             Multiple applications at the same company
           </div>
@@ -386,7 +372,6 @@ export function InternshipsView() {
       ) : view === "calendar" ? (
         <CalendarView
           internships={filtered}
-          onTailor={setTailorId}
         />
       ) : view === "board" ? (
         <BoardView
@@ -394,8 +379,7 @@ export function InternshipsView() {
           onStatusChange={updateStatus}
           onDelete={deleteInternship}
           onViewResume={setViewResume}
-          onTailor={setTailorId}
-          duplicateCompanies={new Set(duplicateCompanies.map((d) => d.name))}
+          duplicateCompanies={duplicateCompanyNames}
         />
       ) : (
         <TableView
@@ -403,8 +387,7 @@ export function InternshipsView() {
           onStatusChange={updateStatus}
           onDelete={deleteInternship}
           onViewResume={setViewResume}
-          onTailor={setTailorId}
-          duplicateCompanies={new Set(duplicateCompanies.map((d) => d.name))}
+          duplicateCompanies={duplicateCompanyNames}
         />
       )}
 
@@ -412,7 +395,7 @@ export function InternshipsView() {
         <AddInternshipModal
           onClose={() => setShowAdd(false)}
           onAdded={() => { setShowAdd(false); fetchData(); }}
-          existingCompanies={internships.filter((i) => activeStatuses.has(i.status)).map((i) => i.company)}
+          existingCompanies={internships.filter((i) => isActiveInternshipStatus(i.status)).map((i) => i.company)}
         />
       )}
 
@@ -421,13 +404,6 @@ export function InternshipsView() {
           internship={viewResume}
           onClose={() => setViewResume(null)}
           onUpdated={fetchData}
-        />
-      )}
-
-      {tailorId && (
-        <TailorPanel
-          internshipId={tailorId}
-          onClose={() => setTailorId(null)}
         />
       )}
     </div>
@@ -439,14 +415,12 @@ function BoardView({
   onStatusChange,
   onDelete,
   onViewResume,
-  onTailor,
   duplicateCompanies,
 }: {
   internships: Internship[];
   onStatusChange: (id: string, status: Internship["status"]) => void;
   onDelete: (id: string) => void;
   onViewResume: (i: Internship) => void;
-  onTailor: (id: string) => void;
   duplicateCompanies: Set<string>;
 }) {
   const columns: Internship["status"][] = ["wishlist", "not_posted", "applied", "interviewing", "offered", "accepted", "rejected", "closed", "unknown"];
@@ -473,7 +447,6 @@ function BoardView({
                   onStatusChange={onStatusChange}
                   onDelete={onDelete}
                   onViewResume={onViewResume}
-                  onTailor={onTailor}
                   isDuplicate={duplicateCompanies.has(item.company.trim().toLowerCase())}
                 />
               ))}
@@ -490,14 +463,12 @@ function InternshipCard({
   onStatusChange,
   onDelete,
   onViewResume,
-  onTailor,
   isDuplicate,
 }: {
   item: Internship;
   onStatusChange: (id: string, status: Internship["status"]) => void;
   onDelete: (id: string) => void;
   onViewResume: (i: Internship) => void;
-  onTailor: (id: string) => void;
   isDuplicate?: boolean;
 }) {
   const [showActions, setShowActions] = useState(false);
@@ -506,14 +477,14 @@ function InternshipCard({
   return (
     <Card className={cn("group relative p-3 text-sm hover:shadow-md transition-shadow", isDuplicate && "ring-1 ring-amber-500/30")}>
       {isDuplicate && (
-        <div className="mb-2 flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-400">
+        <div className="mb-2 flex items-center gap-1 text-[10px] text-amber-800 dark:text-amber-400">
           <AlertTriangle className="h-3 w-3" />
           Duplicate company — consider diversifying
         </div>
       )}
       <div className="flex items-start justify-between gap-1">
-        <div className="min-w-0 flex-1 cursor-pointer" onClick={() => onTailor(item.id)}>
-          <p className="font-medium truncate hover:text-brand transition-colors">{item.company}</p>
+        <div className="min-w-0 flex-1">
+          <p className="font-medium truncate">{item.company}</p>
           <p className="text-xs text-muted truncate">{item.role}</p>
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -546,7 +517,7 @@ function InternshipCard({
         {item.url && item.status === "wishlist" && (
           <button
             onClick={() => { window.open(item.url, "_blank", "noopener,noreferrer"); onStatusChange(item.id, "applied"); }}
-            className="flex items-center gap-1 rounded bg-brand/10 px-1.5 py-0.5 text-[10px] font-medium text-brand hover:bg-brand/20 transition-colors"
+            className="flex items-center gap-1 rounded bg-brand/10 px-1.5 py-0.5 text-[10px] font-medium text-brand-text hover:bg-brand/20 transition-colors"
             title="Open application page and mark as applied"
           >
             <Send className="h-3 w-3" />
@@ -564,19 +535,12 @@ function InternshipCard({
           className={cn(
             "rounded p-1 transition-colors",
             item.resumeFile
-              ? "text-brand hover:bg-brand/10"
+              ? "text-brand-text hover:bg-brand/10"
               : "text-muted hover:bg-surface-hover hover:text-foreground",
           )}
           title={item.resumeFile ? "View tailored resume" : "Attach resume"}
         >
           <FileText className="h-3.5 w-3.5" />
-        </button>
-        <button
-          onClick={() => onTailor(item.id)}
-          className="rounded p-1 text-muted hover:bg-brand/10 hover:text-brand transition-colors"
-          title="Tailor for this role"
-        >
-          <Target className="h-3.5 w-3.5" />
         </button>
 
         <div className="relative ml-auto">
@@ -624,14 +588,12 @@ function TableView({
   onStatusChange,
   onDelete,
   onViewResume,
-  onTailor,
   duplicateCompanies,
 }: {
   internships: Internship[];
   onStatusChange: (id: string, status: Internship["status"]) => void;
   onDelete: (id: string) => void;
   onViewResume: (i: Internship) => void;
-  onTailor: (id: string) => void;
   duplicateCompanies: Set<string>;
 }) {
   return (
@@ -647,7 +609,6 @@ function TableView({
             <th className="px-4 py-3">Deadline</th>
             <th className="px-4 py-3">Applied</th>
             <th className="px-4 py-3">Resume</th>
-            <th className="px-4 py-3">Tailor</th>
             <th className="px-4 py-3"></th>
           </tr>
         </thead>
@@ -663,7 +624,7 @@ function TableView({
                     )}
                     {item.url ? (
                       <a href={item.url} target="_blank" rel="noopener noreferrer"
-                        className="hover:text-brand transition-colors">
+                        className="hover:text-brand-text transition-colors">
                         {item.company}
                       </a>
                     ) : item.company}
@@ -696,19 +657,10 @@ function TableView({
                     onClick={() => onViewResume(item)}
                     className={cn(
                       "rounded p-1 transition-colors",
-                      item.resumeFile ? "text-brand hover:bg-brand/10" : "text-muted hover:bg-surface-hover",
+                      item.resumeFile ? "text-brand-text hover:bg-brand/10" : "text-muted hover:bg-surface-hover",
                     )}
                   >
                     <FileText className="h-4 w-4" />
-                  </button>
-                </td>
-                <td className="px-4 py-3">
-                  <button
-                    onClick={() => onTailor(item.id)}
-                    className="rounded p-1 text-muted hover:text-brand hover:bg-brand/10 transition-colors"
-                    title="Tailor for this role"
-                  >
-                    <Target className="h-4 w-4" />
                   </button>
                 </td>
                 <td className="px-4 py-3">
@@ -758,7 +710,7 @@ function UpdatesView({
     <div className="space-y-6">
       {pastDeadlines.length > 0 && (
         <Card className="border-red-500/30 bg-red-500/5 p-5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-red-600 dark:text-red-400">
+          <div className="flex items-center gap-2 text-sm font-semibold text-red-700 dark:text-red-400">
             <AlertTriangle className="h-4 w-4" />
             Missed Deadlines ({pastDeadlines.length})
           </div>
@@ -788,7 +740,7 @@ function UpdatesView({
 
       {upcomingDeadlines.length > 0 && (
         <Card className="border-amber-500/30 bg-amber-500/5 p-5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-amber-700 dark:text-amber-400">
+          <div className="flex items-center gap-2 text-sm font-semibold text-amber-800 dark:text-amber-400">
             <Clock className="h-4 w-4" />
             Upcoming Deadlines ({upcomingDeadlines.length})
           </div>
@@ -804,7 +756,7 @@ function UpdatesView({
                     <span className="text-sm font-medium">{item.company}</span>
                     <span className="mx-2 text-muted">&middot;</span>
                     <span className="text-sm text-muted">{item.role}</span>
-                    <span className="ml-3 text-xs text-amber-600 dark:text-amber-400">
+                    <span className="ml-3 text-xs text-amber-800 dark:text-amber-400">
                       {daysLeft === 0 ? "Due today" : `${daysLeft} day${daysLeft !== 1 ? "s" : ""} left`}
                     </span>
                   </div>
@@ -823,7 +775,7 @@ function UpdatesView({
       {actionableItems.length > 0 && (
         <Card className="p-5">
           <div className="flex items-center gap-2 text-sm font-semibold">
-            <Bell className="h-4 w-4 text-brand" />
+            <Bell className="h-4 w-4 text-brand-text" />
             Ready to Apply ({actionableItems.length})
           </div>
           <p className="mt-1 text-xs text-muted">Open positions you haven&apos;t applied to yet.</p>
@@ -845,7 +797,7 @@ function UpdatesView({
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   {item.url && (
-                    <a href={item.url} target="_blank" rel="noopener noreferrer" className="text-muted hover:text-brand transition-colors">
+                    <a href={item.url} target="_blank" rel="noopener noreferrer" className="text-muted hover:text-brand-text transition-colors">
                       <ExternalLink className="h-3.5 w-3.5" />
                     </a>
                   )}

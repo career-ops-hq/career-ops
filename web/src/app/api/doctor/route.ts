@@ -1,27 +1,66 @@
+import { coreProfileEnv } from "@/lib/core/profile-path.mjs";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
+import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { unsafeDataRootMessage } from "@/lib/core/data-root.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const UNAVAILABLE = { available: false, onboardingNeeded: false, missing: [], unpersonalized: [], warnings: [] };
+
+// The child's env, built without throwing on a refused data root. The proxy
+// lets this route through on purpose (src/lib/data-root-gate.mjs): doctor
+// resolves the same root from the same env and reports the refusal itself, in
+// `dataRootError` and its warnings. careerOpsRoot() is only needed here to
+// resolve CAREER_OPS_PROFILE, which a refused root cannot answer anyway, so
+// the env goes to doctor unchanged and doctor gives the verdict (#7952).
+function doctorEnv(): NodeJS.ProcessEnv {
+  try {
+    return coreProfileEnv(careerOpsRoot());
+  } catch (err) {
+    if (!unsafeDataRootMessage(err)) throw err;
+    return { ...process.env };
+  }
+}
 
 // Orchestrates the core's own cold-start check (doctor.mjs --json) — the SAME
 // source of truth the CLI uses to decide onboarding. We never reimplement the
 // prerequisite list; we read the core's verdict.
 export async function GET() {
-  const root = careerOpsRoot();
   const doctor = rootScript("doctor");
   if (!fs.existsSync(doctor)) {
-    return Response.json({ available: false, onboardingNeeded: false, missing: [], warnings: [] });
+    return Response.json(UNAVAILABLE);
   }
-  const stdout = await new Promise<string>((resolve) => {
-    execFile("node", [doctor, "--json"], { cwd: root, timeout: 10_000 }, (_err, out) => resolve(out || ""));
+  // process.execPath, not "node": run the core with the very binary serving this
+  // page, so PATH order can never pick a different Node. windowsHide: a child
+  // that inherits a stale console dies at DLL init with 0xC0000142 on Windows
+  // and prints nothing at all (#3809). The old `(_err, out) => out || ""` then
+  // parsed that silence as `{}` (onboardingNeeded:false, missing:[]) and told a
+  // user with no cv.md they were fully set up, hiding the onboarding banner.
+  // "Doctor didn't answer" must surface as available:false, never as a clean
+  // bill of health.
+  const env = doctorEnv();
+  const { exitedWithError, stdout } = await new Promise<{ exitedWithError: boolean; stdout: string }>((resolve) => {
+    execFile(process.execPath, [doctor, "--json"], { cwd: resolveCodeRoot(process.cwd(), process.env), env, timeout: 10_000, windowsHide: true }, (err, out) =>
+      resolve({ exitedWithError: !!err, stdout: out || "" }),
+    );
   });
+  if (!stdout.trim()) return Response.json(UNAVAILABLE);
   try {
-    const last = stdout.trim().split("\n").pop() || "{}";
-    const j = JSON.parse(last);
-    return Response.json({ available: true, onboardingNeeded: !!j.onboardingNeeded, missing: j.missing ?? [], warnings: j.warnings ?? [] });
+    const j = JSON.parse(stdout.trim().split("\n").pop() || "");
+    // A payload without the verdict is not a verdict: `!!undefined` would read
+    // it as "no onboarding needed", the same false all-clear by another road.
+    if (typeof j?.onboardingNeeded !== "boolean") throw new Error("doctor --json without onboardingNeeded");
+    // A failed run decides on its own, whatever it printed, with one exception.
+    // Doctor refuses a data root inside a plugin install by printing a verdict
+    // and exiting 1 on purpose. That verdict needs onboarding, so it can never
+    // read as an all-clear, and it carries the message naming what to fix.
+    const refusedRoot = j.dataRootError?.code === "CAREER_OPS_UNSAFE_DATA_ROOT" && j.onboardingNeeded === true;
+    if (exitedWithError && !refusedRoot) return Response.json(UNAVAILABLE);
+    return Response.json({ available: true, onboardingNeeded: j.onboardingNeeded, missing: j.missing ?? [], unpersonalized: j.unpersonalized ?? [], warnings: j.warnings ?? [] });
   } catch {
-    return Response.json({ available: false, onboardingNeeded: false, missing: [], warnings: [] });
+    return Response.json(UNAVAILABLE);
   }
 }

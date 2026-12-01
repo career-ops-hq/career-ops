@@ -3,6 +3,7 @@
 import { useState, useMemo } from "react";
 import { X, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { normalizeCompanyName } from "@/lib/internships-diversity.mjs";
 
 type Props = {
   onClose: () => void;
@@ -27,9 +28,9 @@ export function AddInternshipModal({ onClose, onAdded, existingCompanies = [] }:
     setForm((prev) => ({ ...prev, [key]: value }));
 
   const isDuplicateCompany = useMemo(() => {
-    if (!form.company.trim()) return false;
-    const normalized = form.company.trim().toLowerCase();
-    return existingCompanies.some((c) => c.trim().toLowerCase() === normalized);
+    const normalized = normalizeCompanyName(form.company);
+    if (!normalized) return false;
+    return existingCompanies.some((c) => normalizeCompanyName(c) === normalized);
   }, [form.company, existingCompanies]);
 
   const submit = async (e: React.FormEvent) => {
@@ -91,14 +92,14 @@ export function AddInternshipModal({ onClose, onAdded, existingCompanies = [] }:
           </div>
 
           {isDuplicateCompany && (
-            <div className="flex items-center gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
+            <div className="flex items-center gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-400">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
               You already have an active application at {form.company}. Spreading across different companies increases your chances.
             </div>
           )}
 
           {error && (
-            <p className="rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400">{error}</p>
+            <p className="rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-400">{error}</p>
           )}
 
           <div className="flex justify-end gap-2 pt-2">

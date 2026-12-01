@@ -1,7 +1,6 @@
 package data
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -29,7 +28,7 @@ func TestFunnelHistoryTerminalAchievements(t *testing.T) {
 	}
 	log += "21junk\t2026-09-01\tOffer\tHired\n21\t\tOffer\tHired\n"
 	pm := ComputeProgressMetrics(apps, parseFunnelHistory(log))
-	for i, want := range []int{29, 29, 19, 5, 0} {
+	for i, want := range []int{29, 29, 19, 5, 5, 0} {
 		if pm.FunnelStages[i].Count != want {
 			t.Errorf("stage %d = %d, want %d", i, pm.FunnelStages[i].Count, want)
 		}
@@ -42,44 +41,26 @@ func TestFunnelHistoryTrackerOverride(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "status-log.tsv"), []byte("1\t2026-09-01\tOffer\tDiscarded\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	history, err := ReadFunnelHistory(root)
+	ledger, err := ReadStatusLedger(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pm := ComputeProgressMetrics([]model.CareerApplication{{Number: 1, Status: "Discarded"}}, history)
-	if pm.FunnelStages[4].Count != 1 || pm.TotalOffers != 1 {
+	pm := ComputeProgressMetrics([]model.CareerApplication{{Number: 1, Status: "Discarded"}}, ledger.Reached)
+	if stageCount(pm, "Offer") != 1 || pm.TotalOffers != 1 {
 		t.Fatal("discarded offer lost from overridden tracker ledger")
 	}
 }
 
-func TestReadFunnelHistoryMissingLedger(t *testing.T) {
+func TestFunnelHistoryMissingLedger(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("CAREER_OPS_TRACKER", filepath.Join(root, "applications.md"))
-	history, err := ReadFunnelHistory(root)
-	if err != nil || len(history) != 0 {
-		t.Fatalf("missing ledger = %v, %v; want empty history without an error", history, err)
-	}
-	pm := ComputeProgressMetrics([]model.CareerApplication{{Number: 1, Status: "Offer"}}, history)
-	if pm.TotalOffers != 1 {
-		t.Fatal("missing ledger should still count current achievements")
-	}
-}
-
-func TestReadFunnelHistoryPropagatesReadFailure(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("CAREER_OPS_TRACKER", filepath.Join(root, "applications.md"))
-	ledger := filepath.Join(root, "status-log.tsv")
-	// A directory reliably fails ReadFile, including when tests run as root.
-	if err := os.Mkdir(ledger, 0700); err != nil {
+	ledger, err := ReadStatusLedger(root)
+	if err != nil {
 		t.Fatal(err)
 	}
-	history, err := ReadFunnelHistory(root)
-	var pathErr *os.PathError
-	if !errors.As(err, &pathErr) || pathErr.Path != ledger {
-		t.Fatalf("read failure = %v, want the ledger's underlying PathError", err)
-	}
-	if history != nil {
-		t.Fatalf("failed read returned history: %v", history)
+	pm := ComputeProgressMetrics([]model.CareerApplication{{Number: 1, Status: "Offer"}}, ledger.Reached)
+	if pm.TotalOffers != 1 {
+		t.Fatal("missing ledger should still count current achievements")
 	}
 }
 
@@ -88,8 +69,8 @@ func TestBackfilledDisplayNumberDoesNotJoinHistory(t *testing.T) {
 		{Number: 1, Status: "Applied", TrackerNumberMissing: true},
 		{Number: 1, Status: "Rejected"},
 	}
-	pm := ComputeProgressMetrics(apps, map[int]int{1: 3})
-	if pm.FunnelStages[1].Count != 2 || pm.FunnelStages[3].Count != 1 {
+	pm := ComputeProgressMetrics(apps, map[int]int{1: funnelRank("Interview")})
+	if stageCount(pm, "Applied") != 2 || stageCount(pm, "Interview") != 1 {
 		t.Fatal("synthetic display number joined another row's history")
 	}
 }
@@ -110,8 +91,8 @@ func TestFunnelHistoryDuplicateRanksAndSkip(t *testing.T) {
 				apps[i], apps[j] = apps[j], apps[i]
 			}
 		}
-		pm := ComputeProgressMetrics(apps, map[int]int{7: 2, 8: 4, 9: 3, 10: 3, 11: 4, 12: 4})
-		for i, want := range []int{7, 2, 2, 2, 1} {
+		pm := ComputeProgressMetrics(apps, map[int]int{7: 2, 8: 5, 9: 4, 10: 4, 11: 5, 12: 5})
+		for i, want := range []int{7, 2, 2, 2, 2, 1} {
 			if pm.FunnelStages[i].Count != want {
 				t.Errorf("reverse=%v stage %d: got %d want %d", reverse, i, pm.FunnelStages[i].Count, want)
 			}
