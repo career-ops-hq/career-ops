@@ -57,33 +57,42 @@ const VALUE_FLAGS = ['--company', '--role', '--report'];
 // nearby.
 const NON_CONTENT_PAGE_MAX_CHARS = 600;
 
-export async function postingPdfText(bytes, { expectedText = '', title = '', company = '' } = {}) {
+export async function postingPdfText(bytes, { expectedText = '', title = '', company = '', expectedRole = '' } = {}) {
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const task = getDocument({ data: new Uint8Array(bytes), useSystemFonts: true, isEvalSupported: false, verbosity: 0 });
   try {
     const pdf = await task.promise;
     if (pdf.numPages > 50) throw new Error('refusing to archive: PDF exceeds 50 pages');
     let text = '';
+    const pageTexts = [];
     for (let i = 1; i <= pdf.numPages; i++) {
       const page = await pdf.getPage(i);
       const content = await page.getTextContent();
-      text += content.items.map(item => 'str' in item ? item.str : '').join(' ') + '\n';
+      const pageText = content.items.map(item => 'str' in item ? item.str : '').join(' ');
+      pageTexts.push(pageText);
+      text += pageText + '\n';
       page.cleanup();
       if (text.length > 300000) throw new Error('refusing to archive: PDF text exceeds the posting limit');
     }
     if (text.trim().length < MIN_ARCHIVE_CHARS) throw new Error('refusing to archive: PDF has insufficient readable posting text');
-    const marker = text.length <= NON_CONTENT_PAGE_MAX_CHARS ? detectNonContentMarker(text) : null;
+    const marker = pageTexts.map(pageText => pageText.trim().length <= NON_CONTENT_PAGE_MAX_CHARS ? detectNonContentMarker(pageText) : null).find(Boolean) ?? null;
     if (marker) throw new Error(`refusing to archive: PDF ${marker.reason}`);
     const normalize = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     const extracted = normalize(text);
     const rendered = normalize(expectedText);
+    const wantedRole = normalize(expectedRole);
+    if (wantedRole && !extracted.includes(wantedRole)) {
+      throw new Error('refusing to archive: PDF lost the expected job title');
+    }
     for (const value of [title, company]) {
       const wanted = normalize(value);
       if (wanted && rendered.includes(wanted) && !extracted.includes(wanted)) {
         throw new Error('refusing to archive: PDF lost the rendered job title or employer');
       }
     }
-    const expected = [...new Set((expectedText.toLowerCase().match(/\p{L}{5,}/gu) ?? []).slice(0, 150))];
+    const unique = [...new Set(expectedText.toLowerCase().match(/\p{L}{5,}/gu) ?? [])];
+    const stride = Math.max(1, unique.length / 150);
+    const expected = Array.from({ length: Math.min(150, unique.length) }, (_, i) => unique[Math.floor(i * stride)]);
     if (expected.length && expected.filter(word => extracted.includes(normalize(word))).length / expected.length < 0.8) {
       throw new Error('refusing to archive: PDF lost the rendered posting description');
     }
@@ -496,7 +505,7 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
       margin: { top: '0.5in', right: '0.5in', bottom: '0.5in', left: '0.5in' },
       preferCSSPageSize: false,
     });
-    await postingPdfText(pdfBuffer, { expectedText: bodyText, title: h1Text || detected.role || '', company: detected.company || company });
+    await postingPdfText(pdfBuffer, { expectedText: bodyText, title: h1Text || detected.role || '', company: detected.company || company, expectedRole });
 
     const baseFilename = captureFilename(company, role, url);
     let filename;
