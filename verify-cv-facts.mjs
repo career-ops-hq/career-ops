@@ -18,7 +18,7 @@ import { isAbsolute, join, basename } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { findExperienceSections, headingText, boldLineText, toPlainText, normalizePandocLine } from './lib/cv-markdown.mjs';
+import { findExperienceSections, headingText, boldLineText, toPlainText, normalizePandocLine, isExperienceHeading } from './lib/cv-markdown.mjs';
 
 // Two roots, because this gate compares user-layer files against a user-layer
 // config and previously resolved neither from the user's data root.
@@ -3752,8 +3752,12 @@ export function visibilityId(title) {
  * the next heading of the same or a higher level; the marker must be the first
  * non-blank line under the heading.
  *
+ * `employment` is true for an entry directly under an Experience-type section
+ * (`## Experience`, `## Experiência Profissional`, ...): its heading names an
+ * employer, as in "TechFin Corp -- Austin, TX".
+ *
  * @param {string} markdown
- * @returns {Array<{id: string, title: string, visibility: 'hidden'|'ask', start: number, end: number}>}
+ * @returns {Array<{id: string, title: string, visibility: 'hidden'|'ask', employment: boolean, start: number, end: number}>}
  */
 export function withheldEntries(markdown) {
   const text = String(markdown ?? '');
@@ -3777,6 +3781,16 @@ export function withheldEntries(markdown) {
       visible.push('');
       const close = FENCE_RE.exec(line);
       if (close && close[1][0] === fence[0] && close[1].length >= fence.length && !line.trim().slice(close[1].length).trim()) fence = null;
+      continue;
+    }
+    // A fence that opens outside a comment is recognized before the line is
+    // scanned for comments: its info string is text, so an info string such as
+    // "html <!--" opens no comment that would outlive the code block.
+    const opening = inComment ? null : FENCE_RE.exec(line);
+    if (opening) {
+      inFence.push(false);
+      visible.push(line);
+      fence = opening[1];
       continue;
     }
     let out = '';
@@ -3804,10 +3818,18 @@ export function withheldEntries(markdown) {
   }
   const headingAt = (index) => (inFence[index] ? null : ENTRY_HEADING_RE.exec(visible[index]));
   const entries = [];
+  // The open headings above the current line, outermost first, each with
+  // whether it is an Experience-type section, read as findExperienceSections()
+  // reads one.
+  const parents = [];
   lines.forEach((entry, index) => {
     const heading = headingAt(index);
     if (!heading) return;
     const level = heading[1].length;
+    while (parents.length && parents[parents.length - 1].level >= level) parents.pop();
+    const parent = parents[parents.length - 1];
+    const title = heading[2].trim();
+    parents.push({ level, experience: isExperienceHeading(headingText(normalizePandocLine(visible[index].trim()), level) ?? '') });
     let next = index + 1;
     while (next < lines.length && !lines[next].line.trim()) next++;
     const marker = next < lines.length ? VISIBILITY_MARKER_RE.exec(lines[next].line) : null;
@@ -3817,8 +3839,8 @@ export function withheldEntries(markdown) {
       const other = headingAt(after);
       if (other && other[1].length <= level) { end = lines[after].start; break; }
     }
-    const title = heading[2].trim();
-    entries.push({ id: visibilityId(title), title, visibility: marker[1].toLowerCase(), start: entry.start, end });
+    const employment = Boolean(parent?.experience);
+    entries.push({ id: visibilityId(title), title, visibility: marker[1].toLowerCase(), employment, start: entry.start, end });
   });
   return entries;
 }
@@ -3849,7 +3871,7 @@ export function withheldEntryClaims(targetText, entries, allowAsk = []) {
   const claims = [];
   for (const entry of entries) {
     if (!entryWithheld(entry, allowAsk) || seen.has(entry.id)) continue;
-    const names = withheldNames(entry.title);
+    const names = withheldNames(entry.title, entry.employment);
     if (!names.length) continue;
     const named = names.some((name) => {
       const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -3863,26 +3885,26 @@ export function withheldEntryClaims(targetText, entries, allowAsk = []) {
 }
 
 /**
- * The requested --allow-ask ids that approve something: each must name exactly
- * one withheld entry across the sources, and that entry must be ask-first. Every
- * other id is dropped with a warning, so a typo or a renamed heading is visible
- * instead of leaving the same block with no hint.
+ * The requested --allow-ask ids, each checked against the withheld entries of
+ * every source: it must name exactly one entry, and that entry must be
+ * ask-first. Any other id stops the run with an error naming every such id, so
+ * a typo or a renamed heading can never pass as consent.
  *
  * @param {string[]} requested - Slugged ids from --allow-ask.
  * @param {Array<{id: string, visibility: string}>} entries - Withheld entries of every source.
- * @param {string[]} warnings - Receives one message per dropped id.
- * @returns {string[]}
+ * @returns {string[]} The requested ids, all of them valid.
+ * @throws {Error} When an id names no entry, a hidden one, or more than one.
  */
-export function approvedAskIds(requested, entries, warnings) {
-  const approved = [];
+export function approvedAskIds(requested, entries) {
+  const problems = [];
   for (const id of requested) {
     const matches = entries.filter((entry) => entry.id === id);
-    if (matches.length === 0) warnings.push(`--allow-ask=${id} names no ask-first entry (a typo, or a renamed heading?)`);
-    else if (matches.some((entry) => entry.visibility === 'hidden')) warnings.push(`--allow-ask=${id} names a hidden entry, which no run can approve`);
-    else if (matches.length > 1) warnings.push(`--allow-ask=${id} names ${matches.length} ask-first entries; rename one heading so each id names one entry. None was approved`);
-    else approved.push(id);
+    if (matches.length === 0) problems.push(`--allow-ask=${id} names no ask-first entry (a typo, or a renamed heading?)`);
+    else if (matches.some((entry) => entry.visibility === 'hidden')) problems.push(`--allow-ask=${id} names a hidden entry, which no run can approve`);
+    else if (matches.length > 1) problems.push(`--allow-ask=${id} names ${matches.length} ask-first entries; rename one heading so each id names one entry`);
   }
-  return approved;
+  if (problems.length) throw new Error(`${problems.join('; ')}. Fix the id or the heading, never the marker`);
+  return [...requested];
 }
 
 /**
@@ -3903,16 +3925,19 @@ function foldPdfPunctuation(text) {
     .replace(/\s*[\u2191\u2193]\s*/g, ' ');
 }
 
-// "TechFin Corp -- Austin, TX" (examples/cv-example.md): the name before the
-// separator is the employer a document would carry on its own. Only "--" and an
-// em dash count; a single hyphen is too often part of a name.
+// "TechFin Corp -- Austin, TX" (examples/cv-example.md): in an employment entry,
+// the name before the separator is the employer a document would carry on its
+// own. Only "--" and an em dash count; a single hyphen is too often part of a
+// name. A project's title is matched whole: "Python -- Data tool" must not
+// block every document that lists Python.
 const HEADING_SEPARATOR_RE = /\s+(?:--|\u2014)\s+/;
 
-/** The names a document could use for a withheld entry: the full title, and its first component. */
-function withheldNames(title) {
+/** The names a document could use for a withheld entry: the full title, and for an employment entry its employer. */
+function withheldNames(title, employment = false) {
   const raw = stripMarkup(title);
   const full = normalizeFact(foldPdfPunctuation(raw));
   if (!full) return [];
+  if (!employment) return [full];
   const first = normalizeFact(foldPdfPunctuation(raw.split(HEADING_SEPARATOR_RE)[0]));
   return first && first !== full && first.length >= 3 ? [full, first] : [full];
 }
@@ -3994,9 +4019,8 @@ export function verifyFacts(targetText, {
 } = {}) {
   const requestedAsk = [...new Set((Array.isArray(allowAsk) ? allowAsk : [allowAsk]).map(visibilityId).filter(Boolean))];
   // Filled once the sources are read: an id approves an entry only when it names
-  // exactly one ask-first entry and nothing hidden.
+  // exactly one ask-first entry and nothing hidden; any other id throws.
   const allowedAsk = [];
-  const visibilityWarnings = [];
   const withheld = [];
   // Per file, before the join: stripMarkup keeps only the body of a LaTeX
   // document, and run on the joined text it would discard every source read
@@ -4009,7 +4033,7 @@ export function verifyFacts(targetText, {
     if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) withheld.push(...withheldEntries(raw));
     return raw;
   }).map((raw, index) => {
-    if (index === 0) allowedAsk.push(...approvedAskIds(requestedAsk, withheld, visibilityWarnings));
+    if (index === 0) allowedAsk.push(...approvedAskIds(requestedAsk, withheld));
     const path = sourcePaths[index];
     if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) {
       // A hidden or not-approved ask-first entry is no evidence, like a retired claim.
@@ -4132,7 +4156,7 @@ export function verifyFacts(targetText, {
     ),
   } : {};
   return {
-    verdict: blocked ? 'block' : (warnings.length || visibilityWarnings.length || advisoryFacts.length || coverage) ? 'warn' : 'pass',
+    verdict: blocked ? 'block' : (warnings.length || advisoryFacts.length || coverage) ? 'warn' : 'pass',
     invented,
     unsupportedFacts,
     advisoryFacts,
@@ -4145,8 +4169,6 @@ export function verifyFacts(targetText, {
     configMissing,
     // The entries cv.md marks hidden or ask-first, and whether this run approved each.
     withheld: withheld.map(({ id, title, visibility }) => ({ id, title, visibility, approved: visibility === 'ask' && allowedAsk.includes(id) })),
-    // --allow-ask ids that approved nothing, and why.
-    visibilityWarnings,
     ...evidenceFields,
   };
 }
@@ -4432,7 +4454,8 @@ Default config:  config/cv-facts.json (optional)
 A cv.md entry whose first line under its heading is <!-- visibility: hidden --> is never
 evidence, and a document that names it is blocked. <!-- visibility: ask --> works the same
 until the run names it: --allow-ask=<id>, the heading as a slug (lowercase, dashes),
-after the candidate agreed for this application.`;
+after the candidate agreed for this application. An id that names no ask-first entry,
+a hidden one, or more than one stops the check with an error.`;
 }
 
 /** Exercise the metric extraction regressions that the shared gate depends on. */
@@ -5116,7 +5139,6 @@ export function printAdvisoryFacts(facts = [], print = console.warn) {
  */
 export function printFactWarnings(result, print = console.warn) {
   for (const phrase of result.warnings ?? []) print(`  - advisory phrase: ${phrase}`);
-  for (const message of result.visibilityWarnings ?? []) print(`  - ${message}`);
   printAdvisoryFacts(result.advisoryFacts, print);
   if (result.coverage) {
     print(`  - not checked: ${result.coverage.message}`);
