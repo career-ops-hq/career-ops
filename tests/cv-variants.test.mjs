@@ -760,3 +760,44 @@ test('"up from" and "down from" read as a from-to pair (#6792)', () => {
   assert.deepEqual(attributionProblems(...variantOf(a, 'Grew ARR from $1m to $5m')), []);
   assert.deepEqual(attributionProblems(...variantOf(a, a)), []);
 });
+
+// Review round 8 (#6792)
+test('merging segments or reordering around "by" keeps years and identifiers valid (#6792)', () => {
+  for (const [a, v] of [
+    ['Migrated 40 services to Kubernetes in 2022, cutting cloud spend 30%', 'Migrated 40 services to Kubernetes in 2022 cutting cloud spend 30%'],
+    ['Migrated 40 services to Kubernetes in 2022, cutting cloud spend 30%', 'Cut cloud spend 30% by migrating 40 services to Kubernetes in 2022'],
+    ['Upgraded platform from v2 to v3, cutting build time 50%', 'Upgraded platform to v3 cutting build time 50%'],
+    ['Drove roadmap for 3 squads and 25 engineers, shipping 40 features in 2023', 'Drove roadmap for 25 engineers across 3 squads shipping 40 features in 2023'],
+    ['Led 2022 platform rebuild\n- Cut costs 30%', 'Led 2022 platform rebuild that cut costs 30%'],
+    ['Cut p95 latency to 120ms\n- Reduced error rate to 0.1%', 'Cut p95 latency to 120ms reducing error rate to 0.1%'],
+    ['Moved 5TB to S3 and cut storage cost 40%', 'Moved 5TB to S3 cutting storage cost 40%'],
+    ['Moved 5TB to S3 and cut storage cost 40%', 'Cut storage cost 40% by moving 5TB to S3'],
+    ['Delivered Q3 roadmap with 8 features and grew NPS 12 points', 'Grew NPS 12 points and delivered 8 features on Q3 roadmap'],
+    ['Exceeded FY24 quota at 128%, closing $3.1m', 'Exceeded FY24 quota at 128% closing $3.1m'],
+    ['Doubled pipeline to $9m in FY24 and hit 3x coverage', 'Doubled pipeline to $9m in FY24 achieving 3x coverage'],
+  ]) assert.deepEqual(attributionProblems(...variantOf(a, v)), [], v);
+  for (const [a, v] of [['Cut p95 latency 30% and p99 latency 40%', 'Cut p95 latency 40%'], ['Shipped v2 in 2022 and v3 in 2023', 'Shipped v3 in 2022'], ['Launched 3 products in 2022 and 4 in 2023', 'Launched 4 products in 2022']]) {
+    assert.deepEqual(attributionProblems(...variantOf(a, v)).map((x) => x.type), ['metric'], v);
+  }
+});
+
+test('a list reordered around a shared head or tail phrase passes (#6792)', () => {
+  for (const [a, v] of [
+    ['Managed product team of 6 engineers and 2 designers', 'Managed team of 2 designers and 6 engineers'],
+    ['Worked as the tech lead for 6 engineers and 2 designers', 'Tech lead for 2 designers and 6 engineers'],
+    ['Increased conversion 12% and retention 8% for mobile users', 'Increased retention 8% and conversion 12% for mobile users'],
+  ]) assert.deepEqual(attributionProblems(...variantOf(a, v)), [], v);
+});
+
+test('a figure the own entry lacks but another employer holds is an attribution problem (#6792)', () => {
+  for (const [a, b, v] of [
+    ['Reduced onboarding time by 20%', 'Reduced churn by 35%', 'Reduced onboarding time by 35%'],
+    ['Reduced incident count', 'Reduced incidents 35%', 'Reduced incident count 35%'],
+    ['Led platform migration for 12 services', 'Reduced incidents 35%', 'Led platform migration for 12 services reducing incidents 35%'],
+    ['Closed $2.4m in new ARR across 14 enterprise accounts', 'Closed $1.1m in new ARR across 9 mid-market accounts', 'Closed $1.1m new ARR across 14 accounts'],
+    ['Managed project budgets and risk registers for 6 concurrent projects', 'Maintained risk registers, budgets and status reports for programme steering committee', 'Managed budgets, risk registers and status reports across 6 concurrent projects'],
+  ]) {
+    const cv = twoJobs(a, b);
+    assert.deepEqual(attributionProblems(cv.replace(`- ${a}`, `- ${v}`), cv).map((x) => x.type), ['attribution'], v);
+  }
+});
