@@ -962,3 +962,12 @@ test('governors are read per source bullet, never across the join of two bullets
   assert.deepEqual(attributionProblems(cv('Cut latency 30% and costs 40%'), src).map((x) => x.type), []);
   assert.deepEqual(attributionProblems(cv('Cut latency 30%'), src), []);
 });
+
+test('a company-suffix sentence boundary resets the inherited governor (#6792)', () => {
+  const cv = (...bs) => `# Jane Doe\n\n## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2020-2024\n\n${bs.map((b) => `- ${b}`).join('\n')}\n`;
+  const src = cv('Increased throughput 2x at Acme Inc. Costs down 40%', 'Cut latency 30%');
+  const run = (v) => attributionProblems(cv(v), src).map((x) => x.type);
+  assert.deepEqual(run('Cut latency 30% and costs 40%'), []);
+  for (const v of ['Increased throughput 2x at Acme Inc. Costs down 40%', 'Increased throughput 2x', 'Cut latency 30%']) assert.deepEqual(run(v), [], v);
+  assert.deepEqual(run('Increased throughput 40% at Acme Inc. Costs down 2x'), ['metric']);
+});
