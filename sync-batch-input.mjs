@@ -375,7 +375,11 @@ if (isMainModule(import.meta.url)) {
   // An explicit --url is the user's own pick, so it is queued as asked.
   const pending = ONLY_URL ? selected : dropAggregatorDuplicates(selected);
   const droppedAggregators = selected.length - pending.length;
+  const droppedNotice = () => {
+    if (droppedAggregators > 0) console.log(`🔁 Dropped ${droppedAggregators} aggregator row${droppedAggregators === 1 ? '' : 's'} (a job is scored only from an employer or ATS URL)`);
+  };
   if (pending.length === 0) {
+    droppedNotice();
     if (ONLY_URL) notPending();
     console.log('No valid pending entries found — nothing to sync.');
     process.exit(0);
@@ -401,6 +405,7 @@ if (isMainModule(import.meta.url)) {
 
     const newRows = planBatchRows(pending, existingUrls, startId);
     if (newRows.length === 0) {
+      droppedNotice();
       if (ONLY_URL) {
         console.log(`${ONLY_URL} is already in batch-input.tsv or batch-state.tsv — nothing to queue.`);
         process.exit(URL_EXIT.ALREADY_QUEUED);
@@ -412,7 +417,7 @@ if (isMainModule(import.meta.url)) {
     console.log('=== Sync pipeline.md -> batch-input.tsv ===');
     console.log(ONLY_URL ? `📋 Pipeline pending: ${allPending.length} entries, 1 selected with --url` : `📋 Pipeline pending: ${pending.length} entries`);
     console.log(`⏭️  Already queued/processed: ${pending.length - newRows.length}`);
-    if (droppedAggregators > 0) console.log(`🔁 Dropped ${droppedAggregators} aggregator row${droppedAggregators === 1 ? '' : 's'} (a job is scored only from an employer or ATS URL)`);
+    droppedNotice();
     console.log(`➕ New entries to add: ${newRows.length}`);
     for (const e of newRows) {
       const label = e.company ? ` (${e.company})` : '';
