@@ -155,3 +155,10 @@ test('a variant entry with no {company, dates} match in cv.md fails and is named
   assert.match(r.stdout, /❌ Not in cv\.md: Brand New Co \(2024-Present\)/);
   assert.equal(run(['--variant', 'a', '--summary'], { 'a.md': CV }).status, 0);
 });
+
+test('a variant that pairs a metric with another outcome fails the check (#6792)', () => {
+  const cv = CV.replace('- Led a team of 3 engineers', '- Reduced latency by 30% and costs by 40%');
+  const r = run(['--variant', 'a', '--summary'], { 'a.md': cv.replace('latency by 30% and costs by 40%', 'latency by 40% and costs by 30%') }, cv);
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /❌ Metric paired with another outcome: Acme Corp/);
+});
