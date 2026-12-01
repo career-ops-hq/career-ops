@@ -4,9 +4,11 @@ import { atsVendorOf } from './ats-vendor.mjs';
 import { forEachScanHistoryLine, forEachScanHistoryTextLine, scanHistoryCell } from './lib/scan-history-columns.mjs';
 import { detectColumns, extractCellUrl, isHeaderRow, isSeparatorRow, linkedReportNumbers, reportUrlForNumbers as reportUrlFromReports } from './tracker-parse.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { resolveConfig as resolveCsodConfig } from './providers/csod.mjs';
 import { hireHiveTenantOf } from './providers/hirehive.mjs';
 import { resolveHibobTenant } from './providers/hibob.mjs';
 import { resolveHomerunFeedUrl } from './providers/homerun.mjs';
+import { resolveSite as resolveOracleSite } from './providers/oraclecloud.mjs';
 import { resolveBoardUrl as resolvePaylocityBoardUrl } from './providers/paylocity.mjs';
 import { resolveBoard as resolveTalentlinkBoard } from './providers/talentlink.mjs';
 import { extractClient as extractTrakstarClient } from './providers/trakstar.mjs';
@@ -18,8 +20,8 @@ const WEB_URL_RE = /https?:\/\/[^\s|)>]+/i;
 // over HTTPS, so an http:// posting link is upgraded instead of becoming a seed
 // detect() refuses after it has taken a --limit slot.
 const HTTPS_VENDORS = new Set([
-  'adp-workforcenow', 'applicantpro', 'breezy', 'comeet', 'gem', 'homerun', 'jazzhr',
-  'jobvite', 'join', 'keka', 'mokahr', 'paylocity', 'personio', 'pinpoint', 'polymer',
+  'adp-workforcenow', 'applicantpro', 'breezy', 'comeet', 'csod', 'gem', 'homerun', 'jazzhr',
+  'jobvite', 'join', 'keka', 'mokahr', 'oraclecloud', 'paylocity', 'personio', 'pinpoint', 'polymer',
   'prevueaps', 'recruitee', 'rippling', 'schoolspring', 'taleez', 'teamtailor',
   'trakstar', 'turbohire', 'workable', 'zoho-recruit',
 ]);
@@ -122,6 +124,16 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
   } else if (vendor === 'successfactors') {
     const endpointAt = parts.findIndex((part) => /^(?:job|search|tile-search-results|services)$/i.test(part));
     u.pathname = endpointAt > 0 ? `/${parts.slice(0, endpointAt).join('/')}` : '/';
+  } else if (vendor === 'oraclecloud') {
+    // Every posting of a site (…/sites/<site>/job/<id>) is one board: the
+    // provider fetches the site's requisition list, never a single job.
+    const site = resolveOracleSite({ careers_url: u.href });
+    return site ? `https://${site.host}/hcmUI/CandidateExperience/${site.lang}/sites/${site.siteNumber}` : null;
+  } else if (vendor === 'csod') {
+    // A posting (…/careersite/<id>/home/requisition/<n>?c=<corp>) names its
+    // career site; the provider's home URL keeps the corp name, which the
+    // generic cleanup below would drop with the query.
+    return resolveCsodConfig({ careers_url: u.href })?.homeUrl ?? null;
   } else if (vendor === 'trakstar') {
     // <client>.hire.trakstar.com, the legacy <client>.recruiterbox.com and the
     // openings API's ?client_name= all name one board. The provider's parser
