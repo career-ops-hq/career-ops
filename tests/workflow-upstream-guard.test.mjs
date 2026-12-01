@@ -26,6 +26,27 @@ const GUARD = "github.repository == 'career-ops-hq/career-ops'";
 const EXEMPT = new Set(['codeql.yml']);
 const ALWAYS_GUARDED = new Set(['release.yml', 'sbom.yml', 'manifesto-guestbook.yml']);
 
+// The guard must be a top-level `&&` conjunct. A substring match would accept
+// `guard || github.event_name == 'push'`, which still lets fork pushes run.
+export function requiresGuard(expr) {
+  const src = String(expr ?? '').trim().replace(/^\$\{\{([\s\S]*)\}\}$/, '$1').trim();
+  const parts = [];
+  let depth = 0;
+  let quote = null;
+  let start = 0;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (quote) { if (c === quote) quote = null; continue; }
+    if (c === "'" || c === '"') quote = c;
+    else if (c === '(') depth++;
+    else if (c === ')') depth--;
+    else if (depth === 0 && c === '&' && src[i + 1] === '&') { parts.push(src.slice(start, i)); start = i + 2; i++; }
+    else if (depth === 0 && c === '|' && src[i + 1] === '|') return false;
+  }
+  parts.push(src.slice(start));
+  return parts.some((p) => p.trim() === GUARD);
+}
+
 const workflows = readdirSync(DIR)
   .filter((f) => f.endsWith('.yml') || f.endsWith('.yaml'))
   .map((file) => {
@@ -47,7 +68,17 @@ test('finds the scheduled workflows', () => {
 for (const { file, wf } of guarded) {
   test(`${file}: every job runs only in the upstream repository`, () => {
     for (const [id, job] of Object.entries(wf.jobs)) {
-      assert.ok(String(job.if ?? '').includes(GUARD), `${file} job "${id}" needs: if: ${GUARD}`);
+      assert.ok(requiresGuard(job.if), `${file} job "${id}" needs ${GUARD} as a required && conjunct of its if`);
     }
   });
 }
+
+test('requiresGuard rejects a guard an OR branch bypasses', () => {
+  assert.equal(requiresGuard(GUARD), true);
+  assert.equal(requiresGuard(`\${{ ${GUARD} && github.event_name == 'push' }}`), true);
+  assert.equal(requiresGuard(`${GUARD} && (a || b)`), true);
+  assert.equal(requiresGuard(`${GUARD} || github.event_name == 'push'`), false);
+  assert.equal(requiresGuard(`github.event_name == 'push' || ${GUARD}`), false);
+  assert.equal(requiresGuard(`!(${GUARD})`), false);
+  assert.equal(requiresGuard(undefined), false);
+});
