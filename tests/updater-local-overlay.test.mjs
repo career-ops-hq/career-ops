@@ -12,7 +12,7 @@
  * that order.
  */
 
-import { mkdirSync, readFileSync, writeFileSync, copyFileSync, existsSync, utimesSync, symlinkSync, lstatSync } from 'fs';
+import { mkdirSync, readFileSync, writeFileSync, copyFileSync, existsSync, utimesSync, symlinkSync, lstatSync, realpathSync } from 'fs';
 import { join, dirname } from 'path';
 import { pass, fail, makeUpdaterRepo, sealProcessGitEnv, rmSync, ROOT } from './helpers.mjs';
 import {
@@ -513,7 +513,9 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
   const { dir, g } = makeUpdaterRepo({ prefix: 'co-overlay-artifacts-', includeRoot: true });
   try {
     const root = overlayArtifactRoot(dir);
-    if (root.startsWith(join(dir, '.git'))) pass('overlay artifacts live inside the git directory');
+    // git reports the resolved path (macOS: /var -> /private/var), so compare
+    // against the resolved repo dir, not the mkdtemp path as handed out.
+    if (root.startsWith(join(realpathSync(dir), '.git'))) pass('overlay artifacts live inside the git directory');
     else fail(`artifact root outside .git: ${root}`);
 
     const runDir = join(root, BACKUP_1);
