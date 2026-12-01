@@ -224,6 +224,15 @@ export { parseStories, tokenize, score, formatAts, STOPWORDS };
 // ── Main ─────────────────────────────────────────────────────────────
 
 if (isMainModule(import.meta.url)) {
+// `--jd ""` (a shell variable that expanded to nothing) passes requireOperand,
+// which refuses only `--jd=` and a swallowed flag. Read as absent, it ranked
+// the stories with no JD at exit 0, the run the JD was meant to steer. Checked
+// before validateFlags, which exits 0 on --help, so `--jd "" --help` fails as
+// `--jd= --help` does.
+if (jdPath === '') {
+  console.error('Error: --jd requires a value');
+  process.exit(1);
+}
 // Before the story bank is read: a mistyped flag was dropped and its value
 // joined the question, and --help without a bank printed the missing-bank error.
 validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });

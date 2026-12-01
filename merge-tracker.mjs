@@ -29,7 +29,7 @@ import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { normalizeReportLink as normalizeLink } from './tracker-links.mjs';
 import { getCareerOpsRoot, resolveBatchStatePaths, resolveTrackerPathForWrite, canonicalizeTrackerPath } from './path-resolver.mjs';
-import { roleFuzzyMatch } from './role-matcher.mjs';
+import { roleFuzzyMatch, senioritiesAgree } from './role-matcher.mjs';
 import { parsePdfIndex, livePdfIndex, normNum } from './find.mjs';
 import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, extractCellUrl, parseMarkdownLinks } from './tracker-parse.mjs';
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
@@ -38,7 +38,7 @@ import { atsVendorOf } from './ats-vendor.mjs';
 import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, containedReportTarget, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
-import { normalizeUrl, isAggregatorUrl, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
+import { normalizeUrl, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -249,6 +249,21 @@ function isLinkableDestination(href) {
 }
 
 /**
+ * The `local:jds/…` reference a pasted job description's report leaves in
+ * Notes (`; JD: local:jds/{file}.md`, written by web/src/lib/report-persist.mjs),
+ * or null when there is none.
+ *
+ * @param {string} notes
+ * @returns {string|null}
+ */
+function jdReferenceNote(notes) {
+  // The name ends in .md or .txt. A period after it is mergeNotes() closing the
+  // clause (`JD: local:jds/a.md. Re-eval …`), not part of the name.
+  const m = String(notes ?? '').match(/(?:^|[;\s])JD:\s*(local:jds\/[^\s;|]+?\.(?:md|txt))(?=\.?(?:[\s;|]|$))/);
+  return m ? m[1] : null;
+}
+
+/**
  * Render the tracker's URL cell (#3516).
  *
  * merge-tracker is the ONLY writer of this form. The TSV additions it reads
@@ -402,6 +417,7 @@ export async function mergeTracker(options = {}) {
   const MERGE_HOLD_MS = options.holdMs || 0;
   const MERGE_READY_IPC = Boolean(options.readyIpc);
   const ALLOW_HEADERLESS = Boolean(flags.allowHeaderless);
+  const csvImport = options.csvImport === true;
 
   const TRACKER_LOCK_DIR = options.lockDir ?? trackerLockDirFor(APPS_FILE);
 
@@ -801,7 +817,14 @@ export async function mergeTracker(options = {}) {
       const { applyManifestRow } = await import('./generate-pdf.mjs');
       const moved = await withPipelineLock(PDF_INDEX_FILE, () => {
         if (!existsSync(PDF_INDEX_FILE)) return false;
-        const lines = readFileSync(PDF_INDEX_FILE, 'utf-8').split(/\r?\n/);
+        const contents = readFileSync(PDF_INDEX_FILE, 'utf-8');
+        const currentPdf = parsePdfIndex(contents).get(newKey);
+        // A render can publish the new report's CV after the initial index read.
+        if (currentPdf && livePdfIndex(new Map([[newKey, currentPdf]]), DATA_ROOT).has(newKey)) {
+          pdfIndex.set(newKey, currentPdf);
+          return false;
+        }
+        const lines = contents.split(/\r?\n/);
         const row = lines
           .filter((line) => line.trim() && !line.startsWith('#'))
           .map((line) => line.split('\t'))
@@ -2069,6 +2092,22 @@ export async function mergeTracker(options = {}) {
         if (duplicate) dupReason = 'url';
       }
 
+      // Imports already classified distinct applications by exact identity.
+      // Recheck that key under the tracker lock and leave any existing row intact.
+      if (csvImport) {
+        const alreadyTracked = duplicate || existingApps.find((app) => {
+          const appUrl = normalizeUrl(postingUrl(app));
+          return !(addUrl && appUrl)
+            && normalizeTextKey(app.company) === normalizeTextKey(addition.company)
+            && normalizeTextKey(app.role) === normalizeTextKey(addition.role);
+        });
+        if (alreadyTracked) {
+          console.log(`⏭️  Skipping ${file}: application already tracked as #${alreadyTracked.num}`);
+          skipped++;
+          continue;
+        }
+      }
+
       // Guard the report/num/fuzzy fallback against collapsing distinct postings.
       //
       // ONLY TWO PRESENT-AND-DIFFERENT KEYS ARE EVIDENCE. A key that is absent on
@@ -2156,6 +2195,16 @@ export async function mergeTracker(options = {}) {
         return Boolean(additionReqNum && appReqNum && additionReqNum !== appReqNum);
       };
 
+      // A pasted job description (#7854) has no posting URL. Its `JD:
+      // local:jds/…` note is the posting's identity instead, so two different
+      // references are two postings, the same evidence as two req numbers.
+      // Missing on either side stays unknown.
+      const additionJdRef = jdReferenceNote(addition.notes);
+      const jdRefDiffers = (cand) => {
+        const appJdRef = jdReferenceNote(cand.notes);
+        return Boolean(additionJdRef && appJdRef && additionJdRef !== appJdRef);
+      };
+
       // Pass 0.5 — the addition's own report link and an existing row's report
       // link resolve to the LITERAL SAME FILE on disk. This is unambiguous proof
       // of identity, stronger than tier 1 below (bracket-number equality): a
@@ -2171,7 +2220,7 @@ export async function mergeTracker(options = {}) {
       // (Cogir Senior Living)" — different enough that tier 1's company guard
       // refused the match, so a second tracker row was appended pointing at the
       // exact same report file. A same-file match here needs no such guard.
-      if (!duplicate) {
+      if (!csvImport && !duplicate) {
         const addPath = resolveReportPath(addition.report);
         if (addPath) {
           // addPath is already a confirmed file, so an existing row whose link
@@ -2183,7 +2232,7 @@ export async function mergeTracker(options = {}) {
         }
       }
 
-      if (!duplicate && reportNum) {
+      if (!csvImport && !duplicate && reportNum) {
         // Report-number match must also confirm company (#912). Report-file
         // sequence and tracker-row sequence are independent, so the same number
         // appearing for two different companies is sequence drift, not a duplicate.
@@ -2229,7 +2278,7 @@ export async function mergeTracker(options = {}) {
         return true;
       };
 
-      if (!duplicate) {
+      if (!csvImport && !duplicate) {
         // Exact entry number match — but only when the company also matches.
         // The TSV `num` doubles as the tracker row id, yet report-file numbering
         // and tracker-row numbering can drift out of sync (e.g. reports maxed at
@@ -2238,7 +2287,7 @@ export async function mergeTracker(options = {}) {
         // alone silently merges a brand-new role into an unrelated existing row.
         duplicate = existingApps.find(app =>
           app.num === addition.num && companiesMatch(app.company, addition.company)
-          && !urlBlocksHeuristic(app) && !reqNumDiffers(app)
+          && !urlBlocksHeuristic(app) && !reqNumDiffers(app) && !jdRefDiffers(app)
           // Same-run num collisions are reservation races, not row-id references:
           // two TSVs that both claimed num=5 for DIFFERENT roles at one company
           // are two distinct evaluations, and folding them keeps the first title
@@ -2252,7 +2301,24 @@ export async function mergeTracker(options = {}) {
         );
       }
 
-      if (!duplicate) {
+      // True when both rows carry a posting URL, the URLs differ, and the pair
+      // crosses boards: at least one is an aggregator, and the two are not on
+      // the same aggregator board. urlDiffers() reads such a pair as UNKNOWN
+      // (#3652), which leaves the fuzzy title as the only evidence. Two URLs on
+      // one aggregator are not a cross-board pair even when neither carries an
+      // id: urlDiffers() already separates two different ids there, and a
+      // board with no id rule (Dice) spells one posting with or without `src`.
+      const crossBoardUnknown = (cand) => {
+        const candPostingUrl = postingUrl(cand);
+        const candUrl = normalizeUrl(candPostingUrl);
+        if (!addUrl || !candUrl || candUrl === addUrl) return false;
+        const candBoard = aggregatorDomain(candPostingUrl);
+        const addBoard = aggregatorDomain(addition.url);
+        if (!candBoard && !addBoard) return false;
+        return candBoard !== addBoard;
+      };
+
+      if (!csvImport && !duplicate) {
         // Company + role fuzzy match
         // Two passes, exact company first. With a single find() the wider
         // corporate-form comparison (#3665) let an EARLIER "Acme Technologies" row
@@ -2274,6 +2340,13 @@ export async function mergeTracker(options = {}) {
           // the #1524 req-number guard, and the tier where an unkeyed addition is
           // also held back from claiming a row whose posting is known.
           if (urlBlocksHeuristic(app)) return false;
+          // Across two boards the URLs say nothing, so the title is the only
+          // evidence left, and the leniency roleFuzzyMatch allows ("Senior" or
+          // "Principal" on one title alone) is too weak to fold two postings on.
+          // "Technical Account Manager" on Built In folded into an employer row
+          // for "Senior Technical Account Manager" with its own req number,
+          // taking over that row's report link. Fail toward a second row.
+          if (crossBoardUnknown(app) && !senioritiesAgree(addition.role, app.role)) return false;
           // Cross-channel guard (#1596): unknown-employer rows (`?`) all normalize
           // to the same empty company key, but the same role via two DIFFERENT
           // agencies is two real submissions — merging them silently is exactly
@@ -2341,6 +2414,7 @@ export async function mergeTracker(options = {}) {
           // turn every such re-eval into a spurious duplicate row instead.
           const appReqNum = extractReqNumber(app.notes);
           if (reqNumDiffers(app)) return false;
+          if (jdRefDiffers(app)) return false;
           if (additionReqNum && !appReqNum) return false;
           return true;
         };
@@ -2728,6 +2802,7 @@ if (isMainModule(import.meta.url)) {
     // merge run by hand after a batch, with the data root elsewhere, read only a
     // file that never exists and merged rows the runner had refused.
     batchStateFile: process.env.CAREER_OPS_BATCH_STATE || undefined,
+    csvImport: process.env.CAREER_OPS_MERGE_CSV_IMPORT === '1',
     pdfIndexFile: resolvePdfIndexPath(appsFile),
     lockDir: trackerLockDirFor(appsFile),
     lock: {

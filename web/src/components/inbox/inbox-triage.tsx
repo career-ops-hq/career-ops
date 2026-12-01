@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Undo2 } from "lucide-react";
 import { evaluationGateForJob } from "@/lib/job-gate.mjs";
 import { useJobs } from "@/components/jobs/job-store";
-import type { InboxJob } from "@/lib/career-ops";
+import type { AwaitingAge, InboxJob } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
 import { ATS_SOURCES } from "@/lib/explore";
 import { daysSince, seniorityFromTitle, sourceFromUrl, SENIORITY_ORDER, type Seniority } from "@/lib/inbox";
@@ -35,7 +35,7 @@ type UndoNotice = { label: string; fn: () => Promise<void>; busy?: boolean; erro
 // The inbox as a TRIAGE surface: Abundance → Triage → Shortlist → Opt-in Score.
 // Default is the best 20 fits (never the full wall). Newest is a view toggle; "Make default" saves the choice per browser.
 // Free facets + Save/Skip narrow the list. Only "Score shortlist" spends tokens.
-export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
+export function InboxTriage({ inbox, ages = {} }: { inbox: InboxJob[]; ages?: Record<string, AwaitingAge> }) {
   const router = useRouter();
   const { jobs, startJob } = useJobs();
   const { sections, setSections } = useEvaluationOptions();
@@ -476,6 +476,7 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
               age={e.age}
               reason={e.fit?.reason ?? ""}
               scored={scoreByUrl.get(e.job.url)}
+              postingAge={ages[e.job.url]}
               selected={selected.has(e.job.url)}
               shortlisted={isShortlisted(e.job.url)}
               onToggleSelect={() => toggleSelect(e.job.url)}

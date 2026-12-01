@@ -37,9 +37,7 @@ language:
   modes_dir: modes/ua
 ```
 
-Нагадай Claude в першій сесії: "Дивись в `profile.yml`, я вказав `language.modes_dir`".
-
-> Примітка: `language.modes_dir` — конвенція проєкту (аналогічно `modes/de/` та `modes/fr/`, а не автоматичний механізм у коді. Claude слідує їй як вказівці за наявності нагадування. Якщо агент не підхопив налаштування — нагадайте ще раз.
+Роутер career-ops читає `language.modes_dir` з `config/profile.yml` у кожній сесії й сам завантажує режими з `modes/ua/`. Нагадувати агенту про це не потрібно.
 
 ## Що перекладено?
 
@@ -48,10 +46,11 @@ language:
 | Файл                | Оригінал                       | Призначення                                                             |
 | ------------------- | ------------------------------ | ----------------------------------------------------------------------- |
 | `_shared.md`        | `modes/_shared.md` (EN)        | Спільний контекст, архетипи, глобальні правила, специфіка ринку України |
-| `oferta.md`         | `modes/oferta.md` (ES)         | Повна оцінка вакансії (блоки A-H)                                       |
-| `apply.md`          | `modes/apply.md` (ES)          | Асистент заповнення форм відгуків                                       |
-| `pipeline.md`       | `modes/pipeline.md` (ES)       | Черга URL-ів / Second Brain для зібраних вакансій                       |
+| `oferta.md`         | `modes/oferta.md` (EN)         | Повна оцінка вакансії (блоки A-H)                                       |
+| `apply.md`          | `modes/apply.md` (EN)          | Асистент заповнення форм відгуків                                       |
+| `pipeline.md`       | `modes/pipeline.md` (EN)       | Черга URL-ів / Second Brain для зібраних вакансій                       |
 | `interview-prep.md` | `modes/interview-prep.md` (EN) | Підготовка до співбесіди                                                |
+| `interview/` | `modes/interview/` (EN) | Співбесіди: план підготовки, практика зі зворотним зв'язком, розбір |
 
 Решта режимів (`scan`, `batch`, `pdf`, `tracker`, `auto-pipeline`, `deep`, `contacto`, `ofertas`, `project`, `training`) залишаються на EN/ES. Їхній вміст — переважно tooling, шляхи та команди — не залежить від мови.
 

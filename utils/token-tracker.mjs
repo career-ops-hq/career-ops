@@ -14,9 +14,20 @@ export const RATES = {
 
   // Gemini models (Developer API paid tier, USD per token; free tier is $0)
   'gemini-3.6-flash': { input: 1.50 / 1000000, output: 7.50 / 1000000, cachedInput: 0.15 / 1000000 },
+  // Same list price as 3.6 Flash on the pricing page. It is what
+  // spend_tier premium names, and where gemini-2.5-pro requests go.
+  'gemini-3.8-flash': { input: 1.50 / 1000000, output: 7.50 / 1000000, cachedInput: 0.15 / 1000000 },
+  // Each -lite row sits before its prefix, so a longer id ("...-lite-preview")
+  // cannot match the Flash row first. Without its own row, 2.5 Flash-Lite
+  // (spend_tier economy) was priced at 2.5 Flash's rate.
+  'gemini-3.5-flash-lite': { input: 0.30 / 1000000, output: 2.50 / 1000000, cachedInput: 0.03 / 1000000 },
   'gemini-3.5-flash': { input: 1.50 / 1000000, output: 9.00 / 1000000, cachedInput: 0.15 / 1000000 },
-  'gemini-2.5-flash': { input: 0.075 / 1000000, output: 0.300 / 1000000, cachedInput: 0.0375 / 1000000 },
-  'gemini-2.5-pro': { input: 1.25 / 1000000, output: 5.00 / 1000000, cachedInput: 0.625 / 1000000 },
+  'gemini-2.5-flash-lite': { input: 0.10 / 1000000, output: 0.40 / 1000000, cachedInput: 0.01 / 1000000 },
+  // From 2026-12-01 Google routes gemini-2.5-flash to gemini-3.5-flash-lite and
+  // gemini-2.5-pro to gemini-3.8-flash, each billed at the new model's rates
+  // (ai.google.dev/gemini-api/docs/deprecations), so these rows carry those rates.
+  'gemini-2.5-flash': { input: 0.30 / 1000000, output: 2.50 / 1000000, cachedInput: 0.03 / 1000000 },
+  'gemini-2.5-pro': { input: 1.50 / 1000000, output: 7.50 / 1000000, cachedInput: 0.15 / 1000000 },
 
   // OpenRouter / DeepSeek models
   'deepseek/deepseek-chat': { input: 0.14 / 1000000, output: 0.28 / 1000000 },
@@ -74,11 +85,34 @@ export const RATES = {
  * @returns {{ prompt_tokens: number, completion_tokens: number, total_tokens: number, cached_tokens: number }}
  */
 export function normalizeOpenAIUsage(usage) {
+  const prompt_tokens = usage?.prompt_tokens ?? 0;
+  const completion_tokens = usage?.completion_tokens ?? 0;
   return {
-    prompt_tokens: usage?.prompt_tokens ?? 0,
-    completion_tokens: usage?.completion_tokens ?? 0,
-    total_tokens: usage?.total_tokens ?? 0,
+    prompt_tokens,
+    completion_tokens,
+    total_tokens: usage?.total_tokens ?? prompt_tokens + completion_tokens,
     cached_tokens: usage?.prompt_tokens_details?.cached_tokens ?? usage?.cached_tokens ?? 0
+  };
+}
+
+/**
+ * Normalize a Gemini `usageMetadata` object to the shape TokenAccumulator takes.
+ *
+ * Thinking models report their thought tokens in `thoughtsTokenCount`, apart
+ * from `candidatesTokenCount`, and Google bills them as output ("Output price
+ * (including thinking tokens)"), so both count as completion tokens.
+ *
+ * @param {object|null|undefined} meta - `response.usageMetadata` from the SDK.
+ * @returns {{ prompt_tokens: number, completion_tokens: number, total_tokens: number, cached_tokens: number }}
+ */
+export function normalizeGeminiUsage(meta) {
+  const prompt_tokens = meta?.promptTokenCount ?? 0;
+  const completion_tokens = (meta?.candidatesTokenCount ?? 0) + (meta?.thoughtsTokenCount ?? 0);
+  return {
+    prompt_tokens,
+    completion_tokens,
+    total_tokens: meta?.totalTokenCount ?? prompt_tokens + completion_tokens,
+    cached_tokens: meta?.cachedContentTokenCount ?? 0,
   };
 }
 

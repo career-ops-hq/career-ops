@@ -28,7 +28,7 @@ ok('Step 4b exists', has('## Step 4b — Resolve the tailored CV'),
   'the step that decides which document supplies experience fields is gone');
 
 ok('Step 4b resolves the bundle by computing its path',
-  has('application-artifacts.mjs --report'),
+  has('const args = ["application-artifacts.mjs", "--report=" + p.report'),
   'the deterministic resolver is unnamed, so the step has to guess at a location');
 
 ok('Step 4b still knows about the flat-layout manifest', has('data/pdf-index.tsv'),

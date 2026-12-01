@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { loadResolver } from "./template-resolver.mjs";
 import { TemplateRefusal } from "./template-refusal.mjs";
 import * as yaml from "js-yaml";
 import { patchProfileText } from "./profile-yaml-edit.mjs";
@@ -17,11 +18,6 @@ import { SAMPLE_CV_PAYLOAD, SAMPLE_COVER_PAYLOAD } from "./template-sample-resum
 
 const BASE_TEMPLATE = "standard";
 const PREVIEW_TIMEOUT_MS = 20_000;
-
-/** @param {string} codeRoot absolute path to the career-ops checkout */
-async function loadResolver(codeRoot) {
-  return import(/* webpackIgnore: true */ pathToFileURL(path.join(codeRoot, "cv-templates.mjs")).href);
-}
 
 /** The user's templates directory under the data codeRoot, where cv-templates.mjs looks for the user layer. */
 export function userTemplatesDir(dataRoot) {

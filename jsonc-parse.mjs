@@ -44,6 +44,9 @@ export function stripJsoncSyntax(source) {
       continue;
     }
     if (comment === 'block') {
+      // Keep line breaks (\n and a lone \r alike) so JSON.parse errors
+      // still name the right line.
+      if (char === '\n' || char === '\r') out += char;
       if (char === '*' && next === '/') {
         comment = null;
         index++;

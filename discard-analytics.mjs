@@ -30,7 +30,7 @@ import { readFileSync, existsSync, statSync } from 'fs';
 import { join } from 'path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { flagValue, validateFlags } from './lib/cli-flags.mjs';
+import { flagValue, safeIntFlag, validateFlags } from './lib/cli-flags.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 /**
@@ -192,8 +192,11 @@ if (isMainModule(import.meta.url)) {
   const argValue = (flag) => flagValue(args, flag) ?? null;
 
   const filterReason = argValue('--reason');
-  const parsedTopN = Number(argValue('--top') || '10');
-  const topN = Number.isInteger(parsedTopN) && parsedTopN > 0 ? parsedTopN : 10;
+  const topN = safeIntFlag(argValue('--top') ?? '10', 0);
+  if (topN === 0) {
+    console.error(`Error: --top requires a positive integer\n${USAGE}`);
+    process.exit(1);
+  }
   const sinceArg = argValue('--since');
   // The filter compares --since with each ISO timestamp as text, so a value that
   // is not a real YYYY-MM-DD date filtered silently wrong: "2026-11-1" dropped
@@ -204,6 +207,13 @@ if (isMainModule(import.meta.url)) {
   }
   const sinceDate = sinceArg?.trim() ?? null;
   const customLog = argValue('--log');
+  // `--log ""` (a shell variable that expanded to nothing) passes
+  // requireOperand, which refuses only `--log=` and a swallowed flag. Read as
+  // absent, it analyzed data/discard.log in place of the log asked for.
+  if (customLog === '') {
+    console.error(`Error: --log requires a value\n${USAGE}`);
+    process.exit(1);
+  }
 
   const logFile = customLog || join(getCareerOpsRoot(), 'data/discard.log');
   let logStat = null;
