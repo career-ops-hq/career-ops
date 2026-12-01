@@ -1,13 +1,18 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Loader2, Plus, Sparkles } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
 import { CostBadge } from "@/components/cost/cost-badge";
 import { EvaluationOptions, useEvaluationOptions } from "@/components/evaluation-options";
 import { FULL_EVALUATION } from "@/lib/evaluation-options.mjs";
+import { PasteJobForm } from "@/components/paste-job-form";
+import { ADD_JOB_TABS, tabForKey } from "@/lib/paste-job.mjs";
 
 const URL_HINT = "Paste a full job-posting URL (https://…).";
+
+const TAB_LABELS = { link: "Link", paste: "Paste text" } as const;
+type AddJobTab = keyof typeof TAB_LABELS;
 
 // Auto-pipeline, one click: paste a job URL → fire a real evaluation worker
 // (the same kind:"evaluate" that runs modes/oferta.md + writes the A–F report +
@@ -17,6 +22,9 @@ const URL_HINT = "Paste a full job-posting URL (https://…).";
 // (data/pipeline.md, plus jds/ when a JD is pasted) through the core's
 // capture-jd.mjs and do nothing else — no worker, no tokens. It never calls
 // startJob; Evaluate stays a separate, deliberate click.
+//
+// The Paste text tab (#7854) is the same two answers for a job description
+// with no URL: see paste-job-form.tsx.
 export function QuickEvaluate() {
   const { startJob } = useJobs();
   const [url, setUrl] = useState("");
@@ -25,6 +33,9 @@ export function QuickEvaluate() {
   const [hintLink, setHintLink] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const { sections, setSections } = useEvaluationOptions();
+  const [tab, setTab] = useState<AddJobTab>("link");
+  const tabRefs = useRef<Record<AddJobTab, HTMLButtonElement | null>>({ link: null, paste: null });
+  const tabsId = useId();
 
   function say(text: string, link = false) {
     setHint(text);
@@ -74,8 +85,41 @@ export function QuickEvaluate() {
     }
   }
 
+  // WAI-ARIA tabs: one tab stop, arrows (and Home/End) move and select.
+  function onTabKey(e: React.KeyboardEvent<HTMLButtonElement>) {
+    const next = tabForKey(tab, e.key);
+    if (!next) return;
+    e.preventDefault();
+    setTab(next);
+    tabRefs.current[next]?.focus();
+  }
+
   return (
     <div className="mt-7">
+      <div role="tablist" aria-label="Add a job by" className="mb-2 inline-flex rounded-full border border-border bg-surface/70 p-0.5">
+        {ADD_JOB_TABS.map((t) => (
+          <button
+            key={t}
+            ref={(el) => {
+              tabRefs.current[t] = el;
+            }}
+            type="button"
+            role="tab"
+            id={`${tabsId}-tab-${t}`}
+            aria-selected={tab === t}
+            aria-controls={`${tabsId}-panel-${t}`}
+            tabIndex={tab === t ? 0 : -1}
+            onClick={() => setTab(t)}
+            onKeyDown={onTabKey}
+            className={`rounded-full px-3 py-1 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand ${tab === t ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground"}`}
+          >
+            {TAB_LABELS[t]}
+          </button>
+        ))}
+      </div>
+      {/* Both panels stay mounted (hidden, not removed) so switching tabs
+          keeps what was typed and never drops an in-flight save. */}
+      <div role="tabpanel" id={`${tabsId}-panel-link`} aria-labelledby={`${tabsId}-tab-link`} hidden={tab !== "link"}>
       <div className="flex max-w-xl items-center gap-2 rounded-full border border-border bg-surface/70 py-1.5 pl-4 pr-1.5 shadow-sm focus-within:border-brand/50">
         <Sparkles className="size-4 shrink-0 text-brand-text/70" />
         <input
@@ -113,11 +157,6 @@ export function QuickEvaluate() {
           Evaluate
         </button>
       </div>
-      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
-        <CostBadge kind="spend" size="xs" />
-        <span className="text-xs text-faint">Evaluation runs on your own AI — your key, your machine.</span>
-        <span className="text-xs text-faint">Add to pipeline only saves it: no evaluation, no tokens.</span>
-      </div>
       {hint && (
         <p className="mt-1 text-xs text-faint" role="status">
           {hint}
@@ -141,6 +180,15 @@ export function QuickEvaluate() {
           className="mt-2 w-full rounded-lg border border-border bg-surface/70 p-2 text-xs outline-none focus:border-brand/50"
         />
       </details>
+      </div>
+      <div role="tabpanel" id={`${tabsId}-panel-paste`} aria-labelledby={`${tabsId}-tab-paste`} hidden={tab !== "paste"}>
+        <PasteJobForm evaluationSections={sections} />
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+        <CostBadge kind="spend" size="xs" />
+        <span className="text-xs text-faint">Evaluation runs on your own AI — your key, your machine.</span>
+        <span className="text-xs text-faint">Add to pipeline only saves it: no evaluation, no tokens.</span>
+      </div>
       <details className="mt-3 max-w-xl">
         <summary className="cursor-pointer text-xs text-brand-text">Evaluation options · {sections.length === FULL_EVALUATION.length ? "full evaluation" : `${sections.length} optional sections`}</summary>
         <div className="mt-3"><EvaluationOptions sections={sections} onChange={setSections} /></div>

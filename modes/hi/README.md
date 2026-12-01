@@ -39,7 +39,7 @@ language:
   modes_dir: modes/hi
 ```
 
-पहले session में Claude को यह setting याद दिलाएं ("profile.yml में देखो, मैंने `language.modes_dir` set किया है")। इसके बाद Claude automatically हिन्दी मोड्स use करेगा।
+career-ops router हर session में `config/profile.yml` से `language.modes_dir` पढ़ता है और `modes/hi/` से modes खुद load करता है। Agent को यह याद दिलाने की ज़रूरत नहीं है।
 
 ## कौन से Modes Translated हैं?
 

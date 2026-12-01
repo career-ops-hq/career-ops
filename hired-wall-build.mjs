@@ -273,6 +273,25 @@ async function main() {
   if (args.includes('--help') || args.includes('-h')) { console.log(USAGE); return; }
   const bad = validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
   if (bad) { process.exitCode = 1; return; }
+  // `--root ""` (a shell variable that expanded to nothing) passes
+  // requireOperand, which refuses only `--root=` and a swallowed flag. Read as
+  // absent, it fell back to this checkout, so `--rebuild` or `--add` rewrote
+  // the checkout's HIRED.md and wall assets instead of the root asked for.
+  if (flagValue(args, '--root') === '') {
+    console.error('Error: --root requires a value');
+    process.exitCode = 1;
+    return;
+  }
+  // The ledger stores weeks as digits (LEDGER_RE: `weeks=(\d+)`). Number()
+  // let `--weeks 2.5` or `-3` through, the ledger line then failed to parse,
+  // and the next rebuild dropped the hire it had just reported as appended;
+  // `--weeks abc` or `""` left the weeks out without a word.
+  const weeksArg = flagValue(args, '--weeks');
+  if (weeksArg !== undefined && !/^[1-9]\d*$/.test(weeksArg)) {
+    console.error(`Error: --weeks must be a positive whole number of weeks, got ${JSON.stringify(weeksArg)}`);
+    process.exitCode = 1;
+    return;
+  }
   // Writing is opt-in: a bare run (or one with only modifiers such as
   // --fetch-avatars) would otherwise fall through to the rebuild below and
   // rewrite three tracked files, bumping updatedAt to today (#4896).
@@ -303,7 +322,7 @@ async function main() {
       role: clean(flagValue(args, '--role'), 80),
       sector: clean(flagValue(args, '--sector'), 40),
       geo: clean(flagValue(args, '--geo'), 40),
-      weeks: Number(flagValue(args, '--weeks')) || null,
+      weeks: weeksArg === undefined ? null : Number(weeksArg),
       story: clean(flagValue(args, '--story'), 200),
       link: /^https:\/\/github\.com\/[\w./-]+$/.test(link) || /^https:\/\/santifer\.io\/[\w./-]*$/.test(link) ? link : '',
       withdrawn: false,

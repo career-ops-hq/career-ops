@@ -155,6 +155,7 @@ test("the six analytics routes launch with process.execPath and windowsHide", as
 // fails here until it is driven there too. version execFiles git rather than a
 // core script, so it is driven for the launch shape alone.
 const DRIVEN_ROUTES = [
+  "answers",
   "company-history",
   "doctor",
   "followups",
@@ -175,6 +176,26 @@ test("version launches its git probe with windowsHide", async () => {
   assert.equal(made[0].file, "git", "version: launched git");
   assert.equal(made[0].script, "rev-parse", "version: asked for the short SHA");
   assert.equal(made[0].options?.windowsHide, true, "version: launched with windowsHide");
+});
+
+test("answers saves through the section writer with process.execPath and windowsHide", async () => {
+  // Given a report with no Application Answers section yet, and a writer that
+  // imports cleanly (so the save path is reached) and exits 0 when run
+  standIn("application-answers", "export function parseApplicationAnswersSection() { return null; }");
+  mkdirSync(join(dataRoot, "reports"), { recursive: true });
+  writeFileSync(join(dataRoot, "reports", "1-acme.md"), "# Acme - Engineer\n\nSome report body.\n");
+  const { POST } = await route("answers");
+  const req = new Request("http://localhost/api/answers", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ n: "1", questions: [{ question: "Why us?", answer: "fit" }] }),
+  });
+  const { body, launches: made } = await call(POST, req);
+  assert.ok(body.ok, `answers: the save answered ok (${JSON.stringify(body)})`);
+  assert.equal(made.length, 1, "answers: one launch");
+  assert.equal(made[0].file, process.execPath, "answers: launched with the very Node serving the page");
+  assert.match(String(made[0].script), /application-answers/, "answers: ran the section writer");
+  assert.equal(made[0].options?.windowsHide, true, "answers: launched with windowsHide");
 });
 
 test("census: the routes driven above are every route that calls execFile", () => {

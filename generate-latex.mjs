@@ -33,7 +33,9 @@ const ROOT = dirname(fileURLToPath(import.meta.url));
 
 const INSTALL_HINT = 'node install-latex-engine.mjs';
 
-const MIN_SECTIONS = 4;
+// Education, Projects and Skills. Work Experience is optional since #2504: build-cv-latex.mjs
+// drops the section, header included, when a payload has no experience.
+const MIN_SECTIONS = 3;
 
 const REQUIRED_COMMANDS = [
   '\\\\resumeSubheading',
@@ -123,7 +125,7 @@ export function validateLatexContent(content, compileOnly, engine = null) {
 
   const sectionCount = (content.match(/\\section\{/g) || []).length;
   if (sectionCount < MIN_SECTIONS) {
-    issues.push(`Expected at least ${MIN_SECTIONS} \\section{} blocks (Education, Work Experience, Projects, Skills — or localized equivalents), found ${sectionCount}`);
+    issues.push(`Expected at least ${MIN_SECTIONS} \\section{} blocks (Education, Projects, Skills, and Work Experience when there is any — or localized equivalents), found ${sectionCount}`);
   }
 
   if (CJK_RE.test(content)) {

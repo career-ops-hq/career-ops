@@ -38,6 +38,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { BOARD_ATS, DNS_LABEL_ATS, ORACLECLOUD_HOST_RE, REGIONAL_BOARD_URL_BUILDERS, SUBDOMAIN_ATS, buildBoardUrl } from '../lib/ats-board-url.mjs';
 import { isMainModule } from '../lib/is-main-module.mjs';
+import { ripplingBoardSlug } from '../providers/_rippling-board.mjs';
 import { INBOX_DIR, INBOX_MAX_LINES, parseInboxName } from './employers-inbox.mjs';
 import {
   GITHUB_LOGIN_RE,
@@ -142,6 +143,11 @@ function readCoords(u) {
   if (Object.hasOwn(LEVER_HOSTS, host)) {
     if (!segs[0]) return { error: 'a Lever URL without a board id' };
     return { ats: 'lever', region: LEVER_HOSTS[/** @type {keyof typeof LEVER_HOSTS} */ (host)], board: segs[0] };
+  }
+  if (host === 'ats.rippling.com') {
+    // A locale (/en-GB/) or an /embed/ before the slug is read past, as the provider does.
+    const board = ripplingBoardSlug(u.pathname);
+    return board ? { ats: 'rippling', board } : { error: 'a rippling URL without a board id' };
   }
   if (Object.hasOwn(PATH_HOSTS, host)) {
     const ats = PATH_HOSTS[/** @type {keyof typeof PATH_HOSTS} */ (host)];

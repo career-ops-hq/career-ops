@@ -15,6 +15,7 @@ import { pipelineQuery } from "@/lib/pipeline-navigation.mjs";
 import { HeroGlow } from "@/components/hero-glow";
 import { Badge } from "@/components/ui/badge";
 import { CoverAnswers } from "@/components/jobs/cover-answers";
+import { JobResultActions } from "@/components/jobs/job-result-actions";
 
 export default function JobPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -59,6 +60,8 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
           )}
         </div>
       </section>
+
+      {job.kind === "evaluate" && job.status === "done" && <JobResultActions key={job.id} job={job} query={query} />}
 
       {gate && (
         <section aria-label="Evaluation needs review" className="mt-5 rounded-2xl border border-amber-500/30 bg-amber-500/5 p-5">

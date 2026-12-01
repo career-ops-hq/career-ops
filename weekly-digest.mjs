@@ -719,6 +719,18 @@ if (isMainModule(import.meta.url)) {
     process.exit(1);
   }
 
+  // An explicit --dir names the sessions to digest, so a folder that does not
+  // exist is an error. Read as empty, it printed "No interviews recorded in
+  // this range (interview-prep/sessions/ not found)", naming the default folder
+  // rather than the one given. Only the default may be absent (no sessions yet).
+  // Same rule as rejection-latency (#7840) and process-quality (#7781).
+  // Checked here, beside the empty-value guard, so `--self-test --dir <missing>`
+  // names the folder instead of running the fixtures and exiting 0 (#8104).
+  if (dirValue && !existsSync(dirValue)) {
+    console.error(`  --dir not found: ${dirValue}`);
+    process.exit(1);
+  }
+
   if (args.includes('--self-test')) {
     await runSelfTest();
   }
@@ -727,15 +739,6 @@ if (isMainModule(import.meta.url)) {
   const from = flagValue(args, '--from');
   const to = flagValue(args, '--to');
   const sessionsDir = dirValue ? dirValue : DEFAULT_SESSIONS_DIR;
-  // An explicit --dir names the sessions to digest, so a folder that does not
-  // exist is an error. Read as empty, it printed "No interviews recorded in
-  // this range (interview-prep/sessions/ not found)", naming the default folder
-  // rather than the one given. Only the default may be absent (no sessions yet).
-  // Same rule as rejection-latency (#7840) and process-quality (#7781).
-  if (dirValue && !existsSync(dirValue)) {
-    console.error(`  --dir not found: ${dirValue}`);
-    process.exit(1);
-  }
 
   // `!== undefined`, not truthiness: an explicitly EMPTY bound (`--from=`) is a
   // malformed date the caller typed, not an absent flag. Treating it as absent

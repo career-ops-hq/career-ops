@@ -2693,6 +2693,24 @@ function driftKeySet(words) {
 const hasKey = (keys, word) => [...driftKeys(word)].some(key => keys.has(key));
 
 /**
+ * True for the skills block of templates/cv-template.tex: an `\item` of a list
+ * declared with `label={}` that holds only skills rows, "{Category}{: }{items} \\"
+ * or, for an entry without a category, "{items} \\" (build-cv-latex.mjs). Those
+ * rows list skills, they state no action, so the verb-drift check must not read
+ * them as a bullet (skill names are checked as claims elsewhere). The template's
+ * real bullets are `\resumeItem`s, and an `\item` in a labelled list is always
+ * read, whatever its formatting.
+ */
+function isLatexSkillsBlock(raw, index, content) {
+  const before = raw.slice(0, index);
+  const open = before.lastIndexOf('\\begin{itemize}');
+  if (open < 0 || before.includes('\\end{itemize}', open)) return false;
+  if (!/^\\begin\{itemize\}\s*\[[^\]]*\blabel\s*=\s*\{\s*\}[^\]]*\]/u.test(before.slice(open))) return false;
+  if (!content.match(LATEX_SKILL_ROW_RE)) return false;
+  return content.replace(LATEX_SKILL_ROW_RE, '').replace(/[{}\s]/gu, '') === '';
+}
+
+/**
  * Rendered bullets: HTML list items, markdown list lines, and LaTeX
  * `\item` / `\resumeItem{...}`. Only bullets are anchored. A summary sentence
  * or a cover-letter paragraph is free prose, not a restatement of one source
@@ -2709,6 +2727,7 @@ function renderedBullets(text) {
     bullets.push(stripMarkup(match[1]));
   }
   for (const match of raw.matchAll(/\\item\b\s*([\s\S]*?)(?=\\item\b|\\end\{|$)/g)) {
+    if (isLatexSkillsBlock(raw, match.index, match[1])) continue;
     bullets.push(stripMarkup(match[1]));
   }
   if (!bullets.length) {
@@ -2779,6 +2798,25 @@ const DRIFT_PASSIVE_PREPOSITIONS = new Set([
   'by', 'on', 'in', 'with', 'from', 'into', 'upon', 'around', 'across', 'via', 'through', 'under', 'over', 'within', 'atop',
 ]);
 
+// A clause that opens with a defined term, a capitalized name followed by its
+// own acronym in parentheses ("Learning Management System (LMS) migration"),
+// names the work the way a label does. Its first word is part of that name, so
+// "Learning" or "Building" there is a noun, not the candidate's verb. Only the
+// opening word is spared: the clauses after the term are still checked.
+// Requiring the acronym to spell the name's initials keeps a real verb before
+// a capitalized object ("Building Kafka pipelines") in predicate position.
+const DEFINED_TERM_RE = /^((?:\p{Lu}[\p{L}\p{N}'’-]*\s+(?:(?:of|and|for|the|&)\s+)?)+)\((\p{Lu}[\p{Lu}\p{N}&]+)\)/u;
+
+function opensWithDefinedTerm(clause) {
+  const match = String(clause).match(DEFINED_TERM_RE);
+  if (!match) return false;
+  const initials = match[1].trim().split(/\s+/u)
+    .filter(word => /^\p{Lu}/u.test(word))
+    .map(word => word[0])
+    .join('');
+  return initials.length >= 2 && initials === match[2].replace(/[^\p{Lu}]/gu, '');
+}
+
 function predicateWords(statement) {
   const words = [];
   const isVerbal = word => /ed$/u.test(word) || IRREGULAR_FORMS.has(word);
@@ -2799,6 +2837,7 @@ function predicateWords(statement) {
     if (tokens[0] === 'to' && tokens.length > 1) tokens = tokens.slice(1);
     const [first, next] = tokens;
     if (!first || DRIFT_FUNCTION_WORDS.has(first) || !/\p{L}/u.test(first)) return;
+    if (opensWithDefinedTerm(clause)) return;
     // The statement-initial word always counts. It blocks when it reads as a
     // verb (a past or "-ing" form, or any word before an object opener:
     // "Lead the migration"); otherwise it may be an opening modifier from the

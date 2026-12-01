@@ -202,6 +202,22 @@ test("inline Pipeline status browser flow (disposable data only)", { skip: liveS
     assert.equal(await detailSelect.inputValue(), "Responded");
   });
 
+  await t.test("status sorting keeps the keyboard cursor on the same application", async () => {
+    await page.goto(`${origin.origin}/pipeline?tab=ALL&sort=status&dir=1`);
+    await edit(11).waitFor();
+    await page.keyboard.press("k");
+    assert.equal(await row(11).getAttribute("data-tracker-cursor"), "true");
+    await page.keyboard.press("7");
+    await until(async () => (await visibleRows.first().innerText()).includes("Fixture Alpha"));
+    assert.equal(await row(11).getAttribute("data-tracker-cursor"), "true");
+    await until(() => fs.readFileSync(tracker, "utf8").includes("4.2/5 | Discarded"));
+    await page.keyboard.press("4");
+    await until(() => fs.readFileSync(tracker, "utf8").includes("4.2/5 | Interview"));
+    assert.equal(await row(11).getAttribute("data-tracker-cursor"), "true");
+    assert.match(await row(12).innerText(), /Offer/);
+    assert.match(await row(13).innerText(), /Rejected/);
+  });
+
   await t.test("narrow-screen editor stays reachable by horizontal scroll; inbox has no editor", async () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${origin.origin}/pipeline?tab=ALL`);

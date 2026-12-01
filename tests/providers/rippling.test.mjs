@@ -26,6 +26,23 @@ try {
     fail(`rippling.detect() returned ${JSON.stringify(hit)}`);
   }
 
+  // A locale and/or /embed/ before the slug: the same board (the shape employers embed).
+  for (const url of ['https://ats.rippling.com/en-GB/acme-corp/jobs', 'https://ats.rippling.com/embed/acme-corp/jobs',
+    'https://ats.rippling.com/en-GB/embed/acme-corp/jobs']) {
+    const located = rippling.detect({ name: 'Acme', careers_url: url });
+    if (located && located.url === 'https://ats.rippling.com/api/v2/board/acme-corp/jobs?page=0&pageSize=1000') {
+      pass(`rippling.detect() reads past the locale/embed in ${url}`);
+    } else {
+      fail(`rippling.detect(${url}) returned ${JSON.stringify(located)}`);
+    }
+  }
+  // Paths on the host that are not boards.
+  for (const url of ['https://ats.rippling.com/cdn-cgi/challenge-platform/scripts/jsd/main.js',
+    'https://ats.rippling.com/api/v2/board/acme/jobs', 'https://ats.rippling.com/en-GB/embed']) {
+    if (rippling.detect({ name: 'X', careers_url: url }) === null) pass(`rippling.detect() claims no board in ${url}`);
+    else fail(`rippling.detect(${url}) should return null`);
+  }
+
   // detect() also works when careers_url is just /<slug> (no /jobs suffix).
   const hitNoJobs = rippling.detect({ name: 'X', careers_url: 'https://ats.rippling.com/acme-corp' });
   if (hitNoJobs && hitNoJobs.url === 'https://ats.rippling.com/api/v2/board/acme-corp/jobs?page=0&pageSize=1000') {

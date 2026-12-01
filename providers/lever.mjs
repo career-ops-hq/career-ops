@@ -110,9 +110,9 @@ function resolveLocation(categories, workplaceType) {
  * gates, visa_filter) match against: the same three parts browser-extract's
  * normalizeLeverJob() builds a JD from, in page order. `descriptionPlain` alone
  * is the intro only; the requirements live in `lists` and the trailing copy in
- * `additionalPlain`, both already in this board-wide payload. Lever also leaves
- * `descriptionPlain` empty while `description` holds the HTML (3817 of 3933
- * jobgether postings on 2026-10-10), so the intro falls back to that HTML.
+ * `additionalPlain`, both already in this board-wide payload. Lever can leave
+ * a plain-text field empty while still providing its HTML counterpart
+ * (`description` for the intro, `additional` for the closing copy).
  *
  * Exported for tests.
  *
@@ -125,7 +125,8 @@ export function leverDescription(j) {
   const lists = Array.isArray(j?.lists)
     ? j.lists.map((/** @type {any} */ l) => [str(l?.text), htmlToText(l?.content)].filter(Boolean).join('\n'))
     : [];
-  return [intro, ...lists, str(j?.additionalPlain)].filter(Boolean).join('\n\n');
+  const closing = str(j?.additionalPlain) || htmlToText(j?.additional);
+  return [intro, ...lists, closing].filter(Boolean).join('\n\n');
 }
 
 // Annualization multipliers for Lever's salaryRange.interval values
