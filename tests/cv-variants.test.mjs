@@ -598,3 +598,9 @@ test('own bullets joined into one are not moved when another employer has the jo
   assert.deepEqual(attributionProblems(cv.replace('- Built Kafka pipelines\n- Reduced latency by 30%', '- Built Kafka pipelines and reduced latency by 30%'), cv), []);
   assert.equal(attributionProblems(cv.replace('- Built Kafka pipelines\n- Reduced latency by 30%', '- Built Kafka pipelines and reduced costs by 30%'), cv).length, 1);
 });
+
+test('a metric does not borrow a word across "with" in its own bullet (#6792)', () => {
+  const cv = twoJobs('Reduced latency by 30% with costs held steady', 'Reduced costs by 30%');
+  assert.equal(attributionProblems(cv.replace('- Reduced latency by 30% with costs held steady', '- Reduced costs by 30%'), cv).length, 1);
+  assert.deepEqual(attributionProblems(cv.replace('- Reduced latency by 30% with costs held steady', '- Reduced latency by 30%'), cv), []);
+});
