@@ -17,7 +17,7 @@ import { PipelineTableRowsSkeleton } from "@/components/page-loading-skeletons";
 import { startRouteProgress } from "@/components/route-progress";
 import { sortRows } from "@/lib/core/pipeline-sort.mjs";
 import { PageFrame } from "@/components/page-frame";
-import { listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
+import { isHiddenRow, listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
 import { PIPELINE_TABS, pipelineQuery, pipelineTab, pipelineTabCounts, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref } from "@/lib/pipeline-navigation.mjs";
 import { isSearchOnlyWrite, queryWithLiveSearch } from "@/lib/list-search-sync.mjs";
 import { useListSearch } from "@/lib/use-list-search";
@@ -376,7 +376,7 @@ export function PipelineView({
   const showHidden = params.get("closed") === "1";
   const tabCounts = useMemo(() => pipelineTabCounts(visibleApplications), [visibleApplications]);
   const hiddenCounts = useMemo(
-    () => pipelineTabCounts(visibleApplications.filter((r) => hiddenRows[r.n])),
+    () => pipelineTabCounts(visibleApplications.filter((r) => isHiddenRow(r, hiddenRows))),
     [visibleApplications, hiddenRows],
   );
   const needle = query.toLowerCase();

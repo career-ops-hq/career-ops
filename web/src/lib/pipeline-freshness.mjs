@@ -44,6 +44,16 @@ export function tabHidesRows(tab) {
 }
 
 /**
+ * True when the hidden map hides the row. A status saved since the map was
+ * built can make the row unhideable, so the map entry no longer applies.
+ * @param {{n: string, status: string}} row
+ * @param {Record<string, string>} hidden row number -> reason
+ */
+export function isHiddenRow(row, hidden) {
+  return Boolean(hidden[row.n]) && hideableStatus(row.status);
+}
+
+/**
  * Rows a tab lists, given the hidden map and the toggle.
  * @template {{n: string, status: string}} T
  * @param {T[]} rows
@@ -54,5 +64,5 @@ export function tabHidesRows(tab) {
  */
 export function listedRows(rows, hidden, tab, showHidden) {
   if (showHidden || !tabHidesRows(tab)) return rows;
-  return rows.filter((r) => !hidden[r.n] && (tab !== "ALL" || !INACTIVE.has(statusToken(r.status))));
+  return rows.filter((r) => !isHiddenRow(r, hidden) && (tab !== "ALL" || !INACTIVE.has(statusToken(r.status))));
 }

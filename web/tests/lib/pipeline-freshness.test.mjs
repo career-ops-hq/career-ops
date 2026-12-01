@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { rowHiddenReason, listedRows, tabHidesRows } from "../../src/lib/pipeline-freshness.mjs";
+import { rowHiddenReason, listedRows, tabHidesRows, isHiddenRow } from "../../src/lib/pipeline-freshness.mjs";
 import { awaitingAge } from "../../src/lib/home/awaiting-age.mjs";
 
 const TODAY = "2026-11-27";
@@ -63,4 +63,13 @@ test("the Discarded and Skip tabs and the toggle list every row", () => {
   assert.equal(listedRows(rows, hidden, "DISCARDED", false).length, 3);
   assert.equal(listedRows(rows, hidden, "SKIP", false).length, 3);
   assert.equal(listedRows(rows, hidden, "ALL", true).length, 3);
+});
+
+test("a row saved as Applied after it was hidden is listed and not counted as hidden", () => {
+  const saved = { n: "11", status: "Applied", notes: "" };
+  const hidden = { 11: "closed" };
+  assert.equal(isHiddenRow(saved, hidden), false);
+  assert.deepEqual(listedRows([saved], hidden, "ALL", false).map((r) => r.n), ["11"]);
+  assert.equal(isHiddenRow({ ...saved, status: "Evaluated" }, hidden), true);
+  assert.deepEqual(listedRows([{ ...saved, status: "Evaluated" }], hidden, "ALL", false), []);
 });
