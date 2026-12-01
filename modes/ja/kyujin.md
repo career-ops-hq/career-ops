@@ -27,7 +27,7 @@
 
 ## GitHub evidence freshness
 
-Gate の後、Block A の前に `node evidence-freshness.mjs` を一度だけ実行する（`modes/oferta.md` → **GitHub evidence freshness**）。読み取り専用で opt-in：`config/profile.yml` に `evidence_freshness.enabled: true` がなければ `disabled` を出力し、何も呼び出さない。
+Gate の後、Block A の前に `node evidence-freshness.mjs` を一度だけ実行する（`modes/oferta.md` → **GitHub evidence freshness**）。読み取り専用で opt-in：`config/profile.yml` に `evidence_freshness.enabled: true` がなければ `disabled` を出力し、何も呼び出さない。Batch worker は実行せず、runner の結果を読む（`batch/batch-prompt.md` → Step 1.7）。
 
 - **`"stale": true`** → script が英語で出力する `notice` を `language.output` に翻訳して回答の 1 行目にし、続けて「`expand` を実行してから再評価しますか？」に相当する文を `language.output` で添え、待たずに評価を続ける。Unattended run では質問しない。
 - **それ以外の結果** → 何も言わずに続ける。

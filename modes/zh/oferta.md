@@ -72,7 +72,7 @@
 
 ## GitHub 证据新鲜度检查
 
-各关卡之后、Block A 之前，运行一次 `node evidence-freshness.mjs`（`modes/oferta.md` → **GitHub evidence freshness**）。它只读、需主动开启：`config/profile.yml` 里没有 `evidence_freshness.enabled: true` 时，它输出 `disabled`，不发起任何调用。
+各关卡之后、Block A 之前，运行一次 `node evidence-freshness.mjs`（`modes/oferta.md` → **GitHub evidence freshness**）。它只读、需主动开启：`config/profile.yml` 里没有 `evidence_freshness.enabled: true` 时，它输出 `disabled`，不发起任何调用。批处理 worker 不运行它，只读取 runner 提供的结果（`batch/batch-prompt.md` → Step 1.7）。
 
 - **`"stale": true`** → 把脚本输出的英文 `notice` 翻译成 `language.output`，作为回复的第一行，接着用 `language.output` 写出"要不要先运行 `expand`，再重新评估？"的对应说法；不等回答，继续评估。无人值守运行时不要提问。
 - **其他任何结果** → 什么都不说，继续。

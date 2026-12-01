@@ -53,7 +53,7 @@ Antes do Bloco A ou de qualquer escrita de tracker, report ou currículo, se o J
 
 ## GitHub evidence freshness
 
-Depois dos gates e antes do Bloco A, rode uma vez `node evidence-freshness.mjs` (`modes/oferta.md` → **GitHub evidence freshness**). É somente leitura e opt-in: sem `evidence_freshness.enabled: true` em `config/profile.yml`, imprime `disabled` e não faz nenhuma chamada.
+Depois dos gates e antes do Bloco A, rode uma vez `node evidence-freshness.mjs` (`modes/oferta.md` → **GitHub evidence freshness**). Um worker de batch não roda o script: lê o resultado do runner (`batch/batch-prompt.md` → Step 1.7). É somente leitura e opt-in: sem `evidence_freshness.enabled: true` em `config/profile.yml`, imprime `disabled` e não faz nenhuma chamada.
 
 - **`"stale": true`** → traduza a `notice` do script (em inglês) para `language.output` e use-a como primeira linha da resposta, seguida do equivalente a "Rodo o `expand` e reavalio?" em `language.output`; continue a avaliação sem esperar. Em uma execução não assistida, não pergunte.
 - **Qualquer outro resultado** → não diga nada e continue.

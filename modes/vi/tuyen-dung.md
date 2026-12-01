@@ -45,7 +45,7 @@ Trước Block A hoặc bất kỳ thao tác ghi tracker, báo cáo hay CV nào,
 
 ## Độ mới của bằng chứng GitHub
 
-Sau các cổng và trước Block A, chạy `node evidence-freshness.mjs` một lần (`modes/oferta.md` → **GitHub evidence freshness**). Script chỉ đọc và là opt-in: không có `evidence_freshness.enabled: true` trong `config/profile.yml` thì nó in `disabled` và không gọi gì.
+Sau các cổng và trước Block A, chạy `node evidence-freshness.mjs` một lần (`modes/oferta.md` → **GitHub evidence freshness**). Batch worker không chạy script này mà đọc kết quả runner cung cấp (`batch/batch-prompt.md` → Step 1.7). Script chỉ đọc và là opt-in: không có `evidence_freshness.enabled: true` trong `config/profile.yml` thì nó in `disabled` và không gọi gì.
 
 - **`"stale": true`** → dịch `notice` (tiếng Anh) của script sang `language.output` và đặt làm dòng đầu của câu trả lời, tiếp theo là câu tương đương "Chạy `expand` rồi đánh giá lại nhé?" bằng `language.output`; tiếp tục đánh giá mà không chờ. Trong lần chạy không giám sát, đừng hỏi.
 - **Mọi kết quả khác** → không nói gì và tiếp tục.

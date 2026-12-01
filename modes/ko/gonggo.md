@@ -9,7 +9,7 @@
 이 파일은 한국 시장 레이어입니다: 용어, 시장 확인 사항, report 템플릿을 담습니다. 절차는 `modes/oferta.md`의 canonical 절차를 따릅니다. 블록 A 전에 그 파일을 읽고, 아래 섹션을 그곳에 적힌 그대로 적용합니다.
 
 - **Unattended runs**, **Liveness gate** (LinkedIn URL이면 먼저 AGENTS.md -> **LinkedIn JD loading guard**), **Local public facts reuse**, **Blacklist gate**, **Dealbreaker gate**, **Agency confirmation gate** -- 모두 블록 A 전에 실행합니다. 멈추는 gate는 여기서도 멈춥니다.
-- **GitHub evidence freshness**: gate 다음, 블록 A 전에 `node evidence-freshness.mjs`를 한 번 실행합니다. `"stale": true`이면 스크립트의 영어 `notice`를 `language.output`으로 번역해 답변 첫 줄로 쓰고, 이어서 "`expand`를 실행한 뒤 다시 평가할까요?"에 해당하는 문장을 `language.output`으로 덧붙인 다음 기다리지 않고 평가를 계속합니다(unattended run에서는 묻지 않습니다). 다른 결과에서는 아무 말도 하지 않습니다. 여기서 `expand`나 `github-evidence.mjs`를 절대 실행하지 말고, 이 검사 때문에 점수, 블록, 결정을 절대 바꾸지 않습니다. 결과는 Machine Summary의 `evidence_freshness` 필드에 기록하고, stale일 때만 리포트 헤더에 `**GitHub evidence:**` 줄을 추가합니다.
+- **GitHub evidence freshness**: gate 다음, 블록 A 전에 `node evidence-freshness.mjs`를 한 번 실행합니다. Batch worker는 이를 실행하지 않고 runner의 결과를 읽습니다(`batch/batch-prompt.md` -> Step 1.7). `"stale": true`이면 스크립트의 영어 `notice`를 `language.output`으로 번역해 답변 첫 줄로 쓰고, 이어서 "`expand`를 실행한 뒤 다시 평가할까요?"에 해당하는 문장을 `language.output`으로 덧붙인 다음 기다리지 않고 평가를 계속합니다(unattended run에서는 묻지 않습니다). 다른 결과에서는 아무 말도 하지 않습니다. 여기서 `expand`나 `github-evidence.mjs`를 절대 실행하지 말고, 이 검사 때문에 점수, 블록, 결정을 절대 바꾸지 않습니다. 결과는 Machine Summary의 `evidence_freshness` 필드에 기록하고, stale일 때만 리포트 헤더에 `**GitHub evidence:**` 줄을 추가합니다.
 - **Bounded Research Budget**: 블록 D와 G를 합쳐 WebSearch 최대 5회, `deep` 금지, subagent 금지.
 - Step 0과 블록 A-G의 세부 규칙(아래 각 블록에 표시), **Verdict (lead)**, **Risk Summary**, **Cover Letter Draft**, **Post-evaluation**.
 

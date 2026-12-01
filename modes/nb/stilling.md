@@ -36,7 +36,7 @@ Før blokk A eller noen skriving til tracker, report eller CV: tyder annonsen p�
 
 ## Ferskhet i GitHub-evidens
 
-Etter gatene og før blokk A, kjør `node evidence-freshness.mjs` én gang (`modes/oferta.md` → **GitHub evidence freshness**). Den bare leser og er opt-in: uten `evidence_freshness.enabled: true` i `config/profile.yml` skriver den ut `disabled` og gjør ingen kall.
+Etter gatene og før blokk A, kjør `node evidence-freshness.mjs` én gang (`modes/oferta.md` → **GitHub evidence freshness**). En batch-worker kjører den ikke, men leser runnerens resultat (`batch/batch-prompt.md` → Step 1.7). Den bare leser og er opt-in: uten `evidence_freshness.enabled: true` i `config/profile.yml` skriver den ut `disabled` og gjør ingen kall.
 
 - **`"stale": true`** → oversett skriptets `notice` (på engelsk) til `language.output` og gjør den til første linje i svaret, fulgt av det som tilsvarer "Skal jeg kjøre `expand` og evaluere på nytt?" på `language.output`; fortsett evalueringen uten å vente. I en unattended run, ikke spør.
 - **Alle andre resultater** → si ingenting og fortsett.

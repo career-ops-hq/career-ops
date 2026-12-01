@@ -15,7 +15,7 @@
 
 ## GitHub evidence freshness
 
-بعد البوابات وقبل الكتلة A، شغّل `node evidence-freshness.mjs` مرة واحدة (`modes/oferta.md` ← **GitHub evidence freshness**). السكربت للقراءة فقط ويعمل عند التفعيل: إذا لم يكن `evidence_freshness.enabled: true` في `config/profile.yml` يطبع `disabled` ولا يجري أي استدعاء.
+بعد البوابات وقبل الكتلة A، شغّل `node evidence-freshness.mjs` مرة واحدة (`modes/oferta.md` ← **GitHub evidence freshness**). عامل الدُفعات (batch worker) لا يشغّله، بل يقرأ النتيجة التي يمرّرها الـ runner (`batch/batch-prompt.md` ← Step 1.7). السكربت للقراءة فقط ويعمل عند التفعيل: إذا لم يكن `evidence_freshness.enabled: true` في `config/profile.yml` يطبع `disabled` ولا يجري أي استدعاء.
 
 - **`"stale": true`** ← ترجم `notice` التي يطبعها السكربت بالإنجليزية إلى `language.output` واجعلها أول سطر في الرد، ثم أضف بلغة `language.output` ما يعادل "هل أشغّل `expand` ثم أعيد التقييم؟"، وتابع التقييم دون انتظار. في التشغيل غير التفاعلي لا تسأل.
 - **أي نتيجة أخرى** ← لا تقل شيئاً وتابع.

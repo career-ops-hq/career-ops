@@ -44,7 +44,7 @@
 
 ## Свежесть GitHub-свидетельств
 
-После гейтов и до Блока A один раз запустить `node evidence-freshness.mjs` (`modes/oferta.md` → **GitHub evidence freshness**). Скрипт только читает и включается по желанию: без `evidence_freshness.enabled: true` в `config/profile.yml` он печатает `disabled` и никуда не обращается.
+После гейтов и до Блока A один раз запустить `node evidence-freshness.mjs` (`modes/oferta.md` → **GitHub evidence freshness**). Batch-воркер скрипт не запускает, а читает результат раннера (`batch/batch-prompt.md` → Step 1.7). Скрипт только читает и включается по желанию: без `evidence_freshness.enabled: true` в `config/profile.yml` он печатает `disabled` и никуда не обращается.
 
 - **`"stale": true`** → перевести `notice` скрипта (на английском) на `language.output` и сделать её первой строкой ответа, затем добавить на `language.output` аналог вопроса «Запустить `expand` и оценить заново?»; продолжать оценку, не дожидаясь ответа. В автономном запуске не спрашивать.
 - **Любой другой результат** → ничего не говорить и продолжать.
