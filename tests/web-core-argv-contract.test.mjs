@@ -17,6 +17,7 @@ import { spawnSync } from 'child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, relative, sep } from 'path';
+import { parseTrackerRow, resolveColumns, trackerRowIdentity } from '../tracker-parse.mjs';
 
 console.log('\nweb → core argv contract');
 
@@ -69,10 +70,9 @@ const CALL_SITES = [
     source: 'web/src/lib/core-cli.ts',
     argvSource: 'web/src/app/api/status/route.ts',
     script: 'set-status.mjs',
-    // The shape the route builds when the caller sends the status it displayed.
-    // Row 1 is Applied here, so the expectation matches and the write lands —
-    // what the guard REFUSES is covered by web/tests/lib/status-expect-route.test.mjs.
-    args: ['--row', '1', 'Responded', '--source', 'web', '--detach-jd-archive', '--json', '--expect-status', 'Applied'],
+    // Both expectations match the fixture row. Stale identity and status
+    // behavior is covered in web/tests/lib/status-expect-route.test.mjs.
+    args: ['--row', '1', 'Responded', '--source', 'web', '--detach-jd-archive', '--json', '--expect-status', 'Applied', '--expect-row', '{{tracker-identity}}'],
     probe: 'run',
   },
   {
@@ -180,6 +180,17 @@ const CALL_SITES = [
     // route only needs the JSON payload the paste box shows.
     args: ['--json'],
     probe: 'json-any-exit',
+  },
+  {
+    source: 'web/src/app/api/answers/route.ts',
+    script: 'application-answers.mjs',
+    // The route stages the payload in a temp file, so a 'run' probe would
+    // write a section onto the fixture report for no assertion gain: --help
+    // stands in for the write. parseArgs() rejects an unrecognized flag
+    // before --help is honoured, so the probe still fails the day the script
+    // drops one of these flags.
+    args: ['--report', '{{report}}', '--input', 'answers.json', '--state', 'filled'],
+    probe: 'flags-only',
   },
   {
     source: 'web/src/lib/core/pipeline.ts',
@@ -327,13 +338,18 @@ export function runWebCoreArgvContract() {
       CAREER_OPS_PORTALS: join(sandbox, 'no-portals.yml'),
     };
 
+    const lines = readFileSync(tracker, 'utf8').split('\n');
+    const columns = resolveColumns(lines);
+    const row = lines.map((line) => parseTrackerRow(line, columns)).find((candidate) => candidate?.num === 1);
+    const fixtures = new Map([
+      ['{{report}}', reportFile],
+      ['{{cv}}', join(sandbox, 'cv.md')],
+      ['{{tracker-identity}}', trackerRowIdentity(row)],
+    ]);
+
     for (const site of CALL_SITES) {
       if (site.probe === 'none') continue;
-      // {{report}} and {{cv}} are the only tokens: a couple of scripts take a
-      // FILE rather than flags, and the file only exists once the sandbox is built.
-      const resolved = site.args.map((a) => (
-        a === '{{report}}' ? reportFile : a === '{{cv}}' ? join(sandbox, 'cv.md') : a
-      ));
+      const resolved = site.args.map((arg) => fixtures.get(arg) ?? arg);
       const argv = site.probe === 'flags-only' ? [...resolved, '--help'] : resolved;
       // Label with the TOKEN, not the resolved temp path: a failure message
       // naming /var/folders/…/T/co-web-argv-xyz/reports/… is unreadable and

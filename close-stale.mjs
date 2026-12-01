@@ -342,9 +342,9 @@ function readIfExists(path) {
     return readFileSync(path, 'utf-8');
   } catch (err) {
     if (err.code === 'ENOENT') return '';
-    fail(`cannot read ${path}: ${err.message}. This file decides which rows are skipped, `
+    // Thrown, not fail(): the caller holds the tracker lock and must release it.
+    throw new Error(`cannot read ${path}: ${err.message}. This file decides which rows are skipped, `
       + 'so closing rows without it would disable that check rather than apply it.');
-    return '';  // unreachable: fail() exits
   }
 }
 

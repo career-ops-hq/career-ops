@@ -191,7 +191,8 @@ console.log('\n🧪 Testing that a failed update restores what it had checked ou
     // content already matched the target is never reset to HEAD. The first
     // list is everything already written: the loop's `updated`, plus any
     // path a failed batched checkout had started before the loop took over.
-    const child = /if \(!checkoutErrorIsBenign\(err, \{ absentUpstream, preservedState \}\)\) \{[\s\S]*?const written = mergePathLists\(updated, batchAttempted\)\.filter\(\(p\) => p !== path\);\n\s*restoreAfterFailedUpdate\(written, initialStatusPaths,[^\n]*exclude: restoreExclusions \}\);\n\s*restoreAfterFailedUpdate\(\[path\], initialStatusPaths,[^\n]*exclude: restoreExclusions \}\);\n\s*[\s\S]*?restoreWrittenDirtyState\(mergePathLists\(written, \[path\]\), \{ initialStatusPaths, initialIndexState, backupByFile, preservedSet \}\);\n\s*throw err;\s*\n\s*\}/;
+    // After them it may put saved overlay copies back (#4326).
+    const child = /if \(!checkoutErrorIsBenign\(err, \{ absentUpstream, preservedState \}\)\) \{[\s\S]*?const written = mergePathLists\(updated, batchAttempted\)\.filter\(\(p\) => p !== path\);\n\s*restoreAfterFailedUpdate\(written, initialStatusPaths,[^\n]*exclude: restoreExclusions \}\);\n\s*restoreAfterFailedUpdate\(\[path\], initialStatusPaths,[^\n]*exclude: restoreExclusions \}\);\n\s*[\s\S]*?restoreWrittenDirtyState\(mergePathLists\(written, \[path\]\), \{ initialStatusPaths, initialIndexState, backupByFile, preservedSet \}\);\n\s*(?:restoreOverlayCopies\(overlaySaved\);\n\s*)?throw err;\s*\n\s*\}/;
     if (child.test(body)) pass('a non-benign checkout error restores the paths already updated, preserved files excluded and pre-update dirty state restored, then rethrows');
     else fail('the step-3 checkout loop rethrows without restoring what it had updated, or restores without excluding the preserved files');
 
@@ -1134,7 +1135,9 @@ for (const [label, content, withBak] of [['matching the target', 'a v2\n', false
   const source = readFileSync(join(ROOT, 'update-system.mjs'), 'utf-8');
   const templates = source.indexOf('await snapshotConfiguredTemplateVariantsAcrossProfiles(');
   const refresh = source.indexOf('refreshPreUpdateSnapshot(initialStatusPaths, initialIndexState);', templates);
-  const backups = source.indexOf('const atRisk = locallyModifiedSystemFiles(updatePaths, targetCommit);');
+  // The overlay planning (#4326) wraps the call in mergePathLists(), so match
+  // the call itself, after the refresh.
+  const backups = source.indexOf('locallyModifiedSystemFiles(updatePaths, targetCommit)', refresh);
   if (templates !== -1 && refresh > templates && backups > refresh) {
     pass('the snapshot and the system-file backups come after the template-variant waits');
   } else {

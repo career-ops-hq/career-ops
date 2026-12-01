@@ -32,7 +32,7 @@ type Part =
   | { type: "note"; text: string }
   | { type: "card"; jobId: string }
   | { type: "batch"; batchId: string; jobIds: string[] }
-  | { type: "confirm"; cid: string; summary: string; state: "pending" | "saving" | "done" | "cancelled" | "failed"; message?: string; statusChange?: undefined }
+  | { type: "confirm"; cid: string; summary: string; state: "pending" | "saving" | "done" | "not-started" | "cancelled" | "failed"; message?: string; statusChange?: undefined }
   | StatusConfirmationPart;
 type Msg = { role: "user" | "assistant"; parts: Part[] };
 type RequestFeedback = { id: number; phase: "working" | "ready" | "error"; announce: boolean };
@@ -584,12 +584,11 @@ export function AssistantConsole() {
 
   function appendCards(info: DoneInfo) {
     const ids = info.jobIds ?? [];
-    if (!ids.length) {
-      if (info.note) appendParts([{ type: "note", text: info.note }]);
-      return;
-    }
-    if (info.batchId && ids.length > 1) appendParts([{ type: "batch", batchId: info.batchId, jobIds: ids }]);
-    else appendParts(ids.map((jobId) => ({ type: "card" as const, jobId })));
+    const parts: Part[] = info.batchId && ids.length > 1
+      ? [{ type: "batch", batchId: info.batchId, jobIds: ids }]
+      : ids.map((jobId) => ({ type: "card", jobId }));
+    if (info.note) parts.push({ type: "note", text: info.note });
+    if (parts.length) appendParts(parts);
   }
 
   function buildCtx(): ActionCtx {
@@ -600,8 +599,7 @@ export function AssistantConsole() {
       inbox: pipelineRef.current.inbox,
       applications: pipelineRef.current.applications,
       jobForUrl: (url) => {
-        const m = jobsRef.current.filter((j) => j.input === url).sort((a, b) => b.startedAt - a.startedAt);
-        return m[0];
+        return jobsRef.current.find((j) => j.kind === "evaluate" && j.input === url);
       },
       estimateCost: (kind, count) => estimateRunCost(jobsRef.current, kind, count),
       rememberFact: (fact) => {
@@ -633,18 +631,14 @@ export function AssistantConsole() {
         postAssistantWrite("/api/portals", { roles, location }).then((failure) =>
           failure ? `Your scan targets were NOT saved: ${failure}.` : null,
         ),
-      writePersonalization: (patch) => {
-        fetch("/api/personalization", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) })
-          .then(async (r) => {
-            // A refused or failed write must not pass for a saved one: the route
-            // answers 409/500 with the reason, and the file is left as it was.
-            if (!r.ok) throw new Error(((await r.json().catch(() => null)) as { error?: string } | null)?.error || `HTTP ${r.status}`);
-            router.refresh();
-            // The onboarding panel listens for this to refetch section state.
-            window.dispatchEvent(new CustomEvent("co-onboarding-changed"));
-          })
-          .catch((e) => appendParts([{ type: "note", text: `Your personalization was NOT saved: ${e instanceof Error ? e.message : "the request failed"}` }]));
-      },
+      writePersonalization: (patch) =>
+        postAssistantWrite("/api/personalization", patch).then((failure) => {
+          if (failure) return `Your personalization was NOT saved: ${failure}`;
+          router.refresh();
+          // The onboarding panel listens for this to refetch section state.
+          window.dispatchEvent(new CustomEvent("co-onboarding-changed"));
+          return null;
+        }),
     };
   }
 
@@ -700,8 +694,9 @@ export function AssistantConsole() {
   function resolveConfirm(cid: string, accept: boolean) {
     if (statusRuns.current.has(cid)) { void resolveStatusConfirm(cid, accept); return; }
     const run = confirmRuns.current.get(cid);
+    if (!run) return;
     confirmRuns.current.delete(cid);
-    const info = accept && run ? run() : null;
+    const info = accept ? run() : null;
     // A write card stays "saving" until its write settles, so a chat saved in
     // between records it as unconfirmed, never done. Matched by cid, so a write
     // that settles after the user switched chats updates only the card that
@@ -709,21 +704,26 @@ export function AssistantConsole() {
     void info?.failure
       ?.catch(() => "The write could not be confirmed.")
       .then((message) => {
-        setMessages((ms) => ms.map((m) => ({ ...m,
-          parts: m.parts.map((p) => p.type === "confirm" && !p.statusChange && p.cid === cid
-            ? (message ? { ...p, state: "failed" as const, message } : { ...p, state: "done" as const }) : p),
-        })));
+        setMessages((ms) => ms.map((m) => {
+          if (!m.parts.some((p) => p.type === "confirm" && !p.statusChange && p.cid === cid)) return m;
+          const parts: Part[] = m.parts.map((p) => p.type === "confirm" && !p.statusChange && p.cid === cid
+            ? (message ? { ...p, state: "failed", message } : { ...p, state: "done", message: "✓ saved" }) : p);
+          if (!message && info.note) parts.push({ type: "note", text: info.note });
+          return { ...m, parts };
+        }));
       });
+    const state = !accept ? "cancelled" : info?.failure ? "saving" : info?.jobIds?.length === 0 ? "not-started" : "done";
     setMessages((ms) =>
       ms.map((m) => {
         if (!m.parts.some((p) => p.type === "confirm" && p.cid === cid)) return m;
         const parts: Part[] = m.parts.map((p) =>
-          p.type === "confirm" && p.cid === cid ? { ...p, state: !accept ? "cancelled" : info?.failure ? "saving" : "done" } : p,
+          p.type === "confirm" && !p.statusChange && p.cid === cid ? { ...p, state } : p,
         );
         if (info?.jobIds?.length) {
           if (info.batchId && info.jobIds.length > 1) parts.push({ type: "batch", batchId: info.batchId, jobIds: info.jobIds });
           else parts.push(...info.jobIds.map((jobId) => ({ type: "card" as const, jobId })));
         }
+        if (info?.note && !info.failure) parts.push({ type: "note", text: info.note });
         return { ...m, parts };
       }),
     );
@@ -1348,7 +1348,7 @@ function PartView({
 }
 
 function ConfirmationCard({ part, onConfirm }: {
-  part: Extract<Part, { type: "confirm" }>;
+  part: Extract<Part, { type: "confirm"; statusChange?: undefined }>;
   onConfirm: (cid: string, accept: boolean) => void;
 }) {
   const id = useId();
@@ -1396,7 +1396,7 @@ function ConfirmationCard({ part, onConfirm }: {
       ) : (
         <div ref={resultRef} tabIndex={-1} aria-labelledby={`${summaryId} ${resultId}`} className="mt-1 rounded text-xs text-faint focus-visible:outline-2 focus-visible:outline-brand">
           <span id={resultId} role={part.state === "failed" ? "alert" : undefined} className={part.state === "failed" ? "text-red-700 dark:text-red-400" : undefined}>
-            {part.state === "done" ? "✓ started" : part.state === "saving" ? "saving…" : part.state === "failed" ? part.message : "cancelled"}
+            {part.message ?? ({ done: "✓ started", saving: "saving…", failed: "Save failed.", "not-started": "Not started", cancelled: "cancelled" })[part.state]}
           </span>
         </div>
       )}

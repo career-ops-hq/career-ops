@@ -1409,6 +1409,100 @@ function assertValidMaxPages(maxPages) {
 }
 
 /**
+ * Below this share of the page's text area, a one-page CV is reported as
+ * underfilled. A recruiter reads a third of a page left blank as "not much to
+ * say"; the fix is one more relevant item from cv.md, never invented content.
+ */
+export const MIN_PAGE_FILL = 0.9;
+
+/** Paper size in CSS px (96 per inch), by resolved page format. */
+const PAPER_PX = { a4: { width: (210 / 25.4) * 96, height: (297 / 25.4) * 96 }, letter: { width: 8.5 * 96, height: 11 * 96 } };
+
+/**
+ * Share of a one-page document's text area that its content uses, from the top
+ * of the area to the bottom of the lowest text or image.
+ *
+ * Measured after page.pdf() in the same page: print media is emulated and the
+ * viewport is set to the paper's content box (paper minus the @page margin
+ * from --page-margin), so the text wraps exactly as it did in the PDF. Returns
+ * null when it cannot measure (a test double without these methods, an unknown
+ * format, a failure in the page); a render never fails over this.
+ *
+ * @param {any} page - Playwright page that just painted the PDF.
+ * @param {string} format - Resolved page format, `a4` or `letter`.
+ * @returns {Promise<number|null>} 0..1+, rounded to 3 decimals, or null.
+ */
+export async function measurePageFill(page, format) {
+  const paper = PAPER_PX[String(format).toLowerCase()];
+  if (!paper || typeof page?.evaluate !== 'function' || typeof page.setViewportSize !== 'function'
+    || typeof page.emulateMedia !== 'function') return null;
+  try {
+    await page.emulateMedia({ media: 'print' });
+    const margin = await page.evaluate((fallback) => {
+      const probe = document.createElement('div');
+      probe.style.cssText = `position:absolute;visibility:hidden;padding:var(--page-margin, ${fallback});`;
+      document.documentElement.appendChild(probe);
+      const cs = getComputedStyle(probe);
+      const px = ['Top', 'Right', 'Bottom', 'Left'].map((side) => parseFloat(cs[`padding${side}`]) || 0);
+      probe.remove();
+      return px;
+    }, PDF_PAGE_MARGIN);
+    const width = Math.round(paper.width - margin[1] - margin[3]);
+    const height = paper.height - margin[0] - margin[2];
+    if (width < 100 || height < 100) return null;
+    await page.setViewportSize({ width, height: Math.round(height) });
+    const bottom = await page.evaluate(() => {
+      let max = 0;
+      // Hidden content keeps its layout boxes but does not print. checkVisibility()
+      // reads the element's own computed visibility, so a visible child of a
+      // hidden parent still counts. An element with display:contents has no box,
+      // so checkVisibility() is always false for it, yet its text prints in the
+      // nearest ancestor that has a box: read its own visibility, then ask that
+      // ancestor about display, content-visibility and opacity.
+      const shown = (el) => {
+        if (!el) return false;
+        const style = getComputedStyle(el);
+        if (typeof el.checkVisibility !== 'function') return style.visibility === 'visible';
+        if (style.display !== 'contents') return el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+        let box = el.parentElement;
+        while (box && getComputedStyle(box).display === 'contents') box = box.parentElement;
+        return style.visibility === 'visible' && (!box || box.checkVisibility({ opacityProperty: true }));
+      };
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.textContent.trim() || !shown(node.parentElement)) continue;
+        range.selectNodeContents(node);
+        for (const rect of range.getClientRects()) {
+          if (rect.width > 0 && rect.height > 0) max = Math.max(max, rect.bottom);
+        }
+      }
+      for (const el of document.querySelectorAll('img, svg, canvas')) {
+        if (!shown(el)) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) max = Math.max(max, rect.bottom);
+      }
+      return max + window.scrollY;
+    });
+    if (!Number.isFinite(bottom) || bottom <= 0) return null;
+    return Math.round((bottom / height) * 1000) / 1000;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The warning for an underfilled one-page CV, or '' when there is none.
+ *
+ * @param {number|null|undefined} fill
+ * @param {{ pageCount:number, kind?:string }} ctx
+ */
+export function pageFillWarning(fill, { pageCount, kind = 'cv' }) {
+  if (kind !== 'cv' || pageCount !== 1 || typeof fill !== 'number' || fill >= MIN_PAGE_FILL) return '';
+  return `⚠️  Page fill: ${Math.round(fill * 100)}% of the page is used (aim for ${Math.round(MIN_PAGE_FILL * 100)}%+). Add one more relevant item from cv.md, never invented, or leave it and say why.`;
+}
+
+/**
  * Read the page count from the PDF catalog's root /Pages dictionary.
  *
  * Following the catalog reference keeps page-like text in content streams or
@@ -2526,6 +2620,9 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
       }
       console.log(`✅ PDF generated: ${result.outputPath}`);
       console.log(`📊 Pages: ${result.pageCount}`);
+      if (typeof result.pageFill === 'number') console.log(`📐 Page fill: ${Math.round(result.pageFill * 100)}%`);
+      const fillWarning = pageFillWarning(result.pageFill, { pageCount: result.pageCount, kind: resolveArtifactKind(opts.kind, outputPath).kind ?? 'cv' });
+      if (fillWarning) console.warn(fillWarning);
       console.log(`📦 Size: ${(result.size / 1024).toFixed(1)} KB`);
       return result;
     } catch (err) {
@@ -2656,7 +2753,7 @@ function configuredPhotoPath(profilePath) {
  *   strictPages?: boolean,
  *   styleTokens?: object
  * }} [opts]
- * @returns {Promise<{outputPath: string, pageCount: number, size: number}>}
+ * @returns {Promise<{outputPath: string, pageCount: number, size: number, pageFill?: number|null}>}
  */
 async function renderInPage(browser, html, outputPath, opts = {}) {
   const outputRoot = opts.workspaceRoot || workspaceRoot;
@@ -2780,6 +2877,9 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
 
     // Read the root page-tree count so page-like text in streams is ignored.
     const pageCount = countRenderedPdfPages(pdfBuffer);
+    // Only a one-page CV is measured: a cover letter is meant to be short, and on
+    // a longer CV the blank end of the last page says nothing.
+    const pageFill = pageCount === 1 && artifactKind === 'cv' ? await measurePageFill(page, format) : null;
 
     // An overflow never reaches outputPath, strict or not. A caller that
     // restores its own inputs on failure (CV Studio restores the edited HTML)
@@ -2816,6 +2916,9 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
 
     console.log(`✅ PDF generated: ${outputPath}`);
     console.log(`📊 Pages: ${pageCount}`);
+    if (pageFill !== null) console.log(`📐 Page fill: ${Math.round(pageFill * 100)}%`);
+    const fillWarning = pageFillWarning(pageFill, { pageCount, kind: artifactKind });
+    if (fillWarning) console.warn(fillWarning);
     console.log(`📦 Size: ${(pdfBuffer.length / 1024).toFixed(1)} KB`);
 
     try {
@@ -2826,7 +2929,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
       console.error(`⚠️  Manifest update failed: ${err.message}`);
     }
 
-    return { outputPath, pageCount, size: pdfBuffer.length };
+    return { outputPath, pageCount, size: pdfBuffer.length, pageFill };
   } finally {
     // Close the page so a batch does not accumulate pages into the shared
     // browser (leak → OOM). Optional-chained: the single path's browser.close()

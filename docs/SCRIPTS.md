@@ -714,7 +714,7 @@ reads source code or file contents and never writes `cv.md`. Candidates reach
 `add-entry.mjs`.
 
 ```bash
-node github-evidence.mjs          # writes output/github-evidence-{date}.{md,json}
+node github-evidence.mjs          # writes output/diagnostics/github-evidence-{date}.{md,json}
 node github-evidence.mjs --json   # same, and prints the JSON on stdout
 node github-evidence.mjs --skip-document-listing # omit document names and tree queries
 ```
@@ -1953,7 +1953,7 @@ These have no `npm run` binding — modes and agents call them with
 | `node classify-tier.mjs` | Classify a job title into intern / entry / mid / senior |
 | `node validate-template-pack.mjs <pack-dir>` | Structural gate for a template pack: `pack.json` shape, declared files and previews inside the pack, placeholders, `renderLint` (any finding fails) and `atsLint` for a template that claims `ats: true` |
 | `node ats-payload.mjs <payload.json> [--summary]` | ATS payload transform: folds `competencies[]` into `skills[]` (one safe, idempotent transform) and reports three judgement calls it deliberately does not apply. Payload on stdout, findings on stderr |
-| `node evidence-freshness.mjs` | Opt-in. Before Block A in `oferta` and `auto-pipeline`, once per run in batch: says whether the GitHub evidence behind `cv.md` is stale (age of the newest `output/github-evidence-*.json`, plus PRs authored and merged since in repos the user does not own, from one metadata-only `gh search prs`). Read-only, always exit 0, JSON on stdout. See [evidence-freshness.mjs](#evidence-freshnessmjs) |
+| `node evidence-freshness.mjs` | Opt-in. Before Block A in `oferta` and `auto-pipeline`, once per run in batch: says whether the GitHub evidence behind `cv.md` is stale (age of the newest `github-evidence-*.json` in `output/diagnostics/`, or in `output/` for scans written before #7006, plus PRs authored and merged since in repos the user does not own, from one metadata-only `gh search prs`). Read-only, always exit 0, JSON on stdout. See [evidence-freshness.mjs](#evidence-freshnessmjs) |
 | `node plugins.mjs list\|run <id> [hook]` | CLI host for non-provider plugin hooks (see [PLUGINS.md](PLUGINS.md)) |
 | `node plugin-install.mjs [--help]` | Clone/scaffold/validate community plugins (allowlisted URLs, pinned SHA); the engine behind the `plugins.mjs` new/add commands, which `--help` points at |
 | `node plugin-audit.mjs` | Static safety scan for community/registry plugins |
@@ -2062,7 +2062,8 @@ Says whether the GitHub evidence an evaluation scores against is stale.
 `oferta`, `auto-pipeline` and batch workers read `cv.md`, `article-digest.md`
 and the profile, and GitHub work reaches those only when the user runs
 `expand`, whose optional step (`github-evidence.mjs`) writes
-`output/github-evidence-{date}.{md,json}`. The modes run this once, after their
+`output/diagnostics/github-evidence-{date}.{md,json}` (older scans in `output/`
+are still read). The modes run this once, after their
 gates and before Block A. `batch-runner.sh` runs it once per batch run, before
 the first offer, and appends the JSON to every worker's prompt, so a batch
 makes one `gh` call however many offers it has.
@@ -2074,9 +2075,9 @@ The check is opt-in: it does nothing (status `disabled`, no `gh` call) unless
 node evidence-freshness.mjs   # JSON on stdout, always exit 0
 ```
 
-- Finds the newest `output/github-evidence-{YYYY-MM-DD}.json` (a file that does
-  not parse, or that records another `user`, is skipped) and reads
-  `candidate.github` from the profile, normalized the way `expand` does it.
+- Finds the newest `github-evidence-{YYYY-MM-DD}.json` in `output/diagnostics/`
+  or, for scans written before #7006, `output/` (a file that does not parse,
+  or that records another `user`, is skipped) and reads `candidate.github` from the profile, normalized the way `expand` does it.
 - Makes one metadata-only call through the user's existing `gh auth`:
   `gh search prs --author <user> --merged --merged-at ">=<scan time>" --limit 100 --json repository -- -user:<user>`.
   Only the count is kept, no repo names or titles. The lower bound is the scan
