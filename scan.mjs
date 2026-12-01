@@ -5414,7 +5414,7 @@ const USAGE = `Usage:
   node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
   node scan.mjs --json                       # emit one machine-readable receipt on stdout
-  node scan.mjs --search-queries             # also run portals.yml search_queries (one headless WebSearch run each; uses LLM quota)
+  node scan.mjs --search-queries             # also run portals.yml search_queries (one headless claude -p WebSearch run each; claude CLI only; uses LLM quota)
   node scan.mjs --quiet                      # suppress the manifesto footer
   node scan.mjs --help                       # print this usage block and exit
 
@@ -5775,7 +5775,13 @@ async function main() {
   // Opt-in: portals.yml search_queries, one headless WebSearch run per query.
   // Not boards: a query that returns nothing is recorded as `empty`.
   if (args.includes('--search-queries')) {
-    const { makeWebsearchProvider, searchQueryTargets } = await import('./lib/websearch-queries.mjs');
+    const { makeWebsearchProvider, searchQueryTargets, unsupportedSearchCli } = await import('./lib/websearch-queries.mjs');
+    const { readRememberedCli } = await import('./lib/agent-cli.mjs');
+    const cliProblem = unsupportedSearchCli(readRememberedCli(DATA_ROOT));
+    if (cliProblem) {
+      console.error(`Error: ${cliProblem}`);
+      process.exit(1);
+    }
     // Drop hits on known aggregator hosts (data-static/aggregator-domains.txt):
     // a search engine surfaces reposts far more often than an ATS feed does.
     // LinkedIn, Indeed and Glassdoor are not on that list, and their hits are
