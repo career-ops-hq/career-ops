@@ -279,6 +279,14 @@ ok('LinkedIn: the /comm/ link an alert email carries is the same posting id', ()
   assert.equal(aggregatorPostingId('https://www.linkedin.com/comm/jobs/search?keywords=pm'), null);
   assert.equal(aggregatorPostingId('https://www.linkedin.com/comm/psettings/email'), null);
 });
+ok('Jobgether: the Lever board posting id is the posting id on both Lever hosts', () => {
+  assert.deepEqual(aggregatorPostingId('https://jobs.lever.co/jobgether/abc-123'),
+    { domain: 'jobgether.com', id: 'abc-123' });
+  assert.deepEqual(aggregatorPostingId('https://jobs.eu.lever.co/Jobgether/abc-123/apply'),
+    { domain: 'jobgether.com', id: 'abc-123' });
+  assert.notEqual(aggregatorPostingId('https://jobs.lever.co/jobgether/abc-124').id, 'abc-123');
+  assert.equal(aggregatorPostingId('https://jobs.lever.co/jobgether'), null);
+});
 ok('Indeed: jk (and vjk on a results page) is the posting id, the region host is not', () => {
   assert.deepEqual(aggregatorPostingId('https://uk.indeed.com/viewjob?jk=abc123'),
     { domain: 'indeed.com', id: 'abc123' });

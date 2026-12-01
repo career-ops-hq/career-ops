@@ -224,6 +224,10 @@ const AGGREGATOR_POSTING_ID = {
     const posting = resolveHimalayasPosting(u.href);
     return posting ? `${posting.companySlug}/${posting.jobSlug}` : null;
   },
+  // jobs[.eu].lever.co/jobgether/{postingId}: the Lever board path parseAggregator
+  // folds onto this domain. A native jobgether.com URL carries no such path and
+  // stays UNKNOWN.
+  'jobgether.com': (u) => /^\/jobgether\/([^/]+)/i.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
   // jobicy.com/jobs/{id}-{slug}: the leading number is the feed's job `id`. A
   // slug-only path carries no id and stays UNKNOWN.
   'jobicy.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
