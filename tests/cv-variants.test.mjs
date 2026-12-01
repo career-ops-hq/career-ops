@@ -679,3 +679,72 @@ test('another employer\'s figure paired with its other outcome is an attribution
   assert.equal(p.length, 1);
   assert.match(p[0].detail, /under Globex/);
 });
+
+// Review round 3 (#6792): a figure's neighbours stop at a clause boundary, a
+// reversed pair must be the same outcome, and years and p95-style tokens count.
+const OTHER = 'Built APIs in Python';
+const variantOf = (acme, v) => { const cv = twoJobs(acme, OTHER); return [cv.replace(`- ${acme}`, `- ${v}`), cv]; };
+
+test('rewording that moves each figure beside its own outcome passes (#6792)', () => {
+  for (const [a, v] of [
+    ['Reduced latency by 40% and error rate by 10%', 'Delivered 40% lower latency and 10% lower error rate'],
+    ['Served 2m users across 40 countries', 'Served users in 40 countries (2m total)'],
+    ['Improved NPS 20 points to 65', 'Raised NPS to 65, up 20 points'],
+    ['Launched 3 products in 2022', 'In 2022 launched 3 products'],
+    ['Ran 24/7 support for 3 products', 'Ran support for 3 products 24/7'],
+  ]) assert.deepEqual(attributionProblems(...variantOf(a, v)), [], v);
+});
+
+test('a from-to pair is reversed only against the same outcome (#6792)', () => {
+  for (const [a, v] of [
+    ['Grew team from 5 to 10\n- Cut open bugs from 10 to 5', 'Expanded team from 5 to 10'],
+    ['Grew revenue from $1m to $2m\n- Cut costs from $2m to $1m', 'Expanded revenue from $1m to $2m'],
+  ]) assert.deepEqual(attributionProblems(...variantOf(a, v)), [], v);
+  assert.equal(attributionProblems(...variantOf('Grew team from 5 to 10', 'Grew team from 10 to 5')).length, 1);
+});
+
+test('a figure moved onto another outcome in the same entry is a metric problem (#6792)', () => {
+  for (const [a, v] of [
+    ['Shipped v2 in 2022 and v3 in 2023', 'Shipped v3 in 2022'],
+    ['Launched 3 products in 2022 and 4 in 2023', 'Launched 4 products in 2022'],
+    ['Cut p95 latency 30% and p99 latency 40%', 'Cut p95 latency 40%'],
+    ['Reduced cloud costs 30% and staff costs 10%', 'Reduced staff costs 30%'],
+    ['Reduced latency by 40% and error rate by 10%', 'Delivered 10% lower latency and 40% lower error rate'],
+  ]) {
+    const p = attributionProblems(...variantOf(a, v));
+    assert.deepEqual(p.map((x) => x.type), ['metric'], v);
+  }
+});
+
+test('a claim without a figure moved from another employer by partial reword is an attribution problem (#6792)', () => {
+  const cv = twoJobs('Improved onboarding for new staff', 'Reduced customer churn across the enterprise segment');
+  for (const v of ['Cut enterprise customer churn', 'Improved onboarding and reduced customer churn']) {
+    assert.equal(attributionProblems(cv.replace('- Improved onboarding for new staff', `- ${v}`), cv).length, 1, v);
+  }
+  for (const v of ['Improved onboarding for new staff', 'Improved new staff onboarding', 'Enhanced onboarding for staff']) {
+    assert.deepEqual(attributionProblems(cv.replace('- Improved onboarding for new staff', `- ${v}`), cv), [], v);
+  }
+});
+
+test('a generic short clause the own entry supports is not a move (#6792)', () => {
+  const cv = twoJobs('Led the team and built APIs in Python', 'Led the team and cut churn');
+  assert.deepEqual(attributionProblems(cv.replace('Led the team and built APIs in Python', 'Built APIs in Python; led the team'), cv), []);
+});
+
+test('a bullet copied unchanged passes: units stay in from-to endpoints and grouping commas stay whole (#6792)', () => {
+  for (const a of ['Cut deploys from 5 hours to 5 minutes', 'Reduced latency by 1,000 ms and managed 1 team.']) {
+    const cv = twoJobs(a, OTHER);
+    assert.deepEqual(attributionProblems(cv, cv), [], a);
+  }
+  const [v, cv] = variantOf('Cut deploys from 5 hours to 5 minutes', 'Cut deploys from 5 minutes to 5 hours');
+  assert.deepEqual(attributionProblems(v, cv).map((x) => x.type), ['metric']);
+});
+
+test('merging or reordering plain figures passes, swapping the noun after a figure fails (#6792)', () => {
+  for (const [a, v] of [
+    ['Led migration of 12 services to AWS, cutting costs 30%', 'Cut costs 30% by migrating 12 services to AWS'],
+    ['Led 4 squads\n- Delivered 12 features', 'Delivered 12 features across 4 squads'],
+    ['Rolled out to 40 countries and 2m users', 'Rolled out to 2m users in 40 countries'],
+  ]) assert.deepEqual(attributionProblems(...variantOf(a, v)), [], v);
+  assert.deepEqual(attributionProblems(...variantOf('Led 12 engineers across 3 squads', 'Led 3 engineers across 12 squads')).map((x) => x.type), ['metric']);
+});
