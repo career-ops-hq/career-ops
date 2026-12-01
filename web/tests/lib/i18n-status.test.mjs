@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CANONICAL_STATES } from "../../src/lib/format.ts";
-import { translateStatus } from "../../src/lib/i18n/status.ts";
+
+import "../helpers/web-ts-alias-loader.mjs";
+
+const { CANONICAL_STATES } = await import("../../src/lib/format.ts");
+const { translateStatus } = await import("../../src/lib/i18n/status.ts");
 
 test("translateStatus translates every canonical status via literal t()", () => {
   const seen = [];
