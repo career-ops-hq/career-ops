@@ -90,6 +90,7 @@ import { checkLivenessViaApi } from './liveness-api.mjs';
 import { robotsAllows } from './robots-check.mjs';
 import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
+import { buildStaffingAgencyFilter, AGENCY_FLAG_NOTE } from './lib/staffing-agency-filter.mjs';
 
 const CODE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_ROOT = getCareerOpsRoot();
@@ -5449,6 +5450,15 @@ async function main() {
     console.error(`Error: ${err.message}`);
     process.exit(1);
   }
+  // #8148. The user's own staffing-agency list, separate from the aggregator
+  // list. Same early exit: a typo must not leave the filter on and matching nothing.
+  let staffingAgencyFilter;
+  try {
+    staffingAgencyFilter = buildStaffingAgencyFilter(config.staffing_agency_filter);
+  } catch (err) {
+    console.error(`Error: ${err.message}`);
+    process.exit(1);
+  }
   const workplaceFilter = buildWorkplaceFilter(config.workplace_filter);
   const trustValidator = buildTrustValidator(config.trust_filter);
   const contentFilter = buildContentFilterOrExit(config.content_filter);
@@ -5749,6 +5759,9 @@ async function main() {
   // Summary line and receipt total only, like totalFilteredDeclaredField:
   // scan-runs.tsv keeps its columns.
   let totalFilteredEmploymentType = 0;
+  // #8148. Summary line and receipt total only. `skip` removes, `flag` keeps and notes.
+  let totalFilteredAgency = 0;
+  let totalFlaggedAgency = 0;
   let totalFilteredWorkplace = 0;
   let totalFilteredContent = 0;
   // #6020. Title misses that content_filter.rescue_title_misses kept on their
@@ -6070,6 +6083,15 @@ async function main() {
           st.other++;
           continue;
         }
+        // #8148. A listed staffing agency posts without naming the employer. `skip`
+        // drops it here, before the dedup keys are marked, so removing the agency
+        // from the list brings its postings back; `flag` keeps it and notes it below.
+        const agencyHit = staffingAgencyFilter(job);
+        if (agencyHit?.mode === 'skip') {
+          totalFilteredAgency++;
+          st.other++;
+          continue;
+        }
         if (titleMissed) {
           if (!contentFilter(job.description, [], { titleMissed: true })) {
             totalFilteredTitle++;
@@ -6180,6 +6202,13 @@ async function main() {
           tracked: Boolean(careersUrlDomain),
           careersUrlDomain,
         };
+        // #8148 `flag` mode: ride the existing labeled `note:` column of the pipeline
+        // line, after any note the provider already set.
+        if (agencyHit) {
+          totalFlaggedAgency++;
+          offerForVerification.note = [typeof job.note === 'string' ? job.note : '', AGENCY_FLAG_NOTE]
+            .filter(Boolean).join('; ');
+        }
         newOffers.push(offerForVerification);
         offerStat.set(offerForVerification, st);
         urlStat.set(offerForVerification.url, st);
@@ -6480,6 +6509,11 @@ async function main() {
   }
   if (config.employment_type_filter) {
     console.log(`Filtered by employment type: ${totalFilteredEmploymentType} removed`);
+  }
+  if (staffingAgencyFilter.mode === 'skip') {
+    console.log(`Filtered by staffing agency: ${totalFilteredAgency} removed`);
+  } else if (staffingAgencyFilter.mode === 'flag') {
+    console.log(`Flagged as staffing agency: ${totalFlaggedAgency} kept, noted "${AGENCY_FLAG_NOTE}"`);
   }
   if (config.workplace_filter || totalFilteredWorkplace > 0) {
     console.log(`Filtered by workplace: ${totalFilteredWorkplace} removed`);
@@ -6787,7 +6821,7 @@ async function main() {
   if (jsonMode) {
     const filtered = totalFilteredTitle + totalFilteredDeclaredField + totalFilteredTier + totalFilteredLocation
       + totalFilteredPostingAge + totalFilteredPostedDate + totalFilteredSalary + totalFilteredWorkplace
-      + totalFilteredEmploymentType + totalFilteredContent + totalFilteredCountryEligibility + totalFilteredBlacklist
+      + totalFilteredEmploymentType + totalFilteredAgency + totalFilteredContent + totalFilteredCountryEligibility + totalFilteredBlacklist
       + totalFilteredVisa + totalFilteredCooldown;
     emitJsonReceipt({
       version: 'careerops.scan.receipt@1',
