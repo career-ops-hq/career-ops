@@ -219,6 +219,39 @@ test('a fence whose info string holds <!-- neither hides nor reveals the entries
   assert.deepEqual(withheldEntries(inComment).map((e) => e.id), ['ghost-fence']);
 });
 
+test('a <!-- inside an inline code span opens no comment', () => {
+  const md = 'Write `<!--` to start a note.\n\n### Harbor Scanner\n<!-- visibility: hidden -->\n- Cut audit time by 40%\n';
+  assert.deepEqual(withheldEntries(md).map((e) => e.id), ['harbor-scanner']);
+  // A span that runs over a line break, and one with a double-backtick fence.
+  const multi = 'A span `<!--\nstill code` ends here.\n\n### Pantry Jar\n<!-- visibility: ask -->\n';
+  assert.deepEqual(withheldEntries(multi).map((e) => e.id), ['pantry-jar']);
+  const double = 'Use ``a `<!--` b`` here.\n### Pantry Jar\n<!-- visibility: ask -->\n';
+  assert.deepEqual(withheldEntries(double).map((e) => e.id), ['pantry-jar']);
+  withSources((check, dir) => {
+    writeFileSync(join(dir, 'cv.md'), md);
+    assert.equal(check(ul('Cut audit time by 40%')).verdict, 'block');
+  });
+  // An unmatched backtick owns nothing: the comment it precedes is still a comment.
+  assert.deepEqual(withheldEntries('A lone ` then <!--\n### Ghost\n-->\n<!-- visibility: hidden -->\n'), []);
+});
+
+test('a heading written as a link, or with an attribute block, is matched by what a document shows', () => {
+  const md = '### [Harbor Scanner](https://example.invalid/harbor)\n<!-- visibility: hidden -->\n### Pantry Jar {#jar .project}\n<!-- visibility: hidden -->\n## Experience\n### [TechFin Corp](https://example.invalid) -- Austin, TX\n<!-- visibility: hidden -->\n';
+  const entries = withheldEntries(md);
+  const idsOf = (text) => withheldEntryClaims(ul(text), entries).map((c) => c.id);
+  assert.deepEqual(idsOf('Built Harbor Scanner'), [entries[0].id]);
+  assert.deepEqual(idsOf('Built the Pantry Jar'), [entries[1].id]);
+  assert.deepEqual(idsOf('Engineer at TechFin Corp'), [entries[2].id]);
+  assert.deepEqual(idsOf('Read example.invalid'), []);
+  // The raw title and the approval id are unchanged.
+  assert.equal(entries[0].title, '[Harbor Scanner](https://example.invalid/harbor)');
+  assert.equal(entries[1].id, visibilityId('Pantry Jar {#jar .project}'));
+  withSources((check, dir) => {
+    writeFileSync(join(dir, 'cv.md'), md);
+    assert.ok(kinds(check(ul('Built Harbor Scanner'))).includes('hidden:[Harbor Scanner](https://example.invalid/harbor)'));
+  });
+});
+
 test('non-Latin and symbol-only headings get a usable id', () => {
   assert.equal(visibilityId('项目'), '项目');
   assert.equal(visibilityId('Café Ölund'), 'cafe-olund');

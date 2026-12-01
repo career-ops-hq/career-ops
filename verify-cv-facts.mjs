@@ -3768,14 +3768,16 @@ export function withheldEntries(markdown) {
     offset += raw.length;
   }
   // A `#` line inside a fenced code block is code, not a heading, and a fence or
-  // heading inside an HTML comment is neither: the comment owns its text. Fences
-  // and headings are read from each line with its comments blanked; the
+  // heading inside an HTML comment is neither: the comment owns its text.
+  // Comments are found by maskMarkdownComments(), the gate's own reader, so a
+  // `<!--` inside an inline code span, a code block or a fence's info string
+  // opens no comment. Fences and headings are read from the masked lines; the
   // visibility marker, itself a comment, is read from the raw line.
+  const masked = maskMarkdownComments(text).split(/(?<=\n)/).map((raw) => raw.replace(/\r?\n$/, ''));
   const inFence = [];
   const visible = [];
   let fence = null;
-  let inComment = false;
-  for (const { line } of lines) {
+  for (const line of masked) {
     if (fence) {
       inFence.push(true);
       visible.push('');
@@ -3783,37 +3785,9 @@ export function withheldEntries(markdown) {
       if (close && close[1][0] === fence[0] && close[1].length >= fence.length && !line.trim().slice(close[1].length).trim()) fence = null;
       continue;
     }
-    // A fence that opens outside a comment is recognized before the line is
-    // scanned for comments: its info string is text, so an info string such as
-    // "html <!--" opens no comment that would outlive the code block.
-    const opening = inComment ? null : FENCE_RE.exec(line);
-    if (opening) {
-      inFence.push(false);
-      visible.push(line);
-      fence = opening[1];
-      continue;
-    }
-    let out = '';
-    let rest = line;
-    while (rest) {
-      if (inComment) {
-        const endAt = rest.indexOf('-->');
-        if (endAt < 0) { out += ' '.repeat(rest.length); rest = ''; break; }
-        out += ' '.repeat(endAt + 3);
-        rest = rest.slice(endAt + 3);
-        inComment = false;
-      } else {
-        const startAt = rest.indexOf('<!--');
-        if (startAt < 0) { out += rest; rest = ''; break; }
-        out += rest.slice(0, startAt);
-        rest = rest.slice(startAt + 4);
-        out += '    ';
-        inComment = true;
-      }
-    }
     inFence.push(false);
-    visible.push(out);
-    const open = FENCE_RE.exec(out);
+    visible.push(line);
+    const open = FENCE_RE.exec(line);
     if (open) fence = open[1];
   }
   const headingAt = (index) => (inFence[index] ? null : ENTRY_HEADING_RE.exec(visible[index]));
@@ -3934,7 +3908,9 @@ const HEADING_SEPARATOR_RE = /\s+(?:--|\u2014)\s+/;
 
 /** The names a document could use for a withheld entry: the full title, and for an employment entry its employer. */
 function withheldNames(title, employment = false) {
-  const raw = stripMarkup(title);
+  // What a document shows for the heading: a link's label, not its target, and
+  // no trailing Pandoc attribute block ("{#id .class}").
+  const raw = stripMarkup(collapseMarkdownLinks(String(title).replace(/\s*\{[^{}]*\}\s*$/, '')));
   const full = normalizeFact(foldPdfPunctuation(raw));
   if (!full) return [];
   if (!employment) return [full];
