@@ -561,3 +561,22 @@ test('metrics swapped between outcomes are an attribution problem; a reword that
   assert.deepEqual(attributionProblems(cv, cv), []);
   assert.deepEqual(attributionProblems(cv.replace('- Reduced latency by 30% and costs by 40%', '- Cut latency by 30% and costs by 40%'), cv), []);
 });
+
+test('metrics swapped across "with" or "while" are an attribution problem (#6792)', () => {
+  for (const [a, b] of [
+    ['Reduced latency by 30% with costs down 40%', 'Reduced latency by 40% with costs down 30%'],
+    ['Reduced latency by 30% while costs fell 40%', 'Reduced latency by 40% while costs fell 30%'],
+    ['Grew revenue 20% after cutting churn 5%', 'Grew revenue 5% after cutting churn 20%'],
+  ]) {
+    const cv = twoJobs(a, b);
+    assert.equal(attributionProblems(cv.replace(`- ${a}`, `- ${b}`), cv).length, 1, a);
+    assert.deepEqual(attributionProblems(cv, cv), [], a);
+  }
+});
+
+test('condensing or rewording an own bullet keeps its metrics valid (#6792)', () => {
+  const cv = twoJobs('Reduced latency by 30% with costs down 40% across the platform', 'Built APIs in Python');
+  for (const v of ['Reduced latency by 30% with costs down 40%', 'Reduced latency by 30%', 'Costs down 40%', 'Cut latency by 30% with costs down 40% across the platform']) {
+    assert.deepEqual(attributionProblems(cv.replace('- Reduced latency by 30% with costs down 40% across the platform', `- ${v}`), cv), [], v);
+  }
+});
