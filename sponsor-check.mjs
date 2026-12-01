@@ -1442,13 +1442,14 @@ async function main() {
   // "not-found" for a query that named no company, both at exit 0. Checked
   // before validateFlags, which exits 0 on --help: requireOperand reports an
   // operand error ahead of help, so `--company "" --help` fails as
-  // `--company= --help` does.
-  for (const flag of ['--register', '--company']) {
-    if (flagValue(args, flag) === '') {
-      console.error(`Error: ${flag} requires a value`);
-      process.exitCode = 1;
-      return;
-    }
+  // `--company= --help` does. A company of only spaces is the same mistake:
+  // lookupSponsor trims it to nothing. A register path is not trimmed.
+  const emptyFlag = flagValue(args, '--register') === '' ? '--register'
+    : flagValue(args, '--company')?.trim() === '' ? '--company' : null;
+  if (emptyFlag) {
+    console.error(`Error: ${emptyFlag} requires a value`);
+    process.exitCode = 1;
+    return;
   }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
