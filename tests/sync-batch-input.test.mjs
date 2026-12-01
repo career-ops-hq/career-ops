@@ -155,7 +155,18 @@ try {
     '- [ ] https://www.linkedin.com/jobs/view/1 | Acme | Engineer',
     '- [ ] https://www.indeed.com/viewjob?jk=abc | Acme | Engineer',
   ]);
-  check('an aggregator-only group keeps its first row', aggOnly.length === 1 && aggOnly[0] === 'https://www.linkedin.com/jobs/view/1');
+  check('an aggregator-only group is dropped, so no job is scored from an aggregator URL', aggOnly.length === 0);
+  const newBoards = dedupe([
+    '- [ ] https://www.flexjobs.com/job/1 | Acme | Engineer',
+    '- [ ] https://jobs.lever.co/jobgether/abc | Beta | Analyst',
+    '- [ ] https://www.career.com/job/2 | Gamma | Designer',
+  ]);
+  check('rows on the newly listed boards are dropped', newBoards.length === 0);
+  const mixed = dedupe([
+    '- [ ] https://www.linkedin.com/jobs/view/30 | Acme | Engineer',
+    '- [ ] https://jobs.example.com/beta/31 | Beta | Engineer',
+  ]);
+  check('an aggregator row is dropped even when the employer row is for another job', mixed.length === 1 && mixed[0] === 'https://jobs.example.com/beta/31');
   const noKey = dedupe([
     '- [ ] https://www.linkedin.com/jobs/view/5',
     '- [ ] https://www.linkedin.com/jobs/view/6 | | Engineer',
@@ -163,17 +174,17 @@ try {
     '- [ ] https://www.linkedin.com/jobs/view/8 | Acme',
     '- [ ] https://jobs.example.com/acme/9 | Acme | Engineer',
   ]);
-  check('rows with no company or no title are untouched', noKey.length === 5);
+  check('aggregator rows with no company or title are dropped, the employer row stays', noKey.length === 1 && noKey[0] === 'https://jobs.example.com/acme/9');
   const diffTitle = dedupe([
     '- [ ] https://www.linkedin.com/jobs/view/10 | Acme | Backend Engineer',
     '- [ ] https://jobs.example.com/acme/11 | Acme | Frontend Engineer',
   ]);
-  check('different titles at one company are both kept', diffTitle.length === 2);
+  check('an aggregator row is dropped even for a different title at the company', diffTitle.length === 1);
   const diffCompany = dedupe([
     '- [ ] https://www.linkedin.com/jobs/view/12 | Acme | Engineer',
     '- [ ] https://jobs.example.com/beta/13 | Beta | Engineer',
   ]);
-  check('the same title at another company is kept', diffCompany.length === 2);
+  check('an aggregator row is dropped even for another company', diffCompany.length === 1);
   const employers = dedupe([
     '- [ ] https://jobs.example.com/acme/14 | Acme | Engineer',
     '- [ ] https://boards.example.org/acme/15 | Acme | Engineer',
@@ -191,12 +202,12 @@ try {
     '- [ ] https://jobs.example.com/a/20 | posted: 2026-06-18 | trust: 80',
     '- [ ] https://www.linkedin.com/jobs/view/21 | posted: 2026-06-18 | trust: 80',
   ]);
-  check('labeled segments are not matched as company and title', labeled.length === 2);
+  check('a labeled aggregator row is dropped, the employer row stays', labeled.length === 1 && labeled[0] === 'https://jobs.example.com/a/20');
   const labeledTitle = dedupe([
     '- [ ] https://jobs.example.com/a/22 | Acme | posted: 2026-06-18',
     '- [ ] https://www.linkedin.com/jobs/view/23 | Acme | posted: 2026-06-18',
   ]);
-  check('a labeled segment is not matched as a title', labeledTitle.length === 2);
+  check('a labeled aggregator row is dropped on a titled company too', labeledTitle.length === 1 && labeledTitle[0] === 'https://jobs.example.com/a/22');
 
   // ── SSRF: bracketed unspecified IPv6 address ──
   check('bracketed unspecified IPv6 ([::]) is rejected', !isSafePublicHttpUrl('http://[::]/'));
@@ -437,8 +448,8 @@ try {
     const queuedUrls = (file) => readFileSync(file, 'utf-8').split('\n')
       .filter((l) => l && !l.startsWith('#')).map((l) => l.split('\t')[1]);
     const aggRun = runCli(['--pipeline', aggPipeline, '--input', aggInput, '--state', urlState]);
-    check('a full sync queues the employer row and drops its aggregator duplicate',
-      aggRun.exitCode === 0 && /1 aggregator duplicate/.test(aggRun.stdout)
+    check('a full sync queues the employer row and drops its aggregator row',
+      aggRun.exitCode === 0 && /1 aggregator row/.test(aggRun.stdout)
       && queuedUrls(aggInput).length === 1
       && queuedUrls(aggInput)[0] === 'https://jobs.example.com/acme/77');
     rmSync(aggInput, { force: true });
