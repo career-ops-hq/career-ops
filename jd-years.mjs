@@ -97,7 +97,7 @@ const OR_MORE = `(?:\\s+or\\s+(?:more|greater|longer))?`;
 
 const MENTION_RE = new RegExp(
   `\\b(between\\s+)?(${NUM})${RESTATED}${PLUS}${OR_MORE}`
-  + `(?:\\s*(?:[-–—]\\s*to\\s*[-–—]?|[-–—~～]|to|and)\\s*(${NUM})${RESTATED}${PLUS})?`
+  + `(?:\\s*(?:[-–—]\\s*to\\s*[-–—]?|[-–—~～]|to\\s*[-–—]?|and)\\s*(${NUM})${RESTATED}${PLUS})?`
   + `[\\s-]*(years?|yrs?|months?)\\b`,
   'gi',
 );
