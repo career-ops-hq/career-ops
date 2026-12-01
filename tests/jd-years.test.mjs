@@ -71,6 +71,7 @@ const PARSE_CASES = [
   ['5 years of experience (preferred)', 'preferred-only', null, false, 'pref 5+'],
   // A digit that is not a years figure ("Python 3") keeps the cue around it
   ['5 years of experience (preferred for Python 3 roles)', 'preferred-only', null, false, 'pref 5+'],
+  ['5 years of experience (preferred for Python 3+ roles)', 'preferred-only', null, false, 'pref 5+'],
   ['Minimum qualifications:\n- 5 years of experience in finance\nPreferred qualifications:\n- 8 years of experience in strategy', 'stated', 5, true, '5+'],
   // The same lists with each item's text on a new line (`<li>\n<p>`), as many
   // Greenhouse and Lever descriptions write them: every bar stays under its heading
