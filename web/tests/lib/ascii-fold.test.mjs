@@ -20,6 +20,8 @@ const CASES = [
   // naive NFD-only mirror would get wrong.
   "Ørsted", "Æther", "Œuvre", "Straße", "Đorđević", "Łódź", "Þór", "Ðan",
   "Ħamrun", "Iğdır", "Ŋaro", "Ŧorp", "Kalaallit ĸ", "ſharp",
+  // Compatibility forms only NFKD folds: fullwidth letters and ligatures.
+  "ＮＴＴ Ｄａｔａ", "ﬃ",
   // No Latin content at all.
   "日本電産", "Яндекс", "Ελλάδα",
   // Plain ASCII must be untouched.
