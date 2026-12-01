@@ -209,6 +209,20 @@ export const HEADING_LANGUAGES = [
   ...new Set(Object.values(SECTION_HEADINGS).flatMap((byLang) => Object.keys(byLang))),
 ];
 
+/**
+ * Compound-continuation guard for single-character CJK headcount counters.
+ * Each character class lists characters that, immediately following the counter,
+ * turn it into a compound noun rather than a people count.
+ *
+ * @type {Record<string, string>}
+ */
+export const CJK_COUNTER_EXCLUSIONS = {
+  // 名前 (name), 名字 (name), 名誉 (honor), 名義/名义 (title/name), 名称/名稱 (designation), 名単/名单 (list), 名人 (celebrity), 名物 (specialty), 名所 (famous place)
+  名: '前字誉義义称稱単单人物所',
+  // 人気/人气 (popularity), 人民 (citizens), 人工 (artificial), 人才/人材 (talent), 人生 (life), 人事 (HR), 人物 (figure), 人格 (character), 人間/人间 (human), 人類/人类 (humanity), 人口 (population)
+  人: '気气民工才材生事物格間间類类口',
+};
+
 // ── Metric nouns (verify-cv-facts.mjs) ───────────────────────────────
 //
 // concept -> language -> surface forms. The concept key IS the canonical
