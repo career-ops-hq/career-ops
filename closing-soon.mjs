@@ -92,7 +92,7 @@ const MONTH_RE = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|
 // no date a reader could act on).
 const MARKER_RE = /\b(closes|closing\s+date|closing|deadline|apply\s+by)\b/gi;
 const LEAD_IN_RE = new RegExp(
-  '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)\\s+)?'
+  '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)\\s+)*'
   + '(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\\.?,?\\s+)?',
   'i',
 );
