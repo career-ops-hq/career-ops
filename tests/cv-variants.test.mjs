@@ -955,3 +955,10 @@ test('a full stop after a figure ends the sentence even before another figure (#
   assert.deepEqual(attributionProblems(...variantOf(a, a)), []);
   assert.deepEqual(attributionProblems(...variantOf('Cut costs 1.5x', 'Cut costs 1.5x')), []);
 });
+
+test('governors are read per source bullet, never across the join of two bullets (#6792)', () => {
+  const cv = (...bs) => `# Jane Doe\n\n## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2020-2024\n\n${bs.map((b) => `- ${b}`).join('\n')}\n`;
+  const src = cv('Increased throughput 2x', '40% reduction in costs', 'Cut latency 30%');
+  assert.deepEqual(attributionProblems(cv('Cut latency 30% and costs 40%'), src).map((x) => x.type), []);
+  assert.deepEqual(attributionProblems(cv('Cut latency 30%'), src), []);
+});
