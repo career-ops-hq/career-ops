@@ -726,7 +726,7 @@ node cv-metrics.mjs --write    # update cv.md
 node cv-metrics.mjs --json
 ```
 
-- The live value is rounded down to two significant figures (1,234 to 1,200) and written in the old number's style: separators, a `k`/`M` suffix, a trailing `+`. A value under one unit of the suffix is written plain, so it keeps both figures (850,000 under `2M+` becomes `850,000+`, not `0.8M+`). A CV never claims more than the source shows; a number that went down is lowered too.
+- The live value is rounded down to two significant figures (1,234 to 1,200) and written in the old number's style: separators, a `k`/`M` suffix, a trailing `+`. A value under one unit of the suffix is written plain, so it keeps both figures (850,000 under `2M+` becomes `850,000+`, not `0.8M+`). A refreshed number never claims more than the source shows; one that went down is lowered too. A number whose source failed keeps its old value, which may now be too high: the run exits 1 and names it, so check that number before sending the CV.
 - Only the number changes; the marker and the rest of the line stay. Markers are HTML comments: they are not CV text, so leave them out of the render payload; the fact gate never counts comment text as evidence.
 - A source that fails keeps its number and the run exits 1; every other number is still refreshed, and a failed source is asked again for the next number that names it. Markers on one number share one answer, so the report always matches what is written. No marker in `cv.md` means no network call.
 

@@ -26,7 +26,8 @@
  * The new number is ROUNDED DOWN to two significant figures (1,234 -> 1,200)
  * and keeps the old one's style: thousands separators, a k/M suffix, a trailing
  * "+". A value under one unit of the suffix is written plain (850,000 under
- * "2M+" is "850,000+"). A CV never claims more than the source shows.
+ * "2M+" is "850,000+"). A refreshed number never claims more than the source
+ * shows; one whose source failed keeps its old value and is reported.
  *
  *   node cv-metrics.mjs [--cv <path>]           # show what would change (default)
  *   node cv-metrics.mjs --write [--cv <path>]   # write the refreshed numbers into cv.md
