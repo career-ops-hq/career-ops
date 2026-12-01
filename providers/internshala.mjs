@@ -162,13 +162,13 @@ export function parseCard(card, pageUrl) {
 
   const title = decodeEntities(
     (card.match(/class="job-internship-name">\s*<a[^>]*>(.*?)<\/a>/s)?.[1] ?? '')
-      .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '),
+      .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag)).replace(/\s+/g, ' '),
   ).trim();
   if (!title) return null;
 
   const company = decodeEntities(
     (card.match(/class="company-name">\s*(.*?)\s*<\/p>/s)?.[1] ?? '')
-      .replace(/<[^>]+>/g, '').replace(/\s+/g, ' '),
+      .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? '' : tag)).replace(/\s+/g, ' '),
   ).trim();
   if (!company) return null; // a job row without an employer is not usable
 
@@ -177,7 +177,7 @@ export function parseCard(card, pageUrl) {
   const locRe = /<a[^>]*>([\s\S]*?)<\/a>/g;
   let lm;
   while ((lm = locRe.exec(locationBlock)) !== null) {
-    const t = decodeEntities(lm[1].replace(/<[^>]+>/g, '').trim());
+    const t = decodeEntities(lm[1].replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? '' : tag)).trim());
     if (t) locations.push(t);
   }
   const location = locations[0] ?? '';
