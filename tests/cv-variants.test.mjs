@@ -471,3 +471,34 @@ test('an own-employer condensation that only adds function words is not an attri
   const variant = cv.replace('- Built Python ETL pipelines for financial reporting', '- Built financial reporting pipelines in Python');
   assert.deepEqual(attributionProblems(variant, cv), []);
 });
+
+// CodeRabbit Majors on 45a05fd0 (discussion_r4749753411, discussion_r4749753416).
+test('an achievement moved as a paragraph line is an attribution problem (#6792)', () => {
+  const cv = twoJobs('Led the platform team', 'Built an NLP pipeline with 94% accuracy');
+  const variant = cv.replace('- Led the platform team', '- Led the platform team\n\nBuilt an NLP pipeline with 94% accuracy');
+  assert.equal(attributionProblems(variant, cv).length, 1);
+});
+
+test('a paragraph line kept under its own employer is not an attribution problem (#6792)', () => {
+  const cv = twoJobs('Led the platform team', 'Built APIs in Python').replace('- Led the platform team', 'Owned delivery of the payments platform for 12 banks\n\n- Led the platform team');
+  assert.deepEqual(attributionProblems(cv, cv), []);
+});
+
+test('the title and dates lines are not claims (#6792)', () => {
+  const cv = twoJobs('Led the platform team', 'Built APIs in Python');
+  assert.deepEqual(attributionProblems(cv, cv), []);
+});
+
+test('a metric borrowed from another clause of a longer own bullet is an attribution problem (#6792)', () => {
+  const cv = twoJobs('Reduced API latency by 30% and cut infrastructure costs by 40%', 'Reduced API latency by 40%');
+  const variant = cv.replace('- Reduced API latency by 30% and cut infrastructure costs by 40%', '- Reduced API latency by 40%');
+  assert.equal(attributionProblems(variant, cv).length, 1);
+});
+
+test('dropping a whole clause from an own bullet is not an attribution problem (#6792)', () => {
+  const cv = twoJobs('Reduced API latency by 30% and cut infrastructure costs by 40%', 'Reduced API latency by 40%');
+  for (const kept of ['Reduced API latency by 30%', 'Cut infrastructure costs by 40%']) {
+    const variant = cv.replace('- Reduced API latency by 30% and cut infrastructure costs by 40%', `- ${kept}`);
+    assert.deepEqual(attributionProblems(variant, cv), [], kept);
+  }
+});
