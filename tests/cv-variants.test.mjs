@@ -841,3 +841,11 @@ test('a leading modifier does not decide which verb governs a figure (#6792)', (
   assert.deepEqual(attributionProblems(...variantOf(a, 'Cut costs 40% and throughput 30%')).map((x) => x.type), ['metric']);
   for (const v of [a, 'Cut costs 40% and increased throughput 30%']) assert.deepEqual(attributionProblems(...variantOf(a, v)), [], v);
 });
+
+test('a dropped governing verb is caught across separate source bullets (#6792)', () => {
+  const cv = (...bs) => `# Jane Doe\n\n## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2020-2024\n\n${bs.map((b) => `- ${b}`).join('\n')}\n`;
+  const src = cv('Increased latency 30%', 'Cut costs 40%');
+  const run = (v) => attributionProblems(cv(v), src).map((x) => x.type);
+  assert.deepEqual(run('Cut costs 40% and latency 30%'), ['metric']);
+  assert.deepEqual(run('Cut costs 40% and increased latency 30%'), []);
+});
