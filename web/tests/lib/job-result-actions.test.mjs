@@ -81,3 +81,12 @@ test("local or malformed inputs never become external posting links, and decided
     assert.equal(targets.discard, null);
   }
 });
+
+test("report query and fragment suffixes cannot select a different tracker row", () => {
+  for (const suffix of ["#section/050-other.md", "?section=/050-other.md"]) {
+    const app = { ...application, report: `[report](../reports/041-fixture.md${suffix})` };
+    assert.deepEqual(extractTrackerReportLinks(app.report).map((link) => link.target), [41]);
+    assert.equal(jobResultTargets(run, [app], []).discard, app);
+    assert.equal(jobResultTargets({ ...run, reportN: 50 }, [app], []).discard, null);
+  }
+});
