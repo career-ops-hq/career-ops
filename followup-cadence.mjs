@@ -953,7 +953,7 @@ export function analyzeFromContent(trackerContent, followupsContent = '', { enab
 
     // Extracted before urgency: whether a person can be written to is an input to it.
     const contacts = extractContacts(app.notes);
-    const hasRepliableContact = contacts.some((c) => (c.email && !/no-?reply|donotreply/i.test(c.email)) || c.name);
+    const hasRepliableContact = contacts.some((c) => (c.email ? !/no-?reply|donotreply/i.test(c.email) : !!c.name));
     let urgency = computeUrgency(normalized, daysSinceApp, daysSinceLastFollowup, followupCount, hasRepliableContact);
     let nextFollowupDate = computeNextFollowupDate(normalized, appliedDate, lastFollowupDate, followupCount);
 

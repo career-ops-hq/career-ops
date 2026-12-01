@@ -84,3 +84,5 @@ check('CLI: responded row with no contact in the notes -> overdue',
   urgencyFor('rejection email received, no name given'), 'overdue');
 check('CLI: a no-reply address alone is not a contact -> overdue',
   urgencyFor('automated reply from noreply@fabrikam.example'), 'overdue');
+check('CLI: a named contact whose only address is no-reply is not repliable -> overdue',
+  urgencyFor('Emailed Dana at noreply@fabrikam.example'), 'overdue');
