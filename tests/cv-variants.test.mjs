@@ -502,3 +502,34 @@ test('dropping a whole clause from an own bullet is not an attribution problem (
     assert.deepEqual(attributionProblems(variant, cv), [], kept);
   }
 });
+
+test('a bold-only claim line after the dates line is an attribution problem (#6792)', () => {
+  const cv = twoJobs('Reduced latency by 30% across the payment API platform', 'Built APIs in Python');
+  const variant = cv.replace('- Built APIs in Python', '**Reduced latency by 30% across the payment API platform**\n\n- Built APIs in Python');
+  assert.equal(attributionProblems(variant, cv).length, 1);
+});
+
+test('a short clause with a number moved from another employer is an attribution problem (#6792)', () => {
+  const cv = twoJobs('Cut latency by 30% and costs by 40%', 'Built APIs in Python');
+  const variant = cv.replace('- Built APIs in Python', '- Built APIs in Python\n- Cut latency by 30%');
+  assert.equal(attributionProblems(variant, cv).length, 1);
+});
+
+test('an achievement put in the title slot is an attribution problem; a changed title alone is not (#6792)', () => {
+  const cv = twoJobs('Reduced latency by 30% across the payment API platform', 'Built APIs in Python');
+  assert.equal(attributionProblems(cv.replace('**Engineer**', '**Reduced latency by 30% across the payment API platform**'), cv).length, 1);
+  assert.deepEqual(attributionProblems(cv.replace('**Engineer**', '**Senior Engineer**'), cv), []);
+});
+
+test('another employer\'s sentence appended to a bullet is an attribution problem (#6792)', () => {
+  const cv = twoJobs('Built reliable distributed billing infrastructure', 'Maintained internal support tools');
+  for (const joined of ['- Maintained internal support tools.\n  Built reliable distributed billing infrastructure.', '- Maintained internal support tools. Built reliable distributed billing infrastructure.']) {
+    assert.equal(attributionProblems(cv.replace('- Maintained internal support tools', joined), cv).length, 1, joined);
+  }
+});
+
+test('an own bullet soft-wrapped over two lines is not an attribution problem (#6792)', () => {
+  const cv = twoJobs('Built an NLP pipeline for claims triage with 94% accuracy across three insurers', 'Built APIs in Python');
+  const variant = cv.replace('- Built an NLP pipeline for claims triage with 94% accuracy across three insurers', '- Built an NLP pipeline for claims triage\n  with 94% accuracy across three insurers');
+  assert.deepEqual(attributionProblems(variant, cv), []);
+});
