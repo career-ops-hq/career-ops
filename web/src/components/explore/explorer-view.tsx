@@ -17,7 +17,7 @@ import { AiHuntView } from "./ai-hunt-view";
 import { ExploreModeToggle } from "./explore-mode-toggle";
 import { AiSearchBox } from "./ai-search-box";
 import { ResultsList, type EnrichedOffer } from "./results-list";
-import { useExplore } from "./explore-provider";
+import { renderExploreMsg, useExplore } from "./explore-provider";
 import { ScheduleJobAction } from "./schedule-job-action";
 import { useT } from "@/components/i18n-provider";
 import { rich } from "@/lib/i18n/rich";
@@ -177,7 +177,7 @@ export function ExplorerView({
                 rerunLabel={t("Run the free Scan")}
               />
             )}
-            {phase === "failed" && <FailedCard msg={error || status} scannerMissing={scannerMissing} onRetry={() => void discoverAI()} />}
+            {phase === "failed" && <FailedCard msg={renderExploreMsg(t, error) || renderExploreMsg(t, status)} scannerMissing={scannerMissing} onRetry={() => void discoverAI()} />}
           </div>
         )
       ) : (
@@ -267,7 +267,7 @@ export function ExplorerView({
               partial={partial}
             />
           )}
-          {!employerOutcome && phase === "failed" && <FailedCard msg={error || status} scannerMissing={scannerMissing} onRetry={() => void discover()} />}
+          {!employerOutcome && phase === "failed" && <FailedCard msg={renderExploreMsg(t, error) || renderExploreMsg(t, status)} scannerMissing={scannerMissing} onRetry={() => void discover()} />}
         </>
       )}
     </div>

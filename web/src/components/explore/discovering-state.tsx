@@ -5,7 +5,7 @@ import { Check, Loader2 } from "lucide-react";
 import { ApplyBackdrop } from "@/components/apply/apply-backdrop";
 import { instrumentSerif } from "@/lib/fonts";
 import { ATS_LABEL, ATS_SOURCES, type AtsSource } from "@/lib/explore";
-import { useExplore, type SourceState } from "./explore-provider";
+import { renderExploreMsg, useExplore, type SourceState } from "./explore-provider";
 import { useT } from "@/components/i18n-provider";
 import { intlLocale } from "@/lib/i18n";
 
@@ -103,7 +103,7 @@ export function DiscoveringState() {
 
         <p className="flex items-center gap-2 text-[13px] text-faint">
           <Loader2 className="size-3.5 animate-spin" />
-          {status || t("Casting the net across the ATS network…")}
+          {renderExploreMsg(t, status) || t("Casting the net across the ATS network…")}
         </p>
       </div>
     </>

@@ -51,6 +51,19 @@ function workerLabel(t: T, kind?: string): string {
   }
 }
 
+function fitBandLabel(t: T, band: string): string {
+  switch (band) {
+    case "strong":
+      return t("strong fit");
+    case "related":
+      return t("related fit");
+    case "weak":
+      return t("weak fit");
+    default:
+      return `${band} fit`;
+  }
+}
+
 export function DiscoveryCard({
   offer,
   inPipeline,
@@ -145,7 +158,7 @@ export function DiscoveryCard({
             )}
             title={t("Free keyword-level estimate: posting title vs your profile's target roles (config/profile.yml). Not an evaluation — Evaluate still gives the real A–F fit score.")}
           >
-            · {offer.fit.band} fit
+            · {fitBandLabel(t, offer.fit.band)}
           </span>
         )}
       </div>
