@@ -253,6 +253,34 @@ test('a CJK CV\'s dates are not read as durations', () => {
   );
 });
 
+test('single-character CJK counters ignore compounds while preserving real counts and avoiding double-counts', () => {
+  for (const compound of ['3名前', '5人気', '3つの名前', '3人物', '1人生', '3名字', '5人气', '8人才']) {
+    assert.deepEqual(
+      [...metricClaims(compound)],
+      [],
+      `${compound}: compound must not produce a people claim`,
+    );
+  }
+
+  for (const [phrase, expected] of [
+    ['45名の従業員', ['45 employees']],
+    ['45名员工', ['45 employees']],
+    ['10人以上', ['10 people']],
+    ['30人规模', ['30 people']],
+    ['5名', ['5 people']],
+    ['15年間', ['15 years']],
+  ]) {
+    assert.deepEqual(
+      [...metricClaims(phrase)],
+      expected,
+      `${phrase}: expected ${JSON.stringify(expected)}`,
+    );
+  }
+
+  const zhExtra = [...metricClaims('日均调用500万次，性能提升3倍')].sort();
+  assert.deepEqual(zhExtra, ['3倍', '500万']);
+});
+
 // ── the lexicon's own invariants ─────────────────────────────────────
 
 test('every metric-noun canonical is a real English metric noun', () => {

@@ -19,7 +19,7 @@ import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { findExperienceSections, headingText, boldLineText, toPlainText, normalizePandocLine, isExperienceHeading } from './lib/cv-markdown.mjs';
-import { metricNounIndex, isUnspacedScript } from './cv-lexicons.mjs';
+import { metricNounIndex, isUnspacedScript, CJK_COUNTER_EXCLUSIONS } from './cv-lexicons.mjs';
 
 // Two roots, because this gate compares user-layer files against a user-layer
 // config and previously resolved neither from the user's data root.
@@ -375,6 +375,11 @@ const FOREIGN_NOUNS = metricNounIndex();
 const FOREIGN_FORMS = [...FOREIGN_NOUNS.keys()];
 const UNSPACED_NOUNS = FOREIGN_FORMS.filter(isUnspacedScript);
 const escapeAlt = (list) => list.map(form => form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+const escapeUnspaced = (list) => list.map((form) => {
+  const escaped = form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const excl = CJK_COUNTER_EXCLUSIONS[form];
+  return excl ? `${escaped}(?![${excl}])` : escaped;
+});
 const SPACED_NOUN_ALT = [COUNT_NOUN_ALT, ...escapeAlt(FOREIGN_FORMS.filter(form => !isUnspacedScript(form)))].join('|');
 const MODIFIER_TOKEN = String.raw`[\p{L}][\p{L}\p{M}'’-]*\s+`;
 const CJK_CLASSIFIER = String.raw`\s*[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]{0,2}\s*`;
@@ -401,7 +406,7 @@ const COUNT_CLAIM_RE = new RegExp(
   //
   String.raw`(?<![A-Za-z]-)(?<![\p{L}\p{N}])(?!1C\b)(\d[\d,.]*(?:[kKmMbB]\b|\s+(?:${SPELLED_MAGNITUDE_ALT})\b)?)\s*\+?\s*` +
   String.raw`(?:${MODIFIER_TOKEN}){0,${MODIFIER_WINDOW}}?(?:[\p{L}\p{N}]+-)*(${SPACED_NOUN_ALT})(?![\p{L}\p{N}])` +
-  String.raw`|(?<!\p{N})(\d[\d,.]*)${CJK_CLASSIFIER}(${escapeAlt(UNSPACED_NOUNS).join('|')})`,
+  String.raw`|(?<!\p{N})(\d[\d,.]*)${CJK_CLASSIFIER}(${escapeUnspaced(UNSPACED_NOUNS).join('|')})`,
   'giu'
 );
 const NOUN_SYNONYMS = new Map([
@@ -3181,7 +3186,7 @@ function compactMagnitude(raw) {
 // spelling ("3-5年", "3至5年", "三到五年": neither end is a claim, so two
 // spellings of one range cannot disagree), and a number glued to a Latin
 // name ("Python3", "GPT-4").
-const ZH_MEASURES = '年(?![级代度])|个月|人(?![民工])|名|位(?!数)|个|次(?![方元])|倍|家|项(?!目)';
+const ZH_MEASURES = `年(?![级代度])|个月|人(?![${CJK_COUNTER_EXCLUSIONS.人}])|名(?![${CJK_COUNTER_EXCLUSIONS.名}])|位(?!数)|个|次(?![方元])|倍|家|项(?!目)`;
 const ZH_COUNT_RE = new RegExp(
   String.raw`(?<![A-Za-z0-9.,_/#+\-–—－~～第])(?<![\d一二两三四五六七八九十]\s?[至到]\s?)(\d[\d,]*(?:\.\d+)?)\s*[+多余]?\s*(?:(百万|千万|万|亿)\s*[+多余]?\s*)?(${ZH_MEASURES})?`,
   'gu',
@@ -3189,7 +3194,10 @@ const ZH_COUNT_RE = new RegExp(
 // "五年", "十余人", "二十名", "两倍": a spelled number before the measure words
 // a CV counts with. 一 is left alone, as "one" is in English ("一名工程师"), and
 // so are 个 and 次, which follow a numeral in ordinary words ("二次开发").
-const ZH_NUMERAL_RE = /(?<![第数几十百千万亿零〇一二两三四五六七八九\d.])([二两三四五六七八九]?十[一二三四五六七八九]?|[二两三四五六七八九])(?=\s*[多余]?\s*(?:年(?![级代度])|个月|人(?![民工])|名|倍))/gu;
+const ZH_NUMERAL_RE = new RegExp(
+  String.raw`(?<![第数几十百千万亿零〇一二两三四五六七八九\d.])([二两三四五六七八九]?十[一二三四五六七八九]?|[二两三四五六七八九])(?=\s*[多余]?\s*(?:年(?![级代度])|个月|人(?![${CJK_COUNTER_EXCLUSIONS.人}])|名(?![${CJK_COUNTER_EXCLUSIONS.名}])|倍))`,
+  'gu',
+);
 const ZH_NUMERAL_DIGITS = '一二三四五六七八九';
 
 function zhNumeralValue(raw) {
