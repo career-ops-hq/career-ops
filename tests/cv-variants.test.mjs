@@ -835,3 +835,9 @@ test('a sentence ending in a short ordinary word still splits (#6792)', () => {
   assert.deepEqual(attributionProblems(...variantOf(a, 'Reduced latency by 40% in the app. Cut costs by 30%')).map((x) => x.type), ['metric']);
   assert.deepEqual(attributionProblems(...variantOf(a, a)), []);
 });
+
+test('a leading modifier does not decide which verb governs a figure (#6792)', () => {
+  const a = 'Successfully increased throughput 30% and cut costs 40%';
+  assert.deepEqual(attributionProblems(...variantOf(a, 'Cut costs 40% and throughput 30%')).map((x) => x.type), ['metric']);
+  for (const v of [a, 'Cut costs 40% and increased throughput 30%']) assert.deepEqual(attributionProblems(...variantOf(a, v)), [], v);
+});
