@@ -325,6 +325,16 @@ ok('Jobicy: the leading number of /jobs/{id}-{slug} is the posting id', () => {
   assert.equal(aggregatorPostingId('https://jobicy.com/jobs/senior-ai-engineer'), null);
   assert.equal(aggregatorPostingId('https://jobicy.com/jobs/161691'), null);
 });
+ok('Built In city sites: the number ending /job/{slug}/{id} is the posting id', () => {
+  // providers/builtin.mjs reads the same trailing number as the job id.
+  for (const host of ['builtinnyc.com', 'builtinchicago.org', 'builtinseattle.com', 'builtincharlotte.com', 'builtinlondon.uk', 'builtinbristol.uk']) {
+    assert.deepEqual(aggregatorPostingId(`https://www.${host}/job/senior-engineer/4000001`), { domain: host, id: '4000001' }, host);
+  }
+  // Two requisitions at one title are two postings; a path without the id stays UNKNOWN.
+  assert.notEqual(aggregatorPostingId('https://www.builtinnyc.com/job/engineer/4000002').id, '4000001');
+  assert.equal(aggregatorPostingId('https://www.builtinnyc.com/jobs/dev-engineering'), null);
+  assert.equal(aggregatorPostingId('https://www.builtinnyc.com/job/engineer'), null);
+});
 ok('Wellfound: the leading number of /jobs/{id}-{slug} is the posting id', () => {
   // providers/wellfound.mjs builds every job URL this way from the listing id.
   assert.deepEqual(aggregatorPostingId('https://wellfound.com/jobs/4881145-qa-engineer'),

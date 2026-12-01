@@ -291,6 +291,13 @@ const AGGREGATOR_POSTING_ID = {
   // folds onto this domain. A native jobgether.com URL carries no such path and
   // stays UNKNOWN.
   'jobgether.com': (u) => /^\/jobgether\/([^/]+)/i.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  // Built In city sites: /job/{slug}/{id}, the trailing number providers/builtin.mjs
+  // reads as the job id. Without it two requisitions at one title read as UNKNOWN
+  // and could fold into one tracker row.
+  ...Object.fromEntries(
+    ['builtinchicago.org', 'builtinnyc.com', 'builtinseattle.com', 'builtincharlotte.com', 'builtinlondon.uk', 'builtinbristol.uk']
+      .map((d) => [d, (u) => /^\/job\/[^/]+\/(\d+)\/?$/.exec(u.pathname)?.[1] ?? null]),
+  ),
   // jobicy.com/jobs/{id}-{slug}: the leading number is the feed's job `id`. A
   // slug-only path carries no id and stays UNKNOWN.
   'jobicy.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
