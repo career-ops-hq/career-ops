@@ -18,6 +18,7 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
   // CLI support: claude only, and a clear message for any other configured CLI
   check(m.unsupportedSearchCli(undefined) === null && m.unsupportedSearchCli('claude') === null, 'no configured CLI, or claude, is supported');
   check(/CAREER_OPS_CLI=codex/.test(m.unsupportedSearchCli('codex') || ''), 'another configured CLI gets a message naming it', m.unsupportedSearchCli('codex'));
+  check(/CAREER_OPS_CLI=claude/.test(m.unsupportedSearchCli('codex') || '') && !/unset/i.test(m.unsupportedSearchCli('codex') || ''), 'the advice sets CAREER_OPS_CLI=claude for the run, since unsetting it falls back to the value remembered in .env', m.unsupportedSearchCli('codex'));
 
   // searchQueryTargets
   const targets = m.searchQueryTargets({
