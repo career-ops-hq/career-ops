@@ -35,7 +35,7 @@ import { cloudflareInterstitial } from './liveness-core.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { detectNonContentMarker } from './check-jd-archive.mjs';
+import { detectNonContentMarker, MIN_ARCHIVE_CHARS } from './check-jd-archive.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -56,6 +56,42 @@ const VALUE_FLAGS = ['--company', '--role', '--report'];
 // page IS essentially the wall, not when a real posting merely mentions one
 // nearby.
 const NON_CONTENT_PAGE_MAX_CHARS = 600;
+
+export async function postingPdfText(bytes, { expectedText = '', title = '', company = '' } = {}) {
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = getDocument({ data: new Uint8Array(bytes), useSystemFonts: true, isEvalSupported: false, verbosity: 0 });
+  try {
+    const pdf = await task.promise;
+    if (pdf.numPages > 50) throw new Error('refusing to archive: PDF exceeds 50 pages');
+    let text = '';
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+      text += content.items.map(item => 'str' in item ? item.str : '').join(' ') + '\n';
+      page.cleanup();
+      if (text.length > 300000) throw new Error('refusing to archive: PDF text exceeds the posting limit');
+    }
+    if (text.trim().length < MIN_ARCHIVE_CHARS) throw new Error('refusing to archive: PDF has insufficient readable posting text');
+    const marker = text.length <= NON_CONTENT_PAGE_MAX_CHARS ? detectNonContentMarker(text) : null;
+    if (marker) throw new Error(`refusing to archive: PDF ${marker.reason}`);
+    const normalize = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const extracted = normalize(text);
+    const rendered = normalize(expectedText);
+    for (const value of [title, company]) {
+      const wanted = normalize(value);
+      if (wanted && rendered.includes(wanted) && !extracted.includes(wanted)) {
+        throw new Error('refusing to archive: PDF lost the rendered job title or employer');
+      }
+    }
+    const expected = [...new Set((expectedText.toLowerCase().match(/\p{L}{5,}/gu) ?? []).slice(0, 150))];
+    if (expected.length && expected.filter(word => extracted.includes(normalize(word))).length / expected.length < 0.8) {
+      throw new Error('refusing to archive: PDF lost the rendered posting description');
+    }
+    return text.trim();
+  } finally {
+    await task.destroy();
+  }
+}
 
 // A Cloudflare interstitial is recognised by its title instead
 // (cloudflareInterstitial, liveness-core.mjs): a site-branded challenge body
@@ -414,6 +450,13 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     if (!bodyText.trim()) {
       throw new Error('refusing to archive: page has no visible text');
     }
+    const expectedRole = overrideRole || roleHint;
+    if (expectedRole) {
+      const normalize = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+      if (!normalize(bodyText).includes(normalize(expectedRole))) {
+        throw new Error('refusing to archive: rendered page does not contain the expected job title');
+      }
+    }
     const nonContentMarker = bodyText.length <= NON_CONTENT_PAGE_MAX_CHARS
       ? detectNonContentMarker(bodyText)
       : null;
@@ -446,12 +489,14 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
 
     mkdirSync(JDS_DIR, { recursive: true });
 
+    await page.emulateMedia({ media: 'screen' });
     const pdfBuffer = await page.pdf({
       format: 'a4',
       printBackground: true,
       margin: { top: '0.5in', right: '0.5in', bottom: '0.5in', left: '0.5in' },
       preferCSSPageSize: false,
     });
+    await postingPdfText(pdfBuffer, { expectedText: bodyText, title: h1Text || detected.role || '', company: detected.company || company });
 
     const baseFilename = captureFilename(company, role, url);
     let filename;
