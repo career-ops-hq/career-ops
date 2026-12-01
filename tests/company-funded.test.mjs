@@ -236,6 +236,20 @@ try {
     fail(`extended window excluded OldCo: ${JSON.stringify(extendedWindow.map((c) => c.company))}`);
   }
 
+  const monthEnd = mod.buildCandidates([{
+    source: 'techcrunch',
+    title: 'Acme raises $25M Series A',
+    url: 'https://techcrunch.com/acme',
+    observedDate: { value: '2026-03-01', precision: 'day', date: new Date('2026-03-01T00:00:00Z') },
+    text: 'Acme raises funding.',
+    categories: [],
+  }], { now: new Date('2026-05-31T00:00:00Z'), months: 3, limit: 10 });
+  if (monthEnd[0]?.company === 'Acme') {
+    pass('buildCandidates counts a 3-month window from May 31 back to Feb 28, not past March 1');
+  } else {
+    fail(`month-end window dropped a 2026-03-01 item: ${JSON.stringify(monthEnd)}`);
+  }
+
   const currentYearInferred = mod.buildCandidates([{
     source: 'hacker_news',
     title: 'Acme raises $25M Series A in 2026',
