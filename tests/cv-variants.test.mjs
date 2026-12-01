@@ -829,3 +829,9 @@ test('a short abbreviation full stop does not end a segment (#6792)', () => {
   assert.deepEqual(attributionProblems(...variantOf(a, 'Cut costs in the U.S. by 20% and latency by 30%')).map((x) => x.type), ['metric']);
   for (const v of [a, 'Cut costs in the U.S. by 30%']) assert.deepEqual(attributionProblems(...variantOf(a, v)), [], v);
 });
+
+test('a sentence ending in a short ordinary word still splits (#6792)', () => {
+  const a = 'Reduced latency by 30% in the app. Cut costs by 40%';
+  assert.deepEqual(attributionProblems(...variantOf(a, 'Reduced latency by 40% in the app. Cut costs by 30%')).map((x) => x.type), ['metric']);
+  assert.deepEqual(attributionProblems(...variantOf(a, a)), []);
+});
