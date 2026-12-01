@@ -930,3 +930,28 @@ test('a sentence appended after a company suffix is checked on its own (#6792)',
 test('dropping an -ed modifier is not a dropped governing verb (#6792)', () => {
   assert.deepEqual(attributionProblems(...variantOf('Distributed systems serving 12 clients', 'Systems serving 12 clients')), []);
 });
+
+// Review round 11 (#6792)
+test('a year after a temporal joiner stays with the figure before it, and years bind per figure (#6792)', () => {
+  const run = (a, v) => attributionProblems(...variantOf(a, v)).map((x) => x.type);
+  for (const v of ['Cut costs 30% following the 2022 migration', 'Cut costs 30% post 2022 migration']) assert.deepEqual(run('Cut costs 30% after the 2022 migration', v), [], v);
+  assert.deepEqual(run('Cut costs 30% after the 2022 migration', 'Cut costs 30% in 2022'), ['metric']);
+  assert.deepEqual(run('Cut costs 30% in 2021. Cut latency 20% in 2022', 'Cut costs 30% and latency 20% in 2022'), ['metric']);
+  assert.deepEqual(run('After the 2022 migration, saved $1m', 'Saved $1m in 2022'), ['metric']);
+  assert.deepEqual(run('In 2021, cut costs 30% and grew revenue 20%', 'In 2021 cut costs 30%'), []);
+});
+
+test('a company suffix ends the sentence in every check (#6792)', () => {
+  const run = (a, v) => attributionProblems(...variantOf(a, v)).map((x) => x.type);
+  for (const [a, v] of [['Cut costs 30% at Acme Corp. In 2022 grew revenue 20%', 'Cut costs 30% in 2022'], ['Cut costs 30% at Acme Ltd. Grew revenue 20% in 2022', 'Cut costs 30% in 2022']]) assert.deepEqual(run(a, v), ['metric'], v);
+  for (const [a, v] of [['Built billing tools for Acme Inc. Reduced latency 30%', 'Reduced latency 30%'], ['Built tools for Acme Co. Cut costs 30%', 'Cut costs 30%'],
+    ['Cut costs 30% at Acme Inc. Grew revenue 20%', 'Grew revenue 20% and cut costs 30% at Acme Inc.'], ['Worked at Acme Inc. Delivered 3 products', 'Worked at Acme Inc. Delivered 3 products']]) assert.deepEqual(run(a, v), [], v);
+  const cv = twoJobs('Worked at Acme Inc. Delivered 3 products', 'Delivered 3 products');
+  assert.deepEqual(attributionProblems(cv, cv), []);
+});
+
+test('cut and reduced are one verb group in a moved-verb check (#6792)', () => {
+  const run = (a, v) => attributionProblems(...variantOf(a, v)).map((x) => x.type);
+  assert.deepEqual(run('Reduced latency 30% and cut costs 40%', 'Reduced latency 30% and costs 40%'), []);
+  assert.deepEqual(run('Increased latency 30% and cut costs 40%', 'Increased latency 30% and costs 40%'), ['metric']);
+});
