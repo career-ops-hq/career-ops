@@ -849,9 +849,23 @@ if (isMain) {
   // `--min-reports --summary` read '--summary' as the count, parseInt gave NaN
   // and the aggregate branch silently fell back to 5 — a gap map for a threshold
   // nobody asked for, at exit 0. `--url-text --help` printed usage and exited 0
-  // before the "provide a valid URL" check below could run (#2961). The
-  // non-numeric fallback (`--min-reports abc` → 5) is separate behaviour and is
-  // deliberately left alone here.
+  // before the "provide a valid URL" check below could run (#2961).
+  //
+  // A given --min-reports must be a positive integer. parseInt read
+  // `--min-reports abc`, `0`, `-1` and `""` as the default of 5, and `2x` as 2,
+  // so a typo gave a gap map for a threshold nobody asked for, at exit 0.
+  // Checked before validateFlags, which exits 0 on --help, so
+  // `--min-reports "" --help` fails as `--min-reports= --help` does.
+  // A swallowed flag (`--min-reports --summary`) is left to requireOperand.
+  const minReportsArg = flagValue(args, '--min-reports');
+  if (typeof minReportsArg === 'string' && minReportsArg.trim() === '') {
+    console.error('Error: --min-reports requires a value');
+    process.exit(1);
+  }
+  if (typeof minReportsArg === 'string' && !minReportsArg.startsWith('--') && !/^[1-9]\d*$/.test(minReportsArg)) {
+    console.error(`Error: --min-reports must be a positive integer, got ${JSON.stringify(minReportsArg)}`);
+    process.exit(1);
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
   if (args.includes('--self-test')) runSelfTest();
 
@@ -996,11 +1010,8 @@ if (isMain) {
   } else {
     // ====== ORIGINAL AGGREGATE MODE PIPELINE ======
     const minReportsRaw = flagValue(args, '--min-reports');
-    const MIN_REPORTS = (() => {
-      if (minReportsRaw === undefined) return 5;
-      const n = parseInt(minReportsRaw, 10);
-      return Number.isNaN(n) || n < 1 ? 5 : n;
-    })();
+    // Validated as a positive integer at the top of the CLI.
+    const MIN_REPORTS = minReportsRaw === undefined ? 5 : Number(minReportsRaw);
 
     const result = analyze(MIN_REPORTS);
     if (args.includes('--summary')) {
