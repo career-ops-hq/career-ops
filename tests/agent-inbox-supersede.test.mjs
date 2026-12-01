@@ -110,6 +110,17 @@ console.log('5. --supersede needs a prefix');
   check('--supersede with no request text still fails', noText.status === 1, `status=${noText.status}`);
 }
 
+console.log('5b. the prefix is literal, a trailing space is kept');
+{
+  const inbox = newInbox();
+  run(inbox, ['add', 'digest:x']);
+  run(inbox, ['add', 'digest: old']);
+  run(inbox, ['add', 'digest: new', '--supersede', 'digest: ']);
+  const md = readFileSync(inbox, 'utf8');
+  check('digest:x does not match the prefix "digest: " and stays pending', /^- \[ \].*digest:x$/m.test(md), md);
+  check('digest: old is resolved', /^- \[x\].*digest: old → result: superseded/m.test(md), md);
+}
+
 console.log('6. the rewrite holds the queue lock and loses nothing');
 {
   const inbox = newInbox();

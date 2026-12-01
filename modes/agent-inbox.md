@@ -3,7 +3,8 @@
 A durable bridge between *looking at* the pipeline and *acting on* it. career-ops
 runs from an AI session, but there's no place to drop a request when you're not
 in one. The agent inbox is that place: an append-only checklist
-(`data/agent-inbox.md`) that any tool — this CLI, a dashboard button, a cron job,
+(`data/agent-inbox.md`; the one exception is `add --supersede`, which can tick
+existing pending items) that any tool — this CLI, a dashboard button, a cron job,
 or you by hand — can append to, and that the agent drains at the start of a
 session.
 
