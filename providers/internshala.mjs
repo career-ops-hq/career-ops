@@ -152,7 +152,7 @@ export function parseSalaryText(text) {
  *
  * @param {string} card
  * @param {string} pageUrl
- * @returns {null | {id: string, listingIdentity?: string, title: string,
+ * @returns {null | {id: string, listingIdentity?: {ats_provider: string, board_slug: string, posting_id: string}, title: string,
  *   company: string, location: string, locations: string[], salary?: object,
  *   url: string}}
  */
@@ -162,14 +162,14 @@ export function parseCard(card, pageUrl) {
 
   const title = decodeEntities(
     (card.match(/class="job-internship-name">\s*<a[^>]*>(.*?)<\/a>/s)?.[1] ?? '')
-      .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
-  );
+      .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '),
+  ).trim();
   if (!title) return null;
 
   const company = decodeEntities(
     (card.match(/class="company-name">\s*(.*?)\s*<\/p>/s)?.[1] ?? '')
-      .replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim(),
-  );
+      .replace(/<[^>]+>/g, '').replace(/\s+/g, ' '),
+  ).trim();
   if (!company) return null; // a job row without an employer is not usable
 
   const locationBlock = card.match(/class="row-1-item\s+locations">(.*?)<\/p>/s)?.[1] ?? '';
@@ -187,7 +187,9 @@ export function parseCard(card, pageUrl) {
 
   const id = href.match(/(\d{6,})$/)?.[1] ?? '';
   const internshipId = card.match(/internshipId="(\d+)"/)?.[1];
-  const listingIdentity = internshipId ? `internshala:${internshipId}` : undefined;
+  const listingIdentity = internshipId
+    ? { ats_provider: 'internshala', board_slug: 'jobs', posting_id: internshipId }
+    : undefined;
 
   const row = {
     id: coerceId(id) ?? '',

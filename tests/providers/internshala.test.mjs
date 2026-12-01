@@ -125,9 +125,9 @@ try {
   } else {
     fail(`parseCard url is ${JSON.stringify(row?.url)}`);
   }
-  // listingIdentity comes from the card's internshipId attribute.
-  if (row && row.listingIdentity === 'internshala:3339731') {
-    pass('parseCard sets listingIdentity from the internshipId attribute');
+  // listingIdentity comes from the card's internshipId attribute (object shape).
+  if (row && row.listingIdentity?.ats_provider === 'internshala' && row.listingIdentity?.posting_id === '3339731' && row.listingIdentity?.board_slug === 'jobs') {
+    pass('parseCard sets listingIdentity object from the internshipId attribute');
   } else {
     fail(`parseCard listingIdentity is ${JSON.stringify(row?.listingIdentity)}`);
   }
