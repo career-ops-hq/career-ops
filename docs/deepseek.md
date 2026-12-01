@@ -1,42 +1,50 @@
-# Deepseek — 运行手册与示例
+# Running career-ops with DeepSeek Harness (`dsh`)
 
-目标
-- 说明如何在本仓库中部署与使用 Deepseek Skill，包含环境变量配置、示例调用、演示脚本与 CI 注意事项。
+This guide covers using `career-ops` with [DeepSeek Harness (`dsh`)](https://github.com/deepseek-ai/deepseek-harness) ([documentation](https://deepseek-harness.github.io/deepseek-harness/)).
 
-先决条件
-- 已拥有 Deepseek 账号与 API key（DEEPSEEK_API_KEY）。
-- 可选：配置 DEEPSEEK_ENDPOINT（自托管或区域化 Endpoint）。
+`dsh` needs no wrapper file or `.deepseek/` folder: it loads `AGENTS.md` from the project root via `@deepseek-ai/dsh-agent-instructions` and discovers `.agents/skills/career-ops/SKILL.md` natively via `@deepseek-ai/dsh-skill-filesystem`.
 
-配置（在 GitHub Actions / 环境中）
-- 在仓库 Settings → Secrets 中添加：
-  - DEEPSEEK_API_KEY: <你的 key>
-  - DEEPSEEK_ENDPOINT: <如需>
+## What you need
 
-快速示例（Python）
-- 安装依赖（示例）
-  pip install requests
+- Node.js installed
+- A [DeepSeek API key](https://platform.deepseek.com/)
+- This repository cloned locally (`npm install` completed)
 
-- 示例请求（伪代码）
-  import os, requests
-  key = os.getenv("DEEPSEEK_API_KEY")
-  endpoint = os.getenv("DEEPSEEK_ENDPOINT", "https://api.deepseek.example")
-  resp = requests.post(f"{endpoint}/search", json={
-    "query": "负载均衡",
-    "top_k": 5
-  }, headers={"Authorization": f"Bearer {key}"})
-  print(resp.json())
+## Step 1 — Start `dsh` in the repository root
 
-CI / 索引更新建议
-- 当 docs/ 或 src/ 目录发生变更时触发索引更新（增量索引）。
-- 提供一个 GitHub Action 工作流模板（可选）用于重建或刷新索引。
+```bash
+cd career-ops
+npx @deepseek-ai/dsh web
+```
 
-安全与成本
-- 将 API key 存为 Secrets，限制仓库协作者访问。
-- 监控查询量以避免超支。
+This starts the Web UI at `http://127.0.0.1:3080` by default and opens it in your browser (pass `--no-open` to skip opening the browser).
 
-常见问题
-- “结果不准确” → 调整 chunk 大小、embedding 模型或增加上下文窗口。
-- “响应慢” → 检查网络、模型选择、并发限流设置。
+## Step 2 — Configure a model and select the workspace
 
-附：联系与维护人
-- 作者 / 维护者: changekk1 
+1. Open **Settings → Models**, enter your DeepSeek API key, and save it.
+2. Click **Choose workspace**, add the `career-ops` directory where you started `dsh`, and select it.
+
+## Step 3 — Ask for what you want
+
+Once the workspace is selected, ask in plain language — `dsh` discovers the `career-ops` skill from `.agents/skills` (`.agents/skills/career-ops/SKILL.md`):
+
+| You say | What happens |
+| --- | --- |
+| `"evaluate this posting: <link>"` | Full A–H evaluation against `cv.md`, written to `reports/`, plus a row in `data/applications.md` |
+| `"run career-ops scan mode"` | Runs the zero-token portal scanner (needs `portals.yml` to exist) |
+| `"run career-ops pdf mode for the latest evaluated role"` | Tailors a CV and generates a PDF in `output/` |
+| `"run career-ops tracker mode"` | Summarizes current application statuses |
+
+## Headless one-shot runs
+
+For a single non-interactive session that prints the final answer and exits:
+
+```bash
+cd career-ops
+npx @deepseek-ai/dsh --profile headless "Run the career-ops tracker mode and summarize current statuses."
+```
+
+## Notes
+
+- **Approvals:** In the Web UI, `dsh` asks before operations that require approval under the active permission policy.
+- **Batch runner:** `batch/batch-runner.sh` does not support `dsh`.
