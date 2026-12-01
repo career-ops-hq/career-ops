@@ -810,3 +810,9 @@ test('a sentence boundary bounds a figure outcome, decimals stay whole (#6792)',
   const d = 'Cut build time 2.5x. Saved $1.2m';
   assert.deepEqual(attributionProblems(...variantOf(d, d)), []);
 });
+
+test('a clause that drops the verb governing its figure cannot take another (#6792)', () => {
+  const a = 'Increased latency 30% and cut costs 40%';
+  assert.deepEqual(attributionProblems(...variantOf(a, 'Cut costs 40% and latency 30%')).map((x) => x.type), ['metric']);
+  for (const v of [a, 'Cut costs 40% and increased latency 30%', 'Increased latency 30%', 'Cut costs 40%']) assert.deepEqual(attributionProblems(...variantOf(a, v)), [], v);
+});
