@@ -425,10 +425,14 @@ export function PipelineView({
     () => listedRows(visibleApplications, hiddenRows, "ALL", showHidden).filter(matchesFilters).length,
     [visibleApplications, hiddenRows, showHidden, matchesFilters],
   );
+  const hiddenMatches = useMemo(
+    () => (showHidden ? 0 : listedRows(visibleApplications, hiddenRows, "ALL", true).filter(matchesFilters).length - matchesInAll),
+    [visibleApplications, hiddenRows, showHidden, matchesFilters, matchesInAll],
+  );
   const emptyState =
     filtered.length > 0
       ? null
-      : trackerEmptyState({ tabLabel, query, minScore: minFilter, matchesInAll });
+      : trackerEmptyState({ tabLabel, query, minScore: minFilter, matchesInAll, hiddenMatches });
   const searchInput = useRef<HTMLInputElement>(null);
 
   function clearSearch() {
@@ -443,6 +447,7 @@ export function PipelineView({
       query,
       minFilter,
       showAll: () => setParams({ tab: "ALL" }),
+      showHidden: () => setParams({ tab: "ALL", closed: "1" }),
       clearSearch,
       clearMin: () => setParams({ min: null }),
     });
@@ -1235,6 +1240,7 @@ function emptyStateView(
     query: string;
     minFilter: number | null;
     showAll: () => void;
+    showHidden: () => void;
     clearSearch: () => void;
     clearMin: () => void;
   },
@@ -1242,6 +1248,7 @@ function emptyStateView(
   const copy = trackerEmptyPresentation(state, { tabLabel: ctx.tabLabel, query: ctx.query, minScore: ctx.minFilter });
   const run = {
     "show-all": ctx.showAll,
+    "show-hidden": ctx.showHidden,
     "clear-search": ctx.clearSearch,
     "clear-min": ctx.clearMin,
   };
