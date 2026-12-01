@@ -46,6 +46,7 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { assertGoogleRequestAllowed } from './lib/llm-outbound.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
+import { TokenAccumulator, formatBreakdown, normalizeGeminiUsage } from './utils/token-tracker.mjs';
 
 // The Google SDK issues its own global fetch; this ambient install covers it.
 // The explicit gate at evaluateWithRetry() is the primary layer.
@@ -141,13 +142,18 @@ export function parseLegitimacy(raw) {
 }
 
 
-function spendTierToModel(tier) {
+// From 2026-12-01 Google routes gemini-2.5-flash to gemini-3.5-flash-lite and
+// gemini-2.5-pro to gemini-3.8-flash, billed at the new model's rates, so the
+// old ids printed one model and ran another. standard is gemini-eval.mjs's
+// default; premium is the replacement the deprecations page names for 2.5 Pro.
+// gemini-2.5-flash-lite is not deprecated.
+export function spendTierToModel(tier) {
   switch (tier) {
     case 'economy': return 'gemini-2.5-flash-lite';
-    case 'premium': return 'gemini-2.5-pro';
+    case 'premium': return 'gemini-3.8-flash';
     case 'standard':
     default:
-      return 'gemini-2.5-flash';
+      return 'gemini-3.6-flash';
   }
 }
 
@@ -402,7 +408,12 @@ async function scrapeUrl(browser, url) {
   }
 }
 
-async function evaluateWithRetry(jdText, retries = 5) {
+// Token usage of every Gemini call in the run, printed when the batch ends.
+export const usageTracker = new TokenAccumulator();
+usageTracker.recordZeroToken('scan');
+usageTracker.recordZeroToken('pdf payload');
+
+export async function evaluateWithRetry(jdText, retries = 5, generate = (parts) => model.generateContent(parts), tracker = usageTracker) {
   if (typeof retries !== 'number' || isNaN(retries) || retries < 1) retries = 1;
   let attempt = 0;
   let delay = 5000;
@@ -417,10 +428,11 @@ async function evaluateWithRetry(jdText, retries = 5) {
         systemInstruction: systemPromptTemplate,
         turns: [userTurn],
       });
-      const result = await model.generateContent([
+      const result = await generate([
         { text: systemPromptTemplate },
         { text: userTurn },
       ]);
+      tracker.record('evaluation', normalizeGeminiUsage(result.response.usageMetadata));
       return result.response.text();
     } catch (err) {
       attempt++;
@@ -634,6 +646,7 @@ async function main() {
   });
 
   await browser.close();
+  console.log(formatBreakdown(usageTracker, modelName, 'gemini'));
 
   // Rewrite pipeline.md inline
   await finishPipelineBatch(PATHS.pipeline, pipelineLines, results);
