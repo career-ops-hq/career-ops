@@ -147,3 +147,11 @@ test('a variant run reads the data root cv.md, not one in the working directory 
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /No title drift/);
 });
+
+test('a variant entry with no {company, dates} match in cv.md fails and is named (#6792)', () => {
+  const added = `${CV}\n### Brand New Co -- Remote\n\n**Founder**\n2024-Present\n\n- Founded the company\n`;
+  const r = run(['--variant', 'a', '--summary'], { 'a.md': added });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /❌ Not in cv\.md: Brand New Co \(2024-Present\)/);
+  assert.equal(run(['--variant', 'a', '--summary'], { 'a.md': CV }).status, 0);
+});
