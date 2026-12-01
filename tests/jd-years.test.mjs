@@ -69,6 +69,9 @@ const PARSE_CASES = [
   ['7+ years of experience (10+ preferred)', 'stated', 7, true, '7+'],
   ['7+ years of experience (Preferred 10+)', 'stated', 7, true, '7+'],
   ['7+ years of experience (Required 10+)', 'stated', 7, true, '7+'],
+  ['7+ years of experience (With 10+ preferred)', 'stated', 7, true, '7+'],
+  ['7+ years of experience (Ideally 10+)', 'stated', 7, true, '7+'],
+  ['7+ years of experience (And 10+ preferred)', 'stated', 7, true, '7+'],
   ['Requirements:\n- 5+ years of experience in finance (8+ is a plus)', 'stated', 5, true, '5+'],
   ['5 years of experience (preferred)', 'preferred-only', null, false, 'pref 5+'],
   // A digit that is not a years figure ("Python 3") keeps the cue around it
