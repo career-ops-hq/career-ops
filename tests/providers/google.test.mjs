@@ -709,6 +709,31 @@ try {
       ? pass('parseFeed honours a lower minJobs for unit use')
       : fail('parseFeed minJobs');
 
+    // Malformed nesting must not pair one posting's id with another's title.
+    const nested = wrap([feedJob({ id: '5', title: 'Five' })]).replace('</jobs>',
+      '<job><jobid>999</jobid><job><jobid>111</jobid><title>Engineer</title></job></jobs>');
+    let nestErr = null;
+    try { parseFeed(nested, { minJobs: 1 }); } catch (e) { nestErr = e; }
+    nestErr && /malformed feed/.test(nestErr.message)
+      ? pass('feed with a missing </job> throws instead of mixing two postings')
+      : fail(`feed nesting: ${nestErr?.message}`);
+    let extraClose = null;
+    try { parseFeed(wrap([feedJob({ id: '5', title: 'Five' }), '</job>']), { minJobs: 1 }); } catch (e) { extraClose = e; }
+    extraClose && /malformed feed/.test(extraClose.message)
+      ? pass('feed with a stray </job> throws')
+      : fail(`feed stray close: ${extraClose?.message}`);
+    // The same break inside an otherwise full-size feed passes the 1000-posting floor, so only the nesting check can catch it.
+    await guard(feedXml.replace('</jobs>', '<job><jobid>999</jobid><job><jobid>111</jobid><title>Engineer</title></job></jobs>'),
+      /malformed feed/, 'a missing </job> in a full-size feed is caught by the nesting check, not the floor');
+
+    // Rows carry the posting identity, the id kept as a string (ids exceed 2^53).
+    const bigId = '133119160782594758';
+    const idJobs = await provider.fetch(FEED_ENTRY, recordingCtx(() => wrap([feedJob({ id: bigId, title: 'Big' }), ...filler])).ctx);
+    JSON.stringify(idJobs[0]?.listingIdentity) === JSON.stringify({ ats_provider: 'google', board_slug: 'google', posting_id: bigId })
+      && idJobs[0].externalId === bigId
+      ? pass('feed rows carry listingIdentity with the string posting id, and keep externalId')
+      : fail(`feed listingIdentity: ${JSON.stringify(idJobs[0])}`);
+
     // Probe and failure: one request, rejection propagates unwrapped.
     const probe = recordingCtx(() => feedXml);
     await provider.fetch(FEED_ENTRY, { ...probe.ctx, maxPages: 1 });

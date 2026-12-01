@@ -333,9 +333,18 @@ export function parseFeed(xml, { minJobs = FEED_MIN_JOBS } = {}) {
   const body = String(xml ?? '');
   if (!/<jobs[\s>]/.test(body.slice(0, 2000))) throw new Error('google: response is not the jobs feed (no <jobs> root)');
   if (!/<\/jobs>\s*$/.test(body)) throw new Error('google: feed truncated (no closing </jobs>)');
+  // Every <job> must close before the next opens. A lazy match over a feed with a
+  // missing </job> would run into the next posting and pair one posting's id with
+  // another's title, and the sanity floor would not notice.
+  const opens = body.match(/<job>/g)?.length ?? 0;
+  const closes = body.match(/<\/job>/g)?.length ?? 0;
+  if (opens !== closes) {
+    throw new Error(`google: malformed feed — ${opens} <job> opening tag(s) but ${closes} closing tag(s)`);
+  }
   const out = [];
   for (const m of body.matchAll(/<job>([\s\S]*?)<\/job>/g)) {
     const block = m[1];
+    if (block.includes('<job>')) throw new Error('google: malformed feed — a <job> opens before the previous one closes');
     const jobId = feedTag(block, 'jobid').trim();
     const title = feedText(feedTag(block, 'title'));
     if (!/^\d+$/.test(jobId) || !title) continue;
@@ -379,6 +388,9 @@ async function fetchFeed(entry, ctx) {
       ...(r.postedAt !== undefined ? { postedAt: r.postedAt } : {}),
       ...(r.description ? { description: r.description } : {}),
       ...(coerceId(r.jobId) ? { externalId: /** @type {string} */ (coerceId(r.jobId)) } : {}),
+      // jobid is the feed's own posting id (digits only, checked in parseFeed; the
+      // ids exceed 2^53, so it stays a string). One fixed board, so the slug is the provider id.
+      listingIdentity: { ats_provider: 'google', board_slug: 'google', posting_id: r.jobId },
     }));
 }
 
