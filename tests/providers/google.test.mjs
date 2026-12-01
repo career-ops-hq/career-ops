@@ -613,6 +613,112 @@ try {
       : fail(`google full_board postedAt: ${JSON.stringify(jobs)}`);
   }
 
+  // ── feed mode (#8160): one GET of the public jobs/feed.xml ──
+  {
+    const { parseFeed, feedMatchesLocation } = mod;
+    const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const feedJob = ({ id, title, employer = 'Google', published = '2026-11-20T08:00:00.000Z', html = '<p>Role</p>', places = [['Austin', 'TX', 'USA']] }) =>
+      `<job><published>${published}</published><jobid>${id}</jobid><title>${title}</title><description>${esc(html)}</description>`
+      + `<url>https://careers.google.com/jobs/results/${id}-x/</url><employer>${employer}</employer>`
+      + `<locations>${places.map(([c, s, k]) => `<location><city>${c}</city>${s ? `<state>${s}</state>` : '<state/>'}<country>${k}</country></location>`).join('')}</locations></job>`;
+    const wrap = (jobs) => `<?xml version="1.0" encoding="UTF-8"?><jobs><updated>2026-11-30T00:00:00Z</updated>${jobs.join('')}</jobs>`;
+    // The fetch path enforces the 1000-posting floor, so pad with filler postings.
+    const filler = Array.from({ length: 1000 }, (_, i) => feedJob({ id: String(1000 + i), title: `Filler ${i}`, places: [['Tokyo', '', 'Japan']] }));
+    const FEED_ENTRY = { name: 'Google', google: { feed: true, location: 'United States' } };
+    const feedXml = wrap([
+      feedJob({ id: '111', title: 'Staff Engineer, T&amp;amp;I Systems, YouTube', employer: 'YouTube', html: '<h3>Minimum qualifications:</h3><ul><li>8 years of experience.</li></ul>&nbsp;Salary &lt; 200k', places: [['Austin', 'TX', 'USA'], ['London', '', 'UK']] }),
+      feedJob({ id: '222', title: 'Researcher', employer: 'DeepMind', places: [['London', '', 'UK']] }),
+      feedJob({ id: '333', title: 'Analyst', published: 'not-a-date', html: '', places: [['Remote', '', 'USA']] }),
+      '<job><jobid>abc</jobid><title>Bad id</title></job>',
+      '<job><jobid>444</jobid><title></title></job>',
+      ...filler,
+    ]);
+    const { ctx, calls } = recordingCtx(() => feedXml);
+    const jobs = await provider.fetch(FEED_ENTRY, ctx);
+
+    calls.length === 1 && calls[0].url === 'https://www.google.com/about/careers/applications/jobs/feed.xml' && calls[0].opts?.redirect === 'error'
+      ? pass('feed mode makes one GET of feed.xml with redirect:"error"')
+      : fail(`feed requests: ${JSON.stringify(calls.map((c) => [c.url, c.opts]))}`);
+    calls[0]?.opts?.maxBytes > 10 * 1024 * 1024
+      ? pass('feed mode raises maxBytes above the 10 MB default (the feed is ~17 MB)')
+      : fail(`feed maxBytes: ${calls[0]?.opts?.maxBytes}`);
+    jobs.map((j) => j.externalId).join(',') === '111,333'
+      ? pass('feed mode filters by location client-side (United States = the feed\'s "USA") and skips malformed rows')
+      : fail(`feed ids: ${jobs.map((j) => j.externalId)}`);
+    const a = jobs[0];
+    a?.url === 'https://www.google.com/about/careers/applications/jobs/results/111' && a.company === 'YouTube'
+      ? pass('feed rows use the canonical id-only URL and the employer as company')
+      : fail(`feed row: ${JSON.stringify(a)}`);
+    a?.title === 'Staff Engineer, T&I Systems, YouTube'
+      ? pass('feed titles are decoded through the double escaping')
+      : fail(`feed title: ${a?.title}`);
+    a?.postedAt === Date.parse('2026-11-20T08:00:00.000Z')
+      && a.location === 'Austin, TX, USA; London, UK'
+      && JSON.stringify(a.locations) === JSON.stringify(['Austin, TX, USA', 'London, UK'])
+      ? pass('feed rows carry postedAt and the structured locations')
+      : fail(`feed date/locations: ${JSON.stringify(a)}`);
+    /8 years of experience/.test(a?.description ?? '') && !/<[a-z]/i.test(a?.description ?? '') && /Salary < 200k/.test(a?.description ?? '')
+      ? pass('feed rows carry the description as plain text (tags stripped, entities decoded)')
+      : fail(`feed description: ${JSON.stringify(a?.description)}`);
+    const noDate = jobs.find((j) => j.externalId === '333');
+    noDate && !('postedAt' in noDate) && !('description' in noDate)
+      ? pass('feed row with an unparsable date or empty description omits those keys')
+      : fail(`feed sparse row: ${JSON.stringify(noDate)}`);
+    jobs.length === 2 && !jobs.some((j) => j.company === 'Google DeepMind')
+      ? pass('feed mode leaves out postings outside the location')
+      : fail('feed location leak');
+
+    // location: other places; an unset location is the provider's "United States" default.
+    const uk = await provider.fetch({ name: 'Google', google: { feed: true, location: 'United Kingdom' } }, recordingCtx(() => feedXml).ctx);
+    uk.map((j) => j.externalId).join(',') === '111,222'
+      ? pass('feed location aliases United Kingdom to the feed\'s "UK"')
+      : fail(`feed uk: ${uk.map((j) => j.externalId)}`);
+    uk.find((j) => j.externalId === '222')?.company === 'Google DeepMind'
+      ? pass('feed names the DeepMind employer "Google DeepMind"')
+      : fail('feed DeepMind company');
+    const dflt = await provider.fetch({ name: 'Google', google: { feed: true } }, recordingCtx(() => feedXml).ctx);
+    dflt.map((j) => j.externalId).join(',') === '111,333'
+      ? pass('feed with no location uses the provider default, United States')
+      : fail(`feed default location: ${dflt.map((j) => j.externalId)}`);
+    feedMatchesLocation([{ city: 'Austin', state: 'TX', country: 'USA' }], 'Austin')
+      && feedMatchesLocation([{ city: 'Austin', state: 'TX', country: 'USA' }], 'tx')
+      && feedMatchesLocation([{ city: 'Austin', state: 'TX', country: 'USA' }], 'Austin, TX, USA')
+      && !feedMatchesLocation([{ city: 'Austin', state: 'TX', country: 'USA' }], 'Canada')
+      && !feedMatchesLocation([], 'United States')
+      ? pass('feedMatchesLocation matches country, state, city and the full line')
+      : fail('feedMatchesLocation wrong');
+
+    // feed wins over full_board and queries.
+    const both = recordingCtx(() => feedXml);
+    await provider.fetch({ name: 'Google', google: { feed: true, full_board: true, queries: ['x'] } }, both.ctx);
+    both.calls.length === 1 && both.calls[0].url.endsWith('/feed.xml')
+      ? pass('feed: true takes precedence over full_board and queries')
+      : fail(`feed precedence: ${both.calls.map((c) => c.url)}`);
+
+    // Fail loudly, never a silent empty board.
+    const guard = async (xml, re, label) => {
+      let thrown = null;
+      try { await provider.fetch(FEED_ENTRY, recordingCtx(() => xml).ctx); } catch (e) { thrown = e; }
+      thrown && re.test(thrown.message) ? pass(label) : fail(`${label}: got ${thrown?.message}`);
+    };
+    await guard('<!doctype html><html><body>consent</body></html>', /no <jobs> root/, 'feed that is not the jobs feed throws');
+    await guard(feedXml.replace(/<\/jobs>\s*$/, ''), /truncated/, 'feed with no closing </jobs> throws');
+    await guard(wrap(filler.slice(0, 5)), /parsed 5 jobs.*expected at least 1000/, 'feed below the sanity floor throws');
+    await guard('<jobs></jobs>', /parsed 0 jobs/, 'an empty <jobs> feed throws, not []');
+    parseFeed(wrap([feedJob({ id: '1', title: 'One' })]), { minJobs: 1 }).length === 1
+      ? pass('parseFeed honours a lower minJobs for unit use')
+      : fail('parseFeed minJobs');
+
+    // Probe and failure: one request, rejection propagates unwrapped.
+    const probe = recordingCtx(() => feedXml);
+    await provider.fetch(FEED_ENTRY, { ...probe.ctx, maxPages: 1 });
+    probe.calls.length === 1 ? pass('feed under ctx.maxPages makes one request') : fail(`feed probe: ${probe.calls.length}`);
+    const boom = Object.assign(new Error('Service Unavailable'), { status: 503 });
+    let thrown = null;
+    try { await provider.fetch(FEED_ENTRY, { ...recordingCtx(() => { throw boom; }).ctx, maxPages: 1 }); } catch (e) { thrown = e; }
+    thrown === boom ? pass('feed propagates a fetch rejection unwrapped') : fail(`feed rejection: ${thrown?.message}`);
+  }
+
 } catch (e) {
   fail(`google provider tests crashed: ${e.message}`);
 }
