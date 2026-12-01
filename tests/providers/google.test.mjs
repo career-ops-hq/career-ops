@@ -734,6 +734,16 @@ try {
       ? pass('feed rows carry listingIdentity with the string posting id, and keep externalId')
       : fail(`feed listingIdentity: ${JSON.stringify(idJobs[0])}`);
 
+    // A padded jobid keeps the row (URL dedup) but never gets a posting identity.
+    const padded = await provider.fetch(FEED_ENTRY, recordingCtx(() => wrap([
+      feedJob({ id: `  ${bigId}  `, title: 'Padded' }), feedJob({ id: '777', title: 'Clean' }), ...filler])).ctx);
+    const pRow = padded.find((j) => j.title === 'Padded');
+    const cRow = padded.find((j) => j.title === 'Clean');
+    pRow && pRow.url.endsWith(`/results/${bigId}`) && !('listingIdentity' in pRow)
+      && cRow?.listingIdentity?.posting_id === '777'
+      ? pass('a padded jobid keeps its row and URL but gets no listingIdentity; a clean id still does')
+      : fail(`padded identity: ${JSON.stringify([pRow, cRow])}`);
+
     // Probe and failure: one request, rejection propagates unwrapped.
     const probe = recordingCtx(() => feedXml);
     await provider.fetch(FEED_ENTRY, { ...probe.ctx, maxPages: 1 });

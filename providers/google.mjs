@@ -327,7 +327,7 @@ export function feedMatchesLocation(places, location) {
  *
  * @param {string} xml
  * @param {{minJobs?: number}} [opts]
- * @returns {{jobId: string, title: string, url: string, company: string, location: string, locations: string[], postedAt?: number, description: string, places: {city: string, state: string, country: string}[]}[]}
+ * @returns {{jobId: string, identityId?: string, title: string, url: string, company: string, location: string, locations: string[], postedAt?: number, description: string, places: {city: string, state: string, country: string}[]}[]}
  */
 export function parseFeed(xml, { minJobs = FEED_MIN_JOBS } = {}) {
   const body = String(xml ?? '');
@@ -345,7 +345,8 @@ export function parseFeed(xml, { minJobs = FEED_MIN_JOBS } = {}) {
   for (const m of body.matchAll(/<job>([\s\S]*?)<\/job>/g)) {
     const block = m[1];
     if (block.includes('<job>')) throw new Error('google: malformed feed — a <job> opens before the previous one closes');
-    const jobId = feedTag(block, 'jobid').trim();
+    const rawJobId = feedTag(block, 'jobid');
+    const jobId = rawJobId.trim();
     const title = feedText(feedTag(block, 'title'));
     if (!/^\d+$/.test(jobId) || !title) continue;
     const employer = feedText(feedTag(block, 'employer'));
@@ -354,6 +355,9 @@ export function parseFeed(xml, { minJobs = FEED_MIN_JOBS } = {}) {
     const posted = Date.parse(feedTag(block, 'published').trim());
     out.push({
       jobId,
+      // The row is read from the trimmed id, but a posting identity is never built
+      // from a changed value: a padded id leaves it off and the row falls back to URL dedup.
+      identityId: rawJobId === jobId ? jobId : undefined,
       title,
       url: `${BASE}${jobId}`,
       company: FEED_COMPANY[employer.toLowerCase()] || employer || 'Google',
@@ -390,7 +394,7 @@ async function fetchFeed(entry, ctx) {
       ...(coerceId(r.jobId) ? { externalId: /** @type {string} */ (coerceId(r.jobId)) } : {}),
       // jobid is the feed's own posting id (digits only, checked in parseFeed; the
       // ids exceed 2^53, so it stays a string). One fixed board, so the slug is the provider id.
-      listingIdentity: { ats_provider: 'google', board_slug: 'google', posting_id: r.jobId },
+      ...(r.identityId ? { listingIdentity: { ats_provider: 'google', board_slug: 'google', posting_id: r.identityId } } : {}),
     }));
 }
 
