@@ -533,3 +533,16 @@ test('an own bullet soft-wrapped over two lines is not an attribution problem (#
   const variant = cv.replace('- Built an NLP pipeline for claims triage with 94% accuracy across three insurers', '- Built an NLP pipeline for claims triage\n  with 94% accuracy across three insurers');
   assert.deepEqual(attributionProblems(variant, cv), []);
 });
+
+test('another employer\'s claim appended after a comma, semicolon or "and" is an attribution problem (#6792)', () => {
+  const cv = twoJobs('Built the billing platform in Go', 'Led a team of 8 engineers on migration');
+  for (const joined of ['Built the billing platform in Go, leading a team of 8 engineers on migration', 'Built the billing platform in Go and led a team of 8 engineers on migration', 'Built the billing platform in Go; led a team of 8 engineers on migration']) {
+    assert.equal(attributionProblems(cv.replace('- Built the billing platform in Go', `- ${joined}`), cv).length, 1, joined);
+  }
+});
+
+test('own clauses joined into one bullet are not an attribution problem (#6792)', () => {
+  const cv = twoJobs('Built the billing platform in Go\n- Cut costs by 40%', 'Led a team of 8 engineers on migration');
+  const variant = cv.replace('- Built the billing platform in Go\n- Cut costs by 40%', '- Built the billing platform in Go, cut costs by 40%');
+  assert.deepEqual(attributionProblems(variant, cv), []);
+});
