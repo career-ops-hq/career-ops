@@ -15,6 +15,10 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
   const { argValue, toolNames } = await import(pathToFileURL(join(ROOT, 'web/src/lib/claude-invocation.mjs')).href);
   const check = (ok, msg, detail) => (ok ? pass(msg) : fail(`${msg}${detail === undefined ? '' : ` — ${JSON.stringify(detail)}`}`));
 
+  // CLI support: claude only, and a clear message for any other configured CLI
+  check(m.unsupportedSearchCli(undefined) === null && m.unsupportedSearchCli('claude') === null, 'no configured CLI, or claude, is supported');
+  check(/CAREER_OPS_CLI=codex/.test(m.unsupportedSearchCli('codex') || ''), 'another configured CLI gets a message naming it', m.unsupportedSearchCli('codex'));
+
   // searchQueryTargets
   const targets = m.searchQueryTargets({
     search_queries: [
@@ -134,7 +138,7 @@ search_queries:
     enabled: true
 tracked_companies: []
 `;
-    const runScan = (extra, history = '') => {
+    const runScan = (extra, history = '', extraEnv = {}) => {
       const dir = mkdtempSync(join(tmpdir(), 'co-websearch-'));
       try {
         mkdirSync(join(dir, 'data'), { recursive: true });
@@ -152,6 +156,7 @@ tracked_companies: []
             env: {
               ...childEnv, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: portals, CO_TEST_CLAUDE_MARKER: marker,
               CAREER_OPS_CLAUDE_BIN: join(ROOT, 'tests', 'fixtures', 'fake-claude-websearch.mjs'),
+              ...extraEnv,
             },
             encoding: 'utf-8',
             stdio: ['ignore', 'pipe', 'pipe'],
@@ -175,6 +180,10 @@ tracked_companies: []
     const urlsIn = (text) => new Set(text.split(/\s+/));
     const off = runScan([]);
     check(off.runs === 0 && !urlsIn(off.pipeline).has(HIT), 'without --search-queries, no claude run and no search hit', off);
+
+    const wrongCli = runScan(['--search-queries'], '', { CAREER_OPS_CLI: 'codex' });
+    check(wrongCli.runs === 0 && /no runner for CAREER_OPS_CLI=codex/.test(wrongCli.out), 'a non-claude CAREER_OPS_CLI stops the run with a message and spawns nothing', wrongCli);
+    check(runScan([], '', { CAREER_OPS_CLI: 'codex' }).runs === 0, 'a default scan is unaffected by CAREER_OPS_CLI');
 
     const on = runScan(['--search-queries']);
     check(on.runs === 1, 'with --search-queries, one claude run per enabled query', on);
