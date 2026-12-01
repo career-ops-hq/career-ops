@@ -903,3 +903,30 @@ test('the variant lead verb skips adverbs, and only a source clause with the sam
   assert.deepEqual(attributionProblems(...variantOf('Successfully increased throughput 30% and increased revenue 20%', 'Successfully increased throughput 30% and revenue 20%')), []);
   assert.deepEqual(attributionProblems(...variantOf('Increased latency 30% and cut costs 40%; served 30% of customers', 'Cut costs 40% and latency 30%')).map((x) => x.type), ['metric']);
 });
+
+// Review round 10 (#6792)
+test('a year leading or trailing the bullet qualifies the whole bullet, a year tied to another figure does not (#6792)', () => {
+  const run = (a, v) => attributionProblems(...variantOf(a, v)).map((x) => x.type);
+  for (const v of ['Since 2019 grew revenue 20% and cut costs 10%', 'Since 2019 grew revenue 20%', 'Since 2019 cut costs 10%']) assert.deepEqual(run('Since 2019, grew revenue 20% and cut costs 10%', v), [], v);
+  assert.deepEqual(run('Grew revenue 20% and cut costs 10% in 2021', 'Cut costs 10% and grew revenue 20% in 2021'), []);
+  for (const [a, v] of [
+    ['Grew revenue 20% in 2021 and 15% in 2022', 'Grew revenue 20% in 2022 and 15% in 2021'],
+    ['Launched 3 products in 2022 and 4 in 2023', 'Launched 4 products in 2022 and 3 in 2023'],
+    ['Grew revenue 20% in 2021, 15% in 2022', 'Grew revenue 20% in 2022, 15% in 2021'],
+  ]) assert.deepEqual(run(a, v), ['metric'], v);
+  for (const [a, v] of [
+    ['Cut costs 30% after the 2022 migration, saving $1m', 'Saved $1m in 2022'],
+    ['Cut costs 30% after the 2022 migration, saving $1m', 'Saved $1m in 2022 and cut costs 30%'],
+    ['Cut costs 30% after the 2022 migration and saved $1m', 'Saved $1m in 2022'],
+  ]) assert.deepEqual(run(a, v), ['metric'], v);
+});
+
+test('a sentence appended after a company suffix is checked on its own (#6792)', () => {
+  const cv = twoJobs('Built billing services for Acme Inc.', 'Built billing tools');
+  const v = cv.replace('for Acme Inc.', 'for Acme Inc. Built billing tools.');
+  assert.deepEqual(attributionProblems(v, cv).map((x) => x.type), ['attribution']);
+});
+
+test('dropping an -ed modifier is not a dropped governing verb (#6792)', () => {
+  assert.deepEqual(attributionProblems(...variantOf('Distributed systems serving 12 clients', 'Systems serving 12 clients')), []);
+});
