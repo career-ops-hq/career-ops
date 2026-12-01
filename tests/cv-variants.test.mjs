@@ -546,3 +546,18 @@ test('own clauses joined into one bullet are not an attribution problem (#6792)'
   const variant = cv.replace('- Built the billing platform in Go\n- Cut costs by 40%', '- Built the billing platform in Go, cut costs by 40%');
   assert.deepEqual(attributionProblems(variant, cv), []);
 });
+
+// CodeRabbit Majors on 0a8c1cca.
+test('two employers\' bullets joined with a semicolon are an attribution problem (#6792)', () => {
+  const cv = twoJobs('Built billing dashboards using Python SQL Docker Linux monitoring and automation', 'Built inventory synchronization services using Java');
+  const joined = '- Built billing dashboards using Python SQL Docker Linux monitoring and automation; Built inventory synchronization services using Java';
+  assert.equal(attributionProblems(cv.replace('- Built billing dashboards using Python SQL Docker Linux monitoring and automation', joined), cv).length, 1);
+  assert.deepEqual(attributionProblems(cv, cv), []);
+});
+
+test('metrics swapped between outcomes are an attribution problem; a reword that keeps them is not (#6792)', () => {
+  const cv = twoJobs('Reduced latency by 30% and costs by 40%', 'Reduced latency by 40% and costs by 30%');
+  assert.equal(attributionProblems(cv.replace('- Reduced latency by 30% and costs by 40%', '- Reduced latency by 40% and costs by 30%'), cv).length, 1);
+  assert.deepEqual(attributionProblems(cv, cv), []);
+  assert.deepEqual(attributionProblems(cv.replace('- Reduced latency by 30% and costs by 40%', '- Cut latency by 30% and costs by 40%'), cv), []);
+});
