@@ -277,9 +277,10 @@ export default {
       total = Number.isSafeInteger(json.data.total) && json.data.total >= 0 ? json.data.total : undefined;
       if (!lastPageFull) break;
     }
-    // Only a full page at the entry's own cap is a truncation, unless a valid `total` shows the
-    // board ended on that page; a probe never reports one.
-    const endedAtCap = total !== undefined && rawRows >= total;
+    // Only a full page at the entry's own cap is a truncation, unless a valid `total` equal to the
+    // rows read shows the board ended on that page (a smaller one is a wrong count and proves
+    // nothing); a probe never reports one.
+    const endedAtCap = total !== undefined && rawRows === total;
     if (stopReason === 'complete' && lastPageFull && page === maxPages && ctxCap === Infinity && !endedAtCap) stopReason = 'cap';
     if (stopReason === 'cap') {
       console.error(`⚠️  epam: ${entry?.name} truncated at max_pages=${maxPages} (${out.length} jobs) — raise max_pages on this entry for more`);

@@ -284,6 +284,9 @@ try {
     const more = await atCap(51);
     if (more.result.truncated?.reason === 'page-cap' && more.lines.some((l) => l.includes('raise max_pages'))) pass('epam: total 51 with 50 rows at max_pages 1 is marked page-cap');
     else fail(`epam total 51: truncated=${JSON.stringify(more.result.truncated)}, stderr ${JSON.stringify(more.lines)}`);
+    const smaller = await atCap(49);
+    if (smaller.result.truncated?.reason === 'page-cap' && smaller.lines.some((l) => l.includes('raise max_pages'))) pass('epam: a total below the rows read (49 for 50) is a wrong count and still marks page-cap');
+    else fail(`epam total 49: truncated=${JSON.stringify(smaller.result.truncated)}, stderr ${JSON.stringify(smaller.lines)}`);
     const unknown = await atCap('50');
     if (unknown.result.truncated?.reason === 'page-cap') pass('epam: a full page at the cap with no usable total is marked page-cap');
     else fail(`epam unusable total: truncated=${JSON.stringify(unknown.result.truncated)}`);
