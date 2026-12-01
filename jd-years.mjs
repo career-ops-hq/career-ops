@@ -322,12 +322,16 @@ function latinHeadingKind(line, item) {
 /**
  * Required or preferred, from the cue nearest the mention: the last cue
  * before it, else the first after it, else the section default.
- * @param {string} sentence
+ * @param {string} text
  * @param {number} at
  * @param {'required'|'preferred'|'unclear'} fallback
  * @returns {'required'|'preferred'|'unclear'}
  */
-function mentionKind(sentence, at, fallback) {
+function mentionKind(text, at, fallback) {
+  // "7+ years (10+ preferred)": a parenthetical with its own figure qualifies
+  // that figure, not the bar outside it. Any other digit ("Python 3", "Python 3+") is no figure.
+  const sentence = text.replace(/\([^()]*\)/g, (p, pos) => (
+    (at > pos && at < pos + p.length) || !(new RegExp(MENTION_RE.source, 'i').test(p) || /(?<![^(\s]\s+[A-Z][\w.#]*\s*)\b\d{1,2}\s*\+/.test(p)) ? p : ' '.repeat(p.length)));
   // A sentence that ends on the cue ("Minimum of 2 years ... preferred")
   // qualifies the whole of itself, whatever word opened it.
   if (TRAILING_PREFERRED.test(sentence)) return 'preferred';
