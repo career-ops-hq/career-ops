@@ -1969,4 +1969,4 @@ function main() {
 
 if (isMainModule(import.meta.url)) {
   main();
-  }
+}
