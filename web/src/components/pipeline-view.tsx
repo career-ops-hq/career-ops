@@ -1024,7 +1024,7 @@ export function PipelineView({
           >
             <thead className="bg-surface/60 text-left text-xs uppercase tracking-wide text-faint max-sm:block">
               <tr aria-rowindex={1} className="max-sm:flex max-sm:flex-wrap max-sm:items-center max-sm:gap-x-1 max-sm:px-1">
-                <th className="w-8 px-3 py-2.5 max-sm:px-2">
+                <th className="w-8 px-3 py-2.5 max-sm:px-2 max-sm:py-0">
                   <label className={CHECK_HIT}>
                     <input
                       type="checkbox"
@@ -1040,7 +1040,7 @@ export function PipelineView({
                     key={k}
                     aria-sort={sort.key === k ? (sort.dir === 1 ? "ascending" : "descending") : "none"}
                     className={cn(
-                      "whitespace-nowrap px-4 py-2.5 font-medium max-sm:px-2",
+                      "whitespace-nowrap px-4 py-2.5 font-medium max-sm:px-2 max-sm:py-0",
                       (k === "date" || k === "applied") && "hidden lg:table-cell",
                     )}
                   >

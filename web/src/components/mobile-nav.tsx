@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu, Search, X } from "lucide-react";
+import { Bug, Menu, Search, X } from "lucide-react";
+import { OPEN_REPORT_BUG_EVENT } from "@/lib/report-bug-event";
 import { OPEN_PALETTE_EVENT } from "@/lib/palette-event";
 import { cn } from "@/lib/cn";
 import { CoMark } from "@/components/co-mark";
@@ -211,6 +212,17 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
         <div className="co-msafe mt-auto space-y-3 border-t border-border px-4 pt-4">
           <UsageMeter />
           <ThemeToggle showLabel className="bg-surface-hover/40" />
+          {/* Pre-release builds only (the banner sets the flag); replaces the floating pill on phones. */}
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              window.dispatchEvent(new Event(OPEN_REPORT_BUG_EVENT));
+            }}
+            className="hidden min-h-[44px] w-full items-center gap-2 rounded-md px-3 text-sm text-brand-text hover:bg-surface-hover [html[data-prerelease]_&]:flex"
+          >
+            <Bug className="size-4" /> Report a bug
+          </button>
         </div>
       </aside>
     </>

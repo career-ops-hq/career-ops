@@ -112,7 +112,17 @@ function writeCache(a: Appearance | null) {
 /** Load once per page: paint from the cache, then adopt the server copy. */
 export function initAppearance(): Promise<void> {
   if (started) return started;
-  const cached = readCache();
+  // Width and UI size are rendered on <html> by the server from the same file
+  // the API reads, so they are current even when this browser has no cache;
+  // starting from the cache's defaults would undo them and shift the page.
+  const root = document.documentElement;
+  const serverWidth = root.dataset.width;
+  const serverSize = parseFloat(root.style.fontSize);
+  const cached: Appearance = {
+    ...readCache(),
+    ...(serverWidth === "small" || serverWidth === "medium" || serverWidth === "full" ? { width: serverWidth } : {}),
+    uiSize: Number.isFinite(serverSize) ? serverSize : 100,
+  };
   applyAppearance(cached);
   set({ settings: cached });
   started = (async () => {

@@ -5,6 +5,7 @@ import { Bug, X, ShieldCheck, ThumbsUp, Search, Loader2 } from "lucide-react";
 import { collect, fingerprint, issueBody, issueUrl, type Diag } from "@/lib/report/report";
 import { searchIssues } from "@/lib/beta/issue-search.mjs";
 import { Modal } from "@/components/ui/modal";
+import { OPEN_REPORT_BUG_EVENT } from "@/lib/report-bug-event";
 import "@/lib/report/logbuf"; // install the client error ring-buffer (side-effect)
 
 type SimilarIssue = { number: number; title: string; url: string };
@@ -55,6 +56,20 @@ export function BetaBanner() {
     if (found.length) setSimilar(found);
   };
 
+  // Phones reach "Report a bug" from the menu: the html flag reveals that entry
+  // only on a pre-release channel, and the event opens the report from there.
+  const openRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!meta) return;
+    document.documentElement.dataset.prerelease = "1";
+    const onOpen = () => openRef.current();
+    window.addEventListener(OPEN_REPORT_BUG_EVENT, onOpen);
+    return () => {
+      delete document.documentElement.dataset.prerelease;
+      window.removeEventListener(OPEN_REPORT_BUG_EVENT, onOpen);
+    };
+  }, [meta]);
+
   useEffect(() => {
     fetch("/api/version")
       .then((r) => r.json())
@@ -89,11 +104,13 @@ export function BetaBanner() {
     });
   };
 
+  openRef.current = openReport;
+
   if (!meta) return null;
 
   return (
     <>
-      <aside aria-label="Pre-release build" className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-[max(0.75rem,env(safe-area-inset-left))] z-40 flex items-center gap-2 rounded-full border border-brand/30 bg-surface/95 px-3 py-1.5 text-xs shadow-lg max-sm:px-1.5 max-sm:py-0.5 md:w-[13.5rem] md:min-w-0 md:max-w-[13.5rem] md:flex-wrap">
+      <aside aria-label="Pre-release build" className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-[max(0.75rem,env(safe-area-inset-left))] z-40 flex max-md:hidden items-center gap-2 rounded-full border border-brand/30 bg-surface/95 px-3 py-1.5 text-xs shadow-lg max-sm:px-1.5 max-sm:py-0.5 md:w-[13.5rem] md:min-w-0 md:max-w-[13.5rem] md:flex-wrap">
         <span className="flex items-center gap-1.5 font-medium text-brand-text max-sm:sr-only [@media(max-height:500px)]:sr-only">
           <span className="size-1.5 rounded-full bg-brand motion-safe:animate-pulse" /> {meta.version} · {meta.channel}
         </span>
