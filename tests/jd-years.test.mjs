@@ -37,6 +37,12 @@ const PARSE_CASES = [
   ['At least two years in investment banking or consulting', 'stated', 2, true, '2+'],
   ['3+ yrs exp in data analytics', 'stated', 3, true, '3+'],
   ['10-plus years of software engineering experience', 'stated', 10, true, '10+'],
+  // Review regressions: a labelled range, an abbreviation stop, a trailing
+  // preferred cue after a spelled-out figure, and a word-number preferred clause
+  ['Years of experience: 3-5 years', 'stated', 3, true, '3-5'],
+  ['Preferred: approx. 3 years of experience', 'preferred-only', null, false, 'pref 3+'],
+  ['Minimum of five (5) years of experience preferred', 'preferred-only', null, false, 'pref 5+'],
+  ['Five years of experience, two years preferred', 'stated', 5, true, '5+'],
   ['Seven plus years of experience leading teams', 'stated', 7, true, '7+'],
   // A short line with a spelled-out count and no digit is a bar, not a heading
   ['Requires five years of experience', 'stated', 5, true, '5+'],
