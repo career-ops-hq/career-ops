@@ -896,7 +896,7 @@ function payOnlyCadenceTail(rest) {
   // A delimiter alone does not bless what follows; the note itself must be a
   // qualifier or a condition of the pay.
   const note = tail.replace(/^[,;\s]+/, '');
-  return PAY_QUALIFIER_ONLY_RE.test(note) || SALARY_CONDITION_RE.test(note);
+  return PAY_QUALIFIER_ONLY_RE.test(note) || SALARY_CONDITION_RE.test(note) || BENEFIT_ADDITION_RE.test(note);
 }
 
 function nonAnnualFigureLookup(text, matches) {
@@ -1063,7 +1063,13 @@ function nonAnnualFigureLookup(text, matches) {
         // leave") is prose, not the figure's rate, however it is spelled.
         // Pay qualifiers, salary conditions and comma-led notes still belong
         // to the rate (payOnlyCadenceTail owns that vocabulary).
+        // Validate a complete benefit addition before an internal cadence
+        // marker splits it: "per month plus a monthly bonus" keeps "per
+        // month" as the salary cadence; the bonus cadence stays separate.
+        const addition = surface.slice(marker.offsetEnd, next?.offset ?? surface.length)
+          .trim().replace(/[.!?]+$/, '').replace(/^[,;\s]+/, '');
         if (owner === previous && /[\p{L}\p{M}]/u.test(continuation) && !payOnlyCadenceTail(continuation)
+          && !BENEFIT_ADDITION_RE.test(addition)
           && (conjunction || (comma && !CADENCE_PREFIX_TAIL_RE.test(continuation)))) continue;
         const distance = marker.offset < owner.offset ? owner.offset - marker.offsetEnd : marker.offset - owner.offsetEnd;
         if (owner.cadenceDistance === undefined || distance < owner.cadenceDistance) {
