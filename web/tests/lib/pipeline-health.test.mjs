@@ -157,6 +157,23 @@ test('inbox score states count every pending URL once', () => {
   assert.equal(byUrl['https://a.example/2'].state, 'failed');
 });
 
+// A state file that lost its header row keeps the runner's fixed column order.
+// Reading it that way keeps a skip's status and reason instead of "not scored yet".
+const HEADERLESS = [
+  '22\thttps://a.example/22\tskipped\t2026-12-02T12:19:58Z\t2026-12-02T12:20:46Z\t005\t-\tdealbreaker: "compensation.minimum $55k"\t0',
+  '29\thttps://a.example/29\tskipped\t2026-12-02T12:23:49Z\t2026-12-02T12:24:17Z\t012\t-\tdealbreaker: "exclude roles with more than 25% travel"\t0',
+  '30\thttps://a.example/30\tprocessing\t2026-12-02T12:24:19Z\t-\t013\t-\t-\t0',
+].join('\n');
+
+test('a batch state file without its header row still reports each skip and its reason', () => {
+  const batch = parseBatchState(HEADERLESS);
+  assert.equal(batch.size, 3);
+  const { counts, byUrl } = inboxScoreStates(['https://a.example/22', 'https://a.example/29', 'https://a.example/30'], batch);
+  assert.deepEqual(counts, { unscored: 0, scoring: 1, paused: 0, held: 0, failed: 0, skipped: 2 });
+  assert.equal(byUrl['https://a.example/22'].detail, 'dealbreaker: "compensation.minimum $55k"');
+  assert.equal(byUrl['https://a.example/29'].detail, 'dealbreaker: "exclude roles with more than 25% travel"');
+});
+
 const NOW = Date.parse('2026-11-17T06:31:00.000Z');
 
 test('agoText uses the largest whole unit and prints nothing for the future', () => {
