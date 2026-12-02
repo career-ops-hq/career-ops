@@ -45,3 +45,22 @@ test('a glued country prefix does not hide an open lower bound', () => {
     assert.equal(figure.open, true, text);
   }
 });
+
+test('a range whose second bound repeats the dollar prefix stays closed', () => {
+  const closed = extractJdComp('from US$120,000 to US$150,000').annual;
+  assert.equal(closed.length, 1);
+  assert.deepEqual([closed[0].min, closed[0].max, closed[0].open, closed[0].currency], [120000, 150000, false, 'USD']);
+  const high = profileFloor({ compensation: { currency: 'USD', minimum: '$160,000' } });
+  const result = scoreComp(extractJdComp('from US$120,000 to US$150,000'), high);
+  assert.equal(result.unknown, false);
+  assert.equal(result.score, 1);
+  const cad = extractJdComp('from C$120,000 to C$150,000').annual;
+  assert.deepEqual([cad.length, cad[0].max, cad[0].open, cad[0].currency], [1, 150000, false, 'CAD']);
+});
+
+test('a standalone "from" amount with a dollar prefix stays open', () => {
+  const [figure] = extractJdComp('from US$120,000').annual;
+  assert.equal(figure.open, true);
+  assert.equal(extractJdComp('from C$120,000').annual[0].open, true);
+  assert.equal(extractJdComp('from US$120,000 to a $150,000 bonus pool').annual.length, 2);
+});
