@@ -48,6 +48,19 @@ expect('90,000 USD a year', { min: 90000, max: 90000 });
   ok ? pass('"a year" and "p.a." read as annual') : fail('"a year" and "p.a." read as annual');
 }
 
+// Review-timing prose is not a pay period: an explicit non-annual period beats
+// a trailing "a year" / "p.a.", and the string fails closed exactly as before
+// the suffixes were added (CodeRabbit on #8277).
+expect('$5,000 USD • per month; review after a year', null);
+expect('5,000 USD per month, reviewed a year', null);
+expect('60,000 per month p.a.', null);
+{
+  const ok = compensationPeriod('$5,000 USD • per month; review after a year') === 'monthly'
+    && compensationPeriod('5,000 USD per month, reviewed a year') === 'monthly'
+    && compensationPeriod('$25/hr, reviewed a year') === 'hourly';
+  ok ? pass('explicit non-annual period beats "a year" prose') : fail('explicit non-annual period beats "a year" prose');
+}
+
 // ₹ names exactly one currency; "Rs" does not (INR, PKR, LKR, NPR, SCR, MUR),
 // so it stays a no-guess exactly like a bare "$".
 {
