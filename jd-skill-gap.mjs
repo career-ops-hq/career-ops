@@ -112,6 +112,11 @@ const QUALIFIED_REQUIREMENT_HEADER_RE = new RegExp(
 const PREFERRED_HEADER_TERMS = [
   'preferred', 'nice[- ]to[- ]have',
   'it\\s+would\\s+be\\s+great\\s+if\\s+you\\s+ha(?:ve|d)',
+  // Portuguese (pt-PT / pt-BR). "Valorizamos" also opens prose ("Valorizamos a
+  // diversidade"), so the bare verb counts only as a whole heading line.
+  'valorizamos(?=\\s*:?\\s*$)', 'valoriza-se', '(?:ser[aá]\\s+)?valorizad[oa]',
+  'diferenciais', 'diferencial', 'mais[- ]valia',
+  'fa(?:c)?tores?\\s+de\\s+prefer[eê]ncia',
 ];
 const PREFERRED_HEADER_TERMS_CJK = [
   '\u52A0\u5206\u9879',         // 加分项 (zh-CN)
@@ -167,6 +172,18 @@ const REQUIREMENT_HEADER_RE = new RegExp(
     'competencias',
     'competencias?\\s+(?:requeridas|necesarias)',
     'para\\s+el\\s+puesto',
+    // Portuguese (pt-PT / pt-BR) requirement headers. "Requisitos" is already
+    // above. A bare "Perfil" or "Procuramos" also starts prose lines, so each
+    // counts only as a whole heading line. Accented letters are spelled out
+    // both ways ([eê]): postings drop accents as often as they keep them.
+    'perfil(?=\\s*:?\\s*$)',
+    '(?:o\\s+)?perfil\\s+(?:pretendido|procurado|desejado|ideal|requerido|t[eé]cnico|do\\s+candidato|da\\s+candidata|d[oa]\\s+profissional)',
+    'o\\s+(?:teu|seu)\\s+perfil', 'o\\s+perfil(?:\\s+que\\s+procuramos)?(?=\\s*:?\\s*$)',
+    'o\\s+que\\s+procuramos', 'quem\\s+procuramos', 'procuramos(?=\\s*:?\\s*$)',
+    'o\\s+que\\s+(?:precisas|esperamos|pedimos)',
+    'compet[eê]ncias(?:\\s+(?:t[eé]cnicas|necess[aá]rias|requeridas|essenciais))?',
+    'conhecimentos(?:\\s+(?:t[eé]cnicos|necess[aá]rios|essenciais))?',
+    'habilita[cç][oõ]es(?:\\s+liter[aá]rias)?',
   ].join('|') + ')\\b|(?:' + [
     // zh-TW / zh-CN requirement headers.
     // 104 / 1111 / CakeResume / Yourator all use variants of these headings.
@@ -226,6 +243,20 @@ const NON_REQUIREMENT_HEADER_RE = new RegExp(
     'acerca\\s+de\\s+nosotros', 'acerca\\s+de\\s+la\\s+empresa',
     'c[oó]mo\\s+postular', 'postulaci[oó]n', 'proceso\\s+de\\s+selecci[oó]n',
     'etapas\\s+del\\s+proceso',
+    // Portuguese (pt-PT / pt-BR) closing headers, for the same reason as the
+    // Spanish ones: without them "Benefícios" stays inside the block.
+    'benef[ií]cios?', 'regalias', 'o\\s+que\\s+oferecemos', 'oferecemos',
+    // "voc[eê]?" and not "voc[eê]": the list ends in \\b, which needs an ASCII
+    // word character before it, so "você" can only match as "voc" + "ê".
+    'o\\s+que\\s+temos\\s+para\\s+(?:ti|si|voc[eê]?)',
+    'condi[cç][oõ]es(?:\\s+oferecidas)?', 'remunera[cç][aã]o', 'sal[aá]rio',
+    'fun[cç][oõ]es', 'tarefas', 'principais\\s+(?:responsabilidades|fun[cç][oõ]es|tarefas)',
+    'as\\s+tuas\\s+(?:fun[cç][oõ]es|responsabilidades|tarefas)',
+    'o\\s+que\\s+(?:vais|ir[aá]s)\\s+fazer', 'o\\s+(?:teu\\s+)?desafio',
+    'sobre\\s+n[oó]s', 'quem\\s+somos', 'sobre\\s+a\\s+(?:empresa|fun[cç][aã]o)',
+    'como\\s+(?:candidatar|te\\s+candidatares|se\\s+candidatar)', 'candidatura',
+    'processo\\s+de\\s+(?:recrutamento|sele[cç][aã]o)',
+    'igualdade\\s+de\\s+oportunidades',
   ].join('|') + ')\\b|(?:' + [
     // zh-TW / zh-CN closing headers — drops \b for the same CJK reason.
     '\u5DE5\u4F5C\u5167\u5BB9',   // 工作內容
