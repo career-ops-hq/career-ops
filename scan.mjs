@@ -80,7 +80,7 @@ import { withPortalHealthLock } from './portal-health-lock.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, parseScanHistoryLine, parsedScanHistory, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
+import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, forEachScanHistoryLine, forEachScanHistoryTextLine, parseScanHistoryLine, parsedScanHistory, scanHistoryCell, scanHistoryRawCell } from './lib/scan-history-columns.mjs';
 import { closesAtIso } from './lib/posting-close.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
@@ -2127,17 +2127,56 @@ const RECHECKABLE_SCAN_HISTORY_STATUSES = new Set(['added', 'skipped_expired', '
  * @param {string} [scanHistoryText] - Full scan-history.tsv contents.
  */
 export function unrecordedOffers(offers, status, scanHistoryText = '') {
-  const recorded = new Set();
-  for (const line of scanHistoryDataLines(scanHistoryText)) {
-    const [url, , , , , rowStatus] = line.split('\t');
-    if (url && rowStatus === status) recorded.add(seenJobKey(url));
+  return unrecordedOffersByStatus([[status, offers]], (fn) => forEachScanHistoryTextLine(scanHistoryText, fn))[0];
+}
+
+/**
+ * {@link unrecordedOffers} for several buckets at once, in one pass over the
+ * history. Only the keys of the offers being checked are remembered, so memory
+ * follows the buckets, not the file.
+ *
+ * @param {Array<[string, Array<{url: string}>]>} buckets - `[status, offers]` pairs.
+ * @param {(fn: (line: string) => void) => void} eachLine - Line source.
+ * @returns {Array<Array<{url: string}>>} The fresh offers of each bucket, in order.
+ */
+function unrecordedOffersByStatus(buckets, eachLine) {
+  const wanted = new Map();
+  for (const [status, offers] of buckets) {
+    if (!wanted.has(status)) wanted.set(status, new Set());
+    for (const offer of offers) wanted.get(status).add(seenJobKey(offer.url));
   }
-  return offers.filter((offer) => {
-    const key = seenJobKey(offer.url);
-    if (recorded.has(key)) return false;
-    recorded.add(key);
-    return true;
+  const recorded = new Map([...wanted.keys()].map((status) => [status, new Set()]));
+  eachLine((line) => {
+    // The raw cells, as stored: a status is never formula-escaped.
+    const rowStatus = scanHistoryRawCell(line, 5);
+    const keys = wanted.get(rowStatus);
+    if (!keys) return;
+    const url = scanHistoryRawCell(line, 0);
+    if (!url) return;
+    const key = seenJobKey(url);
+    if (keys.has(key)) recorded.get(rowStatus).add(key);
   });
+  return buckets.map(([status, offers]) => {
+    const seenHere = new Set(recorded.get(status));
+    return offers.filter((offer) => {
+      const key = seenJobKey(offer.url);
+      if (seenHere.has(key)) return false;
+      seenHere.add(key);
+      return true;
+    });
+  });
+}
+
+/**
+ * {@link unrecordedOffers} against a history file, streamed: one pass for all
+ * `[status, offers]` buckets.
+ *
+ * @param {Array<[string, Array<{url: string}>]>} buckets
+ * @param {string} [historyPath=SCAN_HISTORY_PATH]
+ * @returns {Array<Array<{url: string}>>}
+ */
+export function unrecordedOffersInHistory(buckets, historyPath = SCAN_HISTORY_PATH) {
+  return unrecordedOffersByStatus(buckets, (fn) => forEachScanHistoryLine(historyPath, fn));
 }
 
 function daysBetweenIsoDates(start, end) {
@@ -2838,8 +2877,11 @@ export function loadSeenUrls(policy = {}, {
   extraTokensFor,
   resolveLocalRef = localJdPostingUrl,
 } = {}) {
+  // Streamed: collectSeenUrls reads no observational row, so only the others
+  // are parsed and held.
+  const { historyRows } = readDedupHistory((fn) => forEachScanHistoryLine(scanHistoryPath, fn), { rows: true });
   return collectSeenUrls({
-    scanHistoryText: readIfExists(scanHistoryPath),
+    historyRows,
     pipelineText: readIfExists(pipelinePath),
     applicationsText: readIfExists(applicationsPath),
   }, policy, { extraTokensFor, resolveLocalRef });
@@ -3635,13 +3677,17 @@ function recordLanguages(languagesByKey, key, requisitions, languages) {
  * the id it may have had is missing rather than absent.
  * @returns {Set<string>} Existing company+role dedupe keys.
  */
-export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize = defaultCompanyNormalizer, { includeLocation = false, locatedBases = null, requisitionsByBase = null, locatedRequisitionsByBase = null, languagesByBase = null, locatedLanguagesByBase = null, resolveLocalRef = null } = {}) {
+export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize = defaultCompanyNormalizer, { includeLocation = false, locatedBases = null, requisitionsByBase = null, locatedRequisitionsByBase = null, languagesByBase = null, locatedLanguagesByBase = null, resolveLocalRef = null, postingAttributes: givenAttributes = null } = {}) {
   const { applicationsText = '', scanHistoryText = '', pipelineText = '', historyRows = null } = sources;
   const seen = new Set();
-  const postingAttributes = collectPostingAttributes(scanHistoryText, historyRows);
-  const attributesFor = (url) => (typeof url === 'string' && url
-    ? postingAttributes.get(seenJobKey(url.trim())) ?? {}
-    : {});
+  // A caller that streamed the history passes the attributes it kept for the
+  // URLs looked up below (postingAttributeLookupKeys); `historyRows` then
+  // holds only the rows the other readers need.
+  const postingAttributes = givenAttributes ?? collectPostingAttributes(scanHistoryText, historyRows);
+  const attributesFor = (url) => {
+    const key = postingAttributeKey(url);
+    return key ? postingAttributes.get(key) ?? {} : {};
+  };
   const add = (company, role, location, requisition = null, language = null) => {
     const c = String(company ?? '').trim();
     const r = String(role ?? '').trim();
@@ -3683,17 +3729,11 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   // `row.location` is present only when the user's tracker actually has a
   // Location column; the default layout has none, so an applied role seeds the
   // wildcard and no city variant of it can resurface.
-  if (applicationsText) {
-    const lines = applicationsText.split('\n');
-    const colmap = resolveColumns(lines);
-    for (const line of lines) {
-      const row = parseTrackerRow(line, colmap);
-      if (!row) continue;
-      const attributes = attributesFor(row.url);
-      add(row.company, row.role, row.location,
-        requisitionIdsForDedup({ url: row.url, text: row.notes, requisitionId: attributes.requisitionId }),
-        languageFormsForDedup(attributes.language));
-    }
+  for (const row of trackerRoleRows(applicationsText)) {
+    const attributes = attributesFor(row.url);
+    add(row.company, row.role, row.location,
+      requisitionIdsForDedup({ url: row.url, text: row.notes, requisitionId: attributes.requisitionId }),
+      languageFormsForDedup(attributes.language));
   }
 
   // scan-history.tsv — url, first_seen, portal, title, company, status, location,
@@ -3731,13 +3771,7 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   // contribute no pair at all — see extractPipelineCompanyRole. Same failure the
   // applications.md branch above fixed in #954: a positional regex read the
   // wrong cells, so the seen-set keyed on garbage.
-  for (const line of pipelineText.split('\n')) {
-    const pair = extractPipelineCompanyRole(line);
-    if (!pair) continue;
-    // A cached-JD row names its local file, but history is keyed by the posting
-    // url. Resolve the file's own posting url when the caller can read it; a row
-    // it cannot resolve stays unrecorded, the conservative reading.
-    const postingUrl = (typeof resolveLocalRef === 'function' && LOCAL_JD_REF.test(pair.url) && resolveLocalRef(pair.url)) || pair.url;
+  for (const { pair, postingUrl } of pipelineRoleRows(pipelineText, resolveLocalRef)) {
     const attributes = attributesFor(postingUrl);
     let requisition = requisitionIdsForDedup({ url: postingUrl, requisitionId: attributes.requisitionId });
     if (requisition.length === 0 && typeof postingUrl === 'string' && postingUrl && !recordedInHistory(postingUrl)) {
@@ -3748,6 +3782,63 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   }
 
   return seen;
+}
+
+// The tracker rows collectSeenCompanyRoles reads: header-aware (#954).
+function trackerRoleRows(applicationsText) {
+  if (!applicationsText) return [];
+  const lines = applicationsText.split('\n');
+  const colmap = resolveColumns(lines);
+  const rows = [];
+  for (const line of lines) {
+    const row = parseTrackerRow(line, colmap);
+    if (row) rows.push(row);
+  }
+  return rows;
+}
+
+// The pipeline rows collectSeenCompanyRoles reads, each with the posting URL
+// its history attributes are filed under. A cached-JD row names its local
+// file, but history is keyed by the posting url. Resolve the file's own posting
+// url when the caller can read it; a row it cannot resolve stays unrecorded,
+// the conservative reading.
+function pipelineRoleRows(pipelineText, resolveLocalRef) {
+  const rows = [];
+  for (const line of String(pipelineText ?? '').split('\n')) {
+    const pair = extractPipelineCompanyRole(line);
+    if (!pair) continue;
+    const postingUrl = (typeof resolveLocalRef === 'function' && LOCAL_JD_REF.test(pair.url) && resolveLocalRef(pair.url)) || pair.url;
+    rows.push({ pair, postingUrl });
+  }
+  return rows;
+}
+
+function postingAttributeKey(url) {
+  return typeof url === 'string' && url ? seenJobKey(url.trim()) : null;
+}
+
+/**
+ * The posting-attribute keys collectSeenCompanyRoles looks up: one per tracker
+ * and pipeline row URL. Attributes are only ever read for these, so a reader
+ * that streams the history keeps the attributes of these URLs alone instead
+ * of a map over every row that recorded one.
+ *
+ * @param {string} applicationsText
+ * @param {string} pipelineText
+ * @param {((ref: string) => string|null)|null} [resolveLocalRef]
+ * @returns {Set<string>}
+ */
+export function postingAttributeLookupKeys(applicationsText = '', pipelineText = '', resolveLocalRef = null) {
+  const keys = new Set();
+  for (const row of trackerRoleRows(applicationsText)) {
+    const key = postingAttributeKey(row.url);
+    if (key) keys.add(key);
+  }
+  for (const { postingUrl } of pipelineRoleRows(pipelineText, resolveLocalRef)) {
+    const key = postingAttributeKey(postingUrl);
+    if (key) keys.add(key);
+  }
+  return keys;
 }
 
 /**
@@ -3766,18 +3857,23 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
  */
 export function collectPostingAttributes(scanHistoryText, historyRows = null) {
   const attributes = new Map();
-  for (const row of scanHistoryRows(scanHistoryText, historyRows)) {
-    const requisitionId = row.requisition_id.trim();
-    const language = row.language.trim();
-    if (!row.url || (!requisitionId && !language)) continue;
-    const key = seenJobKey(row.url.trim());
-    attributes.set(key, {
-      ...attributes.get(key),
-      ...(requisitionId ? { requisitionId } : {}),
-      ...(language ? { language } : {}),
-    });
-  }
+  for (const row of scanHistoryRows(scanHistoryText, historyRows)) mergePostingAttributes(attributes, row);
   return attributes;
+}
+
+// Fold one row's requisition id and language into the per-URL map. With
+// `onlyKeys`, a URL outside that set is ignored.
+function mergePostingAttributes(attributes, row, onlyKeys = null) {
+  const requisitionId = row.requisition_id.trim();
+  const language = row.language.trim();
+  if (!row.url || (!requisitionId && !language)) return;
+  const key = seenJobKey(row.url.trim());
+  if (onlyKeys && !onlyKeys.has(key)) return;
+  attributes.set(key, {
+    ...attributes.get(key),
+    ...(requisitionId ? { requisitionId } : {}),
+    ...(language ? { language } : {}),
+  });
 }
 
 function readIfExists(filePath) {
@@ -3816,11 +3912,14 @@ export function loadSeenCompanyRoles(
   canonicalize = defaultCompanyNormalizer,
   { policy = {}, scanHistoryPath = SCAN_HISTORY_PATH, pipelinePath = PIPELINE_PATH, includeLocation = false, locatedBases = null } = {},
 ) {
-  return collectSeenCompanyRoles({
-    applicationsText: readIfExists(appsPath),
-    scanHistoryText: readIfExists(scanHistoryPath),
-    pipelineText: readIfExists(pipelinePath),
-  }, policy, canonicalize, { includeLocation, locatedBases });
+  const applicationsText = readIfExists(appsPath);
+  const pipelineText = readIfExists(pipelinePath);
+  const { historyRows, postingAttributes } = readDedupHistory(
+    (fn) => forEachScanHistoryLine(scanHistoryPath, fn),
+    { rows: true, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText) },
+  );
+  return collectSeenCompanyRoles({ applicationsText, pipelineText, historyRows },
+    policy, canonicalize, { includeLocation, locatedBases, postingAttributes });
 }
 
 // ── Pipeline writer ─────────────────────────────────────────────────
@@ -4130,27 +4229,75 @@ export function migrateOfferToUrl(offer, url) {
 export function collectFingerprintHistory(scanHistoryText = '', historyRows = null) {
   const rows = [];
   for (const row of scanHistoryRows(scanHistoryText, historyRows)) {
-    // The header's url cell is the word "url". A real row never is.
-    if (row.url === 'url') continue;
-    if (!row.fingerprint.trim()) continue;
-    rows.push({
-      url: row.url.trim(),
-      dateStr: row.first_seen.trim(),
-      title: row.title.trim(),
-      company: row.company.trim(),
-      fingerprint: row.fingerprint.trim(),
-    });
+    const record = fingerprintRecordOf(row);
+    if (record) rows.push(record);
   }
   return rows;
 }
 
+function fingerprintRecordOf(row) {
+  // The header's url cell is the word "url". A real row never is.
+  if (row.url === 'url') return null;
+  if (!row.fingerprint.trim()) return null;
+  return {
+    url: row.url.trim(),
+    dateStr: row.first_seen.trim(),
+    title: row.title.trim(),
+    company: row.company.trim(),
+    fingerprint: row.fingerprint.trim(),
+  };
+}
+
 /**
- * Filesystem wrapper over {@link collectFingerprintHistory}.
+ * Filesystem wrapper over {@link collectFingerprintHistory}. Streams the file
+ * and keeps only the rows that carry a fingerprint.
  *
  * @param {string} [historyPath] - Override for tests.
  */
 export function loadFingerprintHistory(historyPath = SCAN_HISTORY_PATH) {
-  return collectFingerprintHistory(readIfExists(historyPath));
+  return readDedupHistory((fn) => forEachScanHistoryLine(historyPath, fn), { fingerprints: true }).fingerprintHistory;
+}
+
+/**
+ * Stream scan-history once and keep what the dedup readers use, instead of
+ * parsing every row of a file that is mostly observational rows (#2695's
+ * `skipped_title` and friends, over 95% of a long-running install's history).
+ *
+ * - `historyRows`: the parsed rows that are NOT observational
+ *   (OBSERVATIONAL_SCAN_HISTORY_STATUSES). collectSeenUrls skips observational
+ *   rows, and collectSeenCompanyRoles reads `added` rows only, so both give the
+ *   same result from these as from every row.
+ * - `postingAttributes` (with `attributeKeys`): requisition id and language for
+ *   those URLs only, merged in file order as collectPostingAttributes does.
+ * - `fingerprintHistory` (with `fingerprints`): collectFingerprintHistory's
+ *   records, from any status.
+ *
+ * @param {(fn: (line: string) => void) => void} eachLine - Line source:
+ *   forEachScanHistoryLine for a path, forEachScanHistoryTextLine for text.
+ * @param {{attributeKeys?: Set<string>|null, fingerprints?: boolean, rows?: boolean}} [want]
+ */
+function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false, rows = false } = {}) {
+  const historyRows = [];
+  const postingAttributes = new Map();
+  const fingerprintHistory = [];
+  const wantAttributes = attributeKeys && attributeKeys.size > 0;
+  eachLine((line) => {
+    if (!line.trim()) return;
+    const observational = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(scanHistoryCell(line, 'status') || 'added');
+    const keepRow = rows && !observational;
+    const keepFingerprint = fingerprints && scanHistoryCell(line, 'fingerprint').trim() !== '';
+    const keepAttributes = wantAttributes
+      && (scanHistoryCell(line, 'requisition_id').trim() !== '' || scanHistoryCell(line, 'language').trim() !== '');
+    if (!keepRow && !keepFingerprint && !keepAttributes) return;
+    const row = parseScanHistoryLine(line);
+    if (keepRow) historyRows.push(row);
+    if (keepAttributes) mergePostingAttributes(postingAttributes, row, attributeKeys);
+    if (keepFingerprint) {
+      const record = fingerprintRecordOf(row);
+      if (record) fingerprintHistory.push(record);
+    }
+  });
+  return { historyRows, postingAttributes, fingerprintHistory };
 }
 
 /**
@@ -4180,14 +4327,17 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   applicationsPath = APPLICATIONS_PATH,
   includeLocation = false,
 } = {}) {
-  const scanHistoryText = readIfExists(scanHistoryPath);
   const pipelineText = readIfExists(pipelinePath);
   const applicationsText = readIfExists(applicationsPath);
-  // One parse. The four readers below walk these rows instead of splitting
-  // the file again (seen URLs, posting attributes, company roles, fingerprints).
-  const historyRows = parsedScanHistory(scanHistoryText);
+  // One streamed pass over the history, keeping only what the readers below
+  // use (seen URLs, posting attributes, company roles, fingerprints). The file
+  // is never held whole: at a few hundred MB that alone cost over a GB.
+  const { historyRows, postingAttributes, fingerprintHistory } = readDedupHistory(
+    (fn) => forEachScanHistoryLine(scanHistoryPath, fn),
+    { rows: true, fingerprints: true, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
+  );
   const { seen, recheckEligible, identityPromotableUrls, variants: seenUrlVariants } = collectSeenUrls(
-    { scanHistoryText, pipelineText, applicationsText, historyRows },
+    { pipelineText, applicationsText, historyRows },
     policy,
     { extraTokensFor: (_url, _portal, listingKey) => listingKey ? `listing:${listingKey}` : null, resolveLocalRef: localJdPostingUrl },
   );
@@ -4200,7 +4350,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   const locatedRequisitionsByBase = new Map();
   const seenCompanyRoleLanguages = new Map();
   const locatedLanguagesByBase = new Map();
-  const seenCompanyRoles = collectSeenCompanyRoles({ applicationsText, scanHistoryText, pipelineText, historyRows }, policy, canonicalize, {
+  const seenCompanyRoles = collectSeenCompanyRoles({ applicationsText, pipelineText, historyRows }, policy, canonicalize, {
     includeLocation,
     locatedBases: seenCompanyRoleBases,
     requisitionsByBase: seenCompanyRoleRequisitions,
@@ -4208,8 +4358,8 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
     languagesByBase: seenCompanyRoleLanguages,
     locatedLanguagesByBase,
     resolveLocalRef: localJdPostingUrl,
+    postingAttributes,
   });
-  const fingerprintHistory = collectFingerprintHistory(scanHistoryText, historyRows);
   return { seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory };
 }
 
@@ -4274,11 +4424,11 @@ function offerWriteKey(offer) {
 
 // Keys whose history rows no longer pin. A still-pinning row of the same
 // posting wins, so an older released row cannot un-pin a newer one.
-function releasedHistoryKeys(historyText, policy) {
+function releasedHistoryKeys(historyRows, policy) {
   const pinned = new Set();
   const released = new Set();
   const dupRows = [];
-  for (const row of scanHistoryRows(historyText)) {
+  for (const row of historyRows) {
     const status = row.status || 'added';
     if (!row.url || OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(status)) continue;
     const key = sameJobWriteKey(row.url);
@@ -4343,8 +4493,10 @@ function localRefPinned(pipelineText, ref, key, released) {
   return false;
 }
 
-function offersMissingFromPipeline(offers, pipelineText, historyText = '', policy = {}, resolveLocalRef = null) {
-  const released = releasedHistoryKeys(historyText, policy);
+// `historyRows` needs only the non-observational rows: releasedHistoryKeys
+// skips the others.
+function offersMissingFromPipeline(offers, pipelineText, historyRows = [], policy = {}, resolveLocalRef = null) {
+  const released = releasedHistoryKeys(historyRows, policy);
   const keys = keysInPipeline(pipelineText, released, resolveLocalRef);
   const fresh = [];
   for (const offer of offers) {
@@ -4359,25 +4511,29 @@ function offersMissingFromPipeline(offers, pipelineText, historyText = '', polic
   return fresh;
 }
 
-function keysInScanHistory(text, status, policy = {}) {
+// Only keys in `candidates` (the offers about to be written) are kept, so a
+// skip bucket with millions of rows costs a pass, not a set of millions.
+function keysInScanHistory(eachLine, status, policy = {}, candidates = null) {
   const keys = new Set();
   // `added` and `skipped_expired` stop blocking once the recheck window
   // releases them. Every other status blocks on any earlier row, so a skip
   // bucket and a permanent rejection stay one row.
   const recheckable = RECHECKABLE_SCAN_HISTORY_STATUSES.has(status);
-  for (const line of scanHistoryDataLines(text)) {
-    const row = parseScanHistoryLine(line);
-    if (row.status !== status || !row.url) continue;
-    if (recheckable && !shouldDedupScanHistoryRow({ firstSeen: row.first_seen, status }, policy)) continue;
-    const key = sameJobWriteKey(row.url);
-    if (key) keys.add(key);
-  }
+  eachLine((line) => {
+    if (scanHistoryCell(line, 'status') !== status) return;
+    const url = scanHistoryCell(line, 'url');
+    if (!url) return;
+    if (recheckable && !shouldDedupScanHistoryRow({ firstSeen: scanHistoryCell(line, 'first_seen'), status }, policy)) return;
+    const key = sameJobWriteKey(url);
+    if (key && (!candidates || candidates.has(key))) keys.add(key);
+  });
   return keys;
 }
 
 
-function offersMissingFromHistory(offers, status, historyText, policy = {}) {
-  const keys = keysInScanHistory(historyText, status, policy);
+function offersMissingFromHistory(offers, status, eachLine, policy = {}) {
+  const candidates = new Set(offers.map(offerWriteKey).filter(Boolean));
+  const keys = keysInScanHistory(eachLine, status, policy, candidates);
   const fresh = [];
   for (const offer of offers) {
     const key = offerWriteKey(offer);
@@ -4416,13 +4572,13 @@ export async function appendToPipeline(offers, {
     // A directory at the history path is not a history. readFileSync throws
     // EISDIR, and that throw used to land here, before the pipeline write,
     // so a failed history update discarded the jobs about to be saved.
-    let historyText = '';
+    let historyRows = [];
     try {
-      historyText = readIfExists(scanHistoryPath);
+      historyRows = readDedupHistory((fn) => forEachScanHistoryLine(scanHistoryPath, fn), { rows: true }).historyRows;
     } catch (err) {
       if (err?.code !== 'EISDIR') throw err;
     }
-    const fresh = offersMissingFromPipeline(offers, text, historyText, policy, resolveLocalRef);
+    const fresh = offersMissingFromPipeline(offers, text, historyRows, policy, resolveLocalRef);
     if (fresh.length === 0) return 0;
     // formatPipelineOffer returns '' for an offer with no safe http(s) URL. The
     // filter is belt-and-braces: offersMissingFromPipeline already drops those
@@ -4495,7 +4651,7 @@ export async function appendToScanHistory(offers, date, status = 'added', {
     // `skipped_expired` stop blocking once the recheck window releases them,
     // so a later scan can record the posting coming back or closing again.
     const policy = historyPolicy ?? historyPolicyFromPortals();
-    const fresh = offersMissingFromHistory(offers, status, readIfExists(historyPath), policy);
+    const fresh = offersMissingFromHistory(offers, status, (fn) => forEachScanHistoryLine(historyPath, fn), policy);
     if (fresh.length === 0) return 0;
     // A direct caller (not the scanner) can hand this an offer whose URL is not
     // http(s). sameJobWriteKey already drops those; the filter keeps a future
@@ -4529,7 +4685,7 @@ export async function appendToScanHistory(offers, date, status = 'added', {
 export async function appendUnrecordedToScanHistory(offers, date, status) {
   if (offers.length === 0) return 0;
   return withPipelineLock(SCAN_HISTORY_PATH, async () => {
-    const fresh = unrecordedOffers(offers, status, readIfExists(SCAN_HISTORY_PATH));
+    const [fresh] = unrecordedOffersInHistory([[status, offers]], SCAN_HISTORY_PATH);
     if (fresh.length === 0) return 0;
     // The inner write re-reads under this same lock and may drop an alias the
     // pre-check still treated as new. The count is rows that landed.
@@ -6382,7 +6538,7 @@ async function main() {
   // weight (OBSERVATIONAL_SCAN_HISTORY_STATUSES), so changing your years or
   // stretch_years hands them back on the next scan. Once per posting.
   if (!dryRun && experienceDropped.length > 0) {
-    const newRows = unrecordedOffers(experienceDropped, 'skipped_experience', readIfExists(SCAN_HISTORY_PATH));
+    const [newRows] = unrecordedOffersInHistory([['skipped_experience', experienceDropped]]);
     if (newRows.length > 0) await appendToScanHistory(newRows, date, 'skipped_experience');
   }
   if (!dryRun && cooldownOffers.length > 0) {
@@ -6414,10 +6570,12 @@ async function main() {
   // Each posting is recorded once per status, not once per scan, so the file
   // grows with new postings rather than with scans (#2695).
   if (!dryRun && (titleFilteredOffers.length > 0 || locationFilteredOffers.length > 0 || ageFilteredOffers.length > 0)) {
-    const historyText = readIfExists(SCAN_HISTORY_PATH);
-    const newTitleRows = unrecordedOffers(titleFilteredOffers, 'skipped_title', historyText);
-    const newLocationRows = unrecordedOffers(locationFilteredOffers, 'skipped_location', historyText);
-    const newAgeRows = unrecordedOffers(ageFilteredOffers, 'skipped_age', historyText);
+    // One streamed pass checks all three buckets.
+    const [newTitleRows, newLocationRows, newAgeRows] = unrecordedOffersInHistory([
+      ['skipped_title', titleFilteredOffers],
+      ['skipped_location', locationFilteredOffers],
+      ['skipped_age', ageFilteredOffers],
+    ]);
     if (newTitleRows.length > 0) await appendToScanHistory(newTitleRows, date, 'skipped_title');
     if (newLocationRows.length > 0) await appendToScanHistory(newLocationRows, date, 'skipped_location');
     if (newAgeRows.length > 0) await appendToScanHistory(newAgeRows, date, 'skipped_age');
@@ -6428,7 +6586,7 @@ async function main() {
   // is not proof the posting is closed; the next scan verifies it again.
   // Each posting is recorded once, not once per scan.
   if (!dryRun && droppedOffers.length > 0) {
-    const newDroppedRows = unrecordedOffers(droppedOffers, 'skipped_no_apply_control', readIfExists(SCAN_HISTORY_PATH));
+    const [newDroppedRows] = unrecordedOffersInHistory([['skipped_no_apply_control', droppedOffers]]);
     if (newDroppedRows.length > 0) await appendToScanHistory(newDroppedRows, date, 'skipped_no_apply_control');
   }
   // Guard-rejected URLs (invalid / unsupported protocol / blocked host) are
