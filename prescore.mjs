@@ -1299,9 +1299,14 @@ export function profileFloor(profile) {
     }
   }
 
-  const parsed = parseAmount(rawText);
-  const symbol = rawText.match(/[$€£¥]/)?.[0];
-  return { value: parsed ? parsed.min : null, currency: declared ?? toCurrencyCode(symbol), raw: rawText };
+  // "NT$240,000", "A$150,000": the country letters glued to the dollar sign name
+  // the currency and are not part of the figure `parseAmount` reads.
+  const glued = /(?<![A-Za-z])(A|AU|C|CA|NZ|S|SG|HK|MX|R|NT|US)\$/i.exec(rawText);
+  const amountText = glued ? rawText.replace(glued[0], '$') : rawText;
+  const parsed = parseAmount(amountText);
+  const symbol = amountText.match(/[$€£¥]/)?.[0];
+  const gluedCurrency = glued ? DOLLAR_PREFIX_CURRENCY[glued[1].toUpperCase()] : null;
+  return { value: parsed ? parsed.min : null, currency: declared ?? gluedCurrency ?? toCurrencyCode(symbol), raw: rawText };
 }
 
 /**
