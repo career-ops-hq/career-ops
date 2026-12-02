@@ -655,3 +655,19 @@ test('a malformed copy that differs only in whitespace does not make the page am
   const out = jdFromPageHtml(`<html><script>{${valid},${malformed}}</script></html>`);
   assert.ok(out);
 });
+
+// Eightfold-style careers pages keep their theme config as entity-escaped JSON in <code>
+// elements: thousands of "words" once the scripts are gone, ahead of a normal JobPosting.
+// The structured JD must win; the visible-text reading would hand the worker the config.
+test('structured data beats a visible page that is mostly escaped theme config', () => {
+  const url = 'https://careers.example.com/job/1';
+  const config = `&quot;theme&quot;:{${Array.from({ length: 6000 }, (_, i) => `&quot;key${i}&quot;: &quot;value${i}&quot;`).join(', ')}}`;
+  const doc = page(`<p>${BODY}</p>`, { body: `<code id="config">${config}</code>` });
+  const jd = extractJd({ html: doc, finalUrl: url }, url, { visibleText: true });
+  assert.equal(jd.method, 'ld+json');
+  assert.match(jd.text, /production services/);
+  assert.doesNotMatch(jd.text, /key\d+/);
+  // Without the JobPosting the same page reads as visible text, which is the failure being avoided.
+  const bare = extractJd({ html: doc.replace(/<script type="application\/ld\+json">.*?<\/script>/s, ''), finalUrl: url }, url, { visibleText: true });
+  assert.match(bare.text, /key\d+/);
+});
