@@ -236,6 +236,18 @@ button:not(:disabled),
   animation: route-bar-creep 8s cubic-bezier(0.1, 0.7, 0.2, 1) forwards;
 }
 
+/* Past ROUTE_PROGRESS_SLOW_MS the creep has ended at 0.9; hold there and pulse
+   so a long render still reads as work in progress (#8095). */
+.route-bar[data-state="slow"] {
+  transform: scaleX(0.9);
+  animation: route-bar-wait 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes route-bar-wait {
+  from { opacity: 1; }
+  to { opacity: 0.45; }
+}
+
 .route-bar[data-state="done"] {
   opacity: 0;
   transform: scaleX(1);
@@ -256,7 +268,8 @@ button:not(:disabled),
   }
   .job-indeterminate::after { animation: none; width: 100%; opacity: 0.35; }
   .skeleton::after { animation: none; }
-  .route-bar[data-state="loading"] { animation: none; transform: scaleX(0.9); }
+  .route-bar[data-state="loading"],
+  .route-bar[data-state="slow"] { animation: none; opacity: 1; transform: scaleX(0.9); }
   /* Global guard: every other animation/transition (component-scoped keyframes,
      Tailwind transitions) finishes instantly at its end state, so nothing is
      left hidden at an opacity:0 start frame. Spinners keep turning: they carry
