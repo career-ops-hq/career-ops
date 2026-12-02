@@ -1183,9 +1183,14 @@ export function extractJdComp(jdText) {
     const tail = m[3] === undefined ? rangeTail.exec(text.slice(m.index + m[0].length)) : null;
     const full = tail ? m[0] + tail[0] : '';
     if (tail && !/[\r\n]/.test(full.trim())) {
-      const glued = m[1] === '$' ? DOLLAR_PREFIX_RE.exec(text.slice(0, m.index)) : null;
-      const firstCurrency = glued ? DOLLAR_PREFIX_CURRENCY[glued[1].toUpperCase()] : toCurrencyCode(m[1]);
-      if (firstCurrency && firstCurrency === DOLLAR_PREFIX_CURRENCY[tail[1].toUpperCase()]) {
+      const head = text.slice(0, m.index);
+      const glued = m[1] === '$' ? DOLLAR_PREFIX_RE.exec(head) : null;
+      // An explicit ISO code wins over the dollar symbol, as in `consider`.
+      const isoBefore = new RegExp('\\b(' + ISO_CODES.join('|') + ')\\s*$', 'i').exec(glued ? head.slice(0, glued.index) : head)?.[1];
+      const isoAfter = new RegExp('^\\s*(' + ISO_CODES.join('|') + ')\\b', 'i').exec(text.slice(m.index + full.length))?.[1];
+      const firstCurrency = isoBefore ? toCurrencyCode(isoBefore) : glued ? DOLLAR_PREFIX_CURRENCY[glued[1].toUpperCase()] : toCurrencyCode(m[1]);
+      const secondCurrency = isoAfter ? toCurrencyCode(isoAfter) : DOLLAR_PREFIX_CURRENCY[tail[1].toUpperCase()];
+      if (firstCurrency && firstCurrency === secondCurrency) {
         consumedTo = m.index + full.length;
         leadingItems.push({ match: Object.assign([full], { index: m.index }), token: m[1], lo: m[2], hi: tail[2] });
         continue;
