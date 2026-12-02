@@ -864,7 +864,9 @@ function figureContext(text, index, length) {
 // salary explanation cannot intercept the salary's following "per month".
 const ANNUAL_RE = /\b(?:annual(?:ly)?|yearly|per\s+(?:year|annum)|a\s+year|al\s+año|por\s+año|par\s+an|pro\s+Jahr|jährlich)\b|\/\s*(?:yr|year)\b/i;
 const CADENCE_RE = new RegExp('(?:' + NON_ANNUAL_RE.source + ')|(?:' + ANNUAL_RE.source + ')', 'gi');
-const EXPLICIT_RATE_RE = /^(?:\/|(?:per|al|por|par|pro|je)\b|an\s+hour\b|a\s+year\b)/i;
+const EXPLICIT_RATE_RE = /^(?:\/|(?:per|al|por|par|pro|je)\b|an\s+hour\b|a\s+(?:year|month|week|day)\b)/i;
+// Words that only qualify the pay: "$5,000, monthly, before tax" is still a rate.
+const PAY_QUALIFIER_ONLY_RE = /^(?:[,;\s]*(?:(?:before|after)\s+(?:tax(?:es)?|deductions)|(?:pre|post)-?tax|gross|net|taxable|in\s+total|on\s+average|paid|approx\.?|approximately)\b)+[\s.,;!?]*$/i;
 // Payment complements describe the salary; paid benefit nouns do not.
 const PAYMENT_STATE = String.raw`in\s+(?:arrears|advance|full|${ISO_CODES.join('|')})`;
 const PAYMENT_METHOD = String.raw`(?:by|via)\s+(?:direct\s+deposit|(?:bank|wire)\s+transfer)`;
@@ -1031,7 +1033,7 @@ function nonAnnualFigureLookup(text, matches) {
         // even when it has no amount ("plus a monthly stipend"). Commas also
         // separate unrelated prose, while "$40k, monthly salary" remains a
         // pay label and "$40k, per month" remains an explicit rate.
-        if (owner === previous && !marker.explicitRate && /[\p{L}\p{M}]/u.test(continuation)
+        if (owner === previous && !marker.explicitRate && /[\p{L}\p{M}]/u.test(continuation) && !PAY_QUALIFIER_ONLY_RE.test(continuation)
           && (conjunction || (comma && !CADENCE_PREFIX_TAIL_RE.test(continuation)))) continue;
         const distance = marker.offset < owner.offset ? owner.offset - marker.offsetEnd : marker.offset - owner.offsetEnd;
         if (owner.cadenceDistance === undefined || distance < owner.cadenceDistance) {
@@ -2005,4 +2007,4 @@ function main() {
 
 if (isMainModule(import.meta.url)) {
   main();
-}
+                                }
