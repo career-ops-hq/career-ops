@@ -877,12 +877,18 @@ const SALARY_PAYMENT_RE = new RegExp(String.raw`^\s*(?:is\s+)?paid(?:\s+${PAYMEN
 // Stop at conjunctions so a postfix label cannot consume another pay clause.
 const CADENCE_PREFIX_TAIL_RE = /^[\s:=-]*(?:(?:(?!(?:and|or|plus|with)\b)[\p{L}\p{M}-]+\s+)*(?:salary|pay|wages?|stipend|allowance|budget|bonus|compensation|rate|ctc|ote)(?:\s+of)?[\s:=-]*)?$/iu;
 
-// What may follow an explicit rate inside a transparent wrapper: nothing, a
-// pay-only qualifier ("a month before tax"), or a comma-led note. Anything
-// else is prose the cadence belongs to ("a month of paid leave").
+// A condition of the pay itself ("depending on experience", "commensurate
+// with seniority"), not a separate clause.
+const SALARY_CONDITION_RE = /^(?:(?:depending|based)\s+on\b|commensurate\s+with\b)/i;
+
+// What may follow a cadence marker and still leave it owning the figure it
+// sits next to: nothing, a pay-only qualifier ("a month before tax"), a
+// salary condition ("per month depending on experience"), or a comma-led
+// note ("per month, depending on locale"). Anything else is prose the
+// cadence belongs to ("a month of paid leave").
 function payOnlyCadenceTail(rest) {
   const tail = rest.trim();
-  return tail === '' || PAY_QUALIFIER_ONLY_RE.test(tail) || /^[,;]/.test(tail);
+  return tail === '' || PAY_QUALIFIER_ONLY_RE.test(tail) || SALARY_CONDITION_RE.test(tail) || /^[,;]/.test(tail);
 }
 
 function nonAnnualFigureLookup(text, matches) {
@@ -1045,13 +1051,12 @@ function nonAnnualFigureLookup(text, matches) {
         // even when it has no amount ("plus a monthly stipend"). Commas also
         // separate unrelated prose, while "$40k, monthly salary" remains a
         // pay label and "$40k, per month" remains an explicit rate.
-        if (owner === previous && /[\p{L}\p{M}]/u.test(continuation) && !PAY_QUALIFIER_ONLY_RE.test(continuation)
-          // A benefit duration joined to the figure ("plus a month of paid
-          // leave") is prose, not the figure's rate, however it is spelled.
-          && (conjunction || (comma && !CADENCE_PREFIX_TAIL_RE.test(continuation)
-            // An explicit rate only survives a comma with a comma-led note after
-            // it ("per month, depending on locale"); prose is not its owner.
-            && (!marker.explicitRate || !/^[,;]/.test(continuation))))) continue;
+        // A benefit duration joined to the figure ("plus a month of paid
+        // leave") is prose, not the figure's rate, however it is spelled.
+        // Pay qualifiers, salary conditions and comma-led notes still belong
+        // to the rate (payOnlyCadenceTail owns that vocabulary).
+        if (owner === previous && /[\p{L}\p{M}]/u.test(continuation) && !payOnlyCadenceTail(continuation)
+          && (conjunction || (comma && !CADENCE_PREFIX_TAIL_RE.test(continuation)))) continue;
         const distance = marker.offset < owner.offset ? owner.offset - marker.offsetEnd : marker.offset - owner.offsetEnd;
         if (owner.cadenceDistance === undefined || distance < owner.cadenceDistance) {
           owner.cadenceDistance = distance;
@@ -2024,4 +2029,4 @@ function main() {
 
 if (isMainModule(import.meta.url)) {
   main();
-}
+      }
