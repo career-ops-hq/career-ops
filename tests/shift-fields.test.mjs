@@ -305,3 +305,9 @@ test('a CRLF report keeps its shift fields readable and writable', () => {
   assert.deepEqual(readShiftFields(out), fields);
   assert.equal(/[^\r]\n/.test(out), false);
 });
+
+test('"no first shift" is not a first-shift-only rule', () => {
+  assert.equal(shiftDealbreaker(['no first shift'], { shift_class: 'night', shift_raw: 'x' }).state, 'no_rule');
+  assert.equal(shiftDealbreaker(['no first shift'], { shift_class: 'day', shift_raw: 'x' }).state, 'no_rule');
+  assert.equal(shiftDealbreaker(['first shift only'], { shift_class: 'night', shift_raw: 'x' }).state, 'hit');
+});
