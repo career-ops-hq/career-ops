@@ -11,7 +11,7 @@
 // holds at most pageSize (500) offers. Later pages are read with
 // `&pageSize=<n>&pageIndex=<k>`; pageIndex is ignored unless pageSize is sent too.
 
-import { sleep } from './_http.mjs';
+import { sleep, fetchJsonWithRetry } from './_http.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const ALLOWED_HOSTS = new Set(['solid.jobs']);
@@ -91,22 +91,20 @@ export default {
         pageUrl = assertUrl(next.href);
       }
       // redirect:'error' prevents SSRF via server-side redirects
-      const json = await ctx.fetchJson(pageUrl, { redirect: 'error' });
+      const json = await fetchJsonWithRetry(ctx, pageUrl, { redirect: 'error' });
       if (!json || !Array.isArray(json.jobs)) {
         throw new Error(`solidjobs: unexpected API response — expected { jobs: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`);
       }
-      let added = 0;
       for (const j of json.jobs) {
         const key = j && typeof j === 'object' && typeof j.url === 'string' ? j.url.trim() : '';
         if (key && seen.has(key)) continue;
         if (key) seen.add(key);
-        added += 1;
         jobs.push(j);
       }
       if (page === 0) pageSize = Number.isInteger(json.pageSize) && json.pageSize > 0 ? json.pageSize : json.jobs.length;
-      const totalPages = Number.isInteger(json.totalPages) ? json.totalPages : null;
-      const done = json.jobs.length === 0 || added === 0 || json.jobs.length < pageSize
-        || (totalPages !== null && page + 1 >= totalPages);
+      // stop on the offers that actually arrive: an empty or short page is the
+      // end. The reported totals are not trusted, and pageLimit bounds the loop.
+      const done = json.jobs.length === 0 || json.jobs.length < pageSize;
       if (done) break;
       if (page + 1 >= pageLimit) truncated = true;
     }
