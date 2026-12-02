@@ -67,10 +67,26 @@ async function withBrowserSlot(signal, fn) {
   }
 }
 
-/** Same page? Host without `www.` and path without a trailing slash, query and fragment ignored. */
+// Query parameters that say where a visitor came from, never which posting. Anything else may
+// select the posting (`?jobId=1`, `?gh_jid=2`, `?id=3`) and is part of its identity.
+const TRACKING_PARAM = /^(?:utm_.*|gclid|fbclid|msclkid|mc_cid|mc_eid|_hsenc|_hsmi|gh_src|lever-source|lever-origin|src|source|ref|referrer|trk|trkinfo)$/i;
+
+/**
+ * Same page? Host without `www.` (case-insensitive) and path without a trailing slash (case kept:
+ * paths are case-sensitive), the fragment ignored, and the query compared except for known
+ * tracking parameters. A redirect from `/jobs?jobId=1` to `/jobs?jobId=2` is another posting.
+ */
 function samePage(requested, final) {
   try {
-    const norm = (u) => { const x = new URL(u); return `${x.hostname.toLowerCase().replace(/^www\./, "")}${x.pathname.replace(/\/+$/, "").toLowerCase()}`; };
+    const norm = (u) => {
+      const x = new URL(u);
+      const query = [...x.searchParams]
+        .filter(([key]) => !TRACKING_PARAM.test(key))
+        .map(([key, value]) => `${key}=${value}`)
+        .sort()
+        .join("&");
+      return `${x.hostname.toLowerCase().replace(/^www\./, "")}${x.pathname.replace(/\/+$/, "")}?${query}`;
+    };
     return norm(requested) === norm(final);
   } catch { return false; }
 }

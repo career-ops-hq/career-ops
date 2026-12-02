@@ -738,6 +738,35 @@ test('fetchJdFromPage visibleFallback leaves hidden descendants out of the retur
   } finally { net.restore(); }
 });
 
+test('fetchJdFromPage visibleFallback reads the whole opening tag: a ">" inside a quoted value does not hide "hidden"', async () => {
+  const doc = `<html><body><main><h1>Staff Engineer</h1><p>${BODY}</p><div title="a > b" hidden>QUOTEDHIDDEN</div><div data-x='1 > 0' style="display:none">QUOTEDNONE</div><p>Visible closing line</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.doesNotMatch(jd.text, /QUOTEDHIDDEN|QUOTEDNONE/);
+    assert.match(jd.text, /Visible closing line/);
+  } finally { net.restore(); }
+  // Hidden text that clears the word floor must not become the JD.
+  const hiddenBody = `<html><body><main><h1>Engineer</h1><div title="a > b" hidden>${BODY}</div><p>Loading</p></main></body></html>`;
+  const net2 = stubNetwork(() => html(hiddenBody));
+  try {
+    assert.equal(await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true }), null);
+  } finally { net2.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: display:none is matched as the exact property, not a substring', async () => {
+  const doc = `<html><body><main><h1>Staff Engineer</h1><p>${BODY}</p><p style="x-display:none">SUBSTRINGPROP</p><p style="display:none-ish">SUBSTRINGVALUE</p><p style="color:red;display:none !important">REALNONE</p><p style="margin:0;display:none;">REALNONE2</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.match(jd.text, /SUBSTRINGPROP/);
+    assert.match(jd.text, /SUBSTRINGVALUE/);
+    assert.doesNotMatch(jd.text, /REALNONE/);
+  } finally { net.restore(); }
+});
+
 test('fetchJdFromPage visibleFallback does not return a hidden body as the JD', async () => {
   const doc = `<html><body><main><h1>Engineer</h1><div hidden>${BODY}</div><p>Loading</p></main></body></html>`;
   const net = stubNetwork(() => html(doc));
@@ -776,13 +805,37 @@ test('fetchJdFromPage visibleFallback keeps the <main> region when a script stri
   } finally { net.restore(); }
 });
 
-test('fetchJdFromPage visibleFallback: an unclosed hidden element hides only itself', async () => {
+test('fetchJdFromPage visibleFallback: an unclosed hidden <p> ends at the next <p>, as HTML closes it', async () => {
   const doc = `<html><body><main><h1>Staff Engineer</h1><p hidden>HIDDENLEAD<p>${BODY}</p><p>Closing line ZEBRAQUOKKA</p></main></body></html>`;
   const net = stubNetwork(() => html(doc));
   try {
     const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
     assert.ok(jd);
+    assert.doesNotMatch(jd.text, /HIDDENLEAD/);
     assert.match(jd.text, /ZEBRAQUOKKA/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: an unclosed hidden <p> also ends at a block-level start tag, and an unclosed hidden <div> still hides only itself', async () => {
+  const doc = `<html><body><main><h1>Staff Engineer</h1><p hidden>HIDDENLEAD<div>${BODY}</div><div hidden>HIDDENDIV<p>Closing line ZEBRAQUOKKA</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.doesNotMatch(jd.text, /HIDDENLEAD/);
+    assert.match(jd.text, /production services/);
+    assert.match(jd.text, /ZEBRAQUOKKA/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: <main-nav> is not <main>, so the real <main> stays the only region', async () => {
+  const doc = `<html><body><nav>Site menu Login</nav><main-nav>CUSTOMNAV links</main-nav><main><h1>Staff Engineer</h1><p>${BODY}</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.doesNotMatch(jd.text, /CUSTOMNAV|Site menu/);
+    assert.match(jd.text, /production services/);
   } finally { net.restore(); }
 });
 
@@ -855,11 +908,12 @@ test('fetchJdFromPage visibleFallback: a template that never closes hides its co
 
 test('fetchJdFromPage visibleFallback: a spent scan budget does not let a <template> swallow the page', { timeout: 20_000 }, async () => {
   const names = Array.from({ length: 400 }, (_, i) => `<q${i} hidden>`).join('');
-  const doc = `<html><body><main><p>${BODY}</p>${names}<template>T</template><p>VISIBLE_END</p></main></body></html>`;
+  const doc = `<html><body><main><p>${BODY}</p>${names}<template>TPLBUDGET ${BODY}</template><p>VISIBLE_END</p></main></body></html>`;
   const net = stubNetwork(() => html(doc));
   try {
     const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
     assert.ok(jd);
     assert.match(jd.text, /VISIBLE_END/);
+    assert.doesNotMatch(jd.text, /TPLBUDGET/, 'template text is never visible, even when the scan budget is spent');
   } finally { net.restore(); }
 });

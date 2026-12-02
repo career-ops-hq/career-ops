@@ -224,7 +224,7 @@ export function unreadablePostingMessage(input) {
 
 /** The worker's instruction for a posting it could not read, with the exact message to give. */
 function unreadablePostingStep(input) {
-  return `If you cannot read the posting at all (the fetch is denied, blocked or fails), stop before scoring and use this as the message of your stop, translated into the user's output language and otherwise unchanged. Do not mention or name tools, hooks, plugins, tool discovery or search in that message: ${JSON.stringify(unreadablePostingMessage(input))}`;
+  return `If you cannot read the posting at all (the fetch is denied, blocked or fails), stop before scoring and use this as the message of your stop, translated into the user's output language and otherwise unchanged. Do not add internal tool names or tool-discovery details (which tools you tried, searched for or could not find) to that message; the message's own mention of a plugin or hook stays:${JSON.stringify(unreadablePostingMessage(input))}`;
 }
 
 /**
