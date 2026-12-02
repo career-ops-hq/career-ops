@@ -17,3 +17,21 @@ test('abbreviations followed by a digit stay whole', () => {
   const r = parseYearsRequirement('Requires a B.S. 3 years of experience required');
   assert.equal(r.min, 3);
 });
+
+test('a word number is not matched inside a longer word', () => {
+  const r = parseYearsRequirement('Years of experience: eighteen years');
+  assert.equal(r.status, 'stated');
+  assert.equal(r.min, 18);
+});
+
+test('a team size in a preferred clause does not make the figure required', () => {
+  const r = parseYearsRequirement('Requirements:\n- 5 years of experience, preferably for a 3-person team');
+  assert.equal(r.status, 'preferred-only');
+  assert.equal(r.display, 'pref 5+');
+});
+
+test('a unitless figure still keeps its own preferred cue to itself', () => {
+  const r = parseYearsRequirement('5 years of experience required, 8+ preferred');
+  assert.equal(r.status, 'stated');
+  assert.equal(r.min, 5);
+});
