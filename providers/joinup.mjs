@@ -47,7 +47,10 @@ const BROWSE_URL = 'https://joinup.ch/jobs';
 function flightPayload(html) {
   let out = '';
   for (const m of html.matchAll(/self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)/g)) {
-    try { out += JSON.parse(m[1]); } catch { /* a chunk that is not a string literal carries no jobs */ }
+    try { out += JSON.parse(m[1]); } catch (err) {
+      // A dropped chunk could hide a job or corrupt the list, so fail closed.
+      throw new Error(`joinup: a payload chunk is not a valid string literal (structure changed?) — ${/** @type {Error} */ (err).message}`);
+    }
   }
   return out;
 }
