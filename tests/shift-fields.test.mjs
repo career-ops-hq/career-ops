@@ -1,4 +1,9 @@
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import {
   SHIFT_FIELDS, NOT_STATED, parseShiftFields, writeShiftFields, readShiftFields, shiftDealbreaker, gateNote,
@@ -180,4 +185,28 @@ test('a choice between shifts is not a rotation', () => {
   assert.equal(parseShiftFields('Choose either a day shift or a night shift').shift_class, 'not stated');
   assert.equal(shiftDealbreaker(['1st shift only'], parseShiftFields('Choose either a day shift or a night shift')).state, 'not_stated');
   assert.equal(parseShiftFields('Day shift and night shift, rotating').shift_class, 'rotating');
+});
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'lib', 'shift-fields.mjs');
+function runGate({ profile, jd, args = [], env = {} }) {
+  const root = mkdtempSync(join(tmpdir(), 'shift-gate-'));
+  try {
+    mkdirSync(join(root, 'config'));
+    if (profile !== undefined) writeFileSync(join(root, 'config', 'profile.yml'), profile);
+    mkdirSync(join(root, 'jds'));
+    writeFileSync(join(root, 'jds', 'jd.md'), jd);
+    const childEnv = { ...process.env };
+    for (const k of Object.keys(childEnv)) if (k.toUpperCase().startsWith('CAREER_OPS_')) delete childEnv[k];
+    return spawnSync(process.execPath, [CLI, '--gate', '--jd', ...args], {
+      cwd: tmpdir(), encoding: 'utf8',
+      env: { ...childEnv, CAREER_OPS_ROOT: root, ...Object.fromEntries(Object.entries(env).map(([k, v]) => [k, typeof v === 'function' ? v(root) : v])) },
+    });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+const PROFILE = 'dealbreakers:\n  - 1st shift only\n';
+
+test('the gate CLI reads a relative --jd from the data root', () => {
+  const r = runGate({ profile: PROFILE, jd: 'Schedule: Nights 11p-7a', args: ['jds/jd.md'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /broken/);
 });
