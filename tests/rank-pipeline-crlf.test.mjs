@@ -29,3 +29,13 @@ test('an LF row is annotated as before', () => {
   const segment = formatRankSegment(4, 'good fit');
   assert.equal(applyAnnotations(lf, [{ raw: entry.raw, index: entry.index, segment }]).text, `- [ ] https://e.test/1 | Acme | Eng | ${segment}\n`);
 });
+
+test('a duplicate CRLF row is still matched after its twin has been ranked', () => {
+  const row = '- [ ] https://e.test/1 | Acme | Eng';
+  const original = `## Pending\r\n${row}\r\n${row}\r\n`;
+  const segment = formatRankSegment(4, 'good fit');
+  const current = `## Pending\r\n${row} | ${segment}\r\n${row}\r\n`;
+  const { text, written } = applyAnnotations(current, [{ raw: `${row}\r`, index: 2, segment }], original);
+  assert.equal(written, 1);
+  assert.equal(text, `## Pending\r\n${row} | ${segment}\r\n${row} | ${segment}\r\n`);
+});
