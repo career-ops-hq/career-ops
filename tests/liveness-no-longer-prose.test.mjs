@@ -24,6 +24,10 @@ test('live copy that says "no longer" about the work is not expired', () => {
     'Our job seekers are no longer open to discrimination at any stage.',
     'The job is no longer open to relocation only; remote candidates are welcome.',
     'This role is no longer open to relocation candidates only.',
+    'This role is no longer open to candidates outside Canada.',
+    'The job is no longer open to applicants based in the EU; apply from the UK page.',
+    'This position is no longer offered remotely.',
+    'This role is no longer offered in Berlin.',
   ]) {
     assert.equal(classify(text).result, 'active', text);
   }
@@ -41,6 +45,8 @@ test('closure banners still read as expired', () => {
     'This role is no longer open to applicants.',
     'The job is no longer open to new applications.',
     'This position is no longer open to candidates.',
+    'This position is no longer offered.',
+    'This role is no longer offered\nShare this job',
   ]) {
     assert.equal(classify(text).result, 'expired', text);
   }
