@@ -246,6 +246,20 @@ try {
     else fail(`solidjobs one-page probe: ${got.length} offers, ${requested.length} requests`);
   }
   {
+    // a capped probe makes one request and does not retry a transient error
+    let calls = 0;
+    let threw = false;
+    try {
+      await sj.fetch(pagedEntry, {
+        maxPages: 1,
+        sleep: async () => {},
+        fetchJson: async () => { calls += 1; throw Object.assign(new Error('HTTP 503'), { status: 503 }); },
+      });
+    } catch { threw = true; }
+    if (threw && calls === 1) pass('solidjobs.fetch() does not retry a capped probe');
+    else fail(`solidjobs probe retry: threw=${threw}, ${calls} requests`);
+  }
+  {
     // a page with nothing new is not the end: only an empty or short page is
     let calls = 0;
     const same = { jobs: all.slice(0, 3), pageSize: 3, totalCount: 99, totalPages: 33 };
