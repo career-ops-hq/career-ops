@@ -1,0 +1,66 @@
+// tests/negotiation-roi-bare-hours.test.mjs — "8 hours to 2" in cv.md verifies
+// the same words in the story bank.
+//
+// The header of negotiation-roi.mjs names "8 hours to 2" as a claim it reads:
+// the second number inherits the unit. Extraction did that, the cv.md check did
+// not, so the claim was dropped even when both files held the same sentence.
+// The check is a safety gate, so a bare second number that counts something
+// else must still not pass as hours.
+//
+// Run: node --test tests/negotiation-roi-bare-hours.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { analyze, verifyClaim } from '../negotiation-roi.mjs';
+
+const claim = { type: 'time-reduction', before: { value: 8, unit: 'hours' }, after: { value: 2, unit: 'hours' } };
+
+const story = (line) => [
+  '### [Process] Faster triage',
+  '**S (Situation):** The team did this weekly.',
+  '**T (Task):** Speed it up.',
+  `**A (Action):** ${line}`,
+  '**R (Result):** Saved time.',
+  '',
+].join('\n');
+const cv = (line) => `## Experience\n\n### Acme -- Remote\n\n**Engineer**\n2020-2024\n\n- ${line}\n`;
+
+test('the same "8 hours to 2" sentence in both files is verified and priced', () => {
+  const line = 'I cut triage from 8 hours to 2 by scripting the intake.';
+  const result = analyze(story(line), cv(line), { wage: 50 });
+  assert.equal(result.verified, 1);
+  assert.equal(result.excludedUnverified, 0);
+});
+
+test('the second unit may be left out wherever the clause ends or goes on', () => {
+  for (const line of [
+    'Cut triage from 8 hours to 2.',
+    'Cut triage from 8 hours to 2',
+    'Cut triage from 8 hours down to 2, freeing the on-call engineer.',
+    'Cut triage from 8h → 2 with a script.',
+    'Cut triage from 8 hours to 2 and documented the steps.',
+    'Cut triage (from 8 hours to 2) at Acme.',
+  ]) {
+    assert.equal(verifyClaim(claim, line).verified, true, line);
+  }
+});
+
+test('a bare second number that counts something else is not hours', () => {
+  for (const line of [
+    'Moved 8 hours of on-call to 2 engineers.',
+    'Cut an 8 hours job to 2 scripts.',
+    'Scaled from 8 hours to 2,000 requests.',
+    'Cut triage from 8 hours to 2.5 by scripting the intake.',
+    'Moved 8 hours of work to 2 and 3 person teams.',
+    'Cut triage from 8 hours to 2 days.',
+    'Cut triage from 8 hours to 2 minutes.',
+    'Cut triage from 18 hours to 2.',
+    'Cut triage from 8 hours to 20.',
+  ]) {
+    assert.equal(verifyClaim(claim, line).verified, false, line);
+  }
+});
+
+test('the two numbers must still share a sentence', () => {
+  assert.equal(verifyClaim(claim, 'Covered 8 hours of on-call. Promoted to 2.').verified, false);
+});
