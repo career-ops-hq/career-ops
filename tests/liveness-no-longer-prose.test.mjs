@@ -27,7 +27,7 @@ test('live copy that says "no longer" about the work is not expired', () => {
     'This role is no longer open to candidates outside Canada.',
     'The job is no longer open to applicants based in the EU; apply from the UK page.',
     'This position is no longer offered remotely.',
-    'This role is no longer offered in Berlin.',
+    'This role is no longer offered at this location.',
   ]) {
     assert.equal(classify(text).result, 'active', text);
   }
@@ -47,6 +47,8 @@ test('closure banners still read as expired', () => {
     'This position is no longer open to candidates.',
     'This position is no longer offered.',
     'This role is no longer offered\nShare this job',
+    'This role is no longer offered\nOn this page\nTo apply, sign in',
+    'The job posting for Senior Backend Engineer, Platform Infrastructure (Remote, EMEA) is no longer open.',
   ]) {
     assert.equal(classify(text).result, 'expired', text);
   }
