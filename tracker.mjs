@@ -1247,7 +1247,8 @@ async function exportMd(args, ctx) {
 // Follow-ups and contacts logged for a row stay in their files under its number
 // after the row is gone. Say so, so the user knows they now belong to no
 // application.
-async function followupNote(ctx, num) {
+async function followupNote(ctx, rawNum) {
+  const num = String(rawNum).trim();
   const parts = [];
   const path = process.env.CAREER_OPS_FOLLOWUPS || join(dirname(ctx.mdPath), 'follow-ups.md');
   if (existsSync(path)) {
@@ -1262,6 +1263,19 @@ async function followupNote(ctx, num) {
     if (count > 0) parts.push(`${count} contact${count === 1 ? '' : 's'} for #${num} in ${contactsPath}`);
   }
   return parts.length ? `${parts.join(' and ')} will belong to no application` : '';
+}
+
+// The note is advice after the row is gone. A failure reading the follow-ups or
+// contacts is reported as its own problem and never as a failed delete.
+async function reportFollowupNote(ctx, num, wrap) {
+  let note;
+  try {
+    note = await followupNote(ctx, num);
+  } catch (err) {
+    ctx.error(`(follow-up notice skipped: ${err.message})`);
+    return;
+  }
+  if (note) ctx.error(wrap(note));
 }
 
 // `delete --num N` removes one application row from applications.md and rebuilds
@@ -1286,8 +1300,7 @@ async function deleteApp(args, ctx) {
     }
     ctx.error(`Would remove application ${num} (${removedCount} row${removedCount > 1 ? 's' : ''}) from ${ctx.mdPath}.`);
     if (report) ctx.error(`(report file would be orphaned: ${report})`);
-    const followups = await followupNote(ctx, num);
-    if (followups) ctx.error(`(${followups})`);
+    await reportFollowupNote(ctx, num, (note) => `(${note})`);
     return;
   }
 
@@ -1332,8 +1345,7 @@ async function deleteApp(args, ctx) {
   ctx.error(`Removed application ${num} (${removedCount} row${removedCount > 1 ? 's' : ''}) from ${ctx.mdPath} and reindexed.`);
   ctx.error(`Tracker as it was before the delete: ${backupPath}`);
   if (report) ctx.error(`Note: report file may now be orphaned — ${report}`);
-  const followups = await followupNote(ctx, num);
-  if (followups) ctx.error(`Note: ${followups}`);
+  await reportFollowupNote(ctx, num, (note) => `Note: ${note}`);
 }
 
 const COMMANDS = { sync, query, history, export: exportMd, delete: deleteApp };
