@@ -30,3 +30,11 @@ test('an LF file stays LF', () => {
   const out = applyAdd({ cv: { section: 'Projects', dedupKey: 'New', entry: '- **New** thing' } }, { cvText: CV.replace(/\r\n/g, '\n') });
   assert.ok(!out.cv.includes('\r'));
 });
+
+test('a CRLF entry in the payload is not doubled to CR CR LF', () => {
+  const out = applyAdd({ cv: { section: 'Projects', dedupKey: 'New', entry: '- **New** thing\r\n  detail' } }, { cvText: CV });
+  assert.ok(!out.cv.includes('\r\r'));
+  assert.ok(noBareLf(out.cv));
+  const digest = applyAdd({ articleDigest: { dedupKey: 'NewOne', entry: '## NewOne -- x\r\n\r\nhello' } }, { articleText: DIGEST });
+  assert.ok(!digest.articleDigest.includes('\r\r'));
+});
