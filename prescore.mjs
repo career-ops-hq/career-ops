@@ -1187,18 +1187,20 @@ export function extractJdComp(jdText) {
     }
     // "$100k+": a lower bound with no top. Kept apart so a floor above it is
     // read as "no top to compare", never as "top of band below floor".
-    const currencyPrefix = new RegExp('\\b(' + ISO_CODES.join('|') + ')\\s*$', 'i').exec(before)?.[1] ?? '';
+    // "A$140,000": the country letters belong to the dollar sign, so an ISO code
+    // written before them ("USD A$140,000") is still the code in front of it.
+    const glued = currencyToken === '$' ? DOLLAR_PREFIX_RE.exec(before) : null;
+    const beforeSymbol = glued ? before.slice(0, glued.index) : before;
+    const currencyPrefix = new RegExp('\\b(' + ISO_CODES.join('|') + ')\\s*$', 'i').exec(beforeSymbol)?.[1] ?? '';
     const currencySuffix = new RegExp('^\\s*(' + ISO_CODES.join('|') + ')\\b', 'i').exec(after)?.[1] ?? '';
     // Explicit currency text wins over an ambiguous dollar symbol. Keep the
     // context local to this figure so a second salary cannot relabel it.
     const currencyText = currencyPrefix.toUpperCase() + ' ' + match[0] + ' ' + currencySuffix.toUpperCase();
-    const dollarPrefix = currencyToken === '$' && !currencyPrefix && !currencySuffix
-      ? DOLLAR_PREFIX_RE.exec(before)?.[1]
-      : null;
+    const dollarPrefix = glued && !currencyPrefix && !currencySuffix ? glued[1] : null;
     const currency = dollarPrefix
       ? DOLLAR_PREFIX_CURRENCY[dollarPrefix.toUpperCase()]
       : compensationCurrency(currencyText) ?? toCurrencyCode(currencyToken);
-    const lowerBoundPrefix = before.replace(new RegExp('(?:' + CUR + ')\\s*$', 'i'), '').trimEnd();
+    const lowerBoundPrefix = beforeSymbol.replace(new RegExp('(?:' + CUR + ')\\s*$', 'i'), '').trimEnd();
     const open = isOpenLowerBound(lowerBoundPrefix, after, hi);
     annual.push({
       index: match.index,
