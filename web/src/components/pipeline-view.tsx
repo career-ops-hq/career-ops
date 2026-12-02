@@ -16,6 +16,7 @@ import { companyPresentation, companySearchText } from "@/lib/company-presentati
 import { PipelineTableRowsSkeleton } from "@/components/page-loading-skeletons";
 import { startRouteProgress } from "@/components/route-progress";
 import { sortRows } from "@/lib/core/pipeline-sort.mjs";
+import { isReposted, resolveSort } from "@/lib/pipeline-sort.mjs";
 import { PageFrame } from "@/components/page-frame";
 import { isHiddenRow, listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
 import { PIPELINE_TABS, pipelineQuery, pipelineTab, pipelineTabCounts, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref } from "@/lib/pipeline-navigation.mjs";
@@ -43,7 +44,7 @@ import { COMMUTE_LIMITS, commuteFilterFromParams, commuteLabel, commutePasses, t
 type Tab = (typeof PIPELINE_TABS)[number];
 type SavedView = NonNullable<ReturnType<typeof normalizeView>>;
 
-const SORT_KEYS = ["tracker", "company", "role", "score", "status", "date", "applied"] as const;
+const SORT_KEYS = ["tracker", "company", "role", "score", "status", "date", "applied", "posted", "reposted"] as const;
 const VIEWS_KEY = "career-ops:pipeline-views";
 type SortKey = (typeof SORT_KEYS)[number];
 type TranslateFn = ReturnType<typeof useT>;
@@ -66,6 +67,10 @@ function sortColumnLabel(t: TranslateFn, key: SortKey): string {
       return t("evaluated");
     case "applied":
       return t("applied");
+    case "posted":
+      return t("posted");
+    case "reposted":
+      return t("reposted");
   }
 }
 
@@ -150,8 +155,9 @@ export function PipelineView({
   const pMin = parseFloat(params.get("min") ?? "");
   const minFilter: number | null = Number.isFinite(pMin) ? pMin : null;
   const pSort = params.get("sort") ?? "";
-  const sortKey: SortKey = (SORT_KEYS as readonly string[]).includes(pSort) ? (pSort as SortKey) : "score";
-  const sortDir: 1 | -1 = params.get("dir") === "1" ? 1 : -1;
+  const resolvedSort = resolveSort(pSort, params.get("dir"), SORT_KEYS);
+  const sortKey = resolvedSort.key as SortKey;
+  const sortDir = resolvedSort.dir;
   const sort = { key: sortKey, dir: sortDir };
   const commuteOn = commute != null;
   const { max: maxCommute, remote: commuteRemote, unknown: commuteUnknown } = commuteOn ? commuteFilterFromParams(params) : NO_COMMUTE_FILTER;
@@ -1196,7 +1202,7 @@ export function PipelineView({
                     aria-sort={sort.key === k ? (sort.dir === 1 ? "ascending" : "descending") : "none"}
                     className={cn(
                       "whitespace-nowrap px-4 py-2.5 font-medium",
-                      (k === "date" || k === "applied") && "hidden lg:table-cell",
+                      (k === "date" || k === "applied" || k === "posted" || k === "reposted") && "hidden lg:table-cell",
                     )}
                   >
                     <button
@@ -1358,6 +1364,7 @@ const TrackerRow = memo(function TrackerRow({
           {r.closesAt ? (
             <span className="whitespace-nowrap text-faint tabular-nums">{t("Closes {date}", { date: r.closesAt })}</span>
           ) : null}
+          {isReposted(r) && <Badge tone="info" title={`Reposted ${r.repostedAt}`}>Reposted</Badge>}
           {posting && (
             <a
               href={posting}
@@ -1394,6 +1401,8 @@ const TrackerRow = memo(function TrackerRow({
       </td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.date}</td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.appliedDate || "—"}</td>
+      <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.postedAt || "—"}</td>
+      <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.repostedAt || "—"}</td>
       {commute !== undefined && (
         <td data-commute className="whitespace-nowrap px-4 py-3 text-muted tabular-nums">{commuteLabel(commute)}</td>
       )}

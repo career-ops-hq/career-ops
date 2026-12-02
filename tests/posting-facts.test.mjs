@@ -144,3 +144,40 @@ test('liveness log: an older observation from an earlier day does not replace a 
   log = mergeLivenessLog(log, [{ url, result: 'active', code: 'ok', checkedAt: '2026-11-22T23:59:00' }], '2026-11-23');
   assert.deepEqual(postingFactsForUrl(postingFactsIndex('', log), url).check, { result: 'expired', day: '2026-11-23' });
 });
+
+test('repostedAt is the newest posted_at when it is later than the first posting date', () => {
+  const url = 'https://boards.example.com/jobs/9';
+  const text = [
+    HEADER,
+    row({ url, first_seen: '2026-10-01', status: 'added', posted_at: '2026-09-28' }),
+    row({ url, first_seen: '2026-11-20', status: 'added', posted_at: '2026-11-18' }),
+  ].join('\n');
+  const facts = postingFactsForUrl(postingFactsIndex(text, ''), url);
+  assert.equal(facts.postedAt, '2026-09-28');
+  assert.equal(facts.repostedAt, '2026-11-18');
+});
+
+test('repostedAt falls back to a later added sighting when the board gave no posting date', () => {
+  const url = 'https://boards.example.com/jobs/10';
+  const text = [
+    HEADER,
+    row({ url, first_seen: '2026-10-01', status: 'added' }),
+    row({ url, first_seen: '2026-10-15', status: 'skipped_dup' }),
+    row({ url, first_seen: '2026-11-20', status: 'added' }),
+  ].join('\n');
+  assert.equal(postingFactsForUrl(postingFactsIndex(text, ''), url).repostedAt, '2026-11-20');
+});
+
+test('a posting seen once, or only repeated as skipped_dup, has no repostedAt', () => {
+  const once = 'https://boards.example.com/jobs/11';
+  const dup = 'https://boards.example.com/jobs/12';
+  const text = [
+    HEADER,
+    row({ url: once, first_seen: '2026-10-01', status: 'added', posted_at: '2026-09-30' }),
+    row({ url: dup, first_seen: '2026-10-01', status: 'added' }),
+    row({ url: dup, first_seen: '2026-11-01', status: 'skipped_dup' }),
+  ].join('\n');
+  const index = postingFactsIndex(text, '');
+  assert.equal(postingFactsForUrl(index, once).repostedAt, '');
+  assert.equal(postingFactsForUrl(index, dup).repostedAt, '');
+});
