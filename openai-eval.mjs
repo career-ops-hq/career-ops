@@ -162,9 +162,28 @@ let apiKey     = process.env.OPENAI_API_KEY || '';
 let saveReport = true;
 let noCompress = false;
 
-for (let i = 0; i < args.length; i++) {
-  if (args[i] === '--file' && args[i + 1]) {
-    const filePath = args[++i];
+// Value flags, in either spelling. The loop below matched each one only as its
+// own token, so `--url=http://127.0.0.1:4000/v1` was skipped and the JD and CV
+// went to the default endpoint (api.openai.com) with OPENAI_API_KEY instead of
+// the gateway asked for; `--model=...` and `--key=...` fell back to the
+// environment the same way, each without a word. A flag with an empty or
+// missing value was skipped too; it now stops the run before any request.
+const VALUE_FLAGS = ['--file', '--model', '--url', '--key', '--posting-url'];
+const argv = args.flatMap((arg) => {
+  const flag = arg.split('=')[0];
+  return VALUE_FLAGS.includes(flag) && arg.includes('=') ? [flag, arg.slice(flag.length + 1)] : [arg];
+});
+for (let i = 0; i < argv.length; i++) {
+  const value = argv[i + 1];
+  if (VALUE_FLAGS.includes(argv[i]) && (value === undefined || !value.trim() || value.startsWith('--'))) {
+    console.error(`❌  ${argv[i]} requires a value`);
+    process.exit(1);
+  }
+}
+
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i] === '--file' && argv[i + 1]) {
+    const filePath = argv[++i];
     if (!existsSync(filePath)) {
       console.error(`❌  File not found: ${filePath}`);
       process.exit(1);
@@ -176,20 +195,20 @@ for (let i = 0; i < args.length; i++) {
       console.error(`    ${err.message}`);
       process.exit(1);
     }
-  } else if (args[i] === '--model' && args[i + 1]) {
-    modelName = args[++i];
-  } else if (args[i] === '--url' && args[i + 1]) {
-    baseUrl = args[++i].replace(/\/$/, '');
-  } else if (args[i] === '--key' && args[i + 1]) {
-    apiKey = args[++i];
-  } else if (args[i] === '--posting-url' && args[i + 1]) {
-    postingUrl = args[++i];
-  } else if (args[i] === '--no-save') {
+  } else if (argv[i] === '--model' && argv[i + 1]) {
+    modelName = argv[++i];
+  } else if (argv[i] === '--url' && argv[i + 1]) {
+    baseUrl = argv[++i].replace(/\/$/, '');
+  } else if (argv[i] === '--key' && argv[i + 1]) {
+    apiKey = argv[++i];
+  } else if (argv[i] === '--posting-url' && argv[i + 1]) {
+    postingUrl = argv[++i];
+  } else if (argv[i] === '--no-save') {
     saveReport = false;
-  } else if (args[i] === '--no-compress') {
+  } else if (argv[i] === '--no-compress') {
     noCompress = true;
-  } else if (!args[i].startsWith('--')) {
-    jdText += (jdText ? '\n' : '') + args[i];
+  } else if (!argv[i].startsWith('--')) {
+    jdText += (jdText ? '\n' : '') + argv[i];
   }
 }
 
