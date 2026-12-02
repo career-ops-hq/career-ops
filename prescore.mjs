@@ -785,7 +785,7 @@ export function scoreDomain(title) {
 
 // ── Compensation ─────────────────────────────────────────────────────
 
-const SYMBOL_CURRENCY = Object.freeze({ '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY' });
+const SYMBOL_CURRENCY = Object.freeze({ '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY', '₹': 'INR' });
 
 // "A$140,000", "C$150,000", "NZ$": a dollar sign with the country letters glued
 // to it names that country's dollar, not the US one. "US$" stays USD.
@@ -798,9 +798,10 @@ const DOLLAR_PREFIX_RE = /(?<![A-Za-z])(A|AU|C|CA|NZ|S|SG|HK|MX|R|US)$/i;
 const ISO_CODES = [
   'USD', 'EUR', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'NZD', 'SEK', 'NOK',
   'DKK', 'PLN', 'CZK', 'INR', 'SGD', 'BRL', 'MXN', 'ZAR',
+  'CNY', 'HKD', 'KRW', 'AED', 'THB', 'MYR', 'IDR', 'HUF',
 ];
 
-const CUR = `[$€£¥]|(?:${ISO_CODES.join('|')})`;
+const CUR = `[$€£¥₹]|(?:${ISO_CODES.join('|')})`;
 // A number with optional grouping/decimal separators and an optional k suffix.
 // `parseAmount` from providers/_salary-text.mjs owns what the separators MEAN (a period is
 // thousands grouping in half of Europe); this pattern only has to find the run.
@@ -814,14 +815,14 @@ const CUR = `[$€£¥]|(?:${ISO_CODES.join('|')})`;
 // Cap grouped runs: without this bound the trailing-currency scan retries
 // every suffix of a long grouped number with no currency, taking quadratic time.
 // Five groups already exceed any plausible salary in supported currencies.
-const NUM = String.raw`\d+(?:[ ,.]\d{3}){0,5}(?:[.,]\d+)?\s*[kK]?`;
+const NUM = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?:[.,]\d+)?\s*[kK]?`;
 
 // Range connectors between the two bounds: "-"/"to" in English, "et"/"à" in
 // French ("entre 75 000 EUR et 90 000 EUR", "de 50 000 EUR à 70 000 EUR"),
 // "bis" in German ("80.000 bis 100.000 EUR"). Each alternative is bounded by
 // the mandatory `\s*` on both sides, and if no number follows, the optional
 // group backtracks away cleanly ("50,000 et al." never partially matches).
-const RANGE_CONNECTOR = '(?:[-–—]|to|et|à|bis)';
+const RANGE_CONNECTOR = '(?:[-–—~〜]|to|et|à|bis)';
 
 // Leading currency: "$120,000 - $150,000", "EUR 80k-100k", "£95,000".
 const COMP_LEAD_RE = new RegExp(
@@ -835,7 +836,7 @@ const COMP_LEAD_RE = new RegExp(
 // EUR et 90 000 EUR"). Capture groups: 1 = lo, 2 = the code repeated after lo
 // (ignored), 3 = hi, 4 = the code that closes the match.
 const COMP_TRAIL_RE = new RegExp(
-  `\\b(${NUM})\\s*(?:(${ISO_CODES.join('|')}))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*(${ISO_CODES.join('|')})\\b`,
+  `\\b(${NUM})\\s*(?:(${ISO_CODES.join('|')}))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*((?:${ISO_CODES.join('|')})\\b|[€£])`,
   'gi',
 );
 
@@ -1169,7 +1170,7 @@ function parseCapturedRange(lo, hi) {
 export function extractJdComp(jdText) {
   const text = String(jdText ?? '');
   const leading = [...text.matchAll(COMP_LEAD_RE)];
-  const trailing = [...text.matchAll(COMP_TRAIL_RE)];
+  const trailingAll = [...text.matchAll(COMP_TRAIL_RE)];
   const lpa = [...text.matchAll(LPA_RE)];
   // "from US$120,000 to US$150,000": the second bound carries its own glued
   // country letters, which the range pattern cannot consume, so read it as the
@@ -1199,6 +1200,9 @@ export function extractJdComp(jdText) {
     }
     leadingItems.push({ match: m, token: m[1], lo: m[2], hi: m[3] });
   }
+  // "€60.000 – 80.000 €" is one band: a trailing symbol match that sits inside
+  // a leading one would report it twice.
+  const trailing = trailingAll.filter((m) => !/^[€£]$/.test(m[4]) || !leadingItems.some((item) => m.index < item.match.index + item.match[0].length && item.match.index < m.index + m[0].length));
   const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...leadingItems.map((item) => item.match), ...trailing, ...lpa]);
   const annual = [];
   let nonAnnual = null;
@@ -1299,7 +1303,7 @@ export function profileFloor(profile) {
   }
 
   const parsed = parseAmount(rawText);
-  const symbol = rawText.match(/[$€£¥]/)?.[0];
+  const symbol = rawText.match(/[$€£¥₹]/)?.[0];
   return { value: parsed ? parsed.min : null, currency: declared ?? toCurrencyCode(symbol), raw: rawText };
 }
 
@@ -1999,4 +2003,4 @@ function main() {
 
 if (isMainModule(import.meta.url)) {
   main();
-}
+                 }
