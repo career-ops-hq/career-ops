@@ -1,0 +1,76 @@
+// tests/ollama-eval-equals-flags.test.mjs — ollama-eval reads --model, --url,
+// --file and --posting-url in both flag spellings, and refuses an empty value.
+//
+// The argument loop matched each flag only as its own token (`--model qwen3:8b`),
+// so `--model=qwen3:8b` was skipped and the evaluation ran on the default model
+// (llama3.3) without a word; `--url=...` fell back to the default server the
+// same way. A flag given an empty value (`--model ""`) was skipped too.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { execFile, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { listenOnSafePort } from './helpers/listen-safe-port.mjs';
+import { ROOT, NODE } from './helpers.mjs';
+
+function childEnv() {
+  const env = { ...process.env, OLLAMA_BASE_URL: 'http://127.0.0.1:9', OLLAMA_NUM_CTX: '32768' };
+  delete env.OLLAMA_MODEL;
+  return env;
+}
+
+async function runAgainstMock(argsFor) {
+  const captured = { model: null };
+  const server = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      if (req.url === '/api/chat') {
+        try { captured.model = JSON.parse(raw).model; } catch { /* leave null */ }
+      }
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+      res.end([
+        { model: 'test', message: { role: 'assistant', content: 'Evaluation.\nVERDICT: 4/5 — fit' }, done: false },
+        { model: 'test', message: { role: 'assistant', content: '' }, done: true, prompt_eval_count: 1, eval_count: 1 },
+      ].map((c) => JSON.stringify(c)).join('\n') + '\n');
+    });
+  });
+  await listenOnSafePort(server);
+  const cwd = mkdtempSync(join(tmpdir(), 'ollama-eval-equals-'));
+  try {
+    const result = await new Promise((resolve) => {
+      execFile(NODE, [join(ROOT, 'ollama-eval.mjs'), ...argsFor(`http://127.0.0.1:${server.address().port}`)],
+        { timeout: 30000, cwd, env: childEnv() },
+        (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout: stdout ?? '', stderr: stderr ?? '' }));
+    });
+    return { ...result, model: captured.model };
+  } finally {
+    server.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+test('--model=<name> and --url=<url> reach the request', async () => {
+  const r = await runAgainstMock((url) => [`--url=${url}`, '--model=fixture-model', '--no-save', 'Senior Platform Engineer at Acme.']);
+  assert.equal(r.model, 'fixture-model', `the request used ${JSON.stringify(r.model)}\n${r.stderr.slice(-400)}`);
+});
+
+test('control: the space spelling still reaches the request', async () => {
+  const r = await runAgainstMock((url) => ['--url', url, '--model', 'fixture-model', '--no-save', 'Senior Platform Engineer at Acme.']);
+  assert.equal(r.model, 'fixture-model', r.stderr.slice(-400));
+});
+
+test('an empty, blank or missing value is refused before the server is contacted', () => {
+  for (const args of [
+    ['--model', '', 'JD text'], ['--model', '  ', 'JD text'], ['--model=', 'JD text'], ['JD text', '--model'],
+    ['--url', '', 'JD text'], ['--posting-url=', 'JD text'], ['--file', '--no-save'],
+  ]) {
+    const r = spawnSync(NODE, [join(ROOT, 'ollama-eval.mjs'), '--no-save', ...args], { encoding: 'utf-8', timeout: 30000, env: childEnv() });
+    const flag = args.find((a) => a.startsWith('--') && a !== '--no-save').split('=')[0];
+    assert.equal(r.status, 1, `${JSON.stringify(args)}: exit ${r.status}\n${r.stderr}`);
+    assert.match(r.stderr, new RegExp(`${flag} requires a value`), r.stderr);
+    assert.doesNotMatch(r.stderr, /not reachable/, r.stderr);
+  }
+});

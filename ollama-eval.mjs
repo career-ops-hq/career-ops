@@ -148,9 +148,27 @@ if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_
 }
 let saveReport = true;
 
-for (let i = 0; i < args.length; i++) {
-  if (args[i] === '--file' && args[i + 1]) {
-    const filePath = args[++i];
+// Value flags, in either spelling. The loop below matched each one only as its
+// own token, so `--model=qwen3:8b` was skipped and the run used the default
+// model, `--url=...` the default server and `--posting-url=...` no URL at all,
+// each without a word. A flag with an empty or missing value was skipped the
+// same way; it now stops the run before the server is contacted.
+const VALUE_FLAGS = ['--file', '--model', '--url', '--posting-url'];
+const argv = args.flatMap((arg) => {
+  const flag = arg.split('=')[0];
+  return VALUE_FLAGS.includes(flag) && arg.includes('=') ? [flag, arg.slice(flag.length + 1)] : [arg];
+});
+for (let i = 0; i < argv.length; i++) {
+  const value = argv[i + 1];
+  if (VALUE_FLAGS.includes(argv[i]) && (value === undefined || !value.trim() || value.startsWith('--'))) {
+    console.error(`❌  ${argv[i]} requires a value`);
+    process.exit(1);
+  }
+}
+
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i] === '--file' && argv[i + 1]) {
+    const filePath = argv[++i];
     if (!existsSync(filePath)) {
       console.error(`❌  File not found: ${filePath}`);
       process.exit(1);
@@ -162,16 +180,16 @@ for (let i = 0; i < args.length; i++) {
       console.error(`    ${err.message}`);
       process.exit(1);
     }
-  } else if (args[i] === '--model' && args[i + 1]) {
-    modelName = args[++i];
-  } else if (args[i] === '--url' && args[i + 1]) {
-    baseUrl = args[++i].replace(/\/$/, '');
-  } else if (args[i] === '--posting-url' && args[i + 1]) {
-    postingUrl = args[++i];
-  } else if (args[i] === '--no-save') {
+  } else if (argv[i] === '--model' && argv[i + 1]) {
+    modelName = argv[++i];
+  } else if (argv[i] === '--url' && argv[i + 1]) {
+    baseUrl = argv[++i].replace(/\/$/, '');
+  } else if (argv[i] === '--posting-url' && argv[i + 1]) {
+    postingUrl = argv[++i];
+  } else if (argv[i] === '--no-save') {
     saveReport = false;
-  } else if (!args[i].startsWith('--')) {
-    jdText += (jdText ? '\n' : '') + args[i];
+  } else if (!argv[i].startsWith('--')) {
+    jdText += (jdText ? '\n' : '') + argv[i];
   }
 }
 
