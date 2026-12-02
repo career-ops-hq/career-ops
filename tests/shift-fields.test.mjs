@@ -175,3 +175,9 @@ test('PT as an occupation is not part-time', () => {
   assert.equal(parseShiftFields('Physical Therapist (PT), part-time').shift_employment, 'PT');
   assert.equal(parseShiftFields('Status: PT').shift_employment, 'PT');
 });
+
+test('a choice between shifts is not a rotation', () => {
+  assert.equal(parseShiftFields('Choose either a day shift or a night shift').shift_class, 'not stated');
+  assert.equal(shiftDealbreaker(['1st shift only'], parseShiftFields('Choose either a day shift or a night shift')).state, 'not_stated');
+  assert.equal(parseShiftFields('Day shift and night shift, rotating').shift_class, 'rotating');
+});
