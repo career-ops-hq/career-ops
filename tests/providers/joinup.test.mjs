@@ -67,6 +67,14 @@ try {
   if (small.length === 5 && small[4].title === 'Role 4') pass('joinup.fetch() joins jobs split across payload chunks');
   else fail(`joinup.fetch() chunked rows = ${small.length}`);
 
+  // A malformed payload chunk is an error, not silently dropped.
+  let badChunkErr = null;
+  try {
+    await joinup.fetch({ name: 'J' }, { fetchText: async () => `${flightPage([job])}<script>self.__next_f.push([1,"bad \\q escape"])</script>` });
+  } catch (err) { badChunkErr = err; }
+  if (badChunkErr && /payload chunk/.test(badChunkErr.message)) pass('joinup.fetch() rejects a malformed payload chunk');
+  else fail(`joinup.fetch() malformed chunk = ${badChunkErr?.message}`);
+
   // A full first page is reported as partial; a short page is not.
   const full = Array.from({ length: 20 }, (_, i) => ({ ...job, id: `00000000-0000-4000-8000-0000000001${String(i).padStart(2, '0')}`, title: `Full ${i}` }));
   const fullRead = await joinup.fetch({ name: 'J' }, { fetchText: async () => flightPage(full, 1000) });
