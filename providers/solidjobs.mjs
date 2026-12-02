@@ -91,7 +91,10 @@ export default {
         pageUrl = assertUrl(next.href);
       }
       // redirect:'error' prevents SSRF via server-side redirects
-      const json = await fetchJsonWithRetry(ctx, pageUrl, { redirect: 'error' });
+      // a capped probe makes exactly one list request, so it is not retried
+      const json = probeCap === Infinity
+        ? await fetchJsonWithRetry(ctx, pageUrl, { redirect: 'error' })
+        : await ctx.fetchJson(pageUrl, { redirect: 'error' });
       if (!json || !Array.isArray(json.jobs)) {
         throw new Error(`solidjobs: unexpected API response — expected { jobs: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`);
       }
