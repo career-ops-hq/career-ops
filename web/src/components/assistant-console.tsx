@@ -1245,7 +1245,7 @@ export function AssistantConsole() {
           <p className="text-xs text-muted">
             This will permanently remove <span className="font-medium text-foreground">&ldquo;{activeChat.current.title || chats.find(c => c.id === activeChat.current.id)?.title || "this conversation"}&rdquo;</span> from disk. This cannot be undone.
           </p>
-          <div className="flex items-center justify-end gap-2 pt-2">
+          <div className="mt-1 sticky -bottom-5 -mx-5 -mb-5 border-t border-border/60 px-5 py-3 flex items-center justify-end gap-2 bg-surface">
             <button
               type="button"
               onClick={() => setDeleteModalOpen(false)}

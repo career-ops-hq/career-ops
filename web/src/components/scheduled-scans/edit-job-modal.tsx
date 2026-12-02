@@ -159,7 +159,7 @@ export function EditJobModal({
           </div>
 
           {/* ─── Actions ─── */}
-          <div className="flex items-center justify-end gap-3 border-t border-border pt-4">
+          <div className="sticky -bottom-6 -mx-6 -mb-6 flex items-center justify-end gap-3 border-t border-border bg-surface px-6 py-4">
             <button
               type="button"
               onClick={onClose}

@@ -183,7 +183,7 @@ export function BetaBanner() {
             <p className="mt-2 flex items-start gap-1.5 text-[11px] text-faint">
               <ShieldCheck className="mt-px size-3.5 shrink-0 text-emerald-500" /> Opens a GitHub issue you confirm — your description is sent only when you click. To spot duplicates, an anonymous error fingerprint is searched against public issues when this opens. NEVER includes your CV, profile, application answers, or job URLs.
             </p>
-            <div className="mt-4 flex justify-end gap-2">
+            <div className="mt-4 sticky -bottom-5 -mx-5 -mb-5 border-t border-border/60 px-5 py-3 flex justify-end gap-2 bg-[var(--bg)]">
               <button onClick={() => setOpen(false)} className="rounded-full px-4 py-2 text-sm text-muted transition-colors hover:text-foreground">
                 Cancel
               </button>

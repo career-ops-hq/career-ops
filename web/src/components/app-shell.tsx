@@ -6,6 +6,7 @@ import { cycleWidth } from "@/lib/appearance"; // same store as the Config page;
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/cn";
+import { useScrollMore } from "@/lib/use-scroll-more";
 import { CoMark } from "@/components/co-mark";
 import { AssistantConsole } from "@/components/assistant-console";
 import { MobileNav } from "@/components/mobile-nav";
@@ -26,6 +27,7 @@ import { visibleNavItems, isActivePath } from "@/lib/nav-items";
 export function AppShell({ children, followupsEnabled }: { children: React.ReactNode; followupsEnabled: boolean }) {
   const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(false);
+  const navScroll = useScrollMore<HTMLDivElement>("y");
   useEffect(() => {
     try {
       setCollapsed(localStorage.getItem("career-ops:sidebar") === "hidden");
@@ -59,7 +61,8 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
           {/* The nav scrolls in its own region; the strip below it stays clear for the
               fixed pre-release pill (and the Ask button on tall screens), so neither
               can sit on top of a nav link on a short screen. */}
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 pb-2">
+          {/* On a short screen the bottom edge fades while links sit below it. */}
+          <div ref={navScroll.ref} data-scroll-more={navScroll.more ? "" : undefined} className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 pb-2 [&[data-scroll-more]]:[mask-image:linear-gradient(to_bottom,black_calc(100%-2.5rem),transparent)]">
           <Link href="/" className="mb-8 flex items-center gap-2.5 px-1 [@media(min-height:561px)_and_(max-height:800px)]:mb-3 [@media(max-height:560px)]:mb-1">
             <CoMark size={32} />
             <span className={`${instrumentSerif.className} relative -top-px text-2xl font-normal tracking-tight text-landing`}>
@@ -67,10 +70,10 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             </span>
           </Link>
           <div className="mb-4 flex items-center gap-1 px-1 [@media(max-height:800px)]:mb-1">
-            <button type="button" onClick={toggleSidebar} aria-label="Hide sidebar" title="Hide sidebar" className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-foreground">
+            <button type="button" onClick={toggleSidebar} aria-label="Hide sidebar" title="Hide sidebar" className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-foreground [@media(max-height:560px)]:p-1.5">
               <PanelLeftClose className="size-4" />
             </button>
-            <button type="button" onClick={cycleWidth} aria-label="Change page width" title="Page width: small / medium / full" className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-foreground">
+            <button type="button" onClick={cycleWidth} aria-label="Change page width" title="Page width: small / medium / full" className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-foreground [@media(max-height:560px)]:p-1.5">
               <MoveHorizontal className="size-4" />
             </button>
           </div>
@@ -108,7 +111,8 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             <ThemeToggle showLabel />
           </div>
           </div>
-          <div aria-hidden className="h-24 shrink-0 md-tall:h-40" />
+          {/* Room for the pre-release pill: one line (about 3rem with its margin) on a short screen. */}
+          <div aria-hidden className="h-24 shrink-0 md-tall:h-40 [@media(max-height:800px)]:h-14" />
         </aside>
         {collapsed && (
           <button type="button" onClick={toggleSidebar} aria-label="Show sidebar" title="Show sidebar"
