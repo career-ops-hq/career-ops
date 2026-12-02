@@ -64,3 +64,15 @@ test('a standalone "from" amount with a dollar prefix stays open', () => {
   assert.equal(extractJdComp('from C$120,000').annual[0].open, true);
   assert.equal(extractJdComp('from US$120,000 to a $150,000 bonus pool').annual.length, 2);
 });
+
+test('a range is not merged across lines, mixed currencies or a cadence', () => {
+  const lines = extractJdComp('from US$120,000\nto US$150,000').annual;
+  assert.deepEqual(lines.map((figure) => figure.min), [120000, 150000]);
+  const mixed = extractJdComp('A$120,000 - C$150,000').annual;
+  assert.deepEqual(mixed.map((figure) => [figure.max, figure.currency]), [[120000, 'AUD'], [150000, 'CAD']]);
+  assert.equal(extractJdComp('A$120,000 to C$150,000').annual.length, 2);
+  assert.equal(extractJdComp('C$120,000 to CA$150,000').annual.length, 1);
+  const monthly = extractJdComp('Monthly salary: US$12,000 to US$15,000 per month');
+  assert.equal(monthly.annual.length, 0);
+  assert.ok(monthly.nonAnnual);
+});
