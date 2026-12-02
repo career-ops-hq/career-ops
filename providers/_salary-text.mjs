@@ -205,7 +205,7 @@ export function parseAmount(raw) {
   // from the JD's own inputs before treating them as annual gross.
   // "a year" ("$100,000 - $120,000 a year") and "p.a." close an annual
   // figure the same way "per year" does.
-  const stripAnnual = (value) => value.replace(/\s*(?:\/\s*(?:year|yr)|per\s+(?:year|annum)|a\s+(?:year|yr)|p\.\s*a\.?|annual(?:ly)?|yearly)\s*$/i, '').trim();
+  const stripAnnual = (value) => value.replace(/\s*(?:\/\s*(?:year|yr|y)|(?:gross\s+)?per\s+(?:year|yr|annum)|a\s+(?:year|yr)|p\.\s*a\.?|annual(?:ly)?|yearly)\s*$/i, '').trim();
   s = stripAnnual(s);
   // Nordic spellings (#6620): a "kr"/"kr." marker, an Indian "Rs"/"Rs."
   // marker, or an upper-case ISO code in
@@ -219,6 +219,13 @@ export function parseAmount(raw) {
     .replace(/\s*[Kk][Rr]\.?$/, '')
     .replace(/,-(?=\s|$|[–—-])/g, '')
     .replace(/(\d)[    ](?=\d{3}(?!\d))/g, '$1')
+    // Swiss grouping: 120'000 or 120’000 (apostrophe, same three-digit rule)
+    .replace(/(\d)['’ʼ](?=\d{3}(?!\d))/g, '$1')
+    // Dollar-family prefixes (R$, S$, A$, C$, US$, NZ$, HK$, NT$, MX$) and the
+    // local-currency words that trail or lead a figure (zł, Kč, Ft, lei)
+    .replace(/(?<![A-Za-z])(?:US|CA|AU|NZ|HK|NT|MX|R|S|A|C)\$/g, '')
+    .replace(/\s*(?:zł|Kč|Ft|lei)\.?$/i, '')
+    .replace(/^(?:zł|Kč|Ft)\.?\s*(?=\d)/i, '')
     .trim();
   // Strip currency symbols anywhere (US pay-transparency ranges often repeat the
   // symbol on both bounds: "$123,684—$254,644 USD") and a trailing ISO-4217
@@ -227,17 +234,29 @@ export function parseAmount(raw) {
   // salary data. RMB is not an ISO code but is the usual spelling of CNY, so
   // it counts. A three-letter token also never eats the lone "k" magnitude
   // suffix ("80k").
-  s = s.replace(/[€$£¥₹]/g, '')
+  s = s.replace(/[€$£¥₹₩₺฿₪₫₱₽₴₦]/g, '')
     .replace(/\s*([A-Za-z]{3})\s*$/, (token, code) => (canonicalCurrencyCode(code) ? '' : token))
     .trim();
   s = stripAnnual(s);
-  const toNum = (numStr, kFlag) => {
+  s = s.replace(/^between\s+(?=\d)([\d.,]+\s*(?:k|m|mio\.?|millions?|lpa|lacs?|lakhs?|l|cr|crores?)?)\s+and\s+(?=\d)/i, '$1 - ')
+    .replace(/^from\s+(?=\d)/i, '')
+    .replace(/^([\d.,]+\s*(?:k|m|mio\.?|millions?|lpa|lacs?|lakhs?|l|cr|crores?)?)\s+(?:to|through|thru)\s+(?=\d)/i, '$1 - ');
+  // k, M / Mio / million, and the Indian lakh (L, LPA) and crore (Cr)
+  const UNIT_RE = '(k|m|mio\\.?|millions?|lpa|lacs?|lakhs?|l|cr|crores?)';
+  const unitFactor = (unit) => {
+    const u = unit.toLowerCase();
+    if (u === 'k') return 1000;
+    if (u === 'm' || u.startsWith('mio') || u.startsWith('million')) return 1_000_000;
+    if (u === 'cr' || u.startsWith('crore')) return 10_000_000;
+    return 100_000; // l, lpa, lac(s), lakh(s)
+  };
+  const toNum = (numStr, unit) => {
     const n = Number(canonicalizeSeparators(numStr));
     // "80k (in thousands)" names two magnitudes; neither reading is safe.
-    if (!Number.isFinite(n) || (kFlag && scale !== 1)) return null;
-    return n * (kFlag ? 1000 : scale);
+    if (!Number.isFinite(n) || (unit && scale !== 1)) return null;
+    return n * (unit ? unitFactor(unit) : scale);
   };
-  const range = s.match(/^([\d.,]+)\s*(k)?\s*[-–—]\s*([\d.,]+)\s*(k)?$/i);
+  const range = s.match(new RegExp(`^([\\d.,]+)\\s*${UNIT_RE}?\\s*[-–—~〜]\\s*([\\d.,]+)\\s*${UNIT_RE}?$`, 'i'));
   if (range) {
     const lo = toNum(range[1], range[2] || range[4]); // "80-90k": k applies to both
     const hi = toNum(range[3], range[4] || range[2]);
@@ -245,7 +264,7 @@ export function parseAmount(raw) {
     const min = Math.min(lo, hi), max = Math.max(lo, hi);
     return { min, max, mid: (min + max) / 2 };
   }
-  const single = s.match(/^([\d.,]+)\s*(k)?$/i);
+  const single = s.match(new RegExp(`^([\\d.,]+)\\s*${UNIT_RE}?$`, 'i'));
   if (single) {
     const v = toNum(single[1], single[2]);
     return v === null ? null : { min: v, max: v, mid: v };
@@ -266,20 +285,42 @@ export function compensationPeriod(raw) {
   const zh = value.normalize('NFKC');
   if (ZH_ANNUAL_RE.test(zh) || /\d\s*薪/.test(zh)) return 'annual';
   if (ZH_MONTHLY_RE.test(zh)) return 'monthly';
-  if (/(?:\/\s*(?:year|yr)\b|\bper\s+(?:year|annum)\b|\bannual(?:ly)?\b|\byearly\b)/i.test(value)) return 'annual';
-  if (/(?:\/\s*(?:month|mo)\b|\bper\s+month\b|\bmonthly\b)/i.test(value)) return 'monthly';
-  if (/(?:\/\s*(?:week|wk)\b|\bper\s+week\b|\bweekly\b)/i.test(value)) return 'weekly';
+  if (/(?:\/\s*(?:year|yr|y)\b|\bper\s+(?:year|yr|annum)\b|\bannual(?:ly)?\b|\byearly\b)/i.test(value)) return 'annual';
+  if (/(?:\/\s*(?:month|mo)\b|\bper\s+(?:month|mo)\b|\bmonthly\b)/i.test(value)) return 'monthly';
+  if (/(?:\/\s*(?:week|wk)\b|\bper\s+(?:week|wk)\b|\bweekly\b)/i.test(value)) return 'weekly';
   if (/(?:\/\s*day\b|\bper\s+day\b|\bdaily\b)/i.test(value)) return 'daily';
-  if (/(?:\/\s*(?:hour|hr)\b|\bper\s+hour\b|\bhourly\b)/i.test(value)) return 'hourly';
-  // Weak annual hints, checked only after every explicit pay period: "a year"
-  // and "p.a." also appear in review-timing prose ("reviewed twice a year"),
-  // which must never reclassify a monthly or hourly figure as annual pay.
-  if (/\ba\s+(?:year|yr)\b|\bp\.\s*a\.?(?![a-z])/i.test(value)) return 'annual';
+  if (/(?:\/\s*(?:hour|hr|h)\b|\bper\s+(?:hour|hr)\b|\bhourly\b)/i.test(value)) return 'hourly';
+  // Weak hints, checked only after every explicit pay period: "a year" and
+  // "p.a." also appear in review-timing prose ("reviewed twice a year"), which
+  // must never reclassify a monthly or hourly figure as annual pay. "$50 an
+  // hour" and "$4,000 a month" read the same way, and the first one written
+  // wins.
+  const weak = [
+    [/\ba\s+(?:year|yr)\b|\bp\.\s*a\.?(?![a-z])/i, 'annual'],
+    [/\ban?\s+(?:hour|hr)\b/i, 'hourly'],
+    [/\ba\s+day\b/i, 'daily'],
+    [/\ba\s+week\b/i, 'weekly'],
+    [/\ba\s+month\b/i, 'monthly'],
+  ];
+  let first = null;
+  for (const [re, period] of weak) {
+    const at = value.search(re);
+    if (at !== -1 && (first === null || at < first.at)) first = { at, period };
+  }
+  if (first) return first.period;
   return null;
 }
 
 // Symbols that name exactly one currency. `$` does not (USD, CAD, AUD…).
-const CURRENCY_SYMBOLS = /** @type {Record<string, string>} */ ({ '€': 'EUR', '£': 'GBP', '₹': 'INR' });
+const CURRENCY_SYMBOLS = /** @type {Record<string, string>} */ ({
+  '€': 'EUR', '£': 'GBP', '₹': 'INR', '₩': 'KRW', '₺': 'TRY', '฿': 'THB', '₪': 'ILS', '₫': 'VND', '₱': 'PHP', '₽': 'RUB', '₴': 'UAH', '₦': 'NGN',
+});
+// Dollar-family prefixes and local-currency words that name one currency
+const CURRENCY_MARKERS = /** @type {[RegExp, string][]} */ ([
+  [/(?<![A-Za-z])R\$/, 'BRL'], [/(?<![A-Za-z])S\$/, 'SGD'], [/(?<![A-Za-z])(?:A|AU)\$/, 'AUD'], [/(?<![A-Za-z])(?:C|CA)\$/, 'CAD'],
+  [/(?<![A-Za-z])NZ\$/, 'NZD'], [/(?<![A-Za-z])HK\$/, 'HKD'], [/(?<![A-Za-z])NT\$/, 'TWD'], [/(?<![A-Za-z])US\$/, 'USD'], [/(?<![A-Za-z])MX\$/, 'MXN'],
+  [/\bzł(?![A-Za-z])/i, 'PLN'], [/(?<![A-Za-z])Kč(?![A-Za-z])/i, 'CZK'], [/(?<![A-Za-z])Ft(?![A-Za-z])/, 'HUF'],
+]);
 const CURRENCY_CODE_RE = /(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])/g;
 
 /**
@@ -295,6 +336,7 @@ export function compensationCurrency(raw) {
   const text = String(raw ?? '');
   const codes = new Set((text.match(CURRENCY_CODE_RE) || []).map(canonicalCurrencyCode).filter(Boolean));
   const symbols = new Set([...text].map((c) => CURRENCY_SYMBOLS[c]).filter(Boolean));
+  for (const [re, code] of CURRENCY_MARKERS) if (re.test(text)) symbols.add(code);
   if (codes.size === 1) return [...codes][0];
   if (codes.size === 0 && symbols.size === 1) return [...symbols][0];
   if (codes.size === 0 && symbols.size === 0) return undefined;
