@@ -82,7 +82,7 @@ test('reader records: only the closed schema with checkable values is used', () 
   assert.equal(checkRecord(record('t1', { deadline: '2026-12-05', time: '14:00' })), null);
   assert.equal(checkRecord(record('t1', { category: 'junk', quote: '' })), null);
   for (const [bad, re] of [
-    [record('t1', { label: 'career-ops/To do' }), /unknown field/],
+    [record('t1', { label: 'career-ops/To do' }), /^unknown field$/],
     [record('t1', { category: 'urgent' }), /category/],
     [record('t1', { deadline: '2026-02-30' }), /deadline/],
     [record('t1', { time: '14:00' }), /time/],
@@ -265,7 +265,7 @@ test('CLI: plan changes nothing; commit writes drops that core\'s reply-watch re
   const { dir, cli, write } = sandbox(t);
   mkdirSync(join(dir, 'data', 'mailbox'), { recursive: true });
   const fetched = write('data/mailbox/fetched.json', { account: ACCOUNT, threads: [thread('t1'), thread('t2', { sender: 'deals@shop.example', labels: ['INBOX', 'STARRED'] })] });
-  const records = write('data/mailbox/records-01.json', [record('t1', { deadline: '2026-12-05' }), record('t2', { category: 'junk', company: '', role: '', quote: '' })]);
+  const records = write('data/mailbox/records-01.json', [record('t1', { deadline: '2099-12-05' }), record('t2', { category: 'junk', company: '', role: '', quote: '' })]);
 
   assert.equal(cli('pending', fetched).stdout, 't1,t2\n');
   const planned = cli('plan', fetched, records);
@@ -288,7 +288,7 @@ test('CLI: plan changes nothing; commit writes drops that core\'s reply-watch re
   assert.deepEqual(recommendations.map(r => [r.num, r.oldStatus, r.newStatus]), [[7, 'Applied', 'Interview']]);
 
   const report = readFileSync(join(dir, 'data', 'mailbox', 'report.md'), 'utf8');
-  assert.match(report, /- interview: #7 "Example Labs" — "Backend Engineer" · by 2026-12-05 \(thread t1\)/);
+  assert.match(report, /- interview: #7 "Example Labs" — "Backend Engineer" · by 2099-12-05 \(thread t1\)/);
   assert.doesNotMatch(report, /invite you/, 'no email text in the report');
   assert.equal(existsSync(join(dir, 'data', 'agent-inbox.md')), false, 'a starred junk thread asks for no help');
   assert.deepEqual(readdirSync(join(dir, 'data', 'mailbox')).sort(), ['log.jsonl', 'report.md', 'state.json'], 'scratch files with email text are gone');
@@ -296,7 +296,7 @@ test('CLI: plan changes nothing; commit writes drops that core\'s reply-watch re
   writeFileSync(fetched, JSON.stringify({ account: ACCOUNT, threads: [thread('t1'), thread('t2', { sender: 'deals@shop.example', labels: ['INBOX', 'STARRED'] })] }));
 
   // Committing the same message again rewrites nothing.
-  const again = write('records-02.json', [record('t1', { deadline: '2026-12-05' })]);
+  const again = write('records-02.json', [record('t1', { deadline: '2099-12-05' })]);
   rmSync(join(dir, 'data', 'mailbox', 'state.json'));
   assert.equal(cli('plan', fetched, again).status, 0);
   assert.equal(cli('commit').status, 0);
@@ -324,6 +324,35 @@ test('CLI: failed label changes are read again; a stale plan is refused; undo re
   const undo = cli('undo', day);
   assert.deepEqual(undo.stdout.trim().split('\n').map(l => JSON.parse(l)), [{ thread: 't1', add: [], remove: [LABELS.todo] }]);
   assert.match(cli('query').stdout, new RegExp(`^\\{after:\\d{4}/\\d{2}/\\d{2} label:"${LABELS.todo}" label:"${LABELS.review}" label:"${LABELS.junk}"\\} -in:sent -in:chats$`, 'm'));
+});
+
+test('CLI: a failed thread older than the window is searched again', t => {
+  const { dir, cli, write } = sandbox(t);
+  const old = thread('t1', { date: '2026-01-05T10:00:00Z' });
+  const fetched = write('fetched.json', { account: ACCOUNT, threads: [old] });
+  assert.equal(cli('plan', fetched, write('records.json', [record('t1')])).status, 0);
+  assert.equal(cli('commit', '--failed', 't1').status, 0);
+  assert.match(cli('query').stdout, /^\{after:2026\/01\/04 /, 'the window reaches back to the failed thread');
+  assert.equal(cli('plan', fetched, write('records.json', [record('t1')])).status, 0);
+  assert.equal(cli('commit').status, 0);
+  assert.doesNotMatch(cli('query').stdout, /after:2026\/01\/04/, 'once applied, the window is the normal one');
+});
+
+test('CLI: a halted plan removes the older plan, so commit cannot record it; clean deletes the run files', t => {
+  const { dir, cli, write } = sandbox(t);
+  mkdirSync(join(dir, 'data', 'mailbox'), { recursive: true });
+  const good = write('data/mailbox/fetched.json', { account: ACCOUNT, threads: [thread('t1')] });
+  const records = write('data/mailbox/records-01.json', [record('t1')]);
+  assert.equal(cli('plan', good, records).status, 0);
+  const bad = write('bad.json', { account: ACCOUNT, threads: [thread('t1'), thread('t1')] });
+  assert.equal(cli('plan', bad).status, 2);
+  const refused = cli('commit');
+  assert.equal(refused.status, 2);
+  assert.match(refused.stdout, /run `plan` first/, 'no plan is left to commit');
+  assert.equal(existsSync(join(dir, 'data', 'mailbox', 'state.json')), false);
+  assert.equal(cli('dir').stdout.trim(), join(dir, 'data', 'mailbox'));
+  assert.equal(cli('clean').status, 0);
+  assert.deepEqual(readdirSync(join(dir, 'data', 'mailbox')), []);
 });
 
 test('CLI: a malformed fetched.json halts with exit 2 and writes nothing', t => {

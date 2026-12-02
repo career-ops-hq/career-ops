@@ -56,11 +56,13 @@ import { isMainModule } from './lib/is-main-module.mjs';
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 const HELP = ['--help', '-h'];
 const USAGE = `Usage: node mailbox.mjs <command>
+  dir                             the folder for this run's files (under the data root)
   labels                          the Gmail labels the mode uses
   query [--skip-label <name>]     the Gmail search for this run
   pending <fetched.json>          thread ids to read, 10 per line
   plan <fetched.json> [records…]  label changes, one JSON per line (changes nothing)
   commit [--failed <id,id>]       record what was applied, write proposals and the report
+  clean                           delete the run's files after a no or a HALT
   todo                            the open to-dos
   summary                         one line of counts
   undo <YYYY-MM-DD>               reverse that day's label changes`;
@@ -195,7 +197,8 @@ export function checkRecord(rec) {
   const keys = ['thread_id', 'category', 'company', 'role', 'original_sender', 'deadline', 'time', 'quote'];
   if (!isObject(rec)) return 'not an object';
   const extra = Object.keys(rec).filter(k => !keys.includes(k));
-  if (extra.length) return `unknown field ${JSON.stringify(extra[0])}`;
+  // The name is not echoed: a reader could put email text in a key, and errors reach the report.
+  if (extra.length) return 'unknown field';
   if (!CATEGORIES.includes(rec.category)) return 'unknown category';
   for (const k of ['company', 'role']) if (!cleanText(rec[k] ?? '', 200)) return `${k} is not plain text of at most 200 characters`;
   const original = rec.original_sender ?? '';
@@ -532,6 +535,15 @@ export function writeProposal(dir, proposal) {
   return true;
 }
 
+/** The run's scratch files hold subjects and quotes; the state, log and report do not. */
+function removeScratch(p) {
+  rmSync(p.plan, { force: true });
+  if (!existsSync(p.dir)) return;
+  for (const name of readdirSync(p.dir)) {
+    if (name === 'fetched.json' || /^records-[\w-]+\.json$/.test(name)) rmSync(join(p.dir, name), { force: true });
+  }
+}
+
 function queueHelp(text) {
   execFileSync(process.execPath, [join(CODE_ROOT, 'agent-inbox.mjs'), 'add', text], { stdio: ['ignore', 'ignore', 'inherit'] });
 }
@@ -539,7 +551,9 @@ function queueHelp(text) {
 // ---------------------------------------------------------------- commands
 
 function cmdQuery(state, args, today) {
-  const since = state.last_run ? addDays(state.last_run, -1) : addDays(today, -FIRST_RUN_DAYS);
+  let since = state.last_run ? addDays(state.last_run, -1) : addDays(today, -FIRST_RUN_DAYS);
+  // A thread whose label change failed has no queue label: only the date window reaches it again.
+  if (state.retry_from && addDays(state.retry_from, -1) < since) since = addDays(state.retry_from, -1);
   const skips = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--skip-label') skips.push(args[++i]);
@@ -557,6 +571,17 @@ function main(argv) {
   const today = localToday();
 
   switch (cmd) {
+    case 'dir': {
+      validateFlags(args, HELP, USAGE);
+      console.log(p.dir);
+      return 0;
+    }
+    case 'clean': {
+      validateFlags(args, HELP, USAGE);
+      removeScratch(p);
+      console.error('clean: the run\'s files are deleted; nothing was recorded');
+      return 0;
+    }
     case 'labels': {
       validateFlags(args, HELP, USAGE);
       console.log(Object.values(LABELS).join('\n'));
@@ -578,6 +603,8 @@ function main(argv) {
     case 'plan': {
       validateFlags(args, HELP, USAGE);
       if (!args[0]) throw new Error('usage: node mailbox.mjs plan <fetched.json> [records.json ...]');
+      // An older plan must not outlive a run that halts: `commit` would record its ops.
+      rmSync(p.plan, { force: true });
       const fetched = parseFetched(readJson(args[0], 'fetched.json'));
       // A reader answer that is not JSON is the reader failing, not the run:
       // its threads simply have no record and go to Needs review.
@@ -621,6 +648,9 @@ function main(argv) {
         if (t.date < forget && !t.labels.some(l => QUEUES.includes(l))) delete state.threads[id];
       }
       state.last_run = saved.today;
+      const retry = [...failed].map(id => saved.threads[id]?.date ?? since).sort()[0];
+      if (retry) state.retry_from = retry;
+      else delete state.retry_from;
       let written = 0;
       for (const proposal of saved.proposals) if (writeProposal(p.proposals, proposal)) written++;
       // A failed thread keeps its old state, so its star is seen, and queued, next run.
@@ -628,11 +658,7 @@ function main(argv) {
       writeFileAtomic(p.state, `${JSON.stringify(state, null, 2)}\n`);
       const { apps } = loadTracker(root);
       writeFileAtomic(p.report, renderReport({ state, apps, today: saved.today, since, events: saved.events, proposals: written, failed: failed.size }));
-      // The plan and the run's scratch files hold subjects and quotes; the state does not.
-      rmSync(p.plan, { force: true });
-      for (const name of readdirSync(p.dir)) {
-        if (name === 'fetched.json' || /^records-[\w-]+\.json$/.test(name)) rmSync(join(p.dir, name), { force: true });
-      }
+      removeScratch(p);
       console.log(summaryLine(state, { sorted: saved.events.filter(e => e.kind !== 'handled').length, proposals: written, failed: failed.size }));
       return 0;
     }
