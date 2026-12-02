@@ -40,7 +40,7 @@ test('a monthly rate followed by a pay qualifier is not annual', () => {
 });
 
 test('a benefit duration does not make an explicit pay rate non-annual', () => {
-  for (const text of ['€60,000 plus a month of paid leave', '€60,000 (a month of paid leave)']) {
+  for (const text of ['€60,000 plus a month of paid leave', '€60,000 (a month of paid leave)', '€60,000, a month of paid leave']) {
     assert.equal(extractJdComp(text).annual.length, 1, text);
   }
   // A wrapped explicit rate with a comma-led note still attaches.
