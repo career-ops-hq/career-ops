@@ -90,10 +90,10 @@ const WORD_NUMBERS = /** @type {Record<string, number>} */ ({
   sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
 });
 const NUM = `(?:\\d{1,2}(?:\\.\\d)?|${Object.keys(WORD_NUMBERS).join('|')})`;
-// "five (5)" — a spelled number restated in digits.
-const RESTATED = `(?:\\s*\\(\\s*\\d{1,2}\\s*\\+?\\s*\\))?`;
+// "five (5)" or "5 (five)" — a number restated in the other spelling.
+const RESTATED = `(?:\\s*\\(\\s*(?:\\d{1,2}|${Object.keys(WORD_NUMBERS).join('|')})\\s*\\+?\\s*\\))?`;
 const PLUS = `(?:\\s*\\+|[\\s-]*plus\\b)?`;
-const OR_MORE = `(?:\\s+or\\s+(?:more|greater|longer))?`;
+const OR_MORE = `(?:\\s+(?:or\\s+(?:more|greater|longer|higher|above|over)|and\\s+(?:above|up|over|more)))?`;
 
 const MENTION_RE = new RegExp(
   `\\b(between\\s+)?(${NUM})${RESTATED}${PLUS}${OR_MORE}`
@@ -138,6 +138,11 @@ const CANDIDATE_VOICE = /\b(?:you|your|candidate|applicant|required|requirements
 
 const PREFERRED_CUE = /\b(?:prefer(?:red|ably|ence)?|nice[- ]to[- ]have|bonus|a (?:big |huge |strong )?plus|is a plus|are a plus|ideally|desired|desirable|advantageous|would be (?:great|nice|helpful|ideal)|is helpful|not required|extra credit|stand out)\b/gi;
 const TRAILING_PREFERRED = /\b(?:preferred|desired|desirable|a (?:big |huge |strong )?plus|nice[- ]to[- ]have|helpful|advantageous)\W*$/i;
+const YEARS_LABEL_RE = new RegExp(
+  `(\\b(?:total\\s+)?years?\\s+of\\s+(?:(?:relevant|professional|work|related|industry|minimum|required)\\s+){0,2}experience(?:\\s+required)?\\s*[:–—-]|\\bexperience\\s*\\(\\s*(?:in\\s+)?years\\s*\\)\\s*:?)\\s*(${NUM}(?:\\s*(?:[-–—]|to)\\s*${NUM})?\\s*\\+?)(?![\\d.]|\\s*(?:years?|yrs?|months?)\\b)`,
+  'i',
+);
+const TRAILING_FIGURE = /\b\d+(?:\.\d+)?\s*(?:\+|years?\b|yrs?\b)/i;
 const REQUIRED_CUE = /\b(?:require[ds]?|requirements?|minimum|must|at least|basic qualifications?|mandatory|essential|need(?:ed|s)?)\b/gi;
 
 const DEGREE_WORD = /\b(?:degree|bachelor'?s?|master'?s?|mba|ph\.?\s?d|doctorate|b\.?s\.?|b\.?a\.?|m\.?s\.?|m\.?a\.?|bsc|msc|undergraduate|graduate|advanced degree|diploma)\b/i;
@@ -256,7 +261,7 @@ function toLines(input) {
  * @param {string} line
  */
 function sentences(line) {
-  return line.split(/(?<=[a-z0-9)]{2}[.!?])\s+(?=[A-Z("])|;\s+|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
+  return line.split(/(?<=[a-z0-9)]{2}[.!?])\s+(?=[A-Z("0-9])|;\s+|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
 }
 
 /**
@@ -328,13 +333,34 @@ function latinHeadingKind(line, item) {
  * @returns {'required'|'preferred'|'unclear'}
  */
 function mentionKind(sentence, at, fallback) {
-  // A sentence that ends on the cue ("Minimum of 2 years ... preferred")
-  // qualifies the whole of itself, whatever word opened it.
-  if (TRAILING_PREFERRED.test(sentence)) return 'preferred';
   /** @type {{pos: number, kind: 'required'|'preferred'}[]} */
   const cues = [];
   for (const m of sentence.matchAll(PREFERRED_CUE)) cues.push({ pos: m.index ?? 0, kind: 'preferred' });
   for (const m of sentence.matchAll(REQUIRED_CUE)) cues.push({ pos: m.index ?? 0, kind: 'required' });
+  const trailing = TRAILING_PREFERRED.exec(sentence);
+
+  // "2 years required, 5 years preferred" and "10+ years (15+ preferred)":
+  // a cue sitting in the clause of its own figure is that figure's, not the
+  // other figures'. The clause is what lies between commas, semicolons and
+  // brackets.
+  const bounds = [-1];
+  for (const m of sentence.matchAll(/[,;()]/g)) bounds.push(m.index ?? 0);
+  bounds.push(sentence.length);
+  const clauseOf = (pos) => {
+    let i = 0;
+    while (i + 1 < bounds.length - 1 && bounds[i + 1] < pos) i++;
+    return i;
+  };
+  const own = clauseOf(at);
+  const inOwn = cues.filter(c => clauseOf(c.pos) === own);
+  if (inOwn.length > 0 && inOwn.every(c => c.kind === inOwn[0].kind)) return inOwn[0].kind;
+  const hasFigure = (i) => /\d/.test(sentence.slice(bounds[i] + 1, bounds[i + 1]));
+  const foreignPreferred = (pos) => clauseOf(pos) !== own && hasFigure(clauseOf(pos));
+  if (trailing && !foreignPreferred(trailing.index ?? 0)) return 'preferred';
+  for (let i = cues.length - 1; i >= 0; i--) {
+    if (cues[i].kind === 'preferred' && foreignPreferred(cues[i].pos)) cues.splice(i, 1);
+  }
+
   if (cues.length === 0) {
     // Under a heading the parser does not know ("About the role",
     // "Responsibilities"), only a sentence addressed to the candidate is a bar.
@@ -347,12 +373,23 @@ function mentionKind(sentence, at, fallback) {
 }
 
 /**
+ * A form field names the unit in its label and leaves it off the value:
+ * "Years of experience: 5+", "Experience (in years): 3-5". Put the unit back so
+ * the same reading applies as for "Experience: 5+ years".
+ * @param {string} sentence
+ */
+function withYearsUnit(sentence) {
+  return sentence.replace(YEARS_LABEL_RE, (_m, label, num) => `${label} ${num} years`);
+}
+
+/**
  * Every experience mention in one sentence.
  * @param {string} sentence
  * @param {'required'|'preferred'|'unclear'} sectionKind
  * @returns {YearsMention[]}
  */
 function mentionsIn(sentence, sectionKind) {
+  sentence = withYearsUnit(sentence);
   if (NOT_A_REQUIREMENT.test(sentence)) return [];
   if (COMPANY_VOICE.test(sentence) && !CANDIDATE_VOICE.test(sentence)) return [];
   if (THIRD_PARTY_SENTENCE.test(sentence)) return [];
