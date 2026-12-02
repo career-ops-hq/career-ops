@@ -121,6 +121,32 @@ test('it refuses to overwrite, a non-PDF, an unknown row, and a bad --kind', () 
   }
 });
 
+test('a directory is refused as not a PDF, not crashed on with EISDIR', () => {
+  const fx = makeRoot();
+  try {
+    const dir = join(fx.root, 'cv-folder');
+    mkdirSync(dir);
+    const res = run(fx.root, ['1', dir]);
+    assert.equal(res.status, 1, res.stderr);
+    assert.match(res.stderr, /is not a PDF/);
+    assert.doesNotMatch(res.stderr, /EISDIR/);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('an empty --date= is refused, not replaced by the row date', () => {
+  const fx = makeRoot();
+  try {
+    const res = run(fx.root, ['2', fx.pdf, '--date=', '--dry-run']);
+    assert.equal(res.status, 2);
+    assert.match(res.stderr, /--date must be a real YYYY-MM-DD date/);
+    assert.doesNotMatch(res.stdout, /Would copy/);
+  } finally {
+    fx.cleanup();
+  }
+});
+
 test('--dry-run writes nothing', () => {
   const fx = makeRoot();
   try {

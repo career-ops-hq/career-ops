@@ -7606,7 +7606,7 @@ export function installDependencies(ctx = {}) {
  * npm failed. A failed npm install is returned, so the caller does not report
  * success over it.
  *
- * @param {{exec?: typeof execSync, root?: string}} [ctx] - test seams.
+ * @param {{exec?: typeof execSync, root?: string, nixos?: boolean}} [ctx] - test seams.
  * @returns {{ok: true} | {ok: false, reason: string}}
  */
 export function refreshDependencies(ctx = {}) {
@@ -7623,6 +7623,16 @@ export function refreshDependencies(ctx = {}) {
     return install;
   }
 
+  // The browsers `npx playwright install` downloads cannot start on NixOS, so
+  // the download only costs time there; the flake dev shell supplies nixpkgs'
+  // browsers instead. Inlined rather than imported from
+  // lib/playwright-install-hint.mjs: the updater must run before the modules it
+  // is installing exist.
+  const nixos = ctx.nixos ?? existsSync('/etc/NIXOS');
+  if (nixos) {
+    console.log('playwright install skipped on NixOS (run career-ops inside `nix develop`; see docs/NIXOS.md)');
+    return install;
+  }
   try {
     exec('npx playwright install chromium', { cwd: root, timeout: PLAYWRIGHT_INSTALL_TIMEOUT_MS, stdio: 'ignore' });
   } catch {

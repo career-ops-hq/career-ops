@@ -5,10 +5,10 @@ import { useRouter } from "next/navigation";
 import { Undo2 } from "lucide-react";
 import { evaluationNeedsReview } from "@/lib/job-gate.mjs";
 import { useJobs } from "@/components/jobs/job-store";
-import type { AwaitingAge, InboxJob } from "@/lib/career-ops";
+import type { AwaitingAge, InboxJob, TriageProfile } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
 import { ATS_SOURCES } from "@/lib/explore";
-import { daysSince, seniorityFromTitle, sourceFromUrl, SENIORITY_ORDER, type Seniority } from "@/lib/inbox";
+import { daysSince, eligibilityFromLocation, seniorityFromTitle, sourceFromUrl, SENIORITY_ORDER, type Seniority } from "@/lib/inbox";
 import { LinkedInPaste } from "@/components/linkedin-paste";
 import { orderInbox } from "@/lib/core/inbox-rank.mjs";
 import { cursorAfterRemoval, inboxCommand, moveCursor, selectionWithout, typingFromTarget } from "@/lib/inbox-keys.mjs";
@@ -35,8 +35,20 @@ type UndoNotice = { label: string; fn: () => Promise<void>; busy?: boolean; erro
 // The inbox as a TRIAGE surface: Abundance → Triage → Shortlist → Opt-in Score.
 // Default is the best 20 fits (never the full wall). Newest is a view toggle; "Make default" saves the choice per browser.
 // Free facets + Save/Skip narrow the list. Only "Score shortlist" spends tokens.
-export function InboxTriage({ inbox, ages = {} }: { inbox: InboxJob[]; ages?: Record<string, AwaitingAge> }) {
+export function InboxTriage({
+  inbox,
+  ages = {},
+  triage,
+}: {
+  inbox: InboxJob[];
+  ages?: Record<string, AwaitingAge>;
+  triage?: TriageProfile;
+}) {
   const router = useRouter();
+  // Stable references: the hooks below depend on them, and a fresh [] per render
+  // would recompute every row on every render.
+  const authorizedRegions = useMemo(() => triage?.authorizedRegions ?? [], [triage]);
+  const targetSeniority = triage?.targetSeniority ?? null;
   const { jobs, ready: jobsReady, startJob } = useJobs();
   const { sections, setSections } = useEvaluationOptions();
   // Serialize skip/undo per URL so a fast Undo cannot lose the race to Skip.
@@ -145,14 +157,20 @@ export function InboxTriage({ inbox, ages = {} }: { inbox: InboxJob[]; ages?: Re
   // triages once (and Save/Skip/score, all keyed by URL, act on it coherently).
   const enriched = useMemo(() => {
     const seen = new Set<string>();
-    const out: { job: InboxJob; source: AtsSource | null; seniority: Seniority | null; age: number | null }[] = [];
+    const out: { job: InboxJob; source: AtsSource | null; seniority: Seniority | null; age: number | null; eligibility: "ok" | "warn" | null }[] = [];
     for (const job of inbox) {
       if (seen.has(job.url)) continue;
       seen.add(job.url);
-      out.push({ job, source: sourceFromUrl(job.url), seniority: seniorityFromTitle(job.role), age: daysSince(job.postedAt, now) });
+      out.push({
+        job,
+        source: sourceFromUrl(job.url),
+        seniority: seniorityFromTitle(job.role),
+        age: daysSince(job.postedAt, now),
+        eligibility: eligibilityFromLocation(job.location, authorizedRegions),
+      });
     }
     return out;
-  }, [inbox, now]);
+  }, [inbox, now, authorizedRegions]);
 
   // EVALUADA lookup: the latest evaluate worker per posting URL (running → badge).
   const scoreByUrl = useMemo(() => {
@@ -480,6 +498,9 @@ export function InboxTriage({ inbox, ages = {} }: { inbox: InboxJob[]; ages?: Re
               source={e.source}
               age={e.age}
               reason={e.fit?.reason ?? ""}
+              seniority={e.seniority}
+              eligibility={e.eligibility}
+              targetSeniority={targetSeniority}
               scored={scoreByUrl.get(e.job.url)}
               postingAge={ages[e.job.url]}
               selected={selected.has(e.job.url)}

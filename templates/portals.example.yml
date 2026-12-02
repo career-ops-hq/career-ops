@@ -394,6 +394,32 @@
 #   allow: [contract, part_time]
 #   include_unknown: true
 
+# -- Staffing-agency filter (optional) --
+# Staffing agencies often post a role without naming the employer, so there is
+# nothing for the evaluation to score. List the agencies you want treated that
+# way. This list is yours: it is separate from data-static/aggregator-domains.txt
+# (maintained by the project), because an agency also hires for itself and
+# listing it there would drop real jobs.
+#
+# Semantics:
+#   - agencies: the posting's company name, matched WHOLE after ignoring case,
+#     accents and punctuation. "Apex" does not match "Apex Systems"; list each
+#     name an agency posts under.
+#   - hosts: the posting URL's host; a subdomain of a listed host matches too
+#   - at least one of agencies / hosts is required (a block that lists neither is
+#     a config error, since it would switch on and match nothing)
+#   - mode: flag (default) keeps the posting and adds the note "agency, employer
+#     unknown" to its data/pipeline.md line; skip drops it. Removals and flags are
+#     counted on the scan summary. A skipped posting is not marked seen, so
+#     removing the agency from the list brings it back on the next scan.
+#   - If this entire block is absent, nothing changes.
+#
+# Example: note postings from two agencies, and from one agency's own site
+# staffing_agency_filter:
+#   mode: flag             # or: skip
+#   agencies: [Michael Page, Morgan McKinley]
+#   hosts: [michaelpage.com]
+
 # -- Workplace filter (optional) --
 # Filter scanned jobs by workplace model (remote | hybrid | onsite).
 # Set only from the provider's dedicated field (for example Ashby, Lever, Getro,
@@ -2097,6 +2123,14 @@ search_queries:
 #   provider: deutschebahn                # optional — db.jobs host also auto-detects
 #   enabled: true
 #
+# - name: EPAM Systems                    # single-company; careers.epam.com job search API
+#   careers_url: https://careers.epam.com/en/jobs   # a branded domain: never auto-detected
+#   provider: epam                        # required
+#   epam:
+#     countries: []                       # optional ISO country codes, e.g. [DE]; [] = the worldwide board
+#   max_pages: 100                        # optional page cap (50 postings/page, default 100, max 200)
+#   enabled: true
+#
 # - name: Garena                          # single-company; public zero-auth POST API
 #   careers_url: https://careers.garena.com/global   # auto-detects on careers.garena.com
 #   provider: garena                      # optional — careers.garena.com host also auto-detects
@@ -2598,10 +2632,6 @@ search_queries:
 #                               # up to this many such companies are read
 #   max_pages: 10               # optional page cap per search page (20 companies/page,
 #                               # default 10, max 250)
-#   enabled: true
-#
-# - name: Agentic Engineering Jobs       # AI-agent engineering roles (SSR HTML, one fetch)
-#   provider: agentic-jobs
 #   enabled: true
 #
 # - name: Yourator                        # Taiwanese startup/digital-roles board
@@ -3200,6 +3230,14 @@ tracked_companies:
     careers_url: https://apply.remote.com/jobs
     notes: "Fully remote. Employer-of-record / global HR platform. Each posting names its hiring regions (EMEA, NORAM, LATAM, APAC)."
     enabled: true
+
+  - name: EPAM Systems
+    careers_url: https://careers.epam.com/en/jobs
+    provider: epam
+    epam:
+      countries: [DE]   # example: postings in Germany; omit for every country
+    notes: "Newtown, PA HQ; offices and remote roles across Europe, the Americas and Asia. Software engineering and IT consulting. Lists its roles on its own careers site, which the scanner reads directly."
+    enabled: false
 
   - name: ALDI Nord
     careers_url: https://www.aldi-nord.de/karriere/jobs.html
