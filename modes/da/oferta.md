@@ -9,6 +9,7 @@ Når kandidaten indsætter et opslag (tekst eller URL), så lever ALTID alle blo
 Denne fil er markedslaget for Danmark: dansk ordforråd, markedstjek og report-skabelonen. Forløbet er det kanoniske i `modes/oferta.md`. Læs den før blok A, og anvend disse afsnit, som de står der:
 
 - **Unattended runs**, **Liveness gate** (for LinkedIn-URL'er først AGENTS.md -> **LinkedIn JD loading guard**), **Local public facts reuse**, **Blacklist gate**, **Dealbreaker gate** og **Agency confirmation gate** -- alle før blok A. En gate, der stopper, stopper også her.
+- **GitHub evidence freshness**: kør `node evidence-freshness.mjs` én gang efter gatene og før blok A. Ved `"stale": true` oversættes scriptets engelske `notice` til `language.output` og bliver svarets første linje, efterfulgt af det, der svarer til "Skal jeg køre `expand` og evaluere igen?" på `language.output`; fortsæt evalueringen uden at vente (spørg ikke i en unattended run). En batch-worker kører det ikke, men læser runnerens resultat (`batch/batch-prompt.md` -> Step 1.7). Ved alle andre resultater siges intet. Kør aldrig `expand` eller `github-evidence.mjs` herfra, og ændr aldrig en score, en blok eller en beslutning på grund af tjekket. Resultatet skrives i Machine Summary-feltet `evidence_freshness`; kun ved stale tilføjes linjen `**GitHub evidence:**` i rapportens hoved.
 - **Bounded Research Budget**: højst 5 WebSearch-forespørgsler for blok D og G tilsammen, ingen `deep`, ingen subagents.
 - De detaljerede regler for trin 0 og blok A-G (nævnt under hver blok nedenfor), **Verdict (lead)**, **Risk Summary**, **Cover Letter Draft** og **Post-evaluation**.
 
@@ -184,7 +185,7 @@ Gem den fulde evaluering i `reports/{###}-{company-slug}-{YYYY-MM-DD}.md`.
 - `{YYYY-MM-DD}` = dagens dato
 - Via et bureau uden kendt arbejdsgiver (#1596): slug `confidential-{agency-slug}`. Filen omdøbes aldrig, når arbejdsgiveren senere bliver kendt.
 
-Feltnavnene i hovedet (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`) samt `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` og `## Job Description (archived verbatim)` forbliver på engelsk: scripts og webvisningen læser dem ved navn.
+Feltnavnene i hovedet (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`, `GitHub evidence`) samt `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` og `## Job Description (archived verbatim)` forbliver på engelsk: scripts og webvisningen læser dem ved navn.
 
 **Report-format:**
 
@@ -200,6 +201,7 @@ Feltnavnene i hovedet (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`)
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **PDF:** {sti eller afventer}
+**GitHub evidence:** {tjekkets `notice`, oversat til `language.output`; kun når det meldte stale}
 
 {sætningen om at søge, kopieret ordret}
 

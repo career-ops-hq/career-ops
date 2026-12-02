@@ -30,9 +30,10 @@ if (process.platform === 'win32') {
  * Model deprecation reference (per Google AI for Developers, May 2026):
  *   - gemini-2.0-flash       deprecated 2026-03-31  (do not use — generateContent 404)
  *   - gemini-2.0-flash-lite  deprecated 2026-03-31
- *   - gemini-2.5-flash       deprecated 2026-06-17
- *   - gemini-2.5-flash-lite  deprecated 2026-07-22
- *   - gemini-3.5-flash       prior Flash generation (still available)
+ *   - gemini-2.5-flash       routed to gemini-3.5-flash-lite from 2026-12-01
+ *   - gemini-2.5-pro         routed to gemini-3.8-flash from 2026-12-01
+ *   - gemini-2.5-flash-lite  not deprecated, no shutdown date announced
+ *   - gemini-3.5-flash       routed to gemini-3.6-flash
  *   - gemini-3.6-flash       current default (stable)
  *
  * Stable Gemini models follow a 12-month lifecycle from their release date.
@@ -46,7 +47,7 @@ import { createHash } from 'crypto';
 import { readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync } from 'fs';
 import { join, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
-import { TokenAccumulator, formatBreakdown } from './utils/token-tracker.mjs';
+import { TokenAccumulator, formatBreakdown, normalizeGeminiUsage } from './utils/token-tracker.mjs';
 import { redactIfEnabled } from './utils/privacy-filter.mjs';
 import {
   isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
@@ -561,13 +562,7 @@ try {
   });
   const result = await model.generateContent(userTurn);
   evaluationText = result.response.text();
-  const usage = {
-    prompt_tokens: result.response.usageMetadata?.promptTokenCount ?? 0,
-    completion_tokens: result.response.usageMetadata?.candidatesTokenCount ?? 0,
-    total_tokens: result.response.usageMetadata?.totalTokenCount ?? 0,
-    cached_tokens: result.response.usageMetadata?.cachedContentTokenCount ?? 0
-  };
-  tracker.record('evaluation', usage);
+  tracker.record('evaluation', normalizeGeminiUsage(result.response.usageMetadata));
 } catch (err) {
   const sanitizedMsg = (err.message || '').split(apiKey).join('[REDACTED]');
   console.error('❌  Gemini API error:', sanitizedMsg);
