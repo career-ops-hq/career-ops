@@ -84,3 +84,8 @@ test('an explicit ISO code decides whether a range merges', () => {
   assert.equal(extractJdComp('CAD C$120,000 to CA$150,000').annual.length, 1);
   assert.equal(extractJdComp('C$120,000 to CA$150,000').annual.length, 1);
 });
+
+test('an ISO code on another line does not decide whether a range merges', () => {
+  assert.equal(extractJdComp('EUR\nfrom US$120,000 to US$150,000').annual.length, 1);
+  assert.deepEqual(extractJdComp('from C$120,000 to C$150,000\nUSD').annual.map((f) => f.currency), ['CAD']);
+});
