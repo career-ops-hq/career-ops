@@ -951,7 +951,8 @@ function nonAnnualFigureLookup(text, matches) {
     const prefix = parentGap.split(/\b(?:and|or|plus|with)\b|,/i).at(-1).trim();
     const newPayHead = prefix && CADENCE_PREFIX_TAIL_RE.test(prefix);
     if (context.parent && context.closed && context.events.length === 1
-      && !context.surface.slice(0, event.offset).trim()
+      // A glued dollar prefix ("(NT$80,000) monthly") is part of the figure.
+      && !context.surface.slice(0, event.offset).replace(DOLLAR_PREFIX_RE, '').trim()
       && ((event.type === 'figure' ? /^[\s+]*$/ : /^\s*$/).test(context.surface.slice(event.offsetEnd))
         || (event.type === 'cadence' && event.explicitRate && !newPayHead))) {
       context.events.pop();
