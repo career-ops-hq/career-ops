@@ -1192,7 +1192,7 @@ export function extractJdComp(jdText) {
     // Explicit currency text wins over an ambiguous dollar symbol. Keep the
     // context local to this figure so a second salary cannot relabel it.
     const currencyText = currencyPrefix.toUpperCase() + ' ' + match[0] + ' ' + currencySuffix.toUpperCase();
-    const dollarPrefix = currencyToken === '$' && !currencyPrefix
+    const dollarPrefix = currencyToken === '$' && !currencyPrefix && !currencySuffix
       ? DOLLAR_PREFIX_RE.exec(before)?.[1]
       : null;
     const currency = dollarPrefix
