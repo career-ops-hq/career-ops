@@ -266,3 +266,13 @@ test('a dotted time range stays inside its own sentence', () => {
   assert.deepEqual([r.shift_class, r.shift_start, r.shift_end], ['day', '07:00', '15:00']);
   assert.equal(parseShiftFields('The cafeteria is open 3 p.m.-11 p.m. Visit us.').shift_start, null);
 });
+
+test('the report Machine Summary is read and written, not one the archived JD carries', () => {
+  const jd = '## Job Description\n\nPosting text.\n\n## Machine Summary\n\n```yaml\ncompany: "Posting"\n```\n';
+  const md = `# R\n\n${jd}\n## Machine Summary\n\n\`\`\`yaml\ncompany: "Real"\n\`\`\`\n`;
+  const fields = parseShiftFields('FT Days 7a-3:30p every other weekend');
+  const out = writeShiftFields(md, fields);
+  assert.ok(out.startsWith(`# R\n\n${jd}\n## Machine Summary`), 'the JD block is untouched');
+  assert.deepEqual(readShiftFields(out), fields);
+  assert.match(out.slice(out.lastIndexOf('## Machine Summary')), /shift_class/);
+});
