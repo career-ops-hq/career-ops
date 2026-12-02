@@ -238,7 +238,18 @@ export function appendArticleDigest(md, entry) {
  * contents and a per-target status. No I/O — this is what the tests exercise.
  * @returns {{ cv: string, articleDigest: string, result: object }}
  */
+// A CRLF cv.md or article-digest.md is edited as LF and written back as CRLF,
+// so the inserted lines match the file instead of leaving mixed line endings.
 export function applyAdd(payload, { cvText = null, articleText = null } = {}) {
+  const toLf = (text) => (typeof text === 'string' ? text.replace(/\r\n/g, '\n') : text);
+  const isCrlf = (text) => typeof text === 'string' && text.includes('\r\n');
+  const out = applyAddLf(payload, { cvText: toLf(cvText), articleText: toLf(articleText) });
+  if (isCrlf(cvText) && typeof out.cv === 'string') out.cv = out.cv.replace(/\r?\n/g, '\r\n');
+  if (isCrlf(articleText) && typeof out.articleDigest === 'string') out.articleDigest = out.articleDigest.replace(/\r?\n/g, '\r\n');
+  return out;
+}
+
+function applyAddLf(payload, { cvText = null, articleText = null } = {}) {
   if (!payload || typeof payload !== 'object' || (!payload.cv && !payload.articleDigest && !payload.articleDigestUpdate)) {
     throw new Error('payload must include at least one of: cv, articleDigest, articleDigestUpdate');
   }
