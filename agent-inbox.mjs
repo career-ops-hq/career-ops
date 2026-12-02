@@ -241,8 +241,10 @@ async function add() {
   // guard against writers that are not this function.
   await withPipelineLock(PATH, () => {
     ensureFile();
-    const separator = needsLeadingNewline(PATH) ? '\n' : '';
-    appendFileSync(PATH, `${separator}- [ ] ${stamp()} — ${text}\n`);
+    // A CRLF inbox gets CRLF lines, so an added item does not leave a bare LF among them.
+    const eol = readFileSync(PATH, 'utf8').includes('\r\n') ? '\r\n' : '\n';
+    const separator = needsLeadingNewline(PATH) ? eol : '';
+    appendFileSync(PATH, `${separator}- [ ] ${stamp()} — ${text}${eol}`);
   }, { timeoutMs: 30_000 });
   process.stdout.write(`Queued: ${text}\n`);
 }
@@ -308,9 +310,11 @@ async function resolve() {
     }
     const result = oneLine(opt('result'));
     const lines = readFileSync(PATH, 'utf8').split('\n');
-    let updated = lines[target.line].replace('[ ]', '[x]');
+    // The line's CR belongs after the result, not before it.
+    const cr = lines[target.line].endsWith('\r') ? '\r' : '';
+    let updated = lines[target.line].replace(/\r$/, '').replace('[ ]', '[x]');
     if (result && !/→ result:/.test(updated)) updated += ` → result: ${result}`;
-    lines[target.line] = updated;
+    lines[target.line] = updated + cr;
     // Replace, don't rewrite in place. The lock serialises writers, but `list`
     // and anything reading the file by hand do not take it, and writeFileSync
     // truncates before it writes: a reader in that window, or a crash inside
