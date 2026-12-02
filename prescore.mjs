@@ -1213,7 +1213,19 @@ export function extractJdComp(jdText) {
     });
   };
 
-  for (const m of leading) consider(m, m[1], m[2], m[3]);
+  // "from US$120,000 to US$150,000": the second bound carries its own glued
+  // country letters, which the range pattern cannot consume, so read it as the
+  // top of the same range instead of a separate figure below an open "from".
+  const rangeTail = new RegExp(`^\\s*${RANGE_CONNECTOR}\\s*(?:A|AU|C|CA|NZ|S|SG|HK|MX|R|US)\\$\\s*(${NUM})`, 'i');
+  let consumedTo = -1;
+  for (const m of leading) {
+    if (m.index < consumedTo) continue;
+    const tail = m[3] === undefined ? rangeTail.exec(text.slice(m.index + m[0].length)) : null;
+    if (!tail) { consider(m, m[1], m[2], m[3]); continue; }
+    const full = m[0] + tail[0];
+    consumedTo = m.index + full.length;
+    consider(Object.assign([full], { index: m.index }), m[1], m[2], tail[1]);
+  }
   for (const m of trailing) consider(m, m[4], m[1], m[3]);
   for (const m of lpa) {
     if (hasNonAnnualCadence(m)) {
