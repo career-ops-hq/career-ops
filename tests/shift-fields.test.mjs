@@ -95,3 +95,9 @@ test('gateNote tells the worker what the parsed class decides', () => {
   assert.match(gateNote(rules, parseShiftFields('nothing')), /not stated.*yourself/);
   assert.equal(gateNote([], parseShiftFields('Nights')), '');
 });
+
+test('a lower-case "Schedule: days" is a day shift', () => {
+  assert.equal(parseShiftFields('Schedule: days').shift_class, 'day');
+  assert.equal(parseShiftFields('Status: FT days').shift_class, 'day');
+  assert.equal(parseShiftFields('Join us for 30 days of onboarding.').shift_class, 'not stated');
+});
