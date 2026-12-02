@@ -19,6 +19,8 @@ test('a plain, US-prefixed or article-separated dollar stays USD', () => {
   assert.deepEqual(currencyOf('US$140,000'), ['USD']);
   assert.deepEqual(currencyOf('pays a $140,000 salary'), ['USD']);
   assert.deepEqual(currencyOf('Pay: C $140,000'), ['USD']);
+  assert.deepEqual([...new Set(currencyOf('A$140,000 USD'))], ['USD']);
+  assert.deepEqual([...new Set(currencyOf('C$140,000 EUR'))], ['EUR']);
 });
 
 test('a foreign-dollar posting is unknown against a USD floor, not a match', () => {
