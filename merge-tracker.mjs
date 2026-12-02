@@ -91,6 +91,11 @@ function writeTrackerReplacing(file, nextText) {
   let backedUp = false;
   if (existsSync(file)) {
     const prev = readFileSync(file, 'utf-8');
+    // Callers rebuild the file from lines split on '\n' and join with '\n'. On a
+    // CRLF tracker the rewritten rows lose their CR and the file ends up mixed.
+    if (prev.includes('\r\n') && !/(^|[^\r])\n/.test(prev)) {
+      nextText = nextText.replace(/\r?\n/g, '\r\n');
+    }
     if (prev !== nextText) {
       backupFileAtomically(file);
       backedUp = true;
