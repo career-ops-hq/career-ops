@@ -213,7 +213,9 @@ export function appendRankAnnotation(rawLine, score, reason) {
   const segment = formatRankSegment(score, reason);
   if (!segment) return rawLine;
   // Rides last, after posted:/trust:/note:, keeping scan.mjs's stable order.
-  return `${rawLine} | ${segment}`;
+  // A CRLF row keeps its \r at the very end, after the segment.
+  const cr = rawLine.endsWith('\r') ? '\r' : '';
+  return `${rawLine.slice(0, rawLine.length - cr.length)} | ${segment}${cr}`;
 }
 
 /**
@@ -260,7 +262,8 @@ export function applyAnnotations(text, pending, originalText = text) {
       if (!hit) return line;
       hit.used = true;
       written += 1;
-      return `${line} | ${hit.segment}`;
+      const cr = line.endsWith('\r') ? '\r' : '';
+      return `${line.slice(0, line.length - cr.length)} | ${hit.segment}${cr}`;
     })
     .join('\n');
   return { text: out, written };
@@ -558,7 +561,7 @@ async function main(args) {
   const reportAllFailed = () => console.error(`\n  Every call to ${cli.bin} failed. Check that \`${cli.bin}\` works on its own, or pick another CLI with --cli <name>.`);
 
   if (dryRun) {
-    for (const { raw, segment } of annotations) console.log(`${raw} | ${segment}`);
+    for (const { raw, segment } of annotations) console.log(`${raw.replace(/\r$/, '')} | ${segment}`);
     console.log(`\n  [dry-run] would annotate ${annotations.length} of ${selected.length} selected entr(ies).`);
     if (allFailed) {
       reportAllFailed();
