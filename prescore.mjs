@@ -843,7 +843,7 @@ const COMP_TRAIL_RE = new RegExp(
 // Any cadence that is not "per year". A comp figure sitting next to one of
 // these is not an annual band and is treated as no evidence, never compared
 // against an annual floor.
-const NON_ANNUAL_RE = /(?:\b(?:per\s+hour|an\s+hour|a\s+(?:month|week|day)|hourly|per\s+day|daily|per\s+diem|per\s+week|weekly|per\s+month|monthly|(?:al|por)\s+(?:hora|día|dia|semana|mes)|mensual(?:es)?|semanal(?:es)?|diari[oa]|par\s+(?:heure|jour|semaine|mois)|mensuel(?:le)?|hebdomadaire|journalier|(?:pro|je)\s+(?:Stunde|Tag|Woche|Monat)|stündlich|täglich|wöchentlich|monatlich)|\/\s*(?:hr|hour|d|day|wk|week|mo|month|hora|día|dia|semana|mes|heure|jour|semaine|mois|Stunde|Tag|Woche|Monat))\b/i;
+const NON_ANNUAL_RE = /(?:\b(?:per\s+hour|an\s+hour|a\s+(?:month|week|day)|per\s+(?:hr|mo|wk)|hourly|per\s+day|daily|per\s+diem|per\s+week|weekly|per\s+month|monthly|(?:al|por)\s+(?:hora|día|dia|semana|mes)|mensual(?:es)?|semanal(?:es)?|diari[oa]|par\s+(?:heure|jour|semaine|mois)|mensuel(?:le)?|hebdomadaire|journalier|(?:pro|je)\s+(?:Stunde|Tag|Woche|Monat)|stündlich|täglich|wöchentlich|monatlich)|\/\s*(?:hr|hour|d|day|wk|week|mo|month|hora|día|dia|semana|mes|heure|jour|semaine|mois|Stunde|Tag|Woche|Monat))\b/i;
 
 const CONTEXT_CHARS = 40;
 
