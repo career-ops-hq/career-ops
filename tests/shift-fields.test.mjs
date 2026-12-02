@@ -234,3 +234,9 @@ test('the gate CLI strips CRLF front matter before parsing', () => {
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /is kept/);
 });
+
+test('dotted a.m. and p.m. times parse', () => {
+  assert.deepEqual(pick(parseShiftFields('Hours: 7 a.m. - 3:30 p.m. Mon-Fri')).slice(0, 3), ['day', '07:00', '15:30']);
+  assert.deepEqual(pick(parseShiftFields('Shift: 11 p.m. to 7 a.m.')).slice(0, 3), ['night', '23:00', '07:00']);
+  assert.equal(parseShiftFields('Hours: 7am-3pm').shift_start, '07:00');
+});
