@@ -52,6 +52,11 @@ test('text that says nothing records not stated, never a guess', () => {
   assert.deepEqual(parseShiftFields(null), NOT_STATED);
 });
 
+test('overnight travel and overnight stays are not a night shift', () => {
+  assert.equal(parseShiftFields('40-50% overnight travel. May include extended overnight stays.').shift_class, 'not stated');
+  assert.equal(parseShiftFields('Overnight shift, 10p-6a').shift_class, 'night');
+});
+
 test('negation and two named shifts', () => {
   assert.equal(parseShiftFields('No nights. Days only.').shift_class, 'day');
   assert.equal(parseShiftFields('Days and evenings available.').shift_class, 'rotating');
