@@ -172,6 +172,8 @@ export function summarizePortals(latest, { windowDays = PORTAL_WINDOW_DAYS, name
   return summary;
 }
 
+const BATCH_STATE_HEADER = "id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries";
+
 /**
  * batch/batch-state.tsv by posting URL. A URL listed twice keeps its last row,
  * which is the row batch-runner.sh updated most recently.
@@ -181,7 +183,11 @@ export function summarizePortals(latest, { windowDays = PORTAL_WINDOW_DAYS, name
  */
 export function parseBatchState(tsv) {
   const byUrl = new Map();
-  const rows = lines(tsv);
+  let rows = lines(tsv);
+  if (rows.length === 0) return byUrl;
+  // The runner's column order is fixed. A file that lost its header row keeps
+  // its rows readable instead of dropping every skip back to "not scored".
+  if (rows[0].split("\t")[0].trim() !== "id") rows = [BATCH_STATE_HEADER, ...rows];
   if (rows.length < 2) return byUrl;
   const header = rows[0].split("\t").map((cell) => cell.trim());
   const at = (name) => header.indexOf(name);
