@@ -62,7 +62,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
               fixed pre-release pill (and the Ask button on tall screens), so neither
               can sit on top of a nav link on a short screen. */}
           {/* On a short screen the bottom edge fades while links sit below it. */}
-          <div ref={navScroll.ref} data-scroll-more={navScroll.more ? "" : undefined} className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 pb-2 [&[data-scroll-more]]:[mask-image:linear-gradient(to_bottom,black_calc(100%-2.5rem),transparent)]">
+          <div ref={navScroll.ref} data-scroll-more={navScroll.more ? "" : undefined} className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 pb-2 [@media(max-height:640px)]:pb-0 [&[data-scroll-more]]:[mask-image:linear-gradient(to_bottom,black_calc(100%-2.5rem),transparent)]">
           <Link href="/" className="mb-8 flex items-center gap-2.5 px-1 [@media(min-height:561px)_and_(max-height:800px)]:mb-3 [@media(max-height:560px)]:mb-1">
             <CoMark size={32} />
             <span className={`${instrumentSerif.className} relative -top-px text-2xl font-normal tracking-tight text-landing`}>
@@ -106,7 +106,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
 
           <WorkerPills />
 
-          <div className="mt-auto space-y-3 pt-4">
+          <div className="mt-auto space-y-3 pt-4 [@media(max-height:640px)]:space-y-1 [@media(max-height:640px)]:pt-1">
             <UsageMeter />
             <ThemeToggle showLabel />
           </div>
