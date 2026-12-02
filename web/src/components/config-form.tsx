@@ -357,7 +357,7 @@ function ModeCard({
       onClick={disabled ? undefined : onClick}
       disabled={disabled}
       className={cn(
-        "flex flex-col gap-1.5 rounded-xl border px-4 py-3 text-left transition-colors",
+        "flex w-full flex-col gap-1.5 rounded-xl border px-4 py-3 text-left transition-colors",
         disabled
           ? "cursor-not-allowed border-border bg-surface/30 opacity-55"
           : active

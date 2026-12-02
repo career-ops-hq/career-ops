@@ -179,8 +179,8 @@ export function OutputViewer() {
   }, [sel, ext]);
 
   return (
-    <div className="flex h-[calc(100vh-4rem)] gap-4 p-4">
-      {showTree && <div className="flex w-72 shrink-0 flex-col gap-3 overflow-y-auto"><div className="rounded border border-border bg-surface/30 p-2">
+    <div className="mx-auto flex h-[calc(100vh-4rem)] w-full max-w-[1800px] gap-4 p-4 max-sm:h-auto max-sm:flex-col">
+      {showTree && <div className="flex w-72 shrink-0 flex-col gap-3 overflow-y-auto max-sm:max-h-[45dvh] max-sm:w-full"><div className="rounded border border-border bg-surface/30 p-2">
         {sorted(tree).map((n) => <Row key={n.path} n={n} depth={0} sel={sel} onSel={setSel} />)}
         {!files.length && <p className="p-2 text-sm text-muted">No files in output/ or interview-prep/.</p>}
         {unreadable > 0 && <p className="p-2 text-xs text-faint">{unreadable} entries could not be read and are not listed.</p>}
@@ -235,7 +235,7 @@ export function OutputViewer() {
       )}
       {loaded && progError && <p role="alert" className="text-xs text-red-500">{progError}</p>}
       </div>}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded border border-border">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded border border-border max-sm:min-h-[60dvh]">
         <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-1.5 text-xs text-muted">
           <button onClick={() => setShowTree(!showTree)} title={showTree ? "Hide file list" : "Show file list"} aria-label={showTree ? "Hide file list" : "Show file list"} className="hover:text-foreground">
             {showTree ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}

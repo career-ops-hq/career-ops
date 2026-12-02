@@ -112,9 +112,9 @@ function QuoteHint({ id }: { id: string }) {
 
 function Label({ children, hint }: { children: React.ReactNode; hint?: string }) {
   return (
-    <div className="mb-1.5 flex items-baseline justify-between gap-4">
+    <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
       <span className="text-[13px] font-medium text-foreground">{children}</span>
-      {hint && <span className="ml-4 text-right text-[11px] text-faint">{hint}</span>}
+      {hint && <span className="min-w-0 text-right text-[11px] text-faint">{hint}</span>}
     </div>
   );
 }
@@ -140,16 +140,16 @@ export function FilterBuilder({
   };
 
   return (
-    <fieldset disabled={disabled} className="space-y-4">
+    <fieldset disabled={disabled} className="min-w-0 space-y-4">
       <style>{STYLE}</style>
-      <fieldset>
+      <fieldset className="min-w-0">
         <legend className="mb-1.5 text-[13px] font-medium">Discovery sources</legend>
         <div className="flex flex-wrap gap-4 text-sm">
           <label className="inline-flex items-center gap-2 pointer-coarse:min-h-[44px]"><input type="radio" className="size-4" name="explore-preset" checked={!employer} onChange={() => set({ preset: undefined })} />Public ATS network</label>
           <label className="inline-flex items-center gap-2 pointer-coarse:min-h-[44px]"><input type="radio" className="size-4" name="explore-preset" checked={employer} onChange={() => set({ preset: CHINA_PRESET, employers: [...CHINA_SOURCES] as EmployerSource[] })} />China employer preset</label>
         </div>
       </fieldset>
-      {employer && <fieldset aria-describedby="employer-scope employer-selection">
+      {employer && <fieldset className="min-w-0" aria-describedby="employer-scope employer-selection">
         <legend className="mb-2 text-[13px] font-medium">Employers</legend>
         <div className="flex flex-wrap gap-4">{CHINA_SOURCES.map(id => <label key={id} className="inline-flex items-center gap-2 text-sm">
           <input type="checkbox" checked={filters.employers?.includes(id as EmployerSource) ?? false} onChange={e => set({ employers: e.target.checked ? [...(filters.employers ?? []), id as EmployerSource] : (filters.employers ?? []).filter(x => x !== id) })} />{EMPLOYER_LABEL[id as keyof typeof EMPLOYER_LABEL]}

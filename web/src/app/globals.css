@@ -13,6 +13,12 @@
    of sidebar content). Shorter windows keep Ask in the bottom-right corner. */
 @custom-variant md-tall (@media (min-width: 48rem) and (min-height: 56rem));
 
+/* The desktop layout (sidebar, pre-release pill) needs width AND height: a phone
+   turned sideways is 768px+ wide but at most ~430px tall, where the sidebar could
+   show only four links, so it keeps the phone top bar instead. Screen only, so
+   print:hidden still keeps the sidebar off a printed page. */
+@custom-variant desk (@media screen and (min-width: 48rem) and (min-height: 450px));
+
 /* ──────────────────────────────────────────────────────────────────────────
    Design tokens — inherited from career-ops-docs. Brand burnt-orange #dd7627
    (mode-invariant), zinc neutrals, light + dark (Fumadocs neutral values).

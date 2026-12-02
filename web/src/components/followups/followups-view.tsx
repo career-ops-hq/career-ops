@@ -289,7 +289,7 @@ export function FollowupsView() {
           <EmptyPanel title="Nothing to chase" body="No active applications need a follow-up. Apply to roles (or update statuses) and the cadence starts tracking them." />
         )
       ) : (
-        <div ref={tableScroll.ref} data-scroll-more={tableScroll.more ? "" : undefined} className="mt-4 overflow-x-auto rounded-2xl border border-border [&[data-scroll-more]]:[mask-image:linear-gradient(to_right,black_calc(100%-3rem),transparent)]">
+        <div ref={tableScroll.ref} data-scroll-more={tableScroll.more ? "" : undefined} className="mt-4 overflow-x-auto rounded-2xl border border-border max-md:[&[data-scroll-more]]:[mask-image:linear-gradient(to_right,black_calc(100%-3rem),transparent)]">
           <table className="w-full min-w-[880px] text-sm">
             <thead className="bg-surface/60 text-left text-xs uppercase tracking-wide text-faint">
               <tr>

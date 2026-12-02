@@ -2,12 +2,13 @@ import { cn } from "@/lib/cn";
 
 // Config → Appearance → Page width (globals.css, `html[data-width]`) widens the
 // standard `max-w-*` classes, so `reading` and `default` stay on them: small is
-// the page's own cap, medium is 72rem, full removes the cap. `wide` grows again
-// at 2560px so 4K / ultrawide content isn't stranded in a sliver.
+// the page's own cap, medium is 72rem, full removes the cap. `wide` stops at
+// 1800px: 4K and 8K screens zoom the whole page (globals.css), so a wider cap
+// only spread tables thin on QHD and ultrawide monitors.
 export const pageFrameWidthClass = {
   reading: "max-w-5xl",
   default: "max-w-6xl",
-  wide: "max-w-[1800px] min-[2560px]:max-w-[2400px]",
+  wide: "max-w-[1800px]",
 } as const;
 
 export type PageFrameWidth = keyof typeof pageFrameWidthClass;

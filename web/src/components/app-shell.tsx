@@ -55,18 +55,18 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
       </a>
       <MobileNav followupsEnabled={followupsEnabled} />
       <div className="flex min-h-screen">
-        <aside className={cn("sticky top-0 hidden print:hidden h-screen w-60 shrink-0 flex-col border-r border-border bg-surface/30", !collapsed && "md:flex")}>
+        <aside className={cn("sticky top-0 hidden print:hidden h-screen w-60 shrink-0 flex-col border-r border-border bg-surface/30", !collapsed && "desk:flex")}>
           {/* The nav scrolls in its own region; the strip below it stays clear for the
               fixed pre-release pill (and the Ask button on tall screens), so neither
               can sit on top of a nav link on a short screen. */}
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 pb-2">
-          <Link href="/" className="mb-8 flex items-center gap-2.5 px-1 [@media(max-height:760px)]:mb-3">
+          <Link href="/" className="mb-8 flex items-center gap-2.5 px-1 [@media(min-height:561px)_and_(max-height:800px)]:mb-3 [@media(max-height:560px)]:mb-1">
             <CoMark size={32} />
             <span className={`${instrumentSerif.className} relative -top-px text-2xl font-normal tracking-tight text-landing`}>
               career-ops
             </span>
           </Link>
-          <div className="mb-4 flex items-center gap-1 px-1 [@media(max-height:760px)]:mb-1">
+          <div className="mb-4 flex items-center gap-1 px-1 [@media(max-height:800px)]:mb-1">
             <button type="button" onClick={toggleSidebar} aria-label="Hide sidebar" title="Hide sidebar" className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-foreground">
               <PanelLeftClose className="size-4" />
             </button>
@@ -75,7 +75,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             </button>
           </div>
           <CommandPalette followupsEnabled={followupsEnabled} />
-          <nav className="flex flex-col gap-1 [@media(max-height:760px)]:gap-0">
+          <nav className="flex flex-col gap-1 [@media(max-height:800px)]:gap-0">
             {visibleNavItems(followupsEnabled).map(({ href, label, icon: Icon, chip }) => {
               const active = isActivePath(href, pathname);
               return (
@@ -83,7 +83,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
                   key={href}
                   href={href}
                   className={cn(
-                    "flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors [@media(max-height:760px)]:py-1",
+                    "flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors [@media(min-height:561px)_and_(max-height:800px)]:py-1 [@media(max-height:560px)]:py-0.5",
                     active
                       ? "bg-brand-soft text-brand-text"
                       : "text-muted hover:bg-surface-hover hover:text-foreground",
@@ -112,11 +112,11 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
         </aside>
         {collapsed && (
           <button type="button" onClick={toggleSidebar} aria-label="Show sidebar" title="Show sidebar"
-            className="fixed left-3 top-3 z-30 hidden rounded-md border border-border bg-surface p-2 text-muted hover:text-foreground md:block print:hidden">
+            className="fixed left-3 top-3 z-30 hidden rounded-md border border-border bg-surface p-2 text-muted hover:text-foreground desk:block print:hidden">
             <PanelLeftOpen className="size-4" />
           </button>
         )}
-        <main id="main-content" tabIndex={-1} className={cn("flex-1 overflow-x-hidden focus:outline-none", collapsed && "md:pl-12")}>{children}</main>
+        <main id="main-content" tabIndex={-1} className={cn("flex-1 overflow-x-hidden focus:outline-none", collapsed && "desk:pl-12")}>{children}</main>
         <div className="print:hidden">
           <AssistantConsole />
           <BackToTop />

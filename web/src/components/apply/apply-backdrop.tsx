@@ -6,7 +6,7 @@
 // respects prefers-reduced-motion.
 const CSS = `
 .co-bd{position:fixed;top:0;right:0;bottom:0;left:0;z-index:0;overflow:hidden;pointer-events:none;background:var(--bg)}
-@media(min-width:768px){.co-bd{left:15rem}}
+@media(min-width:768px) and (min-height:450px){.co-bd{left:15rem}}
 .co-bd__img{position:absolute;inset:-15%;width:130%;height:130%;object-fit:cover;object-position:center top;filter:blur(48px) saturate(1.25);transition:opacity .9s ease}
 .co-bd__tint{position:absolute;inset:0;background:
   radial-gradient(120% 90% at 50% -10%, transparent, color-mix(in srgb, var(--bg) 82%, transparent) 80%),

@@ -12,7 +12,7 @@ const pipeline = read("components/pipeline-view.tsx");
 
 test("wide pages grow to 1800px and reading pages stay on the 1152px cap", () => {
   assert.match(frame, /default:\s*"max-w-6xl"/);
-  assert.match(frame, /wide:\s*"max-w-\[1800px\] min-\[2560px\]:max-w-\[2400px\]"/);
+  assert.match(frame, /wide:\s*"max-w-\[1800px\]"/);
   // The Page width toggle (globals.css) only widens the standard max-w classes.
   assert.match(frame, /reading:\s*"max-w-5xl"/);
   assert.match(frame, /data-page-frame=\{width\}/);

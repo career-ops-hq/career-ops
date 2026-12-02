@@ -90,10 +90,10 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
     };
   }, [open]);
 
-  // md:hidden conceals the drawer on desktop but leaves `open` set, so the
+  // desk:hidden conceals the drawer on desktop but leaves `open` set, so the
   // scroll lock above would stay after a resize. Close when the desktop layout applies.
   useEffect(() => {
-    const desktop = window.matchMedia("(min-width: 48rem)");
+    const desktop = window.matchMedia("screen and (min-width: 48rem) and (min-height: 450px)");
     const closeOnDesktop = () => {
       if (desktop.matches) setOpen(false);
     };
@@ -125,7 +125,7 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
     <>
       <style>{STYLE}</style>
 
-      <header className="co-mnav flex items-center gap-2 border-b border-border px-4 pb-3 md:hidden">
+      <header className="co-mnav flex items-center gap-2 border-b border-border px-4 pb-3 desk:hidden">
         <Link href="/" className="flex min-h-[44px] items-center gap-2" aria-label="career-ops home">
           <CoMark size={26} />
           <span className={`${instrumentSerif.className} relative -top-px text-xl text-landing`}>career-ops</span>
@@ -154,7 +154,7 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
         </div>
       </header>
 
-      <div className={cn("co-mscrim md:hidden", open && "open")} onClick={() => setOpen(false)} aria-hidden />
+      <div className={cn("co-mscrim desk:hidden", open && "open")} onClick={() => setOpen(false)} aria-hidden />
 
       <aside
         ref={panelRef}
@@ -162,7 +162,7 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
         aria-modal={open ? "true" : undefined}
         aria-label="Navigation menu"
         inert={!open}
-        className={cn("co-mdrawer flex flex-col border-l border-border bg-surface md:hidden", open && "open")}
+        className={cn("co-mdrawer flex flex-col border-l border-border bg-surface desk:hidden", open && "open")}
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
