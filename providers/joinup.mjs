@@ -15,7 +15,16 @@
 // postings, which is what a periodic scan needs. Older roles are mostly also
 // tracked through the employer's own ATS.
 //
+// Only that first page is read, so a full page is reported as partial
+// (`truncated.reason = 'first-page-only'`) and scan.mjs does not log the board
+// as completely read.
+//
 // Auto-detects from a careers_url whose host is joinup.ch.
+
+import { markTruncated } from '../lib/board-truncation.mjs';
+
+// Postings the server renders on the first page.
+const FIRST_PAGE_SIZE = 20;
 
 // `publishedAt` is an ISO string; numeric epochs are handled too. Non-positive
 // values are treated as missing rather than dating the posting to 1970.
@@ -99,9 +108,10 @@ export default {
     try {
       hits = parseJoinupJobs(html);
     } catch (err) {
-      throw new Error(`${/** @type {Error} */ (err).message.replace(/^joinup: /, `joinup: ${entry.name}: `)}`);
+      const label = entry?.name ? `joinup: ${entry.name}: ` : 'joinup: ';
+      throw new Error(/** @type {Error} */ (err).message.replace(/^joinup: /, () => label));
     }
-    return hits
+    const jobs = hits
       .filter(h => h && typeof h.id === 'string' && /^[0-9a-f-]{36}$/i.test(h.id) && typeof h.title === 'string' && h.title.trim())
       .map(h => ({
         title: h.title.trim(),
@@ -110,5 +120,8 @@ export default {
         location: typeof h.locationLabel === 'string' ? h.locationLabel : '',
         postedAt: toEpochMs(h.publishedAt) ?? undefined,
       }));
+    // A full first page is the only sign there may be more.
+    if (hits.length >= FIRST_PAGE_SIZE) markTruncated(jobs, 'first-page-only', { fetched: hits.length });
+    return jobs;
   },
 };
