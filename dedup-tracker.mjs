@@ -626,7 +626,11 @@ for (const [company, companyEntries] of groups) {
       }
     }
 
-    // Merge notes from removed entries
+    // Merge notes from removed entries. Compare whole `; `-separated entries,
+    // not substrings: a removed note "contact: ana" is not already present just
+    // because the keeper says "contact: anastasia".
+    const hasNoteSegment = (notes, segment) =>
+      String(notes).split('; ').some((part) => part.trim() === segment);
     let mergedNotes = String(keeper.notes || '').trim();
     const originalNotes = mergedNotes;
     for (let k = 1; k < cluster.length; k++) {
@@ -634,14 +638,24 @@ for (const [company, companyEntries] of groups) {
       const dupReportNum = extractReportNum(dupReport);
       if (dupReportNum !== null && dupReportNum !== extractReportNum(keeper.report)) {
         const reportNote = `also evaluated in ${dupReport}`;
-        if (!mergedNotes.includes(dupReport)) {
+        if (!hasNoteSegment(mergedNotes, reportNote)) {
           mergedNotes = mergedNotes && mergedNotes !== 'N/A' && mergedNotes !== '-' ? `${mergedNotes}; ${reportNote}` : reportNote;
         }
       }
       const dupNotes = String(cluster[k].notes || '').trim();
       if (dupNotes && dupNotes !== 'N/A' && dupNotes !== '❌' && dupNotes !== 'pending' && dupNotes !== '-') {
-        if (!mergedNotes.includes(dupNotes)) {
-          mergedNotes = mergedNotes && mergedNotes !== 'N/A' && mergedNotes !== '-' ? `${mergedNotes}; ${dupNotes}` : dupNotes;
+        // The removed row's notes may hold several `; `-separated entries, so
+        // compare each one: when both rows say "a; b", neither entry is missing
+        // and nothing is appended.
+        const additions = dupNotes
+          .split('; ')
+          .map((part) => part.trim())
+          .filter(Boolean)
+          .filter((segment) => !hasNoteSegment(mergedNotes, segment));
+        if (additions.length > 0) {
+          mergedNotes = mergedNotes && mergedNotes !== 'N/A' && mergedNotes !== '-'
+            ? `${mergedNotes}; ${additions.join('; ')}`
+            : additions.join('; ');
         }
       }
     }
