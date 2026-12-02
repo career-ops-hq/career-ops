@@ -12,11 +12,11 @@
 // `company` is derived best-effort from that slug (humanized) and falls back to
 // the portal entry name. The feed is paged: a request returns at most 50
 // postings and `?offset=N` skips the first N (`page`, `limit` and `per_page`
-// are ignored), so fetch() walks the offsets until a page comes back empty.
+// are ignored), so fetch() walks the offsets until a page comes back empty or short.
 //
 // Wire in via a `job_boards:` entry with `provider: landingjobs`.
 
-import { sleep } from './_http.mjs';
+import { sleep, fetchJsonWithRetry } from './_http.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const FEED_URL = 'https://landing.jobs/api/v1/jobs';
@@ -24,6 +24,7 @@ const TRUSTED_HOST = 'landing.jobs';
 const DEFAULT_MAX_PAGES = 10;
 const MAX_PAGES_CAP = 50;
 const INTER_PAGE_DELAY_MS = 200;
+const PAGE_SIZE = 50; // postings per request; a shorter page is the last one
 
 /** @param {string} url */
 function assertLandingUrl(url) {
@@ -180,14 +181,13 @@ export default {
       if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const url = offset === 0 ? FEED_URL : `${FEED_URL}?offset=${offset}`;
       // redirect:'error' prevents SSRF via server-side redirects
-      const json = await ctx.fetchJson(url, { redirect: 'error' });
+      const json = await fetchJsonWithRetry(ctx, url, { redirect: 'error' });
       if (!Array.isArray(json)) {
         throw new Error(
           `landingjobs: unexpected API response — expected a JSON array, got ${json === null ? 'null' : typeof json}`,
         );
       }
       if (json.length === 0) return jobs;
-      let added = 0;
       for (const raw of json) {
         // an id seen on an earlier page means the offsets overlapped
         const key = raw && typeof raw === 'object' ? (raw.id ?? raw.url) : undefined;
@@ -195,12 +195,11 @@ export default {
           if (seen.has(key)) continue;
           seen.add(key);
         }
-        added += 1;
         const job = normalizeLandingJob(raw, fallbackCompany);
         if (job) jobs.push(job);
       }
-      // a page of nothing new would repeat forever
-      if (added === 0) return jobs;
+      // a short page is the real end of the feed, so nothing was cut off
+      if (json.length < PAGE_SIZE) return jobs;
       offset += json.length;
     }
     if (probeCap === Infinity) {
