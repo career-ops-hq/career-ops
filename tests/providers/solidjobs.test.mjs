@@ -213,6 +213,120 @@ try {
   } else {
     fail(`solidjobs.fetch() malformed members handling failed: ${JSON.stringify(safeParsed)}`);
   }
+
+  // fetch() — paginated API: walks pages via pageIndex/pageSize until totalPages.
+  // Page 0 reports totalPages=3; the walk fetches page 1 and page 2, then stops.
+  const reqLog = [];
+  const page0 = {
+    jobs: [
+      { title: 'A', url: 'https://solid.jobs/o/a/career-ops', company: 'Acme', locations: ['Warsaw'] },
+      { title: 'B', url: 'https://solid.jobs/o/b/career-ops', company: 'Acme', locations: ['Warsaw'] },
+    ],
+    pageSize: 2,
+    pageIndex: 0,
+    totalCount: 6,
+    totalPages: 3,
+  };
+  const pagedCtx = {
+    transport: 'http',
+    fetchText: async () => '',
+    fetchJson: async (url, opts) => {
+      reqLog.push({ url, opts });
+      const m = url.match(/pageIndex=(\d+)/);
+      const idx = m ? Number(m[1]) : 0;
+      if (idx === 1) {
+        return { jobs: [{ title: 'C', url: 'https://solid.jobs/o/c/career-ops', company: 'Acme', locations: [] }, { title: 'D', url: 'https://solid.jobs/o/d/career-ops', company: 'Acme', locations: [] }], pageSize: 2, pageIndex: 1, totalCount: 6, totalPages: 3 };
+      }
+      if (idx === 2) {
+        return { jobs: [{ title: 'E', url: 'https://solid.jobs/o/e/career-ops', company: 'Acme', locations: [] }, { title: 'F', url: 'https://solid.jobs/o/f/career-ops', company: 'Acme', locations: [] }], pageSize: 2, pageIndex: 2, totalCount: 6, totalPages: 3 };
+      }
+      return page0;
+    },
+  };
+  const paged = await sj.fetch(
+    { name: 'SolidJobs IT', careers_url: 'https://solid.jobs/public-api/offers/it?campaign=career-ops' },
+    pagedCtx,
+  );
+  if (paged.length === 6) pass('solidjobs.fetch() walks all pages until totalPages');
+  else fail(`solidjobs.fetch() paged returned ${paged.length} jobs, expected 6`);
+  const pageUrls = reqLog.map(r => r.url);
+  if (pageUrls.length === 3 && pageUrls[1].includes('pageIndex=1') && pageUrls[2].includes('pageIndex=2')) {
+    pass('solidjobs.fetch() requests pageIndex=1 and pageIndex=2 with pageSize');
+  } else {
+    fail(`solidjobs.fetch() paged requests: ${JSON.stringify(pageUrls)}`);
+  }
+
+  // fetch() — short page stops the walk.
+  const shortPage = {
+    jobs: [{ title: 'Solo', url: 'https://solid.jobs/o/solo/career-ops', company: 'X', locations: [] }],
+    pageSize: 2,
+    pageIndex: 0,
+    totalCount: 5,
+    totalPages: 3,
+  };
+  const shortCtx = {
+    transport: 'http',
+    fetchText: async () => '',
+    fetchJson: async (url, opts) => {
+      reqLog.splice(0);
+      return shortPage;
+    },
+  };
+  const shortRes = await sj.fetch(
+    { name: 'SolidJobs IT', careers_url: 'https://solid.jobs/public-api/offers/it?campaign=career-ops' },
+    shortCtx,
+  );
+  if (shortRes.length === 1) pass('solidjobs.fetch() stops on a short page');
+  else fail(`solidjobs.fetch() short page returned ${shortRes.length} jobs`);
+
+  // fetch() — repeated page (nothing new) stops the walk.
+  let repeatedCalls = 0;
+  const repeatCtx = {
+    transport: 'http',
+    fetchText: async () => '',
+    fetchJson: async (url, opts) => {
+      repeatedCalls++;
+      return { jobs: [{ title: 'Same', url: 'https://solid.jobs/o/same/career-ops', company: 'X', locations: [] }], pageSize: 2, pageIndex: repeatedCalls - 1, totalCount: 4, totalPages: 2 };
+    },
+  };
+  const repeatRes = await sj.fetch(
+    { name: 'SolidJobs IT', careers_url: 'https://solid.jobs/public-api/offers/it?campaign=career-ops' },
+    repeatCtx,
+  );
+  if (repeatRes.length === 1 && repeatedCalls === 1) pass('solidjobs.fetch() stops on a repeated page (nothing new)');
+  else fail(`solidjobs.fetch() repeated page calls=${repeatedCalls} jobs=${repeatRes.length}`);
+
+  // fetch() — page cap: max_pages bounds the walk and marks truncation.
+  let truncatedMarked = false;
+  const capCtx = {
+    transport: 'http',
+    fetchText: async () => '',
+    fetchJson: async (url, opts) => {
+      const m = url.match(/pageIndex=(\d+)/);
+      const idx = m ? Number(m[1]) : 0;
+      return {
+        jobs: [{ title: 'T' + idx, url: `https://solid.jobs/o/t${idx}/career-ops`, company: 'X', locations: [] }],
+        pageSize: 1,
+        pageIndex: idx,
+        totalCount: 100,
+        totalPages: 100,
+      };
+    },
+  };
+  const origWarn = console.warn;
+  console.warn = (msg) => { if (typeof msg === 'string' && msg.includes('truncated')) truncatedMarked = true; };
+  try {
+    const capRes = await sj.fetch(
+      { name: 'SolidJobs IT', careers_url: 'https://solid.jobs/public-api/offers/it?campaign=career-ops', max_pages: 50 },
+      capCtx,
+    );
+    if (capRes.length === 50) pass('solidjobs.fetch() respects max_pages cap');
+    else fail(`solidjobs.fetch() cap returned ${capRes.length} jobs`);
+    if (truncatedMarked) pass('solidjobs.fetch() warns truncated when the cap stops the walk');
+    else fail('solidjobs.fetch() should mark truncation at the cap');
+  } finally {
+    console.warn = origWarn;
+  }
 } catch (e) {
   fail(`solidjobs provider tests crashed: ${e.message}`);
 }
