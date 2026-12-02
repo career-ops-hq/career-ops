@@ -58,3 +58,14 @@ test('a batch state file with no header row gets its header back before any upda
     assert.match(lines.find((l) => l.startsWith('9\t')), /skipped\t.*dealbreaker: "travel > 25%"\t0$/, context);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+test('a dry run leaves a headerless batch state file untouched', () => {
+  const f = fixture();
+  try {
+    const row = '9\thttp://localhost/jobs/9\tskipped\t2026-12-02T12:00:00Z\t2026-12-02T12:01:00Z\t005\t-\tdealbreaker: "travel > 25%"\t0\n';
+    writeFileSync(join(f.batch, 'batch-state.tsv'), row);
+    const result = f.run(['--dry-run', '--model', 'test-model']);
+    assert.ifError(result.error);
+    assert.equal(readFileSync(join(f.batch, 'batch-state.tsv'), 'utf8'), row, describeSpawn(result, `\n`));
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
