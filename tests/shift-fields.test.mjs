@@ -240,3 +240,22 @@ test('dotted a.m. and p.m. times parse', () => {
   assert.deepEqual(pick(parseShiftFields('Shift: 11 p.m. to 7 a.m.')).slice(0, 3), ['night', '23:00', '07:00']);
   assert.equal(parseShiftFields('Hours: 7am-3pm').shift_start, '07:00');
 });
+
+test('time ranges are chosen in source order across 12- and 24-hour forms', () => {
+  const r = parseShiftFields('Work hours: 0700-1100 and 12pm-3pm');
+  assert.deepEqual([r.shift_class, r.shift_start, r.shift_end], ['day', '07:00', '11:00']);
+  assert.equal(parseShiftFields('Work hours: 12pm-3pm and 0700-1100').shift_start, '12:00');
+});
+
+test('"Hours:" with a recruiter or contact sentence is not work hours', () => {
+  assert.equal(parseShiftFields('Hours: 07:00-15:30').shift_start, '07:00');
+  assert.equal(parseShiftFields('Contact the recruiter. Hours: 9am-5pm').shift_start, '09:00');
+  assert.equal(parseShiftFields('Contact the recruiter, hours: 9am-5pm').shift_start, null);
+});
+
+test('the gate CLI reports a missing JD and exits non-zero', () => {
+  const r = runGate({ profile: PROFILE, jd: 'Nights', args: ['data/absent-jd.md'] });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /absent-jd\.md/);
+  assert.doesNotMatch(r.stderr, /at .*\.mjs:\d+/);
+});
