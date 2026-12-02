@@ -67,6 +67,23 @@ try {
   if (small.length === 5 && small[4].title === 'Role 4') pass('joinup.fetch() joins jobs split across payload chunks');
   else fail(`joinup.fetch() chunked rows = ${small.length}`);
 
+  // A full first page is reported as partial; a short page is not.
+  const full = Array.from({ length: 20 }, (_, i) => ({ ...job, id: `00000000-0000-4000-8000-0000000001${String(i).padStart(2, '0')}`, title: `Full ${i}` }));
+  const fullRead = await joinup.fetch({ name: 'J' }, { fetchText: async () => flightPage(full, 1000) });
+  if (fullRead.length === 20 && fullRead.truncated?.reason === 'first-page-only' && !small.truncated) {
+    pass('joinup.fetch() marks a full first page as partial and a short page as complete');
+  } else {
+    fail(`joinup.fetch() truncation = ${JSON.stringify(fullRead.truncated)} / ${JSON.stringify(small.truncated)}`);
+  }
+
+  // The error prefix names the entry, falls back without one, and keeps "$" literal.
+  for (const [name, expected] of [['A$&B', 'joinup: A$&B: '], [undefined, 'joinup: jobs page']]) {
+    let msg = '';
+    try { await joinup.fetch({ name }, { fetchText: async () => '<html></html>' }); } catch (e) { msg = e.message; }
+    if (msg.startsWith(expected) && !msg.includes('undefined')) pass(`joinup.fetch() error prefix for ${name === undefined ? 'no name' : name}`);
+    else fail(`joinup.fetch() error prefix = ${msg}`);
+  }
+
   // Missing payload fails closed (throws, not silent zero).
   let threw = false;
   try {
