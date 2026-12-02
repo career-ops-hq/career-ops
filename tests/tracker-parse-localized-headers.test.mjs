@@ -17,6 +17,7 @@ const markets = [
   ['pl/oferta', 'Data', 'Firma', 'Rola'],
   ['pt/oferta', 'Data', 'Empresa', 'Vaga'],
   ['da/oferta', 'Dato', 'Virksomhed', 'Rolle'],
+  ['sv/annons', 'Datum', 'Företag', 'Roll'],
   ['id/lowongan', 'Tanggal', 'Perusahaan', 'Role'],
 ];
 const baseFields = ['num', 'date', 'company', 'role', 'score', 'status', 'pdf', 'report'];
