@@ -129,21 +129,44 @@ export function foldAccents(s) {
 // multi-word keyword is a substring test, so without the collapse the
 // positive "product manager" missed and the negative "sales engineer" let
 // the posting through.
+//
+// normalizeFrenchGender runs before the accent fold: the feminine / inclusive
+// endings "ée" / "ées" collapse to "é" at the orthographic level, so after the
+// fold the stem "Chargé" and the forms "Chargée" / "Chargées" all land on the
+// same "charge" token (issue #7433). This is symmetric — the keyword and the
+// title go through the same fold — and it only rewrites real French feminine
+// endings.
 export function foldTitle(s) {
-  return foldAccents(String(s ?? '').toLowerCase()).replace(/\s+/g, ' ');
+  return foldAccents(normalizeFrenchGender(String(s ?? '').toLowerCase())).replace(/\s+/g, ' ');
+}
+
+/** @param {string} s */
+function normalizeFrenchGender(s) {
+  return s.replace(/ées\b/g, 'é').replace(/ée\b/g, 'é');
+}
+
+/**
+ * Strip gender-inclusive markers that survive the accent fold: the interpunct
+ * form "Chargé·e" and the parenthesized form "Chargé(e)". Applied to both the
+ * keyword and the title on the substring test, so both sides agree.
+ * @param {string} s
+ */
+function stripGenderMarkers(s) {
+  return s.replace(/\u00b7e\b/g, '').replace(/\(e\)/g, '');
 }
 
 export function compileKeyword(kw) {
   const prefixed = compilePrefixedKeyword(kw);
   if (prefixed) return prefixed;
-  if (/^[a-z]{2,3}$/.test(kw)) {
+  const normalized = stripGenderMarkers(kw);
+  if (/^[a-z]{2,3}$/.test(normalized)) {
     // The same boundary as above, not \b: \b is ASCII-only, so "vp" matched
     // inside an accented word while `word:vp` did not. Two spellings of one
     // rule in one file is the drift this module was extracted to end.
-    const re = anchoredPattern(kw);
-    return (lower) => re.test(lower);
+    const re = anchoredPattern(normalized);
+    return (lower) => re.test(stripGenderMarkers(lower));
   }
-  return (lower) => lower.includes(kw);
+  return (lower) => stripGenderMarkers(lower).includes(normalized);
 }
 
 /**
