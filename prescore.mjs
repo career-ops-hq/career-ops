@@ -1187,8 +1187,8 @@ export function extractJdComp(jdText) {
       const glued = m[1] === '$' ? DOLLAR_PREFIX_RE.exec(head) : null;
       // An explicit ISO code wins over the dollar symbol, as in `consider`.
       // Read both codes on this line only: one on a neighbouring line belongs to another figure.
-      const isoBefore = new RegExp('\\b(' + ISO_CODES.join('|') + ')[ \\t]*$', 'i').exec((glued ? head.slice(0, glued.index) : head).split(/\r?\n/).at(-1))?.[1];
-      const isoAfter = new RegExp('^[ \\t]*(' + ISO_CODES.join('|') + ')\\b', 'i').exec(text.slice(m.index + full.trimEnd().length).split(/\r?\n/, 1)[0])?.[1];
+      const isoBefore = new RegExp('\\b(' + ISO_CODES.join('|') + ')[^\\S\\r\\n]*$', 'i').exec((glued ? head.slice(0, glued.index) : head).split(/\r?\n/).at(-1))?.[1];
+      const isoAfter = new RegExp('^[^\\S\\r\\n]*(' + ISO_CODES.join('|') + ')\\b', 'i').exec(text.slice(m.index + full.trimEnd().length).split(/\r?\n/, 1)[0])?.[1];
       const firstCurrency = isoBefore ? toCurrencyCode(isoBefore) : glued ? DOLLAR_PREFIX_CURRENCY[glued[1].toUpperCase()] : toCurrencyCode(m[1]);
       const secondCurrency = isoAfter ? toCurrencyCode(isoAfter) : DOLLAR_PREFIX_CURRENCY[tail[1].toUpperCase()];
       if (firstCurrency && firstCurrency === secondCurrency) {
