@@ -244,8 +244,8 @@ export function applyAdd(payload, { cvText = null, articleText = null } = {}) {
   const toLf = (text) => (typeof text === 'string' ? text.replace(/\r\n/g, '\n') : text);
   const isCrlf = (text) => typeof text === 'string' && text.includes('\r\n');
   const out = applyAddLf(payload, { cvText: toLf(cvText), articleText: toLf(articleText) });
-  if (isCrlf(cvText) && typeof out.cv === 'string') out.cv = out.cv.replace(/\n/g, '\r\n');
-  if (isCrlf(articleText) && typeof out.articleDigest === 'string') out.articleDigest = out.articleDigest.replace(/\n/g, '\r\n');
+  if (isCrlf(cvText) && typeof out.cv === 'string') out.cv = out.cv.replace(/\r?\n/g, '\r\n');
+  if (isCrlf(articleText) && typeof out.articleDigest === 'string') out.articleDigest = out.articleDigest.replace(/\r?\n/g, '\r\n');
   return out;
 }
 
