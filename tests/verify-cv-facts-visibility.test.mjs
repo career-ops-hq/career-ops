@@ -277,6 +277,16 @@ test('a heading written as a code span is matched by its contents', () => {
   assert.equal(entries[0].title, '`Harbor Scanner`');
 });
 
+test('a code span keeps a space on one side only, as CommonMark shows it', () => {
+  // "\x60Harbor \x60Scanner" shows "Harbor Scanner"; trimming would give "HarborScanner".
+  const md = '### `Harbor `Scanner\n<!-- visibility: hidden -->\n### `` Pantry Jar ``\n<!-- visibility: hidden -->\n';
+  const entries = withheldEntries(md);
+  const idsOf = (text) => withheldEntryClaims(ul(text), entries, []).map((c) => c.id);
+  assert.deepEqual(idsOf('Built Harbor Scanner'), [entries[0].id]);
+  assert.deepEqual(idsOf('Built HarborScanner'), []);
+  assert.deepEqual(idsOf('Built Pantry Jar'), [entries[1].id]);
+});
+
 test('non-Latin and symbol-only headings get a usable id', () => {
   assert.equal(visibilityId('项目'), '项目');
   assert.equal(visibilityId('Café Ölund'), 'cafe-olund');

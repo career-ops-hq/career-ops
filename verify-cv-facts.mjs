@@ -3908,6 +3908,16 @@ function foldPdfPunctuation(text) {
 // block every document that lists Python.
 const HEADING_SEPARATOR_RE = /\s+(?:--|\u2014)\s+/;
 
+/**
+ * The text a code span shows, as CommonMark reads it: a line ending becomes a
+ * space, then one space comes off each end only when both ends have one and
+ * the span is not all spaces. "\x60Harbor \x60Scanner" shows "Harbor Scanner".
+ */
+function codeSpanText(code) {
+  const text = code.replace(/\r\n?|\n/g, ' ');
+  return /^ [\s\S]* $/.test(text) && /[^ ]/.test(text) ? text.slice(1, -1) : text;
+}
+
 /** The names a document could use for a withheld entry: the full title, and for an employment entry its employer. */
 function withheldNames(title, employment = false) {
   // What a document shows for the heading: a link's label, not its target; a
@@ -3915,7 +3925,7 @@ function withheldNames(title, employment = false) {
   // "Harbor Scanner"), while a backtick run with no closing run of the same
   // length stays as written; and no trailing Pandoc attribute block ("{#id .class}").
   const shown = String(title).replace(/\s*\{[^{}]*\}\s*$/, '')
-    .replace(/(?<!\x60)(\x60+)(?!\x60)([\s\S]*?[^\x60])\1(?!\x60)/g, (_, ticks, code) => code.trim());
+    .replace(/(?<!\x60)(\x60+)(?!\x60)([\s\S]*?[^\x60])\1(?!\x60)/g, (_, ticks, code) => codeSpanText(code));
   const raw = stripMarkup(collapseMarkdownLinks(shown));
   const full = normalizeFact(foldPdfPunctuation(raw));
   if (!full) return [];
