@@ -31,6 +31,7 @@ function run(dir, script, args) {
   const env = { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '' };
   delete env.CAREER_OPS_HEADLESS;
   delete env.CAREER_OPS_BATCH_STATE;
+  delete env.CAREER_OPS_INBOX;
   const r = spawnSync(process.execPath, [join(ROOT, script), ...args], { cwd: dir, env, encoding: 'utf-8', timeout: 60_000 });
   assert.equal(r.status, 0, describeSpawn(r, `${script} ${args.join(' ')} exited ${r.status}\n\n`));
   return r;
