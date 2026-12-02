@@ -1171,7 +1171,29 @@ export function extractJdComp(jdText) {
   const leading = [...text.matchAll(COMP_LEAD_RE)];
   const trailing = [...text.matchAll(COMP_TRAIL_RE)];
   const lpa = [...text.matchAll(LPA_RE)];
-  const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...leading, ...trailing, ...lpa]);
+  // "from US$120,000 to US$150,000": the second bound carries its own glued
+  // country letters, which the range pattern cannot consume, so read it as the
+  // top of the same range instead of a separate figure below an open "from".
+  // Merge only when both bounds name the same currency and sit on one line.
+  const rangeTail = new RegExp(`^\\s*${RANGE_CONNECTOR}\\s*(A|AU|C|CA|NZ|S|SG|HK|MX|R|US)\\$\\s*(${NUM})`, 'i');
+  const leadingItems = [];
+  let consumedTo = -1;
+  for (const m of leading) {
+    if (m.index < consumedTo) continue;
+    const tail = m[3] === undefined ? rangeTail.exec(text.slice(m.index + m[0].length)) : null;
+    const full = tail ? m[0] + tail[0] : '';
+    if (tail && !/[\r\n]/.test(full.trim())) {
+      const glued = m[1] === '$' ? DOLLAR_PREFIX_RE.exec(text.slice(0, m.index)) : null;
+      const firstCurrency = glued ? DOLLAR_PREFIX_CURRENCY[glued[1].toUpperCase()] : toCurrencyCode(m[1]);
+      if (firstCurrency && firstCurrency === DOLLAR_PREFIX_CURRENCY[tail[1].toUpperCase()]) {
+        consumedTo = m.index + full.length;
+        leadingItems.push({ match: Object.assign([full], { index: m.index }), token: m[1], lo: m[2], hi: tail[2] });
+        continue;
+      }
+    }
+    leadingItems.push({ match: m, token: m[1], lo: m[2], hi: m[3] });
+  }
+  const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...leadingItems.map((item) => item.match), ...trailing, ...lpa]);
   const annual = [];
   let nonAnnual = null;
 
@@ -1213,19 +1235,7 @@ export function extractJdComp(jdText) {
     });
   };
 
-  // "from US$120,000 to US$150,000": the second bound carries its own glued
-  // country letters, which the range pattern cannot consume, so read it as the
-  // top of the same range instead of a separate figure below an open "from".
-  const rangeTail = new RegExp(`^\\s*${RANGE_CONNECTOR}\\s*(?:A|AU|C|CA|NZ|S|SG|HK|MX|R|US)\\$\\s*(${NUM})`, 'i');
-  let consumedTo = -1;
-  for (const m of leading) {
-    if (m.index < consumedTo) continue;
-    const tail = m[3] === undefined ? rangeTail.exec(text.slice(m.index + m[0].length)) : null;
-    if (!tail) { consider(m, m[1], m[2], m[3]); continue; }
-    const full = m[0] + tail[0];
-    consumedTo = m.index + full.length;
-    consider(Object.assign([full], { index: m.index }), m[1], m[2], tail[1]);
-  }
+  for (const item of leadingItems) consider(item.match, item.token, item.lo, item.hi);
   for (const m of trailing) consider(m, m[4], m[1], m[3]);
   for (const m of lpa) {
     if (hasNonAnnualCadence(m)) {
