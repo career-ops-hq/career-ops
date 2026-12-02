@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ROOT, getBash, rmSync } from './helpers.mjs';
@@ -66,6 +66,20 @@ test('a dry run leaves a headerless batch state file untouched', () => {
     writeFileSync(join(f.batch, 'batch-state.tsv'), row);
     const result = f.run(['--dry-run', '--model', 'test-model']);
     assert.ifError(result.error);
+    assert.equal(result.status, 0, describeSpawn(result, `\n`));
     assert.equal(readFileSync(join(f.batch, 'batch-state.tsv'), 'utf8'), row, describeSpawn(result, `\n`));
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('a failed header repair stops the run instead of continuing with a headerless file', { skip: process.platform === 'win32' }, () => {
+  const f = fixture();
+  try {
+    const row = '9\thttp://localhost/jobs/9\tskipped\t2026-12-02T12:00:00Z\t2026-12-02T12:01:00Z\t005\t-\tdealbreaker: "travel > 25%"\t0\n';
+    writeFileSync(join(f.batch, 'batch-state.tsv'), row);
+    // The repair copies the state file behind a new header; make that write fail, as a full disk would.
+    writeFileSync(join(f.root, 'bin', 'cat'), '#!/usr/bin/env bash\ncase "$*" in *batch-state.tsv) exit 1 ;; esac\nexec /bin/cat "$@"\n', { mode: 0o755 });
+    const result = f.run(['--model', 'test-model']);
+    assert.notEqual(result.status, 0, describeSpawn(result, `\n`));
+    assert.equal(readFileSync(join(f.batch, 'batch-state.tsv'), 'utf8'), row);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
