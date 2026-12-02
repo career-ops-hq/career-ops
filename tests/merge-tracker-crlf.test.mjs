@@ -19,14 +19,14 @@ const ADDITION = [
   '',
 ].join('\n');
 
-function run(args, { additions = false } = {}) {
+function run(args, { additions = false, eol = '\r\n' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'merge-crlf-'));
   try {
     mkdirSync(join(dir, 'data'), { recursive: true });
     mkdirSync(join(dir, 'reports'), { recursive: true });
     mkdirSync(join(dir, 'batch', 'tracker-additions'), { recursive: true });
     const apps = join(dir, 'data', 'applications.md');
-    writeFileSync(apps, [...HEAD, ROW, ''].join('\r\n'));
+    writeFileSync(apps, [...HEAD, ROW, ''].join(eol));
     writeFileSync(join(dir, 'reports', '001-acme-2026-01-01.md'), '# R1\n\n**URL:** https://x.example/1\n');
     writeFileSync(join(dir, 'reports', '002-newco-2026-01-03.md'), '# R2\n\n**URL:** https://x.example/2\n');
     if (additions) writeFileSync(join(dir, 'batch', 'tracker-additions', '2.tsv'), ADDITION);
@@ -60,6 +60,7 @@ test('--backfill-urls keeps every line CRLF', () => {
 });
 
 test('an LF tracker stays LF', () => {
-  const out = run(['--migrate-via']).replace(/\r\n/g, '\n');
+  const out = run(['--migrate-via'], { eol: '\n' });
+  assert.match(out, /\| Via \|/);
   assert.ok(!out.includes('\r'));
 });
