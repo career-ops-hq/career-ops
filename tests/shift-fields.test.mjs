@@ -311,3 +311,10 @@ test('"no first shift" is not a first-shift-only rule', () => {
   assert.equal(shiftDealbreaker(['no first shift'], { shift_class: 'day', shift_raw: 'x' }).state, 'no_rule');
   assert.equal(shiftDealbreaker(['first shift only'], { shift_class: 'night', shift_raw: 'x' }).state, 'hit');
 });
+
+test('a coordinated prohibition bans the night class', () => {
+  const night = { shift_class: 'night', shift_raw: 'Night shift' };
+  assert.equal(shiftDealbreaker(['no weekend or night shifts'], night).state, 'hit');
+  assert.equal(shiftDealbreaker(['no nights'], night).state, 'hit');
+  assert.equal(shiftDealbreaker(['no weekend or night shifts'], { shift_class: 'day', shift_raw: 'x' }).state, 'clear');
+});
