@@ -1,0 +1,22 @@
+{
+  "name": "career-ops-plugin-linkedin-alerts-fastmail",
+  "id": "linkedin-alerts-fastmail",
+  "repo": "https://github.com/chorrell/career-ops-plugin-linkedin-alerts-fastmail",
+  "author": "chorrell",
+  "hooks": [
+    "ingest"
+  ],
+  "description": "Pull the jobs in your LinkedIn job-alert emails from Fastmail into your pipeline (JMAP, read-only token).",
+  "requiredEnv": [
+    "FASTMAIL_API_TOKEN"
+  ],
+  "allowedHosts": [
+    "api.fastmail.com",
+    "stl.api.fastmail.com"
+  ],
+  "skill": true,
+  "license": "MIT",
+  "version": "0.5.0",
+  "sha": "73975789871965fcc4a1870f34b1c174340b2a14",
+  "registrationIssue": "https://github.com/career-ops-hq/career-ops/issues/8305"
+}
