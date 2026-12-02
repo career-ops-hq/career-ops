@@ -122,6 +122,12 @@ const HARD_EXPIRED_PATTERNS = [
   // utløper 20. november") and "Stillingen vil bli besatt" never do.
   /s[øo]knadsfristen (?:er utl[øo]pt|har gatt ut)/i,
   /\b(?:stillingen|annonsen) er (?:ikke lenger (?:ledig|aktiv|tilgjengelig)|besatt|utl[øo]pt)\b/i,
+  // Portuguese closure banner. ITJobs.pt answers a closed ad with HTTP 200 and
+  // a page headed "Anúncio inactivo" that says "O anúncio que procura expirou
+  // ou terá já sido removido", followed by related live ads. Without this it
+  // read no_apply_control (uncertain), so scan --verify never dropped it.
+  // Spelled in the normalized alphabet (ú -> u).
+  /\bo anuncio que procura expirou\b/i,
 ];
 
 const LISTING_PAGE_PATTERNS = [
