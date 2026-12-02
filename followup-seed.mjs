@@ -77,6 +77,8 @@ import {
   parseDate,
   addDays,
   isRealCalendarDate,
+  parseRedirects,
+  resolveRedirect,
 } from './followup-cadence.mjs';
 import { flagValue } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot, canonicalizeTrackerPath, resolveTrackerPath as sharedResolveTrackerPath } from './path-resolver.mjs';
@@ -243,8 +245,11 @@ function readTrackerRows(trackerPath) {
 
 function isAlreadySeeded(content, appNum) {
   if (!content) return false;
-  if (parseNextOverrides(content).has(appNum)) return true;
-  return parseFollowups(content).some(entry => entry.appNum === appNum);
+  // Entries filed under a removed duplicate count for the row that kept its place.
+  const redirects = parseRedirects(content);
+  const isMine = (n) => n === appNum || resolveRedirect(n, redirects) === appNum;
+  if ([...parseNextOverrides(content).keys()].some(isMine)) return true;
+  return parseFollowups(content).some(entry => isMine(entry.appNum));
 }
 
 // --- Locking (mirrors merge-tracker.mjs's tracker lock, scoped to follow-ups) --
@@ -458,19 +463,20 @@ export async function replaceNextPin(appNum, options = {}) {
 }
 
 /**
- * Re-attribute follow-up entries from rows that no longer exist to the row that
- * replaced them, so the kept row inherits the follow-ups already sent.
+ * Record that follow-ups filed under a removed row now belong to the row that
+ * replaced it, so the kept row inherits the follow-ups already sent.
  *
- * Table rows change their appNum, legacy `#N` bullets change their number, and
- * a pin on a removed row moves to the kept row unless that row already has its
- * own pin. Nothing else in the file is touched.
+ * follow-ups.md is an append-only log, so nothing in it is rewritten: one
+ * redirect line per move is appended (`- moved #9 → #7 (2026-12-02)`) and the
+ * cadence follows it. A move is recorded only when the removed row has
+ * entries in the log, and never twice.
  *
  * @param {Array<{from: number, to: number}>} moves
  * @param {object} [options]
  * @param {string} [options.followupsPath]
  * @returns {Promise<{moved: number}>}
  */
-export async function reassignFollowups(moves, options = {}) {
+export async function recordFollowupRedirects(moves, options = {}) {
   const target = new Map();
   for (const { from, to } of moves) {
     if (Number.isInteger(from) && Number.isInteger(to) && from !== to) target.set(from, to);
@@ -480,46 +486,30 @@ export async function reassignFollowups(moves, options = {}) {
   return withFollowupsLock(followupsPath, () => {
     if (!existsSync(followupsPath)) return { moved: 0 };
     const existing = readFileSync(followupsPath, 'utf8');
-    const lines = existing.split('\n');
-    const pinned = new Set();
-    for (const line of lines) {
-      const m = line.match(PIN_LINE);
-      if (m) pinned.add(Number(m[1]));
-    }
-    let moved = 0;
-    const out = [];
-    for (const line of lines) {
+    const filed = new Set();
+    const recorded = new Set();
+    for (const line of existing.split('\n')) {
+      const redirect = line.match(/^-\s+moved\s+#(\d+)\s*(?:→|->)\s*#(\d+)/i);
+      if (redirect) { recorded.add(`${redirect[1]}>${redirect[2]}`); continue; }
       const pin = line.match(PIN_LINE);
-      if (pin && target.has(Number(pin[1]))) {
-        const to = target.get(Number(pin[1]));
-        moved++;
-        if (pinned.has(to)) continue;
-        pinned.add(to);
-        out.push(line.replace(/#\d+/, `#${to}`));
+      if (pin) { filed.add(Number(pin[1])); continue; }
+      if (line.startsWith('|')) {
+        const appNum = parseInt(line.split('|')[2]);
+        if (!Number.isNaN(appNum)) filed.add(appNum);
         continue;
       }
-      if (line.startsWith('|')) {
-        const parts = line.split('|');
-        const appNum = parseInt(parts[2]);
-        if (parts.length >= 9 && target.has(appNum)) {
-          parts[2] = ` ${target.get(appNum)} `;
-          moved++;
-          out.push(parts.join('|'));
-          continue;
-        }
-      } else {
-        const bullet = line.match(/^(-\s+\d{4}-\d{2}-\d{2}\s+·\s+#)(\d+)(\s.*)$/);
-        if (bullet && target.has(Number(bullet[2]))) {
-          moved++;
-          out.push(`${bullet[1]}${target.get(Number(bullet[2]))}${bullet[3]}`);
-          continue;
-        }
-      }
-      out.push(line);
+      const bullet = line.match(/^-\s+\d{4}-\d{2}-\d{2}\s+·\s+#(\d+)\s/);
+      if (bullet) filed.add(Number(bullet[1]));
     }
-    if (moved === 0) return { moved: 0 };
-    writeFileAtomic(followupsPath, out.join('\n'));
-    return { moved };
+    const setDate = localToday(options.now instanceof Date ? options.now : new Date());
+    const added = [];
+    for (const [from, to] of target) {
+      if (!filed.has(from) || recorded.has(`${from}>${to}`)) continue;
+      added.push(`- moved #${from} → #${to} (${setDate})`);
+    }
+    if (added.length === 0) return { moved: 0 };
+    writeFileAtomic(followupsPath, `${existing.endsWith('\n') ? existing : `${existing}\n`}${added.join('\n')}\n`);
+    return { moved: added.length };
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
 
