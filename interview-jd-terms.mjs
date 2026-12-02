@@ -52,7 +52,7 @@ import { findCaptureForReport } from './jd-capture.mjs';
 import { NEXT_REPORT_SECTION_RE } from './lib/jd-archive-section.mjs';
 import { extractSkills } from './skill-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { validateFlags, flagValue, hasFlag, safeIntFlag } from './lib/cli-flags.mjs';
+import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 
 export const MIN_POSITIVE = 8;
 export const MIN_BASELINE = 20;
@@ -442,9 +442,26 @@ function selfTest() {
 
 function main() {
   const args = process.argv.slice(2);
+  // safeIntFlag fell back to the default for anything that is not digits, so
+  // `--top abc`, `--top 2.5`, `--top -3` and `--top ""` all listed 25 terms, and
+  // `--top 0` listed none, each at exit 0. Checked before validateFlags, which
+  // exits 0 on --help; a swallowed flag (`--top --json`) is left to its
+  // requireOperand check.
+  const topRaw = flagValue(args, '--top');
+  if (topRaw !== undefined && !topRaw.startsWith('--')) {
+    const text = topRaw.trim();
+    if (text === '') {
+      console.error('Error: --top requires a value');
+      process.exit(1);
+    }
+    if (!/^[1-9]\d*$/.test(text) || !Number.isSafeInteger(Number(text))) {
+      console.error(`Error: --top must be a positive integer, got "${topRaw}"`);
+      process.exit(1);
+    }
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--top'], requireOperand: true });
   if (hasFlag(args, '--self-test')) process.exit(selfTest() ? 0 : 1);
-  const top = safeIntFlag(flagValue(args, '--top'), DEFAULT_TOP);
+  const top = topRaw === undefined ? DEFAULT_TOP : Number(topRaw.trim());
   const result = analyzeRoot(getCareerOpsRoot(), { top });
   console.log(args.includes('--json') ? JSON.stringify(result, null, 2) : renderMarkdown(result));
 }
