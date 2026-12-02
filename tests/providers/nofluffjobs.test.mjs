@@ -141,6 +141,22 @@ try {
   if (swept.length === 2) pass('nofluffjobs.fetch() collapses a posting whose rows span pages');
   else fail(`nofluffjobs.fetch() returned ${swept.length} jobs, expected 2`);
 
+  // The smallest slug sits on page two, after larger slugs were already kept.
+  const late = [
+    { postings: [variantResponse.postings[0], variantResponse.postings[2]], totalPages: 2 },
+    { postings: [variantResponse.postings[1], variantResponse.postings[3]], totalPages: 2 },
+  ];
+  let lateCall = 0;
+  const lateSwept = await nfj.fetch(
+    { name: 'NoFluff', careers_url: 'https://nofluffjobs.com/pl', max_pages: 2 },
+    { transport: 'http', fetchJson: async () => late[lateCall++], fetchText: async () => '' },
+  );
+  if (lateSwept.length === 2 && lateSwept.some(j => j.url === 'https://nofluffjobs.com/pl/job/sn-consultant-sii-polska-krakow')) {
+    pass('nofluffjobs.fetch() keeps the smallest slug when it arrives on a later page');
+  } else {
+    fail(`nofluffjobs.fetch() kept ${lateSwept.map(j => j.url).join(', ')}, expected the krakow variant`);
+  }
+
   const noRef = parseNoFluffJobsResponse({ postings: [
     { title: 'A', name: 'X', url: 'a-x-1', location: { places: [{ city: 'Łódź' }] } },
     { title: 'A', name: 'X', url: 'a-x-2', location: { places: [{ city: 'Poznań' }] } },
