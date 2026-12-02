@@ -139,7 +139,7 @@ const CANDIDATE_VOICE = /\b(?:you|your|candidate|applicant|required|requirements
 const PREFERRED_CUE = /\b(?:prefer(?:red|ably|ence)?|nice[- ]to[- ]have|bonus|a (?:big |huge |strong )?plus|is a plus|are a plus|ideally|desired|desirable|advantageous|would be (?:great|nice|helpful|ideal)|is helpful|not required|extra credit|stand out)\b/gi;
 const TRAILING_PREFERRED = /\b(?:preferred|desired|desirable|a (?:big |huge |strong )?plus|nice[- ]to[- ]have|helpful|advantageous)\W*$/i;
 const YEARS_LABEL_RE = new RegExp(
-  `(\\b(?:total\\s+)?years?\\s+of\\s+(?:(?:relevant|professional|work|related|industry|minimum|required)\\s+){0,2}experience(?:\\s+required)?\\s*[:–—-]|\\bexperience\\s*\\(\\s*(?:in\\s+)?years\\s*\\)\\s*:?)\\s*(${NUM}(?:\\s*(?:[-–—]|to)\\s*${NUM})?(?:\\s*\\+)?)(?!\\d|\\.\\d|\\s*(?:[-–—]|to)\\s*${NUM}\\b|\\s*(?:years?|yrs?|months?)\\b)`,
+  `(\\b(?:total\\s+)?years?\\s+of\\s+(?:(?:relevant|professional|work|related|industry|minimum|required)\\s+){0,2}experience(?:\\s+required)?\\s*[:–—-]|\\bexperience\\s*\\(\\s*(?:in\\s+)?years\\s*\\)\\s*:?)\\s*(${NUM}\\b(?:\\s*(?:[-–—]|to)\\s*${NUM}\\b)?(?:\\s*\\+)?)(?!\\d|\\.\\d|\\s*(?:[-–—]|to)\\s*${NUM}\\b|\\s*(?:years?|yrs?|months?)\\b)`,
   'i',
 );
 const TRAILING_FIGURE = /\b\d+(?:\.\d+)?\s*(?:\+|years?\b|yrs?\b)/i;
@@ -360,7 +360,7 @@ function mentionKind(sentence, at, fallback) {
   const own = clauseOf(at);
   const inOwn = cues.filter(c => clauseOf(c.pos) === own);
   if (inOwn.length > 0 && inOwn.every(c => c.kind === inOwn[0].kind)) return inOwn[0].kind;
-  const hasFigure = (i) => new RegExp(`\\d|\\b${NUM}\\b`, 'i').test(sentence.slice(bounds[i] + 1, bounds[i + 1]));
+  const hasFigure = (i) => new RegExp(`\\d+(?:\\.\\d)?\\s*(?:\\+|(?:years?|yrs?)\\b)|\\b(?:${Object.keys(WORD_NUMBERS).join('|')})\\b`, 'i').test(sentence.slice(bounds[i] + 1, bounds[i + 1]));
   const foreignPreferred = (pos) => clauseOf(pos) !== own && hasFigure(clauseOf(pos));
   if (trailing && !foreignPreferred(trailing.index ?? 0)) return 'preferred';
   for (let i = cues.length - 1; i >= 0; i--) {
