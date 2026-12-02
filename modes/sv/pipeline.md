@@ -1,0 +1,64 @@
+# Mode: pipeline -- URL-inkorg (Second Brain)
+
+Bearbetar URL:er till annonser som samlats i `data/pipeline.md`. Kandidaten lägger till URL:er när hen vill och kör sedan `/career-ops pipeline` för att bearbeta alla på en gång.
+
+## Arbetsflöde
+
+1. **Läs** `data/pipeline.md` (sök med `grep -n -m 20 '^- \[ \] ' data/pipeline.md`, och sök igen efter varje omgång tills den bara visar poster som du lämnat kvar i Pending under den här körningen, läs inte hela filen) -> hitta `- [ ]`-poster i sektionen "Väntande" / "Pending" / "Pendientes"
+2. **För varje väntande URL**:
+   a. Reservera nästa löpande `REPORT_NUM` atomärt genom att köra `node reserve-report-num.mjs` (och frigör sentinel-filen med `node reserve-report-num.mjs --release <num>` när rapporten är skriven)
+   b. **Hämta annonsen** med Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch
+   c. Om URL:en inte är nåbar -> markera som `- [!]` med en anteckning och gå vidare
+   d. **Kör hela auto-pipeline**: Utvärdering A-F -> Report .md -> PDF (om poäng >= 3,0) -> Tracker
+   e. **Flytta från "Väntande" till "Bearbetade"**: `- [x] #NNN | URL | Företag | Roll | Score/5 | PDF ja/nej`
+3. **Om 3+ URL:er väntar**, starta agenter parallellt (Agent-verktyget med `run_in_background`) för att maximera hastigheten.
+4. **Till sist** visa en sammanfattande tabell:
+
+```
+| # | Företag | Roll | Score | PDF | Rekommenderad åtgärd |
+```
+
+## Format för pipeline.md
+
+```markdown
+## Väntande
+- [ ] https://jobs.example.com/posting/123
+- [ ] https://boards.greenhouse.io/company/jobs/456 | Company AB | Senior PM
+- [!] https://private.url/job -- Fel: inloggning krävs
+
+## Bearbetade
+- [x] #143 | https://jobs.example.com/posting/789 | Acme AB | AI PM | 4.2/5 | PDF ja
+- [x] #144 | https://boards.greenhouse.io/xyz/jobs/012 | BigCo | SA | 2.1/5 | PDF nej
+```
+
+> Obs: Sektionsrubrikerna kan vara på EN ("Pending"/"Processed"), ES ("Pendientes"/"Procesadas"), DE ("Offen"/"Verarbeitet"), DA ("Afventer"/"Behandlede") eller SV ("Väntande"/"Bearbetade"). Var flexibel vid läsning, trogen den befintliga stilen vid skrivning.
+
+## Intelligent detektion av annonsen från URL:en
+
+1. **Playwright (föredras):** `browser_navigate` + `browser_snapshot`. Fungerar med alla SPA:er.
+   - **Tillval — CLI-extraktor (`scan.extractor: cli` i `config/profile.yml`):** kör `node browser-extract.mjs <url>` (`--mode jd`) i stället — kompakt `{ "url", "title", "text" }`, färre tokens (beror på jobbportalen). **Falla tyst tillbaka** till `browser_navigate` + `browser_snapshot` vid fel eller om den saknas.
+2. **WebFetch (reserv):** För statiska sidor, eller när Playwright inte är tillgänglig.
+3. **WebSearch (sista utväg):** Sök på sekundära portaler som indexerar annonsen.
+
+**Specialfall:**
+- **LinkedIn**: Kan kräva inloggning -> markera `[!]` och be kandidaten klistra in texten
+- **PDF**: Om URL:en pekar på en PDF, läs den direkt med Read-verktyget
+- **Prefixet `local:`**: Läs den lokala filen. Exempel: `local:jds/linkedin-pm-ai.md` -> läs `jds/linkedin-pm-ai.md`
+- **Platsbanken (Arbetsförmedlingen) / LinkedIn SE / Indeed / Jobbsafari**: Vanliga svenska portaler. Platsbankens annonser är strukturerade och lätta att läsa maskinellt, WebFetch räcker oftast. Playwright hanterar cookiebanners bra
+- **Företagens egna karriärsidor**: Många svenska arbetsgivare annonserar på Teamtailor, Varbi, ReachMee eller Workday. De kan vara SPA:er: välj Playwright
+
+## Automatisk numrering
+
+1. Kör `node reserve-report-num.mjs` för att reservera nästa löpnummer atomärt (stdout returnerar `{###}`).
+2. Skriv rapporten med det numret.
+3. Frigör sentinel-filen med `node reserve-report-num.mjs --release {###}` när rapporten är skriven.
+
+## Synkronisering av källor
+
+Innan en URL bearbetas, kontrollera synkroniseringen:
+
+```bash
+node cv-sync-check.mjs
+```
+
+Vid osynk, varna kandidaten innan du fortsätter.
