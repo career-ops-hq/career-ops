@@ -44,7 +44,7 @@ const HARD_EXPIRED_PATTERNS = [
   /no longer accepting applications?\b(?!\s+(?:from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?)\b)|via\b|through\b|by\b|using\b|outside\b))/i,
   // Closure wording only. The bare /this role no longer/ also read live copy
   // such as "This role no longer requires on-call" as expired.
-  /this (?:position|role|job) (?:is )?no longer (?:available|open(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))|active|accepting|taking|being (?:accepted|considered|advertised)|exists?|offered(?!\s+(?:remotely|on[- ]?site|hybrid|full|part|at this|in this)\b)|posted|listed|advertised|vacant|hiring)\b/i,
+  /this (?:position|role|job) (?:is )?no longer (?:available|open(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))|active|accepting|taking\s+(?:new\s+)?(?:applications?|applicants?|candidates?|submissions?)|being (?:accepted|considered|advertised)|exists?|offered(?![ \t]+in[ \t]+(?!the\b|this\b)[a-z])(?!\s+(?:remotely|on[- ]?site|hybrid|full|part|at this|in this)\b)|posted|listed|advertised|vacant|hiring)\b/i,
   // Widened from /this job (listing )?is closed/i: agentic-engineering-jobs.com
   // writes "This role is closed" (111 of 111 uncertain postings measured in
   // one run, #4175), and other boards use "position". The three nouns are
