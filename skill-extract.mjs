@@ -35,13 +35,13 @@ export const SKILL_TOKENS = [
   'GraphQL', 'gRPC', 'Kafka', 'RabbitMQ',
   // Cloud / infra
   'AWS', 'GCP', 'Azure', 'Docker', 'Kubernetes', 'k8s', 'Terraform',
-  'Ansible', 'Helm', 'Jenkins', 'GitHub Actions', 'GitLab CI', 'CI/CD',
-  'Prometheus', 'Grafana', 'Datadog', 'Supabase', 'Inngest',
+  'Ansible', 'Helm', 'Jenkins', 'GitHub Actions', 'GitLab CI', 'Git', 'CI/CD',
+  'Prometheus', 'Grafana', 'Datadog', 'Supabase', 'Inngest', 'Linux',
   // Data / ML / AI
   'PyTorch', 'TensorFlow', 'scikit-learn', 'Pandas', 'NumPy', 'Spark',
   'Airflow', 'dbt', 'MLOps', 'MLflow', 'LangChain', 'LlamaIndex',
   'Hugging Face', 'RAG', 'LLMs?', 'Prompt Engineering',
-  'Computer Vision', 'NLP',
+  'Machine Learning', 'Computer Vision', 'NLP',
   // How an LLM application invokes tools (#5292). LLM-engineering postings name
   // it as a requirement in its own right, and in jd-skill-gap an unlisted phrase
   // is split into two meaningless gaps ("Tool", "Calling"). The two names stay
@@ -68,7 +68,15 @@ export const SKILL_TOKENS = [
   'Retrieval-Augmented Generation', 'Retrieval Augmented Generation',
   'Large Language Models?', 'Natural Language Processing',
   // Analytics / enterprise
-  'Tableau', 'Power BI', 'Looker', 'Salesforce', 'SAP',
+  'Tableau', 'Power BI', 'Looker', 'Salesforce', 'SAP', 'Oracle',
+  // Work tracking and design (added 2026-12-03, with 'Git', 'Linux',
+  // 'Machine Learning' and 'Oracle' above and EXCEL_SKILL_PATTERN below).
+  // jd-skill-gap drops a requirement's capitalized first word unless this list
+  // knows it (#5280, #8218), so "Jira experience preferred" gave no skill at
+  // all, and "Machine Learning" came out as two gaps, as "Prompt Engineering"
+  // did before #5292. 'Oracle' is also an employer's name, like 'Salesforce'
+  // and 'Snowflake'.
+  'Jira', 'Figma',
   // Testing / QA (added 2026-09-20). The vocabulary had NO testing term at all,
   // so a testing-framework gap could never surface however often JDs demanded
   // one — 16 reports name TDD, 13 JUnit, 10 Jest. Same structural blindness the
@@ -225,6 +233,23 @@ export const SKILL_PATTERN = new RegExp(
 // capitalized business phrases like "Go-to-market" and "Go-live" are not the
 // language (punctuation like "Go," "Go/Rust" "(Go)" still counts).
 const GO_SKILL_PATTERN = /(?<!\w)Go(?![\w-])/;
+
+// 'Excel' is an everyday verb too ("excel in a fast-paced environment"), so it
+// gets the same treatment: a CASE-SENSITIVE pass of its own, and no 'excel' key
+// in CANONICAL (the 'safe' note there says why). As with 'Go', a CV has to write
+// it "Excel" for it to count. In a sample of 1,479 English job postings, a
+// case-insensitive token would have added Excel to 11 postings that never name
+// the spreadsheet, 10 of them through the verb, and this pass misses 12 that
+// write it only in lowercase ("good in excel"). A missed mention costs the
+// skill once; a matched verb reports a requirement the posting never made.
+//
+// 'Agile' is left out on the same measurement, because case separates its
+// senses poorly. Of the 83 postings in the sample that mention the method, 23
+// write it only in lowercase ("an agile team"), which a case-sensitive pass
+// would miss, and a token would add it to 25 postings that use the word only
+// as an adjective or for flexible working ("agile and adaptable", "agile
+// working").
+const EXCEL_SKILL_PATTERN = /(?<!\w)Excel(?!\w)/;
 
 // 'Fine-tuning' is not in the list either, and case can't separate it from
 // prose the way it does for 'Go': "fine-tuning LLMs" is the skill, while
@@ -436,6 +461,7 @@ export function extractSkills(text) {
   }
   if (GO_SKILL_PATTERN.test(text)) found.add('Go');
   if (SAFE_CERT_PATTERN.test(text)) found.add('SAFe');
+  if (EXCEL_SKILL_PATTERN.test(text)) found.add('Excel');
   if (mentionsFineTuning(text)) found.add('Fine-tuning');
   return found;
 }
