@@ -877,6 +877,14 @@ const SALARY_PAYMENT_RE = new RegExp(String.raw`^\s*(?:is\s+)?paid(?:\s+${PAYMEN
 // Stop at conjunctions so a postfix label cannot consume another pay clause.
 const CADENCE_PREFIX_TAIL_RE = /^[\s:=-]*(?:(?:(?!(?:and|or|plus|with)\b)[\p{L}\p{M}-]+\s+)*(?:salary|pay|wages?|stipend|allowance|budget|bonus|compensation|rate|ctc|ote)(?:\s+of)?[\s:=-]*)?$/iu;
 
+// What may follow an explicit rate inside a transparent wrapper: nothing, a
+// pay-only qualifier ("a month before tax"), or a comma-led note. Anything
+// else is prose the cadence belongs to ("a month of paid leave").
+function payOnlyCadenceTail(rest) {
+  const tail = rest.trim();
+  return tail === '' || PAY_QUALIFIER_ONLY_RE.test(tail) || /^[,;]/.test(tail);
+}
+
 function nonAnnualFigureLookup(text, matches) {
   const groups = [];
   for (const match of matches.filter((match) => !/[\r\n]/.test(match[0].trim())).sort((a, b) => a.index - b.index)) {
@@ -956,7 +964,11 @@ function nonAnnualFigureLookup(text, matches) {
     if (context.parent && context.closed && context.events.length === 1
       && !context.surface.slice(0, event.offset).trim()
       && ((event.type === 'figure' ? /^[\s+]*$/ : /^\s*$/).test(context.surface.slice(event.offsetEnd))
-        || (event.type === 'cadence' && event.explicitRate && !newPayHead))) {
+        // An explicit rate stays transparent with nothing after it, a pay-only
+        // qualifier or a comma-led note ("(per month, depending on locale)").
+        // Prose that continues the cadence ("a month of paid leave") does not.
+        || (event.type === 'cadence' && event.explicitRate && !newPayHead
+          && payOnlyCadenceTail(context.surface.slice(event.offsetEnd))))) {
       context.events.pop();
       event.offset = context.parentOffset;
       event.offsetEnd = context.parentOffset + 1;
@@ -1033,8 +1045,10 @@ function nonAnnualFigureLookup(text, matches) {
         // even when it has no amount ("plus a monthly stipend"). Commas also
         // separate unrelated prose, while "$40k, monthly salary" remains a
         // pay label and "$40k, per month" remains an explicit rate.
-        if (owner === previous && !marker.explicitRate && /[\p{L}\p{M}]/u.test(continuation) && !PAY_QUALIFIER_ONLY_RE.test(continuation)
-          && (conjunction || (comma && !CADENCE_PREFIX_TAIL_RE.test(continuation)))) continue;
+        if (owner === previous && /[\p{L}\p{M}]/u.test(continuation) && !PAY_QUALIFIER_ONLY_RE.test(continuation)
+          // A benefit duration joined to the figure ("plus a month of paid
+          // leave") is prose, not the figure's rate, however it is spelled.
+          && (conjunction || (!marker.explicitRate && comma && !CADENCE_PREFIX_TAIL_RE.test(continuation)))) continue;
         const distance = marker.offset < owner.offset ? owner.offset - marker.offsetEnd : marker.offset - owner.offsetEnd;
         if (owner.cadenceDistance === undefined || distance < owner.cadenceDistance) {
           owner.cadenceDistance = distance;
@@ -2007,4 +2021,4 @@ function main() {
 
 if (isMainModule(import.meta.url)) {
   main();
-}
+    }
