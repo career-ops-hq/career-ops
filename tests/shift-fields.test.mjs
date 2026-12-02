@@ -296,3 +296,12 @@ test('shift_raw keeps the matched schedule when its line is long', () => {
   assert.match(r.shift_raw, /Night shift required/);
   assert.ok(r.shift_raw.length <= 200);
 });
+
+test('a CRLF report keeps its shift fields readable and writable', () => {
+  const md = '# R\r\n\r\n## Machine Summary\r\n\r\n```yaml\r\nscore: 4\r\nadvertised_comp: x\r\n```\r\n';
+  const fields = parseShiftFields('Status: FT Days');
+  const out = writeShiftFields(md, fields);
+  assert.notEqual(out, null);
+  assert.deepEqual(readShiftFields(out), fields);
+  assert.equal(/[^\r]\n/.test(out), false);
+});
