@@ -880,15 +880,23 @@ const CADENCE_PREFIX_TAIL_RE = /^[\s:=-]*(?:(?:(?!(?:and|or|plus|with)\b)[\p{L}\
 // A condition of the pay itself ("depending on experience", "commensurate
 // with seniority"), not a separate clause.
 const SALARY_CONDITION_RE = /^(?:(?:depending|based)\s+on\b|commensurate\s+with\b)/i;
+// A benefit added on top of a fully stated rate ("per month plus benefits").
+const BENEFIT_ADDITION_RE = /^(?:plus|and|with)\s+(?:[\p{L}\p{M}-]+\s+){0,2}(?:benefits?|perks?|insurance|bonus|allowances?)\b/iu;
 
 // What may follow a cadence marker and still leave it owning the figure it
 // sits next to: nothing, a pay-only qualifier ("a month before tax"), a
-// salary condition ("per month depending on experience"), or a comma-led
-// note ("per month, depending on locale"). Anything else is prose the
-// cadence belongs to ("a month of paid leave").
+// salary condition ("per month depending on experience"), a benefit added on
+// top ("per month plus benefits"), or a comma-led qualifier or condition
+// ("per month, depending on locale"). Anything else is prose the cadence
+// belongs to ("a month of paid leave", "a month, paid leave").
 function payOnlyCadenceTail(rest) {
   const tail = rest.trim();
-  return tail === '' || PAY_QUALIFIER_ONLY_RE.test(tail) || SALARY_CONDITION_RE.test(tail) || /^[,;]/.test(tail);
+  if (tail === '' || PAY_QUALIFIER_ONLY_RE.test(tail) || SALARY_CONDITION_RE.test(tail) || BENEFIT_ADDITION_RE.test(tail)) return true;
+  if (!/^[,;]/.test(tail)) return false;
+  // A delimiter alone does not bless what follows; the note itself must be a
+  // qualifier or a condition of the pay.
+  const note = tail.replace(/^[,;\s]+/, '');
+  return PAY_QUALIFIER_ONLY_RE.test(note) || SALARY_CONDITION_RE.test(note);
 }
 
 function nonAnnualFigureLookup(text, matches) {
