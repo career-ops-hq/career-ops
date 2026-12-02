@@ -791,13 +791,13 @@ const SYMBOL_CURRENCY = Object.freeze({ '$': 'USD', '€': 'EUR', '£': 'GBP', '
 // to it names that country's dollar, not the US one. "US$" stays USD.
 const DOLLAR_PREFIX_CURRENCY = Object.freeze({
   A: 'AUD', AU: 'AUD', C: 'CAD', CA: 'CAD', NZ: 'NZD', S: 'SGD', SG: 'SGD',
-  HK: 'HKD', MX: 'MXN', R: 'BRL', US: 'USD',
+  HK: 'HKD', MX: 'MXN', R: 'BRL', NT: 'TWD', US: 'USD',
 });
-const DOLLAR_PREFIX_RE = /(?<![A-Za-z])(A|AU|C|CA|NZ|S|SG|HK|MX|R|US)$/i;
+const DOLLAR_PREFIX_RE = /(?<![A-Za-z])(A|AU|C|CA|NZ|S|SG|HK|MX|R|NT|US)$/i;
 
 const ISO_CODES = [
   'USD', 'EUR', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'NZD', 'SEK', 'NOK',
-  'DKK', 'PLN', 'CZK', 'INR', 'SGD', 'BRL', 'MXN', 'ZAR',
+  'DKK', 'PLN', 'CZK', 'INR', 'SGD', 'BRL', 'MXN', 'ZAR', 'TWD',
 ];
 
 const CUR = `[$€£¥]|(?:${ISO_CODES.join('|')})`;
@@ -1175,7 +1175,7 @@ export function extractJdComp(jdText) {
   // country letters, which the range pattern cannot consume, so read it as the
   // top of the same range instead of a separate figure below an open "from".
   // Merge only when both bounds name the same currency and sit on one line.
-  const rangeTail = new RegExp(`^\\s*${RANGE_CONNECTOR}\\s*(A|AU|C|CA|NZ|S|SG|HK|MX|R|US)\\$\\s*(${NUM})`, 'i');
+  const rangeTail = new RegExp(`^\\s*${RANGE_CONNECTOR}\\s*(A|AU|C|CA|NZ|S|SG|HK|MX|R|NT|US)\\$\\s*(${NUM})`, 'i');
   const leadingItems = [];
   let consumedTo = -1;
   for (const m of leading) {
