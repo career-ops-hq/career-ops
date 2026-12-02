@@ -282,3 +282,10 @@ test('bare evening and night in a non-schedule sentence do not cue each other', 
   assert.equal(r.shift_class, 'not stated');
   assert.equal(parseShiftFields('Hours: evenings and nights').shift_class, 'rotating');
 });
+
+test('a 12-hour time with minutes past 59 is not a time', () => {
+  const bad = parseShiftFields('Hours: 7:75am-3pm');
+  assert.equal(bad.shift_start, null);
+  assert.equal(parseShiftFields('Hours: 7:30am-3pm').shift_start, '07:30');
+  assert.equal(parseShiftFields('Hours: 13pm-3pm').shift_start, null);
+});
