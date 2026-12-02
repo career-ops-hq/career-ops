@@ -101,3 +101,9 @@ test('a lower-case "Schedule: days" is a day shift', () => {
   assert.equal(parseShiftFields('Status: FT days').shift_class, 'day');
   assert.equal(parseShiftFields('Join us for 30 days of onboarding.').shift_class, 'not stated');
 });
+
+test('a colon-separated 24-hour range gives the times and a class', () => {
+  const r = parseShiftFields('Hours: 07:00-15:30, Monday to Friday');
+  assert.deepEqual(pick(r), ['day', '07:00', '15:30', 'not stated', 'not stated', null]);
+  assert.equal(parseShiftFields('Shift: 0700-1530').shift_start, '07:00');
+});
