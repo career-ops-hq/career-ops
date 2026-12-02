@@ -127,3 +127,11 @@ test('an FTE with no leading zero reads the same as one with it', () => {
   assert.equal(parseShiftFields('FTE: .5').shift_fte, 0.5);
   assert.equal(parseShiftFields('9 FTE').shift_fte, null);
 });
+
+test('an empty Machine Summary fence takes the fields inside it', () => {
+  const md = '# R\n\n## Machine Summary\n\n```yaml\n\n```\n';
+  const fields = parseShiftFields('Day shift');
+  const out = writeShiftFields(md, fields);
+  assert.match(out, /```yaml\n[^`]*shift_class: "day"[^`]*\n```/);
+  assert.deepEqual(readShiftFields(out), fields);
+});
