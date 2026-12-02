@@ -77,11 +77,19 @@ ok('followup-seed accepts a dated Applied row without --force', () => {
   const file = join(dir, 'applications.md');
   try {
     writeFileSync(file, tracker('Applied (2026-01-02)'));
-    const r = spawnSync(process.execPath, [join(ROOT, 'followup-seed.mjs'), '1', '--dry-run'], {
+    const r = spawnSync(process.execPath, [join(ROOT, 'followup-seed.mjs'), '1', '--dry-run', '--json'], {
       encoding: 'utf-8',
-      env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_TRACKER: file },
+      env: {
+        ...process.env,
+        CAREER_OPS_ROOT: dir,
+        CAREER_OPS_TRACKER: file,
+        CAREER_OPS_PROFILE: join(dir, 'config', 'profile.yml'),
+        CAREER_OPS_FOLLOWUPS: join(dir, 'data', 'follow-ups.md'),
+      },
     });
     assert.strictEqual(r.status, 0, `followup-seed exited ${r.status}: ${r.stderr}`);
+    // Exit 0 is also what it returns with follow-ups turned off, before it reads the status.
+    assert.strictEqual(JSON.parse(r.stdout).seeded, true, r.stdout);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
