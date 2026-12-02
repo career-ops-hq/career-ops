@@ -60,13 +60,13 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
               fixed pre-release pill (and the Ask button on tall screens), so neither
               can sit on top of a nav link on a short screen. */}
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 pb-2">
-          <Link href="/" className="mb-8 flex items-center gap-2.5 px-1">
+          <Link href="/" className="mb-8 flex items-center gap-2.5 px-1 [@media(max-height:760px)]:mb-3">
             <CoMark size={32} />
             <span className={`${instrumentSerif.className} relative -top-px text-2xl font-normal tracking-tight text-landing`}>
               career-ops
             </span>
           </Link>
-          <div className="mb-4 flex items-center gap-1 px-1">
+          <div className="mb-4 flex items-center gap-1 px-1 [@media(max-height:760px)]:mb-1">
             <button type="button" onClick={toggleSidebar} aria-label="Hide sidebar" title="Hide sidebar" className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-foreground">
               <PanelLeftClose className="size-4" />
             </button>
@@ -75,7 +75,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             </button>
           </div>
           <CommandPalette followupsEnabled={followupsEnabled} />
-          <nav className="flex flex-col gap-1">
+          <nav className="flex flex-col gap-1 [@media(max-height:760px)]:gap-0">
             {visibleNavItems(followupsEnabled).map(({ href, label, icon: Icon, chip }) => {
               const active = isActivePath(href, pathname);
               return (
@@ -83,7 +83,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
                   key={href}
                   href={href}
                   className={cn(
-                    "flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors",
+                    "flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors [@media(max-height:760px)]:py-1",
                     active
                       ? "bg-brand-soft text-brand-text"
                       : "text-muted hover:bg-surface-hover hover:text-foreground",

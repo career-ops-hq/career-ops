@@ -16,7 +16,7 @@ test("wide pages grow to 1800px and reading pages stay on the 1152px cap", () =>
   // The Page width toggle (globals.css) only widens the standard max-w classes.
   assert.match(frame, /reading:\s*"max-w-5xl"/);
   assert.match(frame, /data-page-frame=\{width\}/);
-  assert.match(frame, /px-4 py-6 sm:px-6 sm:py-8 max-sm:pb-24/);
+  assert.match(frame, /px-4 pt-6 pb-24 sm:px-6 sm:pt-8/);
   assert.match(pipeline, /<PageFrame width="wide">/);
   assert.match(read("components/analytics-view.tsx"), /<PageFrame width="wide">/);
   for (const rel of [
