@@ -402,6 +402,9 @@ export async function installEgressGuard(context) {
   });
 }
 
+// A JD is archived whole; the extractor's 12,000-character default would cut a long Workday posting.
+const WORKDAY_ARCHIVE_TEXT_CAP = 200_000;
+
 const escapeHtml = value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 // Workday serves Cloudflare's 429 "Security Check" to the headless browser, so
@@ -412,7 +415,7 @@ async function readWorkdayPosting(url, fetchJd) {
   const { workdayCxsUrl, fetchJdViaKnownApi } = await import('./browser-extract.mjs');
   if (!workdayCxsUrl(url)) return null;
   try {
-    const posting = await (fetchJd ?? fetchJdViaKnownApi)(url);
+    const posting = await (fetchJd ?? fetchJdViaKnownApi)(url, WORKDAY_ARCHIVE_TEXT_CAP);
     return posting?.title && posting.text ? posting : null;
   } catch {
     return null;

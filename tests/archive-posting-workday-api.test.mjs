@@ -75,3 +75,13 @@ test('an inconclusive Workday API read falls back to the browser path', async ()
   await assert.rejects(() => archiveUrl(browser, WORKDAY_URL, { role: TITLE, fetchJd: async () => null }), /expected job title/i);
   assert.equal(state.navigated, true);
 });
+
+test('a Workday posting is read with a cap above the extractor default', async () => {
+  const { browser } = makeBrowser();
+  let cap;
+  await archiveUrl(browser, WORKDAY_URL, {
+    role: TITLE,
+    fetchJd: async (_url, textCap) => { cap = textCap; return { url: WORKDAY_URL, title: TITLE, text: TEXT, ats: 'workday' }; },
+  });
+  assert.ok(cap > 12_000, `cap=${cap}`);
+});
