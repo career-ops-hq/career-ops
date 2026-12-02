@@ -4132,7 +4132,7 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
     const observational = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(scanHistoryCell(line, 'status') || 'added');
     if (websearchSkips && scanHistoryCell(line, 'status') === 'skipped_title') {
       const skipped = parseScanHistoryLine(line);
-      if (/^websearch(?:-|$)/.test(skipped.portal)) websearchTitleSkips.add(normalizeUrlForDedup(skipped.url));
+      if (/^websearch(?:-|$)/.test(skipped.portal)) websearchTitleSkips.add(seenJobKey(skipped.url));
     }
     const keepRow = rows && !observational;
     const keepFingerprint = fingerprints && scanHistoryCell(line, 'fingerprint').trim() !== '';
@@ -4160,14 +4160,14 @@ export function collectWebsearchTitleSkips(scanHistoryText) {
   for (const line of scanHistoryDataLines(scanHistoryText)) {
     const row = parseScanHistoryLine(line);
     if (row.status === 'skipped_title' && /^websearch(?:-|$)/.test(row.portal)) {
-      urls.add(normalizeUrlForDedup(row.url));
+      urls.add(seenJobKey(row.url));
     }
   }
   return urls;
 }
 
 export function isWebsearchTitleSkip(url, source, skippedUrls) {
-  return /^websearch(?:-|$)/.test(source) && skippedUrls.has(normalizeUrlForDedup(url));
+  return /^websearch(?:-|$)/.test(source) && skippedUrls.has(seenJobKey(url));
 }
 
 /**
