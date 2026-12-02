@@ -4122,6 +4122,7 @@ export function loadFingerprintHistory(historyPath = SCAN_HISTORY_PATH) {
 function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false, rows = false, ageCutoff = null, websearchSkips = false } = {}) {
   const historyRows = [];
   const websearchTitleSkips = new Set();
+  const websearchTitleSkipTitles = new Map();
   const postingAttributes = new Map();
   const fingerprintHistory = [];
   const wantAttributes = attributeKeys && attributeKeys.size > 0;
@@ -4132,7 +4133,10 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
     const observational = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(scanHistoryCell(line, 'status') || 'added');
     if (websearchSkips && scanHistoryCell(line, 'status') === 'skipped_title') {
       const skipped = parseScanHistoryLine(line);
-      if (/^websearch(?:-|$)/.test(skipped.portal)) websearchTitleSkips.add(seenJobKey(skipped.url));
+      if (/^websearch(?:-|$)/.test(skipped.portal)) {
+        websearchTitleSkips.add(seenJobKey(skipped.url));
+        websearchTitleSkipTitles.set(seenJobKey(skipped.url), skipped.title);
+      }
     }
     const keepRow = rows && !observational;
     const keepFingerprint = fingerprints && scanHistoryCell(line, 'fingerprint').trim() !== '';
@@ -4147,7 +4151,7 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
       if (record) fingerprintHistory.push(record);
     }
   });
-  return { historyRows, postingAttributes, fingerprintHistory, websearchTitleSkips, historyDates: ages ? ages.dates : new Map() };
+  return { historyRows, postingAttributes, fingerprintHistory, websearchTitleSkips, websearchTitleSkipTitles, historyDates: ages ? ages.dates : new Map() };
 }
 
 /**
@@ -4166,8 +4170,13 @@ export function collectWebsearchTitleSkips(scanHistoryText) {
   return urls;
 }
 
-export function isWebsearchTitleSkip(url, source, skippedUrls) {
-  return /^websearch(?:-|$)/.test(source) && skippedUrls.has(seenJobKey(url));
+// With `titleGate` and `recordedTitles`, the pin lasts only while title_filter still
+// rejects the title that was recorded: widening the filter hands the posting back.
+export function isWebsearchTitleSkip(url, source, skippedUrls, titleGate = null, recordedTitles = null) {
+  const key = seenJobKey(url);
+  if (!/^websearch(?:-|$)/.test(source) || !skippedUrls.has(key)) return false;
+  const recorded = recordedTitles?.get(key);
+  return !(titleGate && typeof recorded === 'string' && titleGate(recorded) === 'match');
 }
 
 /**
@@ -4203,7 +4212,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   // One streamed pass over the history, keeping only what the readers below
   // use (seen URLs, posting attributes, company roles, fingerprints). The file
   // is never held whole: at a few hundred MB that alone cost over a GB.
-  const { historyRows, postingAttributes, fingerprintHistory, websearchTitleSkips, historyDates } = readDedupHistory(
+  const { historyRows, postingAttributes, fingerprintHistory, websearchTitleSkips, websearchTitleSkipTitles, historyDates } = readDedupHistory(
     (fn) => forEachScanHistoryLine(scanHistoryPath, fn),
     { rows: true, fingerprints: true, websearchSkips: true, ageCutoff, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
   );
@@ -4231,7 +4240,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
     resolveLocalRef: localJdPostingUrl,
     postingAttributes,
   });
-  return { websearchTitleSkips, seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates };
+  return { websearchTitleSkips, websearchTitleSkipTitles, seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates };
 }
 
 // Standard skeleton created on fresh install — matches the format documented
@@ -6113,7 +6122,7 @@ async function main() {
           }
         }
 
-        if (isWebsearchTitleSkip(job.url, sourceName, dedupSnapshot.websearchTitleSkips)) {
+        if (isWebsearchTitleSkip(job.url, sourceName, dedupSnapshot.websearchTitleSkips, companyTitleGate, dedupSnapshot.websearchTitleSkipTitles)) {
           totalFilteredTitle++;
           st.title++;
           continue;
