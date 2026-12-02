@@ -2634,10 +2634,6 @@ search_queries:
 #                               # default 10, max 250)
 #   enabled: true
 #
-# - name: Agentic Engineering Jobs       # AI-agent engineering roles (SSR HTML, one fetch)
-#   provider: agentic-jobs
-#   enabled: true
-#
 # - name: Yourator                        # Taiwanese startup/digital-roles board
 #   provider: yourator
 #   careers_url: https://www.yourator.co/jobs
