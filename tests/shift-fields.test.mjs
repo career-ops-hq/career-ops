@@ -168,3 +168,10 @@ test('"no weekends off" is not "no weekends"', () => {
   assert.equal(parseShiftFields('No weekends.').shift_weekend, 'none');
   assert.equal(parseShiftFields('Weekends off').shift_weekend, 'none');
 });
+
+test('PT as an occupation is not part-time', () => {
+  assert.equal(parseShiftFields('Physical Therapist (PT), full-time').shift_employment, 'FT');
+  assert.equal(parseShiftFields('Physical Therapist (PT)').shift_employment, 'not stated');
+  assert.equal(parseShiftFields('Physical Therapist (PT), part-time').shift_employment, 'PT');
+  assert.equal(parseShiftFields('Status: PT').shift_employment, 'PT');
+});
