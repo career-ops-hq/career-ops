@@ -971,3 +971,25 @@ test('a company-suffix sentence boundary resets the inherited governor (#6792)',
   for (const v of ['Increased throughput 2x at Acme Inc. Costs down 40%', 'Increased throughput 2x', 'Cut latency 30%']) assert.deepEqual(run(v), [], v);
   assert.deepEqual(run('Increased throughput 40% at Acme Inc. Costs down 2x'), ['metric']);
 });
+
+// Review round 13 (#6792)
+test('a clause holding a metric and a year still has its governor checked (#6792)', () => {
+  const a = 'Increased throughput 30% in 2023 and cut costs 40% in 2023';
+  assert.deepEqual(attributionProblems(...variantOf(a, 'Cut costs 40% in 2023 and throughput 30% in 2023')).map((x) => x.type), ['metric']);
+  for (const v of [a, 'Increased throughput 30% in 2023', 'Cut costs 40% in 2023']) assert.deepEqual(attributionProblems(...variantOf(a, v)), [], v);
+});
+
+test('the company-suffix boundary resets the governor on the variant side too (#6792)', () => {
+  const cv = (...bs) => `# Jane Doe\n\n## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2020-2024\n\n${bs.map((b) => `- ${b}`).join('\n')}\n`;
+  const src = cv('Built tools for Acme Inc.', 'Distributed systems serving 12 clients');
+  assert.deepEqual(attributionProblems(cv('Built tools for Acme Inc. Systems serving 12 clients'), src).map((x) => x.type), []);
+});
+
+test('a localised dates line wrapped in single * or _ is parsed (#6792)', () => {
+  for (const m of ['*', '_', '**']) {
+    const cv = twoJobs('Built APIs in Python', 'Reduced latency by 30% across the payment API platform').replace('2020-2024', `${m}Febrero 2021 – Actualidad${m}`);
+    assert.deepEqual(attributionProblems(cv, cv), [], m);
+    const variant = cv.replace('- Built APIs in Python', '- Built APIs in Python\n- Reduced latency by 30% across the payment API platform');
+    assert.equal(attributionProblems(variant, cv).length, 1, m);
+  }
+});
