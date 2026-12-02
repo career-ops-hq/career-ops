@@ -3074,49 +3074,18 @@ func truncateCells(s string, width int) string {
 
 // truncateRunes truncates a string to at most maxRunes runes, appending "..." if truncated.
 func truncateRunes(s string, maxRunes int) string {
-    runes := []rune(s)
-    if len(runes) <= maxRunes {
-        return s
-    }
-    if maxRunes < 1 {
-        return s
-    }
-    if maxRunes <= 3 {
-        return string(runes[:maxRunes])
-    }
-    return string(runes[:maxRunes-3]) + "..."
-}
-// statusLabel converts a normalized status string to its properly capitalized display form.
-func statusLabel(s string) string {
-	switch s {
-	case "hired":
-		return "Hired"
-	case "speculative", "spec", "gambit":
-		return "Speculative"
-	case "evaluated":
-		return "Evaluated"
-	case "applied":
-		return "Applied"
-	case "responded":
-		return "Responded"
-	case "assessment":
-		return "Assessment"
-	case "interview":
-		return "Interview"
-	case "offer":
-		return "Offer"
-	case "rejected":
-		return "Rejected"
-	case "discarded":
-		return "Discarded"
-	case "skip":
-		return "Skip"
-	default:
-		if len(s) > 0 {
-			return string([]rune{s[:1]+string([]rune(s[:1]))+s[1:]})
-		}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
 		return s
 	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
+}
+
+func statusLabel(norm string) string {
+	return i18n.Current.StatusLabel(norm)
 }
 
 // overlayDiscardPicker renders the discard reason picker inline at the bottom
