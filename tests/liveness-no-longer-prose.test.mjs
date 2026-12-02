@@ -35,6 +35,8 @@ test('live copy that says "no longer" about the work is not expired', () => {
     'Please note we are no longer accepting applications via LinkedIn Easy Apply, use the button below.',
     'This role is no longer accepting relocation requests; the team is fully remote.',
     'This position is no longer accepting expense reports on paper.',
+    'This role is no longer accepting applications from staffing agencies; apply directly.',
+    'This role is no longer available in London; it remains available in Manchester.',
   ]) {
     assert.equal(classify(text).result, 'active', text);
   }
@@ -48,6 +50,8 @@ test('closure banners still read as expired', () => {
     'This position no longer exists.',
     'This role is no longer accepting applications.',
     'This position is no longer accepting new candidates.',
+    'This position is no longer accepting job applications.',
+    'This role is no longer available at this time.',
     'The job is no longer open.',
     'The job you applied to was no longer open.',
     'This role is no longer open to applicants.',
