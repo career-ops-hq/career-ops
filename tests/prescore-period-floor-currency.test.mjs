@@ -66,6 +66,10 @@ test('cadence tail table: rates stay non-annual, benefit prose stays separate', 
     'Salary: $40k (per month, depending on locale)',
     'Salary: $40k (per month)',
     '€6,000, per month plus benefits',
+    '€6,000, per month, plus benefits',
+    'Salary: $40k (per month, plus benefits)',
+    '€6,000, per month plus a monthly bonus',
+    '€6,000, per month, plus a monthly bonus',
   ];
   for (const text of nonAnnual) assert.deepEqual(extractJdComp(text).annual, [], text);
   const annual = [
