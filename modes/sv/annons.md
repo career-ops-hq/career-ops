@@ -84,9 +84,9 @@ Tillämpa därefter `modes/oferta.md` -> Block D: klassificera företagstypen, a
 **Den svenska marknaden -- Obligatoriska kontroller:**
 - Tjänstepension nämnd? Räkna in arbetsgivarens avsättning i det samlade paketet (vanligt hos privata arbetsgivare, ofta enligt kollektivavtal).
 - Rörlig del (bonus, provision, warrants / personaloptioner)?
-- Semesterdagar över lagens 25? Semesterersättning på rörlig lön?
+- Semesterdagar över lagens 25? Semesterlön på rörlig lön?
 - Kollektivavtal? Om ja: vilket, och vad det ger (tjänstepension, försäkringar, föräldralön, uppsägningstid).
-- Tillsvidare, visstid eller provanställning? Vid visstid: varaktighet, skäl, möjlighet till tillsvidare. Vid provanställning: längd (högst sex månader).
+- Tillsvidare, visstid eller provanställning? Vid visstid: varaktighet, skäl, möjlighet till tillsvidare. Vid provanställning: längd (sex månader är huvudregeln i LAS, men ett tillämpligt kollektivavtal kan ge en annan gräns, så kontrollera avtalet innan du ifrågasätter längden).
 - Konkurrensklausul eller bisyssla begränsad i avtalet?
 - Uppdrag som egenföretagare eller konsult? Dagsarvode, uppdragets längd, risk för att uppdraget i praktiken är en anställning.
 
