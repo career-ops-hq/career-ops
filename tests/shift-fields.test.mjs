@@ -147,3 +147,11 @@ test('a rule is judged by the classes it forbids', () => {
   assert.equal(shiftDealbreaker(['1st shift only'], evening).state, 'hit');
   assert.equal(gateNote(['no nights'], evening).includes('is kept'), true);
 });
+
+test('an evening or night word outside a schedule is not a shift', () => {
+  assert.equal(parseShiftFields('Day shift. Evening classes are reimbursed.').shift_class, 'day');
+  assert.equal(parseShiftFields('Day shift. Nights out with the team are on us.').shift_class, 'day');
+  assert.equal(parseShiftFields('Days and evenings available.').shift_class, 'rotating');
+  assert.equal(parseShiftFields('Evenings 3p-11:30p').shift_class, 'evening');
+  assert.equal(parseShiftFields('Nights and weekends required').shift_class, 'night');
+});
