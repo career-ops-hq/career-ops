@@ -121,7 +121,9 @@ test('the key is a known top-level key, so it is not flagged as a typo', async (
 // ── End to end ──────────────────────────────────────────────────────
 // CAREER_OPS_TRACKER is here too: scan.mjs reads the tracker through it (resolveTrackerPath),
 // so one exported in the developer's shell would make these scans dedup against their real data.
-const SCANNER_PATH_VARS = ['CAREER_OPS_PORTALS', 'CAREER_OPS_PROFILE', 'CAREER_OPS_PIPELINE', 'CAREER_OPS_SCAN_HISTORY', 'CAREER_OPS_TRACKER', 'CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR'];
+// So is CAREER_OPS_AGGREGATOR_DOMAINS: scan.mjs reads it for AGGREGATOR_DOMAINS_PATH, so a
+// developer's own aggregator list could add reasons to, or drop, the fixture's postings.
+const SCANNER_PATH_VARS = ['CAREER_OPS_PORTALS', 'CAREER_OPS_PROFILE', 'CAREER_OPS_PIPELINE', 'CAREER_OPS_SCAN_HISTORY', 'CAREER_OPS_TRACKER', 'CAREER_OPS_AGGREGATOR_DOMAINS', 'CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR'];
 
 const FILTER = (mode) => `staffing_agency_filter:
 ${mode ? `  mode: ${mode}\n` : ''}  agencies: [Michael Page, Morgan McKinley, Apex Systems]
