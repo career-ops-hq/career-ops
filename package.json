@@ -1,6 +1,6 @@
 {
   "name": "career-ops",
-  "version": "1.40.0",
+  "version": "1.41.0",
   "description": "Open-source AI job search that runs locally in your AI coding CLI: scan job portals, evaluate listings into a structured A-H report with a 1-5 score, tailor your CV, track applications",
   "private": true,
   "engines": {
@@ -56,6 +56,7 @@
     "verify:portals": "node verify-portals.mjs",
     "tracker": "node tracker.mjs",
     "find": "node find.mjs",
+    "attach-pdf": "node attach-pdf.mjs",
     "patterns": "node analyze-patterns.mjs",
     "keyword-match": "node keyword-match.mjs",
     "calibrate": "node calibrate.mjs",
@@ -77,6 +78,7 @@
     "invite-match": "node invite-match.mjs",
     "ics-interview": "node ics-interview.mjs",
     "panelist-roles": "node panelist-roles.mjs",
+    "plan-ics": "node plan-ics.mjs",
     "paste-reply": "node paste-reply.mjs",
     "pii:scrub": "node pii-workspace.mjs scrub",
     "pii:restore": "node pii-workspace.mjs restore",

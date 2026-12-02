@@ -543,7 +543,11 @@ export function readFeedField(block, name) {
  * @param {any} raw
  */
 export function workableEmploymentType(raw) {
-  if (/^internship$/i.test(String(raw?.experience ?? '').trim())) return 'Internship';
+  // Only a string level is an internship signal. String() on an object whose
+  // toString is missing throws, and this runs once per row with no try around
+  // it, so one malformed optional field would drop the whole board.
+  const experience = raw?.experience;
+  if (typeof experience === 'string' && /^internship$/i.test(experience.trim())) return 'Internship';
   return raw?.employment_type;
 }
 

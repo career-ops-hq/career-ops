@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import "../helpers/web-ts-alias-loader.mjs";
 
 const codeRoot = join(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -32,13 +32,13 @@ after(() => {
   rmSync(dataRoot, { recursive: true, force: true });
 });
 
-function seed(status) {
+function seed(status, report = "") {
   mkdirSync(join(dataRoot, "data"), { recursive: true });
   writeFileSync(tracker, [
     "# Applications Tracker", "",
     "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
     "|---|---|---|---|---|---|---|---|---|",
-    `| 7 | 2026-02-01 | Fixture Alpha | Engineer | 4.4/5 | ${status} | ❌ | | |`, "",
+    `| 7 | 2026-02-01 | Fixture Alpha | Engineer | 4.4/5 | ${status} | ❌ | ${report} | |`, "",
   ].join("\n"));
   rmSync(join(dataRoot, "data", "status-log.tsv"), { force: true });
 }
@@ -83,6 +83,56 @@ test("callers that send no expectation keep working", async () => {
   const { status } = await post({ n: "7", status: "Interview" });
   assert.equal(status, 200);
   assert.equal(rowStatus(), "Interview");
+});
+
+test("quick discard refuses a reused row number even when the displayed status still matches", async () => {
+  const oldReport = "[011](../reports/011-stale.md)";
+  const newReport = "[Current report](../reports/041-fixture.md)";
+  seed("Evaluated", newReport);
+  const before = readFileSync(tracker, "utf8");
+  const action = { n: "7", status: "Discarded", expectStatus: "Evaluated" };
+
+  const refused = await post({ ...action, expectReport: oldReport });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, "row-changed");
+  assert.equal(readFileSync(tracker, "utf8"), before);
+
+  const saved = await post({ ...action, expectReport: newReport });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(rowStatus(), "Discarded");
+});
+
+test("the locked writer rejects a tracker row replaced after the route verified it", async () => {
+  const report = "[011](../reports/011-stale.md)";
+  seed("Evaluated", report);
+  const replacement = join(dataRoot, "replace-row.mjs");
+  writeFileSync(replacement, `import { readFileSync, writeFileSync } from "node:fs";
+const tracker = process.env.CAREER_OPS_TRACKER;
+writeFileSync(tracker, readFileSync(tracker, "utf8").replace("Fixture Alpha", "Fixture Replacement"));
+`);
+  // Run the fixture in the child, after the web handler calculated the hash.
+  // Change neither the selected report link nor the row's status.
+  const previous = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `${previous ?? ""} --import ${pathToFileURL(replacement).href}`.trim();
+  try {
+    const result = await post({ n: "7", status: "Discarded", expectStatus: "Evaluated", expectReport: report });
+    assert.equal(result.status, 409, JSON.stringify(result.body));
+    assert.equal(result.body.code, "row-changed");
+    assert.match(readFileSync(tracker, "utf8"), /Fixture Replacement/);
+    assert.equal(rowStatus(), "Evaluated");
+  } finally {
+    if (previous === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = previous;
+  }
+});
+
+test("malformed expected Report links are rejected rather than ignored", async () => {
+  seed("Evaluated");
+  for (const expectReport of [42, null, "", "[41]", "prose [41](report.md)", "[41](one.md) [42](two.md)"]) {
+    const result = await post({ n: "7", status: "Discarded", expectStatus: "Evaluated", expectReport });
+    assert.equal(result.status, 400, JSON.stringify(expectReport));
+  }
+  assert.equal(rowStatus(), "Evaluated");
 });
 
 // The honest limit: set-status.mjs permits a mismatch when the row already

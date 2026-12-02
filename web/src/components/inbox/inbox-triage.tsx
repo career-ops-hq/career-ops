@@ -3,16 +3,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Undo2 } from "lucide-react";
-import { evaluationGateForJob } from "@/lib/job-gate.mjs";
+import { evaluationNeedsReview } from "@/lib/job-gate.mjs";
 import { useJobs } from "@/components/jobs/job-store";
-import type { InboxJob } from "@/lib/career-ops";
+import type { AwaitingAge, InboxJob } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
 import { ATS_SOURCES } from "@/lib/explore";
 import { daysSince, seniorityFromTitle, sourceFromUrl, SENIORITY_ORDER, type Seniority } from "@/lib/inbox";
 import { LinkedInPaste } from "@/components/linkedin-paste";
 import { orderInbox } from "@/lib/core/inbox-rank.mjs";
 import { cursorAfterRemoval, inboxCommand, moveCursor, selectionWithout, typingFromTarget } from "@/lib/inbox-keys.mjs";
-import { inboxScoreTarget, skippableJobs } from "@/lib/inbox-score-target.mjs";
+import { canScoreInboxJob, inboxScoreTarget, skippableJobs } from "@/lib/inbox-score-target.mjs";
 import { FacetChips } from "./facet-chips";
 import { TriageRow, type RowScore } from "./triage-row";
 import { ShortlistTray, type ShortItem } from "./shortlist-tray";
@@ -35,9 +35,9 @@ type UndoNotice = { label: string; fn: () => Promise<void>; busy?: boolean; erro
 // The inbox as a TRIAGE surface: Abundance → Triage → Shortlist → Opt-in Score.
 // Default is the best 20 fits (never the full wall). Newest is a view toggle; "Make default" saves the choice per browser.
 // Free facets + Save/Skip narrow the list. Only "Score shortlist" spends tokens.
-export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
+export function InboxTriage({ inbox, ages = {} }: { inbox: InboxJob[]; ages?: Record<string, AwaitingAge> }) {
   const router = useRouter();
-  const { jobs, startJob } = useJobs();
+  const { jobs, ready: jobsReady, startJob } = useJobs();
   const { sections, setSections } = useEvaluationOptions();
   // Serialize skip/undo per URL so a fast Undo cannot lose the race to Skip.
   const skipChain = useRef(new Map<string, Promise<void>>());
@@ -164,7 +164,7 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
     }
     const m = new Map<string, RowScore>();
     for (const [url, j] of best) {
-      m.set(url, { score: j.result?.score ?? null, tone: j.result?.tone ?? "muted", jobId: j.id, running: j.status === "running", reportN: j.reportN, needsReview: j.status === "gated" || Boolean(evaluationGateForJob(j)) });
+      m.set(url, { score: j.result?.score ?? null, tone: j.result?.tone ?? "muted", jobId: j.id, running: j.status === "running", reportN: j.reportN, needsReview: evaluationNeedsReview(j) });
     }
     return m;
   }, [jobs]);
@@ -249,7 +249,7 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
   };
 
   const save = (job: InboxJob) => {
-    if (isShortlisted(job.url)) return;
+    if (isShortlisted(job.url) || !canScoreInboxJob(scoreByUrl.get(job.url))) return;
     setShortlist((s) => [...s, { url: job.url, company: job.company, role: job.role }]);
   };
   const skip = (job: InboxJob) => {
@@ -295,7 +295,7 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
     });
   const saveSelected = () => {
     const add = enriched
-      .filter((e) => selected.has(e.job.url) && !isShortlisted(e.job.url))
+      .filter((e) => selected.has(e.job.url) && !isShortlisted(e.job.url) && canScoreInboxJob(scoreByUrl.get(e.job.url)))
       .map((e) => ({ url: e.job.url, company: e.job.company, role: e.job.role }));
     if (add.length) setShortlist((s) => [...s, ...add]);
     setSelected(new Set());
@@ -389,6 +389,7 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
       if (!row || inboxScoreTarget(current.scoreByUrl.get(row.job.url)).evaluated) return;
       event.preventDefault();
       if (command === "save") {
+        if (!canScoreInboxJob(current.scoreByUrl.get(row.job.url))) return;
         current.save(row.job);
         setCursor(moveCursor(index, current.visible.length, 1));
         return;
@@ -402,17 +403,21 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const scoreable = jobsReady ? shortlist.filter((item) => canScoreInboxJob(scoreByUrl.get(item.url))) : [];
+  const reviewCount = shortlist.filter((item) => scoreByUrl.get(item.url)?.needsReview).length;
   const estimate = useMemo(() => {
-    if (shortlist.length === 0) return {};
-    return estimateRunCost(jobs, "evaluate", shortlist.length, sections);
-  }, [jobs, shortlist.length, sections]);
+    if (scoreable.length === 0) return {};
+    return estimateRunCost(jobs, "evaluate", scoreable.length, sections);
+  }, [jobs, scoreable.length, sections]);
 
   const scoreShortlist = () => {
+    if (scoreable.length === 0) return;
     const batchId = `shortlist-${Date.now()}`;
-    for (const it of shortlist) {
+    for (const it of scoreable) {
       startJob({ title: `Score · ${it.company}`, subtitle: it.role, kind: "evaluate", input: it.url, page: "/pipeline", batchId, evaluationSections: sections });
     }
-    setShortlist([]); // sent — the rows flip to Scoring… → badge via scoreByUrl
+    const sent = new Set(scoreable.map((item) => item.url));
+    setShortlist((items) => items.filter((item) => !sent.has(item.url)));
   };
 
   return (
@@ -476,6 +481,7 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
               age={e.age}
               reason={e.fit?.reason ?? ""}
               scored={scoreByUrl.get(e.job.url)}
+              postingAge={ages[e.job.url]}
               selected={selected.has(e.job.url)}
               shortlisted={isShortlisted(e.job.url)}
               onToggleSelect={() => toggleSelect(e.job.url)}
@@ -547,6 +553,8 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
 
       <ShortlistTray
         items={shortlist}
+        scoreCount={scoreable.length}
+        reviewCount={reviewCount}
         sections={sections}
         onSectionsChange={setSections}
         estimate={estimate}
