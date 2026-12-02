@@ -11,7 +11,7 @@ These files contain your personal data, customizations, and work product. Update
 | `.career-ops-web/chats/*.json` | Local assistant conversation history (gitignored, not verified profile facts); only the chat API writes these files |
 | `.career-ops-web/cv-studio/*.json` | Your CV Studio edits to a tailored CV, one file per report number (gitignored); only the CV Studio API writes these files |
 | `.career-ops-web/runs/*.md` | Local logs for finished web worker runs, one file per job ID. A stopped evaluation records its reason, whether confirmation is required, and the message shown to the user. These files are gitignored, preserved by updates, and included in user-layer backups. Only `POST /api/runs/save` writes them. |
-| `cv.md` | Your CV in markdown |
+| `cv.md` | Your CV in markdown. An entry whose first non-blank line under its heading is `<!-- visibility: hidden -->` never reaches a generated CV; `<!-- visibility: ask -->` only with your OK per application (`verify-cv-facts.mjs --allow-ask=<id>`, the heading as a slug). The same marker works in `article-digest.md`. Renaming a heading changes its id, so an approval for the old id stops the check with an error |
 | `config/profile.yml` | Your identity, targets, comp range |
 | `config/cv-facts.json` | Your CV fact-check allowlist and forbidden phrases |
 | `config/benchmarks.yml` | Your market calibration benchmark overrides (optional; copy `templates/benchmarks.yml` here and edit — read by `funnel-velocity.mjs`) |
