@@ -85,16 +85,16 @@ function compilePrefixedKeyword(kw) {
     // stray colon. Same trade as the "C++" note on scan.mjs's AND_SEPARATOR:
     // prefer a silent drop of one entry over a silent flood.
     if (!bare) return () => false;
-    const re = anchoredPattern(escapeForRegExp(bare));
-    return (lower) => re.test(lower);
+    const re = anchoredPattern(genderedBody(bare, { lastWord: true }));
+    return (lower) => re.test(stripGenderMarkers(lower));
   }
   if (kw.startsWith(STEM_PREFIX)) {
     const bare = kw.slice(STEM_PREFIX.length).trim();
     // Same reading as a bare `word:`: a stray prefix with nothing after it is a
     // typo, and matching nothing is the safe half of that trade.
     if (!bare) return () => false;
-    const re = stemPattern(escapeForRegExp(bare));
-    return (lower) => re.test(lower);
+    const re = stemPattern(genderedBody(bare, { lastWord: true }));
+    return (lower) => re.test(stripGenderMarkers(lower));
   }
   return null;
 }
@@ -129,44 +129,83 @@ export function foldAccents(s) {
 // multi-word keyword is a substring test, so without the collapse the
 // positive "product manager" missed and the negative "sales engineer" let
 // the posting through.
-//
-// normalizeFrenchGender runs before the accent fold: the feminine / inclusive
-// endings "ée" / "ées" collapse to "é" at the orthographic level, so after the
-// fold the stem "Chargé" and the forms "Chargée" / "Chargées" all land on the
-// same "charge" token (issue #7433). This is symmetric — the keyword and the
-// title go through the same fold — and it only rewrites real French feminine
-// endings.
 export function foldTitle(s) {
-  return foldAccents(normalizeFrenchGender(String(s ?? '').toLowerCase())).replace(/\s+/g, ' ');
-}
-
-/** @param {string} s */
-function normalizeFrenchGender(s) {
-  return s.replace(/ées\b/g, 'é').replace(/ée\b/g, 'é');
+  return foldAccents(String(s ?? '').normalize('NFC').toLowerCase()).replace(/\s+/g, ' ');
 }
 
 /**
  * Strip gender-inclusive markers that survive the accent fold: the interpunct
  * form "Chargé·e" and the parenthesized form "Chargé(e)". Applied to both the
- * keyword and the title on the substring test, so both sides agree.
+ * keyword and the title so both sides agree.
  * @param {string} s
  */
-function stripGenderMarkers(s) {
+export function stripGenderMarkers(s) {
   return s.replace(/\u00b7e\b/g, '').replace(/\(e\)/g, '');
 }
 
+/**
+ * Build the escaped, gender-suffixed pattern body for a folded keyword. A word
+ * that ends in a single "e" (folded from an accented -é stem) may take an
+ * optional feminine suffix "e"/"es"; words ending in "ee" (like "musee" from
+ * "musée") stay exact so a negative "musée" never matches the "muse" inside
+ * "amusement". When `lastWord` is true the final word gets the suffix too —
+ * needed for the boundary-anchored `word:`/`stem:` prefixed matchers, which
+ * otherwise reject "Chargée de projets" because of the trailing "s".
+ *
+ * @param {string} foldedKw
+ * @param {{lastWord?: boolean}} [opts]
+ * @returns {string}
+ */
+function genderedBody(foldedKw, { lastWord = false } = {}) {
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const parts = foldedKw.split(' ');
+  return parts.map((word, i) => {
+    const escWord = esc(word);
+    const isLast = i === parts.length - 1;
+    if (i < parts.length - 1) {
+      if (word.endsWith('e') && !word.endsWith('ee')) return `${escWord}(?:e|es)?`;
+      return escWord;
+    }
+    // Final word: allow the feminine suffix when the stem ends in a single "e"
+    // (folded from -é). No plural "s" is added — the whole-word default
+    // intentionally drops noun plurals (domain-filter contract), and marker
+    // normalization is all the prefixed path needs (#7433 finding 3).
+    if (isLast && lastWord) {
+      if (word.endsWith('e') && !word.endsWith('ee')) return `${escWord}(?:e|es)?`;
+      return escWord;
+    }
+    return escWord;
+  }).join(' ');
+}
+
+/**
+ * Build a substring matcher for a folded keyword that also accepts French
+ * feminine gender forms of words ending in -é. E.g. the keyword "chargé de
+ * projet" (folded "charge de projet") also matches "chargée/chargées de
+ * projets". Ordinary words like "musée" (folded "musee") are left exact.
+ *
+ * @param {string} foldedKw
+ * @returns {RegExp}
+ */
+function genderedSubstringPattern(foldedKw) {
+  return new RegExp(genderedBody(foldedKw));
+}
+
 export function compileKeyword(kw) {
-  const prefixed = compilePrefixedKeyword(kw);
-  if (prefixed) return prefixed;
-  const normalized = stripGenderMarkers(kw);
-  if (/^[a-z]{2,3}$/.test(normalized)) {
+  const markerless = stripGenderMarkers(kw);
+  const prefixed = compilePrefixedKeyword(markerless);
+  if (prefixed) {
+    return (lower) => prefixed(stripGenderMarkers(lower));
+  }
+  if (/^[a-z]{2,3}$/.test(markerless)) {
     // The same boundary as above, not \b: \b is ASCII-only, so "vp" matched
     // inside an accented word while `word:vp` did not. Two spellings of one
     // rule in one file is the drift this module was extracted to end.
-    const re = anchoredPattern(normalized);
+    const re = anchoredPattern(markerless);
     return (lower) => re.test(stripGenderMarkers(lower));
   }
-  return (lower) => stripGenderMarkers(lower).includes(normalized);
+  const re = genderedSubstringPattern(markerless);
+  return (lower) => re.test(stripGenderMarkers(lower));
 }
 
 /**
