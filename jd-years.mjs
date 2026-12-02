@@ -139,7 +139,7 @@ const CANDIDATE_VOICE = /\b(?:you|your|candidate|applicant|required|requirements
 const PREFERRED_CUE = /\b(?:prefer(?:red|ably|ence)?|nice[- ]to[- ]have|bonus|a (?:big |huge |strong )?plus|is a plus|are a plus|ideally|desired|desirable|advantageous|would be (?:great|nice|helpful|ideal)|is helpful|not required|extra credit|stand out)\b/gi;
 const TRAILING_PREFERRED = /\b(?:preferred|desired|desirable|a (?:big |huge |strong )?plus|nice[- ]to[- ]have|helpful|advantageous)\W*$/i;
 const YEARS_LABEL_RE = new RegExp(
-  `(\\b(?:total\\s+)?years?\\s+of\\s+(?:(?:relevant|professional|work|related|industry|minimum|required)\\s+){0,2}experience(?:\\s+required)?\\s*[:–—-]|\\bexperience\\s*\\(\\s*(?:in\\s+)?years\\s*\\)\\s*:?)\\s*(${NUM}(?:\\s*(?:[-–—]|to)\\s*${NUM})?\\s*\\+?)(?![\\d.]|\\s*(?:[-–—]|to)\\s*${NUM}\\b|\\s*(?:years?|yrs?|months?)\\b)`,
+  `(\\b(?:total\\s+)?years?\\s+of\\s+(?:(?:relevant|professional|work|related|industry|minimum|required)\\s+){0,2}experience(?:\\s+required)?\\s*[:–—-]|\\bexperience\\s*\\(\\s*(?:in\\s+)?years\\s*\\)\\s*:?)\\s*(${NUM}(?:\\s*(?:[-–—]|to)\\s*${NUM})?(?:\\s*\\+)?)(?!\\d|\\.\\d|\\s*(?:[-–—]|to)\\s*${NUM}\\b|\\s*(?:years?|yrs?|months?)\\b)`,
   'i',
 );
 const TRAILING_FIGURE = /\b\d+(?:\.\d+)?\s*(?:\+|years?\b|yrs?\b)/i;
@@ -292,7 +292,8 @@ function headingKind(line, item) {
  * @param {string} text
  */
 function hasFigure(text) {
-  return /\d/.test(text) || text.search(MENTION_RE) !== -1;
+  // A form value ("Years of experience: five") is a figure with the unit left off.
+  return /\d/.test(text) || text.search(MENTION_RE) !== -1 || YEARS_LABEL_RE.test(text);
 }
 
 /**
