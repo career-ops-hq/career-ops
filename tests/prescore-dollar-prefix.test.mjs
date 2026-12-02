@@ -89,3 +89,9 @@ test('an ISO code on another line does not decide whether a range merges', () =>
   assert.equal(extractJdComp('EUR\nfrom US$120,000 to US$150,000').annual.length, 1);
   assert.deepEqual(extractJdComp('from C$120,000 to C$150,000\nUSD').annual.map((f) => f.currency), ['CAD']);
 });
+
+test('a no-break or thin space before an ISO code still counts as the same line', () => {
+  assert.equal(extractJdComp('EUR\u00a0C$120,000 to C$150,000').annual.length, 2);
+  assert.equal(extractJdComp('EUR\u202f$120,000 to US$150,000').annual.length, 2);
+  assert.equal(extractJdComp('from C$120,000 to C$150,000\u00a0EUR').annual.length, 3);
+});
