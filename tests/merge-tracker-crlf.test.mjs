@@ -19,14 +19,14 @@ const ADDITION = [
   '',
 ].join('\n');
 
-function run(args, { additions = false, eol = '\r\n' } = {}) {
+function run(args, { additions = false, eol = '\r\n', seed = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'merge-crlf-'));
   try {
     mkdirSync(join(dir, 'data'), { recursive: true });
     mkdirSync(join(dir, 'reports'), { recursive: true });
     mkdirSync(join(dir, 'batch', 'tracker-additions'), { recursive: true });
     const apps = join(dir, 'data', 'applications.md');
-    writeFileSync(apps, [...HEAD, ROW, ''].join(eol));
+    writeFileSync(apps, seed ?? [...HEAD, ROW, ''].join(eol));
     writeFileSync(join(dir, 'reports', '001-acme-2026-01-01.md'), '# R1\n\n**URL:** https://x.example/1\n');
     writeFileSync(join(dir, 'reports', '002-newco-2026-01-03.md'), '# R2\n\n**URL:** https://x.example/2\n');
     if (additions) writeFileSync(join(dir, 'batch', 'tracker-additions', '2.tsv'), ADDITION);
@@ -63,4 +63,19 @@ test('an LF tracker stays LF', () => {
   const out = run(['--migrate-via'], { eol: '\n' });
   assert.match(out, /\| Via \|/);
   assert.ok(!out.includes('\r'));
+});
+
+test('a mostly-CRLF tracker with one bare-LF row: the new row is CRLF, the old row keeps its bytes', () => {
+  const out = run([], { additions: true, seed: HEAD.join('\r\n') + '\r\n' + ROW + '\n' });
+  const lines = out.split('\n');
+  const row1 = lines.find(l => l.startsWith('| 1 |'));
+  const row2 = lines.find(l => l.startsWith('| 2 |'));
+  assert.ok(!row1.endsWith('\r'), 'the old LF row is untouched');
+  assert.ok(row2.endsWith('\r'), 'the new row follows the CRLF majority');
+});
+
+test('a mostly-LF tracker with one CRLF line stays LF for new rows', () => {
+  const out = run([], { additions: true, seed: HEAD.join('\n') + '\n' + ROW + '\r\n' });
+  const row2 = out.split('\n').find(l => l.startsWith('| 2 |'));
+  assert.ok(!row2.endsWith('\r'));
 });
