@@ -79,3 +79,9 @@ test('a mostly-LF tracker with one CRLF line stays LF for new rows', () => {
   const row2 = out.split('\n').find(l => l.startsWith('| 2 |'));
   assert.ok(!row2.endsWith('\r'));
 });
+
+test('a CRLF tracker whose last row has no line break: that row gets its CR once a row follows it', () => {
+  const out = run([], { additions: true, seed: HEAD.join('\r\n') + '\r\n' + ROW });
+  assert.ok(noBareLf(out), 'every line must end in CRLF');
+  assert.match(out, /Newco/);
+});
