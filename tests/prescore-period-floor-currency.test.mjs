@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { extractJdComp, scoreComp, profileFloor } from '../prescore.mjs';
+
+test('a figure followed by "a month", "a week" or "a day" is not an annual figure', () => {
+  const floor = profileFloor({ compensation: { currency: 'EUR', minimum: 'EUR 20,000' } });
+  for (const text of ['5,000 € a month', '1,200 € a week', '250 € a day']) {
+    assert.deepEqual(extractJdComp(text).annual, [], text);
+    assert.equal(scoreComp(extractJdComp(text), floor).unknown, true, text);
+  }
+  assert.equal(extractJdComp('€60,000 a year').annual.length, 1);
+});
+
+test('a floor that names its currency by prefix keeps that currency', () => {
+  assert.equal(profileFloor({ compensation: { minimum: 'C$100k' } }).currency, 'CAD');
+  assert.equal(profileFloor({ compensation: { minimum: 'A$120,000' } }).currency, 'AUD');
+  assert.equal(profileFloor({ compensation: { minimum: '100k €' } }).currency, 'EUR');
+  assert.equal(profileFloor({ compensation: { minimum: '$100k' } }).currency, 'USD');
+});
+
+test('a USD posting is unknown against a C$ floor, not a known miss', () => {
+  const floor = profileFloor({ compensation: { minimum: 'C$100k' } });
+  const result = scoreComp(extractJdComp('Salary: $90,000 - $95,000 USD'), floor);
+  assert.equal(result.unknown, true);
+});
