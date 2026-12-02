@@ -105,7 +105,7 @@ const RETROACTIVE_TERMINAL_LABELS = new Set(['Rejected', 'Discarded', 'SKIP', 'H
 // is treated as an unfilled placeholder, not an archive — a bare heading
 // with nothing under it (or a one-line "(see URL above)" stub) should not
 // pass as verbatim JD text.
-const MIN_ARCHIVE_CHARS = 40;
+export const MIN_ARCHIVE_CHARS = 40;
 
 const USAGE = `Usage:
   node check-jd-archive.mjs                      # full JSON findings to stdout
@@ -285,6 +285,11 @@ function isPathOnlyPointer(strippedSection) {
 // rejected here, not every possible "closed" phrasing — over-rejecting a
 // real archived-but-closed posting would be its own bug (#3829 analysis).
 const NON_CONTENT_MARKERS = [
+  {
+    category: 'service-unavailable',
+    reason: 'looks like a service interruption, not a posting',
+    re: /(?:Workday is currently unavailable|We are experiencing a service interruption|your service will be restored as quickly as possible)/i,
+  },
   {
     category: 'login-wall',
     reason: 'looks like a sign-in/login wall, not a posting',
