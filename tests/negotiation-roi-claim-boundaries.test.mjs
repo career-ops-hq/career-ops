@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { verifyClaim, analyze } from '../negotiation-roi.mjs';
+import { verifyClaim, analyze, extractQuantifiedClaims, computeCalculation } from '../negotiation-roi.mjs';
 
 test('verifyClaim rejects h/hr/hour unit prefixes inside unrelated words', () => {
   const claim = { type: 'time-reduction', before: { value: 8 }, after: { value: 2 } };
@@ -127,4 +127,12 @@ test('a bare --frequency is a usage error, not an absent flag', async () => {
     assert.equal(r.status, 1, r.stderr || r.stdout);
     assert.match(r.stderr, /--frequency requires a value/);
   }
+});
+
+test('a reduction to minutes is read in minutes, not hours', () => {
+  const [claim] = extractQuantifiedClaims('Cut the nightly report from 3 hours to 20 minutes.', 'S');
+  assert.deepEqual(claim.after, { value: 20, unit: 'minutes' });
+  assert.equal(verifyClaim(claim, 'Cut the nightly report from 3 hours to 20 minutes.').verified, true);
+  const { calculation } = computeCalculation(claim, 'this happens weekly', { wage: 60 });
+  assert.equal(calculation.annualValue, 160 * 52);
 });

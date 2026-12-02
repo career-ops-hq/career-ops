@@ -108,7 +108,7 @@ const WAGE_TEXT_RE = /\$\s?(\d+(?:\.\d+)?)\s*(?:\/|per\s+)\s*(?:hr|hour)\b/i;
 // Second unit is OPTIONAL and inherits the first ("8 hours to 2" — the
 // example this issue was filed with). `[^.\n\d]{0,40}?` keeps the connector
 // short so unrelated numbers elsewhere in the sentence aren't bridged.
-const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)?\b/gi;
+const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?)?\b/gi;
 
 const PERCENT_REDUCTION_RE = /(?:cut|reduced?|decreased?|dropped|shaved)[^.\n]{0,60}?by\s+(\d+(?:\.\d+)?)\s*%/gi;
 
@@ -164,6 +164,10 @@ export function extractQuantifiedClaims(storyText, storyTitle) {
 // ── Verification gate (the v1 safety boundary) ───────────────────────
 
 const HOUR_UNIT_FAMILY = ['hour', 'hours', 'hr', 'hrs', 'h'];
+const MINUTE_UNIT_FAMILY = ['minute', 'minutes', 'min', 'mins'];
+
+const isMinutes = (unit) => /^min/i.test(unit ?? '');
+const inHours = ({ value, unit }) => (isMinutes(unit) ? value / 60 : value);
 
 function numberVariants(value, unitFamily) {
   const num = String(value);
@@ -215,7 +219,7 @@ export function verifyClaim(claim, cvText) {
   const text = String(cvText || '');
   if (claim.type === 'time-reduction') {
     const beforeVariants = numberVariants(claim.before.value, HOUR_UNIT_FAMILY);
-    const afterVariants = numberVariants(claim.after.value, HOUR_UNIT_FAMILY);
+    const afterVariants = numberVariants(claim.after.value, isMinutes(claim.after.unit) ? MINUTE_UNIT_FAMILY : HOUR_UNIT_FAMILY);
     const verified = cvSentences(text).some((sentence) =>
       anyVariantInText(beforeVariants, sentence) && anyVariantInText(afterVariants, sentence));
     return { verified, checkedVariants: [...beforeVariants, ...afterVariants] };
@@ -269,9 +273,9 @@ export function resolveWage(storyText, opts) {
 export function computeCalculation(claim, storyText, opts) {
   if (claim.type !== 'time-reduction') return { calculation: null, reason: 'percent-only claim: no time baseline to convert into hours saved (out of scope for v1)' };
 
-  const hoursSaved = claim.before.value - claim.after.value;
+  const hoursSaved = inHours(claim.before) - inHours(claim.after);
   if (!(hoursSaved > 0)) {
-    return { calculation: null, reason: `not a time reduction (before ${claim.before.value}h is not greater than after ${claim.after.value}h)` };
+    return { calculation: null, reason: `not a time reduction (before ${inHours(claim.before)}h is not greater than after ${inHours(claim.after)}h)` };
   }
 
   const wageResolved = resolveWage(storyText, opts);

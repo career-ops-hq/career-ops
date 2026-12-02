@@ -36,8 +36,12 @@ export function evaluationGateForJob(job) {
 
 /** The presentation label never asserts that an unscored gate saved a report. */
 export function jobStateLabel(job) {
-  if (job?.status === "gated" || evaluationGateForJob(job)) return "Needs review";
+  if (evaluationNeedsReview(job)) return "Needs review";
   return job?.status === "done" ? "Completed" : job?.status === "error" ? "Failed" : "Running";
+}
+
+export function evaluationNeedsReview(job) {
+  return job?.status === "gated" || Boolean(evaluationGateForJob(job));
 }
 
 /** Retain the exact stored output; hide only a validated machine status block in the primary view. */

@@ -681,6 +681,16 @@ export async function main({ argv = [] } = {}) {
 // scanner follows (scan-interamt.mjs:411, scan-dayforce.mjs).
 if (isMainModule(import.meta.url)) {
   const argv = process.argv.slice(2);
+  // requireOperand refuses `--keyword=` and a swallowed flag, but not an empty
+  // string after the flag (a shell variable that expanded to nothing). Read as
+  // absent, `--keyword ""` ran every configured search instead of one, as
+  // scan-interamt.mjs already refuses. Checked before validateFlags, which
+  // exits 0 on --help, so `--keyword "" --help` fails as `--keyword= --help`
+  // does.
+  if (flagValue(argv, '--keyword')?.trim() === '') {
+    console.error('Error: --keyword requires a value, e.g. --keyword "backend"');
+    process.exit(1);
+  }
   validateFlags(argv, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
   main({ argv })
     // process.exitCode, not process.exit(): on Windows Node 24 aborts when

@@ -50,8 +50,6 @@ import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
 import { isAggregatorUrl } from './url-key.mjs';
-import { normalizeCompany } from './tracker-utils.mjs';
-import { normalizeTextKey } from './tracker-parse.mjs';
 import { acquirePipelineLock } from './pipeline-lock.mjs';
 import { releaseOrWarn } from './lib/dir-lock.mjs';
 
@@ -72,9 +70,12 @@ function canonicalInputPath(inputPath) {
 
 // A writable input can live in a read-only directory. Keep its lock in the
 // OS temp directory, with the same identity for direct paths and symlink aliases.
+// The lock root is per uid: on a shared /tmp another account's 0755 root would
+// make every mkdir fail with EACCES and the sync would wait out its timeout.
 export function batchInputLockTarget(inputPath) {
   const identity = createHash('sha256').update(canonicalInputPath(resolve(inputPath))).digest('hex');
-  return join(realpathSync(tmpdir()), 'career-ops-batch-input-locks', identity);
+  const uid = typeof process.getuid === 'function' ? `-${process.getuid()}` : '';
+  return join(realpathSync(tmpdir()), `career-ops-batch-input-locks${uid}`, identity);
 }
 
 const SECTION_RE = /^##\s+/;
@@ -270,33 +271,15 @@ export function maxTsvId(text) {
 }
 
 /**
- * Drop aggregator rows that repeat a job another Pending row already carries.
- * Rows match on an exact normalized company plus title; a row missing either is
- * never matched. In a group with an employer-hosted row every aggregator row
- * goes; an aggregator-only group keeps its first row. Employer rows are never
- * dropped here, and input order is kept (#7259).
+ * Drop every Pending row whose URL is on an aggregator, so a job is queued for
+ * scoring only from an employer or ATS URL. An aggregator page often cannot be
+ * read (bot challenge, 403) and some hide the employer. Employer rows are never
+ * dropped, and input order is kept (#7259).
  * @param {Array<{url:string, company:string, title?:string}>} pending
  * @returns {Array<{url:string, company:string, title?:string}>}
  */
 export function dropAggregatorDuplicates(pending) {
-  const keyOf = (e) => {
-    const company = normalizeCompany(e.company);
-    const title = normalizeTextKey(e.title, ' ');
-    return company && title ? `${company}\t${title}` : null;
-  };
-  const hasEmployer = new Set();
-  for (const e of pending) {
-    const key = keyOf(e);
-    if (key && !isAggregatorUrl(e.url)) hasEmployer.add(key);
-  }
-  const keptAggregator = new Set();
-  return pending.filter((e) => {
-    const key = keyOf(e);
-    if (!key || !isAggregatorUrl(e.url)) return true;
-    if (hasEmployer.has(key) || keptAggregator.has(key)) return false;
-    keptAggregator.add(key);
-    return true;
-  });
+  return pending.filter((e) => !isAggregatorUrl(e.url));
 }
 
 /**
@@ -392,9 +375,14 @@ if (isMainModule(import.meta.url)) {
   const allPending = parsePending(readFileSync(PIPELINE_FILE, 'utf-8'));
   // The first matching row wins, as it does in planBatchRows.
   const selected = ONLY_URL ? allPending.filter((e) => e.url === ONLY_URL).slice(0, 1) : allPending;
-  const pending = dropAggregatorDuplicates(selected);
+  // An explicit --url is the user's own pick, so it is queued as asked.
+  const pending = ONLY_URL ? selected : dropAggregatorDuplicates(selected);
   const droppedAggregators = selected.length - pending.length;
+  const droppedNotice = () => {
+    if (droppedAggregators > 0) console.log(`🔁 Dropped ${droppedAggregators} aggregator row${droppedAggregators === 1 ? '' : 's'} (a job is scored only from an employer or ATS URL)`);
+  };
   if (pending.length === 0) {
+    droppedNotice();
     if (ONLY_URL) notPending();
     console.log('No valid pending entries found — nothing to sync.');
     process.exit(0);
@@ -420,6 +408,7 @@ if (isMainModule(import.meta.url)) {
 
     const newRows = planBatchRows(pending, existingUrls, startId);
     if (newRows.length === 0) {
+      droppedNotice();
       if (ONLY_URL) {
         console.log(`${ONLY_URL} is already in batch-input.tsv or batch-state.tsv — nothing to queue.`);
         process.exit(URL_EXIT.ALREADY_QUEUED);
@@ -431,7 +420,7 @@ if (isMainModule(import.meta.url)) {
     console.log('=== Sync pipeline.md -> batch-input.tsv ===');
     console.log(ONLY_URL ? `📋 Pipeline pending: ${allPending.length} entries, 1 selected with --url` : `📋 Pipeline pending: ${pending.length} entries`);
     console.log(`⏭️  Already queued/processed: ${pending.length - newRows.length}`);
-    if (droppedAggregators > 0) console.log(`🔁 Dropped ${droppedAggregators} aggregator duplicate${droppedAggregators === 1 ? '' : 's'} of a pending job`);
+    droppedNotice();
     console.log(`➕ New entries to add: ${newRows.length}`);
     for (const e of newRows) {
       const label = e.company ? ` (${e.company})` : '';
