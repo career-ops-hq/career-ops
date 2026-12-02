@@ -239,7 +239,10 @@ export function applyAnnotations(text, pending, originalText = text) {
     const groups = new Map();
     String(source ?? '').split('\n').forEach((line, index) => {
       // Count already-ranked and processed occurrences without overwriting them.
-      const raw = line.split(` ${RANK_LABEL}`)[0].replace(/^- \[x\] /, '- [ ] ');
+      // A ranked CRLF row keeps its CR after the segment; the key keeps it too,
+      // so it matches the same row before it was ranked.
+      const cr = line.includes(` ${RANK_LABEL}`) && line.endsWith('\r') ? '\r' : '';
+      const raw = line.split(` ${RANK_LABEL}`)[0].replace(/^- \[x\] /, '- [ ] ') + cr;
       if (!groups.has(raw)) groups.set(raw, []);
       groups.get(raw).push(index);
     });
