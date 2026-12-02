@@ -173,6 +173,7 @@ These files contain system logic, scripts, templates, and instructions that impr
 | `modes/ar/*` | Arabic language modes |
 | `modes/at/*` | Austria market modes (English) |
 | `modes/da/*` | Danish language modes |
+| `modes/sv/*` | Swedish language modes |
 | `modes/de/*` | German language modes |
 | `modes/es/*` | Spanish language modes |
 | `modes/fr/*` | French language modes |
