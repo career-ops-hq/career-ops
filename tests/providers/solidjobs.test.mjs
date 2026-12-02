@@ -317,10 +317,10 @@ try {
   console.warn = (msg) => { if (typeof msg === 'string' && msg.includes('truncated')) truncatedMarked = true; };
   try {
     const capRes = await sj.fetch(
-      { name: 'SolidJobs IT', careers_url: 'https://solid.jobs/public-api/offers/it?campaign=career-ops', max_pages: 50 },
+      { name: 'SolidJobs IT', careers_url: 'https://solid.jobs/public-api/offers/it?campaign=career-ops', max_pages: 10 },
       capCtx,
     );
-    if (capRes.length === 50) pass('solidjobs.fetch() respects max_pages cap');
+    if (capRes.length === 10) pass('solidjobs.fetch() respects max_pages cap (default)');
     else fail(`solidjobs.fetch() cap returned ${capRes.length} jobs`);
     if (truncatedMarked) pass('solidjobs.fetch() warns truncated when the cap stops the walk');
     else fail('solidjobs.fetch() should mark truncation at the cap');

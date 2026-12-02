@@ -159,7 +159,10 @@ export default {
       }
     }
 
-    if (!stoppedAtEnd && pages === entryMax && pages >= MAX_PAGES_CAP) {
+    // Truncation is real whenever the page cap stopped the walk with more board
+    // available (whether the cap is the default 10 or the hard 50); reaching
+    // the API's declared end is a complete scan.
+    if (!stoppedAtEnd && pages === entryMax) {
       console.warn(
         `⚠️  solidjobs: ${entry.name} truncated at max_pages=${pages} (${results.length} jobs) — raise max_pages on this entry for more`,
       );
