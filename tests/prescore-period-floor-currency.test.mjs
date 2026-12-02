@@ -30,6 +30,11 @@ test('abbreviated period forms ("per hr", "per mo", "per wk") are not annual', (
   }
 });
 
+test('an explicit rate paid in arrears stays non-annual', () => {
+  assert.deepEqual(extractJdComp('Salary €6,000 and paid per month in arrears').annual, []);
+  assert.equal(extractJdComp('€60,000 plus a month of paid leave').annual.length, 1);
+});
+
 test('a monthly rate followed by a pay qualifier is not annual', () => {
   for (const text of ['€60,000, a month before tax', '$5,000, monthly, before tax', '€5,000, a month gross']) {
     assert.deepEqual(extractJdComp(text).annual, [], text);
