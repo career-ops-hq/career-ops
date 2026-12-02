@@ -22,15 +22,19 @@
  *   report.md    the last run's report
  *
  * Usage:
+ *   node mailbox.mjs dir                          the folder for the run's files
  *   node mailbox.mjs labels                       the labels the mode uses
  *   node mailbox.mjs query [--skip-label <name>]  the Gmail search for this run
  *   node mailbox.mjs pending <fetched.json>       thread ids to read, 10 per line
  *   node mailbox.mjs plan <fetched.json> [records.json ...]
  *                                                 label changes (one JSON per line);
- *                                                 changes nothing in the mailbox
- *   node mailbox.mjs commit [--failed <id,id>]    record what was applied: state,
+ *                                                 changes nothing in the mailbox;
+ *                                                 prints `run: <id>` on stderr
+ *   node mailbox.mjs commit --run <id> [--failed <id,id>]
+ *                                                 record what was applied: state,
  *                                                 log, reply proposals, help requests,
  *                                                 report; prints the summary line
+ *   node mailbox.mjs clean                        delete the run's files after a no or HALT
  *   node mailbox.mjs todo                         the open to-dos
  *   node mailbox.mjs summary                      one line of counts, for a notify plugin
  *   node mailbox.mjs undo <YYYY-MM-DD>            reverse label changes of that day
@@ -39,7 +43,7 @@
  * written), 1 any other error.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -61,7 +65,8 @@ const USAGE = `Usage: node mailbox.mjs <command>
   query [--skip-label <name>]     the Gmail search for this run
   pending <fetched.json>          thread ids to read, 10 per line
   plan <fetched.json> [records…]  label changes, one JSON per line (changes nothing)
-  commit [--failed <id,id>]       record what was applied, write proposals and the report
+  commit --run <id> [--failed <id,id>]
+                                  record what was applied, write proposals and the report
   clean                           delete the run's files after a no or a HALT
   todo                            the open to-dos
   summary                         one line of counts
@@ -212,6 +217,9 @@ export function checkRecord(rec) {
   return null;
 }
 
+// Marks a thread with two records. A symbol, so no reader JSON can produce it.
+const DOUBLED = Symbol('two records for one thread');
+
 /** Index reader records by thread. A thread with two records gets neither. */
 export function indexRecords(arrays, wanted) {
   const byThread = new Map();
@@ -225,7 +233,7 @@ export function indexRecords(arrays, wanted) {
       byThread.set(id, rec);
     }
   }
-  for (const id of doubled) byThread.set(id, { __error: 'two records for one thread' });
+  for (const id of doubled) byThread.set(id, DOUBLED);
   return byThread;
 }
 
@@ -328,7 +336,7 @@ export function plan({ fetched, records, state, apps, states, own, trackerPath }
 
     if (pending.has(t.thread_id)) {
       const rec = byThread.get(t.thread_id);
-      const error = !rec ? 'no record' : rec.__error ?? checkRecord(rec);
+      const error = !rec ? 'no record' : rec === DOUBLED ? DOUBLED.description : checkRecord(rec);
       let kind;
       let app = null;
       let note = '';
@@ -618,7 +626,10 @@ function main(argv) {
       const result = plan({ fetched, records, state, apps, states, own, trackerPath });
       mkdirSync(p.dir, { recursive: true });
       const stateText = existsSync(p.state) ? readFileSync(p.state, 'utf8') : '';
-      writeFileAtomic(p.plan, `${JSON.stringify({ based_on: sha256(stateText), today, ...result }, null, 2)}\n`);
+      // The run id ties `commit` to the plan the user saw: a second `plan` replaces the file.
+      const run = randomBytes(6).toString('hex');
+      writeFileAtomic(p.plan, `${JSON.stringify({ run, based_on: sha256(stateText), today, ...result }, null, 2)}\n`);
+      console.error(`run: ${run}`);
       for (const op of result.ops) console.log(JSON.stringify(op));
       const used = new Set(result.ops.flatMap(o => o.add));
       console.error(`plan: ${result.events.length} sorted, ${result.ops.length} label changes, ${result.proposals.length} tracker proposals, ${result.help.length} help requests`);
@@ -626,8 +637,11 @@ function main(argv) {
       return 0;
     }
     case 'commit': {
-      validateFlags(args, [...HELP, '--failed'], USAGE, { valueFlags: ['--failed'], requireOperand: true });
+      validateFlags(args, [...HELP, '--failed', '--run'], USAGE, { valueFlags: ['--failed', '--run'], requireOperand: true });
+      const run = flagValue(args, '--run');
+      if (!run) throw new Error('usage: node mailbox.mjs commit --run <id> [--failed <id,id>] (the id `plan` printed)');
       const saved = readJson(p.plan, 'data/mailbox/plan.json (run `plan` first)');
+      if (saved.run !== run) throw new Halt('this is not the plan that was shown: another `plan` ran since; run `plan` again');
       // Only a thread that had a label change can have failed one.
       const changed = new Set(saved.ops.map(op => op.thread));
       const failed = new Set((flagValue(args, '--failed') ?? '').split(',').map(s => s.trim()).filter(id => changed.has(id)));
