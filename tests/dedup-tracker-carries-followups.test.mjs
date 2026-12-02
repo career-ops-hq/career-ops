@@ -12,6 +12,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { parseFollowups, analyzeFromContent } from '../followup-cadence.mjs';
+import { recordFollowupRedirects } from '../followup-seed.mjs';
+import { rekeyContacts } from '../lib/contacts-rekey.mjs';
 
 const DEDUP = join(ROOT, 'dedup-tracker.mjs');
 const ok = (name, fn) => { try { fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); } };
@@ -143,14 +145,65 @@ ok('a follow-up notice that cannot be built is reported apart from the delete', 
     writeFileSync(tracker, ['# Applications Tracker', '', HEADER, SEP,
       '| 9 | 2026-01-02 | Acme | Platform Engineer | 4.0/5 | Applied | ❌ | [40](reports/040-acme.md) |  |',
       ''].join('\n'));
+    writeFileSync(join(dir, 'follow-ups.md'), [...FU_HEADER,
+      '| 1 | 9 | 2026-01-10 | Acme | Platform Engineer | Email | Jo | nudge |', ''].join('\n'));
     mkdirSync(join(dir, 'contacts.tsv')); // reading it as a file fails
     const env = { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_FOLLOWUPS: '', CAREER_OPS_TRACKER_DB: join(dir, 'a.db') };
     const r = spawnSync(process.execPath, [join(ROOT, 'tracker.mjs'), 'delete', '--num', '9'], { encoding: 'utf-8', env });
     const out = `${r.stdout}${r.stderr}`;
     assert.strictEqual(r.status, 0, out);
     assert.match(out, /Removed application 9/);
-    assert.match(out, /follow-up notice skipped/);
+    assert.match(out, /follow-up notice incomplete: could not read contacts/);
+    assert.match(out, /1 follow-up entry for #9 .* will belong to no application/, 'the count from the readable file is kept');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+async function redirectsFor(logLines, moves) {
+  const dir = mkdtempSync(join(tmpdir(), 'redirect-chain-test-'));
+  try {
+    const log = join(dir, 'follow-ups.md');
+    writeFileSync(log, [...FU_HEADER, ...logLines, ''].join('\n'));
+    await recordFollowupRedirects(moves, { followupsPath: log, lockDir: join(dir, 'followups-test.lock') });
+    return readFileSync(log, 'utf-8');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+try {
+  const chain = await redirectsFor(
+    ['| 1 | 12 | 2026-01-10 | Acme | Platform Engineer | Email | Jo | nudge |'],
+    [{ from: 12, to: 9 }, { from: 9, to: 7 }],
+  );
+  assert.match(chain, /^- moved #12 → #9 /m);
+  assert.match(chain, /^- moved #9 → #7 /m, 'a row holding only inherited history still gets its redirect');
+  pass('a chain inside one batch reaches the kept row');
+} catch (e) { fail(`chain in one batch — ${e.message}`); }
+
+try {
+  const later = await redirectsFor(['- moved #12 → #9 (2026-12-01)'], [{ from: 9, to: 7 }]);
+  assert.match(later, /^- moved #9 → #7 /m, 'a chain built over two runs reaches the kept row');
+  pass('a redirect recorded earlier counts as history for the next move');
+} catch (e) { fail(`chain across runs — ${e.message}`); }
+
+try {
+  const retired = await redirectsFor(['- cleared #9 2026-01-20 — no contact on file'], [{ from: 9, to: 7 }]);
+  assert.match(retired, /^- moved #9 → #7 /m, 'a removed row with only a retirement still gets its redirect');
+  pass('a retirement line counts as history');
+} catch (e) { fail(`retirement history — ${e.message}`); }
+
+try {
+  const dir = mkdtempSync(join(tmpdir(), 'rekey-chain-test-'));
+  try {
+    const file = join(dir, 'contacts.tsv');
+    writeFileSync(file, ['Jo\tAcme\trecruiter\t\t\t\t\t12\t', 'Al\tAcme\tpeer\t\t\t\t\t9\t', 'Cy\tGlobex\tpeer\t\t\t\t\t5\t', ''].join('\n'));
+    await rekeyContacts(file, [{ from: 12, to: 9 }, { from: 9, to: 7 }]);
+    const cells = readFileSync(file, 'utf-8').split('\n').filter(Boolean).map(l => l.split('\t')[7]);
+    assert.deepStrictEqual(cells, ['7', '7', '5']);
+    pass('contacts resolve to the final kept row when a batch holds a chain');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { fail(`contacts chain — ${e.message}`); }
