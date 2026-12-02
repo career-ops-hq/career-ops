@@ -630,6 +630,7 @@ requirement_importance:
     ['Archetyp: Delivery Manager', 'de, pl'],
     ['Arketipe: Delivery Manager', 'id'],
     ['Arketype: Delivery Manager', 'da'],
+    ['Arketyp: Delivery Manager', 'sv'],
     ['Arketip: Delivery Manager', 'tr'],
     ['Архетип: Delivery Manager', 'ru, ua'],
   ];
@@ -1019,6 +1020,7 @@ const ARCHETYPE_LABELS = [
   'Archetyp',   // de, pl — modes/de/angebot.md, modes/pl/oferta.md
   'Arketipe',   // id   — modes/id/lowongan.md
   'Arketype',   // da, nb — modes/da/oferta.md, modes/nb/stilling.md
+  'Arketyp',    // sv — modes/sv/annons.md
   'Arketip',    // tr   — modes/tr/is-ilani.md
   'Архетип',    // ru, ua — modes/ru/oferta.md, modes/ua/oferta.md
 ];
@@ -2079,4 +2081,4 @@ if (isMainModule(import.meta.url)) {
   // an allowlist of no-data codes rather than a message match, so the exit
   // status does not depend on prose.
   if (result.error && !result.noData) process.exit(1);
-}
+     }
