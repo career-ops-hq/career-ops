@@ -31,16 +31,17 @@ Once the workspace is selected, ask in plain language — `dsh` discovers the `c
 | You say | What happens |
 | --- | --- |
 | `"evaluate this posting: <link>"` | Full A–H evaluation against `cv.md`, written to `reports/`, plus a row in `data/applications.md` |
-| `"run career-ops scan mode"` | Runs the zero-token portal scanner (needs `portals.yml` to exist) |
+| `"run career-ops scan mode"` | Runs the agent scan workflow using local parsers, ATS APIs, Playwright, and WebSearch against `portals.yml` (use `npm run scan` for the zero-token scanner) |
 | `"run career-ops pdf mode for the latest evaluated role"` | Tailors a CV and generates a PDF in `output/` |
 | `"run career-ops tracker mode"` | Summarizes current application statuses |
 
 ## Headless one-shot runs
 
-For a single non-interactive session that prints the final answer and exits:
+The `headless` profile ignores keys saved in the Web UI and reads `DEEPSEEK_API_KEY` from the launch environment (falling back to `.env` in the working directory or `$DSH_HOME/.env`):
 
 ```bash
 cd career-ops
+export DEEPSEEK_API_KEY="your-key"
 npx @deepseek-ai/dsh --profile headless "Run the career-ops tracker mode and summarize current statuses."
 ```
 
