@@ -42,6 +42,14 @@ function canonicalizeSeparators(numStr) {
   // salary field, in both directions.
   const sep = lastComma !== -1 ? ',' : lastDot !== -1 ? '.' : null;
   if (sep === null) return numStr;
+  // Indian grouping runs 3-2-2 from the right ("12,00,000" for 1.2 million):
+  // no comma but the last is followed by three digits, so the heuristic below
+  // keeps the first comma as a decimal point and reads the leading group as
+  // the whole figure — "6,00,000" became 6. The full pattern is unambiguous
+  // (a western grouping of the same digits is "1,200,000"), so read it here.
+  if (sep === ',' && /^\d{1,2}(?:,\d{2})+,\d{3}$/.test(numStr)) {
+    return numStr.replace(/,/g, '');
+  }
   const grouped = new RegExp(`(\\d)\\${sep}(?=\\d{3}(?!\\d))`, 'g');
   return numStr.replace(grouped, '$1').replace(sep, '.');
 }
@@ -195,16 +203,19 @@ export function parseAmount(raw) {
   // year" or "60k per year CAD"), so strip annual/currency/annual in that
   // order. Other periods remain unparseable because callers must annualize them
   // from the JD's own inputs before treating them as annual gross.
-  const stripAnnual = (value) => value.replace(/\s*(?:\/\s*(?:year|yr)|per\s+(?:year|annum)|annual(?:ly)?|yearly)\s*$/i, '').trim();
+  // "a year" ("$100,000 - $120,000 a year") and "p.a." close an annual
+  // figure the same way "per year" does.
+  const stripAnnual = (value) => value.replace(/\s*(?:\/\s*(?:year|yr)|per\s+(?:year|annum)|a\s+(?:year|yr)|p\.\s*a\.?|annual(?:ly)?|yearly)\s*$/i, '').trim();
   s = stripAnnual(s);
-  // Nordic spellings (#6620): a "kr"/"kr." marker or an upper-case ISO code in
+  // Nordic spellings (#6620): a "kr"/"kr." marker, an Indian "Rs"/"Rs."
+  // marker, or an upper-case ISO code in
   // front of a bound ("kr 1.100.000 – 1.400.000", "NOK 2 000 000-2 600 000"),
   // a trailing "kr" ("650 000 kr"), the ",-" that ends a whole-kroner amount
   // ("650 000,-"), and a space as the thousands separator. Only a single space
   // (or a no-break / thin space) followed by exactly three digits and no fourth
   // is grouping, so "80 - 90k" and other spaced ranges keep their meaning.
   s = s
-    .replace(/(^|[\s–—-])(?:([Kk][Rr]\.?)|([A-Z]{3}))\s*(?=\d)/g, (token, lead, kr, code) => (kr || canonicalCurrencyCode(code) ? lead : token))
+    .replace(/(^|[\s–—-])(?:([Kk][Rr]\.?)|([Rr][Ss]\.?)|([A-Z]{3}))\s*(?=\d)/g, (token, lead, kr, rs, code) => (kr || rs || canonicalCurrencyCode(code) ? lead : token))
     .replace(/\s*[Kk][Rr]\.?$/, '')
     .replace(/,-(?=\s|$|[–—-])/g, '')
     .replace(/(\d)[    ](?=\d{3}(?!\d))/g, '$1')
@@ -216,7 +227,7 @@ export function parseAmount(raw) {
   // salary data. RMB is not an ISO code but is the usual spelling of CNY, so
   // it counts. A three-letter token also never eats the lone "k" magnitude
   // suffix ("80k").
-  s = s.replace(/[€$£¥]/g, '')
+  s = s.replace(/[€$£¥₹]/g, '')
     .replace(/\s*([A-Za-z]{3})\s*$/, (token, code) => (canonicalCurrencyCode(code) ? '' : token))
     .trim();
   s = stripAnnual(s);
@@ -260,16 +271,20 @@ export function compensationPeriod(raw) {
   if (/(?:\/\s*(?:week|wk)\b|\bper\s+week\b|\bweekly\b)/i.test(value)) return 'weekly';
   if (/(?:\/\s*day\b|\bper\s+day\b|\bdaily\b)/i.test(value)) return 'daily';
   if (/(?:\/\s*(?:hour|hr)\b|\bper\s+hour\b|\bhourly\b)/i.test(value)) return 'hourly';
+  // Weak annual hints, checked only after every explicit pay period: "a year"
+  // and "p.a." also appear in review-timing prose ("reviewed twice a year"),
+  // which must never reclassify a monthly or hourly figure as annual pay.
+  if (/\ba\s+(?:year|yr)\b|\bp\.\s*a\.?(?![a-z])/i.test(value)) return 'annual';
   return null;
 }
 
 // Symbols that name exactly one currency. `$` does not (USD, CAD, AUD…).
-const CURRENCY_SYMBOLS = /** @type {Record<string, string>} */ ({ '€': 'EUR', '£': 'GBP' });
+const CURRENCY_SYMBOLS = /** @type {Record<string, string>} */ ({ '€': 'EUR', '£': 'GBP', '₹': 'INR' });
 const CURRENCY_CODE_RE = /(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])/g;
 
 /**
  * The currency a compensation string names: its one upper-case three-letter
- * code ("USD"), else its one unambiguous symbol (€, £). `undefined` when it
+ * code ("USD"), else its one unambiguous symbol (€, £, ₹). `undefined` when it
  * names none, a bare `$` included, so the caller may fall back to another
  * source; `''` when it names more than one, so no fallback overrides the text.
  *
