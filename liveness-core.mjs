@@ -23,7 +23,9 @@ function normalizeForMatch(text = '', { keepLineBreaks = false } = {}) {
 
 const HARD_EXPIRED_PATTERNS = [
   /job (is )?no longer available/i,
-  /job.*no longer open/i,
+  // "is no longer open" must stay on one sentence of the job copy, and "no
+  // longer open to ..." is prose about who may apply, not a closed posting.
+  /\bjob\b[^.!?\n]{0,40}?\b(?:is|was) no longer open\b(?! to\b)/i,
   // Generalized "filled" signal. The old /position has been filled/ missed the
   // phrasing SPA ATSs (Phenom, e.g. careers.icf.com) inject on a filled req —
   // "the job you are trying to apply for has been filled" — so those pages
@@ -36,7 +38,9 @@ const HARD_EXPIRED_PATTERNS = [
   /this job has expired/i,
   /job posting has expired/i,
   /no longer accepting applications/i,
-  /this (position|role|job) (is )?no longer/i,
+  // Closure wording only. The bare /this role no longer/ also read live copy
+  // such as "This role no longer requires on-call" as expired.
+  /this (?:position|role|job) (?:is )?no longer (?:available|open|active|accepting|taking|being (?:accepted|considered|advertised)|exists?|posted|listed|advertised|vacant|hiring)\b/i,
   // Widened from /this job (listing )?is closed/i: agentic-engineering-jobs.com
   // writes "This role is closed" (111 of 111 uncertain postings measured in
   // one run, #4175), and other boards use "position". The three nouns are
