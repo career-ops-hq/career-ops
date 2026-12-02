@@ -28,6 +28,8 @@ test('live copy that says "no longer" about the work is not expired', () => {
     'The job is no longer open to applicants based in the EU; apply from the UK page.',
     'This position is no longer offered remotely.',
     'This role is no longer offered at this location.',
+    'This role is no longer taking on ad hoc on-call duties after year one.',
+    'This role is no longer offered in Berlin, but is open in Munich.',
     'Acme is no longer accepting applications from staffing agencies or unsolicited recruiters.',
     'Please note we are no longer accepting applications via LinkedIn Easy Apply, use the button below.',
   ]) {
@@ -48,6 +50,8 @@ test('closure banners still read as expired', () => {
     'The job is no longer open to new applications.',
     'This position is no longer open to candidates.',
     'This position is no longer offered.',
+    'This role is no longer taking applications.',
+    'This job is no longer taking new candidates.',
     'We are no longer accepting applications from candidates.',
     'No longer accepting applications.',
     'This role is no longer offered\nShare this job',
