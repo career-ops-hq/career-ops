@@ -360,8 +360,9 @@ function mentionKind(sentence, at, fallback) {
   const own = clauseOf(at);
   const inOwn = cues.filter(c => clauseOf(c.pos) === own);
   if (inOwn.length > 0 && inOwn.every(c => c.kind === inOwn[0].kind)) return inOwn[0].kind;
-  // A hyphenated count ("a 3-person team") is not an experience figure.
-  const hasFigure = (i) => new RegExp(`\\d+(?:\\.\\d)?(?!\\s*-\\p{L})|\\b(?:${Object.keys(WORD_NUMBERS).join('|')})\\b`, 'iu').test(sentence.slice(bounds[i] + 1, bounds[i + 1]));
+  // A hyphenated count ("a 3-person team") is not an experience figure,
+  // but a hyphenated year mention ("3-year experience") is one.
+  const hasFigure = (i) => new RegExp(`\\d+(?:\\.\\d)?(?!\\s*-(?!\\s*years?\\b)\\p{L})|\\b(?:${Object.keys(WORD_NUMBERS).join('|')})\\b`, 'iu').test(sentence.slice(bounds[i] + 1, bounds[i + 1]));
   const foreignPreferred = (pos) => clauseOf(pos) !== own && hasFigure(clauseOf(pos));
   if (trailing && !foreignPreferred(trailing.index ?? 0)) return 'preferred';
   for (let i = cues.length - 1; i >= 0; i--) {
@@ -801,4 +802,4 @@ export async function applyExperienceFilter(offers, filter, deps = {}) {
   const dropped = filter.action === 'drop' ? annotated.filter(o => o.years.verdict === 'out') : [];
   const kept = annotated.filter(o => !dropped.includes(o));
   return { kept, dropped };
-}
+                                    }
