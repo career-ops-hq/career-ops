@@ -478,6 +478,7 @@ repair_state_header_unlocked() {
     mv -f "$heal" "$STATE_FILE"
   else
     rm -f "$heal"
+    return 1
   fi
 }
 
