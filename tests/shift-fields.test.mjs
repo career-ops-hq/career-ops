@@ -162,3 +162,9 @@ test('a time range outside a schedule is not a shift', () => {
   assert.equal(parseShiftFields('Work hours: 9am-5pm').shift_class, 'day');
   assert.equal(parseShiftFields('Contact us anytime. Shift: 7a-3:30p').shift_start, '07:00');
 });
+
+test('"no weekends off" is not "no weekends"', () => {
+  assert.equal(parseShiftFields('No weekends off; weekend shifts required').shift_weekend, 'required');
+  assert.equal(parseShiftFields('No weekends.').shift_weekend, 'none');
+  assert.equal(parseShiftFields('Weekends off').shift_weekend, 'none');
+});
