@@ -288,3 +288,21 @@ test('a country after a spaced slash or dash stays with its own place', () => {
   assert.deepEqual(germany('Berlin - Germany'), { eligible: true, reason: 'onsite_location_allowed' });
   assert.deepEqual(germany('Berlin / DE'), { eligible: true, reason: 'onsite_location_allowed' });
 });
+
+test('a workplace suffix after a country keeps it with its place', () => {
+  const berlinUs = buildWorkplacePolicy({
+    onsite_locations: ['Berlin'],
+    onsite_countries: ['United States'],
+    remote_countries: ['United States'],
+  });
+  for (const location of ['Berlin - Germany (Hybrid)', 'Berlin / Germany (Onsite)', 'Berlin - DE (Hybrid)']) {
+    assert.equal(berlinUs(location).reason, 'onsite_country_restricted', location);
+  }
+
+  const germany = buildWorkplacePolicy({
+    onsite_locations: ['Berlin'],
+    onsite_countries: ['Germany'],
+    remote_countries: ['Germany'],
+  });
+  assert.deepEqual(germany('Berlin - Germany (Hybrid)'), { eligible: true, reason: 'onsite_location_allowed' });
+});

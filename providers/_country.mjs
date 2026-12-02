@@ -118,10 +118,11 @@ const regionLabel = (head) => /^(?:eu|europe|asia|africa|emea|apac|latam|(?:nort
 // spaces stays inside one place ("Winston-Salem, NC", "Dallas/Fort Worth, TX").
 // A piece that is only a country names the country of the place before it, so
 // it stays attached with its separator: "Berlin - Germany", "Berlin / Germany"
-// and "Remote - DE" each remain one place, read exactly as before.
+// and "Remote - DE" each remain one place, read exactly as before. A trailing
+// parenthesized note does not change that: "Berlin - Germany (Hybrid)".
 const SPACED_PLACE_SEPARATOR = /(\s[/\u2013\u2014-]\s)/;
 const countryOnlyPiece = (piece) => {
-  const text = fold(piece).replace(/^\(|\)$/g, '').trim();
+  const text = fold(piece).replace(/(\S)\s*\([^()]*\)\s*$/, '$1').replace(/^\(|\)$/g, '').trim();
   if (!text) return false;
   if (US_COUNTRY_PLACE_TOKENS.has(text)) return true;
   if ([...COUNTRY_NAMES, ...COUNTRY_ALIASES].some(country => country.name === text)) return true;
