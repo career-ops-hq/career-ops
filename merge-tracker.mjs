@@ -100,7 +100,9 @@ function matchTrackerEol(file, nextText) {
   const crlf = prevLines.filter(l => l.endsWith('\r')).length;
   const lf = prevLines.length - 1 - crlf;
   if (crlf < lf) return nextText;
-  const had = new Set(prevLines);
+  // A last row with no line break is unterminated: once a row follows it, it
+  // is an interior row and needs its CR like the rest.
+  const had = new Set(prev.endsWith('\n') ? prevLines : prevLines.slice(0, -1));
   const lines = nextText.split('\n');
   return lines.map((l, i) => (i === lines.length - 1 || had.has(l) ? l : `${l.replace(/\r$/, '')}\r`)).join('\n');
 }
