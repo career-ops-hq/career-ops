@@ -8,7 +8,11 @@ const currencyOf = (text) => extractJdComp(text).annual.map((figure) => figure.c
 test('NT$ names the Taiwan dollar, not the US one', () => {
   assert.deepEqual(currencyOf('Salary: NT$1,200,000'), ['TWD']);
   assert.ok(currencyOf('NT$1,200,000 - NT$1,800,000').every((code) => code === 'TWD'));
-  assert.deepEqual(currencyOf('月薪 NT$60,000'), ['TWD']);
+});
+
+test('a monthly NT$ figure is not an annual one', () => {
+  assert.deepEqual(extractJdComp('月薪 NT$60,000').annual, []);
+  assert.equal(scoreComp(extractJdComp('月薪 NT$60,000'), profileFloor({ compensation: { currency: 'TWD', minimum: 'NT$240,000' } })).unknown, true);
 });
 
 test('a bare TWD ISO code is read', () => {
