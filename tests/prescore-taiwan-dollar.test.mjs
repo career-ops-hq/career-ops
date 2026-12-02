@@ -37,3 +37,10 @@ test('a range whose second bound repeats NT$ stays closed', () => {
   assert.equal(closed.length, 1);
   assert.deepEqual([closed[0].min, closed[0].max, closed[0].open, closed[0].currency], [1200000, 1800000, false, 'TWD']);
 });
+
+test('a parenthesised NT$ figure followed by its cadence is not annual pay', () => {
+  for (const text of ['(NT$80,000) monthly', '(NT$ 80,000) per month']) {
+    assert.deepEqual(extractJdComp(text).annual, [], text);
+  }
+  assert.equal(extractJdComp('(NT$1,500,000) per year').annual.length, 1);
+});
