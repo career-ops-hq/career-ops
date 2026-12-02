@@ -210,3 +210,27 @@ test('the gate CLI reads a relative --jd from the data root', () => {
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /broken/);
 });
+
+test('the gate CLI honors CAREER_OPS_PROFILE', () => {
+  const r = runGate({
+    jd: 'Schedule: Nights 11p-7a', args: ['jds/jd.md'],
+    env: { CAREER_OPS_PROFILE: (root) => { writeFileSync(join(root, 'other.yml'), PROFILE); return join(root, 'other.yml'); } },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /broken/);
+});
+
+test('the gate CLI reports an unreadable profile and exits non-zero; an absent profile is no rule', () => {
+  const bad = runGate({ profile: 'dealbreakers: [\n', jd: 'Nights', args: ['jds/jd.md'] });
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /profile/i);
+  const absent = runGate({ jd: 'Nights', args: ['jds/jd.md'] });
+  assert.equal(absent.status, 0, absent.stderr);
+  assert.equal(absent.stdout, '');
+});
+
+test('the gate CLI strips CRLF front matter before parsing', () => {
+  const r = runGate({ profile: PROFILE, jd: '---\r\nsearch_query: "night shift"\r\n---\r\nDay shift\r\n', args: ['jds/jd.md'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /is kept/);
+});
