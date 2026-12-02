@@ -37,6 +37,14 @@ export function PipelineSankey({
   const labelById = new Map(graph.nodes.map((n) => [n.id, n.label]));
   const firstRank = Math.min(...layout.nodes.map((n) => n.rank));
   const lastRank = Math.max(...layout.nodes.map((n) => n.rank));
+  // Left edge of each column, so a label to the right of a middle column can be
+  // cut to the gap before the next one instead of running into its bars.
+  const rankX = new Map<number, number>();
+  for (const n of layout.nodes) rankX.set(n.rank, Math.min(rankX.get(n.rank) ?? Infinity, n.x));
+  const fitLabel = (label: string, value: number, room: number) => {
+    const chars = Math.floor(room / 6.2) - String(value).length - 2; // ~6.2 units per 11px glyph
+    return label.length <= chars ? label : `${label.slice(0, Math.max(chars - 1, 4)).trimEnd()}…`;
+  };
 
   return (
     <section id="pipeline-sankey" className="mt-10 scroll-mt-8" aria-labelledby="sankey-heading">
@@ -79,6 +87,8 @@ export function PipelineSankey({
               node.rank === lastRank || (node.rank !== firstRank && !(node.rank === 1 && short));
             const lx = labelOnRight ? node.x + node.width + 10 : node.x - 10;
             const anchor = labelOnRight ? "start" : "end";
+            const nextX = labelOnRight && node.rank !== lastRank ? rankX.get(node.rank + 1) : undefined;
+            const shown = nextX === undefined ? node.label : fitLabel(node.label, node.value, nextX - lx - 6);
             return (
               <g key={node.id}>
                 <title>{`${node.label}: ${node.value}`}</title>
@@ -100,7 +110,7 @@ export function PipelineSankey({
                   strokeWidth={4}
                   paintOrder="stroke"
                 >
-                  {node.label}
+                  {shown}
                   <tspan className="fill-muted font-normal" stroke="var(--bg)" strokeWidth={4} paintOrder="stroke">
                     {`  ${node.value}`}
                   </tspan>

@@ -136,7 +136,7 @@ export function QuickEvaluate() {
           onKeyDown={(e) => {
             if (e.key === "Enter" && !capturing) run();
           }}
-          placeholder="Paste a job URL to evaluate…"
+          placeholder="Paste a job URL…"
           aria-label="Job posting URL"
           // Read-only while a capture is in flight: its success clears both
           // fields, which would otherwise erase a posting typed meanwhile.

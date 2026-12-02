@@ -24,11 +24,6 @@ const TIER_CLASS: Record<string, string> = {
 
 export function SkillGaps() {
   const [model, setModel] = useState<SkillGapModel | null>(null);
-  const [slowLoad, setSlowLoad] = useState(false);
-  useEffect(() => {
-    const t = window.setTimeout(() => setSlowLoad(true), 300);
-    return () => window.clearTimeout(t);
-  }, []);
   // One counter for every in-flight load, not a per-call `alive` flag. Each
   // call owning its own flag meant two saves in quick succession raced: the
   // effect kept only the mount call's cleanup, so an older response arriving
@@ -61,17 +56,10 @@ export function SkillGaps() {
     };
   }, [load]);
 
-  if (!model) {
-    // The panel is often absent (no gap data yet), so a skeleton that appears and
-    // then vanishes was a layout shift on its own. Show it only if loading is slow.
-    if (!slowLoad) return null;
-    return (
-      <section className="mt-8 rounded-2xl border border-border bg-surface/40 px-5 py-4">
-        <div className="h-5 w-48 motion-safe:animate-pulse rounded bg-muted/25" aria-hidden />
-        <div className="mt-3 h-24 w-full motion-safe:animate-pulse rounded bg-muted/25" aria-hidden />
-      </section>
-    );
-  }
+  // No skeleton while loading: the panel is often absent (no gap data yet), and
+  // a placeholder that then vanished was a layout shift. It is the last thing on
+  // the page, so appearing once loaded moves nothing above it.
+  if (!model) return null;
 
   // Silent when the script is absent — the CV editor is the page, and this is
   // context beside it.

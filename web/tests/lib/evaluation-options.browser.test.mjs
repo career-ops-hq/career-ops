@@ -30,7 +30,7 @@ test("evaluation choices survive navigation and reach pasted-URL and shortlist w
   });
   async function scoreQuick(input) {
     const request = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/run");
-    await page.getByPlaceholder("Paste a job URL to evaluate…").fill(input);
+    await page.getByPlaceholder("Paste a job URL…").fill(input);
     await page.getByRole("button", { name: "Evaluate", exact: true }).click();
     await request;
   }
