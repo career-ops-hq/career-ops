@@ -259,3 +259,9 @@ test('the gate CLI reports a missing JD and exits non-zero', () => {
   assert.match(r.stderr, /absent-jd\.md/);
   assert.doesNotMatch(r.stderr, /at .*\.mjs:\d+/);
 });
+
+test('a dotted time range stays inside its own sentence', () => {
+  const r = parseShiftFields('The cafeteria is open 3 p.m.-11 p.m. Work hours: 7 a.m.-3 p.m.');
+  assert.deepEqual([r.shift_class, r.shift_start, r.shift_end], ['day', '07:00', '15:00']);
+  assert.equal(parseShiftFields('The cafeteria is open 3 p.m.-11 p.m. Visit us.').shift_start, null);
+});
