@@ -107,3 +107,16 @@ test('a colon-separated 24-hour range gives the times and a class', () => {
   assert.deepEqual(pick(r), ['day', '07:00', '15:30', 'not stated', 'not stated', null]);
   assert.equal(parseShiftFields('Shift: 0700-1530').shift_start, '07:00');
 });
+
+test('a negation covers every term in its list', () => {
+  const r = parseShiftFields('Days only, no weekend or night shifts.');
+  assert.equal(r.shift_class, 'day');
+  assert.equal(shiftDealbreaker(['1st shift only'], r).state, 'clear');
+  assert.equal(parseShiftFields('No nights or evenings. Day shift.').shift_class, 'day');
+  assert.equal(parseShiftFields('Days and nights').shift_class, 'rotating');
+});
+
+test('a negated rotation is not a rotation', () => {
+  assert.equal(parseShiftFields('No rotating shifts. Day shift only.').shift_class, 'day');
+  assert.equal(parseShiftFields('Rotating shifts, nights included.').shift_class, 'rotating');
+});
