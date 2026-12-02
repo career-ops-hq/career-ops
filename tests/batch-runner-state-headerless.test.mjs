@@ -79,7 +79,8 @@ test('a failed header repair stops the run instead of continuing with a headerle
     // The repair copies the state file behind a new header; make that write fail, as a full disk would.
     writeFileSync(join(f.root, 'bin', 'cat'), '#!/usr/bin/env bash\ncase "$*" in *batch-state.tsv) exit 1 ;; esac\nexec /bin/cat "$@"\n', { mode: 0o755 });
     const result = f.run(['--model', 'test-model']);
-    assert.notEqual(result.status, 0, describeSpawn(result, `\n`));
+    assert.ifError(result.error);
+    assert.ok(Number.isInteger(result.status) && result.status !== 0, describeSpawn(result, `\n`));
     assert.equal(readFileSync(join(f.batch, 'batch-state.tsv'), 'utf8'), row);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
