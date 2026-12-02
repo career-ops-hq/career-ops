@@ -56,3 +56,8 @@ test('a profile floor written as NT$ is a TWD amount', () => {
   assert.equal(scoreComp(extractJdComp('Salary: NT$1,200,000'), twd).unknown, false);
   assert.equal(scoreComp(extractJdComp('Salary: $200,000'), twd).unknown, true);
 });
+
+test('a pay qualifier after a parenthesised NT$ figure keeps the monthly cadence', () => {
+  assert.deepEqual(extractJdComp('月薪 (NT$60,000 gross)').annual, []);
+  assert.deepEqual(extractJdComp('月薪 (NT$60,000)').annual, []);
+});
