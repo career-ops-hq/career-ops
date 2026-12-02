@@ -3,7 +3,7 @@
 import { memo, startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useOptimistic, useRef, useState, useTransition, type MouseEvent, type PointerEvent } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Search, ChevronsUpDown, X, Compass, ArrowRight, ExternalLink, Download, FileText } from "lucide-react";
+import { Search, ChevronsUpDown, X, Compass, ArrowRight, ExternalLink, Download, FileText, Archive, ArchiveRestore } from "lucide-react";
 import type { Application, AwaitingAge, InboxJob, TriageProfile } from "@/lib/career-ops";
 import { Badge } from "@/components/ui/badge";
 import { CompanyLogo } from "@/components/company-logo";
@@ -79,6 +79,7 @@ export function PipelineView({
   inboxAges = {},
   hiddenRows = NO_HIDDEN_ROWS,
   triage,
+  archivedKeys = [],
 }: {
   applications: Application[];
   inbox: InboxJob[] | null;
@@ -93,8 +94,20 @@ export function PipelineView({
   hiddenRows?: Record<string, string>;
   /** The candidate's own triage config (config/profile.yml) for the inbox's warnings. */
   triage?: TriageProfile;
+  /** applicationKey() of rows archived in data/pipeline-archive.json. */
+  archivedKeys?: string[];
 }) {
   const hasCv = useMemo(() => new Set(cvRows), [cvRows]);
+  // Optimistic over the server list: an archive click hides the row at once,
+  // and the refreshed snapshot takes over once the transition settles.
+  const [archived, showArchived] = useOptimistic(
+    archivedKeys,
+    (current: string[], change: { keys: string[]; archived: boolean }) =>
+      change.archived
+        ? [...new Set([...current, ...change.keys])]
+        : current.filter((key) => !change.keys.includes(key)),
+  );
+  const archivedSet = useMemo(() => new Set(archived), [archived]);
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -332,7 +345,7 @@ export function PipelineView({
     (r: Application, status: string, restoreFocus: boolean) => {
       const key = applicationKey(r);
       const focusedRow = document.activeElement?.closest("tr");
-      if (tab !== "ALL" && !rowOnPipelineTab(status, tab) && (restoreFocus || focusedRow?.dataset.applicationKey === key)) {
+      if (tab !== "ALL" && tab !== "ARCHIVED" && !rowOnPipelineTab(status, tab) && (restoreFocus || focusedRow?.dataset.applicationKey === key)) {
         activeTab.current?.focus();
       }
       setAnnouncement(t("Application #{n} status saved as {status}.", { n: r.n, status: translateStatus(t, status) }));
@@ -418,9 +431,10 @@ export function PipelineView({
 
   const onTab = useMemo(() => {
     if (tab === "INBOX") return [];
-    if (tab === "ALL") return visibleApplications;
+    if (tab === "ALL") return visibleApplications.filter((r) => !archivedSet.has(applicationKey(r)));
+    if (tab === "ARCHIVED") return visibleApplications.filter((r) => archivedSet.has(applicationKey(r)));
     return visibleApplications.filter((r) => rowOnPipelineTab(r.status, tab));
-  }, [visibleApplications, tab]);
+  }, [visibleApplications, tab, archivedSet]);
   const tabRows = useMemo(() => listedRows(onTab, hiddenRows, tab, showHidden), [onTab, hiddenRows, tab, showHidden]);
   const hiddenOnTab = tabHidesRows(tab) ? onTab.length - listedRows(onTab, hiddenRows, tab, false).length : 0;
 
@@ -447,12 +461,12 @@ export function PipelineView({
   // inputs as the table filter so a keystroke, while the deferred query is
   // unchanged, does not scan the tracker again.
   const matchesInAll = useMemo(
-    () => listedRows(visibleApplications, hiddenRows, "ALL", showHidden).filter(matchesFilters).length,
-    [visibleApplications, hiddenRows, showHidden, matchesFilters],
+    () => listedRows(visibleApplications.filter((r) => !archivedSet.has(applicationKey(r))), hiddenRows, "ALL", showHidden).filter(matchesFilters).length,
+    [visibleApplications, hiddenRows, showHidden, matchesFilters, archivedSet],
   );
   const hiddenMatches = useMemo(
-    () => (showHidden ? 0 : listedRows(visibleApplications, hiddenRows, "ALL", true).filter(matchesFilters).length - matchesInAll),
-    [visibleApplications, hiddenRows, showHidden, matchesFilters, matchesInAll],
+    () => (showHidden ? 0 : listedRows(visibleApplications.filter((r) => !archivedSet.has(applicationKey(r))), hiddenRows, "ALL", true).filter(matchesFilters).length - matchesInAll),
+    [visibleApplications, hiddenRows, showHidden, matchesFilters, matchesInAll, archivedSet],
   );
   const emptyState =
     filtered.length > 0
@@ -626,6 +640,37 @@ export function PipelineView({
         }
         router.refresh();
       });
+    } finally {
+      busyRef.current = false;
+      setBulkBusy(false);
+    }
+  }
+
+  async function commitArchive(rows: Application[], archive: boolean) {
+    if (rows.length === 0 || busyRef.current) return;
+    const keys = rows.map((row) => applicationKey(row));
+    busyRef.current = true;
+    setBulkBusy(true);
+    setBulkError("");
+    try {
+      const response = await fetch("/api/pipeline/archive", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keys, archived: archive }),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || result?.ok !== true) {
+        setBulkError(typeof result?.error === "string" ? result.error : "Could not save the archive. Please try again.");
+        return;
+      }
+      setSelected(new Set());
+      setAnnouncement(`${rows.length} application${rows.length === 1 ? "" : "s"} ${archive ? "archived" : "restored"}.`);
+      startTransition(() => {
+        showArchived({ keys, archived: archive });
+        router.refresh();
+      });
+    } catch {
+      setBulkError("Could not save the archive. Please try again.");
     } finally {
       busyRef.current = false;
       setBulkBusy(false);
@@ -875,11 +920,13 @@ export function PipelineView({
             tabKey === "INBOX"
               ? inboxCount
               : tabKey === "ALL"
-                ? listedRows(visibleApplications, hiddenRows, "ALL", showHidden).length
-                : showHidden || !tabHidesRows(tabKey)
-                  ? (tabCounts.get(tabKey) ?? 0)
-                  : (tabCounts.get(tabKey) ?? 0) - (hiddenCounts.get(tabKey) ?? 0);
-          if (tabKey === "OTHER" && count === 0 && visibleTab !== "OTHER") return null;
+                ? listedRows(visibleApplications.filter((r) => !archivedSet.has(applicationKey(r))), hiddenRows, "ALL", showHidden).length
+                : tabKey === "ARCHIVED"
+                  ? visibleApplications.filter((r) => archivedSet.has(applicationKey(r))).length
+                  : showHidden || !tabHidesRows(tabKey)
+                    ? (tabCounts.get(tabKey) ?? 0)
+                    : (tabCounts.get(tabKey) ?? 0) - (hiddenCounts.get(tabKey) ?? 0);
+          if ((tabKey === "OTHER" || tabKey === "ARCHIVED") && count === 0 && visibleTab !== tabKey) return null;
           return (
             <button
               key={tabKey}
@@ -959,6 +1006,21 @@ export function PipelineView({
           >
             {bulkBusy ? t("Saving…") : t("Apply")}
           </button>
+          {(() => {
+            const restore = selectedRows.every((r) => archivedSet.has(applicationKey(r)));
+            return (
+              <button
+                type="button"
+                onClick={() => void commitArchive(selectedRows, !restore)}
+                disabled={bulkBusy}
+                title={restore ? "Show these again on the ALL tab" : "Hide these from the ALL tab. Status and report are kept."}
+                className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:border-brand/40 hover:text-brand-text disabled:opacity-50"
+              >
+                {restore ? <ArchiveRestore className="size-3.5" /> : <Archive className="size-3.5" />}
+                {restore ? "Unarchive" : "Archive"}
+              </button>
+            );
+          })()}
           {selectedRows.length >= 2 && selectedRows.length <= COMPARE_MAX && (
             <Link
               href={`/pipeline/compare?n=${selectedRows.map((r) => r.n).join(",")}${liveListQuery ? `&${liveListQuery}` : ""}`}
