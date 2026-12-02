@@ -5,10 +5,12 @@
      ============================================================
      Den här filen innehåller den delade kontexten för alla career-ops-modes
      i den svenska versionen. Innan du använder career-ops MÅSTE du:
-     1. Fylla i config/profile.yml med dina personuppgifter
-     2. Skapa cv.md i projektets rot (CV i Markdown)
-     3. (Valfritt) Skapa article-digest.md med dina proof points
-     4. Anpassa de avsnitt som är markerade med [ANPASSA] nedan
+     1. Fylla i `{DATA_ROOT}/config/profile.yml` med dina personuppgifter
+     2. Skapa `{DATA_ROOT}/cv.md` (CV i Markdown)
+     3. (Valfritt) Skapa `{DATA_ROOT}/article-digest.md` med dina proof points
+     4. Lägga personliga val (målroller, narrativ, portfölj, lönenivåer) i `{DATA_ROOT}/modes/_profile.md`.
+        Den här filen är en systemfil och skrivs över vid uppdatering. Avsnitten markerade med [ANPASSA]
+        nedan är delade standardvärden som `_profile.md` åsidosätter.
      ============================================================ -->
 
 ## Sanningskällor (läs ALLTID före varje utvärdering)
@@ -30,9 +32,10 @@
 
 | Fil | Sökväg | När |
 |-----|--------|-----|
-| cv.md | `cv.md` (projektets rot) | ALLTID |
-| article-digest.md | `article-digest.md` (om den finns) | ALLTID (detaljerade proof points) |
-| profile.yml | `config/profile.yml` | ALLTID (identitet och målroller) |
+| cv.md | `{DATA_ROOT}/cv.md` | ALLTID |
+| article-digest.md | `{DATA_ROOT}/article-digest.md` (om den finns) | ALLTID (detaljerade proof points) |
+| profile.yml | `{DATA_ROOT}/config/profile.yml` | ALLTID (identitet och målroller) |
+| _profile.md | `{DATA_ROOT}/modes/_profile.md` | ALLTID (egna arketyper, narrativ och förhandling) |
 
 **REGEL: Hårdkoda aldrig mätetal från proof points.** Läs dem från `cv.md` och `article-digest.md` vid utvärderingstillfället.
 **REGEL: För mätetal om artiklar och projekt gäller `article-digest.md` före `cv.md`** (`cv.md` kan innehålla äldre siffror).
@@ -87,7 +90,7 @@ Den här skillen behandlar ALLA målroller med samma omsorg. Ingen är primär e
 Använd övergångsnarrativet från `config/profile.yml` för att rama in ALLT innehåll:
 - **I PDF-sammanfattningar:** Bygg en bro mellan förr och framtid -- "Tillämpar nu samma [kompetenser] på [annonsens domän]."
 - **I STAR-berättelser:** Hänvisa till proof points från `article-digest.md`.
-- **I utkast till svar (Block G):** Övergångsnarrativet hör hemma i det första svaret.
+- **I utkast till svar (Block H):** Övergångsnarrativet hör hemma i det första svaret.
 - **När annonsen nämner "entrepreneurial", "ownership", "builder", "end-to-end":** Det är differentiator nr 1. Höj matchvikten.
 
 ### Övergripande fördel
@@ -136,8 +139,8 @@ I svenska annonser och förhandlingar förekommer termer som inte finns på EN/E
 | **Turordning** | Vid uppsägning på grund av arbetsbrist gäller i regel "sist in, först ut" inom turordningskretsen (22 § LAS). Arbetsgivaren får undanta högst tre personer av särskild betydelse | Nyckelpersoner på små bolag kan skyddas, andra inte. Relevant för jobbtrygghet på små bolag |
 | **Kollektivavtal** | Avtal mellan fackförbund och arbetsgivare eller arbetsgivarorganisation. Reglerar lön, tjänstepension, uppsägningstid, övertid | Kolla om bolaget har avtal och vilket. Ger ofta tjänstepension, försäkringar och föräldralön |
 | **Tjänstepension** | Betalas av arbetsgivaren utöver allmän pension. För privatanställda tjänstemän ofta ITP, där ITP 1 är 4,5 % upp till en nivå och 30 % över den (se Alecta) | Räkna in den i den totala ersättningen. Fråga efter vilken plan och vilken nivå |
-| **Semester** | 25 dagar per år enligt semesterlagen. Många kollektivavtal och bolag ger fler | Under 25 dagar är under lagens miniminivå. 25 dagar är standard. Fler än 30 är mycket bra |
-| **Semesterersättning** | Betalas ut för sparad semester som inte tagits ut, eller löpande på rörlig lön | Räkna med den vid jämförelse av erbjudanden med rörlig lön. Glöm den inte |
+| **Semester** | 25 dagar per helt intjänandeår enligt semesterlagen. Vid anställning som börjar sent på intjänandeåret (efter 31 augusti) kan färre dagar vara lagligt under det första semesteråret. Många kollektivavtal och bolag ger fler | Under 25 dagar för ett helt år är under lagens miniminivå, men granska det första semesteråret separat. 25 dagar är standard. Fler än 30 är mycket bra |
+| **Semesterlön och semesterersättning** | Semesterlön betalas under ledigheten, och vid rörlig lön tillkommer ett procentuellt tillägg (semesterlön på rörlig lön, 16 a § semesterlagen). Semesterersättning betalas när anställningen upphör innan intjänad semesterlön har betalats ut | Räkna med tillägget vid jämförelse av erbjudanden med rörlig lön. Semesterersättning gäller bara vid anställningens slut |
 | **Föräldralön** | Tillägg från arbetsgivaren till föräldrapenningen, ofta via kollektivavtal | Ett verkligt plus för den som planerar familj. Fråga efter det |
 | **Friskvårdsbidrag** | Arbetsgivarens bidrag till motion, ofta skattefritt upp till en nivå | Litet men vanligt. Räkna det inte som ersättning i jämförelsen |
 | **A-kassa** | Frivillig arbetslöshetsförsäkring, ofta kopplad till fackförbundet (inkomstförsäkring finns som tillägg) | Ingen förmån från arbetsgivaren, men relevant för trygghet. Kolla uppsägningsvillkoren |
