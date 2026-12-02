@@ -88,12 +88,21 @@ const MERGE_TRACKER_KNOWN_FLAGS = ['--dry-run', '--verify', '--migrate', '--migr
 // previous file beside it, so a bad merge can be put back. An unchanged
 // rewrite leaves any existing backup where it is.
 // Callers rebuild the file from lines split on '\n' and join with '\n'. On a
-// CRLF tracker the rewritten rows lose their CR and the file ends up mixed, so
-// the text takes the line ending of the file it replaces.
+// file that uses CRLF the rewritten rows lose their CR and the file ends up
+// mixed, so a row the old file did not hold takes the file's own ending: CRLF
+// when CRLF lines are at least as many as bare-LF lines. A line the old file
+// already held keeps its bytes, and a file with no CRLF is returned unchanged.
 function matchTrackerEol(file, nextText) {
   if (!existsSync(file)) return nextText;
   const prev = readFileSync(file, 'utf-8');
-  return prev.includes('\r\n') && !/(^|[^\r])\n/.test(prev) ? nextText.replace(/\r?\n/g, '\r\n') : nextText;
+  if (!prev.includes('\r\n')) return nextText;
+  const prevLines = prev.split('\n');
+  const crlf = prevLines.filter(l => l.endsWith('\r')).length;
+  const lf = prevLines.length - 1 - crlf;
+  if (crlf < lf) return nextText;
+  const had = new Set(prevLines);
+  const lines = nextText.split('\n');
+  return lines.map((l, i) => (i === lines.length - 1 || had.has(l) ? l : `${l.replace(/\r$/, '')}\r`)).join('\n');
 }
 
 function writeTrackerReplacing(file, nextText) {
