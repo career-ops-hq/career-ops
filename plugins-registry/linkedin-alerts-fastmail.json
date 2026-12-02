@@ -20,7 +20,7 @@
   ],
   "skill": true,
   "license": "MIT",
-  "version": "0.5.1",
-  "sha": "dce297c5e1bc149017a0e83161d7c118d00517d7",
+  "version": "0.5.2",
+  "sha": "cb0ab14900935d994e3dbb630fec37dd96f7c06e",
   "registrationIssue": "https://github.com/career-ops-hq/career-ops/issues/8305"
 }
