@@ -1,0 +1,92 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  SHIFT_FIELDS, NOT_STATED, parseShiftFields, writeShiftFields, readShiftFields, shiftDealbreaker, gateNote,
+} from '../lib/shift-fields.mjs';
+
+const pick = (r) => [r.shift_class, r.shift_start, r.shift_end, r.shift_weekend, r.shift_employment, r.shift_fte];
+
+test('FT Days', () => {
+  const r = parseShiftFields('Medical Laboratory Scientist\nStatus: FT Days\nPerforms testing.');
+  assert.deepEqual(pick(r), ['day', null, null, 'not stated', 'FT', null]);
+  assert.match(r.shift_raw, /FT Days/);
+});
+
+test('Nights 11p-7a', () => {
+  const r = parseShiftFields('Schedule: Nights 11p-7a, 8 hour shifts');
+  assert.deepEqual(pick(r), ['night', '23:00', '07:00', 'not stated', 'not stated', null]);
+});
+
+test('Rotating shifts', () => {
+  const r = parseShiftFields('This role works rotating shifts in the blood bank.');
+  assert.equal(r.shift_class, 'rotating');
+});
+
+test('7:00 AM - 3:30 PM gives a day class from the times', () => {
+  const r = parseShiftFields('Hours: 7:00 AM - 3:30 PM, Monday through Friday.');
+  assert.deepEqual(pick(r), ['day', '07:00', '15:30', 'not stated', 'not stated', null]);
+});
+
+test('every 3rd weekend', () => {
+  const r = parseShiftFields('Day shift, every 3rd weekend required.');
+  assert.equal(r.shift_class, 'day');
+  assert.equal(r.shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields('Works every other weekend.').shift_weekend, 'every other');
+  assert.equal(parseShiftFields('Weekend rotation applies.').shift_weekend, 'required');
+  assert.equal(parseShiftFields('No weekends.').shift_weekend, 'none');
+});
+
+test('per diem, PRN, PT, and FTE', () => {
+  assert.equal(parseShiftFields('Position type: per diem').shift_employment, 'per diem');
+  assert.equal(parseShiftFields('PRN MLS, as scheduled').shift_employment, 'per diem');
+  assert.equal(parseShiftFields('Part-time, 20 hours').shift_employment, 'PT');
+  const r = parseShiftFields('FT 0.9 FTE, Evenings 3p-11:30p');
+  assert.deepEqual(pick(r), ['evening', '15:00', '23:30', 'not stated', 'FT', 0.9]);
+});
+
+test('text that says nothing records not stated, never a guess', () => {
+  const r = parseShiftFields('We are a leading lab. Join the team for 30 days of onboarding and work days of your choosing.');
+  assert.deepEqual(pick(r), ['not stated', null, null, 'not stated', 'not stated', null]);
+  assert.equal(r.shift_raw, null);
+  assert.deepEqual(parseShiftFields(''), NOT_STATED);
+  assert.deepEqual(parseShiftFields(null), NOT_STATED);
+});
+
+test('negation and two named shifts', () => {
+  assert.equal(parseShiftFields('No nights. Days only.').shift_class, 'day');
+  assert.equal(parseShiftFields('Days and evenings available.').shift_class, 'rotating');
+  assert.equal(parseShiftFields('PT/OT coordination required').shift_employment, 'not stated');
+});
+
+test('1st shift dealbreaker uses the parsed class and falls back when not stated', () => {
+  const rules = ['1st shift only'];
+  assert.equal(shiftDealbreaker(rules, parseShiftFields('Status: FT Days')).state, 'clear');
+  const hit = shiftDealbreaker(rules, parseShiftFields('Schedule: Nights 11p-7a'));
+  assert.equal(hit.state, 'hit');
+  assert.equal(hit.rule, '1st shift only');
+  assert.match(hit.jd_line, /Nights 11p-7a/);
+  assert.equal(shiftDealbreaker(rules, parseShiftFields('Rotating shifts')).state, 'hit');
+  assert.equal(shiftDealbreaker(rules, parseShiftFields('Nothing here')).state, 'not_stated');
+  assert.equal(shiftDealbreaker(['remote only'], parseShiftFields('Nights')).state, 'no_rule');
+  assert.equal(shiftDealbreaker([], parseShiftFields('Nights')).state, 'no_rule');
+});
+
+test('Machine Summary round trip replaces earlier shift keys', () => {
+  const md = '# R\n\n## Machine Summary\n\n```yaml\ncompany: "A"\nadvertised_comp: null\nscore: 4\n```\n';
+  const fields = parseShiftFields('FT Days 7a-3:30p every other weekend');
+  const once = writeShiftFields(md, fields);
+  const twice = writeShiftFields(once, fields);
+  assert.equal(once, twice);
+  assert.deepEqual(readShiftFields(once), fields);
+  assert.equal(readShiftFields(md), null);
+  assert.equal(writeShiftFields('no fence', fields), null);
+  assert.equal(SHIFT_FIELDS.length, 7);
+});
+
+test('gateNote tells the worker what the parsed class decides', () => {
+  const rules = ['1st shift only'];
+  assert.match(gateNote(rules, parseShiftFields('Schedule: Nights 11p-7a')), /broken.*Step 1\.6 hit/);
+  assert.match(gateNote(rules, parseShiftFields('FT Days')), /is kept/);
+  assert.match(gateNote(rules, parseShiftFields('nothing')), /not stated.*yourself/);
+  assert.equal(gateNote([], parseShiftFields('Nights')), '');
+});
