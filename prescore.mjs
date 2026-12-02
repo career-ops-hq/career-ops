@@ -787,6 +787,14 @@ export function scoreDomain(title) {
 
 const SYMBOL_CURRENCY = Object.freeze({ '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY' });
 
+// "A$140,000", "C$150,000", "NZ$": a dollar sign with the country letters glued
+// to it names that country's dollar, not the US one. "US$" stays USD.
+const DOLLAR_PREFIX_CURRENCY = Object.freeze({
+  A: 'AUD', AU: 'AUD', C: 'CAD', CA: 'CAD', NZ: 'NZD', S: 'SGD', SG: 'SGD',
+  HK: 'HKD', MX: 'MXN', R: 'BRL', US: 'USD',
+});
+const DOLLAR_PREFIX_RE = /(?<![A-Za-z])(A|AU|C|CA|NZ|S|SG|HK|MX|R|US)$/i;
+
 const ISO_CODES = [
   'USD', 'EUR', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'NZD', 'SEK', 'NOK',
   'DKK', 'PLN', 'CZK', 'INR', 'SGD', 'BRL', 'MXN', 'ZAR',
@@ -1184,7 +1192,12 @@ export function extractJdComp(jdText) {
     // Explicit currency text wins over an ambiguous dollar symbol. Keep the
     // context local to this figure so a second salary cannot relabel it.
     const currencyText = currencyPrefix.toUpperCase() + ' ' + match[0] + ' ' + currencySuffix.toUpperCase();
-    const currency = compensationCurrency(currencyText) ?? toCurrencyCode(currencyToken);
+    const dollarPrefix = currencyToken === '$' && !currencyPrefix
+      ? DOLLAR_PREFIX_RE.exec(before)?.[1]
+      : null;
+    const currency = dollarPrefix
+      ? DOLLAR_PREFIX_CURRENCY[dollarPrefix.toUpperCase()]
+      : compensationCurrency(currencyText) ?? toCurrencyCode(currencyToken);
     const lowerBoundPrefix = before.replace(new RegExp('(?:' + CUR + ')\\s*$', 'i'), '').trimEnd();
     const open = isOpenLowerBound(lowerBoundPrefix, after, hi);
     annual.push({
@@ -1956,4 +1969,4 @@ function main() {
 
 if (isMainModule(import.meta.url)) {
   main();
-}
+  }
