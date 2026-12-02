@@ -1,0 +1,43 @@
+// tests/liveness-no-longer-prose.test.mjs — "no longer" in a live posting's own copy
+// is not a closure notice.
+//
+// HARD_EXPIRED_PATTERNS runs before the apply-control check, so /this role no longer/
+// read "This role no longer requires on-call rotation" as expired, and scan --verify
+// wrote the live posting to scan-history as skipped_expired.
+//
+// Run:  node --test tests/liveness-no-longer-prose.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { classifyLiveness } from '../liveness-core.mjs';
+
+const URL = 'https://careers.example.com/job/123';
+const jd = 'You will build data pipelines and own their on-call rotation. '.repeat(6);
+const classify = (text) =>
+  classifyLiveness({ status: 200, requestedUrl: URL, finalUrl: URL, bodyText: `${jd}\n${text}`, applyControls: ['Apply now'] });
+
+test('live copy that says "no longer" about the work is not expired', () => {
+  for (const text of [
+    'This role no longer requires on-call rotation after the first year.',
+    'This position no longer reports to the CTO; you will join the platform org.',
+    'This job no longer needs a security clearance.',
+    'Our job seekers are no longer open to discrimination at any stage.',
+    'The job is no longer open to relocation only; remote candidates are welcome.',
+  ]) {
+    assert.equal(classify(text).result, 'active', text);
+  }
+});
+
+test('closure banners still read as expired', () => {
+  for (const text of [
+    'This position is no longer available.',
+    'This role is no longer open.',
+    'This job is no longer active.',
+    'This position no longer exists.',
+    'This role is no longer accepting applications.',
+    'The job is no longer open.',
+    'The job you applied to was no longer open.',
+  ]) {
+    assert.equal(classify(text).result, 'expired', text);
+  }
+});
