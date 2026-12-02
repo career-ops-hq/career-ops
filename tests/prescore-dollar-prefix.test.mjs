@@ -76,3 +76,11 @@ test('a range is not merged across lines, mixed currencies or a cadence', () => 
   assert.equal(monthly.annual.length, 0);
   assert.ok(monthly.nonAnnual);
 });
+
+test('an explicit ISO code decides whether a range merges', () => {
+  assert.equal(extractJdComp('EUR $120,000 to US$150,000').annual.length, 2);
+  assert.ok(extractJdComp('from US$120,000 to US$150,000 EUR').annual.length >= 2);
+  assert.equal(extractJdComp('USD C$120,000 to C$150,000').annual.length, 2);
+  assert.equal(extractJdComp('CAD C$120,000 to CA$150,000').annual.length, 1);
+  assert.equal(extractJdComp('C$120,000 to CA$150,000').annual.length, 1);
+});
