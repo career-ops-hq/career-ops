@@ -386,7 +386,9 @@ function mentionKind(sentence, at, fallback) {
  * @param {string} sentence
  */
 function withYearsUnit(sentence) {
-  return sentence.replace(YEARS_LABEL_RE, (_m, label, num) => `${label} ${num} years`);
+  // A local global copy: the shared regex stays non-global for .test() callers.
+  const allLabels = new RegExp(YEARS_LABEL_RE.source, 'gi');
+  return sentence.replace(allLabels, (_m, label, num) => `${label} ${num} years`);
 }
 
 /**
