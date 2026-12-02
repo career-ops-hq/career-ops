@@ -462,6 +462,17 @@ check_status_prerequisites() {
 init_state() {
   if [[ ! -f "$STATE_FILE" ]]; then
     printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$STATE_FILE"
+  elif [[ -s "$STATE_FILE" && "$(head -c 3 "$STATE_FILE")" != $'id\t' ]]; then
+    # Without its header, the rewrite in update_state_unlocked copies the first
+    # data row as the header and writes that row again on every update.
+    local heal
+    heal=$(mktemp "$STATE_FILE.tmp.XXXXXX") || return 1
+    if { printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'; cat "$STATE_FILE"; } > "$heal"; then
+      chmod "${STATE_FILE_MODE:-644}" "$heal" 2>/dev/null || true
+      mv -f "$heal" "$STATE_FILE"
+    else
+      rm -f "$heal"
+    fi
   fi
 }
 
