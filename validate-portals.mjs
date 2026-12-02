@@ -12,6 +12,7 @@
 
 import { buildWorkplacePolicy } from './providers/_country.mjs';
 import { parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
+import { parseStaffingAgencyFilterConfig } from './lib/staffing-agency-filter.mjs';
 import { normalizeWorkplaceType } from './providers/_workplace-type.mjs';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { join, dirname, resolve } from 'path';
@@ -232,6 +233,7 @@ export const PORTAL_TOP_LEVEL_KEYS = [
   'country_eligibility_filter',
   'salary_filter',
   'employment_type_filter',
+  'staffing_agency_filter',
   'workplace_filter',
   'experience_filter',
   'portal_prune_quiet_days',
@@ -507,6 +509,15 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
       parseEmploymentTypeFilterConfig(config.employment_type_filter);
     } catch (err) {
       add(errors, 'employment_type_filter', err.message);
+    }
+  }
+
+  // #8148. The same parser scan.mjs uses for the user's staffing-agency list.
+  if (config.staffing_agency_filter !== undefined) {
+    try {
+      parseStaffingAgencyFilterConfig(config.staffing_agency_filter);
+    } catch (err) {
+      add(errors, 'staffing_agency_filter', err.message);
     }
   }
 
