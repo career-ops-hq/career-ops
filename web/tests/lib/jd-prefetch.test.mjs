@@ -287,10 +287,20 @@ test("prefetchJd treats a browser read that landed on another page as a miss", a
     const { run } = runner({ code: 1, stdout: "" }, browserOk(BROWSER_JD, { url: finalUrl }));
     assert.deepEqual(await prefetchJd(urlJ, run), { text: null, closedEvidence: null }, finalUrl);
   }
-  // Same page: www, trailing slash, query and fragment differences are not a redirect.
+  // Same page: www, trailing slash, tracking parameters and fragment differences are not a redirect.
   for (const finalUrl of ["https://www.jobs.example.com/job/1/", "https://jobs.example.com/job/1?utm_source=x#top"]) {
     const { run } = runner({ code: 1, stdout: "" }, browserOk(BROWSER_JD, { url: finalUrl }));
     assert.ok((await prefetchJd(urlJ, run)).text, finalUrl);
+  }
+});
+
+test("prefetchJd keeps the posting identity: another job id or another path case is a different page", async () => {
+  const requested = "https://jobs.example.com/jobs?jobId=1&utm_source=mail";
+  const { run: same } = runner({ code: 1, stdout: "" }, browserOk(BROWSER_JD, { url: "https://jobs.example.com/jobs?utm_campaign=y&jobId=1" }));
+  assert.ok((await prefetchJd(requested, same)).text, "tracking parameters and parameter order are not identity");
+  for (const finalUrl of ["https://jobs.example.com/jobs?jobId=2", "https://jobs.example.com/jobs", "https://jobs.example.com/Jobs?jobId=1"]) {
+    const { run } = runner({ code: 1, stdout: "" }, browserOk(BROWSER_JD, { url: finalUrl }));
+    assert.deepEqual(await prefetchJd(requested, run), { text: null, closedEvidence: null }, finalUrl);
   }
 });
 

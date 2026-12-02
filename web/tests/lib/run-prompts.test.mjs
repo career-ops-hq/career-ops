@@ -821,7 +821,8 @@ test("buildPrompt: when the posting was not prefetched, the worker is told what 
   for (const extra of [{}, { evaluationInstructions: "Read the instructions file." }]) {
     const prompt = buildPrompt({ kind: "evaluate", input: "https://acme.wd1.myworkdayjobs.com/c/job/R/A_JR1", memory: "", today: "2026-08-04", ...extra });
     assert.match(prompt, /#7182/, JSON.stringify(extra));
-    assert.match(prompt, /do not (mention|name)[^.]*tool/i, "no tool internals in the user-facing message");
+    assert.match(prompt, /do not add internal tool names or tool-discovery details/i, "no tool internals in the user-facing message");
+    assert.doesNotMatch(prompt, /do not (mention|name)[^:]*(hooks|plugins)/i, "Option 3 of the message names a plugin or hook, so the instruction must not forbid it");
   }
 });
 
