@@ -1250,32 +1250,47 @@ async function exportMd(args, ctx) {
 async function followupNote(ctx, rawNum) {
   const num = String(rawNum).trim();
   const parts = [];
+  // Each file is read on its own: when one cannot be read, the count from the
+  // other still reaches the notice and the failure is reported apart.
+  const failures = [];
   const path = process.env.CAREER_OPS_FOLLOWUPS || join(dirname(ctx.mdPath), 'follow-ups.md');
   if (existsSync(path)) {
-    const { parseFollowups } = await import('./followup-cadence.mjs');
-    const count = parseFollowups(readFileSync(path, 'utf-8')).filter(f => f.appNum === Number(num)).length;
-    if (count > 0) parts.push(`${count} follow-up entr${count === 1 ? 'y' : 'ies'} for #${num} in ${path}`);
+    try {
+      const { parseFollowups } = await import('./followup-cadence.mjs');
+      const count = parseFollowups(readFileSync(path, 'utf-8')).filter(f => f.appNum === Number(num)).length;
+      if (count > 0) parts.push(`${count} follow-up entr${count === 1 ? 'y' : 'ies'} for #${num} in ${path}`);
+    } catch (err) {
+      failures.push(`follow-ups (${err.message})`);
+    }
   }
   const contactsPath = join(dirname(ctx.mdPath), 'contacts.tsv');
   if (existsSync(contactsPath)) {
-    const count = readFileSync(contactsPath, 'utf-8').split('\n')
-      .filter(l => l && !l.startsWith('#') && (l.split('\t')[7] ?? '').trim() === String(num)).length;
-    if (count > 0) parts.push(`${count} contact${count === 1 ? '' : 's'} for #${num} in ${contactsPath}`);
+    try {
+      const count = readFileSync(contactsPath, 'utf-8').split('\n')
+        .filter(l => l && !l.startsWith('#') && (l.split('\t')[7] ?? '').trim() === String(num)).length;
+      if (count > 0) parts.push(`${count} contact${count === 1 ? '' : 's'} for #${num} in ${contactsPath}`);
+    } catch (err) {
+      failures.push(`contacts (${err.message})`);
+    }
   }
-  return parts.length ? `${parts.join(' and ')} will belong to no application` : '';
+  return {
+    note: parts.length ? `${parts.join(' and ')} will belong to no application` : '',
+    failures,
+  };
 }
 
 // The note is advice after the row is gone. A failure reading the follow-ups or
 // contacts is reported as its own problem and never as a failed delete.
 async function reportFollowupNote(ctx, num, wrap) {
-  let note;
+  let result;
   try {
-    note = await followupNote(ctx, num);
+    result = await followupNote(ctx, num);
   } catch (err) {
     ctx.error(`(follow-up notice skipped: ${err.message})`);
     return;
   }
-  if (note) ctx.error(wrap(note));
+  if (result.note) ctx.error(wrap(result.note));
+  if (result.failures.length > 0) ctx.error(`(follow-up notice incomplete: could not read ${result.failures.join(' and ')})`);
 }
 
 // `delete --num N` removes one application row from applications.md and rebuilds
