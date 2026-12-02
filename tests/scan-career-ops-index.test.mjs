@@ -127,7 +127,7 @@ test('index absent: the default (off) sends nothing to the index', () => {
 test('index: ask without a terminal neither asks, sends nor stores', () => {
   const { result, indexRequests, savedState } = runScan({ index: 'ask' });
   assert.equal(result.status, 0, describeSpawn(result));
-  assert.doesNotMatch(result.stderr, /Search the open map too/);
+  assert.doesNotMatch(result.stderr, /Search the shared map too/);
   assert.deepEqual(indexRequests, []);
   assert.equal(savedState, null);
 });

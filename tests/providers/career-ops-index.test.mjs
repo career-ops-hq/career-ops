@@ -319,7 +319,7 @@ test('decideIndexUse: the config wins over the stored answer; ask asks only with
 
 test('the question is word for word, and Enter is yes', () => {
   assert.equal(INDEX_EMPLOYER_COUNT, '32,000');
-  assert.equal(INDEX_CONSENT_QUESTION, 'Search the open map too? (32,000 employers) Only your search filters are sent — never your CV. [Y/n] ');
+  assert.equal(INDEX_CONSENT_QUESTION, 'Search the shared map too? (32,000 employers) Only your search filters are sent — never your CV. [Y/n] ');
   assert.equal(parseConsentAnswer(''), 'yes');
   assert.equal(parseConsentAnswer('  '), 'yes');
   assert.equal(parseConsentAnswer('Y'), 'yes');
