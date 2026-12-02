@@ -108,7 +108,7 @@ function resolveApiUrl(entry) {
 
 // NaN-safe Date.parse — `|| undefined` would also coerce a valid epoch 0.
 function toEpochMs(value) {
-  if (!value) return undefined;
+  if (typeof value !== 'string') return undefined;
   const parsed = Date.parse(value);
   return Number.isNaN(parsed) ? undefined : parsed;
 }
@@ -119,8 +119,13 @@ function toEpochMs(value) {
 // it would read as "no open roles" on every scan (ADDING_A_PROVIDER.md,
 // "Defensive parsing").
 /** @param {any} json @param {{ name: string }} entry @returns {any[]} */
-function boardJobs(json, entry) {
-  if (json && Array.isArray(json.jobs)) return json.jobs;
+function usableBoardJobs(json, entry) {
+  if (json && Array.isArray(json.jobs)) {
+    return json.jobs.filter(/** @param {any} job */ job => (
+      typeof job?.title === 'string' && job.title.trim() !== ''
+      && typeof job.absolute_url === 'string' && job.absolute_url.trim() !== ''
+    ));
+  }
   const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : json === null ? 'null' : typeof json;
   throw new Error(`greenhouse: unexpected response for ${entry.name} — expected jobs[], got: [${got}]`);
 }
@@ -277,10 +282,8 @@ export default {
     const listUrl = new URL(apiUrl);
     listUrl.searchParams.delete('content');
     const json = /** @type {any} */ (await ctx.fetchJson(assertGreenhouseUrl(listUrl.href), { redirect: 'error' }));
-    const jobs = boardJobs(json, entry);
-    return jobs
-      .filter(/** @param {any} j */ j => j.absolute_url)
-      .map(/** @param {any} j */ j => ({ title: j.title || '', url: j.absolute_url, postedAt: toEpochMs(j.first_published) }));
+    return usableBoardJobs(json, entry)
+      .map(/** @param {any} j */ j => ({ title: j.title, url: j.absolute_url, postedAt: toEpochMs(j.first_published) }));
   },
 
   async fetch(entry, ctx) {
@@ -314,8 +317,7 @@ export default {
       json = await ctx.fetchJson(assertGreenhouseUrl(bare.href), { redirect: 'error' });
       bodiesInline = false;
     }
-    const jobs = boardJobs(json, entry);
-    const usable = jobs.filter(/** @param {any} j */ j => j.absolute_url);
+    const usable = usableBoardJobs(json, entry);
     const boardSlug = new URL(apiUrl).pathname.match(/^\/v1\/boards\/([^/]+)\/jobs\/?$/)?.[1] || '';
 
     if (!bodiesInline) {
@@ -328,7 +330,7 @@ export default {
         // visa, country eligibility) cannot judge these postings. Say so.
         if (!probing) console.warn(`[greenhouse] ${entry.name}: board too large for content=true; read without descriptions, so description-based filters (content_filter, visa, country eligibility) cannot judge these postings.${fetchDetails ? '' : ' Set greenhouse.fetchDetails: true on this entry to fetch bodies for title-matched postings.'}`);
       } else {
-        const wanted = usable.filter(/** @param {any} j */ j => j.id != null && titleWanted(j.title || ''));
+        const wanted = usable.filter(/** @param {any} j */ j => j.id != null && titleWanted(j.title));
         const candidates = wanted.slice(0, detailLimit);
         let attempted = 0;
         let filled = 0;
@@ -400,7 +402,7 @@ export default {
       const locations = [...new Set(places)];
       const description = contentToText(j.content);
       return {
-        title: j.title || '',
+        title: j.title,
         url: j.absolute_url,
         company: entry.name,
         listingIdentity: boardSlug && (typeof j.id === 'string' || (typeof j.id === 'number' && Number.isSafeInteger(j.id)))

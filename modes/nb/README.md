@@ -32,7 +32,7 @@ language:
 
 Søker du parallelt i flere markeder, kan `modes_dir` være en liste (f.eks. `[modes/nb, modes/da]`); den første er primærmarkedet. Se "Multiple simultaneous target markets" i `modes/_markets.md`.
 
-Minn Claude på det i første sesjon ("Se i `profile.yml`, jeg har konfigurert `language.modes_dir`"). Claude bruker da de norske modene automatisk.
+career-ops-ruteren leser `language.modes_dir` fra `config/profile.yml` i hver sesjon og laster modene fra `modes/nb/` selv. Du trenger ikke minne agenten på det.
 
 ## Hvilke modes er oversatt?
 

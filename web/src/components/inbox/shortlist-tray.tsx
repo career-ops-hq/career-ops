@@ -16,6 +16,8 @@ export type ShortItem = { url: string; company: string; role: string };
 // shown BEFORE the click and gated behind an explicit confirm (never spend by surprise).
 export function ShortlistTray({
   items,
+  scoreCount,
+  reviewCount,
   sections,
   onSectionsChange,
   estimate,
@@ -25,6 +27,8 @@ export function ShortlistTray({
   onScore,
 }: {
   items: ShortItem[];
+  scoreCount: number;
+  reviewCount: number;
   sections: string[];
   onSectionsChange: (next: string[]) => void;
   estimate: { tokens?: number; usd?: number };
@@ -37,14 +41,14 @@ export function ShortlistTray({
   const [confirming, setConfirming] = useState(false);
   if (items.length === 0) return null;
 
-  const n = items.length;
+  const canScore = scoreCount > 0;
   const costText = formatRunCostEstimate(estimate, "No estimate for this selection yet");
 
   return (
     <div className="fixed inset-x-0 bottom-0 z-30 sm:bottom-4">
       <div className="mx-auto max-w-3xl sm:px-6">
         <div className="border-t border-border bg-surface shadow-lg shadow-black/10 sm:rounded-2xl sm:border">
-          {confirming && (
+          {canScore && confirming && (
             <div className="max-h-[55vh] overflow-y-auto border-b border-border px-3 py-3 sm:px-4">
               <EvaluationOptions sections={sections} onChange={onSectionsChange} />
             </div>
@@ -79,7 +83,7 @@ export function ShortlistTray({
               className="inline-flex items-center gap-1.5 text-sm font-medium max-sm:min-h-[44px]"
             >
               <ChevronDown className={cn("size-4 text-muted transition-transform", open && "rotate-180")} />
-              Shortlist <span className="tabular-nums text-brand-text">({n})</span>
+              Shortlist <span className="tabular-nums text-brand-text">({items.length})</span>
             </button>
 
             {open && (
@@ -89,27 +93,35 @@ export function ShortlistTray({
             )}
 
             <div className="ml-auto flex items-center gap-2">
-              {!confirming ? (
+              {canScore && (!confirming ? (
                 <button
                   type="button"
                   onClick={() => setConfirming(true)}
                   className="inline-flex items-center gap-2 rounded-full bg-brand px-4 py-2 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200 max-sm:min-h-[44px]"
                 >
                   <Sparkles className="size-4" />
-                  <span>Score {n}</span>
+                  <span>Score {scoreCount}</span>
                   <span className="hidden text-xs font-normal text-brand-foreground/80 sm:inline">· {costText}</span>
                 </button>
               ) : (
-                <ConfirmScore n={n} costText={costText} hasCli={hasCli} onCancel={() => setConfirming(false)} onConfirm={() => { setConfirming(false); onScore(); }} />
-              )}
+                <ConfirmScore n={scoreCount} costText={costText} hasCli={hasCli} onCancel={() => setConfirming(false)} onConfirm={() => { setConfirming(false); onScore(); }} />
+              ))}
             </div>
           </div>
+          {reviewCount > 0 && (
+            <p role="status" className="px-3 pb-2 text-xs text-muted sm:px-4">
+              {reviewCount} {reviewCount === 1 ? "posting needs" : "postings need"} review. Open the stopped evaluations from the inbox.
+            </p>
+          )}
+          {!canScore && reviewCount === 0 && (
+            <p className="px-3 pb-2 text-xs text-muted sm:px-4">No shortlist postings are ready to score.</p>
+          )}
 
           {/* cost line — always visible on mobile (where it doesn't fit in the button) */}
-          <div className="flex items-center gap-2 border-t border-border/60 px-3 py-1.5 text-[11px] text-muted sm:hidden">
+          {canScore && <div className="flex items-center gap-2 border-t border-border/60 px-3 py-1.5 text-[11px] text-muted sm:hidden">
             <CostBadge kind="spend" size="xs" />
             <span>{costText} — the only step that spends</span>
-          </div>
+          </div>}
         </div>
       </div>
     </div>

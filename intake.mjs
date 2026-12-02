@@ -67,7 +67,7 @@ const SNAPSHOT_DIR = join(dirname(STATE_FILE), 'intake-snapshots');
 
 // The four intake folders from the issue spec. Files directly under
 // documents/ are picked up too — the folders are guidance, not a gate.
-export const INTAKE_FOLDERS = ['cv', 'linkedin', 'diplomas', 'references'];
+export const INTAKE_FOLDERS = ['cv', 'linkedin', 'diplomas', 'references', 'ai-export'];
 
 // Extraction ladder for PDFs, in preference order. v1 has a single rung;
 // an OCR rung for scanned PDFs is an explicit later opt-in (see #1723

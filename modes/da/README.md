@@ -33,7 +33,7 @@ language:
   modes_dir: modes/da
 ```
 
-Mind Claude om det i din første session ("Kig i `profile.yml`, jeg har konfigureret `language.modes_dir`"). Claude bruger så automatisk de danske modes.
+career-ops-routeren læser `language.modes_dir` fra `config/profile.yml` i hver session og indlæser selv modes fra `modes/da/`. Du behøver ikke minde agenten om det.
 
 ## Hvilke modes er oversat?
 

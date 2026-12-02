@@ -17,15 +17,19 @@ function localParts(epochMs, timezone) {
   return { year: values.year, month: values.month, day: values.day, hour: values.hour, minute: values.minute, second: values.second };
 }
 
+function wallAsUtc(parts) {
+  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+}
+
 function localToEpochMs(parts, timezone) {
-  const wall = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
-  let guess = wall;
-  for (let i = 0; i < 3; i += 1) {
-    const observed = localParts(guess, timezone);
-    const observedWall = Date.UTC(observed.year, observed.month - 1, observed.day, observed.hour, observed.minute, observed.second);
-    guess += wall - observedWall;
-  }
-  return guess;
+  const wall = wallAsUtc(parts);
+  const offsetAt = (instant) => wallAsUtc(localParts(instant, timezone)) - instant;
+  const offsets = new Set([-86_400_000, 0, 86_400_000].map(delta => offsetAt(wall + delta)));
+  const candidates = [...offsets].map(offset => wall - offset);
+  const matches = candidates.filter(instant => instant + offsetAt(instant) === wall);
+  // Use the first occurrence in an overlap. In a gap, the earlier offset
+  // yields the later instant and shifts the local target forward by the gap.
+  return matches.length ? Math.min(...matches) : Math.max(...candidates);
 }
 
 function nextDailyRun(first, every, timezone, nowMs) {
@@ -35,8 +39,8 @@ function nextDailyRun(first, every, timezone, nowMs) {
     // during a fall-back overlap can select the other occurrence.
     if (first > nowMs) return new Date(first).toISOString();
     const current = localParts(nowMs, timezone);
-    const anchor = Date.UTC(start.year, start.month - 1, start.day, start.hour, start.minute, start.second);
-    const localNow = Date.UTC(current.year, current.month - 1, current.day, current.hour, current.minute, current.second);
+    const anchor = wallAsUtc(start);
+    const localNow = wallAsUtc(current);
     const period = Number(every) * 86_400_000;
     let steps = Math.max(0, Math.floor((localNow - anchor) / period));
     for (;;) {

@@ -76,13 +76,13 @@ Before Block A or any tracker, report, or CV write, if the JD suggests an agency
 
 ## GitHub evidence freshness
 
-GitHub work reaches `cv.md` and `article-digest.md` only when the user runs `expand`, whose optional GitHub evidence step writes `output/github-evidence-{date}.json`. After the gates above and before Block A, run this once:
+GitHub work reaches `cv.md` and `article-digest.md` only when the user runs `expand`, whose optional GitHub evidence step writes `output/diagnostics/github-evidence-{date}.json`. After the gates above and before Block A, run this once:
 
 ```bash
 node evidence-freshness.mjs
 ```
 
-It is read-only, always exits 0, and prints JSON: the last scan date (`lastScan`, `null` when none), `daysSince`, `newMergedPrs` (PRs the user authored and merged since that scan in repos they do not own), `stale` and `reason`. Its one metadata-only `gh search prs` call runs through the user's existing `gh auth`; it is not a WebSearch query and does not count against the **Bounded Research Budget** below. The check is opt-in: unless `config/profile.yml` → `evidence_freshness.enabled` is `true`, it prints status `disabled` and makes no call. Thresholds live in the same block (stale at 5 merged PRs or after 30 days by default, or with no scan on record once there is a merged PR to find).
+A batch worker does not run it: it reads the runner's result (`batch/batch-prompt.md` → Step 1.7). It is read-only, always exits 0, and prints JSON: the last scan date (`lastScan`, `null` when none), `daysSince`, `newMergedPrs` (PRs the user authored and merged since that scan in repos they do not own), `stale` and `reason`. Its one metadata-only `gh search prs` call runs through the user's existing `gh auth`; it is not a WebSearch query and does not count against the **Bounded Research Budget** below. The check is opt-in: unless `config/profile.yml` → `evidence_freshness.enabled` is `true`, it prints status `disabled` and makes no call. Thresholds live in the same block (stale at 5 merged PRs or after 30 days by default, or with no scan on record once there is a merged PR to find).
 
 - **`"stale": true`** → translate its `notice` (the script prints it in English) into `language.output` and make it the first line of the reply, followed by a localized equivalent of "Run `expand`, then re-evaluate?" in `language.output`, and continue the evaluation without waiting. In an unattended run, do not ask.
 - **Anything else** (`stale: false`, including the statuses `no-github`, `gh-unavailable`, `gh-query-failed` and `disabled`) → say nothing and continue.
