@@ -880,23 +880,55 @@ const CADENCE_PREFIX_TAIL_RE = /^[\s:=-]*(?:(?:(?!(?:and|or|plus|with)\b)[\p{L}\
 // A condition of the pay itself ("depending on experience", "commensurate
 // with seniority"), not a separate clause.
 const SALARY_CONDITION_RE = /^(?:(?:depending|based)\s+on\b|commensurate\s+with\b)/i;
-// A benefit added on top of a fully stated rate ("per month plus benefits").
-const BENEFIT_ADDITION_RE = /^(?:plus|and|with)\s+(?:[\p{L}\p{M}-]+\s+){0,2}(?:benefits?|perks?|insurance|bonus|allowances?)\b/iu;
-
 // What may follow a cadence marker and still leave it owning the figure it
-// sits next to: nothing, a pay-only qualifier ("a month before tax"), a
-// salary condition ("per month depending on experience"), a benefit added on
-// top ("per month plus benefits"), or a comma-led qualifier or condition
-// ("per month, depending on locale"). Anything else is prose the cadence
-// belongs to ("a month of paid leave", "a month, paid leave").
+// sits next to. The tail is tokenized once, left to right: delimiters (",",
+// ";"), conjunctions, pay qualifiers ("a month before tax"), salary
+// conditions ("per month depending on experience") and benefit additions
+// ("per month plus benefits"). An addition keeps its own cadence: in "plus
+// a monthly bonus" the "monthly" is a modifier of the bonus, not a rate.
+// Anything else is prose the cadence belongs to ("a month of paid leave",
+// "a month, paid leave").
+const TAIL_TOKEN_RE = new RegExp([
+  String.raw`\s*(?<delim>[,;])\s*`,
+  String.raw`\s*(?<add>plus|with)\s+`,
+  String.raw`\s*(?<conj>and|or)\s+`,
+  String.raw`(?<qual>(?:before|after)\s+(?:tax(?:es)?|deductions)|(?:pre|post)-?tax|gross|net|taxable|in\s+total|in\s+(?:arrears|advance|full)|on\s+average|paid|approx\.?|approximately)\b\s*`,
+  String.raw`(?<cond>(?:depending|based)\s+on\b|commensurate\s+with\b)\s*`,
+  String.raw`(?<noun>benefits?|perks?|insurance|bonus|allowances?)\b\s*`,
+  String.raw`(?<word>[^\s,;]+)\s*`,
+].join('|'), 'giu');
+
 function payOnlyCadenceTail(rest) {
-  const tail = rest.trim();
-  if (tail === '' || PAY_QUALIFIER_ONLY_RE.test(tail) || SALARY_CONDITION_RE.test(tail) || BENEFIT_ADDITION_RE.test(tail)) return true;
-  if (!/^[,;]/.test(tail)) return false;
-  // A delimiter alone does not bless what follows; the note itself must be a
-  // qualifier or a condition of the pay.
-  const note = tail.replace(/^[,;\s]+/, '');
-  return PAY_QUALIFIER_ONLY_RE.test(note) || SALARY_CONDITION_RE.test(note) || BENEFIT_ADDITION_RE.test(note);
+  const tail = rest.trim().replace(/[.!?]+$/, '').trim();
+  if (tail === '' || PAY_QUALIFIER_ONLY_RE.test(tail)) return true;
+  // START: a qualifier, a condition or a conjunction-led addition;
+  // AFTER_DELIM: the same behind a delimiter; AFTER_CONJ: a benefit noun
+  // within two modifier words; IN_CONDITION / IN_ADDITION: the rest of that
+  // item, separators excepted. Anything unparsed is prose.
+  let state = 'START';
+  let modifiers = 0;
+  let pos = 0;
+  for (const m of tail.matchAll(TAIL_TOKEN_RE)) {
+    if (m.index !== pos) return false;
+    pos = m.index + m[0].length;
+    const kind = m.groups.delim ? 'delim' : m.groups.add ? 'add' : m.groups.conj ? 'conj'
+      : m.groups.qual ? 'qual' : m.groups.cond ? 'cond' : m.groups.noun ? 'noun' : 'word';
+    if (state === 'IN_CONDITION') {
+      if (kind === 'delim') state = 'AFTER_DELIM';
+    } else if (state === 'IN_ADDITION') {
+      if (kind === 'delim') state = 'AFTER_DELIM';
+      else if (kind === 'add' || kind === 'conj') { state = 'AFTER_CONJ'; modifiers = 0; }
+    } else if (state === 'AFTER_CONJ') {
+      if (kind === 'noun') state = 'IN_ADDITION';
+      else if (kind === 'word' && (modifiers += 1) <= 2) continue;
+      else return false;
+    } else if (kind === 'qual') state = 'START';
+    else if (kind === 'cond') state = 'IN_CONDITION';
+    else if (kind === 'delim') state = 'AFTER_DELIM';
+    else if (kind === 'add' || kind === 'conj') { state = 'AFTER_CONJ'; modifiers = 0; }
+    else return false;
+  }
+  return pos === tail.length && (state === 'START' || state === 'IN_CONDITION' || state === 'IN_ADDITION');
 }
 
 function nonAnnualFigureLookup(text, matches) {
@@ -987,6 +1019,18 @@ function nonAnnualFigureLookup(text, matches) {
       event.offset = context.parentOffset;
       event.offsetEnd = context.parentOffset + 1;
       context.parent.events.push(event);
+    } else if (context.parent && context.closed && context.events.length > 1
+      && context.events.every((item) => item.type === 'cadence')
+      && event.explicitRate && !newPayHead
+      && !context.surface.slice(0, event.offset).trim()
+      && payOnlyCadenceTail(context.surface.slice(event.offsetEnd))) {
+      // A wrapper of cadence-only events whose tail tokenizes away belongs
+      // to the parent figure: "(per month, plus a monthly bonus)" keeps the
+      // salary monthly; the addition's own cadence is part of its tail.
+      context.events.length = 0;
+      event.offset = context.parentOffset;
+      event.offsetEnd = context.parentOffset + 1;
+      context.parent.events.push(event);
     } else if (context.parent && context.closed) {
       context.events.sort((a, b) => a.offset - b.offset);
       const target = context.events.find((item) => item.type === 'figure');
@@ -1063,13 +1107,13 @@ function nonAnnualFigureLookup(text, matches) {
         // leave") is prose, not the figure's rate, however it is spelled.
         // Pay qualifiers, salary conditions and comma-led notes still belong
         // to the rate (payOnlyCadenceTail owns that vocabulary).
-        // Validate a complete benefit addition before an internal cadence
-        // marker splits it: "per month plus a monthly bonus" keeps "per
-        // month" as the salary cadence; the bonus cadence stays separate.
-        const addition = surface.slice(marker.offsetEnd, next?.offset ?? surface.length)
-          .trim().replace(/[.!?]+$/, '').replace(/^[,;\s]+/, '');
+        // The tokenizer also reads the complete tail, so an internal cadence
+        // marker cannot split a benefit addition: "per month plus a monthly
+        // bonus" keeps "per month" as the salary cadence; the bonus cadence
+        // stays separate.
+        const wholeTail = surface.slice(marker.offsetEnd, next?.offset ?? surface.length);
         if (owner === previous && /[\p{L}\p{M}]/u.test(continuation) && !payOnlyCadenceTail(continuation)
-          && !BENEFIT_ADDITION_RE.test(addition)
+          && !payOnlyCadenceTail(wholeTail)
           && (conjunction || (comma && !CADENCE_PREFIX_TAIL_RE.test(continuation)))) continue;
         const distance = marker.offset < owner.offset ? owner.offset - marker.offsetEnd : marker.offset - owner.offsetEnd;
         if (owner.cadenceDistance === undefined || distance < owner.cadenceDistance) {
