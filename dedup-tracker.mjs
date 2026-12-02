@@ -619,7 +619,7 @@ for (const [company, companyEntries] of groups) {
         const promoted = stripStatusDecoration(bestStatus);
         const parts = lines[lineIdx].split('|').map(s => s.trim());
         parts[COLMAP.status] = promoted;
-        lines[lineIdx] = rebuildRow(parts);
+        lines[lineIdx] = rebuildRow(parts) + (lines[lineIdx].endsWith('\r') ? '\r' : '');
         const donorNum = cluster.find(e => e.status === bestStatus)?.num;
         console.log(`  📝 #${keeper.num}: status promoted to "${promoted}" (from #${donorNum})`);
         promotions.push({ keeper, from: keeper.status, to: promoted, donorNum });
@@ -665,7 +665,7 @@ for (const [company, companyEntries] of groups) {
       if (lineIdx !== undefined) {
         const parts = lines[lineIdx].split('|').map(s => s.trim());
         parts[COLMAP.notes] = mergedNotes;
-        lines[lineIdx] = rebuildRow(parts);
+        lines[lineIdx] = rebuildRow(parts) + (lines[lineIdx].endsWith('\r') ? '\r' : '');
         keeper.notes = mergedNotes;
         console.log(`  📝 #${keeper.num}: notes merged`);
       }
@@ -683,7 +683,7 @@ for (const [company, companyEntries] of groups) {
       if (donor) {
         const parts = lines[keeper.lineIdx].split('|').map(s => s.trim());
         parts[COLMAP.url] = lines[donor.lineIdx].split('|').map(s => s.trim())[COLMAP.url];
-        lines[keeper.lineIdx] = rebuildRow(parts);
+        lines[keeper.lineIdx] = rebuildRow(parts) + (lines[keeper.lineIdx].endsWith('\r') ? '\r' : '');
         keeper.url = donor.url;
         console.log(`  🔗 #${keeper.num}: posting URL kept from #${donor.num}`);
       }
