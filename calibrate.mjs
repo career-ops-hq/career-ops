@@ -478,6 +478,7 @@ function selfTest() {
 // it, importing this module to unit-test its exports would run the whole CLI
 // against the real tracker inside the test process.
 import { isMainModule } from './lib/is-main-module.mjs';
+import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 
 // Derived from the flags this file actually accepts, so `--help` cannot
 // describe an option that does not exist.
@@ -500,9 +501,13 @@ if (isMainModule(import.meta.url)) {
   const argv = process.argv.slice(2);
   if (argv.includes('--self-test')) selfTest();
 
-  const minFlagIdx = argv.indexOf('--min-band-n');
-  const minBandN = minFlagIdx !== -1 ? parseInt(argv[minFlagIdx + 1], 10) : 5;
-  if (!Number.isInteger(minBandN) || minBandN < 1) {
+  // indexOf() cannot see `--min-band-n=3`, which ran on the default floor of 5,
+  // and parseInt read `2.5` as 2 and `3abc` as 3, each at exit 0. The value has
+  // to be a whole number of at least 1, in either flag spelling.
+  const minBandRaw = hasFlag(argv, '--min-band-n') ? (flagValue(argv, '--min-band-n') ?? '') : undefined;
+  const minBandText = minBandRaw === undefined ? '' : minBandRaw.trim();
+  const minBandN = minBandRaw === undefined ? 5 : (/^[1-9]\d*$/.test(minBandText) ? Number(minBandText) : NaN);
+  if (!Number.isSafeInteger(minBandN) || minBandN < 1) {
     console.error('--min-band-n must be a positive integer');
     process.exit(2);
   }
