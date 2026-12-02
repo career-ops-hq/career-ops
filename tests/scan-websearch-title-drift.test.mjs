@@ -32,6 +32,19 @@ for (const [label, actual, expected] of [
   else fail('a LinkedIn bare-id URL matches a recorded slug-URL title skip');
 }
 
+// Widening title_filter hands a rejected posting back: the pin lasts only while the
+// filter still rejects the title that was recorded.
+{
+  const titles = new Map([[url, 'Job at Sample Co']]);
+  const skips = new Set([url]);
+  const reject = () => 'reject';
+  const match = () => 'match';
+  if (isWebsearchTitleSkip(url, 'websearch-api', skips, reject, titles)) pass('an unchanged filter keeps the WebSearch title skip');
+  else fail('an unchanged filter keeps the WebSearch title skip');
+  if (!isWebsearchTitleSkip(url, 'websearch-api', skips, match, titles)) pass('a filter that now matches the recorded title releases the skip');
+  else fail('a filter that now matches the recorded title releases the skip');
+}
+
 // A native skipped_title row for the same URL must not stop a WebSearch
 // rejection from being recorded, or the URL never joins the WebSearch skip set.
 {
