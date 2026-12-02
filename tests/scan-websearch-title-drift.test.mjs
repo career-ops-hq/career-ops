@@ -21,6 +21,17 @@ for (const [label, actual, expected] of [
   if (actual === expected) pass(label); else fail(label);
 }
 
+// A LinkedIn slug URL and its bare-id URL are one posting (seenJobKey), so a
+// rejection recorded under one spelling must also stop the other.
+{
+  const slug = 'https://www.linkedin.com/jobs/view/platform-director-at-acme-4123456789';
+  const bare = 'https://www.linkedin.com/jobs/view/4123456789';
+  const row = [slug, '2026-11-04', 'websearch-api', 'Platform Director', 'Acme', 'skipped_title'].join('\t');
+  const linkedinSkips = collectWebsearchTitleSkips(row);
+  if (isWebsearchTitleSkip(bare, 'websearch-api', linkedinSkips)) pass('a LinkedIn bare-id URL matches a recorded slug-URL title skip');
+  else fail('a LinkedIn bare-id URL matches a recorded slug-URL title skip');
+}
+
 // A native skipped_title row for the same URL must not stop a WebSearch
 // rejection from being recorded, or the URL never joins the WebSearch skip set.
 {
