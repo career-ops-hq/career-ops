@@ -266,11 +266,15 @@ export function compensationPeriod(raw) {
   const zh = value.normalize('NFKC');
   if (ZH_ANNUAL_RE.test(zh) || /\d\s*薪/.test(zh)) return 'annual';
   if (ZH_MONTHLY_RE.test(zh)) return 'monthly';
-  if (/(?:\/\s*(?:year|yr)\b|\bper\s+(?:year|annum)\b|\ba\s+(?:year|yr)\b|\bp\.\s*a\.?(?![a-z])|\bannual(?:ly)?\b|\byearly\b)/i.test(value)) return 'annual';
+  if (/(?:\/\s*(?:year|yr)\b|\bper\s+(?:year|annum)\b|\bannual(?:ly)?\b|\byearly\b)/i.test(value)) return 'annual';
   if (/(?:\/\s*(?:month|mo)\b|\bper\s+month\b|\bmonthly\b)/i.test(value)) return 'monthly';
   if (/(?:\/\s*(?:week|wk)\b|\bper\s+week\b|\bweekly\b)/i.test(value)) return 'weekly';
   if (/(?:\/\s*day\b|\bper\s+day\b|\bdaily\b)/i.test(value)) return 'daily';
   if (/(?:\/\s*(?:hour|hr)\b|\bper\s+hour\b|\bhourly\b)/i.test(value)) return 'hourly';
+  // Weak annual hints, checked only after every explicit pay period: "a year"
+  // and "p.a." also appear in review-timing prose ("reviewed twice a year"),
+  // which must never reclassify a monthly or hourly figure as annual pay.
+  if (/\ba\s+(?:year|yr)\b|\bp\.\s*a\.?(?![a-z])/i.test(value)) return 'annual';
   return null;
 }
 
