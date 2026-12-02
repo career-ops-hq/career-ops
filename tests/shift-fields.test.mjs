@@ -289,3 +289,10 @@ test('a 12-hour time with minutes past 59 is not a time', () => {
   assert.equal(parseShiftFields('Hours: 7:30am-3pm').shift_start, '07:30');
   assert.equal(parseShiftFields('Hours: 13pm-3pm').shift_start, null);
 });
+
+test('shift_raw keeps the matched schedule when its line is long', () => {
+  const r = parseShiftFields(`${'Intro words. '.repeat(40)}Night shift required.`);
+  assert.equal(r.shift_class, 'night');
+  assert.match(r.shift_raw, /Night shift required/);
+  assert.ok(r.shift_raw.length <= 200);
+});
