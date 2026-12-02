@@ -9,7 +9,7 @@ try {
   const mod = await import(pathToFileURL(join(ROOT, 'providers/empfehlungsbund.mjs')).href);
   const { resolveProvider } = await import(pathToFileURL(join(ROOT, 'providers/_registry.mjs')).href);
   const provider = mod.default;
-  const { resolveSearchUrl, parseJobCards, parseApplyCardLink } = mod;
+  const { resolveSearchUrl, parseJobCards, parseApplyCardLink, clean } = mod;
 
   if (provider.id === 'empfehlungsbund') pass('empfehlungsbund.id is "empfehlungsbund"');
   else fail(`empfehlungsbund.id is ${JSON.stringify(provider.id)}`);
@@ -124,14 +124,22 @@ try {
   const noPartnerHtml = '<div id="search_btn"></div><div class="job-element bg-white">'
     + '<h3><a class="stretched-link" href="/jobs/303010/unknown-employer">Support Engineer</a></h3>'
     + '<div class="text-muted small">Remote</div></div>';
-  const noPartnerJobs = await provider.fetch(
+  if (parseJobCards(noPartnerHtml, 'https://en.empfehlungsbund.de').length === 0) {
+    pass('parseJobCards() drops a card that does not expose an employer');
+  } else {
+    fail('parseJobCards() must drop cards without an employer');
+  }
+  const mixedPartnerJobs = await provider.fetch(
     { name: 'Empfehlungsbund', max_pages: 1 },
-    { fetchText: async () => noPartnerHtml },
+    {
+      sleep: async () => {},
+      fetchText: async (url) => (url.includes('/jobs/search') ? noPartnerHtml + card('303011', 'Valid Co', 'QA Engineer', 'Berlin') : '<html></html>'),
+    },
   );
-  if (noPartnerJobs.length === 0) {
+  if (mixedPartnerJobs.length === 1 && mixedPartnerJobs[0].company === 'Valid Co') {
     pass('fetch() drops a card that does not expose an employer');
   } else {
-    fail(`fetch() must drop cards without an employer: ${JSON.stringify(noPartnerJobs)}`);
+    fail(`fetch() must drop cards without an employer: ${JSON.stringify(mixedPartnerJobs)}`);
   }
 
   // Default pagination traverses beyond 3 pages until results end.
@@ -237,7 +245,9 @@ try {
         if (url.includes('/jobs/303008/')) {
           return applyPage('{&quot;link&quot;:&quot;https://careers.mgm.example/jobs/303008&quot;}');
         }
-        throw new Error('detail fetch failed');
+        const err = new Error('HTTP 404 Not Found');
+        err.status = 404;
+        throw err;
       },
     },
   );
@@ -256,26 +266,139 @@ try {
     fail(`fetch() detailEvents = ${JSON.stringify(detailEvents)}`);
   }
 
-  // Abort/timeout errors from detail fetches propagate instead of falling back.
+  // Per-request timeout (timedOut: true / TimeoutError) falls back to Empfehlungsbund URL;
+  // scan-level cancellation (ctx.signal.aborted / non-timeout AbortError) rethrows.
+  const timedOutErr = new Error('request timed out');
+  timedOutErr.name = 'AbortError';
+  timedOutErr.timedOut = true;
+  const timeoutFallbackJobs = await provider.fetch(
+    { name: 'Empfehlungsbund', max_pages: 1 },
+    {
+      sleep: async () => {},
+      fetchText: async (url) => {
+        if (url.includes('/jobs/search')) return card('303011', 'Co GmbH', 'Role', 'Berlin');
+        throw timedOutErr;
+      },
+    },
+  );
+  if (timeoutFallbackJobs.length === 1 && timeoutFallbackJobs[0].url === 'https://en.empfehlungsbund.de/jobs/303011/role') {
+    pass('fetch() falls back to Empfehlungsbund URL when a detail fetch times out');
+  } else {
+    fail(`fetch() timeout fallback = ${JSON.stringify(timeoutFallbackJobs)}`);
+  }
+
   let abortThrew = false;
   try {
-    const abortErr = new Error('aborted');
-    abortErr.name = 'AbortError';
+    const cancelErr = new Error('scan cancelled');
+    cancelErr.name = 'AbortError';
     await provider.fetch(
       { name: 'Empfehlungsbund', max_pages: 1 },
       {
+        signal: { aborted: true },
         sleep: async () => {},
         fetchText: async (url) => {
           if (url.includes('/jobs/search')) return card('303011', 'Co GmbH', 'Role', 'Berlin');
-          throw abortErr;
+          throw cancelErr;
         },
       },
     );
   } catch (err) {
     abortThrew = err?.name === 'AbortError';
   }
-  if (abortThrew) pass('fetch() rethrows AbortError from detail fetch instead of falling back');
-  else fail('fetch() should rethrow AbortError from detail fetch');
+  if (abortThrew) pass('fetch() rethrows cancellation AbortError from detail fetch instead of falling back');
+  else fail('fetch() should rethrow cancellation AbortError from detail fetch');
+
+  // 5xx retry via fetchTextWithRetry on list and detail fetches.
+  let listAttempts = 0;
+  let detailAttempts = 0;
+  const retryJobs = await provider.fetch(
+    { name: 'Empfehlungsbund', max_pages: 1 },
+    {
+      sleep: async () => {},
+      fetchText: async (url) => {
+        if (url.includes('/jobs/search')) {
+          listAttempts++;
+          if (listAttempts === 1) {
+            const err = new Error('HTTP 503 Service Unavailable');
+            err.status = 503;
+            throw err;
+          }
+          return card('303012', 'Retry GmbH', 'SRE', 'Berlin');
+        }
+        detailAttempts++;
+        if (detailAttempts === 1) {
+          const err = new Error('HTTP 502 Bad Gateway');
+          err.status = 502;
+          throw err;
+        }
+        return applyPage('{&quot;link&quot;:&quot;https://careers.retry.example/jobs/303012&quot;}');
+      },
+    },
+  );
+  if (listAttempts === 2 && detailAttempts === 2 && retryJobs[0]?.url === 'https://careers.retry.example/jobs/303012') {
+    pass('fetch() retries 5xx errors on both list and detail requests via fetchTextWithRetry');
+  } else {
+    fail(`fetch() retry listAttempts=${listAttempts}, detailAttempts=${detailAttempts}, jobs=${JSON.stringify(retryJobs)}`);
+  }
+
+  // Sleep runs before list pages after page 1, not before page 1.
+  const pageEvents = [];
+  let pageSeq = 0;
+  await provider.fetch(
+    { name: 'Empfehlungsbund', max_pages: 2 },
+    {
+      maxPages: 2,
+      sleep: async (ms) => { pageEvents.push(`sleep:${ms}`); },
+      fetchText: async (url) => {
+        pageSeq++;
+        pageEvents.push(`list:${new URL(url).searchParams.get('page')}`);
+        return card(String(700000 + pageSeq), 'Pace GmbH', `Role ${pageSeq}`, 'Berlin');
+      },
+    },
+  );
+  if (pageEvents[0] === 'list:1' && pageEvents[1] === 'sleep:150' && pageEvents[2] === 'list:2' && pageEvents.length === 3) {
+    pass('fetch() sleeps 150ms before list pages after page 1 and not before page 1');
+  } else {
+    fail(`fetch() pageEvents = ${JSON.stringify(pageEvents)}`);
+  }
+
+  // Hard-cap warning wording when maxPages >= MAX_PAGES_CAP (100).
+  const origErrHard = console.error;
+  const hardErrors = [];
+  console.error = (...args) => hardErrors.push(args.join(' '));
+  try {
+    let hardPage = 0;
+    const hardJobs = await provider.fetch(
+      { name: 'Empfehlungsbund', max_pages: 100 },
+      {
+        sleep: async () => {},
+        fetchText: async (url) => {
+          if (!url.includes('/jobs/search')) return '<html></html>';
+          hardPage++;
+          return card(String(800000 + hardPage), 'Hard Co', `Role ${hardPage}`, 'Berlin');
+        },
+      },
+    );
+    if (hardPage === 100 && hardJobs.truncated?.reason === 'page-cap'
+        && hardErrors.some(line => line.includes('hard page limit reached') && !line.includes('raise max_pages'))) {
+      pass('fetch() logs hard-limit warning without "raise max_pages" when maxPages reaches MAX_PAGES_CAP');
+    } else {
+      fail(`fetch() hard-cap hardPage=${hardPage}, truncated=${JSON.stringify(hardJobs.truncated)}, errors=${JSON.stringify(hardErrors)}`);
+    }
+  } finally {
+    console.error = origErrHard;
+  }
+
+  // Linear-time clean() with many unclosed "<".
+  const unclosedSuffix = '<'.repeat(50_000);
+  const t0 = performance.now();
+  const cleaned = clean(`<span>Engineer</span> ${unclosedSuffix}`);
+  const elapsedMs = performance.now() - t0;
+  if (cleaned === `Engineer ${unclosedSuffix}` && elapsedMs < 500) {
+    pass(`clean() handles 50k unclosed "<" in linear time (${elapsedMs.toFixed(1)}ms)`);
+  } else {
+    fail(`clean() linear-time check failed: len=${cleaned.length}, elapsed=${elapsedMs.toFixed(1)}ms`);
+  }
 
   // Decoy data-href / data-class / x-data-job attributes must not match.
   const decoyHtml = '<div data-class="job-element">'
@@ -340,6 +463,18 @@ try {
   }
   if (malformedThrew) pass('fetch() throws a descriptive error on unrecognized non-empty HTML');
   else fail('fetch() should throw on unrecognized non-empty HTML');
+
+  let linksNoRowsThrew = false;
+  try {
+    await provider.fetch(
+      { name: 'Empfehlungsbund' },
+      { fetchText: async () => '<div id="domain_job_tiles"><a href="/jobs/303099/broken-markup">Job</a></div>' },
+    );
+  } catch (err) {
+    linksNoRowsThrew = /has posting links but 0 parsed cards/i.test(err.message);
+  }
+  if (linksNoRowsThrew) pass('fetch() throws when a recognized search page has posting links but 0 parsed cards');
+  else fail('fetch() should throw when a recognized search page has posting links but 0 parsed cards');
 } catch (err) {
   fail(`empfehlungsbund provider tests crashed: ${err.message}`);
 }

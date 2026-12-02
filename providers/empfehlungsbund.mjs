@@ -1,7 +1,9 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 import { decodeEntities } from './_html-entities.mjs';
-import { sleep } from './_http.mjs';
+import { visibleText } from './_html-to-text.mjs';
+import { currentAbortSignal } from './_connection-scope.mjs';
+import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 // Empfehlungsbund provider — public, server-rendered search pages at
@@ -18,12 +20,10 @@ const SEARCH_PATH = '/jobs/search';
 const DEFAULT_SEARCH_URL = `https://${SOURCE_HOST}${SEARCH_PATH}`;
 const DEFAULT_MAX_PAGES = 100;
 const MAX_PAGES_CAP = 100;
+const INTER_PAGE_DELAY_MS = 150;
 const DETAIL_PACE_MS = 150;
 
-/** @param {string} value */
-function clean(value) {
-  return decodeEntities(value.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
-}
+export const clean = visibleText;
 
 /** @param {string} tag @param {string} name */
 function attribute(tag, name) {
@@ -49,6 +49,7 @@ export function resolveSearchUrl(entry) {
 const JOB_ELEMENT_OPEN_RE = /<div\b(?=[^>]*\sclass=(?:"[^"]*\bjob-element\b[^"]*"|'[^']*\bjob-element\b[^']*'))[^>]*>/gi;
 const DIV_TAG_RE = /<(\/?)div\b[^>]*>/gi;
 const SEARCH_SHELL_RE = /\sid=(?:"(?:search_btn|domain_job_tiles|search_radius)"|'(?:search_btn|domain_job_tiles|search_radius)')/i;
+const POSTING_LINK_RE = /\shref=["']?(?:https:\/\/(?:www|en)\.empfehlungsbund\.de)?\/jobs\/\d+/i;
 
 /**
  * Extract the inner HTML of each balanced `<div class="...job-element...">...</div>`
@@ -168,14 +169,16 @@ async function resolveEmployerUrls(jobs, ctx) {
   for (let i = 0; i < jobs.length; i++) {
     if (i > 0) await sleep(DETAIL_PACE_MS, ctx);
     try {
-      const html = await ctx.fetchText(jobs[i].url, {
+      const html = await fetchTextWithRetry(ctx, jobs[i].url, {
         headers: { accept: 'text/html' },
         redirect: 'error',
       });
       const employerUrl = parseApplyCardLink(html);
       if (employerUrl) jobs[i].url = employerUrl;
     } catch (err) {
-      if (ctx?.signal?.aborted || err?.name === 'AbortError' || err?.name === 'TimeoutError') throw err;
+      if (currentAbortSignal()?.aborted || ctx?.signal?.aborted || (err?.name === 'AbortError' && err?.timedOut !== true)) {
+        throw err;
+      }
     }
   }
 }
@@ -207,17 +210,23 @@ export default {
     let hitCeiling = true;
 
     for (let page = 1; page <= pagesToFetch; page++) {
+      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const url = new URL(resolved);
       url.searchParams.set('page', String(page));
-      const html = await ctx.fetchText(url.href, {
+      const html = await fetchTextWithRetry(ctx, url.href, {
         headers: { accept: 'text/html' },
         redirect: 'error',
       });
       const rows = parseJobCards(html, url.origin);
       if (rows.length === 0) {
         const isBlank = typeof html !== 'string' || !html.trim();
-        if (!isBlank && !isRecognizedSearchPage(html)) {
-          throw new Error(`empfehlungsbund: unrecognized search page response on page ${page} for ${entry.name}`);
+        if (!isBlank) {
+          if (!isRecognizedSearchPage(html)) {
+            throw new Error(`empfehlungsbund: unrecognized search page response on page ${page} for ${entry.name}`);
+          }
+          if (POSTING_LINK_RE.test(html)) {
+            throw new Error(`empfehlungsbund: page ${page} for ${entry.name} has posting links but 0 parsed cards — markup may have changed`);
+          }
         }
         hitCeiling = false;
         break;
@@ -246,7 +255,10 @@ export default {
     }
 
     if (hitCeiling && !(ctxCap <= maxPages)) {
-      console.error(`⚠️  empfehlungsbund: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length} jobs) — raise max_pages on this entry for more`);
+      const advice = maxPages >= MAX_PAGES_CAP
+        ? 'hard page limit reached'
+        : 'raise max_pages on this entry for more';
+      console.error(`⚠️  empfehlungsbund: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length} jobs) — ${advice}`);
       markTruncated(jobs, 'page-cap', { fetched: jobs.length });
     }
     return jobs;
