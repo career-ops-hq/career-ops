@@ -857,7 +857,7 @@ Notes:
 | Rate-limit error in a 200 body, retried through the shared helper | `providers/join.mjs` (`rateLimitAware`) |
 | Empty board vs a broken selector, told apart | `providers/ashby.mjs` (array shape), `providers/itviec.mjs` (regex scraper) |
 | Wildcard-tenant host allowlisting (anchored, not a `Set`) | `providers/bamboohr.mjs`, `providers/workday.mjs` |
-| RSS parsed in-process | `providers/larajobs.mjs` |
+| RSS parsed in-process | `providers/nodesk.mjs` |
 | `job.url` from a host-controlled `id` / `slug` via `safeEncodeURIComponent` | `providers/phenom.mjs`, `providers/bamboohr.mjs` |
 | Retry/backoff via the shared helper, default policy | `providers/a16z-speedrun-talent.mjs`, `providers/getro.mjs` |
 | Retry/backoff via the shared helper, policy override | `providers/workday.mjs`, `providers/oraclecloud.mjs` |
