@@ -29,3 +29,12 @@ test('abbreviated period forms ("per hr", "per mo", "per wk") are not annual', (
     assert.deepEqual(extractJdComp(text).annual, [], text);
   }
 });
+
+test('a monthly rate followed by a pay qualifier is not annual', () => {
+  for (const text of ['€60,000, a month before tax', '$5,000, monthly, before tax', '€5,000, a month gross']) {
+    assert.deepEqual(extractJdComp(text).annual, [], text);
+  }
+  // A cadence that describes some other item still leaves the salary annual.
+  assert.equal(extractJdComp('$100,000, plus a monthly stipend').annual.length, 1);
+  assert.equal(extractJdComp('€60,000 a year, before tax').annual.length, 1);
+});
