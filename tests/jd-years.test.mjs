@@ -40,6 +40,11 @@ const PARSE_CASES = [
   // Review regressions: a labelled range, an abbreviation stop, a trailing
   // preferred cue after a spelled-out figure, and a word-number preferred clause
   ['Years of experience: 3-5 years', 'stated', 3, true, '3-5'],
+  // A labelled value that ends the sentence, is spelled out, or is followed by words
+  ['Years of experience: 5.', 'stated', 5, true, '5+'],
+  ['Years of experience: five', 'stated', 5, true, '5+'],
+  ['Required. Years of experience: 3-5.', 'stated', 3, true, '3-5'],
+  ['Years of experience: 5 or more', 'stated', 5, true, '5+'],
   ['Preferred: approx. 3 years of experience', 'preferred-only', null, false, 'pref 3+'],
   ['Minimum of five (5) years of experience preferred', 'preferred-only', null, false, 'pref 5+'],
   ['Five years of experience, two years preferred', 'stated', 5, true, '5+'],
