@@ -413,6 +413,10 @@ export function PipelineView({
   // Tab counts depend on the row list alone, never on the query or the sort.
   const showHidden = params.get("closed") === "1";
   const tabCounts = useMemo(() => pipelineTabCounts(visibleApplications), [visibleApplications]);
+  const archivedCount = useMemo(
+    () => visibleApplications.filter((r) => archivedSet.has(applicationKey(r))).length,
+    [visibleApplications, archivedSet],
+  );
   const hiddenCounts = useMemo(
     () => pipelineTabCounts(visibleApplications.filter((r) => isHiddenRow(r, hiddenRows))),
     [visibleApplications, hiddenRows],
@@ -646,7 +650,7 @@ export function PipelineView({
     }
   }
 
-  async function commitArchive(rows: Application[], archive: boolean) {
+  async function commitArchive(rows: Application[], archive: boolean, onlyDeselect = false) {
     if (rows.length === 0 || busyRef.current) return;
     const keys = rows.map((row) => applicationKey(row));
     busyRef.current = true;
@@ -663,7 +667,16 @@ export function PipelineView({
         setBulkError(typeof result?.error === "string" ? result.error : "Could not save the archive. Please try again.");
         return;
       }
-      setSelected(new Set());
+      // A per-row action drops only its own row from the selection.
+      if (onlyDeselect) {
+        setSelected((current) => {
+          const next = new Set(current);
+          for (const key of keys) next.delete(key);
+          return next;
+        });
+      } else {
+        setSelected(new Set());
+      }
       setAnnouncement(`${rows.length} application${rows.length === 1 ? "" : "s"} ${archive ? "archived" : "restored"}.`);
       startTransition(() => {
         showArchived({ keys, archived: archive });
@@ -695,10 +708,16 @@ export function PipelineView({
 
   const keyState = useRef({ visibleTab, filtered, filteredKeys, cursor, selectedRows, isPending });
   const requestRef = useRef(requestStatus);
+  const archiveRef = useRef(commitArchive);
   useLayoutEffect(() => {
     keyState.current = { visibleTab, filtered, filteredKeys, cursor, selectedRows, isPending };
     requestRef.current = requestStatus;
+    archiveRef.current = commitArchive;
   });
+  // Stable for the memoized rows; the ref always calls the latest closure.
+  const archiveRow = useCallback((row: Application, archive: boolean) => {
+    void archiveRef.current([row], archive, true);
+  }, []);
   const selectionToken = appliedSelectionToken(selectedRows.map((row) => applicationKey(row)));
   useEffect(() => {
     if (!appliedAsk || !appliedAskScope.current) return;
@@ -922,11 +941,12 @@ export function PipelineView({
               : tabKey === "ALL"
                 ? listedRows(visibleApplications.filter((r) => !archivedSet.has(applicationKey(r))), hiddenRows, "ALL", showHidden).length
                 : tabKey === "ARCHIVED"
-                  ? visibleApplications.filter((r) => archivedSet.has(applicationKey(r))).length
+                  ? archivedCount
                   : showHidden || !tabHidesRows(tabKey)
                     ? (tabCounts.get(tabKey) ?? 0)
                     : (tabCounts.get(tabKey) ?? 0) - (hiddenCounts.get(tabKey) ?? 0);
-          if ((tabKey === "OTHER" || tabKey === "ARCHIVED") && count === 0 && visibleTab !== tabKey) return null;
+          // ARCHIVED stays visible even when empty so the archive is always one click away.
+          if (tabKey === "OTHER" && count === 0 && visibleTab !== tabKey) return null;
           return (
             <button
               key={tabKey}
@@ -1160,6 +1180,9 @@ export function PipelineView({
                     selected={selected.has(key)}
                     isCursor={cursor === index}
                     hasCv={hasCv.has(r.n)}
+                    archived={archivedSet.has(key)}
+                    archiveBusy={bulkBusy}
+                    onArchive={archiveRow}
                     detailQuery={detailQuery}
                     heldSave={heldSaves.get(key)}
                     onToggle={toggleRow}
@@ -1219,6 +1242,9 @@ const TrackerRow = memo(function TrackerRow({
   selected,
   isCursor,
   hasCv,
+  archived,
+  archiveBusy,
+  onArchive,
   detailQuery,
   heldSave,
   onToggle,
@@ -1232,6 +1258,9 @@ const TrackerRow = memo(function TrackerRow({
   selected: boolean;
   isCursor: boolean;
   hasCv: boolean;
+  archived: boolean;
+  archiveBusy: boolean;
+  onArchive: (r: Application, archive: boolean) => void;
   detailQuery: string;
   heldSave?: { phase: "pending"; status: string } | { phase: "failed"; error: string };
   onToggle: (key: string, shift: boolean) => void;
@@ -1299,15 +1328,27 @@ const TrackerRow = memo(function TrackerRow({
         <Badge tone={scoreTone(r.score)}>{r.score || "—"}</Badge>
       </td>
       <td className="whitespace-nowrap px-4 py-3 text-muted">
-        <StatusSelect
-          n={r.n}
-          current={r.status}
-          inline
-          applicationLabel={`${company.label} — ${r.role} (#${r.n})`}
-          heldSave={heldSave}
-          onHeldSave={(event) => onHeldSave(key, r.n, event)}
-          onSaved={(status, restoreFocus) => onSaved(r, status, restoreFocus)}
-        />
+        <div className="flex items-center gap-1.5">
+          <StatusSelect
+            n={r.n}
+            current={r.status}
+            inline
+            applicationLabel={`${company.label} — ${r.role} (#${r.n})`}
+            heldSave={heldSave}
+            onHeldSave={(event) => onHeldSave(key, r.n, event)}
+            onSaved={(status, restoreFocus) => onSaved(r, status, restoreFocus)}
+          />
+          <button
+            type="button"
+            disabled={archiveBusy}
+            onClick={() => onArchive(r, !archived)}
+            aria-label={`${archived ? "Unarchive" : "Archive"} ${company.label}, ${r.role} (#${r.n})`}
+            title={archived ? "Unarchive" : "Archive"}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-surface hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-40"
+          >
+            {archived ? <ArchiveRestore aria-hidden="true" className="size-3.5" /> : <Archive aria-hidden="true" className="size-3.5" />}
+          </button>
+        </div>
       </td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.date}</td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.appliedDate || "—"}</td>
