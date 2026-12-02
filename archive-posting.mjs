@@ -459,7 +459,7 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     if (!bodyText.trim()) {
       throw new Error('refusing to archive: page has no visible text');
     }
-    const expectedRole = overrideRole || roleHint;
+    const expectedRole = overrideRole || roleHint || '';
     if (expectedRole) {
       const normalize = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
       if (!normalize(bodyText).includes(normalize(expectedRole))) {
