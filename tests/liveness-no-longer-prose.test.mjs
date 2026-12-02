@@ -57,6 +57,8 @@ test('closure banners still read as expired', () => {
     'This role is no longer available at this time.',
     'This role is no longer available\nIn this role, you will build data pipelines.',
     'This role is no longer taking applications.',
+    'This role is no longer taking applications through any channel.',
+    'This role is no longer accepting applications via any channel.',
     'This role is no longer advertised.',
     'The job is no longer open.',
     'The job you applied to was no longer open.',
