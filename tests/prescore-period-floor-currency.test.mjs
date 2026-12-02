@@ -23,3 +23,9 @@ test('a USD posting is unknown against a C$ floor, not a known miss', () => {
   const result = scoreComp(extractJdComp('Salary: $90,000 - $95,000 USD'), floor);
   assert.equal(result.unknown, true);
 });
+
+test('abbreviated period forms ("per hr", "per mo", "per wk") are not annual', () => {
+  for (const text of ['50 € per hr', '5,000 € per mo', '1,200 € per wk']) {
+    assert.deepEqual(extractJdComp(text).annual, [], text);
+  }
+});
