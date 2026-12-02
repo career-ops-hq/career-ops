@@ -120,3 +120,10 @@ test('a negated rotation is not a rotation', () => {
   assert.equal(parseShiftFields('No rotating shifts. Day shift only.').shift_class, 'day');
   assert.equal(parseShiftFields('Rotating shifts, nights included.').shift_class, 'rotating');
 });
+
+test('an FTE with no leading zero reads the same as one with it', () => {
+  assert.equal(parseShiftFields('.9 FTE').shift_fte, 0.9);
+  assert.equal(parseShiftFields('0.9 FTE').shift_fte, 0.9);
+  assert.equal(parseShiftFields('FTE: .5').shift_fte, 0.5);
+  assert.equal(parseShiftFields('9 FTE').shift_fte, null);
+});
