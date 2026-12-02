@@ -802,4 +802,4 @@ export async function applyExperienceFilter(offers, filter, deps = {}) {
   const dropped = filter.action === 'drop' ? annotated.filter(o => o.years.verdict === 'out') : [];
   const kept = annotated.filter(o => !dropped.includes(o));
   return { kept, dropped };
-                                    }
+}
