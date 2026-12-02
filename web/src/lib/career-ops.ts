@@ -18,6 +18,8 @@ import { appliedDatesByRow } from "@/lib/application-dates.mjs";
 // tracker-table.mjs: so `node --test` can exercise the real parser.
 import { parseInbox, splitLines } from "@/lib/pipeline-table.mjs";
 import { reconcileInbox } from "@/lib/inbox-pending.mjs";
+import { profileAuthorizedRegions, profileTargetSeniority } from "@/lib/profile-keywords.mjs";
+import type { Seniority } from "@/lib/inbox";
 // One definition of the `{n}-RESERVED.md` convention, shared with
 // run-cli-support.mjs — see report-files.mjs for why it lives there.
 import { isReservedReportFile } from "@/lib/report-files.mjs";
@@ -960,4 +962,29 @@ export function readLanguageConfig(): LanguageConfig {
   }
   const modesDir = modesDirs[0];
   return { output, modesDir, modesDirs, evalModeFile: resolveEvalModeFile(codeRoot, modesDir) };
+}
+
+export type TriageProfile = {
+  /** regions the candidate may work from → the "location may not be eligible" warning */
+  authorizedRegions: string[];
+  /** least-senior level the candidate targets → the below-target warning */
+  targetSeniority: Seniority | null;
+};
+
+/** The candidate's own triage config from config/profile.yml, so the inbox's
+ *  zero-token warnings (location eligibility, seniority below target) reflect
+ *  WHOEVER is using the app, never a hardcoded profile. They complement inbox
+ *  fit (core/inbox-rank.mjs), which only ever adds points: these flag the rows
+ *  fit cannot see are a poor match. Best-effort: a bare checkout or malformed
+ *  profile yields no warnings (inbox fit reports profile errors already). */
+export function readTriageProfile(): TriageProfile {
+  try {
+    const parsed = yaml.load(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
+    return {
+      authorizedRegions: profileAuthorizedRegions(parsed),
+      targetSeniority: profileTargetSeniority(parsed),
+    };
+  } catch {
+    return { authorizedRegions: [], targetSeniority: null };
+  }
 }

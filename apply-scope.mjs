@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { chromiumSandboxStatus } from './lib/browser-launch.mjs';
+import { chromiumSandboxStatus, withWindowPosition } from './lib/browser-launch.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { pathIsInsideCanonical } from './tracker-utils.mjs';
 
@@ -89,16 +89,17 @@ export function freshLaunchOptions(requested = {}) {
 export const HEADED_APPLY_LAUNCH = freshLaunchOptions({
   channel: 'chrome',
   headless: false,
-  args: ['--window-position=-3200,-3200', '--window-size=1280,940'],
+  args: withWindowPosition(['--window-position=-3200,-3200', '--window-size=1280,940']),
 });
 
 export const BUNDLED_HEADED_LAUNCH = freshLaunchOptions({
   headless: false,
-  args: ['--window-position=-3200,-3200', '--window-size=1280,940'],
+  args: withWindowPosition(['--window-position=-3200,-3200', '--window-size=1280,940']),
 });
 
 export function defaultLaunchOptions() {
-  return freshLaunchOptions({ headless: false });
+  const args = withWindowPosition();
+  return freshLaunchOptions(args.length ? { headless: false, args } : { headless: false });
 }
 
 export function locateApplyReport(dataRoot, ref, io) {

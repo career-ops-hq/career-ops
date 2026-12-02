@@ -93,6 +93,24 @@ export function standardKind(filenameLower, slug) {
   return kinds[0];
 }
 
+/**
+ * True when a standard-layout name (`{NNN}-...`) carries a report number other
+ * than `reportNumber`. A company match is a fallback for a report with no
+ * indexed CV; it must not hand that report a CV made for the same company's
+ * other role (report 81 was shown report 80's `080-acme-cv-...pdf`). Names
+ * without a leading number, and an unknown `reportNumber`, are not excluded.
+ *
+ * @param {string} filenameLower
+ * @param {string | number | null | undefined} reportNumber
+ */
+export function namesOtherReport(filenameLower, reportNumber) {
+  if (reportNumber == null || !/^\d+$/.test(String(reportNumber).trim())) return false;
+  if (!STANDARD_NAME.test(filenameLower)) return false;
+  const own = filenameLower.match(/^(\d+)-/)[1];
+  const strip = (v) => String(v).trim().replace(/^0+(?=\d)/, '');
+  return strip(own) !== strip(reportNumber);
+}
+
 /** True when the name is in the standard layout, whatever its kind. */
 export function isStandardName(filenameLower) {
   return STANDARD_NAME.test(filenameLower);

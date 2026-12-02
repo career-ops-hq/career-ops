@@ -206,6 +206,14 @@ try {
       'https://workforcenow.adp.com/mascsr/default/mdf/recruitment/recruitment.html?lang=en_CA&jobId=66&ccId=19000101_000001&cid=c1',
       'https://workforcenow.adp.com/mascsr/default/mdf/recruitment/recruitment.html?cid=c1&ccId=19000101_000001&lang=en_CA'],
     ['applicantpro', 'https://acme.applicantpro.com/jobs/12345.html', 'https://www.applicantpro.com/openings/acme/jobs/67890', 'https://acme.applicantpro.com'],
+    ['csod',
+      'https://acme.csod.com/ux/ats/careersite/6/home/requisition/4504?c=acme-corp',
+      'https://acme.csod.com/ux/ats/careersite/6/home/requisition/4532?c=acme-corp#top',
+      'https://acme.csod.com/ux/ats/careersite/6/home?c=acme-corp'],
+    ['oraclecloud',
+      'https://acme.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_2001/job/24983',
+      'https://acme.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_2001/job/3507/?utm_medium=jobshare',
+      'https://acme.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_2001'],
     ['breezy', 'https://acme.breezy.hr/p/abc123-backend', 'https://acme.breezy.hr/p/def456-frontend', 'https://acme.breezy.hr'],
     ['gem', 'https://jobs.gem.com/acme/am9icG9zdDox', 'https://jobs.gem.com/acme/am9icG9zdDoy', 'https://jobs.gem.com/acme'],
     ['homerun', 'https://acme.homerun.co/backend-engineer', 'https://feed.homerun.co/Acme', 'https://feed.homerun.co/acme'],
@@ -262,6 +270,8 @@ try {
     'https://workforcenow.adp.com/mascsr/default/mdf/recruitment/recruitment.html?jobId=1',
     'https://www.applicantpro.com/pricing',
     'https://www.comeet.com/jobs/acme/12.345/backend/67.890',
+    'https://acme.csod.com/ux/ats/requisition/4504',
+    'https://www.oraclecloud.com/careers/job/1',
   ]) {
     assert.equal(atsBoardUrlOf(refused), null, refused);
   }
@@ -296,6 +306,30 @@ try {
   ].join('\n');
   assert.equal(parseScanHistoryAtsSeeds(history).length, 2);
   pass('scan-history parsing is backward-compatible with positional TSV rows and skips malformed URLs');
+
+  // A large Oracle tenant lists thousands of postings under one site; each
+  // one used to become its own seed, and the history sweep fetched the whole
+  // site once per posting.
+  const oracleSite = 'https://acme.fa.em2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1';
+  const oracleHistory = [
+    'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation',
+    ...Array.from({ length: 500 }, (_, i) => `${oracleSite}/job/${1000 + i}\t2026-09-02\toraclecloud\tRole ${i}\tAcme\tskipped_title\tRemote`),
+    `${oracleSite.replace('/sites/CX_1', '/sites/CX_2')}/job/7\t2026-09-02\toraclecloud\tOther\tAcme\tadded\tRemote`,
+  ].join('\n');
+  const oracleRoot = mkdtempSync(join(tmpdir(), 'career-ops-oracle-seeds-'));
+  try {
+    const scanHistoryPath = join(oracleRoot, 'scan-history.tsv');
+    writeFileSync(scanHistoryPath, oracleHistory, 'utf-8');
+    const oracleSeeds = loadHistoryAtsSeeds({
+      dataRoot: oracleRoot,
+      trackerPath: join(oracleRoot, 'applications.md'),
+      scanHistoryPath,
+    });
+    assert.deepEqual(oracleSeeds.map((seed) => seed.careersUrl), [oracleSite, oracleSite.replace('/sites/CX_1', '/sites/CX_2')]);
+  } finally {
+    rmSync(oracleRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+  pass('500 postings on one Oracle site give one seed, and a second site its own');
 
   const root = mkdtempSync(join(tmpdir(), 'career-ops-history-seeds-'));
   try {

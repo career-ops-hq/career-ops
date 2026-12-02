@@ -4,7 +4,7 @@ import { memo, startTransition, useCallback, useDeferredValue, useEffect, useLay
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Search, ChevronsUpDown, X, Compass, ArrowRight, ExternalLink, Download, FileText } from "lucide-react";
-import type { Application, AwaitingAge, InboxJob } from "@/lib/career-ops";
+import type { Application, AwaitingAge, InboxJob, TriageProfile } from "@/lib/career-ops";
 import { Badge } from "@/components/ui/badge";
 import { CompanyLogo } from "@/components/company-logo";
 import { CANONICAL_STATES, scoreNum, scoreTone } from "@/lib/format";
@@ -57,6 +57,7 @@ export function PipelineView({
   cvRows = [],
   inboxAges = {},
   hiddenRows = NO_HIDDEN_ROWS,
+  triage,
 }: {
   applications: Application[];
   inbox: InboxJob[] | null;
@@ -69,6 +70,8 @@ export function PipelineView({
   inboxAges?: Record<string, AwaitingAge>;
   /** Tracker rows whose posting is closed, by row number. Listed only on the Discarded and Skip tabs, or with `?closed=1`. */
   hiddenRows?: Record<string, string>;
+  /** The candidate's own triage config (config/profile.yml) for the inbox's warnings. */
+  triage?: TriageProfile;
 }) {
   const hasCv = useMemo(() => new Set(cvRows), [cvRows]);
   const params = useSearchParams();
@@ -995,7 +998,7 @@ export function PipelineView({
               {inboxFitError && (
                 <p role="alert" className="mt-2 whitespace-pre-wrap text-xs text-red-500">{inboxFitError}</p>
               )}
-              <InboxTriage inbox={inbox} ages={inboxAges} />
+              <InboxTriage inbox={inbox} ages={inboxAges} triage={triage} />
               {inbox.length === 0 && <InboxEmpty tracked={visibleApplications.length} />}
             </>
           )}

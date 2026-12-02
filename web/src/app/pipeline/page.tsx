@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readInboxAges, readTrackerShape, requestReportReader, withAppliedDates, withCloseDates, type InboxJob } from "@/lib/career-ops";
+import { pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readInboxAges, readTrackerShape, readTriageProfile, requestReportReader, withAppliedDates, withCloseDates, type InboxJob } from "@/lib/career-ops";
 import { parseReport } from "@/lib/format";
 import { applyPostingUrl } from "@/lib/posting-url.mjs";
 import { hideableStatus, openDecisionStatus, rowHiddenReason } from "@/lib/pipeline-freshness.mjs";
@@ -76,6 +76,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
         trackerShape={trackerShape}
         cvRows={cvRows}
         hiddenRows={hiddenRows}
+        triage={onInbox ? readTriageProfile() : undefined}
       />
     </Suspense>
   );

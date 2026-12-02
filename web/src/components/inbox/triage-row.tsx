@@ -1,16 +1,19 @@
 "use client";
 
 import Link from "next/link";
-import { Bookmark, BookmarkCheck, Loader2, X, CirclePause } from "lucide-react";
+import { AlertTriangle, Bookmark, BookmarkCheck, Loader2, X, CirclePause } from "lucide-react";
 import type { AwaitingAge, InboxJob } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
 import { ATS_LABEL } from "@/lib/explore";
+import { SENIORITY_LABEL, SENIORITY_ORDER, type Seniority } from "@/lib/inbox";
 import { unscoredInboxHref } from "@/lib/posting-url.mjs";
 import { Badge } from "@/components/ui/badge";
 import { CompanyLogo } from "@/components/company-logo";
 import { cn } from "@/lib/cn";
 import { ageLabels } from "@/lib/home/awaiting-age.mjs";
 import { inboxScoreTarget } from "@/lib/inbox-score-target.mjs";
+
+const ELIGIBILITY_WARNING = "Location may not be eligible from where you can work: verify";
 
 export type RowScore = { score: number | null; tone: "good" | "warn" | "bad" | "muted"; jobId: string; running: boolean; reportN?: number | null; needsReview?: boolean };
 
@@ -33,6 +36,9 @@ export function TriageRow({
   source,
   age,
   reason,
+  seniority,
+  eligibility,
+  targetSeniority,
   scored,
   postingAge,
   selected,
@@ -47,6 +53,9 @@ export function TriageRow({
   source: AtsSource | null;
   age: number | null;
   reason?: string;
+  seniority?: Seniority | null;
+  eligibility?: "ok" | "warn" | null;
+  targetSeniority?: Seniority | null;
   scored?: RowScore;
   /** Days since found, days since posted, and the last open or closed check. */
   postingAge?: AwaitingAge;
@@ -67,6 +76,10 @@ export function TriageRow({
       <span className="text-muted"> · {job.role}</span>
     </>
   );
+  // Zero-token warnings (never from an evaluation), complementing the fit reason:
+  // a role scoped below the candidate's OWN target level from config/profile.yml.
+  const seniorityMismatch =
+    !!seniority && !!targetSeniority && SENIORITY_ORDER.indexOf(seniority) > SENIORITY_ORDER.indexOf(targetSeniority);
 
   return (
     <li
@@ -100,7 +113,24 @@ export function TriageRow({
           )}
         </p>
         <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-faint">
-          {job.location && <span className="truncate">{job.location}</span>}
+          {job.location && (
+            <span className="inline-flex items-center gap-0.5 truncate">
+              {eligibility === "warn" && (
+                <span role="img" aria-label={ELIGIBILITY_WARNING} title={ELIGIBILITY_WARNING} className="inline-flex shrink-0">
+                  <AlertTriangle aria-hidden="true" className="size-3 text-amber-800 dark:text-amber-400" />
+                </span>
+              )}
+              {job.location}
+            </span>
+          )}
+          {seniorityMismatch && targetSeniority && seniority && (
+            <span
+              className="rounded bg-amber-500/10 px-1 py-px font-medium text-amber-800 dark:text-amber-400"
+              title={`Below your ${SENIORITY_LABEL[targetSeniority]} target: likely not worth a score`}
+            >
+              {SENIORITY_LABEL[seniority]} ⚠
+            </span>
+          )}
           {source && <span className="rounded bg-surface-hover px-1 py-px font-medium text-muted">{ATS_LABEL[source]}</span>}
           {ago && <span>{ago}</span>}
           {labels && (
