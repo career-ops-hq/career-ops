@@ -1,13 +1,13 @@
 # Mode: pipeline -- URL-inkorg (Second Brain)
 
-Bearbetar URL:er till annonser som samlats i `data/pipeline.md`. Kandidaten lägger till URL:er när hen vill och kör sedan `/career-ops pipeline` för att bearbeta alla på en gång.
+Bearbetar URL:er till annonser som samlats i inkorgen, som standard `data/pipeline.md` under datarotens `{DATA_ROOT}`. Kandidaten lägger till URL:er när hen vill och kör sedan `/career-ops pipeline` för att bearbeta alla på en gång.
 
 ## Arbetsflöde
 
-1. **Läs** `data/pipeline.md` (sök med `grep -n -m 20 '^- \[ \] ' data/pipeline.md`, och sök igen efter varje omgång tills den bara visar poster som du lämnat kvar i Pending under den här körningen, läs inte hela filen) -> hitta `- [ ]`-poster i sektionen "Väntande" / "Pending" / "Pendientes"
+1. **Läs** inkorgen: `{DATA_ROOT}/data/pipeline.md`, eller den fil användaren anger. Följ avsnittet "Which inbox" i `modes/pipeline.md` när `CAREER_OPS_PIPELINE` är satt (sök med `grep -n -m 20 '^- \[ \] ' {INBOX}`, och sök igen efter varje omgång tills den bara visar poster som du lämnat kvar i Pending under den här körningen, läs inte hela filen) -> hitta `- [ ]`-poster i sektionen "Väntande" / "Pending" / "Pendientes"
 2. **För varje väntande URL**:
-   a. Reservera nästa löpande `REPORT_NUM` atomärt genom att köra `node reserve-report-num.mjs` (och frigör sentinel-filen med `node reserve-report-num.mjs --release <num>` när rapporten är skriven)
-   b. **Hämta annonsen** med Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch
+   a. Reservera nästa löpande `REPORT_NUM` atomärt genom att köra `node reserve-report-num.mjs` (vid 3 eller fler URL:er: reservera hela omgången först med `node reserve-report-num.mjs --count N`, innan agenterna startas) (och frigör sentinel-filen med `node reserve-report-num.mjs --release <num>` när rapporten är skriven)
+   b. **Hämta annonsen** med Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch (för LinkedIn-URL:er gäller i stället LinkedIn-skyddet i `AGENTS.md`: försök aldrig WebFetch, och be om inklistrad text eller en arbetsgivarsida om annonsen inte laddas)
    c. Om URL:en inte är nåbar -> markera som `- [!]` med en anteckning och gå vidare
    d. **Kör hela auto-pipeline**: Utvärdering A-F -> Report .md -> PDF (om poäng >= 3,0) -> Tracker
    e. **Flytta från "Väntande" till "Bearbetade"**: `- [x] #NNN | URL | Företag | Roll | Score/5 | PDF ja/nej`
