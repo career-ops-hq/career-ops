@@ -35,3 +35,9 @@ test('a unitless figure still keeps its own preferred cue to itself', () => {
   assert.equal(r.status, 'stated');
   assert.equal(r.min, 5);
 });
+
+test('every years label in a sentence gains its unit, not just the first', () => {
+  const r = parseYearsRequirement('Years of experience: 5 preferred, experience (years): 3 required.');
+  assert.equal(r.status, 'stated');
+  assert.equal(r.min, 3);
+});
