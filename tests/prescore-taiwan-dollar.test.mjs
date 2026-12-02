@@ -44,3 +44,15 @@ test('a parenthesised NT$ figure followed by its cadence is not annual pay', () 
   }
   assert.equal(extractJdComp('(NT$1,500,000) per year').annual.length, 1);
 });
+
+test('a full-width colon before an NT$ monthly figure is still monthly', () => {
+  assert.deepEqual(extractJdComp('月薪：NT$60,000').annual, []);
+});
+
+test('a profile floor written as NT$ is a TWD amount', () => {
+  const twd = profileFloor({ compensation: { minimum: 'NT$240,000' } });
+  assert.equal(twd.value, 240000);
+  assert.equal(twd.currency, 'TWD');
+  assert.equal(scoreComp(extractJdComp('Salary: NT$1,200,000'), twd).unknown, false);
+  assert.equal(scoreComp(extractJdComp('Salary: $200,000'), twd).unknown, true);
+});
