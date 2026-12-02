@@ -135,3 +135,15 @@ test('an empty Machine Summary fence takes the fields inside it', () => {
   assert.match(out, /```yaml\n[^`]*shift_class: "day"[^`]*\n```/);
   assert.deepEqual(readShiftFields(out), fields);
 });
+
+test('a rule is judged by the classes it forbids', () => {
+  const evening = parseShiftFields('Evening shift');
+  assert.equal(shiftDealbreaker(['no nights'], evening).state, 'clear');
+  assert.equal(shiftDealbreaker(['no nights'], parseShiftFields('Overnight shift, 10p-6a')).state, 'hit');
+  assert.equal(shiftDealbreaker(['no evenings'], evening).state, 'hit');
+  assert.equal(shiftDealbreaker(['no rotating shifts'], parseShiftFields('Rotating shifts')).state, 'hit');
+  assert.equal(shiftDealbreaker(['no rotating shifts'], evening).state, 'clear');
+  assert.equal(shiftDealbreaker(['no nights'], parseShiftFields('Rotating shifts')).state, 'not_stated');
+  assert.equal(shiftDealbreaker(['1st shift only'], evening).state, 'hit');
+  assert.equal(gateNote(['no nights'], evening).includes('is kept'), true);
+});
