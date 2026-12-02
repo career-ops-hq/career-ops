@@ -251,6 +251,15 @@ const GO_SKILL_PATTERN = /(?<!\w)Go(?![\w-])/;
 // working").
 const EXCEL_SKILL_PATTERN = /(?<!\w)Excel(?!\w)/;
 
+// At the start of a sentence or a list item, grammar capitalizes the verb as
+// well. There "Excel at" and "Excel in" read as the verb ("Excel at
+// stakeholder management", "- Excel in a fast-paced environment"), and
+// extractSkills() removes them before EXCEL_SKILL_PATTERN runs. A list item
+// such as "- Excel at an advanced level" is lost with them, the cheaper
+// mistake by the reasoning above. No capitalized mention in the sample is
+// followed by "at" or "in", so this changes none of its postings.
+const EXCEL_VERB_OPENER = /(?:^|[.!?])\s*(?:[-*+•·]\s*)?Excel\s+(?:at|in)\b/gm;
+
 // 'Fine-tuning' is not in the list either, and case can't separate it from
 // prose the way it does for 'Go': "fine-tuning LLMs" is the skill, while
 // "Fine-tuning the funnel" and "fine-tuning Postgres queries" are everyday
@@ -461,7 +470,7 @@ export function extractSkills(text) {
   }
   if (GO_SKILL_PATTERN.test(text)) found.add('Go');
   if (SAFE_CERT_PATTERN.test(text)) found.add('SAFe');
-  if (EXCEL_SKILL_PATTERN.test(text)) found.add('Excel');
+  if (EXCEL_SKILL_PATTERN.test(text.replace(EXCEL_VERB_OPENER, ' '))) found.add('Excel');
   if (mentionsFineTuning(text)) found.add('Fine-tuning');
   return found;
 }

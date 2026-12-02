@@ -497,13 +497,17 @@ try {
   // 'Excel' is case-sensitive, like 'Go' and 'SAFe': the spreadsheet counts in a
   // list or a sentence, the verb never does, nor a longer word that starts with
   // it, and canonicalize() leaves "excel" alone so the verb cannot come back
-  // through it.
-  const excelNamed = ['Advanced Excel (pivot tables, VLOOKUP)', 'Microsoft Excel, Word', 'MS-Excel', 'Reporting in Excel.'];
-  const excelProse = ['You will excel in a fast-paced environment', 'Do you excel under pressure?', 'Ambition to excel', 'Excellent written communication'];
+  // through it. A sentence or list item that opens "Excel at" or "Excel in" is
+  // the verb as well; after a noun, "at" and "in" leave the spreadsheet alone.
+  const excelNamed = ['Advanced Excel (pivot tables, VLOOKUP)', 'Microsoft Excel, Word', 'MS-Excel', 'Reporting in Excel.',
+    'Skills: Excel, SQL', 'Microsoft Excel at an advanced level', 'Excel integration with Power BI',
+    'Excel at stakeholder management. Reporting in Excel.'];
+  const excelProse = ['You will excel in a fast-paced environment', 'Do you excel under pressure?', 'Ambition to excel', 'Excellent written communication',
+    'Excel at stakeholder management', 'Our team is growing. Excel in a fast-paced environment', '## Requirements\n- Excel in a fast-paced environment'];
   const excelMissed = excelNamed.filter(text => !extractSkills(text).has('Excel'));
   const excelLeaks = excelProse.filter(text => extractSkills(text).has('Excel'));
   if (excelMissed.length === 0 && excelLeaks.length === 0 && canonicalize('excel') === 'excel' && canonicalize('Excel') === 'Excel') {
-    pass('extractSkills Excel pass: the capitalized spreadsheet counts; the verb "excel" and "Excellent" do not, through extractSkills or canonicalize');
+    pass('extractSkills Excel pass: the capitalized spreadsheet counts; the verb "excel", a sentence that opens "Excel at" or "Excel in", and "Excellent" do not, through extractSkills or canonicalize');
   } else {
     fail(`Excel handling => missed=${excelMissed.join(' | ')} leaked=${excelLeaks.join(' | ')} canonicalize(excel)=${canonicalize('excel')}`);
   }
