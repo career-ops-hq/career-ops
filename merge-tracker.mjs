@@ -87,15 +87,20 @@ const MERGE_TRACKER_KNOWN_FLAGS = ['--dry-run', '--verify', '--migrate', '--migr
 // applications.md is gitignored. A rewrite that changes bytes keeps the
 // previous file beside it, so a bad merge can be put back. An unchanged
 // rewrite leaves any existing backup where it is.
+// Callers rebuild the file from lines split on '\n' and join with '\n'. On a
+// CRLF tracker the rewritten rows lose their CR and the file ends up mixed, so
+// the text takes the line ending of the file it replaces.
+function matchTrackerEol(file, nextText) {
+  if (!existsSync(file)) return nextText;
+  const prev = readFileSync(file, 'utf-8');
+  return prev.includes('\r\n') && !/(^|[^\r])\n/.test(prev) ? nextText.replace(/\r?\n/g, '\r\n') : nextText;
+}
+
 function writeTrackerReplacing(file, nextText) {
   let backedUp = false;
+  nextText = matchTrackerEol(file, nextText);
   if (existsSync(file)) {
     const prev = readFileSync(file, 'utf-8');
-    // Callers rebuild the file from lines split on '\n' and join with '\n'. On a
-    // CRLF tracker the rewritten rows lose their CR and the file ends up mixed.
-    if (prev.includes('\r\n') && !/(^|[^\r])\n/.test(prev)) {
-      nextText = nextText.replace(/\r?\n/g, '\r\n');
-    }
     if (prev !== nextText) {
       backupFileAtomically(file);
       backedUp = true;
@@ -2695,7 +2700,8 @@ export async function mergeTracker(options = {}) {
     if (!DRY_RUN) {
       const moved = sortTrackerRowsInPlace(appLines);
       if (moved > 0) console.log(`\n🔢 Sorted tracker by # ascending (${moved} row(s) repositioned).`);
-      postMergeText = appLines.join('\n');
+      // The text written, so the PDF sync compares like with like.
+      postMergeText = matchTrackerEol(APPS_FILE, appLines.join('\n'));
       keptEarlierBackup = writeTrackerReplacing(APPS_FILE, postMergeText);
 
       // Move processed files to merged/ — but only the ones actually applied.
