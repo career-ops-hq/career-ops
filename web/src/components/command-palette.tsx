@@ -111,7 +111,7 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
         onClick={(event) => {
           if (event.target === event.currentTarget) event.currentTarget.close();
         }}
-        className="co-modal-panel-in mx-auto mt-[12vh] w-[36rem] max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-0 text-foreground shadow-xl backdrop:bg-black/40"
+        className="co-modal-panel-in mx-auto mt-[calc(12vh/var(--co-z,1))] w-[36rem] max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-0 text-foreground shadow-xl backdrop:bg-black/40"
       >
         <div className="flex items-center gap-3 border-b border-border px-4">
           <Search className="size-4 shrink-0 text-faint" />
@@ -133,7 +133,7 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
             className="h-12 w-full bg-transparent text-sm outline-none placeholder:text-faint"
           />
         </div>
-        <ul ref={listRef} id={listId} role="listbox" aria-label="Results" className="max-h-[min(60vh,24rem)] overflow-y-auto p-1.5">
+        <ul ref={listRef} id={listId} role="listbox" aria-label="Results" className="max-h-[min(calc(60vh/var(--co-z,1)),24rem)] overflow-y-auto p-1.5">
           {results.map((item, index) => (
             <li
               key={item.id}

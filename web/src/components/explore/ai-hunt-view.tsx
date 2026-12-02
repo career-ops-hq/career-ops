@@ -12,7 +12,7 @@ import { useExplore } from "./explore-provider";
 // folds in the live count (no lonely giant "0"), a brand-orange effort ledger
 // (NEVER a fake $0), the CONTAINED reasoning panel, and cards materializing below.
 const STYLE = `
-.co-aihunt{position:relative;z-index:1;display:flex;min-height:72vh;flex-direction:column;align-items:center;gap:1.2rem;padding:2.5rem 1rem 2rem;text-align:center}
+.co-aihunt{position:relative;z-index:1;display:flex;min-height:calc(72vh / var(--co-z, 1));flex-direction:column;align-items:center;gap:1.2rem;padding:2.5rem 1rem 2rem;text-align:center}
 .co-aiorb{position:relative;display:grid;place-items:center;width:4rem;height:4rem}
 .co-aiorb__glow{position:absolute;inset:0;border-radius:50%;background:hsl(26 80% 55% /.28);filter:blur(18px);animation:co-aiorb-pulse 2.4s ease-in-out infinite}
 .co-aiorb__ring{position:absolute;inset:0;border-radius:50%;border:2px solid hsl(26 73% 51% /.25);border-top-color:hsl(26 73% 51%);animation:co-aiorb-spin 1.1s linear infinite}

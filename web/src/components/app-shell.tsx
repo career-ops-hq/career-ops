@@ -56,8 +56,8 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
         Skip to content
       </a>
       <MobileNav followupsEnabled={followupsEnabled} />
-      <div className="flex min-h-screen">
-        <aside className={cn("sticky top-0 hidden print:hidden h-screen w-60 shrink-0 flex-col border-r border-border bg-surface/30", !collapsed && "desk:flex")}>
+      <div className="flex min-h-[calc(100vh/var(--co-z,1))]">
+        <aside className={cn("sticky top-0 hidden print:hidden h-[calc(100vh/var(--co-z,1))] w-60 shrink-0 flex-col border-r border-border bg-surface/30", !collapsed && "desk:flex")}>
           {/* The nav scrolls in its own region; the strip below it stays clear for the
               fixed pre-release pill (and the Ask button on tall screens), so neither
               can sit on top of a nav link on a short screen. */}

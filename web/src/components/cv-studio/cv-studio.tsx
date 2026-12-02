@@ -58,7 +58,7 @@ export function CvStudio({ n }: { n: string }) {
       <BackLink href={reportHref} className="inline-flex items-center gap-1.5 text-sm text-muted transition-colors hover:text-brand-text">
         <ArrowLeft className="size-4" /> Report #{n}
       </BackLink>
-      {load.kind === "loading" && <div className="mt-6 h-[70vh] motion-safe:animate-pulse rounded-2xl bg-muted/15" aria-label="Loading the CV Studio" />}
+      {load.kind === "loading" && <div className="mt-6 h-[calc(70vh/var(--co-z,1))] motion-safe:animate-pulse rounded-2xl bg-muted/15" aria-label="Loading the CV Studio" />}
       {load.kind === "error" && (
         <div className="mt-8 max-w-xl rounded-2xl border border-border bg-surface/40 px-6 py-5">
           <h1 className="font-display text-xl text-landing">{REASONS[load.reason]?.title ?? "The CV Studio could not open this CV"}</h1>

@@ -51,8 +51,8 @@ const SIZE_KEY = "career-ops:assistant-size";
 type PanelSize = "compact" | "wide" | "full";
 const SIZE_ORDER: PanelSize[] = ["compact", "wide", "full"];
 const PANEL_CLASS: Record<PanelSize, string> = {
-  compact: "bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-[max(1.25rem,env(safe-area-inset-right))] h-[600px] max-h-[80dvh] w-[400px] max-w-[calc(100vw-2.5rem)]",
-  wide: "bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-[max(1.25rem,env(safe-area-inset-right))] h-[85dvh] w-[720px] max-w-[calc(100vw-2.5rem)]",
+  compact: "bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-[max(1.25rem,env(safe-area-inset-right))] h-[600px] max-h-[calc(80dvh/var(--co-z,1))] w-[400px] max-w-[calc(100vw-2.5rem)]",
+  wide: "bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-[max(1.25rem,env(safe-area-inset-right))] h-[calc(85dvh/var(--co-z,1))] w-[720px] max-w-[calc(100vw-2.5rem)]",
   full: "inset-4 h-auto w-auto",
 };
 // The composer grows with its content (a pasted CV, a long answer) up to a cap

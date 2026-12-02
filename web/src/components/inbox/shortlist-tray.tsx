@@ -49,7 +49,7 @@ export function ShortlistTray({
       <div className="mx-auto max-w-3xl sm:px-6">
         <div className="border-t border-border bg-surface shadow-lg shadow-black/10 sm:rounded-2xl sm:border">
           {canScore && confirming && (
-            <div className="max-h-[55vh] overflow-y-auto border-b border-border px-3 py-3 sm:px-4">
+            <div className="max-h-[calc(55vh/var(--co-z,1))] overflow-y-auto border-b border-border px-3 py-3 sm:px-4">
               <EvaluationOptions sections={sections} onChange={onSectionsChange} />
             </div>
           )}

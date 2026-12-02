@@ -265,12 +265,14 @@ html:has([role="dialog"][aria-modal="true"]:not([inert], [inert] *, [hidden])) {
 
 /* 4K/8K screens at 1x (TVs, unscaled 4K monitors): scale the whole page the way
    OS display scaling would, so 4K lays out like 2560px and 8K like 2560px too.
-   zoom (not a bigger root font) also scales px-sized labels, borders and icons. */
+   zoom (not a bigger root font) also scales px-sized labels, borders and icons.
+   Zoom also multiplies viewport units, so every vh/dvh length in the app is
+   written as calc(Nvh / var(--co-z, 1)): --co-z mirrors the zoom here. */
 @media (min-width: 3000px) and (min-height: 1800px) {
-  html { zoom: 1.5; }
+  html { zoom: 1.5; --co-z: 1.5; }
 }
 @media (min-width: 6000px) and (min-height: 3400px) {
-  html { zoom: 3; }
+  html { zoom: 3; --co-z: 3; }
 }
 
 /* ── Report / CV markdown prose (theme-aware) ───────────────────────────── */

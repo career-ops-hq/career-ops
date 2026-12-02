@@ -85,7 +85,7 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={labelledBy}
-        className={cn("co-modal-panel-in relative max-h-[90dvh] w-full overflow-y-auto overscroll-contain rounded-2xl border border-border bg-surface p-6 shadow-2xl", panelClassName)}
+        className={cn("co-modal-panel-in relative max-h-[calc(90dvh/var(--co-z,1))] w-full overflow-y-auto overscroll-contain rounded-2xl border border-border bg-surface p-6 shadow-2xl", panelClassName)}
       >
         {children}
       </div>

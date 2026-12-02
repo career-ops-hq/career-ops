@@ -13,7 +13,7 @@ export default function CvStudioLoading() {
           <Skeleton className="h-40 w-full rounded-2xl" />
           <Skeleton className="h-64 w-full rounded-2xl" />
         </div>
-        <Skeleton className="h-[70vh] w-full rounded-2xl" />
+        <Skeleton className="h-[calc(70vh/var(--co-z,1))] w-full rounded-2xl" />
       </div>
     </div>
   );
