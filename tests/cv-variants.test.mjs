@@ -993,3 +993,19 @@ test('a localised dates line wrapped in single * or _ is parsed (#6792)', () => 
     assert.equal(attributionProblems(variant, cv).length, 1, m);
   }
 });
+
+// Review round 14 (#6792)
+test('a company-suffix boundary is found through Markdown emphasis (#6792)', () => {
+  for (const acme of ['Built billing services for Acme Inc.', 'Built billing services for **Acme Inc.**', 'Built billing services for _Acme Inc._']) {
+    const cv = twoJobs(acme.replace(/[*_]/g, ''), 'Built billing tools');
+    const v = cv.replace(acme.replace(/[*_]/g, ''), `${acme} Built billing tools.`);
+    assert.deepEqual(attributionProblems(v, cv).map((x) => x.type), ['attribution'], acme);
+  }
+});
+
+test('a full stop after a figure with a unit ends the sentence before another figure (#6792)', () => {
+  const cv = (...bs) => `# Jane Doe\n\n## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2020-2024\n\n${bs.map((b) => `- ${b}`).join('\n')}\n`;
+  const src = cv('Increased throughput 2x. 40% reduction in costs', 'Cut latency 30%');
+  assert.deepEqual(attributionProblems(cv('Cut latency 30% and costs 40%'), src).map((x) => x.type), []);
+  assert.deepEqual(attributionProblems(...variantOf('Cut costs approx. 40% and latency 30%', 'Cut costs approx. 30% and latency 40%')).map((x) => x.type), ['metric']);
+});
