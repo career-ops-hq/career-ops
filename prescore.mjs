@@ -953,7 +953,11 @@ function nonAnnualFigureLookup(text, matches) {
     if (context.parent && context.closed && context.events.length === 1
       // A glued dollar prefix ("(NT$80,000) monthly") is part of the figure.
       && !context.surface.slice(0, event.offset).replace(DOLLAR_PREFIX_RE, '').trim()
-      && ((event.type === 'figure' ? /^[\s+]*$/ : /^\s*$/).test(context.surface.slice(event.offsetEnd))
+      && ((event.type === 'figure'
+          // "($60,000 gross)": a pay-only qualifier still leaves the figure transparent.
+          ? /^[\s+]*$/.test(context.surface.slice(event.offsetEnd))
+            || /^\s*(?:gross|net|taxable|(?:before|after)\s+tax(?:es)?)\s*[.,;!?]*$/i.test(context.surface.slice(event.offsetEnd))
+          : /^\s*$/.test(context.surface.slice(event.offsetEnd)))
         || (event.type === 'cadence' && event.explicitRate && !newPayHead))) {
       context.events.pop();
       event.offset = context.parentOffset;
