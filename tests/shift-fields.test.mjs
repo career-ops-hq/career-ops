@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {
   SHIFT_FIELDS, NOT_STATED, parseShiftFields, writeShiftFields, readShiftFields, shiftDealbreaker, gateNote,
 } from '../lib/shift-fields.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
 const pick = (r) => [r.shift_class, r.shift_start, r.shift_end, r.shift_weekend, r.shift_employment, r.shift_fte];
 
@@ -222,7 +223,7 @@ test('the gate CLI honors CAREER_OPS_PROFILE', () => {
 
 test('the gate CLI reports an unreadable profile and exits non-zero; an absent profile is no rule', () => {
   const bad = runGate({ profile: 'dealbreakers: [\n', jd: 'Nights', args: ['jds/jd.md'] });
-  assert.notEqual(bad.status, 0);
+  assert.ok(exitedNonZero(bad), describeSpawn(bad, 'an unreadable profile must fail the gate'));
   assert.match(bad.stderr, /profile/i);
   const absent = runGate({ jd: 'Nights', args: ['jds/jd.md'] });
   assert.equal(absent.status, 0, absent.stderr);
@@ -255,7 +256,7 @@ test('"Hours:" with a recruiter or contact sentence is not work hours', () => {
 
 test('the gate CLI reports a missing JD and exits non-zero', () => {
   const r = runGate({ profile: PROFILE, jd: 'Nights', args: ['data/absent-jd.md'] });
-  assert.notEqual(r.status, 0);
+  assert.ok(exitedNonZero(r), describeSpawn(r, 'a missing JD must fail the gate'));
   assert.match(r.stderr, /absent-jd\.md/);
   assert.doesNotMatch(r.stderr, /at .*\.mjs:\d+/);
 });
