@@ -1048,7 +1048,10 @@ function nonAnnualFigureLookup(text, matches) {
         if (owner === previous && /[\p{L}\p{M}]/u.test(continuation) && !PAY_QUALIFIER_ONLY_RE.test(continuation)
           // A benefit duration joined to the figure ("plus a month of paid
           // leave") is prose, not the figure's rate, however it is spelled.
-          && (conjunction || (!marker.explicitRate && comma && !CADENCE_PREFIX_TAIL_RE.test(continuation)))) continue;
+          && (conjunction || (comma && !CADENCE_PREFIX_TAIL_RE.test(continuation)
+            // An explicit rate only survives a comma with a comma-led note after
+            // it ("per month, depending on locale"); prose is not its owner.
+            && (!marker.explicitRate || !/^[,;]/.test(continuation))))) continue;
         const distance = marker.offset < owner.offset ? owner.offset - marker.offsetEnd : marker.offset - owner.offsetEnd;
         if (owner.cadenceDistance === undefined || distance < owner.cadenceDistance) {
           owner.cadenceDistance = distance;
