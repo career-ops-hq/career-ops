@@ -306,15 +306,143 @@ test('a CRLF report keeps its shift fields readable and writable', () => {
   assert.equal(/[^\r]\n/.test(out), false);
 });
 
-test('"no first shift" is not a first-shift-only rule', () => {
-  assert.equal(shiftDealbreaker(['no first shift'], { shift_class: 'night', shift_raw: 'x' }).state, 'no_rule');
-  assert.equal(shiftDealbreaker(['no first shift'], { shift_class: 'day', shift_raw: 'x' }).state, 'no_rule');
-  assert.equal(shiftDealbreaker(['first shift only'], { shift_class: 'night', shift_raw: 'x' }).state, 'hit');
+test('shift_class choices and recruiter contact hours from review', () => {
+  assert.equal(parseShiftFields('Day shift or night shift available').shift_class, 'not stated');
+  assert.equal(parseShiftFields('Day shift and night shift available').shift_class, 'rotating');
+  assert.equal(parseShiftFields('Contact the recruiter about the shift from 9am-5pm').shift_class, 'not stated');
+  assert.equal(parseShiftFields('Shift: 7a-3:30p, on-call every other weekend').shift_class, 'day');
 });
 
-test('a coordinated prohibition bans the night class', () => {
+// Expected state for a posting of each class, in the order evening, night, rotating.
+// h hit, c clear, u not_stated (the LLM read decides), - no_rule.
+const RULES = [
+  // First shift only
+  ['1st shift only', 'hhh'],
+  ['first shift only', 'hhh'],
+  ['First-shift only.', 'hhh'],
+  ['only 1st shift', 'hhh'],
+  ['must be 1st shift', 'hhh'],
+  ['must be a day shift', 'hhh'],
+  ['must be 1st shift only', 'hhh'],
+  ['1st shift required', 'hhh'],
+  ['days only', 'hhh'],
+  ['Day shift only', 'hhh'],
+  ['day shift only, no weekends', 'hhh'],
+  ['1st shift only; no nights', 'hhh'],
+  ['no nights, days only', 'hhh'],
+  ['1st shift only, evenings are ok', 'chu'],
+  // One forbidden class
+  ['no nights', 'chu'],
+  ['No night shift.', 'chu'],
+  ['no overnights', 'chu'],
+  ['no overnight shifts', 'chu'],
+  ['never nights', 'chu'],
+  ['no night work', 'chu'],
+  ['no 3rd shift', 'chu'],
+  ['no evenings', 'hcu'],
+  ['no evening hours', 'hcu'],
+  ['no second shift', 'hcu'],
+  ['no rotating shifts', 'cch'],
+  ['no rotating schedules', 'cch'],
+  // Lists
+  ['no weekend or night shifts', 'chu'],
+  ['no nights or weekends', 'chu'],
+  ['no nights/weekends/holidays', 'chu'],
+  ['no nights & weekends', 'chu'],
+  ['no holidays, on-call, or nights', 'chu'],
+  ['no evenings or nights', 'hhu'],
+  ['no evening, night, or rotating shifts', 'hhh'],
+  ['no evenings nor nights', 'hhu'],
+  ['no evenings and no nights', 'hhu'],
+  ['no evenings, and no nights', 'hhu'],
+  ['no nights, no evenings', 'hhu'],
+  ['no evenings, and never nights', 'hhu'],
+  ['no nights. No rotating shifts.', 'chh'],
+  ['no nights\nno evenings', 'hhu'],
+  // A clause that permits a class does not forbid it
+  ['no weekend or night shifts; evenings are acceptable', 'chu'],
+  ['evenings are acceptable; no weekend or night shifts', 'chu'],
+  ['no nights but evenings are fine', 'chu'],
+  ['no nights, but evenings are fine', 'chu'],
+  ['no nights, evenings ok', 'chu'],
+  ['no nights (evenings ok)', 'chu'],
+  ['no nights - evenings ok', 'chu'],
+  ['no evenings, nights are fine', 'hcu'],
+  ['no nights; either days or evenings are acceptable', 'chu'],
+  ['no nights; weekends are fine', 'chu'],
+  // Negated or reversed wording
+  ['no first shift', '---'],
+  ['not first shift', '---'],
+  ['no first shift only', '---'],
+  ['not days only', '---'],
+  ['no day shift; no nights', '---'],
+  ['no problem with nights', '---'],
+  ['no nights are fine', '---'],
+  ['no nights or evenings are fine', '---'],
+  ['nights are not acceptable', '---'],
+  ['no evenings; nights are not ok', '---'],
+  // Exceptions and conditions
+  ['no nights except weekends', '---'],
+  ['no weekends except nights', '---'],
+  ['no nights, except evenings', '---'],
+  ['no nights; except on weekends', '---'],
+  ['no nights unless rotating', '---'],
+  ['1st shift only unless remote', '---'],
+  ['1st shift only, except weekends', '---'],
+  ['no weekend nights', '---'],
+  ['no rotating nights', '---'],
+  ['no mandatory nights', '---'],
+  ['no more than 2 nights a week', '---'],
+  // Choices, preferences and contradictions
+  ['either no nights or no evenings', '---'],
+  ['no nights or no evenings', '---'],
+  ['no nights or days only', '---'],
+  ['either nights or evenings', '---'],
+  ['days or evenings ok', '---'],
+  ['prefer first shift', '---'],
+  ['prefer no nights', '---'],
+  ['prefer nights', '---'],
+  ['no nights; nights are ok', '---'],
+  ['1st shift only, no evenings; evenings are ok', '---'],
+  ['no nights but evenings', '---'],
+  ['no nights; evenings', '---'],
+  ['no nights, evenings are ok, rotating', '---'],
+  ['1st shift only, evenings', '---'],
+  ['no weekends, nights, evenings are fine', '---'],
+  ['no weekends, nights, days only', '---'],
+  // No shift rule, or wording outside the grammar
+  ['1st shift', '---'],
+  ['evenings ok', '---'],
+  ['remote only', '---'],
+  ['no weekends', '---'],
+  ['no travel', '---'],
+  ['no nights at the Riverton site', '---'],
+  ['no first-shift managers', '---'],
+  ['no nightclubs', '---'],
+  ['No overnight travel', '---'],
+  ['no', '---'],
+  ['', '---'],
+];
+const STATE = { h: 'hit', c: 'clear', u: 'not_stated', '-': 'no_rule' };
+
+test('a rule is read whole, clause by clause, and an unclear rule decides nothing', () => {
+  for (const [rule, want] of RULES) {
+    ['evening', 'night', 'rotating'].forEach((cls, i) => {
+      const got = shiftDealbreaker([rule], { shift_class: cls, shift_raw: 'x' });
+      assert.equal(got.state, STATE[want[i]], `${JSON.stringify(rule)} against ${cls}`);
+      if (want[i] !== '-') assert.equal(got.rule, rule);
+    });
+    const other = want === '---' ? ['no_rule', 'no_rule'] : ['clear', 'not_stated'];
+    ['day', 'not stated'].forEach((cls, i) => {
+      assert.equal(shiftDealbreaker([rule], { shift_class: cls }).state, other[i], `${JSON.stringify(rule)} against ${cls}`);
+    });
+  }
+});
+
+test('an unclear rule neither hides nor joins a clear one', () => {
   const night = { shift_class: 'night', shift_raw: 'Night shift' };
-  assert.equal(shiftDealbreaker(['no weekend or night shifts'], night).state, 'hit');
-  assert.equal(shiftDealbreaker(['no nights'], night).state, 'hit');
-  assert.equal(shiftDealbreaker(['no weekend or night shifts'], { shift_class: 'day', shift_raw: 'x' }).state, 'clear');
+  assert.deepEqual(shiftDealbreaker(['no evenings unless paid', 'no nights'], night), { state: 'hit', rule: 'no nights', jd_line: 'Night shift' });
+  assert.equal(shiftDealbreaker(['no nights unless paid', 'no evenings'], night).state, 'clear');
+  assert.equal(shiftDealbreaker([null, 3, { rule: 'no nights' }], night).state, 'no_rule');
+  assert.equal(gateNote(['no nights except weekends'], night), '');
 });
