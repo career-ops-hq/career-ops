@@ -114,8 +114,9 @@ function parseArgs(argv) {
   const args = argv.slice(2);
   const KNOWN_FLAGS = ['--dry-run','--json','--self-test','--help','-h','--limit','--months','--sort','--sources'];
   const VALUE_FLAGS = ['--limit','--months','--sort','--sources'];
-  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
-  return {
+  // The values are read before validateFlags, which exits 0 on --help, so a
+  // bad value (`--sources "" --help`) fails as `--sources= --help` does.
+  const opts = {
     limit: parseLimit(flagValue(args, '--limit') ?? String(DEFAULT_LIMIT)),
     months: parseMonths(flagValue(args, '--months') ?? String(DEFAULT_MONTHS)),
     sort: parseSort(flagValue(args, '--sort') ?? DEFAULT_SORT),
@@ -125,6 +126,8 @@ function parseArgs(argv) {
     selfTest: hasFlag(args, '--self-test'),
     help: hasFlag(args, '--help') || hasFlag(args, '-h'),
   };
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
+  return opts;
 }
 
 function parseLimit(value) {
@@ -155,7 +158,11 @@ function parseSources(value) {
   for (const source of unique) {
     if (!allowed.has(source)) throw new Error(`unknown source in --sources: ${source}`);
   }
-  return unique.length ? unique : [...DEFAULT_SOURCES];
+  // `--sources ""` (a shell variable that expanded to nothing) or `--sources ,`
+  // names no source. Read as the default, it fetched every default source,
+  // where the other value flags refuse an empty value.
+  if (!unique.length) throw new Error(`--sources must name at least one of: ${[...allowed].join(', ')}`);
+  return unique;
 }
 
 function normalizeSourceName(value) {

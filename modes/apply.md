@@ -324,6 +324,9 @@ Identify ALL visible questions:
 - Salary fields (range, expectation)
 - Upload fields (resume, cover letter PDF)
 
+Read `modes/_writing.md` → **AI-use disclosure** and apply its employer-policy
+check before drafting. Use only policy text for the current posting or form.
+
 On the **Draft without saving** path (Step 5), no report belongs to this posting: classify every question as new, and leave the matched report, its Section H, its `## Application Answers` and its tailored CV out of the answers.
 
 Classify each question:
@@ -355,6 +358,11 @@ For each question, generate the response following:
 5. **career-ops proof point**: Include in "Additional info" if there is a field for it
 6. **Recruiter-side risk map**: Use `modes/heuristics/recruiter-side.md` to identify what doubt the question is trying to resolve (motivation, stack fit, logistics, comp, work-auth, availability, seniority) and answer that doubt directly.
 7. **Disclosure discipline**: Answer logistics questions truthfully when asked, but do not volunteer sensitive or HR-only details in unrelated motivation/fit answers.
+
+If opted in, add the AI-use note only to the close of an appropriate free-text
+field, such as a cover letter or a general application statement. Skip it when
+no field naturally fits or when the note cannot fit the confirmed limit without
+displacing the answer. Keep it out of the CV and leave uploaded files alone.
 
 Before marking any free-text answer ready for copy-paste, count the **final** response against that field's confirmed limit, including spaces and punctuation. For HTML `maxlength`, use the browser's JavaScript string length (UTF-16 code units), the same measure the control enforces. For a word limit, follow the form's displayed counter when available. Shorten and recount any over-limit answer; if it still cannot fit without losing essential facts, flag it for the candidate to revise instead of presenting it as ready. Recheck after every edit. Show `used/allowed characters` (or words) next to each answer with a confirmed limit; show `limit unknown` when no limit was confirmed. A missing limit is never proof that an answer fits.
 

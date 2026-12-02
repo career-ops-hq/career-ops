@@ -15,6 +15,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { slugify } from "./pdf-paths.mjs";
 import { setInboxSkip } from "./inbox-skip.mjs";
+import { isJdRef } from "./jd-source.mjs";
 import { parseEvaluationOptions } from "./evaluation-options.mjs";
 import { machineSummarySection } from "./machine-summary-section.mjs";
 import { classifyEvaluationGate, evaluationGateConflictsWithReport } from "./evaluation-gate.mjs";
@@ -305,8 +306,14 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   }
 
   const postingUrl = /^https?:\/\//i.test(String(url ?? "")) ? String(url) : "";
+  // A pasted JD (#7854) has no posting URL, so the TSV's url field stays empty:
+  // it is the key merge-tracker dedupes on, and a file path there would key to
+  // nothing. The reference goes in the notes instead, where outcome.mjs looks
+  // for a `local:jds/…` capture before it tries to re-archive a live URL.
+  const jdReference = isJdRef(url) ? String(url) : "";
   const notes = (ISO_DATE_RE.test(String(postedAt ?? "")) ? `; posted: ${postedAt}` : "")
-    + (!evaluation.full ? `; Focused evaluation: ${evaluation.sections.join(", ") || "fit score only"}` : "");
+    + (!evaluation.full ? `; Focused evaluation: ${evaluation.sections.join(", ") || "fit score only"}` : "")
+    + (jdReference ? `; JD: ${jdReference}` : "");
 
   const written = await spawnScript({
     spawnFn, execPath, root: coreRoot, cwd: root,
@@ -343,9 +350,10 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   // turn a saved evaluation into a failed one; readInbox also reconciles
   // against the tracker, so an old checkbox cannot resurrect the posting.
   const pipelinePath = path.join(root, "data", "pipeline.md");
-  if (postingUrl && fs.existsSync(pipelinePath)) {
+  const inboxTarget = postingUrl || jdReference;
+  if (inboxTarget && fs.existsSync(pipelinePath)) {
     try {
-      const completed = await setInboxSkip(pipelinePath, postingUrl, true, {
+      const completed = await setInboxSkip(pipelinePath, inboxTarget, true, {
         lockModule: path.join(coreRoot, "pipeline-lock.mjs"),
       });
       if (!completed.ok && !["unmatched", "not-found"].includes(completed.error)) {

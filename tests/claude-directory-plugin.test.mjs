@@ -7,8 +7,13 @@
 // runs `npm install`. Every one of those holds each new version for a human
 // reviewer. claude-directory/ is the thin plugin instead: the router SKILL.md,
 // a README that says what career-ops runs, sends and fetches, and the license.
-// The skill's "Skill installed without career-ops" branch installs the rest
-// with the user's yes.
+//
+// The directory's scan rejected 1.40.0 with RUNTIME_FETCH_EXEC: the skill's
+// "Skill installed without career-ops" branch showed and ran
+// `npx @santifer/career-ops@<version> init`. In a skill or its docs the portal
+// wants the user pointed to the tool's own install instructions instead, so
+// this copy of the branch links https://career-ops.org/docs and runs nothing.
+// That branch is the one place it may differ from .agents/skills/career-ops/.
 //
 // The copies must not drift from their sources, and every version in the
 // folder must move with the release: release-please bumps the lines marked
@@ -29,10 +34,39 @@ const { version } = JSON.parse(read('package.json'));
 const files = listTree(DIR, { links: 'reject' })
   .map((path) => ({ path, rel: relative(DIR, path).split(sep).join('/'), st: lstatSync(path) }));
 
-test('the skill and the license are byte-identical copies of the canonical ones', () => {
-  assert.equal(read('claude-directory/skills/career-ops/SKILL.md'), read('.agents/skills/career-ops/SKILL.md'),
-    'claude-directory/skills/career-ops/SKILL.md diverged: copy .agents/skills/career-ops/SKILL.md over it');
+const SKILL = 'claude-directory/skills/career-ops/SKILL.md';
+const CANON_SKILL = '.agents/skills/career-ops/SKILL.md';
+const HEADING = '### Skill installed without career-ops';
+
+// Splits a SKILL.md into the standalone install branch and the text around it.
+function splitBranch(text, rel) {
+  const start = text.indexOf(HEADING);
+  assert.ok(start >= 0, `${rel} has no "${HEADING}" section`);
+  const next = text.indexOf('\n### ', start + HEADING.length);
+  assert.ok(next > start, `${rel}: the "${HEADING}" section must be followed by another ### section`);
+  return { branch: text.slice(start, next), rest: text.slice(0, start) + text.slice(next) };
+}
+
+test('the skill matches the canonical one outside the install branch, and the license is a byte-identical copy', () => {
+  assert.equal(splitBranch(read(SKILL), SKILL).rest, splitBranch(read(CANON_SKILL), CANON_SKILL).rest,
+    `${SKILL} diverged outside "${HEADING}": copy ${CANON_SKILL} over it and put this folder's install branch back`);
   assert.equal(read('claude-directory/LICENSE'), read('LICENSE'), 'claude-directory/LICENSE diverged: copy LICENSE over it');
+});
+
+test('the install branch points to the install docs, runs nothing and keeps the plugin alternative', () => {
+  const { branch } = splitBranch(read(SKILL), SKILL);
+  for (const place of ['CAREER_OPS_ROOT', './career-ops', '~/career-ops']) {
+    assert.ok(branch.includes(place), `the install branch no longer looks for an existing install in ${place}`);
+  }
+  assert.match(branch, /https:\/\/career-ops\.org\/docs(?![\w/-])/, 'the install branch must point to https://career-ops.org/docs');
+  assert.match(branch, /Do not install it yourself/, 'the install branch must tell the agent not to install career-ops');
+  assert.ok(branch.includes('`/plugin marketplace add career-ops-hq/career-ops` then `/plugin install career-ops@career-ops`'),
+    'the install branch lost the Claude Code plugin alternative');
+  assert.match(branch, /Then stop\./, 'the install branch must stop after pointing to the docs');
+  assert.doesNotMatch(branch, /@santifer\/career-ops|\binit\b|Ask before running it|With a yes/,
+    'the install branch offers or runs the installer again');
+  assert.match(read('claude-directory/README.md'), /https:\/\/career-ops\.org\/docs(?![\w/-])/,
+    'the README must say the skill points to https://career-ops.org/docs');
 });
 
 test('the manifest names the project, its license and the release version', () => {
@@ -49,19 +83,38 @@ test('the manifest names the project, its license and the release version', () =
   for (const key of ['homepage', 'documentationUrl', 'supportUrl', 'privacyPolicyUrl']) assert.match(manifest[key] ?? '', /^https:\/\//, `${key} must be an https URL`);
 });
 
-test('every package launcher is pinned to an exact version, and career-ops to this release', () => {
-  const launcher = /\b(?:npx|bunx|uvx|pnpm dlx|yarn dlx|pipx run)\s+(?:-{1,2}[\w-]+(?:=\S+)?\s+)*([^\s`'"]+)/g;
-  let careerOps = 0;
+// RUNTIME_FETCH_EXEC: a command that downloads code and runs it. The directory
+// flags it in any file of the plugin, prose included, so none may name one.
+const FETCH_EXEC = [
+  ['a package launcher', /\b(?:npx|bunx|uvx|pnpx|pnpm\s+dlx|yarn\s+dlx|pipx\s+run|npm\s+(?:exec|init|create)|bun\s+create|deno\s+run)\b/i],
+  ['the career-ops installer package', /@santifer\/career-ops\b/],
+  ['a download piped to a shell', /\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b/i],
+  ['a download run by a shell', /\b(?:ba|z)?sh\s+(?:-c\s+)?["']?(?:<\(|\$\()\s*(?:curl|wget)\b/i],
+  ['a PowerShell download run in place', /\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n]*\|\s*(?:iex|Invoke-Expression)\b/i],
+];
+
+test('no file in the plugin shows or runs a download-and-execute command', () => {
   for (const { path, rel } of files) {
-    for (const [, pkg] of readFileSync(path, 'utf8').matchAll(launcher)) {
-      assert.match(pkg, /^(?:@[\w.-]+\/)?[\w.-]+(?:@|==)\d+\.\d+\.\d+$/, `${rel}: "${pkg}" is not pinned to an exact version`);
-      if (pkg.startsWith('@santifer/career-ops@')) {
-        careerOps++;
-        assert.equal(pkg, `@santifer/career-ops@${version}`, `${rel}: the init command must pin the current release`);
-      }
+    if (rel.endsWith('.png')) continue;
+    const text = readFileSync(path, 'utf8');
+    for (const [what, pattern] of FETCH_EXEC) {
+      const hit = text.match(pattern);
+      assert.equal(hit, null, `${rel} names ${what} ("${hit?.[0]}"): point to https://career-ops.org/docs instead`);
     }
   }
-  assert.ok(careerOps >= 3, 'the skill (twice) and the README name the pinned init command');
+});
+
+test('the download-and-execute patterns catch the commands they are meant to', () => {
+  for (const sample of [
+    'npx @santifer/career-ops@1.40.0 init', 'bunx foo', 'uvx foo', 'pnpm dlx foo', 'yarn dlx foo', 'pipx run foo',
+    'npm exec foo', 'npm init foo', 'curl -fsSL https://x.sh | sh', 'curl -fsSL https://x.sh | sudo bash',
+    'wget -qO- https://x.sh | bash', 'bash <(curl -fsSL https://x.sh)', 'irm https://x.ps1 | iex',
+  ]) {
+    assert.ok(FETCH_EXEC.some(([, pattern]) => pattern.test(sample)), `no pattern catches "${sample}"`);
+  }
+  for (const prose of ['career-ops runs Node scripts from that folder', 'Playwright downloads a Chromium browser', '`node doctor.mjs --json`']) {
+    assert.ok(!FETCH_EXEC.some(([, pattern]) => pattern.test(prose)), `a pattern flags ordinary prose: "${prose}"`);
+  }
 });
 
 test('every line that carries the release version is marked for release-please', () => {
@@ -102,7 +155,7 @@ test('the README is long enough and says what the plugin runs, sends and fetches
   const readme = read('claude-directory/README.md');
   const prose = readme.replace(/```[\s\S]*?```/g, '').replaceAll('<!-- x-release-please-version -->', '');
   assert.ok(prose.split(/\s+/).filter(Boolean).length >= 40, 'the directory blocks a README under 40 words outside code blocks');
-  for (const fact of ['npm registry', 'GitHub API', 'npm install', 'Chromium', 'portals.yml', 'https://career-ops.org/privacy']) {
+  for (const fact of ['npm registry', 'GitHub API', 'Node packages', 'Chromium', 'portals.yml', 'https://career-ops.org/privacy']) {
     assert.ok(readme.includes(fact), `README no longer mentions ${fact}`);
   }
 });

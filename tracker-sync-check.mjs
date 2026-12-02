@@ -175,31 +175,28 @@ export function normalizeInterviewStatus(raw) {
 }
 
 /**
- * Compare two canonical statuses against the one-way lifecycle order.
+ * Compare two normalized statuses against the one-way lifecycle order.
  * Returns `{ comparable, cmp }`:
- *   - comparable=false when neither status is recognized as strictly later
- *     (two different terminal statuses, or an unrecognized status) — Tier 2.
  *   - comparable=true, cmp=0 when equal (no mismatch).
+ *   - comparable=false when statuses differ and at least one is unrecognized,
+ *     or when both are different terminal statuses (Tier 2).
  *   - comparable=true, cmp=1 when `a` is later-stage than `b`.
  *   - comparable=true, cmp=-1 when `b` is later-stage than `a`.
- * @param {string} a - Already-normalized canonical status.
- * @param {string} b - Already-normalized canonical status.
+ * @param {string} a - Already-normalized status.
+ * @param {string} b - Already-normalized status.
  */
 export function compareLifecycle(a, b) {
   if (a === b) return { comparable: true, cmp: 0 };
 
-  const aTerm = TERMINAL_STATUSES.has(a);
-  const bTerm = TERMINAL_STATUSES.has(b);
-
-  if (aTerm && bTerm) return { comparable: false, cmp: 0 }; // two different terminal outcomes — ambiguous
-  if (aTerm && !bTerm) return { comparable: true, cmp: 1 };
-  if (bTerm && !aTerm) return { comparable: true, cmp: -1 };
-
   const ai = LIFECYCLE_ORDER.indexOf(a);
   const bi = LIFECYCLE_ORDER.indexOf(b);
-  if (ai === -1 || bi === -1) return { comparable: false, cmp: 0 }; // unrecognized status — ambiguous
+  const aTerm = TERMINAL_STATUSES.has(a);
+  const bTerm = TERMINAL_STATUSES.has(b);
+  if ((!aTerm && ai === -1) || (!bTerm && bi === -1)) return { comparable: false, cmp: 0 };
 
-  if (ai === bi) return { comparable: true, cmp: 0 };
+  if (aTerm && bTerm) return { comparable: false, cmp: 0 }; // two different terminal outcomes — ambiguous
+  if (aTerm) return { comparable: true, cmp: 1 };
+  if (bTerm) return { comparable: true, cmp: -1 };
   return { comparable: true, cmp: ai > bi ? 1 : -1 };
 }
 

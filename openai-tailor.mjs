@@ -28,6 +28,7 @@ import { redactIfEnabled, restoreIfEnabled } from './utils/privacy-filter.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { endpointHeaders, buildTokenLimit } from './lib/endpoint-headers.mjs';
+import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
 
 // Ambient guard over global fetch (idempotent); the explicit gate below is the
 // primary layer.
@@ -136,14 +137,8 @@ const reportText = readFileSync(reportPath, 'utf-8').trim();
 // The report filename identifies the application being tailored.
 const reportFilename = basename(reportPath);
 
-// Text derived from the endpoint is untrusted output, and it is the one place a
-// request's own key can come back out: a gateway can answer 200 with an error
-// event that quotes the key, not only a non-2xx body. Redact it before printing;
-// locally generated diagnostics never contain the key.
-function redactKey(text) {
-  const s = String(text ?? '');
-  return apiKey ? s.split(apiKey).join('[REDACTED]') : s;
-}
+// Redact the API key from endpoint-derived text before printing it.
+const redactKey = (text) => redactKeyWith(text, apiKey);
 
 // ---------------------------------------------------------------------------
 // Endpoint + security guard.

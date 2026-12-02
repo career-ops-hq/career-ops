@@ -77,3 +77,23 @@ test("closed postings render after every open group, whatever their score", () =
   ]);
   assert.deepEqual(groupAwaiting(rows).map(([label]) => label), ["Recommended", "Below the apply line", "Not scored yet"], "no closedOf keeps the old groups");
 });
+
+test("agesByUrl gives every listing found, posted, and open facts, and never guesses a missing one", async () => {
+  const { agesByUrl } = await import("../../src/lib/home/awaiting-age.mjs");
+  const facts = {
+    "https://a.example/1": { firstSeen: "2026-11-20", postedAt: "2026-11-10", check: { result: "active", day: "2026-11-22" } },
+    "https://a.example/2": { firstSeen: "2026-11-21", postedAt: "", check: { result: "expired", day: "2026-11-22" } },
+  };
+  const ages = agesByUrl(["https://a.example/1", "https://a.example/2", "https://a.example/3"], (url) => facts[url] ?? null, TODAY);
+  assert.deepEqual(ages["https://a.example/1"], { foundDays: 3, postedDays: 13, open: { state: "open", checkedDays: 1 } });
+  assert.equal(ages["https://a.example/2"].open.state, "closed");
+  assert.equal(ages["https://a.example/2"].postedDays, null);
+  assert.deepEqual(ages["https://a.example/3"], { foundDays: null, postedDays: null, open: { state: "unchecked", checkedDays: null } });
+});
+
+test("a posted day one ahead of today (UTC evening skew) reads as posted today", () => {
+  assert.equal(awaitingAge({ postedAt: "2026-11-24" }, TODAY).postedDays, 0);
+  assert.equal(ageLabels(awaitingAge({ postedAt: "2026-11-24" }, TODAY)).posted, "Posted today");
+  assert.equal(awaitingAge({ postedAt: "2026-11-25" }, TODAY).postedDays, null, "two days ahead stays unknown");
+  assert.equal(awaitingAge({ firstSeen: "2026-11-24" }, TODAY).foundDays, null, "found day is not clamped");
+});

@@ -154,12 +154,22 @@ ok('recognizes an aggregator at its apex and on any subdomain', () => {
     'https://uk.indeed.com/viewjob?jk=abc',
     'https://www.glassdoor.com/job-listing/x',
     'https://www.ziprecruiter.com/c/Acme/Job/Director-of-Marketing',
+    'https://www.flexjobs.com/job/1',
+    'https://www.career.com/job/2',
+    'https://app.resuminder.com/j/3',
+    'https://jobs.chicagobusiness.com/job/4',
+    'https://www.builtinchicago.org/job/5',
+    'https://jobs.lever.co/jobgether/abc',
+    'https://jobs.eu.lever.co/Jobgether/abc',
+    'https://joblink.delaware.gov/job/6',
+    'https://jobs.accel.com/companies/x/jobs/7',
   ]) assert.equal(isAggregatorUrl(u), true, `${u} must be recognized`);
 });
 ok('employer-controlled boards are never aggregators', () => {
   for (const u of [
     'https://boards.greenhouse.io/acme/jobs/7001',
     'https://jobs.lever.co/acme/abc-123',
+    'https://jobs.lever.co/jobgetherx/abc-123',
     'https://jobs.ashbyhq.com/acme/abc',
     'https://acme.wd1.myworkdayjobs.com/acme/job/Remote/Director_R1',
     'https://careers.acme.example/jobs/7001',
@@ -269,6 +279,14 @@ ok('LinkedIn: the /comm/ link an alert email carries is the same posting id', ()
   assert.equal(aggregatorPostingId('https://www.linkedin.com/comm/jobs/search?keywords=pm'), null);
   assert.equal(aggregatorPostingId('https://www.linkedin.com/comm/psettings/email'), null);
 });
+ok('Jobgether: the Lever board posting id is the posting id on both Lever hosts', () => {
+  assert.deepEqual(aggregatorPostingId('https://jobs.lever.co/jobgether/abc-123'),
+    { domain: 'jobgether.com', id: 'abc-123' });
+  assert.deepEqual(aggregatorPostingId('https://jobs.eu.lever.co/Jobgether/abc-123/apply'),
+    { domain: 'jobgether.com', id: 'abc-123' });
+  assert.notEqual(aggregatorPostingId('https://jobs.lever.co/jobgether/abc-124').id, 'abc-123');
+  assert.equal(aggregatorPostingId('https://jobs.lever.co/jobgether'), null);
+});
 ok('Indeed: jk (and vjk on a results page) is the posting id, the region host is not', () => {
   assert.deepEqual(aggregatorPostingId('https://uk.indeed.com/viewjob?jk=abc123'),
     { domain: 'indeed.com', id: 'abc123' });
@@ -306,6 +324,16 @@ ok('Jobicy: the leading number of /jobs/{id}-{slug} is the posting id', () => {
   // A slug-only path or a bare number is not the feed's shape: UNKNOWN.
   assert.equal(aggregatorPostingId('https://jobicy.com/jobs/senior-ai-engineer'), null);
   assert.equal(aggregatorPostingId('https://jobicy.com/jobs/161691'), null);
+});
+ok('Built In city sites: the number ending /job/{slug}/{id} is the posting id', () => {
+  // providers/builtin.mjs reads the same trailing number as the job id.
+  for (const host of ['builtinnyc.com', 'builtinchicago.org', 'builtinseattle.com', 'builtincharlotte.com', 'builtinlondon.uk', 'builtinbristol.uk']) {
+    assert.deepEqual(aggregatorPostingId(`https://www.${host}/job/senior-engineer/4000001`), { domain: host, id: '4000001' }, host);
+  }
+  // Two requisitions at one title are two postings; a path without the id stays UNKNOWN.
+  assert.notEqual(aggregatorPostingId('https://www.builtinnyc.com/job/engineer/4000002').id, '4000001');
+  assert.equal(aggregatorPostingId('https://www.builtinnyc.com/jobs/dev-engineering'), null);
+  assert.equal(aggregatorPostingId('https://www.builtinnyc.com/job/engineer'), null);
 });
 ok('Wellfound: the leading number of /jobs/{id}-{slug} is the posting id', () => {
   // providers/wellfound.mjs builds every job URL this way from the listing id.
