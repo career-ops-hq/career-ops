@@ -31,3 +31,17 @@ test('a foreign-dollar posting is unknown against a USD floor, not a match', () 
   }
   assert.equal(scoreComp(extractJdComp('$140,000'), floor).unknown, false);
 });
+
+test('an ISO code written before the glued prefix stays the currency', () => {
+  assert.deepEqual(currencyOf('USD A$140,000'), ['USD']);
+  assert.deepEqual(currencyOf('Salary: EUR C$140,000'), ['EUR']);
+  assert.deepEqual(currencyOf('usd nz$140,000'), ['USD']);
+  assert.deepEqual(currencyOf('Salary: A$140,000'), ['AUD']);
+});
+
+test('a glued country prefix does not hide an open lower bound', () => {
+  for (const text of ['from $120,000', 'from C$120,000', 'from CAD 120,000']) {
+    const [figure] = extractJdComp(text).annual;
+    assert.equal(figure.open, true, text);
+  }
+});
