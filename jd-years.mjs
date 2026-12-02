@@ -139,7 +139,7 @@ const CANDIDATE_VOICE = /\b(?:you|your|candidate|applicant|required|requirements
 const PREFERRED_CUE = /\b(?:prefer(?:red|ably|ence)?|nice[- ]to[- ]have|bonus|a (?:big |huge |strong )?plus|is a plus|are a plus|ideally|desired|desirable|advantageous|would be (?:great|nice|helpful|ideal)|is helpful|not required|extra credit|stand out)\b/gi;
 const TRAILING_PREFERRED = /\b(?:preferred|desired|desirable|a (?:big |huge |strong )?plus|nice[- ]to[- ]have|helpful|advantageous)\W*$/i;
 const YEARS_LABEL_RE = new RegExp(
-  `(\\b(?:total\\s+)?years?\\s+of\\s+(?:(?:relevant|professional|work|related|industry|minimum|required)\\s+){0,2}experience(?:\\s+required)?\\s*[:–—-]|\\bexperience\\s*\\(\\s*(?:in\\s+)?years\\s*\\)\\s*:?)\\s*(${NUM}(?:\\s*(?:[-–—]|to)\\s*${NUM})?\\s*\\+?)(?![\\d.]|\\s*(?:years?|yrs?|months?)\\b)`,
+  `(\\b(?:total\\s+)?years?\\s+of\\s+(?:(?:relevant|professional|work|related|industry|minimum|required)\\s+){0,2}experience(?:\\s+required)?\\s*[:–—-]|\\bexperience\\s*\\(\\s*(?:in\\s+)?years\\s*\\)\\s*:?)\\s*(${NUM}(?:\\s*(?:[-–—]|to)\\s*${NUM})?\\s*\\+?)(?![\\d.]|\\s*(?:[-–—]|to)\\s*${NUM}\\b|\\s*(?:years?|yrs?|months?)\\b)`,
   'i',
 );
 const TRAILING_FIGURE = /\b\d+(?:\.\d+)?\s*(?:\+|years?\b|yrs?\b)/i;
@@ -261,7 +261,7 @@ function toLines(input) {
  * @param {string} line
  */
 function sentences(line) {
-  return line.split(/(?<=[a-z0-9)]{2}[.!?])\s+(?=[A-Z("0-9])|;\s+|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
+  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl)[.])\s+(?=[A-Z("0-9])|;\s+|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
 }
 
 /**
@@ -343,8 +343,13 @@ function mentionKind(sentence, at, fallback) {
   // a cue sitting in the clause of its own figure is that figure's, not the
   // other figures'. The clause is what lies between commas, semicolons and
   // brackets.
+  // "five (5) years": a bracket that only repeats the figure is not a clause.
   const bounds = [-1];
-  for (const m of sentence.matchAll(/[,;()]/g)) bounds.push(m.index ?? 0);
+  const echoed = [...sentence.matchAll(/\(\s*\d+\s*\)/g)].map(m => [m.index ?? 0, (m.index ?? 0) + m[0].length]);
+  for (const m of sentence.matchAll(/[,;()]/g)) {
+    const i = m.index ?? 0;
+    if (!echoed.some(([lo, hi]) => i >= lo && i < hi)) bounds.push(i);
+  }
   bounds.push(sentence.length);
   const clauseOf = (pos) => {
     let i = 0;
@@ -354,7 +359,7 @@ function mentionKind(sentence, at, fallback) {
   const own = clauseOf(at);
   const inOwn = cues.filter(c => clauseOf(c.pos) === own);
   if (inOwn.length > 0 && inOwn.every(c => c.kind === inOwn[0].kind)) return inOwn[0].kind;
-  const hasFigure = (i) => /\d/.test(sentence.slice(bounds[i] + 1, bounds[i + 1]));
+  const hasFigure = (i) => new RegExp(`\\d|\\b${NUM}\\b`, 'i').test(sentence.slice(bounds[i] + 1, bounds[i + 1]));
   const foreignPreferred = (pos) => clauseOf(pos) !== own && hasFigure(clauseOf(pos));
   if (trailing && !foreignPreferred(trailing.index ?? 0)) return 'preferred';
   for (let i = cues.length - 1; i >= 0; i--) {
