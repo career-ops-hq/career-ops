@@ -21,6 +21,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run sync-check` | `cv-sync-check.mjs` | Validate CV/profile consistency |
 | `npm run cv:verify-facts` | `verify-cv-facts.mjs` | Check a generated CV against `cv.md` and `article-digest.md` (read-only) |
 | `npm run cv:verify-ats` | `verify-ats.mjs` | Score a generated CV HTML for ATS parseability, 0–100 (read-only) |
+| `npm run cv:verify-all` | `verify-all.mjs` | Every pre-send check on one file: facts, ATS (HTML), voice, and with `--links` dead links and unpinned repos (read-only) |
 | `npm run test:cv-visual` | `playwright.cv.config.mjs` | Visual regression suite for CV templates; canonical run is the Linux container in [CV_VISUAL_TESTING.md](CV_VISUAL_TESTING.md) |
 | `npm run patterns` | `analyze-patterns.mjs` | Analyze tracker outcomes and report patterns |
 | `npm run keyword-match` | `keyword-match.mjs` | Report which keywords from a report the CV actually covers (read-only; never edits the CV) |
@@ -58,7 +59,9 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run validate:portals` | `validate-portals.mjs` | Validate portals.yml shape before scanning |
 | `npm run tracker` | `tracker.mjs` | SQLite derived index over applications.md — sync/query/history/export |
 | `npm run find` | `find.mjs` | Resolve a report#/tracker#/company query to its full pipeline identity |
+| `npm run attach-pdf -- 12 old-cv.pdf` | `attach-pdf.mjs` | Add a CV or cover letter made outside career-ops to its tracker row; `find` then lists the CV |
 | `npm run ics-interview -- invite.ics` | `ics-interview.mjs` | Read an interview invite's `.ics` (first VEVENT: start/end/length, time zone, link, organizer) and print a row to paste into `data/active-interviews.md` (read-only) |
+| `npm run plan-ics -- plan.json --out interview-prep/acme-analyst-plan.ics` | `plan-ics.mjs` | Write the `interview/plan` time blocks and the interview as one `.ics` to import into a calendar |
 | `npm run panelist-roles -- invite.txt` | `panelist-roles.mjs` | Classify the panelists named in an interview invite (pasted text or `.ics`) by title into recruiter / hiring manager / privacy-compliance / technical / peer / executive, with a one-line prep focus per role (offline, read-only) |
 | `npm run invite-match` | `invite-match.mjs` | Fuzzy-match a pasted interview-invite email against `data/applications.md`; invites also get a draft-only clarification email (`--no-clarification-draft` to omit) |
 | `npm run application:init` | `application-artifacts.mjs` | Initialize one versioned application-scoped JD/CV/PDF artifact bundle |
@@ -78,6 +81,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `node audit-portals.mjs` | `audit-portals.mjs` | Audit what each portals.yml board actually serves — provider, posting count, sample titles — not just whether it answers (network; `--baseline` diffs against an earlier `--json` run) |
 | `npm run reposts` | `detect-reposts.mjs` | Flag re-listed (ghost) postings from scan history |
 | `npm run filter-audit` | `filter-audit.mjs` | Show which `title_filter.positive` keywords never match, add nothing, or bring mostly low-scored offers, replayed over scan history (read-only) |
+| `npm run interview-jd-terms` | `interview-jd-terms.mjs` | Suggest `content_filter.positive` terms that appear more in the JDs of postings that reached an interview than in applied-but-no-interview ones (read-only, advisory) |
 | `node coverage-check.mjs <url> --company <name> --title <title>` | `coverage-check.mjs` | Explain why the scanners missed a posting you found by hand, and propose the `portals.yml` change that would have caught it (read-only, zero-network) |
 | `node rank-pipeline.mjs` | `rank-pipeline.mjs` | Opt-in LLM relevance re-ranker — annotates pending pipeline rows with a score + reason (off by default) |
 | `npm run gemini:eval` | `gemini-eval.mjs` | Evaluate a JD with Google Gemini (free-tier alternative) |
@@ -318,7 +322,7 @@ node audit-portals.mjs --strict              # exit 1 on any non-ok verdict
 
 The offline half — *which enabled entries does no provider claim?* — is pure config matching, so `verify-pipeline.mjs` runs it as check 15 at zero network cost: an entry naming an unknown provider is an error (it can never scan), an entry no provider claims is a warning, and an absent `portals.yml` is not a finding. The live half stays here because it needs one fetch per board.
 
-**Exit codes:** `0` on every normal run; `1` if the run itself fails, or under `--strict` when any verdict is not `ok` or any board lost ≥50% of its `--baseline` count.
+**Exit codes:** `0` on every normal run; `1` if the run itself fails, or under `--strict` when any verdict is not `ok` or any board lost ≥50% of its `--baseline` count. A `--baseline` file that is missing, is not JSON, or has no rows exits `1` before any board is fetched.
 
 ---
 
@@ -416,6 +420,22 @@ npm run cv:verify-ats -- --self-test
 ```
 
 Exit `0` when the structural score is at least `--min-score` (default 70) and there is no critical issue; `1` otherwise.
+
+---
+
+## cv:verify-all
+
+Runs every pre-send check on one candidate-facing file in one command: `verify-cv-facts.mjs`, `verify-ats.mjs` (HTML files only) and the voice check from `cv-voice.mjs` against `cv.md` (skipped when the file is `cv.md` itself). Read-only.
+
+With `--links` it also fetches every http(s) link in the file. A 4xx/5xx or no answer fails. linkedin.com only warns, because it refuses scripts. A name that does not resolve fails too. Loopback and private-network hosts are never dialled: redirects are followed by hand and every hop goes through the same egress guard as the JD page fetch (literal check, DNS pre-check, connect-time address check), so a link that resolves or redirects to a private address is reported as not checked. A malformed link always fails, even when the network checks are skipped. Those checks are skipped, with an `[info]` line, when `CAREER_OPS_NO_DNS_CACHE` turns off the connect-time address guard, or when `NODE_USE_ENV_PROXY` is set without `CAREER_OPS_TRUST_PROXY_EGRESS=1` (an HTTP proxy would hide the destination from the guard); no link is then fetched. A bare relative path names a file in the data root (`CAREER_OPS_ROOT`); start it with `./` to mean the working directory. When the file links a `github.com/<user>` profile and `gh` is signed in, it warns about public repos the file names that are not pinned on that profile; without `gh` that step is skipped and says so.
+
+```bash
+npm run cv:verify-all -- output/cv-acme.html
+npm run cv:verify-all -- output/cv-acme.html --links
+npm run cv:verify-all -- --self-test
+```
+
+Exit `0` when every check passes, `1` when one fails, `2` on a usage error. Warnings never fail.
 
 ---
 
@@ -696,7 +716,7 @@ reads source code or file contents and never writes `cv.md`. Candidates reach
 `add-entry.mjs`.
 
 ```bash
-node github-evidence.mjs          # writes output/github-evidence-{date}.{md,json}
+node github-evidence.mjs          # writes output/diagnostics/github-evidence-{date}.{md,json}
 node github-evidence.mjs --json   # same, and prints the JSON on stdout
 node github-evidence.mjs --skip-document-listing # omit document names and tree queries
 ```
@@ -989,7 +1009,7 @@ Columns are matched by header name, so their order does not matter. The file nee
 | unknown stage | a stage neither table knows. Rename it in the file to a tracker state and run again |
 | missing company or role | the row is left out |
 
-Dates are read as `YYYY-MM-DD` (a time part is dropped), `Jul 3, 2026`, `3 Jul 2026`, or a slash date. Slash dates are read month first unless a date in the file has a first part above 12, which proves day first. `--day-first` forces day/month/year and skips that check, so a mixed file is not refused. A slash date that does not fit the chosen order has no readable date. It gets today's date and `no date in source` in Notes. Normalize the dates in the file before importing. Notes also carry `imported from <file>` and the source stage when it differs from the tracker state.
+Dates are read as `YYYY-MM-DD` (a time part is dropped), `Jul 3, 2026`, `3 Jul 2026`, or a slash date. Slash dates are read month first unless a date in the file has a first part above 12, which proves day first. A dotted date (`05.11.2026`) also makes the file day first, since that is how dotted dates are written. `--day-first` forces day/month/year and skips that check, so a mixed file is not refused. A slash date that does not fit the chosen order has no readable date. It gets today's date and `no date in source` in Notes. Normalize the dates in the file before importing. Notes also carry `imported from <file>` and the source stage when it differs from the tracker state.
 
 `--confirm` reserves numbers with `reserve-report-num.mjs`, writes one headed tracker-addition TSV per row, runs `merge-tracker.mjs` and releases the numbers. A missing tracker is created first, with a `URL` column when the file has posting links. On a tracker with no `URL` column the preview says the links cannot be kept, and `--confirm` refuses the import until `node merge-tracker.mjs --backfill-urls` adds the column. A row merge refuses (for example a report link to a number `batch-state.tsv` marks failed) is not lost: its TSV stays in the printed temp directory with its number reserved, the import exits `1`, and the message gives the `merge-tracker.mjs` command to re-run after the fix. Use that command, not a second import. The refused row is not in the tracker, so importing the file again plans it again under a new number. After an import that completes, re-running the same file adds nothing. Imports do not write to `data/status-log.tsv`, so `funnel-velocity.mjs` has no pre-import stage timing for those rows.
 
@@ -1286,7 +1306,7 @@ domain_filter:
 
 ### Cross-listing detection
 
-`data/scan-history.tsv` carries a **SimHash fingerprint** of the JD text in its 8th column (`jd_fingerprint`), and the original posting date in its 9th column (`postedAt`). The fingerprint column exists to catch a specific double-submission hazard: the same role posted by the direct employer **and** by a recruitment agency, often with the employer name stripped from the agency listing. URL dedup and company+role dedup both miss this pair because the URLs and company names are different — but agencies rarely rewrite the requirements text, so a near-identical JD body is a reliable signal.
+`data/scan-history.tsv` carries a **SimHash fingerprint** of the JD text in its 8th column (`fingerprint`), and the original posting date in its 9th column (`posted_at`). The fingerprint column exists to catch a specific double-submission hazard: the same role posted by the direct employer **and** by a recruitment agency, often with the employer name stripped from the agency listing. URL dedup and company+role dedup both miss this pair because the URLs and company names are different — but agencies rarely rewrite the requirements text, so a near-identical JD body is a reliable signal.
 
 The 12th column (`normalized_company`) stores the **canonical company key** — the raw company (col 5) run through the shared `normalizeCompanyName` (lowercased, punctuation/whitespace folded, trailing legal-entity suffixes stripped), so `Acme Inc.`, `Acme, Inc.` and `ACME  Inc` all resolve to `acme`. It is written at scan time so repost/name-matching (`detect-reposts.mjs`) keys on a stable value instead of re-deriving it or routing a legitimacy signal through script execution. The 15th column (`listing_key`) stores the v1 strong ATS identity digest when Greenhouse, Ashby or Lever supplies a complete provider, board and posting ID triple; `scan.mjs` uses it to deduplicate URL aliases across and within scans. It is blank when that identity is incomplete. Both columns are **additive and trailing**: rows written before they existed simply omit them (backward-compatible). All columns beyond col 7 are append-only — index-based readers (including the web parser, which reads only cols 0-6) are unaffected.
 
@@ -1345,7 +1365,7 @@ Cache hits and lookups that coalesce onto an in-flight one are free, so only unc
 ```bash
 CAREER_OPS_DNS_LOOKUPS_PER_MIN=800 npm run scan:full   # raise the ceiling
 CAREER_OPS_DNS_LOOKUPS_PER_MIN=0 npm run scan:full     # no pacing (pre-#2229 behaviour)
-CAREER_OPS_NO_DNS_CACHE=1 npm run scan:full            # no DNS cache AND no pacing
+CAREER_OPS_NO_DNS_CACHE=1 npm run scan:full            # no DNS cache, no pacing AND no connect-time address guard
 ```
 
 The cost is real: a full Workday + iCIMS + BambooHR sweep becomes DNS-bound at roughly 63 minutes (25,205 hostnames ÷ 400/min default pacing). Raise the ceiling if your resolver has the budget — but if you see `fetch failed` in bulk from one ATS section, suspect the resolver before the boards.
@@ -1534,6 +1554,25 @@ Multiple matches print as a table; zero matches print a clean message.
 
 ---
 
+## attach-pdf
+
+Adds a PDF made outside career-ops to its tracker row: a CV or cover letter sent before you found career-ops (for example an application brought in with `import-tracker.mjs`), or one you made by hand. Only PDFs rendered by `generate-pdf.mjs` get a `data/pdf-index.tsv` row otherwise, so `find` could not show which CV such an application was sent with.
+
+It copies the file into `output/` (the standard name from `lib/output-names.mjs` when the row has a report and the profile has a candidate name, else `{company}-{kind}-{candidate}-{date}.pdf`), never overwriting a file, and indexes it under the row's report number, or under `tracker:<#>` when the row has no report. The `html` and `format` columns stay empty: the PDF was not rendered here and never passed the CV fact gate. The tracker row is not changed. `find` lists the attached CV; it does not list cover letters, attached or generated. A CV indexed under the row's report number comes first: if the row later gets a report with its own CV, `find` shows that one, and the CV attached under `tracker:<#>` stays in the index but is no longer the one listed. If the index cannot be written, the copy is removed again. Use `--dry-run` first to see the key.
+
+**Attaching over a generated CV replaces it.** When the report already has a CV indexed (one `generate-pdf.mjs` rendered, say), attaching a CV to it replaces that index row, so `find`, the dashboard and the web app use the attached file from then on. The generated PDF stays in `output/`, but nothing points at it any more. The attached row has no source HTML, so neither the dashboard's regenerate key nor CV Studio can start from it. Generating the CV again (the `pdf` mode, or Generate in the web app) renders a new one from `cv.md`, and its row replaces the attached one in turn.
+
+```bash
+node attach-pdf.mjs 12 ~/Documents/cv-acme.pdf               # a CV, dated by the tracker row
+node attach-pdf.mjs 12 letter.pdf --kind=cover --date=2026-05-03
+node attach-pdf.mjs 12 cv.pdf --dry-run                      # show the name and key, write nothing
+node attach-pdf.mjs --missing                                # tracker rows with no CV indexed
+```
+
+**Exit codes:** `0` done (or listed), `1` no tracker, no such row, a duplicated tracker number, a file that is not a PDF, or a name already taken in `output/`, `2` bad arguments.
+
+---
+
 ## ics-interview
 
 Reads the `.ics` that usually comes with an interview invite (#5743) — the one place holding the exact start, end, time zone and link — and prints, for the first `VEVENT`: start/end as sent (original `TZID` kept), the same instant in the display zone, `durationMinutes` (from `DTEND` or `DURATION`), summary, location, a meeting URL found in `LOCATION`/`DESCRIPTION`/`URL`, organizer and attendee names, and a ready-to-paste `| Company | Role | Round | Date/Time | Interviewer | Status | Notes |` row for `data/active-interviews.md`. It never writes that table.
@@ -1548,6 +1587,33 @@ node ics-interview.mjs < invite.ics
 - A cancellation (`METHOD:CANCEL` or `STATUS:CANCELLED`) gives no row and a `cancelled` warning, since it carries the same start and end as the invite it cancels.
 - `--match` hands the invite text (or a file holding it) to `invite-match.mjs` to suggest the tracker row; Company and Role are filled in only when exactly one candidate matches the company exactly. The length shown comes from the `.ics`.
 - Hand-written parser for the handful of properties needed; zero-LLM, no dependency.
+
+## plan-ics
+
+Writes the time blocks of an `interview/plan` prep plan as one calendar file, so the candidate imports the plan in one step instead of copying each block into a calendar by hand. The mode writes the blocks as JSON; the script checks them and writes the `.ics` (RFC 5545).
+
+```bash
+node plan-ics.mjs plan.json --out interview-prep/acme-data-analyst-plan.ics
+node plan-ics.mjs - --tz Europe/Lisbon < plan.json          # print to stdout
+```
+
+```json
+{
+  "company": "Acme", "role": "Data Analyst",
+  "interview": { "start": "2026-12-03T14:00", "minutes": 60 },
+  "blocks": [
+    { "start": "2026-12-02T09:00", "minutes": 90, "title": "Lock your narrative", "notes": "Timeline; why Acme" }
+  ]
+}
+```
+
+- Every time, the interview's included, is a wall-clock time in `--tz`, else `config/profile.yml` `location.timezone`, else the machine zone (the same order as `ics-interview`); times are written as UTC, so no `VTIMEZONE` is needed. An interview time stated in another zone (an invite's, say) must be converted to that zone first: `ics-interview` prints an invite's start in the `--tz` zone. With no `--tz` and no profile zone it warns that the machine's zone was used.
+- A relative `--out` is resolved against the data root, and a missing folder is created. A file that cannot be written stops it with a message (exit `1`).
+- Each event's UID comes from the company, role (slugs plus a digest of the exact pair) and block number: importing a rebuilt plan updates the same events. A rebuilt plan with fewer blocks leaves the extra old ones in the calendar.
+- `interview` is optional; when given it becomes its own event, and a block ending after it starts is warned about, as are overlapping blocks.
+- An impossible time, a time the zone skips when the clocks go forward (02:30 on the night New York moves to summer time, say), a length outside 1 to 1440 minutes or a missing title stops it with every problem listed. A time the zone repeats when the clocks go back is read as its first occurrence, with a warning: an interview meant for the second one is better added from the invite.
+
+**Exit codes:** `0` written, `1` unreadable or invalid plan, or an `--out` that cannot be written, `2` bad arguments. Zero LLM, zero network.
 
 ## panelist-roles
 
@@ -1603,6 +1669,14 @@ npm run or:eval -- <url>        # evaluate a job by URL (no URL: paste interacti
 npm run or:pipeline             # process pending URLs
 npm run or:apply                # application assistance
 ```
+
+Each request asks for at most 8192 output tokens and waits 120 s. A reasoning
+model pinned with `CAREER_OPS_MODEL` (glm-5.3, a thinking Qwen) can spend the
+whole cap thinking through a full evaluation: the reply then fails as cut off at
+`max_tokens`. Raise the cap with `CAREER_OPS_MAX_TOKENS` (32768, the
+`openai-eval.mjs` default, fits a full A-G report plus the reasoning) and the
+wait with `CAREER_OPS_TIMEOUT_MS` (in milliseconds; `OPENROUTER_TIMEOUT_MS` also
+works). The free-model rotation keeps 8192 unless you set the variable.
 
 ---
 
@@ -1682,11 +1756,42 @@ it reports `hits` and `unique` (offers no other keyword catches), and flags:
 
 Rank keywords by `unique`, not `hits`. The audit reads only the positive list:
 offers that `title_filter.negative` or `location_filter` already drop still
-count. Duplicate entries are audited once and listed. Read-only, zero-LLM.
+count. Duplicate entries are audited once and listed. A `tracked_companies` entry
+with its own `title_filter.positive` replaces the global list for that company,
+so its rows are replayed against that list and its keywords are reported in a
+separate `companyRows` / "company-level keywords" section instead of landing in
+`unmatched`; the row's `company` must match the entry's `name`. `job_boards`
+entries are not covered, since an aggregator records each posting's own
+employer. Read-only, zero-LLM.
 
 ```bash
 npm run filter-audit            # human-readable summary
 node filter-audit.mjs           # JSON
+```
+
+---
+
+## interview-jd-terms
+
+Suggests `content_filter.positive` terms from the job descriptions of postings
+that reached an interview. Rows that ever reached Interview or higher (stage
+recovery from `data/status-log.tsv`, as `stats.mjs` does) are compared with rows
+that reached Applied, Responded or Assessment but never Interview. The JD is the
+report's `## Job Description (archived verbatim)` section, else a text capture
+in `jds/` found by report number; rows with no readable JD are counted and
+reported. Single words, word pairs and `skill-extract.mjs` skills are counted
+once per JD and ranked by smoothed log2 lift (Laplace smoothing). Terms already
+in `content_filter.positive` are left out, and the commonest terms overall are
+listed so boilerplate is visible.
+
+Below 8 interview and 20 baseline JDs it prints counts only, no ratios. Small
+samples and selection bias are real: treat the output as a prompt to re-read
+the JDs. Read-only and zero-LLM; it never edits `portals.yml`.
+
+```bash
+npm run interview-jd-terms          # markdown report
+node interview-jd-terms.mjs --json  # JSON
+node interview-jd-terms.mjs --self-test
 ```
 
 ---
@@ -1733,10 +1838,12 @@ that the flag cannot raise), and a summary prints the entries ranked, the number
 of CLI calls, and elapsed time. Re-runs are idempotent — an already-annotated
 row is skipped, so you can work through a large pipeline in bounded passes.
 
-The ranking is done by whichever agent CLI you already have installed (the
-Headless / Batch Mode table in `AGENTS.md`): `claude`, `opencode`, `codex`,
-`copilot`, `qwen`, `agy`, `grok` — first one found wins. No API key, no new
-dependency, no new network endpoint. Each call sends a `cv.md` excerpt (the
+`--cli <name>` picks the agent CLI that does the ranking. Without it, the
+ranker uses the CLI saved in `CAREER_OPS_CLI` (`node remember-cli.mjs <cli>`)
+when that one is installed. Otherwise it takes the first one installed from
+its own list in `rank-pipeline.mjs`: `claude`, `opencode`, `codex`, `copilot`,
+`qwen`, `agy`, `grok`, `pi`, `omp`. No API key, no new dependency, no new
+network endpoint. Each call sends a `cv.md` excerpt (the
 first ~2000 chars) and the selected postings through that CLI's own auth and
 provider handling — review your chosen CLI's data-retention/provider settings
 before running this on sensitive CV content.
@@ -1907,8 +2014,9 @@ These have no `npm run` binding — modes and agents call them with
 | `node generate-latex.mjs <input.tex> [output.pdf] [--compile-only] [--source <path>] [--skip-fact-check] [--help]` | Fact-check, validate and compile a generated `.tex` CV via tectonic or pdflatex. The CV fact gate runs first whenever the data root has a `cv.md`, and a blocked document is not compiled; `--source` adds an evidence file (repeatable; `latex-tex` passes the user's own `.tex`). `--compile-only` skips career-ops template validation so a user-owned `.tex` compiles as-is (`latex-tex` mode) |
 | `node install-latex-engine.mjs [--check] [--force] [--json] [--help]` | Opt-in local LaTeX engine: downloads a pinned tectonic release for this platform, verifies its SHA-256 before extracting, and places it in the repo root (gitignored) where `generate-latex.mjs` looks first. Downloads are bounded by a timeout and a size cap. No-op when tectonic is already available (a pdflatex-only host still gets tectonic, which the CJK template needs); `--check` never downloads |
 | `node classify-tier.mjs` | Classify a job title into intern / entry / mid / senior |
+| `node validate-template-pack.mjs <pack-dir>` | Structural gate for a template pack: `pack.json` shape, declared files and previews inside the pack, placeholders, `renderLint` (any finding fails) and `atsLint` for a template that claims `ats: true` |
 | `node ats-payload.mjs <payload.json> [--summary]` | ATS payload transform: folds `competencies[]` into `skills[]` (one safe, idempotent transform) and reports three judgement calls it deliberately does not apply. Payload on stdout, findings on stderr |
-| `node evidence-freshness.mjs` | Opt-in. Before Block A in `oferta` and `auto-pipeline`, once per run in batch: says whether the GitHub evidence behind `cv.md` is stale (age of the newest `output/github-evidence-*.json`, plus PRs authored and merged since in repos the user does not own, from one metadata-only `gh search prs`). Read-only, always exit 0, JSON on stdout. See [evidence-freshness.mjs](#evidence-freshnessmjs) |
+| `node evidence-freshness.mjs` | Opt-in. Before Block A in `oferta` and `auto-pipeline`, once per run in batch: says whether the GitHub evidence behind `cv.md` is stale (age of the newest `github-evidence-*.json` in `output/diagnostics/`, or in `output/` for scans written before #7006, plus PRs authored and merged since in repos the user does not own, from one metadata-only `gh search prs`). Read-only, always exit 0, JSON on stdout. See [evidence-freshness.mjs](#evidence-freshnessmjs) |
 | `node plugins.mjs list\|run <id> [hook]` | CLI host for non-provider plugin hooks (see [PLUGINS.md](PLUGINS.md)) |
 | `node plugin-install.mjs [--help]` | Clone/scaffold/validate community plugins (allowlisted URLs, pinned SHA); the engine behind the `plugins.mjs` new/add commands, which `--help` points at |
 | `node plugin-audit.mjs` | Static safety scan for community/registry plugins |
@@ -2017,7 +2125,8 @@ Says whether the GitHub evidence an evaluation scores against is stale.
 `oferta`, `auto-pipeline` and batch workers read `cv.md`, `article-digest.md`
 and the profile, and GitHub work reaches those only when the user runs
 `expand`, whose optional step (`github-evidence.mjs`) writes
-`output/github-evidence-{date}.{md,json}`. The modes run this once, after their
+`output/diagnostics/github-evidence-{date}.{md,json}` (older scans in `output/`
+are still read). The modes run this once, after their
 gates and before Block A. `batch-runner.sh` runs it once per batch run, before
 the first offer, and appends the JSON to every worker's prompt, so a batch
 makes one `gh` call however many offers it has.
@@ -2029,9 +2138,9 @@ The check is opt-in: it does nothing (status `disabled`, no `gh` call) unless
 node evidence-freshness.mjs   # JSON on stdout, always exit 0
 ```
 
-- Finds the newest `output/github-evidence-{YYYY-MM-DD}.json` (a file that does
-  not parse, or that records another `user`, is skipped) and reads
-  `candidate.github` from the profile, normalized the way `expand` does it.
+- Finds the newest `github-evidence-{YYYY-MM-DD}.json` in `output/diagnostics/`
+  or, for scans written before #7006, `output/` (a file that does not parse,
+  or that records another `user`, is skipped) and reads `candidate.github` from the profile, normalized the way `expand` does it.
 - Makes one metadata-only call through the user's existing `gh auth`:
   `gh search prs --author <user> --merged --merged-at ">=<scan time>" --limit 100 --json repository -- -user:<user>`.
   Only the count is kept, no repo names or titles. The lower bound is the scan

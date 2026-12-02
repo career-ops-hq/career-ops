@@ -16,7 +16,9 @@
  * Each new row is assigned the next unused numeric id (source is "pipeline").
  *
  * Deduplicates against existing batch-input.tsv entries and batch-state.tsv
- * (already-processed URLs). Idempotent: safe to run repeatedly.
+ * (already-processed URLs). Before ids are assigned it also drops an aggregator
+ * row (LinkedIn, Indeed, ...) whose company and title exactly match another
+ * Pending row, so one job is not scored twice (#7259). Idempotent: safe to run repeatedly.
  * Read-only over the pipeline; the only write is appending to batch-input.tsv.
  *
  * --url <url> queues that one Pending row instead of all of them, with the same
@@ -47,6 +49,7 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
+import { isAggregatorUrl } from './url-key.mjs';
 import { acquirePipelineLock } from './pipeline-lock.mjs';
 import { releaseOrWarn } from './lib/dir-lock.mjs';
 
@@ -67,9 +70,12 @@ function canonicalInputPath(inputPath) {
 
 // A writable input can live in a read-only directory. Keep its lock in the
 // OS temp directory, with the same identity for direct paths and symlink aliases.
+// The lock root is per uid: on a shared /tmp another account's 0755 root would
+// make every mkdir fail with EACCES and the sync would wait out its timeout.
 export function batchInputLockTarget(inputPath) {
   const identity = createHash('sha256').update(canonicalInputPath(resolve(inputPath))).digest('hex');
-  return join(realpathSync(tmpdir()), 'career-ops-batch-input-locks', identity);
+  const uid = typeof process.getuid === 'function' ? `-${process.getuid()}` : '';
+  return join(realpathSync(tmpdir()), `career-ops-batch-input-locks${uid}`, identity);
 }
 
 const SECTION_RE = /^##\s+/;
@@ -160,6 +166,9 @@ export function extractLabels(body) {
   return labels;
 }
 
+// A labeled segment (see extractLabels) is never a positional company or title cell.
+const LABEL_CELL_RE = /^(?:posted|trust|yrs|note|rank):/;
+
 /**
  * Extract the company name (positional 2nd cell) from a pipeline row body.
  * @param {string} body - Raw pipeline row body.
@@ -167,7 +176,17 @@ export function extractLabels(body) {
  */
 export function lineCompany(body) {
   const parts = body.split('|').map((s) => s.trim());
-  return parts.length > 1 ? parts[1] || '' : '';
+  return parts.length > 1 && !LABEL_CELL_RE.test(parts[1]) ? parts[1] : '';
+}
+
+/**
+ * Extract the job title (positional 3rd cell) from a pipeline row body.
+ * @param {string} body - Raw pipeline row body.
+ * @returns {string}
+ */
+export function lineTitle(body) {
+  const parts = body.split('|').map((s) => s.trim());
+  return parts.length > 2 && !LABEL_CELL_RE.test(parts[2]) ? parts[2] : '';
 }
 
 /**
@@ -182,7 +201,7 @@ export function buildNotes(labels) {
 /**
  * Parse pending entries out of raw pipeline.md text (mirrors reconcile-pipeline.mjs).
  * @param {string} text - Raw pipeline.md contents.
- * @returns {Array<{url:string, company:string, notes:string}>}
+ * @returns {Array<{url:string, company:string, title:string, notes:string}>}
  */
 export function parsePending(text) {
   const lines = text.split(/\r?\n/);
@@ -204,7 +223,7 @@ export function parsePending(text) {
     const raw = lineUrl(body);
     if (!isSafePublicHttpUrl(raw)) continue;
     const url = new URL(raw).href;
-    out.push({ url, company: lineCompany(body), notes: buildNotes(extractLabels(body)) });
+    out.push({ url, company: lineCompany(body), title: lineTitle(body), notes: buildNotes(extractLabels(body)) });
   }
   return out;
 }
@@ -249,6 +268,18 @@ export function maxTsvId(text) {
     if (Number.isInteger(n) && n > 0 && n > max) max = n;
   }
   return max;
+}
+
+/**
+ * Drop every Pending row whose URL is on an aggregator, so a job is queued for
+ * scoring only from an employer or ATS URL. An aggregator page often cannot be
+ * read (bot challenge, 403) and some hide the employer. Employer rows are never
+ * dropped, and input order is kept (#7259).
+ * @param {Array<{url:string, company:string, title?:string}>} pending
+ * @returns {Array<{url:string, company:string, title?:string}>}
+ */
+export function dropAggregatorDuplicates(pending) {
+  return pending.filter((e) => !isAggregatorUrl(e.url));
 }
 
 /**
@@ -343,8 +374,15 @@ if (isMainModule(import.meta.url)) {
 
   const allPending = parsePending(readFileSync(PIPELINE_FILE, 'utf-8'));
   // The first matching row wins, as it does in planBatchRows.
-  const pending = ONLY_URL ? allPending.filter((e) => e.url === ONLY_URL).slice(0, 1) : allPending;
+  const selected = ONLY_URL ? allPending.filter((e) => e.url === ONLY_URL).slice(0, 1) : allPending;
+  // An explicit --url is the user's own pick, so it is queued as asked.
+  const pending = ONLY_URL ? selected : dropAggregatorDuplicates(selected);
+  const droppedAggregators = selected.length - pending.length;
+  const droppedNotice = () => {
+    if (droppedAggregators > 0) console.log(`🔁 Dropped ${droppedAggregators} aggregator row${droppedAggregators === 1 ? '' : 's'} (a job is scored only from an employer or ATS URL)`);
+  };
   if (pending.length === 0) {
+    droppedNotice();
     if (ONLY_URL) notPending();
     console.log('No valid pending entries found — nothing to sync.');
     process.exit(0);
@@ -370,6 +408,7 @@ if (isMainModule(import.meta.url)) {
 
     const newRows = planBatchRows(pending, existingUrls, startId);
     if (newRows.length === 0) {
+      droppedNotice();
       if (ONLY_URL) {
         console.log(`${ONLY_URL} is already in batch-input.tsv or batch-state.tsv — nothing to queue.`);
         process.exit(URL_EXIT.ALREADY_QUEUED);
@@ -381,6 +420,7 @@ if (isMainModule(import.meta.url)) {
     console.log('=== Sync pipeline.md -> batch-input.tsv ===');
     console.log(ONLY_URL ? `📋 Pipeline pending: ${allPending.length} entries, 1 selected with --url` : `📋 Pipeline pending: ${pending.length} entries`);
     console.log(`⏭️  Already queued/processed: ${pending.length - newRows.length}`);
+    droppedNotice();
     console.log(`➕ New entries to add: ${newRows.length}`);
     for (const e of newRows) {
       const label = e.company ? ` (${e.company})` : '';

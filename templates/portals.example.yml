@@ -337,16 +337,47 @@
 #   min: 100000
 #   max: 0
 #   currency: "USD"
+#
+# Searching across markets? A single min + currency cannot do it: currency
+# "USD" rejects every job quoted in another currency, and leaving currency
+# empty compares a EUR figure against a USD floor. Use min_by_currency instead,
+# one annual floor per currency:
+#   - a job is compared only against the floor for its own currency
+#   - a job in a currency you did not list passes
+#   - a job with no salary data passes
+#   - when min_by_currency is set, min/max/currency are not used
+# salary_filter:
+#   min_by_currency:
+#     USD: 100000
+#     EUR: 80000
+#     GBP: 70000
 
 # -- Employment-type filter (optional) --
 # Keep only the employment types you want: full_time, part_time, contract,
-# temporary, internship. Applied right after the salary filter. Reads the
-# structured type a provider takes from the source's own field, never the title
-# or description. Providers that set it today: himalayas ("Full Time",
-# "Contractor", ...), weworkremotely (<type>), remotive (job_type; "freelance"
-# counts as contract), ashby (employmentType) and lever (categories.commitment,
-# free text per employer; "Permanent" says nothing about the hours and is left
-# unknown). Every other provider leaves it unknown.
+# temporary, internship. Applied right after the salary filter. It reads the
+# type a provider takes from the source's own field, never the title or
+# description. scan:full does not apply this filter yet.
+# Providers that set it, and the field each reads:
+#   ashby            employmentType
+#   himalayas        employmentType ("Full Time", "Contractor", ...)
+#   kula             employmentType
+#   lever            categories.commitment (free text per employer;
+#                    "Permanent" does not give the hours, so it stays unknown)
+#   personio         employment_type_slug and schedule_slug (careers page),
+#                    <employmentType> and <schedule> (XML feed); trainee
+#                    (an apprenticeship) stays unknown
+#   recruitee        employment_type_code (fixed term counts as temporary)
+#   remotive         job_type ("freelance" counts as contract)
+#   smartrecruiters  typeOfEmployment.label; an experienceLevel of
+#                    internship decides
+#   wellfound        jobType
+#   weworkremotely   <type>
+#   workable         employment_type (widget), the Type column (markdown
+#                    fallback), <jobtype> (scan:full's feed); an
+#                    experience level of Internship decides on the widget and
+#                    the feed, and the markdown fallback cannot see it
+#   wttj             contract_type ("freelance" counts as contract)
+# Every other provider leaves it unknown.
 #
 # Semantics:
 #   - a type in `allow` → kept; any other known type → removed
@@ -365,7 +396,8 @@
 
 # -- Workplace filter (optional) --
 # Filter scanned jobs by workplace model (remote | hybrid | onsite).
-# Set only from the provider's dedicated field (Ashby, Lever).
+# Set only from the provider's dedicated field (for example Ashby, Lever, Getro,
+# Consider, SmartRecruiters, a16z speedrun).
 #
 # Semantics:
 #   - allow: list of allowed workplace types ('remote', 'hybrid', 'onsite')
@@ -607,6 +639,11 @@
 # skip_tiers: [intern, entry]  # optional: skip listings by seniority tier (note: unrecognized/plain titles fall back to 'mid')
 #   A tracked_companies / job_boards entry can set its own skip_tiers, which replaces this list for
 #   that entry; skip_tiers: [] turns the tier filter off for it.
+#
+#   A tracked_companies / job_boards entry can carry its own title_filter, which replaces this
+#   global filter for that entry only (including replacing global negatives, so restate any
+#   negatives like junior or intern if that entry still wants them). An entry with negatives
+#   but no positives keeps the global positive keywords and replaces only the negative list.
 
 title_filter:
   # A `positive` entry is matched case-insensitively as a substring — except a
@@ -675,6 +712,15 @@ title_filter:
   # One entry replaces the whole {level} x {separator} x {domain word} matrix.
   # An entry with no " + " behaves exactly as before, and a literal "+" without
   # surrounding spaces is left alone — "C++" stays the keyword C++.
+  #
+  # A NEGATIVE entry may name exceptions with " unless ", terms separated by "|":
+  #
+  #   - "Alert unless Manager | Director"   drops "Alert Review Analyst",
+  #                                         keeps "Alert Tuning Manager"
+  #
+  # The entry vetoes a title only when no exception term is present. Each side
+  # takes the usual `word:` and `stem:` prefixes. A bare "unless" is still an
+  # ordinary keyword.
   positive:
     # [CUSTOMIZE] Add keywords matching YOUR target roles
     # -- AI/ML roles --
@@ -1372,6 +1418,7 @@ search_queries:
 #   deel            jobs.deel.com/<slug>                (Deel job board; a tenant that redirects off-host is not readable)
 #   inrecruiting    <tenant>.intervieweb.it             (Zucchetti InRecruiting career page; /en/career etc. picks the language)
 #   keka            <tenant>.keka.com                   (Keka careers page, /careers; the feed id is read off that page)
+#   velorahr        <tenant>.career.velorahr.com/<slug>-<siteId>   (Velora HR career site, any path under it; the site id ending the first path segment is required)
 #   kula            careers.kula.ai/<slug>              (Kula career site, any path under it; reads the tenant RSS feed /<slug>/feed)
 #   darwinbox       <tenant>.darwinbox.in/ms/candidatev2/<companyId>/careers/...   (or darwinbox.com; the company id is required; a bare tenant host is not claimed)
 #   turbohire       <tenant>.turbohire.co               (TurboHire careers page, any path; the org id is looked up from the subdomain)
@@ -1451,8 +1498,12 @@ search_queries:
 #   factorial       <tenant>.factorialhr.com, <tenant>.factorial.com or another Factorial domain (.factorialhr.pt, .factorial.es, ...)  (Factorial ATS careers site; any path, the board is always read from the tenant's home page)
 #   homerun         <slug>.homerun.co or feed.homerun.co/<slug>  (branded careers domain → api: https://feed.homerun.co/<slug>)
 #   computrabajo    <country>.computrabajo.com/<search path>  (LatAm board; e.g. co.computrabajo.com/trabajo-de-sistemas)
+#   netempregos     www.net-empregos.com/<listing page>  (Portuguese board; a category, area or search page, e.g. /empregos-portugal-informatica-programacao.asp?categoria=5&zona=0)
 #   magneto         www.magneto365.com/co/<search path>       (Colombia board; e.g. /co/trabajos/buscar/tecnologia)
 #   bulldogjob      bulldogjob.pl/companies/jobs[/s/<filters>]  (Polish tech board; filters live in the path, e.g. /s/role,devops/city,Remote)
+#   jobindex        www.jobindex.dk/jobsoegning?<query>  (Danish board; filters as query parameters, e.g. ?q=python&geoareaid=15182)
+#   paycom          www.paycomonline.net/v4/ats/web.php/portal/<client-key>/career-page  (or a posting link under the
+#                   same /portal/<client-key>/ path; or provider: paycom with client_key:)
 #   paylocity       recruiting.paylocity.com/Recruiting/Jobs/All/<board-guid>  (or api: field; a posting's
 #                   /Jobs/Details/<id> link carries no board id and is NOT claimed)
 #   remote-com      apply.remote.com  (Remote's own ATS, single company; any path, the board is always read whole)
@@ -1478,6 +1529,12 @@ search_queries:
 # own branded host (a CNAME onto rexx's cloud), so there is no URL pattern to
 # claim. Set `provider: rexx` + `careers_url` pointed at the portal's job list
 # page (e.g. https://jobs.exampleco.com/stellenangebote.html).
+#
+# Bizneo HR is explicit-only too: its career sites run on the employer's own
+# domain (empleo.<company>.com, jobs.<company>.com), so there is no vendor host
+# to claim. Set `provider: bizneo` + `careers_url` pointed at the site (only the
+# host is used, and it must be a public named https host: no credentials, port,
+# IP address or local name; the provider reads its `/jobs` list).
 #
 # Eploy is also explicit-only: standard tenants use unrelated branded domains,
 # so a URL cannot be distinguished safely from a non-Eploy careers site. Set
@@ -1525,6 +1582,12 @@ search_queries:
 #   careers_url: https://exampleco.bamboohr.com/careers   # any *.bamboohr.com host
 #   enabled: true
 #
+# - name: Example Bizneo Co
+#   careers_url: https://empleo.exampleco.com/jobs        # Bizneo HR career site on the employer's own domain
+#   provider: bizneo       # required — branded domains cannot auto-detect
+#   max_pages: 30          # optional page cap (default 30, max 100)
+#   enabled: true
+#
 # - name: Example Homerun Co
 #   careers_url: https://exampleco.homerun.co            # any <slug>.homerun.co host
 #   # Branded careers domain: api: https://feed.homerun.co/exampleco (the feed the careers page links)
@@ -1543,6 +1606,10 @@ search_queries:
 #   careers_url: https://exampleco.keka.com/careers       # any <tenant>.keka.com host
 #   enabled: true
 #
+# - name: Example VeloraHR Co
+#   careers_url: https://exampleco.career.velorahr.com/exampleco-123   # any <tenant>.career.velorahr.com host; the number ending the first path segment is the site id
+#   enabled: true
+#
 # - name: Example Kula Co
 #   careers_url: https://careers.kula.ai/exampleco        # any careers.kula.ai/<slug> page
 #   enabled: true
@@ -1558,6 +1625,11 @@ search_queries:
 #
 # - name: Example CareerPuck Co
 #   careers_url: https://app.careerpuck.com/job-board/exampleco   # the board link off the careers page
+#   enabled: true
+#
+# - name: Example Paycom Co
+#   careers_url: https://www.paycomonline.net/v4/ats/web.php/portal/0123456789ABCDEF0123456789ABCDEF/career-page
+#                          # the career-page link off the company site; the hex segment is the client key
 #   enabled: true
 #
 # - name: Example Paylocity Co
@@ -1578,6 +1650,12 @@ search_queries:
 # - name: Example TalentLink Branded Co
 #   careers_url: https://careers.exampleco.example/jobsearch.html   # the employer's page that embeds the TalentLink job list
 #   provider: talentlink   # branded domains are never auto-detected
+#   enabled: true
+#
+# - name: Example Talents Connect Co
+#   careers_url: https://karriere.exampleco.example/   # the "powered by Talents Connect" career site; keep a language path such as /en/
+#   provider: talents-connect   # every tenant is on its own domain, never auto-detected
+#   max_pages: 20          # optional page cap (250 jobs/page, default 20, max 200)
 #   enabled: true
 #
 # - name: Example Collage HR Co
@@ -1794,6 +1872,14 @@ search_queries:
 #   max_pages: 200         # optional page cap. The API caps a page at 10 rows
 #                          # no matter what, so 200 pages ≈ 2000 postings
 #                          # (default 200, max 1000). Raise it for a huge board.
+#                          # With eightfold.queries it is the cap per query.
+#   # Optional server-side search, for a board too large to walk in full before
+#   # the host rate-limits it. One walk per query, deduped by posting id; the
+#   # scan reports the board as read through keyword queries only. Without
+#   # queries the whole board is walked, and location alone is ignored.
+#   # eightfold:
+#   #   queries: ["data engineer", "product designer"]
+#   #   location: "United States"   # optional, sent with every query
 #   enabled: true
 #
 # - name: Example Eploy Co
@@ -1859,6 +1945,10 @@ search_queries:
 #   # host that proxies Avature (detect() won't auto-claim it), set
 #   # provider: avature + api: the SearchJobs URL explicitly instead.
 #   careers_url: https://exampleco.avature.net/careers/SearchJobs
+#   # A tenant with no SearchJobs lists postings per country; give that page
+#   # (provider: avature), the full URL in careers_url (or in api:, which wins over
+#   # careers_url), e.g. https://jobs.exampleco.com/en_US/careers/JobOpeningsSpain;
+#   # a bare origin in api: is requested as /careers/SearchJobs
 #   max_pages: 50          # optional page cap (only 6 jobs/page — Avature's hard
 #                          # limit — so ~300 postings by default, max 200 pages)
 #   # offset_param: offset  # optional — pins the pagination key for a tenant
@@ -1992,6 +2082,11 @@ search_queries:
 #                                         # 2 requests per locale, since the API returns pages cumulatively
 #   enabled: true
 #
+# - name: Bolt                           # single-company; Next.js careers page, every position in one HTML response
+#   careers_url: https://bolt.eu/en/careers/positions/   # a branded domain: never auto-detected
+#   provider: bolt                        # required; always reads the English positions page, one request
+#   enabled: true                         # the whole worldwide board (~190 postings, one request); location is left to location_filter
+#
 # - name: Dassault Systèmes              # single-company; Exalead card_search_api
 #   careers_url: https://www.3ds.com/careers/jobs   # auto-detects on *.3ds.com
 #   provider: dassault                    # optional — 3ds.com host also auto-detects
@@ -2066,6 +2161,19 @@ search_queries:
 #   max_pages: 20          # optional page cap (100 roles/page, default 20, max 100)
 #   enabled: true
 #
+# - name: Google                          # Google Careers (Alphabet companies included)
+#   provider: google
+#   google:
+#     queries: ["business strategy", "business operations"]   # query mode (the default)
+#     location: "United States"
+#     # full_board: true     # walk the whole listing (no q) instead of the queries;
+#     #                      # location still applies, queries are unused
+#     # feed: true          # read the public jobs/feed.xml instead: 1 request, full job text and dates;
+#     #                     # location is filtered client-side; wins over full_board and queries
+#   max_pages: 10          # pages per query (20 cards/page, default 10, max 50);
+#                          # full_board: pages for the one walk (default 200, max 300)
+#   enabled: true
+#
 # -- Job boards / aggregators  (→ job_boards:; set provider: explicitly unless the host auto-detects) --
 #
 # - name: Amazon / AWS                    # global amazon.jobs board
@@ -2120,9 +2228,19 @@ search_queries:
 #   max_jobs: 100                         # optional (default 100, max 500)
 #   enabled: true                         # random 1-2s pause between pages
 #
+# - name: Example Net-Empregos            # Portuguese general board, many employers
+#   careers_url: https://www.net-empregos.com/empregos-portugal-informatica-programacao.asp?categoria=5&zona=0  # auto-detected; a category, area or search page
+#   max_pages: 50                         # optional page cap (18 jobs/page, default 50, max 200)
+#   enabled: true                         # 1.5s pacing between pages
+#
 # - name: Example Bulldogjob              # Polish tech board, many employers
 #   careers_url: https://bulldogjob.pl/companies/jobs/s/role,devops/experienceLevel,medium/city,Remote  # auto-detected; any search URL
 #   max_pages: 5                          # optional page cap (50 jobs/page, default 25, max 100)
+#   enabled: true                         # 250ms pacing between pages
+#
+# - name: Example Jobindex                # Danish general board, many employers
+#   careers_url: https://www.jobindex.dk/jobsoegning?q=python  # auto-detected; filters as query parameters
+#   max_pages: 25                         # optional page cap (20 jobs/page, default 25, max 250)
 #   enabled: true                         # 250ms pacing between pages
 #
 # - name: The Hub                         # Nordic/EU startup board
@@ -2135,8 +2253,17 @@ search_queries:
 #
 # - name: a16z speedrun talent network    # a16z speedrun + wider a16z portfolio (~200 startups)
 #   provider: a16z-speedrun-talent
-#   max_pages: 3          # optional page cap (50 jobs/page, default 3)
+#   max_pages: 6          # optional page cap (50 jobs/page, default 6)
 #   q: machine learning   # optional server-side full-text search (synonyms expand)
+#   a16z_speedrun_talent:
+#     filters:            # optional feed filters (documented parameters only)
+#       scope: everywhere # speedrun | portfolio | everywhere
+#       fn: engineering   # list values as a string or a YAML list
+#       wp: remote
+#       sen: [senior, staff, founding, _]   # _ = roles with no stated level
+#       posted: 7d        # 24h | 7d | 30d
+#     fetchDetails: false # optional: read each job's detail for its description and the employer's own apply URL
+#     detailLimit: 25     # optional: max detail requests per scan (default 25, max 100)
 #   enabled: true
 #
 # - name: Arbeitnow                       # EU/DACH-heavy board, newest-first
@@ -2256,7 +2383,7 @@ search_queries:
 # - name: Jobstreet — Indonesia          # SEEK aggregator
 #   provider: jobstreet
 #   searchKeywords: "Software Engineer"
-#   siteKey: ID-Main      # SEEK site key (ID-Main, SG-Main, MY-Main, AU-Main, NZ-Main)
+#   siteKey: ID-Main      # SEEK site key (ID-Main, SG-Main, MY-Main, PH-Main, AU-Main, NZ-Main)
 #   searchLocation: ""    # optional location filter
 #   enabled: true
 #
@@ -2315,6 +2442,10 @@ search_queries:
 #   provider: himalayas
 # - name: Landing.jobs                    # tech board, Europe-focused
 #   provider: landingjobs
+#   enabled: true
+#
+# - name: ITJobs                          # Portuguese IT jobs (public RSS feed)
+#   provider: itjobs                      # whole board in one request
 #   enabled: true
 #
 # - name: RemoteOK
@@ -2399,6 +2530,11 @@ search_queries:
 #
 # - name: GermanTechJobs                  # German IT jobs, salary on every posting (public RSS feed)
 #   provider: germantechjobs              # whole board in one request; rows carry no location
+#   enabled: true
+#
+# - name: SwissDevJobs                    # Swiss IT jobs, same family and feed shape as GermanTechJobs
+#   provider: germantechjobs
+#   feed_url: https://swissdevjobs.ch/rss # or https://devitjobs.uk/rss, https://devitjobs.nl/rss
 #   enabled: true
 #
 # - name: Python.org Jobs                 # Python Software Foundation jobs (public RSS feed)
@@ -2521,7 +2657,8 @@ search_queries:
 # entry only (with dedup_include_language off).
 #
 # Teamtailor auto-detects from a <slug>.teamtailor.com careers host and reads
-# the public no-auth /jobs.rss feed — e.g.:
+# the public no-auth /jobs.rss feed (100 postings per request, so it is paged
+# with ?offset= up to max_pages, default 20, hard ceiling 100) — e.g.:
 #
 #   - name: Example Co
 #     careers_url: https://example.teamtailor.com
@@ -2618,6 +2755,25 @@ search_queries:
 #   - name: BigCo
 #     careers_url: https://jobs.lever.co/bigco
 #     timeout_ms: 60000
+
+# ── title_filter (optional, per entry) ─────────────────────────────────
+# When an entry defines its own title_filter, it replaces the top-level
+# title_filter for that entry only. This replaces the global positive and
+# negative lists entirely, allowing you to target titles that a global negative
+# would normally drop, or customize keywords for specific employers.
+# An entry with negatives but no positives keeps the global positive keywords
+# and replaces only the negative list.
+#
+#   - name: Example County
+#     careers_url: https://www.governmentjobs.com/careers/examplecounty
+#     title_filter:
+#       positive: ["Librarian", "Library"]
+#       negative: ["Page", "Custodian"]
+#
+#   - name: Example Tech
+#     careers_url: https://example.invalid/jobs
+#     title_filter:
+#       negative: ["Contractor", "Intern"]
 
 tracked_companies:
 
@@ -3151,6 +3307,12 @@ tracked_companies:
     notes: "Paris / Berlin / Barcelona / Milan. SMB neobank, MLOps for AI Product roles. Moved from Lever to Ashby (qonto.com/en/careers links here)."
     enabled: true
 
+  - name: Deutsche Börse
+    careers_url: https://careers.deutsche-boerse.com/
+    provider: talents-connect
+    notes: "Frankfurt / Prague / Luxembourg. Exchange and post-trade group (Clearstream, Eurex), IT and QA roles, English postings."
+    enabled: false
+
   # -- DACH logistics / mobility --
 
   - name: Forto
@@ -3297,6 +3459,8 @@ tracked_companies:
 
   - name: Vinted
     careers_url: https://careers.vinted.com
+    scan_method: websearch
+    scan_query: 'site:careers.vinted.com/jobs'
     notes: "Vilnius LT / Berlin. C2C marketplace unicorn, data science & ML roles. Greenhouse-backed custom board."
     enabled: true
 
@@ -3316,9 +3480,8 @@ tracked_companies:
 
   - name: Bolt
     careers_url: https://bolt.eu/en/careers/positions/
-    scan_method: websearch
-    scan_query: 'site:bolt.eu/en/careers/positions'
-    notes: "Tallinn. Ride-hailing/mobility. Lists its roles on its own site, which no provider reads; the Ashby board named Bolt has no postings."
+    provider: bolt
+    notes: "Tallinn. Ride-hailing/mobility. Lists its roles on its own site, which the scanner reads directly (every position is in one page); the Ashby board named Bolt has no postings."
     enabled: true
 
   - name: Bosch
@@ -3444,6 +3607,14 @@ tracked_companies:
     notes: "Madrid/Barcelona and Latin America. Energy utility. SAP-hosted classic SuccessFactors board (27 postings on 2026-11-18, Spanish and Brazilian); no place in the list, so filter by title."
     enabled: true
 
+  # -- Spain (Bizneo HR career pages) --
+
+  - name: Bit2Me
+    careers_url: https://empleo.bit2me.com/jobs
+    provider: bizneo
+    notes: "Madrid / Remote. Crypto exchange. Bizneo HR career site on its own domain (3 postings on 2026-11-18)."
+    enabled: true
+
   # -- Spain (Viterbit career sites) --
 
   - name: Prosegur
@@ -3457,6 +3628,13 @@ tracked_companies:
   - name: Maggioli
     careers_url: https://maggioli.intervieweb.it/it/career
     notes: "Santarcangelo di Romagna IT. Software and services for public administration; developer, data and analyst roles across Italy."
+    enabled: false
+
+  # -- Spain (Velora HR career sites) --
+
+  - name: Calidad Pascual
+    careers_url: https://pascual.career.velorahr.com/calidad-pascual-248
+    notes: "Madrid. Food and dairy group (Pascual, Cafés Saula, Priégola); a few dozen offers at most, mostly operations, supply chain and administration. Velora HR is a Spanish ATS."
     enabled: false
 
   # -- AI / Developer Tools --
@@ -3557,6 +3735,12 @@ tracked_companies:
     scan_query: '"Maxim AI" OR "getmaxim" careers "engineer" OR "product"'
     notes: "AI evaluation and observability platform. Bangalore-based, mostly on-site."
     enabled: true
+
+  # -- US healthcare technology --
+  - name: ROMTech
+    careers_url: https://www.paycomonline.net/v4/ats/web.php/portal/74B8425BF3D1B3ACB19CC1353DC5FA0E/career-page
+    notes: "Connected rehabilitation devices. Paycom career page."
+    enabled: false
 
   # ============================================================
   # -- Türkiye / Turkey market
@@ -3724,7 +3908,8 @@ tracked_companies:
   #
   # The scanner reads LatAm job boards (Get on Board, OCC, Gupy, HiringRoom),
   # but no LatAm employer was tracked here. These companies publish through
-  # Greenhouse, Lever, Ashby and Workable, whose public zero-auth APIs the
+  # Greenhouse, Lever, Ashby, Workable, Teamtailor, SuccessFactors and
+  # Magneto365, whose public zero-auth endpoints the
   # scanner already reads. The note on each says where it actually hires, so a
   # candidate in Colombia doesn't enable a board that only posts in Brazil.
   # Left `enabled: false` like every other example.
@@ -3779,6 +3964,33 @@ tracked_companies:
     notes: "Remote LatAm + US. Financial reconciliation."
     enabled: false
 
+  - name: La Haus
+    careers_url: https://jobs.lever.co/lahaus
+    notes: "Colombia (Bogotá / Medellín). Proptech. Verified 2026-11-07: small board, 2 postings."
+    enabled: false
+
+  - name: Sofka
+    careers_url: https://oportunidades.sofka.com.co
+    provider: teamtailor
+    notes: "Colombia / Panama / Honduras. Software services and QA. Branded Teamtailor domain. Verified 2026-11-07: 37 postings."
+    enabled: false
+
+  - name: Habi
+    careers_url: https://www.magneto365.com/co/empresas/habi/empleos
+    notes: "Colombia (Bogotá / Cali). Proptech. Company page on Magneto365, mostly commercial roles. Verified 2026-11-07: 10 postings."
+    enabled: false
+
+  - name: Davivienda
+    careers_url: https://www.magneto365.com/co/empresas/davivienda/empleos
+    notes: "Colombia, several cities. Bank. Company page on Magneto365. Verified 2026-11-07: 20 postings."
+    enabled: false
+
+  - name: Bancolombia
+    careers_url: https://empleo.grupobancolombia.com/bancolombia
+    provider: successfactors
+    notes: "Colombia. Bank. Branded SuccessFactors board; /bancolombia scopes it to the bank within the Grupo Bancolombia tenant. Verified 2026-11-07: 42 postings."
+    enabled: false
+    
   # -- Cybersecurity (vendors, offensive security, bug bounty) --
   #
   # No security employer was tracked here, though a SOC analyst, pentester or
@@ -4169,7 +4381,9 @@ job_boards:
   # `careers_url`; the board id (not the host: Founderful's is "wingman") is
   # read from that page. Optional knobs: `consider_size` (default 500, maximum 1000,
   # the jobs one request returns), `max_pages` (default 10, hard cap 100, the
-  # requests per board), `consider_board` (the board id, only when the
+  # requests per board), `consider_posted_since` (an ISO 8601 duration such as
+  # "P7D": the board's own "Posted" filter, so only jobs posted in that window
+  # are read; off by default), `consider_board` (the board id, only when the
   # scan reports that it cannot be read from the page).
 
   - name: Founderful (portfolio)

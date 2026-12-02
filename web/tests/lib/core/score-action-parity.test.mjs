@@ -36,3 +36,16 @@ test('band, recommendation, triage, and PDF gate match the root table', () => {
     assert.equal(mirror.pdfGateAllows(score, 0), core.pdfGateAllows(score, 0));
   }
 });
+
+test('null or blank overrides fall back to the default floor in both copies, and explicit zero stays valid', () => {
+  for (const absent of [null, '']) {
+    for (const score of SCORES) {
+      assert.equal(mirror.triageVerdict(score, absent), core.triageVerdict(score, absent), `triage ${score} ${absent}`);
+      assert.equal(mirror.pdfGateAllows(score, absent), core.pdfGateAllows(score, absent), `pdf ${score} ${absent}`);
+    }
+    assert.equal(mirror.triageVerdict(3.4, absent), 'MARGINAL');
+    assert.equal(mirror.pdfGateAllows(2.9, absent), false);
+  }
+  assert.equal(mirror.triageVerdict(3.4, 0), 'PASS');
+  assert.equal(mirror.pdfGateAllows(2.9, 0), true);
+});

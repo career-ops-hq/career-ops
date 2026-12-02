@@ -1,0 +1,228 @@
+#!/usr/bin/env node
+// @ts-check
+/**
+ * attach-pdf.mjs — add a PDF made outside career-ops (a CV or cover letter sent
+ * before you found career-ops, or one you made by hand) to its tracker row, so
+ * find.mjs lists it like a generated one.
+ *
+ * Only PDFs rendered by generate-pdf.mjs get a data/pdf-index.tsv row, keyed by
+ * report number. An application brought in with import-tracker.mjs has no report,
+ * so the CV it was sent with could not be found from career-ops at all.
+ *
+ *   node attach-pdf.mjs <tracker#> <file.pdf> [--kind=cv|cover] [--date=YYYY-MM-DD] [--dry-run]
+ *   node attach-pdf.mjs --missing
+ *
+ * What it does:
+ *   - copies the file into output/, named by the standard in lib/output-names.mjs
+ *     when the row has a report, else {company}-{kind}-{candidate}-{date}.pdf;
+ *     it never overwrites an existing file;
+ *   - records it in data/pdf-index.tsv under the row's report number, or under
+ *     `tracker:<#>` when the row has none (find.mjs reads that key; readers that
+ *     resolve report numbers skip it, since it is not a number). The html and
+ *     format columns stay empty: the PDF was not rendered here, so nothing can
+ *     regenerate it, and it never passed career-ops' fact gate. A report that
+ *     already has a CV indexed (a generated one, say) gets the attached file in
+ *     its place: the generated PDF stays in output/, unindexed, and generating
+ *     the CV again replaces the attached row in turn;
+ *   - leaves the tracker row itself unchanged.
+ *
+ * --missing lists the tracker rows with no CV in the index, to work through an
+ * import. Zero LLM, zero network.
+ */
+
+import { copyFileSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, unlinkSync } from 'fs';
+import { basename, dirname, join, relative, sep } from 'path';
+import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
+import { resolvePdfIndexPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
+import { withPipelineLock } from './pipeline-lock.mjs';
+import { parseTrackerRows, parsePdfIndex } from './find.mjs';
+import { applyManifestRow } from './generate-pdf.mjs';
+import { buildOutputName, isRealDate, kebab, slugFromReport } from './lib/output-names.mjs';
+import { localToday } from './lib/local-today.mjs';
+import { loadYaml } from './lib/yaml-document.mjs';
+import { isMainModule } from './lib/is-main-module.mjs';
+
+const MANIFEST_HEADER = '# report\tpdf\thtml\tformat\tdate\tkind - written by generate-pdf.mjs, do not edit';
+
+const USAGE = `Usage:
+  node attach-pdf.mjs <tracker#> <file.pdf> [--kind=cv|cover] [--date=YYYY-MM-DD] [--dry-run]
+  node attach-pdf.mjs --missing      # tracker rows with no CV in data/pdf-index.tsv
+  node attach-pdf.mjs --help`;
+
+/** The pdf-index.tsv key for a tracker row: its report number, else `tracker:<#>`. */
+export function indexKeyFor(row) {
+  return row.reportNum ?? `tracker:${row.trackerNum}`;
+}
+
+/** True when the file starts with the PDF signature `%PDF-`. */
+export function looksLikePdf(path) {
+  const fd = openSync(path, 'r');
+  try {
+    const head = Buffer.alloc(5);
+    const read = readSync(fd, head, 0, 5, 0);
+    return read === 5 && head.toString('latin1') === '%PDF-';
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * The output/ filename for an attached PDF.
+ *
+ * @param {{ trackerNum:number, company:string, reportNum:string|null }} row
+ * @param {{ kind:'cv'|'cover', date:string, candidate:string, reportsDir:string }} opts
+ */
+export function attachedName(row, { kind, date, candidate, reportsDir }) {
+  if (row.reportNum) {
+    try {
+      return buildOutputName({
+        report: row.reportNum,
+        company: slugFromReport(row.reportNum, reportsDir) ?? row.company,
+        kind, candidate, date,
+      });
+    } catch {
+      // No candidate name, or an ambiguous one: fall through to the legacy shape.
+    }
+  }
+  const parts = [kebab(row.company) || `row-${row.trackerNum}`, kind, kebab(candidate), date].filter(Boolean);
+  return `${parts.join('-')}.pdf`;
+}
+
+/**
+ * Tracker rows with no CV in the index. Checks the report number, then
+ * `tracker:<#>`, as find.mjs does, so a row that gained a report after its CV
+ * was attached still counts as having one.
+ */
+export function rowsMissingCv(rows, pdfIndex) {
+  return rows.filter((row) => !((row.reportNum !== null && row.reportNum !== undefined && pdfIndex.get(row.reportNum))
+    || pdfIndex.get(`tracker:${row.trackerNum}`)));
+}
+
+function candidateName(dataRoot) {
+  try {
+    const doc = loadYaml(readFileSync(getProfilePath(dataRoot), 'utf-8'));
+    const name = doc?.candidate?.full_name;
+    return typeof name === 'string' ? name.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function parseArgs(argv) {
+  const opts = { positional: [], kind: 'cv', date: '', dryRun: false, missing: false, help: false };
+  for (const arg of argv) {
+    if (arg === '--help' || arg === '-h') opts.help = true;
+    else if (arg === '--dry-run') opts.dryRun = true;
+    else if (arg === '--missing') opts.missing = true;
+    else if (arg.startsWith('--kind=')) opts.kind = arg.slice(7);
+    else if (arg.startsWith('--date=')) opts.date = arg.slice(7);
+    else if (arg.startsWith('-')) throw new Error(`Unknown flag ${arg}`);
+    else opts.positional.push(arg);
+  }
+  if (!['cv', 'cover'].includes(opts.kind)) throw new Error(`--kind must be cv or cover, not "${opts.kind}"`);
+  if (opts.date && !isRealDate(opts.date)) throw new Error(`--date must be a real YYYY-MM-DD date, not "${opts.date}"`);
+  return opts;
+}
+
+export async function main(argv = process.argv.slice(2)) {
+  let opts;
+  try {
+    opts = parseArgs(argv);
+  } catch (err) {
+    console.error(`❌ ${err.message}\n${USAGE}`);
+    return 2;
+  }
+  if (opts.help) {
+    console.log(USAGE);
+    return 0;
+  }
+
+  const dataRoot = getCareerOpsRoot();
+  const trackerPath = resolveTrackerPath(dataRoot);
+  if (!existsSync(trackerPath)) {
+    console.error(`❌ No tracker at ${trackerPath}`);
+    return 1;
+  }
+  const rows = parseTrackerRows(readFileSync(trackerPath, 'utf-8'));
+  const manifestPath = resolvePdfIndexPath(trackerPath);
+  const readIndex = () => (existsSync(manifestPath) ? readFileSync(manifestPath, 'utf-8') : '');
+
+  if (opts.missing) {
+    const missing = rowsMissingCv(rows, parsePdfIndex(readIndex()));
+    if (missing.length === 0) {
+      console.log('Every tracker row has a CV in data/pdf-index.tsv.');
+      return 0;
+    }
+    console.log(`${missing.length} tracker row(s) with no CV in data/pdf-index.tsv:`);
+    for (const row of missing) console.log(`  #${row.trackerNum}  ${row.date}  ${row.company} — ${row.role}  (${row.status})`);
+    return 0;
+  }
+
+  if (opts.positional.length !== 2) {
+    console.error(USAGE);
+    return 2;
+  }
+  const [numArg, file] = opts.positional;
+  if (!/^\d+$/.test(numArg) || Number(numArg) < 1) {
+    console.error(`❌ "${numArg}" is not a tracker number.`);
+    return 2;
+  }
+  const matches = rows.filter((row) => row.trackerNum === Number(numArg));
+  if (matches.length === 0) {
+    console.error(`❌ No tracker row #${numArg}.`);
+    return 1;
+  }
+  if (matches.length > 1) {
+    console.error(`❌ Tracker number #${numArg} appears ${matches.length} times; fix the duplicate first (node verify-pipeline.mjs).`);
+    return 1;
+  }
+  const row = matches[0];
+  if (!existsSync(file)) {
+    console.error(`❌ No such file: ${file}`);
+    return 1;
+  }
+  if (!looksLikePdf(file)) {
+    console.error(`❌ ${file} is not a PDF.`);
+    return 1;
+  }
+
+  const workspaceRoot = resolveWorkspaceRootFor(dataRoot);
+  const outputDir = join(workspaceRoot, 'output');
+  const date = opts.date || (isRealDate(row.date) ? row.date : localToday());
+  const name = attachedName(row, { kind: opts.kind, date, candidate: candidateName(dataRoot), reportsDir: join(workspaceRoot, 'reports') });
+  const target = join(outputDir, name);
+  const relTarget = relative(workspaceRoot, target).split(sep).join('/');
+  const key = indexKeyFor(row);
+
+  if (existsSync(target)) {
+    console.error(`❌ ${relTarget} already exists; nothing was copied. Move it away or pass another --date.`);
+    return 1;
+  }
+  if (opts.dryRun) {
+    console.log(`Would copy ${basename(file)} to ${relTarget} and index it under ${key} (${opts.kind}).`);
+    return 0;
+  }
+
+  mkdirSync(outputDir, { recursive: true });
+  mkdirSync(dirname(manifestPath), { recursive: true });
+  copyFileSync(file, target, constants.COPYFILE_EXCL);
+  try {
+    await withPipelineLock(manifestPath, () => {
+      const existing = readIndex().split('\n');
+      const lines = applyManifestRow(existing, { reportNum: key, pdf: relTarget, html: '', format: '', date, kind: opts.kind });
+      writeFileAtomic(manifestPath, `${MANIFEST_HEADER}\n${lines.join('\n')}\n`);
+    });
+  } catch (err) {
+    // Not indexed: remove the copy made above, so running the command again is not
+    // stopped by its own leftover file.
+    try { unlinkSync(target); } catch { /* already gone */ }
+    console.error(`❌ Could not update ${relative(workspaceRoot, manifestPath).split(sep).join('/')}: ${err.message}. Nothing was attached.`);
+    return 1;
+  }
+  console.log(`✅ #${row.trackerNum} ${row.company} — ${row.role}: ${relTarget}, indexed under ${key} (${opts.kind}).`);
+  return 0;
+}
+
+if (isMainModule(import.meta.url)) {
+  process.exitCode = await main();
+}

@@ -34,6 +34,7 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { parseTrackerRow, resolveColumns, isSeparatorRow, isHeaderRow, parseMarkdownLinks, extractTrackerReportNumbers } from './tracker-parse.mjs';
 import { resolveTrackerPath, resolveWorkspaceRoot, writeFileAtomic, acquireTrackerLock, loadCanonicalStates, resolveCanonicalStateId } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { parsedScanHistory } from './lib/scan-history-columns.mjs';
 import { fileURLToPath } from 'url';
 
 // System-layer states.yml resolves from the codebase, not the data root (#3500).
@@ -283,10 +284,11 @@ export function hiredRows(trackerText) {
  */
 export function weeksFromScanHistory(scanHistoryText, endIso) {
   if (!scanHistoryText || !endIso) return null;
+  // first_seen is the second column (url first), so read it by name: a match
+  // anchored at the start of the line found no date in any real file.
   let earliest = null;
-  for (const line of scanHistoryText.split('\n')) {
-    const m = line.match(/^(\d{4}-\d{2}-\d{2})\t/);
-    if (m && (!earliest || m[1] < earliest)) earliest = m[1];
+  for (const { first_seen: seen } of parsedScanHistory(scanHistoryText)) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(seen) && (!earliest || seen < earliest)) earliest = seen;
   }
   if (!earliest) return null;
   const ms = new Date(`${endIso}T12:00:00Z`) - new Date(`${earliest}T12:00:00Z`);
@@ -370,6 +372,20 @@ async function main() {
   if (args.includes('--help') || args.includes('-h')) { console.log(USAGE); return; }
   const bad = validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
   if (bad) { process.exitCode = 1; return; }
+  // `--root ""` (a shell variable that expanded to nothing) passes
+  // requireOperand, which refuses only `--root=` and a swallowed flag. Read as
+  // absent, it read the configured data root's tracker, and `--mark` wrote
+  // that root's share state, instead of the workspace asked for. The same
+  // empty value for `--mark` drafted a share instead of recording the answer,
+  // `--anonymity` picked "role" for the user, and `--weeks` was guessed from
+  // the scan history.
+  for (const flag of ['--root', '--mark', '--anonymity', '--weeks']) {
+    if (flagValue(args, flag)?.trim() === '') {
+      console.error(`Error: ${flag} requires a value`);
+      process.exitCode = 1;
+      return;
+    }
+  }
 
   // Default to the configured data root (CAREER_OPS_ROOT / CAREER_OPS_DATA_DIR /
   // .career-ops-data marker), not process.cwd(): with the user layer outside the
