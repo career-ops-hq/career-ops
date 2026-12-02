@@ -276,3 +276,9 @@ test('the report Machine Summary is read and written, not one the archived JD ca
   assert.deepEqual(readShiftFields(out), fields);
   assert.match(out.slice(out.lastIndexOf('## Machine Summary')), /shift_class/);
 });
+
+test('bare evening and night in a non-schedule sentence do not cue each other', () => {
+  const r = parseShiftFields('We value evening classes and night school experience.');
+  assert.equal(r.shift_class, 'not stated');
+  assert.equal(parseShiftFields('Hours: evenings and nights').shift_class, 'rotating');
+});
