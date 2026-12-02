@@ -41,3 +41,12 @@ test('every years label in a sentence gains its unit, not just the first', () =>
   assert.equal(r.status, 'stated');
   assert.equal(r.min, 3);
 });
+
+test('a hyphenated year figure keeps a trailing preferred cue to itself', () => {
+  const r = parseYearsRequirement('5 years of experience, 3-year experience preferred');
+  assert.equal(r.status, 'stated');
+  assert.equal(r.min, 5);
+  assert.equal(r.mentions[0].kind, 'required');
+  assert.equal(r.mentions[1].kind, 'preferred');
+  assert.equal(r.mentions[1].floor, 3);
+});
