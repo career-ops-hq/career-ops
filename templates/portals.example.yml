@@ -2097,6 +2097,14 @@ search_queries:
 #   provider: deutschebahn                # optional — db.jobs host also auto-detects
 #   enabled: true
 #
+# - name: EPAM Systems                    # single-company; careers.epam.com job search API
+#   careers_url: https://careers.epam.com/en/jobs   # a branded domain: never auto-detected
+#   provider: epam                        # required
+#   epam:
+#     countries: []                       # optional ISO country codes, e.g. [DE]; [] = the worldwide board
+#   max_pages: 100                        # optional page cap (50 postings/page, default 100, max 200)
+#   enabled: true
+#
 # - name: Garena                          # single-company; public zero-auth POST API
 #   careers_url: https://careers.garena.com/global   # auto-detects on careers.garena.com
 #   provider: garena                      # optional — careers.garena.com host also auto-detects
@@ -3200,6 +3208,14 @@ tracked_companies:
     careers_url: https://apply.remote.com/jobs
     notes: "Fully remote. Employer-of-record / global HR platform. Each posting names its hiring regions (EMEA, NORAM, LATAM, APAC)."
     enabled: true
+
+  - name: EPAM Systems
+    careers_url: https://careers.epam.com/en/jobs
+    provider: epam
+    epam:
+      countries: [DE]   # example: postings in Germany; omit for every country
+    notes: "Newtown, PA HQ; offices and remote roles across Europe, the Americas and Asia. Software engineering and IT consulting. Lists its roles on its own careers site, which the scanner reads directly."
+    enabled: false
 
   - name: ALDI Nord
     careers_url: https://www.aldi-nord.de/karriere/jobs.html
