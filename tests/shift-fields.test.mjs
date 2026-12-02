@@ -155,3 +155,10 @@ test('an evening or night word outside a schedule is not a shift', () => {
   assert.equal(parseShiftFields('Evenings 3p-11:30p').shift_class, 'evening');
   assert.equal(parseShiftFields('Nights and weekends required').shift_class, 'night');
 });
+
+test('a time range outside a schedule is not a shift', () => {
+  assert.deepEqual(pick(parseShiftFields('Contact the recruiter from 9am-5pm')), ['not stated', null, null, 'not stated', 'not stated', null]);
+  assert.equal(parseShiftFields('Call our office, open 9am-5pm').shift_class, 'not stated');
+  assert.equal(parseShiftFields('Work hours: 9am-5pm').shift_class, 'day');
+  assert.equal(parseShiftFields('Contact us anytime. Shift: 7a-3:30p').shift_start, '07:00');
+});
