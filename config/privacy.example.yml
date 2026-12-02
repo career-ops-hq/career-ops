@@ -90,3 +90,10 @@ protected:
     - "Placeholder Consulting Group"
     - "Project Nightingale"
     - "555-01-0199"
+
+# Optional. Extra files `node pii-workspace.mjs scrub` tokenizes, relative to the
+# data root. cv.md, config/profile.yml, modes/_profile.md, article-digest.md and
+# data/career-profile.yml are always covered. Paths outside the data root are
+# skipped. These are paths, not protected values.
+# workspace_files:
+#   - interview-prep/story-bank.md

@@ -204,11 +204,19 @@ node pii-workspace.mjs scrub     # replace configured text values with tokens (n
 node pii-workspace.mjs restore   # put the real values back
 ```
 
+It covers `cv.md`, `config/profile.yml`, `modes/_profile.md`,
+`article-digest.md` and `data/career-profile.yml`; list your own files under
+`workspace_files:` in `config/privacy.yml`. `status` also lists every text file
+under the data root that still holds a configured value (path and count, never
+the value), so you see what a session could read.
+
 > **`scrub` mutates your CV and profile in place.** A crash or a forgotten
 > `restore` leaves those files tokenized. Always run `restore` when the session
-> ends. The token map (`.pii-token-map.json`, gitignored) holds your real values,
-> so treat it exactly as you treat `cv.md`. Warn CLI agents not to read the token
-> map, or place `CAREER_OPS_ROOT` outside the agent workspace.
+> ends. The token map holds your real values, so treat it exactly as you treat
+> `cv.md`. By default it is `.pii-token-map.json` in the data root (gitignored),
+> which is the folder a CLI agent works in: set `PII_TOKEN_MAP` to a path
+> outside it (`status` warns while it is inside), and use the same value for
+> `scrub`, `status` and `restore`.
 
 ---
 
@@ -242,7 +250,8 @@ Read these. The guard is useful precisely because its edges are stated.
    the default — has no equivalent gap.
 8. **`pii-workspace.mjs scrub` tokenizes configured text values only.** Configured
    numeric values (such as salaries and phone numbers) cannot be tokenized and
-   remain readable on disk.
+   remain readable on disk. It rewrites only the files listed above; reports,
+   JDs and other data-root files keep real values (`status` lists them).
 
 ---
 

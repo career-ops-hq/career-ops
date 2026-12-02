@@ -11,13 +11,22 @@ import {
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
+import { walkTree } from './lib/walk-tree.mjs';
 import {
   replaceUserFile,
   writeFileAtomic,
 } from './tracker-utils.mjs';
 
-const USER_FILES = ['cv.md', 'config/profile.yml', 'modes/_profile.md'];
+// Every user file that holds profile facts an agent reads. article-digest.md and
+// data/career-profile.yml carry the same employers, schools and project names as
+// cv.md, so leaving them out left those values readable after a scrub (#8317).
+// config/privacy.yml `workspace_files:` adds the user's own files.
+const USER_FILES = ['cv.md', 'config/profile.yml', 'modes/_profile.md', 'article-digest.md', 'data/career-profile.yml'];
 const TOKEN_MAP_NAME = '.pii-token-map.json';
+// Status reads only text files this size or smaller when it looks for configured values.
+const STATUS_MAX_BYTES = 2 * 1024 * 1024;
+const STATUS_TEXT_EXT = new Set(['.md', '.yml', '.yaml', '.json', '.jsonl', '.tsv', '.csv', '.txt', '.tex', '.html']);
+const STATUS_SKIP_DIRS = new Set(['.git', 'node_modules']);
 
 const USAGE = `Usage: node pii-workspace.mjs <scrub|restore|status>
 
@@ -26,11 +35,82 @@ Commands:
            saving the reverse mapping to ${TOKEN_MAP_NAME}.
   restore  Restore real values from ${TOKEN_MAP_NAME} into user files
            and remove the map once restored.
-  status   Report whether user files contain tokens or unredacted PII.
+  status   Report whether user files contain tokens, and list every text
+           file under the data root that still holds a configured value
+           (path and count only, never the value).
+
+User files: ${USER_FILES.join(', ')}, plus the paths listed under
+workspace_files: in config/privacy.yml (relative to the data root).
+
+PII_TOKEN_MAP=/path/outside/the/data/root.json keeps the token map, which
+holds every real value, out of the folder a CLI agent works in.
 `;
 
 const root = getCareerOpsRoot();
-const tokenMapPath = path.join(root, TOKEN_MAP_NAME);
+const tokenMapPath = process.env.PII_TOKEN_MAP?.trim()
+  ? path.resolve(process.env.PII_TOKEN_MAP.trim())
+  : path.join(root, TOKEN_MAP_NAME);
+
+/** True when `target` is `dir` itself or inside it. */
+function isInside(dir, target) {
+  const rel = path.relative(dir, target);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * The files scrub, restore and status work on: the defaults, the config's
+ * workspace_files, and (for restore) every file the map says it tokenized, so a
+ * file dropped from the config is still restored.
+ */
+function workspaceFiles(config, map) {
+  const files = [...USER_FILES];
+  // Every extra path, from the config or from a token map, stays inside the data
+  // root and is never the token map itself: restore writes to these paths.
+  const add = (f, source) => {
+    if (typeof f !== 'string') return;
+    const rel = path.posix.normalize(f.replace(/\\/g, '/'));
+    if (path.isAbsolute(f) || rel === '.' || rel === '..' || rel.startsWith('../') || rel === TOKEN_MAP_NAME
+        || path.resolve(root, rel) === tokenMapPath) {
+      console.warn(`[privacy] WARNING: ${source} entry "${f}" is not a file inside the data root; skipped.`);
+      return;
+    }
+    if (!files.includes(rel)) files.push(rel);
+  };
+  for (const f of config?.workspaceFiles ?? []) add(f, 'workspace_files');
+  for (const f of Array.isArray(map?.__files__) ? map.__files__ : []) add(f, 'token map __files__');
+  return files;
+}
+
+/**
+ * Text files under the data root that still contain a configured text value,
+ * as [{file, count}]. Never returns the values themselves. walkTree() skips
+ * symlinks and nested checkouts; this also skips .git, node_modules, the token
+ * map, other file types and files over STATUS_MAX_BYTES.
+ */
+function findReadableValues(guard, dataRoot = root) {
+  const values = [...(guard?.textValues ?? [])].filter((v) => v.length >= 5);
+  if (values.length === 0) return [];
+  const res = values.map((v) => new RegExp(escapeRe(v), 'gi'));
+  const found = [];
+  const files = walkTree(dataRoot, {
+    skip: (entry) => entry.isDirectory() && STATUS_SKIP_DIRS.has(entry.name),
+  });
+  for (const full of files) {
+    const name = path.basename(full);
+    if (full === tokenMapPath || name === TOKEN_MAP_NAME) continue;
+    if (!STATUS_TEXT_EXT.has(path.extname(name).toLowerCase())) continue;
+    let text;
+    try {
+      if (fs.statSync(full).size > STATUS_MAX_BYTES) continue;
+      text = fs.readFileSync(full, 'utf8');
+    } catch {
+      continue;
+    }
+    const count = res.reduce((n, re) => n + (text.match(re)?.length ?? 0), 0);
+    if (count > 0) found.push({ file: path.relative(dataRoot, full).split(path.sep).join('/'), count });
+  }
+  return found.sort((a, b) => a.file.localeCompare(b.file));
+}
 
 /** Escape a literal so it can be used inside a RegExp. */
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -176,9 +256,10 @@ async function main() {
   }
 
   let guard = null;
+  let config = null;
 
   if (mode === 'scrub') {
-    const config = readPrivacyConfig();
+    config = readPrivacyConfig();
     if (config.source === 'empty' || config.source === 'absent') {
       console.log(
         `[privacy] No configured values found (${config.source === 'absent' ? 'config/privacy.yml is absent' : 'config/privacy.yml is empty'}).\n` +
@@ -205,6 +286,18 @@ async function main() {
     }
   }
 
+  if (mode !== 'scrub') {
+    // restore and status work without a config; an unreadable one only loses
+    // the extra workspace_files and the readable-value report.
+    try {
+      config = readPrivacyConfig();
+      if (mode === 'status' && config.values.length > 0) guard = loadPrivacyGuard({ config, env: {} });
+    } catch (err) {
+      console.warn(`[privacy] WARNING: ${err.message}`);
+      config = null;
+    }
+  }
+
   let lock = null;
   if (mode === 'scrub' || mode === 'restore') {
     lock = await acquireDirLock(`${tokenMapPath}.lock`, {
@@ -220,7 +313,7 @@ async function main() {
     let hasUnresolved = false;
     const restoredTokens = new Set();
 
-    for (const file of USER_FILES) {
+    for (const file of workspaceFiles(config, mode === 'restore' ? map : null)) {
       const filePath = path.join(root, file);
       if (!fs.existsSync(filePath)) continue;
       const content = fs.readFileSync(filePath, 'utf8');
@@ -278,6 +371,24 @@ async function main() {
       }
     }
 
+    if (mode === 'status') {
+      if (fs.existsSync(tokenMapPath) && isInside(root, tokenMapPath)) {
+        console.warn(
+          `[privacy] WARNING: the token map (${TOKEN_MAP_NAME}) is inside the data root, where a CLI agent can read it. ` +
+            `Set PII_TOKEN_MAP to a path outside ${root}.`
+        );
+      }
+      if (guard) {
+        const readable = findReadableValues(guard);
+        if (readable.length === 0) {
+          console.log('[privacy] No configured text value is readable in any text file under the data root.');
+        } else {
+          console.log(`[privacy] Configured values still readable under the data root (${readable.length} file(s)):`);
+          for (const { file, count } of readable) console.log(`  ${file}: ${count}`);
+        }
+      }
+    }
+
     if (mode === 'scrub' && Object.keys(map).filter(isTokenKey).length > 0) {
       saveTokenMap(map);
     } else if (mode === 'restore') {
@@ -326,6 +437,8 @@ if (isMainModule(import.meta.url)) {
 
 export {
   USER_FILES,
+  workspaceFiles,
+  findReadableValues,
   TOKEN_MAP_NAME,
   loadTokenMap,
   replaceUserFile,

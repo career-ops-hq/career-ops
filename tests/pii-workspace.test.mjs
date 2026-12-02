@@ -777,3 +777,134 @@ test('scrub throws RangeError when allocating a token index that is not a safe i
 
 
 
+
+// #8317: every profile file, the user's own files, and a token map outside the data root.
+function runCli(dir, mode, extraEnv = {}) {
+  const scriptPath = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'pii-workspace.mjs');
+  return spawnSync(process.execPath, [scriptPath, mode], {
+    encoding: 'utf8',
+    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_PRIVACY: path.join(dir, 'config', 'privacy.yml'), PII_TOKEN_MAP: '', ...extraEnv },
+  });
+}
+
+function writeFiles(dir, files) {
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text, 'utf8');
+  }
+}
+
+test('scrub and restore cover article-digest.md and data/career-profile.yml', () => {
+  withTempDir((dir) => {
+    writeFiles(dir, {
+      'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\n',
+      'article-digest.md': 'Built at Jane Placeholder Labs.\n',
+      'data/career-profile.yml': 'name: Jane Placeholder\n',
+    });
+    assert.equal(runCli(dir, 'scrub').status, 0);
+    for (const f of ['article-digest.md', 'data/career-profile.yml']) {
+      const text = fs.readFileSync(path.join(dir, f), 'utf8');
+      assert.doesNotMatch(text, /Jane Placeholder/, `${f} still holds the value`);
+      assert.match(text, /PRIVACY_VALUE_1/);
+    }
+    assert.equal(runCli(dir, 'restore').status, 0);
+    assert.equal(fs.readFileSync(path.join(dir, 'data/career-profile.yml'), 'utf8'), 'name: Jane Placeholder\n');
+    assert.equal(fs.existsSync(path.join(dir, '.pii-token-map.json')), false);
+  });
+});
+
+test('workspace_files adds the user\'s own files and skips paths outside the data root or the map', () => {
+  withTempDir((dir) => {
+    writeFiles(dir, {
+      'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\nworkspace_files:\n  - notes/me.md\n  - ../outside.md\n  - /etc/hostname\n  - .pii-token-map.json\n',
+      'notes/me.md': 'Jane Placeholder\n',
+      'cv.md': 'Jane Placeholder\n',
+    });
+    const res = runCli(dir, 'scrub');
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(fs.readFileSync(path.join(dir, 'notes/me.md'), 'utf8'), /^PRIVACY_VALUE_1/);
+    for (const bad of ['../outside.md', '/etc/hostname', '.pii-token-map.json']) {
+      assert.ok(res.stderr.includes(`"${bad}" is not a file inside the data root`), `no warning for ${bad}`);
+    }
+    const map = JSON.parse(fs.readFileSync(path.join(dir, '.pii-token-map.json'), 'utf8'));
+    assert.deepEqual([...map.__files__].sort(), ['cv.md', 'notes/me.md']);
+  });
+});
+
+test('restore puts back a tokenized file even after it is dropped from workspace_files', () => {
+  withTempDir((dir) => {
+    writeFiles(dir, {
+      'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\nworkspace_files:\n  - notes/me.md\n',
+      'notes/me.md': 'Jane Placeholder\n',
+    });
+    assert.equal(runCli(dir, 'scrub').status, 0);
+    fs.writeFileSync(path.join(dir, 'config/privacy.yml'), 'protected:\n  names:\n    - Jane Placeholder\n', 'utf8');
+    assert.equal(runCli(dir, 'restore').status, 0);
+    assert.equal(fs.readFileSync(path.join(dir, 'notes/me.md'), 'utf8'), 'Jane Placeholder\n');
+  });
+});
+
+test('PII_TOKEN_MAP keeps the token map outside the data root', () => {
+  withTempDir((dir) => {
+    withTempDir((outside) => {
+      const mapPath = path.join(outside, 'map.json');
+      writeFiles(dir, {
+        'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\n',
+        'cv.md': 'Jane Placeholder\n',
+      });
+      assert.equal(runCli(dir, 'scrub', { PII_TOKEN_MAP: mapPath }).status, 0);
+      assert.equal(fs.existsSync(path.join(dir, '.pii-token-map.json')), false);
+      assert.equal(JSON.parse(fs.readFileSync(mapPath, 'utf8')).PRIVACY_VALUE_1, 'Jane Placeholder');
+      const status = runCli(dir, 'status', { PII_TOKEN_MAP: mapPath });
+      assert.doesNotMatch(status.stderr, /inside the data root/);
+      assert.equal(runCli(dir, 'restore', { PII_TOKEN_MAP: mapPath }).status, 0);
+      assert.equal(fs.readFileSync(path.join(dir, 'cv.md'), 'utf8'), 'Jane Placeholder\n');
+      assert.equal(fs.existsSync(mapPath), false);
+    });
+  });
+});
+
+test('status warns about a map inside the data root and lists readable values without printing them', () => {
+  withTempDir((dir) => {
+    writeFiles(dir, {
+      'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\n',
+      'cv.md': 'Jane Placeholder\n',
+      'reports/001-example.md': 'Candidate Jane Placeholder, Jane Placeholder.\n',
+      'output/cv.pdf': 'Jane Placeholder',
+      '.git/config': 'Jane Placeholder',
+    });
+    assert.equal(runCli(dir, 'scrub').status, 0);
+    const res = runCli(dir, 'status');
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stderr, /token map \(\.pii-token-map\.json\) is inside the data root/);
+    assert.match(res.stdout, /reports\/001-example\.md: 2/);
+    assert.doesNotMatch(res.stdout, /cv\.pdf|\.git/);
+    assert.doesNotMatch(res.stdout + res.stderr, /Jane Placeholder/);
+  });
+});
+
+test('a top-level workspace_files list is never read as protected values', async () => {
+  const { readPrivacyConfig } = await import('../lib/privacy-guard.mjs');
+  withTempDir((dir) => {
+    const cfg = path.join(dir, 'privacy.yml');
+    fs.writeFileSync(cfg, 'names:\n  - Jane Placeholder\nworkspace_files:\n  - notes/me.md\n', 'utf8');
+    const config = readPrivacyConfig(cfg);
+    assert.deepEqual(config.values, ['Jane Placeholder']);
+    assert.deepEqual(config.workspaceFiles, ['notes/me.md']);
+    fs.writeFileSync(cfg, 'protected:\n  names:\n    - Jane Placeholder\nworkspace_files: notes/me.md\n', 'utf8');
+    assert.throws(() => readPrivacyConfig(cfg), /workspace_files must be a list/);
+  });
+});
+
+test('restore never writes outside the data root for a path planted in the token map', () => {
+  withTempDir((dir) => {
+    writeFiles(dir, {
+      '.pii-token-map.json': JSON.stringify({ __files__: ['cv.md', '../escaped.md'], PRIVACY_VALUE_1: 'Jane Placeholder' }),
+      'cv.md': 'PRIVACY_VALUE_1\n',
+    });
+    const res = runCli(dir, 'restore');
+    assert.match(res.stderr, /"\.\.\/escaped\.md" is not a file inside the data root/);
+    assert.equal(fs.existsSync(path.join(dir, '..', 'escaped.md')), false);
+    assert.equal(fs.readFileSync(path.join(dir, 'cv.md'), 'utf8'), 'Jane Placeholder\n');
+  });
+});
