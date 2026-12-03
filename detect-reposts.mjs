@@ -306,9 +306,10 @@ export function titleIdentityKey(title) {
     .replace(/\p{Mn}/gu, '')
     // "#" before a (possibly spaced) digit is a version marker when the C/F
     // starts a token or a camel-case hump: "C#7", "C# 7" and "SeniorC#7" are
-    // the language. After an UPPERCASE letter the letter is part of an
-    // acronym and "#" is a number marker, so "SOC#2" and "SOC# 2" are the
-    // audit standard and fold like "SOC 2".
+    // the language. Otherwise the letter sits inside one letter run and "#"
+    // is a number marker, so "SOC#2", "SOC# 2" and "SOC#7" are the audit
+    // standard and fold like "SOC 2" — case-insensitively: "soc#7" has no
+    // hump either, so it folds the same as "SOC#7".
     // The language symbols are spelled out wherever they appear: no real
     // title carries c++/c#/f# word-internally, and rewriting unconditionally
     // keeps every boundary variant on one key by construction — underscores
@@ -317,7 +318,8 @@ export function titleIdentityKey(title) {
     // ("C++Developer"). The surrounding spaces keep the boundaries the
     // symbols carried, so spaced and unspaced forms share a key.
     .replace(/([cf])\+\+/giu, ' $1pp ')
-    .replace(/(?<!\p{Lu})([cfCF])#(?=\s*\d)/gu, ' $1sharp ')
+    .replace(/(?<![\p{L}])([cf])#(?=\s*\d)/giu, ' $1sharp ')
+    .replace(/(?<=[\p{Ll}])([CF])#(?=\s*\d)/gu, ' $1sharp ')
     .replace(/([cf])#(?!\s*\d)/giu, ' $1sharp ')
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
