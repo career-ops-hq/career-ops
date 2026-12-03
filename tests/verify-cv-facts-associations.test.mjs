@@ -157,6 +157,13 @@ test('--strict-source blocks a metric that moved to another employer; a plain ru
   assert.ok(strict.unsupportedFacts.some(f => f.kind === 'metric-context'));
   assert.equal(check(change, source).verdict, 'warn');
 });
+test('--strict-source reads a soft-wrapped source bullet as one line, so its own figure is not blocked (#6792)', () => {
+  const source = CV.replace('- Led a team of 4 engineers.\n', '')
+    .replace('- Cut onboarding time 30% for new hires.', '- Managed 4\n  engineers.')
+    .replace('## Education', '### Globex — Remote\n**Principal Engineer**\n2010 – 2018\n- Managed 4 engineers.\n\n## Education');
+  const result = check({ bullets: ['Managed 4 engineers.'] }, source, {}, true);
+  assert.equal(result.unsupportedFacts.some(f => f.kind === 'metric-context'), false, JSON.stringify(result));
+});
 test('a declared metric waiver also waives its uncertain context', () => {
   assert.equal(check({ bullets: ['Cut cloud spend 30% across the platform.'] }, CV, { allow_metrics: ['30%'] }).verdict, 'pass');
 });
