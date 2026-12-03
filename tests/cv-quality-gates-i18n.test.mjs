@@ -417,6 +417,15 @@ test('languageFromHtml requires a whole lang attribute and headingPatterns ancho
   const eduPatterns = headingPatterns('education', ['en', 'fr', 'es']);
   assert.equal(eduPatterns.some(re => re.test('informations personnelles')), false);
   assert.equal(eduPatterns.some(re => re.test('personal information')), false);
+  assert.equal(eduPatterns.some(re => re.test('informacion personal')), false);
+
+  assert.equal(headingPatterns('skills', ['de']).some(re => re.test('fachkenntnisse')), true);
+  assert.equal(headingPatterns('skills', ['de']).some(re => re.test('it-kenntnisse')), true);
+  assert.equal(headingPatterns('skills', ['ja']).some(re => re.test('保有スキル')), true);
+
+  assert.equal(headingPatterns('experience', ['de']).some(re => re.test('berufserfahrung')), true);
+  assert.equal(headingPatterns('experience', ['nl']).some(re => re.test('werkervaring')), true);
+  assert.equal(headingPatterns('experience', ['da']).some(re => re.test('erhvervserfaring')), true);
 
   const arExpPatterns = headingPatterns('experience', ['ar']);
   assert.equal(arExpPatterns.some(re => re.test('الخبرة المهنية')), true);

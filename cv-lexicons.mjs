@@ -912,13 +912,19 @@ export function languageFromHtml(html) {
  * @param {string[]} languages
  * @returns {RegExp[]}
  */
+const UNANCHORED_HEADING_LANGS = new Set(['ja', 'zh', 'zh-TW', 'ko', 'de', 'nl', 'da', 'nb']);
+
 export function headingPatterns(concept, languages) {
   const table = SECTION_HEADINGS[concept] || {};
   const out = [];
   for (const lang of languages) {
-    const prefix = lang === 'ar' ? '(?:و?(?:ال)?)?' : '';
+    const prefix = UNANCHORED_HEADING_LANGS.has(lang)
+      ? ''
+      : lang === 'ar'
+        ? '(?<![\\p{L}\\p{N}])(?:و?(?:ال)?)?'
+        : '(?<![\\p{L}\\p{N}])';
     for (const stem of table[lang] || []) {
-      out.push(new RegExp(`(?<![\\p{L}\\p{N}])${prefix}${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'iu'));
+      out.push(new RegExp(`${prefix}${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'iu'));
     }
   }
   return out;
