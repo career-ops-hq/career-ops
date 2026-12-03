@@ -6,7 +6,8 @@
 // "Experi" and "Python", "Gestión de proyectos" gave "Gesti", "Expérience avec
 // Docker" gave "Exp". Every Spanish, Portuguese or French requirement line
 // with a capitalized accented word reported such a fragment as a missing
-// skill. The tokens next to it must still come out unchanged.
+// skill. The tokens next to it must still come out unchanged, and so must a
+// token written right next to Chinese text.
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { join } from 'node:path';
@@ -36,6 +37,12 @@ for (const [line, expected] of [
 test('a token right after an accented word still starts at its own capital', () => {
   // "é" then a space: the edge before "Kafka" is unchanged.
   assert.deepStrictEqual(skillsOf('Experiência sólida é Kafka'), ['Kafka']);
+});
+
+test('a skill written right next to Chinese text is still read', () => {
+  // Chinese has no spaces between words: a Han character must stay an edge.
+  assert.deepStrictEqual(extractJdSkills('任职要求\n- 熟悉Python\n- Docker\n'), ['Python', 'Docker']);
+  assert.deepStrictEqual(skillsOf('熟悉Kubernetes和AWS'), ['Kubernetes', 'AWS']);
 });
 
 test('symbol-ending and dotted tokens keep their forms', () => {
