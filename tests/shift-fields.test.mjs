@@ -313,6 +313,15 @@ test('shift_class choices and recruiter contact hours from review', () => {
   assert.equal(parseShiftFields('Shift: 7a-3:30p, on-call every other weekend').shift_class, 'day');
 });
 
+test('shift context outside contact text and an unrelated "or" are kept', () => {
+  const info = parseShiftFields('Information about the shift: 7am-3pm');
+  assert.equal(info.shift_start, '07:00');
+  assert.equal(info.shift_end, '15:00');
+  assert.equal(parseShiftFields('Day shift and night shift, certification or equivalent required').shift_class, 'rotating');
+  assert.equal(parseShiftFields('Day shift or night shift available').shift_class, 'not stated');
+  assert.equal(parseShiftFields('Contact the recruiter about the shift from 9am-5pm').shift_start, null);
+});
+
 // Expected state for a posting of each class, in the order evening, night, rotating.
 // h hit, c clear, u not_stated (the LLM read decides), - no_rule.
 const RULES = [
