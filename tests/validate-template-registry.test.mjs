@@ -3,7 +3,7 @@
 // validate-plugin-registry.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -75,6 +75,7 @@ const BAD = [
   ['ats as a string', { ats: 'true' }, /ats must be a boolean/],
   ['a missing license', { license: '' }, /license is required/],
   ['a missing version', { version: undefined }, /version is required/],
+  ['a whitespace-only version', { version: ' ' }, /version is required/],
 ];
 for (const [label, over, re] of BAD) {
   test(`rejects ${label}`, () => {
@@ -104,8 +105,14 @@ test('expandKinds reads "both" as cv and cover, once each', () => {
 });
 
 test('an empty or missing registry directory is valid', () => {
-  assert.deepEqual(validateRegistry(root()), []);
-  assert.deepEqual(validateRegistry(root({})), []);
+  const missing = root();
+  assert.equal(existsSync(join(missing, 'templates-registry')), false);
+  assert.deepEqual(validateRegistry(missing), []);
+  // root() makes the directory only when it is given files, so make it here.
+  const empty = root();
+  mkdirSync(join(empty, 'templates-registry'));
+  assert.deepEqual(readdirSync(join(empty, 'templates-registry')), []);
+  assert.deepEqual(validateRegistry(empty), []);
 });
 
 test('a valid single-file registry passes', () => {
@@ -134,6 +141,17 @@ test('a file that is not JSON is reported, not skipped', () => {
 test('a JSON file that is not an object is reported', () => {
   const p = validateRegistry(root({ 'list.json': '[]', 'null.json': 'null' }));
   assert.equal(p.filter((x) => /not a JSON object/.test(x)).length, 2, JSON.stringify(p));
+});
+
+test('an entry whose fields are not strings is reported by file, never thrown on', () => {
+  // `${entry.id}` throws on an object with no usable toString, so a hostile entry
+  // must reach the shape gate without being interpolated first.
+  const hostile = { name: 'career-ops-template-x', id: { toString: null } };
+  let p;
+  assert.doesNotThrow(() => { p = validateRegistry(root({ 'x.json': hostile })); });
+  assert.ok(p.some((x) => /^x\.json: invalid id/.test(x)), JSON.stringify(p));
+  assert.doesNotThrow(() => { p = validateRegistry(root({ 'y.json': { ...good(), name: { toString: null } } })); });
+  assert.ok(p.some((x) => /^y\.json: name must start with/.test(x)), JSON.stringify(p));
 });
 
 test('non-JSON files in the directory are ignored', () => {
@@ -175,7 +193,7 @@ test('--root without a directory is a usage error, never the default root', () =
 
 test('an unknown flag, a positional, a repeated --root or a missing directory is a usage error', () => {
   const bad = root({ 'x.json': good({ sha: 'no' }) });
-  for (const args of [['--rot', bad], ['--roots', bad], [bad], [`--root=${bad}`, '--root'], ['--root', bad, '--root', bad], ['--root', join(bad, 'no-such-dir')], ['--root= ']]) {
+  for (const args of [['--rot', bad], ['--roots', bad], [bad], [`--root=${bad}`, '--root'], ['--root', bad, '--root', bad], ['--root', bad, '--root', bad, '--help'], ['--help', '--root', bad, '--root', bad], ['--root', join(bad, 'no-such-dir')], ['--root= ']]) {
     const r = spawnSync('node', ['validate-template-registry.mjs', ...args], { cwd: ROOT, encoding: 'utf-8' });
     assert.equal(r.status, 2, `args ${args}: ${r.stdout}${r.stderr}`);
     assert.doesNotMatch(r.stdout, /✓/);

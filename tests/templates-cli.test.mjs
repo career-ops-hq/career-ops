@@ -689,8 +689,26 @@ test('add refuses --sha for a registered pack, and a --sha with no operand', asy
 });
 
 test('add rejects an unknown flag such as --sha=<commit>', async () => {
+  // An unregistered owner/repo with --confirm: the only thing standing between
+  // this and an install is the parser, so the exit code and message are its own.
+  // (For the registered `demo`, a later check also returns 2 for any --sha.)
   const e = addEnv();
-  assert.equal(await runCommand(e.r, 'add', ['demo', `--sha=${SHA}`], { clone: e.clone, log: e.log }), 2);
+  assert.equal(await runCommand(e.r, 'add', ['someone/career-ops-template-demo2', `--sha=${SHA}`, '--confirm'], { clone: e.clone, log: e.log }), 2);
+  assert.match(e.out.join('\n'), /unknown option --sha=/);
+  assert.deepEqual(e.calls, []);
+});
+
+test('available skips a registry entry that is not valid, names its file, and lists the rest', async () => {
+  const e = addEnv();
+  writeFileSync(join(e.r, 'templates-registry', 'bad.json'), '{}');
+  writeFileSync(join(e.r, 'templates-registry', 'worse.json'), JSON.stringify({ name: 'career-ops-template-worse', id: { toString: null } }));
+  assert.equal(await runCommand(e.r, 'available', [], { clone: e.clone, log: e.log }), 0, e.out.join('\n'));
+  const text = e.out.join('\n');
+  assert.match(text, /^demo\s+v0\.1\.0/m);
+  assert.match(text, /bad\.json[^\n]*skipped/);
+  assert.match(text, /worse\.json[^\n]*skipped/);
+  // An invalid entry is not installable either.
+  assert.equal(await runCommand(e.r, 'add', ['bad'], { clone: e.clone, log: e.log }), 1);
   assert.deepEqual(e.calls, []);
 });
 
