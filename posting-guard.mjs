@@ -316,114 +316,206 @@ const SCALE_ARITY = { '': [1, 2], '3d': [3, 3], x: [1, 1], y: [1, 1], z: [1, 1] 
 // later zero) nor adds phantom arguments (skipping an earlier one). An
 // unclosed call is an invalid declaration the browser drops, so it is skipped.
 // Resolve var() in a transform value against the custom properties the same
-// style attribute defines, per CSS: a defined property wins and its fallback
-// never runs, so a scale(0) sitting in an unused fallback must not read as
-// hidden; an undefined property falls back, and its fallback's scale(0) does.
-// A custom property in a dependency cycle is invalid at computed-value time
-// (CSS Custom Properties L1), so a var() naming it takes its fallback too:
-// --a:var(--b);--b:var(--a) with transform:var(--a, scale(0)) hides, exactly
-// as the browser renders it. Resolution recurses for nested vars, memoized
-// per property and growth-capped against pathological expansion.
-// Compute one custom property's substituted value. Returns null when the
-// property is invalid at computed-value time (a dependency cycle, a nested
-// reference to an invalid property with no fallback, or over the growth cap).
-function resolveCustomProp(name, decls, memo, visiting) {
-  if (memo.has(name)) return memo.get(name);
-  if (visiting.has(name)) return null;
-  if (!decls.has(name)) return null;
-  visiting.add(name);
-  const raw = decls.get(name).val;
-  let out = '';
-  let last = 0;
-  let invalid = false;
+// style attribute defines, per CSS Custom Properties L1:
+// - a defined property wins and its fallback never runs, so a scale(0) in an
+//   unused fallback must not read as hidden; an undefined property falls back.
+// - the dependency graph counts every var() reference, including those inside
+//   fallbacks, so a fallback cannot break a cycle: every property in a cycle
+//   is invalid at computed-value time, and a var() naming an invalid property
+//   takes its own fallback (with no fallback the declaration is invalid and
+//   the browser drops it, so the transform does not apply).
+// - when a fallback IS used, the references inside it resolve as well.
+// Everything is iterative (explicit worklists, no recursion) so a hostile
+// property chain cannot exhaust the call stack, and every constructed value
+// is growth-capped. A value that cannot be resolved within the cap is UNKNOWN
+// rather than invalid: the caller treats an unresolved transform as unsafe
+// for visibility instead of trusting its unresolved text.
+const VAR_VALUE_CAP = 8192;
+const VAR_FRAGMENT_ROUNDS = 32;
+
+// The top-level var() calls in a value: referenced name, fallback text (null
+// when absent) and the call span. An unclosed call is invalid CSS and stops
+// the scan, matching how the browser drops the declaration.
+function scanVarCalls(s) {
+  const calls = [];
   const re = /var\(\s*(--[\w-]+)/g;
   let m;
-  while ((m = re.exec(raw)) !== null) {
+  while ((m = re.exec(s)) !== null) {
     let level = 1;
     let end = m.index + m[0].length;
-    while (end < raw.length && level > 0) {
-      const ch = raw[end];
+    while (end < s.length && level > 0) {
+      const ch = s[end];
       if (ch === '(') level++;
       else if (ch === ')') level--;
       end++;
     }
-    if (level > 0) break; // an unclosed var() is invalid CSS: leave it alone
-    const inner = raw.slice(m.index + m[0].length, end - 1);
+    if (level > 0) break;
+    const inner = s.slice(m.index + m[0].length, end - 1);
     let lvl = 0;
     let cut = -1;
-    for (let i = 0; i < inner.length; i++) {
-      const ch = inner[i];
+    for (let k = 0; k < inner.length; k++) {
+      const ch = inner[k];
       if (ch === '(') lvl++;
       else if (ch === ')') lvl--;
-      else if (ch === ',' && lvl === 0) { cut = i; break; }
+      else if (ch === ',' && lvl === 0) { cut = k; break; }
     }
-    const fallback = cut === -1 ? '' : inner.slice(cut + 1).trim();
-    let replacement = null;
-    if (decls.has(m[1])) {
-      const r = resolveCustomProp(m[1], decls, memo, visiting);
-      if (r !== null) replacement = r;
-      else if (cut !== -1) replacement = fallback;
-    } else if (cut !== -1) replacement = fallback;
-    if (replacement === null) { invalid = true; break; }
-    if (out.length + (m.index - last) + replacement.length > 8192) { invalid = true; break; }
-    out += raw.slice(last, m.index) + replacement;
-    last = end;
+    calls.push({ start: m.index, end, name: m[1], fallback: cut === -1 ? null : inner.slice(cut + 1).trim() });
     re.lastIndex = end;
   }
-  visiting.delete(name);
-  if (invalid) {
-    memo.set(name, null);
-    return null;
-  }
-  out += raw.slice(last);
-  memo.set(name, out);
-  return out;
+  return calls;
 }
 
-function resolveTransformVars(transform, decls) {
-  if (!transform.includes('var(')) return transform;
-  const memo = new Map();
-  let out = '';
-  let last = 0;
-  const re = /var\(\s*(--[\w-]+)/g;
-  let m;
-  while ((m = re.exec(transform)) !== null) {
-    let level = 1;
-    let end = m.index + m[0].length;
-    while (end < transform.length && level > 0) {
-      const ch = transform[end];
-      if (ch === '(') level++;
-      else if (ch === ')') level--;
-      end++;
-    }
-    if (level > 0) break; // an unclosed var() is invalid CSS: leave it alone
-    const inner = transform.slice(m.index + m[0].length, end - 1);
-    let lvl = 0;
-    let cut = -1;
-    for (let i = 0; i < inner.length; i++) {
-      const ch = inner[i];
-      if (ch === '(') lvl++;
-      else if (ch === ')') lvl--;
-      else if (ch === ',' && lvl === 0) { cut = i; break; }
-    }
-    const fallback = cut === -1 ? '' : inner.slice(cut + 1).trim();
-    let replacement = '';
-    if (decls.has(m[1])) {
-      const r = resolveCustomProp(m[1], decls, memo, new Set());
-      replacement = r !== null ? r : fallback;
-    } else {
-      replacement = fallback;
-    }
-    // Bound cumulative growth (a self-referential chain expands each round),
-    // and consume the whole call so a nested var() inside it is not matched
-    // again and spliced into the output a second time.
-    if (out.length + (m.index - last) + replacement.length > 8192) return transform;
-    out += transform.slice(last, m.index) + replacement;
-    last = end;
-    re.lastIndex = end;
+// The custom-property dependency graph (every var() reference at any nesting
+// counts, fallbacks included) plus its cyclic properties, found with an
+// iterative Tarjan pass so deep graphs cannot overflow the call stack.
+function customPropGraph(decls) {
+  const edges = new Map();
+  for (const [name, d] of decls) {
+    if (!name.startsWith('--')) continue;
+    const refs = new Set();
+    const re = /var\(\s*(--[\w-]+)/g;
+    let m;
+    while ((m = re.exec(d.val)) !== null) if (decls.has(m[1])) refs.add(m[1]);
+    edges.set(name, refs);
   }
-  out += transform.slice(last);
-  return out;
+  const index = new Map();
+  const low = new Map();
+  const onStack = new Set();
+  const stack = [];
+  const invalid = new Set();
+  let counter = 0;
+  for (const root of edges.keys()) {
+    if (index.has(root)) continue;
+    const work = [[root, [...edges.get(root)]]];
+    index.set(root, counter);
+    low.set(root, counter);
+    counter++;
+    stack.push(root);
+    onStack.add(root);
+    while (work.length > 0) {
+      const frame = work[work.length - 1];
+      const [node, refs] = frame;
+      let descended = false;
+      while (refs.length > 0) {
+        const ref = refs.pop();
+        if (!index.has(ref)) {
+          index.set(ref, counter);
+          low.set(ref, counter);
+          counter++;
+          stack.push(ref);
+          onStack.add(ref);
+          work.push([ref, [...edges.get(ref)]]);
+          descended = true;
+          break;
+        }
+        if (onStack.has(ref)) low.set(node, Math.min(low.get(node), index.get(ref)));
+      }
+      if (descended) continue;
+      work.pop();
+      if (work.length > 0) {
+        const parent = work[work.length - 1][0];
+        low.set(parent, Math.min(low.get(parent), low.get(node)));
+      }
+      if (low.get(node) === index.get(node)) {
+        const scc = [];
+        let w;
+        do {
+          w = stack.pop();
+          onStack.delete(w);
+          scc.push(w);
+        } while (w !== node);
+        if (scc.length > 1 || edges.get(node).has(node)) for (const member of scc) invalid.add(member);
+      }
+    }
+  }
+  return { edges, invalid };
+}
+
+// Substitute the top-level var() calls in a value. lookup(name) returns
+// { declared, value } where value is a var-free string, null for a property
+// that is invalid at computed-value time, or undefined when unknown (not
+// resolvable within the caps). Returns { kind: 'ok', text }, { kind:
+// 'invalid' } (a reference has no usable fallback: the declaration is
+// invalid at computed-value time), or { kind: 'unresolved' } (over a cap).
+function substituteVarCalls(s, lookup) {
+  let cur = s;
+  for (let round = 0; round < VAR_FRAGMENT_ROUNDS; round++) {
+    const calls = scanVarCalls(cur);
+    if (calls.length === 0) return { kind: 'ok', text: cur };
+    let out = '';
+    let last = 0;
+    let sawUnknown = false;
+    for (const c of calls) {
+      const { declared, value } = lookup(c.name);
+      let rep = null;
+      if (declared && typeof value === 'string') rep = value;
+      else if (c.fallback !== null) rep = c.fallback;
+      else if (declared && value === null) return { kind: 'invalid' };
+      else if (declared) sawUnknown = true;
+      else return { kind: 'invalid' };
+      if (rep === null) return { kind: 'unresolved' };
+      out += cur.slice(last, c.start) + rep;
+      if (out.length > VAR_VALUE_CAP) return { kind: 'unresolved' };
+      last = c.end;
+    }
+    out += cur.slice(last);
+    if (out.length > VAR_VALUE_CAP) return { kind: 'unresolved' };
+    cur = out;
+    if (sawUnknown) return { kind: 'unresolved' };
+  }
+  return { kind: 'unresolved' };
+}
+
+// Every declared property's computed value: a var-free string, or null when
+// invalid at computed-value time. Resolution is in dependency order (Kahn's
+// algorithm over the acyclic remainder), so each lookup below is already
+// final. A property over the growth cap stays UNRESOLVED (absent from the
+// map), which its referrers read through their own fallback-or-unknown rule.
+function resolveCustomProps(decls) {
+  const { edges, invalid } = customPropGraph(decls);
+  const resolved = new Map();
+  for (const name of invalid) resolved.set(name, null);
+  const indegree = new Map();
+  const dependents = new Map();
+  for (const [name, refs] of edges) {
+    if (invalid.has(name)) continue;
+    const deps = [...refs].filter((r) => !invalid.has(r));
+    indegree.set(name, deps.length);
+    for (const r of deps) {
+      if (!dependents.has(r)) dependents.set(r, []);
+      dependents.get(r).push(name);
+    }
+  }
+  const queue = [...indegree.keys()].filter((n) => indegree.get(n) === 0);
+  while (queue.length > 0) {
+    const name = queue.pop();
+    const r = substituteVarCalls(decls.get(name).val, (ref) => ({
+      declared: decls.has(ref),
+      value: resolved.has(ref) ? resolved.get(ref) : undefined,
+    }));
+    if (r.kind === 'ok') resolved.set(name, r.text);
+    else if (r.kind === 'invalid') resolved.set(name, null);
+    // 'unresolved': leave absent, so referrers treat the property as unknown.
+    for (const dep of dependents.get(name) || []) {
+      indegree.set(dep, indegree.get(dep) - 1);
+      if (indegree.get(dep) === 0) queue.push(dep);
+    }
+  }
+  return resolved;
+}
+
+// The transform value with every var() resolved: { kind: 'ok', text } when
+// resolution completed, { kind: 'invalid' } when the declaration is invalid
+// at computed-value time (the browser drops it: the transform does not
+// apply), or { kind: 'unresolved' } when the caps were hit, which the caller
+// must read as unsafe rather than trusting the unresolved text.
+function resolveTransformVars(transform, decls) {
+  if (!transform.includes('var(')) return { kind: 'ok', text: transform };
+  const resolved = resolveCustomProps(decls);
+  return substituteVarCalls(transform, (name) => ({
+    declared: decls.has(name),
+    value: resolved.has(name) ? resolved.get(name) : undefined,
+  }));
 }
 
 function scaledToZero(transform) {
@@ -501,7 +593,12 @@ function styleHiddenReasons(style) {
   if (['margin-left', 'margin-top'].some((side) => NEGATIVE_VERY_FAR_RE.test(val(side)))) add('off-canvas');
   // zoom:0 is not hidden: CSS treats it as zoom:1, so the text stays visible
   // (CodeRabbit on #8338).
-  if (scaledToZero(resolveTransformVars(val('transform'), decls))) add('scaled to zero');
+  const resolvedTransform = resolveTransformVars(val('transform'), decls);
+  // An unresolvable transform may hide a zero scale behind expansion the caps
+  // refused to build, so it reads as unsafe; an invalid declaration drops the
+  // transform instead, which hides nothing.
+  if (resolvedTransform.kind === 'unresolved') add('transform:unresolvable');
+  else if (resolvedTransform.kind === 'ok' && scaledToZero(resolvedTransform.text)) add('scaled to zero');
   if (OVERFLOW_HIDDEN_RE.test(val('overflow')) && (
     ZERO_LENGTH_RE.test(val('height'))
     || ZERO_LENGTH_RE.test(val('width'))
