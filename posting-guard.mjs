@@ -217,8 +217,27 @@ const CSS_VALUE_VALIDATORS = {
       // returns a controlled "invalid" instead of exhausting the call stack.
       // An empty call is malformed, so scale(min(),0) cannot hide.
       const MAX_MATH_DEPTH = 32;
-      const term = new RegExp(`^${CSS_NUM}(?:%|[a-z]+)?$`);
-      const mathExprOk = (t, depth = 0, inMath = false) => {
+      // A calculation leaf accepts only known units: an unknown suffix
+      // (1foo) is invalid CSS, so scale(calc(1foo)) must not replace
+      // scale(0). Unit categories feed the per-argument type check below.
+      const UNIT_CATS = {};
+      for (const u of (CSS_LENGTH_UNITS + '|svmin|svmax|lvmin|lvmax|dvmin|dvmax').split('|')) UNIT_CATS[u] = 'length';
+      for (const u of ['deg', 'grad', 'rad', 'turn']) UNIT_CATS[u] = 'angle';
+      for (const u of ['ms', 's']) UNIT_CATS[u] = 'time';
+      for (const u of ['hz', 'khz']) UNIT_CATS[u] = 'frequency';
+      for (const u of ['dpi', 'dpcm', 'dppx', 'x']) UNIT_CATS[u] = 'resolution';
+      const CALC_TERM_RE = new RegExp(`^(${CSS_NUM})(%|[a-z]+)?$`);
+      const leafTerm = (o, cats) => {
+        const m = CALC_TERM_RE.exec(o);
+        if (!m) return false;
+        if (!m[2]) { cats.add('number'); return true; }
+        if (m[2] === '%') { cats.add('percent'); return true; }
+        const cat = UNIT_CATS[m[2].toLowerCase()];
+        if (!cat) return false;
+        cats.add(cat);
+        return true;
+      };
+      const mathExprOk = (t, depth = 0, inMath = false, cats = new Set()) => {
         t = t.trim();
         if (!t || depth > MAX_MATH_DEPTH) return false;
         // Outside a math function the operand must be a plain term or a math
@@ -236,7 +255,7 @@ const CSS_VALUE_VALIDATORS = {
             else if (t[k] === ')') d--;
             if (d === 0 && k < t.length - 1) { wraps = false; break; }
           }
-          if (d === 0 && wraps) return mathExprOk(t.slice(1, -1), depth + 1, true);
+          if (d === 0 && wraps) return mathExprOk(t.slice(1, -1), depth + 1, true, cats);
         }
         const fn = /^([a-z][a-z0-9-]*)\(([\s\S]*)\)$/.exec(t);
         if (fn) {
@@ -250,31 +269,87 @@ const CSS_VALUE_VALIDATORS = {
             if (ch === ',' && d === 0) { parts.push(cur); cur = ''; } else cur += ch;
           }
           parts.push(cur);
-          return parts.every((part) => mathExprOk(part, depth + 1, true));
+          // min/max/clamp compare their arguments, so every argument must
+          // resolve to the same type: min(1px, 2px) is fine, min(1px, 2)
+          // is invalid and drops the declaration.
+          const partSets = [];
+          for (const part of parts) {
+            const sub = new Set();
+            if (!mathExprOk(part, depth + 1, true, sub)) return false;
+            partSets.push(sub);
+          }
+          if (['min', 'max', 'clamp'].includes(fn[1].toLowerCase())) {
+            const key = (set) => [...set].filter((c) => c !== 'number').sort().join('|');
+            if (partSets.some((set) => key(set) !== key(partSets[0]))) return false;
+          }
+          partSets.forEach((set) => set.forEach((c) => cats.add(c)));
+          return true;
         }
-        // A calculation leaf: terms joined by calc operators. A sign right
-        // after an exponent marker belongs to the number (1e-2).
-        const frags = [];
+        // A calculation leaf: terms joined by calc operators. css-values-4
+        // requires whitespace around binary + and - (calc(1+2) is invalid);
+        // a sign follows another operator or the start (1*-2), and a sign
+        // right after an exponent marker belongs to the number (1e-2).
+        const seq = [];
         let d = 0;
         let cur = '';
+        let pendingOp = null;
+        let lastWasOp = true;
         for (let k = 0; k < t.length; k++) {
           const ch = t[k];
           if (ch === '(') d++;
           else if (ch === ')') d--;
           const exponentSign = (ch === '+' || ch === '-') && /[eE]/.test(t[k - 1] ?? '') && /\d/.test(t[k - 2] ?? '');
           if (d === 0 && !exponentSign && (ch === '+' || ch === '-' || ch === '*' || ch === '/')) {
-            frags.push(cur);
-            cur = '';
-          } else cur += ch;
+            if ((ch === '+' || ch === '-') && lastWasOp) {
+              cur += ch;
+            } else {
+              if ((ch === '+' || ch === '-') && (!/\s/.test(t[k - 1] ?? '') || !/\s/.test(t[k + 1] ?? ''))) return false;
+              seq.push({ frag: cur.trim(), op: pendingOp });
+              pendingOp = ch;
+              cur = '';
+            }
+            lastWasOp = true;
+          } else {
+            cur += ch;
+            if (!/\s/.test(ch)) lastWasOp = false;
+          }
         }
-        frags.push(cur);
-        const operands = frags.map((f) => f.trim()).filter((f) => f !== '');
-        if (operands.length === 0) return false;
-        return operands.every((o) => (o.includes('(') ? mathExprOk(o, depth + 1, true) : term.test(o)));
+        seq.push({ frag: cur.trim(), op: pendingOp });
+        const terms = seq.filter((x) => x.frag !== '');
+        if (terms.length === 0) return false;
+        for (let i = 0; i < terms.length; i++) {
+          const sub = new Set();
+          const f = terms[i].frag;
+          const ok = f.includes('(') ? mathExprOk(f, depth + 1, true, sub) : leafTerm(f, sub);
+          if (!ok) return false;
+          // Division needs a unitless right side (calc(2px / 1px) is not
+          // valid), and a product may carry one unit at most (calc(2px *
+          // 1px) is not valid either).
+          if (terms[i].op === '/' && [...sub].some((c) => c !== 'number')) return false;
+          sub.forEach((c) => cats.add(c));
+          terms[i].cats = sub;
+        }
+        if (terms.some((x) => x.op === '*' || x.op === '/')
+          && terms.filter((x) => [...x.cats].some((c) => c !== 'number')).length > 1) return false;
+        return true;
+      };
+      // A calculation must type-check against the argument it fills: scale()
+      // takes numbers or percentages, translate() lengths, rotate() angles,
+      // so scale(calc(1deg)) is not a valid override. One expression may mix
+      // a percentage with one other category (calc(50% + 1rem)) but never
+      // two (calc(50% + 1deg)).
+      const MATH_ARG_CATS = { n: ['percent'], l: ['percent', 'length'], ln: ['length'] };
+      const mathArgOk = (a, kind) => {
+        const cats = new Set();
+        if (!mathExprOk(a, 0, false, cats)) return false;
+        const allowed = MATH_ARG_CATS[kind] ?? ['angle'];
+        const extra = [...cats].filter((c) => c !== 'number');
+        if (extra.some((c) => !allowed.includes(c))) return false;
+        return extra.filter((c) => c !== 'percent').length <= 1;
       };
       const argOk = (a, kind) => {
         if (a === '') return false;
-        if (a.includes('(')) return mathExprOk(a);
+        if (a.includes('(')) return mathArgOk(a, kind);
         if (kind === 'n') return new RegExp(`^${CSS_NUM}%?$`).test(a);
         if (kind === 'l') return new RegExp(`^${CSS_NUM}(?:%|${CSS_LENGTH_UNITS})?$`).test(a);
         // perspective(): none, or a nonnegative length (CSS Transforms 2).
