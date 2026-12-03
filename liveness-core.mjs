@@ -91,6 +91,10 @@ const HARD_EXPIRED_PATTERNS = [
   // that is open until then.
   /(?<!\bbe\s)closed on \d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i,
   /(?<!\bbe\s)closed on (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{1,2}/i,
+  // Same with an ISO numeric date: "closed on 2020-06-10". Slash and dotted
+  // numerics are left out: their day/month order is ambiguous (CodeRabbit
+  // round 5 on #8339).
+  /(?<!\bbe\s)closed on \d{4}-\d{1,2}-\d{1,2}\b/i,
   /diese stelle (ist )?(nicht mehr|bereits) besetzt/i,
   // VDAB keeps a closed vacancy's page, "Solliciteer nu" button and all, under
   // this banner.
