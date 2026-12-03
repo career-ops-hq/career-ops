@@ -23,6 +23,7 @@ ok('titles joined by underscores keep C++, C# and C distinct', new Set(underscor
 ok('plain titles are unchanged', titleIdentityKey('Senior Engineer') === 'engineer senior');
 ok('an attached suffix does not split the key', titleIdentityKey('C++Developer') === titleIdentityKey('C++ Developer'));
 ok('the same boundary holds for C#', titleIdentityKey('C#Developer') === titleIdentityKey('C# Developer'));
+ok('NFC and NFD forms of the same title share a key', titleIdentityKey('Caf\u00e9C++ Developer') === titleIdentityKey('Cafe\u0301C++ Developer'));
 
 const clusters = detectReposts([
   row('https://acme.com/jobs/1', '2026-01-01', 'C++ Developer'),
