@@ -19,7 +19,10 @@ function normalizeForMatch(text = '', { keepLineBreaks = false } = {}) {
     .replace(/[‘’ʼ′´`]/g, "'")
     .replace(/[“”″]/g, '"')
     .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
+    // U+0300-U+036F are the Latin diacritics; ゙ (U+3099) and ゚ (U+309A) are
+    // the kana dakuten/handakuten NFD splits off a voiced kana, and the
+    // Japanese closure patterns are spelled in the unvoiced base kana.
+    .replace(/[̀-゙゚ͯ]/g, '')
     .replace(/\s+/g, (run) => (keepLineBreaks && run.includes('\n') ? '\n' : ' '));
 }
 
@@ -182,7 +185,7 @@ const HARD_EXPIRED_PATTERNS = [
   /\bo anuncio que procura expirou\b/i,
   // English nouns the job/role/position patterns above leave out. "This posting
   // is closed" is the wording Workable, Teamtailor and many career sites use.
-  /\bthis (?:posting|opening|vacancy|requisition|listing|advert(?:isement)?) (?:is|has been|was) (?:now )?(?:closed|filled|removed|expired|no longer (?:available|active|accepting applications?))\b(?!-)/i,
+  /\bthis (?:posting|opening|vacancy|requisition|listing|advert(?:isement)?) (?:is|has been|was) (?:now )?(?:closed|filled|removed|expired|no longer (?:(?:available|active)(?!\s+(?:on|via|through)\b)|accepting applications?(?!\s+(?:from|via|through|by|using|outside)\b)))\b(?!-)/i,
   // The notices below are statements about THIS posting: a demonstrative or
   // definite noun, then a past-tense or "no longer" closure. Bare words such as
   // "Vaga encerrada" or "Oferta cerrada" are left out because they are also
@@ -204,7 +207,7 @@ const HARD_EXPIRED_PATTERNS = [
   /(?<![\p{L}\p{N}])(?:данная|эта|указанная) вакансия (?:уже )?(?:закрыта|в архиве|больше не актуальна|неактуальна|снята с публикации|не актуальна)(?![\p{L}\p{N}])/iu,
   // Japanese. Only kana without a dakuten: NFD splits a voiced kana into the
   // base and a combining mark that normalizeForMatch() does not strip.
-  /(?:この|本)?(?:求人|募集|ポジション)は?(?:既に|すでに)?(?:掲載を)?(?:終了|受付終了)(?:しました|いたしました|となりました)/u,
+  /(?:この|本)?(?:求人|募集|ホシション)は?(?:既に|すでに)?(?:掲載を)?(?:終了|受付終了)(?:しました|いたしました|となりました)(?!ら)/u,
   // Chinese, simplified and traditional.
   /(?:该|此|本)(?:职位|岗位|职缺|招聘信息)(?:已|已经)(?:下线|关闭|过期|结束|招满|停止招聘|失效)/u,
   /(?:該|此|本)(?:職位|職缺|職務|招聘信息)(?:已|已經)(?:下架|關閉|過期|結束|額滿|失效)/u,
@@ -515,7 +518,7 @@ function firstMatch(patterns, text = '') {
 // "etter" ("Søk etter stillinger"); see ETTER_BEFORE_MATCH for the one place a
 // bare "etter" opens the clause.
 const CONDITION_MARKER =
-  /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart|wenn|sobald|nachdem|falls|bevor|cuando|hasta que|una vez|quando|fino a quando|una volta|depois|wanneer|zodra|nadat|voordat)|(?<![\p{L}\p{N}])(?:før|когда|пока|если|после))/iu;
+  /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart|wenn|sobald|nachdem|falls|bevor|cuando|hasta que|una vez|en caso de que|en caso de|en caso|quando|fino a quando|una volta|depois|wanneer|zodra|nadat|voordat)|(?<![\p{L}\p{N}])(?:før|когда|пока|если|после))/iu;
 const TIME_OR_CONDITION_CLAUSE = new RegExp(
   String.raw`${CONDITION_MARKER.source} (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$`, 'iu',
 );
@@ -523,6 +526,13 @@ const TIME_OR_CONDITION_CLAUSE = new RegExp(
 // annonce sera retirée" describes what happens once the posting closes. They
 // apply only to a French closure match: "si" is also an Italian pronoun ("si è
 // chiusa") and Spanish "sí", so the shared marker above leaves it out.
+// Spanish openers of a condition or time clause. "si" is left out of the shared
+// marker above for the reason the French block gives, so it lives here and
+// applies only to a Spanish closure match.
+const SPANISH_CONDITION_CLAUSE = new RegExp(
+  String.raw`\b(?:si|en caso de que|en caso de|en caso) (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$`, 'iu',
+);
+const SPANISH_MATCH_START = /^(?:(?:esta|la) )?(?:oferta|vacante|convocatoria|publicacion|posicion)\b/i;
 const FRENCH_CONDITION_CLAUSE = new RegExp(
   String.raw`\b(?:si|s'il|lorsque|lorsqu'\p{L}+|quand|des que|une fois que|apres que|avant que|jusqu'a ce que|au cas ou|dans le cas ou|des lors que) (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$`, 'iu',
 );
@@ -542,6 +552,7 @@ function opensTimeOrConditionClause(lines, match) {
   const end = match.index + match[0].length;
   if (TIME_OR_CONDITION_CLAUSE.test(lines.slice(0, end))) return true;
   if (FRENCH_MATCH_START.test(match[0]) && FRENCH_CONDITION_CLAUSE.test(lines.slice(0, end))) return true;
+  if (SPANISH_MATCH_START.test(match[0]) && SPANISH_CONDITION_CLAUSE.test(lines.slice(0, end))) return true;
   // A wrapped condition can introduce a filled role directly ("once the
   // position has been filled"). Never join a completed clause to a banner.
   if (/^(?:job|position|role|posting|opening|vacancy|requisition|req|listing) has been filled$/iu.test(match[0])) {
