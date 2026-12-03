@@ -896,8 +896,9 @@ function buildCleanHtml(overrides = {}) {
     education = '<div class="section"><div class="section-title">Education</div><p>B.S. Computer Science, State University, 2018. Graduated with honors.</p></div>',
     skills = '<div class="section"><div class="section-title">Skills</div><p>Python, Kubernetes, Docker, PostgreSQL, distributed systems, CI/CD pipelines.</p></div>',
     extraBody = '',
+    lang = 'en',
   } = overrides;
-  return `<!DOCTYPE html><html lang="en"><head>${charset}
+  return `<!DOCTYPE html><html lang="${lang}"><head>${charset}
 <style>body{font-family:${font};font-size:11px;} .section-title{font-weight:700;text-transform:uppercase;}</style>
 </head><body>
   <div class="header">
@@ -972,10 +973,11 @@ function runSelfTest() {
       vi: ['Kinh nghiệm làm việc', 'Học vấn', 'Kỹ năng'],
     };
     const failing = Object.entries(localized)
-      .filter(([, [exp, edu, skl]]) => {
+      .filter(([lang, [exp, edu, skl]]) => {
         // Each localized heading REPLACES the English one, so the English fallback
         // cannot satisfy the requirement on the localized heading's behalf.
         const cv = auditAts(buildCleanHtml({
+          lang,
           experience: `<div class="section"><div class="section-title">${exp}</div><p>Senior Engineer, Acme, 2019 - 2024.</p></div>`,
           education: `<div class="section"><div class="section-title">${edu}</div><p>B.S. Computer Science, State University, 2018. Graduated with honors.</p></div>`,
           skills: `<div class="section"><div class="section-title">${skl}</div><p>Python, Kubernetes, Docker, PostgreSQL, distributed systems, CI/CD pipelines.</p></div>`,
@@ -1002,8 +1004,17 @@ function runSelfTest() {
     check(`"${heading}" does not pass for Education`, hasIssue(noEdu.issues, 'missing standard section'));
   }
   // ...while the compounds that put the key word last are still recognized.
-  for (const heading of ['Berufserfahrung', 'Werkervaring', 'Erhvervserfaring', 'Arbeidserfaring', 'Yrkeserfaring']) {
-    const compound = auditAts(buildCleanHtml({ experience: `<div class="section"><div class="section-title">${heading}</div><p>Senior Engineer, Acme, 2019 - 2024.</p></div>` }));
+  for (const [heading, lang] of [
+    ['Berufserfahrung', 'de'],
+    ['Werkervaring', 'nl'],
+    ['Erhvervserfaring', 'da'],
+    ['Arbeidserfaring', 'nb'],
+    ['Yrkeserfaring', 'nb'],
+  ]) {
+    const compound = auditAts(buildCleanHtml({
+      lang,
+      experience: `<div class="section"><div class="section-title">${heading}</div><p>Senior Engineer, Acme, 2019 - 2024.</p></div>`,
+    }));
     check(`compound heading "${heading}" is recognized for Experience`, !hasIssue(compound.issues, 'missing standard section'));
   }
 
