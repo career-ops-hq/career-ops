@@ -947,7 +947,7 @@ if (isMainModule(import.meta.url)) {
           console.log(`    tailored CV titles:  ${a.tailoredTitles.map(t => `"${t}"`).join(', ')}`);
         }
       }
-      for (const a of attribution) console.log(`\n❌ ${a.type === 'metric' ? 'Metric paired with another outcome' : 'Moved to another employer'}: ${a.detail}`);
+      for (const a of attribution) console.log(a.type === 'unverified' ? `\n⚠️  Unverified, review before tailoring: ${a.detail}` : `\n❌ ${a.type === 'metric' ? 'Metric paired with another outcome' : 'Moved to another employer'}: ${a.detail}`);
       if (variantName) for (const e of result.unmatchedTailored) console.log(`\n❌ Not in cv.md: ${e.company} (${e.dates})`);
       else if (result.unmatchedTailored.length > 0) {
         console.log(`\n  (${result.unmatchedTailored.length} tailored entr${result.unmatchedTailored.length === 1 ? 'y has' : 'ies have'} no matching {company, dates} in cv.md — not checked)`);
@@ -961,6 +961,6 @@ if (isMainModule(import.meta.url)) {
     // Warn-only: a title mismatch is never a failing exit code. A bullet moved
     // to another employer, or an entry cv.md does not have, is a different
     // claim, so it fails a variant run (#6792).
-    process.exit(attribution.length || (variantName && result.unmatchedTailored.length) ? 1 : 0);
+    process.exit(attribution.some((a) => a.type !== 'unverified') || (variantName && result.unmatchedTailored.length) ? 1 : 0);
   }
 }

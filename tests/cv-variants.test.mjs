@@ -694,6 +694,16 @@ test('a valid job after an incomplete job of the same name keeps its own bullets
   assert.equal(attributionProblems(variant, cv).length, 1);
 });
 
+test('a new bullet with no support in its own entry is reported as unverified; omissions and condensations are not (#6792)', () => {
+  const [variant, cv] = variantOf('Built APIs in Python', 'Built APIs in Python\n- Mentored junior designers');
+  const problems = attributionProblems(variant, cv);
+  assert.equal(problems.length, 1);
+  assert.equal(problems[0].type, 'unverified');
+  assert.match(problems[0].detail, /Acme Corp.*mentored junior designers.*no support in cv\.md/i);
+  assert.deepEqual(attributionProblems(...variantOf('Built internal APIs in Python and Go', 'Built APIs in Python')), []);
+  assert.deepEqual(attributionProblems(...variantOf('Built APIs in Python\n- Led a team', 'Built APIs in Python')), []);
+});
+
 // Review round 3 (#6792): a figure's neighbours stop at a clause boundary, a
 // reversed pair must be the same outcome, and years and p95-style tokens count.
 const OTHER = 'Built APIs in Python';
