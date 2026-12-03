@@ -1606,6 +1606,13 @@ export function parsePriorityOverrides(briefText) {
 function stripLegalForm(folded) {
   const words = folded.split(' ');
   while (words.length > 1 && LEGAL_FORM_WORDS.has(words[words.length - 1])) words.pop();
+  // A dotted legal form ("B.V.", "P.L.C.") folds to single-letter words: pop
+  // a trailing run of them when their concatenation is a legal form, still
+  // keeping at least one word ("Acme Labs" has no such run and is untouched).
+  let start = words.length;
+  while (start > 0 && words[start - 1].length === 1) start--;
+  const run = words.slice(start).join('');
+  if (start >= 1 && run.length > 1 && LEGAL_FORM_WORDS.has(run)) words.length = start;
   return words.join(' ');
 }
 
@@ -1628,13 +1635,14 @@ export function matchPriorityOverride(company, overrides) {
   // The same names without a trailing legal form: "Acme" on the list and
   // "Acme Inc" on the posting (or the reverse) are one employer.
   const bare = stripLegalForm(folded);
-  const paddedBare = ` ${bare} `;
   for (const entry of overrides ?? []) {
     const entryFolded = foldForCompare(entry);
     if (!entryFolded) continue;
     if (entryFolded === folded || padded.includes(` ${entryFolded} `)) return entry;
+    // Once legal forms are stripped the names compare for equality only:
+    // "Acme Labs" must not match an "Acme Inc" entry it merely contains.
     const entryBare = stripLegalForm(entryFolded);
-    if (entryBare === bare || paddedBare.includes(` ${entryBare} `)) return entry;
+    if (entryBare === bare) return entry;
   }
   return null;
 }
