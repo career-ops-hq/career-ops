@@ -257,6 +257,9 @@ export function normalizeRoleTitle(title) {
   const tokens = text
     .split(' ')
     .filter((w) => w.length >= 2 && !ROLE_STOPWORDS.has(w) && !FUNCTION_WORDS.has(w) && !LEVEL_NUMERALS.has(w));
+  // A trailing "iv" is a level numeral ("Engineer IV", like II and III), not
+  // content; a leading one is the word itself ("IV Nurse").
+  if (tokens.length > 1 && tokens[tokens.length - 1] === 'iv') tokens.pop();
 
   return { text: ` ${text} `, tokens };
 }
@@ -592,9 +595,17 @@ function titlesOverlapAsPhrase(jd, target) {
   // A folded bare "sre" is a title ENDING: it matches inside the other title
   // only at the end, so "Senior SRE" matches "Site Reliability Engineer" while
   // "SRE Manager" keeps its own role and does not.
-  const contained = (outer, inner) => (inner === ' sre ' ? outer.endsWith(inner) : outer.includes(inner));
+  // Leadership titles that merely END in the discipline ("Director of SRE")
+  // are not the engineer role: they stay at the token tier, like "SRE Manager".
+  const SRE_LEADERSHIP_RE = /\b(?:director|manager|head|vp|chief)\b/;
+  const contained = (outer, inner) => {
+    if (inner !== ' sre ') return outer.includes(inner);
+    return outer.includes(' sre engineer ') || (outer.endsWith(inner) && !SRE_LEADERSHIP_RE.test(outer.slice(0, -inner.length)));
+  };
   if (contained(jdText, targetText)) return true;
-  return contained(targetText, jdText) && jd.tokens.length >= 2;
+  // A canonical bare "sre" (either spelling) is specific enough on its own:
+  // the two-token guard exists for generic one-word titles, not for it.
+  return contained(targetText, jdText) && (jd.tokens.length >= 2 || jdText === ' sre ');
 }
 
 /**
@@ -810,27 +821,32 @@ export function scoreDomain(title) {
   if (!title) {
     return { score: UNKNOWN_SCORE, evidence: 'no title to classify', unknown: true };
   }
-  const { text } = normalizeRoleTitle(title);
-  let nonSoftwareTerm = null;
-  for (const term of NON_SOFTWARE_TITLE_TERMS) {
-    const forms = [` ${term} `, ` ${term}s `, ` ${term}es `];
-    if (term.endsWith('y')) forms.push(` ${term.slice(0, -1)}ies `);
-    if (forms.some((f) => text.includes(f))) {
-      nonSoftwareTerm = term;
-      break;
+  const findTerm = (padded) => {
+    for (const term of NON_SOFTWARE_TITLE_TERMS) {
+      const forms = [` ${term} `, ` ${term}s `, ` ${term}es `];
+      if (term.endsWith('y')) forms.push(` ${term.slice(0, -1)}ies `);
+      if (forms.some((f) => padded.includes(f))) return term;
     }
-  }
+    return null;
+  };
+  const { text } = normalizeRoleTitle(title);
+  const nonSoftwareTerm = findTerm(text);
   if (TECH_ROLE_RE.test(title)) {
-    // A denylisted occupation enumerated alongside the generic "engineer(s)"
-    // is a trade posting, not a software one ("HVAC Technician and
-    // Engineers"). A modifier stays software ("Nurse Scheduling Platform
-    // Engineer"), and so does a title with no denylisted occupation at all
-    // ("Platform Engineers").
+    // A denylisted occupation enumerated alongside the generic "engineer(s)",
+    // in either order and with qualifiers, is a trade posting, not a software
+    // one ("HVAC Technician and Engineers", "Engineers and HVAC Technician",
+    // "HVAC Technician and Electrical Engineers"). A modifier stays software
+    // ("Nurse Scheduling Platform Engineer"), and so does a title with no
+    // denylisted occupation at all ("Platform Engineers").
     // Only a top-level conjunction enumerates occupations: inside a bracketed
     // modifier ("Software Engineer (Nurse and Engineer Scheduling)") it does
-    // not, so test the title with bracketed text removed.
-    const tradeAlongside = nonSoftwareTerm !== null
-      && /(?:\band\b|[&/])\s*engineers?\b/i.test(bracketText(title));
+    // not, so both the occupation and the conjunction are read with bracketed
+    // text removed, and stripping a modifier never creates a pairing.
+    const bare = bracketText(title);
+    const bareTerm = findTerm(normalizeRoleTitle(bare).text);
+    const tradeAlongside = bareTerm !== null && (
+      /(?:\band\b\s+|[&/]\s*)(?:[\w-]+\s+){0,2}engineers?\b/i.test(bare)
+      || /\bengineers?\b\s*(?:\band\b|[&/])/i.test(bare));
     if (!tradeAlongside) {
       return { score: 5, evidence: 'title names a software/data occupation', unknown: false };
     }
@@ -1634,6 +1650,13 @@ export function parsePriorityOverrides(briefText) {
 function stripLegalForm(folded) {
   const words = folded.split(' ');
   while (words.length > 1 && LEGAL_FORM_WORDS.has(words[words.length - 1])) words.pop();
+  // A dotted legal form ("B.V.", "P.L.C.") folds to single-letter words: pop
+  // a trailing run of them when their concatenation is a legal form, still
+  // keeping at least one word ("Acme Labs" has no such run and is untouched).
+  let start = words.length;
+  while (start > 0 && words[start - 1].length === 1) start--;
+  const run = words.slice(start).join('');
+  if (start >= 1 && run.length > 1 && LEGAL_FORM_WORDS.has(run)) words.length = start;
   return words.join(' ');
 }
 
@@ -1656,13 +1679,14 @@ export function matchPriorityOverride(company, overrides) {
   // The same names without a trailing legal form: "Acme" on the list and
   // "Acme Inc" on the posting (or the reverse) are one employer.
   const bare = stripLegalForm(folded);
-  const paddedBare = ` ${bare} `;
   for (const entry of overrides ?? []) {
     const entryFolded = foldForCompare(entry);
     if (!entryFolded) continue;
     if (entryFolded === folded || padded.includes(` ${entryFolded} `)) return entry;
+    // Once legal forms are stripped the names compare for equality only:
+    // "Acme Labs" must not match an "Acme Inc" entry it merely contains.
     const entryBare = stripLegalForm(entryFolded);
-    if (entryBare === bare || paddedBare.includes(` ${entryBare} `)) return entry;
+    if (entryBare === bare) return entry;
   }
   return null;
 }
