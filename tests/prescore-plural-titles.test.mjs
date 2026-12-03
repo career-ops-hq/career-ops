@@ -84,6 +84,15 @@ test('a denylist term inside a domain modifier is not an enumerated role', () =>
   assert.equal(scoreDomain('Software Engineer and Architect for Nurse Scheduling').score, 5);
 });
 
+test('a comma-separated enumeration finds a later denylisted role', () => {
+  assert.equal(scoreDomain('Nurses, Plumbers and Engineers').score, 1);
+});
+
+test('an irregular plural occupation enumerates with engineers', () => {
+  assert.equal(scoreDomain('Notaries and Engineers').score, 1);
+  assert.equal(scoreDomain('Notary and Engineers').score, 1);
+});
+
 // A leadership word anywhere in an SRE title keeps it off the engineer tier,
 // including the explicit occupation spelling ("SRE Engineer Manager").
 test('an SRE engineer management title is not the engineer role', () => {
