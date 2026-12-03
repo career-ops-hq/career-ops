@@ -234,7 +234,11 @@ function parseStyleDeclarations(style) {
 // forms (rgba, hsla, and the space-separated "/ alpha" syntax) and the 4 and 8
 // digit hex forms.
 function colorAlpha(color) {
-  const fn = /^(?:rgb|hsl)a?\([^)]*?(?:,|\/)\s*([+-]?(?:\d+\.?\d*|\.\d+)(%?))\s*\)$/.exec(color);
+  // Only rgba/hsla (comma before the alpha) or a "/" in the space-separated
+  // form carry an alpha channel. The last component of a plain rgb()/hsl() is
+  // blue or lightness: rgb(0,0,0) is opaque black, not transparent.
+  const fn = /^(?:rgb|hsl)a\([^)]*?,\s*([+-]?(?:\d+\.?\d*|\.\d+)(%?))\s*\)$/.exec(color)
+    || /^(?:rgb|hsl)a?\([^)]*?\/\s*([+-]?(?:\d+\.?\d*|\.\d+)(%?))\s*\)$/.exec(color);
   if (fn) return Number.parseFloat(fn[1]) / (fn[2] ? 100 : 1);
   const hex = /^#(?:[0-9a-f]{3}([0-9a-f])|[0-9a-f]{6}([0-9a-f]{2}))$/.exec(color);
   if (hex) return hex[1] ? Number.parseInt(hex[1] + hex[1], 16) / 255 : Number.parseInt(hex[2], 16) / 255;
@@ -251,6 +255,9 @@ function tinyFontSize(value) {
   const m = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|pt|em|rem)$/.exec(value);
   if (!m) return false;
   const n = Number.parseFloat(m[1]);
+  // A negative font-size is invalid CSS: a browser drops the declaration
+  // (keeping a preceding valid one) instead of shrinking the text.
+  if (n < 0) return false;
   if (m[2] === 'px') return n <= 1;
   if (m[2] === 'pt') return n <= 0.75;
   return n <= 0.0625;
@@ -430,10 +437,20 @@ function scanText(text, findings) {
   // script is spelled (Persian "می‌خواهم", Hindi conjuncts), so it is not a signal
   // unless a Latin, Cyrillic or Greek letter sits next to it.
   const LGC_LETTER = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}]/u;
-  for (const m of text.matchAll(new RegExp(`[\\p{L}][${ZERO_WIDTH}]+[\\p{L}]`, 'gu'))) {
-    const joinersOnly = /^[\u200C\u200D]+$/.test(m[0].slice(1, -1));
-    const chars = [...m[0]];
-    if (joinersOnly && !(LGC_LETTER.test(chars[0]) || LGC_LETTER.test(chars[chars.length - 1]))) continue;
+  // Check every joiner run on its own: matching letter-joiner-letter would
+  // consume the shared letter and skip every second gap ("A<zwj>B<zwj>C").
+  const LETTER_RE = /\p{L}/u;
+  const cps = [...text];
+  const u16ToCp = new Map();
+  let u16 = 0;
+  cps.forEach((ch, i) => { u16ToCp.set(u16, i); u16 += ch.length; });
+  for (const m of text.matchAll(new RegExp(`[${ZERO_WIDTH}]+`, 'gu'))) {
+    const i = u16ToCp.get(m.index);
+    const before = cps[i - 1];
+    const after = cps[i + [...m[0]].length];
+    if (!before || !after || !LETTER_RE.test(before) || !LETTER_RE.test(after)) continue;
+    const joinersOnly = /^[\u200C\u200D]+$/.test(m[0]);
+    if (joinersOnly && !(LGC_LETTER.test(before) || LGC_LETTER.test(after))) continue;
     tampering.push({ kind: 'zero-width inside a word', context: excerptAt(text, m.index) });
   }
 
