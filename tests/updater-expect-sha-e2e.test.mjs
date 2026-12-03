@@ -205,6 +205,13 @@ cp.execSync = function (command) {
       pass('a failed backup cleanup warns and the finished update still exits 0');
     } else fail(`failed backup cleanup changed the update result (status ${blocked.status}) ${(blocked.stderr + blocked.stdout).slice(-400)}`);
     rmSync(lock);
+    // Stamps have one-second precision: move this backup back so the retry cannot need its name.
+    const first = backups().find((b) => b !== manual && !old.includes(b));
+    const moved = first.replace(/\d{8}T\d{6}Z$/, '20200105T000000Z');
+    for (const ref of git(inst, 'for-each-ref', '--format=%(refname)').split('\n').filter((r) => r.endsWith(`/${first}`))) {
+      git(inst, 'update-ref', ref.replace(first, moved), ref);
+      git(inst, 'update-ref', '-d', ref);
+    }
 
     git(inst, 'reset', '-q', '--hard', installedSha);
     const cleaned = apply(inst, '--channel', 'main', `--expect-sha=${second.sha}`);
@@ -214,7 +221,7 @@ cp.execSync = function (command) {
       pass('a finished update keeps the newest 3 backups and leaves a hand-named branch alone');
     } else fail(`backup cleanup kept the wrong branches (status ${cleaned.status}): ${left.join(', ')} ${cleaned.stderr.slice(-300)}`);
 
-    const newest = kept.filter((b) => !old.includes(b)).sort().at(-1);
+    const newest = kept.find((b) => b !== moved && !old.includes(b));
     const back = spawnSync(process.execPath, ['update-system.mjs', 'rollback'], { cwd: inst, env, encoding: 'utf-8', timeout: 90000 });
     if (back.status === 0 && back.stdout.includes(`Rolling back to: ${newest}`) && instVersion().split(/\s+/)[0] === installedVersion) {
       pass('rollback after the cleanup still restores the newest backup');
