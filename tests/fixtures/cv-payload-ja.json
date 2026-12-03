@@ -5,7 +5,7 @@
   "candidate": {
     "name": "サンプル 候補者",
     "phone": "+81 00 0000 0000",
-    "email": "candidate.ja@example.invalid",
+    "email": "applicant.ja@example.invalid",
     "location": "東京都"
   },
   "sections": {
