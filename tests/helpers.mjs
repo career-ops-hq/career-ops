@@ -800,6 +800,25 @@ export function lastRunFailure() {
   return lastFailure;
 }
 
+/**
+ * How a failed run() ended, in the words a CI line should use.
+ *
+ * A timed-out `node --test` child does not look signalled: node handles
+ * SIGTERM and exits 1, so the record has status 1, signal null and only
+ * code 'ETIMEDOUT' to say the budget ran out. Reading the signal alone reports
+ * that as an assertion failure (#8375).
+ *
+ * @param {{status: number|null, signal: string|null, code: string|null}|null} failure lastRunFailure()
+ * @param {number} budgetMs the timeout the run() was given
+ * @returns {string} `killed after Ns`, `killed: <signal>` or `exit <status>`
+ */
+export function describeRunEnd(failure, budgetMs) {
+  if (failure?.code === 'ETIMEDOUT') return `killed after ${budgetMs / 1000}s`;
+  // Killed by something other than the timeout (OOM killer, a CI cancel).
+  if (failure?.signal) return `killed: ${failure.signal}`;
+  return `exit ${failure?.status ?? '?'}`;
+}
+
 // A V8 stack frame as Node prints it for an uncaught exception:
 // `    at fn (/path/file.mjs:12:5)`, `    at /path/file.mjs:12:5`.
 const STACK_FRAME_RE = /^ {4}at \S.*:\d+:\d+\)?$/m;
