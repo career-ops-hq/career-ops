@@ -120,7 +120,9 @@ const OVERFLOW_HIDDEN_RE = /^hidden(?:\s+hidden)?$/;
 const CSS_WS_TRIM = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
 const CSS_IMPORTANT_RE = /[\t\n\f\r ]*![\t\n\f\r ]*important$/;
 const CSS_KEYWORDS = 'inherit|initial|unset|revert';
-const CSS_NUM = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)';
+// Absolute, font-relative, viewport and container length units (CSS Values 4).
+const CSS_LENGTH_UNITS = 'px|cm|mm|q|in|pt|pc|em|rem|ex|rex|ch|rch|cap|rcap|ic|ric|lh|rlh|vw|vh|vi|vb|vmin|vmax|svw|svh|svi|svb|lvw|lvh|lvi|lvb|dvw|dvh|dvi|dvb|cqw|cqh|cqi|cqb|cqmin|cqmax';
+const CSS_NUM = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?';
 const OVERFLOW_KEYWORDS = new Set(['visible', 'hidden', 'clip', 'scroll', 'auto']);
 const DISPLAY_KEYWORDS = new Set([
   'none', 'block', 'inline', 'inline-block', 'inline-table', 'inline-flex',
@@ -189,11 +191,12 @@ const CSS_VALUE_VALIDATORS = {
         i++;
       }
       if (depth !== 0 || !args.trim()) return false;
-      const spec = TRANSFORM_FN_ARGS[head[1].toLowerCase()];
-      // One malformed component invalidates the whole list in CSS: an unknown
-      // function is malformed here, so the declaration drops instead of hiding.
-      if (!spec) return false;
-      const [min, max, kinds] = spec;
+      // A plain object inherits Object.prototype members: "constructor" would
+      // read as a truthy non-array spec and throw on destructuring, so check
+      // own properties only. An unknown function is malformed CSS: the
+      // declaration drops instead of hiding.
+      if (!Object.hasOwn(TRANSFORM_FN_ARGS, head[1].toLowerCase())) return false;
+      const [min, max, kinds] = TRANSFORM_FN_ARGS[head[1].toLowerCase()];
       // Split at top-level commas only: scale(min(1,1),1) has two
       // arguments, not three — commas inside min()/max()/calc() nest.
       const parts = [];
@@ -210,9 +213,15 @@ const CSS_VALUE_VALIDATORS = {
       // are valid scale arguments: scale(0%) hides exactly like scale(0).
       const argOk = (a, kind) => {
         if (a === '') return false;
-        if (a.includes('(')) return /^[a-z][a-z0-9-]*\(.*\)$/is.test(a);
+        if (a.includes('(')) {
+          const m = /^([a-z][a-z0-9-]*)\(.*\)$/is.exec(a);
+          return m !== null && CSS_MATH_FNS.has(m[1].toLowerCase());
+        }
         if (kind === 'n') return new RegExp(`^${CSS_NUM}%?$`).test(a);
-        if (kind === 'l') return new RegExp(`^${CSS_NUM}(?:%|px|pt|em|rem|vw|vh|ch|ex|cm|mm|in|pc|q|vmin|vmax)?$`).test(a);
+        if (kind === 'l') return new RegExp(`^${CSS_NUM}(?:%|${CSS_LENGTH_UNITS})?$`).test(a);
+        // perspective(): none, or a nonnegative length (CSS Transforms 2).
+        if (kind === 'ln') return a === 'none'
+          || new RegExp(`^(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?(?:${CSS_LENGTH_UNITS})$`).test(a);
         return new RegExp(`^${CSS_NUM}(?:deg|grad|rad|turn)?$`).test(a);
       };
       if (parts.length < min || parts.length > max) return false;
@@ -316,7 +325,7 @@ function colorAlpha(color) {
 
 const NEGATIVE_FAR_RE = /^-\d{3,}(?:\.\d+)?(?:px|pt|em|rem|vw|vh)$/;
 const NEGATIVE_VERY_FAR_RE = /^-\d{4,}(?:\.\d+)?(?:px|pt|em|rem|vw|vh)$/;
-const ZERO_ARG_RE = /^[+-]?(?:0+\.?0*|\.0+)%?$/;
+const ZERO_ARG_RE = /^[+-]?(?:0+\.?0*|\.0+)(?:e[+-]?\d+)?%?$/;
 // scale(0), scale(0, 1), scale(1, 0), scale3d(0, 1, 1), scale3d(1, 1, 0),
 // scaleX(0), scaleY(0), scaleZ(0): a zero on any axis is read as hidden. X and
 // Y collapse the box outright; Z only hides content with preserve-3d children,
@@ -350,8 +359,12 @@ const TRANSFORM_FN_ARGS = {
   skew: [1, 2, 'a'],
   skewx: [1, 1, 'a'],
   skewy: [1, 1, 'a'],
-  perspective: [1, 1, 'l'],
+  perspective: [1, 1, 'ln'],
 };
+
+// Functions CSS allows inside a numeric argument (Values 4 math plus
+// substitution): an unknown one makes the argument invalid.
+const CSS_MATH_FNS = new Set(['calc', 'min', 'max', 'clamp', 'round', 'mod', 'rem', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'pow', 'sqrt', 'hypot', 'log', 'exp', 'abs', 'sign', 'var', 'env']);
 // A scale() argument can itself be a function (scale(0, min(1, 2))): the call
 // is read with balanced parentheses and its arguments split on top-level
 // commas only, so a nested calculation neither truncates the call (losing a
