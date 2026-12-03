@@ -178,7 +178,7 @@ test('--history-seeds publishes a rate-limited failure to the SIGTERM partial JS
     preloadBody: `const error = console.error;
 console.error = (...args) => {
   error(...args);
-  if (String(args[0]).includes('greenhouse-history/Acme')) process.emit('SIGTERM');
+  if (String(args[0]).includes('greenhouse-history/Acme')) setImmediate(() => process.emit('SIGTERM'));
 };
 globalThis.fetch = async (input) => {
   const href = typeof input === 'string' ? input : input.url;
@@ -194,6 +194,7 @@ globalThis.fetch = async (input) => {
   assert.equal(result.status, 0, result.stderr);
   const summary = JSON.parse(result.stdout);
   assert.equal(summary.stoppedEarly, true);
+  assert.equal(summary.companiesScanned, 1, JSON.stringify(summary));
   assert.equal(summary.rateLimitedBoards, 1, JSON.stringify(summary));
 });
 
@@ -202,7 +203,7 @@ test('--seeds publishes a rate-limited failure to the SIGTERM partial JSON', () 
     preloadBody: `const error = console.error;
 console.error = (...args) => {
   error(...args);
-  if (String(args[0]).includes('yc/Acme')) process.emit('SIGTERM');
+  if (String(args[0]).includes('yc/Acme')) setImmediate(() => process.emit('SIGTERM'));
 };
 globalThis.fetch = async (input) => {
   const href = typeof input === 'string' ? input : input.url;
@@ -230,5 +231,6 @@ globalThis.fetch = async (input) => {
   assert.equal(result.status, 0, result.stderr);
   const summary = JSON.parse(result.stdout);
   assert.equal(summary.stoppedEarly, true);
+  assert.equal(summary.companiesScanned, 1, JSON.stringify(summary));
   assert.equal(summary.rateLimitedBoards, 1, JSON.stringify(summary));
 });

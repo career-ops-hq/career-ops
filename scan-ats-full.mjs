@@ -1505,7 +1505,6 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
       : companies.slice(0, opts.limit))
     : companies;
 
-  if (progress) progress.companiesScanned += capped.length;
   const cutoff = Date.now() - opts.sinceDays * 86_400_000;
   const offers = sink ?? [];
   let errors = 0;
@@ -1566,7 +1565,7 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
       seenUrls.add(dedupToken);
       keepAndMaybeEmit(job, sourceName, offers, opts.blacklist, opts);
     }
-  });
+  }, () => { if (progress) progress.companiesScanned++; });
 
   return { offers, errors, rateLimitedBoards, noBoard, total: capped.length };
 }
@@ -1612,7 +1611,6 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
   // exceeding the host cap.
   const quarantinedHosts = new Set();
 
-  if (progress) progress.companiesScanned += scannable.length;
   await parallelEach(scannable, CONCURRENCY, async ({ seed, provider, entry }) => {
     const hostKey = (() => {
       try { return new URL(entry.careers_url).hostname.toLowerCase(); } catch { return seed.vendor; }
@@ -1660,7 +1658,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
       }
       }, { signal: controller.signal });
     });
-  });
+  }, () => { if (progress) progress.companiesScanned++; });
 
   return {
     total: scannable.length,
