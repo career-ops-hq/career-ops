@@ -71,6 +71,10 @@ import {
 import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
+import {
+  COMP_FIELDS, normalizeCompFields, normalizeSalary, readMachineSummary, readProfileTarget,
+} from './lib/comp-fields.mjs';
+import { payRecord, NO_PAY } from './lib/pay-record.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
 
 /**
@@ -262,7 +266,11 @@ export function openDb(DatabaseSync, path = defaultDbPath()) {
       CREATE INDEX IF NOT EXISTS idx_apps_company ON applications(company);
       CREATE INDEX IF NOT EXISTS idx_events_app ON status_events(app_id);
     `);
-    if (isNewDb) db.exec('COMMIT');
+    if (isNewDb) {
+      // The pay columns join the one schema transaction; a new index has no rows to refill.
+      migrateCompColumns(db);
+      db.exec('COMMIT');
+    }
     // CREATE TABLE IF NOT EXISTS leaves a db built by an older version alone, so
     // a column added after the fact has to be migrated in explicitly. Cheap and
     // idempotent; the rows are refilled by the next sync either way.
@@ -279,11 +287,95 @@ export function openDb(DatabaseSync, path = defaultDbPath()) {
       db.exec("ALTER TABLE status_events ADD COLUMN source TEXT NOT NULL DEFAULT 'sync'");
       db.exec("UPDATE status_events SET source = 'tracker' WHERE id IN (SELECT MIN(id) FROM status_events GROUP BY app_id)");
     }
+    // Columns just added are empty, so the sync hash goes with them and the next
+    // query resyncs. One transaction: a second opener waits out the lock and finds
+    // the columns, and a crash cannot leave the columns added with the hash kept.
+    if (!isNewDb && missingCompColumns(db).length > 0) {
+      db.exec('BEGIN IMMEDIATE');
+      if (migrateCompColumns(db)) db.exec("DELETE FROM meta WHERE key = 'md_sha256'");
+      db.exec('COMMIT');
+    }
   } catch (err) {
     db.close();
     throw err;
   }
   return db;
+}
+
+const COMP_COLUMN_TYPES = {
+  comp_min: 'REAL', comp_max: 'REAL', comp_currency: 'TEXT', comp_period: 'TEXT',
+  comp_type: 'TEXT', comp_source: 'TEXT',
+};
+
+/**
+ * Normalised salary (lib/comp-fields.mjs normalizeSalary: annual, profile
+ * currency, base where an OTE split is stated) and the first-class pay record
+ * (lib/pay-record.mjs), derived from each report's Machine Summary on every sync.
+ */
+export const SALARY_COLUMN_TYPES = {
+  salary_min: 'REAL', salary_max: 'REAL', salary_mid: 'REAL', salary_currency: 'TEXT',
+  salary_basis: 'TEXT',
+  pay_min: 'REAL', pay_max: 'REAL', pay_mid: 'REAL', pay_currency: 'TEXT',
+  pay_usd_min: 'REAL', pay_usd_max: 'REAL', pay_usd_mid: 'REAL', pay_fx_source: 'TEXT', pay_fx_date: 'TEXT',
+  period_original: 'TEXT', pay_type: 'TEXT', pay_source: 'TEXT', pay_raw: 'TEXT',
+  comp_cited: 'TEXT', salary_flags: 'TEXT',
+};
+export const SALARY_COLUMNS = Object.keys(SALARY_COLUMN_TYPES);
+const PAY_KEYS = ['pay_min', 'pay_max', 'pay_mid', 'pay_currency', 'pay_usd_min', 'pay_usd_max', 'pay_usd_mid', 'pay_fx_source', 'pay_fx_date', 'period_original', 'pay_type', 'pay_source', 'pay_raw'];
+
+/**
+ * Add the pay columns to an index created before they existed. Idempotent:
+ * only missing columns are added, so it runs on every open. Returns the number
+ * of columns added; the rows are refilled by the next sync.
+ */
+export function migrateCompColumns(db) {
+  const missing = missingCompColumns(db);
+  for (const [col, type] of missing) db.exec(`ALTER TABLE applications ADD COLUMN ${col} ${type}`);
+  return missing.length;
+}
+
+function missingCompColumns(db) {
+  const have = new Set(db.prepare('PRAGMA table_info(applications)').all().map((c) => c.name));
+  const wanted = [...COMP_FIELDS.map((col) => [col, COMP_COLUMN_TYPES[col]]), ...Object.entries(SALARY_COLUMN_TYPES)];
+  return wanted.filter(([col]) => !have.has(col));
+}
+
+/** comp_* and salary_* values for one tracker row from its report, in COMP_FIELDS then SALARY_COLUMNS order. */
+export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(getCareerOpsRoot()) } = {}) {
+  const path = reportFileFor(reportCell, mdPath);
+  let md = null;
+  if (path) {
+    try { md = readFileSync(path, 'utf-8'); } catch { md = null; }
+  }
+  const ms = md ? readMachineSummary(md) : null;
+  const fields = ms ? normalizeCompFields(ms) : null;
+  const text = typeof ms?.advertised_comp === 'string' ? ms.advertised_comp : '';
+  const target = profile ?? { currency: 'USD', fxRates: {} };
+  const salary = normalizeSalary(fields, { currency: target.currency, fxRates: target.fxRates, text });
+  const pay = (fields && payRecord(fields, { text, derivedOn: localToday() })) || NO_PAY;
+  return [
+    ...COMP_FIELDS.map((k) => (fields ? fields[k] : null)),
+    salary ? salary.min : null,
+    salary ? salary.max : null,
+    salary ? salary.mid : null,
+    salary ? salary.currency : null,
+    salary ? salary.basis : null,
+    ...PAY_KEYS.map((k) => (pay[k] === '' ? null : pay[k] ?? null)),
+    salary ? salary.cited : null,
+    salary ? salary.flags.join(',') : null,
+  ];
+}
+
+// The report cell is a markdown link, relative to the tracker file
+// (`../reports/...`) or to the data root (`reports/...`).
+function reportFileFor(reportCell, mdPath) {
+  const m = /\]\(([^)\s]+\.md)\)/.exec(reportCell || '');
+  if (!m) return null;
+  for (const base of [dirname(mdPath), getCareerOpsRoot()]) {
+    const p = resolve(base, m[1]);
+    if (existsSync(p)) return p;
+  }
+  return null;
 }
 
 // ── Canonical states (templates/states.yml is the source of truth) ──
@@ -751,8 +843,10 @@ function syncIndex(db, states, ctx) {
   db.exec('PRAGMA defer_foreign_keys = ON'); // full rebuild — FKs settle at commit
   try {
     db.exec('DELETE FROM applications');
-    const insertApp = db.prepare('INSERT INTO applications (id, pos, date, company, role, score, status, pdf, report, notes, extras) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-    for (const a of apps) insertApp.run(a.id, a.pos, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras);
+    const payCols = [...COMP_FIELDS, ...SALARY_COLUMNS];
+    const insertApp = db.prepare(`INSERT INTO applications (id, pos, date, company, role, score, status, pdf, report, notes, extras, ${payCols.join(', ')}) VALUES (${Array(11 + payCols.length).fill('?').join(', ')})`);
+    const payCtx = { profile: readProfileTarget(getCareerOpsRoot()), mdPath: ctx.mdPath };
+    for (const a of apps) insertApp.run(a.id, a.pos, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, payCtx));
 
     // Status history, rebuilt per row from the ledger plus the observations
     // only a sync made (see buildStatusHistory). Rows that left the markdown
@@ -949,7 +1043,7 @@ async function query(args, ctx) {
     where.push('id = ?'); params.push(id);
   }
 
-  let sql = 'SELECT id, date, company, role, score, status, pdf, report, notes FROM applications'
+  let sql = `SELECT id, date, company, role, score, status, pdf, report, notes, ${[...COMP_FIELDS, ...SALARY_COLUMNS].join(', ')} FROM applications`
     + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY id DESC';
   // parseInt read `--limit abc`, `--limit -1` and `--limit ""` as no limit and
   // printed every row at exit 0, and `--limit 1.5` as 1, while `--limit=` was
