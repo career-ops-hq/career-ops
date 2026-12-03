@@ -25,7 +25,7 @@ import { isAbsolute, join, basename } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { asciiFold } from './lib/ascii-fold.mjs';
-import { HEADING_LANGUAGES, headingPatterns, languageFromHtml } from './cv-lexicons.mjs';
+import { HEADING_LANGUAGES, HTML_LANG_ATTR_RE, headingPatterns, languageFromHtml } from './cv-lexicons.mjs';
 
 const DEFAULT_MIN_SCORE = 70;
 
@@ -1238,7 +1238,7 @@ function extractHeadings(html) {
 function headingLanguageFromHtml(html) {
   const supported = languageFromHtml(html);
   if (supported) return supported;
-  const m = String(html ?? '').match(/<html\b[^>]*\blang\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+  const m = String(html ?? '').match(HTML_LANG_ATTR_RE);
   if (!m) return null;
   const raw = (m[1] ?? m[2] ?? m[3]).trim().replace(/_/g, '-').toLowerCase();
   const primary = raw.split('-')[0];
