@@ -254,11 +254,6 @@ export function normalizeRoleTitle(title) {
     text = ` ${text} `.split(` ${from} `).join(` ${to} `).trim();
   }
 
-  // A trailing bare "sre" is the engineer title ("Platform SRE"), the same
-  // way "swe" expands below; "SRE Manager" stays the management role. Expand
-  // it so it meets "Site Reliability Engineer" at one normalized form.
-  text = text.replace(/(^| )sre$/, '$1sre engineer');
-
   const tokens = text
     .split(' ')
     .filter((w) => w.length >= 2 && !ROLE_STOPWORDS.has(w) && !FUNCTION_WORDS.has(w) && !LEVEL_NUMERALS.has(w));
@@ -576,9 +571,17 @@ function detectTitleWithConfidence(jdText, explicit = null, company = null) {
  */
 function titlesOverlapAsPhrase(jd, target) {
   if (!jd.text || !target.text) return false;
-  if (jd.text === target.text) return true;
-  if (jd.text.includes(target.text)) return true;
-  return target.text.includes(jd.text) && jd.tokens.length >= 2;
+  // "SRE" abbreviates the discipline, not only the engineer role: a trailing
+  // "sre engineer" and a bare "sre" are the same title ending, while "SRE
+  // Manager" and "Director of SRE" keep their own words. Folding at compare
+  // time, not in normalizeRoleTitle, keeps the "sre" + "engineer" token
+  // contract of the spelled-out title.
+  const canon = (t) => t.replace(/ sre engineer $/, ' sre ');
+  const jdText = canon(jd.text);
+  const targetText = canon(target.text);
+  if (jdText === targetText) return true;
+  if (jdText.includes(targetText)) return true;
+  return targetText.includes(jdText) && jd.tokens.length >= 2;
 }
 
 /**
