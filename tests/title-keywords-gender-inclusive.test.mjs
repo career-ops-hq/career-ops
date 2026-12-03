@@ -20,7 +20,9 @@ try {
     ['Chargé de projet', true],
     ['Chargé de projets', true],          // plural
     ['Chargé·e de projets', true],        // interpunct inclusive
+    ['Chargé·es de projets', true],       // interpunct inclusive plural
     ['Chargé(e) de projet', true],        // parenthesized inclusive
+    ['Chargé(e)s de projet', true],       // parenthesized inclusive plural
     ['Chargée de projets', true],         // feminine
     ['Chargées de projets', true],        // feminine plural
     ['Chargé de projet senior', true],    // suffix

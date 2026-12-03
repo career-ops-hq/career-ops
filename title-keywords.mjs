@@ -140,7 +140,9 @@ export function foldTitle(s) {
  * @param {string} s
  */
 export function stripGenderMarkers(s) {
-  return s.replace(/\u00b7e\b/g, '').replace(/\(e\)/g, '');
+  // Both singular and plural inclusive markers: "Chargé·e" / "Chargé·es" and
+  // "Chargé(e)" / "Chargé(e)s" collapse to the plain stem.
+  return s.replace(/\u00b7e?s?\b/g, '').replace(/\(e\)s?/g, '');
 }
 
 /**
@@ -193,9 +195,10 @@ function genderedSubstringPattern(foldedKw) {
 
 export function compileKeyword(kw) {
   const markerless = stripGenderMarkers(kw);
-  // A keyword that collapses to empty (e.g. "(e)") must not become an empty
-  // pattern that matches everything — return a matcher that rejects all titles.
-  if (!markerless) return () => false;
+  // A keyword that collapses to empty or whitespace (e.g. "(e)") must not
+  // become an empty pattern that matches everything — return a matcher that
+  // rejects all titles.
+  if (!markerless.trim()) return () => false;
   const prefixed = compilePrefixedKeyword(markerless);
   if (prefixed) {
     return (lower) => prefixed(stripGenderMarkers(lower));
