@@ -349,10 +349,13 @@ function deadlinePassed(bodyText, now, bodyLines = bodyText) {
 const DEADLINE_LABEL = String.raw`(?:closing date|application deadline|applications? close(?:s|d)?(?: on)?|apply by|(?<!(?:project|thesis|submission|deliverable|milestone|relocation|completion|payment|tender|bid|proposal) )deadline|bewerbungsfrist|date limite(?: de candidature)?|fecha limite(?: de inscripcion)?)`;
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const MONTH_NAME = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`;
-const LABELLED_DEADLINE = new RegExp(
-  String.raw`\b${DEADLINE_LABEL}\s*[:\-–]?\s*(?:(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})[./](\d{1,2})[./](\d{4})|(\d{1,2})(?:st|nd|rd|th)?\s+(${MONTH_NAME})\.?,?\s+(\d{4})|(${MONTH_NAME})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4}))(?!\d)`,
-  'gi',
-);
+const DATE_BODY = String.raw`(?:(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})[./](\d{1,2})[./](\d{4})|(\d{1,2})(?:st|nd|rd|th)?\s+(${MONTH_NAME})\.?,?\s+(\d{4})|(${MONTH_NAME})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4}))`;
+const LABELLED_DEADLINE = new RegExp(String.raw`\b${DEADLINE_LABEL}\s*[:\-–]?\s*` + DATE_BODY + String.raw`(?!\d)`, 'gi');
+// A deadline the page says it moved: "Closing date: 30 November 2026 (extended
+// to 31 December 2026)". The posting stays open until the new date, so the
+// extension date replaces the captured one. Its capture groups line up with
+// DATE_BODY, so latestDeadline reads either match (CodeRabbit on #8339).
+const EXTENDED_DEADLINE = new RegExp(String.raw`^\s*\(?\s*(?:deadline\s+)?extended\s+(?:to|until|through)\s+` + DATE_BODY + String.raw`(?!\d)`, 'i');
 
 function validDay(year, month, day) {
   const d = new Date(Date.UTC(year, month - 1, day));
@@ -386,12 +389,27 @@ function latestDeadline(match) {
 // line-preserving form, which aligns index for index with bodyText.
 const RELATED_JOBS_HEADING = /(?:^|\n)[ \t]*(?:similar (?:jobs|roles|positions|openings|vacancies|listings)|jobs similar to this(?: one)?|related (?:jobs|roles|positions|openings|vacancies|listings)|other (?:jobs|roles|positions|openings|vacancies|listings)(?: (?:at|from|in|you|like)\b[^\n]{0,40})?|you (?:might|may) also (?:like|be interested in)|more (?:jobs|roles|openings) (?:like this|at\b[^\n]{0,40})|jobs you may be interested in|recommended(?: jobs| for you)|recently viewed(?: jobs)?|people also viewed|explore (?:more|other) (?:jobs|roles|openings)|viec lam tuong tu|(?:ahnliche|andere) (?:jobs|stellen|stellenangebote)|emplois similaires|ofertas similares|empleos similares|vagas semelhantes|offerte simili|vergelijkbare vacatures|похожие вакансии)[ \t]*(?:\(\d+\))?[ \t]*:?[ \t]*(?:\n|$)/i;
 
+// A labelled date or a closure notice under a related-jobs rail belongs to
+// another job's card, so both scans stop at the rail (CodeRabbit on #8339).
+function cutAtRelatedRail(text) {
+  const relatedAt = text.search(RELATED_JOBS_HEADING);
+  return relatedAt === -1 ? text : text.slice(0, relatedAt);
+}
+
 function genericDeadlinePassed(bodyText, now, bodyLines = bodyText) {
-  const relatedAt = bodyLines.search(RELATED_JOBS_HEADING);
-  const scan = relatedAt === -1 ? bodyText : bodyText.slice(0, relatedAt);
+  const scan = cutAtRelatedRail(bodyLines);
   const found = [];
   for (const match of scan.matchAll(LABELLED_DEADLINE)) {
-    const date = latestDeadline(match);
+    let date = latestDeadline(match);
+    const rest = scan.slice(match.index + match[0].length, match.index + match[0].length + 80);
+    const ext = EXTENDED_DEADLINE.exec(rest);
+    if (ext) {
+      date = latestDeadline(ext) ?? date;
+    } else if (/^\s*\(?\s*(?:deadline\s+)?extended\b/i.test(rest)) {
+      // The page says the deadline moved but the new date is unreadable: the
+      // old date no longer closes the posting, so say nothing.
+      return null;
+    }
     if (!date) return null;
     found.push({ date, text: match[0] });
   }
@@ -533,7 +551,9 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
     return { result: 'expired', code: 'expired_url', reason: `redirect to ${finalUrl}` };
   }
 
-  const expiredBody = firstStatedMatch(HARD_EXPIRED_PATTERNS, bodyLines);
+  // A closure line under a related-jobs rail describes another job's card, not
+  // this posting: the scan stops at the rail the way the deadline scan does.
+  const expiredBody = firstStatedMatch(HARD_EXPIRED_PATTERNS, cutAtRelatedRail(bodyLines));
   if (expiredBody) {
     return { result: 'expired', code: 'expired_body', reason: `pattern matched: ${expiredBody.source}` };
   }
