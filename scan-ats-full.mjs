@@ -415,19 +415,23 @@ export function restorePendingRetries(entriesAll, startAt, current) {
  * off until the source folds them in. Retry errors stay in the local count
  * until that fold, so they are added here and not again afterwards.
  *
- * @param {{ phase?: string, totalCompaniesScanned?: number, totalErrors?: number, entries?: number, lastDone?: number, deadBoardsSkipped?: number, errors?: number }} [state]
- * @returns {{ totalCompaniesScanned: number, totalErrors: number }}
+ * @param {{ phase?: string, totalCompaniesScanned?: number, totalErrors?: number, totalRateLimitedBoards?: number, entries?: number, lastDone?: number, deadBoardsSkipped?: number, errors?: number, rateLimitedBoards?: number }} [state]
+ * @returns {{ totalCompaniesScanned: number, totalErrors: number, totalRateLimitedBoards?: number }}
  */
 export function stoppedScanCounts({
   phase = 'folded',
   totalCompaniesScanned = 0,
   totalErrors = 0,
+  totalRateLimitedBoards = 0,
   entries = 0,
   lastDone = 0,
   deadBoardsSkipped = 0,
   errors = 0,
+  rateLimitedBoards = 0,
 } = {}) {
-  if (phase === 'folded') return { totalCompaniesScanned, totalErrors };
+  const rateLimited = totalRateLimitedBoards + (phase === 'folded' ? 0 : rateLimitedBoards);
+  const rateLimitedField = rateLimited ? { totalRateLimitedBoards: rateLimited } : {};
+  if (phase === 'folded') return { totalCompaniesScanned, totalErrors, ...rateLimitedField };
   const unfinished = Math.max(0, entries - lastDone);
   const scanned = phase === 'retry'
     ? totalCompaniesScanned - unfinished
@@ -435,7 +439,12 @@ export function stoppedScanCounts({
   return {
     totalCompaniesScanned: Math.max(0, scanned),
     totalErrors: totalErrors + errors,
+    ...rateLimitedField,
   };
+}
+
+function isRateLimitedBoardError(err) {
+  return err?.status === 429 || err?.rateLimited === true;
 }
 
 /**
@@ -534,6 +543,7 @@ export const SOURCES = {
     // One host means one keep-alive pool, so per-board connection scopes would
     // only add a TLS handshake per board (see boardScope below).
     singleHost: true,
+    stopOn429: true,
     dataset: `${DATASET_BASE}/greenhouse_companies.json`,
     toEntry: (slug) => SLUG_RE.test(String(slug))
       ? entryOnHost(String(slug), `https://job-boards.greenhouse.io/${slug}`, h => h === 'job-boards.greenhouse.io')
@@ -1472,11 +1482,12 @@ export async function probeSeedBoards(candidates, providers, fetchBoard) {
  * @param {Set}      seenUrls    Shared dedup set (mutated in place).
  * @param {string}   label       Human-readable source label for logs.
  * @param {object}   [idCaches]  Store from openProviderIdCache(); each provider gets its slice as ctx.idCache.
+ * @param {{ companiesScanned: number, errors: number, rateLimitedBoards: number }} [progress]  Mutable live counters published while the pass is in flight.
  * @returns {Promise<object[]>}  New job offers (same shape as ATS scan offers).
  */
 // `sink`, when given, receives matches as they are found (a stop signal mid-pass
 // still sees them) and is returned as `offers`.
-export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, sink) {
+export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, sink, progress) {
   const source = SEED_SOURCES[seedId];
   if (!source) throw new Error(`runSeedScan: unknown seed "${seedId}"`);
 
@@ -1498,6 +1509,7 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
   const cutoff = Date.now() - opts.sinceDays * 86_400_000;
   const offers = sink ?? [];
   let errors = 0;
+  let rateLimitedBoards = 0;
   let noBoard = 0;
   // Ashby, Greenhouse and Lever each answer every board from one API host, and
   // each company may be probed on all three, so CONCURRENCY companies in flight
@@ -1517,6 +1529,11 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
       probe = await probeSeedBoards(toPortalEntries(company), SEED_PROVIDERS, fetchBoard);
     } catch (err) {
       errors++;
+      if (progress) progress.errors++;
+      if (isRateLimitedBoardError(err)) {
+        rateLimitedBoards++;
+        if (progress) progress.rateLimitedBoards++;
+      }
       if (opts.verbose) console.error(`  ✗ ${seedId}/${company.name}: ${err.message}`);
       return;
     }
@@ -1549,9 +1566,9 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
       seenUrls.add(dedupToken);
       keepAndMaybeEmit(job, sourceName, offers, opts.blacklist, opts);
     }
-  });
+  }, () => { if (progress) progress.companiesScanned++; });
 
-  return { offers, errors, noBoard, total: capped.length };
+  return { offers, errors, rateLimitedBoards, noBoard, total: capped.length };
 }
 
 /**
@@ -1560,9 +1577,10 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
  * request. Known labels begin feeding the sweep automatically when a provider
  * with the same id is added later, without a tracker migration.
  * `idCaches` (optional, from openProviderIdCache()) gives each provider its
- * slice as ctx.idCache.
+ * slice as ctx.idCache. `progress`, when given, is the sweep's mutable live
+ * counter object while this pass is in flight.
  */
-export async function runHistorySeedScan(seeds, providers, opts, ctx, processJobs, idCaches) {
+export async function runHistorySeedScan(seeds, providers, opts, ctx, processJobs, idCaches, progress) {
   const selected = (opts.atsExplicit
     ? seeds.filter((seed) => opts.ats.includes(seed.vendor))
     : seeds).filter((seed) => !opts.skipVendors?.includes(seed.vendor));
@@ -1584,6 +1602,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
     } catch { /* unroutable history is a skipped seed, not a failed network request */ }
   }
   let errors = 0;
+  let rateLimitedBoards = 0;
   const timeoutMs = opts.companyTimeoutMs ?? COMPANY_TIMEOUT_MS;
   const withHostSlot = createKeyedLimiter(SINGLE_HOST_CONCURRENCY);
   // An arbitrary provider may ignore cancellation or never settle. Once one
@@ -1605,6 +1624,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
       return withConnectionScope(async () => {
       if (quarantinedHosts.has(hostKey)) {
         errors++;
+        if (progress) progress.errors++;
         if (opts.verbose) console.error(`  ✗ ${seed.vendor}-history/${entry.name}: host skipped after an earlier timeout`);
         return;
       }
@@ -1625,6 +1645,11 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
         operation.active = false;
         if (timedOut) quarantinedHosts.add(hostKey);
         errors++;
+        if (progress) progress.errors++;
+        if (isRateLimitedBoardError(err)) {
+          rateLimitedBoards++;
+          if (progress) progress.rateLimitedBoards++;
+        }
         if (opts.verbose) console.error(`  ✗ ${seed.vendor}-history/${entry.name}: ${err.message}`);
       } finally {
         // Observe a late rejection without waiting indefinitely. A timed-out
@@ -1634,13 +1659,14 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
       }
       }, { signal: controller.signal });
     });
-  });
+  }, () => { if (progress) progress.companiesScanned++; });
 
   return {
     total: scannable.length,
     derived: selected.length,
     unsupported: capped.length - scannable.length,
     errors,
+    rateLimitedBoards,
   };
 }
 
@@ -2016,6 +2042,7 @@ async function main() {
   let totalCompaniesScanned = cc.totalCompaniesScanned || 0;
   let totalCompaniesAvailable = 0;
   let totalErrors = cc.totalErrors || 0;
+  let totalRateLimitedBoards = cc.totalRateLimitedBoards || 0;
   let totalRetiredBoardsSkipped = cc.totalRetiredBoardsSkipped || 0;
   let droppedNoDate = cc.droppedNoDate || 0;
   let droppedContent = cc.droppedContent || 0;
@@ -2056,7 +2083,12 @@ async function main() {
   // once it finishes. The handler and the checkpoint both read stoppedScanCounts.
   let writeStopCheckpoint = () => false;
   let flushBoardStores = () => {};
-  const restingCounters = () => stoppedScanCounts({ totalCompaniesScanned, totalErrors });
+  const liveSeedCounters = { companiesScanned: 0, errors: 0, rateLimitedBoards: 0 };
+  const restingCounters = () => stoppedScanCounts({
+    totalCompaniesScanned: totalCompaniesScanned + liveSeedCounters.companiesScanned,
+    totalErrors: totalErrors + liveSeedCounters.errors,
+    totalRateLimitedBoards: totalRateLimitedBoards + liveSeedCounters.rateLimitedBoards,
+  });
   let liveCounters = restingCounters;
   if (opts.json) {
     let flushed = false;
@@ -2136,6 +2168,7 @@ async function main() {
             postingsKept: partial.length,
             postingsDroppedNoDate: droppedNoDate,
             unreachableBoards: live.totalErrors,
+            rateLimitedBoards: live.totalRateLimitedBoards || 0,
             domainFilterActive: Boolean(domainFilter),
             domainGatedBoards,
             domainGatedPostings,
@@ -2189,7 +2222,7 @@ async function main() {
 
 
   const snapshotCounters = () => ({
-    totalCompaniesScanned, totalErrors, totalRetiredBoardsSkipped,
+    totalCompaniesScanned, totalErrors, totalRateLimitedBoards, totalRetiredBoardsSkipped,
     droppedNoDate, droppedContent,
     noDateSkipCompanies, noDateSkipJobs, cappedBoards,
     domainGatedBoards, domainGatedPostings,
@@ -2316,6 +2349,7 @@ async function main() {
     // This source's slice of the provider id cache (provider-id-cache.mjs).
     const sourceCtx = { ...ctx, idCache: idCaches.forProvider(source.provider.id) };
     let errors = 0;
+    let rateLimitedBoards = 0;
     let deadBoardsSkipped = 0;
     const deadBoards = loadDeadBoards(DEAD_BOARDS_PATH);
     const emptyBoards = source.skipEmptyBoards ? loadEmptyBoards(EMPTY_BOARDS_PATH) : null;
@@ -2358,10 +2392,12 @@ async function main() {
       phase: checkpointPhase,
       totalCompaniesScanned,
       totalErrors,
+      totalRateLimitedBoards,
       entries: entries.length,
       lastDone,
       deadBoardsSkipped: deadBoardsSkipped + emptyBoardsSkipped,
       errors,
+      rateLimitedBoards,
     });
     writeStopCheckpoint = (partialSave) => {
       if (opts.dryRun) return false;
@@ -2373,6 +2409,7 @@ async function main() {
             totalRetiredBoardsSkipped: totalRetiredBoardsSkipped + deadBoardsSkipped,
             totalCompaniesScanned: live.totalCompaniesScanned,
             totalErrors: live.totalErrors,
+            totalRateLimitedBoards: live.totalRateLimitedBoards || 0,
           };
       return writeCheckpoint({
         ...checkpointBase(),
@@ -2404,6 +2441,7 @@ async function main() {
             if (!listingMayMatch(listing, { cutoff, titleFilter, companySlug: entry.name })) {
               if (!opts.includeUndated) droppedNoDate += undatedInListing(listing, cutoff);
               recordBoardResult(deadBoards, name, deadBoard, 200);
+              consecutive429 = 0;
               consecutiveResolverFailures = 0;
               return;
             }
@@ -2455,9 +2493,10 @@ async function main() {
         // Mostly defunct boards in the public dataset — expected noise, so the
         // default stays quiet; --verbose surfaces per-board failures.
         errors++;
+        if (isRateLimitedBoardError(err)) rateLimitedBoards++;
         recordBoardFailure(deadBoards, name, deadBoard, err);
         if (source.stopOn429) {
-          if (err?.status === 429) {
+          if (isRateLimitedBoardError(err)) {
             if (++consecutive429 >= SUSTAINED_429_LIMIT && !resolverOutage) {
               resolverOutage = true;
               stopReason = 'rate-limit';
@@ -2542,6 +2581,7 @@ async function main() {
           });
         } catch (err) {
           errors++;
+          if (isRateLimitedBoardError(err)) rateLimitedBoards++;
           recordBoardFailure(deadBoards, name, boardKey(entry), err);
           if (opts.verbose) console.error(`  ✗ ${name}/${entry.name} (retry): ${err.message}`);
           // No fuller fetch is coming, so a deferred board's partial page is
@@ -2559,6 +2599,7 @@ async function main() {
       }
     }
     totalErrors += errors;
+    totalRateLimitedBoards += rateLimitedBoards;
     totalRetiredBoardsSkipped += deadBoardsSkipped;
     // Correct the outage tail before the phase folds and before the cache
     // save. A stop during that save reads the folded totals as they stand.
@@ -2595,7 +2636,7 @@ async function main() {
       writeStopCheckpoint = () => false;
       liveCounters = restingCounters;
       if (stopReason === 'rate-limit') {
-        log(`\n  ⛔ stopped ${name}/${resolverOutageCompany}: ${SUSTAINED_429_LIMIT} boards in a row still answered HTTP 429 after their retries.`);
+        log(`\n  ⛔ stopped ${name}/${resolverOutageCompany}: ${SUSTAINED_429_LIMIT} boards in a row still answered HTTP 429 or a rate-limit 403 after their retries.`);
         log(`     The host is throttling this client. Rerun later; do not raise concurrency.`);
       } else {
         log(`\n  ⛔ stopped ${name}/${resolverOutageCompany}: ${RESOLVER_FAILURE_LIMIT} consecutive DNS failures.`);
@@ -2624,23 +2665,33 @@ async function main() {
   if (historySeeds.length && !stoppedByOutage) {
     const providers = await loadProviders(PROVIDERS_DIR);
     log(`\n🌱 Application history — ${historySeeds.length} unique ATS board(s) derived locally...`);
-    const result = await runHistorySeedScan(historySeeds, providers, opts, ctx, processJobs, idCaches);
+    const result = await runHistorySeedScan(historySeeds, providers, opts, ctx, processJobs, idCaches, liveSeedCounters);
     totalCompaniesScanned += result.total;
     totalErrors += result.errors;
+    totalRateLimitedBoards += result.rateLimitedBoards || 0;
+    liveSeedCounters.companiesScanned = 0;
+    liveSeedCounters.errors = 0;
+    liveSeedCounters.rateLimitedBoards = 0;
     log(`  done — ${result.total} board(s) probed, ${result.unsupported} without a scanner provider (${result.errors} errors)`);
   }
 
   // ── VC portfolio seed sources (--seeds flag) ───────────────────────
-  for (const seedId of opts.seeds) {
-    const seedSource = SEED_SOURCES[seedId];
-    log(`\n🌱 ${seedSource.label} (${seedId}-seed) — fetching portfolio...`);
-    const before = newOffers.length;
-    const result = await runSeedScan(seedId, opts, ctx, seenUrls, seedSource.label, idCaches, newOffers);
-    if (result && result.offers) {
-      totalCompaniesScanned += result.total || 0;
-      totalErrors += result.errors || 0;
-      const found = result.offers.length - before;
-      log(`  done — ${result.total} companies probed, ${found} matches (${result.errors} errors, ${result.noBoard} with no board found)`);
+  if (!stoppedByOutage) {
+    for (const seedId of opts.seeds) {
+      const seedSource = SEED_SOURCES[seedId];
+      log(`\n🌱 ${seedSource.label} (${seedId}-seed) — fetching portfolio...`);
+      const before = newOffers.length;
+      const result = await runSeedScan(seedId, opts, ctx, seenUrls, seedSource.label, idCaches, newOffers, liveSeedCounters);
+      if (result && result.offers) {
+        totalCompaniesScanned += result.total || 0;
+        totalErrors += result.errors || 0;
+        totalRateLimitedBoards += result.rateLimitedBoards || 0;
+        liveSeedCounters.companiesScanned = 0;
+        liveSeedCounters.errors = 0;
+        liveSeedCounters.rateLimitedBoards = 0;
+        const found = result.offers.length - before;
+        log(`  done — ${result.total} companies probed, ${found} matches (${result.errors} errors, ${result.noBoard} with no board found)`);
+      }
     }
   }
   // The history and VC seed passes run after every directory source has
@@ -2654,7 +2705,7 @@ async function main() {
 
   printScanSummaryHeader('Reverse ATS Scan', date, log);
   log(`Companies scanned:  ${totalCompaniesScanned}${capHit ? ` of ${totalCompaniesAvailable} (capped)` : ''}`);
-  log(`Unreachable boards: ${totalErrors}`);
+  log(`Unreachable boards: ${totalErrors}${totalRateLimitedBoards ? ` (${totalRateLimitedBoards} rate-limited)` : ''}`);
   if (cappedBoards) log(`Page-capped boards: ${cappedBoards} (partial coverage — later postings not scanned)`);
   // Reported whenever the gate RAN, including when it skipped nothing: a zero
   // there is the useful reading that the domain list admitted every board, and
@@ -2756,6 +2807,7 @@ async function main() {
       postingsAnnotatedBlacklisted: blacklistResult.annotatedBlacklisted,
       postingsDroppedContent: droppedContent,
       unreachableBoards: totalErrors,
+      rateLimitedBoards: totalRateLimitedBoards,
       retiredBoardsSkipped: totalRetiredBoardsSkipped,
       cappedBoards,
       // `domainFilterActive` is not derivable from the two counts: zero skipped
