@@ -826,8 +826,11 @@ export function scoreDomain(title) {
     // Engineers"). A modifier stays software ("Nurse Scheduling Platform
     // Engineer"), and so does a title with no denylisted occupation at all
     // ("Platform Engineers").
+    // Only a top-level conjunction enumerates occupations: inside a bracketed
+    // modifier ("Software Engineer (Nurse and Engineer Scheduling)") it does
+    // not, so test the title with bracketed text removed.
     const tradeAlongside = nonSoftwareTerm !== null
-      && /(?:\band\b|[&/])\s*engineers?\b/i.test(title);
+      && /(?:\band\b|[&/])\s*engineers?\b/i.test(bracketText(title));
     if (!tradeAlongside) {
       return { score: 5, evidence: 'title names a software/data occupation', unknown: false };
     }
