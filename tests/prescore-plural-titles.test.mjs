@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { prescore, scoreDomain } from '../prescore.mjs';
+import { detectTitle, prescore, scoreDomain } from '../prescore.mjs';
 
 for (const title of ['Truck Drivers', 'Cashiers', 'Staff Accountants', 'Delivery Drivers', 'Line Cooks']) {
   test('plural non-software title is classified: ' + title, () => {
@@ -46,3 +46,30 @@ for (const title of ['SREs', 'SWEs', 'SWE']) {
     assert.equal(scoreDomain(title).score, 5);
   });
 }
+
+// A denylisted occupation enumerated alongside the generic "engineer(s)" is a
+// trade posting, not a software one: the tech noun must not override the
+// occupation context.
+test('a trade occupation enumerated with engineers stays non-software', () => {
+  assert.equal(scoreDomain('HVAC Technician and Engineers').score, 1);
+});
+
+test('a tech noun with no denylisted occupation stays software', () => {
+  assert.equal(scoreDomain('Platform Engineers').score, 5);
+});
+
+test('a trade modifier on a software title stays software', () => {
+  assert.equal(scoreDomain('Nurse Scheduling Platform Engineer').score, 5);
+});
+
+// "Hiring Managers" heads a note about who is hiring, never the role itself:
+// title selection moves past it to the first real role heading.
+test('a hiring-managers heading is not selected as the title', () => {
+  const jd = '# Hiring Managers\n# Backend Engineer\n\nYou will build services.\n';
+  assert.equal(detectTitle(jd), 'Backend Engineer');
+});
+
+test('a manager role heading is still selected as the title', () => {
+  const jd = '# Engineering Managers\n\nYou will lead teams.\n';
+  assert.equal(detectTitle(jd), 'Engineering Managers');
+});
