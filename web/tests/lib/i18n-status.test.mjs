@@ -1,10 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import * as yaml from "js-yaml";
 
-import "../helpers/web-ts-alias-loader.mjs";
+import { translateStatus } from "../../src/lib/i18n/status.mjs";
 
-const { CANONICAL_STATES } = await import("../../src/lib/format.ts");
-const { translateStatus } = await import("../../src/lib/i18n/status.ts");
+const CANONICAL_STATES = yaml
+  .load(readFileSync(new URL("../../../templates/states.yml", import.meta.url), "utf8"))
+  .states.map((s) => s.label);
 
 test("translateStatus translates every canonical status via literal t()", () => {
   const seen = [];
@@ -16,7 +19,7 @@ test("translateStatus translates every canonical status via literal t()", () => 
   for (const status of CANONICAL_STATES) {
     assert.equal(translateStatus(t, status), `[tr:${status}]`);
   }
-  assert.deepEqual(seen, [...CANONICAL_STATES]);
+  assert.deepEqual(seen, CANONICAL_STATES);
 });
 
 test("translateStatus returns non-canonical statuses unchanged without calling t()", () => {
