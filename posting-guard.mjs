@@ -222,20 +222,62 @@ function parseStyleDeclarations(style) {
   return decls;
 }
 
+// Alpha of a CSS colour that is fully or almost fully transparent, or null when
+// the colour is opaque, unreadable or has no alpha channel. Covers the function
+// forms (rgba, hsla, and the space-separated "/ alpha" syntax) and the 4 and 8
+// digit hex forms.
+function colorAlpha(color) {
+  const fn = /^(?:rgb|hsl)a?\([^)]*?(?:,|\/)\s*([+-]?(?:\d+\.?\d*|\.\d+)(%?))\s*\)$/.exec(color);
+  if (fn) return Number.parseFloat(fn[1]) / (fn[2] ? 100 : 1);
+  const hex = /^#(?:[0-9a-f]{3}([0-9a-f])|[0-9a-f]{6}([0-9a-f]{2}))$/.exec(color);
+  if (hex) return hex[1] ? Number.parseInt(hex[1] + hex[1], 16) / 255 : Number.parseInt(hex[2], 16) / 255;
+  return null;
+}
+
+const NEGATIVE_FAR_RE = /^-\d{3,}(?:\.\d+)?(?:px|pt|em|rem|vw|vh)$/;
+const NEGATIVE_VERY_FAR_RE = /^-\d{4,}(?:\.\d+)?(?:px|pt|em|rem|vw|vh)$/;
+const SCALE_ZERO_RE = /\bscale(?:3d|x|y)?\(\s*0(?:\.0+)?\s*(?:,\s*0(?:\.0+)?\s*(?:,\s*0(?:\.0+)?\s*)?)?\)/;
+
+// A font size no reader can see: 1px or less. Em and rem sizes are read against
+// the usual 16px root.
+function tinyFontSize(value) {
+  const m = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|pt|em|rem)$/.exec(value);
+  if (!m) return false;
+  const n = Number.parseFloat(m[1]);
+  if (m[2] === 'px') return n <= 1;
+  if (m[2] === 'pt') return n <= 0.75;
+  return n <= 0.0625;
+}
+
 function styleHidden(style) {
   if (!style) return null;
   const decls = parseStyleDeclarations(style);
   const val = (prop) => decls.get(prop)?.val ?? '';
   if (val('display') === 'none') return 'display:none';
   if (val('visibility') === 'hidden') return 'visibility:hidden';
+  if (val('visibility') === 'collapse') return 'visibility:collapse';
+  if (val('content-visibility') === 'hidden') return 'content-visibility:hidden';
   if (ZERO_NUMBER_RE.test(val('opacity'))) return 'opacity:0';
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(val('opacity')) && Number.parseFloat(val('opacity')) <= 0.01) return 'opacity:0';
   if (ZERO_LENGTH_RE.test(val('font-size'))) return 'font-size:0';
+  if (tinyFontSize(val('font-size'))) return 'font-size:0';
   if (val('color') === 'transparent') return 'color:transparent';
+  const alpha = colorAlpha(val('color'));
+  if (alpha !== null && alpha <= 0.01) return 'color:transparent';
   if (CLIP_HIDDEN_RE.test(val('clip')) || CLIP_HIDDEN_RE.test(val('clip-path'))) return 'clipped';
   if (OFF_CANVAS_RE.test(val('left')) || OFF_CANVAS_RE.test(val('text-indent'))) return 'off-canvas';
+  if (NEGATIVE_FAR_RE.test(val('left')) || NEGATIVE_FAR_RE.test(val('text-indent'))) return 'off-canvas';
+  // Right, top and bottom only move an element that is positioned, and a margin
+  // that large leaves any page.
+  const positioned = ['absolute', 'fixed'].includes(val('position'));
+  if (positioned && ['right', 'top', 'bottom'].some((side) => NEGATIVE_FAR_RE.test(val(side)))) return 'off-canvas';
+  if (['margin-left', 'margin-top'].some((side) => NEGATIVE_VERY_FAR_RE.test(val(side)))) return 'off-canvas';
+  if (SCALE_ZERO_RE.test(val('transform')) || ZERO_NUMBER_RE.test(val('zoom'))) return 'scaled to zero';
   if (OVERFLOW_HIDDEN_RE.test(val('overflow')) && (
     ZERO_LENGTH_RE.test(val('height'))
     || ZERO_LENGTH_RE.test(val('width'))
+    || ZERO_LENGTH_RE.test(val('max-height'))
+    || ZERO_LENGTH_RE.test(val('max-width'))
     || ZERO_LENGTH_RE.test(val('line-height'))
   )) {
     return 'zero-box + overflow:hidden';
