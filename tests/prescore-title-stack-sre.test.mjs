@@ -19,6 +19,15 @@ test('an unrelated title still scores 1 against a full-stack target', () => {
 });
 
 for (const [posting, target] of [
+  ['SRE Manager', 'Site Reliability Manager'],
+  ['Site Reliability Manager', 'SRE Manager'],
+]) {
+  test('SRE management titles stay one title: ' + posting, () => {
+    assert.equal(score(posting, [target]), 5);
+  });
+}
+
+for (const [posting, target] of [
   ['SRE', 'Site Reliability Engineer'],
   ['Site Reliability Engineer', 'SRE'],
   ['Site-Reliability Engineer', 'Site Reliability Engineer'],
