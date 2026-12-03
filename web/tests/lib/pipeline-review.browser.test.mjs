@@ -41,13 +41,15 @@ test("report review follows the filtered tracker window and survives slow and fa
 
   const url = `${origin.origin}/pipeline?tab=ALL&sort=tracker&dir=-1&min=4`;
   await page.goto(url);
+  const reviewToggle = page.getByRole("button", { name: "Review reports", exact: true });
   const panel = page.getByRole("complementary", { name: "Report review" });
+  const closeReview = panel.getByRole("button", { name: "Close report review" });
   const company = (n) => page.getByRole("link", { name: `Fixture Company ${n}`, exact: true });
   const report = (n) => panel.getByText(`Fictional browser test report for Fixture Company ${n}.`, { exact: true });
   const search = page.getByRole("searchbox", { name: "Search applications" });
   const scrollY = () => page.evaluate(() => window.scrollY);
 
-  await page.getByRole("button", { name: "Review reports", exact: true }).click();
+  await reviewToggle.click();
   await panel.getByText("Choose an application from the list.").waitFor();
   assert.deepEqual(requests, []);
   await page.locator("tbody tr[data-application-key]").first().evaluate((row) => {
@@ -83,9 +85,27 @@ test("report review follows the filtered tracker window and survives slow and fa
   assert.deepEqual(requests, ["42", "31", "30", "30", "31"]);
   assert.match(await panel.getByRole("link", { name: "Open full report" }).getAttribute("href"), /^\/pipeline\/31\?/);
 
-  await search.fill("Fixture Company 79");
+  await closeReview.press("Enter");
+  await panel.waitFor({ state: "hidden" });
+  assert.ok(await company(42).evaluate((link) => link === document.activeElement), "focus returns to the opening row");
+  assert.equal(await scrollY(), top, "closing review preserves the list position");
+
+  await reviewToggle.click();
+  await company(79).click();
+  await report(79).waitFor();
+  await page.evaluate((y) => window.scrollTo(0, y), top);
+  await company(79).waitFor({ state: "detached" });
+  const fallbackTop = await scrollY();
+  assert.ok(fallbackTop > 400);
+  await closeReview.press("Enter");
+  await panel.waitFor({ state: "hidden" });
+  assert.ok(await reviewToggle.evaluate((button) => button === document.activeElement), "an unmounted row falls back to the toggle");
+  assert.equal(await scrollY(), fallbackTop, "focusing the offscreen toggle preserves the list position");
+
+  await reviewToggle.press("Enter");
+  await search.fill("Fixture Company 78");
   await panel.getByText("Choose an application from the list.").waitFor();
-  assert.equal(await report(31).count(), 0);
+  assert.equal(await report(79).count(), 0);
   await search.fill("No such fixture application");
   await panel.getByText("No applications match this view.").waitFor();
   await search.fill("Fixture Company 79");

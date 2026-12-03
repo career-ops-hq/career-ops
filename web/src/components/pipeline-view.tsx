@@ -98,6 +98,8 @@ export function PipelineView({
   const [cursorAnchor, setCursorAnchor] = useState({ key: "", index: -1 });
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewKey, setReviewKey] = useState<string | null>(null);
+  const reviewToggleRef = useRef<HTMLButtonElement>(null);
+  const reviewRowOpener = useRef<HTMLAnchorElement | null>(null);
   const [views, setViews] = useState<SavedView[]>([]);
   const [naming, setNaming] = useState(false);
   const [draftName, setDraftName] = useState("");
@@ -311,11 +313,20 @@ export function PipelineView({
     if (reviewing && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
       && window.matchMedia("(min-width: 80rem)").matches) {
       event.preventDefault();
+      reviewRowOpener.current = event.currentTarget;
       setReviewKey(key);
       return;
     }
     followDetail(event, n);
   }, [reviewing, followDetail]);
+  function closeReview() {
+    // Filtering or scrolling the virtual list can unmount the opening link.
+    const opener = reviewRowOpener.current;
+    const target = opener?.getClientRects().length ? opener : reviewToggleRef.current;
+    target?.focus({ preventScroll: true });
+    reviewRowOpener.current = null;
+    setReviewOpen(false);
+  }
   const stampDetail = useCallback((event: PointerEvent<HTMLAnchorElement>, n: string) => {
     event.currentTarget.href = trackerDetailHref(n, paramsRef.current, qRef.current);
   }, []);
@@ -786,9 +797,10 @@ export function PipelineView({
             </div>
             <button
               type="button"
+              ref={reviewToggleRef}
               aria-pressed={reviewOpen}
               aria-controls={reviewOpen ? "pipeline-report-review" : undefined}
-              onClick={() => setReviewOpen((open) => !open)}
+              onClick={reviewOpen ? closeReview : () => setReviewOpen(true)}
               className="hidden items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-surface/60 px-3 py-2 text-sm text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/40 aria-pressed:border-brand/40 aria-pressed:bg-brand-soft aria-pressed:text-brand-text xl:inline-flex"
             >
               <FileText aria-hidden="true" className="size-4" /> Review reports
@@ -1042,7 +1054,11 @@ export function PipelineView({
             <table
               aria-label="Tracked applications"
               aria-rowcount={filtered.length + 1}
-              className="w-full min-w-[44rem] text-sm min-[1440px]:table-fixed min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[4.5rem] min-[1440px]:[&_th:nth-child(3)]:w-[26%] min-[1440px]:[&_th:nth-child(4)]:w-[28%] min-[1440px]:[&_th:nth-child(5)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(6)]:w-[14rem] min-[1440px]:[&_th:nth-child(7)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(8)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(9)]:w-[4.75rem]"
+              className={cn(
+                "w-full min-w-[44rem] text-sm min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[4.5rem] min-[1440px]:[&_th:nth-child(3)]:w-[26%] min-[1440px]:[&_th:nth-child(4)]:w-[28%] min-[1440px]:[&_th:nth-child(5)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(6)]:w-[14rem] min-[1440px]:[&_th:nth-child(7)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(8)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(9)]:w-[4.75rem]",
+                // In the narrow review pane, fixed columns can leave no width for the company link.
+                !reviewing && "min-[1440px]:table-fixed",
+              )}
             >
               <thead className="bg-surface/60 text-left text-xs uppercase tracking-wide text-faint">
                 <tr aria-rowindex={1}>
@@ -1156,7 +1172,7 @@ export function PipelineView({
             fullHref={reviewApp ? trackerDetailHref(reviewApp.n, paramsText, q) : ""}
             onFullReport={followDetail}
             onStep={moveReview}
-            onClose={() => setReviewOpen(false)}
+            onClose={closeReview}
           />
         )}
       </div>
