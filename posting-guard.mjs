@@ -211,52 +211,60 @@ const CSS_VALUE_VALIDATORS = {
       // An arg with its own call (var, calc) cannot be evaluated here; the
       // balanced-paren scan above already proved it well-formed. Percentages
       // are valid scale arguments: scale(0%) hides exactly like scale(0).
-      // A nested math call must be a whitelisted function with at least one
-      // non-empty argument; each argument is a numeric term (unit or %
-      // optional), a calc-style chain of terms, or a further math call.
-      // min() alone is malformed CSS, so scale(min(),0) cannot hide.
-      const mathExprOk = (t) => {
+      // Nested math is validated by one recursive descent: each subtree is
+      // checked exactly once (no fallback re-parse of a failing branch), a
+      // parenthesized group is a valid operand (calc((1))), and a depth cap
+      // returns a controlled "invalid" instead of exhausting the call stack.
+      // An empty call is malformed, so scale(min(),0) cannot hide.
+      const MAX_MATH_DEPTH = 32;
+      const term = new RegExp(`^${CSS_NUM}(?:%|[a-z]+)?$`);
+      const mathExprOk = (t, depth = 0) => {
         t = t.trim();
-        if (!t) return false;
-        const m = /^([a-z][a-z0-9-]*)\(([\s\S]*)\)$/.exec(t);
-        if (!m || !CSS_MATH_FNS.has(m[1].toLowerCase())) return false;
-        const inner = [];
-        let d = 0;
-        let cur = '';
-        for (const ch of m[2]) {
-          if (ch === '(') d++;
-          else if (ch === ')') d--;
-          if (ch === ',' && d === 0) { inner.push(cur); cur = ''; } else cur += ch;
+        if (!t || depth > MAX_MATH_DEPTH) return false;
+        // A group whose outer parens wrap the whole expression is one operand.
+        if (t[0] === '(') {
+          let d = 0;
+          let wraps = true;
+          for (let k = 0; k < t.length; k++) {
+            if (t[k] === '(') d++;
+            else if (t[k] === ')') d--;
+            if (d === 0 && k < t.length - 1) { wraps = false; break; }
+          }
+          if (d === 0 && wraps) return mathExprOk(t.slice(1, -1), depth + 1);
         }
-        inner.push(cur);
-        const term = new RegExp(`^${CSS_NUM}(?:%|[a-z]+)?$`);
-        // A leaf is terms joined by calc operators; a sign right after an
-        // exponent marker belongs to the number (1e-2), and a sign between
-        // terms reads as an operator with an empty fragment either side.
-        const leafOk = (q) => {
-          const frags = [];
+        const fn = /^([a-z][a-z0-9-]*)\(([\s\S]*)\)$/.exec(t);
+        if (fn) {
+          if (!CSS_MATH_FNS.has(fn[1].toLowerCase())) return false;
+          const parts = [];
           let d = 0;
           let cur = '';
-          for (let k = 0; k < q.length; k++) {
-            const ch = q[k];
+          for (const ch of fn[2]) {
             if (ch === '(') d++;
             else if (ch === ')') d--;
-            const exponentSign = (ch === '+' || ch === '-') && /[eE]/.test(q[k - 1] ?? '') && /\d/.test(q[k - 2] ?? '');
-            if (d === 0 && !exponentSign && (ch === '+' || ch === '-' || ch === '*' || ch === '/')) {
-              frags.push(cur);
-              cur = '';
-            } else cur += ch;
+            if (ch === ',' && d === 0) { parts.push(cur); cur = ''; } else cur += ch;
           }
-          frags.push(cur);
-          const operands = frags.map((f) => f.trim()).filter((f) => f !== '');
-          if (operands.length === 0) return false;
-          return operands.every((o) => (o.includes('(') ? mathExprOk(o) : term.test(o)));
-        };
-        return inner.every((part) => {
-          const q = part.trim();
-          if (!q) return false;
-          return q.includes('(') ? (mathExprOk(q) || leafOk(q)) : leafOk(q);
-        });
+          parts.push(cur);
+          return parts.every((part) => mathExprOk(part, depth + 1));
+        }
+        // A calculation leaf: terms joined by calc operators. A sign right
+        // after an exponent marker belongs to the number (1e-2).
+        const frags = [];
+        let d = 0;
+        let cur = '';
+        for (let k = 0; k < t.length; k++) {
+          const ch = t[k];
+          if (ch === '(') d++;
+          else if (ch === ')') d--;
+          const exponentSign = (ch === '+' || ch === '-') && /[eE]/.test(t[k - 1] ?? '') && /\d/.test(t[k - 2] ?? '');
+          if (d === 0 && !exponentSign && (ch === '+' || ch === '-' || ch === '*' || ch === '/')) {
+            frags.push(cur);
+            cur = '';
+          } else cur += ch;
+        }
+        frags.push(cur);
+        const operands = frags.map((f) => f.trim()).filter((f) => f !== '');
+        if (operands.length === 0) return false;
+        return operands.every((o) => (o.includes('(') ? mathExprOk(o, depth + 1) : term.test(o)));
       };
       const argOk = (a, kind) => {
         if (a === '') return false;
@@ -329,7 +337,10 @@ function encodeCustomPropNames(style) {
 }
 
 function parseStyleDeclarations(style) {
-  const s = decodeEntities(encodeCustomPropNames(style)).toLowerCase();
+  // HTML decodes character references in the attribute before CSS sees it,
+  // and custom-property names stay case-sensitive afterwards, so decode
+  // first: a reference written --&#65; must land on the --A declaration.
+  const s = encodeCustomPropNames(decodeEntities(style)).toLowerCase();
   const decls = new Map();
   let buf = '';
   let quote = null;
