@@ -218,9 +218,15 @@ const CSS_VALUE_VALIDATORS = {
       // An empty call is malformed, so scale(min(),0) cannot hide.
       const MAX_MATH_DEPTH = 32;
       const term = new RegExp(`^${CSS_NUM}(?:%|[a-z]+)?$`);
-      const mathExprOk = (t, depth = 0) => {
+      const mathExprOk = (t, depth = 0, inMath = false) => {
         t = t.trim();
         if (!t || depth > MAX_MATH_DEPTH) return false;
+        // Outside a math function the operand must be a plain term or a math
+        // call: scale((1),1) is invalid, while scale(calc((1)),1) is fine.
+        if (!inMath) {
+          const top = /^([a-z][a-z0-9-]*)\(([\s\S]*)\)$/.exec(t);
+          if (!top || !CSS_MATH_FNS.has(top[1].toLowerCase())) return false;
+        }
         // A group whose outer parens wrap the whole expression is one operand.
         if (t[0] === '(') {
           let d = 0;
@@ -230,7 +236,7 @@ const CSS_VALUE_VALIDATORS = {
             else if (t[k] === ')') d--;
             if (d === 0 && k < t.length - 1) { wraps = false; break; }
           }
-          if (d === 0 && wraps) return mathExprOk(t.slice(1, -1), depth + 1);
+          if (d === 0 && wraps) return mathExprOk(t.slice(1, -1), depth + 1, true);
         }
         const fn = /^([a-z][a-z0-9-]*)\(([\s\S]*)\)$/.exec(t);
         if (fn) {
@@ -244,7 +250,7 @@ const CSS_VALUE_VALIDATORS = {
             if (ch === ',' && d === 0) { parts.push(cur); cur = ''; } else cur += ch;
           }
           parts.push(cur);
-          return parts.every((part) => mathExprOk(part, depth + 1));
+          return parts.every((part) => mathExprOk(part, depth + 1, true));
         }
         // A calculation leaf: terms joined by calc operators. A sign right
         // after an exponent marker belongs to the number (1e-2).
@@ -264,7 +270,7 @@ const CSS_VALUE_VALIDATORS = {
         frags.push(cur);
         const operands = frags.map((f) => f.trim()).filter((f) => f !== '');
         if (operands.length === 0) return false;
-        return operands.every((o) => (o.includes('(') ? mathExprOk(o, depth + 1) : term.test(o)));
+        return operands.every((o) => (o.includes('(') ? mathExprOk(o, depth + 1, true) : term.test(o)));
       };
       const argOk = (a, kind) => {
         if (a === '') return false;
