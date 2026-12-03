@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { Plus, GraduationCap, ExternalLink, Trash2, FileText, ChevronDown, AlertTriangle, Clock, Bell, RefreshCw, Filter, Search, BarChart3, Send } from "lucide-react";
+import { Plus, GraduationCap, ExternalLink, Trash2, FileText, ChevronDown, AlertTriangle, Clock, Bell, RefreshCw, Filter, Search, BarChart3 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -10,7 +10,7 @@ import { AddInternshipModal } from "./add-internship-modal";
 import { ResumeViewer } from "./resume-viewer";
 import { CalendarView } from "./calendar-view";
 import { AnalyticsView } from "./analytics-view";
-import { computeCompanyDiversity, isActiveInternshipStatus } from "@/lib/internships-diversity.mjs";
+import { computeCompanyDiversity, isActiveInternshipStatus, normalizeCompanyName } from "@/lib/internships-diversity.mjs";
 
 type Internship = {
   id: string;
@@ -106,6 +106,7 @@ function fuzzyMatch(term: string, haystack: string): boolean {
 export function InternshipsView() {
   const [internships, setInternships] = useState<Internship[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [viewResume, setViewResume] = useState<Internship | null>(null);
   const [view, setView] = useState<"board" | "table" | "calendar" | "updates" | "analytics">("board");
@@ -114,12 +115,17 @@ export function InternshipsView() {
   const [searchQuery, setSearchQuery] = useState("");
 
   const fetchData = useCallback(async () => {
+    setLoadError(null);
     try {
       const res = await fetch("/api/internships");
-      if (res.ok) {
-        const data = await res.json();
-        setInternships(Array.isArray(data) ? data : []);
+      if (!res.ok) {
+        setLoadError("Failed to load internships.");
+        return;
       }
+      const data = await res.json();
+      setInternships(Array.isArray(data) ? data : []);
+    } catch {
+      setLoadError("Network error while loading internships.");
     } finally {
       setLoading(false);
     }
@@ -352,7 +358,15 @@ export function InternshipsView() {
         </div>
       )}
 
-      {filtered.length === 0 ? (
+      {loadError ? (
+        <Card className="py-16 text-center">
+          <AlertTriangle className="mx-auto h-10 w-10 text-red-500" />
+          <p className="mt-3 font-medium text-red-700 dark:text-red-400">{loadError}</p>
+          <Button variant="outline" size="sm" className="mt-4" onClick={fetchData}>
+            <RefreshCw className="h-4 w-4" /> Retry
+          </Button>
+        </Card>
+      ) : filtered.length === 0 ? (
         <Card className="py-16 text-center">
           <GraduationCap className="mx-auto h-10 w-10 text-muted" />
           <p className="mt-3 text-muted">{internships.length === 0 ? "No internships tracked yet." : "No matches for current filters."}</p>
@@ -447,7 +461,7 @@ function BoardView({
                   onStatusChange={onStatusChange}
                   onDelete={onDelete}
                   onViewResume={onViewResume}
-                  isDuplicate={duplicateCompanies.has(item.company.trim().toLowerCase())}
+                  isDuplicate={duplicateCompanies.has(normalizeCompanyName(item.company))}
                 />
               ))}
             </div>
@@ -514,31 +528,28 @@ function InternshipCard({
       )}
 
       <div className="mt-2 flex items-center gap-1">
-        {item.url && item.status === "wishlist" && (
-          <button
-            onClick={() => { window.open(item.url, "_blank", "noopener,noreferrer"); onStatusChange(item.id, "applied"); }}
-            className="flex items-center gap-1 rounded bg-brand/10 px-1.5 py-0.5 text-[10px] font-medium text-brand-text hover:bg-brand/20 transition-colors"
-            title="Open application page and mark as applied"
+        {item.url && (
+          <a
+            href={item.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`Open posting for ${item.company} - ${item.role}`}
+            className="rounded p-1 text-muted hover:bg-surface-hover hover:text-foreground transition-colors"
+            title="Open posting"
           >
-            <Send className="h-3 w-3" />
-            Apply
-          </button>
-        )}
-        {item.url && item.status !== "wishlist" && (
-          <a href={item.url} target="_blank" rel="noopener noreferrer"
-            className="rounded p-1 text-muted hover:bg-surface-hover hover:text-foreground transition-colors">
             <ExternalLink className="h-3.5 w-3.5" />
           </a>
         )}
         <button
           onClick={() => onViewResume(item)}
+          aria-label={item.resumeFile ? `View resume for ${item.company}` : `Resume for ${item.company}`}
           className={cn(
             "rounded p-1 transition-colors",
             item.resumeFile
               ? "text-brand-text hover:bg-brand/10"
               : "text-muted hover:bg-surface-hover hover:text-foreground",
           )}
-          title={item.resumeFile ? "View tailored resume" : "Attach resume"}
+          title={item.resumeFile ? "View tailored resume" : "View resume"}
         >
           <FileText className="h-3.5 w-3.5" />
         </button>
@@ -546,6 +557,8 @@ function InternshipCard({
         <div className="relative ml-auto">
           <button
             onClick={() => setShowActions(!showActions)}
+            aria-label={`Actions for ${item.company} - ${item.role}`}
+            aria-expanded={showActions}
             className="rounded p-1 text-muted hover:bg-surface-hover hover:text-foreground transition-colors"
           >
             <ChevronDown className="h-3.5 w-3.5" />
@@ -619,7 +632,7 @@ function TableView({
               <tr key={item.id} className="border-b border-border last:border-0 hover:bg-surface/30 transition-colors">
                 <td className="px-4 py-3 font-medium">
                   <div className="flex items-center gap-1.5">
-                    {duplicateCompanies.has(item.company.trim().toLowerCase()) && (
+                    {duplicateCompanies.has(normalizeCompanyName(item.company)) && (
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
                     )}
                     {item.url ? (
@@ -642,6 +655,7 @@ function TableView({
                 <td className="px-4 py-3">
                   <select
                     value={item.status}
+                    aria-label={`Status for ${item.company} - ${item.role}`}
                     onChange={(e) => onStatusChange(item.id, e.target.value as Internship["status"])}
                     className="rounded border border-border bg-transparent px-2 py-1 text-xs"
                   >
@@ -655,6 +669,7 @@ function TableView({
                 <td className="px-4 py-3">
                   <button
                     onClick={() => onViewResume(item)}
+                    aria-label={item.resumeFile ? `View resume for ${item.company}` : `Resume for ${item.company}`}
                     className={cn(
                       "rounded p-1 transition-colors",
                       item.resumeFile ? "text-brand-text hover:bg-brand/10" : "text-muted hover:bg-surface-hover",
@@ -666,6 +681,7 @@ function TableView({
                 <td className="px-4 py-3">
                   <button
                     onClick={() => onDelete(item.id)}
+                    aria-label={`Delete ${item.company} - ${item.role}`}
                     className="rounded p-1 text-muted hover:text-red-500 transition-colors"
                   >
                     <Trash2 className="h-4 w-4" />

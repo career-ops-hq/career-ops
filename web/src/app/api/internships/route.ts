@@ -3,6 +3,13 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { careerOpsRoot, readApplications, readStatusLog, rootScript, type Application } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { isRealISODate } from "@/lib/followups";
+import {
+  CANONICAL_TO_STATUS,
+  STATUS_TO_CANONICAL,
+  encodeNoteTags,
+  parseNoteTags,
+} from "@/lib/internships-note-tags.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +26,8 @@ export type Internship = {
   location: string;
   status: string;    // canonical states from states.yml
   dateAdded: string; // Application.date
-  url?: string;      // Application.applyLink
+  dateApplied?: string;
+  url?: string;      // Application.applyLink or Application.url fallback
   notes: string;
   score?: string;
   // Extended fields parsed from Notes tags
@@ -33,57 +41,15 @@ export type Internship = {
   statusLog?: { date: string; from: string; to: string; note?: string }[];
 };
 
-/** Status mapping: internship UI statuses → canonical tracker states */
-const STATUS_TO_CANONICAL: Record<string, string> = {
-  wishlist: "Evaluated",
-  applied: "Applied",
-  interviewing: "Interview",
-  offered: "Offer",
-  rejected: "Rejected",
-  accepted: "Hired",
-  closed: "Discarded",
-  not_posted: "SKIP",
-  unknown: "Evaluated",
-};
+const URL_PLACEHOLDER_RE = /^(?:—|-|n\/a)$/i;
 
-/** Reverse mapping: canonical tracker states → internship UI statuses */
-const CANONICAL_TO_STATUS: Record<string, string> = {
-  Evaluated: "wishlist",
-  Applied: "applied",
-  Responded: "applied",
-  Interview: "interviewing",
-  Offer: "offered",
-  Hired: "accepted",
-  Rejected: "rejected",
-  Discarded: "closed",
-  SKIP: "not_posted",
-};
-
-/** Parse extended fields from the Notes column. Tags are "key:value" separated by " | ". */
-function parseNoteTags(notes: string): Record<string, string> {
-  const tags: Record<string, string> = {};
-  const parts = notes.split(" | ");
-  const plainParts: string[] = [];
-  for (const part of parts) {
-    const m = part.match(/^(\w+):(.+)$/);
-    if (m) {
-      tags[m[1]] = m[2].trim();
-    } else {
-      plainParts.push(part);
-    }
-  }
-  tags._plain = plainParts.join(" | ");
-  return tags;
+function isUnsetUrlCell(value: string | undefined): boolean {
+  const trimmed = String(value ?? "").trim();
+  return trimmed === "" || URL_PLACEHOLDER_RE.test(trimmed);
 }
 
-/** Encode extended fields back into Notes tags. */
-function encodeNoteTags(fields: Record<string, string | undefined>, plainNotes: string): string {
-  const parts: string[] = [];
-  for (const [key, val] of Object.entries(fields)) {
-    if (val) parts.push(`${key}:${val}`);
-  }
-  if (plainNotes) parts.push(plainNotes);
-  return parts.join(" | ");
+function sanitizeTsvCell(value: string | undefined): string {
+  return String(value ?? "").replace(/[\r\n\t]+/g, " ").trim();
 }
 
 /** Convert an Application row to an Internship view. */
@@ -92,6 +58,7 @@ export function appToInternship(
   statusLog?: { date: string; from: string; to: string; note?: string }[],
 ): Internship {
   const tags = parseNoteTags(app.notes);
+  const fallbackUrl = !isUnsetUrlCell(app.url) ? app.url.trim() : undefined;
   return {
     id: app.n,
     company: app.company,
@@ -99,7 +66,8 @@ export function appToInternship(
     location: app.location,
     status: CANONICAL_TO_STATUS[app.status] ?? "unknown",
     dateAdded: app.date,
-    url: app.applyLink || undefined,
+    dateApplied: app.appliedDate || undefined,
+    url: app.applyLink || fallbackUrl,
     notes: tags._plain || "",
     score: app.score || undefined,
     track: tags.track,
@@ -158,6 +126,9 @@ export async function POST(req: Request) {
   if (!company || !role) {
     return Response.json({ error: "company and role required" }, { status: 400 });
   }
+  if (typeof body.deadline === "string" && body.deadline !== "" && !isRealISODate(body.deadline)) {
+    return Response.json({ error: "invalid deadline" }, { status: 400 });
+  }
 
   // Dedup: check if company+role already exists
   const apps = readApplications();
@@ -214,7 +185,7 @@ export async function POST(req: Request) {
   if (!tsvFile.startsWith(tsvDir + path.sep)) {
     return Response.json({ error: "invalid company name" }, { status: 400 });
   }
-  const header = "num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl";
+  const header = "num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl\tlocation";
   const row = [
     num,
     date,
@@ -226,7 +197,8 @@ export async function POST(req: Request) {
     "—",
     noteTags,
     body.url ?? "",
-  ].join("\t");
+    body.location ?? "",
+  ].map(sanitizeTsvCell).join("\t");
   fs.writeFileSync(tsvFile, `${header}\n${row}\n`);
 
   // Run merge-tracker
@@ -265,6 +237,9 @@ export async function PUT(req: Request) {
   const newStatus = body.status;
   const resumeFile = "resumeFile" in body ? body.resumeFile : undefined;
   if (!id) return Response.json({ error: "id required" }, { status: 400 });
+  if (typeof body.deadline === "string" && body.deadline !== "" && !isRealISODate(body.deadline)) {
+    return Response.json({ error: "invalid deadline" }, { status: 400 });
+  }
 
   const codeRoot = resolveCodeRoot(process.cwd(), process.env);
 

@@ -2,6 +2,8 @@
 // Kept in a browser-safe .mjs module (no Node builtins) so UI components
 // can import it directly and `node --test` can unit-test it without DOM/FS.
 
+import { normalizeTextKey } from "./core/normalize-text-key.mjs";
+
 export const ACTIVE_INTERNSHIP_STATUSES = new Set([
   "wishlist",
   "applied",
@@ -12,13 +14,14 @@ export const ACTIVE_INTERNSHIP_STATUSES = new Set([
 ]);
 
 /**
- * Normalize a company name for case- and whitespace-insensitive grouping.
+ * Normalize a company name using the repo's Unicode-safe matching key
+ * (mirror of tracker-utils.mjs `normalizeCompany`).
  *
  * @param {string} [company]
  * @returns {string}
  */
 export function normalizeCompanyName(company) {
-  return String(company ?? "").trim().toLowerCase();
+  return normalizeTextKey(company);
 }
 
 /**
@@ -34,7 +37,7 @@ export function isActiveInternshipStatus(status) {
 
 /**
  * Group active applications by normalized company name and compute diversity
- * summary metrics and duplicate-company warnings.
+ * summary metrics and duplicate-company warnings (preserving a display name).
  *
  * @param {Array<{company?: string, status?: string}>} [internships]
  * @returns {{
@@ -49,17 +52,23 @@ export function isActiveInternshipStatus(status) {
 export function computeCompanyDiversity(internships = []) {
   const list = Array.isArray(internships) ? internships : [];
   const companyCounts = new Map();
+  const displayNames = new Map();
 
   for (const item of list) {
     if (!isActiveInternshipStatus(item?.status)) continue;
     const key = normalizeCompanyName(item?.company);
     if (!key) continue;
+    if (!displayNames.has(key)) {
+      displayNames.set(key, String(item?.company ?? "").trim());
+    }
     companyCounts.set(key, (companyCounts.get(key) ?? 0) + 1);
   }
 
-  const duplicateCompanies = [...companyCounts.entries()]
-    .filter(([, count]) => count > 1)
-    .map(([name, count]) => ({ name, count }));
+  const duplicateEntries = [...companyCounts.entries()].filter(([, count]) => count > 1);
+  const duplicateCompanies = duplicateEntries.map(([key, count]) => ({
+    name: displayNames.get(key) ?? key,
+    count,
+  }));
 
   const uniqueCompanies = companyCounts.size;
   const totalActive = [...companyCounts.values()].reduce((a, b) => a + b, 0);
@@ -72,6 +81,6 @@ export function computeCompanyDiversity(internships = []) {
     diversityRatio,
     diversityPct,
     duplicateCompanies,
-    duplicateCompanyNames: new Set(duplicateCompanies.map((d) => d.name)),
+    duplicateCompanyNames: new Set(duplicateEntries.map(([key]) => key)),
   };
 }

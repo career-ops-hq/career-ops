@@ -1,59 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-
-// These tests exercise the internship view-layer logic inline,
-// since the route module uses Next.js path aliases.
-
-/** Parse extended fields from the Notes column. Tags are "key:value" separated by " | ". */
-function parseNoteTags(notes) {
-  const tags = {};
-  const parts = notes.split(' | ');
-  const plainParts = [];
-  for (const part of parts) {
-    const m = part.match(/^(\w+):(.+)$/);
-    if (m) {
-      tags[m[1]] = m[2].trim();
-    } else {
-      plainParts.push(part);
-    }
-  }
-  tags._plain = plainParts.join(' | ');
-  return tags;
-}
-
-/** Encode extended fields back into Notes tags. */
-function encodeNoteTags(fields, plainNotes) {
-  const parts = [];
-  for (const [key, val] of Object.entries(fields)) {
-    if (val) parts.push(`${key}:${val}`);
-  }
-  if (plainNotes) parts.push(plainNotes);
-  return parts.join(' | ');
-}
-
-const STATUS_TO_CANONICAL = {
-  wishlist: 'Evaluated',
-  applied: 'Applied',
-  interviewing: 'Interview',
-  offered: 'Offer',
-  rejected: 'Rejected',
-  accepted: 'Hired',
-  closed: 'Discarded',
-  not_posted: 'SKIP',
-  unknown: 'Evaluated',
-};
-
-const CANONICAL_TO_STATUS = {
-  Evaluated: 'wishlist',
-  Applied: 'applied',
-  Responded: 'applied',
-  Interview: 'interviewing',
-  Offer: 'offered',
-  Hired: 'accepted',
-  Rejected: 'rejected',
-  Discarded: 'closed',
-  SKIP: 'not_posted',
-};
+import {
+  CANONICAL_TO_STATUS,
+  STATUS_TO_CANONICAL,
+  encodeNoteTags,
+  parseNoteTags,
+} from '../../src/lib/internships-note-tags.mjs';
 
 function appToInternship(app) {
   const tags = parseNoteTags(app.notes);
@@ -64,6 +16,7 @@ function appToInternship(app) {
     location: app.location,
     status: CANONICAL_TO_STATUS[app.status] ?? 'unknown',
     dateAdded: app.date,
+    dateApplied: app.appliedDate || undefined,
     url: app.applyLink || undefined,
     notes: tags._plain || '',
     score: app.score || undefined,
@@ -79,12 +32,25 @@ function appToInternship(app) {
 
 // --- parseNoteTags ---
 
-test('parseNoteTags: extracts tagged fields', () => {
-  const result = parseNoteTags('track:DS | source:simplify-github | Posted:3d ago');
+test('parseNoteTags: extracts known tagged fields and keeps unknown keys in _plain', () => {
+  const result = parseNoteTags('track:DS | source:simplify-github | Posted: 3d ago | Referral confirmed');
   assert.equal(result.track, 'DS');
   assert.equal(result.source, 'simplify-github');
-  assert.equal(result.Posted, '3d ago');
-  assert.equal(result._plain, '');
+  assert.equal(result.Posted, undefined);
+  assert.equal(result._plain, 'Posted: 3d ago | Referral confirmed');
+});
+
+test('encodeNoteTags + parseNoteTags: round-trip keeps unrecognized Notes parts verbatim', () => {
+  const original = 'track:DS | Posted: 3d ago | Referral confirmed';
+  const parsed = parseNoteTags(original);
+  const encoded = encodeNoteTags(
+    { track: parsed.track, resumeFile: 'tailored.pdf' },
+    parsed._plain,
+  );
+  assert.equal(encoded, 'track:DS | resumeFile:tailored.pdf | Posted: 3d ago | Referral confirmed');
+  const reparsed = parseNoteTags(encoded);
+  assert.equal(reparsed._plain, 'Posted: 3d ago | Referral confirmed');
+  assert.equal(reparsed.resumeFile, 'tailored.pdf');
 });
 
 test('parseNoteTags: non-tag colon patterns become plain text', () => {

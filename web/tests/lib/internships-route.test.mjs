@@ -24,14 +24,15 @@ let GET;
 let POST;
 let PUT;
 let DELETE;
+let appToInternship;
 
 const BASE_TRACKER = `# Applications
 
-| # | Date | Company | Role | Score | Status | PDF | Report | Notes |
-|---|------|---------|------|-------|--------|-----|--------|-------|
-| 1 | 2026-10-01 | Acme Corp | Data Science Intern | 4.2/5 | Evaluated | — | — | source:simplify-github |
-| 2 | 2026-10-02 | Beta Inc | SWE Intern | 4.0/5 | Applied | — | — | track:SWE |
-| 3 | 2026-10-03 | Delta Co | Product Intern | 3.9/5 | Evaluated | — | — | |
+| # | Date | Company | Role | Location | Score | Status | PDF | Report | Notes |
+|---|------|---------|------|----------|-------|--------|-----|--------|-------|
+| 1 | 2026-10-01 | Acme Corp | Data Science Intern | Remote | 4.2/5 | Evaluated | — | — | source:simplify-github |
+| 2 | 2026-10-02 | Beta Inc | SWE Intern | NYC | 4.0/5 | Applied | — | — | track:SWE |
+| 3 | 2026-10-03 | Delta Co | Product Intern | — | 3.9/5 | Evaluated | — | — | |
 `;
 
 function resetDataRoot(trackerContent = BASE_TRACKER) {
@@ -57,7 +58,7 @@ before(async () => {
   process.env.CAREER_OPS_ROOT = dataRoot;
   process.env.CAREER_OPS_DATA_DIR = "";
   process.env.CAREER_OPS_TRACKER = "";
-  ({ GET, POST, PUT, DELETE } = await import("../../src/app/api/internships/route.ts"));
+  ({ GET, POST, PUT, DELETE, appToInternship } = await import("../../src/app/api/internships/route.ts"));
 });
 
 beforeEach(() => {
@@ -160,6 +161,7 @@ test("POST adds a new internship via reserve-report-num and merge-tracker", asyn
   const res = await POST(makeReq("POST", "/api/internships", {
     company: "Gamma Labs",
     role: "ML Intern",
+    location: "Remote, Canada",
     status: "wishlist",
     track: "DS",
     source: "manual",
@@ -173,7 +175,9 @@ test("POST adds a new internship via reserve-report-num and merge-tracker", asyn
   const listRes = await GET(makeReq("GET", "/api/internships"));
   const list = await listRes.json();
   assert.equal(list.length, 4);
-  assert.ok(list.some((i) => i.company === "Gamma Labs" && i.role === "ML Intern"));
+  const gamma = list.find((i) => i.company === "Gamma Labs" && i.role === "ML Intern");
+  assert.ok(gamma);
+  assert.equal(gamma.location, "Remote, Canada");
 });
 
 test("PUT rejects invalid JSON bodies with 400", async () => {
@@ -230,6 +234,113 @@ test("DELETE removes row via tracker.mjs delete", async () => {
   const list = await listRes.json();
   assert.equal(list.length, 2);
   assert.equal(list[0].id, "2");
+});
+
+test("appToInternship maps appliedDate to dateApplied and falls back url with placeholder guard", () => {
+  const withUrl = appToInternship({
+    n: "10",
+    date: "2026-10-01",
+    appliedDate: "2026-10-03",
+    company: "UrlCo",
+    via: "",
+    role: "SWE Intern",
+    location: "Remote",
+    score: "4/5",
+    status: "Applied",
+    pdf: "—",
+    report: "—",
+    applyLink: "",
+    followUp: "",
+    notes: "Posted: 3d ago | Referral confirmed",
+    url: "https://example.com/jobs/10",
+  });
+  assert.equal(withUrl.dateApplied, "2026-10-03");
+  assert.equal(withUrl.url, "https://example.com/jobs/10");
+  assert.equal(withUrl.notes, "Posted: 3d ago | Referral confirmed");
+
+  for (const unset of ["", "—", "-", "N/A", "n/a"]) {
+    const row = appToInternship({
+      n: "11",
+      date: "2026-10-01",
+      company: "NoUrlCo",
+      via: "",
+      role: "SWE Intern",
+      location: "",
+      score: "",
+      status: "Evaluated",
+      pdf: "",
+      report: "",
+      applyLink: "",
+      followUp: "",
+      notes: "",
+      url: unset,
+    });
+    assert.equal(row.url, undefined, `placeholder ${JSON.stringify(unset)} must be undefined`);
+  }
+});
+
+test("POST strips line breaks in multiline notes so one row is created", async () => {
+  const res = await POST(makeReq("POST", "/api/internships", {
+    company: "MultiLineCo",
+    role: "Data Intern",
+    notes: "Line 1\nLine 2\r\nLine 3\tTabbed",
+  }));
+  assert.equal(res.status, 201);
+
+  const listRes = await GET(makeReq("GET", "/api/internships"));
+  const list = await listRes.json();
+  assert.equal(list.length, 4);
+  const created = list.find((i) => i.company === "MultiLineCo");
+  assert.ok(created);
+  assert.equal(created.notes, "Line 1 Line 2 Line 3 Tabbed");
+});
+
+test("POST and PUT reject invalid deadline formats with 400", async () => {
+  for (const bad of ["2026-02-31", "2026-13-01", "2026-12-15T12:00:00Z", "not-a-date"]) {
+    const postRes = await POST(makeReq("POST", "/api/internships", {
+      company: "DateCo",
+      role: "Intern",
+      deadline: bad,
+    }));
+    assert.equal(postRes.status, 400, `POST should reject ${bad}`);
+    assert.deepEqual(await postRes.json(), { error: "invalid deadline" });
+
+    const putRes = await PUT(makeReq("PUT", "/api/internships", {
+      id: "1",
+      deadline: bad,
+    }));
+    assert.equal(putRes.status, 400, `PUT should reject ${bad}`);
+    assert.deepEqual(await putRes.json(), { error: "invalid deadline" });
+  }
+
+  const validRes = await POST(makeReq("POST", "/api/internships", {
+    company: "ValidDateCo",
+    role: "Intern",
+    deadline: "2026-12-15",
+  }));
+  assert.equal(validRes.status, 201);
+});
+
+test("POST and PUT allow blank or omitted deadline", async () => {
+  const postEmpty = await POST(makeReq("POST", "/api/internships", {
+    company: "BlankDateCo",
+    role: "Intern",
+    deadline: "",
+  }));
+  assert.equal(postEmpty.status, 201);
+
+  const postOmitted = await POST(makeReq("POST", "/api/internships", {
+    company: "OmittedDateCo",
+    role: "Intern",
+  }));
+  assert.equal(postOmitted.status, 201);
+
+  const putEmpty = await PUT(makeReq("PUT", "/api/internships", {
+    id: "1",
+    deadline: "",
+    status: "applied",
+  }));
+  assert.equal(putEmpty.status, 200);
 });
 
 // --- Phase 2: Failure-mode tests with stubbed CAREER_OPS_CODE_ROOT ---

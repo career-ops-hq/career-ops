@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useId } from "react";
 import { X, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { normalizeCompanyName } from "@/lib/internships-diversity.mjs";
@@ -23,6 +23,7 @@ export function AddInternshipModal({ onClose, onAdded, existingCompanies = [] }:
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const notesId = useId();
 
   const set = (key: string, value: string) =>
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -62,7 +63,7 @@ export function AddInternshipModal({ onClose, onAdded, existingCompanies = [] }:
       <div className="w-full max-w-lg rounded-2xl border border-border bg-background p-6 shadow-xl">
         <div className="flex items-center justify-between mb-5">
           <h2 className="text-lg font-semibold">Add Internship</h2>
-          <button onClick={onClose} className="rounded p-1 text-muted hover:bg-surface-hover transition-colors">
+          <button onClick={onClose} aria-label="Close modal" className="rounded p-1 text-muted hover:bg-surface-hover transition-colors">
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -81,8 +82,9 @@ export function AddInternshipModal({ onClose, onAdded, existingCompanies = [] }:
           <Field label="Posting URL" value={form.url} onChange={(v) => set("url", v)} placeholder="https://..." />
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-muted">Notes</label>
+            <label htmlFor={notesId} className="mb-1 block text-xs font-medium text-muted">Notes</label>
             <textarea
+              id={notesId}
               value={form.notes}
               onChange={(e) => set("notes", e.target.value)}
               rows={3}
@@ -127,10 +129,12 @@ function Field({
   placeholder?: string;
   type?: string;
 }) {
+  const id = useId();
   return (
     <div>
-      <label className="mb-1 block text-xs font-medium text-muted">{label}</label>
+      <label htmlFor={id} className="mb-1 block text-xs font-medium text-muted">{label}</label>
       <input
+        id={id}
         type={type}
         value={value}
         onChange={(e) => onChange(e.target.value)}

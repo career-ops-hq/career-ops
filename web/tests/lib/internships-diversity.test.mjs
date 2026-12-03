@@ -53,13 +53,22 @@ test("computeCompanyDiversity: groups multiple roles at one company and normaliz
   assert.equal(result.totalActive, 4);
   assert.equal(result.diversityRatio, 0.5);
   assert.equal(result.diversityPct, 50);
-  assert.deepEqual(result.duplicateCompanies, [{ name: "acme corp", count: 3 }]);
-  assert.equal(result.duplicateCompanyNames.has("acme corp"), true);
-  assert.equal(result.duplicateCompanyNames.has("beta inc"), false);
+  assert.deepEqual(result.duplicateCompanies, [{ name: "Acme Corp", count: 3 }]);
+  assert.equal(result.duplicateCompanyNames.has("acmecorp"), true);
+  assert.equal(result.duplicateCompanyNames.has("betainc"), false);
 });
 
-test("normalizeCompanyName: trims and lowercases", () => {
-  assert.equal(normalizeCompanyName("  OpenAI  "), "openai");
+test("normalizeCompanyName: folds punctuation and preserves display name", () => {
+  assert.equal(normalizeCompanyName("  OpenAI, Inc. "), "openaiinc");
+  assert.equal(normalizeCompanyName("Acme Corp."), normalizeCompanyName("Acme Corp"));
   assert.equal(normalizeCompanyName(""), "");
   assert.equal(normalizeCompanyName(undefined), "");
+
+  const result = computeCompanyDiversity([
+    { company: "Acme Corp.", status: "applied" },
+    { company: "Acme Corp", status: "wishlist" },
+  ]);
+  assert.equal(result.uniqueCompanies, 1);
+  assert.equal(result.totalActive, 2);
+  assert.deepEqual(result.duplicateCompanies, [{ name: "Acme Corp.", count: 2 }]);
 });
