@@ -600,7 +600,11 @@ function titlesOverlapAsPhrase(jd, target) {
   const SRE_LEADERSHIP_RE = /\b(?:director|manager|head|vp|chief)\b/;
   const contained = (outer, inner) => {
     if (inner !== ' sre ') return outer.includes(inner);
-    return outer.includes(' sre engineer ') || (outer.endsWith(inner) && !SRE_LEADERSHIP_RE.test(outer.slice(0, -inner.length)));
+    // The leadership exclusion applies to the explicit occupation phrase too:
+    // "SRE Engineer Manager" contains "sre engineer" but manages the
+    // discipline, so it scores at the token tier like "SRE Manager".
+    return (outer.includes(' sre engineer ') && !SRE_LEADERSHIP_RE.test(outer))
+      || (outer.endsWith(inner) && !SRE_LEADERSHIP_RE.test(outer.slice(0, -inner.length)));
   };
   if (contained(jdText, targetText)) return true;
   // A canonical bare "sre" (either spelling) is specific enough on its own:
@@ -844,9 +848,18 @@ export function scoreDomain(title) {
     // text removed, and stripping a modifier never creates a pairing.
     const bare = bracketText(title);
     const bareTerm = findTerm(normalizeRoleTitle(bare).text);
-    const tradeAlongside = bareTerm !== null && (
-      /(?:\band\b\s+|[&/]\s*)(?:[\w-]+\s+){0,2}engineers?\b/i.test(bare)
-      || /\bengineers?\b\s*(?:\band\b|[&/])/i.test(bare));
+    // The occupation must itself be a side of the enumeration: a denylist
+    // term inside a domain modifier ("Software Engineer and Architect for
+    // Nurse Scheduling") is not an enumerated role. Qualifiers describe the
+    // role ("Electrical Engineers"); a preposition starts a domain phrase and
+    // ends the enumeration.
+    const qual = String.raw`(?!(?:for|of|in|to|at|on|with|and)\b)[\w-]+\s+`;
+    const conj = String.raw`(?:\band\b\s+|[&/]\s*)`;
+    const termRe = bareTerm === null ? null
+      : bareTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + String.raw`(?:s|es|ies)?`;
+    const tradeAlongside = termRe !== null && (
+      new RegExp(String.raw`\b${termRe}\s+${conj}(?:${qual}){0,2}engineers?\b`, 'i').test(bare)
+      || new RegExp(String.raw`\bengineers?\b\s*${conj}(?:${qual}){0,2}${termRe}\b`, 'i').test(bare));
     if (!tradeAlongside) {
       return { score: 5, evidence: 'title names a software/data occupation', unknown: false };
     }
@@ -1655,8 +1668,13 @@ function stripLegalForm(folded) {
   // keeping at least one word ("Acme Labs" has no such run and is untouched).
   let start = words.length;
   while (start > 0 && words[start - 1].length === 1) start--;
-  const run = words.slice(start).join('');
-  if (start >= 1 && run.length > 1 && LEGAL_FORM_WORDS.has(run)) words.length = start;
+  // Try the longest trailing run first, then one word shorter at a time: an
+  // all-single-letter company ("H&M B.V." folds to "h m b v") still strips
+  // its legal form ("bv") without losing a name word.
+  for (let i = Math.max(start, 1); i <= words.length - 2; i++) {
+    const run = words.slice(i).join('');
+    if (run.length > 1 && LEGAL_FORM_WORDS.has(run)) { words.length = i; break; }
+  }
   return words.join(' ');
 }
 
