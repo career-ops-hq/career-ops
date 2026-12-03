@@ -438,7 +438,8 @@ test('a condensed moved bullet without numbers is an attribution problem, a shor
   const cv = twoJobs('Built Python ingestion pipelines for weekly finance reporting', 'Led a team of engineers across two time zones');
   assert.equal(attributionProblems(cv.replace('- Led a team', '- Built Python ingestion pipelines\n- Led a team'), cv).length, 1);
   const generic = twoJobs('Led a team of engineers across two time zones', 'Built APIs in Python');
-  assert.deepEqual(attributionProblems(generic.replace('- Built APIs in Python', '- Built APIs in Python\n- Led a team'), generic), []);
+  // Not a move, but nothing in Globex backs it either: review it.
+  assert.deepEqual(attributionProblems(generic.replace('- Built APIs in Python', '- Built APIs in Python\n- Led a team'), generic).map((p) => p.type), ['unverified']);
 });
 
 test('a moved bullet whose number only loses its thousands comma is an attribution problem (#6792)', () => {
@@ -702,6 +703,15 @@ test('a new bullet with no support in its own entry is reported as unverified; o
   assert.match(problems[0].detail, /Acme Corp.*mentored junior designers.*no support in cv\.md/i);
   assert.deepEqual(attributionProblems(...variantOf('Built internal APIs in Python and Go', 'Built APIs in Python')), []);
   assert.deepEqual(attributionProblems(...variantOf('Built APIs in Python\n- Led a team', 'Built APIs in Python')), []);
+});
+
+test('a new bullet that only shares words with another employer is unverified unless the attribution check flags it (#6792)', () => {
+  const cv = twoJobs('Built APIs in Python', 'Mentored junior engineers');
+  const variant = twoJobs('Built APIs in Python\n- Mentored junior designers', 'Mentored junior engineers');
+  assert.deepEqual(attributionProblems(variant, cv).map((p) => p.type), ['unverified']);
+  // The same bullet word for word from Globex is still a moved claim.
+  const moved = twoJobs('Built APIs in Python\n- Mentored junior engineers', 'Mentored junior engineers');
+  assert.deepEqual(attributionProblems(moved, cv).map((p) => p.type), ['attribution']);
 });
 
 // Review round 3 (#6792): a figure's neighbours stop at a clause boundary, a
