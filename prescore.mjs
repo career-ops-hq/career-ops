@@ -323,9 +323,14 @@ const MAX_TITLE_WORDS = 12;
  */
 const isTitleLength = (line) => line.trim().split(/\s+/).length <= MAX_TITLE_WORDS;
 
+// "Hiring Manager(s)" heads a note about who is hiring, never the role
+// itself; a real manager title says what is managed ("Engineering Managers").
+const HIRING_MANAGER_HEADING_RE = /^(?:(?:our|the)\s+)?hiring\s+managers?$/i;
+
 function looksLikeTitle(line) {
   return isTitleLength(line)
     && !SECTION_HEADING_RE.test(line)
+    && !HIRING_MANAGER_HEADING_RE.test(line.trim())
     && ROLE_NOUN_RE.test(line);
 }
 
@@ -805,20 +810,34 @@ export function scoreDomain(title) {
   if (!title) {
     return { score: UNKNOWN_SCORE, evidence: 'no title to classify', unknown: true };
   }
-  if (TECH_ROLE_RE.test(title)) {
-    return { score: 5, evidence: 'title names a software/data occupation', unknown: false };
-  }
   const { text } = normalizeRoleTitle(title);
+  let nonSoftwareTerm = null;
   for (const term of NON_SOFTWARE_TITLE_TERMS) {
     const forms = [` ${term} `, ` ${term}s `, ` ${term}es `];
     if (term.endsWith('y')) forms.push(` ${term.slice(0, -1)}ies `);
     if (forms.some((f) => text.includes(f))) {
-      return {
-        score: 1,
-        evidence: `title names a non-software occupation ("${term}")`,
-        unknown: false,
-      };
+      nonSoftwareTerm = term;
+      break;
     }
+  }
+  if (TECH_ROLE_RE.test(title)) {
+    // A denylisted occupation enumerated alongside the generic "engineer(s)"
+    // is a trade posting, not a software one ("HVAC Technician and
+    // Engineers"). A modifier stays software ("Nurse Scheduling Platform
+    // Engineer"), and so does a title with no denylisted occupation at all
+    // ("Platform Engineers").
+    const tradeAlongside = nonSoftwareTerm !== null
+      && /(?:\band\b|[&/])\s*engineers?\b/i.test(title);
+    if (!tradeAlongside) {
+      return { score: 5, evidence: 'title names a software/data occupation', unknown: false };
+    }
+  }
+  if (nonSoftwareTerm !== null) {
+    return {
+      score: 1,
+      evidence: `title names a non-software occupation ("${nonSoftwareTerm}")`,
+      unknown: false,
+    };
   }
   return { score: UNKNOWN_SCORE, evidence: 'title names no non-software occupation', unknown: false };
 }
