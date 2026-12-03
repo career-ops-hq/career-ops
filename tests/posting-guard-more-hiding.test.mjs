@@ -1,0 +1,69 @@
+// tests/posting-guard-more-hiding.test.mjs: hiding techniques the guard missed.
+// Text hidden this way stayed in the cleaned posting the evaluation reads.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { guard } from '../posting-guard.mjs';
+
+const hiddenReason = (style) => {
+  const { clean, findings } = guard(`<p>Visible.</p><div style="${style}">PAYLOAD</div>`, 'html');
+  return { reasons: findings.hidden_blocks.map((b) => b.reason), clean };
+};
+
+test('hidden styles the guard missed are reported and removed from the text', () => {
+  const cases = [
+    ['color: rgba(0,0,0,0)', 'color:transparent'],
+    ['color: rgb(255 255 255 / 0)', 'color:transparent'],
+    ['color: hsla(0,0%,0%,0)', 'color:transparent'],
+    ['color: #0000', 'color:transparent'],
+    ['color: #ffffff00', 'color:transparent'],
+    ['visibility: collapse', 'visibility:collapse'],
+    ['content-visibility: hidden', 'content-visibility:hidden'],
+    ['opacity: 0.0001', 'opacity:0'],
+    ['font-size: 0.01px', 'font-size:0'],
+    ['font-size: 1px', 'font-size:0'],
+    ['font-size: 0.5pt', 'font-size:0'],
+    ['position: absolute; right: -9999px', 'off-canvas'],
+    ['position: fixed; top: -5000px', 'off-canvas'],
+    ['position: absolute; bottom: -2000px', 'off-canvas'],
+    ['left: -999em', 'off-canvas'],
+    ['text-indent: -999em', 'off-canvas'],
+    ['margin-left: -9999px', 'off-canvas'],
+    ['margin-top: -5000px', 'off-canvas'],
+    ['transform: scale(0)', 'scaled to zero'],
+    ['transform: translateX(1px) scale(0, 0)', 'scaled to zero'],
+    ['zoom: 0', 'scaled to zero'],
+    ['max-height: 0; overflow: hidden', 'zero-box + overflow:hidden'],
+    ['max-width: 0px; overflow: hidden', 'zero-box + overflow:hidden'],
+  ];
+  for (const [style, reason] of cases) {
+    const { reasons, clean } = hiddenReason(style);
+    assert.deepEqual(reasons, [reason], `${style} should be reported as ${reason}`);
+    assert.ok(!clean.includes('PAYLOAD'), `${style} left the hidden text in the cleaned posting`);
+    assert.ok(clean.includes('Visible.'), `${style} wiped the visible text`);
+  }
+});
+
+test('ordinary styles that look similar stay visible', () => {
+  const cases = [
+    'opacity: 0.5',
+    'color: rgba(0,0,0,0.5)',
+    'color: rgb(0 0 0 / 80%)',
+    'color: #ffffff80',
+    'color: #333',
+    'font-size: 12px',
+    'font-size: 0.8em',
+    'position: relative; top: -500px',
+    'position: absolute; top: -20px',
+    'margin-left: -200px',
+    'margin-top: -500px',
+    'transform: scale(0.9)',
+    'zoom: 1',
+    'max-height: 0',
+    'max-height: 200px; overflow: hidden',
+  ];
+  for (const style of cases) {
+    const { reasons, clean } = hiddenReason(style);
+    assert.deepEqual(reasons, [], `${style} should not be flagged hidden`);
+    assert.ok(clean.includes('PAYLOAD'), `${style} wiped visible text`);
+  }
+});
