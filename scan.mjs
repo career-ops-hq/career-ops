@@ -5785,10 +5785,12 @@ async function main() {
   // end is exactly the set of boards whose postings this run never saw: they
   // are listed in their own summary block and counted in scan-runs.tsv, and
   // are never mistaken for a board with zero postings.
-  /** @type {Map<string, { reason: string, kind: string }>} */
+  // Keyed by target id (two entries may share a name); `name` is the label.
+  /** @type {Map<number, { name: string, reason: string, kind: string }>} */
   const failedBoards = new Map();
-  // Boards that failed during the sweep and were read on a retry.
-  const recoveredBoards = new Set();
+  // Boards that failed during the sweep and were read on a retry: target id -> name.
+  /** @type {Map<number, string>} */
+  const recoveredBoards = new Map();
   const emptyTargets = [];
   const unverifiedZeroTargets = [];
   // Boards a provider read only partly (page cap, 429, fetch error), keyed by
@@ -5862,7 +5864,7 @@ async function main() {
     const at = errors.indexOf(entry);
     if (at !== -1) errors.splice(at, 1);
     failedTargets--;
-    failedBoards.delete(company.name);
+    failedBoards.delete(company._targetId);
     // The row stays marked failed only while a board in it still has a failure.
     const retriedStat = boardStat(company);
     retriedStat.failures = Math.max(0, (retriedStat.failures || 0) - 1);
@@ -5928,7 +5930,9 @@ async function main() {
         status: err.status ?? observation.lastStatus,
       };
       errors.push(entry);
-      failedBoards.set(company.name, { reason: err.message, kind: entry.kind });
+      // Keyed by target, not name: two portals.yml entries may share a name,
+      // and one recovering must not erase the other's failure.
+      failedBoards.set(company._targetId, { name: company.name, reason: err.message, kind: entry.kind });
       if (retryable && rateLimited && rateLimitRetry.rounds > 0) {
         rateLimitedFailures.push({ ...rateLimitedItem(company, err), entry });
       } else if (retryable && TRANSIENT_KINDS.has(entry.kind) && !retriedTargets.has(company)) {
@@ -6271,7 +6275,6 @@ async function main() {
       forgetFailure(company, entry);
       await new Promise((r) => setTimeout(r, TRANSIENT_RETRY_GAP_MS));
       await tasks[targets.indexOf(company)]();
-      if (!failedBoards.has(company.name)) recoveredBoards.add(company.name);
     }
   };
 
@@ -6292,10 +6295,7 @@ async function main() {
       policy: rateLimitRetry,
       log: (line) => process.stderr.write(`${line}\n`),
       beforeRetry: ({ company, entry }) => { retriedTargets.add(company); forgetFailure(company, entry); },
-      runBoard: async (company) => {
-        await tasks[targets.indexOf(company)]();
-        if (!failedBoards.has(company.name)) recoveredBoards.add(company.name);
-      },
+      runBoard: async (company) => { await tasks[targets.indexOf(company)](); },
     }));
   };
 
@@ -6323,6 +6323,12 @@ async function main() {
     });
   }
   for (const processBoard of deferredBoards) await processBoard();
+  // A retried board counts as recovered only once everything it queued has
+  // run: an aggregator's postings are processed in deferredBoards above, and a
+  // failure there goes back into failedBoards through recordError.
+  for (const company of retriedTargets) {
+    if (!failedBoards.has(company._targetId)) recoveredBoards.set(company._targetId, company.name);
+  }
   // --dry-run leaves no trace, this cache included.
   if (!dryRun) {
     try {
@@ -6814,13 +6820,13 @@ async function main() {
   if (failedBoards.size > 0) {
     const rlRounds = rateLimitRoundsRun;
     console.log(`\n❌ ${failedBoards.size} board(s) NOT read this run — their postings were not seen (this is not an empty board):`);
-    for (const [name, { reason, kind }] of failedBoards) {
+    for (const { name, reason, kind } of failedBoards.values()) {
       const after = kind === 'rate_limited' && rlRounds > 0 ? ` (still refused after ${rlRounds} retry round${rlRounds === 1 ? '' : 's'})` : '';
       console.log(`  ✗ ${name}: ${reason}${after}`);
     }
   }
   if (recoveredBoards.size > 0) {
-    console.log(`\n🔁 ${recoveredBoards.size} board(s) failed in the sweep and were read on retry: ${[...recoveredBoards].join(', ')}`);
+    console.log(`\n🔁 ${recoveredBoards.size} board(s) failed in the sweep and were read on retry: ${[...recoveredBoards.values()].join(', ')}`);
   }
   for (const [family, st] of Object.entries(hostPacingStats())) {
     if (st.requests === 0) continue;
@@ -6892,8 +6898,8 @@ async function main() {
       added_urls: verifiedOffers.map(offer => offer.url),
       errors: errors.map(({ company, error }) => ({ company, error })),
       // Boards whose postings this run never saw, and boards a retry rescued.
-      failed_boards: [...failedBoards].map(([company, { reason, kind }]) => ({ company, reason, kind })),
-      recovered_boards: [...recoveredBoards],
+      failed_boards: [...failedBoards.values()].map(({ name, reason, kind }) => ({ company: name, reason, kind })),
+      recovered_boards: [...recoveredBoards.values()],
       unverified_zero: unverifiedZeroTargets,
       // Boards read only partly (lib/board-truncation.mjs), so automation can
       // tell a short read from a complete one without parsing stdout.

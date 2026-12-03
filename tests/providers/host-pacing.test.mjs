@@ -115,6 +115,43 @@ test('a challenge anywhere in the family slows the whole family and holds it for
   assert.equal(pacer.intervalMs, 4000, 'a run of successes halves it back');
 });
 
+test('a request queued before a challenge waits out the hold that lands while it sleeps', async () => {
+  const clock = fakeClock();
+  let pacer;
+  let fired = false;
+  const sleep = async (ms) => {
+    // Request A's 429 arrives halfway through request B's wait.
+    if (!fired) {
+      fired = true;
+      clock.advance(500);
+      pacer.onRateLimited(30_000);
+      clock.advance(ms - 500);
+      return;
+    }
+    clock.advance(ms);
+  };
+  pacer = createPacer({ requestsPerMinute: 60, now: clock.now, sleep }); // 1000 ms base
+  const start = clock.now();
+  await pacer.acquire(); // A: slot 0
+  await pacer.acquire(); // B: slot 1000, hold set at 500 for 30 s
+  assert.ok(clock.now() >= start + 500 + 30_000, `B started at +${clock.now() - start} ms, inside the hold`);
+});
+
+test('an aborted signal ends a queued wait instead of re-queueing past the hold', async () => {
+  const clock = fakeClock();
+  const controller = new AbortController();
+  let pacer;
+  const sleep = async (ms) => {
+    pacer.onRateLimited(30_000);
+    controller.abort();
+    clock.advance(ms);
+  };
+  pacer = createPacer({ requestsPerMinute: 60, now: clock.now, sleep });
+  await pacer.acquire();
+  const waited = await pacer.acquire(controller.signal);
+  assert.equal(waited, 1000, 'one wait, then the abort ends it');
+});
+
 test('fetchJson feeds a Cloudflare challenge back into the family pacer', async () => {
   configureHostPacing({ workday: { requests_per_minute: 6000 } });
   const realFetch = globalThis.fetch;

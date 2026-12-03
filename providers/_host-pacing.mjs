@@ -115,6 +115,8 @@ export function createPacer({
   let nextAt = -Infinity;
   let successStreak = 0;
   let holdUntil = -Infinity;
+  // Bumped by every new hold, so a queued caller can tell one started while it slept.
+  let holdSeq = 0;
   const stats = { requests: 0, delayed: 0, waitedMs: 0, rateLimited: 0, maxIntervalMs: baseIntervalMs };
 
   return {
@@ -128,17 +130,25 @@ export function createPacer({
      * @returns {Promise<number>} Milliseconds waited.
      */
     async acquire(signal = null) {
-      const t = now();
-      const slot = Math.max(t, nextAt);
-      nextAt = slot + intervalMs;
       stats.requests++;
-      const wait = slot - t;
-      if (wait > 0) {
-        stats.delayed++;
-        stats.waitedMs += wait;
-        await sleep(wait, signal);
+      let waited = 0;
+      for (;;) {
+        const seq = holdSeq;
+        const t = now();
+        const slot = Math.max(t, nextAt);
+        nextAt = slot + intervalMs;
+        const wait = slot - t;
+        if (wait > 0) {
+          if (waited === 0) stats.delayed++;
+          stats.waitedMs += wait;
+          waited += wait;
+          await sleep(wait, signal);
+        }
+        // A 429 or challenge that arrived while this caller slept holds the
+        // whole family, this queued request included: take a new slot after
+        // the hold instead of sending inside it.
+        if (signal?.aborted || seq === holdSeq || now() >= holdUntil) return waited;
       }
-      return wait;
     },
     /** A request in the family succeeded. */
     onSuccess() {
@@ -166,6 +176,7 @@ export function createPacer({
         ? Math.min(Math.max(retryAfterMs, intervalMs), maxCooldownMs)
         : cooldownMs;
       holdUntil = now() + hold;
+      holdSeq++;
       nextAt = Math.max(nextAt, holdUntil);
     },
     stats() { return { ...stats, intervalMs }; },
