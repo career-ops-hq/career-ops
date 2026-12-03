@@ -172,10 +172,6 @@ export function sanitizeField(text) {
  * Longest phrases first; each rewrite runs once over the space-joined tokens.
  */
 const TITLE_ALIASES = Object.freeze([
-  // Expand the abbreviation first, like "swe" below, so "SRE" and "Site
-  // Reliability Engineer" normalize to the same title. The next alias then
-  // contracts the spelled-out form back, keeping the "sre" token contract.
-  ['sre', 'site reliability engineer'],
   ['site reliability', 'sre'],
   ['artificial intelligence', 'ai'],
   ['machine learning', 'ml'],
@@ -257,6 +253,11 @@ export function normalizeRoleTitle(title) {
   for (const [from, to] of TITLE_ALIASES) {
     text = ` ${text} `.split(` ${from} `).join(` ${to} `).trim();
   }
+
+  // A trailing bare "sre" is the engineer title ("Platform SRE"), the same
+  // way "swe" expands below; "SRE Manager" stays the management role. Expand
+  // it so it meets "Site Reliability Engineer" at one normalized form.
+  text = text.replace(/(^| )sre$/, '$1sre engineer');
 
   const tokens = text
     .split(' ')
