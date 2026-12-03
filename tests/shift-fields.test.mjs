@@ -339,6 +339,8 @@ test('contact hours stay out of the shift when the contact wording comes before 
   assert.deepEqual([apply.shift_start, apply.shift_end], ['07:00', '15:00']);
   assert.equal(parseShiftFields('Apply for the shift, 7am-3pm').shift_start, '07:00');
   assert.equal(parseShiftFields('Application hours: 9am-5pm').shift_start, null);
+  assert.equal(parseShiftFields('Applications for this shift are accepted from 9am-5pm.').shift_start, null);
+  assert.equal(parseShiftFields('Application deadline Friday. Shift: 7am-3pm').shift_start, '07:00');
   assert.equal(parseShiftFields('Apply Monday 9am-5pm').shift_start, null);
   assert.equal(parseShiftFields('Call center shift 3pm-11pm').shift_start, '15:00');
   assert.equal(parseShiftFields('Day shift and night shift required, full-time or part-time').shift_class, 'rotating');
