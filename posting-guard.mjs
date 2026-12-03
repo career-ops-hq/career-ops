@@ -191,12 +191,23 @@ const CSS_VALUE_VALIDATORS = {
       if (depth !== 0 || !args.trim()) return false;
       if (/^scale(3d|x|y|z)?$/i.test(head[1])) {
         const kind = (head[1].slice(5) || '').toLowerCase();
-        const parts = args.split(',').map((a) => a.trim());
+        // Split at top-level commas only: scale(min(1,1),1) has two
+        // arguments, not three — commas inside min()/max()/calc() nest.
+        const parts = [];
+        let argDepth = 0;
+        let current = '';
+        for (const ch of args) {
+          if (ch === '(') argDepth++;
+          else if (ch === ')') argDepth--;
+          if (ch === ',' && argDepth === 0) { parts.push(current.trim()); current = ''; } else current += ch;
+        }
+        parts.push(current.trim());
         const [min, max] = SCALE_ARITY[kind];
         // An arg with its own call (var, calc) cannot be evaluated here; the
-        // balanced-paren scan above already proved it well-formed.
+        // balanced-paren scan above already proved it well-formed. Percentages
+        // are valid scale arguments: scale(0%) hides exactly like scale(0).
         if (parts.length < min || parts.length > max
-          || parts.some((a) => a === '' || (!a.includes('(') && !new RegExp(`^${CSS_NUM}$`).test(a)))) return false;
+          || parts.some((a) => a === '' || (!a.includes('(') && !new RegExp(`^${CSS_NUM}%?$`).test(a)))) return false;
       }
       fns++;
       rest = rest.slice(i).trimStart();
@@ -324,34 +335,36 @@ function tinyFontSize(value) {
   return n <= 0.0625;
 }
 
-function styleHidden(style) {
-  if (!style) return null;
+function styleHiddenReasons(style) {
+  if (!style) return [];
   const decls = parseStyleDeclarations(style);
   const val = (prop) => decls.get(prop)?.val ?? '';
-  if (val('display') === 'none') return 'display:none';
-  if (val('visibility') === 'hidden') return 'visibility:hidden';
-  if (val('visibility') === 'collapse') return 'visibility:collapse';
-  if (val('content-visibility') === 'hidden') return 'content-visibility:hidden';
-  if (ZERO_NUMBER_RE.test(val('opacity'))) return 'opacity:0';
-  if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(val('opacity')) && Number.parseFloat(val('opacity')) <= 0.01) return 'opacity:0';
-  if (ZERO_LENGTH_RE.test(val('font-size')) || SIGNED_ZERO_RE.test(val('font-size'))) return 'font-size:0';
-  if (tinyFontSize(val('font-size'))) return 'font-size:0';
-  if (val('color') === 'transparent') return 'color:transparent';
+  const reasons = [];
+  const add = (r) => { if (!reasons.includes(r)) reasons.push(r); };
+  if (val('display') === 'none') add('display:none');
+  if (val('visibility') === 'hidden') add('visibility:hidden');
+  if (val('visibility') === 'collapse') add('visibility:collapse');
+  if (val('content-visibility') === 'hidden') add('content-visibility:hidden');
+  if (ZERO_NUMBER_RE.test(val('opacity'))) add('opacity:0');
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(val('opacity')) && Number.parseFloat(val('opacity')) <= 0.01) add('opacity:0');
+  if (ZERO_LENGTH_RE.test(val('font-size')) || SIGNED_ZERO_RE.test(val('font-size'))) add('font-size:0');
+  if (tinyFontSize(val('font-size'))) add('font-size:0');
+  if (val('color') === 'transparent') add('color:transparent');
   const alpha = colorAlpha(val('color'));
-  if (alpha !== null && alpha <= 0.01) return 'color:transparent';
-  if (CLIP_HIDDEN_RE.test(val('clip')) || CLIP_HIDDEN_RE.test(val('clip-path'))) return 'clipped';
+  if (alpha !== null && alpha <= 0.01) add('color:transparent');
+  if (CLIP_HIDDEN_RE.test(val('clip')) || CLIP_HIDDEN_RE.test(val('clip-path'))) add('clipped');
   // `left` only moves an element that is positioned; a static one ignores it.
   const leftApplies = ['absolute', 'fixed', 'relative', 'sticky'].includes(val('position'));
-  if (leftApplies && (OFF_CANVAS_RE.test(val('left')) || NEGATIVE_FAR_RE.test(val('left')))) return 'off-canvas';
-  if (OFF_CANVAS_RE.test(val('text-indent')) || NEGATIVE_FAR_RE.test(val('text-indent'))) return 'off-canvas';
+  if (leftApplies && (OFF_CANVAS_RE.test(val('left')) || NEGATIVE_FAR_RE.test(val('left')))) add('off-canvas');
+  if (OFF_CANVAS_RE.test(val('text-indent')) || NEGATIVE_FAR_RE.test(val('text-indent'))) add('off-canvas');
   // Right, top and bottom only move an element that is positioned, and a margin
   // that large leaves any page.
   const positioned = ['absolute', 'fixed'].includes(val('position'));
-  if (positioned && ['right', 'top', 'bottom'].some((side) => NEGATIVE_FAR_RE.test(val(side)))) return 'off-canvas';
-  if (['margin-left', 'margin-top'].some((side) => NEGATIVE_VERY_FAR_RE.test(val(side)))) return 'off-canvas';
+  if (positioned && ['right', 'top', 'bottom'].some((side) => NEGATIVE_FAR_RE.test(val(side)))) add('off-canvas');
+  if (['margin-left', 'margin-top'].some((side) => NEGATIVE_VERY_FAR_RE.test(val(side)))) add('off-canvas');
   // zoom:0 is not hidden: CSS treats it as zoom:1, so the text stays visible
   // (CodeRabbit on #8338).
-  if (scaledToZero(val('transform'))) return 'scaled to zero';
+  if (scaledToZero(val('transform'))) add('scaled to zero');
   if (OVERFLOW_HIDDEN_RE.test(val('overflow')) && (
     ZERO_LENGTH_RE.test(val('height'))
     || ZERO_LENGTH_RE.test(val('width'))
@@ -359,14 +372,18 @@ function styleHidden(style) {
     || ZERO_LENGTH_RE.test(val('max-width'))
     || ZERO_LENGTH_RE.test(val('line-height'))
   )) {
-    return 'zero-box + overflow:hidden';
+    add('zero-box + overflow:hidden');
   }
-  return null;
+  return reasons;
+}
+
+function styleHidden(style) {
+  return styleHiddenReasons(style)[0] ?? null;
 }
 
 const ATTR_RE = /([a-zA-Z_:][-\w:.]*)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/g;
 
-function attrsHidden(attrs) {
+function attrsHiddenReasons(attrs) {
   let hiddenAttr = false;
   let style = null;
   let ariaHidden = false;
@@ -385,10 +402,15 @@ function attrsHidden(attrs) {
     const bare = attrs.replace(ATTR_RE, ' ').toLowerCase();
     hiddenAttr = /(^|[\s"'/])hidden(?=[\s/>]|$)/.test(bare + ' ');
   }
-  if (hiddenAttr) return 'hidden attribute';
-  if (ariaHidden) return 'aria-hidden=true';
-  if (style) return styleHidden(style);
-  return null;
+  const reasons = [];
+  if (hiddenAttr) reasons.push('hidden attribute');
+  if (ariaHidden) reasons.push('aria-hidden=true');
+  if (style) reasons.push(...styleHiddenReasons(style));
+  return reasons;
+}
+
+function attrsHidden(attrs) {
+  return attrsHiddenReasons(attrs)[0] ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -658,7 +680,7 @@ function cleanHtml(markup, findings) {
     let saw = false;
     for (const e of stack) {
       if (!e.hidden) continue;
-      if (e.hidden !== 'font-size:0') return false;
+      if (!e.tinySole) return false;
       saw = true;
     }
     return saw;
@@ -691,8 +713,11 @@ function cleanHtml(markup, findings) {
       continue;
     }
     if (!closing) {
-      const hide = attrsHidden(rawAttrs);
-      stack.push({ tag, hidden: hide ?? null });
+      const reasons = attrsHiddenReasons(rawAttrs);
+      const hide = reasons[0] ?? null;
+      // Tiny-font text is scored only when a tiny font is the SOLE reason the
+      // element is hidden; font-size:1px under color:transparent stays context.
+      stack.push({ tag, hidden: hide ?? null, tinySole: reasons.length === 1 && reasons[0] === 'font-size:0' });
       if (hide) {
         findings.hidden_blocks.push({ tag, reason: hide, excerpt: `<${tag} ${rawAttrs.trim().slice(0, 118)}` });
       }
@@ -702,7 +727,9 @@ function cleanHtml(markup, findings) {
       for (let i = stack.length - 1; i >= 0; i--) {
         if (stack[i].tag === tag) { stack.length = i; break; }
       }
-      if (!tinyOnly()) flushTiny();
+      // Flush when the tiny block itself closes, not when an unrelated
+      // hidden inline child does: its exclusion must not split the phrase.
+      if (!stack.some((e) => e.tinySole)) flushTiny();
       if (block) visible += '\n';
     }
   }
