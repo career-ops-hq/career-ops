@@ -78,7 +78,7 @@ const stemPattern = (body) => new RegExp(`(?<!${WORD_CHAR})${body}`, 'u');
 // does not split a word either.
 function compilePrefixedKeyword(kw) {
   if (kw.startsWith(WORD_PREFIX)) {
-    const bare = kw.slice(WORD_PREFIX.length).trim();
+    const bare = stripGenderMarkers(kw.slice(WORD_PREFIX.length)).trim();
     // A bare `word:` is a config typo. Matching NOTHING is the safe reading: as
     // a positive it simply contributes no match, while the alternative — an
     // empty pattern matching everything — would veto an entire scan from one
@@ -89,7 +89,7 @@ function compilePrefixedKeyword(kw) {
     return (lower) => re.test(stripGenderMarkers(lower));
   }
   if (kw.startsWith(STEM_PREFIX)) {
-    const bare = kw.slice(STEM_PREFIX.length).trim();
+    const bare = stripGenderMarkers(kw.slice(STEM_PREFIX.length)).trim();
     // Same reading as a bare `word:`: a stray prefix with nothing after it is a
     // typo, and matching nothing is the safe half of that trade.
     if (!bare) return () => false;
@@ -141,8 +141,10 @@ export function foldTitle(s) {
  */
 export function stripGenderMarkers(s) {
   // Both singular and plural inclusive markers: "Chargé·e" / "Chargé·es" and
-  // "Chargé(e)" / "Chargé(e)s" collapse to the plain stem.
-  return s.replace(/\u00b7e?s?\b/g, '').replace(/\(e\)s?/g, '');
+  // "Chargé(e)" / "Chargé(e)s" collapse to the plain stem. The gender letter is
+  // required after the interpunct so unrelated separators (e.g. "Engineering·Sales")
+  // are left intact.
+  return s.replace(/\u00b7es?\b/g, '').replace(/\(e\)s?/g, '');
 }
 
 /**

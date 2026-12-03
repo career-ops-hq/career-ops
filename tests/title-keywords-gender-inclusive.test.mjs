@@ -90,6 +90,24 @@ try {
   } else {
     fail('marker-only "(e)" must not reject unrelated titles');
   }
+
+  // Unrelated interpunct separators must be left intact (review round 3):
+  // "Engineering·Sales" must keep matching the negative "word:sales".
+  const salesNeg = mod.buildTitleFilter({ negative: ['word:sales'] });
+  if (salesNeg('Engineering·Sales') === false) {
+    pass('interpunct separator "Engineering·Sales" keeps the boundary matcher working');
+  } else {
+    fail('"Engineering·Sales" must still be rejected by negative word:sales');
+  }
+
+  // Prefixed content-filter keywords also strip gender markers (review round 3):
+  // word:chargé(e) should match the stripped description "charge".
+  const contentFilter = mod.buildTitleFilter({ positive: ['word:chargé(e)'] });
+  if (contentFilter('Chargé(e) de projet')) {
+    pass('word: prefixed keyword strips the marker and matches');
+  } else {
+    fail('word:chargé(e) must match "Chargé(e) de projet"');
+  }
 } catch (e) {
   fail(`gender-inclusive tests crashed: ${e?.stack || e}`);
 }
