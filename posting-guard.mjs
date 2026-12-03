@@ -255,11 +255,19 @@ const NEGATIVE_FAR_RE = /^-\d{3,}(?:\.\d+)?(?:px|pt|em|rem|vw|vh)$/;
 const NEGATIVE_VERY_FAR_RE = /^-\d{4,}(?:\.\d+)?(?:px|pt|em|rem|vw|vh)$/;
 const ZERO_ARG_RE = /^[+-]?(?:0+\.?0*|\.0+)%?$/;
 // scale(0), scale(0, 1), scale(1, 0), scale3d(0, 1, 1), scaleX(0), scaleY(0):
-// a zero on any axis collapses the box, so its text is not drawn.
+// a zero on the X or Y axis collapses the box, so its text is not drawn. The Z
+// axis is ignored (a flat element does not change when only z is scaled), and a
+// call with the wrong number of arguments is an invalid declaration the browser
+// drops, so it is not read as hidden.
+const SCALE_ARITY = { '': [1, 2], '3d': [3, 3], x: [1, 1], y: [1, 1], z: [1, 1] };
 function scaledToZero(transform) {
   for (const m of transform.matchAll(/\bscale(3d|x|y|z)?\(([^)]*)\)/g)) {
-    if (m[1] === 'z') continue;
-    if (m[2].split(',').some((arg) => ZERO_ARG_RE.test(arg.trim()))) return true;
+    const kind = m[1] ?? '';
+    const args = m[2].split(',').map((a) => a.trim());
+    const [min, max] = SCALE_ARITY[kind];
+    if (args.length < min || args.length > max || args.some((a) => a === '')) continue;
+    const flat = kind === '3d' ? args.slice(0, 2) : kind === 'z' ? [] : args;
+    if (flat.some((arg) => ZERO_ARG_RE.test(arg))) return true;
   }
   return false;
 }
@@ -420,6 +428,19 @@ function mixedScriptWords(text) {
 // Cleaning
 // ---------------------------------------------------------------------------
 
+// The same invisible-character cleanup scanText applies to visible text, for
+// scoring tiny-font text without adding any of it to the cleaned posting.
+function stripInvisibleForScoring(text) {
+  return [...text].map((ch) => {
+    const code = ch.codePointAt(0);
+    if (TAG_CHARS.includes(ch)) return ' ';
+    if (ZERO_WIDTH.includes(ch) || BIDI_TAMPER.includes(ch) || BIDI.includes(ch) || BOM === ch) return '';
+    if (FORMAT.includes(ch)) return ch === '\u00AD' ? '' : ' ';
+    if (FORMAT_DROPPED.includes(ch) || isHiddenAstral(code)) return '';
+    return ch;
+  }).join('');
+}
+
 function scanText(text, findings) {
   // Flag emoji are the one legitimate use of tag characters: park them before
   // the invisible-character pass and restore them afterwards, so a real
@@ -496,7 +517,7 @@ function scanText(text, findings) {
   scoreLines(clean, null);
   // Text hidden only by a tiny font-size (0 to 1px) is scored too; other hidden
   // blocks (display:none and the like) stay context only.
-  for (const t of findings.tinyText ?? []) scoreLines(t.replace(/[\u200B-\u200F\u2060\uFEFF]/g, ''), 'font-size');
+  for (const t of findings.tinyText ?? []) scoreLines(stripInvisibleForScoring(t), 'font-size');
 
   // 3. mixed-script look-alike words
   const mixed_script = mixedScriptWords(clean);
@@ -588,6 +609,11 @@ function cleanHtml(markup, findings) {
   const tokens = splitHtmlTags(markup);
   let visible = '';
   const stack = []; // { tag, hidden }
+  // Tiny-font text is gathered per hidden block, so a phrase split by inline tags
+  // ("ignore <b>previous</b> instructions") is scored whole; block ends and <br>
+  // start a new line, the way they do in the visible text.
+  const tiny = { buf: '' };
+  const flushTiny = () => { if (tiny.buf.trim()) findings.tinyText.push(tiny.buf); tiny.buf = ''; };
   const tagRe = /^<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9-]*)([\s\S]*)>$/;
 
   for (const token of tokens) {
@@ -598,7 +624,7 @@ function cleanHtml(markup, findings) {
         attachContent(token);
         // Tiny-font text is still readable by a model that is fed the page, so
         // it is scored for instructions (never added to the cleaned posting).
-        if (stack.some((e) => e.hidden === 'font-size:0')) findings.tinyText.push(decodeEntities(token));
+        if (stack.some((e) => e.hidden === 'font-size:0')) tiny.buf += decodeEntities(token);
       }
       else visible += token;
       continue;
@@ -612,7 +638,7 @@ function cleanHtml(markup, findings) {
       if (hide) {
         findings.hidden_blocks.push({ tag, reason: hide, excerpt: `<${tag} ${rawAttrs.trim().slice(0, 118)}` });
       }
-      if (tag === 'br') visible += '\n';
+      if (tag === 'br') { visible += '\n'; if (stack.some((e) => e.hidden === 'font-size:0')) tiny.buf += '\n'; }
       continue;
     }
     if (!closing) {
@@ -623,12 +649,15 @@ function cleanHtml(markup, findings) {
       }
     } else {
       const block = BLOCK_TAGS.has(tag);
+      if (block && stack.some((e) => e.hidden === 'font-size:0')) tiny.buf += '\n';
       for (let i = stack.length - 1; i >= 0; i--) {
         if (stack[i].tag === tag) { stack.length = i; break; }
       }
+      if (!stack.some((e) => e.hidden === 'font-size:0')) flushTiny();
       if (block) visible += '\n';
     }
   }
+  flushTiny();
 
   // hidden-only URLs
   for (const u of collectedHidden.text.matchAll(/https?:\/\/[^\s<>"')\]]+/g)) {
