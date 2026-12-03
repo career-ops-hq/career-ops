@@ -344,6 +344,10 @@ const NO_HOURS = [
   'To apply for this shift, visit us 3pm-11pm.',
   // Unclear whether the range is the shift or the window, so it stays empty.
   'Apply for the shift, 7am-3pm',
+  'No shifts run 3pm-11pm, apply online.',
+  'No shifts run from 3pm-11pm.',
+  'No 3pm-11pm shift, apply online.',
+  'The shift is not 3pm-11pm, apply online.',
 ];
 const HOURS = [
   ['Shift: 7a-3:30p, on-call every other weekend', 'day', '07:00', '15:30'],
@@ -361,6 +365,9 @@ const HOURS = [
   ['On-call shift 3pm-11pm, apply today', 'evening', '15:00', '23:00'],
   ['Shift is 7am-3pm, apply online.', 'day', '07:00', '15:00'],
   ['Your shift is from 7am-3pm, call with any problem.', 'day', '07:00', '15:00'],
+  ['The weekday shift runs 7am-3pm, apply online.', 'day', '07:00', '15:00'],
+  ['No weekend shifts 7am-3pm', 'day', '07:00', '15:00'],
+  ['No rotating shift, 7am-3pm schedule', 'day', '07:00', '15:00'],
   ['Work hours: 9am-5pm', 'day', '09:00', '17:00'],
   ['Hours: 07:00-15:30', 'day', '07:00', '15:30'],
 ];
