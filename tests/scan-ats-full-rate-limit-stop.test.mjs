@@ -15,21 +15,17 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const CHECKPOINT_REL = join('data', 'cache', 'ats-full-checkpoint.json');
 
-function runThrottledSweep(status) {
+function runSweep({ preloadBody, companies = 30, args = [] }) {
   const dir = mkdtempSync(join(tmpdir(), 'career-ops-rate-limit-stop-'));
   writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - engineer\n', 'utf8');
   mkdirSync(join(dir, 'data', 'cache', 'ats-companies'), { recursive: true });
   writeFileSync(
     join(dir, 'data', 'cache', 'ats-companies', 'greenhouse.json'),
-    JSON.stringify(Array.from({ length: 30 }, (_, i) => `throttled-co-${i}`)),
+    JSON.stringify(companies),
     'utf8',
   );
   const preload = join(dir, 'preload.mjs');
-  writeFileSync(preload, `globalThis.fetch = async () => new Response('{}', {
-  status: ${status},
-  headers: { 'content-type': 'application/json' },
-});
-`, 'utf8');
+  writeFileSync(preload, preloadBody, 'utf8');
   const env = {
     ...process.env,
     CAREER_OPS_ROOT: dir,
@@ -46,7 +42,7 @@ function runThrottledSweep(status) {
   const result = spawnSync(process.execPath, [
     '--import', pathToFileURL(preload).href,
     join(ROOT, 'scan-ats-full.mjs'),
-    '--ats', 'greenhouse', '--json',
+    '--ats', 'greenhouse', '--json', ...args,
   ], { cwd: ROOT, env, encoding: 'utf8', timeout: 30_000 });
   return {
     result,
@@ -56,9 +52,18 @@ function runThrottledSweep(status) {
   };
 }
 
+function throttledPreload(status) {
+  return `globalThis.fetch = async () => new Response('{}', {
+  status: ${status},
+  headers: { 'content-type': 'application/json' },
+});
+`;
+}
+
 for (const status of [429, 403]) {
   test(`sustained HTTP ${status} stops Greenhouse and writes a resume checkpoint`, () => {
-    const { result, checkpointPath, readCheckpoint, cleanup } = runThrottledSweep(status);
+    const companies = Array.from({ length: 30 }, (_, i) => `throttled-co-${i}`);
+    const { result, checkpointPath, readCheckpoint, cleanup } = runSweep({ preloadBody: throttledPreload(status), companies });
     try {
       assert.equal(result.status, 0, result.stderr);
       const summary = JSON.parse(result.stdout);
@@ -76,3 +81,64 @@ for (const status of [429, 403]) {
     }
   });
 }
+
+test('a successful listing that cannot match resets the sustained-throttle run', () => {
+  const companies = Array.from({ length: 12 }, (_, i) => (
+    i % 3 === 2 ? `ok-co-${i}` : `fail-co-${i}`
+  ));
+  const preloadBody = `const json = (body, status = 200) => new Response(JSON.stringify(body), {
+  status,
+  headers: { 'content-type': 'application/json' },
+});
+globalThis.fetch = async (url) => {
+  const slug = String(url).match(/boards\\/([^/]+)\\/jobs/)?.[1] || '';
+  if (slug.startsWith('ok-co-')) {
+    return json({ jobs: [{ title: 'Sales Lead', absolute_url: 'https://example.com/sales', first_published: new Date().toISOString() }] });
+  }
+  return json({}, 429);
+};
+`;
+  const { result, cleanup } = runSweep({ preloadBody, companies });
+  try {
+    assert.equal(result.status, 0, result.stderr);
+    const summary = JSON.parse(result.stdout);
+    assert.equal(summary.stoppedByOutage, false, JSON.stringify(summary));
+    assert.equal(summary.companiesScanned, 12, JSON.stringify(summary));
+    assert.equal(summary.rateLimitedBoards, 8, JSON.stringify(summary));
+  } finally {
+    cleanup();
+  }
+});
+
+test('a stopped directory sweep does not continue into VC seed scanning', () => {
+  const companies = Array.from({ length: 30 }, (_, i) => `throttled-co-${i}`);
+  const { result, cleanup } = runSweep({ preloadBody: throttledPreload(429), companies, args: ['--seeds', 'yc'] });
+  try {
+    assert.equal(result.status, 0, result.stderr);
+    const summary = JSON.parse(result.stdout);
+    assert.equal(summary.stoppedByOutage, true, JSON.stringify(summary));
+    assert.doesNotMatch(result.stderr, /Y Combinator Portfolio/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('VC seed scanning still runs after a normally completed directory sweep', () => {
+  const companies = Array.from({ length: 3 }, (_, i) => `ok-co-${i}`);
+  const preloadBody = `const json = (body, status = 200) => new Response(JSON.stringify(body), {
+  status,
+  headers: { 'content-type': 'application/json' },
+});
+globalThis.fetch = async (url) => {
+  const href = String(url);
+  if (href.includes('api.ycombinator.com')) return json({ companies: [], page: 1, totalPages: 1 });
+  return json({ jobs: [{ title: 'Sales Lead', absolute_url: 'https://example.com/sales', first_published: new Date().toISOString() }] });
+};
+`;
+  const { result, cleanup } = runSweep({ preloadBody, companies, args: ['--seeds', 'yc'] });
+  try {
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /Y Combinator Portfolio/);
+  } finally {
+    cleanup();
+  }});

@@ -2441,6 +2441,7 @@ async function main() {
             if (!listingMayMatch(listing, { cutoff, titleFilter, companySlug: entry.name })) {
               if (!opts.includeUndated) droppedNoDate += undatedInListing(listing, cutoff);
               recordBoardResult(deadBoards, name, deadBoard, 200);
+              consecutive429 = 0;
               consecutiveResolverFailures = 0;
               return;
             }
@@ -2675,20 +2676,22 @@ async function main() {
   }
 
   // ── VC portfolio seed sources (--seeds flag) ───────────────────────
-  for (const seedId of opts.seeds) {
-    const seedSource = SEED_SOURCES[seedId];
-    log(`\n🌱 ${seedSource.label} (${seedId}-seed) — fetching portfolio...`);
-    const before = newOffers.length;
-    const result = await runSeedScan(seedId, opts, ctx, seenUrls, seedSource.label, idCaches, newOffers, liveSeedCounters);
-    if (result && result.offers) {
-      totalCompaniesScanned += result.total || 0;
-      totalErrors += result.errors || 0;
-      totalRateLimitedBoards += result.rateLimitedBoards || 0;
-      liveSeedCounters.companiesScanned = 0;
-      liveSeedCounters.errors = 0;
-      liveSeedCounters.rateLimitedBoards = 0;
-      const found = result.offers.length - before;
-      log(`  done — ${result.total} companies probed, ${found} matches (${result.errors} errors, ${result.noBoard} with no board found)`);
+  if (!stoppedByOutage) {
+    for (const seedId of opts.seeds) {
+      const seedSource = SEED_SOURCES[seedId];
+      log(`\n🌱 ${seedSource.label} (${seedId}-seed) — fetching portfolio...`);
+      const before = newOffers.length;
+      const result = await runSeedScan(seedId, opts, ctx, seenUrls, seedSource.label, idCaches, newOffers, liveSeedCounters);
+      if (result && result.offers) {
+        totalCompaniesScanned += result.total || 0;
+        totalErrors += result.errors || 0;
+        totalRateLimitedBoards += result.rateLimitedBoards || 0;
+        liveSeedCounters.companiesScanned = 0;
+        liveSeedCounters.errors = 0;
+        liveSeedCounters.rateLimitedBoards = 0;
+        const found = result.offers.length - before;
+        log(`  done — ${result.total} companies probed, ${found} matches (${result.errors} errors, ${result.noBoard} with no board found)`);
+      }
     }
   }
   // The history and VC seed passes run after every directory source has
