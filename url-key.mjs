@@ -49,6 +49,7 @@ import { resolveHimalayasPosting } from './himalayas-posting.mjs';
 const TRACKING_PARAMS = [
   /^utm_/i, /^gh_src$/i, /^fbclid$/i, /^gclid$/i,
   /^mc_cid$/i, /^mc_eid$/i, /^igshid$/i, /^_hsenc$/i, /^_hsmi$/i, /^trk$/i, /^trackingid$/i,
+  /^msclkid$/i, /^gbraid$/i, /^wbraid$/i, /^yclid$/i, /^ttclid$/i, /^twclid$/i, /^li_fat_id$/i, /^mkt_tok$/i,
 ];
 
 // Multi-employer job boards that re-list requisitions hosted elsewhere. One
@@ -856,6 +857,15 @@ export function canonicalJobKey(raw) {
   // query id (a Microsoft `/careers/job/{pid}?gh_jid=…` link is the pid's
   // posting, not a Greenhouse one).
   canonicalizeKnownPostingUrl(u);
+
+  const google = googleCareersJobId(u.href);
+  if (google) return `google-careers:${google}`;
+
+  if (/\.icims\.com$/.test(u.hostname)) {
+    for (const key of [...u.searchParams.keys()]) {
+      if (/^(?:in_iframe|mobile|width|height|bga|wga|needsRedirect|jan1offset|jun1offset|hashed)$/i.test(key)) u.searchParams.delete(key);
+    }
+  }
 
   const indeed = indeedJobId(u);
   if (indeed) return `indeed.com:${indeed}`;
