@@ -93,6 +93,11 @@ test('an irregular plural occupation enumerates with engineers', () => {
   assert.equal(scoreDomain('Notary and Engineers').score, 1);
 });
 
+test('a hyphenated or double-spaced occupation enumerates with engineers', () => {
+  assert.equal(scoreDomain('HVAC-Technician and Engineers').score, 1);
+  assert.equal(scoreDomain('HVAC  Technician and Engineers').score, 1);
+});
+
 // A leadership word anywhere in an SRE title keeps it off the engineer tier,
 // including the explicit occupation spelling ("SRE Engineer Manager").
 test('an SRE engineer management title is not the engineer role', () => {
