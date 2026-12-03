@@ -1,0 +1,32 @@
+/**
+ * tests/detect-reposts-title-symbols.test.mjs
+ *
+ * titleIdentityKey dropped every non-alphanumeric character, so "C++ Developer",
+ * "C# Developer" and "C Developer" were one title and two openings for
+ * different languages were reported as a repost.
+ */
+import { detectReposts, titleIdentityKey } from '../detect-reposts.mjs';
+import { pass, fail } from './helpers.mjs';
+
+console.log('\ndetect-reposts.mjs — language names in titles');
+
+const ok = (label, cond) => (cond ? pass(label) : fail(label));
+const row = (url, dateStr, title) =>
+  ({ url, date: new Date(`${dateStr}T00:00:00Z`), dateStr, title, company: 'Acme', status: 'added' });
+
+const keys = ['C++ Developer', 'C# Developer', 'C Developer', 'F# Developer'].map(titleIdentityKey);
+ok('C++, C#, C and F# titles have distinct keys', new Set(keys).size === 4);
+ok('spacing and case do not change the key', titleIdentityKey('c++  developer') === titleIdentityKey('C++ Developer'));
+ok('word order still does not matter', titleIdentityKey('Developer C#') === titleIdentityKey('C# Developer'));
+ok('plain titles are unchanged', titleIdentityKey('Senior Engineer') === 'engineer senior');
+
+const clusters = detectReposts([
+  row('https://acme.com/jobs/1', '2026-01-01', 'C++ Developer'),
+  row('https://acme.com/jobs/2', '2026-02-01', 'C# Developer'),
+]);
+ok('different languages are not a repost', clusters.length === 0);
+const same = detectReposts([
+  row('https://acme.com/jobs/1', '2026-01-01', 'C++ Developer'),
+  row('https://acme.com/jobs/2', '2026-02-01', 'C++ Developer'),
+]);
+ok('same language still clusters', same.length === 1);
