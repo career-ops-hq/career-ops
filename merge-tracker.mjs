@@ -2110,7 +2110,7 @@ export async function mergeTracker(options = {}) {
       // must run before the dedup below reads addition.url — deriving it afterwards
       // would populate the column while leaving Pass 0 nothing to match on, which is
       // the original bug with extra steps.
-      if (!addition.url) addition.url = resolveReportUrl(addition.report).url;
+      addition.url = postingUrl(addition);
 
       // Check for duplicate by:
       // 0. Exact normalized posting URL (deterministic, authoritative)

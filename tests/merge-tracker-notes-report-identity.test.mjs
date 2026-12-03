@@ -380,3 +380,25 @@ for (const samePosting of [true, false]) {
     assert.deepEqual(f.reportImages(), images);
   });
 }
+
+for (const explicitUrl of ['', SECOND]) {
+  test(`an incoming Notes report supplies the posting URL ${explicitUrl ? 'only when not overridden' : 'on a tracker without URL or Report columns'}`, async t => {
+    const f = await existing(t, { url: FIRST, official: '' }, { urlColumn: false });
+    const prior = f.rows()[0];
+    const file = f.add({ num: '102', url: FIRST, official: '', score: '4.0/5' });
+    const pending = flatFiles(f.additions).find(name => name.endsWith('.tsv'));
+    const path = join(f.additions, pending);
+    const [header, line] = readFileSync(path, 'utf8').trimEnd().split('\n');
+    const names = header.split('\t'), cells = line.split('\t');
+    cells[names.indexOf('report')] = '—';
+    cells[names.indexOf('notes')] = `Report: [102](../reports/${file}).`;
+    cells[names.indexOf('url')] = explicitUrl;
+    writeFileSync(path, header + '\n' + cells.join('\t') + '\n');
+    const images = f.reportImages();
+    assert.equal(await f.merge(), 0);
+    assert.equal(f.rows().length, explicitUrl ? 2 : 1);
+    assert.equal(f.rows().includes(prior), Boolean(explicitUrl));
+    assert.ok(f.rows().some(row => f.cell(row, 'Score') === '4.0/5'));
+    assert.deepEqual(f.reportImages(), images);
+  });
+}
