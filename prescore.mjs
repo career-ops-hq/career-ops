@@ -179,7 +179,22 @@ const TITLE_ALIASES = Object.freeze([
   ['full stack', 'fullstack'],
   ['dev ops', 'devops'],
   ['swe', 'software engineer'],
-]);
+  // Abbreviated level and role words. Without these "Sr. Software Engineer"
+  // does not match a target of "Senior Software Engineer", and "sr", "jr" and
+  // "mgr" count as shared content tokens between unrelated titles.
+  ['sr', 'senior'],
+  ['snr', 'senior'],
+  ['jr', 'junior'],
+  ['jnr', 'junior'],
+  ['mgr', 'manager'],
+  ['eng', 'engineer'],
+  ['full time', 'fulltime'],
+  ['part time', 'parttime'],
+])
+
+// Level markers ("Engineer II", "Analyst III") say how senior a role is, not
+// what it is. Two unrelated titles that both end in "II" share no occupation.
+const LEVEL_NUMERALS = new Set(['ii', 'iii']);
 
 /**
  * Function words that survive `ROLE_STOPWORDS` because they are not job
@@ -238,7 +253,7 @@ export function normalizeRoleTitle(title) {
 
   const tokens = text
     .split(' ')
-    .filter((w) => w.length >= 2 && !ROLE_STOPWORDS.has(w) && !FUNCTION_WORDS.has(w));
+    .filter((w) => w.length >= 2 && !ROLE_STOPWORDS.has(w) && !FUNCTION_WORDS.has(w) && !LEVEL_NUMERALS.has(w));
 
   return { text: ` ${text} `, tokens };
 }
