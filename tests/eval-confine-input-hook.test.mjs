@@ -47,7 +47,8 @@ try {
     'a Windows drive path reaches the path check on Windows and is refused as shell syntax elsewhere');
   // Git Bash drops an unquoted backslash: `.\./.\./x` resolves inside the sandbox on Windows but runs as `../../x`.
   check(shellSyntax('node company-history.mjs --input .\\./.\\./outside/company.json', 'win32')
-    && shellSyntax('node company-history.mjs --input C:\\sandbox\\company.json', 'win32'),
+    && shellSyntax('node company-history.mjs --input C:\\sandbox\\company.json', 'win32')
+    && shellSyntax('node company-history.mjs --in\\put ../outside/company.json', 'win32'),
   'a backslash is refused on Windows too, since the shell would rewrite the path');
 
   for (const cmd of [
