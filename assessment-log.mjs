@@ -271,7 +271,8 @@ export function formatInZone(iso, tz) {
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} ${parts.timeZoneName}`;
 }
 
-const takeHomeKey = (r) => [r.company, r.reportNum ?? '', r.subject].join('\u0000').toLowerCase();
+// Report 042 and report 42 are the same report, so padding is not part of the key.
+const takeHomeKey = (r) => [r.company, String(r.reportNum ?? '').replace(/^0+(?=\d+$)/, ''), r.subject].join('\u0000').toLowerCase();
 
 // Fold append-only rows into one current record per assignment
 // (company + report# + subject); a later non-empty value overrides an earlier one.
