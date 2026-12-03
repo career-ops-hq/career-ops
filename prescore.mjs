@@ -766,7 +766,7 @@ export const NON_SOFTWARE_TITLE_TERMS = Object.freeze([
  * Entry Clerk", "Security Guard"), and letting them bypass the denylist would
  * hand the sales and guard postings a free pass past it.
  */
-const TECH_ROLE_RE = /\b(?:engineer|engineering|developer|programmer|architect|scientist|devops|sre|sdet|mlops)\b/i;
+const TECH_ROLE_RE = /\b(?:(?:engineer|developer|programmer|architect|scientist)s?|engineering|devops|sre|sdet|mlops)\b/i;
 
 /**
  * Classify the posting as software-adjacent or clearly not, from the title.
@@ -787,7 +787,7 @@ export function scoreDomain(title) {
   }
   const { text } = normalizeRoleTitle(title);
   for (const term of NON_SOFTWARE_TITLE_TERMS) {
-    if (text.includes(` ${term} `)) {
+    if (text.includes(` ${term} `) || text.includes(` ${term}s `)) {
       return {
         score: 1,
         evidence: `title names a non-software occupation ("${term}")`,
@@ -1468,12 +1468,16 @@ export function parsePriorityOverrides(briefText) {
     if (PRIORITY_HEADING_RE.test(line)) { inSection = true; continue; }
     if (inSection && /^\s*#{1,6}\s/.test(line)) break;
     if (!inSection) continue;
-    const bullet = /^\s*[-*•]\s*(.+?)\s*$/.exec(line);
+    // "-", "*", "+", "•" and numbered ("1." / "1)") bullets all start an entry.
+    const bullet = /^\s*(?:[-*+•]\s*|\d{1,3}[.)]\s+)(.+?)\s*$/.exec(line);
     if (!bullet) continue;
     // A placeholder the user never filled in.
     if (bullet[1].includes('{')) continue;
-    const company = bullet[1].split(/\s+[—–-]\s+/)[0].trim();
-    if (company) out.push(company);
+    // The reason follows a spaced dash, X or a colon ("Acme: warm intro"). A plain hyphen inside a name
+    // ("Ex-Corp") is not a separator.
+    const company = bullet[1].split(/\s+[—–-]\s+|\s*—\s*|:\s+/)[0].trim();
+    // A horizontal rule ("---") is not a company.
+    if (company && /[\p{L}\p{N}]/u.test(company)) out.push(company);
   }
   return out;
 }
