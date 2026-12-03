@@ -2055,10 +2055,11 @@ const BACKUP_BRANCH_RETENTION = 3;
  */
 export function pruneOldBackupBranches(ctx = {}, keep = BACKUP_BRANCH_RETENTION) {
   const runGit = ctx.git || git;
-  const backups = runGit('for-each-ref', '--format=%(refname:lstrip=2)%09%(worktreepath)', 'refs/heads/backup-pre-update-*')
+  const backups = runGit('for-each-ref', '--sort=-committerdate', '--format=%(refname:lstrip=2)%09%(worktreepath)', 'refs/heads/backup-pre-update-*')
     .split('\n')
     .map((line) => line.split('\t'))
     .filter(([name]) => BACKUP_BRANCH_RE.test(name));
+  // A stable sort, so equal timestamps keep the order rollback() lists them in.
   backups.sort(([a], [b]) => backupTimestamp(b) - backupTimestamp(a));
   const rollbackTarget = rollbackBackupBranch(backups.map(([name]) => name).join('\n'), runGit);
   const deleted = [];

@@ -8,6 +8,7 @@
  * a target-only file replaced by a directory.
  */
 
+import { execFileSync } from 'node:child_process';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -292,6 +293,23 @@ function rejectedBy(fn) {
       hasBranch(backups[5]) && hasBranch(backups[3]) && !hasBranch(backups[4]),
       'retention never drops the newest backup or the one rollback would restore',
       'retention removed the newest backup or the newest paired one',
+    );
+
+    // Same stamp: the commit date decides, and here it runs against the name order.
+    const tied = ['1.0.0', '2.0.0', '3.0.0', '4.0.0'].map((version) => name(9, version));
+    tied.forEach((branch, i) => {
+      const date = `2026-09-09T12:00:0${i}Z`;
+      const tip = execFileSync('git', ['commit-tree', `${commit}^{tree}`, '-m', 'backup'], {
+        cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date },
+      }).trim();
+      g('branch', branch, tip);
+      g('update-ref', targetRefForBackup(branch), tip);
+    });
+    pruneOldBackupBranches(ctx);
+    check(
+      JSON.stringify(tied.map(hasBranch)) === JSON.stringify([false, true, true, true]),
+      'backups with the same stamp are kept in the order rollback lists them',
+      `wrong same-stamp backups kept: ${JSON.stringify(tied.map(hasBranch))}`,
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
