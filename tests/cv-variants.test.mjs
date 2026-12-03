@@ -1041,3 +1041,11 @@ test('a reordered bullet keeps a figure that repeats in another bullet, a moved 
   const moved = attributionProblems(...variantOf('Cut US latency 30% and EU costs 30%', 'Cut US costs 30%'));
   assert.deepEqual(moved.map((x) => x.type), ['metric']);
 });
+
+test('a repeated figure in separate bullets keeps only the outcome each one measured (#6792)', () => {
+  for (const [acme, v] of [
+    ['Cut US latency 30%\n- Cut EU costs 30%', 'Cut US costs 30%'],
+    ['Cut EU costs 30%\n- Cut US latency 30%', 'Cut EU latency 30%'],
+  ]) assert.deepEqual(attributionProblems(...variantOf(acme, v)).map((x) => x.type), ['metric'], v);
+  assert.deepEqual(attributionProblems(...variantOf('Cut US latency 30%\n- Cut EU costs 30%', 'Cut EU costs 30%\n- Cut US latency 30%')), []);
+});
