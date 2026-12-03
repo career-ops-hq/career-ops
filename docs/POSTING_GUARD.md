@@ -41,7 +41,8 @@ written, when either flag is missing its path, or when `--out` names the `--in` 
 The ⚠ verdict fires only on signals that indicate **targeting** — instruction-shaped lines, tampering
 characters, tag characters, mixed-script words. Hidden blocks and hidden-only URLs are reported as
 context: navigation chrome is hidden on nearly every real page, and a guard that cries wolf gets turned
-off. The England/Scotland/Wales flag emoji — the one legitimate use of tag characters — is matched in
+off. The exception is text hidden by a tiny font-size (0 to 1px): it is still scored for
+instruction-shaped lines, because a model fed the page can read it. The England/Scotland/Wales flag emoji — the one legitimate use of tag characters — is matched in
 full and preserved.
 
 ## Where it fits
