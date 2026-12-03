@@ -154,6 +154,21 @@ test('an entry whose fields are not strings is reported by file, never thrown on
   assert.ok(p.some((x) => /^y\.json: name must start with/.test(x)), JSON.stringify(p));
 });
 
+test('an id that is another entry\'s name is reported, whichever file comes first', () => {
+  const x = good({ id: 'x', name: 'career-ops-template-x', repo: 'https://github.com/a/career-ops-template-x' });
+  const y = good({ id: 'career-ops-template-x', name: 'career-ops-template-career-ops-template-x', repo: 'https://github.com/a/career-ops-template-career-ops-template-x' });
+  const p = validateRegistry(root({ 'x.json': x, 'career-ops-template-x.json': y }));
+  assert.ok(p.some((q) => /career-ops-template-x[^\n]*both an id and a name/.test(q)), JSON.stringify(p));
+});
+
+test('loadRegistry with an idRe drops a file whose name is not <id>.json', () => {
+  const r = root({ 'wrong.json': good(), 'reactive.json': good({ id: 'ok', name: 'career-ops-template-ok', repo: 'https://github.com/a/career-ops-template-ok' }) });
+  const { packs, invalid } = loadRegistry(r, { idRe: ID_RE });
+  assert.deepEqual(packs.map((e) => e.id), []);
+  assert.deepEqual(invalid.map((i) => i.file).sort(), ['reactive.json', 'wrong.json']);
+  assert.ok(invalid.every((i) => i.problems.some((q) => /filename must equal/.test(q))), JSON.stringify(invalid));
+});
+
 test('non-JSON files in the directory are ignored', () => {
   assert.deepEqual(validateRegistry(root({ 'README.md': '# notes', 'reactive.json': good() })), []);
 });

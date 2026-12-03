@@ -72,7 +72,12 @@ async function cmdAdd(root, args, { clone, log, lockRoot }) {
   const { positional, flags, sha } = parsed;
   const target = positional[0];
   if (!target || positional.length > 1) { log.error(USAGE); return 2; }
-  const registered = loadRegistry(root, { idRe: ID_RE }).packs.find((p) => p.id === target || p.name === target);
+  const matches = loadRegistry(root, { idRe: ID_RE }).packs.filter((p) => p.id === target || p.name === target);
+  if (matches.length > 1) {
+    log.error(`"${target}" matches more than one registry entry (${matches.map((p) => p.id).join(', ')}); run \`node templates.mjs available\` and add by id.`);
+    return 1;
+  }
+  const registered = matches[0];
   let result;
   if (registered) {
     if (sha) { log.error('--sha applies to an unregistered owner/repo; a registered pack installs at its pinned commit.'); return 2; }

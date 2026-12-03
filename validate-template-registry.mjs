@@ -8,7 +8,7 @@
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadRegistryFiles, validateRegistryEntry } from './lib/templates-registry.mjs';
+import { filenameProblem, loadRegistryFiles, validateRegistryEntry } from './lib/templates-registry.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 
@@ -28,7 +28,8 @@ export function validateRegistry(root) {
   // fields are not trusted to be strings until the shape gate has passed them.
   for (const { file, entry } of loadRegistryFiles(root)) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) { problems.push(`${file}: not a JSON object`); continue; }
-    if (typeof entry.id === 'string' && entry.id && `${entry.id}.json` !== file) problems.push(`${file}: filename must equal "<id>.json" (id is "${entry.id}")`);
+    const fp = filenameProblem(file, entry);
+    if (fp) problems.push(`${file}: ${fp}`);
     for (const er of validateRegistryEntry(entry, { idRe: ID_RE })) problems.push(`${file}: ${er}`);
     if (typeof entry.name === 'string' && entry.name) {
       if (names.has(entry.name)) problems.push(`duplicate name: ${entry.name}`);
@@ -39,6 +40,9 @@ export function validateRegistry(root) {
       ids.add(entry.id);
     }
   }
+  // `add` accepts an id or a name, so a string that is one entry's id and
+  // another's name would name two packs.
+  for (const id of ids) if (names.has(id)) problems.push(`${id}: is both an id and a name in the registry`);
   return problems;
 }
 

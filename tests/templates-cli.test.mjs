@@ -717,3 +717,61 @@ test('add of an unregistered owner/repo needs --sha and --confirm', async () => 
   assert.equal(await runCommand(e.r, 'add', ['someone/career-ops-template-demo2', '--sha', SHA], { clone: e.clone, log: e.log }), 2);
   assert.deepEqual(e.calls, []);
 });
+
+// ---- second round of #5953 review: lock ids, special files, registry identity ----
+test('a lock pack id that is not a valid pack id is rejected, and remove does not act on it', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const record = readLock(r).packs.demo;
+  for (const id of ['..', '../x', 'a/b', 'Demo', '-x', '']) {
+    writeFileSync(join(r, 'templates.lock'), JSON.stringify({ lockfileVersion: 1, packs: { [id]: record } }));
+    assert.throws(() => readLock(r), /templates\.lock[\s\S]*pack id/, JSON.stringify(id));
+    assert.throws(() => installedPacks(r), /templates\.lock/, JSON.stringify(id));
+  }
+  assert.equal(existsSync(join(r, 'templates/demo/cv-template.plain.html')), true, 'the pack files stay');
+});
+
+test('a forced reinstall refuses a pack file replaced by a FIFO instead of blocking on it', (t) => {
+  if (process.platform === 'win32') return t.skip('no FIFOs on Windows');
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const f = join(r, 'templates/demo/cv-template.plain.html');
+  rmSync(f);
+  if (spawnSync('mkfifo', [f]).status !== 0) return t.skip('mkfifo is not available');
+  const next = packDir(manifest({ version: '0.2.0' }));
+  const script = `
+    import { installPack } from ${JSON.stringify(new URL('../lib/templates-install.mjs', import.meta.url).href)};
+    const [root, dir, entry] = process.argv.slice(1);
+    try { installPack(root, { entry: JSON.parse(entry), clone: () => dir, force: true }); console.log('installed'); }
+    catch (err) { console.log('refused: ' + err.message); }`;
+  // A child with a timeout: a read of a FIFO with no writer blocks the whole
+  // process, so nothing in this one could report it.
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script, r, next, JSON.stringify(reg({ version: '0.2.0' }))], { encoding: 'utf-8', timeout: 10_000 });
+  assert.equal(res.error, undefined, `the install blocked: ${res.error}`);
+  assert.match(res.stdout, /refused: .*cv-template\.plain\.html is not a regular file/);
+  assert.equal(lstatSync(f).isFIFO(), true, 'the FIFO is left where it was');
+  assert.equal(readLock(r).packs.demo.version, '0.1.0');
+});
+
+test('a registry file whose name is not <id>.json is skipped, listed by file, and cannot be added', async () => {
+  const e = addEnv();
+  writeFileSync(join(e.r, 'templates-registry', 'wrong.json'), JSON.stringify(reg({ id: 'other', name: 'career-ops-template-other', repo: 'https://github.com/someone/career-ops-template-other' })));
+  assert.equal(await runCommand(e.r, 'available', [], { clone: e.clone, log: e.log }), 0);
+  const text = e.out.join('\n');
+  assert.match(text, /wrong\.json[^\n]*skipped[^\n]*filename must equal/);
+  assert.doesNotMatch(text, /^other\s/m);
+  assert.equal(await runCommand(e.r, 'add', ['other'], { clone: e.clone, log: e.log }), 1);
+  assert.deepEqual(e.calls, []);
+});
+
+test('add refuses a target that is one entry\'s name and another\'s id, and clones nothing', async () => {
+  const e = addEnv();
+  // Pack "x" has the name career-ops-template-x; pack "career-ops-template-x" has that string as its id.
+  const x = reg({ id: 'x', name: 'career-ops-template-x', repo: 'https://github.com/someone/career-ops-template-x' });
+  const y = reg({ id: 'career-ops-template-x', name: 'career-ops-template-career-ops-template-x', repo: 'https://github.com/someone/career-ops-template-career-ops-template-x' });
+  writeFileSync(join(e.r, 'templates-registry', 'x.json'), JSON.stringify(x));
+  writeFileSync(join(e.r, 'templates-registry', 'career-ops-template-x.json'), JSON.stringify(y));
+  assert.equal(await runCommand(e.r, 'add', ['career-ops-template-x'], { clone: e.clone, log: e.log }), 1);
+  assert.match(e.out.join('\n'), /matches more than one registry entry/);
+  assert.deepEqual(e.calls, []);
+});
