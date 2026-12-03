@@ -43,6 +43,16 @@ try {
 
   check(allowed(mainDocUrl, 'document', true), 'the CV document loads in the main frame');
   check(!allowed(mainDocUrl, 'document', false), 'the CV document does not load again inside a frame');
+  {
+    // Chromium upper-cases a Windows drive letter; pathToFileURL keeps `c:`.
+    const lower = 'file:///c:/Users/me/career-ops/.career-ops-web/pdf-tmp/.career-ops-render-x.html';
+    const upper = 'file:///C:/Users/me/career-ops/.career-ops-web/pdf-tmp/.career-ops-render-x.html';
+    const driveScope = { mainDocUrl: lower, baseDir, photoPath: null };
+    check(pdfRequestAllowed({ url: upper, resourceType: 'document', isMainDocument: true }, driveScope),
+      'the CV document loads when Chromium upper-cases the drive letter');
+    check(!pdfRequestAllowed({ url: upper, resourceType: 'document', isMainDocument: false }, driveScope),
+      'a drive-letter variant of the CV document still does not load inside a frame');
+  }
   check(allowed('data:font/woff2;base64,AAAA', 'font'), 'data: assets load (inlined template fonts)');
   check(allowed(url(join(baseDir, 'img', 'logo.png')), 'image'), 'an image under the CV directory loads');
   check(allowed(url(join(baseDir, 'img', 'logo.png')), 'stylesheet') && allowed(url(join(baseDir, 'img', 'logo.png')), 'font'),

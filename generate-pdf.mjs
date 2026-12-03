@@ -2697,10 +2697,19 @@ const LOCAL_ASSET_TYPES = new Set(['image', 'font', 'stylesheet']);
  *   `baseDir` and `photoPath` are real paths (realpathSync).
  * @returns {boolean}
  */
+// Chromium canonicalizes a Windows drive letter in a file: URL to upper case,
+// while pathToFileURL keeps the case it was given. A checkout opened as
+// `c:\...` (VS Code, a service started in a lowercase path) therefore requests
+// `file:///C:/...` for a document we named `file:///c:/...`, and an exact
+// comparison refused the CV page itself (net::ERR_FAILED).
+function canonicalFileUrl(url) {
+  return url.replace(/^file:\/\/\/([a-zA-Z])(:|%3A)/, (_, drive) => `file:///${drive.toUpperCase()}:`);
+}
+
 export function pdfRequestAllowed({ url, resourceType = '', isMainDocument = true }, { mainDocUrl, baseDir, photoPath = null }) {
   if (url.startsWith('data:')) return true;
   if (!url.startsWith('file:')) return false;
-  if (url === mainDocUrl) return isMainDocument;
+  if (canonicalFileUrl(url) === canonicalFileUrl(mainDocUrl)) return isMainDocument;
   if (!LOCAL_ASSET_TYPES.has(resourceType)) return false;
   let real;
   try {
