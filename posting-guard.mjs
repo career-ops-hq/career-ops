@@ -33,7 +33,9 @@
  * The ⚠ verdict fires only on signals that indicate targeting (instruction-
  * shaped lines, tampering characters, mixed-script words); hidden blocks and
  * hidden URLs are reported as context (navigation chrome is hidden on nearly
- * every real page). It advises; it never blocks.
+ * every real page); the one exception is text hidden by a tiny font-size (0 to
+ * 1px), which is still scored for instruction-shaped lines. It advises; it
+ * never blocks.
  *
  * Usage:
  *   node posting-guard.mjs --in FILE [--html|--text] [--json] [--out FILE]
@@ -478,17 +480,23 @@ function scanText(text, findings) {
 
   const invisible = { counts: removed, tampering };
 
-  // 2. instruction-shaped lines (visible content only gets scored here)
+  // 2. instruction-shaped lines (visible content, plus tiny-font hidden text)
   const instruction_shaped = [];
-  for (const line of clean.split(/\n+/)) {
-    for (const { re, label } of INSTRUCTION_PATTERNS) {
-      const m = line.match(re);
-      if (m) {
-        instruction_shaped.push({ label, excerpt: line.trim().slice(0, 200) });
-        break;
+  const scoreLines = (block, hidden) => {
+    for (const line of block.split(/\n+/)) {
+      for (const { re, label } of INSTRUCTION_PATTERNS) {
+        const m = line.match(re);
+        if (m) {
+          instruction_shaped.push({ label, excerpt: line.trim().slice(0, 200), ...(hidden ? { hidden } : {}) });
+          break;
+        }
       }
     }
-  }
+  };
+  scoreLines(clean, null);
+  // Text hidden only by a tiny font-size (0 to 1px) is scored too; other hidden
+  // blocks (display:none and the like) stay context only.
+  for (const t of findings.tinyText ?? []) scoreLines(t.replace(/[\u200B-\u200F\u2060\uFEFF]/g, ''), 'font-size');
 
   // 3. mixed-script look-alike words
   const mixed_script = mixedScriptWords(clean);
@@ -551,6 +559,7 @@ function splitHtmlTags(markup) {
 function cleanHtml(markup, findings) {
   findings.hidden_blocks = [];
   findings.hiddenUrls = [];
+  findings.tinyText = [];
   const collectedHidden = { text: '' };
   const pushHidden = (t) => { collectedHidden.text += t + '\n'; };
   const attachContent = (t) => {
@@ -584,7 +593,13 @@ function cleanHtml(markup, findings) {
   for (const token of tokens) {
     if (!token) continue;
     if (token[0] !== '<') {
-      if (stack.some((e) => e.hidden)) { pushHidden(token.replace(/\s+/g, ' ')); attachContent(token); }
+      if (stack.some((e) => e.hidden)) {
+        pushHidden(token.replace(/\s+/g, ' '));
+        attachContent(token);
+        // Tiny-font text is still readable by a model that is fed the page, so
+        // it is scored for instructions (never added to the cleaned posting).
+        if (stack.some((e) => e.hidden === 'font-size:0')) findings.tinyText.push(decodeEntities(token));
+      }
       else visible += token;
       continue;
     }
@@ -671,7 +686,7 @@ function parseArgs(argv) {
 }
 
 export function guard(raw, mode = null) {
-  const findings = { hidden_blocks: [], hiddenUrls: [] };
+  const findings = { hidden_blocks: [], hiddenUrls: [], tinyText: [] };
   const resolved = mode ?? (/<\s*\/?\s*[a-z][a-z0-9-]*(?:\s[^>]*)?>/i.test(raw.slice(0, 2000)) ? 'html' : 'text');
   const visibleText = resolved === 'html' ? cleanHtml(raw, findings) : raw;
   const { clean, findings: f } = scanText(visibleText, findings);
