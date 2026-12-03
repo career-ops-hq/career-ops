@@ -70,6 +70,7 @@ try {
     title: 'Laravel & Vue Developer',
     company: 'Acme, Inc.',
     location: 'Lakeland, FL',
+    locations: ['Lakeland, FL'],
     url: 'https://larajobs.com/jobs/v3-1-acme-laravel-developer/apply',
     employmentType: 'full_time',
     postedAt: Date.parse('2026-11-25'),
@@ -81,14 +82,18 @@ try {
   const one = (over) => parseLarajobsPage(homePage([ad(over)]))[0];
   const offices = one({ locations: [{ label: 'Berlin, Germany' }, { label: 'Paris, France' }, { label: 'Berlin, Germany' }], workplaces: ['Hybrid'] });
   check(offices.location === 'Berlin, Germany · Paris, France' && offices.workplaceType === 'hybrid', 'joins several offices once each and reads the work model', offices);
+  check(JSON.stringify(offices.locations) === '["Berlin, Germany","Paris, France"]', 'keeps the offices as separate locations, once each', offices.locations);
   const remote = one({ locations: [{ label: 'Germany', kind: 'remote_eligibility' }], workplaces: ['Remote'] });
   check(remote.location === 'Germany · Remote' && remote.workplaceType === 'remote', 'a remote ad says so in its location', remote);
+  check(JSON.stringify(remote.locations) === '["Germany"]', 'the appended "Remote" stays out of locations', remote.locations);
+  const onlyRemote = one({ locations: [{ label: 'Remote' }] });
+  check(onlyRemote.location === 'Remote' && !('locations' in onlyRemote), 'an ad whose only label is "Remote" has no locations', onlyRemote);
   const remoteLabel = one({ locations: [{ label: 'Remote / EMEA' }], workplaces: ['Remote'] });
   check(remoteLabel.location === 'Remote / EMEA', 'a location that already says remote is kept as given', remoteLabel);
   const several = one({ workplaces: ['Hybrid', 'Remote'] });
   check(!('workplaceType' in several), 'an ad open to several work models sets no workplaceType', several);
   const bare = one({ locations: null, workplaces: null, employment: null, postedOn: null });
-  check(bare.location === '' && !('employmentType' in bare) && !('postedAt' in bare), 'tolerates missing location, employment and date', bare);
+  check(bare.location === '' && !('locations' in bare) && !('employmentType' in bare) && !('postedAt' in bare), 'tolerates missing location, employment and date', bare);
 
   // Rows that cannot be used are skipped, one at a time
   const mixed = parseLarajobsPage(homePage([
