@@ -3,6 +3,7 @@
 import { Loader2, Wand2, Asterisk, Paperclip, Sparkles, ArrowUpRight, ShieldCheck, RotateCcw, FileCheck2, AlertTriangle, Terminal, Check, ScanLine, PenLine, CheckCircle2, Info, ExternalLink, MousePointerClick, ArrowLeft, ClipboardCheck } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { NARROW, useMediaQuery } from "@/lib/use-media-query";
 import type { ApplyIssue, DriveStep } from "@/lib/apply/issue";
 import { useApply } from "@/components/apply/apply-provider";
 import { needsLeaveConfirmation, resolveReturnPath } from "@/lib/apply/exit.mjs";
@@ -38,6 +39,7 @@ const STYLE = `
 export function ApplyView() {
   const a = useApply();
   const [input, setInput] = useState("");
+  const narrow = useMediaQuery(NARROW);
 
   if (a.status === "idle" || a.status === "error") {
     return (
@@ -47,7 +49,7 @@ export function ApplyView() {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && a.open(input.trim(), reopenApplyOptions(input.trim(), a))}
-            placeholder="Paste an application form URL (Ashby, Lever, Greenhouse…)"
+            placeholder={narrow ? "Form URL…" : "Paste an application form URL (Ashby, Lever, Greenhouse…)"}
             className="min-w-0 flex-1 bg-transparent py-1.5 text-sm outline-none placeholder:text-faint"
           />
           <button

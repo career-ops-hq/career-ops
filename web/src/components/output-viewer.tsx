@@ -180,6 +180,7 @@ export function OutputViewer() {
 
   return (
     <div className="mx-auto flex h-[calc(calc(100vh/var(--co-z,1))-4rem)] w-full max-w-[1800px] gap-4 p-4 max-sm:h-auto max-sm:flex-col">
+      <h1 className="sr-only">Preparation</h1>
       {showTree && <div className="flex w-72 shrink-0 flex-col gap-3 overflow-y-auto max-sm:max-h-[calc(45dvh/var(--co-z,1))] max-sm:w-full"><div className="rounded border border-border bg-surface/30 p-2">
         {sorted(tree).map((n) => <Row key={n.path} n={n} depth={0} sel={sel} onSel={setSel} />)}
         {!files.length && <p className="p-2 text-sm text-muted">No files in output/ or interview-prep/.</p>}

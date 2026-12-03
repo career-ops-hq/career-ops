@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { X, Ban, Clock, MapPin, ChevronDown, SlidersHorizontal } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { NARROW, useMediaQuery } from "@/lib/use-media-query";
 import { ATS_LABEL, ATS_SOURCES, cleanChips, type AtsSource, type ExploreFilters } from "@/lib/explore";
 import { commitsOnPaste, commitsOnType, splitChipText } from "@/lib/chip-text.mjs";
 
@@ -132,6 +133,7 @@ export function FilterBuilder({
 }) {
   const employer = filters.preset === CHINA_PRESET;
   const [advanced, setAdvanced] = useState(false);
+  const narrow = useMediaQuery(NARROW);
   const set = (patch: Partial<ExploreFilters>) => onChange({ ...filters, ...patch });
   const toggleAts = (a: AtsSource) => {
     const has = filters.ats.includes(a);
@@ -180,7 +182,7 @@ export function FilterBuilder({
         <KeywordField
           values={filters.allow}
           tone="inc"
-          placeholder='Toronto, "Portland, OR", Remote…'
+          placeholder={narrow ? "Toronto, Remote…" : 'Toronto, "Portland, OR", Remote…'}
           ariaLabel="City or location"
           describedBy={QUOTE_HINT_CITY}
           onChange={(v) => set({ allow: v })}

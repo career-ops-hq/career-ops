@@ -15,6 +15,7 @@ import {
   Zap,
 } from "lucide-react";
 import { pageFrameWidthClass } from "@/components/page-frame";
+import { NARROW, useMediaQuery } from "@/lib/use-media-query";
 import { scanSuccessLabel } from "@/lib/scan-success.mjs";
 import { EMPTY_SCHEDULES_HINT, SCHEDULED_SCANS_INTRO } from "@/lib/schedule-label.mjs";
 import { CreateJobModal } from "./scheduled-scans/create-job-modal";
@@ -54,6 +55,7 @@ export function ScheduledJobsView() {
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
   const [filterTab, setFilterTab] = useState<"all" | "active" | "paused">("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const narrow = useMediaQuery(NARROW);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
   const [editingJob, setEditingJob] = useState<ScheduledJob | null>(null);
@@ -294,7 +296,7 @@ export function ScheduledJobsView() {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search scans or keywords…"
+            placeholder={narrow ? "Search scans…" : "Search scans or keywords…"}
             className="w-full rounded-full border border-border bg-surface/60 pl-8 pr-3 py-1.5 text-xs text-foreground outline-none focus:border-brand/60"
           />
         </div>
