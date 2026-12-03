@@ -4,7 +4,7 @@ import { parseReport } from "@/lib/format";
 import { applyPostingUrl } from "@/lib/posting-url.mjs";
 import { hideableStatus, openDecisionStatus, rowHiddenReason } from "@/lib/pipeline-freshness.mjs";
 import { reportNumberFromCell } from "@/lib/apply/cv-selection.mjs";
-import { readArchivedKeysForView } from "@/lib/pipeline-archive.mjs";
+import { readArchiveForView } from "@/lib/pipeline-archive.mjs";
 import { pendingInbox } from "@/lib/inbox-pending.mjs";
 import { PipelineView } from "@/components/pipeline-view";
 import { pipelineTab } from "@/lib/pipeline-navigation.mjs";
@@ -25,7 +25,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
   const pending = pendingInbox(inbox);
   const fitted = onInbox ? withInboxFit(pending) : null;
   const trackerShape = readTrackerShape();
-  const archivedKeys = readArchivedKeysForView(careerOpsRoot());
+  const { keys: archivedKeys, error: archiveError } = readArchiveForView(careerOpsRoot());
   // Tracker row numbers whose tailored CV is indexed (data/pdf-index.tsv) AND on
   // disk; the tracker's own PDF emoji can drift from what output/ really holds.
   // Rows are keyed the way /api/cv-pdf?application= resolves them: through the
@@ -80,6 +80,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
         hiddenRows={hiddenRows}
         triage={onInbox ? readTriageProfile() : undefined}
         archivedKeys={archivedKeys}
+        archiveError={archiveError}
       />
     </Suspense>
   );

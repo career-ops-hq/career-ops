@@ -36,3 +36,12 @@ export function archivedRows(rows, archived) {
 export function archivedTabRows(rows, archived, hidden, showHidden) {
   return listedRows(archivedRows(rows, archived), hidden, "ARCHIVED", showHidden);
 }
+
+/** Split a selection into batches the API accepts.
+ * @template T @param {T[]} items @param {number} size @returns {T[][]}
+ */
+export function inBatches(items, size) {
+  const out = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}

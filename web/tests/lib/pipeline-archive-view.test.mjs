@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { activeRows, applyArchiveChange, archivedRows, archivedTabRows } from "../../src/lib/pipeline-archive-view.mjs";
+import { activeRows, applyArchiveChange, archivedRows, archivedTabRows, inBatches } from "../../src/lib/pipeline-archive-view.mjs";
 import { applicationKey } from "../../src/lib/pipeline-status.mjs";
 
 const row = (n, status = "Evaluated") => ({ n, company: `Co${n}`, role: "PM", date: "2026-11-01", report: `[${n}](reports/${n}.md)`, status });
@@ -26,4 +26,9 @@ test("archived badge follows the same closed-posting rule as the table", () => {
   const hidden = { "1": "posting closed" };
   assert.deepEqual(archivedTabRows([r1, r2, r3], set, hidden, false).map((r) => r.n), ["2"]);
   assert.deepEqual(archivedTabRows([r1, r2, r3], set, hidden, true).map((r) => r.n), ["1", "2"]);
+});
+
+test("inBatches splits a selection into API-sized batches", () => {
+  assert.deepEqual(inBatches([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+  assert.deepEqual(inBatches([], 2), []);
 });

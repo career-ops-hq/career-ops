@@ -12,7 +12,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 
 export const ARCHIVE_FILE = path.join("data", "pipeline-archive.json");
-const MAX_KEYS = 5000;
+export const MAX_KEYS = 5000;
 const MAX_KEY_LENGTH = 2000;
 
 /** An applicationKey is a JSON array of five strings. Anything else is refused.
@@ -89,17 +89,16 @@ export function readArchivedKeys(root) {
   return parseArchive(text);
 }
 
-/** Same read for display: a broken file shows an empty archive instead of
- * taking the pipeline page down. Writes use readArchivedKeys and refuse.
+/** Same read for display: keeps the page usable when the file is broken and
+ * returns the reason so the page can show it. Writes use readArchivedKeys and refuse.
  * @param {string} root data root
- * @returns {string[]}
+ * @returns {{ keys: string[], error: string | null }}
  */
-export function readArchivedKeysForView(root) {
+export function readArchiveForView(root) {
   try {
-    return readArchivedKeys(root);
+    return { keys: readArchivedKeys(root), error: null };
   } catch (error) {
-    console.error(`pipeline archive: ${error instanceof Error ? error.message : String(error)}`);
-    return [];
+    return { keys: [], error: error instanceof Error ? error.message : String(error) };
   }
 }
 

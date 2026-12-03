@@ -18,7 +18,8 @@ import { startRouteProgress } from "@/components/route-progress";
 import { sortRows } from "@/lib/core/pipeline-sort.mjs";
 import { PageFrame } from "@/components/page-frame";
 import { isHiddenRow, listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
-import { activeRows, applyArchiveChange, archivedRows, archivedTabRows } from "@/lib/pipeline-archive-view.mjs";
+import { activeRows, applyArchiveChange, archivedRows, archivedTabRows, inBatches } from "@/lib/pipeline-archive-view.mjs";
+import { MAX_KEYS as ARCHIVE_BATCH } from "@/lib/pipeline-archive.mjs";
 import { PIPELINE_TABS, pipelineQuery, pipelineTab, pipelineTabCounts, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref } from "@/lib/pipeline-navigation.mjs";
 import { isSearchOnlyWrite, queryWithLiveSearch } from "@/lib/list-search-sync.mjs";
 import { useListSearch } from "@/lib/use-list-search";
@@ -81,6 +82,7 @@ export function PipelineView({
   hiddenRows = NO_HIDDEN_ROWS,
   triage,
   archivedKeys = [],
+  archiveError = null,
 }: {
   applications: Application[];
   inbox: InboxJob[] | null;
@@ -97,6 +99,8 @@ export function PipelineView({
   triage?: TriageProfile;
   /** applicationKey() of rows archived in data/pipeline-archive.json. */
   archivedKeys?: string[];
+  /** Why data/pipeline-archive.json could not be read; archive actions are refused until it is fixed. */
+  archiveError?: string | null;
 }) {
   const hasCv = useMemo(() => new Set(cvRows), [cvRows]);
   // Optimistic over the server list: an archive click hides the row at once,
@@ -655,15 +659,28 @@ export function PipelineView({
     setBulkBusy(true);
     setBulkError("");
     try {
-      const response = await fetch("/api/pipeline/archive", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ keys, archived: archive }),
-      });
-      const result = await response.json().catch(() => null);
-      if (!response.ok || result?.ok !== true) {
-        setBulkError(typeof result?.error === "string" ? result.error : "Could not save the archive. Please try again.");
-        return;
+      // The API takes at most ARCHIVE_BATCH keys per request: send big selections
+      // in batches and stop at the first failure, keeping what was not saved selected.
+      const doneKeys: string[] = [];
+      for (const batch of inBatches(keys, ARCHIVE_BATCH)) {
+        const response = await fetch("/api/pipeline/archive", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ keys: batch, archived: archive }),
+        });
+        const result = await response.json().catch(() => null);
+        if (!response.ok || result?.ok !== true) {
+          setBulkError(typeof result?.error === "string" ? result.error : t("Could not save the archive. Please try again."));
+          if (doneKeys.length > 0) {
+            setSelected((current) => new Set([...current].filter((key) => !doneKeys.includes(key))));
+            startTransition(() => {
+              showArchived({ keys: doneKeys, archived: archive });
+              router.refresh();
+            });
+          }
+          return;
+        }
+        doneKeys.push(...batch);
       }
       // A per-row action drops only its own row from the selection.
       if (onlyDeselect) {
@@ -675,13 +692,17 @@ export function PipelineView({
       } else {
         setSelected(new Set());
       }
-      setAnnouncement(`${rows.length} application${rows.length === 1 ? "" : "s"} ${archive ? "archived" : "restored"}.`);
+      setAnnouncement(
+        archive
+          ? t.n(rows.length, "{n} application archived.", "{n} applications archived.")
+          : t.n(rows.length, "{n} application restored.", "{n} applications restored."),
+      );
       startTransition(() => {
         showArchived({ keys, archived: archive });
         router.refresh();
       });
     } catch {
-      setBulkError("Could not save the archive. Please try again.");
+      setBulkError(t("Could not save the archive. Please try again."));
     } finally {
       busyRef.current = false;
       setBulkBusy(false);
@@ -1074,6 +1095,11 @@ export function PipelineView({
         </div>
       )}
 
+      {visibleTab !== "INBOX" && archiveError && (
+        <p role="alert" className="mt-2 text-xs text-red-500">
+          {t("The archive file could not be read, so archived rows show on the ALL tab. Fix data/pipeline-archive.json to restore it: {reason}", { reason: archiveError })}
+        </p>
+      )}
       {visibleTab !== "INBOX" && bulkError && (
         <p role="alert" className="mt-2 text-xs text-red-500">{bulkError}</p>
       )}

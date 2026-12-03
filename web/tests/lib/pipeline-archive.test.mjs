@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { applyArchive, isArchiveKey, parseArchive, readArchivedKeys, readArchivedKeysForView, setArchived, ARCHIVE_FILE } from "../../src/lib/pipeline-archive.mjs";
+import { applyArchive, isArchiveKey, parseArchive, readArchivedKeys, readArchiveForView, setArchived, ARCHIVE_FILE } from "../../src/lib/pipeline-archive.mjs";
 import { applicationKey } from "../../src/lib/pipeline-status.mjs";
 import { rowOnPipelineTab, pipelineTab } from "../../src/lib/pipeline-navigation.mjs";
 
@@ -52,7 +52,10 @@ test("a malformed archive file is never overwritten by a write", async () => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, "{broken", "utf8");
   assert.throws(() => readArchivedKeys(root), /not valid JSON/);
-  assert.deepEqual(readArchivedKeysForView(root), []);
+  const view = readArchiveForView(root);
+  assert.deepEqual(view.keys, []);
+  assert.match(view.error ?? "", /not valid JSON/);
+  assert.equal(readArchiveForView(fs.mkdtempSync(path.join(os.tmpdir(), "archive-ok-"))).error, null);
   await assert.rejects(setArchived(root, [keyA], true), /not valid JSON/);
   assert.equal(fs.readFileSync(file, "utf8"), "{broken");
 });
