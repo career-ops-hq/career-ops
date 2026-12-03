@@ -583,7 +583,10 @@ function titlesOverlapAsPhrase(jd, target) {
   // A folded bare "sre" is a title ENDING: it matches inside the other title
   // only at the end, so "Senior SRE" matches "Site Reliability Engineer" while
   // "SRE Manager" keeps its own role and does not.
-  const contained = (outer, inner) => (inner === ' sre ' ? outer.endsWith(inner) : outer.includes(inner));
+  // An explicit "sre engineer" phrase mid-title is still the full occupation,
+  // not a bare ending: "Site Reliability Engineer (Remote)" matches the
+  // spelled-out target, while "SRE Manager" keeps its own role.
+  const contained = (outer, inner) => (inner === ' sre ' ? outer.includes(' sre engineer ') || outer.endsWith(inner) : outer.includes(inner));
   if (contained(jdText, targetText)) return true;
   return contained(targetText, jdText) && jd.tokens.length >= 2;
 }
