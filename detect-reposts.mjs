@@ -300,8 +300,10 @@ export function isKeyLookup(value) {
 export function titleIdentityKey(title) {
   const raw = String(title ?? '').trim();
   const words = raw
-    .replace(/\b([cf])\+\+/gi, '$1pp')
-    .replace(/\b([cf])#/gi, '$1sharp')
+    // \b would not fire after an underscore ("Senior_C++_Developer"), because
+    // "_" is a word character, so the symbol is spelled out only after a non-alphanumeric.
+    .replace(/(?<![\p{L}\p{N}])([cf])\+\+/giu, '$1pp')
+    .replace(/(?<![\p{L}\p{N}])([cf])#/giu, '$1sharp')
     .normalize('NFD')
     .replace(/\p{Mn}/gu, '')
     .toLowerCase()
