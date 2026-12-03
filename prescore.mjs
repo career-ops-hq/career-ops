@@ -172,9 +172,11 @@ export function sanitizeField(text) {
  * Longest phrases first; each rewrite runs once over the space-joined tokens.
  */
 const TITLE_ALIASES = Object.freeze([
+  // Expand the abbreviation first, like "swe" below, so "SRE" and "Site
+  // Reliability Engineer" normalize to the same title. The next alias then
+  // contracts the spelled-out form back, keeping the "sre" token contract.
+  ['sre', 'site reliability engineer'],
   ['site reliability', 'sre'],
-  // "Site Reliability Engineer" and "SRE" are one title.
-  ['sre engineer', 'sre'],
   ['artificial intelligence', 'ai'],
   ['machine learning', 'ml'],
   // After the two above, so "machine learning ops" has already become "ml ops".
@@ -792,7 +794,9 @@ export function scoreDomain(title) {
   }
   const { text } = normalizeRoleTitle(title);
   for (const term of NON_SOFTWARE_TITLE_TERMS) {
-    if (text.includes(` ${term} `) || text.includes(` ${term}s `)) {
+    const forms = [` ${term} `, ` ${term}s `, ` ${term}es `];
+    if (term.endsWith('y')) forms.push(` ${term.slice(0, -1)}ies `);
+    if (forms.some((f) => text.includes(f))) {
       return {
         score: 1,
         evidence: `title names a non-software occupation ("${term}")`,
@@ -1482,7 +1486,8 @@ export function parsePriorityOverrides(briefText) {
     // ("Ex-Corp") is not a separator.
     const company = bullet[1].split(/\s+[—–-]\s+|\s*—\s*|:\s+/)[0].trim();
     // A horizontal rule ("---") is not a company.
-    if (company && /[\p{L}\p{N}]/u.test(company)) out.push(company);
+    // A company name has at least one letter ("3M" yes, "42" no).
+    if (company && /\p{L}/u.test(company)) out.push(company);
   }
   return out;
 }
