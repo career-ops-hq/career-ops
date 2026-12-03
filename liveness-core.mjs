@@ -36,10 +36,11 @@ const HARD_EXPIRED_PATTERNS = [
   // "the job you are trying to apply for has been filled" — so those pages
   // returned HTTP 200 with a generic Apply control and were classified active.
   // A job noun within 60 chars, then "has been filled" — but NOT when the thing
-  // filled is an application/form (the lookbehind) or "filled out" (the
-  // lookahead). Both guards avoid the worse error: reading a LIVE posting whose
+  // filled is an application/form (the lookbehind), "filled out" (the
+  // lookahead), or a channel-qualified fill ("filled through another channel",
+  // which leaves THIS posting open). Both guards avoid the worse error: reading a LIVE posting whose
   // copy says "once the application form has been filled…" as expired.
-  /\b(?:job|jobs|position|role|posting|opening|vacancy|requisition|req|listing)\b[\s\S]{0,60}?(?<!\b(?:application|form)\s)has been filled\b(?!\s+out)/i,
+  /\b(?:job|jobs|position|role|posting|opening|vacancy|requisition|req|listing)\b[\s\S]{0,60}?(?<!\b(?:application|form)\s)has been filled\b(?!\s+out)(?!\s+(?:from|on|via|through)\b)/i,
   /this job has expired/i,
   /job posting has expired/i,
   // "no longer accepting applications from staffing agencies / via email" is
@@ -127,7 +128,11 @@ const HARD_EXPIRED_PATTERNS = [
   /\b(?:stillingen|annonsen) er (?:ikke lenger (?:ledig|aktiv|tilgjengelig)|besatt|utl[øo]pt)\b/i,
   // English nouns the job/role/position patterns above leave out. "This posting
   // is closed" is the wording Workable, Teamtailor and many career sites use.
-  /\bthis (?:posting|opening|vacancy|requisition|listing|advert(?:isement)?) (?:is|has been|was) (?:now )?(?:closed|filled|removed|expired|no longer (?:(?:available|active)(?!\s+(?:on|via|through|in|to)\b)|accepting applications?(?!\s+(?:from|via|through|by|using|outside)\b)))\b(?!-)/i,
+  // The closure words carry a channel guard: "This posting was removed from
+  // Indeed; applications remain open here" is a channel notice, not a closed
+  // posting. "closed/expired on <date>" keep matching: the guard's "on" applies
+  // to closed|filled|removed only, so a date reading is never excluded.
+  /\bthis (?:posting|opening|vacancy|requisition|listing|advert(?:isement)?) (?:is|has been|was) (?:now )?(?:(?:closed|filled|removed)(?!\s+(?:from|on|via|through)\b)|expired(?!\s+(?:from|via|through)\b)|no longer (?:(?:available|active)(?!\s+(?:on|via|through|in|to)\b)|accepting applications?(?!\s+(?:from|via|through|by|using|outside)\b)))\b(?!-)/i,
   // The notices below are statements about THIS posting: a demonstrative or
   // definite noun, then a past-tense or "no longer" closure. Bare words such as
   // "Vaga encerrada" or "Oferta cerrada" are left out because they are also
@@ -303,9 +308,9 @@ const DEADLINE_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 // True when the posting's stated deadline is before today. The deadline day
 // itself is still open, and an impossible date (31/02) says nothing, so it is
 // not read as a closure: a false `expired` costs the posting every later scan.
-function deadlinePassed(bodyText, now) {
+function deadlinePassed(bodyText, now, bodyLines = bodyText) {
   const match = DEADLINE_PATTERN.exec(bodyText);
-  if (!match) return genericDeadlinePassed(bodyText, now);
+  if (!match) return genericDeadlinePassed(bodyText, now, bodyLines);
   const [day, month, year] = [Number(match[1]), Number(match[2]), Number(match[3])];
   const deadline = new Date(Date.UTC(year, month - 1, day));
   if (deadline.getUTCFullYear() !== year || deadline.getUTCMonth() !== month - 1 || deadline.getUTCDate() !== day) return null;
@@ -358,11 +363,14 @@ function latestDeadline(match) {
 // absorbs any time zone.
 // Headings that start a related-jobs rail; a labelled date under one belongs
 // to another job's card, not to this posting. Spelled in the normalized
-// alphabet.
-const RELATED_JOBS_HEADING = /\b(?:similar jobs|related jobs|related vacancies|similar vacancies|you (?:might|may) also like|more jobs like this|jobs you may be interested in|recommended jobs|people also viewed|viec lam tuong tu|ahnliche jobs|emplois similaires)\b/i;
+// alphabet. The phrase must sit on its own line: "Unlike similar jobs, this
+// role closes on ..." is prose about THIS posting, and cutting the scan there
+// would hide the posting's own deadline (CodeRabbit on #8339). Matched on the
+// line-preserving form, which aligns index for index with bodyText.
+const RELATED_JOBS_HEADING = /(?:^|\n)[ \t]*(?:similar jobs|related jobs|related vacancies|similar vacancies|you (?:might|may) also like|more jobs like this|jobs you may be interested in|recommended jobs|people also viewed|viec lam tuong tu|ahnliche jobs|emplois similaires)[ \t]*(?:\n|$)/i;
 
-function genericDeadlinePassed(bodyText, now) {
-  const relatedAt = bodyText.search(RELATED_JOBS_HEADING);
+function genericDeadlinePassed(bodyText, now, bodyLines = bodyText) {
+  const relatedAt = bodyLines.search(RELATED_JOBS_HEADING);
   const scan = relatedAt === -1 ? bodyText : bodyText.slice(0, relatedAt);
   const found = [];
   for (const match of scan.matchAll(LABELLED_DEADLINE)) {
@@ -532,7 +540,7 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // A stated deadline in the past closes the posting even though the page and
   // its Apply button are intact (CareerViet, #4832). Read after the redirect
   // guard: on a listing page the date belongs to some other job's card.
-  const pastDeadline = deadlinePassed(bodyText, now);
+  const pastDeadline = deadlinePassed(bodyText, now, bodyLines);
   if (pastDeadline) {
     return { result: 'expired', code: 'deadline_passed', reason: `application deadline passed: ${pastDeadline}` };
   }
