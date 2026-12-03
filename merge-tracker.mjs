@@ -644,8 +644,9 @@ export async function mergeTracker(options = {}) {
   const reportUrls = new Map();
   function postingUrl(app) {
     if (!isUnsetUrlCell(app.url)) return app.url;
-    if (!reportUrls.has(app.report)) reportUrls.set(app.report, resolveReportUrl(app.report).url);
-    return reportUrls.get(app.report);
+    const reportField = reportFieldForMetadata(app);
+    if (!reportUrls.has(reportField)) reportUrls.set(reportField, resolveReportUrl(reportField).url);
+    return reportUrls.get(reportField);
   }
 
   // An explicitly declared employer posting in the report's top metadata is

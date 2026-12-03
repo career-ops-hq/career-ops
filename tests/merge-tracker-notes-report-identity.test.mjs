@@ -25,12 +25,12 @@ function report(url, official, { score = '3.7/5', preamble = '', body = '' } = {
     + '## Job Description (archived verbatim)\nA fictional posting, without candidate data.\n';
 }
 
-function fixture(t, { reportColumn = false } = {}) {
+function fixture(t, { reportColumn = false, urlColumn = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'tracker-notes-identity-'));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }));
   mkdirSync(join(root, 'data')); mkdirSync(join(root, 'reports'));
   const tracker = join(root, 'data/applications.md');
-  const fields = ['#', 'Date', 'Company', 'Role', 'Score', 'Status', 'PDF', ...(reportColumn ? ['Report'] : []), 'Notes', 'URL'];
+  const fields = ['#', 'Date', 'Company', 'Role', 'Score', 'Status', 'PDF', ...(reportColumn ? ['Report'] : []), 'Notes', ...(urlColumn ? ['URL'] : [])];
   writeFileSync(tracker, `| ${fields.join(' | ')} |\n|${fields.map(() => '---').join('|')}|\n`);
   const additions = join(root, 'batch/tracker-additions');
   const rows = () => readFileSync(tracker, 'utf8').split('\n').filter(line => /^\|\s*\d+\s*\|/.test(line));
@@ -334,6 +334,23 @@ for (const reportColumn of [false, true]) {
         assert.ok(rows.includes(oldRow), 'a distinct report target preserves the original row');
         assert.equal(readFileSync(join(root, 'batch/tracker-additions/merged/incoming.tsv'), 'utf8'), contribution, 'a distinct target consumes the unchanged contribution');
       }
+    });
+  }
+}
+
+for (const urlColumn of [false, true]) {
+  for (const samePosting of [false, true]) {
+    test(`Notes-backed ATS identity ${samePosting ? 'allows the same' : 'blocks a different'} requisition with ${urlColumn ? 'a placeholder URL' : 'no URL column'}`, async t => {
+      const f = await existing(t, { url: FIRST, official: '' }, { urlColumn });
+      if (urlColumn) f.setCell('URL', 'N/A');
+      const prior = f.rows()[0];
+      f.add({ num: '102', url: PRIMARY, official: samePosting ? FIRST : SECOND, score: '4.0/5' });
+      const images = f.reportImages();
+      assert.equal(await f.merge(), 0);
+      assert.equal(f.rows().length, samePosting ? 1 : 2);
+      assert.equal(f.rows().includes(prior), !samePosting, 'a different requisition leaves the prior row untouched');
+      assert.ok(f.rows().some(row => f.cell(row, 'Score') === '4.0/5'));
+      assert.deepEqual(f.reportImages(), images);
     });
   }
 }
