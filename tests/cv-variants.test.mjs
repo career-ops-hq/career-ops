@@ -714,6 +714,11 @@ test('a new bullet that only shares words with another employer is unverified un
   assert.deepEqual(attributionProblems(moved, cv).map((p) => p.type), ['attribution']);
 });
 
+test('a hyphenated term that matches its own entry only as CI/CD is not unverified (#6792)', () => {
+  const cv = twoJobs('Built CI/CD tooling', 'Mentored junior engineers');
+  assert.deepEqual(attributionProblems(twoJobs('Ran CI-CD', 'Mentored junior engineers'), cv), []);
+});
+
 // Review round 3 (#6792): a figure's neighbours stop at a clause boundary, a
 // reversed pair must be the same outcome, and years and p95-style tokens count.
 const OTHER = 'Built APIs in Python';
