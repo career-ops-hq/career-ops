@@ -2199,10 +2199,11 @@ function isEmployerFigure(clean, match) {
  * @param {string} clean
  * @returns {RegExpMatchArray[]}
  */
-function countMatches(clean, { keepPlanHorizons = false } = {}) {
+function countMatches(clean, { keepPlanHorizons = false, skipUnspaced = hanOwnedByZh(clean) } = {}) {
   COUNT_CLAIM_RE.lastIndex = 0;
   const allMatches = [...clean.matchAll(COUNT_CLAIM_RE)];
   return allMatches.filter((match) => {
+    if (skipUnspaced && match[3] !== undefined) return false;
     if (isDisclosedRequirement(clean, match, allMatches)) return false;
     if (isEmployerFigure(clean, match)) return false;
     if (keepPlanHorizons) return true;
@@ -3229,17 +3230,13 @@ function isZhPlanHorizon(text, index) {
  * @param {string} clean - text with markup already stripped
  * @returns {string[]}
  */
-function zhCountClaims(clean, { keepPlanHorizons = false, coveredSpans = [] } = {}) {
-  if (!HAN_RE.test(clean)) return [];
+function zhCountClaims(clean, { keepPlanHorizons = false } = {}) {
+  if (!hanOwnedByZh(clean)) return [];
   const claims = [];
   const text = clean.replace(ZH_NUMERAL_RE, numeral => String(zhNumeralValue(numeral)));
   for (const match of text.matchAll(ZH_COUNT_RE)) {
     const [, rawNumber, magnitude, measure] = match;
     if (!magnitude && !measure) continue;
-    // Skip spans already claimed by COUNT_CLAIM_RE's unspaced CJK branch so a
-    // Chinese/Japanese count like "45名员工" or "15年間" is not double-counted
-    // as both an English canonical ("45 employees") and a zh key ("45人").
-    if (!magnitude && coveredSpans.some(([from, to]) => match.index >= from && match.index < to)) continue;
     const number = rawNumber.replace(/,/g, '');
     if (measure === '年' && !magnitude && YEAR_LIKE.test(number)) continue;
     if (!keepPlanHorizons && !magnitude && (measure === '年' || measure === '个月') && isZhPlanHorizon(text, match.index)) continue;
@@ -3281,7 +3278,6 @@ export function metricClaims(text, { keepPlanHorizons = false } = {}) {
   for (const pattern of SIMPLE_CLAIM_PATTERNS) {
     for (const match of clean.matchAll(pattern)) claims.add(canonicalMetric(match[0]));
   }
-  const coveredSpans = [];
   for (const match of countMatches(clean, { keepPlanHorizons })) {
     // Groups 1-2 are the boundary-delimited branch, 3-4 the unspaced (CJK) one;
     // exactly one pair participates in any match.
@@ -3291,10 +3287,9 @@ export function metricClaims(text, { keepPlanHorizons = false } = {}) {
     // the duration concept so an ordinary count that happens to be four digits
     // ("2019 users") is still checked.
     if (canonical === 'years' && YEAR_LIKE.test(number.replace(/[,.]/g, ''))) continue;
-    coveredSpans.push([match.index, match.index + match[0].length]);
     claims.add(normalizeClaim(`${compactMagnitude(number)} ${canonical}`));
   }
-  for (const claim of zhCountClaims(clean, { keepPlanHorizons, coveredSpans })) claims.add(claim);
+  for (const claim of zhCountClaims(clean, { keepPlanHorizons })) claims.add(claim);
   return claims;
 }
 
@@ -3578,15 +3573,21 @@ const SIMPLIFIED_HAN = '们这个与为开发实现设计负责参协经验从�
  * @param {string} text plain text, after stripMarkup
  * @returns {'en'|'zh'|null}
  */
+/** Whether Han text is Simplified Chinese rather than Japanese or Traditional Chinese. */
+function hanOwnedByZh(text) {
+  const han = text.match(/\p{Script=Han}/gu) ?? [];
+  if (han.length === 0) return false;
+  const kana = text.match(/[\p{Script=Hiragana}\p{Script=Katakana}]/gu) ?? [];
+  const traditional = han.filter(char => TRADITIONAL_HAN.includes(char)).length;
+  const simplified = han.filter(char => SIMPLIFIED_HAN.includes(char)).length;
+  return kana.length <= han.length * 0.05 && traditional <= simplified;
+}
+
 function scopeLanguage(text) {
   const letters = text.match(/\p{L}/gu) ?? [];
   const han = text.match(/\p{Script=Han}/gu) ?? [];
   if (letters.length && han.length / letters.length > 0.3) {
-    const kana = text.match(/[\p{Script=Hiragana}\p{Script=Katakana}]/gu) ?? [];
-    const traditional = han.filter(char => TRADITIONAL_HAN.includes(char)).length;
-    const simplified = han.filter(char => SIMPLIFIED_HAN.includes(char)).length;
-    if (kana.length <= han.length * 0.05 && traditional <= simplified) return 'zh';
-    return null;
+    return hanOwnedByZh(text) ? 'zh' : null;
   }
   return looksEnglish(text) ? 'en' : null;
 }

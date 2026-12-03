@@ -70,7 +70,7 @@ test('the same inflation is now CAUGHT, not merely reported, in every supported 
     const r = verifyFacts(text, BARE);
     assert.equal(r.verdict, 'block', `${lang}: an unsupported count must block, not warn`);
     assert.ok(
-      r.invented.some(claim => claim.startsWith('45 ')),
+      r.invented.some(claim => /^45(?: |人|$)/.test(claim)),
       `${lang}: expected the headcount to be extracted, got ${JSON.stringify(r.invented)}`,
     );
     assert.notEqual(
