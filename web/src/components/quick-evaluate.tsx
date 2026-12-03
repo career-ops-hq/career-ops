@@ -202,7 +202,7 @@ export function QuickEvaluate() {
         <summary className="cursor-pointer text-xs text-brand-text">
           {sections.length === FULL_EVALUATION.length
             ? t("Evaluation options · full evaluation")
-            : t.n(sections.length, "Evaluation options · {n} optional section", "Evaluation options · {n} optional sections")}
+            : t("Evaluation options · {n} optional sections", { n: sections.length })}
         </summary>
         <div className="mt-3"><EvaluationOptions sections={sections} onChange={setSections} /></div>
       </details>

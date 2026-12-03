@@ -111,7 +111,7 @@ function Empty({ title, body }: { title: string; body: string }) {
 function Threshold({ section }: { section: ThresholdSection }) {
   const t = useT();
   return (
-    <Panel title={section.label} hint={section.sampleSize ? t.n(section.sampleSize, "{n} decided outcome", "{n} decided outcomes") : undefined}>
+    <Panel title={section.label} hint={section.sampleSize ? t("{n} decided outcomes", { n: section.sampleSize }) : undefined}>
       <p className="mt-2 text-3xl tabular-nums text-foreground">
         {/* Withheld when the core says the sample does not support it: a
             "recommended 4.7" off three outcomes reads as a rule. */}

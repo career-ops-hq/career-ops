@@ -54,7 +54,7 @@ export function AiHuntView({ cliName }: { cliName?: string }) {
         <div className="co-ailedger">
           <Sparkles className="size-3.5" />
           {cliName || t("your CLI")} · {t("searching the open web")}
-          {aiCost.searches > 0 && <span className="opacity-75">· {t.n(aiCost.searches, "{n} search", "{n} searches")}</span>}
+          {aiCost.searches > 0 && <span className="opacity-75">· {t("{n} searches", { n: aiCost.searches })}</span>}
           {matchCount > 0 && <span className="opacity-75">· {t("{n} found", { n: matchCount })}</span>}
         </div>
 

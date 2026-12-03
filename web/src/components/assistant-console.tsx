@@ -1344,7 +1344,7 @@ function PartView({
       <div className="rounded-xl border border-border bg-surface/40 p-2.5">
         <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium">
           <Sparkles className="size-3.5 text-brand-text" />
-          {t.n(part.jobIds.length, "{n} evaluation", "{n} evaluations")}
+          {t("{n} evaluations", { n: part.jobIds.length })}
           <span className="ml-auto tabular-nums text-faint">
             {workerBatchSummary(children, part.jobIds.length)}
           </span>

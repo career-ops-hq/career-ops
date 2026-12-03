@@ -344,7 +344,7 @@ function DegradedCard({
     title = t("Fresh-looking roles were skipped for missing dates.");
     body = t.n(
       droppedNoDate,
-      "{count} posting matched but had no clear publish date, so the freshness filter dropped it. Widening the time window often brings dated equivalents back.",
+      "{count} posting matched but had no clear publish date, so the freshness filter dropped them. Widening the time window often brings dated equivalents back.",
       "{count} postings matched but had no clear publish date, so the freshness filter dropped them. Widening the time window often brings dated equivalents back.",
       { count: droppedNoDate.toLocaleString(intlLocale(t.locale)) },
     );
