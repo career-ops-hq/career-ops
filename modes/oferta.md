@@ -729,11 +729,14 @@ Save full evaluation in `reports/{###}-{company-slug}-{YYYY-MM-DD}.md`.
 
 **Report format:**
 
+When an exact direct employer or ATS URL for this same opening is confirmed, write the optional `**Official employer posting:**` line below with that bare URL. Keep the existing `**URL:**` rules unchanged. Omit the optional line for pasted descriptions, unverified links, or aggregator-only results. Do not guess a URL or copy one for a different opening. Keep this field label in English so the tracker can read it.
+
 ```markdown
 # Evaluation: {Company} — {Role}
 
 **Date:** {YYYY-MM-DD}
 **URL:**
+**Official employer posting:** {confirmed direct employer or ATS URL; omit this line if unknown}
 **Via:** {agency/recruiter firm, or — for direct applications}
 **Archetype:** {detected}
 <!-- When the role matches one of the user's targets, name it. When it matches
