@@ -315,6 +315,45 @@ const SCALE_ARITY = { '': [1, 2], '3d': [3, 3], x: [1, 1], y: [1, 1], z: [1, 1] 
 // commas only, so a nested calculation neither truncates the call (losing a
 // later zero) nor adds phantom arguments (skipping an earlier one). An
 // unclosed call is an invalid declaration the browser drops, so it is skipped.
+// Resolve var() in a transform value against the custom properties the same
+// style attribute defines, per CSS: a defined property wins and its fallback
+// never runs, so a scale(0) sitting in an unused fallback must not read as
+// hidden; an undefined property falls back, and its fallback's scale(0) does.
+// Resolution recurses for nested vars and is depth-capped against cycles.
+function resolveTransformVars(transform, decls, depth = 0) {
+  if (depth >= 4 || !transform.includes('var(')) return transform;
+  let out = '';
+  let last = 0;
+  const re = /var\(\s*(--[\w-]+)/g;
+  let m;
+  while ((m = re.exec(transform)) !== null) {
+    let level = 1;
+    let end = m.index + m[0].length;
+    while (end < transform.length && level > 0) {
+      const ch = transform[end];
+      if (ch === '(') level++;
+      else if (ch === ')') level--;
+      end++;
+    }
+    if (level > 0) break; // an unclosed var() is invalid CSS: leave it alone
+    const inner = transform.slice(m.index + m[0].length, end - 1);
+    let lvl = 0;
+    let cut = -1;
+    for (let i = 0; i < inner.length; i++) {
+      const ch = inner[i];
+      if (ch === '(') lvl++;
+      else if (ch === ')') lvl--;
+      else if (ch === ',' && lvl === 0) { cut = i; break; }
+    }
+    const fallback = cut === -1 ? '' : inner.slice(cut + 1).trim();
+    const replacement = decls.has(m[1]) ? decls.get(m[1]).val : fallback;
+    out += transform.slice(last, m.index) + replacement;
+    last = end;
+  }
+  out += transform.slice(last);
+  return resolveTransformVars(out, decls, depth + 1);
+}
+
 function scaledToZero(transform) {
   for (const m of transform.matchAll(/\bscale(3d|x|y|z)?\(/g)) {
     const kind = m[1] ?? '';
@@ -390,7 +429,7 @@ function styleHiddenReasons(style) {
   if (['margin-left', 'margin-top'].some((side) => NEGATIVE_VERY_FAR_RE.test(val(side)))) add('off-canvas');
   // zoom:0 is not hidden: CSS treats it as zoom:1, so the text stays visible
   // (CodeRabbit on #8338).
-  if (scaledToZero(val('transform'))) add('scaled to zero');
+  if (scaledToZero(resolveTransformVars(val('transform'), decls))) add('scaled to zero');
   if (OVERFLOW_HIDDEN_RE.test(val('overflow')) && (
     ZERO_LENGTH_RE.test(val('height'))
     || ZERO_LENGTH_RE.test(val('width'))
