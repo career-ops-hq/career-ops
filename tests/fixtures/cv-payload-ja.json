@@ -3,9 +3,9 @@
   "lang": "ja",
   "page_format": "a4",
   "candidate": {
-    "name": "山田 太郎",
-    "phone": "+81 90 1234 5678",
-    "email": "taro.yamada@example.jp",
+    "name": "サンプル 候補者",
+    "phone": "+81 00 0000 0000",
+    "email": "candidate.ja@example.invalid",
     "location": "東京都"
   },
   "sections": {
@@ -21,7 +21,7 @@
   "competencies": ["サプライチェーン管理", "チームビルディング", "業務改善"],
   "experience": [
     {
-      "company": "北風物流株式会社",
+      "company": "サンプル物流株式会社",
       "role": "オペレーション部長",
       "location": "東京",
       "dates": "2019年 - 現在",

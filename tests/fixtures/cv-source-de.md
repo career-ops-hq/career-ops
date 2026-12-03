@@ -5,7 +5,7 @@ evidenced here, in German, so the truthful CV passes; the test also inflates one
 of these numbers and asserts the gate blocks it.
 -->
 
-# Andrea Hoffmann
+# Sample Candidate DE
 
 ## Profil
 
@@ -13,7 +13,7 @@ Operations-Leiterin mit 15 Jahren Erfahrung in internationalen Lieferketten.
 
 ## Berufserfahrung
 
-**Head of Operations**, Nordwind Logistik GmbH, München (2019 - heute)
+**Head of Operations**, Sample Logistics GmbH, München (2019 - heute)
 
 - Führung von 6 Commercial Project Managern und 22 Mitarbeitenden an 3 Standorten.
 - Betreuung von 40 Kunden in 12 Ländern; Kostensenkung von 18%.
