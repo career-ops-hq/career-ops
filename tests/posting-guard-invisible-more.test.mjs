@@ -35,3 +35,13 @@ test('a ZWNJ or ZWJ inside an Arabic-script or Indic word is not a tampering sig
 test('a ZWNJ or ZWJ inside a Latin word still is one', () => {
   assert.equal(guard('Hel\u200Clo wor\u200Dld', 'text').findings.invisible.tampering.length, 2);
 });
+
+test('every zero-width gap between letters is counted, and spelling joiners stay exempt', () => {
+  const { findings } = guard('A\u200DB\u200DC', 'text');
+  const hits = findings.invisible.tampering.filter((t) => t.kind === 'zero-width inside a word');
+  assert.equal(hits.length, 2, 'adjacent gaps sharing a letter should each be flagged');
+
+  const boundary = guard('\u0645\u200CA', 'text');
+  assert.equal(boundary.findings.invisible.tampering.filter((t) => t.kind === 'zero-width inside a word').length, 1,
+    'a joiner touching a Latin letter is tampering, not spelling');
+});

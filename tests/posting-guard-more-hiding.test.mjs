@@ -67,3 +67,9 @@ test('ordinary styles that look similar stay visible', () => {
     assert.ok(clean.includes('PAYLOAD'), `${style} wiped visible text`);
   }
 });
+
+test('opaque colors and invalid font sizes are not read as hidden', () => {
+  for (const style of ['color: rgb(0,0,0)', 'color: rgb(0 0 0 / 1)', 'font-size: -1px', 'font-size: 12px; font-size: -1px']) {
+    assert.deepEqual(hiddenReason(style).reasons, [], style);
+  }
+});
