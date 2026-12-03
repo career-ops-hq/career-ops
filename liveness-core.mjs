@@ -47,7 +47,7 @@ const HARD_EXPIRED_PATTERNS = [
   /no longer accepting applications?\b(?!\s+(?:from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b)|via\b|through\b|by\b|using\b|outside\b))/i,
   // Closure wording only. The bare /this role no longer/ also read live copy
   // such as "This role no longer requires on-call" as expired.
-  /this (?:position|role|job) (?:is )?no longer (?:available(?!\s+(?:in\s+(?!this\b|the\s+role\b|our\b|a\b)|near\b|remotely\b|on[- ]?site\b|hybrid\b|in[- ]office\b|in[- ]person\b)|\s+at\s+(?!this\s+time\b))|open(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))|active|accepting\s+(?:new\s+)?(?:(?:job\s+)?applications?|applicants?|candidates?)\b(?!\s+(?:(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b)|from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b))\b)|taking\s+(?:new\s+)?(?:applications?|applicants?|candidates?|submissions?)\b(?!\s+(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b))|being (?:accepted|considered|advertised)|exists?|offered(?![ \t]+in[ \t]+(?!the\b|this\b)[a-z])(?!\s+(?:remotely|on[- ]?site|hybrid|full|part|at this|in this)\b)|posted|listed|advertised(?!\s+(?:on|via|through|by)\b)|vacant|hiring)\b/i,
+  /this (?:position|role|job) (?:is )?no longer (?:available(?!\s+(?:in\s+(?!this\b|the\s+role\b|our\b|a\b)|near\b|remotely\b|on[- ]?site\b|hybrid\b|in[- ]office\b|in[- ]person\b)|\s+at\s+(?!this\s+time\b))|open(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))|active|accepting\s+(?:new\s+)?(?:(?:job\s+)?applications?|applicants?|candidates?)\b(?!\s+(?:(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b)|from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b))\b)|taking\s+(?:new\s+)?(?:applications?|applicants?|candidates?|submissions?)\b(?!\s+(?:(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b)|from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b))\b)|being (?:accepted|considered|advertised)|exists?|offered(?![ \t]+in[ \t]+(?!the\b|this\b)[a-z])(?!\s+(?:remotely|on[- ]?site|hybrid|full|part|at this|in this)\b)|posted|listed|advertised(?!\s+(?:on|via|through|by)\b)|vacant|hiring)\b/i,
   // Widened from /this job (listing )?is closed/i: agentic-engineering-jobs.com
   // writes "This role is closed" (111 of 111 uncertain postings measured in
   // one run, #4175), and other boards use "position". The three nouns are
@@ -127,7 +127,7 @@ const HARD_EXPIRED_PATTERNS = [
   /\b(?:stillingen|annonsen) er (?:ikke lenger (?:ledig|aktiv|tilgjengelig)|besatt|utl[øo]pt)\b/i,
   // English nouns the job/role/position patterns above leave out. "This posting
   // is closed" is the wording Workable, Teamtailor and many career sites use.
-  /\bthis (?:posting|opening|vacancy|requisition|listing|advert(?:isement)?) (?:is|has been|was) (?:now )?(?:closed|filled|removed|expired|no longer (?:(?:available|active)(?!\s+(?:on|via|through|in)\b)|accepting applications?(?!\s+(?:from|via|through|by|using|outside)\b)))\b(?!-)/i,
+  /\bthis (?:posting|opening|vacancy|requisition|listing|advert(?:isement)?) (?:is|has been|was) (?:now )?(?:closed|filled|removed|expired|no longer (?:(?:available|active)(?!\s+(?:on|via|through|in|to)\b)|accepting applications?(?!\s+(?:from|via|through|by|using|outside)\b)))\b(?!-)/i,
   // The notices below are statements about THIS posting: a demonstrative or
   // definite noun, then a past-tense or "no longer" closure. Bare words such as
   // "Vaga encerrada" or "Oferta cerrada" are left out because they are also
@@ -356,9 +356,16 @@ function latestDeadline(match) {
 // several rounds, and the first one may belong to another job's card: say
 // nothing. The day after the date is the first day it reads as passed, which
 // absorbs any time zone.
+// Headings that start a related-jobs rail; a labelled date under one belongs
+// to another job's card, not to this posting. Spelled in the normalized
+// alphabet.
+const RELATED_JOBS_HEADING = /\b(?:similar jobs|related jobs|related vacancies|similar vacancies|you (?:might|may) also like|more jobs like this|jobs you may be interested in|recommended jobs|people also viewed|viec lam tuong tu|ahnliche jobs|emplois similaires)\b/i;
+
 function genericDeadlinePassed(bodyText, now) {
+  const relatedAt = bodyText.search(RELATED_JOBS_HEADING);
+  const scan = relatedAt === -1 ? bodyText : bodyText.slice(0, relatedAt);
   const found = [];
-  for (const match of bodyText.matchAll(LABELLED_DEADLINE)) {
+  for (const match of scan.matchAll(LABELLED_DEADLINE)) {
     const date = latestDeadline(match);
     if (!date) return null;
     found.push({ date, text: match[0] });
