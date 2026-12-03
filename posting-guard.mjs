@@ -167,6 +167,43 @@ const CSS_VALUE_VALIDATORS = {
   height: new RegExp(`^(?:auto|${CSS_NUM}(?:px|pt|em|rem|%|vw|vh)?|${CSS_KEYWORDS})$`),
   width: new RegExp(`^(?:auto|${CSS_NUM}(?:px|pt|em|rem|%|vw|vh)?|${CSS_KEYWORDS})$`),
   'line-height': new RegExp(`^(?:normal|${CSS_NUM}(?:px|pt|em|rem|%)?|${CSS_KEYWORDS})$`),
+  // A transform list is well-formed functions only: one malformed piece (an
+  // unclosed call, empty arguments, a wrong scale arity) makes the browser
+  // drop the whole declaration and keep an earlier valid one, so an invalid
+  // later transform must not replace an earlier hiding one here either.
+  transform: (v) => {
+    if (new RegExp(`^(?:none|${CSS_KEYWORDS})$`).test(v)) return true;
+    let rest = v.trim();
+    let fns = 0;
+    while (rest) {
+      const head = /^([a-z][a-z0-9-]*)\(/i.exec(rest);
+      if (!head) return false;
+      let depth = 1;
+      let i = head[0].length;
+      let args = '';
+      while (i < rest.length && depth > 0) {
+        const ch = rest[i];
+        if (ch === '(') depth++;
+        else if (ch === ')') depth--;
+        if (depth > 0) args += ch;
+        i++;
+      }
+      if (depth !== 0 || !args.trim()) return false;
+      if (/^scale(3d|x|y|z)?$/i.test(head[1])) {
+        const kind = (head[1].slice(5) || '').toLowerCase();
+        const parts = args.split(',').map((a) => a.trim());
+        const [min, max] = SCALE_ARITY[kind];
+        // An arg with its own call (var, calc) cannot be evaluated here; the
+        // balanced-paren scan above already proved it well-formed.
+        if (parts.length < min || parts.length > max
+          || parts.some((a) => a === '' || (!a.includes('(') && !new RegExp(`^${CSS_NUM}$`).test(a)))) return false;
+      }
+      fns++;
+      rest = rest.slice(i).trimStart();
+      if (rest && !/^[a-z][a-z0-9-]*\(/i.test(rest)) return false;
+    }
+    return fns > 0;
+  },
 };
 const validDeclaration = (prop, val) =>
   !Object.hasOwn(CSS_VALUE_VALIDATORS, prop)
@@ -254,11 +291,13 @@ function colorAlpha(color) {
 const NEGATIVE_FAR_RE = /^-\d{3,}(?:\.\d+)?(?:px|pt|em|rem|vw|vh)$/;
 const NEGATIVE_VERY_FAR_RE = /^-\d{4,}(?:\.\d+)?(?:px|pt|em|rem|vw|vh)$/;
 const ZERO_ARG_RE = /^[+-]?(?:0+\.?0*|\.0+)%?$/;
-// scale(0), scale(0, 1), scale(1, 0), scale3d(0, 1, 1), scaleX(0), scaleY(0):
-// a zero on the X or Y axis collapses the box, so its text is not drawn. The Z
-// axis is ignored (a flat element does not change when only z is scaled), and a
-// call with the wrong number of arguments is an invalid declaration the browser
-// drops, so it is not read as hidden.
+// scale(0), scale(0, 1), scale(1, 0), scale3d(0, 1, 1), scale3d(1, 1, 0),
+// scaleX(0), scaleY(0), scaleZ(0): a zero on any axis is read as hidden. X and
+// Y collapse the box outright; Z only hides content with preserve-3d children,
+// but santifer asked (#8352) that a zero Z scale count as hidden too, since a
+// flat page renders it as a no-op either way. A call with the wrong number of
+// arguments is an invalid declaration the browser drops, so it is not read as
+// hidden.
 const SCALE_ARITY = { '': [1, 2], '3d': [3, 3], x: [1, 1], y: [1, 1], z: [1, 1] };
 function scaledToZero(transform) {
   for (const m of transform.matchAll(/\bscale(3d|x|y|z)?\(([^)]*)\)/g)) {
@@ -266,8 +305,7 @@ function scaledToZero(transform) {
     const args = m[2].split(',').map((a) => a.trim());
     const [min, max] = SCALE_ARITY[kind];
     if (args.length < min || args.length > max || args.some((a) => a === '')) continue;
-    const flat = kind === '3d' ? args.slice(0, 2) : kind === 'z' ? [] : args;
-    if (flat.some((arg) => ZERO_ARG_RE.test(arg))) return true;
+    if (args.some((arg) => ZERO_ARG_RE.test(arg))) return true;
   }
   return false;
 }
@@ -614,6 +652,17 @@ function cleanHtml(markup, findings) {
   // start a new line, the way they do in the visible text.
   const tiny = { buf: '' };
   const flushTiny = () => { if (tiny.buf.trim()) findings.tinyText.push(tiny.buf); tiny.buf = ''; };
+  // Score text as tiny-font only when a tiny font is the sole reason it is
+  // hidden; content under display:none and the like stays context only.
+  const tinyOnly = () => {
+    let saw = false;
+    for (const e of stack) {
+      if (!e.hidden) continue;
+      if (e.hidden !== 'font-size:0') return false;
+      saw = true;
+    }
+    return saw;
+  };
   const tagRe = /^<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9-]*)([\s\S]*)>$/;
 
   for (const token of tokens) {
@@ -624,7 +673,7 @@ function cleanHtml(markup, findings) {
         attachContent(token);
         // Tiny-font text is still readable by a model that is fed the page, so
         // it is scored for instructions (never added to the cleaned posting).
-        if (stack.some((e) => e.hidden === 'font-size:0')) tiny.buf += decodeEntities(token);
+        if (tinyOnly()) tiny.buf += decodeEntities(token);
       }
       else visible += token;
       continue;
@@ -638,7 +687,7 @@ function cleanHtml(markup, findings) {
       if (hide) {
         findings.hidden_blocks.push({ tag, reason: hide, excerpt: `<${tag} ${rawAttrs.trim().slice(0, 118)}` });
       }
-      if (tag === 'br') { visible += '\n'; if (stack.some((e) => e.hidden === 'font-size:0')) tiny.buf += '\n'; }
+      if (tag === 'br') { visible += '\n'; if (tinyOnly()) tiny.buf += '\n'; }
       continue;
     }
     if (!closing) {
@@ -649,11 +698,11 @@ function cleanHtml(markup, findings) {
       }
     } else {
       const block = BLOCK_TAGS.has(tag);
-      if (block && stack.some((e) => e.hidden === 'font-size:0')) tiny.buf += '\n';
+      if (block && tinyOnly()) tiny.buf += '\n';
       for (let i = stack.length - 1; i >= 0; i--) {
         if (stack[i].tag === tag) { stack.length = i; break; }
       }
-      if (!stack.some((e) => e.hidden === 'font-size:0')) flushTiny();
+      if (!tinyOnly()) flushTiny();
       if (block) visible += '\n';
     }
   }
