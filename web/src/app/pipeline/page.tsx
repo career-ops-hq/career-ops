@@ -15,10 +15,11 @@ export const dynamic = "force-dynamic"; // always read fresh local files
 
 // Tracker tabs show the inbox only as a count, so they get the count and not
 // the postings. The inbox is most of the page payload on a large pipeline.
-export default async function PipelinePage({ searchParams }: { searchParams: Promise<{ tab?: string | string[] }> }) {
-  const { tab } = await searchParams;
-  const onInbox = pipelineTab(tab) === "INBOX";
+export default async function PipelinePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const params = await searchParams;
+  const { tab } = params;
   const summary = pipelineSummary();
+  const onInbox = pipelineTab(tab) === "INBOX";
   const applications = await withAppliedDates(await withCloseDates(summary.applications));
   const { inbox } = summary;
   const pending = pendingInbox(inbox);

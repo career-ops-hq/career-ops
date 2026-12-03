@@ -3,7 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu, X } from "lucide-react";
+import { Bug, Menu, Search, X } from "lucide-react";
+import { OPEN_REPORT_BUG_EVENT } from "@/lib/report-bug-event";
+import { OPEN_PALETTE_EVENT } from "@/lib/palette-event";
 import { cn } from "@/lib/cn";
 import { CoMark } from "@/components/co-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -33,6 +35,9 @@ const STYLE = `
 .co-msafe{padding-bottom:calc(1rem + env(safe-area-inset-bottom))}
 .co-pulse{animation:co-pulse 1.6s ease-in-out infinite}
 @keyframes co-pulse{0%,100%{opacity:1}50%{opacity:.35}}
+/* Short landscape phones: let the bar scroll away and slim it down so the
+   page keeps most of a ~340px-tall screen. */
+@media(max-height:500px){.co-mnav{position:relative;padding-top:calc(env(safe-area-inset-top) + .25rem)}}
 @media(prefers-reduced-motion:reduce){.co-mdrawer,.co-mscrim{transition:none}.co-pulse{animation:none}}
 @media print{.co-mnav,.co-mscrim,.co-mdrawer{display:none}}
 `;
@@ -41,6 +46,7 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
   const { jobs } = useJobs();
   const running = jobs.filter((j) => j.status === "running").length;
 
@@ -60,18 +66,15 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
         return;
       }
       // Trap Tab focus within the drawer while open.
+      // Move focus ourselves on every Tab: Safari skips links on Tab by default,
+      // so waiting for focus to reach the last item let it leave the drawer.
       if (e.key === "Tab" && panelRef.current) {
-        const f = panelRef.current.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])');
+        const f = Array.from(panelRef.current.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'));
         if (f.length === 0) return;
-        const first = f[0];
-        const last = f[f.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
+        e.preventDefault();
+        const i = f.indexOf(document.activeElement as HTMLElement);
+        const next = i < 0 ? (e.shiftKey ? f.length - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + f.length) % f.length;
+        f[next].focus();
       }
     };
     document.addEventListener("keydown", onKey);
@@ -80,13 +83,17 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
       document.body.style.overflow = prevOverflow;
       document.removeEventListener("keydown", onKey);
       window.clearTimeout(t);
+      // Closed with Esc, the scrim or a swipe, focus would fall to <body>: hand it
+      // back to the menu button. A link click moved focus on purpose; leave it.
+      const active = document.activeElement;
+      if (!active || active === document.body || panelRef.current?.contains(active)) menuButtonRef.current?.focus();
     };
   }, [open]);
 
-  // md:hidden conceals the drawer on desktop but leaves `open` set, so the
+  // desk:hidden conceals the drawer on desktop but leaves `open` set, so the
   // scroll lock above would stay after a resize. Close when the desktop layout applies.
   useEffect(() => {
-    const desktop = window.matchMedia("(min-width: 48rem)");
+    const desktop = window.matchMedia("screen and (min-width: 48rem) and (min-height: 450px)");
     const closeOnDesktop = () => {
       if (desktop.matches) setOpen(false);
     };
@@ -118,14 +125,23 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
     <>
       <style>{STYLE}</style>
 
-      <header className="co-mnav flex items-center gap-2 border-b border-border px-4 pb-3 md:hidden">
+      <header className="co-mnav flex items-center gap-2 border-b border-border px-4 pb-3 desk:hidden">
         <Link href="/" className="flex min-h-[44px] items-center gap-2" aria-label="career-ops home">
           <CoMark size={26} />
           <span className={`${instrumentSerif.className} relative -top-px text-xl text-landing`}>career-ops</span>
         </Link>
         <div className="ml-auto flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new Event(OPEN_PALETTE_EVENT))}
+            aria-label="Search"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md p-2 text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+          >
+            <Search className="size-5" />
+          </button>
           <ThemeToggle />
           <button
+            ref={menuButtonRef}
             type="button"
             onClick={() => setOpen(true)}
             aria-label="Open menu"
@@ -138,15 +154,15 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
         </div>
       </header>
 
-      <div className={cn("co-mscrim md:hidden", open && "open")} onClick={() => setOpen(false)} aria-hidden />
+      <div className={cn("co-mscrim desk:hidden", open && "open")} onClick={() => setOpen(false)} aria-hidden />
 
       <aside
         ref={panelRef}
         role="dialog"
-        aria-modal="true"
+        aria-modal={open ? "true" : undefined}
         aria-label="Navigation menu"
         inert={!open}
-        className={cn("co-mdrawer flex flex-col border-l border-border bg-surface md:hidden", open && "open")}
+        className={cn("co-mdrawer flex flex-col border-l border-border bg-surface desk:hidden", open && "open")}
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
@@ -180,7 +196,7 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
                 <Icon className="size-5" />
                 {label}
                 {chip && (
-                  <span className="ml-auto rounded-full border border-brand/30 bg-brand-soft px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-brand-text">
+                  <span className="ml-auto rounded-full border border-brand/30 bg-brand-soft px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-brand-text">
                     {chip}
                   </span>
                 )}
@@ -196,6 +212,17 @@ export function MobileNav({ followupsEnabled }: { followupsEnabled: boolean }) {
         <div className="co-msafe mt-auto space-y-3 border-t border-border px-4 pt-4">
           <UsageMeter />
           <ThemeToggle showLabel className="bg-surface-hover/40" />
+          {/* Pre-release builds only (the banner sets the flag); replaces the floating pill on phones. */}
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              window.dispatchEvent(new Event(OPEN_REPORT_BUG_EVENT));
+            }}
+            className="hidden min-h-[44px] w-full items-center gap-2 rounded-md px-3 text-sm text-brand-text hover:bg-surface-hover [html[data-prerelease]_&]:flex"
+          >
+            <Bug className="size-4" /> Report a bug
+          </button>
         </div>
       </aside>
     </>

@@ -62,11 +62,18 @@ export function ExplorerView({
     }
   }, []);
 
+  // Until the effect below has initialized the store, the form shows the server
+  // seed (what it is about to become), so the seeded chips are in the first paint
+  // instead of arriving a moment later and pushing the form down.
+  const [storeReady, setStoreReady] = useState(false);
+  const shownFilters = storeReady ? filters : seed.filters;
+
   // Initialize once from the URL (shareable search) or the server seed — without
   // clobbering anything the assistant set before this mount.
   useEffect(() => {
     if (inited.current) return;
     inited.current = true;
+    setStoreReady(true);
     const sp = new URLSearchParams(window.location.search);
     const ai = paramsToAi(sp);
     if (ai !== null) {
@@ -178,14 +185,14 @@ export function ExplorerView({
               </button>
               {refineOpen && (
                 <div className="space-y-4 border-t border-border p-4">
-                  <FilterBuilder filters={filters} onChange={setFilters} seededFrom={seed.seededFrom} disabled={running} />
+                  <FilterBuilder filters={shownFilters} onChange={setFilters} seededFrom={seed.seededFrom} disabled={running} />
                   <DiscoverBar canDiscover={canDiscover} onDiscover={discover} label="Re-cast (free)" filters={filters} />
                 </div>
               )}
             </div>
           ) : (
             <div className="mb-6 rounded-2xl border border-border bg-surface/30 p-5">
-              <FilterBuilder filters={filters} onChange={setFilters} seededFrom={seed.seededFrom} disabled={running} />
+              <FilterBuilder filters={shownFilters} onChange={setFilters} seededFrom={seed.seededFrom} disabled={running} />
               <div className="mt-5">
                 <DiscoverBar canDiscover={canDiscover} onDiscover={discover} label="Discover (free)" filters={filters} />
               </div>

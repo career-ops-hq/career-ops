@@ -13,6 +13,12 @@
    of sidebar content). Shorter windows keep Ask in the bottom-right corner. */
 @custom-variant md-tall (@media (min-width: 48rem) and (min-height: 56rem));
 
+/* The desktop layout (sidebar, pre-release pill) needs width AND height: a phone
+   turned sideways is 768px+ wide but at most ~430px tall, where the sidebar could
+   show only four links, so it keeps the phone top bar instead. Screen only, so
+   print:hidden still keeps the sidebar off a printed page. */
+@custom-variant desk (@media screen and (min-width: 48rem) and (min-height: 450px));
+
 /* ──────────────────────────────────────────────────────────────────────────
    Design tokens — inherited from career-ops-docs. Brand burnt-orange #dd7627
    (mode-invariant), zinc neutrals, light + dark (Fumadocs neutral values).
@@ -211,10 +217,72 @@ button:not(:disabled),
   .route-bar[data-state="loading"] { animation: none; transform: scaleX(0.9); }
 }
 
+/* Reduced motion, everywhere: one rule instead of a `motion-safe:` prefix on every
+   pulse and spinner (pulses and spinners kept animating under the OS setting). */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Modal entry: a short fade/rise. Opacity and transform only, so it never
+   triggers layout. The reduced-motion rule above flattens it. */
+@keyframes co-modal-fade { from { opacity: 0; } }
+@keyframes co-modal-rise { from { opacity: 0; transform: translateY(8px) scale(0.98); } }
+.co-modal-in { animation: co-modal-fade 160ms ease-out; }
+.co-modal-panel-in { animation: co-modal-rise 200ms cubic-bezier(0.32, 0.72, 0, 1); }
+
+/* While a modal or the command palette is open, the page behind stays put. */
+/* The mobile drawer stays in the DOM (inert) when closed, so only a live dialog counts. */
+html:has(dialog[open]),
+html:has([role="dialog"][aria-modal="true"]:not([inert], [inert] *, [hidden])) {
+  overflow: hidden;
+}
+
+/* A visible keyboard focus ring on everything focusable. Components that draw
+   their own ring keep it: :where() has no specificity, so utilities win. The ring
+   grows on big screens, where remote-control and couch users need to find it. */
+:where(a, button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+}
+@media (min-width: 1800px) {
+  :where(a, button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])):focus-visible { outline-width: 3px; outline-offset: 3px; }
+}
+
+/* iOS Safari zooms the page when a field under 16px takes focus (phones in
+   either orientation, so any touch-first screen gets 16px fields). */
+@media (max-width: 639.98px), (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+/* 4K/8K screens at 1x (TVs, unscaled 4K monitors): scale the whole page the way
+   OS display scaling would, so 4K lays out like 2560px and 8K like 2560px too.
+   zoom (not a bigger root font) also scales px-sized labels, borders and icons.
+   Zoom also multiplies viewport units, so every vh/dvh length in the app is
+   written as calc(Nvh / var(--co-z, 1)): --co-z mirrors the zoom here. */
+@media (min-width: 3000px) and (min-height: 1800px) {
+  html { zoom: 1.5; --co-z: 1.5; }
+}
+@media (min-width: 6000px) and (min-height: 3400px) {
+  html { zoom: 3; --co-z: 3; }
+}
+
 /* ── Report / CV markdown prose (theme-aware) ───────────────────────────── */
 /* ── Content width (Config → Appearance → Page width). "small" = each page's own default. */
 html[data-width="medium"] main .mx-auto:is(.max-w-2xl, .max-w-3xl, .max-w-4xl, .max-w-5xl, .max-w-6xl) { max-width: 72rem; }
-html[data-width="full"] main .mx-auto:is(.max-w-2xl, .max-w-3xl, .max-w-4xl, .max-w-5xl, .max-w-6xl) { max-width: none; }
+/* "full" stops at 150rem (2400px) so forms and tables do not stretch across an ultrawide. */
+html[data-width="full"] main .mx-auto:is(.max-w-2xl, .max-w-3xl, .max-w-4xl, .max-w-5xl, .max-w-6xl) { max-width: 150rem; }
+/* Wide pages (tables) already exceed "medium", so only "full" changes them: it
+   removes the cap, which is what someone picking "full" on a wide screen wants. */
+html[data-width="full"] main [data-page-frame="wide"] { max-width: none; }
 
 .report-prose {
   color: var(--fg);

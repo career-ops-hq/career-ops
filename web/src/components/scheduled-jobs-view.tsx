@@ -15,6 +15,7 @@ import {
   Zap,
 } from "lucide-react";
 import { pageFrameWidthClass } from "@/components/page-frame";
+import { NARROW, useMediaQuery } from "@/lib/use-media-query";
 import { scanSuccessLabel } from "@/lib/scan-success.mjs";
 import { EMPTY_SCHEDULES_HINT, SCHEDULED_SCANS_INTRO } from "@/lib/schedule-label.mjs";
 import { CreateJobModal } from "./scheduled-scans/create-job-modal";
@@ -54,6 +55,7 @@ export function ScheduledJobsView() {
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
   const [filterTab, setFilterTab] = useState<"all" | "active" | "paused">("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const narrow = useMediaQuery(NARROW);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
   const [editingJob, setEditingJob] = useState<ScheduledJob | null>(null);
@@ -202,7 +204,7 @@ export function ScheduledJobsView() {
       {error && <div role="alert" className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-600 dark:text-rose-400">{error}</div>}
 
       {/* Stats Cards */}
-      <div className="grid gap-3.5 sm:grid-cols-4">
+      <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard label="Active scans" value={activeJobs.length} subtitle={`${jobsList.length} total jobs`} icon={<Zap className="size-4 text-emerald-500" />} />
         <StatCard label="Executed runs" value={totalRuns} subtitle={`${successRuns} successful`} icon={<Layers className="size-4 text-brand-text" />} />
         <StatCard label="Roles discovered" value={totalRolesFound} subtitle="Pushed to pipeline" icon={<Sparkles className="size-4 text-amber-500" />} />
@@ -223,8 +225,8 @@ export function ScheduledJobsView() {
                   <span
                     className={
                       scheduler.task.exists && scheduler.task.enabled
-                        ? "rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-400"
-                        : "rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300"
+                        ? "rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-400"
+                        : "rounded bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300"
                     }
                   >
                     {!osScheduler
@@ -294,7 +296,7 @@ export function ScheduledJobsView() {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search scans or keywords…"
+            placeholder={narrow ? "Search scans…" : "Search scans or keywords…"}
             className="w-full rounded-full border border-border bg-surface/60 pl-8 pr-3 py-1.5 text-xs text-foreground outline-none focus:border-brand/60"
           />
         </div>

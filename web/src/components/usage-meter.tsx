@@ -97,20 +97,20 @@ export function UsageMeter() {
 
   return (
     <div className="border-t border-border pt-3">
-      <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-faint">
+      <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[11px] font-semibold uppercase tracking-[0.18em] text-faint">
         <Gauge className="size-3" /> Usage
       </div>
       <div className="space-y-2 px-1">
         {rows.map((r) => (
           <div key={r.label} title={r.title}>
-            <div className="flex items-center justify-between text-[10px] text-faint">
+            <div className="flex items-center justify-between text-[11px] text-faint">
               <span>{r.label}</span>
               <span className="tabular-nums">{r.text}</span>
             </div>
             <div className="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-surface-hover">
               <div
-                className={cn("h-full rounded-full transition-all", tone(r.pct))}
-                style={{ width: `${Math.max(r.pct, 2)}%` }}
+                className={cn("h-full w-full origin-left rounded-full transition-transform", tone(r.pct))}
+                style={{ transform: `scaleX(${Math.min(Math.max(r.pct, 2), 100) / 100})` }}
               />
             </div>
           </div>

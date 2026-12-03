@@ -112,7 +112,7 @@ function ItemBlock({ item, section, siblings, first, last, ...common }: Common &
             restored.includes(idx) ? null : (
               <li key={`r${idx}`} className="flex items-start gap-2 rounded-lg border border-dashed border-border px-3 py-2 text-sm text-faint">
                 <span className="flex-1">
-                  <span className="mr-1.5 text-[10px] font-medium uppercase tracking-wide">Dropped by the tailor</span>
+                  <span className="mr-1.5 text-[11px] font-medium uppercase tracking-wide">Dropped by the tailor</span>
                   {r.text}
                 </span>
                 <button className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-xs text-muted hover:border-brand/40 hover:text-brand-text" onClick={() => dispatch({ type: "restore", item: item.id, index: idx })}>

@@ -49,8 +49,8 @@ export function KeywordCoverage({ reportId }: { reportId: string }) {
   if (!model) {
     return (
       <section className="mt-8 rounded-2xl border border-border bg-surface/40 px-5 py-4">
-        <div className="h-5 w-44 animate-pulse rounded bg-muted/25" aria-hidden />
-        <div className="mt-3 h-16 w-full animate-pulse rounded bg-muted/25" aria-hidden />
+        <div className="h-5 w-44 motion-safe:animate-pulse rounded bg-muted/25" aria-hidden />
+        <div className="mt-3 h-16 w-full motion-safe:animate-pulse rounded bg-muted/25" aria-hidden />
       </section>
     );
   }

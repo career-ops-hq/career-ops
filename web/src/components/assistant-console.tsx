@@ -51,8 +51,8 @@ const SIZE_KEY = "career-ops:assistant-size";
 type PanelSize = "compact" | "wide" | "full";
 const SIZE_ORDER: PanelSize[] = ["compact", "wide", "full"];
 const PANEL_CLASS: Record<PanelSize, string> = {
-  compact: "bottom-5 right-5 h-[600px] max-h-[80vh] w-[400px] max-w-[calc(100vw-2.5rem)]",
-  wide: "bottom-5 right-5 h-[85vh] w-[720px] max-w-[calc(100vw-2.5rem)]",
+  compact: "bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-[max(1.25rem,env(safe-area-inset-right))] h-[600px] max-h-[calc(80dvh/var(--co-z,1))] w-[400px] max-w-[calc(100vw-2.5rem)]",
+  wide: "bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-[max(1.25rem,env(safe-area-inset-right))] h-[calc(85dvh/var(--co-z,1))] w-[720px] max-w-[calc(100vw-2.5rem)]",
   full: "inset-4 h-auto w-auto",
 };
 // The composer grows with its content (a pasted CV, a long answer) up to a cap
@@ -908,10 +908,11 @@ export function AssistantConsole() {
           onClick={(e) => openAssistant(e.currentTarget)}
           onPointerEnter={loadMarkdown}
           onFocus={loadMarkdown}
-          className="fixed bottom-5 right-5 z-50 flex items-center justify-center gap-2 rounded-full border border-border bg-surface/90 py-1.5 pl-1.5 pr-4 shadow-lg backdrop-blur transition-colors hover:bg-surface-hover max-sm:min-h-[44px] md-tall:bottom-24 md-tall:left-3 md-tall:right-auto md-tall:max-w-[13.5rem]"
+          className="fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-[max(1.25rem,env(safe-area-inset-right))] z-40 flex items-center justify-center gap-2 rounded-full border border-border bg-surface/95 py-1.5 pl-1.5 pr-4 shadow-lg transition-colors hover:bg-surface-hover max-sm:min-h-[44px] md-tall:bottom-24 md-tall:left-3 md-tall:right-auto md-tall:max-w-[13.5rem] [@media(max-height:500px)]:min-h-[44px] [@media(max-height:500px)]:min-w-[44px] [@media(max-height:500px)]:pr-1.5"
         >
           <CoMark size={26} />
-          <span className="text-sm font-medium">Ask<span className="sr-only"> the assistant</span></span>
+          {/* Landscape phones have little height, so the button shrinks to its icon to cover less of the page. */}
+          <span className="text-sm font-medium [@media(max-height:500px)]:sr-only">Ask<span className="sr-only"> the assistant</span></span>
         </button>
       )}
 
@@ -1232,7 +1233,7 @@ export function AssistantConsole() {
         isOpen={deleteModalOpen}
         onClose={() => setDeleteModalOpen(false)}
         labelledBy="delete-chat-title"
-        overlayClassName="z-[60] bg-black/50 backdrop-blur-sm"
+        overlayClassName="z-[60] bg-black/50"
         panelClassName="max-w-md p-5"
       >
         <div className="space-y-3">
@@ -1245,7 +1246,7 @@ export function AssistantConsole() {
           <p className="text-xs text-muted">
             This will permanently remove <span className="font-medium text-foreground">&ldquo;{activeChat.current.title || chats.find(c => c.id === activeChat.current.id)?.title || "this conversation"}&rdquo;</span> from disk. This cannot be undone.
           </p>
-          <div className="flex items-center justify-end gap-2 pt-2">
+          <div className="mt-1 sticky -bottom-5 -mx-5 -mb-5 border-t border-border/60 px-5 py-3 flex items-center justify-end gap-2 bg-surface">
             <button
               type="button"
               onClick={() => setDeleteModalOpen(false)}

@@ -11,7 +11,7 @@ export default function CvLoading() {
         <Skeleton className="h-10 w-24 rounded-full" />
       </div>
       <div className="mt-6 grid gap-4 lg:grid-cols-2">
-        <div className="min-h-[60vh] rounded-2xl border border-border bg-surface/50 p-4">
+        <div className="min-h-[calc(60vh/var(--co-z,1))] rounded-2xl border border-border bg-surface/50 p-4">
           <div className="space-y-3">
             <Skeleton className="h-4 w-4/5" />
             <Skeleton className="h-4 w-full" />
@@ -20,7 +20,7 @@ export default function CvLoading() {
             <Skeleton className="h-4 w-2/3" />
           </div>
         </div>
-        <article className="report-prose min-h-[60vh] overflow-hidden rounded-2xl border border-border bg-surface/30 p-5">
+        <article className="report-prose min-h-[calc(60vh/var(--co-z,1))] overflow-hidden rounded-2xl border border-border bg-surface/30 p-5">
           <Skeleton className="h-7 w-2/3" />
           <Skeleton className="mt-6 h-4 w-full" />
           <Skeleton className="mt-3 h-4 w-5/6" />

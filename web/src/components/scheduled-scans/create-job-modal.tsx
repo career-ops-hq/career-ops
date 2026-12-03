@@ -135,8 +135,8 @@ export function CreateJobModal({
             <FilterBuilder filters={filters} onChange={setFilters} />
           </div>
 
-          {/* ─── Actions ─── */}
-          <div className="flex items-center justify-end gap-3 border-t border-border pt-4">
+          {/* ─── Actions ─── (sticky, so Save stays in view on a short screen) */}
+          <div className="sticky -bottom-6 -mx-6 -mb-6 flex items-center justify-end gap-3 border-t border-border bg-surface px-6 py-4">
             <button
               type="button"
               onClick={onClose}

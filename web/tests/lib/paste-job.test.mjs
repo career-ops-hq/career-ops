@@ -99,5 +99,5 @@ test("Add job has an accessible Link / Paste text switch and keeps the URL form"
   assert.match(src, /role="tabpanel"/);
   assert.match(src, /hidden=\{tab !== "link"\}/);
   assert.match(src, /<PasteJobForm evaluationSections=\{sections\} \/>/);
-  assert.match(src, /placeholder="Paste a job URL to evaluate…"/, "the URL tab is unchanged");
+  assert.match(src, /placeholder="Paste a job URL…"/, "the URL tab is unchanged");
 });

@@ -103,7 +103,7 @@ export function ProgressPanel({ metrics }: { metrics: ProgressMetrics }) {
           </div>
         </Panel>
 
-        <Panel eyebrow="Conversion" title="Rates that matter" description="Response, interview and offer rates use Applied as the denominator.">
+        <Panel eyebrow="Outcomes" title="Rates that matter" description="Response, interview and offer rates use Applied as the denominator.">
           <div className="mt-5 grid grid-cols-3 gap-2 sm:gap-3 xl:grid-cols-1 xl:gap-0">
             <RateRow label="Response" value={metrics.responseRate} />
             <RateRow label="Interview" value={metrics.interviewRate} />
@@ -187,7 +187,7 @@ function Panel({ eyebrow, title, description, icon, children }: { eyebrow: strin
 }
 
 function MetricCard({ label, value, icon }: { label: string; value: string | number; icon: React.ReactNode }) {
-  return <div className="rounded-xl border border-border bg-surface/45 p-4"><div className="flex items-center justify-between text-brand-text"><span className="font-mono text-[10px] font-semibold uppercase tracking-[0.15em] text-muted">{label}</span>{icon}</div><div className="mt-3 font-display text-3xl tracking-tight text-landing tabular-nums">{value}</div></div>;
+  return <div className="rounded-xl border border-border bg-surface/45 p-4"><div className="flex items-center justify-between text-brand-text"><span className="font-mono text-[11px] font-semibold uppercase tracking-[0.15em] text-muted">{label}</span>{icon}</div><div className="mt-3 font-display text-3xl tracking-tight text-landing tabular-nums">{value}</div></div>;
 }
 
 const NO_RATE_EXPLANATION = "No applications sent yet, so this rate has nothing to measure";

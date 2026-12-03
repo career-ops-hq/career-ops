@@ -80,7 +80,7 @@ test("Paste text: keyboard tabs, validation with focus, Add to pipeline and Eval
   await page.keyboard.press("ArrowRight");
   assert.equal(await pasteTab.getAttribute("aria-selected"), "true");
   assert.equal(await pasteTab.evaluate((el) => el === document.activeElement), true);
-  assert.equal(await page.getByPlaceholder("Paste a job URL to evaluate…").isVisible(), false);
+  assert.equal(await page.getByPlaceholder("Paste a job URL…").isVisible(), false);
 
   const panel = page.getByRole("tabpanel", { name: "Paste text" });
   const text = panel.getByRole("textbox", { name: "Job description" });
@@ -159,7 +159,7 @@ test("Paste text: keyboard tabs, validation with focus, Add to pipeline and Eval
   await pasteTab.focus();
   await page.keyboard.press("ArrowLeft");
   assert.equal(await linkTab.getAttribute("aria-selected"), "true");
-  await page.getByPlaceholder("Paste a job URL to evaluate…").fill("https://example.com/fixture-url");
+  await page.getByPlaceholder("Paste a job URL…").fill("https://example.com/fixture-url");
   await page.getByRole("tabpanel", { name: "Link" }).getByRole("button", { name: "Evaluate", exact: true }).click();
   await waitForRuns(3);
   assert.equal(runs[2].input, "https://example.com/fixture-url");

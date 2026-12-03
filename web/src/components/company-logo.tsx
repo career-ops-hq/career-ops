@@ -54,7 +54,8 @@ export function CompanyLogo({
         className="absolute inset-0 flex items-center justify-center font-semibold leading-none text-white"
         style={{
           background: `linear-gradient(135deg, hsl(${hue} 55% 48%), hsl(${(hue + 28) % 360} 52% 38%))`,
-          fontSize: Math.round(size * 0.42),
+          // Never below 11px: at the 20px default, 0.42 × size gave unreadable 8px initials.
+          fontSize: Math.max(11, Math.round(size * 0.42)),
           letterSpacing: "-0.02em",
         }}
       >

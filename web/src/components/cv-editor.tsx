@@ -199,7 +199,7 @@ export function CvEditor() {
                 : "border border-border bg-surface text-muted",
             )}
           >
-            {status.label === "Saving" ? <Loader2 className="size-4 animate-spin" /> : status.label === "Saved" ? <Check className="size-4" /> : null}
+            {status.label === "Saving" ? <Loader2 className="size-4 motion-safe:animate-spin" /> : status.label === "Saved" ? <Check className="size-4" /> : null}
             Save
           </button>
         </div>
@@ -232,7 +232,9 @@ export function CvEditor() {
       )}
 
       {state.phase === "loading" ? (
-        <div className="mt-6 text-sm text-muted">Loading…</div>
+        // Same footprint as the loaded editor (two 60vh panes, stacked below lg)
+        // so the swap does not push the gap panel down.
+        <div className="mt-6 min-h-[calc(calc(120vh/var(--co-z,1))+1rem)] text-sm text-muted lg:min-h-[calc(60vh/var(--co-z,1))]" role="status">Loading…</div>
       ) : state.phase === "load-error" ? null : (
         <div className="mt-6 grid gap-4 lg:grid-cols-2">
           <textarea
@@ -242,9 +244,9 @@ export function CvEditor() {
             onChange={(e) => dispatch({ type: "edit", content: e.target.value })}
             spellCheck={false}
             placeholder="# Your Name&#10;&#10;## Summary&#10;..."
-            className="min-h-[60vh] w-full resize-none rounded-2xl border border-border bg-surface/50 p-4 font-mono text-sm leading-relaxed outline-none transition-colors placeholder:text-faint focus:border-brand/40"
+            className="min-h-[calc(60vh/var(--co-z,1))] w-full resize-none rounded-2xl border border-border bg-surface/50 p-4 font-mono text-sm leading-relaxed outline-none transition-colors placeholder:text-faint focus:border-brand/40"
           />
-          <article className="report-prose min-h-[60vh] [&_p]:whitespace-pre-line overflow-auto rounded-2xl border border-border bg-surface/30 p-5">
+          <article className="report-prose min-h-[calc(60vh/var(--co-z,1))] [&_p]:whitespace-pre-line overflow-auto rounded-2xl border border-border bg-surface/30 p-5">
             {state.content.trim() ? (
               <ReactMarkdown remarkPlugins={[remarkGfm]} {...noMarkdownImages}>{state.content}</ReactMarkdown>
             ) : (

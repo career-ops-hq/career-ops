@@ -17,7 +17,7 @@ export function CoverageMeter({ coverage, dropped }: { coverage: { present: stri
         </p>
       </div>
       <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted/20" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={coverage.pct ?? 0}>
-        <div className={cn("h-full rounded-full transition-[width] duration-300", bar)} style={{ width: `${coverage.pct ?? 0}%` }} />
+        <div className={cn("h-full w-full origin-left rounded-full transition-transform duration-300", bar)} style={{ transform: `scaleX(${(coverage.pct ?? 0) / 100})` }} />
       </div>
       {dropped.length > 0 && (
         <p className="mt-2 text-xs text-amber-800 dark:text-amber-300" role="status">

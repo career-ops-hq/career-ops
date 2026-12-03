@@ -107,7 +107,7 @@ export function ReportView({
   );
 
   return (
-    <PageFrame className="max-w-3xl xl:max-w-5xl 2xl:max-w-[1600px]">
+    <PageFrame width="reading">
       <BackLink
         href={backHref}
         className="inline-flex items-center gap-1.5 text-sm text-muted transition-colors hover:text-brand-text print:hidden"
@@ -217,7 +217,7 @@ export function ReportView({
             );
             if (sections.length === 0) {
               return (
-                <div className="mt-8 max-w-4xl">
+                <div className="mt-8">
                   {callout}
                   {actions}
                   {app && canDelete && (
@@ -233,7 +233,7 @@ export function ReportView({
               );
             }
             return (
-              <div className="mt-8 max-w-4xl">
+              <div className="mt-8">
                 {callout}
                 {actions}
                 {app && canDelete && (

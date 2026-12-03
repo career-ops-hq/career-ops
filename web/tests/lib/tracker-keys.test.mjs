@@ -25,8 +25,22 @@ test("digits set a canonical status and 7 archives as Discarded", () => {
 test("j and k move the focused tracker row", () => {
   assert.deepEqual(trackerCommand({ key: "j" }), { name: "next" });
   assert.deepEqual(trackerCommand({ key: "k" }), { name: "prev" });
-  assert.equal(trackerCommand({ key: "ArrowDown" }), null, "arrows keep scrolling the page");
+});
+
+test("arrow keys stay with the browser so the page still scrolls", () => {
+  assert.equal(trackerCommand({ key: "ArrowDown" }), null);
   assert.equal(trackerCommand({ key: "ArrowUp" }), null);
+  assert.equal(trackerCommand({ key: "ArrowLeft" }), null);
+});
+
+test("Enter opens the cursor row unless a control or field has focus", () => {
+  assert.deepEqual(trackerCommand({ key: "Enter" }), { name: "open" });
+  assert.equal(trackerCommand({ key: "Enter", control: true }), null, "a focused link or button handles its own Enter");
+  assert.equal(trackerCommand({ key: "Enter", typing: true }), null);
+  assert.equal(trackerCommand({ key: "Enter", metaKey: true }), null);
+  assert.equal(trackerCommand({ key: "Enter", shiftKey: true }), null);
+  assert.equal(trackerCommand({ key: "Enter", repeat: true }), null);
+  assert.equal(trackerCommand({ key: "Enter", composing: true }), null);
 });
 
 test("a held status key does not repeat, and j and k still do", () => {

@@ -46,7 +46,7 @@ export function CvPreview({ html }: { html: string }) {
         <span>Live preview</span>
         <span>{pages} page{pages === 1 ? "" : "s"} (estimate)</span>
       </div>
-      <div ref={box} className="max-h-[80vh] overflow-auto rounded-lg bg-white shadow-sm">
+      <div ref={box} className="max-h-[calc(80vh/var(--co-z,1))] overflow-auto rounded-lg bg-white shadow-sm">
         <div style={{ height: frameHeight * scale }}>
           <iframe
             ref={frame}

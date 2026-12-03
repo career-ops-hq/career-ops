@@ -6,6 +6,7 @@ import { RouteProgressHost } from "@/components/route-progress-host";
 import { ThemeProvider } from "@/components/theme-provider";
 import { FontApplier } from "@/components/font-applier";
 import { readFollowupsEnabled } from "@/lib/followups-server";
+import { readLayoutAppearance } from "@/lib/appearance-server";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -33,10 +34,13 @@ const THEME_SCRIPT = `(function(){try{var t=localStorage.getItem('career-ops:the
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   await connection();
   const followupsEnabled = readFollowupsEnabled();
+  const appearance = readLayoutAppearance();
   return (
     <html
       lang="en"
       suppressHydrationWarning
+      data-width={appearance.width}
+      style={appearance.uiSize === 100 ? undefined : { fontSize: `${appearance.uiSize}%` }}
       className={`${inter.variable} ${instrumentSerif.variable} ${instrumentSerifItalic.variable}`}
     >
       <body className="font-sans antialiased">

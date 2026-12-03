@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 
 export default function ApplyPage() {
   return (
-    <div className="relative min-h-screen">
+    <div className="relative min-h-[calc(100vh/var(--co-z,1))]">
       {/* full-viewport blurred form wallpaper (behind everything) */}
       <ApplyBackdropMount />
       <div className="relative z-10 mx-auto max-w-3xl px-6 py-8">

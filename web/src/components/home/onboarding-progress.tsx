@@ -91,7 +91,7 @@ export function OnboardingProgress({ compact = false }: { compact?: boolean }) {
       </div>
       {panel.mode === "checklist" && (
         <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-surface-hover">
-          <div className="h-full rounded-full bg-brand transition-[width]" style={{ width: `${Math.round((done / total) * 100)}%` }} />
+          <div className="h-full w-full origin-left rounded-full bg-brand transition-transform" style={{ transform: `scaleX(${done / total})` }} />
         </div>
       )}
 
@@ -100,7 +100,7 @@ export function OnboardingProgress({ compact = false }: { compact?: boolean }) {
           <Row key={p.key} state={missing.has(p.key) ? "missing" : "filled"} label={p.label} />
         ))}
         {showSections && panel.mode === "checklist" && (
-          <li className="pt-2 font-mono text-[10px] uppercase tracking-[0.18em] text-faint">personalization — what evaluations score against</li>
+          <li className="pt-2 font-mono text-[11px] uppercase tracking-[0.18em] text-faint">personalization — what evaluations score against</li>
         )}
         {showSections && visibleSections.map((s) => (
           <Row key={s.id} state={s.state} label={s.heading.replace(/^## Your /, "")} />

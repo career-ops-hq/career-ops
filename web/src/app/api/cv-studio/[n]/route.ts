@@ -19,6 +19,10 @@ export async function GET(_req: Request, { params }: RouteContext) {
   const missing = missingDataFolderMessage();
   if (missing) return NextResponse.json({ error: missing }, { status: 400 });
   const load = await loadStudio((await params).n);
+  // "No tailored CV yet" is an expected state of a real report, not a missing
+  // resource: answer 200 with an explicit empty payload so the browser does not
+  // log a failed request on every Studio visit before the CV is generated.
+  if (!load.ok && load.reason === "no-tailored-cv") return NextResponse.json({ exists: false, error: load.reason });
   if (!load.ok) return NextResponse.json({ error: load.reason }, { status: NOT_FOUND[load.reason] });
   return NextResponse.json(load);
 }

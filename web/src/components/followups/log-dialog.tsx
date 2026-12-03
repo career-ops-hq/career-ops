@@ -137,7 +137,7 @@ export function LogDialog({
             />
           </label>
           {error && <p className="text-xs text-red-500">{error}</p>}
-          <div className="flex justify-end gap-2 pt-1">
+          <div className="sticky -bottom-5 -mx-5 -mb-5 border-t border-border/60 px-5 py-3 flex justify-end gap-2 bg-surface">
             <button type="button" onClick={onClose} className="rounded-md px-3 py-2 text-sm text-muted transition hover:text-foreground">
               Cancel
             </button>

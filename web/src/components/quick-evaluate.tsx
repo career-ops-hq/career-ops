@@ -119,8 +119,13 @@ export function QuickEvaluate() {
       </div>
       {/* Both panels stay mounted (hidden, not removed) so switching tabs
           keeps what was typed and never drops an in-flight save. */}
-      <div role="tabpanel" id={`${tabsId}-panel-link`} aria-labelledby={`${tabsId}-tab-link`} hidden={tab !== "link"}>
-      <div className="flex max-w-xl items-center gap-2 rounded-full border border-border bg-surface/70 py-1.5 pl-4 pr-1.5 shadow-sm focus-within:border-brand/50">
+      <div role="tabpanel" id={`${tabsId}-panel-link`} aria-labelledby={`${tabsId}-tab-link`} hidden={tab !== "link"} className="@container">
+      {/* When the panel is narrower than 34rem (a phone, or a tablet once the
+          sidebar takes its share) the buttons wrap under the input so the URL
+          field keeps the full width. The input itself has no outline, so the wrapper carries
+          the focus ring. */}
+      <div className="flex max-w-xl flex-wrap items-center gap-2 rounded-3xl border border-border bg-surface/70 py-1.5 pl-4 pr-1.5 shadow-sm focus-within:border-brand/50 focus-within:ring-2 focus-within:ring-brand/40 @[34rem]:flex-nowrap @[34rem]:rounded-full">
+        <div className="flex min-w-0 basis-full items-center gap-2 pr-2.5 @[34rem]:flex-1 @[34rem]:basis-auto @[34rem]:pr-0">
         <Sparkles className="size-4 shrink-0 text-brand-text/70" />
         <input
           value={url}
@@ -131,22 +136,23 @@ export function QuickEvaluate() {
           onKeyDown={(e) => {
             if (e.key === "Enter" && !capturing) run();
           }}
-          placeholder="Paste a job URL to evaluate…"
+          placeholder="Paste a job URL…"
           aria-label="Job posting URL"
           // Read-only while a capture is in flight: its success clears both
           // fields, which would otherwise erase a posting typed meanwhile.
           readOnly={capturing}
           className="min-w-0 flex-1 bg-transparent py-1.5 text-sm outline-none placeholder:text-faint"
         />
+        </div>
         <button
           type="button"
           onClick={capture}
           disabled={capturing}
           title="Saves the posting to your Inbox. No evaluation, no tokens. Evaluate it later from the Pipeline."
-          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:border-brand/40 hover:text-brand-text disabled:opacity-60"
+          className="inline-flex shrink-0 items-center gap-1 rounded-full border @max-[34rem]:ml-auto border-border px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:border-brand/40 hover:text-brand-text disabled:opacity-60"
         >
-          {capturing ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
-          <span className="max-sm:sr-only">Add to pipeline</span>
+          {capturing ? <Loader2 className="size-3.5 motion-safe:animate-spin" /> : <Plus className="size-3.5" />}
+          <span className="@max-[34rem]:sr-only">Add to pipeline</span>
         </button>
         <button
           type="button"

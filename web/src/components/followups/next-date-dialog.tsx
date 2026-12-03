@@ -112,7 +112,7 @@ export function NextDateDialog({
             Overrides the computed schedule until you log a follow-up, which resumes the normal cadence.
           </p>
           {error && <p className="text-xs text-red-500">{error}</p>}
-          <div className="flex items-center justify-end gap-2 pt-1">
+          <div className="sticky -bottom-5 -mx-5 -mb-5 border-t border-border/60 px-5 py-3 flex items-center justify-end gap-2 bg-surface">
             {entry.nextOverride && (
               <button
                 type="button"

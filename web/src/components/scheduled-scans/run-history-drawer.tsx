@@ -70,7 +70,7 @@ export function RunHistoryDrawer({
                         {isSuccess ? "Success" : isRunning ? "Running" : isQueued ? "Queued" : isCancelled ? "Cancelled" : "Failed"}
                       </span>
                       {run.engine && (
-                        <span className="rounded bg-surface-hover px-1.5 py-0.5 text-[10px] text-faint uppercase font-mono">
+                        <span className="rounded bg-surface-hover px-1.5 py-0.5 text-[11px] text-faint uppercase font-mono">
                           {run.engine}
                         </span>
                       )}

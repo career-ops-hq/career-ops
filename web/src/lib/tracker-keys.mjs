@@ -9,7 +9,12 @@ const STATUS_KEY = {
   "8": "SKIP",
 };
 
-/** @param {{ key?: string, metaKey?: boolean, ctrlKey?: boolean, altKey?: boolean, typing?: boolean, composing?: boolean, pending?: boolean, repeat?: boolean }} input */
+/**
+ * typing: focus is in a text field, select, textarea or dialog.
+ * control: focus is on a link, button or other control whose own Enter must win.
+ * shiftKey only matters for the arrows: Shift+Arrow stays with the browser.
+ * @param {{ key?: string, metaKey?: boolean, ctrlKey?: boolean, altKey?: boolean, shiftKey?: boolean, typing?: boolean, control?: boolean, composing?: boolean, pending?: boolean, repeat?: boolean }} input
+ */
 export function trackerCommand(input) {
   // pending: the list is mid-navigation and the rows on screen are the previous tab.
   if (!input || input.typing || input.composing || input.metaKey || input.ctrlKey || input.altKey || input.pending) return null;
@@ -18,6 +23,8 @@ export function trackerCommand(input) {
   if (input.key === "j") return { name: "next" };
   if (input.key === "k") return { name: "prev" };
   if (input.repeat) return null;
+  // Enter on a focused link or button already activates it.
+  if (input.key === "Enter") return input.control || input.shiftKey ? null : { name: "open" };
   const status = STATUS_KEY[input.key];
   if (status) return { name: "status", status };
   return null;
