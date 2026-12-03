@@ -236,6 +236,7 @@ const (
 // colDef describes one optional column for the picker UI.
 type colDef struct {
 	id          ColumnID
+	key         string // stable name in the saved preferences; never rename
 	header      string
 	hint        string
 	width       int
@@ -244,13 +245,13 @@ type colDef struct {
 
 func getOptionalCols() []colDef {
 	return []colDef{
-		{ColDate, i18n.Current.ColDate, "", 10, true},
-		{ColLocation, i18n.Current.ColLocation, "", 20, true},
-		{ColPay, i18n.Current.ColPay, "", 16, true},
-		{ColHasReport, i18n.Current.ColReport, "✓/—", 4, false},
-		{ColHasPDF, i18n.Current.ColPDF, "✓/—", 4, false},
-		{ColLastContact, i18n.Current.ColLast, "", 10, false},
-		{ColPosted, i18n.Current.ColPosted, "", 10, false},
+		{ColDate, "date", i18n.Current.ColDate, "", 10, true},
+		{ColLocation, "location", i18n.Current.ColLocation, "", 20, true},
+		{ColPay, "pay", i18n.Current.ColPay, "", 16, true},
+		{ColHasReport, "report", i18n.Current.ColReport, "✓/—", 4, false},
+		{ColHasPDF, "pdf", i18n.Current.ColPDF, "✓/—", 4, false},
+		{ColLastContact, "lastContact", i18n.Current.ColLast, "", 10, false},
+		{ColPosted, "posted", i18n.Current.ColPosted, "", 10, false},
 	}
 }
 
@@ -402,9 +403,14 @@ func (m PipelineModel) IsTextInputActive() bool {
 
 // NewPipelineModel creates a new pipeline screen.
 func NewPipelineModel(t theme.Theme, apps []model.CareerApplication, metrics model.PipelineMetrics, careerOpsPath string, width, height int) PipelineModel {
+	prefs, prefsErr := data.LoadDashboardPrefs(careerOpsPath)
 	visible := make(map[ColumnID]bool)
 	for _, col := range getOptionalCols() {
-		visible[col.id] = col.onByDefault
+		on, saved := prefs.Columns[col.key]
+		if !saved {
+			on = col.onByDefault
+		}
+		visible[col.id] = on
 	}
 	m := PipelineModel{
 		apps:          apps,
@@ -418,6 +424,9 @@ func NewPipelineModel(t theme.Theme, apps []model.CareerApplication, metrics mod
 		careerOpsPath: careerOpsPath,
 		reportCache:   make(map[string]reportSummary),
 		visibleCols:   visible,
+	}
+	if prefsErr != nil {
+		m.flash = "Could not read saved columns, showing defaults: " + prefsErr.Error()
 	}
 	m.applyFilterAndSort()
 	return m
@@ -1349,8 +1358,20 @@ func (m PipelineModel) handleColPicker(msg tea.KeyMsg) (PipelineModel, tea.Cmd) 
 	case " ":
 		col := getOptionalCols()[m.colPickerIdx]
 		m.visibleCols[col.id] = !m.visibleCols[col.id]
+		if err := m.saveColumnPrefs(); err != nil {
+			m.flash = "Could not save columns: " + err.Error()
+		}
 	}
 	return m, nil
+}
+
+// saveColumnPrefs stores the column choices so the next session opens with them.
+func (m PipelineModel) saveColumnPrefs() error {
+	cols := make(map[string]bool)
+	for _, col := range getOptionalCols() {
+		cols[col.key] = m.colVisible(col.id)
+	}
+	return data.SaveDashboardPrefs(m.careerOpsPath, data.DashboardPrefs{Columns: cols})
 }
 
 // newestPDF resolves the newest CV PDF for app (root-relative). Shared by `d`
