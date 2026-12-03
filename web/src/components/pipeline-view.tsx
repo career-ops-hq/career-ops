@@ -18,6 +18,7 @@ import { startRouteProgress } from "@/components/route-progress";
 import { sortRows } from "@/lib/core/pipeline-sort.mjs";
 import { PageFrame } from "@/components/page-frame";
 import { isHiddenRow, listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
+import { activeRows, applyArchiveChange, archivedRows, archivedTabRows } from "@/lib/pipeline-archive-view.mjs";
 import { PIPELINE_TABS, pipelineQuery, pipelineTab, pipelineTabCounts, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref } from "@/lib/pipeline-navigation.mjs";
 import { isSearchOnlyWrite, queryWithLiveSearch } from "@/lib/list-search-sync.mjs";
 import { useListSearch } from "@/lib/use-list-search";
@@ -102,10 +103,7 @@ export function PipelineView({
   // and the refreshed snapshot takes over once the transition settles.
   const [archived, showArchived] = useOptimistic(
     archivedKeys,
-    (current: string[], change: { keys: string[]; archived: boolean }) =>
-      change.archived
-        ? [...new Set([...current, ...change.keys])]
-        : current.filter((key) => !change.keys.includes(key)),
+    (current: string[], change: { keys: string[]; archived: boolean }) => applyArchiveChange(current, change),
   );
   const archivedSet = useMemo(() => new Set(archived), [archived]);
   const params = useSearchParams();
@@ -414,8 +412,8 @@ export function PipelineView({
   const showHidden = params.get("closed") === "1";
   const tabCounts = useMemo(() => pipelineTabCounts(visibleApplications), [visibleApplications]);
   const archivedCount = useMemo(
-    () => visibleApplications.filter((r) => archivedSet.has(applicationKey(r))).length,
-    [visibleApplications, archivedSet],
+    () => archivedTabRows(visibleApplications, archivedSet, hiddenRows, showHidden).length,
+    [visibleApplications, archivedSet, hiddenRows, showHidden],
   );
   const hiddenCounts = useMemo(
     () => pipelineTabCounts(visibleApplications.filter((r) => isHiddenRow(r, hiddenRows))),
@@ -435,8 +433,8 @@ export function PipelineView({
 
   const onTab = useMemo(() => {
     if (tab === "INBOX") return [];
-    if (tab === "ALL") return visibleApplications.filter((r) => !archivedSet.has(applicationKey(r)));
-    if (tab === "ARCHIVED") return visibleApplications.filter((r) => archivedSet.has(applicationKey(r)));
+    if (tab === "ALL") return activeRows(visibleApplications, archivedSet);
+    if (tab === "ARCHIVED") return archivedRows(visibleApplications, archivedSet);
     return visibleApplications.filter((r) => rowOnPipelineTab(r.status, tab));
   }, [visibleApplications, tab, archivedSet]);
   const tabRows = useMemo(() => listedRows(onTab, hiddenRows, tab, showHidden), [onTab, hiddenRows, tab, showHidden]);
@@ -465,11 +463,11 @@ export function PipelineView({
   // inputs as the table filter so a keystroke, while the deferred query is
   // unchanged, does not scan the tracker again.
   const matchesInAll = useMemo(
-    () => listedRows(visibleApplications.filter((r) => !archivedSet.has(applicationKey(r))), hiddenRows, "ALL", showHidden).filter(matchesFilters).length,
+    () => listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", showHidden).filter(matchesFilters).length,
     [visibleApplications, hiddenRows, showHidden, matchesFilters, archivedSet],
   );
   const hiddenMatches = useMemo(
-    () => (showHidden ? 0 : listedRows(visibleApplications.filter((r) => !archivedSet.has(applicationKey(r))), hiddenRows, "ALL", true).filter(matchesFilters).length - matchesInAll),
+    () => (showHidden ? 0 : listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", true).filter(matchesFilters).length - matchesInAll),
     [visibleApplications, hiddenRows, showHidden, matchesFilters, matchesInAll, archivedSet],
   );
   const emptyState =
@@ -939,7 +937,7 @@ export function PipelineView({
             tabKey === "INBOX"
               ? inboxCount
               : tabKey === "ALL"
-                ? listedRows(visibleApplications.filter((r) => !archivedSet.has(applicationKey(r))), hiddenRows, "ALL", showHidden).length
+                ? listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", showHidden).length
                 : tabKey === "ARCHIVED"
                   ? archivedCount
                   : showHidden || !tabHidesRows(tabKey)
@@ -1033,11 +1031,11 @@ export function PipelineView({
                 type="button"
                 onClick={() => void commitArchive(selectedRows, !restore)}
                 disabled={bulkBusy}
-                title={restore ? "Show these again on the ALL tab" : "Hide these from the ALL tab. Status and report are kept."}
+                title={restore ? t("Show these again on the ALL tab") : t("Hide these from the ALL tab. Status and report are kept.")}
                 className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:border-brand/40 hover:text-brand-text disabled:opacity-50"
               >
                 {restore ? <ArchiveRestore className="size-3.5" /> : <Archive className="size-3.5" />}
-                {restore ? "Unarchive" : "Archive"}
+                {restore ? t("Unarchive") : t("Archive")}
               </button>
             );
           })()}
@@ -1342,8 +1340,8 @@ const TrackerRow = memo(function TrackerRow({
             type="button"
             disabled={archiveBusy}
             onClick={() => onArchive(r, !archived)}
-            aria-label={`${archived ? "Unarchive" : "Archive"} ${company.label}, ${r.role} (#${r.n})`}
-            title={archived ? "Unarchive" : "Archive"}
+            aria-label={t(archived ? "Unarchive {company}, {role} (#{n})" : "Archive {company}, {role} (#{n})", { company: company.label, role: r.role, n: r.n })}
+            title={archived ? t("Unarchive") : t("Archive")}
             className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-surface hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-40"
           >
             {archived ? <ArchiveRestore aria-hidden="true" className="size-3.5" /> : <Archive aria-hidden="true" className="size-3.5" />}

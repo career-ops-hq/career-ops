@@ -9,7 +9,12 @@ export const dynamic = "force-dynamic";
 // data/pipeline-archive.json and never touches data/applications.md.
 
 export async function GET() {
-  return Response.json({ archived: readArchivedKeys(careerOpsRoot()) });
+  try {
+    return Response.json({ archived: readArchivedKeys(careerOpsRoot()) });
+  } catch (e) {
+    console.error(`/api/pipeline/archive: read failed: ${e instanceof Error ? e.message : String(e)}`);
+    return Response.json({ error: "Could not read the archive file." }, { status: 500 });
+  }
 }
 
 export async function POST(req: Request) {

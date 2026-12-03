@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { applyArchive, isArchiveKey, parseArchive, readArchivedKeys, setArchived, ARCHIVE_FILE } from "../../src/lib/pipeline-archive.mjs";
+import { applyArchive, isArchiveKey, parseArchive, readArchivedKeys, readArchivedKeysForView, setArchived, ARCHIVE_FILE } from "../../src/lib/pipeline-archive.mjs";
 import { applicationKey } from "../../src/lib/pipeline-status.mjs";
 import { rowOnPipelineTab, pipelineTab } from "../../src/lib/pipeline-navigation.mjs";
 
@@ -17,9 +17,10 @@ test("only applicationKey-shaped strings are archive keys", () => {
   }
 });
 
-test("parseArchive tolerates junk and dedupes", () => {
+test("parseArchive: empty is empty, malformed throws, junk keys dropped", () => {
   assert.deepEqual(parseArchive(""), []);
-  assert.deepEqual(parseArchive("{nope"), []);
+  assert.throws(() => parseArchive("{nope"), /not valid JSON/);
+  assert.throws(() => parseArchive(JSON.stringify({ version: 1 })), /no "archived" list/);
   assert.deepEqual(parseArchive(JSON.stringify({ archived: [keyA, keyA, "x", keyB] })), [keyA, keyB]);
 });
 
@@ -43,4 +44,23 @@ test("setArchived writes and restores under the data root", async () => {
 test("ARCHIVED is a tab, never a status stage", () => {
   assert.equal(pipelineTab("archived"), "ARCHIVED");
   assert.equal(rowOnPipelineTab("Discarded", "ARCHIVED"), false);
+});
+
+test("a malformed archive file is never overwritten by a write", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "archive-bad-"));
+  const file = path.join(root, ARCHIVE_FILE);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "{broken", "utf8");
+  assert.throws(() => readArchivedKeys(root), /not valid JSON/);
+  assert.deepEqual(readArchivedKeysForView(root), []);
+  await assert.rejects(setArchived(root, [keyA], true), /not valid JSON/);
+  assert.equal(fs.readFileSync(file, "utf8"), "{broken");
+});
+
+test("a missing archive file is an empty archive, other read errors throw", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "archive-miss-"));
+  assert.deepEqual(readArchivedKeys(root), []);
+  // a directory where the file should be: EISDIR, not ENOENT
+  fs.mkdirSync(path.join(root, ARCHIVE_FILE), { recursive: true });
+  assert.throws(() => readArchivedKeys(root));
 });

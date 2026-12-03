@@ -29,7 +29,9 @@ export function isArchiveKey(key) {
   }
 }
 
-/** Archived keys from the file's text. Unreadable or malformed content → [].
+/** Archived keys from the file's text. An empty file is an empty archive.
+ * Malformed content throws: returning [] would let the next archive click
+ * overwrite the file with only the new keys and drop everything else.
  * @param {string | null | undefined} text
  * @returns {string[]}
  */
@@ -39,9 +41,10 @@ export function parseArchive(text) {
   try {
     data = JSON.parse(text);
   } catch {
-    return [];
+    throw new Error(`${ARCHIVE_FILE} is not valid JSON`);
   }
-  const list = Array.isArray(data) ? data : Array.isArray(data?.archived) ? data.archived : [];
+  const list = Array.isArray(data) ? data : Array.isArray(data?.archived) ? data.archived : null;
+  if (!list) throw new Error(`${ARCHIVE_FILE} has no "archived" list`);
   return [...new Set(list.filter(isArchiveKey))];
 }
 
@@ -70,11 +73,32 @@ export function applyArchive(current, keys, archived) {
   return { keys: [...set], changed };
 }
 
-/** @param {string} root data root */
+/** A missing file is an empty archive. Any other failure (unreadable file,
+ * malformed content) throws so a write can never run on a wrong snapshot.
+ * @param {string} root data root
+ * @returns {string[]}
+ */
 export function readArchivedKeys(root) {
+  let text;
   try {
-    return parseArchive(fs.readFileSync(path.join(root, ARCHIVE_FILE), "utf8"));
-  } catch {
+    text = fs.readFileSync(path.join(root, ARCHIVE_FILE), "utf8");
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error)?.code === "ENOENT") return [];
+    throw error;
+  }
+  return parseArchive(text);
+}
+
+/** Same read for display: a broken file shows an empty archive instead of
+ * taking the pipeline page down. Writes use readArchivedKeys and refuse.
+ * @param {string} root data root
+ * @returns {string[]}
+ */
+export function readArchivedKeysForView(root) {
+  try {
+    return readArchivedKeys(root);
+  } catch (error) {
+    console.error(`pipeline archive: ${error instanceof Error ? error.message : String(error)}`);
     return [];
   }
 }
