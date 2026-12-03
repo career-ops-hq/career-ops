@@ -1018,3 +1018,17 @@ test('an indented employer heading still owns its bullets for attribution (#6792
   assert.equal(attributionProblems(variant, cv).length, 1);
   assert.match(attributionProblems(variant, cv)[0].detail, /Acme Corp/);
 });
+
+test('a repeated percentage does not hide a moved metric (#6792)', () => {
+  const cv = twoJobs('Cut US latency 30% and EU costs 30%', 'Built APIs in Python');
+  const variant = twoJobs('Cut US costs 30%', 'Built APIs in Python');
+  assert.deepEqual(attributionProblems(variant, cv).map((x) => x.type), ['metric']);
+});
+
+test('a metric keeps the outcome it measured when a segment holds two figures (#6792)', () => {
+  const cv = twoJobs('Processed 12 orders at 40% margin and 8 refunds at 20% margin', 'Built APIs in Python');
+  const bad = twoJobs('Processed 12 orders at 20% margin', 'Built APIs in Python');
+  const good = twoJobs('Processed 12 orders at 40% margin', 'Built APIs in Python');
+  assert.deepEqual(attributionProblems(bad, cv).map((x) => x.type), ['metric']);
+  assert.deepEqual(attributionProblems(good, cv), []);
+});
