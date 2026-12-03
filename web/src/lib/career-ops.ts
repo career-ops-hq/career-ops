@@ -11,13 +11,15 @@ import { readTrackerFile, resolveTrackerPath, trackerLinkDirs } from "@/lib/core
 import { cachedFileValue } from "@/lib/stat-file-cache.mjs";
 import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { classifyTracker, parseApplications } from "@/lib/tracker-table.mjs";
-import { awaitingAge } from "@/lib/home/awaiting-age.mjs";
+import { awaitingAge, agesByUrl } from "@/lib/home/awaiting-age.mjs";
 import { parseStatusLog } from "@/lib/pipeline-sankey.mjs";
 import { appliedDatesByRow } from "@/lib/application-dates.mjs";
 // Pipeline rows are parsed in a plain .mjs for the same reason as
 // tracker-table.mjs: so `node --test` can exercise the real parser.
 import { parseInbox, splitLines } from "@/lib/pipeline-table.mjs";
 import { reconcileInbox } from "@/lib/inbox-pending.mjs";
+import { profileAuthorizedRegions, profileTargetSeniority } from "@/lib/profile-keywords.mjs";
+import type { Seniority } from "@/lib/inbox";
 // One definition of the `{n}-RESERVED.md` convention, shared with
 // run-cli-support.mjs — see report-files.mjs for why it lives there.
 import { isReservedReportFile } from "@/lib/report-files.mjs";
@@ -288,6 +290,17 @@ export async function readAwaitingAges(
     ages[app.n] = awaitingAge(facts as Parameters<typeof awaitingAge>[0], today, app.closesAt ?? "");
   }
   return ages;
+}
+
+/** Same facts as readAwaitingAges, for raw inbox listings keyed by URL. */
+export async function readInboxAges(urls: string[], today: string): Promise<Record<string, AwaitingAge>> {
+  const mod = await loadPostingFactsModule();
+  const index = mod ? mod.postingFactsIndex(read("data/scan-history.tsv") ?? "", read("data/liveness-checks.tsv") ?? "") : null;
+  return agesByUrl(
+    urls,
+    (url) => (mod && index ? (mod.postingFactsForUrl(index, url) as Parameters<typeof awaitingAge>[0]) : null),
+    today,
+  );
 }
 
 export type Application = {
@@ -949,4 +962,29 @@ export function readLanguageConfig(): LanguageConfig {
   }
   const modesDir = modesDirs[0];
   return { output, modesDir, modesDirs, evalModeFile: resolveEvalModeFile(codeRoot, modesDir) };
+}
+
+export type TriageProfile = {
+  /** regions the candidate may work from → the "location may not be eligible" warning */
+  authorizedRegions: string[];
+  /** least-senior level the candidate targets → the below-target warning */
+  targetSeniority: Seniority | null;
+};
+
+/** The candidate's own triage config from config/profile.yml, so the inbox's
+ *  zero-token warnings (location eligibility, seniority below target) reflect
+ *  WHOEVER is using the app, never a hardcoded profile. They complement inbox
+ *  fit (core/inbox-rank.mjs), which only ever adds points: these flag the rows
+ *  fit cannot see are a poor match. Best-effort: a bare checkout or malformed
+ *  profile yields no warnings (inbox fit reports profile errors already). */
+export function readTriageProfile(): TriageProfile {
+  try {
+    const parsed = yaml.load(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
+    return {
+      authorizedRegions: profileAuthorizedRegions(parsed),
+      targetSeniority: profileTargetSeniority(parsed),
+    };
+  } catch {
+    return { authorizedRegions: [], targetSeniority: null };
+  }
 }

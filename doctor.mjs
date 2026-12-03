@@ -19,6 +19,7 @@ import { validateFlags, flagValue } from './lib/cli-flags.mjs';
 import { SKILL_ENTRYPOINTS } from './scaffolder/bin/skill-entrypoints.mjs';
 import { nodeFloor } from './lib/node-floor.mjs';
 import { classifyChromiumLaunchError } from './lib/chromium-launch-error.mjs';
+import { isNixOS, playwrightInstallFix } from './lib/playwright-install-hint.mjs';
 import { findExperienceSections, parseCompanyHeading, EXPERIENCE_HEADING_NAMES } from './lib/cv-markdown.mjs';
 import { LINKEDIN_DOCTOR_LABEL, linkedInPluginFix } from './lib/linkedin-import.mjs';
 
@@ -458,17 +459,6 @@ function checkSkillEntrypoints(root) {
   };
 }
 
-// The browsers `npx playwright install` downloads are dynamically linked against
-// FHS library paths, so on NixOS they fail to start (libglib-2.0.so.0 not
-// found). The flake dev shell points Playwright at nixpkgs' patched browsers
-// instead, and is the only fix that works there.
-function playwrightInstallFix() {
-  if (existsSync('/etc/NIXOS')) {
-    return 'On NixOS, run career-ops inside the flake dev shell (`nix develop`, or `direnv allow`) and re-enter it after `npm install`. Do not run `npx playwright install`: NixOS cannot run the browsers it downloads. See docs/NIXOS.md.';
-  }
-  return 'Run: npx playwright install chromium';
-}
-
 // Missing shared libraries are a host problem, not a download problem: the
 // browser is there and `npx playwright install` skips it. Playwright's own
 // remedy is install-deps, which installs system packages and so needs root.
@@ -485,7 +475,7 @@ function isDebianLike() {
 }
 
 function playwrightDepsFix() {
-  if (existsSync('/etc/NIXOS')) return playwrightInstallFix();
+  if (isNixOS()) return playwrightInstallFix();
   // On Windows the missing pieces are Media Foundation DLLs. install-deps
   // installs them through Playwright's install_media_pack.ps1, which enables a
   // Windows Server feature and so needs an administrator shell; Windows N
@@ -1555,8 +1545,8 @@ function pluginState(manifest, cfg) {
   return { ...s, missingEnv, enabled: s.configured && missingEnv.length === 0 };
 }
 
-function activePlugins(root) {
-  return discoverPlugins(pluginRoots(root), resolveSuccessorIds(root));
+function activePlugins(root, dataRoot = root) {
+  return discoverPlugins(pluginRoots(root, dataRoot), resolveSuccessorIds(root, dataRoot));
 }
 
 function checkPlugins(root) {
@@ -1565,7 +1555,7 @@ function checkPlugins(root) {
   // data root. Reading plugins from the data root reports "none installed"
   // while `node plugins.mjs list` on the same install lists them. --target
   // sets codeRoot to the directory it was given.
-  try { manifests = activePlugins(codeRoot); } catch { return { pass: true, label: 'Plugins: none' }; }
+  try { manifests = activePlugins(codeRoot, root); } catch { return { pass: true, label: 'Plugins: none' }; }
   if (manifests.length === 0) return { pass: true, label: 'Plugins: none installed' };
   const { cfg, error: cfgError } = readPluginConfigSync(root);
   // Reported before the per-plugin lines, because when the config did not parse
@@ -2066,7 +2056,7 @@ function onboardingState(root) {
     // Travels in the JSON so a consumer can tell "nothing enabled" from "the
     // config did not parse" — the two used to be the same empty list.
     pluginConfigError = error;
-    plugins = activePlugins(codeRoot).map((m) => {
+    plugins = activePlugins(codeRoot, root).map((m) => {
       const s = pluginState(m, cfg);
       return { id: m.id, hooks: m.hooks, enabled: s.enabled, missingEnv: s.missingEnv };
     });

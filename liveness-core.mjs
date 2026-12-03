@@ -23,7 +23,11 @@ function normalizeForMatch(text = '', { keepLineBreaks = false } = {}) {
 
 const HARD_EXPIRED_PATTERNS = [
   /job (is )?no longer available/i,
-  /job.*no longer open/i,
+  // "is no longer open" must stay on one sentence of the job copy. "no longer
+  // open to relocation only" is prose about who may apply, not a closed posting,
+  // but "no longer open to applicants" is a closure unless a qualifier narrows it
+  // ("to candidates outside Canada").
+  /\bjob\b[^.!?\n]{0,120}?\b(?:is|was) no longer open(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))\b/i,
   // Generalized "filled" signal. The old /position has been filled/ missed the
   // phrasing SPA ATSs (Phenom, e.g. careers.icf.com) inject on a filled req —
   // "the job you are trying to apply for has been filled" — so those pages
@@ -35,8 +39,12 @@ const HARD_EXPIRED_PATTERNS = [
   /\b(?:job|jobs|position|role|posting|opening|vacancy|requisition|req|listing)\b[\s\S]{0,60}?(?<!\b(?:application|form)\s)has been filled\b(?!\s+out)/i,
   /this job has expired/i,
   /job posting has expired/i,
-  /no longer accepting applications/i,
-  /this (position|role|job) (is )?no longer/i,
+  // "no longer accepting applications from staffing agencies / via email" is
+  // live copy about how to apply, not a closed posting.
+  /no longer accepting applications?\b(?!\s+(?:from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b)|via\b|through\b|by\b|using\b|outside\b))/i,
+  // Closure wording only. The bare /this role no longer/ also read live copy
+  // such as "This role no longer requires on-call" as expired.
+  /this (?:position|role|job) (?:is )?no longer (?:available(?!\s+(?:in\s+(?!this\b|the\s+role\b|you\b|your\b|our\b|a\b)|near\b|remotely\b|on[- ]?site\b|hybrid\b|in[- ]office\b|in[- ]person\b)|\s+at\s+(?!this\s+time\b))|open(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))|active|accepting\s+(?:new\s+)?(?:(?:job\s+)?applications?|applicants?|candidates?)\b(?!\s+(?:(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b)|from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b))\b)|taking\s+(?:new\s+)?(?:applications?|applicants?|candidates?|submissions?)\b(?!\s+(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b))|being (?:accepted|considered|advertised)|exists?|offered(?![ \t]+in[ \t]+(?!the\b|this\b)[a-z])(?!\s+(?:remotely|on[- ]?site|hybrid|full|part|at this|in this)\b)|posted|listed|advertised(?!\s+(?:on|via|through|by)\b)|vacant|hiring)\b/i,
   // Widened from /this job (listing )?is closed/i: agentic-engineering-jobs.com
   // writes "This role is closed" (111 of 111 uncertain postings measured in
   // one run, #4175), and other boards use "position". The three nouns are

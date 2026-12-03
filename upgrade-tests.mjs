@@ -1073,14 +1073,15 @@ function fallbackBatchFailureLeg() {
  *
  *  Poison: same shape as --fallback-batch-failure, but the blocked directory
  *  is the real modes/pdf/ (already a SYSTEM_PATHS entry, so no manifest
- *  injection), whose .gitattributes renormalization makes even a
- *  content-identical hm-audit.md a rewrite on checkout. chmod 555 on
+ *  injection), and the target also changes hm-audit.md. chmod 555 on
  *  modes/pdf/ blocks that rewrite ("unable to unlink old
  *  'modes/pdf/hm-audit.md'"), so the restore's HEAD checkout of modes/pdf/
- *  fails too. The 300 modules the earlier batches wrote under the writable
- *  generated/ subdirectory must still be removed from worktree AND index,
- *  the restore failure must be reported by name, and apply must exit
- *  non-zero.
+ *  fails too. The change has to come from the target: git leaves a file
+ *  alone when its content already matches, and whether the old tag's
+ *  hm-audit.md differs from HEAD's depends on the release, not on this leg.
+ *  The 300 modules the earlier batches wrote under the writable generated/
+ *  subdirectory must still be removed from worktree AND index, the restore
+ *  failure must be reported by name, and apply must exit non-zero.
  *
  *  Scope: same POSIX qualification as --fallback-batch-failure - it guards
  *  the caller contract on the tree under test and SKIPs where chmod cannot
@@ -1107,12 +1108,13 @@ function fallbackPersistentRewriteBlockerLeg() {
     const mirror = buildMirror(work, baseSha);
 
     // Poison: the target ships the long generated directory and the blocked
-    // file under the real modes/pdf/.
+    // file under the real modes/pdf/, and rewrites hm-audit.md.
     const wt = join(work, 'poison-wt');
     git(mirror, 'worktree', 'add', wt, 'main');
     mkdirSync(join(wt, 'modes', 'pdf', 'generated'), { recursive: true });
     for (let i = 0; i < GENERATED; i++) writeFileSync(join(wt, 'modes', 'pdf', 'generated', moduleName(i)), `// UPSTREAM v2 module ${i}\n`);
     writeFileSync(join(wt, BLOCKER), '# UPSTREAM v2 - only the target ships this file\n');
+    writeFileSync(join(wt, REWRITE), '# UPSTREAM v2 - the target rewrites this file\n');
     git(wt, 'add', '-f', 'modes/pdf');
     commit(wt, 'poison: a long modes/pdf/ expansion behind a persistent blocker');
     const targetSha = git(wt, 'rev-parse', 'HEAD');

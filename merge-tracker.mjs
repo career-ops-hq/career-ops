@@ -249,6 +249,21 @@ function isLinkableDestination(href) {
 }
 
 /**
+ * The `local:jds/…` reference a pasted job description's report leaves in
+ * Notes (`; JD: local:jds/{file}.md`, written by web/src/lib/report-persist.mjs),
+ * or null when there is none.
+ *
+ * @param {string} notes
+ * @returns {string|null}
+ */
+function jdReferenceNote(notes) {
+  // The name ends in .md or .txt. A period after it is mergeNotes() closing the
+  // clause (`JD: local:jds/a.md. Re-eval …`), not part of the name.
+  const m = String(notes ?? '').match(/(?:^|[;\s])JD:\s*(local:jds\/[^\s;|]+?\.(?:md|txt))(?=\.?(?:[\s;|]|$))/);
+  return m ? m[1] : null;
+}
+
+/**
  * Render the tracker's URL cell (#3516).
  *
  * merge-tracker is the ONLY writer of this form. The TSV additions it reads
@@ -2180,6 +2195,16 @@ export async function mergeTracker(options = {}) {
         return Boolean(additionReqNum && appReqNum && additionReqNum !== appReqNum);
       };
 
+      // A pasted job description (#7854) has no posting URL. Its `JD:
+      // local:jds/…` note is the posting's identity instead, so two different
+      // references are two postings, the same evidence as two req numbers.
+      // Missing on either side stays unknown.
+      const additionJdRef = jdReferenceNote(addition.notes);
+      const jdRefDiffers = (cand) => {
+        const appJdRef = jdReferenceNote(cand.notes);
+        return Boolean(additionJdRef && appJdRef && additionJdRef !== appJdRef);
+      };
+
       // Pass 0.5 — the addition's own report link and an existing row's report
       // link resolve to the LITERAL SAME FILE on disk. This is unambiguous proof
       // of identity, stronger than tier 1 below (bracket-number equality): a
@@ -2262,7 +2287,7 @@ export async function mergeTracker(options = {}) {
         // alone silently merges a brand-new role into an unrelated existing row.
         duplicate = existingApps.find(app =>
           app.num === addition.num && companiesMatch(app.company, addition.company)
-          && !urlBlocksHeuristic(app) && !reqNumDiffers(app)
+          && !urlBlocksHeuristic(app) && !reqNumDiffers(app) && !jdRefDiffers(app)
           // Same-run num collisions are reservation races, not row-id references:
           // two TSVs that both claimed num=5 for DIFFERENT roles at one company
           // are two distinct evaluations, and folding them keeps the first title
@@ -2389,6 +2414,7 @@ export async function mergeTracker(options = {}) {
           // turn every such re-eval into a spurious duplicate row instead.
           const appReqNum = extractReqNumber(app.notes);
           if (reqNumDiffers(app)) return false;
+          if (jdRefDiffers(app)) return false;
           if (additionReqNum && !appReqNum) return false;
           return true;
         };

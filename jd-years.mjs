@@ -97,7 +97,7 @@ const OR_MORE = `(?:\\s+or\\s+(?:more|greater|longer))?`;
 
 const MENTION_RE = new RegExp(
   `\\b(between\\s+)?(${NUM})${RESTATED}${PLUS}${OR_MORE}`
-  + `(?:\\s*(?:-|–|—|to|and)\\s*(${NUM})${RESTATED}${PLUS})?`
+  + `(?:\\s*(?:[-–—]\\s*to\\s*[-–—]?|[-–—~～]|to\\s*[-–—]?|and)\\s*(${NUM})${RESTATED}${PLUS})?`
   + `[\\s-]*(years?|yrs?|months?)\\b`,
   'gi',
 );
@@ -403,7 +403,7 @@ function mentionsIn(sentence, sectionKind) {
     const [whole, between, a, b, unit] = m;
     const at = m.index ?? 0;
     // "and" joins a range only after "between"; otherwise "3 and 5 years" is two bars.
-    const joiner = b ? whole.slice(whole.search(/(?:-|–|—|to|and)\s*/i)).match(/^(-|–|—|to|and)/i)?.[1] : null;
+    const joiner = b ? whole.slice(whole.search(/(?:[-–—~～]|to|and)\s*/i)).match(/^([-–—~～]|to|and)/i)?.[1] : null;
     if (b && joiner?.toLowerCase() === 'and' && !between) {
       consider(at + whole.length - (unit.length), at + whole.length, toNumber(b), null, unit);
       continue;

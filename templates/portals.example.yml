@@ -337,6 +337,20 @@
 #   min: 100000
 #   max: 0
 #   currency: "USD"
+#
+# Searching across markets? A single min + currency cannot do it: currency
+# "USD" rejects every job quoted in another currency, and leaving currency
+# empty compares a EUR figure against a USD floor. Use min_by_currency instead,
+# one annual floor per currency:
+#   - a job is compared only against the floor for its own currency
+#   - a job in a currency you did not list passes
+#   - a job with no salary data passes
+#   - when min_by_currency is set, min/max/currency are not used
+# salary_filter:
+#   min_by_currency:
+#     USD: 100000
+#     EUR: 80000
+#     GBP: 70000
 
 # -- Employment-type filter (optional) --
 # Keep only the employment types you want: full_time, part_time, contract,
@@ -379,6 +393,32 @@
 # employment_type_filter:
 #   allow: [contract, part_time]
 #   include_unknown: true
+
+# -- Staffing-agency filter (optional) --
+# Staffing agencies often post a role without naming the employer, so there is
+# nothing for the evaluation to score. List the agencies you want treated that
+# way. This list is yours: it is separate from data-static/aggregator-domains.txt
+# (maintained by the project), because an agency also hires for itself and
+# listing it there would drop real jobs.
+#
+# Semantics:
+#   - agencies: the posting's company name, matched WHOLE after ignoring case,
+#     accents and punctuation. "Apex" does not match "Apex Systems"; list each
+#     name an agency posts under.
+#   - hosts: the posting URL's host; a subdomain of a listed host matches too
+#   - at least one of agencies / hosts is required (a block that lists neither is
+#     a config error, since it would switch on and match nothing)
+#   - mode: flag (default) keeps the posting and adds the note "agency, employer
+#     unknown" to its data/pipeline.md line; skip drops it. Removals and flags are
+#     counted on the scan summary. A skipped posting is not marked seen, so
+#     removing the agency from the list brings it back on the next scan.
+#   - If this entire block is absent, nothing changes.
+#
+# Example: note postings from two agencies, and from one agency's own site
+# staffing_agency_filter:
+#   mode: flag             # or: skip
+#   agencies: [Michael Page, Morgan McKinley]
+#   hosts: [michaelpage.com]
 
 # -- Workplace filter (optional) --
 # Filter scanned jobs by workplace model (remote | hybrid | onsite).
@@ -698,6 +738,15 @@ title_filter:
   # One entry replaces the whole {level} x {separator} x {domain word} matrix.
   # An entry with no " + " behaves exactly as before, and a literal "+" without
   # surrounding spaces is left alone — "C++" stays the keyword C++.
+  #
+  # A NEGATIVE entry may name exceptions with " unless ", terms separated by "|":
+  #
+  #   - "Alert unless Manager | Director"   drops "Alert Review Analyst",
+  #                                         keeps "Alert Tuning Manager"
+  #
+  # The entry vetoes a title only when no exception term is present. Each side
+  # takes the usual `word:` and `stem:` prefixes. A bare "unless" is still an
+  # ordinary keyword.
   positive:
     # [CUSTOMIZE] Add keywords matching YOUR target roles
     # -- AI/ML roles --
@@ -1475,6 +1524,7 @@ search_queries:
 #   factorial       <tenant>.factorialhr.com, <tenant>.factorial.com or another Factorial domain (.factorialhr.pt, .factorial.es, ...)  (Factorial ATS careers site; any path, the board is always read from the tenant's home page)
 #   homerun         <slug>.homerun.co or feed.homerun.co/<slug>  (branded careers domain → api: https://feed.homerun.co/<slug>)
 #   computrabajo    <country>.computrabajo.com/<search path>  (LatAm board; e.g. co.computrabajo.com/trabajo-de-sistemas)
+#   netempregos     www.net-empregos.com/<listing page>  (Portuguese board; a category, area or search page, e.g. /empregos-portugal-informatica-programacao.asp?categoria=5&zona=0)
 #   magneto         www.magneto365.com/co/<search path>       (Colombia board; e.g. /co/trabajos/buscar/tecnologia)
 #   bulldogjob      bulldogjob.pl/companies/jobs[/s/<filters>]  (Polish tech board; filters live in the path, e.g. /s/role,devops/city,Remote)
 #   jobindex        www.jobindex.dk/jobsoegning?<query>  (Danish board; filters as query parameters, e.g. ?q=python&geoareaid=15182)
@@ -2073,6 +2123,14 @@ search_queries:
 #   provider: deutschebahn                # optional — db.jobs host also auto-detects
 #   enabled: true
 #
+# - name: EPAM Systems                    # single-company; careers.epam.com job search API
+#   careers_url: https://careers.epam.com/en/jobs   # a branded domain: never auto-detected
+#   provider: epam                        # required
+#   epam:
+#     countries: []                       # optional ISO country codes, e.g. [DE]; [] = the worldwide board
+#   max_pages: 100                        # optional page cap (50 postings/page, default 100, max 200)
+#   enabled: true
+#
 # - name: Garena                          # single-company; public zero-auth POST API
 #   careers_url: https://careers.garena.com/global   # auto-detects on careers.garena.com
 #   provider: garena                      # optional — careers.garena.com host also auto-detects
@@ -2144,6 +2202,8 @@ search_queries:
 #     location: "United States"
 #     # full_board: true     # walk the whole listing (no q) instead of the queries;
 #     #                      # location still applies, queries are unused
+#     # feed: true          # read the public jobs/feed.xml instead: 1 request, full job text and dates;
+#     #                     # location is filtered client-side; wins over full_board and queries
 #   max_pages: 10          # pages per query (20 cards/page, default 10, max 50);
 #                          # full_board: pages for the one walk (default 200, max 300)
 #   enabled: true
@@ -2201,6 +2261,11 @@ search_queries:
 #   max_pages: 5                          # optional page cap (20 jobs/page, default 5, max 20)
 #   max_jobs: 100                         # optional (default 100, max 500)
 #   enabled: true                         # random 1-2s pause between pages
+#
+# - name: Example Net-Empregos            # Portuguese general board, many employers
+#   careers_url: https://www.net-empregos.com/empregos-portugal-informatica-programacao.asp?categoria=5&zona=0  # auto-detected; a category, area or search page
+#   max_pages: 50                         # optional page cap (18 jobs/page, default 50, max 200)
+#   enabled: true                         # 1.5s pacing between pages
 #
 # - name: Example Bulldogjob              # Polish tech board, many employers
 #   careers_url: https://bulldogjob.pl/companies/jobs/s/role,devops/experienceLevel,medium/city,Remote  # auto-detected; any search URL
@@ -2567,10 +2632,6 @@ search_queries:
 #                               # up to this many such companies are read
 #   max_pages: 10               # optional page cap per search page (20 companies/page,
 #                               # default 10, max 250)
-#   enabled: true
-#
-# - name: Agentic Engineering Jobs       # AI-agent engineering roles (SSR HTML, one fetch)
-#   provider: agentic-jobs
 #   enabled: true
 #
 # - name: Yourator                        # Taiwanese startup/digital-roles board
@@ -3170,6 +3231,14 @@ tracked_companies:
     notes: "Fully remote. Employer-of-record / global HR platform. Each posting names its hiring regions (EMEA, NORAM, LATAM, APAC)."
     enabled: true
 
+  - name: EPAM Systems
+    careers_url: https://careers.epam.com/en/jobs
+    provider: epam
+    epam:
+      countries: [DE]   # example: postings in Germany; omit for every country
+    notes: "Newtown, PA HQ; offices and remote roles across Europe, the Americas and Asia. Software engineering and IT consulting. Lists its roles on its own careers site, which the scanner reads directly."
+    enabled: false
+
   - name: ALDI Nord
     careers_url: https://www.aldi-nord.de/karriere/jobs.html
     aldi_nord:
@@ -3428,6 +3497,8 @@ tracked_companies:
 
   - name: Vinted
     careers_url: https://careers.vinted.com
+    scan_method: websearch
+    scan_query: 'site:careers.vinted.com/jobs'
     notes: "Vilnius LT / Berlin. C2C marketplace unicorn, data science & ML roles. Greenhouse-backed custom board."
     enabled: true
 

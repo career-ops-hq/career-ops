@@ -290,12 +290,12 @@ function loadJournals(workspaceRoot) {
  * Per-row stage-reached evidence from the transition ledger, the status-log.tsv
  * beside the tracker that set-status writes through statusLogPath()
  * ({num}\t{date}\t{from}\t{to}\t{source}\t{note}). A row reached interview if any
- * transition entered OR left Interview/Offer/Hired; reached offer if it entered
- * OR left Offer/Hired. Offer implies interview. Missing file → empty Map (the
- * calibration falls back to journals + current status, exactly as before).
+ * surviving transition entered OR left Interview/Offer/Hired; reached offer if
+ * it entered OR left Offer/Hired. Offer implies interview. With no ledger,
+ * calibration falls back to journals and current tracker status.
  * @returns {Map<number, {reachedInterview:boolean, reachedOffer:boolean}>}
  */
-export function loadLedgerReached(appsFile) {
+export function loadLedgerReached(appsFile, states = loadCanonicalStates(STATES_FILE)) {
   const reached = new Map();
   // Beside the tracker, where every writer puts it and loadClosedNoResponse()
   // below reads it. <workspace>/data/ is that place only for the default
@@ -303,23 +303,13 @@ export function loadLedgerReached(appsFile) {
   // lost every interview the ledger recorded.
   const logPath = statusLogPath(appsFile);
   if (!existsSync(logPath)) return reached;
-  const INTERVIEW_PLUS = new Set(['interview', 'offer', 'hired']);
-  const OFFER_PLUS = new Set(['offer', 'hired']);
-  for (const line of readFileSync(logPath, 'utf-8').split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const c = line.split('\t');
-    const rawNum = String(c[0] || '').trim();
-    const date = String(c[1] || '').trim();
-    const rawFrom = String(c[2] || '').trim();
-    const rawTo = String(c[3] || '').trim();
-    if (!/^\d+$/.test(rawNum) || !date || !rawFrom || !rawTo) continue;
-    const num = Number(rawNum);
-    const from = rawFrom.toLowerCase();
-    const to = rawTo.toLowerCase();
-    const cur = reached.get(num) || { reachedInterview: false, reachedOffer: false };
-    if (INTERVIEW_PLUS.has(from) || INTERVIEW_PLUS.has(to)) cur.reachedInterview = true;
-    if (OFFER_PLUS.has(from) || OFFER_PLUS.has(to)) { cur.reachedOffer = true; cur.reachedInterview = true; }
-    reached.set(num, cur);
+  // Replay undo retractions before using a transition as outcome evidence.
+  const timelines = replayObservations(parseStatusLog(readFileSync(logPath, 'utf-8'), states).observations);
+  const OFFER_PLUS = new Set(['Offer', 'Hired']);
+  for (const [num, timeline] of timelines) {
+    const reachedOffer = timeline.some(({ from, to }) => OFFER_PLUS.has(from) || OFFER_PLUS.has(to));
+    const reachedInterview = reachedOffer || timeline.some(({ from, to }) => from === 'Interview' || to === 'Interview');
+    reached.set(num, { reachedInterview, reachedOffer });
   }
   return reached;
 }
@@ -488,6 +478,7 @@ function selfTest() {
 // it, importing this module to unit-test its exports would run the whole CLI
 // against the real tracker inside the test process.
 import { isMainModule } from './lib/is-main-module.mjs';
+import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 
 // Derived from the flags this file actually accepts, so `--help` cannot
 // describe an option that does not exist.
@@ -510,9 +501,13 @@ if (isMainModule(import.meta.url)) {
   const argv = process.argv.slice(2);
   if (argv.includes('--self-test')) selfTest();
 
-  const minFlagIdx = argv.indexOf('--min-band-n');
-  const minBandN = minFlagIdx !== -1 ? parseInt(argv[minFlagIdx + 1], 10) : 5;
-  if (!Number.isInteger(minBandN) || minBandN < 1) {
+  // indexOf() cannot see `--min-band-n=3`, which ran on the default floor of 5,
+  // and parseInt read `2.5` as 2 and `3abc` as 3, each at exit 0. The value has
+  // to be a whole number of at least 1, in either flag spelling.
+  const minBandRaw = hasFlag(argv, '--min-band-n') ? (flagValue(argv, '--min-band-n') ?? '') : undefined;
+  const minBandText = minBandRaw === undefined ? '' : minBandRaw.trim();
+  const minBandN = minBandRaw === undefined ? 5 : (/^[1-9]\d*$/.test(minBandText) ? Number(minBandText) : NaN);
+  if (!Number.isSafeInteger(minBandN) || minBandN < 1) {
     console.error('--min-band-n must be a positive integer');
     process.exit(2);
   }
@@ -524,8 +519,9 @@ if (isMainModule(import.meta.url)) {
   const workspaceRoot = resolveWorkspaceRoot(appsFile);
   const rows = loadTrackerRows(appsFile);
   const journals = loadJournals(workspaceRoot);
-  const reached = loadLedgerReached(appsFile);
-  const closedNoResponse = loadClosedNoResponse(appsFile, rows, loadCanonicalStates(STATES_FILE));
+  const states = loadCanonicalStates(STATES_FILE);
+  const reached = loadLedgerReached(appsFile, states);
+  const closedNoResponse = loadClosedNoResponse(appsFile, rows, states);
   const result = computeCalibration(rows, journals, { minBandN, reached, closedNoResponse });
   if (argv.includes('--json')) console.log(JSON.stringify(result, null, 2));
   else console.log(renderHuman(result));

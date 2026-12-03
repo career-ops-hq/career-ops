@@ -368,7 +368,8 @@ console.log('\n🧪 Testing updater apply target manifest guards (#3825)...');
     'the slashless staging probe batches under ARGV_BUDGET minus the fixed arguments',
     'the slashless staging probe is one unbudgeted ls-tree call',
   );
-  const literalCommitPattern = /commitPathspecs\(\s*`chore: auto-update system files to v\$\{remote\}`,\s*expandedPathsToStage,\s*\{\s*literal:\s*true\s*\}\s*\)/;
+  // The message may come from updateCommitMessage(), which names merged overlays (#4326).
+  const literalCommitPattern = /commitPathspecs\(\s*(?:`chore: auto-update system files to v\$\{remote\}`|updateCommitMessage\(remote,[^\n]{0,80}?\)),\s*expandedPathsToStage,\s*\{\s*literal:\s*true\s*\}\s*\)/;
   check(
     literalCommitPattern.test(updaterSource),
     'the scoped update commit passes { literal: true }',

@@ -23,6 +23,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
 import { loadYaml } from './lib/yaml-document.mjs';
+import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
 import { outputLanguageInstruction, parseOutputLanguage } from './profile-language.mjs';
 import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
 import { normalizedTrackerScore } from './lib/tracker-addition.mjs';
@@ -85,6 +86,12 @@ function loadEnvFile() {
 // Constants
 // ---------------------------------------------------------------------------
 const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
+
+// Text from the gateway is untrusted output, and it is the one place a request's
+// own key can come back out: an error body, or a 200 carrying an error event,
+// can quote the Authorization value. Redact before printing, and before
+// truncating so a long key cannot survive in pieces (#7807, #7711).
+const redactKey = (text) => redactKeyWith(text, process.env.OPENROUTER_API_KEY || '');
 const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
 // Output cap sent as max_tokens. CAREER_OPS_MAX_TOKENS overrides it, the variable
 // openai-eval.mjs and openai-tailor.mjs already read: a reasoning model (glm-5.3,
@@ -483,12 +490,12 @@ async function callOpenRouter(systemPrompt, userMessage) {
       if (!resp.ok) {
         const t = await resp.text();
         if (isDailyQuotaExhausted(resp.status, t)) {
-          throw new QuotaExhaustedError(`OpenRouter daily free-tier quota exhausted (${t.slice(0, 120)})`);
+          throw new QuotaExhaustedError(`OpenRouter daily free-tier quota exhausted (${redactKey(t).slice(0, 120)})`);
         }
-        throw new Error(`HTTP ${resp.status}: ${t.slice(0, 120)}`);
+        throw new Error(`HTTP ${resp.status}: ${redactKey(t).slice(0, 120)}`);
       }
       const data = await resp.json();
-      if (data.error) throw new Error(data.error.message);
+      if (data.error) throw new Error(redactKey(data.error.message));
       assertReplyFinished(data, maxTokens);
       const content = data.choices?.[0]?.message?.content ?? '';
       if (!content) throw new Error('Empty response');
@@ -552,9 +559,9 @@ async function callOpenRouter(systemPrompt, userMessage) {
         if (!resp.ok) {
           const t = await resp.text();
           if (isDailyQuotaExhausted(resp.status, t)) {
-            throw new QuotaExhaustedError(`OpenRouter daily free-tier quota exhausted (${t.slice(0, 120)})`);
+            throw new QuotaExhaustedError(`OpenRouter daily free-tier quota exhausted (${redactKey(t).slice(0, 120)})`);
           }
-          throw new Error(`HTTP ${resp.status}: ${t.slice(0, 120)}`);
+          throw new Error(`HTTP ${resp.status}: ${redactKey(t).slice(0, 120)}`);
         }
         data = await resp.json();
       } catch (e) {
@@ -563,7 +570,7 @@ async function callOpenRouter(systemPrompt, userMessage) {
       } finally {
         clearTimeout(timerId);
       }
-      if (data.error) throw new Error(data.error.message);
+      if (data.error) throw new Error(redactKey(data.error.message));
 
       assertReplyFinished(data, maxTokens);
       const content = data.choices?.[0]?.message?.content ?? '';
@@ -1175,7 +1182,7 @@ async function cmdEvaluate(input, ctx) {
     if (e.name === 'QuotaExhaustedError' || e instanceof QuotaExhaustedError) {
       throw e;
     }
-    console.error(`OpenRouter error: ${e.message}`);
+    console.error(`OpenRouter error: ${redactKey(e.message)}`);
     return null;
   }
   tracker.record('evaluation', resultObj.usage);
@@ -1370,7 +1377,7 @@ async function cmdApply(ref, ctx) {
       `Generate application form answers based on this evaluation report:\n\n${reportContent}`
     );
   } catch (e) {
-    console.error(`OpenRouter error: ${e.message}`);
+    console.error(`OpenRouter error: ${redactKey(e.message)}`);
     return false;
   }
   tracker.record('apply', resultObj.usage);

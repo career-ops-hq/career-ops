@@ -86,6 +86,18 @@ const list = (v) => Array.isArray(v) ? v.filter(x => typeof x === 'string' && x.
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const word = (s) => new RegExp(`(?<![\\p{L}\\p{N}])${escape(s)}(?![\\p{L}\\p{N}])`, 'u');
 const has = (text, values) => values.some(v => word(v).test(text));
+
+/**
+ * Case-insensitive whole-word match for raw board text. Providers pass titles
+ * and location strings as the board writes them, so the fold-to-lowercase that
+ * `has` relies on does not apply.
+ * @param {string} text
+ * @param {string} needle
+ * @returns {boolean}
+ */
+export function hasWholeWord(text, needle) {
+  return new RegExp(word(needle).source, 'iu').test(text);
+}
 const COUNTRY_NAMES = [];
 for (let a = 65; a <= 90; a++) for (let b = 65; b <= 90; b++) {
   const code = String.fromCharCode(a, b), name = countryName(code);

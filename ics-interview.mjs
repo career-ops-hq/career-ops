@@ -112,8 +112,11 @@ export function unescapeText(value) {
 /** Parse an iCalendar DURATION (PT45M, PT1H30M, P1D, P1W, -PT15M) into minutes, or null. */
 export function parseDurationMinutes(value) {
   const m = /^([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/i.exec(String(value ?? '').trim());
-  if (!m || value.trim().length <= 1) return null;
+  if (!m) return null;
   const [, sign, w, d, h, mi, s] = m;
+  // "PT" and "P" carry no length, and a "T" must be followed by a time part.
+  if (w === undefined && d === undefined && h === undefined && mi === undefined && s === undefined) return null;
+  if (/T$/i.test(String(value).trim())) return null;
   const total = (Number(w || 0) * 7 + Number(d || 0)) * 1440 + Number(h || 0) * 60 + Number(mi || 0) + Number(s || 0) / 60;
   return (sign === '-' ? -1 : 1) * Math.round(total);
 }
