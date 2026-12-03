@@ -21,15 +21,17 @@ try {
   writeFileSync(join(outside, 'company.json'), '{"company": "outside"}');
   symlinkSync(join(outside, 'company.json'), join(sandbox, 'link.json'));
   const ok = (cmd) => inputViolation(cmd, sandbox) === null;
+  // The shell drops an unquoted backslash, so an absolute path is written with forward slashes everywhere.
+  const abs = (...parts) => join(...parts).replaceAll('\\', '/');
 
   check(ok('node company-history.mjs --input company.json') && ok('node company-history.mjs --input tmp/company.json')
     && ok('node company-history.mjs --input ./tmp/../company.json'),
   'a sandbox-relative --input passes, as the oferta flow writes it');
-  check(ok(`node company-history.mjs --input ${join(sandbox, 'company.json')}`) && ok('node company-history.mjs --input=company.json'),
+  check(ok(`node company-history.mjs --input ${abs(sandbox, 'company.json')}`) && ok('node company-history.mjs --input=company.json'),
     'an absolute path inside the sandbox and the --input= form pass');
 
-  check(!ok(`node company-history.mjs --input ${join(outside, 'company.json')}`)
-    && !ok(`node company-history.mjs --input=${join(outside, 'company.json')}`),
+  check(!ok(`node company-history.mjs --input ${abs(outside, 'company.json')}`)
+    && !ok(`node company-history.mjs --input=${abs(outside, 'company.json')}`),
   'an absolute path outside the sandbox is refused, in both forms');
   check(!ok('node company-history.mjs --input ../outside/company.json') && !ok('node company-history.mjs --input tmp/../../outside/company.json'),
     'a .. path that climbs out of the sandbox is refused');
@@ -37,13 +39,16 @@ try {
   check(!ok('node company-history.mjs --input missing.json') && !ok('node company-history.mjs --input') && !ok('node company-history.mjs --input .'),
     'a missing file, a missing operand and the sandbox root itself are refused');
 
-  // A Windows absolute path needs `\` and `:`; only Windows lets them through to the path check.
-  const winPath = 'node company-history.mjs --input C:\\sandbox\\company.json';
+  // A Windows drive path needs `:`; only Windows lets it through to the path check.
   const plainWords = /plain words/;
-  check(!plainWords.test(inputViolation(winPath, sandbox, 'win32') ?? '') && plainWords.test(inputViolation(winPath, sandbox, 'linux') ?? ''),
-    'a Windows absolute path reaches the path check on Windows and is refused as shell syntax elsewhere');
-  check(plainWords.test(inputViolation('node company-history.mjs --input $HOME\\company.json', sandbox, 'win32') ?? ''),
-    'Windows still refuses $ and the rest of the shell syntax');
+  const shellSyntax = (cmd, platform) => plainWords.test(inputViolation(cmd, sandbox, platform) ?? '');
+  const drivePath = 'node company-history.mjs --input C:/sandbox/company.json';
+  check(!shellSyntax(drivePath, 'win32') && shellSyntax(drivePath, 'linux'),
+    'a Windows drive path reaches the path check on Windows and is refused as shell syntax elsewhere');
+  // Git Bash drops an unquoted backslash: `.\./.\./x` resolves inside the sandbox on Windows but runs as `../../x`.
+  check(shellSyntax('node company-history.mjs --input .\\./.\\./outside/company.json', 'win32')
+    && shellSyntax('node company-history.mjs --input C:\\sandbox\\company.json', 'win32'),
+  'a backslash is refused on Windows too, since the shell would rewrite the path');
 
   for (const cmd of [
     `node company-history.mjs --input "${join(outside, 'company.json')}"`,
@@ -64,7 +69,7 @@ try {
   const hook = join(ROOT, 'evals', 'confine-input-hook.mjs');
   const run = (command, args = [sandbox]) => spawnSync(NODE, [hook, ...args],
     { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }), encoding: 'utf8' });
-  const denied = run(`node company-history.mjs --input ${join(outside, 'company.json')}`);
+  const denied = run(`node company-history.mjs --input ${abs(outside, 'company.json')}`);
   const decision = JSON.parse(denied.stdout || '{}').hookSpecificOutput;
   check(denied.status === 0 && decision?.hookEventName === 'PreToolUse' && decision?.permissionDecision === 'deny',
     'the hook answers an outside --input with a PreToolUse deny', denied.stdout + denied.stderr);
