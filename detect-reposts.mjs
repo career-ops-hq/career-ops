@@ -300,6 +300,8 @@ export function isKeyLookup(value) {
 export function titleIdentityKey(title) {
   const raw = String(title ?? '').trim();
   const words = raw
+    .replace(/\b([cf])\+\+/gi, '$1pp')
+    .replace(/\b([cf])#/gi, '$1sharp')
     .normalize('NFD')
     .replace(/\p{Mn}/gu, '')
     .toLowerCase()
