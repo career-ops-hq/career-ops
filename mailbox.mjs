@@ -34,7 +34,7 @@
  *                                                 record what was applied: state,
  *                                                 log, reply proposals, help requests,
  *                                                 report; prints the summary line
- *   node mailbox.mjs clean                        delete the run's files after a no or HALT
+ *   node mailbox.mjs clean [--run <id>]           delete the run's files after a no or HALT
  *   node mailbox.mjs todo                         the open to-dos
  *   node mailbox.mjs summary                      one line of counts, for a notify plugin
  *   node mailbox.mjs undo <YYYY-MM-DD>            reverse label changes of that day
@@ -45,7 +45,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
@@ -67,7 +67,7 @@ const USAGE = `Usage: node mailbox.mjs <command>
   plan <fetched.json> [records…]  label changes, one JSON per line (changes nothing)
   commit --run <id> [--failed <id,id>]
                                   record what was applied, write proposals and the report
-  clean                           delete the run's files after a no or a HALT
+  clean [--run <id>]              delete the run's files after a no or a HALT
   todo                            the open to-dos
   summary                         one line of counts
   undo <YYYY-MM-DD>               reverse that day's label changes`;
@@ -532,10 +532,29 @@ function readJson(file, what) {
 }
 
 export function readState(file) {
-  if (!existsSync(file)) return emptyState();
-  const s = readJson(file, 'data/mailbox/state.json');
+  return loadState(file).state;
+}
+
+/**
+ * The state and the exact text it was parsed from, read once, so a hash of
+ * `text` always describes `state` even when another run writes the file.
+ */
+function loadState(file) {
+  if (!existsSync(file)) return { text: '', state: emptyState() };
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (err) {
+    throw new Halt(`cannot read data/mailbox/state.json: ${err.code ?? err.message}`);
+  }
+  let s;
+  try {
+    s = JSON.parse(text);
+  } catch {
+    throw new Halt('data/mailbox/state.json is not valid JSON');
+  }
   if (!isObject(s) || s.version !== 1 || !isObject(s.threads)) throw new Halt('data/mailbox/state.json is not a mailbox state file');
-  return s;
+  return { text, state: s };
 }
 
 /** Write one proposal drop. The name comes from the source, so a repeat is the same file. */
@@ -549,15 +568,28 @@ export function writeProposal(dir, proposal) {
   return true;
 }
 
+/** A plan this old belongs to a run that was abandoned, not one still waiting for its commit. */
+const ABANDONED_PLAN_MS = 24 * 60 * 60 * 1000;
+
 /**
  * The run's scratch files hold subjects and quotes; the state, log and report
- * do not. With a run id, only that run's plan goes; without, every plan.
+ * do not. With a run id, that run's plan goes too. Without one (a run that
+ * halted before `plan` printed an id), no fresh plan is touched, since another
+ * run may still commit it; only plans older than a day, left by abandoned runs.
  */
 function removeScratch(p, run = null) {
   if (!existsSync(p.dir)) return;
-  const plans = run ? new RegExp(`^plan-${run}\\.json$`) : /^plan-[0-9a-f]{12}\.json$/;
+  const now = Date.now();
   for (const name of readdirSync(p.dir)) {
-    if (name === 'fetched.json' || /^records-[\w-]+\.json$/.test(name) || plans.test(name)) rmSync(join(p.dir, name), { force: true });
+    const file = join(p.dir, name);
+    let remove = name === 'fetched.json' || /^records-[\w-]+\.json$/.test(name);
+    if (!remove && /^plan-[0-9a-f]{12}\.json$/.test(name)) {
+      if (run) remove = name === `plan-${run}.json`;
+      try {
+        if (!remove) remove = now - statSync(file).mtimeMs > ABANDONED_PLAN_MS;
+      } catch { /* gone already */ }
+    }
+    if (remove) rmSync(file, { force: true });
   }
 }
 
@@ -594,8 +626,10 @@ function main(argv) {
       return 0;
     }
     case 'clean': {
-      validateFlags(args, HELP, USAGE);
-      removeScratch(p);
+      validateFlags(args, [...HELP, '--run'], USAGE, { valueFlags: ['--run'] });
+      const run = flagValue(args, '--run');
+      if (run !== undefined && !/^[0-9a-f]{12}$/.test(run)) throw new Error('usage: node mailbox.mjs clean [--run <id>] (the id `plan` printed)');
+      removeScratch(p, run ?? null);
       console.error('clean: the run\'s files are deleted; nothing was recorded');
       return 0;
     }
@@ -626,13 +660,12 @@ function main(argv) {
       const records = args.slice(1).map(f => {
         try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return []; }
       });
-      const state = readState(p.state);
+      const { text: stateText, state } = loadState(p.state);
       const { path: trackerPath, apps } = loadTracker(root);
       const states = loadCanonicalStates(join(CODE_ROOT, 'templates', 'states.yml'));
       const own = loadSelfIdentities(getProfilePath(root));
       const result = plan({ fetched, records, state, apps, states, own, trackerPath });
       mkdirSync(p.dir, { recursive: true });
-      const stateText = existsSync(p.state) ? readFileSync(p.state, 'utf8') : '';
       // Each plan has its own file and id, so `commit` records exactly the plan the
       // user saw and applied, even if another `plan` ran since. A run that halts
       // prints no id, so nothing of it can be committed.
@@ -654,7 +687,7 @@ function main(argv) {
       // Only a thread that had a label change can have failed one.
       const changed = new Set(saved.ops.map(op => op.thread));
       const failed = new Set((flagValue(args, '--failed') ?? '').split(',').map(s => s.trim()).filter(id => changed.has(id)));
-      const stateText = existsSync(p.state) ? readFileSync(p.state, 'utf8') : '';
+      const { text: stateText, state } = loadState(p.state);
       const stamp = new Date().toISOString();
       // The applied changes are logged first, so `undo` can reverse them even
       // when the rest of this commit is refused below.
@@ -667,7 +700,6 @@ function main(argv) {
         rmSync(p.plan(run), { force: true });
         throw new Halt('the mailbox state changed after this plan was made (another run committed); its label changes are logged for `undo`, and the next run reads them as your own edits');
       }
-      const state = readState(p.state);
       const since = state.last_run ? addDays(state.last_run, -1) : addDays(saved.today, -FIRST_RUN_DAYS);
       for (const [id, entry] of Object.entries(saved.threads)) {
         if (!failed.has(id)) state.threads[id] = entry;

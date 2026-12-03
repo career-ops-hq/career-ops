@@ -91,13 +91,14 @@ start the run.
    It changes nothing. If it prints `HALT: <reason>`, apply nothing, run `node mailbox.mjs clean`,
    tell the user the reason, and stop.
 6. Show the user the count and ask once: **apply these label changes?** On a no, run
-   `node mailbox.mjs clean` and stop: nothing is recorded and the next run reads the same mail again.
+   `node mailbox.mjs clean --run <id>` with the id from step 5 and stop: nothing is recorded and
+   the next run reads the same mail again.
 7. On a yes, for each line add the labels in `add`, then remove the ones in `remove`
    (removing `INBOX` archives the thread). Note the ids of threads whose change failed.
 8. `node mailbox.mjs commit --run <id>` with the id from step 5 (add `--failed <id,id>`
    when any failed). If another run committed in between, it logs this run's changes
    for `undo`, prints `HALT`, and records nothing else: tell the user, run
-   `node mailbox.mjs clean`, and start again from step 1. Otherwise it records the
+   `node mailbox.mjs clean --run <id>`, and start again from step 1. Otherwise it records the
    run, writes tracker proposals to `data/reply-proposals/`, queues starred threads in
    `data/agent-inbox.md`, writes `<dir>/report.md`, and prints one summary line.
    Failed threads are read again next run.

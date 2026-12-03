@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -406,6 +406,25 @@ test('CLI: commit records the plan the user saw, even after another plan', t => 
   assert.match(late.stdout, /logged for `undo`/);
   const log = readFileSync(join(dir, 'data', 'mailbox', 'log.jsonl'), 'utf8').trim().split('\n');
   assert.equal(log.length, 2, 'both runs\' applied changes can be undone');
+});
+
+test('CLI: clean --run deletes only that run\'s plan; a bare clean keeps fresh plans', t => {
+  const { dir, cli, write, plan } = sandbox(t);
+  const fetched = write('fetched.json', { account: ACCOUNT, threads: [thread('t1')] });
+  const records = write('records.json', [record('t1')]);
+  const runId = r => r.stderr.match(/^run: (\w+)$/m)[1];
+  const mine = runId(plan(fetched, records));
+  const other = runId(plan(fetched, records));
+  const box = join(dir, 'data', 'mailbox');
+  assert.equal(cli('clean', '--run', '../state').status, 1, 'a run id is 12 hex digits, never a path');
+  assert.equal(cli('clean', '--run', mine).status, 0);
+  assert.deepEqual(readdirSync(box).sort(), [`plan-${other}.json`], 'the other run can still commit');
+  assert.equal(cli('clean').status, 0);
+  assert.deepEqual(readdirSync(box), [`plan-${other}.json`], 'a fresh plan is never swept');
+  const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+  utimesSync(join(box, `plan-${other}.json`), old, old);
+  assert.equal(cli('clean').status, 0);
+  assert.deepEqual(readdirSync(box), [], 'an abandoned plan, with its quotes, does not stay forever');
 });
 
 test('CLI: a malformed fetched.json halts with exit 2 and writes nothing', t => {
