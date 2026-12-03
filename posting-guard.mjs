@@ -189,25 +189,36 @@ const CSS_VALUE_VALIDATORS = {
         i++;
       }
       if (depth !== 0 || !args.trim()) return false;
-      if (/^scale(3d|x|y|z)?$/i.test(head[1])) {
-        const kind = (head[1].slice(5) || '').toLowerCase();
-        // Split at top-level commas only: scale(min(1,1),1) has two
-        // arguments, not three — commas inside min()/max()/calc() nest.
-        const parts = [];
-        let argDepth = 0;
-        let current = '';
-        for (const ch of args) {
-          if (ch === '(') argDepth++;
-          else if (ch === ')') argDepth--;
-          if (ch === ',' && argDepth === 0) { parts.push(current.trim()); current = ''; } else current += ch;
-        }
-        parts.push(current.trim());
-        const [min, max] = SCALE_ARITY[kind];
-        // An arg with its own call (var, calc) cannot be evaluated here; the
-        // balanced-paren scan above already proved it well-formed. Percentages
-        // are valid scale arguments: scale(0%) hides exactly like scale(0).
-        if (parts.length < min || parts.length > max
-          || parts.some((a) => a === '' || (!a.includes('(') && !new RegExp(`^${CSS_NUM}%?$`).test(a)))) return false;
+      const spec = TRANSFORM_FN_ARGS[head[1].toLowerCase()];
+      // One malformed component invalidates the whole list in CSS: an unknown
+      // function is malformed here, so the declaration drops instead of hiding.
+      if (!spec) return false;
+      const [min, max, kinds] = spec;
+      // Split at top-level commas only: scale(min(1,1),1) has two
+      // arguments, not three — commas inside min()/max()/calc() nest.
+      const parts = [];
+      let argDepth = 0;
+      let current = '';
+      for (const ch of args) {
+        if (ch === '(') argDepth++;
+        else if (ch === ')') argDepth--;
+        if (ch === ',' && argDepth === 0) { parts.push(current.trim()); current = ''; } else current += ch;
+      }
+      parts.push(current.trim());
+      // An arg with its own call (var, calc) cannot be evaluated here; the
+      // balanced-paren scan above already proved it well-formed. Percentages
+      // are valid scale arguments: scale(0%) hides exactly like scale(0).
+      const argOk = (a, kind) => {
+        if (a === '') return false;
+        if (a.includes('(')) return /^[a-z][a-z0-9-]*\(.*\)$/is.test(a);
+        if (kind === 'n') return new RegExp(`^${CSS_NUM}%?$`).test(a);
+        if (kind === 'l') return new RegExp(`^${CSS_NUM}(?:%|px|pt|em|rem|vw|vh|ch|ex|cm|mm|in|pc|q|vmin|vmax)?$`).test(a);
+        return new RegExp(`^${CSS_NUM}(?:deg|grad|rad|turn)?$`).test(a);
+      };
+      if (parts.length < min || parts.length > max) return false;
+      for (let k = 0; k < parts.length; k++) {
+        const kind = Array.isArray(kinds) ? kinds[k] : kinds;
+        if (!argOk(parts[k], kind)) return false;
       }
       fns++;
       rest = rest.slice(i).trimStart();
@@ -273,8 +284,12 @@ function parseStyleDeclarations(style) {
           const normalized = prop === 'opacity' && val.endsWith('%')
             ? String(Number.parseFloat(val) / 100)
             : val;
+          // An unregistered custom property set to `initial` computes to the
+          // guaranteed-invalid value (CSS Custom Properties L1): var()
+          // references fall back instead of substituting the keyword.
+          const stored = prop.startsWith('--') && normalized === 'initial' ? null : normalized;
           const prev = decls.get(prop);
-          if (!prev || important || !prev.important) decls.set(prop, { val: normalized, important });
+          if (!prev || important || !prev.important) decls.set(prop, { val: stored, important });
         }
       }
     }
@@ -310,6 +325,33 @@ const ZERO_ARG_RE = /^[+-]?(?:0+\.?0*|\.0+)%?$/;
 // arguments is an invalid declaration the browser drops, so it is not read as
 // hidden.
 const SCALE_ARITY = { '': [1, 2], '3d': [3, 3], x: [1, 1], y: [1, 1], z: [1, 1] };
+
+// The transform functions CSS knows, with arity and argument kinds
+// (n = number, l = length, a = angle). One invalid component invalidates the
+// whole list, so a function outside this table drops the declaration.
+const TRANSFORM_FN_ARGS = {
+  matrix: [6, 6, 'n'],
+  matrix3d: [16, 16, 'n'],
+  translate: [1, 2, 'l'],
+  translate3d: [3, 3, 'l'],
+  translatex: [1, 1, 'l'],
+  translatey: [1, 1, 'l'],
+  translatez: [1, 1, 'l'],
+  scale: [1, 2, 'n'],
+  scale3d: [3, 3, 'n'],
+  scalex: [1, 1, 'n'],
+  scaley: [1, 1, 'n'],
+  scalez: [1, 1, 'n'],
+  rotate: [1, 1, 'a'],
+  rotate3d: [4, 4, ['n', 'n', 'n', 'a']],
+  rotatex: [1, 1, 'a'],
+  rotatey: [1, 1, 'a'],
+  rotatez: [1, 1, 'a'],
+  skew: [1, 2, 'a'],
+  skewx: [1, 1, 'a'],
+  skewy: [1, 1, 'a'],
+  perspective: [1, 1, 'l'],
+};
 // A scale() argument can itself be a function (scale(0, min(1, 2))): the call
 // is read with balanced parentheses and its arguments split on top-level
 // commas only, so a nested calculation neither truncates the call (losing a
@@ -333,28 +375,37 @@ const SCALE_ARITY = { '': [1, 2], '3d': [3, 3], x: [1, 1], y: [1, 1], z: [1, 1] 
 const VAR_VALUE_CAP = 8192;
 const VAR_FRAGMENT_ROUNDS = 32;
 
+// String literals are text, never code: mask their contents with spaces of
+// the same length (every index still lines up with the original) so a quoted
+// "var(--a)" is neither a call nor a dependency.
+function maskStrings(s) {
+  return s.replace(/"(?:[^"\\\n\r]|\\[\s\S])*"|'(?:[^'\\\n\r]|\\[\s\S])*'/g, (m) => ' '.repeat(m.length));
+}
+
 // The top-level var() calls in a value: referenced name, fallback text (null
 // when absent) and the call span. An unclosed call is invalid CSS and stops
 // the scan, matching how the browser drops the declaration.
 function scanVarCalls(s) {
   const calls = [];
+  const masked = maskStrings(s);
   const re = /var\(\s*(--[\w-]+)/g;
   let m;
-  while ((m = re.exec(s)) !== null) {
+  while ((m = re.exec(masked)) !== null) {
     let level = 1;
     let end = m.index + m[0].length;
-    while (end < s.length && level > 0) {
-      const ch = s[end];
+    while (end < masked.length && level > 0) {
+      const ch = masked[end];
       if (ch === '(') level++;
       else if (ch === ')') level--;
       end++;
     }
     if (level > 0) break;
     const inner = s.slice(m.index + m[0].length, end - 1);
+    const innerMasked = maskStrings(inner);
     let lvl = 0;
     let cut = -1;
-    for (let k = 0; k < inner.length; k++) {
-      const ch = inner[k];
+    for (let k = 0; k < innerMasked.length; k++) {
+      const ch = innerMasked[k];
       if (ch === '(') lvl++;
       else if (ch === ')') lvl--;
       else if (ch === ',' && lvl === 0) { cut = k; break; }
@@ -373,9 +424,13 @@ function customPropGraph(decls) {
   for (const [name, d] of decls) {
     if (!name.startsWith('--')) continue;
     const refs = new Set();
-    const re = /var\(\s*(--[\w-]+)/g;
-    let m;
-    while ((m = re.exec(d.val)) !== null) if (decls.has(m[1])) refs.add(m[1]);
+    // A null value is the guaranteed-invalid one (`--t: initial`): no edges.
+    if (typeof d.val === 'string') {
+      const masked = maskStrings(d.val);
+      const re = /var\(\s*(--[\w-]+)/g;
+      let m;
+      while ((m = re.exec(masked)) !== null) if (decls.has(m[1])) refs.add(m[1]);
+    }
     edges.set(name, refs);
   }
   const index = new Map();
@@ -449,9 +504,15 @@ function substituteVarCalls(s, lookup) {
       const { declared, value } = lookup(c.name);
       let rep = null;
       if (declared && typeof value === 'string') rep = value;
-      else if (c.fallback !== null) rep = c.fallback;
-      else if (declared && value === null) return { kind: 'invalid' };
-      else if (declared) sawUnknown = true;
+      else if (declared && value === null) {
+        // Invalid at computed-value time: the fallback applies.
+        if (c.fallback !== null) rep = c.fallback;
+        else return { kind: 'invalid' };
+      } else if (declared) {
+        // Unknown (over a cap): neither usable nor invalid, so the fallback
+        // must NOT apply; the reference stays unresolved.
+        sawUnknown = true;
+      } else if (c.fallback !== null) rep = c.fallback;
       else return { kind: 'invalid' };
       if (rep === null) return { kind: 'unresolved' };
       out += cur.slice(last, c.start) + rep;
@@ -463,7 +524,9 @@ function substituteVarCalls(s, lookup) {
     cur = out;
     if (sawUnknown) return { kind: 'unresolved' };
   }
-  return { kind: 'unresolved' };
+  // A value completed by the final allowed round is accepted; only a value
+  // that still needs another substitution is unresolved.
+  return scanVarCalls(cur).length === 0 ? { kind: 'ok', text: cur } : { kind: 'unresolved' };
 }
 
 // Every declared property's computed value: a var-free string, or null when
@@ -489,10 +552,12 @@ function resolveCustomProps(decls) {
   const queue = [...indegree.keys()].filter((n) => indegree.get(n) === 0);
   while (queue.length > 0) {
     const name = queue.pop();
-    const r = substituteVarCalls(decls.get(name).val, (ref) => ({
-      declared: decls.has(ref),
-      value: resolved.has(ref) ? resolved.get(ref) : undefined,
-    }));
+    const r = decls.get(name).val === null
+      ? { kind: 'invalid' }
+      : substituteVarCalls(decls.get(name).val, (ref) => ({
+        declared: decls.has(ref),
+        value: resolved.has(ref) ? resolved.get(ref) : undefined,
+      }));
     if (r.kind === 'ok') resolved.set(name, r.text);
     else if (r.kind === 'invalid') resolved.set(name, null);
     // 'unresolved': leave absent, so referrers treat the property as unknown.
@@ -598,7 +663,11 @@ function styleHiddenReasons(style) {
   // refused to build, so it reads as unsafe; an invalid declaration drops the
   // transform instead, which hides nothing.
   if (resolvedTransform.kind === 'unresolved') add('transform:unresolvable');
-  else if (resolvedTransform.kind === 'ok' && scaledToZero(resolvedTransform.text)) add('scaled to zero');
+  // The complete substituted list must still be a valid transform: one
+  // invalid component invalidates the whole declaration, which hides nothing.
+  else if (resolvedTransform.kind === 'ok'
+    && CSS_VALUE_VALIDATORS.transform(resolvedTransform.text)
+    && scaledToZero(resolvedTransform.text)) add('scaled to zero');
   if (OVERFLOW_HIDDEN_RE.test(val('overflow')) && (
     ZERO_LENGTH_RE.test(val('height'))
     || ZERO_LENGTH_RE.test(val('width'))
