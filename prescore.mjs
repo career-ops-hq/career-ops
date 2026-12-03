@@ -87,6 +87,9 @@ import { parseAmount, compensationCurrency } from './providers/_salary-text.mjs'
 import { ROLE_STOPWORDS, BASELINE_TOKENS, normalizeTitle } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { LEGAL_SUFFIXES } from './tracker-utils.mjs';
+
+const LEGAL_FORM_WORDS = new Set(LEGAL_SUFFIXES);
 
 // ── Weights and threshold ────────────────────────────────────────────
 //
@@ -1585,14 +1588,25 @@ export function parsePriorityOverrides(briefText) {
     if (PRIORITY_HEADING_RE.test(line)) { inSection = true; continue; }
     if (inSection && /^\s*#{1,6}\s/.test(line)) break;
     if (!inSection) continue;
-    const bullet = /^\s*[-*•]\s*(.+?)\s*$/.exec(line);
+    // "-", "*", "+", "•" and numbered ("1." / "1)") bullets all start an entry.
+    const bullet = /^\s*(?:[-*+•]\s*|\d{1,3}[.)]\s+)(.+?)\s*$/.exec(line);
     if (!bullet) continue;
     // A placeholder the user never filled in.
     if (bullet[1].includes('{')) continue;
-    const company = bullet[1].split(/\s+[—–-]\s+/)[0].trim();
-    if (company) out.push(company);
+    // The reason follows a spaced dash, an em dash or a colon ("Acme: warm
+    // intro"). A plain hyphen inside a name ("Ex-Corp") is not a separator.
+    const company = bullet[1].split(/\s+[—–-]\s+|\s*—\s*|:\s+/)[0].trim();
+    // A company name has at least one letter ("3M" yes, "42" or a rule "---" no).
+    if (company && /\p{L}/u.test(company)) out.push(company);
   }
   return out;
+}
+
+/** Drop trailing legal-form words ("inc", "gmbh", "ltd"), keeping at least one word. */
+function stripLegalForm(folded) {
+  const words = folded.split(' ');
+  while (words.length > 1 && LEGAL_FORM_WORDS.has(words[words.length - 1])) words.pop();
+  return words.join(' ');
 }
 
 /**
@@ -1611,10 +1625,16 @@ export function matchPriorityOverride(company, overrides) {
   const folded = foldForCompare(company);
   if (!folded) return null;
   const padded = ` ${folded} `;
+  // The same names without a trailing legal form: "Acme" on the list and
+  // "Acme Inc" on the posting (or the reverse) are one employer.
+  const bare = stripLegalForm(folded);
+  const paddedBare = ` ${bare} `;
   for (const entry of overrides ?? []) {
     const entryFolded = foldForCompare(entry);
     if (!entryFolded) continue;
     if (entryFolded === folded || padded.includes(` ${entryFolded} `)) return entry;
+    const entryBare = stripLegalForm(entryFolded);
+    if (entryBare === bare || paddedBare.includes(` ${entryBare} `)) return entry;
   }
   return null;
 }
