@@ -1009,3 +1009,12 @@ test('a full stop after a figure with a unit ends the sentence before another fi
   assert.deepEqual(attributionProblems(cv('Cut latency 30% and costs 40%'), src).map((x) => x.type), []);
   assert.deepEqual(attributionProblems(...variantOf('Cut costs approx. 40% and latency 30%', 'Cut costs approx. 30% and latency 40%')).map((x) => x.type), ['metric']);
 });
+
+test('an indented employer heading still owns its bullets for attribution (#6792)', () => {
+  const cv = twoJobs('Built APIs in Python', 'Reduced latency by 30% across the payment API platform')
+    .replace('### Acme Corp', '  ### Acme Corp');
+  const variant = twoJobs('Built APIs in Python', 'Reduced latency by 30% across the payment API platform').replace('### Acme Corp', '  ### Acme Corp')
+    .replace('- Built APIs in Python\n\n###', '- Built APIs in Python\n- Reduced latency by 30% across the payment API platform\n\n###');
+  assert.equal(attributionProblems(variant, cv).length, 1);
+  assert.match(attributionProblems(variant, cv)[0].detail, /Acme Corp/);
+});
