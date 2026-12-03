@@ -20,6 +20,10 @@ const cases = [
   ['https://app.dover.com/jobs/acme', 'dover'],
   ['https://careers.kula.ai/acme', 'kula'],
   ['https://acme.notion.site/Careers-0123456789abcdef0123456789abcdef', 'notion'],
+  // providers/notion.mjs only scans a single workspace label: the bare domain
+  // and deeper subdomains stay plain hosts, not the vendor.
+  ['https://notion.site/Careers-0123456789abcdef0123456789abcdef', 'notion.site'],
+  ['https://careers.acme.notion.site/x', 'careers.acme.notion.site'],
   ['https://acme.softgarden.io/job/123', 'softgarden'],
   ['https://acme.notion.site.evil.example/x', 'acme.notion.site.evil.example'],
   ['https://notion.so/acme', 'notion.so'],
