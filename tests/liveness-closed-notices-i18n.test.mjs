@@ -90,3 +90,27 @@ test('a deadline that is today, ahead, ambiguous, impossible or repeated is not 
     assert.equal(classify(`${PAD}\n${line}\n`, ['Apply now']).result, 'active', line);
   }
 });
+
+test('conditional and channel-qualified copies are not closures', () => {
+  for (const line of [
+    'Si esta oferta no está disponible, te mostramos ofertas similares',
+    'Si ce poste n\'est plus disponible, consultez nos autres offres',
+    'この求人は終了しましたら、メールでお知らせします',
+    'This posting is no longer accepting applications via email',
+    'This posting is no longer accepting applications through staffing agencies',
+    'This requisition is no longer available on this site',
+  ]) {
+    assert.notEqual(classify(`${PAD}\n${line}\n`, ['Apply now']).result, 'expired', line);
+  }
+});
+
+test('the Japanese closure notice matches a dakuten kana noun', () => {
+  for (const line of [
+    'このポジションは終了しました',
+    'このポジションは受付終了いたしました',
+  ]) {
+    const v = classify(`${PAD}\n${line}\n`, ['Apply now']);
+    assert.equal(v.result, 'expired', line);
+    assert.equal(v.code, 'expired_body', line);
+  }
+});
