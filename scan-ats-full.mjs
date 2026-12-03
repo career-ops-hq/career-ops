@@ -543,6 +543,7 @@ export const SOURCES = {
     // One host means one keep-alive pool, so per-board connection scopes would
     // only add a TLS handshake per board (see boardScope below).
     singleHost: true,
+    stopOn429: true,
     dataset: `${DATASET_BASE}/greenhouse_companies.json`,
     toEntry: (slug) => SLUG_RE.test(String(slug))
       ? entryOnHost(String(slug), `https://job-boards.greenhouse.io/${slug}`, h => h === 'job-boards.greenhouse.io')
@@ -2494,7 +2495,7 @@ async function main() {
         if (isRateLimitedBoardError(err)) rateLimitedBoards++;
         recordBoardFailure(deadBoards, name, deadBoard, err);
         if (source.stopOn429) {
-          if (err?.status === 429) {
+          if (isRateLimitedBoardError(err)) {
             if (++consecutive429 >= SUSTAINED_429_LIMIT && !resolverOutage) {
               resolverOutage = true;
               stopReason = 'rate-limit';
@@ -2634,7 +2635,7 @@ async function main() {
       writeStopCheckpoint = () => false;
       liveCounters = restingCounters;
       if (stopReason === 'rate-limit') {
-        log(`\n  ⛔ stopped ${name}/${resolverOutageCompany}: ${SUSTAINED_429_LIMIT} boards in a row still answered HTTP 429 after their retries.`);
+        log(`\n  ⛔ stopped ${name}/${resolverOutageCompany}: ${SUSTAINED_429_LIMIT} boards in a row still answered HTTP 429 or a rate-limit 403 after their retries.`);
         log(`     The host is throttling this client. Rerun later; do not raise concurrency.`);
       } else {
         log(`\n  ⛔ stopped ${name}/${resolverOutageCompany}: ${RESOLVER_FAILURE_LIMIT} consecutive DNS failures.`);
