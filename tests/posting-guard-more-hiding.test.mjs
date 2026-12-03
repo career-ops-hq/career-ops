@@ -31,7 +31,7 @@ test('hidden styles the guard missed are reported and removed from the text', ()
     ['margin-top: -5000px', 'off-canvas'],
     ['transform: scale(0)', 'scaled to zero'],
     ['transform: translateX(1px) scale(0, 0)', 'scaled to zero'],
-    ['zoom: 0', 'scaled to zero'],
+    ['font-size: 1px; font-size: -1px', 'font-size:0'],
     ['max-height: 0; overflow: hidden', 'zero-box + overflow:hidden'],
     ['max-width: 0px; overflow: hidden', 'zero-box + overflow:hidden'],
   ];
@@ -58,6 +58,7 @@ test('ordinary styles that look similar stay visible', () => {
     'margin-top: -500px',
     'transform: scale(0.9)',
     'zoom: 1',
+    'zoom: 0',
     'max-height: 0',
     'max-height: 200px; overflow: hidden',
   ];
