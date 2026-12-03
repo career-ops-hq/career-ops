@@ -1,15 +1,13 @@
 #!/usr/bin/env node
 // @ts-check
 
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { isMainModule } from '../lib/is-main-module.mjs';
 
-const OUTPUT = 'data-static/employers-stats.json';
 const ROSTER = 'data-static/employer-maintainers.txt';
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
 const DAY_MS = 86_400_000;
-const REGENERATE = 'node seeds/employers-stats.mjs --write';
 
 const ROSTER_READ = 'roster: input is unreadable; restore a readable maintainer roster.';
 const ROSTER_LOGIN = 'roster: invalid login; use one ASCII GitHub login per line.';
@@ -27,7 +25,6 @@ const ROW_JSON = 'row: invalid JSON; provide one JSON object per board line.';
 const ROW_OBJECT = 'row: expected an object; provide one JSON object per board line.';
 const ROW_LINK = 'row: unknown contribution; link every row to an existing manifest.';
 const ROW_DATE = 'row: invalid added date; use a real YYYY-MM-DD date.';
-const STALE_OUTPUT = `${OUTPUT}: missing, unreadable or stale; run ${REGENERATE}`;
 
 class StatsError extends Error {}
 
@@ -169,28 +166,15 @@ export function computeEmployerStats(rootDir) {
 }
 
 function main() {
-  const args = process.argv.slice(2);
-  const [flag] = args;
-  if (args.length > 1 || (flag !== undefined && flag !== '--write' && flag !== '--check')) {
-    console.error(`${OUTPUT}: invalid arguments; use no flag, --write or --check.`);
+  if (process.argv.length > 2) {
+    console.error('employers-stats: takes no arguments; it prints the figures to stdout.');
     return 1;
   }
-
   try {
-    const root = process.cwd();
-    const bytes = Buffer.from(`${JSON.stringify(computeEmployerStats(root), null, 2)}\n`);
-    const path = join(root, OUTPUT);
-    if (flag === '--write') {
-      readInput(() => writeFileSync(path, bytes), `${OUTPUT}: unable to write; restore write access and run ${REGENERATE}.`);
-    } else if (flag === '--check') {
-      const current = readInput(() => readFileSync(path), STALE_OUTPUT);
-      if (!current.equals(bytes)) throw new StatsError(STALE_OUTPUT);
-    } else {
-      process.stdout.write(bytes);
-    }
+    process.stdout.write(`${JSON.stringify(computeEmployerStats(process.cwd()), null, 2)}\n`);
     return 0;
   } catch (error) {
-    console.error(error instanceof StatsError ? error.message : `${OUTPUT}: unable to compute figures; check the registry inputs.`);
+    console.error(error instanceof StatsError ? error.message : 'employers-stats: unable to compute figures; check the registry inputs.');
     return 1;
   }
 }

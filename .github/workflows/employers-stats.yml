@@ -14,7 +14,7 @@ name: employers-stats
 on:
   push:
     branches: [main]
-    paths: ['employers/**', 'seeds/employers-stats.mjs']
+    paths: ['employers/**', 'seeds/employers-stats.mjs', 'data-static/employer-maintainers.txt']
   workflow_dispatch:
 
 permissions:

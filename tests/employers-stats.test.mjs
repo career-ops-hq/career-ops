@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
-  cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync,
+  cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -12,11 +12,9 @@ import { computeEmployerStats } from '../seeds/employers-stats.mjs';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const SCRIPT = join(ROOT, 'seeds', 'employers-stats.mjs');
 const ROSTER = 'data-static/employer-maintainers.txt';
-const OUTPUT = 'data-static/employers-stats.json';
 const MANIFESTS = 'employers/contributions';
 const BOARDS = 'employers/boards';
 const BOARD_FILE = BOARDS + '/fixture/a.ndjson';
-const REGENERATE = 'node seeds/employers-stats.mjs --write';
 
 function put(root, path, text) {
   const file = join(root, path);
@@ -70,15 +68,12 @@ function failure(result, rule) {
 }
 
 function rejected(root, rule) {
-  failure(cli(root, ['--write']), rule);
-  assert.equal(existsSync(join(root, OUTPUT)), false);
+  failure(cli(root), rule);
 }
 
-function checkFails(root) {
-  const result = cli(root, ['--check']);
-  failure(result, /data-static\/employers-stats\.json/);
-  assert.ok(result.stderr.toString().includes(REGENERATE));
-  return result;
+/** Every file under root, so a test can prove that a run writes nothing. */
+function tree(root) {
+  return readdirSync(root, { recursive: true }).sort();
 }
 
 const noOutside = { rows: 0, batches: 0, contributors: 0, since: null };
@@ -196,10 +191,6 @@ function assertExactModes(root, env = {}, nodeFlags = []) {
   const printed = cli(root, [], env, nodeFlags);
   success(printed);
   assert.deepEqual(printed.stdout, exactBytes);
-  const written = cli(root, ['--write'], env, nodeFlags);
-  success(written);
-  assert.equal(written.stdout.length, 0);
-  assert.deepEqual(readFileSync(join(root, OUTPUT)), exactBytes);
 }
 
 test('8. A fixture copy without git metadata yields the same bytes with noisy inputs', (t) => {
@@ -251,56 +242,37 @@ test('11. Free-text sentinels stay out of JSON and both diagnostic streams', (t)
   manifest(root, id, fields);
 
   function noLeak(result) {
-    for (const bytes of [result.stdout, result.stderr, readFileSync(join(root, OUTPUT))]) {
+    for (const bytes of [result.stdout, result.stderr]) {
       assert.doesNotMatch(bytes.toString(), /sentinel-/);
     }
   }
 
-  const write = cli(root, ['--write']);
-  success(write);
-  noLeak(write);
   const print = cli(root);
   success(print);
   noLeak(print);
-  const check = cli(root, ['--check']);
-  success(check);
-  noLeak(check);
-
-  const before = readFileSync(join(root, OUTPUT));
-  put(root, ROSTER, 'sentinel-contributor\n');
-  noLeak(checkFails(root));
   put(root, ROSTER, 'sentinel-roster!\n');
-  const invalidRoster = cli(root, ['--write']);
+  const invalidRoster = cli(root);
   failure(invalidRoster, /roster/);
   noLeak(invalidRoster);
   put(root, ROSTER, 'sentinel-roster\n');
   put(root, MANIFESTS + '/' + id + '.json', 'sentinel-invalid-json');
-  const invalidManifest = cli(root, ['--write']);
+  const invalidManifest = cli(root);
   failure(invalidManifest, /manifest/);
   noLeak(invalidManifest);
   manifest(root, id, fields);
   put(root, BOARD_FILE, 'sentinel-invalid-row\n');
-  const invalidRow = cli(root, ['--write']);
+  const invalidRow = cli(root);
   failure(invalidRow, /row/);
   noLeak(invalidRow);
-  assert.deepEqual(readFileSync(join(root, OUTPUT)), before);
 });
 
-test('12. Check detects missing, whitespace-only and stale bytes', (t) => {
+test('12. The script takes no arguments and only prints', (t) => {
   const root = fixture(t);
-  checkFails(root);
-  assert.equal(existsSync(join(root, OUTPUT)), false);
-  success(cli(root, ['--write']));
-  success(cli(root, ['--check']));
-  const before = readFileSync(join(root, OUTPUT), 'utf8');
-  put(root, OUTPUT, before + '\n');
-  checkFails(root);
-  put(root, OUTPUT, before);
-  manifest(root, 'new-batch');
-  boards(root, [row('new-batch')]);
-  checkFails(root);
-  success(cli(root, ['--write']));
-  success(cli(root, ['--check']));
+  const before = tree(root);
+  for (const flags of [['--write'], ['--check'], ['extra']]) {
+    failure(cli(root, flags), /no arguments/);
+  }
+  assert.deepEqual(tree(root), before);
 });
 
 test('13. The generator runs on the live registry and prints the published shape', () => {
@@ -348,15 +320,9 @@ test('16. Editing the roster alone reclassifies a past batch', (t) => {
   const root = fixture(t);
   manifest(root, 'batch');
   boards(root, [row('batch')]);
-  success(cli(root, ['--write']));
-  const before = readFileSync(join(root, OUTPUT));
-  assert.equal(JSON.parse(before).rows, 1);
+  assert.equal(computeEmployerStats(root).rows, 1);
   put(root, ROSTER, 'maint\noutsider\n');
-  checkFails(root);
-  success(cli(root, ['--write']));
-  const after = readFileSync(join(root, OUTPUT));
-  assert.notDeepEqual(after, before);
-  assert.deepEqual(JSON.parse(after), {
+  assert.deepEqual(computeEmployerStats(root), {
     ...noOutside, as_of: '2024-03-01', boards_added_7d: 1, last_board_added_on: '2024-03-01',
   });
 });
@@ -383,25 +349,14 @@ test('18. Impossible and noncanonical dates fail in rows and manifests', (t) => 
   }
 });
 
-test('19. Default and check modes preserve bytes and mtime', (t) => {
-  const root = fixture(t);
+test('19. A successful or failed run writes nothing', (t) => {
+  const root = orderedFixture(t);
+  const before = tree(root);
   success(cli(root));
-  assert.equal(existsSync(join(root, OUTPUT)), false);
-  success(cli(root, ['--write']));
-  const path = join(root, OUTPUT);
-  utimesSync(path, 1, 1);
-  const before = readFileSync(path);
-  const mtime = statSync(path).mtimeMs;
-  success(cli(root));
-  success(cli(root, ['--check']));
-  assert.deepEqual(readFileSync(path), before);
-  assert.equal(statSync(path).mtimeMs, mtime);
-
-  put(root, OUTPUT, before.toString() + '\n');
-  utimesSync(path, 1, 1);
-  checkFails(root);
-  assert.deepEqual(readFileSync(path), Buffer.concat([before, Buffer.from('\n')]));
-  assert.equal(statSync(path).mtimeMs, mtime);
+  assert.deepEqual(tree(root), before);
+  rmSync(join(root, ROSTER));
+  rejected(root, /roster/);
+  assert.deepEqual(tree(root), before.filter((path) => path.replaceAll('\\', '/') !== ROSTER));
 });
 
 test('20. Exact CLI bytes survive independent environment, input order and inbox changes', (t) => {
