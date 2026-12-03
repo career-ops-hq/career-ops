@@ -653,7 +653,7 @@ function styleHiddenReasons(style) {
   if (val('visibility') === 'collapse') add('visibility:collapse');
   if (val('content-visibility') === 'hidden') add('content-visibility:hidden');
   if (ZERO_NUMBER_RE.test(val('opacity'))) add('opacity:0');
-  if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(val('opacity')) && Number.parseFloat(val('opacity')) <= 0.01) add('opacity:0');
+  if (new RegExp(`^${CSS_NUM}$`).test(val('opacity')) && Number.parseFloat(val('opacity')) <= 0.01) add('opacity:0');
   if (ZERO_LENGTH_RE.test(val('font-size')) || SIGNED_ZERO_RE.test(val('font-size'))) add('font-size:0');
   if (tinyFontSize(val('font-size'))) add('font-size:0');
   if (val('color') === 'transparent') add('color:transparent');
@@ -990,6 +990,10 @@ function cleanHtml(markup, findings) {
   // start a new line, the way they do in the visible text.
   const tiny = { buf: '' };
   const flushTiny = () => { if (tiny.buf.trim()) findings.tinyText.push(tiny.buf); tiny.buf = ''; };
+  // Count of tiny-sole entries on the stack, kept incrementally so a close
+  // never scans the whole stack: each entry is counted once when it opens and
+  // once when its own or an ancestor's close removes it.
+  let tinyCount = 0;
   // Score text as tiny-font only when a tiny font is the sole reason it is
   // hidden; content under display:none and the like stays context only.
   const tinyOnly = () => {
@@ -1033,7 +1037,9 @@ function cleanHtml(markup, findings) {
       const hide = reasons[0] ?? null;
       // Tiny-font text is scored only when a tiny font is the SOLE reason the
       // element is hidden; font-size:1px under color:transparent stays context.
-      stack.push({ tag, hidden: hide ?? null, tinySole: reasons.length === 1 && reasons[0] === 'font-size:0' });
+      const entry = { tag, hidden: hide ?? null, tinySole: reasons.length === 1 && reasons[0] === 'font-size:0' };
+      stack.push(entry);
+      if (entry.tinySole) tinyCount++;
       if (hide) {
         findings.hidden_blocks.push({ tag, reason: hide, excerpt: `<${tag} ${rawAttrs.trim().slice(0, 118)}` });
       }
@@ -1041,11 +1047,15 @@ function cleanHtml(markup, findings) {
       const block = BLOCK_TAGS.has(tag);
       if (block && tinyOnly()) tiny.buf += '\n';
       for (let i = stack.length - 1; i >= 0; i--) {
-        if (stack[i].tag === tag) { stack.length = i; break; }
+        if (stack[i].tag === tag) {
+          for (let k = i; k < stack.length; k++) if (stack[k].tinySole) tinyCount--;
+          stack.length = i;
+          break;
+        }
       }
       // Flush when the tiny block itself closes, not when an unrelated
       // hidden inline child does: its exclusion must not split the phrase.
-      if (!stack.some((e) => e.tinySole)) flushTiny();
+      if (tinyCount === 0) flushTiny();
       if (block) visible += '\n';
     }
   }
