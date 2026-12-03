@@ -443,6 +443,10 @@ export function stoppedScanCounts({
   };
 }
 
+function isRateLimitedBoardError(err) {
+  return err?.status === 429 || err?.rateLimited === true;
+}
+
 /**
  * Finish one source. An outage bumped the scan total by the whole list, so
  * the unattempted tail comes off before the phase is folded. A stop during
@@ -1503,6 +1507,7 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
   const cutoff = Date.now() - opts.sinceDays * 86_400_000;
   const offers = sink ?? [];
   let errors = 0;
+  let rateLimitedBoards = 0;
   let noBoard = 0;
   // Ashby, Greenhouse and Lever each answer every board from one API host, and
   // each company may be probed on all three, so CONCURRENCY companies in flight
@@ -1522,6 +1527,7 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
       probe = await probeSeedBoards(toPortalEntries(company), SEED_PROVIDERS, fetchBoard);
     } catch (err) {
       errors++;
+      if (isRateLimitedBoardError(err)) rateLimitedBoards++;
       if (opts.verbose) console.error(`  ✗ ${seedId}/${company.name}: ${err.message}`);
       return;
     }
@@ -1556,7 +1562,7 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
     }
   });
 
-  return { offers, errors, noBoard, total: capped.length };
+  return { offers, errors, rateLimitedBoards, noBoard, total: capped.length };
 }
 
 /**
@@ -1589,6 +1595,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
     } catch { /* unroutable history is a skipped seed, not a failed network request */ }
   }
   let errors = 0;
+  let rateLimitedBoards = 0;
   const timeoutMs = opts.companyTimeoutMs ?? COMPANY_TIMEOUT_MS;
   const withHostSlot = createKeyedLimiter(SINGLE_HOST_CONCURRENCY);
   // An arbitrary provider may ignore cancellation or never settle. Once one
@@ -1630,6 +1637,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
         operation.active = false;
         if (timedOut) quarantinedHosts.add(hostKey);
         errors++;
+        if (isRateLimitedBoardError(err)) rateLimitedBoards++;
         if (opts.verbose) console.error(`  ✗ ${seed.vendor}-history/${entry.name}: ${err.message}`);
       } finally {
         // Observe a late rejection without waiting indefinitely. A timed-out
@@ -1646,6 +1654,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
     derived: selected.length,
     unsupported: capped.length - scannable.length,
     errors,
+    rateLimitedBoards,
   };
 }
 
@@ -2466,7 +2475,7 @@ async function main() {
         // Mostly defunct boards in the public dataset — expected noise, so the
         // default stays quiet; --verbose surfaces per-board failures.
         errors++;
-        if (err?.status === 429 || err?.rateLimited === true) rateLimitedBoards++;
+        if (isRateLimitedBoardError(err)) rateLimitedBoards++;
         recordBoardFailure(deadBoards, name, deadBoard, err);
         if (source.stopOn429) {
           if (err?.status === 429) {
@@ -2554,7 +2563,7 @@ async function main() {
           });
         } catch (err) {
           errors++;
-          if (err?.status === 429 || err?.rateLimited === true) rateLimitedBoards++;
+          if (isRateLimitedBoardError(err)) rateLimitedBoards++;
           recordBoardFailure(deadBoards, name, boardKey(entry), err);
           if (opts.verbose) console.error(`  ✗ ${name}/${entry.name} (retry): ${err.message}`);
           // No fuller fetch is coming, so a deferred board's partial page is
@@ -2641,6 +2650,7 @@ async function main() {
     const result = await runHistorySeedScan(historySeeds, providers, opts, ctx, processJobs, idCaches);
     totalCompaniesScanned += result.total;
     totalErrors += result.errors;
+    totalRateLimitedBoards += result.rateLimitedBoards || 0;
     log(`  done — ${result.total} board(s) probed, ${result.unsupported} without a scanner provider (${result.errors} errors)`);
   }
 
@@ -2653,6 +2663,7 @@ async function main() {
     if (result && result.offers) {
       totalCompaniesScanned += result.total || 0;
       totalErrors += result.errors || 0;
+      totalRateLimitedBoards += result.rateLimitedBoards || 0;
       const found = result.offers.length - before;
       log(`  done — ${result.total} companies probed, ${found} matches (${result.errors} errors, ${result.noBoard} with no board found)`);
     }
