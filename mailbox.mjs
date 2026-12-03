@@ -626,7 +626,7 @@ function main(argv) {
       return 0;
     }
     case 'clean': {
-      validateFlags(args, [...HELP, '--run'], USAGE, { valueFlags: ['--run'] });
+      validateFlags(args, [...HELP, '--run'], USAGE, { valueFlags: ['--run'], requireOperand: true });
       const run = flagValue(args, '--run');
       if (run !== undefined && !/^[0-9a-f]{12}$/.test(run)) throw new Error('usage: node mailbox.mjs clean [--run <id>] (the id `plan` printed)');
       removeScratch(p, run ?? null);
