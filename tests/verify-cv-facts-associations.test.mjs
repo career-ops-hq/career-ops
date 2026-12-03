@@ -176,6 +176,12 @@ test('--strict-source reads a trailing euro in job evidence as the global check 
   const blocked = check({ bullets: ['Cut costs by EUR 50,000'] }, moved, {}, true);
   assert.ok(blocked.unsupportedFacts.some(f => f.kind === 'metric-context'), JSON.stringify(blocked));
 });
+test('--strict-source finds a figure a wrapped source bullet holds elsewhere, so a moved figure blocks (#6792)', () => {
+  const source = CV.replace('- Led a team of 4 engineers.\n', '')
+    .replace('## Education', GLOBEX('- Managed 4\n  engineers.'));
+  const result = check({ bullets: ['Managed 4 engineers.'] }, source, {}, true);
+  assert.ok(result.unsupportedFacts.some(f => f.kind === 'metric-context'), JSON.stringify(result));
+});
 test('a declared metric waiver also waives its uncertain context', () => {
   assert.equal(check({ bullets: ['Cut cloud spend 30% across the platform.'] }, CV, { allow_metrics: ['30%'] }).verdict, 'pass');
 });
