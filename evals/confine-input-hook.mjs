@@ -21,8 +21,14 @@ import { realpathSync, readFileSync } from 'fs';
 import { resolve, relative, isAbsolute } from 'path';
 import { isMainModule } from '../lib/is-main-module.mjs';
 
-/** Characters a plain-words command may hold: nothing the shell expands or splits on. */
+/**
+ * Characters a plain-words command may hold: nothing the shell expands or
+ * splits on. Windows adds `\` and `:` so an absolute path such as
+ * `C:\sandbox\company.json` passes; the path check below still decides
+ * whether it is inside the sandbox.
+ */
 const PLAIN = /^[\w./= -]*$/;
+const PLAIN_WIN32 = /^[\w./= \\:-]*$/;
 
 /**
  * Why a Bash command must not run in the sandbox, or null when this hook has
@@ -30,12 +36,13 @@ const PLAIN = /^[\w./= -]*$/;
  *
  * @param {string} command - The Bash tool's command.
  * @param {string} sandbox - The run's sandbox directory.
+ * @param {string} [platform] - The host platform; Windows paths need `\` and `:`.
  * @returns {string|null}
  */
-export function inputViolation(command, sandbox) {
+export function inputViolation(command, sandbox, platform = process.platform) {
   if (typeof command !== 'string') return 'Bash command is not a string';
   if (!command.replace(/['"\\]/g, '').includes('company-history')) return null;
-  if (!PLAIN.test(command)) {
+  if (!(platform === 'win32' ? PLAIN_WIN32 : PLAIN).test(command)) {
     return 'company-history runs only as plain words here: no quotes, $, ~, globs or a second command';
   }
   const words = command.split(' ').filter(Boolean);
