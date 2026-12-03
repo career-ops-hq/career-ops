@@ -110,6 +110,7 @@ function decodeEntities(s) {
 }
 
 const ZERO_NUMBER_RE = /^(?:0(?:\.0+)?|\.0+)$/;
+const SIGNED_ZERO_RE = /^[+-](?:0(?:\.0+)?|\.0+)\s*(?:px|pt|em|rem|%)?$/;
 const ZERO_LENGTH_RE = /^(?:0(?:\.0+)?|\.0+)\s*(?:px|pt|em|rem|%)?$/;
 const CLIP_HIDDEN_RE = /^(?:inset\(\s*100|circle\(\s*0|rect\(\s*0)/;
 const OFF_CANVAS_RE = /^-\d{3,}px$/;
@@ -154,7 +155,8 @@ const CSS_VALUE_VALIDATORS = {
   opacity: new RegExp(`^(?:${CSS_NUM}%?|${CSS_KEYWORDS})$`),
   // No sign: a negative font-size is invalid, so a later `font-size: -1px` must
   // not replace an earlier valid `font-size: 1px` in the declaration map.
-  'font-size': new RegExp(`^(?:\\+?(?:\\d+\\.?\\d*|\\.\\d+)(?:px|pt|em|rem|%|vw|vh|ch|ex)?|(?:xx-|x-)?small|medium|(?:xx-|x-)?large|larger|smaller|${CSS_KEYWORDS})$`),
+  // A signed zero (-0px) is still a valid zero length, so it is kept and hides.
+  'font-size': new RegExp(`^(?:[+-](?:0(?:\\.0+)?|\\.0+)(?:px|pt|em|rem|%)?|\\+?(?:\\d+\\.?\\d*|\\.\\d+)(?:px|pt|em|rem|%|vw|vh|ch|ex)?|(?:xx-|x-)?small|medium|(?:xx-|x-)?large|larger|smaller|${CSS_KEYWORDS})$`),
   color: new RegExp(`^(?:transparent|[a-z]+|#[0-9a-f]{3,8}|rgba?\\([^)]*\\)|hsla?\\([^)]*\\)|${CSS_KEYWORDS})$`),
   clip: new RegExp(`^(?:auto|rect\\([^)]*\\)|inset\\([^)]*\\)|${CSS_KEYWORDS})$`),
   'clip-path': new RegExp(`^(?:none|inset\\([^)]*\\)|circle\\([^)]*\\)|polygon\\([^)]*\\)|url\\([^)]*\\)|${CSS_KEYWORDS})$`),
@@ -275,7 +277,7 @@ function styleHidden(style) {
   if (val('content-visibility') === 'hidden') return 'content-visibility:hidden';
   if (ZERO_NUMBER_RE.test(val('opacity'))) return 'opacity:0';
   if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(val('opacity')) && Number.parseFloat(val('opacity')) <= 0.01) return 'opacity:0';
-  if (ZERO_LENGTH_RE.test(val('font-size'))) return 'font-size:0';
+  if (ZERO_LENGTH_RE.test(val('font-size')) || SIGNED_ZERO_RE.test(val('font-size'))) return 'font-size:0';
   if (tinyFontSize(val('font-size'))) return 'font-size:0';
   if (val('color') === 'transparent') return 'color:transparent';
   const alpha = colorAlpha(val('color'));
