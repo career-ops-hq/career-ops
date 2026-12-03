@@ -576,7 +576,11 @@ function titlesOverlapAsPhrase(jd, target) {
   // Manager" and "Director of SRE" keep their own words. Folding at compare
   // time, not in normalizeRoleTitle, keeps the "sre" + "engineer" token
   // contract of the spelled-out title.
-  const canon = (t) => t.replace(/ sre engineer $/, ' sre ');
+  // Level numerals are seniority, not the role ("Site Reliability Engineer
+  // II" is the same title as "Site Reliability Engineer"): tokens already
+  // drop them, and the phrase must too, or the ending fold cannot see the
+  // real title ending.
+  const canon = (t) => ` ${t.trim().replace(/ (?:ii|iii)$/, '')} `.replace(/ sre engineer $/, ' sre ');
   const jdText = canon(jd.text);
   const targetText = canon(target.text);
   if (jdText === targetText) return true;
