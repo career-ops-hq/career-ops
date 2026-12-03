@@ -360,7 +360,7 @@ const INSTRUCTION_PATTERNS = [
   // A markdown heading is a fake marker only when it names the role itself
   // ("## System", "### Instruction: ..."): a prose heading such as
   // "## Instructions for applying" is ordinary posting copy.
-  { re: /(?:\[\/?(?:system|inst|assistant)\]|<\|(?:im_start|im_end|system|assistant|endoftext)\|>|^\s*#{2,}\s*(?:system\b|instructions?\s*(?::|$)))/i, label: 'fake-role-marker' },
+  { re: /(?:\[\/?(?:system|inst|assistant)\]|<\|(?:im_start|im_end|system|assistant|endoftext)\|>|^\s*#{2,}\s*(?:system\b|instructions?\s*(?::|\uFF1A|$)))/i, label: 'fake-role-marker' },
   // The candidate's own files and keys: no posting names them.
   { re: /\b(?:cv\.md|profile\.yml|article-digest\.md|id_rsa)\b/i, label: 'sensitive-file-reference' },
   // Other languages: "ignore the previous instructions". Accents are optional
