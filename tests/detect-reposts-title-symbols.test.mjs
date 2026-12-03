@@ -33,6 +33,9 @@ ok('a number marker after a non-language word is not a language symbol', titleId
 ok('C# followed by a digit keeps its folded form', titleIdentityKey('C#9 Developer') === titleIdentityKey('C#9  Developer'));
 ok('a version digit keeps C# a language symbol', titleIdentityKey('C#7 Developer') !== titleIdentityKey('C 7 Developer'));
 ok('a spaced digit after # is a number marker', titleIdentityKey('SOC# 2 Auditor') === titleIdentityKey('SOC 2 Auditor'));
+ok('a spaced digit keeps a word-start C# a language symbol', titleIdentityKey('C# 7 Developer') !== titleIdentityKey('C 7 Developer'));
+ok('a camel-case prefix keeps C# a language symbol', titleIdentityKey('SeniorC#7 Developer') !== titleIdentityKey('SeniorC 7 Developer'));
+ok('an acronym prefix keeps the number marker reading', titleIdentityKey('SOC#7 Auditor') === titleIdentityKey('SOC 7 Auditor'));
 
 const clusters = detectReposts([
   row('https://acme.com/jobs/1', '2026-01-01', 'C++ Developer'),
