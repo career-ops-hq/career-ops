@@ -286,7 +286,7 @@ const MD_HEADING_RE = /^\s*#{1,6}\s+(.+?)\s*#*\s*$/;
  * detection into a search for the most flattering reading of the posting, which
  * is the one thing a gate must never do.
  */
-const ROLE_NOUN_RE = /\b(?:engineer|engineering|developer|programmer|architect|scientist|analyst|designer|manager|director|lead|head|principal|specialist|consultant|coordinator|administrator|technician|researcher|officer|representative|associate|assistant|intern|apprentice|nurse|physician|surgeon|dentist|pharmacist|practitioner|therapist|counselor|teacher|professor|driver|chef|cook|cashier|barista|accountant|bookkeeper|paralegal|attorney|lawyer|receptionist|janitor|electrician|plumber|welder|carpenter|mechanic|machinist|recruiter|writer|editor|marketer|strategist|advisor|auditor|controller|supervisor|operator|clerk|steward|guard|agent|sre|swe)s?\b/i;
+const ROLE_NOUN_RE = /\b(?:(?:engineer|engineering|developer|programmer|architect|scientist|analyst|designer|manager|director|lead|head|principal|specialist|consultant|coordinator|administrator|technician|researcher|officer|representative|associate|assistant|intern|apprentice|nurse|physician|surgeon|dentist|pharmacist|practitioner|therapist|counselor|teacher|professor|driver|chef|cook|cashier|barista|accountant|bookkeeper|paralegal|attorney|lawyer|receptionist|janitor|electrician|plumber|welder|carpenter|mechanic|machinist|recruiter|writer|editor|marketer|strategist|advisor|auditor|controller|supervisor|operator|clerk|steward|guard|agent|sre|swe|waiter)s?|waitress(?:es)?|notar(?:y|ies))\b/i;
 
 /** Headings that structure a posting rather than name the job. */
 const SECTION_HEADING_RE = /^\s*(?:about|overview|summary|benefits?|perks?|compensation|salary|requirements?|qualifications?|responsibilities|what\s+we|what\s+you|who\s+we|who\s+you|why\s+|our\s+|the\s+team|the\s+role|how\s+we|how\s+to\s+apply|to\s+apply|equal\s+opportunity|job\s+description|role\s+description)\b/i;
@@ -789,7 +789,7 @@ export const NON_SOFTWARE_TITLE_TERMS = Object.freeze([
  * Entry Clerk", "Security Guard"), and letting them bypass the denylist would
  * hand the sales and guard postings a free pass past it.
  */
-const TECH_ROLE_RE = /\b(?:(?:engineer|developer|programmer|architect|scientist)s?|engineering|devops|sre|sdet|mlops)\b/i;
+const TECH_ROLE_RE = /\b(?:(?:engineer|developer|programmer|architect|scientist)s?|engineering|(?:devops|sre|swe|sdet|mlops)s?)\b/i;
 
 /**
  * Classify the posting as software-adjacent or clearly not, from the title.
