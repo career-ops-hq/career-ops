@@ -22,19 +22,19 @@
 // from a tested core script is a follow-up once both call sites are stable).
 export const SKILL_TOKENS = [
   // Languages
-  'JavaScript', 'TypeScript', 'Python', 'Ruby', 'Java', 'Golang', 'Rust', 'PHP',
-  'Kotlin', 'Swift', 'Scala', 'Elixir', 'C\\+\\+', 'C#', '\\.NET', 'SQL',
+  'JavaScript', 'TypeScript', 'Python3', 'Python', 'Ruby', 'Java', 'Golang', 'Rust', 'PHP',
+  'Kotlin', 'Swift', 'Scala', 'Elixir', 'C\\+\\+', 'C#', 'C Sharp', '\\.NET', 'dotnet', 'SQL',
   // Frontend / frameworks
-  'React Native', 'React', 'Angular', 'Vue\\.?js', 'Svelte', 'Next\\.?js',
+  'React Native', 'ReactJS', 'React', 'Angular', 'Vue\\.?js', 'Svelte', 'Next\\.?js',
   'Django', 'Flask', 'FastAPI', 'Rails', 'Laravel', 'Symfony', 'Spring',
   'Node\\.?js', 'NodeJS',
   // Data stores
-  'MongoDB', 'MySQL', 'PostgreSQL', 'Postgres', 'Redis', 'Elasticsearch',
+  'MongoDB', 'Mongo', 'MySQL', 'PostgreSQL', 'Postgres', 'Redis', 'Elasticsearch',
   'Snowflake', 'BigQuery', 'Databricks', 'DynamoDB', 'Cassandra',
   // APIs / messaging
   'GraphQL', 'gRPC', 'Kafka', 'RabbitMQ',
   // Cloud / infra
-  'AWS', 'GCP', 'Azure', 'Docker', 'Kubernetes', 'k8s', 'Terraform',
+  'AWS', 'Amazon Web Services', 'GCP', 'Google Cloud Platform', 'Google Cloud', 'Azure', 'Docker', 'Kubernetes', 'k8s', 'Terraform',
   'Ansible', 'Helm', 'Jenkins', 'GitHub Actions', 'GitLab CI', 'CI/CD',
   'Prometheus', 'Grafana', 'Datadog', 'Supabase', 'Inngest',
   // Data / ML / AI
@@ -298,6 +298,16 @@ export const CANONICAL = {
   'computer vision': 'Computer Vision',
   'scikit-learn': 'scikit-learn',
   'c++': 'C++', 'c#': 'C#', '.net': '.NET',
+  // Other spellings of the same skill, each landing on the display name its
+  // sibling token already resolves to (so a CV that writes "ReactJS" meets a JD
+  // that asks for "React", and "Amazon Web Services" meets "AWS"). Spelled-out
+  // names only: "cloud" and "js" alone stay out, per the no-umbrella rule above.
+  'reactjs': 'React', 'react.js': 'React',
+  'mongo': 'MongoDB',
+  'amazon web services': 'AWS',
+  'google cloud platform': 'GCP', 'google cloud': 'GCP',
+  'c sharp': 'C#', 'dotnet': '.NET',
+  'python3': 'Python',
   'nlp': 'NLP', 'rag': 'RAG', 'sql': 'SQL', 'aws': 'AWS', 'gcp': 'GCP',
   'grpc': 'gRPC', 'dbt': 'dbt', 'mlops': 'MLOps', 'mlflow': 'MLflow',
   'otel': 'OpenTelemetry',
