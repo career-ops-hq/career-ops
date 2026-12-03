@@ -303,7 +303,11 @@ const SECTION_HEADING_RE = /^\s*(?:about|overview|summary|benefits?|perks?|compe
  * reject that title outright. The fallback has no such risk, because it never
  * runs while a title-shaped heading exists.
  */
-const POSTING_METADATA_HEADING_RE = /^\s*(?:location|department|employment\s+type|job\s+type|seniority(?:\s+level)?|reports\s+to|start\s+date|contract\s+type|work\s+arrangement|schedule)\b/i;
+// Salary/compensation/benefits/perks label lines are metadata too: left out,
+// one above the Title: label closed the preamble scan and the labelled title
+// was never read — the residual first-line fallback then returned the salary
+// line itself as the title. Same four words SECTION_HEADING_RE lists.
+const POSTING_METADATA_HEADING_RE = /^\s*(?:location|department|employment\s+type|job\s+type|seniority(?:\s+level)?|reports\s+to|start\s+date|contract\s+type|work\s+arrangement|schedule|benefits?|perks?|compensation|salary)\b/i;
 // These values describe how the job is worked, not its occupation.
 const WORK_ARRANGEMENT_VALUE_RE = /^(?:(?:fully|100%)\s+)?(?:remote|hybrid|on[- ]?site|full[- ]?time|part[- ]?time|contract|permanent|temporary)$/i;
 const GLOBAL_LOCATION_VALUE_RE = /^(?:worldwide|anywhere)$/i;
