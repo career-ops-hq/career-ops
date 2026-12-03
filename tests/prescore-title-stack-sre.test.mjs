@@ -63,3 +63,17 @@ for (const [posting, target] of [
 test('a bare SRE still matches as a title ending: Senior SRE', () => {
   assert.equal(score('Senior SRE', ['Site Reliability Engineer']), 5);
 });
+
+for (const [posting, target] of [
+  ['Site Reliability Engineer II', 'Site Reliability Engineer'],
+  ['Site Reliability Engineer', 'Site Reliability Engineer III'],
+  ['Senior SRE II', 'Site Reliability Engineer'],
+]) {
+  test('a level numeral does not change the SRE title: ' + posting, () => {
+    assert.equal(score(posting, [target]), 5);
+  });
+}
+
+test('an SRE management title with a level numeral is still not the engineer role', () => {
+  assert.equal(score('SRE Manager II', ['Site Reliability Engineer']), 3);
+});
