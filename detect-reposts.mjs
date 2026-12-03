@@ -305,11 +305,14 @@ export function titleIdentityKey(title) {
     .normalize('NFD')
     .replace(/\p{Mn}/gu, '')
     // \b would not fire after an underscore ("Senior_C++_Developer"), because
-    // "_" is a word character, so the symbol is spelled out only after a non-alphanumeric.
+    // "_" is a word character, so the symbol is spelled out only after a
+    // non-alphanumeric. The boundary blocks only Latin letters and digits
+    // (word-internal uses): scripts that do not space before the language
+    // token ("シニアC++ Developer") must still see it spelled out.
     // The trailing space keeps the boundary the symbols carried: "C++Developer"
     // and "C++ Developer" must share a key.
-    .replace(/(?<![\p{L}\p{N}])([cf])\+\+/giu, '$1pp ')
-    .replace(/(?<![\p{L}\p{N}])([cf])#/giu, '$1sharp ')
+    .replace(/(?<![A-Za-z0-9])([cf])\+\+/giu, '$1pp ')
+    .replace(/(?<![A-Za-z0-9])([cf])#/giu, '$1sharp ')
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
