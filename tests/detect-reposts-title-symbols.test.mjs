@@ -31,6 +31,8 @@ ok('a camel-case prefix does not merge C++ and C', titleIdentityKey('SeniorC++ D
 ok('a camel-case prefix keys like the spaced form', titleIdentityKey('SeniorC++ Developer') === titleIdentityKey('Senior C++ Developer'));
 ok('a number marker after a non-language word is not a language symbol', titleIdentityKey('SOC#2 Auditor') === titleIdentityKey('SOC 2 Auditor'));
 ok('C# followed by a digit keeps its folded form', titleIdentityKey('C#9 Developer') === titleIdentityKey('C#9  Developer'));
+ok('a version digit keeps C# a language symbol', titleIdentityKey('C#7 Developer') !== titleIdentityKey('C 7 Developer'));
+ok('a spaced digit after # is a number marker', titleIdentityKey('SOC# 2 Auditor') === titleIdentityKey('SOC 2 Auditor'));
 
 const clusters = detectReposts([
   row('https://acme.com/jobs/1', '2026-01-01', 'C++ Developer'),
