@@ -17,7 +17,7 @@
  * State, all under <data root>/data/mailbox/ (user layer):
  *   state.json   what each sorted thread was given, so the next run can see
  *                what the user changed (archived a to-do, starred a thread)
- *   plan.json    the last `plan`, consumed by `commit`
+ *   plan-<run>.json  one `plan`, consumed by `commit --run <run>`
  *   log.jsonl    every label change committed, for `undo`
  *   report.md    the last run's report
  *
@@ -271,7 +271,10 @@ export function matchThread(thread, rec, apps, own) {
     const byName = !match.signals?.includes('sender-domain');
     return rows.length === 1 ? { app: rows[0], ambiguous: false, byName } : { app: null, ambiguous: true };
   }
-  return { app: null, ambiguous: Array.isArray(match.application_nums) && match.application_nums.length > 1 };
+  // Core says so either way: one email for several rows of a company, or a
+  // company-wide rejection naming them all.
+  const several = match.signals?.includes('ambiguous-match') || (Array.isArray(match.application_nums) && match.application_nums.length > 1);
+  return { app: null, ambiguous: Boolean(several) };
 }
 
 /** A reply proposal (docs/REPLY_PROPOSALS.md v1), or null when the move is not one to propose. */
@@ -356,7 +359,10 @@ export function plan({ fetched, records, state, apps, states, own, trackerPath }
         } else {
           // Mail the user archived before this run is sorted, but archiving
           // means handled, so it never becomes a to-do.
-          kind = TODO.has(rec.category) && current.has('INBOX') ? 'todo' : 'filed';
+          // A thread that fits several applications is never archived out of sight:
+          // a to-do stays one (the email is certain, only the row is not); anything
+          // else goes to Needs review.
+          kind = TODO.has(rec.category) && current.has('INBOX') ? 'todo' : match.ambiguous ? 'review' : 'filed';
           if (match.ambiguous) note = 'fits several applications, so no tracker update was proposed';
           // Most employers write from an ATS domain, so a name match is normal;
           // it is also all an impostor can produce. Say which one this was.
@@ -504,7 +510,7 @@ function paths(root) {
   return {
     dir,
     state: join(dir, 'state.json'),
-    plan: join(dir, 'plan.json'),
+    plan: run => join(dir, `plan-${run}.json`),
     log: join(dir, 'log.jsonl'),
     report: join(dir, 'report.md'),
     proposals: join(root, 'data', 'reply-proposals'),
@@ -543,12 +549,15 @@ export function writeProposal(dir, proposal) {
   return true;
 }
 
-/** The run's scratch files hold subjects and quotes; the state, log and report do not. */
-function removeScratch(p) {
-  rmSync(p.plan, { force: true });
+/**
+ * The run's scratch files hold subjects and quotes; the state, log and report
+ * do not. With a run id, only that run's plan goes; without, every plan.
+ */
+function removeScratch(p, run = null) {
   if (!existsSync(p.dir)) return;
+  const plans = run ? new RegExp(`^plan-${run}\\.json$`) : /^plan-[0-9a-f]{12}\.json$/;
   for (const name of readdirSync(p.dir)) {
-    if (name === 'fetched.json' || /^records-[\w-]+\.json$/.test(name)) rmSync(join(p.dir, name), { force: true });
+    if (name === 'fetched.json' || /^records-[\w-]+\.json$/.test(name) || plans.test(name)) rmSync(join(p.dir, name), { force: true });
   }
 }
 
@@ -611,8 +620,6 @@ function main(argv) {
     case 'plan': {
       validateFlags(args, HELP, USAGE);
       if (!args[0]) throw new Error('usage: node mailbox.mjs plan <fetched.json> [records.json ...]');
-      // An older plan must not outlive a run that halts: `commit` would record its ops.
-      rmSync(p.plan, { force: true });
       const fetched = parseFetched(readJson(args[0], 'fetched.json'));
       // A reader answer that is not JSON is the reader failing, not the run:
       // its threads simply have no record and go to Needs review.
@@ -626,9 +633,11 @@ function main(argv) {
       const result = plan({ fetched, records, state, apps, states, own, trackerPath });
       mkdirSync(p.dir, { recursive: true });
       const stateText = existsSync(p.state) ? readFileSync(p.state, 'utf8') : '';
-      // The run id ties `commit` to the plan the user saw: a second `plan` replaces the file.
+      // Each plan has its own file and id, so `commit` records exactly the plan the
+      // user saw and applied, even if another `plan` ran since. A run that halts
+      // prints no id, so nothing of it can be committed.
       const run = randomBytes(6).toString('hex');
-      writeFileAtomic(p.plan, `${JSON.stringify({ run, based_on: sha256(stateText), today, ...result }, null, 2)}\n`);
+      writeFileAtomic(p.plan(run), `${JSON.stringify({ run, based_on: sha256(stateText), today, ...result }, null, 2)}\n`);
       console.error(`run: ${run}`);
       for (const op of result.ops) console.log(JSON.stringify(op));
       const used = new Set(result.ops.flatMap(o => o.add));
@@ -639,21 +648,27 @@ function main(argv) {
     case 'commit': {
       validateFlags(args, [...HELP, '--failed', '--run'], USAGE, { valueFlags: ['--failed', '--run'], requireOperand: true });
       const run = flagValue(args, '--run');
-      if (!run) throw new Error('usage: node mailbox.mjs commit --run <id> [--failed <id,id>] (the id `plan` printed)');
-      const saved = readJson(p.plan, 'data/mailbox/plan.json (run `plan` first)');
-      if (saved.run !== run) throw new Halt('this is not the plan that was shown: another `plan` ran since; run `plan` again');
+      if (!/^[0-9a-f]{12}$/.test(run ?? '')) throw new Error('usage: node mailbox.mjs commit --run <id> [--failed <id,id>] (the id `plan` printed)');
+      if (!existsSync(p.plan(run))) throw new Halt(`no plan ${run} to commit: it was committed already, or cleaned; run \`plan\` again`);
+      const saved = readJson(p.plan(run), `data/mailbox/plan-${run}.json`);
       // Only a thread that had a label change can have failed one.
       const changed = new Set(saved.ops.map(op => op.thread));
       const failed = new Set((flagValue(args, '--failed') ?? '').split(',').map(s => s.trim()).filter(id => changed.has(id)));
       const stateText = existsSync(p.state) ? readFileSync(p.state, 'utf8') : '';
-      if (saved.based_on !== sha256(stateText)) throw new Halt('the mailbox state changed after this plan was made; run `plan` again');
-      const state = readState(p.state);
-      const since = state.last_run ? addDays(state.last_run, -1) : addDays(saved.today, -FIRST_RUN_DAYS);
       const stamp = new Date().toISOString();
+      // The applied changes are logged first, so `undo` can reverse them even
+      // when the rest of this commit is refused below.
+      mkdirSync(p.dir, { recursive: true });
       for (const op of saved.ops) {
         if (failed.has(op.thread)) continue;
         appendFileSync(p.log, `${JSON.stringify({ date: saved.today, at: stamp, ...op })}\n`);
       }
+      if (saved.based_on !== sha256(stateText)) {
+        rmSync(p.plan(run), { force: true });
+        throw new Halt('the mailbox state changed after this plan was made (another run committed); its label changes are logged for `undo`, and the next run reads them as your own edits');
+      }
+      const state = readState(p.state);
+      const since = state.last_run ? addDays(state.last_run, -1) : addDays(saved.today, -FIRST_RUN_DAYS);
       for (const [id, entry] of Object.entries(saved.threads)) {
         if (!failed.has(id)) state.threads[id] = entry;
       }
@@ -672,7 +687,7 @@ function main(argv) {
       writeFileAtomic(p.state, `${JSON.stringify(state, null, 2)}\n`);
       const { apps } = loadTracker(root);
       writeFileAtomic(p.report, renderReport({ state, apps, today: saved.today, since, events: saved.events, proposals: written, failed: failed.size }));
-      removeScratch(p);
+      removeScratch(p, run);
       console.log(summaryLine(state, { sorted: saved.events.filter(e => e.kind !== 'handled').length, proposals: written, failed: failed.size }));
       return 0;
     }

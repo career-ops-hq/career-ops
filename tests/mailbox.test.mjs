@@ -154,6 +154,23 @@ test('two records for one thread are both refused', () => {
   assert.match(r.events[0].note, /two records for one thread/);
 });
 
+test('a thread that fits several applications is never archived out of sight', () => {
+  // Two open applications at one company, and mail that names no role.
+  const tracker = `${TRACKER}| 13 | 2026-11-04 | Example Labs | Frontend Engineer | 4.0/5 | Applied | ❌ | - | |\n`;
+  const quote = 'We would like to invite you to an interview.';
+  const r = run({
+    tracker,
+    threads: [thread('t1'), thread('t2')],
+    records: [record('t1', { role: '', quote }), record('t2', { role: '', category: 'update', quote: 'Your application is moving to the next stage.' })],
+  });
+  assert.deepEqual(r.ops, [
+    { thread: 't1', add: [LABELS.todo], remove: [] },
+    { thread: 't2', add: [LABELS.review], remove: [] },
+  ]);
+  assert.equal(r.proposals.length, 0);
+  assert.ok(r.events.every(e => /fits several applications/.test(e.note)));
+});
+
 test('a reader cannot write its own error note', () => {
   const r = run({ threads: [thread('t1')], records: [{ ...record('t1'), __error: 'private email excerpt' }] });
   assert.deepEqual(r.ops, [{ thread: 't1', add: [LABELS.review], remove: [] }]);
@@ -265,23 +282,25 @@ function sandbox(t) {
     writeFileSync(file, JSON.stringify(value));
     return file;
   };
-  // `commit` must name the plan the user saw; this passes the one on disk.
-  const commit = (...args) => {
-    const file = join(dir, 'data', 'mailbox', 'plan.json');
-    const run = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).run : 'none';
-    return cli('commit', '--run', run, ...args);
+  // `commit` must name the plan the user saw: the run id the last `plan` printed.
+  let shown = '000000000000';
+  const plan = (...args) => {
+    const r = cli('plan', ...args);
+    shown = r.stderr.match(/^run: ([0-9a-f]{12})$/m)?.[1] ?? shown;
+    return r;
   };
-  return { dir, cli, write, commit };
+  const commit = (...args) => cli('commit', '--run', shown, ...args);
+  return { dir, cli, write, plan, commit };
 }
 
 test('CLI: plan changes nothing; commit writes drops that core\'s reply-watch reader accepts', t => {
-  const { dir, cli, write, commit } = sandbox(t);
+  const { dir, cli, write, plan, commit } = sandbox(t);
   mkdirSync(join(dir, 'data', 'mailbox'), { recursive: true });
   const fetched = write('data/mailbox/fetched.json', { account: ACCOUNT, threads: [thread('t1'), thread('t2', { sender: 'deals@shop.example', labels: ['INBOX', 'STARRED'] })] });
   const records = write('data/mailbox/records-01.json', [record('t1', { deadline: '2099-12-05' }), record('t2', { category: 'junk', company: '', role: '', quote: '' })]);
 
   assert.equal(cli('pending', fetched).stdout, 't1,t2\n');
-  const planned = cli('plan', fetched, records);
+  const planned = plan(fetched, records);
   assert.equal(planned.status, 0, planned.stderr);
   assert.deepEqual(planned.stdout.trim().split('\n').map(l => JSON.parse(l)), [
     { thread: 't1', add: [LABELS.todo], remove: [] },
@@ -311,23 +330,26 @@ test('CLI: plan changes nothing; commit writes drops that core\'s reply-watch re
   // Committing the same message again rewrites nothing.
   const again = write('records-02.json', [record('t1', { deadline: '2099-12-05' })]);
   rmSync(join(dir, 'data', 'mailbox', 'state.json'));
-  assert.equal(cli('plan', fetched, again).status, 0);
+  assert.equal(plan(fetched, again).status, 0);
   assert.equal(commit().status, 0);
   assert.equal(readdirSync(join(dir, 'data', 'reply-proposals')).length, 1);
 });
 
 test('CLI: failed label changes are read again; a stale plan is refused; undo reverses a day', t => {
-  const { dir, cli, write, commit } = sandbox(t);
+  const { dir, cli, write, plan, commit } = sandbox(t);
   const fetched = write('fetched.json', { account: ACCOUNT, threads: [thread('t1'), thread('t2', { sender: 'deals@shop.example' })] });
   const records = write('records.json', [record('t1'), record('t2', { category: 'junk', company: '', role: '', quote: '' })]);
-  assert.equal(cli('plan', fetched, records).status, 0);
+  assert.equal(plan(fetched, records).status, 0);
   writeFileSync(join(dir, 'data', 'mailbox', 'state.json'), JSON.stringify(emptyState()));
   const stale = commit();
   assert.equal(stale.status, 2);
   assert.match(stale.stdout, /HALT: the mailbox state changed/);
+  const log = join(dir, 'data', 'mailbox', 'log.jsonl');
+  assert.equal(readFileSync(log, 'utf8').trim().split('\n').length, 2, 'changes applied before the halt are logged for undo');
+  rmSync(log);
 
   rmSync(join(dir, 'data', 'mailbox', 'state.json'));
-  assert.equal(cli('plan', fetched, records).status, 0);
+  assert.equal(plan(fetched, records).status, 0);
   const committed = commit('--failed', 't2');
   assert.match(committed.stdout, /1 label change failed/);
   assert.equal(cli('pending', fetched).stdout, 't2\n');
@@ -340,51 +362,56 @@ test('CLI: failed label changes are read again; a stale plan is refused; undo re
 });
 
 test('CLI: a failed thread older than the window is searched again', t => {
-  const { dir, cli, write, commit } = sandbox(t);
+  const { dir, cli, write, plan, commit } = sandbox(t);
   const old = thread('t1', { date: '2026-01-05T10:00:00Z' });
   const fetched = write('fetched.json', { account: ACCOUNT, threads: [old] });
-  assert.equal(cli('plan', fetched, write('records.json', [record('t1')])).status, 0);
+  assert.equal(plan(fetched, write('records.json', [record('t1')])).status, 0);
   assert.equal(commit('--failed', 't1').status, 0);
   assert.match(cli('query').stdout, /^\{after:2026\/01\/04 /, 'the window reaches back to the failed thread');
-  assert.equal(cli('plan', fetched, write('records.json', [record('t1')])).status, 0);
+  assert.equal(plan(fetched, write('records.json', [record('t1')])).status, 0);
   assert.equal(commit().status, 0);
   assert.doesNotMatch(cli('query').stdout, /after:2026\/01\/04/, 'once applied, the window is the normal one');
 });
 
-test('CLI: a halted plan removes the older plan, so commit cannot record it; clean deletes the run files', t => {
-  const { dir, cli, write, commit } = sandbox(t);
+test('CLI: a run that halts prints no run id, so nothing of it is committed; clean deletes the run files', t => {
+  const { dir, cli, write, plan, commit } = sandbox(t);
   mkdirSync(join(dir, 'data', 'mailbox'), { recursive: true });
-  const good = write('data/mailbox/fetched.json', { account: ACCOUNT, threads: [thread('t1')] });
+  const bad = write('data/mailbox/fetched.json', { account: ACCOUNT, threads: [thread('t1'), thread('t1')] });
   const records = write('data/mailbox/records-01.json', [record('t1')]);
-  assert.equal(cli('plan', good, records).status, 0);
-  const bad = write('bad.json', { account: ACCOUNT, threads: [thread('t1'), thread('t1')] });
-  assert.equal(cli('plan', bad).status, 2);
+  const halted = plan(bad, records);
+  assert.equal(halted.status, 2);
+  assert.doesNotMatch(halted.stderr, /^run:/m);
   const refused = commit();
   assert.equal(refused.status, 2);
-  assert.match(refused.stdout, /run `plan` first/, 'no plan is left to commit');
+  assert.match(refused.stdout, /HALT: no plan 0{12} to commit/);
   assert.equal(existsSync(join(dir, 'data', 'mailbox', 'state.json')), false);
+  assert.equal(cli('commit', '--run', '../state').status, 1, 'a run id is 12 hex digits, never a path');
   assert.equal(cli('dir').stdout.trim(), join(dir, 'data', 'mailbox'));
   assert.equal(cli('clean').status, 0);
   assert.deepEqual(readdirSync(join(dir, 'data', 'mailbox')), []);
 });
 
-test('CLI: commit records only the plan the user saw', t => {
-  const { cli, write, commit } = sandbox(t);
+test('CLI: commit records the plan the user saw, even after another plan', t => {
+  const { dir, cli, write, plan } = sandbox(t);
   const fetched = write('fetched.json', { account: ACCOUNT, threads: [thread('t1')] });
   const records = write('records.json', [record('t1')]);
-  const shown = cli('plan', fetched, records).stderr.match(/^run: (\w+)$/m)[1];
-  assert.equal(cli('plan', fetched, records).status, 0, 'a second plan replaces the file');
-  const refused = cli('commit', '--run', shown);
-  assert.equal(refused.status, 2);
-  assert.match(refused.stdout, /HALT: this is not the plan that was shown/);
+  const runId = r => r.stderr.match(/^run: (\w+)$/m)[1];
+  const first = runId(plan(fetched, records));
+  const second = runId(plan(fetched, records));
+  assert.notEqual(first, second);
   assert.equal(cli('commit').status, 1, 'the run id is required');
-  assert.equal(commit().status, 0);
+  assert.equal(cli('commit', '--run', first).status, 0, 'the plan shown is committed');
+  const late = cli('commit', '--run', second);
+  assert.equal(late.status, 2, 'the other plan was made on the old state');
+  assert.match(late.stdout, /logged for `undo`/);
+  const log = readFileSync(join(dir, 'data', 'mailbox', 'log.jsonl'), 'utf8').trim().split('\n');
+  assert.equal(log.length, 2, 'both runs\' applied changes can be undone');
 });
 
 test('CLI: a malformed fetched.json halts with exit 2 and writes nothing', t => {
-  const { dir, cli, write, commit } = sandbox(t);
+  const { dir, cli, write, plan, commit } = sandbox(t);
   const fetched = write('fetched.json', { account: ACCOUNT, threads: [thread('t1'), thread('t1')] });
-  const r = cli('plan', fetched);
+  const r = plan(fetched);
   assert.equal(r.status, 2);
   assert.match(r.stdout, /^HALT: .*twice/);
   assert.equal(existsSync(join(dir, 'data', 'mailbox')), false);
@@ -419,13 +446,13 @@ test('a queued thread that is gone (deleted, or its label removed) leaves the co
 });
 
 test('CLI: a starred thread is queued in data/agent-inbox.md once its labels are applied', t => {
-  const { dir, cli, write, commit } = sandbox(t);
+  const { dir, cli, write, plan, commit } = sandbox(t);
   const fetched = write('fetched.json', { account: ACCOUNT, threads: [thread('t1', { labels: ['INBOX', 'STARRED'] })] });
   const records = write('records.json', [record('t1')]);
-  assert.equal(cli('plan', fetched, records).status, 0);
+  assert.equal(plan(fetched, records).status, 0);
   assert.equal(commit('--failed', 't1').status, 0);
   assert.equal(existsSync(join(dir, 'data', 'agent-inbox.md')), false, 'a failed thread waits for the next run');
-  assert.equal(cli('plan', fetched, records).status, 0);
+  assert.equal(plan(fetched, records).status, 0);
   assert.equal(commit().status, 0);
   const queue = readFileSync(join(dir, 'data', 'agent-inbox.md'), 'utf8');
   assert.match(queue, /- \[ \] .* — mailbox: the user starred Gmail thread t1 \(from examplelabs\.com, tracker #7\) and wants help with it/);
