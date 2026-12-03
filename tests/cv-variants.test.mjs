@@ -1032,3 +1032,12 @@ test('a metric keeps the outcome it measured when a segment holds two figures (#
   assert.deepEqual(attributionProblems(bad, cv).map((x) => x.type), ['metric']);
   assert.deepEqual(attributionProblems(good, cv), []);
 });
+
+test('a reordered bullet keeps a figure that repeats in another bullet, a moved one still fails (#6792)', () => {
+  const acme = 'Managed product team of 6 engineers and 2 designers\n- Mentored 2 interns';
+  for (const v of ['Managed product team of 2 designers and 6 engineers', 'Managed team of 2 designers and 6 engineers']) {
+    assert.deepEqual(attributionProblems(...variantOf(acme, `${v}\n- Mentored 2 interns`)), [], v);
+  }
+  const moved = attributionProblems(...variantOf('Cut US latency 30% and EU costs 30%', 'Cut US costs 30%'));
+  assert.deepEqual(moved.map((x) => x.type), ['metric']);
+});
