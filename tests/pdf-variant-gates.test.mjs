@@ -62,3 +62,9 @@ test('Step 1 has the candidate review an unverified variant bullet before tailor
   const step1 = PDF_MODE.split('\n').find((l) => l.startsWith('1. ')) ?? '';
   assert.match(step1, /Unverified[^.]*review[^.]*before tailoring/i);
 });
+
+test('Step 19 has an advisory metric-context finding reviewed against the bullet\'s source job before rendering (#6792)', () => {
+  const step19 = PDF_MODE.match(/^19\. [\s\S]*?(?=^20\. )/m)?.[0] ?? '';
+  assert.match(step19, /advisory `metric-context`[^\n]*source job[^\n]*before rendering/i);
+  assert.match(step19, /supported paraphrase/i);
+});
