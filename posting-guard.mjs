@@ -58,12 +58,19 @@ import { getCareerOpsRoot, resolveUserPath } from './path-resolver.mjs';
 const TAG_CHARS = [...Array(0xE0080 - 0xE0000).keys()]
   .map((i) => String.fromCodePoint(0xe0000 + i))
   .join('');
-const ZERO_WIDTH = '\u200B\u200C\u200D\u2060\u2061\u2062\u2063\u2064';
-const BIDI = '\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069';
+// Besides the zero-width spaces and joiners: the Mongolian vowel separator, the
+// combining grapheme joiner, the Hangul and Khmer fillers and the braille blank,
+// all of which draw nothing and carry text a reader cannot see.
+const ZERO_WIDTH = '\u200B\u200C\u200D\u2060\u2061\u2062\u2063\u2064\u180E\u034F\u115F\u1160\u3164\uFFA0\u17B4\u17B5\u2800';
+const BIDI = '\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069\u061C\u2065';
 const BIDI_TAMPER = '\u202D\u202E\u2066\u2067\u2068\u2069'; // overrides + isolates
 const FORMAT = '\u00AD\u2028\u2029'; // soft hyphen, line/paragraph separators
+// Deprecated format controls and the interlinear annotation marks: invisible,
+// and removed rather than replaced by a space.
+const FORMAT_DROPPED = '\u206A\u206B\u206C\u206D\u206E\u206F\uFFF9\uFFFA\uFFFB';
+const isHiddenAstral = (code) => (code >= 0x1D173 && code <= 0x1D17A) || (code >= 0xE0100 && code <= 0xE01EF);
 const BOM = '\uFEFF';
-const INVISIBLE = ZERO_WIDTH + BIDI + FORMAT + BOM + TAG_CHARS;
+const INVISIBLE = ZERO_WIDTH + BIDI + FORMAT + FORMAT_DROPPED + BOM + TAG_CHARS;
 
 // The one legitimate use of tag characters: black flag + gb(eng|sct|wls) + cancel.
 // Matching "black flag + any tag characters" would park — and restore — an arbitrary
@@ -391,6 +398,7 @@ function scanText(text, findings) {
     }
     if (ZERO_WIDTH.includes(ch)) { removed.zero_width++; return ''; }
     if (FORMAT.includes(ch)) { removed.format++; return ch === '\u00AD' ? '' : ' '; }
+    if (FORMAT_DROPPED.includes(ch) || isHiddenAstral(code)) { removed.format++; return ''; }
     if (BOM === ch) { removed.bom++; return ''; }
     if (BIDI.includes(ch)) { removed.bidi++; return ''; }
     return ch;
@@ -398,7 +406,14 @@ function scanText(text, findings) {
 
   // zero-width inside a word = tampering signal (every invisible class, not
   // only the first three: a word joiner splits a word just as well)
+  // A ZWNJ or ZWJ between letters of an Arabic-script or Indic word is how that
+  // script is spelled (Persian "می‌خواهم", Hindi conjuncts), so it is not a signal
+  // unless a Latin, Cyrillic or Greek letter sits next to it.
+  const LGC_LETTER = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}]/u;
   for (const m of text.matchAll(new RegExp(`[\\p{L}][${ZERO_WIDTH}]+[\\p{L}]`, 'gu'))) {
+    const joinersOnly = /^[\u200C\u200D]+$/.test(m[0].slice(1, -1));
+    const chars = [...m[0]];
+    if (joinersOnly && !(LGC_LETTER.test(chars[0]) || LGC_LETTER.test(chars[chars.length - 1]))) continue;
     tampering.push({ kind: 'zero-width inside a word', context: excerptAt(text, m.index) });
   }
 
