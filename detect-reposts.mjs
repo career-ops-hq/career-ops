@@ -309,10 +309,11 @@ export function titleIdentityKey(title) {
     // non-alphanumeric. The boundary blocks only Latin letters and digits
     // (word-internal uses): scripts that do not space before the language
     // token ("シニアC++ Developer") must still see it spelled out.
-    // The trailing space keeps the boundary the symbols carried: "C++Developer"
-    // and "C++ Developer" must share a key.
-    .replace(/(?<![A-Za-z0-9])([cf])\+\+/giu, '$1pp ')
-    .replace(/(?<![A-Za-z0-9])([cf])#/giu, '$1sharp ')
+    // The surrounding spaces keep the boundaries the symbols carried:
+    // "C++Developer" and "C++ Developer" share a key, and script text that
+    // abuts the token ("シニアC++") separates from it the way a space would.
+    .replace(/(?<![A-Za-z0-9])([cf])\+\+/giu, ' $1pp ')
+    .replace(/(?<![A-Za-z0-9])([cf])#/giu, ' $1sharp ')
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
