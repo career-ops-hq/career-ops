@@ -600,9 +600,9 @@ reports/{{REPORT_NUM}}-{company-slug}-{{DATE}}.md
 
 `{company-slug}` is lowercase, hyphenated, and filesystem-safe: built as `modes/oferta.md` step 1 describes, it must match `^[a-z0-9-]+$`.
 
-Report header:
-
 When an exact direct employer or ATS URL for this same opening is confirmed, write the optional `**Official employer posting:**` line below with that bare URL. Keep the existing `**URL:**` rules unchanged. Omit the optional line for pasted descriptions, unverified links, or aggregator-only results. Do not guess a URL or copy one for a different opening. Keep this field label in English so the tracker can read it.
+
+Report header:
 
 ```markdown
 # Evaluation: {Company} — {Role}
