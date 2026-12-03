@@ -25,6 +25,8 @@ ok('an attached suffix does not split the key', titleIdentityKey('C++Developer')
 ok('the same boundary holds for C#', titleIdentityKey('C#Developer') === titleIdentityKey('C# Developer'));
 ok('NFC and NFD forms of the same title share a key', titleIdentityKey('Caf\u00e9C++ Developer') === titleIdentityKey('Cafe\u0301C++ Developer'));
 ok('unspaced script text does not merge C++ and C', titleIdentityKey('\u30b7\u30cb\u30a2C++ Developer') !== titleIdentityKey('\u30b7\u30cb\u30a2C Developer'));
+ok('spacing around the token does not change the key', titleIdentityKey('\u30b7\u30cb\u30a2C++ Developer') === titleIdentityKey('\u30b7\u30cb\u30a2 C++ Developer'));
+ok('the same holds for C#', titleIdentityKey('\u30b7\u30cb\u30a2C# Developer') === titleIdentityKey('\u30b7\u30cb\u30a2 C# Developer'));
 
 const clusters = detectReposts([
   row('https://acme.com/jobs/1', '2026-01-01', 'C++ Developer'),
