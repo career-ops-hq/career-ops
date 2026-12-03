@@ -4593,20 +4593,22 @@ export async function appendToPipeline(offers, {
 
     const headings = [...text.matchAll(/^##[ \t].*$/gm)];
     const pending = headings.find(h => sectionKind(h[0]) === 'pending');
+    const eol = text.includes('\r\n') ? '\r\n' : '\n';
 
     if (!pending) {
       // No Pending section found — insert one before Processed (or at end)
       const processed = headings.find(h => sectionKind(h[0]) === 'processed');
       const insertAt = processed ? processed.index : text.length;
-      const block = `\n## Pending\n\n` + rows.join('\n') + '\n\n';
+      const block = `${eol}## Pending${eol}${eol}` + rows.join(eol) + eol + eol;
       text = text.slice(0, insertAt) + block + text.slice(insertAt);
     } else {
       // Find the end of existing Pending content (next ## or end)
       const afterMarker = pending.index + pending[0].length;
       const nextSection = text.indexOf('\n## ', afterMarker);
-      const insertAt = nextSection === -1 ? text.length : nextSection;
+      // Land before the \r of a CRLF line break so it stays one break.
+      const insertAt = nextSection === -1 ? text.length : (text[nextSection - 1] === '\r' ? nextSection - 1 : nextSection);
 
-      const block = '\n' + rows.join('\n') + '\n';
+      const block = eol + rows.join(eol) + eol;
       text = text.slice(0, insertAt) + block + text.slice(insertAt);
     }
 
