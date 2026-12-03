@@ -41,7 +41,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -283,6 +283,29 @@ test('single-character CJK counters ignore compounds and zh/ja paths stay disjoi
 
   const zhCombined = [...metricClaims('二十五倍。45名员工')].sort();
   assert.deepEqual(zhCombined, ['25倍', '45人']);
+
+  const dir = mkdtempSync(join(tmpdir(), 'cv-zh-trad-'));
+  try {
+    const src1 = join(dir, 'zh-simp.md');
+    writeFileSync(src1, '管理45名员工。');
+    const tradMatch = verifyFacts('管理45名員工。', {
+      sourcePaths: [src1],
+      configPath: 'config/__no_such_config__.json',
+    });
+    assert.notEqual(tradMatch.verdict, 'block', 'Simplified source vs Traditional target must not block');
+    assert.deepEqual([...tradMatch.invented], []);
+
+    const src2 = join(dir, 'zh-mult.md');
+    writeFileSync(src2, '提升2倍。');
+    const tradInflate = verifyFacts('提升25倍，協助團隊。', {
+      sourcePaths: [src2],
+      configPath: 'config/__no_such_config__.json',
+    });
+    assert.equal(tradInflate.verdict, 'block');
+    assert.deepEqual([...tradInflate.invented], ['25倍']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ── the lexicon's own invariants ─────────────────────────────────────

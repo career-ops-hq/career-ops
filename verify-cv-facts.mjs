@@ -3230,10 +3230,17 @@ function isZhPlanHorizon(text, index) {
  * @param {string} clean - text with markup already stripped
  * @returns {string[]}
  */
+const ZH_TRAD_TO_SIMP = new Map([
+  ['個', '个'], ['項', '项'], ['萬', '万'], ['億', '亿'],
+  ['餘', '余'], ['兩', '两'], ['幾', '几'], ['級', '级'],
+]);
+const ZH_TRAD_TO_SIMP_RE = /[個項萬億餘兩幾級]/gu;
+
 function zhCountClaims(clean, { keepPlanHorizons = false } = {}) {
   if (!hanOwnedByZh(clean)) return [];
   const claims = [];
-  const text = clean.replace(ZH_NUMERAL_RE, numeral => String(zhNumeralValue(numeral)));
+  const normalized = clean.replace(ZH_TRAD_TO_SIMP_RE, ch => ZH_TRAD_TO_SIMP.get(ch));
+  const text = normalized.replace(ZH_NUMERAL_RE, numeral => String(zhNumeralValue(numeral)));
   for (const match of text.matchAll(ZH_COUNT_RE)) {
     const [, rawNumber, magnitude, measure] = match;
     if (!magnitude && !measure) continue;
@@ -3573,21 +3580,22 @@ const SIMPLIFIED_HAN = '们这个与为开发实现设计负责参协经验从�
  * @param {string} text plain text, after stripMarkup
  * @returns {'en'|'zh'|null}
  */
-/** Whether Han text is Simplified Chinese rather than Japanese or Traditional Chinese. */
+/** Whether Han text is Chinese-script (Simplified or Traditional) rather than Japanese. */
 function hanOwnedByZh(text) {
   const han = text.match(/\p{Script=Han}/gu) ?? [];
   if (han.length === 0) return false;
   const kana = text.match(/[\p{Script=Hiragana}\p{Script=Katakana}]/gu) ?? [];
-  const traditional = han.filter(char => TRADITIONAL_HAN.includes(char)).length;
-  const simplified = han.filter(char => SIMPLIFIED_HAN.includes(char)).length;
-  return kana.length <= han.length * 0.05 && traditional <= simplified;
+  return kana.length <= han.length * 0.05;
 }
 
 function scopeLanguage(text) {
   const letters = text.match(/\p{L}/gu) ?? [];
   const han = text.match(/\p{Script=Han}/gu) ?? [];
   if (letters.length && han.length / letters.length > 0.3) {
-    return hanOwnedByZh(text) ? 'zh' : null;
+    if (!hanOwnedByZh(text)) return null;
+    const traditional = han.filter(char => TRADITIONAL_HAN.includes(char)).length;
+    const simplified = han.filter(char => SIMPLIFIED_HAN.includes(char)).length;
+    return traditional <= simplified ? 'zh' : null;
   }
   return looksEnglish(text) ? 'en' : null;
 }
