@@ -164,6 +164,18 @@ test('--strict-source reads a soft-wrapped source bullet as one line, so its own
   const result = check({ bullets: ['Managed 4 engineers.'] }, source, {}, true);
   assert.equal(result.unsupportedFacts.some(f => f.kind === 'metric-context'), false, JSON.stringify(result));
 });
+const GLOBEX = (bullet) => `### Globex — Remote\n**Principal Engineer**\n2010 – 2018\n${bullet}\n\n## Education`;
+test('--strict-source reads a trailing euro in job evidence as the global check does (#6792)', () => {
+  const source = CV.replace('- Cut onboarding time 30% for new hires.', '- Cut costs by 50,000 €')
+    .replace('## Education', GLOBEX('- Cut costs by €50,000'));
+  const result = check({ bullets: ['Cut costs by EUR 50,000'] }, source, {}, true);
+  assert.equal(result.unsupportedFacts.some(f => f.kind === 'metric-context'), false, JSON.stringify(result));
+  // Only Globex supports the figure: it still blocks.
+  const moved = CV.replace('- Cut onboarding time 30% for new hires.', '')
+    .replace('## Education', GLOBEX('- Cut costs by €50,000'));
+  const blocked = check({ bullets: ['Cut costs by EUR 50,000'] }, moved, {}, true);
+  assert.ok(blocked.unsupportedFacts.some(f => f.kind === 'metric-context'), JSON.stringify(blocked));
+});
 test('a declared metric waiver also waives its uncertain context', () => {
   assert.equal(check({ bullets: ['Cut cloud spend 30% across the platform.'] }, CV, { allow_metrics: ['30%'] }).verdict, 'pass');
 });
