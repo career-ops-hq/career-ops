@@ -5,7 +5,7 @@
   "candidate": {
     "name": "Sample Candidate DE",
     "phone": "+49 000 0000 0000",
-    "email": "candidate.de@example.invalid",
+    "email": "applicant.de@example.invalid",
     "location": "München, Deutschland"
   },
   "sections": {

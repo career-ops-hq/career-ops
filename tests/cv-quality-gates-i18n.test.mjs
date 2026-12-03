@@ -110,7 +110,7 @@ test('verify-ats still reports genuinely missing headings in a non-English CV', 
   // German headings, but no education and no skills section.
   const html = `<!DOCTYPE html><html lang="de"><head><meta charset="UTF-8"></head><body>
     <div class="header"><h1>Sample Candidate DE</h1>
-      <div class="contact-row">candidate.de@example.invalid | +49 000 0000 0000</div></div>
+      <div class="contact-row">applicant.de@example.invalid | +49 000 0000 0000</div></div>
     <div class="section"><div class="section-title">Berufserfahrung</div>
       <p>Leitung der Betriebsorganisation eines internationalen Logistikdienstleisters mit
       Verantwortung für Planung, Steuerung und die kontinuierliche Verbesserung sämtlicher
