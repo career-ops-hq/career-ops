@@ -61,6 +61,34 @@ test('unitless zero and unit-carrying angles stay valid', () => {
   }
 });
 
+test('a parenthesized operand keeps the override valid', () => {
+  const { clean } = guard('<div style="transform:scale(0);transform:scale(calc((1)),1)">Apply today</div>', 'html');
+  assert.ok(clean.includes('Apply today'), 'calc((1)) override rejected');
+});
+
+test('extreme calc nesting is rejected without exhausting the stack', () => {
+  const html = '<div style="transform:scale(' + 'calc('.repeat(100000) + '0' + ')'.repeat(100000) + ')">Apply today</div>';
+  const start = Date.now();
+  const { clean } = guard(html, 'html');
+  assert.ok(Date.now() - start < 5000, 'deep calc nesting stalled the guard');
+  assert.ok(clean.includes('Apply today'));
+});
+
+test('a deep failing calculation is checked once', () => {
+  const html = '<div style="transform:scale(' + 'calc('.repeat(30) + 'min()' + ')'.repeat(30) + ',0)">Apply today</div>';
+  const start = Date.now();
+  const { clean } = guard(html, 'html');
+  assert.ok(Date.now() - start < 3000, 'failing subtree validated more than once');
+  assert.ok(clean.includes('Apply today'));
+});
+
+test('an entity-encoded custom property reference keeps its case', () => {
+  const hidden = guard('<div style="--A:scale(0);--a:scale(1);transform:var(--&#65;)">Apply today</div>', 'html');
+  assert.ok(!hidden.clean.includes('Apply today'), 'var(--&#65;) did not resolve to --A');
+  const visible = guard('<div style="--A:scale(1);--a:scale(0);transform:var(--&#65;)">Apply today</div>', 'html');
+  assert.ok(visible.clean.includes('Apply today'), 'var(--&#65;) wrongly hit --a');
+});
+
 test('custom property names are case-sensitive', () => {
   const visible = guard('<div style="--A:scale(1);--a:scale(0);transform:var(--A)">Apply today</div>', 'html');
   assert.ok(visible.clean.includes('Apply today'), 'var(--A) resolved to the lowercase declaration');
