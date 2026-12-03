@@ -1697,7 +1697,7 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
   const words = text => new Set(norm(text).match(/\p{L}{4,}/gu)?.filter(word => !stop.has(word)) || []);
   const metricOptions = { zhOwned: comparisonUsesZh(targetText, ...sourceTexts, ...(config.allow_metrics || [])) };
   const linesWithMetrics = texts => texts.flatMap(text => text.split(/\r?\n/).map(line => ({ line, metrics: sourceMetricClaims(line, metricOptions) })));
-  const allSourceLines = linesWithMetrics(sourceTexts);
+  const allSourceLines = linesWithMetrics(sourceTexts.map(joinSoftWraps)); // a wrapped figure is one line, as for the job lookup
   const explicitlyAllowed = allowedMetricSet('', config.allow_metrics || [], metricOptions);
   const metricContexts = jobContexts.map(context => ({
     lines: findBalancedElements(context.html, /<(li)\b[^>]*>/gi)
