@@ -42,9 +42,9 @@ function fixture(t, { reportColumn = false, urlColumn = true } = {}) {
     cells[index] = ` ${value} `;
     writeFileSync(tracker, before.replace(row, cells.join('|')));
   };
-  const add = ({ num = '101', url = PRIMARY, official = FIRST, score = '3.7/5', file = fileFor(num), notes = 'initial', preamble = '', body = '' } = {}) => {
+  const add = ({ num = '101', url = PRIMARY, official = FIRST, score = '3.7/5', file = fileFor(num), notes = 'initial', preamble = '', body = '', company = 'ExampleCo' } = {}) => {
     const markdown = report(url, official, { score, preamble, body });
-    assert.deepEqual(writeEvaluationArtifacts(root, { markdown, num, today: '2026-01-01', company: 'ExampleCo', role: 'Product Lead', score, url, notes, reportFile: file }), { ok: true });
+    assert.deepEqual(writeEvaluationArtifacts(root, { markdown, num, today: '2026-01-01', company, role: 'Product Lead', score, url, notes, reportFile: file }), { ok: true });
     return file;
   };
   // Replaying an already-written artifact is a TSV operation, not permission
@@ -353,4 +353,30 @@ for (const urlColumn of [false, true]) {
       assert.deepEqual(f.reportImages(), images);
     });
   }
+}
+
+test('a native Notes report followed by a Location segment still protects a distinct requisition', async t => {
+  const f = await existing(t, { body: '## Machine Summary\n\n```yaml\nposting_location: London\n```' });
+  const prior = f.rows()[0];
+  assert.match(f.cell(prior, 'Notes'), /\)\.; Location: London$/);
+  f.add({ num: '102', official: SECOND, score: '4.0/5' });
+  const images = f.reportImages();
+  assert.equal(await f.merge(), 0);
+  assert.equal(f.rows().length, 2);
+  assert.ok(f.rows().includes(prior), 'the earlier posting and location stay unchanged');
+  assert.deepEqual(f.reportImages(), images);
+});
+
+for (const samePosting of [true, false]) {
+  test(`an equal primary ATS URL across different company labels ${samePosting ? 'can update' : 'cannot bypass a conflicting employer declaration'}`, async t => {
+    const f = await existing(t, { url: FIRST, official: samePosting ? FIRST : SECOND });
+    const prior = f.rows()[0];
+    f.add({ num: '102', company: 'Different Brand', url: FIRST, official: '', score: '4.0/5' });
+    const images = f.reportImages();
+    assert.equal(await f.merge(), 0);
+    assert.equal(f.rows().length, samePosting ? 1 : 2);
+    assert.equal(f.rows().includes(prior), !samePosting);
+    assert.ok(f.rows().some(row => f.cell(row, 'Score') === '4.0/5'));
+    assert.deepEqual(f.reportImages(), images);
+  });
 }

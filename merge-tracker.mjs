@@ -656,6 +656,10 @@ export async function mergeTracker(options = {}) {
   const declaredEmployerUrls = new Map();
   let resolvePostingApi = null;
   let workdayPostingKey = null;
+  async function loadAtsIdentityParsers() {
+    resolvePostingApi = (await import('./liveness-api.mjs')).resolveAtsApi;
+    workdayPostingKey = (await import('./providers/workday.mjs')).workdayDedupKey;
+  }
   function reportFieldForMetadata(app) {
     const direct = String(app.report ?? '').trim();
     if (direct && !PLACEHOLDER_CELL.test(direct)) return direct;
@@ -667,7 +671,8 @@ export async function mergeTracker(options = {}) {
       const tail = notes.slice(marker.index + marker[0].length);
       // Use the shared parser for escaped/balanced report filenames. A partial
       // first link must not make a later unmarked prose link authoritative.
-      const endings = [...tail.matchAll(/\)\.(?=\s|$)/g)].map(match => match.index + 1);
+      // The native writer can also append "; Location: ..." after the period.
+      const endings = [...tail.matchAll(/\)\.(?=;?(?:\s|$))/g)].map(match => match.index + 1);
       endings.push(tail.trimEnd().length);
       for (const end of endings) {
         const field = tail.slice(0, end);
@@ -2147,14 +2152,11 @@ export async function mergeTracker(options = {}) {
       const incomingReportTargets = new Set(extractTrackerReportLinks(addition.report, addition.notes).map(link => link.target));
       // The optional metadata guard alone needs the API URL parser. Load its
       // provider graph only for a relevant declaration, not on every merge.
-      if (declaredEmployerUrl(addition) || existingApps.some(app =>
+      if (!resolvePostingApi && (declaredEmployerUrl(addition) || existingApps.some(app =>
         (companiesMatch(app.company, addition.company)
           || companiesMatchIgnoringCorporateForm(app.company, addition.company)
-          || extractTrackerReportLinks(app.report, app.notes).some(link => incomingReportTargets.has(link.target))) && declaredEmployerUrl(app))) {
-        if (!resolvePostingApi) {
-          resolvePostingApi = (await import('./liveness-api.mjs')).resolveAtsApi;
-          workdayPostingKey = (await import('./providers/workday.mjs')).workdayDedupKey;
-        }
+          || extractTrackerReportLinks(app.report, app.notes).some(link => incomingReportTargets.has(link.target))) && declaredEmployerUrl(app)))) {
+        await loadAtsIdentityParsers();
       }
 
       // A report number is also a PDF/index key. If it names conflicting
@@ -2189,9 +2191,15 @@ export async function mergeTracker(options = {}) {
       const addUrl = normalizeUrl(addition.url);
       let dupReason = null;
       if (addUrl) {
-        duplicate = existingApps.find(a => normalizeUrl(postingUrl(a)) === addUrl
-          && !declaredEmployerConflict(a, addition));
-        if (duplicate) dupReason = 'url';
+        for (const app of existingApps) {
+          if (normalizeUrl(postingUrl(app)) !== addUrl) continue;
+          // Exact URL matches can cross company labels and report numbers.
+          if (!resolvePostingApi && declaredEmployerUrl(app)) await loadAtsIdentityParsers();
+          if (declaredEmployerConflict(app, addition)) continue;
+          duplicate = app;
+          dupReason = 'url';
+          break;
+        }
       }
 
       // Imports already classified distinct applications by exact identity.
