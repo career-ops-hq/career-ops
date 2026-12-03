@@ -33,7 +33,9 @@ const ROOT = dirname(fileURLToPath(import.meta.url));
 
 const INSTALL_HINT = 'node install-latex-engine.mjs';
 
-const MIN_SECTIONS = 4;
+// Education, Projects and Skills. Work Experience is optional since #2504: build-cv-latex.mjs
+// drops the section, header included, when a payload has no experience.
+const MIN_SECTIONS = 3;
 
 const REQUIRED_COMMANDS = [
   '\\\\resumeSubheading',
@@ -123,7 +125,7 @@ export function validateLatexContent(content, compileOnly, engine = null) {
 
   const sectionCount = (content.match(/\\section\{/g) || []).length;
   if (sectionCount < MIN_SECTIONS) {
-    issues.push(`Expected at least ${MIN_SECTIONS} \\section{} blocks (Education, Work Experience, Projects, Skills — or localized equivalents), found ${sectionCount}`);
+    issues.push(`Expected at least ${MIN_SECTIONS} \\section{} blocks (Education, Projects, Skills, and Work Experience when there is any — or localized equivalents), found ${sectionCount}`);
   }
 
   if (CJK_RE.test(content)) {
@@ -258,6 +260,12 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
 
     report.compiled = false;
     report.compileError = latexError;
+  } finally {
+    // The patched copy is a build input, not output: a failed compile left it
+    // in the user's directory.
+    if (engine === 'tectonic') {
+      await rm(compilePath).catch(() => {});
+    }
   }
 
   if (report.compiled) {
@@ -276,15 +284,14 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
         sizeKB: parseFloat((pdfStat.size / 1024).toFixed(1)),
       };
     } catch (err) {
+      // The engine ran, but there is no PDF at the target, so the run failed.
+      report.compiled = false;
       report.postCompileError = `Failed to finalize PDF: ${err.message}`;
     }
 
     const auxExts = ['.aux', '.log', '.out', '.fls', '.fdb_latexmk', '.synctex.gz'];
     for (const ext of auxExts) {
       await rm(join(texDir, `${compileBase}${ext}`)).catch(() => {});
-    }
-    if (engine === 'tectonic') {
-      await rm(compilePath).catch(() => {});
     }
   }
 
@@ -451,7 +458,8 @@ async function main() {
     ...(factCheck.result ? { configMissing: factCheck.result.configMissing } : {}),
   };
   console.log(JSON.stringify(report, null, 2));
-  process.exit(report.compiled ? 0 : (report.valid ? 1 : 1));
+  if (report.postCompileError) console.error(report.postCompileError);
+  process.exit(report.compiled ? 0 : 1);
 }
 
 if (isMainModule(import.meta.url)) {

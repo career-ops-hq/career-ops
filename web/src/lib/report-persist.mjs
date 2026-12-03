@@ -15,9 +15,11 @@ import path from "node:path";
 import fs from "node:fs";
 import { slugify } from "./pdf-paths.mjs";
 import { setInboxSkip } from "./inbox-skip.mjs";
+import { isJdRef } from "./jd-source.mjs";
 import { parseEvaluationOptions } from "./evaluation-options.mjs";
 import { machineSummarySection } from "./machine-summary-section.mjs";
 import { classifyEvaluationGate, evaluationGateConflictsWithReport } from "./evaluation-gate.mjs";
+import { APPLY_LINE } from "./report-sections.mjs";
 
 const ISO_DATE_RE = /^20\d{2}-\d{2}-\d{2}$/;
 const YAML_FENCE = /^##\s*Machine Summary\s*\n+```(?:yaml|yml)?\s*\n([\s\S]*?)\n```/i;
@@ -97,7 +99,15 @@ export function formatScore(raw) {
   if (!m) return null;
   const n = Number(m[1]);
   if (!Number.isFinite(n) || n < 0 || n > 5) return null;
-  return `${n.toFixed(1)}/5`;
+  return `${oneDecimalScore(n)}/5`;
+}
+
+function oneDecimalScore(n) {
+  const rounded = n.toFixed(1);
+  if (n < APPLY_LINE && Number(rounded) >= APPLY_LINE) {
+    return (Math.floor(n * 10) / 10).toFixed(1);
+  }
+  return rounded;
 }
 
 /**
@@ -296,8 +306,14 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   }
 
   const postingUrl = /^https?:\/\//i.test(String(url ?? "")) ? String(url) : "";
+  // A pasted JD (#7854) has no posting URL, so the TSV's url field stays empty:
+  // it is the key merge-tracker dedupes on, and a file path there would key to
+  // nothing. The reference goes in the notes instead, where outcome.mjs looks
+  // for a `local:jds/…` capture before it tries to re-archive a live URL.
+  const jdReference = isJdRef(url) ? String(url) : "";
   const notes = (ISO_DATE_RE.test(String(postedAt ?? "")) ? `; posted: ${postedAt}` : "")
-    + (!evaluation.full ? `; Focused evaluation: ${evaluation.sections.join(", ") || "fit score only"}` : "");
+    + (!evaluation.full ? `; Focused evaluation: ${evaluation.sections.join(", ") || "fit score only"}` : "")
+    + (jdReference ? `; JD: ${jdReference}` : "");
 
   const written = await spawnScript({
     spawnFn, execPath, root: coreRoot, cwd: root,
@@ -334,9 +350,10 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   // turn a saved evaluation into a failed one; readInbox also reconciles
   // against the tracker, so an old checkbox cannot resurrect the posting.
   const pipelinePath = path.join(root, "data", "pipeline.md");
-  if (postingUrl && fs.existsSync(pipelinePath)) {
+  const inboxTarget = postingUrl || jdReference;
+  if (inboxTarget && fs.existsSync(pipelinePath)) {
     try {
-      const completed = await setInboxSkip(pipelinePath, postingUrl, true, {
+      const completed = await setInboxSkip(pipelinePath, inboxTarget, true, {
         lockModule: path.join(coreRoot, "pipeline-lock.mjs"),
       });
       if (!completed.ok && !["unmatched", "not-found"].includes(completed.error)) {

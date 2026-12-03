@@ -11,6 +11,9 @@
  */
 
 import { buildWorkplacePolicy } from './providers/_country.mjs';
+import { parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
+import { parseStaffingAgencyFilterConfig } from './lib/staffing-agency-filter.mjs';
+import { normalizeWorkplaceType } from './providers/_workplace-type.mjs';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { join, dirname, resolve } from 'path';
 import { tmpdir } from 'os';
@@ -19,7 +22,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { barePrefixDomainKeywords } from './title-keywords.mjs';
+import { barePrefixDomainKeywords, compileContentTraits } from './title-keywords.mjs';
 import { nearestKey } from './validate-profile.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -129,6 +132,22 @@ function validateKeywordList(value, path, errors) {
   }
 }
 
+// content_filter `min_match` (#6020): an integer from 1 to the number of
+// distinct positive traits, counted the way scan.mjs counts them (" | "
+// alternatives are one trait, case-insensitive duplicates are one trait).
+// scan.mjs refuses to start on the same shapes, so this only reports them
+// earlier.
+function validateContentMinMatch(rule, path, errors) {
+  if (rule.min_match === undefined) return;
+  const traits = compileContentTraits(rule.positive).length;
+  const minMatch = rule.min_match;
+  if (traits === 0) {
+    add(errors, `${path}.min_match`, `needs a non-empty ${path}.positive list`);
+  } else if (!Number.isInteger(minMatch) || minMatch < 1 || minMatch > traits) {
+    add(errors, `${path}.min_match`, `must be an integer from 1 to ${traits} (the number of distinct ${path}.positive entries)`);
+  }
+}
+
 function validateParser(parser, path, errors) {
   if (parser === undefined || parser === null) return;
   if (!isObject(parser)) {
@@ -169,7 +188,8 @@ async function loadProviderIds() {
   // inactive-provider stub). Keep validation aligned with that contract.
   try {
     const { discoverPlugins, pluginRoots, resolveSuccessorIds } = await import('./plugins/_engine.mjs');
-    const manifests = discoverPlugins(pluginRoots(ROOT), resolveSuccessorIds(ROOT));
+    const dataRoot = getCareerOpsRoot();
+    const manifests = discoverPlugins(pluginRoots(ROOT, dataRoot), resolveSuccessorIds(ROOT, dataRoot));
     for (const manifest of manifests) {
       if (manifest.hooks.includes('provider')) ids.add(manifest.id);
     }
@@ -205,10 +225,16 @@ export const PORTAL_TOP_LEVEL_KEYS = [
   'scan_history',
   'preferred_languages',
   'interamt_searches',
+  'topdev_searches',
+  'seek_searches',
+  'hn_hiring',
   'dayforce_boards',
   'location_filter',
   'country_eligibility_filter',
   'salary_filter',
+  'employment_type_filter',
+  'staffing_agency_filter',
+  'workplace_filter',
   'experience_filter',
   'portal_prune_quiet_days',
   'max_posting_age_days',
@@ -221,6 +247,8 @@ export const PORTAL_TOP_LEVEL_KEYS = [
   'company_aliases',
   'portal_health_threshold',
   'portal_health_stale_days',
+  'host_pacing',
+  'rate_limit_retry',
 ];
 
 export function portalTopLevelTypos(config) {
@@ -234,6 +262,19 @@ export function portalTopLevelTypos(config) {
     found.push({ key, suggestion });
   }
   return found;
+}
+
+function unknownFieldMessage(key, allowed) {
+  const suggestion = nearestKey(key, allowed, 2);
+  if (suggestion) return `unknown key "${key}" — did you mean "${suggestion}"?`;
+  return `unknown key "${key}" — expected one of ${allowed.join(', ')}`;
+}
+
+function rejectUnknownFields(block, path, allowed, errors) {
+  for (const key of Object.keys(block)) {
+    if (allowed.includes(key)) continue;
+    add(errors, `${path}.${key}`, unknownFieldMessage(key, allowed));
+  }
 }
 
 export async function validatePortalsConfig(config, { providerIds = new Set() } = {}) {
@@ -257,6 +298,7 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
     if (!isObject(config.title_filter)) {
       add(errors, 'title_filter', 'title_filter must be an object');
     } else {
+      rejectUnknownFields(config.title_filter, 'title_filter', TITLE_FILTER_FIELDS, errors);
       warnBareStringKeywords(config.title_filter, 'title_filter', warnings);
       validateKeywordList(config.title_filter.positive, 'title_filter.positive', errors);
       validateKeywordList(config.title_filter.negative, 'title_filter.negative', errors);
@@ -278,11 +320,7 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
       // matches every title on every board — the exact outcome this key
       // exists to prevent. An unknown field is therefore an error, while
       // `positive: []` stays valid as a deliberate choice.
-      for (const key of Object.keys(config.title_filter_full)) {
-        if (!TITLE_FILTER_FIELDS.includes(key)) {
-          add(errors, `title_filter_full.${key}`, `unknown title_filter_full field - expected one of ${TITLE_FILTER_FIELDS.join(', ')}`);
-        }
-      }
+      rejectUnknownFields(config.title_filter_full, 'title_filter_full', TITLE_FILTER_FIELDS, errors);
       warnBareStringKeywords(config.title_filter_full, 'title_filter_full', warnings);
       validateKeywordList(config.title_filter_full.positive, 'title_filter_full.positive', errors);
       validateKeywordList(config.title_filter_full.negative, 'title_filter_full.negative', errors);
@@ -354,11 +392,7 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
           add(errors, `field_filters.${field}`, `field_filters.${field} must be an object`);
           continue;
         }
-        for (const key of Object.keys(block)) {
-          if (!FIELD_FILTER_FIELDS.includes(key)) {
-            add(errors, `field_filters.${field}.${key}`, `unknown field_filters field - expected one of ${FIELD_FILTER_FIELDS.join(', ')}`);
-          }
-        }
+        rejectUnknownFields(block, `field_filters.${field}`, FIELD_FILTER_FIELDS, errors);
         // Stricter than title_filter on purpose: a bare-string list is dropped
         // by buildTitleFilter, and a block with no keyword at all matches every
         // posting. title_filter keeps that leniency for existing configs;
@@ -417,6 +451,13 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
     } else {
       validateKeywordList(config.content_filter.positive, 'content_filter.positive', errors);
       validateKeywordList(config.content_filter.negative, 'content_filter.negative', errors);
+      validateContentMinMatch(config.content_filter, 'content_filter', errors);
+      const rescue = config.content_filter.rescue_title_misses;
+      if (rescue !== undefined && typeof rescue !== 'boolean') {
+        add(errors, 'content_filter.rescue_title_misses', 'must be a boolean when set');
+      } else if (rescue === true && compileContentTraits(config.content_filter.positive).length === 0) {
+        add(errors, 'content_filter.rescue_title_misses', 'needs a non-empty content_filter.positive list: a title miss is kept only on a positive match');
+      }
       if (config.content_filter.by_title_keyword !== undefined) {
         if (!isObject(config.content_filter.by_title_keyword)) {
           add(errors, 'content_filter.by_title_keyword', 'by_title_keyword must be an object keyed by title_filter.positive (or title_filter_full.positive) keyword');
@@ -441,6 +482,7 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
             }
             validateKeywordList(rule.positive, `${path}.positive`, errors);
             validateKeywordList(rule.negative, `${path}.negative`, errors);
+            validateContentMinMatch(rule, path, errors);
           }
         }
       }
@@ -462,6 +504,25 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
     }
   }
 
+  // One parser for scan.mjs and this check, so a block one accepts the other
+  // cannot reject (providers/_employment-type.mjs).
+  if (config.employment_type_filter !== undefined) {
+    try {
+      parseEmploymentTypeFilterConfig(config.employment_type_filter);
+    } catch (err) {
+      add(errors, 'employment_type_filter', err.message);
+    }
+  }
+
+  // #8148. The same parser scan.mjs uses for the user's staffing-agency list.
+  if (config.staffing_agency_filter !== undefined) {
+    try {
+      parseStaffingAgencyFilterConfig(config.staffing_agency_filter);
+    } catch (err) {
+      add(errors, 'staffing_agency_filter', err.message);
+    }
+  }
+
   if (config.experience_filter !== undefined) {
     const ef = config.experience_filter;
     if (!isObject(ef)) {
@@ -480,6 +541,31 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
       }
       if (ef.concurrency !== undefined && (!Number.isInteger(ef.concurrency) || ef.concurrency < 1 || ef.concurrency > 16)) {
         add(errors, 'experience_filter.concurrency', 'must be an integer from 1 to 16 when set');
+      }
+    }
+  }
+
+  if (config.workplace_filter !== undefined) {
+    if (!isObject(config.workplace_filter)) {
+      add(errors, 'workplace_filter', 'workplace_filter must be an object');
+    } else {
+      const wf = config.workplace_filter;
+      rejectUnknownFields(wf, 'workplace_filter', ['allow', 'include_unknown'], errors);
+      if (wf.include_unknown !== undefined && typeof wf.include_unknown !== 'boolean') {
+        add(errors, 'workplace_filter.include_unknown', 'must be a boolean when set');
+      }
+      if (wf.allow !== undefined) {
+        if (!Array.isArray(wf.allow)) {
+          add(errors, 'workplace_filter.allow', 'workplace_filter.allow must be an array');
+        } else {
+          for (let i = 0; i < wf.allow.length; i++) {
+            const v = wf.allow[i];
+            const norm = typeof v === 'string' ? normalizeWorkplaceType(v) : undefined;
+            if (!norm) {
+              add(errors, `workplace_filter.allow[${i}]`, `invalid workplace type "${v}" — must be one of: remote, hybrid, onsite`);
+            }
+          }
+        }
       }
     }
   }
@@ -572,6 +658,19 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
           if (name !== 'title' && !isObject(block)) {
             add(errors, `${base}.filter_on`, `filter_on "${name}" has no field_filters.${name} block`);
           }
+        }
+      }
+
+      // #7244. Per-entry title_filter replaces top-level title_filter for this entry.
+      if (entry.title_filter !== undefined) {
+        if (!isObject(entry.title_filter)) {
+          add(errors, `${base}.title_filter`, 'title_filter must be an object');
+        } else {
+          rejectUnknownFields(entry.title_filter, `${base}.title_filter`, TITLE_FILTER_FIELDS, errors);
+          warnBareStringKeywords(entry.title_filter, `${base}.title_filter`, warnings);
+          validateKeywordList(entry.title_filter.positive, `${base}.title_filter.positive`, errors);
+          validateKeywordList(entry.title_filter.negative, `${base}.title_filter.negative`, errors);
+          validateKeywordList(entry.title_filter.seniority_boost, `${base}.title_filter.seniority_boost`, errors);
         }
       }
 

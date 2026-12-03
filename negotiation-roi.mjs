@@ -108,7 +108,7 @@ const WAGE_TEXT_RE = /\$\s?(\d+(?:\.\d+)?)\s*(?:\/|per\s+)\s*(?:hr|hour)\b/i;
 // Second unit is OPTIONAL and inherits the first ("8 hours to 2" — the
 // example this issue was filed with). `[^.\n\d]{0,40}?` keeps the connector
 // short so unrelated numbers elsewhere in the sentence aren't bridged.
-const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)?\b/gi;
+const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?)?\b/gi;
 
 const PERCENT_REDUCTION_RE = /(?:cut|reduced?|decreased?|dropped|shaved)[^.\n]{0,60}?by\s+(\d+(?:\.\d+)?)\s*%/gi;
 
@@ -164,6 +164,10 @@ export function extractQuantifiedClaims(storyText, storyTitle) {
 // ── Verification gate (the v1 safety boundary) ───────────────────────
 
 const HOUR_UNIT_FAMILY = ['hour', 'hours', 'hr', 'hrs', 'h'];
+const MINUTE_UNIT_FAMILY = ['minute', 'minutes', 'min', 'mins'];
+
+const isMinutes = (unit) => /^min/i.test(unit ?? '');
+const inHours = ({ value, unit }) => (isMinutes(unit) ? value / 60 : value);
 
 function numberVariants(value, unitFamily) {
   const num = String(value);
@@ -180,17 +184,17 @@ function escapeRegExp(s) {
 }
 
 // Boundary-aware match: a numeric variant like "8 hours" must NOT match
-// inside "18 hours", and "60%" must NOT match inside "160%". Plain substring
-// matching (`includes`) is unbounded and lets a candidate's story-bank claim
-// "verify" against an unrelated, larger number in cv.md — the exact
-// fabrication-into-negotiation gap this gate exists to close. A negative
-// lookbehind/lookahead for an adjacent digit (or decimal point) rules that
-// out while still matching the variant anywhere else in the text.
+// inside "18 hours", "1,200 hours", or "8 high-availability", and "60%" must
+// NOT match inside "160%" or "0.60%", while still matching sentence-ending
+// forms such as "60%." and "2h.". Plain substring matching (`includes`) is
+// unbounded and lets a candidate's story-bank claim "verify" against an
+// unrelated figure or word in cv.md — the exact fabrication-into-negotiation
+// gap this gate exists to close.
 function anyVariantInText(variants, text) {
   const hay = text.toLowerCase();
   return variants.some((v) => {
     const escaped = escapeRegExp(v.toLowerCase());
-    const re = new RegExp(`(?<![\\d.])${escaped}(?![\\d.])`, 'i');
+    const re = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}_.])(?<!\\d,)${escaped}(?![\\p{L}\\p{M}\\p{N}_])`, 'iu');
     return re.test(hay);
   });
 }
@@ -215,7 +219,7 @@ export function verifyClaim(claim, cvText) {
   const text = String(cvText || '');
   if (claim.type === 'time-reduction') {
     const beforeVariants = numberVariants(claim.before.value, HOUR_UNIT_FAMILY);
-    const afterVariants = numberVariants(claim.after.value, HOUR_UNIT_FAMILY);
+    const afterVariants = numberVariants(claim.after.value, isMinutes(claim.after.unit) ? MINUTE_UNIT_FAMILY : HOUR_UNIT_FAMILY);
     const verified = cvSentences(text).some((sentence) =>
       anyVariantInText(beforeVariants, sentence) && anyVariantInText(afterVariants, sentence));
     return { verified, checkedVariants: [...beforeVariants, ...afterVariants] };
@@ -269,9 +273,9 @@ export function resolveWage(storyText, opts) {
 export function computeCalculation(claim, storyText, opts) {
   if (claim.type !== 'time-reduction') return { calculation: null, reason: 'percent-only claim: no time baseline to convert into hours saved (out of scope for v1)' };
 
-  const hoursSaved = claim.before.value - claim.after.value;
+  const hoursSaved = inHours(claim.before) - inHours(claim.after);
   if (!(hoursSaved > 0)) {
-    return { calculation: null, reason: `not a time reduction (before ${claim.before.value}h is not greater than after ${claim.after.value}h)` };
+    return { calculation: null, reason: `not a time reduction (before ${inHours(claim.before)}h is not greater than after ${inHours(claim.after)}h)` };
   }
 
   const wageResolved = resolveWage(storyText, opts);
@@ -696,6 +700,11 @@ function main() {
     console.error('Error: --occurrences requires a value.');
     process.exit(1);
   }
+  const frequencyRaw = flagValue(args, '--frequency');
+  if (hasFlag(args, '--frequency') && !frequencyRaw) {
+    console.error('Error: --frequency requires a value.');
+    process.exit(1);
+  }
 
   if (!existsSync(STORY_BANK_PATH)) {
     console.error(`Error: ${STORY_BANK_PATH} not found.`);
@@ -713,7 +722,7 @@ function main() {
   }
   const wage = wageParsed.value;
 
-  const frequency = flagValue(args, '--frequency') ?? null;
+  const frequency = frequencyRaw ?? null;
   if (frequency && !Object.hasOwn(FREQUENCY_MAP, frequency)) {
     console.error(`Error: --frequency must be one of ${Object.keys(FREQUENCY_MAP).join(', ')}, got "${frequency}"`);
     process.exit(1);

@@ -3,14 +3,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Undo2 } from "lucide-react";
-import { evaluationGateForJob } from "@/lib/job-gate.mjs";
+import { evaluationNeedsReview } from "@/lib/job-gate.mjs";
 import { useJobs } from "@/components/jobs/job-store";
-import type { InboxJob } from "@/lib/career-ops";
+import type { AwaitingAge, InboxJob, TriageProfile } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
 import { ATS_SOURCES } from "@/lib/explore";
-import { daysSince, seniorityFromTitle, sourceFromUrl, SENIORITY_ORDER, type Seniority } from "@/lib/inbox";
+import { daysSince, eligibilityFromLocation, seniorityFromTitle, sourceFromUrl, SENIORITY_ORDER, type Seniority } from "@/lib/inbox";
+import { LinkedInPaste } from "@/components/linkedin-paste";
+import { orderInbox } from "@/lib/core/inbox-rank.mjs";
 import { cursorAfterRemoval, inboxCommand, moveCursor, selectionWithout, typingFromTarget } from "@/lib/inbox-keys.mjs";
-import { inboxScoreTarget, skippableJobs } from "@/lib/inbox-score-target.mjs";
+import { canScoreInboxJob, inboxScoreTarget, skippableJobs } from "@/lib/inbox-score-target.mjs";
 import { FacetChips } from "./facet-chips";
 import { TriageRow, type RowScore } from "./triage-row";
 import { ShortlistTray, type ShortItem } from "./shortlist-tray";
@@ -19,19 +21,37 @@ import { estimateRunCost } from "@/lib/run-cost-estimate.mjs";
 import { createInboxSkipActions, queueInboxSkip, reportSkipRejections, restoreSkippedUrls } from "@/lib/inbox-skip-client.mjs";
 import { useEvaluationOptions } from "@/components/evaluation-options";
 import { CONFIG_KEY, subscribeConfig } from "@/lib/config-events.mjs";
+import { DEFAULT_INBOX_SORT, INBOX_SORT_STORAGE_KEY, readInboxSort, writeInboxSort } from "@/lib/inbox-sort-pref.mjs";
+import { useT } from "@/components/i18n-provider";
 
 const SHORTLIST_KEY = "career-ops:shortlist";
 const HIDDEN_KEY = "career-ops:hidden";
 const BATCH = 20;
+// Reading window.localStorage itself throws when storage is blocked.
+function browserStorage(): Storage | null {
+  try { return window.localStorage; } catch { return null; }
+}
 type UndoNotice = { label: string; fn: () => Promise<void>; busy?: boolean; error?: string };
 
 // The inbox as a TRIAGE surface: Abundance → Triage → Shortlist → Opt-in Score.
-// Default is a small fresh batch (never the full wall); free facets + Save/Skip narrow
-// it; only "Score shortlist" spends tokens. 🔴 The shell is agnostic to what makes a
-// role relevant — order is freshness with a single documented plug point.
-export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
+// Default is the best 20 fits (never the full wall). Newest is a view toggle; "Make default" saves the choice per browser.
+// Free facets + Save/Skip narrow the list. Only "Score shortlist" spends tokens.
+export function InboxTriage({
+  inbox,
+  ages = {},
+  triage,
+}: {
+  inbox: InboxJob[];
+  ages?: Record<string, AwaitingAge>;
+  triage?: TriageProfile;
+}) {
   const router = useRouter();
-  const { jobs, startJob } = useJobs();
+  // Stable references: the hooks below depend on them, and a fresh [] per render
+  // would recompute every row on every render.
+  const authorizedRegions = useMemo(() => triage?.authorizedRegions ?? [], [triage]);
+  const targetSeniority = triage?.targetSeniority ?? null;
+  const t = useT();
+  const { jobs, ready: jobsReady, startJob } = useJobs();
   const { sections, setSections } = useEvaluationOptions();
   // Serialize skip/undo per URL so a fast Undo cannot lose the race to Skip.
   const skipChain = useRef(new Map<string, Promise<void>>());
@@ -45,6 +65,17 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
   const [locQ, setLocQ] = useState("");
   const [kw, setKw] = useState("");
   const [showAll, setShowAll] = useState(false);
+  // Both start on the default so server and client render the same; the mount
+  // effect loads this browser's saved default. Picking a sort only changes the
+  // view; "Make default" is what saves it.
+  const [sortMode, setSortMode] = useState<"fit" | "newest">(DEFAULT_INBOX_SORT);
+  const [defaultSort, setDefaultSort] = useState<"fit" | "newest">(DEFAULT_INBOX_SORT);
+  const [defaultSaveFailed, setDefaultSaveFailed] = useState(false);
+  const makeSortDefault = () => {
+    // Storage unavailable: nothing is saved and the button stays, so it is not a silent no-op.
+    if (writeInboxSort(browserStorage(), sortMode)) { setDefaultSort(sortMode); setDefaultSaveFailed(false); }
+    else setDefaultSaveFailed(true);
+  };
 
   // persisted triage state + ephemeral selection/undo
   const [shortlist, setShortlist] = useState<ShortItem[]>([]);
@@ -58,6 +89,9 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
+    const saved = readInboxSort(browserStorage());
+    setSortMode(saved);
+    setDefaultSort(saved);
     try {
       const s = localStorage.getItem(SHORTLIST_KEY);
       if (s) setShortlist(JSON.parse(s));
@@ -73,6 +107,16 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
     }
     setLoaded(true);
     // First SSR inbox only — later refreshes prune via the inbox effect below.
+  }, []);
+  // Another tab saved a default: keep the pill honest. Only defaultSort follows;
+  // sortMode stays, so this tab's current view is not changed under the user.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== INBOX_SORT_STORAGE_KEY) return;
+      setDefaultSort(readInboxSort(browserStorage()));
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
   }, []);
   useEffect(() => {
     function read() {
@@ -104,8 +148,8 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
   // auto-dismiss the undo toast
   useEffect(() => {
     if (!undo || undo.busy || undo.error) return;
-    const t = setTimeout(() => setUndo((current) => current?.fn === undo.fn && !current.busy && !current.error ? null : current), 5000);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setUndo((current) => current?.fn === undo.fn && !current.busy && !current.error ? null : current), 5000);
+    return () => clearTimeout(timer);
   }, [undo]);
 
   // stable "now" for freshness (per mount)
@@ -115,14 +159,20 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
   // triages once (and Save/Skip/score, all keyed by URL, act on it coherently).
   const enriched = useMemo(() => {
     const seen = new Set<string>();
-    const out: { job: InboxJob; source: AtsSource | null; seniority: Seniority | null; age: number | null }[] = [];
+    const out: { job: InboxJob; source: AtsSource | null; seniority: Seniority | null; age: number | null; eligibility: "ok" | "warn" | null }[] = [];
     for (const job of inbox) {
       if (seen.has(job.url)) continue;
       seen.add(job.url);
-      out.push({ job, source: sourceFromUrl(job.url), seniority: seniorityFromTitle(job.role), age: daysSince(job.postedAt, now) });
+      out.push({
+        job,
+        source: sourceFromUrl(job.url),
+        seniority: seniorityFromTitle(job.role),
+        age: daysSince(job.postedAt, now),
+        eligibility: eligibilityFromLocation(job.location, authorizedRegions),
+      });
     }
     return out;
-  }, [inbox, now]);
+  }, [inbox, now, authorizedRegions]);
 
   // EVALUADA lookup: the latest evaluate worker per posting URL (running → badge).
   const scoreByUrl = useMemo(() => {
@@ -134,7 +184,7 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
     }
     const m = new Map<string, RowScore>();
     for (const [url, j] of best) {
-      m.set(url, { score: j.result?.score ?? null, tone: j.result?.tone ?? "muted", jobId: j.id, running: j.status === "running", reportN: j.reportN, needsReview: j.status === "gated" || Boolean(evaluationGateForJob(j)) });
+      m.set(url, { score: j.result?.score ?? null, tone: j.result?.tone ?? "muted", jobId: j.id, running: j.status === "running", reportN: j.reportN, needsReview: evaluationNeedsReview(j) });
     }
     return m;
   }, [jobs]);
@@ -165,16 +215,30 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
     [enriched, hidden, within, sources, seniorities, locQ, kw],
   );
 
-  // 🔴 SINGLE ORDER PLUG POINT — freshness only (newest first_seen first; unknown last).
-  // A smarter ranker replaces ONLY this comparator; facets/triage/shortlist/score never
-  // touch relevance. This is the whole firewall in one line.
-  const ordered = useMemo(() => [...filtered].sort((a, b) => (a.age ?? Infinity) - (b.age ?? Infinity)), [filtered]);
+  // Fit order lives in core/inbox-rank.mjs. This is the only sort.
+  const ordered = useMemo(() => orderInbox(filtered.map((entry) => ({
+    ...entry,
+    postedAt: entry.job.postedAt,
+    fit: entry.job.fit ?? null,
+  })), sortMode), [filtered, sortMode]);
 
   const anyFacet = within != null || sources.size > 0 || seniorities.size > 0 || locQ.trim() !== "" || kw.trim() !== "";
-  const capped = !showAll && !anyFacet;
+  // Keep the batch cap with filters on too: filters sit under the list, so an
+  // uncapped match set pushes what the filter did off screen.
+  const capped = !showAll;
   const visible = capped ? ordered.slice(0, BATCH) : ordered;
   const hiddenCount = hidden.length;
+  const listTopRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    setShowAll(false);
+  }, [within, sources, seniorities, locQ, kw]);
+  // Chip/facet changes only — scrolling on every locQ/kw keystroke pulls the
+  // focused text input out of view while the user is still typing.
+  useEffect(() => {
+    if (within == null && sources.size === 0 && seniorities.size === 0) return;
+    listTopRef.current?.scrollIntoView({ block: "nearest" });
+  }, [within, sources, seniorities]);
   useEffect(() => {
     setCursor((index) => (visible.length === 0 ? -1 : index < 0 ? index : Math.min(index, visible.length - 1)));
   }, [visible.length]);
@@ -197,7 +261,7 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
       await notice.fn();
       setUndo((current) => current?.fn === notice.fn ? null : current);
     } catch (cause) {
-      const error = cause instanceof Error ? cause.message : "Could not undo this skip. Please try again.";
+      const error = cause instanceof Error ? cause.message : t("Could not undo this skip. Please try again.");
       setUndo((current) => current?.fn === notice.fn ? { ...current, busy: false, error } : current);
     } finally {
       undoRunning.current.delete(notice.fn);
@@ -205,7 +269,7 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
   };
 
   const save = (job: InboxJob) => {
-    if (isShortlisted(job.url)) return;
+    if (isShortlisted(job.url) || !canScoreInboxJob(scoreByUrl.get(job.url))) return;
     setShortlist((s) => [...s, { url: job.url, company: job.company, role: job.role }]);
   };
   const skip = (job: InboxJob) => {
@@ -215,10 +279,10 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
     const actions = createInboxSkipActions((done) => persistSkip(job.url, done), () => {
       setHidden((h) => h.filter((u) => u !== job.url));
       setUndo((current) => current?.fn === notice.fn && !current.busy ? null : current);
-      setWriteError(`Could not skip ${job.company}. Please try Skip again.`);
+      setWriteError(t("Could not skip {company}. Please try Skip again.", { company: job.company }));
     });
     const notice: UndoNotice = {
-      label: `Skipped ${job.company}`,
+      label: t("Skipped {company}", { company: job.company }),
       fn: async () => {
         await actions.undo();
         setHidden((h) => h.filter((u) => u !== job.url));
@@ -236,7 +300,7 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
     try {
       await Promise.all(urls.map((url) => persistSkip(url, false).then(() => {
         setHidden((h) => h.filter((u) => u !== url));
-      }).catch(() => setWriteError("Some jobs could not be restored. Try restore again."))));
+      }).catch(() => setWriteError(t("Some jobs could not be restored. Try restore again.")))));
     } finally {
       restoreRunning.current = false;
       setRestoring(false);
@@ -251,7 +315,7 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
     });
   const saveSelected = () => {
     const add = enriched
-      .filter((e) => selected.has(e.job.url) && !isShortlisted(e.job.url))
+      .filter((e) => selected.has(e.job.url) && !isShortlisted(e.job.url) && canScoreInboxJob(scoreByUrl.get(e.job.url)))
       .map((e) => ({ url: e.job.url, company: e.job.company, role: e.job.role }));
     if (add.length) setShortlist((s) => [...s, ...add]);
     setSelected(new Set());
@@ -279,14 +343,14 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
       (index) => {
         const url = urls[index];
         if (!alreadyHidden.has(url)) setHidden((h) => h.filter((item) => item !== url));
-        setWriteError("Could not skip every selected role.");
-        setUndo((current) => current?.fn === notice.fn ? { ...current, error: "Could not skip every selected role." } : current);
+        setWriteError(t("Could not skip every selected role."));
+        setUndo((current) => current?.fn === notice.fn ? { ...current, error: t("Could not skip every selected role.") } : current);
       },
     ).finally(() => router.refresh());
   };
   const skipSelected = () => {
     const jobs = skippableJobs(enriched.filter((e) => selected.has(e.job.url)).map((e) => e.job), scoreByUrl);
-    skipUrls(jobs, `Skipped ${jobs.length}`);
+    skipUrls(jobs, t("Skipped {n}", { n: jobs.length }));
   };
 
   const keyActions = useRef({
@@ -345,6 +409,7 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
       if (!row || inboxScoreTarget(current.scoreByUrl.get(row.job.url)).evaluated) return;
       event.preventDefault();
       if (command === "save") {
+        if (!canScoreInboxJob(current.scoreByUrl.get(row.job.url))) return;
         current.save(row.job);
         setCursor(moveCursor(index, current.visible.length, 1));
         return;
@@ -358,23 +423,124 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const scoreable = jobsReady ? shortlist.filter((item) => canScoreInboxJob(scoreByUrl.get(item.url))) : [];
+  const reviewCount = shortlist.filter((item) => scoreByUrl.get(item.url)?.needsReview).length;
   const estimate = useMemo(() => {
-    if (shortlist.length === 0) return {};
-    return estimateRunCost(jobs, "evaluate", shortlist.length, sections);
-  }, [jobs, shortlist.length, sections]);
+    if (scoreable.length === 0) return {};
+    return estimateRunCost(jobs, "evaluate", scoreable.length, sections);
+  }, [jobs, scoreable.length, sections]);
 
   const scoreShortlist = () => {
+    if (scoreable.length === 0) return;
     const batchId = `shortlist-${Date.now()}`;
-    for (const it of shortlist) {
-      startJob({ title: `Score · ${it.company}`, subtitle: it.role, kind: "evaluate", input: it.url, page: "/pipeline", batchId, evaluationSections: sections });
+    for (const it of scoreable) {
+      startJob({ title: t("Score · {company}", { company: it.company }), subtitle: it.role, kind: "evaluate", input: it.url, page: "/pipeline", batchId, evaluationSections: sections });
     }
-    setShortlist([]); // sent — the rows flip to Scoring… → badge via scoreByUrl
+    const sent = new Set(scoreable.map((item) => item.url));
+    setShortlist((items) => items.filter((item) => !sent.has(item.url)));
   };
 
   return (
     <div className={cn("mx-auto mt-4 max-w-3xl", shortlist.length > 0 && "pb-28 sm:pb-24")}>
       {writeError && <p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-400">{writeError}</p>}
       {/* Keep recovery mounted when the last Skip refreshes to an empty inbox. */}
+      <div hidden={inbox.length === 0}>
+      {/* batch header: fresh/filtered slice by default; "See all" lifts the cap */}
+      <div ref={listTopRef} className="mt-4 flex items-baseline justify-between gap-3">
+        <p className="text-sm font-medium text-foreground">
+          {anyFacet
+            ? t.n(filtered.length, "{n} match", "{n} matches")
+            : capped
+              ? (sortMode === "newest" ? t("Fresh — worth a look") : t("Best fits"))
+              : t("All roles")}
+        </p>
+        <div className="flex items-center gap-3">
+          <div role="group" aria-label={t("Sort inbox")} className="flex items-center gap-2 text-xs">
+            <button type="button" aria-pressed={sortMode === "fit"} onClick={() => { setSortMode("fit"); setDefaultSaveFailed(false); }} className={cn("inline-flex items-center hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px] max-sm:justify-center", sortMode === "fit" ? "font-medium text-foreground" : "text-faint")}>{t("Best fit")}</button>
+            <button type="button" aria-pressed={sortMode === "newest"} onClick={() => { setSortMode("newest"); setDefaultSaveFailed(false); }} className={cn("inline-flex items-center hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px] max-sm:justify-center", sortMode === "newest" ? "font-medium text-foreground" : "text-faint")}>{t("Newest")}</button>
+            <span aria-hidden="true" className="text-border">|</span>
+            <button
+              type="button"
+              disabled={sortMode === defaultSort}
+              onClick={makeSortDefault}
+              className="inline-flex items-center rounded-full border border-border px-2.5 py-0.5 text-faint hover:text-foreground disabled:border-transparent disabled:text-brand-text max-sm:min-h-[44px] max-sm:justify-center"
+            >
+              {sortMode === defaultSort ? t("✓ Default") : t("Make default")}
+            </button>
+            {defaultSaveFailed && <span role="status" className="text-red-700 dark:text-red-400">{t("Can’t save in this browser")}</span>}
+          </div>
+          {hiddenCount > 0 && (
+            <button type="button" onClick={() => void restoreHidden()} disabled={restoring} aria-busy={restoring} className="text-xs text-faint transition-colors hover:text-foreground disabled:opacity-50 max-sm:min-h-[44px]">
+              {restoring ? t("{n} hidden · restoring…", { n: hiddenCount }) : t("{n} hidden · restore", { n: hiddenCount })}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* multi-select action bar */}
+      {selected.size > 0 && (
+        <div className="mt-2 flex items-center gap-3 rounded-lg border border-brand/30 bg-brand-soft px-3 py-2 text-sm">
+          <span className="font-medium text-brand-text tabular-nums">{t("{n} selected", { n: selected.size })}</span>
+          <button type="button" onClick={saveSelected} className="rounded-md bg-brand px-2.5 py-1 text-xs font-medium text-brand-foreground max-sm:min-h-[44px]">
+            {t("Save to shortlist")}
+          </button>
+          <button type="button" onClick={skipSelected} className="rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:border-brand/40 max-sm:min-h-[44px]">
+            {t("Skip selected")}
+          </button>
+          <button type="button" onClick={() => setSelected(new Set())} className="text-xs text-muted hover:text-foreground max-sm:min-h-[44px]">
+            {t("Clear")}
+          </button>
+        </div>
+      )}
+
+      {visible.length > 0 ? (
+        <ul className="mt-3 divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface/40">
+          {visible.map((e, index) => (
+            <TriageRow
+              key={e.job.url}
+              index={index}
+              cursor={cursor === index}
+              job={e.job}
+              source={e.source}
+              age={e.age}
+              reason={e.fit?.reason ?? ""}
+              seniority={e.seniority}
+              eligibility={e.eligibility}
+              targetSeniority={targetSeniority}
+              scored={scoreByUrl.get(e.job.url)}
+              postingAge={ages[e.job.url]}
+              selected={selected.has(e.job.url)}
+              shortlisted={isShortlisted(e.job.url)}
+              onToggleSelect={() => toggleSelect(e.job.url)}
+              onSave={() => save(e.job)}
+              onSkip={() => skip(e.job)}
+            />
+          ))}
+        </ul>
+      ) : (
+        <div className="mt-3 rounded-2xl border border-dashed border-border bg-surface/30 px-6 py-10 text-center">
+          <p className="font-display text-lg">{t("No matches")}</p>
+          <p className="mx-auto mt-1 max-w-sm text-sm text-muted">{t("Loosen the filters to see more of your inbox.")}</p>
+        </div>
+      )}
+
+      {/* "See all N" — when the batch is capping a larger (optionally filtered) list */}
+      {capped && ordered.length > BATCH && (
+        <button
+          type="button"
+          onClick={() => setShowAll(true)}
+          className="mt-3 inline-flex w-full items-center justify-center gap-1 rounded-xl border border-border bg-surface/40 py-2.5 text-sm font-medium text-muted transition-colors hover:border-brand/40 hover:text-brand-text max-sm:min-h-[44px]"
+        >
+          {anyFacet ? t("See all {n} matches →", { n: ordered.length }) : t("See all {n} in inbox →", { n: ordered.length })}
+        </button>
+      )}
+
+      {/* empty-shortlist guidance (only once there's nothing saved) */}
+      {shortlist.length === 0 && (
+        <p className="mt-4 text-center text-xs text-faint">{t("Save roles worth a look, then score them together — one token spend.")}</p>
+      )}
+      </div>
+      <LinkedInPaste />
       <div hidden={inbox.length === 0}>
       <FacetChips
         within={within}
@@ -394,77 +560,7 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
         anyActive={anyFacet}
         onClear={() => { setWithin(null); setSources(new Set()); setSeniorities(new Set()); setLocQ(""); setKw(""); }}
       />
-
-      {/* batch header: fresh slice by default, or the full filtered set */}
-      <div className="mt-4 flex items-baseline justify-between gap-3">
-        <p className="text-sm font-medium text-foreground">
-          {capped ? "Fresh — worth a look" : anyFacet ? `${filtered.length} match${filtered.length === 1 ? "" : "es"}` : "All roles"}
-        </p>
-        {hiddenCount > 0 && (
-          <button type="button" onClick={() => void restoreHidden()} disabled={restoring} aria-busy={restoring} className="text-xs text-faint transition-colors hover:text-foreground disabled:opacity-50 max-sm:min-h-[44px]">
-            {hiddenCount} hidden · {restoring ? "restoring…" : "restore"}
-          </button>
-        )}
-      </div>
-      <p className="mt-1 text-xs text-faint">j and k move. s saves. x skips. Shift+X skips the checked rows.</p>
-
-      {/* multi-select action bar */}
-      {selected.size > 0 && (
-        <div className="mt-2 flex items-center gap-3 rounded-lg border border-brand/30 bg-brand-soft px-3 py-2 text-sm">
-          <span className="font-medium text-brand-text tabular-nums">{selected.size} selected</span>
-          <button type="button" onClick={saveSelected} className="rounded-md bg-brand px-2.5 py-1 text-xs font-medium text-brand-foreground max-sm:min-h-[44px]">
-            Save to shortlist
-          </button>
-          <button type="button" onClick={skipSelected} className="rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:border-brand/40 max-sm:min-h-[44px]">
-            Skip selected
-          </button>
-          <button type="button" onClick={() => setSelected(new Set())} className="text-xs text-muted hover:text-foreground max-sm:min-h-[44px]">
-            Clear
-          </button>
-        </div>
-      )}
-
-      {visible.length > 0 ? (
-        <ul className="mt-3 divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface/40">
-          {visible.map((e, index) => (
-            <TriageRow
-              key={e.job.url}
-              index={index}
-              cursor={cursor === index}
-              job={e.job}
-              source={e.source}
-              age={e.age}
-              scored={scoreByUrl.get(e.job.url)}
-              selected={selected.has(e.job.url)}
-              shortlisted={isShortlisted(e.job.url)}
-              onToggleSelect={() => toggleSelect(e.job.url)}
-              onSave={() => save(e.job)}
-              onSkip={() => skip(e.job)}
-            />
-          ))}
-        </ul>
-      ) : (
-        <div className="mt-3 rounded-2xl border border-dashed border-border bg-surface/30 px-6 py-10 text-center">
-          <p className="font-display text-lg">No matches</p>
-          <p className="mx-auto mt-1 max-w-sm text-sm text-muted">Loosen the filters to see more of your inbox.</p>
-        </div>
-      )}
-
-      {/* "See all N" — only when the fresh batch is capping a larger list */}
-      {capped && ordered.length > BATCH && (
-        <button
-          type="button"
-          onClick={() => setShowAll(true)}
-          className="mt-3 inline-flex w-full items-center justify-center gap-1 rounded-xl border border-border bg-surface/40 py-2.5 text-sm font-medium text-muted transition-colors hover:border-brand/40 hover:text-brand-text max-sm:min-h-[44px]"
-        >
-          See all {ordered.length} in inbox →
-        </button>
-      )}
-
-      {/* empty-shortlist guidance (only once there's nothing saved) */}
-      {shortlist.length === 0 && (
-        <p className="mt-4 text-center text-xs text-faint">Save roles worth a look, then score them together — one token spend.</p>
-      )}
+      <p className="mt-3 text-xs text-faint">{t("j and k move. s saves. x skips. Shift+X skips the checked rows.")}</p>
       </div>
 
       {/* undo toast (sits above the tray) */}
@@ -476,7 +572,7 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
               {undo.error && <p role="alert" className="text-red-700 dark:text-red-400">{undo.error}</p>}
             </div>
             <button type="button" onClick={() => void handleUndo(undo)} disabled={undo.busy} aria-busy={Boolean(undo.busy)} className="inline-flex shrink-0 items-center gap-1 font-medium text-brand-text disabled:opacity-50 max-sm:min-h-[44px]">
-              <Undo2 className="size-3.5" /> {undo.busy ? "Undoing…" : undo.error ? "Retry undo" : "Undo"}
+              <Undo2 className="size-3.5" /> {undo.busy ? t("Undoing…") : undo.error ? t("Retry undo") : t("Undo")}
             </button>
           </div>
         </div>
@@ -484,6 +580,8 @@ export function InboxTriage({ inbox }: { inbox: InboxJob[] }) {
 
       <ShortlistTray
         items={shortlist}
+        scoreCount={scoreable.length}
+        reviewCount={reviewCount}
         sections={sections}
         onSectionsChange={setSections}
         estimate={estimate}

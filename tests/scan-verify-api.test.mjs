@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { verifyOffers } from '../scan.mjs';
+import { playwrightInstallHint } from '../lib/playwright-install-hint.mjs';
 
 const offer = (url, extra = {}) => ({ company: 'Example', title: 'Platform Engineer', url, ...extra });
 const active = { result: 'active', code: 'greenhouse_api_ok', reason: 'Posting is live' };
@@ -217,16 +218,19 @@ await test('real API throttling errors, server errors, and network failures reac
 });
 
 await test('browser import and launch failures remain actionable; page failures close the browser', async () => {
+  // The advice follows the host (NixOS gets the dev shell, not the install
+  // command); tests/playwright-install-hint.test.mjs covers both forms.
+  const hint = playwrightInstallHint().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const items = [offer('https://example.com/jobs/one')];
   const checkApi = async () => null;
   await assert.rejects(verifyOffers(items, {}, {
     checkApi,
     loadPlaywright: async () => { throw new Error('package missing'); },
-  }), /--verify requires Playwright with Chromium.*npx playwright install chromium.*package missing/);
+  }), new RegExp(`--verify requires Playwright with Chromium \\(${hint}\\): package missing`));
   await assert.rejects(verifyOffers(items, {}, {
     checkApi,
     loadPlaywright: async () => ({ chromium: { launch: async () => { throw new Error('executable missing'); } } }),
-  }), /--verify could not launch Chromium.*npx playwright install chromium.*executable missing/);
+  }), new RegExp(`--verify could not launch Chromium \\(${hint}, or re-run without --verify\\): executable missing`));
   const harness = browserHarness({}, { pageError: new Error('page creation failed') });
   await assert.rejects(verifyOffers(items, {}, { checkApi, loadPlaywright: harness.loadPlaywright }), /page creation failed/);
   assert.equal(harness.state.closes, 1, 'a launched browser must close if page initialization fails');
@@ -238,11 +242,35 @@ await test('headed fallback stays lazy and cleans up both browsers after a chall
   const result = await verifyOffers([item], { headedFallback: true }, {
     checkApi: async () => null,
     loadPlaywright: harness.loadPlaywright,
+    // The robots.txt gate (#5776) is on by default; answer it here so the test
+    // never reaches the network.
+    robotsGate: async () => ({ allowed: true, code: 'robots_allowed', reason: 'permits /jobs/challenge for career-ops' }),
   });
   assert.deepEqual(result.verified, [item]);
   assert.deepEqual(harness.state.launches, [true, false]);
   assert.deepEqual(harness.state.navigations.map(({ headless }) => headless), [true, false]);
   assert.equal(harness.state.closes, 2);
+});
+
+await test('a robots.txt that does not permit the path skips the headed retry and keeps the offer', async () => {
+  const item = offer('https://example.com/jobs/challenge');
+  const harness = browserHarness({ [item.url]: (headless) => headless ? { status: 403 } : {} });
+  const gated = [];
+  const result = await verifyOffers([item], { headedFallback: true }, {
+    checkApi: async () => null,
+    loadPlaywright: harness.loadPlaywright,
+    robotsGate: async (url) => {
+      gated.push(url);
+      return { allowed: false, code: 'robots_disallowed', reason: 'disallows /jobs/challenge for career-ops' };
+    },
+  });
+  assert.deepEqual(gated, [item.url], 'the gate is asked once, for the challenged URL');
+  assert.deepEqual(harness.state.launches, [true], 'the headed browser never launches');
+  assert.deepEqual(harness.state.navigations.map(({ headless }) => headless), [true]);
+  assert.deepEqual(result.verified, [item], 'a skipped retry keeps the offer, it never expires it');
+  assert.deepEqual(result.expired, []);
+  assert.equal(result.verificationStatusByOffer.get(item), 'uncertain');
+  assert.equal(harness.state.closes, 1);
 });
 
 await test('API HTTP-gone rediscovery verifies the new URL and still throttles the next browser offer', async () => {

@@ -207,9 +207,19 @@ function facetCoverage(facet) {
  *
  * Exported for the test suite, which pins the DSG numbers.
  */
-export function trueTotalFromFacets(facets) {
+export function trueTotalFromFacets(facets, { exclude = [] } = {}) {
+  const skip = new Set(exclude);
   let best = null;
   for (const facet of Array.isArray(facets) ? facets : []) {
+    // Workday counts facets disjunctively: each facet's values are counted
+    // with every OTHER applied filter but not its own, so a multi-select UI can
+    // show the alternatives (Algolia "disjunctive faceting"; Elasticsearch
+    // `post_filter`). An applied facet's counts therefore describe the board
+    // WITHOUT that filter, not this slice. Nvidia, 2026-11-07: slice
+    // jobFamilyGroup=X & workerSubType=Regular reported total 1594 while its
+    // own jobFamilyGroup facet summed to 2308 (the whole Regular board), which
+    // read as an offset clamp on a slice that was already complete.
+    if (skip.has(facet?.facetParameter)) continue;
     const coverage = facetCoverage(facet);
     if (coverage === null) continue;
     if (best === null || coverage > best) best = coverage;
@@ -309,7 +319,10 @@ export function chooseSplitFacet(facets, { exclude = [], locationHints } = {}) {
       .filter(({ values }) => values.length > 0);
     if (locationCandidates.length > 0) {
       locationCandidates.sort((a, b) => b.values.length - a.values.length);
-      return locationCandidates[0];
+      // locationScoped: the slices deliberately cover only the configured
+      // locations, so postings outside them are out of scope by config, not
+      // unread. The split's coverage check must not count them as missing.
+      return { ...locationCandidates[0], locationScoped: true };
     }
   }
 
@@ -349,8 +362,11 @@ const CXS_RE = /^https:\/\/([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com\/wday\/cxs\/
 // threw "cannot derive CXS endpoint".
 const SITE_RE = /^https:\/\/([\w-]+)\.myworkdaysite\.com\/recruiting\/([\w-]+)\/([^/?#]+)/;
 
-function makeEndpoint(origin, tenant, site) {
+function makeEndpoint(origin, tenant, site, instance) {
   return {
+    // The board's id in the employer registry, `<tenant>/<wdN>/<site>`: what a
+    // posting's listingIdentity names as its board.
+    boardSlug: `${tenant}/${instance}/${site}`,
     api: `${origin}/wday/cxs/${tenant}/${site}/jobs`,
     // externalPath is relative to the site, not the host root — without the
     // site segment the URL 404s.
@@ -367,9 +383,10 @@ function makeEndpoint(origin, tenant, site) {
 // myworkdaysite's public posting path is /recruiting/{tenant}/{site}{externalPath},
 // unlike myworkdayjobs' /{site}{externalPath} — so jobBase differs even though
 // the CXS shape is identical.
-function makeSiteEndpoint(host, tenant, site) {
+function makeSiteEndpoint(host, tenant, site, instance) {
   const origin = `https://${host}`;
   return {
+    boardSlug: `${tenant}/${instance}/${site}`,
     api: `${origin}/wday/cxs/${tenant}/${site}/jobs`,
     jobBase: `${origin}/recruiting/${tenant}/${site}`,
     cxsBase: `${origin}/wday/cxs/${tenant}/${site}`,
@@ -392,17 +409,17 @@ function resolveEndpoint(entry) {
     const cxs = url.match(CXS_RE);
     if (cxs) {
       const [, host, instance, tenant, site] = cxs;
-      return makeEndpoint(`https://${host}.${instance}.myworkdayjobs.com`, tenant, site);
+      return makeEndpoint(`https://${host}.${instance}.myworkdayjobs.com`, tenant, site, instance);
     }
     const siteMatch = url.match(SITE_RE);
     if (siteMatch) {
       const [, instance, tenant, siteName] = siteMatch;
-      return makeSiteEndpoint(`${instance}.myworkdaysite.com`, tenant, siteName);
+      return makeSiteEndpoint(`${instance}.myworkdaysite.com`, tenant, siteName, instance);
     }
     const m = url.match(CAREERS_RE);
     if (!m) continue;
     const [, tenant, instance, site] = m;
-    return makeEndpoint(`https://${tenant}.${instance}.myworkdayjobs.com`, tenant, site);
+    return makeEndpoint(`https://${tenant}.${instance}.myworkdayjobs.com`, tenant, site, instance);
   }
   return null;
 }
@@ -457,6 +474,26 @@ function reqTokenFromPath(externalPath) {
   return validReqToken(externalPath.split('/').filter(Boolean).pop() || '') || undefined;
 }
 
+// The posting's own id within its site: the requisition token of the last path
+// segment, taken by the rule requisitionId uses (after the FIRST underscore) but
+// WITH its "-N" suffix, then ":" and the place segment of the path, as the path
+// writes it: `/job/<place>/<title>_<token>` -> `<token>:<place>`. One requisition
+// open in two places is two postings, as a candidate sees them; two postings of
+// one site that still share an id are the collector's to quarantine, not to pick
+// between. A path that is not `/job/<place>/<segment>`, or a segment with no
+// valid token, gives no identity.
+export function workdayPostingId(externalPath) {
+  if (typeof externalPath !== 'string') return undefined;
+  const parts = externalPath.split('/').filter(Boolean);
+  if (parts.length !== 3 || parts[0] !== 'job' || !parts[1]) return undefined;
+  const segment = parts[2];
+  const underscoreIdx = segment.indexOf('_');
+  if (underscoreIdx === -1) return undefined;
+  const token = segment.slice(underscoreIdx + 1);
+  if (token.length < 3 || !REQ_TOKEN_CHARS_RE.test(token) || !REQ_SHAPE_RE.test(token)) return undefined;
+  return `${token}:${parts[1]}`;
+}
+
 // bulletFields is deliberately NOT consulted. It is tenant-configurable free text
 // (location, job family, req number, …) with no guaranteed slot, so it cannot
 // identify a req on its own — and as corroboration it added nothing the anchored
@@ -472,6 +509,15 @@ function parsePostedOn(label) {
   const m = label.match(/posted\s+(\d+)(\+?)\s*day/i);
   if (!m || m[2] === '+') return undefined; // "30+ Days Ago" — unbounded, no usable date
   return Date.now() - Number(m[1]) * 86_400_000;
+}
+
+// "Posted 30+ Days Ago" gives no date, but it does give a floor on the age.
+// The scan filters use it to drop a posting that is provably older than their
+// window, while postedAt stays undefined so no made-up date reaches
+// scan-history (#7514).
+function minAgeFromPostedOn(label) {
+  const m = String(label || '').match(/posted\s+(\d+)\+\s*day/i);
+  return m ? Number(m[1]) : undefined;
 }
 
 // Workday URL path encodes location as /job/{Location-Slug}/{title-slug}.
@@ -717,8 +763,8 @@ export function locationsFromDetail(detail) {
  *
  * A second direction applies to the "Posted 30+ Days Ago" bucket.
  * `parsePostedOn` returns `undefined` for that label, so without enrichment the
- * posting carries no `postedAt` and passes any age-based filter
- * ("don't penalize missing data"). Once `startDate` provides the real date, the
+ * posting carries no `postedAt`, only `minAgeDays: 30`, and passes any window
+ * of 30 days or more ("don't penalize missing data"). Once `startDate` provides the real date, the
  * posting is accurately dated and a `max_posting_age_days: 30` window can now
  * legitimately exclude it. The "undated passes" rule is a fallback for
  * ignorance, not a policy of inclusion; once the real date is in hand the filter
@@ -766,6 +812,13 @@ export function postedAtFromDetail(detail) {
   return Number.isFinite(ms) ? ms : undefined;
 }
 
+/** `{ listingIdentity }` for a posting with a site and a valid posting id, else nothing. */
+function listingIdentityOf(ep, externalPath) {
+  const postingId = workdayPostingId(externalPath);
+  if (!ep?.boardSlug || !postingId) return {};
+  return { listingIdentity: { ats_provider: 'workday', board_slug: ep.boardSlug, posting_id: postingId } };
+}
+
 export function parseWorkdayResponse(json, entry) {
   const ep = resolveEndpoint(entry);
   const jobBase = ep?.jobBase || '';
@@ -774,6 +827,7 @@ export function parseWorkdayResponse(json, entry) {
   for (const j of postings) {
     if (j == null) continue;
     if (!j.externalPath || !String(j.title || '').trim()) continue;
+    const minAgeDays = minAgeFromPostedOn(j.postedOn);
     jobs.push({
       title: j.title || '',
       url: jobBase + j.externalPath,
@@ -789,8 +843,10 @@ export function parseWorkdayResponse(json, entry) {
       // (the "-1"/"-2" suffix stripped above), so it cannot be the per-posting key
       // externalId promises (CodeRabbit, #4297).
       requisitionId: reqFromWorkday(j),
+      ...(listingIdentityOf(ep, j.externalPath)),
       location: withFullyRemote(j.locationsText || locationFromPath(j.externalPath), j.remoteType),
       postedAt: parsePostedOn(j.postedOn),
+      ...(minAgeDays !== undefined && { minAgeDays }),
     });
   }
   return jobs;
@@ -866,10 +922,10 @@ export default {
      * ceiling while the facet counts — which are not clamped — describe a
      * bigger board. A probe (ctx.maxPages) never splits: it asked for one page.
      */
-    const isClamped = (total, facets) => {
+    const isClamped = (total, facets, appliedFacets = {}) => {
       if (ctxCap !== Infinity) return false;
       if (total === null || total > WORKDAY_OFFSET_CEILING) return false;
-      const trueTotal = trueTotalFromFacets(facets);
+      const trueTotal = trueTotalFromFacets(facets, { exclude: Object.keys(appliedFacets || {}) });
       return trueTotal !== null && trueTotal > WORKDAY_OFFSET_CEILING;
     };
 
@@ -922,7 +978,7 @@ export default {
       // is real and distinct, and it is the coverage floor the split builds on.
       // Only the pages *past* the ceiling are duplicates, and `total` being
       // clamped to the ceiling already stops pagination there.
-      const clamped = stopReason === STOP_REASON.COMPLETE && isClamped(total, facets);
+      const clamped = stopReason === STOP_REASON.COMPLETE && isClamped(total, facets, appliedFacets);
 
       // Sequential, not concurrent (mirrors providers/4dayweek.mjs, thehub.mjs,
       // arbeitnow.mjs, jibeapply.mjs) — a single tenant's API has no reason to
@@ -930,6 +986,9 @@ export default {
       // cleanly with whatever pages were already gathered instead of
       // discarding them (Promise.all would fail the whole batch on one error).
       let page = 1;
+      // Raw row count of the last page read (before parsing drops rows): a
+      // short page is the board's natural end, so it can never be a cap stop.
+      let lastRawCount = firstPostings.length;
       if (stopReason === STOP_REASON.COMPLETE) {
         for (; page < pagesToFetch; page++) {
           if (pagesSpent >= pageBudget) { budgetExhausted = true; break; }
@@ -950,13 +1009,14 @@ export default {
           }
           const pageJobs = parseWorkdayResponse(json, entry);
           jobs.push(...pageJobs);
-          if (total === null) {
-            const postings = Array.isArray(json?.jobPostings) ? json.jobPostings : [];
-            if (postings.length < PAGE_SIZE) break; // short page → last page reached
-          }
+          lastRawCount = Array.isArray(json?.jobPostings) ? json.jobPostings.length : 0;
+          if (total === null && lastRawCount < PAGE_SIZE) break; // short page → last page reached
           if (pageIsPastWindow(pageJobs, sinceMs)) { stopReason = STOP_REASON.EARLY_STOP; break; }
         }
-        if (stopReason === STOP_REASON.COMPLETE && page === pagesToFetch && pagesToFetch === maxPages) {
+        // A cap stop needs a full last page and the entry's own cap, not a
+        // probe's ctx.maxPages (verify-portals/discover-ats probe with 1).
+        if (stopReason === STOP_REASON.COMPLETE && page === pagesToFetch && pagesToFetch === maxPages
+          && lastRawCount >= PAGE_SIZE && ctxCap === Infinity) {
           stopReason = STOP_REASON.CAP;
         }
       }
@@ -1060,11 +1120,17 @@ export default {
         // badly under-covering facet is itself the minimum, and leaving it in
         // would inflate the bar to exactly the gap it should be judged against.
         const chosenCoverage = facet.values.reduce((sum, v) => sum + v.count, 0);
-        const trueTotal = trueTotalFromFacets(result.facets);
-        if (trueTotal !== null) {
+        const trueTotal = trueTotalFromFacets(result.facets, { exclude: Object.keys(applied) });
+        // A location-scoped split covers less than the board on purpose (Citi:
+        // the US slice is 1,461 of ~4,200 worldwide postings). Judging it
+        // against the whole board flagged every such tenant "still incomplete"
+        // although every in-scope posting was read. Each slice's own clamp is
+        // still checked recursively below, so a truly short slice is caught.
+        if (trueTotal !== null && !facet.locationScoped) {
           const others = [];
           for (const f of Array.isArray(result.facets) ? result.facets : []) {
             if (f?.facetParameter === facet.facetParameter) continue;
+            if (Object.prototype.hasOwnProperty.call(applied, f?.facetParameter)) continue; // disjunctive counts, see trueTotalFromFacets
             const coverage = facetCoverage(f);
             if (coverage !== null) others.push(coverage);
           }
@@ -1264,6 +1330,16 @@ export default {
         // clamp takes the facet-split path above instead of this warning.
         const suspectTag = total !== null && total === maxPages * PAGE_SIZE ? ' (total may be Workday-capped, not real)' : '';
         console.error(`⚠️  workday: ${entry.name} truncated at ${maxPages} pages (${jobsSummary})${suspectTag}`);
+      }
+      // Canonical partial-read signal for scan.mjs (lib/board-truncation.mjs).
+      // workdayTruncated is left alone: scan-ats-full.mjs reads its values to
+      // decide retries, and a page cap is neither of them. CAP already excludes
+      // probes and short last pages (runQuery). A reported total of exactly
+      // max_pages x PAGE_SIZE is NOT proof of completion: it is the value
+      // Workday's server clamp reports (suspectTag above), so it stays marked,
+      // matching the warning.
+      if (ctxCap === Infinity) {
+        /** @type {any} */ (jobs).truncated = { reason: 'page-cap', fetched: jobs.length, ...(total !== null ? { total } : {}) };
       }
     }
     // 'no-date-skip' hits many tenants in a full-directory scan (a company

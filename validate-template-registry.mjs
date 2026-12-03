@@ -1,0 +1,62 @@
+#!/usr/bin/env node
+// @ts-check
+// validate-template-registry.mjs — deterministic shape gate for the template
+// pack registry (templates-registry/<id>.json, one file per pack). Run locally
+// and by the template-registry-validate CI. Shape and uniqueness only: no
+// network, and no pack content is read.
+
+import { existsSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadRegistry, loadRegistryFiles, validateRegistryEntry } from './lib/templates-registry.mjs';
+import { isMainModule } from './lib/is-main-module.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
+
+const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
+const DEFAULT_ROOT = path.dirname(fileURLToPath(import.meta.url));
+
+/** @returns {string[]} problems (empty = valid) */
+export function validateRegistry(root) {
+  const problems = [];
+  // Per-pack-file invariants: every file parses to an object, and the filename
+  // equals the entry's id. The filename IS the conflict-free uniqueness
+  // guarantee: two packs cannot claim one id without touching the same file.
+  for (const { file, entry } of loadRegistryFiles(root)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) { problems.push(`${file}: not a JSON object`); continue; }
+    if (entry.id && `${entry.id}.json` !== file) problems.push(`${file}: filename must equal "<id>.json" (id is "${entry.id}")`);
+  }
+  const names = new Set();
+  const ids = new Set();
+  for (const e of loadRegistry(root).packs) {
+    for (const er of validateRegistryEntry(e, { idRe: ID_RE })) problems.push(`${e.name || e.id || '?'}: ${er}`);
+    if (e.name && names.has(e.name)) problems.push(`duplicate name: ${e.name}`);
+    if (e.id && ids.has(e.id)) problems.push(`duplicate id: ${e.id}`);
+    names.add(e.name);
+    ids.add(e.id);
+  }
+  return problems;
+}
+
+if (isMainModule(import.meta.url)) {
+  const argv = process.argv.slice(2);
+  const usage = [
+    'Usage: node validate-template-registry.mjs [--root <dir>]',
+    '',
+    'Shape gate for templates-registry/<id>.json. Exits 0 when every entry is valid,',
+    '1 with one line per problem otherwise. No network; no pack content is read.',
+  ].join('\n');
+  const fail = (msg) => { process.stderr.write(`${usage}\n${msg}\n`); process.exit(2); };
+  validateFlags(argv, ['--root', '--help', '-h'], usage, { valueFlags: ['--root'], requireOperand: true, usageExitCode: 2 });
+  const rootArg = flagValue(argv, '--root');
+  const rootFlags = argv.filter((a) => a === '--root' || a.startsWith('--root='));
+  if (rootFlags.length > 1) fail('--root given more than once');
+  const operandAt = argv.indexOf('--root') + 1;
+  if (argv.some((a, i) => !a.startsWith('-') && !(i === operandAt && operandAt > 0))) fail('unexpected argument');
+  if (hasFlag(argv, '--root') && !rootArg?.trim()) fail('--root needs a directory');
+  const root = rootArg ? path.resolve(rootArg) : DEFAULT_ROOT;
+  if (!existsSync(root) || !statSync(root).isDirectory()) fail(`--root ${root} is not a directory`);
+  const problems = validateRegistry(root);
+  if (problems.length) { for (const p of problems) console.error(`✗ ${p}`); process.exit(1); }
+  console.log('✓ template registry is valid');
+  process.exit(0);
+}

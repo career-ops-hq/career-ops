@@ -19,7 +19,7 @@
 // not just inferred from field naming.
 
 import { htmlToText as sharedHtmlToText } from './_html-to-text.mjs';
-import { countryNameFromIso } from './_country.mjs';
+import { countryNameFromIso, hasWholeWord as containsWholeWord } from './_country.mjs';
 
 const GEM_API_URL = 'https://jobs.gem.com/api/public/graphql/batch';
 const ALLOWED_GEM_HOSTS = new Set(['jobs.gem.com', 'api.gem.com']);
@@ -172,10 +172,7 @@ const GEM_POSTING_PATH_RE = /^\/[^/?#]+\/[^/?#]+\/?$/;
  * @param {string} text
  * @param {string} word
  */
-function containsWholeWord(text, word) {
-  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu').test(text);
-}
+
 
 /**
  * Location name plus the country behind `isoCountry` when the name doesn't
