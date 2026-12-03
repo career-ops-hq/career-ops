@@ -1,23 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { listTree } from "../../../lib/walk-tree.mjs";
 import { applyRichParts } from "../../src/lib/i18n/rich-core.mjs";
 import { makeT } from "../../src/lib/i18n/core.mjs";
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SRC = join(WEB, "src");
-
-function walk(dir, out = []) {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) walk(full, out);
-    else if (/\.(ts|tsx)$/.test(entry.name)) out.push(full);
-  }
-  return out;
-}
 
 function renderText(text, parts) {
   return applyRichParts(text, parts).join("");
@@ -79,7 +71,11 @@ test("no rich() key in web/src uses self-closing tags or {slot} inside a paired 
   const pairedTag = /<(\w+)>([\s\S]*?)<\/\1>/g;
 
   const errors = [];
-  for (const file of walk(SRC)) {
+  const files = listTree(SRC, {
+    match: /\.(ts|tsx)$/,
+    skip: (entry) => entry.isDirectory() && (entry.name === "node_modules" || entry.name === ".next"),
+  });
+  for (const file of files) {
     const src = readFileSync(file, "utf8");
     for (const m of src.matchAll(richT)) {
       const key = m[1];
