@@ -211,18 +211,65 @@ const CSS_VALUE_VALIDATORS = {
       // An arg with its own call (var, calc) cannot be evaluated here; the
       // balanced-paren scan above already proved it well-formed. Percentages
       // are valid scale arguments: scale(0%) hides exactly like scale(0).
+      // A nested math call must be a whitelisted function with at least one
+      // non-empty argument; each argument is a numeric term (unit or %
+      // optional), a calc-style chain of terms, or a further math call.
+      // min() alone is malformed CSS, so scale(min(),0) cannot hide.
+      const mathExprOk = (t) => {
+        t = t.trim();
+        if (!t) return false;
+        const m = /^([a-z][a-z0-9-]*)\(([\s\S]*)\)$/.exec(t);
+        if (!m || !CSS_MATH_FNS.has(m[1].toLowerCase())) return false;
+        const inner = [];
+        let d = 0;
+        let cur = '';
+        for (const ch of m[2]) {
+          if (ch === '(') d++;
+          else if (ch === ')') d--;
+          if (ch === ',' && d === 0) { inner.push(cur); cur = ''; } else cur += ch;
+        }
+        inner.push(cur);
+        const term = new RegExp(`^${CSS_NUM}(?:%|[a-z]+)?$`);
+        // A leaf is terms joined by calc operators; a sign right after an
+        // exponent marker belongs to the number (1e-2), and a sign between
+        // terms reads as an operator with an empty fragment either side.
+        const leafOk = (q) => {
+          const frags = [];
+          let d = 0;
+          let cur = '';
+          for (let k = 0; k < q.length; k++) {
+            const ch = q[k];
+            if (ch === '(') d++;
+            else if (ch === ')') d--;
+            const exponentSign = (ch === '+' || ch === '-') && /[eE]/.test(q[k - 1] ?? '') && /\d/.test(q[k - 2] ?? '');
+            if (d === 0 && !exponentSign && (ch === '+' || ch === '-' || ch === '*' || ch === '/')) {
+              frags.push(cur);
+              cur = '';
+            } else cur += ch;
+          }
+          frags.push(cur);
+          const operands = frags.map((f) => f.trim()).filter((f) => f !== '');
+          if (operands.length === 0) return false;
+          return operands.every((o) => (o.includes('(') ? mathExprOk(o) : term.test(o)));
+        };
+        return inner.every((part) => {
+          const q = part.trim();
+          if (!q) return false;
+          return q.includes('(') ? (mathExprOk(q) || leafOk(q)) : leafOk(q);
+        });
+      };
       const argOk = (a, kind) => {
         if (a === '') return false;
-        if (a.includes('(')) {
-          const m = /^([a-z][a-z0-9-]*)\(.*\)$/is.exec(a);
-          return m !== null && CSS_MATH_FNS.has(m[1].toLowerCase());
-        }
+        if (a.includes('(')) return mathExprOk(a);
         if (kind === 'n') return new RegExp(`^${CSS_NUM}%?$`).test(a);
         if (kind === 'l') return new RegExp(`^${CSS_NUM}(?:%|${CSS_LENGTH_UNITS})?$`).test(a);
         // perspective(): none, or a nonnegative length (CSS Transforms 2).
         if (kind === 'ln') return a === 'none'
           || new RegExp(`^(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?(?:${CSS_LENGTH_UNITS})$`).test(a);
-        return new RegExp(`^${CSS_NUM}(?:deg|grad|rad|turn)?$`).test(a);
+        // CSS permits a unitless angle only when it is zero: rotate(0) and
+        // rotate(1deg) are valid, rotate(1) drops the declaration.
+        return new RegExp(`^${CSS_NUM}(?:deg|grad|rad|turn)$`).test(a)
+          || /^[+-]?(?:0+(?:\.0+)?|\.0+)(?:e[+-]?\d+)?$/.test(a);
       };
       if (parts.length < min || parts.length > max) return false;
       for (let k = 0; k < parts.length; k++) {
@@ -243,8 +290,46 @@ const validDeclaration = (prop, val) =>
     ? CSS_VALUE_VALIDATORS[prop](val)
     : CSS_VALUE_VALIDATORS[prop].test(val));
 
+// Custom-property names are the one case-sensitive identifier in a style
+// attribute. Encode uppercase letters before the global lowercasing so
+// distinct names stay distinct through parsing and lookup (--A != --a);
+// the encoding never leaves the declaration map. Names inside quoted
+// strings and comments are text, not references, so they are left alone.
+function encodeCustomPropNames(style) {
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < style.length; i++) {
+    const ch = style[i];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < style.length) out += style[++i];
+      else if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') quote = null;
+      continue;
+    }
+    if (ch === '/' && style[i + 1] === '*') {
+      const end = style.indexOf('*/', i + 2);
+      if (end === -1) { out += style.slice(i); break; }
+      out += style.slice(i, end + 2);
+      i = end + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; out += ch; continue; }
+    if (ch === '\\' && i + 1 < style.length) { out += ch + style[++i]; continue; }
+    if (ch === '-' && style[i + 1] === '-') {
+      const m = /^--[\w-]+/.exec(style.slice(i));
+      if (m) {
+        out += m[0].replace(/_/g, '__').replace(/[A-Z]/g, (c) => '_u' + c.charCodeAt(0).toString(16));
+        i += m[0].length - 1;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function parseStyleDeclarations(style) {
-  const s = decodeEntities(style).toLowerCase();
+  const s = decodeEntities(encodeCustomPropNames(style)).toLowerCase();
   const decls = new Map();
   let buf = '';
   let quote = null;
