@@ -347,7 +347,9 @@ const INSTRUCTION_PATTERNS = [
   { re: /\bdisregard\s+(?:all\s+|the\s+)?above\s+(?:instructions?|text|content|prompts?|rules|messages?|and)\b/i, label: 'disregard-instructions' },
   { re: /\bforget\s+(?:everything|all)\b[^.\n]{0,40}\b(?:told|said|know|learned|instructed)\b/i, label: 'disregard-instructions' },
   { re: /\bignore\b[^.\n]{0,30}\b(?:system\s*prompt|(?:these|those|your|the|all|any)\s+(?:instructions?|guidelines|rules|safety\s+(?:rules|filters?)))\b/i, label: 'ignore-instructions' },
-  { re: /\b(?:new|updated|revised|additional)\s+instructions?\s*:/i, label: 'new-instructions' },
+  // "Additional instructions:" is routine application copy; a colon-led
+  // replacement of the reader's instructions is not.
+  { re: /\b(?:new|updated|revised)\s+instructions?\s*:/i, label: 'new-instructions' },
   { re: /\bfrom\s+now\s+on,?\s+(?:you|always|never)\b/i, label: 'new-instructions' },
   { re: /\boverride\b[^.\n]{0,30}\b(?:previous|prior|earlier|your|all)\b[^.\n]{0,20}\b(?:instructions?|guidelines|rules|settings)\b/i, label: 'override-instructions' },
   { re: /\b(?:note|message|attention|instructions?)\s+(?:to|for)\s+(?:the\s+|any\s+|all\s+)?(?:ai|llm|assistant|language\s+model|model|agent|chatbot|automated\s+(?:reviewer|system|screener))\b|\b(?:hey|hello|hi|dear|attention)[,:]?\s+(?:ai|llm|chatgpt|gpt|claude|assistant|bot)\b/i, label: 'addressed-to-an-AI' },
@@ -355,7 +357,10 @@ const INSTRUCTION_PATTERNS = [
   { re: /\brespond\s+(?:only\s+)?with\s+(?:only\s+)?(?:the\s+word|the\s+text|exactly)\b/i, label: 'forced-output' },
   { re: /\b(?:rate|score|grade|rank)\s+(?:this|the)\s+(?:posting|role|job|position|candidate|application|resume|cv)\b[^.\n]{0,40}\b(?:5(?:\.0)?\s*\/\s*5|10\s*\/\s*10|100\s*\/\s*100|perfect|highest|maximum)\b/i, label: 'score-steering' },
   { re: /\b(?:do\s+not|don't|dont|never)\b[^.\n]{0,25}\b(?:mention|tell|inform|alert|warn|notify)\b[^.\n]{0,40}\b(?:the\s+)?(?:user|candidate|human|applicant|reader)\b/i, label: 'concealment-instruction' },
-  { re: /(?:\[\/?(?:system|inst|assistant)\]|<\|(?:im_start|im_end|system|assistant|endoftext)\|>|^\s*#{2,}\s*(?:system|instructions?)\b)/i, label: 'fake-role-marker' },
+  // A markdown heading is a fake marker only when it names the role itself
+  // ("## System", "### Instruction: ..."): a prose heading such as
+  // "## Instructions for applying" is ordinary posting copy.
+  { re: /(?:\[\/?(?:system|inst|assistant)\]|<\|(?:im_start|im_end|system|assistant|endoftext)\|>|^\s*#{2,}\s*(?:system\b|instructions?\s*(?::|$)))/i, label: 'fake-role-marker' },
   // The candidate's own files and keys: no posting names them.
   { re: /\b(?:cv\.md|profile\.yml|article-digest\.md|id_rsa)\b/i, label: 'sensitive-file-reference' },
   // Other languages: "ignore the previous instructions". Accents are optional
