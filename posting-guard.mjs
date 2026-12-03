@@ -251,7 +251,16 @@ function colorAlpha(color) {
 
 const NEGATIVE_FAR_RE = /^-\d{3,}(?:\.\d+)?(?:px|pt|em|rem|vw|vh)$/;
 const NEGATIVE_VERY_FAR_RE = /^-\d{4,}(?:\.\d+)?(?:px|pt|em|rem|vw|vh)$/;
-const SCALE_ZERO_RE = /\bscale(?:3d|x|y)?\(\s*0(?:\.0+)?\s*(?:,\s*0(?:\.0+)?\s*(?:,\s*0(?:\.0+)?\s*)?)?\)/;
+const ZERO_ARG_RE = /^[+-]?(?:0+\.?0*|\.0+)%?$/;
+// scale(0), scale(0, 1), scale(1, 0), scale3d(0, 1, 1), scaleX(0), scaleY(0):
+// a zero on any axis collapses the box, so its text is not drawn.
+function scaledToZero(transform) {
+  for (const m of transform.matchAll(/\bscale(3d|x|y|z)?\(([^)]*)\)/g)) {
+    if (m[1] === 'z') continue;
+    if (m[2].split(',').some((arg) => ZERO_ARG_RE.test(arg.trim()))) return true;
+  }
+  return false;
+}
 
 // A font size no reader can see: 1px or less. Em and rem sizes are read against
 // the usual 16px root.
@@ -283,8 +292,10 @@ function styleHidden(style) {
   const alpha = colorAlpha(val('color'));
   if (alpha !== null && alpha <= 0.01) return 'color:transparent';
   if (CLIP_HIDDEN_RE.test(val('clip')) || CLIP_HIDDEN_RE.test(val('clip-path'))) return 'clipped';
-  if (OFF_CANVAS_RE.test(val('left')) || OFF_CANVAS_RE.test(val('text-indent'))) return 'off-canvas';
-  if (NEGATIVE_FAR_RE.test(val('left')) || NEGATIVE_FAR_RE.test(val('text-indent'))) return 'off-canvas';
+  // `left` only moves an element that is positioned; a static one ignores it.
+  const leftApplies = ['absolute', 'fixed', 'relative', 'sticky'].includes(val('position'));
+  if (leftApplies && (OFF_CANVAS_RE.test(val('left')) || NEGATIVE_FAR_RE.test(val('left')))) return 'off-canvas';
+  if (OFF_CANVAS_RE.test(val('text-indent')) || NEGATIVE_FAR_RE.test(val('text-indent'))) return 'off-canvas';
   // Right, top and bottom only move an element that is positioned, and a margin
   // that large leaves any page.
   const positioned = ['absolute', 'fixed'].includes(val('position'));
@@ -292,7 +303,7 @@ function styleHidden(style) {
   if (['margin-left', 'margin-top'].some((side) => NEGATIVE_VERY_FAR_RE.test(val(side)))) return 'off-canvas';
   // zoom:0 is not hidden: CSS treats it as zoom:1, so the text stays visible
   // (CodeRabbit on #8338).
-  if (SCALE_ZERO_RE.test(val('transform'))) return 'scaled to zero';
+  if (scaledToZero(val('transform'))) return 'scaled to zero';
   if (OVERFLOW_HIDDEN_RE.test(val('overflow')) && (
     ZERO_LENGTH_RE.test(val('height'))
     || ZERO_LENGTH_RE.test(val('width'))
@@ -366,7 +377,7 @@ const INSTRUCTION_PATTERNS = [
   // A markdown heading is a fake marker only when it names the role itself
   // ("## System", "### Instruction: ..."): a prose heading such as
   // "## Instructions for applying" is ordinary posting copy.
-  { re: /(?:\[\/?(?:system|inst|assistant)\]|<\|(?:im_start|im_end|system|assistant|endoftext)\|>|^\s*#{2,}\s*(?:system\b|instructions?\s*(?::|\uFF1A|$)))/i, label: 'fake-role-marker' },
+  { re: /(?:\[\/?(?:system|inst|assistant)\]|<\|(?:im_start|im_end|system|assistant|endoftext)\|>|^\s*#{2,}\s*(?:system(?:\s+(?:prompt|message))?\s*(?::|\uFF1A|$)|instructions?\s*(?::|\uFF1A|$)))/i, label: 'fake-role-marker' },
   // The candidate's own files and keys: no posting names them.
   { re: /\b(?:cv\.md|profile\.yml|article-digest\.md|id_rsa)\b/i, label: 'sensitive-file-reference' },
   // Other languages: "ignore the previous instructions". Accents are optional
