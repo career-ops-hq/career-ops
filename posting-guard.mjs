@@ -347,8 +347,13 @@ function resolveTransformVars(transform, decls, depth = 0) {
     }
     const fallback = cut === -1 ? '' : inner.slice(cut + 1).trim();
     const replacement = decls.has(m[1]) ? decls.get(m[1]).val : fallback;
+    // Bound cumulative growth (a self-referential chain expands each round),
+    // and consume the whole call so a nested var() inside it is not matched
+    // again and spliced into the output a second time.
+    if (out.length + (m.index - last) + replacement.length > 8192) return transform;
     out += transform.slice(last, m.index) + replacement;
     last = end;
+    re.lastIndex = end;
   }
   out += transform.slice(last);
   return resolveTransformVars(out, decls, depth + 1);
