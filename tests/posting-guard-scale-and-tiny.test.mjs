@@ -92,6 +92,32 @@ test('a cyclic var() with no fallback stays visible', () => {
 
 // A non-cyclic chain keeps resolving: a defined property still wins over its
 // fallback, and an undefined property still falls back.
+// A fallback does not break a dependency cycle: the graph counts references
+// inside fallbacks, so both properties are invalid at computed-value time and
+// the caller's own fallback (scale(0)) runs, as the browser computes it.
+test('a fallback inside a cycle does not save the cyclic properties', () => {
+  const { clean } = guard('<div style="--a:var(--b, scale(1));--b:var(--a);transform:var(--a, scale(0))">Apply today</div>', 'html');
+  assert.ok(!clean.includes('Apply today'), `cyclic pair with inner fallback stayed visible: ${JSON.stringify(clean)}`);
+});
+
+// Expansion past the growth cap leaves nothing trustworthy to scan: an
+// unresolved transform reads as unsafe (hidden), never as the unresolved text.
+test('an over-cap expansion reads as unsafe, not as unresolved text', () => {
+  let style = '--x0:scale(0);';
+  for (let i = 1; i <= 14; i++) style += `--x${i}:var(--x${i - 1})var(--x${i - 1});`;
+  const { clean } = guard(`<div style="${style}transform:var(--x14)">Apply today</div>`, 'html');
+  assert.ok(!clean.includes('Apply today'), `over-cap transform stayed visible: ${JSON.stringify(clean)}`);
+});
+
+// Dependency traversal is iterative: a declaration chain far deeper than any
+// call stack resolves instead of throwing.
+test('a very deep custom-property chain resolves without exhausting the stack', () => {
+  let style = '--p0:scale(0);';
+  for (let i = 1; i <= 30000; i++) style += `--p${i}:var(--p${i - 1});`;
+  const { clean } = guard(`<div style="${style}transform:var(--p30000)">Apply today</div>`, 'html');
+  assert.ok(!clean.includes('Apply today'), `deep chain stayed visible: ${JSON.stringify(clean)}`);
+});
+
 test('non-cyclic var() resolution is unchanged', () => {
   const visible = guard('<div style="--a:scale(1,1);--b:var(--a);transform:var(--b, scale(0))">Apply today</div>', 'html').clean;
   assert.ok(visible.includes('Apply today'), `resolved chain hid visible text: ${JSON.stringify(visible)}`);
