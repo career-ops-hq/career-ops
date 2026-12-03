@@ -29,6 +29,8 @@ ok('spacing around the token does not change the key', titleIdentityKey('\u30b7\
 ok('the same holds for C#', titleIdentityKey('\u30b7\u30cb\u30a2C# Developer') === titleIdentityKey('\u30b7\u30cb\u30a2 C# Developer'));
 ok('a camel-case prefix does not merge C++ and C', titleIdentityKey('SeniorC++ Developer') !== titleIdentityKey('SeniorC Developer'));
 ok('a camel-case prefix keys like the spaced form', titleIdentityKey('SeniorC++ Developer') === titleIdentityKey('Senior C++ Developer'));
+ok('a number marker after a non-language word is not a language symbol', titleIdentityKey('SOC#2 Auditor') === titleIdentityKey('SOC 2 Auditor'));
+ok('C# followed by a digit keeps its folded form', titleIdentityKey('C#9 Developer') === titleIdentityKey('C#9  Developer'));
 
 const clusters = detectReposts([
   row('https://acme.com/jobs/1', '2026-01-01', 'C++ Developer'),
