@@ -20,6 +20,7 @@ test('closed-posting notices in eight more languages read as expired', () => {
     'This posting is no longer available',
     'Diese Stellenanzeige ist leider nicht mehr verfügbar',
     'Die Stelle wurde bereits besetzt',
+    'Diese Stelle ist bereits besetzt.',
     'Esta oferta de empleo ya no está disponible',
     'Esta vacante ha sido cubierta',
     'Esta vaga não está mais disponível',
@@ -46,6 +47,9 @@ test('closed-posting notices in eight more languages read as expired', () => {
 test('copy that only talks about a closure, or a card badge, is not a closure', () => {
   const copy = [
     'Wenn diese Stelle besetzt ist, informieren wir Sie.',
+    'Ist diese Stelle bereits besetzt?',
+    'Ob diese Stelle besetzt ist, erfahren Sie hier.',
+    'Sollte diese Stelle besetzt sein, melden wir uns.',
     'Sobald die Stelle besetzt ist, schließen wir die Anzeige.',
     'Cuando esta vacante ha sido cubierta te avisamos',
     'Quando questa posizione è chiusa ti avvisiamo',
