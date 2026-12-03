@@ -57,3 +57,8 @@ test('Step 1 looks up the archetype only when cv.variants is configured (#6792)'
   assert.match(step1, /With no variant named and `cv\.variants` set in `config\/profile\.yml`, read the evaluated archetype/);
   assert.match(step1, /Without `cv\.variants`, skip this lookup and use `cv\.md`/);
 });
+
+test('Step 1 has the candidate review an unverified variant bullet before tailoring (#6792)', () => {
+  const step1 = PDF_MODE.split('\n').find((l) => l.startsWith('1. ')) ?? '';
+  assert.match(step1, /Unverified[^.]*review[^.]*before tailoring/i);
+});
