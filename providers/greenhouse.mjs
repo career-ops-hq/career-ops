@@ -11,7 +11,7 @@
 import { departmentTeamFields, sourceLabels } from './_department-team.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, isCloudflareChallenge, isRetryableError, sleep } from './_http.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
@@ -30,6 +30,25 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // description length, so the response cap is a board-size limit in disguise;
 // the plain list and one detail per kept posting stay small at any size.
 const DETAIL_DELAY_MS = 200; // ADDING_A_PROVIDER.md: 150-250 ms between sequential requests
+
+// #8328 measured boards-api.greenhouse.io answering 403 as well as 429 under
+// load. Treat that host-specific throttle shape as retryable for board-list
+// calls only; a 403 stays permanent everywhere else.
+const BOARD_LIST_RETRY_POLICY = {
+  isRetryable: (err) => isRetryableError(err) || (err?.status === 403 && !isCloudflareChallenge(err)),
+};
+
+async function fetchBoardListJson(ctx, url, opts) {
+  try {
+    return await fetchJsonWithRetry(ctx, url, opts, BOARD_LIST_RETRY_POLICY);
+  } catch (err) {
+    if ((err?.status === 429 || err?.status === 403) && !isCloudflareChallenge(err)
+      && err !== null && (typeof err === 'object' || typeof err === 'function')) {
+      err.rateLimited = true;
+    }
+    throw err;
+  }
+}
 
 /** @param {any} entry */
 function parseDetailConfig(entry) {
@@ -281,7 +300,7 @@ export default {
     // expensive request.
     const listUrl = new URL(apiUrl);
     listUrl.searchParams.delete('content');
-    const json = /** @type {any} */ (await ctx.fetchJson(assertGreenhouseUrl(listUrl.href), { redirect: 'error' }));
+    const json = /** @type {any} */ (await fetchBoardListJson(ctx, assertGreenhouseUrl(listUrl.href), { redirect: 'error' }));
     return usableBoardJobs(json, entry)
       .map(/** @param {any} j */ j => ({ title: j.title, url: j.absolute_url, postedAt: toEpochMs(j.first_published) }));
   },
@@ -305,7 +324,7 @@ export default {
     let json;
     let bodiesInline = true;
     try {
-      json = await ctx.fetchJson(listHref, { redirect: 'error' });
+      json = await fetchBoardListJson(ctx, listHref, { redirect: 'error' });
     } catch (err) {
       // A board with thousands of postings (SpaceX, Anduril) exceeds the body cap
       // once every posting body is embedded. Fall back to titles, URLs and dates:
@@ -314,7 +333,7 @@ export default {
       if (/** @type {any} */ (err)?.code !== 'response_too_large') throw err;
       const bare = new URL(apiUrl);
       bare.searchParams.delete('content');
-      json = await ctx.fetchJson(assertGreenhouseUrl(bare.href), { redirect: 'error' });
+      json = await fetchBoardListJson(ctx, assertGreenhouseUrl(bare.href), { redirect: 'error' });
       bodiesInline = false;
     }
     const usable = usableBoardJobs(json, entry);

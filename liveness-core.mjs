@@ -169,6 +169,12 @@ const HARD_EXPIRED_PATTERNS = [
   // Chinese, simplified and traditional.
   /(?:该|此|本)(?:职位|岗位|职缺|招聘信息)(?:已|已经)(?:下线|关闭|过期|结束|招满|停止招聘|失效)/u,
   /(?:該|此|本)(?:職位|職缺|職務|招聘信息)(?:已|已經)(?:下架|關閉|過期|結束|額滿|失效)/u,
+  // Portuguese closure banner. ITJobs.pt answers a closed ad with HTTP 200 and
+  // a page headed "Anúncio inactivo" that says "O anúncio que procura expirou
+  // ou terá já sido removido", followed by related live ads. Without this it
+  // read no_apply_control (uncertain), so scan --verify never dropped it.
+  // Spelled in the normalized alphabet (ú -> u).
+  /\bo anuncio que procura expirou\b/i,
 ];
 
 const LISTING_PAGE_PATTERNS = [
