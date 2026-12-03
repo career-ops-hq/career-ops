@@ -140,6 +140,47 @@ const SAME = [
     ],
     'https://wd5.myworkdaysite.com/recruiting/guidewire/external/job/india---bangalore/eng_jr_15441',
   ],
+  [
+    'workday posting and its apply form',
+    [
+      'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote-USA/Data-Engineer_R123',
+      'https://acme.wd5.myworkdayjobs.com/External/job/Remote-USA/Data-Engineer_R123/apply',
+      'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote-USA/Data-Engineer_R123/apply/applyManually',
+    ],
+    'https://acme.wd5.myworkdayjobs.com/external/job/remote-usa/data-engineer_r123',
+  ],
+  [
+    'myworkdaysite posting and its apply form',
+    [
+      'https://wd5.myworkdaysite.com/recruiting/guidewire/external/job/India---Bangalore/Eng_JR_15441',
+      'https://wd5.myworkdaysite.com/en-US/recruiting/Guidewire/external/job/India---Bangalore/Eng_JR_15441/apply',
+    ],
+    'https://wd5.myworkdaysite.com/recruiting/guidewire/external/job/india---bangalore/eng_jr_15441',
+  ],
+  [
+    'jobvite posting and its apply form',
+    [
+      'https://jobs.jobvite.com/acme/job/oAbC1xyz',
+      'https://jobs.jobvite.com/acme/job/oAbC1xyz/apply',
+    ],
+    'https://jobs.jobvite.com/acme/job/oabc1xyz',
+  ],
+  [
+    'teamtailor posting and its application form',
+    [
+      'https://acme.teamtailor.com/jobs/5512345-data-engineer',
+      'https://acme.teamtailor.com/jobs/5512345-data-engineer/applications/new',
+    ],
+    'https://acme.teamtailor.com/jobs/5512345-data-engineer',
+  ],
+  [
+    'recruitee posting and its application form',
+    [
+      'https://acme.recruitee.com/o/data-engineer',
+      'https://acme.recruitee.com/o/data-engineer/c/new',
+    ],
+    'https://acme.recruitee.com/o/data-engineer',
+  ],
 ];
 
 const DIFFERENT = [
@@ -168,6 +209,11 @@ const DIFFERENT = [
   ['https://acme.wd5.myworkdayjobs.com/hr-ca/job/Remote/Analyst_R1', 'https://acme.wd5.myworkdayjobs.com/job/Remote/Analyst_R1'],
   ['https://careers.example.com/en-US/External/job/Remote/Analyst_R1', 'https://careers.example.com/External/job/Remote/Analyst_R1'],
   ['https://wd5.myworkdaysite.com/en-US/recruiting/guidewire/external/job/Remote/Eng_R1', 'https://wd5.myworkdaysite.com/recruiting/guidewire/external/job/Remote/Eng_R2'],
+  ['https://acme.wd5.myworkdayjobs.com/External/job/Remote/Analyst_R1/apply', 'https://acme.wd5.myworkdayjobs.com/External/job/Remote/Analyst_R2'],
+  ['https://jobs.jobvite.com/acme/job/oAAA/apply', 'https://jobs.jobvite.com/acme/job/oBBB'],
+  ['https://acme.teamtailor.com/jobs/1-a/applications/new', 'https://acme.teamtailor.com/jobs/2-a'],
+  ['https://acme.recruitee.com/o/a/c/new', 'https://acme.recruitee.com/o/b'],
+  ['https://careers.example.com/o/a/c/new', 'https://careers.example.com/o/a'],
 ];
 
 test('variants of one posting share one key, on the CLI and the web copy', () => {
