@@ -61,6 +61,30 @@ const STATES = 'CA, WA, NY: $185,000 - $245,000; all other U.S. states: $164,000
   check(pickPayBand(bare, AUSTIN)?.min === 72000, 'a bare national tier serves an unlisted state');
 }
 
+// Codes that are also words, and cities named like a state.
+{
+  const codes = parsePayBands('WA, OR, CA: $150,000 - $170,000; IN, OH: $120,000 - $140,000');
+  check(pickPayBand(codes, homePlace('Salem, OR'))?.min === 150000, 'OR is Oregon in a list of codes');
+  check(pickPayBand(codes, homePlace('Gary, IN'))?.min === 120000, 'IN is Indiana in a list of codes');
+  check(show(homePlace('Gary, IN')) === show({ city: 'Gary', state: 'IN' }), 'homePlace keeps an Indiana city');
+  check(show(homePlace('New York, NY')) === show({ city: 'New York', state: 'NY' }), 'New York, NY is a city');
+  check(show(homePlace('Washington, DC')) === show({ city: 'Washington', state: 'DC' }), 'Washington, DC is not Washington state');
+  check(pickPayBand(parsePayBands(CITY), homePlace('Buffalo, NY')) === null, 'a New York, NY band is not the state band');
+  check(pickPayBand(parsePayBands('NY and IL: $120,000 - $140,000; TX or CO: $110,000 - $130,000'), AUSTIN)?.min === 110000, 'lower-case "or" still separates places');
+}
+
+// A place the label excludes, and a tier limited to a place.
+{
+  const except = parsePayBands('All locations except CA: $120,000 - $140,000; CA: $150,000 - $170,000');
+  check(pickPayBand(except, homePlace('Fresno, CA'))?.min === 150000, 'an excluded state does not match its own exclusion');
+  const outside = parsePayBands('Remote outside of California: $120,000 - $140,000; CA: $150,000 - $170,000');
+  check(pickPayBand(outside, homePlace('Fresno, CA'))?.min === 150000 && pickPayBand(outside, AUSTIN)?.min === 120000, '"outside of" serves every other state');
+  const only = parsePayBands('Remote (California): $150,000 - $170,000; New York: $160,000 - $180,000');
+  check(pickPayBand(only, AUSTIN) === null, 'a remote tier limited to a state is no match elsewhere');
+  const others = parsePayBands('$150,000 - $170,000 (Springfield, IL and others); $160,000 - $180,000 (New York, NY)');
+  check(pickPayBand(others, AUSTIN)?.min === 150000, '"and others" still serves an unlisted place');
+}
+
 // Zone labels with no place the parser can match: no guess.
 {
   const bands = parsePayBands('Zone 1: $104,000 - $130,000; Zone 2: $93,000 - $113,000');
