@@ -136,8 +136,8 @@ export const SECTION_HEADINGS = {
     tr: ['yetenek', 'beceri', 'yetkinlik'],
     ua: ['навич', 'компетенц', 'уміння'],
     vi: ['ky nang'],
-    zh: ['技能', '能力', '专长'],
-    'zh-TW': ['技能', '能力', '專長'],
+    zh: ['技能', '专业技能', '能力', '专长'],
+    'zh-TW': ['技能', '專業技能', '能力', '專長'],
   },
   // Bonus sections. Present-or-absent only; they add points, never remove them.
   summary: {
@@ -898,8 +898,10 @@ export function normalizeLanguageTag(tag) {
  * @param {string} html
  * @returns {string|null} a supported code, or null
  */
+export const HTML_LANG_ATTR_RE = /<html\b[^>]*?(?<=[\s"'/])lang\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+
 export function languageFromHtml(html) {
-  const m = String(html ?? '').match(/<html\b[^>]*\blang\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+  const m = String(html ?? '').match(HTML_LANG_ATTR_RE);
   return m ? normalizeLanguageTag(m[1] ?? m[2] ?? m[3]) : null;
 }
 
@@ -914,8 +916,9 @@ export function headingPatterns(concept, languages) {
   const table = SECTION_HEADINGS[concept] || {};
   const out = [];
   for (const lang of languages) {
+    const prefix = lang === 'ar' ? '(?:و?(?:ال)?)?' : '';
     for (const stem of table[lang] || []) {
-      out.push(new RegExp(stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
+      out.push(new RegExp(`(?<![\\p{L}\\p{N}])${prefix}${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'iu'));
     }
   }
   return out;

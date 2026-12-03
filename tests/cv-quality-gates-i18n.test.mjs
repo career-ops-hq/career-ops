@@ -48,7 +48,7 @@ import { fileURLToPath } from 'node:url';
 
 import { auditAts, isPass, DEFAULT_MIN_SCORE } from '../verify-ats.mjs';
 import { verifyFacts, metricClaims } from '../verify-cv-facts.mjs';
-import { METRIC_NOUN_FORMS, SUPPORTED_LANGUAGES, metricNounIndex } from '../cv-lexicons.mjs';
+import { METRIC_NOUN_FORMS, SUPPORTED_LANGUAGES, headingPatterns, languageFromHtml, metricNounIndex } from '../cv-lexicons.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const FIXTURES = join(ROOT, 'tests', 'fixtures');
@@ -404,4 +404,21 @@ test('developers and engineers resolve as one count noun across languages', () =
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('languageFromHtml requires a whole lang attribute and headingPatterns anchors stems at word start', () => {
+  assert.equal(languageFromHtml('<html lang="ja" data-lang="en">'), 'ja');
+  assert.equal(languageFromHtml('<html data-lang="en" lang="ja">'), 'ja');
+  assert.equal(languageFromHtml('<html lang=ja>'), 'ja');
+  assert.equal(languageFromHtml('<html xml:lang="de" lang="de">'), 'de');
+  assert.equal(languageFromHtml('<html data-lang="en">'), null);
+  assert.equal(languageFromHtml('<html xml:lang="de">'), null);
+
+  const eduPatterns = headingPatterns('education', ['en', 'fr', 'es']);
+  assert.equal(eduPatterns.some(re => re.test('informations personnelles')), false);
+  assert.equal(eduPatterns.some(re => re.test('personal information')), false);
+
+  const arExpPatterns = headingPatterns('experience', ['ar']);
+  assert.equal(arExpPatterns.some(re => re.test('الخبرة المهنية')), true);
+  assert.equal(arExpPatterns.some(re => re.test('والخبرات')), true);
 });
