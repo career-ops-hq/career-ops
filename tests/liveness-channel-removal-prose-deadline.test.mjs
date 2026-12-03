@@ -84,3 +84,15 @@ test('a closure dated in ISO numerics reads as expired, a channel stays active',
     assert.notEqual(classify(text).result, 'expired', text);
   }
 });
+
+test('a dated closure of another subject or a future closure with an adverb stays active', () => {
+  for (const text of [
+    'Our office was closed on 2026-11-26 for maintenance. Applications remain open.',
+    'Our office was closed on 26 November for maintenance. Applications remain open.',
+    'The branch was closed on Nov 26 for the holiday.',
+    'Applications will be officially closed on 2027-01-31.',
+  ]) {
+    assert.notEqual(classify(text, ['Apply now']).result, 'expired', text);
+  }
+  assert.equal(classify('This posting was closed on 2020-06-10', []).result, 'expired');
+});
