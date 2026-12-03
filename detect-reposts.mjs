@@ -304,6 +304,8 @@ export function titleIdentityKey(title) {
     // character, and NFC/NFD forms of the same title must agree on it.
     .normalize('NFD')
     .replace(/\p{Mn}/gu, '')
+    // "#" is a language symbol only when no digit follows: "SOC#2" is the
+    // audit standard, not C#, and must fold like "SOC 2".
     // The language symbols are spelled out wherever they appear: no real
     // title carries c++/c#/f# word-internally, and rewriting unconditionally
     // keeps every boundary variant on one key by construction — underscores
@@ -312,7 +314,7 @@ export function titleIdentityKey(title) {
     // ("C++Developer"). The surrounding spaces keep the boundaries the
     // symbols carried, so spaced and unspaced forms share a key.
     .replace(/([cf])\+\+/giu, ' $1pp ')
-    .replace(/([cf])#/giu, ' $1sharp ')
+    .replace(/([cf])#(?!\d)/giu, ' $1sharp ')
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
