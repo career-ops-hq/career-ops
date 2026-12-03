@@ -69,6 +69,8 @@ test('a labelled closing date in the past reads as expired', () => {
     'Application deadline: June 10, 2026',
     'Apply by 2026-06-10',
     'Closing date: 30/11/2026',
+    // The day after the closing date is the first day it reads as passed (NOW is 2 December).
+    'Closing date: 01/12/2026',
     'Bewerbungsfrist: 10.06.2026',
     // The posting's own date still closes it when a related-jobs block follows.
     'Closing date: 10 June 2026\nSimilar jobs',
@@ -82,7 +84,6 @@ test('a labelled closing date in the past reads as expired', () => {
 test('a deadline that is today, ahead, ambiguous, impossible or repeated is not read as passed', () => {
   for (const line of [
     'Closing date: 15/12/2026',
-    'Closing date: 01/12/2026',
     'Closing date: 06/12/2026', // 6 December or June 12: not both past
     'Closing date: 02/12/2026',
     'Closing date: 31/02/2026',
@@ -97,6 +98,9 @@ test('a deadline that is today, ahead, ambiguous, impossible or repeated is not 
     // A date inside a related-jobs block belongs to another job's card.
     'Similar jobs\nClosing date: 10 June 2026',
     'You might also like\nClosing date: 10.06.2026',
+    'Other jobs at Acme\nClosing date: 10 June 2026',
+    'Jobs similar to this\nClosing date: 10 June 2026',
+    'Similar roles (4):\nClosing date: 10 June 2026',
   ]) {
     assert.equal(classify(`${PAD}\n${line}\n`, ['Apply now']).result, 'active', line);
   }
