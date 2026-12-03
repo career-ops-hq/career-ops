@@ -1632,7 +1632,7 @@ function datesSupported(target, source) {
 }
 
 /** Source-bound contradictions and explicit coverage gaps in default HTML CV records. */
-export function structuredAssociationClaims(targetText, sourceTexts, config = {}) {
+export function structuredAssociationClaims(targetText, sourceTexts, config = {}, { strictSource = false } = {}) {
   const blocked = [], advisory = [], gaps = new Set();
   const norm = value => normalizeFact(stripMarkup(value));
   const field = (html, cls) => extractStructuredFieldInners(html, cls).map(inner => stripMarkup(inner)).join(' ').trim();
@@ -1744,7 +1744,8 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
         if (!allSourceLines.some(entry => entry.metrics.has(metric))) continue;
         const targetWords = words(line);
         if (!sources.some(entry => [...words(entry.line)].filter(word => targetWords.has(word)).length >= 2)) {
-          add(advisory, 'metric-context', `${metric}: ${line}`);
+          // --strict-source (a variant run): a figure its own entry lacks and another employer holds moved there, so it fails.
+          add(strictSource && !sources.length ? blocked : advisory, 'metric-context', `${metric}: ${line}`);
         }
       }
     }
@@ -4787,7 +4788,7 @@ export function verifyFacts(targetText, {
   const allowedFacts = new Set(config.allow_facts.map(normalizeFact));
   const unsourced = ({ value }) => !sourceContainsFact(sourceLookup, value) && !allowedFacts.has(value);
   const fieldClaims = structuredFieldClaims(targetText).filter(unsourced);
-  const associations = structuredAssociationClaims(targetText, sourceTexts, config);
+  const associations = structuredAssociationClaims(targetText, sourceTexts, config, { strictSource });
   const skillClaims = skillToolClaims(targetText);
   const namedCandidates = [
     ...factClaims(targetText, sourceLookup),
