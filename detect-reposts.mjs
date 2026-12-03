@@ -300,14 +300,16 @@ export function isKeyLookup(value) {
 export function titleIdentityKey(title) {
   const raw = String(title ?? '').trim();
   const words = raw
+    // Fold accents first: the boundary lookbehind below reads the preceding
+    // character, and NFC/NFD forms of the same title must agree on it.
+    .normalize('NFD')
+    .replace(/\p{Mn}/gu, '')
     // \b would not fire after an underscore ("Senior_C++_Developer"), because
     // "_" is a word character, so the symbol is spelled out only after a non-alphanumeric.
     // The trailing space keeps the boundary the symbols carried: "C++Developer"
     // and "C++ Developer" must share a key.
     .replace(/(?<![\p{L}\p{N}])([cf])\+\+/giu, '$1pp ')
     .replace(/(?<![\p{L}\p{N}])([cf])#/giu, '$1sharp ')
-    .normalize('NFD')
-    .replace(/\p{Mn}/gu, '')
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
