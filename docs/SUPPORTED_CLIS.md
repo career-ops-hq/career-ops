@@ -17,6 +17,7 @@ Career-ops is AI-agnostic and runs on several command-line agent tools. The core
 | Gemini | `GEMINI.md` | Legacy wrapper redirecting to `AGENTS.md` (transitioned to Antigravity CLI). |
 | Hermes Agent | `AGENTS.md` | Interactive: `hermes` (then ask for a career-ops task). Web read-only workers: `hermes chat -q "prompt" --oneshot -Q --no-restore-cwd`. Batch ranking: unsupported. |
 | Oh My Pi | `.omp/AGENTS.md` | Interactive: `omp` (then `/skill:career-ops`). Headless/Batch: `omp -p "prompt"` (no evaluation, research, cover letter or CV PDF workers: see `modes/_headless.md`) |
+| DeepSeek Harness (`dsh`) | `AGENTS.md` | Interactive: `npx @deepseek-ai/dsh web`. Headless: `npx @deepseek-ai/dsh --profile headless "prompt"`. Batch: unsupported. See [`docs/deepseek.md`](deepseek.md) and [DeepSeek Harness (`dsh`)](#deepseek-harness-dsh) |
 
 ## Antigravity CLI and batch
 
@@ -76,3 +77,15 @@ cd career-ops
 omp                                          # interactive
 omp -p "Summarize my career-ops tracker"
 ```
+
+## DeepSeek Harness (`dsh`)
+
+[DeepSeek Harness (`dsh`)](https://github.com/deepseek-ai/deepseek-harness) ([documentation](https://deepseek-harness.github.io/deepseek-harness/)) needs no wrapper file or `.deepseek/` folder: it loads `AGENTS.md` from the project root and discovers `.agents/skills/career-ops/SKILL.md` natively.
+
+```bash
+cd career-ops
+npx @deepseek-ai/dsh web                     # Web UI (http://127.0.0.1:3080)
+npx @deepseek-ai/dsh --profile headless "Summarize my career-ops tracker"
+```
+
+`batch/batch-runner.sh` does not support `dsh`. See [the DeepSeek Harness guide](deepseek.md) for workspace selection and model setup.

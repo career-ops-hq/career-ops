@@ -35,6 +35,7 @@ import {
   resolveCompany,
   resolveWorkday,
   partitionBlacklisted,
+  emptyProbeProvesNothing,
 } from '../discover-ats.mjs';
 import { parseBlacklist } from '../scan.mjs';
 import * as yaml from 'js-yaml';
@@ -563,6 +564,11 @@ ok('SmartRecruiters-only, always empty → contributes nothing to errors either 
   !srOnly.unresolved.errors);
 ok('SmartRecruiters-only, always empty → the vendor still shows as tried',
   srOnly.unresolved.triedVendors.includes('smartrecruiters'));
+// confirm-at-employer.mjs applies the same rule to its own probes through this predicate.
+ok('emptyProbeProvesNothing: a SmartRecruiters careers URL',
+  emptyProbeProvesNothing('https://careers.smartrecruiters.com/zz-no-such-company-8841'));
+ok('emptyProbeProvesNothing: not a Greenhouse board, and not an unparseable URL',
+  !emptyProbeProvesNothing('https://job-boards.greenhouse.io/acme') && !emptyProbeProvesNothing('not a url'));
 
 // Control, the direction that must NOT change: a genuinely empty board from an
 // ORDINARY vendor still populates emptyBoards and gets the "board(s) found"

@@ -17,7 +17,7 @@ export type SchedulerStatus = {
   available: boolean;
   running: boolean;
   task: {
-    exists: boolean;
+    exists: boolean | null;
     enabled: boolean;
     status: string | null;
     nextRun: string | null;
@@ -82,7 +82,7 @@ async function readTask(): Promise<SchedulerStatus["task"]> {
     const { stdout } = await execFileAsync(
       "powershell.exe",
       ["-NoProfile", "-NonInteractive", "-Command", script],
-      { windowsHide: true, timeout: 5_000, maxBuffer: 128 * 1024 },
+      { windowsHide: true, timeout: 15_000, maxBuffer: 128 * 1024 },
     );
     const parsed = JSON.parse(stdout.trim()) as Partial<SchedulerStatus["task"]>;
     return {
@@ -93,7 +93,7 @@ async function readTask(): Promise<SchedulerStatus["task"]> {
       lastRun: typeof parsed.lastRun === "string" ? parsed.lastRun : null,
     };
   } catch {
-    return { exists: false, enabled: false, status: null, nextRun: null, lastRun: null };
+    return { exists: null, enabled: false, status: null, nextRun: null, lastRun: null };
   }
 }
 

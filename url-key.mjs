@@ -49,6 +49,7 @@ import { resolveHimalayasPosting } from './himalayas-posting.mjs';
 const TRACKING_PARAMS = [
   /^utm_/i, /^gh_src$/i, /^fbclid$/i, /^gclid$/i,
   /^mc_cid$/i, /^mc_eid$/i, /^igshid$/i, /^_hsenc$/i, /^_hsmi$/i, /^trk$/i, /^trackingid$/i,
+  /^msclkid$/i, /^gbraid$/i, /^wbraid$/i, /^yclid$/i, /^ttclid$/i, /^twclid$/i, /^li_fat_id$/i, /^mkt_tok$/i,
 ];
 
 // Multi-employer job boards that re-list requisitions hosted elsewhere. One
@@ -730,7 +731,7 @@ export function relatePostingLanguageKeys(a, b) {
   return a.language && b.language ? 'distinct' : 'one-sided-language';
 }
 
-const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|[\w-]+\.wd[\w-]*\.myworkdayjobs\.com|wd[\w-]*\.myworkdaysite\.com)$/;
+export const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|[\w-]+\.wd[\w-]*\.myworkdayjobs\.com|wd[\w-]*\.myworkdaysite\.com|jobs\.jobvite\.com|[\w-]+\.teamtailor\.com|[\w-]+\.recruitee\.com)$/;
 
 /**
  * Two normalizeUrl() keys that canonicalJobKey() reads as one posting: an id
@@ -857,6 +858,15 @@ export function canonicalJobKey(raw) {
   // posting, not a Greenhouse one).
   canonicalizeKnownPostingUrl(u);
 
+  const google = googleCareersJobId(u.href);
+  if (google) return `google-careers:${google}`;
+
+  if (/\.icims\.com$/.test(u.hostname)) {
+    for (const key of [...u.searchParams.keys()]) {
+      if (/^(?:in_iframe|mobile|width|height|bga|wga|needsRedirect|jan1offset|jun1offset|hashed)$/i.test(key)) u.searchParams.delete(key);
+    }
+  }
+
   const indeed = indeedJobId(u);
   if (indeed) return `indeed.com:${indeed}`;
 
@@ -890,9 +900,20 @@ export function canonicalJobKey(raw) {
   }
   if (/^[\w-]+\.wd[\w-]*\.myworkdayjobs\.com$/.test(out.hostname)) {
     out.pathname = out.pathname.replace(/^\/[a-z]{2}-[a-z]{2}(?=\/[^/]+\/job\/)/, '');
+    out.pathname = out.pathname.replace(/^(\/[^/]+\/job\/.+?)\/apply(?:\/[^/]+)?$/, '$1');
   }
   if (/^wd[\w-]*\.myworkdaysite\.com$/.test(out.hostname)) {
     out.pathname = out.pathname.replace(/^\/[a-z]{2}-[a-z]{2}(?=\/recruiting\/[^/]+\/[^/]+\/job\/)/, '');
+    out.pathname = out.pathname.replace(/^(\/recruiting\/[^/]+\/[^/]+\/job\/.+?)\/apply(?:\/[^/]+)?$/, '$1');
+  }
+  if (out.hostname === 'jobs.jobvite.com') {
+    out.pathname = out.pathname.replace(/^(\/[^/]+\/job\/[^/]+)\/apply$/, '$1');
+  }
+  if (/\.recruitee\.com$/.test(out.hostname)) {
+    out.pathname = out.pathname.replace(/^((?:\/[a-z]{2}(?:-[a-z]{2})?)?\/o\/[^/]+)\/c\/new$/, '$1');
+  }
+  if (/\.teamtailor\.com$/.test(out.hostname)) {
+    out.pathname = out.pathname.replace(/^((?:\/[a-z]{2}(?:-[a-z]{2})?)?\/jobs\/\d+[^/]*)\/applications\/new$/, '$1');
   }
   return out.toString();
 }

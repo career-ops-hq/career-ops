@@ -6,6 +6,9 @@ import { useJobs } from "@/components/jobs/job-store";
 import { evaluationGateForJob, jobStateLabel } from "@/lib/job-gate.mjs";
 import { pillTone } from "@/components/jobs/worker-pills";
 import { cn } from "@/lib/cn";
+import { useT } from "@/components/i18n-provider";
+import { rich } from "@/lib/i18n/rich";
+import type { T } from "@/lib/i18n";
 
 const TONE_CHIP = {
   good: "bg-emerald-500/15 text-emerald-800 dark:text-emerald-400",
@@ -14,16 +17,34 @@ const TONE_CHIP = {
   muted: "bg-surface-hover text-muted",
 } as const;
 
+function translateJobState(t: T, label: string): string {
+  switch (label) {
+    case "Needs review":
+      return t("Needs review");
+    case "Completed":
+      return t("Completed");
+    case "Failed":
+      return t("Failed");
+    case "Running":
+      return t("Running");
+    default:
+      return label;
+  }
+}
+
 export default function JobsHistory() {
   const { jobs, clearFinished } = useJobs();
+  const t = useT();
 
   return (
     <div className="mx-auto max-w-4xl px-6 py-10">
       <div className="flex items-end justify-between">
         <div>
-          <h1 className="font-display text-2xl tracking-tight text-landing">Workers</h1>
+          <h1 className="font-display text-2xl tracking-tight text-landing">{t("Workers")}</h1>
           <p className="mt-1 text-sm text-muted">
-            AI runs started from this dashboard, kept in this browser. <span className="tabular-nums">{jobs.length}</span> total.
+            {rich(t("AI runs started from this dashboard, kept in this browser. {n} total."), {
+              n: <span className="tabular-nums">{jobs.length}</span>,
+            })}
           </p>
         </div>
         {jobs.some((j) => j.status !== "running") && (
@@ -31,20 +52,24 @@ export default function JobsHistory() {
             onClick={clearFinished}
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
           >
-            <Trash2 className="size-3.5" /> Clear finished
+            <Trash2 className="size-3.5" /> {t("Clear finished")}
           </button>
         )}
       </div>
 
       {jobs.length === 0 ? (
         <div className="mt-8 rounded-2xl border border-dashed border-border bg-surface/30 px-6 py-12 text-center text-sm text-muted">
-          No workers yet. Hit <span className="text-foreground">Evaluate</span> on an inbox posting to start one.
+          {rich(t("No workers yet. Hit <b>Evaluate</b> on an inbox posting to start one."), {
+            b: (c) => <span className="text-foreground">{c}</span>,
+          })}
           <span className="mt-2 block">
-            Ran an evaluation from your AI CLI? It shows up in{" "}
-            <Link href="/pipeline?tab=ALL" className="text-foreground underline-offset-2 hover:underline">
-              Pipeline
-            </Link>
-            , not here.
+            {rich(t("Ran an evaluation from your AI CLI? It shows up in <link>Pipeline</link>, not here."), {
+              link: (c) => (
+                <Link href="/pipeline?tab=ALL" className="text-foreground underline-offset-2 hover:underline">
+                  {c}
+                </Link>
+              ),
+            })}
           </span>
         </div>
       ) : (
@@ -75,7 +100,7 @@ export default function JobsHistory() {
                       {j.result.score}/5
                     </span>
                   )}
-                  <span className="hidden shrink-0 text-xs capitalize text-faint sm:block">{jobStateLabel(j)}</span>
+                  <span className="hidden shrink-0 text-xs capitalize text-faint sm:block">{translateJobState(t, jobStateLabel(j))}</span>
                 </Link>
               </li>
             );

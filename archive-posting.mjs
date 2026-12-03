@@ -402,7 +402,27 @@ export async function installEgressGuard(context) {
   });
 }
 
-export async function archiveUrl(browser, url, { company: companyHint, role: roleHint } = {}) {
+// A JD is archived whole; the extractor's 12,000-character default would cut a long Workday posting.
+const WORKDAY_ARCHIVE_TEXT_CAP = 200_000;
+
+const escapeHtml = value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+// Workday serves Cloudflare's 429 "Security Check" to the headless browser, so
+// the posting is read from its public CXS endpoint (the scanner's curl path,
+// CAREER_OPS_WORKDAY_CURL) and only rendered locally. null = not Workday or the
+// API read was inconclusive; the caller then navigates as for any other host.
+async function readWorkdayPosting(url, fetchJd) {
+  const { workdayCxsUrl, fetchJdViaKnownApi } = await import('./browser-extract.mjs');
+  if (!workdayCxsUrl(url)) return null;
+  try {
+    const posting = await (fetchJd ?? fetchJdViaKnownApi)(url, WORKDAY_ARCHIVE_TEXT_CAP);
+    return posting?.title && posting.text ? posting : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function archiveUrl(browser, url, { company: companyHint, role: roleHint, fetchJd } = {}) {
   console.log(`\n🔗  ${url}`);
 
   // Refuse before launching any navigation, so an obviously-internal target
@@ -417,45 +437,33 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
   const page = await context.newPage();
 
   try {
-    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    const httpStatus = response?.status() ?? 0;
+    const posting = await readWorkdayPosting(url, fetchJd);
+    let httpStatus, pageTitle, h1Text, bodyText;
+    if (posting) {
+      httpStatus = 200;
+      pageTitle = posting.title;
+      h1Text = posting.title;
+      bodyText = `${posting.title}\n\n${posting.text}`;
+      await page.setContent(`<!doctype html><meta charset="utf-8"><title>${escapeHtml(posting.title)}</title><h1>${escapeHtml(posting.title)}</h1><div style="white-space:pre-wrap">${escapeHtml(posting.text)}</div>`);
+    } else {
+      const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      httpStatus = response?.status() ?? 0;
 
-    // Re-check where we actually landed. The route guard already inspects every
-    // redirect hop, so this is defence-in-depth: a first-hop-only check is the
-    // classic miss here, and asserting on the settled URL costs nothing.
-    const landedUrl = page.url();
-    const postGuard = rejectPrivateOrInvalid(landedUrl);
-    if (postGuard) {
-      throw new Error(`refusing to archive restricted destination after redirect: ${postGuard.reason}`);
+      // Re-check where we actually landed (defence-in-depth after the route guard).
+      const postGuard = rejectPrivateOrInvalid(page.url());
+      if (postGuard) {
+        throw new Error(`refusing to archive restricted destination after redirect: ${postGuard.reason}`);
+      }
+
+      // Give SPAs (Ashby, Lever, Workday) time to hydrate
+      await page.waitForTimeout(2000);
+
+      pageTitle = await page.title();
+      h1Text = await page.$eval('h1', el => el.innerText.trim()).catch(() => '');
+      // Fail closed: a rejected evaluate() means the content is unknown, not empty.
+      bodyText = await page.evaluate(() => document.body?.innerText ?? '');
     }
-
-    // Give SPAs (Ashby, Lever, Workday) time to hydrate
-    await page.waitForTimeout(2000);
-
-    const pageTitle = await page.title();
-    const h1Text = await page.$eval('h1', el => el.innerText.trim()).catch(() => '');
     const urlCompany = extractCompanyFromUrl(url);
-
-    // check-jd-archive.mjs already knows how to recognize a login wall, a 404
-    // shell, a paywall interstitial, or a "please enable JavaScript" page —
-    // but only at AUDIT time, well after the fact. Applying the same
-    // detection HERE, before anything is written, means a capture never
-    // silently reports success on a non-content page in the first place — a
-    // login-wall PDF sitting in jds/ is worse than no capture at all, since
-    // it reads as "archived" until someone happens to open it or run a
-    // separate audit (#4526). Checked against the rendered page's own text,
-    // not the report-section text detectNonContentMarker was written for —
-    // the same phrase patterns apply to either, and body innerText is what a
-    // login/paywall/404 shell actually renders as its visible content.
-    // Deliberately NOT `.catch(() => '')` here: an empty string is treated as
-    // "nothing to inspect, proceed" (matches on no marker pattern) — but a
-    // rejected evaluate() means the page's actual content is UNKNOWN, not
-    // confirmed empty. Silently coercing that to "proceed" would let a page
-    // whose content genuinely couldn't be inspected reach page.pdf() without
-    // ever having been checked — a capture-time gap in the exact protection
-    // this block exists to add. Fail closed: propagate the error, refusing
-    // to archive rather than archiving blind.
-    const bodyText = await page.evaluate(() => document.body?.innerText ?? '');
     if (!bodyText.trim()) {
       throw new Error('refusing to archive: page has no visible text');
     }

@@ -285,9 +285,15 @@ function stripBoldMarkers(line) {
 // word-char edges and correct for symbol edges. Because the char class here
 // is greedy and contains ".", the last token char is additionally pinned to
 // a word char / # / + so a sentence-ending period is never swallowed into
-// the token ("Docker." still extracts as "Docker"). The leading \b stays:
-// tokens start with [A-Z], a word char, where \b and (?<!\w) are equivalent.
-const SKILL_TOKEN_RE = /\b([A-Z][A-Za-z0-9+.#]{0,29}[A-Za-z0-9+#](?:\.[a-z]{2,4})?)(?!\w)/g;
+// the token ("Docker." still extracts as "Docker").
+//
+// Both edges test Latin-script letters, not \w, which is ASCII only: with
+// \w an accented letter ended the token, so "Experiência", "Gestión" and
+// "Expérience" came out as the skills "Experi", "Gesti" and "Exp". A Latin
+// word with a letter outside [A-Za-z] now yields no token at all. Letters of
+// other scripts still end a token, as \w did: Chinese is written without
+// spaces, so "熟悉Python" must still give "Python".
+const SKILL_TOKEN_RE = /(?<![\p{Script=Latin}\p{M}\p{N}_])([A-Z][A-Za-z0-9+.#]{0,29}[A-Za-z0-9+#](?:\.[a-z]{2,4})?)(?![\p{Script=Latin}\p{M}\p{N}_])/gu;
 
 // Deliberately broad: this list exists specifically to stop generic
 // capitalized nouns/adjectives from JD bullets (e.g. "Bachelor's degree

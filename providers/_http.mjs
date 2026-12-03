@@ -12,6 +12,7 @@ import { providerFetchContext, isBlockedAddress, blockedAddressError } from './_
 import { currentConnectionScope, currentAbortSignal } from './_connection-scope.mjs';
 import { directConnect } from './_tls-connect.mjs';
 import { cachedText } from './_http-cache.mjs';
+import { paceHost } from './_host-pacing.mjs';
 import { normalizeUrl, aggregatorPostingId } from '../url-key.mjs';
 
 /** @typedef {import('./_types.js').Context} Context */
@@ -157,8 +158,25 @@ async function fetchWithTimeout(url, opts = {}, consume, allowManualRedirectResp
   // starts it: the DNS lookup happens inside connect, well after the
   // synchronous part of fetch() has returned, and the context has to still be
   // entered when it does.
-  return providerFetchContext.run({ url: String(url), targetHost, proxyHost },
-    () => fetchInContext(url, opts, consume, dispatcher, allowManualRedirectResponse, fetchImpl));
+  //
+  // A host in a paced family (providers/_host-pacing.mjs — every Workday
+  // tenant shares one Cloudflare edge) waits for the family's next slot
+  // first, BEFORE the request timer is armed, so queueing never counts as a
+  // timeout. Only real network requests get here: an http-cache hit never
+  // reaches fetchWithTimeout, so it costs no slot. The outcome feeds the
+  // family's adaptive interval.
+  const pacer = await paceHost(targetHost);
+  try {
+    const result = await providerFetchContext.run({ url: String(url), targetHost, proxyHost },
+      () => fetchInContext(url, opts, consume, dispatcher, allowManualRedirectResponse, fetchImpl));
+    pacer?.onSuccess();
+    return result;
+  } catch (err) {
+    if (pacer && (err?.status === 429 || isCloudflareChallenge(err))) {
+      pacer.onRateLimited(parseRetryAfterMs(err?.retryAfter));
+    }
+    throw err;
+  }
 }
 
 // redirect defaults to 'error': a provider fetch must never follow a 3xx, or a
@@ -869,11 +887,11 @@ export function isRetryableError(err) {
  *
  * @param {() => Promise<any>} request - Performs one attempt.
  * @param {{ sleep?: (ms: number) => Promise<void> }} ctx - Transport context (may supply a test clock).
- * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number }} [policy]
+ * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number, isRetryable?: (err: any) => boolean }} [policy]
  * @returns {Promise<any>} Whatever `request` resolves to on its first success.
  */
 async function withRetry(request, ctx, policy = {}) {
-  const { retries, baseDelayMs, maxDelayMs } = { ...RETRY_DEFAULTS, ...policy };
+  const { retries, baseDelayMs, maxDelayMs, isRetryable = isRetryableError } = { ...RETRY_DEFAULTS, ...policy };
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
@@ -888,7 +906,7 @@ async function withRetry(request, ctx, policy = {}) {
       // A board whose watchdog has already fired must not keep retrying: that is
       // the 4-attempts-per-slice storm a timed-out Workday board left running in
       // the background (#5570). The abort is terminal, not a transient failure.
-      if (attempt === retries || !isRetryableError(err) || currentAbortSignal()?.aborted) throw err;
+      if (attempt === retries || !isRetryable(err) || currentAbortSignal()?.aborted) throw err;
       // Cap the backoff at maxDelayMs MINUS the jitter, so the jittered total
       // still honours the policy limit. Clamping the sum instead would erase
       // the jitter exactly at the cap — where every retry has converged on the
@@ -920,7 +938,7 @@ async function withRetry(request, ctx, policy = {}) {
  * @param {{ fetchJson: (url: string, opts?: FetchOptions) => Promise<any>, sleep?: (ms: number) => Promise<void> }} ctx - Transport context.
  * @param {string} url - Absolute URL.
  * @param {FetchOptions} [opts] - Passed through to ctx.fetchJson.
- * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number }} [policy]
+ * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number, isRetryable?: (err: any) => boolean }} [policy]
  * @returns {Promise<any>} Parsed JSON.
  */
 export async function fetchJsonWithRetry(ctx, url, opts = {}, policy = {}) {
@@ -943,7 +961,7 @@ export async function fetchJsonWithRetry(ctx, url, opts = {}, policy = {}) {
  * @param {{ fetchText: (url: string, opts?: FetchOptions) => Promise<string>, sleep?: (ms: number) => Promise<void> }} ctx - Transport context.
  * @param {string} url - Absolute URL.
  * @param {FetchOptions} [opts] - Passed through to ctx.fetchText.
- * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number }} [policy]
+ * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number, isRetryable?: (err: any) => boolean }} [policy]
  * @returns {Promise<string>} Response body.
  */
 export async function fetchTextWithRetry(ctx, url, opts = {}, policy = {}) {
@@ -960,7 +978,7 @@ export async function fetchTextWithRetry(ctx, url, opts = {}, policy = {}) {
  * @param {{fetchResponse: Function, sleep?: Function}} ctx - Transport context.
  * @param {string} url - Absolute URL.
  * @param {object} [opts] - Passed through to ctx.fetchResponse.
- * @param {{retries?: number, baseDelayMs?: number, maxDelayMs?: number}} [policy]
+ * @param {{retries?: number, baseDelayMs?: number, maxDelayMs?: number, isRetryable?: (err: any) => boolean}} [policy]
  * @returns {Promise<Response>}
  */
 export async function fetchResponseWithRetry(ctx, url, opts = {}, policy = {}) {

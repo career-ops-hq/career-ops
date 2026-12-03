@@ -1006,3 +1006,29 @@ for (const notice of ['Når søknadsfristen er utløpt, blir søkerlisten offent
     ? pass(`"${notice}" leaves a Norwegian posting active`)
     : fail(`"${notice}" classified ${open.result}/${open.code}, expected active/apply_control_visible`);
 }
+
+console.log('\nliveness-core — the ITJobs.pt closed-ad banner');
+
+// ITJobs.pt answers a closed ad with HTTP 200, the banner below and a list of
+// related live ads; the apply addresses of a live ad sit behind a sign-in, so
+// neither page has an apply control. Before the pattern both read
+// no_apply_control (uncertain) and a closed ad was never dropped.
+const itjobsUrl = 'https://www.itjobs.pt/oferta/517413/devsecops';
+const itjobsRelated = 'Outros anúncios relacionados poderão ser do seu interesse:\nSenior DevSecOps Engineer\nLisboa\nPlatform Engineer\nPorto\n'.repeat(3);
+const itjobs = (bodyText, applyControls = []) => classifyLiveness({ status: 200, requestedUrl: itjobsUrl, finalUrl: itjobsUrl, bodyText, applyControls });
+for (const banner of [
+  'Anúncio inactivo\nO anúncio que procura expirou ou terá já sido removido.',
+  'O ANUNCIO QUE PROCURA EXPIROU OU TERA JA SIDO REMOVIDO',
+]) {
+  for (const controls of [[], ['Candidatar']]) {
+    const r = itjobs(`${banner}\n${itjobsRelated}`, controls);
+    r.result === 'expired' && r.code === 'expired_body'
+      ? pass(`ITJobs.pt "${banner.split('\n').pop()}" -> expired (controls: ${controls.length})`)
+      : fail(`ITJobs.pt closed ad classified ${r.result}/${r.code}, expected expired/expired_body`);
+  }
+}
+// A live ad whose copy says a certificate or a contract expired stays as it was.
+const itjobsLive = itjobs(`DevSecOps Engineer\nO certificado do anúncio anterior expirou; procuramos alguém para o renovar.\n${itjobsRelated}`);
+itjobsLive.result !== 'expired'
+  ? pass('ITJobs.pt live ad that mentions "expirou" elsewhere is not read as closed')
+  : fail(`ITJobs.pt live ad classified ${itjobsLive.result}/${itjobsLive.code}, expected not expired`);

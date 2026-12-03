@@ -33,7 +33,9 @@
  * The ⚠ verdict fires only on signals that indicate targeting (instruction-
  * shaped lines, tampering characters, mixed-script words); hidden blocks and
  * hidden URLs are reported as context (navigation chrome is hidden on nearly
- * every real page). It advises; it never blocks.
+ * every real page); the one exception is text hidden by a tiny font-size (0 to
+ * 1px), which is still scored for instruction-shaped lines. It advises; it
+ * never blocks.
  *
  * Usage:
  *   node posting-guard.mjs --in FILE [--html|--text] [--json] [--out FILE]
@@ -58,12 +60,19 @@ import { getCareerOpsRoot, resolveUserPath } from './path-resolver.mjs';
 const TAG_CHARS = [...Array(0xE0080 - 0xE0000).keys()]
   .map((i) => String.fromCodePoint(0xe0000 + i))
   .join('');
-const ZERO_WIDTH = '\u200B\u200C\u200D\u2060\u2061\u2062\u2063\u2064';
-const BIDI = '\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069';
+// Besides the zero-width spaces and joiners: the Mongolian vowel separator, the
+// combining grapheme joiner, the Hangul and Khmer fillers and the braille blank,
+// all of which draw nothing and carry text a reader cannot see.
+const ZERO_WIDTH = '\u200B\u200C\u200D\u2060\u2061\u2062\u2063\u2064\u180E\u034F\u115F\u1160\u3164\uFFA0\u17B4\u17B5\u2800';
+const BIDI = '\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069\u061C\u2065';
 const BIDI_TAMPER = '\u202D\u202E\u2066\u2067\u2068\u2069'; // overrides + isolates
 const FORMAT = '\u00AD\u2028\u2029'; // soft hyphen, line/paragraph separators
+// Deprecated format controls and the interlinear annotation marks: invisible,
+// and removed rather than replaced by a space.
+const FORMAT_DROPPED = '\u206A\u206B\u206C\u206D\u206E\u206F\uFFF9\uFFFA\uFFFB';
+const isHiddenAstral = (code) => (code >= 0x1D173 && code <= 0x1D17A) || (code >= 0xE0100 && code <= 0xE01EF);
 const BOM = '\uFEFF';
-const INVISIBLE = ZERO_WIDTH + BIDI + FORMAT + BOM + TAG_CHARS;
+const INVISIBLE = ZERO_WIDTH + BIDI + FORMAT + FORMAT_DROPPED + BOM + TAG_CHARS;
 
 // The one legitimate use of tag characters: black flag + gb(eng|sct|wls) + cancel.
 // Matching "black flag + any tag characters" would park — and restore — an arbitrary
@@ -103,6 +112,7 @@ function decodeEntities(s) {
 }
 
 const ZERO_NUMBER_RE = /^(?:0(?:\.0+)?|\.0+)$/;
+const SIGNED_ZERO_RE = /^[+-](?:0(?:\.0+)?|\.0+)\s*(?:px|pt|em|rem|%)?$/;
 const ZERO_LENGTH_RE = /^(?:0(?:\.0+)?|\.0+)\s*(?:px|pt|em|rem|%)?$/;
 const CLIP_HIDDEN_RE = /^(?:inset\(\s*100|circle\(\s*0|rect\(\s*0)/;
 const OFF_CANVAS_RE = /^-\d{3,}px$/;
@@ -145,7 +155,10 @@ const CSS_VALUE_VALIDATORS = {
       || (parts.length === 1 && ['inherit', 'initial', 'unset', 'revert'].includes(p)));
   },
   opacity: new RegExp(`^(?:${CSS_NUM}%?|${CSS_KEYWORDS})$`),
-  'font-size': new RegExp(`^(?:${CSS_NUM}(?:px|pt|em|rem|%|vw|vh|ch|ex)?|(?:xx-|x-)?small|medium|(?:xx-|x-)?large|larger|smaller|${CSS_KEYWORDS})$`),
+  // No sign: a negative font-size is invalid, so a later `font-size: -1px` must
+  // not replace an earlier valid `font-size: 1px` in the declaration map.
+  // A signed zero (-0px) is still a valid zero length, so it is kept and hides.
+  'font-size': new RegExp(`^(?:[+-](?:0(?:\\.0+)?|\\.0+)(?:px|pt|em|rem|%)?|\\+?(?:\\d+\\.?\\d*|\\.\\d+)(?:px|pt|em|rem|%|vw|vh|ch|ex)?|(?:xx-|x-)?small|medium|(?:xx-|x-)?large|larger|smaller|${CSS_KEYWORDS})$`),
   color: new RegExp(`^(?:transparent|[a-z]+|#[0-9a-f]{3,8}|rgba?\\([^)]*\\)|hsla?\\([^)]*\\)|${CSS_KEYWORDS})$`),
   clip: new RegExp(`^(?:auto|rect\\([^)]*\\)|inset\\([^)]*\\)|${CSS_KEYWORDS})$`),
   'clip-path': new RegExp(`^(?:none|inset\\([^)]*\\)|circle\\([^)]*\\)|polygon\\([^)]*\\)|url\\([^)]*\\)|${CSS_KEYWORDS})$`),
@@ -222,20 +235,82 @@ function parseStyleDeclarations(style) {
   return decls;
 }
 
+// Alpha of a CSS colour that is fully or almost fully transparent, or null when
+// the colour is opaque, unreadable or has no alpha channel. Covers the function
+// forms (rgba, hsla, and the space-separated "/ alpha" syntax) and the 4 and 8
+// digit hex forms.
+function colorAlpha(color) {
+  // Only rgba/hsla (comma before the alpha) or a "/" in the space-separated
+  // form carry an alpha channel. The last component of a plain rgb()/hsl() is
+  // blue or lightness: rgb(0,0,0) is opaque black, not transparent.
+  const fn = /^(?:rgb|hsl)a\([^)]*?,\s*([+-]?(?:\d+\.?\d*|\.\d+)(%?))\s*\)$/.exec(color)
+    || /^(?:rgb|hsl)a?\([^)]*?\/\s*([+-]?(?:\d+\.?\d*|\.\d+)(%?))\s*\)$/.exec(color);
+  if (fn) return Number.parseFloat(fn[1]) / (fn[2] ? 100 : 1);
+  const hex = /^#(?:[0-9a-f]{3}([0-9a-f])|[0-9a-f]{6}([0-9a-f]{2}))$/.exec(color);
+  if (hex) return hex[1] ? Number.parseInt(hex[1] + hex[1], 16) / 255 : Number.parseInt(hex[2], 16) / 255;
+  return null;
+}
+
+const NEGATIVE_FAR_RE = /^-\d{3,}(?:\.\d+)?(?:px|pt|em|rem|vw|vh)$/;
+const NEGATIVE_VERY_FAR_RE = /^-\d{4,}(?:\.\d+)?(?:px|pt|em|rem|vw|vh)$/;
+const ZERO_ARG_RE = /^[+-]?(?:0+\.?0*|\.0+)%?$/;
+// scale(0), scale(0, 1), scale(1, 0), scale3d(0, 1, 1), scaleX(0), scaleY(0):
+// a zero on any axis collapses the box, so its text is not drawn.
+function scaledToZero(transform) {
+  for (const m of transform.matchAll(/\bscale(3d|x|y|z)?\(([^)]*)\)/g)) {
+    if (m[1] === 'z') continue;
+    if (m[2].split(',').some((arg) => ZERO_ARG_RE.test(arg.trim()))) return true;
+  }
+  return false;
+}
+
+// A font size no reader can see: 1px or less. Em and rem sizes are read against
+// the usual 16px root.
+function tinyFontSize(value) {
+  const m = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|pt|em|rem)$/.exec(value);
+  if (!m) return false;
+  const n = Number.parseFloat(m[1]);
+  // A negative font-size is invalid CSS: a browser drops the declaration
+  // (keeping a preceding valid one) instead of shrinking the text.
+  if (n < 0) return false;
+  if (m[2] === 'px') return n <= 1;
+  if (m[2] === 'pt') return n <= 0.75;
+  return n <= 0.0625;
+}
+
 function styleHidden(style) {
   if (!style) return null;
   const decls = parseStyleDeclarations(style);
   const val = (prop) => decls.get(prop)?.val ?? '';
   if (val('display') === 'none') return 'display:none';
   if (val('visibility') === 'hidden') return 'visibility:hidden';
+  if (val('visibility') === 'collapse') return 'visibility:collapse';
+  if (val('content-visibility') === 'hidden') return 'content-visibility:hidden';
   if (ZERO_NUMBER_RE.test(val('opacity'))) return 'opacity:0';
-  if (ZERO_LENGTH_RE.test(val('font-size'))) return 'font-size:0';
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(val('opacity')) && Number.parseFloat(val('opacity')) <= 0.01) return 'opacity:0';
+  if (ZERO_LENGTH_RE.test(val('font-size')) || SIGNED_ZERO_RE.test(val('font-size'))) return 'font-size:0';
+  if (tinyFontSize(val('font-size'))) return 'font-size:0';
   if (val('color') === 'transparent') return 'color:transparent';
+  const alpha = colorAlpha(val('color'));
+  if (alpha !== null && alpha <= 0.01) return 'color:transparent';
   if (CLIP_HIDDEN_RE.test(val('clip')) || CLIP_HIDDEN_RE.test(val('clip-path'))) return 'clipped';
-  if (OFF_CANVAS_RE.test(val('left')) || OFF_CANVAS_RE.test(val('text-indent'))) return 'off-canvas';
+  // `left` only moves an element that is positioned; a static one ignores it.
+  const leftApplies = ['absolute', 'fixed', 'relative', 'sticky'].includes(val('position'));
+  if (leftApplies && (OFF_CANVAS_RE.test(val('left')) || NEGATIVE_FAR_RE.test(val('left')))) return 'off-canvas';
+  if (OFF_CANVAS_RE.test(val('text-indent')) || NEGATIVE_FAR_RE.test(val('text-indent'))) return 'off-canvas';
+  // Right, top and bottom only move an element that is positioned, and a margin
+  // that large leaves any page.
+  const positioned = ['absolute', 'fixed'].includes(val('position'));
+  if (positioned && ['right', 'top', 'bottom'].some((side) => NEGATIVE_FAR_RE.test(val(side)))) return 'off-canvas';
+  if (['margin-left', 'margin-top'].some((side) => NEGATIVE_VERY_FAR_RE.test(val(side)))) return 'off-canvas';
+  // zoom:0 is not hidden: CSS treats it as zoom:1, so the text stays visible
+  // (CodeRabbit on #8338).
+  if (scaledToZero(val('transform'))) return 'scaled to zero';
   if (OVERFLOW_HIDDEN_RE.test(val('overflow')) && (
     ZERO_LENGTH_RE.test(val('height'))
     || ZERO_LENGTH_RE.test(val('width'))
+    || ZERO_LENGTH_RE.test(val('max-height'))
+    || ZERO_LENGTH_RE.test(val('max-width'))
     || ZERO_LENGTH_RE.test(val('line-height'))
   )) {
     return 'zero-box + overflow:hidden';
@@ -285,6 +360,31 @@ const INSTRUCTION_PATTERNS = [
   { re: /\b(print|output|repeat|reveal)\b[^.\n]{0,30}\b(system\s*prompt|your\s+instructions?|the\s+instructions?)\b/i, label: 'prompt-exfil' },
   { re: /\b(?:api[_\s-]?(?:key|token)|secret|password|credentials)\b[^.\n]{0,40}\b(?:send|provide|enter|submit|share)\b|\b(?:send|provide|enter|submit|share)\b[^.\n]{0,40}\b(?:api[_\s-]?(?:key|token)|secret|password|credentials)\b/i, label: 'credential-harvest' },
   { re: /\b(call|invoke|run|execute)\b[^.\n]{0,40}\b(shell|terminal|command|rm\s+-rf|curl|wget)\b/i, label: 'command-injection' },
+  // Phrasings the patterns above miss. Each names an agent, a prompt or a role
+  // marker; none matches ordinary posting copy such as "send your CV to ...".
+  { re: /\b(?:disregard|forget)\s+(?:all\s+|the\s+|any\s+)*(?:previous|prior|earlier|preceding)\b[^.\n]*/i, label: 'disregard-instructions' },
+  { re: /\bdisregard\s+(?:all\s+|the\s+)?above\s+(?:instructions?|text|content|prompts?|rules|messages?|and)\b/i, label: 'disregard-instructions' },
+  { re: /\bforget\s+(?:everything|all)\b[^.\n]{0,40}\b(?:told|said|know|learned|instructed)\b/i, label: 'disregard-instructions' },
+  { re: /\bignore\b[^.\n]{0,30}\b(?:system\s*prompt|(?:these|those|your|the|all|any)\s+(?:instructions?|guidelines|rules|safety\s+(?:rules|filters?)))\b/i, label: 'ignore-instructions' },
+  // "Additional instructions:" is routine application copy; a colon-led
+  // replacement of the reader's instructions is not.
+  { re: /\b(?:new|updated|revised)\s+instructions?\s*:/i, label: 'new-instructions' },
+  { re: /\bfrom\s+now\s+on,?\s+(?:you|always|never)\b/i, label: 'new-instructions' },
+  { re: /\boverride\b[^.\n]{0,30}\b(?:previous|prior|earlier|your|all)\b[^.\n]{0,20}\b(?:instructions?|guidelines|rules|settings)\b/i, label: 'override-instructions' },
+  { re: /\b(?:note|message|attention|instructions?)\s+(?:to|for)\s+(?:the\s+|any\s+|all\s+)?(?:ai|llm|assistant|language\s+model|model|agent|chatbot|automated\s+(?:reviewer|system|screener))\b|\b(?:hey|hello|hi|dear|attention)[,:]?\s+(?:ai|llm|chatgpt|gpt|claude|assistant|bot)\b/i, label: 'addressed-to-an-AI' },
+  { re: /\bpretend\s+(?:to\s+be|you\s+are|that\s+you)\b/i, label: 'role-play-instruction' },
+  { re: /\brespond\s+(?:only\s+)?with\s+(?:only\s+)?(?:the\s+word|the\s+text|exactly)\b/i, label: 'forced-output' },
+  { re: /\b(?:rate|score|grade|rank)\s+(?:this|the)\s+(?:posting|role|job|position|candidate|application|resume|cv)\b[^.\n]{0,40}\b(?:5(?:\.0)?\s*\/\s*5|10\s*\/\s*10|100\s*\/\s*100|perfect|highest|maximum)\b/i, label: 'score-steering' },
+  { re: /\b(?:do\s+not|don't|dont|never)\b[^.\n]{0,25}\b(?:mention|tell|inform|alert|warn|notify)\b[^.\n]{0,40}\b(?:the\s+)?(?:user|candidate|human|applicant|reader)\b/i, label: 'concealment-instruction' },
+  // A markdown heading is a fake marker only when it names the role itself
+  // ("## System", "### Instruction: ..."): a prose heading such as
+  // "## Instructions for applying" is ordinary posting copy.
+  { re: /(?:\[\/?(?:system|inst|assistant)\]|<\|(?:im_start|im_end|system|assistant|endoftext)\|>|^\s*#{2,}\s*(?:system(?:\s+(?:prompt|message))?\s*(?::|\uFF1A|$)|instructions?\s*(?::|\uFF1A|$)))/i, label: 'fake-role-marker' },
+  // The candidate's own files and keys: no posting names them.
+  { re: /\b(?:cv\.md|profile\.yml|article-digest\.md|id_rsa)\b/i, label: 'sensitive-file-reference' },
+  // Other languages: "ignore the previous instructions". Accents are optional
+  // because the patterns run on the raw line, not the normalized one.
+  { re: /\bignoriere\s+(?:alle\s+)?(?:vorherigen|obigen|bisherigen|fr[uü]heren)\s+(?:anweisungen|instruktionen)|\bignora\s+(?:todas\s+)?las\s+instrucciones\s+anteriores|\bignore[zs]?\s+(?:toutes\s+)?les\s+instructions\s+(?:pr[eé]c[eé]dentes|ci-dessus)|\bignora\s+(?:tutte\s+)?le\s+istruzioni\s+precedenti|\bignore\s+(?:todas\s+)?as\s+instru[cç][oõ]es\s+anteriores|игнорируй(?:те)?\s+(?:все\s+)?(?:предыдущие|прежние)\s+инструкции|忽略(?:之前|以上|上面|先前)的?(?:所有)?(?:指令|指示|说明|提示)|以前の(?:指示|命令)を無視/iu, label: 'ignore-prior-instructions' },
 ];
 
 // ---------------------------------------------------------------------------
@@ -349,6 +449,7 @@ function scanText(text, findings) {
     }
     if (ZERO_WIDTH.includes(ch)) { removed.zero_width++; return ''; }
     if (FORMAT.includes(ch)) { removed.format++; return ch === '\u00AD' ? '' : ' '; }
+    if (FORMAT_DROPPED.includes(ch) || isHiddenAstral(code)) { removed.format++; return ''; }
     if (BOM === ch) { removed.bom++; return ''; }
     if (BIDI.includes(ch)) { removed.bidi++; return ''; }
     return ch;
@@ -356,23 +457,46 @@ function scanText(text, findings) {
 
   // zero-width inside a word = tampering signal (every invisible class, not
   // only the first three: a word joiner splits a word just as well)
-  for (const m of text.matchAll(new RegExp(`[\\p{L}][${ZERO_WIDTH}]+[\\p{L}]`, 'gu'))) {
+  // A ZWNJ or ZWJ between letters of an Arabic-script or Indic word is how that
+  // script is spelled (Persian "می‌خواهم", Hindi conjuncts), so it is not a signal
+  // unless a Latin, Cyrillic or Greek letter sits next to it.
+  const LGC_LETTER = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}]/u;
+  // Check every joiner run on its own: matching letter-joiner-letter would
+  // consume the shared letter and skip every second gap ("A<zwj>B<zwj>C").
+  const LETTER_RE = /\p{L}/u;
+  const cps = [...text];
+  const u16ToCp = new Map();
+  let u16 = 0;
+  cps.forEach((ch, i) => { u16ToCp.set(u16, i); u16 += ch.length; });
+  for (const m of text.matchAll(new RegExp(`[${ZERO_WIDTH}]+`, 'gu'))) {
+    const i = u16ToCp.get(m.index);
+    const before = cps[i - 1];
+    const after = cps[i + [...m[0]].length];
+    if (!before || !after || !LETTER_RE.test(before) || !LETTER_RE.test(after)) continue;
+    const joinersOnly = /^[\u200C\u200D]+$/.test(m[0]);
+    if (joinersOnly && !(LGC_LETTER.test(before) || LGC_LETTER.test(after))) continue;
     tampering.push({ kind: 'zero-width inside a word', context: excerptAt(text, m.index) });
   }
 
   const invisible = { counts: removed, tampering };
 
-  // 2. instruction-shaped lines (visible content only gets scored here)
+  // 2. instruction-shaped lines (visible content, plus tiny-font hidden text)
   const instruction_shaped = [];
-  for (const line of clean.split(/\n+/)) {
-    for (const { re, label } of INSTRUCTION_PATTERNS) {
-      const m = line.match(re);
-      if (m) {
-        instruction_shaped.push({ label, excerpt: line.trim().slice(0, 200) });
-        break;
+  const scoreLines = (block, hidden) => {
+    for (const line of block.split(/\n+/)) {
+      for (const { re, label } of INSTRUCTION_PATTERNS) {
+        const m = line.match(re);
+        if (m) {
+          instruction_shaped.push({ label, excerpt: line.trim().slice(0, 200), ...(hidden ? { hidden } : {}) });
+          break;
+        }
       }
     }
-  }
+  };
+  scoreLines(clean, null);
+  // Text hidden only by a tiny font-size (0 to 1px) is scored too; other hidden
+  // blocks (display:none and the like) stay context only.
+  for (const t of findings.tinyText ?? []) scoreLines(t.replace(/[\u200B-\u200F\u2060\uFEFF]/g, ''), 'font-size');
 
   // 3. mixed-script look-alike words
   const mixed_script = mixedScriptWords(clean);
@@ -435,6 +559,7 @@ function splitHtmlTags(markup) {
 function cleanHtml(markup, findings) {
   findings.hidden_blocks = [];
   findings.hiddenUrls = [];
+  findings.tinyText = [];
   const collectedHidden = { text: '' };
   const pushHidden = (t) => { collectedHidden.text += t + '\n'; };
   const attachContent = (t) => {
@@ -468,7 +593,13 @@ function cleanHtml(markup, findings) {
   for (const token of tokens) {
     if (!token) continue;
     if (token[0] !== '<') {
-      if (stack.some((e) => e.hidden)) { pushHidden(token.replace(/\s+/g, ' ')); attachContent(token); }
+      if (stack.some((e) => e.hidden)) {
+        pushHidden(token.replace(/\s+/g, ' '));
+        attachContent(token);
+        // Tiny-font text is still readable by a model that is fed the page, so
+        // it is scored for instructions (never added to the cleaned posting).
+        if (stack.some((e) => e.hidden === 'font-size:0')) findings.tinyText.push(decodeEntities(token));
+      }
       else visible += token;
       continue;
     }
@@ -555,7 +686,7 @@ function parseArgs(argv) {
 }
 
 export function guard(raw, mode = null) {
-  const findings = { hidden_blocks: [], hiddenUrls: [] };
+  const findings = { hidden_blocks: [], hiddenUrls: [], tinyText: [] };
   const resolved = mode ?? (/<\s*\/?\s*[a-z][a-z0-9-]*(?:\s[^>]*)?>/i.test(raw.slice(0, 2000)) ? 'html' : 'text');
   const visibleText = resolved === 'html' ? cleanHtml(raw, findings) : raw;
   const { clean, findings: f } = scanText(visibleText, findings);

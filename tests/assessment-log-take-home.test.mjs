@@ -100,6 +100,15 @@ ok('a submitted assignment is not listed or flagged, even when submission is a l
   assert.deepEqual(openTakeHomes(rows, { tz: 'UTC', now: NOW }).map(o => o.company), ['OpenCo']);
 });
 
+ok('a padded and an unpadded report number close the same assignment', () => {
+  const rows = [
+    mk({ company: 'DoneCo', report: '042', subject: 'task', deadline: '2026-11-02T12:00:00Z' }),
+    mk({ company: 'DoneCo', report: '42', subject: 'task', 'submitted-at': '2026-11-01T09:00:00Z' }),
+    mk({ company: 'DoneCo', report: '420', subject: 'task', deadline: '2026-11-02T12:00:00Z' }),
+  ];
+  assert.deepEqual(openTakeHomes(rows, { tz: 'UTC', now: NOW }).map(o => o.reportNum), ['420']);
+});
+
 ok('timezone resolution: --tz wins, invalid --tz throws, abbreviation in profile is ignored', () => {
   assert.deepEqual(resolveTimeZone('Europe/London', '/nonexistent'), { tz: 'Europe/London', source: '--tz' });
   assert.throws(() => resolveTimeZone('Nowhere/City', '/nonexistent'), /IANA/);

@@ -19,6 +19,8 @@ import {
   saveFollowUp,
   shouldSave,
 } from "@/lib/cv-editor-state.mjs";
+import { useT } from "@/components/i18n-provider";
+import { rich } from "@/lib/i18n/rich";
 
 const DRAFT_KEY = "career-ops.cv-draft";
 const AUTOSAVE_MS = 600;
@@ -34,6 +36,7 @@ function readDraft() {
 }
 
 export function CvEditor() {
+  const t = useT();
   const [state, dispatch] = useReducer(editorReducer, initialEditor());
   const [importing, setImporting] = useState(false);
   const [importSaving, setImportSaving] = useState(false);
@@ -75,7 +78,7 @@ export function CvEditor() {
           dispatch({
             type: "save-failed",
             content: snapshot,
-            error: body.error || "Could not save. Your text is still in this tab.",
+            error: body.error || t("Could not save. Your text is still in this tab."),
             conflict: res.status === 409,
           });
           return;
@@ -94,10 +97,10 @@ export function CvEditor() {
         dispatch({
           type: "save-failed",
           content: snapshot,
-          error: "Could not save. Your text is still in this tab.",
+          error: t("Could not save. Your text is still in this tab."),
         });
       });
-  }, []);
+  }, [t]);
 
   const startSave = useCallback((keepalive = false) => {
     const current = stateRef.current;
@@ -126,13 +129,13 @@ export function CvEditor() {
         if (!live) return;
         dispatch({
           type: "load-failed",
-          error: "The CV could not be loaded. Reload the page before editing, so an empty page cannot replace it.",
+          error: t("The CV could not be loaded. Reload the page before editing, so an empty page cannot replace it."),
         });
       });
     return () => {
       live = false;
     };
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     const draft = draftChange(state);
@@ -166,11 +169,13 @@ export function CvEditor() {
     <div className="mx-auto max-w-6xl px-6 py-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl tracking-tight text-landing">CV editor</h1>
+          <h1 className="font-display text-2xl tracking-tight text-landing">{t("CV editor")}</h1>
           <p className="mt-1 text-sm text-muted">
-            Edit <code className="text-foreground">cv.md</code> with live preview.
+            {rich(t("Edit <code>cv.md</code> with live preview."), {
+              code: (c) => <code className="text-foreground">{c}</code>,
+            })}
             {state.phase === "ready" && !state.exists && state.content === "" && (
-              <span className="ml-1 text-faint">No cv.md yet — start typing to create it.</span>
+              <span className="ml-1 text-faint">{t("No cv.md yet — start typing to create it.")}</span>
             )}
           </p>
         </div>
@@ -183,7 +188,7 @@ export function CvEditor() {
             onClick={() => setImporting(!importing)}
             className="inline-flex items-center justify-center gap-2 rounded-full border border-border bg-surface px-4 py-2 text-sm font-medium text-foreground transition-colors hover:border-brand/40 hover:text-brand-text disabled:opacity-50 max-sm:min-h-[44px]"
           >
-            <Upload className="size-4" /> {importing ? "Close upload" : "Upload PDF / TeX"}
+            <Upload className="size-4" /> {importing ? t("Close upload") : t("Upload PDF / TeX")}
           </button>
           <p role="status" className="text-sm text-muted">
             {status.label}
@@ -200,7 +205,7 @@ export function CvEditor() {
             )}
           >
             {status.label === "Saving" ? <Loader2 className="size-4 animate-spin" /> : status.label === "Saved" ? <Check className="size-4" /> : null}
-            Save
+            {t("Save")}
           </button>
         </div>
       </div>
@@ -208,15 +213,15 @@ export function CvEditor() {
       {state.error && (
         <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-300">
           {state.error}
-          {state.conflict && " Reloading drops this text, because the file changed."}
+          {state.conflict && ` ${t("Reloading drops this text, because the file changed.")}`}
         </p>
       )}
 
       {importing && state.phase === "ready" && !state.conflict && (
-        <section id="cv-import" aria-label="Import CV" className="mt-6">
+        <section id="cv-import" aria-label={t("Import CV")} className="mt-6">
           <p className="mb-3 text-sm text-muted">
-            Upload your CV, review the conversion, then update cv.md.
-            {state.content !== state.saved && " Your unsaved edits stay in the editor until you update."}
+            {t("Upload your CV, review the conversion, then update cv.md.")}
+            {state.content !== state.saved && ` ${t("Your unsaved edits stay in the editor until you update.")}`}
           </p>
           <CvIngest
             variant="editor"
@@ -232,11 +237,11 @@ export function CvEditor() {
       )}
 
       {state.phase === "loading" ? (
-        <div className="mt-6 text-sm text-muted">Loading…</div>
+        <div className="mt-6 text-sm text-muted">{t("Loading…")}</div>
       ) : state.phase === "load-error" ? null : (
         <div className="mt-6 grid gap-4 lg:grid-cols-2">
           <textarea
-            aria-label="CV Markdown"
+            aria-label={t("CV Markdown")}
             disabled={importing}
             value={state.content}
             onChange={(e) => dispatch({ type: "edit", content: e.target.value })}
@@ -248,7 +253,7 @@ export function CvEditor() {
             {state.content.trim() ? (
               <ReactMarkdown remarkPlugins={[remarkGfm]} {...noMarkdownImages}>{state.content}</ReactMarkdown>
             ) : (
-              <p className="text-muted">Preview appears here.</p>
+              <p className="text-muted">{t("Preview appears here.")}</p>
             )}
           </article>
         </div>

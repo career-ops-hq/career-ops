@@ -8,11 +8,19 @@ import { EvaluationOptions, useEvaluationOptions } from "@/components/evaluation
 import { FULL_EVALUATION } from "@/lib/evaluation-options.mjs";
 import { PasteJobForm } from "@/components/paste-job-form";
 import { ADD_JOB_TABS, tabForKey } from "@/lib/paste-job.mjs";
+import { useT } from "@/components/i18n-provider";
+import type { T } from "@/lib/i18n";
 
-const URL_HINT = "Paste a full job-posting URL (https://…).";
+type AddJobTab = "link" | "paste";
 
-const TAB_LABELS = { link: "Link", paste: "Paste text" } as const;
-type AddJobTab = keyof typeof TAB_LABELS;
+function tabLabel(t: T, tab: AddJobTab): string {
+  switch (tab) {
+    case "link":
+      return t("Link");
+    case "paste":
+      return t("Paste text");
+  }
+}
 
 // Auto-pipeline, one click: paste a job URL → fire a real evaluation worker
 // (the same kind:"evaluate" that runs modes/oferta.md + writes the A–F report +
@@ -26,6 +34,7 @@ type AddJobTab = keyof typeof TAB_LABELS;
 // The Paste text tab (#7854) is the same two answers for a job description
 // with no URL: see paste-job-form.tsx.
 export function QuickEvaluate() {
+  const t = useT();
   const { startJob } = useJobs();
   const [url, setUrl] = useState("");
   const [jdText, setJdText] = useState("");
@@ -45,18 +54,18 @@ export function QuickEvaluate() {
   function run() {
     const u = url.trim();
     if (!/^https?:\/\//i.test(u)) {
-      say(URL_HINT);
+      say(t("Paste a full job-posting URL (https://…)."));
       return;
     }
-    startJob({ title: "Evaluate · pasted URL", subtitle: u, kind: "evaluate", input: u, page: "/", evaluationSections: sections });
+    startJob({ title: t("Evaluate · pasted URL"), subtitle: u, kind: "evaluate", input: u, page: "/", evaluationSections: sections });
     setUrl("");
-    say("Evaluating — watch it in the Workers tray.");
+    say(t("Evaluating — watch it in the Workers tray."));
   }
 
   async function capture() {
     const u = url.trim();
     if (!/^https?:\/\//i.test(u)) {
-      say(URL_HINT);
+      say(t("Paste a full job-posting URL (https://…)."));
       return;
     }
     setCapturing(true);
@@ -71,15 +80,15 @@ export function QuickEvaluate() {
         | { ok: false; error?: string }
         | null;
       if (!data || !data.ok) {
-        say((data && !data.ok && data.error) || "Could not add it to the pipeline.");
+        say((data && !data.ok && data.error) || t("Could not add it to the pipeline."));
         return;
       }
       setUrl("");
       setJdText("");
-      if (data.duplicate) say("Already in your pipeline — nothing changed.", true);
-      else say(`Added to pipeline — not evaluated${data.hasText ? ", job description saved" : ""}.`, true);
+      if (data.duplicate) say(t("Already in your pipeline — nothing changed."), true);
+      else say(data.hasText ? t("Added to pipeline — not evaluated, job description saved.") : t("Added to pipeline — not evaluated."), true);
     } catch {
-      say("Could not reach career-ops to add it to the pipeline.");
+      say(t("Could not reach career-ops to add it to the pipeline."));
     } finally {
       setCapturing(false);
     }
@@ -96,24 +105,24 @@ export function QuickEvaluate() {
 
   return (
     <div className="mt-7">
-      <div role="tablist" aria-label="Add a job by" className="mb-2 inline-flex rounded-full border border-border bg-surface/70 p-0.5">
-        {ADD_JOB_TABS.map((t) => (
+      <div role="tablist" aria-label={t("Add a job by")} className="mb-2 inline-flex rounded-full border border-border bg-surface/70 p-0.5">
+        {ADD_JOB_TABS.map((tabKey) => (
           <button
-            key={t}
+            key={tabKey}
             ref={(el) => {
-              tabRefs.current[t] = el;
+              tabRefs.current[tabKey] = el;
             }}
             type="button"
             role="tab"
-            id={`${tabsId}-tab-${t}`}
-            aria-selected={tab === t}
-            aria-controls={`${tabsId}-panel-${t}`}
-            tabIndex={tab === t ? 0 : -1}
-            onClick={() => setTab(t)}
+            id={`${tabsId}-tab-${tabKey}`}
+            aria-selected={tab === tabKey}
+            aria-controls={`${tabsId}-panel-${tabKey}`}
+            tabIndex={tab === tabKey ? 0 : -1}
+            onClick={() => setTab(tabKey)}
             onKeyDown={onTabKey}
-            className={`rounded-full px-3 py-1 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand ${tab === t ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground"}`}
+            className={`rounded-full px-3 py-1 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand ${tab === tabKey ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground"}`}
           >
-            {TAB_LABELS[t]}
+            {tabLabel(t, tabKey)}
           </button>
         ))}
       </div>
@@ -131,8 +140,8 @@ export function QuickEvaluate() {
           onKeyDown={(e) => {
             if (e.key === "Enter" && !capturing) run();
           }}
-          placeholder="Paste a job URL to evaluate…"
-          aria-label="Job posting URL"
+          placeholder={t("Paste a job URL to evaluate…")}
+          aria-label={t("Job posting URL")}
           // Read-only while a capture is in flight: its success clears both
           // fields, which would otherwise erase a posting typed meanwhile.
           readOnly={capturing}
@@ -142,11 +151,11 @@ export function QuickEvaluate() {
           type="button"
           onClick={capture}
           disabled={capturing}
-          title="Saves the posting to your Inbox. No evaluation, no tokens. Evaluate it later from the Pipeline."
+          title={t("Saves the posting to your Inbox. No evaluation, no tokens. Evaluate it later from the Pipeline.")}
           className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:border-brand/40 hover:text-brand-text disabled:opacity-60"
         >
           {capturing ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
-          <span className="max-sm:sr-only">Add to pipeline</span>
+          <span className="max-sm:sr-only">{t("Add to pipeline")}</span>
         </button>
         <button
           type="button"
@@ -154,7 +163,7 @@ export function QuickEvaluate() {
           disabled={capturing}
           className="shrink-0 rounded-full bg-brand px-4 py-1.5 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200 disabled:opacity-60"
         >
-          Evaluate
+          {t("Evaluate")}
         </button>
       </div>
       {hint && (
@@ -163,19 +172,19 @@ export function QuickEvaluate() {
           {hintLink && (
             <>
               {" "}
-              <a href="/pipeline" className="text-brand-text hover:underline">Open the pipeline</a>
+              <a href="/pipeline" className="text-brand-text hover:underline">{t("Open the pipeline")}</a>
             </>
           )}
         </p>
       )}
       <details className="mt-3 max-w-xl">
-        <summary className="cursor-pointer text-xs text-brand-text">Paste the job description (optional, for Add to pipeline)</summary>
+        <summary className="cursor-pointer text-xs text-brand-text">{t("Paste the job description (optional, for Add to pipeline)")}</summary>
         <textarea
           value={jdText}
           onChange={(e) => setJdText(e.target.value)}
           rows={5}
-          placeholder="Saved with the posting so a later evaluation can reuse it without opening a browser."
-          aria-label="Job description text"
+          placeholder={t("Saved with the posting so a later evaluation can reuse it without opening a browser.")}
+          aria-label={t("Job description text")}
           readOnly={capturing}
           className="mt-2 w-full rounded-lg border border-border bg-surface/70 p-2 text-xs outline-none focus:border-brand/50"
         />
@@ -186,11 +195,15 @@ export function QuickEvaluate() {
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
         <CostBadge kind="spend" size="xs" />
-        <span className="text-xs text-faint">Evaluation runs on your own AI — your key, your machine.</span>
-        <span className="text-xs text-faint">Add to pipeline only saves it: no evaluation, no tokens.</span>
+        <span className="text-xs text-faint">{t("Evaluation runs on your own AI — your key, your machine.")}</span>
+        <span className="text-xs text-faint">{t("Add to pipeline only saves it: no evaluation, no tokens.")}</span>
       </div>
       <details className="mt-3 max-w-xl">
-        <summary className="cursor-pointer text-xs text-brand-text">Evaluation options · {sections.length === FULL_EVALUATION.length ? "full evaluation" : `${sections.length} optional sections`}</summary>
+        <summary className="cursor-pointer text-xs text-brand-text">
+          {sections.length === FULL_EVALUATION.length
+            ? t("Evaluation options · full evaluation")
+            : t("Evaluation options · {n} optional sections", { n: sections.length })}
+        </summary>
         <div className="mt-3"><EvaluationOptions sections={sections} onChange={setSections} /></div>
       </details>
     </div>

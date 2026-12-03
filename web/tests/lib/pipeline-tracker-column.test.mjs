@@ -35,5 +35,5 @@ test("the lower-priority Date header and cells hide below the large breakpoint",
 
 test("the applied column follows the evaluation date and hides with it below the large breakpoint (#7853)", () => {
   assert.match(source, /\{r\.date\}<\/td>\s*<td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">\{r\.appliedDate \|\| "—"\}<\/td>/);
-  assert.match(source, /COLUMN_LABELS[^=]*= \{ date: "evaluated", applied: "applied" \}/);
+  assert.match(source, /case "date":\s*return t\("evaluated"\);[\s\S]*?case "applied":\s*return t\("applied"\);/);
 });

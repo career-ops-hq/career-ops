@@ -4,17 +4,22 @@ import { inter, instrumentSerif, instrumentSerifItalic } from "@/lib/fonts";
 import { AppShell } from "@/components/app-shell";
 import { RouteProgressHost } from "@/components/route-progress-host";
 import { ThemeProvider } from "@/components/theme-provider";
+import { I18nProvider } from "@/components/i18n-provider";
+import { getLocale, getT } from "@/lib/i18n/server";
 import { FontApplier } from "@/components/font-applier";
 import { readFollowupsEnabled } from "@/lib/followups-server";
 import "./globals.css";
 
-export const metadata: Metadata = {
-  title: "career-ops — official web experience",
-  description: "The official, local-first web experience for career-ops.",
-  // Home-screen / standalone (iOS): let our theme-color flow up to the status bar
-  // + Dynamic Island; safe-area insets handle the layout.
-  appleWebApp: { capable: true, statusBarStyle: "black-translucent", title: "career-ops" },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return {
+    title: t("career-ops — official web experience"),
+    description: t("The official, local-first web experience for career-ops."),
+    // Home-screen / standalone (iOS): let our theme-color flow up to the status bar
+    // + Dynamic Island; safe-area insets handle the layout.
+    appleWebApp: { capable: true, statusBarStyle: "black-translucent", title: "career-ops" },
+  };
+}
 
 export const viewport: Viewport = {
   // viewport-fit=cover → env(safe-area-inset-*) become non-zero so the header can
@@ -33,9 +38,10 @@ const THEME_SCRIPT = `(function(){try{var t=localStorage.getItem('career-ops:the
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   await connection();
   const followupsEnabled = readFollowupsEnabled();
+  const locale = await getLocale();
   return (
     <html
-      lang="en"
+      lang={locale}
       suppressHydrationWarning
       className={`${inter.variable} ${instrumentSerif.variable} ${instrumentSerifItalic.variable}`}
     >
@@ -43,9 +49,11 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
         <RouteProgressHost />
         <FontApplier />
-        <ThemeProvider>
-          <AppShell followupsEnabled={followupsEnabled}>{children}</AppShell>
-        </ThemeProvider>
+        <I18nProvider initialLocale={locale}>
+          <ThemeProvider>
+            <AppShell followupsEnabled={followupsEnabled}>{children}</AppShell>
+          </ThemeProvider>
+        </I18nProvider>
       </body>
     </html>
   );
