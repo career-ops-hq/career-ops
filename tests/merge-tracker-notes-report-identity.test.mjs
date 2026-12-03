@@ -54,7 +54,13 @@ function fixture(t, { reportColumn = false, urlColumn = true } = {}) {
     mkdirSync(additions, { recursive: true });
     writeFileSync(join(additions, `${num}-exampleco-replay.tsv`), trackerTsvLine({ num, today: '2026-01-01', company: 'ExampleCo', role: 'Product Lead', score, url, notes: 'same-file replay', reportFile: file }));
   };
-  const merge = () => mergeTracker({ appsFile: tracker, dataRoot: root, pdfIndexFile: join(root, 'data/pdf-index.tsv'), logger: { log() {}, warn() {}, error() {} } });
+  const merge = () => mergeTracker({
+    appsFile: tracker,
+    dataRoot: root,
+    batchStateFile: join(root, 'batch/batch-state.tsv'),
+    pdfIndexFile: join(root, 'data/pdf-index.tsv'),
+    logger: { log() {}, warn() {}, error() {} },
+  });
   const reportImages = () => Object.fromEntries(flatFiles(join(root, 'reports')).map(name => [name, readFileSync(join(root, 'reports', name), 'utf8')]));
   const reportLinks = () => rows().flatMap(row => extractTrackerReportLinks(reportColumn ? cell(row, 'Report') : '', cell(row, 'Notes')));
   return { root, tracker, additions, rows, cell, setCell, add, replay, merge, reportImages, reportLinks };
