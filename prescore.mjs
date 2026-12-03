@@ -857,9 +857,11 @@ export function scoreDomain(title) {
     const items = bare.split(/\s*(?:\band\b|[,&/])\s*/i)
       .map((item) => item.split(/\b(?:for|of|in|to|at|on|with)\b/i)[0].trim())
       .filter((item) => item !== '');
-    const engineerItem = (item) => /^(?:[\w-]+\s+){0,3}engineers?$/i.test(item);
+    // Fold each item the way occupations fold ("HVAC-Technician", double
+    // spaces): the padded forms only match one consistent spelling.
+    const engineerItem = (item) => /^(?:[\w-]+\s+){0,3}engineers?$/.test(foldForCompare(item));
     const tradeItem = (item) => {
-      const padded = ` ${item.toLowerCase()} `;
+      const padded = ` ${foldForCompare(item)} `;
       return NON_SOFTWARE_TITLE_TERMS.some((term) => {
         const forms = [` ${term} `, ` ${term}s `, ` ${term}es `];
         if (term.endsWith('y')) forms.push(` ${term.slice(0, -1)}ies `);
