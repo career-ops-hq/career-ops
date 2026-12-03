@@ -2041,6 +2041,41 @@ export function pruneStaleTargetRefs(ctx = {}) {
   return pruned;
 }
 
+/** How many strict updater backup branches an install keeps (#8140). */
+export const KEEP_NEWEST_BACKUP_BRANCHES = 3;
+
+/**
+ * Delete strict updater backup branches older than the newest
+ * {@link KEEP_NEWEST_BACKUP_BRANCHES}.
+ *
+ * Only names matching the updater's own strict pattern are ever deleted: a
+ * hand-made or renamed branch (and a legacy backup without a timestamp) is
+ * never touched, and neither is the checked-out branch. Newest is the
+ * timestamp in the name, the same order rollback uses to pick its branch,
+ * so the branch `rollback` would restore is always among the kept ones.
+ * The caller prunes the paired target refs afterwards
+ * (`pruneStaleTargetRefs`), once the deleted branches have made them stale.
+ * @param {{git?: Function}} [ctx] - Test seam; defaults to the ROOT-bound runner.
+ * @returns {string[]} Deleted branch names (short names).
+ */
+export function pruneOldBackupBranches(ctx = {}) {
+  const runGit = ctx.git || git;
+  const current = runGit('branch', '--show-current').trim();
+  const branches = runGit('for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*')
+    .split('\n').map((branch) => branch.trim()).filter(Boolean);
+  const ordered = branches
+    .filter((branch) => BACKUP_BRANCH_RE.test(branch) && branch !== current)
+    .map((branch) => ({ branch, timestamp: backupTimestamp(branch) }))
+    .filter((entry) => entry.timestamp > 0)
+    .sort((a, b) => (b.timestamp - a.timestamp) || (a.branch < b.branch ? 1 : (a.branch > b.branch ? -1 : 0)));
+  const deleted = [];
+  for (const { branch } of ordered.slice(KEEP_NEWEST_BACKUP_BRANCHES)) {
+    runGit('branch', '-D', branch);
+    deleted.push(branch);
+  }
+  return deleted;
+}
+
 function backupTimestamp(branchName) {
   const match = branchName.match(/-(\d{8}T\d{6}Z)$/);
   if (!match) return 0;
@@ -7545,6 +7580,21 @@ async function apply() {
     }
     console.log(`Updated ${updated.length} system paths.${skippedBranchCommit ? ' Staged, not committed (see above).' : ''}`);
     console.log(`Rollback available: node update-system.mjs rollback`);
+
+    // Retention (#8140): one backup branch per update would grow `git branch`
+    // without limit, so keep only the newest three strict backups and drop
+    // the older ones, then prune the target refs they paired with. A failure
+    // here warns and never turns a finished update into a failed one, and
+    // `rollback` still has the newest backup.
+    try {
+      const deleted = pruneOldBackupBranches();
+      if (deleted.length > 0) {
+        console.log(`Pruned ${deleted.length} old updater backup ${deleted.length === 1 ? 'branch' : 'branches'} (kept the newest ${KEEP_NEWEST_BACKUP_BRANCHES}).`);
+      }
+      pruneStaleTargetRefs();
+    } catch (err) {
+      console.error(`Updater warning: could not prune old updater backup branches (${err.message}).`);
+    }
 
   } finally {
     // Remove lock
