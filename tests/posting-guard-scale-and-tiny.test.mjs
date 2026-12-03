@@ -82,6 +82,11 @@ test('a deep failing calculation is checked once', () => {
   assert.ok(clean.includes('Apply today'));
 });
 
+test('a bare grouped operand is not a valid override', () => {
+  const { clean } = guard('<div style="transform:scale(0);transform:scale((1),1)">Apply today</div>', 'html');
+  assert.ok(!clean.includes('Apply today'), 'scale((1),1) wrongly replaced scale(0)');
+});
+
 test('an entity-encoded custom property reference keeps its case', () => {
   const hidden = guard('<div style="--A:scale(0);--a:scale(1);transform:var(--&#65;)">Apply today</div>', 'html');
   assert.ok(!hidden.clean.includes('Apply today'), 'var(--&#65;) did not resolve to --A');
