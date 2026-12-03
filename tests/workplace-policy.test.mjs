@@ -383,3 +383,22 @@ test('home based is remote; office based stays onsite', () => {
   assert.equal(TR_GATE('Home based - Germany').reason, 'remote_country_restricted');
   assert.equal(gate('Home based - Worldwide').eligible, true);
 });
+
+test('multiple configured home countries still need a country common to every description restriction', () => {
+  const europe = buildWorkplacePolicy({ onsite_locations: ['Paris'], remote_countries: ['FR', 'DE'], remote_regions: ['Europe'] });
+  for (const [description, expected] of [
+    ['Candidates must be based in France and eligible countries are Germany.', false],
+    ['Candidates must be based in France. Candidates must be located in Germany.', false],
+    ['Candidates must be based in France or Germany and eligible countries are Germany.', true],
+    ['Eligible countries are France, Germany, or Spain. Candidates must be based in Germany.', true],
+  ]) assert.equal(europe('Remote Europe', '', { description }).eligible, expected, description);
+});
+
+test('a later hiring-only clause does not borrow an earlier country alternative', () => {
+  const us = buildWorkplacePolicy({ onsite_locations: ['Austin'], remote_countries: ['US'], remote_regions: ['Worldwide'] });
+  for (const [description, expected] of [
+    ['Candidates must be based in US or Canada and we are hiring only in Canada.', false],
+    ['Candidates must be based in US or Canada and we are hiring only in US or Canada.', true],
+    ['Candidates must be based in US or Canada and we run our back office in Canada.', true],
+  ]) assert.equal(us('Remote Worldwide', '', { description }).eligible, expected, description);
+});

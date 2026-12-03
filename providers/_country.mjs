@@ -529,13 +529,20 @@ export function buildWorkplacePolicy(policy) {
     }
     // Narrow eligibility clauses, not arbitrary country mentions. A company
     // describing its London office must not erase a worldwide-remote listing.
+    const eligibleHomeCodes = new Set(homeCodes);
+    const applyCountryRestriction = required => {
+      for (const code of eligibleHomeCodes) {
+        if (!required.has(code)) eligibleHomeCodes.delete(code);
+      }
+      return eligibleHomeCodes.size > 0;
+    };
     for (const clause of descriptionClauses(description)) {
       if (/\b(?:hybrid|on[ -]?site|in[ -]?office|office[ -]?based) (?:role|position)(?: is)? (?:based |located )?in\b/.test(clause) && !has(clause, onsite)) return fail('description_onsite_restricted');
       if (!/\b(?:only|must (?:be |currently )?(?:based|located|reside|live)|(?:candidates?|applicants?|residents?) (?:must|need to)|restricted to|eligible (?:countries|locations)|hiring (?:only )?in|open (?:only )?to)\b/.test(clause)) continue;
       const targetCountries = new Set(), workerClause = geographyText(clause);
       for (const match of workerClause.matchAll(/\bmust (?:be |currently )?(?:based|located|reside|live) (?:in|within)\s+/g)) {
         const required = geographyTarget(workerClause.slice(match.index + match[0].length));
-        if (required.codes.size && ![...required.codes].some(c => homeCodes.has(c))) return fail('description_country_restricted');
+        if (required.codes.size && !applyCountryRestriction(required.codes)) return fail('description_country_restricted');
         if (!required.codes.size && !required.region && !required.local) return fail('description_location_restricted');
         for (const code of required.codes) targetCountries.add(code);
       }
@@ -544,7 +551,15 @@ export function buildWorkplacePolicy(policy) {
       for (const match of workerClause.matchAll(/\beligible (?:countries|locations) are\s+/g)) {
         const required = geographyTarget(eligibilityTargetText(workerClause.slice(match.index + match[0].length))).codes;
         if (!required.size) continue;
-        if (![...required].some(c => homeCodes.has(c))) return fail('description_country_restricted');
+        if (!applyCountryRestriction(required)) return fail('description_country_restricted');
+        for (const code of required) targetCountries.add(code);
+      }
+      // A hiring-only target narrows earlier alternatives even when it repeats
+      // a country already seen in the same clause.
+      for (const match of workerClause.matchAll(/\bhiring (?:only in|in only)\s+/g)) {
+        const required = geographyTarget(workerClause.slice(match.index + match[0].length)).codes;
+        if (!required.size) continue;
+        if (!applyCountryRestriction(required)) return fail('description_country_restricted');
         for (const code of required) targetCountries.add(code);
       }
       // An actual home-compatible target may mix ISO and country names. Only
