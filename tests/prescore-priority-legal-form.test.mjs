@@ -8,6 +8,10 @@ for (const [company, entries, expected] of [
   ['Acme Corp', ['Acme Corporation'], 'Acme Corporation'],
   ['Acme, Inc.', ['Acme LLC'], 'Acme LLC'],
   ['Acme', ['Acme Labs'], null],
+  ['Acme', ['Acme B.V.'], 'Acme B.V.'],
+  ['Acme B.V.', ['Acme'], 'Acme'],
+  ['Acme Labs', ['Acme Inc'], null],
+  ['Acme Labs', ['Acme B.V.'], null],
   ['Metal', ['Meta Inc'], null],
   ['Co', ['Inc'], null],
 ]) {
