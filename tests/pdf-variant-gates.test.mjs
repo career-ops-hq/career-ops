@@ -51,3 +51,9 @@ test('the ATS gate recovery re-renders the styled PDF after rebuilding its HTML 
   const gate = PDF_MODE.split('\n').find((l) => l.includes('Gate it:')) ?? '';
   assert.match(gate, /rebuild both, and re-run both gates\. Once both pass, repeat Step 21/);
 });
+
+test('Step 1 looks up the archetype only when cv.variants is configured (#6792)', () => {
+  const step1 = PDF_MODE.split('\n').find((l) => l.startsWith('1. ')) ?? '';
+  assert.match(step1, /With no variant named and `cv\.variants` set in `config\/profile\.yml`, read the evaluated archetype/);
+  assert.match(step1, /Without `cv\.variants`, skip this lookup and use `cv\.md`/);
+});
