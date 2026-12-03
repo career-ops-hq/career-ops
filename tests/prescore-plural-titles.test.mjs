@@ -28,3 +28,21 @@ test('the singular heading scores the same way', () => {
   assert.equal(result.signals.domain.score, 1);
   assert.equal(result.signals.title.score, 1);
 });
+
+// Irregular plurals of denylist occupations are the same confident heading:
+// the y-to-ies and double-s forms, not only the trailing-s forms.
+for (const heading of ['Waitresses', 'Notaries']) {
+  test('an irregular plural occupation heading scores domain and title: ' + heading, () => {
+    const jd = '# ' + heading + '\n\nWe are hiring.\n\n## Requirements\n- Work\n';
+    const result = prescore({ jdText: jd, cvText: 'JavaScript', profile: { target_roles: { primary: ['Backend Engineer'] } } });
+    assert.equal(result.signals.domain.score, 1);
+    assert.equal(result.signals.title.score, 1);
+  });
+}
+
+// Plural acronyms classify like their singular aliases.
+for (const title of ['SREs', 'SWEs', 'SWE']) {
+  test('a plural acronym is a software occupation: ' + title, () => {
+    assert.equal(scoreDomain(title).score, 5);
+  });
+}
