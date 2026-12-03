@@ -37,6 +37,14 @@ try {
   check(!ok('node company-history.mjs --input missing.json') && !ok('node company-history.mjs --input') && !ok('node company-history.mjs --input .'),
     'a missing file, a missing operand and the sandbox root itself are refused');
 
+  // A Windows absolute path needs `\` and `:`; only Windows lets them through to the path check.
+  const winPath = 'node company-history.mjs --input C:\\sandbox\\company.json';
+  const plainWords = /plain words/;
+  check(!plainWords.test(inputViolation(winPath, sandbox, 'win32') ?? '') && plainWords.test(inputViolation(winPath, sandbox, 'linux') ?? ''),
+    'a Windows absolute path reaches the path check on Windows and is refused as shell syntax elsewhere');
+  check(plainWords.test(inputViolation('node company-history.mjs --input $HOME\\company.json', sandbox, 'win32') ?? ''),
+    'Windows still refuses $ and the rest of the shell syntax');
+
   for (const cmd of [
     `node company-history.mjs --input "${join(outside, 'company.json')}"`,
     "node company-history.mjs --input '../outside/company.json'",
