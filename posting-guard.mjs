@@ -152,7 +152,9 @@ const CSS_VALUE_VALIDATORS = {
       || (parts.length === 1 && ['inherit', 'initial', 'unset', 'revert'].includes(p)));
   },
   opacity: new RegExp(`^(?:${CSS_NUM}%?|${CSS_KEYWORDS})$`),
-  'font-size': new RegExp(`^(?:${CSS_NUM}(?:px|pt|em|rem|%|vw|vh|ch|ex)?|(?:xx-|x-)?small|medium|(?:xx-|x-)?large|larger|smaller|${CSS_KEYWORDS})$`),
+  // No sign: a negative font-size is invalid, so a later `font-size: -1px` must
+  // not replace an earlier valid `font-size: 1px` in the declaration map.
+  'font-size': new RegExp(`^(?:\\+?(?:\\d+\\.?\\d*|\\.\\d+)(?:px|pt|em|rem|%|vw|vh|ch|ex)?|(?:xx-|x-)?small|medium|(?:xx-|x-)?large|larger|smaller|${CSS_KEYWORDS})$`),
   color: new RegExp(`^(?:transparent|[a-z]+|#[0-9a-f]{3,8}|rgba?\\([^)]*\\)|hsla?\\([^)]*\\)|${CSS_KEYWORDS})$`),
   clip: new RegExp(`^(?:auto|rect\\([^)]*\\)|inset\\([^)]*\\)|${CSS_KEYWORDS})$`),
   'clip-path': new RegExp(`^(?:none|inset\\([^)]*\\)|circle\\([^)]*\\)|polygon\\([^)]*\\)|url\\([^)]*\\)|${CSS_KEYWORDS})$`),
@@ -286,7 +288,9 @@ function styleHidden(style) {
   const positioned = ['absolute', 'fixed'].includes(val('position'));
   if (positioned && ['right', 'top', 'bottom'].some((side) => NEGATIVE_FAR_RE.test(val(side)))) return 'off-canvas';
   if (['margin-left', 'margin-top'].some((side) => NEGATIVE_VERY_FAR_RE.test(val(side)))) return 'off-canvas';
-  if (SCALE_ZERO_RE.test(val('transform')) || ZERO_NUMBER_RE.test(val('zoom'))) return 'scaled to zero';
+  // zoom:0 is not hidden: CSS treats it as zoom:1, so the text stays visible
+  // (CodeRabbit on #8338).
+  if (SCALE_ZERO_RE.test(val('transform'))) return 'scaled to zero';
   if (OVERFLOW_HIDDEN_RE.test(val('overflow')) && (
     ZERO_LENGTH_RE.test(val('height'))
     || ZERO_LENGTH_RE.test(val('width'))
