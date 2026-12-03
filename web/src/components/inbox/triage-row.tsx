@@ -1,25 +1,31 @@
 "use client";
 
 import Link from "next/link";
-import { Bookmark, BookmarkCheck, Loader2, X } from "lucide-react";
-import type { InboxJob } from "@/lib/career-ops";
+import { AlertTriangle, Bookmark, BookmarkCheck, Loader2, X, CirclePause } from "lucide-react";
+import type { AwaitingAge, InboxJob } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
 import { ATS_LABEL } from "@/lib/explore";
+import { SENIORITY_LABEL, SENIORITY_ORDER, type Seniority } from "@/lib/inbox";
 import { unscoredInboxHref } from "@/lib/posting-url.mjs";
 import { Badge } from "@/components/ui/badge";
 import { CompanyLogo } from "@/components/company-logo";
 import { cn } from "@/lib/cn";
+import { ageLabels } from "@/lib/home/awaiting-age.mjs";
 import { inboxScoreTarget } from "@/lib/inbox-score-target.mjs";
+import { useT } from "@/components/i18n-provider";
+import type { T } from "@/lib/i18n";
 
-export type RowScore = { score: number | null; tone: "good" | "warn" | "bad" | "muted"; jobId: string; running: boolean; reportN?: number | null };
+const ELIGIBILITY_WARNING = "Location may not be eligible from where you can work: verify";
 
-function agoLabel(age: number | null): string | null {
+export type RowScore = { score: number | null; tone: "good" | "warn" | "bad" | "muted"; jobId: string; running: boolean; reportN?: number | null; needsReview?: boolean };
+
+function agoLabel(t: T, age: number | null): string | null {
   if (age == null) return null;
-  if (age <= 0) return "today";
-  if (age === 1) return "yesterday";
-  if (age < 7) return `${age}d ago`;
-  if (age < 30) return `${Math.floor(age / 7)}w ago`;
-  return `${Math.floor(age / 30)}mo ago`;
+  if (age <= 0) return t("today");
+  if (age === 1) return t("yesterday");
+  if (age < 7) return t("{n}d ago", { n: age });
+  if (age < 30) return t("{n}w ago", { n: Math.floor(age / 7) });
+  return t("{n}mo ago", { n: Math.floor(age / 30) });
 }
 
 // One raw posting in the triage list. Shows ONLY cheap, free signals + an honest
@@ -31,7 +37,12 @@ export function TriageRow({
   job,
   source,
   age,
+  reason,
+  seniority,
+  eligibility,
+  targetSeniority,
   scored,
+  postingAge,
   selected,
   shortlisted,
   onToggleSelect,
@@ -43,14 +54,22 @@ export function TriageRow({
   job: InboxJob;
   source: AtsSource | null;
   age: number | null;
+  reason?: string;
+  seniority?: Seniority | null;
+  eligibility?: "ok" | "warn" | null;
+  targetSeniority?: Seniority | null;
   scored?: RowScore;
+  /** Days since found, days since posted, and the last open or closed check. */
+  postingAge?: AwaitingAge;
   selected: boolean;
   shortlisted: boolean;
   onToggleSelect: () => void;
   onSave: () => void;
   onSkip: () => void;
 }) {
-  const ago = agoLabel(age);
+  const t = useT();
+  const ago = agoLabel(t, age);
+  const labels = postingAge ? ageLabels(postingAge) : null;
   const target = inboxScoreTarget(scored);
   const evaluated = target.evaluated;
   const postingHref = unscoredInboxHref(job.url, evaluated);
@@ -60,6 +79,10 @@ export function TriageRow({
       <span className="text-muted"> · {job.role}</span>
     </>
   );
+  // Zero-token warnings (never from an evaluation), complementing the fit reason:
+  // a role scoped below the candidate's OWN target level from config/profile.yml.
+  const seniorityMismatch =
+    !!seniority && !!targetSeniority && SENIORITY_ORDER.indexOf(seniority) > SENIORITY_ORDER.indexOf(targetSeniority);
 
   return (
     <li
@@ -76,7 +99,7 @@ export function TriageRow({
         type="checkbox"
         checked={selected}
         onChange={onToggleSelect}
-        aria-label={`Select ${job.company} ${job.role}`}
+        aria-label={t("Select {company} {role}", { company: job.company, role: job.role })}
         className="size-4 shrink-0 accent-brand max-sm:min-h-[44px] max-sm:min-w-[24px]"
       />
 
@@ -93,26 +116,65 @@ export function TriageRow({
           )}
         </p>
         <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-faint">
-          {job.location && <span className="truncate">{job.location}</span>}
+          {job.location && (
+            <span className="inline-flex items-center gap-0.5 truncate">
+              {eligibility === "warn" && (
+                <span role="img" aria-label={ELIGIBILITY_WARNING} title={ELIGIBILITY_WARNING} className="inline-flex shrink-0">
+                  <AlertTriangle aria-hidden="true" className="size-3 text-amber-800 dark:text-amber-400" />
+                </span>
+              )}
+              {job.location}
+            </span>
+          )}
+          {seniorityMismatch && targetSeniority && seniority && (
+            <span
+              className="rounded bg-amber-500/10 px-1 py-px font-medium text-amber-800 dark:text-amber-400"
+              title={`Below your ${SENIORITY_LABEL[targetSeniority]} target: likely not worth a score`}
+            >
+              {SENIORITY_LABEL[seniority]} ⚠
+            </span>
+          )}
           {source && <span className="rounded bg-surface-hover px-1 py-px font-medium text-muted">{ATS_LABEL[source]}</span>}
           {ago && <span>{ago}</span>}
-          {/* 🔴 CRUDA: honest "not scored" — no fabricated match%. */}
-          {!evaluated && <span className="italic text-muted">not scored</span>}
+          {labels && (
+            <span data-testid="row-age" className="flex flex-wrap gap-x-2 tabular-nums">
+              <span>{labels.found}</span>
+              <span>{labels.posted}</span>
+              <span className={cn("font-medium", postingAge?.open.state === "closed" ? "text-red-700 dark:text-red-400" : postingAge?.open.state === "open" ? "text-emerald-800 dark:text-emerald-400" : undefined)}>{labels.open}</span>
+            </span>
+          )}
+          {reason ? <span className="text-muted">{reason}</span> : null}
+          {!evaluated && <span className="italic text-muted">{t("not scored")}</span>}
         </p>
       </div>
 
       {/* EVALUADA state (right-aligned, visually distinct from raw rows) */}
-      {evaluated && target.href ? (
+      {scored?.needsReview ? (
+        <div className="flex shrink-0 items-center gap-1">
+          <Link href={`/jobs/${scored.jobId}`} className="flex items-center gap-1.5 text-xs text-amber-800 dark:text-amber-400">
+            <CirclePause className="size-3.5" /> {t("Needs review")}
+          </Link>
+          <button
+            type="button"
+            onClick={onSkip}
+            title={t("Skip — hide from the inbox")}
+            aria-label={t("Skip {company} {role}", { company: job.company, role: job.role })}
+            className="inline-flex items-center justify-center rounded-md p-1 text-faint transition-colors hover:bg-surface-hover hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px]"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+      ) : evaluated && target.href ? (
         <Link href={target.href} className="flex shrink-0 items-center gap-1.5 text-xs">
           {scored!.running ? (
             <>
               <Loader2 className="size-3.5 animate-spin text-brand-text" />
-              <span className="text-brand-text max-sm:hidden">Scoring…</span>
+              <span className="text-brand-text max-sm:hidden">{t("Scoring…")}</span>
             </>
           ) : target.showScore ? (
             <Badge tone={scored!.tone}>{scored!.score}/5</Badge>
           ) : (
-            <span className="text-brand-text">Report</span>
+            <span className="text-brand-text">{t("Report")}</span>
           )}
         </Link>
       ) : (
@@ -120,7 +182,7 @@ export function TriageRow({
           <button
             type="button"
             onClick={onSave}
-            title={shortlisted ? "In your shortlist" : "Save to shortlist"}
+            title={shortlisted ? t("In your shortlist") : t("Save to shortlist")}
             aria-pressed={shortlisted}
             className={cn(
               "inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors max-sm:min-h-[44px] max-sm:min-w-[44px]",
@@ -128,12 +190,12 @@ export function TriageRow({
             )}
           >
             {shortlisted ? <BookmarkCheck className="size-4" /> : <Bookmark className="size-4" />}
-            <span className="max-sm:hidden">{shortlisted ? "Saved" : "Save"}</span>
+            <span className="max-sm:hidden">{shortlisted ? t("Saved") : t("Save")}</span>
           </button>
           <button
             type="button"
             onClick={onSkip}
-            title="Skip — hide from the inbox"
+            title={t("Skip — hide from the inbox")}
             className="inline-flex items-center justify-center rounded-md p-1 text-faint transition-colors hover:bg-surface-hover hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px]"
           >
             <X className="size-4" />

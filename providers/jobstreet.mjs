@@ -46,7 +46,9 @@ import { fetchJsonWithRetry, sleep } from "./_http.mjs";
 //   ID-Main  → id.jobstreet.com (Indonesia)
 //   SG-Main  → sg.jobstreet.com (Singapore)
 //   MY-Main  → my.jobstreet.com (Malaysia)
-//   AU-Main  → www.seek.com.au  (Australia — set api: https://www.seek.com.au/api/jobsearch/v5/search)
+//   PH-Main  → ph.jobstreet.com (Philippines)
+//   AU-Main  → au.seek.com      (Australia — set api: https://au.seek.com/api/jobsearch/v5/search;
+//              www.seek.com.au now 308-redirects there, and redirects are refused)
 //   NZ-Main  → www.seek.co.nz   (New Zealand)
 //   HK-Main  → hk.jobsdb.com    (Hong Kong)
 //
@@ -83,11 +85,22 @@ const ALLOWED_JOBSTREET_HOSTS = new Set([
   "jobstreet.co.id",
   "sg.jobstreet.com",
   "my.jobstreet.com",
+  "ph.jobstreet.com",
   // SEEK's Hong Kong property keeps the JobsDB brand; same v5 search API.
   "hk.jobsdb.com",
   "www.seek.com.au",
+  // SEEK moved its AU API to au.seek.com (www.seek.com.au answers 308 there).
+  "au.seek.com",
   "www.seek.co.nz",
 ]);
+
+// Configs that still name the old AU API host are sent to the new one: the
+// old host answers 308 and requests refuse redirects.
+const API_ORIGIN_ALIASES = new Map([["https://www.seek.com.au", "https://au.seek.com"]]);
+
+// Job-detail links stay on the legacy host so scan-history and tracker URLs
+// keep deduplicating against listings recorded before the move.
+const JOB_URL_ORIGIN = new Map([["https://au.seek.com", "https://www.seek.com.au"]]);
 
 // v5 API paths (the client-side JS on jobstreet uses these relative paths
 // resolved against the current origin). We keep the allowlist for SSRF
@@ -96,7 +109,7 @@ const V5_SEARCH_PATH = "/api/jobsearch/v5/search";
 
 // Job-detail path by market. Only the Indonesian sites carry the `/id/` locale
 // prefix (https://id.jobstreet.com/id/job/<id>). Every other SEEK-platform host
-// — my/sg.jobstreet.com, www.seek.com.au, www.seek.co.nz — serves /job/<id> and
+// — my/ph/sg.jobstreet.com, www.seek.com.au, www.seek.co.nz — serves /job/<id> and
 // answers 404 on /id/job/<id> (verified against live ids, 2026-08-28). A global
 // switch either way breaks one market, which is why this is keyed on the host.
 const ID_LOCALE_HOSTS = new Set([
@@ -256,6 +269,24 @@ function buildSearchUrl(origin, params) {
 }
 
 /** @type {Provider} */
+/**
+ * Reject a search response that lacks the `data` array, so a changed or
+ * failing API never reads as an empty board.
+ * @param {unknown} json - Parsed search response.
+ */
+function assertJobstreetEnvelope(json) {
+  if (Array.isArray(/** @type {any} */ (json)?.data)) return;
+  const got =
+    json && typeof json === "object"
+      ? Object.keys(json).join(", ")
+      : json === null
+        ? "null"
+        : typeof json;
+  throw new Error(
+    `jobstreet: unexpected response — expected data[], got: [${got}]`,
+  );
+}
+
 export default {
   id: "jobstreet",
 
@@ -275,7 +306,8 @@ export default {
   async fetch(entry, ctx) {
     const apiUrl = entry.api || DEFAULT_API;
     assertJobstreetUrl(apiUrl);
-    const origin = deriveOrigin(apiUrl);
+    const configuredOrigin = deriveOrigin(apiUrl);
+    const origin = API_ORIGIN_ALIASES.get(configuredOrigin) || configuredOrigin;
 
     const siteKey = entry.siteKey || DEFAULT_SITE_KEY;
     const keywords = entry.searchKeywords || "";
@@ -325,27 +357,26 @@ export default {
         json = /** @type {any} */ (
           await fetchJsonWithRetry(ctx, searchUrl, { redirect: "error" })
         );
+        assertJobstreetEnvelope(json);
       } catch (err) {
         // A health probe's budget errors must propagate unchanged. In a real
         // scan, keep earlier pages but make the partial result conspicuous.
         if (page === 1 || probing) throw err;
         console.warn(
-          `jobstreet: page ${page} failed after retries — ${err instanceof Error ? err.message : String(err)}`,
+          `jobstreet: page ${page} failed — ${err instanceof Error ? err.message : String(err)}`,
         );
         stopReason = "fetch-error";
         break;
       }
 
-      // Preserve the existing envelope behavior; response validation is a
-      // separate concern from this pagination completeness fix.
-      const data = Array.isArray(json?.data) ? json.data : [];
+      const data = json.data;
       if (data.length === 0) break;
 
       if (Number.isSafeInteger(json?.totalCount) && json.totalCount >= 0) {
         latestTotal = json.totalCount;
       }
       for (const item of data) {
-        const job = parseJobstreetItem(item, origin, fallbackCompany, {
+        const job = parseJobstreetItem(item, JOB_URL_ORIGIN.get(origin) || origin, fallbackCompany, {
           appendWorkType,
         });
         if (job) allJobs.push(job);

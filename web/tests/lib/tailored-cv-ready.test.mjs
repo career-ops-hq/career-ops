@@ -38,3 +38,15 @@ test("a rejected index row is not rescued by a matching name", () => {
     true,
   );
 });
+
+test("a numbered cv for another report of the same company is not this report's", () => {
+  // Report 81 had no CV of its own and was shown report 80's.
+  const filenames = ["080-sundial-pharmacy-cv-jane-doe-2026-01-02.pdf"];
+  assert.equal(tailoredCvOnDisk({ filenames, company: "Sundial Pharmacy", reportNumber: 81 }), false);
+  assert.equal(tailoredCvOnDisk({ filenames, company: "Sundial Pharmacy", reportNumber: 80 }), true);
+  assert.equal(tailoredCvOnDisk({ filenames, company: "Sundial Pharmacy", reportNumber: "0080" }), true);
+  // Unknown report number keeps the old company-only match.
+  assert.equal(tailoredCvOnDisk({ filenames, company: "Sundial Pharmacy" }), true);
+  // Unnumbered legacy names are not tied to a report.
+  assert.equal(tailoredCvOnDisk({ filenames: ["cv-sundial-pharmacy-2026-01-02.pdf"], company: "Sundial Pharmacy", reportNumber: 81 }), true);
+});

@@ -150,10 +150,12 @@ test("the six analytics routes launch with process.execPath and windowsHide", as
   }
 });
 
-// Every route that calls execFile, found by reading the route tree. The two
-// tests above drive exactly these; a route added later that execFiles a core
-// script fails here until it is driven there too.
+// Every route that calls execFile, found by reading the route tree. The tests
+// above drive exactly these; a route added later that execFiles a core script
+// fails here until it is driven there too. version execFiles git rather than a
+// core script, so it is driven for the launch shape alone.
 const DRIVEN_ROUTES = [
+  "answers",
   "company-history",
   "doctor",
   "followups",
@@ -164,7 +166,37 @@ const DRIVEN_ROUTES = [
   "quiet-companies",
   "stats",
   "upskill",
+  "version",
 ];
+
+test("version launches its git probe with windowsHide", async () => {
+  const { GET } = await route("version");
+  const { launches: made } = await call(GET);
+  assert.equal(made.length, 1, "version: one launch");
+  assert.equal(made[0].file, "git", "version: launched git");
+  assert.equal(made[0].script, "rev-parse", "version: asked for the short SHA");
+  assert.equal(made[0].options?.windowsHide, true, "version: launched with windowsHide");
+});
+
+test("answers saves through the section writer with process.execPath and windowsHide", async () => {
+  // Given a report with no Application Answers section yet, and a writer that
+  // imports cleanly (so the save path is reached) and exits 0 when run
+  standIn("application-answers", "export function parseApplicationAnswersSection() { return null; }");
+  mkdirSync(join(dataRoot, "reports"), { recursive: true });
+  writeFileSync(join(dataRoot, "reports", "1-acme.md"), "# Acme - Engineer\n\nSome report body.\n");
+  const { POST } = await route("answers");
+  const req = new Request("http://localhost/api/answers", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ n: "1", questions: [{ question: "Why us?", answer: "fit" }] }),
+  });
+  const { body, launches: made } = await call(POST, req);
+  assert.ok(body.ok, `answers: the save answered ok (${JSON.stringify(body)})`);
+  assert.equal(made.length, 1, "answers: one launch");
+  assert.equal(made[0].file, process.execPath, "answers: launched with the very Node serving the page");
+  assert.match(String(made[0].script), /application-answers/, "answers: ran the section writer");
+  assert.equal(made[0].options?.windowsHide, true, "answers: launched with windowsHide");
+});
 
 test("census: the routes driven above are every route that calls execFile", () => {
   const apiRoot = fileURLToPath(new URL("../../src/app/api", import.meta.url));
@@ -180,7 +212,7 @@ test("census: the routes driven above are every route that calls execFile", () =
 // doctor: "the check didn't answer" is never "you're all set up".
 // ---------------------------------------------------------------------------
 
-const UNAVAILABLE = { available: false, onboardingNeeded: false, missing: [], warnings: [] };
+const UNAVAILABLE = { available: false, onboardingNeeded: false, missing: [], unpersonalized: [], warnings: [] };
 
 test("doctor reports unavailable when its child fails without output", async () => {
   // Given the doctor dies the way 0xC0000142 kills it: non-zero, nothing printed
@@ -218,18 +250,102 @@ test("doctor reports unavailable when the payload carries no onboarding verdict"
 test("doctor still relays a real verdict, including that onboarding is needed", async () => {
   // Given a healthy doctor that finds cv.md missing (a banner line before the
   // payload must not matter: the verdict is the last line)
-  standIn(
-    "doctor",
-    'console.log("banner");' +
-      'console.log(JSON.stringify({ onboardingNeeded: true, missing: ["cv.md"], warnings: ["w"] }));',
-  );
+  const unpersonalized = [{ path: "portals.yml", reason: "has no settings (empty or only comments)" }];
+  const verdict = { onboardingNeeded: true, missing: ["cv.md"], unpersonalized, warnings: ["w"] };
+  standIn("doctor", `console.log("banner"); console.log(JSON.stringify(${JSON.stringify(verdict)}));`);
   const { GET } = await route("doctor");
   assert.deepEqual((await call(GET)).body, {
     available: true,
     onboardingNeeded: true,
     missing: ["cv.md"],
+    unpersonalized,
     warnings: ["w"],
   });
+});
+
+// The verdict doctor.mjs prints, then exits 1 on, for a data root inside a
+// plugin install copy (#7952).
+const REFUSAL = "CAREER_OPS_ROOT points inside a Claude Code plugin install (/x), which Claude Code replaces on every plugin update.";
+const refusedVerdict = (onboardingNeeded) => JSON.stringify({
+  onboardingNeeded,
+  missing: [],
+  unpersonalized: [],
+  warnings: [REFUSAL],
+  dataRootError: { code: "CAREER_OPS_UNSAFE_DATA_ROOT", source: "CAREER_OPS_ROOT", root: "/x" },
+});
+
+test("doctor relays the refusal of a data root inside a plugin install, which it reports by exiting 1 (#7952)", async () => {
+  // Given a data root that careerOpsRoot() refuses, and a doctor that reports it
+  const cfg = mkdtempSync(join(tmpdir(), "co-core-routes-cfg-"));
+  const refused = join(cfg, "plugins", "cache", "career-ops");
+  mkdirSync(refused, { recursive: true });
+  const saved = { root: process.env.CAREER_OPS_ROOT, cfg: process.env.CLAUDE_CONFIG_DIR };
+  process.env.CAREER_OPS_ROOT = refused;
+  process.env.CLAUDE_CONFIG_DIR = cfg;
+  standIn("doctor", `console.log(${JSON.stringify(refusedVerdict(true))}); process.exit(1);`);
+  try {
+    const { GET } = await route("doctor");
+    // Then the route neither throws building doctor's env nor hides the verdict
+    assert.deepEqual((await call(GET)).body, {
+      available: true,
+      onboardingNeeded: true,
+      missing: [],
+      unpersonalized: [],
+      warnings: [REFUSAL],
+    });
+  } finally {
+    process.env.CAREER_OPS_ROOT = saved.root;
+    if (saved.cfg === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = saved.cfg;
+    rmSync(cfg, { recursive: true, force: true });
+  }
+});
+
+test("doctor still reports unavailable for a failed run whose refusal verdict claims no onboarding", async () => {
+  // The exception covers the refusal only as doctor writes it: needing onboarding
+  standIn("doctor", `console.log(${JSON.stringify(refusedVerdict(false))}); process.exit(1);`);
+  const { GET } = await route("doctor");
+  assert.deepEqual((await call(GET)).body, UNAVAILABLE);
+});
+
+// ---------------------------------------------------------------------------
+// followups: a cadence run that failed is a 500 with its reason, not "missing".
+// ---------------------------------------------------------------------------
+
+/** Run the followups handler; return its status and JSON body. */
+async function followupsGet() {
+  const { GET } = await route("followups");
+  const res = await GET(new Request("http://localhost/api/followups?full=1"));
+  return { status: res.status, body: await res.json() };
+}
+
+test("followups relays the cadence script's own JSON error with a 500", async () => {
+  // Given followup-cadence.mjs prints its {error} and exits 1, as it does on a
+  // tracker it cannot read
+  standIn("followup-cadence", 'console.log(JSON.stringify({ error: "tracker unreadable: EACCES" })); process.exit(1);');
+  // Then the route answers with that reason, not available:false
+  assert.deepEqual(await followupsGet(), { status: 500, body: { error: "tracker unreadable: EACCES" } });
+});
+
+test("followups names a crash from stderr when there is no JSON error", async () => {
+  // Given the script dies at import: Node prints the error, a stack, and ends
+  // stderr with its version banner
+  standIn("followup-cadence", 'import "career-ops-dependency-that-is-not-installed";');
+  const { status, body } = await followupsGet();
+  assert.equal(status, 500);
+  assert.match(body.error, /^followup-cadence\.mjs exit code 1: Error \[ERR_MODULE_NOT_FOUND\]: Cannot find package 'career-ops-dependency/);
+});
+
+test("followups reports a silent failed run as a 500 with its exit code", async () => {
+  standIn("followup-cadence", "process.exit(1);");
+  assert.deepEqual(await followupsGet(), { status: 500, body: { error: "followup-cadence.mjs exit code 1" } });
+});
+
+test("followups answers available:false only when the script is missing", async () => {
+  rmSync(join(codeRoot, "followup-cadence.mjs"));
+  const { status, body } = await followupsGet();
+  assert.equal(status, 200);
+  assert.equal(body.available, false);
 });
 
 // ---------------------------------------------------------------------------

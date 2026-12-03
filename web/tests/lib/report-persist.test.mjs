@@ -6,9 +6,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, existsSync, mkdirSync, writeFileSync, unlinkSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, existsSync, mkdirSync, writeFileSync, unlinkSync, openSync, closeSync, fstatSync, lstatSync, linkSync } from "node:fs";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import {
   evaluateRunOutcome,
   yamlScalar,
@@ -20,6 +22,7 @@ import {
 } from "../../src/lib/report-persist.mjs";
 import { writeEvaluationArtifacts } from "../../../persist-evaluation-report.mjs";
 import { resolveTsvColumns, TSV_ADDITION_HEADER } from "../../../tracker-parse.mjs";
+import { applyLineLabel } from "../../src/lib/report-sections.mjs";
 
 function fakeChild({ stdout = "", stderr = "", exitCode = 0, spawnError = null, onStdin = null } = {}) {
   const child = new EventEmitter();
@@ -150,6 +153,27 @@ test("formatScore: normalizes to X.X/5", () => {
   assert.equal(formatScore("4/10"), null);
   assert.equal(formatScore(""), null);
   assert.equal(formatScore(null), null);
+});
+
+test("formatScore: 3.95 is not stored as 4.0/5 or called Recommended", () => {
+  assert.equal(formatScore("3.95"), "3.9/5");
+  assert.equal(formatScore("3.95/5"), "3.9/5");
+  assert.equal(applyLineLabel(formatScore("3.95")), "Below the apply line");
+  assert.equal(applyLineLabel(3.95), "Below the apply line");
+  assert.equal(formatScore("4"), "4.0/5");
+  assert.equal(applyLineLabel(formatScore("4")), "Recommended");
+  const meta = parseReportMeta(`# Evaluation: Fixture Co -- Analyst
+
+## Machine Summary
+\`\`\`yaml
+company: Fixture Co
+role: Analyst
+score: 3.95
+\`\`\`
+`);
+  assert.equal(meta.ok, true);
+  assert.equal(meta.score, "3.9/5");
+  assert.equal(applyLineLabel(meta.score), "Below the apply line");
 });
 
 test("parseReportMeta: Machine Summary wins; title is fallback", () => {
@@ -304,6 +328,38 @@ test("persistEvaluation: writes report + TSV, reserves, merges, releases", async
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+for (const secondRole of ["Staff Analyst", "Senior Engineer"]) {
+  test("overlapping evaluations retain their own report when the second role is " + secondRole, { timeout: 30_000 }, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "co-evalpersist-overlap-"));
+    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+    const coreRoot = fileURLToPath(new URL("../../../", import.meta.url));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("CAREER_OPS_")));
+    env.CAREER_OPS_ROOT = root;
+    const rows = [
+      { role: "Senior Engineer", url: "https://acme.example/jobs/7" },
+      { role: secondRole, url: "https://acme.example/jobs/8" },
+    ];
+    const reports = await Promise.all(rows.map(({ role, url }) => {
+      const markdown = REPORT.replaceAll("Senior Engineer", role).replace(
+        /^(# Evaluation: .+)$/m, `$1\n\n**URL:** ${url}`,
+      );
+      return persistEvaluation({
+        spawnFn: (command, args, opts) => spawn(command, args, { ...opts, env }),
+        execPath: process.execPath, root, coreRoot, markdown, url, today: "2026-08-04",
+      });
+    }));
+    for (const [index, result] of reports.entries()) {
+      assert.equal(result.ok, true, result.error);
+      assert.ok(result.reportFile.startsWith(`${result.num}-`));
+      const saved = readFileSync(join(root, "reports", result.reportFile), "utf8");
+      assert.ok(saved.includes(rows[index].role));
+      assert.ok(saved.includes(`**URL:** ${rows[index].url}`));
+      assert.ok(!saved.includes(rows[1 - index].url));
+    }
+    assert.notEqual(reports[0].num, reports[1].num);
+  });
+}
 
 test("persistEvaluation: with a separate checkout, every step runs from it with the data root as cwd", async () => {
   const root = mkdtempSync(join(tmpdir(), "co-evalpersist-data-"));
@@ -502,15 +558,21 @@ test("persistEvaluation: a failed addition write removes the new report and rele
   const reportPath = join(root, "reports", "035-acme-ai-2026-08-04.md");
   const fsImpl = {
     mkdirSync,
-    existsSync,
+    mkdtempSync,
+    linkSync,
+    rmSync,
+    closeSync,
+    fstatSync,
+    lstatSync,
     unlinkSync,
-    writeFileSync(file, data, enc) {
+    writeFileSync,
+    openSync(file, flags) {
       if (String(file).endsWith(".tsv")) {
         const err = new Error("tracker additions dir is not writable");
         err.code = "EACCES";
         throw err;
       }
-      writeFileSync(file, data, enc);
+      return openSync(file, flags);
     },
   };
   const { spawnFn, calls } = makeRouterSpawn({

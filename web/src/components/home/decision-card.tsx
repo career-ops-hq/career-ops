@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Check, X, FileText, Loader2 } from "lucide-react";
@@ -9,8 +9,27 @@ import { CompanyLogo } from "@/components/company-logo";
 import { scoreNum, scoreTone } from "@/lib/format";
 import { companyPresentation } from "@/lib/company-presentation.mjs";
 import { statusWriteError } from "@/lib/home/status-result.mjs";
-import type { Application } from "@/lib/career-ops";
+import { appliedWriteAllowed } from "@/lib/applied-confirm.mjs";
+import type { Application, AwaitingAge } from "@/lib/career-ops";
+import { ageLabels } from "@/lib/home/awaiting-age.mjs";
 import type { CardReason } from "@/lib/machine-summary.mjs";
+import { useT } from "@/components/i18n-provider";
+import type { T } from "@/lib/i18n";
+
+function translateDecision(t: T, decision: string): string {
+  switch (decision) {
+    case "Apply":
+      return t("Apply");
+    case "Consider":
+      return t("Consider");
+    case "Research first":
+      return t("Research first");
+    case "Skip":
+      return t("Skip");
+    default:
+      return decision;
+  }
+}
 
 const DECISION_TONE: Record<string, string> = {
   Apply: "text-emerald-800 dark:text-emerald-400",
@@ -20,18 +39,27 @@ const DECISION_TONE: Record<string, string> = {
 };
 
 // Awaiting-decision row: a scored role with no terminal status. Primary action
-// opens the report (PDF + Apply live there). Skip / Applied still write status,
-// and onDecided lets the parent offer an undo once the card is gone.
-export function DecisionCard({ app, reason, onDecided }: { app: Application; reason?: CardReason; onDecided?: (status: "Applied" | "Discarded") => void }) {
+// opens the report (PDF + Apply live there). Skip writes immediately. Applied
+// asks before it writes. onDecided lets the parent offer an undo once the card is gone.
+export function DecisionCard({ app, reason, age, onDecided }: { app: Application; reason?: CardReason; age?: AwaitingAge; onDecided?: (status: "Applied" | "Discarded") => void }) {
   const router = useRouter();
+  const t = useT();
   const [busy, setBusy] = useState<"" | "Applied" | "Discarded">("");
   const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [failedStatus, setFailedStatus] = useState<"Applied" | "Discarded" | null>(null);
+  const [askApplied, setAskApplied] = useState(false);
+  const appliedYesRef = useRef<HTMLButtonElement>(null);
   const submitting = useRef(false);
+  useEffect(() => {
+    if (!askApplied) return;
+    appliedYesRef.current?.focus();
+  }, [askApplied]);
   const score = scoreNum(app.score);
   const tone = scoreTone(app.score);
   const company = companyPresentation(app);
+  const labels = age ? ageLabels(age) : null;
+  const closed = age?.open.state === "closed";
 
   const setStatus = async (status: "Applied" | "Discarded") => {
     if (submitting.current) return;
@@ -52,7 +80,7 @@ export function DecisionCard({ app, reason, onDecided }: { app: Application; rea
       onDecided?.(status);
       router.refresh();
     } catch {
-      setError("Could not confirm the change. Check your connection and pipeline, then retry.");
+      setError(t("Could not confirm the change. Check your connection and pipeline, then retry."));
       setFailedStatus(status);
     } finally {
       submitting.current = false;
@@ -63,7 +91,7 @@ export function DecisionCard({ app, reason, onDecided }: { app: Application; rea
   if (done) return null;
 
   return (
-    <div className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-border bg-surface/40 p-3.5 transition hover:border-brand/30">
+    <div className={cn("flex min-w-0 flex-col gap-2.5 rounded-xl border border-border bg-surface/40 p-3.5 transition hover:border-brand/30", closed && "opacity-70")}>
       <div className="flex items-start gap-2.5">
         <CompanyLogo name={company.logoName} size={24} />
         <div className="min-w-0 flex-1">
@@ -81,9 +109,18 @@ export function DecisionCard({ app, reason, onDecided }: { app: Application; rea
           </span>
         )}
       </div>
+      {labels && (
+        <p data-testid="card-age" className="flex flex-wrap gap-x-2 text-xs tabular-nums text-muted">
+          <span>{labels.found}</span>
+          <span>·</span>
+          <span>{labels.posted}</span>
+          <span>·</span>
+          <span className={cn("font-medium", closed ? "text-red-700 dark:text-red-400" : age?.open.state === "open" ? "text-emerald-800 dark:text-emerald-400" : "text-faint")}>{labels.open}</span>
+        </p>
+      )}
       {reason && (
         <div data-testid="card-reason" className="space-y-0.5 text-xs leading-snug">
-          {reason.decision && <p className={cn("font-medium", DECISION_TONE[reason.decision] ?? "text-muted")}>{reason.decision}</p>}
+          {reason.decision && <p className={cn("font-medium", DECISION_TONE[reason.decision] ?? "text-muted")}>{translateDecision(t, reason.decision)}</p>}
           {reason.plus && <p className="line-clamp-1 text-muted"><span className="text-emerald-800 dark:text-emerald-400">+</span> {reason.plus}</p>}
           {reason.minus && <p className="line-clamp-1 text-muted"><span className="text-red-700 dark:text-red-400">−</span> {reason.minus}</p>}
         </div>
@@ -95,7 +132,7 @@ export function DecisionCard({ app, reason, onDecided }: { app: Application; rea
           href={`/pipeline/${app.n}`}
           className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-brand-soft px-2.5 py-1.5 text-xs font-medium text-brand-text transition hover:bg-brand/15 max-sm:min-h-[44px]"
         >
-          <FileText className="size-3.5" /> Review
+          <FileText className="size-3.5" /> {t("Review")}
         </Link>
         <button
           type="button"
@@ -103,23 +140,55 @@ export function DecisionCard({ app, reason, onDecided }: { app: Application; rea
           onClick={() => setStatus("Discarded")}
           className="inline-flex items-center justify-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs font-medium text-muted transition hover:text-foreground disabled:opacity-60 max-sm:min-h-[44px] max-sm:px-4"
         >
-          {busy === "Discarded" ? <Loader2 className="size-3.5 animate-spin" /> : <X className="size-3.5" />} Skip
+          {busy === "Discarded" ? <Loader2 className="size-3.5 animate-spin" /> : <X className="size-3.5" />} {t("Skip")}
         </button>
-        <button
-          type="button"
-          disabled={!!busy}
-          onClick={() => setStatus("Applied")}
-          title="Record Applied without opening the apply flow"
-          className="inline-flex shrink-0 items-center justify-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium text-faint transition hover:text-foreground disabled:opacity-60 max-sm:min-h-[44px]"
-        >
-          {busy === "Applied" ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
-          Applied
-        </button>
+        {!askApplied && (
+          <button
+            type="button"
+            disabled={!!busy}
+            onClick={() => {
+              const gate = appliedWriteAllowed({ status: "Applied", confirmed: false });
+              if (!gate.write) setAskApplied(true);
+            }}
+            className="inline-flex shrink-0 items-center justify-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium text-faint transition hover:text-foreground disabled:opacity-60 max-sm:min-h-[44px]"
+          >
+            <Check className="size-3.5" />
+            {t("Applied")}
+          </button>
+        )}
       </div>
+      {askApplied && (
+        <div role="alert" className="rounded-md border border-border bg-surface px-3 py-2">
+          <p className="text-xs text-foreground">{appliedWriteAllowed({ status: "Applied", confirmed: false }).prompt}</p>
+          <div className="mt-2 flex items-center gap-2">
+            <button
+              ref={appliedYesRef}
+              type="button"
+              disabled={!!busy}
+              onClick={() => {
+                const gate = appliedWriteAllowed({ status: "Applied", confirmed: true });
+                if (gate.write) void setStatus("Applied");
+              }}
+              className="inline-flex items-center justify-center gap-1 rounded-md bg-brand px-2.5 py-1.5 text-xs font-medium text-brand-foreground disabled:opacity-60 max-sm:min-h-[44px]"
+            >
+              {busy === "Applied" ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
+              {appliedWriteAllowed({ status: "Applied", confirmed: false }).yesLabel}
+            </button>
+            <button
+              type="button"
+              disabled={!!busy}
+              onClick={() => setAskApplied(false)}
+              className="text-xs text-muted hover:text-foreground disabled:opacity-60 max-sm:min-h-[44px]"
+            >
+              {t("Not yet")}
+            </button>
+          </div>
+        </div>
+      )}
       {error && (
         <div role="alert" className="flex items-start gap-2 text-xs text-red-700 dark:text-red-400">
           <p className="min-w-0 flex-1">{error}</p>
-          {failedStatus && <button type="button" disabled={!!busy} onClick={() => setStatus(failedStatus)} className="shrink-0 underline disabled:opacity-60 max-sm:min-h-[44px]">Retry</button>}
+          {failedStatus && <button type="button" disabled={!!busy} onClick={() => setStatus(failedStatus)} className="shrink-0 underline disabled:opacity-60 max-sm:min-h-[44px]">{t("Retry")}</button>}
         </div>
       )}
     </div>

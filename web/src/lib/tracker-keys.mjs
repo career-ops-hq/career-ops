@@ -23,6 +23,13 @@ export function trackerCommand(input) {
   return null;
 }
 
+/** @param {string[]} keys @param {{ key: string; index: number }} cursor */
+export function trackerCursorIndex(keys, cursor) {
+  if (cursor.index < 0) return -1;
+  const current = keys.indexOf(cursor.key);
+  return current >= 0 ? current : Math.min(cursor.index, keys.length - 1);
+}
+
 /**
  * Selection after a status save. A row that saved is cleared. A row checked
  * while that save was running stays, because it was not part of the attempt.

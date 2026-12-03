@@ -41,6 +41,12 @@
  *                                                (same, but the posting location is read
  *                                                 from a file instead of a shell argument —
  *                                                 see CWE-78 note below)
+ *      node salary-gap.mjs --relocation --gross <amount> --posting-location-b64 <base64>
+ *                          [--home-location "<city, province>"] [--currency <code>]
+ *                                                (same, but the posting location arrives as
+ *                                                 base64 the caller computed as text; the
+ *                                                 only characters that reach argv are
+ *                                                 A-Z a-z 0-9 + / = — see CWE-78 note below)
  *      node salary-gap.mjs --self-test
  *
  * `--posting-location` vs `--posting-location-file` (#4696 CodeRabbit CWE-78
@@ -73,8 +79,8 @@ import { resolveColumns, parseTrackerRow, extractTrackerReportLinks, extractTrac
 import { loadYaml } from './lib/yaml-document.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { machineSummarySection } from './lib/machine-summary-section.mjs';
-import { flagValue, hasFlag } from './lib/cli-flags.mjs';
-import { parseAmount, compensationPeriod } from './providers/_salary-text.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
+import { parseAmount, compensationPeriod, isCurrencyCode } from './providers/_salary-text.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 const OBS_PATH = join(CAREER_OPS, 'data/salary-observations.tsv');
@@ -116,8 +122,6 @@ const compareIds = (a, b) => {
 const args = process.argv.slice(2);
 const summaryMode = args.includes('--summary');
 const selfTestMode = args.includes('--self-test');
-const statedForFlagIdx = args.indexOf('--stated-for');
-const statedForNum = statedForFlagIdx !== -1 ? args[statedForFlagIdx + 1] : null;
 // Relocation purchasing-power (#4694) — ad hoc mode: compute a comparison
 // directly from CLI inputs, without needing a tracker row or a saved report.
 // This is what modes/oferta.md Signal 17 calls during a FRESH evaluation,
@@ -132,6 +136,12 @@ const relocPostingLocation = flagValue(args, '--posting-location') ?? null;
 // shell metacharacters in the JD text are never given to a shell to expand in
 // the first place. See the file header comment for the full rationale.
 const relocPostingLocationFile = flagValue(args, '--posting-location-file') ?? null;
+// Base64 form (#4696 follow-up): the caller encodes the location as a pure text
+// transformation and passes only the resulting base64, so nothing but
+// `A-Z a-z 0-9 + / =` ever reaches argv. That removes the temp file and the
+// `node -e` decode step the prompt used to require, while keeping the location
+// out of the shell entirely.
+const relocPostingLocationB64 = flagValue(args, '--posting-location-b64') ?? null;
 // `flagValue` alone cannot distinguish "flag absent" from "flag present but
 // given a missing/invalid operand" — both collapse to `undefined`/`null`
 // above. `hasFlag` sees the token itself, so the two cases can be told apart
@@ -139,7 +149,37 @@ const relocPostingLocationFile = flagValue(args, '--posting-location-file') ?? n
 // falling back to --posting-location or misreading the next flag as a path
 // (#4696 CodeRabbit follow-up finding).
 const relocPostingLocationFileFlagPresent = hasFlag(args, '--posting-location-file');
+const relocPostingLocationB64FlagPresent = hasFlag(args, '--posting-location-b64');
 const relocHomeLocationFlag = flagValue(args, '--home-location') ?? null;
+
+/**
+ * Decode a base64 posting location (#4696).
+ *
+ * The caller computes this value as a pure text transformation on the JD text it
+ * already has, so the only characters that ever reach argv are `A-Z a-z 0-9 + / =`
+ * — none of them shell-special. `Buffer.from(..., 'base64')` is lenient (it skips
+ * junk and stops at the first bad byte), so validate the alphabet and the padding
+ * first, and treat a decode that produced U+FFFD as a failure: silently accepting
+ * it would hand the tax table a corrupted location.
+ *
+ * @param {string} value
+ * @returns {{ ok: true, text: string } | { ok: false, error: string }}
+ */
+export function decodePostingLocationB64(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return { ok: false, error: 'empty value' };
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(raw) || raw.length % 4 !== 0) {
+    return {
+      ok: false,
+      error: 'not base64 (expected A-Z a-z 0-9 + / = only, padded to a multiple of 4)',
+    };
+  }
+  const text = Buffer.from(raw, 'base64').toString('utf8');
+  if (!text || text.includes('\uFFFD')) {
+    return { ok: false, error: 'decoded bytes are not valid UTF-8' };
+  }
+  return { ok: true, text: text.trim() };
+}
 
 const TRUST = {
   actual: { contract: 3, 'offer-letter': 2, 'recruiter-verbal': 1, user: 0 },
@@ -215,12 +255,21 @@ export function reportToObservation(content, num, date) {
   // comparison (see computeRelocationAdjustment below). null when the JD
   // states no location, same no-invented-data posture as advertised_comp.
   const postingLocation = yamlStr(body, 'posting_location');
-  // Currency = first standalone UPPERCASE 3-letter token, case-SENSITIVE on
+  // Currency = the one ISO-4217 code the value names, upper-case only on
   // purpose: lowercase 3-letter English words in sloppy values ("per", "and")
   // must not register as currencies. Tradeoff: a lowercase "100k eur" yields
   // UNKNOWN (excluded from gap math, surfaced in currencyMismatches) — acceptable;
   // a corrective TSV observation with an explicit currency overrides it.
-  const currencyGuess = adv ? (adv.match(/\b[A-Z]{3}\b/)?.[0] ?? 'UNKNOWN') : null;
+  // Only real codes count, so a label in front ("OTE: 100k USD") is not one.
+  // 人民币 and RMB both name CNY. A bare 元 or ¥ names no single currency
+  // (CNY, TWD, HKD, JPY), so it stays UNKNOWN like a bare $. Two different
+  // codes ("USD equivalent: 100k CAD", "USD 60-80 万人民币") are UNKNOWN too:
+  // which one the parsed amount is in cannot be told from the text.
+  const codes = new Set([
+    ...(adv?.match(/\b[A-Z]{3}\b/g) ?? []).map((c) => (c === 'RMB' ? 'CNY' : c)).filter(isCurrencyCode),
+    ...(adv && /人民[币幣]/.test(adv) ? ['CNY'] : []),
+  ]);
+  const currencyGuess = adv ? (codes.size === 1 ? [...codes][0] : 'UNKNOWN') : null;
   return {
     company, role, postingLocation,
     observation: adv === null ? null : {
@@ -496,7 +545,11 @@ export function computeRelocationAdjustment({ grossAnnual, homeCode, destCode, j
 export function relocationForApplication(a, { jurisdictions, homeLocation }) {
   const postingLocation = a?.advertised?.postingLocation;
   if (!jurisdictions || !homeLocation || !postingLocation || !a?.advertised) return null;
-  if (a.advertised.period !== 'annual') return null;
+  // parseAmount() already refuses every explicitly non-annual period. A
+  // periodless figure is annual only at annual-scale magnitude, so an
+  // unlabelled hourly rate cannot silently become a gross salary.
+  if (a.advertised.period && a.advertised.period !== 'annual') return null;
+  if (a.advertised.period === null && !(a.advertised.value >= 10000)) return null;
   const homeCode = matchJurisdiction(homeLocation, jurisdictions);
   const destCode = matchJurisdiction(postingLocation, jurisdictions);
   return computeRelocationAdjustment({
@@ -1327,7 +1380,7 @@ posting_location: "Halifax, NS"
 }
 
 // --- Real sources ---
-const REPORT_FILE_RE = /^(\d{3})-.*-(\d{4}-\d{2}-\d{2})\.md$/;
+const REPORT_FILE_RE = /^(\d+)-.*-(\d{4}-\d{2}-\d{2})\.md$/;
 
 /**
  * Resolve applications from tracker rows, reaching each row's report through
@@ -1658,8 +1711,9 @@ function printSummary(result) {
 function main() {
   if (selfTestMode) { selfTest(); return; }
 
-  if (statedForFlagIdx !== -1) {
-    if (!statedForNum) {
+  if (hasFlag(args, '--stated-for')) {
+    const statedForNum = flagValue(args, '--stated-for');
+    if (!statedForNum || !/^\d+$/.test(statedForNum)) {
       console.error('Usage: node salary-gap.mjs --stated-for <tracker#>');
       process.exit(1);
     }
@@ -1680,15 +1734,32 @@ function main() {
     // over the inline flag rather than silently falling back to the one a
     // caller may have meant to replace.
     let postingLocation = relocPostingLocation;
+    // Base64 form (#4696 follow-up) — the safe path the prompts now use. The
+    // file form still wins when both are present, because it is the older
+    // documented escape hatch and silently preferring a different operand
+    // would be a surprise.
+    if (relocPostingLocationB64FlagPresent && !relocPostingLocationFileFlagPresent) {
+      if (!relocPostingLocationB64 || relocPostingLocationB64.startsWith('-')) {
+        console.error(
+          `Usage: --posting-location-b64 requires a base64 operand (got ${
+            relocPostingLocationB64 ? `'${relocPostingLocationB64}', which looks like another flag` : 'none'
+          })`
+        );
+        process.exit(1);
+      }
+      const decoded = decodePostingLocationB64(relocPostingLocationB64);
+      if (!decoded.ok) {
+        console.error(`Invalid --posting-location-b64: ${decoded.error}`);
+        process.exit(1);
+      }
+      postingLocation = decoded.text;
+    }
     if (relocPostingLocationFileFlagPresent) {
       // The flag is present — require a real operand before ever touching
-      // the filesystem. Missing (`--posting-location-file` as the last
-      // token, or `--posting-location-file=`) and operand-looks-like-another-flag
-      // (`--posting-location-file --home-location "X"`, which would otherwise
-      // silently read `--home-location` as the path) both fail here with a
-      // distinct, specific message — never falling through to
-      // --posting-location or to a confusing "Could not read" error about a
-      // flag name instead of a path.
+      // the filesystem. validateFlags (requireOperand) has already rejected a
+      // missing operand, `--posting-location-file=`, and a following long
+      // flag; this catches a single-dash operand (`-x`) it leaves through, so
+      // a flag-shaped token is never read as a path.
       if (!relocPostingLocationFile || relocPostingLocationFile.startsWith('-')) {
         console.error(
           `Usage: --posting-location-file requires a file path operand (got ${
@@ -1705,7 +1776,7 @@ function main() {
       }
     }
     if (gross === null || !postingLocation) {
-      console.error('Usage: node salary-gap.mjs --relocation --gross <amount> (--posting-location "<city, province>" | --posting-location-file <path>) [--home-location "<city, province>"] [--currency <code>]');
+      console.error('Usage: node salary-gap.mjs --relocation --gross <amount> (--posting-location "<city, province>" | --posting-location-file <path> | --posting-location-b64 <base64>) [--home-location "<city, province>"] [--currency <code>]');
       process.exit(1);
     }
     const jurisdictions = loadRelocationTable();
@@ -1755,19 +1826,33 @@ function main() {
 // describe an option that does not exist.
 const USAGE = `Usage:
   node salary-gap.mjs [--summary] [--stated-for <tracker#>] [--self-test]
+  node salary-gap.mjs --relocation --gross <amount>
+      (--posting-location "<city, province>" | --posting-location-file <path> | --posting-location-b64 <base64>)
+      [--home-location "<city, province>"] [--currency <code>]
 
   --summary                human-readable table instead of JSON
   --stated-for <tracker#>  prior stated-comp observations for one tracked row
   --self-test              run the built-in checks
+  --relocation             purchasing-power comparison from the flags below
+  --gross <amount>         annual gross to compare
+  --posting-location <loc> posting location, inline
+  --posting-location-file <path>  posting location, read from a file
+  --posting-location-b64 <base64> posting location, base64-encoded
+  --home-location <loc>    home location (default: config/profile.yml)
+  --currency <code>        currency of --gross
   --help, -h               print this and exit`;
 
+const VALUE_FLAGS = [
+  '--currency', '--gross', '--home-location', '--posting-location',
+  '--posting-location-b64', '--posting-location-file', '--stated-for',
+];
+const KNOWN_FLAGS = [...VALUE_FLAGS, '--help', '--relocation', '--self-test', '--summary', '-h'];
+
 if (isMainModule(import.meta.url)) {
-  // BEFORE any work. Unhandled, `--help` fell through to the analysis: this
-  // script printed a full report for it, which is not what the flag asks for
-  // and hides that it was never recognised.
-  if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
-    console.log(USAGE);
-    process.exit(0);
-  }
+  // BEFORE any work. An unrecognised flag used to be discarded, so a typo
+  // (`--sumary`) printed the full JSON report at exit 0, and a value flag with
+  // no operand took the next flag as its value (`--posting-location
+  // --home-location X` compared against a city named "--home-location").
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
   main();
 }

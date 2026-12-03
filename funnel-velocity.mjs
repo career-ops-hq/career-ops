@@ -859,6 +859,16 @@ function selfTest() {
 // --- Main ---
 function main() {
   const args = process.argv.slice(2);
+  // requireOperand refuses `--benchmarks=` and a swallowed flag, but not an
+  // empty string after the flag (a shell variable that expanded to nothing).
+  // Read as absent, `--benchmarks ""` calibrated against the default
+  // benchmarks instead of the file asked for. Checked before validateFlags,
+  // which exits 0 on --help, so `--benchmarks "" --help` fails as
+  // `--benchmarks= --help` does.
+  if (flagValue(args, '--benchmarks')?.trim() === '') {
+    console.error('Error: --benchmarks requires a value');
+    process.exit(1);
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
   const summaryMode = args.includes('--summary');

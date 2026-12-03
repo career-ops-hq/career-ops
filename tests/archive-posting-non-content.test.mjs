@@ -32,7 +32,20 @@ process.env.CAREER_OPS_ROOT = tmp;
 
 const { archiveUrl } = await import('../archive-posting.mjs');
 
-function makeFakeBrowser({ bodyText, title = 'Backend Engineer | Acme', h1 = 'Backend Engineer', httpStatus = 200, evaluateRejects = false }) {
+function fixturePdf(text) {
+  const escaped = text.replace(/[^\x20-\x7e]/g, ' ').replace(/[\\()]/g, '\\$&');
+  const lines = escaped.match(/.{1,80}(?:\s|$)|\S{1,80}/g) ?? [''];
+  const stream = `BT /F1 10 Tf 12 TL 30 750 Td ${lines.map((line, i) => `${i ? 'T* ' : ''}(${line.trim()}) Tj`).join('\n')} ET`;
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`];
+  let pdf = '%PDF-1.4\n';
+  const offsets = [0];
+  for (const [i, value] of objects.entries()) { offsets.push(Buffer.byteLength(pdf)); pdf += `${i + 1} 0 obj\n${value}\nendobj\n`; }
+  const xref = Buffer.byteLength(pdf);
+  pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.slice(1).map(n => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Root 1 0 R /Size 6 >>\nstartxref\n${xref}\n%%EOF`;
+  return Buffer.from(pdf);
+}
+
+function makeFakeBrowser({ bodyText, pdfText = bodyText, title = 'Backend Engineer | Acme', h1 = 'Backend Engineer', httpStatus = 200, evaluateRejects = false }) {
   let pdfCalled = false;
   const page = {
     _landedUrl: null,
@@ -56,7 +69,8 @@ function makeFakeBrowser({ bodyText, title = 'Backend Engineer | Acme', h1 = 'Ba
       if (evaluateRejects) throw new Error('fake: page.evaluate() failed (simulated extraction failure)');
       return bodyText;
     },
-    async pdf() { pdfCalled = true; return Buffer.from('%PDF-fake'); },
+    async emulateMedia({ media }) { assert.equal(media, 'screen'); },
+    async pdf() { pdfCalled = true; return fixturePdf(pdfText); },
   };
   const context = {
     async newPage() { return page; },
@@ -121,6 +135,28 @@ test('a real posting is archived normally (control)', async () => {
   assert.equal(pdfCalled(), true, 'a real posting must still be captured');
   assert.match(result.filename, /\.pdf$/);
   assert.ok(jdsFiles().includes(result.filename), 'the file was actually written to jds/');
+});
+
+test('a Workday service interruption is refused before rendering', async () => {
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText: 'English Workday is currently unavailable. We are experiencing a service interruption. Your service will be restored as quickly as possible.' });
+  await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/outage', {}), /refusing to archive.*service interruption/i);
+  assert.equal(pdfCalled(), false);
+});
+
+test('a different posting is refused before rendering when a title was supplied', async () => {
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText: 'Backend Engineer at Acme. Build production services, ship reliable software, and support the platform team.' });
+  await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/wrong-role', { role: 'Data Scientist' }), /expected job title/i);
+  assert.equal(pdfCalled(), false);
+});
+
+test('visible posting text cannot make an empty generated PDF acceptable', async () => {
+  const { browser } = makeFakeBrowser({ bodyText: 'Backend Engineer at Acme. We need an experienced engineer to build reliable services and support a distributed platform team. Requirements include production operations and software delivery.', pdfText: '' });
+  await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/blank-pdf', {}), /refusing to archive.*PDF.*text/i);
+});
+
+test('the generated PDF must retain the posting text seen by Playwright', async () => {
+  const { browser } = makeFakeBrowser({ bodyText: 'Backend Engineer at Acme. We need an experienced engineer to build reliable services and support a distributed platform team. Requirements include production operations and software delivery.', pdfText: 'Workday is currently unavailable. We are experiencing a service interruption.' });
+  await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/wrong-pdf', {}), /refusing to archive.*PDF/i);
 });
 
 test('a real extraction FAILURE (page.evaluate rejects) fails CLOSED — refuses to archive blind', async () => {
@@ -199,6 +235,60 @@ test('a real posting that ALSO carries an incidental "sign in" prompt is still a
   const result = await archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/6', {});
   assert.equal(pdfCalled(), true, 'a real, long posting must not be refused just because it incidentally carries a sign-in prompt');
   assert.match(result.filename, /\.pdf$/);
+});
+
+// A live Cloudflare managed challenge (#6713): HTTP 403, title "Just a
+// moment...", and a site-branded body that is longer than
+// NON_CONTENT_PAGE_MAX_CHARS and carries none of the challenge phrases, so the
+// body check never fires. The rendered title is what identifies it. Text is a
+// real employer-site interstitial with the ray id, IP and token removed.
+const CHALLENGE_BODY = 'Humans only\n\n'
+  + 'Acme has been built on the contributions of real employees and job seekers. We use advanced security systems to keep our site safe and prevent misuse or unauthorized access.\n\n'
+  + 'In rare cases, security protections may mistakenly block legitimate activity from real users. If you have been mistakenly blocked from accessing our site, please review our Help Center article for troubleshooting steps.\n\n'
+  + 'Ray ID: 0000000000000000\nTimestamp: 2026-11-09T04:11:42.866Z\nYour IP address: 192.0.2.1\nCloudflare Location: XX\n'
+  + 'Requested URL: https://careers.acme.example/jobs/7?__cf_chl_rt_tk=redacted-token-redacted-token-redacted-token-redacted-token-redacted-token-redacted-token-redacted-token-redacted-token-redacted-token';
+
+test('a Cloudflare challenge page ("Just a moment...", HTTP 403) is refused even when its body is long', async () => {
+  assert.ok(CHALLENGE_BODY.length > 600, 'fixture must take the long-page path that skips the body markers');
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText: CHALLENGE_BODY, title: 'Just a moment...', h1: 'Humans only', httpStatus: 403 });
+  await assert.rejects(
+    () => archiveUrl(browser, 'https://careers.acme.example/jobs/7', {}),
+    /refusing to archive: HTTP 403 Cloudflare challenge page/i,
+  );
+  assert.equal(pdfCalled(), false, 'a challenge page must never reach page.pdf()');
+});
+
+test('a Cloudflare block page ("Attention Required! | Cloudflare", HTTP 403) is refused', async () => {
+  const { browser, pdfCalled } = makeFakeBrowser({
+    bodyText: 'Sorry, you have been blocked. You are unable to access careers.acme.example.',
+    title: 'Attention Required! | Cloudflare',
+    h1: 'Sorry, you have been blocked',
+    httpStatus: 403,
+  });
+  await assert.rejects(
+    () => archiveUrl(browser, 'https://careers.acme.example/jobs/8', {}),
+    /refusing to archive: HTTP 403 Cloudflare/i,
+  );
+  assert.equal(pdfCalled(), false);
+});
+
+test('a 403 whose challenge solved and rendered the posting is still archived', async () => {
+  // The first response is the challenge, but the browser passed it and the
+  // page that settled is the real posting, so its title is the posting's.
+  const bodyText = 'We are looking for a Senior Backend Engineer to join our platform team and own the checkout service end to end. Requirements: 5+ years experience.';
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText, httpStatus: 403 });
+  const result = await archiveUrl(browser, 'https://careers.acme.example/jobs/9', {});
+  assert.equal(pdfCalled(), true);
+  assert.match(result.filename, /\.pdf$/);
+});
+
+test('a 200 page titled "Just a moment..." is not treated as a challenge', async () => {
+  // Cloudflare serves its interstitial with a 403 or 503. A site whose own
+  // loading title is "Just a moment..." on a 200 keeps the existing checks.
+  const bodyText = 'We are looking for a Senior Backend Engineer to join our platform team and own the checkout service end to end. Requirements: 5+ years experience.';
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText, title: 'Just a moment...', httpStatus: 200 });
+  await archiveUrl(browser, 'https://careers.acme.example/jobs/10', { company: 'Acme', role: 'backend-engineer' });
+  assert.equal(pdfCalled(), true);
 });
 
 process.on('exit', () => rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));

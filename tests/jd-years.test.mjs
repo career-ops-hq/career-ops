@@ -38,6 +38,12 @@ const PARSE_CASES = [
   ['3+ yrs exp in data analytics', 'stated', 3, true, '3+'],
   ['10-plus years of software engineering experience', 'stated', 10, true, '10+'],
   ['Seven plus years of experience leading teams', 'stated', 7, true, '7+'],
+  // A short line with a spelled-out count and no digit is a bar, not a heading
+  ['Requires five years of experience', 'stated', 5, true, '5+'],
+  ['Five years experience required', 'stated', 5, true, '5+'],
+  ['Five years of experience required, plus the following:', 'stated', 5, true, '5+'],
+  ['5 years of experience required, plus the following:', 'stated', 5, true, '5+'],
+  ['Qualifications\nTen years of relevant experience\nBS degree', 'stated', 10, true, '10+'],
   ['Experience: 3+ years.', 'stated', 3, true, '3+'],
   ['3 years of experience required.', 'stated', 3, true, '3+'],
   ['At least 1 year of experience in a fast-paced environment', 'stated', 1, true, '1+'],
@@ -48,6 +54,9 @@ const PARSE_CASES = [
   ['Typically requires 2–4 years of related experience', 'stated', 2, true, '2-4'],
   ['Between 3 and 6 years of experience in consulting', 'stated', 3, true, '3-6'],
   ['4 to 8 years of experience in corporate development', 'stated', 4, true, '4-8'],
+  ['3-to-5 years of experience in sales', 'stated', 3, true, '3-5'],
+  ['3~5 years of experience in sales', 'stated', 3, true, '3-5'],
+  ['3 to-5 years of experience in sales', 'stated', 3, true, '3-5'],
   ['<ul><li>4-8 years of experience in corporate development</li><li>MBA preferred</li></ul>', 'stated', 4, true, '4-8'],
   ['0-2 years of professional experience', 'stated', 0, true, '0-2'],
   // Degree-conditional alternatives: the lowest bar gates
