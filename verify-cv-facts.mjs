@@ -435,6 +435,7 @@ const NOUN_SYNONYMS = new Map([
   // customers" are the same paraphrase relationship as personnel/staff above,
   // and the NUMBER still has to match either way.
   ['clients', 'customers'],
+  ['developers', 'engineers'],
 ]);
 // One claim, however it is spelled (#5348). Each pattern below is a spelling of
 // a percentage, an amount of money or a multiplier, and canonicalMetric() folds

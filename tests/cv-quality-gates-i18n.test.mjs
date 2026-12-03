@@ -381,3 +381,27 @@ test('English count nouns and singulars stay on the guarded English path', () =>
   assert.deepEqual([...metricClaims('3 teams')], ['3 teams']);
   assert.deepEqual([...metricClaims('3 Teams')], ['3 teams']);
 });
+
+test('developers and engineers resolve as one count noun across languages', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cv-dev-eng-'));
+  try {
+    for (const [label, srcText] of [['de', '6 Entwickler'], ['fr', '6 développeurs']]) {
+      const src = join(dir, `${label}.md`);
+      writeFileSync(src, srcText);
+      const opts = { sourcePaths: [src], configPath: 'config/__no_such_config__.json' };
+      assert.deepEqual([...verifyFacts('Led 6 developers.', opts).invented], [], `developers vs ${label}`);
+      assert.deepEqual([...verifyFacts('Led 6 engineers.', opts).invented], [], `engineers vs ${label}`);
+    }
+
+    const enSrc = join(dir, 'en.md');
+    writeFileSync(enSrc, 'Led 6 developers.');
+    const inflated = verifyFacts('Led 8 engineers.', {
+      sourcePaths: [enSrc],
+      configPath: 'config/__no_such_config__.json',
+    });
+    assert.equal(inflated.verdict, 'block');
+    assert.deepEqual([...inflated.invented], ['8 engineers']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
