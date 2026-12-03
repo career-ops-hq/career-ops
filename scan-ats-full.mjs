@@ -1481,11 +1481,12 @@ export async function probeSeedBoards(candidates, providers, fetchBoard) {
  * @param {Set}      seenUrls    Shared dedup set (mutated in place).
  * @param {string}   label       Human-readable source label for logs.
  * @param {object}   [idCaches]  Store from openProviderIdCache(); each provider gets its slice as ctx.idCache.
+ * @param {{ companiesScanned: number, errors: number, rateLimitedBoards: number }} [progress]  Mutable live counters published while the pass is in flight.
  * @returns {Promise<object[]>}  New job offers (same shape as ATS scan offers).
  */
 // `sink`, when given, receives matches as they are found (a stop signal mid-pass
 // still sees them) and is returned as `offers`.
-export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, sink) {
+export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, sink, progress) {
   const source = SEED_SOURCES[seedId];
   if (!source) throw new Error(`runSeedScan: unknown seed "${seedId}"`);
 
@@ -1504,6 +1505,7 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
       : companies.slice(0, opts.limit))
     : companies;
 
+  if (progress) progress.companiesScanned += capped.length;
   const cutoff = Date.now() - opts.sinceDays * 86_400_000;
   const offers = sink ?? [];
   let errors = 0;
@@ -1527,7 +1529,11 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
       probe = await probeSeedBoards(toPortalEntries(company), SEED_PROVIDERS, fetchBoard);
     } catch (err) {
       errors++;
-      if (isRateLimitedBoardError(err)) rateLimitedBoards++;
+      if (progress) progress.errors++;
+      if (isRateLimitedBoardError(err)) {
+        rateLimitedBoards++;
+        if (progress) progress.rateLimitedBoards++;
+      }
       if (opts.verbose) console.error(`  ✗ ${seedId}/${company.name}: ${err.message}`);
       return;
     }
@@ -1571,9 +1577,10 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
  * request. Known labels begin feeding the sweep automatically when a provider
  * with the same id is added later, without a tracker migration.
  * `idCaches` (optional, from openProviderIdCache()) gives each provider its
- * slice as ctx.idCache.
+ * slice as ctx.idCache. `progress`, when given, is the sweep's mutable live
+ * counter object while this pass is in flight.
  */
-export async function runHistorySeedScan(seeds, providers, opts, ctx, processJobs, idCaches) {
+export async function runHistorySeedScan(seeds, providers, opts, ctx, processJobs, idCaches, progress) {
   const selected = (opts.atsExplicit
     ? seeds.filter((seed) => opts.ats.includes(seed.vendor))
     : seeds).filter((seed) => !opts.skipVendors?.includes(seed.vendor));
@@ -1605,6 +1612,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
   // exceeding the host cap.
   const quarantinedHosts = new Set();
 
+  if (progress) progress.companiesScanned += scannable.length;
   await parallelEach(scannable, CONCURRENCY, async ({ seed, provider, entry }) => {
     const hostKey = (() => {
       try { return new URL(entry.careers_url).hostname.toLowerCase(); } catch { return seed.vendor; }
@@ -1617,6 +1625,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
       return withConnectionScope(async () => {
       if (quarantinedHosts.has(hostKey)) {
         errors++;
+        if (progress) progress.errors++;
         if (opts.verbose) console.error(`  ✗ ${seed.vendor}-history/${entry.name}: host skipped after an earlier timeout`);
         return;
       }
@@ -1637,7 +1646,11 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
         operation.active = false;
         if (timedOut) quarantinedHosts.add(hostKey);
         errors++;
-        if (isRateLimitedBoardError(err)) rateLimitedBoards++;
+        if (progress) progress.errors++;
+        if (isRateLimitedBoardError(err)) {
+          rateLimitedBoards++;
+          if (progress) progress.rateLimitedBoards++;
+        }
         if (opts.verbose) console.error(`  ✗ ${seed.vendor}-history/${entry.name}: ${err.message}`);
       } finally {
         // Observe a late rejection without waiting indefinitely. A timed-out
@@ -2071,7 +2084,12 @@ async function main() {
   // once it finishes. The handler and the checkpoint both read stoppedScanCounts.
   let writeStopCheckpoint = () => false;
   let flushBoardStores = () => {};
-  const restingCounters = () => stoppedScanCounts({ totalCompaniesScanned, totalErrors, totalRateLimitedBoards });
+  const liveSeedCounters = { companiesScanned: 0, errors: 0, rateLimitedBoards: 0 };
+  const restingCounters = () => stoppedScanCounts({
+    totalCompaniesScanned: totalCompaniesScanned + liveSeedCounters.companiesScanned,
+    totalErrors: totalErrors + liveSeedCounters.errors,
+    totalRateLimitedBoards: totalRateLimitedBoards + liveSeedCounters.rateLimitedBoards,
+  });
   let liveCounters = restingCounters;
   if (opts.json) {
     let flushed = false;
@@ -2647,10 +2665,13 @@ async function main() {
   if (historySeeds.length && !stoppedByOutage) {
     const providers = await loadProviders(PROVIDERS_DIR);
     log(`\n🌱 Application history — ${historySeeds.length} unique ATS board(s) derived locally...`);
-    const result = await runHistorySeedScan(historySeeds, providers, opts, ctx, processJobs, idCaches);
+    const result = await runHistorySeedScan(historySeeds, providers, opts, ctx, processJobs, idCaches, liveSeedCounters);
     totalCompaniesScanned += result.total;
     totalErrors += result.errors;
     totalRateLimitedBoards += result.rateLimitedBoards || 0;
+    liveSeedCounters.companiesScanned = 0;
+    liveSeedCounters.errors = 0;
+    liveSeedCounters.rateLimitedBoards = 0;
     log(`  done — ${result.total} board(s) probed, ${result.unsupported} without a scanner provider (${result.errors} errors)`);
   }
 
@@ -2659,11 +2680,14 @@ async function main() {
     const seedSource = SEED_SOURCES[seedId];
     log(`\n🌱 ${seedSource.label} (${seedId}-seed) — fetching portfolio...`);
     const before = newOffers.length;
-    const result = await runSeedScan(seedId, opts, ctx, seenUrls, seedSource.label, idCaches, newOffers);
+    const result = await runSeedScan(seedId, opts, ctx, seenUrls, seedSource.label, idCaches, newOffers, liveSeedCounters);
     if (result && result.offers) {
       totalCompaniesScanned += result.total || 0;
       totalErrors += result.errors || 0;
       totalRateLimitedBoards += result.rateLimitedBoards || 0;
+      liveSeedCounters.companiesScanned = 0;
+      liveSeedCounters.errors = 0;
+      liveSeedCounters.rateLimitedBoards = 0;
       const found = result.offers.length - before;
       log(`  done — ${result.total} companies probed, ${found} matches (${result.errors} errors, ${result.noBoard} with no board found)`);
     }

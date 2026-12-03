@@ -90,17 +90,23 @@ test('--history-seeds counts a Greenhouse board that exhausts rate-limit retries
   assert.equal(calls.length, 3);
 });
 
-function runCliSeedScan(args, { historySeed = false } = {}) {
+function runCliSeedScan(args, { historySeed = false, preloadBody = '' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'career-ops-seed-rate-limit-'));
   try {
     writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - engineer\n', 'utf8');
     mkdirSync(join(dir, 'data', 'cache', 'ats-companies'), { recursive: true });
     writeFileSync(join(dir, 'data', 'cache', 'ats-companies', 'greenhouse.json'), '[]', 'utf8');
     if (historySeed) {
+      const rows = [
+        'https://job-boards.greenhouse.io/acme/jobs/1\t2026-09-01\tgreenhouse\tEngineer\tAcme\tadded\tRemote',
+      ];
+      if (historySeed === 'two') {
+        rows.push('https://job-boards.greenhouse.io/beta/jobs/2\t2026-09-01\tgreenhouse\tEngineer\tBeta\tadded\tRemote');
+      }
       writeFileSync(
         join(dir, 'data', 'scan-history.tsv'),
         'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\n'
-          + 'https://job-boards.greenhouse.io/acme/jobs/1\t2026-09-01\tgreenhouse\tEngineer\tAcme\tadded\tRemote\n',
+          + rows.map((row) => row + '\n').join(''),
         'utf8',
       );
     }
@@ -123,6 +129,7 @@ function runCliSeedScan(args, { historySeed = false } = {}) {
   if (href.includes('greenhouse')) return json(403);
   return json(404);
 };
+${preloadBody}
 `, 'utf8');
     const env = {
       ...process.env,
@@ -162,5 +169,66 @@ test('--history-seeds includes an exhausted Greenhouse rate limit in the final J
   assert.equal(result.status, 0, result.stderr);
   const summary = JSON.parse(result.stdout);
   assert.equal(summary.unreachableBoards, 1, JSON.stringify(summary));
+  assert.equal(summary.rateLimitedBoards, 1, JSON.stringify(summary));
+});
+
+test('--history-seeds publishes a rate-limited failure to the SIGTERM partial JSON', () => {
+  const result = runCliSeedScan(['--ats', 'greenhouse', '--history-seeds', '--verbose'], {
+    historySeed: 'two',
+    preloadBody: `const error = console.error;
+console.error = (...args) => {
+  error(...args);
+  if (String(args[0]).includes('greenhouse-history/Acme')) process.emit('SIGTERM');
+};
+globalThis.fetch = async (input) => {
+  const href = typeof input === 'string' ? input : input.url;
+  const json = (status, body = {}) => new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+  if (href.includes('/boards/acme/')) return json(403);
+  if (href.includes('/boards/beta/')) return new Promise(() => {});
+  return json(404);
+};`,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const summary = JSON.parse(result.stdout);
+  assert.equal(summary.stoppedEarly, true);
+  assert.equal(summary.rateLimitedBoards, 1, JSON.stringify(summary));
+});
+
+test('--seeds publishes a rate-limited failure to the SIGTERM partial JSON', () => {
+  const result = runCliSeedScan(['--seeds', 'yc', '--verbose'], {
+    preloadBody: `const error = console.error;
+console.error = (...args) => {
+  error(...args);
+  if (String(args[0]).includes('yc/Acme')) process.emit('SIGTERM');
+};
+globalThis.fetch = async (input) => {
+  const href = typeof input === 'string' ? input : input.url;
+  const json = (status, body = {}) => new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+  if (href.includes('api.ycombinator.com')) {
+    return json(200, {
+      companies: [
+        { name: 'Acme', slug: 'acme', website: 'https://acme.example' },
+        { name: 'Beta', slug: 'beta', website: 'https://beta.example' },
+      ],
+      page: 1,
+      totalPages: 1,
+      nextPage: null,
+    });
+  }
+  if (href.includes('ashby')) return json(404);
+  if (href.includes('/boards/acme/')) return json(403);
+  if (href.includes('/boards/beta/')) return new Promise(() => {});
+  return json(404);
+};`,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const summary = JSON.parse(result.stdout);
+  assert.equal(summary.stoppedEarly, true);
   assert.equal(summary.rateLimitedBoards, 1, JSON.stringify(summary));
 });
