@@ -20,16 +20,16 @@ const WEB_URL_RE = /https?:\/\/[^\s|)>]+/i;
 // over HTTPS, so an http:// posting link is upgraded instead of becoming a seed
 // detect() refuses after it has taken a --limit slot.
 const HTTPS_VENDORS = new Set([
-  'adp-workforcenow', 'applicantpro', 'breezy', 'comeet', 'csod', 'gem', 'homerun', 'jazzhr',
+  'adp-workforcenow', 'applicantpro', 'breezy', 'comeet', 'csod', 'gem', 'homerun', 'inhire', 'inrecruiting', 'jazzhr',
   'jobvite', 'join', 'keka', 'mokahr', 'oraclecloud', 'paylocity', 'personio', 'pinpoint', 'polymer',
   'prevueaps', 'recruitee', 'rippling', 'schoolspring', 'taleez', 'teamtailor',
-  'trakstar', 'turbohire', 'workable', 'zoho-recruit',
+  'trakstar', 'turbohire', 'velorahr', 'workable', 'zoho-recruit',
 ]);
 
 // Vendors whose provider reads the board from the tenant subdomain alone, so
 // every posting on one board reduces to the same origin.
 const TENANT_ORIGIN_VENDORS = new Set([
-  'applicantpro', 'bamboohr', 'breezy', 'icims', 'jazzhr', 'keka', 'personio',
+  'applicantpro', 'bamboohr', 'breezy', 'icims', 'inhire', 'inrecruiting', 'jazzhr', 'keka', 'personio',
   'pinpoint', 'prevueaps', 'recruitee', 'schoolspring', 'taleez', 'teamtailor',
   'turbohire', 'zoho-recruit',
 ]);
@@ -43,6 +43,7 @@ const FIRST_SEGMENT_VENDORS = new Map([
   ['lever', new Set()],
   ['rippling', new Set(['api'])],
   ['smartrecruiters', new Set()],
+  ['velorahr', new Set()],
   ['workable', new Set(['api', 'j'])],
 ]);
 

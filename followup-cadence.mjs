@@ -15,7 +15,7 @@ import { readFileSync, existsSync } from 'fs';
 import { join, dirname, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { loadCanonicalStates, foldStatusInput } from './tracker-utils.mjs';
+import { loadCanonicalStates, foldStatusInput, stripStatusDecoration } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow, firstLinkTarget } from './tracker-parse.mjs';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -169,7 +169,9 @@ export function normalizeStatus(raw) {
   // foldStatusInput, not a bare toLowerCase: JS lowercases the Turkish dotted
   // capital `İ` to `i` + U+0307 and the mark survives, so every all-caps
   // Turkish row missed every alias (#2704 review).
-  const clean = foldStatusInput(String(raw).replace(/\s+\d{4}-\d{2}-\d{2}.*$/, ''));
+  // stripStatusDecoration, not a local date regex: the one here only knew a
+  // space before the date, so an `Applied (2026-01-02)` row matched no state.
+  const clean = foldStatusInput(stripStatusDecoration(raw));
   return statusAliasMap().get(clean) || clean;
 }
 

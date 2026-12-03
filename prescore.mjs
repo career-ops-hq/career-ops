@@ -791,13 +791,13 @@ const SYMBOL_CURRENCY = Object.freeze({ '$': 'USD', '€': 'EUR', '£': 'GBP', '
 // to it names that country's dollar, not the US one. "US$" stays USD.
 const DOLLAR_PREFIX_CURRENCY = Object.freeze({
   A: 'AUD', AU: 'AUD', C: 'CAD', CA: 'CAD', NZ: 'NZD', S: 'SGD', SG: 'SGD',
-  HK: 'HKD', MX: 'MXN', R: 'BRL', US: 'USD',
+  HK: 'HKD', MX: 'MXN', R: 'BRL', NT: 'TWD', US: 'USD',
 });
-const DOLLAR_PREFIX_RE = /(?<![A-Za-z])(A|AU|C|CA|NZ|S|SG|HK|MX|R|US)$/i;
+const DOLLAR_PREFIX_RE = /(?<![A-Za-z])(A|AU|C|CA|NZ|S|SG|HK|MX|R|NT|US)$/i;
 
 const ISO_CODES = [
   'USD', 'EUR', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'NZD', 'SEK', 'NOK',
-  'DKK', 'PLN', 'CZK', 'INR', 'SGD', 'BRL', 'MXN', 'ZAR',
+  'DKK', 'PLN', 'CZK', 'INR', 'SGD', 'BRL', 'MXN', 'ZAR', 'TWD',
   'CNY', 'HKD', 'KRW', 'AED', 'THB', 'MYR', 'IDR', 'HUF',
 ];
 
@@ -843,7 +843,7 @@ const COMP_TRAIL_RE = new RegExp(
 // Any cadence that is not "per year". A comp figure sitting next to one of
 // these is not an annual band and is treated as no evidence, never compared
 // against an annual floor.
-const NON_ANNUAL_RE = /(?:\b(?:per\s+hour|an\s+hour|a\s+(?:month|week|day)|per\s+(?:hr|mo|wk)|hourly|per\s+day|daily|per\s+diem|per\s+week|weekly|per\s+month|monthly|(?:al|por)\s+(?:hora|día|dia|semana|mes)|mensual(?:es)?|semanal(?:es)?|diari[oa]|par\s+(?:heure|jour|semaine|mois)|mensuel(?:le)?|hebdomadaire|journalier|(?:pro|je)\s+(?:Stunde|Tag|Woche|Monat)|stündlich|täglich|wöchentlich|monatlich)|\/\s*(?:hr|hour|d|day|wk|week|mo|month|hora|día|dia|semana|mes|heure|jour|semaine|mois|Stunde|Tag|Woche|Monat))\b/i;
+const NON_ANNUAL_RE = /(?:(?:\b(?:per\s+hour|an\s+hour|a\s+(?:month|week|day)|per\s+(?:hr|mo|wk)|hourly|per\s+day|daily|per\s+diem|per\s+week|weekly|per\s+month|monthly|(?:al|por)\s+(?:hora|día|dia|semana|mes)|mensual(?:es)?|semanal(?:es)?|diari[oa]|par\s+(?:heure|jour|semaine|mois)|mensuel(?:le)?|hebdomadaire|journalier|(?:pro|je)\s+(?:Stunde|Tag|Woche|Monat)|stündlich|täglich|wöchentlich|monatlich)|\/\s*(?:hr|hour|d|day|wk|week|mo|month|hora|día|dia|semana|mes|heure|jour|semaine|mois|Stunde|Tag|Woche|Monat))\b|月薪)/i;
 
 const CONTEXT_CHARS = 40;
 
@@ -1011,8 +1011,13 @@ function nonAnnualFigureLookup(text, matches) {
     const prefix = parentGap.split(/\b(?:and|or|plus|with)\b|,/i).at(-1).trim();
     const newPayHead = prefix && CADENCE_PREFIX_TAIL_RE.test(prefix);
     if (context.parent && context.closed && context.events.length === 1
-      && !context.surface.slice(0, event.offset).trim()
-      && ((event.type === 'figure' ? /^[\s+]*$/ : /^\s*$/).test(context.surface.slice(event.offsetEnd))
+      // A glued dollar prefix ("(NT$80,000) monthly") is part of the figure.
+      && !context.surface.slice(0, event.offset).replace(DOLLAR_PREFIX_RE, '').trim()
+      && ((event.type === 'figure'
+          // "($60,000 gross)": a pay-only qualifier still leaves the figure transparent.
+          ? /^[\s+]*$/.test(context.surface.slice(event.offsetEnd))
+            || /^\s*(?:gross|net|taxable|(?:before|after)\s+tax(?:es)?)\s*[.,;!?]*$/i.test(context.surface.slice(event.offsetEnd))
+          : /^\s*$/.test(context.surface.slice(event.offsetEnd)))
         // An explicit rate stays transparent with nothing after it, a pay-only
         // qualifier or a comma-led note ("(per month, depending on locale)").
         // Prose that continues the cadence ("a month of paid leave") does not.
@@ -1062,7 +1067,7 @@ function nonAnnualFigureLookup(text, matches) {
       // "monthly stipend $200" prefixes the next figure; "per year, plus
       // $200" remains a postfix of the previous one. Only the final marker in
       // a gap can prefix its next figure, so every gap is examined once.
-      const tail = next && last ? surface.slice(last.offsetEnd, next.offset).replace(new RegExp('(?:' + CUR + ')\\s*$', 'i'), '') : '';
+      const tail = next && last ? surface.slice(last.offsetEnd, next.offset).replace(new RegExp('(?:' + CUR + ')\\s*$', 'i'), '').replace(DOLLAR_PREFIX_RE, '') : '';
       const prefixesNext = next && last && CADENCE_PREFIX_TAIL_RE.test(tail);
       let bridgeEnd = previous?.offsetEnd ?? 0;
       let conjunction = false;
@@ -1261,7 +1266,7 @@ export function extractJdComp(jdText) {
   // country letters, which the range pattern cannot consume, so read it as the
   // top of the same range instead of a separate figure below an open "from".
   // Merge only when both bounds name the same currency and sit on one line.
-  const rangeTail = new RegExp(`^\\s*${RANGE_CONNECTOR}\\s*(A|AU|C|CA|NZ|S|SG|HK|MX|R|US)\\$\\s*(${NUM})`, 'i');
+  const rangeTail = new RegExp(`^\\s*${RANGE_CONNECTOR}\\s*(A|AU|C|CA|NZ|S|SG|HK|MX|R|NT|US)\\$\\s*(${NUM})`, 'i');
   const leadingItems = [];
   let consumedTo = -1;
   for (const m of leading) {
@@ -1387,11 +1392,16 @@ export function profileFloor(profile) {
     }
   }
 
-  const parsed = parseAmount(rawText);
-  const symbol = rawText.match(/[$€£¥₹]/)?.[0];
+  // "NT$240,000", "A$150,000": the country letters glued to the dollar sign name
+  // the currency and are not part of the figure `parseAmount` reads.
+  const glued = /(?<![A-Za-z])(A|AU|C|CA|NZ|S|SG|HK|MX|R|NT|US)\$/i.exec(rawText);
+  const amountText = glued ? rawText.replace(glued[0], '$') : rawText;
+  const parsed = parseAmount(amountText);
+  const symbol = amountText.match(/[$€£¥₹]/)?.[0];
+  const gluedCurrency = glued ? DOLLAR_PREFIX_CURRENCY[glued[1].toUpperCase()] : null;
   // A named currency ("C$100k", "EUR 90k", "90k €") outranks the bare-symbol guess.
   const named = compensationCurrency(rawText);
-  return { value: parsed ? parsed.min : null, currency: declared ?? (named || toCurrencyCode(symbol)), raw: rawText };
+  return { value: parsed ? parsed.min : null, currency: declared ?? gluedCurrency ?? (named || toCurrencyCode(symbol)), raw: rawText };
 }
 
 /**
