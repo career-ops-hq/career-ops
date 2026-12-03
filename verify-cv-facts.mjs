@@ -380,7 +380,15 @@ const escapeUnspaced = (list) => list.map((form) => {
   const excl = CJK_COUNTER_EXCLUSIONS[form];
   return excl ? `${escaped}(?![${excl}])` : escaped;
 });
-const SPACED_NOUN_ALT = [COUNT_NOUN_ALT, ...escapeAlt(FOREIGN_FORMS.filter(form => !isUnspacedScript(form)))].join('|');
+const ENGLISH_AND_SINGULARS = new Set(METRIC_NOUNS);
+for (const noun of METRIC_NOUNS) {
+  if (noun.endsWith('ies')) ENGLISH_AND_SINGULARS.add(`${noun.slice(0, -3)}y`);
+  else if (noun.endsWith('s')) ENGLISH_AND_SINGULARS.add(noun.slice(0, -1));
+}
+const SPACED_NOUN_ALT = [
+  COUNT_NOUN_ALT,
+  ...escapeAlt(FOREIGN_FORMS.filter(form => !isUnspacedScript(form) && !ENGLISH_AND_SINGULARS.has(form))),
+].join('|');
 const MODIFIER_TOKEN = String.raw`[\p{L}][\p{L}\p{M}'’-]*\s+`;
 const CJK_CLASSIFIER = String.raw`\s*[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]{0,2}\s*`;
 const COUNT_CLAIM_RE = new RegExp(
