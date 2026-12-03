@@ -136,8 +136,12 @@ const PT_PREFERENCE_OPENER_RE = new RegExp('^(\\s*)' + PT_PREFERENCE_OPENER + '(
 
 // The wording itself is not a skill: without this, "Valoriza-se experiência
 // com Excel" also gave "Valoriza", and "Mais-valia: Excel" gave "Mais".
+// Bold markers are dropped first only when they hide an opener
+// ("**Valoriza-se Excel**"); any other line keeps its text as it was.
 function withoutPreferenceOpener(text) {
-  return text.replace(PT_PREFERENCE_OPENER_RE, '$1');
+  if (PT_PREFERENCE_OPENER_RE.test(text)) return text.replace(PT_PREFERENCE_OPENER_RE, '$1');
+  const plain = stripBoldMarkers(text);
+  return PT_PREFERENCE_OPENER_RE.test(plain) ? plain.replace(PT_PREFERENCE_OPENER_RE, '$1') : text;
 }
 
 const REQUIREMENT_HEADER_RE = new RegExp(
@@ -269,11 +273,12 @@ const NON_REQUIREMENT_HEADER_RE = new RegExp(
     // word character before it, so "você" can only match as "voc" + "ê".
     'o\\s+que\\s+temos\\s+para\\s+(?:ti|si|voc[eê]?)',
     'condi[cç][oõ]es(?:\\s+oferecidas)?', 'remunera[cç][aã]o', 'sal[aá]rio',
-    // "Funções avançadas de Excel" is a requirement line: "Funções" closes the
-    // block only as a whole label or before a colon.
-    'fun[cç][oõ]es(?=\\s*(?:[:：]|$))', 'tarefas',
-    'principais\\s+(?:responsabilidades|fun[cç][oõ]es(?=\\s*(?:[:：]|$))|tarefas)',
-    'as\\s+tuas\\s+(?:fun[cç][oõ]es(?=\\s*(?:[:：]|$))|responsabilidades|tarefas)',
+    // "Funções avançadas de Excel" and "Tarefas agendadas do Windows" are
+    // requirement lines: "Funções" and "Tarefas" close the block only as a
+    // whole label or before a colon.
+    'fun[cç][oõ]es(?=\\s*(?:[:：]|$))', 'tarefas(?=\\s*(?:[:：]|$))',
+    'principais\\s+(?:responsabilidades|fun[cç][oõ]es(?=\\s*(?:[:：]|$))|tarefas(?=\\s*(?:[:：]|$)))',
+    'as\\s+tuas\\s+(?:fun[cç][oõ]es(?=\\s*(?:[:：]|$))|responsabilidades|tarefas(?=\\s*(?:[:：]|$)))',
     'o\\s+que\\s+(?:vais|ir[aá]s)\\s+fazer', 'o\\s+(?:teu\\s+)?desafio',
     'sobre\\s+n[oó]s', 'quem\\s+somos', 'sobre\\s+a\\s+(?:empresa|fun[cç][aã]o)',
     'como\\s+(?:candidatar|te\\s+candidatares|se\\s+candidatar)', 'candidatura',

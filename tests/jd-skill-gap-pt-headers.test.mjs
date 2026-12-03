@@ -48,8 +48,8 @@ for (const heading of [
 for (const closer of [
   'Benefícios', 'Beneficios', 'Regalias', 'O que oferecemos', 'Oferecemos', 'O que temos para ti?',
   'O que temos para você', 'Condições',
-  'Remuneração', 'Funções', 'Funcoes', 'Tarefas', 'Principais responsabilidades',
-  'As tuas funções', 'O que vais fazer', 'O desafio', 'Sobre nós', 'Quem somos',
+  'Remuneração', 'Funções', 'Funcoes', 'Tarefas', 'Tarefas:', 'Principais responsabilidades',
+  'Principais tarefas', 'As tuas funções', 'As tuas tarefas:', 'O que vais fazer', 'O desafio', 'Sobre nós', 'Quem somos',
   'Sobre a empresa', 'Sobre a função', 'Como candidatar', 'Candidatura',
   'Processo de recrutamento', 'Processo de seleção', 'Igualdade de oportunidades',
 ]) {
@@ -99,6 +99,12 @@ test('a requirement line starting with "Funções" does not close the block', ()
   assert.ok(extractJdSkills('Requisitos\nFunções avançadas de Excel\n- SQL\n').includes('SQL'));
 });
 
+test('a requirement line starting with "Tarefas" does not close the block', () => {
+  for (const line of ['Tarefas agendadas do Windows', 'Principais tarefas agendadas do Windows', 'As tuas tarefas agendadas do Windows']) {
+    assert.deepStrictEqual(extractJdSkills(`Requisitos\n${line}\n- SQL\n`), ['Windows', 'SQL'], line);
+  }
+});
+
 test('"Funções:" with text after the colon still closes the block', () => {
   assert.deepStrictEqual(extractJdSkills('Requisitos\n- Excel\nFunções: apoio à equipa de Tekla\n- Revit\n'), ['Excel']);
 });
@@ -107,6 +113,7 @@ test('preference wording inside a line marks only that line as preferred', () =>
   for (const line of [
     'Será valorizado conhecimento de Excel', 'Sera valorizado conhecimento de Excel',
     'Valoriza-se experiência com Excel', 'Mais-valia: Excel', '- Valoriza-se Excel',
+    '- **Valoriza-se Excel**', '- **Valoriza-se** Excel', '- __Valoriza-se Excel__',
   ]) {
     const scan = extractJdSkillsByClass(`Requisitos\n- Revit\n${line}\n- Tekla\n`);
     assert.deepStrictEqual(scan.required, ['Revit', 'Tekla'], line);
