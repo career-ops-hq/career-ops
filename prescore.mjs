@@ -1003,6 +1003,9 @@ function nonAnnualFigureLookup(text, matches) {
   const proxies = [];
   for (let i = contexts.length - 1; i >= 0; i--) {
     const context = contexts[i];
+    // Inner-wrapper promotions append out of order; sort so the first event
+    // is the surface's first, not the last one pushed.
+    context.events.sort((a, b) => a.offset - b.offset);
     const event = context.events[0];
     const parentGap = context.parent ? context.parent.surface.slice(context.parentPrefixStart, context.parentOffset) : '';
     const prefix = parentGap.split(/\b(?:and|or|plus|with)\b|,/i).at(-1).trim();
