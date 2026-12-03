@@ -289,7 +289,7 @@ export function FollowupsView() {
           <EmptyPanel title="Nothing to chase" body="No active applications need a follow-up. Apply to roles (or update statuses) and the cadence starts tracking them." />
         )
       ) : (
-        <div ref={tableScroll.ref} data-scroll-more={tableScroll.more ? "" : undefined} className="mt-4 overflow-x-auto rounded-2xl border border-border max-md:[&[data-scroll-more]]:[mask-image:linear-gradient(to_right,black_calc(100%-3rem),transparent)]">
+        <div ref={tableScroll.ref} data-scroll-more={tableScroll.more ? "" : undefined} className="mt-4 overflow-x-auto rounded-2xl border border-border max-[1439.98px]:[&[data-scroll-more]]:[mask-image:linear-gradient(to_right,black_calc(100%-3rem),transparent)]">
           <table className="w-full min-w-[880px] text-sm">
             <thead className="bg-surface/60 text-left text-xs uppercase tracking-wide text-faint">
               <tr>
@@ -315,7 +315,7 @@ export function FollowupsView() {
                     </th>
                   );
                 })}
-                <th className="bg-background px-2.5 py-2.5 font-medium md:sticky md:right-0 md:z-10 md:shadow-[-10px_0_12px_-10px_rgb(28_25_23/0.25)]">
+                <th className="bg-background px-2.5 py-2.5 font-medium min-[1440px]:sticky min-[1440px]:right-0 min-[1440px]:z-10 min-[1440px]:shadow-[-10px_0_12px_-10px_rgb(28_25_23/0.25)]">
                   Actions
                 </th>
               </tr>
@@ -480,7 +480,7 @@ function FollowupRow({
         <td className={cn("px-2.5 py-3 tabular-nums", daysHeatClass(e.daysSinceLastFollowup))}>
           {e.daysSinceLastFollowup == null ? <span className="text-faint">—</span> : e.daysSinceLastFollowup}
         </td>
-        <td className="whitespace-nowrap bg-background px-2.5 py-3 md:sticky md:right-0 md:z-10 md:shadow-[-10px_0_12px_-10px_rgb(28_25_23/0.25)]">
+        <td className="whitespace-nowrap bg-background px-2.5 py-3 min-[1440px]:sticky min-[1440px]:right-0 min-[1440px]:z-10 min-[1440px]:shadow-[-10px_0_12px_-10px_rgb(28_25_23/0.25)]">
           <span className="inline-flex items-center gap-0.5">
             <button
               type="button"
