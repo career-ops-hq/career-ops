@@ -27,6 +27,7 @@
 // carry. Pay is free text ("$180,000-$250,000 + bonus"), so no `salary` is set.
 
 import { employmentTypeField } from './_employment-type.mjs';
+import { isWorkModelOnly } from './greenhouse.mjs';
 import { workplaceField } from './_workplace-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
@@ -60,9 +61,11 @@ function normalizeRow(row) {
   // Rule 1: a listing must name its employer.
   if (!title || !company || !url) return null;
 
-  const places = (Array.isArray(row.locations) ? row.locations : [])
+  const places = [...new Set((Array.isArray(row.locations) ? row.locations : [])
     .map((/** @type {any} */ l) => cleanText(l?.label))
-    .filter(Boolean);
+    .filter(Boolean))];
+  // Job.locations holds places only: a bare "Remote" label stays in `location`.
+  const locations = places.filter((p) => !isWorkModelOnly(p));
   const workplaces = Array.isArray(row.workplaces) ? row.workplaces : [];
   // The work model is a separate field, and location_filter reads `location`.
   if (workplaces.includes('Remote') && !places.some((/** @type {string} */ p) => /remote/i.test(p))) places.push('Remote');
@@ -71,7 +74,8 @@ function normalizeRow(row) {
   return {
     title,
     company,
-    location: [...new Set(places)].join(' · '),
+    location: places.join(' · '),
+    ...(locations.length > 0 ? { locations } : {}),
     url,
     // An ad open to several work models has no single workplaceType.
     ...(workplaces.length === 1 ? workplaceField(workplaces[0]) : {}),
@@ -86,7 +90,7 @@ function normalizeRow(row) {
  * as does one whose rows are all unreadable.
  *
  * @param {string} html
- * @returns {Array<{title: string, url: string, company: string, location: string, postedAt?: number}>}
+ * @returns {Array<{title: string, url: string, company: string, location: string, locations?: string[], postedAt?: number}>}
  */
 export function parseLarajobsPage(html) {
   const raw = String(html ?? '').match(PAGE_DATA_RE)?.[1];
