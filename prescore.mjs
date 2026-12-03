@@ -170,6 +170,8 @@ export function sanitizeField(text) {
  */
 const TITLE_ALIASES = Object.freeze([
   ['site reliability', 'sre'],
+  // "Site Reliability Engineer" and "SRE" are one title.
+  ['sre engineer', 'sre'],
   ['artificial intelligence', 'ai'],
   ['machine learning', 'ml'],
   // After the two above, so "machine learning ops" has already become "ml ops".
@@ -585,7 +587,7 @@ function titlesOverlapAsPhrase(jd, target) {
  * "software engineer" without creating overlap.
  */
 export const GENERIC_TITLE_NOUNS = new Set(
-  [...BASELINE_TOKENS].filter((t) => !['backend', 'frontend', 'platform', 'product'].includes(t)),
+  [...BASELINE_TOKENS].filter((t) => !['backend', 'frontend', 'platform', 'product', 'full', 'stack', 'fullstack'].includes(t)),
 );
 
 /**
