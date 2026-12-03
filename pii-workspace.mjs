@@ -64,6 +64,8 @@ function isInside(dir, target) {
  */
 function workspaceFiles(config, map) {
   const files = [...USER_FILES];
+  // Paths the user listed: a missing one is reported, a missing default is not.
+  const listed = new Set();
   // Every extra path, from the config or from a token map, stays inside the data
   // root and is never the token map itself: restore writes to these paths.
   const add = (f, source) => {
@@ -74,20 +76,23 @@ function workspaceFiles(config, map) {
       console.warn(`[privacy] WARNING: ${source} entry "${f}" is not a file inside the data root; skipped.`);
       return;
     }
+    if (source === 'workspace_files') listed.add(rel);
     if (!files.includes(rel)) files.push(rel);
   };
   for (const f of config?.workspaceFiles ?? []) add(f, 'workspace_files');
   for (const f of Array.isArray(map?.__files__) ? map.__files__ : []) add(f, 'token map __files__');
-  return files;
+  return { files, listed };
 }
 
 /**
  * Text files under the data root that still contain a configured text value,
  * as [{file, count}]. Never returns the values themselves. walkTree() skips
  * symlinks and nested checkouts; this also skips .git, node_modules, the token
- * map, other file types and files over STATUS_MAX_BYTES.
+ * map, other file types, files over STATUS_MAX_BYTES and the absolute paths in
+ * `skip` (the privacy config, which holds the values by design).
  */
-function findReadableValues(guard, dataRoot = root) {
+function findReadableValues(guard, dataRoot = root, { skip = [] } = {}) {
+  const skipped = new Set(skip.map((f) => path.resolve(f)));
   const values = [...(guard?.textValues ?? [])].filter((v) => v.length >= 5);
   if (values.length === 0) return [];
   const res = values.map((v) => new RegExp(escapeRe(v), 'gi'));
@@ -97,7 +102,7 @@ function findReadableValues(guard, dataRoot = root) {
   });
   for (const full of files) {
     const name = path.basename(full);
-    if (full === tokenMapPath || name === TOKEN_MAP_NAME) continue;
+    if (full === tokenMapPath || name === TOKEN_MAP_NAME || skipped.has(path.resolve(full))) continue;
     if (!STATUS_TEXT_EXT.has(path.extname(name).toLowerCase())) continue;
     let text;
     try {
@@ -313,9 +318,13 @@ async function main() {
     let hasUnresolved = false;
     const restoredTokens = new Set();
 
-    for (const file of workspaceFiles(config, mode === 'restore' ? map : null)) {
+    const { files, listed } = workspaceFiles(config, mode === 'restore' ? map : null);
+    for (const file of files) {
       const filePath = path.join(root, file);
-      if (!fs.existsSync(filePath)) continue;
+      if (!fs.existsSync(filePath)) {
+        if (listed.has(file)) console.warn(`[privacy] WARNING: workspace_files entry "${file}" does not exist; skipped.`);
+        continue;
+      }
       const content = fs.readFileSync(filePath, 'utf8');
 
       if (mode === 'scrub') {
@@ -379,12 +388,18 @@ async function main() {
         );
       }
       if (guard) {
-        const readable = findReadableValues(guard);
+        // The config has to hold the values, and scrub never changes it, so it
+        // is named once below instead of listed as a file to fix.
+        const configPath = config?.present && config.path ? path.resolve(config.path) : null;
+        const readable = findReadableValues(guard, root, { skip: configPath ? [configPath] : [] });
         if (readable.length === 0) {
           console.log('[privacy] No configured text value is readable in any text file under the data root.');
         } else {
           console.log(`[privacy] Configured values still readable under the data root (${readable.length} file(s)):`);
           for (const { file, count } of readable) console.log(`  ${file}: ${count}`);
+        }
+        if (configPath && isInside(root, configPath)) {
+          console.log(`[privacy] Not listed: ${path.relative(root, configPath).split(path.sep).join('/')} holds the configured values by design; scrub never changes it.`);
         }
       }
     }

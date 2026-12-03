@@ -879,7 +879,31 @@ test('status warns about a map inside the data root and lists readable values wi
     assert.match(res.stderr, /token map \(\.pii-token-map\.json\) is inside the data root/);
     assert.match(res.stdout, /reports\/001-example\.md: 2/);
     assert.doesNotMatch(res.stdout, /cv\.pdf|\.git/);
+    assert.doesNotMatch(res.stdout, /^  config\/privacy\.yml:/m, 'the config holds the values by design and is not a file to fix');
+    assert.match(res.stdout, /Not listed: config\/privacy\.yml holds the configured values by design/);
     assert.doesNotMatch(res.stdout + res.stderr, /Jane Placeholder/);
+  });
+});
+
+test('workspace_files under protected: is refused, not guarded as values', async () => {
+  const { readPrivacyConfig } = await import('../lib/privacy-guard.mjs');
+  withTempDir((dir) => {
+    const cfg = path.join(dir, 'privacy.yml');
+    fs.writeFileSync(cfg, 'protected:\n  names:\n    - Jane Placeholder\n  workspace_files:\n    - notes/me.md\n', 'utf8');
+    assert.throws(() => readPrivacyConfig(cfg), /workspace_files belongs at the top level/);
+  });
+});
+
+test('a listed workspace file that does not exist is reported; a missing default is not', () => {
+  withTempDir((dir) => {
+    writeFiles(dir, {
+      'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\nworkspace_files:\n  - notes/typo.md\n',
+      'cv.md': 'Jane Placeholder\n',
+    });
+    const res = runCli(dir, 'scrub');
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stderr, /workspace_files entry "notes\/typo\.md" does not exist; skipped/);
+    assert.doesNotMatch(res.stderr, /article-digest\.md|_profile\.md/);
   });
 });
 
