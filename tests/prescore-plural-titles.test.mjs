@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { detectTitle, prescore, scoreDomain } from '../prescore.mjs';
+import { detectTitle, prescore, scoreDomain, scoreTitle } from '../prescore.mjs';
 
 for (const title of ['Truck Drivers', 'Cashiers', 'Staff Accountants', 'Delivery Drivers', 'Line Cooks']) {
   test('plural non-software title is classified: ' + title, () => {
@@ -82,6 +82,16 @@ test('a bracketed occupation cannot pair with a top-level conjunction', () => {
 
 test('a denylist term inside a domain modifier is not an enumerated role', () => {
   assert.equal(scoreDomain('Software Engineer and Architect for Nurse Scheduling').score, 5);
+});
+
+// A leadership word anywhere in an SRE title keeps it off the engineer tier,
+// including the explicit occupation spelling ("SRE Engineer Manager").
+test('an SRE engineer management title is not the engineer role', () => {
+  assert.equal(scoreTitle('SRE Engineer Manager', { primary: ['Site Reliability Engineer'], archetypes: [] }).score, 3);
+});
+
+test('a senior SRE title still matches the engineer role', () => {
+  assert.equal(scoreTitle('Senior SRE', { primary: ['Site Reliability Engineer'], archetypes: [] }).score, 5);
 });
 
 // "Hiring Managers" heads a note about who is hiring, never the role itself:
