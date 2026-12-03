@@ -3,9 +3,9 @@
   "lang": "de",
   "page_format": "a4",
   "candidate": {
-    "name": "Andrea Hoffmann",
-    "phone": "+49 151 2345 6789",
-    "email": "andrea.hoffmann@example.de",
+    "name": "Sample Candidate DE",
+    "phone": "+49 000 0000 0000",
+    "email": "candidate.de@example.invalid",
     "location": "München, Deutschland"
   },
   "sections": {
@@ -21,7 +21,7 @@
   "competencies": ["Supply-Chain-Steuerung", "Teamaufbau", "Prozessoptimierung"],
   "experience": [
     {
-      "company": "Nordwind Logistik GmbH",
+      "company": "Sample Logistics GmbH",
       "role": "Head of Operations",
       "location": "München",
       "dates": "2019 - heute",

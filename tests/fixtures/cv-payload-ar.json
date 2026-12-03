@@ -3,9 +3,9 @@
   "lang": "ar",
   "page_format": "a4",
   "candidate": {
-    "name": "ليلى الحسن",
-    "phone": "+971 50 123 4567",
-    "email": "laila.alhassan@example.ae",
+    "name": "مرشح تجريبي",
+    "phone": "+971 00 000 0000",
+    "email": "candidate.ar@example.invalid",
     "location": "دبي، الإمارات"
   },
   "sections": {
@@ -21,7 +21,7 @@
   "competencies": ["إدارة سلاسل التوريد", "بناء الفرق", "تحسين العمليات"],
   "experience": [
     {
-      "company": "شركة الشمال للخدمات اللوجستية",
+      "company": "شركة نموذج للخدمات اللوجستية",
       "role": "مديرة العمليات",
       "location": "دبي",
       "dates": "٢٠١٩ - حتى الآن",

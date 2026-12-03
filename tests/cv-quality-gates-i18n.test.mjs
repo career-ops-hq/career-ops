@@ -109,8 +109,8 @@ test('verify-ats still reports genuinely missing headings in a non-English CV', 
   // cannot mean every German document has every section. Same markup, real
   // German headings, but no education and no skills section.
   const html = `<!DOCTYPE html><html lang="de"><head><meta charset="UTF-8"></head><body>
-    <div class="header"><h1>Andrea Hoffmann</h1>
-      <div class="contact-row">andrea@example.de | +49 151 2345 6789</div></div>
+    <div class="header"><h1>Sample Candidate DE</h1>
+      <div class="contact-row">candidate.de@example.invalid | +49 000 0000 0000</div></div>
     <div class="section"><div class="section-title">Berufserfahrung</div>
       <p>Leitung der Betriebsorganisation eines internationalen Logistikdienstleisters mit
       Verantwortung für Planung, Steuerung und die kontinuierliche Verbesserung sämtlicher

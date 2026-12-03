@@ -5,7 +5,7 @@ actually writes them (2019年4月, 2024年3月) on purpose: they are the shape o
 count claim, and the gate must not read them as durations.
 -->
 
-# 山田 太郎
+# サンプル 候補者
 
 ## 職務要約
 
@@ -13,7 +13,7 @@ count claim, and the gate must not read them as durations.
 
 ## 職務経歴
 
-**オペレーション部長**、北風物流株式会社、東京 (2019年4月 - 現在)
+**オペレーション部長**、サンプル物流株式会社、東京 (2019年4月 - 現在)
 
 - 3拠点で45名の従業員と6名のマネージャーを管理。
 - 12か国の40社の顧客を担当。コストを18%削減。
