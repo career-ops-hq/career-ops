@@ -23,12 +23,13 @@ import { isMainModule } from '../lib/is-main-module.mjs';
 
 /**
  * Characters a plain-words command may hold: nothing the shell expands or
- * splits on. Windows adds `\` and `:` so an absolute path such as
- * `C:\sandbox\company.json` passes; the path check below still decides
- * whether it is inside the sandbox.
+ * splits on. Windows adds `:` so a drive path such as `C:/sandbox/company.json`
+ * passes. It never adds `\`: Git Bash drops an unquoted backslash, so
+ * `.\./.\./x` would resolve inside the sandbox here but reach the script as
+ * `../../x`. A backslash path cannot reach the script intact either way.
  */
 const PLAIN = /^[\w./= -]*$/;
-const PLAIN_WIN32 = /^[\w./= \\:-]*$/;
+const PLAIN_WIN32 = /^[\w./= :-]*$/;
 
 /**
  * Why a Bash command must not run in the sandbox, or null when this hook has
@@ -36,7 +37,7 @@ const PLAIN_WIN32 = /^[\w./= \\:-]*$/;
  *
  * @param {string} command - The Bash tool's command.
  * @param {string} sandbox - The run's sandbox directory.
- * @param {string} [platform] - The host platform; Windows paths need `\` and `:`.
+ * @param {string} [platform] - The host platform; Windows drive paths need `:`.
  * @returns {string|null}
  */
 export function inputViolation(command, sandbox, platform = process.platform) {
