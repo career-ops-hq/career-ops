@@ -299,7 +299,11 @@ const SECTION_HEADING_RE = /^\s*(?:about|overview|summary|benefits?|perks?|compe
  * reject that title outright. The fallback has no such risk, because it never
  * runs while a title-shaped heading exists.
  */
-const POSTING_METADATA_HEADING_RE = /^\s*(?:location|department|employment\s+type|job\s+type|seniority(?:\s+level)?|reports\s+to|start\s+date|contract\s+type|work\s+arrangement|schedule)\b/i;
+// Salary/compensation/benefits/perks label lines are metadata too: left out,
+// one above the Title: label closed the preamble scan and the labelled title
+// was never read — the residual first-line fallback then returned the salary
+// line itself as the title. Same four words SECTION_HEADING_RE lists.
+const POSTING_METADATA_HEADING_RE = /^\s*(?:location|department|employment\s+type|job\s+type|seniority(?:\s+level)?|reports\s+to|start\s+date|contract\s+type|work\s+arrangement|schedule|benefits?|perks?|compensation|salary)\b/i;
 // These values describe how the job is worked, not its occupation.
 const WORK_ARRANGEMENT_VALUE_RE = /^(?:(?:fully|100%)\s+)?(?:remote|hybrid|on[- ]?site|full[- ]?time|part[- ]?time|contract|permanent|temporary)$/i;
 const GLOBAL_LOCATION_VALUE_RE = /^(?:worldwide|anywhere)$/i;
@@ -785,7 +789,7 @@ export const NON_SOFTWARE_TITLE_TERMS = Object.freeze([
  * Entry Clerk", "Security Guard"), and letting them bypass the denylist would
  * hand the sales and guard postings a free pass past it.
  */
-const TECH_ROLE_RE = /\b(?:engineer|engineering|developer|programmer|architect|scientist|devops|sre|sdet|mlops)\b/i;
+const TECH_ROLE_RE = /\b(?:(?:engineer|developer|programmer|architect|scientist)s?|engineering|devops|sre|sdet|mlops)\b/i;
 
 /**
  * Classify the posting as software-adjacent or clearly not, from the title.
@@ -806,7 +810,9 @@ export function scoreDomain(title) {
   }
   const { text } = normalizeRoleTitle(title);
   for (const term of NON_SOFTWARE_TITLE_TERMS) {
-    if (text.includes(` ${term} `)) {
+    const forms = [` ${term} `, ` ${term}s `, ` ${term}es `];
+    if (term.endsWith('y')) forms.push(` ${term.slice(0, -1)}ies `);
+    if (forms.some((f) => text.includes(f))) {
       return {
         score: 1,
         evidence: `title names a non-software occupation ("${term}")`,
