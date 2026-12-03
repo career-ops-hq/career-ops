@@ -86,6 +86,12 @@ test('a deadline that is today, ahead, ambiguous, impossible or repeated is not 
     'Closing date: 31/02/2026',
     'Closing date: 10 June 2026\nClosing date: 12 June 2026',
     'the deadline for relocation 10.06.2026',
+    // A project's own milestone is not the application window (CodeRabbit on
+    // #8339): only an unqualified "deadline" label closes the posting.
+    'Project deadline: 10.06.2026',
+    'Project deadline: 10 June 2026',
+    'Submission deadline: 10.06.2026',
+    'Milestone deadline: 2026-06-10',
   ]) {
     assert.equal(classify(`${PAD}\n${line}\n`, ['Apply now']).result, 'active', line);
   }
