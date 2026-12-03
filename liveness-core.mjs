@@ -89,12 +89,17 @@ const HARD_EXPIRED_PATTERNS = [
   // "Was closed on 15 December" is a closure. "Will be closed on", "is to be
   // closed on" and "may be closed on" give a date still ahead, on a posting
   // that is open until then.
-  /(?<!\bbe\s)closed on \d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i,
-  /(?<!\bbe\s)closed on (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{1,2}/i,
+  // Two guards on the three "closed on <date>" patterns: an adverb between "be"
+  // and "closed" ("will be officially closed on") still reads as future copy,
+  // and a closure of an unrelated subject in the same sentence ("Our office
+  // was closed on 2026-11-26 for maintenance") is not this posting closing
+  // (CodeRabbit round 6 on #8339).
+  /(?<!\bbe\s+(?:\w+ly\s+)?)(?<!\b(?:offices?|stores?|branch(?:es)?|campus|building|showroom|locations?|restaurants?|shops?|facilit(?:y|ies)|headquarters|hq|hotels?)\b[^.\n]{0,40})closed on \d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i,
+  /(?<!\bbe\s+(?:\w+ly\s+)?)(?<!\b(?:offices?|stores?|branch(?:es)?|campus|building|showroom|locations?|restaurants?|shops?|facilit(?:y|ies)|headquarters|hq|hotels?)\b[^.\n]{0,40})closed on (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{1,2}/i,
   // Same with an ISO numeric date: "closed on 2020-06-10". Slash and dotted
   // numerics are left out: their day/month order is ambiguous (CodeRabbit
   // round 5 on #8339).
-  /(?<!\bbe\s)closed on \d{4}-\d{1,2}-\d{1,2}\b/i,
+  /(?<!\bbe\s+(?:\w+ly\s+)?)(?<!\b(?:offices?|stores?|branch(?:es)?|campus|building|showroom|locations?|restaurants?|shops?|facilit(?:y|ies)|headquarters|hq|hotels?)\b[^.\n]{0,40})closed on \d{4}-\d{1,2}-\d{1,2}\b/i,
   /diese stelle (ist )?(nicht mehr|bereits) besetzt/i,
   // VDAB keeps a closed vacancy's page, "Solliciteer nu" button and all, under
   // this banner.
@@ -363,15 +368,15 @@ function latestDeadline(match) {
 
 // More than one distinct labelled date means a listing page or a posting with
 // several rounds, and the first one may belong to another job's card: say
-// nothing. The day after the date is the first day it reads as passed, which
-// absorbs any time zone.
+// nothing. The day after the date is the first day it reads as passed (the
+// posting is live on its closing date, in any time zone: `now` is read in UTC).
 // Headings that start a related-jobs rail; a labelled date under one belongs
 // to another job's card, not to this posting. Spelled in the normalized
 // alphabet. The phrase must sit on its own line: "Unlike similar jobs, this
 // role closes on ..." is prose about THIS posting, and cutting the scan there
 // would hide the posting's own deadline (CodeRabbit on #8339). Matched on the
 // line-preserving form, which aligns index for index with bodyText.
-const RELATED_JOBS_HEADING = /(?:^|\n)[ \t]*(?:similar jobs|related jobs|related vacancies|similar vacancies|you (?:might|may) also like|more jobs like this|jobs you may be interested in|recommended jobs|people also viewed|viec lam tuong tu|ahnliche jobs|emplois similaires)[ \t]*(?:\n|$)/i;
+const RELATED_JOBS_HEADING = /(?:^|\n)[ \t]*(?:similar (?:jobs|roles|positions|openings|vacancies|listings)|jobs similar to this(?: one)?|related (?:jobs|roles|positions|openings|vacancies|listings)|other (?:jobs|roles|positions|openings|vacancies|listings)(?: (?:at|from|in|you|like)\b[^\n]{0,40})?|you (?:might|may) also (?:like|be interested in)|more (?:jobs|roles|openings) (?:like this|at\b[^\n]{0,40})|jobs you may be interested in|recommended(?: jobs| for you)|recently viewed(?: jobs)?|people also viewed|explore (?:more|other) (?:jobs|roles|openings)|viec lam tuong tu|(?:ahnliche|andere) (?:jobs|stellen|stellenangebote)|emplois similaires|ofertas similares|empleos similares|vagas semelhantes|offerte simili|vergelijkbare vacatures|похожие вакансии)[ \t]*(?:\(\d+\))?[ \t]*:?[ \t]*(?:\n|$)/i;
 
 function genericDeadlinePassed(bodyText, now, bodyLines = bodyText) {
   const relatedAt = bodyLines.search(RELATED_JOBS_HEADING);
@@ -386,7 +391,7 @@ function genericDeadlinePassed(bodyText, now, bodyLines = bodyText) {
   const distinct = new Set(found.map((f) => f.date.toISOString().slice(0, 10)));
   if (distinct.size !== 1) return null;
   const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  return found[0].date.getTime() < today.getTime() - 86_400_000 ? found[0].text : null;
+  return found[0].date.getTime() < today.getTime() ? found[0].text : null;
 }
 
 const MIN_CONTENT_CHARS = 300;
