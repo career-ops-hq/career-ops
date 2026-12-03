@@ -2436,6 +2436,11 @@ search_queries:
 #   max_pages: 20         # optional page cap (100 rows/request, default 20, max 200)
 #   enabled: true
 #
+# - name: Instahyre                       # India tech job board
+#   provider: instahyre                   # or careers_url: https://www.instahyre.com (auto-detected)
+#   max_pages: 100        # optional page cap (35 jobs/page, default 100, max 285 = the API's 10,000-row result window)
+#   enabled: true
+#
 # - name: Tech in Asia                   # SEA startup-ecosystem board
 #   provider: techinasia
 #   max_pages: 5          # optional page cap (1000 rows/request, default 5, max 50)
