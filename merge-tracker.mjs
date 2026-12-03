@@ -547,6 +547,9 @@ export async function mergeTracker(options = {}) {
   function extractReportNum(reportStr, notesStr = '') {
     const m = String(reportStr ?? '').match(/\[(\d+)\]/);
     if (m) return parseInt(m[1]);
+    // The active report can follow earlier references retained in Notes.
+    const active = extractTrackerReportLinks(markedNotesReportField(notesStr))[0];
+    if (active) return active.target;
     const n = String(notesStr ?? '').match(/\[(\d+)\]\([^)]*reports\/[^)]+\)/);
     return n ? parseInt(n[1]) : null;
   }
@@ -662,10 +665,12 @@ export async function mergeTracker(options = {}) {
   }
   function reportFieldForMetadata(app) {
     const direct = String(app.report ?? '').trim();
-    if (direct && !PLACEHOLDER_CELL.test(direct)) return direct;
+    return direct && !PLACEHOLDER_CELL.test(direct) ? direct : markedNotesReportField(app.notes);
+  }
+  function markedNotesReportField(notesCell) {
     // With no Report column buildRow appends "Report: <link>." to Notes.
     // Prefer that last valid marked reference over older examples/history.
-    const notes = String(app.notes ?? '');
+    const notes = String(notesCell ?? '');
     const markers = [...notes.matchAll(/(?:^|\s)Report:\s*(?=\[)/gi)];
     for (const marker of markers.reverse()) {
       const tail = notes.slice(marker.index + marker[0].length);
@@ -1115,8 +1120,9 @@ export async function mergeTracker(options = {}) {
     let notes = cell(o.notes);
     if (!put('report', o.report) && o.report && String(o.report).trim() !== '—') {
       const link = String(o.report).trim();
-      if (notes && !notes.includes(link)) notes = `${notes.replace(/\s*$/, '')} Report: ${link}.`;
-      else if (!notes) notes = `Report: ${link}.`;
+      if (markedNotesReportField(notes) !== link) {
+        notes = notes ? `${notes.trimEnd()} Report: ${link}.` : `Report: ${link}.`;
+      }
     }
     // Same for a layout with no Location column: the value goes into Notes as a
     // `Location:` segment, the label the dashboard already reads there. It goes

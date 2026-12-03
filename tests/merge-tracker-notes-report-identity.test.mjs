@@ -10,6 +10,7 @@ import { mergeTracker } from '../merge-tracker.mjs';
 import { writeEvaluationArtifacts } from '../persist-evaluation-report.mjs';
 import { trackerTsvLine } from '../lib/tracker-addition.mjs';
 import { listTree } from '../lib/walk-tree.mjs';
+import { parsePdfIndex } from '../find.mjs';
 import { extractTrackerReportLinks } from '../tracker-parse.mjs';
 
 const PRIMARY = 'https://himalayas.app/companies/exampleco/jobs/product-lead-123456';
@@ -53,7 +54,7 @@ function fixture(t, { reportColumn = false, urlColumn = true } = {}) {
     mkdirSync(additions, { recursive: true });
     writeFileSync(join(additions, `${num}-exampleco-replay.tsv`), trackerTsvLine({ num, today: '2026-01-01', company: 'ExampleCo', role: 'Product Lead', score, url, notes: 'same-file replay', reportFile: file }));
   };
-  const merge = () => mergeTracker({ appsFile: tracker, dataRoot: root, logger: { log() {}, warn() {}, error() {} } });
+  const merge = () => mergeTracker({ appsFile: tracker, dataRoot: root, pdfIndexFile: join(root, 'data/pdf-index.tsv'), logger: { log() {}, warn() {}, error() {} } });
   const reportImages = () => Object.fromEntries(flatFiles(join(root, 'reports')).map(name => [name, readFileSync(join(root, 'reports', name), 'utf8')]));
   const reportLinks = () => rows().flatMap(row => extractTrackerReportLinks(reportColumn ? cell(row, 'Report') : '', cell(row, 'Notes')));
   return { root, tracker, additions, rows, cell, setCell, add, replay, merge, reportImages, reportLinks };
@@ -402,3 +403,39 @@ for (const explicitUrl of ['', SECOND]) {
     assert.deepEqual(f.reportImages(), images);
   });
 }
+
+test('the native Notes writer marks the canonical report even if the exact link appears in prose', async t => {
+  const priorLink = `[101](../reports/${fileFor('101')})`;
+  const f = fixture(t);
+  f.add({ notes: `See ${priorLink}.` });
+  assert.equal(await f.merge(), 0);
+  const prior = f.rows()[0];
+  f.add({ num: '102', official: SECOND, score: '4.0/5' });
+  assert.equal(await f.merge(), 0);
+  assert.equal(f.rows().length, 2);
+  assert.ok(f.rows().includes(prior));
+  assert.ok(f.cell(prior, 'Notes').includes(`See ${priorLink}. Report: ${priorLink}.`));
+});
+
+test('repeated evaluations follow the active Notes report when re-keying a live PDF', async t => {
+  const f = await existing(t, { url: FIRST, official: '' }, { urlColumn: false });
+  const pdf = 'output/existing-cv.pdf';
+  mkdirSync(join(f.root, 'output'));
+  writeFileSync(join(f.root, pdf), '%PDF-1.4\n');
+  const index = join(f.root, 'data/pdf-index.tsv');
+  writeFileSync(index, '# report\tpdf\thtml\tformat\tdate\tkind\n101\t' + pdf + '\t\tletter\t2026-01-01\tcv\n');
+  writeFileSync(join(f.root, 'reports', fileFor('102')), report(FIRST, ''));
+  writeFileSync(join(f.root, 'reports', fileFor('103')), report(FIRST, ''));
+  mkdirSync(f.additions, { recursive: true });
+  for (const [num, score] of [['102', '4.0/5'], ['103', '4.2/5']]) {
+    const header = 'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes';
+    const line = [num, '2026-01-01', 'ExampleCo', 'Product Lead', 'Evaluated', score, '❌',
+      '—', `Report: [${num}](../reports/${fileFor(num)}).`].join('\t');
+    writeFileSync(join(f.additions, `${num}-notes.tsv`), header + '\n' + line + '\n');
+    assert.equal(await f.merge(), 0);
+    assert.equal(f.rows().length, 1);
+    assert.equal(f.cell(f.rows()[0], 'PDF'), '✅');
+    assert.equal(parsePdfIndex(readFileSync(index, 'utf8')).get(num), pdf);
+  }
+  assert.match(f.cell(f.rows()[0], 'Notes'), /Report: \[101\].*Report: \[102\].*Report: \[103\]/);
+});
