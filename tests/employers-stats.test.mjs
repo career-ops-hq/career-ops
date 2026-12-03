@@ -303,8 +303,22 @@ test('12. Check detects missing, whitespace-only and stale bytes', (t) => {
   success(cli(root, ['--check']));
 });
 
-test('13. The live repository stats file matches the generator byte for byte', () => {
-  success(cli(ROOT, ['--check']));
+test('13. The generator runs on the live registry and prints the published shape', () => {
+  // The figures are computed by whoever publishes them, so no committed file can go stale between batches.
+  const result = cli(ROOT);
+  success(result);
+  const figures = JSON.parse(result.stdout.toString());
+  assert.deepEqual(Object.keys(figures), [
+    'rows', 'batches', 'contributors', 'since', 'as_of', 'boards_added_7d', 'last_board_added_on',
+  ]);
+  for (const key of ['rows', 'batches', 'contributors', 'boards_added_7d']) {
+    assert.ok(Number.isSafeInteger(figures[key]) && figures[key] >= 0, key);
+  }
+  for (const key of ['since', 'as_of', 'last_board_added_on']) {
+    assert.ok(figures[key] === null || /^\d{4}-\d{2}-\d{2}$/.test(figures[key]), key);
+  }
+  assert.equal(figures.last_board_added_on, figures.as_of);
+  assert.ok(figures.boards_added_7d === 0 || figures.as_of !== null);
 });
 
 test('14. A partly retired outside batch from another source counts only active rows', (t) => {
