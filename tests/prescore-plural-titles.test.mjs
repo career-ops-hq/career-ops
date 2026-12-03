@@ -62,6 +62,12 @@ test('a trade modifier on a software title stays software', () => {
   assert.equal(scoreDomain('Nurse Scheduling Platform Engineer').score, 5);
 });
 
+// The exception looks for an occupation ENUMERATION: a conjunction inside a
+// bracketed modifier does not make a software title a trade posting.
+test('a conjunction inside a bracketed modifier stays software', () => {
+  assert.equal(scoreDomain('Software Engineer (Nurse and Engineer Scheduling)').score, 5);
+});
+
 // "Hiring Managers" heads a note about who is hiring, never the role itself:
 // title selection moves past it to the first real role heading.
 test('a hiring-managers heading is not selected as the title', () => {
