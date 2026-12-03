@@ -41,6 +41,8 @@ const THEME = {
 export function CliConsole() {
   const [clis, setClis] = useState<CliAuth[] | null>(null);
   const [checking, setChecking] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [termReady, setTermReady] = useState(false);
   const [state, setState] = useState<TerminalState | null>(null);
   const [active, setActive] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -56,10 +58,13 @@ export function CliConsole() {
     setChecking(true);
     try {
       const r = await fetch("/api/clis/auth");
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = (await r.json()) as { clis: CliAuth[] };
       setClis(j.clis);
+      setAuthError(null);
     } catch {
-      setClis([]);
+      // Keep the last good list: a failed check says nothing about what is installed.
+      setAuthError("Could not check the installed CLIs. Try again.");
     } finally {
       setChecking(false);
     }
@@ -102,6 +107,7 @@ export function CliConsole() {
       fit.fit();
       termRef.current = term;
       fitRef.current = fit;
+      setTermReady(true); // re-run the attach effect for a session restored before xterm loaded
       term.writeln("\x1b[2mNo terminal open. Start one with “New shell” or a Log in button above.\x1b[0m");
       // Input goes out in order: each POST waits for the previous one.
       let queue = Promise.resolve();
@@ -132,6 +138,7 @@ export function CliConsole() {
     () => () => {
       termRef.current?.dispose();
       termRef.current = null;
+      setTermReady(false);
     },
     [],
   );
@@ -165,7 +172,7 @@ export function CliConsole() {
     term.focus();
     return () => es.close();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, termRef.current]);
+  }, [active, termReady]);
 
   async function start(preset: string, cliId?: string) {
     setError(null);
@@ -228,11 +235,16 @@ export function CliConsole() {
             <RefreshCw className={cn("size-3.5", checking && "animate-spin")} /> Check again
           </Button>
         </div>
-        {clis === null ? (
+        {authError && (
+          <div role="alert" className="mb-3 text-sm text-red-500">
+            {authError}
+          </div>
+        )}
+        {clis === null && !authError ? (
           <div className="flex items-center gap-2 text-sm text-muted">
             <Loader2 className="size-4 animate-spin" /> Checking installed CLIs…
           </div>
-        ) : installed.length === 0 ? (
+        ) : clis === null ? null : installed.length === 0 ? (
           <Card className="text-sm text-muted">No supported AI CLI found. Install Claude Code from claude.ai/code, then check again.</Card>
         ) : (
           <div className="grid gap-3 sm:grid-cols-2">

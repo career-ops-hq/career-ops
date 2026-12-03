@@ -44,7 +44,9 @@ export type CliAuth = {
 function run(file: string, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     execFile(file, args, { timeout: 15000, env: terminalEnv(), maxBuffer: 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
-      const code = err ? (typeof (err as NodeJS.ErrnoException & { code?: unknown }).code === "number" ? Number((err as { code: number }).code) : 1) : 0;
+      // null = the check did not run to a normal exit (timeout, signal, launch error).
+      const errCode = err ? (err as { code?: unknown }).code : 0;
+      const code = typeof errCode === "number" ? errCode : null;
       resolve({ code, stdout: String(stdout), stderr: String(stderr) });
     });
   });
@@ -66,7 +68,7 @@ async function claudeStatus(bin: string): Promise<Pick<CliAuth, "loggedIn" | "de
 async function codexStatus(bin: string): Promise<Pick<CliAuth, "loggedIn" | "detail">> {
   const r = await run(bin, ["login", "status"]);
   const text = `${r.stdout}\n${r.stderr}`.trim().split("\n")[0] || null;
-  return { loggedIn: r.code === 0, detail: text };
+  return { loggedIn: r.code === null ? null : r.code === 0, detail: text };
 }
 
 export async function cliAuthStatuses(): Promise<CliAuth[]> {

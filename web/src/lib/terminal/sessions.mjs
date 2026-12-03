@@ -41,6 +41,8 @@ function pushOutput(session, data) {
   emit(session, { type: "output", seq: session.seq, data });
 }
 
+const EXIT_DRAIN_MS = 500;
+
 function finish(session, code, signal) {
   if (session.exited) return;
   session.exited = { code, signal, at: Date.now() };
@@ -111,7 +113,17 @@ export function createSession({ command, label, cwd, env, spawnImpl = spawn }) {
     pushOutput(session, `\r\n[could not start the terminal: ${e.message}]\r\n`);
     finish(session, null, null);
   });
-  child.on("exit", (code, signal) => finish(session, code, signal));
+  // stdout/stderr can still deliver data after "exit": wait for "close" so the
+  // last output reaches the SSE clients, with a short cap in case a process
+  // left on the PTY keeps the pipes open.
+  child.on("exit", (code, signal) => {
+    const timer = setTimeout(() => finish(session, code, signal), EXIT_DRAIN_MS);
+    timer.unref?.();
+    child.once("close", () => {
+      clearTimeout(timer);
+      finish(session, code, signal);
+    });
+  });
   return { ok: true, session };
 }
 

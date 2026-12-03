@@ -4,6 +4,7 @@
 // Run:  node --test tests/lib/terminal-pty-command.test.mjs
 
 import { test } from "node:test";
+import { EventEmitter } from "node:events";
 import assert from "node:assert/strict";
 import { buildPtyCommand, resolvePreset, shellQuote, terminalAvailability } from "../../src/lib/terminal/pty-command.mjs";
 import { closeSession, createSession, replay, subscribe, writeInput } from "../../src/lib/terminal/sessions.mjs";
@@ -89,4 +90,28 @@ test("a session runs on a real PTY, takes input and reports its exit code", { sk
   assert.match(out, /got:hello/);
   assert.equal(exit.code, 7);
   closeSession(session);
+});
+
+function fakeChild() {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.stdin = Object.assign(new EventEmitter(), { destroyed: false });
+  child.stdio = [child.stdin, child.stdout, child.stderr];
+  child.pid = undefined; // nothing to signal
+  return child;
+}
+
+test("output that arrives after the child exits is delivered before the exit event", () => {
+  const child = fakeChild();
+  const r = createSession({ command: { file: "x", args: [], cols: 80, rows: 24 }, label: "t", cwd: ".", env: {}, spawnImpl: () => child });
+  assert.equal(r.ok, true);
+  const seen = [];
+  subscribe(r.session, (e) => seen.push(e.type === "output" ? `out:${e.data}` : e.type));
+  child.emit("exit", 0, null);
+  child.stdout.emit("data", Buffer.from("last words"));
+  assert.equal(r.session.exited, null, "exit waits for the streams to drain");
+  child.emit("close", 0, null);
+  assert.deepEqual(seen, ["out:last words", "exit"]);
+  assert.deepEqual(r.session.exited && { code: r.session.exited.code }, { code: 0 });
 });
