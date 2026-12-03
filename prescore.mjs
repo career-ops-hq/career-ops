@@ -847,19 +847,27 @@ export function scoreDomain(title) {
     // not, so both the occupation and the conjunction are read with bracketed
     // text removed, and stripping a modifier never creates a pairing.
     const bare = bracketText(title);
-    const bareTerm = findTerm(normalizeRoleTitle(bare).text);
-    // The occupation must itself be a side of the enumeration: a denylist
-    // term inside a domain modifier ("Software Engineer and Architect for
-    // Nurse Scheduling") is not an enumerated role. Qualifiers describe the
-    // role ("Electrical Engineers"); a preposition starts a domain phrase and
-    // ends the enumeration.
-    const qual = String.raw`(?!(?:for|of|in|to|at|on|with|and)\b)[\w-]+\s+`;
-    const conj = String.raw`(?:\band\b\s+|[&/]\s*)`;
-    const termRe = bareTerm === null ? null
-      : bareTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + String.raw`(?:s|es|ies)?`;
-    const tradeAlongside = termRe !== null && (
-      new RegExp(String.raw`\b${termRe}\s+${conj}(?:${qual}){0,2}engineers?\b`, 'i').test(bare)
-      || new RegExp(String.raw`\bengineers?\b\s*${conj}(?:${qual}){0,2}${termRe}\b`, 'i').test(bare));
+    // An enumeration pairs a generic "engineer(s)" role with a denylisted
+    // occupation as separate list items, in either order, of any length, with
+    // commas, "&", "/" or "and" between them ("Nurses, Plumbers and
+    // Engineers", "Notaries and Engineers", "Engineers and HVAC Technician").
+    // One item that contains both is a modified role, not a list ("Nurse
+    // Scheduling Platform Engineer"), and anything after a preposition is a
+    // domain phrase, not an item ("Architect for Nurse Scheduling").
+    const items = bare.split(/\s*(?:\band\b|[,&/])\s*/i)
+      .map((item) => item.split(/\b(?:for|of|in|to|at|on|with)\b/i)[0].trim())
+      .filter((item) => item !== '');
+    const engineerItem = (item) => /^(?:[\w-]+\s+){0,3}engineers?$/i.test(item);
+    const tradeItem = (item) => {
+      const padded = ` ${item.toLowerCase()} `;
+      return NON_SOFTWARE_TITLE_TERMS.some((term) => {
+        const forms = [` ${term} `, ` ${term}s `, ` ${term}es `];
+        if (term.endsWith('y')) forms.push(` ${term.slice(0, -1)}ies `);
+        return forms.some((f) => padded.includes(f));
+      });
+    };
+    const tradeAlongside = items.some((item) => engineerItem(item) && !tradeItem(item))
+      && items.some((item) => tradeItem(item) && !engineerItem(item));
     if (!tradeAlongside) {
       return { score: 5, evidence: 'title names a software/data occupation', unknown: false };
     }
