@@ -124,6 +124,22 @@ const PREFERRED_HEADER_TERMS_CJK = [
   '\u52A0\u5206\u689D\u4EF6',   // 加分條件
 ];
 
+// A Portuguese label that also starts requirement lines counts as a heading
+// only at the end of the line or before a separator.
+const PT_LABEL_END = '(?=\\s*(?:[:：;,(（]|$))';
+// Portuguese preference wording that opens a sentence as often as a section:
+// "Será valorizado conhecimento de Excel" is one nice-to-have line, while
+// "Será valorizado" alone (or before a colon) heads a nice-to-have list.
+const PT_PREFERENCE_OPENER = '(?:(?:ser[aá]\\s+)?valorizad[oa]s?|valoriza-se|mais[- ]valia|diferencial)';
+const PT_INLINE_PREFERENCE_RE = new RegExp('^' + PT_PREFERENCE_OPENER + '\\s+[^\\s:：]', 'iu');
+const PT_PREFERENCE_OPENER_RE = new RegExp('^(\\s*)' + PT_PREFERENCE_OPENER + '(?=\\s|[:：])', 'iu');
+
+// The wording itself is not a skill: without this, "Valoriza-se experiência
+// com Excel" also gave "Valoriza", and "Mais-valia: Excel" gave "Mais".
+function withoutPreferenceOpener(text) {
+  return text.replace(PT_PREFERENCE_OPENER_RE, '$1');
+}
+
 const REQUIREMENT_HEADER_RE = new RegExp(
   '^#{0,6}\\s*\u3010?\\s*(?:(?:' + [
     'required', 'requirements', 'qualifications', 'must[- ]have', ...PREFERRED_HEADER_TERMS,
@@ -181,9 +197,12 @@ const REQUIREMENT_HEADER_RE = new RegExp(
     'o\\s+(?:teu|seu)\\s+perfil', 'o\\s+perfil(?:\\s+que\\s+procuramos)?(?=\\s*:?\\s*$)',
     'o\\s+que\\s+procuramos', 'quem\\s+procuramos', 'procuramos(?=\\s*:?\\s*$)',
     'o\\s+que\\s+(?:precisas|esperamos|pedimos)',
-    'compet[eê]ncias(?:\\s+(?:t[eé]cnicas|necess[aá]rias|requeridas|essenciais))?',
-    'conhecimentos(?:\\s+(?:t[eé]cnicos|necess[aá]rios|essenciais))?',
-    'habilita[cç][oõ]es(?:\\s+liter[aá]rias)?',
+    // "Conhecimentos de Excel" and "Competências de gestão" are requirement
+    // lines, not headings: these labels count only when they end the line or
+    // come before a separator ("Conhecimentos técnicos: Python, SQL").
+    'compet[eê]ncias(?:\\s+(?:t[eé]cnicas|necess[aá]rias|requeridas|essenciais))?' + PT_LABEL_END,
+    'conhecimentos(?:\\s+(?:t[eé]cnicos|necess[aá]rios|essenciais))?' + PT_LABEL_END,
+    'habilita[cç][oõ]es(?:\\s+liter[aá]rias)?' + PT_LABEL_END,
   ].join('|') + ')\\b|(?:' + [
     // zh-TW / zh-CN requirement headers.
     // 104 / 1111 / CakeResume / Yourator all use variants of these headings.
@@ -250,8 +269,11 @@ const NON_REQUIREMENT_HEADER_RE = new RegExp(
     // word character before it, so "você" can only match as "voc" + "ê".
     'o\\s+que\\s+temos\\s+para\\s+(?:ti|si|voc[eê]?)',
     'condi[cç][oõ]es(?:\\s+oferecidas)?', 'remunera[cç][aã]o', 'sal[aá]rio',
-    'fun[cç][oõ]es', 'tarefas', 'principais\\s+(?:responsabilidades|fun[cç][oõ]es|tarefas)',
-    'as\\s+tuas\\s+(?:fun[cç][oõ]es|responsabilidades|tarefas)',
+    // "Funções avançadas de Excel" is a requirement line: "Funções" closes the
+    // block only as a whole label or before a colon.
+    'fun[cç][oõ]es(?=\\s*(?:[:：]|$))', 'tarefas',
+    'principais\\s+(?:responsabilidades|fun[cç][oõ]es(?=\\s*(?:[:：]|$))|tarefas)',
+    'as\\s+tuas\\s+(?:fun[cç][oõ]es(?=\\s*(?:[:：]|$))|responsabilidades|tarefas)',
     'o\\s+que\\s+(?:vais|ir[aá]s)\\s+fazer', 'o\\s+(?:teu\\s+)?desafio',
     'sobre\\s+n[oó]s', 'quem\\s+somos', 'sobre\\s+a\\s+(?:empresa|fun[cç][aã]o)',
     'como\\s+(?:candidatar|te\\s+candidatares|se\\s+candidatar)', 'candidatura',
@@ -396,6 +418,9 @@ function isPreferredSectionHeader(line) {
     .replace(/^【\s*|\s*】$/g, '').trim();
   // Sentence punctuation wins even inside bold or a Markdown heading.
   if (/[.!?。！？]$/.test(label)) return false;
+  // Preference wording followed by the thing preferred is one optional
+  // requirement; requirementLineClass() still reads that line as preferred.
+  if (PT_INLINE_PREFERENCE_RE.test(label)) return false;
   if (/[:：]$/.test(label) || /^#{1,6}\s/.test(raw)
     || /^(?:\*\*[^*]+\*\*|__[^_]+__)$/.test(raw)) return true;
   // Preserve the existing heading-plus-inline-list form, e.g.
@@ -532,7 +557,7 @@ function scanJd(jdText) {
     if (!inRequirementsBlock) continue;
     if (bulletMatch) {
       const lineClass = requirementLineClass(bulletMatch[1], blockClass);
-      addSkillTokens(withoutSentenceOpener(bulletMatch[1]), collectorFor(lineClass, bulletMatch[1]));
+      addSkillTokens(withoutSentenceOpener(withoutPreferenceOpener(bulletMatch[1])), collectorFor(lineClass, bulletMatch[1]));
       continue;
     }
     // Text copied from a rendered posting page loses its list markers, so each
@@ -544,7 +569,7 @@ function scanJd(jdText) {
       inRequirementsBlock = false;
       continue;
     }
-    addSkillTokens(withoutSentenceOpener(line), collectorFor(requirementLineClass(line, blockClass), line));
+    addSkillTokens(withoutSentenceOpener(withoutPreferenceOpener(line)), collectorFor(requirementLineClass(line, blockClass), line));
   }
   return {
     skills: [...skills], sawRequirementSection, unreadLines: skills.unreadLines,

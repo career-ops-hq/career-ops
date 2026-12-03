@@ -79,3 +79,43 @@ test('the Spanish headings that share words with Portuguese still work', () => {
   assert.deepStrictEqual(extractJdSkills(`Perfil del cargo${BULLETS}`), EXPECTED);
   assert.deepStrictEqual(extractJdSkills(`Requisitos\n- Excel\nBeneficios\n- Tekla\n`), ['Excel']);
 });
+
+// Labels that also start requirement lines. Unbulleted lines (text copied from
+// a rendered page) must reach extraction, not open or close a block.
+test('"Conhecimentos de …" and "Competências de …" lines stay requirements', () => {
+  assert.deepStrictEqual(extractJdSkills('Requisitos\nConhecimentos de Excel\nConhecimentos de Revit\n'), ['Excel', 'Revit']);
+  // includes(), not the whole list: the accented opener's own fragment
+  // ("Compet") is a separate bug, fixed in #8311.
+  assert.ok(extractJdSkills('Requisitos\nCompetências de Tekla\n').includes('Tekla'));
+});
+
+test('"Conhecimentos técnicos" with an inline list is still a heading', () => {
+  assert.deepStrictEqual(extractJdSkills('Conhecimentos técnicos: Excel, Revit\n- Tekla\n'), EXPECTED);
+});
+
+test('a requirement line starting with "Funções" does not close the block', () => {
+  // Unaccented, so the opener's fragment ("Fun", #8311) stays out of the list.
+  assert.deepStrictEqual(extractJdSkills('Requisitos\nFuncoes avançadas de Excel\n- SQL\n'), ['Excel', 'SQL']);
+  assert.ok(extractJdSkills('Requisitos\nFunções avançadas de Excel\n- SQL\n').includes('SQL'));
+});
+
+test('"Funções:" with text after the colon still closes the block', () => {
+  assert.deepStrictEqual(extractJdSkills('Requisitos\n- Excel\nFunções: apoio à equipa de Tekla\n- Revit\n'), ['Excel']);
+});
+
+test('preference wording inside a line marks only that line as preferred', () => {
+  for (const line of [
+    'Será valorizado conhecimento de Excel', 'Sera valorizado conhecimento de Excel',
+    'Valoriza-se experiência com Excel', 'Mais-valia: Excel', '- Valoriza-se Excel',
+  ]) {
+    const scan = extractJdSkillsByClass(`Requisitos\n- Revit\n${line}\n- Tekla\n`);
+    assert.deepStrictEqual(scan.required, ['Revit', 'Tekla'], line);
+    assert.deepStrictEqual(scan.preferred, ['Excel'], line);
+  }
+});
+
+test('"Será valorizado" alone still opens a preferred block', () => {
+  const scan = extractJdSkillsByClass(`Requisitos\n- Revit\nSerá valorizado\n- Excel\n`);
+  assert.deepStrictEqual(scan.required, ['Revit']);
+  assert.deepStrictEqual(scan.preferred, ['Excel']);
+});
