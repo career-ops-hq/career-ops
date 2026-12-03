@@ -310,10 +310,36 @@ const ZERO_ARG_RE = /^[+-]?(?:0+\.?0*|\.0+)%?$/;
 // arguments is an invalid declaration the browser drops, so it is not read as
 // hidden.
 const SCALE_ARITY = { '': [1, 2], '3d': [3, 3], x: [1, 1], y: [1, 1], z: [1, 1] };
+// A scale() argument can itself be a function (scale(0, min(1, 2))): the call
+// is read with balanced parentheses and its arguments split on top-level
+// commas only, so a nested calculation neither truncates the call (losing a
+// later zero) nor adds phantom arguments (skipping an earlier one). An
+// unclosed call is an invalid declaration the browser drops, so it is skipped.
 function scaledToZero(transform) {
-  for (const m of transform.matchAll(/\bscale(3d|x|y|z)?\(([^)]*)\)/g)) {
+  for (const m of transform.matchAll(/\bscale(3d|x|y|z)?\(/g)) {
     const kind = m[1] ?? '';
-    const args = m[2].split(',').map((a) => a.trim());
+    let depth = 1;
+    let end = m.index + m[0].length;
+    while (end < transform.length && depth > 0) {
+      const ch = transform[end];
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      end++;
+    }
+    if (depth > 0) continue;
+    const inner = transform.slice(m.index + m[0].length, end - 1);
+    const args = [];
+    let level = 0;
+    let last = 0;
+    for (let i = 0; i <= inner.length; i++) {
+      const ch = inner[i];
+      if (ch === '(') level++;
+      else if (ch === ')') level--;
+      if ((ch === ',' && level === 0) || i === inner.length) {
+        args.push(inner.slice(last, i).trim());
+        last = i + 1;
+      }
+    }
     const [min, max] = SCALE_ARITY[kind];
     if (args.length < min || args.length > max || args.some((a) => a === '')) continue;
     if (args.some((arg) => ZERO_ARG_RE.test(arg))) return true;
