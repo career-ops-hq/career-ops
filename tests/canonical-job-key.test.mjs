@@ -181,6 +181,32 @@ const SAME = [
     ],
     'https://acme.recruitee.com/o/data-engineer',
   ],
+  [
+    'google careers posting with and without the title slug, on either host',
+    [
+      'https://www.google.com/about/careers/applications/jobs/results/123456789-software-engineer',
+      'https://google.com/about/careers/applications/jobs/results/123456789/',
+      'https://www.google.com/about/careers/applications/jobs/results/123456789-software-engineer?location=Remote&utm_source=x',
+    ],
+    'google-careers:123456789',
+  ],
+  [
+    'icims posting with and without its iframe and layout params',
+    [
+      'https://careers-acme.icims.com/jobs/4412/data-engineer/job',
+      'https://careers-acme.icims.com/jobs/4412/data-engineer/job?in_iframe=1',
+      'https://careers-acme.icims.com/jobs/4412/data-engineer/job?mobile=false&width=1140&height=500&bga=true&needsRedirect=false&jan1offset=-300&jun1offset=-240',
+    ],
+    'https://careers-acme.icims.com/jobs/4412/data-engineer/job',
+  ],
+  [
+    'ad click ids are not part of a posting',
+    [
+      'https://careers.example.com/jobs/77',
+      'https://careers.example.com/jobs/77?msclkid=a1&gbraid=b2&wbraid=c3&yclid=d4&ttclid=e5&twclid=f6&li_fat_id=g7&mkt_tok=h8',
+    ],
+    'https://careers.example.com/jobs/77',
+  ],
 ];
 
 const DIFFERENT = [
@@ -199,6 +225,9 @@ const DIFFERENT = [
   ['https://jobs.ashbyhq.com/Ashby/7458d4e9-da2e-47bd-98cb-adfda43d42b2/application', 'https://jobs.ashbyhq.com/Ashby/86a60834-ba64-484d-9658-afa1bc97a957'],
   ['https://careers.example.com/ashby/7458d4e9-da2e-47bd-98cb-adfda43d42b2/application', 'https://careers.example.com/ashby/7458d4e9-da2e-47bd-98cb-adfda43d42b2'],
   ['https://jobs.lever.co/acme/111', 'https://jobs.lever.co/acme/222'],
+  ['https://www.google.com/about/careers/applications/jobs/results/111-a', 'https://www.google.com/about/careers/applications/jobs/results/222-a'],
+  ['https://careers-acme.icims.com/jobs/4412/data-engineer/job?in_iframe=1', 'https://careers-acme.icims.com/jobs/4413/data-engineer/job?in_iframe=1'],
+  ['https://careers.example.com/jobs?id=1&msclkid=a', 'https://careers.example.com/jobs?id=2&msclkid=a'],
   ['https://jobs.example.com/careers#/jobs/123', 'https://jobs.example.com/careers#/jobs/456'],
   ['https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902/apply', 'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77903'],
   ['https://jobs.example.com/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902/apply', 'https://jobs.example.com/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902'],
