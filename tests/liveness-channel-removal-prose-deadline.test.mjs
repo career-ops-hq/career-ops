@@ -68,3 +68,19 @@ test('a labelled date under a real related-jobs heading still says nothing', () 
     assert.equal(classify(text).result, 'active', text);
   }
 });
+
+test('a closure dated in ISO numerics reads as expired, a channel stays active', () => {
+  for (const text of [
+    'This posting was closed on 2020-06-10',
+    'closed on 2020-06-10',
+  ]) {
+    const v = classify(text, []);
+    assert.equal(v.result, 'expired', text);
+  }
+  for (const text of [
+    'This listing is closed on Monster; we are still hiring here.',
+    'It will be closed on 2027-06-10; apply before then.',
+  ]) {
+    assert.notEqual(classify(text).result, 'expired', text);
+  }
+});
