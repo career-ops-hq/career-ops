@@ -304,9 +304,11 @@ export function titleIdentityKey(title) {
     // character, and NFC/NFD forms of the same title must agree on it.
     .normalize('NFD')
     .replace(/\p{Mn}/gu, '')
-    // "#" with a digit attached is a version marker only at a token start:
-    // "C#7" is C# version 7, but after a letter it is a number marker, so
-    // "SOC#2" and "SOC# 2" are the audit standard and fold like "SOC 2".
+    // "#" before a (possibly spaced) digit is a version marker when the C/F
+    // starts a token or a camel-case hump: "C#7", "C# 7" and "SeniorC#7" are
+    // the language. After an UPPERCASE letter the letter is part of an
+    // acronym and "#" is a number marker, so "SOC#2" and "SOC# 2" are the
+    // audit standard and fold like "SOC 2".
     // The language symbols are spelled out wherever they appear: no real
     // title carries c++/c#/f# word-internally, and rewriting unconditionally
     // keeps every boundary variant on one key by construction — underscores
@@ -315,7 +317,7 @@ export function titleIdentityKey(title) {
     // ("C++Developer"). The surrounding spaces keep the boundaries the
     // symbols carried, so spaced and unspaced forms share a key.
     .replace(/([cf])\+\+/giu, ' $1pp ')
-    .replace(/(?<![A-Za-z])([cf])#(?=\d)/giu, ' $1sharp ')
+    .replace(/(?<!\p{Lu})([cfCF])#(?=\s*\d)/gu, ' $1sharp ')
     .replace(/([cf])#(?!\s*\d)/giu, ' $1sharp ')
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
