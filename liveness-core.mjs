@@ -25,7 +25,7 @@ function normalizeForMatch(text = '', { keepLineBreaks = false } = {}) {
 }
 
 const HARD_EXPIRED_PATTERNS = [
-  /job (is )?no longer available/i,
+  /job (is )?no longer available(?!\s+(?:in|on|via|through)\b)/i,
   // "is no longer open" must stay on one sentence of the job copy. "no longer
   // open to relocation only" is prose about who may apply, not a closed posting,
   // but "no longer open to applicants" is a closure unless a qualifier narrows it
@@ -47,7 +47,7 @@ const HARD_EXPIRED_PATTERNS = [
   /no longer accepting applications?\b(?!\s+(?:from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b)|via\b|through\b|by\b|using\b|outside\b))/i,
   // Closure wording only. The bare /this role no longer/ also read live copy
   // such as "This role no longer requires on-call" as expired.
-  /this (?:position|role|job) (?:is )?no longer (?:available(?!\s+(?:in\s+(?!this\b|the\s+role\b|you\b|your\b|our\b|a\b)|near\b|remotely\b|on[- ]?site\b|hybrid\b|in[- ]office\b|in[- ]person\b)|\s+at\s+(?!this\s+time\b))|open(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))|active|accepting\s+(?:new\s+)?(?:(?:job\s+)?applications?|applicants?|candidates?)\b(?!\s+(?:(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b)|from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b))\b)|taking\s+(?:new\s+)?(?:applications?|applicants?|candidates?|submissions?)\b(?!\s+(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b))|being (?:accepted|considered|advertised)|exists?|offered(?![ \t]+in[ \t]+(?!the\b|this\b)[a-z])(?!\s+(?:remotely|on[- ]?site|hybrid|full|part|at this|in this)\b)|posted|listed|advertised(?!\s+(?:on|via|through|by)\b)|vacant|hiring)\b/i,
+  /this (?:position|role|job) (?:is )?no longer (?:available(?!\s+(?:in\s+(?!this\b|the\s+role\b|our\b|a\b)|near\b|remotely\b|on[- ]?site\b|hybrid\b|in[- ]office\b|in[- ]person\b)|\s+at\s+(?!this\s+time\b))|open(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))|active|accepting\s+(?:new\s+)?(?:(?:job\s+)?applications?|applicants?|candidates?)\b(?!\s+(?:(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b)|from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b))\b)|taking\s+(?:new\s+)?(?:applications?|applicants?|candidates?|submissions?)\b(?!\s+(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b))|being (?:accepted|considered|advertised)|exists?|offered(?![ \t]+in[ \t]+(?!the\b|this\b)[a-z])(?!\s+(?:remotely|on[- ]?site|hybrid|full|part|at this|in this)\b)|posted|listed|advertised(?!\s+(?:on|via|through|by)\b)|vacant|hiring)\b/i,
   // Widened from /this job (listing )?is closed/i: agentic-engineering-jobs.com
   // writes "This role is closed" (111 of 111 uncertain postings measured in
   // one run, #4175), and other boards use "position". The three nouns are
@@ -127,7 +127,7 @@ const HARD_EXPIRED_PATTERNS = [
   /\b(?:stillingen|annonsen) er (?:ikke lenger (?:ledig|aktiv|tilgjengelig)|besatt|utl[øo]pt)\b/i,
   // English nouns the job/role/position patterns above leave out. "This posting
   // is closed" is the wording Workable, Teamtailor and many career sites use.
-  /\bthis (?:posting|opening|vacancy|requisition|listing|advert(?:isement)?) (?:is|has been|was) (?:now )?(?:closed|filled|removed|expired|no longer (?:(?:available|active)(?!\s+(?:on|via|through)\b)|accepting applications?(?!\s+(?:from|via|through|by|using|outside)\b)))\b(?!-)/i,
+  /\bthis (?:posting|opening|vacancy|requisition|listing|advert(?:isement)?) (?:is|has been|was) (?:now )?(?:closed|filled|removed|expired|no longer (?:(?:available|active)(?!\s+(?:on|via|through|in)\b)|accepting applications?(?!\s+(?:from|via|through|by|using|outside)\b)))\b(?!-)/i,
   // The notices below are statements about THIS posting: a demonstrative or
   // definite noun, then a past-tense or "no longer" closure. Bare words such as
   // "Vaga encerrada" or "Oferta cerrada" are left out because they are also
@@ -324,7 +324,7 @@ function deadlinePassed(bodyText, now) {
 // 2026", "Application deadline: 10.06.2026", "Apply by 2026-06-10". Only a label
 // directly before the date counts, so "deadline for relocation" prose and a bare
 // date never match. The label list is spelled in the normalized alphabet.
-const DEADLINE_LABEL = String.raw`(?:closing date|application deadline|applications? close(?:s|d)?(?: on)?|apply by|deadline|bewerbungsfrist|date limite(?: de candidature)?|fecha limite(?: de inscripcion)?)`;
+const DEADLINE_LABEL = String.raw`(?:closing date|application deadline|applications? close(?:s|d)?(?: on)?|apply by|(?<!(?:project|thesis|submission|deliverable|milestone|relocation|completion|payment|tender|bid|proposal) )deadline|bewerbungsfrist|date limite(?: de candidature)?|fecha limite(?: de inscripcion)?)`;
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const MONTH_NAME = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`;
 const LABELLED_DEADLINE = new RegExp(
