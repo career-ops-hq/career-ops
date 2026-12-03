@@ -353,20 +353,21 @@ export function plan({ fetched, records, state, apps, states, own, trackerPath }
       } else {
         const match = matchThread(t, rec, apps, self);
         app = match.app;
-        if (!app && !match.ambiguous) {
+        if (match.ambiguous) {
+          // Which application it is about is uncertain, so it is never guessed:
+          // even a to-do goes to Needs review, which stays in the inbox.
+          kind = 'review';
+          note = 'fits several applications, so no tracker update was proposed';
+        } else if (!app) {
           kind = 'review';
           note = 'job mail that matches no application';
         } else {
           // Mail the user archived before this run is sorted, but archiving
           // means handled, so it never becomes a to-do.
-          // A thread that fits several applications is never archived out of sight:
-          // a to-do stays one (the email is certain, only the row is not); anything
-          // else goes to Needs review.
-          kind = TODO.has(rec.category) && current.has('INBOX') ? 'todo' : match.ambiguous ? 'review' : 'filed';
-          if (match.ambiguous) note = 'fits several applications, so no tracker update was proposed';
+          kind = TODO.has(rec.category) && current.has('INBOX') ? 'todo' : 'filed';
           // Most employers write from an ATS domain, so a name match is normal;
           // it is also all an impostor can produce. Say which one this was.
-          else if (match.byName) note = `matched tracker #${app.num} by name only: check that ${domainOf(t.sender) || 'the sender'} really writes for this employer`;
+          if (match.byName) note = `matched tracker #${app.num} by name only: check that ${domainOf(t.sender) || 'the sender'} really writes for this employer`;
         }
       }
       // Mail that is not job mail keeps whatever our labels it already has: a

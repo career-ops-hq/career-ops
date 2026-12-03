@@ -154,7 +154,7 @@ test('two records for one thread are both refused', () => {
   assert.match(r.events[0].note, /two records for one thread/);
 });
 
-test('a thread that fits several applications is never archived out of sight', () => {
+test('a thread that fits several applications goes to Needs review, even a to-do', () => {
   // Two open applications at one company, and mail that names no role.
   const tracker = `${TRACKER}| 13 | 2026-11-04 | Example Labs | Frontend Engineer | 4.0/5 | Applied | ❌ | - | |\n`;
   const quote = 'We would like to invite you to an interview.';
@@ -164,7 +164,7 @@ test('a thread that fits several applications is never archived out of sight', (
     records: [record('t1', { role: '', quote }), record('t2', { role: '', category: 'update', quote: 'Your application is moving to the next stage.' })],
   });
   assert.deepEqual(r.ops, [
-    { thread: 't1', add: [LABELS.todo], remove: [] },
+    { thread: 't1', add: [LABELS.review], remove: [] },
     { thread: 't2', add: [LABELS.review], remove: [] },
   ]);
   assert.equal(r.proposals.length, 0);
