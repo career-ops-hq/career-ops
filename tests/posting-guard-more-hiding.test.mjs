@@ -32,6 +32,8 @@ test('hidden styles the guard missed are reported and removed from the text', ()
     ['transform: scale(0)', 'scaled to zero'],
     ['transform: translateX(1px) scale(0, 0)', 'scaled to zero'],
     ['font-size: 1px; font-size: -1px', 'font-size:0'],
+    ['font-size: -0px', 'font-size:0'],
+    ['font-size: 12px; font-size: -0px', 'font-size:0'],
     ['max-height: 0; overflow: hidden', 'zero-box + overflow:hidden'],
     ['max-width: 0px; overflow: hidden', 'zero-box + overflow:hidden'],
   ];
