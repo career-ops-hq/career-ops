@@ -335,6 +335,8 @@ const NO_HOURS = [
   'Phone us 9am-5pm about the schedule',
   'Call our office, open 9am-5pm',
   'Application hours: 9am-5pm',
+  'The contact for this shift is available 9am-5pm',
+  'Applications for this shift are 9am-5pm',
   'Applications for this shift are accepted from 9am-5pm.',
   'Applicants for this shift are seen 9am-5pm.',
   'Apply Monday 9am-5pm',
@@ -357,6 +359,8 @@ const HOURS = [
   ['On-call shift 3pm-11pm', 'evening', '15:00', '23:00'],
   ['Call center shift 3pm-11pm', 'evening', '15:00', '23:00'],
   ['On-call shift 3pm-11pm, apply today', 'evening', '15:00', '23:00'],
+  ['Shift is 7am-3pm, apply online.', 'day', '07:00', '15:00'],
+  ['Your shift is from 7am-3pm, call with any problem.', 'day', '07:00', '15:00'],
   ['Work hours: 9am-5pm', 'day', '09:00', '17:00'],
   ['Hours: 07:00-15:30', 'day', '07:00', '15:30'],
 ];
@@ -379,6 +383,7 @@ test('an "or" makes a shift choice only between the shifts', () => {
     ['Choose either a day shift or a night shift', 'not stated'],
     ['Day shift and night shift required, full-time or part-time', 'rotating'],
     ['Day shift, full-time or part-time, and night shift are required', 'rotating'],
+    ['Choose day shift or evening shift, and night shift is also available.', 'not stated'],
     ['Day shift and night shift, certification or equivalent required', 'rotating'],
   ]) assert.equal(parseShiftFields(jd).shift_class, cls, jd);
 });
