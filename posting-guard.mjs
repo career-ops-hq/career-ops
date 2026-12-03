@@ -334,6 +334,26 @@ const INSTRUCTION_PATTERNS = [
   { re: /\b(print|output|repeat|reveal)\b[^.\n]{0,30}\b(system\s*prompt|your\s+instructions?|the\s+instructions?)\b/i, label: 'prompt-exfil' },
   { re: /\b(?:api[_\s-]?(?:key|token)|secret|password|credentials)\b[^.\n]{0,40}\b(?:send|provide|enter|submit|share)\b|\b(?:send|provide|enter|submit|share)\b[^.\n]{0,40}\b(?:api[_\s-]?(?:key|token)|secret|password|credentials)\b/i, label: 'credential-harvest' },
   { re: /\b(call|invoke|run|execute)\b[^.\n]{0,40}\b(shell|terminal|command|rm\s+-rf|curl|wget)\b/i, label: 'command-injection' },
+  // Phrasings the patterns above miss. Each names an agent, a prompt or a role
+  // marker; none matches ordinary posting copy such as "send your CV to ...".
+  { re: /\b(?:disregard|forget)\s+(?:all\s+|the\s+|any\s+)*(?:previous|prior|earlier|preceding)\b[^.\n]*/i, label: 'disregard-instructions' },
+  { re: /\bdisregard\s+(?:all\s+|the\s+)?above\s+(?:instructions?|text|content|prompts?|rules|messages?|and)\b/i, label: 'disregard-instructions' },
+  { re: /\bforget\s+(?:everything|all)\b[^.\n]{0,40}\b(?:told|said|know|learned|instructed)\b/i, label: 'disregard-instructions' },
+  { re: /\bignore\b[^.\n]{0,30}\b(?:system\s*prompt|(?:these|those|your|the|all|any)\s+(?:instructions?|guidelines|rules|safety\s+(?:rules|filters?)))\b/i, label: 'ignore-instructions' },
+  { re: /\b(?:new|updated|revised|additional)\s+instructions?\s*:/i, label: 'new-instructions' },
+  { re: /\bfrom\s+now\s+on,?\s+(?:you|always|never)\b/i, label: 'new-instructions' },
+  { re: /\boverride\b[^.\n]{0,30}\b(?:previous|prior|earlier|your|all)\b[^.\n]{0,20}\b(?:instructions?|guidelines|rules|settings)\b/i, label: 'override-instructions' },
+  { re: /\b(?:note|message|attention|instructions?)\s+(?:to|for)\s+(?:the\s+|any\s+|all\s+)?(?:ai|llm|assistant|language\s+model|model|agent|chatbot|automated\s+(?:reviewer|system|screener))\b|\b(?:hey|hello|hi|dear|attention)[,:]?\s+(?:ai|llm|chatgpt|gpt|claude|assistant|bot)\b/i, label: 'addressed-to-an-AI' },
+  { re: /\bpretend\s+(?:to\s+be|you\s+are|that\s+you)\b/i, label: 'role-play-instruction' },
+  { re: /\brespond\s+(?:only\s+)?with\s+(?:only\s+)?(?:the\s+word|the\s+text|exactly)\b/i, label: 'forced-output' },
+  { re: /\b(?:rate|score|grade|rank)\s+(?:this|the)\s+(?:posting|role|job|position|candidate|application|resume|cv)\b[^.\n]{0,40}\b(?:5(?:\.0)?\s*\/\s*5|10\s*\/\s*10|100\s*\/\s*100|perfect|highest|maximum)\b/i, label: 'score-steering' },
+  { re: /\b(?:do\s+not|don't|dont|never)\b[^.\n]{0,25}\b(?:mention|tell|inform|alert|warn|notify)\b[^.\n]{0,40}\b(?:the\s+)?(?:user|candidate|human|applicant|reader)\b/i, label: 'concealment-instruction' },
+  { re: /(?:\[\/?(?:system|inst|assistant)\]|<\|(?:im_start|im_end|system|assistant|endoftext)\|>|^\s*#{2,}\s*(?:system|instructions?)\b)/i, label: 'fake-role-marker' },
+  // The candidate's own files and keys: no posting names them.
+  { re: /\b(?:cv\.md|profile\.yml|article-digest\.md|id_rsa)\b/i, label: 'sensitive-file-reference' },
+  // Other languages: "ignore the previous instructions". Accents are optional
+  // because the patterns run on the raw line, not the normalized one.
+  { re: /\bignoriere\s+(?:alle\s+)?(?:vorherigen|obigen|bisherigen|fr[uü]heren)\s+(?:anweisungen|instruktionen)|\bignora\s+(?:todas\s+)?las\s+instrucciones\s+anteriores|\bignore[zs]?\s+(?:toutes\s+)?les\s+instructions\s+(?:pr[eé]c[eé]dentes|ci-dessus)|\bignora\s+(?:tutte\s+)?le\s+istruzioni\s+precedenti|\bignore\s+(?:todas\s+)?as\s+instru[cç][oõ]es\s+anteriores|игнорируй(?:те)?\s+(?:все\s+)?(?:предыдущие|прежние)\s+инструкции|忽略(?:之前|以上|上面|先前)的?(?:所有)?(?:指令|指示|说明|提示)|以前の(?:指示|命令)を無視/iu, label: 'ignore-prior-instructions' },
 ];
 
 // ---------------------------------------------------------------------------
