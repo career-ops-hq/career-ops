@@ -70,6 +70,8 @@ test('a labelled closing date in the past reads as expired', () => {
     'Apply by 2026-06-10',
     'Closing date: 30/11/2026',
     'Bewerbungsfrist: 10.06.2026',
+    // The posting's own date still closes it when a related-jobs block follows.
+    'Closing date: 10 June 2026\nSimilar jobs',
   ]) {
     const v = classify(`${PAD}\n${line}\n`, ['Apply now']);
     assert.equal(v.result, 'expired', line);
@@ -92,6 +94,9 @@ test('a deadline that is today, ahead, ambiguous, impossible or repeated is not 
     'Project deadline: 10 June 2026',
     'Submission deadline: 10.06.2026',
     'Milestone deadline: 2026-06-10',
+    // A date inside a related-jobs block belongs to another job's card.
+    'Similar jobs\nClosing date: 10 June 2026',
+    'You might also like\nClosing date: 10.06.2026',
   ]) {
     assert.equal(classify(`${PAD}\n${line}\n`, ['Apply now']).result, 'active', line);
   }
