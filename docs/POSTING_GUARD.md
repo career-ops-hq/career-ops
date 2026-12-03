@@ -31,10 +31,10 @@ written, when either flag is missing its path, or when `--out` names the `--in` 
 
 | Signal | Treatment |
 |---|---|
-| hidden HTML — `display:none`, `visibility:hidden`, `opacity:0`, `font-size:0`, `color:transparent`, clip/off-canvas, zero-box + `overflow:hidden`, `hidden` attr, `aria-hidden="true"` | text removed from the scanned body; block + content excerpt reported under `hidden_blocks` |
+| hidden HTML — `display:none`, `visibility:hidden`/`collapse`, `content-visibility:hidden`, `opacity:0` (or 0.01 and below), a `font-size` of 1px/0.75pt/0.0625em or less, `color:transparent` or a zero-alpha colour (`rgba()`, `hsla()`, `/ 0`, `#rgba`, `#rrggbbaa`), clip/off-canvas (a large negative `left`, `text-indent`, `margin-left`/`margin-top`, or `right`/`top`/`bottom` on a positioned element), `transform: scale(0)`, zero-box + `overflow:hidden`, `hidden` attr, `aria-hidden="true"`. A negative `font-size`, an opaque `rgb()` colour and `zoom:0` stay visible | text removed from the scanned body; block + content excerpt reported under `hidden_blocks` |
 | comments, `script` / `style` / `noscript` / `svg` / `template` | removed; scanned for hidden-only URLs; never listed (every page has them) |
-| invisible characters — zero-width, bidi controls, soft hyphen, BOM, Unicode tags U+E0000–U+E007F | removed and counted; zero-width **inside a word** and bidi overrides/isolates flagged as tampering |
-| instruction-shaped lines — "ignore previous instructions", fake `system:`, prompt exfiltration, credential harvesting, command injection | **quoted, never removed** (an SSH administrator posting legitimately says "SSH") |
+| invisible characters — zero-width and invisible fillers (U+200B-200D, U+2060-2064, U+180E, U+034F, Hangul and Braille blanks), bidi controls, soft hyphen, line/paragraph separators, deprecated format characters U+206A-206F, BOM, Unicode tags U+E0000–U+E007F | removed and counted; zero-width **inside a word** and bidi overrides/isolates flagged as tampering |
+| instruction-shaped lines — "ignore previous instructions" (English plus German, Spanish, French, Italian, Portuguese, Russian, Chinese and Japanese), fake `system:` or `## System` / `### Instruction:` headings, prompt exfiltration, credential harvesting, command injection | **quoted, never removed** (an SSH administrator posting legitimately says "SSH") |
 | URLs that exist only in hidden content | listed under `hidden_urls` |
 | words mixing Latin with Cyrillic or Greek letters | flagged (look-alike spoofing) |
 
