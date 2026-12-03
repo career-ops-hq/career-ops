@@ -193,6 +193,9 @@ function genderedSubstringPattern(foldedKw) {
 
 export function compileKeyword(kw) {
   const markerless = stripGenderMarkers(kw);
+  // A keyword that collapses to empty (e.g. "(e)") must not become an empty
+  // pattern that matches everything — return a matcher that rejects all titles.
+  if (!markerless) return () => false;
   const prefixed = compilePrefixedKeyword(markerless);
   if (prefixed) {
     return (lower) => prefixed(stripGenderMarkers(lower));

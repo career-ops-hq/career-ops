@@ -79,6 +79,15 @@ try {
   } else {
     fail('word: prefixed matcher must accept "Chargé·e"');
   }
+
+  // A keyword that collapses to empty after marker removal must not match
+  // everything (review finding 4): a negative "(e)" must not reject all titles.
+  const emptyNeg = mod.buildTitleFilter({ negative: ['(e)'] });
+  if (emptyNeg('Software Engineer') === true) {
+    pass('a marker-only keyword "(e)" no longer rejects every title');
+  } else {
+    fail('marker-only "(e)" must not reject unrelated titles');
+  }
 } catch (e) {
   fail(`gender-inclusive tests crashed: ${e?.stack || e}`);
 }
