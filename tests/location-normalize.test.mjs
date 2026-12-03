@@ -60,6 +60,16 @@ test('the work mode is split out of the text', () => {
   assert.equal(normalizeLocation('Austin, TX').workMode, '');
 });
 
+test('a trailing remote marker is the work mode, and the place is still read', () => {
+  for (const raw of ['Round Rock, TX (Remote)', 'Round Rock, Texas - Remote', 'Round Rock, TX, Remote', 'Round Rock, TX (Work from home)']) {
+    assert.deepEqual(normalizeLocation(raw), { location: 'Round Rock, TX', workMode: 'remote', metro: 'Austin, TX' }, raw);
+  }
+  assert.equal(buildLocationFilter({ allow: ['Austin'] })('Round Rock, TX (Remote)'), true);
+  assert.deepEqual(normalizeLocation('United States (Remote)'), { location: 'Remote (US)', workMode: 'remote', metro: '' });
+  assert.equal(normalizeLocation('Round Rock, TX (Remote); Dallas, TX (Hybrid)').workMode, 'hybrid');
+  assert.deepEqual(normalizeLocation('Austin or Remote'), { location: 'Austin or Remote', workMode: '', metro: '' });
+});
+
 test('a suburb has the metro of its area, across a state line too', () => {
   const metro = (raw) => normalizeLocation(raw).metro;
   assert.equal(metro('Round Rock, Texas, United States'), 'Austin, TX');
