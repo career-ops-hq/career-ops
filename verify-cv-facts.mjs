@@ -1702,7 +1702,7 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
   const metricContexts = jobContexts.map(context => ({
     lines: findBalancedElements(context.html, /<(li)\b[^>]*>/gi)
       .map(el => stripMarkup(context.html.slice(el.contentStart, el.contentEnd))),
-    sources: context.sources,
+    sources: context.sources.map(joinSoftWraps), // a wrapped bullet is one line, as on the prose path
   }));
   // Cover prose has no job classes. Reuse the employer reader rather than
   // treating the addressed company or a future plan as employment evidence.
