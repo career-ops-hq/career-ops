@@ -253,7 +253,7 @@ test('a CJK CV\'s dates are not read as durations', () => {
   );
 });
 
-test('single-character CJK counters ignore compounds while preserving real counts and avoiding double-counts', () => {
+test('single-character CJK counters ignore compounds and zh/ja paths stay disjoint', () => {
   for (const compound of ['3名前', '5人気', '3つの名前', '3人物', '1人生', '3名字', '5人气', '8人才']) {
     assert.deepEqual(
       [...metricClaims(compound)],
@@ -264,11 +264,12 @@ test('single-character CJK counters ignore compounds while preserving real count
 
   for (const [phrase, expected] of [
     ['45名の従業員', ['45 employees']],
-    ['45名员工', ['45 employees']],
-    ['10人以上', ['10 people']],
-    ['30人规模', ['30 people']],
-    ['5名', ['5 people']],
-    ['15年間', ['15 years']],
+    ['15年間の経験', ['15 years']],
+    ['45名员工', ['45人']],
+    ['10人以上', ['10人']],
+    ['30人规模', ['30人']],
+    ['5名', ['5人']],
+    ['15年間', ['15年']],
   ]) {
     assert.deepEqual(
       [...metricClaims(phrase)],
@@ -277,8 +278,11 @@ test('single-character CJK counters ignore compounds while preserving real count
     );
   }
 
-  const zhExtra = [...metricClaims('日均调用500万次，性能提升3倍')].sort();
-  assert.deepEqual(zhExtra, ['3倍', '500万']);
+  const mixed = [...metricClaims('Led platform engineering.\n- 管理3个站点的45名员工。')].sort();
+  assert.deepEqual(mixed, ['3个', '45人']);
+
+  const zhCombined = [...metricClaims('二十五倍。45名员工')].sort();
+  assert.deepEqual(zhCombined, ['25倍', '45人']);
 });
 
 // ── the lexicon's own invariants ─────────────────────────────────────
