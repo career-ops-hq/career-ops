@@ -285,6 +285,16 @@ export function isCountryKeyword(value) {
     || COUNTRY_ALIASES.some(country => country.name === name);
 }
 
+/** Display name of an exact country name, alias or ISO code ("USA" -> "United States"), or ''.
+ * @param {unknown} value
+ */
+export function canonicalCountryName(value) {
+  if (!isCountryKeyword(value)) return '';
+  const name = countryValue(fold(value));
+  const found = [...COUNTRY_NAMES, ...COUNTRY_ALIASES].find(country => country.name === name);
+  return found ? countryName(found.code) : '';
+}
+
 // A generic "Remote" allow token says nothing about where a role is. These
 // read free location text against the home countries a config names, so
 // "Remote (Hong Kong)" does not pass a US list. CLDR's long names ("Hong Kong
