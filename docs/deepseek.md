@@ -9,6 +9,7 @@ This guide covers using `career-ops` with [DeepSeek Harness (`dsh`)](https://git
 - Node.js installed
 - A [DeepSeek API key](https://platform.deepseek.com/)
 - This repository cloned locally (`npm install` completed)
+- Browser tools (Playwright, per `modes/scan.md`) if you run the agent scan workflow — not documented in the `dsh` docs; `npm run scan` works without them
 
 ## Step 1 — Start `dsh` in the repository root
 
@@ -30,7 +31,7 @@ Once the workspace is selected, ask in plain language — `dsh` discovers the `c
 
 | You say | What happens |
 | --- | --- |
-| `"evaluate this posting: <link>"` | Full A–H evaluation against `cv.md`, written to `reports/`, plus a row in `data/applications.md` |
+| `"evaluate this posting: <link>"` | A–G evaluation (plus Block H draft application answers when score >= 4.5) against `cv.md`, written to `reports/`, plus a row in `data/applications.md` |
 | `"run career-ops scan mode"` | Runs the agent scan workflow using local parsers, ATS APIs, Playwright, and WebSearch against `portals.yml` (use `npm run scan` for the zero-token scanner) |
 | `"run career-ops pdf mode for the latest evaluated role"` | Tailors a CV and generates a PDF in `output/` |
 | `"run career-ops tracker mode"` | Summarizes current application statuses |
