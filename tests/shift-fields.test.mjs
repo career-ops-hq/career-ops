@@ -322,6 +322,23 @@ test('shift context outside contact text and an unrelated "or" are kept', () => 
   assert.equal(parseShiftFields('Contact the recruiter about the shift from 9am-5pm').shift_start, null);
 });
 
+test('contact hours stay out of the shift when the contact wording comes before the range', () => {
+  for (const jd of [
+    'Contact the recruiter to discuss the shift from 9am-5pm',
+    'To discuss the shift, call the recruiter 9am-5pm',
+    'Email us for questions on your schedule, 09:00-17:00',
+  ]) {
+    const r = parseShiftFields(jd);
+    assert.equal(r.shift_start, null, jd);
+    assert.equal(r.shift_class, 'not stated', jd);
+  }
+  assert.equal(parseShiftFields('Shift 7a-3:30p, contact the recruiter to apply').shift_start, '07:00');
+  assert.equal(parseShiftFields('Apply now - Shift: 7a-3:30p').shift_start, '07:00');
+  assert.equal(parseShiftFields('On-call shift 3pm-11pm').shift_start, '15:00');
+  assert.equal(parseShiftFields('Call center shift 3pm-11pm').shift_start, '15:00');
+  assert.equal(parseShiftFields('Day shift and night shift required, full-time or part-time').shift_class, 'rotating');
+});
+
 // Expected state for a posting of each class, in the order evening, night, rotating.
 // h hit, c clear, u not_stated (the LLM read decides), - no_rule.
 const RULES = [
