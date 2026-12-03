@@ -87,6 +87,9 @@ import { parseAmount, compensationCurrency } from './providers/_salary-text.mjs'
 import { ROLE_STOPWORDS, BASELINE_TOKENS, normalizeTitle } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { LEGAL_SUFFIXES } from './tracker-utils.mjs';
+
+const LEGAL_FORM_WORDS = new Set(LEGAL_SUFFIXES);
 
 // ── Weights and threshold ────────────────────────────────────────────
 //
@@ -1484,6 +1487,13 @@ export function parsePriorityOverrides(briefText) {
   return out;
 }
 
+/** Drop trailing legal-form words ("inc", "gmbh", "ltd"), keeping at least one word. */
+function stripLegalForm(folded) {
+  const words = folded.split(' ');
+  while (words.length > 1 && LEGAL_FORM_WORDS.has(words[words.length - 1])) words.pop();
+  return words.join(' ');
+}
+
 /**
  * Is this company on the priority override list?
  *
@@ -1500,10 +1510,16 @@ export function matchPriorityOverride(company, overrides) {
   const folded = foldForCompare(company);
   if (!folded) return null;
   const padded = ` ${folded} `;
+  // The same names without a trailing legal form: "Acme" on the list and
+  // "Acme Inc" on the posting (or the reverse) are one employer.
+  const bare = stripLegalForm(folded);
+  const paddedBare = ` ${bare} `;
   for (const entry of overrides ?? []) {
     const entryFolded = foldForCompare(entry);
     if (!entryFolded) continue;
     if (entryFolded === folded || padded.includes(` ${entryFolded} `)) return entry;
+    const entryBare = stripLegalForm(entryFolded);
+    if (entryBare === bare || paddedBare.includes(` ${entryBare} `)) return entry;
   }
   return null;
 }
