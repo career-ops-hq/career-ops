@@ -719,6 +719,11 @@ test('a hyphenated term that matches its own entry only as CI/CD is not unverifi
   assert.deepEqual(attributionProblems(twoJobs('Ran CI-CD', 'Mentored junior engineers'), cv), []);
 });
 
+test('a shared connective word alone is no support for a new bullet (#6792)', () => {
+  const cv = twoJobs('Built APIs using Python', 'Mentored junior engineers');
+  assert.deepEqual(attributionProblems(twoJobs('Mentored designers using Figma', 'Mentored junior engineers'), cv).map((p) => p.type), ['unverified']);
+});
+
 // Review round 3 (#6792): a figure's neighbours stop at a clause boundary, a
 // reversed pair must be the same outcome, and years and p95-style tokens count.
 const OTHER = 'Built APIs in Python';
