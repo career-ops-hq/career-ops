@@ -145,7 +145,7 @@ export function DiscoveryCard({
         )}
         {offer.matchedKeyword && (
           <span className="text-faint" title={t("Keyword match — not yet scored. Evaluate to get an A–F fit score.")}>
-            · {rich(t("matched <kw>{keyword}</kw>"), { kw: () => <span className="text-brand-text">{offer.matchedKeyword}</span> })}
+            · {rich(t("matched {keyword}"), { keyword: <span className="text-brand-text">{offer.matchedKeyword}</span> })}
           </span>
         )}
         {offer.fit && (

@@ -76,8 +76,8 @@ export function AiSearchBox({
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
           <span className="text-[12px] text-muted">
             {cliConfigured ? (
-              rich(t("Reads the public web with <cli>{cli}</cli> — it costs your tokens."), {
-                cli: () => <span className="text-foreground">{cliName || t("your CLI")}</span>,
+              rich(t("Reads the public web with {cli} — it costs your tokens."), {
+                cli: <span className="text-foreground">{cliName || t("your CLI")}</span>,
               })
             ) : (
               t("Connect an AI CLI in Config to use AI search.")

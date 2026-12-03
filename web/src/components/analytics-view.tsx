@@ -158,10 +158,9 @@ export async function StatsPanel({ metrics, insights }: { metrics: StatsMetrics;
           <div className="mt-4 flex items-end justify-between gap-4">
             <div className="font-display text-4xl tracking-tight text-landing">{scoredRoleCount ? `${Math.round(metrics.qualityBarPct)}%` : "—"}</div>
             <div className="text-right text-xs text-muted">
-              {rich(t("meet ≥4.0<br/><b>{count}</b> scored roles"), {
-                br: () => <br />,
-                b: (c) => <span className="tabular-nums">{c}</span>,
-                count: scoredRoleCount,
+              {rich(t("meet ≥4.0{br}{count} scored roles"), {
+                br: <br />,
+                count: <span className="tabular-nums">{scoredRoleCount}</span>,
               })}
             </div>
           </div>

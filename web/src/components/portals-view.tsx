@@ -109,9 +109,8 @@ export function PortalsView({
       )}
       {showPortalsSetup(missing, res) && (
         <p className="mt-4 rounded-xl border border-dashed border-border bg-surface/30 p-4 text-sm text-muted">
-          {rich(t("No <code1>{target}</code1> yet. Copy <code2>templates/portals.example.yml</code2> to <code1>{target}</code1> and list the companies to watch. A health check does not create that file."), {
-            target,
-            code1: (c) => <code className="break-all text-foreground">{c}</code>,
+          {rich(t("No {target} yet. Copy <code2>templates/portals.example.yml</code2> to {target} and list the companies to watch. A health check does not create that file."), {
+            target: <code className="break-all text-foreground">{target}</code>,
             code2: (c) => <code className="text-foreground">{c}</code>,
           })}
         </p>
@@ -120,13 +119,10 @@ export function PortalsView({
       {res && res.configured && (
         <div className="mt-5">
           <p className="text-sm text-muted">
-            {rich(t("<l>{live}</l> live · <b1>{broken}</b1> broken · <n>{total}</n> tracked"), {
-              l: (c) => <span className="tabular-nums text-emerald-800 dark:text-emerald-400">{c}</span>,
-              b1: (c) => <span className="tabular-nums text-red-700 dark:text-red-400">{c}</span>,
-              n: (c) => <span className="tabular-nums">{c}</span>,
-              live: liveN,
-              broken: broken.length,
-              total: companies.length,
+            {rich(t("{live} live · {broken} broken · {total} tracked"), {
+              live: <span className="tabular-nums text-emerald-800 dark:text-emerald-400">{liveN}</span>,
+              broken: <span className="tabular-nums text-red-700 dark:text-red-400">{broken.length}</span>,
+              total: <span className="tabular-nums">{companies.length}</span>,
             })}
           </p>
           {broken.length > 0 && (
@@ -196,11 +192,9 @@ function WatchedList({ watched }: { watched: WatchedCompany[] }) {
   return (
     <div className="mt-5">
       <p className="text-sm text-muted">
-        {rich(t("<s1>{scanned}</s1> scanned · <p1>{paused}</p1> paused · run a health check to see which boards still answer"), {
-          s1: (c) => <span className="tabular-nums text-foreground">{c}</span>,
-          p1: (c) => <span className="tabular-nums">{c}</span>,
-          scanned,
-          paused: watched.length - scanned,
+        {rich(t("{scanned} scanned · {paused} paused · run a health check to see which boards still answer"), {
+          scanned: <span className="tabular-nums text-foreground">{scanned}</span>,
+          paused: <span className="tabular-nums">{watched.length - scanned}</span>,
         })}
       </p>
       <ul className="mt-4 divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface/40">

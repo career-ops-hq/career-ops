@@ -1261,8 +1261,12 @@ export function AssistantConsole() {
             </h3>
           </div>
           <p className="text-xs text-muted">
-            {rich(t("This will permanently remove <b>“{title}”</b> from disk. This cannot be undone."), {
-              title: activeChat.current.title || chats.find(c => c.id === activeChat.current.id)?.title || t("this conversation"),
+            {rich(t("This will permanently remove <b>“</b>{title}<b>”</b> from disk. This cannot be undone."), {
+              title: (
+                <span className="font-medium text-foreground">
+                  {activeChat.current.title || chats.find(c => c.id === activeChat.current.id)?.title || t("this conversation")}
+                </span>
+              ),
               b: (c) => <span className="font-medium text-foreground">{c}</span>,
             })}
           </p>
