@@ -122,6 +122,34 @@ const HARD_EXPIRED_PATTERNS = [
   // utløper 20. november") and "Stillingen vil bli besatt" never do.
   /s[øo]knadsfristen (?:er utl[øo]pt|har gatt ut)/i,
   /\b(?:stillingen|annonsen) er (?:ikke lenger (?:ledig|aktiv|tilgjengelig)|besatt|utl[øo]pt)\b/i,
+  // English nouns the job/role/position patterns above leave out. "This posting
+  // is closed" is the wording Workable, Teamtailor and many career sites use.
+  /\bthis (?:posting|opening|vacancy|requisition|listing|advert(?:isement)?) (?:is|has been|was) (?:now )?(?:closed|filled|removed|expired|no longer (?:available|active|accepting applications?))\b(?!-)/i,
+  // The notices below are statements about THIS posting: a demonstrative or
+  // definite noun, then a past-tense or "no longer" closure. Bare words such as
+  // "Vaga encerrada" or "Oferta cerrada" are left out because they are also
+  // filter chips and card badges on a live search page. They are spelled in the
+  // normalized alphabet (no diacritics, "è" is "e", "ü" is "u"); "ß" and the
+  // Nordic and Polish letters NFD does not fold are not used here.
+  // German.
+  /\b(?:diese|die|dieses|das) (?:stellen)?(?:anzeige|ausschreibung|angebot|stelle|position|vakanz) (?:ist |wurde )?(?:leider |bereits |schon )*(?:nicht mehr (?:verfugbar|aktuell|online|aktiv|ausgeschrieben)|abgelaufen|besetzt|vergeben|geschlossen|deaktiviert)\b/i,
+  /\bdie bewerbungsfrist (?:ist |war )?(?:bereits |leider )?abgelaufen\b/i,
+  // Spanish.
+  /\b(?:esta|la) (?:oferta(?: de (?:empleo|trabajo))?|vacante|convocatoria|publicacion|posicion) (?:ya |ha sido )?(?:no esta (?:disponible|activa|vigente|abierta)|(?:ha )?(?:caducado|finalizado|expirado)|esta (?:cerrada|caducada|finalizada)|fue cubierta|cubierta|ha sido (?:cubierta|cerrada|eliminada))\b/i,
+  // Portuguese.
+  /\b(?:esta|a) (?:vaga|oferta de emprego|oferta) (?:ja )?(?:nao esta mais (?:disponivel|ativa|aberta)|(?:foi|esta) (?:encerrada|preenchida|fechada|expirada)|expirou|encerrou)\b/i,
+  // Italian. "l'" and "quest'" arrive with an ASCII apostrophe.
+  /\b(?:questa|questo|quest'|l'|la|il) ?(?:offerta(?: di lavoro)?|posizione|inserzione|annuncio|ricerca) (?:di lavoro )?(?:non e piu (?:disponibile|online|attiv[ao]|valid[ao]|visibile)|e (?:scadut[ao]|chius[ao]|stat[ao] (?:chius[ao]|rimoss[ao]))|risulta (?:scadut[ao]|chius[ao]))\b/i,
+  // Dutch (VDAB is covered above).
+  /\bdeze vacature (?:is )?(?:niet meer (?:beschikbaar|online|actief|open)|vervuld|gesloten|verlopen|(?:reeds|al|inmiddels) (?:ingevuld|vervuld|gesloten))\b/i,
+  // Russian. "й" arrives as "и" and the lookarounds stand in for \b.
+  /(?<![\p{L}\p{N}])(?:данная|эта|указанная) вакансия (?:уже )?(?:закрыта|в архиве|больше не актуальна|неактуальна|снята с публикации|не актуальна)(?![\p{L}\p{N}])/iu,
+  // Japanese. Only kana without a dakuten: NFD splits a voiced kana into the
+  // base and a combining mark that normalizeForMatch() does not strip.
+  /(?:この|本)?(?:求人|募集|ポジション)は?(?:既に|すでに)?(?:掲載を)?(?:終了|受付終了)(?:しました|いたしました|となりました)/u,
+  // Chinese, simplified and traditional.
+  /(?:该|此|本)(?:职位|岗位|职缺|招聘信息)(?:已|已经)(?:下线|关闭|过期|结束|招满|停止招聘|失效)/u,
+  /(?:該|此|本)(?:職位|職缺|職務|招聘信息)(?:已|已經)(?:下架|關閉|過期|結束|額滿|失效)/u,
 ];
 
 const LISTING_PAGE_PATTERNS = [
@@ -274,7 +302,7 @@ const DEADLINE_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 // not read as a closure: a false `expired` costs the posting every later scan.
 function deadlinePassed(bodyText, now) {
   const match = DEADLINE_PATTERN.exec(bodyText);
-  if (!match) return null;
+  if (!match) return genericDeadlinePassed(bodyText, now);
   const [day, month, year] = [Number(match[1]), Number(match[2]), Number(match[3])];
   const deadline = new Date(Date.UTC(year, month - 1, day));
   if (deadline.getUTCFullYear() !== year || deadline.getUTCMonth() !== month - 1 || deadline.getUTCDate() !== day) return null;
@@ -287,6 +315,56 @@ function deadlinePassed(bodyText, now) {
   const today = `${part('year')}-${part('month')}-${part('day')}`;
   const isoDeadline = deadline.toISOString().slice(0, 10);
   return isoDeadline < today ? match[0] : null;
+}
+
+// A labelled closing date in the posting's own words: "Closing date: 10 June
+// 2026", "Application deadline: 10.06.2026", "Apply by 2026-06-10". Only a label
+// directly before the date counts, so "deadline for relocation" prose and a bare
+// date never match. The label list is spelled in the normalized alphabet.
+const DEADLINE_LABEL = String.raw`(?:closing date|application deadline|applications? close(?:s|d)?(?: on)?|apply by|deadline|bewerbungsfrist|date limite(?: de candidature)?|fecha limite(?: de inscripcion)?)`;
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const MONTH_NAME = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`;
+const LABELLED_DEADLINE = new RegExp(
+  String.raw`\b${DEADLINE_LABEL}\s*[:\-–]?\s*(?:(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})[./](\d{1,2})[./](\d{4})|(\d{1,2})(?:st|nd|rd|th)?\s+(${MONTH_NAME})\.?,?\s+(\d{4})|(${MONTH_NAME})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4}))(?!\d)`,
+  'gi',
+);
+
+function validDay(year, month, day) {
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day ? d : null;
+}
+
+// The latest day a labelled date can mean. "06/10/2026" is June 10 in the US and
+// 6 October elsewhere, so a slash or dotted date with both fields up to 12 is
+// read as the later of the two: the posting is only closed when both are past.
+function latestDeadline(match) {
+  if (match[1]) return validDay(Number(match[1]), Number(match[2]), Number(match[3]));
+  if (match[4]) {
+    const [a, b, year] = [Number(match[4]), Number(match[5]), Number(match[6])];
+    const dayFirst = validDay(year, b, a);
+    const monthFirst = validDay(year, a, b);
+    return [dayFirst, monthFirst].filter(Boolean).sort((x, y) => y - x)[0] ?? null;
+  }
+  if (match[7]) return validDay(Number(match[9]), MONTHS.indexOf(match[8].slice(0, 3).toLowerCase()) + 1, Number(match[7]));
+  return validDay(Number(match[12]), MONTHS.indexOf(match[10].slice(0, 3).toLowerCase()) + 1, Number(match[11]));
+}
+
+// More than one distinct labelled date means a listing page or a posting with
+// several rounds, and the first one may belong to another job's card: say
+// nothing. The day after the date is the first day it reads as passed, which
+// absorbs any time zone.
+function genericDeadlinePassed(bodyText, now) {
+  const found = [];
+  for (const match of bodyText.matchAll(LABELLED_DEADLINE)) {
+    const date = latestDeadline(match);
+    if (!date) return null;
+    found.push({ date, text: match[0] });
+  }
+  if (!found.length) return null;
+  const distinct = new Set(found.map((f) => f.date.toISOString().slice(0, 10)));
+  if (distinct.size !== 1) return null;
+  const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  return found[0].date.getTime() < today.getTime() - 86_400_000 ? found[0].text : null;
 }
 
 const MIN_CONTENT_CHARS = 300;
@@ -335,7 +413,7 @@ function firstMatch(patterns, text = '') {
 // "etter" ("Søk etter stillinger"); see ETTER_BEFORE_MATCH for the one place a
 // bare "etter" opens the clause.
 const TIME_OR_CONDITION_CLAUSE =
-  /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart)|(?<![\p{L}\p{N}])før) (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$/iu;
+  /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart|wenn|sobald|nachdem|falls|bevor|cuando|hasta que|una vez|quando|fino a quando|una volta|depois|wanneer|zodra|nadat|voordat)|(?<![\p{L}\p{N}])(?:før|когда|пока|если|после)) (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$/iu;
 
 // A bare "etter" opens the clause only when the match itself starts at the
 // deadline noun right after it: "Søknader behandles etter søknadsfristen er
