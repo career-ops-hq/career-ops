@@ -415,19 +415,23 @@ export function restorePendingRetries(entriesAll, startAt, current) {
  * off until the source folds them in. Retry errors stay in the local count
  * until that fold, so they are added here and not again afterwards.
  *
- * @param {{ phase?: string, totalCompaniesScanned?: number, totalErrors?: number, entries?: number, lastDone?: number, deadBoardsSkipped?: number, errors?: number }} [state]
- * @returns {{ totalCompaniesScanned: number, totalErrors: number }}
+ * @param {{ phase?: string, totalCompaniesScanned?: number, totalErrors?: number, totalRateLimitedBoards?: number, entries?: number, lastDone?: number, deadBoardsSkipped?: number, errors?: number, rateLimitedBoards?: number }} [state]
+ * @returns {{ totalCompaniesScanned: number, totalErrors: number, totalRateLimitedBoards?: number }}
  */
 export function stoppedScanCounts({
   phase = 'folded',
   totalCompaniesScanned = 0,
   totalErrors = 0,
+  totalRateLimitedBoards = 0,
   entries = 0,
   lastDone = 0,
   deadBoardsSkipped = 0,
   errors = 0,
+  rateLimitedBoards = 0,
 } = {}) {
-  if (phase === 'folded') return { totalCompaniesScanned, totalErrors };
+  const rateLimited = totalRateLimitedBoards + (phase === 'folded' ? 0 : rateLimitedBoards);
+  const rateLimitedField = rateLimited ? { totalRateLimitedBoards: rateLimited } : {};
+  if (phase === 'folded') return { totalCompaniesScanned, totalErrors, ...rateLimitedField };
   const unfinished = Math.max(0, entries - lastDone);
   const scanned = phase === 'retry'
     ? totalCompaniesScanned - unfinished
@@ -435,6 +439,7 @@ export function stoppedScanCounts({
   return {
     totalCompaniesScanned: Math.max(0, scanned),
     totalErrors: totalErrors + errors,
+    ...rateLimitedField,
   };
 }
 
@@ -2016,6 +2021,7 @@ async function main() {
   let totalCompaniesScanned = cc.totalCompaniesScanned || 0;
   let totalCompaniesAvailable = 0;
   let totalErrors = cc.totalErrors || 0;
+  let totalRateLimitedBoards = cc.totalRateLimitedBoards || 0;
   let totalRetiredBoardsSkipped = cc.totalRetiredBoardsSkipped || 0;
   let droppedNoDate = cc.droppedNoDate || 0;
   let droppedContent = cc.droppedContent || 0;
@@ -2056,7 +2062,7 @@ async function main() {
   // once it finishes. The handler and the checkpoint both read stoppedScanCounts.
   let writeStopCheckpoint = () => false;
   let flushBoardStores = () => {};
-  const restingCounters = () => stoppedScanCounts({ totalCompaniesScanned, totalErrors });
+  const restingCounters = () => stoppedScanCounts({ totalCompaniesScanned, totalErrors, totalRateLimitedBoards });
   let liveCounters = restingCounters;
   if (opts.json) {
     let flushed = false;
@@ -2136,6 +2142,7 @@ async function main() {
             postingsKept: partial.length,
             postingsDroppedNoDate: droppedNoDate,
             unreachableBoards: live.totalErrors,
+            rateLimitedBoards: live.totalRateLimitedBoards || 0,
             domainFilterActive: Boolean(domainFilter),
             domainGatedBoards,
             domainGatedPostings,
@@ -2189,7 +2196,7 @@ async function main() {
 
 
   const snapshotCounters = () => ({
-    totalCompaniesScanned, totalErrors, totalRetiredBoardsSkipped,
+    totalCompaniesScanned, totalErrors, totalRateLimitedBoards, totalRetiredBoardsSkipped,
     droppedNoDate, droppedContent,
     noDateSkipCompanies, noDateSkipJobs, cappedBoards,
     domainGatedBoards, domainGatedPostings,
@@ -2316,6 +2323,7 @@ async function main() {
     // This source's slice of the provider id cache (provider-id-cache.mjs).
     const sourceCtx = { ...ctx, idCache: idCaches.forProvider(source.provider.id) };
     let errors = 0;
+    let rateLimitedBoards = 0;
     let deadBoardsSkipped = 0;
     const deadBoards = loadDeadBoards(DEAD_BOARDS_PATH);
     const emptyBoards = source.skipEmptyBoards ? loadEmptyBoards(EMPTY_BOARDS_PATH) : null;
@@ -2358,10 +2366,12 @@ async function main() {
       phase: checkpointPhase,
       totalCompaniesScanned,
       totalErrors,
+      totalRateLimitedBoards,
       entries: entries.length,
       lastDone,
       deadBoardsSkipped: deadBoardsSkipped + emptyBoardsSkipped,
       errors,
+      rateLimitedBoards,
     });
     writeStopCheckpoint = (partialSave) => {
       if (opts.dryRun) return false;
@@ -2373,6 +2383,7 @@ async function main() {
             totalRetiredBoardsSkipped: totalRetiredBoardsSkipped + deadBoardsSkipped,
             totalCompaniesScanned: live.totalCompaniesScanned,
             totalErrors: live.totalErrors,
+            totalRateLimitedBoards: live.totalRateLimitedBoards || 0,
           };
       return writeCheckpoint({
         ...checkpointBase(),
@@ -2455,6 +2466,7 @@ async function main() {
         // Mostly defunct boards in the public dataset — expected noise, so the
         // default stays quiet; --verbose surfaces per-board failures.
         errors++;
+        if (err?.status === 429 || err?.rateLimited === true) rateLimitedBoards++;
         recordBoardFailure(deadBoards, name, deadBoard, err);
         if (source.stopOn429) {
           if (err?.status === 429) {
@@ -2542,6 +2554,7 @@ async function main() {
           });
         } catch (err) {
           errors++;
+          if (err?.status === 429 || err?.rateLimited === true) rateLimitedBoards++;
           recordBoardFailure(deadBoards, name, boardKey(entry), err);
           if (opts.verbose) console.error(`  ✗ ${name}/${entry.name} (retry): ${err.message}`);
           // No fuller fetch is coming, so a deferred board's partial page is
@@ -2559,6 +2572,7 @@ async function main() {
       }
     }
     totalErrors += errors;
+    totalRateLimitedBoards += rateLimitedBoards;
     totalRetiredBoardsSkipped += deadBoardsSkipped;
     // Correct the outage tail before the phase folds and before the cache
     // save. A stop during that save reads the folded totals as they stand.
@@ -2654,7 +2668,7 @@ async function main() {
 
   printScanSummaryHeader('Reverse ATS Scan', date, log);
   log(`Companies scanned:  ${totalCompaniesScanned}${capHit ? ` of ${totalCompaniesAvailable} (capped)` : ''}`);
-  log(`Unreachable boards: ${totalErrors}`);
+  log(`Unreachable boards: ${totalErrors}${totalRateLimitedBoards ? ` (${totalRateLimitedBoards} rate-limited)` : ''}`);
   if (cappedBoards) log(`Page-capped boards: ${cappedBoards} (partial coverage — later postings not scanned)`);
   // Reported whenever the gate RAN, including when it skipped nothing: a zero
   // there is the useful reading that the domain list admitted every board, and
@@ -2756,6 +2770,7 @@ async function main() {
       postingsAnnotatedBlacklisted: blacklistResult.annotatedBlacklisted,
       postingsDroppedContent: droppedContent,
       unreachableBoards: totalErrors,
+      rateLimitedBoards: totalRateLimitedBoards,
       retiredBoardsSkipped: totalRetiredBoardsSkipped,
       cappedBoards,
       // `domainFilterActive` is not derivable from the two counts: zero skipped
