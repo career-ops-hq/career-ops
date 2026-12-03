@@ -390,6 +390,9 @@ test('an "or" makes a shift choice only between the shifts', () => {
     ['Choose either a day shift or a night shift', 'not stated'],
     ['Day shift and night shift required, full-time or part-time', 'rotating'],
     ['Day shift, full-time or part-time, and night shift are required', 'rotating'],
+    ['Day shift (full-time or part-time) and night shift are required', 'rotating'],
+    ['Choose day shift full-time or part-time night shift.', 'not stated'],
+    ['Choose night shift full-time or part-time days.', 'not stated'],
     ['Choose day shift or evening shift, and night shift is also available.', 'not stated'],
     ['Day shift and night shift, certification or equivalent required', 'rotating'],
   ]) assert.equal(parseShiftFields(jd).shift_class, cls, jd);
