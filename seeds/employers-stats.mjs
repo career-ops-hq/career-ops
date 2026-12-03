@@ -165,8 +165,21 @@ export function computeEmployerStats(rootDir) {
   };
 }
 
+const USAGE = `Usage: node seeds/employers-stats.mjs
+
+Prints the employer registry figures as JSON to stdout. Reads employers/ and
+${ROSTER} under the current directory and writes nothing.
+
+  --help, -h  Show this help.
+`;
+
 function main() {
-  if (process.argv.length > 2) {
+  const args = process.argv.slice(2);
+  if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
+    process.stdout.write(USAGE);
+    return 0;
+  }
+  if (args.length > 0) {
     console.error('employers-stats: takes no arguments; it prints the figures to stdout.');
     return 1;
   }

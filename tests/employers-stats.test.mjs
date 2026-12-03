@@ -2,11 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
-  cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync,
+  cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { listTree } from '../lib/walk-tree.mjs';
 import { computeEmployerStats } from '../seeds/employers-stats.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -73,7 +74,7 @@ function rejected(root, rule) {
 
 /** Every file under root, so a test can prove that a run writes nothing. */
 function tree(root) {
-  return readdirSync(root, { recursive: true }).sort();
+  return listTree(root).map((path) => relative(root, path).replaceAll('\\', '/')).sort();
 }
 
 const noOutside = { rows: 0, batches: 0, contributors: 0, since: null };
@@ -356,7 +357,7 @@ test('19. A successful or failed run writes nothing', (t) => {
   assert.deepEqual(tree(root), before);
   rmSync(join(root, ROSTER));
   rejected(root, /roster/);
-  assert.deepEqual(tree(root), before.filter((path) => path.replaceAll('\\', '/') !== ROSTER));
+  assert.deepEqual(tree(root), before.filter((path) => path !== ROSTER));
 });
 
 test('20. Exact CLI bytes survive independent environment, input order and inbox changes', (t) => {
