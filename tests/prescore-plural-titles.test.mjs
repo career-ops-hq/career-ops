@@ -80,6 +80,10 @@ test('a bracketed occupation cannot pair with a top-level conjunction', () => {
   assert.equal(scoreDomain('(Plumber) and Engineers').score, 5);
 });
 
+test('a denylist term inside a domain modifier is not an enumerated role', () => {
+  assert.equal(scoreDomain('Software Engineer and Architect for Nurse Scheduling').score, 5);
+});
+
 // "Hiring Managers" heads a note about who is hiring, never the role itself:
 // title selection moves past it to the first real role heading.
 test('a hiring-managers heading is not selected as the title', () => {
