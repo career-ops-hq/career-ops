@@ -322,28 +322,65 @@ test('shift context outside contact text and an unrelated "or" are kept', () => 
   assert.equal(parseShiftFields('Contact the recruiter about the shift from 9am-5pm').shift_start, null);
 });
 
-test('contact hours stay out of the shift when the contact wording comes before the range', () => {
-  for (const jd of [
-    'Contact the recruiter to discuss the shift from 9am-5pm',
-    'To discuss the shift, call the recruiter 9am-5pm',
-    'Email us for questions on your schedule, 09:00-17:00',
-  ]) {
+const NO_HOURS = [
+  'Contact the recruiter from 9am-5pm',
+  'Contact the recruiter about the shift from 9am-5pm',
+  'Contact the recruiter about the shift 9am-5pm',
+  'Contact the recruiter about the shift: 9am-5pm',
+  'Contact the recruiter to discuss the shift from 9am-5pm',
+  'Contact the recruiter, hours: 9am-5pm',
+  'To discuss the shift, call the recruiter 9am-5pm',
+  'If this shift interests you, call 9am-5pm',
+  'Email us for questions on your schedule, 09:00-17:00',
+  'Phone us 9am-5pm about the schedule',
+  'Call our office, open 9am-5pm',
+  'Application hours: 9am-5pm',
+  'Applications for this shift are accepted from 9am-5pm.',
+  'Applicants for this shift are seen 9am-5pm.',
+  'Apply Monday 9am-5pm',
+  'Apply between 3pm-11pm for this shift.',
+  'To apply for this shift, visit us 3pm-11pm.',
+  // Unclear whether the range is the shift or the window, so it stays empty.
+  'Apply for the shift, 7am-3pm',
+];
+const HOURS = [
+  ['Shift: 7a-3:30p, on-call every other weekend', 'day', '07:00', '15:30'],
+  ['Information about the shift: 7am-3pm', 'day', '07:00', '15:00'],
+  ['Shift 7a-3:30p, contact the recruiter to apply', 'day', '07:00', '15:30'],
+  ['Contact us anytime. Shift: 7a-3:30p', 'day', '07:00', '15:30'],
+  ['Contact the recruiter. Hours: 9am-5pm', 'day', '09:00', '17:00'],
+  ['Contact the recruiter, shift: 7am-3pm', 'day', '07:00', '15:00'],
+  ['Apply now - Shift: 7a-3:30p', 'day', '07:00', '15:30'],
+  ['Apply for the 7am-3pm shift.', 'day', '07:00', '15:00'],
+  ['Application deadline Friday. Shift: 7am-3pm', 'day', '07:00', '15:00'],
+  ['Schedule: Mon-Fri 7am-3pm, answering email', 'day', '07:00', '15:00'],
+  ['On-call shift 3pm-11pm', 'evening', '15:00', '23:00'],
+  ['Call center shift 3pm-11pm', 'evening', '15:00', '23:00'],
+  ['On-call shift 3pm-11pm, apply today', 'evening', '15:00', '23:00'],
+  ['Work hours: 9am-5pm', 'day', '09:00', '17:00'],
+  ['Hours: 07:00-15:30', 'day', '07:00', '15:30'],
+];
+test('a contact or application window is not shift hours', () => {
+  for (const jd of NO_HOURS) {
     const r = parseShiftFields(jd);
-    assert.equal(r.shift_start, null, jd);
-    assert.equal(r.shift_class, 'not stated', jd);
+    assert.deepEqual([r.shift_class, r.shift_start, r.shift_end], ['not stated', null, null], jd);
+    assert.notEqual(shiftDealbreaker(['1st shift only'], r).state, 'hit', jd);
   }
-  assert.equal(parseShiftFields('Shift 7a-3:30p, contact the recruiter to apply').shift_start, '07:00');
-  assert.equal(parseShiftFields('Apply now - Shift: 7a-3:30p').shift_start, '07:00');
-  assert.equal(parseShiftFields('On-call shift 3pm-11pm').shift_start, '15:00');
-  const apply = parseShiftFields('Apply for the 7am-3pm shift.');
-  assert.deepEqual([apply.shift_start, apply.shift_end], ['07:00', '15:00']);
-  assert.equal(parseShiftFields('Apply for the shift, 7am-3pm').shift_start, '07:00');
-  assert.equal(parseShiftFields('Application hours: 9am-5pm').shift_start, null);
-  assert.equal(parseShiftFields('Applications for this shift are accepted from 9am-5pm.').shift_start, null);
-  assert.equal(parseShiftFields('Application deadline Friday. Shift: 7am-3pm').shift_start, '07:00');
-  assert.equal(parseShiftFields('Apply Monday 9am-5pm').shift_start, null);
-  assert.equal(parseShiftFields('Call center shift 3pm-11pm').shift_start, '15:00');
-  assert.equal(parseShiftFields('Day shift and night shift required, full-time or part-time').shift_class, 'rotating');
+});
+test('stated shift hours are kept next to contact or application wording', () => {
+  for (const [jd, cls, start, end] of HOURS) {
+    const r = parseShiftFields(jd);
+    assert.deepEqual([r.shift_class, r.shift_start, r.shift_end], [cls, start, end], jd);
+  }
+});
+test('an "or" makes a shift choice only between the shifts', () => {
+  for (const [jd, cls] of [
+    ['Day shift or night shift available', 'not stated'],
+    ['Choose either a day shift or a night shift', 'not stated'],
+    ['Day shift and night shift required, full-time or part-time', 'rotating'],
+    ['Day shift, full-time or part-time, and night shift are required', 'rotating'],
+    ['Day shift and night shift, certification or equivalent required', 'rotating'],
+  ]) assert.equal(parseShiftFields(jd).shift_class, cls, jd);
 });
 
 // Expected state for a posting of each class, in the order evening, night, rotating.
