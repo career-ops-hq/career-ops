@@ -36,6 +36,9 @@ ok('a spaced digit after # is a number marker', titleIdentityKey('SOC# 2 Auditor
 ok('a spaced digit keeps a word-start C# a language symbol', titleIdentityKey('C# 7 Developer') !== titleIdentityKey('C 7 Developer'));
 ok('a camel-case prefix keeps C# a language symbol', titleIdentityKey('SeniorC#7 Developer') !== titleIdentityKey('SeniorC 7 Developer'));
 ok('an acronym prefix keeps the number marker reading', titleIdentityKey('SOC#7 Auditor') === titleIdentityKey('SOC 7 Auditor'));
+ok('number markers fold case-insensitively', titleIdentityKey('SOC#7 Auditor') === titleIdentityKey('soc#7 auditor'));
+ok('SOC#2 folds case-insensitively too', titleIdentityKey('SOC#2 Auditor') === titleIdentityKey('soc#2 auditor'));
+ok('C#7 and C# 7 stay equal and distinct from C 7', titleIdentityKey('C#7 Developer') === titleIdentityKey('C# 7 Developer') && titleIdentityKey('C#7 Developer') !== titleIdentityKey('C 7 Developer'));
 
 const clusters = detectReposts([
   row('https://acme.com/jobs/1', '2026-01-01', 'C++ Developer'),
