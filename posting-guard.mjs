@@ -319,9 +319,70 @@ const SCALE_ARITY = { '': [1, 2], '3d': [3, 3], x: [1, 1], y: [1, 1], z: [1, 1] 
 // style attribute defines, per CSS: a defined property wins and its fallback
 // never runs, so a scale(0) sitting in an unused fallback must not read as
 // hidden; an undefined property falls back, and its fallback's scale(0) does.
-// Resolution recurses for nested vars and is depth-capped against cycles.
-function resolveTransformVars(transform, decls, depth = 0) {
-  if (depth >= 4 || !transform.includes('var(')) return transform;
+// A custom property in a dependency cycle is invalid at computed-value time
+// (CSS Custom Properties L1), so a var() naming it takes its fallback too:
+// --a:var(--b);--b:var(--a) with transform:var(--a, scale(0)) hides, exactly
+// as the browser renders it. Resolution recurses for nested vars, memoized
+// per property and growth-capped against pathological expansion.
+// Compute one custom property's substituted value. Returns null when the
+// property is invalid at computed-value time (a dependency cycle, a nested
+// reference to an invalid property with no fallback, or over the growth cap).
+function resolveCustomProp(name, decls, memo, visiting) {
+  if (memo.has(name)) return memo.get(name);
+  if (visiting.has(name)) return null;
+  if (!decls.has(name)) return null;
+  visiting.add(name);
+  const raw = decls.get(name).val;
+  let out = '';
+  let last = 0;
+  let invalid = false;
+  const re = /var\(\s*(--[\w-]+)/g;
+  let m;
+  while ((m = re.exec(raw)) !== null) {
+    let level = 1;
+    let end = m.index + m[0].length;
+    while (end < raw.length && level > 0) {
+      const ch = raw[end];
+      if (ch === '(') level++;
+      else if (ch === ')') level--;
+      end++;
+    }
+    if (level > 0) break; // an unclosed var() is invalid CSS: leave it alone
+    const inner = raw.slice(m.index + m[0].length, end - 1);
+    let lvl = 0;
+    let cut = -1;
+    for (let i = 0; i < inner.length; i++) {
+      const ch = inner[i];
+      if (ch === '(') lvl++;
+      else if (ch === ')') lvl--;
+      else if (ch === ',' && lvl === 0) { cut = i; break; }
+    }
+    const fallback = cut === -1 ? '' : inner.slice(cut + 1).trim();
+    let replacement = null;
+    if (decls.has(m[1])) {
+      const r = resolveCustomProp(m[1], decls, memo, visiting);
+      if (r !== null) replacement = r;
+      else if (cut !== -1) replacement = fallback;
+    } else if (cut !== -1) replacement = fallback;
+    if (replacement === null) { invalid = true; break; }
+    if (out.length + (m.index - last) + replacement.length > 8192) { invalid = true; break; }
+    out += raw.slice(last, m.index) + replacement;
+    last = end;
+    re.lastIndex = end;
+  }
+  visiting.delete(name);
+  if (invalid) {
+    memo.set(name, null);
+    return null;
+  }
+  out += raw.slice(last);
+  memo.set(name, out);
+  return out;
+}
+
+function resolveTransformVars(transform, decls) {
+  if (!transform.includes('var(')) return transform;
+  const memo = new Map();
   let out = '';
   let last = 0;
   const re = /var\(\s*(--[\w-]+)/g;
@@ -346,7 +407,13 @@ function resolveTransformVars(transform, decls, depth = 0) {
       else if (ch === ',' && lvl === 0) { cut = i; break; }
     }
     const fallback = cut === -1 ? '' : inner.slice(cut + 1).trim();
-    const replacement = decls.has(m[1]) ? decls.get(m[1]).val : fallback;
+    let replacement = '';
+    if (decls.has(m[1])) {
+      const r = resolveCustomProp(m[1], decls, memo, new Set());
+      replacement = r !== null ? r : fallback;
+    } else {
+      replacement = fallback;
+    }
     // Bound cumulative growth (a self-referential chain expands each round),
     // and consume the whole call so a nested var() inside it is not matched
     // again and spliced into the output a second time.
@@ -356,7 +423,7 @@ function resolveTransformVars(transform, decls, depth = 0) {
     re.lastIndex = end;
   }
   out += transform.slice(last);
-  return resolveTransformVars(out, decls, depth + 1);
+  return out;
 }
 
 function scaledToZero(transform) {
