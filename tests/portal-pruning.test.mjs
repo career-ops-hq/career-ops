@@ -44,6 +44,17 @@ check('a partial read resets the failure streak: the board answered, so it is no
   assert.equal(r.rotted.length, 0);
   assert.deepEqual(r.healthyButQuiet.map(x => x.company).sort(), ['Quiet', 'Rot']);
 });
+check('a board scan.mjs logged rate_limited counts and gets the rate-limit advice', () => {
+  // verify-portals.mjs writes `rate_limit`; scan.mjs writes `rate_limited`.
+  for (const kind of ['rate_limit', 'rate_limited']) {
+    // After Quiet's 10:00 reachable row, so the streak starts fresh.
+    const rows = ['11:00', '11:10', '11:20'].map(t => `2026-09-22T${t}:00.000Z\tQuiet\t${kind}`).join('\n');
+    const r = recommend(config, scan, health + '\n' + rows, now);
+    const rotted = r.rotted.find(x => x.company === 'Quiet');
+    assert.ok(rotted, `${kind} rows count toward the streak`);
+    assert.match(rotted.recommendation, /rate limit does not prove the slug is wrong/);
+  }
+});
 check('pruning orders health evidence chronologically before computing the streak', () => {
   const reversed = [
     '2026-09-22\tRot\treachable',

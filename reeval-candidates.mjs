@@ -443,6 +443,15 @@ function printSummary(report) {
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
+  // `--tracker ""` (a shell variable that expanded to nothing) passes
+  // requireOperand, which refuses only `--tracker=` and a swallowed flag. Read
+  // as absent, it checked the data root's tracker instead of the one asked for.
+  // Checked before validateFlags, which exits 0 on --help, so
+  // `--tracker "" --help` fails like `--tracker= --help`.
+  if (flagValue(args, '--tracker')?.trim() === '') {
+    console.error('Error: --tracker requires a value');
+    process.exit(1);
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
   if (hasFlag(args, '--json') && hasFlag(args, '--summary')) fail('Choose one of --json or --summary.');

@@ -218,6 +218,14 @@ function positionalOperand(args) {
 }
 
 export function main(args = process.argv.slice(2)) {
+  // `--out ""` (a shell variable that expanded to nothing) passes requireOperand,
+  // which refuses only `--out=` and a swallowed flag. Read as no --out, it printed
+  // the calendar to stdout and wrote no file, at exit 0. Checked before
+  // validateFlags, which exits 0 on --help.
+  if (flagValue(args, '--out')?.trim() === '') {
+    console.error('plan-ics: --out requires a value');
+    return 2;
+  }
   // `-` (read stdin) is listed as a known flag so it is not taken for a mistyped one.
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true, usageExitCode: 2 });
   const operand = positionalOperand(args);

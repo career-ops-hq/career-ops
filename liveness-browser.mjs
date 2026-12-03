@@ -10,7 +10,7 @@ import { BROWSER_LIKE_USER_AGENT } from './user-agent.mjs';
 import { isIP } from 'node:net';
 import { SINKHOLE_ADDRESSES, isBlockedAddress } from './providers/_ip-guard.mjs';
 import { isPrivateUseName } from './lib/egress-proxy.mjs';
-import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { browserLaunchOptions, withWindowPosition } from './lib/browser-launch.mjs';
 
 const NAVIGATE_TIMEOUT_MS = 15_000;
 // Single-page-app ATS render the posting after domcontentloaded, so the page
@@ -833,7 +833,8 @@ export function createHeadedPageProvider(chromium, browserContext = {}) {
       if (page) return page;
       if (launchFailed) return null;
       try {
-        browser = await chromium.launch(browserLaunchOptions({ headless: false }, browserContext));
+        const args = withWindowPosition();
+        browser = await chromium.launch(browserLaunchOptions(args.length ? { headless: false, args } : { headless: false }, browserContext));
         const context = await browser.newContext(LIVENESS_CONTEXT_OPTIONS);
         page = await context.newPage();
         return page;

@@ -311,7 +311,11 @@ function applyFix(lines, block, suggested, oldAts, dateStr) {
  * @returns {{text: string, fixes: Array<{name: string, oldAts: string, newAts: string, careersUrlOld: string, careersUrlNew: string}>}}
  */
 export function computeFixes(rawText, results, { dateStr = localToday() } = {}) {
-  const { lines, blocks } = splitCompanyBlocks(rawText);
+  // A CRLF file keeps its "\r" on every line after split('\n'), so the field
+  // regexes (`.*$`) never match and a fix left the old careers_url/api lines in
+  // place beside the new ones. Edit on LF and restore the original line ending.
+  const eol = rawText.includes('\r\n') ? '\r\n' : '\n';
+  const { lines, blocks } = splitCompanyBlocks(eol === '\n' ? rawText : rawText.replace(/\r\n/g, '\n'));
   const blocksByName = new Map(blocks.map((b) => [b.name, b]));
 
   // Pair each resolvable result with its block first, WITHOUT applying any
@@ -355,7 +359,7 @@ export function computeFixes(rawText, results, { dateStr = localToday() } = {}) 
   // should read like the verify-portals run, not our bottom-to-top processing order).
   const fixes = results.map((r) => fixesByName.get(r.name)).filter(Boolean);
 
-  return { text: lines.join('\n'), fixes };
+  return { text: lines.join(eol), fixes };
 }
 
 function printDiff(fixes, { dryRun }) {

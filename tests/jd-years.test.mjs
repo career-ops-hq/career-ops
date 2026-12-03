@@ -54,6 +54,9 @@ const PARSE_CASES = [
   ['Typically requires 2–4 years of related experience', 'stated', 2, true, '2-4'],
   ['Between 3 and 6 years of experience in consulting', 'stated', 3, true, '3-6'],
   ['4 to 8 years of experience in corporate development', 'stated', 4, true, '4-8'],
+  ['3-to-5 years of experience in sales', 'stated', 3, true, '3-5'],
+  ['3~5 years of experience in sales', 'stated', 3, true, '3-5'],
+  ['3 to-5 years of experience in sales', 'stated', 3, true, '3-5'],
   ['<ul><li>4-8 years of experience in corporate development</li><li>MBA preferred</li></ul>', 'stated', 4, true, '4-8'],
   ['0-2 years of professional experience', 'stated', 0, true, '0-2'],
   // Degree-conditional alternatives: the lowest bar gates

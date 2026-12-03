@@ -313,7 +313,8 @@ export function parseSmartRecruitersResponse(json, companyName, companySlug) {
   }
   return items.flatMap(j => {
     const loc = j.location || {};
-    const fullLocation = loc.fullLocation || [loc.city, loc.region, loc.country].filter(Boolean).join(', ');
+    const fullLocation = String(loc.fullLocation || '').split(',').map((part) => part.trim()).filter(Boolean).join(', ')
+      || [loc.city, loc.region, loc.country].filter(Boolean).join(', ');
     // A hybrid posting has remote: false and hybrid: true, so reading `remote`
     // alone showed it as onsite, and workplace_filter saw no type at all.
     const workModel = loc.hybrid === true ? 'Hybrid' : loc.remote ? 'Remote' : '';

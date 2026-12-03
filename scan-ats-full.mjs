@@ -94,6 +94,7 @@ import { loadHistoryAtsSeeds } from './history-ats-seeds.mjs';
 import { classifyUnknownHostSeeds, makeHeadProbe } from './branded-successfactors.mjs';
 import { loadProviders } from './providers/_registry.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
 
 // ── Config ──────────────────────────────────────────────────────────
 
@@ -1747,7 +1748,7 @@ async function filterLive(offers) {
     ({ checkUrlLiveness, newLivenessPage } = await import('./liveness-browser.mjs'));
   } catch (err) {
     throw new Error(
-      `--liveness requires Playwright with Chromium (run "npx playwright install chromium"): ${err.message}`,
+      `--liveness requires Playwright with Chromium (${playwrightInstallHint()}): ${err.message}`,
       { cause: err },
     );
   }

@@ -30,7 +30,7 @@
  * import. Zero LLM, zero network.
  */
 
-import { copyFileSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, unlinkSync } from 'fs';
+import { copyFileSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, statSync, unlinkSync } from 'fs';
 import { basename, dirname, join, relative, sep } from 'path';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
 import { resolvePdfIndexPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
@@ -109,7 +109,7 @@ function candidateName(dataRoot) {
 }
 
 function parseArgs(argv) {
-  const opts = { positional: [], kind: 'cv', date: '', dryRun: false, missing: false, help: false };
+  const opts = { positional: [], kind: 'cv', date: null, dryRun: false, missing: false, help: false };
   for (const arg of argv) {
     if (arg === '--help' || arg === '-h') opts.help = true;
     else if (arg === '--dry-run') opts.dryRun = true;
@@ -120,7 +120,9 @@ function parseArgs(argv) {
     else opts.positional.push(arg);
   }
   if (!['cv', 'cover'].includes(opts.kind)) throw new Error(`--kind must be cv or cover, not "${opts.kind}"`);
-  if (opts.date && !isRealDate(opts.date)) throw new Error(`--date must be a real YYYY-MM-DD date, not "${opts.date}"`);
+  // An empty `--date=` (often a shell variable that came back empty) is refused,
+  // not read as "no date": the fallback would file the PDF under another day.
+  if (opts.date !== null && !isRealDate(opts.date)) throw new Error(`--date must be a real YYYY-MM-DD date, not "${opts.date}"`);
   return opts;
 }
 
@@ -181,7 +183,8 @@ export async function main(argv = process.argv.slice(2)) {
     console.error(`❌ No such file: ${file}`);
     return 1;
   }
-  if (!looksLikePdf(file)) {
+  // existsSync is true for a directory too, and reading one throws EISDIR.
+  if (!statSync(file).isFile() || !looksLikePdf(file)) {
     console.error(`❌ ${file} is not a PDF.`);
     return 1;
   }

@@ -113,8 +113,8 @@ try {
   } else {
     fail(`partial-flag rows got workplaceType ${JSON.stringify(partial.map(j => [j.id, j.workplaceType]))}`);
   }
-  if (workModel[0].location === 'Chennai, , India, Hybrid' && workModel[1].location === 'Lisbon, , Portugal, Remote'
-      && workModel[2].location === 'Berlin, , Germany') {
+  if (workModel[0].location === 'Chennai, India, Hybrid' && workModel[1].location === 'Lisbon, Portugal, Remote'
+      && workModel[2].location === 'Berlin, Germany') {
     pass('parseSmartRecruitersResponse appends "Hybrid" to a hybrid posting\'s location');
   } else {
     fail(`locations = ${JSON.stringify(workModel.slice(0, 3).map(j => j.location))}`);
