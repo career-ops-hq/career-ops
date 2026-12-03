@@ -19,6 +19,19 @@ test('an unrelated title still scores 1 against a full-stack target', () => {
 });
 
 for (const [posting, target] of [
+  ['Director of SRE', 'Director of Site Reliability Engineering'],
+  ['Platform SRE', 'Site Reliability Engineer'],
+]) {
+  test('a bare SRE keeps its own role words: ' + posting, () => {
+    assert.equal(score(posting, [target]), 5);
+  });
+}
+
+test('an unrelated title still scores 1 against SRE', () => {
+  assert.equal(score('Head of Sales', ['Site Reliability Engineer']), 1);
+});
+
+for (const [posting, target] of [
   ['SRE Manager', 'Site Reliability Manager'],
   ['Site Reliability Manager', 'SRE Manager'],
 ]) {
