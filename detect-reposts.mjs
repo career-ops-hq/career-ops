@@ -304,16 +304,15 @@ export function titleIdentityKey(title) {
     // character, and NFC/NFD forms of the same title must agree on it.
     .normalize('NFD')
     .replace(/\p{Mn}/gu, '')
-    // \b would not fire after an underscore ("Senior_C++_Developer"), because
-    // "_" is a word character, so the symbol is spelled out only after a
-    // non-alphanumeric. The boundary blocks only Latin letters and digits
-    // (word-internal uses): scripts that do not space before the language
-    // token ("シニアC++ Developer") must still see it spelled out.
-    // The surrounding spaces keep the boundaries the symbols carried:
-    // "C++Developer" and "C++ Developer" share a key, and script text that
-    // abuts the token ("シニアC++") separates from it the way a space would.
-    .replace(/(?<![A-Za-z0-9])([cf])\+\+/giu, ' $1pp ')
-    .replace(/(?<![A-Za-z0-9])([cf])#/giu, ' $1sharp ')
+    // The language symbols are spelled out wherever they appear: no real
+    // title carries c++/c#/f# word-internally, and rewriting unconditionally
+    // keeps every boundary variant on one key by construction — underscores
+    // ("Senior_C++_Developer"), camel-case prefixes ("SeniorC++ Developer"),
+    // unspaced script text ("シニアC++"), and attached suffixes
+    // ("C++Developer"). The surrounding spaces keep the boundaries the
+    // symbols carried, so spaced and unspaced forms share a key.
+    .replace(/([cf])\+\+/giu, ' $1pp ')
+    .replace(/([cf])#/giu, ' $1sharp ')
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
