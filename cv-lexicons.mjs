@@ -73,8 +73,8 @@ export const SECTION_HEADINGS = {
   experience: {
     en: ['experience', 'work history', 'employment', 'career'],
     ar: ['خبر', 'العمل', 'المهني'],
-    da: ['erfaring', 'ansaettelse', 'karriereforlob'],
-    de: ['erfahrung', 'werdegang', 'berufspraxis', 'taetigkeit', 'beschaeftigung'],
+    da: ['erfaring', 'ansaettelse', 'erhvervserfaring', 'karriereforlob'],
+    de: ['erfahrung', 'berufserfahrung', 'arbeitserfahrung', 'werdegang', 'berufspraxis', 'taetigkeit', 'beschaeftigung'],
     es: ['experiencia', 'trayectoria', 'laboral'],
     fr: ['experience', 'parcours', 'emplois'],
     hi: ['अनुभव', 'करियर'],
