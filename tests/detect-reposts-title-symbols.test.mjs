@@ -18,6 +18,8 @@ const keys = ['C++ Developer', 'C# Developer', 'C Developer', 'F# Developer'].ma
 ok('C++, C#, C and F# titles have distinct keys', new Set(keys).size === 4);
 ok('spacing and case do not change the key', titleIdentityKey('c++  developer') === titleIdentityKey('C++ Developer'));
 ok('word order still does not matter', titleIdentityKey('Developer C#') === titleIdentityKey('C# Developer'));
+const underscored = ['Senior_C++_Developer', 'Senior_C#_Developer', 'Senior_C_Developer'].map(titleIdentityKey);
+ok('titles joined by underscores keep C++, C# and C distinct', new Set(underscored).size === 3);
 ok('plain titles are unchanged', titleIdentityKey('Senior Engineer') === 'engineer senior');
 
 const clusters = detectReposts([
