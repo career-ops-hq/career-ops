@@ -1746,7 +1746,7 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
   const stop = new Set(['with', 'from', 'into', 'over', 'have', 'that', 'were', 'while', 'about', 'their', 'there', 'which', 'through', 'across', 'within', 'after', 'before', 'during', 'being', 'been', 'each', 'every', 'other', 'than', 'then', 'them', 'they', 'when', 'where', 'what', 'more', 'most', 'some', 'such', 'only', 'also', 'just', 'like', 'very', 'used', 'using']);
   const words = text => new Set(norm(text).match(/\p{L}{4,}/gu)?.filter(word => !stop.has(word)) || []);
   const linesWithMetrics = texts => texts.flatMap(text => text.split(/\r?\n/).map(line => ({ line, metrics: sourceMetricClaims(line) })));
-  const allSourceLines = linesWithMetrics(sourceTexts);
+  const allSourceLines = linesWithMetrics(sourceTexts.map(joinSoftWraps)); // a wrapped figure is one line, as for the job lookup
   const explicitlyAllowed = allowedMetricSet('', config.allow_metrics || []);
   const metricContexts = jobContexts.map(context => ({
     lines: findBalancedElements(context.html, /<(li)\b[^>]*>/gi)
