@@ -373,3 +373,11 @@ test('no surface form maps to two different concepts', () => {
   assert.deepEqual(conflicts, []);
   assert.ok(metricNounIndex().size >= 500, 'sanity: the derived index is populated');
 });
+
+test('English count nouns and singulars stay on the guarded English path', () => {
+  assert.deepEqual([...metricClaims('3 team leads')], ['3 leads']);
+  assert.deepEqual([...metricClaims('3 leads')], ['3 leads']);
+  assert.deepEqual([...metricClaims('1 team')], []);
+  assert.deepEqual([...metricClaims('3 teams')], ['3 teams']);
+  assert.deepEqual([...metricClaims('3 Teams')], ['3 teams']);
+});
