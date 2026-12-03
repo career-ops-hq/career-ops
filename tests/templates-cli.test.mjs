@@ -2,11 +2,13 @@
 // (#5951). The clone is injected, so nothing here touches the network.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, chmodSync, lstatSync } from 'node:fs';
+import { cpSync, mkdtempSync, mkdirSync, symlinkSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, chmodSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { tryAcquireDirLockSync } from '../lib/dir-lock.mjs';
 import { installPack, removePack, installedPacks, readLock } from '../lib/templates-install.mjs';
 import { runCommand } from '../templates.mjs';
 
@@ -443,7 +445,7 @@ test('the lock is written through a temp file that is renamed into place', () =>
   assert.ok(JSON.parse(readFileSync(join(r, 'templates.lock'), 'utf-8')).packs.demo);
 });
 
-// A directory squatting on the temp lock path makes the lock write fail after
+// Anything squatting on the temp lock path makes the exclusive create fail after
 // the files are copied, which is the late failure the installer has to undo.
 const squatTmpLock = (r) => mkdirSync(join(r, `templates.lock.${process.pid}.tmp`));
 
@@ -451,7 +453,7 @@ test('a failure after the copy removes the files it wrote and leaves nothing beh
   const r = root();
   squatTmpLock(r);
   // The write's own error surfaces, not the error from cleaning up after it.
-  assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()) }), { code: 'EISDIR' });
+  assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()) }), { code: 'EEXIST' });
   assert.equal(existsSync(join(r, 'templates', 'demo')), false);
   assert.equal(existsSync(join(r, 'templates.lock')), false);
   // The retry is not blocked by a half install.
@@ -459,12 +461,52 @@ test('a failure after the copy removes the files it wrote and leaves nothing beh
   assert.equal(installPack(r, { entry: reg(), clone: cloner(() => packDir()) }).id, 'demo');
 });
 
+test('the temp lock path is never written through a symlink planted there', (t) => {
+  const r = root();
+  const outside = join(mk('tpl-out-'), 'victim.txt');
+  writeFileSync(outside, 'keep');
+  try { symlinkSync(outside, join(r, `templates.lock.${process.pid}.tmp`)); } catch (err) { if (skipNoSymlink(t, err)) return; }
+  assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()) }), { code: 'EEXIST' });
+  assert.equal(readFileSync(outside, 'utf-8'), 'keep');
+  assert.equal(lstatSync(join(r, `templates.lock.${process.pid}.tmp`)).isSymbolicLink(), true, 'what the write did not create, it does not remove');
+  assert.equal(existsSync(join(r, 'templates', 'demo')), false);
+});
+
+test('a clone that cannot be cleaned up is a warning, and the install still reports success', (t) => {
+  if (noChmod()) return t.skip('chmod 555 does not block removal here');
+  const r = root();
+  const parent = mk('tpl-parent-');
+  const clone = cloner(() => {
+    const dir = packDir();
+    const inside = join(parent, 'clone');
+    cpSync(dir, inside, { recursive: true });
+    chmodSync(parent, 0o555);
+    return inside;
+  });
+  const warned = [];
+  const realError = console.error;
+  console.error = (...a) => warned.push(a.join(' '));
+  let res;
+  try {
+    res = installPack(r, { entry: reg(), clone });
+  } finally {
+    console.error = realError;
+    chmodSync(parent, 0o755);
+  }
+  assert.equal(res.id, 'demo');
+  assert.ok(readLock(r).packs.demo, 'the lock entry was written');
+  assert.equal(warned.length, 1, warned.join('\n'));
+  assert.match(warned[0], /could not remove the temporary clone/);
+  // A retry is told it is installed, which is true.
+  assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()) }), /already installed/);
+});
+
 test('a late failure during a forced reinstall restores the previous version', () => {
   const r = root();
   installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
   squatTmpLock(r);
   const v2 = () => packDir(manifest({ version: '0.2.0' }), { 'templates/cv-template.plain.html': CV + '<!-- v2 -->' });
-  assert.throws(() => installPack(r, { entry: reg({ version: '0.2.0' }), clone: cloner(v2), force: true }), { code: 'EISDIR' });
+  assert.throws(() => installPack(r, { entry: reg({ version: '0.2.0' }), clone: cloner(v2), force: true }), { code: 'EEXIST' });
   assert.equal(readFileSync(join(r, 'templates/demo/cv-template.plain.html'), 'utf-8'), CV);
   assert.equal(existsSync(join(r, 'templates/demo/cover-letter-template.plain.html')), true);
   assert.equal(readLock(r).packs.demo.version, '0.1.0');
@@ -480,6 +522,141 @@ test('one file that cannot be removed does not stop the rest, and the lock keeps
   assert.throws(() => removePack(r, 'demo', { force: true }), /could not remove[\s\S]*cv-template\.plain\.html/);
   assert.equal(existsSync(join(r, 'templates/demo/cover-letter-template.plain.html')), false);
   assert.deepEqual(Object.keys(readLock(r).packs.demo.files), ['templates/demo/cv-template.plain.html']);
+});
+
+// ---- review of #5953: lock records, concurrency, inspection errors, symlinks ----
+const skipNoSymlink = (t, err) => {
+  if (err?.code === 'EPERM' || err?.code === 'EACCES') { t.skip(`cannot create symlinks here: ${err.code}`); return true; }
+  throw err;
+};
+const lockText = (r) => readFileSync(join(r, 'templates.lock'), 'utf-8');
+const noChmod = () => process.platform === 'win32' || process.getuid?.() === 0;
+
+test('a lock record without a valid files map is rejected, and remove leaves the files on disk', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const record = readLock(r).packs.demo;
+  for (const files of [undefined, null, [], 'x', 7, { 'templates/demo/cv-template.plain.html': 7 }]) {
+    writeFileSync(join(r, 'templates.lock'), JSON.stringify({ lockfileVersion: 1, packs: { demo: { ...record, files } } }));
+    const before = lockText(r);
+    assert.throws(() => readLock(r), /templates\.lock[\s\S]*"demo"[\s\S]*files/, JSON.stringify(files));
+    assert.throws(() => removePack(r, 'demo', { force: true }), /templates\.lock/, JSON.stringify(files));
+    assert.equal(lockText(r), before, 'the lock is left as it was');
+    assert.equal(existsSync(join(r, 'templates/demo/cv-template.plain.html')), true, 'the pack files stay');
+  }
+  for (const rec of [null, [], 'demo']) {
+    writeFileSync(join(r, 'templates.lock'), JSON.stringify({ lockfileVersion: 1, packs: { demo: rec } }));
+    assert.throws(() => readLock(r), /"demo"/, JSON.stringify(rec));
+  }
+  // An explicitly empty map is a record of a pack with no files, not a malformed one.
+  writeFileSync(join(r, 'templates.lock'), JSON.stringify({ lockfileVersion: 1, packs: { demo: { ...record, files: {} } } }));
+  assert.deepEqual(readLock(r).packs.demo.files, {});
+});
+
+test('install and remove refuse to run while another process holds the lock, and change nothing', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const before = lockText(r);
+  // The lock directory beside templates.lock is the repo's own convention: <file>.lock.
+  const held = tryAcquireDirLockSync(join(r, 'templates.lock.lock'), { staleMs: 60_000 });
+  assert.ok(held, 'the test takes the lock');
+  try {
+    const other = () => packDir(manifest({ id: 'other', name: 'career-ops-template-other', templates: [{ ...manifest().templates[0], id: 'plain2', files: { cv: 'templates/cv-template.plain2.html', cover: 'templates/cover-letter-template.plain2.html' } }] }),
+      { 'templates/cv-template.plain2.html': CV, 'templates/cover-letter-template.plain2.html': COVER });
+    const otherEntry = reg({ id: 'other', name: 'career-ops-template-other', repo: 'https://github.com/someone/career-ops-template-other' });
+    assert.throws(() => installPack(r, { entry: otherEntry, clone: cloner(other) }), /another templates\.mjs process/);
+    assert.throws(() => removePack(r, 'demo'), /another templates\.mjs process/);
+    assert.equal(existsSync(join(r, 'templates', 'other')), false);
+    assert.equal(existsSync(join(r, 'templates/demo/cv-template.plain.html')), true);
+    assert.equal(lockText(r), before);
+  } finally {
+    held.release();
+  }
+  assert.equal(removePack(r, 'demo').id, 'demo');
+  assert.equal(existsSync(join(r, 'templates.lock.lock')), false, 'the lock is released after a remove');
+});
+
+test('the lock is released when an install fails', () => {
+  const r = root();
+  assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir(manifest(), { 'templates/cv-template.plain.html': 'no placeholders' })) }), /failed validation/);
+  assert.equal(existsSync(join(r, 'templates.lock.lock')), false);
+  mkdirSync(join(r, 'templates', 'demo'));
+  assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()) }), /not installed by templates\.mjs/);
+  assert.equal(existsSync(join(r, 'templates.lock.lock')), false);
+  rmSync(join(r, 'templates', 'demo'), { recursive: true });
+  assert.equal(installPack(r, { entry: reg(), clone: cloner(() => packDir()) }).id, 'demo');
+  assert.equal(existsSync(join(r, 'templates.lock.lock')), false);
+});
+
+test('remove does not drop the lock entry of a file it could not inspect', (t) => {
+  if (noChmod()) return t.skip('chmod 000 does not block reads here');
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const dir = join(r, 'templates/demo');
+  // With search permission gone, lstat of a file inside fails with EACCES, not ENOENT:
+  // the file is there, it just cannot be looked at.
+  chmodSync(dir, 0o000);
+  try {
+    assert.throws(() => removePack(r, 'demo', { force: true }), /could not remove[\s\S]*cv-template\.plain\.html/);
+    assert.deepEqual(Object.keys(readLock(r).packs.demo.files).sort(), ['templates/demo/cover-letter-template.plain.html', 'templates/demo/cv-template.plain.html']);
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  assert.equal(existsSync(join(dir, 'cv-template.plain.html')), true);
+  assert.equal(removePack(r, 'demo', { force: true }).removed.length, 2);
+});
+
+test('a fresh install refuses a symlinked templates/ and writes nothing through it', (t) => {
+  const r = root(false);
+  const outside = mk('tpl-out-');
+  try { symlinkSync(outside, join(r, 'templates')); } catch (err) { if (skipNoSymlink(t, err)) return; }
+  assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()) }), /symlink/);
+  assert.deepEqual(readdirSync(outside), []);
+  assert.equal(existsSync(join(r, 'templates.lock')), false);
+});
+
+for (const live of [false, true]) {
+  test(`remove needs --force for a ${live ? 'live' : 'dangling'} symlink that replaced a pack file`, (t) => {
+    const r = root();
+    installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+    const locked = join(r, 'templates/demo/cv-template.plain.html');
+    const target = join(mk('tpl-out-'), 'elsewhere.html');
+    // A live link to identical content hashes the same as the pack file did,
+    // so only the link itself can show the file was replaced.
+    if (live) writeFileSync(target, CV);
+    rmSync(locked);
+    try { symlinkSync(target, locked); } catch (err) { if (skipNoSymlink(t, err)) return; }
+    assert.throws(() => removePack(r, 'demo'), /modified[\s\S]*cv-template\.plain\.html/);
+    assert.equal(lstatSync(locked).isSymbolicLink(), true, 'the link is still there');
+    assert.ok(readLock(r).packs.demo);
+    assert.equal(removePack(r, 'demo', { force: true }).id, 'demo');
+    assert.equal(existsSync(target), live, 'only the link was removed, never its target');
+  });
+}
+
+test('list flags a lock path outside the pack directory without reading it', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  writeFileSync(join(r, 'secret.txt'), 'private');
+  const rel = 'templates/demo/../../secret.txt';
+  const lock = readLock(r);
+  lock.packs.demo.files[rel] = 'sha256-' + createHash('sha256').update('private').digest('hex');
+  writeFileSync(join(r, 'templates.lock'), JSON.stringify(lock));
+  // The hash matches what is at that path, so reading it would report it unchanged.
+  const demo = installedPacks(r).find((p) => p.id === 'demo');
+  assert.ok(demo.modified.includes(rel), JSON.stringify(demo.modified));
+  assert.ok(!demo.modified.includes('templates/demo/cv-template.plain.html'), 'the pack\'s own files are still judged on their content');
+});
+
+test('list flags files reached through a symlinked pack directory without reading them', (t) => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const outside = mk('tpl-out-');
+  writeFileSync(join(outside, 'cv-template.plain.html'), CV);
+  writeFileSync(join(outside, 'cover-letter-template.plain.html'), COVER);
+  rmSync(join(r, 'templates/demo'), { recursive: true });
+  try { symlinkSync(outside, join(r, 'templates/demo')); } catch (err) { if (skipNoSymlink(t, err)) return; }
+  assert.deepEqual(installedPacks(r).find((p) => p.id === 'demo').modified.sort(), ['templates/demo/cover-letter-template.plain.html', 'templates/demo/cv-template.plain.html']);
 });
 
 // ---- the add command, through the CLI's own wiring ----
