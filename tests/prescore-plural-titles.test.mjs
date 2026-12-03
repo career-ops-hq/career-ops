@@ -68,6 +68,18 @@ test('a conjunction inside a bracketed modifier stays software', () => {
   assert.equal(scoreDomain('Software Engineer (Nurse and Engineer Scheduling)').score, 5);
 });
 
+test('an enumeration with engineers first stays non-software', () => {
+  assert.equal(scoreDomain('Engineers and HVAC Technician').score, 1);
+});
+
+test('an enumeration with qualified engineers stays non-software', () => {
+  assert.equal(scoreDomain('HVAC Technician and Electrical Engineers').score, 1);
+});
+
+test('a bracketed occupation cannot pair with a top-level conjunction', () => {
+  assert.equal(scoreDomain('(Plumber) and Engineers').score, 5);
+});
+
 // "Hiring Managers" heads a note about who is hiring, never the role itself:
 // title selection moves past it to the first real role heading.
 test('a hiring-managers heading is not selected as the title', () => {
