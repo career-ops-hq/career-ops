@@ -687,6 +687,13 @@ test('another employer\'s figure paired with its other outcome is an attribution
   assert.match(p[0].detail, /under Globex/);
 });
 
+test('a valid job after an incomplete job of the same name keeps its own bullets (#6792)', () => {
+  const cv = twoJobs('Built APIs in Python', 'Cut spend 30% across the cloud platform');
+  const variant = cv.replace('### Acme Corp -- Sydney', '### Acme Corp -- Sydney\n\n- Built APIs in Python\n\n### Acme Corp -- Sydney')
+    .replace('- Built APIs in Python\n\n### Globex', '- Cut spend 30% across the cloud platform\n\n### Globex');
+  assert.equal(attributionProblems(variant, cv).length, 1);
+});
+
 // Review round 3 (#6792): a figure's neighbours stop at a clause boundary, a
 // reversed pair must be the same outcome, and years and p95-style tokens count.
 const OTHER = 'Built APIs in Python';
