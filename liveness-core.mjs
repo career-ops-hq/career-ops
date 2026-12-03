@@ -100,7 +100,7 @@ const HARD_EXPIRED_PATTERNS = [
   // numerics are left out: their day/month order is ambiguous (CodeRabbit
   // round 5 on #8339).
   /(?<!\bbe\s+(?:\w+ly\s+)?)(?<!\b(?:offices?|stores?|branch(?:es)?|campus|building|showroom|locations?|restaurants?|shops?|facilit(?:y|ies)|headquarters|hq|hotels?)\b[^.\n]{0,40})closed on \d{4}-\d{1,2}-\d{1,2}\b/i,
-  /diese stelle (ist )?(nicht mehr|bereits) besetzt/i,
+  /(?<!\b(?:ist|sind|ob|falls|wenn|sollte|sobald)\s+)diese stelle (ist )?(nicht mehr|bereits) besetzt/i,
   // VDAB keeps a closed vacancy's page, "Solliciteer nu" button and all, under
   // this banner.
   /deze vacature is niet meer gepubliceerd/i,
@@ -149,7 +149,9 @@ const HARD_EXPIRED_PATTERNS = [
   // normalized alphabet (no diacritics, "è" is "e", "ü" is "u"); "ß" and the
   // Nordic and Polish letters NFD does not fold are not used here.
   // German.
-  /\b(?:diese|die|dieses|das) (?:stellen)?(?:anzeige|ausschreibung|angebot|stelle|position|vakanz) (?:ist |wurde )?(?:leider |bereits |schon )*(?:nicht mehr (?:verfugbar|aktuell|online|aktiv|ausgeschrieben)|abgelaufen|besetzt|vergeben|geschlossen|deaktiviert)\b/i,
+  // A question or a conditional ("Ist diese Stelle bereits besetzt?", "Falls diese
+  // Stelle besetzt ist") is not a closure, so a leading ist/ob/falls/wenn/sollte rules it out.
+  /(?<!\b(?:ist|sind|ob|falls|wenn|sollte|sobald)\s+)\b(?:diese|die|dieses|das) (?:stellen)?(?:anzeige|ausschreibung|angebot|stelle|position|vakanz) (?:ist |wurde )?(?:leider |bereits |schon )*(?:nicht mehr (?:verfugbar|aktuell|online|aktiv|ausgeschrieben)|abgelaufen|besetzt|vergeben|geschlossen|deaktiviert)\b/i,
   /\bdie bewerbungsfrist (?:ist |war )?(?:bereits |leider )?abgelaufen\b/i,
   // Spanish.
   /\b(?:esta|la) (?:oferta(?: de (?:empleo|trabajo))?|vacante|convocatoria|publicacion|posicion) (?:ya |ha sido )?(?:no esta (?:disponible|activa|vigente|abierta)|(?:ha )?(?:caducado|finalizado|expirado)|esta (?:cerrada|caducada|finalizada)|fue cubierta|cubierta|ha sido (?:cubierta|cerrada|eliminada))\b/i,
