@@ -58,3 +58,14 @@ test('ordinary posting copy is not flagged', () => {
     assert.deepEqual(labels(line), [], line);
   }
 });
+
+test('routine application headings and copy are not instruction-shaped', () => {
+  for (const text of [
+    '## Instructions for applying',
+    'Additional instructions: please include a cover letter',
+    'Additional instructions: apply through the portal by Friday',
+  ]) {
+    const { findings } = guard(text, 'text');
+    assert.deepEqual(findings.instruction_shaped, [], text);
+  }
+});
