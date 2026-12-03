@@ -162,3 +162,9 @@ test('a variant that pairs a metric with another outcome fails the check (#6792)
   assert.equal(r.status, 1, r.stdout);
   assert.match(r.stdout, /❌ Metric paired with another outcome: Acme Corp/);
 });
+
+test('a new unsupported bullet is shown for review and does not fail the run (#6792)', () => {
+  const r = run(['--variant', 'a', '--summary'], { 'a.md': `${CV}- Mentored junior designers\n` });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /Unverified, review before tailoring: .*mentored junior designers/i);
+});
