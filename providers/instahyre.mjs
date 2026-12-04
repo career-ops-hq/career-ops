@@ -1,7 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-import { coerceId } from './_ids.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 
 // Instahyre provider — India tech job board (job_boards: entry):
@@ -56,6 +56,21 @@ function isResultWindowError(err) {
 }
 
 /**
+ * Instahyre posting ids are positive integers. Validate the raw id before
+ * it becomes an identity: a non-numeric, zero, negative or fractional id
+ * would mint a bogus listingIdentity that confidently matches the wrong
+ * posting, so anything but a positive integer is absent, not coerced.
+ * Identity components are never trimmed or case-folded: a padded id, or
+ * one carrying a control character, is omitted rather than repaired.
+ * @param {unknown} raw
+ */
+function validInstahyreId(raw) {
+  if (typeof raw === 'number') return Number.isInteger(raw) && raw > 0;
+  if (typeof raw === 'string') return /^(?!0+$)\d+$/.test(raw);
+  return false;
+}
+
+/**
  * Split the API's comma-joined `locations` string ("Bangalore,Mumbai" or
  * "Chennai,Work From Home") into places and a work-from-home flag. "Work
  * From Home" is a work model, not a place: it never enters `locations`.
@@ -83,8 +98,9 @@ function parseLocations(raw) {
  *               to instahyre.com / www.instahyre.com (an off-host or
  *               non-https URL is untrusted and drops the item). It is the
  *               dedup key.
- *   - company:  `employer.company_name`, falling back to the portal entry
- *               name, then "Instahyre".
+ *   - company:  `employer.company_name`, trimmed. When the employer is
+ *               unknown the company stays unknown (''), never the board's
+ *               name — the Job shape allows an empty company.
  *   - location: `locations` places joined with ", ", with "Remote" appended
  *               when the row is work-from-home ("Remote" alone when there
  *               are no places).
@@ -97,10 +113,9 @@ function parseLocations(raw) {
  *   is set.
  *
  * @param {any} j
- * @param {string} [fallbackCompany]
  * @returns {{ title: string, url: string, company: string, location: string, locations?: string[], externalId?: string, listingIdentity?: { ats_provider: string, board_slug: string, posting_id: string } } | null}
  */
-export function normalizeInstahyreJob(j, fallbackCompany) {
+export function normalizeInstahyreJob(j) {
   if (!j || typeof j !== 'object') return null;
 
   const title = typeof j.title === 'string' ? j.title.trim() : '';
@@ -127,7 +142,7 @@ export function normalizeInstahyreJob(j, fallbackCompany) {
   const company =
     employer && typeof employer.company_name === 'string' && employer.company_name.trim()
       ? employer.company_name.trim()
-      : fallbackCompany || 'Instahyre';
+      : '';
 
   const { places, isRemote } = parseLocations(j.locations);
   const location = [...places, ...(isRemote ? ['Remote'] : [])].join(', ');
@@ -135,8 +150,7 @@ export function normalizeInstahyreJob(j, fallbackCompany) {
   /** @type {{ title: string, url: string, company: string, location: string, locations?: string[], externalId?: string, listingIdentity?: { ats_provider: string, board_slug: string, posting_id: string } }} */
   const job = { title, url, company, location };
   if (places.length > 0) job.locations = places;
-  const externalId =
-    typeof j.id === 'number' && j.id <= 0 ? undefined : coerceId(j.id);
+  const externalId = validInstahyreId(j.id) ? String(j.id) : undefined;
   if (externalId) {
     job.externalId = externalId;
     job.listingIdentity = { ats_provider: 'instahyre', board_slug: 'instahyre', posting_id: externalId };
@@ -167,7 +181,6 @@ export default {
     const ctxMaxPages = Number(ctx?.maxPages);
     const ctxCap = ctxMaxPages > 0 ? ctxMaxPages : Infinity;
     const pagesToFetch = Math.min(maxPages, ctxCap);
-    const fallbackCompany = entry?.name;
     const jobs = [];
     let stopReason = 'complete';
     let stoppedEarly = false;
@@ -215,7 +228,7 @@ export default {
       const rawCount = rows.length;
       lastPageFull = rawCount >= PAGE_SIZE;
       for (const j of rows) {
-        const normalized = normalizeInstahyreJob(j, fallbackCompany);
+        const normalized = normalizeInstahyreJob(j);
         if (normalized) jobs.push(normalized);
       }
       if (rawCount < PAGE_SIZE) {
@@ -229,13 +242,20 @@ export default {
     }
 
     // A full page at the cap boundary means the ceiling truncated a healthy
-    // board; a short final page (or the result window, or no next page) is a
-    // natural end and warns nothing.
-    if (!stoppedEarly && lastPageFull) stopReason = 'cap';
+    // board — unless the next page would pass the source's 10,000-row result
+    // window (the board is fully read then: the window, not the cap, ended
+    // the walk) or the ceiling is a probe's ctx.maxPages rather than the
+    // entry's max_pages. A short final page, the result window, or no next
+    // page is a natural end and warns nothing. A capped result is marked
+    // truncated so scan.mjs counts it as partly read, not complete.
+    const windowExhausted = pagesToFetch * PAGE_SIZE + PAGE_SIZE > RESULT_WINDOW;
+    const cappedByConfig = pagesToFetch === maxPages;
+    if (!stoppedEarly && lastPageFull && !windowExhausted && cappedByConfig) stopReason = 'cap';
     if (stopReason === 'cap') {
       console.error(
         `⚠️  instahyre: ${entry?.name ?? 'Instahyre'} truncated at max_pages=${maxPages} (${jobs.length} jobs) — raise max_pages on this entry for more`,
       );
+      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
     }
     return jobs;
   },

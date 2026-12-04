@@ -83,13 +83,13 @@ try {
     fail(`normalizeInstahyreJob WFH rows = ${JSON.stringify({ wfh, wfhOnly })}`);
   }
 
-  // company fallbacks: entry name, then "Instahyre".
-  const coFromEntry = normalizeInstahyreJob({ id: 3, title: 'T', public_url: 'https://www.instahyre.com/job-3-t/', employer: { company_name: '' } }, 'Entry Name');
-  const coDefault = normalizeInstahyreJob({ id: 4, title: 'T', public_url: 'https://www.instahyre.com/job-4-t/' });
-  if (coFromEntry?.company === 'Entry Name' && coDefault?.company === 'Instahyre') {
-    pass('normalizeInstahyreJob falls back company → entry name → "Instahyre"');
+  // company: an unknown employer stays unknown (''), never the board's name.
+  const coBlank = normalizeInstahyreJob({ id: 3, title: 'T', public_url: 'https://www.instahyre.com/job-3-t/', employer: { company_name: '' } });
+  const coMissing = normalizeInstahyreJob({ id: 4, title: 'T', public_url: 'https://www.instahyre.com/job-4-t/' });
+  if (coBlank?.company === '' && coMissing?.company === '') {
+    pass('normalizeInstahyreJob leaves company unknown ("") when the employer is blank / missing');
   } else {
-    fail(`normalizeInstahyreJob company fallbacks = ${JSON.stringify({ a: coFromEntry?.company, b: coDefault?.company })}`);
+    fail(`normalizeInstahyreJob unknown company = ${JSON.stringify({ a: coBlank?.company, b: coMissing?.company })}`);
   }
 
   // drops: empty title, missing url, non-https url, relative url, off-host url, non-object.
@@ -104,16 +104,28 @@ try {
   if (drops.every((r) => r === null)) pass('normalizeInstahyreJob drops empty-title / no-url / non-https / relative / off-host / non-object');
   else fail(`normalizeInstahyreJob drops = ${JSON.stringify(drops)}`);
 
-  // externalId / listingIdentity omitted when the id is missing, blank, or non-positive.
+  // externalId / listingIdentity omitted when the id is missing, blank,
+  // zero, negative, fractional, non-numeric, padded, or control-bearing —
+  // only a positive integer becomes an identity. A numeric string id is
+  // accepted exactly as-is.
   const noId = normalizeInstahyreJob({ title: 'T', public_url: 'https://www.instahyre.com/job-10-t/' });
   const zeroId = normalizeInstahyreJob({ id: 0, title: 'T', public_url: 'https://www.instahyre.com/job-11-t/' });
   const blankId = normalizeInstahyreJob({ id: '   ', title: 'T', public_url: 'https://www.instahyre.com/job-12-t/' });
-  if (noId && !('externalId' in noId) && !('listingIdentity' in noId)
-      && zeroId && !('externalId' in zeroId) && !('listingIdentity' in zeroId)
-      && blankId && !('externalId' in blankId) && !('listingIdentity' in blankId)) {
-    pass('normalizeInstahyreJob omits externalId + listingIdentity when the id is absent / zero / blank');
+  const negId = normalizeInstahyreJob({ id: -5, title: 'T', public_url: 'https://www.instahyre.com/job-13-t/' });
+  const floatId = normalizeInstahyreJob({ id: 1.5, title: 'T', public_url: 'https://www.instahyre.com/job-14-t/' });
+  const alphaId = normalizeInstahyreJob({ id: '12a', title: 'T', public_url: 'https://www.instahyre.com/job-15-t/' });
+  const zeroStrId = normalizeInstahyreJob({ id: '0', title: 'T', public_url: 'https://www.instahyre.com/job-16-t/' });
+  const objId = normalizeInstahyreJob({ id: { v: 1 }, title: 'T', public_url: 'https://www.instahyre.com/job-17-t/' });
+  const paddedId = normalizeInstahyreJob({ id: ' 509281 ', title: 'T', public_url: 'https://www.instahyre.com/job-19-t/' });
+  const controlId = normalizeInstahyreJob({ id: '509281\n', title: 'T', public_url: 'https://www.instahyre.com/job-20-t/' });
+  const strId = normalizeInstahyreJob({ id: '509281', title: 'T', public_url: 'https://www.instahyre.com/job-18-t/' });
+  const badIds = [noId, zeroId, blankId, negId, floatId, alphaId, zeroStrId, objId, paddedId, controlId];
+  if (badIds.every((r) => r && !('externalId' in r) && !('listingIdentity' in r))
+      && strId?.externalId === '509281'
+      && JSON.stringify(strId?.listingIdentity) === JSON.stringify({ ats_provider: 'instahyre', board_slug: 'instahyre', posting_id: '509281' })) {
+    pass('normalizeInstahyreJob omits externalId + listingIdentity when the id is absent / zero / blank / negative / fractional / non-numeric / padded / control-bearing, and accepts a numeric-string id');
   } else {
-    fail(`normalizeInstahyreJob id presence = ${JSON.stringify({ noId, zeroId, blankId })}`);
+    fail(`normalizeInstahyreJob id presence = ${JSON.stringify({ badIds, strId })}`);
   }
 
   // --- fetch() ---
@@ -164,8 +176,9 @@ try {
   const capRequested = [];
   const origErr = console.error;
   console.error = () => {};
+  let capped;
   try {
-    await instahyre.fetch(
+    capped = await instahyre.fetch(
       { name: 'Instahyre', max_pages: 1 },
       ctxWith(async (url) => { capRequested.push(url); return page(Array.from({ length: 35 }, (_, i) => mk(i)), '/api/v1/job_search?limit=35&offset=35'); }),
     );
@@ -177,15 +190,23 @@ try {
   } else {
     fail(`instahyre.fetch() max_pages:1 requested ${JSON.stringify(capRequested)}`);
   }
+  if (capped?.truncated?.reason === 'page-cap' && capped.truncated.fetched === 35) {
+    pass('instahyre.fetch() marks a capped result truncated { reason: "page-cap", fetched: 35 }');
+  } else {
+    fail(`instahyre.fetch() capped truncated = ${JSON.stringify(capped?.truncated)}`);
+  }
 
-  // ctx.maxPages: 1 (verify-portals probe) → exactly one list request.
+  // ctx.maxPages: 1 (verify-portals probe) → exactly one list request, and
+  // the probe ceiling is not the entry's cap, so no truncated marker.
   const probeRequested = [];
-  await instahyre.fetch(
+  const probed = await instahyre.fetch(
     { name: 'Instahyre' },
     ctxWith(async (url) => { probeRequested.push(url); return page(Array.from({ length: 35 }, (_, i) => mk(i)), '/api/v1/job_search?limit=35&offset=35'); }, { maxPages: 1 }),
   );
   if (probeRequested.length === 1) pass('instahyre.fetch() issues exactly one list request under ctx.maxPages: 1 (probe)');
   else fail(`instahyre.fetch() probe requested ${JSON.stringify(probeRequested)}`);
+  if (!('truncated' in probed)) pass('instahyre.fetch() does not mark a probe-capped result truncated');
+  else fail(`instahyre.fetch() probe truncated = ${JSON.stringify(probed.truncated)}`);
 
   // Empty board: a present-and-empty objects array → [].
   const empty = await instahyre.fetch({ name: 'Instahyre' }, ctxWith(async () => page([], null)));
@@ -229,6 +250,25 @@ try {
       pass('instahyre.fetch() treats the result-window 400 as a natural stop (keeps page 1, no cap warning)');
     } else {
       fail(`instahyre.fetch() result-window: jobs=${windowed.length} errors=${JSON.stringify(windowErrors)}`);
+    }
+  } finally {
+    console.error = origError;
+  }
+
+  // Reading the whole 10,000-row window via max_pages: 285 is a natural
+  // end, not a cap: the next page would pass the window, so there is
+  // nothing left to fetch — no "raise max_pages" warning, no truncated mark.
+  const windowEndErrors = [];
+  console.error = (...args) => { windowEndErrors.push(args.join(' ')); };
+  try {
+    const windowEnd = await instahyre.fetch(
+      { name: 'Instahyre', max_pages: 285 },
+      ctxWith(async () => page(Array.from({ length: 35 }, (_, i) => mk(i)), '/api/v1/job_search?limit=35&offset=35')),
+    );
+    if (windowEnd.length === 285 * 35 && !('truncated' in windowEnd) && !windowEndErrors.some((m) => m.includes('raise max_pages'))) {
+      pass('instahyre.fetch() treats the 285-page result window as a natural end (no cap warning, no truncated marker)');
+    } else {
+      fail(`instahyre.fetch() window end: jobs=${windowEnd.length} truncated=${JSON.stringify(windowEnd.truncated)} errors=${JSON.stringify(windowEndErrors)}`);
     }
   } finally {
     console.error = origError;
