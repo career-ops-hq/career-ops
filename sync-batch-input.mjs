@@ -472,6 +472,9 @@ if (isMainModule(import.meta.url)) {
       startId = Math.max(startId, maxTsvId(stateText) + 1);
     }
 
+    // Under --prune the rows to add come from the same locked read as the keep
+    // set, so a URL that left Pending during the lock wait is neither kept nor queued.
+    let queueable = pending;
     if (PRUNE && existsSync(INPUT_FILE)) {
       // Read under the lock: a sync that held it first may have appended a row
       // for a URL that became Pending after the unlocked read above.
@@ -481,6 +484,7 @@ if (isMainModule(import.meta.url)) {
         process.exit(1);
       }
       const keep = new Set(parsePending(lockedText, { includeUnsafe: true }).map((e) => e.url));
+      queueable = dropAggregatorDuplicates(parsePending(lockedText));
       const pruned = pruneBatchInput(readFileSync(INPUT_FILE, 'utf-8'), keep);
       if (pruned.dropped > 0) {
         console.log(`✂️  ${DRY_RUN ? 'Would prune' : 'Pruned'} ${pruned.dropped} row${pruned.dropped === 1 ? '' : 's'} no longer Pending from batch-input.tsv (${pruned.kept} kept)`);
@@ -488,24 +492,24 @@ if (isMainModule(import.meta.url)) {
       }
     }
 
-    const newRows = planBatchRows(pending, existingUrls, startId);
+    const newRows = planBatchRows(queueable, existingUrls, startId);
     if (newRows.length === 0) {
       droppedNotice();
       if (ONLY_URL) {
         console.log(`${ONLY_URL} is already in batch-input.tsv or batch-state.tsv — nothing to queue.`);
         process.exit(URL_EXIT.ALREADY_QUEUED);
       }
-      if (pending.length === 0) {
+      if (queueable.length === 0) {
         console.log('No pending entries — nothing to add.');
         process.exit(0);
       }
-      console.log(`All ${pending.length} pending entries already in batch-input.tsv or batch-state.tsv — nothing to sync.`);
+      console.log(`All ${queueable.length} pending entries already in batch-input.tsv or batch-state.tsv — nothing to sync.`);
       process.exit(0);
     }
 
     console.log('=== Sync pipeline.md -> batch-input.tsv ===');
-    console.log(ONLY_URL ? `📋 Pipeline pending: ${allPending.length} entries, 1 selected with --url` : `📋 Pipeline pending: ${pending.length} entries`);
-    console.log(`⏭️  Already queued/processed: ${pending.length - newRows.length}`);
+    console.log(ONLY_URL ? `📋 Pipeline pending: ${allPending.length} entries, 1 selected with --url` : `📋 Pipeline pending: ${queueable.length} entries`);
+    console.log(`⏭️  Already queued/processed: ${queueable.length - newRows.length}`);
     droppedNotice();
     console.log(`➕ New entries to add: ${newRows.length}`);
     for (const e of newRows) {
