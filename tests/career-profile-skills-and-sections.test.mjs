@@ -92,6 +92,11 @@ test('problem 4: bold markers inside a labelled skill value are removed', () => 
 });
 
 test('problem 4: a proficiency-labelled skill keeps its name', () => {
-  const profile = importAll('## Skills\n\n- **C++**: expert\n- **Go:** advanced, 3 years\n- **Tools**: Docker, Git\n');
-  assert.deepEqual(texts(profile.skills), ['C++ (expert)', 'Go (advanced, 3 years)', 'Docker', 'Git']);
+  const profile = importAll('## Skills\n\n- **C++**: expert\n- **Go:** advanced, 3 years\n- **Rust**: intermediate, 2 yrs experience\n- **Tools**: Docker, Git\n');
+  assert.deepEqual(texts(profile.skills), ['C++ (expert)', 'Go (advanced, 3 years)', 'Rust (intermediate, 2 yrs experience)', 'Docker', 'Git']);
+});
+
+test('problem 4: a category label over skills splits even when one is a level word', () => {
+  const profile = importAll('## Skills\n\n- **Languages:** BASIC, Python\n- **Tools:** Strong, Docker\n- **Languages**: Expert\n- **Go**: advanced, Python\n');
+  assert.deepEqual(texts(profile.skills), ['BASIC', 'Python', 'Strong', 'Docker', 'Expert', 'advanced']);
 });
