@@ -147,6 +147,41 @@ test('an empty --date= is refused, not replaced by the row date', () => {
   }
 });
 
+test('two roles at one company on one day get two files, and attaching again still refuses', () => {
+  const fx = makeRoot();
+  try {
+    writeFileSync(join(fx.root, 'data', 'applications.md'), TRACKER.replace(
+      '| imported |\n',
+      '| imported |\n| 3 | 2026-05-12 | Larkspur Analytics | Data Engineer | N/A | Applied | ❌ | — | imported |\n',
+    ));
+    const second = join(fx.root, 'second-cv.pdf');
+    writeFileSync(second, '%PDF-1.4\n% another fictional test file\n');
+    assert.equal(run(fx.root, ['2', fx.pdf]).status, 0);
+    const res = run(fx.root, ['3', second]);
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(readdirSync(join(fx.root, 'output')).sort(), [
+      'larkspur-analytics-cv-jane-doe-2026-05-12.pdf',
+      'larkspur-analytics-data-engineer-cv-jane-doe-2026-05-12.pdf',
+    ]);
+    const map = parsePdfIndex(index(fx.root));
+    assert.equal(map.get('tracker:2'), 'output/larkspur-analytics-cv-jane-doe-2026-05-12.pdf');
+    assert.equal(map.get('tracker:3'), 'output/larkspur-analytics-data-engineer-cv-jane-doe-2026-05-12.pdf');
+    assert.equal(readFileSync(join(fx.root, 'output', 'larkspur-analytics-data-engineer-cv-jane-doe-2026-05-12.pdf'), 'utf-8'),
+      readFileSync(second, 'utf-8'));
+
+    const again = run(fx.root, ['2', fx.pdf]);
+    assert.equal(again.status, 1);
+    assert.match(again.stderr, /already exists/);
+    assert.doesNotMatch(again.stderr, /--date/);
+    const third = run(fx.root, ['3', second]);
+    assert.equal(third.status, 1);
+    assert.match(third.stderr, /already exists/);
+    assert.equal(readdirSync(join(fx.root, 'output')).length, 2);
+  } finally {
+    fx.cleanup();
+  }
+});
+
 test('--dry-run writes nothing', () => {
   const fx = makeRoot();
   try {

@@ -179,7 +179,22 @@ const TITLE_ALIASES = Object.freeze([
   ['full stack', 'fullstack'],
   ['dev ops', 'devops'],
   ['swe', 'software engineer'],
+  // Abbreviated level and role words. Without these "Sr. Software Engineer"
+  // does not match a target of "Senior Software Engineer", and "sr", "jr" and
+  // "mgr" count as shared content tokens between unrelated titles.
+  ['sr', 'senior'],
+  ['snr', 'senior'],
+  ['jr', 'junior'],
+  ['jnr', 'junior'],
+  ['mgr', 'manager'],
+  ['eng', 'engineer'],
+  ['full time', 'fulltime'],
+  ['part time', 'parttime'],
 ]);
+
+// Level markers ("Engineer II", "Analyst III") say how senior a role is, not
+// what it is. Two unrelated titles that both end in "II" share no occupation.
+const LEVEL_NUMERALS = new Set(['ii', 'iii']);
 
 /**
  * Function words that survive `ROLE_STOPWORDS` because they are not job
@@ -238,7 +253,10 @@ export function normalizeRoleTitle(title) {
 
   const tokens = text
     .split(' ')
-    .filter((w) => w.length >= 2 && !ROLE_STOPWORDS.has(w) && !FUNCTION_WORDS.has(w));
+    .filter((w) => w.length >= 2 && !ROLE_STOPWORDS.has(w) && !FUNCTION_WORDS.has(w) && !LEVEL_NUMERALS.has(w));
+  // A trailing "iv" is a level numeral ("Engineer IV", like II and III), not
+  // content; a leading one is the word itself ("IV Nurse").
+  if (tokens.length > 1 && tokens[tokens.length - 1] === 'iv') tokens.pop();
 
   return { text: ` ${text} `, tokens };
 }
@@ -549,9 +567,33 @@ function detectTitleWithConfidence(jdText, explicit = null, company = null) {
  */
 function titlesOverlapAsPhrase(jd, target) {
   if (!jd.text || !target.text) return false;
-  if (jd.text === target.text) return true;
-  if (jd.text.includes(target.text)) return true;
-  return target.text.includes(jd.text) && jd.tokens.length >= 2;
+  // "SRE" abbreviates the discipline, not only the engineer role: a trailing
+  // "sre engineer" and a bare "sre" are the same title ending, while "SRE
+  // Manager" and "Director of SRE" keep their own words. Folding at compare
+  // time, not in normalizeRoleTitle, keeps the "sre" + "engineer" token
+  // contract of the spelled-out title.
+  // Level numerals are seniority, not the role ("Site Reliability Engineer
+  // II" is the same title as "Site Reliability Engineer"): tokens already
+  // drop them, and the phrase must too, or the ending fold cannot see the
+  // real title ending.
+  const canon = (t) => ` ${t.trim().replace(/ (?:ii|iii|iv)$/, '')} `.replace(/ sre engineer $/, ' sre ');
+  const jdText = canon(jd.text);
+  const targetText = canon(target.text);
+  if (jdText === targetText) return true;
+  // A folded bare "sre" is a title ENDING: it matches inside the other title
+  // only at the end, so "Senior SRE" matches "Site Reliability Engineer" while
+  // "SRE Manager" keeps its own role and does not.
+  // Leadership titles that merely END in the discipline ("Director of SRE")
+  // are not the engineer role: they stay at the token tier, like "SRE Manager".
+  const SRE_LEADERSHIP_RE = /\b(?:director|manager|head|vp|chief)\b/;
+  const contained = (outer, inner) => {
+    if (inner !== ' sre ') return outer.includes(inner);
+    return outer.endsWith(inner) && !SRE_LEADERSHIP_RE.test(outer.slice(0, -inner.length));
+  };
+  if (contained(jdText, targetText)) return true;
+  // A canonical bare "sre" (either spelling) is specific enough on its own:
+  // the two-token guard exists for generic one-word titles, not for it.
+  return contained(targetText, jdText) && (jd.tokens.length >= 2 || jdText === ' sre ');
 }
 
 /**
@@ -570,7 +612,7 @@ function titlesOverlapAsPhrase(jd, target) {
  * "software engineer" without creating overlap.
  */
 export const GENERIC_TITLE_NOUNS = new Set(
-  [...BASELINE_TOKENS].filter((t) => !['backend', 'frontend', 'platform', 'product'].includes(t)),
+  [...BASELINE_TOKENS].filter((t) => !['backend', 'frontend', 'platform', 'product', 'full', 'stack', 'fullstack'].includes(t)),
 );
 
 /**
