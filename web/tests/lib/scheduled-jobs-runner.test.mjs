@@ -31,6 +31,7 @@ import {
   writeJobPortals,
   SCAN_TIMEOUT_MS,
   scanTimeoutMs,
+  touchTick,
 } from "../../scripts/scheduled-jobs-runner.mjs";
 import { assertScheduledJobBody } from "../../src/lib/scheduled-job-input.mjs";
 import { scanFailureMessage, stderrCause } from "../../src/lib/scheduled-scan-error.mjs";
@@ -1064,5 +1065,25 @@ test("writeJobPortals keeps the overlay owner-only", { skip: process.platform ==
     assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the runner stamps its tick on every scheduled start", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-tick-"));
+  const storePath = path.join(temp, "data", "scheduled-jobs.json");
+  const runner = path.join(WEB_ROOT, "scripts", "scheduled-jobs-runner.mjs");
+  const env = { ...process.env, CAREER_OPS_ROOT: temp, CAREER_OPS_SCHEDULED_JOBS_PATH: storePath };
+  delete env.CAREER_OPS_DATA_DIR;
+  try {
+    const earlier = new Date("2026-01-01T00:00:00.000Z");
+    touchTick(storePath, earlier);
+    assert.equal(fs.statSync(`${storePath}.tick`).mtimeMs, earlier.getTime());
+
+    const idle = spawnSync(process.execPath, [runner], { cwd: WEB_ROOT, env, encoding: "utf8", timeout: 60_000 });
+    assert.equal(idle.status, 0, idle.stderr);
+    assert.deepEqual(JSON.parse(idle.stdout), { status: "idle" });
+    assert.ok(fs.statSync(`${storePath}.tick`).mtimeMs > earlier.getTime());
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
   }
 });

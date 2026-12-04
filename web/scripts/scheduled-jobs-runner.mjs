@@ -452,11 +452,28 @@ function requestedJobId(args) {
   return index >= 0 ? args[index + 1] || null : null;
 }
 
+/**
+ * Stamp `<store>.tick`, the last-check time the Scheduled scans page shows.
+ * The install scripts' cron and launchd lines touch it too; a scheduler that
+ * calls the runner directly gets it from here.
+ */
+export function touchTick(storePath, now = new Date()) {
+  const tick = `${storePath}.tick`;
+  try {
+    fs.mkdirSync(path.dirname(tick), { recursive: true });
+    fs.closeSync(fs.openSync(tick, "a"));
+    fs.utimesSync(tick, now, now);
+  } catch (error) {
+    process.stderr.write(`scheduler tick: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+}
+
 async function main() {
   const root = getCareerOpsRoot();
   const manualJobId = requestedJobId(process.argv.slice(2));
   const storePath = scheduledStorePath(root);
   const runnerResource = runnerResourcePath(storePath);
+  if (!manualJobId) touchTick(storePath);
 
   return withResourceLock(
     runnerResource,

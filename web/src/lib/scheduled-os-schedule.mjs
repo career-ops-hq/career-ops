@@ -35,3 +35,23 @@ export function osScheduleStatus({ platform, crontabText, launchctlExitCode, tic
   if (!parsed.enabled) return { exists: true, enabled: false, status: "Disabled", nextRun: null, lastRun };
   return { exists: true, enabled: true, status: "Ready", nextRun: nextQuarterHour(now), lastRun };
 }
+
+// The runner stamps the tick file on every start, so a tick older than two
+// missed 15-minute checks means the outside scheduler stopped calling it.
+export const EXTERNAL_TICK_FRESH_MS = 35 * 60_000;
+
+/**
+ * Status when CAREER_OPS_SCHEDULER=external: a systemd timer, a container
+ * sidecar or another host runs the runner, so there is no crontab or launchd
+ * job to read. The runner's own tick is the evidence that it is being called.
+ */
+export function externalScheduleStatus({ tickMtimeMs, now }) {
+  const lastRun = typeof tickMtimeMs === "number" ? new Date(tickMtimeMs).toISOString() : null;
+  const fresh = typeof tickMtimeMs === "number" && now.getTime() - tickMtimeMs <= EXTERNAL_TICK_FRESH_MS;
+  if (!fresh) return { exists: true, enabled: false, status: "No recent check", nextRun: null, lastRun };
+  return { exists: true, enabled: true, status: "Ready", nextRun: nextQuarterHour(now), lastRun };
+}
+
+export function schedulerIsExternal(env = process.env) {
+  return String(env.CAREER_OPS_SCHEDULER || "").trim().toLowerCase() === "external";
+}
