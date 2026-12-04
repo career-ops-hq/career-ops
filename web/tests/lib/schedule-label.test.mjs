@@ -6,6 +6,7 @@ import {
   scanEngineDetail,
   scanEngineLabel,
   scheduleCadenceLabel,
+  scheduleWeekdaysLabel,
 } from "../../src/lib/schedule-label.mjs";
 
 test("one day is Daily, two days stay counted, and seven days are Weekly", () => {
@@ -43,4 +44,12 @@ test("scheduled-scan copy talks about checking job boards", () => {
   assert.equal(/zero-token/i.test(copy), false);
   assert.equal(/\bATS\b/.test(copy), false);
   assert.equal(copy.includes("Every 1 days"), false);
+});
+
+test("weekday labels name the common sets and list the rest", () => {
+  assert.equal(scheduleWeekdaysLabel(undefined), "");
+  assert.equal(scheduleWeekdaysLabel([]), "");
+  assert.equal(scheduleWeekdaysLabel([5, 4, 3, 2, 1]), "Mon-Fri");
+  assert.equal(scheduleWeekdaysLabel([6, 0]), "Weekends");
+  assert.equal(scheduleWeekdaysLabel([1, 3, 5]), "Mon, Wed, Fri");
 });

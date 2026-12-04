@@ -59,12 +59,59 @@ function nextDailyRun(first, every, timezone, nowMs) {
   }
 }
 
-export function nextScheduledRun(startAt, every, unit, nowMs = Date.now(), timezone = "UTC") {
-  const first = Date.parse(startAt);
-  const interval = intervalMs(every, unit);
-  if (!Number.isFinite(first) || !interval) return null;
+function nextRunAnyDay(first, every, unit, interval, nowMs, timezone) {
   if (unit === "days") return nextDailyRun(first, every, timezone, nowMs);
   if (first > nowMs) return new Date(first).toISOString();
   const steps = Math.floor((nowMs - first) / interval) + 1;
   return new Date(first + steps * interval).toISOString();
+}
+
+const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/** Day of the week (0 = Sunday) of an instant, on the job's local calendar. */
+export function localWeekday(epochMs, timezone = "UTC") {
+  const name = new Intl.DateTimeFormat("en-US", { timeZone: timezone, weekday: "short" }).format(new Date(epochMs));
+  return WEEKDAY_NAMES.indexOf(name);
+}
+
+/**
+ * The weekday list a job stores: sorted, unique days 0-6. An empty list or all
+ * seven days means every day, stored as undefined.
+ * @returns {number[] | undefined}
+ */
+export function cleanWeekdays(value) {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) throw new Error("Invalid weekdays.");
+  const days = [...new Set(value.map(Number))].sort((a, b) => a - b);
+  if (days.some((day) => !Number.isInteger(day) || day < 0 || day > 6)) throw new Error("Invalid weekdays.");
+  return days.length && days.length < 7 ? days : undefined;
+}
+
+export function onAllowedWeekday(epochMs, timezone, weekdays) {
+  if (!Array.isArray(weekdays) || !weekdays.length) return true;
+  return weekdays.includes(localWeekday(epochMs, timezone));
+}
+
+// A 15-minute cadence crosses a weekend in under 300 steps.
+const MAX_SKIPPED_RUNS = 1_000;
+
+/**
+ * @param {string} startAt
+ * @param {number} every
+ * @param {string} unit
+ * @param {number} [nowMs]
+ * @param {string} [timezone]
+ * @param {number[]} [weekdays] days the job may run, 0 = Sunday; absent = every day
+ * @returns {string | null}
+ */
+export function nextScheduledRun(startAt, every, unit, nowMs = Date.now(), timezone = "UTC", weekdays = undefined) {
+  const first = Date.parse(startAt);
+  const interval = intervalMs(every, unit);
+  if (!Number.isFinite(first) || !interval) return null;
+  let next = nextRunAnyDay(first, every, unit, interval, nowMs, timezone);
+  for (let skipped = 0; next && !onAllowedWeekday(Date.parse(next), timezone, weekdays); skipped += 1) {
+    if (skipped >= MAX_SKIPPED_RUNS) return null;
+    next = nextRunAnyDay(first, every, unit, interval, Date.parse(next), timezone);
+  }
+  return next;
 }

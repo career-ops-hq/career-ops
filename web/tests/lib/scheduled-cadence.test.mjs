@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { nextScheduledRun } from "../../src/lib/scheduled-cadence.mjs";
+import { cleanWeekdays, localWeekday, nextScheduledRun } from "../../src/lib/scheduled-cadence.mjs";
 
 test("a daily schedule keeps the saved first run during a repeated local hour", () => {
   const timezone = "America/New_York";
@@ -37,4 +37,40 @@ test("an ambiguous daily recurrence uses the first occurrence", () => {
     "2026-10-25T00:30:00.000Z");
   assert.equal(nextScheduledRun(start, 1, "days", Date.parse("2026-10-25T00:30Z"), timezone),
     "2026-10-26T01:30:00.000Z");
+});
+
+const WEEKDAYS = [1, 2, 3, 4, 5];
+
+test("a weekday schedule skips the weekend on the job's own calendar", () => {
+  const zone = "America/Chicago";
+  // Friday 2026-12-04 06:00 CST.
+  const startAt = "2026-12-04T12:00:00.000Z";
+  assert.equal(nextScheduledRun(startAt, 1, "days", Date.parse(startAt), zone, WEEKDAYS), "2026-12-07T12:00:00.000Z");
+  assert.equal(nextScheduledRun(startAt, 1, "days", Date.parse(startAt), zone), "2026-12-05T12:00:00.000Z");
+  // 18:00 CST Friday is already Saturday in UTC; the local day decides.
+  const evening = "2026-12-05T00:00:00.000Z";
+  assert.equal(localWeekday(Date.parse(evening), zone), 5);
+  assert.equal(nextScheduledRun(evening, 1, "days", Date.parse(evening) - 1, zone, WEEKDAYS), evening);
+  assert.equal(nextScheduledRun(evening, 1, "days", Date.parse(evening), zone, WEEKDAYS), "2026-12-08T00:00:00.000Z");
+});
+
+test("an hourly weekday schedule resumes at the first allowed hour", () => {
+  const startAt = "2026-12-04T00:00:00.000Z";
+  assert.equal(nextScheduledRun(startAt, 12, "hours", Date.parse("2026-12-05T01:00:00Z"), "UTC", WEEKDAYS), "2026-12-07T00:00:00.000Z");
+  assert.equal(nextScheduledRun(startAt, 15, "minutes", Date.parse("2026-12-05T01:00:00Z"), "UTC", [1]), "2026-12-07T00:00:00.000Z");
+});
+
+test("a weekday schedule keeps local wall time across a DST change", () => {
+  // Friday 2026-10-30 06:00 CDT; the clocks fall back on Sunday 2026-11-01.
+  const startAt = "2026-10-30T11:00:00.000Z";
+  assert.equal(nextScheduledRun(startAt, 1, "days", Date.parse(startAt), "America/Chicago", WEEKDAYS), "2026-11-02T12:00:00.000Z");
+});
+
+test("stored weekdays are sorted unique days, and every day is stored as none", () => {
+  assert.deepEqual(cleanWeekdays([5, 1, 1, "3"]), [1, 3, 5]);
+  assert.equal(cleanWeekdays([]), undefined);
+  assert.equal(cleanWeekdays([0, 1, 2, 3, 4, 5, 6]), undefined);
+  assert.equal(cleanWeekdays(undefined), undefined);
+  assert.throws(() => cleanWeekdays([7]), /Invalid weekdays/);
+  assert.throws(() => cleanWeekdays("1,2"), /Invalid weekdays/);
 });

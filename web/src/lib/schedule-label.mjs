@@ -46,3 +46,17 @@ export function scheduleCadenceLabel(every, unit) {
   if (name === "week") return count === 1 ? "Weekly" : `Every ${count} weeks`;
   return `Every ${count} ${name}${count === 1 ? "" : "s"}`;
 }
+
+const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/**
+ * @param {number[] | undefined} weekdays 0 = Sunday; absent or empty = every day
+ * @returns {string} "" for every day
+ */
+export function scheduleWeekdaysLabel(weekdays) {
+  if (!Array.isArray(weekdays) || !weekdays.length || weekdays.length >= 7) return "";
+  const days = [...new Set(weekdays)].sort((a, b) => a - b);
+  if (days.join() === "1,2,3,4,5") return "Mon-Fri";
+  if (days.join() === "0,6") return "Weekends";
+  return days.map((day) => DAY_NAMES[day]).filter(Boolean).join(", ");
+}

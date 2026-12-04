@@ -101,6 +101,20 @@ test("overdue schedules queue once and advance directly to the next future run",
   assert.equal(nextFutureRun("2026-08-08T08:00:00.000Z", 1, "hours", now), "2026-08-08T13:00:00.000Z");
 });
 
+test("a run due on a skipped weekday is not queued, and the schedule moves to the next allowed day", () => {
+  // Saturday 2026-12-05 06:00 UTC.
+  const now = Date.parse("2026-12-05T06:00:00.000Z");
+  const store = {
+    jobs: [{ id: "job-1", status: "active", startAt: "2026-12-05T06:00:00.000Z", every: 1, unit: "days", timezone: "UTC", weekdays: [1, 2, 3, 4, 5] }],
+    runs: [],
+    queue: [],
+  };
+  assert.equal(enqueueDueJobs(store, now), 0);
+  assert.equal(store.queue.length, 0);
+  assert.equal(store.jobs[0].nextRunAt, "2026-12-07T06:00:00.000Z");
+  assert.equal(enqueueDueJobs(store, Date.parse("2026-12-07T06:00:00.000Z")), 1);
+});
+
 test("scan command honors the selected engine and bounded filters", () => {
   const filters = {
     sinceDays: 5,
