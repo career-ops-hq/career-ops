@@ -1,6 +1,7 @@
+import path from "node:path";
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { scopeFrom } from "@/lib/claude-invocation.mjs";
+import { addDirArgs, scopeFrom } from "@/lib/claude-invocation.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import type { CliSpec } from "@/lib/clis";
@@ -45,6 +46,46 @@ const ADVISOR_SCOPE = scopeFrom("Read,Glob,Grep");
 export const SECRET_READ_DENY = "Read(**/.env),Read(**/.env.*),Read(**/*.env)";
 
 /**
+ * The Claude deny list for the planner's secrets, and the extra directory it may
+ * be granted with `--add-dir` (#8433).
+ *
+ * SECRET_READ_DENY is relative to the cwd, and Claude Code documents such a rule
+ * as covering the cwd only. On a split-root install the planner is also granted
+ * the code root, which can hold a `.env` of its own (the checkout's, or web/'s),
+ * so the same three patterns are repeated there as absolute rules
+ * (`//abs/path/...`, Claude's spelling for a path from the filesystem root;
+ * Windows paths are written in the POSIX form it normalizes them to,
+ * `C:\x` → `//c/x`).
+ *
+ * A directory whose path cannot be written as a literal rule is NOT granted:
+ * a comma would split the comma-joined deny list, a glob character (`* ? [ ] { }`)
+ * or `!` would change what the pattern matches, and a UNC path has no drive form.
+ * The planner then runs as it always has, with no `--add-dir`, rather than
+ * reading a directory its secret deny does not cover. With no `addDir` the
+ * result is SECRET_READ_DENY alone, so a single-root argv is unchanged.
+ *
+ * @param addDir the directory codeRootAddDir() returned, if any
+ * @param platform whose path rules apply; a parameter so tests can cover Windows anywhere
+ */
+export function plannerSecretDeny(
+  addDir: string | undefined,
+  platform: NodeJS.Platform = process.platform,
+): { deny: string; addDir?: string } {
+  if (!addDir) return { deny: SECRET_READ_DENY };
+  const lib = platform === "win32" ? path.win32 : path.posix;
+  let abs = lib.resolve(addDir);
+  if (platform === "win32") {
+    const drive = /^([A-Za-z]):[\\/]?(.*)$/.exec(abs);
+    if (!drive) return { deny: SECRET_READ_DENY };
+    abs = `/${drive[1].toLowerCase()}/${drive[2].replace(/\\/g, "/")}`;
+  }
+  if (/[,*?[\]{}!\\]/.test(abs)) return { deny: SECRET_READ_DENY };
+  const base = `/${abs.replace(/\/+$/, "")}`;
+  const rules = ["**/.env", "**/.env.*", "**/*.env"].map((glob) => `Read(${base}/${glob})`);
+  return { deny: `${SECRET_READ_DENY},${rules.join(",")}`, addDir };
+}
+
+/**
  * One form control, as much of it as the planner needs. Structurally satisfied
  * by ApplyField; kept separate so this module does not import extract.ts and
  * with it playwright-core.
@@ -86,6 +127,14 @@ export function runPlanner(opts: {
    */
   allowed?: string;
   /**
+   * A directory to grant the Claude planner beside its cwd: the code root on a
+   * split-root install, as codeRootAddDir() returns it, and undefined otherwise.
+   * Claude-only, and granted only together with an absolute secret deny for it
+   * (plannerSecretDeny). Other CLIs build their argv from their spec and never
+   * see it.
+   */
+  addDir?: string;
+  /**
    * Whose command-line limit decides if the prompt must move to a file. Defaults
    * to this process's platform; exists so tests can exercise the Windows limit
    * on any OS (mirrors spillOversizedPrompt's own parameter).
@@ -96,12 +145,21 @@ export function runPlanner(opts: {
   const scope = opts.allowed ? scopeFrom(opts.allowed) : ADVISOR_SCOPE;
 
   const isClaude = cliId === "claude";
+  const secrets = plannerSecretDeny(isClaude ? opts.addDir : undefined, platform);
+  if (isClaude && opts.addDir && !secrets.addDir) {
+    log("Code root not granted to the planner: its path cannot be written as a secret deny rule");
+  }
   // --strict-mcp-config with no --mcp-config = load ZERO MCP servers → much
   // faster startup (skips the user's global playwright/gmail/linear/… servers
   // the planner doesn't need; it only reads local files).
   const buildArgs = (p: string) =>
     isClaude
-      ? ["-p", p, "--permission-mode", "acceptEdits", "--strict-mcp-config", "--allowedTools", scope.allowed, "--disallowedTools", `${scope.disallowed},${SECRET_READ_DENY}`]
+      ? [
+          "-p", p, "--permission-mode", "acceptEdits", "--strict-mcp-config",
+          "--allowedTools", scope.allowed,
+          "--disallowedTools", `${scope.disallowed},${secrets.deny}`,
+          ...addDirArgs(secrets.addDir),
+        ]
       : spec.args(p);
   // A runtime with no verified fencing mechanism plans with its default access.
   // log() is the caller's non-fatal channel; it surfaces in the collapsed

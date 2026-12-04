@@ -4,11 +4,11 @@ import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from "@/lib/clis";
 import { careerOpsRoot, readMemory, doctorState, rootScript } from "@/lib/career-ops";
-import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { codeRootAddDir, resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { profileRef } from "@/lib/core/profile-path.mjs";
 import { buildSystemPreamble } from "@/lib/assistant-preamble.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { scopeFrom } from "@/lib/claude-invocation.mjs";
+import { addDirArgs, scopeFrom } from "@/lib/claude-invocation.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
 
@@ -100,6 +100,9 @@ export async function POST(req: Request) {
   const isClaude = cliId === "claude";
   // allowedTools must be COMMA-separated; disallowedTools is the hard guardrail
   // so the advisor can read (and WebFetch) but never blind-writes or shells out.
+  // The data root is the cwd below; on a split-root install the code root (modes/,
+  // scripts) is outside it, so Claude is granted that one directory too (#8433).
+  const addDir = codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), careerOpsRoot());
   const argsFor = (p: string) => (isClaude
     ? [
         "-p",
@@ -119,6 +122,7 @@ export async function POST(req: Request) {
         ADVISOR_SCOPE.allowed,
         "--disallowedTools",
         ADVISOR_SCOPE.disallowed,
+        ...addDirArgs(addDir),
       ]
     : spec.args(p));
 
