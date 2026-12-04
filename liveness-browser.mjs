@@ -5,7 +5,7 @@
  * Returns the same shape as classifyLiveness: { result, reason }.
  */
 
-import { classifyLiveness, jobIdToken, JOB_ID_PATTERN } from './liveness-core.mjs';
+import { classifyLiveness, jobIdToken, JOB_ID_PATTERN, reissuedPostingId } from './liveness-core.mjs';
 import { BROWSER_LIKE_USER_AGENT } from './user-agent.mjs';
 import { isIP } from 'node:net';
 import { isSinkholeAddress, isBlockedAddress } from './providers/_ip-guard.mjs';
@@ -668,7 +668,10 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
     const readPage = async () => {
       const finalUrl = page.url();
       const landed = postingIdentity(finalUrl);
-      const anotherPosting = requested.postingId && landed.postingId !== requested.postingId;
+      // A redirect that only reissued the posting's id (see reissuedPostingId)
+      // lands on the same posting, so its own links keep counting.
+      const anotherPosting = requested.postingId && landed.postingId !== requested.postingId
+        && !reissuedPostingId(url, finalUrl);
       const walkArgs = {
         ...(anotherPosting ? { postingId: null, postingSegment: null } : landed),
         pageUrl: finalUrl,

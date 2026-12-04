@@ -1,6 +1,7 @@
 // tests/liveness-browser-embedded-ats.test.mjs — checkUrlLiveness reads the
 // Apply control where a careers page actually puts it: in an embedded ATS
-// frame on another origin, and inside nested shadow roots.
+// frame on another origin, inside nested shadow roots, and on a page whose
+// posting id was reissued by a redirect.
 //
 // Measured 2026-12-04, four live postings read uncertain/no_apply_control:
 //   - A careers page reached by ?ashby_jid=, and one at
@@ -100,6 +101,34 @@ try {
       pass('an Apply button in a cross-origin frame that does not name the posting is not read');
     } else {
       fail(`unrelated cross-origin frame: ${JSON.stringify(other)}`);
+    }
+
+    // A redirect that reissues the posting's id (UUID to number) lands on the
+    // same posting, so its own Apply link in the header still counts.
+    const oldUrl = `https://careers.example.com/careers/${ID}`;
+    const newUrl = 'https://careers.example.com/careers/10069/engineer';
+    const page = await newLivenessPage(browser);
+    let reissued;
+    try {
+      await installLivenessRouteGuard(page);
+      // A client-side redirect: a 302 fulfilled from a route is not followed
+      // to the next route in this setup, and the verdict only needs the landed URL.
+      await page.route((u) => u.href === oldUrl, (route) => route.fulfill({
+        contentType: 'text/html',
+        body: html(`<script>location.replace(${JSON.stringify(newUrl)})</script>`),
+      }));
+      await page.route((u) => u.href === newUrl, (route) => route.fulfill({
+        contentType: 'text/html',
+        body: html(`<header><a href="/careers/10069/apply">Apply</a></header><main>${POSTING}</main>`),
+      }));
+      reissued = await checkUrlLiveness(page, oldUrl);
+    } finally {
+      await page.context().close();
+    }
+    if (reissued.result === 'active' && reissued.code === 'apply_control_visible') {
+      pass("after a reissued-id redirect, the posting's own Apply link in the header still counts");
+    } else {
+      fail(`reissued-id redirect with header Apply link: ${JSON.stringify(reissued)}`);
     }
 
     // A button eight shadow roots deep, the Salesforce Experience Cloud shape.

@@ -324,7 +324,8 @@ const NUMERIC_ID_ONLY = /^\d{5,}$/;
 // number or the reverse). A redirect to a search or listing page has no id in
 // that segment, and a redirect to ANOTHER posting of the same board keeps the
 // board's id kind, so both still read as off the posting.
-function reissuedPostingId(requestedUrl, finalUrl, jobId) {
+export function reissuedPostingId(requestedUrl, finalUrl, jobId = jobIdToken(requestedUrl)) {
+  if (!jobId || !finalUrl) return false;
   let from;
   let to;
   try {
