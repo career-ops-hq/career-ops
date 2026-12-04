@@ -45,9 +45,12 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
  */
 function gitRepo(prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
+  // Global and system config are ignored: settings such as `merge.ff=only`
+  // stop the conflict fixtures from ever reaching a conflict.
   const git = (...args) => execFileSync('git', ['-C', dir, ...args], {
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
   });
   git('init', '-q', '-b', 'trunk');
   git('config', 'user.email', 'fixture@example.invalid');
