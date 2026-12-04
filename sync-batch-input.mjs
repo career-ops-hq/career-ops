@@ -465,7 +465,7 @@ if (isMainModule(import.meta.url)) {
     }
 
     if (PRUNE && existsSync(INPUT_FILE)) {
-      const pruned = pruneBatchInput(readFileSync(INPUT_FILE, 'utf-8'), new Set(pending.map((e) => e.url)));
+      const pruned = pruneBatchInput(readFileSync(INPUT_FILE, 'utf-8'), new Set(allPending.map((e) => e.url)));
       if (pruned.dropped > 0) {
         console.log(`✂️  ${DRY_RUN ? 'Would prune' : 'Pruned'} ${pruned.dropped} row${pruned.dropped === 1 ? '' : 's'} no longer Pending from batch-input.tsv (${pruned.kept} kept)`);
         if (!DRY_RUN) writeFileAtomic(INPUT_FILE, pruned.text);

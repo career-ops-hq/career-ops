@@ -522,6 +522,13 @@ try {
       spelled.dropped === 0 && spelled.text === '7\thttps://JOBS.Example.com:443/acme/2\tpipeline\tnote: kept\n');
     check('urlsFromTsv keys a hand-typed spelling by its canonical URL',
       urlsFromTsv('7\thttps://JOBS.Example.com:443/acme/2\tpipeline\t\n', 1).has('https://jobs.example.com/acme/2'));
+
+    const aggPrunePipeline = join(URL_TMP, 'prune-agg.md');
+    writeFileSync(aggPrunePipeline, '## Pending\n- [ ] https://p.example/a | Acme | A\n- [ ] https://www.linkedin.com/jobs/view/123 | Acme | Queued by hand\n', 'utf-8');
+    writeFileSync(pruneInput, pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttps://www.linkedin.com/jobs/view/123\tpipeline\t\n', 'utf-8');
+    runCli(['--prune', '--pipeline', aggPrunePipeline, '--input', pruneInput, '--state', pruneState]);
+    check('--prune keeps a Pending aggregator row that --url queued',
+      /linkedin\.com\/jobs\/view\/123/.test(readFileSync(pruneInput, 'utf-8')));
   } finally {
     rmSync(URL_TMP, { recursive: true, force: true });
   }
