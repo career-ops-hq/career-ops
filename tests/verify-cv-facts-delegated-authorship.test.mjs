@@ -196,6 +196,17 @@ test('a direct predicate about another artifact does not explain the shared word
   assert.equal(delegatedAuthorshipClaims('Built the API payments bridge.', listed).length, 1);
 });
 
+test('a one-word list item backs a reordered claim only as the whole item', () => {
+  const contractors = '- Managed contractors who built SSO and RBAC training materials.';
+  const source = `- Implemented SSO and RBAC.\n${contractors}`;
+  assert.deepEqual(delegatedAuthorshipClaims('Implemented RBAC and SSO.', source), []);
+  assert.equal(delegatedAuthorshipClaims('Built the SSO and RBAC training materials.', source).length, 1);
+
+  // "SSO" inside the name of another artifact states nothing about SSO itself.
+  const named = `- Built the SSO dashboard and RBAC.\n${contractors}`;
+  assert.equal(delegatedAuthorshipClaims('Implemented RBAC and SSO.', named).length, 1);
+});
+
 test('a combined claim cannot pull in a delegated work item', () => {
   const source = [
     '- Built the kiosk login screen.',

@@ -1987,7 +1987,13 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
       // API" beside a claimed "payments API") names another artifact and
       // explains nothing. A phrase the claim shares with the delegated work must
       // sit whole in one direct predicate, so two cannot each explain half.
-      const stated = new Set(ownWork.flatMap(source => sharedRuns(phrases, source.phrases).flat()));
+      // A one-word list item ("SSO and RBAC") is stated only as that whole
+      // phrase, never as one word of a longer name ("payments dashboard").
+      const stated = new Set(ownWork.flatMap(source => [
+        ...sharedRuns(phrases, source.phrases).flat(),
+        ...phrases.filter(phrase => phrase.length === 1
+          && source.phrases.some(words => words.length === 1 && words[0] === phrase[0])).flat(),
+      ]));
       const delegatedSource = delegatedSources.find(source => {
         const shared = tokens.filter(token => source.tokens.has(token));
         return shared.length >= 2 && !(
