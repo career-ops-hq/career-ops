@@ -52,10 +52,13 @@ function gitRepo(prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   // Global and system config are ignored: settings such as `merge.ff=only`
   // stop the conflict fixtures from ever reaching a conflict.
+  // GIT_CONFIG redirects `git config` writes to the file it names, so it is
+  // dropped rather than left to carry the fixture identity into a developer's file.
+  const { GIT_CONFIG: _inherited, ...inheritedEnv } = process.env;
   const git = (...args) => execFileSync('git', ['-C', dir, ...args], {
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home },
+    env: { ...inheritedEnv, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home },
   });
   git('init', '-q', '-b', 'trunk');
   git('config', 'user.email', 'fixture@example.invalid');
@@ -67,6 +70,23 @@ function gitRepo(prefix) {
   git('config', 'core.hooksPath', join(dir, '.git', 'no-hooks'));
   return { dir, git };
 }
+
+test('gitRepo does not write fixture config into an inherited GIT_CONFIG file', () => {
+  const decoy = join(home, 'decoy-gitconfig');
+  const saved = process.env.GIT_CONFIG;
+  process.env.GIT_CONFIG = decoy;
+  try {
+    const { dir } = gitRepo('mjs-files-gitconfig-');
+    try {
+      assert.equal(existsSync(decoy), false);
+      assert.match(readFileSync(join(dir, '.git', 'config'), 'utf-8'), /fixture@example\.invalid/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  } finally {
+    if (saved === undefined) delete process.env.GIT_CONFIG; else process.env.GIT_CONFIG = saved;
+  }
+});
 
 /** Repo-relative POSIX paths, so an assertion reads the same on every OS. */
 const relPaths = (files, dir) => files.map((f) => f.slice(dir.length + 1).replace(/\\/g, '/'));
