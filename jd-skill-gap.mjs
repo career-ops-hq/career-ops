@@ -531,9 +531,12 @@ function scanJd(jdText) {
 // capitalized as grammar ("Possess a curiosity", "Comfort with Python").
 // Drop that word unless the vocabulary knows it, alone or as the start of a
 // known phrase: "Prompt engineering" is in the vocabulary, "Prompt" is not.
+// The vocabulary reads the whole requirement, not the bare word, so its
+// context rules still apply: "Excel at stakeholder management" opens with the
+// verb (EXCEL_VERB_OPENER in skill-extract.mjs).
 function withoutSentenceOpener(text) {
   const opener = /^\s*([A-Z][a-z]+)\s+[a-z]/.exec(text);
-  if (!opener || extractSkills(opener[1]).size > 0) return text;
+  if (!opener || extractSkills(text).has(canonicalize(opener[1]))) return text;
   const start = opener[0].indexOf(opener[1]);
   for (const m of text.matchAll(SKILL_PATTERN)) {
     if (m.index === start && isPhraseMatch(m[0])) return text;
