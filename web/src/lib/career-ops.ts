@@ -995,7 +995,7 @@ export function readTriageProfile(): TriageProfile {
  */
 export function readProfileCandidateInfo(rootPath?: string): { name: string; email: string } {
   const root = rootPath || careerOpsRoot();
-  const profileFile = path.join(root, "config", "profile.yml");
+  const profileFile = getProfilePath(root);
   let name = "Candidate";
   let email = "applicant@example.com";
   try {

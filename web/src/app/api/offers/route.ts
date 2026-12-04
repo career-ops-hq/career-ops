@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as yaml from "js-yaml";
 import { careerOpsRoot, readApplications } from "@/lib/career-ops";
+import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { atomicWrite } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
 
@@ -44,7 +45,7 @@ export async function GET() {
   let minComp = 160000;
   let maxComp = 200000;
 
-  const profileYmlPath = path.join(root, "config", "profile.yml");
+  const profileYmlPath = getProfilePath(root);
   if (fs.existsSync(profileYmlPath)) {
     try {
       const parsed = yaml.load(fs.readFileSync(profileYmlPath, "utf8")) as any;

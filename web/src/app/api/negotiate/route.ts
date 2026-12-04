@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as yaml from "js-yaml";
 import { careerOpsRoot, readProfileCandidateInfo } from "@/lib/career-ops";
+import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { resolveCli } from "@/lib/clis";
 import { readJsonObject } from "@/lib/json-body";
 import { extractVerifiedAchievements, executeNegotiationAiAction } from "@/lib/negotiation.mjs";
@@ -15,7 +16,7 @@ function getCandidateInfo(root: string) {
   let targetComp = "$175,000 - $200,000";
 
   // 1. Check profile.yml for compensation
-  const profilePath = path.join(root, "config", "profile.yml");
+  const profilePath = getProfilePath(root);
   if (fs.existsSync(profilePath)) {
     try {
       const parsed = yaml.load(fs.readFileSync(profilePath, "utf8")) as any;
