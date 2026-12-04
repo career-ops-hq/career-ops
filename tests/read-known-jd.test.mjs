@@ -41,6 +41,34 @@ test('URL boundary preserves the literal URL but rejects userinfo, control chara
   for (const url of ['https://linkedin.com/jobs/1', 'https://uk.linkedin.com/jobs/1', 'https://LINKEDIN.COM./jobs/1']) assert.equal(knownJdInput(url).linkedIn, true);
 });
 
+// Fixed executable fixture; all per-test values remain JSON data.
+const FETCH_FIXTURE = String.raw`
+import fs from 'node:fs';
+const config = JSON.parse(fs.readFileSync(new URL('./fetch-config.json', import.meta.url), 'utf8'));
+globalThis.fetch = async (input, options) => {
+  const url = String(input);
+  const publisher = url === config.publisher;
+  const apply = url === config.apply;
+  if (config.publisher && !publisher && !apply && url !== config.api) throw Error('unexpected endpoint');
+  const status = config.publisher ? publisher ? config.originalStatus : apply ? config.applyStatus : config.apiStatus : config.status;
+  fs.appendFileSync(config.calls, JSON.stringify({ url, redirect: options?.redirect, headers: Object.fromEntries(new Headers(options?.headers)) }) + '\n');
+  return {
+    status, ok: status >= 200 && status < 300, url, redirected: false,
+    headers: new Headers(apply ? { location: config.location } : {}),
+    clone() { throw Error('clone forbidden'); },
+    body: publisher || apply ? (async function* () {
+      fs.appendFileSync(config.bodies, publisher ? 'html\n' : 'redirect\n');
+      yield Buffer.from(publisher ? config.html : 'redirect body');
+    })() : null,
+    async json() {
+      if (config.bodies) fs.appendFileSync(config.bodies, 'json\n');
+      if (config.parses) fs.appendFileSync(config.parses, 'parsed\n');
+      return config.json;
+    },
+  };
+};
+`;
+
 function fixture(t, { status = 200, description = JD, isListed = true, url = ORIGINAL, payload } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'known-jd-cli-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -48,7 +76,8 @@ function fixture(t, { status = 200, description = JD, isListed = true, url = ORI
   const preload = path.join(root, 'fetch-preload.mjs');
   const parses = path.join(root, 'body-parses.jsonl');
   const json = payload ?? { jobs: [{ id: ORIGINAL.split('/').at(-1), title: 'Fictional Product Manager', descriptionPlain: description, location: 'Fictional location', workplaceType: 'Remote', employmentType: 'FullTime', isListed }] };
-  fs.writeFileSync(preload, `import fs from 'node:fs'; globalThis.fetch=async(url,options)=>{fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify({url,headers:Object.fromEntries(new Headers(options?.headers))})+'\\n');return {status:${status},ok:${status >= 200 && status < 300},url:String(url),redirected:false,clone:()=>{throw Error('must not clone')},json:async()=>{fs.appendFileSync(${JSON.stringify(parses)},'parsed\\n');return (${JSON.stringify(json)});}};};`);
+  fs.writeFileSync(preload, FETCH_FIXTURE);
+  fs.writeFileSync(path.join(root, 'fetch-config.json'), JSON.stringify({ calls, parses, status, json }));
   const run = (args = ['--request', '-'], input = JSON.stringify({ url }), script = path.join(ROOT, 'read-known-jd.mjs')) => spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, script, ...args], { cwd: root, input, encoding: 'utf8', env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: root } });
   const requests = () => fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
   const bodyParses = () => fs.existsSync(parses) ? fs.readFileSync(parses, 'utf8').trim().split('\n').filter(Boolean).length : 0;
@@ -139,16 +168,9 @@ function publisherFixture(t, { href = APPLY, location = DESTINATION, originalSta
   const calls = path.join(root, 'calls.jsonl'), bodies = path.join(root, 'bodies.jsonl'), preload = path.join(root, 'preload.mjs');
   const html = htmlOverride ?? `<html><a href="${href}">Apply</a>${extra ? `<a href="${APPLY}">Apply again</a>` : ''}</html>`;
   const board = { jobs: [{ id: ORIGINAL.split('/').at(-1), title: 'Fictional Product Manager', descriptionPlain: JD, isListed: listed }] };
-  fs.writeFileSync(preload, `import fs from 'node:fs';
-    globalThis.fetch=async(url,options)=>{
-      const u=String(url);fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify({url:u,redirect:options?.redirect,headers:Object.fromEntries(new Headers(options?.headers))})+'\\n');
-      const publisher=u===${JSON.stringify(PUBLISHER)},apply=u===${JSON.stringify(APPLY)};
-      if(!publisher&&!apply&&u!==${JSON.stringify(API)})throw Error('unexpected endpoint');
-      const status=publisher?${originalStatus}:apply?${applyStatus}:${apiStatus};
-      return {status,ok:status>=200&&status<300,url:u,redirected:false,headers:new Headers(apply?{location:${JSON.stringify(location)}}:{}),clone(){throw Error('clone forbidden')},
-        body:publisher?(async function*(){fs.appendFileSync(${JSON.stringify(bodies)},'html\\n');yield Buffer.from(${JSON.stringify(html)});})():apply?(async function*(){fs.appendFileSync(${JSON.stringify(bodies)},'redirect\\n');yield Buffer.from('redirect body');})():null,
-        async json(){fs.appendFileSync(${JSON.stringify(bodies)},'json\\n');return ${JSON.stringify(board)};}};
-    };`);
+  fs.writeFileSync(preload, FETCH_FIXTURE);
+  fs.writeFileSync(path.join(root, 'fetch-config.json'), JSON.stringify({ calls, bodies, publisher: PUBLISHER, apply: APPLY, api: API,
+    html, location, originalStatus, applyStatus, apiStatus, json: board }));
   const run = () => spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, path.join(ROOT, 'read-known-jd.mjs'), '--request', '-'],
     { cwd: root, input: JSON.stringify({ url: PUBLISHER }), encoding: 'utf8', env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: root } });
   const lines = file => fs.existsSync(file) ? fs.readFileSync(file,'utf8').trim().split('\n').filter(Boolean) : [];
