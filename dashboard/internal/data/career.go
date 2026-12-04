@@ -19,7 +19,7 @@ import (
 )
 
 var (
-	reScoreValue     = regexp.MustCompile(`(\d+\.?\d*)/5`)
+	reScoreValue     = regexp.MustCompile(`(\d+[.,]?\d*)/5`)
 	reSeparatorRow   = regexp.MustCompile(`^\|\s*:?-+:?(?:\s*\|\s*:?-+:?)*\s*\|?\s*$`)
 	reArchetype      = regexp.MustCompile(`(?i)\*\*(?:Arquetipo|Archetype)(?:\s+(?:detectado|detected))?\*\*\s*\|\s*(.+)`)
 	reTlDr           = regexp.MustCompile(`(?i)\*\*TL;DR\*\*\s*\|\s*(.+)`)
@@ -55,7 +55,7 @@ func resolveReportPath(careerOpsPath, trackerPath, link string) string {
 	if err != nil {
 		// Cross-volume (Windows) has no relative form. Keep the legacy raw
 		// link only when it is itself a contained relative path.
-		if isSafeRepoRelativePath(link) {
+		if IsSafeRepoRelativePath(link) {
 			return link
 		}
 		return ""
@@ -64,7 +64,7 @@ func resolveReportPath(careerOpsPath, trackerPath, link string) string {
 	// joins the result against careerOpsPath and reads it, so a link that
 	// walks out of the data root must not resolve — the same rule the PDF
 	// path already applies to crafted tracker rows.
-	if !isSafeRepoRelativePath(rel) {
+	if !IsSafeRepoRelativePath(rel) {
 		return ""
 	}
 	return rel
@@ -292,10 +292,11 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 			Location:             CanonicalizeLocation(at("location")),
 		}
 
-		// Parse score from the Score column.
+		// Parse score from the Score column. A decimal comma is read as a dot,
+		// as parseScore() in tracker-parse.mjs does.
 		app.ScoreRaw = at("score")
 		if sm := reScoreValue.FindStringSubmatch(at("score")); sm != nil {
-			if score, err := strconv.ParseFloat(sm[1], 64); err == nil {
+			if score, err := strconv.ParseFloat(strings.Replace(sm[1], ",", ".", 1), 64); err == nil {
 				app.Score = score
 				app.HasScore = true
 			}

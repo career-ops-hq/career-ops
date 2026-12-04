@@ -15,7 +15,7 @@ import { readFileSync, existsSync } from 'fs';
 import { join, dirname, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { loadCanonicalStates, foldStatusInput } from './tracker-utils.mjs';
+import { loadCanonicalStates, foldStatusInput, stripStatusDecoration } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow, firstLinkTarget } from './tracker-parse.mjs';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -169,7 +169,9 @@ export function normalizeStatus(raw) {
   // foldStatusInput, not a bare toLowerCase: JS lowercases the Turkish dotted
   // capital `İ` to `i` + U+0307 and the mark survives, so every all-caps
   // Turkish row missed every alias (#2704 review).
-  const clean = foldStatusInput(String(raw).replace(/\s+\d{4}-\d{2}-\d{2}.*$/, ''));
+  // stripStatusDecoration, not a local date regex: the one here only knew a
+  // space before the date, so an `Applied (2026-01-02)` row matched no state.
+  const clean = foldStatusInput(stripStatusDecoration(raw));
   return statusAliasMap().get(clean) || clean;
 }
 
@@ -1033,7 +1035,17 @@ export function resolveReportPath(reportField, appsFile = APPS_FILE, repoRoot = 
 // days) — matching the cadence table in modes/followup.md ("Responded: every
 // 3 days · Assessment uses the responded cadence · Interview: thank-you, then
 // every 3 days, no limit").
-export function computeUrgency(status, daysSinceApp, daysSinceLastFollowup, followupCount) {
+//
+// `hasRepliableContact` says whether the tracker notes name somebody who can be
+// written to. For a thread where the company has already replied, a due
+// follow-up with a person on the other end is `urgent`, and one with nobody to
+// write to stays `overdue`. Without this, `urgent` was reachable only while
+// daysSinceApp < responded_initial (1 day), so a live thread aged into
+// `overdue` within a day and read the same as a dead no-reply row. It defaults
+// to false, so existing callers behave as before. `applied` is not escalated:
+// no reply has arrived, so a contact address is not evidence of a conversation.
+export function computeUrgency(status, daysSinceApp, daysSinceLastFollowup, followupCount, hasRepliableContact = false) {
+  const due = hasRepliableContact ? 'urgent' : 'overdue';
   if (status === 'applied') {
     if (followupCount >= CADENCE.applied_max_followups) return 'cold';
     if (followupCount === 0 && daysSinceApp >= CADENCE.applied_first) return 'overdue';
@@ -1042,18 +1054,18 @@ export function computeUrgency(status, daysSinceApp, daysSinceLastFollowup, foll
   }
   if (status === 'responded' || status === 'assessment') {
     if (daysSinceLastFollowup !== null) {
-      return daysSinceLastFollowup >= CADENCE.responded_subsequent ? 'overdue' : 'waiting';
+      return daysSinceLastFollowup >= CADENCE.responded_subsequent ? due : 'waiting';
     }
     if (daysSinceApp < CADENCE.responded_initial) return 'urgent';
-    if (daysSinceApp >= CADENCE.responded_subsequent) return 'overdue';
+    if (daysSinceApp >= CADENCE.responded_subsequent) return due;
     return 'waiting';
   }
   if (status === 'interview') {
     if (CADENCE.interview_followups === false) return 'waiting';
     if (daysSinceLastFollowup !== null) {
-      return daysSinceLastFollowup >= CADENCE.responded_subsequent ? 'overdue' : 'waiting';
+      return daysSinceLastFollowup >= CADENCE.responded_subsequent ? due : 'waiting';
     }
-    return daysSinceApp >= CADENCE.interview_thankyou ? 'overdue' : 'waiting';
+    return daysSinceApp >= CADENCE.interview_thankyou ? due : 'waiting';
   }
   return 'waiting';
 }
@@ -1165,7 +1177,10 @@ export function analyzeFromContent(trackerContent, followupsContent = '', { enab
       if (lastDate) daysSinceLastFollowup = daysBetween(lastDate, now);
     }
 
-    let urgency = computeUrgency(normalized, daysSinceApp, daysSinceLastFollowup, followupCount);
+    // Extracted before urgency: whether a person can be written to is an input to it.
+    const contacts = extractContacts(app.notes);
+    const hasRepliableContact = contacts.some((c) => (c.email ? !/no-?reply|donotreply/i.test(c.email) : !!c.name));
+    let urgency = computeUrgency(normalized, daysSinceApp, daysSinceLastFollowup, followupCount, hasRepliableContact);
     let nextFollowupDate = computeNextFollowupDate(normalized, appliedDate, lastFollowupDate, followupCount);
 
     // A pinned next-date takes precedence over the computed cadence (explicit
@@ -1188,7 +1203,6 @@ export function analyzeFromContent(trackerContent, followupsContent = '', { enab
     const nextDate = nextFollowupDate ? parseDate(nextFollowupDate) : null;
     const daysUntilNext = nextDate ? daysBetween(now, nextDate) : null;
 
-    const contacts = extractContacts(app.notes);
     const reportPath = resolveReportPath(app.report);
 
     entries.push({

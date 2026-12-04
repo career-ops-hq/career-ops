@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { verifyOffers } from '../scan.mjs';
+import { playwrightInstallHint } from '../lib/playwright-install-hint.mjs';
 
 const offer = (url, extra = {}) => ({ company: 'Example', title: 'Platform Engineer', url, ...extra });
 const active = { result: 'active', code: 'greenhouse_api_ok', reason: 'Posting is live' };
@@ -217,16 +218,19 @@ await test('real API throttling errors, server errors, and network failures reac
 });
 
 await test('browser import and launch failures remain actionable; page failures close the browser', async () => {
+  // The advice follows the host (NixOS gets the dev shell, not the install
+  // command); tests/playwright-install-hint.test.mjs covers both forms.
+  const hint = playwrightInstallHint().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const items = [offer('https://example.com/jobs/one')];
   const checkApi = async () => null;
   await assert.rejects(verifyOffers(items, {}, {
     checkApi,
     loadPlaywright: async () => { throw new Error('package missing'); },
-  }), /--verify requires Playwright with Chromium.*npx playwright install chromium.*package missing/);
+  }), new RegExp(`--verify requires Playwright with Chromium \\(${hint}\\): package missing`));
   await assert.rejects(verifyOffers(items, {}, {
     checkApi,
     loadPlaywright: async () => ({ chromium: { launch: async () => { throw new Error('executable missing'); } } }),
-  }), /--verify could not launch Chromium.*npx playwright install chromium.*executable missing/);
+  }), new RegExp(`--verify could not launch Chromium \\(${hint}, or re-run without --verify\\): executable missing`));
   const harness = browserHarness({}, { pageError: new Error('page creation failed') });
   await assert.rejects(verifyOffers(items, {}, { checkApi, loadPlaywright: harness.loadPlaywright }), /page creation failed/);
   assert.equal(harness.state.closes, 1, 'a launched browser must close if page initialization fails');

@@ -203,7 +203,7 @@ test("inline Pipeline status browser flow (disposable data only)", { skip: liveS
   });
 
   await t.test("status sorting keeps the keyboard cursor on the same application", async () => {
-    await page.goto(`${origin.origin}/pipeline?tab=ALL&sort=status&dir=1`);
+    await page.goto(`${origin.origin}/pipeline?tab=ALL&sort=status&dir=1&closed=1`);
     await edit(11).waitFor();
     await page.keyboard.press("k");
     assert.equal(await row(11).getAttribute("data-tracker-cursor"), "true");

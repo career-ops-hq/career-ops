@@ -42,6 +42,15 @@ The server binds IPv4 loopback, so reach it as `localhost` or `127.0.0.1`;
   jobs through an optional worker on Windows, macOS or Linux.
 - **Apply** — assisted form prefill with a hard rule inherited from the core:
   **it never submits for you** — you always press the button.
+- **New application** (`/workspace`) — paste a posting and its application
+  questions; your configured AI CLI drafts a cover letter, form answers, a
+  tailored CV and outreach messages, saved as a kit in
+  `data/application-kits/`. You can edit the drafts on the page, but edits
+  are saved only when you select **Mark applied now**; reloading before
+  then discards them. Marking applied adds a new tracker row through
+  `merge-tracker`, or updates the existing row for that company and role
+  through `set-status`, and sets it to Applied. It never submits anything
+  for you.
 - **Today / Analytics / CV / Config** — action queue, funnel + pipeline Sankey,
   CV editing with preview, settings. In **CV**, use **Upload PDF / TeX** to
   import a replacement, review the converted Markdown, then select **Update cv.md**.

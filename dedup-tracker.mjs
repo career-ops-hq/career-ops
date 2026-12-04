@@ -619,14 +619,18 @@ for (const [company, companyEntries] of groups) {
         const promoted = stripStatusDecoration(bestStatus);
         const parts = lines[lineIdx].split('|').map(s => s.trim());
         parts[COLMAP.status] = promoted;
-        lines[lineIdx] = rebuildRow(parts);
+        lines[lineIdx] = rebuildRow(parts) + (lines[lineIdx].endsWith('\r') ? '\r' : '');
         const donorNum = cluster.find(e => e.status === bestStatus)?.num;
         console.log(`  📝 #${keeper.num}: status promoted to "${promoted}" (from #${donorNum})`);
         promotions.push({ keeper, from: keeper.status, to: promoted, donorNum });
       }
     }
 
-    // Merge notes from removed entries
+    // Merge notes from removed entries. Compare whole `; `-separated entries,
+    // not substrings: a removed note "contact: ana" is not already present just
+    // because the keeper says "contact: anastasia".
+    const hasNoteSegment = (notes, segment) =>
+      String(notes).split('; ').some((part) => part.trim() === segment);
     let mergedNotes = String(keeper.notes || '').trim();
     const originalNotes = mergedNotes;
     for (let k = 1; k < cluster.length; k++) {
@@ -634,14 +638,24 @@ for (const [company, companyEntries] of groups) {
       const dupReportNum = extractReportNum(dupReport);
       if (dupReportNum !== null && dupReportNum !== extractReportNum(keeper.report)) {
         const reportNote = `also evaluated in ${dupReport}`;
-        if (!mergedNotes.includes(dupReport)) {
+        if (!hasNoteSegment(mergedNotes, reportNote)) {
           mergedNotes = mergedNotes && mergedNotes !== 'N/A' && mergedNotes !== '-' ? `${mergedNotes}; ${reportNote}` : reportNote;
         }
       }
       const dupNotes = String(cluster[k].notes || '').trim();
       if (dupNotes && dupNotes !== 'N/A' && dupNotes !== '❌' && dupNotes !== 'pending' && dupNotes !== '-') {
-        if (!mergedNotes.includes(dupNotes)) {
-          mergedNotes = mergedNotes && mergedNotes !== 'N/A' && mergedNotes !== '-' ? `${mergedNotes}; ${dupNotes}` : dupNotes;
+        // The removed row's notes may hold several `; `-separated entries, so
+        // compare each one: when both rows say "a; b", neither entry is missing
+        // and nothing is appended.
+        const additions = dupNotes
+          .split('; ')
+          .map((part) => part.trim())
+          .filter(Boolean)
+          .filter((segment) => !hasNoteSegment(mergedNotes, segment));
+        if (additions.length > 0) {
+          mergedNotes = mergedNotes && mergedNotes !== 'N/A' && mergedNotes !== '-'
+            ? `${mergedNotes}; ${additions.join('; ')}`
+            : additions.join('; ');
         }
       }
     }
@@ -651,7 +665,7 @@ for (const [company, companyEntries] of groups) {
       if (lineIdx !== undefined) {
         const parts = lines[lineIdx].split('|').map(s => s.trim());
         parts[COLMAP.notes] = mergedNotes;
-        lines[lineIdx] = rebuildRow(parts);
+        lines[lineIdx] = rebuildRow(parts) + (lines[lineIdx].endsWith('\r') ? '\r' : '');
         keeper.notes = mergedNotes;
         console.log(`  📝 #${keeper.num}: notes merged`);
       }
@@ -669,7 +683,7 @@ for (const [company, companyEntries] of groups) {
       if (donor) {
         const parts = lines[keeper.lineIdx].split('|').map(s => s.trim());
         parts[COLMAP.url] = lines[donor.lineIdx].split('|').map(s => s.trim())[COLMAP.url];
-        lines[keeper.lineIdx] = rebuildRow(parts);
+        lines[keeper.lineIdx] = rebuildRow(parts) + (lines[keeper.lineIdx].endsWith('\r') ? '\r' : '');
         keeper.url = donor.url;
         console.log(`  🔗 #${keeper.num}: posting URL kept from #${donor.num}`);
       }
