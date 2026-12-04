@@ -456,7 +456,7 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
     // careers page that never names the role is the dead posting's redirect
     // (a 302 to the careers home), not a migrated copy of it. A migrated
     // posting keeps its title, so a page that shows the title stays uncertain.
-    if (expectedTitle && !pageNamesTitle(bodyText, expectedTitle)) {
+    if (expectedTitle && bodyText.trim().length >= MIN_CONTENT_CHARS && !pageNamesTitle(bodyText, expectedTitle)) {
       return {
         result: 'expired',
         code: 'redirected_to_landing',

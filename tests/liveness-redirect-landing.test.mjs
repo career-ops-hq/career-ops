@@ -54,3 +54,8 @@ const shouted = classifyLiveness({
 shouted.result === 'uncertain' && shouted.code === 'redirected_off_posting'
   ? pass('the role title matches regardless of letter case')
   : fail(`upper-case title classified ${shouted.result} (${shouted.code})`);
+
+const unrendered = classifyLiveness({ ...base, bodyText: '', applyControls: [], expectedTitle: 'Sr. Analyst, Fraud Risk Management' });
+unrendered.result === 'uncertain' && unrendered.code !== 'redirected_to_landing'
+  ? pass('an unrendered page behind a redirect stays uncertain')
+  : fail(`unrendered redirect classified ${unrendered.result} (${unrendered.code})`);
