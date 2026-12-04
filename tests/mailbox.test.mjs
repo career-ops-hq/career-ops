@@ -416,12 +416,14 @@ test('CLI: clean --run deletes only that run\'s plan; a bare clean keeps fresh p
   const mine = runId(plan(fetched, records));
   const other = runId(plan(fetched, records));
   const box = join(dir, 'data', 'mailbox');
+  const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+  utimesSync(join(box, `plan-${other}.json`), old, old);
   assert.equal(cli('clean', '--run', '../state').status, 1, 'a run id is 12 hex digits, never a path');
   assert.equal(cli('clean', '--run', mine).status, 0);
-  assert.deepEqual(readdirSync(box).sort(), [`plan-${other}.json`], 'the other run can still commit');
+  assert.deepEqual(readdirSync(box).sort(), [`plan-${other}.json`], 'the other run can still commit, however old its plan');
+  utimesSync(join(box, `plan-${other}.json`), new Date(), new Date());
   assert.equal(cli('clean').status, 0);
   assert.deepEqual(readdirSync(box), [`plan-${other}.json`], 'a fresh plan is never swept');
-  const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
   utimesSync(join(box, `plan-${other}.json`), old, old);
   assert.equal(cli('clean').status, 0);
   assert.deepEqual(readdirSync(box), [], 'an abandoned plan, with its quotes, does not stay forever');

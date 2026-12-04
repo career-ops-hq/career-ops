@@ -574,9 +574,10 @@ const ABANDONED_PLAN_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The run's scratch files hold subjects and quotes; the state, log and report
- * do not. With a run id, that run's plan goes too. Without one (a run that
- * halted before `plan` printed an id), no fresh plan is touched, since another
- * run may still commit it; only plans older than a day, left by abandoned runs.
+ * do not. With a run id, that run's plan goes too, and no other. Without one
+ * (a run that halted before `plan` printed an id), no fresh plan is touched,
+ * since another run may still commit it; only plans older than a day, left by
+ * abandoned runs.
  */
 function removeScratch(p, run = null) {
   if (!existsSync(p.dir)) return;
@@ -586,9 +587,11 @@ function removeScratch(p, run = null) {
     let remove = name === 'fetched.json' || /^records-[\w-]+\.json$/.test(name);
     if (!remove && /^plan-[0-9a-f]{12}\.json$/.test(name)) {
       if (run) remove = name === `plan-${run}.json`;
-      try {
-        if (!remove) remove = now - statSync(file).mtimeMs > ABANDONED_PLAN_MS;
-      } catch { /* gone already */ }
+      else {
+        try {
+          remove = now - statSync(file).mtimeMs > ABANDONED_PLAN_MS;
+        } catch { /* gone already */ }
+      }
     }
     if (remove) rmSync(file, { force: true });
   }
