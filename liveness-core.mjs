@@ -420,7 +420,7 @@ const SIGN_IN_URL_PATTERNS = [
 const SIGN_IN_BODY_PATTERNS = [
   /\b(?:sign|log) in to (?:continue|view|apply|access|your)\b/i,
   /\bplease (?:sign|log) in\b/i,
-  /\byou (?:must|need to) (?:be )?(?:signed|logged|sign|log)(?: in)?\b/i,
+  /\byou (?:must|need to) (?:be )?(?:signed|logged) in\b|\byou (?:must|need to) (?:sign|log) in\b/i,
   /\bforgot (?:your )?password\b/i,
 ];
 
