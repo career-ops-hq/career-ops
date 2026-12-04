@@ -211,9 +211,12 @@ export function buildNotes(labels) {
 /**
  * Parse pending entries out of raw pipeline.md text (mirrors reconcile-pipeline.mjs).
  * @param {string} text - Raw pipeline.md contents.
+ * @param {{includeUnsafe?: boolean}} [options] - `includeUnsafe` keeps every
+ *   parseable URL, including those the public-URL safety filter rejects; the
+ *   prune keep-set uses it so a row is never dropped for failing that filter.
  * @returns {Array<{url:string, company:string, title:string, notes:string}>}
  */
-export function parsePending(text) {
+export function parsePending(text, { includeUnsafe = false } = {}) {
   const lines = text.split(/\r?\n/);
   let pendStart = -1;
   for (let i = 0; i < lines.length; i++) {
@@ -231,8 +234,9 @@ export function parsePending(text) {
     if (!PENDING_ITEM_RE.test(lines[i])) continue;
     const body = lines[i].replace(PENDING_ITEM_RE, '');
     const raw = lineUrl(body);
-    if (!isSafePublicHttpUrl(raw)) continue;
-    const url = new URL(raw).href;
+    if (!includeUnsafe && !isSafePublicHttpUrl(raw)) continue;
+    let url;
+    try { url = new URL(raw).href; } catch { continue; }
     out.push({ url, company: lineCompany(body), title: lineTitle(body), notes: buildNotes(extractLabels(body)) });
   }
   return out;
@@ -421,6 +425,10 @@ if (isMainModule(import.meta.url)) {
 
   if (!existsSync(PIPELINE_FILE)) {
     if (ONLY_URL) notPending();
+    if (PRUNE) {
+      console.error(`--prune refused: ${PIPELINE_FILE} does not exist, so every row would look stale.`);
+      process.exit(1);
+    }
     console.log('No pipeline.md found — nothing to sync.');
     process.exit(0);
   }
@@ -465,7 +473,15 @@ if (isMainModule(import.meta.url)) {
     }
 
     if (PRUNE && existsSync(INPUT_FILE)) {
-      const pruned = pruneBatchInput(readFileSync(INPUT_FILE, 'utf-8'), new Set(allPending.map((e) => e.url)));
+      // Read under the lock: a sync that held it first may have appended a row
+      // for a URL that became Pending after the unlocked read above.
+      const lockedText = existsSync(PIPELINE_FILE) ? readFileSync(PIPELINE_FILE, 'utf-8') : '';
+      if (!hasPendingSection(lockedText)) {
+        console.error(`--prune refused: ${PIPELINE_FILE} has no Pending section, so every row would look stale.`);
+        process.exit(1);
+      }
+      const keep = new Set(parsePending(lockedText, { includeUnsafe: true }).map((e) => e.url));
+      const pruned = pruneBatchInput(readFileSync(INPUT_FILE, 'utf-8'), keep);
       if (pruned.dropped > 0) {
         console.log(`✂️  ${DRY_RUN ? 'Would prune' : 'Pruned'} ${pruned.dropped} row${pruned.dropped === 1 ? '' : 's'} no longer Pending from batch-input.tsv (${pruned.kept} kept)`);
         if (!DRY_RUN) writeFileAtomic(INPUT_FILE, pruned.text);

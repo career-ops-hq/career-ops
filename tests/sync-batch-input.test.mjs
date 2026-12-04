@@ -9,7 +9,9 @@
 import { pass, fail, ROOT, SANDBOX_DATA_ROOT } from './helpers.mjs';
 import { join, sep } from 'path';
 import { pathToFileURL } from 'url';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
+import { acquirePipelineLock } from '../pipeline-lock.mjs';
+import { releaseOrWarn } from '../lib/dir-lock.mjs';
 import { mkdtempSync, rmSync, realpathSync, existsSync, writeFileSync, readFileSync } from 'fs';
 
 console.log('\nsync-batch-input — pipeline "Pending" -> batch-input.tsv');
@@ -526,9 +528,45 @@ try {
     const aggPrunePipeline = join(URL_TMP, 'prune-agg.md');
     writeFileSync(aggPrunePipeline, '## Pending\n- [ ] https://p.example/a | Acme | A\n- [ ] https://www.linkedin.com/jobs/view/123 | Acme | Queued by hand\n', 'utf-8');
     writeFileSync(pruneInput, pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttps://www.linkedin.com/jobs/view/123\tpipeline\t\n', 'utf-8');
-    runCli(['--prune', '--pipeline', aggPrunePipeline, '--input', pruneInput, '--state', pruneState]);
-    check('--prune keeps a Pending aggregator row that --url queued',
-      /linkedin\.com\/jobs\/view\/123/.test(readFileSync(pruneInput, 'utf-8')));
+    writeFileSync(pruneInput, pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttps://www.linkedin.com/jobs/view/123\tpipeline\t\n3\thttps://p.example/stale\tpipeline\t\n', 'utf-8');
+    const aggPruned = runCli(['--prune', '--pipeline', aggPrunePipeline, '--input', pruneInput, '--state', pruneState]);
+    const aggAfter = readFileSync(pruneInput, 'utf-8');
+    check('--prune keeps a Pending aggregator row that --url queued while it drops a stale row',
+      aggPruned.exitCode === 0 && /linkedin\.com\/jobs\/view\/123/.test(aggAfter) && !/p\.example\/stale/.test(aggAfter));
+
+    const pruneMissingPipeline = join(URL_TMP, 'prune-missing.md');
+    writeFileSync(pruneInput, pruneBody, 'utf-8');
+    const missing = runCli(['--prune', '--pipeline', pruneMissingPipeline, '--input', pruneInput, '--state', pruneState]);
+    check('--prune with no pipeline.md exits 1 and writes nothing',
+      missing.exitCode === 1 && /--prune refused/.test(missing.stderr || '') && readFileSync(pruneInput, 'utf-8') === pruneBody);
+    check('a sync without --prune still exits 0 when pipeline.md is missing', runCli(['--pipeline', pruneMissingPipeline, '--input', pruneInput, '--state', pruneState]).exitCode === 0);
+
+    const unsafePipeline = join(URL_TMP, 'prune-unsafe.md');
+    writeFileSync(unsafePipeline, '## Pending\n- [ ] https://p.example/a | Acme | A\n- [ ] http://127.0.0.1/jobs | Local | L\n', 'utf-8');
+    writeFileSync(pruneInput, pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttp://127.0.0.1/jobs\tpipeline\tnote: by hand\n3\thttps://p.example/stale\tpipeline\t\n', 'utf-8');
+    runCli(['--prune', '--pipeline', unsafePipeline, '--input', pruneInput, '--state', pruneState]);
+    check('--prune keeps a hand-entered row whose Pending URL fails the safety filter',
+      readFileSync(pruneInput, 'utf-8') === pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttp://127.0.0.1/jobs\tpipeline\tnote: by hand\n');
+    check('parsePending skips an unsafe URL by default and keeps it with includeUnsafe',
+      parsePending('## Pending\n- [ ] http://127.0.0.1/jobs | L | L\n').length === 0
+      && parsePending('## Pending\n- [ ] http://127.0.0.1/jobs | L | L\n', { includeUnsafe: true }).length === 1);
+
+    // A sync that held the batch lock appends a row for a URL that became Pending
+    // after this prune read the pipeline; the prune must read it under the lock.
+    const racePipeline = join(URL_TMP, 'prune-race.md');
+    const raceInput = join(URL_TMP, 'prune-race.tsv');
+    writeFileSync(racePipeline, '## Pending\n- [ ] https://p.example/a | Acme | A\n', 'utf-8');
+    writeFileSync(raceInput, pruneHeader + '1\thttps://p.example/a\tpipeline\t\n', 'utf-8');
+    const raceLock = await acquirePipelineLock(mod.batchInputLockTarget(raceInput));
+    const child = spawn(process.execPath, [join(ROOT, 'sync-batch-input.mjs'), '--prune', '--pipeline', racePipeline, '--input', raceInput, '--state', pruneState], { cwd: ROOT, stdio: 'ignore' });
+    const childDone = new Promise((resolveDone) => child.on('exit', resolveDone));
+    await new Promise((r) => setTimeout(r, 1500));
+    writeFileSync(racePipeline, '## Pending\n- [ ] https://p.example/a | Acme | A\n- [ ] https://p.example/late | Acme | Late\n', 'utf-8');
+    writeFileSync(raceInput, pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttps://p.example/late\tpipeline\tnote: edited by hand\n', 'utf-8');
+    releaseOrWarn(raceLock);
+    check('the prune child exits 0', (await childDone) === 0);
+    check('--prune builds its keep-set from the pipeline read under the batch lock',
+      readFileSync(raceInput, 'utf-8') === pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttps://p.example/late\tpipeline\tnote: edited by hand\n');
 
     const noEolPipeline = join(URL_TMP, 'prune-noeol.md');
     const noEolInput = join(URL_TMP, 'prune-noeol.tsv');
