@@ -193,6 +193,12 @@ const CALL_SITES = [
     probe: 'flags-only',
   },
   {
+    source: 'web/src/app/api/inbox/route.ts',
+    script: 'agent-inbox.mjs',
+    args: ['resolve', '1', '--expect', 'item', '--result', 'done'],
+    probe: 'flags-only',
+  },
+  {
     source: 'web/src/lib/core/pipeline.ts',
     script: null,
     args: [],
