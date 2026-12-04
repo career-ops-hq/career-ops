@@ -5,6 +5,10 @@
 import { applicationKey } from "./pipeline-status.mjs";
 import { listedRows } from "./pipeline-freshness.mjs";
 
+/** Most keys one archive request may carry. Lives here, not in pipeline-archive.mjs,
+ * because the client component imports it and that module uses node:fs. */
+export const ARCHIVE_MAX_KEYS = 5000;
+
 /** Optimistic update of the archived key list after an archive/restore click.
  * @param {string[]} current
  * @param {{ keys: string[], archived: boolean }} change

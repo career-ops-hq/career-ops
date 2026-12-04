@@ -18,8 +18,7 @@ import { startRouteProgress } from "@/components/route-progress";
 import { sortRows } from "@/lib/core/pipeline-sort.mjs";
 import { PageFrame } from "@/components/page-frame";
 import { isHiddenRow, listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
-import { activeRows, applyArchiveChange, archivedRows, archivedTabRows, inBatches } from "@/lib/pipeline-archive-view.mjs";
-import { MAX_KEYS as ARCHIVE_BATCH } from "@/lib/pipeline-archive.mjs";
+import { activeRows, applyArchiveChange, archivedRows, archivedTabRows, ARCHIVE_MAX_KEYS, inBatches } from "@/lib/pipeline-archive-view.mjs";
 import { PIPELINE_TABS, pipelineQuery, pipelineTab, pipelineTabCounts, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref } from "@/lib/pipeline-navigation.mjs";
 import { isSearchOnlyWrite, queryWithLiveSearch } from "@/lib/list-search-sync.mjs";
 import { useListSearch } from "@/lib/use-list-search";
@@ -659,10 +658,10 @@ export function PipelineView({
     setBulkBusy(true);
     setBulkError("");
     try {
-      // The API takes at most ARCHIVE_BATCH keys per request: send big selections
+      // The API takes at most ARCHIVE_MAX_KEYS keys per request: send big selections
       // in batches and stop at the first failure, keeping what was not saved selected.
       const doneKeys: string[] = [];
-      for (const batch of inBatches(keys, ARCHIVE_BATCH)) {
+      for (const batch of inBatches(keys, ARCHIVE_MAX_KEYS)) {
         const response = await fetch("/api/pipeline/archive", {
           method: "POST",
           headers: { "Content-Type": "application/json" },

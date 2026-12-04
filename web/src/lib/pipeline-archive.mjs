@@ -7,12 +7,13 @@
  *
  * File shape: {"version": 1, "archived": ["<applicationKey>", ...]}
  */
+import { ARCHIVE_MAX_KEYS } from "./pipeline-archive-view.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
 export const ARCHIVE_FILE = path.join("data", "pipeline-archive.json");
-export const MAX_KEYS = 5000;
+const MAX_KEYS = ARCHIVE_MAX_KEYS;
 const MAX_KEY_LENGTH = 2000;
 
 /** An applicationKey is a JSON array of five strings. Anything else is refused.
