@@ -131,6 +131,13 @@ test('an inverse trigonometric function returns an angle', () => {
   assert.ok(!invalid.clean.includes('Apply today'), 'scale(asin(0.5), 1) wrongly replaced scale(0)');
 });
 
+test('an incompatible sum after dimension cancellation is not a valid override', () => {
+  const hidden = guard('<div style="transform:scale(0);transform:translateX(calc(2px / 1px + 1px)) scale(1)">Apply today</div>', 'html');
+  assert.ok(!hidden.clean.includes('Apply today'), 'calc(2px / 1px + 1px) wrongly replaced scale(0)');
+  const pct = guard('<div style="transform:scale(0);transform:scale(calc(50% + 1))">Apply today</div>', 'html');
+  assert.ok(!pct.clean.includes('Apply today'), 'calc(50% + 1) wrongly replaced scale(0)');
+});
+
 test('a dimension-cancelling division returns a number', () => {
   const valid = guard('<div style="transform:scale(0);transform:scale(calc(2px / 1px))">Apply today</div>', 'html');
   assert.ok(valid.clean.includes('Apply today'), 'scale(calc(2px / 1px)) wrongly rejected');
