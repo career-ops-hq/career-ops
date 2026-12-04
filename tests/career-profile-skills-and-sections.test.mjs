@@ -98,10 +98,16 @@ test('problem 4: a proficiency-labelled skill keeps its name', () => {
 
 test('problem 4: a category label over skills splits even when one is a level word', () => {
   const profile = importAll('## Skills\n\n- **Languages:** BASIC, Python\n- **Tools:** Strong, Docker\n- **Languages**: Expert\n- **Go**: advanced, Python\n');
+  // The last line is a mixed list under a skill-looking label: Python is a skill, so the line splits and the label 'Go' is not kept.
   assert.deepEqual(texts(profile.skills), ['BASIC', 'Python', 'Strong', 'Docker', 'Expert', 'advanced']);
 });
 
 test('problem 4: only a real duration or experience note is a level detail', () => {
   const profile = importAll('## Skills\n\n- **Go**: advanced, 3D modeling\n- **Rust**: advanced, 5+ years\n- **Zig**: expert, 18 months\n');
   assert.deepEqual(texts(profile.skills), ['advanced', '3D modeling', 'Rust (advanced, 5+ years)', 'Zig (expert, 18 months)']);
+});
+
+test('problem 4: a bare "experience" word is a skill, a number plus duration is a detail', () => {
+  const profile = importAll('## Skills\n\n- **Go**: advanced, Customer Experience\n- **Rust**: advanced, 3 years experience\n- **Zig**: expert, 5+ yrs of experience\n- **Nim**: advanced, 3-5 years\n');
+  assert.deepEqual(texts(profile.skills), ['advanced', 'Customer Experience', 'Rust (advanced, 3 years experience)', 'Zig (expert, 5+ yrs of experience)', 'Nim (advanced, 3-5 years)']);
 });
