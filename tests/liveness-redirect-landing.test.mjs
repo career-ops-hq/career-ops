@@ -44,3 +44,13 @@ const keptId = classifyLiveness({
 keptId.result === 'active'
   ? pass('redirect that keeps the job id stays active')
   : fail(`same-id redirect classified ${keptId.result} (${keptId.code})`);
+
+const shouted = classifyLiveness({
+  ...base,
+  finalUrl: 'https://www.examplebank.test/careers/search?q=fraud',
+  bodyText: `${landing} SR. ANALYST, FRAUD RISK MANAGEMENT. `.repeat(2),
+  expectedTitle: 'Sr. Analyst, Fraud Risk Management',
+});
+shouted.result === 'uncertain' && shouted.code === 'redirected_off_posting'
+  ? pass('the role title matches regardless of letter case')
+  : fail(`upper-case title classified ${shouted.result} (${shouted.code})`);

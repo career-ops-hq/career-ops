@@ -379,9 +379,9 @@ function hasApplyControl(controls = []) {
 // True when the page text names the role: the whole normalized title, or at
 // least 60% of its distinct words (a search hit may abbreviate the title).
 function pageNamesTitle(bodyText, title) {
-  const wanted = normalizeForMatch(title).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const wanted = normalizeForMatch(title).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   if (!wanted) return true;
-  const haystack = ` ${bodyText.replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
+  const haystack = ` ${bodyText.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
   if (haystack.includes(` ${wanted} `)) return true;
   const words = [...new Set(wanted.split(' '))];
   const found = words.filter((w) => haystack.includes(` ${w} `)).length;
