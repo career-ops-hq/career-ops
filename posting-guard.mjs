@@ -237,6 +237,14 @@ const CSS_VALUE_VALIDATORS = {
         cats.add(cat);
         return true;
       };
+      // Result types come from css-values-4: the trigonometric functions
+      // take an angle or a number and return a number, the inverse
+      // functions return an angle, and pow/sqrt/log/exp/sign take numbers
+      // and return one. min/max/clamp/round/mod/rem/abs/hypot keep the
+      // type of their arguments.
+      const FN_RESULT_NUMBER = new Set(['sin', 'cos', 'tan', 'pow', 'sqrt', 'log', 'exp', 'sign']);
+      const FN_RESULT_ANGLE = new Set(['asin', 'acos', 'atan', 'atan2']);
+      const FN_ARG_KIND = { sin: 'na', cos: 'na', tan: 'na', atan2: 'na', asin: 'n', acos: 'n', atan: 'n', pow: 'n', sqrt: 'n', log: 'n', exp: 'n' };
       const mathExprOk = (t, depth = 0, inMath = false, cats = new Set()) => {
         t = t.trim();
         if (!t || depth > MAX_MATH_DEPTH) return false;
@@ -259,7 +267,8 @@ const CSS_VALUE_VALIDATORS = {
         }
         const fn = /^([a-z][a-z0-9-]*)\(([\s\S]*)\)$/.exec(t);
         if (fn) {
-          if (!CSS_MATH_FNS.has(fn[1].toLowerCase())) return false;
+          const name = fn[1].toLowerCase();
+          if (!CSS_MATH_FNS.has(name)) return false;
           const parts = [];
           let d = 0;
           let cur = '';
@@ -269,19 +278,32 @@ const CSS_VALUE_VALIDATORS = {
             if (ch === ',' && d === 0) { parts.push(cur); cur = ''; } else cur += ch;
           }
           parts.push(cur);
-          // min/max/clamp compare their arguments, so every argument must
-          // resolve to the same type: min(1px, 2px) is fine, min(1px, 2)
-          // is invalid and drops the declaration.
           const partSets = [];
           for (const part of parts) {
             const sub = new Set();
             if (!mathExprOk(part, depth + 1, true, sub)) return false;
             partSets.push(sub);
           }
-          if (['min', 'max', 'clamp'].includes(fn[1].toLowerCase())) {
-            const key = (set) => [...set].filter((c) => c !== 'number').sort().join('|');
-            if (partSets.some((set) => key(set) !== key(partSets[0]))) return false;
+          const nonNum = (set) => [...set].filter((c) => c !== 'number');
+          const argKind = FN_ARG_KIND[name];
+          if (argKind === 'n' && partSets.some((set) => nonNum(set).length > 0)) return false;
+          if (argKind === 'na' && partSets.some((set) => nonNum(set).some((c) => c !== 'angle'))) return false;
+          // min/max/clamp compare their arguments. A percentage compares
+          // against any dimension (min(50%, 1px) is valid), but a bare
+          // number does not (min(1px, 2) is invalid), and two different
+          // dimensions never compare (min(1px, 1deg) is invalid).
+          if (['min', 'max', 'clamp'].includes(name)) {
+            const kinds = partSets.map((set) => {
+              const nn = nonNum(set).filter((c) => c !== 'percent');
+              if (nn.length > 1) return 'mixed';
+              if (nn.length === 1) return nn[0];
+              return set.has('percent') ? 'percent' : 'number';
+            });
+            if (kinds.includes('mixed')) return false;
+            if (new Set(kinds.filter((k) => k !== 'percent')).size > 1) return false;
           }
+          if (FN_RESULT_NUMBER.has(name)) { cats.add('number'); return true; }
+          if (FN_RESULT_ANGLE.has(name)) { cats.add('angle'); return true; }
           partSets.forEach((set) => set.forEach((c) => cats.add(c)));
           return true;
         }
@@ -317,20 +339,36 @@ const CSS_VALUE_VALIDATORS = {
         seq.push({ frag: cur.trim(), op: pendingOp });
         const terms = seq.filter((x) => x.frag !== '');
         if (terms.length === 0) return false;
-        for (let i = 0; i < terms.length; i++) {
-          const sub = new Set();
-          const f = terms[i].frag;
-          const ok = f.includes('(') ? mathExprOk(f, depth + 1, true, sub) : leafTerm(f, sub);
-          if (!ok) return false;
-          // Division needs a unitless right side (calc(2px / 1px) is not
-          // valid), and a product may carry one unit at most (calc(2px *
-          // 1px) is not valid either).
-          if (terms[i].op === '/' && [...sub].some((c) => c !== 'number')) return false;
-          sub.forEach((c) => cats.add(c));
-          terms[i].cats = sub;
+        // Units are checked per product term, not across the whole sum:
+        // calc(2px * 3 + 1px) is valid. Inside one term a product carries
+        // at most one unit (calc(2px * 3px) is invalid), and a quotient
+        // keeps the left unit unless both sides share it, in which case it
+        // cancels to a number (calc(2px / 1px) is valid).
+        let i = 0;
+        while (i < terms.length) {
+          let j = i + 1;
+          while (j < terms.length && terms[j].op !== '+' && terms[j].op !== '-') j++;
+          let catSet = null;
+          for (let m = i; m < j; m++) {
+            const sub = new Set();
+            const f = terms[m].frag;
+            const ok = f.includes('(') ? mathExprOk(f, depth + 1, true, sub) : leafTerm(f, sub);
+            if (!ok) return false;
+            const nn = [...sub].filter((c) => c !== 'number');
+            if (catSet === null) { catSet = nn; continue; }
+            if (terms[m].op === '*') {
+              if (catSet.length > 0 && nn.length > 0) return false;
+              catSet = [...new Set([...catSet, ...nn])];
+            } else if (terms[m].op === '/') {
+              if (nn.length > 0) {
+                if (catSet.length !== nn.length || !nn.every((c) => catSet.includes(c))) return false;
+                catSet = [];
+              }
+            }
+          }
+          (catSet ?? []).forEach((c) => cats.add(c));
+          i = j;
         }
-        if (terms.some((x) => x.op === '*' || x.op === '/')
-          && terms.filter((x) => [...x.cats].some((c) => c !== 'number')).length > 1) return false;
         return true;
       };
       // A calculation must type-check against the argument it fills: scale()
