@@ -516,6 +516,12 @@ try {
     check('--prune with --url exits 1', withUrl.exitCode === 1 && /cannot be combined with --url/.test(withUrl.stderr || ''));
     check('a full sync without --prune leaves rows that left Pending alone',
       runCli(pruneArgs).exitCode === 0 && /p\.example\/gone/.test(readFileSync(pruneInput, 'utf-8')));
+
+    const spelled = pruneBatchInput('7\thttps://JOBS.Example.com:443/acme/2\tpipeline\tnote: kept\n', new Set(['https://jobs.example.com/acme/2']));
+    check('--prune keeps a hand-typed URL spelling that normalizes to a Pending URL, text unchanged',
+      spelled.dropped === 0 && spelled.text === '7\thttps://JOBS.Example.com:443/acme/2\tpipeline\tnote: kept\n');
+    check('urlsFromTsv keys a hand-typed spelling by its canonical URL',
+      urlsFromTsv('7\thttps://JOBS.Example.com:443/acme/2\tpipeline\t\n', 1).has('https://jobs.example.com/acme/2'));
   } finally {
     rmSync(URL_TMP, { recursive: true, force: true });
   }

@@ -238,6 +238,11 @@ export function parsePending(text) {
   return out;
 }
 
+// The canonical form parsePending stores, so a hand-typed host case or default port still matches.
+function tsvUrlKey(url) {
+  try { return new URL(url).href; } catch { return url; }
+}
+
 /**
  * Collect URLs already in an existing TSV (batch-input.tsv or batch-state.tsv).
  * Handles the header/# comments and whitespace-only rows.
@@ -252,7 +257,7 @@ export function urlsFromTsv(text, urlCol) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('id\t')) continue;
     const url = line.split('\t')[urlCol];
-    if (url) set.add(url.trim());
+    if (url) set.add(tsvUrlKey(url.trim()));
   }
   return set;
 }
@@ -318,7 +323,7 @@ export function pruneBatchInput(text, pendingUrls) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('id\t')) { out.push(line); continue; }
     const url = (line.split('\t')[1] || '').trim();
-    if (!url || pendingUrls.has(url)) { out.push(line); kept++; continue; }
+    if (!url || pendingUrls.has(tsvUrlKey(url))) { out.push(line); kept++; continue; }
     dropped++;
   }
   return { text: out.join('\n'), kept, dropped };
