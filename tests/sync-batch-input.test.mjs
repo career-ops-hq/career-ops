@@ -16,7 +16,7 @@ console.log('\nsync-batch-input — pipeline "Pending" -> batch-input.tsv');
 
 try {
   const mod = await import(pathToFileURL(join(ROOT, 'sync-batch-input.mjs')).href);
-  const { parsePending, urlsFromTsv, maxTsvId, planBatchRows, buildNotes, lineUrl, lineCompany, extractLabels, isSafePublicHttpUrl, dropAggregatorDuplicates } = mod;
+  const { parsePending, urlsFromTsv, maxTsvId, planBatchRows, buildNotes, lineUrl, lineCompany, extractLabels, isSafePublicHttpUrl, dropAggregatorDuplicates, pruneBatchInput, hasPendingSection } = mod;
   const check = (label, cond) => (cond ? pass(label) : fail(label));
 
   // ── section-header matching (lib/pipeline-sections.mjs, shared with reconcile-pipeline) ──
@@ -462,6 +462,60 @@ try {
     writeFileSync(onlyPipeline, '## Pending\n- [ ] https://only.example.com/1 | Acme | Role\n', 'utf-8');
     const fullNoop = runCli(['--pipeline', onlyPipeline, '--input', urlInput, '--state', urlState]);
     check('a full sync with nothing to add still exits 0', fullNoop.exitCode === 0 && /nothing to sync/.test(fullNoop.stdout));
+
+    // ── --prune keeps only the rows still Pending ──
+    const pruneHeader = '# batch-input.tsv\n# id<tab>url<tab>source<tab>notes\n';
+    const pruned = pruneBatchInput(
+      pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttps://p.example/gone\tpipeline\t\n3\thttps://p.example/b\tpipeline\tnote: x\n\n',
+      new Set(['https://p.example/a', 'https://p.example/b']),
+    );
+    check('pruneBatchInput drops a row whose URL left Pending', pruned.dropped === 1 && pruned.kept === 2 && !/p\.example\/gone/.test(pruned.text));
+    check('pruneBatchInput keeps surviving rows byte for byte, ids included',
+      pruned.text === pruneHeader + '1\thttps://p.example/a\tpipeline\t\n3\thttps://p.example/b\tpipeline\tnote: x\n\n');
+    check('pruneBatchInput keeps a line with no URL column', pruneBatchInput('7\n', new Set()).kept === 1);
+    check('hasPendingSection reads a localized heading', hasPendingSection('## Pendientes\n') && !hasPendingSection('## Processed\n'));
+
+    const prunePipeline = join(URL_TMP, 'prune.md');
+    const pruneInput = join(URL_TMP, 'prune-input.tsv');
+    const pruneState = join(URL_TMP, 'prune-state.tsv');
+    writeFileSync(prunePipeline, '## Pending\n- [ ] https://p.example/a | Acme | A\n- [ ] https://p.example/new | Acme | N\n## Processed\n- [x] https://p.example/gone | Acme | G\n', 'utf-8');
+    const pruneBody = pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttps://p.example/gone\tpipeline\t\n5\thttps://p.example/stale\tpipeline\t\n';
+    const pruneState9 = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n9\thttps://p.example/done\tcompleted\t-\t-\t1\t4\t\t0\n';
+    const pruneArgs = ['--pipeline', prunePipeline, '--input', pruneInput, '--state', pruneState];
+
+    writeFileSync(pruneInput, pruneBody, 'utf-8');
+    writeFileSync(pruneState, pruneState9, 'utf-8');
+    const dryPrune = runCli(['--prune', '--dry-run', ...pruneArgs]);
+    check('--prune --dry-run reports the rows it would drop and writes nothing',
+      dryPrune.exitCode === 0 && /Would prune 2 rows/.test(dryPrune.stdout) && readFileSync(pruneInput, 'utf-8') === pruneBody);
+
+    const realPrune = runCli(['--prune', ...pruneArgs]);
+    check('--prune drops the rows that left Pending and keeps the ids of the rest',
+      realPrune.exitCode === 0 && /Pruned 2 rows/.test(realPrune.stdout)
+      && readFileSync(pruneInput, 'utf-8') === pruneHeader + '1\thttps://p.example/a\tpipeline\t\n10\thttps://p.example/new\tpipeline\t\n');
+    const prunedTwice = runCli(['--prune', ...pruneArgs]);
+    check('--prune run twice changes nothing the second time',
+      prunedTwice.exitCode === 0 && !/Pruned/.test(prunedTwice.stdout)
+      && readFileSync(pruneInput, 'utf-8') === pruneHeader + '1\thttps://p.example/a\tpipeline\t\n10\thttps://p.example/new\tpipeline\t\n');
+
+    const noPending = join(URL_TMP, 'prune-empty.md');
+    writeFileSync(noPending, '## Pending\n## Processed\n- [x] https://p.example/gone | Acme | G\n', 'utf-8');
+    writeFileSync(pruneInput, pruneBody, 'utf-8');
+    const emptied = runCli(['--prune', '--pipeline', noPending, '--input', pruneInput, '--state', pruneState]);
+    check('--prune on an empty Pending section drops every row and keeps the header',
+      emptied.exitCode === 0 && readFileSync(pruneInput, 'utf-8') === pruneHeader);
+
+    const noSection = join(URL_TMP, 'prune-nosection.md');
+    writeFileSync(noSection, '## Processed\n- [x] https://p.example/gone | Acme | G\n', 'utf-8');
+    writeFileSync(pruneInput, pruneBody, 'utf-8');
+    const refused = runCli(['--prune', '--pipeline', noSection, '--input', pruneInput, '--state', pruneState]);
+    check('--prune refuses a pipeline with no Pending section and writes nothing',
+      refused.exitCode === 1 && /no Pending section/.test(refused.stderr || '') && readFileSync(pruneInput, 'utf-8') === pruneBody);
+
+    const withUrl = runCli(['--prune', '--url', 'https://p.example/a', ...pruneArgs]);
+    check('--prune with --url exits 1', withUrl.exitCode === 1 && /cannot be combined with --url/.test(withUrl.stderr || ''));
+    check('a full sync without --prune leaves rows that left Pending alone',
+      runCli(pruneArgs).exitCode === 0 && /p\.example\/gone/.test(readFileSync(pruneInput, 'utf-8')));
   } finally {
     rmSync(URL_TMP, { recursive: true, force: true });
   }
