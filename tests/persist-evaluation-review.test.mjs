@@ -11,7 +11,7 @@ import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
 const payload = {
   num: '035', today: '2026-10-22', company: 'Globex', role: 'Analyst', score: '4.2/5',
-  reportFile: '035-globex-2026-10-22.md', markdown: '# New evaluation\n', notes: '',
+  reportFile: '035-globex-2026-10-22.md', markdown: '# New evaluation\n\n## Job Description (archived verbatim)\n\nThe analyst monitors service delivery, documents requirements, and coordinates quality improvements across product and engineering.\n', notes: '',
 };
 const answers = fileURLToPath(new URL('../application-answers.mjs', import.meta.url));
 const snapshot = { date: '2026-10-22', state: 'filled', freeText: [{ question: 'Why?', answer: 'Fictional answer' }] };

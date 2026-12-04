@@ -16,6 +16,7 @@
 import fs from "node:fs";
 import { tryAcquireDirLockSync, releaseOrWarn } from "./lib/dir-lock.mjs";
 import path from "node:path";
+import { getCareerOpsRoot } from "./path-resolver.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { isPostingUrl, trackerTsvLine } from "./lib/tracker-addition.mjs";
 import { isEvaluationArtifactOwner, prepareEvaluationArchive, validateEvaluationArchive, archiveSourceCapabilities } from "./lib/evaluation-archive.mjs";
@@ -237,7 +238,10 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  const result = await persistEvaluationArtifacts(process.cwd(), payload);
+  const result = await persistEvaluationArtifacts(
+    process.env.CAREER_OPS_ROOT?.trim() || process.env.CAREER_OPS_DATA_DIR?.trim() ? getCareerOpsRoot() : process.cwd(),
+    payload,
+  );
   if (!result.ok) {
     process.stderr.write(`${result.error}\n`);
     process.exitCode = 1;

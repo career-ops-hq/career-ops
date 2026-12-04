@@ -98,6 +98,7 @@ test("the script writes the report and the headed addition", () => {
     const body = payload();
     const result = spawnSync(process.execPath, [SCRIPT], {
       cwd: root,
+      env: { ...process.env, CAREER_OPS_ROOT: root },
       input: JSON.stringify(body),
       encoding: "utf8",
     });
@@ -245,4 +246,21 @@ test('the synchronous writer cannot credit valid inline text with an invalid exp
     assert.match(result.error, /source|adapter/i);
     assert.deepEqual(listTree(root), [], 'invalid supplied provenance never reaches artifact writes');
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the configured workspace takes precedence over the CLI working directory", () => {
+  const checkout = mkdtempSync(join(tmpdir(), "co-persist-cwd-"));
+  const workspace = mkdtempSync(join(tmpdir(), "co-persist-workspace-"));
+  try {
+    const body = payload();
+    const result = spawnSync(process.execPath, [SCRIPT], {
+      cwd: checkout, env: { ...process.env, CAREER_OPS_ROOT: workspace }, input: JSON.stringify(body), encoding: "utf8",
+    });
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.deepEqual(fs.readdirSync(checkout), []);
+    assert.equal(readFileSync(join(workspace, "reports", ROW.reportFile), "utf8"), body.markdown);
+  } finally {
+    rmSync(checkout, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  }
 });

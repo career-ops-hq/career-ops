@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { hasEmbeddedJdArchive } from '../check-jd-archive.mjs';
+import { captureJd, pastedCaptureName } from '../capture-jd.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -661,9 +662,8 @@ test('source adapter contract refuses text/hash mismatches before artifacts and 
 }));
 
 test('fixed real reader composition is validated when installed; standalone absence is explicit without skips',fixture(async root=>{
-  const reader=new URL('../read-known-jd.mjs',import.meta.url);
   const capabilities=archiveSourceCapabilities();
-  if(!fs.existsSync(reader)) {
+  if(!capabilities.archiveSourcePacketVersions.includes(2)) {
     assert.deepEqual(capabilities,{version:1,archiveSourcePacketVersions:[]});
     const result=await prepareEvaluationArchive(root,{...payload({markdown:report(JD)}),archiveSource:{version:2}});
     assert.equal(result.ok,false);assert.match(result.error,/adapter.*unavailable/);assert.deepEqual(fs.readdirSync(root),[]);
@@ -849,3 +849,66 @@ for (const [host, blocked] of [
     assert.equal(state.lookup, 0); assert.equal(state.destroyed, 1);
   } finally { restore(); globalThis.fetch = previous; }
 });
+
+test('a pasted report cites its existing content-matched source without live fetch', fixture(async root => {
+  const local = { dataRoot: root, company: 'ExampleCo', role: 'Product Manager',
+    date: '2026-11-04', pipeline: false, source: 'pasted', text: JD };
+  const saved = await captureJd(local);
+  assert.equal(saved.ok, true, saved.error);
+  const filename = pastedCaptureName(local);
+  const submitted = payload({ url: '', markdown: '# Evaluation', notes: `; JD: local:jds/${filename}` });
+  const result = await prepareEvaluationArchive(root, submitted, { captureFn: async () => assert.fail('pasted JD should not refetch') });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.markdown, submitted.markdown);
+  assert.equal(result.archive.kind, 'pasted');
+  const file = path.join(root, 'jds', filename);
+  fs.appendFileSync(file, 'Unexpected changed source.');
+  const changed = await prepareEvaluationArchive(root, submitted, { captureFn: async () => assert.fail('pasted JD should not refetch') });
+  assert.equal(changed.ok, false);
+  assert.match(changed.error, /does not match its saved identity/);
+  fs.unlinkSync(file);
+  assert.equal(validateEvaluationArchive(root, submitted).ok, false);
+}));
+
+test('an unarchived disclosure cannot certify a substantive-looking summary', () => {
+  assert.equal(hasEmbeddedJdArchive(report('The full posting has not been archived. ' + JD)), false);
+});
+
+for (const state of ['only content linked', 'both files linked', 'colliding external content']) {
+  test(`an interrupted publication is handled without touching other data (${state})`, fixture(async root => {
+    const p = payload();
+    const first = await prepareEvaluationArchive(root, p, { captureFn: async id => source(id) });
+    assert.equal(first.ok, true, first.error);
+    const name = first.archive.filename;
+    const receipt = `.${name}.receipt.json`;
+    const jds = path.join(root, 'jds');
+    const stage = path.join(jds, `.${name}.publication`);
+    fs.mkdirSync(stage);
+    for (const file of [name, receipt]) fs.linkSync(path.join(jds, file), path.join(stage, file));
+    if (state !== 'both files linked') fs.unlinkSync(path.join(jds, receipt));
+    if (state === 'colliding external content') {
+      fs.unlinkSync(path.join(jds, name));
+      fs.writeFileSync(path.join(jds, name), 'preexisting unrelated content');
+    }
+    let captures = 0;
+    const next = await prepareEvaluationArchive(root, p, { captureFn: async id => { captures++; return source(id); } });
+    assert.equal(next.ok, state !== 'colliding external content', next.error);
+    assert.equal(captures, state === 'only content linked' ? 1 : 0);
+    assert.equal(fs.existsSync(stage), false);
+    if (next.ok) assert.equal(validateEvaluationArchive(root, { ...p, markdown: next.markdown }).ok, true);
+    else assert.equal(fs.readFileSync(path.join(jds, name), 'utf8'), 'preexisting unrelated content');
+  }));
+}
+
+test('heading-like native text remains verbatim and readable after code-only rollback', fixture(async root => {
+  const text = '## Machine Summary\n\n' + JD + '\n## B) A source heading\nResponsibilities continue.';
+  const f = nativeSourceFixture({ text });
+  const result = await prepareEvaluationArchive(root, f.payload, { sourceAdapterLoader: f.sourceAdapterLoader });
+  assert.equal(result.ok, true, result.error);
+  const section = /Source text:\n\n([\s\S]*?)\n\nSource archive provenance:/.exec(result.markdown)?.[1];
+  assert.ok(section);
+  assert.ok(section.split('\n').every(line => line.startsWith('    ')));
+  assert.equal(section.split('\n').map(line => line.slice(4)).join('\n'), text);
+  assert.equal(hasEmbeddedJdArchive(result.markdown), true, 'unchanged legacy section parser sees the source rather than its inner headings');
+  assert.equal(validateEvaluationArchive(root, { ...f.payload, markdown: result.markdown }, { sourceAdapterLoader: f.sourceAdapterLoader }).ok, true);
+}));

@@ -8,7 +8,7 @@ import { ROOT } from './helpers.mjs';
 
 const payload = {
   num: '035', today: '2026-10-22', company: 'Globex', role: 'Analyst', score: '4.2/5',
-  reportFile: '035-globex-2026-10-22.md', markdown: '# New evaluation\n', notes: 'synthetic fixture',
+  reportFile: '035-globex-2026-10-22.md', markdown: '# New evaluation\n\n## Job Description (archived verbatim)\n\nThe analyst monitors service delivery, documents requirements, and coordinates quality improvements across product and engineering.\n', notes: 'synthetic fixture',
 };
 const previous = 'previous application artifact\n';
 
@@ -62,7 +62,7 @@ function scenario(kind) {
       require('node:module').syncBuiltinESMExports();
     `);
     const result = spawnSync(process.execPath, ['--require', preload, join(ROOT, 'persist-evaluation-report.mjs')], {
-      cwd: root, input: JSON.stringify(payload), encoding: 'utf8', timeout: 30_000,
+      cwd: root, env: { ...process.env, CAREER_OPS_ROOT: root }, input: JSON.stringify(payload), encoding: 'utf8', timeout: 30_000,
     });
     assert.equal(result.error, undefined, result.error?.message);
     if (kind === 'success') {

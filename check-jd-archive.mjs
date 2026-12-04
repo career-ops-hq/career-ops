@@ -327,7 +327,7 @@ const NON_CONTENT_MARKERS = [
     // Evaluator disclosures about missing posting text are not archives.
     // Do not match ordinary copyright notices or a role's archival duties.
     reason: 'says the full posting was omitted or the JD archive is incomplete',
-    re: /\b(?:the )?(?:full|complete|verbatim) (?:reproduction(?: of (?:the )?(?:source )?(?:job description|JD|posting|text))?|(?:source )?(?:job description|JD|posting|text))\s+(?:(?:is|was|has been)\s+)?(?:omitted|not (?:reproduced|quoted|included|archived|captured))\b|\bthis(?: (?:section|report|document))? is not (?:a |the )?(?:completed?|full|verbatim) (?:(?:JD|job description) )?archive\b|\b(?:the )?(?:full|complete|verbatim) (?:source )?(?:job description|JD|posting|text) (?:cannot|can not|could not) be (?:reproduced|quoted|included)\b/i,
+    re: /\b(?:the )?(?:full|complete|verbatim) (?:reproduction(?: of (?:the )?(?:source )?(?:job description|JD|posting|text))?|(?:source )?(?:job description|JD|posting|text))\s+(?:(?:is|was|has been)\s+)?(?:omitted|not (?:reproduced|quoted|included|archived|captured))\b|\b(?:the )?(?:full|complete|verbatim) (?:source )?(?:job description|JD|posting|text)\s+(?:has|had) not been (?:reproduced|quoted|included|archived|captured)\b|\bthis(?: (?:section|report|document))? is not (?:a |the )?(?:completed?|full|verbatim) (?:(?:JD|job description) )?archive\b|\b(?:the )?(?:full|complete|verbatim) (?:source )?(?:job description|JD|posting|text) (?:cannot|can not|could not) be (?:reproduced|quoted|included)\b/i,
   },
   {
     category: 'bot-challenge',
