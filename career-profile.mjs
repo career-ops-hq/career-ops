@@ -88,7 +88,13 @@ function splitSkills(value) {
 // it is not a category word and the value is a level word followed by nothing
 // but level details (years, experience, other level words).
 const SKILL_LEVELS = /^(?:expert|advanced|intermediate|beginner|proficient|fluent|native|familiar|working knowledge|strong|solid)\b/i;
-const LEVEL_DETAIL = /^(?:\d+(?:\s*[-\u2013]\s*\d+)?\+?\s*(?:years?|yrs?|y|months?|mos?)\b.*|(?:expert|advanced|intermediate|beginner|proficient|fluent|native|familiar|working knowledge|strong|solid)$)/i;
+// A duration: a number (digits, a decimal or a word), an optional range, an
+// optional "+", then a unit. "over", "~" and the like may lead, and anything may
+// follow ("1 yr 6 mo", "3 years experience", "5+ yrs of experience").
+const DURATION_NUM = '(?:\\d+(?:\\.\\d+)?|\\.\\d+|a couple of|a few|half a|several|many|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)';
+const DURATION_RE = new RegExp(`^(?:(?:over|under|about|around|approx\\.?|nearly|almost|more than|less than|~|<|>)\\s*)?${DURATION_NUM}(?:\\s*(?:-|\u2013|to)\\s*${DURATION_NUM})?\\+?\\s*(?:years?|yrs?|y|months?|mos?)\\b`, 'i');
+const LEVEL_WORD_RE = /^(?:expert|advanced|intermediate|beginner|proficient|fluent|native|familiar|working knowledge|strong|solid)$/i;
+const LEVEL_DETAIL = { test: (p) => DURATION_RE.test(p) || LEVEL_WORD_RE.test(p) };
 const CATEGORY_LABEL = /^(?:languages?|programming languages?|tools?|frameworks?|libraries|technologies|technical|platforms?|databases?|cloud|devops|skills?|other|misc(?:ellaneous)?|soft skills|methodologies|testing|data|frontend|backend|os|operating systems|infrastructure|software|hardware|concepts|areas|domains?|certifications?)$/i;
 
 function levelLabelledSkill(label, payload) {
