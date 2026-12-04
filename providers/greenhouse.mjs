@@ -343,8 +343,12 @@ export default {
     const titleWanted = typeof ctx?.titleWanted === 'function' ? ctx.titleWanted : null;
     // One posting's own record. Built on the list URL's own path, so a board
     // slug that arrived percent-encoded stays encoded once rather than twice.
+    // Ids already requested this call, failures included, so a posting whose
+    // body read failed is not asked for again for its city.
+    const detailTried = new Set();
     /** @param {unknown} id */
     const fetchPostingDetail = async (id) => {
+      detailTried.add(id);
       const detailRef = new URL(apiUrl);
       detailRef.search = '';
       detailRef.pathname = `${detailRef.pathname.replace(/\/+$/, '')}/${encodeURIComponent(String(id))}`;
@@ -398,7 +402,7 @@ export default {
     if (titleWanted && !probing && boardSlug && cityless.length > 0 && cityless.length <= detailLimit) {
       let attempted = 0;
       for (const j of cityless) {
-        if (j.id == null) continue;
+        if (j.id == null || detailTried.has(j.id)) continue;
         if (attempted > 0) await sleep(DETAIL_DELAY_MS, ctx);
         attempted++;
         try {

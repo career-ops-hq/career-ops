@@ -166,3 +166,18 @@ test('falls back to /offices when a kept posting\'s record cannot be read', asyn
   assert.equal(officesCalls(calls), 1);
   assert.equal(byId(jobs, 1).location, 'Hybrid · Austin, TX');
 });
+
+test('does not re-request a record whose fetchDetails body read failed', async () => {
+  const { ctx, calls } = boardCtx({
+    titleWanted: softwareOnly,
+    details: {
+      1: Object.assign(new Error('HTTP 404'), { status: 404 }),
+      3: { content: '<p>y</p>', offices: [] },
+    },
+  });
+  const jobs = await greenhouse.fetch(DETAIL_ENTRY, ctx);
+
+  assert.equal(calls.filter((u) => u === detailUrl(1)).length, 1);
+  assert.equal(officesCalls(calls), 1);
+  assert.equal(byId(jobs, 1).location, 'Hybrid · Austin, TX');
+});
