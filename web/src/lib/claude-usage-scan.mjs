@@ -18,6 +18,11 @@ const HOUR = 3600 * 1000;
 // Read size per call: a first scan of a large transcript is parsed in pieces
 // rather than held whole in memory.
 const CHUNK_BYTES = 1 << 20;
+// Files are told apart by inode, read as a BigInt. On NTFS the file id is
+// above 2^53, so as a Number it is rounded: two files created one after the
+// other can get the same value, and a file replaced by a larger one looked
+// appended to.
+const STAT = { bigint: true };
 
 /**
  * @param {object} options
@@ -26,7 +31,7 @@ const CHUNK_BYTES = 1 << 20;
  * @param {typeof fsPromises} [options.fs] - Injected for tests.
  */
 export function createUsageScanner({ root, now = Date.now, fs = fsPromises }) {
-  /** @type {Map<string, { offset: number, size: number, mtimeMs: number, events: { ts: number, tokens: number }[] }>} */
+  /** @type {Map<string, { offset: number, size: number, mtimeNs: bigint, ino: bigint, events: { ts: number, tokens: number }[] }>} */
   const files = new Map();
   let inFlight = null;
 
@@ -56,7 +61,12 @@ export function createUsageScanner({ root, now = Date.now, fs = fsPromises }) {
       const u = d?.message?.usage;
       const ts = d?.timestamp ? Date.parse(d.timestamp) : NaN;
       if (!u || Number.isNaN(ts)) continue;
-      entry.events.push({ ts, tokens: claudeUsageTokens(u) });
+      // Claude Code writes one API message several times (a line per streamed
+      // content block, and again when a session is resumed or forked), each
+      // carrying the same message id and requestId. Key it so it is counted once.
+      const id = d.message?.id;
+      const key = id ? `${id}:${d.requestId ?? ""}` : null;
+      entry.events.push({ ts, tokens: claudeUsageTokens(u), key });
     }
   }
 
@@ -105,16 +115,16 @@ export function createUsageScanner({ root, now = Date.now, fs = fsPromises }) {
     for await (const file of walk(root)) {
       let st;
       try {
-        st = await fs.stat(file);
+        st = await fs.stat(file, STAT);
       } catch {
         continue;
       }
-      if (st.mtimeMs < cutoffMtime) continue;
+      if (Number(st.mtimeMs) < cutoffMtime) continue;
       present.add(file);
       const cached = files.get(file);
       // The path stat only decides whether to look closer: an unchanged file
       // is never opened.
-      if (cached && cached.ino === st.ino && cached.size === st.size && cached.mtimeMs === st.mtimeMs) continue;
+      if (cached && cached.ino === st.ino && cached.size === Number(st.size) && cached.mtimeNs === st.mtimeNs) continue;
       let handle;
       try {
         handle = await fs.open(file, "r");
@@ -124,20 +134,21 @@ export function createUsageScanner({ root, now = Date.now, fs = fsPromises }) {
       try {
         // What is read is decided from the opened file, not the path stat: the
         // path may have been replaced in between.
-        const hs = await handle.stat();
+        const hs = await handle.stat(STAT);
+        const size = Number(hs.size);
         let entry = cached;
         const rewritten = !entry
           || entry.ino !== hs.ino
-          || hs.size < entry.offset
-          || (hs.size === entry.size && hs.mtimeMs !== entry.mtimeMs);
+          || size < entry.offset
+          || (size === entry.size && hs.mtimeNs !== entry.mtimeNs);
         if (rewritten) {
-          entry = { offset: 0, size: 0, mtimeMs: 0, ino: hs.ino, events: [] };
+          entry = { offset: 0, size: 0, mtimeNs: 0n, ino: hs.ino, events: [] };
           files.set(file, entry);
         }
         // Recorded as read so far, not as the size reported: a file that came
         // up short is still "changed" on the next scan and read on from there.
-        entry.size = await readAppended(handle, entry, hs.size);
-        entry.mtimeMs = hs.mtimeMs;
+        entry.size = await readAppended(handle, entry, size);
+        entry.mtimeNs = hs.mtimeNs;
       } catch {
         // unreadable now; retried on the next scan
       } finally {
@@ -148,6 +159,16 @@ export function createUsageScanner({ root, now = Date.now, fs = fsPromises }) {
     let t7 = 0;
     let m5 = 0;
     let m7 = 0;
+    // One event per message and window: the copies differ only in how far the
+    // streamed usage had got, so keep the largest copy that falls inside the
+    // window. Picked per window, so a large copy outside the 5-hour window
+    // does not hide a smaller copy inside it.
+    const by7 = new Map();
+    const by5 = new Map();
+    const keep = (map, e) => {
+      const prev = map.get(e.key);
+      if (!prev || e.tokens > prev.tokens) map.set(e.key, e);
+    };
     for (const [file, entry] of files) {
       if (!present.has(file)) {
         files.delete(file); // gone, or untouched for over a week
@@ -155,13 +176,27 @@ export function createUsageScanner({ root, now = Date.now, fs = fsPromises }) {
       }
       entry.events = entry.events.filter((e) => e.ts >= w7);
       for (const e of entry.events) {
-        t7 += e.tokens;
-        m7 += 1;
-        if (e.ts >= w5) {
-          t5 += e.tokens;
-          m5 += 1;
+        if (!e.key) {
+          // No id to match copies on: counted as before.
+          t7 += e.tokens;
+          m7 += 1;
+          if (e.ts >= w5) {
+            t5 += e.tokens;
+            m5 += 1;
+          }
+          continue;
         }
+        keep(by7, e);
+        if (e.ts >= w5) keep(by5, e);
       }
+    }
+    for (const e of by7.values()) {
+      t7 += e.tokens;
+      m7 += 1;
+    }
+    for (const e of by5.values()) {
+      t5 += e.tokens;
+      m5 += 1;
     }
     return { window5h: { tokens: t5, messages: m5 }, window7d: { tokens: t7, messages: m7 }, computedAt: t };
   }

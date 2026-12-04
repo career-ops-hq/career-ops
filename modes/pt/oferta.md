@@ -22,7 +22,7 @@ Quando o candidato cola uma **URL** (não texto do JD), confirme que a vaga aind
 
 Não continue para o Bloco A até que este gate seja resolvido. O snapshot capturado aqui é reutilizado pelos sinais de frescor do Bloco G.
 
-**Título da sessão:** uma vez que um JD real é lido e o cargo e empregador são conhecidos, aplique a regra **Session Title** do router (`SKILL.md`, #5303): renomeie uma sessão interativa para `{Cargo}, {Empresa}` quando o host permitir. Em um handoff do `auto-pipeline` com empregador conhecido, isso já aconteceu no Step 0. Uma vaga de agência com empregador não revelado é intitulada `{Cargo}, via {Agência}` somente após o **Agency confirmation handoff** ser resolvido.
+**Título da sessão:** aplique a regra **Session Title** do router (`SKILL.md`, #5303) em uma sessão interativa quando o host permitir: `Career-ops eval (fetching)` enquanto o JD é lido, `{Cargo}, {Empresa} (evaluating)` assim que um JD real indica o cargo e o empregador, e apenas `{Cargo}, {Empresa}` quando a avaliação termina. Um gate que interrompe a execução (liveness, blacklist, dealbreaker, agência) termina em `(on hold)`. Em um handoff do `auto-pipeline`, o título é do `auto-pipeline`; não o altere. Uma vaga de agência com empregador não revelado é intitulada `{Cargo}, via {Agência}` somente após o **Agency confirmation handoff** ser resolvido.
 
 ## Local public facts reuse (#1025)
 
@@ -37,9 +37,28 @@ Se `data/blacklist.md` existir, verifique tanto a empresa da vaga quanto a URL d
 2. Aguarde uma resposta explícita — nunca recuse silenciosamente, nunca prossiga silenciosamente. A decisão do candidato sempre prevalece (mesmo espírito HITL da regra score < 4.0): um sim explícito executa a avaliação A-H completa normalmente (anote a sobrescrita nas notas do report); qualquer outra resposta para aqui sem avaliação, report ou currículo.
 3. Sem match, ou sem `data/blacklist.md` → prossiga. Uma entrada na blacklist nunca altera qualquer pontuação em lugar nenhum — é um gate, não um sinal.
 
+## Dealbreaker gate
+
+Antes do Bloco A, confira o JD contra as regras duras do próprio candidato (`config/profile.yml` → `dealbreakers` e `compensation.minimum`, `modes/_profile.md`, `modes/_custom.md`), conforme `modes/oferta.md` → **Dealbreaker gate**. Uma preferência com peso (por exemplo "5 days on site: 3.0") não é regra dura: pontue no Bloco A como de costume.
+
+Um hit exige uma regra dura e uma frase do JD que afirme o fato que a quebra; um fato inferido não é hit. Um salário ausente nunca quebra um piso, e uma faixa salarial publicada quebra `compensation.minimum` só quando o topo fica abaixo do mínimo na mesma moeda e período.
+
+1. Em um hit, **pare antes do Bloco A**: sem pesquisa, sem report nem currículo. Em sessão interativa, sem linha de tracker: cite cada regra quebrada e a frase do JD que a quebra, e pergunte "Isto quebra sua regra: {regra}. Avalio mesmo assim?". Em uma execução headless, não pergunte: escreva a linha SKIP e termine com a linha `needs_confirmation` exatamente como `modes/oferta.md` descreve (em inglês).
+2. Um sim explícito, ou uma nova execução que diga "evaluate anyway", roda a avaliação completa; registre a exceção no report.
+3. Sem hit, ou sem regras duras → prossiga.
+
 ## Agency confirmation gate (#1596, #4359)
 
 Antes do Bloco A ou de qualquer escrita de tracker, report ou currículo, se o JD sugerir um intermediário de agência/recrutador ("nosso cliente", domínio de agência, nenhum empregador nomeado), pergunte por qual agência esta vaga veio e aguarde uma resposta explícita. Siga `modes/_shared.md` → **Agency confirmation handoff**: um worker delegado/headless retorna `needs_confirmation` com a identidade da vaga, evidência e pergunta, então para sem artefatos. O parent pergunta e retoma apenas com a resposta explícita do usuário para esta vaga. Nunca escreva `Empresa: ?` / Via primeiro e busque confirmação depois. Após confirmação, mantenha `?` para empregador desconhecido e a agência confirmada em Via.
+
+## GitHub evidence freshness
+
+Depois dos gates e antes do Bloco A, rode uma vez `node evidence-freshness.mjs` (`modes/oferta.md` → **GitHub evidence freshness**). Um worker de batch não roda o script: lê o resultado do runner (`batch/batch-prompt.md` → Step 1.7). É somente leitura e opt-in: sem `evidence_freshness.enabled: true` em `config/profile.yml`, imprime `disabled` e não faz nenhuma chamada.
+
+- **`"stale": true`** → traduza a `notice` do script (em inglês) para `language.output` e use-a como primeira linha da resposta, seguida do equivalente a "Rodo o `expand` e reavalio?" em `language.output`; continue a avaliação sem esperar. Em uma execução não assistida, não pergunte.
+- **Qualquer outro resultado** → não diga nada e continue.
+- Nunca rode `expand` nem `github-evidence.mjs` daqui, e nunca altere uma pontuação, um bloco ou uma decisão por causa dessa verificação.
+- Registre no report: campo `evidence_freshness` do Machine Summary e, só quando stale, a linha de cabeçalho `**GitHub evidence:**` com a `notice` traduzida. Se o script não puder rodar, registre `not_evaluated` e continue.
 
 ## Orçamento de Pesquisa Limitado
 
@@ -496,7 +515,7 @@ Quando este sinal torna o tier Suspicious, anexe:
 
 ### FYI de contato prévio (não pontua)
 
-Verifique o eixo `responsiveness` do card `node company-history.mjs --company <empresa>`, passando o nome da empresa como seu próprio argumento único entre aspas — nunca o concatene em uma string de shell mais longa, já que nomes de empresa podem legitimamente conter aspas, `$`, crases ou `;`. Ramifique em `responsiveness.label` e anexe UMA linha informativa ao report. O array `facts` pode conter várias candidaturas para a mesma empresa, então preencha placeholders deterministicamente **por categoria**: para cada placeholder use a candidatura mais recente que corresponda à condição DO PRÓPRIO placeholder — preencha um placeholder de responded a partir do fato responded mais recente, um placeholder de silent a partir do fato silent mais recente — em vez de forçar um fato a servir ambos os grupos. Quando mais de uma candidatura corresponder a uma categoria, anexe uma contagem separada para essa categoria (ex.: ", e {K} candidaturas anteriores com o mesmo padrão") para que nenhum histórico seja omitido ou deturpado:
+Verifique o eixo `responsiveness` do card da empresa. Nunca digite o nome da empresa em uma linha de comando, nem entre aspas: ele vem da vaga e pode conter aspas, `$`, crases ou `;`. Escreva `{"company": "…"}` em um arquivo JSON com sua ferramenta de arquivos e execute `node company-history.mjs --input {json-file}`. Ramifique em `responsiveness.label` e anexe UMA linha informativa ao report. O array `facts` pode conter várias candidaturas para a mesma empresa, então preencha placeholders deterministicamente **por categoria**: para cada placeholder use a candidatura mais recente que corresponda à condição DO PRÓPRIO placeholder — preencha um placeholder de responded a partir do fato responded mais recente, um placeholder de silent a partir do fato silent mais recente — em vez de forçar um fato a servir ambos os grupos. Quando mais de uma candidatura corresponder a uma categoria, anexe uma contagem separada para essa categoria (ex.: ", e {K} candidaturas anteriores com o mesmo padrão") para que nenhum histórico seja omitido ou deturpado:
 
 - `silent-on-you` (preencha a partir do fato silent mais recente; se mais de uma candidatura silent existir, anexe a contagem das outras):
 > Nota: você se candidatou à {empresa} em {data}; sem resposta em {N}d após {M} follow-ups. Não é um sinal de legitimidade — considere ao decidir quanto esforço investir.
@@ -544,14 +563,14 @@ Feche o corpo do report com um bloco `## Risk Summary` diretamente após o bloco
 
 **Apenas agregação, zero julgamento novo.** Cada linha cita ou referencia o veredito já produzido por seu sinal de origem. O resumo nunca repontua, repondera ou sobrescreve — se uma linha parecer errada, a correção pertence ao sinal de origem, não aqui.
 
-Três estados por linha: `✅ {veredito claro}` / `⚠️ {achado}` / `— não avaliado`. **`— não avaliado` é um estado de primeira classe:** quando um sinal não pôde ser executado, diga isso explicitamente em vez de omitir a linha, para que um resumo todo-✅ possa ser confiável. **Exceção nomeada:** a linha Interview red flags renderiza seu caso não avaliado como `— sem sessões de entrevista ainda` — um fraseado documentado e mais específico do mesmo conceito "não avaliado" para aquela linha (a verificação de referência cruzada foi executada; não encontrou arquivo redflags), não um quarto estado livre flutuante.
+Três estados por linha: `✅ {veredito claro}` / `⚠️ {achado}` / `— não avaliado`. **`— não avaliado` é um estado de primeira classe:** quando um sinal não pôde ser executado, diga isso explicitamente em vez de omitir a linha, para que um resumo todo-✅ possa ser confiável. **Exceção nomeada:** a linha Interview red flags renderiza seu caso não avaliado como `— sem sessões de entrevista ainda` — um fraseado documentado e mais específico do mesmo conceito "não avaliado" para aquela linha (a verificação de referência cruzada foi executada; não encontrou arquivo redflags), não um quarto estado livre flutuante. Um arquivo redflags marcado como não verificado é o estado `— não avaliado` comum, não esta exceção: o arquivo existe, então a linha não deve dizer que não há sessões.
 
 | Sinal | Origem | Renderização da linha |
 |--------|--------|---------------|
 | Legitimidade da vaga | Tier de avaliação do Bloco G | `✅ High Confidence`, ou `⚠️ {tier} — {motivo em uma linha}` para Proceed with Caution / Suspicious |
 | Classificação de vínculo | Sinal de classificação de vínculo dentro do Bloco G | `✅ claro` quando a verificação rodou e não encontrou nada; `⚠️ linguagem de contratado: "{frase citada}"` quando a sinalização disparou; `— não avaliado` quando a verificação não pôde rodar |
 | Culture screen | Campo Culture screen no Bloco A | `✅ pass`, ou `⚠️ caution — {evidência}` / `⚠️ fail — {evidência}`; `— não avaliado` quando nenhum screen foi executado |
-| Red flags de entrevista | `interview-prep/{company-slug}-redflags.md` (do modo `interview-redflag`) | **Referência cruzada, não uma cópia:** se o arquivo existir, apresente seu nível de alerta atual mais um link relativo — `[{nível}](../interview-prep/{company-slug}-redflags.md)` (relativo a `reports/`); caso contrário `— sem sessões de entrevista ainda` |
+| Red flags de entrevista | `interview-prep/{company-slug}-redflags.md` (do modo `interview-redflag`) | **Referência cruzada, não uma cópia:** se o arquivo existir, apresente seu nível de alerta atual mais um link relativo — `[{nível}](../interview-prep/{company-slug}-redflags.md)` (relativo a `reports/`); caso contrário `— sem sessões de entrevista ainda`. **Arquivo não verificado:** se o arquivo contiver o marcador `<!-- career-ops:redflags-unverified -->` (o modo `interview-redflag` o manteve sem uma sessão de entrevista real que o sustente), nunca apresente seu nível de alerta: renderize `— não avaliado: [análise não verificada](../interview-prep/{company-slug}-redflags.md)`, e `risk_summary.interview_redflags` é `not_evaluated`. Procure o marcador, não o texto da nota, que é escrito no idioma de saída do usuário. |
 | Alegações de IA vs infraestrutura | Verificação de descompasso IA/infraestrutura no Bloco G, quando presente | Se este report contiver essa verificação, espelhe seu veredito (`✅ consistente` / `⚠️ {achado}`); caso contrário `— não avaliado`. A linha ativa automaticamente uma vez que a verificação existe — sem dependência de ordenação |
 | Divulgação de triagem por IA | Sinal de divulgação de triagem por IA no Bloco G (Sinal 15), quando presente | Se este report contiver essa verificação: `✅ divulga uso de IA` quando (a) disparou, `ℹ️ {nome_da_jurisdição} exige divulgação; a vaga está silenciosa` quando apenas (b) disparou (apenas corroborante, nunca um veredito de conformidade), `— sem correspondência de jurisdição` quando nenhum disparou porque a jurisdição do candidato não tem linha na tabela; caso contrário `— não avaliado`. A linha ativa automaticamente uma vez que a verificação existe — sem dependência de ordenação |
 | Contrato por prazo determinado | Sinal de divulgação de prazo determinado no Bloco G (Sinal 16) | `ℹ️ prazo determinado — "{frase citada}"` quando linguagem explícita de prazo fixo está presente; caso contrário `✅ sem prazo determinado divulgado`; `— não avaliado` apenas quando nenhum texto de JD estava disponível |
@@ -671,6 +690,7 @@ Salvar avaliação completa em `reports/{###}-{company-slug}-{YYYY-MM-DD}.md`.
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **PDF:** {caminho ou pendente}
+**GitHub evidence:** {a `notice` da verificação, traduzida para `language.output`; esta linha só quando stale}
 
 {a frase de candidatar ou não, copiada palavra por palavra}
 
@@ -706,7 +726,7 @@ Salvar avaliação completa em `reports/{###}-{company-slug}-{YYYY-MM-DD}.md`.
 ## Score Evidence
 (cinco dimensões de pontuação, status de evidência e fonte, questões não resolvidas, tier de confiança da evidência e prioridades de verificação)
 
-## H) Rascunhos de Respostas para Candidatura
+## H) Rascunhos de Respostas para Candidatura (draft)
 (apenas se score >= 4.5 — rascunhos de respostas para o formulário de candidatura)
 
 ---
@@ -715,7 +735,7 @@ Salvar avaliação completa em `reports/{###}-{company-slug}-{YYYY-MM-DD}.md`.
 (lista de 15-20 keywords do JD para otimização ATS)
 
 ## Keyword Coverage
-(auto-gerado por `keyword-match.mjs` (1b) — % de cobertura, presente, fino, ausente)
+(auto-gerado por `keyword-match.mjs` (1b) — % de cobertura, presente, ausente)
 
 ## Job Description (archived verbatim)
 (o texto completo da vaga, colado verbatim — veja requisito abaixo)
@@ -767,7 +787,7 @@ process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1
 
 Por padrão, isto escaneia o `cv.md` base — leia-o como uma **lista de gaps pré-personalização** (quais keywords do JD incorporar durante a personalização), não um veredito sobre o documento que você enviará; a saída rotula o que foi escaneado. Para verificar o currículo personalizado final, adicione `"cv": "{path}"` ao arquivo JSON (o modo `pdf` faz isso contra o HTML gerado).
 
-**Apenas diagnóstico:** sinaliza keywords ausentes/finas para que o usuário possa decidir o que reforçar. Nunca fabrique — adicione uma keyword apenas se ela refletir a experiência real do usuário (veja `modes/_shared.md`).
+**Apenas diagnóstico:** lista as palavras-chave que a verificação não encontrou. O currículo pode descrever a mesma habilidade com outras palavras. Nunca fabrique — adicione uma keyword apenas se ela refletir a experiência real do usuário (veja `modes/_shared.md`).
 
 ### 2. Registrar no tracker
 
@@ -790,13 +810,12 @@ O TSV carrega:
 **A linha que o merge escreve** (para referência; você escreve o TSV, não esta linha):
 
 ```markdown
-| # | Data | Empresa | Vaga | Score | Status | PDF | Report |
+| # | Data | Empresa | Vaga | Score | Status | PDF | Report | Notes |
 ```
 
-Com as colunas opcionais, que só aparecem num tracker que já as tenha: Notes ao final e Via (canal intermediário, #1596) após Empresa.
+Com a coluna opcional Via (canal intermediário, #1596) após Empresa:
 
 ```markdown
-| # | Data | Empresa | Vaga | Score | Status | PDF | Report | Notes |
 | # | Data | Empresa | Via | Vaga | Score | Status | PDF | Report | Notes |
 ```
 

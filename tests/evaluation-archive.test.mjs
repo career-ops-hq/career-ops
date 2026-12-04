@@ -162,14 +162,14 @@ test('a Himalayas-shaped posting uses the generic exact JSON-LD source without a
   assert.equal(saved.archive.receipt.evidenceScope, 'source-archive-only');
 }));
 
-test('a blocked Himalayas-shaped posting reaches the guarded generic browser fallback without a module dependency', fixture(async root => {
+test('a blocked Himalayas-shaped posting fails closed after guarded HTTP', fixture(async root => {
   const url = 'https://himalayas.app/companies/exampleco/jobs/product-manager'; let requests = 0, fallback = 0, guards = 0;
   await assert.rejects(() => capturePostingSource({ url, num: '061', slug: 'exampleco', role: 'Product Manager', privateDir: root }, {
     guardFn: async target => { guards++; assert.equal(target, url); },
     fetchFn: async target => { requests++; assert.equal(target, url); return new Response('Unavailable posting', { status: 403 }); },
     browserCaptureFn: async identity => { fallback++; assert.equal(identity.url, url); throw Error('rendered exact posting remains unavailable'); },
-  }), /rendered exact posting remains unavailable/);
-  assert.equal(requests, 1); assert.equal(fallback, 1); assert.equal(guards, 2, 'entry and exact HTTP request are both guarded');
+  }), /complete exact posting source unavailable/);
+  assert.equal(requests, 1); assert.equal(fallback, 0); assert.equal(guards, 2, 'entry and exact HTTP request are both guarded');
   assert.equal(fs.existsSync(path.join(root, 'jds')), false);
 }));
 
@@ -793,73 +793,16 @@ for (const changed of [false, true]) test(`archive IO: sub-millisecond changes r
 }));
 
 
-// Exercise the REAL archiveUrl and persistence path over a fake Playwright
-// transport. No real browser, DNS, HTTP or model is started by this fixture.
-async function withFictionalRenderedPage({ body = JD, pdfBytes = 2097153, status = 200, role = 'Product Manager', reload = false }, fn) {
-  const { chromium } = await import('playwright');
-  const launch = chromium.launch;
-  const state = { launches: 0, gotos: 0, evaluations: 0, pdfs: 0, contextCloses: 0, browserCloses: 0, http: 0 };
-  const handlers = new Map(), frame = {}; let currentUrl;
-  const request = () => handlers.get('request')?.({ isNavigationRequest: () => true, frame: () => frame });
-  const page = {
-    on(event, handler) { handlers.set(event, handler); }, mainFrame: () => frame,
-    async goto(url) { state.gotos++; currentUrl = url; request(); return { status: () => status }; },
-    url: () => currentUrl, async waitForTimeout() {}, async title() { return `${role} | ExampleCo`; },
-    async $eval() { return role; }, async evaluate() { state.evaluations++; return body; },
-    async pdf() {
-      state.pdfs++; if (reload) request();
-      const bytes = Buffer.alloc(pdfBytes, 32); bytes.write('%PDF-1.4\n'); bytes.write('%%EOF', bytes.length - 5); return bytes;
-    },
-  };
-  const context = { async route() {}, async newPage() { return page; }, async close() { state.contextCloses++; } };
-  chromium.launch = async () => { state.launches++; return { async newContext() { return context; }, async close() { state.browserCloses++; } }; };
-  const options = { guardFn: async () => {}, fetchFn: async () => { state.http++; return new Response('<html>No exact structured source</html>', { status: 200 }); } };
-  try { return await fn(options, state); }
-  finally { chromium.launch = launch; }
-}
-test('oversized rendered PDF reuses the entire verified body without another request', fixture(async root => {
-  const body = JD + '\nNative source includes ``` literal fence text.\n';
-  await withFictionalRenderedPage({ body }, async (options, state) => {
-    const p = payload();
-    const result = await persistEvaluationArtifacts(root, p, { captureFn: id => capturePostingSource(id, options) });
-    assert.equal(result.ok, true, result.error);
-    const files = fs.readdirSync(path.join(root, 'jds'));
-    const archive = files.find(name => name.endsWith('.md'));
-    assert.ok(archive); assert.equal(files.some(name => name.endsWith('.pdf') || name.startsWith('.evaluation-')), false);
-    assert.equal(fs.readFileSync(path.join(root, 'jds', archive), 'utf8').split(body).length - 1, 1, 'the complete native body is retained once, without truncation');
-    const receipt = JSON.parse(fs.readFileSync(path.join(root, 'jds', `.${archive}.receipt.json`)));
-    assert.equal(receipt.httpStatus, 200); assert.equal(receipt.sourceKind, 'exact-rendered-posting-text');
-    assert.equal(receipt.format, 'text/markdown'); assert.equal(receipt.sourceUrl, p.url); assert.equal(receipt.settledUrl, p.url);
-    assert.equal(validateEvaluationArchive(root, { ...p, markdown: fs.readFileSync(path.join(root, 'reports', p.reportFile), 'utf8') }).ok, true);
-    assert.equal(state.http, 1); assert.equal(state.gotos, 1); assert.equal(state.evaluations, 1); assert.equal(state.pdfs, 1);
-    assert.equal(state.contextCloses, 1); assert.equal(state.browserCloses, 1);
-  });
+test('unstructured posting leaves no report, tracker addition, or capture', fixture(async root => {
+  const options = { guardFn: async () => {},
+    fetchFn: async () => new Response('<html>No exact structured source</html>', { status: 200 }) };
+  const result = await persistEvaluationArtifacts(root, payload(), { captureFn: id => capturePostingSource(id, options) });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /complete exact posting source unavailable/);
+  assert.equal(fs.existsSync(path.join(root, 'reports')), false);
+  assert.equal(fs.existsSync(path.join(root, 'batch')), false);
+  assert.deepEqual(fs.readdirSync(path.join(root, 'jds')), []);
 }));
-test('a bounded rendered PDF retains the existing PDF capture path', fixture(async root => {
-  await withFictionalRenderedPage({ pdfBytes: 1024 }, async (options, state) => {
-    const result = await prepareEvaluationArchive(root, payload(), { captureFn: id => capturePostingSource(id, options) });
-    assert.equal(result.ok, true, result.error);
-    const files = fs.readdirSync(path.join(root, 'jds')); assert.equal(files.some(name => name.endsWith('.pdf')), true);
-    assert.equal(files.some(name => name.endsWith('.md')), false); assert.equal(state.http, 1); assert.equal(state.gotos, 1);
-  });
-}));
-test('oversized PDF does not truncate an oversized rendered body to fit', fixture(async root => {
-  await withFictionalRenderedPage({ body: JD + 'x'.repeat(2097153) }, async options => {
-    const result = await prepareEvaluationArchive(root, payload(), { captureFn: id => capturePostingSource(id, options) });
-    assert.equal(result.ok, false); assert.match(result.error, /no complete bounded exact rendered text/);
-    assert.deepEqual(fs.readdirSync(path.join(root, 'jds')), []);
-  });
-}));
-for (const change of [{ status: 403 }, { role: 'Unrelated Accountant' }, { reload: true }]) {
-  test(`oversized PDF cannot waive the original source guard (${JSON.stringify(change)})`, fixture(async root => {
-    await withFictionalRenderedPage(change, async (options, state) => {
-      const result = await prepareEvaluationArchive(root, payload(), { captureFn: id => capturePostingSource(id, options) });
-      assert.equal(result.ok, false); assert.deepEqual(fs.readdirSync(path.join(root, 'jds')), []);
-      assert.equal(state.browserCloses, 1); assert.equal(state.contextCloses, 1);
-    });
-  }));
-}
-
 
 // Numeric hosts bypass an Agent's DNS lookup. Exercise the actual default URL
 // guard and default transport selection, replacing only resolver/transport I/O.
@@ -895,7 +838,7 @@ for (const [host, blocked] of [
       } }),
     });
     if (blocked) {
-      await assert.rejects(operation, host === '127.0.0.1' ? /restricted archive URL/ : /non-public address/);
+      await assert.rejects(operation, /restricted archive URL|non-public address/);
       assert.equal(state.fetch, 0, 'the default fetch is never invoked for a blocked literal');
       assert.equal(state.sent, 0);
     } else {

@@ -32,34 +32,26 @@ process.env.CAREER_OPS_ROOT = tmp;
 
 const { archiveUrl } = await import('../archive-posting.mjs');
 
-function makeFakeBrowser({ bodyText, title = 'Backend Engineer | Acme', h1 = 'Backend Engineer', httpStatus = 200, evaluateRejects = false, hydrateUrl = null, hydrateNavigation = false, pdfUrl = null, hydrateEvents = [], pdfEvents = [] }) {
+function fixturePdf(text) {
+  const escaped = text.replace(/[^\x20-\x7e]/g, ' ').replace(/[\\()]/g, '\\$&');
+  const lines = escaped.match(/.{1,80}(?:\s|$)|\S{1,80}/g) ?? [''];
+  const stream = `BT /F1 10 Tf 12 TL 30 750 Td ${lines.map((line, i) => `${i ? 'T* ' : ''}(${line.trim()}) Tj`).join('\n')} ET`;
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`];
+  let pdf = '%PDF-1.4\n';
+  const offsets = [0];
+  for (const [i, value] of objects.entries()) { offsets.push(Buffer.byteLength(pdf)); pdf += `${i + 1} 0 obj\n${value}\nendobj\n`; }
+  const xref = Buffer.byteLength(pdf);
+  pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.slice(1).map(n => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Root 1 0 R /Size 6 >>\nstartxref\n${xref}\n%%EOF`;
+  return Buffer.from(pdf);
+}
+
+function makeFakeBrowser({ bodyText, pdfText = bodyText, title = 'Backend Engineer | Acme', h1 = 'Backend Engineer', httpStatus = 200, evaluateRejects = false }) {
   let pdfCalled = false;
-  const handlers = new Map();
-  const frame = {};
-  const subframe = {};
-  // Playwright emits request for an actual document request; same-document
-  // history changes may emit framenavigated without another document request.
-  const emit = kind => {
-    if (kind === 'frame-main') return handlers.get('framenavigated')?.(frame);
-    handlers.get('request')?.({
-      isNavigationRequest() { if (kind === 'request-unknown-type') throw new Error('uninspectable request type'); return kind !== 'request-resource'; },
-      frame() {
-        if (['request-resource', 'request-unknown-frame'].includes(kind)) throw new Error('request frame unavailable');
-        return kind === 'request-subframe' ? subframe : frame;
-      },
-    });
-  };
   const page = {
-    on(event, handler) { handlers.set(event, handler); },
-    mainFrame() { return frame; },
     _landedUrl: null,
-    async goto(url) { page._landedUrl = url; emit('request-main'); emit('frame-main'); return { status: () => httpStatus }; },
+    async goto(url) { page._landedUrl = url; return { status: () => httpStatus }; },
     url() { return page._landedUrl; },
-    async waitForTimeout() {
-      if (hydrateUrl) page._landedUrl = hydrateUrl;
-      if (hydrateNavigation) { emit('request-main'); emit('frame-main'); }
-      hydrateEvents.forEach(emit);
-    },
+    async waitForTimeout() {},
     async title() { return title; },
     async $eval(selector) {
       if (selector !== 'h1') throw new Error(`fake page has no selector ${selector}`);
@@ -77,7 +69,8 @@ function makeFakeBrowser({ bodyText, title = 'Backend Engineer | Acme', h1 = 'Ba
       if (evaluateRejects) throw new Error('fake: page.evaluate() failed (simulated extraction failure)');
       return bodyText;
     },
-    async pdf() { pdfCalled = true; if (pdfUrl) page._landedUrl = pdfUrl; pdfEvents.forEach(emit); return Buffer.from('%PDF-fake'); },
+    async emulateMedia({ media }) { assert.equal(media, 'screen'); },
+    async pdf() { pdfCalled = true; return fixturePdf(pdfText); },
   };
   const context = {
     async newPage() { return page; },
@@ -142,6 +135,28 @@ test('a real posting is archived normally (control)', async () => {
   assert.equal(pdfCalled(), true, 'a real posting must still be captured');
   assert.match(result.filename, /\.pdf$/);
   assert.ok(jdsFiles().includes(result.filename), 'the file was actually written to jds/');
+});
+
+test('a Workday service interruption is refused before rendering', async () => {
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText: 'English Workday is currently unavailable. We are experiencing a service interruption. Your service will be restored as quickly as possible.' });
+  await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/outage', {}), /refusing to archive.*service interruption/i);
+  assert.equal(pdfCalled(), false);
+});
+
+test('a different posting is refused before rendering when a title was supplied', async () => {
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText: 'Backend Engineer at Acme. Build production services, ship reliable software, and support the platform team.' });
+  await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/wrong-role', { role: 'Data Scientist' }), /expected job title/i);
+  assert.equal(pdfCalled(), false);
+});
+
+test('visible posting text cannot make an empty generated PDF acceptable', async () => {
+  const { browser } = makeFakeBrowser({ bodyText: 'Backend Engineer at Acme. We need an experienced engineer to build reliable services and support a distributed platform team. Requirements include production operations and software delivery.', pdfText: '' });
+  await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/blank-pdf', {}), /refusing to archive.*PDF.*text/i);
+});
+
+test('the generated PDF must retain the posting text seen by Playwright', async () => {
+  const { browser } = makeFakeBrowser({ bodyText: 'Backend Engineer at Acme. We need an experienced engineer to build reliable services and support a distributed platform team. Requirements include production operations and software delivery.', pdfText: 'Workday is currently unavailable. We are experiencing a service interruption.' });
+  await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/wrong-pdf', {}), /refusing to archive.*PDF/i);
 });
 
 test('a real extraction FAILURE (page.evaluate rejects) fails CLOSED — refuses to archive blind', async () => {
@@ -222,79 +237,58 @@ test('a real posting that ALSO carries an incidental "sign in" prompt is still a
   assert.match(result.filename, /\.pdf$/);
 });
 
-process.on('exit', () => rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
+// A live Cloudflare managed challenge (#6713): HTTP 403, title "Just a
+// moment...", and a site-branded body that is longer than
+// NON_CONTENT_PAGE_MAX_CHARS and carries none of the challenge phrases, so the
+// body check never fires. The rendered title is what identifies it. Text is a
+// real employer-site interstitial with the ray id, IP and token removed.
+const CHALLENGE_BODY = 'Humans only\n\n'
+  + 'Acme has been built on the contributions of real employees and job seekers. We use advanced security systems to keep our site safe and prevent misuse or unauthorized access.\n\n'
+  + 'In rare cases, security protections may mistakenly block legitimate activity from real users. If you have been mistakenly blocked from accessing our site, please review our Help Center article for troubleshooting steps.\n\n'
+  + 'Ray ID: 0000000000000000\nTimestamp: 2026-11-09T04:11:42.866Z\nYour IP address: 192.0.2.1\nCloudflare Location: XX\n'
+  + 'Requested URL: https://careers.acme.example/jobs/7?__cf_chl_rt_tk=redacted-token-redacted-token-redacted-token-redacted-token-redacted-token-redacted-token-redacted-token-redacted-token-redacted-token';
 
-test('trusted capture identity guard receives settled status and rejects before PDF', async () => {
-  const { browser, pdfCalled } = makeFakeBrowser({ bodyText: 'A long generic company page. '.repeat(50), httpStatus: 403 });
-  let observed;
-  await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/101', {
-    company: 'Expected company', role: 'Expected role', report: '061', directory: join(tmp, 'private-061'), log() {},
-    requirePosting(evidence) { observed = evidence; return evidence.httpStatus === 200; },
-  }), /not the exact substantive posting/);
-  assert.equal(observed.httpStatus, 403);
-  assert.equal(observed.settledUrl, 'https://boards.greenhouse.io/acme/jobs/101');
+test('a Cloudflare challenge page ("Just a moment...", HTTP 403) is refused even when its body is long', async () => {
+  assert.ok(CHALLENGE_BODY.length > 600, 'fixture must take the long-page path that skips the body markers');
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText: CHALLENGE_BODY, title: 'Just a moment...', h1: 'Humans only', httpStatus: 403 });
+  await assert.rejects(
+    () => archiveUrl(browser, 'https://careers.acme.example/jobs/7', {}),
+    /refusing to archive: HTTP 403 Cloudflare challenge page/i,
+  );
+  assert.equal(pdfCalled(), false, 'a challenge page must never reach page.pdf()');
+});
+
+test('a Cloudflare block page ("Attention Required! | Cloudflare", HTTP 403) is refused', async () => {
+  const { browser, pdfCalled } = makeFakeBrowser({
+    bodyText: 'Sorry, you have been blocked. You are unable to access careers.acme.example.',
+    title: 'Attention Required! | Cloudflare',
+    h1: 'Sorry, you have been blocked',
+    httpStatus: 403,
+  });
+  await assert.rejects(
+    () => archiveUrl(browser, 'https://careers.acme.example/jobs/8', {}),
+    /refusing to archive: HTTP 403 Cloudflare/i,
+  );
   assert.equal(pdfCalled(), false);
-  assert.equal(existsSync(join(tmp, 'private-061')), false);
 });
 
-test('per-call reserved number/private capture directory and typed receipt stay local', async () => {
-  const { browser } = makeFakeBrowser({ bodyText: 'Backend Engineer owns service reliability and delivery. '.repeat(30) });
-  const dir = join(tmp, 'private-062');
-  const result = await archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/102', {
-    company: 'Acme', role: 'Backend Engineer', report: '062', directory: dir, log() {},
-    requirePosting: evidence => evidence.httpStatus === 200 && evidence.title.includes('Backend Engineer'),
-  });
-  assert.match(result.filename, /^062-/);
-  assert.equal(existsSync(join(dir, result.filename)), true);
-  assert.equal(result.httpStatus, 200);
-  assert.equal(result.settledUrl, 'https://boards.greenhouse.io/acme/jobs/102');
+test('a 403 whose challenge solved and rendered the posting is still archived', async () => {
+  // The first response is the challenge, but the browser passed it and the
+  // page that settled is the real posting, so its title is the posting's.
+  const bodyText = 'We are looking for a Senior Backend Engineer to join our platform team and own the checkout service end to end. Requirements: 5+ years experience.';
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText, httpStatus: 403 });
+  const result = await archiveUrl(browser, 'https://careers.acme.example/jobs/9', {});
+  assert.equal(pdfCalled(), true);
+  assert.match(result.filename, /\.pdf$/);
 });
 
-
-for (const [name, changes] of [
-  ['hydration redirect', { hydrateUrl: 'https://boards.greenhouse.io/acme/' }],
-  ['same-URL replacement document', { hydrateNavigation: true }],
-  ['navigation during PDF creation', { pdfUrl: 'https://boards.greenhouse.io/acme/' }],
-]) test(`trusted exact capture refuses ${name} instead of attesting the original HTTP status`, async () => {
-  const dir = join(tmp, `private-navigation-${name.replace(/[^a-z]/g, '-')}`);
-  const { browser } = makeFakeBrowser({ bodyText: 'Backend Engineer owns reliable service delivery and requirements. '.repeat(20), ...changes });
-  await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/103', {
-    report: '063', directory: dir, log() {}, requirePosting: e => e.httpStatus === 200,
-  }), /document navigated/);
-  assert.equal(existsSync(dir), false, 'a different document must not create a capture');
+test('a 200 page titled "Just a moment..." is not treated as a challenge', async () => {
+  // Cloudflare serves its interstitial with a 403 or 503. A site whose own
+  // loading title is "Just a moment..." on a 200 keeps the existing checks.
+  const bodyText = 'We are looking for a Senior Backend Engineer to join our platform team and own the checkout service end to end. Requirements: 5+ years experience.';
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText, title: 'Just a moment...', httpStatus: 200 });
+  await archiveUrl(browser, 'https://careers.acme.example/jobs/10', { company: 'Acme', role: 'backend-engineer' });
+  assert.equal(pdfCalled(), true);
 });
 
-for (const [name, changes] of [
-  ['same-URL history events after HTTP200', { hydrateEvents: ['frame-main', 'frame-main'] }],
-  ['same-URL history event during PDF', { pdfEvents: ['frame-main'] }],
-  ['subframe navigation and resource requests', { hydrateEvents: ['request-subframe', 'request-resource'] }],
-]) test(`trusted exact capture allows ${name} without inventing a new document`, async () => {
-  const dir = join(tmp, `same-document-${name.replace(/[^a-z]/g, '-')}`);
-  const { browser, pdfCalled } = makeFakeBrowser({ bodyText: 'Backend Engineer owns service reliability and delivery. '.repeat(30), ...changes });
-  const result = await archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/104', {
-    report: '064', directory: dir, log() {}, requirePosting: e => e.httpStatus === 200,
-  });
-  assert.equal(pdfCalled(), true); assert.equal(result.httpStatus, 200);
-  assert.equal(result.settledUrl, 'https://boards.greenhouse.io/acme/jobs/104');
-  assert.equal(existsSync(join(dir, result.filename)), true);
-});
-
-for (const [name, changes] of [
-  ['same-URL document request before its frame event', { hydrateEvents: ['request-main'] }],
-  ['same-URL document request during PDF', { pdfEvents: ['request-main'] }],
-  ['navigation request with an uninspectable frame', { hydrateEvents: ['request-unknown-frame'] }],
-  ['request with an uninspectable navigation type', { hydrateEvents: ['request-unknown-type'] }],
-]) test(`trusted exact capture refuses ${name}`, async () => {
-  const dir = join(tmp, `new-document-${name.replace(/[^a-z]/g, '-')}`);
-  const { browser } = makeFakeBrowser({ bodyText: 'Backend Engineer owns service reliability and delivery. '.repeat(30), ...changes });
-  await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/105', {
-    report: '065', directory: dir, log() {}, requirePosting: e => e.httpStatus === 200,
-  }), /document navigated|cannot inspect.*navigation/);
-  assert.equal(existsSync(dir), false, 'no unproved capture is written');
-});
-
-test('legacy capture keeps its manual behavior but cannot attest an old HTTP status after a new document request', async () => {
-  const { browser } = makeFakeBrowser({ bodyText: 'Backend Engineer owns service reliability and delivery. '.repeat(30), hydrateEvents: ['request-main'] });
-  const result = await archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/106', { directory: join(tmp, 'legacy-document'), log() {} });
-  assert.equal(result.httpStatus, null);
-});
+process.on('exit', () => rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));

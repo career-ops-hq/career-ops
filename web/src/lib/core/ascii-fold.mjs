@@ -20,11 +20,11 @@
  */
 
 /**
- * Latin letters that do NOT decompose under NFD, so stripping combining marks
+ * Latin letters that do NOT decompose under NFKD, so stripping combining marks
  * alone still deletes them. Lowercase only; `asciiFold` lowercases first.
  */
 // A stroke or bar through a letter is part of the GLYPH, not a combining
-// mark, so NFD leaves it and the [^a-z0-9] strip below then deletes the letter
+// mark, so NFKD leaves it and the [^a-z0-9] strip below then deletes the letter
 // outright — the failure this whole module exists to stop, surviving inside
 // it. Unlike the hostname case there is no substring luck here: "Işık" derived
 // "isk" and never "isik", so --add probed a slug no board uses.
@@ -47,7 +47,7 @@ const NON_DECOMPOSING_LATIN = [
  * @returns {string} Folded name, or '' when nothing Latin survives.
  */
 export function asciiFold(value, { punctuation = 'space' } = {}) {
-  let out = String(value ?? '').toLowerCase().normalize('NFD').replace(/\p{M}+/gu, '');
+  let out = String(value ?? '').toLowerCase().normalize('NFKD').replace(/\p{M}+/gu, '');
   for (const [re, to] of NON_DECOMPOSING_LATIN) out = out.replace(re, to);
   // 'space' (default) turns residual punctuation into a separator, so
   // "Smith&Jones" becomes two words. 'delete' removes it, so it stays one.

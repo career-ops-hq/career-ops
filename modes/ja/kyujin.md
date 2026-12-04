@@ -17,6 +17,23 @@
 
 この gate が解決するまで Block A に進まない。ここで取得した snapshot は Block G の freshness signals に再利用する。
 
+## Block A 前の gate
+
+`modes/oferta.md` の以下のセクションを、そこに書かれたとおりに適用する。どれも Block A の前。そこで止まる gate はここでも止まる。
+
+- **Blacklist gate**：`data/blacklist.md` があれば、会社と求人 URL を照合する。一致したら止まり、候補者自身が記録した判断を示して、それでも評価するか尋ねる。Blacklist は score を一切変えない。
+- **Dealbreaker gate**：JD を候補者自身の hard rule（`config/profile.yml` → `dealbreakers` と `compensation.minimum`、`modes/_profile.md`、`modes/_custom.md`）と照合する。Hit には hard rule と、それを破る事実を明記した JD の一文の両方が要る。推測した事実は hit ではなく、給与の記載がないことは下限違反にならない。Interactive session では止まり、rule と JD の一文を引用して「これはあなたの rule に反します：{rule}。それでも評価しますか？」と尋ねる。Headless run では尋ねず、`modes/oferta.md` のとおり SKIP 行と `needs_confirmation` 行（英語のまま）を書く。
+- **Agency confirmation gate**：JD が agency や recruiter の仲介を示す場合（「弊社クライアント」、agency のドメイン、雇用主の名前がない）、どの agency 経由の求人か尋ね、明確な回答を待ってから tracker、report、CV に書き込む。`modes/_shared.md` → **Agency confirmation handoff** に従う。
+
+## GitHub evidence freshness
+
+Gate の後、Block A の前に `node evidence-freshness.mjs` を一度だけ実行する（`modes/oferta.md` → **GitHub evidence freshness**）。読み取り専用で opt-in：`config/profile.yml` に `evidence_freshness.enabled: true` がなければ `disabled` を出力し、何も呼び出さない。Batch worker は実行せず、runner の結果を読む（`batch/batch-prompt.md` → Step 1.7）。
+
+- **`"stale": true`** → script が英語で出力する `notice` を `language.output` に翻訳して回答の 1 行目にし、続けて「`expand` を実行してから再評価しますか？」に相当する文を `language.output` で添え、待たずに評価を続ける。Unattended run では質問しない。
+- **それ以外の結果** → 何も言わずに続ける。
+- ここから `expand` や `github-evidence.mjs` を絶対に実行せず、このチェックを理由に score、block、decision を絶対に変えない。
+- Report に記録する：Machine Summary の `evidence_freshness` フィールド、そして stale のときだけ header 行 `**GitHub evidence:**`（翻訳した `notice`）。Script を実行できない場合は `not_evaluated` と記録して続ける。
+
 ## Step 0 -- Archetype Detection
 
 求人を 6 つの archetype のいずれかに分類する（`_shared.md` 参照）。Hybrid の場合は最も近い 2 つを示す。これにより以下が決まる：
@@ -250,7 +267,7 @@ I am happy to discuss further at your convenience.
 
 **集約のみで、新たな judgment は行いません。** 各行は、元のシグナルがすでに出した判定を引用またはリンクします。サマリーが再採点・再重み付け・上書きを行うことは決してありません。ある行が誤って見える場合、修正すべきは元のシグナル側であり、ここではありません。
 
-各行の状態は3種類：`✅ {明確な判定}` / `⚠️ {検出事項}` / `— not evaluated`。**`— not evaluated` は一級の状態です。** シグナルを実行できなかった場合は、行を省略せず明示してください。そうして初めて、すべて ✅ のサマリーを信頼できます。**個別の例外：** 面接レッドフラグ行の未評価は `— no interview sessions yet` と表記します。これは同じ「未評価」概念をこの行に限ってより具体的に言い換えたもので（相互参照チェック自体は実行され、redflags ファイルが無かっただけ）、4つ目の状態ではありません。
+各行の状態は3種類：`✅ {明確な判定}` / `⚠️ {検出事項}` / `— not evaluated`。**`— not evaluated` は一級の状態です。** シグナルを実行できなかった場合は、行を省略せず明示してください。そうして初めて、すべて ✅ のサマリーを信頼できます。**個別の例外：** 面接レッドフラグ行の未評価は `— no interview sessions yet` と表記します。これは同じ「未評価」概念をこの行に限ってより具体的に言い換えたもので（相互参照チェック自体は実行され、redflags ファイルが無かっただけ）、4つ目の状態ではありません。未検証マーカー付きの redflags ファイルはこの例外ではなく、通常の `— not evaluated` 状態です。ファイルは存在するので、セッションが無いとは書きません。
 
 行ラベル、`| Signal | Status |` のヘッダー、状態の語彙はいずれも固定リテラルであり、翻訳しません。Machine Summary の `risk_summary` がこれらに依存します。
 
@@ -259,7 +276,7 @@ I am happy to discuss further at your convenience.
 | Posting legitimacy | ブロック G の評価ティア | `✅ High Confidence`。Proceed with Caution / Suspicious は `⚠️ {tier} — {一文の理由}` |
 | Employment classification | ブロック G 内の雇用形態シグナル | チェックが実行され問題がなければ `✅ clear`。フラグが立った場合は `⚠️ contractor-style language: "{引用した表現}"`。実行できなかった場合は `— not evaluated` |
 | Culture screen | ブロック A のカルチャースクリーン項目 | `✅ pass`、または `⚠️ caution — {根拠}` / `⚠️ fail — {根拠}`。スクリーンを実施していない場合は `— not evaluated` |
-| Interview red flags | `interview-prep/{company-slug}-redflags.md`（`interview-redflag` モード） | **コピーではなく相互参照：** ファイルが存在する場合は現在の警告レベルと相対リンクを記載 — `[{level}](../interview-prep/{company-slug}-redflags.md)`（`reports/` からの相対）。無ければ `— no interview sessions yet` |
+| Interview red flags | `interview-prep/{company-slug}-redflags.md`（`interview-redflag` モード） | **コピーではなく相互参照：** ファイルが存在する場合は現在の警告レベルと相対リンクを記載 — `[{level}](../interview-prep/{company-slug}-redflags.md)`（`reports/` からの相対）。無ければ `— no interview sessions yet`。**未検証ファイル：** ファイルにマーカー `<!-- career-ops:redflags-unverified -->` が含まれる場合（実際の面接セッションの裏付けがないまま `interview-redflag` が残したファイル）、その警告レベルは決して記載しません。`— not evaluated: [unverified analysis](../interview-prep/{company-slug}-redflags.md)` と表記し、`risk_summary.interview_redflags` は `not_evaluated` とします。注記の文言ではなくマーカーで判定してください。注記はユーザーの出力言語で書かれています。 |
 | AI claims vs. infrastructure | ブロック G の AI／インフラ整合性チェック（存在する場合） | 本レポートにそのチェックが含まれる場合は判定をミラーする（`✅ consistent` / `⚠️ {検出事項}`）。無ければ `— not evaluated`。チェックが存在すれば自動的に有効化され、順序依存はありません |
 
 ブロック形式：
@@ -300,6 +317,7 @@ Full evaluation を `reports/{###}-{company-slug}-{YYYY-MM-DD}.md` に保存す�
 **決定:** {応募する | 検討する | 先に調べる | 見送る}
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **PDF:** {path or pending}
+**GitHub evidence:** {チェックの `notice` を `language.output` に翻訳；stale のときだけこの行}
 
 {`## 判定 (lead)` の一文をそのまま写す}
 
@@ -332,7 +350,7 @@ Full evaluation を `reports/{###}-{company-slug}-{YYYY-MM-DD}.md` に保存す�
 ## Risk Summary
 (リスクシグナルごとに1行、順序は固定 — 上記の Risk Summary セクションを参照)
 
-## H) Draft Application Answers
+## H) Draft Application Answers (draft)
 (only if score >= 4.5 -- draft answers for the application form)
 
 ---
@@ -341,7 +359,7 @@ Full evaluation を `reports/{###}-{company-slug}-{YYYY-MM-DD}.md` に保存す�
 (list of 15-20 keywords from the JD for ATS optimization)
 
 ## Keyword Coverage
-(`keyword-match.mjs` (1b) が生成 — coverage %、present、thin、missing)
+(`keyword-match.mjs` (1b) が生成 — coverage %、present、missing)
 
 ## Job Description (archived verbatim)
 (posting の全文を verbatim で貼る — 下の要件を参照)

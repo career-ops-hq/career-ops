@@ -73,3 +73,46 @@ test("invalid evaluation selections are rejected before CLI discovery", {
   assert.equal(response.status, 400);
   assert.match((await response.json()).error, /valid evaluation sections/);
 });
+
+test("scoring a saved shortlist leaves a stopped evaluation in review", {
+  skip: liveServerSkip("EVALUATION_OPTIONS_TEST_URL"), timeout: 60_000,
+}, async (t) => {
+  assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname));
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+  const alpha = "https://example.com/fixture-alpha";
+  const beta = "https://example.com/fixture-beta";
+  await page.addInitScript(({ alpha, beta }) => {
+    localStorage.setItem("career-ops:config", JSON.stringify({ cliId: "fixture-cli" }));
+    localStorage.setItem("career-ops:first-score-seen", "1");
+    localStorage.setItem("career-ops:shortlist", JSON.stringify([
+      { url: alpha, company: "Fixture Alpha", role: "Engineer" },
+      { url: beta, company: "Fixture Beta", role: "Designer" },
+    ]));
+    localStorage.setItem("career-ops:jobs", JSON.stringify([{
+      id: "stopped-fixture", title: "Fixture Alpha", kind: "evaluate", status: "gated", input: alpha,
+      gate: { reason: "dealbreaker", message: "Check the location requirement.", confirmationRequired: true },
+      steps: [], text: "", startedAt: 1, endedAt: 2,
+    }]));
+  }, { alpha, beta });
+  const requests = [];
+  await page.route("**/api/**", (route) => route.request().method() === "GET"
+    ? route.continue() : route.abort());
+  await page.route("**/api/clis", (route) => route.fulfill({ json: { clis: [{ id: "fixture-cli", installed: true }] } }));
+  await page.route("**/api/run", (route) => {
+    requests.push(route.request().postDataJSON().input);
+    return route.fulfill({ status: 422, json: { error: "Fixture: no AI run" } });
+  });
+
+  await page.goto(`${url}/pipeline`);
+  await page.getByText("1 posting needs review. Open the stopped evaluations from the inbox.", { exact: true }).waitFor();
+  await page.getByRole("button", { name: /^Score 1 ·/ }).click();
+  const request = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/run");
+  await page.getByRole("button", { name: "Score 1 now", exact: true }).click();
+  await request;
+  await page.getByRole("button", { name: "Shortlist (1)" }).waitFor();
+  assert.deepEqual(requests, [beta]);
+  assert.equal(await page.getByRole("button", { name: /^Score \d/ }).count(), 0);
+});

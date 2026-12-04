@@ -31,7 +31,9 @@ import { canonicalize, extractSkills, SKILL_PATTERN } from './skill-extract.mjs'
 import { isMainModule } from './lib/is-main-module.mjs';
 import { join } from 'path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { normalizePandocLine, toPlainText } from './lib/cv-markdown.mjs';
+import { normalizePandocLine, parseCompanyHeading, toPlainText } from './lib/cv-markdown.mjs';
+import { aliasSectionKey } from './lib/cv-section-aliases.mjs';
+import { collapseMarkdownLinks } from './verify-cv-facts.mjs';
 
 // ── Config ──────────────────────────────────────────────────────────
 
@@ -107,9 +109,44 @@ const QUALIFIED_REQUIREMENT_HEADER_RE = new RegExp(
 // bullet extraction runs). Stripping only doubled `**`/`__` markers — never
 // a single `*`/`_` — leaves a literal bullet character untouched, since a
 // real bullet is one asterisk, not two.
+const PREFERRED_HEADER_TERMS = [
+  'preferred', 'nice[- ]to[- ]have',
+  'it\\s+would\\s+be\\s+great\\s+if\\s+you\\s+ha(?:ve|d)',
+  // Portuguese (pt-PT / pt-BR). "Valorizamos" also opens prose ("Valorizamos a
+  // diversidade"), so the bare verb counts only as a whole heading line.
+  'valorizamos(?=\\s*:?\\s*$)', 'valoriza-se', '(?:ser[aá]\\s+)?valorizad[oa]',
+  'diferenciais', 'diferencial', 'mais[- ]valia',
+  'fa(?:c)?tores?\\s+de\\s+prefer[eê]ncia',
+];
+const PREFERRED_HEADER_TERMS_CJK = [
+  '\u52A0\u5206\u9879',         // 加分项 (zh-CN)
+  '\u52A0\u5206\u9805\u76EE',   // 加分項目
+  '\u52A0\u5206\u689D\u4EF6',   // 加分條件
+];
+
+// A Portuguese label that also starts requirement lines counts as a heading
+// only at the end of the line or before a separator.
+const PT_LABEL_END = '(?=\\s*(?:[:：;,(（]|$))';
+// Portuguese preference wording that opens a sentence as often as a section:
+// "Será valorizado conhecimento de Excel" is one nice-to-have line, while
+// "Será valorizado" alone (or before a colon) heads a nice-to-have list.
+const PT_PREFERENCE_OPENER = '(?:(?:ser[aá]\\s+)?valorizad[oa]s?|valoriza-se|mais[- ]valia|diferencial)';
+const PT_INLINE_PREFERENCE_RE = new RegExp('^' + PT_PREFERENCE_OPENER + '\\s+[^\\s:：]', 'iu');
+const PT_PREFERENCE_OPENER_RE = new RegExp('^(\\s*)' + PT_PREFERENCE_OPENER + '(?=\\s|[:：])', 'iu');
+
+// The wording itself is not a skill: without this, "Valoriza-se experiência
+// com Excel" also gave "Valoriza", and "Mais-valia: Excel" gave "Mais".
+// Bold markers are dropped first only when they hide an opener
+// ("**Valoriza-se Excel**"); any other line keeps its text as it was.
+function withoutPreferenceOpener(text) {
+  if (PT_PREFERENCE_OPENER_RE.test(text)) return text.replace(PT_PREFERENCE_OPENER_RE, '$1');
+  const plain = stripBoldMarkers(text);
+  return PT_PREFERENCE_OPENER_RE.test(plain) ? plain.replace(PT_PREFERENCE_OPENER_RE, '$1') : text;
+}
+
 const REQUIREMENT_HEADER_RE = new RegExp(
   '^#{0,6}\\s*\u3010?\\s*(?:(?:' + [
-    'required', 'requirements', 'qualifications', 'must[- ]have', 'preferred', 'nice[- ]to[- ]have',
+    'required', 'requirements', 'qualifications', 'must[- ]have', ...PREFERRED_HEADER_TERMS,
     // (?:'|’)?\s*re|\s+are (not just (?:'|’)?\s*re): the contracted-only form
     // matched "we're"/"we re" but not the equally common uncontracted "we are"
     // (#4273 — the Netflix posting that surfaced this used the uncontracted,
@@ -128,7 +165,6 @@ const REQUIREMENT_HEADER_RE = new RegExp(
     // Postings that phrase must-have/nice-to-have as full sentences rather
     // than noun headings.
     "it(?:'|’)?s\\s+important\\s+to\\s+us\\s+that\\s+you\\s+have",
-    'it\\s+would\\s+be\\s+great\\s+if\\s+you\\s+ha(?:ve|d)',
     'ideal\\s+candidate',
     'skills\\s+(?:and|&)\\s+experience',
     ...QUALIFIED_REQUIREMENT_ARMS,
@@ -156,6 +192,21 @@ const REQUIREMENT_HEADER_RE = new RegExp(
     'competencias',
     'competencias?\\s+(?:requeridas|necesarias)',
     'para\\s+el\\s+puesto',
+    // Portuguese (pt-PT / pt-BR) requirement headers. "Requisitos" is already
+    // above. A bare "Perfil" or "Procuramos" also starts prose lines, so each
+    // counts only as a whole heading line. Accented letters are spelled out
+    // both ways ([eê]): postings drop accents as often as they keep them.
+    'perfil(?=\\s*:?\\s*$)',
+    '(?:o\\s+)?perfil\\s+(?:pretendido|procurado|desejado|ideal|requerido|t[eé]cnico|do\\s+candidato|da\\s+candidata|d[oa]\\s+profissional)',
+    'o\\s+(?:teu|seu)\\s+perfil', 'o\\s+perfil(?:\\s+que\\s+procuramos)?(?=\\s*:?\\s*$)',
+    'o\\s+que\\s+procuramos', 'quem\\s+procuramos', 'procuramos(?=\\s*:?\\s*$)',
+    'o\\s+que\\s+(?:precisas|esperamos|pedimos)',
+    // "Conhecimentos de Excel" and "Competências de gestão" are requirement
+    // lines, not headings: these labels count only when they end the line or
+    // come before a separator ("Conhecimentos técnicos: Python, SQL").
+    'compet[eê]ncias(?:\\s+(?:t[eé]cnicas|necess[aá]rias|requeridas|essenciais))?' + PT_LABEL_END,
+    'conhecimentos(?:\\s+(?:t[eé]cnicos|necess[aá]rios|essenciais))?' + PT_LABEL_END,
+    'habilita[cç][oõ]es(?:\\s+liter[aá]rias)?' + PT_LABEL_END,
   ].join('|') + ')\\b|(?:' + [
     // zh-TW / zh-CN requirement headers.
     // 104 / 1111 / CakeResume / Yourator all use variants of these headings.
@@ -176,10 +227,7 @@ const REQUIREMENT_HEADER_RE = new RegExp(
     '\u4EFB\u804C\u8981\u6C42',   // 任职要求
     '\u4EFB\u804C\u8D44\u683C',   // 任职资格
     '\u6761\u4EF6\u8981\u6C42',   // 条件要求
-    // preferred / nice-to-have
-    '\u52A0\u5206\u9805\u76EE',   // 加分項目
-    '\u52A0\u5206\u689D\u4EF6',   // 加分條件
-    '\u52A0\u5206\u9879',         // 加分项 (zh-CN)
+    ...PREFERRED_HEADER_TERMS_CJK,
   ].join('|') + ')).*$',
   'im'
 );
@@ -218,6 +266,24 @@ const NON_REQUIREMENT_HEADER_RE = new RegExp(
     'acerca\\s+de\\s+nosotros', 'acerca\\s+de\\s+la\\s+empresa',
     'c[oó]mo\\s+postular', 'postulaci[oó]n', 'proceso\\s+de\\s+selecci[oó]n',
     'etapas\\s+del\\s+proceso',
+    // Portuguese (pt-PT / pt-BR) closing headers, for the same reason as the
+    // Spanish ones: without them "Benefícios" stays inside the block.
+    'benef[ií]cios?', 'regalias', 'o\\s+que\\s+oferecemos', 'oferecemos',
+    // "voc[eê]?" and not "voc[eê]": the list ends in \\b, which needs an ASCII
+    // word character before it, so "você" can only match as "voc" + "ê".
+    'o\\s+que\\s+temos\\s+para\\s+(?:ti|si|voc[eê]?)',
+    'condi[cç][oõ]es(?:\\s+oferecidas)?', 'remunera[cç][aã]o', 'sal[aá]rio',
+    // "Funções avançadas de Excel" and "Tarefas agendadas do Windows" are
+    // requirement lines: "Funções" and "Tarefas" close the block only as a
+    // whole label or before a colon.
+    'fun[cç][oõ]es(?=\\s*(?:[:：]|$))', 'tarefas(?=\\s*(?:[:：]|$))',
+    'principais\\s+(?:responsabilidades|fun[cç][oõ]es(?=\\s*(?:[:：]|$))|tarefas(?=\\s*(?:[:：]|$)))',
+    'as\\s+tuas\\s+(?:fun[cç][oõ]es(?=\\s*(?:[:：]|$))|responsabilidades|tarefas(?=\\s*(?:[:：]|$)))',
+    'o\\s+que\\s+(?:vais|ir[aá]s)\\s+fazer', 'o\\s+(?:teu\\s+)?desafio',
+    'sobre\\s+n[oó]s', 'quem\\s+somos', 'sobre\\s+a\\s+(?:empresa|fun[cç][aã]o)',
+    'como\\s+(?:candidatar|te\\s+candidatares|se\\s+candidatar)', 'candidatura',
+    'processo\\s+de\\s+(?:recrutamento|sele[cç][aã]o)',
+    'igualdade\\s+de\\s+oportunidades',
   ].join('|') + ')\\b|(?:' + [
     // zh-TW / zh-CN closing headers — drops \b for the same CJK reason.
     '\u5DE5\u4F5C\u5167\u5BB9',   // 工作內容
@@ -277,9 +343,15 @@ function stripBoldMarkers(line) {
 // word-char edges and correct for symbol edges. Because the char class here
 // is greedy and contains ".", the last token char is additionally pinned to
 // a word char / # / + so a sentence-ending period is never swallowed into
-// the token ("Docker." still extracts as "Docker"). The leading \b stays:
-// tokens start with [A-Z], a word char, where \b and (?<!\w) are equivalent.
-const SKILL_TOKEN_RE = /\b([A-Z][A-Za-z0-9+.#]{0,29}[A-Za-z0-9+#](?:\.[a-z]{2,4})?)(?!\w)/g;
+// the token ("Docker." still extracts as "Docker").
+//
+// Both edges test Latin-script letters, not \w, which is ASCII only: with
+// \w an accented letter ended the token, so "Experiência", "Gestión" and
+// "Expérience" came out as the skills "Experi", "Gesti" and "Exp". A Latin
+// word with a letter outside [A-Za-z] now yields no token at all. Letters of
+// other scripts still end a token, as \w did: Chinese is written without
+// spaces, so "熟悉Python" must still give "Python".
+const SKILL_TOKEN_RE = /(?<![\p{Script=Latin}\p{M}\p{N}_])([A-Z][A-Za-z0-9+.#]{0,29}[A-Za-z0-9+#](?:\.[a-z]{2,4})?)(?![\p{Script=Latin}\p{M}\p{N}_])/gu;
 
 // Deliberately broad: this list exists specifically to stop generic
 // capitalized nouns/adjectives from JD bullets (e.g. "Bachelor's degree
@@ -292,6 +364,8 @@ const STOPWORDS = new Set([
   'bachelor', 'bachelors', 'master', 'masters', 'degree', 'diploma', 'certification', 'certificate',
   // experience / seniority boilerplate
   'experience', 'years', 'year', 'senior', 'junior', 'entry', 'level', 'minimum', 'preferred', 'required',
+  // Preferred bullet markers are not skill names.
+  'nice', 'plus',
   // generic sentence-starters that show up capitalized at the start of a bullet
   'candidates', 'candidate', 'applicants', 'applicant', 'ideal', 'successful',
   'knowledge', 'understanding', 'familiarity', 'exposure', 'background',
@@ -331,6 +405,60 @@ function isPhraseMatch(match) {
 const UNREAD_HAN_MIN = 4;
 const HAN_RE = /\p{Script=Han}/gu;
 
+const PREFERRED_HEADER_RE = new RegExp(
+  '^#{0,6}\\s*\u3010?\\s*(?:(?:' + [...PREFERRED_HEADER_TERMS, 'bonus(?:\\s+points)?', 'plus(?:es)?'].join('|') + ')s?\\b|(?:'
+  + PREFERRED_HEADER_TERMS_CJK.join('|') + ')).*$',
+  'im'
+);
+
+function isPreferredHeader(text) {
+  // Reuse the already recognized qualified-heading grammar. A qualifier may
+  // follow "Additional", while a mixed required/preferred label is uncertain.
+  if (/\b(?:required|mandatory|must)\b/i.test(text)) return false;
+  return PREFERRED_HEADER_RE.test(text)
+    || (QUALIFIED_REQUIREMENT_HEADER_RE.test(text) && /\b(?:desired|desirable)\b/i.test(text));
+}
+
+// Preferred terms identify the class; the rest of the line's shape decides
+// whether that class applies to a whole section or only this requirement.
+function isPreferredSectionHeader(line) {
+  const raw = line.trim();
+  const text = stripBoldMarkers(raw);
+  if (BULLET_LINE_RE.test(text) || !isPreferredHeader(text)) return false;
+  const label = text.replace(/^#{1,6}\s+/, '').replace(/\s+#+$/, '')
+    .replace(/^【\s*|\s*】$/g, '').trim();
+  // Sentence punctuation wins even inside bold or a Markdown heading.
+  if (/[.!?。！？]$/.test(label)) return false;
+  // Preference wording followed by the thing preferred is one optional
+  // requirement; requirementLineClass() still reads that line as preferred.
+  if (PT_INLINE_PREFERENCE_RE.test(label)) return false;
+  if (/[:：]$/.test(label) || /^#{1,6}\s/.test(raw)
+    || /^(?:\*\*[^*]+\*\*|__[^_]+__)$/.test(raw)) return true;
+  // Preserve the existing heading-plus-inline-list form, e.g.
+  // "Preferred: Rust; Scala"; a colon inside prose alone is not enough.
+  if (/[:：].+[;,、，；]/.test(label)) return true;
+  // Five words include "Nice to have backend experience" and
+  // "Preferred Skills and Experience", but exclude the six-word prose
+  // "Bonus points if you know Rust". The 60-code-point cap also bounds
+  // whitespace-free text (e.g. CJK). These are conservative shape limits,
+  // not a vocabulary of allowed heading nouns; explicit markup has no cap.
+  return !/[.!?。！？:：;,，；()（）]/.test(label)
+    && label.split(/\s+/).length <= 5 && [...label].length <= 60;
+}
+
+// Explicit optional wording can follow the skill list, too. Keep the scope
+// to one line; a following bullet still inherits its own section's class.
+function requirementLineClass(text, blockClass) {
+  const line = stripBoldMarkers(text).trim();
+  // A negated requirement is optional; "required, not just a plus" is not.
+  const explicitlyOptional = /\bpreferred\s+but\s+not\s+required[.!]?$/i.test(line);
+  const optionalWording = /\b(?:a plus|preferred|nice[- ]to[- ]have)[.!]?$/i.test(line)
+    || /^bonus\s+points\s+if\b/i.test(line);
+  const optionalLine = explicitlyOptional || (optionalWording
+    && !/\b(?:not|never|required|mandatory|must)\b/i.test(line));
+  return isPreferredHeader(line) || optionalLine ? 'preferred' : blockClass;
+}
+
 // The Set scanJd() collects skills into, plus the requirement lines it could
 // not read. A Set subclass, so addSkillTokens() keeps its (text, skills)
 // signature at every call site.
@@ -356,11 +484,30 @@ class SkillCollector extends Set {
  * failure the shared skill-extract.mjs module was introduced to end.
  *
  * @param {string} jdText
- * @returns {{skills: string[], sawRequirementSection: boolean}}
+ * @returns {{skills: string[], sawRequirementSection: boolean, unreadLines: string[],
+ *   required: string[], preferred: string[], sawRequiredSection: boolean, sawPreferredSection: boolean, hasAlternativeRequirements: boolean}}
  */
 function scanJd(jdText) {
   const lines = jdText.split('\n');
   const skills = new SkillCollector();
+  const required = new Set();
+  const preferred = new Set();
+  let blockClass = 'required';
+  let sawRequiredSection = false;
+  let sawPreferredSection = false;
+  let hasAlternativeRequirements = false;
+  // All extraction paths keep the flat result and unread-line diagnostics,
+  // while prescore receives only the tokens from the appropriate class.
+  const collectorFor = (classification, text = '') => {
+    if (classification === 'required' && /\b(?:one of|either)\b/i.test(text)) hasAlternativeRequirements = true;
+    return {
+      add(skill) {
+        skills.add(skill);
+        (classification === 'preferred' ? preferred : required).add(skill);
+      },
+      unreadLines: skills.unreadLines,
+    };
+  };
   let inRequirementsBlock = false;
   let sawRequirementSection = false;
 
@@ -380,9 +527,14 @@ function scanJd(jdText) {
       inRequirementsBlock = false;
       continue;
     }
-    if (REQUIREMENT_HEADER_RE.test(headerLine)) {
+    const preferredLine = isPreferredHeader(headerLine);
+    const preferredSection = isPreferredSectionHeader(line);
+    if (preferredSection || (REQUIREMENT_HEADER_RE.test(headerLine) && !preferredLine)) {
       inRequirementsBlock = true;
       sawRequirementSection = true;
+      blockClass = preferredSection ? 'preferred' : 'required';
+      if (blockClass === 'preferred') sawPreferredSection = true;
+      else sawRequiredSection = true;
       // "Requirements: SQL; dbt; Tableau" puts the whole list on the header
       // line, with no bullets under it. A separator is required so a sentence
       // such as "About you: Curious and kind" is not read as a list.
@@ -401,21 +553,22 @@ function scanJd(jdText) {
       // heading, so its known skills are kept — vocabulary names only. Every
       // other heading keeps the #5173 rule: a sentence after the colon ("About
       // you: Curious about Kubernetes.") is not a list.
-      if (/[;,、，；]/.test(inline)) addSkillTokens(inline, skills);
+      if (/[;,、，；]/.test(inline)) addSkillTokens(inline, collectorFor(blockClass, inline));
       else if (QUALIFIED_REQUIREMENT_HEADER_RE.test(headerLine)) {
-        for (const skill of extractSkills(inline)) skills.add(skill);
+        for (const skill of extractSkills(inline)) collectorFor(blockClass, inline).add(skill);
       }
       continue;
     }
+    const bulletMatch = preferredLine ? null : BULLET_LINE_RE.exec(line);
     if (inRequirementsBlock && line.trim() === '') continue;
-    if (inRequirementsBlock && /^#{1,6}\s/.test(line) && !REQUIREMENT_HEADER_RE.test(headerLine)) {
+    if (inRequirementsBlock && !preferredLine && /^#{1,6}\s/.test(line) && !REQUIREMENT_HEADER_RE.test(headerLine)) {
       inRequirementsBlock = false;
     }
 
     if (!inRequirementsBlock) continue;
-    const bulletMatch = BULLET_LINE_RE.exec(line);
     if (bulletMatch) {
-      addSkillTokens(bulletMatch[1], skills);
+      const lineClass = requirementLineClass(bulletMatch[1], blockClass);
+      addSkillTokens(withoutSentenceOpener(withoutPreferenceOpener(bulletMatch[1])), collectorFor(lineClass, bulletMatch[1]));
       continue;
     }
     // Text copied from a rendered posting page loses its list markers, so each
@@ -423,17 +576,33 @@ function scanJd(jdText) {
     // sides is a heading neither regex knows ("Core values"), and it closes the
     // block. A bare line next to other lines is a requirement.
     const isolated = (lines[i - 1] ?? '').trim() === '' && (lines[i + 1] ?? '').trim() === '';
-    if (isolated) {
+    if (isolated && !preferredLine) {
       inRequirementsBlock = false;
       continue;
     }
-    // A bare line is a sentence, so its first word is capitalized as grammar
-    // ("Possess a curiosity"). Drop it unless the vocabulary knows it as a skill.
-    const opener = /^\s*([A-Z][a-z]+)\s+[a-z]/.exec(line);
-    const unknownOpener = opener && extractSkills(opener[1]).size === 0;
-    addSkillTokens(unknownOpener ? line.slice(opener[0].length - 1) : line, skills);
+    addSkillTokens(withoutSentenceOpener(withoutPreferenceOpener(line)), collectorFor(requirementLineClass(line, blockClass), line));
   }
-  return { skills: [...skills], sawRequirementSection, unreadLines: skills.unreadLines };
+  return {
+    skills: [...skills], sawRequirementSection, unreadLines: skills.unreadLines,
+    required: [...required], preferred: [...preferred], sawRequiredSection, sawPreferredSection, hasAlternativeRequirements,
+  };
+}
+
+// A requirement is a sentence, bulleted or not, so its first word is
+// capitalized as grammar ("Possess a curiosity", "Comfort with Python").
+// Drop that word unless the vocabulary knows it, alone or as the start of a
+// known phrase: "Prompt engineering" is in the vocabulary, "Prompt" is not.
+// The vocabulary reads the whole requirement, not the bare word, so its
+// context rules still apply: "Excel at stakeholder management" opens with the
+// verb (EXCEL_VERB_OPENER in skill-extract.mjs).
+function withoutSentenceOpener(text) {
+  const opener = /^\s*([A-Z][a-z]+)\s+[a-z]/.exec(text);
+  if (!opener || extractSkills(text).has(canonicalize(opener[1]))) return text;
+  const start = opener[0].indexOf(opener[1]);
+  for (const m of text.matchAll(SKILL_PATTERN)) {
+    if (m.index === start && isPhraseMatch(m[0])) return text;
+  }
+  return text.slice(opener[0].length - 1);
 }
 
 function addSkillTokens(text, skills) {
@@ -471,6 +640,32 @@ function addSkillTokens(text, skills) {
  */
 function extractJdSkills(jdText) {
   return scanJd(jdText).skills;
+}
+
+/**
+ * The same extraction, split by whether the header that opened the block asked
+ * for a MUST-have or a NICE-to-have.
+ *
+ * Added for prescore.mjs, which computes a coverage RATIO and therefore cannot
+ * use the flat list: a posting with two must-haves and eight nice-to-haves
+ * would score 20% on a perfect must-have match. extractJdSkills() above is
+ * unchanged: its own question is the same for both classes.
+ *
+ * A token named under both classes appears in both arrays; a caller scoring
+ * required coverage should read `required` and ignore the overlap.
+ *
+ * @param {string} jdText
+ * @returns {{required: string[], preferred: string[], sawRequired: boolean, sawPreferred: boolean, hasAlternativeRequirements: boolean}}
+ */
+function extractJdSkillsByClass(jdText) {
+  const scan = scanJd(jdText);
+  return {
+    required: scan.required,
+    preferred: scan.preferred,
+    sawRequired: scan.sawRequiredSection,
+    sawPreferred: scan.sawPreferredSection,
+    hasAlternativeRequirements: scan.hasAlternativeRequirements,
+  };
 }
 
 /**
@@ -591,15 +786,52 @@ const ANY_HEADING_RE = /^#{1,6}\s/;
 // Habilidades" and "Competencias Técnicas". Without them a Spanish cv.md had
 // no named-skills section at all, so every skill it listed was reported as a
 // gap — the check's own "already in Skills section" bucket stayed empty.
+//
+// The Chinese words are the ones generate-pdf.mjs's SECTION_ALIASES maps to
+// `skills`, in both scripts: 技能 (also inside 专业技能), 专长, 技术能力 and
+// 技术栈. They sit outside the `\b` group because a word boundary does not
+// exist between two Han characters, so `\b技能\b` never matches 专业技能.
+// Because they match inside a longer name, they count at any level except on
+// an entry heading (`### 技能培训有限公司 — 上海`, the `### Company — Location`
+// shape parseCompanyHeading() reads), so that job's bullets stay resume prose.
+// Under a level-2 skills section the same shape is a sub-heading
+// (`### 专业技能 — 后端`) and still counts.
 const SKILLS_WORD_RE = /\b(?:skills|competenc(?:y|ies)|aptitudes|habilidades|competencias)\b/i;
 const TOOLS_WORD_RE = /\b(?:tools|technologies|tech\s+stack)\b/i;
+const ZH_SKILLS_WORD_RE = /技能|专长|專長|技术能力|技術能力|技术栈|技術棧/;
+// The Polish, Portuguese, Italian and French skills and competencies names,
+// the ones SECTION_ALIASES maps for modes/pl, modes/pt, modes/it and
+// modes/fr: Umiejętności, Kompetencje, Competências, Conhecimentos Técnicos,
+// Competenze, Conoscenze tecniche, Capacità tecniche, Compétences. A French
+// cv.md's `## Compétences` is its skills list, read the way the English
+// "Competencies" and the Spanish "Competencias" above are; without it every
+// skill it listed was reported as a gap. `\b` only knows ASCII letters, so it cannot end
+// a word such as "capacità"; Unicode lookarounds bound these instead. Like the
+// Chinese words, they do not count on an entry heading ("### Competenze S.r.l.
+// — Milano"), only under a skills section or on a heading that is not an
+// entry, so an employer named after one keeps its bullets in resume prose.
+const PL_PT_IT_SKILLS_WORD_RE = /(?<![\p{L}\p{N}])(?:umiej[ęe]tno[śs]ci|kompetencje|compet[êe]ncias|conhecimentos\s+t[ée]cnicos|competenze|conoscenze\s+tecniche|capacit[àa]\s+tecniche|comp[ée]tences)(?![\p{L}\p{N}])/iu;
+// Every other language reads the section-title table itself: a heading the
+// PDF build maps to `skills` (Kenntnisse, Compétences techniques,
+// Vaardigheden, スキル, 기술 스택, Навыки…) is a skills heading here too, on the
+// same terms as the words above. The title must match an entry whole, so this
+// adds no match inside a longer heading.
+const TOP_HEADING_RE = /^#{1,2}(?!#)\s*\S/;
 
-function isSkillsHeading(line) {
+/**
+ * @param {string} line
+ * @param {boolean} [underSkillsSection] the enclosing level-1/2 heading is a skills heading
+ */
+function isSkillsHeading(line, underSkillsSection = false) {
   // `\s*` rather than `\s+` keeps the historical `#Skills` (no space) form.
   const m = String(line).match(/^(#{1,6})(?!#)\s*(.+?)\s*$/);
   if (!m) return false;
-  const text = toPlainText(normalizePandocLine(m[2]).replace(/\s*\{[^}]*\}\s*$/, ''));
-  return SKILLS_WORD_RE.test(text) || (m[1].length <= 2 && TOOLS_WORD_RE.test(text));
+  // NFC, so a heading written with combining accents ("Compete\u0302ncias")
+  // reads as the precomposed word the patterns spell.
+  const text = toPlainText(normalizePandocLine(m[2]).replace(/\s*\{[^}]*\}\s*$/, '')).normalize('NFC');
+  if (SKILLS_WORD_RE.test(text) || (m[1].length <= 2 && TOOLS_WORD_RE.test(text))) return true;
+  return (ZH_SKILLS_WORD_RE.test(text) || PL_PT_IT_SKILLS_WORD_RE.test(text) || aliasSectionKey(text) === 'skills')
+    && (underSkillsSection || !parseCompanyHeading(normalizePandocLine(line)));
 }
 
 /**
@@ -615,8 +847,10 @@ function splitSkillsSection(cvText) {
   const named = [];
   const prose = [];
   let inSkills = false;
+  let underSkillsSection = false;
   for (const line of cvText.split('\n')) {
-    const skillsHeading = isSkillsHeading(line);
+    const skillsHeading = isSkillsHeading(line, underSkillsSection);
+    if (TOP_HEADING_RE.test(line)) underSkillsSection = skillsHeading;
     if (skillsHeading || ANY_HEADING_RE.test(line)) {
       inSkills = skillsHeading;
       // A skills heading itself belongs to neither side.
@@ -637,7 +871,12 @@ function splitSkillsSection(cvText) {
  * @returns {{existing: string[], supportedByResume: string[], gap: string[]}}
  */
 function classifySkillGaps(jdSkills, cvText) {
-  const { namedSkillsText, proseText } = splitSkillsSection(cvText);
+  // Only what a reader of the CV sees is evidence: a link's text, not its target,
+  // the rule verify-cv-facts.mjs applies (#6606). "[infrastructure modules](
+  // https://github.com/jane/terraform-modules)" says nothing about Terraform, but
+  // its URL put Terraform in supportedByResume, which modes/pdf.md offers to the
+  // tailored CV's Skills section.
+  const { namedSkillsText, proseText } = splitSkillsSection(collapseMarkdownLinks(cvText));
 
   // Canonical skill sets present in each CV region. Folding BOTH the JD token
   // and the CV text through skill-extract.mjs's canonicalize() is what closes
@@ -683,7 +922,7 @@ function classifySkillGaps(jdSkills, cvText) {
 }
 
 // ── Exports (for test-all.mjs and other consumers) ───────────────────
-export { extractJdSkills, skillMentionedInText, classifySkillGaps, diagnoseExtraction, diagnoseCoverage };
+export { extractJdSkills, extractJdSkillsByClass, skillMentionedInText, classifySkillGaps, diagnoseExtraction, diagnoseCoverage };
 
 // ── CLI ──────────────────────────────────────────────────────────────
 

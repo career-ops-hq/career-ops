@@ -10,10 +10,11 @@ import { decodeEntities } from './_html-entities.mjs';
 // Auto-detects from careers_url matching join.com/companies/<slug>.
 // No API key needed. Two steps:
 //   1. The careers page (https://join.com/companies/<slug>) embeds the company
-//      record in its Next.js __NEXT_DATA__ blob; only `company.id` is read from
-//      it. The blob is `props.pageProps.pageData`, or `initialState` in pages
-//      rendered by the older frontend that Cloudflare can still serve from
-//      cache.
+//      record as JSON; only `company.id` is read from it. The current frontend
+//      keeps it in <script id="island-page-data">, under `pageData`. Cloudflare
+//      can still serve pages of the older frontends from cache for days: those
+//      have a Next.js __NEXT_DATA__ blob with the record under
+//      `props.pageProps.pageData` or, older still, `initialState`.
 //   2. The job list comes from the public GraphQL endpoint the careers page
 //      itself calls when the visitor pages through the list
 //      (POST https://join.com/candidate-api/graphql, query `publicJobs`). The
@@ -129,6 +130,28 @@ function resolveMaxPages(entry) {
   return DEFAULT_MAX_PAGES;
 }
 
+/**
+ * The posting's ATS-native identity: the company slug the board was fetched
+ * at and the job's numeric `id` from the payload, never parsed out of a URL.
+ * The slug is the company's own spelling (join.com answers the careers page
+ * only at it; any other spelling is a redirect, which fetch refuses). The id
+ * is join.com's integer job id, the identifier that stays the same for the
+ * posting's whole life, rendered in its one decimal form, as greenhouse.mjs
+ * does for its numeric ids. Returns undefined for anything else (a non-integer,
+ * unsafe or non-positive id, or a slug that is empty, padded or carries control
+ * characters), so that row falls back to URL dedup.
+ * Exported for unit tests.
+ *
+ * @param {string | null | undefined} slug
+ * @param {unknown} id
+ * @returns {{ats_provider: 'join', board_slug: string, posting_id: string} | undefined}
+ */
+export function joinListingIdentity(slug, id) {
+  if (typeof slug !== 'string' || slug === '' || slug !== slug.trim() || /[\u0000-\u001f\u007f]/u.test(slug)) return undefined;
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) return undefined;
+  return { ats_provider: 'join', board_slug: slug, posting_id: String(id) };
+}
+
 export function extractSlug(url) {
   let parsed;
   try { parsed = new URL(url || ''); } catch { return null; }
@@ -145,13 +168,24 @@ export function extractNextData(html) {
 }
 
 /**
- * The company record from a careers page's __NEXT_DATA__, in either frontend
- * shape. Null when neither shape carries a numeric company id.
- * @param {any} nextData
+ * The JSON of the current frontend's <script id="island-page-data">, or null.
+ * @param {unknown} html
+ */
+export function extractIslandData(html) {
+  if (typeof html !== 'string') return null;
+  const match = html.match(/<script[^>]+\bid=["']island-page-data["'][^>]*>([\s\S]*?)<\/script>/);
+  if (!match) return null;
+  try { return JSON.parse(match[1]); } catch { return null; }
+}
+
+/**
+ * The company record from a careers page's embedded JSON, in any of the
+ * frontend shapes. Null when none carries a numeric company id.
+ * @param {any} data - What extractIslandData or extractNextData returned.
  * @returns {{ id: number, domain?: string } | null}
  */
-export function extractCompany(nextData) {
-  const pageProps = nextData?.props?.pageProps;
+export function extractCompany(data) {
+  const pageProps = data?.props?.pageProps ?? data;
   const company = (pageProps?.pageData ?? pageProps?.initialState)?.company;
   return Number.isInteger(company?.id) ? company : null;
 }
@@ -204,8 +238,8 @@ async function resolveCompanyId(entry, slug, ctx) {
     // fixed https://join.com/... string, so the host is pinned regardless of
     // the original careers_url.
     const html = await fetchTextWithRetry(ctx, `https://join.com/companies/${slug}`, { redirect: 'error' });
-    const company = extractCompany(extractNextData(html));
-    if (!company) throw new Error('join: __NEXT_DATA__ not found or has no company id');
+    const company = extractCompany(extractIslandData(html)) ?? extractCompany(extractNextData(html));
+    if (!company) throw new Error('join: careers page has no embedded company id (island-page-data or __NEXT_DATA__)');
     return company.id;
   }, {
     isValid: (v) => Number.isInteger(v) && v > 0,
@@ -315,7 +349,7 @@ export default {
     // republished posting keeps it, so a role left open for a year reads as a
     // year old. The list payload carries each posting's full body, so the
     // description costs no extra request. It is kept whole (no DESCRIPTION_CAP),
-    // like ashby, lever and gem: the description filters read the end of a JD
+    // like ashby, greenhouse, lever and gem: the description filters read the end of a JD
     // too, where benefits and visa wording usually sit, and about one join
     // posting in seven runs past the default cap. `language` is the posting
     // text's ISO 639-1 code.
@@ -327,10 +361,12 @@ export default {
         const postedAt = toEpochMs(j.createdAt);
         const description = htmlToText(j.descriptionHtml, { cap: Infinity });
         const language = typeof j.language?.iso6391 === 'string' ? j.language.iso6391.trim() : '';
+        const listingIdentity = joinListingIdentity(slug, j.id);
         return {
           title: j.title.trim(),
           url: `https://join.com/companies/${slug}/${j.id}`,
           company: entry.name,
+          ...(listingIdentity ? { listingIdentity } : {}),
           location: formatLocation(j),
           ...(postedAt ? { postedAt } : {}),
           ...(description ? { description } : {}),

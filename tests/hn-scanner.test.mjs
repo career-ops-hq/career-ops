@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { extractWithAI } from '../scan-hn.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { PORTAL_TOP_LEVEL_KEYS, portalTopLevelTypos } from '../validate-portals.mjs';
 
 test('Hacker News AI Extraction Logic', async (t) => {
   const mockModel = {
@@ -54,6 +55,30 @@ test('Hacker News AI Extraction Logic', async (t) => {
     assert.strictEqual(res.company, '');
     assert.strictEqual(res.title, '');
     assert.strictEqual(res.location, 'Remote/Unknown');
+  });
+
+  // A YAML reply can carry a list or a number where a string is asked for.
+  // `.trim()` on it threw, extractWithAI returned null and main() dropped the
+  // keyword-matched posting without counting it anywhere.
+  const replyModel = (reply) => ({ generateContent: async () => ({ response: { text: () => reply } }) });
+
+  await t.test('should join a location list instead of dropping the posting', async () => {
+    const flow = await extractWithAI('post', replyModel('company: Acme\ntitle: Backend Engineer\nlocation: [Remote, NYC]'));
+    assert.deepStrictEqual(flow, { company: 'Acme', title: 'Backend Engineer', location: 'Remote, NYC' });
+    const block = await extractWithAI('post', replyModel('company: Acme\ntitle: Backend Engineer\nlocation:\n  - Berlin\n  - Remote (EU)'));
+    assert.deepStrictEqual(block, { company: 'Acme', title: 'Backend Engineer', location: 'Berlin, Remote (EU)' });
+  });
+
+  await t.test('should keep a numeric company or title as text', async () => {
+    const res = await extractWithAI('post', replyModel('company: 1010\ntitle: Engineer\nlocation: Remote'));
+    assert.deepStrictEqual(res, { company: '1010', title: 'Engineer', location: 'Remote' });
+  });
+
+  await t.test('should treat a nested object or an empty list as missing, not as text', async () => {
+    const res = await extractWithAI('post', replyModel('company: {name: Acme}\ntitle: Engineer\nlocation: []'));
+    assert.deepStrictEqual(res, { company: '', title: 'Engineer', location: 'Remote/Unknown' });
+    const mixed = await extractWithAI('post', replyModel('company: Acme\ntitle: Engineer\nlocation: [Berlin, null, {city: Paris}]'));
+    assert.strictEqual(mixed.location, 'Berlin');
   });
 });
 
@@ -278,4 +303,16 @@ test('scan-hn AI mode admits only keyword matches that pass the blacklist and fi
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test('hn_hiring is a registered portals.yml key, so a typo of it is reported', () => {
+  // scan-hn reads hn_hiring.keywords. A misspelled `hn_hirng:` validated clean,
+  // and the scan fell back to the default "Software Engineer" keyword without
+  // saying why: the same silent miss as seek_searches and topdev_searches.
+  assert.ok(PORTAL_TOP_LEVEL_KEYS.includes('hn_hiring'));
+  assert.deepStrictEqual(portalTopLevelTypos({ hn_hiring: { keywords: ['Data Engineer'] } }), []);
+  assert.deepStrictEqual(
+    portalTopLevelTypos({ hn_hirng: { keywords: ['Data Engineer'] } }),
+    [{ key: 'hn_hirng', suggestion: 'hn_hiring' }],
+  );
 });

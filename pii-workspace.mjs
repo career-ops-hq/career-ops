@@ -1,0 +1,502 @@
+#!/usr/bin/env node
+// pii-workspace.mjs — redact and restore PII across local workspace files.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  readPrivacyConfig,
+  getPrivacyConfigPath,
+  loadPrivacyGuard,
+  CATEGORY,
+  MIN_DIGITS_RUN,
+} from './lib/privacy-guard.mjs';
+import { getCareerOpsRoot } from './path-resolver.mjs';
+import { isMainModule } from './lib/is-main-module.mjs';
+import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
+import { walkTree } from './lib/walk-tree.mjs';
+import {
+  replaceUserFile,
+  writeFileAtomic,
+} from './tracker-utils.mjs';
+
+// Every user file that holds profile facts an agent reads. article-digest.md and
+// data/career-profile.yml carry the same employers, schools and project names as
+// cv.md, so leaving them out left those values readable after a scrub (#8317).
+// config/privacy.yml `workspace_files:` adds the user's own files.
+const USER_FILES = ['cv.md', 'config/profile.yml', 'modes/_profile.md', 'article-digest.md', 'data/career-profile.yml'];
+const TOKEN_MAP_NAME = '.pii-token-map.json';
+// Status reads only text files this size or smaller when it looks for configured values.
+const STATUS_MAX_BYTES = 2 * 1024 * 1024;
+const STATUS_TEXT_EXT = new Set(['.md', '.yml', '.yaml', '.json', '.jsonl', '.tsv', '.csv', '.txt', '.tex', '.html']);
+const STATUS_SKIP_DIRS = new Set(['.git', 'node_modules']);
+
+const USAGE = `Usage: node pii-workspace.mjs <scrub|restore|status>
+
+Commands:
+  scrub    Replace configured PII in user files with stable tokens,
+           saving the reverse mapping to ${TOKEN_MAP_NAME}.
+  restore  Restore real values from ${TOKEN_MAP_NAME} into user files
+           and remove the map once restored.
+  status   Report whether user files contain tokens, and list every text
+           file under the data root that still holds a configured value
+           (path and count only, never the value).
+
+User files: ${USER_FILES.join(', ')}, plus the paths listed under
+workspace_files: in config/privacy.yml (relative to the data root).
+
+PII_TOKEN_MAP=/path/outside/the/data/root.json keeps the token map, which
+holds every real value, out of the folder a CLI agent works in.
+`;
+
+const root = getCareerOpsRoot();
+const tokenMapPath = process.env.PII_TOKEN_MAP?.trim()
+  ? path.resolve(process.env.PII_TOKEN_MAP.trim())
+  : path.join(root, TOKEN_MAP_NAME);
+
+/** True when `target` is `dir` itself or inside it. */
+function isInside(dir, target) {
+  const rel = path.relative(dir, target);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * True when `rel` resolves inside the data root once symbolic links are
+ * followed. A path that does not exist yet is judged by its nearest existing
+ * folder, so `notes/me.md` under a `notes` link to another folder is outside.
+ */
+function resolvesInsideRoot(rel) {
+  let p = path.resolve(root, rel);
+  for (;;) {
+    try {
+      return isInside(fs.realpathSync(root), fs.realpathSync(p));
+    } catch (err) {
+      if (err.code !== 'ENOENT' || path.dirname(p) === p) return false;
+      p = path.dirname(p);
+    }
+  }
+}
+
+/**
+ * The files scrub, restore and status work on: the defaults, the config's
+ * workspace_files, and (for restore) every file the map says it tokenized, so a
+ * file dropped from the config is still restored.
+ */
+function workspaceFiles(config, map) {
+  const files = [...USER_FILES];
+  // Paths the user listed: a missing one is reported, a missing default is not.
+  const listed = new Set();
+  // Every extra path, from the config or from a token map, stays inside the data
+  // root and is never the token map itself: restore writes to these paths.
+  const add = (f, source) => {
+    if (typeof f !== 'string') return;
+    const rel = path.posix.normalize(f.replace(/\\/g, '/'));
+    if (path.isAbsolute(f) || rel === '.' || rel === '..' || rel.startsWith('../') || rel === TOKEN_MAP_NAME
+        || path.resolve(root, rel) === tokenMapPath) {
+      console.warn(`[privacy] WARNING: ${source} entry "${f}" is not a file inside the data root; skipped.`);
+      return;
+    }
+    if (source === 'workspace_files') listed.add(rel);
+    if (files.includes(rel)) return;
+    // The default files may be links on purpose (a cv.md kept elsewhere); an
+    // extra path must not reach outside the data root through one.
+    if (!resolvesInsideRoot(rel)) {
+      console.warn(`[privacy] WARNING: ${source} entry "${f}" leads outside the data root through a symbolic link; skipped.`);
+      listed.delete(rel);
+      return;
+    }
+    files.push(rel);
+  };
+  for (const f of config?.workspaceFiles ?? []) add(f, 'workspace_files');
+  for (const f of Array.isArray(map?.__files__) ? map.__files__ : []) add(f, 'token map __files__');
+  return { files, listed };
+}
+
+/**
+ * Text files under the data root that still contain a configured value, as
+ * [{file, count}]: each text value match counts once, and each line holding a
+ * configured number (matched as the guard matches it) counts once. Never
+ * returns the values themselves. walkTree() skips
+ * symlinks and nested checkouts; this also skips .git, node_modules, the token
+ * map, other file types, files over STATUS_MAX_BYTES and the absolute paths in
+ * `skip` (the privacy config, which holds the values by design).
+ */
+function findReadableValues(guard, dataRoot = root, { skip = [] } = {}) {
+  const skipped = new Set(skip.map((f) => path.resolve(f)));
+  const values = [...(guard?.textValues ?? [])].filter((v) => v.length >= 5);
+  const numbers = (guard?.digitStrings?.size ?? 0) + (guard?.digitRuns?.size ?? 0) > 0;
+  if (values.length === 0 && !numbers) return [];
+  const res = values.map((v) => new RegExp(escapeRe(v), 'gi'));
+  const found = [];
+  const files = walkTree(dataRoot, {
+    skip: (entry) => entry.isDirectory() && STATUS_SKIP_DIRS.has(entry.name),
+  });
+  for (const full of files) {
+    const name = path.basename(full);
+    if (full === tokenMapPath || name === TOKEN_MAP_NAME || skipped.has(path.resolve(full))) continue;
+    if (!STATUS_TEXT_EXT.has(path.extname(name).toLowerCase())) continue;
+    let text;
+    try {
+      if (fs.statSync(full).size > STATUS_MAX_BYTES) continue;
+      text = fs.readFileSync(full, 'utf8');
+    } catch {
+      continue;
+    }
+    let count = res.reduce((n, re) => n + (text.match(re)?.length ?? 0), 0);
+    // Line by line, so digits from unrelated lines never join into a match.
+    if (numbers) {
+      for (const line of text.split('\n')) {
+        if (line.replace(/\D/g, '').length < MIN_DIGITS_RUN) continue;
+        if (guard.inspect(line).some((f) => f.category === CATEGORY.CONFIGURED_NUMBER)) count++;
+      }
+    }
+    if (count > 0) found.push({ file: path.relative(dataRoot, full).split(path.sep).join('/'), count });
+  }
+  return found.sort((a, b) => a.file.localeCompare(b.file));
+}
+
+/** Escape a literal so it can be used inside a RegExp. */
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const METADATA_KEYS = new Set(['__files__', '__restored__']);
+const isTokenKey = (k) => !METADATA_KEYS.has(k);
+
+function loadTokenMap(explicitPath) {
+  const mapPath = explicitPath ?? tokenMapPath;
+  if (!fs.existsSync(mapPath)) return {};
+  try {
+    const raw = fs.readFileSync(mapPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`invalid token map structure in ${mapPath}`);
+    }
+    return parsed;
+  } catch (err) {
+    throw new Error(`Error reading token map at ${mapPath}: ${err.message}`);
+  }
+}
+
+function saveTokenMap(map, explicitPath) {
+  const mapPath = explicitPath ?? tokenMapPath;
+  writeFileAtomic(mapPath, JSON.stringify(map, null, 2), { mode: 0o600 });
+}
+
+/**
+ * Replace each configured text value in `text` with a stable token.
+ * `map` is token -> real value and is merged across files.
+ */
+function scrub(text, guard, map) {
+  let out = text;
+  let maxIndex = 0;
+  for (const token of Object.keys(map)) {
+    const match = token.match(/PRIVACY_VALUE_(\d+)/);
+    if (match) {
+      const n = Number(match[1]);
+      if (n > maxIndex) maxIndex = n;
+    }
+  }
+  for (const match of text.matchAll(/\bPRIVACY_VALUE_(\d+)\b/g)) {
+    const n = Number(match[1]);
+    if (n > maxIndex) maxIndex = n;
+  }
+  let index = maxIndex;
+
+  // Every match is found in the original text, never in text an earlier value
+  // already replaced, so a configured value cannot match inside a token
+  // ("value" inside PRIVACY_VALUE_1). Spans taken by existing tokens and by
+  // longer values are skipped; replacements are spliced in at the end.
+  const taken = [];
+  const overlaps = (start, end) => taken.some((s) => start < s.end && s.start < end);
+
+  const legacyTokens = Object.keys(map)
+    .filter((k) => isTokenKey(k) && !/^PRIVACY_VALUE_\d+$/.test(k))
+    .sort((a, b) => b.length - a.length);
+  const tokenRe = new RegExp([...legacyTokens.map(escapeRe), 'PRIVACY_VALUE_\\d+'].join('|'), 'g');
+  for (const m of text.matchAll(tokenRe)) {
+    taken.push({ start: m.index, end: m.index + m[0].length, token: null });
+  }
+
+  const sortedValues = [...guard.textValues].sort((a, b) => b.length - a.length);
+  for (const value of sortedValues) {
+    if (value.length < 5) continue;
+    const re = new RegExp(escapeRe(value), 'gi');
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (overlaps(start, end)) {
+        // Resume searching after candidate start to find later non-overlapping occurrences.
+        re.lastIndex = start + 1;
+        continue;
+      }
+      const matched = m[0];
+      // Reuse an existing token only when the spelling and casing match exactly.
+      const existing = Object.entries(map).find(([k, v]) => isTokenKey(k) && v === matched);
+      let token;
+      if (existing) {
+        token = existing[0];
+      } else {
+        if (!Number.isSafeInteger(index + 1)) {
+          throw new RangeError(`Cannot allocate token ID: token index ${index + 1} exceeds Number.MAX_SAFE_INTEGER`);
+        }
+        // Use an identifier valid as an unquoted YAML scalar (no braces).
+        token = `PRIVACY_VALUE_${++index}`;
+        map[token] = matched;
+      }
+      taken.push({ start, end, token });
+    }
+  }
+
+  for (const span of taken.filter((s) => s.token).sort((a, b) => b.start - a.start)) {
+    out = out.slice(0, span.start) + span.token + out.slice(span.end);
+  }
+  return out;
+}
+
+function rehydrate(text, map, restoredTokens = null) {
+  if (!map || Object.keys(map).length === 0) return text;
+
+  // Match complete numeric tokens (PRIVACY_VALUE_\d+) and legacy tokens in a
+  // single replacement pass over the original text, looking up each exact match
+  // in map. Descending length order for legacy tokens prevents shorter tokens
+  // corrupting longer ones, and a single pass ensures inserted values are not
+  // processed again.
+  const extraTokens = Object.keys(map)
+    .filter((k) => !/^PRIVACY_VALUE_\d+$/.test(k) && isTokenKey(k))
+    .sort((a, b) => b.length - a.length);
+
+  const pattern = new RegExp(
+    [...extraTokens.map(escapeRe), 'PRIVACY_VALUE_\\d+'].join('|'),
+    'g'
+  );
+
+  return text.replace(pattern, (matched) => {
+    if (Object.prototype.hasOwnProperty.call(map, matched)) {
+      if (restoredTokens) {
+        if (Array.isArray(restoredTokens)) {
+          restoredTokens.push(matched);
+        } else if (typeof restoredTokens.add === 'function') {
+          restoredTokens.add(matched);
+        }
+      }
+      return map[matched];
+    }
+    return matched;
+  });
+}
+
+async function main() {
+  if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
+    console.log(USAGE);
+    process.exit(0);
+  }
+
+  const mode = process.argv[2]; // 'scrub' | 'restore' | 'status'
+
+  if (!mode || !['scrub', 'restore', 'status'].includes(mode)) {
+    console.log(`Usage: node pii-workspace.mjs <scrub|restore|status>`);
+    process.exit(1);
+  }
+
+  let guard = null;
+  let config = null;
+
+  if (mode === 'scrub') {
+    config = readPrivacyConfig();
+    if (config.source === 'empty' || config.source === 'absent') {
+      console.log(
+        `[privacy] No configured values found (${config.source === 'absent' ? 'config/privacy.yml is absent' : 'config/privacy.yml is empty'}).\n` +
+          `          Copy config/privacy.example.yml to config/privacy.yml and fill it in first.\n` +
+          `          Path checked: ${getPrivacyConfigPath()}`
+      );
+      process.exit(1);
+    }
+
+    // Use an empty env so scrub mode is never disabled by an outbound LLM bypass.
+    guard = loadPrivacyGuard({ config, env: {} });
+    const numericCount = (guard.digitStrings?.size ?? 0) + (guard.digitRuns?.size ?? 0);
+    const textCount = guard.textValues?.size ?? 0;
+    if (textCount === 0 && numericCount === 0) {
+      console.error(
+        `[privacy] No guardable values loaded. Check config/privacy.yml (minimum text length: 5 characters, 5 digits).`
+      );
+      process.exit(1);
+    }
+    if (numericCount > 0) {
+      console.warn(
+        `[privacy] WARNING: ${numericCount} configured numeric value(s) cannot be tokenized and remain readable.`
+      );
+    }
+  }
+
+  if (mode !== 'scrub') {
+    // restore and status work without a config; an unreadable one only loses
+    // the extra workspace_files and the readable-value report.
+    try {
+      config = readPrivacyConfig();
+      if (mode === 'status' && config.values.length > 0) guard = loadPrivacyGuard({ config, env: {} });
+    } catch (err) {
+      console.warn(`[privacy] WARNING: ${err.message}`);
+      config = null;
+    }
+  }
+
+  let lock = null;
+  if (mode === 'scrub' || mode === 'restore') {
+    lock = await acquireDirLock(`${tokenMapPath}.lock`, {
+      timeoutMs: 10_000,
+      retryMs: 50,
+      staleMs: 30_000,
+      createParent: true,
+    });
+  }
+
+  try {
+    const map = loadTokenMap();
+    let hasUnresolved = false;
+    const restoredTokens = new Set();
+
+    const { files, listed } = workspaceFiles(config, mode === 'restore' ? map : null);
+    for (const file of files) {
+      const filePath = path.join(root, file);
+      if (!fs.existsSync(filePath)) {
+        if (listed.has(file)) console.warn(`[privacy] WARNING: workspace_files entry "${file}" does not exist; skipped.`);
+        continue;
+      }
+      const content = fs.readFileSync(filePath, 'utf8');
+
+      if (mode === 'scrub') {
+        const scrubbed = scrub(content, guard, map);
+        if (scrubbed !== content) {
+          if (!map.__files__) map.__files__ = [];
+          if (!map.__files__.includes(file)) map.__files__.push(file);
+          if (Array.isArray(map.__restored__)) {
+            map.__restored__ = map.__restored__.filter(
+              (t) => !new RegExp(`\\b${escapeRe(t)}\\b`).test(scrubbed)
+            );
+          }
+          // Persist the token map immediately before each rewritten file loses its real values.
+          saveTokenMap(map);
+          replaceUserFile(filePath, scrubbed);
+          console.log(`[privacy] ${file}: tokenized`);
+        } else {
+          console.log(`[privacy] ${file}: no configured text values found (unchanged)`);
+        }
+      } else if (mode === 'restore') {
+        const restored = rehydrate(content, map, restoredTokens);
+        if (restored !== content) replaceUserFile(filePath, restored);
+        const unresolved = restored.match(/PRIVACY_VALUE_\d+/g);
+        if (unresolved && unresolved.length > 0) {
+          hasUnresolved = true;
+          const unique = [...new Set(unresolved)];
+          console.warn(
+            `[privacy] WARNING: ${file} still contains ${unique.length} unresolved token(s): ${unique.join(', ')}`
+          );
+        } else {
+          console.log(`[privacy] ${file}: real values restored`);
+          let mapDirty = false;
+          if (Array.isArray(map.__files__) && map.__files__.includes(file)) {
+            map.__files__ = map.__files__.filter((f) => f !== file);
+            mapDirty = true;
+          }
+          if (restoredTokens.size > 0) {
+            const prevRestored = new Set(Array.isArray(map.__restored__) ? map.__restored__ : []);
+            const beforeSize = prevRestored.size;
+            for (const t of restoredTokens) prevRestored.add(t);
+            if (prevRestored.size !== beforeSize) {
+              map.__restored__ = [...prevRestored];
+              mapDirty = true;
+            }
+          }
+          if (mapDirty) saveTokenMap(map);
+        }
+      } else {
+        const mapTokens = Object.keys(map).filter(isTokenKey);
+        const hasMapToken = mapTokens.some((t) => new RegExp(`\\b${escapeRe(t)}\\b`).test(content));
+        const hasTokens = hasMapToken || /PRIVACY_VALUE_|PRIVACY_REDACTED_|CANDIDATE_/.test(content);
+        console.log(`[privacy] ${file}: ${hasTokens ? 'contains tokens' : 'no tokens detected'}`);
+      }
+    }
+
+    if (mode === 'status') {
+      if (fs.existsSync(tokenMapPath) && isInside(root, tokenMapPath)) {
+        console.warn(
+          `[privacy] WARNING: the token map (${TOKEN_MAP_NAME}) is inside the data root, where a CLI agent can read it. ` +
+            `Set PII_TOKEN_MAP to a path outside ${root}.`
+        );
+      }
+      if (guard) {
+        // The config has to hold the values, and scrub never changes it, so it
+        // is named once below instead of listed as a file to fix.
+        const configPath = config?.present && config.path ? path.resolve(config.path) : null;
+        const readable = findReadableValues(guard, root, { skip: configPath ? [configPath] : [] });
+        if (readable.length === 0) {
+          console.log('[privacy] No configured text value is readable in any text file under the data root.');
+        } else {
+          console.log(`[privacy] Configured values still readable under the data root (${readable.length} file(s)):`);
+          for (const { file, count } of readable) console.log(`  ${file}: ${count}`);
+        }
+        if (configPath && isInside(root, configPath)) {
+          console.log(`[privacy] Not listed: ${path.relative(root, configPath).split(path.sep).join('/')} holds the configured values by design; scrub never changes it.`);
+        }
+      }
+    }
+
+    if (mode === 'scrub' && Object.keys(map).filter(isTokenKey).length > 0) {
+      saveTokenMap(map);
+    } else if (mode === 'restore') {
+      const tokenizedFiles = Array.isArray(map.__files__) ? map.__files__ : [];
+      const absentTokenized = tokenizedFiles.filter((f) => !fs.existsSync(path.join(root, f)));
+      const allRestored = new Set([
+        ...(Array.isArray(map.__restored__) ? map.__restored__ : []),
+        ...restoredTokens,
+      ]);
+      const mapTokens = Object.keys(map).filter(isTokenKey);
+      const unrestored = mapTokens.filter((t) => !allRestored.has(t));
+      if (unrestored.length > 0) {
+        console.warn(
+          `[privacy] WARNING: ${unrestored.length} token map entry(ies) not restored; retaining ${TOKEN_MAP_NAME}`
+        );
+      } else if (absentTokenized.length > 0) {
+        console.warn(
+          `[privacy] WARNING: ${absentTokenized.length} tokenized file(s) absent (${absentTokenized.join(', ')}); retaining ${TOKEN_MAP_NAME}`
+        );
+      } else if (!hasUnresolved) {
+        try {
+          if (fs.existsSync(tokenMapPath)) {
+            fs.unlinkSync(tokenMapPath);
+          }
+        } catch (err) {
+          if (err.code !== 'ENOENT') {
+            console.error(`[privacy] Error removing token map at ${tokenMapPath}: ${err.message}`);
+            process.exitCode = 1;
+          }
+        }
+      }
+    }
+  } finally {
+    if (lock) releaseOrWarn(lock);
+  }
+}
+
+if (isMainModule(import.meta.url)) {
+  try {
+    await main();
+  } catch (err) {
+    console.error(err.message);
+    process.exitCode = 1;
+  }
+}
+
+export {
+  USER_FILES,
+  workspaceFiles,
+  findReadableValues,
+  TOKEN_MAP_NAME,
+  loadTokenMap,
+  replaceUserFile,
+  saveTokenMap,
+  scrub,
+  rehydrate,
+  isTokenKey,
+  main,
+};

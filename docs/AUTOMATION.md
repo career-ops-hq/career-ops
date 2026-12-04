@@ -7,7 +7,7 @@ that turns a pile of freshly-scanned URLs into a short "worth a look" list —
 *before* you spend any tokens evaluating them — and an unattended **follow-up
 sweep** that drafts (never sends) chase-up emails for aging applications.
 
-Three independent pieces, smallest first. You can use any of them on their own.
+Four independent pieces, smallest first. You can use any of them on their own.
 
 - **[1. Schedule the scan](#1-schedule-the-scan)** — run `node scan.mjs` on cron /
   launchd / Windows Task Scheduler. Zero tokens: the scanner only reads public
@@ -21,6 +21,9 @@ Three independent pieces, smallest first. You can use any of them on their own.
   `scripts/followup-sweep.sh`, that drafts follow-ups for overdue applications
   to a file for you to review. Costs tokens (it's LLM-driven, not a script),
   but never sends anything on its own.
+- **[4. Run the full ATS sweep on a laptop](#4-run-the-full-ats-sweep-on-a-laptop)**
+  — the long `scan-ats-full.mjs` sweep with `--resume` and a keep-awake wrapper, so
+  a sleep mid-run does not restart it from board 0.
 
 > Everything here is **local-first**: your CV, profile, and pipeline stay on your
 > machine — none of your data is uploaded. The scan does reach out to *public*
@@ -43,6 +46,10 @@ deduped) and costs nothing. Pick your platform.
 The scan exits 2 when every target it tried failed (no network, for example), and 0
 when at least one board was read, so a scheduler that alerts on a non-zero exit
 reports an outage without flagging every run that hit one dead board.
+
+The standalone scanners (`scan-topdev.mjs`, `scan-interamt.mjs`, `scan-dayforce.mjs`,
+`scan-seek.mjs`) follow the same rule: exit 2 when every search or board they tried
+failed, 0 when at least one was read.
 
 Replace `/path/to/career-ops` with your checkout path, and make sure `node` is on
 the `PATH` the scheduler uses (schedulers often run with a minimal environment — use
@@ -160,16 +167,35 @@ The task runs in the current user's interactive session, so you must be logged i
 
 The macOS and Linux worker records each check in `<store>.tick`, next to the
 scheduled jobs store (`data/scheduled-jobs.json.tick` by default); the page reads
-that file for "Last OS check". The installer bakes `CAREER_OPS_ROOT`,
-`CAREER_OPS_DATA_DIR` and `CAREER_OPS_SCHEDULED_JOBS_PATH` into the job when they
-are set in the shell that runs it. The web process must get the same values, for
-example in `web/.env.local`, or the page reads a different store and tick file.
-The installer does not read `web/.env.local`, so export the values in your shell
-when you install (for example `CAREER_OPS_ROOT=/path/to/data sh web/scripts/install-scan-schedule.sh`).
-Run the installer again after you change them.
+that file for "Last OS check". On Windows the page reads the task's last run time
+from Task Scheduler instead, so there is no tick file.
+
+Both installers carry `CAREER_OPS_ROOT`, `CAREER_OPS_DATA_DIR` and
+`CAREER_OPS_SCHEDULED_JOBS_PATH` into the job when they are set in the shell that
+runs them: the macOS and Linux installer writes them into the job's command, and
+the Windows installer passes them to `web/scripts/scheduled-jobs-task.mjs` as
+arguments, with an empty value for each one that is unset so a value saved in
+your Windows user environment cannot override it. The web process must get the same values, for example in
+`web/.env.local`, or the page reads a different store. Neither installer reads
+`web/.env.local`, so set the values in your shell when you install, for example
+`CAREER_OPS_ROOT=/path/to/data sh web/scripts/install-scan-schedule.sh`, or in
+PowerShell:
+
+```powershell
+$env:CAREER_OPS_ROOT = 'D:\career-ops-data'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File web/scripts/install-scan-schedule.ps1
+```
+
+Run the installer again after you change them. On all three systems the worker
+appends its errors to `scheduled-jobs.log` next to the store
+(`data/scheduled-jobs.log` by default).
 
 After any of these, new postings land in `data/pipeline.md` under `## Pending` on
 each run. Next you decide which are worth your attention — cheaply.
+
+The 15-minute worker in option B also reads `data/linkedin-alerts` when that
+folder exists. A fixed `scan.mjs` job in option A does not. Running one saved
+job by hand does not either. See [docs/LINKEDIN_ALERTS.md](LINKEDIN_ALERTS.md).
 
 ---
 
@@ -199,8 +225,10 @@ In data/pipeline.md, the `## Pending` section holds one posting per line:
 (columns after the title are optional and may be absent).
 
 For each pending posting, judge fit from TITLE and LOCATION only, against my profile:
-  - target_roles[].title and their fit tier (primary / secondary / adjacent)
-  - my identity.location and location.* remote/relocation preferences
+  - target_roles.primary[] titles and target_roles.archetypes[] name and fit fields
+    (primary / secondary / adjacent)
+  - my candidate.location, location.*, and compensation.location_flexibility
+    (remote/relocation preferences)
 
 Do NOT open any URL, fetch a JD, generate a PDF, run scan/eval, or spawn subagents —
 this is a zero-cost first glance, not an evaluation.
@@ -230,7 +258,7 @@ that already cleared a free title/location filter.
 Unlike the scan (deterministic, zero-token), a follow-up sweep needs an LLM to
 read `data/applications.md`, decide what's overdue, and draft each email —
 so this piece runs `claude -p` (or your CLI's headless equivalent, see
-`AGENTS.md` → Headless / Batch Mode) instead of a plain Node script.
+`modes/_headless.md`) instead of a plain Node script.
 
 `scripts/followup-sweep.sh` wraps that call. It:
 
@@ -340,6 +368,79 @@ score among your historical positive outcomes. Add a rule to your own
 
 This keeps low-probability matches out of your active pipeline without
 silently discarding the evaluation itself.
+
+---
+
+## 4. Run the full ATS sweep on a laptop
+
+`node scan-ats-full.mjs` (the reverse ATS sweep, `npm run scan:full`) reads
+every board in the ATS directories, so a full run takes tens of minutes. That is
+long enough for a laptop to sleep underneath it, and a scheduler that starts it
+at a fixed time can catch the machine in a short wake that ends mid-run.
+
+The sweep saves a checkpoint to `data/cache/ats-full-checkpoint.json` every 500
+boards and deletes it when the sweep finishes. `--resume` continues from that
+file. A plain rerun does not: it starts at board 0 and overwrites the checkpoint.
+So a scheduled retry needs to pass `--resume` when a checkpoint exists, and the
+machine needs to stay awake long enough to reach the next one.
+
+`--resume` exits 1 straight away when it cannot continue: there is no
+checkpoint, or the checkpoint was written with different flags (`--ats`,
+`--limit`, `--include-undated`) or before a `portals.yml` filter changed. An
+unexpected fatal error exits 1 as well, so the wrapper cannot tell those cases
+apart and must not answer exit 1 by starting a fresh sweep: that would overwrite
+a good checkpoint. It stops and reports instead. Pass `--resume` the same flags
+as the original run, or it will refuse for the second reason.
+
+The checkpoint lives under the data root, not the checkout: `scan-ats-full.mjs`
+writes it to `data/cache/ats-full-checkpoint.json` inside the folder named by
+`CAREER_OPS_ROOT`, or `CAREER_OPS_DATA_DIR` when that is unset. The wrapper looks
+there too. If you point the data root at a folder with the `.career-ops-data`
+marker file instead, set `DATA_ROOT` in the wrapper to that folder.
+
+A wrapper to point cron or launchd at (save it as
+`scripts/scan-ats-full-resume.sh` in your own checkout, or anywhere you like):
+
+```bash
+#!/bin/sh
+cd /path/to/career-ops || exit 1
+# Schedulers often run with a minimal PATH: use the absolute path from `which node`.
+SWEEP="/usr/local/bin/node scan-ats-full.mjs --since 3"   # your usual flags, identical every run
+
+# Same data root the script uses (CAREER_OPS_ROOT wins over CAREER_OPS_DATA_DIR).
+DATA_ROOT="${CAREER_OPS_ROOT:-${CAREER_OPS_DATA_DIR:-.}}"
+CHECKPOINT="$DATA_ROOT/data/cache/ats-full-checkpoint.json"
+
+# Keep the machine awake while the sweep runs.
+case "$(uname)" in
+  Darwin) AWAKE="caffeinate -i" ;;
+  *)      AWAKE="systemd-inhibit --what=sleep --why=career-ops-ats-sweep" ;;
+esac
+
+if [ -f "$CHECKPOINT" ]; then
+  $AWAKE $SWEEP --resume
+  rc=$?
+  # Exit 1 is either a refused --resume (flags or filters changed) or a fatal
+  # error. Do not start over from board 0: that overwrites the checkpoint. Stop
+  # and report; fix the cause, or delete the checkpoint to accept a fresh sweep.
+  if [ "$rc" -eq 1 ]; then
+    echo "scan-ats-full --resume exited 1; checkpoint kept at $CHECKPOINT" >&2
+  fi
+  # Any other code, including a signal from a sleep or a kill (above 128),
+  # keeps the checkpoint for the next attempt.
+  exit "$rc"
+fi
+exec $AWAKE $SWEEP
+```
+
+`caffeinate -i` stops idle sleep on macOS while the command runs, and
+`systemd-inhibit --what=sleep` does the same on Linux. Neither stops a closed lid
+from sleeping a laptop on battery, so leave the lid open or run this on power.
+
+Two limits to know about. The checkpoint is written every 500 boards, so a kill
+costs up to 499 boards of progress, not the whole run. And a wrapper that stops on
+exit 1 needs you to look at it: if the checkpoint cannot be resumed, delete it
+and the next run starts from board 0, and that progress is lost.
 
 ---
 

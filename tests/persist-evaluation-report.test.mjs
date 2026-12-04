@@ -4,7 +4,7 @@ import { test } from "node:test";
 import * as fs from "node:fs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, existsSync, mkdirSync, mkdtempSync, linkSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -36,12 +36,24 @@ function payload(overrides = {}) {
   };
 }
 
-function tsvWriteFails(real = fs) {
+function tsvWriteFails(real = { mkdirSync, mkdtempSync, linkSync, rmSync, openSync, closeSync, fstatSync, lstatSync, unlinkSync, writeFileSync }) {
   return {
-    ...real,
-    openSync(file, flags, mode) {
-      if (String(file).endsWith('.tsv')) throw new Error('tracker additions dir is not writable');
-      return real.openSync(file, flags, mode);
+    mkdirSync: real.mkdirSync,
+    mkdtempSync: real.mkdtempSync,
+    linkSync: real.linkSync,
+    rmSync: real.rmSync,
+    closeSync: real.closeSync,
+    fstatSync: real.fstatSync,
+    lstatSync: real.lstatSync,
+    unlinkSync: real.unlinkSync,
+    writeFileSync: real.writeFileSync,
+    openSync(file, flags) {
+      if (String(file).endsWith(".tsv")) {
+        const err = new Error("tracker additions dir is not writable");
+        err.code = "EACCES";
+        throw err;
+      }
+      return real.openSync(file, flags);
     },
   };
 }
@@ -145,7 +157,7 @@ test("a failed addition write removes only the new report", () => {
   }
 });
 
-test("an existing report collision is refused and the original bytes remain", () => {
+test("a conflicting report save leaves its existing contents intact", () => {
   const root = mkdtempSync(join(tmpdir(), "co-persist-report-"));
   const reportPath = join(root, "reports", ROW.reportFile);
   try {
@@ -161,24 +173,37 @@ test("an existing report collision is refused and the original bytes remain", ()
 });
 
 test("cleanup ignores ENOENT when the new report is already gone", () => {
-  const result = writeEvaluationArtifacts("/tmp/co-persist-enoent", payload(), {
-    mkdirSync() {},
-    existsSync() { return false; },
-    openSync(file) {
-      if (String(file).endsWith('.tsv')) throw new Error('tracker additions dir is not writable');
-      return 1;
-    },
-    closeSync() {},
-    writeFileSync() {},
-    unlinkSync() {
-      const err = new Error("gone");
-      err.code = "ENOENT";
-      throw err;
-    },
-  });
-  assert.equal(result.ok, false);
-  assert.match(result.error, /not writable/);
-  assert.doesNotMatch(result.error, /gone/);
+  const root = mkdtempSync(join(tmpdir(), "co-persist-enoent-"));
+  try {
+    const result = writeEvaluationArtifacts(root, payload(), {
+      mkdirSync() {},
+      mkdtempSync() { return "fixture-staging"; },
+      linkSync() {},
+      rmSync() {},
+      openSync(file) {
+        if (String(file).endsWith(".tsv")) {
+          const err = new Error("tracker additions dir is not writable");
+          err.code = "EACCES";
+          throw err;
+        }
+        return 1;
+      },
+      closeSync() {},
+      fstatSync() { return { dev: 1, ino: 1, birthtimeMs: 1 }; },
+      lstatSync() { throw Object.assign(new Error("gone"), { code: "ENOENT" }); },
+      writeFileSync() {},
+      unlinkSync() {
+        const err = new Error("gone");
+        err.code = "ENOENT";
+        throw err;
+      },
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /not writable/);
+    assert.doesNotMatch(result.error, /gone/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 
