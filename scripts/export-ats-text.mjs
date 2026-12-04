@@ -9,7 +9,7 @@ import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { loadYaml } from '../lib/yaml-document.mjs';
-import { parseCompanyHeading, unwrapPandocLine } from '../lib/cv-markdown.mjs';
+import { parseCompanyHeading, unescapeMarkdownPunctuation, unwrapPandocLine } from '../lib/cv-markdown.mjs';
 import { isMainModule } from '../lib/is-main-module.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from '../path-resolver.mjs';
 import { validateFlags } from '../lib/cli-flags.mjs';
@@ -138,7 +138,7 @@ export function parseCvMarkdown(markdown) {
           const companyTitle = unwrapPandocLine(h3Curr.title);
           const heading = parseCompanyHeading(`### ${companyTitle}`);
           const entry = {
-            company: heading?.company ?? boldValue(companyTitle) ?? companyTitle,
+            company: heading?.company ?? unescapeMarkdownPunctuation(boldValue(companyTitle) ?? companyTitle),
             location: heading ? heading.location : '',
             role: '',
             duration: '',
@@ -147,12 +147,12 @@ export function parseCvMarkdown(markdown) {
 
           const lines = h3Body.split('\n').map(l => l.trim()).filter(Boolean);
           for (const l of lines) {
-            const line = unwrapPandocLine(l);
+            const line = unwrapPandocLine(l).trimEnd();
             const bold = boldValue(line);
             if (bold ? CV_DATE_ONLY.test(bold) : CV_DATE_LINE.test(line)) {
               entry.duration ||= bold ?? line;
             } else if (bold && !entry.role) {
-              entry.role = bold;
+              entry.role = unescapeMarkdownPunctuation(bold);
             } else if (l.startsWith('- ') || l.startsWith('* ') || l.startsWith('• ')) {
               entry.bullets.push(l.replace(/^[-*•]\s+/, '').trim());
             }

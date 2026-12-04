@@ -48,3 +48,36 @@ test('literal underscores and a year-leading subheading survive date detection',
     duration: 'Jan 2024 - Present', bullets: [],
   }]);
 });
+
+test('hard breaks with a preceding space preserve the role and dates', () => {
+  const cv = parseCvMarkdown([
+    '## Experience',
+    '### Acme',
+    '**Senior Engineer** \\',
+    '**2020 - 2024** \\',
+    '- Built tools.',
+  ].join('\n'));
+  assert.equal(formatAtsText(cv, { section: 'experience' }),
+    '--- EXPERIENCE ---\nSenior Engineer at Acme (2020 - 2024)\n- Built tools.');
+});
+
+test('Pandoc escapes in bold titles export as literal punctuation', () => {
+  const cv = parseCvMarkdown([
+    '## Experience',
+    '### Acme',
+    '**Engineer (Node.js \\_\\_dirname)**',
+  ].join('\n'));
+  assert.equal(cv.experience[0].role, 'Engineer (Node.js __dirname)');
+});
+
+test('company headings keep literal underscores with or without a location', () => {
+  for (const [heading, expected] of [
+    ['acme__labs — Remote', 'acme__labs, Remote'],
+    ['__acme__labs__ --- Remote', 'acme__labs, Remote'],
+    ['**acme\\_\\_labs**', 'acme__labs'],
+  ]) {
+    const cv = parseCvMarkdown(`## Experience\n### ${heading}\n**Engineer**`);
+    assert.equal(formatAtsText(cv, { section: 'experience' }),
+      `--- EXPERIENCE ---\nEngineer at ${expected}`);
+  }
+});
