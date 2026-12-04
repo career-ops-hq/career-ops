@@ -30,3 +30,8 @@ test('N/A, a dash and an empty cell are "No score", not a score', () => {
   assert.deepEqual(scoreCell('4.1/5'), { scored: true, text: '4.1/5' });
   assert.deepEqual(scoreCell(' B+ '), { scored: true, text: 'B+' });
 });
+
+test('the All tab says it hides closed postings until the toggle is used', () => {
+  assert.match(tabMeaning('ALL'), /except closed, skipped, or discarded/);
+  assert.match(tabMeaning('ALL'), /Show/);
+});

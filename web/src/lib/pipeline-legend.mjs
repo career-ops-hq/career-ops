@@ -8,7 +8,7 @@ import { scoreLegend } from "./score-claims.mjs";
  */
 export const TAB_MEANING = Object.freeze({
   INBOX: "Roles the scans found that have no score yet. Score them, save them, or skip them.",
-  ALL: "Every role in the tracker, whatever its status.",
+  ALL: "Every role in the tracker, whatever its status, except closed, skipped, or discarded postings. The Show button adds those back.",
   EVALUATED: "Scored, with a report. Waiting for your decision: apply or discard.",
   SPECULATIVE: "A pitch you sent for a role that has no posting.",
   APPLIED: "You sent the application.",
