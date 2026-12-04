@@ -18,17 +18,18 @@ for (const [modelName, contextWindow] of cases) {
   if (override.budgetReport.budget === 16000 - DEFAULT_SAFETY_MARGIN) pass(modelName + ' honors an explicit budget');
   else fail(modelName + ' ignored an explicit budget');
 }
-// M4 shares its 1M window between input and the configured output cap.
-for (const outputCap of [4096, 32768, 262144]) {
-  const inputLimit = 1000000 - outputCap;
+// Reserve the output cap and evaluator framing, then allow for the section estimator's 12% error.
+for (const [outputCap, inputLimit] of [[4096, 869186], [32768, 843955], [262144, 642104]]) {
   const input = 'x'.repeat(inputLimit * 4);
-  const opts = { modelName: 'MiniMax-M4', safetyMargin: outputCap };
+  const opts = { modelName: 'MiniMax-M4', outputTokens: outputCap };
   const atLimit = buildBudgetedPrompt({ ...opts, jdText: input });
   const aboveLimit = buildBudgetedPrompt({ ...opts, jdText: input + 'xxxx' });
-  if (!atLimit.budgetReport.overBudget && aboveLimit.budgetReport.overBudget) {
-    pass(`M4 input budget reserves ${outputCap} output tokens at the boundary`);
+  const withOptionalSection = buildBudgetedPrompt({ ...opts, jdText: input, sharedContent: '## Voice DNA\nOptional writing guidance.' });
+  if (!atLimit.budgetReport.overBudget && aboveLimit.budgetReport.overBudget
+      && withOptionalSection.budgetReport.removed.includes('Voice DNA') && !withOptionalSection.budgetReport.overBudget) {
+    pass(`M4 leaves framing and estimation headroom with an output cap of ${outputCap}`);
   } else {
-    fail(`M4 input budget did not reserve ${outputCap} output tokens`);
+    fail(`M4 input budget boundary was incorrect for output cap ${outputCap}`);
   }
 }
 for (const modelName of [undefined, 'unknown-model', 'constructor']) {

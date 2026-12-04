@@ -328,7 +328,7 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
   jdInContext: false, // The user message carries the JD; still budget it once.
   noCompress,
   modelName,
-  safetyMargin: modelName === 'MiniMax-M4' ? maxTokens : undefined,
+  outputTokens: modelName === 'MiniMax-M4' ? maxTokens : undefined,
 });
 
 // Log token budget info

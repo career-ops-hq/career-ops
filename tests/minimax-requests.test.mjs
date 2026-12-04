@@ -66,7 +66,7 @@ try {
       // Omission leaves Flash's adaptive thinking/default effort to the API;
       // never inject disabled thinking, none effort, or unsupported service tiers.
       if (['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3'].includes(model)) {
-        const inputBudget = model === 'MiniMax-M4' ? 1000000 - outputCap : 991808;
+        const inputBudget = model === 'MiniMax-M4' ? Math.floor((1000000 - outputCap - 8192) * 0.88) : 991808;
         assert.ok(result.stdout.includes(`within ${inputBudget} limit`));
         assert.equal(request.body.messages[0].content[0].type, 'text');
         assert.deepEqual(request.body.messages[0].content[0].cache_control, { type: 'ephemeral' });
