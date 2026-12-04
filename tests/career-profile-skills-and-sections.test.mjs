@@ -90,3 +90,8 @@ test('problem 4: bold markers inside a labelled skill value are removed', () => 
   const profile = importAll('## Skills\n\n- **Languages:** **Python**, Go\n- **Tools**: **Docker**, **Git**\n');
   assert.deepEqual(texts(profile.skills), ['Python', 'Go', 'Docker', 'Git']);
 });
+
+test('problem 4: a proficiency-labelled skill keeps its name', () => {
+  const profile = importAll('## Skills\n\n- **C++**: expert\n- **Go:** advanced, 3 years\n- **Tools**: Docker, Git\n');
+  assert.deepEqual(texts(profile.skills), ['C++ (expert)', 'Go (advanced, 3 years)', 'Docker', 'Git']);
+});
