@@ -28,6 +28,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectMjsFiles, isNestedCheckout, trackedFiles, SKIP_DIRS } from '../lib/mjs-files.mjs';
+import { hermeticGitEnv } from './helpers.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -52,13 +53,14 @@ function gitRepo(prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   // Global and system config are ignored: settings such as `merge.ff=only`
   // stop the conflict fixtures from ever reaching a conflict.
-  // GIT_CONFIG redirects `git config` writes to the file it names, so it is
-  // dropped rather than left to carry the fixture identity into a developer's file.
-  const { GIT_CONFIG: _inherited, ...inheritedEnv } = process.env;
+  const env = {
+    ...hermeticGitEnv(join(home, 'gitconfig')),
+    GIT_CONFIG_NOSYSTEM: '1', HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home,
+  };
   const git = (...args) => execFileSync('git', ['-C', dir, ...args], {
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...inheritedEnv, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home },
+    env,
   });
   git('init', '-q', '-b', 'trunk');
   git('config', 'user.email', 'fixture@example.invalid');
