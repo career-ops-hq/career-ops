@@ -100,3 +100,8 @@ test('problem 4: a category label over skills splits even when one is a level wo
   const profile = importAll('## Skills\n\n- **Languages:** BASIC, Python\n- **Tools:** Strong, Docker\n- **Languages**: Expert\n- **Go**: advanced, Python\n');
   assert.deepEqual(texts(profile.skills), ['BASIC', 'Python', 'Strong', 'Docker', 'Expert', 'advanced']);
 });
+
+test('problem 4: only a real duration or experience note is a level detail', () => {
+  const profile = importAll('## Skills\n\n- **Go**: advanced, 3D modeling\n- **Rust**: advanced, 5+ years\n- **Zig**: expert, 18 months\n');
+  assert.deepEqual(texts(profile.skills), ['advanced', '3D modeling', 'Rust (advanced, 5+ years)', 'Zig (expert, 18 months)']);
+});
