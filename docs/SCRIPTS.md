@@ -626,6 +626,7 @@ The script deliberately reports **facts, not verdicts** — output is always des
 node company-history.mjs                        # full JSON evidence cards to stdout
 node company-history.mjs --summary               # human-readable cards (hygiene nudge, then silent-first, window caveat printed once)
 node company-history.mjs --company "Acme"         # single-card lookup (unknown company returns the minimal no-history/no-scan-data shape)
+node company-history.mjs --input company.json     # same lookup, name read from {"company": "..."}; use it for a name taken from a posting, which never belongs on a command line
 node company-history.mjs --silence-window 21      # override the default silence window in days
 node company-history.mjs --include-stale          # include facts older than 365d in label computation
 node company-history.mjs --self-test
