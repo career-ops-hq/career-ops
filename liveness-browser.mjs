@@ -8,7 +8,7 @@
 import { classifyLiveness, jobIdToken, JOB_ID_PATTERN, reissuedPostingId } from './liveness-core.mjs';
 import { BROWSER_LIKE_USER_AGENT } from './user-agent.mjs';
 import { isIP } from 'node:net';
-import { isSinkholeAddress, isBlockedAddress } from './providers/_ip-guard.mjs';
+import { SINKHOLE_ADDRESSES, isBlockedAddress } from './providers/_ip-guard.mjs';
 import { isPrivateUseName } from './lib/egress-proxy.mjs';
 import { browserLaunchOptions, withWindowPosition } from './lib/browser-launch.mjs';
 
@@ -333,7 +333,7 @@ export async function validateUrlSecurity(urlString) {
   }
   if (blocked.length > 0) {
     const denied = new Error(`Access denied: Egress guard blocked private target IP ${blocked[0].ip}`);
-    if (blocked.every(({ hit }) => isSinkholeAddress(hit))) denied.livenessCode = 'dns_sinkhole';
+    if (blocked.every(({ hit }) => SINKHOLE_ADDRESSES.has(hit))) denied.livenessCode = 'dns_sinkhole';
     throw denied;
   }
 }
@@ -729,7 +729,15 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
           // the posting on its own origin, so its own address is the page its
           // links are judged against. A same-origin frame keeps the top
           // page's address, which a sandboxed frame cannot read itself.
-          const frameArgs = sameOrigin(frame.url() || '', finalUrl) ? walkArgs : { ...walkArgs, pageUrl: frame.url() };
+          // Its links are matched against the id that admitted it: the
+          // requested id, or the landed one, which differ after a redirect
+          // that reissued the posting's id.
+          let frameArgs = walkArgs;
+          if (!sameOrigin(frame.url() || '', finalUrl)) {
+            const frameId = [requested.postingId, anotherPosting ? null : landed.postingId]
+              .find((id) => framesPosting(frame.url(), id)) ?? null;
+            frameArgs = { ...walkArgs, postingId: frameId, postingSegment: null, pageUrl: frame.url() };
+          }
           applyControls = applyControls.concat(await frame.evaluate(extractApplyControls, frameArgs));
         } catch {
           // detached or cross-origin mid-read; the rest of the reading still stands

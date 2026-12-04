@@ -144,6 +144,22 @@ try {
       fail(`reissued-id redirect with header Apply link: ${JSON.stringify(reissued)}`);
     }
 
+    // After a reissued-id redirect, an embedded frame that names the
+    // requested id keeps its own Apply link in its header.
+    const movedFrom = `https://careers.example.com/careers/${ID}`;
+    const movedTo = 'https://careers.example.com/careers/10070/engineer';
+    const movedFrame = `https://jobs.ashbyhq.com/acme/${ID}`;
+    const moved = await check(movedFrom, {
+      [movedFrom]: html(`<script>location.replace(${JSON.stringify(movedTo)})</script>`),
+      [movedTo]: html(`<main>${POSTING}<iframe src="${movedFrame}" width="600" height="300"></iframe></main>`),
+      [movedFrame]: html(`<header><a href="/acme/${ID}/application">Apply for this job</a></header><p>Role</p>`),
+    });
+    if (moved.result === 'active' && moved.code === 'apply_control_visible') {
+      pass("after a reissued-id redirect, an admitted frame's own header Apply link still counts");
+    } else {
+      fail(`reissued-id redirect with an admitted frame: ${JSON.stringify(moved)}`);
+    }
+
     // A button eight shadow roots deep, the Salesforce Experience Cloud shape.
     const shadowUrl = 'https://careers.example.com/s/?recordId=a00000000000001';
     const NESTED = `<script>
