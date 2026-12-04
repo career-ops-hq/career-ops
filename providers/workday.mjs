@@ -11,7 +11,7 @@
 // "Posted 5 Days Ago", "Posted 30+ Days Ago"); postedAt is derived from it
 // and omitted for the unbounded "30+ Days Ago" form.
 
-import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isRetryableError, sleep } from './_http.mjs';
 
 // Why one paginated pass (the unfaceted root crawl, or one facet-split slice)
 // stopped. COMPLETE covers both "ran out of pages" and "hit the offset
@@ -172,7 +172,12 @@ function wdFetchJson(ctx, url, opts, policy = RETRY_POLICY) {
       throw err;
     }
     try {
-      const out = await fetchJsonWithRetry(ctx, url, opts, { ...policy, retryBudget: state });
+      // Re-checked before every attempt: a retry waiting out its backoff must not
+      // send once another tenant has opened the breaker.
+      const guarded = Object.create(ctx);
+      guarded.fetchJson = (u, o) => (breaker.open ? Promise.reject(breakerError()) : ctx.fetchJson(u, o));
+      const isRetryable = (e) => !e?.workdayBreakerOpen && isRetryableError(e);
+      const out = await fetchJsonWithRetry(guarded, url, opts, { isRetryable, ...policy, retryBudget: state });
       breaker.hosts.clear();
       return out;
     } catch (err) {

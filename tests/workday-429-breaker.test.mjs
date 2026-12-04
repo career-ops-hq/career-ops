@@ -104,3 +104,23 @@ test('Retry-After and the first 200 body bytes are logged once per host', async 
   assert.ok(lines[0].includes('A'.repeat(150) + 'B'.repeat(50)));
   assert.ok(!lines[0].includes('B'.repeat(51)));
 });
+
+test('a retry in backoff does not send once the breaker has opened', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let slowCalls = 0;
+  const slow = {
+    titleFilterPositive: ['AML'],
+    sleep: async () => { await gate; },
+    fetchJson: async () => { slowCalls++; throw make429({ retryAfter: '1' }); },
+  };
+  const pending = scan(slow, 'slow');
+  await new Promise((r) => setTimeout(r, 20));
+  const { ctx } = makeCtx(() => { throw make429(); });
+  for (const h of ['b1', 'b2', 'b3']) await scan(ctx, h);
+  assert.equal(workdayBreakerOpen(), true);
+  const before = slowCalls;
+  release();
+  await pending;
+  assert.equal(slowCalls, before);
+});
