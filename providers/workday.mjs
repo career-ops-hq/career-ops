@@ -1395,6 +1395,9 @@ export default {
           // never an empty location, which reads as "location unknown"
           // downstream and would be a worse lie than the count.
           failed++;
+          // The tenant is skipped or the breaker is open: every later detail
+          // request would reject at once while still paying the pacing sleep.
+          if (workdayBreakerOpen() || tenantRetryState.get(workdayBudgetKey(`${ep.cxsBase}${externalPath}`))?.skipped) break;
           continue;
         }
         const places = locationsFromDetail(detail);

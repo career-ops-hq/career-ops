@@ -124,3 +124,25 @@ test('a retry in backoff does not send once the breaker has opened', async () =>
   await pending;
   assert.equal(slowCalls, before);
 });
+
+test('detail enrichment stops once the tenant is skipped for the run', async () => {
+  const sleeps = [];
+  const ctx = {
+    titleFilterPositive: ['AML'],
+    sleep: async (ms) => { sleeps.push(ms); },
+    fetchJson: async (url, opts) => {
+      if (opts?.method === 'POST') {
+        return {
+          total: 6,
+          jobPostings: Array.from({ length: 6 }, (_, i) => ({
+            title: `AML Analyst ${i}`, externalPath: `/job/Multi/AML-Analyst_R${i}`, locationsText: '2 Locations',
+          })),
+        };
+      }
+      throw make429({ retryAfter: '120' });
+    },
+  };
+  await scan(ctx, 'detail');
+  assert.ok(logs.some((l) => l.includes('skipped for the rest of this run')));
+  assert.equal(sleeps.filter((ms) => ms === 250).length, 1);
+});
