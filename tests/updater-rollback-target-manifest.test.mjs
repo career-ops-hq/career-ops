@@ -31,7 +31,9 @@ import {
   pruneStaleTargetRefs,
   targetRefForBackup,
 } from '../update-system.mjs';
-import { fail, makeUpdaterRepo, pass, rmSync } from './helpers.mjs';
+import { fail, makeUpdaterRepo, pass, rmSync, sealProcessGitEnv } from './helpers.mjs';
+
+sealProcessGitEnv();
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const updaterSource = readFileSync(join(ROOT, 'update-system.mjs'), 'utf8');
