@@ -1,8 +1,8 @@
 // tests/run-end-description.test.mjs — a child killed by run()'s timeout must
 // read as killed, not as an ordinary failure (#8375).
 //
-// `node --test` handles SIGTERM and exits 1, so when run()'s timeout fires on it
-// the record is status 1, signal null, code 'ETIMEDOUT'. The web-unit batch in
+// `node --test` handles SIGTERM and exits 1, so on POSIX when run()'s timeout
+// fires on it the record is status 1, signal null, code 'ETIMEDOUT'. The web-unit batch in
 // test-all.mjs decided "killed" from the signal alone and so reported a timeout
 // as `failed` with nothing to say the budget had run out, which gets debugged as
 // an assertion failure. describeRunEnd() reads the code too, the way the
@@ -41,10 +41,12 @@ try {
     writeFileSync(slow, "import { test } from 'node:test';\ntest('sleeps', async () => { await new Promise((r) => setTimeout(r, 5000)); });\n");
     const out = run(NODE, ['--test', slow], { timeout: 1000 });
     const f = lastRunFailure();
-    if (out === null && f && f.status === 1 && f.signal === null && f.code === 'ETIMEDOUT') {
-      pass('a timed-out node --test child is recorded as status 1, no signal, code ETIMEDOUT');
+    // Only the code is portable here: POSIX gives status 1 / no signal, Windows
+    // gives status null / SIGTERM. The pure cases above cover both records.
+    if (out === null && f && f.code === 'ETIMEDOUT') {
+      pass('a timed-out node --test child is recorded with code ETIMEDOUT');
     } else {
-      fail(`timed-out child record was not status 1 / signal null / ETIMEDOUT: ${JSON.stringify(f && { status: f.status, signal: f.signal, code: f.code })}`);
+      fail(`timed-out child record did not carry ETIMEDOUT: ${JSON.stringify(f && { status: f.status, signal: f.signal, code: f.code })}`);
     }
     const said = describeRunEnd(f, 1000);
     if (said === 'killed after 1s') pass('the timed-out child reads "killed after 1s"');
