@@ -28,6 +28,7 @@ import {
   nextFutureRun,
   recordCompletion,
   runnerResourcePath,
+  writeJobPortals,
   SCAN_TIMEOUT_MS,
 } from "../../scripts/scheduled-jobs-runner.mjs";
 import { assertScheduledJobBody } from "../../src/lib/scheduled-job-input.mjs";
@@ -1000,5 +1001,40 @@ test("a resolver outage is an incomplete sweep, and a missed checkpoint does not
     assert.equal(unsaved.message, "Resolver stopped the sweep. 2 matching roles were not saved.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+test("writeJobPortals writes the job's filters into data/tmp", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-overlay-"));
+  try {
+    fs.writeFileSync(path.join(root, "portals.yml"), "title_filter:\n  positive: [engineer]\n");
+    const file = writeJobPortals(root, {
+      id: "11111111-2222-4333-8444-555555555555",
+      filters: { positive: ["backend"], block: ["on-site"] },
+    });
+
+    assert.equal(path.dirname(file), path.join(root, "data", "tmp"));
+    const written = yaml.load(fs.readFileSync(file, "utf8"));
+    assert.deepEqual(written.title_filter.positive, ["backend"]);
+    assert.deepEqual(written.location_filter.block, ["on-site"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("writeJobPortals keeps the overlay owner-only", { skip: process.platform === "win32" }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-overlay-"));
+  try {
+    fs.writeFileSync(path.join(root, "portals.yml"), "title_filter:\n  positive: [engineer]\n");
+    const file = writeJobPortals(root, {
+      id: "11111111-2222-4333-8444-555555555555",
+      filters: { positive: ["backend"] },
+    });
+
+    // The overlay carries the job's own filters, so it is written owner-only
+    // while it sits in data/tmp; Windows has no POSIX mode to assert.
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
