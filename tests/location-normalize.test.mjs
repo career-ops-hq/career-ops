@@ -68,6 +68,10 @@ test('a trailing remote marker is the work mode, and the place is still read', (
   assert.deepEqual(normalizeLocation('United States (Remote)'), { location: 'Remote (US)', workMode: 'remote', metro: '' });
   assert.equal(normalizeLocation('Round Rock, TX (Remote); Dallas, TX (Hybrid)').workMode, 'hybrid');
   assert.deepEqual(normalizeLocation('Austin or Remote'), { location: 'Austin or Remote', workMode: '', metro: '' });
+  for (const raw of ['(Remote)', '(Work from home)']) {
+    assert.deepEqual(normalizeLocation(raw), { location: '', workMode: 'remote', metro: '' }, raw);
+  }
+  assert.deepEqual(normalizeLocation('Austin, TX; (Remote)'), { location: 'Austin, TX', workMode: 'remote', metro: 'Austin, TX' });
 });
 
 test('a suburb has the metro of its area, across a state line too', () => {
