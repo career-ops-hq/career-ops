@@ -147,11 +147,14 @@ test('library calls resolve a relative source path against the data root, the CL
     assert.equal(lib.verdict, 'pass', `a relative source was looked up in the working directory:\n${JSON.stringify(lib).slice(0, 400)}`);
 
     writeFileSync(join(f.decoyCwd, 'cv.md'), CV);
+    // The data-root copy supports a different count, so a CLI that ignored its cwd would flag 12 engineers.
+    writeFileSync(join(f.dataRoot, 'cv.md'), '# CV\n\n- Led a team of 7 engineers.\n');
     const r = spawnSync(process.execPath, [join(ROOT, 'verify-cv-facts.mjs'), join(f.dataRoot, 'generated.md'), '--source', 'cv.md', '--config', '/nonexistent'], {
       cwd: f.decoyCwd, encoding: 'utf-8', timeout: 60_000,
       env: { ...process.env, CAREER_OPS_ROOT: f.dataRoot, CAREER_OPS_DATA_DIR: '' },
     });
-    assert.match(`${r.stdout}${r.stderr}`, /passed/i, 'the CLI no longer reads --source relative to its working directory');
+    assert.equal(r.status, 0, `the CLI no longer reads --source relative to its working directory:\n${r.stdout}${r.stderr}`);
+    assert.match(`${r.stdout}${r.stderr}`, /passed/i);
   } finally {
     process.chdir(prevCwd);
     if (prevRoot === undefined) delete process.env.CAREER_OPS_ROOT; else process.env.CAREER_OPS_ROOT = prevRoot;
