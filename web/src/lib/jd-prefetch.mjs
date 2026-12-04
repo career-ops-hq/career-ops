@@ -49,7 +49,8 @@ function nativePrefetch(packet) {
   }
   if (typeof jd.title !== "string" || jd.title.length > 1000 || typeof jd.text !== "string") return null;
   const text = jd.text.trim();
-  if (text.length >= NATIVE_TEXT_CAP) return { text: "[Job description truncated here: native ATS read reached the text limit.]", closedEvidence: null };
+  // The reader appends an ellipsis beyond the cap only when it cuts text.
+  if (jd.text.length > NATIVE_TEXT_CAP) return { text: "[Job description truncated here: native ATS read reached the text limit.]", closedEvidence: null };
   return text.length >= MIN_PREFETCH_JD_CHARS
     ? { text: [jd.title.trim(), text].filter(Boolean).join("\n\n"), closedEvidence: null }
     : null;

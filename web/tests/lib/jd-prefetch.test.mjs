@@ -114,6 +114,17 @@ test("a native miss falls back to guarded page-only reading, preserving closure"
   assert.deepEqual(result, { text: null, closedEvidence: "HTTP 410" });
 });
 
+test("a complete native JD exactly at the text cap remains usable", async () => {
+  const jd = "x".repeat(20_000);
+  const calls = [];
+  const result = await prefetchJd(ATS_URL, async script => {
+    calls.push(script);
+    return { code: 0, stdout: nativePacket({ url: ATS_URL, title: "Fictional engineer", text: jd }) };
+  });
+  assert.deepEqual(calls, ["read-known-jd"]);
+  assert.deepEqual(result, { text: "Fictional engineer\n\n" + jd, closedEvidence: null });
+});
+
 test("a capped native JD stops the route instead of falling back or scoring partial text", async () => {
   const calls = [];
   const result = await prefetchJd(ATS_URL, async script => {
