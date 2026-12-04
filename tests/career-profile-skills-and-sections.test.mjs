@@ -85,3 +85,8 @@ test('problem 3: Employment History and Work History open the experience section
     assert.deepEqual(labels(profile.experiences), ['Acme -- Remote'], heading);
   }
 });
+
+test('problem 4: bold markers inside a labelled skill value are removed', () => {
+  const profile = importAll('## Skills\n\n- **Languages:** **Python**, Go\n- **Tools**: **Docker**, **Git**\n');
+  assert.deepEqual(texts(profile.skills), ['Python', 'Go', 'Docker', 'Git']);
+});
