@@ -25,3 +25,13 @@ for (const [posting, target] of [
     assert.equal(score(posting, [target]), 3);
   });
 }
+
+for (const posting of [
+  'Manager, Site Reliability Engineer (Remote)',
+  'Director, Site Reliability Engineer (Remote)',
+  'Head of Site Reliability Engineer (Remote)',
+]) {
+  test('a leadership title around the explicit SRE Engineer phrase is not the engineer role: ' + posting, () => {
+    assert.equal(score(posting, ['Site Reliability Engineer']), 3);
+  });
+}
