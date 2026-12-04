@@ -37,6 +37,7 @@ import { pipelineFindRolesHref } from "@/lib/scan-on-load.mjs";
 import { useT } from "@/components/i18n-provider";
 import { translateStatus } from "@/lib/i18n";
 import { rich } from "@/lib/i18n/rich";
+import { emptyStageTabs, scoreCell, scoreLegendSentence, tabMeaning, NO_SCORE_KEY, NO_SCORE_TITLE } from "@/lib/pipeline-legend.mjs";
 
 type Tab = (typeof PIPELINE_TABS)[number];
 type SavedView = NonNullable<ReturnType<typeof normalizeView>>;
@@ -117,6 +118,7 @@ export function PipelineView({
   const appliedAskYesRef = useRef<HTMLButtonElement>(null);
   const appliedAskScope = useRef<{ selection: string; cursor: number; cursorKey: string } | null>(null);
   const [cursorAnchor, setCursorAnchor] = useState({ key: "", index: -1 });
+  const [showEmptyTabs, setShowEmptyTabs] = useState(false);
   const [views, setViews] = useState<SavedView[]>([]);
   const [naming, setNaming] = useState(false);
   const [draftName, setDraftName] = useState("");
@@ -404,6 +406,12 @@ export function PipelineView({
     () => pipelineTabCounts(visibleApplications.filter((r) => isHiddenRow(r, hiddenRows))),
     [visibleApplications, hiddenRows],
   );
+  const tabCountOf = useMemo(() => {
+    const counts: Record<string, number> = { INBOX: inboxCount, ALL: listedRows(visibleApplications, hiddenRows, "ALL", showHidden).length };
+    for (const [t, n] of tabCounts) counts[t] = showHidden || !tabHidesRows(t) ? n : n - (hiddenCounts.get(t) ?? 0);
+    return counts;
+  }, [inboxCount, visibleApplications, tabCounts, hiddenCounts, hiddenRows, showHidden]);
+  const emptyTabs = useMemo(() => emptyStageTabs(tabCountOf, visibleTab), [tabCountOf, visibleTab]);
   const needle = query.toLowerCase();
   const matchesFilters = useCallback(
     (r: Application) => {
@@ -880,12 +888,14 @@ export function PipelineView({
                   ? (tabCounts.get(tabKey) ?? 0)
                   : (tabCounts.get(tabKey) ?? 0) - (hiddenCounts.get(tabKey) ?? 0);
           if (tabKey === "OTHER" && count === 0 && visibleTab !== "OTHER") return null;
+          if (!showEmptyTabs && emptyTabs.includes(tabKey)) return null;
           return (
             <button
               key={tabKey}
               type="button"
               ref={tab === tabKey ? activeTab : undefined}
               aria-pressed={visibleTab === tabKey}
+              title={tabMeaning(tabKey)}
               onClick={() => setParams({ tab: tabKey === "INBOX" ? null : tabKey })}
               className={cn(
                 // gap-1, not a whitespace text node: flex containers drop
@@ -893,13 +903,25 @@ export function PipelineView({
                 "-mb-px inline-flex shrink-0 items-center justify-center gap-1 border-b-2 px-3 py-2 text-xs font-medium transition-colors max-sm:min-h-[44px]",
                 visibleTab === tabKey
                   ? "border-brand text-foreground"
-                  : "border-transparent text-muted hover:text-foreground",
+                  : count === 0
+                    ? "border-transparent text-faint hover:text-foreground"
+                    : "border-transparent text-muted hover:text-foreground",
               )}
             >
               {tabKey} <span className="text-faint tabular-nums">{count}</span>
             </button>
           );
         })}
+        {emptyTabs.length > 0 && (
+          <button
+            type="button"
+            aria-expanded={showEmptyTabs}
+            onClick={() => setShowEmptyTabs((open) => !open)}
+            className="-mb-px inline-flex shrink-0 items-center border-b-2 border-transparent px-3 py-2 text-xs text-faint transition-colors hover:text-foreground max-sm:min-h-[44px]"
+          >
+            {showEmptyTabs ? "Hide empty stages" : `+ ${emptyTabs.length} empty ${emptyTabs.length === 1 ? "stage" : "stages"}`}
+          </button>
+        )}
       </div>
 
       {tab !== "INBOX" && hiddenOnTab > 0 && (
@@ -912,6 +934,31 @@ export function PipelineView({
           {`${showHidden ? "Hide" : "Show"} ${hiddenOnTab} ${tab === "ALL" ? "closed, skipped, or discarded" : "closed"} ${hiddenOnTab === 1 ? "posting" : "postings"}`}
         </button>
       )}
+
+      {/* What the open tab means, in the reader's words, with the full key one tap away. */}
+      <details className="group mt-2 text-[13px] text-muted">
+        <summary className="flex cursor-pointer list-none items-baseline gap-2 py-1 max-sm:min-h-[44px] max-sm:items-center">
+          <span className="min-w-0 flex-1">
+            <span className="font-medium text-foreground">{visibleTab}:</span> {tabMeaning(visibleTab)}
+          </span>
+          <span className="shrink-0 text-xs text-brand-text group-open:hidden">What do these mean?</span>
+          <span className="hidden shrink-0 text-xs text-brand-text group-open:inline">Hide key</span>
+        </summary>
+        <div className="mb-2 mt-1 rounded-xl border border-border bg-surface/50 px-4 py-3">
+          <p>
+            <span className="font-medium text-foreground">Score</span> is the fit out of 5 from the evaluation report: {scoreLegendSentence()}.{" "}
+            <span className="font-medium text-foreground">No score</span> {NO_SCORE_KEY}
+          </p>
+          <dl className="mt-2 grid gap-x-6 gap-y-1 sm:grid-cols-2">
+            {PIPELINE_TABS.filter((t) => t !== "OTHER" || (tabCountOf.OTHER ?? 0) > 0).map((t) => (
+              <div key={t} className="flex gap-2">
+                <dt className="w-24 shrink-0 text-xs font-medium uppercase tracking-wide text-foreground">{t}</dt>
+                <dd className="min-w-0">{tabMeaning(t)}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </details>
 
       <p role="status" className="sr-only">{announcement}</p>
 
@@ -1234,7 +1281,13 @@ const TrackerRow = memo(function TrackerRow({
         </div>
       </td>
       <td className="px-4 py-3">
-        <Badge tone={scoreTone(r.score)}>{r.score || "—"}</Badge>
+        {scoreCell(r.score).scored ? (
+          <Badge tone={scoreTone(r.score)}>{r.score}</Badge>
+        ) : (
+          <span title={NO_SCORE_TITLE} className="inline-block whitespace-nowrap rounded-md border border-dashed border-border px-1.5 py-0.5 text-xs text-muted">
+            No score
+          </span>
+        )}
       </td>
       <td className="whitespace-nowrap px-4 py-3 text-muted">
         <StatusSelect
