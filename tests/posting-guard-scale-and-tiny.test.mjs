@@ -87,6 +87,35 @@ test('a bare grouped operand is not a valid override', () => {
   assert.ok(!clean.includes('Apply today'), 'scale((1),1) wrongly replaced scale(0)');
 });
 
+test('an unknown unit in a calculation is not a valid override', () => {
+  const { clean } = guard('<div style="transform:scale(0);transform:scale(calc(1foo))">Apply today</div>', 'html');
+  assert.ok(!clean.includes('Apply today'), 'scale(calc(1foo)) wrongly replaced scale(0)');
+});
+
+test('a calculation unit that does not fit the argument is not a valid override', () => {
+  const { clean } = guard('<div style="transform:scale(0);transform:scale(calc(1deg))">Apply today</div>', 'html');
+  assert.ok(!clean.includes('Apply today'), 'scale(calc(1deg)) wrongly replaced scale(0)');
+});
+
+test('operators without surrounding whitespace are not a valid override', () => {
+  const { clean } = guard('<div style="transform:scale(0);transform:scale(calc(1+2))">Apply today</div>', 'html');
+  assert.ok(!clean.includes('Apply today'), 'scale(calc(1+2)) wrongly replaced scale(0)');
+});
+
+test('a product or quotient of two lengths is not a valid override', () => {
+  for (const expr of ['calc(2px * 3px)', 'calc(2px / 1px)']) {
+    const { clean } = guard('<div style="transform:scale(0);transform:scale(' + expr + ')">Apply today</div>', 'html');
+    assert.ok(!clean.includes('Apply today'), 'scale(' + expr + ') wrongly replaced scale(0)');
+  }
+});
+
+test('a typed calculation stays a valid override', () => {
+  for (const expr of ['calc(50% * 2)', 'calc(1 + 2)']) {
+    const { clean } = guard('<div style="transform:scale(0);transform:scale(' + expr + ',1)">Apply today</div>', 'html');
+    assert.ok(clean.includes('Apply today'), 'scale(' + expr + ',1) wrongly rejected');
+  }
+});
+
 test('an entity-encoded custom property reference keeps its case', () => {
   const hidden = guard('<div style="--A:scale(0);--a:scale(1);transform:var(--&#65;)">Apply today</div>', 'html');
   assert.ok(!hidden.clean.includes('Apply today'), 'var(--&#65;) did not resolve to --A');
