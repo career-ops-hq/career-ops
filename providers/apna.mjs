@@ -84,23 +84,25 @@ function listingUrl(page) {
  * @param {string} span
  */
 function workplaceFromSpan(span) {
-  const s = span.toLowerCase();
-  if (s.includes('home')) return 'remote';
-  if (s.includes('hybrid')) return 'hybrid';
-  if (s.includes('office')) return 'onsite';
+  const s = span.toLowerCase().trim();
+  if (s === 'work from home') return 'remote';
+  if (s === 'work from office') return 'onsite';
+  if (s === 'hybrid') return 'hybrid';
   return undefined;
 }
 
 /** Map the card's employment-type span to the normalized employment type.
+ * Matches only a standalone type span, never a broader string — a company
+ * named "Contract Staffing Ltd" must not turn a full-time job into a contract.
  * @param {string} span
  */
 function employmentFromSpan(span) {
-  const s = span.toLowerCase();
-  if (s.includes('full time') || s.includes('full-time')) return 'full_time';
-  if (s.includes('part time') || s.includes('part-time')) return 'part_time';
-  if (s.includes('internship')) return 'internship';
-  if (s.includes('contract')) return 'contract';
-  if (s.includes('temporary')) return 'temporary';
+  const s = span.toLowerCase().trim();
+  if (s === 'full time') return 'full_time';
+  if (s === 'part time') return 'part_time';
+  if (s === 'internship') return 'internship';
+  if (s === 'contract') return 'contract';
+  if (s === 'temporary') return 'temporary';
   return undefined;
 }
 
@@ -138,7 +140,7 @@ export function parseSalaryText(text) {
  *
  * @param {string} card
  * @param {string} pageUrl
- * @returns {null | {id: string, listingIdentity?: {ats_provider: string, board_slug: string, posting_id: string}, title: string,
+ * @returns {null | {id: string, title: string,
  *   company: string, location: string, locations?: string[], salary?: object,
  *   workplaceType?: 'remote' | 'hybrid' | 'onsite', employmentType?: string,
  *   url: string}}
@@ -167,13 +169,18 @@ export function parseCard(card, pageUrl) {
   const location = spans[1] ?? '';
   const salaryText = spans.find((s) => s.includes('₹'));
   const salary = parseSalaryText(salaryText ?? '');
-  const workplaceType = workplaceFromSpan(spans.find((s) => /work from/i.test(s)) ?? '');
-  const employmentType = employmentFromSpan(spans.find((s) => /(^|\s)(?:full|part) time|internship|contract|temporary/i.test(s)) ?? '');
+  // Work model and employment type come from their own dedicated spans; the
+  // company span (spans[0]) is excluded so a name like "Contract Staffing Ltd"
+  // cannot be mistaken for an employment type.
+  const detailSpans = spans.slice(1);
+  const workplaceType = workplaceFromSpan(
+    detailSpans.find((s) => /^work from (office|home)$/i.test(s.trim()) || /^hybrid$/i.test(s.trim())) ?? '',
+  );
+  const employmentType = employmentFromSpan(
+    detailSpans.find((s) => /^(full|part)\s*time$|^internship$|^contract$|^temporary$/i.test(s.trim())) ?? '',
+  );
 
   const id = href.match(/(\d{6,})$/)?.[1] ?? '';
-  const listingIdentity = id
-    ? { ats_provider: 'apna', board_slug: 'jobs', posting_id: id }
-    : undefined;
 
   return {
     id: coerceId(id) ?? '',
@@ -184,7 +191,6 @@ export function parseCard(card, pageUrl) {
     ...(salary ? { salary } : {}),
     ...(workplaceType ? { workplaceType } : {}),
     ...(employmentType ? { employmentType } : {}),
-    ...(listingIdentity ? { listingIdentity } : {}),
     url: assertApnaUrl(`${ORIGIN}${href}`),
   };
 }
@@ -291,6 +297,7 @@ export default {
     const pages = Math.min(entryMax, ctxMax);
     const jobs = [];
     let stoppedAtEmpty = false;
+    let stoppedAtRepeat = false;
     const seenUrls = new Set();
 
     for (let page = 1; page <= pages; page++) {
@@ -301,17 +308,26 @@ export default {
         stoppedAtEmpty = true; // natural end of the board
         break;
       }
-      // Guard against a wrap-around page that repeats previously seen jobs.
-      const fresh = rows.filter((r) => !seenUrls.has(r.url));
-      if (fresh.length === 0) break;
-      for (const r of fresh) seenUrls.add(r.url);
-      jobs.push(...fresh);
+      // A page with zero normalized rows is not proof of repetition — every
+      // card may simply have failed normalization. Keep walking so valid jobs
+      // on later pages are still reached. Repetition is proven only when parsed
+      // rows exist and every one was already seen.
+      if (rows.length > 0) {
+        const fresh = rows.filter((r) => !seenUrls.has(r.url));
+        if (fresh.length === 0) {
+          stoppedAtRepeat = true;
+          break;
+        }
+        for (const r of fresh) seenUrls.add(r.url);
+        jobs.push(...fresh);
+      }
       if (page < pages) await sleep(PAGE_DELAY_MS, ctx);
     }
 
-    // Truncation is only real when the page ceiling stopped us with more board
-    // available; a scan that reached the empty tail or a repeat is complete.
-    if (!stoppedAtEmpty && pages === entryMax && pages >= MAX_PAGES_CAP) {
+    // Truncation is real when the page ceiling stopped us with more board
+    // available — at ANY budget, not just the cap. Natural stops (empty tail,
+    // repeated page) stay unmarked.
+    if (!stoppedAtEmpty && !stoppedAtRepeat && pages === entryMax) {
       console.warn(
         `⚠️  apna: ${entry?.name ?? ''} truncated at max_pages=${pages} (${jobs.length} jobs) — raise max_pages to walk further`,
       );

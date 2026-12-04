@@ -90,17 +90,42 @@ try {
   } else {
     fail(`parseCard url is ${JSON.stringify(row?.url)}`);
   }
-  // listingIdentity comes from the trailing numeric id in the href.
-  if (row && row.listingIdentity?.ats_provider === 'apna' && row.listingIdentity?.posting_id === '34722169' && row.listingIdentity?.board_slug === 'jobs') {
-    pass('parseCard sets listingIdentity object from the href posting id');
+  // listingIdentity is dropped (review feedback): the id is parsed out of the
+  // URL and URL dedup already covers it; a separate ats identity is not emitted.
+  if (row && row.id === '34722169' && !Object.prototype.hasOwnProperty.call(row, 'listingIdentity')) {
+    pass('parseCard keeps the numeric id but no listingIdentity');
   } else {
-    fail(`parseCard listingIdentity is ${JSON.stringify(row?.listingIdentity)}`);
+    fail(`parseCard id/listingIdentity: ${JSON.stringify({ id: row?.id, hasLI: Object.prototype.hasOwnProperty.call(row, 'listingIdentity') })}`);
   }
   // The card carries no description — none may be invented.
   if (row && !Object.prototype.hasOwnProperty.call(row, 'description')) {
     pass('parseCard does not invent a description');
   } else {
     fail('parseCard must not set description from list-page data');
+  }
+
+  // parseCard — a card whose work-model span reads only "Hybrid" must still map.
+  const hybridCard = `<a data-testid="job-card" href="/job/mumbai/software-engineer-99887766">
+    <h2>Software Engineer</h2><span>Acme Corp</span><span>Mumbai</span>
+    <span>₹80,000 - ₹1,20,000</span><span>Hybrid</span><span>Full Time</span>
+  </a>`;
+  const hybridRow = mod.parseCard(hybridCard, 'https://apna.co/jobs');
+  if (hybridRow && hybridRow.workplaceType === 'hybrid') {
+    pass('parseCard maps a stand-alone "Hybrid" work-model span');
+  } else {
+    fail(`parseCard hybrid workplace: ${JSON.stringify(hybridRow?.workplaceType)}`);
+  }
+
+  // parseCard — a company named like a contract firm must not change the type.
+  const contractCompanyCard = `<a data-testid="job-card" href="/job/delhi/operations-manager-55667788">
+    <h2>Operations Manager</h2><span>Contract Staffing Ltd</span><span>New Delhi</span>
+    <span>₹60,000 - ₹90,000</span><span>Work from Office</span><span>Full Time</span>
+  </a>`;
+  const contractCompanyRow = mod.parseCard(contractCompanyCard, 'https://apna.co/jobs');
+  if (contractCompanyRow && contractCompanyRow.employmentType === 'full_time' && contractCompanyRow.company === 'Contract Staffing Ltd') {
+    pass('parseCard reads employment type from its own span, not the company name');
+  } else {
+    fail(`parseCard employment vs company: ${JSON.stringify({ e: contractCompanyRow?.employmentType, c: contractCompanyRow?.company })}`);
   }
 
   // parseCard — no detail href must yield null.
@@ -212,6 +237,44 @@ try {
     pass('fetch() stops at a page that repeats already-seen jobs');
   } else {
     fail(`fetch() repeat guard: rows=${repeatFetched.length} urls=${repeatUrls.length}`);
+  }
+
+  // fetch() — a page where every card fails normalization (e.g. empty-company)
+  // must NOT stop the walk; valid jobs on later pages are still reached.
+  const rejectedCard = `<a data-testid="job-card" href="/job/mumbai/role-12345678">
+    <h2>Some Role</h2><span>  </span><span>Mumbai</span>
+  </a>`;
+  const rejectedUrls = [];
+  const rejectedCtx = {
+    maxPages: 5,
+    fetchText: async (url) => {
+      rejectedUrls.push(url);
+      if (url === 'https://apna.co/jobs') return `<div>${cardHtml}</div>`;
+      if (url === 'https://apna.co/jobs?page=2') return `<div>${rejectedCard}</div>`;
+      return '<html><body></body></html>'; // page 3 empty → natural end
+    },
+    sleep: async () => {},
+  };
+  const rejectedFetched = await apna.fetch({}, rejectedCtx);
+  if (rejectedFetched.length === 1 && rejectedUrls.length === 3) {
+    pass('fetch() keeps walking past a page whose cards all fail normalization');
+  } else {
+    fail(`fetch() rejected-page walk: rows=${rejectedFetched.length} urls=${rejectedUrls.length}`);
+  }
+
+  // fetch() — exhausting the max_pages budget (even below the 50 cap) marks the
+  // list truncated with the canonical page-cap signal.
+  const truncCardB = cardHtml.replace('34722169', '34722170').replace('Business Development Manager (BDM)', 'Joiner');
+  const truncCtx = {
+    maxPages: 5,
+    fetchText: async (url) => (url === 'https://apna.co/jobs' ? `<div>${cardHtml}</div>` : `<div>${truncCardB}</div>`),
+    sleep: async () => {},
+  };
+  const truncFetched = await apna.fetch({ max_pages: 2 }, truncCtx);
+  if (truncFetched.length === 2 && truncFetched.truncated?.reason === 'page-cap') {
+    pass('fetch() marks the list truncated when the max_pages budget is exhausted');
+  } else {
+    fail(`fetch() truncation: rows=${truncFetched.length} truncated=${JSON.stringify(truncFetched.truncated)}`);
   }
 
   // fetch() — a listing page with job-shaped links but no cards must reject.
