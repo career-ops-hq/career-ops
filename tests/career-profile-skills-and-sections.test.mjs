@@ -111,3 +111,16 @@ test('problem 4: a bare "experience" word is a skill, a number plus duration is 
   const profile = importAll('## Skills\n\n- **Go**: advanced, Customer Experience\n- **Rust**: advanced, 3 years experience\n- **Zig**: expert, 5+ yrs of experience\n- **Nim**: advanced, 3-5 years\n');
   assert.deepEqual(texts(profile.skills), ['advanced', 'Customer Experience', 'Rust (advanced, 3 years experience)', 'Zig (expert, 5+ yrs of experience)', 'Nim (advanced, 3-5 years)']);
 });
+
+test('problem 4: decimal, worded and compound durations keep the skill name', () => {
+  const profile = importAll('## Skills\n\n- **Rust**: advanced, 1.5 years\n- **Zig**: expert, 0.5 yrs\n- **Nim**: advanced, 2.5+ years\n- **Go**: expert, 1 yr 6 mo\n- **C**: advanced, six years\n- **Lua**: intermediate, over 5 years\n- **Ada**: advanced, ~3 years\n- **Perl**: expert, several years\n');
+  assert.deepEqual(texts(profile.skills), [
+    'Rust (advanced, 1.5 years)', 'Zig (expert, 0.5 yrs)', 'Nim (advanced, 2.5+ years)', 'Go (expert, 1 yr 6 mo)',
+    'C (advanced, six years)', 'Lua (intermediate, over 5 years)', 'Ada (advanced, ~3 years)', 'Perl (expert, several years)',
+  ]);
+});
+
+test('problem 4: a near-miss duration still splits', () => {
+  const profile = importAll('## Skills\n\n- **Go**: advanced, 3D modeling\n- **Rust**: advanced, Years of Service\n- **Zig**: advanced, Year Planner\n');
+  assert.deepEqual(texts(profile.skills), ['advanced', '3D modeling', 'Years of Service', 'Year Planner']);
+});
