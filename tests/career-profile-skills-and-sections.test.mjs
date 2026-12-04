@@ -1,0 +1,87 @@
+// #6782 problems 3 and 4: `career-profile.mjs import` must end a section at a
+// heading it does not recognize, and must split a skills line only on
+// separators outside brackets, without gluing the **Category:** label to the
+// first skill. Each case imports a small CV with every item approved and reads
+// the saved profile back.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import * as yaml from 'js-yaml';
+import { describeSpawn } from './helpers/describe-spawn.mjs';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const CLI = join(ROOT, 'career-profile.mjs');
+
+function importAll(cv) {
+  const root = mkdtempSync(join(tmpdir(), 'career-profile-sections-'));
+  try {
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'cv.md'), cv);
+    const result = spawnSync(process.execPath, [CLI, 'import', 'cv.md', '--review'], {
+      cwd: ROOT,
+      env: { ...process.env, CAREER_OPS_ROOT: root },
+      encoding: 'utf8', input: 'y\n'.repeat(200), timeout: 10000,
+    });
+    assert.equal(result.error, undefined, result.error?.message);
+    assert.equal(result.status, 0, describeSpawn(result));
+    return yaml.load(readFileSync(join(root, 'data', 'career-profile.yml'), 'utf8'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const texts = (items) => items.map((item) => item.text);
+const labels = (entries) => entries.map((entry) => entry.label);
+
+test('problem 4: a bracketed comma stays inside its skill', () => {
+  const profile = importAll('## Skills\n\n- **Lab:** Measurement (oscilloscope, spectrum analyzer), BGA rework\n');
+  assert.deepEqual(texts(profile.skills), ['Measurement (oscilloscope, spectrum analyzer)', 'BGA rework']);
+});
+
+test('problem 4: the Category label is not glued to the first skill, and has no double colon', () => {
+  const profile = importAll('## Skills\n\n- **ML/AI:** PyTorch, TensorFlow\n- **Infra**: Kubernetes; Kafka | Redis\n');
+  assert.deepEqual(texts(profile.skills), ['PyTorch', 'TensorFlow', 'Kubernetes', 'Kafka', 'Redis']);
+});
+
+test('problem 4: a bold skill with no label colon stays a skill', () => {
+  const profile = importAll('## Skills\n\n- **Python**, Go\n- **SQL**\n');
+  assert.deepEqual(texts(profile.skills), ['Python', 'Go', 'SQL']);
+});
+
+test('problem 4: square and curly brackets also keep their separators', () => {
+  const profile = importAll('## Skills\n\n- Cloud [AWS, GCP], Tools {git, make}, Unclosed (a, b\n');
+  assert.deepEqual(texts(profile.skills), ['Cloud [AWS, GCP]', 'Tools {git, make}', 'Unclosed (a, b']);
+});
+
+test('problem 4: other sections lose the doubled colon too', () => {
+  const profile = importAll('## Summary\n\n**Focus:** data platforms\n');
+  assert.deepEqual(texts(profile.summary), ['Focus: data platforms']);
+});
+
+test('problem 3: an unrecognized ## heading ends the section before it', () => {
+  const profile = importAll([
+    '## Experience', '', '### Acme -- Remote', '**Engineer**', '- Built things', '',
+    '## Ausbildung', '', '- BSc Informatik', '',
+    '## Skills', '', '- Go', '',
+    '## Interests', '', '- Chess, sailing', '',
+  ].join('\n'));
+  assert.deepEqual(labels(profile.experiences), ['Acme -- Remote']);
+  assert.deepEqual(texts(profile.skills), ['Go']);
+  assert.deepEqual(profile.education, []);
+});
+
+test('problem 3: a ### heading under a section is still an entry of it', () => {
+  const profile = importAll('## Projects\n\n### Alpha\n- one\n### Beta\n- two\n');
+  assert.deepEqual(labels(profile.projects), ['Alpha', 'Beta']);
+});
+
+test('problem 3: Employment History and Work History open the experience section', () => {
+  for (const heading of ['Employment History', 'Work History']) {
+    const profile = importAll(`## ${heading}\n\n### Acme -- Remote\n- Built things\n`);
+    assert.deepEqual(labels(profile.experiences), ['Acme -- Remote'], heading);
+  }
+});
