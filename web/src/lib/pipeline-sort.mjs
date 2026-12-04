@@ -21,7 +21,7 @@ export const DEFAULT_SORT = { key: "posted", dir: -1 };
  * @returns {{ key: string, dir: 1 | -1 }}
  */
 export function resolveSort(sortParam, dirParam, keys) {
-  if (!sortParam) {
+  if (sortParam == null) {
     return { key: DEFAULT_SORT.key, dir: dirParam === "1" ? 1 : -1 };
   }
   return { key: keys.includes(sortParam) ? sortParam : "score", dir: dirParam === "1" ? 1 : -1 };
