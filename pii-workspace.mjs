@@ -53,10 +53,19 @@ const tokenMapPath = process.env.PII_TOKEN_MAP?.trim()
   ? path.resolve(process.env.PII_TOKEN_MAP.trim())
   : path.join(root, TOKEN_MAP_NAME);
 
-/** True when `target` is `dir` itself or inside it. */
+/** True when `target` is `dir` itself or inside it ("..notes" is a child, not a parent). */
 function isInside(dir, target) {
   const rel = path.relative(dir, target);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+/** True when `rel` is the token map under another name (a symbolic link to it). */
+function isTokenMapAlias(rel) {
+  try {
+    return fs.realpathSync(path.resolve(root, rel)) === fs.realpathSync(tokenMapPath);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -101,6 +110,11 @@ function workspaceFiles(config, map) {
     // extra path must not reach outside the data root through one.
     if (!resolvesInsideRoot(rel)) {
       console.warn(`[privacy] WARNING: ${source} entry "${f}" leads outside the data root through a symbolic link; skipped.`);
+      listed.delete(rel);
+      return;
+    }
+    if (isTokenMapAlias(rel)) {
+      console.warn(`[privacy] WARNING: ${source} entry "${f}" is the token map; skipped.`);
       listed.delete(rel);
       return;
     }
