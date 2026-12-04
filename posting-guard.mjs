@@ -345,6 +345,7 @@ const CSS_VALUE_VALIDATORS = {
         // keeps the left unit unless both sides share it, in which case it
         // cancels to a number (calc(2px / 1px) is valid).
         let i = 0;
+        const termTypes = [];
         while (i < terms.length) {
           let j = i + 1;
           while (j < terms.length && terms[j].op !== '+' && terms[j].op !== '-') j++;
@@ -366,9 +367,28 @@ const CSS_VALUE_VALIDATORS = {
               }
             }
           }
-          (catSet ?? []).forEach((c) => cats.add(c));
+          termTypes.push(catSet ?? []);
           i = j;
         }
+        // Each product term keeps its result type, including the number a
+        // dimension-cancelling division produces, and a sum may only combine
+        // compatible types: a number never adds to a dimension (calc(2px /
+        // 1px + 1px) is invalid), and a percentage adds to a dimension or
+        // another percentage but not to a bare number (calc(50% + 1) is
+        // invalid).
+        let sumType = null;
+        for (const termCats of termTypes) {
+          const nn = termCats.filter((c) => c !== 'percent');
+          if (nn.length > 1) return false;
+          const tt = nn.length === 1 ? nn[0] : (termCats.includes('percent') ? 'percent' : 'number');
+          if (sumType === null) { sumType = tt; continue; }
+          if (sumType === tt) continue;
+          if (sumType === 'percent' && tt !== 'number') { sumType = tt; continue; }
+          if (tt === 'percent' && sumType !== 'number') continue;
+          return false;
+        }
+        termTypes.flat().forEach((c) => cats.add(c));
+        if (termTypes.length > 0) cats.add('number');
         return true;
       };
       // A calculation must type-check against the argument it fills: scale()
