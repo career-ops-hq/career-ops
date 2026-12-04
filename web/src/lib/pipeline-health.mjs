@@ -213,6 +213,7 @@ export function parseBatchState(tsv) {
  *   unscored  no scoring run has taken it
  *   scoring   a run took it and has not finished (batch status `processing`)
  *   paused    the run stopped on a rate limit and resumes later
+ *   held      the run stopped for a person to answer a question (batch status `needs_confirmation`)
  *   failed    the run ended in an error
  *   skipped   the run closed it without a score (dealbreaker, expired posting)
  *
@@ -220,7 +221,7 @@ export function parseBatchState(tsv) {
  * that are still pending, and a finished score is shown from the tracker.
  *
  * @param {{status: string, error: string, startedAt: string} | null | undefined} row
- * @returns {{state: "unscored" | "scoring" | "paused" | "failed" | "skipped", detail: string, startedAt: string}}
+ * @returns {{state: "unscored" | "scoring" | "paused" | "held" | "failed" | "skipped", detail: string, startedAt: string}}
  */
 export function scoreState(row) {
   const status = String(row?.status ?? "").trim().toLowerCase();
@@ -228,6 +229,7 @@ export function scoreState(row) {
   const startedAt = String(row?.startedAt ?? "").trim();
   if (status === "processing") return { state: "scoring", detail: "", startedAt };
   if (status === "paused_rate_limit" || status === "rate_limited") return { state: "paused", detail, startedAt };
+  if (status === "needs_confirmation") return { state: "held", detail, startedAt };
   if (status === "failed") return { state: "failed", detail, startedAt };
   if (status === "skipped") return { state: "skipped", detail, startedAt };
   return { state: "unscored", detail: "", startedAt: "" };
@@ -238,10 +240,10 @@ export function scoreState(row) {
  *
  * @param {string[]} pendingUrls
  * @param {ReturnType<typeof parseBatchState>} batch
- * @returns {{counts: {unscored: number, scoring: number, paused: number, failed: number, skipped: number}, byUrl: Record<string, {state: string, detail: string, startedAt: string}>}}
+ * @returns {{counts: {unscored: number, scoring: number, paused: number, held: number, failed: number, skipped: number}, byUrl: Record<string, {state: string, detail: string, startedAt: string}>}}
  */
 export function inboxScoreStates(pendingUrls, batch) {
-  const counts = { unscored: 0, scoring: 0, paused: 0, failed: 0, skipped: 0 };
+  const counts = { unscored: 0, scoring: 0, paused: 0, held: 0, failed: 0, skipped: 0 };
   const byUrl = {};
   for (const url of Array.isArray(pendingUrls) ? pendingUrls : []) {
     const state = scoreState(batch.get(url));
@@ -294,7 +296,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
  *   portals  how many watched boards failed their latest read
  *   scoring  how many found roles have no score, and why
  *
- * @param {{lastScan: {timestamp: string, companies: number, newAdded: number, errors: number} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, paused: number, failed: number, skipped: number}}}} health
+ * @param {{lastScan: {timestamp: string, companies: number, newAdded: number, errors: number} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, paused: number, held: number, failed: number, skipped: number}}}} health
  * @param {number} now epoch ms
  * @returns {{key: "scan" | "portals" | "scoring", tone: "ok" | "warn" | "bad" | "idle", text: string, href: string, at?: string}[]}
  */
@@ -339,7 +341,7 @@ export function healthLine(health, now) {
   }
 
   const c = health.scoring.counts;
-  const waiting = c.unscored + c.scoring + c.paused + c.failed + c.skipped;
+  const waiting = c.unscored + c.scoring + c.paused + c.held + c.failed + c.skipped;
   if (waiting === 0) {
     out.push({ key: "scoring", tone: "ok", text: "Every found role is scored", href: "/pipeline" });
   } else {
@@ -347,6 +349,7 @@ export function healthLine(health, now) {
     if (c.unscored > 0) parts.push(`${plural(c.unscored, "role", "roles")} not scored yet`);
     if (c.scoring > 0) parts.push(`${c.scoring} scoring now`);
     if (c.paused > 0) parts.push(`${c.paused} paused on a rate limit`);
+    if (c.held > 0) parts.push(`${c.held} held for review`);
     if (c.failed > 0) parts.push(`${c.failed} scoring failed`);
     if (c.skipped > 0) parts.push(`${c.skipped} closed without a score`);
     out.push({ key: "scoring", tone: c.failed > 0 ? "bad" : "warn", text: parts.join(", "), href: "/pipeline" });

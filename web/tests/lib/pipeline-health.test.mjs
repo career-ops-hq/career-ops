@@ -56,7 +56,7 @@ test('a narrow latest run also names the widest run of the week', () => {
     lastScan: narrow[2],
     widerScan: widerRecentScan(narrow),
     portals: null,
-    scoring: { counts: { unscored: 0, scoring: 0, paused: 0, failed: 0, skipped: 0 } },
+    scoring: { counts: { unscored: 0, scoring: 0, paused: 0, held: 0, failed: 0, skipped: 0 } },
   }, Date.parse('2026-11-17T06:31:00.000Z'));
   assert.equal(facts[0].text, 'Last scan 1 h ago: 1 company checked, 0 new roles. Largest scan this week: 161 companies, 2 new roles, 2 h ago');
 });
@@ -135,11 +135,24 @@ test('unscored, scoring, paused, failed and closed are five different states', (
   assert.equal(scoreState(batch.get('https://a.example/5')).detail, 'dealbreaker: "Non-US roles: DQ"');
 });
 
+test('a held evaluation is a hold, not an unscored posting', () => {
+  const batch = parseBatchState([
+    'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries',
+    '1\thttps://a.example/7\tneeds_confirmation\t2026-11-17T01:10:00Z\t2026-11-17T01:11:00Z\t-\t-\tWhich agency did this posting come through?\t0',
+  ].join('\n'));
+  assert.deepEqual(scoreState(batch.get('https://a.example/7')), { state: 'held', detail: 'Which agency did this posting come through?', startedAt: '2026-11-17T01:10:00Z' });
+  const { counts, byUrl } = inboxScoreStates(['https://a.example/7'], batch);
+  assert.deepEqual(counts, { unscored: 0, scoring: 0, paused: 0, held: 1, failed: 0, skipped: 0 });
+  assert.equal(byUrl['https://a.example/7'].state, 'held');
+  const facts = healthLine({ lastScan: null, portals: null, scoring: { counts } }, NOW);
+  assert.equal(facts[2].text, '1 held for review');
+});
+
 test('inbox score states count every pending URL once', () => {
   const batch = parseBatchState(BATCH);
   const urls = ['https://a.example/2', 'https://a.example/3', 'https://a.example/4', 'https://a.example/5', 'https://never.example/9'];
   const { counts, byUrl } = inboxScoreStates(urls, batch);
-  assert.deepEqual(counts, { unscored: 1, scoring: 1, paused: 1, failed: 1, skipped: 1 });
+  assert.deepEqual(counts, { unscored: 1, scoring: 1, paused: 1, held: 0, failed: 1, skipped: 1 });
   assert.equal(byUrl['https://never.example/9'], undefined);
   assert.equal(byUrl['https://a.example/2'].state, 'failed');
 });
@@ -161,7 +174,7 @@ test('a scan older than the stale limit is stale', () => {
   assert.equal(scanIsStale(null, NOW), false);
 });
 
-const zero = { unscored: 0, scoring: 0, paused: 0, failed: 0, skipped: 0 };
+const zero = { unscored: 0, scoring: 0, paused: 0, held: 0, failed: 0, skipped: 0 };
 
 test('the health line names the scan, the portals and the scoring backlog', () => {
   const facts = healthLine({
