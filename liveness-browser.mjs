@@ -8,7 +8,7 @@
 import { classifyLiveness, jobIdToken, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { BROWSER_LIKE_USER_AGENT } from './user-agent.mjs';
 import { isIP } from 'node:net';
-import { SINKHOLE_ADDRESSES, isBlockedAddress } from './providers/_ip-guard.mjs';
+import { isSinkholeAddress, isBlockedAddress } from './providers/_ip-guard.mjs';
 import { isPrivateUseName } from './lib/egress-proxy.mjs';
 import { browserLaunchOptions, withWindowPosition } from './lib/browser-launch.mjs';
 
@@ -47,9 +47,10 @@ const FAILED_NAVIGATION_COMMIT_MS = 2_000;
 // The query parameters that carry a posting's own id, from the providers that
 // put it there: UltiPro's opportunityId, SchoolSpring's and Deutsche Bahn's
 // jobId, Tencent's postId, AppliTrack's AppliTrackJobId, Meituan's jobUnionId,
-// and gh_jid on a careers page that embeds Greenhouse. Any other query value,
-// such as a campaign or tracking number, is not the posting's id.
-const POSTING_ID_PARAMS = new Set(['opportunityid', 'jobid', 'postid', 'applitrackjobid', 'jobunionid', 'gh_jid']);
+// and gh_jid and ashby_jid on a careers page that embeds Greenhouse or Ashby.
+// Any other query value, such as a campaign or tracking number, is not the
+// posting's id.
+const POSTING_ID_PARAMS = new Set(['opportunityid', 'jobid', 'postid', 'applitrackjobid', 'jobunionid', 'gh_jid', 'ashby_jid']);
 
 // BambooHR's client bundle can throw during first paint — a failed
 // /globals/locale request followed by an uncaught TypeError reading
@@ -84,6 +85,31 @@ export function sameOrigin(frameUrl, pageUrl) {
     const b = new URL(pageUrl);
     if (a.protocol !== 'http:' && a.protocol !== 'https:') return false;
     return a.origin === b.origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Does this frame's own address name the posting? A careers page that embeds
+ * its ATS puts the posting in a frame on the ATS's origin, and the frame's
+ * address carries the posting's id: Ashby's
+ * jobs.ashbyhq.com/{org}/{id}/application on a page reached by ?ashby_jid={id},
+ * Greenhouse's job-boards.greenhouse.io/embed/job_app?token={id} on a
+ * company's own /job-detail/{id}/. The Apply control is inside that frame, so
+ * a page read without it found none and called a live posting uncertain (two
+ * live postings of each shape, 2026-12-04). The id has to be a whole path segment or a whole query
+ * value, so a tracker frame that carries the page's address percent-encoded
+ * in one parameter (?url=https%3A%2F%2F...%2F6275633004) is still somebody
+ * else's widget, and so is any frame that does not name the posting at all.
+ */
+export function framesPosting(frameUrl, postingId) {
+  if (!postingId) return false;
+  try {
+    const u = new URL(frameUrl);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const parts = u.pathname.split('/').concat([...u.searchParams.values()]);
+    return parts.some((part) => part.toLowerCase() === postingId);
   } catch {
     return false;
   }
@@ -307,7 +333,7 @@ export async function validateUrlSecurity(urlString) {
   }
   if (blocked.length > 0) {
     const denied = new Error(`Access denied: Egress guard blocked private target IP ${blocked[0].ip}`);
-    if (blocked.every(({ hit }) => SINKHOLE_ADDRESSES.has(hit))) denied.livenessCode = 'dns_sinkhole';
+    if (blocked.every(({ hit }) => isSinkholeAddress(hit))) denied.livenessCode = 'dns_sinkhole';
     throw denied;
   }
 }
@@ -506,16 +532,38 @@ export const extractApplyControls = ({ postingId, postingSegment, pageUrl, idPat
   // native <button> inside its shadow root has no text of its own (the
   // label is slotted in), so the element itself is the control to read.
   // No selector matches a tag-name suffix, hence the filter.
-  const customButtons = Array.from(document.querySelectorAll('*'))
-    .filter((element) => element.localName.endsWith('-button'));
-  const candidates = Array.from(
-    document.querySelectorAll('a, button, input[type="submit"], input[type="button"], [role="button"]')
-  ).concat(customButtons);
+  //
+  // Controls inside open shadow roots count too. Salesforce Experience Cloud
+  // renders a posting's "Apply for this Position" as a <button> eight shadow
+  // roots deep (lightning-button inside a flow screen), which
+  // document.querySelectorAll never reaches: a live posting on a Salesforce
+  // careers site read no_apply_control (2026-12-04). closest() stops at a shadow root, so the
+  // chrome and aria-hidden tests climb through each host to the document.
+  const roots = [document];
+  for (let i = 0; i < roots.length; i += 1) {
+    for (const element of roots[i].querySelectorAll('*')) {
+      if (element.shadowRoot) roots.push(element.shadowRoot);
+    }
+  }
+  const closestComposed = (element, selector) => {
+    for (let node = element; node;) {
+      const found = node.closest(selector);
+      if (found) return found;
+      const root = node.getRootNode();
+      node = root instanceof ShadowRoot ? root.host : null;
+    }
+    return null;
+  };
+  const customButtons = roots.flatMap((root) => Array.from(root.querySelectorAll('*'))
+    .filter((element) => element.localName.endsWith('-button')));
+  const candidates = roots.flatMap((root) => Array.from(
+    root.querySelectorAll('a, button, input[type="submit"], input[type="button"], [role="button"]')
+  )).concat(customButtons);
 
   return candidates
     .filter((element) => {
-      if (element.closest('nav, header, footer') && !linksToPosting(element) && !isOwnApplyAnchor(element)) return false;
-      if (element.closest('[aria-hidden="true"]')) return false;
+      if (closestComposed(element, 'nav, header, footer') && !linksToPosting(element) && !isOwnApplyAnchor(element)) return false;
+      if (closestComposed(element, '[aria-hidden="true"]')) return false;
 
       const style = window.getComputedStyle(element);
       if (style.display === 'none' || style.visibility === 'hidden') return false;
@@ -591,19 +639,27 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
     // top-level verdict rather than a navigation_error.
     const supportsFrames = typeof page?.frames === 'function' && typeof page?.mainFrame === 'function';
 
-    const childFrames = (topUrl) =>
-      !supportsFrames
-        ? []
-        : page.frames().filter((frame) => {
-            if (frame === page.mainFrame()) return false;
-            try {
-              return sameOrigin(frame.url() || '', topUrl); // excludes about:blank, ads, tag managers
-            } catch {
-              return false;
-            }
-          });
-
     const requested = postingIdentity(url);
+
+    // Same-origin frames, plus a frame on another origin whose own address
+    // names the posting (an embedded ATS; see framesPosting above). The
+    // posting's id is the requested URL's, or the landed URL's after a redirect.
+    const childFrames = (topUrl) => {
+      if (!supportsFrames) return [];
+      let landedId = null;
+      try { landedId = postingIdentity(topUrl).postingId; } catch { /* no id */ }
+      return page.frames().filter((frame) => {
+        if (frame === page.mainFrame()) return false;
+        try {
+          const frameUrl = frame.url() || '';
+          return sameOrigin(frameUrl, topUrl) // excludes about:blank, ads, tag managers
+            || framesPosting(frameUrl, requested.postingId)
+            || framesPosting(frameUrl, landedId);
+        } catch {
+          return false;
+        }
+      });
+    };
 
     // One reading of the page: the top-level document plus every same-origin
     // child frame, so a posting rendered inside a frame and one rendered inline

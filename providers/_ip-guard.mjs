@@ -252,6 +252,25 @@ export function isBlockedAddress(address) {
 export const SINKHOLE_ADDRESSES = new Set(['0.0.0.0', '::']);
 
 /**
+ * Is this address a DNS filter's answer for a blocked name?
+ *
+ * SINKHOLE_ADDRESSES, plus 192.0.0.0/24, the IETF protocol assignments block
+ * (RFC 6890). Some filters answer from it instead: NordVPN's Threat Protection
+ * answered 192.0.0.88 for blocked trackers (2026-12-04), so every posting that
+ * loads one read blocked_host behind it. The block is reserved for protocol
+ * use and is never assigned to a host, on the internet or on a LAN, so like
+ * 0.0.0.0 it says nothing about the name except that something refused it.
+ * The address is still refused either way; this only names why.
+ *
+ * @param {string} address
+ * @returns {boolean}
+ */
+export function isSinkholeAddress(address) {
+  const a = String(address).toLowerCase();
+  return SINKHOLE_ADDRESSES.has(a) || /^192\.0\.0\.\d{1,3}$/.test(a);
+}
+
+/**
  * The error a blocked lookup fails with.
  *
  * Carries a `code` so it reads like any other DNS failure to callers that
@@ -276,7 +295,7 @@ export function blockedAddressError(hostname, address, addresses = [address]) {
   // a URL is not a filter's answer, so only a name gets the hint.
   const blocked = addresses.filter((a) => isBlockedAddress(a));
   const sinkholed = hostname !== address && blocked.length > 0
-    && blocked.every((a) => SINKHOLE_ADDRESSES.has(String(a).toLowerCase()));
+    && blocked.every((a) => isSinkholeAddress(a));
   const hint = sinkholed
     ? ' (likely a DNS filter or sandbox blocking this host; see docs/SCRIPTS.md#liveness)'
     : '';

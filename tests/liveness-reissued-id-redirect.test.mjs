@@ -1,0 +1,40 @@
+// tests/liveness-reissued-id-redirect.test.mjs — a redirect that reissues the
+// posting under a new id scheme is still the posting.
+//
+// A board moved its postings from /careers/{uuid} to /careers/{number}/{slug}
+// and redirects the old address (measured 2026-12-04 on a live posting with a
+// Submit Application button). The requested id was gone from the final URL, so
+// the redirect guard read the posting as uncertain/redirected_off_posting.
+// The guard keeps its job for every other redirect: to a listing page, to
+// another host, and to another posting of the same id kind.
+import { pass, fail } from './helpers.mjs';
+import { classifyLiveness } from '../liveness-core.mjs';
+
+console.log('\nliveness-core — reissued posting ids');
+
+const UUID = 'd409026e-8311-4cc0-8e9f-43926f42aa97';
+const bodyText = 'Forward Deployed Engineer. '.repeat(30);
+const applyControls = ['SUBMIT APPLICATION'];
+const verdict = (requestedUrl, finalUrl) => classifyLiveness({ status: 200, requestedUrl, finalUrl, bodyText, applyControls });
+
+const cases = [
+  [`https://ats.example.ai/careers/${UUID}?src=LinkedIn`, 'https://ats.example.ai/careers/10069/forward-deployed-engineer?src=LinkedIn',
+    'apply_control_visible', 'a UUID reissued as a number in the same segment'],
+  ['https://jobs.example.com/careers/1234567', `https://jobs.example.com/careers/${UUID}`,
+    'apply_control_visible', 'a number reissued as a UUID'],
+  [`https://ats.example.ai/careers/${UUID}`, 'https://ats.example.ai/careers',
+    'redirected_off_posting', 'a redirect to the listing page'],
+  [`https://ats.example.ai/careers/${UUID}`, 'https://ats.example.ai/careers/search?page=10069',
+    'redirected_off_posting', 'a number in another segment'],
+  [`https://ats.example.ai/careers/${UUID}`, 'https://other.example.ai/careers/10069/role',
+    'redirected_off_posting', 'a redirect to another host'],
+  [`https://ats.example.ai/careers/${UUID}`, 'https://ats.example.ai/jobs/10069/role',
+    'redirected_off_posting', 'a different path before the id'],
+  ['https://jobs.example.com/careers/1234567', 'https://jobs.example.com/careers/7654321',
+    'redirected_off_posting', 'another posting of the same id kind'],
+];
+for (const [from, to, code, label] of cases) {
+  const got = verdict(from, to);
+  if (got.code === code) pass(`${label} → ${code}`);
+  else fail(`${label}: ${JSON.stringify(got)} (want ${code})`);
+}

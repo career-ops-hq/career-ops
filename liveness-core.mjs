@@ -311,6 +311,39 @@ export function jobIdToken(url = '') {
   return matches ? matches[matches.length - 1].toLowerCase() : null;
 }
 
+const UUID_ONLY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NUMERIC_ID_ONLY = /^\d{5,}$/;
+
+// A board that moves its postings to a new id scheme redirects the old
+// address to the new one: one board sends /careers/{uuid} to
+// /careers/{number}/{slug} (measured 2026-12-04 on a live posting with a
+// Submit Application button). The requested id is gone from the final URL, so
+// the redirect guard below read it as off the posting. The redirect is the
+// same posting when it stays on the same host, the new id sits in the same
+// path segment under the same path, and the id changed kind (a UUID for a
+// number or the reverse). A redirect to a search or listing page has no id in
+// that segment, and a redirect to ANOTHER posting of the same board keeps the
+// board's id kind, so both still read as off the posting.
+function reissuedPostingId(requestedUrl, finalUrl, jobId) {
+  let from;
+  let to;
+  try {
+    from = new URL(requestedUrl);
+    to = new URL(finalUrl);
+  } catch {
+    return false;
+  }
+  if (from.hostname.toLowerCase() !== to.hostname.toLowerCase()) return false;
+  const fromSegments = from.pathname.toLowerCase().split('/');
+  const toSegments = to.pathname.toLowerCase().split('/');
+  const at = fromSegments.indexOf(jobId);
+  if (at < 1 || at >= toSegments.length) return false;
+  if (fromSegments.slice(0, at).join('/') !== toSegments.slice(0, at).join('/')) return false;
+  const reissued = toSegments[at];
+  return (UUID_ONLY.test(jobId) && NUMERIC_ID_ONLY.test(reissued))
+    || (NUMERIC_ID_ONLY.test(jobId) && UUID_ONLY.test(reissued));
+}
+
 function firstMatch(patterns, text = '') {
   return patterns.find((pattern) => pattern.test(text));
 }
@@ -439,7 +472,7 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // not expired: a portal migration can 301 live postings too, and a false
   // "expired" permanently filters a real job out of scans.
   const jobId = jobIdToken(requestedUrl);
-  if (jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId)) {
+  if (jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId) && !reissuedPostingId(requestedUrl, finalUrl, jobId)) {
     return {
       result: 'uncertain',
       code: 'redirected_off_posting',

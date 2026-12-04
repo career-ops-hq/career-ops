@@ -1,0 +1,142 @@
+// tests/liveness-browser-embedded-ats.test.mjs — checkUrlLiveness reads the
+// Apply control where a careers page actually puts it: in an embedded ATS
+// frame on another origin, and inside nested shadow roots.
+//
+// Measured 2026-12-04, four live postings read uncertain/no_apply_control:
+//   - A careers page reached by ?ashby_jid=, and one at
+//     /job-detail/{greenhouse id}/, embed their ATS in a cross-origin frame (jobs.ashbyhq.com,
+//     job-boards.greenhouse.io) whose address names the posting. Only
+//     same-origin frames were read, so the Apply control inside was missed.
+//   - A Salesforce Experience Cloud careers page renders "Apply for this
+//     Position" as a <button> eight shadow roots deep, which
+//     document.querySelectorAll does not reach.
+//
+// This file launches Chromium and is skipped with a warning where it cannot
+// launch (a failure under `test-all.mjs --needs browser`). Every page and frame
+// is served by a route registered after the liveness guard's, which makes it
+// run first: nothing is resolved or fetched.
+import { pass, fail, toolUnavailable } from './helpers.mjs';
+import { checkUrlLiveness, framesPosting, installLivenessRouteGuard, newLivenessPage } from '../liveness-browser.mjs';
+
+console.log('\nliveness-browser — embedded ATS frames and shadow roots');
+
+const ID = 'd9f6d354-2473-4af3-92c8-608de3e6977b';
+const GH_ID = '6275633004';
+const POSTING = `<p>${'Founding Engineer. '.repeat(30)}</p>`;
+const html = (body, head = '') => `<!doctype html><html><head>${head}</head><body>${body}</body></html>`;
+const APPLY_FORM = html('<form><button type="submit">Submit Application</button></form>');
+
+// framesPosting: the id must be a whole path segment or a whole query value.
+const framesCases = [
+  [`https://jobs.ashbyhq.com/acme/${ID}/application?embed=js`, ID, true, 'Ashby embed path'],
+  [`https://job-boards.greenhouse.io/embed/job_app?for=acme&token=${GH_ID}`, GH_ID, true, 'Greenhouse embed token'],
+  [`https://tracker.example/pixel?url=${encodeURIComponent(`https://careers.example.com/job-detail/${GH_ID}/`)}`, GH_ID, false, 'tracker with the page address encoded in a parameter'],
+  [`https://ads.example/slot/${GH_ID}0`, GH_ID, false, 'a longer number containing the id'],
+  ['https://ads.example/widget', GH_ID, false, 'a frame that names no posting'],
+  [`https://jobs.ashbyhq.com/acme/${ID}`, null, false, 'no posting id to match'],
+  ['about:blank', ID, false, 'about:blank'],
+];
+for (const [url, id, want, label] of framesCases) {
+  if (framesPosting(url, id) === want) pass(`framesPosting: ${label} → ${want}`);
+  else fail(`framesPosting: ${label} → ${!want} (want ${want})`);
+}
+
+let browser;
+try {
+  const { chromium } = await import('playwright');
+  try {
+    browser = await chromium.launch({ headless: true });
+  } catch (e) {
+    toolUnavailable('browser', `embedded ATS checks skipped: Chromium cannot launch (${e.message.split('\n')[0]})`);
+  }
+  if (browser) {
+    const check = async (url, routes) => {
+      const page = await newLivenessPage(browser);
+      try {
+        await installLivenessRouteGuard(page);
+        for (const [pattern, body] of Object.entries(routes)) {
+          await page.route(pattern, (route) => route.fulfill({ contentType: 'text/html', body }));
+        }
+        return await checkUrlLiveness(page, url);
+      } finally {
+        await page.context().close();
+      }
+    };
+
+    // Ashby embed reached by ?ashby_jid=, as a careers page that embeds Ashby does.
+    const ashbyPage = `https://careers.example.com/careers/opportunities?ashby_jid=${ID}`;
+    const ashbyFrame = `https://jobs.ashbyhq.com/acme/${ID}/application?embed=js`;
+    const ashby = await check(ashbyPage, {
+      [ashbyPage]: html(`<main>${POSTING}<iframe src="${ashbyFrame}" width="600" height="300"></iframe></main>`),
+      [ashbyFrame]: APPLY_FORM,
+    });
+    if (ashby.result === 'active' && ashby.code === 'apply_control_visible') {
+      pass('an Apply control inside a cross-origin Ashby frame that names the posting reads active');
+    } else {
+      fail(`Ashby embed: ${JSON.stringify(ashby)}`);
+    }
+
+    // Greenhouse embed on a page whose path carries the id, as a careers page that embeds Greenhouse does.
+    const ghPage = `https://careers.example.com/job-detail/${GH_ID}/`;
+    const ghFrame = `https://job-boards.greenhouse.io/embed/job_app?for=acme&token=${GH_ID}`;
+    const gh = await check(ghPage, {
+      [ghPage]: html(`<main>${POSTING}<iframe src="${ghFrame}" width="600" height="300"></iframe></main>`),
+      [ghFrame]: APPLY_FORM,
+    });
+    if (gh.result === 'active' && gh.code === 'apply_control_visible') {
+      pass('an Apply control inside a cross-origin Greenhouse frame that names the posting reads active');
+    } else {
+      fail(`Greenhouse embed: ${JSON.stringify(gh)}`);
+    }
+
+    // A cross-origin frame that does not name the posting is somebody else's
+    // widget: its Apply button is not this posting's.
+    const otherFrame = 'https://widgets.example.net/jobs-widget';
+    const other = await check(ghPage, {
+      [ghPage]: html(`<main>${POSTING}<iframe src="${otherFrame}" width="600" height="300"></iframe></main>`),
+      [otherFrame]: APPLY_FORM,
+    });
+    if (other.result === 'uncertain' && other.code === 'no_apply_control') {
+      pass('an Apply button in a cross-origin frame that does not name the posting is not read');
+    } else {
+      fail(`unrelated cross-origin frame: ${JSON.stringify(other)}`);
+    }
+
+    // A button eight shadow roots deep, the Salesforce Experience Cloud shape.
+    const shadowUrl = 'https://careers.example.com/s/?recordId=a00000000000001';
+    const NESTED = `<script>
+      customElements.define('x-layer', class extends HTMLElement {
+        connectedCallback() {
+          const depth = Number(this.getAttribute('depth'));
+          const inner = depth > 1
+            ? '<x-layer depth="' + (depth - 1) + '" label="' + this.getAttribute('label') + '"></x-layer>'
+            : '<button type="button">' + this.getAttribute('label') + '</button>';
+          this.attachShadow({ mode: 'open' }).innerHTML = inner;
+        }
+      });
+    </script>`;
+    const deep = await check(shadowUrl, {
+      [shadowUrl]: html(`<main>${POSTING}<x-layer depth="8" label="Apply for this Position"></x-layer></main>`, NESTED),
+    });
+    if (deep.result === 'active' && deep.code === 'apply_control_visible') {
+      pass('a <button> eight open shadow roots deep reads as an Apply control');
+    } else {
+      fail(`nested shadow button: ${JSON.stringify(deep)}`);
+    }
+
+    // The chrome rule still holds through shadow roots: a shadow button whose
+    // host sits in the page header is the site's own link.
+    const chrome = await check(shadowUrl, {
+      [shadowUrl]: html(`<header><x-layer depth="3" label="Apply"></x-layer></header><main>${POSTING}</main>`, NESTED),
+    });
+    if (chrome.result === 'uncertain' && chrome.code === 'no_apply_control') {
+      pass('a shadow-root Apply button inside <header> is still page chrome');
+    } else {
+      fail(`shadow button in header: ${JSON.stringify(chrome)}`);
+    }
+  }
+} catch (e) {
+  fail(`embedded ATS tests crashed: ${e.message}`);
+} finally {
+  await browser?.close();
+}
