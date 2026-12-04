@@ -7,6 +7,8 @@ import {
   readPrivacyConfig,
   getPrivacyConfigPath,
   loadPrivacyGuard,
+  CATEGORY,
+  MIN_DIGITS_RUN,
 } from './lib/privacy-guard.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -58,6 +60,23 @@ function isInside(dir, target) {
 }
 
 /**
+ * True when `rel` resolves inside the data root once symbolic links are
+ * followed. A path that does not exist yet is judged by its nearest existing
+ * folder, so `notes/me.md` under a `notes` link to another folder is outside.
+ */
+function resolvesInsideRoot(rel) {
+  let p = path.resolve(root, rel);
+  for (;;) {
+    try {
+      return isInside(fs.realpathSync(root), fs.realpathSync(p));
+    } catch (err) {
+      if (err.code !== 'ENOENT' || path.dirname(p) === p) return false;
+      p = path.dirname(p);
+    }
+  }
+}
+
+/**
  * The files scrub, restore and status work on: the defaults, the config's
  * workspace_files, and (for restore) every file the map says it tokenized, so a
  * file dropped from the config is still restored.
@@ -77,7 +96,15 @@ function workspaceFiles(config, map) {
       return;
     }
     if (source === 'workspace_files') listed.add(rel);
-    if (!files.includes(rel)) files.push(rel);
+    if (files.includes(rel)) return;
+    // The default files may be links on purpose (a cv.md kept elsewhere); an
+    // extra path must not reach outside the data root through one.
+    if (!resolvesInsideRoot(rel)) {
+      console.warn(`[privacy] WARNING: ${source} entry "${f}" leads outside the data root through a symbolic link; skipped.`);
+      listed.delete(rel);
+      return;
+    }
+    files.push(rel);
   };
   for (const f of config?.workspaceFiles ?? []) add(f, 'workspace_files');
   for (const f of Array.isArray(map?.__files__) ? map.__files__ : []) add(f, 'token map __files__');
@@ -85,8 +112,10 @@ function workspaceFiles(config, map) {
 }
 
 /**
- * Text files under the data root that still contain a configured text value,
- * as [{file, count}]. Never returns the values themselves. walkTree() skips
+ * Text files under the data root that still contain a configured value, as
+ * [{file, count}]: each text value match counts once, and each line holding a
+ * configured number (matched as the guard matches it) counts once. Never
+ * returns the values themselves. walkTree() skips
  * symlinks and nested checkouts; this also skips .git, node_modules, the token
  * map, other file types, files over STATUS_MAX_BYTES and the absolute paths in
  * `skip` (the privacy config, which holds the values by design).
@@ -94,7 +123,8 @@ function workspaceFiles(config, map) {
 function findReadableValues(guard, dataRoot = root, { skip = [] } = {}) {
   const skipped = new Set(skip.map((f) => path.resolve(f)));
   const values = [...(guard?.textValues ?? [])].filter((v) => v.length >= 5);
-  if (values.length === 0) return [];
+  const numbers = (guard?.digitStrings?.size ?? 0) + (guard?.digitRuns?.size ?? 0) > 0;
+  if (values.length === 0 && !numbers) return [];
   const res = values.map((v) => new RegExp(escapeRe(v), 'gi'));
   const found = [];
   const files = walkTree(dataRoot, {
@@ -111,7 +141,14 @@ function findReadableValues(guard, dataRoot = root, { skip = [] } = {}) {
     } catch {
       continue;
     }
-    const count = res.reduce((n, re) => n + (text.match(re)?.length ?? 0), 0);
+    let count = res.reduce((n, re) => n + (text.match(re)?.length ?? 0), 0);
+    // Line by line, so digits from unrelated lines never join into a match.
+    if (numbers) {
+      for (const line of text.split('\n')) {
+        if (line.replace(/\D/g, '').length < MIN_DIGITS_RUN) continue;
+        if (guard.inspect(line).some((f) => f.category === CATEGORY.CONFIGURED_NUMBER)) count++;
+      }
+    }
     if (count > 0) found.push({ file: path.relative(dataRoot, full).split(path.sep).join('/'), count });
   }
   return found.sort((a, b) => a.file.localeCompare(b.file));

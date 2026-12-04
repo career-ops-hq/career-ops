@@ -932,3 +932,51 @@ test('restore never writes outside the data root for a path planted in the token
     assert.equal(fs.readFileSync(path.join(dir, 'cv.md'), 'utf8'), 'Jane Placeholder\n');
   });
 });
+
+test('a listed path that leads outside the data root through a symbolic link is skipped', (t) => {
+  withTempDir((dir) => {
+    withTempDir((outside) => {
+      fs.writeFileSync(path.join(outside, 'me.md'), 'Jane Placeholder\n', 'utf8');
+      try {
+        fs.symlinkSync(outside, path.join(dir, 'notes'), 'dir');
+      } catch {
+        t.skip('symbolic links are not available here');
+        return;
+      }
+      writeFiles(dir, {
+        'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\nworkspace_files:\n  - notes/me.md\n',
+        'cv.md': 'Jane Placeholder\n',
+      });
+      const res = runCli(dir, 'scrub');
+      assert.equal(res.status, 0, res.stderr);
+      assert.match(res.stderr, /workspace_files entry "notes\/me\.md" leads outside the data root through a symbolic link; skipped/);
+      assert.doesNotMatch(res.stderr, /does not exist/);
+      assert.equal(fs.readFileSync(path.join(outside, 'me.md'), 'utf8'), 'Jane Placeholder\n');
+      const map = JSON.parse(fs.readFileSync(path.join(dir, '.pii-token-map.json'), 'utf8'));
+      assert.deepEqual(map.__files__, ['cv.md']);
+
+      // A token map that names the same path does not lead restore there either.
+      map.__files__.push('notes/me.md');
+      fs.writeFileSync(path.join(dir, '.pii-token-map.json'), JSON.stringify(map), 'utf8');
+      fs.writeFileSync(path.join(outside, 'me.md'), 'PRIVACY_VALUE_1\n', 'utf8');
+      const restore = runCli(dir, 'restore');
+      assert.match(restore.stderr, /token map __files__ entry "notes\/me\.md" leads outside the data root/);
+      assert.equal(fs.readFileSync(path.join(outside, 'me.md'), 'utf8'), 'PRIVACY_VALUE_1\n');
+    });
+  });
+});
+
+test('status also counts lines that hold a configured number, without printing it', () => {
+  withTempDir((dir) => {
+    writeFiles(dir, {
+      'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\n  phone: "+1 555 010 0199"\n',
+      'notes/call.md': 'Call me on 555-010-0199.\nOr (555) 010 0199 after six.\n',
+      'notes/dates.md': '2026-01-05\n55501\n00199\n',
+    });
+    const res = runCli(dir, 'status');
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /notes\/call\.md: 2/);
+    assert.doesNotMatch(res.stdout, /notes\/dates\.md/, 'digits on separate lines never join into a match');
+    assert.doesNotMatch(res.stdout + res.stderr, /555|0199/);
+  });
+});

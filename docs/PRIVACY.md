@@ -207,11 +207,19 @@ node pii-workspace.mjs restore   # put the real values back
 It covers `cv.md`, `config/profile.yml`, `modes/_profile.md`,
 `article-digest.md` and `data/career-profile.yml`; list your own files under a
 top-level `workspace_files:` in `config/privacy.yml` (not under `protected:`; a
-listed file that does not exist is reported and skipped). `status` also lists
-every text file under the data root that still holds a configured value (path
-and count, never the value), so you see what a session could read. The privacy
+listed file that does not exist, or that leads outside the data root through a
+symbolic link, is reported and skipped). `status` also lists the text files
+under the data root that still hold a configured value (path and count, never
+the value), so you see what a session could read: a configured number counts
+once per line that holds it, since scrub leaves numbers readable. The privacy
 config itself always holds the values, so `status` names it once instead of
 listing it.
+
+`status` reads only files ending in `.md`, `.yml`, `.yaml`, `.json`, `.jsonl`,
+`.tsv`, `.csv`, `.txt`, `.tex` or `.html`, each up to 2 MiB. It does not follow
+symbolic links, and skips `.git`, `node_modules` and nested checkouts. A clean
+report covers those files only: a PDF, a larger file or a linked folder can
+still hold a value.
 
 > **`scrub` mutates your CV and profile in place.** A crash or a forgotten
 > `restore` leaves those files tokenized. Always run `restore` when the session
