@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pass, fail } from './helpers.mjs';
+import { findCaptureForUrl } from '../jd-capture.mjs';
 const root = mkdtempSync(join(tmpdir(), 'career-ops-capture-collision-'));
 const previousRoot = process.env.CAREER_OPS_ROOT;
 process.env.CAREER_OPS_ROOT = root;
@@ -50,6 +51,31 @@ try {
   });
   const realOpen = fs.promises.open;
   const realUnlink = fs.promises.unlink;
+  const pendingUrl = 'https://boards.greenhouse.io/fictional/jobs/303';
+  let visibleDuringWrite;
+  fs.promises.open = async (...args) => {
+    const file = await realOpen(...args);
+    return {
+      async writeFile(buffer) {
+        await file.writeFile(buffer.subarray(0, 4));
+        visibleDuringWrite = findCaptureForUrl(join(root, 'jds'), pendingUrl);
+        await file.writeFile(buffer.subarray(4));
+      },
+      close: () => file.close(),
+    };
+  };
+  syncBuiltinESMExports();
+  try {
+    const result = await capture(pendingUrl);
+    check('readers cannot select a capture until its PDF is complete', () => {
+      assert.equal(visibleDuringWrite, null);
+      assert.equal(findCaptureForUrl(join(root, 'jds'), pendingUrl)?.filename, result.filename);
+      assert.equal(read(result), firstBytes);
+    });
+  } finally {
+    fs.promises.open = realOpen;
+    syncBuiltinESMExports();
+  }
   for (const [label, writeFails, closeFails, unlinkFails] of [
     ['write failure removes the partial capture', true, false, false],
     ['close failure cannot mask a write failure or skip cleanup', true, true, false],
