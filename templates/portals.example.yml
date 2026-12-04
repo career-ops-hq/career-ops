@@ -193,6 +193,11 @@
 #   - `allow` empty → pass (already cleared block)
 #   - `allow` non-empty → must match at least one keyword
 #
+# A US suburb also counts as its metro for `always_allow` and `allow`: "Austin"
+# admits "Round Rock, TX". Both block tiers are checked first and never read the
+# metro, so listing the suburb in `block` still rejects it. An entry that also
+# names the metro's state ("TX", "New York") does not reach its suburbs.
+#
 # `always_allow` is optional. It rescues multi-location postings that name your
 # home region: with always_allow ["New York"] and block ["India"], a job listed
 # "Remote, New York or India" passes (New York wins), while "Remote, India" is
