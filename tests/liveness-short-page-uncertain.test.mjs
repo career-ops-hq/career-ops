@@ -89,3 +89,8 @@ test('the OpenRouter runner still refuses to evaluate a short page', () => {
   // `uncertain`, so it has to ask isUnreadableVerdict() instead.
   assert.match(unreadableJobPage({ status: 200, requestedUrl: URL, finalUrl: URL, text: SHELL }), /^insufficient_content/);
 });
+
+test('a thin Workday page that stays unconfirmed is reported as unreadable', () => {
+  const verdict = { result: 'uncertain', code: 'workday_render_unconfirmed', url: URL };
+  assert.equal(isUnreadableVerdict(verdict), true);
+});
