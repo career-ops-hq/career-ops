@@ -128,6 +128,19 @@ try {
     fail(`parseCard employment vs company: ${JSON.stringify({ e: contractCompanyRow?.employmentType, c: contractCompanyRow?.company })}`);
   }
 
+  // parseCard — internal whitespace in the employment span ("Full\nTime") maps.
+  const newlineTypeCard = `<a data-testid="job-card" href="/job/mumbai/analyst-44556677">
+    <h2>Analyst</h2><span>Acme Corp</span><span>Mumbai</span>
+    <span>₹50,000 - ₹80,000</span><span>Work from Office</span><span>Full
+Time</span>
+  </a>`;
+  const newlineTypeRow = mod.parseCard(newlineTypeCard, 'https://apna.co/jobs');
+  if (newlineTypeRow && newlineTypeRow.employmentType === 'full_time') {
+    pass('parseCard normalizes whitespace inside the employment-type span');
+  } else {
+    fail(`parseCard whitespace employment: ${JSON.stringify(newlineTypeRow?.employmentType)}`);
+  }
+
   // parseCard — no detail href must yield null.
   if (mod.parseCard('<a data-testid="job-card" href="/jobs">no job link</a>', 'u') === null) {
     pass('parseCard returns null for a card with no detail href');
@@ -275,6 +288,15 @@ try {
     pass('fetch() marks the list truncated when the max_pages budget is exhausted');
   } else {
     fail(`fetch() truncation: rows=${truncFetched.length} truncated=${JSON.stringify(truncFetched.truncated)}`);
+  }
+
+  // fetch() — when the context probe budget (ctx.maxPages) ends the walk below
+  // the entry's max_pages, results must also be marked truncated.
+  const ctxTruncFetched = await apna.fetch({ max_pages: 10 }, { ...truncCtx, maxPages: 2 });
+  if (ctxTruncFetched.length === 2 && ctxTruncFetched.truncated?.reason === 'page-cap') {
+    pass('fetch() marks results truncated when ctx.maxPages ends the walk');
+  } else {
+    fail(`fetch() ctx-budget truncation: rows=${ctxTruncFetched.length} truncated=${JSON.stringify(ctxTruncFetched.truncated)}`);
   }
 
   // fetch() — a listing page with job-shaped links but no cards must reject.

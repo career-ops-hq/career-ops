@@ -97,7 +97,7 @@ function workplaceFromSpan(span) {
  * @param {string} span
  */
 function employmentFromSpan(span) {
-  const s = span.toLowerCase().trim();
+  const s = span.toLowerCase().replace(/\s+/g, ' ').trim();
   if (s === 'full time') return 'full_time';
   if (s === 'part time') return 'part_time';
   if (s === 'internship') return 'internship';
@@ -177,7 +177,7 @@ export function parseCard(card, pageUrl) {
     detailSpans.find((s) => /^work from (office|home)$/i.test(s.trim()) || /^hybrid$/i.test(s.trim())) ?? '',
   );
   const employmentType = employmentFromSpan(
-    detailSpans.find((s) => /^(full|part)\s*time$|^internship$|^contract$|^temporary$/i.test(s.trim())) ?? '',
+    detailSpans.find((s) => /^(full|part)\s*time$|^internship$|^contract$|^temporary$/i.test(s.replace(/\s+/g, ' ').trim())) ?? '',
   );
 
   const id = href.match(/(\d{6,})$/)?.[1] ?? '';
@@ -298,6 +298,7 @@ export default {
     const jobs = [];
     let stoppedAtEmpty = false;
     let stoppedAtRepeat = false;
+    let stoppedAtBudget = false;
     const seenUrls = new Set();
 
     for (let page = 1; page <= pages; page++) {
@@ -321,15 +322,20 @@ export default {
         for (const r of fresh) seenUrls.add(r.url);
         jobs.push(...fresh);
       }
-      if (page < pages) await sleep(PAGE_DELAY_MS, ctx);
+      if (page === pages) {
+        stoppedAtBudget = true; // the walk used its whole page budget
+      } else {
+        await sleep(PAGE_DELAY_MS, ctx);
+      }
     }
 
-    // Truncation is real when the page ceiling stopped us with more board
-    // available — at ANY budget, not just the cap. Natural stops (empty tail,
-    // repeated page) stay unmarked.
-    if (!stoppedAtEmpty && !stoppedAtRepeat && pages === entryMax) {
+    // Truncation is real when a page budget ended the walk with more board
+    // available — whether the entry's max_pages or the context probe budget.
+    // Natural stops (empty tail, repeated page) stay unmarked.
+    if (!stoppedAtEmpty && !stoppedAtRepeat && stoppedAtBudget) {
+      const budgetName = pages === entryMax ? 'max_pages' : 'ctx.maxPages (probe budget)';
       console.warn(
-        `⚠️  apna: ${entry?.name ?? ''} truncated at max_pages=${pages} (${jobs.length} jobs) — raise max_pages to walk further`,
+        `⚠️  apna: ${entry?.name ?? ''} truncated at ${budgetName}=${pages} (${jobs.length} jobs) — raise max_pages to walk further`,
       );
       markTruncated(jobs, 'page-cap', { fetched: jobs.length });
     }
