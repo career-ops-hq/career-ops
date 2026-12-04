@@ -1,6 +1,7 @@
 import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers } from './tracker-parse.mjs';
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
+import { applyInboxSkip } from './lib/inbox-skip.mjs';
 
 // Portals write closure banners with typographic punctuation and accents:
 // WTTJ renders "Cette offre n’est plus disponible." with U+2019, not ASCII "'".
@@ -803,10 +804,10 @@ export function pendingPipelineUrls(pipelineText) {
 }
 
 /**
- * Close open Pending rows whose posting is in `closedUrls`: the checkbox flips
- * to `[x]` (the same mark the inbox Skip button writes, so the row leaves the
- * inbox and the batch queue) and a `closed YYYY-MM-DD` cell is appended. No
- * line is removed.
+ * Close open Pending rows whose posting is in `closedUrls`. The checkbox flip
+ * is the inbox Skip button's own writer (applyInboxSkip), so the row leaves the
+ * inbox and the batch queue the same way; a `closed YYYY-MM-DD` cell is then
+ * appended to each row that flipped. No line is removed.
  *
  * @param {string} pipelineText
  * @param {Iterable<string>} closedUrls
@@ -815,14 +816,18 @@ export function pendingPipelineUrls(pipelineText) {
  */
 export function planPendingExpiry(pipelineText, closedUrls, day) {
   const closed = new Set([...closedUrls].filter(Boolean));
-  const { lines, rows } = pipelinePendingRows(pipelineText);
-  const hit = [];
-  for (const row of rows) {
-    if (!closed.has(row.url)) continue;
-    const m = lines[row.index].match(PIPELINE_CHECKBOX);
-    lines[row.index] = `${m[1]}[x]${m[3]} | closed ${day}`;
-    hit.push(row.url);
-  }
   const nl = String(pipelineText ?? '').includes('\r\n') ? '\r\n' : '\n';
-  return { text: lines.join(nl), closed: hit };
+  let text = String(pipelineText ?? '');
+  const hit = [];
+  for (const url of new Set(pipelinePendingRows(text).rows.map((r) => r.url))) {
+    if (!closed.has(url)) continue;
+    const before = text.split(/\r?\n/);
+    const res = applyInboxSkip(text, url, true);
+    if (!res.ok || res.changed === 0) continue;
+    const after = res.text.split(/\r?\n/);
+    for (let i = 0; i < after.length; i++) if (after[i] !== before[i]) after[i] += ` | closed ${day}`;
+    text = after.join(nl);
+    for (let n = 0; n < res.changed; n++) hit.push(url);
+  }
+  return { text, closed: hit };
 }
