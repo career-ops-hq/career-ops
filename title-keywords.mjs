@@ -244,6 +244,9 @@ export function compileContentKeyword(kw) {
   // accent folding by design). Strip gender markers so "word:charge(e)"
   // matches the stripped description "charge".
   const markerless = stripGenderMarkers(kw);
+  // A keyword that collapses to empty or whitespace (e.g. "(e)") must not
+  // become an empty pattern that matches everything.
+  if (!markerless.trim()) return () => false;
   const prefixed = compilePrefixedKeyword(markerless);
   if (prefixed) return prefixed;
   return (lower) => stripGenderMarkers(lower).includes(markerless);

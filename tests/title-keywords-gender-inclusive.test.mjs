@@ -124,6 +124,15 @@ try {
   } else {
     fail('"Responsable·e-commerce" must still be rejected by negative word:e-commerce');
   }
+
+  // A content keyword that collapses to empty must not match everything
+  // (review round 5): compileContentKeyword('(e)') must reject all descriptions.
+  const emptyContent = mod.compileContentKeyword('(e)');
+  if (emptyContent('Software Engineer description') === false) {
+    pass('compileContentKeyword("(e)") no longer matches every description');
+  } else {
+    fail('compileContentKeyword("(e)") must not match unrelated descriptions');
+  }
 } catch (e) {
   fail(`gender-inclusive tests crashed: ${e?.stack || e}`);
 }
