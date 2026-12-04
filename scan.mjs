@@ -5198,9 +5198,9 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
     hadBrowserOffer = true;
     return page;
   }
-  const checkPage = (page, url) => headed
-    ? checkUrlLivenessWithFallback(page, url, { getHeadedPage: () => headed.get(), robotsGate })
-    : checkUrlLiveness(page, url);
+  const checkPage = (page, url, expectedTitle = '') => headed
+    ? checkUrlLivenessWithFallback(page, url, { getHeadedPage: () => headed.get(), robotsGate, expectedTitle })
+    : checkUrlLiveness(page, url, { expectedTitle });
 
   // Two permanent buckets, one observational, one transient passthrough:
   //   verified  → active pages, transient nav errors and a still-empty page
@@ -5230,7 +5230,7 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
       // as in check-liveness.mjs. Only an inconclusive null needs the browser.
       if (!verdict) {
         offerPage = await browserForOffer();
-        verdict = await checkPage(offerPage, verifyTargetUrl(offer));
+        verdict = await checkPage(offerPage, verifyTargetUrl(offer), offer.title);
       }
       const { result, code, reason } = verdict;
       if (result === 'expired') {

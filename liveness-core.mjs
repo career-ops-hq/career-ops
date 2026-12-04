@@ -376,7 +376,19 @@ function hasApplyControl(controls = []) {
   return controls.some((control) => APPLY_PATTERNS.some((pattern) => pattern.test(control)));
 }
 
-export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '', bodyText: rawBodyText = '', applyControls: rawApplyControls = [], now = new Date() } = {}) {
+// True when the page text names the role: the whole normalized title, or at
+// least 60% of its distinct words (a search hit may abbreviate the title).
+function pageNamesTitle(bodyText, title) {
+  const wanted = normalizeForMatch(title).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  if (!wanted) return true;
+  const haystack = ` ${bodyText.replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
+  if (haystack.includes(` ${wanted} `)) return true;
+  const words = [...new Set(wanted.split(' '))];
+  const found = words.filter((w) => haystack.includes(` ${w} `)).length;
+  return found / words.length >= 0.6;
+}
+
+export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '', bodyText: rawBodyText = '', applyControls: rawApplyControls = [], expectedTitle = '', now = new Date() } = {}) {
   const bodyLines = normalizeForMatch(rawBodyText, { keepLineBreaks: true });
   const bodyText = bodyLines.replace(/\n/g, ' ');
   const applyControls = (Array.isArray(rawApplyControls) ? rawApplyControls : []).map((control) => normalizeForMatch(control));
@@ -440,6 +452,17 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // "expired" permanently filters a real job out of scans.
   const jobId = jobIdToken(requestedUrl);
   if (jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId)) {
+    // With the role title in hand the landing page can be judged: a generic
+    // careers page that never names the role is the dead posting's redirect
+    // (a 302 to the careers home), not a migrated copy of it. A migrated
+    // posting keeps its title, so a page that shows the title stays uncertain.
+    if (expectedTitle && !pageNamesTitle(bodyText, expectedTitle)) {
+      return {
+        result: 'expired',
+        code: 'redirected_to_landing',
+        reason: `redirected to ${finalUrl} — job id "${jobId}" missing from final URL and the page does not name "${expectedTitle}"`,
+      };
+    }
     return {
       result: 'uncertain',
       code: 'redirected_off_posting',
