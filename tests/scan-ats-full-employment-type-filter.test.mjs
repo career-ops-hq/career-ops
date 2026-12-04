@@ -51,6 +51,8 @@ function check(label, ok, detail = '') {
   const strict = buildEmploymentTypeGate({ allow: ['contract'], include_unknown: false });
   const blind = sourcesWithoutEmploymentType(strict, ['greenhouse', 'ashby', 'lever', 'workable', 'workday'], ['yc']);
   check('warning names sources that state no type', blind.join('|') === 'greenhouse|workday', blind.join('|'));
+  check('Personio and Recruitee read an employment type, so they are not named',
+    sourcesWithoutEmploymentType(strict, ['personio', 'recruitee', 'ashby']).length === 0);
   check('SmartRecruiters states an employment type, so it is not named',
     sourcesWithoutEmploymentType(strict, ['smartrecruiters', 'ashby']).length === 0);
   check('warning names Greenhouse boards reached through --seeds',
@@ -199,6 +201,36 @@ void strict;
       r.status === 0 && /Starting a fresh sweep/.test(r.stderr || '')
         && out.postingsDroppedEmploymentType === 1 && (out.postingsDroppedEmploymentTypeUnknown ?? 0) === 0,
       `status=${r.status} d=${out.postingsDroppedEmploymentType} u=${out.postingsDroppedEmploymentTypeUnknown}\n${(r.stderr || '').slice(-400)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+{
+  const dir = mkdtempSync(join(tmpdir(), 'ats-full-employment-stop-'));
+  try {
+    const base = prepare(dir, `${TITLE}employment_type_filter:\n  allow: [contract]\n  include_unknown: false\n`);
+    writeFileSync(join(dir, 'data', 'cache', 'ats-companies', 'ashby.json'), JSON.stringify(['sandbox-co-0', 'sandbox-co-1']), 'utf-8');
+    const stopper = join(dir, 'stopper.mjs');
+    writeFileSync(stopper, `
+import ${JSON.stringify(pathToFileURL(base).href)};
+import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'ashby.mjs')).href)};
+const first = provider.fetch;
+provider.fetch = async (entry) => {
+  if (entry.name === 'sandbox-co-0') return first(entry);
+  setImmediate(() => process.emit('SIGTERM'));
+  return new Promise(() => {});
+};
+`, 'utf-8');
+    const r = spawnSync(NODE, [
+      '--import', pathToFileURL(stopper).href, join(ROOT, 'scan-ats-full.mjs'),
+      '--ats', 'ashby', '--limit', '2', '--since', '7', '--include-undated', '--json',
+    ], { cwd: dir, encoding: 'utf-8', timeout: 30_000, env: childEnv(dir) });
+    let out = {};
+    try { out = JSON.parse(r.stdout); } catch { /* reported below */ }
+    check('an interrupted --json run reports the employment-type drops so far',
+      out.stoppedEarly === true && out.postingsDroppedEmploymentType === 2 && out.postingsDroppedEmploymentTypeUnknown === 1,
+      `status=${r.status} out=${JSON.stringify({ s: out.stoppedEarly, d: out.postingsDroppedEmploymentType, u: out.postingsDroppedEmploymentTypeUnknown })}\n${(r.stderr || '').slice(-400)}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
