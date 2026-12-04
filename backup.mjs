@@ -94,9 +94,11 @@ function sleepSync(ms) {
  * sync client never uploads a truncated marker and the open-for-truncate on the
  * existing file (which iCloud can refuse) is avoided. Retries a transient
  * sync-client refusal a few times, then rethrows the last error.
- * `write` and `sleep` are injectable for tests.
+ * A failure to remove the temp file never replaces the manifest error or stops
+ * the retries: it is ignored, and at worst leaves a stray dotfile.
+ * `write`, `remove` and `sleep` are injectable for tests.
  */
-export function writeManifestWithRetry(path, content, { write = writeFileSync, sleep = sleepSync, delays = MANIFEST_RETRY_DELAYS_MS } = {}) {
+export function writeManifestWithRetry(path, content, { write = writeFileSync, remove = rmSync, sleep = sleepSync, delays = MANIFEST_RETRY_DELAYS_MS } = {}) {
   for (let attempt = 0; ; attempt++) {
     const tmp = join(dirname(path), `.career-ops-${randomUUID()}.part`);
     try {
@@ -104,7 +106,11 @@ export function writeManifestWithRetry(path, content, { write = writeFileSync, s
       renameSyncWithRetry(tmp, path);
       return;
     } catch (error) {
-      rmSync(tmp, { force: true });
+      try {
+        remove(tmp, { force: true });
+      } catch {
+        // keep the manifest error and the retry budget
+      }
       if (!isTransientWriteError(error) || attempt >= delays.length) throw error;
       sleep(delays[attempt]);
     }

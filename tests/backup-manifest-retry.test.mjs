@@ -49,6 +49,26 @@ test('a persistent failure is bounded, rethrown, and leaves the old marker', (t)
   assert.deepEqual(readdirSync(dir), [MANIFEST_NAME]);
 });
 
+test('a failed temp-file cleanup neither stops the retries nor hides the manifest error', (t) => {
+  const { target } = fixture(t);
+  const failingRemove = () => { throw Object.assign(new Error('cannot remove'), { code: 'EPERM' }); };
+  let calls = 0;
+  writeManifestWithRetry(target, 'new', {
+    write: (p, c) => { if (++calls < 3) throw eDeadlk(); writeFileSync(p, c); },
+    remove: failingRemove,
+    sleep: () => {},
+  });
+  assert.equal(calls, 3, 'retried through the cleanup failures');
+  assert.equal(readFileSync(target, 'utf8'), 'new');
+  calls = 0;
+  assert.throws(
+    () => writeManifestWithRetry(target, 'x', { write: () => { calls++; throw eDeadlk(); }, remove: failingRemove, sleep: () => {} }),
+    /-11/,
+    'the manifest error, not the cleanup error, is rethrown',
+  );
+  assert.equal(calls, MANIFEST_RETRY_DELAYS_MS.length + 1);
+});
+
 test('a non-transient error is not retried', (t) => {
   const { target } = fixture(t);
   let calls = 0;
