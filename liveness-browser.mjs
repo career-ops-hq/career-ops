@@ -757,11 +757,18 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
     // insufficient_content, also `uncertain` but with a code that says the page
     // did render something.
     if (verdict.code === 'insufficient_content' && !reading.bodyText.trim()) {
-      verdict = {
-        result: 'uncertain',
-        code: 'empty_page',
-        reason: 'page still empty when the poll ended — not trusted as evidence of removal',
-      };
+      const documentText = await response?.text?.().catch(() => null);
+      verdict = status >= 200 && status < 300 && documentText?.trim() === ''
+        ? {
+            result: 'uncertain',
+            code: 'empty_document',
+            reason: `HTTP ${status} with an empty document — nothing to read or render`,
+          }
+        : {
+            result: 'uncertain',
+            code: 'empty_page',
+            reason: 'page still empty when the poll ended — not trusted as evidence of removal',
+          };
     }
 
     if (page && page._blockedByGuard) {
