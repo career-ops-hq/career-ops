@@ -83,8 +83,23 @@ function splitSkills(value) {
   return parts.map((s) => s.trim()).filter(Boolean);
 }
 
-// A skills value that only states a level (`expert`, `advanced, 5 years`).
-const PROFICIENCY_VALUE = /^(?:expert|advanced|intermediate|beginner|proficient|fluent|native|basic|familiar|working knowledge|strong|solid)(?:\s*[,;(-].*)?$/i;
+// `**C++**: expert` names a skill and states a level; `**Languages:** BASIC,
+// Python` is a category over two skills. The label is read as a skill only when
+// it is not a category word and the value is a level word followed by nothing
+// but level details (years, experience, other level words).
+const SKILL_LEVELS = /^(?:expert|advanced|intermediate|beginner|proficient|fluent|native|familiar|working knowledge|strong|solid)\b/i;
+const LEVEL_DETAIL = /^(?:\d|.*\b(?:years?|yrs?|months?|experience)\b|(?:expert|advanced|intermediate|beginner|proficient|fluent|native|familiar|working knowledge|strong|solid)$)/i;
+const CATEGORY_LABEL = /^(?:languages?|programming languages?|tools?|frameworks?|libraries|technologies|technical|platforms?|databases?|cloud|devops|skills?|other|misc(?:ellaneous)?|soft skills|methodologies|testing|data|frontend|backend|os|operating systems|infrastructure|software|hardware|concepts|areas|domains?|certifications?)$/i;
+
+function levelLabelledSkill(label, payload) {
+  const name = label.replace(/\*\*(.+?)\*\*/g, '$1').trim();
+  if (!name || CATEGORY_LABEL.test(name)) return null;
+  const value = payload.trim();
+  const parts = splitSkills(value);
+  if (parts.length === 0 || !SKILL_LEVELS.test(parts[0])) return null;
+  if (!parts.slice(1).every((p) => LEVEL_DETAIL.test(p))) return null;
+  return `${name} (${value})`;
+}
 
 function parseCv(text, source) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
@@ -147,9 +162,8 @@ function parseCv(text, source) {
       const labelled = unbulleted.match(/^\*\*(.+?)(?::\*\*|\*\*:)\s*(.*)$/);
       // Bold markers come off the chosen payload, labelled or not, before it is split.
       const payload = (labelled ? labelled[2] : unbulleted).replace(/\*\*(.+?)\*\*/g, '$1');
-      // `**C++**: expert` names a skill and states its level: the label is the
-      // skill, so keep it and the level together rather than listing only 'expert'.
-      if (labelled && PROFICIENCY_VALUE.test(payload.trim())) addFact(section, `${labelled[1].replace(/\*\*(.+?)\*\*/g, '$1').trim()} (${payload.trim()})`, lineNo);
+      const levelled = labelled ? levelLabelledSkill(labelled[1], payload) : null;
+      if (levelled) addFact(section, levelled, lineNo);
       else for (const skill of splitSkills(payload)) addFact(section, skill, lineNo);
     } else if (section === 'certifications') addFact(section, value, lineNo);
     else if (['experiences', 'projects', 'education'].includes(section)) {
