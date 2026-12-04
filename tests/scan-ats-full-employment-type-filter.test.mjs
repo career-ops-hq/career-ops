@@ -51,6 +51,8 @@ function check(label, ok, detail = '') {
   const strict = buildEmploymentTypeGate({ allow: ['contract'], include_unknown: false });
   const blind = sourcesWithoutEmploymentType(strict, ['greenhouse', 'ashby', 'lever', 'workable', 'workday'], ['yc']);
   check('warning names sources that state no type', blind.join('|') === 'greenhouse|workday', blind.join('|'));
+  check('SmartRecruiters states an employment type, so it is not named',
+    sourcesWithoutEmploymentType(strict, ['smartrecruiters', 'ashby']).length === 0);
   check('warning names Greenhouse boards reached through --seeds',
     sourcesWithoutEmploymentType(strict, ['ashby'], ['yc']).join('|') === 'the Greenhouse boards in --seeds');
   check('no warning while unknown types pass',
@@ -175,6 +177,28 @@ void strict;
     const r = run(dir, preload, ['--resume']);
     check('--resume refuses a checkpoint written without the filter now in portals.yml',
       r.status === 1 && /employment_type_filter changed/.test(r.stderr || ''), `status=${r.status}\n${(r.stderr || '').slice(-400)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+{
+  const dir = mkdtempSync(join(tmpdir(), 'ats-full-employment-discard-'));
+  try {
+    const preload = prepare(dir, `${TITLE}employment_type_filter:\n  allow: [contract]\n`);
+    const fp = filterFingerprints({ title_filter: { positive: ['director'] }, employment_type_filter: { allow: ['contract'] } });
+    writeFileSync(join(dir, 'data', 'cache', 'ats-full-checkpoint.json'), JSON.stringify({
+      version: 1, limit: 1, includeUndated: true, ats: ['ashby'], filters: fp,
+      current: { name: 'ashby', resumeAt: 0, datasetLen: 99 },
+      counters: { droppedEmploymentType: 9, droppedEmploymentTypeUnknown: 4 },
+    }), 'utf-8');
+    const r = run(dir, preload, ['--resume-if-compatible']);
+    let out = {};
+    try { out = JSON.parse(r.stdout); } catch { /* reported below */ }
+    check('a discarded checkpoint does not leak its drop counts into the fresh sweep',
+      r.status === 0 && /Starting a fresh sweep/.test(r.stderr || '')
+        && out.postingsDroppedEmploymentType === 1 && (out.postingsDroppedEmploymentTypeUnknown ?? 0) === 0,
+      `status=${r.status} d=${out.postingsDroppedEmploymentType} u=${out.postingsDroppedEmploymentTypeUnknown}\n${(r.stderr || '').slice(-400)}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
