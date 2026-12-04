@@ -13,7 +13,7 @@ const TRANSIENT = 'transient';
 try {
   const workdayModule = await import(pathToFileURL(join(ROOT, 'providers/workday.mjs')).href);
   const workday = workdayModule.default;
-  const { parseWorkdayResponse, workdayDedupKey, normalizeWorkdaySearchTerms, resolveWorkdaySearchTerms } = workdayModule;
+  const { parseWorkdayResponse, workdayDedupKey, normalizeWorkdaySearchTerms, resolveWorkdaySearchTerms, isLocationCountPlaceholder } = workdayModule;
 
   // dedupKey (#3439) — one requisition served under several sites of the same
   // tenant must collapse to one key; different tenants/instances must not.
@@ -1216,6 +1216,124 @@ try {
     pass('workday.fetch() stays silent (no truncation warning) under the liveness probe cap');
   } else {
     fail(`workday probe should emit no warning, got: ${JSON.stringify(probeWarnings)}`);
+  }
+
+  // isLocationCountPlaceholder — the search-endpoint rollup shape that hides
+  // the real multi-location list (verified live: a multi-state bank posting).
+  const placeholderCases = [
+    ['6 Locations', true],
+    ['1 Location', true],
+    ['2 locations', true],
+    ['  3  Locations ', true],
+    ['Chicago, IL', false],
+    ['Green Bay, WI; Chicago, IL', false],
+    ['', false],
+    [undefined, false],
+    [null, false],
+    ['Locations', false], // no leading count — not the rollup shape
+  ];
+  let placeholderFails = 0;
+  for (const [input, expected] of placeholderCases) {
+    const got = isLocationCountPlaceholder(input);
+    if (got !== expected) {
+      placeholderFails++;
+      fail(`isLocationCountPlaceholder(${JSON.stringify(input)}) = ${got}, expected ${expected}`);
+    }
+  }
+  if (placeholderFails === 0) pass('isLocationCountPlaceholder classifies all cases correctly');
+
+  // enrichLocation — the multi-location rollup case (a multi-state bank posting shape).
+  // Detail endpoint = origin + /wday/cxs/{tenant}/{site} + externalPath, GET,
+  // jobPostingInfo.location + jobPostingInfo.additionalLocations.
+  const rollupJob = {
+    title: 'Risk Manager - Example Team',
+    url: 'https://examplebank.wd1.myworkdayjobs.com/external_careers/job/WI-Green-Bay/Risk-Manager---Example-Team_JR100001',
+    company: 'Example Bank',
+    location: '6 Locations',
+  };
+  let enrichRequests = 0;
+  let enrichRequestedUrl = null;
+  await workday.enrichLocation(rollupJob, mkWorkdayCtx(async (url) => {
+    enrichRequests++;
+    enrichRequestedUrl = url;
+    return {
+      jobPostingInfo: {
+        location: 'WI Green Bay',
+        additionalLocations: ['MN Minneapolis', 'NE Omaha', 'WI Milwaukee', 'IL Chicago', 'WI Stevens Point'],
+      },
+    };
+  }));
+  if (enrichRequests === 1 && enrichRequestedUrl === 'https://examplebank.wd1.myworkdayjobs.com/wday/cxs/examplebank/external_careers/job/WI-Green-Bay/Risk-Manager---Example-Team_JR100001') {
+    pass('workday.enrichLocation() fetches the CXS detail endpoint derived from job.url');
+  } else {
+    fail(`enrichLocation detail request: requests=${enrichRequests}, url=${JSON.stringify(enrichRequestedUrl)}`);
+  }
+  if (rollupJob.location === 'WI Green Bay; MN Minneapolis; NE Omaha; WI Milwaukee; IL Chicago; WI Stevens Point'
+      && rollupJob.location.includes('IL Chicago')) {
+    pass('workday.enrichLocation() replaces the "N Locations" placeholder with the real joined list, including Chicago');
+  } else {
+    fail(`enrichLocation result location = ${JSON.stringify(rollupJob.location)}`);
+  }
+
+  // enrichLocation — a job that already has a real (non-placeholder) single
+  // location must NOT trigger a detail-page fetch at all.
+  const singleLocJob = {
+    title: 'Software Engineer',
+    url: 'https://acme.wd12.myworkdayjobs.com/acme-jobs/job/Austin-TX/Software-Engineer_JR999',
+    company: 'Acme',
+    location: 'Austin, TX',
+  };
+  let singleLocRequests = 0;
+  await workday.enrichLocation(singleLocJob, mkWorkdayCtx(async () => {
+    singleLocRequests++;
+    return { jobPostingInfo: { location: 'Austin, TX', additionalLocations: [] } };
+  }));
+  if (singleLocRequests === 0 && singleLocJob.location === 'Austin, TX') {
+    pass('workday.enrichLocation() no-ops (no detail fetch) for a job that already has a real location');
+  } else {
+    fail(`enrichLocation should skip a real location: requests=${singleLocRequests}, location=${JSON.stringify(singleLocJob.location)}`);
+  }
+
+  // enrichLocation — a detail-page failure leaves the placeholder location
+  // unchanged (the caller's try/catch policy; this pins that a rejection
+  // propagates rather than being silently swallowed inside the provider).
+  const failJob = { title: 'X', url: 'https://acme.wd12.myworkdayjobs.com/acme-jobs/job/Multi/X_JR1', location: '3 Locations' };
+  let enrichThrew = false;
+  const failLog = await captureConsoleErrors(async () => {
+    try {
+      const err = new Error('forbidden');
+      err.status = 403;
+      await workday.enrichLocation(failJob, mkWorkdayCtx(async () => { throw err; }));
+    } catch {
+      enrichThrew = true;
+    }
+  });
+  if (!enrichThrew && failJob.location === '3 Locations' && failJob.locationUnresolved === true
+      && failLog.errors.some((line) => line.includes('status 403'))) {
+    pass('workday.enrichLocation() logs the status, flags the posting unresolved, and leaves the placeholder unchanged');
+  } else {
+    fail(`enrichLocation failure handling: threw=${enrichThrew}, location=${JSON.stringify(failJob.location)}, flag=${failJob.locationUnresolved}, log=${JSON.stringify(failLog.errors)}`);
+  }
+
+  // A multi-location posting that is already flagged costs no second request.
+  let flaggedRequests = 0;
+  await workday.enrichLocation({ ...failJob, locationUnresolved: true }, mkWorkdayCtx(async () => { flaggedRequests++; return {}; }));
+  if (flaggedRequests === 0) pass('workday.enrichLocation() spends no extra request on an already-unresolved posting');
+  else fail(`enrichLocation re-fetched an unresolved posting: ${flaggedRequests}`);
+
+  // enrichLocation — a job.url that doesn't match the Workday CXS shape (e.g.
+  // a malformed or non-Workday URL) must no-op rather than throw.
+  const badUrlJob = { title: 'Y', url: 'not-a-url', location: '2 Locations' };
+  let badUrlThrew = false;
+  try {
+    await workday.enrichLocation(badUrlJob, mkWorkdayCtx(async () => { throw new Error('should not be called'); }));
+  } catch {
+    badUrlThrew = true;
+  }
+  if (!badUrlThrew && badUrlJob.location === '2 Locations') {
+    pass('workday.enrichLocation() no-ops on an unresolvable job.url instead of throwing');
+  } else {
+    fail(`enrichLocation bad-url handling: threw=${badUrlThrew}, location=${JSON.stringify(badUrlJob.location)}`);
   }
 
   // Per-tenant retry budget: a tenant that keeps answering 429 is skipped for
