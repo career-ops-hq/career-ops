@@ -540,3 +540,12 @@ test('a choice between time ranges leaves the class unstated', () => {
   assert.equal(shiftDealbreaker(['first shift only'], r).state, 'not_stated');
   assert.equal(parseShiftFields('Shift is (7am-3pm), apply online.').shift_class, 'day');
 });
+
+test('a choice between time ranges stores no hours, a single range keeps them', () => {
+  const choice = parseShiftFields('Shift is (3pm-11pm or 7am-3pm), apply online.');
+  assert.equal(choice.shift_start, null);
+  assert.equal(choice.shift_end, null);
+  const single = parseShiftFields('Shift is (7am-3pm), apply online.');
+  assert.equal(single.shift_start, '07:00');
+  assert.equal(single.shift_end, '15:00');
+});
