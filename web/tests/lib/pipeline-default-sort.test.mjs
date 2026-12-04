@@ -11,7 +11,7 @@ const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", 
 
 test("no sort param defaults to posted, newest first", () => {
   assert.deepEqual(resolveSort(null, null, KEYS), { key: "posted", dir: -1 });
-  assert.deepEqual(resolveSort("", "", KEYS), { key: "posted", dir: -1 });
+  assert.deepEqual(resolveSort(undefined, "", KEYS), { key: "posted", dir: -1 });
 });
 
 test("an explicit sort param wins over the default", () => {
@@ -20,6 +20,7 @@ test("an explicit sort param wins over the default", () => {
 });
 
 test("an unknown sort param falls back to score, not the default", () => {
+  assert.deepEqual(resolveSort("", null, KEYS), { key: "score", dir: -1 });
   assert.deepEqual(resolveSort("bogus", null, KEYS), { key: "score", dir: -1 });
 });
 

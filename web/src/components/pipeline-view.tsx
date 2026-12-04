@@ -154,8 +154,7 @@ export function PipelineView({
   const visibleTab = isPending && pendingTab ? pendingTab : tab;
   const pMin = parseFloat(params.get("min") ?? "");
   const minFilter: number | null = Number.isFinite(pMin) ? pMin : null;
-  const pSort = params.get("sort") ?? "";
-  const resolvedSort = resolveSort(pSort, params.get("dir"), SORT_KEYS);
+  const resolvedSort = resolveSort(params.get("sort"), params.get("dir"), SORT_KEYS);
   const sortKey = resolvedSort.key as SortKey;
   const sortDir = resolvedSort.dir;
   const sort = { key: sortKey, dir: sortDir };
