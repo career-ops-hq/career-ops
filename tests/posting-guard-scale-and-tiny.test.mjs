@@ -102,11 +102,40 @@ test('operators without surrounding whitespace are not a valid override', () => 
   assert.ok(!clean.includes('Apply today'), 'scale(calc(1+2)) wrongly replaced scale(0)');
 });
 
-test('a product or quotient of two lengths is not a valid override', () => {
-  for (const expr of ['calc(2px * 3px)', 'calc(2px / 1px)']) {
-    const { clean } = guard('<div style="transform:scale(0);transform:scale(' + expr + ')">Apply today</div>', 'html');
-    assert.ok(!clean.includes('Apply today'), 'scale(' + expr + ') wrongly replaced scale(0)');
-  }
+test('a product of two lengths is not a valid override', () => {
+  const { clean } = guard('<div style="transform:scale(0);transform:scale(calc(2px * 3px))">Apply today</div>', 'html');
+  assert.ok(!clean.includes('Apply today'), 'scale(calc(2px * 3px)) wrongly replaced scale(0)');
+});
+
+test('a percentage compares against a length in min', () => {
+  const { clean } = guard('<div style="transform:scale(0);transform:translateX(min(50%, 1px)) scale(1)">Apply today</div>', 'html');
+  assert.ok(clean.includes('Apply today'), 'translateX(min(50%, 1px)) wrongly rejected');
+});
+
+test('units are checked per product term', () => {
+  const valid = guard('<div style="transform:scale(0);transform:translateX(calc(2px * 3 + 1px)) scale(1)">Apply today</div>', 'html');
+  assert.ok(valid.clean.includes('Apply today'), 'calc(2px * 3 + 1px) wrongly rejected');
+  const invalid = guard('<div style="transform:scale(0);transform:translateX(calc(2px * 3px + 1px)) scale(1)">Apply today</div>', 'html');
+  assert.ok(!invalid.clean.includes('Apply today'), 'calc(2px * 3px + 1px) wrongly replaced scale(0)');
+});
+
+test('a trigonometric function returns a number', () => {
+  const { clean } = guard('<div style="transform:scale(0);transform:scale(sin(45deg))">Apply today</div>', 'html');
+  assert.ok(clean.includes('Apply today'), 'scale(sin(45deg)) wrongly rejected');
+});
+
+test('an inverse trigonometric function returns an angle', () => {
+  const valid = guard('<div style="transform:scale(0);transform:rotate(acos(1)) scale(1)">Apply today</div>', 'html');
+  assert.ok(valid.clean.includes('Apply today'), 'rotate(acos(1)) wrongly rejected');
+  const invalid = guard('<div style="transform:scale(0);transform:scale(asin(0.5), 1)">Apply today</div>', 'html');
+  assert.ok(!invalid.clean.includes('Apply today'), 'scale(asin(0.5), 1) wrongly replaced scale(0)');
+});
+
+test('a dimension-cancelling division returns a number', () => {
+  const valid = guard('<div style="transform:scale(0);transform:scale(calc(2px / 1px))">Apply today</div>', 'html');
+  assert.ok(valid.clean.includes('Apply today'), 'scale(calc(2px / 1px)) wrongly rejected');
+  const invalid = guard('<div style="transform:scale(0);transform:scale(calc(2px / 1s))">Apply today</div>', 'html');
+  assert.ok(!invalid.clean.includes('Apply today'), 'scale(calc(2px / 1s)) wrongly replaced scale(0)');
 });
 
 test('a typed calculation stays a valid override', () => {
