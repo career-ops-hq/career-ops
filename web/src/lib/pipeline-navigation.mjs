@@ -51,9 +51,12 @@ export const PIPELINE_TABS = /** @type {const} */ ([
   "DISCARDED",
   "SKIP",
   "OTHER",
+  "ARCHIVED",
 ]);
 
-const RESIDUAL_TABS = new Set(["INBOX", "ALL", "OTHER"]);
+// ARCHIVED is a view flag (data/pipeline-archive.json), not a status, so it is
+// no stage either. ALL leaves archived rows out; ARCHIVED shows only them.
+const RESIDUAL_TABS = new Set(["INBOX", "ALL", "OTHER", "ARCHIVED"]);
 
 const STAGE_TABS = new Set(PIPELINE_TABS.filter((tab) => !RESIDUAL_TABS.has(tab)));
 
@@ -67,6 +70,7 @@ const STAGE_TABS = new Set(PIPELINE_TABS.filter((tab) => !RESIDUAL_TABS.has(tab)
  */
 export function rowOnPipelineTab(status, tab) {
   const token = statusToken(status);
+  if (tab === "ARCHIVED") return false;
   if (tab === "OTHER") return !STAGE_TABS.has(token);
   return token === tab;
 }
