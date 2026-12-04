@@ -59,3 +59,57 @@ const unrendered = classifyLiveness({ ...base, bodyText: '', applyControls: [], 
 unrendered.result === 'uncertain' && unrendered.code !== 'redirected_to_landing'
   ? pass('an unrendered page behind a redirect stays uncertain')
   : fail(`unrendered redirect classified ${unrendered.result} (${unrendered.code})`);
+
+const taggedTitle = 'Software Engineer - Remote United States of America';
+const migratedTagged = classifyLiveness({
+  ...base,
+  finalUrl: 'https://www.examplebank.test/careers/search?q=engineer',
+  bodyText: `${landing} Software Engineer. Build and run services. `.repeat(2),
+  expectedTitle: taggedTitle,
+});
+migratedTagged.result === 'uncertain' && migratedTagged.code === 'redirected_off_posting'
+  ? pass('a location tag in the stored title does not expire a page that names the role')
+  : fail(`tagged title classified ${migratedTagged.result} (${migratedTagged.code})`);
+
+const bracketTagged = classifyLiveness({
+  ...base,
+  finalUrl: 'https://www.examplebank.test/careers/search?q=engineer',
+  bodyText: `${landing} Software Engineer. Build and run services. `.repeat(2),
+  expectedTitle: 'Software Engineer (Remote - United States of America)',
+});
+bracketTagged.result === 'uncertain'
+  ? pass('a parenthetical location tag in the stored title does not expire a page that names the role')
+  : fail(`parenthetical tag classified ${bracketTagged.result} (${bracketTagged.code})`);
+
+const deadTagged = classifyLiveness({ ...base, expectedTitle: taggedTitle });
+deadTagged.result === 'expired' && deadTagged.code === 'redirected_to_landing'
+  ? pass('a tagged title still expires a landing page that never names the role')
+  : fail(`tagged title on a landing page classified ${deadTagged.result} (${deadTagged.code})`);
+
+const signIn = (extra) => classifyLiveness({
+  ...base,
+  expectedTitle: 'Sr. Analyst, Fraud Risk Management',
+  ...extra,
+});
+const signInBody = signIn({
+  finalUrl: 'https://careers.examplebank.test/account',
+  bodyText: 'Please sign in to continue to your account. Use your email address and password. '.repeat(6),
+  applyControls: [],
+});
+signInBody.result === 'uncertain' && signInBody.code === 'sign_in_required'
+  ? pass('a sign-in page behind a redirect (body text) -> uncertain')
+  : fail(`sign-in body classified ${signInBody.result} (${signInBody.code})`);
+
+const signInUrl = signIn({
+  finalUrl: 'https://careers.examplebank.test/login?next=%2Fjob',
+  bodyText: 'Email address. Password. Forgot your password? Remember this device. '.repeat(8),
+  applyControls: [],
+});
+signInUrl.result === 'uncertain' && signInUrl.code === 'sign_in_required'
+  ? pass('a sign-in page behind a redirect (URL) -> uncertain')
+  : fail(`sign-in URL classified ${signInUrl.result} (${signInUrl.code})`);
+
+const navSignIn = signIn({ bodyText: `${landing} Sign in. Register. `.repeat(2) });
+navSignIn.result === 'expired' && navSignIn.code === 'redirected_to_landing'
+  ? pass('a landing page with a Sign in nav link is still expired')
+  : fail(`landing page with a sign-in link classified ${navSignIn.result} (${navSignIn.code})`);
