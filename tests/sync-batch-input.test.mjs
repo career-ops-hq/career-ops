@@ -529,6 +529,14 @@ try {
     runCli(['--prune', '--pipeline', aggPrunePipeline, '--input', pruneInput, '--state', pruneState]);
     check('--prune keeps a Pending aggregator row that --url queued',
       /linkedin\.com\/jobs\/view\/123/.test(readFileSync(pruneInput, 'utf-8')));
+
+    const noEolPipeline = join(URL_TMP, 'prune-noeol.md');
+    const noEolInput = join(URL_TMP, 'prune-noeol.tsv');
+    writeFileSync(noEolPipeline, '## Pending\n- [ ] https://p.example/a | Acme | A\n- [ ] https://p.example/fresh | Acme | F\n', 'utf-8');
+    writeFileSync(noEolInput, pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttps://p.example/stale\tpipeline\t', 'utf-8');
+    runCli(['--prune', '--pipeline', noEolPipeline, '--input', noEolInput, '--state', pruneState]);
+    check('--prune then append keeps each row on its own line when the file had no final newline',
+      readFileSync(noEolInput, 'utf-8') === pruneHeader + '1\thttps://p.example/a\tpipeline\t\n10\thttps://p.example/fresh\tpipeline\t\n');
   } finally {
     rmSync(URL_TMP, { recursive: true, force: true });
   }
