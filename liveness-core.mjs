@@ -781,7 +781,7 @@ function pipelinePendingRows(text) {
   const rows = [];
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i].trim();
-    if (t.startsWith('## ')) inPending = sectionKind(t) === 'pending';
+    if (/^##[ \t]/.test(t)) inPending = sectionKind(t) === 'pending';
     if (!inPending) continue;
     const m = lines[i].match(PIPELINE_CHECKBOX);
     if (!m || m[2] !== ' ') continue;

@@ -44,3 +44,14 @@ test('planPendingExpiry with no closed URLs returns the text unchanged', () => {
   assert.equal(text, PIPELINE);
   assert.deepEqual(closed, []);
 });
+
+test('a tab after ## still opens or closes the Pending section', () => {
+  const text = [
+    '##\tPending',
+    '- [ ] https://a.example/job/1 | Acme',
+    '##\tProcessed',
+    '- [ ] https://b.example/job/2 | Beta',
+    '',
+  ].join('\n');
+  assert.deepEqual(pendingPipelineUrls(text), ['https://a.example/job/1']);
+});
