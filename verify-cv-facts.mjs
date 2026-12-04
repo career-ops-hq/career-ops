@@ -1875,9 +1875,19 @@ function attributionTokens(text) {
 }
 
 /**
+ * attributionTokens per phrase: a list break or coordinator ends a phrase, so
+ * dropping "and" from "billing API and payments" cannot pair "API payments".
+ */
+function attributionPhrases(text) {
+  return text.split(/\s*[,;:&]\s*|\s+(?:and|or|plus)\s+/iu)
+    .map(attributionTokens)
+    .filter(tokens => tokens.length);
+}
+
+/**
  * The execution claims in one statement: whether each is joint ("co-built"),
- * the normalized claim, and its work-item tokens. In "X, which I built Y" the
- * work item is X then Y, so it reads like the rewrite "Built X Y".
+ * the normalized claim, its work-item tokens and those tokens as phrases. In
+ * "X, which I built Y" the work item is X then Y, like the rewrite "Built X Y".
  */
 function executionPredicates(statement) {
   return statement.split(PREDICATE_BOUNDARY).flatMap(part => (
@@ -1890,6 +1900,7 @@ function executionPredicates(statement) {
           ? part.slice(relative.indices[1][0], match.index + match[0].length)
           : `${match[1]} ${object}`),
         tokens: [...attributionTokens(relative?.[1] ?? ''), ...attributionTokens(object)],
+        phrases: [...attributionPhrases(relative?.[1] ?? ''), ...attributionPhrases(object)],
       };
     })
   ));
@@ -1900,10 +1911,22 @@ function containsRun(tokens, run) {
   return tokens.some((_, start) => run.every((token, offset) => token === tokens[start + offset]));
 }
 
-/** Whether two token lists share a contiguous pair: a phrase, not two scattered words. */
-function sharesPhrase(tokens, other) {
-  return tokens.some((token, i) => i + 1 < tokens.length
-    && other.some((word, j) => word === token && other[j + 1] === tokens[i + 1]));
+/**
+ * The runs of two or more words that one phrase of `claim` shares with one
+ * phrase of `other`, longest first from each start: phrases, not scattered
+ * words that recur across artifacts.
+ */
+function sharedRuns(claim, other) {
+  const runs = [];
+  for (const phrase of claim) {
+    for (let start = 0; start < phrase.length - 1; start++) {
+      let end = start + 2;
+      if (!other.some(words => containsRun(words, phrase.slice(start, end)))) continue;
+      while (end < phrase.length && other.some(words => containsRun(words, phrase.slice(start, end + 1)))) end++;
+      runs.push(phrase.slice(start, end));
+    }
+  }
+  return runs;
 }
 
 /**
@@ -1940,6 +1963,7 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
     .map(statement => ({
       statement,
       tokens: new Set(attributionTokens(statement)),
+      phrases: attributionPhrases(statement),
     }));
   if (!delegatedSources.length) return [];
 
@@ -1948,7 +1972,7 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
     // Keeping the third-party attribution is not an authorship escalation.
     if (DELEGATED_PARTY_RE.test(statement) || TEAM_SUBJECT_RE.test(statement)) continue;
     // Separate objects only after checking the subject inherited by these predicates.
-    for (const { joint, value, tokens: workItem } of executionPredicates(statement)) {
+    for (const { joint, value, tokens: workItem, phrases } of executionPredicates(statement)) {
       const tokens = [...new Set(workItem)];
       if (tokens.length < 2) continue;
       // Joint work in the source backs a joint claim, never a sole one.
@@ -1957,14 +1981,21 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
       // artifacts can share terms, and separate predicates can each supply one.
       if (ownWork.some(source => containsRun(source.tokens, workItem))) continue;
       // A rewrite can merge or reorder source statements, so the claim can
-      // share words with unrelated delegated work (#8457). The shared words are
-      // no link to it when one direct predicate that shares a phrase with the
-      // claim names them all. One predicate, so two cannot each explain half.
-      const restated = ownWork.filter(source => sharesPhrase(source.tokens, workItem));
+      // share words with unrelated delegated work (#8457). Those words are no
+      // link to it when each sits in a phrase of the claim that the candidate's
+      // own work states. A word the candidate states only elsewhere ("billing
+      // API" beside a claimed "payments API") names another artifact and
+      // explains nothing. A phrase the claim shares with the delegated work must
+      // sit whole in one direct predicate, so two cannot each explain half.
+      const stated = new Set(ownWork.flatMap(source => sharedRuns(phrases, source.phrases).flat()));
       const delegatedSource = delegatedSources.find(source => {
         const shared = tokens.filter(token => source.tokens.has(token));
-        return shared.length >= 2
-          && !restated.some(own => shared.every(token => own.tokens.includes(token)));
+        return shared.length >= 2 && !(
+          shared.every(token => stated.has(token))
+          && sharedRuns(phrases, source.phrases).every(run => ownWork.some(own => (
+            own.phrases.some(words => containsRun(words, run))
+          )))
+        );
       });
       if (delegatedSource) {
         claims.push({ kind: 'authorship', value });

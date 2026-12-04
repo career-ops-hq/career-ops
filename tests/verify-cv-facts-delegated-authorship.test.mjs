@@ -173,6 +173,39 @@ test('separate direct predicates cannot each supply part of delegated work', () 
   assert.equal(delegatedAuthorshipClaims('Built the kiosk integration layer.', phrases).length, 1);
 });
 
+test('a direct predicate about another artifact does not explain the shared words', () => {
+  // The direct bullet shares "retail division" with the claim and holds
+  // "payments" and "API", but in the names of other artifacts.
+  const source = [
+    '- Built the billing API and payments dashboard for the retail division.',
+    '- Teammates built the payments API for the retail division.',
+  ].join('\n');
+  for (const claim of [
+    'Built the payments API for the retail division.',
+    'Built the API for payments in the retail division.',
+  ]) {
+    assert.equal(delegatedAuthorshipClaims(claim, source).length, 1, claim);
+  }
+  assert.deepEqual(delegatedAuthorshipClaims('Built the payments dashboard for the retail division.', source), []);
+
+  // Dropping "and" or a comma does not join two list items into one phrase.
+  const listed = [
+    '- Built the billing API, payments dashboard and admin tools.',
+    '- Teammates built the API payments bridge.',
+  ].join('\n');
+  assert.equal(delegatedAuthorshipClaims('Built the API payments bridge.', listed).length, 1);
+});
+
+test('a combined claim cannot pull in a delegated work item', () => {
+  const source = [
+    '- Built the kiosk login screen.',
+    '- Built the kiosk payment flow.',
+    '- Managed contractors who built the kiosk payment terminal.',
+  ].join('\n');
+  assert.deepEqual(delegatedAuthorshipClaims('Built the kiosk login screen and payment flow.', source), []);
+  assert.equal(delegatedAuthorshipClaims('Built the kiosk login screen and payment terminal.', source).length, 1);
+});
+
 test('teammate attribution still blocks a direct claim beside the issue CV', t => {
   const { check } = sourceDir(t);
   const source = `${ISSUE_CV}\n- Teammates implemented the Group's customer portal.\n`;
