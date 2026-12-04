@@ -1347,7 +1347,7 @@ export function buildEmploymentTypeGate(block, saved = {}) {
 // provider leaves it unstated, so include_unknown: false drops everything such
 // a source returns. A --seeds sweep probes Greenhouse, Lever and Ashby boards
 // and only the last two state a type, so its Greenhouse boards are named too.
-const EMPLOYMENT_TYPE_SOURCES = new Set(['ashby', 'lever', 'workable']);
+const EMPLOYMENT_TYPE_SOURCES = new Set(['ashby', 'lever', 'smartrecruiters', 'workable']);
 
 // What in this run would lose every posting to include_unknown: false.
 export function sourcesWithoutEmploymentType(gate, sources, seedIds = []) {
@@ -2088,6 +2088,9 @@ async function main() {
       }
       console.error(`⚠️  Checkpoint at ${CHECKPOINT_PATH} does not match this run (${sourceName} company list). Starting a fresh sweep. The checkpoint will be overwritten.`);
       checkpoint = null;
+      // Nor are its employment-type drop counts: they belong to a sweep that is gone.
+      employmentTypeGate.dropped = 0;
+      employmentTypeGate.droppedUnknown = 0;
       // The discarded sweep's cutoff is not this run's --since window.
       cutoff = Date.now() - opts.sinceDays * 86_400_000;
       ctx.sinceMs = cutoff;
