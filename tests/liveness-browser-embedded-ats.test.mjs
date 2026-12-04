@@ -164,6 +164,17 @@ try {
       fail(`shadow button in header: ${JSON.stringify(chrome)}`);
     }
 
+    // A closure notice inside a shadow root is read too, so a closed posting
+    // whose banner and Apply button both sit in components is not active.
+    const closed = await check(shadowUrl, {
+      [shadowUrl]: html(`<main>${POSTING}<x-layer depth="3" label="This job has expired"></x-layer><x-layer depth="3" label="Apply"></x-layer></main>`, NESTED),
+    });
+    if (closed.result === 'expired') {
+      pass('a closure notice inside nested shadow roots outweighs a shadow-root Apply button');
+    } else {
+      fail(`shadow closure notice: ${JSON.stringify(closed)}`);
+    }
+
     // A button slotted into another component's <header> is page chrome too:
     // the climb follows the slot, not only the DOM parent.
     const SLOTTED = `<script>

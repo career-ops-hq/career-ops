@@ -590,6 +590,30 @@ export const extractApplyControls = ({ postingId, postingSegment, pageUrl, idPat
     .filter(Boolean);
 };
 
+// The page's visible text, including the text inside open shadow roots, which
+// document.body.innerText leaves out. The Apply walk above reads controls in
+// shadow roots, so a closure notice rendered there ("This job has expired")
+// has to be read too, or a closed posting whose banner and button both sit in
+// a component would read active. Text a component also projects through a
+// slot is read twice, which no pattern or length check minds.
+export const readVisibleText = () => {
+  const parts = [document.body?.innerText ?? ''];
+  const roots = [document];
+  for (let i = 0; i < roots.length; i += 1) {
+    const walker = document.createTreeWalker(roots[i], NodeFilter.SHOW_ELEMENT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.shadowRoot) roots.push(node.shadowRoot);
+    }
+    if (i === 0) continue;
+    for (const child of roots[i].children) {
+      if (/^(?:style|script|template|link)$/i.test(child.localName)) continue;
+      const text = child.innerText;
+      if (text && text.trim()) parts.push(text);
+    }
+  }
+  return parts.join('\n');
+};
+
 // The posting's id, from the address of the page being read, so a posting
 // reached through a redirect (/jobs/senior-engineer to /jobs/12345) is
 // matched by the address it landed on. A page whose address lost the
@@ -679,11 +703,11 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
         pageUrl: finalUrl,
         idPattern: JOB_ID_PATTERN,
       };
-      let bodyText = await page.evaluate(() => document.body?.innerText ?? '');
+      let bodyText = await page.evaluate(readVisibleText);
       let applyControls = await page.evaluate(extractApplyControls, walkArgs);
       for (const frame of childFrames(finalUrl)) {
         try {
-          const text = await frame.evaluate(() => document.body?.innerText ?? '');
+          const text = await frame.evaluate(readVisibleText);
           if (text && text.trim()) bodyText += '\n' + text;
           applyControls = applyControls.concat(await frame.evaluate(extractApplyControls, walkArgs));
         } catch {
