@@ -1,0 +1,17 @@
+{
+  "name": "career-ops-plugin-contacts",
+  "id": "contacts",
+  "repo": "https://github.com/inzamol/career-ops-plugin-contacts",
+  "author": "inzamol",
+  "hooks": [
+    "ingest",
+    "export"
+  ],
+  "description": "Local-first recruiter, hiring manager, and referral CRM stored in data/contacts.tsv",
+  "requiredEnv": [],
+  "allowedHosts": [],
+  "skill": true,
+  "license": "MIT",
+  "version": "0.1.0",
+  "sha": "c1667f677c70cc4452a074b50ca1c05156d78400"
+}
