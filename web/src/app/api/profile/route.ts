@@ -61,6 +61,77 @@ function patchToProfile(p: ProfilePatch): Record<string, unknown> {
   return out;
 }
 
+const KNOWN_STRUCTURED_PROFILE_KEYS = [
+  "candidate",
+  "target_roles",
+  "compensation",
+  "narrative",
+  "language",
+  "scan",
+  "proof_points",
+  "dealbreakers",
+  "followup_cadence",
+] as const;
+
+function validateStructuredField(key: string, value: unknown): { valid: boolean; error?: string } {
+  if (value === undefined || value === null) {
+    return { valid: false, error: `Invalid '${key}': must not be null or empty` };
+  }
+
+  switch (key) {
+    case "candidate":
+    case "compensation":
+    case "narrative":
+    case "scan":
+    case "followup_cadence":
+    case "location":
+      if (!isObj(value)) {
+        return { valid: false, error: `Invalid '${key}': expected a mapping/object` };
+      }
+      return { valid: true };
+    case "target_roles":
+    case "proof_points":
+    case "dealbreakers":
+      if (!isObj(value) && !Array.isArray(value)) {
+        return { valid: false, error: `Invalid '${key}': expected a list or mapping` };
+      }
+      return { valid: true };
+    case "language":
+      if (typeof value !== "string" && !isObj(value)) {
+        return { valid: false, error: `Invalid 'language': expected a string or mapping` };
+      }
+      return { valid: true };
+    default:
+      return { valid: true };
+  }
+}
+
+export async function GET() {
+  const file = getProfilePath(careerOpsRoot());
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return Response.json({ exists: false, profile: null });
+    }
+    return Response.json({ exists: true, error: "Failed to read profile" }, { status: 500 });
+  }
+
+  try {
+    const parsed = yaml.load(raw);
+    if (!isMapping(parsed)) {
+      return Response.json(
+        { exists: true, error: "config/profile.yml must contain named settings, not a list or single value." },
+        { status: 500 },
+      );
+    }
+    return Response.json({ exists: true, profile: parsed });
+  } catch {
+    return Response.json({ exists: true, error: "Failed to parse YAML" }, { status: 500 });
+  }
+}
+
 export async function POST(req: Request) {
   let payload: unknown;
   try {
@@ -68,9 +139,39 @@ export async function POST(req: Request) {
   } catch {
     return Response.json({ error: "bad json" }, { status: 400 });
   }
-  const error = profilePatchError(payload);
-  if (error) return Response.json({ error }, { status: 400 });
-  const proposed = patchToProfile(payload as ProfilePatch);
+  if (!isMapping(payload)) {
+    return Response.json({ error: "profile update must be an object" }, { status: 400 });
+  }
+
+  let proposed: Record<string, unknown> = {};
+  const payloadObj = payload as Record<string, unknown>;
+  const hasStructuredProfileKey =
+    KNOWN_STRUCTURED_PROFILE_KEYS.some((k) => k in payloadObj) || isMapping(payloadObj.location);
+
+  if (hasStructuredProfileKey) {
+    for (const key of KNOWN_STRUCTURED_PROFILE_KEYS) {
+      if (key in payloadObj) {
+        const val = payloadObj[key];
+        const check = validateStructuredField(key, val);
+        if (!check.valid) {
+          return Response.json({ error: check.error }, { status: 400 });
+        }
+        proposed[key] = val;
+      }
+    }
+    if ("location" in payloadObj) {
+      const check = validateStructuredField("location", payloadObj.location);
+      if (!check.valid) {
+        return Response.json({ error: check.error }, { status: 400 });
+      }
+      proposed.location = payloadObj.location;
+    }
+  } else {
+    const error = profilePatchError(payload);
+    if (error) return Response.json({ error }, { status: 400 });
+    proposed = patchToProfile(payload as ProfilePatch);
+  }
+
   if (Object.keys(proposed).length === 0) return Response.json({ error: "nothing to write" }, { status: 400 });
 
   const root = careerOpsRoot();
@@ -118,5 +219,5 @@ export async function POST(req: Request) {
   } catch (e) {
     return Response.json({ error: e instanceof Error ? e.message : "write failed" }, { status: 500 });
   }
-  return Response.json({ ok: true, seeded });
+  return Response.json({ ok: true, seeded, profile: merged });
 }
