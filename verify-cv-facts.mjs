@@ -4015,7 +4015,7 @@ export function verifyFacts(targetText, {
   sourcePaths = DEFAULT_SOURCES,
   planTexts = [],
   configPath = DEFAULT_CONFIG,
-  cwd = process.cwd(),
+  cwd = getCareerOpsRoot(),
   evidence = false,
   allowAsk = [],
 } = {}) {
@@ -5204,6 +5204,7 @@ export function runCli(args = process.argv.slice(2)) {
     const result = verifyFacts(readFileSync(targetPath, 'utf-8'), {
       sourcePaths: parsed.sourcePaths.length ? parsed.sourcePaths : DEFAULT_SOURCES,
       configPath: parsed.configPath,
+      cwd: process.cwd(),
       evidence: parsed.json,
       allowAsk: parsed.allowAsk,
     });
