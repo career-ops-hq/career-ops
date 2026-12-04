@@ -87,6 +87,21 @@ export function workdayTenantKey(url) {
   }
 }
 
+/**
+ * The key a tenant's retry budget is kept under: the host, plus the CXS tenant
+ * when one myworkdaysite.com host serves several (/wday/cxs/{tenant}/...).
+ */
+export function workdayBudgetKey(url) {
+  const host = workdayTenantKey(url);
+  if (!host.endsWith('.myworkdaysite.com')) return host;
+  try {
+    const m = /\/wday\/cxs\/([^/]+)\//.exec(new URL(url).pathname);
+    return m ? `${host}/${m[1].toLowerCase()}` : host;
+  } catch {
+    return host;
+  }
+}
+
 // Total backoff time one tenant may spend per run (default 10 min). Once spent,
 // the tenant is skipped for the rest of the run, so a WAF that keeps answering
 // 429 cannot stretch a scan past its unit timeout.
@@ -141,10 +156,11 @@ function breakerError() {
 
 function wdFetchJson(ctx, url, opts, policy = RETRY_POLICY) {
   const key = workdayTenantKey(url);
-  let state = tenantRetryState.get(key);
+  const budgetKey = workdayBudgetKey(url);
+  let state = tenantRetryState.get(budgetKey);
   if (!state) {
     state = { spentMs: 0, maxMs: WORKDAY_TENANT_RETRY_BUDGET_MS, skipped: false };
-    tenantRetryState.set(key, state);
+    tenantRetryState.set(budgetKey, state);
   }
   return workdayLimiter.run(key, async () => {
     if (breaker.open) throw breakerError();
