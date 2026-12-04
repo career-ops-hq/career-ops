@@ -2,6 +2,7 @@
 // Files prefixed with _ are never loaded as providers by scan.mjs.
 
 import './_dns-cache.mjs'; // memoize dns.lookup process-wide (see that file)
+import { AsyncResource } from 'node:async_hooks';
 import { isIP } from 'node:net';
 import {
   DEFAULT_USER_AGENT,
@@ -1001,7 +1002,9 @@ export function createKeyedLimiter({ perKey = 1, total = Infinity } = {}) {
   return {
     run(key, fn) {
       return new Promise((resolve, reject) => {
-        const item = { key: String(key), fn, resolve, reject };
+        // Bound here so the task runs in its caller's async context (the board's
+        // abort signal), not the context of whichever task released the slot.
+        const item = { key: String(key), fn: AsyncResource.bind(fn), resolve, reject };
         if (queue.length === 0 && canStart(item.key)) start(item);
         else { queue.push(item); pump(); }
       });
