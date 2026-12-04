@@ -90,6 +90,19 @@ try {
       fail(`Greenhouse embed: ${JSON.stringify(gh)}`);
     }
 
+    // The embedded frame's own Apply link to the posting, in the frame's
+    // header, counts: it is judged against the frame's origin.
+    const headerFrame = `https://jobs.ashbyhq.com/acme/${ID}`;
+    const headerLink = await check(ashbyPage, {
+      [ashbyPage]: html(`<main>${POSTING}<iframe src="${headerFrame}" width="600" height="300"></iframe></main>`),
+      [headerFrame]: html(`<header><a href="/acme/${ID}/application">Apply for this job</a></header><p>Role</p>`),
+    });
+    if (headerLink.result === 'active' && headerLink.code === 'apply_control_visible') {
+      pass("an embedded ATS frame's own Apply link in its header counts");
+    } else {
+      fail(`ATS frame header Apply link: ${JSON.stringify(headerLink)}`);
+    }
+
     // A cross-origin frame that does not name the posting is somebody else's
     // widget: its Apply button is not this posting's.
     const otherFrame = 'https://widgets.example.net/jobs-widget';
@@ -173,6 +186,36 @@ try {
       pass('a closure notice inside nested shadow roots outweighs a shadow-root Apply button');
     } else {
       fail(`shadow closure notice: ${JSON.stringify(closed)}`);
+    }
+
+    // Bare text directly in a shadow root is read; a hidden notice is not.
+    const BARE = `<script>
+      customElements.define('x-bare', class extends HTMLElement {
+        connectedCallback() {
+          this.attachShadow({ mode: 'open' }).innerHTML = this.getAttribute('notice') + '<button type="button">Apply</button>';
+        }
+      });
+      customElements.define('x-hidden-notice', class extends HTMLElement {
+        connectedCallback() {
+          this.attachShadow({ mode: 'open' }).innerHTML = '<p hidden>This job has expired</p><div style="display:none">This job has expired</div><button type="button">Apply</button>';
+        }
+      });
+    </script>`;
+    const bare = await check(shadowUrl, {
+      [shadowUrl]: html(`<main>${POSTING}<x-bare notice="This job has expired"></x-bare></main>`, BARE),
+    });
+    if (bare.result === 'expired') {
+      pass('a closure notice written as bare text in a shadow root is read');
+    } else {
+      fail(`bare shadow-root closure text: ${JSON.stringify(bare)}`);
+    }
+    const hiddenNotice = await check(shadowUrl, {
+      [shadowUrl]: html(`<main>${POSTING}<x-hidden-notice></x-hidden-notice><x-bare hidden notice="This job has expired"></x-bare></main>`, BARE),
+    });
+    if (hiddenNotice.result === 'active' && hiddenNotice.code === 'apply_control_visible') {
+      pass('a hidden closure notice in a shadow root, or under a hidden host, does not close a live posting');
+    } else {
+      fail(`hidden shadow-root closure text: ${JSON.stringify(hiddenNotice)}`);
     }
 
     // A button slotted into another component's <header> is page chrome too:

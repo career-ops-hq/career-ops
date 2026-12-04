@@ -597,6 +597,15 @@ export const extractApplyControls = ({ postingId, postingSegment, pageUrl, idPat
 // a component would read active. Text a component also projects through a
 // slot is read twice, which no pattern or length check minds.
 export const readVisibleText = () => {
+  // innerText, which the top level uses, leaves out what is not rendered; an
+  // element's own innerText does not when the element itself is hidden, so
+  // each shadow root's host and direct children are checked here. A hidden
+  // "This job has expired" template must not close a live posting.
+  const rendered = (element) => {
+    const style = window.getComputedStyle(element);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    return style.display === 'contents' || element.getClientRects().length > 0;
+  };
   const parts = [document.body?.innerText ?? ''];
   const roots = [document];
   for (let i = 0; i < roots.length; i += 1) {
@@ -604,9 +613,16 @@ export const readVisibleText = () => {
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (node.shadowRoot) roots.push(node.shadowRoot);
     }
-    if (i === 0) continue;
-    for (const child of roots[i].children) {
-      if (/^(?:style|script|template|link)$/i.test(child.localName)) continue;
+    if (i === 0 || !rendered(roots[i].host)) continue;
+    // Direct children, text nodes included: a root can hold the notice as bare
+    // text ("This job has expired<button>Apply</button>").
+    for (const child of roots[i].childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        if (child.textContent.trim()) parts.push(child.textContent);
+        continue;
+      }
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      if (/^(?:style|script|template|link)$/i.test(child.localName) || !rendered(child)) continue;
       const text = child.innerText;
       if (text && text.trim()) parts.push(text);
     }
@@ -709,7 +725,12 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
         try {
           const text = await frame.evaluate(readVisibleText);
           if (text && text.trim()) bodyText += '\n' + text;
-          applyControls = applyControls.concat(await frame.evaluate(extractApplyControls, walkArgs));
+          // A frame admitted from another origin (an embedded ATS) links to
+          // the posting on its own origin, so its own address is the page its
+          // links are judged against. A same-origin frame keeps the top
+          // page's address, which a sandboxed frame cannot read itself.
+          const frameArgs = sameOrigin(frame.url() || '', finalUrl) ? walkArgs : { ...walkArgs, pageUrl: frame.url() };
+          applyControls = applyControls.concat(await frame.evaluate(extractApplyControls, frameArgs));
         } catch {
           // detached or cross-origin mid-read; the rest of the reading still stands
         }
