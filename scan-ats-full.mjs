@@ -1323,8 +1323,8 @@ export function retryGateDecision(jobs, domainFilter, wasDeferred) {
 // order in two places for the caller that doesn't need per-stage counts.
 // employment_type_filter for scan:full, built from the same predicate scan.mjs
 // uses so both scanners read the type one way. `dropped` counts every posting
-// the filter removed; `droppedUnknown` is the part of it that stated no type
-// career-ops can read (only possible with include_unknown: false). A malformed
+// the filter removed; `droppedUnknown` is the part of it whose type was missing,
+// unrecognized or unreadable by career-ops (only possible with include_unknown: false). A malformed
 // block throws, as buildEmploymentTypeFilter does.
 export function buildEmploymentTypeGate(block, saved = {}) {
   const predicate = buildEmploymentTypeFilter(block);
@@ -1347,7 +1347,7 @@ export function buildEmploymentTypeGate(block, saved = {}) {
 // provider leaves it unstated, so include_unknown: false drops everything such
 // a source returns. A --seeds sweep probes Greenhouse, Lever and Ashby boards
 // and only the last two state a type, so its Greenhouse boards are named too.
-const EMPLOYMENT_TYPE_SOURCES = new Set(['ashby', 'lever', 'smartrecruiters', 'workable']);
+const EMPLOYMENT_TYPE_SOURCES = new Set(['ashby', 'lever', 'personio', 'recruitee', 'smartrecruiters', 'workable']);
 
 // What in this run would lose every posting to include_unknown: false.
 export function sourcesWithoutEmploymentType(gate, sources, seedIds = []) {
@@ -2242,6 +2242,8 @@ async function main() {
             datasetStatus,
             postingsKept: partial.length,
             postingsDroppedNoDate: droppedNoDate,
+            postingsDroppedEmploymentType: employmentTypeGate.dropped,
+            postingsDroppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
             unreachableBoards: live.totalErrors,
             rateLimitedBoards: live.totalRateLimitedBoards || 0,
             domainFilterActive: Boolean(domainFilter),
@@ -2816,7 +2818,7 @@ async function main() {
   }
   if (droppedContent) log(`Content-filtered:   ${droppedContent}`);
   if (employmentTypeGate.dropped) {
-    log(`Employment-type filtered: ${employmentTypeGate.dropped}${employmentTypeGate.droppedUnknown ? ` (${employmentTypeGate.droppedUnknown} stated no employment type)` : ''}`);
+    log(`Employment-type filtered: ${employmentTypeGate.dropped}${employmentTypeGate.droppedUnknown ? ` (${employmentTypeGate.droppedUnknown} with an unrecognized or unreadable employment type)` : ''}`);
   }
   log(`New matches:        ${offers.length}`);
 
