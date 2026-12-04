@@ -26,6 +26,7 @@ try {
   const cases = [
     ['international default', { OPENAI_BASE_URL: 'https://api.minimax.io/v1' }, [], 'MiniMax-M3.1-Flash'],
     ['regional CLI default', {}, ['--url', 'https://api.minimax.cn/v1/'], 'MiniMax-M3.1-Flash'],
+    ['explicit M4', {}, ['--url', 'https://api.minimax.io/v1', '--model', 'MiniMax-M4'], 'MiniMax-M4'],
     ['explicit M3', {}, ['--url', 'https://api.minimax.io/v1', '--model', 'MiniMax-M3'], 'MiniMax-M3'],
     ['saved legacy model', { OPENAI_BASE_URL: 'https://api.minimax.cn/v1', OPENAI_MODEL: 'MiniMax-M2.7' }, [], 'MiniMax-M2.7'],
     ['CLI overrides saved model', { OPENAI_MODEL: 'MiniMax-M2.7' }, ['--model', 'custom-model', '--url', 'https://api.minimax.io/v1'], 'custom-model'],
@@ -61,7 +62,7 @@ try {
       assert.equal(request.body[capKey], 32768);
       // Omission leaves Flash's adaptive thinking/default effort to the API;
       // never inject disabled thinking, none effort, or unsupported service tiers.
-      if (model === 'MiniMax-M3.1-Flash' || model === 'MiniMax-M3') {
+      if (['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3'].includes(model)) {
         assert.match(result.stdout, /within 991808 limit/);
         assert.equal(request.body.messages[0].content[0].type, 'text');
         assert.deepEqual(request.body.messages[0].content[0].cache_control, { type: 'ephemeral' });
