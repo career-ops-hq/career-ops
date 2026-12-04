@@ -103,6 +103,20 @@ try {
       fail(`ATS frame header Apply link: ${JSON.stringify(headerLink)}`);
     }
 
+    // A frame admitted by a query value keeps the page's full id segment, so
+    // its own header link to /jobs/job-{id}/application still counts.
+    const segPage = `https://careers.example.com/jobs/job-${GH_ID}`;
+    const segFrame = `https://boards.example.net/jobs/job-${GH_ID}?token=${GH_ID}`;
+    const seg = await check(segPage, {
+      [segPage]: html(`<main>${POSTING}<iframe src="${segFrame}" width="600" height="300"></iframe></main>`),
+      [segFrame]: html(`<header><a href="/jobs/job-${GH_ID}/application">Apply for this job</a></header><p>Role</p>`),
+    });
+    if (seg.result === 'active' && seg.code === 'apply_control_visible') {
+      pass("a frame admitted by a query value keeps the full id segment for its own Apply link");
+    } else {
+      fail(`query-admitted frame with a full-segment Apply link: ${JSON.stringify(seg)}`);
+    }
+
     // A cross-origin frame that does not name the posting is somebody else's
     // widget: its Apply button is not this posting's.
     const otherFrame = 'https://widgets.example.net/jobs-widget';
@@ -232,6 +246,25 @@ try {
       pass('a hidden closure notice in a shadow root, or under a hidden host, does not close a live posting');
     } else {
       fail(`hidden shadow-root closure text: ${JSON.stringify(hiddenNotice)}`);
+    }
+
+    // A display: contents host has no boxes, so its ancestors decide: under
+    // a display: none parent its shadow text is hidden; elsewhere it is read.
+    const contentsHidden = await check(shadowUrl, {
+      [shadowUrl]: html(`<main>${POSTING}<div style="display:none"><x-bare style="display:contents" notice="This job has expired"></x-bare></div><button type="button">Apply</button></main>`, BARE),
+    });
+    if (contentsHidden.result === 'active' && contentsHidden.code === 'apply_control_visible') {
+      pass('a display: contents host under a display: none parent does not close a live posting');
+    } else {
+      fail(`display: contents host under a hidden parent: ${JSON.stringify(contentsHidden)}`);
+    }
+    const contentsShown = await check(shadowUrl, {
+      [shadowUrl]: html(`<main>${POSTING}<div><x-bare style="display:contents" notice="This job has expired"></x-bare></div></main>`, BARE),
+    });
+    if (contentsShown.result === 'expired') {
+      pass('a closure notice in a visible display: contents host is still read');
+    } else {
+      fail(`display: contents host, visible: ${JSON.stringify(contentsShown)}`);
     }
 
     // A button slotted into another component's <header> is page chrome too:

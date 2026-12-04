@@ -601,10 +601,18 @@ export const readVisibleText = () => {
   // element's own innerText does not when the element itself is hidden, so
   // each shadow root's host and direct children are checked here. A hidden
   // "This job has expired" template must not close a live posting.
+  // A display: contents host has no boxes of its own, so its composed
+  // ancestors (through enclosing shadow hosts) are checked first: under a
+  // display: none parent the whole subtree is hidden, contents or not.
   const rendered = (element) => {
     const style = window.getComputedStyle(element);
     if (style.display === 'none' || style.visibility === 'hidden') return false;
-    return style.display === 'contents' || element.getClientRects().length > 0;
+    if (style.display !== 'contents') return element.getClientRects().length > 0;
+    for (let up = element.parentElement ?? element.getRootNode()?.host; up;
+      up = up.parentElement ?? up.getRootNode()?.host) {
+      if (window.getComputedStyle(up).display === 'none') return false;
+    }
+    return true;
   };
   const parts = [document.body?.innerText ?? ''];
   const roots = [document];
@@ -734,9 +742,17 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
           // that reissued the posting's id.
           let frameArgs = walkArgs;
           if (!sameOrigin(frame.url() || '', finalUrl)) {
-            const frameId = [requested.postingId, anotherPosting ? null : landed.postingId]
-              .find((id) => framesPosting(frame.url(), id)) ?? null;
-            frameArgs = { ...walkArgs, postingId: frameId, postingSegment: null, pageUrl: frame.url() };
+            // The admitting identity's full segment comes along with its id,
+            // so a frame admitted by ?token=6275633004 under /jobs/job-6275633004
+            // still owns its /jobs/job-6275633004/application link.
+            const admitting = [requested, anotherPosting ? null : landed]
+              .find((identity) => identity && framesPosting(frame.url(), identity.postingId));
+            frameArgs = {
+              ...walkArgs,
+              postingId: admitting?.postingId ?? null,
+              postingSegment: admitting?.postingSegment ?? null,
+              pageUrl: frame.url(),
+            };
           }
           applyControls = applyControls.concat(await frame.evaluate(extractApplyControls, frameArgs));
         } catch {
