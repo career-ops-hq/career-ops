@@ -101,12 +101,28 @@ try {
   }
 
   // Prefixed content-filter keywords also strip gender markers (review round 3):
-  // word:chargé(e) should match the stripped description "charge".
-  const contentFilter = mod.buildTitleFilter({ positive: ['word:chargé(e)'] });
-  if (contentFilter('Chargé(e) de projet')) {
-    pass('word: prefixed keyword strips the marker and matches');
+  // word:charge(e) should match the stripped description "charge" (content
+  // matching is lowercase-substring with no accent folding by design, so the
+  // keyword is accent-free). Exercise the content-filter entrypoint
+  // (compileContentKeyword) directly, not buildTitleFilter, so recurrence of
+  // the content-path failure is detected (review round 4).
+  const contentWord = mod.compileContentKeyword('word:charge(e)');
+  const contentStem = mod.compileContentKeyword('stem:charge(e)');
+  const foldedDesc = mod.foldContentText('Chargé(e) de projet');
+  if (contentWord(foldedDesc) && contentStem(foldedDesc)) {
+    pass('content-filter word:/stem: keywords strip the marker and match');
   } else {
-    fail('word:chargé(e) must match "Chargé(e) de projet"');
+    fail('content-filter word:/stem:charge(e) must match "Chargé(e) de projet"');
+  }
+
+  // A marker before a hyphenated term must be preserved (review round 4):
+  // "Responsable·e-commerce" keeps the "e-commerce" boundary so a negative
+  // word:e-commerce still rejects it.
+  const ecommerceNeg = mod.buildTitleFilter({ negative: ['word:e-commerce'] });
+  if (ecommerceNeg('Responsable·e-commerce') === false) {
+    pass('"·e-commerce" is preserved and still rejected by negative word:e-commerce');
+  } else {
+    fail('"Responsable·e-commerce" must still be rejected by negative word:e-commerce');
   }
 } catch (e) {
   fail(`gender-inclusive tests crashed: ${e?.stack || e}`);

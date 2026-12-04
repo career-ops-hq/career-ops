@@ -142,9 +142,10 @@ export function foldTitle(s) {
 export function stripGenderMarkers(s) {
   // Both singular and plural inclusive markers: "Chargé·e" / "Chargé·es" and
   // "Chargé(e)" / "Chargé(e)s" collapse to the plain stem. The gender letter is
-  // required after the interpunct so unrelated separators (e.g. "Engineering·Sales")
-  // are left intact.
-  return s.replace(/\u00b7es?\b/g, '').replace(/\(e\)s?/g, '');
+  // required after the interpunct so unrelated separators are left intact, and
+  // the marker must sit at a real word boundary — not before a hyphen, so
+  // "·e-commerce" is preserved and still matches a negative "word:e-commerce".
+  return s.replace(/\u00b7es?\b(?!-)/g, '').replace(/\(e\)s?/g, '');
 }
 
 /**
@@ -238,7 +239,14 @@ export function compileKeyword(kw) {
  * @returns {(lower: string) => boolean}
  */
 export function compileContentKeyword(kw) {
-  return compilePrefixedKeyword(kw) ?? ((lower) => lower.includes(kw));
+  // Content keywords arrive lowercased but not accent-folded (scan.mjs's
+  // normalizeKeywordList; content matching is lowercase substring with no
+  // accent folding by design). Strip gender markers so "word:charge(e)"
+  // matches the stripped description "charge".
+  const markerless = stripGenderMarkers(kw);
+  const prefixed = compilePrefixedKeyword(markerless);
+  if (prefixed) return prefixed;
+  return (lower) => stripGenderMarkers(lower).includes(markerless);
 }
 
 // content_filter trait matching (#6020): see the "Trait matching" header in
