@@ -771,6 +771,24 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
           };
     }
 
+    // Workday renders its posting client-side and has an authoritative per-job
+    // API (404 = removed, 403 S22 = withdrawn) that rung 1 reads first. The
+    // browser only runs when that API call was inconclusive (egress proxy
+    // error, 429, timeout), and there a thin shell is a render failure, not a
+    // closure: live postings were written as skipped_expired this way on the
+    // day they were first seen.
+    if (verdict.code === 'insufficient_content') {
+      let wdHost = '';
+      try { wdHost = new URL(url).hostname; } catch { /* not a URL: leave empty */ }
+      if (/(^|\.)myworkdayjobs\.com$/i.test(wdHost)) {
+        verdict = {
+          result: 'uncertain',
+          code: 'workday_render_unconfirmed',
+          reason: 'Workday page did not render the posting and its API was inconclusive — not trusted as evidence of removal',
+        };
+      }
+    }
+
     if (page && page._blockedByGuard) {
       return { result: 'uncertain', code: page._blockedByGuard.code, reason: page._blockedByGuard.reason };
     }
