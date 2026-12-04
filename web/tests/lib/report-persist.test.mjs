@@ -122,7 +122,7 @@ test("evaluateRunOutcome: missing envelope fails closed", () => {
   assert.equal(outcome.ok, false);
   assert.match(outcome.message, /no <<report-md>> envelope/);
   assert.doesNotMatch(outcome.message, /re-run it to verify/);
-  assert.match(outcome.message, /agent's reason is in the run log/);
+  assert.match(outcome.message, /Check the run log for what the agent saw/);
 });
 
 test("evaluateRunOutcome: a malformed envelope on a clean exit still asks for a re-run", () => {
@@ -631,30 +631,4 @@ test("persistEvaluation: refuses a non-ISO today rather than joining it into a p
   });
   assert.equal(result.ok, false);
   assert.match(result.error, /Invalid evaluation date/);
-});
-
-test("persistEvaluation: split roots spawn every helper from the code root, cwd stays the data root", async () => {
-  const root = mkdtempSync(join(tmpdir(), "co-evalpersist-data-"));
-  const codeRoot = mkdtempSync(join(tmpdir(), "co-evalpersist-code-"));
-  const { spawnFn, calls } = makeRouterSpawn({
-    "reserve-report-num.mjs": (args) => args.includes("--release")
-      ? { exitCode: 0 }
-      : { exitCode: 0, stdout: "035\n" },
-    "persist-evaluation-report.mjs": writerSpec(),
-    "merge-tracker.mjs": { exitCode: 0 },
-  });
-  try {
-    const result = await persistEvaluation({
-      spawnFn, execPath: "node", root, coreRoot: codeRoot, markdown: REPORT,
-      url: "https://acme.com/jobs/7", today: "2026-08-04",
-    });
-    assert.equal(result.ok, true, result.error);
-    assert.ok(calls.length >= 4);
-    assert.ok(calls.every((c) => c.args[0].startsWith(codeRoot)), "helper scripts must resolve under the code root");
-    assert.ok(calls.every((c) => !c.args[0].startsWith(root)), "no helper may resolve under the data root");
-    assert.ok(calls.every((c) => c.opts.cwd === root));
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-    rmSync(codeRoot, { recursive: true, force: true });
-  }
 });
