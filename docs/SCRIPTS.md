@@ -626,6 +626,7 @@ The script deliberately reports **facts, not verdicts** — output is always des
 node company-history.mjs                        # full JSON evidence cards to stdout
 node company-history.mjs --summary               # human-readable cards (hygiene nudge, then silent-first, window caveat printed once)
 node company-history.mjs --company "Acme"         # single-card lookup (unknown company returns the minimal no-history/no-scan-data shape)
+node company-history.mjs --input company.json     # same lookup, name read from {"company": "..."}; use it for a name taken from a posting, which never belongs on a command line
 node company-history.mjs --silence-window 21      # override the default silence window in days
 node company-history.mjs --include-stale          # include facts older than 365d in label computation
 node company-history.mjs --self-test
@@ -1214,6 +1215,21 @@ npm run scan
 node scan.mjs --include-blacklisted   # audit: let blacklisted companies through, annotated
 ```
 
+**Host pacing and rate-limited boards:** a board whose request meets a 429 or a Cloudflare challenge (`cf-mitigated: challenge`) is not dropped: it is re-queued and retried after the sweep in up to `rate_limit_retry.rounds` rounds (default 3), each waiting Retry-After or an exponential backoff measured from when the board failed (`base_delay_s` 60, doubling, capped at `max_delay_s` 300), with `concurrency` boards (default 2) in flight. A round that reads none of its boards ends the retries, since the refusal is evidently not wearing off with time. A board still refused is listed in the summary's ❌ block of boards NOT read this run (a failed board is never reported like an empty one) and counted in `scan-runs.tsv` `boards_failed`; boards rescued by any retry are counted in `boards_recovered`, and the `--json` receipt carries `failed_boards` and `recovered_boards`.
+
+`host_pacing` (opt-in) gives a whole host family ONE request budget (`providers/_host-pacing.mjs`): for Workday, every `*.myworkdayjobs.com` / `*.myworkdaysite.com` tenant shares it, because they share one edge and per-hostname limits never see the sum. Request starts are spaced to `requests_per_minute`; a 429 or challenge anywhere in the family doubles the spacing (up to 8x) and holds the family for Retry-After or 30 s; 20 successes in a row halve it back. It is off by default because on 2026-11-20 pacing Workday to 60/min did not reduce its challenges (83 of 90 boards either way): those challenges were not rate-triggered. Pacing only ever waits; it never solves a challenge or changes headers. `CAREER_OPS_HOST_PACING=0` turns it off for one run.
+
+```yaml
+host_pacing:          # opt-in
+  workday:
+    requests_per_minute: 60
+rate_limit_retry:     # defaults shown
+  rounds: 3
+  base_delay_s: 60
+  max_delay_s: 300
+  concurrency: 2
+```
+
 **Parallel search lanes (#2271):** all four of `scan.mjs`'s files are overridable by environment variable, so a second search with different targeting (a bridge/income track, a career-change track, or a partner sharing the checkout) can be fully self-contained in one clone:
 
 | Variable | Default |
@@ -1543,7 +1559,7 @@ Multiple matches print as a table; zero matches print a clean message.
 
 Adds a PDF made outside career-ops to its tracker row: a CV or cover letter sent before you found career-ops (for example an application brought in with `import-tracker.mjs`), or one you made by hand. Only PDFs rendered by `generate-pdf.mjs` get a `data/pdf-index.tsv` row otherwise, so `find` could not show which CV such an application was sent with.
 
-It copies the file into `output/` (the standard name from `lib/output-names.mjs` when the row has a report and the profile has a candidate name, else `{company}-{kind}-{candidate}-{date}.pdf`), never overwriting a file, and indexes it under the row's report number, or under `tracker:<#>` when the row has no report. The `html` and `format` columns stay empty: the PDF was not rendered here and never passed the CV fact gate. The tracker row is not changed. `find` lists the attached CV; it does not list cover letters, attached or generated. A CV indexed under the row's report number comes first: if the row later gets a report with its own CV, `find` shows that one, and the CV attached under `tracker:<#>` stays in the index but is no longer the one listed. If the index cannot be written, the copy is removed again. Use `--dry-run` first to see the key.
+It copies the file into `output/` (the standard name from `lib/output-names.mjs` when the row has a report and the profile has a candidate name, else `{company}-{kind}-{candidate}-{date}.pdf`, with the role added after the company when another row at the same company already holds that name for the same day), never overwriting a file, and indexes it under the row's report number, or under `tracker:<#>` when the row has no report. The `html` and `format` columns stay empty: the PDF was not rendered here and never passed the CV fact gate. The tracker row is not changed. `find` lists the attached CV; it does not list cover letters, attached or generated. A CV indexed under the row's report number comes first: if the row later gets a report with its own CV, `find` shows that one, and the CV attached under `tracker:<#>` stays in the index but is no longer the one listed. If the index cannot be written, the copy is removed again. Use `--dry-run` first to see the key.
 
 **Attaching over a generated CV replaces it.** When the report already has a CV indexed (one `generate-pdf.mjs` rendered, say), attaching a CV to it replaces that index row, so `find`, the dashboard and the web app use the attached file from then on. The generated PDF stays in `output/`, but nothing points at it any more. The attached row has no source HTML, so neither the dashboard's regenerate key nor CV Studio can start from it. Generating the CV again (the `pdf` mode, or Generate in the web app) renders a new one from `cv.md`, and its row replaces the attached one in turn.
 
@@ -2384,5 +2400,7 @@ node community-asks.mjs off             # never ask again; CAREER_OPS_NO_ASKS=1 
 * `filtered_visa` — dropped by `visa_filter`
 * `filtered_posted_date` — outside the `--since` / `--posted-after` / `--posted-before` bounds
 * `filtered_country_eligibility` — dropped by `country_eligibility_filter` (#2093)
+* `boards_failed` — boards the run could not read at all (their postings were never seen), after every retry; listed by name in the run summary's ❌ block
+* `boards_recovered` — boards that failed during the sweep (transient error, 429 or Cloudflare challenge) and were read on a retry
 
 As the project is in continuous development, to parse for a stat we recommend doing it by column header instead of position. A file created by an older release keeps its old header while new rows carry the current columns; `node migrate-scan-runs.mjs` reports the mismatch, and `node migrate-scan-runs.mjs --apply` rewrites the file onto the current header after saving `<file>.bak`.

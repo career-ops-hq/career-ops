@@ -83,7 +83,7 @@ import { join, dirname, basename, relative, delimiter } from 'path';
 import { tmpdir, availableParallelism } from 'os';
 import { fileURLToPath, pathToFileURL } from 'url';
 import * as yaml from 'js-yaml';
-import { pass, fail, failIn, failureList, warn, stripJsComments, run, runRejects, runAcrossUtcDay, runAcrossLocalDay, lastRunFailure, formatRunFailure, fileExists, finish, results, absorbResults, importSuiteContained, linkNodeModules, ROOT, QUICK, NODE, DEFAULT_SCRIPT_TIMEOUT_MS, NODE_TEST_BUDGET_FACTOR, getBash, toBashPath, hermeticGitEnv, pinSandboxDataRoot, exitOnInterrupt, ownRootEnv } from './tests/helpers.mjs';
+import { pass, fail, failIn, failureList, warn, stripJsComments, run, runRejects, runAcrossUtcDay, runAcrossLocalDay, lastRunFailure, formatRunFailure, fileExists, finish, results, absorbResults, importSuiteContained, linkNodeModules, ROOT, QUICK, NODE, DEFAULT_SCRIPT_TIMEOUT_MS, nodeTestBudgetMs, getBash, toBashPath, hermeticGitEnv, pinSandboxDataRoot, exitOnInterrupt, ownRootEnv } from './tests/helpers.mjs';
 import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { REQUIRED_TOOL_ENV, declaresTool } from './tests/required-tools.mjs';
 import { collectMjsFiles } from './lib/mjs-files.mjs';
@@ -348,12 +348,12 @@ async function runDiscovered(filter = null, tools = null) {
       // a bare 30s script budget cannot cover on slow-spawn platforms
       // (Windows). Derived from the helpers constant so sandbox runs that
       // shrink the default shrink this budget with it.
-      const out = run(NODE, ['--test', f], { timeout: DEFAULT_SCRIPT_TIMEOUT_MS * NODE_TEST_BUDGET_FACTOR });
+      const out = run(NODE, ['--test', f], { timeout: nodeTestBudgetMs(rel) });
       const failure = lastRunFailure();
       // run()'s timeout for node:test suites is the FACTOR-scaled budget above.
       // Said the way the parallel loop says it, since a killed suite has no
       // exit status to print — and the line reports the budget actually given.
-      const budgetMs = DEFAULT_SCRIPT_TIMEOUT_MS * NODE_TEST_BUDGET_FACTOR;
+      const budgetMs = nodeTestBudgetMs(rel);
       const how = failure?.code === 'ETIMEDOUT'
         ? `killed after ${budgetMs / 1000}s`
         : `exit ${failure?.status ?? '?'}`;
@@ -385,8 +385,8 @@ async function runDiscovered(filter = null, tools = null) {
 // and one that keeps the event loop open is cut off after a grace period
 // instead of riding along until finish(). Both are reported, not hidden.
 
-// A node:test suite gets DEFAULT_SCRIPT_TIMEOUT_MS × NODE_TEST_BUDGET_FACTOR
-// (tests/helpers.mjs), the same budget the in-process loop gives it.
+// A node:test suite gets nodeTestBudgetMs(rel) (tests/helpers.mjs): DEFAULT_SCRIPT_TIMEOUT_MS × NODE_TEST_BUDGET_FACTOR,
+// — the same budget the in-process loop gives it.
 // The serial loop has no limit for an imported suite at all; a child that never
 // exits must not hang the whole run, so this one is only a backstop.
 const PARALLEL_SUITE_TIMEOUT_MS = 5 * 60_000;
@@ -464,7 +464,7 @@ async function runSuiteInChild(f, scratch, index) {
     return { ms: 0, lingered: false, report: () => failIn(rel, SUITE_REFUSALS[kind](rel)) };
   }
   if (kind === 'node-test') {
-    const r = await spawnSuite(['--test', f], DEFAULT_SCRIPT_TIMEOUT_MS * NODE_TEST_BUDGET_FACTOR);
+    const r = await spawnSuite(['--test', f], nodeTestBudgetMs(rel));
     const how = r.timedOut ? `killed after ${Math.round(r.ms / 1000)}s` : `exit ${r.status ?? '?'}`;
     return { ms: r.ms, lingered: false, report: () => reportNodeTestSuite(rel, r.status === 0, r.stdout, r, how) };
   }
@@ -18840,6 +18840,7 @@ try {
     filteredTitle: 40, filteredTier: 5, filteredLocation: 20, filteredPostingAge: 3, filteredSalary: 2,
     filteredContent: 6, filteredCooldown: 1, dupes: 38, newAdded: 8, errors: 0,
     filteredBlacklist: 4, filteredVisa: 7, filteredPostedDate: 2,
+    boardsFailed: 5, boardsRecovered: 6,
   };
   appendScanRunSummary(counters, runsFile);
   appendScanRunSummary({ ...counters, timestamp: '2026-07-04T09:00:00Z' }, runsFile);
@@ -18847,8 +18848,9 @@ try {
   if (runRows[0] === SCAN_RUNS_HEADER.trim() && runRows.length === 3
       && runRows[1].startsWith('2026-07-03T14:02:11Z\tcompleted\t45\t3\t120\t')
       // filtered_blacklist + filtered_visa + filtered_posted_date + filtered_country_eligibility
-      // land in the four trailing columns (last defaults to 0 — not supplied above).
-      && runRows[1].endsWith('\t4\t7\t2\t0')
+      // + boards_failed + boards_recovered land in the six trailing columns
+      // (filtered_country_eligibility defaults to 0 — not supplied above).
+      && runRows[1].endsWith('\t4\t7\t2\t0\t5\t6')
       && runRows[2].startsWith('2026-07-04T09:00:00Z\t')) {
     pass('appendScanRunSummary writes the header once, appends one row per run');
   } else {

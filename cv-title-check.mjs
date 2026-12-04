@@ -120,6 +120,16 @@ export function parseCvExperience(cvText) {
             title = bold;
             continue;
           }
+          // A cv.md entry may keep its dates on the title line instead of a
+          // separate dates line: "**Title** (Июнь 2026 - настоящее время)".
+          // Read that shape too; otherwise the entry is dropped and the whole
+          // check degrades to "cv.md entries could not be parsed".
+          const inline = next.match(/^(\*\*|__)(.+?)\1\s*[（(]\s*(.+?)\s*[)）]\s*$/);
+          if (inline) {
+            title = toPlainText(inline[2]);
+            dates = toPlainText(inline[3]);
+            break;
+          }
           break; // first non-blank line after the heading must be the title
         }
         if (dates === null) {
@@ -364,6 +374,25 @@ function runSelfTest() {
   const cvEntries = parseCvExperience(cvText);
   eq('parses two experience entries from cv.md', cvEntries.length, 2);
   eq('does not parse ### headings outside Work Experience', cvEntries.some(e => e.company === 'Not A Job'), false);
+  const inlineDatesCv = [
+    "# CV -- Jane Doe",
+    "",
+    "## Experience",
+    "",
+    "### Сбербанк — Москва",
+    "**Главный инженер по разработке** (Июнь 2026 – настоящее время)",
+    "",
+    "- Did things",
+    "",
+    "### Acme Corp -- Remote",
+    "**Engineer** (2018-2020)",
+    ""
+  ].join("\n");
+
+  const inlineEntries = parseCvExperience(inlineDatesCv);
+  eq('parses entries whose dates sit on the title line', inlineEntries.length, 2);
+  eq('reads the bold title before the parenthesised dates', inlineEntries[0]?.title, 'Главный инженер по разработке');
+  eq('reads the parenthesised dates from the title line', inlineEntries[0]?.dates, 'Июнь 2026 – настоящее время');
 
   // Case 1: title unchanged -> no warning.
   const unchangedPayload = { experience: [{ company: 'Acme Corp', role: 'Senior Software Engineer', dates: '2020-2024' }] };

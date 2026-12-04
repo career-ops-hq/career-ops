@@ -179,7 +179,22 @@ const TITLE_ALIASES = Object.freeze([
   ['full stack', 'fullstack'],
   ['dev ops', 'devops'],
   ['swe', 'software engineer'],
+  // Abbreviated level and role words. Without these "Sr. Software Engineer"
+  // does not match a target of "Senior Software Engineer", and "sr", "jr" and
+  // "mgr" count as shared content tokens between unrelated titles.
+  ['sr', 'senior'],
+  ['snr', 'senior'],
+  ['jr', 'junior'],
+  ['jnr', 'junior'],
+  ['mgr', 'manager'],
+  ['eng', 'engineer'],
+  ['full time', 'fulltime'],
+  ['part time', 'parttime'],
 ]);
+
+// Level markers ("Engineer II", "Analyst III") say how senior a role is, not
+// what it is. Two unrelated titles that both end in "II" share no occupation.
+const LEVEL_NUMERALS = new Set(['ii', 'iii']);
 
 /**
  * Function words that survive `ROLE_STOPWORDS` because they are not job
@@ -238,7 +253,10 @@ export function normalizeRoleTitle(title) {
 
   const tokens = text
     .split(' ')
-    .filter((w) => w.length >= 2 && !ROLE_STOPWORDS.has(w) && !FUNCTION_WORDS.has(w));
+    .filter((w) => w.length >= 2 && !ROLE_STOPWORDS.has(w) && !FUNCTION_WORDS.has(w) && !LEVEL_NUMERALS.has(w));
+  // A trailing "iv" is a level numeral ("Engineer IV", like II and III), not
+  // content; a leading one is the word itself ("IV Nurse").
+  if (tokens.length > 1 && tokens[tokens.length - 1] === 'iv') tokens.pop();
 
   return { text: ` ${text} `, tokens };
 }
@@ -549,9 +567,33 @@ function detectTitleWithConfidence(jdText, explicit = null, company = null) {
  */
 function titlesOverlapAsPhrase(jd, target) {
   if (!jd.text || !target.text) return false;
-  if (jd.text === target.text) return true;
-  if (jd.text.includes(target.text)) return true;
-  return target.text.includes(jd.text) && jd.tokens.length >= 2;
+  // "SRE" abbreviates the discipline, not only the engineer role: a trailing
+  // "sre engineer" and a bare "sre" are the same title ending, while "SRE
+  // Manager" and "Director of SRE" keep their own words. Folding at compare
+  // time, not in normalizeRoleTitle, keeps the "sre" + "engineer" token
+  // contract of the spelled-out title.
+  // Level numerals are seniority, not the role ("Site Reliability Engineer
+  // II" is the same title as "Site Reliability Engineer"): tokens already
+  // drop them, and the phrase must too, or the ending fold cannot see the
+  // real title ending.
+  const canon = (t) => ` ${t.trim().replace(/ (?:ii|iii|iv)$/, '')} `.replace(/ sre engineer $/, ' sre ');
+  const jdText = canon(jd.text);
+  const targetText = canon(target.text);
+  if (jdText === targetText) return true;
+  // A folded bare "sre" is a title ENDING: it matches inside the other title
+  // only at the end, so "Senior SRE" matches "Site Reliability Engineer" while
+  // "SRE Manager" keeps its own role and does not.
+  // Leadership titles that merely END in the discipline ("Director of SRE")
+  // are not the engineer role: they stay at the token tier, like "SRE Manager".
+  const SRE_LEADERSHIP_RE = /\b(?:director|manager|head|vp|chief)\b/;
+  const contained = (outer, inner) => {
+    if (inner !== ' sre ') return outer.includes(inner);
+    return outer.endsWith(inner) && !SRE_LEADERSHIP_RE.test(outer.slice(0, -inner.length));
+  };
+  if (contained(jdText, targetText)) return true;
+  // A canonical bare "sre" (either spelling) is specific enough on its own:
+  // the two-token guard exists for generic one-word titles, not for it.
+  return contained(targetText, jdText) && (jd.tokens.length >= 2 || jdText === ' sre ');
 }
 
 /**
@@ -570,7 +612,7 @@ function titlesOverlapAsPhrase(jd, target) {
  * "software engineer" without creating overlap.
  */
 export const GENERIC_TITLE_NOUNS = new Set(
-  [...BASELINE_TOKENS].filter((t) => !['backend', 'frontend', 'platform', 'product'].includes(t)),
+  [...BASELINE_TOKENS].filter((t) => !['backend', 'frontend', 'platform', 'product', 'full', 'stack', 'fullstack'].includes(t)),
 );
 
 /**
@@ -785,22 +827,23 @@ export function scoreDomain(title) {
 
 // ── Compensation ─────────────────────────────────────────────────────
 
-const SYMBOL_CURRENCY = Object.freeze({ '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY' });
+const SYMBOL_CURRENCY = Object.freeze({ '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY', '₹': 'INR' });
 
 // "A$140,000", "C$150,000", "NZ$": a dollar sign with the country letters glued
 // to it names that country's dollar, not the US one. "US$" stays USD.
 const DOLLAR_PREFIX_CURRENCY = Object.freeze({
   A: 'AUD', AU: 'AUD', C: 'CAD', CA: 'CAD', NZ: 'NZD', S: 'SGD', SG: 'SGD',
-  HK: 'HKD', MX: 'MXN', R: 'BRL', US: 'USD',
+  HK: 'HKD', MX: 'MXN', R: 'BRL', NT: 'TWD', US: 'USD',
 });
-const DOLLAR_PREFIX_RE = /(?<![A-Za-z])(A|AU|C|CA|NZ|S|SG|HK|MX|R|US)$/i;
+const DOLLAR_PREFIX_RE = /(?<![A-Za-z])(A|AU|C|CA|NZ|S|SG|HK|MX|R|NT|US)$/i;
 
 const ISO_CODES = [
   'USD', 'EUR', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'NZD', 'SEK', 'NOK',
-  'DKK', 'PLN', 'CZK', 'INR', 'SGD', 'BRL', 'MXN', 'ZAR',
+  'DKK', 'PLN', 'CZK', 'INR', 'SGD', 'BRL', 'MXN', 'ZAR', 'TWD',
+  'CNY', 'HKD', 'KRW', 'AED', 'THB', 'MYR', 'IDR', 'HUF',
 ];
 
-const CUR = `[$€£¥]|(?:${ISO_CODES.join('|')})`;
+const CUR = `[$€£¥₹]|(?:${ISO_CODES.join('|')})`;
 // A number with optional grouping/decimal separators and an optional k suffix.
 // `parseAmount` from providers/_salary-text.mjs owns what the separators MEAN (a period is
 // thousands grouping in half of Europe); this pattern only has to find the run.
@@ -814,14 +857,14 @@ const CUR = `[$€£¥]|(?:${ISO_CODES.join('|')})`;
 // Cap grouped runs: without this bound the trailing-currency scan retries
 // every suffix of a long grouped number with no currency, taking quadratic time.
 // Five groups already exceed any plausible salary in supported currencies.
-const NUM = String.raw`\d+(?:[ ,.]\d{3}){0,5}(?:[.,]\d+)?\s*[kK]?`;
+const NUM = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?:[.,]\d+)?\s*[kK]?`;
 
 // Range connectors between the two bounds: "-"/"to" in English, "et"/"à" in
 // French ("entre 75 000 EUR et 90 000 EUR", "de 50 000 EUR à 70 000 EUR"),
 // "bis" in German ("80.000 bis 100.000 EUR"). Each alternative is bounded by
 // the mandatory `\s*` on both sides, and if no number follows, the optional
 // group backtracks away cleanly ("50,000 et al." never partially matches).
-const RANGE_CONNECTOR = '(?:[-–—]|to|et|à|bis)';
+const RANGE_CONNECTOR = '(?:[-–—~〜]|to|et|à|bis)';
 
 // Leading currency: "$120,000 - $150,000", "EUR 80k-100k", "£95,000".
 const COMP_LEAD_RE = new RegExp(
@@ -835,14 +878,14 @@ const COMP_LEAD_RE = new RegExp(
 // EUR et 90 000 EUR"). Capture groups: 1 = lo, 2 = the code repeated after lo
 // (ignored), 3 = hi, 4 = the code that closes the match.
 const COMP_TRAIL_RE = new RegExp(
-  `\\b(${NUM})\\s*(?:(${ISO_CODES.join('|')}))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*(${ISO_CODES.join('|')})\\b`,
+  `\\b(${NUM})\\s*(?:(${ISO_CODES.join('|')}))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*((?:${ISO_CODES.join('|')})\\b|[€£])`,
   'gi',
 );
 
 // Any cadence that is not "per year". A comp figure sitting next to one of
 // these is not an annual band and is treated as no evidence, never compared
 // against an annual floor.
-const NON_ANNUAL_RE = /(?:\b(?:per\s+hour|an\s+hour|hourly|per\s+day|daily|per\s+diem|per\s+week|weekly|per\s+month|monthly|(?:al|por)\s+(?:hora|día|dia|semana|mes)|mensual(?:es)?|semanal(?:es)?|diari[oa]|par\s+(?:heure|jour|semaine|mois)|mensuel(?:le)?|hebdomadaire|journalier|(?:pro|je)\s+(?:Stunde|Tag|Woche|Monat)|stündlich|täglich|wöchentlich|monatlich)|\/\s*(?:hr|hour|d|day|wk|week|mo|month|hora|día|dia|semana|mes|heure|jour|semaine|mois|Stunde|Tag|Woche|Monat))\b/i;
+const NON_ANNUAL_RE = /(?:(?:\b(?:per\s+hour|an\s+hour|a\s+(?:month|week|day)|per\s+(?:hr|mo|wk)|hourly|per\s+day|daily|per\s+diem|per\s+week|weekly|per\s+month|monthly|(?:al|por)\s+(?:hora|día|dia|semana|mes)|mensual(?:es)?|semanal(?:es)?|diari[oa]|par\s+(?:heure|jour|semaine|mois)|mensuel(?:le)?|hebdomadaire|journalier|(?:pro|je)\s+(?:Stunde|Tag|Woche|Monat)|stündlich|täglich|wöchentlich|monatlich)|\/\s*(?:hr|hour|d|day|wk|week|mo|month|hora|día|dia|semana|mes|heure|jour|semaine|mois|Stunde|Tag|Woche|Monat))\b|月薪)/i;
 
 const CONTEXT_CHARS = 40;
 
@@ -863,7 +906,9 @@ function figureContext(text, index, length) {
 // salary explanation cannot intercept the salary's following "per month".
 const ANNUAL_RE = /\b(?:annual(?:ly)?|yearly|per\s+(?:year|annum)|a\s+year|al\s+año|por\s+año|par\s+an|pro\s+Jahr|jährlich)\b|\/\s*(?:yr|year)\b/i;
 const CADENCE_RE = new RegExp('(?:' + NON_ANNUAL_RE.source + ')|(?:' + ANNUAL_RE.source + ')', 'gi');
-const EXPLICIT_RATE_RE = /^(?:\/|(?:per|al|por|par|pro|je)\b|an\s+hour\b|a\s+year\b)/i;
+const EXPLICIT_RATE_RE = /^(?:\/|(?:per|al|por|par|pro|je)\b|an\s+hour\b|a\s+(?:year|month|week|day)\b)/i;
+// Words that only qualify the pay: "$5,000, monthly, before tax" is still a rate.
+const PAY_QUALIFIER_ONLY_RE = /^(?:[,;\s]*(?:(?:before|after)\s+(?:tax(?:es)?|deductions)|(?:pre|post)-?tax|gross|net|taxable|in\s+total|in\s+(?:arrears|advance|full)|on\s+average|paid|approx\.?|approximately)\b)+[\s.,;!?]*$/i;
 // Payment complements describe the salary; paid benefit nouns do not.
 const PAYMENT_STATE = String.raw`in\s+(?:arrears|advance|full|${ISO_CODES.join('|')})`;
 const PAYMENT_METHOD = String.raw`(?:by|via)\s+(?:direct\s+deposit|(?:bank|wire)\s+transfer)`;
@@ -873,6 +918,60 @@ const SALARY_PAYMENT_RE = new RegExp(String.raw`^\s*(?:is\s+)?paid(?:\s+${PAYMEN
 // Prefix labels may include modifiers ("monthly home office stipend").
 // Stop at conjunctions so a postfix label cannot consume another pay clause.
 const CADENCE_PREFIX_TAIL_RE = /^[\s:=-]*(?:(?:(?!(?:and|or|plus|with)\b)[\p{L}\p{M}-]+\s+)*(?:salary|pay|wages?|stipend|allowance|budget|bonus|compensation|rate|ctc|ote)(?:\s+of)?[\s:=-]*)?$/iu;
+
+// A condition of the pay itself ("depending on experience", "commensurate
+// with seniority"), not a separate clause.
+const SALARY_CONDITION_RE = /^(?:(?:depending|based)\s+on\b|commensurate\s+with\b)/i;
+// What may follow a cadence marker and still leave it owning the figure it
+// sits next to. The tail is tokenized once, left to right: delimiters (",",
+// ";"), conjunctions, pay qualifiers ("a month before tax"), salary
+// conditions ("per month depending on experience") and benefit additions
+// ("per month plus benefits"). An addition keeps its own cadence: in "plus
+// a monthly bonus" the "monthly" is a modifier of the bonus, not a rate.
+// Anything else is prose the cadence belongs to ("a month of paid leave",
+// "a month, paid leave").
+const TAIL_TOKEN_RE = new RegExp([
+  String.raw`\s*(?<delim>[,;])\s*`,
+  String.raw`\s*(?<add>plus|with)\s+`,
+  String.raw`\s*(?<conj>and|or)\s+`,
+  String.raw`(?<qual>(?:before|after)\s+(?:tax(?:es)?|deductions)|(?:pre|post)-?tax|gross|net|taxable|in\s+total|in\s+(?:arrears|advance|full)|on\s+average|paid|approx\.?|approximately)\b\s*`,
+  String.raw`(?<cond>(?:depending|based)\s+on\b|commensurate\s+with\b)\s*`,
+  String.raw`(?<noun>benefits?|perks?|insurance|bonus|allowances?)\b\s*`,
+  String.raw`(?<word>[^\s,;]+)\s*`,
+].join('|'), 'giu');
+
+function payOnlyCadenceTail(rest) {
+  const tail = rest.trim().replace(/[.!?]+$/, '').trim();
+  if (tail === '' || PAY_QUALIFIER_ONLY_RE.test(tail)) return true;
+  // START: a qualifier, a condition or a conjunction-led addition;
+  // AFTER_DELIM: the same behind a delimiter; AFTER_CONJ: a benefit noun
+  // within two modifier words; IN_CONDITION / IN_ADDITION: the rest of that
+  // item, separators excepted. Anything unparsed is prose.
+  let state = 'START';
+  let modifiers = 0;
+  let pos = 0;
+  for (const m of tail.matchAll(TAIL_TOKEN_RE)) {
+    if (m.index !== pos) return false;
+    pos = m.index + m[0].length;
+    const kind = m.groups.delim ? 'delim' : m.groups.add ? 'add' : m.groups.conj ? 'conj'
+      : m.groups.qual ? 'qual' : m.groups.cond ? 'cond' : m.groups.noun ? 'noun' : 'word';
+    if (state === 'IN_CONDITION') {
+      if (kind === 'delim') state = 'AFTER_DELIM';
+    } else if (state === 'IN_ADDITION') {
+      if (kind === 'delim') state = 'AFTER_DELIM';
+      else if (kind === 'add' || kind === 'conj') { state = 'AFTER_CONJ'; modifiers = 0; }
+    } else if (state === 'AFTER_CONJ') {
+      if (kind === 'noun') state = 'IN_ADDITION';
+      else if (kind === 'word' && (modifiers += 1) <= 2) continue;
+      else return false;
+    } else if (kind === 'qual') state = 'START';
+    else if (kind === 'cond') state = 'IN_CONDITION';
+    else if (kind === 'delim') state = 'AFTER_DELIM';
+    else if (kind === 'add' || kind === 'conj') { state = 'AFTER_CONJ'; modifiers = 0; }
+    else return false;
+  }
+  return pos === tail.length && (state === 'START' || state === 'IN_CONDITION' || state === 'IN_ADDITION');
+}
 
 function nonAnnualFigureLookup(text, matches) {
   const groups = [];
@@ -946,15 +1045,39 @@ function nonAnnualFigureLookup(text, matches) {
   const proxies = [];
   for (let i = contexts.length - 1; i >= 0; i--) {
     const context = contexts[i];
+    // Inner-wrapper promotions append out of order; sort so the first event
+    // is the surface's first, not the last one pushed.
+    context.events.sort((a, b) => a.offset - b.offset);
     const event = context.events[0];
     const parentGap = context.parent ? context.parent.surface.slice(context.parentPrefixStart, context.parentOffset) : '';
     const prefix = parentGap.split(/\b(?:and|or|plus|with)\b|,/i).at(-1).trim();
     const newPayHead = prefix && CADENCE_PREFIX_TAIL_RE.test(prefix);
     if (context.parent && context.closed && context.events.length === 1
-      && !context.surface.slice(0, event.offset).trim()
-      && ((event.type === 'figure' ? /^[\s+]*$/ : /^\s*$/).test(context.surface.slice(event.offsetEnd))
-        || (event.type === 'cadence' && event.explicitRate && !newPayHead))) {
+      // A glued dollar prefix ("(NT$80,000) monthly") is part of the figure.
+      && !context.surface.slice(0, event.offset).replace(DOLLAR_PREFIX_RE, '').trim()
+      && ((event.type === 'figure'
+          // "($60,000 gross)": a pay-only qualifier still leaves the figure transparent.
+          ? /^[\s+]*$/.test(context.surface.slice(event.offsetEnd))
+            || /^\s*(?:gross|net|taxable|(?:before|after)\s+tax(?:es)?)\s*[.,;!?]*$/i.test(context.surface.slice(event.offsetEnd))
+          : /^\s*$/.test(context.surface.slice(event.offsetEnd)))
+        // An explicit rate stays transparent with nothing after it, a pay-only
+        // qualifier or a comma-led note ("(per month, depending on locale)").
+        // Prose that continues the cadence ("a month of paid leave") does not.
+        || (event.type === 'cadence' && event.explicitRate && !newPayHead
+          && payOnlyCadenceTail(context.surface.slice(event.offsetEnd))))) {
       context.events.pop();
+      event.offset = context.parentOffset;
+      event.offsetEnd = context.parentOffset + 1;
+      context.parent.events.push(event);
+    } else if (context.parent && context.closed && context.events.length > 1
+      && context.events.every((item) => item.type === 'cadence')
+      && event.explicitRate && !newPayHead
+      && !context.surface.slice(0, event.offset).trim()
+      && payOnlyCadenceTail(context.surface.slice(event.offsetEnd))) {
+      // A wrapper of cadence-only events whose tail tokenizes away belongs
+      // to the parent figure: "(per month, plus a monthly bonus)" keeps the
+      // salary monthly; the addition's own cadence is part of its tail.
+      context.events.length = 0;
       event.offset = context.parentOffset;
       event.offsetEnd = context.parentOffset + 1;
       context.parent.events.push(event);
@@ -986,7 +1109,7 @@ function nonAnnualFigureLookup(text, matches) {
       // "monthly stipend $200" prefixes the next figure; "per year, plus
       // $200" remains a postfix of the previous one. Only the final marker in
       // a gap can prefix its next figure, so every gap is examined once.
-      const tail = next && last ? surface.slice(last.offsetEnd, next.offset).replace(new RegExp('(?:' + CUR + ')\\s*$', 'i'), '') : '';
+      const tail = next && last ? surface.slice(last.offsetEnd, next.offset).replace(new RegExp('(?:' + CUR + ')\\s*$', 'i'), '').replace(DOLLAR_PREFIX_RE, '') : '';
       const prefixesNext = next && last && CADENCE_PREFIX_TAIL_RE.test(tail);
       let bridgeEnd = previous?.offsetEnd ?? 0;
       let conjunction = false;
@@ -1030,7 +1153,17 @@ function nonAnnualFigureLookup(text, matches) {
         // even when it has no amount ("plus a monthly stipend"). Commas also
         // separate unrelated prose, while "$40k, monthly salary" remains a
         // pay label and "$40k, per month" remains an explicit rate.
-        if (owner === previous && !marker.explicitRate && /[\p{L}\p{M}]/u.test(continuation)
+        // A benefit duration joined to the figure ("plus a month of paid
+        // leave") is prose, not the figure's rate, however it is spelled.
+        // Pay qualifiers, salary conditions and comma-led notes still belong
+        // to the rate (payOnlyCadenceTail owns that vocabulary).
+        // The tokenizer also reads the complete tail, so an internal cadence
+        // marker cannot split a benefit addition: "per month plus a monthly
+        // bonus" keeps "per month" as the salary cadence; the bonus cadence
+        // stays separate.
+        const wholeTail = surface.slice(marker.offsetEnd, next?.offset ?? surface.length);
+        if (owner === previous && /[\p{L}\p{M}]/u.test(continuation) && !payOnlyCadenceTail(continuation)
+          && !payOnlyCadenceTail(wholeTail)
           && (conjunction || (comma && !CADENCE_PREFIX_TAIL_RE.test(continuation)))) continue;
         const distance = marker.offset < owner.offset ? owner.offset - marker.offsetEnd : marker.offset - owner.offsetEnd;
         if (owner.cadenceDistance === undefined || distance < owner.cadenceDistance) {
@@ -1169,13 +1302,13 @@ function parseCapturedRange(lo, hi) {
 export function extractJdComp(jdText) {
   const text = String(jdText ?? '');
   const leading = [...text.matchAll(COMP_LEAD_RE)];
-  const trailing = [...text.matchAll(COMP_TRAIL_RE)];
+  const trailingAll = [...text.matchAll(COMP_TRAIL_RE)];
   const lpa = [...text.matchAll(LPA_RE)];
   // "from US$120,000 to US$150,000": the second bound carries its own glued
   // country letters, which the range pattern cannot consume, so read it as the
   // top of the same range instead of a separate figure below an open "from".
   // Merge only when both bounds name the same currency and sit on one line.
-  const rangeTail = new RegExp(`^\\s*${RANGE_CONNECTOR}\\s*(A|AU|C|CA|NZ|S|SG|HK|MX|R|US)\\$\\s*(${NUM})`, 'i');
+  const rangeTail = new RegExp(`^\\s*${RANGE_CONNECTOR}\\s*(A|AU|C|CA|NZ|S|SG|HK|MX|R|NT|US)\\$\\s*(${NUM})`, 'i');
   const leadingItems = [];
   let consumedTo = -1;
   for (const m of leading) {
@@ -1199,6 +1332,9 @@ export function extractJdComp(jdText) {
     }
     leadingItems.push({ match: m, token: m[1], lo: m[2], hi: m[3] });
   }
+  // "€60.000 – 80.000 €" is one band: a trailing symbol match that sits inside
+  // a leading one would report it twice.
+  const trailing = trailingAll.filter((m) => !/^[€£]$/.test(m[4]) || !leadingItems.some((item) => m.index < item.match.index + item.match[0].length && item.match.index < m.index + m[0].length));
   const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...leadingItems.map((item) => item.match), ...trailing, ...lpa]);
   const annual = [];
   let nonAnnual = null;
@@ -1298,9 +1434,16 @@ export function profileFloor(profile) {
     }
   }
 
-  const parsed = parseAmount(rawText);
-  const symbol = rawText.match(/[$€£¥]/)?.[0];
-  return { value: parsed ? parsed.min : null, currency: declared ?? toCurrencyCode(symbol), raw: rawText };
+  // "NT$240,000", "A$150,000": the country letters glued to the dollar sign name
+  // the currency and are not part of the figure `parseAmount` reads.
+  const glued = /(?<![A-Za-z])(A|AU|C|CA|NZ|S|SG|HK|MX|R|NT|US)\$/i.exec(rawText);
+  const amountText = glued ? rawText.replace(glued[0], '$') : rawText;
+  const parsed = parseAmount(amountText);
+  const symbol = amountText.match(/[$€£¥₹]/)?.[0];
+  const gluedCurrency = glued ? DOLLAR_PREFIX_CURRENCY[glued[1].toUpperCase()] : null;
+  // A named currency ("C$100k", "EUR 90k", "90k €") outranks the bare-symbol guess.
+  const named = compensationCurrency(rawText);
+  return { value: parsed ? parsed.min : null, currency: declared ?? gluedCurrency ?? (named || toCurrencyCode(symbol)), raw: rawText };
 }
 
 /**
