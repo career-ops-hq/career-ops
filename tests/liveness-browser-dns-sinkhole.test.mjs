@@ -27,6 +27,8 @@ const ANSWERS = {
   // NordVPN's Threat Protection answers from 192.0.0.0/24, the IETF protocol
   // assignments block, which no host is ever given.
   'nordvpn-blocked.example': ['192.0.0.88'],
+  // The same answer next to its DNS64 form, on an IPv6-only network.
+  'nordvpn-dns64.example': ['192.0.0.88', '64:ff9b::c000:58'],
   // Next door to that block, but ordinary LAN space: still a guard hit.
   'lan.example': ['192.168.0.88'],
   // A hosts-file blocklist: getaddrinfo reads the file, DNS does not.
@@ -70,7 +72,7 @@ function postingPage(requestUrl, navigation) {
 
 const restore = setHostResolver(async (hostname) => ANSWERS[hostname] ?? []);
 try {
-  for (const host of ['analytics.example', 'pixel.example', 'nordvpn-blocked.example', 'hosts-file.example']) {
+  for (const host of ['analytics.example', 'pixel.example', 'nordvpn-blocked.example', 'nordvpn-dns64.example', 'hosts-file.example']) {
     const label = `a tracker answered ${ANSWERS[host].join(' and ')}`;
     const page = postingPage(`https://${host}/collect.js`, false);
     const verdict = await checkUrlLiveness(page, POSTING_URL);

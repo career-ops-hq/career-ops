@@ -266,8 +266,23 @@ export const SINKHOLE_ADDRESSES = new Set(['0.0.0.0', '::']);
  * @returns {boolean}
  */
 export function isSinkholeAddress(address) {
-  const a = String(address).toLowerCase();
-  return SINKHOLE_ADDRESSES.has(a) || /^192\.0\.0\.\d{1,3}$/.test(a);
+  const a = String(address ?? '').trim().split('%')[0].toLowerCase();
+  if (SINKHOLE_ADDRESSES.has(a)) return true;
+  if (v4ToInt(a) !== null) return a === '0.0.0.0' || /^192\.0\.0\.\d{1,3}$/.test(a);
+  // The same answer carried in an IPv6 address, as isBlockedAddress unwraps
+  // it: IPv4-mapped (::ffff:a.b.c.d), IPv4-translated (::ffff:0:a.b.c.d) and
+  // the well-known NAT64 prefix (64:ff9b::a.b.c.d) that DNS64 synthesizes. A
+  // filter's 192.0.0.88 next to its DNS64 form is still only the filter.
+  const normalized = a.includes(':') ? normalizeDottedTail(a) : null;
+  const groups = normalized === null ? null : expandV6(normalized);
+  if (!groups) return false;
+  const zero = (...at) => at.every((i) => groups[i] === 0);
+  const carries = (zero(0, 1, 2, 3, 4) && groups[5] === 0xffff)
+    || (zero(0, 1, 2, 3, 5) && groups[4] === 0xffff)
+    || (groups[0] === 0x0064 && groups[1] === 0xff9b && zero(2, 3, 4, 5));
+  if (!carries) return false;
+  const v4 = `${groups[6] >> 8}.${groups[6] & 0xff}.${groups[7] >> 8}.${groups[7] & 0xff}`;
+  return isSinkholeAddress(v4);
 }
 
 /**

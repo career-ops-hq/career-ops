@@ -163,6 +163,27 @@ try {
     } else {
       fail(`shadow button in header: ${JSON.stringify(chrome)}`);
     }
+
+    // A button slotted into another component's <header> is page chrome too:
+    // the climb follows the slot, not only the DOM parent.
+    const SLOTTED = `<script>
+      customElements.define('x-masthead', class extends HTMLElement {
+        connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<header><slot></slot></header>'; }
+      });
+      customElements.define('x-page', class extends HTMLElement {
+        connectedCallback() {
+          this.attachShadow({ mode: 'open' }).innerHTML = '<x-masthead><button type="button">Apply</button></x-masthead>';
+        }
+      });
+    </script>`;
+    const slotted = await check(shadowUrl, {
+      [shadowUrl]: html(`<x-page></x-page><main>${POSTING}</main>`, SLOTTED),
+    });
+    if (slotted.result === 'uncertain' && slotted.code === 'no_apply_control') {
+      pass('an Apply button slotted into a shadow-root <header> is still page chrome');
+    } else {
+      fail(`slotted button in shadow header: ${JSON.stringify(slotted)}`);
+    }
   }
 } catch (e) {
   fail(`embedded ATS tests crashed: ${e.message}`);

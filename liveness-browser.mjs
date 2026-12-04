@@ -538,19 +538,21 @@ export const extractApplyControls = ({ postingId, postingSegment, pageUrl, idPat
   // roots deep (lightning-button inside a flow screen), which
   // document.querySelectorAll never reaches: a live posting on a Salesforce
   // careers site read no_apply_control (2026-12-04). closest() stops at a shadow root, so the
-  // chrome and aria-hidden tests climb through each host to the document.
+  // chrome and aria-hidden tests climb through each slot and host to the document.
   const roots = [document];
   for (let i = 0; i < roots.length; i += 1) {
     for (const element of roots[i].querySelectorAll('*')) {
       if (element.shadowRoot) roots.push(element.shadowRoot);
     }
   }
+  // The ancestor chain as the page renders it: a slotted element sits under
+  // its slot, and a shadow root under its host.
   const closestComposed = (element, selector) => {
     for (let node = element; node;) {
-      const found = node.closest(selector);
-      if (found) return found;
-      const root = node.getRootNode();
-      node = root instanceof ShadowRoot ? root.host : null;
+      if (node.nodeType === Node.ELEMENT_NODE && node.matches(selector)) return node;
+      if (node.assignedSlot) node = node.assignedSlot;
+      else if (node.parentNode instanceof ShadowRoot) node = node.parentNode.host;
+      else node = node.parentNode;
     }
     return null;
   };
