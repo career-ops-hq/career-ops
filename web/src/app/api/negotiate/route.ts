@@ -3,6 +3,7 @@ import path from "node:path";
 import * as yaml from "js-yaml";
 import { careerOpsRoot, readProfileCandidateInfo } from "@/lib/career-ops";
 import { resolveCli } from "@/lib/clis";
+import { readJsonObject } from "@/lib/json-body";
 import { extractVerifiedAchievements, executeNegotiationAiAction } from "@/lib/negotiation.mjs";
 
 export const runtime = "nodejs";
@@ -74,7 +75,21 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
+    const body = await readJsonObject<{
+      company?: string;
+      role?: string;
+      recruiterName?: string;
+      currentOffer?: string;
+      targetAsk?: string;
+      strategy?: string;
+      tone?: string;
+      competingOffer?: string;
+      achievement?: string;
+      cliId?: string;
+    }>(req);
+    if (!body) {
+      return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
     const {
       company = "Acme Technologies",
       role = "Senior Engineer",

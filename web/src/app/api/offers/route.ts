@@ -3,6 +3,7 @@ import path from "node:path";
 import * as yaml from "js-yaml";
 import { careerOpsRoot, readApplications } from "@/lib/career-ops";
 import { atomicWrite } from "@/lib/core/safe-write";
+import { readJsonObject } from "@/lib/json-body";
 
 export async function GET() {
   const root = careerOpsRoot();
@@ -83,7 +84,10 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
+    const body = await readJsonObject<Record<string, unknown>>(req);
+    if (!body) {
+      return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
     const { action, company, role, baseComp, bonus, equity, signing, notes, id } = body;
 
     const root = careerOpsRoot();

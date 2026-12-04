@@ -456,7 +456,7 @@ Best regards,`;
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border pb-5">
         <div>
           <div className="flex items-center gap-2.5">
-            <div className="flex items-center justify-center size-9 rounded-xl bg-brand/10 border border-brand/20 text-brand">
+            <div className="flex items-center justify-center size-9 rounded-xl bg-brand/10 border border-brand/20 text-brand-text">
               <Award className="size-5" />
             </div>
             <div>
@@ -482,7 +482,7 @@ Best regards,`;
           </button>
           <Link
             href="/profile"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface border border-border text-xs font-medium text-foreground hover:border-brand/40 hover:text-brand transition shadow-sm"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface border border-border text-xs font-medium text-foreground hover:border-brand/40 hover:text-brand-text transition shadow-sm"
           >
             Target Settings <ChevronRight className="size-3.5" />
           </Link>
@@ -494,8 +494,8 @@ Best regards,`;
         {/* Target Comp */}
         <div className="rounded-2xl border border-brand/20 bg-brand-soft/10 p-5 backdrop-blur-sm relative overflow-hidden group">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-brand tracking-wider uppercase">Stated Target Comp</span>
-            <DollarSign className="size-4 text-brand" />
+            <span className="text-xs font-semibold text-brand-text tracking-wider uppercase">Stated Target Comp</span>
+            <DollarSign className="size-4 text-brand-text" />
           </div>
           <div className="mt-2 text-2xl font-black tracking-tight text-foreground">{targetComp}</div>
           <div className="mt-2 text-[11px] text-muted flex items-center gap-1">
@@ -535,7 +535,7 @@ Best regards,`;
         {/* Live Gap Status */}
         <div className="rounded-2xl border border-emerald-500/20 bg-emerald-500/5 p-5 backdrop-blur-sm">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 tracking-wider uppercase">Active Negotiation Leverage</span>
+            <span className="text-xs font-semibold text-emerald-800 dark:text-emerald-400 tracking-wider uppercase">Active Negotiation Leverage</span>
             <Sparkles className="size-4 text-emerald-500" />
           </div>
           <div className="mt-2 text-xl font-bold tracking-tight text-foreground flex items-center gap-1.5">
@@ -554,7 +554,7 @@ Best regards,`;
           onClick={() => setActiveTab("pipeline")}
           className={`flex items-center gap-2 px-3.5 py-2 rounded-lg transition-all ${
             activeTab === "pipeline"
-              ? "bg-brand text-white shadow-sm font-semibold"
+              ? "bg-brand text-brand-foreground shadow-sm font-semibold"
               : "text-muted hover:text-foreground hover:bg-surface-hover"
           }`}
         >
@@ -567,7 +567,7 @@ Best regards,`;
           onClick={() => setActiveTab("calculator")}
           className={`flex items-center gap-2 px-3.5 py-2 rounded-lg transition-all ${
             activeTab === "calculator"
-              ? "bg-brand text-white shadow-sm font-semibold"
+              ? "bg-brand text-brand-foreground shadow-sm font-semibold"
               : "text-muted hover:text-foreground hover:bg-surface-hover"
           }`}
         >
@@ -580,7 +580,7 @@ Best regards,`;
           onClick={() => setActiveTab("negotiation")}
           className={`flex items-center gap-2 px-3.5 py-2 rounded-lg transition-all ${
             activeTab === "negotiation"
-              ? "bg-brand text-white shadow-sm font-semibold"
+              ? "bg-brand text-brand-foreground shadow-sm font-semibold"
               : "text-muted hover:text-foreground hover:bg-surface-hover"
           }`}
         >
@@ -593,7 +593,7 @@ Best regards,`;
           onClick={() => setActiveTab("observations")}
           className={`flex items-center gap-2 px-3.5 py-2 rounded-lg transition-all ${
             activeTab === "observations"
-              ? "bg-brand text-white shadow-sm font-semibold"
+              ? "bg-brand text-brand-foreground shadow-sm font-semibold"
               : "text-muted hover:text-foreground hover:bg-surface-hover"
           }`}
         >
@@ -608,7 +608,7 @@ Best regards,`;
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-base font-bold text-foreground flex items-center gap-2">
-                <Award className="size-4 text-brand" /> Offers in Active Tracker
+                <Award className="size-4 text-brand-text" /> Offers in Active Tracker
               </h2>
               <p className="text-xs text-muted">
                 Synchronized in real-time with <code className="text-foreground bg-surface px-1 py-0.5 rounded font-mono text-[10px]">data/applications.md</code>.
@@ -640,7 +640,7 @@ Best regards,`;
               <div className="flex items-center justify-center gap-3 pt-2">
                 <Link
                   href="/tracker"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-brand text-white text-xs font-semibold hover:brightness-110 shadow-sm"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-brand text-brand-foreground text-xs font-semibold hover:brightness-110 shadow-sm"
                 >
                   Go to Applications Tracker <ArrowRight className="size-3.5" />
                 </Link>
@@ -649,7 +649,7 @@ Best regards,`;
                   onClick={() => setIsDemoMode(true)}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-border bg-surface text-foreground text-xs font-semibold hover:bg-surface-hover shadow-sm"
                 >
-                  <Sparkles className="size-3.5 text-brand" /> Preview Sample Offer Workflow
+                  <Sparkles className="size-3.5 text-brand-text" /> Preview Sample Offer Workflow
                 </button>
               </div>
             </div>
@@ -664,7 +664,7 @@ Best regards,`;
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <div className="text-xs font-semibold text-muted flex items-center gap-1.5">
-                          <Building2 className="size-3.5 text-brand" />
+                          <Building2 className="size-3.5 text-brand-text" />
                           #{off.n} · {off.date}
                         </div>
                         <h3 className="text-lg font-bold text-foreground mt-0.5">{off.company}</h3>
@@ -672,7 +672,7 @@ Best regards,`;
                           <Briefcase className="size-3.5" /> {off.role}
                         </div>
                       </div>
-                      <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                      <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-500/10 text-amber-800 dark:text-amber-400 border border-amber-500/20">
                         {off.status}
                       </span>
                     </div>
@@ -688,14 +688,14 @@ Best regards,`;
                     <button
                       type="button"
                       onClick={() => loadOfferIntoCalculator(off)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-surface text-xs font-medium text-foreground hover:border-brand/40 hover:text-brand transition"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-surface text-xs font-medium text-foreground hover:border-brand/40 hover:text-brand-text transition"
                     >
                       <Calculator className="size-3.5" /> Model Total Comp
                     </button>
                     <button
                       type="button"
                       onClick={() => loadOfferIntoNegotiation(off)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand text-white text-xs font-semibold hover:brightness-110 shadow-sm transition"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand text-brand-foreground text-xs font-semibold hover:brightness-110 shadow-sm transition"
                     >
                       <MessageSquare className="size-3.5" /> Draft Script
                     </button>
@@ -714,7 +714,7 @@ Best regards,`;
           <div className="lg:col-span-6 space-y-5 rounded-2xl border border-border bg-surface p-6">
             <div>
               <h2 className="text-base font-bold text-foreground flex items-center gap-2">
-                <Calculator className="size-4 text-brand" /> Total Compensation Inputs
+                <Calculator className="size-4 text-brand-text" /> Total Compensation Inputs
               </h2>
               <p className="text-xs text-muted mt-0.5">
                 Adjust base, bonus, and equity breakdown to compute real-time Year 1 vs Recurring Total Comp.
@@ -747,7 +747,7 @@ Best regards,`;
               <div className="space-y-2 p-3.5 rounded-xl border border-border bg-surface-hover/30">
                 <div className="flex justify-between items-center">
                   <label className="font-semibold text-foreground">Annual Base Salary</label>
-                  <span className="font-bold text-brand text-sm">{formatCurrency(calcBase)}</span>
+                  <span className="font-bold text-brand-text text-sm">{formatCurrency(calcBase)}</span>
                 </div>
                 <input
                   type="range"
@@ -842,7 +842,7 @@ Best regards,`;
             {/* Year 1 vs Recurring Card */}
             <div className="rounded-2xl border border-brand/30 bg-surface p-6 shadow-sm relative overflow-hidden space-y-6">
               <div>
-                <span className="text-xs font-semibold text-brand tracking-wider uppercase">Year 1 Total Compensation</span>
+                <span className="text-xs font-semibold text-brand-text tracking-wider uppercase">Year 1 Total Compensation</span>
                 <div className="mt-1 text-3xl sm:text-4xl font-black tracking-tight text-foreground">
                   {formatCurrency(year1TotalComp)}
                 </div>
@@ -877,11 +877,11 @@ Best regards,`;
                 </div>
                 <div className="text-[11px] text-muted">
                   {compDelta >= 0 ? (
-                    <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                    <span className="text-emerald-800 dark:text-emerald-400 font-medium">
                       ✓ Exceeds your target compensation range.
                     </span>
                   ) : (
-                    <span className="text-amber-600 dark:text-amber-400 font-medium">
+                    <span className="text-amber-800 dark:text-amber-400 font-medium">
                       ⚠️ Sits below target midpoint. Recommended counter ask: {formatCurrency(calcBase + Math.abs(compDelta))}.
                     </span>
                   )}
@@ -929,7 +929,7 @@ Best regards,`;
                     setNegTargetAsk(formatCurrency(Math.max(year1TotalComp * 1.12, targetMidpoint)));
                     setActiveTab("negotiation");
                   }}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-brand text-white font-semibold text-xs hover:brightness-110 shadow-sm transition"
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-brand text-brand-foreground font-semibold text-xs hover:brightness-110 shadow-sm transition"
                 >
                   <MessageSquare className="size-4" /> Send to AI Negotiation Studio
                 </button>
@@ -946,7 +946,7 @@ Best regards,`;
           <div className="lg:col-span-5 space-y-4 rounded-2xl border border-border bg-surface p-6">
             <div>
               <h2 className="text-base font-bold text-foreground flex items-center gap-2">
-                <MessageSquare className="size-4 text-brand" /> Negotiation Strategy & Levers
+                <MessageSquare className="size-4 text-brand-text" /> Negotiation Strategy & Levers
               </h2>
               <p className="text-xs text-muted mt-0.5">
                 Generate battle-tested counter-offers anchored in verified STAR achievements from your CV.
@@ -1003,7 +1003,7 @@ Best regards,`;
                       }}
                       className={`p-2 rounded-lg border text-center font-medium transition-all ${
                         negTone === t.id
-                          ? "border-brand bg-brand text-white"
+                          ? "border-brand bg-brand text-brand-foreground"
                           : "border-border bg-surface text-muted hover:text-foreground"
                       }`}
                     >
@@ -1063,7 +1063,7 @@ Best regards,`;
                       setNegTargetAsk(e.target.value);
                       setGeneratedLetterOverride(null);
                     }}
-                    className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-foreground focus:border-brand focus:outline-none font-bold text-brand"
+                    className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-foreground focus:border-brand focus:outline-none font-bold text-brand-text"
                   />
                 </div>
               </div>
@@ -1145,7 +1145,7 @@ Best regards,`;
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-border pb-3">
                 <div>
                   <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
-                    <Sparkles className="size-4 text-brand" /> Generated Counter-Offer Email
+                    <Sparkles className="size-4 text-brand-text" /> Generated Counter-Offer Email
                   </h3>
                   <p className="text-xs text-muted">
                     {aiResultMetadata?.source === "ai-cli"
@@ -1159,7 +1159,7 @@ Best regards,`;
                     type="button"
                     onClick={handleGenerateAiLetter}
                     disabled={generatingAi}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand/10 border border-brand/30 text-brand text-xs font-semibold hover:bg-brand/20 transition shadow-sm"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand/10 border border-brand/30 text-brand-text text-xs font-semibold hover:bg-brand/20 transition shadow-sm"
                   >
                     <Sparkles className={`size-3.5 ${generatingAi ? "animate-spin" : ""}`} />
                     {generatingAi ? "Generating..." : "Generate with AI CLI"}
@@ -1168,7 +1168,7 @@ Best regards,`;
                   <button
                     type="button"
                     onClick={() => copyToClipboard(generatedLetterOverride || generatedScript, "main-script")}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand text-white text-xs font-semibold hover:brightness-110 shadow-sm transition"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand text-brand-foreground text-xs font-semibold hover:brightness-110 shadow-sm transition"
                   >
                     {copiedSection === "main-script" ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
                     {copiedSection === "main-script" ? "Copied!" : "Copy Full Email"}
@@ -1187,13 +1187,13 @@ Best regards,`;
                 </span>
               </div>
 
-              <div className="rounded-xl border border-border bg-surface-hover/30 p-4 font-mono text-xs leading-relaxed text-foreground whitespace-pre-wrap selection:bg-brand selection:text-white">
+              <div className="rounded-xl border border-border bg-surface-hover/30 p-4 font-mono text-xs leading-relaxed text-foreground whitespace-pre-wrap selection:bg-brand selection:text-brand-foreground">
                 {generatedLetterOverride || generatedScript}
               </div>
 
               {/* Tactical Talking Points */}
               <div className="rounded-xl border border-brand/20 bg-brand-soft/10 p-4 space-y-2 text-xs">
-                <div className="font-bold text-brand flex items-center gap-1.5">
+                <div className="font-bold text-brand-text flex items-center gap-1.5">
                   <ShieldCheck className="size-4" /> Live Negotiation Rules & Rules of Thumb:
                 </div>
                 <ul className="space-y-1 text-muted list-disc list-inside leading-relaxed text-[11px]">
@@ -1219,7 +1219,7 @@ Best regards,`;
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <h2 className="text-base font-bold text-foreground flex items-center gap-2">
-                <BarChart3 className="size-4 text-brand" /> Salary & Offer Observations Ledger
+                <BarChart3 className="size-4 text-brand-text" /> Salary & Offer Observations Ledger
               </h2>
               <p className="text-xs text-muted">
                 Append-only log of market offers, recruiter ranges, and compensation intel (<code className="text-foreground bg-surface px-1 py-0.5 rounded font-mono text-[10px]">data/salary-observations.tsv</code>).
@@ -1238,7 +1238,7 @@ Best regards,`;
           </div>
 
           {obsError && (
-            <div className="flex items-center gap-2 rounded-xl border border-red-500/20 bg-red-500/10 p-3 text-xs text-red-600 dark:text-red-400">
+            <div className="flex items-center gap-2 rounded-xl border border-red-500/20 bg-red-500/10 p-3 text-xs text-red-700 dark:text-red-400">
               <AlertTriangle className="size-4 shrink-0" />
               <span>{obsError}</span>
             </div>
@@ -1248,7 +1248,7 @@ Best regards,`;
             {/* Record Form */}
             <div className="lg:col-span-5 rounded-2xl border border-border bg-surface p-5 space-y-4">
               <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
-                <Plus className="size-4 text-brand" /> Log New Market Observation
+                <Plus className="size-4 text-brand-text" /> Log New Market Observation
               </h3>
               <form onSubmit={handleRecordComp} className="space-y-3 text-xs">
                 <div className="grid grid-cols-2 gap-2">
@@ -1333,7 +1333,7 @@ Best regards,`;
                 <button
                   type="submit"
                   disabled={recording || !newCompany.trim()}
-                  className="w-full rounded-xl bg-brand py-2 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-50 transition shadow-sm"
+                  className="w-full rounded-xl bg-brand py-2 text-xs font-semibold text-brand-foreground hover:brightness-110 disabled:opacity-50 transition shadow-sm"
                 >
                   {recording ? "Saving to TSV..." : "Log Observation"}
                 </button>
@@ -1364,7 +1364,7 @@ Best regards,`;
                           </span>
                         </div>
                         <div className="text-muted text-[11px]">{obs.role || "General Role"}</div>
-                        <div className="text-brand font-semibold text-xs mt-1">{obs.comp}</div>
+                        <div className="text-brand-text font-semibold text-xs mt-1">{obs.comp}</div>
                         {obs.notes && <div className="text-faint text-[11px]">{obs.notes}</div>}
                       </div>
 
