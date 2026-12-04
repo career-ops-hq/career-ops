@@ -26,6 +26,10 @@
  * swept exactly as before. Not applied to --seeds: a VC portfolio is already a
  * curated corpus, so gating it would be redundant.
  *
+ * Optional `employment_type_filter` in portals.yml is read the way scan.mjs reads
+ * it (#7746) and applies to the directory sweep and to --seeds. A posting that
+ * states no employment type passes unless `include_unknown: false`.
+ *
  * Company directories come from the public job-board-aggregator dataset
  * (github.com/Feashliaa/job-board-aggregator), except join.com's, which is
  * read from join.com's own company sitemap. Each is cached in data/cache/ for
@@ -79,8 +83,9 @@ import join, { parseCompanySitemap } from './providers/join.mjs';
 import { loadWorkableFeed, WORKABLE_FEED_URL } from './providers/workable.mjs';
 import { openProviderIdCache, PROVIDER_ID_CACHE_DIR } from './provider-id-cache.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
-import { buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
+import { buildEmploymentTypeFilter, buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { localToday } from './lib/local-today.mjs';
+import { normalizeEmploymentType } from './providers/_employment-type.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { SEED_SOURCES, toPortalEntries } from './seeds/vc-portfolios.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
@@ -257,6 +262,7 @@ export function filterFingerprints(config) {
     location_filter: fp(config?.location_filter),
     content_filter: fp(config?.content_filter),
     domain_filter: fp(config?.domain_filter),
+    employment_type_filter: fp(config?.employment_type_filter),
   };
 }
 
@@ -270,9 +276,17 @@ function sortKeys(v) {
 
 // A checkpoint written before filters were recorded carries no fingerprints, so
 // there is nothing to compare and it resumes as it did before.
+//
+// employment_type_filter joined the fingerprints after checkpoints already
+// existed. A checkpoint that lacks the key was written with no such filter, so
+// it matches a portals.yml that still has none and differs from one that added it.
 export function changedFilterKeys(cp, fingerprints) {
   if (!cp?.filters) return [];
-  return Object.keys(fingerprints).filter((k) => cp.filters[k] !== fingerprints[k]);
+  const none = datasetFingerprint(null);
+  return Object.keys(fingerprints).filter((k) => {
+    const saved = k === 'employment_type_filter' ? (cp.filters[k] ?? none) : cp.filters[k];
+    return saved !== fingerprints[k];
+  });
 }
 
 // The scheduled runner sets this. A timeout drops the handler's stdout, and
@@ -1307,13 +1321,50 @@ export function retryGateDecision(jobs, domainFilter, wasDeferred) {
 // pure, exported helper keeps the content_filter.by_title_keyword wiring
 // (#1846) unit-testable without mocking providers or duplicating the rule
 // order in two places for the caller that doesn't need per-stage counts.
-export function passesFilters(job, { titleFilter, locationFilter, contentFilter, titleFilterConfig, companySlug }) {
+// employment_type_filter for scan:full, built from the same predicate scan.mjs
+// uses so both scanners read the type one way. `dropped` counts every posting
+// the filter removed; `droppedUnknown` is the part of it that stated no type
+// career-ops can read (only possible with include_unknown: false). A malformed
+// block throws, as buildEmploymentTypeFilter does.
+export function buildEmploymentTypeGate(block, saved = {}) {
+  const predicate = buildEmploymentTypeFilter(block);
+  const gate = {
+    active: block !== undefined && block !== null,
+    includeUnknown: block?.include_unknown !== false,
+    dropped: Number.isInteger(saved.dropped) ? saved.dropped : 0,
+    droppedUnknown: Number.isInteger(saved.droppedUnknown) ? saved.droppedUnknown : 0,
+    keeps(job) {
+      if (predicate(job.employmentType)) return true;
+      gate.dropped++;
+      if (!normalizeEmploymentType(job.employmentType)) gate.droppedUnknown++;
+      return false;
+    },
+  };
+  return gate;
+}
+
+// Sources whose provider reads an employment type from the board. Every other
+// provider leaves it unstated, so include_unknown: false drops everything such
+// a source returns. A --seeds sweep probes Greenhouse, Lever and Ashby boards
+// and only the last two state a type, so its Greenhouse boards are named too.
+const EMPLOYMENT_TYPE_SOURCES = new Set(['ashby', 'lever', 'workable']);
+
+// What in this run would lose every posting to include_unknown: false.
+export function sourcesWithoutEmploymentType(gate, sources, seedIds = []) {
+  if (!gate?.active || gate.includeUnknown) return [];
+  const blind = sources.filter((n) => !EMPLOYMENT_TYPE_SOURCES.has(n));
+  if (seedIds.length > 0 && !blind.includes('greenhouse')) blind.push('the Greenhouse boards in --seeds');
+  return blind;
+}
+
+export function passesFilters(job, { titleFilter, locationFilter, contentFilter, titleFilterConfig, companySlug, employmentTypeGate }) {
   if (!titleFilter(job.title, companySlug)) return false;
   // job.url is passed so the location filter can fall back to the URL's own
   // location segment when the provider reports a rolled-up "N Locations" string;
   // job.title so a title-stated remote role survives a city-only location.
   if (!locationFilter(job.location, job.url, job.title, job)) return false;
   if (contentFilter && !contentFilter(job.description, matchedTitleKeywords(job.title, titleFilterConfig))) return false;
+  if (employmentTypeGate && !employmentTypeGate.keeps(job)) return false;
   return true;
 }
 
@@ -1556,6 +1607,7 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
         contentFilter: opts.contentFilter,
         companySlug: entry.name,
         titleFilterConfig: opts.titleFilterConfig,
+        employmentTypeGate: opts.employmentTypeGate,
       })) continue;
       // provider is always one of SEED_PROVIDERS (greenhouse/lever/ashby) here —
       // none currently define dedupKey, so this is the same seenJobKey
@@ -1915,6 +1967,26 @@ async function main() {
   opts.titleFilter = titleFilter;
   opts.locationFilter = locationFilter;
   opts.contentFilter = contentFilter;
+  // Same block scan.mjs reads. A malformed one stops the sweep before any
+  // request: a typo in `allow` would otherwise drop every posting of the
+  // type it meant to keep.
+  let employmentTypeGate;
+  try {
+    employmentTypeGate = buildEmploymentTypeGate(config?.employment_type_filter, {
+      dropped: checkpoint?.counters?.droppedEmploymentType,
+      droppedUnknown: checkpoint?.counters?.droppedEmploymentTypeUnknown,
+    });
+  } catch (err) {
+    console.error(`Error: ${err.message}`);
+    process.exit(1);
+  }
+  opts.employmentTypeGate = employmentTypeGate;
+  {
+    const blind = sourcesWithoutEmploymentType(employmentTypeGate, opts.ats, opts.seeds);
+    if (blind.length > 0) {
+      console.error(`⚠️  employment_type_filter.include_unknown is false, and ${blind.join(', ')} state${blind.length === 1 ? 's' : ''} no employment type: every posting from ${blind.length === 1 ? 'that source' : 'those sources'} will be dropped.`);
+    }
+  }
   // Raw title_filter config, needed by matchedTitleKeywords() to scope
   // content_filter.by_title_keyword the same way scan.mjs does.
   opts.titleFilterConfig = fullTitleFilterConfig;
@@ -2224,6 +2296,8 @@ async function main() {
   const snapshotCounters = () => ({
     totalCompaniesScanned, totalErrors, totalRateLimitedBoards, totalRetiredBoardsSkipped,
     droppedNoDate, droppedContent,
+    droppedEmploymentType: employmentTypeGate.dropped,
+    droppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
     noDateSkipCompanies, noDateSkipJobs, cappedBoards,
     domainGatedBoards, domainGatedPostings,
   });
@@ -2278,6 +2352,7 @@ async function main() {
       // job.title so a title-stated remote role survives a city-only location.
       if (!locationFilter(job.location, job.url, job.title, job)) continue;
       if (!contentFilter(job.description, matchedTitleKeywords(job.title, fullTitleFilterConfig))) { droppedContent++; continue; }
+      if (!employmentTypeGate.keeps(job)) continue;
       const dedupToken = dedupTokenFor(job, provider);
       if (seenUrls.has(dedupToken)) continue;
       seenUrls.add(dedupToken); // intra-scan dedup
@@ -2737,6 +2812,9 @@ async function main() {
     }
   }
   if (droppedContent) log(`Content-filtered:   ${droppedContent}`);
+  if (employmentTypeGate.dropped) {
+    log(`Employment-type filtered: ${employmentTypeGate.dropped}${employmentTypeGate.droppedUnknown ? ` (${employmentTypeGate.droppedUnknown} stated no employment type)` : ''}`);
+  }
   log(`New matches:        ${offers.length}`);
 
   if (offers.length) {
@@ -2806,6 +2884,8 @@ async function main() {
       postingsFilteredBlacklist: blacklistResult.filteredBlacklist,
       postingsAnnotatedBlacklisted: blacklistResult.annotatedBlacklisted,
       postingsDroppedContent: droppedContent,
+      postingsDroppedEmploymentType: employmentTypeGate.dropped,
+      postingsDroppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
       unreachableBoards: totalErrors,
       rateLimitedBoards: totalRateLimitedBoards,
       retiredBoardsSkipped: totalRetiredBoardsSkipped,
