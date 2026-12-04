@@ -1,0 +1,46 @@
+// tests/liveness-pipeline-expiry.test.mjs — closed postings must leave the open
+// Pending rows of data/pipeline.md.
+//
+// Run:  node --test tests/liveness-pipeline-expiry.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { pendingPipelineUrls, planPendingExpiry } from '../liveness-core.mjs';
+
+const PIPELINE = [
+  '# Pipeline',
+  '',
+  '## Pending',
+  '',
+  '- [ ] https://a.example/job/1 | Acme | Analyst | posted: 2026-09-01',
+  '- [ ] https://b.example/job/2 | Beta | Manager',
+  '- [x] https://c.example/job/3 | Gamma | Lead',
+  '- [ ] local:jds/x.md | Delta | Director',
+  '- [ ] https://a.example/job/1 | Acme | Analyst | duplicate',
+  '',
+  '## Processed',
+  '',
+  '- [ ] https://a.example/job/1 | Acme | in Processed, never touched',
+  '',
+].join('\n');
+
+test('pendingPipelineUrls lists open Pending http(s) rows once each', () => {
+  assert.deepEqual(pendingPipelineUrls(PIPELINE), ['https://a.example/job/1', 'https://b.example/job/2']);
+});
+
+test('planPendingExpiry closes only matching open Pending rows and keeps every line', () => {
+  const { text, closed } = planPendingExpiry(PIPELINE, ['https://a.example/job/1', 'https://c.example/job/3'], '2026-11-04');
+  assert.deepEqual(closed, ['https://a.example/job/1', 'https://a.example/job/1']);
+  const lines = text.split('\n');
+  assert.equal(lines.length, PIPELINE.split('\n').length);
+  assert.equal(lines[4], '- [x] https://a.example/job/1 | Acme | Analyst | posted: 2026-09-01 | closed 2026-11-04');
+  assert.equal(lines[5], '- [ ] https://b.example/job/2 | Beta | Manager');
+  assert.equal(lines[6], '- [x] https://c.example/job/3 | Gamma | Lead');
+  assert.equal(lines[12], '- [ ] https://a.example/job/1 | Acme | in Processed, never touched');
+});
+
+test('planPendingExpiry with no closed URLs returns the text unchanged', () => {
+  const { text, closed } = planPendingExpiry(PIPELINE, [], '2026-11-04');
+  assert.equal(text, PIPELINE);
+  assert.deepEqual(closed, []);
+});
