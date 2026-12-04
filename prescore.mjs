@@ -1619,18 +1619,34 @@ export function parsePriorityOverrides(briefText) {
   return out;
 }
 
-/** Drop trailing legal-form words ("inc", "gmbh", "ltd"), keeping at least one word. */
-function stripLegalForm(folded) {
-  const words = folded.split(' ');
-  while (words.length > 1 && LEGAL_FORM_WORDS.has(words[words.length - 1])) words.pop();
-  // A dotted legal form ("B.V.", "P.L.C.") folds to single-letter words: pop
-  // a trailing run of them when their concatenation is a legal form, still
-  // keeping at least one word ("Acme Labs" has no such run and is untouched).
-  let start = words.length;
-  while (start > 0 && words[start - 1].length === 1) start--;
-  const run = words.slice(start).join('');
-  if (start >= 1 && run.length > 1 && LEGAL_FORM_WORDS.has(run)) words.length = start;
-  return words.join(' ');
+/**
+ * Drop trailing legal-form words ("inc", "gmbh", "ltd", "B.V.") from a company
+ * name, folded for comparison. Works on the raw text so punctuation can tell a
+ * dotted form ("B.V.", "P.L.C.", "B. V.") from plain letters ("Team A B" keeps
+ * its "A B"), removes forms until none is left ("Acme Inc B.V." becomes
+ * "acme"), and always keeps at least one word ("X B.V." stays "x").
+ */
+function stripLegalForm(value) {
+  const tokens = String(value ?? '').split(/[\s,]+/u).filter(Boolean);
+  const letters = (t) => foldForCompare(t).replace(/ /g, '');
+  const DOTTED = /^\p{L}(?:\.\p{L})+\.?$/u;
+  for (;;) {
+    if (tokens.length < 2) break;
+    const last = tokens[tokens.length - 1];
+    // "B.V." / "P.L.C." as one token.
+    if (DOTTED.test(last) && LEGAL_FORM_WORDS.has(letters(last))) { tokens.pop(); continue; }
+    // "B. V." / "S. A." as separate one-letter dotted tokens.
+    let start = tokens.length;
+    while (start > 0 && /^\p{L}\.$/u.test(tokens[start - 1])) start--;
+    if (start < tokens.length - 1 && start >= 1 && LEGAL_FORM_WORDS.has(tokens.slice(start).map(letters).join(''))) {
+      tokens.length = start;
+      continue;
+    }
+    // "Inc", "GmbH", "Ltd." as a plain word.
+    if (LEGAL_FORM_WORDS.has(foldForCompare(last))) { tokens.pop(); continue; }
+    break;
+  }
+  return foldForCompare(tokens.join(' '));
 }
 
 /**
@@ -1651,14 +1667,14 @@ export function matchPriorityOverride(company, overrides) {
   const padded = ` ${folded} `;
   // The same names without a trailing legal form: "Acme" on the list and
   // "Acme Inc" on the posting (or the reverse) are one employer.
-  const bare = stripLegalForm(folded);
+  const bare = stripLegalForm(company);
   for (const entry of overrides ?? []) {
     const entryFolded = foldForCompare(entry);
     if (!entryFolded) continue;
     if (entryFolded === folded || padded.includes(` ${entryFolded} `)) return entry;
     // Once legal forms are stripped the names compare for equality only:
     // "Acme Labs" must not match an "Acme Inc" entry it merely contains.
-    const entryBare = stripLegalForm(entryFolded);
+    const entryBare = stripLegalForm(entry);
     if (entryBare === bare) return entry;
   }
   return null;
