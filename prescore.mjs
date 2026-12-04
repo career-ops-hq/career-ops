@@ -87,9 +87,6 @@ import { parseAmount, compensationCurrency } from './providers/_salary-text.mjs'
 import { ROLE_STOPWORDS, BASELINE_TOKENS, normalizeTitle } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { LEGAL_SUFFIXES } from './tracker-utils.mjs';
-
-const LEGAL_FORM_WORDS = new Set(LEGAL_SUFFIXES);
 
 // ── Weights and threshold ────────────────────────────────────────────
 //
@@ -182,22 +179,7 @@ const TITLE_ALIASES = Object.freeze([
   ['full stack', 'fullstack'],
   ['dev ops', 'devops'],
   ['swe', 'software engineer'],
-  // Abbreviated level and role words. Without these "Sr. Software Engineer"
-  // does not match a target of "Senior Software Engineer", and "sr", "jr" and
-  // "mgr" count as shared content tokens between unrelated titles.
-  ['sr', 'senior'],
-  ['snr', 'senior'],
-  ['jr', 'junior'],
-  ['jnr', 'junior'],
-  ['mgr', 'manager'],
-  ['eng', 'engineer'],
-  ['full time', 'fulltime'],
-  ['part time', 'parttime'],
 ]);
-
-// Level markers ("Engineer II", "Analyst III") say how senior a role is, not
-// what it is. Two unrelated titles that both end in "II" share no occupation.
-const LEVEL_NUMERALS = new Set(['ii', 'iii']);
 
 /**
  * Function words that survive `ROLE_STOPWORDS` because they are not job
@@ -256,7 +238,7 @@ export function normalizeRoleTitle(title) {
 
   const tokens = text
     .split(' ')
-    .filter((w) => w.length >= 2 && !ROLE_STOPWORDS.has(w) && !FUNCTION_WORDS.has(w) && !LEVEL_NUMERALS.has(w));
+    .filter((w) => w.length >= 2 && !ROLE_STOPWORDS.has(w) && !FUNCTION_WORDS.has(w));
 
   return { text: ` ${text} `, tokens };
 }
@@ -299,11 +281,7 @@ const SECTION_HEADING_RE = /^\s*(?:about|overview|summary|benefits?|perks?|compe
  * reject that title outright. The fallback has no such risk, because it never
  * runs while a title-shaped heading exists.
  */
-// Salary/compensation/benefits/perks label lines are metadata too: left out,
-// one above the Title: label closed the preamble scan and the labelled title
-// was never read — the residual first-line fallback then returned the salary
-// line itself as the title. Same four words SECTION_HEADING_RE lists.
-const POSTING_METADATA_HEADING_RE = /^\s*(?:location|department|employment\s+type|job\s+type|seniority(?:\s+level)?|reports\s+to|start\s+date|contract\s+type|work\s+arrangement|schedule|benefits?|perks?|compensation|salary)\b/i;
+const POSTING_METADATA_HEADING_RE = /^\s*(?:location|department|employment\s+type|job\s+type|seniority(?:\s+level)?|reports\s+to|start\s+date|contract\s+type|work\s+arrangement|schedule)\b/i;
 // These values describe how the job is worked, not its occupation.
 const WORK_ARRANGEMENT_VALUE_RE = /^(?:(?:fully|100%)\s+)?(?:remote|hybrid|on[- ]?site|full[- ]?time|part[- ]?time|contract|permanent|temporary)$/i;
 const GLOBAL_LOCATION_VALUE_RE = /^(?:worldwide|anywhere)$/i;
@@ -571,25 +549,9 @@ function detectTitleWithConfidence(jdText, explicit = null, company = null) {
  */
 function titlesOverlapAsPhrase(jd, target) {
   if (!jd.text || !target.text) return false;
-  // "SRE" abbreviates the discipline, not only the engineer role: a trailing
-  // "sre engineer" and a bare "sre" are the same title ending, while "SRE
-  // Manager" and "Director of SRE" keep their own words. Folding at compare
-  // time, not in normalizeRoleTitle, keeps the "sre" + "engineer" token
-  // contract of the spelled-out title.
-  // Level numerals are seniority, not the role ("Site Reliability Engineer
-  // II" is the same title as "Site Reliability Engineer"): tokens already
-  // drop them, and the phrase must too, or the ending fold cannot see the
-  // real title ending.
-  const canon = (t) => ` ${t.trim().replace(/ (?:ii|iii|iv)$/, '')} `.replace(/ sre engineer $/, ' sre ');
-  const jdText = canon(jd.text);
-  const targetText = canon(target.text);
-  if (jdText === targetText) return true;
-  // A folded bare "sre" is a title ENDING: it matches inside the other title
-  // only at the end, so "Senior SRE" matches "Site Reliability Engineer" while
-  // "SRE Manager" keeps its own role and does not.
-  const contained = (outer, inner) => (inner === ' sre ' ? outer.endsWith(inner) : outer.includes(inner));
-  if (contained(jdText, targetText)) return true;
-  return contained(targetText, jdText) && jd.tokens.length >= 2;
+  if (jd.text === target.text) return true;
+  if (jd.text.includes(target.text)) return true;
+  return target.text.includes(jd.text) && jd.tokens.length >= 2;
 }
 
 /**
@@ -608,7 +570,7 @@ function titlesOverlapAsPhrase(jd, target) {
  * "software engineer" without creating overlap.
  */
 export const GENERIC_TITLE_NOUNS = new Set(
-  [...BASELINE_TOKENS].filter((t) => !['backend', 'frontend', 'platform', 'product', 'full', 'stack', 'fullstack'].includes(t)),
+  [...BASELINE_TOKENS].filter((t) => !['backend', 'frontend', 'platform', 'product'].includes(t)),
 );
 
 /**
@@ -789,7 +751,7 @@ export const NON_SOFTWARE_TITLE_TERMS = Object.freeze([
  * Entry Clerk", "Security Guard"), and letting them bypass the denylist would
  * hand the sales and guard postings a free pass past it.
  */
-const TECH_ROLE_RE = /\b(?:(?:engineer|developer|programmer|architect|scientist)s?|engineering|devops|sre|sdet|mlops)\b/i;
+const TECH_ROLE_RE = /\b(?:engineer|engineering|developer|programmer|architect|scientist|devops|sre|sdet|mlops)\b/i;
 
 /**
  * Classify the posting as software-adjacent or clearly not, from the title.
@@ -810,9 +772,7 @@ export function scoreDomain(title) {
   }
   const { text } = normalizeRoleTitle(title);
   for (const term of NON_SOFTWARE_TITLE_TERMS) {
-    const forms = [` ${term} `, ` ${term}s `, ` ${term}es `];
-    if (term.endsWith('y')) forms.push(` ${term.slice(0, -1)}ies `);
-    if (forms.some((f) => text.includes(f))) {
+    if (text.includes(` ${term} `)) {
       return {
         score: 1,
         evidence: `title names a non-software occupation ("${term}")`,
@@ -1594,25 +1554,14 @@ export function parsePriorityOverrides(briefText) {
     if (PRIORITY_HEADING_RE.test(line)) { inSection = true; continue; }
     if (inSection && /^\s*#{1,6}\s/.test(line)) break;
     if (!inSection) continue;
-    // "-", "*", "+", "•" and numbered ("1." / "1)") bullets all start an entry.
-    const bullet = /^\s*(?:[-*+•]\s*|\d{1,3}[.)]\s+)(.+?)\s*$/.exec(line);
+    const bullet = /^\s*[-*•]\s*(.+?)\s*$/.exec(line);
     if (!bullet) continue;
     // A placeholder the user never filled in.
     if (bullet[1].includes('{')) continue;
-    // The reason follows a spaced dash, an em dash or a colon ("Acme: warm
-    // intro"). A plain hyphen inside a name ("Ex-Corp") is not a separator.
-    const company = bullet[1].split(/\s+[—–-]\s+|\s*—\s*|:\s+/)[0].trim();
-    // A company name has at least one letter ("3M" yes, "42" or a rule "---" no).
-    if (company && /\p{L}/u.test(company)) out.push(company);
+    const company = bullet[1].split(/\s+[—–-]\s+/)[0].trim();
+    if (company) out.push(company);
   }
   return out;
-}
-
-/** Drop trailing legal-form words ("inc", "gmbh", "ltd"), keeping at least one word. */
-function stripLegalForm(folded) {
-  const words = folded.split(' ');
-  while (words.length > 1 && LEGAL_FORM_WORDS.has(words[words.length - 1])) words.pop();
-  return words.join(' ');
 }
 
 /**
@@ -1631,16 +1580,10 @@ export function matchPriorityOverride(company, overrides) {
   const folded = foldForCompare(company);
   if (!folded) return null;
   const padded = ` ${folded} `;
-  // The same names without a trailing legal form: "Acme" on the list and
-  // "Acme Inc" on the posting (or the reverse) are one employer.
-  const bare = stripLegalForm(folded);
-  const paddedBare = ` ${bare} `;
   for (const entry of overrides ?? []) {
     const entryFolded = foldForCompare(entry);
     if (!entryFolded) continue;
     if (entryFolded === folded || padded.includes(` ${entryFolded} `)) return entry;
-    const entryBare = stripLegalForm(entryFolded);
-    if (entryBare === bare || paddedBare.includes(` ${entryBare} `)) return entry;
   }
   return null;
 }
