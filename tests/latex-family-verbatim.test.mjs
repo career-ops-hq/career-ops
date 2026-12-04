@@ -18,3 +18,12 @@ test('a literal resume heading cannot override the tabularx family', () => {
 test('inline examples alone cannot make an unsupported layout look supported', () => {
   assert.equal(detectFamily(String.raw`\verb*|\resumeSubheading{} \resumeItem{}|`), null);
 });
+
+test('inline verbatim cannot join surrounding text into resume macros', () => {
+  const tex = String.raw`\newcommand{\resume}{}
+\begin{document}
+\resume\verb|x|Subheading{}
+\resume\verb|y|Item{}
+\end{document}`;
+  assert.equal(detectFamily(tex), null);
+});
