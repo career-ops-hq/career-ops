@@ -533,3 +533,10 @@ test('an unclear rule neither hides nor joins a clear one', () => {
   assert.equal(shiftDealbreaker([null, 3, { rule: 'no nights' }], night).state, 'no_rule');
   assert.equal(gateNote(['no nights except weekends'], night), '');
 });
+
+test('a choice between time ranges leaves the class unstated', () => {
+  const r = parseShiftFields('Shift is (3pm-11pm or 7am-3pm), apply online.');
+  assert.equal(r.shift_class, 'not stated');
+  assert.equal(shiftDealbreaker(['first shift only'], r).state, 'not_stated');
+  assert.equal(parseShiftFields('Shift is (7am-3pm), apply online.').shift_class, 'day');
+});
