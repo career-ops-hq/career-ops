@@ -14,6 +14,21 @@ for (const [company, entries, expected] of [
   ['Acme Labs', ['Acme B.V.'], null],
   ['Metal', ['Meta Inc'], null],
   ['Co', ['Inc'], null],
+  // Plain letters are a name, not a dotted legal form.
+  ['Team A B', ['Team Inc'], null],
+  ['Team A B', ['Team A B'], 'Team A B'],
+  ['Team', ['Team AB'], 'Team AB'],
+  // Legal forms are removed until none is left.
+  ['Acme Inc B.V.', ['Acme'], 'Acme'],
+  ['Acme', ['Acme Inc B.V.'], 'Acme Inc B.V.'],
+  ['Acme Co., Ltd.', ['Acme'], 'Acme'],
+  ['Acme Holdings Ltd', ['Acme Holdings'], 'Acme Holdings'],
+  // The company itself is never consumed by its legal form.
+  ['X B.V.', ['X'], 'X'],
+  ['X', ['X B.V.'], 'X B.V.'],
+  ['X B.V.', ['Y B.V.'], null],
+  ['Acme S. A.', ['Acme'], 'Acme'],
+  ['Acme P.L.C.', ['Acme Ltd'], 'Acme Ltd'],
 ]) {
   test(`priority match "${company}" vs ${JSON.stringify(entries)}`, () => {
     assert.equal(matchPriorityOverride(company, entries), expected);
