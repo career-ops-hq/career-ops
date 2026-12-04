@@ -58,3 +58,7 @@ export function scoreCell(score) {
   if (/\d/.test(text) || /^[A-F][+-]?$/i.test(text)) return { scored: true, text };
   return { scored: false, text: "No score" };
 }
+
+/** Key text and tooltip for a row with no evaluation score. */
+export const NO_SCORE_KEY = "means the role has no evaluation score. Roles closed before scoring, such as on a dealbreaker, also show it.";
+export const NO_SCORE_TITLE = "No evaluation score. A role closed before scoring also shows this; the reason is in the notes on the role's page.";

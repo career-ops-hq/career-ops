@@ -37,7 +37,7 @@ import { pipelineFindRolesHref } from "@/lib/scan-on-load.mjs";
 import { useT } from "@/components/i18n-provider";
 import { translateStatus } from "@/lib/i18n";
 import { rich } from "@/lib/i18n/rich";
-import { emptyStageTabs, scoreCell, scoreLegendSentence, tabMeaning } from "@/lib/pipeline-legend.mjs";
+import { emptyStageTabs, scoreCell, scoreLegendSentence, tabMeaning, NO_SCORE_KEY, NO_SCORE_TITLE } from "@/lib/pipeline-legend.mjs";
 
 type Tab = (typeof PIPELINE_TABS)[number];
 type SavedView = NonNullable<ReturnType<typeof normalizeView>>;
@@ -947,7 +947,7 @@ export function PipelineView({
         <div className="mb-2 mt-1 rounded-xl border border-border bg-surface/50 px-4 py-3">
           <p>
             <span className="font-medium text-foreground">Score</span> is the fit out of 5 from the evaluation report: {scoreLegendSentence()}.{" "}
-            <span className="font-medium text-foreground">No score</span> means the role was closed before scoring, for example on a dealbreaker.
+            <span className="font-medium text-foreground">No score</span> {NO_SCORE_KEY}
           </p>
           <dl className="mt-2 grid gap-x-6 gap-y-1 sm:grid-cols-2">
             {PIPELINE_TABS.filter((t) => t !== "OTHER" || (tabCountOf.OTHER ?? 0) > 0).map((t) => (
@@ -1284,7 +1284,7 @@ const TrackerRow = memo(function TrackerRow({
         {scoreCell(r.score).scored ? (
           <Badge tone={scoreTone(r.score)}>{r.score}</Badge>
         ) : (
-          <span title="Closed before it was scored. The reason is in the notes on the role's page." className="inline-block whitespace-nowrap rounded-md border border-dashed border-border px-1.5 py-0.5 text-xs text-muted">
+          <span title={NO_SCORE_TITLE} className="inline-block whitespace-nowrap rounded-md border border-dashed border-border px-1.5 py-0.5 text-xs text-muted">
             No score
           </span>
         )}

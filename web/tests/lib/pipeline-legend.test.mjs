@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PIPELINE_TABS } from '../../src/lib/pipeline-navigation.mjs';
-import { TAB_MEANING, tabMeaning, emptyStageTabs, scoreCell, scoreLegendSentence } from '../../src/lib/pipeline-legend.mjs';
+import { TAB_MEANING, tabMeaning, emptyStageTabs, scoreCell, scoreLegendSentence, NO_SCORE_KEY, NO_SCORE_TITLE } from '../../src/lib/pipeline-legend.mjs';
 import { scoreLegend } from '../../src/lib/score-claims.mjs';
 
 test('every pipeline tab has a one-sentence meaning', () => {
@@ -34,4 +34,11 @@ test('N/A, a dash and an empty cell are "No score", not a score', () => {
 test('the All tab says it hides closed postings until the toggle is used', () => {
   assert.match(tabMeaning('ALL'), /except closed, skipped, or discarded/);
   assert.match(tabMeaning('ALL'), /Show/);
+});
+
+test('the No score text does not say every unscored role is closed', () => {
+  for (const text of [NO_SCORE_KEY, NO_SCORE_TITLE]) {
+    assert.match(text, /no evaluation score/i);
+    assert.match(text, /also show/);
+  }
 });
