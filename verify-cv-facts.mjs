@@ -1900,7 +1900,7 @@ function executionPredicates(statement) {
           ? part.slice(relative.indices[1][0], match.index + match[0].length)
           : `${match[1]} ${object}`),
         tokens: [...attributionTokens(relative?.[1] ?? ''), ...attributionTokens(object)],
-        phrases: [...attributionPhrases(relative?.[1] ?? ''), ...attributionPhrases(object)],
+        phrases: attributionPhrases(`${relative?.[1] ?? ''} ${object}`),
       };
     })
   ));
@@ -1909,6 +1909,15 @@ function executionPredicates(statement) {
 /** Whether `tokens` holds `run` as one contiguous sequence. */
 function containsRun(tokens, run) {
   return tokens.some((_, start) => run.every((token, offset) => token === tokens[start + offset]));
+}
+
+/**
+ * Whether a phrase of the source states a phrase of the claim: a run inside it,
+ * or for a one-word phrase the same whole phrase. "SSO" in "SSO dashboard"
+ * names another artifact.
+ */
+function statesPhrase(words, phrase) {
+  return phrase.length === 1 ? words.length === 1 && words[0] === phrase[0] : containsRun(words, phrase);
 }
 
 /**
@@ -1979,7 +1988,11 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
       const ownWork = directSources.filter(source => joint || !source.joint);
       // Require the claimed work item in a single direct predicate. Related
       // artifacts can share terms, and separate predicates can each supply one.
-      if (ownWork.some(source => containsRun(source.tokens, workItem))) continue;
+      // Match phrase by phrase: dropping "and" must not join "data warehouse"
+      // and "inventory management system" into a third artifact.
+      if (ownWork.some(source => phrases.every(phrase => (
+        source.phrases.some(words => statesPhrase(words, phrase))
+      )))) continue;
       // A rewrite can merge or reorder source statements, so the claim can
       // share words with unrelated delegated work (#8457). Those words are no
       // link to it when each sits in a phrase of the claim that the candidate's
@@ -1992,7 +2005,7 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
       const stated = new Set(ownWork.flatMap(source => [
         ...sharedRuns(phrases, source.phrases).flat(),
         ...phrases.filter(phrase => phrase.length === 1
-          && source.phrases.some(words => words.length === 1 && words[0] === phrase[0])).flat(),
+          && source.phrases.some(words => statesPhrase(words, phrase))).flat(),
       ]));
       const delegatedSource = delegatedSources.find(source => {
         const shared = tokens.filter(token => source.tokens.has(token));

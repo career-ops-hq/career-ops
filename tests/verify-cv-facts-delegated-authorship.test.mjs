@@ -196,6 +196,22 @@ test('a direct predicate about another artifact does not explain the shared word
   assert.equal(delegatedAuthorshipClaims('Built the API payments bridge.', listed).length, 1);
 });
 
+test('two listed items of one bullet do not join into a third', () => {
+  const source = [
+    '- Built the customer data warehouse and inventory management system.',
+    '- Teammates built the warehouse inventory management system.',
+  ].join('\n');
+  // Dropping "and" leaves "... warehouse inventory management system" in a row.
+  assert.equal(delegatedAuthorshipClaims('Built the warehouse inventory management system.', source).length, 1);
+  for (const claim of [
+    'Built the customer data warehouse and inventory management system.',
+    'Built the inventory management system and customer data warehouse.',
+    'Built the inventory management system.',
+  ]) {
+    assert.deepEqual(delegatedAuthorshipClaims(claim, source), [], claim);
+  }
+});
+
 test('a one-word list item backs a reordered claim only as the whole item', () => {
   const contractors = '- Managed contractors who built SSO and RBAC training materials.';
   const source = `- Implemented SSO and RBAC.\n${contractors}`;
