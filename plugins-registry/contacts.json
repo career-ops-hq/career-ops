@@ -12,6 +12,6 @@
   "allowedHosts": [],
   "skill": true,
   "license": "MIT",
-  "version": "0.1.0",
-  "sha": "c1667f677c70cc4452a074b50ca1c05156d78400"
+  "version": "0.1.2",
+  "sha": "f80fff01514b7cfb63072f98f350851cd198ed50"
 }
