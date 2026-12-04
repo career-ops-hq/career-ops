@@ -108,6 +108,20 @@ const live = { text: POSTING, controls: ['Apply for this job'] };
   }
 }
 
+// Workday: a thin shell that never hydrates is uncertain, never expired (the
+// per-job API is the authority; the browser only runs when it was inconclusive).
+{
+  const wdUrl = 'https://acme.wd3.myworkdayjobs.com/Search/job/Springfield/Manager_R1';
+  const page = scriptedPage({ render: () => ({ text: 'Careers', controls: [] }) });
+  page.url = () => wdUrl;
+  const verdict = await checkUrlLiveness(page, wdUrl);
+  if (verdict.result === 'uncertain' && verdict.code === 'workday_render_unconfirmed') {
+    pass('a Workday page that stays thin is uncertain (workday_render_unconfirmed), not expired');
+  } else {
+    fail(`workday thin page: ${JSON.stringify(verdict)}`);
+  }
+}
+
 // Decisive on the first read: no wait at all.
 {
   const page = scriptedPage({ render: () => live });
