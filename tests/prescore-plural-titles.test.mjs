@@ -119,3 +119,20 @@ test('a manager role heading is still selected as the title', () => {
   const jd = '# Engineering Managers\n\nYou will lead teams.\n';
   assert.equal(detectTitle(jd), 'Engineering Managers');
 });
+
+test('a plural tech title compares as its singular target', () => {
+  const plural = scoreTitle('Platform Engineers', { primary: ['Platform Engineer'] });
+  const singular = scoreTitle('Platform Engineer', { primary: ['Platform Engineer'] });
+  assert.equal(plural.score, singular.score);
+  assert.equal(plural.score, 5);
+});
+
+test('a domain phrase after the role is not split at its "and"', () => {
+  assert.equal(scoreDomain('Software Engineer for Hospitals and Nurses').score, 5);
+  assert.equal(scoreDomain('Backend Developer in Banking and Plumbers Supply').score, 5);
+});
+
+test('a trade enumerated with engineers stays non-software', () => {
+  assert.equal(scoreDomain('HVAC Technician and Engineers').score, 1);
+  assert.equal(scoreDomain('Nurses, Plumbers and Engineers').score, 1);
+});
