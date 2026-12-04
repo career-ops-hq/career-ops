@@ -6,6 +6,7 @@ import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
 import { filesToken } from "@/lib/stat-file-cache.mjs";
+import { createRunCache, localModulesToken } from "@/lib/stats-cache.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,13 +14,15 @@ export const dynamic = "force-dynamic";
 type StatsBody = { available: boolean; stats: unknown };
 
 // stats.mjs reads the whole scan history (100+ MB on a long search) on every
-// run, so one run takes seconds. Its answer depends only on the files below,
-// the script itself, and today's date (the cold follow-up count and
-// generatedAt), so a run is reused until one of those changes. Only an
-// available answer is kept: a failed run is tried again on the next request.
-// Two requests that arrive while a run is going share it.
-let cached: { token: string; body: StatsBody } | null = null;
-let inFlight: { token: string; body: Promise<StatsBody> } | null = null;
+// run, so one run takes seconds. Its answer depends only on the data files
+// below, stats.mjs and the local modules it loads, and today's date (the cold
+// follow-up count and generatedAt), so a run is reused until one of those
+// changes. Only an available answer is kept: a failed run is tried again on
+// the next request. Two requests that arrive while a run is going share it.
+const cache = createRunCache<StatsBody>({
+  keep: (body) => body.available,
+  fallback: () => ({ available: false, stats: null }),
+});
 
 function localDay(): string {
   const d = new Date();
@@ -29,17 +32,20 @@ function localDay(): string {
 function statsToken(script: string, root: string): string {
   const tracker = resolveTrackerPath(root);
   const data = path.join(root, "data");
-  return `${localDay()}\n${filesToken([
-    script,
-    tracker,
-    path.join(path.dirname(tracker), "status-log.tsv"),
-    path.join(data, "scan-history.tsv"),
-    path.join(data, "follow-ups.md"),
-    path.join(data, "scan-runs.tsv"),
-    path.join(data, "portal-health.tsv"),
-    path.join(root, "portals.yml"),
-    getProfilePath(root),
-  ])}`;
+  return [
+    localDay(),
+    localModulesToken(script, filesToken),
+    filesToken([
+      tracker,
+      path.join(path.dirname(tracker), "status-log.tsv"),
+      path.join(data, "scan-history.tsv"),
+      path.join(data, "follow-ups.md"),
+      path.join(data, "scan-runs.tsv"),
+      path.join(data, "portal-health.tsv"),
+      path.join(root, "portals.yml"),
+      getProfilePath(root),
+    ]),
+  ].join("\n");
 }
 
 export async function GET() {
@@ -47,24 +53,7 @@ export async function GET() {
   if (!fs.existsSync(script)) return Response.json({ available: false, stats: null });
 
   const root = careerOpsRoot();
-  const token = statsToken(script, root);
-  if (cached?.token === token) return Response.json(cached.body);
-  if (inFlight?.token !== token) {
-    // runStats answers unavailable rather than throwing, so a run never stays
-    // stuck in flight; the recheck below only decides whether to keep it.
-    const run = { token, body: runStats(script, root).catch((): StatsBody => ({ available: false, stats: null })) };
-    inFlight = run;
-    void run.body
-      .then((body) => {
-        // Keep it only if no file changed while the script ran.
-        if (body.available && statsToken(script, root) === token) cached = { token, body };
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (inFlight === run) inFlight = null;
-      });
-  }
-  return Response.json(await inFlight.body);
+  return Response.json(await cache(() => statsToken(script, root), () => runStats(script, root)));
 }
 
 // Lifetime pipeline stats, read from the core's own stats.mjs — the SAME

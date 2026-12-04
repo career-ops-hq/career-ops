@@ -25,6 +25,8 @@ before(() => {
   writeFileSync(join(dataRoot, "data", "applications.md"), "# Applications\n");
   writeFileSync(join(dataRoot, "data", "scan-history.tsv"), "https://jobs.example.com/a\n");
   writeFileSync(runsFile, "");
+  mkdirSync(join(codeRoot, "lib"));
+  writeFileSync(join(codeRoot, "lib", "helper.mjs"), "export const v = 1;\n");
   standIn(true);
 });
 
@@ -42,6 +44,7 @@ function standIn(ok) {
   writeFileSync(
     join(codeRoot, "stats.mjs"),
     `import { appendFileSync } from "node:fs";\n` +
+      `import "./lib/helper.mjs";\n` +
       `appendFileSync(${JSON.stringify(runsFile)}, "run\\n");\n` +
       (ok ? `console.log(JSON.stringify({ ok: true }));\n` : `process.exit(1);\n`),
   );
@@ -68,6 +71,14 @@ test("an edited scan history or tracker runs the script again", async () => {
   appendFileSync(join(dataRoot, "data", "applications.md"), "| 1 | x |\n");
   await get();
   assert.equal(runs() - before, 2);
+});
+
+test("an edited module that stats.mjs imports runs the script again", async () => {
+  await get();
+  const before = runs();
+  appendFileSync(join(codeRoot, "lib", "helper.mjs"), "export const w = 2;\n");
+  await get();
+  assert.equal(runs() - before, 1);
 });
 
 test("a file that appears later runs the script again", async () => {
