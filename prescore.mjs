@@ -249,6 +249,9 @@ export function foldForCompare(value) {
 export function normalizeRoleTitle(title) {
   let text = foldForCompare(title);
   if (!text) return { text: '', tokens: [] };
+  // A plural occupation noun compares as its singular ("Platform Engineers" is
+  // the "Platform Engineer" target). Display text is never rewritten.
+  text = text.replace(/\b(engineer|developer|programmer|architect|scientist)s\b/g, '$1');
 
   for (const [from, to] of TITLE_ALIASES) {
     text = ` ${text} `.split(` ${from} `).join(` ${to} `).trim();
@@ -854,8 +857,12 @@ export function scoreDomain(title) {
     // One item that contains both is a modified role, not a list ("Nurse
     // Scheduling Platform Engineer"), and anything after a preposition is a
     // domain phrase, not an item ("Architect for Nurse Scheduling").
-    const items = bare.split(/\s*(?:\band\b|[,&/])\s*/i)
-      .map((item) => item.split(/\b(?:for|of|in|to|at|on|with)\b/i)[0].trim())
+    // The domain boundary comes first: "Software Engineer for Hospitals and
+    // Nurses" is one role for a domain, so its "and" is inside the domain
+    // phrase and never splits the role into items.
+    const items = bare.split(/\b(?:for|of|in|to|at|on|with)\b/i)[0]
+      .split(/\s*(?:\band\b|[,&/])\s*/i)
+      .map((item) => item.trim())
       .filter((item) => item !== '');
     // Fold each item the way occupations fold ("HVAC-Technician", double
     // spaces): the padded forms only match one consistent spelling.
