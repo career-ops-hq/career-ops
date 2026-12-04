@@ -593,8 +593,10 @@ function titlesOverlapAsPhrase(jd, target) {
     if (inner !== ' sre ') return outer.includes(inner);
     // An explicit "sre engineer" phrase mid-title is still the full occupation,
     // not a bare ending: "Site Reliability Engineer (Remote)" matches the
-    // spelled-out target, while "SRE Manager" keeps its own role.
-    if (outer.includes(' sre engineer ')) return true;
+    // spelled-out target. The leadership exclusion applies to it too: "Manager,
+    // Site Reliability Engineer (Remote)" manages the discipline, so it stays at
+    // the token tier like "SRE Manager".
+    if (outer.includes(' sre engineer ') && !SRE_LEADERSHIP_RE.test(outer)) return true;
     return outer.endsWith(inner) && !SRE_LEADERSHIP_RE.test(outer.slice(0, -inner.length));
   };
   if (contained(jdText, targetText)) return true;
