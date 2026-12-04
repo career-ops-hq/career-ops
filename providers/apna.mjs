@@ -292,8 +292,12 @@ export default {
 
   async fetch(entry, ctx) {
     const entryMax = resolveMaxPages(entry);
-    // A positive ctx.maxPages (probe budget) also caps the walk.
-    const ctxMax = typeof ctx?.maxPages === 'number' && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+    // A positive integer ctx.maxPages (probe budget) also caps the walk;
+    // fractional or non-integer values are ignored (they would skip the
+    // truncation marker on the final partial page).
+    const ctxMax = typeof ctx?.maxPages === 'number' && Number.isInteger(ctx.maxPages) && ctx.maxPages > 0
+      ? ctx.maxPages
+      : Infinity;
     const pages = Math.min(entryMax, ctxMax);
     const jobs = [];
     let stoppedAtEmpty = false;

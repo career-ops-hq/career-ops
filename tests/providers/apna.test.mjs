@@ -299,6 +299,15 @@ Time</span>
     fail(`fetch() ctx-budget truncation: rows=${ctxTruncFetched.length} truncated=${JSON.stringify(ctxTruncFetched.truncated)}`);
   }
 
+  // fetch() — a fractional ctx.maxPages must be ignored (falls back to the
+  // entry budget), so it never skips the truncation marker on a partial page.
+  const fracTruncFetched = await apna.fetch({ max_pages: 2 }, { ...truncCtx, maxPages: 2.5 });
+  if (fracTruncFetched.length === 2 && fracTruncFetched.truncated?.reason === 'page-cap') {
+    pass('fetch() ignores a fractional ctx.maxPages and still marks truncation');
+  } else {
+    fail(`fetch() fractional ctx.maxPages: rows=${fracTruncFetched.length} truncated=${JSON.stringify(fracTruncFetched.truncated)}`);
+  }
+
   // fetch() — a listing page with job-shaped links but no cards must reject.
   let malformedRejected = false;
   try {
