@@ -377,10 +377,18 @@ function hasApplyControl(controls = []) {
 }
 
 // A stored title can carry a trailing location tag ("Engineer - Remote United
-// States", "Engineer (Berlin)") that a migrated page does not repeat. The role
-// proper is the text before the first dash, pipe, or bracket group.
+// States", "Engineer (Berlin)") that a migrated page does not repeat. Only a
+// bracket group or a dash/pipe suffix that reads as a location is dropped; a
+// department suffix ("Director - Engineering") is part of the role.
+const LOCATION_SUFFIX = /^(?:remote|hybrid|on[- ]?site|work from home|anywhere|[^,]+,\s*[A-Za-z]{2,}\b)/i;
 function roleWithoutLocationTag(normalizedTitle) {
-  return normalizedTitle.split(/\s[-\u2013\u2014|]\s|\s*[([]/)[0].trim();
+  const bracket = normalizedTitle.search(/\s*[([]/);
+  const head = bracket === -1 ? normalizedTitle : normalizedTitle.slice(0, bracket);
+  const dash = /\s[-\u2013\u2014|]\s/.exec(head);
+  if (dash && LOCATION_SUFFIX.test(head.slice(dash.index + dash[0].length).trim())) {
+    return head.slice(0, dash.index).trim();
+  }
+  return head.trim();
 }
 
 function squashWords(text) {

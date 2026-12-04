@@ -113,3 +113,17 @@ const navSignIn = signIn({ bodyText: `${landing} Sign in. Register. `.repeat(2) 
 navSignIn.result === 'expired' && navSignIn.code === 'redirected_to_landing'
   ? pass('a landing page with a Sign in nav link is still expired')
   : fail(`landing page with a sign-in link classified ${navSignIn.result} (${navSignIn.code})`);
+
+const dept = classifyLiveness({
+  ...base,
+  bodyText: `${landing} Director of Sales. Lead the sales team. `.repeat(2),
+  expectedTitle: 'Director - Engineering',
+});
+dept.result === 'expired' && dept.code === 'redirected_to_landing'
+  ? pass('a department suffix stays in the match: "Director of Sales" is not "Director - Engineering"')
+  : fail(`department suffix classified ${dept.result} (${dept.code})`);
+
+const consent = signIn({ bodyText: `${landing} You need to sign a consent form before applying. `.repeat(2) });
+consent.code === 'redirected_to_landing'
+  ? pass('"You need to sign a consent form" is not a sign-in prompt')
+  : fail(`consent wording classified ${consent.result} (${consent.code})`);
