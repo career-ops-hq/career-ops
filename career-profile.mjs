@@ -142,7 +142,9 @@ function parseCv(text, source) {
       // fact, so the label is dropped rather than glued to the first one, and a
       // separator inside brackets belongs to its skill: `Measurement (a, b)`.
       const labelled = unbulleted.match(/^\*\*(.+?)(?::\*\*|\*\*:)\s*(.*)$/);
-      for (const skill of splitSkills(labelled ? labelled[2] : unbulleted.replace(/\*\*(.+?)\*\*/g, '$1'))) addFact(section, skill, lineNo);
+      // Bold markers come off the chosen payload, labelled or not, before it is split.
+      const payload = (labelled ? labelled[2] : unbulleted).replace(/\*\*(.+?)\*\*/g, '$1');
+      for (const skill of splitSkills(payload)) addFact(section, skill, lineNo);
     } else if (section === 'certifications') addFact(section, value, lineNo);
     else if (['experiences', 'projects', 'education'].includes(section)) {
       const isBullet = /^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(raw);
