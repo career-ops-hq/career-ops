@@ -1614,10 +1614,20 @@ function sourceExperience(text) {
       const block = lines.slice(start, starts[i + 1] ?? lines.length);
       const company = headingText(block[0], 3).split(/\s+[-–—]+\s+/)[0];
       const body = block.slice(1).filter(line => line.trim());
-      const title = boldLineText(body[0]);
-      // Keep incomplete headers as evidence of employment. Dropping one
-      // could misclassify a genuine employer mentioned elsewhere as a client.
-      return [{ company, title: title || '', dates: title && body[1] ? toPlainText(body[1]) : '', body: body.join('\n') }];
+      // Keep the first record even for an incomplete employer header. Later
+      // bold headings only start a new role when followed by employment dates.
+      const roleStarts = [0];
+      for (let line = 1; line + 1 < body.length; line++) {
+        const title = boldLineText(body[line]);
+        if (title && !dateEndpoints(title) && dateEndpoints(toPlainText(body[line + 1]))) {
+          roleStarts.push(line);
+        }
+      }
+      return roleStarts.map((from, index) => {
+        const lines = body.slice(from, roleStarts[index + 1]);
+        const title = boldLineText(lines[0]) || '';
+        return { company, title, dates: title ? toPlainText(lines[1]) : '', body: lines.join('\n') };
+      });
     });
   });
 }
