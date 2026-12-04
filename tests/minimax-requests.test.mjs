@@ -27,6 +27,8 @@ try {
     ['international default', { OPENAI_BASE_URL: 'https://api.minimax.io/v1' }, [], 'MiniMax-M3.1-Flash'],
     ['regional CLI default', {}, ['--url', 'https://api.minimax.cn/v1/'], 'MiniMax-M3.1-Flash'],
     ['explicit M4', {}, ['--url', 'https://api.minimax.io/v1', '--model', 'MiniMax-M4'], 'MiniMax-M4'],
+    ['M4 custom output cap', { CAREER_OPS_MAX_TOKENS: '4096' }, ['--url', 'https://api.minimax.cn/v1', '--model', 'MiniMax-M4'], 'MiniMax-M4'],
+    ['M4 maximum output cap', { CAREER_OPS_MAX_TOKENS: '262144' }, ['--url', 'https://api.minimax.cn/v1', '--model', 'MiniMax-M4'], 'MiniMax-M4'],
     ['explicit M3', {}, ['--url', 'https://api.minimax.io/v1', '--model', 'MiniMax-M3'], 'MiniMax-M3'],
     ['saved legacy model', { OPENAI_BASE_URL: 'https://api.minimax.cn/v1', OPENAI_MODEL: 'MiniMax-M2.7' }, [], 'MiniMax-M2.7'],
     ['CLI overrides saved model', { OPENAI_MODEL: 'MiniMax-M2.7' }, ['--model', 'custom-model', '--url', 'https://api.minimax.io/v1'], 'custom-model'],
@@ -59,11 +61,13 @@ try {
       // on api.openai.com, max_tokens everywhere else.
       const capKey = new URL(request.url).host === 'api.openai.com' ? 'max_completion_tokens' : 'max_tokens';
       assert.deepEqual(Object.keys(request.body).sort(), [capKey, 'messages', 'model', 'stream', 'stream_options', 'temperature'].sort());
-      assert.equal(request.body[capKey], 32768);
+      const outputCap = Number(settings.CAREER_OPS_MAX_TOKENS || 32768);
+      assert.equal(request.body[capKey], outputCap);
       // Omission leaves Flash's adaptive thinking/default effort to the API;
       // never inject disabled thinking, none effort, or unsupported service tiers.
       if (['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3'].includes(model)) {
-        assert.match(result.stdout, /within 991808 limit/);
+        const inputBudget = model === 'MiniMax-M4' ? 1000000 - outputCap : 991808;
+        assert.ok(result.stdout.includes(`within ${inputBudget} limit`));
         assert.equal(request.body.messages[0].content[0].type, 'text');
         assert.deepEqual(request.body.messages[0].content[0].cache_control, { type: 'ephemeral' });
       }

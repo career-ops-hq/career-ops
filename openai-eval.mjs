@@ -295,6 +295,25 @@ const profileContent = readFile(PATHS.profile,   'modes/_profile.md');
 const customContent = existsSync(PATHS.custom) ? readFileSync(PATHS.custom, 'utf-8').trim() : '';
 const languageInstruction = outputLanguageInstruction(parseOutputLanguage(profileYml));
 
+// Output cap. With no limit in the request, a gateway budgets the call for the
+// model's whole output window: OpenRouter reserves prompt + max output at the
+// model's price before generating anything, and answers HTTP 402 when the
+// balance cannot cover that reservation, even when the report costs cents.
+//
+// 32768 holds a full A-G report (about 9K tokens at the 99th percentile) plus
+// the reasoning a thinking model spends before it (up to ~26K seen), so the cap
+// bounds the reservation without cutting a normal evaluation short.
+const DEFAULT_MAX_TOKENS = 32768;
+
+// Empty means unset, as for every other variable here. Digits only, so "8k"
+// is refused instead of being read as 8.
+const maxTokensEnv = process.env.CAREER_OPS_MAX_TOKENS?.trim();
+const maxTokens = maxTokensEnv ? (/^\d+$/.test(maxTokensEnv) ? Number(maxTokensEnv) : NaN) : DEFAULT_MAX_TOKENS;
+if (!(maxTokens > 0)) {
+  console.error(`❌  Invalid CAREER_OPS_MAX_TOKENS: "${process.env.CAREER_OPS_MAX_TOKENS}" — must be a positive integer (output tokens).`);
+  process.exit(1);
+}
+
 // ---------------------------------------------------------------------------
 // Build system prompt with token budget management
 // ---------------------------------------------------------------------------
@@ -309,6 +328,7 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
   jdInContext: false, // The user message carries the JD; still budget it once.
   noCompress,
   modelName,
+  safetyMargin: modelName === 'MiniMax-M4' ? maxTokens : undefined,
 });
 
 // Log token budget info
@@ -370,17 +390,6 @@ export function buildSystemMessage(prompt, host) {
 }
 
 // ---------------------------------------------------------------------------
-// Output cap. With no limit in the request, a gateway budgets the call for the
-// model's whole output window: OpenRouter reserves prompt + max output at the
-// model's price before generating anything, and answers HTTP 402 when the
-// balance cannot cover that reservation, even when the report costs cents.
-//
-// 32768 holds a full A-G report (about 9K tokens at the 99th percentile) plus
-// the reasoning a thinking model spends before it (up to ~26K seen), so the cap
-// bounds the reservation without cutting a normal evaluation short.
-const DEFAULT_MAX_TOKENS = 32768;
-
-// ---------------------------------------------------------------------------
 // Ending a run after a request
 // ---------------------------------------------------------------------------
 // Once a request has been made, the run ends by setting the exit code and
@@ -409,15 +418,6 @@ const timeoutRaw = (process.env.OPENAI_TIMEOUT_MS || '300000').trim();
 const timeoutMs = /^\d+$/.test(timeoutRaw) ? Number(timeoutRaw) : NaN;
 if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
   console.error(`❌  Invalid OPENAI_TIMEOUT_MS: "${process.env.OPENAI_TIMEOUT_MS}" — must be a positive integer of at most 2147483647 (milliseconds).`);
-  process.exit(1);
-}
-
-// Empty means unset, as for every other variable here. Digits only, so "8k"
-// is refused instead of being read as 8.
-const maxTokensEnv = process.env.CAREER_OPS_MAX_TOKENS?.trim();
-const maxTokens = maxTokensEnv ? (/^\d+$/.test(maxTokensEnv) ? Number(maxTokensEnv) : NaN) : DEFAULT_MAX_TOKENS;
-if (!(maxTokens > 0)) {
-  console.error(`❌  Invalid CAREER_OPS_MAX_TOKENS: "${process.env.CAREER_OPS_MAX_TOKENS}" — must be a positive integer (output tokens).`);
   process.exit(1);
 }
 
