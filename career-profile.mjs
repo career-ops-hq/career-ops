@@ -60,7 +60,7 @@ function entityEvidenceKey(entry) {
 
 function classifyHeading(heading) {
   const text = heading.toLowerCase();
-  if (/^(experience|work experience|employment|professional experience|pengalaman kerja|pengalaman)$/.test(text)) return 'experiences';
+  if (/^(experience|work experience|employment|employment history|work history|professional experience|pengalaman kerja|pengalaman)$/.test(text)) return 'experiences';
   if (/^(projects?|selected projects|portfolio|proyek|proyek pilihan)$/.test(text)) return 'projects';
   if (/^(education|academic background|pendidikan)$/.test(text)) return 'education';
   if (/^(skills?|technical skills|core competencies|keahlian|keterampilan)$/.test(text)) return 'skills';
@@ -69,10 +69,28 @@ function classifyHeading(heading) {
   return null;
 }
 
+// Splits a skills line on `,` `;` and `|`, except inside (), [] or {}.
+function splitSkills(value) {
+  const parts = [];
+  let depth = 0;
+  let current = '';
+  for (const ch of value) {
+    if ('([{'.includes(ch)) depth++;
+    else if (')]}'.includes(ch)) depth = Math.max(0, depth - 1);
+    if (depth === 0 && ',;|'.includes(ch)) { parts.push(current); current = ''; } else current += ch;
+  }
+  parts.push(current);
+  return parts.map((s) => s.trim()).filter(Boolean);
+}
+
 function parseCv(text, source) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const result = { candidate: {}, summary: [], experiences: [], projects: [], education: [], certifications: [], skills: [] };
   let section = null;
+  // Depth of the heading that opened the current section (`##` is 2), so an
+  // unrecognized heading at that depth or higher closes it instead of being
+  // read as an entry of the section before it (#6782).
+  let sectionDepth = 0;
   let entity = null;
   // How the current entry was opened: 'heading' (a ### line), 'line' (a
   // non-bullet line with no heading above it) or 'bullet' (a leading bullet).
@@ -100,7 +118,8 @@ function parseCv(text, source) {
     if (heading) {
       const title = heading[2].trim();
       const found = classifyHeading(title);
-      if (found) { section = found; entity = null; entityOrigin = null; return; }
+      if (found) { section = found; sectionDepth = heading[1].length; entity = null; entityOrigin = null; return; }
+      if (section && heading[1].length <= sectionDepth) { section = null; entity = null; entityOrigin = null; return; }
       if (section && ['experiences', 'projects', 'education'].includes(section)) {
         entity = { id: stableId(section, title, source), label: title,
           evidence: { source, line: lineNo, quote: raw.trim() }, facts: [] };
@@ -115,11 +134,15 @@ function parseCv(text, source) {
     // a title, not a `**Label:** value` pair, so it gets no trailing colon. A
     // line with a second bold span (`**Team**: **Data**`) is not one span.
     const wholeBold = unbulleted.match(/^\*\*((?:(?!\*\*).)+)\*\*$/);
-    const value = (wholeBold ? wholeBold[1] : unbulleted.replace(/^\*\*(.+?)\*\*:?\s*/, '$1: ')).trim();
+    const value = (wholeBold ? wholeBold[1] : unbulleted.replace(/^\*\*(.+?):?\*\*:?\s*/, '$1: ')).trim();
     if (!value) return;
     if (section === 'summary') addFact(section, value, lineNo);
     else if (section === 'skills') {
-      for (const skill of value.split(/[,;|]/).map((s) => s.trim()).filter(Boolean)) addFact(section, skill, lineNo);
+      // `**Category:** a, b` lists skills under a label. Each skill is its own
+      // fact, so the label is dropped rather than glued to the first one, and a
+      // separator inside brackets belongs to its skill: `Measurement (a, b)`.
+      const labelled = unbulleted.match(/^\*\*(.+?)(?::\*\*|\*\*:)\s*(.*)$/);
+      for (const skill of splitSkills(labelled ? labelled[2] : unbulleted.replace(/\*\*(.+?)\*\*/g, '$1'))) addFact(section, skill, lineNo);
     } else if (section === 'certifications') addFact(section, value, lineNo);
     else if (['experiences', 'projects', 'education'].includes(section)) {
       const isBullet = /^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(raw);
