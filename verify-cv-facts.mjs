@@ -119,6 +119,9 @@ const TOOL_PHRASE_PATTERN = /^(?=.{1,80}$)[\p{L}\p{N}.][\p{L}\p{N}+#./-]*(?:\s+[
 const DELEGATED_PARTY_RE = /\b(?:vendors?|agenc(?:y|ies)|contractors?|consultanc(?:y|ies)|consultants?|external teams?|outsourc(?:ed|ing)|implementation partners?)\b/i;
 const DELEGATION_RE = /\b(?:commissioned|coordinated|directed|engaged|hired|managed|oversaw|partnered with|supervised)\b/i;
 const EXECUTION_VERBS = 'authored|built|coded|developed|engineered|fine[- ]tuned|implemented|programmed|wrote';
+// "Co-authored" is joint work, a different claim from "authored". Read the
+// prefix as part of the verb; any other prefix ("re-implemented") keeps it.
+const EXECUTION_CLAIM_VERB = String.raw`(?:co-)?(?:${EXECUTION_VERBS})`;
 const DIRECT_AUTHORSHIP_SIGNAL_RE = new RegExp(String.raw`\b(?:${EXECUTION_VERBS})\b`, 'i');
 // Allow department and descriptive modifiers before "team". Exclude clause
 // and phrase connectors so "the engineer on our team" stays an individual subject.
@@ -127,7 +130,7 @@ const TEAM_SUBJECT = String.raw`(?:(?:(?:a|my|our|the)\s+)?teammates?|(?:the|our
 const TEAM_RELATIVE = String.raw`(?:\s*,\s*|\s+)(?:who|which|that)\s+`;
 const TEAM_PREDICATE = String.raw`(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}(?:${EXECUTION_VERBS})\b`;
 const PREDICATE_BOUNDARY = new RegExp(
-  String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=(?:${EXECUTION_VERBS})\b)`, 'i',
+  String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=${EXECUTION_CLAIM_VERB}\b)`, 'i',
 );
 const TEAM_SUBJECT_RE = new RegExp(
   String.raw`^${TEAM_SUBJECT}(?:${TEAM_RELATIVE}|\s+)${TEAM_PREDICATE}`, 'i',
@@ -135,9 +138,14 @@ const TEAM_SUBJECT_RE = new RegExp(
 const THIRD_PARTY_EXECUTION_RE = new RegExp(
   String.raw`${DELEGATED_PARTY_RE.source}[^.;!?]{0,120}\b(?:which|who|that)\b[^.;!?]{0,120}${DIRECT_AUTHORSHIP_SIGNAL_RE.source}`, 'i',
 );
+// The object is optional so "the layer, which I built." still yields a claim:
+// RELATIVE_OBJECT_RE supplies its object from before the verb.
 const DIRECT_AUTHORSHIP_CLAIM_RE = new RegExp(
-  String.raw`\b(${EXECUTION_VERBS})\b\s+(?:the\s+|an?\s+|my\s+|our\s+)?((?:[^.;!?]|\.(?=\d)){1,160})`, 'giu',
+  String.raw`(?<![\p{L}\p{N}_])(?<!\bco-)(${EXECUTION_CLAIM_VERB})\b(?:\s+(?:the\s+|an?\s+|my\s+|our\s+)?((?:[^.;!?]|\.(?=\d)){1,160}))?`, 'giu',
 );
+// "X, which I built" names its object before the verb. The capture is X, back
+// to the previous clause boundary.
+const RELATIVE_OBJECT_RE = /(?:^|[,;:])\s*([^,;:]+?)\s*,?\s+(?:which|that)\s+(?:I|we)\s+(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}$/diu;
 const ATTRIBUTION_STOP_WORDS = new Set([
   'a', 'an', 'and', 'as', 'at', 'authored', 'build', 'built', 'by', 'coded',
   'commissioned', 'coordinated', 'created', 'developed', 'directed', 'engineered',
@@ -1867,13 +1875,46 @@ function attributionTokens(text) {
 }
 
 /**
+ * The execution claims in one statement: whether each is joint ("co-built"),
+ * the normalized claim, and its work-item tokens. In "X, which I built Y" the
+ * work item is X then Y, so it reads like the rewrite "Built X Y".
+ */
+function executionPredicates(statement) {
+  return statement.split(PREDICATE_BOUNDARY).flatMap(part => (
+    [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)].map(match => {
+      const object = match[2] ?? '';
+      const relative = RELATIVE_OBJECT_RE.exec(part.slice(0, match.index));
+      return {
+        joint: /^co-/i.test(match[1]),
+        value: normalizeFact(relative
+          ? part.slice(relative.indices[1][0], match.index + match[0].length)
+          : `${match[1]} ${object}`),
+        tokens: [...attributionTokens(relative?.[1] ?? ''), ...attributionTokens(object)],
+      };
+    })
+  ));
+}
+
+/** Whether `tokens` holds `run` as one contiguous sequence. */
+function containsRun(tokens, run) {
+  return tokens.some((_, start) => run.every((token, offset) => token === tokens[start + offset]));
+}
+
+/** Whether two token lists share a contiguous pair: a phrase, not two scattered words. */
+function sharesPhrase(tokens, other) {
+  return tokens.some((token, i) => i + 1 < tokens.length
+    && other.some((word, j) => word === token && other[j + 1] === tokens[i + 1]));
+}
+
+/**
  * Detect a narrow authorship escalation: a source explicitly attributes
  * execution to a third party, while the generated rewrite claims direct
  * implementation and drops that attribution.
  *
  * This deliberately does not guess from generic leadership prose. It requires
  * a delegation verb, a named third-party role, and at least two shared content
- * tokens between the source and generated statements. Ambiguous source
+ * tokens between the source and generated statements that no single direct
+ * predicate restated by the claim also names (#8457). Ambiguous source
  * statements that also contain a direct implementation verb are left alone;
  * an explicit relative clause such as "vendor X, which built Y" is treated as
  * third-party execution evidence rather than candidate direct-work evidence.
@@ -1890,9 +1931,7 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
   const sourceStatements = splitSubjects(sourceStatementsOf(sourceText));
   const directSources = sourceStatements
     .filter(statement => !THIRD_PARTY_EXECUTION_RE.test(statement) && !TEAM_SUBJECT_RE.test(statement))
-    .flatMap(statement => statement.split(PREDICATE_BOUNDARY))
-    .flatMap(part => [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)])
-    .map(match => attributionTokens(match[2]));
+    .flatMap(executionPredicates);
   const delegatedSources = sourceStatements
     .filter(statement => TEAM_SUBJECT_RE.test(statement) || (
       DELEGATED_PARTY_RE.test(statement) && DELEGATION_RE.test(statement)
@@ -1909,22 +1948,24 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
     // Keeping the third-party attribution is not an authorship escalation.
     if (DELEGATED_PARTY_RE.test(statement) || TEAM_SUBJECT_RE.test(statement)) continue;
     // Separate objects only after checking the subject inherited by these predicates.
-    const predicates = statement.split(PREDICATE_BOUNDARY);
-    for (const match of predicates.flatMap(part => [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)])) {
-      const value = normalizeFact(`${match[1]} ${match[2]}`);
-      const workItem = attributionTokens(match[2]);
+    for (const { joint, value, tokens: workItem } of executionPredicates(statement)) {
       const tokens = [...new Set(workItem)];
       if (tokens.length < 2) continue;
+      // Joint work in the source backs a joint claim, never a sole one.
+      const ownWork = directSources.filter(source => joint || !source.joint);
       // Require the claimed work item in a single direct predicate. Related
       // artifacts can share terms, and separate predicates can each supply one.
-      if (directSources.some(source => source.some((_, start) => (
-        workItem.every((token, offset) => token === source[start + offset])
-      )))) {
-        continue;
-      }
-      const delegatedSource = delegatedSources.find(source => (
-        tokens.filter(token => source.tokens.has(token)).length >= 2
-      ));
+      if (ownWork.some(source => containsRun(source.tokens, workItem))) continue;
+      // A rewrite can merge or reorder source statements, so the claim can
+      // share words with unrelated delegated work (#8457). The shared words are
+      // no link to it when one direct predicate that shares a phrase with the
+      // claim names them all. One predicate, so two cannot each explain half.
+      const restated = ownWork.filter(source => sharesPhrase(source.tokens, workItem));
+      const delegatedSource = delegatedSources.find(source => {
+        const shared = tokens.filter(token => source.tokens.has(token));
+        return shared.length >= 2
+          && !restated.some(own => shared.every(token => own.tokens.includes(token)));
+      });
       if (delegatedSource) {
         claims.push({ kind: 'authorship', value });
       }
