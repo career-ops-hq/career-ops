@@ -88,7 +88,7 @@ function splitSkills(value) {
 // it is not a category word and the value is a level word followed by nothing
 // but level details (years, experience, other level words).
 const SKILL_LEVELS = /^(?:expert|advanced|intermediate|beginner|proficient|fluent|native|familiar|working knowledge|strong|solid)\b/i;
-const LEVEL_DETAIL = /^(?:\d|.*\b(?:years?|yrs?|months?|experience)\b|(?:expert|advanced|intermediate|beginner|proficient|fluent|native|familiar|working knowledge|strong|solid)$)/i;
+const LEVEL_DETAIL = /^(?:\d+\+?\s*(?:years?|yrs?|y|months?|mos?)\b.*|.*\b(?:years?|yrs?|months?|experience)\b|(?:expert|advanced|intermediate|beginner|proficient|fluent|native|familiar|working knowledge|strong|solid)$)/i;
 const CATEGORY_LABEL = /^(?:languages?|programming languages?|tools?|frameworks?|libraries|technologies|technical|platforms?|databases?|cloud|devops|skills?|other|misc(?:ellaneous)?|soft skills|methodologies|testing|data|frontend|backend|os|operating systems|infrastructure|software|hardware|concepts|areas|domains?|certifications?)$/i;
 
 function levelLabelledSkill(label, payload) {
