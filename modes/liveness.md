@@ -23,7 +23,7 @@ Check, on demand, every posting career-ops is still holding: the open entries un
 3. Write the remaining URLs to a temp file, one per line, and run:
 
    ```bash
-   node check-liveness.mjs --file <tmpfile> --throttle
+   node check-liveness.mjs --file <tmpfile> --throttle --no-record
    ```
 
    It exits non-zero whenever a URL is expired or uncertain. That is a result, not a failure. Keep each URL's verdict and reason for Step 3.
@@ -35,10 +35,10 @@ If there are no open entries, say so and go on to Step 2.
 Run the tracker sweep as a dry run:
 
 ```bash
-node check-liveness.mjs --tracker --status=Evaluated,Applied,Responded,Assessment,Interview,Offer --discard-expired
+node check-liveness.mjs --tracker --status=Evaluated,Applied,Responded,Assessment,Interview,Offer --discard-expired --skip-linkedin --no-record
 ```
 
-Each row's posting is its URL cell, else its report's `**URL:**`. The script lists rows with neither by number, and those stay unchecked. `--discard-expired` without `--apply` only plans: it prints the `Evaluated` rows it would move to `Discarded`, and the unreadable pages it would leave alone. Rows in the later states are checked and printed, but `--discard-expired` never plans a change for them.
+`--no-record` keeps the dry run from writing liveness history before the user has seen the plan; the same goes for `--file` in Step 1. `--skip-linkedin` leaves LinkedIn postings unrequested, for the reason in Step 1, and lists them as not checked. Each row's posting is its URL cell, else its report's `**URL:**`. A posting is checked once, and its verdict line names every selected row that shares it (`#2 … + #7 …`). The script lists rows with neither by number, and those stay unchecked. `--discard-expired` without `--apply` only plans: it prints the `Evaluated` rows it would move to `Discarded`, each with an `[expect-row <hash>]` tag, and the unreadable pages it would leave alone. Keep each row's hash for Step 4. Rows in the later states are checked and printed, but `--discard-expired` never plans a change for them.
 
 ## Step 3 — Plan
 
@@ -48,7 +48,7 @@ Show the plan in this order:
 
 1. **Inbox → Processed:** each pending entry whose verdict is `expired` (not `insufficient_content`), as `Company | Role | URL`.
 2. **Tracker → Discarded:** each `Evaluated` row the dry run planned, as the script printed it (`#num Company · Role`).
-3. **Closed after you applied (report only):** each row in a later state whose posting reads `expired`. Their status does not change. Point the user at `/career-ops followup` or `/career-ops outcome` if they want to act on one.
+3. **Closed after you applied (report only):** each row in a later state whose posting reads `expired`, including a row that shares its posting with an `Evaluated` row. Their status does not change. Point the user at `/career-ops followup` or `/career-ops outcome` if they want to act on one.
 4. **Left as they are:** `uncertain` and unreadable postings with their reason code, LinkedIn entries not checked, and tracker rows without a URL.
 5. **Counts:** active, expired, uncertain, for the inbox and the tracker.
 
@@ -60,10 +60,10 @@ If nothing is planned in items 1 and 2, stop after the plan. Otherwise ask once:
 2. **Tracker:** for each row in plan item 2, and only those, run
 
    ```bash
-   node set-status.mjs --row <num> Discarded --note "posting closed YYYY-MM-DD" --expect-status Evaluated
+   node set-status.mjs --row <num> Discarded --note "posting closed YYYY-MM-DD" --expect-status Evaluated --expect-row <hash>
    ```
 
-   with today's date, the note `check-liveness.mjs --discard-expired --apply` writes. Do not re-run the tracker sweep with `--apply`: it checks every `Evaluated` row again and would also discard a row that closed after the user saw the plan, which they never approved. `--expect-status Evaluated` makes `set-status.mjs` refuse, under the tracker lock, a row whose status changed since Step 2. Report a refused row and leave it.
+   with today's date, the note `check-liveness.mjs --discard-expired --apply` writes. Do not re-run the tracker sweep with `--apply`: it checks every `Evaluated` row again and would also discard a row that closed after the user saw the plan, which they never approved. `<hash>` is the row's `[expect-row …]` tag from Step 2. Under the tracker lock, `set-status.mjs` refuses the write when that row's status is no longer `Evaluated` or any other cell changed since Step 2, so a tracker edit cannot redirect the discard to a different posting. Report a refused row and leave it.
 3. Report what changed: entries moved, rows discarded, rows refused and why.
 
 ## Unattended runs

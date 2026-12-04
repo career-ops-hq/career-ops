@@ -18,21 +18,21 @@ const MODE = read('modes', 'liveness.md');
 const CHECKER = read('check-liveness.mjs');
 
 test('liveness mode sweeps the inbox through check-liveness.mjs --file and skips LinkedIn', () => {
-  assert.match(MODE, /node check-liveness\.mjs --file <tmpfile> --throttle/);
+  assert.match(MODE, /node check-liveness\.mjs --file <tmpfile> --throttle --no-record/);
   assert.match(MODE, /Which inbox/);
   assert.match(MODE, /LinkedIn JD loading guard \(#4121\)/);
   assert.match(MODE, /not checked \(LinkedIn\)/);
 });
 
 test('liveness mode dry-runs the tracker sweep before applying it', () => {
-  assert.match(MODE, /node check-liveness\.mjs --tracker --status=Evaluated,Applied,Responded,Assessment,Interview,Offer --discard-expired\n/);
-  assert.match(MODE, /node set-status\.mjs --row <num> Discarded --note "posting closed YYYY-MM-DD" --expect-status Evaluated/);
+  assert.match(MODE, /node check-liveness\.mjs --tracker --status=Evaluated,Applied,Responded,Assessment,Interview,Offer --discard-expired --skip-linkedin --no-record\n/);
+  assert.match(MODE, /node set-status\.mjs --row <num> Discarded --note "posting closed YYYY-MM-DD" --expect-status Evaluated --expect-row <hash>/);
   assert.match(MODE, /Do not re-run the tracker sweep with `--apply`/);
   assert.match(MODE, /Dry run first/);
 });
 
 test('the flags the mode relies on are still check-liveness.mjs flags', () => {
-  for (const flag of ['--file', '--throttle', '--tracker', '--status', '--discard-expired']) {
+  for (const flag of ['--file', '--throttle', '--tracker', '--status', '--discard-expired', '--skip-linkedin', '--no-record']) {
     assert.ok(CHECKER.includes(`'${flag}'`), `check-liveness.mjs no longer knows ${flag}`);
   }
 });
@@ -58,7 +58,7 @@ test('liveness mode holds a suspect mass expiry and names its unattended default
 
 test('the set-status flags the mode relies on still exist', () => {
   const setStatus = read('set-status.mjs');
-  for (const flag of ['--row', '--note', '--expect-status']) {
+  for (const flag of ['--row', '--note', '--expect-status', '--expect-row']) {
     assert.ok(setStatus.includes(`'${flag}'`), `set-status.mjs no longer knows ${flag}`);
   }
 });
