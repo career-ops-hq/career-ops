@@ -410,7 +410,55 @@ function hasApplyControl(controls = []) {
   return controls.some((control) => APPLY_PATTERNS.some((pattern) => pattern.test(control)));
 }
 
-export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '', bodyText: rawBodyText = '', applyControls: rawApplyControls = [], now = new Date() } = {}) {
+// A stored title can carry a trailing location tag ("Engineer - Remote United
+// States", "Engineer (Berlin)") that a migrated page does not repeat. Only a
+// bracket group or a dash/pipe suffix that reads as a location is dropped; a
+// department suffix ("Director - Engineering") is part of the role.
+const LOCATION_SUFFIX = /^(?:remote|hybrid|on[- ]?site|work from home|anywhere|[^,]+,\s*[A-Za-z]{2,}\b)/i;
+function roleWithoutLocationTag(normalizedTitle) {
+  const bracket = normalizedTitle.search(/\s*[([]/);
+  const head = bracket === -1 ? normalizedTitle : normalizedTitle.slice(0, bracket);
+  const dash = /\s[-\u2013\u2014|]\s/.exec(head);
+  if (dash && LOCATION_SUFFIX.test(head.slice(dash.index + dash[0].length).trim())) {
+    return head.slice(0, dash.index).trim();
+  }
+  return head.trim();
+}
+
+function squashWords(text) {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+// True when the page text names the role: the whole normalized title, or at
+// least 60% of its distinct words (a search hit may abbreviate the title).
+// A location tag in the title is ignored when it is the only thing missing.
+function pageNamesTitle(bodyText, title) {
+  const wanted = squashWords(normalizeForMatch(title));
+  if (!wanted) return true;
+  const haystack = ` ${squashWords(bodyText)} `;
+  if (haystack.includes(` ${wanted} `)) return true;
+  const role = squashWords(roleWithoutLocationTag(normalizeForMatch(title))) || wanted;
+  if (role !== wanted && haystack.includes(` ${role} `)) return true;
+  const words = [...new Set(role.split(' '))];
+  const found = words.filter((w) => haystack.includes(` ${w} `)).length;
+  return found / words.length >= 0.6;
+}
+
+// A sign-in page is a refusal of the request, not evidence the posting closed.
+// The body test needs a sentence that asks for sign-in, so a "Sign in" link in a
+// landing page's navigation does not match.
+const SIGN_IN_URL_PATTERNS = [
+  /\/(?:log|sign)[-_]?in(?:[/?#.]|$)/i,
+  /\/(?:sso|oauth2?|authorize|accounts?\/login|session\/new)(?:[/?#.]|$)/i,
+];
+const SIGN_IN_BODY_PATTERNS = [
+  /\b(?:sign|log) in to (?:continue|view|apply|access|your)\b/i,
+  /\bplease (?:sign|log) in\b/i,
+  /\byou (?:must|need to) (?:be )?(?:signed|logged) in\b|\byou (?:must|need to) (?:sign|log) in\b/i,
+  /\bforgot (?:your )?password\b/i,
+];
+
+export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '', bodyText: rawBodyText = '', applyControls: rawApplyControls = [], expectedTitle = '', now = new Date() } = {}) {
   const bodyLines = normalizeForMatch(rawBodyText, { keepLineBreaks: true });
   const bodyText = bodyLines.replace(/\n/g, ' ');
   const applyControls = (Array.isArray(rawApplyControls) ? rawApplyControls : []).map((control) => normalizeForMatch(control));
@@ -474,6 +522,24 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // "expired" permanently filters a real job out of scans.
   const jobId = jobIdToken(requestedUrl);
   if (jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId) && !reissuedPostingId(requestedUrl, finalUrl, jobId)) {
+    // With the role title in hand the landing page can be judged: a generic
+    // careers page that never names the role is the dead posting's redirect
+    // (a 302 to the careers home), not a migrated copy of it. A migrated
+    // posting keeps its title, so a page that shows the title stays uncertain.
+    if (firstMatch(SIGN_IN_URL_PATTERNS, finalUrl) || firstMatch(SIGN_IN_BODY_PATTERNS, bodyText)) {
+      return {
+        result: 'uncertain',
+        code: 'sign_in_required',
+        reason: `redirected to ${finalUrl} — a sign-in page, not evidence the posting closed`,
+      };
+    }
+    if (expectedTitle && bodyText.trim().length >= MIN_CONTENT_CHARS && !pageNamesTitle(bodyText, expectedTitle)) {
+      return {
+        result: 'expired',
+        code: 'redirected_to_landing',
+        reason: `redirected to ${finalUrl} — job id "${jobId}" missing from final URL and the page does not name "${expectedTitle}"`,
+      };
+    }
     return {
       result: 'uncertain',
       code: 'redirected_off_posting',
