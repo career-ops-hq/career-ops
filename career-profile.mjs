@@ -83,6 +83,9 @@ function splitSkills(value) {
   return parts.map((s) => s.trim()).filter(Boolean);
 }
 
+// A skills value that only states a level (`expert`, `advanced, 5 years`).
+const PROFICIENCY_VALUE = /^(?:expert|advanced|intermediate|beginner|proficient|fluent|native|basic|familiar|working knowledge|strong|solid)(?:\s*[,;(-].*)?$/i;
+
 function parseCv(text, source) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const result = { candidate: {}, summary: [], experiences: [], projects: [], education: [], certifications: [], skills: [] };
@@ -144,7 +147,10 @@ function parseCv(text, source) {
       const labelled = unbulleted.match(/^\*\*(.+?)(?::\*\*|\*\*:)\s*(.*)$/);
       // Bold markers come off the chosen payload, labelled or not, before it is split.
       const payload = (labelled ? labelled[2] : unbulleted).replace(/\*\*(.+?)\*\*/g, '$1');
-      for (const skill of splitSkills(payload)) addFact(section, skill, lineNo);
+      // `**C++**: expert` names a skill and states its level: the label is the
+      // skill, so keep it and the level together rather than listing only 'expert'.
+      if (labelled && PROFICIENCY_VALUE.test(payload.trim())) addFact(section, `${labelled[1].replace(/\*\*(.+?)\*\*/g, '$1').trim()} (${payload.trim()})`, lineNo);
+      else for (const skill of splitSkills(payload)) addFact(section, skill, lineNo);
     } else if (section === 'certifications') addFact(section, value, lineNo);
     else if (['experiences', 'projects', 'education'].includes(section)) {
       const isBullet = /^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(raw);
