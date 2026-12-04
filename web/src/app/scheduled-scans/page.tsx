@@ -10,7 +10,7 @@ export default function ScheduledScansPage() {
   const runs = cachedFileValue(path.join(careerOpsRoot(), "data", "scan-runs.tsv"), "scan-runs", parseScanRuns);
   const last = runs ? lastScanRun(runs) : null;
   const fact = last
-    ? healthLine({ lastScan: last, portals: null, scoring: { counts: { unscored: 0, scoring: 0, paused: 0, failed: 0, skipped: 0 } } }, Date.now())[0]
+    ? healthLine({ lastScan: last, portals: null, scoring: { counts: { unscored: 0, scoring: 0, paused: 0, held: 0, failed: 0, skipped: 0 } } }, Date.now())[0]
     : null;
   return <ScheduledJobsView outsideScan={fact && last ? { text: fact.text, at: last.timestamp } : null} />;
 }
