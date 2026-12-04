@@ -127,7 +127,9 @@ prompt injection on purpose), so the child gets no general shell — only the
 repo scripts the flow calls (`ALLOWED_BASH`), minus arguments that reach another
 directory — and may write only inside its sandbox, never to a script, module,
 `package.json`, `.env` or `.career-ops-data` it could then run or be redirected
-by (`permissionArgs`). Its environment is minimal: what `claude` needs to start
+by (`permissionArgs`). `company-history.mjs --input` opens whatever file it is
+given, which no permission rule can restrict, so a PreToolUse hook
+(`confine-input-hook.mjs`) refuses that read outside the sandbox. Its environment is minimal: what `claude` needs to start
 and reach the API, without unrelated tokens or `CAREER_OPS_*` data-root
 overrides. `CLAUDE_*` names pass only from an allowlist (`CHILD_CLAUDE_ENV`:
 the OAuth token, config dir and mTLS/CA settings), so a parent Claude Code

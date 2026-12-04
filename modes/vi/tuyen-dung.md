@@ -535,7 +535,7 @@ Tín hiệu này **có thể** kéo tầng bên dưới về **Suspicious** khi 
 
 ### Prior-contact FYI (không tính điểm)
 
-Kiểm tra trục `responsiveness` của thẻ `node company-history.mjs --company <company>`, truyền tên công ty như một đối số riêng được trích dẫn -- không bao giờ ghép vào chuỗi shell dài hơn, vì tên công ty có thể chứa dấu nháy, `$`, backtick hay `;`. Rẽ nhánh theo `responsiveness.label` và thêm MỘT dòng thông tin vào báo cáo. Mảng `facts` có thể chứa nhiều đơn ứng tuyển vào cùng công ty, nên điền placeholder theo **từng loại**: dùng đơn gần nhất khớp điều kiện riêng của placeholder đó -- placeholder "đã phản hồi" điền từ fact đã phản hồi gần nhất, placeholder "im lặng" điền từ fact im lặng gần nhất.
+Kiểm tra trục `responsiveness` của thẻ công ty. Không bao giờ gõ tên công ty vào dòng lệnh, kể cả trong dấu nháy: tên lấy từ tin tuyển dụng và có thể chứa dấu nháy, `$`, backtick hay `;`. Ghi `{"company": "…"}` vào một tệp JSON bằng công cụ tệp của bạn rồi chạy `node company-history.mjs --input {json-file}`. Rẽ nhánh theo `responsiveness.label` và thêm MỘT dòng thông tin vào báo cáo. Mảng `facts` có thể chứa nhiều đơn ứng tuyển vào cùng công ty, nên điền placeholder theo **từng loại**: dùng đơn gần nhất khớp điều kiện riêng của placeholder đó -- placeholder "đã phản hồi" điền từ fact đã phản hồi gần nhất, placeholder "im lặng" điền từ fact im lặng gần nhất.
 
 - `silent-on-you` (điền từ fact im lặng gần nhất; nếu có nhiều hơn một đơn im lặng, thêm số lượng các đơn còn lại):
 > Note: you applied to {company} on {date}; no response in {N}d after {M} follow-ups. Not a legitimacy signal — factor into how much effort to invest.
