@@ -31,6 +31,11 @@ import { collectMjsFiles, isNestedCheckout, trackedFiles, SKIP_DIRS } from '../l
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
+// Git before 2.32 ignores GIT_CONFIG_GLOBAL, so the home directories point at
+// an empty directory as well and ~/.gitconfig cannot load.
+const home = mkdtempSync(join(tmpdir(), 'mjs-files-home-'));
+process.on('exit', () => rmSync(home, { recursive: true, force: true }));
+
 /**
  * A throwaway repository, and a `git` bound to it.
  *
@@ -50,7 +55,7 @@ function gitRepo(prefix) {
   const git = (...args) => execFileSync('git', ['-C', dir, ...args], {
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home },
   });
   git('init', '-q', '-b', 'trunk');
   git('config', 'user.email', 'fixture@example.invalid');
