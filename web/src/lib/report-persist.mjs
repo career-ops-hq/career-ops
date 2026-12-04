@@ -54,7 +54,7 @@ export function evaluateRunOutcome({ envelope, noOutputMessage, sawError, cleanE
       && envelope.error === "The agent emitted no <<report-md>> envelope, so there is no report to save.") {
     return {
       ok: false,
-      message: `This evaluation didn't produce a report, so it isn't in your tracker. The agent's reason is in the run log. Re-running won't help if it could not read the posting. (${envelope.error})`,
+      message: `This evaluation didn't produce a report, so it isn't in your tracker. Check the run log for what the agent saw. Re-running won't help if it could not read the posting. (${envelope.error})`,
     };
   }
   if (envelope?.ok !== true || !cleanExit || sawError) {
