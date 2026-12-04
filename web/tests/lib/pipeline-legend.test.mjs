@@ -32,7 +32,8 @@ test('N/A, a dash and an empty cell are "No score", not a score', () => {
 });
 
 test('the All tab says it hides closed postings until the toggle is used', () => {
-  assert.match(tabMeaning('ALL'), /except closed, skipped, or discarded/);
+  assert.match(tabMeaning('ALL'), /Skipped and discarded roles are left out/);
+  assert.match(tabMeaning('ALL'), /evaluated or speculative role whose posting has closed/);
   assert.match(tabMeaning('ALL'), /Show/);
 });
 
@@ -41,4 +42,5 @@ test('the No score text does not say every unscored role is closed', () => {
     assert.match(text, /no evaluation score/i);
     assert.match(text, /also show/);
   }
+  assert.doesNotMatch(NO_SCORE_TITLE, /notes/);
 });

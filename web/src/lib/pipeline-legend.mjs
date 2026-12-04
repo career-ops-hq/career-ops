@@ -8,7 +8,7 @@ import { scoreLegend } from "./score-claims.mjs";
  */
 export const TAB_MEANING = Object.freeze({
   INBOX: "Roles the scans found that have no score yet. Score them, save them, or skip them.",
-  ALL: "Every role in the tracker, whatever its status, except closed, skipped, or discarded postings. The Show button adds those back.",
+  ALL: "Every active role in the tracker. Skipped and discarded roles are left out, and so is an evaluated or speculative role whose posting has closed. The Show button adds those back.",
   EVALUATED: "Scored, with a report. Waiting for your decision: apply or discard.",
   SPECULATIVE: "A pitch you sent for a role that has no posting.",
   APPLIED: "You sent the application.",
@@ -61,4 +61,4 @@ export function scoreCell(score) {
 
 /** Key text and tooltip for a row with no evaluation score. */
 export const NO_SCORE_KEY = "means the role has no evaluation score. Roles closed before scoring, such as on a dealbreaker, also show it.";
-export const NO_SCORE_TITLE = "No evaluation score. A role closed before scoring also shows this; the reason is in the notes on the role's page.";
+export const NO_SCORE_TITLE = "No evaluation score. A role closed before scoring also shows this.";
