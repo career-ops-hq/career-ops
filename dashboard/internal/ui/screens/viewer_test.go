@@ -163,3 +163,27 @@ func TestViewerIndentsWrappedBlockquoteLines(t *testing.T) {
 		t.Fatalf("expected wrapped blockquote continuation to align with text, got %q", lines[1])
 	}
 }
+
+func TestViewerBlockquoteRendersInlineLinksAndFormatting(t *testing.T) {
+	m := ViewerModel{
+		lines: []string{
+			"> See [posting](https://example.com/jobs/1) with **key** `go` details.",
+		},
+		width:  80,
+		height: 20,
+		theme:  theme.NewTheme("catppuccin-mocha"),
+	}
+
+	rendered := strings.Join(m.renderAll(), "\n")
+	plain := ansi.Strip(rendered)
+
+	if strings.Contains(plain, "[") || strings.Contains(plain, "](") || strings.Contains(plain, "**") || strings.Contains(plain, "`") {
+		t.Fatalf("expected blockquote markdown syntax to be rendered cleanly, got %q", plain)
+	}
+	if !strings.Contains(plain, "posting") || !strings.Contains(plain, "key") || !strings.Contains(plain, "go") {
+		t.Fatalf("expected blockquote content text preserved, got %q", plain)
+	}
+	if !strings.Contains(rendered, "https://example.com/jobs/1") {
+		t.Fatalf("expected blockquote OSC 8 link URI to be emitted, got %q", rendered)
+	}
+}

@@ -541,7 +541,7 @@ var (
 	reBareURL        = regexp.MustCompile(`https?://\S*[^\s\)\]\.,;:!?]`)
 	reInlineCode     = regexp.MustCompile("`([^`]+)`")
 	reListNumber     = regexp.MustCompile(`^(\s*\d+\.\s+)(.*)$`)
-	reCoverLetterPDF = regexp.MustCompile(`PDF generated:\s*(output/[^\s]+\.pdf)`)
+	reCoverLetterPDF = regexp.MustCompile("PDF generated:\\s*`?(output/[^\\s`]+\\.pdf)`?")
 	reReportURLLine  = regexp.MustCompile(`^\*\*URL:\*\*\s*(\S+)`)
 	reRelPDFPath     = regexp.MustCompile(`output/cv-[^\s\)\]\.,;:!?"']+\.pdf`)
 )
@@ -809,8 +809,8 @@ func (m ViewerModel) styleLine(line string) string {
 	if strings.HasPrefix(trimmed, "> ") {
 		content := strings.TrimPrefix(trimmed, "> ")
 		border := lipgloss.NewStyle().Foreground(m.theme.Overlay).Render("▎ ")
-		textStyle := lipgloss.NewStyle().Foreground(m.theme.Subtext).Italic(true)
-		wrapped := strings.Split(ansi.Wrap(textStyle.Render(content), w-2, ""), "\n")
+		rendered := m.renderInlineElementsAs(content, m.theme.Subtext)
+		wrapped := strings.Split(ansi.Wrap(rendered, w-2, ""), "\n")
 		result := make([]string, 0, len(wrapped))
 		for i, line := range wrapped {
 			if i == 0 {
@@ -940,7 +940,11 @@ func (m ViewerModel) handleStatusPicker(msg tea.KeyMsg) (ViewerModel, tea.Cmd) {
 	case "enter":
 		m.statusPicker = false
 		m.clampScrollOffset()
-		newStatus := m.currentStatusPairs()[m.statusCursor].Canonical
+		pairs := m.currentStatusPairs()
+		if len(pairs) == 0 || m.statusCursor < 0 || m.statusCursor >= len(pairs) {
+			return m, nil
+		}
+		newStatus := pairs[m.statusCursor].Canonical
 		return m, func() tea.Msg {
 			return ViewerUpdateStatusMsg{
 				App:       m.app,
