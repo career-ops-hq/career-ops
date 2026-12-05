@@ -155,7 +155,11 @@ export function normalizeJd(raw, finalUrl, textCap = JD_TEXT_CAP) {
   const text = ldText.length > domText.length ? ldText : domText;
 
   const domTitle = compactText(String(raw?.title || ''), Infinity);
-  const resolvedTitle = domTitle || jdHtmlToText(raw?.jsonLdTitle || '');
+  // A title is plain text, not markup: decode entities (twice, as jdHtmlToText does,
+  // since JSON-LD is often escaped again) but never strip tags, so a literal
+  // "Engineer <C++>" keeps its angle brackets.
+  const ldTitle = typeof raw?.jsonLdTitle === 'string' ? decodeEntities(decodeEntities(raw.jsonLdTitle)) : '';
+  const resolvedTitle = domTitle || compactText(ldTitle.replace(/\s+/g, ' ').trim(), Infinity);
 
   return {
     url: finalUrl,
