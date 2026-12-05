@@ -550,7 +550,12 @@ test("runPlanner: the planner's .env deny covers the directory it is granted", a
   // Given a split-root planner run. SECRET_READ_DENY is relative to the cwd, and
   // Claude Code documents such a rule as covering the cwd only, so the code root
   // the planner is now granted needs the same patterns as absolute rules.
-  const { code, data } = useRoots(t, { split: true });
+  // The code root is a POSIX path because this case forces platform "linux": a
+  // native Windows fixture path (C:\...) would be refused under path.posix and
+  // fail the case there. The spawn is stubbed, so the directory need not exist;
+  // the route tests above cover native fixture paths on every OS.
+  const { data } = useRoots(t, { split: true });
+  const code = "/srv/career ops/code";
   const run = await runPlanner({
     cliId: "claude",
     spec: { id: "claude", name: "Claude Code", args: (p) => ["-p", p] },
