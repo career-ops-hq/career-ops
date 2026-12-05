@@ -98,15 +98,21 @@ export async function POST(req: Request) {
       done?: unknown;
       result?: unknown;
       expect?: unknown;
+      expectExact?: unknown;
     }>(req);
     if (!body) {
       return Response.json({ error: "Invalid JSON body" }, { status: 400 });
     }
 
-    const { action, request, id, done, result, expect } = body;
+    const { action, request, id, done, result, expect, expectExact } = body;
     const root = careerOpsRoot();
     const inboxPath = getInboxPath(root);
     const expectText = typeof expect === "string" ? expect.replace(/[\r\n\t]+/g, " ").trim() : "";
+    const exactText = typeof expectExact === "string" ? expectExact.replace(/[\r\n\t]+/g, " ").trim() : "";
+    const exactGuard = exactText || (action === "delete" ? expectText : "");
+    const hasExactArg =
+      (typeof expectExact === "string" && expectExact.length > 0) ||
+      (action === "delete" && typeof expect === "string" && expect.length > 0);
 
     let cliArgs: string[] | null = null;
 
@@ -121,14 +127,26 @@ export async function POST(req: Request) {
         return Response.json({ error: "A valid integer id is required" }, { status: 400 });
       }
 
+      const needRead = action === "toggle" && done === undefined;
+      let current;
+      if (needRead || hasExactArg) {
+        const read = readInboxFile(inboxPath);
+        current = read.exists ? parseInbox(read.content).find((item) => item.id === id) : undefined;
+      }
+
+      if (hasExactArg && current && current.request !== exactGuard) {
+        return Response.json(
+          { error: `Item #${id} text does not match expected request` },
+          { status: 409 },
+        );
+      }
+
       let targetDone: boolean;
       if (action === "resolve") {
         targetDone = done !== undefined ? Boolean(done) : true;
       } else if (done !== undefined) {
         targetDone = Boolean(done);
       } else {
-        const read = readInboxFile(inboxPath);
-        const current = read.exists ? parseInbox(read.content).find((item) => item.id === id) : undefined;
         if (!current) {
           return Response.json({ error: "Item not found" }, { status: 404 });
         }
@@ -137,23 +155,25 @@ export async function POST(req: Request) {
 
       if (targetDone) {
         cliArgs = ["resolve", String(id)];
-        if (expectText) cliArgs.push("--expect", expectText);
+        if (exactGuard) cliArgs.push("--expect-exact", exactGuard);
+        else if (expectText) cliArgs.push("--expect", expectText);
         if (typeof result === "string" && result.trim()) {
           const cleanResult = result.replace(/[\r\n\t]+/g, " ").trim();
           if (cleanResult) cliArgs.push("--result", cleanResult);
         }
       } else {
         cliArgs = ["reopen", String(id)];
-        if (expectText) cliArgs.push("--expect", expectText);
+        if (exactGuard) cliArgs.push("--expect-exact", exactGuard);
+        else if (expectText) cliArgs.push("--expect", expectText);
       }
     } else if (action === "delete") {
       if (typeof id !== "number" || !Number.isInteger(id) || id < 1) {
         return Response.json({ error: "A valid integer id is required" }, { status: 400 });
       }
-      if (typeof expect === "string" && expect.length > 0) {
+      if (hasExactArg) {
         const read = readInboxFile(inboxPath);
         const current = read.exists ? parseInbox(read.content).find((item) => item.id === id) : undefined;
-        if (current && current.request !== expectText) {
+        if (current && current.request !== exactGuard) {
           return Response.json(
             { error: `Item #${id} text does not match expected request` },
             { status: 409 },
@@ -161,7 +181,7 @@ export async function POST(req: Request) {
         }
       }
       cliArgs = ["delete", String(id)];
-      if (expectText) cliArgs.push("--expect-exact", expectText);
+      if (exactGuard) cliArgs.push("--expect-exact", exactGuard);
     } else if (action === "clear-resolved") {
       cliArgs = ["clear-resolved"];
     } else {

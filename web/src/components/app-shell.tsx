@@ -73,7 +73,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             </button>
           </div>
           <CommandPalette followupsEnabled={followupsEnabled} />
-          <nav className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
+          <nav className="flex min-h-32 flex-1 flex-col gap-0.5 overflow-y-auto">
             {visibleNavItems(followupsEnabled).map(({ href, label, icon: Icon, chip }) => {
               const active = isActivePath(href, pathname);
               return (

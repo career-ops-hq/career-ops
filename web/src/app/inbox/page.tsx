@@ -35,6 +35,7 @@ export default function InboxPage() {
   const [submitting, setSubmitting] = useState(false);
   const [copiedId, setCopiedId] = useState<number | string | null>(null);
   const [resolvingKey, setResolvingKey] = useState<string | null>(null);
+  const [resolvingBusyKey, setResolvingBusyKey] = useState<string | null>(null);
   const [draftsByKey, setDraftsByKey] = useState<Record<string, string>>({});
 
   const itemsRef = useRef<InboxItem[]>([]);
@@ -177,7 +178,7 @@ export default function InboxPage() {
             action: "toggle",
             id: liveItem.id,
             done: !liveItem.done,
-            expect: liveItem.request,
+            expectExact: liveItem.request,
           }),
         });
         const data = await res.json();
@@ -193,7 +194,9 @@ export default function InboxPage() {
   };
 
   const handleConfirmResolve = async (itemKey: string) => {
+    if (resolvingBusyKey === itemKey) return;
     const note = (draftsByKey[itemKey] ?? "").trim();
+    setResolvingBusyKey(itemKey);
     setError(null);
     try {
       await enqueueWrite(async () => {
@@ -207,7 +210,7 @@ export default function InboxPage() {
             id: liveItem.id,
             done: true,
             result: note,
-            expect: liveItem.request,
+            expectExact: liveItem.request,
           }),
         });
         const data = await res.json();
@@ -219,6 +222,8 @@ export default function InboxPage() {
       });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to resolve task");
+    } finally {
+      setResolvingBusyKey((prev) => (prev === itemKey ? null : prev));
     }
   };
 
@@ -234,7 +239,7 @@ export default function InboxPage() {
           body: JSON.stringify({
             action: "delete",
             id: liveItem.id,
-            expect: liveItem.request,
+            expectExact: liveItem.request,
           }),
         });
         const data = await res.json();
@@ -608,17 +613,19 @@ export default function InboxPage() {
                 <div className="pt-2 border-t border-border flex flex-col sm:flex-row gap-2 animate-in fade-in duration-100">
                   <input
                     type="text"
+                    disabled={resolvingBusyKey === itemKey}
                     value={draftsByKey[itemKey] ?? ""}
                     onChange={(e) => setDraftsByKey((prev) => ({ ...prev, [itemKey]: e.target.value }))}
                     placeholder="e.g. Scored 4.2/5 · Report 042 created · Tailored CV generated"
-                    className="flex-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground focus:border-brand focus:outline-none"
+                    className="flex-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground focus:border-brand focus:outline-none disabled:opacity-60"
                   />
                   <button
                     type="button"
+                    disabled={resolvingBusyKey === itemKey}
                     onClick={() => handleConfirmResolve(itemKey)}
-                    className="px-3 py-1.5 rounded-lg bg-brand text-brand-foreground text-xs font-semibold hover:bg-brand-200 shadow-sm"
+                    className="px-3 py-1.5 rounded-lg bg-brand text-brand-foreground text-xs font-semibold hover:bg-brand-200 disabled:opacity-50 shadow-sm"
                   >
-                    Mark Resolved
+                    {resolvingBusyKey === itemKey ? "Resolving..." : "Mark Resolved"}
                   </button>
                 </div>
               )}

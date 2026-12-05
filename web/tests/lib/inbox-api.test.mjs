@@ -162,6 +162,12 @@ test("inbox POST rejects invalid JSON, missing items, and expect mismatches", as
     const mismatch = await postJson({ action: "resolve", id: 1, expect: "OtherCo" });
     assert.equal(mismatch.status, 409);
 
+    const exactToggleMismatch = await postJson({ action: "toggle", id: 1, done: true, expectExact: "evaluate" });
+    assert.equal(exactToggleMismatch.status, 409);
+
+    const exactResolveMismatch = await postJson({ action: "resolve", id: 1, expectExact: "evaluate" });
+    assert.equal(exactResolveMismatch.status, 409);
+
     const substringDelete = await postJson({ action: "delete", id: 1, expect: "evaluate" });
     assert.equal(substringDelete.status, 409);
 

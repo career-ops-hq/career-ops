@@ -59,3 +59,18 @@ test("assignInboxItemKeys keeps identities stable across deletions before an ite
   assert.equal(keysAfter[0], keysBefore[1]);
   assert.notEqual(keysAfter[1], keysAfter[2]);
 });
+
+test("assignInboxItemKeys keeps a pending duplicate's key stable when a resolved duplicate is cleared", () => {
+  const beforeClear = parseInbox([
+    "- [x] 2026-12-05 06:00 — repeat task → result: done",
+    "- [ ] 2026-12-05 06:00 — repeat task",
+  ].join("\n"));
+  const afterClear = parseInbox([
+    "- [ ] 2026-12-05 06:00 — repeat task",
+    "- [ ] 2026-12-05 06:05 — new task",
+  ].join("\n"));
+
+  const keysBefore = assignInboxItemKeys(beforeClear);
+  const keysAfter = assignInboxItemKeys(afterClear);
+  assert.equal(keysAfter[0], keysBefore[1]);
+});

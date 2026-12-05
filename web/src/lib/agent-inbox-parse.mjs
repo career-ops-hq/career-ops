@@ -76,13 +76,15 @@ export function parseInbox(content) {
 /**
  * Compute stable UI identity keys for parsed inbox items across deletions,
  * `clear-resolved`, and done-state transitions.
- * @param {Array<Pick<InboxItem, "timestamp" | "request">>} items
+ * Pending (`o`) and resolved (`x`) counts are tracked separately so removing a
+ * resolved duplicate via `clear-resolved` preserves a surviving pending item's key.
+ * @param {Array<Pick<InboxItem, "done" | "timestamp" | "request">>} items
  * @returns {string[]}
  */
 export function assignInboxItemKeys(items) {
   const seen = new Map();
   return items.map((item) => {
-    const base = `${item.timestamp}\0${item.request}`;
+    const base = `${item.done ? "x" : "o"}\0${item.timestamp}\0${item.request}`;
     const count = seen.get(base) ?? 0;
     seen.set(base, count + 1);
     return `${base}\0${count}`;
