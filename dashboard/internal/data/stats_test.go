@@ -77,6 +77,9 @@ func TestDeriveSeniorityWordBoundaries(t *testing.T) {
 		{role: "Headless CMS Engineer", want: "Mid-Level"},
 		{role: "Staffing Coordinator", want: "Mid-Level"},
 		{role: "MVP Systems Builder", want: "Mid-Level"},
+		{role: "SRS Integration Engineer", want: "Mid-Level"},
+		{role: "JRS Platform Engineer", want: "Mid-Level"},
+		{role: "Sr. Backend Engineer", want: "Senior"},
 	}
 	for _, tt := range tests {
 		if got := deriveSeniority(tt.role); got != tt.want {
