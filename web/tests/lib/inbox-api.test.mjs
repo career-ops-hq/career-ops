@@ -179,3 +179,43 @@ test("inbox POST rejects invalid JSON, missing items, and expect mismatches", as
     assert.equal((await exactDelete.json()).items.length, 0);
   });
 });
+
+test("inbox POST exact guards preserve internal tabs on hand-edited items", async () => {
+  await withTempRoot(async ({ inboxPath }) => {
+    writeFileSync(inboxPath, "# Agent Inbox\n\n- [ ] 2026-12-05 06:00 — compare\tAcme\n");
+
+    const spaceMismatch = await postJson({
+      action: "resolve",
+      id: 1,
+      expectExact: "compare Acme",
+      result: "done",
+    });
+    assert.equal(spaceMismatch.status, 409);
+
+    const resolveOk = await postJson({
+      action: "resolve",
+      id: 1,
+      expectExact: "compare\tAcme",
+      result: "done",
+    });
+    assert.equal(resolveOk.status, 200);
+    assert.equal((await resolveOk.json()).items[0].done, true);
+
+    const reopenOk = await postJson({
+      action: "toggle",
+      id: 1,
+      done: false,
+      expectExact: "compare\tAcme",
+    });
+    assert.equal(reopenOk.status, 200);
+    assert.equal((await reopenOk.json()).items[0].done, false);
+
+    const deleteOk = await postJson({
+      action: "delete",
+      id: 1,
+      expectExact: "compare\tAcme",
+    });
+    assert.equal(deleteOk.status, 200);
+    assert.equal((await deleteOk.json()).items.length, 0);
+  });
+});
