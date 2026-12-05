@@ -10,19 +10,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { execFile, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listenOnSafePort } from './helpers/listen-safe-port.mjs';
 import { ROOT, NODE } from './helpers.mjs';
 
-function childEnv() {
-  const env = { ...process.env };
-  for (const k of ['CAREER_OPS_MAX_TOKENS', 'OPENAI_API_KEY', 'OPENAI_MODEL']) delete env[k];
+// The child gets its own empty data root, so it never reads a developer's real
+// cv.md or profile, and none of their CAREER_OPS_* or OPENAI_* settings.
+function childEnv(dataRoot) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CAREER_OPS_|OPENAI_)/.test(key)));
   // The fallback endpoint is a closed local port, so a flag that is not read
   // shows up as a failed request instead of reaching a real provider.
-  env.OPENAI_BASE_URL = 'http://127.0.0.1:9/v1';
-  return env;
+  return { ...env, CAREER_OPS_ROOT: dataRoot, OPENAI_BASE_URL: 'http://127.0.0.1:9/v1' };
 }
 
 async function runAgainstMock(argsFor) {
@@ -42,7 +42,7 @@ async function runAgainstMock(argsFor) {
   const cwd = mkdtempSync(join(tmpdir(), 'openai-eval-equals-'));
   try {
     const result = await new Promise((resolve) => {
-      execFile(NODE, [join(ROOT, 'openai-eval.mjs'), ...argsFor(base)], { timeout: 30000, cwd, env: childEnv() },
+      execFile(NODE, [join(ROOT, 'openai-eval.mjs'), ...argsFor(base, cwd)], { timeout: 30000, cwd, env: childEnv(cwd) },
         (err, stdout, stderr) => resolve({ code: err ? err.code : 0, out: (stdout ?? '') + (stderr ?? '') }));
     });
     return { ...result, body: requests.at(-1) ?? null };
@@ -58,19 +58,34 @@ test('--url=<base> and --model=<id> reach the request', async () => {
   assert.equal(r.body.model, 'test/model', r.out.slice(-400));
 });
 
+test('--file=<path> reads the JD from that file', async () => {
+  const r = await runAgainstMock((base, dir) => {
+    const jd = join(dir, 'jd.txt');
+    writeFileSync(jd, 'Staff Data Engineer at Northwind, owns the ingestion platform.');
+    return [`--url=${base}`, '--model=test/model', `--file=${jd}`, '--no-save'];
+  });
+  assert.ok(r.body, `no request reached the --url endpoint\n${r.out.slice(-400)}`);
+  assert.match(JSON.stringify(r.body.messages ?? []), /Staff Data Engineer at Northwind/, `the JD file never reached the request\n${r.out.slice(-400)}`);
+});
+
 test('control: the space spelling still reaches the request', async () => {
   const r = await runAgainstMock((base) => ['--url', base, '--model', 'test/model', '--no-save', 'Some job description text.']);
   assert.equal(r.body?.model, 'test/model', r.out.slice(-400));
 });
 
 test('an empty, blank or missing value is refused before any request', () => {
-  for (const args of [
-    ['--model', '', 'JD text'], ['--model', '  ', 'JD text'], ['--url=', 'JD text'], ['JD text', '--url'],
-    ['--key', '', 'JD text'], ['--posting-url=', 'JD text'], ['--file', '--no-save'],
-  ]) {
-    const r = spawnSync(NODE, [join(ROOT, 'openai-eval.mjs'), '--no-save', ...args], { encoding: 'utf-8', timeout: 30000, env: childEnv() });
-    const flag = args.find((a) => a.startsWith('--') && a !== '--no-save').split('=')[0];
-    assert.equal(r.status, 1, `${JSON.stringify(args)}: exit ${r.status}\n${r.stderr}`);
-    assert.match(r.stderr, new RegExp(`${flag} requires a value`), r.stderr);
+  const dataRoot = mkdtempSync(join(tmpdir(), 'openai-eval-equals-root-'));
+  try {
+    for (const args of [
+      ['--model', '', 'JD text'], ['--model', '  ', 'JD text'], ['--url=', 'JD text'], ['JD text', '--url'],
+      ['--key', '', 'JD text'], ['--posting-url=', 'JD text'], ['--file', '--no-save'],
+    ]) {
+      const r = spawnSync(NODE, [join(ROOT, 'openai-eval.mjs'), '--no-save', ...args], { cwd: dataRoot, encoding: 'utf-8', timeout: 30000, env: childEnv(dataRoot) });
+      const flag = args.find((a) => a.startsWith('--') && a !== '--no-save').split('=')[0];
+      assert.equal(r.status, 1, `${JSON.stringify(args)}: exit ${r.status}\n${r.stderr}`);
+      assert.match(r.stderr, new RegExp(`${flag} requires a value`), r.stderr);
+    }
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
   }
 });
