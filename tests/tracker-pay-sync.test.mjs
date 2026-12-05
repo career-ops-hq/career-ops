@@ -1,0 +1,69 @@
+// The pay columns tracker.mjs derives from each report on sync, and when they are rebuilt.
+// Run: node --test tests/tracker-pay-sync.test.mjs
+
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+import { runTracker, payForReport, SALARY_COLUMNS } from '../tracker.mjs';
+import { COMP_FIELDS } from '../lib/comp-fields.mjs';
+
+const ENV_KEYS = ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE', 'CAREER_OPS_TRACKER', 'CAREER_OPS_TRACKER_DB'];
+const saved = {};
+let tmp;
+
+before(() => {
+  for (const k of ENV_KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
+  tmp = mkdtempSync(join(tmpdir(), 'pay-sync-'));
+});
+
+after(() => {
+  for (const k of ENV_KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+function workspace(name, { reports = {}, profile = 'compensation:\n  currency: USD\n', rows } = {}) {
+  const root = join(tmp, name);
+  for (const d of ['data', 'reports', 'config']) mkdirSync(join(root, d), { recursive: true });
+  writeFileSync(join(root, 'config', 'profile.yml'), profile);
+  for (const [file, text] of Object.entries(reports)) writeFileSync(join(root, 'reports', file), text);
+  const lines = rows ?? Object.keys(reports).map((f, i) => `| ${i + 1} | 2026-07-01 | Acme${i} | Analyst | 4.0/5 | Evaluated | ✅ | [00${i + 1}](../reports/${f}) | |`);
+  writeFileSync(join(root, 'data', 'applications.md'),
+    `# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n${lines.join('\n')}\n`);
+  return { root, mdPath: join(root, 'data', 'applications.md'), dbPath: join(root, 'data', 'applications.db') };
+}
+
+function summary(adv, extra = '') {
+  return `# Eval\n\n## Machine Summary\n\n\`\`\`yaml\ncompany: "Acme"\nrole: "Analyst"\nscore: 4.0\nadvertised_comp: ${adv}\n${extra}\`\`\`\n\n## D) Comp\n\nNothing posted beyond the summary.\n\n## E) Next\n`;
+}
+
+async function run(ws, command, args = []) {
+  const out = []; const err = [];
+  process.env.CAREER_OPS_ROOT = ws.root;
+  const code = await runTracker(command, args, {
+    mdPath: ws.mdPath, dbPath: ws.dbPath,
+    stdout: { write: (s) => out.push(s) }, stderr: { write: (s) => err.push(s) },
+  });
+  return { code, out: out.join(''), err: err.join('') };
+}
+
+async function rows(ws) {
+  const r = await run(ws, 'query', ['--json']);
+  assert.equal(r.code, 0, r.err);
+  return { rows: JSON.parse(r.out), err: r.err };
+}
+
+test('an index stamped by the previous release is rebuilt on the next query', async () => {
+  const ws = workspace('schema', { reports: { '001-acme.md': summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n') } });
+  assert.equal((await run(ws, 'sync')).code, 0);
+  const db = new DatabaseSync(ws.dbPath);
+  db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', '3') ON CONFLICT(key) DO UPDATE SET value = '3'").run();
+  db.exec('UPDATE applications SET pay_min = NULL, pay_max = NULL, salary_min = NULL');
+  db.close();
+  const { rows: r, err } = await rows(ws);
+  assert.match(err, /index stale/);
+  assert.equal(r[0].pay_min, 150000);
+});
