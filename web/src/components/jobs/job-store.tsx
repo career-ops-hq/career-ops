@@ -57,6 +57,12 @@ export function useJobs() {
 
 const JOBS_KEY = "career-ops:jobs";
 
+// Deterministic pipeline ops run plain-Node scripts via /api/pipeline-op (zero
+// tokens, no CLI). Every other kind drives the LLM CLI via /api/run. Keeping the
+// set here — not in the registry — lets the streaming reader below stay identical
+// for both; only the endpoint, the request body, and the CLI requirement differ.
+const PIPELINE_OP_KINDS = new Set(["archive", "cv-ats"]);
+
 function maxParallelRuns(): number {
   try {
     return parseMaxParallelRuns(localStorage.getItem(MAX_PARALLEL_RUNS_KEY));
@@ -180,29 +186,33 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         try {
-          // resolveCliId() validates the saved id against what is installed; a
-          // bare readSavedCliId() here would short-circuit that check and launch
-          // a run against an uninstalled CLI (#4012).
-          // A stale saved id is replaced silently otherwise — name the switch in
-          // the job log so a transient "not installed" can't rewrite the user's
-          // choice without a record.
-          const cliId = await resolveCliId((stale, replacement) => {
-            const label = replacement
-              ? `Saved CLI '${stale}' is not installed — using '${replacement}'`
-              : `Saved CLI '${stale}' is not installed`;
-            const step: JobStep = { kind: "status", label, ts: Date.now() };
-            steps.push(step);
-            patch(id, (j) => ({ ...j, steps: [...j.steps, step] }));
-          });
-          if (!cliId) {
-            feedback.current?.push({ ...job, status: "error" });
-            patch(id, (j) => ({
-              ...j,
-              status: "error",
-              endedAt: Date.now(),
-              steps: [...j.steps, { kind: "status", label: "No CLI configured — open Config and click Save config", ts: Date.now() }],
-            }));
-            return;
+          const isPipelineOp = PIPELINE_OP_KINDS.has(opts.kind);
+          let cliId = "";
+          if (!isPipelineOp) {
+            // resolveCliId() validates the saved id against what is installed; a
+            // bare readSavedCliId() here would short-circuit that check and launch
+            // a run against an uninstalled CLI (#4012).
+            // A stale saved id is replaced silently otherwise — name the switch in
+            // the job log so a transient "not installed" can't rewrite the user's
+            // choice without a record.
+            cliId = (await resolveCliId((stale, replacement) => {
+              const label = replacement
+                ? `Saved CLI '${stale}' is not installed — using '${replacement}'`
+                : `Saved CLI '${stale}' is not installed`;
+              const step: JobStep = { kind: "status", label, ts: Date.now() };
+              steps.push(step);
+              patch(id, (j) => ({ ...j, steps: [...j.steps, step] }));
+            })) || "";
+            if (!cliId) {
+              feedback.current?.push({ ...job, status: "error" });
+              patch(id, (j) => ({
+                ...j,
+                status: "error",
+                endedAt: Date.now(),
+                steps: [...j.steps, { kind: "status", label: "No CLI configured — open Config and click Save config", ts: Date.now() }],
+              }));
+              return;
+            }
           }
           let text = "";
           let verdictLine = ""; // latched separately so the 8000-char tail can't drop it
@@ -234,15 +244,17 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
                 body: JSON.stringify({ id, title: opts.title, subtitle: opts.subtitle, page: opts.page, input: opts.input, status, gate, result, cost, steps, output: text }),
               }).catch(() => {});
               // Tell server-snapshot surfaces (Today, pipeline) to refetch — the
-              // worker just wrote a real tracker row / report they don't yet see.
-              if (status === "done" && typeof window !== "undefined" && (opts.kind === "evaluate" || opts.kind === "pdf")) {
+              // worker just wrote a real tracker row / report
+              // they don't yet see. Deterministic ops that mutate data belong here too.
+              const mutatesData = new Set(["evaluate", "pdf", "archive"]);
+              if (status === "done" && typeof window !== "undefined" && mutatesData.has(opts.kind ?? "")) {
                 window.dispatchEvent(new CustomEvent("co-job-done", { detail: { kind: opts.kind, input: opts.input } }));
               }
             }
           };
 
           try {
-            const res = await fetch("/api/run", {
+            const res = await fetch(isPipelineOp ? "/api/pipeline-op" : "/api/run", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ kind: opts.kind, input: opts.input, cliId, brief: opts.brief, evaluationSections: opts.evaluationSections }),

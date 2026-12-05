@@ -12,6 +12,7 @@ import { FollowUpCard, type FollowUp } from "@/components/home/follow-up-card";
 import { DecisionCard } from "@/components/home/decision-card";
 import type { CardReason } from "@/lib/machine-summary.mjs";
 import { QuickEvaluate } from "@/components/quick-evaluate";
+import { ActionsPanel } from "@/components/actions-panel";
 import { LinkedInPaste } from "@/components/linkedin-paste";
 import { FollowupsDueSectionSkeleton } from "@/components/page-loading-skeletons";
 import { scoreNum } from "@/lib/format";
@@ -388,6 +389,8 @@ export function TodayDashboard({
           </p>
         </div>
       )}
+
+      <ActionsPanel />
 
       <LinkedInPaste />
 
