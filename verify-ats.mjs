@@ -296,6 +296,45 @@ function tagEnd(html, from, state) {
 }
 
 /**
+ * End index (just past the `>`) of the declaration starting at `idx`, or -1.
+ * `<![CDATA[` runs to `]]>`. Otherwise a `>` inside a quoted identifier or an
+ * internal subset `[ ... ]` does not end it. When no end is found that way, the
+ * first `>` ends it, and later declarations skip the aware scan so a long run
+ * of unfinished ones cannot rescan the document.
+ * @param {string} html
+ * @param {number} idx
+ * @param {{declAware?:boolean}} state
+ * @returns {number}
+ */
+function declEnd(html, idx, state) {
+  if (html.startsWith('<![CDATA[', idx)) {
+    const close = html.indexOf(']]>', idx + 9);
+    if (close !== -1) return close + 3;
+  } else if (state.declAware !== false) {
+    const n = html.length;
+    let quote = 0;
+    let depth = 0;
+    for (let j = idx + 2; j < n; j++) {
+      const c = html.charCodeAt(j);
+      if (quote) {
+        if (c === quote) quote = 0;
+      } else if (c === 34 || c === 39) {
+        quote = c;
+      } else if (c === 91) {
+        depth++;
+      } else if (c === 93) {
+        if (depth > 0) depth--;
+      } else if (c === 62 && depth === 0) {
+        return j + 1;
+      }
+    }
+    state.declAware = false;
+  }
+  const gt = html.indexOf('>', idx + 2);
+  return gt === -1 ? -1 : gt + 1;
+}
+
+/**
  * One linear pass over the markup. Yields each comment, each ordinary tag, and
  * each `<script>` / `<style>` element as a single "raw" event (its body is raw
  * text, so a "<!--" or a tag inside it is not markup). A "<" not followed by a
@@ -320,10 +359,11 @@ function* scanMarkup(html) {
     // `<!DOCTYPE ...>`, `<![CDATA[ ... ]>` and `<?xml ... ?>` are declarations
     // the browser never shows. A "<" followed by anything else is text.
     if (html[idx + 1] === '!' || html[idx + 1] === '?') {
-      const gt = html.indexOf('>', idx + 2);
-      if (gt === -1) { i = idx + 1; continue; }
-      yield { kind: 'decl', start: idx, end: gt + 1 };
-      i = gt + 1;
+      const declEndAt = declEnd(html, idx, state);
+      // No ">" anywhere after this point: nothing later can close either.
+      if (declEndAt === -1) return;
+      yield { kind: 'decl', start: idx, end: declEndAt };
+      i = declEndAt;
       continue;
     }
     const close = html[idx + 1] === '/';
