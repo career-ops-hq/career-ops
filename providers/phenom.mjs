@@ -253,6 +253,9 @@ export default {
       // whose rows were all dropped (blank jobId or title) must not end the walk
       // while the reported total says more postings remain.
       if (rawCount === 0) break;
+      // A short source page is the end of the board, whatever the total claims; a
+      // full page that was dropped entirely is not, so keep going while more remain.
+      if (rawCount < PAGE_SIZE && rows.length === 0) break;
       if (rows.length === 0) {
         if (total !== null && (page + 1) * PAGE_SIZE < total) continue;
         break;
@@ -269,6 +272,7 @@ export default {
       }
       if (fresh === 0) break; // server ignored `from` (or we've looped)
       if (total !== null && (page + 1) * PAGE_SIZE >= total) break;
+      if (rawCount < PAGE_SIZE) break; // short page: the board ended
     }
     // Never during a probe: on a max_pages: 1 entry the probe's one page is also
     // the entry's last, so maxPages === ctxCap cannot distinguish them (#7180).
