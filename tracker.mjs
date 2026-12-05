@@ -162,8 +162,9 @@ const SCHEMA_FIELDS = {
 // the columns it never captured. 3: status_events are rebuilt from the
 // ledger and carry a `source` (#5555). 4: the comp_*, salary_* and pay_* columns
 // are filled from each report; an index a release without them re-synced is
-// stamped 3 with the columns present but empty.
-const SCHEMA_VERSION = '4';
+// stamped 3 with the columns present but empty. 5: invalidate indexes that
+// may have recorded a hash from a different tracker snapshot than their rows.
+const SCHEMA_VERSION = '5';
 
 // Where a status_events row came from. Only 'ledger' rows are derived; the
 // other two exist because a sync saw them and nothing else recorded them.
@@ -696,7 +697,8 @@ export function removeRowByNum(content, num) {
 // dedup-tracker.mjs).
 function parseTracker(states, ctx) {
   const diag = { mojibake: 0, scoreInStatus: 0, unknownStatus: 0, badId: 0, badDate: 0, strayPipes: 0 };
-  const { rows, layout } = parseMarkdownRows(readFileSync(ctx.mdPath, 'utf-8'), diag);
+  const snapshot = readFileSync(ctx.mdPath);
+  const { rows, layout } = parseMarkdownRows(snapshot.toString('utf-8'), diag);
 
   const usedIds = new Set();
   let maxId = 0;
@@ -749,11 +751,11 @@ function parseTracker(states, ctx) {
   }
   for (const app of apps) if (app.id === 0) app.id = ++maxId;
 
-  return { apps, diag, layout };
+  return { apps, diag, layout, snapshot };
 }
 
-function mdHash(ctx) {
-  return createHash('sha256').update(readFileSync(ctx.mdPath)).digest('hex');
+function mdHash(snapshot) {
+  return createHash('sha256').update(snapshot).digest('hex');
 }
 
 /**
@@ -866,7 +868,7 @@ function reportDiagnostics(diag, ctx) {
 
 function syncIndex(db, states, ctx) {
   const rebuildStarted = performance.now();
-  const { apps, diag, layout } = parseTracker(states, ctx);
+  const { apps, diag, layout, snapshot } = parseTracker(states, ctx);
   const parsedAt = performance.now();
   const ledger = readLedger(states, ctx);
   const timelines = foldObservations(ledger.observations);
@@ -915,7 +917,7 @@ function syncIndex(db, states, ctx) {
     }
 
     const setMeta = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
-    setMeta.run('md_sha256', mdHash(ctx));
+    setMeta.run('md_sha256', mdHash(snapshot));
     setMeta.run('ledger_sha256', ledger.hash);
     setMeta.run('schema_version', SCHEMA_VERSION);
     setMeta.run('pay_inputs_sha256', payInputs);
@@ -993,7 +995,7 @@ function ensureFresh(db, states, ctx) {
   // The pay columns also depend on each linked report and the profile's FX
   // rates, which the tracker hash does not see.
   const payInputs = db.prepare('SELECT value FROM meta WHERE key = ?').get('pay_inputs_sha256');
-  if (synced && synced.value === mdHash(ctx) && version?.value === SCHEMA_VERSION
+  if (synced && synced.value === mdHash(readFileSync(ctx.mdPath)) && version?.value === SCHEMA_VERSION
       && ledger?.value === readLedger(states, ctx).hash
       && payInputs?.value === payInputsHash(db.prepare('SELECT report FROM applications').all().map((r) => r.report), ctx.mdPath)) return;
   ctx.error(`(index stale — resyncing from ${ctx.mdPath})`);
