@@ -490,6 +490,113 @@ function matchesTagWord(html, at, word) {
   return isTagSpace(c) || c === 47 || c === 62;
 }
 
+// HTML elements the parser treats as "special": an end tag for another element
+// does not pass through them, and they bound a search for its start tag.
+const HTML_SPECIAL = new Set([
+  'address', 'applet', 'area', 'article', 'aside', 'base', 'basefont', 'bgsound', 'blockquote', 'body', 'br',
+  'button', 'caption', 'center', 'col', 'colgroup', 'dd', 'details', 'dir', 'div', 'dl', 'dt', 'embed',
+  'fieldset', 'figcaption', 'figure', 'footer', 'form', 'frame', 'frameset', 'h1', 'h2', 'h3', 'h4', 'h5',
+  'h6', 'head', 'header', 'hgroup', 'hr', 'html', 'iframe', 'img', 'input', 'keygen', 'li', 'link', 'listing',
+  'main', 'marquee', 'menu', 'meta', 'nav', 'noembed', 'noframes', 'noscript', 'object', 'ol', 'p', 'param',
+  'plaintext', 'pre', 'script', 'search', 'section', 'select', 'source', 'style', 'summary', 'table', 'tbody',
+  'td', 'template', 'textarea', 'tfoot', 'th', 'thead', 'title', 'tr', 'track', 'ul', 'wbr', 'xmp',
+]);
+const HTML_VOID = new Set([
+  'area', 'base', 'basefont', 'bgsound', 'br', 'col', 'embed', 'frame', 'hr', 'img', 'input', 'keygen', 'link',
+  'meta', 'param', 'source', 'track', 'wbr',
+]);
+
+/**
+ * The open elements that matter to the tokenizer: SVG and MathML elements, and
+ * the HTML elements inside their integration points. Entries are `{name, ns,
+ * integration, barrier}` where `barrier` marks an element an HTML end tag cannot
+ * pass (an HTML special element, or any foreign one). Names are indexed so an
+ * end tag that matches nothing costs one lookup, and every push and pop is O(1),
+ * so a run of unmatched or ignored end tags stays linear.
+ */
+class OpenForeign {
+  constructor() {
+    this.items = [];
+    this.byName = new Map(); // name -> indexes into items, innermost last
+    this.barriers = [];      // indexes of barrier entries
+    this.foreign = [];       // indexes of SVG/MathML entries
+    this.htmlEntries = [];   // indexes of HTML entries
+  }
+
+  get size() { return this.items.length; }
+
+  get top() { return this.items[this.items.length - 1]; }
+
+  /** The tokenizer's "adjusted current node is a foreign element": CDATA is a section. */
+  get inForeignElement() { return this.size > 0 && this.top.ns !== 'html'; }
+
+  /** Foreign content rules apply: the innermost element is foreign and not an integration point. */
+  get inForeignContent() { return this.size > 0 && this.top.ns !== 'html' && !this.top.integration; }
+
+  push(name, ns, integration = false) {
+    const barrier = ns !== 'html' || HTML_SPECIAL.has(name);
+    const at = this.items.length;
+    this.items.push({ name, ns, integration, barrier });
+    let list = this.byName.get(name);
+    if (!list) this.byName.set(name, list = []);
+    list.push(at);
+    if (barrier) this.barriers.push(at);
+    (ns === 'html' ? this.htmlEntries : this.foreign).push(at);
+  }
+
+  truncate(length) {
+    while (this.items.length > length) {
+      const at = this.items.length - 1;
+      const item = this.items.pop();
+      this.byName.get(item.name).pop();
+      if (item.barrier) this.barriers.pop();
+      (item.ns === 'html' ? this.htmlEntries : this.foreign).pop();
+    }
+  }
+
+  /** Foreign content ends at a breakout tag: pop to an integration point or an HTML element. */
+  leaveForeign() {
+    while (this.size > 0 && this.top.ns !== 'html' && !this.top.integration) this.truncate(this.size - 1);
+  }
+
+  /** A start tag that ends an open paragraph, list item or definition, as the HTML parser does. */
+  implyEnd(name) {
+    const top = this.top;
+    if (!top || top.ns !== 'html') return;
+    if ((top.name === 'p' && P_CLOSERS.has(name))
+      || (name === 'li' && top.name === 'li')
+      || ((name === 'dd' || name === 'dt') && (top.name === 'dd' || top.name === 'dt'))) {
+      this.truncate(this.size - 1);
+    }
+  }
+
+  /**
+   * An end tag. With a foreign element innermost, the nearest open element of
+   * that name closes, integration points included (`<svg><foreignObject></svg>`
+   * closes both), until an HTML element is reached. With an HTML element
+   * innermost, the HTML rules apply: the search stops at an integration point,
+   * and a non-special name also stops at a special element, so `</svg>` inside
+   * `<foreignObject><div>` is ignored, and so is `</foreignObject>` around it.
+   */
+  close(name) {
+    const list = this.byName.get(name);
+    if (!list || list.length === 0) return;
+    const at = list[list.length - 1];
+    const lastHtml = this.htmlEntries.length ? this.htmlEntries[this.htmlEntries.length - 1] : -1;
+    if (this.top.ns !== 'html') {
+      if (lastHtml < at) this.truncate(at);
+      return;
+    }
+    const lastForeign = this.foreign.length ? this.foreign[this.foreign.length - 1] : -1;
+    if (at < lastForeign || this.items[at].ns !== 'html') return;
+    if (!HTML_SPECIAL.has(name)) {
+      const lastBarrier = this.barriers.length ? this.barriers[this.barriers.length - 1] : -1;
+      if (lastBarrier > at) return;
+    }
+    this.truncate(at);
+  }
+}
+
 /**
  * One linear pass over the markup, following the HTML tokenizer. Yields:
  * - `comment`: `<!-- -->`, including `<!-->`, `<!--->` and `--!>` endings;
@@ -509,17 +616,11 @@ function matchesTagWord(html, at, word) {
 function* scanMarkup(html) {
   const n = html.length;
   const scriptCache = { dash: -2 };
-  // Open elements of SVG/MathML content, innermost last. HTML elements are not
-  // tracked: only foreign content changes how the tokenizer's next tokens read.
-  const foreignStack = [];
   // Raw text, RCDATA and the self-closing flag are HTML rules. They apply when
   // there is no foreign element open, or the innermost one is an integration
   // point (SVG foreignObject/desc/title, MathML mi/mo/mn/ms/mtext and an
   // annotation-xml carrying HTML), whose children are HTML again.
-  const inForeign = () => foreignStack.length > 0 && !foreignStack[foreignStack.length - 1].integration;
-  const leaveForeign = () => {
-    while (foreignStack.length && !foreignStack[foreignStack.length - 1].integration) foreignStack.pop();
-  };
+  const open = new OpenForeign();
   let i = 0;
   while (i < n) {
     const idx = html.indexOf('<', i);
@@ -543,7 +644,7 @@ function* scanMarkup(html) {
       let end;
       if (close && html[idx + 2] === '>') {
         end = idx + 3;
-      } else if (foreignStack.length > 0 && html.startsWith('<![CDATA[', idx)) {
+      } else if (open.inForeignElement && html.startsWith('<![CDATA[', idx)) {
         const cdataEnd = html.indexOf(']]>', idx + 9);
         end = cdataEnd === -1 ? n : cdataEnd + 3;
       } else {
@@ -566,11 +667,11 @@ function* scanMarkup(html) {
       return;
     }
     // HTML start tags that end foreign content and are read as HTML again.
-    if (inForeign() && (close ? name === 'br' || name === 'p'
+    if (open.inForeignContent && (close ? name === 'br' || name === 'p'
       : FOREIGN_BREAKOUT.has(name) || (name === 'font' && hasFontBreakoutAttribute(html.slice(idx, end))))) {
-      leaveForeign();
+      open.leaveForeign();
     }
-    const foreign = inForeign();
+    const foreign = open.inForeignContent;
     if (!close && (name === 'style' || name === 'script') && !(foreign && selfClosing)) {
       let bodyEnd;
       if (name === 'script') {
@@ -592,24 +693,24 @@ function* scanMarkup(html) {
       continue;
     }
     if (close) {
-      // An end tag closes the nearest open foreign element of that name.
-      if (foreignStack.length) {
-        for (let k = foreignStack.length - 1; k >= 0; k--) {
-          if (foreignStack[k].name === name) { foreignStack.length = k; break; }
-        }
-      }
-    } else if (!selfClosing) {
-      if (name === 'svg' || name === 'math') {
-        foreignStack.push({ name, ns: name, integration: false });
-      } else if (foreign) {
-        const ns = foreignStack[foreignStack.length - 1].ns;
+      open.close(name);
+    } else if (name === 'svg' || name === 'math') {
+      if (!selfClosing) open.push(name, name);
+    } else if (foreign) {
+      if (!selfClosing) {
+        const ns = open.top.ns;
         let integration = ns === 'svg' ? SVG_INTEGRATION.has(name) : MATH_TEXT_INTEGRATION.has(name);
         if (ns === 'math' && name === 'annotation-xml') {
           const encoding = (tagAttributes(html.slice(idx, end)).get('encoding') ?? '').toLowerCase();
           integration = encoding === 'text/html' || encoding === 'application/xhtml+xml';
         }
-        foreignStack.push({ name, ns, integration });
+        open.push(name, ns, integration);
       }
+    } else if (open.size > 0) {
+      // HTML inside an integration point: tracked so an end tag cannot pass it.
+      // The self-closing flag is ignored in HTML, so only void elements stay closed.
+      open.implyEnd(name);
+      if (!HTML_VOID.has(name)) open.push(name, 'html');
     }
     yield { kind: 'tag', start: idx, end, name, close, selfClosing };
     i = end;
