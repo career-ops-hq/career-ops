@@ -90,6 +90,7 @@ import { sectionKind } from './lib/pipeline-sections.mjs';
 import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
+import { isUnreadableVerdict } from './liveness-core.mjs';
 import { robotsAllows } from './robots-check.mjs';
 import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
@@ -5122,7 +5123,7 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
         // with a precise status, dedup-blocking them on subsequent scans.
         invalid.push({ ...offer, code, reason });
         console.log(`  ⛔ invalid   ${offer.company} | ${offer.title} (${reason})`);
-      } else if (result === 'uncertain' && (code === 'no_apply_control' || code === 'insufficient_content')) {
+      } else if (result === 'uncertain' && (code === 'no_apply_control' || isUnreadableVerdict({ code }))) {
         // Page loaded but classifier could not find an Apply control (or too
         // little text to hold one: insufficient_content). Drop from
         // pipeline and record in scan-history for visibility only: the row does
