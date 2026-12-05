@@ -145,16 +145,17 @@ export default {
 
       let fresh = 0;
       for (const j of postings) {
-        const path = j.job_path;
-        if (!path || typeof path !== 'string') continue;
+        if (!j || typeof j !== 'object') continue;
+        const path = typeof j.job_path === 'string' ? j.job_path.trim() : '';
+        if (!path) continue;
         const url2 = /^https?:\/\//i.test(path) ? path : ORIGIN + (path.startsWith('/') ? path : '/' + path);
         if (seen.has(url2)) continue;
         seen.add(url2);
         fresh++;
         jobs.push({
-          title: (j.title || '').trim(),
+          title: typeof j.title === 'string' ? j.title.trim() : '',
           url: url2,
-          company: j.company_name || entry.name,
+          company: (typeof j.company_name === 'string' && j.company_name.trim()) ? j.company_name.trim() : (typeof entry.name === 'string' ? entry.name.trim() : ''),
           location: formatLocation(j),
           postedAt: toEpochMs(j),
         });
