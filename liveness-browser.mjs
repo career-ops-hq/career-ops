@@ -7,6 +7,7 @@
 
 import { classifyLiveness, jobIdToken, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { BROWSER_LIKE_USER_AGENT } from './user-agent.mjs';
+import { atsVendorOf } from './ats-vendor.mjs';
 import { isIP } from 'node:net';
 import { isSinkholeAddress, isBlockedAddress } from './providers/_ip-guard.mjs';
 import { isPrivateUseName } from './lib/egress-proxy.mjs';
@@ -778,9 +779,7 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
     // closure: live postings were written as skipped_expired this way on the
     // day they were first seen.
     if (verdict.code === 'insufficient_content') {
-      let wdHost = '';
-      try { wdHost = new URL(url).hostname; } catch { /* not a URL: leave empty */ }
-      if (/(^|\.)myworkdayjobs\.com$/i.test(wdHost)) {
+      if (atsVendorOf(url) === 'workday') {
         verdict = {
           result: 'uncertain',
           code: 'workday_render_unconfirmed',

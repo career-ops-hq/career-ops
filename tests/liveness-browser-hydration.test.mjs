@@ -122,6 +122,21 @@ const live = { text: POSTING, controls: ['Apply for this job'] };
   }
 }
 
+// Both Workday host families, any case, are recognised the same way.
+for (const wdUrl of [
+  'https://wd5.myworkdaysite.com/en-US/recruiting/acme/Search/job/Springfield/Manager_R2',
+  'https://ACME.WD3.MyWorkdayJobs.com/Search/job/Springfield/Manager_R3',
+]) {
+  const page = scriptedPage({ render: () => ({ text: 'Careers', controls: [] }) });
+  page.url = () => wdUrl;
+  const verdict = await checkUrlLiveness(page, wdUrl);
+  if (verdict.result === 'uncertain' && verdict.code === 'workday_render_unconfirmed') {
+    pass(`a thin page on ${new URL(wdUrl).hostname} is workday_render_unconfirmed`);
+  } else {
+    fail(`workday host ${wdUrl}: ${JSON.stringify(verdict)}`);
+  }
+}
+
 // Decisive on the first read: no wait at all.
 {
   const page = scriptedPage({ render: () => live });
