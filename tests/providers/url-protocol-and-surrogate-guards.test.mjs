@@ -95,7 +95,10 @@ try {
   const { slugToTitle: bwiSlug } = await load('bwi.mjs');
   if (bwiSlug('https://www.bwi.de/karriere/stellenangebote/job/?tracking=1') === ''
     && bwiSlug('https://www.bwi.de/karriere/stellenangebote/job/') === ''
-    && bwiSlug('https://www.bwi.de/karriere/stellenangebote/job') === '') {
+    && bwiSlug('https://www.bwi.de/karriere/stellenangebote/job') === ''
+    // Nested paths read the first segment after /job/, not the last one.
+    && bwiSlug('https://www.bwi.de/karriere/stellenangebote/job/senior-security-analyst-m-w-d-69624/apply') === 'Senior Security Analyst (m/w/d)'
+    && bwiSlug('https://www.bwi.de/karriere/stellenangebote/job/senior-security-analyst-m-w-d-69624/apply/?x=1') === 'Senior Security Analyst (m/w/d)') {
     pass('bwi.slugToTitle returns no title for a /job/ URL without a slug');
   } else {
     fail('bwi.slugToTitle should return an empty title when no slug follows /job/');
