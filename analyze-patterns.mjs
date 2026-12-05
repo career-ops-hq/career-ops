@@ -2137,4 +2137,4 @@ if (isMainModule(import.meta.url)) {
   // an allowlist of no-data codes rather than a message match, so the exit
   // status does not depend on prose.
   if (result.error && !result.noData) process.exit(1);
-  }
+                }
