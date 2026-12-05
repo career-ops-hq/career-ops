@@ -52,7 +52,7 @@
  * since the last sync, so the index can never serve stale reads.
  */
 
-import { readFileSync, copyFileSync, existsSync, mkdirSync, statSync } from 'fs';
+import { readFileSync, copyFileSync, existsSync, mkdirSync, statSync, accessSync, constants as fsConstants } from 'fs';
 import { createHash } from 'crypto';
 import { dirname, resolve, join, basename } from 'path';
 import { pathToFileURL, fileURLToPath } from 'url';
@@ -390,6 +390,36 @@ function reportFileFor(reportCell, mdPath) {
     if (existsSync(p)) return roots.some((root) => pathIsInsideCanonical(p, root)) ? p : null;
   }
   return null;
+}
+
+/**
+ * Fingerprint of every input the derived pay columns read besides the tracker:
+ * each linked report (size, mtime, ctime and whether it can be read) and the
+ * profile currency and FX rates. sync stores it; ensureFresh compares it, so a
+ * changed report or rate, or a report that could not be read at sync time,
+ * rebuilds the pay columns. One stat per distinct report link per query.
+ */
+function payInputsHash(reportCells, mdPath) {
+  const h = createHash('sha256');
+  const profile = readProfileTarget();
+  h.update(JSON.stringify([profile.currency, Object.entries(profile.fxRates).sort()]));
+  for (const cell of [...new Set(reportCells)].sort()) {
+    let state = '';
+    if (firstLinkTarget(cell)) {
+      const file = reportFileFor(cell, mdPath);
+      state = 'missing';
+      if (file) {
+        try {
+          const st = statSync(file);
+          let readable = 'r';
+          try { accessSync(file, fsConstants.R_OK); } catch { readable = 'x'; }
+          state = `${st.size}:${st.mtimeMs}:${st.ctimeMs}:${readable}`;
+        } catch { /* stays missing */ }
+      }
+    }
+    h.update(`\n${cell}\t${state}`);
+  }
+  return h.digest('hex');
 }
 
 // ── Canonical states (templates/states.yml is the source of truth) ──
@@ -853,6 +883,9 @@ function syncIndex(db, states, ctx) {
   // once and then sticks.
   const today = localToday();
 
+  // Taken before any report is read, so a report edited mid-sync reads as changed next time.
+  const payInputs = payInputsHash(apps.map((a) => a.report), ctx.mdPath);
+
   db.exec('BEGIN');
   db.exec('PRAGMA defer_foreign_keys = ON'); // full rebuild — FKs settle at commit
   try {
@@ -885,6 +918,7 @@ function syncIndex(db, states, ctx) {
     setMeta.run('md_sha256', mdHash(ctx));
     setMeta.run('ledger_sha256', ledger.hash);
     setMeta.run('schema_version', SCHEMA_VERSION);
+    setMeta.run('pay_inputs_sha256', payInputs);
     // The source layout, so export rebuilds this FILE rather than the default
     // skeleton: the header and separator it read, the lines around the table,
     // the lines inside it that no rebuilt table can hold, and the line ending.
@@ -956,8 +990,12 @@ function ensureFresh(db, states, ctx) {
   // about. A version mismatch forces the rebuild that fills them in.
   const version = db.prepare('SELECT value FROM meta WHERE key = ?').get('schema_version');
   const ledger = db.prepare('SELECT value FROM meta WHERE key = ?').get('ledger_sha256');
+  // The pay columns also depend on each linked report and the profile's FX
+  // rates, which the tracker hash does not see.
+  const payInputs = db.prepare('SELECT value FROM meta WHERE key = ?').get('pay_inputs_sha256');
   if (synced && synced.value === mdHash(ctx) && version?.value === SCHEMA_VERSION
-      && ledger?.value === readLedger(states, ctx).hash) return;
+      && ledger?.value === readLedger(states, ctx).hash
+      && payInputs?.value === payInputsHash(db.prepare('SELECT report FROM applications').all().map((r) => r.report), ctx.mdPath)) return;
   ctx.error(`(index stale — resyncing from ${ctx.mdPath})`);
   syncIndex(db, states, ctx);
 }

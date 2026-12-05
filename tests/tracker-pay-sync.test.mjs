@@ -3,7 +3,7 @@
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -130,4 +130,44 @@ test('sync honours the CAREER_OPS_PROFILE override', async () => {
     delete process.env.CAREER_OPS_PROFILE;
   }
   assert.equal((await run(workspace('override2', { reports: { '001-acme.md': body } }), 'sync')).code, 0);
+});
+
+const posted = (min, max) => summary(`"$${min / 1000}K-$${max / 1000}K"`, `comp_source: "jd_stated"\ncomp_min: ${min}\ncomp_max: ${max}\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n`);
+
+test('derived pay is rebuilt when a linked report or the profile rates change', async () => {
+  const ws = workspace('fresh', { reports: { '001-acme.md': posted(150000, 200000) }, profile: 'compensation:\n  currency: CAD\n  fx_rates:\n    USD: 1.25\n' });
+  assert.equal((await run(ws, 'sync')).code, 0);
+
+  let q = await rows(ws);
+  assert.doesNotMatch(q.err, /index stale/, 'nothing changed: the fast path serves the index');
+  assert.equal(q.rows[0].salary_min, 187500);
+
+  writeFileSync(join(ws.root, 'reports', '001-acme.md'), posted(160000, 210000));
+  q = await rows(ws);
+  assert.match(q.err, /index stale/);
+  assert.deepEqual([q.rows[0].comp_min, q.rows[0].comp_max], [160000, 210000]);
+
+  writeFileSync(join(ws.root, 'config', 'profile.yml'), 'compensation:\n  currency: CAD\n  fx_rates:\n    USD: 1.5\n');
+  q = await rows(ws);
+  assert.match(q.err, /index stale/);
+  assert.equal(q.rows[0].salary_min, 240000);
+
+  q = await rows(ws);
+  assert.doesNotMatch(q.err, /index stale/);
+});
+
+test('a report that could not be read is retried once it can be', async (t) => {
+  if (process.getuid?.() === 0) return t.skip('root reads any file');
+  const ws = workspace('unreadable', { reports: { '001-acme.md': posted(150000, 200000) } });
+  const file = join(ws.root, 'reports', '001-acme.md');
+  chmodSync(file, 0o000);
+  try {
+    assert.equal((await run(ws, 'sync')).code, 0);
+    assert.equal((await rows(ws)).rows[0].comp_min, null);
+  } finally {
+    chmodSync(file, 0o644);
+  }
+  const q = await rows(ws);
+  assert.match(q.err, /index stale/);
+  assert.equal(q.rows[0].comp_min, 150000);
 });
