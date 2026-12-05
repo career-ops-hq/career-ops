@@ -105,7 +105,9 @@ const BANDS = [
  * @returns {{ latestType: string|null, feedback: string[] }}
  */
 export function parseOutcomeJournal(text) {
-  const entries = String(text ?? '').split(/^## Entry: /m).slice(1);
+  // A journal saved with CRLF endings (a Windows editor) keeps its blockquote
+  // lines intact only after the endings are normalized: `.` stops at the CR.
+  const entries = String(text ?? '').replace(/\r\n?/g, '\n').split(/^## Entry: /m).slice(1);
   let latestType = null;
   const feedback = [];
   for (const entry of entries) {
