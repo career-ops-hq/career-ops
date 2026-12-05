@@ -69,8 +69,15 @@ function nextRunAnyDay(first, every, unit, interval, nowMs, timezone) {
 const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /** Day of the week (0 = Sunday) of an instant, on the job's local calendar. */
+const weekdayFormats = new Map();
+
 export function localWeekday(epochMs, timezone = "UTC") {
-  const name = new Intl.DateTimeFormat("en-US", { timeZone: timezone, weekday: "short" }).format(new Date(epochMs));
+  let format = weekdayFormats.get(timezone);
+  if (!format) {
+    format = new Intl.DateTimeFormat("en-US", { timeZone: timezone, weekday: "short" });
+    weekdayFormats.set(timezone, format);
+  }
+  const name = format.format(new Date(epochMs));
   return WEEKDAY_NAMES.indexOf(name);
 }
 
@@ -92,8 +99,23 @@ export function onAllowedWeekday(epochMs, timezone, weekdays) {
   return weekdays.includes(localWeekday(epochMs, timezone));
 }
 
-// A 15-minute cadence crosses a weekend in under 300 steps.
-const MAX_SKIPPED_RUNS = 1_000;
+const WEEK_MINUTES = 7 * 24 * 60;
+
+function gcd(a, b) {
+  while (b) [a, b] = [b, a % b];
+  return a;
+}
+
+// Runs repeat their weekday pattern after this many steps: 7 / gcd(n, 7) for
+// whole days, one week / gcd(interval, week) for fixed intervals. Searching
+// two cycles covers a weekday that a DST shift moves across midnight; past
+// that the cadence never reaches a selected day.
+function skipBound(every, unit) {
+  const amount = Math.round(Number(every));
+  if (unit === "days") return 2 * (7 / gcd(amount, 7));
+  const minutes = unit === "hours" ? amount * 60 : amount;
+  return 2 * (WEEK_MINUTES / gcd(minutes, WEEK_MINUTES));
+}
 
 /**
  * @param {string} startAt
@@ -109,8 +131,9 @@ export function nextScheduledRun(startAt, every, unit, nowMs = Date.now(), timez
   const interval = intervalMs(every, unit);
   if (!Number.isFinite(first) || !interval) return null;
   let next = nextRunAnyDay(first, every, unit, interval, nowMs, timezone);
+  const bound = skipBound(every, unit);
   for (let skipped = 0; next && !onAllowedWeekday(Date.parse(next), timezone, weekdays); skipped += 1) {
-    if (skipped >= MAX_SKIPPED_RUNS) return null;
+    if (skipped >= bound) return null;
     next = nextRunAnyDay(first, every, unit, interval, Date.parse(next), timezone);
   }
   return next;

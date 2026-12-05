@@ -84,3 +84,24 @@ test("a cadence that never lands on a selected weekday is unreachable", () => {
   assert.equal(cadenceReachesWeekdays(saturday, 1, "days", "UTC", [1], now), true);
   assert.equal(cadenceReachesWeekdays(saturday, 7, "days", "UTC", undefined, now), true);
 });
+
+test("a long cadence that reaches a selected day only after many skipped runs is still reachable", () => {
+  const monday = "2027-01-04T12:00:00.000Z";
+  const now = Date.parse(monday);
+  assert.equal(cadenceReachesWeekdays(monday, 5039, "minutes", "UTC", [2], now), true);
+  const next = nextScheduledRun(monday, 5039, "minutes", now, "UTC", [2]);
+  assert.equal(localWeekday(Date.parse(next), "UTC"), 2);
+  assert.equal((Date.parse(next) - Date.parse(monday)) / (5039 * 60_000), 2881);
+
+  const start = "2026-12-07T00:00:00.000Z";
+  assert.equal(nextScheduledRun(start, 5041, "minutes", Date.parse(start), "UTC", [2]), "2040-09-25T00:00:00.000Z");
+});
+
+test("a fixed cadence that only ever lands on skipped days is unreachable", () => {
+  const saturday = "2026-12-05T09:00:00.000Z";
+  const now = Date.parse("2026-12-05T10:00:00Z");
+  assert.equal(cadenceReachesWeekdays(saturday, 168, "hours", "UTC", [1], now), false);
+  assert.equal(cadenceReachesWeekdays(saturday, 10_080, "minutes", "UTC", [1], now), false);
+  assert.equal(nextScheduledRun(saturday, 168, "hours", now, "UTC", [1]), null);
+  assert.equal(cadenceReachesWeekdays(saturday, 84, "hours", "UTC", [2], now), true);
+});
