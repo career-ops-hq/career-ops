@@ -2,6 +2,8 @@
 
 Thanks for your interest in contributing! Career-Ops is built with Claude Code, and you can use it for development too.
 
+Codex contributors should trust their checkout to load the project instruction budget in `.codex/config.toml`. The budget covers the root and directory-specific `AGENTS.md` files together.
+
 ## Why contribute here
 
 career-ops is a great place to make your **first open-source contribution** — and a great line on your résumé.
