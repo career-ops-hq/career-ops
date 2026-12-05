@@ -2567,6 +2567,10 @@ search_queries:
 #   provider: larajobs
 #   enabled: true
 #
+# - name: Level                           # AI-work roles, level 1-4 marker (public XML feed, last 7 days)
+#   provider: level                       # whole 7-day feed in one streamed request; see providers/level.mjs
+#   enabled: true
+#
 # - name: GermanTechJobs                  # German IT jobs, salary on every posting (public RSS feed)
 #   provider: germantechjobs              # whole board in one request; rows carry no location
 #   enabled: true
