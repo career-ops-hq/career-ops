@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -48,8 +48,8 @@ test('openai-tailor rejects --url with embedded userinfo credentials before send
 
 test('openai-tailor sends redirect:error, redacts report text under privacy mode, and tolerates non-string profile.name', () => {
   const root = setupWorkspace(
-    'name: 12345\ncandidate:\n  full_name: Jane Doe\n  email: jane@example.com\nprivacy:\n  redact_contact_info: true\n',
-    '# Evaluation for jane@example.com (Jane Doe)\n',
+    'name: 12345\ncandidate:\n  full_name: Jane Doe\n  email: jane.tailor@acme-test.example\nprivacy:\n  redact_contact_info: true\n',
+    '# Evaluation for jane.tailor@acme-test.example (Jane Doe)\n',
   );
   try {
     const captureFile = join(root, 'captured-init.json');
@@ -78,7 +78,7 @@ test('openai-tailor sends redirect:error, redacts report text under privacy mode
     assert.equal(res.status, 0, res.stdout + res.stderr);
     const captured = JSON.parse(readFileSync(captureFile, 'utf8'));
     assert.equal(captured.redirect, 'error', 'fetch must enforce redirect:error');
-    assert.equal(captured.body.includes('jane@example.com'), false, 'report PII must be redacted before sending');
+    assert.equal(captured.body.includes('jane.tailor@acme-test.example'), false, 'report PII must be redacted before sending');
     assert.equal(existsSync(join(root, 'output', 'cv-12345-report.html')), true);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -121,6 +121,59 @@ test('openai-tailor refuses to overwrite a symlinked HTML output path', (t) => {
     assert.equal(res.status, 1);
     assert.match(res.stderr, /Could not save HTML: Refusing to overwrite symlinked HTML output/);
     assert.equal(readFileSync(outsideTarget, 'utf8'), 'keep-me');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function runTailorWithHtml(root, reportPath) {
+  const preload = join(root, 'preload-write.mjs');
+  writeFileSync(preload, `
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      choices: [{ index: 0, message: { content: '<!DOCTYPE html><html><body>Tailored</body></html>' }, finish_reason: 'stop' }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  `);
+  return spawnSync(
+    process.execPath,
+    [
+      '--import', pathToFileURL(preload).href,
+      join(ROOT, 'openai-tailor.mjs'),
+      '--url', 'http://127.0.0.1:1234/v1',
+      '--jd', join(root, 'jd.txt'),
+      '--report', reportPath,
+    ],
+    { cwd: root, encoding: 'utf8', env: cleanEnv(root), timeout: 20_000 },
+  );
+}
+
+test('openai-tailor keeps the private mode of an HTML output it replaces', (t) => {
+  if (process.platform === 'win32') return t.skip('POSIX file modes');
+  const root = setupWorkspace('name: Jane Doe\n');
+  try {
+    const out = join(root, 'output', 'cv-jane-doe-report.html');
+    writeFileSync(out, 'old private cv');
+    chmodSync(out, 0o600);
+    const res = runTailorWithHtml(root, join(root, 'report.md'));
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(readFileSync(out, 'utf8'), /Tailored/);
+    assert.equal(statSync(out).mode & 0o777, 0o600);
+    assert.deepEqual(readdirSync(join(root, 'output')).filter((f) => f.startsWith('.tmp-')), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('openai-tailor saves HTML for a report name near the filename limit', () => {
+  const root = setupWorkspace('name: Jane Doe\n');
+  try {
+    const reportName = `${'a'.repeat(210)}.md`;
+    const reportPath = join(root, reportName);
+    writeFileSync(reportPath, '# Evaluation: Acme\n');
+    const res = runTailorWithHtml(root, reportPath);
+    assert.equal(res.status, 0, res.stderr);
+    const expected = `cv-jane-doe-${'a'.repeat(210)}.html`;
+    assert.ok(existsSync(join(root, 'output', expected)), 'final filename unchanged');
+    assert.deepEqual(readdirSync(join(root, 'output')).filter((f) => f.startsWith('.tmp-')), []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

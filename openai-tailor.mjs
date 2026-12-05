@@ -17,9 +17,10 @@
  */
 
 import { randomUUID } from 'crypto';
-import { readFileSync, existsSync, writeFileSync, mkdirSync, lstatSync, renameSync, rmSync } from 'fs';
+import { readFileSync, existsSync, writeFileSync, mkdirSync, lstatSync, rmSync, chmodSync } from 'fs';
 import { join, dirname, basename } from 'path';
 import { fileURLToPath } from 'url';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { validateLockedSections, sectionKey } from './generate-pdf.mjs';
@@ -467,10 +468,17 @@ try {
   if (lstatSync(htmlPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
     throw new Error(`Refusing to overwrite symlinked HTML output: ${htmlPath}`);
   }
-  const tmpHtmlPath = `${htmlPath}.tmp-${process.pid}-${randomUUID()}`;
+  // A short temporary name in the same directory (so the rename stays on one
+  // filesystem): suffixing the final name could pass the 255-byte limit that
+  // the final name itself fits under.
+  const tmpHtmlPath = join(PATHS.output, `.tmp-${randomUUID()}.html`);
   try {
     writeFileSync(tmpHtmlPath, tailoredHtml, { encoding: 'utf-8', flag: 'wx' });
-    renameSync(tmpHtmlPath, htmlPath);
+    // Replacing a file must not widen who can read it: a private (0600) CV
+    // keeps its mode. A new file keeps the default permissions it always had.
+    const existing = lstatSync(htmlPath, { throwIfNoEntry: false });
+    if (existing?.isFile()) chmodSync(tmpHtmlPath, existing.mode & 0o777);
+    renameSyncWithRetry(tmpHtmlPath, htmlPath);
   } finally {
     rmSync(tmpHtmlPath, { force: true });
   }
