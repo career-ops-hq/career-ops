@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { auditAts } from '../verify-ats.mjs';
+import { auditAts, extractHeadings } from '../verify-ats.mjs';
 
 const baseHtml = (css, body = '') =>
   `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>${css}</style></head><body>` +
@@ -48,8 +48,43 @@ test('HTML comments cannot masquerade as layout tables, inline hidden text, or U
   assert.equal(result.issues.some((i) => i.id === 'charset'), true);
 });
 
-test('comment and unclosed section-title scanning remains linear on adversarial repeated HTML', () => {
+test('unterminated comment scanning remains linear on adversarial repeated HTML', () => {
   const t0 = performance.now();
-  auditAts('<html><body>' + '<!-- '.repeat(20000) + '<div class="section-title">'.repeat(20000) + '</body></html>');
+  auditAts('<html><body>' + '<!-- '.repeat(20000) + '</body></html>');
   assert.ok(performance.now() - t0 < 1000);
+});
+
+test('unclosed section-title scanning remains linear on adversarial repeated HTML', () => {
+  const t0 = performance.now();
+  auditAts('<html><body>' + '<div class="section-title">'.repeat(20000) + '</body></html>');
+  assert.ok(performance.now() - t0 < 1000);
+});
+
+test('balanced nested section-title scanning remains linear (no per-level subtree rescans)', () => {
+  const N = 20000;
+  const t0 = performance.now();
+  const headings = extractHeadings('<div class="section-title">'.repeat(N) + 'Skills' + '</div>'.repeat(N));
+  assert.ok(performance.now() - t0 < 1000);
+  assert.ok(headings.includes('skills'));
+});
+
+test('a "<!--" inside a <style> string is CSS, not a comment: later multi-column rules still count', () => {
+  const html = baseHtml('.a::before{content:"<!--"}').replace('</style>', '</style><style>.cv{column-count:2}</style>');
+  assert.equal(auditAts(html).issues.some((i) => i.id === 'multi-column'), true);
+});
+
+test('</script-x> and </style-x> are not closing tags', () => {
+  const html = baseHtml('body{font-family:Arial;}', '<script>const s="</script-x><table></table>";</script>');
+  assert.equal(auditAts(html).issues.some((i) => i.id === 'layout-tables'), false);
+});
+
+test('an implicitly closed paragraph heading is still a heading', () => {
+  const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"></head><body><p>jane@example.com +1 415 555 0100 ${'word '.repeat(70)}</p>` +
+    '<p class="section-title">Experience<p>Details</p><p class="section-title">Education<p>Details</p><p class="section-title">Skills<p>Details</p></body></html>';
+  assert.equal(auditAts(html).issues.some((i) => i.id === 'section-headings'), false);
+});
+
+test('an unfinished comment in one stylesheet does not consume the next one', () => {
+  const html = baseHtml('/*').replace('</style>', '</style><style>.cv{column-count:2}</style>');
+  assert.equal(auditAts(html).issues.some((i) => i.id === 'multi-column'), true);
 });
