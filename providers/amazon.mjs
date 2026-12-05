@@ -144,23 +144,31 @@ export default {
       if (postings.length === 0) { ended = true; break; }
 
       let fresh = 0;
+      let usable = 0;
       for (const j of postings) {
         if (!j || typeof j !== 'object') continue;
         const path = typeof j.job_path === 'string' ? j.job_path.trim() : '';
         if (!path) continue;
+        // A title is required and must be a non-empty string; skip the row before
+        // its URL enters `seen`, so a later valid duplicate is not shadowed.
+        const title = typeof j.title === 'string' ? j.title.trim() : '';
+        if (!title) continue;
+        usable++;
         const url2 = /^https?:\/\//i.test(path) ? path : ORIGIN + (path.startsWith('/') ? path : '/' + path);
         if (seen.has(url2)) continue;
         seen.add(url2);
         fresh++;
         jobs.push({
-          title: typeof j.title === 'string' ? j.title.trim() : '',
+          title,
           url: url2,
           company: (typeof j.company_name === 'string' && j.company_name.trim()) ? j.company_name.trim() : (typeof entry.name === 'string' ? entry.name.trim() : ''),
           location: formatLocation(j),
           postedAt: toEpochMs(j),
         });
       }
-      if (fresh === 0) { ended = true; break; } // API ignored offset / looped
+      // API ignored offset / looped: every usable row on this page was already seen.
+      // A full page of skipped rows is not a loop; later pages may hold valid ones.
+      if (usable > 0 && fresh === 0) { ended = true; break; }
       if (postings.length < PAGE_SIZE) { ended = true; break; } // last page
     }
     if (!(probe > 0) && !ended) {

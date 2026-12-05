@@ -127,7 +127,7 @@ export function extractDescription(detail) {
  */
 export function normalizeJob(job) {
   const str = (v) => (typeof v === 'string' ? v.trim() : '');
-  const rawId = job && job.id && job.id.id;
+  const rawId = job?.id?.id; // not `job.id && job.id.id`: a numeric job.id of 0 would stand in for the nested id
   const id = typeof rawId === 'string' ? rawId.trim()
     : (typeof rawId === 'number' && Number.isSafeInteger(rawId) ? String(rawId) : '');
   const title = str(job?.vacaturefunctie?.naam);

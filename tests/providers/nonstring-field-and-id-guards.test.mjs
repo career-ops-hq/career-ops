@@ -60,10 +60,37 @@ try {
       ],
     }),
   });
-  if (amazonJobs.length === 2 && amazonJobs[0].title === '' && amazonJobs[0].company === 'Amazon' && amazonJobs[1].company === 'AWS') {
-    pass('amazon.fetch survives non-string title/company_name objects without throwing');
+  // The object-title row is skipped (title is required); the valid neighbour stays.
+  if (amazonJobs.length === 1 && amazonJobs[0].title === 'Real SDE' && amazonJobs[0].company === 'AWS') {
+    pass('amazon.fetch skips a non-string title row and keeps valid neighbours without throwing');
   } else {
     fail(`amazon.fetch unexpected: ${JSON.stringify(amazonJobs)}`);
+  }
+
+  // A full page of skipped rows must not end pagination; a later page still has a valid posting.
+  const skippedPage = Array.from({ length: 100 }, (_, i) => (i % 2 ? null : { title: poisonObj, job_path: `/en/jobs/${i}/x` }));
+  const fromOffsets = [];
+  const amazonPaged = await amazon.fetch({ name: 'Amazon' }, {
+    fetchJson: async (url) => {
+      const off = Number(new URL(url).searchParams.get('offset') || 0);
+      fromOffsets.push(off);
+      return { jobs: off === 0 ? skippedPage : [{ title: 'Late SDE', job_path: '/en/jobs/99/late' }] };
+    },
+  });
+  if (amazonPaged.length === 1 && amazonPaged[0].title === 'Late SDE' && fromOffsets.length === 2) {
+    pass('amazon.fetch keeps paging past a full page of skipped rows');
+  } else {
+    fail(`amazon.fetch paging unexpected: offsets ${JSON.stringify(fromOffsets)} jobs ${JSON.stringify(amazonPaged)}`);
+  }
+  // A repeated page of usable rows still ends the walk.
+  let loops = 0;
+  const amazonLoop = await amazon.fetch({ name: 'Amazon' }, {
+    fetchJson: async () => { loops++; return { jobs: Array.from({ length: 100 }, (_, i) => ({ title: `T${i}`, job_path: `/en/jobs/${i}/t` })) }; },
+  });
+  if (amazonLoop.length === 100 && loops === 2) {
+    pass('amazon.fetch still stops when the API repeats a page of usable rows');
+  } else {
+    fail(`amazon.fetch loop guard unexpected: ${loops} calls, ${amazonLoop.length} jobs`);
   }
 
   // 4. adp-workforcenow: non-string address subfields do not crash extractLocation
@@ -88,6 +115,10 @@ try {
     vacatureBedrijfsnaam: poisonObj,
     tewerkstellingsLocatieRegioOfAdres: poisonObj,
   });
+  // A numeric job.id of 0 with no nested id is malformed; a nested id of 0 is not.
+  if (vdabNorm({ id: 0, vacaturefunctie: { naam: 'Engineer' } }) !== null || vdabNorm({ id: { id: 0 }, vacaturefunctie: { naam: 'Engineer' } })?.id !== '0') {
+    fail('vdab.normalizeJob should skip { id: 0 } without a nested id and accept { id: { id: 0 } }');
+  }
   if (vdabOk && vdabOk.company === '' && vdabOk.location === '' && vdabNorm({ id: { id: poisonObj }, vacaturefunctie: { naam: 'X' } }) === null) {
     pass('vdab.normalizeJob rejects object ids and avoids [object Object] company/location coercion');
   } else {
