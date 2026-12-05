@@ -432,7 +432,19 @@ TECH_CANONICAL.set('cicd', 'CI/CD').set('ci cd', 'CI/CD');
 // pattern so prose ("ready to go", "go-to-market", "GO") never false-fires;
 // GO_MENTION_RE below handles exact-case "Go" safely in a separate pass.
 const TECH_MENTION_RE = /(?<!\w)(JavaScript|TypeScript|Python|Ruby|Java|Golang|Rust|Node\.?js|React Native|ReactJS|React\.js|React|Angular|Vue\.?js|Next\.?js|NextJS|Django|Flask|FastAPI|Rails|PHP|Laravel|Symfony|Kotlin|Swift|C\+\+|C#|C Sharp|\.NET|dotnet|MongoDB|Mongo|MySQL|PostgreSQL|Postgres|Elasticsearch|Redis|Snowflake|BigQuery|Databricks|Airflow|dbt|gRPC|GraphQL|REST|AWS|GCP|Azure|Docker|Kubernetes|k8s|Terraform|CI\/CD|CICD|PyTorch|TensorFlow|Supabase|Inngest)(?!\w)/gi;
-const GO_MENTION_RE = /(?<!\w)Go(?![\w-])(?!\s+(?:to|live|ahead|beyond|deeper|back|forward|through|on-?site)\b)/g;
+// "Go-based" is the language; "Go-to-market" and friends are prose compounds.
+const GO_COMPOUND_PROSE = String.raw`(?!-(?:to-|getter|between|live|ahead|around|kart)\b)`;
+const GO_MENTION_RE = new RegExp(String.raw`(?<!\w)Go(?!\w)${GO_COMPOUND_PROSE}(?!\s+(?:to|live|ahead|beyond|deeper|back|forward|through|on-?site)\b)`, 'g');
+// "using Go to build ..." names the language even though "Go to" alone is
+// imperative prose ("Go to production ownership"): a language-use word before
+// Go lets the "to" through.
+const GO_USE_RE = new RegExp(String.raw`(?<=\b(?:using|in|with|of|writing|write|knowing|know|proficient\s+in|experience\s+(?:in|with))\s+)Go(?!\w)${GO_COMPOUND_PROSE}(?!\s+(?:live|ahead|beyond|deeper|back|forward|through|on-?site)\b)`, 'g');
+// Words that are also ordinary English. They count as a technology only in the
+// spelling the technology uses (REST, Swift) and not before a prose noun that
+// makes them an adjective ("Swift turnaround"); "the rest of the week" and
+// "swift turnaround" must never read as a stack requirement.
+const AMBIGUOUS_TECH = new Map([['rest', 'REST'], ['swift', 'Swift']]);
+const SWIFT_PROSE_NEXT = /^\s+(?:turnaround|response|reply|delivery|action|decision|resolution|execution|onboarding|hiring|feedback|progress|growth|learner|learners|mover|movers|pace|paced|moving)\b/i;
 
 /**
  * Canonical tech names mentioned in a gap description.
@@ -443,10 +455,20 @@ export function extractTechMentions(description) {
   const text = String(description ?? '');
   const hits = [];
   for (const m of text.matchAll(TECH_MENTION_RE)) {
+    const exact = AMBIGUOUS_TECH.get(m[0].toLowerCase());
+    if (exact) {
+      if (m[0] !== exact) continue;
+      if (exact === 'Swift' && SWIFT_PROSE_NEXT.test(text.slice(m.index + m[0].length))) continue;
+    }
     hits.push({ index: m.index, tech: TECH_CANONICAL.get(m[0].toLowerCase()) || m[0] });
   }
-  for (const m of text.matchAll(GO_MENTION_RE)) {
-    hits.push({ index: m.index, tech: 'Go' });
+  const goAt = new Set();
+  for (const re of [GO_MENTION_RE, GO_USE_RE]) {
+    for (const m of text.matchAll(re)) {
+      if (goAt.has(m.index)) continue;
+      goAt.add(m.index);
+      hits.push({ index: m.index, tech: 'Go' });
+    }
   }
   if (hits.length === 0) return [];
   return hits.sort((a, b) => a.index - b.index).map(h => h.tech);
