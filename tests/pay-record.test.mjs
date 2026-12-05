@@ -61,3 +61,12 @@ test('floor check: posted pay is judged on pay_max, other pay on pay_mid; unknow
 test('provider pay is read from an ATS salary object', () => {
   assert.equal(providerPay({ min: '95000', max: '125000', currency: 'USD' }).pay_mid, 110000);
 });
+
+test('an unknown posting currency is not recorded as USD', () => {
+  const r = payRecord(fields({ comp_currency: null, comp_min: 100000, comp_max: 140000 }), { text: '100000-140000' });
+  assert.deepEqual([r.pay_min, r.pay_max], [100000, 140000]);
+  assert.equal(r.pay_currency, '');
+  assert.deepEqual([r.pay_usd_min, r.pay_usd_max, r.pay_usd_mid], [null, null, null]);
+  assert.equal(r.pay_fx_source, '');
+  assert.equal(clearsFloor(r, 120000), null);
+});
