@@ -156,9 +156,8 @@ let saveReport = true;
 // URL at all, each without a word. A flag with an empty or missing value was
 // skipped the same way; it now stops the run before the server is contacted.
 const VALUE_FLAGS = ['--file', '--model', '--url', '--posting-url'];
-// Every occurrence is checked, not only the one flagValue() reads: it returns
-// the first, so in `--model=a --model` the second flag's missing value would
-// otherwise pass unnoticed.
+// Every occurrence is checked before any is used, so in `--model=a --model` the
+// second flag's missing value stops the run rather than going unnoticed.
 args.forEach((arg, i) => {
   const flag = VALUE_FLAGS.find((name) => hasFlag([arg], name));
   if (!flag) return;
@@ -168,17 +167,26 @@ args.forEach((arg, i) => {
     process.exit(1);
   }
 });
-if (hasFlag(args, '--model')) modelName = flagValue(args, '--model');
-if (hasFlag(args, '--url')) baseUrl = flagValue(args, '--url').replace(/\/$/, '');
-if (hasFlag(args, '--posting-url')) postingUrl = flagValue(args, '--posting-url');
 if (args.includes('--no-save')) saveReport = false;
 
-// The JD: the --file contents and the words that are not flag values. The word
-// after a value flag in the space form is that flag's value, not JD text.
+// One pass in argument order, as the loop this replaces made: each occurrence
+// is read for its own value, so a later `--model` overrides an earlier one and
+// `--file a.txt --file b.txt` reads b.txt. The JD is the --file contents and the
+// words that are not a flag's value; the word after a value flag in the space
+// form is that flag's value, not JD text.
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
-  if (arg === '--file' || arg.startsWith('--file=')) {
-    const filePath = flagValue(args, '--file');
+  const flag = VALUE_FLAGS.find((name) => hasFlag([arg], name));
+  if (!flag) {
+    if (!arg.startsWith('--')) jdText += (jdText ? '\n' : '') + arg;
+    continue;
+  }
+  const value = arg === flag ? args[++i] : flagValue([arg], flag);
+  if (flag === '--model') modelName = value;
+  else if (flag === '--url') baseUrl = value.replace(/\/$/, '');
+  else if (flag === '--posting-url') postingUrl = value;
+  else {
+    const filePath = value;
     if (!existsSync(filePath)) {
       console.error(`❌  File not found: ${filePath}`);
       process.exit(1);
@@ -191,8 +199,6 @@ for (let i = 0; i < args.length; i++) {
       process.exit(1);
     }
   }
-  if (VALUE_FLAGS.includes(arg)) i++;
-  else if (!arg.startsWith('--')) jdText += (jdText ? '\n' : '') + arg;
 }
 
 if (!jdText) {

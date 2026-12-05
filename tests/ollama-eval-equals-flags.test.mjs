@@ -75,6 +75,22 @@ test('--file=<path> reads the JD from that file', async () => {
   }
 });
 
+test('a repeated flag keeps its last value, as the loop before these helpers did', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ollama-eval-jd-'));
+  try {
+    const first = join(dir, 'first.txt');
+    const second = join(dir, 'second.txt');
+    writeFileSync(first, 'First posting: Platform Engineer at Contoso.');
+    writeFileSync(second, 'Second posting: Staff Data Engineer at Northwind.');
+    const r = await runAgainstMock((url) => [`--url=${url}`, '--model=first-model', '--model', 'second-model', '--file', first, '--file', second, '--no-save']);
+    assert.equal(r.model, 'second-model', r.stderr.slice(-400));
+    assert.match(r.prompt, /Second posting: Staff Data Engineer at Northwind/, r.stderr.slice(-400));
+    assert.doesNotMatch(r.prompt, /First posting/, 'the first --file was read in place of the second');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('control: the space spelling still reaches the request', async () => {
   const r = await runAgainstMock((url) => ['--url', url, '--model', 'fixture-model', '--no-save', 'Senior Platform Engineer at Acme.']);
   assert.equal(r.model, 'fixture-model', r.stderr.slice(-400));
