@@ -107,10 +107,11 @@ export function isAllowedHost(u) {
 
 /** @param {import('./_types.js').PortalEntry} entry */
 export function resolveConfig(entry) {
-  const raw = entry.api || entry.careers_url || '';
+  const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
+  if (!raw) return null;
   let u;
   try {
-    u = new URL(raw);
+    u = new URL(raw.trim());
   } catch {
     return null;
   }
@@ -225,7 +226,31 @@ export function parseTiles(htmlText, jobBase) {
     // swallow the "City" label text too.
     const cityM = block.match(/id="[^"]*-section-city-value">([\s\S]*?)<\/div>/);
     const city = cityM ? clean(cityM[1]) : cityFromSlug(path, title);
-    const url = /^https?:\/\//i.test(path) ? path : jobBase + (path.startsWith('/') ? path : '/' + path);
+    const trimmedPath = path.trim();
+    if (!trimmedPath) continue;
+    if (trimmedPath.startsWith('//')) {
+      try {
+        const resolved = new URL(trimmedPath, jobBase);
+        if (resolved.origin !== new URL(jobBase).origin) continue;
+      } catch {
+        continue;
+      }
+    }
+    let url;
+    if (/^https?:\/\//i.test(trimmedPath)) {
+      url = trimmedPath;
+    } else {
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(trimmedPath, jobBase);
+      } catch {
+        continue;
+      }
+      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') continue;
+      url = parsedUrl.origin === new URL(jobBase).origin
+        ? jobBase + (trimmedPath.startsWith('/') ? trimmedPath : '/' + trimmedPath)
+        : parsedUrl.href;
+    }
     out.push({ id, title, url, location: city });
   }
   return out;
@@ -325,10 +350,14 @@ export function parseCsbJobs(json, cfg, locale) {
     // ("Mergers-&amp;-Acquisitions"). Decode entities, then drop the URL-
     // structural chars (& ? #) a raw entity would otherwise inject into the
     // path, leaving any existing %XX escapes untouched.
-    const slug = decodeEntities(String(r.unifiedUrlTitle || r.urlTitle || 'job'))
-      .replace(/[?#&]+/g, '-')
-      .replace(/-{2,}/g, '-');
-    const url = `${cfg.base || cfg.origin}/job/${slug}/${id}-${locale}`;
+    const slug = (decodeEntities(String(r.unifiedUrlTitle || r.urlTitle || 'job')).trim() || 'job')
+      .replace(/[?#&\s/\\]+/g, '-')
+      .replace(/-{2,}/g, '-')
+      .replace(/^-|-$/g, '') || 'job';
+    // "." and ".." (also as %2e) are path dot-segments: /job/../1-en_US resolves to
+    // /1-en_US and drops the posting route. Same cosmetic fallback as a blank slug.
+    const safeSlug = /^(?:\.|%2e){1,2}$/i.test(slug) ? 'job' : slug;
+    const url = `${cfg.base || cfg.origin}/job/${safeSlug}/${id}-${locale}`;
     out.push({
       id,
       title,
@@ -438,7 +467,7 @@ async function fetchCsb(entry, cfg, ctx, { probe = false, quiet = false } = {}) 
           succeededOnce = true;
           const json = result.value;
           if (total === null) {
-            total = typeof json?.totalJobs === 'number' ? json.totalJobs : null;
+            total = Number.isFinite(json?.totalJobs) && json.totalJobs >= 0 ? json.totalJobs : null;
             if (total !== null) lastPage = lastPageFor(total);
           }
           // Page-fullness checks below use the raw response count, not rows.length:
@@ -473,9 +502,17 @@ async function fetchCsb(entry, cfg, ctx, { probe = false, quiet = false } = {}) 
     }
     // A cap, not a failure or the natural end, stopped this locale: say so instead
     // of returning a silent subset.
+    // A cap seen in an early sweep no longer applies once a later sweep has read
+    // every posting the board reported.
+    if (capHit && total !== null && localeIds.size >= total) capHit = false;
     if (capHit) truncated.push(total !== null ? `${locale} ${localeIds.size} of ${total} jobs` : `${locale} ${localeIds.size} jobs, total unknown`);
   }
-  if (truncated.length && !quiet) warnTruncated(entry, truncated.join('; '), 'csb', maxPages, maxJobs);
+  if (truncated.length && !quiet) {
+    warnTruncated(entry, truncated.join('; '), 'csb', maxPages, maxJobs);
+    if (!probe && !boardTruncation(jobs)) {
+      markTruncated(jobs, jobs.length >= maxJobs ? 'job-cap' : 'page-cap', { fetched: jobs.length });
+    }
+  }
   if (!probe && !succeededOnce && firstErr) throw firstErr;
   if (!quiet && firstErr && succeededOnce && (!probe || jobs.length > 0)) {
     markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
@@ -496,7 +533,7 @@ function warnTruncated(entry, what, kind, maxPages, maxJobs) {
 async function fetchRmk(entry, cfg, ctx) {
   // A bounded probe (ctx.maxPages, e.g. verify-portals) never raises the cap, so
   // it stops at ctx.maxPages without warning.
-  const probeLimit = posInt(ctx.maxPages);
+  const probeLimit = posInt(ctx?.maxPages);
   const { maxPages: cappedPages, maxJobs } = resolveLimits(
     probeLimit ? { ...entry, max_pages: undefined, max_jobs: undefined } : entry, 'rmk');
   const maxPages = probeLimit ? Math.min(cappedPages, probeLimit) : cappedPages;
@@ -541,13 +578,20 @@ async function fetchRmk(entry, cfg, ctx) {
     startrow += rawTiles;
     if (jobs.length >= maxJobs || page === maxPages - 1) {
       // A short final page means the board ended on its own, not at the cap.
-      capped = !probeLimit && (jobs.length >= maxJobs || rawTiles >= pageSize);
+      // Slicing that drops jobs, or a full page, means more may exist. A short page
+      // after the first wins over the ceiling: the board ended on its own, even
+      // when its last job is exactly the max_jobs-th.
+      capped = !probeLimit && (jobs.length > maxJobs || rawTiles >= pageSize);
       break;
     }
   }
-  if (capped) warnTruncated(entry, `stopped at ${Math.min(jobs.length, maxJobs)} jobs, more were still being returned`, 'rmk', maxPages, maxJobs);
+  const cappedResult = jobs.slice(0, maxJobs);
+  if (capped) {
+    warnTruncated(entry, `stopped at ${cappedResult.length} jobs, more were still being returned`, 'rmk', maxPages, maxJobs);
+    markTruncated(cappedResult, jobs.length >= maxJobs ? 'job-cap' : 'page-cap', { fetched: cappedResult.length });
+  }
   // The cap is checked between pages, so the last page can overshoot it.
-  return jobs.slice(0, maxJobs);
+  return cappedResult;
 }
 
 /** @type {Provider} */
@@ -555,17 +599,27 @@ export default {
   id: 'successfactors',
 
   detect(entry) {
-    const url = entry.api || entry.careers_url || '';
+    const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
+    if (!raw) return null;
+    const url = raw.trim();
     // The classic career site (career<N>.successfactors.eu/career?company=) is a
     // different app that answers 404 here: successfactors-classic.mjs reads it.
     if (isClassicCareerUrl(url)) return null;
-    if (/successfactors\.(eu|com)|jobs2web\.com/i.test(url)) return { url };
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return null;
+    }
+    if (!isAllowedHost(parsed)) return null;
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    if (/^(?:[^.]+\.)*(?:successfactors\.(?:eu|com)|jobs2web\.com)$/.test(host)) return { url };
     return null;
   },
 
   async fetch(entry, ctx) {
     const cfg = resolveConfig(entry);
-    if (!cfg) throw new Error(`successfactors: cannot resolve a public https host for ${entry.name}`);
+    if (!cfg) throw new Error(`successfactors: cannot resolve a public https host for ${entry?.name}`);
 
     // Explicit opt-in goes straight to CSB. RMK tenants (the majority) run the
     // tile scraper; only when it comes back empty — the CSB empty-shell
