@@ -72,7 +72,7 @@ import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import {
-  COMP_FIELDS, normalizeCompFields, normalizeSalary, readMachineSummary, readProfileTarget,
+  COMP_FIELDS, compFromReport, isPosted, normalizeCompFields, normalizeSalary, readMachineSummary, readProfileTarget,
 } from './lib/comp-fields.mjs';
 import { payRecord, NO_PAY } from './lib/pay-record.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
@@ -350,8 +350,17 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
     try { md = readFileSync(path, 'utf-8'); } catch { md = null; }
   }
   const ms = md ? readMachineSummary(md) : null;
-  const fields = ms ? normalizeCompFields(ms) : null;
-  const text = typeof ms?.advertised_comp === 'string' ? ms.advertised_comp : '';
+  let fields = ms ? normalizeCompFields(ms) : null;
+  let text = typeof ms?.advertised_comp === 'string' ? ms.advertised_comp : '';
+  // The scorer writes advertised_comp but not always comp_source: read the
+  // posted figure with the report parser. Market figures never become pay.
+  if (md && !(fields && isPosted(fields.comp_source))) {
+    const found = compFromReport(md);
+    if (found.status === 'parsed' && found.fields) {
+      fields = found.fields;
+      text = text || found.evidence?.[0] || '';
+    }
+  }
   const target = profile ?? { currency: 'USD', fxRates: {} };
   const salary = normalizeSalary(fields, { currency: target.currency, fxRates: target.fxRates, text });
   const pay = (fields && payRecord(fields, { text, derivedOn: localToday() })) || NO_PAY;

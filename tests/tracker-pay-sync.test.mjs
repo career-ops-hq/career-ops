@@ -98,3 +98,19 @@ test('a report link that leaves the workspace is not read', () => {
   assert.equal(comp('[9](../../outside.md)'), null);
   assert.equal(comp('[2](../reports/002-link.md)'), null);
 });
+
+test('a report with only advertised_comp is read by the report parser', () => {
+  const ws = workspace('backfill', { reports: {
+    '001-adv.md': summary('"$150K-$200K"'),
+    '002-market.md': summary('null').replace('Nothing posted beyond the summary.', 'Glassdoor estimates $95K-$110K for the title.'),
+    '003-block-d.md': summary('null').replace('Nothing posted beyond the summary.', 'The JD lists a posted range of $130K-$160K.'),
+  } });
+  process.env.CAREER_OPS_ROOT = ws.root;
+  const pay = (f) => payOf(payForReport(`[1](../reports/${f})`, { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } }));
+  const adv = pay('001-adv.md');
+  assert.deepEqual([adv.comp_min, adv.comp_max, adv.comp_source, adv.salary_min, adv.pay_source, adv.pay_raw], [150000, 200000, 'jd_stated', 150000, 'posted range in the JD', '$150K-$200K']);
+  const market = pay('002-market.md');
+  assert.deepEqual([market.comp_min, market.salary_min, market.pay_source], [null, null, 'none']);
+  const blockD = pay('003-block-d.md');
+  assert.deepEqual([blockD.comp_min, blockD.comp_max, blockD.pay_source], [130000, 160000, 'posted range in the JD']);
+});
