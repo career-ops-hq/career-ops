@@ -301,7 +301,9 @@ Time</span>
 
   // fetch() — a fractional ctx.maxPages must be ignored (falls back to the
   // entry budget), so it never skips the truncation marker on a partial page.
-  const fracTruncFetched = await apna.fetch({ max_pages: 2 }, { ...truncCtx, maxPages: 2.5 });
+  // 1.5 is below the entry budget of 2, which distinguishes the Number.isInteger
+  // guard from the ordinary integer page cap.
+  const fracTruncFetched = await apna.fetch({ max_pages: 2 }, { ...truncCtx, maxPages: 1.5 });
   if (fracTruncFetched.length === 2 && fracTruncFetched.truncated?.reason === 'page-cap') {
     pass('fetch() ignores a fractional ctx.maxPages and still marks truncation');
   } else {
