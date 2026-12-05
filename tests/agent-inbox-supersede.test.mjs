@@ -159,3 +159,16 @@ console.log('7. concurrent superseding adds neither lose an item nor leave two p
   check('the unrelated request is untouched', /^- \[ \].*unrelated request$/m.test(md), md);
   check('no temp file is left behind', readdirSync(join(inbox, '..')).every((f) => !f.endsWith('.tmp')));
 }
+
+console.log('8. a CRLF queue stays CRLF: the CR follows the superseded result, and the new item is CRLF');
+{
+  const inbox = newInbox();
+  writeFileSync(inbox, '# Agent inbox\r\n\r\n- [ ] 2026-01-01 09:00 — digest: old\r\n- [ ] 2026-01-01 09:01 — unrelated request\r\n');
+  run(inbox, ['add', 'digest: new', '--supersede', 'digest:']);
+  const md = readFileSync(inbox, 'utf8');
+  const lines = md.split('\n');
+  check('the superseded line keeps its CR after the result', /→ result: superseded by a newer item\r$/.test(lines.find((l) => /digest: old/.test(l)) ?? ''), JSON.stringify(md));
+  check('no CR sits before the result text', !/\r → result:/.test(md), JSON.stringify(md));
+  check('the new item ends in CRLF', /digest: new\r\n$/.test(md), JSON.stringify(md));
+  check('no bare LF anywhere', !/[^\r]\n/.test(md), JSON.stringify(md));
+}
