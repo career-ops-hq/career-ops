@@ -181,6 +181,7 @@ language:
 | Searches for new offers | `scan` |
 | Wants to turn company names into scannable ATS boards in `portals.yml` | `discover` |
 | Processes pending URLs | `pipeline` |
+| Wants to check which pending or tracked postings have closed | `liveness`: dry run first; discards only `Evaluated` rows and reports later stages |
 | Wants a fast first-pass filter before full evaluation | `triage` |
 | Batch processes offers | `batch` |
 | Asks about rejection patterns or targeting, or wants interview answers matched to best-fit roles | `patterns` |
