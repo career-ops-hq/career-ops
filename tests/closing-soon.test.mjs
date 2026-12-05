@@ -64,6 +64,11 @@ test('markers without a readable date are unparsed, never guessed', () => {
     assert.deepEqual(r.dates, [], text);
     assert.equal(r.unparsed.length, 1, text);
   }
+  for (const text of ['apply by Oct 22, 26', 'closes April 12thousand', 'deadline Nov 4, 2026ish']) {
+    const result = extractClosingDates(text, TODAY);
+    assert.deepEqual(result.dates, [], text);
+    assert.equal(result.unparsed.length, 1, text);
+  }
   // A bare "closing" with no date-shaped text is ordinary prose.
   assert.deepEqual(extractClosingDates('closing the loop with recruiter', TODAY), { dates: [], unparsed: [] });
   assert.deepEqual(extractClosingDates('posted 2026-10-22, no marker', TODAY), { dates: [], unparsed: [] });
