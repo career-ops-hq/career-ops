@@ -117,13 +117,21 @@ function gcd(a, b) {
 
 // Runs repeat their weekday pattern after this many steps: 7 / gcd(n, 7) for
 // whole days, one week / gcd(interval, week) for fixed intervals. Searching
-// two cycles covers a weekday that a DST shift moves across midnight; past
-// that the cadence never reaches a selected day.
+// two cycles covers a weekday that a DST shift moves across midnight. A zone
+// with DST changes its offset twice a year, so a cadence can reach a selected
+// day only after months; outside UTC the search also spans two years of runs.
+const TWO_YEARS_MS = 2 * 366 * 86_400_000;
+
 function skipBound(every, unit) {
   const amount = Math.round(Number(every));
   if (unit === "days") return 2 * (7 / gcd(amount, 7));
   const minutes = unit === "hours" ? amount * 60 : amount;
   return 2 * (WEEK_MINUTES / gcd(minutes, WEEK_MINUTES));
+}
+
+function searchBound(every, unit, interval, timezone) {
+  const cycle = skipBound(every, unit);
+  return timezone === "UTC" ? cycle : Math.max(cycle, Math.ceil(TWO_YEARS_MS / interval));
 }
 
 /**
@@ -140,7 +148,7 @@ export function nextScheduledRun(startAt, every, unit, nowMs = Date.now(), timez
   const interval = intervalMs(every, unit);
   if (!Number.isFinite(first) || !interval) return null;
   let next = nextRunAnyDay(first, every, unit, interval, nowMs, timezone);
-  const bound = skipBound(every, unit);
+  const bound = searchBound(every, unit, interval, timezone);
   for (let skipped = 0; next && !onAllowedWeekday(Date.parse(next), timezone, weekdays); skipped += 1) {
     if (skipped >= bound) return null;
     next = nextRunAnyDay(first, every, unit, interval, Date.parse(next), timezone);

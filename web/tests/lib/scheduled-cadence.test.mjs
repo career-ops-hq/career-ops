@@ -113,3 +113,13 @@ test("an omitted cadence keeps the unit's minimum, so a minute job is never fast
   assert.equal(cleanEvery(20_000, "days", 1), 10_000);
   assert.throws(() => cleanEvery("soon", "hours", 1), /Invalid cadence/);
 });
+
+test("a zone's offset change can bring a weekly cadence onto a selected day months later", () => {
+  const start = "2026-10-26T04:30:00.000Z";
+  const now = Date.parse("2026-10-27T00:00:00Z");
+  const next = nextScheduledRun(start, 168, "hours", now, "America/New_York", [1]);
+  assert.equal(next, "2027-03-15T04:30:00.000Z");
+  assert.equal(localWeekday(Date.parse(next), "America/New_York"), 1);
+  assert.equal(cadenceReachesWeekdays(start, 168, "hours", "America/New_York", [1], now), true);
+  assert.equal(cadenceReachesWeekdays(start, 168, "hours", "UTC", [2], now), false);
+});
