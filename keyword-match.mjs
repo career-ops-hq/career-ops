@@ -32,7 +32,7 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot, resolveUserPath } from './path-resolver.mjs';
 
 export { resolveUserPath };
-import { extractSkills } from './skill-extract.mjs';
+import { CANONICAL, canonicalize, extractSkills } from './skill-extract.mjs';
 import { collapseMarkdownLinks } from './verify-cv-facts.mjs';
 import { headingText, normalizePandocLine, toPlainText } from './lib/cv-markdown.mjs';
 import { NEXT_REPORT_SECTION_RE } from './lib/jd-archive-section.mjs';
@@ -115,10 +115,28 @@ export function variantForms(term) {
   return [...forms];
 }
 
+// Build unambiguous reverse-alias equivalence groups from skill-extract's
+// CANONICAL table so AT-least equivalent surface spellings (e.g. ".NET"<->"dotnet",
+// "C#"<->"C Sharp", "scikit-learn"<->"sklearn", "Hugging Face"<->"HuggingFace")
+// match consistently without duplicating synonym tables or pulling everyday verbs.
+const AMBIGUOUS_LOWER_CANONICAL = new Set(['go', 'excel']);
+const CANONICAL_GROUPS = new Map();
+for (const [alias, canon] of Object.entries(CANONICAL)) {
+  const canonKey = normalizeText(canon);
+  if (AMBIGUOUS_LOWER_CANONICAL.has(canonKey)) continue;
+  let group = CANONICAL_GROUPS.get(canonKey);
+  if (!group) {
+    group = new Set([canonKey]);
+    CANONICAL_GROUPS.set(canonKey, group);
+  }
+  group.add(normalizeText(alias));
+}
+
 /**
  * All surface forms to search for a keyword: its own plural variants plus the
- * variants of every member of any synonym group one of those forms belongs to,
- * so `LLMs` reaches the group that `LLM` is in.
+ * variants of every member of any synonym group or canonical skill alias group
+ * one of those forms belongs to, so `LLMs` reaches `LLM` and `scikit-learn`
+ * reaches `sklearn`.
  *
  * @param {string} keyword - JD keyword.
  * @returns {string[]} Distinct surface forms.
@@ -132,6 +150,18 @@ export function expandTerms(keyword) {
     for (const member of group) {
       if (member === k) continue;
       for (const v of variantForms(member)) terms.add(v);
+    }
+  }
+  const canonKey = normalizeText(canonicalize(k));
+  if (canonKey === 'go') {
+    terms.add('golang');
+  } else {
+    const aliasGroup = CANONICAL_GROUPS.get(canonKey);
+    if (aliasGroup) {
+      for (const member of aliasGroup) {
+        if (member === k) continue;
+        for (const v of variantForms(member)) terms.add(v);
+      }
     }
   }
   return [...terms];
