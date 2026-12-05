@@ -300,7 +300,13 @@ function postingFacts(mod: PostingFactsModule): Map<string, unknown> {
  *  posting URL. A missing file or module leaves the rows unchanged. */
 export async function withPostingDates(applications: Application[]): Promise<Application[]> {
   const mod = await loadPostingFactsModule();
-  if (!mod || !fs.existsSync(path.join(careerOpsRoot(), "data", "scan-history.tsv"))) return applications;
+  if (!mod) return applications;
+  try {
+    fs.statSync(path.join(careerOpsRoot(), "data", "scan-history.tsv"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return applications;
+    throw error;
+  }
   const index = postingFacts(mod);
   return applications.map((app) => {
     const href = postingHref(app.url);
