@@ -39,7 +39,7 @@ import http from 'node:http';
 import { isIPv4 } from 'node:net';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { captureJd } from './capture-jd.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -48,7 +48,10 @@ import { AGENT_CLIS } from './lib/agent-cli.mjs';
 const VERSION = '1.0.0';
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
-const ALLOWED_ORIGIN = /^chrome-extension:\/\/[a-z0-9]+$/i;
+const ALLOWED_ORIGIN = /^(?:chrome|moz)-extension:\/\/[a-z0-9-]+$/i;
+const REQUEST_TIMEOUT_MS = 15_000;
+const HEADERS_TIMEOUT_MS = 10_000;
+const KEEP_ALIVE_TIMEOUT_MS = 5_000;
 
 function parseArgs(argv) {
   const flags = { port: 7788, host: '127.0.0.1', eval: true };
@@ -82,12 +85,24 @@ export function ensureToken(dataRoot) {
   return token;
 }
 
-/** Constant-time-ish comparison; the token is not a password, but no free tells. */
+/** Constant-time token comparison. */
 function tokenMatches(expected, given) {
-  const a = Buffer.from(String(expected));
-  const b = Buffer.from(String(given ?? ''));
-  if (a.length !== b.length) return false;
-  return a.length > 0 && Buffer.compare(a, b) === 0;
+  const a = Buffer.from(String(expected || ''), 'utf-8');
+  const b = Buffer.from(String(given ?? ''), 'utf-8');
+  return a.length > 0 && a.length === b.length && timingSafeEqual(a, b);
+}
+
+function hostFromHeader(rawHost) {
+  if (typeof rawHost !== 'string') return null;
+  const trimmed = rawHost.trim();
+  if (!trimmed || /[\s\\/@]/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(`http://${trimmed}`);
+    if (parsed.username || parsed.password) return null;
+    return parsed.hostname || null;
+  } catch {
+    return null;
+  }
 }
 
 function corsHeaders(req) {
@@ -110,18 +125,29 @@ function send(res, status, payload, extra = {}) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let settled = false;
     const chunks = [];
     req.on('data', (chunk) => {
+      if (settled) return;
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
+        settled = true;
         reject(Object.assign(new Error('body too large'), { status: 413 }));
         req.destroy();
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
-    req.on('error', reject);
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks).toString('utf-8'));
+    });
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 
@@ -208,6 +234,9 @@ async function handleCapture(req, res, ctx) {
   } catch (err) {
     return send(res, err.status || 400, { ok: false, error: err.status === 413 ? 'body too large' : 'invalid JSON' }, corsHeaders(req));
   }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return send(res, 400, { ok: false, error: 'request body must be a JSON object' }, corsHeaders(req));
+  }
 
   const result = await captureJd({
     url: body.url,
@@ -245,9 +274,28 @@ export function isLoopbackHost(host) {
   return isIPv4(h) && h.startsWith('127.');
 }
 
-export function createServer({ dataRoot, token, evalEnabled = true }) {
-  return http.createServer((req, res) => {
+export function createServer({
+  dataRoot,
+  token,
+  evalEnabled = true,
+  allowNetwork = process.env.CAREER_OPS_CAPTURE_ALLOW_NETWORK === '1',
+}) {
+  const server = http.createServer((req, res) => {
     const cors = corsHeaders(req);
+    const originHeader = req.headers.origin;
+    if (originHeader !== undefined) {
+      const originValue = Array.isArray(originHeader) ? originHeader[0] : originHeader;
+      if (!ALLOWED_ORIGIN.test(String(originValue))) {
+        return send(res, 403, { ok: false, error: 'disallowed origin' }, cors);
+      }
+    }
+    if (!allowNetwork) {
+      const host = hostFromHeader(req.headers.host);
+      if (!host || !isLoopbackHost(host)) {
+        return send(res, 403, { ok: false, error: 'disallowed Host header' }, cors);
+      }
+    }
+
     let url;
     try {
       url = new URL(req.url || '/', 'http://127.0.0.1');
@@ -264,12 +312,20 @@ export function createServer({ dataRoot, token, evalEnabled = true }) {
     }
     if (req.method === 'POST' && url.pathname === '/capture') {
       handleCapture(req, res, { dataRoot, token, evalEnabled }).catch((err) => {
-        send(res, 500, { ok: false, error: err?.message || 'internal error' }, cors);
+        if (!res.headersSent && !res.writableEnded) {
+          send(res, 500, { ok: false, error: err?.message || 'internal error' }, cors);
+        } else if (!res.writableEnded) {
+          res.end();
+        }
       });
       return undefined;
     }
     return send(res, 404, { ok: false, error: 'not found' }, cors);
   });
+  server.requestTimeout = REQUEST_TIMEOUT_MS;
+  server.headersTimeout = HEADERS_TIMEOUT_MS;
+  server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS;
+  return server;
 }
 
 function main(argv) {
@@ -295,7 +351,13 @@ into the extension's options page.`);
     return 0;
   }
 
-  if (process.env.CAREER_OPS_CAPTURE_ALLOW_NETWORK !== '1' && !isLoopbackHost(flags.host)) {
+  if (!Number.isInteger(flags.port) || flags.port < 0 || flags.port > 65535) {
+    console.error(`capture-server: invalid port ${JSON.stringify(flags.port)} (expected 0-65535).`);
+    return 2;
+  }
+
+  const allowNetwork = process.env.CAREER_OPS_CAPTURE_ALLOW_NETWORK === '1';
+  if (!allowNetwork && !isLoopbackHost(flags.host)) {
     console.error(`capture-server: refusing to bind ${flags.host}. A capture endpoint is a write primitive;`);
     console.error('bind 127.0.0.1, or set CAREER_OPS_CAPTURE_ALLOW_NETWORK=1 if you really mean it.');
     return 2;
@@ -305,7 +367,7 @@ into the extension's options page.`);
   const token = ensureToken(dataRoot);
   const evalEnabled = flags.eval && String(process.env.CAREER_OPS_CAPTURE_EVAL || '').toLowerCase() !== 'off';
 
-  const server = createServer({ dataRoot, token, evalEnabled });
+  const server = createServer({ dataRoot, token, evalEnabled, allowNetwork });
   server.listen(flags.port, flags.host, () => {
     console.log('');
     console.log('  career-ops capture server');
