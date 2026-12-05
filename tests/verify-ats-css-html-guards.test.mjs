@@ -145,3 +145,17 @@ test('long runs of unclosed "<" tags are scanned in linear time', () => {
     assert.ok(ms < 3000, `${JSON.stringify(unit)} took ${ms}ms`);
   }
 });
+
+test('document declarations are not visible text, a literal "<" still is', () => {
+  for (const decl of ['<!DOCTYPE html>', '<!doctype html>', '<?xml version="1.0"?>', '<![CDATA[ x ]]>']) {
+    assert.equal(extractVisibleText(`${decl}<p>Hi</p>`), 'Hi', decl);
+  }
+  assert.equal(extractVisibleText('<!DOCTYPE html><p>Experience < 10 years</p>'), 'Experience < 10 years');
+  assert.equal(extractVisibleText('<p>5 < 10 > 3</p>'), '5 < 10 > 3');
+});
+
+test('a doctype does not add to the visible-text length that earns the text-layer points', () => {
+  const body = `<p>${'x'.repeat(290)}</p>`;
+  const withDoctype = `<!DOCTYPE html>${body}`;
+  assert.equal(extractVisibleText(withDoctype).length, 290);
+});
