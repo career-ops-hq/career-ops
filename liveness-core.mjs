@@ -795,13 +795,20 @@ export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAU
 
 const PIPELINE_CHECKBOX = /^(\s*-\s*)\[([ xX])\](.*)$/;
 
+// Only the first Pending section, up to the next `##` heading: the rows the
+// Skip writer (applyInboxSkip) can close, and the ones scan.mjs,
+// sync-batch-input.mjs and the inbox read. A second Pending heading further
+// down is not checked, so the sweep never reports a row it cannot close.
 function pipelinePendingRows(text) {
   const lines = String(text ?? '').split(/\r?\n/);
   let inPending = false;
   const rows = [];
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i].trim();
-    if (/^##[ \t]/.test(t)) inPending = sectionKind(t) === 'pending';
+    if (/^##[ \t]/.test(t)) {
+      if (inPending) break;
+      inPending = sectionKind(t) === 'pending';
+    }
     if (!inPending) continue;
     const m = lines[i].match(PIPELINE_CHECKBOX);
     if (!m || m[2] !== ' ') continue;
