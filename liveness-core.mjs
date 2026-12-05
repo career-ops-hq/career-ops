@@ -796,7 +796,7 @@ export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAU
 const PIPELINE_CHECKBOX = /^(\s*-\s*)\[([ xX])\](.*)$/;
 
 function pipelinePendingRows(text) {
-  const lines = String(text ?? '').split(/\r?\n/);
+  const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
   let inPending = false;
   const rows = [];
   for (let i = 0; i < lines.length; i++) {

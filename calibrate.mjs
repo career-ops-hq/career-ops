@@ -107,7 +107,7 @@ const BANDS = [
 export function parseOutcomeJournal(text) {
   // A journal saved with CRLF endings (a Windows editor) keeps its blockquote
   // lines intact only after the endings are normalized: `.` stops at the CR.
-  const entries = String(text ?? '').replace(/\r\n?/g, '\n').split(/^## Entry: /m).slice(1);
+  const entries = String(text ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split(/^## Entry: /m).slice(1);
   let latestType = null;
   const feedback = [];
   for (const entry of entries) {
