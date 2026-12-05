@@ -363,3 +363,34 @@ test('a custom property keeps its braces and the declarations inside them in one
   auditAts(baseHtml(`.a{--x:${'{}'.repeat(60000)}}`));
   assert.ok(Date.now() - start < 1500, 'custom blocks');
 });
+
+test('an end tag crosses integration points when a foreign element is innermost, and stops at them from HTML', () => {
+  const v = extractVisibleText;
+  // HTML element innermost: `</foreignObject>` cannot pass a special element, so it is ignored and the
+  // following textarea is still HTML (RCDATA).
+  assert.equal(v('<svg><foreignObject><div></foreignObject><textarea>a</p>X'), 'a</p>X');
+  assert.equal(v('<svg><foreignObject><p></foreignObject><title>a</p>X'), 'a</p>X');
+  // A closed div no longer blocks it: foreignObject closes, svg is innermost, so textarea is a foreign element.
+  assert.equal(v('<svg><foreignObject><div></div></foreignObject><textarea>a</p>X'), 'a X');
+  // Foreign element innermost: the end tag passes the integration point and closes the nearest match.
+  assert.equal(v('<svg><foreignObject></foreignObject><textarea>a</svg>b</textarea>X'), 'a b X');
+  // `</svg>` inside foreignObject's HTML children does not close svg.
+  assert.equal(v('<svg><foreignObject><span></svg><textarea>a</p>X'), 'a</p>X');
+});
+
+test('unmatched and ignored end tags inside SVG, MathML and integration points stay linear', () => {
+  const n = 60000;
+  for (const html of [
+    `<svg>${'<g>'.repeat(n)}${'</x>'.repeat(n)}`,
+    `<svg><foreignObject>${'<span>'.repeat(n)}${'</svg>'.repeat(n)}`,
+    `<svg><foreignObject>${'<div>'.repeat(n)}${'</foreignObject>'.repeat(n)}`,
+    `<svg><foreignObject>${'<i>'.repeat(n)}${'</b>'.repeat(n)}`,
+    `<math>${'<mi>'.repeat(n)}${'</mo>'.repeat(n)}`,
+  ]) {
+    const start = Date.now();
+    extractVisibleText(html);
+    auditAts(html);
+    const ms = Date.now() - start;
+    assert.ok(ms < 3000, `${html.slice(0, 30)} took ${ms}ms`);
+  }
+});
