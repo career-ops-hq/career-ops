@@ -328,7 +328,6 @@ const NUMERIC_ID_ONLY = /^\d{5,}$/;
 // not the posting, so it keeps the sign_in_required verdict.
 export function reissuedPostingId(requestedUrl, finalUrl, jobId = jobIdToken(requestedUrl)) {
   if (!jobId || !finalUrl) return false;
-  if (firstMatch(SIGN_IN_URL_PATTERNS, finalUrl)) return false;
   let from;
   let to;
   try {
@@ -337,6 +336,9 @@ export function reissuedPostingId(requestedUrl, finalUrl, jobId = jobIdToken(req
   } catch {
     return false;
   }
+  // Only the path names a sign-in page: a return address in the query
+  // (?returnUrl=/login) does not make the posting one.
+  if (firstMatch(SIGN_IN_URL_PATTERNS, to.pathname)) return false;
   if (from.hostname.toLowerCase() !== to.hostname.toLowerCase()) return false;
   const fromSegments = from.pathname.toLowerCase().split('/');
   const toSegments = to.pathname.toLowerCase().split('/');

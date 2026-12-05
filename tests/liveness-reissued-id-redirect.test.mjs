@@ -34,6 +34,8 @@ const cases = [
     'redirected_off_posting', 'another posting of the same id kind'],
   [`https://ats.example.ai/careers/${UUID}`, 'https://ats.example.ai/careers/10069/login',
     'sign_in_required', 'a reissued id that lands on a sign-in path'],
+  [`https://ats.example.ai/careers/${UUID}`, 'https://ats.example.ai/careers/10069/engineer?returnUrl=/login',
+    'apply_control_visible', 'a reissued id with a sign-in return address in the query'],
 ];
 for (const [from, to, code, label] of cases) {
   const got = verdict(from, to);
