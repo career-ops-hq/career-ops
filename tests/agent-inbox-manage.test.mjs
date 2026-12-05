@@ -1,0 +1,108 @@
+// tests/agent-inbox-manage.test.mjs — reopen, delete, and clear-resolved
+// subcommands on agent-inbox.mjs (locked, atomic, --expect-guarded).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { ROOT, NODE } from './helpers.mjs';
+import { describeSpawn } from './helpers/describe-spawn.mjs';
+
+function withQueue(fn) {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-inbox-manage-'));
+  const inbox = join(dir, 'agent-inbox.md');
+  const run = (...args) => spawnSync(NODE, [join(ROOT, 'agent-inbox.mjs'), ...args], {
+    cwd: dir, encoding: 'utf-8', timeout: 30000,
+    env: { ...process.env, CAREER_OPS_INBOX: inbox },
+  });
+  try {
+    fn({ run, inbox, readLines: () => readFileSync(inbox, 'utf-8').split('\n').filter((l) => l.startsWith('- [')) });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('reopen reverts a resolved item back to pending and strips its result', () => {
+  withQueue(({ run, readLines }) => {
+    assert.equal(run('add', 'evaluate https://acme.example/jobs/1').status, 0);
+    assert.equal(run('resolve', '1', '--result', 'scored 4.2').status, 0);
+    assert.match(readLines()[0], /^- \[x\] .* → result: scored 4\.2$/);
+
+    const r = run('reopen', '1', '--expect', 'Acme');
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.match(readLines()[0], /^- \[ \] .*evaluate https:\/\/acme\.example\/jobs\/1$/);
+    assert.doesNotMatch(readLines()[0], /→ result:/);
+  });
+});
+
+test('reopen fails if item is already pending or --expect mismatches', () => {
+  withQueue(({ run, readLines }) => {
+    assert.equal(run('add', 'evaluate https://acme.example/jobs/1').status, 0);
+    const pendingRes = run('reopen', '1');
+    assert.equal(pendingRes.status, 1);
+    assert.match(pendingRes.stderr, /already pending/);
+
+    assert.equal(run('resolve', '1').status, 0);
+    const before = readLines();
+    const mismatchRes = run('reopen', '1', '--expect', 'OtherCo');
+    assert.equal(mismatchRes.status, 1);
+    assert.match(mismatchRes.stderr, /does not contain --expect/);
+    assert.deepEqual(readLines(), before);
+  });
+});
+
+test('delete removes the targeted item and respects --expect', () => {
+  withQueue(({ run, readLines }) => {
+    assert.equal(run('add', 'task one').status, 0);
+    assert.equal(run('add', 'task two').status, 0);
+
+    const bad = run('delete', '1', '--expect', 'two');
+    assert.equal(bad.status, 1);
+    assert.equal(readLines().length, 2);
+
+    const ok = run('delete', '1', '--expect', 'one');
+    assert.equal(ok.status, 0, describeSpawn(ok));
+    assert.equal(readLines().length, 1);
+    assert.match(readLines()[0], /task two$/);
+
+    const subFail = run('delete', '1', '--expect-exact', 'two');
+    assert.equal(subFail.status, 1);
+    assert.match(subFail.stderr, /does not match --expect-exact/);
+    assert.equal(readLines().length, 1);
+
+    const caseFail = run('delete', '1', '--expect-exact', 'Task two');
+    assert.equal(caseFail.status, 1);
+    assert.equal(readLines().length, 1);
+
+    const exactOk = run('delete', '1', '--expect-exact', 'task two');
+    assert.equal(exactOk.status, 0, describeSpawn(exactOk));
+    assert.equal(readLines().length, 0);
+  });
+});
+
+test('clear-resolved removes only resolved items and handles missing inbox', () => {
+  withQueue(({ run, readLines }) => {
+    const empty = run('clear-resolved');
+    assert.equal(empty.status, 0, describeSpawn(empty));
+
+    assert.equal(run('add', 'pending task').status, 0);
+    assert.equal(run('add', 'done task').status, 0);
+    assert.equal(run('resolve', '2', '--result', 'ok').status, 0);
+
+    const res = run('clear-resolved');
+    assert.equal(res.status, 0, describeSpawn(res));
+    const lines = readLines();
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /pending task$/);
+  });
+});
+
+test('reopen, delete, and clear-resolved reject unknown flags', () => {
+  withQueue(({ run }) => {
+    assert.equal(run('add', 'task one').status, 0);
+    assert.equal(run('reopen', '1', '--bogus').status, 1);
+    assert.equal(run('delete', '1', '--bogus').status, 1);
+    assert.equal(run('clear-resolved', '--bogus').status, 1);
+  });
+});
