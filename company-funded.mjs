@@ -485,9 +485,12 @@ export async function fetchTextMeta(url, { timeoutMs = 12_000, source = '', maxB
         await releaseResponseBody(res);
         return untrustedSourceMeta(startUrl, finalUrl, `untrusted final source URL: ${finalUrl}`, res.status, contentType);
       }
-      const text = res.ok
+      // res.text() dropped a leading UTF-8 BOM, as the spec's UTF-8 decode does; the
+      // capped reader keeps it, so strip it here and BOM-prefixed JSON/XML still parses.
+      const text = (res.ok
         ? await readBodyCapped(res, bodyCap)
-        : await readBodyCapped(res, MAX_ERROR_BODY_BYTES, { truncate: true }).catch(() => '');
+        : await readBodyCapped(res, MAX_ERROR_BODY_BYTES, { truncate: true }).catch(() => '')
+      ).replace(/^\uFEFF/, '');
       return {
         url: startUrl,
         finalUrl,

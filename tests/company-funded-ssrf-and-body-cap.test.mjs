@@ -156,3 +156,24 @@ test('fetchTextMeta caps oversized 2xx streams without pulling further chunks an
   assert.equal(blocked.blocked, true);
   assert.equal(blocked.status, 403);
 });
+
+test('fetchTextMeta drops a leading UTF-8 BOM so BOM-prefixed JSON and XML bodies still parse', async () => {
+  globalThis.fetch = async () => new Response('\uFEFF{"hits":[{"title":"Acme raises $5M"}]}', {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+  const ok = await fetchTextMeta('https://techcrunch.com/feed/', { source: 'techcrunch' });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.text.charCodeAt(0), 0x7b);
+  assert.deepEqual(JSON.parse(ok.text), { hits: [{ title: 'Acme raises $5M' }] });
+
+  // A BOM in the middle of a body is content, not a marker.
+  globalThis.fetch = async () => new Response('a\uFEFFb', { status: 200 });
+  const mid = await fetchTextMeta('https://techcrunch.com/feed/', { source: 'techcrunch' });
+  assert.equal(mid.text, 'a\uFEFFb');
+
+  // The error-body path matches res.text() too.
+  globalThis.fetch = async () => new Response('\uFEFFForbidden', { status: 403 });
+  const blocked = await fetchTextMeta('https://techcrunch.com/feed/', { source: 'techcrunch' });
+  assert.equal(blocked.text, 'Forbidden');
+});
