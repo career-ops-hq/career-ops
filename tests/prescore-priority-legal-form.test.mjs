@@ -29,6 +29,18 @@ for (const [company, entries, expected] of [
   ['X B.V.', ['Y B.V.'], null],
   ['Acme S. A.', ['Acme'], 'Acme'],
   ['Acme P.L.C.', ['Acme Ltd'], 'Acme Ltd'],
+  // Punctuation-separated and stacked dotted suffixes (CodeRabbit on #8367).
+  ['Acme', ['Acme-Inc'], 'Acme-Inc'],
+  ['Acme-GmbH', ['Acme Inc'], 'Acme Inc'],
+  ['Acme', ['Acme/Inc'], 'Acme/Inc'],
+  ['Acme', ['Acme (B.V.)'], 'Acme (B.V.)'],
+  ['Acme', ['Acme B.V.;'], 'Acme B.V.;'],
+  ['Acme', ['Acme Inc .'], 'Acme Inc .'],
+  ['Acme', ['Acme A/S'], 'Acme A/S'],
+  ['Acme', ['Acme S. A. B. V.'], 'Acme S. A. B. V.'],
+  ['Acme Inc', ['Acme S. A. B. V.'], 'Acme S. A. B. V.'],
+  ['J. P.', ['J. P. B. V.'], 'J. P. B. V.'],
+  ['Company U.', ['Company U. S. A.'], null],
 ]) {
   test(`priority match "${company}" vs ${JSON.stringify(entries)}`, () => {
     assert.equal(matchPriorityOverride(company, entries), expected);

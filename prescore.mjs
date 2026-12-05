@@ -579,30 +579,36 @@ function titlesOverlapAsPhrase(jd, target) {
   // II" is the same title as "Site Reliability Engineer"): tokens already
   // drop them, and the phrase must too, or the ending fold cannot see the
   // real title ending.
-  const canon = (t) => ` ${t.trim().replace(/ (?:ii|iii|iv)$/, '')} `.replace(/ sre engineer $/, ' sre ');
+  const canon = (t) => ` ${t.trim().replace(/ (?:i|ii|iii|iv|v)$/, '')} `.replace(/ sre engineer /g, ' sre ');
   const jdText = canon(jd.text);
   const targetText = canon(target.text);
   if (jdText === targetText) return true;
-  // A folded bare "sre" is a title ENDING: it matches inside the other title
-  // only at the end, so "Senior SRE" matches "Site Reliability Engineer" while
-  // "SRE Manager" keeps its own role and does not.
-  // Leadership titles that merely END in the discipline ("Director of SRE")
-  // are not the engineer role: they stay at the token tier, like "SRE Manager".
-  const SRE_LEADERSHIP_RE = /\b(?:director|manager|head|vp|chief)\b/;
+  // A folded bare "sre" is the discipline/engineer role: it matches another
+  // title containing "sre" (with optional trailing tags like "(Remote)" or
+  // team modifiers) when it is not a leadership or distinct occupation title.
+  const SRE_LEADERSHIP_RE = /\b(?:director|manager|head|vp|vice president|chief)\b/;
+  const SRE_OTHER_ROLE_RE = /\b(?:architect|analyst|consultant|designer|recruiter|specialist|coordinator|administrator|technician|researcher|officer|representative|associate|assistant|intern|apprentice|advisor|auditor|controller|supervisor|operator)\b/;
+  const isBareSre = (text) => text === ' sre ';
+  const allowsBareSre = (outer) =>
+    outer.includes(' sre ') && !SRE_LEADERSHIP_RE.test(outer) && !SRE_OTHER_ROLE_RE.test(outer);
   const contained = (outer, inner) => {
-    if (inner !== ' sre ') return outer.includes(inner);
-    // An explicit "sre engineer" phrase mid-title is still the full occupation,
-    // not a bare ending: "Site Reliability Engineer (Remote)" matches the
-    // spelled-out target. The leadership exclusion applies to it too: "Manager,
-    // Site Reliability Engineer (Remote)" manages the discipline, so it stays at
-    // the token tier like "SRE Manager".
-    if (outer.includes(' sre engineer ') && !SRE_LEADERSHIP_RE.test(outer)) return true;
-    return outer.endsWith(inner) && !SRE_LEADERSHIP_RE.test(outer.slice(0, -inner.length));
+    if (isBareSre(inner)) return allowsBareSre(outer);
+    return outer.includes(inner)
+      && (SRE_LEADERSHIP_RE.test(inner) || !SRE_LEADERSHIP_RE.test(outer))
+      && (SRE_OTHER_ROLE_RE.test(inner) || !SRE_OTHER_ROLE_RE.test(outer));
   };
   if (contained(jdText, targetText)) return true;
   // A canonical bare "sre" (either spelling) is specific enough on its own:
   // the two-token guard exists for generic one-word titles, not for it.
-  return contained(targetText, jdText) && (jd.tokens.length >= 2 || jdText === ' sre ');
+  if (contained(targetText, jdText) && (jd.tokens.length >= 2 || isBareSre(jdText) || (allowsBareSre(jdText) && !SRE_LEADERSHIP_RE.test(targetText) && !SRE_OTHER_ROLE_RE.test(targetText)))) {
+    return true;
+  }
+  // Symmetric SRE variants such as "Site Reliability Engineer (Remote)" vs
+  // "Senior Site Reliability Engineer" both collapse to bare SRE once stopwords
+  // and location tags are excluded.
+  return allowsBareSre(jdText) && allowsBareSre(targetText)
+    && jd.tokens.every(w => w === 'sre' || w === 'engineer')
+    && target.tokens.every(w => w === 'sre' || w === 'engineer');
 }
 
 /**
@@ -1605,14 +1611,19 @@ export function parsePriorityOverrides(briefText) {
     if (PRIORITY_HEADING_RE.test(line)) { inSection = true; continue; }
     if (inSection && /^\s*#{1,6}\s/.test(line)) break;
     if (!inSection) continue;
-    // "-", "*", "+", "•" and numbered ("1." / "1)") bullets all start an entry.
-    const bullet = /^\s*(?:[-*+•]\s*|\d{1,3}[.)]\s+)(.+?)\s*$/.exec(line);
+    // "-", "*", "+", "•" and numbered ("1." / "1)") bullets all start an entry;
+    // require whitespace after the marker so "*Note:...*" / "**Bold:**" prose is ignored.
+    const bullet = /^\s*(?:[-*+•]\s+|\d{1,3}[.)]\s+)(.+?)\s*$/.exec(line);
     if (!bullet) continue;
     // A placeholder the user never filled in.
     if (bullet[1].includes('{')) continue;
     // The reason follows a spaced dash, an em dash or a colon ("Acme: warm
     // intro"). A plain hyphen inside a name ("Ex-Corp") is not a separator.
-    const company = bullet[1].split(/\s+[—–-]\s+|\s*—\s*|:\s+/)[0].trim();
+    const rawName = bullet[1].split(/\s+[—–-]\s+|\s*—\s*|:\s+/)[0].trim();
+    const company = rawName
+      .replace(/^\[([^\]]+)\]\([^)]+\)$/, '$1')
+      .replace(/^(\*\*|__|\*|_)(.+)\1$/, '$2')
+      .trim();
     // A company name has at least one letter ("3M" yes, "42" or a rule "---" no).
     if (company && /\p{L}/u.test(company)) out.push(company);
   }
@@ -1627,21 +1638,40 @@ export function parsePriorityOverrides(briefText) {
  * "acme"), and always keeps at least one word ("X B.V." stays "x").
  */
 function stripLegalForm(value) {
-  const tokens = String(value ?? '').split(/[\s,]+/u).filter(Boolean);
+  const tokens = String(value ?? '').split(/[\s,()[\]{};]+/u).filter(Boolean);
   const letters = (t) => foldForCompare(t).replace(/ /g, '');
   const DOTTED = /^\p{L}(?:\.\p{L})+\.?$/u;
   for (;;) {
-    if (tokens.length < 2) break;
+    while (tokens.length >= 2 && /^[.;:]+$/.test(tokens[tokens.length - 1])) tokens.pop();
     const last = tokens[tokens.length - 1];
-    // "B.V." / "P.L.C." as one token.
-    if (DOTTED.test(last) && LEGAL_FORM_WORDS.has(letters(last))) { tokens.pop(); continue; }
-    // "B. V." / "S. A." as separate one-letter dotted tokens.
-    let start = tokens.length;
-    while (start > 0 && /^\p{L}\.$/u.test(tokens[start - 1])) start--;
-    if (start < tokens.length - 1 && start >= 1 && LEGAL_FORM_WORDS.has(tokens.slice(start).map(letters).join(''))) {
-      tokens.length = start;
+    if (!last) break;
+    // Punctuation-joined legal suffix ("Acme-Inc", "Acme/Inc") even as a single token,
+    // without splitting genuine one-token legal forms like "A/S".
+    const sepMatch = /^(.+?)[-/]([^-/]+)$/.exec(last);
+    if (sepMatch && /\p{L}|\p{N}/u.test(sepMatch[1]) && !LEGAL_FORM_WORDS.has(letters(last)) && LEGAL_FORM_WORDS.has(foldForCompare(sepMatch[2]))) {
+      tokens[tokens.length - 1] = sepMatch[1];
       continue;
     }
+    if (tokens.length < 2) break;
+    // "B.V." / "P.L.C." / "A/S" as one token.
+    if ((DOTTED.test(last) || /\//.test(last)) && LEGAL_FORM_WORDS.has(letters(last))) {
+      tokens.pop();
+      continue;
+    }
+    // "B. V." / "S. A." / "S. A. B. V." as separate one-letter dotted tokens:
+    // pop the trailing legal-form suffix without breaking multi-letter initialisms
+    // such as "U. S. A." (so either consume the whole dotted run or leave >=2 tokens).
+    let start = tokens.length;
+    while (start > 0 && /^\p{L}\.$/u.test(tokens[start - 1])) start--;
+    let poppedDotted = false;
+    for (let k = tokens.length - 2; k >= Math.max(1, start); k--) {
+      if ((k === start || k - start >= 2) && LEGAL_FORM_WORDS.has(tokens.slice(k).map(letters).join(''))) {
+        tokens.length = k;
+        poppedDotted = true;
+        break;
+      }
+    }
+    if (poppedDotted) continue;
     // "Inc", "GmbH", "Ltd." as a plain word.
     if (LEGAL_FORM_WORDS.has(foldForCompare(last))) { tokens.pop(); continue; }
     break;
