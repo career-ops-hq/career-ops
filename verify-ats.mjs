@@ -234,11 +234,66 @@ function describeFontName(name) {
  * @param {string} html
  * @returns {string}
  */
+function stripCommentScriptRegions(html) {
+  const n = html.length;
+  const out = [];
+  let start = 0;
+  let i = 0;
+  while (i < n) {
+    const idx = html.indexOf('<', i);
+    if (idx === -1) break;
+    if (html.startsWith('<!--', idx)) {
+      const end = html.indexOf('-->', idx + 4);
+      out.push(html.slice(start, idx), ' ');
+      i = end === -1 ? n : end + 3;
+      start = i;
+      continue;
+    }
+    const ch = html[idx + 1] || '';
+    if ((ch === 's' || ch === 'S') && /^<script(?:[\s>/]|$)/i.test(html.slice(idx, idx + 8))) {
+      const openEnd = html.indexOf('>', idx + 7);
+      if (openEnd === -1) break;
+      const tail = html.slice(openEnd + 1);
+      const closeRel = tail.search(/<\/script\b[^>]*>/i);
+      out.push(html.slice(start, idx), ' ');
+      if (closeRel === -1) { i = n; start = n; break; }
+      const closeEnd = openEnd + 1 + closeRel + tail.slice(closeRel).indexOf('>') + 1;
+      i = closeEnd;
+      start = i;
+      continue;
+    }
+    i = idx + 1;
+  }
+  if (start < n) out.push(html.slice(start));
+  return out.join('');
+}
+
 function stripNonContentRegions(html) {
-  return html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\b[^>]*>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style\b[^>]*>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ');
+  const noCS = stripCommentScriptRegions(html);
+  const n = noCS.length;
+  const out = [];
+  let start = 0;
+  let i = 0;
+  while (i < n) {
+    const idx = noCS.indexOf('<', i);
+    if (idx === -1) break;
+    const ch = noCS[idx + 1] || '';
+    if ((ch === 's' || ch === 'S') && /^<style(?:[\s>/]|$)/i.test(noCS.slice(idx, idx + 7))) {
+      const openEnd = noCS.indexOf('>', idx + 6);
+      if (openEnd === -1) break;
+      const tail = noCS.slice(openEnd + 1);
+      const closeRel = tail.search(/<\/style\b[^>]*>/i);
+      out.push(noCS.slice(start, idx), ' ');
+      if (closeRel === -1) { i = n; start = n; break; }
+      const closeEnd = openEnd + 1 + closeRel + tail.slice(closeRel).indexOf('>') + 1;
+      i = closeEnd;
+      start = i;
+      continue;
+    }
+    i = idx + 1;
+  }
+  if (start < n) out.push(noCS.slice(start));
+  return out.join('');
 }
 
 /**
@@ -300,13 +355,33 @@ function linkContacts(html) {
  * @param {string} blob
  * @returns {boolean}
  */
-function hasMultiColumn(blob) {
-  const count = blob.match(/column-count\s*:\s*(\d+)/i);
-  if (count && Number(count[1]) >= 2) return true;
-  for (const m of blob.matchAll(/\bcolumns\s*:\s*([^;{}]+)/gi)) {
-    for (const token of m[1].trim().split(/\s+/)) {
+function parseCssDeclaration(decl) {
+  const colon = decl.indexOf(':');
+  if (colon === -1) return null;
+  const prop = cssTrim(decl.slice(0, colon)).toLowerCase();
+  if (!prop) return null;
+  const rawVal = cssTrim(decl.slice(colon + 1));
+  const val = rawVal.replace(/[ \t\n\f\r]*![ \t\n\f\r]*important[ \t\n\f\r]*$/i, '');
+  return { prop, val };
+}
+
+function isMultiColumnDecl({ prop, val }) {
+  if (prop === 'column-count') {
+    const clean = cssTrim(val);
+    return /^\d+$/.test(clean) && Number(clean) >= 2;
+  }
+  if (prop === 'columns') {
+    for (const token of cssTrim(val).split(/[ \t\n\f\r]+/)) {
       if (/^\d+$/.test(token) && Number(token) >= 2) return true;
     }
+  }
+  return false;
+}
+
+function hasMultiColumn(blob, blocks = false) {
+  for (const raw of cssDeclarations(blob, { blocks })) {
+    const parsed = parseCssDeclaration(raw);
+    if (parsed && isMultiColumnDecl(parsed)) return true;
   }
   return false;
 }
@@ -370,7 +445,7 @@ const URL_TAIL_BREAK = /[\w\u0080-\uffff-]/;
  * @param {string} style
  * @returns {string[]}
  */
-function cssDeclarations(style) {
+function cssDeclarations(style, { blocks = false } = {}) {
   const declarations = [];
   // Characters are compared as UTF-16 code units, not as one-character strings.
   // `style[i]` allocates a fresh string per position; on the 400,000-character
@@ -411,7 +486,12 @@ function cssDeclarations(style) {
       start = i + 1;
       continue;
     }
-    if (c === SEMICOLON && depth === 0) {
+    if (blocks && c === LBRACE && depth === 0) {
+      parts = null;
+      start = i + 1;
+      continue;
+    }
+    if ((c === SEMICOLON || (blocks && c === RBRACE)) && depth === 0) {
       if (parts === null) {
         declarations.push(style.slice(start, i));
       } else {
@@ -468,12 +548,54 @@ function cssDeclarations(style) {
  * @param {string} html
  * @returns {string[]}
  */
-function extractHeadings(html) {
-  const out = [];
-  for (const m of html.matchAll(/<[^>]*class\s*=\s*"[^"]*\bsection-title\b[^"]*"[^>]*>([\s\S]*?)<\//gi)) {
-    out.push(stripInline(m[1]));
+function findClosingTagIndex(html, tagLower, from) {
+  const n = html.length;
+  const openLen = tagLower.length + 1;
+  const closeLen = tagLower.length + 2;
+  let depth = 1;
+  let i = from;
+  while (i < n) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) return -1;
+    if (html[lt + 1] === '/') {
+      if (html.slice(lt + 2, lt + closeLen).toLowerCase() === tagLower) {
+        const after = html.charCodeAt(lt + closeLen);
+        if (after === 0x3e || isCssSpaceCode(after)) {
+          depth--;
+          if (depth === 0) return lt;
+        }
+      }
+    } else if (html.slice(lt + 1, lt + openLen).toLowerCase() === tagLower) {
+      const after = html.charCodeAt(lt + openLen);
+      if (after === 0x3e || isCssSpaceCode(after) || after === 0x2f) {
+        depth++;
+      }
+    }
+    i = lt + 1;
   }
-  for (const m of html.matchAll(/<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/gi)) {
+  return -1;
+}
+
+function extractHeadings(html) {
+  const contentHtml = stripNonContentRegions(html);
+  const out = [];
+  const unclosed = new Set();
+  for (const m of contentHtml.matchAll(/<([a-z][a-z0-9]*)\b[^>]*>/gi)) {
+    const tag = m[1].toLowerCase();
+    const classMatch = m[0].match(/(?:^|\s)class\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/i);
+    if (!classMatch) continue;
+    const classes = (classMatch[1] ?? classMatch[2] ?? classMatch[3] ?? '');
+    if (!/(?:^|\s)section-title(?:\s|$)/.test(classes)) continue;
+    if (unclosed.has(tag)) continue;
+    const bodyStart = m.index + m[0].length;
+    const closeAt = findClosingTagIndex(contentHtml, tag, bodyStart);
+    if (closeAt === -1) {
+      unclosed.add(tag);
+      continue;
+    }
+    out.push(stripInline(contentHtml.slice(bodyStart, closeAt)));
+  }
+  for (const m of contentHtml.matchAll(/<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/gi)) {
     out.push(stripInline(m[1]));
   }
   // Folded to ASCII, because the patterns matched against these are ASCII by
@@ -545,12 +667,14 @@ const CHECK_SCOPE = {
  * @returns {{score:number, grade:string, issues:{id:string,scope:'structural'|'content',severity:string,message:string}[], keywordCoverage:null|{total:number,found:number,percent:number,missing:string[]}}}
  */
 function auditAts(html, opts = {}) {
-  const text = extractVisibleText(html);
-  const css = extractStyleText(html);
-  const inlineStyles = extractInlineStyles(html);
-  // Every place a CSS declaration can live, so equivalent evasions are caught
-  // whether the rule sits in a <style> block or an inline style attribute.
-  const styleBlobs = [css, ...inlineStyles];
+  const htmlNoCS = stripCommentScriptRegions(html);
+  const contentHtml = stripNonContentRegions(htmlNoCS);
+  const text = extractVisibleText(htmlNoCS);
+  const css = extractStyleText(htmlNoCS);
+  const inlineStyles = extractInlineStyles(htmlNoCS);
+  const cssParsedDecls = cssDeclarations(css, { blocks: true }).map(parseCssDeclaration).filter(Boolean);
+  const inlineParsedLists = inlineStyles.map(s => cssDeclarations(s).map(parseCssDeclaration).filter(Boolean));
+  const allParsedDecls = [...cssParsedDecls, ...inlineParsedLists.flat()];
   const issues = [];
   let score = 0;
 
@@ -564,7 +688,7 @@ function auditAts(html, opts = {}) {
   }
 
   // 2. Standard section headings.
-  const headingBlob = extractHeadings(html).join(' | ');
+  const headingBlob = extractHeadings(contentHtml).join(' | ');
   // Matched against BOTH the raw heading and its ASCII fold (extractHeadings
   // emits each). The Latin terms are therefore written unaccented: `competenc`
   // catches Competences, Competências and Competenze via the fold, so only
@@ -666,11 +790,11 @@ function auditAts(html, opts = {}) {
   // so it is deliberately NOT stripped (doing so would false-positive every
   // shipped CV). This warning therefore targets hand-authored / alternate HTML
   // that puts contact details inside real <header>/<footer> tags.
-  const bodyOnlyHtml = html
+  const bodyOnlyHtml = contentHtml
     .replace(/<header\b[\s\S]*?<\/header>/gi, ' ')
     .replace(/<footer\b[\s\S]*?<\/footer>/gi, ' ');
   const bodyText = extractVisibleText(bodyOnlyHtml);
-  const links = linkContacts(html);
+  const links = linkContacts(contentHtml);
   const bodyLinks = linkContacts(bodyOnlyHtml);
   const hasEmail = EMAIL_RE.test(text) || links.email;
   const emailInBody = EMAIL_RE.test(bodyText) || bodyLinks.email;
@@ -693,10 +817,10 @@ function auditAts(html, opts = {}) {
   // not reorder content, so it is deliberately NOT flagged (the template's
   // definition-list-style certifications block uses it and parses fine).
   let layout = WEIGHTS.layout;
-  const tableTags = (html.match(/<table\b/gi) || []).length;
-  const multiColumn = styleBlobs.some(hasMultiColumn);
-  const absPos = (css.match(/position\s*:\s*absolute/gi) || []).length
-    + inlineStyles.filter(s => /position\s*:\s*absolute/i.test(s)).length;
+  const tableTags = (contentHtml.match(/<table\b/gi) || []).length;
+  const multiColumn = allParsedDecls.some(isMultiColumnDecl);
+  const absPos = cssParsedDecls.filter(d => d.prop === 'position' && /^absolute$/i.test(cssTrim(d.val))).length
+    + inlineParsedLists.filter(list => list.some(d => d.prop === 'position' && /^absolute$/i.test(cssTrim(d.val)))).length;
   if (tableTags > 0) {
     layout -= 12;
     add('layout-tables', 'critical', `Found ${tableTags} <table> element(s). Table-based layouts scramble the reading order ATS extractors follow; use a single-column flow.`);
@@ -718,7 +842,7 @@ function auditAts(html, opts = {}) {
   // documents its photo slot with the literal text "<img> is emitted" in a CSS
   // comment, which the raw scan counted as a rendered image and docked every CV
   // built from the base template 5 points for.
-  const imgs = [...stripNonContentRegions(html).matchAll(/<img\b[^>]*>/gi)].map(m => m[0]);
+  const imgs = [...contentHtml.matchAll(/<img\b[^>]*>/gi)].map(m => m[0]);
   const contentImgs = imgs.filter(tag => !/class\s*=\s*(?:"[^"]*\bcv-photo\b[^"]*"|'[^']*\bcv-photo\b[^']*')/i.test(tag));
   if (contentImgs.length > 0 && text.length < TEXT_LOW_WITH_IMG) {
     imageScore = 0;
@@ -732,11 +856,10 @@ function auditAts(html, opts = {}) {
   // 6. Standard, embeddable fonts. Scan both <style> blocks and inline styles so
   // an inline font-family is scored the same as one in a stylesheet.
   const families = new Set();
-  for (const blob of styleBlobs) {
-    for (const m of blob.matchAll(/font-family\s*:\s*([^;{}]+)/gi)) {
-      for (const fam of parseFontFamilies(m[1])) {
-        if (!GENERIC_FAMILIES.has(fam)) families.add(fam);
-      }
+  for (const { prop, val } of allParsedDecls) {
+    if (prop !== 'font-family' && !(prop.startsWith('--') && prop.endsWith('font-family'))) continue;
+    for (const fam of parseFontFamilies(val)) {
+      if (!GENERIC_FAMILIES.has(fam)) families.add(fam);
     }
   }
   const unsafeFonts = [...families].filter(f => !ATS_SAFE_FONTS.has(f));
@@ -748,7 +871,7 @@ function auditAts(html, opts = {}) {
   }
 
   // 7. UTF-8 declared.
-  if (/<meta[^>]*charset\s*=\s*["']?\s*utf-8/i.test(html)) {
+  if (/<meta[^>]*charset\s*=\s*["']?\s*utf-8/i.test(contentHtml)) {
     score += WEIGHTS.charset;
   } else {
     add('charset', 'warning', 'No <meta charset="utf-8"> declared. Declare UTF-8 so accented characters and symbols survive ATS text extraction.');
@@ -757,9 +880,9 @@ function auditAts(html, opts = {}) {
   // 8. No hidden text / keyword stuffing. display:none / visibility:hidden /
   // font-size:0 are scanned across both <style> blocks and inline styles.
   const hiddenSignals = [];
-  if (styleBlobs.some(s => /display\s*:\s*none/i.test(s))) hiddenSignals.push('display:none');
-  if (styleBlobs.some(s => /visibility\s*:\s*hidden/i.test(s))) hiddenSignals.push('visibility:hidden');
-  if (styleBlobs.some(s => /font-size\s*:\s*0(?:px|pt|em|rem|%)?\b/i.test(s))) hiddenSignals.push('font-size:0');
+  if (allParsedDecls.some(d => d.prop === 'display' && /^none$/i.test(cssTrim(d.val)))) hiddenSignals.push('display:none');
+  if (allParsedDecls.some(d => d.prop === 'visibility' && /^hidden$/i.test(cssTrim(d.val)))) hiddenSignals.push('visibility:hidden');
+  if (allParsedDecls.some(d => d.prop === 'font-size' && /^[+-]?(?:0+(?:\.0+)?|\.0+)(?:[a-z%]+)?$/i.test(cssTrim(d.val)))) hiddenSignals.push('font-size:0');
   // White text is checked on INLINE styles only, by design: a white color in a
   // <style> block is overwhelmingly legitimate (white-on-colored badges, section
   // headers, the header gradient), so scanning stylesheets for it would flag
