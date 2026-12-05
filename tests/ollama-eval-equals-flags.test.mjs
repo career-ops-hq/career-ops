@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { execFile, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listenOnSafePort } from './helpers/listen-safe-port.mjs';
@@ -22,13 +22,17 @@ function childEnv() {
 }
 
 async function runAgainstMock(argsFor) {
-  const captured = { model: null };
+  const captured = { model: null, prompt: '' };
   const server = createServer((req, res) => {
     let raw = '';
     req.on('data', (c) => (raw += c));
     req.on('end', () => {
       if (req.url === '/api/chat') {
-        try { captured.model = JSON.parse(raw).model; } catch { /* leave null */ }
+        try {
+          const body = JSON.parse(raw);
+          captured.model = body.model;
+          captured.prompt = JSON.stringify(body.messages ?? []);
+        } catch { /* leave null */ }
       }
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
       res.end([
@@ -45,7 +49,7 @@ async function runAgainstMock(argsFor) {
         { timeout: 30000, cwd, env: childEnv() },
         (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout: stdout ?? '', stderr: stderr ?? '' }));
     });
-    return { ...result, model: captured.model };
+    return { ...result, model: captured.model, prompt: captured.prompt };
   } finally {
     server.close();
     rmSync(cwd, { recursive: true, force: true });
@@ -55,6 +59,18 @@ async function runAgainstMock(argsFor) {
 test('--model=<name> and --url=<url> reach the request', async () => {
   const r = await runAgainstMock((url) => [`--url=${url}`, '--model=fixture-model', '--no-save', 'Senior Platform Engineer at Acme.']);
   assert.equal(r.model, 'fixture-model', `the request used ${JSON.stringify(r.model)}\n${r.stderr.slice(-400)}`);
+});
+
+test('--file=<path> reads the JD from that file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ollama-eval-jd-'));
+  try {
+    const jd = join(dir, 'jd.txt');
+    writeFileSync(jd, 'Staff Data Engineer at Northwind, owns the ingestion platform.');
+    const r = await runAgainstMock((url) => [`--url=${url}`, `--file=${jd}`, '--no-save']);
+    assert.match(r.prompt, /Staff Data Engineer at Northwind/, `the JD file never reached the request\n${r.stderr.slice(-400)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('control: the space spelling still reaches the request', async () => {

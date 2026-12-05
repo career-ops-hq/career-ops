@@ -26,6 +26,7 @@ import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
+import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
@@ -148,27 +149,32 @@ if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_
 }
 let saveReport = true;
 
-// Value flags, in either spelling. The loop below matched each one only as its
-// own token, so `--model=qwen3:8b` was skipped and the run used the default
-// model, `--url=...` the default server and `--posting-url=...` no URL at all,
-// each without a word. A flag with an empty or missing value was skipped the
-// same way; it now stops the run before the server is contacted.
+// Value flags are read through lib/cli-flags.mjs, which sees both
+// `--flag value` and `--flag=value`. The loop that read them before matched each
+// flag only as its own token, so `--model=qwen3:8b` was skipped and the run used
+// the default model, `--url=...` the default server and `--posting-url=...` no
+// URL at all, each without a word. A flag with an empty or missing value was
+// skipped the same way; it now stops the run before the server is contacted.
 const VALUE_FLAGS = ['--file', '--model', '--url', '--posting-url'];
-const argv = args.flatMap((arg) => {
-  const flag = arg.split('=')[0];
-  return VALUE_FLAGS.includes(flag) && arg.includes('=') ? [flag, arg.slice(flag.length + 1)] : [arg];
-});
-for (let i = 0; i < argv.length; i++) {
-  const value = argv[i + 1];
-  if (VALUE_FLAGS.includes(argv[i]) && (value === undefined || !value.trim() || value.startsWith('--'))) {
-    console.error(`❌  ${argv[i]} requires a value`);
+for (const flag of VALUE_FLAGS) {
+  if (!hasFlag(args, flag)) continue;
+  const value = flagValue(args, flag);
+  if (value === undefined || !value.trim() || value.startsWith('--')) {
+    console.error(`❌  ${flag} requires a value`);
     process.exit(1);
   }
 }
+if (hasFlag(args, '--model')) modelName = flagValue(args, '--model');
+if (hasFlag(args, '--url')) baseUrl = flagValue(args, '--url').replace(/\/$/, '');
+if (hasFlag(args, '--posting-url')) postingUrl = flagValue(args, '--posting-url');
+if (args.includes('--no-save')) saveReport = false;
 
-for (let i = 0; i < argv.length; i++) {
-  if (argv[i] === '--file' && argv[i + 1]) {
-    const filePath = argv[++i];
+// The JD: the --file contents and the words that are not flag values. The word
+// after a value flag in the space form is that flag's value, not JD text.
+for (let i = 0; i < args.length; i++) {
+  const arg = args[i];
+  if (arg === '--file' || arg.startsWith('--file=')) {
+    const filePath = flagValue(args, '--file');
     if (!existsSync(filePath)) {
       console.error(`❌  File not found: ${filePath}`);
       process.exit(1);
@@ -180,17 +186,9 @@ for (let i = 0; i < argv.length; i++) {
       console.error(`    ${err.message}`);
       process.exit(1);
     }
-  } else if (argv[i] === '--model' && argv[i + 1]) {
-    modelName = argv[++i];
-  } else if (argv[i] === '--url' && argv[i + 1]) {
-    baseUrl = argv[++i].replace(/\/$/, '');
-  } else if (argv[i] === '--posting-url' && argv[i + 1]) {
-    postingUrl = argv[++i];
-  } else if (argv[i] === '--no-save') {
-    saveReport = false;
-  } else if (!argv[i].startsWith('--')) {
-    jdText += (jdText ? '\n' : '') + argv[i];
   }
+  if (VALUE_FLAGS.includes(arg)) i++;
+  else if (!arg.startsWith('--')) jdText += (jdText ? '\n' : '') + arg;
 }
 
 if (!jdText) {
