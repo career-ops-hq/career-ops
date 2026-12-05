@@ -470,10 +470,13 @@ export function touchTick(storePath, now = new Date()) {
 
 async function main() {
   const root = getCareerOpsRoot();
-  const manualJobId = requestedJobId(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  const manualJobId = requestedJobId(args);
   const storePath = scheduledStorePath(root);
   const runnerResource = runnerResourcePath(storePath);
-  if (!manualJobId) touchTick(storePath);
+  // A start from the page's "Check due jobs now" is not the outside scheduler
+  // checking in, so it must not refresh the heartbeat the page reports.
+  if (!manualJobId && !args.includes("--interactive")) touchTick(storePath);
 
   return withResourceLock(
     runnerResource,

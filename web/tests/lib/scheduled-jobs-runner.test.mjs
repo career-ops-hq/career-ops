@@ -1083,6 +1083,11 @@ test("the runner stamps its tick on every scheduled start", () => {
     assert.equal(idle.status, 0, idle.stderr);
     assert.deepEqual(JSON.parse(idle.stdout), { status: "idle" });
     assert.ok(fs.statSync(`${storePath}.tick`).mtimeMs > earlier.getTime());
+
+    touchTick(storePath, earlier);
+    const interactive = spawnSync(process.execPath, [runner, "--interactive"], { cwd: WEB_ROOT, env, encoding: "utf8", timeout: 60_000 });
+    assert.equal(interactive.status, 0, interactive.stderr);
+    assert.equal(fs.statSync(`${storePath}.tick`).mtimeMs, earlier.getTime());
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
