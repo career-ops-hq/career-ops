@@ -12,6 +12,7 @@ import path from "node:path";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { readJsonObject } from "@/lib/json-body";
+import { resolvePipelineOp } from "@/lib/core/pipeline-op.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -60,9 +61,9 @@ function newestGeneratedCv(): string | null {
 }
 
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ op?: string }>(req);
+  const body = await readJsonObject<{ op?: string; kind?: string }>(req);
   if (!body) return json({ error: "bad json" }, 400);
-  const op = String(body.op ?? "");
+  const op = resolvePipelineOp(body);
   const steps = stepsForOp(op);
   if (!steps) {
     if (op === "cv-ats") {
