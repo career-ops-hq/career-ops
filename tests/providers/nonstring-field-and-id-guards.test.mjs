@@ -93,6 +93,24 @@ try {
     fail(`amazon.fetch loop guard unexpected: ${loops} calls, ${amazonLoop.length} jobs`);
   }
 
+  // A mixed page (one valid duplicate, the rest skipped rows with different paths) is
+  // not a repeated page: pagination continues to the later valid posting.
+  const mixedOffsets = [];
+  const amazonMixed = await amazon.fetch({ name: 'Amazon' }, {
+    fetchJson: async (url) => {
+      const off = Number(new URL(url).searchParams.get('offset') || 0);
+      mixedOffsets.push(off);
+      if (off === 0) return { jobs: [{ title: 'Dup', job_path: '/en/jobs/1/dup' }, ...Array.from({ length: 99 }, (_, i) => ({ title: null, job_path: `/en/jobs/${1000 + i}/x` }))] };
+      if (off === 100) return { jobs: [{ title: 'Dup', job_path: '/en/jobs/1/dup' }, ...Array.from({ length: 99 }, (_, i) => ({ title: null, job_path: `/en/jobs/${2000 + i}/x` }))] };
+      return { jobs: [{ title: 'Late SDE', job_path: '/en/jobs/99/late' }] };
+    },
+  });
+  if (mixedOffsets.length === 3 && amazonMixed.map((j) => j.title).join() === 'Dup,Late SDE') {
+    pass('amazon.fetch does not read a mixed page of one duplicate and skipped rows as a repeat');
+  } else {
+    fail(`amazon.fetch mixed page unexpected: offsets ${JSON.stringify(mixedOffsets)} jobs ${JSON.stringify(amazonMixed)}`);
+  }
+
   // 4. adp-workforcenow: non-string address subfields do not crash extractLocation
   const { extractLocation } = await load('adp-workforcenow.mjs');
   const adpLoc = extractLocation({

@@ -166,9 +166,11 @@ export default {
           postedAt: toEpochMs(j),
         });
       }
-      // API ignored offset / looped: every usable row on this page was already seen.
-      // A full page of skipped rows is not a loop; later pages may hold valid ones.
-      if (usable > 0 && fresh === 0) { ended = true; break; }
+      // API ignored offset / looped: every row on this page is usable and was already
+      // seen. A page with any skipped row is not shown to be a repeat (its skipped
+      // rows may differ from page to page), and a full page of skipped rows is not a
+      // loop either; later pages may hold valid postings.
+      if (usable === postings.length && fresh === 0) { ended = true; break; }
       if (postings.length < PAGE_SIZE) { ended = true; break; } // last page
     }
     if (!(probe > 0) && !ended) {
