@@ -14,7 +14,8 @@ import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
 import { decodeEntities } from './providers/_html-entities.mjs';
-import { isBlockedAddress } from './providers/_ip-guard.mjs';
+import { DEFAULT_MAX_BODY_BYTES, MAX_ERROR_BODY_BYTES, readBodyCapped } from './providers/_http.mjs';
+import { isBlockedAddress, providerFetchContext } from './providers/_ip-guard.mjs';
 import { safeEncodeURIComponent } from './providers/_safe-url.mjs';
 import { BROWSER_LIKE_USER_AGENT } from './user-agent.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -183,9 +184,17 @@ function companySlug(name) {
     .trim();
 }
 
+function normalizeHostname(hostname) {
+  return String(hostname || '')
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/%.*$/, '')
+    .replace(/\.+$/, '');
+}
+
 export function matchesDomain(hostname, domain) {
-  const host = String(hostname || '').toLowerCase();
-  const d = String(domain || '').toLowerCase();
+  const host = normalizeHostname(hostname);
+  const d = String(domain || '').toLowerCase().replace(/\.+$/, '');
   return Boolean(host && d && (host === d || host.endsWith(`.${d}`)));
 }
 
@@ -239,7 +248,7 @@ function parseIpv4Hostname(host) {
 // other one refuses. It kept its own list until it fell behind: [::] and the
 // IPv4-compatible spellings (::7f00:1) passed. Exported for tests.
 export function isPrivateOrInternalHostname(hostname) {
-  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  const host = normalizeHostname(hostname);
   if (!host) return true;
   if (host === 'localhost' || host.endsWith('.localhost')) return true;
 
@@ -265,7 +274,11 @@ function untrustedSourceMeta(url, finalUrl, message, status = 0, contentType = '
 async function releaseResponseBody(res) {
   try {
     if (res?.bodyUsed) return;
-    await res?.arrayBuffer?.();
+    // Cancel rejected streams instead of calling arrayBuffer(), which would buffer
+    // an untrusted or internal response payload into memory before discarding it.
+    if (res?.body && typeof res.body.cancel === 'function') {
+      await res.body.cancel();
+    }
   } catch {
     // Best-effort cleanup for rejected responses.
   }
@@ -405,7 +418,8 @@ function detectBlockedContent(text, { status = 200, contentType = '' } = {}) {
   return false;
 }
 
-async function fetchTextMeta(url, { timeoutMs = 12_000, source = '' } = {}) {
+export async function fetchTextMeta(url, { timeoutMs = 12_000, source = '', maxBytes = DEFAULT_MAX_BODY_BYTES } = {}) {
+  const bodyCap = Number.isFinite(maxBytes) && maxBytes >= 1 ? Math.floor(maxBytes) : DEFAULT_MAX_BODY_BYTES;
   const startUrl = String(url || '');
   if (!trustedForSource(startUrl, source)) return untrustedSourceMeta(startUrl, startUrl, `untrusted source URL: ${startUrl}`);
   if (isPrivateOrInternalHostname(new URL(startUrl).hostname)) {
@@ -417,11 +431,16 @@ async function fetchTextMeta(url, { timeoutMs = 12_000, source = '' } = {}) {
   try {
     let currentUrl = startUrl;
     for (let hops = 0; hops <= 5; hops++) {
-      const res = await fetch(currentUrl, {
-        headers: { 'user-agent': BROWSER_LIKE_USER_AGENT, accept: 'application/rss+xml,application/xml,text/xml,text/plain,*/*' },
-        redirect: 'manual',
-        signal: controller.signal,
-      });
+      const targetHost = normalizeHostname(new URL(currentUrl).hostname);
+      // Enter providerFetchContext so providers/_dns-cache.mjs enforces
+      // connect-time private/reserved IP blocking on DNS resolutions.
+      const res = await providerFetchContext.run({ url: currentUrl, targetHost }, () =>
+        fetch(currentUrl, {
+          headers: { 'user-agent': BROWSER_LIKE_USER_AGENT, accept: 'application/rss+xml,application/xml,text/xml,text/plain,*/*' },
+          redirect: 'manual',
+          signal: controller.signal,
+        })
+      );
       const contentType = res.headers.get('content-type') || '';
       if ([301, 302, 303, 307, 308].includes(Number(res.status))) {
         const location = res.headers.get('location') || '';
@@ -451,11 +470,27 @@ async function fetchTextMeta(url, { timeoutMs = 12_000, source = '' } = {}) {
       }
 
       const finalUrl = res.url || currentUrl;
+      let finalHost = '';
+      try {
+        finalHost = new URL(finalUrl).hostname;
+      } catch {
+        await releaseResponseBody(res);
+        return untrustedSourceMeta(startUrl, finalUrl, `untrusted final source URL: ${finalUrl}`, res.status, contentType);
+      }
+      if (isPrivateOrInternalHostname(finalHost)) {
+        await releaseResponseBody(res);
+        return untrustedSourceMeta(startUrl, finalUrl, `internal source URL rejected: ${finalUrl}`, res.status, contentType);
+      }
       if (!trustedForSource(finalUrl, source)) {
         await releaseResponseBody(res);
         return untrustedSourceMeta(startUrl, finalUrl, `untrusted final source URL: ${finalUrl}`, res.status, contentType);
       }
-      const text = await res.text().catch(() => '');
+      // res.text() dropped a leading UTF-8 BOM, as the spec's UTF-8 decode does; the
+      // capped reader keeps it, so strip it here and BOM-prefixed JSON/XML still parses.
+      const text = (res.ok
+        ? await readBodyCapped(res, bodyCap)
+        : await readBodyCapped(res, MAX_ERROR_BODY_BYTES, { truncate: true }).catch(() => '')
+      ).replace(/^\uFEFF/, '');
       return {
         url: startUrl,
         finalUrl,
