@@ -13,7 +13,7 @@ const RETAIN_MS = 7 * 24 * 60 * 60 * 1000;
 
 // 0 is usable and means never fresh, so a GET rechecks every time.
 export function resolveHttpCacheTtlMs(raw, fallback = DEFAULT_TTL_MS) {
-  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  if (raw === undefined || raw === null || typeof raw === 'boolean' || String(raw).trim() === '') return fallback;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed < 0 || parsed > MAX_TIMER_MS) return fallback;
   return parsed;
