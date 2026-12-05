@@ -1453,6 +1453,7 @@ search_queries:
 #   kula            careers.kula.ai/<slug>              (Kula career site, any path under it; reads the tenant RSS feed /<slug>/feed)
 #   darwinbox       <tenant>.darwinbox.in/ms/candidatev2/<companyId>/careers/...   (or darwinbox.com; the company id is required; a bare tenant host is not claimed)
 #   turbohire       <tenant>.turbohire.co               (TurboHire careers page, any path; the org id is looked up from the subdomain)
+#   varbi           <tenant>.varbi.com                  (HTTPS careers_url or api; reads /what:rssfeed/)
 #   careerpuck      app.careerpuck.com/job-board/<permalink>   (CareerPuck board, any path under it; the list is read from api.careerpuck.com)
 #   solidjobs       solid.jobs/public-api/offers/<division>
 #   comeet          api: https://www.comeet.co/careers-api/2.0/company/<uid>/positions?token=<token>
@@ -1653,6 +1654,10 @@ search_queries:
 #
 # - name: Example TurboHire Co
 #   careers_url: https://exampleco.turbohire.co/          # any <tenant>.turbohire.co host
+#   enabled: true
+#
+# - name: Example Varbi Co
+#   careers_url: https://exampleco.varbi.com/se/
 #   enabled: true
 #
 # - name: Example CareerPuck Co
@@ -2819,6 +2824,10 @@ search_queries:
 #       negative: ["Contractor", "Intern"]
 
 tracked_companies:
+
+  - name: Västra Götalandsregionen
+    careers_url: https://vgregion.varbi.com/se/
+    enabled: true
 
   - name: YMCA of Greater Toronto
     careers_url: https://recruiting.ultipro.ca/YMC5001YMGT/JobBoard/7fde8f3e-7920-4d9d-8394-87bd44cc2330/
