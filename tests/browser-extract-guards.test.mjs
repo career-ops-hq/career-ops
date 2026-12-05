@@ -45,6 +45,15 @@ test('normalizeJd falls back past whitespace DOM titles and decodes JSON-LD titl
   assert.equal(jd.title, 'Staff Engineer & Architect');
 });
 
+test('normalizeJd keeps literal angle-bracket text in a JSON-LD title fallback and decodes nested entities', () => {
+  const title = (jsonLdTitle) => normalizeJd({ title: '', jsonLdTitle, jsonLdDescription: '<p>Body text here.</p>' }, 'https://example.com/jobs/2').title;
+  assert.equal(title('Engineer <C++>'), 'Engineer <C++>');
+  assert.equal(title('Engineer &lt;C++&gt; &amp; Tools'), 'Engineer <C++> & Tools');
+  assert.equal(title('R&amp;amp;D Lead'), 'R&D Lead');
+  assert.equal(title(undefined), '');
+  assert.equal(title('  Staff\n  Engineer  '), 'Staff Engineer');
+});
+
 test('compactText backs off high surrogates so truncation never emits lone surrogates', () => {
   const truncated = compactText('abc😀def', 4);
   assert.equal(truncated, 'abc…');
