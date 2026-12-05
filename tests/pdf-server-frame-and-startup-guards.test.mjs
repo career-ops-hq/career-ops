@@ -1,0 +1,155 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import net from 'node:net';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  startPdfServer,
+  requestPdfRender,
+  ensureSharedPdfServer,
+} from '../lib/pdf-server.mjs';
+
+function testSocket(dir, label) {
+  if (process.platform === 'win32') {
+    return `\\\\.\\pipe\\career-ops-pdf-guard-${process.pid}-${label}-${Math.random().toString(36).slice(2)}`;
+  }
+  return join(dir, `${label}.sock`);
+}
+
+test('slow-loris / stalled IPC clients do not starve startPdfServer render slots', { timeout: 3_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'co-pdf-loris-'));
+  const socketPath = testSocket(dir, 'loris');
+  const stalls = [];
+  const server = await startPdfServer({
+    socketPath,
+    readTimeoutMs: 40,
+    launchBrowser: async () => ({ async close() {} }),
+    render: async (_browser, html, outputPath) => {
+      writeFileSync(outputPath, html);
+      return { outputPath, pageCount: 1, size: Buffer.byteLength(html) };
+    },
+  });
+  try {
+    // Open more stalled sockets than createLimiter(4) slots and send nothing.
+    for (let i = 0; i < 6; i++) {
+      const sock = net.connect(socketPath);
+      sock.on('error', () => {});
+      stalls.push(sock);
+    }
+    const out = join(dir, 'ok.pdf');
+    const res = await requestPdfRender(socketPath, {
+      html: '<p>unblocked</p>',
+      outputPath: out,
+      opts: {},
+      timeoutMs: 1_000,
+    });
+    assert.equal(res.pageCount, 1);
+    assert.equal(readFileSync(out, 'utf8'), '<p>unblocked</p>');
+  } finally {
+    for (const sock of stalls) sock.destroy();
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('startPdfServer validates IPC payload and filters unknown/prototype opts without launching browser', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'co-pdf-opts-'));
+  const socketPath = testSocket(dir, 'opts');
+  let launches = 0;
+  let seenOpts = null;
+  const server = await startPdfServer({
+    socketPath,
+    launchBrowser: async () => {
+      launches += 1;
+      return { async close() {} };
+    },
+    render: async (_browser, html, outputPath, opts) => {
+      seenOpts = opts;
+      writeFileSync(outputPath, html);
+      return { outputPath, pageCount: 1, size: Buffer.byteLength(html) };
+    },
+  });
+  try {
+    // Send a null payload directly over raw framed IPC — browser must not launch.
+    const rawResp = await new Promise((resolve, reject) => {
+      const sock = net.connect(socketPath, () => {
+        const body = Buffer.from('null');
+        const head = Buffer.alloc(4);
+        head.writeUInt32BE(body.length);
+        sock.write(Buffer.concat([head, body]));
+      });
+      const chunks = [];
+      sock.on('data', (c) => chunks.push(c));
+      sock.on('error', reject);
+      sock.on('end', () => {
+        const buf = Buffer.concat(chunks);
+        resolve(JSON.parse(buf.subarray(4).toString('utf8')));
+      });
+    });
+    assert.equal(rawResp.ok, false);
+    assert.match(rawResp.error, /invalid PDF render request payload/);
+    assert.equal(launches, 0, 'invalid payload must not launch Chromium');
+
+    // Oversized declared frame is rejected promptly before allocating.
+    const oversizedClosed = await new Promise((resolve) => {
+      const sock = net.connect(socketPath, () => {
+        sock.resume();
+        const head = Buffer.alloc(4);
+        head.writeUInt32BE(64 * 1024 * 1024);
+        sock.write(head);
+      });
+      sock.on('error', () => resolve(true));
+      sock.on('close', () => resolve(true));
+    });
+    assert.equal(oversizedClosed, true);
+
+    // Null opts on client side does not throw TypeError, and server enforces OPT_KEYS allowlist.
+    const out = join(dir, 'clean.pdf');
+    await requestPdfRender(socketPath, { html: '<p>clean</p>', outputPath: out, opts: null });
+    assert.deepEqual(seenOpts, {});
+
+    await new Promise((resolve, reject) => {
+      const sock = net.connect(socketPath, () => {
+        sock.resume();
+        const rawPayload = JSON.stringify({
+          html: '<p>filtered</p>',
+          outputPath: out,
+          opts: { reportNum: '12', evilKey: 'drop-me' },
+        });
+        const body = Buffer.from(rawPayload);
+        const head = Buffer.alloc(4);
+        head.writeUInt32BE(body.length);
+        sock.write(Buffer.concat([head, body]));
+      });
+      sock.on('error', reject);
+      sock.on('end', resolve);
+    });
+    assert.equal(seenOpts.reportNum, '12');
+    assert.equal('evilKey' in seenOpts, false, 'server must strip non-allowlisted option keys');
+  } finally {
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ensureSharedPdfServer fails fast when the child process exits before listening', { timeout: 3_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'co-pdf-failfast-'));
+  const scriptPath = join(dir, 'exit-immediately.mjs');
+  writeFileSync(scriptPath, 'process.exit(2);\n');
+  const savedSocket = process.env.CAREER_OPS_PDF_SOCKET;
+  process.env.CAREER_OPS_PDF_SOCKET = testSocket(dir, 'never');
+  const start = Date.now();
+  try {
+    await assert.rejects(
+      ensureSharedPdfServer(scriptPath, dir, dir),
+      (err) => err.code === 'PDF_SERVER_UNAVAILABLE' && /exited before listening/.test(err.message),
+    );
+    assert.ok(Date.now() - start < 2_500, 'should fail fast instead of waiting full 15s');
+    assert.equal(existsSync(scriptPath), true);
+  } finally {
+    if (savedSocket === undefined) delete process.env.CAREER_OPS_PDF_SOCKET;
+    else process.env.CAREER_OPS_PDF_SOCKET = savedSocket;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
