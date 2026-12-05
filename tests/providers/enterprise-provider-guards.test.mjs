@@ -278,3 +278,105 @@ test('successfactors: tightens detect() host checks, parseTiles/parseCsbJobs san
     console.error = origErr;
   }
 });
+
+test('phenom: a full page whose rows are all dropped does not end pagination while the total says more remain', async () => {
+  const origErr = console.error;
+  console.error = () => {};
+  try {
+    const calls = [];
+    const jobs = await phenom.fetch(
+      { name: 'PhenomCo', careers_url: 'https://careers.example.com', max_pages: 5 },
+      {
+        maxPages: 5,
+        sleep: async () => {},
+        fetchJson: async (_url, init) => {
+          const from = JSON.parse(init.body).from;
+          calls.push(from);
+          const list = from === 0
+            ? Array.from({ length: 100 }, (_, i) => ({ jobId: '   ', title: `Blank ${i}` }))
+            : [{ jobId: 'J-101', title: 'Valid Engineer' }];
+          return { refineSearch: { totalHits: 101, data: { jobs: list } } };
+        },
+      },
+    );
+    assert.deepEqual(calls, [0, 100]);
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].title, 'Valid Engineer');
+    assert.equal(parseRefineSearch({ refineSearch: { data: { jobs: [{ jobId: ' ', title: 'x' }] } } }, { origin: 'https://c.example', urlPrefix: 'p' }).rawCount, 1);
+  } finally {
+    console.error = origErr;
+  }
+});
+
+test('successfactors: dot-segment slugs fall back to "job"', () => {
+  const urls = ['..', ' .. ', '.', '%2e%2e', '%2E.', 'a.b'].map((unifiedUrlTitle, i) => parseCsbJobs({
+    jobSearchResult: [{ response: { id: String(i), unifiedStandardTitle: 'Role', unifiedUrlTitle } }],
+  }, { origin: 'https://jobs.example.com' }, 'en_US')[0].url);
+  assert.deepEqual(urls, [
+    'https://jobs.example.com/job/job/0-en_US',
+    'https://jobs.example.com/job/job/1-en_US',
+    'https://jobs.example.com/job/job/2-en_US',
+    'https://jobs.example.com/job/job/3-en_US',
+    'https://jobs.example.com/job/job/4-en_US',
+    'https://jobs.example.com/job/a.b/5-en_US',
+  ]);
+});
+
+test('successfactors RMK: an exact-limit short final page is complete, a sliced or full boundary page is truncated', async () => {
+  const origErr = console.error;
+  console.error = () => {};
+  const tile = (i) => `<li class="job-tile job-id-${i}"><a data-url="/job/x/${i}/" class="jobTitle-link" href="#">Role ${i}</a></li>`;
+  const run = async (sizes, maxJobs) => {
+    let page = 0;
+    return successfactors.fetch(
+      { name: 'RmkCo', careers_url: 'https://jobs.rmkco.example', max_jobs: maxJobs },
+      {
+        fetchText: async () => {
+          const start = sizes.slice(0, page).reduce((a, b) => a + b, 0);
+          const n = sizes[page++] ?? 0;
+          return Array.from({ length: n }, (_, i) => tile(start + i)).join('');
+        },
+      },
+    );
+  };
+  try {
+    const exact = await run([5, 2], 7);
+    assert.equal(exact.length, 7);
+    assert.equal(boardTruncation(exact), null);
+    const sliced = await run([5, 4], 7);
+    assert.equal(sliced.length, 7);
+    assert.equal(boardTruncation(sliced)?.reason, 'job-cap');
+    const fullBoundary = await run([5, 5, 5], 10);
+    assert.equal(fullBoundary.length, 10);
+    assert.equal(boardTruncation(fullBoundary)?.reason, 'job-cap');
+  } finally {
+    console.error = origErr;
+  }
+});
+
+test('successfactors CSB: a page cap from an early sweep is cleared once a later sweep read every reported posting', async () => {
+  const origErr = console.error;
+  console.error = () => {};
+  try {
+    let call = 0;
+    const jobs = await successfactors.fetch(
+      { name: 'CsbCo', careers_url: 'https://jobs.csbco.example', sfVariant: 'csb', max_pages: 1 },
+      {
+        fetchText: async () => '<a href="/search/?locale=en_US">en</a>',
+        fetchJson: async () => {
+          const base = (call++) * 10;
+          return {
+            totalJobs: 20,
+            jobSearchResult: Array.from({ length: 10 }, (_, i) => ({
+              response: { id: String(base + i), unifiedStandardTitle: `Role ${base + i}`, unifiedUrlTitle: `Role-${base + i}` },
+            })),
+          };
+        },
+      },
+    );
+    assert.equal(jobs.length, 20);
+    assert.equal(boardTruncation(jobs), null);
+  } finally {
+    console.error = origErr;
+  }
+});
