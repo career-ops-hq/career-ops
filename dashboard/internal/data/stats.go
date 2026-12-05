@@ -14,6 +14,8 @@ import (
 // containsWord reports whether s contains word bounded by non-letter/non-digit runes,
 // preventing short acronyms and stems ("pm", "ai", "intern", "head", "vp") from
 // colliding inside unrelated words ("development", "internal", "headless", "mvp").
+var noPluralWords = map[string]bool{"sr": true, "jr": true, "ai": true}
+
 func containsWord(s, word string) bool {
 	if word == "" {
 		return false
@@ -37,7 +39,9 @@ func containsWord(s, word string) bool {
 			// A regular plural is the same word ("directors", "PMs", "VPs",
 			// "heads of data"). Only a trailing "s" counts, so "headless" and
 			// "mvps" still do not match "head" or "vp".
-			if !afterOk && r == 's' {
+			// Seniority abbreviations ("sr", "jr") and "ai" take no plural: "SRS"
+			// is a requirements spec, not "Sr".
+			if !afterOk && r == 's' && !noPluralWords[word] {
 				rest := s[end+1:]
 				if rest == "" {
 					afterOk = true
