@@ -94,3 +94,11 @@ test('a thin Workday page that stays unconfirmed is reported as unreadable', () 
   const verdict = { result: 'uncertain', code: 'workday_render_unconfirmed', url: URL };
   assert.equal(isUnreadableVerdict(verdict), true);
 });
+
+test('scan --verify drops a thin Workday page without pinning it', async () => {
+  const offer = { company: 'Acme', title: 'Staff Engineer', url: URL };
+  const verdict = { result: 'uncertain', code: 'workday_render_unconfirmed', reason: 'unrendered' };
+  const result = await verifyOffers([offer], {}, { checkApi: async () => verdict });
+  assert.deepEqual(result.dropped.map((o) => o.url), [URL]);
+  assert.deepEqual([result.verified, result.expired, result.invalid], [[], [], []]);
+});
