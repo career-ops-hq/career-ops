@@ -558,7 +558,7 @@ Rules:
 
 #### Local job-facts cache (#1025)
 
-`evaluation-cache.mjs` indexes existing reports on each lookup; it creates no cache database, sends nothing, and never reads a CV, profile, tracker or application decision. Its identity is the validated strong record from `listing-fingerprint.mjs` (#1030): the same `schema_version`, `ats_provider`, `board_slug`, `posting_id` vocabulary referenced by application bundles (#1779). No URL-derived or SimHash substitute is permitted. If #1030 is not installed, lookup returns `listing-identity-unavailable` and the evaluation proceeds with a full fresh extraction.
+`evaluation-cache.mjs` indexes existing reports on each lookup; it creates no cache database, sends nothing, and never reads a CV, profile, tracker or application decision. Its identity is the validated strong record from `listing-fingerprint.mjs` (#1030): the same `schema_version`, `ats_provider`, `board_slug`, `posting_id` vocabulary referenced by application bundles (#1779). No URL-derived or SimHash substitute is permitted.
 
 The public v1 payload is `{schema_version: 1, listing_key, captured_at, job_facts: {company, role, advertised_comp, reports_to}}`. This is a **strict allowlist**, including value types:
 
