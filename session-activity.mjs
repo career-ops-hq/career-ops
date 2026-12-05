@@ -46,6 +46,7 @@ import { createHash, randomUUID } from 'crypto';
 import { join, resolve } from 'path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { flagValue, hasFlag, safeIntFlag } from './lib/cli-flags.mjs';
 
 const ROOT = getCareerOpsRoot();
 const DEFAULT_TTL_MS = 30 * 60 * 1000;
@@ -203,14 +204,48 @@ export function describeActiveOwner(owner) {
   return `another session appears to already be active on "${owner.key}"${label}, started ${when} — continuing anyway`;
 }
 
+const VALUE_FLAGS = ['--label', '--token', '--ttl-ms'];
+
+// The value flags, read in either spelling through lib/cli-flags.mjs. Read with
+// indexOf() before, `--token=<token>` was not seen, so `release` threw "Claim
+// ownership token is required" with the token on the command line, and
+// `--label=…` and `--ttl-ms=…` were dropped without a word.
+//
+// A value that is empty, blank, missing or another flag is a usage error, and
+// so is a --ttl-ms that is not a positive whole number. Number() turned "abc",
+// or a --ttl-ms with nothing after it, into NaN, and a NaN TTL never expires a
+// claim: `check` called an hours-old claim active and `gc` removed nothing.
+// Every occurrence is checked, not only the one flagValue() reads.
+function readValueFlags(args) {
+  for (let i = 0; i < args.length; i++) {
+    const flag = VALUE_FLAGS.find((name) => hasFlag([args[i]], name));
+    if (!flag) continue;
+    const value = args[i] === flag ? args[i + 1] : flagValue([args[i]], flag);
+    if (value === undefined || !value.trim() || value.startsWith('--')) {
+      return { error: `${flag} requires a value` };
+    }
+  }
+  const options = { label: flagValue(args, '--label'), token: flagValue(args, '--token') };
+  if (hasFlag(args, '--ttl-ms')) {
+    const raw = flagValue(args, '--ttl-ms');
+    const ttlMs = safeIntFlag(raw, null);
+    if (ttlMs === null || ttlMs <= 0) {
+      return { error: `--ttl-ms must be a positive whole number of milliseconds, got "${raw}"` };
+    }
+    options.ttlMs = ttlMs;
+  }
+  return options;
+}
+
 function runCli() {
-  const [,, cmd, arg] = process.argv;
-  const labelIdx = process.argv.indexOf('--label');
-  const label = labelIdx > -1 ? process.argv[labelIdx + 1] : undefined;
-  const tokenIdx = process.argv.indexOf('--token');
-  const token = tokenIdx > -1 ? process.argv[tokenIdx + 1] : undefined;
-  const ttlIdx = process.argv.indexOf('--ttl-ms');
-  const ttlMs = ttlIdx > -1 ? Number(process.argv[ttlIdx + 1]) : undefined;
+  const args = process.argv.slice(2);
+  const [cmd, arg] = args;
+  const flags = readValueFlags(args);
+  if (flags.error) {
+    process.stderr.write(`session-activity: ${flags.error}\n`);
+    return 1;
+  }
+  const { label, token, ttlMs } = flags;
 
   if (cmd === '--help' || cmd === '-h' || !cmd) {
     process.stdout.write([
