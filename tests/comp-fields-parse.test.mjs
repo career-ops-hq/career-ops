@@ -89,3 +89,16 @@ test('a benchmark in a clause is not posted pay because the line mentions the po
   assert.equal(posted.status, 'parsed');
   assert.equal(posted.fields.comp_min, 130000);
 });
+
+test('comp fields are written after a multiline advertised_comp value', () => {
+  const fields = { comp_min: 150000, comp_max: 200000, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated' };
+  for (const adv of ['>-\n  $150K-$200K\n  per year', '"$150K-$200K"', '|\n  $150K-$200K\n\n  per year']) {
+    const md = report({ adv }).replace('score: 4.0\n', 'score: 4.0\n');
+    const out = writeCompFields(md, fields);
+    const ms = readMachineSummary(out);
+    assert.ok(ms, JSON.stringify(adv));
+    assert.equal(ms.comp_min, 150000, JSON.stringify(adv));
+    assert.equal(ms.comp_source, 'jd_stated');
+    assert.match(String(ms.advertised_comp), /\$150K-\$200K/);
+  }
+});
