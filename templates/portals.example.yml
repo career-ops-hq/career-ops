@@ -1481,6 +1481,7 @@ search_queries:
 #   avature         <tenant>.avature.net  (branded host → provider: avature + api: the /careers/SearchJobs URL)
 #   amazon          amazon.jobs           (global board; provider: amazon + an amazon: filter block, see below)
 #   goldman         higher.gs.com         (Goldman Sachs careers; optional goldman: { experiences: [...] }, see below)
+#   tiktok          lifeattiktok.com, careers.tiktok.com  (TikTok careers; the whole board, see below)
 #   successfactors  *.successfactors.(eu|com) / *.jobs2web.com  (SAP SF Recruiting Marketing / RMK boards;
 #                   branded hosts like jobs.<company>.com need provider: successfactors + api: <board origin>)
 #   successfactors-classic  career<N>.successfactors.(eu|com)/career?company=<ID>  (SAP's own hosted
@@ -2200,6 +2201,11 @@ search_queries:
 #   max_pages: 20          # optional page cap (100 roles/page, default 20, max 100)
 #   enabled: true
 #
+# - name: TikTok                          # one company: TikTok's own careers search API
+#   careers_url: https://lifeattiktok.com/   # auto-detected (lifeattiktok.com, careers.tiktok.com)
+#   max_pages: 60          # optional page cap (100 postings/page, default 60, max 200)
+#   enabled: true
+#
 # - name: Google                          # Google Careers (Alphabet companies included)
 #   provider: google
 #   google:
@@ -2849,6 +2855,11 @@ tracked_companies:
     careers_url: https://jobs.bytedance.com
     keywords: ["AI", "大模型", "Agent"]
     enabled: true
+
+  - name: TikTok
+    careers_url: https://lifeattiktok.com/
+    notes: "Global hiring across the US, Europe, Asia and Latin America. Lists every role on its own careers site, which the scanner reads directly (no posting dates)."
+    enabled: false
 
   - name: DeepSeek
     careers_url: https://app.mokahr.com/social-recruitment/high-flyer/140576
