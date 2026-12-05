@@ -130,20 +130,111 @@ func readTrackerLockOwner(lockDir string) (trackerLockOwner, error) {
 	return owner, nil
 }
 
-func trackerLockCanRecover(lockDir string, stale time.Duration) bool {
-	if owner, err := readTrackerLockOwner(lockDir); err == nil && owner.PID > 0 {
+type recoverVerdict uint8
+
+const (
+	recoverLive recoverVerdict = iota
+	recoverStale
+	recoverVanished
+)
+
+func isMkdirContention(err error) bool {
+	return errors.Is(err, fs.ErrExist) || errors.Is(err, fs.ErrPermission)
+}
+
+func jitteredRetry(retry, remaining time.Duration) time.Duration {
+	if remaining <= 0 || retry <= 0 {
+		return 0
+	}
+	wait := retry
+	var buf [2]byte
+	if _, err := rand.Read(buf[:]); err == nil {
+		factor := 0.5 + float64(uint16(buf[0])<<8|uint16(buf[1]))/65536.0
+		wait = time.Duration(float64(retry) * factor)
+	}
+	if wait > remaining {
+		wait = remaining
+	}
+	return wait
+}
+
+// readTrackerLockOwnerStatus distinguishes true stamp absence/corruption (where
+// falling back to directory age + ownerless grace is safe) from transient read
+// or sharing errors while another holder owns the lock directory.
+func readTrackerLockOwnerStatus(lockDir string) (trackerLockOwner, bool) {
+	content, err := os.ReadFile(filepath.Join(lockDir, "owner.json"))
+	if err == nil {
+		var owner trackerLockOwner
+		if unmarshalErr := json.Unmarshal(content, &owner); unmarshalErr != nil {
+			return trackerLockOwner{}, true
+		}
+		return owner, true
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return trackerLockOwner{}, true
+	}
+	if info, statErr := os.Stat(lockDir); statErr == nil && !info.IsDir() {
+		return trackerLockOwner{}, true
+	}
+	return trackerLockOwner{}, false
+}
+
+// trackerLockRecoveryVerdict mirrors lib/dir-lock.mjs#lockRecoveryVerdict:
+// only recoverStale licenses os.RemoveAll; recoverVanished (ENOENT) and
+// recoverLive (active PID, unreadable metadata, or transient stat errors such as
+// Windows EPERM/EBUSY) never license deleting whatever is now at the path.
+func trackerLockRecoveryVerdict(lockDir string, stale time.Duration) (recoverVerdict, fs.FileInfo) {
+	judged, err := os.Stat(lockDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return recoverVanished, nil
+		}
+		return recoverLive, nil
+	}
+	owner, inspected := readTrackerLockOwnerStatus(lockDir)
+	if !inspected {
+		return recoverLive, nil
+	}
+	if owner.PID > 0 {
 		switch getProcessStatus(owner.PID) {
 		case processDead:
-			return true
+			return recoverStale, judged
 		case processAlive:
-			return false
+			return recoverLive, nil
 		}
 	}
-	info, err := os.Stat(lockDir)
-	if err != nil {
-		return true
+	grace := envMilliseconds("CAREER_OPS_OWNERLESS_GRACE_MS", time.Second)
+	if stale > grace {
+		grace = stale
 	}
-	return time.Since(info.ModTime()) > stale
+	if time.Since(judged.ModTime()) > grace {
+		return recoverStale, judged
+	}
+	return recoverLive, nil
+}
+
+func removeStaleDirVerified(dir string, judged fs.FileInfo) bool {
+	if judged == nil {
+		return false
+	}
+	current, err := os.Stat(dir)
+	if err != nil || !os.SameFile(judged, current) {
+		return false
+	}
+	return os.RemoveAll(dir) == nil
+}
+
+func writeTrackerLockOwnerExclusive(ownerPath string, content []byte) error {
+	file, err := os.OpenFile(ownerPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(content)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
 }
 
 func acquireTrackerLock(trackerPath string, options trackerLockOptions) (*trackerLock, error) {
@@ -174,10 +265,23 @@ func acquireTrackerLock(trackerPath string, options trackerLockOptions) (*tracke
 		return nil, err
 	}
 	deadline := time.Now().Add(options.timeout)
+	var lastContentionErr error
 
-	for time.Now().Before(deadline) {
+	for time.Until(deadline) > 0 {
 		err := os.Mkdir(lockDir, 0o755)
 		if err == nil {
+			createdInfo, statErr := os.Stat(lockDir)
+			if statErr != nil {
+				if errors.Is(statErr, fs.ErrNotExist) || isMkdirContention(statErr) {
+					lastContentionErr = statErr
+					if wait := jitteredRetry(options.retry, time.Until(deadline)); wait > 0 {
+						time.Sleep(wait)
+					}
+					continue
+				}
+				return nil, statErr
+			}
+
 			owner := trackerLockOwner{
 				PID:       os.Getpid(),
 				Token:     token,
@@ -185,41 +289,91 @@ func acquireTrackerLock(trackerPath string, options trackerLockOptions) (*tracke
 				Tracker:   canonicalTracker,
 			}
 			content, marshalErr := json.MarshalIndent(owner, "", "  ")
-			if marshalErr == nil {
-				marshalErr = os.WriteFile(filepath.Join(lockDir, "owner.json"), content, 0o644)
-			}
 			if marshalErr != nil {
-				_ = os.RemoveAll(lockDir)
+				if cur, curErr := os.Stat(lockDir); curErr == nil && os.SameFile(createdInfo, cur) {
+					_ = os.RemoveAll(lockDir)
+				}
 				return nil, marshalErr
 			}
-			return &trackerLock{dir: lockDir, token: token}, nil
+
+			writeErr := writeTrackerLockOwnerExclusive(filepath.Join(lockDir, "owner.json"), content)
+			if writeErr != nil {
+				// Lost race: lockDir was reclaimed/replaced between Mkdir and stamping.
+				// Never call RemoveAll(lockDir) here — it could delete the new holder's live lock.
+				if errors.Is(writeErr, fs.ErrNotExist) || errors.Is(writeErr, fs.ErrExist) || isMkdirContention(writeErr) {
+					lastContentionErr = writeErr
+					if wait := jitteredRetry(options.retry, time.Until(deadline)); wait > 0 {
+						time.Sleep(wait)
+					}
+					continue
+				}
+				if cur, curErr := os.Stat(lockDir); curErr == nil && os.SameFile(createdInfo, cur) {
+					_ = os.RemoveAll(lockDir)
+				}
+				return nil, writeErr
+			}
+
+			confirmInfo, confirmStatErr := os.Stat(lockDir)
+			confirmedOwner, confirmReadErr := readTrackerLockOwner(lockDir)
+			if confirmStatErr != nil || !os.SameFile(createdInfo, confirmInfo) || confirmReadErr != nil || confirmedOwner.Token != token {
+				if confirmStatErr == nil && os.SameFile(createdInfo, confirmInfo) && confirmReadErr != nil {
+					_ = os.RemoveAll(lockDir)
+				}
+				if confirmStatErr != nil {
+					lastContentionErr = confirmStatErr
+				} else if confirmReadErr != nil {
+					lastContentionErr = confirmReadErr
+				}
+				if wait := jitteredRetry(options.retry, time.Until(deadline)); wait > 0 {
+					time.Sleep(wait)
+				}
+				continue
+			}
+
+			return &trackerLock{
+				dir:           lockDir,
+				token:         token,
+				ownerVerified: true,
+				verifiedDir:   confirmInfo,
+			}, nil
 		}
-		if !errors.Is(err, fs.ErrExist) {
+		if !isMkdirContention(err) {
 			return nil, err
 		}
+		lastContentionErr = err
 
 		guardAcquired := false
-		if err := os.Mkdir(recoverGuard, 0o755); err == nil {
+		guardErr := os.Mkdir(recoverGuard, 0o755)
+		if guardErr == nil {
 			guardAcquired = true
-		} else if errors.Is(err, fs.ErrExist) && trackerLockCanRecover(recoverGuard, options.stale) {
-			_ = os.RemoveAll(recoverGuard)
-		} else if !errors.Is(err, fs.ErrExist) {
-			return nil, err
+		} else if !isMkdirContention(guardErr) {
+			return nil, guardErr
+		} else {
+			lastContentionErr = guardErr
+			if errors.Is(guardErr, fs.ErrExist) {
+				if verdict, judgedGuard := trackerLockRecoveryVerdict(recoverGuard, options.stale); verdict == recoverStale {
+					_ = removeStaleDirVerified(recoverGuard, judgedGuard)
+				}
+			}
 		}
 
 		if guardAcquired {
-			recoverable := trackerLockCanRecover(lockDir, options.stale)
-			if recoverable {
-				_ = os.RemoveAll(lockDir)
-			}
+			verdict, judgedLock := trackerLockRecoveryVerdict(lockDir, options.stale)
+			reclaimed := verdict == recoverStale && removeStaleDirVerified(lockDir, judgedLock)
 			_ = os.RemoveAll(recoverGuard)
-			if recoverable {
+			if reclaimed {
 				continue
 			}
 		}
-		time.Sleep(options.retry)
+
+		if wait := jitteredRetry(options.retry, time.Until(deadline)); wait > 0 {
+			time.Sleep(wait)
+		}
 	}
 
+	if lastContentionErr != nil && !errors.Is(lastContentionErr, fs.ErrExist) {
+		return nil, fmt.Errorf("timed out waiting for tracker lock at %s: %w", lockDir, lastContentionErr)
+	}
 	return nil, fmt.Errorf("timed out waiting for tracker lock at %s", lockDir)
 }
 
