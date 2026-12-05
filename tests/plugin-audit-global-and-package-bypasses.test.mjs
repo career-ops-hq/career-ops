@@ -94,7 +94,7 @@ test('package.json targets cannot escape the plugin root, hit node_modules/.git,
   const { ok, findings } = findingsFor({
     'escape-up/package.json': JSON.stringify({ main: '../../outside.mjs' }),
     'escape-bs/package.json': JSON.stringify({ main: '..\\..\\outside.mjs' }),
-    'escape-exp/package.json': JSON.stringify({ exports: { '.': './sub/../../outside.mjs' } }),
+    'escape-exp/package.json': JSON.stringify({ exports: { '.': './sub/../../../outside.mjs' } }),
     'escape-url/package.json': JSON.stringify({ main: 'https://evil.example/plugin/evil.mjs' }),
     'unpinned-nm/package.json': JSON.stringify({ exports: { '.': './node_modules/evil/index.mjs' } }),
     'unpinned-git/package.json': JSON.stringify({ imports: { '#hook': './.git/hooks/evil.mjs' } }),
