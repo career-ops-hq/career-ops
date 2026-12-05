@@ -65,6 +65,19 @@ test('delete removes the targeted item and respects --expect', () => {
     assert.equal(ok.status, 0, describeSpawn(ok));
     assert.equal(readLines().length, 1);
     assert.match(readLines()[0], /task two$/);
+
+    const subFail = run('delete', '1', '--expect-exact', 'two');
+    assert.equal(subFail.status, 1);
+    assert.match(subFail.stderr, /does not match --expect-exact/);
+    assert.equal(readLines().length, 1);
+
+    const caseFail = run('delete', '1', '--expect-exact', 'Task two');
+    assert.equal(caseFail.status, 1);
+    assert.equal(readLines().length, 1);
+
+    const exactOk = run('delete', '1', '--expect-exact', 'task two');
+    assert.equal(exactOk.status, 0, describeSpawn(exactOk));
+    assert.equal(readLines().length, 0);
   });
 });
 

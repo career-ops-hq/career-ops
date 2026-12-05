@@ -4,69 +4,15 @@ import path from "node:path";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { coreProfileEnv } from "@/lib/core/profile-path.mjs";
+import { parseInbox } from "@/lib/agent-inbox-parse.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-type InboxItem = {
-  id: number;
-  done: boolean;
-  timestamp: string;
-  request: string;
-  result?: string;
-  raw: string;
-};
-
 function getInboxPath(root: string): string {
   const override = process.env.CAREER_OPS_INBOX?.trim();
   return override ? path.resolve(override) : path.join(root, "data", "agent-inbox.md");
-}
-
-function parseInbox(content: string): InboxItem[] {
-  const lines = content.split("\n");
-  const items: InboxItem[] = [];
-
-  let idx = 1;
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    const match = /^- \[([ xX])\]\s*(.*)$/.exec(trimmed);
-    if (!match) continue;
-
-    const done = match[1].toLowerCase() === "x";
-    const fullText = match[2];
-
-    let timestamp = "";
-    let request = fullText;
-    let result: string | undefined = undefined;
-
-    // Only parse result annotations on completed entries so literal
-    // "→ result:" text in pending requests is preserved verbatim.
-    if (done) {
-      const resultSplit = fullText.split(/\s*→\s*result:\s*/i);
-      if (resultSplit.length > 1) {
-        request = resultSplit[0];
-        result = resultSplit.slice(1).join(" → result: ").trim();
-      }
-    }
-
-    const stampMatch = /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s*—\s*(.*)$/.exec(request);
-    if (stampMatch) {
-      timestamp = stampMatch[1];
-      request = stampMatch[2];
-    }
-
-    items.push({
-      id: idx++,
-      done,
-      timestamp,
-      request,
-      result,
-      raw: lines[i],
-    });
-  }
-
-  return items;
 }
 
 function readInboxFile(inboxPath: string): { exists: boolean; content: string } {
@@ -111,8 +57,8 @@ function runInboxCli(root: string, args: string[]): Promise<{ ok: boolean; stder
 
 function cliErrorStatus(message: string): number {
   if (/no item #\d+/i.test(message)) return 404;
-  if (/does not contain --expect|already (resolved|pending)/i.test(message)) return 409;
-  if (/needs a|unrecognized flag/i.test(message)) return 400;
+  if (/does not (contain --expect|match --expect-exact)|already (resolved|pending)/i.test(message)) return 409;
+  if (/needs (a|the)|unrecognized flag/i.test(message)) return 400;
   return 500;
 }
 
@@ -204,8 +150,18 @@ export async function POST(req: Request) {
       if (typeof id !== "number" || !Number.isInteger(id) || id < 1) {
         return Response.json({ error: "A valid integer id is required" }, { status: 400 });
       }
+      if (typeof expect === "string" && expect.length > 0) {
+        const read = readInboxFile(inboxPath);
+        const current = read.exists ? parseInbox(read.content).find((item) => item.id === id) : undefined;
+        if (current && current.request !== expectText) {
+          return Response.json(
+            { error: `Item #${id} text does not match expected request` },
+            { status: 409 },
+          );
+        }
+      }
       cliArgs = ["delete", String(id)];
-      if (expectText) cliArgs.push("--expect", expectText);
+      if (expectText) cliArgs.push("--expect-exact", expectText);
     } else if (action === "clear-resolved") {
       cliArgs = ["clear-resolved"];
     } else {

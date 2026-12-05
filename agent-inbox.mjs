@@ -322,9 +322,25 @@ function list() {
 }
 
 /**
+ * Extract the displayed request text from a parsed checklist item by stripping
+ * any completion result suffix and local timestamp prefix.
+ */
+function extractItemRequest(target) {
+  let req = target.text;
+  if (target.done) {
+    const resultSplit = req.split(/\s*→\s*result:\s*/i);
+    if (resultSplit.length > 1) req = resultSplit[0];
+  }
+  const stampMatch = /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s*—\s*(.*)$/.exec(req);
+  if (stampMatch) req = stampMatch[2];
+  return req;
+}
+
+/**
  * Shared locked transaction for item-number mutations (`resolve`, `reopen`, `delete`).
- * Validates the 1-based item number, CLI flags, existence, and `--expect` guards
- * inside `withPipelineLock`, then atomically rewrites the queue file.
+ * Validates the 1-based item number, CLI flags, existence, and `--expect` /
+ * `--expect-exact` guards inside `withPipelineLock`, then atomically rewrites
+ * the queue file.
  */
 async function mutateItem(cmdName, handler) {
   const n = Number(process.argv[3]);
@@ -342,6 +358,13 @@ async function mutateItem(cmdName, handler) {
     const missing = expects.find((expect) => !target.text.toLowerCase().includes(expect.toLowerCase()));
     if (missing !== undefined) {
       return { error: `item #${n} does not contain --expect ${JSON.stringify(missing)} — refusing to ${cmdName}:\n  #${n}: ${target.text}` };
+    }
+    const exactExpects = optAll('expect-exact');
+    if (exactExpects.includes('')) return { error: '--expect-exact needs the exact expected request text' };
+    const actualRequest = extractItemRequest(target);
+    const mismatch = exactExpects.find((expected) => actualRequest !== expected);
+    if (mismatch !== undefined) {
+      return { error: `item #${n} does not match --expect-exact ${JSON.stringify(mismatch)} — refusing to ${cmdName}:\n  #${n}: ${target.text}` };
     }
 
     const lines = readFileSync(PATH, 'utf8').split('\n');
@@ -363,16 +386,16 @@ async function mutateItem(cmdName, handler) {
 
 async function resolve() {
   if (process.argv[3] === '--help' || process.argv[3] === '-h') {
-    validateFlags(process.argv.slice(3), ['--expect', '--result', '--help', '-h'], USAGE, {
-      valueFlags: ['--expect', '--result'],
+    validateFlags(process.argv.slice(3), ['--expect', '--expect-exact', '--result', '--help', '-h'], USAGE, {
+      valueFlags: ['--expect', '--expect-exact', '--result'],
       requireOperand: true,
     });
     return;
   }
   const n = Number(process.argv[3]);
   if (!Number.isInteger(n) || n < 1) fail('resolve needs a 1-based item number (see `list`)');
-  validateFlags(process.argv.slice(4), ['--expect', '--result', '--help', '-h'], USAGE, {
-    valueFlags: ['--expect', '--result'],
+  validateFlags(process.argv.slice(4), ['--expect', '--expect-exact', '--result', '--help', '-h'], USAGE, {
+    valueFlags: ['--expect', '--expect-exact', '--result'],
     requireOperand: true,
   });
   const outcome = await mutateItem('resolve', ({ n: num, target, lines }) => {
@@ -390,16 +413,16 @@ async function resolve() {
 
 async function reopen() {
   if (process.argv[3] === '--help' || process.argv[3] === '-h') {
-    validateFlags(process.argv.slice(3), ['--expect', '--help', '-h'], USAGE, {
-      valueFlags: ['--expect'],
+    validateFlags(process.argv.slice(3), ['--expect', '--expect-exact', '--help', '-h'], USAGE, {
+      valueFlags: ['--expect', '--expect-exact'],
       requireOperand: true,
     });
     return;
   }
   const n = Number(process.argv[3]);
   if (!Number.isInteger(n) || n < 1) fail('reopen needs a 1-based item number (see `list`)');
-  validateFlags(process.argv.slice(4), ['--expect', '--help', '-h'], USAGE, {
-    valueFlags: ['--expect'],
+  validateFlags(process.argv.slice(4), ['--expect', '--expect-exact', '--help', '-h'], USAGE, {
+    valueFlags: ['--expect', '--expect-exact'],
     requireOperand: true,
   });
   const outcome = await mutateItem('reopen', ({ n: num, target, lines }) => {
@@ -417,16 +440,16 @@ async function reopen() {
 
 async function remove() {
   if (process.argv[3] === '--help' || process.argv[3] === '-h') {
-    validateFlags(process.argv.slice(3), ['--expect', '--help', '-h'], USAGE, {
-      valueFlags: ['--expect'],
+    validateFlags(process.argv.slice(3), ['--expect', '--expect-exact', '--help', '-h'], USAGE, {
+      valueFlags: ['--expect', '--expect-exact'],
       requireOperand: true,
     });
     return;
   }
   const n = Number(process.argv[3]);
   if (!Number.isInteger(n) || n < 1) fail('delete needs a 1-based item number (see `list`)');
-  validateFlags(process.argv.slice(4), ['--expect', '--help', '-h'], USAGE, {
-    valueFlags: ['--expect'],
+  validateFlags(process.argv.slice(4), ['--expect', '--expect-exact', '--help', '-h'], USAGE, {
+    valueFlags: ['--expect', '--expect-exact'],
     requireOperand: true,
   });
   const outcome = await mutateItem('delete', ({ target, lines }) => {
@@ -465,14 +488,15 @@ const USAGE =
   'Usage:\n' +
   '  node agent-inbox.mjs add "evaluate https://acme.com/jobs/42" [--supersede "prefix"]\n' +
   '  node agent-inbox.mjs list [--all]\n' +
-  '  node agent-inbox.mjs resolve <n> [--expect "substring"] [--result "..."]\n' +
-  '  node agent-inbox.mjs reopen <n> [--expect "substring"]\n' +
-  '  node agent-inbox.mjs delete <n> [--expect "substring"]\n' +
+  '  node agent-inbox.mjs resolve <n> [--expect "substring"] [--expect-exact "exact request"] [--result "..."]\n' +
+  '  node agent-inbox.mjs reopen <n> [--expect "substring"] [--expect-exact "exact request"]\n' +
+  '  node agent-inbox.mjs delete <n> [--expect "substring"] [--expect-exact "exact request"]\n' +
   '  node agent-inbox.mjs clear-resolved\n' +
   '\n' +
   'Numbers are stable file positions: `list` shows gaps once items are\n' +
   'resolved, and a batch of resolves read off one `list` stays correct.\n' +
   '--expect aborts unless the target item contains that substring.\n' +
+  '--expect-exact aborts unless the target item request matches exactly.\n' +
   '--supersede resolves pending items whose request starts with the prefix,\n' +
   'then queues the new one (for a job that re-queues the same alert).\n';
 

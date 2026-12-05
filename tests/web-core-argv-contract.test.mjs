@@ -199,6 +199,12 @@ const CALL_SITES = [
     probe: 'flags-only',
   },
   {
+    source: 'web/src/app/api/inbox/route.ts',
+    script: 'agent-inbox.mjs',
+    args: ['delete', '1', '--expect-exact', 'item'],
+    probe: 'flags-only',
+  },
+  {
     source: 'web/src/lib/core/pipeline.ts',
     script: null,
     args: [],

@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { assignInboxItemKeys, type InboxItem } from "@/lib/agent-inbox-parse.mjs";
 import {
   Inbox,
   CheckCircle2,
@@ -15,15 +16,6 @@ import {
   ShieldCheck,
   AlertTriangle,
 } from "lucide-react";
-
-type InboxItem = {
-  id: number;
-  done: boolean;
-  timestamp: string;
-  request: string;
-  result?: string;
-  raw: string;
-};
 
 const PRESET_PROMPTS = [
   { label: "Evaluate JD", prefix: "evaluate " },
@@ -42,68 +34,129 @@ export default function InboxPage() {
   const [newRequest, setNewRequest] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [copiedId, setCopiedId] = useState<number | string | null>(null);
-  const [resolvingId, setResolvingId] = useState<number | null>(null);
-  const [resultNote, setResultNote] = useState("");
+  const [resolvingKey, setResolvingKey] = useState<string | null>(null);
+  const [draftsByKey, setDraftsByKey] = useState<Record<string, string>>({});
 
-  const fetchInbox = async () => {
+  const itemsRef = useRef<InboxItem[]>([]);
+  const requestSeqRef = useRef(0);
+  const pendingWritesRef = useRef(0);
+  const writeChainRef = useRef<Promise<void>>(Promise.resolve());
+
+  const applyItemsSnapshot = useCallback((nextItems: InboxItem[], clearKeys: string[] = []) => {
+    itemsRef.current = nextItems;
+    setItems(nextItems);
+    const nextKeys = assignInboxItemKeys(nextItems);
+    const activePendingKeys = new Set<string>();
+    nextItems.forEach((it, idx) => {
+      if (!it.done) activePendingKeys.add(nextKeys[idx]);
+    });
+    const removed = new Set(clearKeys);
+    setResolvingKey((prev) => (prev && !removed.has(prev) && activePendingKeys.has(prev) ? prev : null));
+    setDraftsByKey((prev) => {
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (!removed.has(k) && activePendingKeys.has(k)) {
+          next[k] = v;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const fetchInbox = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const res = await fetch("/api/inbox");
       const data = await res.json();
+      if (seq !== requestSeqRef.current || pendingWritesRef.current > 0) return;
       if (!res.ok) {
         setError(data.error || "Failed to load Agent Inbox");
         return;
       }
-      setItems(data.items || []);
+      applyItemsSnapshot(data.items || []);
     } catch (e) {
+      if (seq !== requestSeqRef.current || pendingWritesRef.current > 0) return;
       setError(e instanceof Error ? e.message : "Failed to load Agent Inbox");
     } finally {
       setLoading(false);
     }
-  };
+  }, [applyItemsSnapshot]);
 
   useEffect(() => {
     fetchInbox();
+  }, [fetchInbox]);
+
+  const enqueueWrite = useCallback((task: () => Promise<void>) => {
+    pendingWritesRef.current += 1;
+    ++requestSeqRef.current;
+    const run = async () => {
+      try {
+        await task();
+      } finally {
+        pendingWritesRef.current -= 1;
+      }
+    };
+    const next = writeChainRef.current.then(run, run);
+    writeChainRef.current = next;
+    return next;
   }, []);
+
+  const findLiveItem = useCallback((itemKey: string): InboxItem | undefined => {
+    const keys = assignInboxItemKeys(itemsRef.current);
+    const idx = keys.indexOf(itemKey);
+    return idx >= 0 ? itemsRef.current[idx] : undefined;
+  }, []);
+
+  const keyedItems = useMemo(() => {
+    const keys = assignInboxItemKeys(items);
+    return items.map((item, idx) => ({ item, key: keys[idx] }));
+  }, [items]);
 
   const pendingItems = useMemo(() => items.filter((i) => !i.done), [items]);
   const resolvedItems = useMemo(() => items.filter((i) => i.done), [items]);
 
   const filteredItems = useMemo(() => {
-    let list = items;
-    if (filter === "pending") list = pendingItems;
-    if (filter === "done") list = resolvedItems;
+    let list = keyedItems;
+    if (filter === "pending") list = list.filter((entry) => !entry.item.done);
+    if (filter === "done") list = list.filter((entry) => entry.item.done);
 
     if (!search.trim()) return list;
     const q = search.toLowerCase();
     return list.filter(
-      (i) =>
+      ({ item: i }) =>
         i.request.toLowerCase().includes(q) ||
         (i.result && i.result.toLowerCase().includes(q)) ||
         i.timestamp.toLowerCase().includes(q),
     );
-  }, [items, filter, pendingItems, resolvedItems, search]);
+  }, [keyedItems, filter, search]);
 
   const handleAddTask = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!newRequest.trim() || submitting) return;
+    const submittedText = newRequest.trim();
+    if (!submittedText || submitting) return;
 
     setSubmitting(true);
     setError(null);
     try {
-      const res = await fetch("/api/inbox", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "add", request: newRequest.trim() }),
+      await enqueueWrite(async () => {
+        const res = await fetch("/api/inbox", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "add", request: submittedText }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          setError(data.error || "Failed to queue task");
+          return;
+        }
+        applyItemsSnapshot(data.items || []);
+        setNewRequest((current) => (current.trim() === submittedText ? "" : current));
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        setError(data.error || "Failed to queue task");
-        return;
-      }
-      setItems(data.items || []);
-      setNewRequest("");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to queue task");
     } finally {
@@ -111,79 +164,86 @@ export default function InboxPage() {
     }
   };
 
-  const handleToggleDone = async (item: InboxItem) => {
+  const handleToggleDone = async (itemKey: string) => {
     setError(null);
     try {
-      const res = await fetch("/api/inbox", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "toggle",
-          id: item.id,
-          done: !item.done,
-          expect: item.request,
-        }),
+      await enqueueWrite(async () => {
+        const liveItem = findLiveItem(itemKey);
+        if (!liveItem) return;
+        const res = await fetch("/api/inbox", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "toggle",
+            id: liveItem.id,
+            done: !liveItem.done,
+            expect: liveItem.request,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          setError(data.error || "Failed to update task");
+          return;
+        }
+        applyItemsSnapshot(data.items || []);
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        setError(data.error || "Failed to update task");
-        return;
-      }
-      setItems(data.items || []);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to update task");
     }
   };
 
-  const handleConfirmResolve = async (item: InboxItem) => {
+  const handleConfirmResolve = async (itemKey: string) => {
+    const note = (draftsByKey[itemKey] ?? "").trim();
     setError(null);
     try {
-      const res = await fetch("/api/inbox", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "resolve",
-          id: item.id,
-          done: true,
-          result: resultNote.trim(),
-          expect: item.request,
-        }),
+      await enqueueWrite(async () => {
+        const liveItem = findLiveItem(itemKey);
+        if (!liveItem || liveItem.done) return;
+        const res = await fetch("/api/inbox", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "resolve",
+            id: liveItem.id,
+            done: true,
+            result: note,
+            expect: liveItem.request,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          setError(data.error || "Failed to resolve task");
+          return;
+        }
+        applyItemsSnapshot(data.items || [], [itemKey]);
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        setError(data.error || "Failed to resolve task");
-        return;
-      }
-      setItems(data.items || []);
-      setResolvingId(null);
-      setResultNote("");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to resolve task");
     }
   };
 
-  const handleDeleteItem = async (item: InboxItem) => {
+  const handleDeleteItem = async (itemKey: string) => {
     setError(null);
     try {
-      const res = await fetch("/api/inbox", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "delete",
-          id: item.id,
-          expect: item.request,
-        }),
+      await enqueueWrite(async () => {
+        const liveItem = findLiveItem(itemKey);
+        if (!liveItem) return;
+        const res = await fetch("/api/inbox", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "delete",
+            id: liveItem.id,
+            expect: liveItem.request,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          setError(data.error || "Failed to delete task");
+          return;
+        }
+        applyItemsSnapshot(data.items || [], [itemKey]);
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        setError(data.error || "Failed to delete task");
-        return;
-      }
-      if (resolvingId === item.id) {
-        setResolvingId(null);
-        setResultNote("");
-      }
-      setItems(data.items || []);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to delete task");
     }
@@ -193,17 +253,19 @@ export default function InboxPage() {
     if (!confirm("Clear all resolved items from your Agent Inbox?")) return;
     setError(null);
     try {
-      const res = await fetch("/api/inbox", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "clear-resolved" }),
+      await enqueueWrite(async () => {
+        const res = await fetch("/api/inbox", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "clear-resolved" }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          setError(data.error || "Failed to clear resolved items");
+          return;
+        }
+        applyItemsSnapshot(data.items || []);
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        setError(data.error || "Failed to clear resolved items");
-        return;
-      }
-      setItems(data.items || []);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to clear resolved items");
     }
@@ -333,9 +395,10 @@ export default function InboxPage() {
           <input
             type="text"
             value={newRequest}
+            disabled={submitting}
             onChange={(e) => setNewRequest(e.target.value)}
             placeholder="e.g. evaluate https://greenhouse.io/acme/jobs/1234 or draft follow-up for #4"
-            className="flex-1 rounded-xl border border-border bg-surface-hover/30 px-3.5 py-2 text-xs text-foreground placeholder:text-muted focus:border-brand focus:outline-none"
+            className="flex-1 rounded-xl border border-border bg-surface-hover/30 px-3.5 py-2 text-xs text-foreground placeholder:text-muted focus:border-brand focus:outline-none disabled:opacity-60"
           />
           <button
             type="submit"
@@ -354,8 +417,9 @@ export default function InboxPage() {
             <button
               key={p.label}
               type="button"
+              disabled={submitting}
               onClick={() => setNewRequest(p.prefix)}
-              className="text-[11px] px-2 py-0.5 rounded-md border border-border bg-surface-hover/40 text-muted hover:text-foreground hover:border-brand/40 transition"
+              className="text-[11px] px-2 py-0.5 rounded-md border border-border bg-surface-hover/40 text-muted hover:text-foreground hover:border-brand/40 disabled:opacity-50 transition"
             >
               + {p.label}
             </button>
@@ -445,9 +509,9 @@ export default function InboxPage() {
         </div>
       ) : (
         <div className="space-y-3">
-          {filteredItems.map((item) => (
+          {filteredItems.map(({ item, key: itemKey }) => (
             <div
-              key={item.id}
+              key={itemKey}
               className={`rounded-2xl border p-4 sm:p-5 transition-all space-y-3 ${
                 item.done
                   ? "border-border/60 bg-surface/50 opacity-80"
@@ -458,7 +522,7 @@ export default function InboxPage() {
                 <div className="flex items-start gap-3 flex-1">
                   <button
                     type="button"
-                    onClick={() => handleToggleDone(item)}
+                    onClick={() => handleToggleDone(itemKey)}
                     aria-label={`Mark "${item.request}" as ${item.done ? "pending" : "resolved"}`}
                     className={`mt-0.5 flex items-center justify-center size-5 rounded-md border transition-all ${
                       item.done
@@ -511,28 +575,25 @@ export default function InboxPage() {
                   {!item.done && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setResultNote("");
-                        setResolvingId(resolvingId === item.id ? null : item.id);
-                      }}
+                      onClick={() => setResolvingKey(resolvingKey === itemKey ? null : itemKey)}
                       className="text-xs px-2.5 py-1 rounded-lg border border-border bg-surface text-muted hover:text-foreground transition"
                       title="Annotate Result"
                     >
-                      {resolvingId === item.id ? "Cancel" : "Add Result"}
+                      {resolvingKey === itemKey ? "Cancel" : "Add Result"}
                     </button>
                   )}
                   <button
                     type="button"
-                    onClick={() => copyText(item.request, item.id)}
+                    onClick={() => copyText(item.request, itemKey)}
                     aria-label={`Copy "${item.request}"`}
                     className="p-1.5 rounded-lg text-muted hover:text-foreground hover:bg-surface-hover transition"
                     title="Copy request prompt"
                   >
-                    {copiedId === item.id ? <Check className="size-3.5 text-brand-text" /> : <Copy className="size-3.5" />}
+                    {copiedId === itemKey ? <Check className="size-3.5 text-brand-text" /> : <Copy className="size-3.5" />}
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleDeleteItem(item)}
+                    onClick={() => handleDeleteItem(itemKey)}
                     aria-label={`Delete "${item.request}"`}
                     className="p-1.5 rounded-lg text-muted hover:text-red-700 dark:hover:text-red-400 hover:bg-surface-hover transition"
                     title="Delete item"
@@ -543,18 +604,18 @@ export default function InboxPage() {
               </div>
 
               {/* Inline Result Annotation Drawer */}
-              {resolvingId === item.id && (
+              {resolvingKey === itemKey && (
                 <div className="pt-2 border-t border-border flex flex-col sm:flex-row gap-2 animate-in fade-in duration-100">
                   <input
                     type="text"
-                    value={resultNote}
-                    onChange={(e) => setResultNote(e.target.value)}
+                    value={draftsByKey[itemKey] ?? ""}
+                    onChange={(e) => setDraftsByKey((prev) => ({ ...prev, [itemKey]: e.target.value }))}
                     placeholder="e.g. Scored 4.2/5 · Report 042 created · Tailored CV generated"
                     className="flex-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-foreground focus:border-brand focus:outline-none"
                   />
                   <button
                     type="button"
-                    onClick={() => handleConfirmResolve(item)}
+                    onClick={() => handleConfirmResolve(itemKey)}
                     className="px-3 py-1.5 rounded-lg bg-brand text-brand-foreground text-xs font-semibold hover:bg-brand-200 shadow-sm"
                   >
                     Mark Resolved
