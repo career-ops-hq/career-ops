@@ -35,7 +35,7 @@ export const INDEX_PAGE_SIZE = 50;
 export const INDEX_MAX_PAGES_PER_SEARCH = 4;
 /** Requests per scan, over every search together. */
 export const INDEX_MAX_REQUESTS = 24;
-/** The server allows 60 requests a minute per address without a key. */
+/** The server limits requests per address; the gap keeps a scan well under that limit. */
 export const INDEX_REQUEST_GAP_MS = 1_100;
 /** Short on purpose: the scan never waits long on this source. */
 export const INDEX_TIMEOUT_MS = 8_000;
