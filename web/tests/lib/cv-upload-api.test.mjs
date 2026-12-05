@@ -57,6 +57,35 @@ test("cv upload POST rejects PDF, DOCX, binary, empty, missing, and oversized fi
     new Request("http://fixture.invalid/api/cv/upload", { method: "POST", body: binaryForm }),
   );
   assert.equal(binaryRes.status, 400);
+
+  const spoofedPdfForm = new FormData();
+  spoofedPdfForm.append("file", new File(["%PDF-1.4 fake ascii pdf"], "resume.txt", { type: "text/plain" }));
+  assert.equal(
+    (await postCvUpload(new Request("http://fixture.invalid/api/cv/upload", { method: "POST", body: spoofedPdfForm }))).status,
+    400,
+  );
+
+  const badExtForm = new FormData();
+  badExtForm.append("file", new File(["plain text"], "resume.exe", { type: "text/plain" }));
+  assert.equal(
+    (await postCvUpload(new Request("http://fixture.invalid/api/cv/upload", { method: "POST", body: badExtForm }))).status,
+    400,
+  );
+
+  const badMimeForm = new FormData();
+  badMimeForm.append("file", new File(["plain text"], "resume.txt", { type: "application/pdf" }));
+  assert.equal(
+    (await postCvUpload(new Request("http://fixture.invalid/api/cv/upload", { method: "POST", body: badMimeForm }))).status,
+    400,
+  );
+
+  const oversizedFieldForm = new FormData();
+  oversizedFieldForm.append("file", new File(["# CV\nok"], "small.md", { type: "text/markdown" }));
+  oversizedFieldForm.append("extra", "x".repeat(570_000));
+  const oversizedFieldRes = await postCvUpload(
+    new Request("http://fixture.invalid/api/cv/upload", { method: "POST", body: oversizedFieldForm }),
+  );
+  assert.equal(oversizedFieldRes.status, 413);
 });
 
 test("cv upload POST accepts plain text and markdown files", async () => {

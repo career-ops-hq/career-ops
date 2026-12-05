@@ -29,6 +29,28 @@ const COMMON_SKILLS = [
   "Kafka", "Redis", "PostgreSQL", "MLOps", "SageMaker", "MLflow", "Airflow",
 ];
 
+const COMMON_HEADING_PATTERN =
+  /^(professional\s+summary|summary|profile|about\s+me|work\s+experience|professional\s+experience|experience|employment(\s+history)?|skills(\s+(&|and)\s+technologies)?|technical\s+skills|core\s+stack|education|projects|selected\s+projects|certifications?|awards?|publications?|languages?|volunteer(ing)?|open\s+source|patents?|interests?|references?)$/i;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function matchSkill(text: string, skill: string): boolean {
+  const escaped = escapeRegExp(skill);
+  return new RegExp(`(?<![A-Za-z0-9_.])${escaped}(?![A-Za-z0-9_+])`, "i").test(text);
+}
+
+function isKnownSectionHeading(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.length > 70) return false;
+  if (/^[-*•\d+\.]\s+/.test(trimmed)) return false;
+  if (/@|https?:\/\/|www\./i.test(trimmed)) return false;
+  if (/^#{1,6}\s+(.+)$/.test(trimmed)) return true;
+  if (/^[A-Za-z0-9\s/&'-]{3,50}:$/.test(trimmed)) return true;
+  return COMMON_HEADING_PATTERN.test(trimmed);
+}
+
 function categorizeSection(title: string): string {
   const t = title.toLowerCase();
   if (/summary|profile|about/i.test(t)) return "summary";
@@ -73,9 +95,7 @@ function identifySectionHeading(line: string): { isHeading: boolean; title: stri
   }
 
   // Common heading patterns in Mixed Case
-  const commonPattern =
-    /^(professional\s+summary|summary|profile|about\s+me|work\s+experience|professional\s+experience|experience|employment(\s+history)?|skills(\s+(&|and)\s+technologies)?|technical\s+skills|core\s+stack|education|projects|selected\s+projects|certifications?|awards?|publications?|languages?|volunteer(ing)?|open\s+source|patents?|interests?|references?)$/i;
-  if (commonPattern.test(trimmed)) {
+  if (COMMON_HEADING_PATTERN.test(trimmed)) {
     return { isHeading: true, title: trimmed, category: categorizeSection(trimmed) };
   }
 
@@ -110,16 +130,26 @@ export function parseCvTextToMarkdown(rawText: string): ParsedCV {
     /(?:https?:\/\/)?(?<!@)\b([a-zA-Z0-9-]+\.(?:dev|io|me|ai|tech))\b|(?:https?:\/\/)([a-zA-Z0-9-]+\.[a-zA-Z]{2,})/i,
   );
 
-  // Extract name only from header lines preceding any section heading
+  const headerLinesPool = lines.slice(0, 12);
+  const headerBlock = headerLinesPool.join("\n");
+  const locMatch = headerBlock.match(
+    /\b([A-Za-z][A-Za-z.'-]*(?: [A-Za-z.'-]+){0,3},\s*(?:[A-Z]{2}|United States|UK|Canada|Germany|France|Spain|Remote))\b/,
+  );
+  const location = locMatch ? locMatch[1].trim() : undefined;
+
+  // Extract name only from header lines preceding any known or explicit section heading
   let name: string | undefined;
   const preHeadingLines: string[] = [];
   for (const l of lines.slice(0, 5)) {
     const isH1 = /^#\s+/.test(l);
-    if (!isH1 && identifySectionHeading(l).isHeading) break;
+    if (!isH1 && isKnownSectionHeading(l)) break;
     preHeadingLines.push(l);
   }
-  const firstNonContact = preHeadingLines.find(
-    (l) =>
+  const firstNonContact = preHeadingLines.find((l) => {
+    const cleaned = l.replace(/^#+\s*/, "").replace(/^CV\s*--\s*/i, "").trim();
+    const withoutTitle = cleaned.replace(new RegExp(TITLE_REGEX.source, "gi"), "").replace(/[|•/\-,\s]+/g, "");
+    return (
+      Boolean(cleaned) &&
       !l.includes("@") &&
       !l.toLowerCase().includes("linkedin") &&
       !l.toLowerCase().includes("github") &&
@@ -128,17 +158,15 @@ export function parseCvTextToMarkdown(rawText: string): ParsedCV {
       !/^[-*•\d+\.]\s+/.test(l) &&
       !/^\*\*[^*]+:\*\*/.test(l) &&
       !/\.\s*$/.test(l) &&
+      withoutTitle.length > 0 &&
+      (!location || cleaned !== location) &&
       l.length < 60 &&
-      !/^https?:\/\//i.test(l),
-  );
+      !/^https?:\/\//i.test(l)
+    );
+  });
   if (firstNonContact) {
     name = firstNonContact.replace(/^#+\s*/, "").replace(/^CV\s*--\s*/i, "").trim() || undefined;
   }
-
-  const locMatch = rawText.match(
-    /\b([A-Z][a-zA-Z\s]+,\s*(?:[A-Z]{2}|United States|UK|Canada|Germany|France|Spain|Remote))\b/i,
-  );
-  const location = locMatch ? locMatch[1].trim() : undefined;
 
   const potentialTitles: string[] = [];
   let match: RegExpExecArray | null;
@@ -151,9 +179,13 @@ export function parseCvTextToMarkdown(rawText: string): ParsedCV {
   }
   const title = potentialTitles[0];
 
-  const foundSkills = COMMON_SKILLS.filter((s) =>
-    new RegExp(`\\b${s.replace(/\+/g, "\\+")}\\b`, "i").test(rawText),
-  );
+  const foundSkills: string[] = [];
+  const addFoundSkill = (skill: string) => {
+    if (!foundSkills.includes(skill)) foundSkills.push(skill);
+  };
+  for (const s of COMMON_SKILLS) {
+    if (s !== "Go" && matchSkill(rawText, s)) addFoundSkill(s);
+  }
 
   type Section = {
     title: string;
@@ -166,7 +198,11 @@ export function parseCvTextToMarkdown(rawText: string): ParsedCV {
   const sections: Section[] = [];
   let currentSection: Section | null = null;
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!currentSection && i === 0 && name && line.replace(/^#+\s*/, "").replace(/^CV\s*--\s*/i, "").trim() === name) {
+      continue;
+    }
     const headingInfo = identifySectionHeading(line);
     if (headingInfo.isHeading) {
       // Avoid treating a leading markdown `# Full Name` / `# CV -- Name` line as a section heading
@@ -193,6 +229,19 @@ export function parseCvTextToMarkdown(rawText: string): ParsedCV {
     }
   }
   if (currentSection) sections.push(currentSection);
+
+  // Detect ambiguous terms such as "Go" only inside explicit skill lines or sections.
+  for (const s of sections) {
+    if (s.category === "skills") {
+      const joined = s.lines.join("\n");
+      if (matchSkill(joined, "Go")) addFoundSkill("Go");
+    }
+  }
+  for (const line of lines) {
+    if (/^(?:skills|tech\s*stack|core\s*stack|languages|technologies|stack)\s*:/i.test(line) && matchSkill(line, "Go")) {
+      addFoundSkill("Go");
+    }
+  }
 
   const mdParts: string[] = [];
   mdParts.push(name ? `# CV -- ${name}\n` : "# CV\n");

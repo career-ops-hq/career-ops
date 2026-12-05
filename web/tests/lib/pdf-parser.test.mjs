@@ -91,3 +91,34 @@ Experienced engineer.
   assert.ok(parsed.markdown.includes("## Certifications"));
   assert.ok(parsed.markdown.includes("AWS Certified Machine Learning - Specialty"));
 });
+
+test("parseCvTextToMarkdown extracts uppercase names, ignores role-only names, and bounds location scanning", () => {
+  const upper = parseCvTextToMarkdown("JANE DOE\njane@doe.dev\nMadrid, Spain\n\nEXPERIENCE\n- Built APIs");
+  assert.equal(upper.candidate.fullName, "JANE DOE");
+  assert.equal(upper.candidate.location, "Madrid, Spain");
+  assert.doesNotMatch(upper.markdown, /## Jane Doe/);
+
+  const roleOnly = parseCvTextToMarkdown("Software Engineer\njane@doe.dev");
+  assert.equal(roleOnly.candidate.fullName, undefined);
+  assert.equal(roleOnly.candidate.title, "Software Engineer");
+  assert.ok(roleOnly.markdown.startsWith("# CV\n"));
+
+  const start = performance.now();
+  const largeNoComma = parseCvTextToMarkdown("A" + "x ".repeat(240_000));
+  const elapsedMs = performance.now() - start;
+  assert.equal(largeNoComma.candidate.location, undefined);
+  assert.ok(elapsedMs < 500, `expected linear location matching, took ${elapsedMs}ms`);
+});
+
+test("parseCvTextToMarkdown matches C++ and literal Node.js cleanly while avoiding Go false positives", () => {
+  const prose = parseCvTextToMarkdown("Jane Doe\nI help teams go to market using C++, Rust, and NodeXjs.");
+  assert.ok(prose.skills.includes("C++"));
+  assert.ok(prose.skills.includes("Rust"));
+  assert.ok(!prose.skills.includes("Node.js"));
+  assert.ok(!prose.skills.includes("Go"));
+
+  const explicit = parseCvTextToMarkdown("Jane Doe\nSkills: Go, Python, Node.js");
+  assert.ok(explicit.skills.includes("Go"));
+  assert.ok(explicit.skills.includes("Python"));
+  assert.ok(explicit.skills.includes("Node.js"));
+});
