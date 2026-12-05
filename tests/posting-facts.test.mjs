@@ -191,3 +191,16 @@ test('a skipped_dup row that carries a newer posted_at sets no repostedAt', () =
   ].join('\n');
   assert.equal(postingFactsForUrl(postingFactsIndex(text, ''), url).repostedAt, '');
 });
+
+test('a skipped_dup row that comes first does not date the first posting', () => {
+  const url = 'https://boards.example.com/jobs/14';
+  const text = [
+    HEADER,
+    row({ url, first_seen: '2026-11-25', status: 'skipped_dup', posted_at: '2026-11-20' }),
+    row({ url, first_seen: '2026-11-02', status: 'added', posted_at: '2026-11-01' }),
+    row({ url, first_seen: '2026-11-16', status: 'added', posted_at: '2026-11-15' }),
+  ].join('\n');
+  const facts = postingFactsForUrl(postingFactsIndex(text, ''), url);
+  assert.equal(facts.postedAt, '2026-11-01');
+  assert.equal(facts.repostedAt, '2026-11-15');
+});
