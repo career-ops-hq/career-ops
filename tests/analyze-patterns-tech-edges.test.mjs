@@ -52,6 +52,10 @@ test('title-case language-use words still let "Go to" name the language', () => 
   assert.deepEqual(extractTechMentions('Experience In Go To Market strategy'), []);
 });
 
+test('"swift development of ..." is prose and falls through to the on-site check', () => {
+  assert.equal(blocker('Requires swift development of sales strategies on-site'), 'onsite-requirement');
+});
+
 test('lowercase "swift" follows a context rule, in both directions', () => {
   const cases = [
     ['swift development', ['Swift']],
@@ -65,8 +69,11 @@ test('lowercase "swift" follows a context rule, in both directions', () => {
     ['swift development turnaround', []],
     ['swift development delivery', []],
     ['swift development iteration', []],
+    ['swift development of sales strategies', []],
+    ['swift development process', []],
+    ['swift development strategy', []],
     ['swift code reviews', []],
-    ['swift code turnaround', []],
+    ['swift code of conduct', []],
     ['swift turnaround', []],
     ['a swift onboarding', []],
     ['we need swift iteration', []],
