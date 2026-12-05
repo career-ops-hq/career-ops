@@ -269,6 +269,15 @@ const isTagSpace = c => c === 9 || c === 10 || c === 12 || c === 13 || c === 32;
 const COMMENT_END = /--!?>/g;
 // Elements whose content the tokenizer reads as plain text (RCDATA / RAWTEXT),
 // so a "<" inside is not markup. `plaintext` never ends.
+const TEXT_MODE_CLOSE = new Map();
+function textModeClose(name) {
+  let re = TEXT_MODE_CLOSE.get(name);
+  if (!re) {
+    re = new RegExp('</' + name + '(?=[\\t\\n\\f\\r />])', 'gi');
+    TEXT_MODE_CLOSE.set(name, re);
+  }
+  return re;
+}
 const TEXT_MODE_ELEMENTS = new Set(['title', 'textarea', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext']);
 
 /**
@@ -345,19 +354,23 @@ function scanTag(html, from) {
  * inside `<!-- <script> ... </script> -->` does not end the element.
  * @param {string} html
  * @param {number} from
+ * @param {{dash:number}} cache next "-->" seen so far, shared by every script in
+ *   one scan (-2 not looked up, -1 none), so a failed search is never repeated
  * @returns {number}
  */
-function scriptEnd(html, from) {
+function scriptEnd(html, from, cache) {
   const n = html.length;
   let state = 0; // 0 data, 1 escaped, 2 double escaped
   let i = from;
-  // Next "<" and next "-->" at or after i. A search that finds nothing is not
-  // repeated: -1 stays -1, so a long unfinished script costs one pass.
   let lt = html.indexOf('<', i);
-  let dash = html.indexOf('-->', i);
   while (i < n) {
     if (lt !== -1 && lt < i) lt = html.indexOf('<', i);
-    if (dash !== -1 && dash < i) dash = html.indexOf('-->', i);
+    // "-->" only matters inside an escape, so it is looked up only then.
+    let dash = -1;
+    if (state !== 0) {
+      if (cache.dash !== -1 && cache.dash < i) cache.dash = html.indexOf('-->', i);
+      dash = cache.dash;
+    }
     // In the tokenizer only "-->" leaves the escaped states (script data escaped
     // dash dash state); "--!>" closes a comment, not script text.
     if (dash !== -1 && (lt === -1 || dash < lt)) {
@@ -414,6 +427,7 @@ function matchesTagWord(html, at, word) {
  */
 function* scanMarkup(html) {
   const n = html.length;
+  const scriptCache = { dash: -2 };
   let foreignDepth = 0; // open <svg>/<math> elements: CDATA is only a section there
   let i = 0;
   while (i < n) {
@@ -463,7 +477,7 @@ function* scanMarkup(html) {
     if (!close && (name === 'style' || name === 'script')) {
       let bodyEnd;
       if (name === 'script') {
-        bodyEnd = scriptEnd(html, end);
+        bodyEnd = scriptEnd(html, end, scriptCache);
       } else {
         const re = /<\/style(?=[\t\n\f\r />])/gi;
         re.lastIndex = end;
@@ -488,7 +502,7 @@ function* scanMarkup(html) {
     i = end;
     if (!close && TEXT_MODE_ELEMENTS.has(name) && !selfClosing) {
       if (name === 'plaintext') return;
-      const re = new RegExp('</' + name + '(?=[\\t\\n\\f\\r />])', 'gi');
+      const re = textModeClose(name);
       re.lastIndex = end;
       const m = re.exec(html);
       if (!m) return; // the rest is text
