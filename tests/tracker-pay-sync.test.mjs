@@ -67,3 +67,21 @@ test('an index stamped by the previous release is rebuilt on the next query', as
   assert.match(err, /index stale/);
   assert.equal(r[0].pay_min, 150000);
 });
+
+const payOf = (cells, ws) => Object.fromEntries([...COMP_FIELDS, ...SALARY_COLUMNS].map((k, i) => [k, cells[i]]));
+
+test('report links with angle brackets or parentheses resolve to the report', () => {
+  const body = summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n');
+  const ws = workspace('links', { reports: { '023-acme role-(eu)-2026-07-15.md': body, '001-acme-(berlin)-2026-07-15.md': body, '002-plain.md': body } });
+  process.env.CAREER_OPS_ROOT = ws.root;
+  for (const cell of [
+    "[23](<../reports/023-acme role-(eu)-2026-07-15.md> 'EU role')",
+    '[1](../reports/001-acme-(berlin)-2026-07-15.md)',
+    '[2](../reports/002-plain.md)',
+    '[2](reports/002-plain.md)',
+  ]) {
+    const p = payOf(payForReport(cell, { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } }));
+    assert.equal(p.comp_min, 150000, cell);
+  }
+  assert.equal(payOf(payForReport('[2](../reports/missing.md)', { mdPath: ws.mdPath })).comp_min, null);
+});

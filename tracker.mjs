@@ -371,10 +371,10 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
 // The report cell is a markdown link, relative to the tracker file
 // (`../reports/...`) or to the data root (`reports/...`).
 function reportFileFor(reportCell, mdPath) {
-  const m = /\]\(([^)\s]+\.md)\)/.exec(reportCell || '');
-  if (!m) return null;
+  const target = firstLinkTarget(reportCell);
+  if (!target || !/\.md$/i.test(target)) return null;
   for (const base of [dirname(mdPath), getCareerOpsRoot()]) {
-    const p = resolve(base, m[1]);
+    const p = resolve(base, target);
     if (existsSync(p)) return p;
   }
   return null;
