@@ -258,6 +258,10 @@ const ats = compFromAts('180000-220000 USD');
 check(ats && ats.comp_min === 180000 && ats.comp_max === 220000 && ats.comp_currency === 'USD' && ats.comp_source === 'jd_stated',
   'compFromAts reads the scan.mjs compensation cell as a JD figure');
 check(compFromAts('') === null && compFromAts('competitive') === null, 'compFromAts ignores a cell with no figure');
+const emDash = compFromAts('115000\u2014130000');
+check(emDash && emDash.comp_min === 115000 && emDash.comp_max === 130000 && emDash.comp_currency === null,
+  'compFromAts reads a currency-less range joined by an em dash');
+check(compFromAts('Salary not disclosed \u2014 115000') === null, 'compFromAts still rejects prose around a dash');
 check(atsOutranks(null) && atsOutranks({ comp_source: 'none' }) && atsOutranks({ comp_source: 'estimate' }) && !atsOutranks({ comp_source: 'jd_stated' }),
   'ATS outranks no figure and an estimate, never a JD figure');
 
