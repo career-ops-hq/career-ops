@@ -242,3 +242,13 @@ test('tags and script escapes stay linear', () => {
     assert.ok(ms < 3000, `${JSON.stringify(unit)} took ${ms}ms`);
   }
 });
+
+test('script escapes end on "-->" only, "--!>" closes a comment and not script text', () => {
+  const v = extractVisibleText;
+  assert.equal(v('<script><!-- <script> --!> </script> x</script><p>X</p>'), 'X');
+  assert.equal(v('<script><!-- --> </script><p>X</p>'), 'X');
+  assert.equal(v('<script><!-- <script> --> </script><p>X</p>'), 'X');
+  assert.equal(v('<script><!--> </script><p>X</p>'), 'X');
+  assert.equal(v('<script><!---> </script><p>X</p>'), 'X');
+  assert.equal(v('<script><!-- <script> </script> --> </script>x<p>X</p>'), 'x X');
+});
