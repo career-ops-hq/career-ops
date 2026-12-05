@@ -70,3 +70,17 @@ test('an unknown posting currency is not recorded as USD', () => {
   assert.equal(r.pay_fx_source, '');
   assert.equal(clearsFloor(r, 120000), null);
 });
+
+test('provider pay carries USD bounds for a known currency', () => {
+  const usd = providerPay({ min: '95000', max: '125000', currency: 'USD' });
+  assert.deepEqual([usd.pay_usd_min, usd.pay_usd_max, usd.pay_usd_mid], [95000, 125000, 110000]);
+  assert.equal(clearsFloor(usd, 110000), true);
+  assert.equal(clearsFloor(usd, 130000), false);
+  const cad = providerPay({ min: 100000, max: 140000, currency: 'CAD' }, { derivedOn: '2026-10-22' });
+  assert.deepEqual([cad.pay_usd_min, cad.pay_usd_max], [72000, 100800]);
+  assert.deepEqual([cad.pay_fx_source, cad.pay_fx_date], ['static table', '2026-10-22']);
+  const unknown = providerPay({ min: 100000, max: 140000, currency: '' });
+  assert.deepEqual([unknown.pay_usd_min, unknown.pay_usd_max], [null, null]);
+  const floor = providerPay({ min: 120000, currency: 'USD' });
+  assert.deepEqual([floor.pay_usd_min, floor.pay_usd_max, floor.pay_usd_mid], [120000, null, null]);
+});
