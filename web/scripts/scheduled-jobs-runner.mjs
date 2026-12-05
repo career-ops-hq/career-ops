@@ -42,8 +42,11 @@ export function enqueueDueJobs(store, nowMs = Date.now()) {
 
     const timezone = job.timezone || "UTC";
     // A run due on a day the job skips (its first run, or one saved before the
-    // days changed) is passed over, and the schedule moves on.
-    if (onAllowedWeekday(dueMs, timezone, job.weekdays) && !store.queue.some((item) => item.jobId === job.id)) {
+    // days changed) is passed over, and the schedule moves on. An allowed run
+    // that came due after it and before this tick still queues once.
+    const allowedDue = onAllowedWeekday(dueMs, timezone, job.weekdays)
+      || Date.parse(nextScheduledRun(job.startAt, job.every, job.unit, dueMs, timezone, job.weekdays) ?? "") <= nowMs;
+    if (allowedDue && !store.queue.some((item) => item.jobId === job.id)) {
       store.queue.push({ id: randomUUID(), jobId: job.id, queuedAt: new Date(nowMs).toISOString() });
       queued += 1;
     }
