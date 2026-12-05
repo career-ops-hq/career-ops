@@ -25,3 +25,13 @@ test('the basis named with the range wins over a component word', () => {
   assert.equal(parseCompText('$150K-$190K base salary plus bonus').type, 'base');
   assert.equal(parseCompText('Base salary $150K-$190K').type, 'base');
 });
+
+import { baseShare, normalizeSalary } from '../lib/comp-fields.mjs';
+
+test('baseShare reads the whole percentage, decimals included', () => {
+  assert.equal(baseShare('62.50% base, 37.50% variable'), 0.625);
+  assert.equal(baseShare('base 62.5%'), 0.625);
+  assert.equal(baseShare('60% base / 40% commission'), 0.6);
+  const f = { comp_min: 200000, comp_max: 200000, comp_currency: 'USD', comp_period: 'year', comp_type: 'ote', comp_source: 'jd_stated' };
+  assert.equal(normalizeSalary(f, { text: '62.50% base' }).min, 125000);
+});
