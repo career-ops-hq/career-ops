@@ -442,7 +442,9 @@ const GO_MENTION_RE = new RegExp(String.raw`(?<!\w)Go(?!\w)${GO_COMPOUND_PROSE}(
 // "using Go to build ..." names the language even though "Go to" alone is
 // imperative prose ("Go to production ownership"): a language-use word before
 // Go lets the "to" through, unless the phrase is the "go to market" idiom.
-const GO_USE_RE = new RegExp(String.raw`(?<=\b(?:using|in|with|of|writing|write|knowing|know|proficient\s+in|experience\s+(?:in|with))\s+)Go(?!\w)${GO_COMPOUND_PROSE}(?!\s+(?:${GO_PROSE_NEXT})\b)(?!\s+${ci('to')}\s+${ci('market')}\b)`, 'g');
+const GO_USE_WORDS = [['using'], ['in'], ['with'], ['of'], ['writing'], ['write'], ['knowing'], ['know'], ['proficient', 'in'], ['experience', 'in'], ['experience', 'with']]
+  .map(ws => ws.map(ci).join('\\s+')).join('|');
+const GO_USE_RE = new RegExp(String.raw`(?<=\b(?:${GO_USE_WORDS})\s+)Go(?!\w)${GO_COMPOUND_PROSE}(?!\s+(?:${GO_PROSE_NEXT})\b)(?!\s+${ci('to')}\s+${ci('market')}\b)`, 'g');
 // Words that are also ordinary English. They count as a technology only in the
 // spelling the technology uses (REST, Swift) and not before a prose noun that
 // makes them an adjective ("Swift turnaround"); "the rest of the week" and
@@ -452,7 +454,9 @@ const AMBIGUOUS_TECH = new Map([['rest', 'REST'], ['swift', 'Swift']]);
 // says so ("rest API", "swift programming").
 const AMBIGUOUS_TECH_CONTEXT = {
   rest: /^\s+(?:apis?|services?|endpoints?|architecture|backends?|clients?|framework|interfaces?)\b/i,
-  swift: /^\s+(?:programming|developers?|development|engineers?|engineering|ios|language|code|codebase|apps?)\b/i,
+  // Only words that cannot follow the adjective: "swift development cycles",
+  // "swift code reviews" and "swift engineers" are prose.
+  swift: /^\s+(?:programming|ios|language|codebase|swiftui)\b/i,
 };
 const SWIFT_PROSE_NEXT = /^\s+(?:turnaround|response|reply|delivery|action|decision|resolution|execution|onboarding|hiring|feedback|progress|growth|learner|learners|mover|movers|pace|paced|moving)\b/i;
 
@@ -2133,4 +2137,4 @@ if (isMainModule(import.meta.url)) {
   // an allowlist of no-data codes rather than a message match, so the exit
   // status does not depend on prose.
   if (result.error && !result.noData) process.exit(1);
-}
+  }
