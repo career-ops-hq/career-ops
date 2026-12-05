@@ -634,7 +634,10 @@ export function isAIInterviewerPlatform(text) {
 // or an unrelated (non-candidate-directed) bad-news announcement — those
 // have been demoted to REJECTION_PHRASES_WEAK below, where they can only
 // contribute as corroborating evidence, never trigger `rejection` alone.
-const REJECTION_PHRASES_STRONG = [
+//
+// Exported: reply-matcher.mjs reads the same list, so a rejection one tool
+// recognizes is not a receipt to the other.
+export const REJECTION_PHRASES_STRONG = [
   'not been selected to advance',
   'not selected for this position',
   'not selected for this role',
