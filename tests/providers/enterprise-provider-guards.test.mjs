@@ -380,3 +380,37 @@ test('successfactors CSB: a page cap from an early sweep is cleared once a later
     console.error = origErr;
   }
 });
+
+test('phenom: a short source page ends pagination even without a total, a full page of dropped rows does not', async () => {
+  const origErr = console.error;
+  console.error = () => {};
+  try {
+    const run = async (pageSizes, withTotal) => {
+      const calls = [];
+      const jobs = await phenom.fetch(
+        { name: 'PhenomCo', careers_url: 'https://careers.example.com', max_pages: 5 },
+        {
+          maxPages: 5,
+          sleep: async () => {},
+          fetchJson: async (_url, init) => {
+            const from = JSON.parse(init.body).from;
+            const page = from / 100;
+            calls.push(from);
+            const n = pageSizes[page] ?? 0;
+            const jobs = Array.from({ length: n }, (_, i) => ({ jobId: `p${page}-${i}`, title: `Role ${page}-${i}` }));
+            return { refineSearch: { ...(withTotal ? { totalHits: 500 } : {}), data: { jobs } } };
+          },
+        },
+      );
+      return { calls, count: jobs.length };
+    };
+    // No total: a short second page is the last one, no third request.
+    assert.deepEqual(await run([100, 40], false), { calls: [0, 100], count: 140 });
+    // An inflated total does not keep the walk going past a short page.
+    assert.deepEqual(await run([100, 7], true), { calls: [0, 100], count: 107 });
+    // Full pages keep going.
+    assert.deepEqual(await run([100, 100, 3], false), { calls: [0, 100, 200], count: 203 });
+  } finally {
+    console.error = origErr;
+  }
+});
