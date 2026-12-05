@@ -68,6 +68,20 @@ test('--file=<path> reads the JD from that file', async () => {
   assert.match(JSON.stringify(r.body.messages ?? []), /Staff Data Engineer at Northwind/, `the JD file never reached the request\n${r.out.slice(-400)}`);
 });
 
+test('a repeated flag keeps its last value, as the loop before these helpers did', async () => {
+  const r = await runAgainstMock((base, dir) => {
+    const first = join(dir, 'first.txt');
+    const second = join(dir, 'second.txt');
+    writeFileSync(first, 'First posting: Platform Engineer at Contoso.');
+    writeFileSync(second, 'Second posting: Staff Data Engineer at Northwind.');
+    return [`--url=${base}`, '--model=first/model', '--model', 'second/model', '--file', first, '--file', second, '--no-save'];
+  });
+  assert.equal(r.body?.model, 'second/model', r.out.slice(-400));
+  const sent = JSON.stringify(r.body?.messages ?? []);
+  assert.match(sent, /Second posting: Staff Data Engineer at Northwind/, r.out.slice(-400));
+  assert.doesNotMatch(sent, /First posting/, 'the first --file was read in place of the second');
+});
+
 test('control: the space spelling still reaches the request', async () => {
   const r = await runAgainstMock((base) => ['--url', base, '--model', 'test/model', '--no-save', 'Some job description text.']);
   assert.equal(r.body?.model, 'test/model', r.out.slice(-400));
