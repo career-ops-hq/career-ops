@@ -348,25 +348,52 @@ function scanTag(html, from) {
  * @returns {number}
  */
 function scriptEnd(html, from) {
-  const re = /<!--|-->|<script(?=[\t\n\f\r />])|<\/script(?=[\t\n\f\r />])/gi;
+  const n = html.length;
   let state = 0; // 0 data, 1 escaped, 2 double escaped
-  re.lastIndex = from;
-  for (let m = re.exec(html); m; m = re.exec(html)) {
-    const tok = m[0].toLowerCase();
-    if (tok === '<!--') {
-      if (state === 0) state = 1;
-      re.lastIndex = m.index + 2; // the dashes may also start a "-->"
-    } else if (tok === '-->') {
+  let i = from;
+  // Next "<" and next "-->" at or after i. A search that finds nothing is not
+  // repeated: -1 stays -1, so a long unfinished script costs one pass.
+  let lt = html.indexOf('<', i);
+  let dash = html.indexOf('-->', i);
+  while (i < n) {
+    if (lt !== -1 && lt < i) lt = html.indexOf('<', i);
+    if (dash !== -1 && dash < i) dash = html.indexOf('-->', i);
+    // In the tokenizer only "-->" leaves the escaped states (script data escaped
+    // dash dash state); "--!>" closes a comment, not script text.
+    if (dash !== -1 && (lt === -1 || dash < lt)) {
       state = 0;
-    } else if (tok === '<script') {
+      i = dash + 3;
+      continue;
+    }
+    if (lt === -1) return -1;
+    if (html.startsWith('<!--', lt)) {
+      if (state === 0) state = 1;
+      i = lt + 2; // the dashes may also start a "-->"
+    } else if (matchesTagWord(html, lt + 1, 'script')) {
       if (state === 1) state = 2;
-    } else if (state === 2) {
+      i = lt + 7;
+    } else if (html[lt + 1] === '/' && matchesTagWord(html, lt + 2, 'script')) {
+      if (state !== 2) return lt;
       state = 1;
+      i = lt + 8;
     } else {
-      return m.index;
+      i = lt + 1;
     }
   }
   return -1;
+}
+
+/**
+ * Whether `word` (any case) sits at `at` and is followed by whitespace, "/" or ">".
+ * @param {string} html
+ * @param {number} at
+ * @param {string} word
+ * @returns {boolean}
+ */
+function matchesTagWord(html, at, word) {
+  if (html.slice(at, at + word.length).toLowerCase() !== word) return false;
+  const c = html.charCodeAt(at + word.length);
+  return isTagSpace(c) || c === 47 || c === 62;
 }
 
 /**
