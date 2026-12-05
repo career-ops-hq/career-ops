@@ -23,6 +23,8 @@ const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 export const MAX_RUNS = 100;
 export const MAX_ATTEMPTS = 3;
 export const SCAN_TIMEOUT_MS = 25 * 60 * 1_000;
+const MIN_SCAN_TIMEOUT_MINUTES = 5;
+const MAX_SCAN_TIMEOUT_MINUTES = 600;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 export const QUEUE_CLAIM_STALE_MS = 30 * 1_000;
 
@@ -278,8 +280,23 @@ function outageStoppedResult(startedAt, attempt, parsed) {
  * not retried: the same sweep would hit the same limit, three times over.
  */
 
+/**
+ * The scan's time limit: the job's own `scanTimeoutMinutes`, then
+ * CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES, then 25 minutes.
+ */
+export function scanTimeoutMs(job, env = process.env) {
+  for (const value of [job.scanTimeoutMinutes, env.CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES]) {
+    if (value === undefined || value === null || String(value).trim() === "") continue;
+    const minutes = Number(value);
+    if (!Number.isFinite(minutes) || minutes <= 0) continue;
+    return Math.min(MAX_SCAN_TIMEOUT_MINUTES, Math.max(MIN_SCAN_TIMEOUT_MINUTES, Math.round(minutes))) * 60_000;
+  }
+  return SCAN_TIMEOUT_MS;
+}
+
 export function executeJob(root, job, options = {}) {
   const spawnFn = options.spawnFn || spawnSync;
+  const timeoutMs = scanTimeoutMs(job, options.env || process.env);
   const startedAt = Date.now();
   let lastError = "Scan failed";
   let finalAttempt = MAX_ATTEMPTS;
@@ -310,7 +327,7 @@ export function executeJob(root, job, options = {}) {
             ...(process.env.CAREER_OPS_PROFILE?.trim() ? { CAREER_OPS_PROFILE: getProfilePath(root) } : {}),
           },
           encoding: "utf8",
-          timeout: SCAN_TIMEOUT_MS,
+          timeout: timeoutMs,
           maxBuffer: MAX_OUTPUT_BYTES,
           windowsHide: true,
         },
@@ -369,7 +386,7 @@ export function executeJob(root, job, options = {}) {
           message: `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.`,
         };
       }
-      lastError = scanFailureMessage(result, { timeoutMs: SCAN_TIMEOUT_MS });
+      lastError = scanFailureMessage(result, { timeoutMs });
       if (result.error?.code === "ETIMEDOUT") {
         finalAttempt = attempt;
         break;

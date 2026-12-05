@@ -30,6 +30,7 @@ import {
   runnerResourcePath,
   writeJobPortals,
   SCAN_TIMEOUT_MS,
+  scanTimeoutMs,
 } from "../../scripts/scheduled-jobs-runner.mjs";
 import { assertScheduledJobBody } from "../../src/lib/scheduled-job-input.mjs";
 import { scanFailureMessage, stderrCause } from "../../src/lib/scheduled-scan-error.mjs";
@@ -666,6 +667,33 @@ test("executeJob reports a scanner timeout as a timeout and does not retry it", 
     assert.equal(timedOut.state, "failed");
     assert.equal(timedOut.attempt, 1);
     assert.equal(timedOut.message, `Scanner timed out after ${SCAN_TIMEOUT_MS / 60_000} minutes.`);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a job or the environment sets the scan time limit, bounded to 5-600 minutes", () => {
+  assert.equal(scanTimeoutMs({}, {}), SCAN_TIMEOUT_MS);
+  assert.equal(scanTimeoutMs({}, { CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES: "90" }), 90 * 60_000);
+  assert.equal(scanTimeoutMs({ scanTimeoutMinutes: 45 }, { CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES: "90" }), 45 * 60_000);
+  assert.equal(scanTimeoutMs({ scanTimeoutMinutes: 1 }, {}), 5 * 60_000);
+  assert.equal(scanTimeoutMs({}, { CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES: "9999" }), 600 * 60_000);
+  assert.equal(scanTimeoutMs({}, { CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES: "soon" }), SCAN_TIMEOUT_MS);
+
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-timeout-env-"));
+  fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nlocation_filter: {}\n", "utf8");
+  try {
+    let timeout = null;
+    const result = executeJob(temp, { id: "11111111-1111-4111-8111-111111111111", engine: "portals", filters: {}, timezone: "UTC", scanTimeoutMinutes: 90 }, {
+      env: {},
+      spawnFn: (command, args, options) => {
+        timeout = options.timeout;
+        const error = Object.assign(new Error("spawnSync ETIMEDOUT"), { code: "ETIMEDOUT" });
+        return { status: null, signal: "SIGTERM", stdout: "", stderr: "", error };
+      },
+    });
+    assert.equal(timeout, 90 * 60_000);
+    assert.equal(result.message, "Scanner timed out after 90 minutes.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
