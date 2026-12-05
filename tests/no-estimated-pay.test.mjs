@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  compFromReport, normalizeCompFields, normalizeSalary, SOURCE_LABELS,
+  compFromReport, isPosted, normalizeCompFields, normalizeSalary, SOURCE_LABELS,
 } from '../lib/comp-fields.mjs';
 import { payRecord, PAY_SOURCES } from '../lib/pay-record.mjs';
 
@@ -30,7 +30,12 @@ test('no code path derives an estimate from report text', () => {
   for (const blockD of MARKET_TEXTS) {
     const r = compFromReport(report({ blockD }));
     assert.notEqual(r.fields?.comp_source, 'estimate', blockD);
-    if (r.fields) assert.equal(r.fields.comp_min, null, blockD);
+    assert.notEqual(r.status, 'parsed', blockD);
+    if (r.fields) {
+      assert.equal(isPosted(r.fields.comp_source), false, blockD);
+      assert.equal(r.fields.comp_min, null, blockD);
+      assert.equal(r.fields.comp_max, null, blockD);
+    }
   }
 });
 
