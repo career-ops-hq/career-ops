@@ -399,9 +399,8 @@ function reportFileFor(reportCell, mdPath) {
  * changed report or rate, or a report that could not be read at sync time,
  * rebuilds the pay columns. One stat per distinct report link per query.
  */
-function payInputsHash(reportCells, mdPath) {
+function payInputsHash(reportCells, mdPath, profile = readProfileTarget()) {
   const h = createHash('sha256');
-  const profile = readProfileTarget();
   h.update(JSON.stringify([profile.currency, Object.entries(profile.fxRates).sort()]));
   for (const cell of [...new Set(reportCells)].sort()) {
     let state = '';
@@ -884,7 +883,8 @@ function syncIndex(db, states, ctx) {
   const today = localToday();
 
   // Taken before any report is read, so a report edited mid-sync reads as changed next time.
-  const payInputs = payInputsHash(apps.map((a) => a.report), ctx.mdPath);
+  const payProfile = readProfileTarget();
+  const payInputs = payInputsHash(apps.map((a) => a.report), ctx.mdPath, payProfile);
 
   db.exec('BEGIN');
   db.exec('PRAGMA defer_foreign_keys = ON'); // full rebuild — FKs settle at commit
@@ -892,7 +892,7 @@ function syncIndex(db, states, ctx) {
     db.exec('DELETE FROM applications');
     const payCols = [...COMP_FIELDS, ...SALARY_COLUMNS];
     const insertApp = db.prepare(`INSERT INTO applications (id, pos, date, company, role, score, status, pdf, report, notes, extras, ${payCols.join(', ')}) VALUES (${Array(11 + payCols.length).fill('?').join(', ')})`);
-    const payCtx = { profile: readProfileTarget(), mdPath: ctx.mdPath };
+    const payCtx = { profile: payProfile, mdPath: ctx.mdPath };
     for (const a of apps) insertApp.run(a.id, a.pos, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, payCtx));
 
     // Status history, rebuilt per row from the ledger plus the observations
