@@ -151,3 +151,96 @@ test('beesite, dassault, and tkms respect ctx.maxPages health probes', async () 
   );
   assert.equal(tkCalls, 1);
 });
+
+test('beesite resolves only the validated hostname: input scheme and port are dropped', () => {
+  assert.equal(resolveBeesiteConfig({ api: 'https://x.app.beesite.de:8443/foo' })?.searchApi, 'https://x.app.beesite.de/search');
+  assert.equal(resolveBeesiteConfig({ api: 'http://x.app.beesite.de/foo' })?.searchApi, 'https://x.app.beesite.de/search');
+  assert.equal(resolveBeesiteConfig({ api: 'https://x.app.beesite.de./' })?.searchApi, 'https://x.app.beesite.de/search');
+});
+
+test('beesite stores the validated absolute URL, not the raw string', () => {
+  const r = parseBeesiteResult({
+    SearchResult: {
+      SearchResultCountAll: 1,
+      SearchResultItems: [{ MatchedObjectId: '3', MatchedObjectDescriptor: { PositionTitle: 'Good', PositionURI: ' https:jobs.example.com/3 ' } }],
+    },
+  });
+  assert.deepEqual(r.rows.map((x) => x.url), ['https://jobs.example.com/3']);
+  assert.equal(r.rawCount, 1);
+});
+
+test('fetch() rejects an untrusted host before any request is made', async () => {
+  let calls = 0;
+  const ctx = { sleep: async () => {}, fetchJson: async () => { calls += 1; return {}; }, fetchText: async () => { calls += 1; return ''; } };
+  await assert.rejects(tkms.fetch({ name: 'X', api: 'https://jobs.evil.example/en' }, ctx));
+  await assert.rejects(beesite.fetch({ name: 'X', api: 'https://x.evil.example/' }, ctx));
+  await assert.rejects(tkms.fetch({ name: 'X', api: 'https://user@jobs.tkmsgroup.com/en' }, ctx));
+  assert.equal(calls, 0, 'the host guard must run before ctx.fetchJson / ctx.fetchText');
+  // A valid host still fetches.
+  await tkms.fetch({ name: 'X', api: 'https://jobs.tkmsgroup.com/en' }, { ...ctx, fetchJson: async () => { calls += 1; return { jobs: [], totalHits: 0 }; } });
+  assert.equal(calls, 1);
+});
+
+test('a page of rejected rows does not end pagination (alibaba, beesite, dassault)', async () => {
+  // alibaba: 100 null rows, then one valid row; totalCount 101.
+  const aliPages = [
+    { content: { totalCount: 101, datas: Array.from({ length: 100 }, () => null) } },
+    { content: { totalCount: 101, datas: [{ id: 7, name: 'Valid Role' }] } },
+  ];
+  let aliCalls = 0;
+  const aliJobs = await alibaba.fetch(
+    { name: 'Alibaba', careers_url: 'https://talent.alibaba.com/off-campus/position-list', keywords: ['AI'] },
+    { sleep: async () => {}, fetchJson: async () => aliPages[aliCalls++] },
+  );
+  assert.equal(aliCalls, 2);
+  assert.deepEqual(aliJobs.map((j) => j.title), ['Valid Role']);
+
+  // beesite: 100 credential-bearing items, then a valid one; total 101.
+  const beeItem = (id, uri) => ({ MatchedObjectId: String(id), MatchedObjectDescriptor: { PositionTitle: `Role ${id}`, PositionURI: uri } });
+  const beePages = [
+    { SearchResult: { SearchResultCountAll: 101, SearchResultItems: Array.from({ length: 100 }, (_, i) => beeItem(i, 'https://u@jobs.example.com/x')) } },
+    { SearchResult: { SearchResultCountAll: 101, SearchResultItems: [beeItem(500, 'https://jobs.example.com/500')] } },
+  ];
+  let beeCalls = 0;
+  const beeJobs = await beesite.fetch(
+    { name: 'MB', api: 'https://x.app.beesite.de' },
+    { sleep: async () => {}, fetchJson: async () => beePages[beeCalls++] },
+  );
+  assert.equal(beeCalls, 2);
+  assert.deepEqual(beeJobs.map((j) => j.url), ['https://jobs.example.com/500']);
+
+  // dassault: a page whose hits are all rejected, then a valid page, then an empty one.
+  const hit = (n, url) => `<Hit><Meta name="content_title"><MetaString name="value">Role ${n}</MetaString></Meta><Meta name="content_cta_1_url"><MetaString name="value">${url}</MetaString></Meta><Meta name="card_id"><MetaString name="value">${n}</MetaString></Meta></Hit>`;
+  const dasPages = [
+    `<Answer><hits>${hit(1, 'https://u@www.3ds.com/1')}${hit(2, 'ftp://www.3ds.com/2')}</hits></Answer>`,
+    `<Answer><hits>${hit(3, 'https://www.3ds.com/jobs/3')}</hits></Answer>`,
+    '<Answer><hits></hits></Answer>',
+  ];
+  let dasCalls = 0;
+  const dasJobs = await dassault.fetch({ name: 'Dassault' }, { fetchText: async () => dasPages[dasCalls++] });
+  assert.equal(dasCalls, 3);
+  assert.deepEqual(dasJobs.map((j) => j.title), ['Role 3']);
+});
+
+test('avature: cards whose links were all rejected are skipped, not read as a markup failure', async () => {
+  const card = (href) => `<article class="article article--result"><a class="link" href="${href}">Role</a></article>`;
+  const rejectedOnly = `<html><body><div class="list">${card('https://u@acme.avature.net/careers/JobDetail/X/1')}${card('https://acme.avature.net/careers/JobDetail/Y/2').replace('https://acme', 'ftp://acme')}</div></body></html>`;
+  const ctx = { sleep: async () => {}, fetchText: async () => rejectedOnly };
+  const jobs = await avature.fetch({ name: 'Acme', careers_url: 'https://acme.avature.net/careers/SearchJobs' }, ctx);
+  assert.deepEqual(jobs, []);
+  // A page with JobDetail links but no card the selector recognises is still a markup failure.
+  const broken = '<html><body><div class="jobs"><a href="/careers/JobDetail/Z/9">Role</a></div></body></html>';
+  await assert.rejects(avature.fetch({ name: 'Acme', careers_url: 'https://acme.avature.net/careers/SearchJobs' }, { sleep: async () => {}, fetchText: async () => broken }));
+});
+
+test('a fractional ctx.maxPages below one still makes one request (tkms, beesite, dassault)', async () => {
+  let tk = 0;
+  await tkms.fetch({ name: 'T', api: 'https://jobs.tkmsgroup.com/en' }, { maxPages: 0.5, sleep: async () => {}, fetchJson: async () => { tk += 1; return { jobs: [], totalHits: 0 }; } });
+  assert.equal(tk, 1);
+  let bee = 0;
+  await beesite.fetch({ name: 'B', api: 'https://x.app.beesite.de' }, { maxPages: 0.5, sleep: async () => {}, fetchJson: async () => { bee += 1; return { SearchResult: { SearchResultItems: [] } }; } });
+  assert.equal(bee, 1);
+  let das = 0;
+  await dassault.fetch({ name: 'D' }, { maxPages: 0.5, fetchText: async () => { das += 1; return '<Answer><hits></hits></Answer>'; } });
+  assert.equal(das, 1);
+});

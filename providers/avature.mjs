@@ -243,9 +243,15 @@ export function countArticles(htmlText) {
   return splitCards(htmlText).length;
 }
 
-/** @param {string} htmlText @param {string} origin */
-export function parseArticles(htmlText, origin) {
+/**
+ * Like parseArticles, and also counts the cards whose JobDetail link was
+ * rejected (credentials, other scheme, unparseable), which are bad rows and not
+ * a sign that the selector stopped matching.
+ * @param {string} htmlText @param {string} origin
+ */
+export function parseArticlesDetailed(htmlText, origin) {
   const out = [];
+  let rejected = 0;
   for (const block of splitCards(htmlText)) {
     // JobDetail path may or may not sit under /careers/ (branded tenants vary),
     // so anchor on JobDetail itself rather than a fixed prefix. Prefer the
@@ -268,9 +274,13 @@ export function parseArticles(htmlText, origin) {
     // and non-HTTP(S) / credential-bearing links are dropped cleanly.
     try {
       const parsed = new URL(url, origin);
-      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) continue;
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+        rejected++;
+        continue;
+      }
       url = parsed.href;
     } catch {
+      rejected++;
       continue;
     }
     const id = postingId(url);
@@ -282,7 +292,12 @@ export function parseArticles(htmlText, origin) {
       postedAt: parsePosted(block),
     });
   }
-  return out;
+  return { articles: out, rejected };
+}
+
+/** @param {string} htmlText @param {string} origin */
+export function parseArticles(htmlText, origin) {
+  return parseArticlesDetailed(htmlText, origin).articles;
 }
 
 /** @type {Provider} */
@@ -349,15 +364,15 @@ export default {
         redirect: 'error',
         headers: { accept: 'text/html' },
       });
-      const articles = parseArticles(htmlText, cfg.origin);
-      // Rows prove a listing page; without any, the page must still be one.
-      if (articles.length === 0 && !isListingPage(htmlText)) {
+      const { articles, rejected } = parseArticlesDetailed(htmlText, cfg.origin);
+      // Rows (even rejected ones) prove a listing page; without any, the page must still be one.
+      if (articles.length === 0 && rejected === 0 && !isListingPage(htmlText)) {
         throw Object.assign(
           new Error(`avature: ${url} does not look like an Avature listing page (a challenge, login or error page?)`),
           { notListingPage: true },
         );
       }
-      return { url, html: htmlText, articles, cards: countArticles(htmlText) };
+      return { url, html: htmlText, articles, rejected, cards: countArticles(htmlText) };
     };
     // Absorb a page's articles, returning how many were not already seen.
     const absorb = (articles) => {
@@ -422,7 +437,8 @@ export default {
 
       // Empty vs broken, first page only (see assertParsedSomething doc
       // comment) — a later empty/short page is just the end of a real board.
-      if (page === 0 && result.articles.length === 0) assertParsedSomething(result.html, result.url);
+      // Cards whose link was rejected are bad rows, not a broken selector.
+      if (page === 0 && result.articles.length === 0 && result.rejected === 0) assertParsedSomething(result.html, result.url);
 
       // Stop only on an empty or repeated page. A full page whose links were all
       // dropped (non-http scheme, no title) still advanced, so the walk goes on.

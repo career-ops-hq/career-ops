@@ -161,7 +161,7 @@ export default {
     const cfg = resolveConfig(entry);
     if (!cfg) throw new Error(`tkms: cannot resolve jobs host for ${entry?.name || 'tkms'}`);
 
-    const probeMax = Number(ctx?.maxPages) > 0 ? Math.floor(Number(ctx.maxPages)) : MAX_PAGES;
+    const probeMax = Number(ctx?.maxPages) > 0 ? Math.max(1, Math.floor(Number(ctx.maxPages))) : MAX_PAGES;
     const maxPages = Math.min(resolveMaxPages(entry), probeMax);
     const jobs = [];
     const seen = new Set();

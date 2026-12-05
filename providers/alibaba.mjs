@@ -182,7 +182,9 @@ export default {
         }
         succeededOnce = true;
         const { jobs, total, rawCount } = parseAlibabaResponse(json, entry.name || '阿里巴巴');
-        if (jobs.length === 0) break;
+        // An empty page by the source's own row count ends the keyword; a page whose
+        // rows were all rejected does not, since later pages may hold valid ones.
+        if (rawCount === 0) break;
 
         for (const job of jobs) {
           if (!seen.has(job.url)) seen.set(job.url, job);
