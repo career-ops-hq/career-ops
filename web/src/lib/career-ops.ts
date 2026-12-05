@@ -23,7 +23,7 @@ import type { Seniority } from "@/lib/inbox";
 // One definition of the `{n}-RESERVED.md` convention, shared with
 // run-cli-support.mjs — see report-files.mjs for why it lives there.
 import { isReservedReportFile } from "@/lib/report-files.mjs";
-import { firstMarkdownLinkTarget, postingHref, soleMarkdownLinkTarget } from "@/lib/posting-url.mjs";
+import { firstMarkdownLinkTarget, postingHref, resolvePostingUrl, soleMarkdownLinkTarget } from "@/lib/posting-url.mjs";
 import { COMMUTE_FILE, parseCommuteTsv, type CommuteIndex } from "@/lib/pipeline-commute.mjs";
 import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
 // Pure parser, no I/O — shared with the apply flow's CV resolver so the two
@@ -297,7 +297,8 @@ function postingFacts(mod: PostingFactsModule): Map<string, unknown> {
 }
 
 /** Join the posted and reposted days from scan history onto tracker rows by
- *  posting URL. A missing file or module leaves the rows unchanged. */
+ *  posting URL, or the Apply Link when the tracker has no URL cell. A missing
+ *  file or module leaves the rows unchanged. */
 export async function withPostingDates(applications: Application[]): Promise<Application[]> {
   const mod = await loadPostingFactsModule();
   if (!mod) return applications;
@@ -309,7 +310,7 @@ export async function withPostingDates(applications: Application[]): Promise<App
   }
   const index = postingFacts(mod);
   return applications.map((app) => {
-    const href = postingHref(app.url);
+    const href = resolvePostingUrl(app.url, app.applyLink);
     const facts = href ? (mod.postingFactsForUrl(index, href) as { postedAt?: string; repostedAt?: string } | null) : null;
     if (!facts) return app;
     return { ...app, postedAt: facts.postedAt || undefined, repostedAt: facts.repostedAt || undefined };
