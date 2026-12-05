@@ -160,18 +160,32 @@ test('a doctype does not add to the visible-text length that earns the text-laye
   assert.equal(extractVisibleText(withDoctype).length, 290);
 });
 
-test('a quoted ">" inside a DOCTYPE identifier or internal subset does not end the declaration early', () => {
-  for (const decl of [
-    '<!DOCTYPE html PUBLIC "-//W3C//DTD > XHTML//EN" "x.dtd">',
-    "<!DOCTYPE html SYSTEM 'a>b'>",
-    '<!DOCTYPE html [ <!ENTITY a "x>y"> ]>',
-  ]) {
-    assert.equal(extractVisibleText(`${decl}<p>Hi</p>`), 'Hi', decl);
-  }
+test('declarations end where the HTML tokenizer ends them, by type', () => {
+  const visible = (html) => extractVisibleText(html);
+  // DOCTYPE: the first ">" ends it, even inside a quoted identifier.
+  assert.equal(visible('<!DOCTYPE html PUBLIC "a>b"><p>Hi</p>'), 'b"> Hi');
+  assert.equal(visible("<!DOCTYPE html SYSTEM 'a>b'><p>Hi</p>"), "b'> Hi");
+  // Bogus comments: <!x>, <?xml ...>, and CDATA outside SVG/MathML end at the first ">".
+  assert.equal(visible('<!ELEMENT x "a>b"><p>Hi</p>'), 'b"> Hi');
+  assert.equal(visible('<?xml version="1.0"?><p>Hi</p>'), 'Hi');
+  assert.equal(visible('<![CDATA[ a > b ]]><p>Hi</p>'), 'b ]]> Hi');
+  // CDATA inside SVG/MathML runs to "]]>".
+  assert.equal(visible('<p>A</p><svg><![CDATA[ a > b ]]></svg><p>B</p>'), 'A B');
+  assert.equal(visible('<p>A</p><math><![CDATA[ a > b ]]></math><p>B</p>'), 'A B');
+  // With no ">" the rest of the input is the comment.
+  assert.equal(visible('<p>A</p><!x B C'), 'A');
+  assert.equal(visible('<p>A</p><svg><![CDATA[ B C'), 'A');
+});
+
+test('abrupt and bang-terminated comments end like the tokenizer says', () => {
+  assert.equal(extractVisibleText('<p>A</p><!--><p>B</p>'), 'A B');
+  assert.equal(extractVisibleText('<p>A</p><!---><p>B</p>'), 'A B');
+  assert.equal(extractVisibleText('<p>A</p><!-- hidden --!><p>B</p>'), 'A B');
+  assert.equal(extractVisibleText('<p>A</p><!-- hidden --><p>B</p>'), 'A B');
 });
 
 test('long runs of unfinished declarations are scanned in linear time', () => {
-  for (const unit of ['<!', '<?', '<!x ', '<?x ', '<![CDATA[ ', '<!DOCTYPE "']) {
+  for (const unit of ['<!', '<?', '<!x ', '<?x ', '<![CDATA[ ', '<!DOCTYPE "', '<!-- ', '<!--! ', '<svg><![CDATA[ ']) {
     const html = `<html><body><p>jane@example.com +1 415 555 0100</p>${unit.repeat(60000)}`;
     const start = Date.now();
     extractVisibleText(html);
@@ -179,4 +193,13 @@ test('long runs of unfinished declarations are scanned in linear time', () => {
     const ms = Date.now() - start;
     assert.ok(ms < 3000, `${JSON.stringify(unit)} took ${ms}ms`);
   }
+});
+
+test('many unclosed CDATA starts followed by one far ">" stay linear', () => {
+  const html = `<p>jane@example.com +1 415 555 0100</p>${'<![CDATA[ x '.repeat(60000)}>`;
+  const start = Date.now();
+  extractVisibleText(html);
+  auditAts(html);
+  const ms = Date.now() - start;
+  assert.ok(ms < 3000, `took ${ms}ms`);
 });
