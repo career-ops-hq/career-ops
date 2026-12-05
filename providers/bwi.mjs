@@ -91,7 +91,7 @@ const SLUG_TAIL_RE = /-(?:m-w-d|m-d-w|w-m-d|d-m-w)?-?\d{4,6}$/i;
 export function slugToTitle(url) {
   let slug;
   try {
-    slug = new URL(url).pathname.split('/').pop() || '';
+    slug = new URL(url).pathname.replace(/\/+$/, '').split('/').pop() || '';
   } catch {
     return '';
   }

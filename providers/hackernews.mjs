@@ -1,5 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { safeEncodeURIComponent } from './_safe-url.mjs';
 
 // Hacker News "Ask HN: Who is hiring?" provider — no auth required.
 //
@@ -323,8 +324,12 @@ export default {
       // whole thread (#5478). The thread URL stays the last resort for a
       // comment that carries no id.
       const commentId = child.id ?? child.objectID;
-      const fallbackUrl = commentId != null && String(commentId) !== ''
-        ? `https://news.ycombinator.com/item?id=${encodeURIComponent(String(commentId))}`
+      const hasValidId =
+        (typeof commentId === 'string' && commentId !== '')
+        || (typeof commentId === 'number' && Number.isFinite(commentId));
+      const encodedCommentId = hasValidId ? safeEncodeURIComponent(commentId) : null;
+      const fallbackUrl = encodedCommentId
+        ? `https://news.ycombinator.com/item?id=${encodedCommentId}`
         : threadHnUrl;
       const parsed = parseHnComment(text, fallbackUrl);
       if (!parsed) continue;
