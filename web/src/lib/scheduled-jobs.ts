@@ -72,10 +72,9 @@ function cleanUnit(value: unknown, fallback: ScheduleUnit): ScheduleUnit {
 }
 
 function cleanEvery(value: unknown, unit: ScheduleUnit, fallback: number): number {
-  if (value === undefined) return fallback;
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) throw new ScheduledJobValidationError("Invalid cadence.");
   const minimum = unit === "minutes" ? 15 : 1;
+  const parsed = value === undefined ? fallback : Number(value);
+  if (!Number.isFinite(parsed)) throw new ScheduledJobValidationError("Invalid cadence.");
   return Math.min(10_000, Math.max(minimum, Math.round(parsed)));
 }
 

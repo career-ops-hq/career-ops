@@ -98,6 +98,13 @@ test("minute cadence changes clamp to the shared minimum without shrinking large
   assert.equal(cadenceValueForUnit(15, "hours"), 15);
 });
 
+test("an omitted cadence keeps the unit's minimum, so a minute job is never faster than 15 minutes", () => {
+  const source = fs.readFileSync(new URL("../../src/lib/scheduled-jobs.ts", import.meta.url), "utf8");
+  const body = source.slice(source.indexOf("function cleanEvery"), source.indexOf("function cleanStartAt"));
+  assert.match(body, /const minimum = unit === "minutes" \? 15 : 1;[\s\S]*value === undefined \? fallback : Number\(value\)/);
+  assert.doesNotMatch(body, /if \(value === undefined\) return fallback/);
+});
+
 test("scheduled run route has a bounded SIGKILL fallback and idempotent cleanup", () => {
   const source = fs.readFileSync(new URL("../../src/app/api/scheduled-jobs/[id]/run/route.ts", import.meta.url), "utf8");
   assert.match(source, /SIGKILL/);
