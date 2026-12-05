@@ -48,7 +48,8 @@ export function resolveConfig(entry) {
   if (u.protocol !== 'https:' || u.username || u.password) return null;
   const host = u.hostname.replace(/\.$/, '').toLowerCase();
   if (host !== 'jobs.tkmsgroup.com') return null;
-  const origin = `https://${host}${u.port ? `:${u.port}` : ''}`;
+  // Only the validated hostname is kept: an input port never picks the service.
+  const origin = `https://${host}`;
   const block = entry.tkms && typeof entry.tkms === 'object' ? entry.tkms : {};
   const locale = typeof block.locale === 'string' ? block.locale : 'en';
   return {

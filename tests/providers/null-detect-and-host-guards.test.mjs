@@ -244,3 +244,49 @@ test('a fractional ctx.maxPages below one still makes one request (tkms, beesite
   await dassault.fetch({ name: 'D' }, { maxPages: 0.5, fetchText: async () => { das += 1; return '<Answer><hits></hits></Answer>'; } });
   assert.equal(das, 1);
 });
+
+test('tkms resolves only the validated hostname: an input port is dropped', () => {
+  assert.equal(resolveTkmsConfig({ api: 'https://jobs.tkmsgroup.com:8443/en' })?.origin, 'https://jobs.tkmsgroup.com');
+  assert.equal(resolveTkmsConfig({ api: 'https://jobs.tkmsgroup.com:8443/en' })?.queryApi, 'https://jobs.tkmsgroup.com/api/filter/query');
+});
+
+test('alibaba rejects a response without the documented envelope instead of paging to the cap', async () => {
+  let calls = 0;
+  await assert.rejects(
+    alibaba.fetch(
+      { name: 'Alibaba', careers_url: 'https://talent.alibaba.com/off-campus/position-list', keywords: ['AI'] },
+      { sleep: async () => {}, fetchJson: async () => { calls += 1; return {}; } },
+    ),
+    /documented envelope/,
+  );
+  assert.equal(calls, 1);
+  // datas: [] stays the normal empty page.
+  let emptyCalls = 0;
+  const jobs = await alibaba.fetch(
+    { name: 'Alibaba', careers_url: 'https://talent.alibaba.com/off-campus/position-list', keywords: ['AI'] },
+    { sleep: async () => {}, fetchJson: async () => { emptyCalls += 1; return { success: true, content: { totalCount: 0, datas: [] } }; } },
+  );
+  assert.equal(jobs.length, 0);
+  assert.equal(emptyCalls, 1);
+});
+
+test('avature: repeated rejected cards still trigger the offset fallback', async () => {
+  const card = (href) => `<article class="article article--result"><a class="link" href="${href}">Role</a></article>`;
+  const wrap = (cards) => `<html><body><div class="list-controls"></div>${cards}</body></html>`;
+  const bad = (n) => card(`https://u@acme.avature.net/careers/JobDetail/Bad/${n}`);
+  const rejectedPage = wrap([1, 2, 3, 4, 5, 6].map(bad).join(''));
+  const validPage = wrap(card('https://acme.avature.net/careers/JobDetail/Good/77'));
+  const urls = [];
+  const fetchText = async (url) => {
+    urls.push(url);
+    const u = new URL(url);
+    if (u.searchParams.has('offset')) return validPage;
+    return rejectedPage; // jobOffset is inert: every page repeats the same rejected cards
+  };
+  const jobs = await avature.fetch(
+    { name: 'Acme', careers_url: 'https://acme.avature.net/careers/SearchJobs' },
+    { sleep: async () => {}, fetchText },
+  );
+  assert.deepEqual(jobs.map((j) => j.url), ['https://acme.avature.net/careers/JobDetail/Good/77']);
+  assert.ok(urls.some((u) => new URL(u).searchParams.has('offset')), 'the fallback key was tried');
+});

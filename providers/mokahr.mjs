@@ -121,7 +121,8 @@ function parseTenantUrl(url) {
   if (!m) return null;
   const siteId = Number(m[2]);
   if (!Number.isSafeInteger(siteId) || siteId <= 0) return null;
-  const origin = `https://${host}${u.port ? `:${u.port}` : ''}`;
+  // Only the validated hostname is kept: an input port never picks the service.
+  const origin = `https://${host}`;
   const pathname = u.pathname.replace(/\/$/, '');
   return { orgId: m[1], siteId, baseUrl: `${origin}${pathname}`, apiUrl: `${origin}${API_PATH}` };
 }

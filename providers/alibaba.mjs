@@ -166,6 +166,12 @@ export default {
           }));
           // The API reports failures in-band with HTTP 200; surface them so a
           // dead board doesn't read as an empty-but-alive one.
+          // A response that is not the documented envelope (no content.datas array)
+          // is a failure too: without it there is no row count, and the walk would
+          // run to the page cap on an empty body. `datas: []` is a normal empty page.
+          if (json?.success !== false && !Array.isArray(json?.content?.datas)) {
+            throw new Error('API error: response does not match the documented envelope (content.datas is not an array)');
+          }
           if (json?.success === false) {
             throw new Error(`API error: ${json.errorMsg || json.errorCode || 'success=false'}`);
           }

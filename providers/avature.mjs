@@ -252,6 +252,8 @@ export function countArticles(htmlText) {
 export function parseArticlesDetailed(htmlText, origin) {
   const out = [];
   let rejected = 0;
+  /** Raw link of every card that had one, accepted or not: the card's identity for repeat detection. */
+  const cardKeys = [];
   for (const block of splitCards(htmlText)) {
     // JobDetail path may or may not sit under /careers/ (branded tenants vary),
     // so anchor on JobDetail itself rather than a fixed prefix. Prefer the
@@ -270,6 +272,7 @@ export function parseArticlesDetailed(htmlText, origin) {
     const title = clean(urlM[2]);
     if (!title) continue;
     let url = decodeEntities(urlM[1]);
+    cardKeys.push(url);
     // Always validate and resolve through new URL so malformed https:// links
     // and non-HTTP(S) / credential-bearing links are dropped cleanly.
     try {
@@ -292,7 +295,7 @@ export function parseArticlesDetailed(htmlText, origin) {
       postedAt: parsePosted(block),
     });
   }
-  return { articles: out, rejected };
+  return { articles: out, rejected, cardKeys };
 }
 
 /** @param {string} htmlText @param {string} origin */
@@ -364,7 +367,7 @@ export default {
         redirect: 'error',
         headers: { accept: 'text/html' },
       });
-      const { articles, rejected } = parseArticlesDetailed(htmlText, cfg.origin);
+      const { articles, rejected, cardKeys } = parseArticlesDetailed(htmlText, cfg.origin);
       // Rows (even rejected ones) prove a listing page; without any, the page must still be one.
       if (articles.length === 0 && rejected === 0 && !isListingPage(htmlText)) {
         throw Object.assign(
@@ -372,7 +375,7 @@ export default {
           { notListingPage: true },
         );
       }
-      return { url, html: htmlText, articles, rejected, cards: countArticles(htmlText) };
+      return { url, html: htmlText, articles, rejected, cardKeys, cards: countArticles(htmlText) };
     };
     // Absorb a page's articles, returning how many were not already seen.
     const absorb = (articles) => {
@@ -392,10 +395,27 @@ export default {
       return fresh;
     };
 
+    // Cards seen so far by their raw link, accepted or rejected, so a page of
+    // rejected cards that the offset repeats is still seen as a repeat.
+    const seenCards = new Set();
+    const absorbCards = (result) => {
+      let freshCards = 0;
+      for (const key of result.cardKeys) {
+        if (seenCards.has(key)) continue;
+        seenCards.add(key);
+        freshCards++;
+      }
+      result.freshCards = freshCards;
+      return freshCards;
+    };
+
     // A page is stalled when it has no cards (empty) or every parsed article
     // was already seen (the offset repeated a page). Zero fresh jobs alone is
-    // not enough: a page of cards that parseArticles dropped is still progress.
-    const stalled = (result, fresh) => result.cards === 0 || (fresh === 0 && result.articles.length > 0);
+    // not enough: a page of cards that parseArticles dropped is still progress,
+    // unless every one of those cards was already seen on an earlier page.
+    const stalled = (result, fresh) => result.cards === 0
+      || (fresh === 0 && result.articles.length > 0)
+      || (result.articles.length === 0 && result.cardKeys.length > 0 && result.freshCards === 0);
 
     let capped = false;
     for (let page = 0; page < maxPages; page++) {
@@ -408,6 +428,7 @@ export default {
         break;
       }
       let fresh = absorb(result.articles);
+      absorbCards(result);
 
       // Self-heal: the first paginated page didn't advance — either it repeated
       // page 0 (all-dup) or came back empty because the primary key is inert
@@ -428,7 +449,8 @@ export default {
           break;
         }
         const altFresh = absorb(altResult.articles);
-        if (altFresh > 0) {
+        absorbCards(altResult);
+        if (altFresh > 0 || (altResult.articles.length === 0 && altResult.freshCards > 0)) {
           offsetParam = FALLBACK_OFFSET_PARAM;
           result = altResult;
           fresh = altFresh;
