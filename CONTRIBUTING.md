@@ -2,8 +2,6 @@
 
 Thanks for your interest in contributing! Career-Ops is built with Claude Code, and you can use it for development too.
 
-Codex contributors should trust their checkout to load the project instruction budget in `.codex/config.toml`. The budget covers the root and directory-specific `AGENTS.md` files together.
-
 ## Why contribute here
 
 career-ops is a great place to make your **first open-source contribution** — and a great line on your résumé.
@@ -39,7 +37,7 @@ The review process you'll experience here is documented end-to-end in [Agentic m
 
 - Repo docs and governance: `README*.md`, `CONTRIBUTING.md`, `GOVERNANCE.md`, `MAINTAINERS.md`, `ARCHITECTURE.md`, `.github/CODEOWNERS`
 - Coding-agent configuration: `.github/copilot-instructions.md`, `.github/agents/`
-- Agent instructions and the skill router: `CLAUDE.md`, `AGENTS.md`, `CODEX.md`, `OPENCODE.md`, `GEMINI.md`, `KIMI.md`, `.agents/skills/career-ops/SKILL.md`, `modes/_community-asks.md`, `modes/_files.md`, `modes/_headless.md`, `modes/_markets.md`, `modes/_onboarding.md`, `modes/_tracker-tsv.md`
+- Agent instructions and the skill router: `CLAUDE.md`, `AGENTS.md`, `CODEX.md`, `OPENCODE.md`, `GEMINI.md`, `KIMI.md`, `.agents/skills/career-ops/SKILL.md`, `modes/_community-asks.md`, `modes/_files.md`, `modes/_headless.md`, `modes/_markets.md`, `modes/_offer-verification.md`, `modes/_onboarding.md`, `modes/_tracker-tsv.md`
 - Scoring and the data contract: `modes/_shared.md`, `DATA_CONTRACT.md`
 - The self-updater: `update-system.mjs`, `lib/update-manifest.mjs`, `updater-migration-tests.mjs`
 - Plugin governance: `plugins-registry/`, `validate-plugin-registry.mjs`, `plugin-install.mjs`, `plugin-audit.mjs`, `plugins/_engine.mjs`, `plugins/_lock.mjs`, `plugins/_net.mjs`, `plugins/_registry.mjs`, `.github/workflows/`, `docs/PLUGIN_REVIEW.md`

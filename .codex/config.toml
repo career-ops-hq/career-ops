@@ -1,2 +1,0 @@
-# Allow room for both the root instructions and directory-specific AGENTS.md files.
-project_doc_max_bytes = 98304
