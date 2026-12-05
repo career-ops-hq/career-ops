@@ -14,7 +14,7 @@ import { resolveEvalModeFiles } from "@/lib/core/eval-mode-files.mjs";
 import { classifyTracker, parseApplications } from "@/lib/tracker-table.mjs";
 import { awaitingAge, agesByUrl } from "@/lib/home/awaiting-age.mjs";
 import { parseStatusLog } from "@/lib/pipeline-sankey.mjs";
-import { appliedDatesByRow } from "@/lib/application-dates.mjs";
+import { appliedDatesByRow, lastStatusChangeByRow } from "@/lib/application-dates.mjs";
 // Pipeline rows are parsed in a plain .mjs for the same reason as
 // tracker-table.mjs: so `node --test` can exercise the real parser.
 import { parseInbox, splitLines } from "@/lib/pipeline-table.mjs";
@@ -252,9 +252,12 @@ async function loadAppliedDateModule(): Promise<AppliedDateModule | null> {
  *  Success is cached. A failed import is not. */
 export async function withAppliedDates(applications: Application[]): Promise<Application[]> {
   const mod = await loadAppliedDateModule();
-  if (!mod) return applications;
-  const dates = appliedDatesByRow(applications, readApplicationStatusLog(), mod);
-  return applications.map((app) => ({ ...app, appliedDate: dates.get(app.n) ?? "" }));
+  const log = readApplicationStatusLog();
+  const changed = lastStatusChangeByRow(log);
+  const withChanged = applications.map((app) => ({ ...app, lastStatusChange: changed.get(app.n) ?? "" }));
+  if (!mod) return withChanged;
+  const dates = appliedDatesByRow(applications, log, mod);
+  return withChanged.map((app) => ({ ...app, appliedDate: dates.get(app.n) ?? "" }));
 }
 
 type PostingFactsModule = {
@@ -362,6 +365,8 @@ export type Application = {
   date: string;
   /** Day the application was sent, from the status log or an `applied` note. "" when none is recorded. Absent until `withAppliedDates()` runs. */
   appliedDate?: string;
+  /** Day the status last moved, from the status log. "" when the log has no entry. Absent until `withAppliedDates()` runs. */
+  lastStatusChange?: string;
   company: string;
   /** Intermediary channel (#1596): agency/recruiter firm, "—" for direct, "" when the tracker has no Via column. */
   via: string;
