@@ -34,6 +34,13 @@ test('find: roles match the same way, and a different accent stays a different n
   assert.deepEqual(findMatches([row(1, 'Zubr', 'x'), row(2, 'Żubr', 'x')], 'Żubr').map((r) => r.trackerNum), [2]);
 });
 
+test('find: a query ending in capital sigma matches a longer stored name (final-sigma folding)', () => {
+  const rows = [row(1, 'ΟΔΥΣΣΕΑΣΑ Labs', 'Engineer'), row(2, 'ΟΔΥΣΣΕΑΣ Labs', 'Engineer'), row(3, 'Acme', 'Engineer')];
+  assert.deepEqual(findMatches(rows, 'ΟΔΥΣΣΕΑΣ').map((r) => r.trackerNum), [1, 2]);
+  assert.deepEqual(findMatches(rows, 'οδυσσεασ').map((r) => r.trackerNum), [1, 2]);
+  assert.deepEqual(findMatches(rows, 'οδυσσεας').map((r) => r.trackerNum), [1, 2]);
+});
+
 const root = mkdtempSync(join(tmpdir(), 'lookup-unicode-'));
 after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10 }));
 mkdirSync(join(root, 'data'));
@@ -44,6 +51,7 @@ writeFileSync(join(root, 'data', 'applications.md'), [
   '| 2 | 2026-09-02 | Globex | INGÉNIEUR Plateforme | 3.1/5 | Applied | ❌ | — | n |',
   '| 3 | 2026-09-03 | Initech | Analyst | 3.5/5 | Applied | ❌ | — | n |',
   '| 4 | 2026-09-04 | Hooli | 100% Remote Engineer | 3.5/5 | Applied | ❌ | — | n |',
+  '| 5 | 2026-09-05 | Ithaca | ΜΗΧΑΝΙΚΟΣΑ Λογισμικού | 3.5/5 | Applied | ❌ | — | n |',
 ].join('\n') + '\n');
 
 function ids(...args) {
@@ -64,6 +72,11 @@ test('tracker query --role folds case beyond ASCII and does not read % or _ as w
   assert.deepEqual(ids('--role', 'Ingénieur'), [2]);
   assert.deepEqual(ids('--role', '100%'), [4]);
   assert.deepEqual(ids('--role', 'Analys_'), []);
+});
+
+test('tracker query: a query ending in capital sigma matches the longer role', () => {
+  assert.deepEqual(ids('--role', 'ΜΗΧΑΝΙΚΟΣ'), [5]);
+  assert.deepEqual(ids('--role', 'μηχανικοσ'), [5]);
 });
 
 test('tracker query --role keeps --limit working after the filter', () => {

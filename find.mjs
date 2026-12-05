@@ -169,7 +169,9 @@ export function findMatches(rows, query, pdfIndex = new Map()) {
     hits = rows.filter(r => String(r.trackerNum) === nq || r.reportNum === nq);
   } else {
     // NFKC first: a name typed precomposed and the same name stored decomposed (macOS) are one name.
-    const fold = (s) => String(s ?? '').normalize('NFKC').toLowerCase();
+    // ς -> σ: toLowerCase picks the final form by position, so the same letters would otherwise
+    // fold differently in a query and in the longer stored name.
+    const fold = (s) => String(s ?? '').normalize('NFKC').toLowerCase().replace(/ς/g, 'σ');
     const ql = fold(q);
     hits = rows.filter(r =>
       fold(r.company).includes(ql) ||

@@ -968,7 +968,9 @@ async function query(args, ctx) {
   let rows = db.prepare(sql).all(...params);
   // NFKC first: a name typed precomposed and the same name stored decomposed (macOS)
   // are one name.
-  const fold = (text) => String(text ?? '').normalize('NFKC').toLowerCase();
+  // ς -> σ: toLowerCase picks the final form by position, so the same letters would otherwise
+  // fold differently in a query and in the longer stored name.
+  const fold = (text) => String(text ?? '').normalize('NFKC').toLowerCase().replace(/ς/g, 'σ');
   if (role) {
     const roleNeedle = fold(role);
     rows = rows.filter((r) => fold(r.role).includes(roleNeedle));
