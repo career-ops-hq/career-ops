@@ -34,9 +34,10 @@ func containsWord(s, word string) bool {
 		if !afterOk {
 			r, _ := utf8.DecodeRuneInString(s[end:])
 			afterOk = !unicode.IsLetter(r) && !unicode.IsDigit(r)
-			// A regular plural of a full word ("directors", "products") is
-			// the same word. Short stems ("pm", "ai", "head") stay exact.
-			if !afterOk && r == 's' && len(word) >= 5 {
+			// A regular plural is the same word ("directors", "PMs", "VPs",
+			// "heads of data"). Only a trailing "s" counts, so "headless" and
+			// "mvps" still do not match "head" or "vp".
+			if !afterOk && r == 's' {
 				rest := s[end+1:]
 				if rest == "" {
 					afterOk = true
