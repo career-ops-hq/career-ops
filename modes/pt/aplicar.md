@@ -82,7 +82,10 @@ Para cada pergunta, gerar a resposta seguindo:
 5. **career-ops proof point**: Incluir em "Informações adicionais" se houver campo para isso
 
 **Campos específicos do mercado brasileiro que aparecem com frequência:**
-- **Pretensão salarial.** Em texto livre, use a faixa do candidato e mencione negociação somente se ele estiver aberto a ela. Em campo numérico ou com máscara monetária, forneça um único valor. Confira a moeda, o período e o regime exigidos no campo. Use a nota salarial do relatório desta vaga, se compatível. Com **Draft without saving**, use a vaga visível e o perfil. Na ausência de uma nota aplicável, siga **Pretensão salarial em formulário numérico** em `modes/pt/_shared.md`. Se faltar uma escolha, pergunte ao candidato. Peça para confirmar ou ajustar o valor que aceitaria sem negociação antes de preencher. Deixe as hipóteses fora da resposta para copiar.
+- **Pretensão salarial.** Em texto livre, use a faixa do candidato e mencione negociação somente se ele estiver aberto a ela. Em campo numérico ou com máscara monetária, forneça um único valor. Confira a moeda, o período e o regime exigidos no campo.
+  Use a nota salarial do relatório desta vaga, se compatível.
+  Com **Draft without saving**, use a vaga visível e o perfil.
+  Na ausência de uma nota aplicável, siga **Pretensão salarial em formulário numérico** em `modes/pt/_shared.md`. Se faltar uma escolha, pergunte ao candidato. Peça para confirmar ou ajustar o valor que aceitaria sem negociação antes de preencher. Deixe as hipóteses fora da resposta para copiar.
 - **Regime de contratação preferido (CLT/PJ)** → Responder conforme `profile.yml`, ou "aberto a ambos" se aplicável
 - **Disponibilidade / prazo para início** → Data realista considerando aviso prévio atual (CLT: 30 dias + 3 dias/ano)
 - **Autorização de trabalho** → Responder com clareza; se brasileiro: "Cidadão brasileiro, não necessita autorização"
