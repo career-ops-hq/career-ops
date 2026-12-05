@@ -300,7 +300,7 @@ function postingFacts(mod: PostingFactsModule): Map<string, unknown> {
  *  posting URL. A missing file or module leaves the rows unchanged. */
 export async function withPostingDates(applications: Application[]): Promise<Application[]> {
   const mod = await loadPostingFactsModule();
-  if (!mod || !read("data/scan-history.tsv")) return applications;
+  if (!mod || !fs.existsSync(path.join(careerOpsRoot(), "data", "scan-history.tsv"))) return applications;
   const index = postingFacts(mod);
   return applications.map((app) => {
     const href = postingHref(app.url);
