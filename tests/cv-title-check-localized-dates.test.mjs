@@ -42,6 +42,31 @@ test('a trailing duration does not change the key', () => {
   same('May 2020 - September 2020 (5 months)', 'Maio 2020 - Setembro 2020 (5 meses)');
 });
 
+test('a parenthesized date range is kept, not stripped as a duration', () => {
+  differ('(2019 - 2021)', '(2022 - 2023)');
+  differ('(2019 - 2021)', '');
+  differ('Acme (2019 - 2021)', 'Acme');
+  differ('September 2019 - Present (since 2019)', 'September 2019 - Present');
+  same('(2019 - 2021)', '(2019 – 2021)');
+  same('January 2013 - December 2020 (8 years)', 'Janeiro 2013 - Dezembro 2020 (8 anos)');
+  same('March 2019 - March 2020 (1 year, 1 month)', 'Março 2019 - Março 2020');
+});
+
+test('two roles at one company dated only by parenthesized ranges stay apart', () => {
+  const cv = [
+    { company: 'Acme', title: 'Engineer', dates: '(2019 - 2021)' },
+    { company: 'Acme', title: 'Senior Engineer', dates: '(2022 - 2023)' },
+  ];
+  const result = checkTitles(cv, [
+    { company: 'Acme', title: 'Engineer', dates: '(2019 - 2021)' },
+    { company: 'Acme', title: 'Staff Engineer', dates: '(2022 - 2023)' },
+  ]);
+  assert.equal(result.ambiguous.length, 0);
+  assert.equal(result.matched.length, 1);
+  assert.equal(result.mismatches.length, 1);
+  assert.equal(result.mismatches[0].tailoredTitle, 'Staff Engineer');
+});
+
 test('different dates still give different keys', () => {
   differ('September 2024 - Present', 'Setembro 2023 - Presente');
   differ('June 2020 - Present', 'July 2020 - Present');

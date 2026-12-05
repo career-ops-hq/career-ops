@@ -249,8 +249,12 @@ const PRESENT_WORDS = new Set([
 
 // A trailing duration such as "(3 years 3 months)" or "(5 meses)". It is
 // derived from the dates, so it adds nothing to the key, and a translated CV
-// translates it or drops it.
-const DURATION_SUFFIX = /\s*\(\s*\d[^()]*\)\s*$/u;
+// translates it or drops it. It goes only when it follows the dates and reads
+// as a duration: one- or two-digit counts, each followed by a unit word, with
+// an optional connector between them ("3 anos e 3 meses", "1 year, 1 month").
+// A parenthesized range such as "(2019 - 2021)" is the dates themselves and
+// stays, so two such roles at one company keep different keys.
+const DURATION_SUFFIX = /(?<=\S)\s*\(\s*\d{1,2}\s*\p{L}+\.?(?:[\s,]+(?:\p{L}+\s+)?\d{1,2}\s*\p{L}+\.?)*\s*\)\s*$/u;
 
 function foldAccents(s) {
   return s.normalize('NFD').replace(/\p{M}/gu, '').replace(/ł/g, 'l');
