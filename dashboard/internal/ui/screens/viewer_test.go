@@ -1,6 +1,8 @@
 package screens
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -249,5 +251,20 @@ func TestViewerReappliesActiveStylesOnWrappedLines(t *testing.T) {
 		if !strings.HasSuffix(line, "\x1b[m") && !strings.HasSuffix(line, "\x1b[0m") {
 			t.Errorf("line %d leaves the style open at its end: %q", i, line)
 		}
+	}
+}
+
+func TestParseCoverLetterPathAcceptsBacktickedOutputPath(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "output"), 0o755); err != nil {
+		t.Fatalf("mkdir output: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "output", "cover-acme.pdf"), []byte("%PDF-1.4\n"), 0o600); err != nil {
+		t.Fatalf("write cover: %v", err)
+	}
+
+	lines := []string{"## Cover Letter Draft", "- PDF generated: `output/cover-acme.pdf`"}
+	if got := parseCoverLetterPath(lines, root); got != "output/cover-acme.pdf" {
+		t.Fatalf("parseCoverLetterPath = %q, want %q", got, "output/cover-acme.pdf")
 	}
 }
