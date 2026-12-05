@@ -59,6 +59,7 @@ test("the filter note says an empty list uses the portals.yml list", () => {
   assert.match(FILTER_FALLBACK_NOTE, /empty/i);
   assert.match(FILTER_FALLBACK_NOTE, /portals\.yml/);
   assert.match(FILTER_FALLBACK_NOTE, /keywords set here take precedence/i);
+  assert.match(FILTER_FALLBACK_NOTE, /always_allow is kept even when a block list matches it, but never when block_hard/);
   assert.match(FILTER_FALLBACK_NOTE, /scheduled full scan.*title_filter/i);
   assert.match(FILTER_FALLBACK_NOTE, /always_allow/);
   assert.doesNotMatch(FILTER_FALLBACK_NOTE, /stay excluded/);
