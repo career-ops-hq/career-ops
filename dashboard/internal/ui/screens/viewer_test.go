@@ -192,9 +192,25 @@ func TestViewerBlockquoteRendersInlineLinksAndFormatting(t *testing.T) {
 	}
 }
 
+// fileURLFor is the file:// URL the viewer should emit for relPath under root,
+// with the leading slash a Windows drive path needs (C:/x becomes /C:/x).
+func fileURLFor(t *testing.T, root, relPath string) string {
+	t.Helper()
+	abs, err := filepath.Abs(filepath.Join(root, filepath.FromSlash(relPath)))
+	if err != nil {
+		t.Fatalf("abs: %v", err)
+	}
+	forward := filepath.ToSlash(abs)
+	if !strings.HasPrefix(forward, "/") {
+		forward = "/" + forward
+	}
+	return "file://" + forward
+}
+
 func TestViewerLinksCoverLetterAndMarkdownPDFPaths(t *testing.T) {
+	root := t.TempDir()
 	m := ViewerModel{
-		careerOpsPath: "/tmp/career-ops",
+		careerOpsPath: root,
 		lines: []string{
 			"> PDF generated: output/cover.pdf",
 			"> [CV](output/cv-example.pdf)",
@@ -207,16 +223,16 @@ func TestViewerLinksCoverLetterAndMarkdownPDFPaths(t *testing.T) {
 	rendered := m.renderAll()
 	joined := strings.Join(rendered, "\n")
 	for _, want := range []string{
-		"\x1b]8;;file:///tmp/career-ops/output/cover.pdf\x07",
-		"\x1b]8;;file:///tmp/career-ops/output/cv-example.pdf\x07",
-		"\x1b]8;;file:///tmp/career-ops/output/acme-staff-cover.pdf\x07",
+		"\x1b]8;;" + fileURLFor(t, root, "output/cover.pdf") + "\x07",
+		"\x1b]8;;" + fileURLFor(t, root, "output/cv-example.pdf") + "\x07",
+		"\x1b]8;;" + fileURLFor(t, root, "output/acme-staff-cover.pdf") + "\x07",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("expected local PDF link %q in %q", want, joined)
 		}
 	}
-	for _, notWant := range []string{"/output/notes.pdf\x07", "/output/cv-../"} {
-		if strings.Contains(joined, "\x1b]8;;file://"+"/tmp/career-ops"+notWant) {
+	for _, notWant := range []string{"output/notes.pdf", "output/cv-../"} {
+		if strings.Contains(joined, "\x1b]8;;"+fileURLFor(t, root, notWant)) {
 			t.Errorf("unexpected link ending %q: an unrelated or unsafe PDF must stay plain text", notWant)
 		}
 	}
@@ -266,5 +282,28 @@ func TestParseCoverLetterPathAcceptsBacktickedOutputPath(t *testing.T) {
 	lines := []string{"## Cover Letter Draft", "- PDF generated: `output/cover-acme.pdf`"}
 	if got := parseCoverLetterPath(lines, root); got != "output/cover-acme.pdf" {
 		t.Fatalf("parseCoverLetterPath = %q, want %q", got, "output/cover-acme.pdf")
+	}
+}
+
+func TestIsLinkableLocalPDF(t *testing.T) {
+	linked := []string{
+		"output/cover.pdf", "output/acme-cover.pdf", "output/024-zep-cover-jane-2026-11-07.pdf",
+		"output/cv-example.pdf", "output/CV-Example.PDF",
+	}
+	for _, p := range linked {
+		if !isLinkableLocalPDF(p) {
+			t.Errorf("%q should be linkable", p)
+		}
+	}
+	plain := []string{
+		"output/discover.pdf", "output/recover.pdf", "output/discover-x.pdf",
+		"output/%2e%2e/acme-cover.pdf", "output/cv-%2e%2e/%2e%2e/x.pdf", "output/%2E%2E%2Fcover.pdf",
+		"output/a/../../cover.pdf", "output/cv-a/../../x-cover.pdf", "output/../cover.pdf",
+		"output\\..\\cover.pdf", "output/notes.pdf", "cover.pdf",
+	}
+	for _, p := range plain {
+		if isLinkableLocalPDF(p) {
+			t.Errorf("%q must stay plain text", p)
+		}
 	}
 }
