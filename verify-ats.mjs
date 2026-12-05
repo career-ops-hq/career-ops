@@ -301,7 +301,7 @@ function tagEnd(html, from, state) {
  * text, so a "<!--" or a tag inside it is not markup). A "<" not followed by a
  * letter (or "/" and a letter) is text. Quoted attribute values never end a tag.
  * @param {string} html
- * @returns {Generator<{kind:'comment'|'tag'|'raw', start:number, end:number, name?:string, close?:boolean, bodyStart?:number, bodyEnd?:number, closed?:boolean}>}
+ * @returns {Generator<{kind:'comment'|'decl'|'tag'|'raw', start:number, end:number, name?:string, close?:boolean, bodyStart?:number, bodyEnd?:number, closed?:boolean}>}
  */
 function* scanMarkup(html) {
   const n = html.length;
@@ -315,6 +315,15 @@ function* scanMarkup(html) {
       const end = close === -1 ? n : close + 3;
       yield { kind: 'comment', start: idx, end };
       i = end;
+      continue;
+    }
+    // `<!DOCTYPE ...>`, `<![CDATA[ ... ]>` and `<?xml ... ?>` are declarations
+    // the browser never shows. A "<" followed by anything else is text.
+    if (html[idx + 1] === '!' || html[idx + 1] === '?') {
+      const gt = html.indexOf('>', idx + 2);
+      if (gt === -1) { i = idx + 1; continue; }
+      yield { kind: 'decl', start: idx, end: gt + 1 };
+      i = gt + 1;
       continue;
     }
     const close = html[idx + 1] === '/';
