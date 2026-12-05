@@ -16,8 +16,27 @@ const classify = (bodyText, applyControls = []) =>
   classifyLiveness({ status: 200, requestedUrl: URL, finalUrl: URL, bodyText, applyControls, now: NOW });
 
 test('an extended deadline keeps the posting open until the new date', () => {
-  const verdict = classify(PAD + '\nClosing date: 2026-11-30 (extended to 2026-12-31)');
+  for (const line of [
+    'Closing date: 2026-11-30 (extended to 2026-12-31)',
+    'Closing date: 2026-11-30, extended to 2026-12-31',
+    'Closing date: 2026-11-30 - extended to 2026-12-31',
+    'Closing date: 2026-11-30 (now extended to 2026-12-31)',
+    'Bewerbungsfrist: 30.11.2026 (verlängert bis 31.12.2026)',
+  ]) {
+    const verdict = classify(PAD + '\n' + line);
+    assert.notEqual(verdict.result, 'expired', line);
+  }
+});
+
+test('an extension with an invalid replacement date does not fall back to the expired date', () => {
+  const verdict = classify(PAD + '\nClosing date: 2026-11-30 (extended to 31/02/2027)');
   assert.notEqual(verdict.result, 'expired');
+});
+
+test('a following line starting with "Extended" does not mask an expired closing date', () => {
+  const verdict = classify(PAD + '\nClosing date: 2026-11-30\nExtended health benefits from day one');
+  assert.equal(verdict.result, 'expired');
+  assert.equal(verdict.code, 'deadline_passed');
 });
 
 test('an extension that already passed still closes the posting', () => {
@@ -37,17 +56,46 @@ test('an unqualified past deadline still expires the posting', () => {
   assert.equal(verdict.code, 'deadline_passed');
 });
 
-test('a closure notice under a related-jobs rail does not close the posting', () => {
+test('a closure notice or deadline under broader related-jobs headings does not close the posting', () => {
   const rails = [
     '\n\nOfertas similares\n\nEsta oferta de empleo ya no está disponible',
+    '\n\nOfertas similares: Esta oferta de empleo ya no está disponible',
     '\n\nEmpleos similares\n\nEsta vacante ha sido cubierta',
+    '\n\nVacantes similares\n\nEsta vacante ha sido cubierta',
+    '\n\nOfertas relacionadas\n\nEsta oferta de empleo ya no está disponible',
     '\n\nSimilar jobs\n\nThis posting is closed',
+    '\n\n## Similar jobs at Acme\n\nThis posting is closed',
+    '\n\nJobs you might be interested in\n\nClosing date: 2026-06-10',
+    '\n\nRecommended roles\n\nClosing date: 2026-06-10',
     '\n\nAhnliche Jobs\n\nDiese Stellenanzeige ist leider nicht mehr verfügbar',
+    '\n\nWeitere Stellenangebote\n\nDiese Stelle ist bereits besetzt.',
+    '\n\nViệc làm tương tự\n\nHết hạn nộp 01/01/2020',
   ];
   for (const rail of rails) {
     const verdict = classify(PAD + rail);
     assert.notEqual(verdict.result, 'expired', rail);
   }
+});
+
+test('a line-wrapped non-application deadline or verb-free Spanish reference does not expire', () => {
+  for (const text of [
+    'Project\ndeadline: 2026-06-10',
+    'Buscamos reemplazo para la vacante cubierta el mes pasado.',
+  ]) {
+    assert.notEqual(classify(PAD + '\n' + text, ['Apply now']).result, 'expired', text);
+  }
+});
+
+test('redirecting to a sign-in wall wins over unrelated closure copy on that page', () => {
+  const verdict = classifyLiveness({
+    status: 200,
+    requestedUrl: 'https://acme.example.com/jobs/123456',
+    finalUrl: 'https://acme.example.com/login',
+    bodyText: PAD + '\nPlease sign in to continue.\nThis posting was closed on 2020-06-10',
+    now: NOW,
+  });
+  assert.equal(verdict.result, 'uncertain');
+  assert.equal(verdict.code, 'sign_in_required');
 });
 
 test('a standalone closure notice still closes the posting', () => {
