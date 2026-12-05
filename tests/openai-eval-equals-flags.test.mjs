@@ -79,6 +79,8 @@ test('an empty, blank or missing value is refused before any request', () => {
     for (const args of [
       ['--model', '', 'JD text'], ['--model', '  ', 'JD text'], ['--url=', 'JD text'], ['JD text', '--url'],
       ['--key', '', 'JD text'], ['--posting-url=', 'JD text'], ['--file', '--no-save'],
+      // A repeated flag: the first copy has a value, the second does not.
+      ['JD text', '--model=test/model', '--model'],
     ]) {
       const r = spawnSync(NODE, [join(ROOT, 'openai-eval.mjs'), '--no-save', ...args], { cwd: dataRoot, encoding: 'utf-8', timeout: 30000, env: childEnv(dataRoot) });
       const flag = args.find((a) => a.startsWith('--') && a !== '--no-save').split('=')[0];

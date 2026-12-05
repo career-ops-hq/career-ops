@@ -172,14 +172,18 @@ let noCompress = false;
 // an empty or missing value was skipped too; it now stops the run before any
 // request.
 const VALUE_FLAGS = ['--file', '--model', '--url', '--key', '--posting-url'];
-for (const flag of VALUE_FLAGS) {
-  if (!hasFlag(args, flag)) continue;
-  const value = flagValue(args, flag);
+// Every occurrence is checked, not only the one flagValue() reads: it returns
+// the first, so in `--model=a --model` the second flag's missing value would
+// otherwise pass unnoticed.
+args.forEach((arg, i) => {
+  const flag = VALUE_FLAGS.find((name) => hasFlag([arg], name));
+  if (!flag) return;
+  const value = arg === flag ? args[i + 1] : flagValue([arg], flag);
   if (value === undefined || !value.trim() || value.startsWith('--')) {
     console.error(`❌  ${flag} requires a value`);
     process.exit(1);
   }
-}
+});
 if (hasFlag(args, '--model')) modelName = flagValue(args, '--model');
 if (hasFlag(args, '--url')) baseUrl = flagValue(args, '--url').replace(/\/$/, '');
 if (hasFlag(args, '--key')) apiKey = flagValue(args, '--key');
