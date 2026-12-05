@@ -52,9 +52,26 @@ test('title-case language-use words still let "Go to" name the language', () => 
   assert.deepEqual(extractTechMentions('Experience In Go To Market strategy'), []);
 });
 
-test('lowercase "swift" before an ordinary noun is an adjective, not Swift', () => {
-  for (const t of ['swift development cycles', 'swift code reviews', 'swift engineers who ship', 'swift apps shipping', 'swift developers wanted']) {
-    assert.deepEqual(extractTechMentions(t), [], t);
+test('lowercase "swift" follows a context rule, in both directions', () => {
+  const cases = [
+    ['swift development', ['Swift']],
+    ['swift developers', ['Swift']],
+    ['swift engineers wanted', ['Swift']],
+    ['swift code', ['Swift']],
+    ['swift programming', ['Swift']],
+    ['swift ios team', ['Swift']],
+    ['swift development experience', ['Swift']],
+    ['swift development cycles', []],
+    ['swift development turnaround', []],
+    ['swift development delivery', []],
+    ['swift development iteration', []],
+    ['swift code reviews', []],
+    ['swift code turnaround', []],
+    ['swift turnaround', []],
+    ['a swift onboarding', []],
+    ['we need swift iteration', []],
+  ];
+  for (const [text, want] of cases) {
+    assert.deepEqual(extractTechMentions(text), want, text);
   }
-  assert.deepEqual(extractTechMentions('swift ios team'), ['Swift']);
 });
