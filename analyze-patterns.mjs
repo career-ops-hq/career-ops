@@ -406,32 +406,50 @@ function buildViaChannelAnalysis(submitted, isAdvanced, minSample = MIN_VENDOR_N
 // Canonical display spelling keyed by lowercased alias, so "react native" /
 // "NODEJS" collapse into one bucket rather than one per case variant.
 const TECH_CANONICAL = new Map([
-  'JavaScript', 'TypeScript', 'Python', 'Ruby', 'Java', 'Go', 'Rust',
-  'React Native', 'React', 'Angular', 'Django', 'Flask', 'Rails', 'PHP',
-  'Laravel', 'Symfony', 'Kotlin', 'Swift', 'C++', 'C#', '.NET', 'MongoDB',
-  'MySQL', 'PostgreSQL', 'Redis', 'GraphQL', 'REST', 'AWS', 'GCP', 'Azure',
-  'Docker', 'Kubernetes', 'Terraform', 'Supabase', 'Inngest',
+  'JavaScript', 'TypeScript', 'Python', 'Ruby', 'Java', 'Rust',
+  'React Native', 'React', 'Angular', 'Next.js', 'Django', 'Flask', 'FastAPI',
+  'Rails', 'PHP', 'Laravel', 'Symfony', 'Kotlin', 'Swift',
+  'C++', 'C#', '.NET', 'MongoDB', 'MySQL', 'PostgreSQL', 'Elasticsearch', 'Redis',
+  'Snowflake', 'BigQuery', 'Databricks', 'Airflow', 'dbt', 'gRPC',
+  'GraphQL', 'REST', 'AWS', 'GCP', 'Azure', 'Docker', 'Kubernetes', 'Terraform',
+  'CI/CD', 'PyTorch', 'TensorFlow', 'Supabase', 'Inngest',
 ].map(t => [t.toLowerCase(), t]));
 TECH_CANONICAL.set('node.js', 'Node.js').set('nodejs', 'Node.js');
 TECH_CANONICAL.set('vue.js', 'Vue.js').set('vuejs', 'Vue.js');
+TECH_CANONICAL.set('next.js', 'Next.js').set('nextjs', 'Next.js');
+TECH_CANONICAL.set('reactjs', 'React').set('react.js', 'React');
+TECH_CANONICAL.set('golang', 'Go');
+TECH_CANONICAL.set('k8s', 'Kubernetes');
+TECH_CANONICAL.set('postgres', 'PostgreSQL');
+TECH_CANONICAL.set('mongo', 'MongoDB');
+TECH_CANONICAL.set('c sharp', 'C#');
+TECH_CANONICAL.set('dotnet', '.NET');
+TECH_CANONICAL.set('cicd', 'CI/CD').set('ci cd', 'CI/CD');
 
 // (?<!\w) / (?!\w) lookarounds, NOT \b: a trailing \b never matches after a
 // symbol edge, so "C++", "C#" and ".NET" — three of the most common stacks —
-// were silently never extracted, vanishing from the tech-gap rollup and the
-// "filter out roles requiring X" recommendation. Same symbol-edge fix that
-// skill-extract.mjs and upskill.mjs already carry. Ordered longest-first
-// (React Native before React) so the specific alternative wins at a position.
-const TECH_MENTION_RE = /(?<!\w)(JavaScript|TypeScript|Python|Ruby|Java|Go|Rust|Node\.?js|React Native|React|Angular|Vue\.?js|Django|Flask|Rails|PHP|Laravel|Symfony|Kotlin|Swift|C\+\+|C#|\.NET|MongoDB|MySQL|PostgreSQL|Redis|GraphQL|REST|AWS|GCP|Azure|Docker|Kubernetes|Terraform|Supabase|Inngest)(?!\w)/gi;
+// were silently never extracted. Bare "Go" stays OUT of this case-insensitive
+// pattern so prose ("ready to go", "go-to-market", "GO") never false-fires;
+// GO_MENTION_RE below handles exact-case "Go" safely in a separate pass.
+const TECH_MENTION_RE = /(?<!\w)(JavaScript|TypeScript|Python|Ruby|Java|Golang|Rust|Node\.?js|React Native|ReactJS|React\.js|React|Angular|Vue\.?js|Next\.?js|NextJS|Django|Flask|FastAPI|Rails|PHP|Laravel|Symfony|Kotlin|Swift|C\+\+|C#|C Sharp|\.NET|dotnet|MongoDB|Mongo|MySQL|PostgreSQL|Postgres|Elasticsearch|Redis|Snowflake|BigQuery|Databricks|Airflow|dbt|gRPC|GraphQL|REST|AWS|GCP|Azure|Docker|Kubernetes|k8s|Terraform|CI\/CD|CICD|PyTorch|TensorFlow|Supabase|Inngest)(?!\w)/gi;
+const GO_MENTION_RE = /(?<!\w)Go(?![\w-])(?!\s+(?:to|live|ahead|beyond|deeper|back|forward|through|on-?site)\b)/g;
 
 /**
  * Canonical tech names mentioned in a gap description.
  * @param {string} description
- * @returns {string[]} Canonical tech names, one entry per mention (may repeat).
+ * @returns {string[]} Canonical tech names, one entry per mention in source order (may repeat).
  */
-function extractTechMentions(description) {
-  const matches = String(description ?? '').match(TECH_MENTION_RE);
-  if (!matches) return [];
-  return matches.map(m => TECH_CANONICAL.get(m.toLowerCase()) || m);
+export function extractTechMentions(description) {
+  const text = String(description ?? '');
+  const hits = [];
+  for (const m of text.matchAll(TECH_MENTION_RE)) {
+    hits.push({ index: m.index, tech: TECH_CANONICAL.get(m[0].toLowerCase()) || m[0] });
+  }
+  for (const m of text.matchAll(GO_MENTION_RE)) {
+    hits.push({ index: m.index, tech: 'Go' });
+  }
+  if (hits.length === 0) return [];
+  return hits.sort((a, b) => a.index - b.index).map(h => h.tech);
 }
 
 /**
@@ -1224,12 +1242,15 @@ function classifyCompanySize(teamSize) {
 }
 
 // --- Extract hard blocker keywords from gaps ---
-function extractBlockerType(gap) {
-  const desc = gap.description.toLowerCase();
-  const sev = gap.severity.toLowerCase();
+export function extractBlockerType(gap) {
+  const rawDesc = String(gap?.description ?? '');
+  const desc = rawDesc.toLowerCase();
+  const sev = String(gap?.severity ?? '').toLowerCase();
   if (sev.includes('nice') || sev.includes('soft')) return null; // skip soft gaps
   if (/\b(residency|us[- ]only|canada|location|visa|geo|country|region)\b/.test(desc)) return 'geo-restriction';
-  if (/\b(javascript|typescript|python|ruby|java|go|rust|node|react|angular|vue|django|flask|rails)\b/.test(desc)) return 'stack-mismatch';
+  // Check exact-case Go / shared tech mentions before fallback short keywords so
+  // English phrases ("ready to go on-site", "go-to-market") never shadow onsite-requirement.
+  if (extractTechMentions(rawDesc).length > 0 || /\b(node|vue)\b/.test(desc)) return 'stack-mismatch';
   if (/\b(senior|staff|lead|principal|director|manager|head)\b/.test(desc)) return 'seniority-mismatch';
   if (/\b(hybrid|on-?site|office|relocat)\b/.test(desc)) return 'onsite-requirement';
   // Chinese hard stops, in the same order as the English checks above.
