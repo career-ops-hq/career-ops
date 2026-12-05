@@ -26,12 +26,39 @@ func TestCanonicalizeArchetype(t *testing.T) {
 		{raw: "None", expected: "Unclassified"},
 		{raw: "Unknown", expected: "Unclassified"},
 		{raw: "random other role", expected: "Other / Cross-Functional"},
+		// Word-boundary guards: short tokens (pm, ai, admin) must not match inside unrelated words
+		{raw: "AI Development Lead", expected: "Other / Cross-Functional"},
+		{raw: "Deployment Engineer", expected: "Other / Cross-Functional"},
+		{raw: "AI Compliance Specialist", expected: "Other / Cross-Functional"},
+		{raw: "Metadata Curator", expected: "Other / Cross-Functional"},
 	}
 
 	for _, tt := range tests {
 		got := CanonicalizeArchetype(tt.raw)
 		if got != tt.expected {
 			t.Errorf("CanonicalizeArchetype(%q) = %q, want %q", tt.raw, got, tt.expected)
+		}
+	}
+}
+
+func TestDeriveSeniorityWordBoundaries(t *testing.T) {
+	tests := []struct {
+		role string
+		want string
+	}{
+		{role: "VP, Engineering", want: "Executive"},
+		{role: "SVP of Engineering", want: "Executive"},
+		{role: "Head of AI", want: "Executive"},
+		{role: "Sr, Backend Engineer", want: "Senior"},
+		{role: "Jr. Data Engineer", want: "Junior / Entry"},
+		{role: "Internal Tools Engineer", want: "Mid-Level"},
+		{role: "Headless CMS Engineer", want: "Mid-Level"},
+		{role: "Staffing Coordinator", want: "Mid-Level"},
+		{role: "MVP Systems Builder", want: "Mid-Level"},
+	}
+	for _, tt := range tests {
+		if got := deriveSeniority(tt.role); got != tt.want {
+			t.Errorf("deriveSeniority(%q) = %q, want %q", tt.role, got, tt.want)
 		}
 	}
 }
@@ -70,6 +97,13 @@ func TestCanonicalizeLocation(t *testing.T) {
 		{raw: "munich,", expected: "Munich"},
 		// Trailing-comma with whitespace: "Berlin, " -> state trims to "" -> return city
 		{raw: "Berlin, ", expected: "Berlin"},
+		// Regional and city acronyms preserve canonical uppercase casing
+		{raw: "usa", expected: "USA"},
+		{raw: "uk", expected: "UK"},
+		{raw: "nyc", expected: "NYC"},
+		{raw: "emea", expected: "EMEA"},
+		{raw: "apac", expected: "APAC"},
+		{raw: "latam", expected: "LATAM"},
 	}
 
 	for _, tt := range tests {
