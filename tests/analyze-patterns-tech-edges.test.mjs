@@ -44,3 +44,17 @@ test('lowercase rest and swift count when the next word names the technology', (
   assert.deepEqual(extractTechMentions('Must spend the rest of the week on-site'), []);
   assert.deepEqual(extractTechMentions('swift turnaround on-site'), []);
 });
+
+test('title-case language-use words still let "Go to" name the language', () => {
+  assert.deepEqual(extractTechMentions('Experience With Go to build services'), ['Go']);
+  assert.deepEqual(extractTechMentions('Using Go to build APIs'), ['Go']);
+  assert.deepEqual(extractTechMentions('Proficient In Go to ship'), ['Go']);
+  assert.deepEqual(extractTechMentions('Experience In Go To Market strategy'), []);
+});
+
+test('lowercase "swift" before an ordinary noun is an adjective, not Swift', () => {
+  for (const t of ['swift development cycles', 'swift code reviews', 'swift engineers who ship', 'swift apps shipping', 'swift developers wanted']) {
+    assert.deepEqual(extractTechMentions(t), [], t);
+  }
+  assert.deepEqual(extractTechMentions('swift ios team'), ['Swift']);
+});
