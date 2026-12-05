@@ -90,6 +90,12 @@ const CV_PATH = join(getCareerOpsRoot(), 'cv.md');
 // Pandoc Markdown (`### **Acme** --- City`, `**Title**\`, `**2020 -- 2024**`,
 // `## **[Professional Experience]{.smallcaps}**`) parses identically (#4879).
 
+// `[text](url)` and `[text](url "title")` → `text`. Only inline links are
+// rewritten; brackets without a following `(…)` stay as written.
+function stripMarkdownLinks(text) {
+  return String(text ?? '').replace(/\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*(?:\s+"[^"]*")?\)/g, '$1');
+}
+
 export function parseCvExperience(cvText) {
   const entries = [];
 
@@ -102,7 +108,10 @@ export function parseCvExperience(cvText) {
       if (heading === null) continue;
 
       const [companyPart] = heading.split(/\s+[-–—]{1,2}\s+/);
-      const company = companyPart.trim();
+      // A linked heading (`### [Acme](https://acme.com) — City`) names the
+      // company by its link text; the raw markup never matched a payload's
+      // plain company name, so every entry went unpaired.
+      const company = toPlainText(stripMarkdownLinks(companyPart));
       if (!company) continue;
 
       // Walk forward for the bolded title line, then the dates line, skipping
