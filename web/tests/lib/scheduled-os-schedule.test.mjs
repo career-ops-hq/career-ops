@@ -103,7 +103,7 @@ test("an external scheduler reads Ready from a fresh runner tick and reports a s
     exists: true,
     enabled: true,
     status: "Ready",
-    nextRun: "2026-12-07T12:15:00.000Z",
+    nextRun: null,
     lastRun: new Date(fresh).toISOString(),
   });
   const stale = now.getTime() - EXTERNAL_TICK_FRESH_MS - 1;

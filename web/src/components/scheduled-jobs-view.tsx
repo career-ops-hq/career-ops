@@ -249,9 +249,7 @@ export function ScheduledJobsView() {
     ? "Automatic scheduling is not available on this platform."
     : scheduler.external
       ? scheduler.task.enabled
-        ? "Run by a scheduler outside the app. Next check: " +
-          formatTaskTime(scheduler.task.nextRun) +
-          " · Last check: " +
+        ? "Run by a scheduler outside the app. Last check: " +
           formatTaskTime(scheduler.task.lastRun)
         : "The outside scheduler has not run due jobs in the last 35 minutes. Last check: " +
           formatTaskTime(scheduler.task.lastRun)

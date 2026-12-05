@@ -49,7 +49,8 @@ export function externalScheduleStatus({ tickMtimeMs, now }) {
   const lastRun = typeof tickMtimeMs === "number" ? new Date(tickMtimeMs).toISOString() : null;
   const fresh = typeof tickMtimeMs === "number" && now.getTime() - tickMtimeMs <= EXTERNAL_TICK_FRESH_MS;
   if (!fresh) return { exists: true, enabled: false, status: "No recent check", nextRun: null, lastRun };
-  return { exists: true, enabled: true, status: "Ready", nextRun: nextQuarterHour(now), lastRun };
+  // The outside timer's phase is unknown, so no next check is claimed.
+  return { exists: true, enabled: true, status: "Ready", nextRun: null, lastRun };
 }
 
 export function schedulerIsExternal(env = process.env) {
