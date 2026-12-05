@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import "../helpers/web-ts-alias-loader.mjs";
+
+const { dispatch } = await import("../../src/app/actions/registry.ts");
+
+function context(inbox = []) {
+  const started = [];
+  return {
+    started,
+    ctx: {
+      push() {},
+      replace() {},
+      startJob(opts) {
+        started.push(opts);
+        return `job-${started.length}`;
+      },
+      inbox,
+      applications: [],
+      jobForUrl() {},
+      rememberFact() {},
+      writeStatus() {},
+      setApplyField() {},
+      startApply() {},
+    },
+  };
+}
+
+test("archivePostings starts the deterministic archive job at once", () => {
+  const { ctx, started } = context();
+  const result = dispatch("archivePostings", {}, ctx);
+
+  assert.equal(result.status, "done");
+  assert.deepEqual(started.map((s) => s.kind), ["archive"]);
+});
+
+test("backfillScores with nothing pending is ignored and starts no worker", () => {
+  const { ctx, started } = context([{ company: "Acme", role: "Engineer", url: "https://example.test/1", done: true }]);
+  const result = dispatch("backfillScores", {}, ctx);
+
+  assert.equal(result.status, "ignored");
+  assert.equal(started.length, 0);
+});
+
+test("backfillScores waits for a confirm, then starts one evaluate per pending role", () => {
+  const inbox = [1, 2].map((n) => ({ company: "Acme", role: `Engineer ${n}`, url: `https://example.test/${n}`, done: false }));
+  const { ctx, started } = context(inbox);
+  const result = dispatch("backfillScores", {}, ctx);
+
+  assert.equal(result.status, "confirm");
+  assert.equal(started.length, 0, "no paid worker starts before confirmation");
+  result.run();
+  assert.deepEqual(started.map((s) => s.kind), ["evaluate", "evaluate"]);
+});
+
+test("cvReview is gated and runs the ATS scan before the review pass", () => {
+  const { ctx, started } = context();
+  const result = dispatch("cvReview", {}, ctx);
+
+  assert.equal(result.status, "confirm");
+  assert.equal(started.length, 0);
+  result.run();
+  assert.deepEqual(started.map((s) => s.kind), ["cv-ats", "cv-review"]);
+});
