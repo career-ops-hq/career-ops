@@ -59,3 +59,24 @@ test('bands in different currencies are not combined', () => {
   const inherited = parseCompText('$100,000-$120,000 (NY); 90,000-110,000 (TX)');
   assert.equal(inherited.currency, 'USD');
 });
+
+import { compFromReport, writeCompFields, readMachineSummary, compFromAts } from '../lib/comp-fields.mjs';
+
+function report({ comp = '', adv = 'null', blockD = '' } = {}) {
+  return `# Eval\n\n## Machine Summary\n\n\`\`\`yaml\ncompany: "X"\nrole: "Y"\nscore: 4.0\nadvertised_comp: ${adv}\n${comp}\`\`\`\n\n## D) Comp\n\n${blockD}\n\n## E) Next\n`;
+}
+const NONE = 'comp_source: "none"\ncomp_min: null\ncomp_max: null\n';
+
+test('a recorded none does not hide a posted range in Block D', () => {
+  const posted = 'The JD lists a posted range of $130K-$160K for this role.';
+  for (const comp of ['', NONE]) {
+    const r = compFromReport(report({ comp, blockD: posted }));
+    assert.equal(r.status, 'parsed', `comp=${JSON.stringify(comp)}`);
+    assert.deepEqual([r.fields.comp_min, r.fields.comp_max, r.fields.comp_source], [130000, 160000, 'jd_stated']);
+  }
+  const market = compFromReport(report({ comp: NONE, blockD: 'Glassdoor estimates $95K-$110K for the title.' }));
+  assert.equal(market.fields.comp_source, 'none');
+  assert.equal(market.fields.comp_min, null);
+  const est = compFromReport(report({ comp: 'comp_source: "estimate"\ncomp_min: 1\ncomp_max: 2\n', blockD: 'Levels.fyi median $140K-$190K for peers.' }));
+  assert.equal(est.clearedEstimate, true);
+});
