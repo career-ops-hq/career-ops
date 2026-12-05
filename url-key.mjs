@@ -52,6 +52,67 @@ const TRACKING_PARAMS = [
   /^msclkid$/i, /^gbraid$/i, /^wbraid$/i, /^yclid$/i, /^ttclid$/i, /^twclid$/i, /^li_fat_id$/i, /^mkt_tok$/i,
 ];
 
+// The generic names `source`, `src` and `ref` stay out of TRACKING_PARAMS (see
+// the RFC note above), but their VALUE can settle it: `source=LinkedIn` or
+// `src=Job Boards: LinkedIn` names the board a click came from, never a
+// posting. Only these channel values are dropped; any other value, such as an
+// Ashby `source=rLVNdemx1O` or a board's own `src=board`, is kept.
+const CHANNEL_PARAM_NAMES = /^(?:source|src|ref)$/i;
+const CHANNEL_PARAM_VALUE = /^(?:job\s*boards?\s*:\s*)?(?:linkedin\d*|linkedinjp|indeed|glassdoor|ziprecruiter|wellfound|dice|trueup)$/i;
+
+function decodeQueryPart(part) {
+  try {
+    return decodeURIComponent(part.replace(/\+/g, ' '));
+  } catch {
+    return part;
+  }
+}
+
+/**
+ * Removes click and campaign tracking from a posting URL and changes nothing
+ * else. It is meant for the URL a person reads and opens (a pipeline.md row),
+ * not for comparing URLs: normalizeUrl and canonicalJobKey are the keys.
+ *
+ * Drops every TRACKING_PARAMS name, plus `source`/`src`/`ref` when the value
+ * names a referral channel (CHANNEL_PARAM_VALUE). Kept params keep their order
+ * and their original encoding. The host, path, fragment and scheme are left
+ * as written. A URL with a second `?` in its query is returned unchanged,
+ * because where its query ends is ambiguous; so is anything that does not
+ * parse as an http(s) URL.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+export function stripTrackingParams(raw) {
+  if (typeof raw !== 'string') return raw;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return raw;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return raw;
+  const queryStart = raw.indexOf('?');
+  if (queryStart < 0) return raw;
+  const hashStart = raw.indexOf('#', queryStart);
+  const query = raw.slice(queryStart + 1, hashStart < 0 ? undefined : hashStart);
+  if (query.includes('?')) return raw;
+  const kept = query.split('&').filter((pair) => {
+    if (!pair) return false;
+    const eq = pair.indexOf('=');
+    const key = decodeQueryPart(eq < 0 ? pair : pair.slice(0, eq));
+    const value = eq < 0 ? '' : decodeQueryPart(pair.slice(eq + 1)).trim();
+    if (TRACKING_PARAMS.some((re) => re.test(key))) return false;
+    if (CHANNEL_PARAM_NAMES.test(key) && CHANNEL_PARAM_VALUE.test(value)) return false;
+    return true;
+  });
+  const rebuilt = kept.join('&');
+  if (rebuilt === query) return raw;
+  return raw.slice(0, queryStart)
+    + (rebuilt ? `?${rebuilt}` : '')
+    + (hashStart < 0 ? '' : raw.slice(hashStart));
+}
+
 // Multi-employer job boards that re-list requisitions hosted elsewhere. One
 // opening routinely carries a LinkedIn URL, an Indeed URL and the employer's
 // own ATS URL at the same time, so two of these URLs are two spellings of an
