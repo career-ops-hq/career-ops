@@ -336,9 +336,10 @@ export function reissuedPostingId(requestedUrl, finalUrl, jobId = jobIdToken(req
   } catch {
     return false;
   }
-  // Only the path names a sign-in page: a return address in the query
-  // (?returnUrl=/login) does not make the posting one.
-  if (firstMatch(SIGN_IN_URL_PATTERNS, to.pathname)) return false;
+  // Only the path, or a hash route (#/login), names a sign-in page: a return
+  // address in the query (?returnUrl=/login) does not make the posting one.
+  const hashRoute = to.hash.startsWith('#/') ? to.hash.slice(1).split('?')[0] : '';
+  if (firstMatch(SIGN_IN_URL_PATTERNS, to.pathname) || firstMatch(SIGN_IN_URL_PATTERNS, hashRoute)) return false;
   if (from.hostname.toLowerCase() !== to.hostname.toLowerCase()) return false;
   const fromSegments = from.pathname.toLowerCase().split('/');
   const toSegments = to.pathname.toLowerCase().split('/');

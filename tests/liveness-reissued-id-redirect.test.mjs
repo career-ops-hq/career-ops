@@ -36,6 +36,10 @@ const cases = [
     'sign_in_required', 'a reissued id that lands on a sign-in path'],
   [`https://ats.example.ai/careers/${UUID}`, 'https://ats.example.ai/careers/10069/engineer?returnUrl=/login',
     'apply_control_visible', 'a reissued id with a sign-in return address in the query'],
+  [`https://ats.example.ai/careers/${UUID}`, 'https://ats.example.ai/careers/10069/#/login',
+    'sign_in_required', 'a reissued id that lands on a hash-routed sign-in page'],
+  [`https://ats.example.ai/careers/${UUID}`, 'https://ats.example.ai/careers/10069/engineer#/apply?next=/login',
+    'apply_control_visible', 'a reissued id with a hash route whose query names a sign-in'],
 ];
 for (const [from, to, code, label] of cases) {
   const got = verdict(from, to);
