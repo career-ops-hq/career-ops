@@ -250,11 +250,23 @@ function stripCommentScriptRegions(html) {
       continue;
     }
     const ch = html[idx + 1] || '';
+    // <style> is raw text too: a "<!--" inside a CSS string is not a comment.
+    // Its body stays in the output (extractStyleText reads it), so skip over
+    // it without stripping anything.
+    if ((ch === 's' || ch === 'S') && /^<style(?:[\s>/]|$)/i.test(html.slice(idx, idx + 7))) {
+      const openEnd = html.indexOf('>', idx + 6);
+      if (openEnd === -1) break;
+      const tail = html.slice(openEnd + 1);
+      const closeRel = tail.search(/<\/style(?=[\s/>])[^>]*>/i);
+      if (closeRel === -1) { i = n; break; }
+      i = openEnd + 1 + closeRel + tail.slice(closeRel).indexOf('>') + 1;
+      continue;
+    }
     if ((ch === 's' || ch === 'S') && /^<script(?:[\s>/]|$)/i.test(html.slice(idx, idx + 8))) {
       const openEnd = html.indexOf('>', idx + 7);
       if (openEnd === -1) break;
       const tail = html.slice(openEnd + 1);
-      const closeRel = tail.search(/<\/script\b[^>]*>/i);
+      const closeRel = tail.search(/<\/script(?=[\s/>])[^>]*>/i);
       out.push(html.slice(start, idx), ' ');
       if (closeRel === -1) { i = n; start = n; break; }
       const closeEnd = openEnd + 1 + closeRel + tail.slice(closeRel).indexOf('>') + 1;
@@ -282,7 +294,7 @@ function stripNonContentRegions(html) {
       const openEnd = noCS.indexOf('>', idx + 6);
       if (openEnd === -1) break;
       const tail = noCS.slice(openEnd + 1);
-      const closeRel = tail.search(/<\/style\b[^>]*>/i);
+      const closeRel = tail.search(/<\/style(?=[\s/>])[^>]*>/i);
       out.push(noCS.slice(start, idx), ' ');
       if (closeRel === -1) { i = n; start = n; break; }
       const closeEnd = openEnd + 1 + closeRel + tail.slice(closeRel).indexOf('>') + 1;
@@ -392,7 +404,17 @@ function hasMultiColumn(blob, blocks = false) {
  * @returns {string}
  */
 function extractStyleText(html) {
-  return [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map(m => m[1]).join('\n');
+  return extractStyleBodies(html).join('\n');
+}
+
+/**
+ * Each `<style>` body on its own, so an unfinished comment in one stylesheet
+ * cannot swallow the next one.
+ * @param {string} html
+ * @returns {string[]}
+ */
+function extractStyleBodies(html) {
+  return [...html.matchAll(/<style(?=[\s/>])[^>]*>([\s\S]*?)<\/style(?=[\s/>])[^>]*>/gi)].map(m => m[1]);
 }
 
 /**
@@ -548,53 +570,108 @@ function cssDeclarations(style, { blocks = false } = {}) {
  * @param {string} html
  * @returns {string[]}
  */
-function findClosingTagIndex(html, tagLower, from) {
-  const n = html.length;
-  const openLen = tagLower.length + 1;
-  const closeLen = tagLower.length + 2;
-  let depth = 1;
-  let i = from;
-  while (i < n) {
-    const lt = html.indexOf('<', i);
-    if (lt === -1) return -1;
-    if (html[lt + 1] === '/') {
-      if (html.slice(lt + 2, lt + closeLen).toLowerCase() === tagLower) {
-        const after = html.charCodeAt(lt + closeLen);
-        if (after === 0x3e || isCssSpaceCode(after)) {
-          depth--;
-          if (depth === 0) return lt;
-        }
-      }
-    } else if (html.slice(lt + 1, lt + openLen).toLowerCase() === tagLower) {
-      const after = html.charCodeAt(lt + openLen);
-      if (after === 0x3e || isCssSpaceCode(after) || after === 0x2f) {
-        depth++;
-      }
-    }
-    i = lt + 1;
+// Tags that end an open <p> without an explicit </p> (the HTML parser closes
+// the paragraph at the next block boundary; cv-templates.mjs models the same).
+const P_CLOSERS = new Set([
+  'p', 'div', 'section', 'article', 'aside', 'header', 'footer', 'main', 'nav', 'address', 'blockquote', 'pre',
+  'ul', 'ol', 'li', 'dl', 'dd', 'dt', 'table', 'tr', 'td', 'th', 'thead', 'tbody', 'tfoot', 'form', 'fieldset',
+  'figure', 'figcaption', 'hr', 'details', 'summary', 'menu', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'body', 'html',
+]);
+
+/**
+ * The text of every `.section-title` element, found in ONE pass over the tags.
+ * Opening and closing tags are matched per tag name, and an open `<p>` ends at
+ * the next block boundary. Text between tags is collected once, so a deeply
+ * nested run of headings costs the size of its text, not its depth squared.
+ * @param {string} contentHtml
+ * @returns {string[]}
+ */
+function sectionTitleTexts(contentHtml) {
+  const tagRe = /<[^>]+>/g;
+  // pieces[k] is the text before tag k; pieces[tags.length] is the tail.
+  const pieces = [];
+  const tags = [];
+  let last = 0;
+  for (const m of contentHtml.matchAll(tagRe)) {
+    pieces.push(contentHtml.slice(last, m.index));
+    tags.push({ index: m.index, text: m[0] });
+    last = m.index + m[0].length;
   }
-  return -1;
+  pieces.push(contentHtml.slice(last));
+  const stacks = new Map(); // tag name -> open entries, innermost last
+  const spans = [];         // { tag, open, k0, k1, order } k0/k1: tag indexes bounding the body
+  const headingOpens = [];  // { tag, order, matched }
+  let openP = null;
+  const finishP = (k1) => {
+    if (!openP) return;
+    if (openP.entry) { openP.entry.matched = true; spans.push({ tag: 'p', k0: openP.entry.k0, k1, order: openP.entry.order }); }
+    openP = null;
+  };
+  for (let k = 0; k < tags.length; k++) {
+    const t = tags[k].text;
+    const nm = /^<(\/?)([a-z][a-z0-9]*)/i.exec(t);
+    if (!nm) continue;
+    const closing = nm[1] === '/';
+    const name = nm[2].toLowerCase();
+    const after = t.charCodeAt(nm[0].length);
+    const delimOpen = after === 0x3e || isCssSpaceCode(after) || after === 0x2f;
+    const delimClose = after === 0x3e || isCssSpaceCode(after);
+    if (P_CLOSERS.has(name) && (closing ? delimClose : delimOpen) && name !== 'p' && openP) finishP(k);
+    if (closing) {
+      if (!delimClose) continue;
+      if (name === 'p') { finishP(k); continue; }
+      const st = stacks.get(name);
+      if (st && st.length) {
+        const e = st.pop();
+        if (e.heading) { e.matched = true; spans.push({ tag: name, k0: e.k0, k1: k, order: e.order }); }
+      }
+      continue;
+    }
+    if (!delimOpen && !/^<[a-z][a-z0-9]*\b/i.test(t)) continue;
+    const classMatch = t.match(/(?:^|\s)class\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/i);
+    const classes = classMatch ? (classMatch[1] ?? classMatch[2] ?? classMatch[3] ?? '') : '';
+    const heading = Boolean(classMatch) && /(?:^|\s)section-title(?:\s|$)/.test(classes);
+    const entry = { heading, k0: k + 1, order: headingOpens.length, matched: false };
+    if (heading) headingOpens.push({ tag: name, order: entry.order, entry });
+    if (name === 'p') {
+      finishP(k);
+      if (delimOpen) openP = { entry: heading ? entry : null };
+      continue;
+    }
+    if (!delimOpen) continue;
+    if (!stacks.has(name)) stacks.set(name, []);
+    stacks.get(name).push(entry);
+  }
+  // EOF closes an open paragraph, as the HTML parser does.
+  finishP(tags.length);
+  // A heading whose tag never closes hides itself and every later heading of
+  // the same tag name (the old per-tag "unclosed" rule).
+  const firstUnclosed = new Map();
+  for (const h of headingOpens) {
+    if (!h.entry.matched && !firstUnclosed.has(h.tag)) firstUnclosed.set(h.tag, h.order);
+  }
+  spans.sort((x, y) => x.order - y.order);
+  const nonEmpty = [];
+  for (let q = 0; q < pieces.length; q++) if (pieces[q].trim() !== '') nonEmpty.push(q);
+  const out = [];
+  for (const sp of spans) {
+    const cut = firstUnclosed.get(sp.tag);
+    if (cut !== undefined && sp.order >= cut) continue;
+    // Text pieces k0..k1 with a space where each tag was (stripInline's rule).
+    // Only non-empty pieces are joined (found by binary search), so empty
+    // nesting levels add nothing; collapse() erases the extra spaces anyway.
+    let lo = 0, hi = nonEmpty.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (nonEmpty[mid] < sp.k0) lo = mid + 1; else hi = mid; }
+    const parts = [];
+    for (let q = lo; q < nonEmpty.length && nonEmpty[q] <= sp.k1; q++) parts.push(pieces[nonEmpty[q]]);
+    out.push(stripInline(parts.join(' ')));
+  }
+  return out;
 }
 
 function extractHeadings(html) {
   const contentHtml = stripNonContentRegions(html);
-  const out = [];
-  const unclosed = new Set();
-  for (const m of contentHtml.matchAll(/<([a-z][a-z0-9]*)\b[^>]*>/gi)) {
-    const tag = m[1].toLowerCase();
-    const classMatch = m[0].match(/(?:^|\s)class\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/i);
-    if (!classMatch) continue;
-    const classes = (classMatch[1] ?? classMatch[2] ?? classMatch[3] ?? '');
-    if (!/(?:^|\s)section-title(?:\s|$)/.test(classes)) continue;
-    if (unclosed.has(tag)) continue;
-    const bodyStart = m.index + m[0].length;
-    const closeAt = findClosingTagIndex(contentHtml, tag, bodyStart);
-    if (closeAt === -1) {
-      unclosed.add(tag);
-      continue;
-    }
-    out.push(stripInline(contentHtml.slice(bodyStart, closeAt)));
-  }
+  const out = [...sectionTitleTexts(contentHtml)];
   for (const m of contentHtml.matchAll(/<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/gi)) {
     out.push(stripInline(m[1]));
   }
@@ -672,7 +749,9 @@ function auditAts(html, opts = {}) {
   const text = extractVisibleText(htmlNoCS);
   const css = extractStyleText(htmlNoCS);
   const inlineStyles = extractInlineStyles(htmlNoCS);
-  const cssParsedDecls = cssDeclarations(css, { blocks: true }).map(parseCssDeclaration).filter(Boolean);
+  const cssParsedDecls = extractStyleBodies(htmlNoCS)
+    .flatMap(body => cssDeclarations(body, { blocks: true }))
+    .map(parseCssDeclaration).filter(Boolean);
   const inlineParsedLists = inlineStyles.map(s => cssDeclarations(s).map(parseCssDeclaration).filter(Boolean));
   const allParsedDecls = [...cssParsedDecls, ...inlineParsedLists.flat()];
   const issues = [];
