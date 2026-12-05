@@ -66,7 +66,7 @@ Den här listan finns så att nästa person kan ifrågasätta den. Varje punkt h
 | Uppsägning av en tillsvidareanställd kräver saklig grund (både arbetsbrist och personliga skäl efter LAS-reformen 2022) | LAS, https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-198280-om-anstallningsskydd_sfs-1982-80/ |
 | 25 semesterdagar per år enligt semesterlagen | https://dik.se/for-dig/anstalld/om-semester |
 | Semesterersättning betalas för sparad semester som inte tagits ut (inte samma sak som semesterlön) | https://www.unionen.se/rad-och-stod/semesterersattning-intjanad-semester-om-du-slutar |
-| Semesterersättning i stället för semesterlön vid ändrade anställningsvillkor (28 § semesterlagen) | https://lagrum.se/sfs/1977:480/P28 |
+| Semesterersättning i stället för semesterlön när anställningsvillkoren ändras så att semesterledighet med semesterlön ska förläggas redan under intjänandeåret. Reglerna om semesterersättning gäller då som om anställningen hade upphört när de nya villkoren börjar gälla (28 § semesterlagen) | https://lagrum.se/sfs/1977:480/P28 |
 | Semesterersättning vid en anställning som avses pågå i högst tre månader och inte varar längre, när parterna har avtalat att semesterledighet inte ska läggas ut (5 § semesterlagen). En längre anställning som tar slut i förtid omfattas inte | https://lagrum.se/sfs/1977:480/P5 |
 | ITP 1: arbetsgivaren betalar 4,5 % av månadslönen upp till en gräns och 30 % över den | https://www.alecta.se/tjanstepension/alderspension/itp-1-alecta-optimal-pension |
 | Konkurrensklausuler i tjänstemannaavtal regleras av avtalet mellan PTK och Svenskt Näringsliv från 2015 | https://www.ptk.se/kollektivavtal/ovriga-avtal/avtal-om-konkurrensklausuler/ |
