@@ -24,3 +24,19 @@ test('orario alone is a schedule note, not an hourly rate', () => {
   assert.equal(compensationPeriod('€25 / ora'), 'hourly');
   assert.equal(compensationPeriod('€25 paga oraria'), 'hourly');
 });
+
+test('a magnitude suffix directly before a currency code keeps the code strippable', () => {
+  assert.equal(mid('100kUSD'), 100000);
+  assert.equal(mid('450k SEK'), 450000);
+  assert.equal(mid('100kabc'), null);
+});
+test('per-period words need a boundary: "per modern award" is not "per mo"', () => {
+  assert.equal(mid('A$80,000 p.a. (per modern award)'), 80000);
+  assert.equal(compensationPeriod('€5,000 per mo'), 'monthly');
+  assert.equal(compensationPeriod('€5,000 per month'), 'monthly');
+  assert.equal(compensationPeriod('€5,000 per weekend'), null);
+});
+test('salario orario is an hourly rate, not an annual amount', () => {
+  assert.equal(compensationPeriod('Salario orario: €25'), 'hourly');
+  assert.equal(mid('Salario orario: €25'), null);
+});
