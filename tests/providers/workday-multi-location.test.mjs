@@ -877,3 +877,65 @@ for (const [label, detailImpl] of [
   if (job?.location === 'Bend, OR · Remote') pass('workday.fetch() keeps Remote on "5 Locations· Remote" after it resolves');
   else fail(`"5 Locations· Remote" resolved to ${JSON.stringify(job?.location)}`);
 }
+
+// An unresolved multi-location posting is undecided, not a location reject:
+// the failed detail fetch is logged with its status and the job is flagged so
+// scan.mjs holds it for the next scan. "Multiple Locations" is flagged too, with
+// no request spent on it.
+{
+  let detailRequests = 0;
+  const { result: jobs, errors } = await captureConsoleErrors(() => workday.fetch(ENTRY, mkCtx(async (url) => {
+    if (url.endsWith('/jobs')) {
+      return {
+        total: 3,
+        jobPostings: [
+          { title: 'AML Analyst', externalPath: '/job/McLean-VA/AML-Analyst_R1', postedOn: 'Posted Today', locationsText: '4 Locations' },
+          { title: 'Model Risk Lead', externalPath: '/job/Plano-TX/Model-Risk-Lead_R2', postedOn: 'Posted Today', locationsText: 'Multiple Locations' },
+          { title: 'Writer', externalPath: '/job/Austin-TX/Writer_R3', postedOn: 'Posted Today', locationsText: 'USA - Austin, TX' },
+        ],
+      };
+    }
+    detailRequests++;
+    const err = new Error('forbidden');
+    err.status = 403;
+    throw err;
+  })));
+  const byTitle = (t) => jobs.find((j) => j.title === t);
+  if (byTitle('AML Analyst')?.locationUnresolved === true && byTitle('AML Analyst').location === '4 Locations'
+      && byTitle('Model Risk Lead')?.locationUnresolved === true
+      && byTitle('Writer')?.locationUnresolved === undefined) {
+    pass('failed detail fetches flag multi-location postings unresolved and leave resolved ones alone');
+  } else {
+    fail(`unresolved flags wrong: ${JSON.stringify(jobs.map((j) => [j.title, j.location, j.locationUnresolved]))}`);
+  }
+  if (errors.some((e) => typeof e === 'string' && e.includes('status 403'))) pass('the detail-fetch failure is logged with its status');
+  else fail(`no status in the failure log: ${JSON.stringify(errors)}`);
+  if (detailRequests === 1) pass('"Multiple Locations" costs no detail request');
+  else fail(`expected 1 detail request, got ${detailRequests}`);
+}
+
+// A fully remote count ("5 Locations · Remote") whose detail fetch fails is
+// still undecided; a resolved "Austin · Remote" is not.
+{
+  const { result: jobs } = await captureConsoleErrors(() => workday.fetch(ENTRY, mkCtx(async (url) => {
+    if (url.endsWith('/jobs')) {
+      return {
+        total: 2,
+        jobPostings: [
+          { title: 'Remote Analyst', externalPath: '/job/Remote/Remote-Analyst_R4', postedOn: 'Posted Today', locationsText: '5 Locations', remoteType: 'Fully Remote' },
+          { title: 'Remote Writer', externalPath: '/job/Austin-TX/Remote-Writer_R5', postedOn: 'Posted Today', locationsText: 'Austin', remoteType: 'Fully Remote' },
+        ],
+      };
+    }
+    const err = new Error('unavailable');
+    err.status = 404;
+    throw err;
+  })));
+  const byTitle = (t) => jobs.find((j) => j.title === t);
+  if (byTitle('Remote Analyst')?.location === '5 Locations · Remote' && byTitle('Remote Analyst').locationUnresolved === true
+      && byTitle('Remote Writer')?.location === 'Austin · Remote' && byTitle('Remote Writer').locationUnresolved === undefined) {
+    pass('a failed "5 Locations · Remote" posting is flagged unresolved and "Austin · Remote" is not');
+  } else {
+    fail(`Remote-tagged unresolved flags wrong: ${JSON.stringify(jobs.map((j) => [j.title, j.location, j.locationUnresolved]))}`);
+  }
+}
