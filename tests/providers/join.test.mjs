@@ -7,7 +7,7 @@ console.log('\nProvider — join (join.com __NEXT_DATA__ company id + publicJobs
 try {
   const joinModule = await import(pathToFileURL(joinPath(ROOT, 'providers/join.mjs')).href);
   const joinProvider = joinModule.default;
-  const { extractSlug, extractNextData, extractCompany, formatLocation, parseCompanySitemap } = joinModule;
+  const { extractSlug, extractNextData, extractIslandData, extractCompany, formatLocation, parseCompanySitemap } = joinModule;
 
   if (joinProvider.id === 'join') pass('join.id is "join"');
   else fail(`join.id is ${JSON.stringify(joinProvider.id)}`);
@@ -81,6 +81,26 @@ try {
     fail('join.extractCompany() should return null when the company id is missing or not an integer');
   }
 
+  // The current frontend: no __NEXT_DATA__, the record in <script id="island-page-data">.
+  const islandHtml = (company) =>
+    `<html><body><script type="application/json">{}</script><script id="island-page-data" type="application/json">${JSON.stringify({
+      pageData: { company, jobs: { items: [], pagination: { pageCount: 1 } } },
+    })}</script></body></html>`;
+  if (extractNextData(islandHtml({ id: 99 })) === null && extractCompany(extractIslandData(islandHtml({ id: 99 })))?.id === 99) {
+    pass('join.extractIslandData() gives the company of a page without __NEXT_DATA__');
+  } else {
+    fail('join.extractIslandData() should give the company of a page without __NEXT_DATA__');
+  }
+  if (
+    extractIslandData(acmeHtml) === null && extractIslandData(undefined) === null &&
+    extractIslandData('<script id="island-page-data">not json</script>') === null &&
+    extractCompany(extractIslandData(islandHtml({ id: '99' }))) === null && extractCompany(extractIslandData(islandHtml(null))) === null
+  ) {
+    pass('join.extractIslandData() returns null on another shape, bad JSON or non-string input, and a non-integer id is not a company');
+  } else {
+    fail('join.extractIslandData() should return null when there is nothing usable');
+  }
+
   // A GraphQL publicJobs response.
   const gqlPage = (items, pageCount = 1) => ({ data: { publicJobs: { items, pageInfo: { pageCount } } } });
   const job = (id, title = `Job ${id}`, cityName = 'Berlin') => ({ id, title, workplaceType: 'ONSITE', city: { cityName } });
@@ -106,6 +126,15 @@ try {
     return ctx;
   };
   const entry = { name: 'Acme', careers_url: 'https://join.com/companies/acme-corp' };
+
+  // fetch() — the current frontend's page gives the id the GraphQL query is sent with.
+  const islandCtx = makeCtx(() => gqlPage([job(1)]), { html: islandHtml({ id: 99, domain: 'acme-corp' }) });
+  const islandJobs = await joinProvider.fetch(entry, islandCtx);
+  if (islandJobs.length === 1 && islandCtx.textCalls.length === 1 && islandCtx.jsonCalls[0].body.variables.input.companyId === 99) {
+    pass('join.fetch() reads the company id from an island-page-data page');
+  } else {
+    fail('join.fetch() should read the company id from an island-page-data page');
+  }
 
   // fetch() — one careers-page request for the company id, then one GraphQL page.
   const singleCtx = makeCtx(() => gqlPage([job(16751346, 'Senior AI Engineer', 'Remote')]));

@@ -16,13 +16,15 @@ const isControlsRead = (fn) => String(fn).includes('querySelectorAll');
 
 // `render(n)` returns what the n-th read (0-based) of the top-level document
 // sees: { text, controls }, or throws to model a DOM being rebuilt mid-read.
-const scriptedPage = ({ status = 200, render, frames }) => {
+const scriptedPage = ({ status = 200, render, frames, documentText }) => {
   let reads = 0;
   let current = null;
   const page = {
     waits: [],
     get reads() { return reads; },
-    async goto() { return { status: () => status }; },
+    async goto() {
+      return { status: () => status, ...(documentText === undefined ? {} : { text: async () => documentText }) };
+    },
     async waitForTimeout(ms) { page.waits.push(ms); },
     url() { return POSTING_URL; },
     async evaluate(fn) {
@@ -78,6 +80,19 @@ const live = { text: POSTING, controls: ['Apply for this job'] };
     pass('a page still empty when the poll ends is uncertain (empty_page), not expired');
   } else {
     fail(`empty page: ${JSON.stringify(verdict)}, waits=${page.waits.length}, reads=${page.reads}`);
+  }
+}
+
+// A 2xx whose document body is itself empty has nothing to read or render:
+// uncertain/empty_document. A 404 with the same empty body stays empty_page.
+{
+  const page = scriptedPage({ documentText: '', render: () => ({ text: '', controls: [] }) });
+  const verdict = await checkUrlLiveness(page, POSTING_URL);
+  const missing = await checkUrlLiveness(scriptedPage({ status: 404, documentText: '', render: () => ({ text: '', controls: [] }) }), POSTING_URL);
+  if (verdict.result === 'uncertain' && verdict.code === 'empty_document' && missing.code !== 'empty_document') {
+    pass('a 2xx page with an empty document is uncertain (empty_document)');
+  } else {
+    fail(`empty document: ${JSON.stringify(verdict)}, 404: ${JSON.stringify(missing)}`);
   }
 }
 

@@ -882,6 +882,34 @@ function runSelfTest() {
   };
   const hasIssue = (issues, substr) => issues.some(i => i.message.toLowerCase().includes(substr.toLowerCase()));
   const hasCritical = issues => issues.some(i => i.severity === 'critical');
+  // Checks that auditing grows with the input, not with its square, by timing
+  // one audit of the full input against four audits of a quarter of it. That is
+  // the same work for a linear scan and about four times less on the quarter
+  // side for a quadratic one. Both are timed in this run, so the runner's speed
+  // cancels out, where a fixed millisecond budget measured it. Equal durations
+  // leave both sides equally exposed to a GC pause or a descheduled process, the
+  // fastest of several rounds drops those, and the floor keeps timer noise on a
+  // very short run from deciding the ratio.
+  const checkLinear = (label, htmlOfSize, size) => {
+    const timed = (html, times) => {
+      const started = performance.now();
+      for (let i = 0; i < times; i++) auditAts(html);
+      return performance.now() - started;
+    };
+    const quarter = htmlOfSize(size / 4);
+    const full = htmlOfSize(size);
+    timed(quarter, 4); // warm-up
+    let fastestQuarters = Infinity;
+    let fastestFull = Infinity;
+    for (let round = 0; round < 7; round++) {
+      fastestQuarters = Math.min(fastestQuarters, timed(quarter, 4));
+      fastestFull = Math.min(fastestFull, timed(full, 1));
+    }
+    check(
+      `${label} (four audits of a quarter ${fastestQuarters.toFixed(1)} ms, one of the whole ${fastestFull.toFixed(1)} ms)`,
+      fastestFull < 2.5 * Math.max(fastestQuarters, 4),
+    );
+  };
 
   // Baseline: a clean, single-column CV with every standard section scores top marks.
   const clean = auditAts(buildCleanHtml());
@@ -1155,16 +1183,18 @@ function runSelfTest() {
   check('a long run of comments does not backtrack catastrophically', performance.now() - auditStarted < 1000);
   // Looking back for `url` on every open paren must not flatten the text built
   // so far each time: that made a long run of `(` quadratic, seconds at 400k.
-  const manyParens = `<span style="${'('.repeat(400000)}">Senior engineer</span>`;
-  const parensStarted = performance.now();
-  auditAts(buildCleanHtml({ extraBody: manyParens }));
-  check('a long run of open parentheses stays linear', performance.now() - parensStarted < 1000);
+  checkLinear(
+    'a long run of open parentheses stays linear',
+    n => buildCleanHtml({ extraBody: `<span style="${'('.repeat(n)}">Senior engineer</span>` }),
+    400000,
+  );
   // An unterminated comment must not be rescanned from every semicolon. That
   // made a long `;/*;/*` run quadratic: seconds at 100k characters.
-  const unterminated = `<span style="${';/*'.repeat(33334)}colour:#fff">Senior engineer</span>`;
-  const unterminatedStarted = performance.now();
-  auditAts(buildCleanHtml({ extraBody: unterminated }));
-  check('a long run of unterminated comments stays linear', performance.now() - unterminatedStarted < 1000);
+  checkLinear(
+    'a long run of unterminated comments stays linear',
+    n => buildCleanHtml({ extraBody: `<span style="${';/*'.repeat(n)}colour:#fff">Senior engineer</span>` }),
+    33334,
+  );
   // A semicolon inside a string or a comment does not end a declaration, so
   // white text written inside either one is never applied by the browser.
   for (const [label, style] of [

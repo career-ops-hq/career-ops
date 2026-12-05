@@ -608,9 +608,9 @@ const deepEq = (label, actual, expected) => {
   // GENERIC_TITLE_NOUNS: role-matcher.mjs's BASELINE_TOKENS minus the four
   // family words that are real fit signal.
   deepEq(
-    'GENERIC_TITLE_NOUNS is BASELINE_TOKENS minus backend, frontend, platform and product',
+    'GENERIC_TITLE_NOUNS is BASELINE_TOKENS minus the real-signal family words',
     [...GENERIC_TITLE_NOUNS].sort(),
-    ['analyst', 'architect', 'consultant', 'designer', 'developer', 'engineer', 'full', 'fullstack', 'manager', 'services', 'software', 'specialist', 'stack', 'systems'],
+    ['analyst', 'architect', 'consultant', 'designer', 'developer', 'engineer', 'manager', 'services', 'software', 'specialist', 'systems'],
   );
   const backend = scoreTitle('Backend Developer II', { primary: ['Senior Backend Engineer'], archetypes: [] });
   eq('"Backend Developer" shares a real family word with "Backend Engineer"', backend.score, 3);

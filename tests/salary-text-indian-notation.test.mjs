@@ -78,7 +78,6 @@ expect('45.000,00 EUR', { min: 45000, max: 45000 });
 expect('$123,684—$254,644 USD', { min: 123684, max: 254644 });
 expect('kr 1.100.000 – 1.400.000', { min: 1100000, max: 1400000 });
 
-// Spelled-out lakh/crore ("12-18 LPA", "1.2 Cr") is a follow-up, not this
-// change: today it is no figure at all, which fails safe.
-expect('12-18 LPA', null);
-expect('1.2 Cr per annum', null);
+// Spelled-out lakh/crore units read as the full figure.
+expect('12-18 LPA', { min: 1200000, max: 1800000 });
+expect('1.2 Cr per annum', { min: 12000000, max: 12000000 });

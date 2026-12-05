@@ -27,6 +27,16 @@ const card = (o = {}) => {
 };
 const page = (total, cards) =>
   `<h1 class="sr-count"><strong>${total}</strong> <!-- -->jobs</h1>${cards.join('')}`;
+// A full page of n distinct cards (the site returns 20 per page); the
+// first card can carry a distinguishing title. Fixtures that return fewer
+// than 20 cards are short pages — fetch() now treats those as the board
+// ending, so pagination/cap fixtures must use full pages.
+const cards = (n, firstTitle) =>
+  Array.from({ length: n }, (_, i) => card({
+    id: `10000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+    title: i === 0 && firstTitle ? firstTitle : `Job ${i + 1}`,
+    href: `/jobs/acme/job-${i + 1}`,
+  }));
 // Fixed "today" for the postedAt assertions: 2026-11-12.
 const NOW = Date.UTC(2026, 10, 12, 12, 0, 0);
 
@@ -146,6 +156,12 @@ try {
     pass('parseSearchPage drops a card whose link is not a job URL');
   else fail(`parseSearchPage bad-href = ${JSON.stringify({ jobs: badHref.jobs.length, layoutError: badHref.layoutError })}`);
 
+  // parseSearchPage — cardCount is the raw card count, before malformed
+  // cards are dropped: fetch() needs it to spot a short final page.
+  if (badHref.cardCount === 2)
+    pass('parseSearchPage reports the raw card count before malformed cards are filtered');
+  else fail(`parseSearchPage cardCount = ${JSON.stringify(badHref.cardCount)} (expected 2)`);
+
   // fetch() — mock ctx
   const samplePage = page(2, [
     card({ title: 'R&amp;D Engineer', href: '/jobs/acme/r-d-engineer' }),
@@ -243,7 +259,9 @@ try {
   await expectInvalid({ name: 'X', provider: 'themuse', location: '   ' }, /`location` must be a non-empty string/, 'location: whitespace');
   await expectInvalid({ name: 'X', provider: 'themuse', query: 42 }, /`query` must be a non-empty string/, 'query: 42');
 
-  // Pagination: total 45 -> 3 pages; page 1 has no page param, later pages do.
+  // Pagination: total 45 -> 3 pages (20 + 20 + 5); page 1 has no page
+  // param, later pages do. Pages 1-2 are full so the walk continues; page
+  // 3 is short, which ends the walk as complete.
   const paginationCalls = [];
   const paginationOpts = [];
   const paginatedJobs = await themuse.fetch(
@@ -253,9 +271,9 @@ try {
         paginationCalls.push(url);
         paginationOpts.push(opts);
         const pageParam = new URL(url).searchParams.get('page');
-        if (pageParam === null) return page(45, [card({ title: 'Page One' })]);
-        if (pageParam === '2') return page(45, [card({ id: '22222222-0000-0000-0000-000000000000', title: 'Page Two', href: '/jobs/acme/page-two' })]);
-        return page(45, [card({ id: '33333333-0000-0000-0000-000000000000', title: 'Page Three', href: '/jobs/acme/page-three' })]);
+        if (pageParam === null) return page(45, cards(20, 'Page One'));
+        if (pageParam === '2') return page(45, cards(20, 'Page Two'));
+        return page(45, cards(5, 'Page Three'));
       },
       // no-op so the inter-page delay doesn't slow the test suite down
       sleep: async () => {},
@@ -268,21 +286,70 @@ try {
     pass('themuse.fetch() iterates pages 1..pageCount from the h1 total (no page param on page 1)');
   else fail(`themuse.fetch() pagination calls = ${JSON.stringify(paginationCalls)}`);
 
-  if (paginatedJobs.length === 3 && paginatedJobs[2]?.title === 'Page Three')
+  if (paginatedJobs.length === 45 && paginatedJobs[0]?.title === 'Page One'
+      && paginatedJobs[20]?.title === 'Page Two' && paginatedJobs[40]?.title === 'Page Three')
     pass('themuse.fetch() aggregates results from all pages');
   else fail(`themuse.fetch() paginated results = ${JSON.stringify(paginatedJobs.map(j => j.title))}`);
+
+  if (paginatedJobs.truncated === undefined)
+    pass('themuse.fetch() does not mark a short final page as truncated');
+  else fail(`themuse.fetch() short final page marker = ${JSON.stringify(paginatedJobs.truncated)}`);
+
+  // Short page (CodeRabbit review on PR #7011): total 100 with max_pages 2,
+  // but page 2 returns only 5 cards — the board ended on its own, so the
+  // walk stops complete and must NOT be marked a page-cap stop.
+  {
+    let shortCalls = 0;
+    const { result: shortJobs, errors: shortErrors } = await captureConsoleErrors(() =>
+      themuse.fetch(
+        { name: 'X', provider: 'themuse', max_pages: 2 },
+        {
+          fetchText: async (url) => {
+            shortCalls++;
+            const pageParam = new URL(url).searchParams.get('page');
+            if (pageParam === null) return page(100, cards(20, 'Page One'));
+            return page(100, cards(5, 'Page Two'));
+          },
+          sleep: async () => {},
+        },
+      ),
+    );
+    if (shortCalls === 2 && shortJobs.length === 25 && shortJobs.truncated === undefined)
+      pass('themuse.fetch() stops on a short page without marking a page-cap stop');
+    else fail(`themuse.fetch() short page: calls=${shortCalls}, jobs=${shortJobs.length}, truncated=${JSON.stringify(shortJobs.truncated)}`);
+    if (!shortErrors.some(e => /raise max_pages/.test(e)))
+      pass('themuse.fetch() does not fire the "raise max_pages" warning on a short-page stop');
+    else fail(`themuse short-page stop: the raise max_pages warning must not fire, got ${JSON.stringify(shortErrors)}`);
+  }
+
+  // Short page 1: total 45 but page 1 returns only 3 cards — no page 2
+  // is fetched at all.
+  {
+    let shortOneCalls = 0;
+    const shortOneJobs = await themuse.fetch(
+      { name: 'X', provider: 'themuse' },
+      {
+        fetchText: async () => { shortOneCalls++; return page(45, cards(3)); },
+        sleep: async () => {},
+      },
+    );
+    if (shortOneCalls === 1 && shortOneJobs.length === 3 && shortOneJobs.truncated === undefined)
+      pass('themuse.fetch() stops after a short page 1 without fetching further pages');
+    else fail(`themuse.fetch() short page 1: calls=${shortOneCalls}, jobs=${shortOneJobs.length}, truncated=${JSON.stringify(shortOneJobs.truncated)}`);
+  }
 
   if (paginationOpts.length === 3 && paginationOpts.every(o => o?.redirect === 'error'))
     pass('themuse.fetch() passes redirect:"error" on every page request, not just page 1');
   else fail(`themuse.fetch() pagination opts = ${JSON.stringify(paginationOpts)}`);
 
   // Page cap: a huge total must be clamped to 100 pages, not cause unbounded requests.
+  // Every page is full (20 cards) so the walk reaches the cap, not a short-page stop.
   let cappedCalls = 0;
   const { result: cappedJobs, errors: cappedErrors } = await captureConsoleErrors(() =>
     themuse.fetch(
       { name: 'X', provider: 'themuse' },
       {
-        fetchText: async () => { cappedCalls++; return page(122312, [card()]); },
+        fetchText: async () => { cappedCalls++; return page(122312, cards(20)); },
         // no-op so 99 inter-page delays don't slow the test suite down
         sleep: async () => {},
       },
@@ -290,7 +357,7 @@ try {
   );
   if (cappedCalls === 100) pass('themuse.fetch() clamps the walk to 100 pages (prevents unbounded requests)');
   else fail(`themuse.fetch() made ${cappedCalls} requests for total=122312 (expected 100)`);
-  if (cappedJobs.truncated?.reason === 'page-cap' && cappedJobs.truncated?.fetched === 100 && cappedJobs.truncated?.total === 122312)
+  if (cappedJobs.truncated?.reason === 'page-cap' && cappedJobs.truncated?.fetched === 2000 && cappedJobs.truncated?.total === 122312)
     pass('themuse.fetch() marks a page-cap stop with fetched/total counts');
   else fail(`themuse.fetch() page-cap marker = ${JSON.stringify(cappedJobs.truncated)}`);
   if (cappedErrors.some(e => /raise max_pages on this entry/.test(e) && /100-page cap/.test(e)))
@@ -303,12 +370,12 @@ try {
     themuse.fetch(
       { name: 'X', provider: 'themuse', max_pages: 2 },
       {
-        fetchText: async () => { maxPagesCalls++; return page(122312, [card()]); },
+        fetchText: async () => { maxPagesCalls++; return page(122312, cards(20)); },
         sleep: async () => {},
       },
     ),
   );
-  if (maxPagesCalls === 2 && maxPagesJobs.truncated?.reason === 'page-cap' && maxPagesJobs.truncated?.fetched === 2)
+  if (maxPagesCalls === 2 && maxPagesJobs.truncated?.reason === 'page-cap' && maxPagesJobs.truncated?.fetched === 40)
     pass('themuse.fetch() honors entry.max_pages (2 pages, page-cap marker)');
   else fail(`themuse.fetch() max_pages: 2: calls=${maxPagesCalls}, truncated=${JSON.stringify(maxPagesJobs.truncated)}`);
   if (maxPagesErrors.some(e => /raise max_pages on this entry/.test(e) && /2-page cap/.test(e)))
@@ -320,7 +387,7 @@ try {
     themuse.fetch(
       { name: 'X', provider: 'themuse', max_pages: 'many' },
       {
-        fetchText: async () => { invalidMaxPagesCalls++; return page(122312, [card()]); },
+        fetchText: async () => { invalidMaxPagesCalls++; return page(122312, cards(20)); },
         sleep: async () => {},
       },
     ),
@@ -404,22 +471,22 @@ try {
           fetchText: async (url) => {
             calls++;
             const pageParam = new URL(url).searchParams.get('page');
-            if (pageParam === null) return page(60, [card()]);
+            if (pageParam === null) return page(60, cards(20));
             const err = new Error('HTTP 503'); err.status = 503; throw err; // every page 2+ call fails
           },
           sleep: async () => {},
         },
       ),
     );
-    // page 1 (1 call) + page 2 retried MAX_RETRIES+1=4 times, then truncates before page 3
+    // page 1 (1 call, full page so the walk continues) + page 2 retried MAX_RETRIES+1=4 times, then truncates before page 3
     if (calls === 5) pass('themuse.fetch() stops retrying a page after exhausting attempts');
     else fail(`themuse retry exhaustion: expected 5 fetchText calls, got ${calls}`);
-    if (jobs.length === 1 && jobs[0].title === 'Staff AI Engineer') {
+    if (jobs.length === 20) {
       pass('themuse.fetch() preserves jobs already gathered when a later page exhausts retries');
     } else {
-      fail(`themuse retry exhaustion: expected 1 preserved job, got ${JSON.stringify(jobs.map(j => j.title))}`);
+      fail(`themuse retry exhaustion: expected 20 preserved jobs, got ${JSON.stringify(jobs.map(j => j.title))}`);
     }
-    if (errors.some(e => /truncated at page 2 of 3/.test(e) && /after 4 attempts/.test(e) && /1 jobs gathered so far/.test(e))) {
+    if (errors.some(e => /truncated at page 2 of 3/.test(e) && /after 4 attempts/.test(e) && /20 jobs gathered so far/.test(e))) {
       pass('themuse.fetch() warns (does not throw) with the real exhausted attempt count (4) when a page exhausts retries');
     } else {
       fail(`themuse retry exhaustion: expected a truncation warning, got ${JSON.stringify(errors)}`);
@@ -447,14 +514,14 @@ try {
           fetchText: async (url) => {
             calls++;
             const pageParam = new URL(url).searchParams.get('page');
-            if (pageParam === null) return page(40, [card()]);
+            if (pageParam === null) return page(40, cards(20));
             const err = new Error('HTTP 404'); err.status = 404; throw err;
           },
           sleep: async () => {},
         },
       ),
     );
-    if (calls === 2 && jobs.length === 1) {
+    if (calls === 2 && jobs.length === 20) {
       pass('themuse.fetch() does not retry a non-retryable error, but preserves earlier pages');
     } else {
       fail(`themuse non-retryable: calls=${calls}, jobs=${JSON.stringify(jobs.map(j => j.title))}`);
@@ -553,7 +620,7 @@ try {
         {
           fetchText: async (url) => {
             const pageParam = new URL(url).searchParams.get('page');
-            if (pageParam === null) return page(40, [card()]);
+            if (pageParam === null) return page(40, cards(20));
             return page(40, [
               card({ id: '22222222-0000-0000-0000-000000000000', title: 'Page Two', href: '/jobs/acme/page-two' }),
               '<article class="sr-tile" data-job-id="deadbeef-0000-0000-0000-000000000000"><div class="sr-tile__body"><h2 class="sr-tile__title">No link here</h2></div></article>',
@@ -563,7 +630,7 @@ try {
         },
       ),
     );
-    if (jobs.length === 2 && jobs[1]?.title === 'Page Two') {
+    if (jobs.length === 21 && jobs[20]?.title === 'Page Two') {
       pass('themuse.fetch() preserves jobs already gathered when a later page changes layout');
     } else {
       fail(`themuse later-page layout change: expected 2 jobs, got ${JSON.stringify(jobs.map(j => j.title))}`);
@@ -692,14 +759,14 @@ try {
         { name: 'The Muse Board', provider: 'themuse' },
         {
           fetchText: async (url, opts) => {
-            if (new URL(url).searchParams.get('page') === null) return page(40, [card()]);
+            if (new URL(url).searchParams.get('page') === null) return page(40, cards(20));
             return challengedPage(url, opts);
           },
           sleep: async () => {},
         },
       ),
     );
-    if (jobs.length === 1 && jobs.truncated?.reason === 'fetch-error') {
+    if (jobs.length === 20 && jobs.truncated?.reason === 'fetch-error') {
       pass('themuse.fetch() keeps page 1 and marks a fetch-error stop when page 2 is challenged');
     } else {
       fail(`themuse later-page challenge: jobs=${jobs.length}, truncated=${JSON.stringify(jobs.truncated)}`);

@@ -783,7 +783,7 @@ const MAX_JOB_PAGE_REDIRECTS = 5;
 // a page too short to read (isUnreadableVerdict: nav/footer only, or not
 // rendered yet, which classifyLiveness reports as `uncertain`), a bot wall or
 // a redirect away from the posting.
-const UNREADABLE_PAGE_CODES = new Set(['bot_challenge', 'redirected_off_posting']);
+const UNREADABLE_PAGE_CODES = new Set(['bot_challenge', 'redirected_off_posting', 'sign_in_required']);
 
 // Why a fetched page holds no job description to evaluate, or null when it
 // does. The runner used to send any page to the model, so a 404, a bot wall or

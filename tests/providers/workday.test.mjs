@@ -820,8 +820,8 @@ try {
   }
 
   // fetch() retry — a hostile or misconfigured Retry-After (e.g. 86400s = a
-  // full day) must not be honored verbatim: it's clamped to
-  // RETRY_MAX_DELAY_MS * 4 (32s) so a single bad header can't stall a
+  // full day) must not be honored verbatim: a 429 is clamped to the rate-limit
+  // ladder's maxDelayMs * 2 (60s) so a single bad header can't stall a
   // tenant's fetch indefinitely, defeating the point of a bounded backoff.
   let hostileRetrySleepCalls = [];
   let hostileRetryAttempts = 0;
@@ -831,10 +831,52 @@ try {
     if (hostileRetryAttempts === 1) { const err = new Error('HTTP 429'); err.status = 429; err.retryAfter = '86400'; throw err; }
     return { total: 0, jobPostings: [] };
   }, { sleep: async (ms) => { hostileRetrySleepCalls.push(ms); } }));
-  if (hostileRetrySleepCalls[0] === 32_000) {
-    pass('workday.fetch() clamps an oversized Retry-After to RETRY_MAX_DELAY_MS * 4');
+  if (hostileRetrySleepCalls[0] === 60_000) {
+    pass('workday.fetch() clamps an oversized 429 Retry-After to 60 s');
   } else {
-    fail(`workday retry-after clamp: expected 32000ms, got ${JSON.stringify(hostileRetrySleepCalls)}`);
+    fail(`workday retry-after clamp: expected 60000ms, got ${JSON.stringify(hostileRetrySleepCalls)}`);
+  }
+
+  // A burst of 429s without Retry-After walks the slower rate-limit ladder
+  // (6 retries, 2 s doubling, 30 s cap) instead of giving up after 4 quick tries.
+  {
+    const sleeps = [];
+    let attempts = 0;
+    const entry = { name: 'BurstCo', careers_url: 'https://burstco.wd1.myworkdayjobs.com/careers' };
+    const jobs = await workday.fetch(entry, mkWorkdayCtx(async () => {
+      attempts++;
+      if (attempts <= 6) { const err = new Error('HTTP 429'); err.status = 429; throw err; }
+      return { total: 1, jobPostings: [{ title: 'After Burst', externalPath: '/job/board/after-burst' }] };
+    }, { sleep: async (ms) => { sleeps.push(ms); } }));
+    const backoffs = sleeps.filter((ms) => ms >= 1000);
+    const doubling = backoffs.length === 6 && backoffs.every((ms, i) => ms >= Math.min(2000 * 2 ** i, 29_750) && ms <= Math.min(2000 * 2 ** i, 29_750) + 250);
+    if (attempts === 7 && jobs.length === 1 && doubling) {
+      pass('workday.fetch() rides out six 429s with exponential backoff (2 s doubling to a 30 s cap)');
+    } else {
+      fail(`workday 429 ladder: attempts=${attempts}, jobs=${jobs.length}, sleeps=${JSON.stringify(sleeps)}`);
+    }
+  }
+
+  // Two boards on the same tenant never have requests in flight together, and
+  // a request backing off after a 429 keeps the tenant's other requests waiting.
+  {
+    let inFlight = 0;
+    let peak = 0;
+    const order = [];
+    const ctx = mkWorkdayCtx(async (_url, opts) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      const body = JSON.parse(opts.body);
+      order.push(body.searchText || 'all');
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return { total: 1, jobPostings: [{ title: `Job ${order.length}`, externalPath: `/job/board/j${order.length}` }] };
+    });
+    const a = { name: 'SameTenant A', careers_url: 'https://sametenant.wd1.myworkdayjobs.com/careers' };
+    const b = { name: 'SameTenant B', careers_url: 'https://sametenant.wd1.myworkdayjobs.com/careers' };
+    await Promise.all([workday.fetch(a, ctx), workday.fetch(b, ctx)]);
+    if (peak === 1) pass('workday.fetch() keeps one request in flight per tenant across concurrent boards');
+    else fail(`per-tenant concurrency: peak ${peak} concurrent requests to one tenant`);
   }
 
   // fetch() retry — a non-retryable 4xx (e.g. malformed request) breaks
@@ -1161,6 +1203,36 @@ try {
     pass('workday.fetch() stays silent (no truncation warning) under the liveness probe cap');
   } else {
     fail(`workday probe should emit no warning, got: ${JSON.stringify(probeWarnings)}`);
+  }
+
+  // Per-tenant retry budget: a tenant that keeps answering 429 is skipped for
+  // the run once its backoff budget is spent, with one warning, and later
+  // calls for it make no requests.
+  {
+    workdayModule.resetWorkdayRetryBudgets();
+    const budgetEntry = { name: 'BudgetCo', careers_url: 'https://budgetco.wd5.myworkdayjobs.com/careers' };
+    let budgetCalls = 0;
+    const slept = [];
+    const always429 = async () => { budgetCalls++; const err = new Error('HTTP 429'); err.status = 429; err.retryAfter = '60'; throw err; };
+    const ctxBudget = mkWorkdayCtx(always429, { sleep: async (ms) => { slept.push(ms); } });
+    const { errors } = await captureConsoleErrors(async () => {
+      for (let i = 0; i < 3; i++) {
+        try { await workday.fetch(budgetEntry, ctxBudget); } catch { /* terminal failure is fine */ }
+      }
+    });
+    const spent = slept.reduce((a, b) => a + b, 0);
+    const callsAfterFirst = budgetCalls;
+    if (spent <= workdayModule.WORKDAY_TENANT_RETRY_BUDGET_MS && spent > 0) pass('workday retry backoff stays within the per-tenant budget');
+    else fail(`workday retry budget: slept ${spent} ms, budget ${workdayModule.WORKDAY_TENANT_RETRY_BUDGET_MS}`);
+    if (errors.filter(w => /budgetco\.wd5\.myworkdayjobs\.com skipped for the rest of this run/.test(w)).length === 1) {
+      pass('workday logs one skip warning when a tenant exhausts its retry budget');
+    } else {
+      fail(`workday skip warning: ${JSON.stringify(errors)}`);
+    }
+    try { await workday.fetch(budgetEntry, ctxBudget); } catch { /* skipped tenant */ }
+    if (budgetCalls === callsAfterFirst) pass('workday makes no further requests to a tenant skipped for the run');
+    else fail(`workday skipped tenant still fetched: ${budgetCalls - callsAfterFirst} extra calls`);
+    workdayModule.resetWorkdayRetryBudgets();
   }
 
 } catch (e) {

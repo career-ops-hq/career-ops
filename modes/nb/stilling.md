@@ -349,7 +349,7 @@ Noen annonser beskriver virksomheten den *ønsker å bli*, ikke slik den er: tun
 
 ### Prior-contact FYI (påvirker ikke scoren)
 
-Sjekk aksen `responsiveness` i kortet fra `node company-history.mjs --company <company>`, og gi virksomhetsnavnet som ett eget argument i anførselstegn -- skjøt det aldri inn i en lengre shell-streng, siden navn kan inneholde anførselstegn, `$`, backticks eller `;`. Følg `responsiveness.label` og legg til ÉN informativ linje i rapporten, med reglene i `modes/oferta.md` for å fylle plassholdere per kategori:
+Sjekk aksen `responsiveness` i virksomhetens kort. Skriv aldri virksomhetsnavnet inn på en kommandolinje, heller ikke i anførselstegn: det kommer fra stillingsannonsen og kan inneholde anførselstegn, `$`, backticks eller `;`. Skriv `{"company": "…"}` til en JSON-fil med filverktøyet ditt og kjør `node company-history.mjs --input {json-file}`. Følg `responsiveness.label` og legg til ÉN informativ linje i rapporten, med reglene i `modes/oferta.md` for å fylle plassholdere per kategori:
 
 - `silent-on-you`:
 > Merk: du søkte hos {company} {date}; ingen svar på {N} dager etter {M} oppfølginger. Ikke et troverdighetssignal -- ta det med i vurderingen av hvor mye innsats du legger inn.

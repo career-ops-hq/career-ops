@@ -468,6 +468,78 @@ try {
   if (ftLeaks.length === 0) pass('extractSkills does not read fine-tuning of funnels, bids, queries, Spark jobs, dbt and attribution models, or a label over prose as the ML skill');
   else fail(`Fine-tuning prose leak => ${ftLeaks.join(' | ')}`);
 
+  // Work tools, Oracle and Machine Learning (2026-12-03). Same two halves as the
+  // tables above: recognized in any case, and canonicalized to the display form,
+  // so a posting's "JIRA" and a CV's "jira" meet.
+  const toolCases = [
+    ['jira', 'Jira'], ['JIRA', 'Jira'], ['figma', 'Figma'], ['linux', 'Linux'],
+    ['git', 'Git'], ['GIT', 'Git'], ['oracle', 'Oracle'],
+    ['machine learning', 'Machine Learning'], ['Machine learning', 'Machine Learning'],
+  ];
+  const toolFailures = [];
+  for (const [raw, display] of toolCases) {
+    const found = extractSkills(`Requires ${raw} experience.`);
+    if (!found.has(display)) toolFailures.push(`extract "${raw}" => ${[...found].join(',') || '(none)'}`);
+    if (canonicalize(raw) !== display) toolFailures.push(`canonicalize("${raw}") => ${canonicalize(raw)}`);
+  }
+  if (toolFailures.length === 0) pass(`extractSkills covers all ${toolCases.length} work-tool, Oracle and Machine Learning spellings (recognition + canonical form)`);
+  else fail(`work-tool coverage => ${toolFailures.join(' | ')}`);
+
+  // 'Git' must not fire inside 'GitHub' or 'GitLab', as 'SEM' must not inside
+  // 'SEMrush', and the two CI tokens still match whole.
+  const gitHosts = extractSkills('Code on GitHub and GitLab; GitHub Actions and GitLab CI pipelines');
+  if (!gitHosts.has('Git') && gitHosts.has('GitHub Actions') && gitHosts.has('GitLab CI')) {
+    pass('extractSkills does not read GitHub or GitLab as Git, and still matches GitHub Actions and GitLab CI');
+  } else {
+    fail(`Git boundary => ${[...gitHosts].join(',')}`);
+  }
+
+  // 'Excel' is case-sensitive, like 'Go' and 'SAFe': the spreadsheet counts in a
+  // list or a sentence, the verb never does, nor a longer word that starts with
+  // it, and canonicalize() leaves "excel" alone so the verb cannot come back
+  // through it. A sentence or list item that opens "Excel at" or "Excel in" is
+  // the verb as well; after a noun, "at" and "in" leave the spreadsheet alone.
+  const excelNamed = ['Advanced Excel (pivot tables, VLOOKUP)', 'Microsoft Excel, Word', 'MS-Excel', 'Reporting in Excel.',
+    'Skills: Excel, SQL', 'Microsoft Excel at an advanced level', 'Excel integration with Power BI',
+    'Excel at stakeholder management. Reporting in Excel.'];
+  const excelProse = ['You will excel in a fast-paced environment', 'Do you excel under pressure?', 'Ambition to excel', 'Excellent written communication',
+    'Excel at stakeholder management', 'Our team is growing. Excel in a fast-paced environment', '## Requirements\n- Excel in a fast-paced environment'];
+  const excelMissed = excelNamed.filter(text => !extractSkills(text).has('Excel'));
+  const excelLeaks = excelProse.filter(text => extractSkills(text).has('Excel'));
+  if (excelMissed.length === 0 && excelLeaks.length === 0 && canonicalize('excel') === 'excel' && canonicalize('Excel') === 'Excel') {
+    pass('extractSkills Excel pass: the capitalized spreadsheet counts; the verb "excel", a sentence that opens "Excel at" or "Excel in", and "Excellent" do not, through extractSkills or canonicalize');
+  } else {
+    fail(`Excel handling => missed=${excelMissed.join(' | ')} leaked=${excelLeaks.join(' | ')} canonicalize(excel)=${canonicalize('excel')}`);
+  }
+
+  // 'Agile' stays out (see the note above EXCEL_SKILL_PATTERN in
+  // skill-extract.mjs). Whatever form it takes later, the adjective and the
+  // flexible-working term are not the method.
+  const agileProse = ['We are driven to be agile and adaptable', 'Flexible hours with potential for agile working'];
+  const agileLeaks = agileProse.filter(text => extractSkills(text).has('Agile'));
+  if (agileLeaks.length === 0) pass('extractSkills does not read "agile and adaptable" or "agile working" as the Agile method');
+  else fail(`Agile prose leak => ${agileLeaks.join(' | ')}`);
+
+  // End to end in jd-skill-gap: a requirement that opens with one of these names
+  // keeps it (the sentence-opener rule only drops words the vocabulary does not
+  // know), and "Machine Learning" is one skill, not "Machine" and "Learning".
+  const { extractJdSkills } = await import(pathToFileURL(join(ROOT, 'jd-skill-gap.mjs')).href);
+  const toolBullets = '## Requirements\n- Jira experience preferred\n- Linux administration\n- Git workflows\n- Oracle databases\n- Excel modelling skills\n- Machine Learning and Python\n';
+  const toolSkills = extractJdSkills(toolBullets);
+  const toolWanted = ['Jira', 'Linux', 'Git', 'Oracle', 'Excel', 'Machine Learning', 'Python'];
+  if (JSON.stringify(toolSkills) === JSON.stringify(toolWanted)) pass('jd-skill-gap keeps a requirement\'s opening tool name and reads "Machine Learning" whole');
+  else fail(`jd-skill-gap tool bullets => ${JSON.stringify(toolSkills)}`);
+
+  // A CV that only uses the verb no longer supports the spreadsheet: before the
+  // Excel pass, jd-skill-gap's word search found "excel" in this line.
+  const verbCv = classifySkillGaps(['Excel'], '## Experience\n- I excel at stakeholder management.\n');
+  const listCv = classifySkillGaps(['Excel'], '## Skills\n- Excel, SQL\n');
+  if (verbCv.gap.includes('Excel') && listCv.existing.includes('Excel')) {
+    pass('jd-skill-gap does not count the verb "excel" on a CV as the Excel skill, and still finds "Excel" in a Skills list');
+  } else {
+    fail(`jd-skill-gap Excel on a CV => verb ${JSON.stringify(verbCv)} list ${JSON.stringify(listCv)}`);
+  }
+
   // empty / falsy input
   if (extractSkills('').size === 0 && extractSkills(null).size === 0) pass('extractSkills returns an empty set for empty/null input');
   else fail('extractSkills should return {} for empty/null');

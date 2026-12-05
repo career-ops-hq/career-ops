@@ -525,7 +525,7 @@ CV Top 5 修改 + LinkedIn Top 5 修改，用来最大化匹配。
 
 ### 过往联系提示（不计分）
 
-运行 `node company-history.mjs --company <company>` 并以**一个带引号的单一参数**传入公司名 —— 绝不要把它拼接进更长的 shell 字符串，公司名里完全可能合法地包含引号、`$`、反引号或 `;`。按 `responsiveness.label` 分支，在报告里附**一行**提示。`facts` 数组可能包含对同一家公司的多次申请，所以**按类别**分别用最新匹配填占位：对每个占位，使用与**它自己**条件匹配的那条最新 fact —— responded 占位用最新 responded fact，silent 占位用最新 silent fact —— 而不是用一条 fact 同时服务两类。当某一类有多条匹配时，为该类附上一个单独的计数（例如 ", and {K} earlier applications with the same pattern"），避免任何历史被略过或错误代表：
+查看该公司卡片的 `responsiveness` 轴。绝不要把公司名写进命令行，加引号也不行：公司名来自职位发布，可能包含引号、`$`、反引号或 `;`。用文件工具把 `{"company": "…"}` 写入一个 JSON 文件，然后运行 `node company-history.mjs --input {json-file}`。按 `responsiveness.label` 分支，在报告里附**一行**提示。`facts` 数组可能包含对同一家公司的多次申请，所以**按类别**分别用最新匹配填占位：对每个占位，使用与**它自己**条件匹配的那条最新 fact —— responded 占位用最新 responded fact，silent 占位用最新 silent fact —— 而不是用一条 fact 同时服务两类。当某一类有多条匹配时，为该类附上一个单独的计数（例如 ", and {K} earlier applications with the same pattern"），避免任何历史被略过或错误代表：
 
 - `silent-on-you`（用最新 silent fact 填；若还有其他 silent 申请，附上剩余条数）：
 > Note: you applied to {company} on {date}; no response in {N}d after {M} follow-ups. Not a legitimacy signal — factor into how much effort to invest.

@@ -134,3 +134,27 @@ test('--source still overrides the default', () => {
     rmSync(other, { recursive: true, force: true, maxRetries: 10 });
   }
 });
+
+test('library calls resolve a relative source path against the data root, the CLI against its cwd', async () => {
+  const f = fixture();
+  const { verifyFacts } = await import('../verify-cv-facts.mjs');
+  const prevRoot = process.env.CAREER_OPS_ROOT;
+  const prevCwd = process.cwd();
+  try {
+    process.env.CAREER_OPS_ROOT = f.dataRoot;
+    process.chdir(f.decoyCwd);
+    const lib = verifyFacts(GENERATED, { sourcePaths: ['cv.md'], configPath: '/nonexistent' });
+    assert.equal(lib.verdict, 'pass', `a relative source was looked up in the working directory:\n${JSON.stringify(lib).slice(0, 400)}`);
+
+    writeFileSync(join(f.decoyCwd, 'cv.md'), CV);
+    const r = spawnSync(process.execPath, [join(ROOT, 'verify-cv-facts.mjs'), join(f.dataRoot, 'generated.md'), '--source', 'cv.md', '--config', '/nonexistent'], {
+      cwd: f.decoyCwd, encoding: 'utf-8', timeout: 60_000,
+      env: { ...process.env, CAREER_OPS_ROOT: f.dataRoot, CAREER_OPS_DATA_DIR: '' },
+    });
+    assert.match(`${r.stdout}${r.stderr}`, /passed/i, 'the CLI no longer reads --source relative to its working directory');
+  } finally {
+    process.chdir(prevCwd);
+    if (prevRoot === undefined) delete process.env.CAREER_OPS_ROOT; else process.env.CAREER_OPS_ROOT = prevRoot;
+    cleanup(f);
+  }
+});

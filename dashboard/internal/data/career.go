@@ -55,7 +55,7 @@ func resolveReportPath(careerOpsPath, trackerPath, link string) string {
 	if err != nil {
 		// Cross-volume (Windows) has no relative form. Keep the legacy raw
 		// link only when it is itself a contained relative path.
-		if isSafeRepoRelativePath(link) {
+		if IsSafeRepoRelativePath(link) {
 			return link
 		}
 		return ""
@@ -64,7 +64,7 @@ func resolveReportPath(careerOpsPath, trackerPath, link string) string {
 	// joins the result against careerOpsPath and reads it, so a link that
 	// walks out of the data root must not resolve — the same rule the PDF
 	// path already applies to crafted tracker rows.
-	if !isSafeRepoRelativePath(rel) {
+	if !IsSafeRepoRelativePath(rel) {
 		return ""
 	}
 	return rel

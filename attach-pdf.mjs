@@ -14,7 +14,9 @@
  *
  * What it does:
  *   - copies the file into output/, named by the standard in lib/output-names.mjs
- *     when the row has a report, else {company}-{kind}-{candidate}-{date}.pdf;
+ *     when the row has a report, else {company}-{kind}-{candidate}-{date}.pdf,
+ *     or {company}-{role}-{kind}-{candidate}-{date}.pdf when another row at the
+ *     same company already holds that name for the same day;
  *     it never overwrites an existing file;
  *   - records it in data/pdf-index.tsv under the row's report number, or under
  *     `tracker:<#>` when the row has none (find.mjs reads that key; readers that
@@ -69,10 +71,13 @@ export function looksLikePdf(path) {
 /**
  * The output/ filename for an attached PDF.
  *
- * @param {{ trackerNum:number, company:string, reportNum:string|null }} row
- * @param {{ kind:'cv'|'cover', date:string, candidate:string, reportsDir:string }} opts
+ * `withRole` puts the role in a name without a report, for a second row at the
+ * same company on the same day: two roles, two different CVs, one plain name.
+ *
+ * @param {{ trackerNum:number, company:string, role?:string, reportNum:string|null }} row
+ * @param {{ kind:'cv'|'cover', date:string, candidate:string, reportsDir:string, withRole?:boolean }} opts
  */
-export function attachedName(row, { kind, date, candidate, reportsDir }) {
+export function attachedName(row, { kind, date, candidate, reportsDir, withRole = false }) {
   if (row.reportNum) {
     try {
       return buildOutputName({
@@ -84,8 +89,22 @@ export function attachedName(row, { kind, date, candidate, reportsDir }) {
       // No candidate name, or an ambiguous one: fall through to the legacy shape.
     }
   }
-  const parts = [kebab(row.company) || `row-${row.trackerNum}`, kind, kebab(candidate), date].filter(Boolean);
+  const parts = [kebab(row.company) || `row-${row.trackerNum}`, withRole ? kebab(row.role ?? '') : '', kind, kebab(candidate), date]
+    .filter(Boolean);
   return `${parts.join('-')}.pdf`;
+}
+
+/**
+ * The index key that `pdf` is recorded under, other than `key`, or null. Every
+ * kind counts: a cover letter's file is as taken as a CV's.
+ */
+export function otherKeyFor(indexText, pdf, key) {
+  for (const line of String(indexText ?? '').split('\n')) {
+    if (!line.trim() || line.startsWith('#')) continue;
+    const [k, path] = line.split('\t');
+    if (path === pdf && k?.trim() && k.trim() !== key) return k.trim();
+  }
+  return null;
 }
 
 /**
@@ -192,13 +211,21 @@ export async function main(argv = process.argv.slice(2)) {
   const workspaceRoot = resolveWorkspaceRootFor(dataRoot);
   const outputDir = join(workspaceRoot, 'output');
   const date = opts.date || (isRealDate(row.date) ? row.date : localToday());
-  const name = attachedName(row, { kind: opts.kind, date, candidate: candidateName(dataRoot), reportsDir: join(workspaceRoot, 'reports') });
-  const target = join(outputDir, name);
-  const relTarget = relative(workspaceRoot, target).split(sep).join('/');
   const key = indexKeyFor(row);
+  const nameOpts = { kind: opts.kind, date, candidate: candidateName(dataRoot), reportsDir: join(workspaceRoot, 'reports') };
+  const relOf = (name) => relative(workspaceRoot, join(outputDir, name)).split(sep).join('/');
+  let name = attachedName(row, nameOpts);
+  // Another row at the same company, attached the same day, holds the plain name:
+  // name this one by its role too. A row attaching again keeps the refusal below.
+  const owner = existsSync(join(outputDir, name)) ? otherKeyFor(readIndex(), relOf(name), key) : null;
+  if (owner && row.role) name = attachedName(row, { ...nameOpts, withRole: true });
+  const target = join(outputDir, name);
+  const relTarget = relOf(name);
 
   if (existsSync(target)) {
-    console.error(`❌ ${relTarget} already exists; nothing was copied. Move it away or pass another --date.`);
+    const holder = otherKeyFor(readIndex(), relTarget, key);
+    console.error(`❌ ${relTarget} already exists${holder ? ` (indexed under ${holder})` : ''}; nothing was copied. `
+      + 'Move it away first, or attach under the row it belongs to.');
     return 1;
   }
   if (opts.dryRun) {

@@ -193,6 +193,11 @@
 #   - `allow` empty → pass (already cleared block)
 #   - `allow` non-empty → must match at least one keyword
 #
+# A US suburb also counts as its metro for `always_allow` and `allow`: "Austin"
+# admits "Round Rock, TX". Both block tiers are checked first and never read the
+# metro, so listing the suburb in `block` still rejects it. An entry that also
+# names the metro's state ("TX", "New York") does not reach its suburbs.
+#
 # `always_allow` is optional. It rescues multi-location postings that name your
 # home region: with always_allow ["New York"] and block ["India"], a job listed
 # "Remote, New York or India" passes (New York wins), while "Remote, India" is
@@ -356,7 +361,7 @@
 # Keep only the employment types you want: full_time, part_time, contract,
 # temporary, internship. Applied right after the salary filter. It reads the
 # type a provider takes from the source's own field, never the title or
-# description. scan:full does not apply this filter yet.
+# description. scan:full applies it too, to the directory sweep and to --seeds.
 # Providers that set it, and the field each reads:
 #   ashby            employmentType
 #   himalayas        employmentType ("Full Time", "Contractor", ...)

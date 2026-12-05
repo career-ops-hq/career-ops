@@ -123,13 +123,46 @@ const US_COUNTRY_PLACE_TOKENS = new Set(['us', 'usa', 'u.s.', 'u.s.a.', 'united 
 const WORKPLACE_PLACE_WORDS = new Set(['remote', 'hybrid', 'onsite', 'on', 'site', 'in', 'office', 'based', 'work', 'from', 'home', 'anywhere', 'global', 'worldwide']);
 const cityWords = (head) => head.replace(/[-–—:|/]+/g, ' ').split(/\s+/).filter(word => word && !WORKPLACE_PLACE_WORDS.has(word));
 const regionLabel = (head) => /^(?:eu|europe|asia|africa|emea|apac|latam|(?:north|south|latin) america)$/.test(cityWords(head).join(' '));
+// Places in one location string. Besides ";", "·" and "|", a slash or dash
+// with a space on each side separates places: "San Francisco, CA / Seattle, WA"
+// and "Remote - Austin, TX - Denver, CO" are each several "City, ST" places, so
+// their state codes are not read as Canada or Colombia. A dash or slash with no
+// spaces stays inside one place ("Winston-Salem, NC", "Dallas/Fort Worth, TX").
+// A piece that is only a country names the country of the place before it, so
+// it stays attached with its separator: "Berlin - Germany", "Berlin / Germany"
+// and "Remote - DE" each remain one place, read exactly as before. A trailing
+// parenthesized note does not change that: "Berlin - Germany (Hybrid)".
+const SPACED_PLACE_SEPARATOR = /(\s[/\u2013\u2014-]\s)/;
+const countryOnlyPiece = (piece) => {
+  const text = fold(piece).replace(/(\S)\s*\([^()]*\)\s*$/, '$1').replace(/^\(|\)$/g, '').trim();
+  if (!text) return false;
+  if (US_COUNTRY_PLACE_TOKENS.has(text)) return true;
+  if ([...COUNTRY_NAMES, ...COUNTRY_ALIASES].some(country => country.name === text)) return true;
+  return /^[a-z]{2,3}$/.test(text) && Boolean(fold(countryNameFromIso(text)));
+};
+const splitPlaces = (text) => {
+  const places = [];
+  for (const chunk of text.split(/[;·|]/)) {
+    const parts = chunk.split(SPACED_PLACE_SEPARATOR);
+    let current = parts[0];
+    for (let i = 1; i < parts.length; i += 2) {
+      if (countryOnlyPiece(parts[i + 1])) current += parts[i] + parts[i + 1];
+      else {
+        places.push(current);
+        current = parts[i + 1];
+      }
+    }
+    places.push(current);
+  }
+  return places;
+};
 const trailingUspsCode = (head) => {
   const match = /(?:^|[^\p{L}\p{M}\p{N}])([a-z]{2})$/u.exec(head);
   return match && USPS_STATE_CODES.has(match[1]) ? match[1] : '';
 };
 const uspsStateCodesBeatingIso = (text) => {
   const ignore = new Set();
-  for (const raw of text.split(/[;·|]/)) {
+  for (const raw of splitPlaces(text)) {
     const place = raw.trim();
     if (!place) continue;
     const parts = place.split(',').map(part => part.trim()).filter(Boolean);
@@ -179,7 +212,7 @@ const cityHeadIsoTokens = (segment) => {
 const countries = (text, codes = false) => {
   const found = new Set([...COUNTRY_NAMES, ...COUNTRY_ALIASES].filter(c => c.match.test(text)).map(c => c.code));
   if (codes) {
-    for (const raw of text.split(/[;·|]/)) {
+    for (const raw of splitPlaces(text)) {
       const segment = raw.trim();
       if (!segment) continue;
       const stateCodes = uspsStateCodesBeatingIso(withoutTrailingHybrid(segment));
@@ -201,7 +234,7 @@ const isoCountryCode = (token) => {
   const name = fold(countryNameFromIso(token));
   return COUNTRY_NAMES.find(country => country.name === name)?.code || '';
 };
-const placeSegments = (text) => text.split(/[;·|]/).map(part => part.trim()).filter(Boolean);
+const placeSegments = (text) => splitPlaces(text).map(part => part.trim()).filter(Boolean);
 const recognizedStateCodes = (text) => {
   const found = new Set();
   for (const segment of placeSegments(text)) {
@@ -283,6 +316,16 @@ export function isCountryKeyword(value) {
   const name = countryValue(fold(value));
   return COUNTRY_NAMES.some(country => COUNTRY_KEYWORD_CODES.has(country.code) && country.name === name)
     || COUNTRY_ALIASES.some(country => country.name === name);
+}
+
+/** Display name of an exact country name, alias or ISO code ("USA" -> "United States"), or ''.
+ * @param {unknown} value
+ */
+export function canonicalCountryName(value) {
+  if (!isCountryKeyword(value)) return '';
+  const name = countryValue(fold(value));
+  const found = [...COUNTRY_NAMES, ...COUNTRY_ALIASES].find(country => country.name === name);
+  return found ? countryName(found.code) : '';
 }
 
 // A generic "Remote" allow token says nothing about where a role is. These

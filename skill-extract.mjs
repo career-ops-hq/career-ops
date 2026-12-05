@@ -22,26 +22,26 @@
 // from a tested core script is a follow-up once both call sites are stable).
 export const SKILL_TOKENS = [
   // Languages
-  'JavaScript', 'TypeScript', 'Python', 'Ruby', 'Java', 'Golang', 'Rust', 'PHP',
-  'Kotlin', 'Swift', 'Scala', 'Elixir', 'C\\+\\+', 'C#', '\\.NET', 'SQL',
+  'JavaScript', 'TypeScript', 'Python3', 'Python', 'Ruby', 'Java', 'Golang', 'Rust', 'PHP',
+  'Kotlin', 'Swift', 'Scala', 'Elixir', 'C\\+\\+', 'C#', 'C Sharp', '\\.NET', 'dotnet', 'SQL',
   // Frontend / frameworks
-  'React Native', 'React', 'Angular', 'Vue\\.?js', 'Svelte', 'Next\\.?js',
+  'React Native', 'ReactJS', 'React', 'Angular', 'Vue\\.?js', 'Svelte', 'Next\\.?js',
   'Django', 'Flask', 'FastAPI', 'Rails', 'Laravel', 'Symfony', 'Spring',
   'Node\\.?js', 'NodeJS',
   // Data stores
-  'MongoDB', 'MySQL', 'PostgreSQL', 'Postgres', 'Redis', 'Elasticsearch',
+  'MongoDB', 'Mongo', 'MySQL', 'PostgreSQL', 'Postgres', 'Redis', 'Elasticsearch',
   'Snowflake', 'BigQuery', 'Databricks', 'DynamoDB', 'Cassandra',
   // APIs / messaging
   'GraphQL', 'gRPC', 'Kafka', 'RabbitMQ',
   // Cloud / infra
-  'AWS', 'GCP', 'Azure', 'Docker', 'Kubernetes', 'k8s', 'Terraform',
-  'Ansible', 'Helm', 'Jenkins', 'GitHub Actions', 'GitLab CI', 'CI/CD',
-  'Prometheus', 'Grafana', 'Datadog', 'Supabase', 'Inngest',
+  'AWS', 'Amazon Web Services', 'GCP', 'Google Cloud Platform', 'Google Cloud', 'Azure', 'Docker', 'Kubernetes', 'k8s', 'Terraform',
+  'Ansible', 'Helm', 'Jenkins', 'GitHub Actions', 'GitLab CI', 'Git', 'CI/CD',
+  'Prometheus', 'Grafana', 'Datadog', 'Supabase', 'Inngest', 'Linux',
   // Data / ML / AI
   'PyTorch', 'TensorFlow', 'scikit-learn', 'Pandas', 'NumPy', 'Spark',
   'Airflow', 'dbt', 'MLOps', 'MLflow', 'LangChain', 'LlamaIndex',
   'Hugging Face', 'RAG', 'LLMs?', 'Prompt Engineering',
-  'Computer Vision', 'NLP',
+  'Machine Learning', 'Computer Vision', 'NLP',
   // How an LLM application invokes tools (#5292). LLM-engineering postings name
   // it as a requirement in its own right, and in jd-skill-gap an unlisted phrase
   // is split into two meaningless gaps ("Tool", "Calling"). The two names stay
@@ -68,7 +68,15 @@ export const SKILL_TOKENS = [
   'Retrieval-Augmented Generation', 'Retrieval Augmented Generation',
   'Large Language Models?', 'Natural Language Processing',
   // Analytics / enterprise
-  'Tableau', 'Power BI', 'Looker', 'Salesforce', 'SAP',
+  'Tableau', 'Power BI', 'Looker', 'Salesforce', 'SAP', 'Oracle',
+  // Work tracking and design (added 2026-12-03, with 'Git', 'Linux',
+  // 'Machine Learning' and 'Oracle' above and EXCEL_SKILL_PATTERN below).
+  // jd-skill-gap drops a requirement's capitalized first word unless this list
+  // knows it (#5280, #8218), so "Jira experience preferred" gave no skill at
+  // all, and "Machine Learning" came out as two gaps, as "Prompt Engineering"
+  // did before #5292. 'Oracle' is also an employer's name, like 'Salesforce'
+  // and 'Snowflake'.
+  'Jira', 'Figma',
   // Testing / QA (added 2026-09-20). The vocabulary had NO testing term at all,
   // so a testing-framework gap could never surface however often JDs demanded
   // one — 16 reports name TDD, 13 JUnit, 10 Jest. Same structural blindness the
@@ -226,6 +234,32 @@ export const SKILL_PATTERN = new RegExp(
 // language (punctuation like "Go," "Go/Rust" "(Go)" still counts).
 const GO_SKILL_PATTERN = /(?<!\w)Go(?![\w-])/;
 
+// 'Excel' is an everyday verb too ("excel in a fast-paced environment"), so it
+// gets the same treatment: a CASE-SENSITIVE pass of its own, and no 'excel' key
+// in CANONICAL (the 'safe' note there says why). As with 'Go', a CV has to write
+// it "Excel" for it to count. In a sample of 1,479 English job postings, a
+// case-insensitive token would have added Excel to 11 postings that never name
+// the spreadsheet, 10 of them through the verb, and this pass misses 12 that
+// write it only in lowercase ("good in excel"). A missed mention costs the
+// skill once; a matched verb reports a requirement the posting never made.
+//
+// 'Agile' is left out on the same measurement, because case separates its
+// senses poorly. Of the 83 postings in the sample that mention the method, 23
+// write it only in lowercase ("an agile team"), which a case-sensitive pass
+// would miss, and a token would add it to 25 postings that use the word only
+// as an adjective or for flexible working ("agile and adaptable", "agile
+// working").
+const EXCEL_SKILL_PATTERN = /(?<!\w)Excel(?!\w)/;
+
+// At the start of a sentence or a list item, grammar capitalizes the verb as
+// well. There "Excel at" and "Excel in" read as the verb ("Excel at
+// stakeholder management", "- Excel in a fast-paced environment"), and
+// extractSkills() removes them before EXCEL_SKILL_PATTERN runs. A list item
+// such as "- Excel at an advanced level" is lost with them, the cheaper
+// mistake by the reasoning above. No capitalized mention in the sample is
+// followed by "at" or "in", so this changes none of its postings.
+const EXCEL_VERB_OPENER = /(?:^|[.!?])\s*(?:[-*+•·]\s*)?Excel\s+(?:at|in)\b/gm;
+
 // 'Fine-tuning' is not in the list either, and case can't separate it from
 // prose the way it does for 'Go': "fine-tuning LLMs" is the skill, while
 // "Fine-tuning the funnel" and "fine-tuning Postgres queries" are everyday
@@ -298,6 +332,16 @@ export const CANONICAL = {
   'computer vision': 'Computer Vision',
   'scikit-learn': 'scikit-learn',
   'c++': 'C++', 'c#': 'C#', '.net': '.NET',
+  // Other spellings of the same skill, each landing on the display name its
+  // sibling token already resolves to (so a CV that writes "ReactJS" meets a JD
+  // that asks for "React", and "Amazon Web Services" meets "AWS"). Spelled-out
+  // names only: "cloud" and "js" alone stay out, per the no-umbrella rule above.
+  'reactjs': 'React', 'react.js': 'React',
+  'mongo': 'MongoDB',
+  'amazon web services': 'AWS',
+  'google cloud platform': 'GCP', 'google cloud': 'GCP',
+  'c sharp': 'C#', 'dotnet': '.NET',
+  'python3': 'Python',
   'nlp': 'NLP', 'rag': 'RAG', 'sql': 'SQL', 'aws': 'AWS', 'gcp': 'GCP',
   'grpc': 'gRPC', 'dbt': 'dbt', 'mlops': 'MLOps', 'mlflow': 'MLflow',
   'otel': 'OpenTelemetry',
@@ -436,6 +480,7 @@ export function extractSkills(text) {
   }
   if (GO_SKILL_PATTERN.test(text)) found.add('Go');
   if (SAFE_CERT_PATTERN.test(text)) found.add('SAFe');
+  if (EXCEL_SKILL_PATTERN.test(text.replace(EXCEL_VERB_OPENER, ' '))) found.add('Excel');
   if (mentionsFineTuning(text)) found.add('Fine-tuning');
   return found;
 }

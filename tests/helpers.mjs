@@ -277,6 +277,23 @@ export const DEFAULT_SCRIPT_TIMEOUT_MS = 30_000;
  */
 export const NODE_TEST_BUDGET_FACTOR = process.platform === 'win32' ? 8 : 4;
 
+/**
+ * Suites whose own work is slow, as a multiple of the default node:test budget.
+ * employers-fold validates copies of the whole employer registry (about 50s
+ * alone), so a pool of busy cores pushes it past 120s.
+ */
+const SLOW_NODE_TEST_MULTIPLIER = new Map([['tests/employers-fold.test.mjs', 3]]);
+
+/**
+ * The budget in ms for one node:test suite.
+ *
+ * @param {string} rel - Repo-relative path of the suite.
+ * @returns {number}
+ */
+export function nodeTestBudgetMs(rel) {
+  return DEFAULT_SCRIPT_TIMEOUT_MS * NODE_TEST_BUDGET_FACTOR * (SLOW_NODE_TEST_MULTIPLIER.get(rel.replace(/\\/g, '/')) ?? 1);
+}
+
 let passed = 0;
 let failed = 0;
 let warnings = 0;
