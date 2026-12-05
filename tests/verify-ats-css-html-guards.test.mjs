@@ -394,3 +394,44 @@ test('unmatched and ignored end tags inside SVG, MathML and integration points s
     assert.ok(ms < 3000, `${html.slice(0, 30)} took ${ms}ms`);
   }
 });
+
+// "html" means the textarea is an HTML RCDATA element (its markup stays text); "foreign"
+// means it is a foreign element (its children are real elements). Cases follow
+// https://html.spec.whatwg.org/multipage/parsing.html ("in body" end tags, foreign content).
+test('HTML parsing rules read tags inside integration points and mixed foreign stacks', () => {
+  const T = '<textarea><b>Q</b></textarea>';
+  const kind = (markup) => (extractVisibleText(markup + T).includes('<b>') ? 'html' : 'foreign');
+  // </dialog> is an in-scope block end tag: it pops through an open p.
+  assert.equal(kind('<svg><foreignObject><dialog><p>Text</dialog></foreignObject>'), 'foreign');
+  assert.equal(kind('<svg><foreignObject><dialog><p>Text</dialog>'), 'html');
+  // An end tag whose nearest match is an HTML entry is read with the HTML rules.
+  assert.equal(kind('<math><mtext><dialog><svg></dialog>'), 'html');
+  assert.equal(kind('<math><mtext><div><svg></div></mtext>'), 'foreign');
+  assert.equal(kind('<svg><foreignObject><ul><svg></ul>'), 'html');
+  assert.equal(kind('<svg><foreignObject><p><ul><svg></ul>'), 'html');
+  // A start tag that closes a paragraph finds the p below inline elements.
+  assert.equal(extractVisibleText('<svg><foreignObject><p><span>x<div>y</div></span></p><p>z'), 'x y z');
+  // html, head, body, frame and frameset start tags are ignored, never pushed.
+  assert.equal(kind('<svg><foreignObject><head></foreignObject>'), 'foreign');
+  assert.equal(kind('<svg><foreignObject><body><frameset></foreignObject>'), 'foreign');
+  // Legacy <image> is <img>, a void element.
+  assert.equal(kind('<svg><desc><image></desc>'), 'foreign');
+  assert.equal(kind('<svg><foreignObject><image></foreignObject>'), 'foreign');
+});
+
+test('blocked, ignored and closing end tags in mixed stacks stay linear', () => {
+  const n = 60000;
+  for (const html of [
+    `<svg><foreignObject>${'<p><span><div>'.repeat(n / 3)}`,
+    `<svg><foreignObject>${'<dialog><p>'.repeat(n / 2)}${'</dialog>'.repeat(n)}`,
+    `<math><mtext>${'<div><svg>'.repeat(n / 2)}${'</div>'.repeat(n)}`,
+    `<svg><foreignObject>${'<head><image><body>'.repeat(n / 3)}`,
+    `<svg><foreignObject>${'<span>'.repeat(n)}${'<div>'.repeat(10)}`,
+  ]) {
+    const start = Date.now();
+    extractVisibleText(html);
+    auditAts(html);
+    const ms = Date.now() - start;
+    assert.ok(ms < 3000, `${html.slice(0, 30)} took ${ms}ms`);
+  }
+});
