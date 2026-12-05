@@ -15,10 +15,12 @@ import { join } from 'node:path';
 import { listenOnSafePort } from './helpers/listen-safe-port.mjs';
 import { ROOT, NODE } from './helpers.mjs';
 
-function childEnv() {
-  const env = { ...process.env, OLLAMA_BASE_URL: 'http://127.0.0.1:9', OLLAMA_NUM_CTX: '32768' };
-  delete env.OLLAMA_MODEL;
-  return env;
+// The child gets its own empty data root, so it never reads a developer's real
+// cv.md or profile, and none of their CAREER_OPS_* or OLLAMA_* settings: an
+// exported CAREER_OPS_PROFILE would otherwise put their profile in the prompt.
+function childEnv(dataRoot) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CAREER_OPS_|OLLAMA_)/.test(key)));
+  return { ...env, CAREER_OPS_ROOT: dataRoot, OLLAMA_BASE_URL: 'http://127.0.0.1:9', OLLAMA_NUM_CTX: '32768' };
 }
 
 async function runAgainstMock(argsFor) {
@@ -46,7 +48,7 @@ async function runAgainstMock(argsFor) {
   try {
     const result = await new Promise((resolve) => {
       execFile(NODE, [join(ROOT, 'ollama-eval.mjs'), ...argsFor(`http://127.0.0.1:${server.address().port}`)],
-        { timeout: 30000, cwd, env: childEnv() },
+        { timeout: 30000, cwd, env: childEnv(cwd) },
         (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout: stdout ?? '', stderr: stderr ?? '' }));
     });
     return { ...result, model: captured.model, prompt: captured.prompt };
@@ -79,14 +81,19 @@ test('control: the space spelling still reaches the request', async () => {
 });
 
 test('an empty, blank or missing value is refused before the server is contacted', () => {
-  for (const args of [
-    ['--model', '', 'JD text'], ['--model', '  ', 'JD text'], ['--model=', 'JD text'], ['JD text', '--model'],
-    ['--url', '', 'JD text'], ['--posting-url=', 'JD text'], ['--file', '--no-save'],
-  ]) {
-    const r = spawnSync(NODE, [join(ROOT, 'ollama-eval.mjs'), '--no-save', ...args], { encoding: 'utf-8', timeout: 30000, env: childEnv() });
-    const flag = args.find((a) => a.startsWith('--') && a !== '--no-save').split('=')[0];
-    assert.equal(r.status, 1, `${JSON.stringify(args)}: exit ${r.status}\n${r.stderr}`);
-    assert.match(r.stderr, new RegExp(`${flag} requires a value`), r.stderr);
-    assert.doesNotMatch(r.stderr, /not reachable/, r.stderr);
+  const dataRoot = mkdtempSync(join(tmpdir(), 'ollama-eval-equals-root-'));
+  try {
+    for (const args of [
+      ['--model', '', 'JD text'], ['--model', '  ', 'JD text'], ['--model=', 'JD text'], ['JD text', '--model'],
+      ['--url', '', 'JD text'], ['--posting-url=', 'JD text'], ['--file', '--no-save'],
+    ]) {
+      const r = spawnSync(NODE, [join(ROOT, 'ollama-eval.mjs'), '--no-save', ...args], { cwd: dataRoot, encoding: 'utf-8', timeout: 30000, env: childEnv(dataRoot) });
+      const flag = args.find((a) => a.startsWith('--') && a !== '--no-save').split('=')[0];
+      assert.equal(r.status, 1, `${JSON.stringify(args)}: exit ${r.status}\n${r.stderr}`);
+      assert.match(r.stderr, new RegExp(`${flag} requires a value`), r.stderr);
+      assert.doesNotMatch(r.stderr, /not reachable/, r.stderr);
+    }
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
   }
 });
