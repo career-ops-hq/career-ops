@@ -81,9 +81,15 @@ test('keywords become one CXS searchText query each, and the scan reports the sc
   assert.match(out, /"Engineer", "Data"/, out);
 });
 
-test('a Workday entry without keywords keeps the whole-board blind walk', () => {
-  const { out, status, searchTexts } = runScan(`title_filter:\n  positive:\n    - "Engineer"\n${company}`);
+test('workday_search: false keeps the whole-board blind walk', () => {
+  const { out, status, searchTexts } = runScan(`title_filter:\n  positive:\n    - "Engineer"\n${company}    workday_search: false\n`);
   assert.equal(status, 0, out);
   assert.deepEqual(searchTexts, [''], out);
   assert.doesNotMatch(out, /read through keyword queries only/, out);
+});
+
+test('an entry without keywords searches by the scan title_filter.positive terms', () => {
+  const { out, status, searchTexts } = runScan(`title_filter:\n  positive:\n    - "Engineer"\n${company}`);
+  assert.equal(status, 0, out);
+  assert.deepEqual(searchTexts, ['Engineer'], out);
 });
