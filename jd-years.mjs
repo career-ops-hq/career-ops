@@ -88,11 +88,13 @@ const WORD_NUMBERS = /** @type {Record<string, number>} */ ({
   zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
   nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15,
   sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
-  thirty: 30, forty: 40, fifty: 50,
+  thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90,
 });
-// "twenty-five", "thirty one": a tens word plus a unit. Matched before the bare
-// words so "twenty-five years" is not read as "twenty" or as "five".
-const COMPOUND_NUMBER = `(?:twenty|thirty|forty|fifty)[\\s-]+(?:one|two|three|four|five|six|seven|eight|nine)`;
+// "twenty-five", "thirty one", "twenty\u2013five" (en dash): a tens word plus a
+// unit. Matched before the bare words so "twenty-five years" is not read as
+// "twenty" or as "five".
+const TENS_WORDS = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+const COMPOUND_NUMBER = `(?:${TENS_WORDS.join('|')})[\\s\u2013\u2014-]+(?:one|two|three|four|five|six|seven|eight|nine)`;
 const NUM = `(?:\\d{1,2}(?:\\.\\d)?|${COMPOUND_NUMBER}|${Object.keys(WORD_NUMBERS).join('|')})`;
 // "five (5)" or "5 (five)" — a number restated in the other spelling.
 const RESTATED = `(?:\\s*\\(\\s*(?:\\d{1,2}|${Object.keys(WORD_NUMBERS).join('|')})\\s*\\+?\\s*\\))?`;
@@ -101,13 +103,16 @@ const OR_MORE = `(?:\\s+(?:or\\s+(?:more|greater|longer|higher|above|over)|and\\
 
 const MENTION_RE = new RegExp(
   `\\b(between\\s+)?(${NUM})${RESTATED}${PLUS}${OR_MORE}`
-  + `(?:\\s*(?:[-–—]\\s*to\\s*[-–—]?|[-–—~～]|to\\s*[-–—]?|and)\\s*(${NUM})${RESTATED}${PLUS})?`
+  + `(?:\\s*((?:[-–—]\\s*to\\s*[-–—]?|[-–—~～]|to\\s*[-–—]?|and))\\s*(${NUM})${RESTATED}${PLUS})?`
   + `[\\s-]*(years?|yrs?|months?)\\b`,
   'gi',
 );
 // "a year of experience", "one full year". Only with experience named right
 // after it: "$100K a year, depending on experience" is pay, not a bar.
 const SINGLE_YEAR_RE = /\b(?:a|an|one)\s+(?:full\s+)?year\b/gi;
+// A tens word right before a single-year match: the "one" is the tail of a
+// compound dropped by the 20-year cutoff ("twenty-one year"), not a bar.
+const TENS_BEFORE_YEAR_RE = new RegExp(`(?:${TENS_WORDS.join('|')})[\\s\\u2013\\u2014-]+$`, 'i');
 const SINGLE_YEAR_TRAIL = /^(?:'s|')?(?:\s+(?:of\s+)?(?:[\w/&-]+\s+){0,3}?(?:experience|exp)\b|\s+(?:in|as|working|managing|leading)\b)/i;
 
 // What may follow "years" for the mention to be about experience.
@@ -222,9 +227,9 @@ function zhNumber(raw) {
 /** @param {string} raw */
 function toNumber(raw) {
   const key = raw.toLowerCase().trim();
-  if (key in WORD_NUMBERS) return WORD_NUMBERS[key];
-  const compound = key.split(/[\s-]+/);
-  if (compound.length === 2 && compound[0] in WORD_NUMBERS && compound[1] in WORD_NUMBERS) {
+  if (Object.hasOwn(WORD_NUMBERS, key)) return WORD_NUMBERS[key];
+  const compound = key.split(/[\s\u2013\u2014-]+/);
+  if (compound.length === 2 && Object.hasOwn(WORD_NUMBERS, compound[0]) && Object.hasOwn(WORD_NUMBERS, compound[1])) {
     return WORD_NUMBERS[compound[0]] + WORD_NUMBERS[compound[1]];
   }
   return Number(raw);
@@ -456,10 +461,9 @@ function mentionsIn(sentence, sectionKind) {
   };
 
   for (const m of sentence.matchAll(MENTION_RE)) {
-    const [whole, between, a, b, unit] = m;
+    const [whole, between, a, joiner, b, unit] = m;
     const at = m.index ?? 0;
     // "and" joins a range only after "between"; otherwise "3 and 5 years" is two bars.
-    const joiner = b ? whole.slice(whole.search(/(?:[-–—~～]|to|and)\s*/i)).match(/^([-–—~～]|to|and)/i)?.[1] : null;
     if (b && joiner?.toLowerCase() === 'and' && !between) {
       consider(at + whole.length - (unit.length), at + whole.length, toNumber(b), null, unit);
       continue;
@@ -469,6 +473,7 @@ function mentionsIn(sentence, sectionKind) {
   for (const m of sentence.matchAll(SINGLE_YEAR_RE)) {
     const at = m.index ?? 0;
     if (found.some(f => at >= f.at && at < f.end)) continue;
+    if (TENS_BEFORE_YEAR_RE.test(sentence.slice(0, at))) continue;
     if (!SINGLE_YEAR_TRAIL.test(sentence.slice(at + m[0].length))) continue;
     consider(at, at + m[0].length, 1, null, 'year');
   }

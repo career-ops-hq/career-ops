@@ -56,6 +56,17 @@ const PARSE_CASES = [
   // word ("twenty-two" is not "two") or their first ("twenty-five" is not 20)
   ['Minimum twenty-two years of experience required', 'none', null, false, 'none stated'],
   ['Minimum twenty five years of experience required', 'none', null, false, 'none stated'],
+  // Tens above fifty are read whole too ("sixty-five" is not 5)
+  ['Minimum sixty-five years of experience required', 'none', null, false, 'none stated'],
+  ['Minimum sixty years of experience required', 'none', null, false, 'none stated'],
+  // En dash compound
+  ['Minimum twenty\u2013five years of experience required', 'none', null, false, 'none stated'],
+  // A discarded compound must not leave its unit as a one-year bar
+  ['Minimum twenty-one year of experience required', 'none', null, false, 'none stated'],
+  // The compound's hyphen is not the range joiner: "and" still splits two bars
+  ['twenty-five and 3 years of experience required', 'stated', 3, true, '3+'],
+  // Control: a standalone one-year bar still counts
+  ['At least one year of experience required', 'stated', 1, true, '1+'],
   ['Three years of experience required; thirty-five years preferred', 'stated', 3, true, '3+'],
   ['Five years of experience required, plus the following:', 'stated', 5, true, '5+'],
   ['5 years of experience required, plus the following:', 'stated', 5, true, '5+'],
