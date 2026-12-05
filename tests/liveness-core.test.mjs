@@ -346,6 +346,37 @@ computrabajoHelp.result === 'uncertain' && computrabajoHelp.code === 'no_apply_c
   ? pass('the "¿Cómo postularme?" help link is not an Apply control')
   : fail(`the help link alone classified ${computrabajoHelp.result}/${computrabajoHelp.code}, expected uncertain/no_apply_control`);
 
+console.log('\nliveness-core — the Apple "Submit Resume" control');
+
+// jobs.apple.com labels Apply "Submit Resume". Without a pattern for it a live
+// posting read no_apply_control. The label counts at the start of a control
+// only, so a link that merely contains the phrase is not an Apply control.
+const appleUrl = 'https://jobs.apple.com/en-us/details/200000000/software-engineer';
+const appleBody = 'Summary\nJoin a team that builds and operates the services behind products used by people around the world.\n'.repeat(4);
+// The control walk joins the visible text and the aria-label into one string.
+for (const label of ['Submit Resume', 'Submit Résumé', 'Submit Resume Submit Resume: Software Engineer 200000000']) {
+  const appleApply = classifyLiveness({
+    status: 200,
+    requestedUrl: appleUrl,
+    finalUrl: appleUrl,
+    bodyText: appleBody,
+    applyControls: ['Share', label],
+  });
+  appleApply.result === 'active' && appleApply.code === 'apply_control_visible'
+    ? pass(`"${label}" marks an Apple posting active`)
+    : fail(`"${label}" classified ${appleApply.result}/${appleApply.code}, expected active/apply_control_visible`);
+}
+const appleHelp = classifyLiveness({
+  status: 200,
+  requestedUrl: appleUrl,
+  finalUrl: appleUrl,
+  bodyText: appleBody,
+  applyControls: ['Share', 'How do I submit resume updates?'],
+});
+appleHelp.result === 'uncertain' && appleHelp.code === 'no_apply_control'
+  ? pass('a help link with "submit resume" mid-label is not an Apply control')
+  : fail(`the help link alone classified ${appleHelp.result}/${appleHelp.code}, expected uncertain/no_apply_control`);
+
 console.log('\nliveness-core — Bulgarian apply controls');
 
 // dev.bg and zaplata.bg label Apply "Кандидатствай", wherewework.bg

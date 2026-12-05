@@ -214,6 +214,11 @@ const APPLY_PATTERNS = [
   /submit application/i,
   /easy apply/i,
   /start application/i,
+  // Apple (jobs.apple.com) labels Apply "Submit Resume". Without this a live
+  // Apple posting read no_apply_control. Only at the start of the label, so a
+  // link that merely mentions submitting a resume is not Apply. Accent-free:
+  // controls go through normalizeForMatch, so "Résumé" arrives as "Resume".
+  /^submit resume\b/i,
   /ich bewerbe mich/i,
   // Polish (pracuj.pl, justjoin.it, bulldogjob.pl): "Aplikuj" / "Aplikuj teraz" /
   // "Wyślij CV" / "Przejdź do panelu aplikowania". Without these, a fully-loaded
