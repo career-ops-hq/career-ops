@@ -287,6 +287,7 @@ function localBindingIndex(T, lineOf, targetName) {
 
 const localFetchIndex = (T, lineOf) => localBindingIndex(T, lineOf, 'fetch');
 
+const PROCESS_SENSITIVE = new Set(['binding', 'dlopen', 'mainModule', 'getBuiltinModule']);
 const GLOBAL_CONTAINERS = new Set(['globalThis', 'global', 'window', 'self']);
 const GLOBAL_MEMBER_FLAGS = new Map([
   ['fetch', 'fetch'],
@@ -403,7 +404,11 @@ function scanLoads(T, lineOf) {
       case 'module': { const m = memberAfter(T, i); if (m && m.name === 'constructor') hooks.add('module.constructor'); break; }
       case '_load': if (isDot(prev)) hooks.add('Module._load'); break;
       case 'process': {
-        if (isDot(prev) && !GLOBAL_CONTAINERS.has(T[i - 2]?.v)) break;
+        if (isDot(prev) && !GLOBAL_CONTAINERS.has(T[i - 2]?.v)) {
+          // A non-global receiver is not the process object, unless the member is one only it has.
+          const member = memberAfter(T, i);
+          if (!member || !PROCESS_SENSITIVE.has(member.name)) break;
+        }
         if (isP(prev, '#') || (isP(next, ':') && (isP(prev, '{') || isP(prev, ',')))) break;
         recordProcessMember(memberSpanAfterExpr(T, i), t.pos);
         break;
@@ -554,11 +559,14 @@ function auditTokens(rel, tokens, lineOf, warnings, warned, nativeFor) {
   for (const spec of specs) {
     const isRelative = spec.startsWith('./') || spec.startsWith('../');
     const cleanSpec = spec.split(/[?#]/)[0];
-    const ext = path.extname(cleanSpec);
+    // require() reads "?" and "#" as file name characters and import reads them as
+    // URL syntax, so judge both spellings: the raw one and the one with the
+    // query or fragment stripped.
+    const exts = [...new Set([path.extname(spec), path.extname(cleanSpec)])].filter(Boolean);
     // Judged on the raw name, never lower-cased: whether an import is safe is
     // what Node does with that exact spelling.
-    if (isRelative && ext && ext !== ext.toLowerCase()) findings.push({ file: rel, issue: `relative import "${spec}" uses a non-canonical extension` });
-    else if (isRelative && ext && ext !== '.json' && !CODE_EXTS.has(ext)) findings.push({ file: rel, issue: `relative import "${spec}" loads a file type the audit does not read` });
+    if (isRelative && exts.some((ext) => ext !== ext.toLowerCase())) findings.push({ file: rel, issue: `relative import "${spec}" uses a non-canonical extension` });
+    else if (isRelative && exts.some((ext) => ext !== '.json' && !CODE_EXTS.has(ext))) findings.push({ file: rel, issue: `relative import "${spec}" loads a file type the audit does not read` });
     if (isRelative && nativeFor(spec)) findings.push({ file: rel, issue: `relative import "${spec}" ${NATIVE_TARGET_ISSUE}` });
     const reach = isRelative ? relativeReach(rel, spec) : null;
     if (reach === 'outside') findings.push({ file: rel, issue: `relative import "${spec}" leaves the plugin directory — it reaches code the integrity lock does not pin` });
@@ -608,12 +616,15 @@ export function auditPlugin(dir) {
       if (reach === 'outside') findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", which leaves the plugin directory — it reaches code the integrity lock does not pin` });
       else if (reach === 'unpinned') findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", which goes through node_modules or .git — the integrity lock does not hash them, so a file that appears there after install would run unnoticed` });
       const cleanValue = value.split(/[?#]/)[0];
-      const ext = path.extname(cleanValue);
-      if (ext && ext !== '.json' && !CODE_EXTS.has(ext)) findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", a file type the audit does not read` });
+      const exts = [...new Set([path.extname(value), path.extname(cleanValue)])].filter(Boolean);
+      if (exts.some((ext) => ext !== '.json' && !CODE_EXTS.has(ext))) findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", a file type the audit does not read` });
       else if (!reach) {
-        let decoded = cleanValue;
-        try { decoded = decodeURIComponent(cleanValue); } catch { /* keep the raw spelling */ }
-        if (resolvesToNative(path.resolve(path.dirname(abs), decoded))) findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", which ${NATIVE_TARGET_ISSUE}` });
+        const native = [value, cleanValue].some((candidate) => {
+          let decoded = candidate;
+          try { decoded = decodeURIComponent(candidate); } catch { /* keep the raw spelling */ }
+          return resolvesToNative(path.resolve(path.dirname(abs), decoded));
+        });
+        if (native) findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", which ${NATIVE_TARGET_ISSUE}` });
       }
     }
   }
@@ -631,10 +642,12 @@ export function auditPlugin(dir) {
     const warned = new Set();
     // Node decodes percent-escapes in a module specifier, and a path that leaves the plugin is a finding of its own.
     const nativeFor = (spec) => {
-      let decoded = spec.split(/[?#]/)[0];
-      try { decoded = decodeURIComponent(decoded); } catch { /* keep the raw spelling */ }
-      const target = path.resolve(dir, path.dirname(rel), decoded);
-      return target.startsWith(dir + path.sep) && resolvesToNative(target);
+      return [spec, spec.split(/[?#]/)[0]].some((candidate) => {
+        let decoded = candidate;
+        try { decoded = decodeURIComponent(candidate); } catch { /* keep the raw spelling */ }
+        const target = path.resolve(dir, path.dirname(rel), decoded);
+        return target.startsWith(dir + path.sep) && resolvesToNative(target);
+      });
     };
     (complete.length ? complete : runs).forEach((run, index) => {
       // Every run is a reading of the same file, so report what any of them

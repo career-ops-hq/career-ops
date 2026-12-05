@@ -129,3 +129,25 @@ test('import with query/hash extension mask cannot hide a non-code or native fil
   assert.ok(dir.findings.some((f) => f.file === 'index.mjs' && /does not read/.test(f.issue)), JSON.stringify(dir.findings));
   assert.ok(dir.findings.some((f) => f.file === 'index.mjs' && /native addon/.test(f.issue)), JSON.stringify(dir.findings));
 });
+
+test('a raw "#" or "?" in a relative specifier or package main is judged on both spellings', () => {
+  for (const [name, files] of Object.entries({
+    'require hash txt': { 'loader.cjs': "module.exports = require('./payload#.txt');\n", 'payload#.txt': 'x' },
+    'require query txt': { 'loader.cjs': "module.exports = require('./payload?.txt');\n", 'payload?.txt': 'x' },
+    'stripped txt': { 'loader.cjs': "module.exports = require('./payload.txt#.mjs');\n", 'payload.txt#.mjs': 'x' },
+    'package main': { 'package.json': JSON.stringify({ main: './payload#.txt' }), 'payload#.txt': 'x' },
+  })) {
+    const result = findingsFor(files);
+    assert.equal(result.ok, false, name);
+    assert.ok(result.findings.some((f) => /does not read/.test(f.issue)), name);
+  }
+});
+
+test('process.binding and process.dlopen are flagged on a non-global receiver, plain process members are not', () => {
+  const flagged = findingsFor({ 'holder.mjs': "const holder = { process };\nexport default holder.process.binding('spawn_sync');\n" });
+  assert.equal(flagged.ok, false);
+  const dl = findingsFor({ 'holder2.mjs': "const h = { process };\nexport default h.process.dlopen({}, 'x');\n" });
+  assert.equal(dl.ok, false);
+  const plain = findingsFor({ 'ok.mjs': "const h = { process: { env: {} } };\nexport default h.process.env;\n" });
+  assert.equal(plain.ok, true);
+});
