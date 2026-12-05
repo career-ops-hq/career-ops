@@ -131,6 +131,7 @@ export function jobLocation(job) {
 /**
  * Map one refineSearch response to {total, rows}. A record without a jobId or a
  * title is skipped (no stable dedup key / no meaningful listing).
+ * `rawCount` is how many records the source returned, kept or not.
  * @param {any} json @param {{origin:string, urlPrefix:string}} cfg
  */
 export function parseRefineSearch(json, cfg) {
@@ -155,7 +156,7 @@ export function parseRefineSearch(json, cfg) {
       postedAt: parsePhenomDate(job.postedDate || job.dateCreated),
     });
   }
-  return { total, rows };
+  return { total, rows, rawCount: list.length };
 }
 
 /** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
@@ -246,9 +247,16 @@ export default {
         break;
       }
       anyPageSucceeded = true;
-      const { total: pageTotal, rows } = parseRefineSearch(json, cfg);
+      const { total: pageTotal, rows, rawCount } = parseRefineSearch(json, cfg);
       if (total === null) total = pageTotal;
-      if (rows.length === 0) break;
+      // Exhaustion follows the rows the source returned, not the ones kept: a page
+      // whose rows were all dropped (blank jobId or title) must not end the walk
+      // while the reported total says more postings remain.
+      if (rawCount === 0) break;
+      if (rows.length === 0) {
+        if (total !== null && (page + 1) * PAGE_SIZE < total) continue;
+        break;
+      }
 
       let fresh = 0;
       for (const row of rows) {
