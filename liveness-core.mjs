@@ -372,8 +372,27 @@ function firstStatedMatch(patterns, lines = '') {
   });
 }
 
-function hasApplyControl(controls = []) {
-  return controls.some((control) => APPLY_PATTERNS.some((pattern) => pattern.test(control)));
+// Labels that mean Apply on one host only. Elsewhere "Submit Resume" can be a
+// talent-pool button, so it says nothing about the posting.
+const HOST_APPLY_PATTERNS = new Map([
+  // Apple labels Apply "Submit Resume". Without this a live Apple posting read
+  // no_apply_control. Only at the start of the label, so a link that merely
+  // mentions submitting a resume is not Apply. Accent-free: controls go through
+  // normalizeForMatch, so "Résumé" arrives as "Resume".
+  ['jobs.apple.com', [/^submit resume\b/i]],
+]);
+
+function hostApplyPatterns(url) {
+  try {
+    return HOST_APPLY_PATTERNS.get(new URL(url).hostname) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function hasApplyControl(controls = [], url = '') {
+  const patterns = [...APPLY_PATTERNS, ...hostApplyPatterns(url)];
+  return controls.some((control) => patterns.some((pattern) => pattern.test(control)));
 }
 
 // A stored title can carry a trailing location tag ("Engineer - Remote United
@@ -521,7 +540,7 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
     return { result: 'expired', code: 'deadline_passed', reason: `application deadline passed: ${pastDeadline}` };
   }
 
-  if (hasApplyControl(applyControls)) {
+  if (hasApplyControl(applyControls, finalUrl)) {
     return { result: 'active', code: 'apply_control_visible', reason: 'visible apply control detected' };
   }
 
