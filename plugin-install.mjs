@@ -56,7 +56,13 @@ function findUnsafeTreeEntries(dir) {
     links: 'skip',
     onError: 'throw',
     allowNestedCheckouts: true,
-    skip: (entry) => entry.name === '.git',
+    skip: (entry, parent) => {
+      if (entry.name === '.git') return true;
+      // Directories, regular files and symlinks go through the walker's own handling.
+      if (entry.isDirectory() || entry.isFile() || entry.isSymbolicLink()) return false;
+      problems.push(`${path.relative(dir, path.join(parent, entry.name)).split(path.sep).join('/')}: special file not allowed in installable plugin tree`);
+      return true;
+    },
     onSkip: (abs) => problems.push(`${path.relative(dir, abs).split(path.sep).join('/')}: symlink not allowed in installable plugin tree`),
   });
   return problems;

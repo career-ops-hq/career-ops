@@ -159,6 +159,20 @@ test('unsafeGitEntries finds a tracked symlink that core.symlinks=false would ch
   }
 });
 
+test('validateInstall rejects a FIFO anywhere in the plugin tree', (t) => {
+  if (process.platform === 'win32') { t.skip('no FIFOs on Windows'); return; }
+  const scratch = mkdtempSync(path.join(tmpdir(), 'co-fifo-'));
+  try {
+    mkdirSync(path.join(scratch, 'sub'));
+    try { execFileSync('mkfifo', [path.join(scratch, 'sub', 'pipe')]); } catch { t.skip('mkfifo unavailable'); return; }
+    const res = validateInstall(scratch, 'demo');
+    assert.equal(res.ok, false);
+    assert.deepEqual(res.problems, ['sub/pipe: special file not allowed in installable plugin tree']);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test('a destination created concurrently is refused and left alone', () => {
   const scratch = mkdtempSync(path.join(tmpdir(), 'co-race-'));
   try {
