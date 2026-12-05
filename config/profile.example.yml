@@ -86,6 +86,10 @@ location:
   country: "United States"
   city: "San Francisco"
   timezone: "PST"
+  # How Explore's AI search treats a posting outside your location policy
+  # (compensation.location_flexibility): "flexible" (default) lists it with a
+  # caveat, "strict" skips it. Ambiguous locations are listed and flagged either way.
+  # explore_filter: flexible
   visa_status: "No sponsorship needed"
   # Countries/regions where you ALREADY hold work authorization (no sponsorship
   # needed there). Drives the Work-Authorization signal in job evaluation
