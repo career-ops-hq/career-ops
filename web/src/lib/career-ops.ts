@@ -13,7 +13,7 @@ import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { classifyTracker, parseApplications } from "@/lib/tracker-table.mjs";
 import { awaitingAge, agesByUrl } from "@/lib/home/awaiting-age.mjs";
 import { parseStatusLog } from "@/lib/pipeline-sankey.mjs";
-import { appliedDatesByRow } from "@/lib/application-dates.mjs";
+import { appliedDatesByRow, lastStatusChangeByRow } from "@/lib/application-dates.mjs";
 // Pipeline rows are parsed in a plain .mjs for the same reason as
 // tracker-table.mjs: so `node --test` can exercise the real parser.
 import { parseInbox, splitLines } from "@/lib/pipeline-table.mjs";
@@ -23,7 +23,7 @@ import type { Seniority } from "@/lib/inbox";
 // One definition of the `{n}-RESERVED.md` convention, shared with
 // run-cli-support.mjs — see report-files.mjs for why it lives there.
 import { isReservedReportFile } from "@/lib/report-files.mjs";
-import { firstMarkdownLinkTarget, postingHref, soleMarkdownLinkTarget } from "@/lib/posting-url.mjs";
+import { applyPostingUrl, firstMarkdownLinkTarget, postingHref, resolvePostingUrl, soleMarkdownLinkTarget } from "@/lib/posting-url.mjs";
 import { COMMUTE_FILE, parseCommuteTsv, type CommuteIndex } from "@/lib/pipeline-commute.mjs";
 import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
 // Pure parser, no I/O — shared with the apply flow's CV resolver so the two
@@ -251,9 +251,12 @@ async function loadAppliedDateModule(): Promise<AppliedDateModule | null> {
  *  Success is cached. A failed import is not. */
 export async function withAppliedDates(applications: Application[]): Promise<Application[]> {
   const mod = await loadAppliedDateModule();
-  if (!mod) return applications;
-  const dates = appliedDatesByRow(applications, readApplicationStatusLog(), mod);
-  return applications.map((app) => ({ ...app, appliedDate: dates.get(app.n) ?? "" }));
+  const log = readApplicationStatusLog();
+  const changed = lastStatusChangeByRow(log);
+  const withChanged = applications.map((app) => ({ ...app, lastStatusChange: changed.get(app.n) ?? "" }));
+  if (!mod) return withChanged;
+  const dates = appliedDatesByRow(applications, log, mod);
+  return withChanged.map((app) => ({ ...app, appliedDate: dates.get(app.n) ?? "" }));
 }
 
 type PostingFactsModule = {
@@ -296,6 +299,31 @@ function postingFacts(mod: PostingFactsModule): Map<string, unknown> {
   return index ?? mod.postingFactsIndex("", read("data/liveness-checks.tsv") ?? "");
 }
 
+/** Join the posted and reposted days from scan history onto tracker rows by
+ *  posting URL, then the Apply Link, then `fallbackUrl` (the report's URL
+ *  field), the first that yields a posting URL. A missing file or module
+ *  leaves the rows unchanged. */
+export async function withPostingDates(
+  applications: Application[],
+  fallbackUrl: (app: Application) => string = () => "",
+): Promise<Application[]> {
+  const mod = await loadPostingFactsModule();
+  if (!mod) return applications;
+  try {
+    fs.statSync(path.join(careerOpsRoot(), "data", "scan-history.tsv"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return applications;
+    throw error;
+  }
+  const index = postingFacts(mod);
+  return applications.map((app) => {
+    const href = resolvePostingUrl(app.url, app.applyLink) || applyPostingUrl(fallbackUrl(app), "", "");
+    const facts = href ? (mod.postingFactsForUrl(index, href) as { postedAt?: string; repostedAt?: string } | null) : null;
+    if (!facts) return app;
+    return { ...app, postedAt: facts.postedAt || undefined, repostedAt: facts.repostedAt || undefined };
+  });
+}
+
 export type AwaitingAge = ReturnType<typeof awaitingAge>;
 
 /** Per tracker row: days since the scan first saw the posting, days since the
@@ -336,6 +364,8 @@ export type Application = {
   date: string;
   /** Day the application was sent, from the status log or an `applied` note. "" when none is recorded. Absent until `withAppliedDates()` runs. */
   appliedDate?: string;
+  /** Day the status last moved, from the status log. "" when the log has no entry. Absent until `withAppliedDates()` runs. */
+  lastStatusChange?: string;
   company: string;
   /** Intermediary channel (#1596): agency/recruiter firm, "—" for direct, "" when the tracker has no Via column. */
   via: string;
@@ -355,6 +385,10 @@ export type Application = {
   url: string;
   /** Calendar day the posting closes, from scan history. Absent when that file has no day for this URL. */
   closesAt?: string;
+  /** Board posting date from scan history (YYYY-MM-DD). Absent when the scan has none. */
+  postedAt?: string;
+  /** Newest relisting day from scan history, see lib/posting-facts.mjs. Absent when never relisted. */
+  repostedAt?: string;
 };
 
 /**

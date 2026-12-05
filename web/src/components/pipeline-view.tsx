@@ -16,6 +16,7 @@ import { companyPresentation, companySearchText } from "@/lib/company-presentati
 import { PipelineTableRowsSkeleton } from "@/components/page-loading-skeletons";
 import { startRouteProgress } from "@/components/route-progress";
 import { sortRows } from "@/lib/core/pipeline-sort.mjs";
+import { isReposted, resolveSort } from "@/lib/pipeline-sort.mjs";
 import { PageFrame } from "@/components/page-frame";
 import { isHiddenRow, listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
 import { PIPELINE_TABS, pipelineQuery, pipelineTab, pipelineTabCounts, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref } from "@/lib/pipeline-navigation.mjs";
@@ -43,7 +44,9 @@ import { COMMUTE_LIMITS, commuteFilterFromParams, commuteLabel, commutePasses, t
 type Tab = (typeof PIPELINE_TABS)[number];
 type SavedView = NonNullable<ReturnType<typeof normalizeView>>;
 
-const SORT_KEYS = ["tracker", "company", "role", "score", "status", "date", "applied"] as const;
+const SORT_KEYS = ["tracker", "company", "role", "score", "status", "date", "applied", "posted", "reposted", "changed"] as const;
+// The column headers sort on every key but the status-change date, which only the sort menu offers.
+const HEADER_SORT_KEYS = SORT_KEYS.filter((key) => key !== "changed");
 const VIEWS_KEY = "career-ops:pipeline-views";
 type SortKey = (typeof SORT_KEYS)[number];
 type TranslateFn = ReturnType<typeof useT>;
@@ -66,8 +69,33 @@ function sortColumnLabel(t: TranslateFn, key: SortKey): string {
       return t("evaluated");
     case "applied":
       return t("applied");
+    case "posted":
+      return t("posted");
+    case "reposted":
+      return t("reposted");
+    case "changed":
+      return t("last status change");
   }
 }
+
+// The column headers sort on a wide screen. Below that the date column is
+// hidden and on a phone most headers are, so the same sorts are a menu.
+const PHONE_SORTS = [
+  { value: "score:-1", label: "Score, best first" },
+  { value: "score:1", label: "Score, lowest first" },
+  { value: "date:-1", label: "Evaluated (newest)" },
+  { value: "date:1", label: "Evaluated (oldest)" },
+  { value: "applied:-1", label: "Applied (newest)" },
+  { value: "applied:1", label: "Applied (oldest)" },
+  { value: "posted:-1", label: "Posted (newest)" },
+  { value: "posted:1", label: "Posted (oldest)" },
+  { value: "reposted:-1", label: "Reposted (most recent)" },
+  { value: "reposted:1", label: "Reposted (oldest)" },
+  { value: "changed:-1", label: "Last status change (newest)" },
+  { value: "changed:1", label: "Last status change (oldest)" },
+  { value: "company:1", label: "Company, A to Z" },
+  { value: "status:1", label: "Status" },
+] as const;
 
 const NO_HIDDEN_ROWS: Record<string, string> = {};
 // The filter with no limit: every row passes. Used when the plugin is absent,
@@ -149,9 +177,9 @@ export function PipelineView({
   const visibleTab = isPending && pendingTab ? pendingTab : tab;
   const pMin = parseFloat(params.get("min") ?? "");
   const minFilter: number | null = Number.isFinite(pMin) ? pMin : null;
-  const pSort = params.get("sort") ?? "";
-  const sortKey: SortKey = (SORT_KEYS as readonly string[]).includes(pSort) ? (pSort as SortKey) : "score";
-  const sortDir: 1 | -1 = params.get("dir") === "1" ? 1 : -1;
+  const resolvedSort = resolveSort(params.get("sort"), params.get("dir"), SORT_KEYS, visibleTab);
+  const sortKey = resolvedSort.key as SortKey;
+  const sortDir = resolvedSort.dir;
   const sort = { key: sortKey, dir: sortDir };
   const commuteOn = commute != null;
   const { max: maxCommute, remote: commuteRemote, unknown: commuteUnknown } = commuteOn ? commuteFilterFromParams(params) : NO_COMMUTE_FILTER;
@@ -528,7 +556,7 @@ export function PipelineView({
   const mountedRows = filtered.slice(span.start, span.end);
   const offscreenFailures = offscreenStatusFailures(heldSaves, mountedRows.map((row) => applicationKey(row)));
   // The checkbox, the sortable columns, the commute column when the plugin is there, and the resume column.
-  const columnCount = SORT_KEYS.length + 2 + (commuteOn ? 1 : 0);
+  const columnCount = HEADER_SORT_KEYS.length + 2 + (commuteOn ? 1 : 0);
   // Same test as the selection bar's selectedRows.length > 0.
   const hasSelection = filtered.some((r) => selected.has(applicationKey(r)));
 
@@ -896,6 +924,27 @@ export function PipelineView({
             </label>
           </fieldset>
         )}
+        {visibleTab !== "INBOX" && (
+          <label className="inline-flex items-center gap-2 text-xs text-muted">
+            Sort
+            <select
+              aria-label="Sort tracked roles"
+              value={`${sort.key}:${sort.dir}`}
+              onChange={(event) => {
+                const [key, dir] = event.target.value.split(":");
+                setParams({ sort: key, dir: Number(dir) });
+              }}
+              className="rounded-md border border-border bg-surface px-2 py-1 text-sm text-foreground"
+            >
+              {!PHONE_SORTS.some((option) => option.value === `${sort.key}:${sort.dir}`) && (
+                <option value={`${sort.key}:${sort.dir}`}>{sort.key}</option>
+              )}
+              {PHONE_SORTS.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          </label>
+        )}
         {views.map((view) => {
           const active = view.tab === tab && view.q === q && view.min === minFilter && view.sort === sort.key && view.dir === sort.dir;
           return (
@@ -1173,11 +1222,11 @@ export function PipelineView({
             className={cn(
               "w-full min-w-[44rem] text-sm min-[1440px]:table-fixed min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[4.5rem] min-[1440px]:[&_th:nth-child(5)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(6)]:w-[14rem] min-[1440px]:[&_th:nth-child(7)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(8)]:w-[6.75rem]",
               // The commute column sits before the resume column, so the resume width
-              // moves to the 10th. Fixed widths are laid out first and company and role
+              // sits after the Posted and Reposted columns. Fixed widths are laid out first and company and role
               // split what is left, so the new column's width comes out of those two.
               commuteOn
-                ? "min-[1440px]:[&_th:nth-child(3)]:w-[21%] min-[1440px]:[&_th:nth-child(4)]:w-[27%] min-[1440px]:[&_th:nth-child(9)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(10)]:w-[4.75rem]"
-                : "min-[1440px]:[&_th:nth-child(3)]:w-[26%] min-[1440px]:[&_th:nth-child(4)]:w-[28%] min-[1440px]:[&_th:nth-child(9)]:w-[4.75rem]",
+                ? "min-[1440px]:[&_th:nth-child(3)]:w-[16%] min-[1440px]:[&_th:nth-child(4)]:w-[22%] min-[1440px]:[&_th:nth-child(9)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(10)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(11)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(12)]:w-[4.75rem]"
+                : "min-[1440px]:[&_th:nth-child(3)]:w-[20%] min-[1440px]:[&_th:nth-child(4)]:w-[24%] min-[1440px]:[&_th:nth-child(9)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(10)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(11)]:w-[4.75rem]",
             )}
           >
             <thead className="bg-surface/60 text-left text-xs uppercase tracking-wide text-faint">
@@ -1190,13 +1239,13 @@ export function PipelineView({
                     onChange={() => setSelected(allSelected ? new Set() : new Set(filteredKeys))}
                   />
                 </th>
-                {SORT_KEYS.map((k) => (
+                {HEADER_SORT_KEYS.map((k) => (
                   <th
                     key={k}
                     aria-sort={sort.key === k ? (sort.dir === 1 ? "ascending" : "descending") : "none"}
                     className={cn(
                       "whitespace-nowrap px-4 py-2.5 font-medium",
-                      (k === "date" || k === "applied") && "hidden lg:table-cell",
+                      (k === "date" || k === "applied" || k === "posted" || k === "reposted") && "hidden lg:table-cell",
                     )}
                   >
                     <button
@@ -1358,6 +1407,7 @@ const TrackerRow = memo(function TrackerRow({
           {r.closesAt ? (
             <span className="whitespace-nowrap text-faint tabular-nums">{t("Closes {date}", { date: r.closesAt })}</span>
           ) : null}
+          {isReposted(r) && <Badge tone="info" title={t("Reposted {date}", { date: r.repostedAt ?? "" })}>{t("Reposted")}</Badge>}
           {posting && (
             <a
               href={posting}
@@ -1394,6 +1444,8 @@ const TrackerRow = memo(function TrackerRow({
       </td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.date}</td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.appliedDate || "—"}</td>
+      <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.postedAt || "—"}</td>
+      <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.repostedAt || "—"}</td>
       {commute !== undefined && (
         <td data-commute className="whitespace-nowrap px-4 py-3 text-muted tabular-nums">{commuteLabel(commute)}</td>
       )}
