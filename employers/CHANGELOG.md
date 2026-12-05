@@ -228,3 +228,5 @@ contribution does not edit this file: maintainers regenerate it on main with
 - 2026-12-05 `2026-12-05-santifer.4` (293 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
 - 2026-12-05 `2026-12-05-santifer.5` (298 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
 - 2026-12-05 `2026-12-05-santifer.6` (4 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
+- 2026-12-05 `2026-12-05-santifer.8` (5 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
+- 2026-12-05 `2026-12-05-santifer.9` (3 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
