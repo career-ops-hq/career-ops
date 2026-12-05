@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { persistEvaluation } from "../../src/lib/report-persist.mjs";
 import { writeEvaluationArtifacts } from "../../../persist-evaluation-report.mjs";
+import { captureJd, pastedCaptureName } from "../../../capture-jd.mjs";
 import { resolveTsvColumns } from "../../../tracker-parse.mjs";
 
 function routerSpawn(routes) {
@@ -54,7 +55,9 @@ const writer = (_args, opts) => ({
 // Scripts are still routed to the fakes above by their file name.
 const coreRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
-const REF = "local:jds/2026-11-20_fixture-labs_platform-engineer_0123456789abcdef.md";
+const TEXT = "Fixture Labs seeks a platform engineer to build and maintain developer tooling. The role designs reliable shared services, leads incident reviews, documents operational procedures, and partners with product teams on safe delivery.";
+const CAPTURE = { text: TEXT, company: "Fixture Labs", role: "Platform Engineer", date: "2026-11-20", pipeline: false, source: "pasted" };
+const REF = `local:jds/${pastedCaptureName(CAPTURE)}`;
 const REPORT = `# Evaluation: Fixture Labs — Platform Engineer
 
 **URL:** (pasted)
@@ -71,10 +74,12 @@ via: null
 ## A) Role Summary
 A role.`;
 
-function scratchRoot(pipelineText) {
+async function scratchRoot(pipelineText) {
   const root = mkdtempSync(join(tmpdir(), "co-persist-local-"));
   mkdirSync(join(root, "data"));
   if (pipelineText !== undefined) writeFileSync(join(root, "data", "pipeline.md"), pipelineText);
+  const saved = await captureJd({ ...CAPTURE, dataRoot: root });
+  assert.equal(saved.ok, true, saved.error);
   return root;
 }
 
@@ -91,7 +96,7 @@ function addition(root) {
 }
 
 test("a pasted JD's evaluation is saved with an empty url and the reference in the notes", async () => {
-  const root = scratchRoot("## Pending\n\n## Processed\n");
+  const root = await scratchRoot("## Pending\n\n## Processed\n");
   const { spawnFn, calls } = routerSpawn(routes());
   try {
     const result = await persistEvaluation({ spawnFn, execPath: "node", root, coreRoot, markdown: REPORT, url: REF, today: "2026-11-20" });
@@ -114,7 +119,7 @@ test("a pasted JD's evaluation is saved with an empty url and the reference in t
 
 test("the Inbox row for the reference is checked off, and only that row", async () => {
   const pipeline = `## Pending\n- [ ] ${REF} | Fixture Labs | Platform Engineer\n- [ ] https://example.com/jobs/1 | Other | Role\n\n## Processed\n`;
-  const root = scratchRoot(pipeline);
+  const root = await scratchRoot(pipeline);
   const { spawnFn } = routerSpawn(routes());
   try {
     const result = await persistEvaluation({ spawnFn, execPath: "node", root, coreRoot, markdown: REPORT, url: REF, today: "2026-11-20" });
@@ -129,7 +134,7 @@ test("the Inbox row for the reference is checked off, and only that row", async 
 
 test("Evaluate with no Inbox row (pipeline: false) saves without a warning", async () => {
   const pipeline = "## Pending\n- [ ] https://example.com/jobs/1 | Other | Role\n\n## Processed\n";
-  const root = scratchRoot(pipeline);
+  const root = await scratchRoot(pipeline);
   const { spawnFn } = routerSpawn(routes());
   try {
     const result = await persistEvaluation({ spawnFn, execPath: "node", root, coreRoot, markdown: REPORT, url: REF, today: "2026-11-20" });
@@ -142,10 +147,10 @@ test("Evaluate with no Inbox row (pipeline: false) saves without a warning", asy
 });
 
 test("a malformed local: input is never written into the notes", async () => {
-  const root = scratchRoot("## Pending\n\n## Processed\n");
+  const root = await scratchRoot("## Pending\n\n## Processed\n");
   const { spawnFn } = routerSpawn(routes());
   try {
-    const result = await persistEvaluation({ spawnFn, execPath: "node", root, coreRoot, markdown: REPORT, url: "local:jds/../cv.md", today: "2026-11-20" });
+    const result = await persistEvaluation({ spawnFn, execPath: "node", root, coreRoot, markdown: REPORT + "\n\n## Job Description (archived verbatim)\n\n" + TEXT, url: "local:jds/../cv.md", today: "2026-11-20" });
     assert.equal(result.ok, true, result.error);
     const { fields, map } = addition(root);
     assert.doesNotMatch(fields[map.notes] ?? "", /local:/);
