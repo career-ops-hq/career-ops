@@ -55,3 +55,9 @@ test('a tab after ## still opens or closes the Pending section', () => {
   ].join('\n');
   assert.deepEqual(pendingPipelineUrls(text), ['https://a.example/job/1']);
 });
+
+test('a Pending URL the Skip writer rejects is not a liveness target', () => {
+  const long = `https://jobs.example/${'a'.repeat(2048)}`;
+  const text = `## Pending\n\n- [ ] ${long} | Acme | Analyst\n- [ ] https://b.example/job/2 | Beta | Manager\n`;
+  assert.deepEqual(pendingPipelineUrls(text), ['https://b.example/job/2']);
+});

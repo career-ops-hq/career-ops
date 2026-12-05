@@ -1,7 +1,7 @@
 import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers } from './tracker-parse.mjs';
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
-import { applyInboxSkip } from './lib/inbox-skip.mjs';
+import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
 
 // Portals write closure banners with typographic punctuation and accents:
 // WTTJ renders "Cette offre n’est plus disponible." with U+2019, not ASCII "'".
@@ -787,7 +787,7 @@ function pipelinePendingRows(text) {
     const m = lines[i].match(PIPELINE_CHECKBOX);
     if (!m || m[2] !== ' ') continue;
     const url = m[3].split('|')[0].trim();
-    if (/^https?:\/\/\S+$/i.test(url)) rows.push({ index: i, url });
+    if (/^https?:\/\/\S+$/i.test(url) && postingUrl(url)) rows.push({ index: i, url });
   }
   return { lines, rows };
 }
