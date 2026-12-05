@@ -40,9 +40,34 @@ const cases = [
     'sign_in_required', 'a reissued id that lands on a hash-routed sign-in page'],
   [`https://ats.example.ai/careers/${UUID}`, 'https://ats.example.ai/careers/10069/engineer#/apply?next=/login',
     'apply_control_visible', 'a reissued id with a hash route whose query names a sign-in'],
+  [`https://ats.example.ai/careers/${UUID}`, 'https://ats.example.ai/careers/10069/#!/login',
+    'sign_in_required', 'a reissued id that lands on a hashbang sign-in route'],
 ];
 for (const [from, to, code, label] of cases) {
   const got = verdict(from, to);
   if (got.code === code) pass(`${label} → ${code}`);
   else fail(`${label}: ${JSON.stringify(got)} (want ${code})`);
 }
+
+// A reissued redirect whose page asks the reader to sign in is the board's
+// sign-in, even with an Apply-shaped button; the same text on a posting that
+// was not redirected does not change its verdict.
+const signInBody = 'Please sign in to continue. ' + bodyText;
+const signInVerdict = classifyLiveness({
+  status: 200,
+  requestedUrl: `https://ats.example.ai/careers/${UUID}`,
+  finalUrl: 'https://ats.example.ai/careers/10069/engineer?returnUrl=/login',
+  bodyText: signInBody,
+  applyControls: ['Apply with LinkedIn'],
+});
+if (signInVerdict.code === 'sign_in_required') pass('a reissued redirect to a page asking to sign in → sign_in_required');
+else fail(`reissued redirect with sign-in text: ${JSON.stringify(signInVerdict)}`);
+const directVerdict = classifyLiveness({
+  status: 200,
+  requestedUrl: 'https://ats.example.ai/careers/10069/engineer',
+  finalUrl: 'https://ats.example.ai/careers/10069/engineer',
+  bodyText: signInBody,
+  applyControls: ['Apply with LinkedIn'],
+});
+if (directVerdict.code === 'apply_control_visible') pass('the same sign-in text on a posting read without a redirect stays active');
+else fail(`no redirect, sign-in text: ${JSON.stringify(directVerdict)}`);
