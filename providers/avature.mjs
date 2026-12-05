@@ -409,13 +409,13 @@ export default {
       return freshCards;
     };
 
-    // A page is stalled when it has no cards (empty) or every parsed article
-    // was already seen (the offset repeated a page). Zero fresh jobs alone is
-    // not enough: a page of cards that parseArticles dropped is still progress,
-    // unless every one of those cards was already seen on an earlier page.
+    // A page is stalled when it has no cards (empty) or nothing on it is new:
+    // every parsed article was already seen and every card link, accepted or
+    // rejected, was already seen on an earlier page (the offset repeated a page).
+    // A page with a fresh rejected card is still progress, even when its only
+    // accepted article is a repeat.
     const stalled = (result, fresh) => result.cards === 0
-      || (fresh === 0 && result.articles.length > 0)
-      || (result.articles.length === 0 && result.cardKeys.length > 0 && result.freshCards === 0);
+      || (fresh === 0 && result.freshCards === 0 && (result.articles.length > 0 || result.cardKeys.length > 0));
 
     let capped = false;
     for (let page = 0; page < maxPages; page++) {
@@ -450,7 +450,7 @@ export default {
         }
         const altFresh = absorb(altResult.articles);
         absorbCards(altResult);
-        if (altFresh > 0 || (altResult.articles.length === 0 && altResult.freshCards > 0)) {
+        if (altFresh > 0 || altResult.freshCards > 0) {
           offsetParam = FALLBACK_OFFSET_PARAM;
           result = altResult;
           fresh = altFresh;

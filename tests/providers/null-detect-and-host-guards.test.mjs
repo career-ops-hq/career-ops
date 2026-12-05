@@ -290,3 +290,31 @@ test('avature: repeated rejected cards still trigger the offset fallback', async
   assert.deepEqual(jobs.map((j) => j.url), ['https://acme.avature.net/careers/JobDetail/Good/77']);
   assert.ok(urls.some((u) => new URL(u).searchParams.has('offset')), 'the fallback key was tried');
 });
+
+test('avature: a repeated accepted article with fresh rejected cards is progress, not a stall', async () => {
+  const card = (href) => `<article class="article article--result"><a class="link" href="${href}">Role</a></article>`;
+  const wrap = (cards) => `<html><body><div class="list-controls"></div>${cards}</body></html>`;
+  const bad = (n) => card(`https://u@acme.avature.net/careers/JobDetail/Bad/${n}`);
+  const good = (n) => card(`https://acme.avature.net/careers/JobDetail/Good/${n}`);
+  const pages = [
+    wrap(good(1) + [1, 2, 3, 4, 5].map(bad).join('')),
+    wrap(good(1) + [6, 7, 8, 9, 10].map(bad).join('')), // repeated accepted card, five new rejected ones
+    wrap(good(2)),
+  ];
+  const seenPages = [];
+  const fetchText = async (url) => {
+    const u = new URL(url);
+    const offset = Number(u.searchParams.get('jobOffset') ?? u.searchParams.get('offset') ?? 0);
+    const page = offset / 6;
+    seenPages.push([...u.searchParams.keys()].filter((k) => /offset/i.test(k)).join() + ':' + page);
+    return pages[page] ?? wrap('');
+  };
+  const jobs = await avature.fetch(
+    { name: 'Acme', careers_url: 'https://acme.avature.net/careers/SearchJobs' },
+    { sleep: async () => {}, fetchText },
+  );
+  assert.deepEqual(jobs.map((j) => j.url).sort(), [
+    'https://acme.avature.net/careers/JobDetail/Good/1',
+    'https://acme.avature.net/careers/JobDetail/Good/2',
+  ]);
+});
