@@ -76,8 +76,12 @@
  * the arguments were unusable.
  */
 
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'fs';
 import { join } from 'path';
+import './providers/_dns-cache.mjs';
+import { DEFAULT_MAX_BODY_BYTES } from './providers/_http.mjs';
+import { providerFetchContext } from './providers/_ip-guard.mjs';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { companyTokens, matchCompany, parseCsv } from './linkedin-join.mjs';
@@ -955,48 +959,118 @@ export function pickRegisterCsvUrl(payload) {
  */
 const REGISTER_ASSET_HOSTS = new Set(['assets.publishing.service.gov.uk', 'www.gov.uk']);
 
+/** Ceiling for the GOV.UK sponsor CSV body (currently ~11 MB; bounded to prevent OOM on hostile responses). */
+export const MAX_REGISTER_CSV_BYTES = 64 * 1024 * 1024;
+
 /**
- * Resolve `href` against `base` and refuse anything that is not https on a
- * REGISTER_ASSET_HOSTS host.
+ * Resolve `href` against `base` and refuse anything that is not https (without
+ * embedded credentials) on a REGISTER_ASSET_HOSTS host. Trailing FQDN dots are
+ * stripped before matching so `www.gov.uk.` normalizes cleanly.
  *
  * @returns {URL}
  */
 function registerAssetUrl(href, base) {
   const url = new URL(href, base);
-  if (url.protocol !== 'https:' || !REGISTER_ASSET_HOSTS.has(url.hostname)) {
+  const host = url.hostname.replace(/\.+$/, '').toLowerCase();
+  if (url.protocol !== 'https:' || !REGISTER_ASSET_HOSTS.has(host) || url.username || url.password) {
     throw new Error(`refusing register CSV from an unexpected host: ${url.href}`);
   }
+  if (url.hostname !== host) url.hostname = host;
   return url;
 }
 
 /** Redirects followed for one CSV download before giving up. */
 const MAX_REGISTER_REDIRECTS = 5;
 
+async function cancelBodyQuietly(res) {
+  try {
+    await res?.body?.cancel?.();
+  } catch {
+    /* best-effort body cleanup so rejected/redirected sockets do not linger */
+  }
+}
+
+async function readResponseTextCapped(res, maxBytes) {
+  const rawLength = res.headers?.get?.('content-length');
+  if (rawLength !== null && rawLength !== undefined && String(rawLength).trim() !== '') {
+    const declared = Number(rawLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await cancelBodyQuietly(res);
+      const err = new Error(`GOV.UK response exceeded maxBytes of ${maxBytes} (content-length ${declared})`);
+      err.code = 'response_too_large';
+      throw err;
+    }
+  }
+  const reader = res.body?.getReader?.();
+  if (!reader) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      const err = new Error(`GOV.UK response exceeded maxBytes of ${maxBytes}`);
+      err.code = 'response_too_large';
+      throw err;
+    }
+    return text;
+  }
+  const decoder = new TextDecoder('utf-8');
+  const parts = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const view = value instanceof Uint8Array ? value : Buffer.from(value);
+      total += view.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch { /* preserve size error */ }
+        const err = new Error(`GOV.UK response exceeded maxBytes of ${maxBytes}`);
+        err.code = 'response_too_large';
+        throw err;
+      }
+      parts.push(decoder.decode(view, { stream: true }));
+    }
+    parts.push(decoder.decode());
+    return parts.join('');
+  } catch (err) {
+    try { await reader.cancel(); } catch { /* preserve stream error */ }
+    throw err;
+  }
+}
+
+async function fetchGovUkWithRedirects(url, accept, { timeoutMs = 120_000, fetchImpl = fetch, label = 'register CSV download' } = {}) {
+  let current = registerAssetUrl(url);
+  for (let hop = 0; hop <= MAX_REGISTER_REDIRECTS; hop++) {
+    const targetHost = current.hostname;
+    const res = await providerFetchContext.run(
+      { url: current.href, targetHost },
+      () => fetchImpl(current.href, {
+        headers: { 'User-Agent': DEFAULT_USER_AGENT, Accept: accept },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs),
+      }),
+    );
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+    if (!location) return { res, url: current.href };
+    await cancelBodyQuietly(res);
+    current = registerAssetUrl(location, current);
+  }
+  throw new Error(`${label} redirected more than ${MAX_REGISTER_REDIRECTS} times (${url})`);
+}
+
 /**
- * Fetch the register CSV, following redirects one hop at a time.
+ * Fetch the register CSV, following redirects one hop at a time inside the
+ * lookup-time SSRF guard context.
  *
  * GOV.UK redirects a superseded asset URL to the current snapshot (the
  * 2026-10-23 file 301s to the 2026-10-27 one), so redirects cannot simply be
  * refused. fetch()'s automatic following would skip the host check on every
  * hop after the first, so each Location is checked the same way the attachment
- * URL was before it is requested.
+ * URL was before it is requested, and rejected/redirected bodies are cancelled.
  *
  * @param {string} url - Already checked by pickRegisterCsvUrl().
  * @returns {Promise<{res: Response, url: string}>} The final response and the URL it came from.
  */
 export async function fetchRegisterCsv(url, { timeoutMs = 120_000, fetchImpl = fetch } = {}) {
-  let current = registerAssetUrl(url);
-  for (let hop = 0; hop <= MAX_REGISTER_REDIRECTS; hop++) {
-    const res = await fetchImpl(current.href, {
-      headers: { 'User-Agent': DEFAULT_USER_AGENT, Accept: 'text/csv' },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
-    if (!location) return { res, url: current.href };
-    current = registerAssetUrl(location, current);
-  }
-  throw new Error(`register CSV download redirected more than ${MAX_REGISTER_REDIRECTS} times (${url})`);
+  return fetchGovUkWithRedirects(url, 'text/csv', { timeoutMs, fetchImpl, label: 'register CSV download' });
 }
 
 /** Minimum plausible register size, below which a download is treated as truncated. */
@@ -1013,16 +1087,33 @@ const MIN_REGISTER_ROWS = 1000;
  *
  * @returns {Promise<{meta: object, csvText: string}>}
  */
-export async function refreshCache({ timeoutMs = 120_000, cacheDir = CACHE_DIR, csvPath = CACHE_CSV, metaPath = CACHE_META } = {}) {
-  const headers = { 'User-Agent': DEFAULT_USER_AGENT, Accept: 'application/json' };
+export async function refreshCache({
+  timeoutMs = 120_000,
+  cacheDir = CACHE_DIR,
+  csvPath = CACHE_CSV,
+  metaPath = CACHE_META,
+  maxApiBytes = DEFAULT_MAX_BODY_BYTES,
+  maxCsvBytes = MAX_REGISTER_CSV_BYTES,
+  fetchImpl = fetch,
+} = {}) {
+  const { res: apiRes } = await fetchGovUkWithRedirects(
+    REGISTER_CONTENT_API,
+    'application/json',
+    { timeoutMs, fetchImpl, label: 'GOV.UK Content API' },
+  );
+  if (!apiRes.ok) {
+    await cancelBodyQuietly(apiRes);
+    throw new Error(`GOV.UK Content API returned HTTP ${apiRes.status} for the sponsor register`);
+  }
+  const apiJson = JSON.parse((await readResponseTextCapped(apiRes, maxApiBytes)).replace(/^\uFEFF/, ''));
+  const source = pickRegisterCsvUrl(apiJson);
 
-  const apiRes = await fetch(REGISTER_CONTENT_API, { headers, signal: AbortSignal.timeout(timeoutMs) });
-  if (!apiRes.ok) throw new Error(`GOV.UK Content API returned HTTP ${apiRes.status} for the sponsor register`);
-  const source = pickRegisterCsvUrl(await apiRes.json());
-
-  const { res: csvRes, url: csvUrl } = await fetchRegisterCsv(source.url, { timeoutMs });
-  if (!csvRes.ok) throw new Error(`register CSV download returned HTTP ${csvRes.status} (${csvUrl})`);
-  const csvText = await csvRes.text();
+  const { res: csvRes, url: csvUrl } = await fetchRegisterCsv(source.url, { timeoutMs, fetchImpl });
+  if (!csvRes.ok) {
+    await cancelBodyQuietly(csvRes);
+    throw new Error(`register CSV download returned HTTP ${csvRes.status} (${csvUrl})`);
+  }
+  const csvText = await readResponseTextCapped(csvRes, maxCsvBytes);
 
   const parsed = parseRegister(csvText);
   if (parsed.rowCount < MIN_REGISTER_ROWS) {
@@ -1054,7 +1145,7 @@ export async function refreshCache({ timeoutMs = 120_000, cacheDir = CACHE_DIR, 
 
 /** Write via temp file + rename, so a reader never sees a partial file. */
 function writeAtomic(filePath, text) {
-  const tempPath = `${filePath}.tmp-${process.pid}`;
+  const tempPath = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
   try {
     writeFileSync(tempPath, text, 'utf-8');
     renameSyncWithRetry(tempPath, filePath);
