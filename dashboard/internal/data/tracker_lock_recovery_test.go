@@ -229,3 +229,38 @@ func TestAcquireTrackerLockNeverDeletesReplacementAfterFailedConfirmation(t *tes
 		t.Fatalf("replacement holder's lock was deleted or altered: owner=%+v err=%v", owner, readErr)
 	}
 }
+
+func TestAcquireTrackerLockClaimsReplacementHoldingOwnToken(t *testing.T) {
+	tracker, lockDir := newLockTestPaths(t)
+	origWrite := writeOwner
+	t.Cleanup(func() { writeOwner = origWrite })
+	replaced := false
+	writeOwner = func(ownerPath string, content []byte) error {
+		if !replaced && filepath.Dir(ownerPath) == lockDir {
+			replaced = true
+			if err := os.RemoveAll(lockDir); err != nil {
+				t.Fatal(err)
+			}
+			bump, err := os.MkdirTemp(filepath.Dir(lockDir), "bump-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(bump) })
+			if err := os.Mkdir(lockDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return origWrite(ownerPath, content)
+	}
+
+	lock, err := acquireTrackerLock(tracker, trackerLockOptions{timeout: 500 * time.Millisecond, retry: 5 * time.Millisecond, stale: time.Minute})
+	if err != nil {
+		t.Fatalf("expected replacement dir carrying our exclusive token to be claimed, got %v", err)
+	}
+	if err := lock.release(); err != nil {
+		t.Fatalf("release failed: %v", err)
+	}
+	if _, statErr := os.Stat(lockDir); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Fatalf("lock dir still exists after release: %v", statErr)
+	}
+}

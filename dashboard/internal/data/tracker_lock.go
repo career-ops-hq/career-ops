@@ -41,8 +41,9 @@ type trackerLock struct {
 	released      bool
 }
 
-// Seams for tests: the confirmation step reads the lock directory through these.
+// Seams for tests: the stamping and confirmation steps go through these.
 var (
+	writeOwner       = writeTrackerLockOwnerExclusive
 	confirmStat      = os.Stat
 	confirmReadOwner = readTrackerLockOwner
 	abandonedTokens  sync.Map // tokens of stamps this process gave up on: recoverable, never deleted by pathname
@@ -321,7 +322,7 @@ func acquireTrackerLock(trackerPath string, options trackerLockOptions) (*tracke
 				return nil, marshalErr
 			}
 
-			writeErr := writeTrackerLockOwnerExclusive(filepath.Join(lockDir, "owner.json"), content)
+			writeErr := writeOwner(filepath.Join(lockDir, "owner.json"), content)
 			if writeErr != nil {
 				// Lost race: lockDir was reclaimed/replaced between Mkdir and stamping.
 				// Never call RemoveAll(lockDir) here — it could delete the new holder's live lock.
@@ -349,24 +350,40 @@ func acquireTrackerLock(trackerPath string, options trackerLockOptions) (*tracke
 			for {
 				info, statErr := confirmStat(lockDir)
 				if statErr == nil {
-					if !os.SameFile(createdInfo, info) {
-						lost, lastContentionErr = true, errors.New("tracker lock directory was replaced")
-						break
-					}
 					confirmed, readErr := confirmReadOwner(lockDir)
 					if readErr == nil {
 						if confirmed.Token == token {
-							confirmInfo = info
+							if os.SameFile(createdInfo, info) {
+								confirmInfo = info
+								break
+							}
+							// Our O_CREATE|O_EXCL stamp landed in a replacement directory created
+							// between Mkdir and stamping; re-verify stability and claim it rather
+							// than leaving our own live-PID token in lockDir to block future attempts.
+							afterInfo, afterErr := confirmStat(lockDir)
+							if afterErr == nil && os.SameFile(info, afterInfo) {
+								confirmInfo = afterInfo
+								break
+							}
+							if errors.Is(afterErr, fs.ErrNotExist) {
+								lost, lastContentionErr = true, afterErr
+								break
+							}
+							if afterErr != nil {
+								confirmErr = afterErr
+							} else {
+								confirmErr = errors.New("tracker lock directory changed during confirmation")
+							}
 						} else {
 							lost, lastContentionErr = true, errors.New("tracker lock stamp belongs to another holder")
+							break
 						}
-						break
-					}
-					if errors.Is(readErr, fs.ErrNotExist) {
+					} else if errors.Is(readErr, fs.ErrNotExist) {
 						lost, lastContentionErr = true, readErr
 						break
+					} else {
+						confirmErr = readErr
 					}
-					confirmErr = readErr
 				} else if errors.Is(statErr, fs.ErrNotExist) {
 					lost, lastContentionErr = true, statErr
 					break
