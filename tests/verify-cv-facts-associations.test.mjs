@@ -73,7 +73,7 @@ const ROWS = [
 
 const tmp = mkdtempSync(join(tmpdir(), 'cv-associations-'));
 process.on('exit', () => rmSync(tmp, { recursive: true, force: true }));
-function check(change = {}, sourceText = CV, config = {}) {
+function check(change = {}, sourceText = CV, config = {}, strictSource = false) {
   const source = join(tmp, 'cv.md'), input = join(tmp, 'input.json'), output = join(tmp, 'cv.html');
   const configPath = join(tmp, 'policy.json');
   writeFileSync(source, sourceText);
@@ -86,7 +86,7 @@ function check(change = {}, sourceText = CV, config = {}) {
     env: { ...process.env, CAREER_OPS_ROOT: tmp, CAREER_OPS_PROFILE: '', CAREER_OPS_TRACKER: '' },
   });
   assert.equal(result.status, 0, result.stderr + result.stdout);
-  return verifyFacts(readFileSync(output, 'utf8'), { sourcePaths: [source], configPath });
+  return verifyFacts(readFileSync(output, 'utf8'), { sourcePaths: [source], configPath, strictSource });
 }
 const EXPECTED = {
   1: ['block', 'employer'], 2: ['block', 'employer-association'],
@@ -147,6 +147,40 @@ test('the same metric in another job does not silently support this role', () =>
   const result = check({ bullets: ['Cut cloud spend 30% across the platform.'] }, source);
   assert.equal(result.verdict, 'warn');
   assert.ok(result.advisoryFacts.some(f => f.kind === 'metric-context'));
+});
+test('--strict-source blocks a metric that moved to another employer; a plain run only warns (#6792)', () => {
+  const source = CV.replace('- Cut onboarding time 30% for new hires.', '')
+    .replace('## Education', '### Globex — Remote\n**Principal Engineer**\n2010 – 2018\n- Cut cloud spend 30% across the platform.\n\n## Education');
+  const change = { bullets: ['Cut cloud spend 30% across the platform.'] };
+  const strict = check(change, source, {}, true);
+  assert.equal(strict.verdict, 'block', JSON.stringify(strict));
+  assert.ok(strict.unsupportedFacts.some(f => f.kind === 'metric-context'));
+  assert.equal(check(change, source).verdict, 'warn');
+});
+test('--strict-source reads a soft-wrapped source bullet as one line, so its own figure is not blocked (#6792)', () => {
+  const source = CV.replace('- Led a team of 4 engineers.\n', '')
+    .replace('- Cut onboarding time 30% for new hires.', '- Managed 4\n  engineers.')
+    .replace('## Education', '### Globex — Remote\n**Principal Engineer**\n2010 – 2018\n- Managed 4 engineers.\n\n## Education');
+  const result = check({ bullets: ['Managed 4 engineers.'] }, source, {}, true);
+  assert.equal(result.unsupportedFacts.some(f => f.kind === 'metric-context'), false, JSON.stringify(result));
+});
+const GLOBEX = (bullet) => `### Globex — Remote\n**Principal Engineer**\n2010 – 2018\n${bullet}\n\n## Education`;
+test('--strict-source reads a trailing euro in job evidence as the global check does (#6792)', () => {
+  const source = CV.replace('- Cut onboarding time 30% for new hires.', '- Cut costs by 50,000 €')
+    .replace('## Education', GLOBEX('- Cut costs by €50,000'));
+  const result = check({ bullets: ['Cut costs by EUR 50,000'] }, source, {}, true);
+  assert.equal(result.unsupportedFacts.some(f => f.kind === 'metric-context'), false, JSON.stringify(result));
+  // Only Globex supports the figure: it still blocks.
+  const moved = CV.replace('- Cut onboarding time 30% for new hires.', '')
+    .replace('## Education', GLOBEX('- Cut costs by €50,000'));
+  const blocked = check({ bullets: ['Cut costs by EUR 50,000'] }, moved, {}, true);
+  assert.ok(blocked.unsupportedFacts.some(f => f.kind === 'metric-context'), JSON.stringify(blocked));
+});
+test('--strict-source finds a figure a wrapped source bullet holds elsewhere, so a moved figure blocks (#6792)', () => {
+  const source = CV.replace('- Led a team of 4 engineers.\n', '')
+    .replace('## Education', GLOBEX('- Managed 4\n  engineers.'));
+  const result = check({ bullets: ['Managed 4 engineers.'] }, source, {}, true);
+  assert.ok(result.unsupportedFacts.some(f => f.kind === 'metric-context'), JSON.stringify(result));
 });
 test('a declared metric waiver also waives its uncertain context', () => {
   assert.equal(check({ bullets: ['Cut cloud spend 30% across the platform.'] }, CV, { allow_metrics: ['30%'] }).verdict, 'pass');
