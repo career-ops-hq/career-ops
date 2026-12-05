@@ -19,14 +19,18 @@ function makeValidPlugin(dir, id = 'demo') {
     path.join(dir, 'manifest.json'),
     JSON.stringify({
       id,
+      name: id,
+      version: '0.1.0',
       apiVersion: 1,
       description: 'Valid demo plugin',
       humanInTheLoop: true,
-      hooks: ['enrich'],
+      hooks: ['ingest'],
+      requiredEnv: [],
+      allowedHosts: [],
       entry: 'index.mjs',
     }),
   );
-  writeFileSync(path.join(dir, 'index.mjs'), 'export default { async enrich() { return {}; } };\n');
+  writeFileSync(path.join(dir, 'index.mjs'), 'export default { async ingest() { return []; } };\n');
   writeFileSync(path.join(dir, 'README.md'), '# Demo\n');
   writeFileSync(path.join(dir, 'LICENSE'), 'MIT\n');
 }
