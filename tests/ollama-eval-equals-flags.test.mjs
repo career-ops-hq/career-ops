@@ -86,6 +86,8 @@ test('an empty, blank or missing value is refused before the server is contacted
     for (const args of [
       ['--model', '', 'JD text'], ['--model', '  ', 'JD text'], ['--model=', 'JD text'], ['JD text', '--model'],
       ['--url', '', 'JD text'], ['--posting-url=', 'JD text'], ['--file', '--no-save'],
+      // A repeated flag: the first copy has a value, the second does not.
+      ['JD text', '--model=fixture-model', '--model'],
     ]) {
       const r = spawnSync(NODE, [join(ROOT, 'ollama-eval.mjs'), '--no-save', ...args], { cwd: dataRoot, encoding: 'utf-8', timeout: 30000, env: childEnv(dataRoot) });
       const flag = args.find((a) => a.startsWith('--') && a !== '--no-save').split('=')[0];
