@@ -14,6 +14,19 @@ test('isHermesCli rejects mixed-case, whitespace, path, and extension variants o
   assert.equal(isHermesCli('claude'), false);
 });
 
+test('resolveForcedCli keeps an explicit executable suffix as the bin and the candidate flags', () => {
+  for (const name of ['claude.exe', 'Claude.EXE', 'codex.cmd', 'opencode.bat']) {
+    const cli = resolveForcedCli(name);
+    assert.equal(cli.bin, name, `${name} must be spawned as typed`);
+  }
+  assert.ok(resolveForcedCli('claude.exe').args('test').includes('--disallowedTools'));
+  assert.ok(resolveForcedCli('codex.cmd').args('test').includes('read-only'));
+  // Aliases stay canonical, with or without a suffix.
+  assert.equal(resolveForcedCli('antigravity').bin, 'agy');
+  assert.equal(resolveForcedCli('antigravity.exe').bin, 'agy');
+  assert.equal(resolveForcedCli('claude').bin, 'claude');
+});
+
 test('resolveForcedCli preserves candidate sandbox/no-tool flags across case, alias, extension, and path variants', () => {
   const claudeUpper = resolveForcedCli('Claude');
   assert.equal(claudeUpper.bin, 'claude');

@@ -317,9 +317,12 @@ export function resolveForcedCli(raw) {
   const id = cliIdentityName(trimmed);
   const candidate = CLI_CANDIDATES.find(c => c.bin === id || c.id === id);
   if (candidate) {
-    // Keep an explicit path for spawning while preserving the candidate's
-    // sandbox / no-tool flags and environment.
-    return trimmed.includes('/') || trimmed.includes('\\')
+    // Keep what was typed for spawning when it is an explicit path or carries an
+    // executable suffix (claude.exe, codex.cmd), so a POSIX install that only has
+    // claude.exe on PATH still launches it, while preserving the candidate's
+    // sandbox / no-tool flags and environment. A bare name or an alias such as
+    // antigravity (even antigravity.exe) resolves to the candidate's own bin.
+    return trimmed.includes('/') || trimmed.includes('\\') || (id === candidate.bin && /\.(?:exe|cmd|bat)$/i.test(trimmed))
       ? { ...candidate, bin: trimmed }
       : candidate;
   }
