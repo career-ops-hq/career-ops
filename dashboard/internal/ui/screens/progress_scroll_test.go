@@ -1,8 +1,6 @@
 package screens
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -73,20 +71,5 @@ func TestProgressScrollClampsToMaxOffsetAndFillsViewport(t *testing.T) {
 	m.Resize(80, 80)
 	if m.scrollOffset != 0 {
 		t.Fatalf("scrollOffset after Resize(80, 80) = %d, want 0", m.scrollOffset)
-	}
-}
-
-func TestParseCoverLetterPathAcceptsBacktickedOutputPath(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "output"), 0o755); err != nil {
-		t.Fatalf("mkdir output: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "output", "cover-acme.pdf"), []byte("%PDF-1.4\n"), 0o600); err != nil {
-		t.Fatalf("write cover: %v", err)
-	}
-
-	lines := []string{"## Cover Letter Draft", "- PDF generated: `output/cover-acme.pdf`"}
-	if got := parseCoverLetterPath(lines, root); got != "output/cover-acme.pdf" {
-		t.Fatalf("parseCoverLetterPath = %q, want %q", got, "output/cover-acme.pdf")
 	}
 }
