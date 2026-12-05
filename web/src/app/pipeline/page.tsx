@@ -20,7 +20,8 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
   const { tab } = await searchParams;
   const onInbox = pipelineTab(tab) === "INBOX";
   const summary = pipelineSummary();
-  const applications = await withPostingDates(await withAppliedDates(await withCloseDates(summary.applications)));
+  const reportUrlOf = reportUrlReader();
+  const applications = await withPostingDates(await withAppliedDates(await withCloseDates(summary.applications)), reportUrlOf);
   const { inbox } = summary;
   const pending = pendingInbox(inbox);
   const fitted = onInbox ? withInboxFit(pending) : null;
@@ -48,7 +49,6 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
   // Read on INBOX too: the EVALUATED and ALL tab counts there must match what
   // opening those tabs lists.
   const hiddenRows: Record<string, string> = {};
-  const reportUrlOf = reportUrlReader();
   const candidates = applications.filter((a) => hideableStatus(a.status));
   const ages = await readAwaitingAges(candidates, localDay(), (app) => {
     if (!openDecisionStatus(app.status)) return "";
