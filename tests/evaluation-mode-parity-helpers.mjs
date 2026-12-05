@@ -15,7 +15,7 @@ export const FROZEN_EVALUATION_MODES = new Set([
 // A known file that stops being discovered (renamed, or its A) block dropped)
 // must fail instead of silently leaving the check. New files are also discovered.
 export const KNOWN_EVALUATION_MODES = [
-  'ar/fursah.md', 'da/oferta.md', 'de/angebot.md', 'es/oferta.md', 'fr/offre.md', 'hi/naukri.md',
+  'ar/fursah.md', 'da/oferta.md', 'de/angebot.md', 'el/angelia.md', 'es/oferta.md', 'fr/offre.md', 'hi/naukri.md',
   'id/lowongan.md', 'it/annuncio.md', 'ja/kyujin.md', 'ko/gonggo.md', 'nb/stilling.md', 'nl/vacature.md', 'pl/oferta.md',
   'pt/oferta.md', 'ru/oferta.md', 'tr/is-ilani.md', 'ua/oferta.md', 'vi/tuyen-dung.md', 'zh-TW/oferta.md', 'zh/oferta.md',
 ];

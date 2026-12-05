@@ -252,6 +252,7 @@ const MARKET_EVAL_FILES = {
   at: 'offer.md',
   da: 'oferta.md',
   de: 'angebot.md',
+  el: 'angelia.md',
   es: 'oferta.md',
   fr: 'offre.md',
   hi: 'naukri.md',
