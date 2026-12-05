@@ -135,7 +135,7 @@ most recent message, and answers with only a JSON array:
 | `receipt` | an automatic "we received your application" |
 | `rejection` | the company ends the process |
 | `junk` | ads, newsletters, verification codes, password resets, portal welcomes, surveys |
-| `other` | anything else, anything personal, or when unsure; also alerts and notices from the user's own devices, home, bank or services (camera or alarm alerts, statements, deliveries, bills) |
+| `other` | anything else, anything personal, or when unsure; also alerts the user set up (saved-search, listing or price alerts) and notices from the user's own devices, bank or services (alarms, statements, deliveries, bills) |
 
 - `company`, `role`: as the email states them, or "". Never inferred.
 - `original_sender`: for a forwarded email, the address in its `From:` line; else "".
