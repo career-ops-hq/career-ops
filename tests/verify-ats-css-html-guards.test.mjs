@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { auditAts, extractHeadings } from '../verify-ats.mjs';
+import { auditAts, extractHeadings, extractVisibleText } from '../verify-ats.mjs';
 
 const baseHtml = (css, body = '') =>
   `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>${css}</style></head><body>` +
@@ -111,4 +111,37 @@ test('style-like text inside a quoted attribute does not make the strip eat real
 test('a "<style>" inside an attribute is not a stylesheet: its text is not read as CSS', () => {
   const body = '<a title="<style>.cv{column-count:2}</style>">x</a>';
   assert.equal(auditAts(baseHtml('body{font-family:Arial;}', body)).issues.some((i) => i.id === 'multi-column'), false);
+});
+
+const TABLE = '<table><tr><td>x</td></tr></table>';
+const hasLayoutTables = (body) => auditAts(baseHtml('body{font-family:Arial;}', body)).issues.some((i) => i.id === 'layout-tables');
+
+test('comment, script and style openers inside quoted attributes do not hide a real table', () => {
+  for (const tag of ['!--', 'script', 'style']) {
+    const close = tag === '!--' ? '-->' : `</${tag}>`;
+    const open = tag === '!--' ? '<!--' : `<${tag}>`;
+    assert.equal(hasLayoutTables(`<a title="${open}">x</a>${TABLE}<a title="${close}">y</a>`), true, tag);
+  }
+});
+
+test('table-like text inside a quoted attribute or a comment is not a table', () => {
+  assert.equal(hasLayoutTables('<a title="<table>">x</a>'), false);
+  assert.equal(hasLayoutTables(`<!-- ${TABLE} -->`), false);
+  assert.equal(hasLayoutTables(TABLE), true);
+});
+
+test('a ">" inside a quoted attribute does not end the tag early in visible text', () => {
+  const html = baseHtml('body{}', '<a title="a>b">Visible</a>');
+  assert.equal(extractVisibleText(html).includes('b"'), false);
+});
+
+test('long runs of unclosed "<" tags are scanned in linear time', () => {
+  for (const unit of ['<a ', '<a "', '<div x=', '<style ', '<script ', '<h1 ', '<meta ']) {
+    const html = `<html><body><p>jane@example.com +1 415 555 0100</p>${unit.repeat(60000)}`;
+    const start = Date.now();
+    auditAts(html);
+    extractHeadings(html);
+    const ms = Date.now() - start;
+    assert.ok(ms < 3000, `${JSON.stringify(unit)} took ${ms}ms`);
+  }
 });
