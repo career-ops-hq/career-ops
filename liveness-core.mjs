@@ -323,9 +323,12 @@ const NUMERIC_ID_ONLY = /^\d{5,}$/;
 // path segment under the same path, and the id changed kind (a UUID for a
 // number or the reverse). A redirect to a search or listing page has no id in
 // that segment, and a redirect to ANOTHER posting of the same board keeps the
-// board's id kind, so both still read as off the posting.
+// board's id kind, so both still read as off the posting. A redirect to a
+// sign-in path under the new id (/careers/12345/login) is the board's sign-in,
+// not the posting, so it keeps the sign_in_required verdict.
 export function reissuedPostingId(requestedUrl, finalUrl, jobId = jobIdToken(requestedUrl)) {
   if (!jobId || !finalUrl) return false;
+  if (firstMatch(SIGN_IN_URL_PATTERNS, finalUrl)) return false;
   let from;
   let to;
   try {

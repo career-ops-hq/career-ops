@@ -174,6 +174,21 @@ try {
       fail(`reissued-id redirect with an admitted frame: ${JSON.stringify(moved)}`);
     }
 
+    // A frame admitted by the landed id after it was reissued into a bare
+    // segment keeps the ATS's job- spelling for its own Apply link.
+    const bareTo = 'https://careers.example.com/careers/10071/engineer';
+    const bareFrame = 'https://jobs.ashbyhq.com/acme/10071';
+    const bareMoved = await check(movedFrom, {
+      [movedFrom]: html(`<script>location.replace(${JSON.stringify(bareTo)})</script>`),
+      [bareTo]: html(`<main>${POSTING}<iframe src="${bareFrame}" width="600" height="300"></iframe></main>`),
+      [bareFrame]: html(`<header><a href="/acme/job-10071/application">Apply for this job</a></header><p>Role</p>`),
+    });
+    if (bareMoved.result === 'active' && bareMoved.code === 'apply_control_visible') {
+      pass("after a reissued-id redirect, a frame admitted by the landed id keeps its job- Apply link");
+    } else {
+      fail(`reissued id into a bare segment, job- frame link: ${JSON.stringify(bareMoved)}`);
+    }
+
     // A button eight shadow roots deep, the Salesforce Experience Cloud shape.
     const shadowUrl = 'https://careers.example.com/s/?recordId=a00000000000001';
     const NESTED = `<script>
@@ -257,6 +272,21 @@ try {
       pass('a display: contents host under a display: none parent does not close a live posting');
     } else {
       fail(`display: contents host under a hidden parent: ${JSON.stringify(contentsHidden)}`);
+    }
+    // content-visibility: hidden skips its contents too: a display: contents
+    // host under it, or the host itself, has its shadow text unread.
+    for (const [label, markup] of [
+      ['under a content-visibility: hidden parent', '<div style="content-visibility:hidden"><x-bare style="display:contents" notice="This job has expired"></x-bare></div>'],
+      ['with content-visibility: hidden itself', '<x-bare style="display:block;content-visibility:hidden" notice="This job has expired"></x-bare>'],
+    ]) {
+      const skipped = await check(shadowUrl, {
+        [shadowUrl]: html(`<main>${POSTING}${markup}<button type="button">Apply</button></main>`, BARE),
+      });
+      if (skipped.result === 'active' && skipped.code === 'apply_control_visible') {
+        pass(`a shadow host ${label} does not close a live posting`);
+      } else {
+        fail(`shadow host ${label}: ${JSON.stringify(skipped)}`);
+      }
     }
     const contentsShown = await check(shadowUrl, {
       [shadowUrl]: html(`<main>${POSTING}<div><x-bare style="display:contents" notice="This job has expired"></x-bare></div></main>`, BARE),

@@ -602,17 +602,18 @@ export const readVisibleText = () => {
   // each shadow root's host and direct children are checked here. A hidden
   // "This job has expired" template must not close a live posting.
   // A display: contents host has no boxes of its own, so its composed
-  // ancestors (through enclosing shadow hosts) are checked first: under a
-  // display: none parent the whole subtree is hidden, contents or not.
+  // ancestors (through enclosing shadow hosts) decide: under a display: none
+  // parent the whole subtree is hidden, contents or not, and so it is under
+  // a content-visibility: hidden one, which skips rendering its contents.
+  const skipsContents = (style) => style.display === 'none' || style.contentVisibility === 'hidden';
   const rendered = (element) => {
     const style = window.getComputedStyle(element);
     if (style.display === 'none' || style.visibility === 'hidden') return false;
-    if (style.display !== 'contents') return element.getClientRects().length > 0;
     for (let up = element.parentElement ?? element.getRootNode()?.host; up;
       up = up.parentElement ?? up.getRootNode()?.host) {
-      if (window.getComputedStyle(up).display === 'none') return false;
+      if (skipsContents(window.getComputedStyle(up))) return false;
     }
-    return true;
+    return style.display === 'contents' || element.getClientRects().length > 0;
   };
   const parts = [document.body?.innerText ?? ''];
   const roots = [document];
@@ -621,7 +622,10 @@ export const readVisibleText = () => {
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (node.shadowRoot) roots.push(node.shadowRoot);
     }
-    if (i === 0 || !rendered(roots[i].host)) continue;
+    // A host with content-visibility: hidden keeps its own box but skips
+    // rendering its contents, its shadow root included.
+    const host = roots[i].host;
+    if (i === 0 || !rendered(host) || window.getComputedStyle(host).contentVisibility === 'hidden') continue;
     // Direct children, text nodes included: a root can hold the notice as bare
     // text ("This job has expired<button>Apply</button>").
     for (const child of roots[i].childNodes) {
@@ -744,13 +748,17 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
           if (!sameOrigin(frame.url() || '', finalUrl)) {
             // The admitting identity's full segment comes along with its id,
             // so a frame admitted by ?token=6275633004 under /jobs/job-6275633004
-            // still owns its /jobs/job-6275633004/application link.
+            // still owns its /jobs/job-6275633004/application link. An id
+            // that came without a segment of its own (a redirect that
+            // reissued it into /careers/10070/engineer) keeps the ATS's
+            // job- spelling, so /acme/job-10070/application still counts.
             const admitting = [requested, anotherPosting ? null : landed]
               .find((identity) => identity && framesPosting(frame.url(), identity.postingId));
+            const admittingId = admitting?.postingId ?? null;
             frameArgs = {
               ...walkArgs,
-              postingId: admitting?.postingId ?? null,
-              postingSegment: admitting?.postingSegment ?? null,
+              postingId: admittingId,
+              postingSegment: admitting?.postingSegment ?? (admittingId ? `job-${admittingId}` : null),
               pageUrl: frame.url(),
             };
           }
