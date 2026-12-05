@@ -80,3 +80,12 @@ test('a recorded none does not hide a posted range in Block D', () => {
   const est = compFromReport(report({ comp: 'comp_source: "estimate"\ncomp_min: 1\ncomp_max: 2\n', blockD: 'Levels.fyi median $140K-$190K for peers.' }));
   assert.equal(est.clearedEstimate, true);
 });
+
+test('a benchmark in a clause is not posted pay because the line mentions the posting', () => {
+  const silent = compFromReport(report({ blockD: 'The posting is silent on compensation, but the typical range is $100K-$130K.' }));
+  assert.notEqual(silent.fields?.comp_source, 'jd_stated');
+  assert.equal(silent.fields?.comp_min ?? null, null);
+  const posted = compFromReport(report({ blockD: 'The posting lists a range of $130K-$160K, which is above the market median.' }));
+  assert.equal(posted.status, 'parsed');
+  assert.equal(posted.fields.comp_min, 130000);
+});
