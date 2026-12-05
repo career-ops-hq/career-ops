@@ -59,6 +59,36 @@ export function hardcodedMetrics(content) {
   return found;
 }
 
+// A marker covers only the quoted Markdown span immediately before it.
+// Unmarked market-specific ranges and narrative paraphrases are independent.
+export function mirrorWarnings(root, profile) {
+  const warnings = [];
+  const cvPath = join(root, 'cv.md');
+  const cv = existsSync(cvPath) ? readFileSync(cvPath, 'utf8') : null;
+  const marker = /`([^`\n]+)`\s*<!--\s*mirror: (cv\.md|compensation\.(?:target_range|minimum))\s*-->/g;
+  for (const file of ['modes/_brief.md', 'modes/_profile.md']) {
+    const path = join(root, file);
+    if (!existsSync(path)) continue;
+    const lines = readFileSync(path, 'utf8').split(/\r?\n/);
+    for (const [index, line] of lines.entries()) {
+      for (const [, copy, source] of line.matchAll(marker)) {
+        const location = file + ':' + (index + 1);
+        if (source === 'cv.md') {
+          if (cv !== null && !cv.includes(copy)) {
+            warnings.push(location + ': review quoted proof point against cv.md: ' + copy);
+          }
+        } else {
+          const value = profile?.compensation?.[source.split('.')[1]];
+          if (value == null || String(value).trim() !== copy.trim()) {
+            warnings.push(location + ': ' + copy + ' differs from profile ' + source + ': ' + (value ?? '(missing)'));
+          }
+        }
+      }
+    }
+  }
+  return warnings;
+}
+
 function main() {
   validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE);
 
@@ -99,7 +129,9 @@ function main() {
     // `candidate[field]` string counts.
     let candidate;
     try {
-      candidate = loadYaml(profileContent)?.candidate ?? {};
+      const profile = loadYaml(profileContent);
+      candidate = profile?.candidate ?? {};
+      warnings.push(...mirrorWarnings(DATA_ROOT, profile));
     } catch (err) {
       candidate = null;
       warnings.push(`config/profile.yml could not be parsed as YAML: ${err.message.split('\n')[0]}`);
