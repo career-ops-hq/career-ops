@@ -252,3 +252,16 @@ test('script escapes end on "-->" only, "--!>" closes a comment and not script t
   assert.equal(v('<script><!---> </script><p>X</p>'), 'X');
   assert.equal(v('<script><!-- <script> </script> --> </script>x<p>X</p>'), 'x X');
 });
+
+test('many closed script, style and text-mode elements stay linear, with or without a far "<"', () => {
+  for (const unit of ['<script>x</script>', '<script><!-- x </script>', '<style>x</style>', '<!-- x -->']) {
+    for (const tail of ['', '<']) {
+      const html = `<html><body><p>jane@example.com +1 415 555 0100</p>${unit.repeat(60000)}${tail}`;
+      const start = Date.now();
+      extractVisibleText(html);
+      auditAts(html);
+      const ms = Date.now() - start;
+      assert.ok(ms < 3000, `${JSON.stringify(unit)} + ${JSON.stringify(tail)} took ${ms}ms`);
+    }
+  }
+});
