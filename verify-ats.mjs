@@ -295,44 +295,7 @@ function tagEnd(html, from, state) {
   return gt === -1 ? -1 : gt + 1;
 }
 
-/**
- * End index (just past the `>`) of the declaration starting at `idx`, or -1.
- * `<![CDATA[` runs to `]]>`. Otherwise a `>` inside a quoted identifier or an
- * internal subset `[ ... ]` does not end it. When no end is found that way, the
- * first `>` ends it, and later declarations skip the aware scan so a long run
- * of unfinished ones cannot rescan the document.
- * @param {string} html
- * @param {number} idx
- * @param {{declAware?:boolean}} state
- * @returns {number}
- */
-function declEnd(html, idx, state) {
-  if (html.startsWith('<![CDATA[', idx)) {
-    const close = html.indexOf(']]>', idx + 9);
-    if (close !== -1) return close + 3;
-  } else if (state.declAware !== false) {
-    const n = html.length;
-    let quote = 0;
-    let depth = 0;
-    for (let j = idx + 2; j < n; j++) {
-      const c = html.charCodeAt(j);
-      if (quote) {
-        if (c === quote) quote = 0;
-      } else if (c === 34 || c === 39) {
-        quote = c;
-      } else if (c === 91) {
-        depth++;
-      } else if (c === 93) {
-        if (depth > 0) depth--;
-      } else if (c === 62 && depth === 0) {
-        return j + 1;
-      }
-    }
-    state.declAware = false;
-  }
-  const gt = html.indexOf('>', idx + 2);
-  return gt === -1 ? -1 : gt + 1;
-}
+const COMMENT_END = /--!?>/g;
 
 /**
  * One linear pass over the markup. Yields each comment, each ordinary tag, and
@@ -345,23 +308,40 @@ function declEnd(html, idx, state) {
 function* scanMarkup(html) {
   const n = html.length;
   const state = { quoteAware: true };
+  let foreignDepth = 0; // open <svg>/<math> elements: CDATA is only a section there
   let i = 0;
   while (i < n) {
     const idx = html.indexOf('<', i);
     if (idx === -1) return;
     if (html.startsWith('<!--', idx)) {
-      const close = html.indexOf('-->', idx + 4);
-      const end = close === -1 ? n : close + 3;
+      // `<!-->` and `<!--->` are empty comments; otherwise `-->` or `--!>` ends it.
+      let end;
+      if (html[idx + 4] === '>') end = idx + 5;
+      else if (html.startsWith('->', idx + 4)) end = idx + 6;
+      else {
+        COMMENT_END.lastIndex = idx + 4;
+        const m = COMMENT_END.exec(html);
+        end = m ? m.index + m[0].length : n;
+      }
       yield { kind: 'comment', start: idx, end };
       i = end;
       continue;
     }
-    // `<!DOCTYPE ...>`, `<![CDATA[ ... ]>` and `<?xml ... ?>` are declarations
-    // the browser never shows. A "<" followed by anything else is text.
+    // Markup declarations the browser never shows (HTML Standard, tokenization):
+    // `<!DOCTYPE ...>` ends at the first ">", even inside a quoted identifier
+    // (abrupt-doctype-*-identifier). `<!x ...>`, `<?xml ...>` and a `<![CDATA[`
+    // outside SVG/MathML are bogus comments up to the first ">". With no ">",
+    // the rest of the input is the comment. Only a CDATA section inside
+    // SVG/MathML runs to "]]>". A "<" followed by anything else is text.
     if (html[idx + 1] === '!' || html[idx + 1] === '?') {
-      const declEndAt = declEnd(html, idx, state);
-      // No ">" anywhere after this point: nothing later can close either.
-      if (declEndAt === -1) return;
+      let declEndAt;
+      if (foreignDepth > 0 && html.startsWith('<![CDATA[', idx)) {
+        const close = html.indexOf(']]>', idx + 9);
+        declEndAt = close === -1 ? n : close + 3;
+      } else {
+        const gt = html.indexOf('>', idx + 2);
+        declEndAt = gt === -1 ? n : gt + 1;
+      }
       yield { kind: 'decl', start: idx, end: declEndAt };
       i = declEndAt;
       continue;
@@ -388,6 +368,10 @@ function* scanMarkup(html) {
       yield { kind: 'raw', name, start: idx, bodyStart: end, bodyEnd: m.index, end: rawEnd, closed: true };
       i = rawEnd;
       continue;
+    }
+    if (name === 'svg' || name === 'math') {
+      if (close) foreignDepth = Math.max(0, foreignDepth - 1);
+      else if (html[end - 2] !== '/') foreignDepth++;
     }
     yield { kind: 'tag', start: idx, end, name, close };
     i = end;
