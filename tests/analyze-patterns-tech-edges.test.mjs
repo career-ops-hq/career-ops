@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { extractTechMentions, extractBlockerType } from '../analyze-patterns.mjs';
+
+const blocker = (description) => extractBlockerType({ description, severity: 'hard stop' });
+
+test('hyphenated Go requirements are kept, Go-to-market is not', () => {
+  assert.deepEqual(extractTechMentions('Requires Go-based microservices experience'), ['Go']);
+  assert.deepEqual(extractTechMentions('Owns the Go-to-market plan'), []);
+  assert.equal(blocker('Requires Go-based microservices experience'), 'stack-mismatch');
+});
+
+test('Go followed by a purpose clause counts only in a language-use context', () => {
+  assert.deepEqual(extractTechMentions('Experience using Go to build backend services'), ['Go']);
+  assert.equal(extractTechMentions('Experience in Go to ship services').length, 1);
+  assert.deepEqual(extractTechMentions('Go to production ownership expectations'), []);
+  assert.deepEqual(extractTechMentions('Strong Go and Python'), ['Go', 'Python']);
+});
+
+test('ordinary rest / swift prose is not a stack blocker', () => {
+  assert.equal(blocker('Must spend the rest of the week on-site'), 'onsite-requirement');
+  assert.equal(blocker('Requires swift turnaround on-site'), 'onsite-requirement');
+  assert.equal(blocker('Swift turnaround on-site'), 'onsite-requirement');
+});
+
+test('explicit REST and Swift requirements still read as a stack', () => {
+  assert.equal(blocker('REST API experience'), 'stack-mismatch');
+  assert.equal(blocker('Swift programming experience'), 'stack-mismatch');
+  assert.deepEqual(extractTechMentions('Design REST services'), ['REST']);
+});
