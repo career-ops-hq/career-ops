@@ -44,3 +44,10 @@ test('the period next to the amounts wins over a payment schedule', () => {
   const hourly = parseCompText('$30-$35 per hour, paid monthly');
   assert.deepEqual([hourly.min, hourly.max, hourly.period], [30, 35, 'hour']);
 });
+
+test('bands stated in different pay units are not combined', () => {
+  assert.equal(parseCompText('$120,000-$140,000 per year; $30-$35 per hour for training'), null);
+  assert.equal(parseCompText('$5,000-$6,000 per month; $60,000-$72,000 per year'), null);
+  const shared = parseCompText('$120,000-$140,000 per year (NY); $110,000-$130,000 (CA)');
+  assert.deepEqual([shared.min, shared.max, shared.bands], [110000, 140000, 2]);
+});
