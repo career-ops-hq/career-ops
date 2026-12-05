@@ -16,7 +16,8 @@ export function pipelineQuery(params, search) {
     const raw = source instanceof URLSearchParams ? source.get(key) : source[key];
     // Match useSearchParams().get(): a repeated query key uses its first value.
     const value = Array.isArray(raw) ? raw[0] : raw;
-    if (typeof value === "string" && value !== "") query.set(key, value);
+    // An explicit empty sort picks the score order; dropping it would reopen the Posted default.
+    if (typeof value === "string" && (value !== "" || key === "sort")) query.set(key, value);
   }
   if (search !== undefined) {
     if (search) query.set("q", search);
