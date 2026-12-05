@@ -66,7 +66,7 @@ import {
 } from './tracker-parse.mjs';
 import {
   canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, loadCanonicalStates,
-  companiesMatchIgnoringCorporateForm,
+  companiesMatchIgnoringCorporateForm, pathIsInsideCanonical, resolveWorkspaceRoot,
 } from './tracker-utils.mjs';
 import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -373,9 +373,12 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
 function reportFileFor(reportCell, mdPath) {
   const target = firstLinkTarget(reportCell);
   if (!target || !/\.md$/i.test(target)) return null;
+  // The report cell is user-editable: only a file inside the workspace is read,
+  // symlinks resolved.
+  const roots = [resolveWorkspaceRoot(mdPath), getCareerOpsRoot()];
   for (const base of [dirname(mdPath), getCareerOpsRoot()]) {
     const p = resolve(base, target);
-    if (existsSync(p)) return p;
+    if (existsSync(p)) return roots.some((root) => pathIsInsideCanonical(p, root)) ? p : null;
   }
   return null;
 }

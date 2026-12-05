@@ -297,7 +297,7 @@ try {
   check(cols2.length === cols1.length, `reopening does not duplicate or fail (${cols2.length} columns)`);
   db2.close();
 
-  const pay = payForReport(`[005](${hourlyReport})`, { profile: { currency: 'USD', fxRates: {} } });
+  const pay = payForReport('[005](../reports/005-hourly-2026-09-01.md)', { profile: { currency: 'USD', fxRates: {} }, mdPath: join(work, 'data', 'applications.md') });
   const sal = Object.fromEntries(SALARY_COLUMNS.map((k, i) => [k, pay[COMP_FIELDS.length + i]]));
   check(sal.salary_min === 59 * 2080 && sal.salary_max === 89 * 2080 && sal.salary_currency === 'USD' && !('salary_confidence' in sal) && sal.comp_cited === '$59 - $89 per hour' && sal.salary_flags.includes('hourly') && sal.period_original === 'hour' && sal.pay_source === 'posted range in the JD',
     `payForReport adds the annual salary and the pay record (${JSON.stringify(sal)})`);
