@@ -193,7 +193,8 @@ func TestViewerBlockquoteRendersInlineLinksAndFormatting(t *testing.T) {
 }
 
 // fileURLFor is the file:// URL the viewer should emit for relPath under root,
-// with the leading slash a Windows drive path needs (C:/x becomes /C:/x).
+// with the leading slash a Windows drive path needs (C:/x becomes /C:/x) and
+// spaces and non-ASCII bytes percent-encoded the way OSC 8 URIs require.
 func fileURLFor(t *testing.T, root, relPath string) string {
 	t.Helper()
 	abs, err := filepath.Abs(filepath.Join(root, filepath.FromSlash(relPath)))
@@ -204,7 +205,11 @@ func fileURLFor(t *testing.T, root, relPath string) string {
 	if !strings.HasPrefix(forward, "/") {
 		forward = "/" + forward
 	}
-	return "file://" + forward
+	uri, ok := osc8URI("file://" + forward)
+	if !ok {
+		t.Fatalf("osc8URI rejected %q", forward)
+	}
+	return uri
 }
 
 func TestViewerLinksCoverLetterAndMarkdownPDFPaths(t *testing.T) {
@@ -305,5 +310,24 @@ func TestIsLinkableLocalPDF(t *testing.T) {
 		if isLinkableLocalPDF(p) {
 			t.Errorf("%q must stay plain text", p)
 		}
+	}
+}
+
+func TestViewerLocalPDFLinkEncodesSpacesAndNonASCII(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "My Drive é")
+	m := ViewerModel{
+		careerOpsPath: root,
+		lines:         []string{"> PDF generated: output/acme-cover.pdf"},
+		width:         120,
+		height:        20,
+		theme:         theme.NewTheme("catppuccin-mocha"),
+	}
+	joined := strings.Join(m.renderAll(), "\n")
+	want := "\x1b]8;;" + fileURLFor(t, root, "output/acme-cover.pdf") + "\x07"
+	if !strings.Contains(joined, want) {
+		t.Fatalf("expected encoded link %q in %q", want, joined)
+	}
+	if !strings.Contains(want, "My%20Drive%20%C3%A9/output/acme-cover.pdf") {
+		t.Fatalf("link is not percent-encoded: %q", want)
 	}
 }
