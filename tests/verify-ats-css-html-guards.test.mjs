@@ -102,3 +102,13 @@ test('a literal "<" in heading text is text, not a tag that swallows the closing
   assert.equal(auditAts(html).issues.some((i) => i.id === 'section-headings'), false);
   assert.ok(extractHeadings('<div class="section-title">Experience (< 10 years)</div>').some((h) => h.startsWith('experience')));
 });
+
+test('style-like text inside a quoted attribute does not make the strip eat real inline styles', () => {
+  const body = '<a title="<style>">x</a><span style="color:#fff">hidden</span><a title="</style>">y</a>';
+  assert.equal(auditAts(baseHtml('body{font-family:Arial;}', body)).issues.some((i) => i.id === 'hidden-text'), true);
+});
+
+test('a "<style>" inside an attribute is not a stylesheet: its text is not read as CSS', () => {
+  const body = '<a title="<style>.cv{column-count:2}</style>">x</a>';
+  assert.equal(auditAts(baseHtml('body{font-family:Arial;}', body)).issues.some((i) => i.id === 'multi-column'), false);
+});
