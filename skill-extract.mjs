@@ -234,6 +234,21 @@ export const SKILL_PATTERN = new RegExp(
 // language (punctuation like "Go," "Go/Rust" "(Go)" still counts).
 const GO_SKILL_PATTERN = /(?<!\w)Go(?![\w-])/;
 
+// At the start of a sentence or a list item, grammar capitalizes the verb too.
+// There "Go" followed by a word the verb takes reads as the verb: "Go above
+// and beyond", "Go beyond the brief", "Go the extra mile", "Go to market",
+// "Go live with the new system", and "Go To Market Lead" in title case.
+// extractSkills() removes those openers before GO_SKILL_PATTERN runs, like
+// EXCEL_VERB_OPENER below. Any other next word ("Go or Rust", "Go, Python",
+// "Go is a plus"), or a place inside a sentence ("Python or Go to build
+// services"), still counts. A list item such as "- Go to build our CLIs" is
+// lost with them, the cheaper mistake by the reasoning at EXCEL_SKILL_PATTERN.
+// In a sample of 1,479 English job postings, the two capitalized mentions
+// that open a sentence or a list item are both the verb ("Go above and
+// beyond" and "Go to" a website); the other 13 name the language after other
+// words.
+const GO_VERB_OPENER = /(?:^|[.!?])\s*(?:[-*+•·]\s*)?Go\s+(?:[Aa]bove|[Bb]eyond|[Tt]he|[Tt]o|[Ll]ive)\b/gm;
+
 // 'Excel' is an everyday verb too ("excel in a fast-paced environment"), so it
 // gets the same treatment: a CASE-SENSITIVE pass of its own, and no 'excel' key
 // in CANONICAL (the 'safe' note there says why). As with 'Go', a CV has to write
@@ -478,7 +493,7 @@ export function extractSkills(text) {
   for (const m of text.matchAll(SKILL_PATTERN)) {
     found.add(canonicalize(m[0]));
   }
-  if (GO_SKILL_PATTERN.test(text)) found.add('Go');
+  if (GO_SKILL_PATTERN.test(text.replace(GO_VERB_OPENER, ' '))) found.add('Go');
   if (SAFE_CERT_PATTERN.test(text)) found.add('SAFe');
   if (EXCEL_SKILL_PATTERN.test(text.replace(EXCEL_VERB_OPENER, ' '))) found.add('Excel');
   if (mentionsFineTuning(text)) found.add('Fine-tuning');

@@ -35,6 +35,22 @@ try {
     fail(`extractSkills Go handling => list=${s1d.has('Go')} prose=${s1e.has('Go')} hyphen=${s1f.has('Go')} punct=${s1g.has('Go')}`);
   }
 
+  // A sentence or list item that opens with the verb capitalizes it too ("Go
+  // above and beyond", "Go to market"). Followed by any other word, or inside
+  // a sentence, the capitalized name is still the language.
+  const goNamed = ['Go or Rust in production', '- Go, Python and SQL', 'Go is a plus.', '- Go tooling and modules',
+    'Python or Go to build backend services', 'Go above and beyond. Go or Rust in production'];
+  const goVerbs = ['Go above and beyond for our customers', '- Go beyond the brief when it matters', '* Go the extra mile for a colleague',
+    'Be a champion for our customers. Go above and beyond.', '- Go to market strategy for new regions', '- Go live with the new system',
+    'Go To Market Lead', '## What we value\n- Go above and beyond for our customers'];
+  const goMissed = goNamed.filter(text => !extractSkills(text).has('Go'));
+  const goLeaks = goVerbs.filter(text => extractSkills(text).has('Go'));
+  if (goMissed.length === 0 && goLeaks.length === 0) {
+    pass('extractSkills Go pass: a sentence or list item that opens "Go above", "Go beyond", "Go the", "Go to" or "Go live" is the verb; the language still counts after it and inside a sentence');
+  } else {
+    fail(`Go verb openers => missed=${goMissed.join(' | ')} leaked=${goLeaks.join(' | ')}`);
+  }
+
   // lowercase mentions of mixed-case skills resolve to canonical casing
   const s1c = extractSkills('familiar with graphql, pytorch and postgresql');
   if (['GraphQL', 'PyTorch', 'PostgreSQL'].every(x => s1c.has(x))) pass('extractSkills lowercase mentions resolve to canonical casing');
