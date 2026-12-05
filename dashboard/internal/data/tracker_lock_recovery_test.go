@@ -123,3 +123,109 @@ func TestTrackerLockRecoveryVerdictTreatsUnreadableStampAsLive(t *testing.T) {
 		t.Fatalf("unreadable owner.json verdict = %v, want recoverLive", verdict)
 	}
 }
+
+func withConfirmHooks(t *testing.T, stat func(string) (os.FileInfo, error), read func(string) (trackerLockOwner, error)) {
+	t.Helper()
+	origStat, origRead := confirmStat, confirmReadOwner
+	if stat != nil {
+		confirmStat = stat
+	}
+	if read != nil {
+		confirmReadOwner = read
+	}
+	t.Cleanup(func() { confirmStat, confirmReadOwner = origStat, origRead })
+}
+
+func newLockTestPaths(t *testing.T) (string, string) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("CAREER_OPS_TRACKER_LOCK", "")
+	tracker := filepath.Join(root, "applications.md")
+	if err := os.WriteFile(tracker, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lockDir, err := trackerLockDirFor(tracker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(lockDir); _ = os.RemoveAll(lockDir + ".recover") })
+	return tracker, lockDir
+}
+
+func TestAcquireTrackerLockRetriesTransientConfirmationInPlace(t *testing.T) {
+	tracker, lockDir := newLockTestPaths(t)
+	failures := 0
+	withConfirmHooks(t, func(p string) (os.FileInfo, error) {
+		if failures < 2 {
+			failures++
+			return nil, fs.ErrPermission // transient, not "not exist"
+		}
+		return os.Stat(p)
+	}, nil)
+
+	lock, err := acquireTrackerLock(tracker, trackerLockOptions{timeout: 2 * time.Second, retry: 5 * time.Millisecond, stale: time.Minute})
+	if err != nil {
+		t.Fatalf("transient confirmation failure should be retried in place, got %v", err)
+	}
+	if failures != 2 {
+		t.Fatalf("expected 2 transient failures consumed, got %d", failures)
+	}
+	if err := lock.release(); err != nil {
+		t.Fatal(err)
+	}
+	if _, statErr := os.Stat(lockDir); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Fatalf("lock dir should be gone after release, stat err = %v", statErr)
+	}
+}
+
+func TestAcquireTrackerLockAbandonedStampDoesNotBlockLaterAcquirers(t *testing.T) {
+	tracker, _ := newLockTestPaths(t)
+	withConfirmHooks(t, nil, func(string) (trackerLockOwner, error) {
+		return trackerLockOwner{}, errors.New("transient read failure")
+	})
+	if _, err := acquireTrackerLock(tracker, trackerLockOptions{timeout: 60 * time.Millisecond, retry: 5 * time.Millisecond, stale: time.Minute}); err == nil {
+		t.Fatal("persistent confirmation failure should return an error")
+	}
+
+	// Our own live PID is in the abandoned stamp; a later acquirer must still get through.
+	confirmStat, confirmReadOwner = os.Stat, readTrackerLockOwner
+	lock, err := acquireTrackerLock(tracker, trackerLockOptions{timeout: 2 * time.Second, retry: 5 * time.Millisecond, stale: time.Minute})
+	if err != nil {
+		t.Fatalf("abandoned stamp blocked the next acquirer: %v", err)
+	}
+	_ = lock.release()
+}
+
+func TestAcquireTrackerLockNeverDeletesReplacementAfterFailedConfirmation(t *testing.T) {
+	tracker, lockDir := newLockTestPaths(t)
+	replaced := false
+	withConfirmHooks(t, nil, func(dir string) (trackerLockOwner, error) {
+		if !replaced {
+			replaced = true
+			// Another holder reclaims our directory and finishes acquiring a new one
+			// before our read: we see ENOENT for the stamp.
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			bump, err := os.MkdirTemp(filepath.Dir(dir), "bump-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(bump) })
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeTrackerLockOwnerForTest(t, dir, trackerLockOwner{PID: os.Getpid(), Token: "live-replacement"})
+		}
+		return trackerLockOwner{}, fs.ErrNotExist
+	})
+
+	_, err := acquireTrackerLock(tracker, trackerLockOptions{timeout: 150 * time.Millisecond, retry: 5 * time.Millisecond, stale: time.Minute})
+	if err == nil {
+		t.Fatal("a live replacement holder must keep the lock; acquisition should time out")
+	}
+	owner, readErr := readTrackerLockOwner(lockDir)
+	if readErr != nil || owner.Token != "live-replacement" {
+		t.Fatalf("replacement holder's lock was deleted or altered: owner=%+v err=%v", owner, readErr)
+	}
+}

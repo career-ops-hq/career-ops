@@ -41,6 +41,28 @@ type trackerLock struct {
 	released      bool
 }
 
+// Seams for tests: the confirmation step reads the lock directory through these.
+var (
+	confirmStat      = os.Stat
+	confirmReadOwner = readTrackerLockOwner
+	abandonedTokens  sync.Map // tokens of stamps this process gave up on: recoverable, never deleted by pathname
+)
+
+// markTrackerLockAbandoned records that this process stopped waiting on a stamp it
+// wrote. Its PID is alive, so without this the stamp would read as a live holder
+// and block every later acquirer in this process until it exits. Recovery, not
+// deletion by pathname, is what clears it: a pathname delete after a failed
+// confirmation can hit a replacement directory.
+func markTrackerLockAbandoned(token string) { abandonedTokens.Store(token, struct{}{}) }
+
+func trackerLockTokenAbandoned(token string) bool {
+	if token == "" {
+		return false
+	}
+	_, ok := abandonedTokens.Load(token)
+	return ok
+}
+
 type processStatus uint8
 
 const (
@@ -195,6 +217,9 @@ func trackerLockRecoveryVerdict(lockDir string, stale time.Duration) (recoverVer
 	if !inspected {
 		return recoverLive, nil
 	}
+	if trackerLockTokenAbandoned(owner.Token) {
+		return recoverStale, judged
+	}
 	if owner.PID > 0 {
 		switch getProcessStatus(owner.PID) {
 		case processDead:
@@ -313,17 +338,49 @@ func acquireTrackerLock(trackerPath string, options trackerLockOptions) (*tracke
 				return nil, writeErr
 			}
 
-			confirmInfo, confirmStatErr := os.Stat(lockDir)
-			confirmedOwner, confirmReadErr := readTrackerLockOwner(lockDir)
-			if confirmStatErr != nil || !os.SameFile(createdInfo, confirmInfo) || confirmReadErr != nil || confirmedOwner.Token != token {
-				if confirmStatErr == nil && os.SameFile(createdInfo, confirmInfo) && confirmReadErr != nil {
-					_ = os.RemoveAll(lockDir)
+			// Confirm the stamp in place. A transient stat or read error is retried
+			// here: restarting acquisition would leave this process's own live stamp
+			// behind to block every later attempt. A directory that is gone, replaced
+			// or stamped by someone else is a lost race, and nothing of ours is left
+			// to clean up. Nothing here deletes lockDir by pathname.
+			var confirmInfo fs.FileInfo
+			lost := false
+			var confirmErr error
+			for {
+				info, statErr := confirmStat(lockDir)
+				if statErr == nil {
+					if !os.SameFile(createdInfo, info) {
+						lost, lastContentionErr = true, errors.New("tracker lock directory was replaced")
+						break
+					}
+					confirmed, readErr := confirmReadOwner(lockDir)
+					if readErr == nil {
+						if confirmed.Token == token {
+							confirmInfo = info
+						} else {
+							lost, lastContentionErr = true, errors.New("tracker lock stamp belongs to another holder")
+						}
+						break
+					}
+					if errors.Is(readErr, fs.ErrNotExist) {
+						lost, lastContentionErr = true, readErr
+						break
+					}
+					confirmErr = readErr
+				} else if errors.Is(statErr, fs.ErrNotExist) {
+					lost, lastContentionErr = true, statErr
+					break
+				} else {
+					confirmErr = statErr
 				}
-				if confirmStatErr != nil {
-					lastContentionErr = confirmStatErr
-				} else if confirmReadErr != nil {
-					lastContentionErr = confirmReadErr
+				wait := jitteredRetry(options.retry, time.Until(deadline))
+				if wait <= 0 {
+					markTrackerLockAbandoned(token)
+					return nil, fmt.Errorf("confirm tracker lock at %s: %w", lockDir, confirmErr)
 				}
+				time.Sleep(wait)
+			}
+			if lost {
 				if wait := jitteredRetry(options.retry, time.Until(deadline)); wait > 0 {
 					time.Sleep(wait)
 				}
