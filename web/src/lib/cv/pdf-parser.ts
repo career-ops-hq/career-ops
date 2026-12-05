@@ -130,10 +130,18 @@ export function parseCvTextToMarkdown(rawText: string): ParsedCV {
     /(?:https?:\/\/)?(?<!@)\b([a-zA-Z0-9-]+\.(?:dev|io|me|ai|tech))\b|(?:https?:\/\/)([a-zA-Z0-9-]+\.[a-zA-Z]{2,})/i,
   );
 
-  const headerLinesPool = lines.slice(0, 12);
-  const headerBlock = headerLinesPool.join("\n");
+  const headerContactLines: string[] = [];
+  for (const l of lines.slice(0, 12)) {
+    const bare = l.replace(/^#+\s*/, "").trim();
+    if (isKnownSectionHeading(l) || (/^#\s+/.test(l) && isKnownSectionHeading(bare))) break;
+    if (/^(?:[-*•]\s+|(?:\*\*|__)?(?:skills|tech\s*stack|core\s*stack|languages|technologies|stack)(?:\*\*|__)?\s*:)/i.test(l)) {
+      continue;
+    }
+    headerContactLines.push(l);
+  }
+  const headerBlock = headerContactLines.join("\n");
   const locMatch = headerBlock.match(
-    /\b([A-Za-z][A-Za-z.'-]*(?: [A-Za-z.'-]+){0,3},\s*(?:[A-Z]{2}|United States|UK|Canada|Germany|France|Spain|Remote))\b/,
+    /\b([A-Z][A-Za-z.'-]{0,23}(?: [A-Z][A-Za-z.'-]{0,23}){0,3},[ \t]{1,4}(?:[A-Z]{2}|[A-Z][A-Za-z.'-]{1,23}(?: [A-Za-z.'-]{1,23}){0,2}))(?![ \t]*,|\w)/,
   );
   const location = locMatch ? locMatch[1].trim() : undefined;
 
@@ -142,7 +150,8 @@ export function parseCvTextToMarkdown(rawText: string): ParsedCV {
   const preHeadingLines: string[] = [];
   for (const l of lines.slice(0, 5)) {
     const isH1 = /^#\s+/.test(l);
-    if (!isH1 && isKnownSectionHeading(l)) break;
+    const bare = l.replace(/^#+\s*/, "").trim();
+    if (isKnownSectionHeading(isH1 ? bare : l)) break;
     preHeadingLines.push(l);
   }
   const firstNonContact = preHeadingLines.find((l) => {
@@ -238,7 +247,8 @@ export function parseCvTextToMarkdown(rawText: string): ParsedCV {
     }
   }
   for (const line of lines) {
-    if (/^(?:skills|tech\s*stack|core\s*stack|languages|technologies|stack)\s*:/i.test(line) && matchSkill(line, "Go")) {
+    const normalizedLabelLine = line.replace(/^[-*•]\s+/, "").replace(/[*_`]+/g, "").trim();
+    if (/^(?:skills|tech\s*stack|core\s*stack|languages|technologies|stack)\s*:/i.test(normalizedLabelLine) && matchSkill(line, "Go")) {
       addFoundSkill("Go");
     }
   }

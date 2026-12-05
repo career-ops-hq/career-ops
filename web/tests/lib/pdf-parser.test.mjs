@@ -92,11 +92,18 @@ Experienced engineer.
   assert.ok(parsed.markdown.includes("AWS Certified Machine Learning - Specialty"));
 });
 
-test("parseCvTextToMarkdown extracts uppercase names, ignores role-only names, and bounds location scanning", () => {
+test("parseCvTextToMarkdown extracts uppercase names, ignores role/heading names, and bounds location scanning", () => {
   const upper = parseCvTextToMarkdown("JANE DOE\njane@doe.dev\nMadrid, Spain\n\nEXPERIENCE\n- Built APIs");
   assert.equal(upper.candidate.fullName, "JANE DOE");
   assert.equal(upper.candidate.location, "Madrid, Spain");
   assert.doesNotMatch(upper.markdown, /## Jane Doe/);
+
+  const dublin = parseCvTextToMarkdown("Jane Doe\njane@doe.dev | Dublin, Ireland");
+  assert.equal(dublin.candidate.location, "Dublin, Ireland");
+
+  const headingFirst = parseCvTextToMarkdown("# Summary\nExperienced distributed systems engineer.");
+  assert.equal(headingFirst.candidate.fullName, undefined);
+  assert.ok(headingFirst.markdown.startsWith("# CV\n"));
 
   const roleOnly = parseCvTextToMarkdown("Software Engineer\njane@doe.dev");
   assert.equal(roleOnly.candidate.fullName, undefined);
@@ -121,4 +128,9 @@ test("parseCvTextToMarkdown matches C++ and literal Node.js cleanly while avoidi
   assert.ok(explicit.skills.includes("Go"));
   assert.ok(explicit.skills.includes("Python"));
   assert.ok(explicit.skills.includes("Node.js"));
+
+  const emphasized = parseCvTextToMarkdown("Jane Doe\n**Skills:** Go, Python");
+  assert.ok(emphasized.skills.includes("Go"));
+  assert.ok(emphasized.skills.includes("Python"));
+  assert.equal(emphasized.candidate.location, undefined);
 });
