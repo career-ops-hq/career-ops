@@ -28,3 +28,19 @@ test('explicit REST and Swift requirements still read as a stack', () => {
   assert.equal(blocker('Swift programming experience'), 'stack-mismatch');
   assert.deepEqual(extractTechMentions('Design REST services'), ['REST']);
 });
+
+test('the "go to market" idiom is prose even after a language-use word', () => {
+  assert.deepEqual(extractTechMentions('Experience in Go to market strategy'), []);
+  assert.deepEqual(extractTechMentions('Proficient in Go To Market planning'), []);
+  assert.deepEqual(extractTechMentions('Owns the Go-To-Market plan'), []);
+  assert.deepEqual(extractTechMentions('Go To Market lead'), []);
+  assert.deepEqual(extractTechMentions('Experience using Go to build backend services'), ['Go']);
+});
+
+test('lowercase rest and swift count when the next word names the technology', () => {
+  assert.deepEqual(extractTechMentions('rest API experience'), ['REST']);
+  assert.deepEqual(extractTechMentions('swift programming experience'), ['Swift']);
+  assert.equal(blocker('rest API experience'), 'stack-mismatch');
+  assert.deepEqual(extractTechMentions('Must spend the rest of the week on-site'), []);
+  assert.deepEqual(extractTechMentions('swift turnaround on-site'), []);
+});
