@@ -1321,6 +1321,16 @@ try {
   if (flaggedRequests === 0) pass('workday.enrichLocation() spends no extra request on an already-unresolved posting');
   else fail(`enrichLocation re-fetched an unresolved posting: ${flaggedRequests}`);
 
+  // enrichLocation — a health probe (ctx.maxPages) spends no detail request.
+  const enrichProbeJob = { title: 'Z', url: 'https://acme.wd12.myworkdayjobs.com/acme-jobs/job/Multi/Z_JR2', location: '4 Locations' };
+  let enrichProbeRequests = 0;
+  await workday.enrichLocation(enrichProbeJob, mkWorkdayCtx(async () => { enrichProbeRequests++; return {}; }, { maxPages: 1 }));
+  if (enrichProbeRequests === 0 && enrichProbeJob.location === '4 Locations' && enrichProbeJob.locationUnresolved === undefined) {
+    pass('workday.enrichLocation() makes no detail request during a health probe');
+  } else {
+    fail(`enrichLocation during a probe: requests=${enrichProbeRequests}, location=${JSON.stringify(enrichProbeJob.location)}, flag=${enrichProbeJob.locationUnresolved}`);
+  }
+
   // enrichLocation — a job.url that doesn't match the Workday CXS shape (e.g.
   // a malformed or non-Workday URL) must no-op rather than throw.
   const badUrlJob = { title: 'Y', url: 'not-a-url', location: '2 Locations' };

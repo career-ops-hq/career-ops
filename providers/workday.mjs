@@ -1697,6 +1697,9 @@ export default {
    * icims.mjs's enrichDate.
    */
   async enrichLocation(job, ctx) {
+    // A health probe (ctx.maxPages) only asks whether the board answers; it
+    // spends no detail request, as the bulk resolver in fetch() does not.
+    if (Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0) return;
     if (!isUnresolvedMultiLocation(job.location)) return;
     // The bulk resolver already tried this posting inside the request budget;
     // a second GET would add volume for the same answer.
