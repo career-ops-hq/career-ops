@@ -965,11 +965,12 @@ export function isLocationCountPlaceholder(location) {
   return /^\s*\d+\s+locations?\s*$/i.test(String(location || ''));
 }
 
-// A count ("6 Locations") or "Multiple Locations" label names no place. A
-// posting still carrying one after the detail attempt has an undecided
-// location, not a rejected one.
+// A count ("6 Locations") or "Multiple Locations" label names no place, with
+// or without the " · Remote" marker. A posting still carrying one after the
+// detail attempt has an undecided location, not a rejected one.
 export function isUnresolvedMultiLocation(location) {
-  return isLocationCountPlaceholder(location) || /^\s*multiple\s+locations?\s*$/i.test(String(location || ''));
+  const bare = String(location || '').replace(REMOTE_SUFFIX_RE, '');
+  return isLocationCountPlaceholder(bare) || /^\s*multiple\s+locations?\s*$/i.test(bare);
 }
 
 // The CXS detail endpoint lives at the same /wday/cxs/{tenant}/{site} base as
