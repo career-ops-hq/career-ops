@@ -203,3 +203,42 @@ test('many unclosed CDATA starts followed by one far ">" stay linear', () => {
   const ms = Date.now() - start;
   assert.ok(ms < 3000, `took ${ms}ms`);
 });
+
+test('tags are read as the HTML tokenizer reads them', () => {
+  const v = extractVisibleText;
+  // A "/" inside an unquoted value is part of the value: <svg> is not self-closing,
+  // so the CDATA after it is a section that runs to "]]>".
+  assert.equal(v('<p>A</p><svg x=a/><![CDATA[ q > r ]]></svg><p>B</p>'), 'A B');
+  // A real "/>" does self-close, so the CDATA is a bogus comment ending at the first ">".
+  assert.equal(v('<p>A</p><svg x="a"/><![CDATA[ q > r ]]><p>B</p>'), 'A r ]]> B');
+  // A quote opens a value only straight after "=".
+  assert.equal(v("<a b'c>X</a>"), 'X');
+  assert.equal(v('<a x=y"z>X</a>'), 'X');
+  assert.equal(v('<a x = "a>b">X</a>'), 'X');
+  // A tag the input ends inside is dropped with the rest of the input.
+  assert.equal(v('<p>A</p><a href="x'), 'A');
+  // "</>" is ignored and "</ x>" is a bogus comment.
+  assert.equal(v('<p>A</p></><p>B</p>'), 'A B');
+  assert.equal(v('A</ b>B'), 'A B');
+});
+
+test('script and text-mode elements follow the tokenizer', () => {
+  const v = extractVisibleText;
+  assert.equal(v('<script><!-- <script> </script> --></script><p>X</p>'), 'X');
+  assert.equal(v('<script>var a = "</scripty>";</script><p>X</p>'), 'X');
+  assert.equal(v('<script>a</script >b'), 'b');
+  assert.equal(v('<title>t <b> u</title><p>X</p>').includes('<b>'), true);
+  assert.equal(hasLayoutTables('<textarea><table></textarea>'), false);
+  assert.equal(hasLayoutTables(`<textarea>x</textarea>${TABLE}`), true);
+});
+
+test('tags and script escapes stay linear', () => {
+  for (const unit of ['<a x=', '<a x="', "<a x='", '<a /', '<script><!-- ', '<script><!-- <script> ', '<textarea>', '<title>']) {
+    const html = `<html><body><p>jane@example.com +1 415 555 0100</p>${unit.repeat(60000)}`;
+    const start = Date.now();
+    extractVisibleText(html);
+    auditAts(html);
+    const ms = Date.now() - start;
+    assert.ok(ms < 3000, `${JSON.stringify(unit)} took ${ms}ms`);
+  }
+});
