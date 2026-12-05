@@ -137,3 +137,38 @@ test('redact mode applies longest-first matching and rehydrates response.json() 
   );
   assert.equal(previewOk.allowed, true);
 });
+
+test('redaction merges overlapping protected values so no suffix is left in the clear', async () => {
+  const guard = new PrivacyGuard({
+    values: [FAKE.name, 'Candidate is Jordan'],
+    autoDetect: { email: false, phone: false },
+  });
+  let forwarded = null;
+  const wrapped = wrapFetch(async (_url, init) => {
+    forwarded = init?.body;
+    return { ok: true, text: async () => '{}', json: async () => ({}) };
+  }, { guard, redact: true });
+  await wrapped('https://api.openai.com/v1/responses', {
+    method: 'POST',
+    body: JSON.stringify({ prompt: 'Candidate is Jordan A. Placeholder, thanks' }),
+  });
+  const sent = JSON.parse(forwarded).prompt;
+  assert.ok(!/placeholder/i.test(sent), `suffix leaked: ${sent}`);
+  assert.ok(!/Jordan/.test(sent), `prefix leaked: ${sent}`);
+  assert.ok(sent.endsWith(', thanks'), sent);
+});
+
+test('JSON redaction keeps unrelated number lexemes, whitespace and key order byte for byte', async () => {
+  const guard = new PrivacyGuard({ values: ['Jordan Placeholder'], autoDetect: { email: false, phone: false } });
+  let forwarded = null;
+  const wrapped = wrapFetch(async (_url, init) => {
+    forwarded = init?.body;
+    return { ok: true, text: async () => '{}', json: async () => ({}) };
+  }, { guard, redact: true });
+  const body = '{ "seed": 9007199254740993, "big": 1e400, "n": 1.50, "prompt": "Jordan Placeholder says \\"hi\\"" ,"z":[ 12345678901234567890, "ok" ] }';
+  await wrapped('https://api.openai.com/v1/responses', { method: 'POST', body });
+  assert.equal(
+    forwarded,
+    '{ "seed": 9007199254740993, "big": 1e400, "n": 1.50, "prompt": "{{PRIVACY_REDACTED_1}} says \\"hi\\"" ,"z":[ 12345678901234567890, "ok" ] }',
+  );
+});
