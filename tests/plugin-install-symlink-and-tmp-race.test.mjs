@@ -11,7 +11,8 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { parseRepoArg, scaffoldNew, validateInstall } from '../plugin-install.mjs';
+import { execFileSync } from 'node:child_process';
+import { parseRepoArg, scaffoldNew, unsafeGitEntries, validateInstall } from '../plugin-install.mjs';
 
 function makeValidPlugin(dir, id = 'demo') {
   mkdirSync(dir, { recursive: true });
@@ -133,6 +134,40 @@ test('scaffoldNew refuses pre-existing dangling symlinks at destination', (t) =>
     }
 
     assert.throws(() => scaffoldNew(dataRoot, 'demo'), /already exists/);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('unsafeGitEntries finds a tracked symlink that core.symlinks=false would check out as a text file', (t) => {
+  const repo = mkdtempSync(path.join(tmpdir(), 'co-git-sym-'));
+  try {
+    const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t.test', ...args], { stdio: 'pipe' });
+    git('init', '-q');
+    writeFileSync(path.join(repo, 'ok.txt'), 'fine\n');
+    try { symlinkSync('/etc/passwd', path.join(repo, 'leak.json')); } catch (err) {
+      if (err?.code === 'EPERM') { t.skip('symlinks require elevated privileges on this Windows host'); return; }
+      throw err;
+    }
+    git('add', '-A');
+    git('commit', '-q', '-m', 'x');
+    const problems = unsafeGitEntries(repo, 'HEAD');
+    assert.equal(problems.length, 1, JSON.stringify(problems));
+    assert.match(problems[0], /leak\.json: symlink not allowed/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('a destination created concurrently is refused and left alone', () => {
+  const scratch = mkdtempSync(path.join(tmpdir(), 'co-race-'));
+  try {
+    const dataRoot = path.join(scratch, 'data');
+    const dest = path.join(dataRoot, 'plugins.local', 'demo');
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(path.join(dest, 'mine.txt'), 'other install\n');
+    assert.throws(() => scaffoldNew(dataRoot, 'demo'), /already exists/);
+    assert.equal(lstatSync(path.join(dest, 'mine.txt')).isFile(), true);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

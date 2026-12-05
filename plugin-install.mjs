@@ -67,6 +67,23 @@ function findUnsafeTreeEntries(dir) {
   return problems;
 }
 
+/**
+ * List symlink (mode 120000) and submodule (160000) entries of a git tree.
+ * With core.symlinks=false a checkout turns a tracked symlink into a plain text
+ * file, which passes every on-disk check, so the tree itself has to be read.
+ */
+export function unsafeGitEntries(dir, ref = 'HEAD') {
+  const out = execFileSync('git', ['-C', dir, 'ls-tree', '-r', '-z', ref], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
+  const problems = [];
+  for (const line of out.split('\0')) {
+    const m = /^(\d+) \w+ [0-9a-f]+\t([\s\S]*)$/.exec(line);
+    if (!m) continue;
+    if (m[1] === '120000') problems.push(`${m[2]}: symlink not allowed in installable plugin tree`);
+    else if (m[1] === '160000') problems.push(`${m[2]}: submodule not allowed in installable plugin tree`);
+  }
+  return problems;
+}
+
 /** Clone the EXACT pinned SHA into a fresh temp dir. Returns the temp dir path. */
 export function safeClone(url, sha) {
   if (!SHA_RE.test(sha || '')) throw new Error(`a 40-hex commit --sha is required (got ${JSON.stringify(sha)})`);
@@ -81,6 +98,8 @@ export function safeClone(url, sha) {
     git('-C', dir, 'remote', 'add', 'origin', '--', url);
     git('-C', dir, 'fetch', '--depth', '1', '--no-tags', '-q', 'origin', sha);
     git('-C', dir, 'checkout', '-q', 'FETCH_HEAD');
+    const unsafe = unsafeGitEntries(dir, 'FETCH_HEAD');
+    if (unsafe.length) throw new Error(`plugin rejected:\n  - ${unsafe.join('\n  - ')}`);
     rmSync(path.join(dir, '.git'), { recursive: true, force: true }); // drop VCS metadata (and any hooks)
     return dir;
   } catch (err) {
@@ -132,6 +151,13 @@ export function installFromRepo(dataRoot, { url, sha }) {
     throw new Error(`plugin rejected:\n  - ${result.problems.join('\n  - ')}`);
   }
   mkdirSync(path.join(dataRoot, 'plugins.local'), { recursive: true });
+  // Create the destination ourselves, non-recursively, so a concurrent install
+  // that got there first makes this one fail instead of being rolled back over.
+  try { mkdirSync(dest); } catch (err) {
+    rmSync(result.dir, { recursive: true, force: true });
+    if (err?.code === 'EEXIST') throw new Error(`plugins.local/${id} already exists — \`node plugins.mjs remove ${id}\` first`);
+    throw err;
+  }
   try {
     cpSync(result.dir, dest, { recursive: true, verbatimSymlinks: false });
     const tree = hashPluginTree(dest);
