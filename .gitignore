@@ -319,3 +319,6 @@ web/out/
 # Regenerate with `npm run harvest:buildlist`.
 buildlist-*.yml
 buildlist-*.yml.progress.json
+
+# Playwright browser download cache (machine-local; .links point at node_modules)
+/.playwright/

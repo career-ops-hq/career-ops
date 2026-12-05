@@ -1,0 +1,37 @@
+# Who can take which job: the ONE place these rules live. Read by scripts/eligibility.mjs
+# (morning scan and `node scripts/eligibility.mjs check <url>`) and by Hermes when it ranks
+# or judges postings. Change a rule here; never patch regexes or prompts instead.
+candidate: >-
+  EU (Belgian) citizen living in Ghent, Belgium (CET). About 5 years of experience as a
+  DevOps / platform / AI-infrastructure engineer. Employee or freelance/B2B are both fine.
+location: >-
+  Fully remote is fine only if a person living in Belgium can be hired for it: worldwide,
+  EU, EMEA or Europe. It fails when the role is limited to another country or region (US,
+  UK, Canada, LATAM, APAC, ...), requires residence or right to work outside the EU, or
+  requires US or Asian working hours. On-site or hybrid is fine only in the Ghent area
+  (Ghent, Antwerp, Bruges, Kortrijk, Leuven, Aalst, Mechelen, Lokeren, Ostend); Brussels is
+  a no-go, and any other city abroad fails, also inside the EU.
+seniority: >-
+  Mid or Senior individual contributor. Fails for intern, junior, graduate, Staff,
+  Principal, Lead, Head, Director or Manager roles, and for research or scientist roles.
+language: >-
+  Works in English and Dutch only. Fails when the job requires another language
+  (German, French, ...). "Nice to have" languages do not fail.
+right_to_work: >-
+  Fails when the job needs a security clearance, citizenship other than Belgian/EU, or
+  visa sponsorship the candidate would need (e.g. UK-only roles).
+# Cheap title prefilter (case-insensitive regexes), applied before any JD is read.
+title_exclude:
+  - '\bstaff\b'
+  - 'principal'
+  - '\blead\b'
+  - '\bhead of\b'
+  - 'director'
+  - 'manager'
+  - '\bintern'
+  - 'junior'
+  - 'graduate'
+  - 'research'
+  - 'scientist'
+  - 'm/w/d'
+  - 'werkstudent'
