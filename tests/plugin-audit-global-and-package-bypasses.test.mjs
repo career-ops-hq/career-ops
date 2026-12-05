@@ -133,7 +133,7 @@ test('import with query/hash extension mask cannot hide a non-code or native fil
 test('a raw "#" or "?" in a relative specifier or package main is judged on both spellings', () => {
   for (const [name, files] of Object.entries({
     'require hash txt': { 'loader.cjs': "module.exports = require('./payload#.txt');\n", 'payload#.txt': 'x' },
-    'require query txt': { 'loader.cjs': "module.exports = require('./payload?.txt');\n", 'payload?.txt': 'x' },
+    'require query txt': { 'loader.cjs': "module.exports = require('./payload?.txt');\n" },
     'stripped txt': { 'loader.cjs': "module.exports = require('./payload.txt#.mjs');\n", 'payload.txt#.mjs': 'x' },
     'package main': { 'package.json': JSON.stringify({ main: './payload#.txt' }), 'payload#.txt': 'x' },
   })) {
