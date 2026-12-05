@@ -234,6 +234,19 @@ export const SKILL_PATTERN = new RegExp(
 // language (punctuation like "Go," "Go/Rust" "(Go)" still counts).
 const GO_SKILL_PATTERN = /(?<!\w)Go(?![\w-])/;
 
+// Where grammar capitalizes the first word, so a capital letter there says
+// nothing about meaning: the start of a line, after a sentence end, and after
+// a list marker. A plain line start counts because a line break in posting
+// text mostly starts a new block. In the sample of 1,479 English job postings
+// used below, 40 of 40 lines drawn at random from those that follow a line
+// with no closing punctuation began a heading or a list line, 6 of them with
+// a verb ("Possess exceptional communication"). Two places only look like a
+// start. A line right after one that ends in "or" or "and" goes on with that
+// sentence ("Python or\nGo to build services"), and the period of a dotted
+// abbreviation ends no sentence ("e.g. Go to build services").
+// GO_VERB_OPENER and EXCEL_VERB_OPENER both begin with it.
+const SENTENCE_START = String.raw`(?:^(?<!\b(?:or|and)[ \t]*\r?\n?)|(?<!\.\w)[.!?])\s*(?:[-*+•·]\s*)?`;
+
 // At the start of a sentence or a list item, grammar capitalizes the verb too.
 // There "Go" followed by a word the verb takes reads as the verb: "Go above
 // and beyond", "Go beyond the brief", "Go the extra mile", "Go to market",
@@ -247,7 +260,7 @@ const GO_SKILL_PATTERN = /(?<!\w)Go(?![\w-])/;
 // that open a sentence or a list item are both the verb ("Go above and
 // beyond" and "Go to" a website); the other 13 name the language after other
 // words.
-const GO_VERB_OPENER = /(?:^|[.!?])\s*(?:[-*+•·]\s*)?Go\s+(?:[Aa]bove|[Bb]eyond|[Tt]he|[Tt]o|[Ll]ive)\b/gm;
+const GO_VERB_OPENER = new RegExp(String.raw`${SENTENCE_START}Go\s+(?:[Aa]bove|[Bb]eyond|[Tt]he|[Tt]o|[Ll]ive)\b`, 'gm');
 
 // 'Excel' is an everyday verb too ("excel in a fast-paced environment"), so it
 // gets the same treatment: a CASE-SENSITIVE pass of its own, and no 'excel' key
@@ -273,7 +286,7 @@ const EXCEL_SKILL_PATTERN = /(?<!\w)Excel(?!\w)/;
 // such as "- Excel at an advanced level" is lost with them, the cheaper
 // mistake by the reasoning above. No capitalized mention in the sample is
 // followed by "at" or "in", so this changes none of its postings.
-const EXCEL_VERB_OPENER = /(?:^|[.!?])\s*(?:[-*+•·]\s*)?Excel\s+(?:at|in)\b/gm;
+const EXCEL_VERB_OPENER = new RegExp(String.raw`${SENTENCE_START}Excel\s+(?:at|in)\b`, 'gm');
 
 // 'Fine-tuning' is not in the list either, and case can't separate it from
 // prose the way it does for 'Go': "fine-tuning LLMs" is the skill, while
