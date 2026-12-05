@@ -4,9 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback, type CliResolution } from "@/lib/clis";
 import { careerOpsRoot } from "@/lib/career-ops";
-import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { codeRootAddDir, resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { scopeFrom } from "@/lib/claude-invocation.mjs";
+import { addDirArgs, scopeFrom } from "@/lib/claude-invocation.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { cvUploadError, MAX_CV_SOURCE_CHARS } from "@/lib/cv/upload.mjs";
@@ -136,6 +136,8 @@ export async function POST(req: Request) {
   const substitution = cliSubstitutionNotice(resolved);
   const prompt = ingestPrompt(promptSource);
   const isClaude = cliId === "claude";
+  // cwd is the data root; a split-root install also grants the code root (#8433).
+  const addDir = codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), careerOpsRoot());
   const buildArgs = (p: string) => isClaude
     ? [
         "-p",
@@ -152,6 +154,7 @@ export async function POST(req: Request) {
         ADVISOR_SCOPE.allowed,
         "--disallowedTools",
         ADVISOR_SCOPE.disallowed,
+        ...addDirArgs(addDir),
       ]
     : spec.args(p);
 
