@@ -501,26 +501,50 @@ const HTML_SPECIAL = new Set([
   'plaintext', 'pre', 'script', 'search', 'section', 'select', 'source', 'style', 'summary', 'table', 'tbody',
   'td', 'template', 'textarea', 'tfoot', 'th', 'thead', 'title', 'tr', 'track', 'ul', 'wbr', 'xmp',
 ]);
+// SVG and MathML elements that are special too, and bound every scope search.
+const FOREIGN_SPECIAL = new Set([
+  'foreignobject', 'desc', 'title', 'mi', 'mo', 'mn', 'ms', 'mtext', 'annotation-xml',
+]);
+// HTML elements that bound a "has an element in scope" search.
+const HTML_SCOPE_BOUNDARY = new Set([
+  'applet', 'caption', 'html', 'table', 'td', 'th', 'marquee', 'object', 'template',
+]);
 const HTML_VOID = new Set([
   'area', 'base', 'basefont', 'bgsound', 'br', 'col', 'embed', 'frame', 'hr', 'img', 'input', 'keygen', 'link',
   'meta', 'param', 'source', 'track', 'wbr',
 ]);
+// Start tags the "in body" mode ignores: the element would not be inserted.
+const HTML_IGNORED_START = new Set(['html', 'head', 'body', 'frame', 'frameset']);
+// Start tags that close an open paragraph in button scope.
+const HTML_CLOSES_P = new Set([
+  'address', 'article', 'aside', 'blockquote', 'center', 'details', 'dialog', 'dir', 'div', 'dl', 'fieldset',
+  'figcaption', 'figure', 'footer', 'header', 'hgroup', 'main', 'menu', 'nav', 'ol', 'p', 'search', 'section',
+  'summary', 'ul', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'listing', 'form', 'li', 'dd', 'dt', 'hr', 'xmp',
+]);
+// End tags that close the nearest element of that name when it is in scope.
+const HTML_END_IN_SCOPE = new Set([
+  'address', 'article', 'aside', 'blockquote', 'button', 'center', 'details', 'dialog', 'dir', 'div', 'dl',
+  'fieldset', 'figcaption', 'figure', 'footer', 'header', 'hgroup', 'listing', 'main', 'menu', 'nav', 'ol',
+  'pre', 'search', 'section', 'summary', 'ul', 'dd', 'dt', 'applet', 'marquee', 'object', 'form',
+]);
+const HTML_HEADINGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'];
 
 /**
  * The open elements that matter to the tokenizer: SVG and MathML elements, and
- * the HTML elements inside their integration points. Entries are `{name, ns,
- * integration, barrier}` where `barrier` marks an element an HTML end tag cannot
- * pass (an HTML special element, or any foreign one). Names are indexed so an
- * end tag that matches nothing costs one lookup, and every push and pop is O(1),
- * so a run of unmatched or ignored end tags stays linear.
+ * the HTML elements inside their integration points, kept the way the HTML tree
+ * builder keeps its stack of open elements. Insertion modes other than "in body"
+ * are not modelled. Every lookup goes through an index of the stack, and each
+ * push and pop is O(1), so unmatched, blocked or repeated end tags stay linear.
  */
 class OpenForeign {
   constructor() {
     this.items = [];
-    this.byName = new Map(); // name -> indexes into items, innermost last
-    this.barriers = [];      // indexes of barrier entries
-    this.foreign = [];       // indexes of SVG/MathML entries
-    this.htmlEntries = [];   // indexes of HTML entries
+    this.byName = new Map();     // name -> indexes into items, any namespace, innermost last
+    this.htmlByName = new Map(); // the same for HTML elements only
+    this.specials = [];          // indexes of special elements (HTML and foreign)
+    this.bounds = [];            // indexes of scope boundaries
+    this.listStops = [];         // special elements other than address, div and p
+    this.htmlEntries = [];       // indexes of HTML entries
   }
 
   get size() { return this.items.length; }
@@ -534,24 +558,38 @@ class OpenForeign {
   get inForeignContent() { return this.size > 0 && this.top.ns !== 'html' && !this.top.integration; }
 
   push(name, ns, integration = false) {
-    const barrier = ns !== 'html' || HTML_SPECIAL.has(name);
+    const html = ns === 'html';
+    const special = html ? HTML_SPECIAL.has(name) : FOREIGN_SPECIAL.has(name);
+    const bound = html ? HTML_SCOPE_BOUNDARY.has(name) : FOREIGN_SPECIAL.has(name);
     const at = this.items.length;
-    this.items.push({ name, ns, integration, barrier });
-    let list = this.byName.get(name);
-    if (!list) this.byName.set(name, list = []);
-    list.push(at);
-    if (barrier) this.barriers.push(at);
-    (ns === 'html' ? this.htmlEntries : this.foreign).push(at);
+    this.items.push({ name, ns, integration, special, bound });
+    indexOf(this.byName, name).push(at);
+    if (html) { indexOf(this.htmlByName, name).push(at); this.htmlEntries.push(at); }
+    if (special) {
+      this.specials.push(at);
+      if (name !== 'address' && name !== 'div' && name !== 'p') this.listStops.push(at);
+    }
+    if (bound) this.bounds.push(at);
   }
 
   truncate(length) {
     while (this.items.length > length) {
-      const at = this.items.length - 1;
       const item = this.items.pop();
+      const at = this.items.length;
       this.byName.get(item.name).pop();
-      if (item.barrier) this.barriers.pop();
-      (item.ns === 'html' ? this.htmlEntries : this.foreign).pop();
+      if (item.ns === 'html') { this.htmlByName.get(item.name).pop(); this.htmlEntries.pop(); }
+      if (item.special) {
+        this.specials.pop();
+        if (this.listStops.length && this.listStops[this.listStops.length - 1] === at) this.listStops.pop();
+      }
+      if (item.bound) this.bounds.pop();
     }
+  }
+
+  /** The innermost open HTML element of that name, or -1. */
+  htmlLast(name) {
+    const list = this.htmlByName.get(name);
+    return list && list.length ? list[list.length - 1] : -1;
   }
 
   /** Foreign content ends at a breakout tag: pop to an integration point or an HTML element. */
@@ -559,42 +597,97 @@ class OpenForeign {
     while (this.size > 0 && this.top.ns !== 'html' && !this.top.integration) this.truncate(this.size - 1);
   }
 
-  /** A start tag that ends an open paragraph, list item or definition, as the HTML parser does. */
-  implyEnd(name) {
-    const top = this.top;
-    if (!top || top.ns !== 'html') return;
-    if ((top.name === 'p' && P_CLOSERS.has(name))
-      || (name === 'li' && top.name === 'li')
-      || ((name === 'dd' || name === 'dt') && (top.name === 'dd' || top.name === 'dt'))) {
-      this.truncate(this.size - 1);
+  /** "Close a p element": the nearest open p in button scope, with everything above it. */
+  closeParagraph() {
+    const at = this.htmlLast('p');
+    if (at < 0 || lastOf(this.bounds) > at || this.htmlLast('button') > at) return;
+    this.truncate(at);
+  }
+
+  /**
+   * An HTML start tag inside an integration point, as "in body" reads it: some
+   * are ignored, some close an open paragraph, list item or heading first, and
+   * a void element is never left open. `image` is `img`.
+   * @param {string} name lowercased tag name
+   */
+  startHtml(name) {
+    if (HTML_IGNORED_START.has(name)) return;
+    if (HTML_CLOSES_P.has(name)) {
+      if (name === 'li' || name === 'dd' || name === 'dt') {
+        const at = name === 'li' ? this.htmlLast('li') : Math.max(this.htmlLast('dd'), this.htmlLast('dt'));
+        if (at >= 0 && lastOf(this.listStops) <= at) this.truncate(at);
+      }
+      this.closeParagraph();
     }
+    if (name.length === 2 && name.charCodeAt(0) === 104 && name >= 'h1' && name <= 'h6') {
+      const top = this.top;
+      if (top && top.ns === 'html' && HTML_HEADINGS.includes(top.name)) this.truncate(this.size - 1);
+    }
+    if (name === 'button') {
+      const at = this.htmlLast('button');
+      if (at >= 0 && lastOf(this.bounds) <= at) this.truncate(at);
+    }
+    if (name === 'image' || HTML_VOID.has(name)) return;
+    this.push(name, 'html');
   }
 
   /**
    * An end tag. With a foreign element innermost, the nearest open element of
    * that name closes, integration points included (`<svg><foreignObject></svg>`
-   * closes both), until an HTML element is reached. With an HTML element
-   * innermost, the HTML rules apply: the search stops at an integration point,
-   * and a non-special name also stops at a special element, so `</svg>` inside
-   * `<foreignObject><div>` is ignored, and so is `</foreignObject>` around it.
+   * closes both); when an HTML element is reached first, the token is read with
+   * the HTML rules instead. With an HTML element innermost the HTML rules apply.
+   * @param {string} name lowercased tag name
    */
   close(name) {
-    const list = this.byName.get(name);
-    if (!list || list.length === 0) return;
-    const at = list[list.length - 1];
-    const lastHtml = this.htmlEntries.length ? this.htmlEntries[this.htmlEntries.length - 1] : -1;
+    if (this.size === 0) return;
     if (this.top.ns !== 'html') {
-      if (lastHtml < at) this.truncate(at);
+      const list = this.byName.get(name);
+      const at = list && list.length ? list[list.length - 1] : -1;
+      const lastHtml = lastOf(this.htmlEntries);
+      if (at >= 0 && at > lastHtml) { this.truncate(at); return; }
+      if (lastHtml < 0) return;
+    }
+    this.closeHtml(name);
+  }
+
+  /** The "in body" end tag rules, for the open elements this stack tracks. */
+  closeHtml(name) {
+    if (name === 'body' || name === 'html' || name === 'br') return;
+    let at;
+    if (name === 'p') {
+      at = this.htmlLast('p');
+      if (at >= 0 && lastOf(this.bounds) <= at && this.htmlLast('button') <= at) this.truncate(at);
       return;
     }
-    const lastForeign = this.foreign.length ? this.foreign[this.foreign.length - 1] : -1;
-    if (at < lastForeign || this.items[at].ns !== 'html') return;
-    if (!HTML_SPECIAL.has(name)) {
-      const lastBarrier = this.barriers.length ? this.barriers[this.barriers.length - 1] : -1;
-      if (lastBarrier > at) return;
+    if (name === 'li') {
+      at = this.htmlLast('li');
+      if (at >= 0 && lastOf(this.bounds) <= at && this.htmlLast('ol') <= at && this.htmlLast('ul') <= at) this.truncate(at);
+      return;
     }
-    this.truncate(at);
+    if (HTML_END_IN_SCOPE.has(name)) {
+      at = this.htmlLast(name);
+      if (at >= 0 && lastOf(this.bounds) <= at) this.truncate(at);
+      return;
+    }
+    if (HTML_HEADINGS.includes(name)) {
+      at = Math.max(...HTML_HEADINGS.map(h => this.htmlLast(h)));
+      if (at >= 0 && lastOf(this.bounds) <= at) this.truncate(at);
+      return;
+    }
+    // Any other end tag: the nearest open element of that name, unless a special element is above it.
+    at = this.htmlLast(name);
+    if (at >= 0 && lastOf(this.specials) <= at) this.truncate(at);
   }
+}
+
+/** The last entry of an index list, or -1. */
+function lastOf(list) { return list.length ? list[list.length - 1] : -1; }
+
+/** The index list for a name, created on first use. */
+function indexOf(map, name) {
+  let list = map.get(name);
+  if (!list) map.set(name, list = []);
+  return list;
 }
 
 /**
@@ -709,8 +802,7 @@ function* scanMarkup(html) {
     } else if (open.size > 0) {
       // HTML inside an integration point: tracked so an end tag cannot pass it.
       // The self-closing flag is ignored in HTML, so only void elements stay closed.
-      open.implyEnd(name);
-      if (!HTML_VOID.has(name)) open.push(name, 'html');
+      open.startHtml(name);
     }
     yield { kind: 'tag', start: idx, end, name, close, selfClosing };
     i = end;
