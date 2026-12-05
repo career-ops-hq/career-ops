@@ -207,3 +207,67 @@ try {
     rmSync(dir, { recursive: true, force: true });
   }
 } catch (e) { fail(`contacts chain — ${e.message}`); }
+
+try {
+  const dir = mkdtempSync(join(tmpdir(), 'rekey-live-test-'));
+  try {
+    const file = join(dir, 'contacts.tsv');
+    writeFileSync(file, ['Jo\tAcme\trecruiter\t\t\t\t\t9\t', 'Al\tGlobex\tpeer\t\t\t\t\t12\t', ''].join('\n'));
+    const res = await rekeyContacts(file, [{ from: 9, to: 7 }, { from: 12, to: 9 }], { live: new Set([9]) });
+    const cells = readFileSync(file, 'utf-8').split('\n').filter(Boolean).map(l => l.split('\t')[7]);
+    assert.strictEqual(res.moved, 1);
+    assert.deepStrictEqual(cells, ['9', '9']);
+    pass('rekeyContacts does not move contacts belonging to a live application');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { fail(`rekey live guard — ${e.message}`); }
+
+ok('a stale pending contact move does not rewrite contacts for a reused live number', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dedup-stale-pending-test-'));
+  try {
+    const tracker = join(dir, 'applications.md');
+    writeFileSync(tracker, ['# Applications Tracker', '', HEADER, SEP,
+      '| 7 | 2026-10-01 | Acme | Platform Engineer | 4.5/5 | Applied | ❌ | [40](reports/040-acme.md) |  |',
+      '| 9 | 2026-12-01 | Globex | Backend Engineer | 4.2/5 | Applied | ❌ | [42](reports/042-globex.md) |  |',
+      ''].join('\n'));
+    writeFileSync(join(dir, 'contacts.tsv'), 'Pat\tGlobex\trecruiter\t\t\t\t\t9\tnew app contact\n');
+    writeFileSync(join(dir, '.dedup-pending-moves.json'), JSON.stringify({ contacts: [{ from: 9, to: 7 }], followups: [] }));
+    const r = spawnSync(process.execPath, [DEDUP], {
+      encoding: 'utf-8',
+      env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_FOLLOWUPS: '' },
+    });
+    assert.strictEqual(r.status, 0, `${r.stdout}${r.stderr}`);
+    const cols = readFileSync(join(dir, 'contacts.tsv'), 'utf-8').trim().split('\t');
+    assert.strictEqual(cols[7], '9', 'contact for reused #9 must stay on #9');
+    assert.ok(!existsSync(join(dir, '.dedup-pending-moves.json')), 'stale pending move is cleared');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+ok('tracker delete counts follow-ups inherited via redirect and skips reused numbers', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'delete-redirect-notice-test-'));
+  try {
+    const tracker = join(dir, 'applications.md');
+    writeFileSync(tracker, ['# Applications Tracker', '', HEADER, SEP,
+      '| 8 | 2026-11-01 | Initech | SRE | 4.1/5 | Applied | ❌ | [43](reports/043-initech.md) |  |',
+      '| 9 | 2026-01-02 | Acme | Platform Engineer | 4.0/5 | Applied | ❌ | [40](reports/040-acme.md) |  |',
+      ''].join('\n'));
+    writeFileSync(join(dir, 'follow-ups.md'), [...FU_HEADER,
+      '| 1 | 5 | 2026-01-05 | Acme | Platform Engineer | Email | Jo | chained |',
+      '| 2 | 7 | 2026-01-08 | Acme | Platform Engineer | Email | Jo | redirected |',
+      '| 3 | 8 | 2026-01-09 | Initech | SRE | Email | Al | reused live app |',
+      '| 4 | 9 | 2026-01-10 | Acme | Platform Engineer | Email | Jo | direct |',
+      '- moved #5 → #7 (2026-01-06)',
+      '- moved #7 → #9 (2026-01-09)',
+      '- moved #8 → #9 (2026-01-09)',
+      ''].join('\n'));
+    const env = { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_FOLLOWUPS: '', CAREER_OPS_TRACKER_DB: join(dir, 'a.db') };
+    const go = (...a) => { const r = spawnSync(process.execPath, [join(ROOT, 'tracker.mjs'), 'delete', '--num', '9', ...a], { encoding: 'utf-8', env }); return `${r.stdout}${r.stderr}`; };
+    assert.match(go('--dry-run'), /3 follow-up entries for #9 .* will belong to no application/);
+    assert.match(go(), /3 follow-up entries for #9 .* will belong to no application/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -423,6 +423,8 @@ const releaseClaims = [];
 const promotions = [];
 // Removed row number -> the row that kept its place, for the follow-up log.
 const removedInto = [];
+let preLiveNums = new Set();
+let liveNums = new Set();
 let COLMAP;
 if (!DRY_RUN) {
   try {
@@ -754,6 +756,8 @@ if (!DRY_RUN && removed > 0) {
 } else {
   console.log('✅ No duplicates found');
 }
+preLiveNums = new Set(entries.map(e => e.num));
+liveNums = new Set(entries.filter(e => !committed || !linesToRemove.has(e.lineIdx)).map(e => e.num));
 } finally {
   trackerTransaction?.close();
 }
@@ -779,13 +783,14 @@ try {
   }
   const fresh = committed ? removedInto : [];
   if (!DRY_RUN && (fresh.length > 0 || pending.contacts.length > 0 || pending.followups.length > 0)) {
-    const contactMoves = [...pending.contacts, ...fresh];
-    const followupMoves = [...pending.followups, ...fresh];
+    // Drop stale pending moves whose source number has since been reused by a live application.
+    const contactMoves = [...pending.contacts.filter(m => !preLiveNums.has(m.from)), ...fresh];
+    const followupMoves = [...pending.followups.filter(m => !preLiveNums.has(m.from)), ...fresh];
     const left = { contacts: [], followups: [] };
     if (contactMoves.length > 0) {
       try {
         const { rekeyContacts } = await import('./lib/contacts-rekey.mjs');
-        const { moved } = await rekeyContacts(join(dirname(APPS_FILE), 'contacts.tsv'), contactMoves);
+        const { moved } = await rekeyContacts(join(dirname(APPS_FILE), 'contacts.tsv'), contactMoves, { live: liveNums });
         if (moved > 0) console.log(`📇 ${moved} contact${moved === 1 ? '' : 's'} moved to the kept row`);
       } catch (err) {
         left.contacts = contactMoves;
