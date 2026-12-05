@@ -473,11 +473,12 @@ try {
   // the final name itself fits under.
   const tmpHtmlPath = join(PATHS.output, `.tmp-${randomUUID()}.html`);
   try {
-    writeFileSync(tmpHtmlPath, tailoredHtml, { encoding: 'utf-8', flag: 'wx' });
-    // Replacing a file must not widen who can read it: a private (0600) CV
-    // keeps its mode. A new file keeps the default permissions it always had.
+    // Created 0600 so the restored contact details are never readable by other
+    // local users, even briefly, then widened only to what the file would have had:
+    // the destination's own mode when replacing, else the default for a new file.
+    writeFileSync(tmpHtmlPath, tailoredHtml, { encoding: 'utf-8', flag: 'wx', mode: 0o600 });
     const existing = lstatSync(htmlPath, { throwIfNoEntry: false });
-    if (existing?.isFile()) chmodSync(tmpHtmlPath, existing.mode & 0o777);
+    chmodSync(tmpHtmlPath, existing?.isFile() ? existing.mode & 0o777 : 0o666 & ~process.umask());
     renameSyncWithRetry(tmpHtmlPath, htmlPath);
   } finally {
     rmSync(tmpHtmlPath, { force: true });

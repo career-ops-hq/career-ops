@@ -178,3 +178,16 @@ test('openai-tailor saves HTML for a report name near the filename limit', () =>
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('openai-tailor gives a new HTML output the default mode for the umask', (t) => {
+  if (process.platform === 'win32') return t.skip('POSIX file modes');
+  const root = setupWorkspace('name: Jane Doe\n');
+  try {
+    const res = runTailorWithHtml(root, join(root, 'report.md'));
+    assert.equal(res.status, 0, res.stderr);
+    const mode = statSync(join(root, 'output', 'cv-jane-doe-report.html')).mode & 0o777;
+    assert.equal(mode, 0o666 & ~process.umask());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
