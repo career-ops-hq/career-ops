@@ -174,7 +174,7 @@ test('startPdfServer cleans up socket and rethrows FS error without ReferenceErr
   }
 });
 
-test('startPdfServer shutdown destroys queued requests and does not hang', { timeout: 3_000 }, async () => {
+test('startPdfServer shutdown destroys queued requests and does not hang', { timeout: 10_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'co-pdf-shutdown-'));
   const socketPath = testSocket(dir, 'shutdown');
   let active = 0;
@@ -195,14 +195,25 @@ test('startPdfServer shutdown destroys queued requests and does not hang', { tim
   });
   try {
     const reqs = Array.from({ length: 5 }, (_, i) =>
-      requestPdfRender(socketPath, { html: `<p>${i}</p>`, outputPath: join(dir, `${i}.pdf`), opts: {}, timeoutMs: 2_000 })
-        .catch((err) => ({ rejected: err })),
+      requestPdfRender(socketPath, { html: `<p>${i}</p>`, outputPath: join(dir, `${i}.pdf`), opts: {}, timeoutMs: 5_000 })
+        .then((value) => ({ value }), (err) => ({ rejected: err })),
     );
     await allFour;
     await new Promise((r) => setTimeout(r, 30));
+    const startedAt = Date.now();
     const closing = server.close();
     releaseRenders();
-    await Promise.all([closing, ...reqs]);
+    const results = await Promise.all(reqs);
+    await closing;
+    // Shutdown itself released the queued request, long before its 5s client
+    // timeout could destroy the socket and make close() finish by accident.
+    assert.ok(Date.now() - startedAt < 2_000, 'shutdown must not wait for the client timeout');
+    const dropped = results.filter((r) => r.rejected);
+    assert.equal(dropped.length, 1, 'exactly the queued request is dropped');
+    assert.equal(dropped[0].rejected.code, 'PDF_SERVER_UNAVAILABLE');
+    assert.match(dropped[0].rejected.message, /dropped the request/);
+    assert.doesNotMatch(dropped[0].rejected.message, /timed out/);
+    assert.equal(results.filter((r) => r.value).length, 4, 'the four running renders finish');
   } finally {
     await server.close();
     rmSync(dir, { recursive: true, force: true });
