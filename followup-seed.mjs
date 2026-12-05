@@ -313,12 +313,17 @@ function writeFileAtomic(filePath, content) {
   }
 }
 
+function eolOf(content) {
+  return /\r\n/.test(content ?? '') ? '\r\n' : '\n';
+}
+
 function appendPins(existingContent, pinLines) {
   const joined = pinLines.join('\n');
   if (existingContent == null) {
     return `${FOLLOWUPS_HEADER}\n${joined}\n`;
   }
-  return existingContent + (existingContent.endsWith('\n') ? '' : '\n') + joined + '\n';
+  const eol = eolOf(existingContent);
+  return existingContent + (existingContent.endsWith('\n') ? '' : eol) + pinLines.join(eol) + eol;
 }
 
 // --- Core: seed one application --------------------------------------------
@@ -429,7 +434,8 @@ function withoutPins(content, appNum) {
 
 function appendPinLine(content, appNum, line) {
   const base = content == null ? `${FOLLOWUPS_HEADER}\n` : withoutPins(content, appNum);
-  return `${base.endsWith('\n') ? base : `${base}\n`}${line}\n`;
+  const eol = eolOf(content);
+  return `${base.endsWith('\n') ? base : `${base}${eol}`}${line}${eol}`;
 }
 
 function pinText(appNum, date, setDate, why) {

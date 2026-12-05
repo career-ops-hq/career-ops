@@ -281,21 +281,25 @@ async function add() {
   const superseded = [];
   await withPipelineLock(PATH, () => {
     ensureFile();
+    // A CRLF inbox gets CRLF lines, so an added item does not leave a bare LF among them.
+    const eol = readFileSync(PATH, 'utf8').includes('\r\n') ? '\r\n' : '\n';
     if (supersede !== null) {
       const matches = parseItems().filter((it) => !it.done && requestOf(it.text).startsWith(supersede));
       if (matches.length) {
         const lines = readFileSync(PATH, 'utf8').split('\n');
         for (const it of matches) {
-          let updated = lines[it.line].replace('[ ]', '[x]');
+          // The line's CR belongs after the result, not before it (as in resolve).
+          const cr = lines[it.line].endsWith('\r') ? '\r' : '';
+          let updated = lines[it.line].replace(/\r$/, '').replace('[ ]', '[x]');
           if (!/→ result:/.test(updated)) updated += ' → result: superseded by a newer item';
-          lines[it.line] = updated;
+          lines[it.line] = updated + cr;
           superseded.push(it);
         }
         writeQueue(lines);
       }
     }
-    const separator = needsLeadingNewline(PATH) ? '\n' : '';
-    appendFileSync(PATH, `${separator}- [ ] ${stamp()} — ${text}\n`);
+    const separator = needsLeadingNewline(PATH) ? eol : '';
+    appendFileSync(PATH, `${separator}- [ ] ${stamp()} — ${text}${eol}`);
   }, { timeoutMs: 30_000 });
   for (const it of superseded) process.stdout.write(`Superseded #${it.num}: ${requestOf(it.text)}\n`);
   process.stdout.write(`Queued: ${text}\n`);
@@ -362,9 +366,11 @@ async function resolve() {
     }
     const result = oneLine(opt('result'));
     const lines = readFileSync(PATH, 'utf8').split('\n');
-    let updated = lines[target.line].replace('[ ]', '[x]');
+    // The line's CR belongs after the result, not before it.
+    const cr = lines[target.line].endsWith('\r') ? '\r' : '';
+    let updated = lines[target.line].replace(/\r$/, '').replace('[ ]', '[x]');
     if (result && !/→ result:/.test(updated)) updated += ` → result: ${result}`;
-    lines[target.line] = updated;
+    lines[target.line] = updated + cr;
     // Replace, don't rewrite in place. The lock serialises writers, but `list`
     // and anything reading the file by hand do not take it, and writeFileSync
     // truncates before it writes: a reader in that window, or a crash inside
