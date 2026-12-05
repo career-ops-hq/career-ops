@@ -119,14 +119,21 @@ export function variantForms(term) {
 // CANONICAL table so AT-least equivalent surface spellings (e.g. ".NET"<->"dotnet",
 // "C#"<->"C Sharp", "scikit-learn"<->"sklearn", "Hugging Face"<->"HuggingFace")
 // match consistently without duplicating synonym tables or pulling everyday verbs.
-const AMBIGUOUS_LOWER_CANONICAL = new Set(['go', 'excel']);
+// 'fine-tuning': its "fine tuning" spelling is ordinary funnel/ops prose, and
+// skill-extract only recognizes the skill in context (FINE_TUNING_PATTERN), so
+// it never expands unconditionally.
+const AMBIGUOUS_LOWER_CANONICAL = new Set(['go', 'excel', 'fine-tuning']);
+// Skills whose bare display name is an everyday word ("programmatic access to
+// the API"): their media aliases stay equivalent to each other, but the bare
+// name itself is not added as a search term.
+const BARE_NAME_EXCLUDED = new Set(['programmatic']);
 const CANONICAL_GROUPS = new Map();
 for (const [alias, canon] of Object.entries(CANONICAL)) {
   const canonKey = normalizeText(canon);
   if (AMBIGUOUS_LOWER_CANONICAL.has(canonKey)) continue;
   let group = CANONICAL_GROUPS.get(canonKey);
   if (!group) {
-    group = new Set([canonKey]);
+    group = new Set(BARE_NAME_EXCLUDED.has(canonKey) ? [] : [canonKey]);
     CANONICAL_GROUPS.set(canonKey, group);
   }
   group.add(normalizeText(alias));
@@ -175,8 +182,23 @@ export function expandTerms(keyword) {
  * @returns {number} Occurrence count.
  */
 export function keywordCount(keyword, text) {
+  const hay = normalizeText(text);
+  // Collect every match span across all surface forms, then count the spans
+  // that do not overlap: "React.js" and its variant forms hit the same text.
+  const spans = [];
+  for (const term of expandTerms(keyword)) {
+    const t = normalizeText(term);
+    if (!t) continue;
+    const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'g');
+    for (const m of hay.matchAll(re)) spans.push([m.index, m.index + m[0].length]);
+  }
+  spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
   let total = 0;
-  for (const term of expandTerms(keyword)) total += countOccurrences(term, text);
+  let end = -1;
+  for (const [from, to] of spans) {
+    if (from >= end) { total++; end = to; }
+  }
   return total;
 }
 
