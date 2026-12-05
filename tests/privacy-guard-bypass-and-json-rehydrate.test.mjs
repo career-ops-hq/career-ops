@@ -146,9 +146,10 @@ test('redaction merges overlapping protected values so no suffix is left in the 
   let forwarded = null;
   const wrapped = wrapFetch(async (_url, init) => {
     forwarded = init?.body;
-    return { ok: true, text: async () => '{}', json: async () => ({}) };
+    const wire = JSON.stringify({ echo: JSON.parse(forwarded).prompt });
+    return { ok: true, text: async () => wire, json: async () => JSON.parse(wire) };
   }, { guard, redact: true });
-  await wrapped('https://api.openai.com/v1/responses', {
+  const response = await wrapped('https://api.openai.com/v1/responses', {
     method: 'POST',
     body: JSON.stringify({ prompt: 'Candidate is Jordan A. Placeholder, thanks' }),
   });
@@ -156,6 +157,25 @@ test('redaction merges overlapping protected values so no suffix is left in the 
   assert.ok(!/placeholder/i.test(sent), `suffix leaked: ${sent}`);
   assert.ok(!/Jordan/.test(sent), `prefix leaked: ${sent}`);
   assert.ok(sent.endsWith(', thanks'), sent);
+  // The token stands for the whole merged span, so an echoed response restores all of it.
+  assert.equal((await response.json()).echo, 'Candidate is Jordan A. Placeholder, thanks');
+});
+
+test('a duplicate JSON member holding an escaped protected number is still blocked after redaction', async () => {
+  const guard = new PrivacyGuard({ values: ['Jordan Placeholder', 98765], autoDetect: { email: false, phone: false } });
+  let called = false;
+  const wrapped = wrapFetch(async () => {
+    called = true;
+    return { ok: true, text: async () => '{}', json: async () => ({}) };
+  }, { guard, redact: true });
+  await assert.rejects(
+    wrapped('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      body: '{"note":"\\u0039\\u0038\\u0037\\u0036\\u0035","note":"ok","prompt":"Jordan Placeholder"}',
+    }),
+    PrivacyGuardError,
+  );
+  assert.equal(called, false);
 });
 
 test('JSON redaction keeps unrelated number lexemes, whitespace and key order byte for byte', async () => {
