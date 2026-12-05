@@ -191,14 +191,18 @@ await check('parseVarbiFeed preserves epoch zero and omits invalid or missing it
   assert.deepEqual(parse(xml), [engineer, { ...coordinator, postedAt: 0 }, coordinator, coordinator]);
 });
 
-await check('parseVarbiFeed returns no jobs for contentless bodies and empty channels', () => {
-  for (const body of [null, 7, '', ' \n\t ', feed(), '<rss><channel/></rss>']) {
+await check('parseVarbiFeed returns no jobs for a channel with no items', () => {
+  for (const body of [feed(), '<rss><channel/></rss>']) {
     assert.deepEqual(parse(body), []);
   }
 });
 
 await check('parseVarbiFeed rejects non-RSS and structurally invalid bodies', () => {
   for (const body of [
+    null,
+    7,
+    '',
+    ' \n\t ',
     '<html><body>Sign in</body></html>',
     '<rss><channel><title>New jobs at Acme</title>',
     '<rss><title>New jobs at Acme</title></rss>',

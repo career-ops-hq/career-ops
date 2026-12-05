@@ -146,7 +146,7 @@ function toEpochMs(value) {
  * @returns {Job[]}
  */
 export function parseVarbiFeed(xml, { tenant, company }) {
-  if (typeof xml !== 'string' || !xml.trim()) return [];
+  if (typeof xml !== 'string' || !xml.trim()) throw invalidFeed();
   const root = readRoot(xml.replace(/^\uFEFF/, ''));
   const channel = root?.name === 'rss' && root.children.find((child) => child.name === 'channel');
   if (!channel) throw invalidFeed();
