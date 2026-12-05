@@ -6,7 +6,7 @@ import {
   readScheduledStore,
   withScheduledStore,
 } from "./scheduled-jobs-store.mjs";
-import { cleanWeekdays, nextScheduledRun } from "./scheduled-cadence.mjs";
+import { cadenceReachesWeekdays, cleanWeekdays, nextScheduledRun } from "./scheduled-cadence.mjs";
 import { assertScheduledJobBody } from "./scheduled-job-input.mjs";
 import { scheduledStorePath } from "./scheduled-runner-path.mjs";
 
@@ -124,6 +124,10 @@ export function parseScheduledJobInput(raw: unknown, base?: ScheduledJob): JobFi
     weekdays = input.weekdays === undefined ? base?.weekdays : cleanWeekdays(input.weekdays);
   } catch (error) {
     throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid weekdays.");
+  }
+
+  if (!cadenceReachesWeekdays(startAt, every, unit, timezone, weekdays)) {
+    throw new ScheduledJobValidationError("No run of this schedule falls on a selected day. Change the days or the repeat interval.");
   }
 
   return { name, engine, unit, every, timezone, startAt, filters, ...(scanTimeoutMinutes ? { scanTimeoutMinutes } : {}), ...(weekdays ? { weekdays } : {}) };

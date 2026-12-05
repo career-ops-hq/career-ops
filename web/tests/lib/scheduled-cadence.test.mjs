@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cleanWeekdays, localWeekday, nextScheduledRun } from "../../src/lib/scheduled-cadence.mjs";
+import { cadenceReachesWeekdays, cleanWeekdays, localWeekday, nextScheduledRun } from "../../src/lib/scheduled-cadence.mjs";
 
 test("a daily schedule keeps the saved first run during a repeated local hour", () => {
   const timezone = "America/New_York";
@@ -73,4 +73,14 @@ test("stored weekdays are sorted unique days, and every day is stored as none", 
   assert.equal(cleanWeekdays(undefined), undefined);
   assert.throws(() => cleanWeekdays([7]), /Invalid weekdays/);
   assert.throws(() => cleanWeekdays("1,2"), /Invalid weekdays/);
+});
+
+test("a cadence that never lands on a selected weekday is unreachable", () => {
+  const saturday = "2026-12-05T09:00:00.000Z";
+  const now = Date.parse("2026-12-05T10:00:00Z");
+  assert.equal(localWeekday(Date.parse(saturday), "UTC"), 6);
+  assert.equal(cadenceReachesWeekdays(saturday, 7, "days", "UTC", [1], now), false);
+  assert.equal(cadenceReachesWeekdays(saturday, 7, "days", "UTC", [1, 6], now), true);
+  assert.equal(cadenceReachesWeekdays(saturday, 1, "days", "UTC", [1], now), true);
+  assert.equal(cadenceReachesWeekdays(saturday, 7, "days", "UTC", undefined, now), true);
 });

@@ -115,3 +115,9 @@ export function nextScheduledRun(startAt, every, unit, nowMs = Date.now(), timez
   }
   return next;
 }
+
+/** False when no run of the cadence ever falls on a selected weekday. */
+export function cadenceReachesWeekdays(startAt, every, unit, timezone, weekdays, nowMs = Date.now()) {
+  if (!Array.isArray(weekdays) || !weekdays.length) return true;
+  return nextScheduledRun(startAt, every, unit, nowMs, timezone, weekdays) !== null;
+}
