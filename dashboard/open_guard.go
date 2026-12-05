@@ -28,12 +28,15 @@ func hasUNCOrSchemePrefix(s string) bool {
 // host reach the platform launcher, preventing local file, UNC share, URI
 // handler (`ms-msdt:`, `file:`, `javascript:`, `smb:`), or CLI flag injection.
 func validateExternalURL(rawURL string) (string, error) {
+	if hasControlChars(rawURL) {
+		return "", errors.New("URL contains disallowed control characters")
+	}
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
 		return "", errors.New("URL is empty")
 	}
-	if hasControlChars(trimmed) || strings.HasPrefix(trimmed, "-") {
-		return "", errors.New("URL contains disallowed characters")
+	if strings.HasPrefix(trimmed, "-") {
+		return "", errors.New("URL contains disallowed prefix")
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
@@ -53,12 +56,15 @@ func validateExternalURL(rawURL string) (string, error) {
 // and control characters. When allowedRoots is non-empty, the symlink-resolved
 // target must remain contained within at least one canonicalized root directory.
 func validateLocalPDF(allowedRoots []string, rawPath string) (string, error) {
+	if hasControlChars(rawPath) {
+		return "", errors.New("document path contains disallowed control characters")
+	}
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
 		return "", errors.New("document path is empty")
 	}
-	if hasControlChars(trimmed) || strings.HasPrefix(trimmed, "-") || hasUNCOrSchemePrefix(trimmed) {
-		return "", errors.New("document path contains disallowed prefix or control characters")
+	if strings.HasPrefix(trimmed, "-") || hasUNCOrSchemePrefix(trimmed) {
+		return "", errors.New("document path contains disallowed prefix")
 	}
 	clean := filepath.Clean(trimmed)
 	if hasUNCOrSchemePrefix(clean) {
