@@ -197,6 +197,40 @@ test("an empty job filter list keeps the user's portals.yml list, and a job list
   }
 });
 
+test("an empty job negative list keeps the full profile's own negatives, not the quick profile's", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-full-negative-"));
+  fs.writeFileSync(path.join(temp, "portals.yml"), [
+    "title_filter:",
+    "  positive: [engineer]",
+    "  negative: [intern]",
+    "title_filter_full:",
+    "  positive: [architect]",
+    "  negative: [sales]",
+    "location_filter: {}",
+    "",
+  ].join("\n"), "utf8");
+  const run = (filters) => {
+    let overlay;
+    executeJob(temp, { id: "44444444-4444-4444-8444-444444444444", engine: "full", filters }, {
+      spawnFn: (_node, _args, options) => {
+        overlay = yaml.load(fs.readFileSync(options.env.CAREER_OPS_PORTALS, "utf8"));
+        return { status: 0, stdout: JSON.stringify({ postingsKept: 0 }), stderr: "" };
+      },
+    });
+    return overlay;
+  };
+  try {
+    const inherited = run({});
+    assert.deepEqual(inherited.title_filter.negative, ["intern"]);
+    assert.deepEqual(inherited.title_filter_full.negative, ["sales"]);
+    const own = run({ negative: ["staff"] });
+    assert.deepEqual(own.title_filter.negative, ["staff"]);
+    assert.deepEqual(own.title_filter_full.negative, ["staff"]);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("scheduled scan hands core the profile path the web resolves, not the raw relative value", () => {
   // The scanner runs with cwd = the checkout, but the web resolves a relative
   // CAREER_OPS_PROFILE under the data root it passes, so forwarding the raw value
