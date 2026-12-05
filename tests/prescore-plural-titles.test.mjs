@@ -135,4 +135,16 @@ test('a domain phrase after the role is not split at its "and"', () => {
 test('a trade enumerated with engineers stays non-software', () => {
   assert.equal(scoreDomain('HVAC Technician and Engineers').score, 1);
   assert.equal(scoreDomain('Nurses, Plumbers and Engineers').score, 1);
+  assert.equal(scoreDomain('Plumbers and Engineers - Remote').score, 1);
+  assert.equal(scoreDomain('Director of Nurses and Engineers').score, 1);
 });
+
+for (const [plural, singular] of [
+  ['SWEs', 'Software Engineer'],
+  ['Data Analysts', 'Data Analyst'],
+  ['Product Managers', 'Product Manager'],
+]) {
+  test('plural acronym or occupation matches singular target: ' + plural, () => {
+    assert.equal(scoreTitle(plural, { primary: [singular] }).score, 5);
+  });
+}

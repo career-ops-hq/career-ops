@@ -250,8 +250,8 @@ export function normalizeRoleTitle(title) {
   let text = foldForCompare(title);
   if (!text) return { text: '', tokens: [] };
   // A plural occupation noun compares as its singular ("Platform Engineers" is
-  // the "Platform Engineer" target). Display text is never rewritten.
-  text = text.replace(/\b(engineer|developer|programmer|architect|scientist)s\b/g, '$1');
+  // the "Platform Engineer" target; "SWEs"/"SREs" match "SWE"/"SRE"). Display text is never rewritten.
+  text = text.replace(/\b(engineer|developer|programmer|architect|scientist|analyst|designer|manager|director|specialist|consultant|coordinator|administrator|technician|researcher|recruiter|sre|swe)s\b/g, '$1');
 
   for (const [from, to] of TITLE_ALIASES) {
     text = ` ${text} `.split(` ${from} `).join(` ${to} `).trim();
@@ -849,18 +849,19 @@ export function scoreDomain(title) {
     // modifier ("Software Engineer (Nurse and Engineer Scheduling)") it does
     // not, so both the occupation and the conjunction are read with bracketed
     // text removed, and stripping a modifier never creates a pairing.
-    const bare = bracketText(title);
+    // Remove bracketed modifiers and trailing location/shift tags (" - Remote").
+    const bare = bracketText(title).split(/\s+[-–—]\s+/)[0].trim();
     // An enumeration pairs a generic "engineer(s)" role with a denylisted
     // occupation as separate list items, in either order, of any length, with
     // commas, "&", "/" or "and" between them ("Nurses, Plumbers and
     // Engineers", "Notaries and Engineers", "Engineers and HVAC Technician").
-    // One item that contains both is a modified role, not a list ("Nurse
-    // Scheduling Platform Engineer"), and anything after a preposition is a
-    // domain phrase, not an item ("Architect for Nurse Scheduling").
-    // The domain boundary comes first: "Software Engineer for Hospitals and
-    // Nurses" is one role for a domain, so its "and" is inside the domain
-    // phrase and never splits the role into items.
-    const items = bare.split(/\b(?:for|of|in|to|at|on|with)\b/i)[0]
+    // When the opening segment already names a tech role ("Software Engineer
+    // for Hospitals and Nurses"), stop before the domain preposition so its
+    // "and" never splits the role; otherwise ("Director of Nurses and
+    // Engineers") evaluate the post-preposition occupation list as well.
+    const [headPhrase, tailPhrase = ''] = bare.split(/\s+\b(?:for|of|in|to|at|on|with)\b\s+/i, 2);
+    const scanTarget = tailPhrase && !TECH_ROLE_RE.test(headPhrase) ? tailPhrase : headPhrase;
+    const items = scanTarget
       .split(/\s*(?:\band\b|[,&/])\s*/i)
       .map((item) => item.trim())
       .filter((item) => item !== '');
