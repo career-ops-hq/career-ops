@@ -314,7 +314,7 @@ Analizar la oferta en busca de señales que indiquen si se trata de una vacante 
 
 ### Prior-contact FYI (no afecta al score)
 
-Ejecutar `node company-history.mjs --company <empresa>` pasando el nombre como argumento único entrecomillado. Ramificar según `responsiveness.label`: `silent-on-you` → informar historial de silencio; `mixed` → informar historial mixto; `responded-before` o `no-history` → no decir nada. NO alterar score ni Assessment.
+Nunca escribir el nombre de la empresa en una línea de comandos, ni siquiera entre comillas: viene de la oferta y puede contener comillas, `$`, backticks o `;`. Escribir `{"company": "…"}` en un archivo JSON con la herramienta de archivos y ejecutar `node company-history.mjs --input {json-file}`. Ramificar según `responsiveness.label`: `silent-on-you` → informar historial de silencio; `mixed` → informar historial mixto; `responded-before` o `no-history` → no decir nada. NO alterar score ni Assessment.
 
 ### Gestión de casos extremos:
 - **Gobierno/academia:** plazos más largos estándar (60-90 días normal).
