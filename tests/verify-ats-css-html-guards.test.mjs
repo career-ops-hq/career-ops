@@ -159,3 +159,24 @@ test('a doctype does not add to the visible-text length that earns the text-laye
   const withDoctype = `<!DOCTYPE html>${body}`;
   assert.equal(extractVisibleText(withDoctype).length, 290);
 });
+
+test('a quoted ">" inside a DOCTYPE identifier or internal subset does not end the declaration early', () => {
+  for (const decl of [
+    '<!DOCTYPE html PUBLIC "-//W3C//DTD > XHTML//EN" "x.dtd">',
+    "<!DOCTYPE html SYSTEM 'a>b'>",
+    '<!DOCTYPE html [ <!ENTITY a "x>y"> ]>',
+  ]) {
+    assert.equal(extractVisibleText(`${decl}<p>Hi</p>`), 'Hi', decl);
+  }
+});
+
+test('long runs of unfinished declarations are scanned in linear time', () => {
+  for (const unit of ['<!', '<?', '<!x ', '<?x ', '<![CDATA[ ', '<!DOCTYPE "']) {
+    const html = `<html><body><p>jane@example.com +1 415 555 0100</p>${unit.repeat(60000)}`;
+    const start = Date.now();
+    extractVisibleText(html);
+    auditAts(html);
+    const ms = Date.now() - start;
+    assert.ok(ms < 3000, `${JSON.stringify(unit)} took ${ms}ms`);
+  }
+});
