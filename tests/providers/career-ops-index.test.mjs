@@ -12,7 +12,8 @@ import { PassThrough } from 'node:stream';
 
 import provider, {
   INDEX_ARGUMENT_KEYS, INDEX_ENDPOINT, INDEX_MAX_PAGES_PER_SEARCH, INDEX_MAX_REQUESTS, INDEX_PAGE_SIZE,
-  INDEX_STATUS_URL, assertIndexUrl, buildIndexRequest, cardToJob, parseSearchResponse,
+  INDEX_SCHEDULED_SPREAD_MS, INDEX_STATUS_URL, assertIndexUrl, buildIndexRequest, cardToJob, indexStartDelayMs,
+  parseSearchResponse,
 } from '../../providers/career-ops-index.mjs';
 import {
   INDEX_CONSENT_QUESTION, INDEX_DEFAULT, INDEX_EMPLOYER_COUNT, askIndexConsent, buildIndexSearches,
@@ -282,13 +283,95 @@ test('a failure after some pages keeps them and says why it stopped', async () =
   assert.match(jobs.indexRead.reason, /rate limited/);
 });
 
-test('server down: 5xx is retried once, then the read fails for the caller to report', async () => {
-  const { ctx, calls } = stubCtx(() => { throw httpError(503); });
+test('server down: a 5xx with no Retry-After ends the read at once, for the caller to report', async () => {
+  const { ctx, calls, sleeps } = stubCtx(() => { throw httpError(503); });
   await assert.rejects(provider.fetch(entry(), ctx), /HTTP 503/);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1, 'no quick retry on a 5xx');
+  assert.deepEqual(sleeps, []);
   const malformed = stubCtx(() => ({ hello: 'world' }));
   await assert.rejects(provider.fetch(entry(), malformed.ctx), /unexpected response/);
   assert.equal(indexUnavailableLine('HTTP 503'), '⚠️  career-ops index: not reachable (HTTP 503); this scan used your portals only.');
+});
+
+test('a 5xx with a short Retry-After waits that long and retries once; a long one gives up', async () => {
+  const short = stubCtx(({ n }) => {
+    if (n === 1) throw httpError(503, '4');
+    return answer([card(1)]);
+  });
+  const jobs = await provider.fetch(entry(), short.ctx);
+  assert.equal(jobs.length, 1);
+  assert.equal(short.calls.length, 2);
+  assert.deepEqual(short.sleeps, [4000]);
+  const twice = stubCtx(() => { throw httpError(503, '4'); });
+  await assert.rejects(provider.fetch(entry(), twice.ctx), (err) => err.indexReason === 'HTTP 503, retry after 4 s');
+  assert.equal(twice.calls.length, 2, 'one retry, not two');
+  const long = stubCtx(() => { throw httpError(502, '120'); });
+  await assert.rejects(provider.fetch(entry(), long.ctx), (err) => err.indexReason === 'HTTP 502, retry after 120 s');
+  assert.equal(long.calls.length, 1);
+  assert.deepEqual(long.sleeps, []);
+});
+
+test('a 5xx after some pages keeps them and says why it stopped', async () => {
+  const { ctx, calls } = stubCtx(({ n }) => {
+    if (n === 1) return answer(fullPage(0), { next: 'c2' });
+    throw httpError(500);
+  });
+  const jobs = await provider.fetch(entry(), ctx);
+  assert.equal(calls.length, 2);
+  assert.equal(jobs.length, INDEX_PAGE_SIZE);
+  assert.equal(jobs.indexRead.stop, 'fetch-error');
+  assert.equal(jobs.indexRead.reason, 'HTTP 500');
+});
+
+test('an isError tool result ends the whole read at once: no retry, no later search, what was read is kept', async () => {
+  // The server's answer when its catalog is busy: HTTP 200, isError, no Retry-After.
+  const refused = { jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: 'x' }], structuredContent: { error: 'The catalog is not available right now.', next_step: 'Try again in a minute.' } } };
+  const searches = [{ query: 'a', first_seen_since: SINCE, limit: 50 }, { query: 'b', first_seen_since: SINCE, limit: 50 }];
+  const { ctx, calls, sleeps } = stubCtx(({ n }) => (n === 1 ? answer([card(1)]) : refused));
+  const jobs = await provider.fetch(entry(searches), ctx);
+  assert.equal(calls.length, 2, 'the second search is refused and nothing follows it');
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs.indexRead.stop, 'fetch-error');
+  assert.equal(jobs.indexRead.reason, 'The catalog is not available right now.');
+  assert.deepEqual(sleeps, [1100], 'only the pacing gap: no retry wait');
+  const first = stubCtx(() => refused);
+  await assert.rejects(provider.fetch(entry(searches), first.ctx), /not available right now/);
+  assert.equal(first.calls.length, 1);
+});
+
+test('a failure with no response is still retried once, a second apart', async () => {
+  const { ctx, calls, sleeps } = stubCtx(({ n }) => {
+    if (n === 1) throw new TypeError('fetch failed');
+    return answer([card(1)]);
+  });
+  const jobs = await provider.fetch(entry(), ctx);
+  assert.equal(jobs.length, 1);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(sleeps, [1000]);
+});
+
+test('indexStartDelayMs: a spread only for a scan the scheduled-scan worker started', () => {
+  assert.equal(indexStartDelayMs({ env: {}, random: () => 0.5 }), 0, 'a scan run by hand never waits');
+  assert.equal(indexStartDelayMs({ env: { CAREER_OPS_SCAN_TRIGGER: 'manual' }, random: () => 0.5 }), 0);
+  const scheduled = { CAREER_OPS_SCAN_TRIGGER: 'schedule' };
+  assert.equal(indexStartDelayMs({ env: scheduled, random: () => 0 }), 0);
+  assert.equal(indexStartDelayMs({ env: scheduled, random: () => 0.5 }), INDEX_SCHEDULED_SPREAD_MS / 2);
+  assert.ok(indexStartDelayMs({ env: scheduled, random: () => 0.999999 }) < INDEX_SCHEDULED_SPREAD_MS);
+  assert.equal(INDEX_SCHEDULED_SPREAD_MS, 10 * 60_000);
+});
+
+test('fetch waits until indexNotBefore before its first request, and not at all without it', async () => {
+  const { ctx, calls, sleeps } = stubCtx(() => answer([card(1)]));
+  const order = [];
+  const tracked = { ...ctx, sleep: async (ms) => { order.push('sleep'); sleeps.push(ms); },
+    fetchJson: async (url, opts) => { order.push('request'); return ctx.fetchJson(url, opts); } };
+  await provider.fetch({ ...entry(), indexNotBefore: Date.now() + 5_000 }, tracked);
+  assert.deepEqual(order, ['sleep', 'request']);
+  assert.ok(sleeps[0] > 4_000 && sleeps[0] <= 5_000, `waited ${sleeps[0]} ms`);
+  assert.equal(calls.length, 1);
+  const past = stubCtx(() => answer([card(1)]));
+  await provider.fetch({ ...entry(), indexNotBefore: Date.now() - 1_000 }, past.ctx);
+  assert.deepEqual(past.sleeps, [], 'a time already passed does not wait');
 });
 
 // ── switch and consent ──────────────────────────────────────────────

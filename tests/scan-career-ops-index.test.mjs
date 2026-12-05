@@ -173,7 +173,7 @@ test('index: on writes the watermark on a real run, never under --dry-run', () =
 test('index: on with the server down: the scan runs on the portals, one line, exit 0', () => {
   const { result, receipt, indexRequests, savedState } = runScan({ index: 'on', down: true, args: ['--dry-run'] });
   assert.equal(result.status, 0, describeSpawn(result));
-  assert.equal(indexRequests.length, 2, 'one retry of the 5xx');
+  assert.equal(indexRequests.length, 1, 'a 5xx with no Retry-After is not retried');
   const lines = result.stdout.split('\n').filter((l) => l.includes('career-ops index: not reachable'));
   assert.deepEqual(lines, ['⚠️  career-ops index: not reachable (HTTP 503); this scan used your portals only.']);
   assert.match(result.stdout, /New offers added:\s+1/);

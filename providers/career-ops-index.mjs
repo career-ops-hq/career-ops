@@ -39,9 +39,31 @@ export const INDEX_MAX_REQUESTS = 24;
 export const INDEX_REQUEST_GAP_MS = 1_100;
 /** Short on purpose: the scan never waits long on this source. */
 export const INDEX_TIMEOUT_MS = 8_000;
-/** A 429 asking for a longer wait than this ends the read for this scan. */
+/** A 429 or a 5xx asking for a longer wait than this, or for none, ends the read for this scan. */
 export const INDEX_MAX_RETRY_WAIT_MS = 10_000;
+/**
+ * Longest random wait before the first request of a scan the scheduled-scan
+ * worker started on its own. Those workers start on the quarter hour on every
+ * machine, so without a spread their reads of the index would all arrive in
+ * the same minute. A scan someone runs by hand never waits.
+ */
+export const INDEX_SCHEDULED_SPREAD_MS = 10 * 60_000;
+/** Set by the scheduled-scan worker on the scans it starts on its own. */
+export const SCHEDULED_SCAN_TRIGGER_ENV = 'CAREER_OPS_SCAN_TRIGGER';
+export const SCHEDULED_SCAN_TRIGGER = 'schedule';
 const TRANSIENT_RETRY_GAP_MS = 1_000;
+
+/**
+ * The wait before a scan's first request to the index: a uniform draw up to
+ * INDEX_SCHEDULED_SPREAD_MS for a scan the scheduled-scan worker started, 0
+ * for any other.
+ * @param {{ env?: Record<string, string | undefined>, random?: () => number }} [opts]
+ * @returns {number}
+ */
+export function indexStartDelayMs({ env = process.env, random = Math.random } = {}) {
+  if (env[SCHEDULED_SCAN_TRIGGER_ENV] !== SCHEDULED_SCAN_TRIGGER) return 0;
+  return Math.floor(random() * INDEX_SCHEDULED_SPREAD_MS);
+}
 
 /** Keys this module may put in `arguments`. Anything else is a bug. */
 export const INDEX_ARGUMENT_KEYS = Object.freeze([
@@ -220,8 +242,8 @@ export function describeIndexFailure(err) {
 }
 
 /**
- * One request, with a short wait on a 429 whose Retry-After is short and one
- * retry of a transient failure. Anything else ends the read.
+ * One request, with a short wait on a 429 or 5xx whose Retry-After is short
+ * and one retry of a failure with no response. Anything else ends the read.
  * @param {any} ctx
  * @param {{ url: string, method: string, headers: Record<string, string>, body: string }} request
  */
@@ -236,17 +258,26 @@ async function callIndex(ctx, request) {
         timeoutMs: INDEX_TIMEOUT_MS,
       });
     } catch (err) {
-      if (/** @type {any} */ (err)?.status === 429) {
+      const status = /** @type {any} */ (err)?.status;
+      // A 429 and a 5xx are the server asking for less: a short Retry-After
+      // gets one wait and one retry, anything else ends the read with what it
+      // has. A failure with no response (network, timeout) still gets the one
+      // quick retry below.
+      if (status === 429 || (typeof status === 'number' && status >= 500)) {
         const waitMs = parseRetryAfterMs(/** @type {any} */ (err).retryAfter);
         if (attempt === 0 && waitMs !== null && waitMs <= INDEX_MAX_RETRY_WAIT_MS) {
           await sleep(waitMs, ctx);
           continue;
         }
         const e = /** @type {any} */ (err);
-        e.indexReason = waitMs !== null
-          ? `rate limited, retry after ${Math.ceil(waitMs / 1000)} s`
-          : 'rate limited';
-        e.indexStop = 'rate-limited';
+        if (status === 429) {
+          e.indexReason = waitMs !== null
+            ? `rate limited, retry after ${Math.ceil(waitMs / 1000)} s`
+            : 'rate limited';
+          e.indexStop = 'rate-limited';
+        } else if (waitMs !== null) {
+          e.indexReason = `HTTP ${status}, retry after ${Math.ceil(waitMs / 1000)} s`;
+        }
         throw e;
       }
       if (attempt === 0 && isRetryableError(err)) {
@@ -270,6 +301,10 @@ export default {
     }
     const ctxMaxPages = Number(ctx?.maxPages);
     const pageCap = ctxMaxPages > 0 ? Math.min(ctxMaxPages, INDEX_MAX_PAGES_PER_SEARCH) : INDEX_MAX_PAGES_PER_SEARCH;
+    // A scheduled scan's spread (scan.mjs sets indexNotBefore): the wait
+    // started with the scan, so the user's portals were read meanwhile.
+    const notBefore = Number(entry.indexNotBefore);
+    if (Number.isFinite(notBefore) && notBefore > Date.now()) await sleep(notBefore - Date.now(), ctx);
     /** @type {Job[]} */
     const jobs = [];
     const seen = new Set();

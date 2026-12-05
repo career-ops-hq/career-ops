@@ -100,7 +100,7 @@ import {
   INDEX_TARGET_NAME, buildIndexSearches, decideIndexUse, formatIndexDebug, indexUnavailableLine,
   readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
 } from './lib/career-ops-index.mjs';
-import { INDEX_PROVIDER_ID, describeIndexFailure } from './providers/career-ops-index.mjs';
+import { INDEX_PROVIDER_ID, describeIndexFailure, indexStartDelayMs } from './providers/career-ops-index.mjs';
 
 const CODE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_ROOT = getCareerOpsRoot();
@@ -5707,6 +5707,9 @@ async function main() {
       name: INDEX_TARGET_NAME,
       __careerOpsIndex: true,
       indexSearches: indexPlan.searches,
+      // Counted from now, so the spread of a scheduled scan runs while the
+      // user's own portals are read; 0 (no wait) for any other scan.
+      indexNotBefore: Date.now() + indexStartDelayMs(),
       _provider: providers.get(INDEX_PROVIDER_ID),
       _isBoard: true,
       _index: true,
