@@ -251,7 +251,7 @@ export function ScheduledJobsView() {
       ? scheduler.task.enabled
         ? "Run by a scheduler outside the app. Last check: " +
           formatTaskTime(scheduler.task.lastRun)
-        : "The outside scheduler has not run due jobs in the last 35 minutes. Last check: " +
+        : "No runner check was recorded in the last 35 minutes. Last check: " +
           formatTaskTime(scheduler.task.lastRun)
     : scheduler.task.exists === null
       ? "Unable to check the OS task status. Try refreshing."
