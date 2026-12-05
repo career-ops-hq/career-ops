@@ -18,8 +18,9 @@ import { fetchJsonWithRetry, sleep } from './_http.mjs';
 //   its own offset URLs and treats a null meta.next as the end of the board.
 // - The API enforces a hard result window: offset + limit must be <= 10000
 //   (a request past it answers HTTP 400 "Result window is too large"), so
-//   only the first 10,000 postings are reachable — the walk stops there as a
-//   natural end, never as a truncation.
+//   only the first 10,000 postings are reachable — the walk stops there and
+//   marks the result truncated ('result-window'), since postings beyond
+//   10,000 were never read.
 // - The list payload carries no publish date and no description, so neither
 //   is set (no per-posting detail fetch; the scanner is zero-token).
 //
@@ -185,6 +186,7 @@ export default {
     let stopReason = 'complete';
     let stoppedEarly = false;
     let lastPageFull = false;
+    let failedAfterFirstPage = false;
 
     for (let page = 0; page < pagesToFetch; page++) {
       const offset = page * PAGE_SIZE;
@@ -214,6 +216,7 @@ export default {
           `⚠️  instahyre: ${entry?.name ?? 'Instahyre'} stopped at page ${page + 1} of ${pagesToFetch} after ${err?.attempts ?? 1} attempt(s): ${err?.message}`,
         );
         stopReason = 'fetch-error';
+        if (page > 0) failedAfterFirstPage = true;
         stoppedEarly = true;
         break;
       }
@@ -243,11 +246,12 @@ export default {
 
     // A full page at the cap boundary means the ceiling truncated a healthy
     // board — unless the next page would pass the source's 10,000-row result
-    // window (the board is fully read then: the window, not the cap, ended
-    // the walk) or the ceiling is a probe's ctx.maxPages rather than the
-    // entry's max_pages. A short final page, the result window, or no next
-    // page is a natural end and warns nothing. A capped result is marked
-    // truncated so scan.mjs counts it as partly read, not complete.
+    // window (then the window, not the cap, ended the walk) or the ceiling
+    // is a probe's ctx.maxPages rather than the entry's max_pages. A short
+    // final page or no next page is a natural end and warns nothing. A capped
+    // result, a result-window result, and a result cut short by a fetch
+    // error after the first page are all marked truncated so scan.mjs counts
+    // them as partly read, not complete.
     const windowExhausted = pagesToFetch * PAGE_SIZE + PAGE_SIZE > RESULT_WINDOW;
     const cappedByConfig = pagesToFetch === maxPages;
     if (!stoppedEarly && lastPageFull && !windowExhausted && cappedByConfig) stopReason = 'cap';
@@ -256,6 +260,20 @@ export default {
         `⚠️  instahyre: ${entry?.name ?? 'Instahyre'} truncated at max_pages=${maxPages} (${jobs.length} jobs) — raise max_pages on this entry for more`,
       );
       markTruncated(jobs, 'page-cap', { fetched: jobs.length });
+    }
+    // The window is the source's ceiling, not a full read: postings beyond
+    // 10,000 were never fetched, so the walk ends partial, like a cap.
+    if (!stoppedEarly && lastPageFull && windowExhausted) {
+      console.error(
+        `⚠️  instahyre: ${entry?.name ?? 'Instahyre'} stopped at the source's 10,000-row result window (${jobs.length} jobs) — postings beyond 10,000 are unreachable`,
+      );
+      markTruncated(jobs, 'result-window', { fetched: jobs.length });
+    }
+    // A fetch error after the first page leaves the pages already read in
+    // hand but the rest of the board unread: the same partial signal as the
+    // computrabajo walk, which marks any non-'complete' stopReason.
+    if (failedAfterFirstPage) {
+      markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
     }
     return jobs;
   },

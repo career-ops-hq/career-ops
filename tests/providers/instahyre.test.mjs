@@ -255,9 +255,10 @@ try {
     console.error = origError;
   }
 
-  // Reading the whole 10,000-row window via max_pages: 285 is a natural
-  // end, not a cap: the next page would pass the window, so there is
-  // nothing left to fetch — no "raise max_pages" warning, no truncated mark.
+  // Reading the whole 10,000-row window via max_pages: 285 is not a cap —
+  // the next page would pass the window, so there is nothing left to fetch
+  // and no "raise max_pages" warning — but postings beyond 10,000 were
+  // never read, so the result is marked truncated 'result-window'.
   const windowEndErrors = [];
   console.error = (...args) => { windowEndErrors.push(args.join(' ')); };
   try {
@@ -265,8 +266,8 @@ try {
       { name: 'Instahyre', max_pages: 285 },
       ctxWith(async () => page(Array.from({ length: 35 }, (_, i) => mk(i)), '/api/v1/job_search?limit=35&offset=35')),
     );
-    if (windowEnd.length === 285 * 35 && !('truncated' in windowEnd) && !windowEndErrors.some((m) => m.includes('raise max_pages'))) {
-      pass('instahyre.fetch() treats the 285-page result window as a natural end (no cap warning, no truncated marker)');
+    if (windowEnd.length === 285 * 35 && windowEnd.truncated?.reason === 'result-window' && windowEnd.truncated.fetched === 285 * 35 && !windowEndErrors.some((m) => m.includes('raise max_pages'))) {
+      pass('instahyre.fetch() marks the 285-page result window truncated { reason: "result-window", fetched: 9975 } (no cap warning)');
     } else {
       fail(`instahyre.fetch() window end: jobs=${windowEnd.length} truncated=${JSON.stringify(windowEnd.truncated)} errors=${JSON.stringify(windowEndErrors)}`);
     }
@@ -294,6 +295,29 @@ try {
       pass('instahyre.fetch() keeps pages so far on an exhausted transient failure (no raise-max_pages warning)');
     } else {
       fail(`instahyre.fetch() transient failure: jobs=${kept.length} calls=${calls} errors=${JSON.stringify(fetchErrors)}`);
+    }
+  } finally {
+    console.error = origError;
+  }
+
+  // A fetch error on page 2 (after a good page 1) marks the partial result
+  // truncated 'fetch-error': the pages already read stay, the rest of the
+  // board is unread — the same partial signal as the computrabajo walk.
+  const page2Errors = [];
+  console.error = (...args) => { page2Errors.push(args.join(' ')); };
+  try {
+    const flakyFetch2 = async (url) => {
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      if (offset === 0) return page(Array.from({ length: 35 }, (_, i) => mk(i)), '/api/v1/job_search?limit=35&offset=35');
+      const err = new Error('HTTP 503 Service Unavailable');
+      err.status = 503;
+      throw err;
+    };
+    const kept2 = await instahyre.fetch({ name: 'Instahyre' }, ctxWith(flakyFetch2));
+    if (kept2.length === 35 && kept2.truncated?.reason === 'fetch-error' && kept2.truncated.fetched === 35 && !page2Errors.some((m) => m.includes('raise max_pages'))) {
+      pass('instahyre.fetch() marks a page-2 fetch failure truncated { reason: "fetch-error", fetched: 35 } (no cap warning)');
+    } else {
+      fail(`instahyre.fetch() page-2 failure: jobs=${kept2.length} truncated=${JSON.stringify(kept2.truncated)} errors=${JSON.stringify(page2Errors)}`);
     }
   } finally {
     console.error = origError;
