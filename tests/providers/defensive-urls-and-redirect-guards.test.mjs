@@ -68,7 +68,8 @@ test('dover survives surrogate or traversal company names returned by slug looku
   assert.equal(doverResolveBoard({ careers_url: `https://app.dover.com./Acme/careers/${BOARD_UUID}` })?.board, BOARD_UUID);
   assert.equal(doverResolveBoard({ careers_url: `https://user@app.dover.com/Acme/careers/${BOARD_UUID}` }), null);
   assert.equal(doverResolveBoard({ careers_url: `https://app.dover.com:8443/Acme/careers/${BOARD_UUID}` }), null);
-  assert.equal(doverResolveBoard({ careers_url: `https://app.dover.com/%2e%2e/careers/${BOARD_UUID}` })?.company, 'company');
+  assert.equal(doverResolveBoard({ careers_url: `https://app.dover.com/%2e%2e/careers/${BOARD_UUID}` }), null);
+  assert.equal(doverResolveBoard({ careers_url: `https://app.dover.com/%252e%252e/careers/${BOARD_UUID}` })?.company, '%2e%2e');
 
   for (const hostileName of ['\uD800Broken', '..', '.']) {
     const jobs = await dover.fetch(
