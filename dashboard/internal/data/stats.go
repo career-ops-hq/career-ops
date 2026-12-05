@@ -34,6 +34,17 @@ func containsWord(s, word string) bool {
 		if !afterOk {
 			r, _ := utf8.DecodeRuneInString(s[end:])
 			afterOk = !unicode.IsLetter(r) && !unicode.IsDigit(r)
+			// A regular plural of a full word ("directors", "products") is
+			// the same word. Short stems ("pm", "ai", "head") stay exact.
+			if !afterOk && r == 's' && len(word) >= 5 {
+				rest := s[end+1:]
+				if rest == "" {
+					afterOk = true
+				} else {
+					r2, _ := utf8.DecodeRuneInString(rest)
+					afterOk = !unicode.IsLetter(r2) && !unicode.IsDigit(r2)
+				}
+			}
 		}
 		if beforeOk && afterOk {
 			return true
@@ -71,7 +82,7 @@ func CanonicalizeArchetype(raw string) string {
 	if strings.Contains(r, "transformation") || strings.Contains(r, "strategy") || strings.Contains(r, "consultant") || strings.Contains(r, "governance") || strings.Contains(r, "policy") {
 		return "AI Transformation & Governance"
 	}
-	if containsWord(r, "product") || containsWord(r, "project") || containsWord(r, "program") || containsWord(r, "pm") || strings.Contains(r, "projektkoordin") {
+	if containsWord(r, "product") || containsWord(r, "project") || containsWord(r, "program") || containsWord(r, "programme") || containsWord(r, "pm") || strings.Contains(r, "projektkoordin") {
 		return "Product & Program Mgmt"
 	}
 	if containsWord(r, "data") || containsWord(r, "analytics") || strings.Contains(r, "business intelligence") {
