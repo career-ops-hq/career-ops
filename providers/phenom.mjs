@@ -9,6 +9,7 @@ import { fetchJsonWithRetry, sleep } from './_http.mjs';
 // radancy (#2487, #2921).
 import { decodeEntities } from './_html-entities.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 // Phenom People provider — the "CareerConnect" career sites many large
 // enterprises run (branded domains like careers.exampleco.com). The search
@@ -73,21 +74,25 @@ const PAGE_DELAY_MS = 150; // polite pacing between page requests
 
 /** @param {import('./_types.js').PortalEntry} entry */
 export function resolveConfig(entry) {
-  const raw = entry.api || entry.careers_url || '';
+  const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
+  if (!raw) return null;
   let u;
   try {
-    u = new URL(raw);
+    u = new URL(raw.trim());
   } catch {
     return null;
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-  const block = entry.phenom && typeof entry.phenom === 'object' ? entry.phenom : {};
-  const urlPrefix = String(block.urlPrefix || 'global/en').replace(/^\/+|\/+$/g, '');
+  if (u.username || u.password || u.port) return null;
+  const block = entry?.phenom && typeof entry.phenom === 'object' ? entry.phenom : {};
+  const urlPrefix = String(block.urlPrefix ?? '').trim().replace(/^\/+|\/+$/g, '') || 'global/en';
+  const lang = typeof block.lang === 'string' && block.lang.trim() ? block.lang.trim() : 'en_global';
+  const country = typeof block.country === 'string' && block.country.trim() ? block.country.trim() : 'global';
   return {
     origin: u.origin,
     widgetsApi: `${u.origin}/widgets`,
-    lang: typeof block.lang === 'string' ? block.lang : 'en_global',
-    country: typeof block.country === 'string' ? block.country : 'global',
+    lang,
+    country,
     urlPrefix,
     selectedFields: block.selectedFields && typeof block.selectedFields === 'object' ? block.selectedFields : {},
   };
@@ -130,12 +135,12 @@ export function jobLocation(job) {
  */
 export function parseRefineSearch(json, cfg) {
   const rs = json?.refineSearch;
-  const total = typeof rs?.totalHits === 'number' ? rs.totalHits : null;
+  const total = Number.isFinite(rs?.totalHits) && rs.totalHits >= 0 ? rs.totalHits : null;
   const list = Array.isArray(rs?.data?.jobs) ? rs.data.jobs : [];
   const rows = [];
   for (const job of list) {
     if (!job || typeof job !== 'object') continue;
-    const id = job.jobId != null ? String(job.jobId) : '';
+    const id = job.jobId != null ? String(job.jobId).trim() : '';
     const title = decodeEntities(String(job.title || '').replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
     if (!id || !title) continue;
     // A lone surrogate in id throws URIError out of encodeURIComponent and
@@ -166,7 +171,7 @@ export default {
 
   async fetch(entry, ctx) {
     const cfg = resolveConfig(entry);
-    if (!cfg) throw new Error(`phenom: cannot resolve origin for ${entry.name}`);
+    if (!cfg) throw new Error(`phenom: cannot resolve origin for ${entry?.name}`);
 
     const maxPages = resolveMaxPages(entry);
     // Honor a context page cap — verify-portals' liveness probe sets
@@ -258,20 +263,27 @@ export default {
       if (total !== null && (page + 1) * PAGE_SIZE >= total) break;
     }
     // Never during a probe: on a max_pages: 1 entry the probe's one page is also
-    // the entry's last, so page === maxPages alone cannot tell them apart (#7180).
-    if (stopReason === 'complete' && page === maxPages && ctxCap === Infinity) stopReason = 'cap';
+    // the entry's last, so maxPages === ctxCap cannot distinguish them (#7180).
+    if (stopReason === 'complete' && page === maxPages && maxPages < ctxCap) stopReason = 'cap';
 
     // The cap is a safety net, not a working limit — silent by design, but a
     // tenant that actually hits it needs to be surfaced (mirrors
     // providers/workday.mjs's identical "raise max_pages" warning).
     if (stopReason === 'cap') {
       const jobsSummary = `${jobs.length}${total !== null ? ` of ${total}` : ''} jobs`;
-      console.error(`⚠️  phenom: ${entry.name} truncated at max_pages=${maxPages} (${jobsSummary}) — raise max_pages on this entry for more`);
+      console.error(`⚠️  phenom: ${entry?.name} truncated at max_pages=${maxPages} (${jobsSummary}) — raise max_pages on this entry for more`);
     }
 
-    // A page cap or a failed page leaves the board partial; tag it (the workdayTruncated convention)
-    // so a caller can tell without reading stderr.
-    if (stopReason === 'cap' || stopReason === 'fetch-error') /** @type {any} */ (jobs).phenomTruncated = true;
+    // A page cap or a failed page leaves the board partial; tag both the legacy
+    // phenomTruncated flag and canonical markTruncated() so boardTruncation()
+    // reports the cause and counts.
+    if (stopReason === 'cap' || stopReason === 'fetch-error') {
+      /** @type {any} */ (jobs).phenomTruncated = true;
+      markTruncated(jobs, stopReason === 'cap' ? 'page-cap' : 'fetch-error', {
+        fetched: jobs.length,
+        ...(total === null ? {} : { total }),
+      });
+    }
 
     return jobs;
   },
