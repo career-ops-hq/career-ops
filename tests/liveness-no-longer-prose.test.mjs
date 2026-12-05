@@ -46,6 +46,9 @@ test('live copy that says "no longer" about the work is not expired', () => {
     'This role is no longer taking applications via email; apply online.',
     'This role is no longer advertised on LinkedIn; apply on our website.',
     'This role is no longer available remotely; onsite applications are open.',
+    'This job is no longer available remotely; onsite applications are open.',
+    'This role is no longer available in this country.',
+    'This opening is closed to external candidates.',
   ]) {
     assert.equal(classify(text).result, 'active', text);
   }

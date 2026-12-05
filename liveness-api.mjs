@@ -111,7 +111,7 @@ const SR_POSTING_PATH_RE = /^\/([^/]+)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 // /apply/useMyLastApplication). The CXS job endpoint has no such resource, so the
 // suffix would make a live posting answer 404 and read as removed.
 function withoutApplySuffix(jobPath) {
-  return jobPath.replace(/\/apply(?:\/.*)?$/, '');
+  return jobPath.replace(/\/apply(?:\/.*)?$/i, '');
 }
 
 const ATS_PROVIDERS = [
