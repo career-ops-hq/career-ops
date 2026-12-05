@@ -850,7 +850,11 @@ export function scoreDomain(title) {
     // not, so both the occupation and the conjunction are read with bracketed
     // text removed, and stripping a modifier never creates a pairing.
     // Remove bracketed modifiers and trailing location/shift tags (" - Remote").
-    const bare = bracketText(title).split(/\s+[-–—]\s+/)[0].trim();
+    // A leading tag ("Remote - Nurses and Engineers") is metadata too: skip
+    // it and read the segment that carries the title.
+    const dashParts = bracketText(title).split(/\s+[-–—]\s+/).map((p) => p.trim());
+    const META_TAG_RE = /^(?:remote|hybrid|on-?site|full[- ]time|part[- ]time|contract|temporary|urgent|hiring)$/i;
+    const bare = (dashParts.length > 1 && META_TAG_RE.test(dashParts[0]) ? dashParts[1] : dashParts[0]) || '';
     // An enumeration pairs a generic "engineer(s)" role with a denylisted
     // occupation as separate list items, in either order, of any length, with
     // commas, "&", "/" or "and" between them ("Nurses, Plumbers and
@@ -859,12 +863,28 @@ export function scoreDomain(title) {
     // for Hospitals and Nurses"), stop before the domain preposition so its
     // "and" never splits the role; otherwise ("Director of Nurses and
     // Engineers") evaluate the post-preposition occupation list as well.
-    const [headPhrase, tailPhrase = ''] = bare.split(/\s+\b(?:for|of|in|to|at|on|with)\b\s+/i, 2);
-    const scanTarget = tailPhrase && !TECH_ROLE_RE.test(headPhrase) ? tailPhrase : headPhrase;
-    const items = scanTarget
+    const prepMatch = /\s+\b(for|of|in|to|at|on|with)\b\s+/i.exec(bare);
+    const headPhrase = prepMatch ? bare.slice(0, prepMatch.index) : bare;
+    const tailPhrase = prepMatch ? bare.slice(prepMatch.index + prepMatch[0].length) : '';
+    const splitItems = (text) => text
       .split(/\s*(?:\band\b|[,&/])\s*/i)
       .map((item) => item.trim())
       .filter((item) => item !== '');
+    let items;
+    if (tailPhrase && !TECH_ROLE_RE.test(headPhrase)) {
+      // The preposition belongs to the last head item ("Nurses and Director
+      // of Engineers"): keep the items before it and rejoin that one.
+      const headItems = splitItems(headPhrase);
+      const tailItems = splitItems(tailPhrase);
+      const lastHead = headItems.pop();
+      const first = tailItems.shift();
+      items = [...headItems];
+      items.push(lastHead && first ? `${lastHead} ${prepMatch[1].toLowerCase()} ${first}` : (first ?? lastHead));
+      items.push(...tailItems);
+      items = items.filter(Boolean);
+    } else {
+      items = splitItems(headPhrase);
+    }
     // Fold each item the way occupations fold ("HVAC-Technician", double
     // spaces): the padded forms only match one consistent spelling.
     const engineerItem = (item) => /^(?:[\w-]+\s+){0,3}engineers?$/.test(foldForCompare(item));
