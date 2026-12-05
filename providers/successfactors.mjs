@@ -354,7 +354,10 @@ export function parseCsbJobs(json, cfg, locale) {
       .replace(/[?#&\s/\\]+/g, '-')
       .replace(/-{2,}/g, '-')
       .replace(/^-|-$/g, '') || 'job';
-    const url = `${cfg.base || cfg.origin}/job/${slug}/${id}-${locale}`;
+    // "." and ".." (also as %2e) are path dot-segments: /job/../1-en_US resolves to
+    // /1-en_US and drops the posting route. Same cosmetic fallback as a blank slug.
+    const safeSlug = /^(?:\.|%2e){1,2}$/i.test(slug) ? 'job' : slug;
+    const url = `${cfg.base || cfg.origin}/job/${safeSlug}/${id}-${locale}`;
     out.push({
       id,
       title,
@@ -499,6 +502,9 @@ async function fetchCsb(entry, cfg, ctx, { probe = false, quiet = false } = {}) 
     }
     // A cap, not a failure or the natural end, stopped this locale: say so instead
     // of returning a silent subset.
+    // A cap seen in an early sweep no longer applies once a later sweep has read
+    // every posting the board reported.
+    if (capHit && total !== null && localeIds.size >= total) capHit = false;
     if (capHit) truncated.push(total !== null ? `${locale} ${localeIds.size} of ${total} jobs` : `${locale} ${localeIds.size} jobs, total unknown`);
   }
   if (truncated.length && !quiet) {
@@ -572,7 +578,10 @@ async function fetchRmk(entry, cfg, ctx) {
     startrow += rawTiles;
     if (jobs.length >= maxJobs || page === maxPages - 1) {
       // A short final page means the board ended on its own, not at the cap.
-      capped = !probeLimit && (jobs.length >= maxJobs || rawTiles >= pageSize);
+      // Slicing that drops jobs, or a full page, means more may exist. A short page
+      // after the first wins over the ceiling: the board ended on its own, even
+      // when its last job is exactly the max_jobs-th.
+      capped = !probeLimit && (jobs.length > maxJobs || rawTiles >= pageSize);
       break;
     }
   }
