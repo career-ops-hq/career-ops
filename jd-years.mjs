@@ -88,8 +88,12 @@ const WORD_NUMBERS = /** @type {Record<string, number>} */ ({
   zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
   nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15,
   sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
+  thirty: 30, forty: 40, fifty: 50,
 });
-const NUM = `(?:\\d{1,2}(?:\\.\\d)?|${Object.keys(WORD_NUMBERS).join('|')})`;
+// "twenty-five", "thirty one": a tens word plus a unit. Matched before the bare
+// words so "twenty-five years" is not read as "twenty" or as "five".
+const COMPOUND_NUMBER = `(?:twenty|thirty|forty|fifty)[\\s-]+(?:one|two|three|four|five|six|seven|eight|nine)`;
+const NUM = `(?:\\d{1,2}(?:\\.\\d)?|${COMPOUND_NUMBER}|${Object.keys(WORD_NUMBERS).join('|')})`;
 // "five (5)" or "5 (five)" — a number restated in the other spelling.
 const RESTATED = `(?:\\s*\\(\\s*(?:\\d{1,2}|${Object.keys(WORD_NUMBERS).join('|')})\\s*\\+?\\s*\\))?`;
 const PLUS = `(?:\\s*\\+|[\\s-]*plus\\b)?`;
@@ -217,8 +221,13 @@ function zhNumber(raw) {
 
 /** @param {string} raw */
 function toNumber(raw) {
-  const key = raw.toLowerCase();
-  return key in WORD_NUMBERS ? WORD_NUMBERS[key] : Number(raw);
+  const key = raw.toLowerCase().trim();
+  if (key in WORD_NUMBERS) return WORD_NUMBERS[key];
+  const compound = key.split(/[\s-]+/);
+  if (compound.length === 2 && compound[0] in WORD_NUMBERS && compound[1] in WORD_NUMBERS) {
+    return WORD_NUMBERS[compound[0]] + WORD_NUMBERS[compound[1]];
+  }
+  return Number(raw);
 }
 
 const LIST_MARKER = /^\s*(?:[-*•·]|\d+[.)])(?:\s+|$)/;

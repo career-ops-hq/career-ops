@@ -52,6 +52,11 @@ const PARSE_CASES = [
   // A short line with a spelled-out count and no digit is a bar, not a heading
   ['Requires five years of experience', 'stated', 5, true, '5+'],
   ['Five years experience required', 'stated', 5, true, '5+'],
+  // Compound number words above twenty are read whole, never as their last
+  // word ("twenty-two" is not "two") or their first ("twenty-five" is not 20)
+  ['Minimum twenty-two years of experience required', 'none', null, false, 'none stated'],
+  ['Minimum twenty five years of experience required', 'none', null, false, 'none stated'],
+  ['Three years of experience required; thirty-five years preferred', 'stated', 3, true, '3+'],
   ['Five years of experience required, plus the following:', 'stated', 5, true, '5+'],
   ['5 years of experience required, plus the following:', 'stated', 5, true, '5+'],
   ['Qualifications\nTen years of relevant experience\nBS degree', 'stated', 10, true, '10+'],
