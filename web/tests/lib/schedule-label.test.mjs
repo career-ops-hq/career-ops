@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   EMPTY_SCHEDULES_HINT,
+  FILTER_FALLBACK_NOTE,
   SCHEDULED_SCANS_INTRO,
   scanEngineDetail,
   scanEngineLabel,
@@ -43,4 +44,9 @@ test("scheduled-scan copy talks about checking job boards", () => {
   assert.equal(/zero-token/i.test(copy), false);
   assert.equal(/\bATS\b/.test(copy), false);
   assert.equal(copy.includes("Every 1 days"), false);
+});
+
+test("the filter note says an empty list uses the portals.yml list", () => {
+  assert.match(FILTER_FALLBACK_NOTE, /empty/i);
+  assert.match(FILTER_FALLBACK_NOTE, /portals\.yml/);
 });
