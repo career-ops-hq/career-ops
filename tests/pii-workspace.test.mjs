@@ -1021,3 +1021,37 @@ test('a listed link to the token map is skipped, so the map is never scrubbed or
     assert.deepEqual(map.__files__, JSON.parse(before).__files__);
   });
 });
+
+test('a default file that is a link to the token map is skipped, listed or not', (t) => {
+  withTempDir((dir) => {
+    writeFiles(dir, {
+      'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\n',
+      'config/profile.yml': 'name: Jane Placeholder\n',
+    });
+    assert.equal(runCli(dir, 'scrub').status, 0);
+    const mapFile = path.join(dir, '.pii-token-map.json');
+    try {
+      fs.symlinkSync(mapFile, path.join(dir, 'cv.md'));
+    } catch {
+      t.skip('symbolic links are not available here');
+      return;
+    }
+    const before = fs.readFileSync(mapFile, 'utf8');
+    for (const config of [
+      'protected:\n  names:\n    - Jane Placeholder\n',
+      'protected:\n  names:\n    - Jane Placeholder\nworkspace_files:\n  - cv.md\n',
+    ]) {
+      fs.writeFileSync(path.join(dir, 'config/privacy.yml'), config, 'utf8');
+      const res = runCli(dir, 'scrub');
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.stderr.match(/"cv\.md" is the token map; skipped/g)?.length, 1, 'reported once');
+      assert.doesNotMatch(res.stdout + res.stderr, /cv\.md: tokenized/);
+      const map = JSON.parse(fs.readFileSync(mapFile, 'utf8'));
+      assert.equal(map.PRIVACY_VALUE_1, 'Jane Placeholder', 'the map keeps the real value');
+      assert.deepEqual(map.__files__, JSON.parse(before).__files__);
+    }
+    const restore = runCli(dir, 'restore');
+    assert.match(restore.stderr, /"cv\.md" is the token map; skipped/);
+    assert.equal(fs.readFileSync(path.join(dir, 'config/profile.yml'), 'utf8'), 'name: Jane Placeholder\n');
+  });
+});
