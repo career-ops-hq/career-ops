@@ -285,6 +285,7 @@ const MARKET_EVAL_FILES = {
   pt: 'oferta.md',
   ru: 'oferta.md',
   sg: 'offer.md',
+  sv: 'annons.md',
   tr: 'is-ilani.md',
   ua: 'oferta.md',
   vi: 'tuyen-dung.md',

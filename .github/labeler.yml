@@ -63,6 +63,7 @@
           # tests/labeler-globs.test.mjs fails when a directory is added or dropped.
           - modes/ar/**
           - modes/da/**
+          - modes/sv/**
           - modes/de/**
           - modes/es/**
           - modes/fr/**

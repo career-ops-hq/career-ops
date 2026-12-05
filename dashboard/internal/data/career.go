@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/santifer/career-ops/dashboard/internal/model"
+	"golang.org/x/text/unicode/norm"
 )
 
 var (
@@ -1006,10 +1007,10 @@ var trackerHeaderAliases = map[string]string{
 	"date": "date", "fecha": "date", "datum": "date", "data": "date",
 	"dato": "date", "tanggal": "date", "tarih": "date",
 	"company": "company", "empresa": "company",
-	"firma": "company", "virksomhed": "company", "virksomhet": "company", "perusahaan": "company",
+	"firma": "company", "företag": "company", "virksomhed": "company", "virksomhet": "company", "perusahaan": "company",
 	"entreprise": "company", "azienda": "company", "şirket": "company",
 	"via": "via", "role": "role", "puesto": "role",
-	"rolle": "role", "rola": "role", "vaga": "role", "ruolo": "role", "rol": "role",
+	"rolle": "role", "roll": "role", "rola": "role", "vaga": "role", "ruolo": "role", "rol": "role",
 	"location": "location", "ort": "location",
 	"score": "score", "punteggio": "score", "puan": "score",
 	"status": "status", "statut": "status", "stato": "status", "durum": "status",
@@ -1039,7 +1040,7 @@ func detectTrackerColumns(lines []string) map[string]int {
 		cells := splitTrackerRow(line)
 		m := make(map[string]int)
 		for i, c := range cells {
-			if name, ok := trackerHeaderAliases[strings.ToLower(c)]; ok {
+			if name, ok := trackerHeaderAliases[norm.NFC.String(strings.ToLower(c))]; ok {
 				// Unconditional assign: with a duplicated header name the LAST
 				// occurrence wins, matching detectColumns in tracker-parse.mjs
 				// (which this function mirrors) — first-wins here made the two
