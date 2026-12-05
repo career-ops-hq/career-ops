@@ -3,7 +3,7 @@
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, chmodSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -157,7 +157,7 @@ test('derived pay is rebuilt when a linked report or the profile rates change', 
 });
 
 test('a report that could not be read is retried once it can be', async (t) => {
-  if (process.getuid?.() === 0) return t.skip('root reads any file');
+  if (process.platform === 'win32' || process.getuid?.() === 0) return t.skip('chmod 000 does not block reads here');
   const ws = workspace('unreadable', { reports: { '001-acme.md': posted(150000, 200000) } });
   const file = join(ws.root, 'reports', '001-acme.md');
   chmodSync(file, 0o000);
@@ -170,4 +170,12 @@ test('a report that could not be read is retried once it can be', async (t) => {
   const q = await rows(ws);
   assert.match(q.err, /index stale/);
   assert.equal(q.rows[0].comp_min, 150000);
+});
+
+test('sync reads the profile once, so the fingerprint and the salary rows share one snapshot', () => {
+  const src = readFileSync(new URL('../tracker.mjs', import.meta.url), 'utf8');
+  const sync = src.slice(src.indexOf('const payProfile = readProfileTarget();'));
+  assert.match(sync, /payInputsHash\(apps\.map\(\(a\) => a\.report\), ctx\.mdPath, payProfile\)/);
+  assert.match(sync, /const payCtx = \{ profile: payProfile,/);
+  assert.equal(sync.slice(0, sync.indexOf('payCtx')).split('readProfileTarget()').length, 2);
 });

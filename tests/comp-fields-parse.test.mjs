@@ -93,7 +93,7 @@ test('a benchmark in a clause is not posted pay because the line mentions the po
 test('comp fields are written after a multiline advertised_comp value', () => {
   const fields = { comp_min: 150000, comp_max: 200000, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated' };
   for (const adv of ['>-\n  $150K-$200K\n  per year', '"$150K-$200K"', '|\n  $150K-$200K\n\n  per year']) {
-    const md = report({ adv }).replace('score: 4.0\n', 'score: 4.0\n');
+    const md = report({ adv });
     const out = writeCompFields(md, fields);
     const ms = readMachineSummary(out);
     assert.ok(ms, JSON.stringify(adv));
@@ -110,5 +110,6 @@ test('an ATS salary cell with no currency keeps its bounds and leaves the curren
   assert.deepEqual([coded.comp_min, coded.comp_max, coded.comp_currency], [180000, 220000, 'USD']);
   assert.equal(compFromAts('115000').comp_min, 115000);
   assert.equal(compFromAts('no figure'), null);
+  assert.equal(compFromAts('Salary not disclosed (updated 2026)'), null);
   assert.equal(parseCompText('115000-130000'), null);
 });
