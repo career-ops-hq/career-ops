@@ -49,4 +49,5 @@ test("scheduled-scan copy talks about checking job boards", () => {
 test("the filter note says an empty list uses the portals.yml list", () => {
   assert.match(FILTER_FALLBACK_NOTE, /empty/i);
   assert.match(FILTER_FALLBACK_NOTE, /portals\.yml/);
+  assert.match(FILTER_FALLBACK_NOTE, /full scan.*title_filter/i);
 });
