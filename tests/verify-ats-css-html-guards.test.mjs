@@ -88,3 +88,17 @@ test('an unfinished comment in one stylesheet does not consume the next one', ()
   const html = baseHtml('/*').replace('</style>', '</style><style>.cv{column-count:2}</style>');
   assert.equal(auditAts(html).issues.some((i) => i.id === 'multi-column'), true);
 });
+
+test('a style attribute inside a stylesheet comment is not an inline style', () => {
+  const html = baseHtml('/* <!-- <span style="color:#fff"> --> */');
+  assert.equal(auditAts(html).issues.some((i) => i.id === 'hidden-text'), false);
+  const real = baseHtml('body{font-family:Arial;}', '<span style="color:#fff">hidden</span>');
+  assert.equal(auditAts(real).issues.some((i) => i.id === 'hidden-text'), true);
+});
+
+test('a literal "<" in heading text is text, not a tag that swallows the closing div', () => {
+  const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"></head><body><p>jane@example.com +1 415 555 0100 ${'word '.repeat(70)}</p>` +
+    '<div class="section-title">Experience (< 10 years)</div><div>x</div><div class="section-title">Education</div><div class="section-title">Skills</div></body></html>';
+  assert.equal(auditAts(html).issues.some((i) => i.id === 'section-headings'), false);
+  assert.ok(extractHeadings('<div class="section-title">Experience (< 10 years)</div>').some((h) => h.startsWith('experience')));
+});
