@@ -432,18 +432,28 @@ TECH_CANONICAL.set('cicd', 'CI/CD').set('ci cd', 'CI/CD');
 // pattern so prose ("ready to go", "go-to-market", "GO") never false-fires;
 // GO_MENTION_RE below handles exact-case "Go" safely in a separate pass.
 const TECH_MENTION_RE = /(?<!\w)(JavaScript|TypeScript|Python|Ruby|Java|Golang|Rust|Node\.?js|React Native|ReactJS|React\.js|React|Angular|Vue\.?js|Next\.?js|NextJS|Django|Flask|FastAPI|Rails|PHP|Laravel|Symfony|Kotlin|Swift|C\+\+|C#|C Sharp|\.NET|dotnet|MongoDB|Mongo|MySQL|PostgreSQL|Postgres|Elasticsearch|Redis|Snowflake|BigQuery|Databricks|Airflow|dbt|gRPC|GraphQL|REST|AWS|GCP|Azure|Docker|Kubernetes|k8s|Terraform|CI\/CD|CICD|PyTorch|TensorFlow|Supabase|Inngest)(?!\w)/gi;
+// Case-insensitive spelling of a literal word, so "Go-To-Market" and "Go To
+// Market" read as prose too while the "Go" itself stays exact-case.
+const ci = (w) => w.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`);
 // "Go-based" is the language; "Go-to-market" and friends are prose compounds.
-const GO_COMPOUND_PROSE = String.raw`(?!-(?:to-|getter|between|live|ahead|around|kart)\b)`;
-const GO_MENTION_RE = new RegExp(String.raw`(?<!\w)Go(?!\w)${GO_COMPOUND_PROSE}(?!\s+(?:to|live|ahead|beyond|deeper|back|forward|through|on-?site)\b)`, 'g');
+const GO_COMPOUND_PROSE = `(?!-(?:${ci('to')}-|${['getter', 'between', 'live', 'ahead', 'around', 'kart'].map(ci).join('|')})\\b)`;
+const GO_PROSE_NEXT = ['live', 'ahead', 'beyond', 'deeper', 'back', 'forward', 'through', 'on-?site'].map(ci).join('|');
+const GO_MENTION_RE = new RegExp(String.raw`(?<!\w)Go(?!\w)${GO_COMPOUND_PROSE}(?!\s+(?:${ci('to')}|${GO_PROSE_NEXT})\b)`, 'g');
 // "using Go to build ..." names the language even though "Go to" alone is
 // imperative prose ("Go to production ownership"): a language-use word before
-// Go lets the "to" through.
-const GO_USE_RE = new RegExp(String.raw`(?<=\b(?:using|in|with|of|writing|write|knowing|know|proficient\s+in|experience\s+(?:in|with))\s+)Go(?!\w)${GO_COMPOUND_PROSE}(?!\s+(?:live|ahead|beyond|deeper|back|forward|through|on-?site)\b)`, 'g');
+// Go lets the "to" through, unless the phrase is the "go to market" idiom.
+const GO_USE_RE = new RegExp(String.raw`(?<=\b(?:using|in|with|of|writing|write|knowing|know|proficient\s+in|experience\s+(?:in|with))\s+)Go(?!\w)${GO_COMPOUND_PROSE}(?!\s+(?:${GO_PROSE_NEXT})\b)(?!\s+${ci('to')}\s+${ci('market')}\b)`, 'g');
 // Words that are also ordinary English. They count as a technology only in the
 // spelling the technology uses (REST, Swift) and not before a prose noun that
 // makes them an adjective ("Swift turnaround"); "the rest of the week" and
 // "swift turnaround" must never read as a stack requirement.
 const AMBIGUOUS_TECH = new Map([['rest', 'REST'], ['swift', 'Swift']]);
+// A lowercase "rest" or "swift" is still the technology when the next word
+// says so ("rest API", "swift programming").
+const AMBIGUOUS_TECH_CONTEXT = {
+  rest: /^\s+(?:apis?|services?|endpoints?|architecture|backends?|clients?|framework|interfaces?)\b/i,
+  swift: /^\s+(?:programming|developers?|development|engineers?|engineering|ios|language|code|codebase|apps?)\b/i,
+};
 const SWIFT_PROSE_NEXT = /^\s+(?:turnaround|response|reply|delivery|action|decision|resolution|execution|onboarding|hiring|feedback|progress|growth|learner|learners|mover|movers|pace|paced|moving)\b/i;
 
 /**
@@ -457,7 +467,8 @@ export function extractTechMentions(description) {
   for (const m of text.matchAll(TECH_MENTION_RE)) {
     const exact = AMBIGUOUS_TECH.get(m[0].toLowerCase());
     if (exact) {
-      if (m[0] !== exact) continue;
+      const tail = text.slice(m.index + m[0].length);
+      if (m[0] !== exact && !AMBIGUOUS_TECH_CONTEXT[m[0].toLowerCase()]?.test(tail)) continue;
       if (exact === 'Swift' && SWIFT_PROSE_NEXT.test(text.slice(m.index + m[0].length))) continue;
     }
     hits.push({ index: m.index, tech: TECH_CANONICAL.get(m[0].toLowerCase()) || m[0] });
