@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   applicationAnswersContentHash,
@@ -12,7 +13,8 @@ import {
   parseApplicationAnswersSection,
   upsertApplicationAnswersSection,
 } from '../application-answers.mjs';
-import { readAnswersSection } from '../web/src/lib/apply/answers-read.mjs';
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const SNAPSHOT_A = {
   date: '2026-06-30',
@@ -146,7 +148,7 @@ test('legacy pre-versioning report on disk is archived without a retroactive sea
   assert.ok(updated.endsWith('## Interview Notes\nKeep me.\n'));
 });
 
-test('multi-version edits preserve full chain and stay readable to web answers-read + strict parser on CRLF and LF', () => {
+test('multi-version edits preserve full chain and stay readable to web answers-read + strict parser on CRLF and LF', async () => {
   const v1 = upsertApplicationAnswersSection('# Report\r\n\r\nBody.\r\n', SNAPSHOT_A);
   const v2 = upsertApplicationAnswersSection(v1, SNAPSHOT_B);
   const snapshotC = {
@@ -157,11 +159,17 @@ test('multi-version edits preserve full chain and stay readable to web answers-r
   const v3 = upsertApplicationAnswersSection(v2, snapshotC);
 
   assert.ok(v3.includes('\r\n'));
-  const webView = readAnswersSection({ parseApplicationAnswersSection }, v3);
-  assert.equal(webView.present, true);
-  assert.equal(webView.readable, true);
-  assert.equal(webView.state, 'submitted');
-  assert.equal(webView.freeText[0].answer, 'Third revision C.');
+  const webRoot = join(REPO_ROOT, 'web', 'src');
+  const webAnswersRead = join(REPO_ROOT, 'web', 'src', 'lib', 'apply', 'answers-read.mjs');
+  if (existsSync(webRoot)) {
+    assert.ok(existsSync(webAnswersRead), `Expected web mirror module at ${webAnswersRead}`);
+    const { readAnswersSection } = await import(pathToFileURL(webAnswersRead).href);
+    const webView = readAnswersSection({ parseApplicationAnswersSection }, v3);
+    assert.equal(webView.present, true);
+    assert.equal(webView.readable, true);
+    assert.equal(webView.state, 'submitted');
+    assert.equal(webView.freeText[0].answer, 'Third revision C.');
+  }
 
   const history = parseApplicationAnswersHistory(v3);
   assert.equal(history.length, 2);
