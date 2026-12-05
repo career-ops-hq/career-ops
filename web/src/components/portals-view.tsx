@@ -13,6 +13,17 @@ import { rich } from "@/lib/i18n/rich";
 import type { T } from "@/lib/i18n";
 
 type Company = { name: string; status: string; detail: string };
+export type LastScan = { label: string; group: string; ago: string; at: string };
+export type ScanSummary = { checked: number; ok: number; partial: number; unverified: number; failing: number; asOf: string | null; ago: string };
+
+const SCAN_CHIP: Record<string, string> = {
+  ok: "bg-emerald-500/15 text-emerald-800 dark:text-emerald-400",
+  partial: "bg-amber-500/15 text-amber-800 dark:text-amber-400",
+  unverified: "bg-amber-500/15 text-amber-800 dark:text-amber-400",
+  failing: "bg-red-500/15 text-red-700 dark:text-red-400",
+};
+const SCAN_ORDER: Record<string, number> = { failing: 0, unverified: 1, partial: 2, ok: 3 };
+
 type Result = { available: boolean; configured: boolean; companies: Company[]; error?: string };
 
 const TONE: Record<string, { dot: string; chip: string }> = {
@@ -40,10 +51,15 @@ export function PortalsView({
   watched,
   missing = false,
   target = "portals.yml",
+  lastScan = {},
+  scanSummary = null,
 }: {
   watched: WatchedCompany[];
   missing?: boolean;
   target?: string;
+  /** Each company's latest scan result, from data/portal-health.tsv. */
+  lastScan?: Record<string, LastScan>;
+  scanSummary?: ScanSummary | null;
 }) {
   const t = useT();
   const [res, setRes] = useState<Result | null>(null);
@@ -89,7 +105,7 @@ export function PortalsView({
         {loading && <span className="text-xs text-faint">{t("Probing each company's ATS… (~30–60s)")}</span>}
       </div>
 
-      {!res && watched.length > 0 && <WatchedList watched={watched} />}
+      {!res && watched.length > 0 && <WatchedList watched={watched} lastScan={lastScan} scanSummary={scanSummary} />}
 
       {res && !res.available && !res.error && (
         <p className="mt-4 rounded-xl border border-dashed border-border bg-surface/30 p-4 text-sm text-muted">
@@ -186,30 +202,80 @@ function FixAffordance({ company, job, onFix }: { company: string; job?: Job; on
   );
 }
 
-function WatchedList({ watched }: { watched: WatchedCompany[] }) {
+function WatchedList({ watched, lastScan, scanSummary }: { watched: WatchedCompany[]; lastScan: Record<string, LastScan>; scanSummary: ScanSummary | null }) {
   const t = useT();
   const scanned = watched.filter((c) => c.enabled).length;
+  const [problemsOnly, setProblemsOnly] = useState(false);
+  // Problems first, then the original order, so a failing board is not on row 140.
+  const ordered = useMemo(() => {
+    const rank = (c: WatchedCompany) => (c.enabled ? SCAN_ORDER[lastScan[c.name]?.group ?? ""] ?? 4 : 5);
+    return watched.map((c, i) => ({ c, i })).sort((a, b) => rank(a.c) - rank(b.c) || a.i - b.i);
+  }, [watched, lastScan]);
+  const problems = ordered.filter(({ c }) => c.enabled && ["failing", "unverified"].includes(lastScan[c.name]?.group ?? ""));
+  const neverScanned = watched.filter((c) => c.enabled && !lastScan[c.name]).length;
+  const shown = problemsOnly ? problems : ordered;
   return (
     <div className="mt-5">
       <p className="text-sm text-muted">
-        {rich(t("{scanned} scanned · {paused} paused · run a health check to see which boards still answer"), {
+        {rich(t("{scanned} scanned · {paused} paused"), {
           scanned: <span className="tabular-nums text-foreground">{scanned}</span>,
           paused: <span className="tabular-nums">{watched.length - scanned}</span>,
         })}
       </p>
+      {scanSummary && scanSummary.checked > 0 ? (
+        <div className="mt-3 rounded-xl border border-border bg-surface/50 px-4 py-3 text-sm">
+          <p className="font-medium text-foreground">
+            {scanSummary.ago ? t("Latest scan results, newest {ago}", { ago: scanSummary.ago }) : t("Latest scan results")}
+          </p>
+          <ul className="mt-1.5 flex flex-wrap gap-x-5 gap-y-1 text-muted">
+            <li>{rich(t("{n} answered"), { n: <span className="tabular-nums font-medium text-emerald-800 dark:text-emerald-400">{scanSummary.ok}</span> })}</li>
+            <li>{rich(t("{n} failing"), { n: <span className={cn("tabular-nums font-medium", scanSummary.failing > 0 ? "text-red-700 dark:text-red-400" : "text-foreground")}>{scanSummary.failing}</span> })}</li>
+            <li>{rich(t("{n} returned 0 jobs, not confirmed"), { n: <span className={cn("tabular-nums font-medium", scanSummary.unverified > 0 ? "text-amber-800 dark:text-amber-400" : "text-foreground")}>{scanSummary.unverified}</span> })}</li>
+            <li>{rich(t("{n} read only partly"), { n: <span className="tabular-nums font-medium text-foreground">{scanSummary.partial}</span> })}</li>
+            {neverScanned > 0 && <li>{rich(t("{n} never scanned"), { n: <span className="tabular-nums font-medium text-foreground">{neverScanned}</span> })}</li>}
+          </ul>
+          <p className="mt-1.5 text-xs text-faint">
+            {t('From each board\'s last scan in the past 7 days. "Check portal health" tests every careers link again now.')}
+          </p>
+          {problems.length > 0 && (
+            <button
+              type="button"
+              aria-pressed={problemsOnly}
+              onClick={() => setProblemsOnly((on) => !on)}
+              className="mt-2 inline-flex items-center rounded-full border border-border px-3 py-1 text-xs font-medium text-foreground transition-colors hover:border-brand/40 hover:text-brand-text max-sm:min-h-[44px]"
+            >
+              {problemsOnly ? t("Show all {n}", { n: watched.length }) : t("Show only the {n} with a problem", { n: problems.length })}
+            </button>
+          )}
+        </div>
+      ) : (
+        <p className="mt-3 rounded-xl border border-dashed border-border px-4 py-3 text-sm text-muted">
+          {t("No scan has recorded a result for these boards yet. Run a health check to see which boards still answer.")}
+        </p>
+      )}
       <ul className="mt-4 divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface/40">
-        {watched.map((c, i) => (
-          <li key={`${i}-${c.name}`} className={cn("flex items-center gap-3 px-4 py-2.5", !c.enabled && "opacity-60")}>
-            <CompanyLogo name={c.name} size={20} />
-            <span className="shrink-0 text-sm font-medium">{c.name}</span>
-            <span className="truncate font-mono text-xs text-faint">{c.host}</span>
-            {!c.enabled && (
-              <span className="ml-auto shrink-0 rounded bg-surface-hover px-1.5 py-0.5 text-[10px] font-semibold text-muted">
-                {t("paused")}
+        {shown.map(({ c, i }) => {
+          const scan = lastScan[c.name];
+          return (
+            <li key={`${i}-${c.name}`} className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5", !c.enabled && "opacity-60")}>
+              <CompanyLogo name={c.name} size={20} />
+              <span className="min-w-0 shrink text-sm font-medium">{c.name}</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-xs text-faint max-sm:hidden">{c.host}</span>
+              <span className="ml-auto flex shrink-0 items-center gap-2">
+                {!c.enabled ? (
+                  <span className="rounded bg-surface-hover px-1.5 py-0.5 text-[10px] font-semibold text-muted">{t("paused")}</span>
+                ) : scan ? (
+                  <>
+                    {scan.ago && <time dateTime={scan.at} className="text-[11px] text-faint tabular-nums max-sm:hidden">{scan.ago}</time>}
+                    <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-semibold", SCAN_CHIP[scan.group] ?? SCAN_CHIP.failing)}>{scan.label}</span>
+                  </>
+                ) : (
+                  <span className="rounded border border-dashed border-border px-1.5 py-0.5 text-[11px] text-muted">{t("Never scanned")}</span>
+                )}
               </span>
-            )}
-          </li>
-        ))}
+            </li>
+          );
+        })}
       </ul>
     </div>
   );
