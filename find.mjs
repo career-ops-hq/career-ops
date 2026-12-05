@@ -168,10 +168,12 @@ export function findMatches(rows, query, pdfIndex = new Map()) {
     const nq = normNum(q);
     hits = rows.filter(r => String(r.trackerNum) === nq || r.reportNum === nq);
   } else {
-    const ql = q.toLowerCase();
+    // NFKC first: a name typed precomposed and the same name stored decomposed (macOS) are one name.
+    const fold = (s) => String(s ?? '').normalize('NFKC').toLowerCase();
+    const ql = fold(q);
     hits = rows.filter(r =>
-      r.company.toLowerCase().includes(ql) ||
-      r.role.toLowerCase().includes(ql) ||
+      fold(r.company).includes(ql) ||
+      fold(r.role).includes(ql) ||
       roleFuzzyMatch(r.company, q) ||
       roleFuzzyMatch(r.role, q));
   }

@@ -929,7 +929,8 @@ async function query(args, ctx) {
   // match "Acme Labs".
   const company = flagValue(args, '--company');
   const role = flagValue(args, '--role');
-  if (role) { where.push('role LIKE ?'); params.push(`%${role}%`); }
+  // Role is filtered in JS too: SQL LIKE folds only ASCII case, and `%` / `_` in the
+  // query would act as wildcards, so "Ingénieur" missed "INGÉNIEUR" and "100%" matched anything.
   const since = flagValue(args, '--since');
   if (since) {
     if (!DATE_RE.test(since)) { ctx.error('Error: --since must be YYYY-MM-DD'); throw new TrackerExit(1); }
@@ -962,18 +963,25 @@ async function query(args, ctx) {
   // Limit after the company filter. A SQL LIMIT taken first can hide the
   // suffix match behind a page of unrelated substring hits, or drop it when
   // the LIKE matches nothing.
-  if (!company && limit > 0) { sql += ' LIMIT ?'; params.push(limit); }
+  if (!company && !role && limit > 0) { sql += ' LIMIT ?'; params.push(limit); }
 
   let rows = db.prepare(sql).all(...params);
+  // NFKC first: a name typed precomposed and the same name stored decomposed (macOS)
+  // are one name.
+  const fold = (text) => String(text ?? '').normalize('NFKC').toLowerCase();
+  if (role) {
+    const roleNeedle = fold(role);
+    rows = rows.filter((r) => fold(r.role).includes(roleNeedle));
+  }
   if (company) {
-    const needle = company.toLowerCase();
+    const needle = fold(company);
     rows = rows.filter((r) => {
       const cell = String(r.company ?? '');
-      if (cell.toLowerCase().includes(needle)) return true;
+      if (fold(cell).includes(needle)) return true;
       return companiesMatchIgnoringCorporateForm(cell, company);
     });
-    if (limit > 0) rows = rows.slice(0, limit);
   }
+  if ((company || role) && limit > 0) rows = rows.slice(0, limit);
   if (args.includes('--json')) {
     ctx.log(JSON.stringify(rows, null, 2));
   } else if (args.includes('--csv')) {
