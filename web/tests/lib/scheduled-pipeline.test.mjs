@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 
 import {
   acquireScanLock,
+  cleanFullScan,
   cleanPipeline,
   pipelineMessage,
   postScanSteps,
@@ -45,6 +46,64 @@ test("scan flags reach scan.mjs and leave the full-board scan alone", () => {
   assert.deepEqual(buildScanCommand({ engine: "portals", filters: { sinceDays: 3 }, pipeline }).args,
     ["--since", "3", "--quiet", "--verify", "--search-queries"]);
   assert.equal(buildScanCommand({ engine: "full", filters: {}, pipeline }).args.includes("--verify"), false);
+});
+
+test("full scan options keep the stored value when omitted, clear on null, and reject bad vendors", () => {
+  const base = { skipVendors: ["paylocity"], liveness: true, report: true };
+  assert.equal(cleanFullScan(undefined, base), base);
+  assert.equal(cleanFullScan(null, base), undefined);
+  assert.deepEqual(cleanFullScan({ skipVendors: [" Paylocity ", "paylocity"], liveness: true, junk: 1 }), {
+    skipVendors: ["paylocity"],
+    liveness: true,
+    report: false,
+  });
+  assert.throws(() => cleanFullScan([]), /Invalid full scan options/);
+  assert.throws(() => cleanFullScan({ vendors: "workday" }), /Invalid vendor list/);
+  assert.throws(() => cleanFullScan({ skipVendors: ["a b"] }), /Invalid skipped vendor list/);
+  assert.throws(() => cleanFullScan({ vendors: ["--json"] }), /Invalid vendor list/);
+});
+
+test("a job with full scan options runs the reverse-ATS sweep command", () => {
+  const root = path.join(os.tmpdir(), "career-ops-fullscan-root");
+  const fullScan = { skipVendors: ["paylocity"], liveness: true, report: true };
+  assert.deepEqual(buildScanCommand({ engine: "full", filters: { sinceDays: 30 }, fullScan }, root), {
+    script: "scan-ats-full.mjs",
+    args: ["--since", "30", "--skip-vendors", "paylocity", "--liveness", "--md-out", path.join(root, "reverse-ats-digests"), "--json"],
+  });
+  assert.deepEqual(buildScanCommand({ engine: "full", filters: { sinceDays: 7 }, fullScan: { vendors: ["paylocity"], liveness: false, report: false } }, root).args, [
+    "--since", "7", "--vendors", "paylocity", "--json",
+  ]);
+  assert.deepEqual(buildScanCommand({ engine: "portals", filters: { sinceDays: 7 }, fullScan }, root).script, "scan.mjs");
+  assert.deepEqual(buildScanCommand({ engine: "full", filters: { sinceDays: 5, ats: ["lever"] } }, root).args, [
+    "--since", "5", "--ats", "lever", "--limit", "150", "--json",
+  ]);
+});
+
+test("executeJob hands the engine the sweep flags with the digest under the data root", () => {
+  const temp = tempRoot("career-ops-fullscan-");
+  try {
+    let args = [];
+    const result = executeJob(temp, {
+      id: JOB_ID,
+      engine: "full",
+      filters: { sinceDays: 30 },
+      timezone: "UTC",
+      fullScan: { skipVendors: ["paylocity"], liveness: true, report: true },
+    }, {
+      spawnFn: (_node, command) => {
+        args = command;
+        return { status: 0, stdout: JSON.stringify({ postingsKept: 2 }), stderr: "" };
+      },
+    });
+    assert.equal(result.state, "success");
+    assert.equal(result.rolesFound, 2);
+    assert.equal(args[0], "scan-ats-full.mjs");
+    assert.equal(args[args.indexOf("--md-out") + 1], path.join(temp, "reverse-ats-digests"));
+    assert.equal(args.includes("--ats"), false);
+    assert.equal(args.includes("--limit"), false);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 });
 
 test("follow-up steps run in pipeline order with their flags", () => {

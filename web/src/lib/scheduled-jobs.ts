@@ -8,7 +8,7 @@ import {
 } from "./scheduled-jobs-store.mjs";
 import { nextScheduledRun } from "./scheduled-cadence.mjs";
 import { assertScheduledJobBody } from "./scheduled-job-input.mjs";
-import { cleanPipeline } from "./scheduled-pipeline.mjs";
+import { cleanFullScan, cleanPipeline } from "./scheduled-pipeline.mjs";
 import { scheduledStorePath } from "./scheduled-runner-path.mjs";
 
 export type JobStatus = "active" | "paused" | "deleted";
@@ -26,6 +26,14 @@ export type ScheduledPipeline = {
   score?: { model?: string; limit: number; livenessGate: boolean; resumePaused: boolean };
 };
 
+/** Reverse-ATS sweep options of the full-board engine (web/src/lib/scheduled-pipeline.mjs). */
+export type ScheduledFullScan = {
+  vendors?: string[];
+  skipVendors?: string[];
+  liveness: boolean;
+  report: boolean;
+};
+
 export type ScheduledJob = {
   id: string;
   name: string;
@@ -40,6 +48,7 @@ export type ScheduledJob = {
   /** Scan time limit in minutes; absent = the runner's default. */
   scanTimeoutMinutes?: number;
   pipeline?: ScheduledPipeline;
+  fullScan?: ScheduledFullScan;
   createdAt: string;
   updatedAt: string;
   lastRunAt?: string;
@@ -61,7 +70,7 @@ export type JobRun = {
 
 type QueueItem = { id: string; jobId: string; queuedAt: string };
 type Store = { jobs: ScheduledJob[]; runs: JobRun[]; queue: QueueItem[] };
-type JobFields = Pick<ScheduledJob, "name" | "engine" | "filters" | "timezone" | "startAt" | "every" | "unit" | "scanTimeoutMinutes" | "pipeline">;
+type JobFields = Pick<ScheduledJob, "name" | "engine" | "filters" | "timezone" | "startAt" | "every" | "unit" | "scanTimeoutMinutes" | "pipeline" | "fullScan">;
 
 export class ScheduledJobValidationError extends Error {
   constructor(message: string) {
@@ -136,8 +145,14 @@ export function parseScheduledJobInput(raw: unknown, base?: ScheduledJob): JobFi
   } catch (error) {
     throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid pipeline steps.");
   }
+  let fullScan: ScheduledFullScan | undefined;
+  try {
+    fullScan = cleanFullScan(input.fullScan, base?.fullScan) as ScheduledFullScan | undefined;
+  } catch (error) {
+    throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid full scan options.");
+  }
 
-  return { name, engine, unit, every, timezone, startAt, filters, ...(scanTimeoutMinutes ? { scanTimeoutMinutes } : {}), ...(pipeline ? { pipeline } : {}) };
+  return { name, engine, unit, every, timezone, startAt, filters, ...(scanTimeoutMinutes ? { scanTimeoutMinutes } : {}), ...(pipeline ? { pipeline } : {}), ...(fullScan ? { fullScan } : {}) };
 }
 
 export function listScheduledJobs(): Pick<Store, "jobs" | "runs"> {
@@ -183,6 +198,7 @@ export async function patchScheduledJob(id: string, raw: unknown): Promise<Sched
     Object.assign(current, fields, input.status ? { status: input.status } : {}, { updatedAt: new Date().toISOString() });
     if (!fields.scanTimeoutMinutes) delete current.scanTimeoutMinutes;
     if (!fields.pipeline) delete current.pipeline;
+    if (!fields.fullScan) delete current.fullScan;
     if (startChanged) current.nextRunAt = fields.startAt;
     else if (cadenceChanged) current.nextRunAt = nextScheduledRun(current.startAt, fields.every, fields.unit, Date.now(), fields.timezone) || current.nextRunAt;
     return current;

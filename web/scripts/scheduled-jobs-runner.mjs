@@ -21,6 +21,7 @@ import { scanFailureMessage } from "../src/lib/scheduled-scan-error.mjs";
 import {
   acquireScanLock,
   pipelineMessage,
+  fullScanArgs,
   pipelineScanArgs,
   postScanSteps,
   releaseScanLock,
@@ -120,13 +121,20 @@ function numericFilter(value, fallback, minimum, maximum = Number.POSITIVE_INFIN
   return Math.min(maximum, Math.max(minimum, Math.round(number)));
 }
 
-export function buildScanCommand(job) {
+export function buildScanCommand(job, root) {
   const filters = job.filters || {};
   const sinceDays = numericFilter(filters.sinceDays, 7, 1);
   if (job.engine === "portals") {
     return {
       script: "scan.mjs",
       args: ["--since", String(sinceDays), "--quiet", ...pipelineScanArgs(job)],
+    };
+  }
+
+  if (job.fullScan) {
+    return {
+      script: "scan-ats-full.mjs",
+      args: ["--since", String(sinceDays), ...fullScanArgs(job, root), "--json"],
     };
   }
 
@@ -313,7 +321,7 @@ function runScan(root, job, options) {
     let tempPortals = null;
     try {
       tempPortals = writeJobPortals(root, job);
-      const command = buildScanCommand(job);
+      const command = buildScanCommand(job, root);
       const args = [...command.args];
       if (command.script === "scan-ats-full.mjs" && hasResumableCheckpointShape(root)) args.push("--resume-if-compatible");
       const scanRunId = `${startedAt}-${attempt}-${randomUUID()}`;
