@@ -122,3 +122,12 @@ test('analyze-patterns counts the gaps of CRLF reports like LF ones', () => {
   assert.deepEqual(crlfResult.techStackGaps, lf.techStackGaps);
   assert.equal(crlfResult.blockerBase, lf.blockerBase);
 });
+
+test('calibrate: trailing spaces or tabs after the feedback label still find the quote', () => {
+  const journal = (pad) => `## Entry: 2026-01-09\n- **Outcome Type**: rejected${pad}\n- **Verbatim Feedback**:${pad}\n> too junior${pad}\n- **Notes**: n${pad}\n`;
+  const want = parseOutcomeJournal(journal(''));
+  assert.deepEqual(want.feedback, ['too junior']);
+  assert.deepEqual(parseOutcomeJournal(journal('  ')), want);
+  assert.deepEqual(parseOutcomeJournal(journal('\t')), want);
+  assert.deepEqual(parseOutcomeJournal(crlf(journal('  '))), want);
+});
