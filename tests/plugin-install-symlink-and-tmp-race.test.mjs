@@ -8,7 +8,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { execFileSync } from 'node:child_process';
@@ -142,7 +142,7 @@ test('scaffoldNew refuses pre-existing dangling symlinks at destination', (t) =>
 test('unsafeGitEntries finds a tracked symlink that core.symlinks=false would check out as a text file', (t) => {
   const repo = mkdtempSync(path.join(tmpdir(), 'co-git-sym-'));
   try {
-    const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t.test', ...args], { stdio: 'pipe' });
+    const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t.test', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=' + devNull, ...args], { stdio: 'pipe' });
     git('init', '-q');
     writeFileSync(path.join(repo, 'ok.txt'), 'fine\n');
     try { symlinkSync('/etc/passwd', path.join(repo, 'leak.json')); } catch (err) {

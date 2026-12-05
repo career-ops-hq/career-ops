@@ -14,6 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdtempSync, mkdirSync, rmSync, cpSync, readdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { walkTree } from './lib/walk-tree.mjs';
 import { fileURLToPath } from 'node:url';
 import { validateManifest } from './plugins/_engine.mjs';
 import { hashPluginTree } from './plugins/_lock.mjs';
@@ -43,27 +44,21 @@ export function parseRepoArg(arg) {
 }
 
 /**
- * Reject symlinks and non-regular files inside a candidate plugin directory
+ * Reject symlinks inside a candidate plugin directory
  * before validateManifest() or auditPlugin() reads through them or cpSync()
  * copies them into plugins.local/. Excludes `.git` if still present.
  */
 function findUnsafeTreeEntries(dir) {
   const problems = [];
-  const walk = (abs, rel) => {
-    for (const entry of readdirSync(abs, { withFileTypes: true })) {
-      if (entry.name === '.git') continue;
-      const childAbs = path.join(abs, entry.name);
-      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
-      const st = lstatSync(childAbs);
-      if (st.isSymbolicLink()) {
-        problems.push(`${childRel}: symlink not allowed in installable plugin tree`);
-        continue;
-      }
-      if (st.isDirectory()) walk(childAbs, childRel);
-      else if (!st.isFile()) problems.push(`${childRel}: non-regular file not allowed in installable plugin tree`);
-    }
-  };
-  walk(dir, '');
+  // allowNestedCheckouts: a third-party tree gets no skipped directory, since a
+  // directory that hides from the walk would hide a symlink too.
+  walkTree(dir, {
+    links: 'skip',
+    onError: 'throw',
+    allowNestedCheckouts: true,
+    skip: (entry) => entry.name === '.git',
+    onSkip: (abs) => problems.push(`${path.relative(dir, abs).split(path.sep).join('/')}: symlink not allowed in installable plugin tree`),
+  });
   return problems;
 }
 
@@ -73,7 +68,8 @@ function findUnsafeTreeEntries(dir) {
  * file, which passes every on-disk check, so the tree itself has to be read.
  */
 export function unsafeGitEntries(dir, ref = 'HEAD') {
-  const out = execFileSync('git', ['-C', dir, 'ls-tree', '-r', '-z', ref], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
+  // String() because a stubbed execFileSync may hand back a Buffer.
+  const out = String(execFileSync('git', ['-C', dir, 'ls-tree', '-r', '-z', ref], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, maxBuffer: 256 * 1024 * 1024 }));
   const problems = [];
   for (const line of out.split('\0')) {
     const m = /^(\d+) \w+ [0-9a-f]+\t([\s\S]*)$/.exec(line);
