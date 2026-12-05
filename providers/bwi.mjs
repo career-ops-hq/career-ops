@@ -91,7 +91,8 @@ const SLUG_TAIL_RE = /-(?:m-w-d|m-d-w|w-m-d|d-m-w)?-?\d{4,6}$/i;
 export function slugToTitle(url) {
   let slug;
   try {
-    slug = new URL(url).pathname.split('/').pop() || '';
+    // The slug is the first segment after /job/ (later segments such as /apply are ignored); a bare /job/ has none.
+    slug = new URL(url).pathname.match(/\/job\/([^/]+)/)?.[1] || '';
   } catch {
     return '';
   }
