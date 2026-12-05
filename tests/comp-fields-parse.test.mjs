@@ -51,3 +51,11 @@ test('bands stated in different pay units are not combined', () => {
   const shared = parseCompText('$120,000-$140,000 per year (NY); $110,000-$130,000 (CA)');
   assert.deepEqual([shared.min, shared.max, shared.bands], [110000, 140000, 2]);
 });
+
+test('bands in different currencies are not combined', () => {
+  assert.equal(parseCompText('USD 100,000-120,000 (US); CAD 140,000-160,000 (Canada)'), null);
+  const same = parseCompText('USD 100,000-120,000 (NY); USD 90,000-110,000 (TX)');
+  assert.deepEqual([same.min, same.max, same.currency], [90000, 120000, 'USD']);
+  const inherited = parseCompText('$100,000-$120,000 (NY); 90,000-110,000 (TX)');
+  assert.equal(inherited.currency, 'USD');
+});
