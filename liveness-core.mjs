@@ -1,5 +1,7 @@
 import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers } from './tracker-parse.mjs';
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
+import { sectionKind } from './lib/pipeline-sections.mjs';
+import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
 
 // Portals write closure banners with typographic punctuation and accents:
 // WTTJ renders "Cette offre n’est plus disponible." with U+2019, not ASCII "'".
@@ -789,4 +791,62 @@ export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAU
     rows.push({ num: row.num, company: row.company, role: row.role, status: row.status, url });
   }
   return rows;
+}
+
+const PIPELINE_CHECKBOX = /^(\s*-\s*)\[([ xX])\](.*)$/;
+
+function pipelinePendingRows(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  let inPending = false;
+  const rows = [];
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (/^##[ \t]/.test(t)) inPending = sectionKind(t) === 'pending';
+    if (!inPending) continue;
+    const m = lines[i].match(PIPELINE_CHECKBOX);
+    if (!m || m[2] !== ' ') continue;
+    const url = m[3].split('|')[0].trim();
+    if (/^https?:\/\/\S+$/i.test(url) && postingUrl(url)) rows.push({ index: i, url });
+  }
+  return { lines, rows };
+}
+
+/**
+ * Posting URLs of the open (`- [ ]`) rows under `## Pending` in pipeline.md,
+ * once each. `local:` JD rows and rows with no http(s) URL are not checkable.
+ *
+ * @param {string} pipelineText
+ * @returns {string[]}
+ */
+export function pendingPipelineUrls(pipelineText) {
+  return [...new Set(pipelinePendingRows(pipelineText).rows.map((r) => r.url))];
+}
+
+/**
+ * Close open Pending rows whose posting is in `closedUrls`. The checkbox flip
+ * is the inbox Skip button's own writer (applyInboxSkip), so the row leaves the
+ * inbox and the batch queue the same way; a `closed YYYY-MM-DD` cell is then
+ * appended to each row that flipped. No line is removed.
+ *
+ * @param {string} pipelineText
+ * @param {Iterable<string>} closedUrls
+ * @param {string} day YYYY-MM-DD
+ * @returns {{text: string, closed: string[]}}
+ */
+export function planPendingExpiry(pipelineText, closedUrls, day) {
+  const closed = new Set([...closedUrls].filter(Boolean));
+  const nl = String(pipelineText ?? '').includes('\r\n') ? '\r\n' : '\n';
+  let text = String(pipelineText ?? '');
+  const hit = [];
+  for (const url of new Set(pipelinePendingRows(text).rows.map((r) => r.url))) {
+    if (!closed.has(url)) continue;
+    const before = text.split(/\r?\n/);
+    const res = applyInboxSkip(text, url, true);
+    if (!res.ok || res.changed === 0) continue;
+    const after = res.text.split(/\r?\n/);
+    for (let i = 0; i < after.length; i++) if (after[i] !== before[i]) after[i] += ` | closed ${day}`;
+    text = after.join(nl);
+    for (let n = 0; n < res.changed; n++) hit.push(url);
+  }
+  return { text, closed: hit };
 }
