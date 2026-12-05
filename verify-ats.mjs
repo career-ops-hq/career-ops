@@ -409,7 +409,36 @@ function hasMultiColumn(blob, blocks = false) {
  * @returns {string}
  */
 function stripStyleBodies(html) {
-  return html.replace(/(<style(?=[\s/>])[^>]*>)[\s\S]*?(<\/style(?=[\s/>])[^>]*>)/gi, '$1$2');
+  let out = '';
+  let cursor = 0;
+  for (const blk of scanStyleBlocks(html)) {
+    out += html.slice(cursor, blk.bodyStart) + html.slice(blk.bodyEnd, blk.end);
+    cursor = blk.end;
+  }
+  return out + html.slice(cursor);
+}
+
+/**
+ * Locate each real `<style>` element. Walks the markup tag by tag, so a
+ * `<style>` or `</style>` written inside a quoted attribute value or a comment
+ * is skipped instead of being taken as a stylesheet boundary.
+ * @param {string} html
+ * @returns {{bodyStart:number, bodyEnd:number, end:number}[]}
+ */
+function scanStyleBlocks(html) {
+  const blocks = [];
+  const re = new RegExp(
+    '<!--[\\s\\S]*?(?:-->|$)' +
+    '|(<style(?=[\\s/>])(?:"[^"]*"|\'[^\']*\'|[^>"\'])*>)([\\s\\S]*?)(<\\/style(?=[\\s/>])(?:"[^"]*"|\'[^\']*\'|[^>"\'])*>)' +
+    '|<\\/?[a-zA-Z][^\\s/>]*(?:"[^"]*"|\'[^\']*\'|[^>"\'])*>',
+    'gi'
+  );
+  for (const m of html.matchAll(re)) {
+    if (m[1] === undefined) continue;
+    const bodyStart = m.index + m[1].length;
+    blocks.push({ bodyStart, bodyEnd: bodyStart + m[2].length, end: m.index + m[0].length });
+  }
+  return blocks;
 }
 
 function extractStyleText(html) {
@@ -423,7 +452,7 @@ function extractStyleText(html) {
  * @returns {string[]}
  */
 function extractStyleBodies(html) {
-  return [...html.matchAll(/<style(?=[\s/>])[^>]*>([\s\S]*?)<\/style(?=[\s/>])[^>]*>/gi)].map(m => m[1]);
+  return scanStyleBlocks(html).map(blk => html.slice(blk.bodyStart, blk.bodyEnd));
 }
 
 /**
@@ -1667,4 +1696,4 @@ Keyword coverage (--keywords / --role) is advisory and never changes the score.`
     // Set exitCode (don't process.exit) so buffered stdout drains before exit.
     process.exitCode = pass ? 0 : 1;
   }
-}
+                   }
