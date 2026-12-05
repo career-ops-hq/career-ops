@@ -69,20 +69,36 @@ try {
         children: [
           { id: 'bad-\uD800-id', text: 'Acme | Staff Eng | Remote' },
           { id: { toString: null }, text: 'Beta | ML Eng | NYC' },
+          { id: 'bad-\uD800-id', objectID: '77001', text: 'Delta | SRE | Remote' },
+          { text: 'Epsilon | QA | Remote' },
+          { id: Number.NaN, text: 'Zeta | Data | Remote | https://zeta.example/jobs/9' },
           { id: '99901', text: 'Gamma | Platform Eng | Remote | https://gamma.example/jobs/1' },
         ],
       };
     },
   });
   if (
-    hnJobs.length === 3
-    && hnJobs[0].url === 'https://news.ycombinator.com/item?id=42000'
+    // Linkless rows with only unusable ids are skipped; a usable objectID backs up a bad id;
+    // a genuinely absent id keeps the thread-URL fallback; an in-text link survives a bad id.
+    hnJobs.length === 4
+    && hnJobs[0].url === 'https://news.ycombinator.com/item?id=77001'
     && hnJobs[1].url === 'https://news.ycombinator.com/item?id=42000'
-    && hnJobs[2].url === 'https://gamma.example/jobs/1'
+    && hnJobs[2].url === 'https://zeta.example/jobs/9'
+    && hnJobs[3].url === 'https://gamma.example/jobs/1'
   ) {
     pass('hackernews.fetch survives lone-surrogate and non-string comment ids without aborting thread');
   } else {
     fail(`hackernews.fetch unexpected jobs: ${JSON.stringify(hnJobs)}`);
+  }
+
+  // 5a. bwi: a bare /job/ URL has no slug and yields no title
+  const { slugToTitle: bwiSlug } = await load('bwi.mjs');
+  if (bwiSlug('https://www.bwi.de/karriere/stellenangebote/job/?tracking=1') === ''
+    && bwiSlug('https://www.bwi.de/karriere/stellenangebote/job/') === ''
+    && bwiSlug('https://www.bwi.de/karriere/stellenangebote/job') === '') {
+    pass('bwi.slugToTitle returns no title for a /job/ URL without a slug');
+  } else {
+    fail('bwi.slugToTitle should return an empty title when no slug follows /job/');
   }
 
   // 5. bwi: trailing slash on posting URL still resolves title
