@@ -235,76 +235,130 @@ function describeFontName(name) {
  * @returns {string}
  */
 function stripCommentScriptRegions(html) {
-  const n = html.length;
+  return stripMarkupRegions(html, false);
+}
+
+/**
+ * Like stripCommentScriptRegions, and `<style>` elements go too.
+ * @param {string} html
+ * @returns {string}
+ */
+function stripNonContentRegions(html) {
+  return stripMarkupRegions(html, true);
+}
+
+/**
+ * @param {string} html
+ * @param {boolean} dropStyle
+ * @returns {string}
+ */
+function stripMarkupRegions(html, dropStyle) {
   const out = [];
-  let start = 0;
-  let i = 0;
-  while (i < n) {
-    const idx = html.indexOf('<', i);
-    if (idx === -1) break;
-    if (html.startsWith('<!--', idx)) {
-      const end = html.indexOf('-->', idx + 4);
-      out.push(html.slice(start, idx), ' ');
-      i = end === -1 ? n : end + 3;
-      start = i;
-      continue;
+  let cursor = 0;
+  for (const ev of scanMarkup(html)) {
+    if (ev.kind === 'comment' || (ev.kind === 'raw' && (ev.name === 'script' || dropStyle))) {
+      out.push(html.slice(cursor, ev.start), ' ');
+      cursor = ev.end;
     }
-    const ch = html[idx + 1] || '';
-    // <style> is raw text too: a "<!--" inside a CSS string is not a comment.
-    // Its body stays in the output (extractStyleText reads it), so skip over
-    // it without stripping anything.
-    if ((ch === 's' || ch === 'S') && /^<style(?:[\s>/]|$)/i.test(html.slice(idx, idx + 7))) {
-      const openEnd = html.indexOf('>', idx + 6);
-      if (openEnd === -1) break;
-      const tail = html.slice(openEnd + 1);
-      const closeRel = tail.search(/<\/style(?=[\s/>])[^>]*>/i);
-      if (closeRel === -1) { i = n; break; }
-      i = openEnd + 1 + closeRel + tail.slice(closeRel).indexOf('>') + 1;
-      continue;
-    }
-    if ((ch === 's' || ch === 'S') && /^<script(?:[\s>/]|$)/i.test(html.slice(idx, idx + 8))) {
-      const openEnd = html.indexOf('>', idx + 7);
-      if (openEnd === -1) break;
-      const tail = html.slice(openEnd + 1);
-      const closeRel = tail.search(/<\/script(?=[\s/>])[^>]*>/i);
-      out.push(html.slice(start, idx), ' ');
-      if (closeRel === -1) { i = n; start = n; break; }
-      const closeEnd = openEnd + 1 + closeRel + tail.slice(closeRel).indexOf('>') + 1;
-      i = closeEnd;
-      start = i;
-      continue;
-    }
-    i = idx + 1;
   }
-  if (start < n) out.push(html.slice(start));
+  out.push(html.slice(cursor));
   return out.join('');
 }
 
-function stripNonContentRegions(html) {
-  const noCS = stripCommentScriptRegions(html);
-  const n = noCS.length;
-  const out = [];
-  let start = 0;
+/**
+ * End index (just past the `>`) of the tag whose name ends at `from`, or -1.
+ * Quoted attribute values may hold `>`, `<!--`, `<style>` and the like. When a
+ * quote never closes, falls back to the first `>` so one stray quote cannot
+ * make every later tag rescan the rest of the document.
+ * @param {string} html
+ * @param {number} from
+ * @param {{quoteAware:boolean}} state
+ * @returns {number}
+ */
+function tagEnd(html, from, state) {
+  const n = html.length;
+  if (state.quoteAware) {
+    let quote = 0;
+    for (let j = from; j < n; j++) {
+      const c = html.charCodeAt(j);
+      if (quote) {
+        if (c === quote) quote = 0;
+      } else if (c === 34 || c === 39) {
+        quote = c;
+      } else if (c === 62) {
+        return j + 1;
+      }
+    }
+    state.quoteAware = false;
+  }
+  const gt = html.indexOf('>', from);
+  return gt === -1 ? -1 : gt + 1;
+}
+
+/**
+ * One linear pass over the markup. Yields each comment, each ordinary tag, and
+ * each `<script>` / `<style>` element as a single "raw" event (its body is raw
+ * text, so a "<!--" or a tag inside it is not markup). A "<" not followed by a
+ * letter (or "/" and a letter) is text. Quoted attribute values never end a tag.
+ * @param {string} html
+ * @returns {Generator<{kind:'comment'|'tag'|'raw', start:number, end:number, name?:string, close?:boolean, bodyStart?:number, bodyEnd?:number, closed?:boolean}>}
+ */
+function* scanMarkup(html) {
+  const n = html.length;
+  const state = { quoteAware: true };
   let i = 0;
   while (i < n) {
-    const idx = noCS.indexOf('<', i);
-    if (idx === -1) break;
-    const ch = noCS[idx + 1] || '';
-    if ((ch === 's' || ch === 'S') && /^<style(?:[\s>/]|$)/i.test(noCS.slice(idx, idx + 7))) {
-      const openEnd = noCS.indexOf('>', idx + 6);
-      if (openEnd === -1) break;
-      const tail = noCS.slice(openEnd + 1);
-      const closeRel = tail.search(/<\/style(?=[\s/>])[^>]*>/i);
-      out.push(noCS.slice(start, idx), ' ');
-      if (closeRel === -1) { i = n; start = n; break; }
-      const closeEnd = openEnd + 1 + closeRel + tail.slice(closeRel).indexOf('>') + 1;
-      i = closeEnd;
-      start = i;
+    const idx = html.indexOf('<', i);
+    if (idx === -1) return;
+    if (html.startsWith('<!--', idx)) {
+      const close = html.indexOf('-->', idx + 4);
+      const end = close === -1 ? n : close + 3;
+      yield { kind: 'comment', start: idx, end };
+      i = end;
       continue;
     }
-    i = idx + 1;
+    const close = html[idx + 1] === '/';
+    const nameStart = idx + (close ? 2 : 1);
+    const first = html.charCodeAt(nameStart) | 32;
+    if (!(first >= 97 && first <= 122)) { i = idx + 1; continue; }
+    let nameEnd = nameStart + 1;
+    while (nameEnd < n && !/[\s/>]/.test(html[nameEnd])) nameEnd++;
+    const end = tagEnd(html, nameEnd, state);
+    if (end === -1) return;
+    const name = html.slice(nameStart, nameEnd).toLowerCase();
+    if (!close && (name === 'style' || name === 'script')) {
+      const re = new RegExp('</' + name + '(?=[\\s/>])', 'gi');
+      re.lastIndex = end;
+      const m = re.exec(html);
+      if (!m) {
+        yield { kind: 'raw', name, start: idx, bodyStart: end, bodyEnd: n, end: n, closed: false };
+        return;
+      }
+      const closeEnd = tagEnd(html, m.index + 2 + name.length, state);
+      const rawEnd = closeEnd === -1 ? n : closeEnd;
+      yield { kind: 'raw', name, start: idx, bodyStart: end, bodyEnd: m.index, end: rawEnd, closed: true };
+      i = rawEnd;
+      continue;
+    }
+    yield { kind: 'tag', start: idx, end, name, close };
+    i = end;
   }
-  if (start < n) out.push(noCS.slice(start));
+}
+
+/**
+ * The markup with every tag replaced by a space.
+ * @param {string} html
+ * @returns {string}
+ */
+function replaceTagsWithSpace(html) {
+  const out = [];
+  let cursor = 0;
+  for (const ev of scanMarkup(html)) {
+    if (ev.kind === 'comment') continue;
+    out.push(html.slice(cursor, ev.start), ' ');
+    cursor = ev.end;
+  }
+  out.push(html.slice(cursor));
   return out.join('');
 }
 
@@ -319,7 +373,7 @@ function extractVisibleText(html) {
   // decodeEntities is one pass, so "&amp;lt;" stays the text "&lt;". All of them
   // matter here: build-cv-html writes every apostrophe as &#39;, so a keyword
   // like "Master's degree" read as missing from a CV that says it.
-  return collapse(decodeEntities(stripNonContentRegions(html).replace(/<\/?[a-zA-Z][^>]*>/g, ' ')));
+  return collapse(decodeEntities(replaceTagsWithSpace(stripNonContentRegions(html))));
 }
 
 /**
@@ -427,16 +481,10 @@ function stripStyleBodies(html) {
  */
 function scanStyleBlocks(html) {
   const blocks = [];
-  const re = new RegExp(
-    '<!--[\\s\\S]*?(?:-->|$)' +
-    '|(<style(?=[\\s/>])(?:"[^"]*"|\'[^\']*\'|[^>"\'])*>)([\\s\\S]*?)(<\\/style(?=[\\s/>])(?:"[^"]*"|\'[^\']*\'|[^>"\'])*>)' +
-    '|<\\/?[a-zA-Z][^\\s/>]*(?:"[^"]*"|\'[^\']*\'|[^>"\'])*>',
-    'gi'
-  );
-  for (const m of html.matchAll(re)) {
-    if (m[1] === undefined) continue;
-    const bodyStart = m.index + m[1].length;
-    blocks.push({ bodyStart, bodyEnd: bodyStart + m[2].length, end: m.index + m[0].length });
+  for (const ev of scanMarkup(html)) {
+    if (ev.kind === 'raw' && ev.name === 'style' && ev.closed) {
+      blocks.push({ bodyStart: ev.bodyStart, bodyEnd: ev.bodyEnd, end: ev.end });
+    }
   }
   return blocks;
 }
@@ -626,15 +674,15 @@ const P_CLOSERS = new Set([
  */
 function sectionTitleTexts(contentHtml) {
   // A tag starts with `<` or `</` and a letter; any other `<` is text ("< 10 years").
-  const tagRe = /<\/?[a-z][^>]*>/gi;
   // pieces[k] is the text before tag k; pieces[tags.length] is the tail.
   const pieces = [];
   const tags = [];
   let last = 0;
-  for (const m of contentHtml.matchAll(tagRe)) {
-    pieces.push(contentHtml.slice(last, m.index));
-    tags.push({ index: m.index, text: m[0] });
-    last = m.index + m[0].length;
+  for (const ev of scanMarkup(contentHtml)) {
+    if (ev.kind !== 'tag') continue;
+    pieces.push(contentHtml.slice(last, ev.start));
+    tags.push({ index: ev.start, text: contentHtml.slice(ev.start, ev.end) });
+    last = ev.end;
   }
   pieces.push(contentHtml.slice(last));
   const stacks = new Map(); // tag name -> open entries, innermost last
@@ -711,8 +759,16 @@ function sectionTitleTexts(contentHtml) {
 function extractHeadings(html) {
   const contentHtml = stripNonContentRegions(html);
   const out = [...sectionTitleTexts(contentHtml)];
-  for (const m of contentHtml.matchAll(/<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/gi)) {
-    out.push(stripInline(m[1]));
+  // Generic <h1>-<h6>: each open heading tag pairs with the next `</hN>`. One
+  // forward pass over the tags, so an unclosed run of headings stays linear.
+  const hTags = [...scanMarkup(contentHtml)].filter(ev => ev.kind === 'tag' && /^h[1-6]$/.test(ev.name));
+  for (let k = 0; k < hTags.length; k++) {
+    if (hTags[k].close) continue;
+    let c = k + 1;
+    while (c < hTags.length && !(hTags[c].close && /^<\/h[1-6]>$/i.test(contentHtml.slice(hTags[c].start, hTags[c].end)))) c++;
+    if (c >= hTags.length) break;
+    out.push(stripInline(contentHtml.slice(hTags[k].end, hTags[c].start)));
+    k = c;
   }
   // Folded to ASCII, because the patterns matched against these are ASCII by
   // construction. Without it `Compétences` never matches `competenc` and
@@ -936,7 +992,8 @@ function auditAts(html, opts = {}) {
   // not reorder content, so it is deliberately NOT flagged (the template's
   // definition-list-style certifications block uses it and parses fine).
   let layout = WEIGHTS.layout;
-  const tableTags = (contentHtml.match(/<table\b/gi) || []).length;
+  const contentTags = [...scanMarkup(contentHtml)].filter(ev => ev.kind === 'tag' && !ev.close);
+  const tableTags = contentTags.filter(ev => ev.name === 'table').length;
   const multiColumn = allParsedDecls.some(isMultiColumnDecl);
   const absPos = cssParsedDecls.filter(d => d.prop === 'position' && /^absolute$/i.test(cssTrim(d.val))).length
     + inlineParsedLists.filter(list => list.some(d => d.prop === 'position' && /^absolute$/i.test(cssTrim(d.val)))).length;
@@ -961,7 +1018,7 @@ function auditAts(html, opts = {}) {
   // documents its photo slot with the literal text "<img> is emitted" in a CSS
   // comment, which the raw scan counted as a rendered image and docked every CV
   // built from the base template 5 points for.
-  const imgs = [...contentHtml.matchAll(/<img\b[^>]*>/gi)].map(m => m[0]);
+  const imgs = contentTags.filter(ev => ev.name === 'img').map(ev => contentHtml.slice(ev.start, ev.end));
   const contentImgs = imgs.filter(tag => !/class\s*=\s*(?:"[^"]*\bcv-photo\b[^"]*"|'[^']*\bcv-photo\b[^']*')/i.test(tag));
   if (contentImgs.length > 0 && text.length < TEXT_LOW_WITH_IMG) {
     imageScore = 0;
@@ -990,7 +1047,7 @@ function auditAts(html, opts = {}) {
   }
 
   // 7. UTF-8 declared.
-  if (/<meta[^>]*charset\s*=\s*["']?\s*utf-8/i.test(contentHtml)) {
+  if (contentTags.some(ev => ev.name === 'meta' && /charset\s*=\s*["']?\s*utf-8/i.test(contentHtml.slice(ev.start, ev.end)))) {
     score += WEIGHTS.charset;
   } else {
     add('charset', 'warning', 'No <meta charset="utf-8"> declared. Declare UTF-8 so accented characters and symbols survive ATS text extraction.');
