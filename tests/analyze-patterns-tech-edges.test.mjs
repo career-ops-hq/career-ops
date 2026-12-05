@@ -69,6 +69,9 @@ test('lowercase "swift" follows a context rule, in both directions', () => {
     ['swift development turnaround', []],
     ['swift development delivery', []],
     ['swift development iteration', []],
+    ['swift development of iOS applications', ['Swift']],
+    ['swift development of mobile apps', ['Swift']],
+    ['swift development of software', ['Swift']],
     ['swift development of sales strategies', []],
     ['swift development process', []],
     ['swift development strategy', []],
@@ -81,4 +84,9 @@ test('lowercase "swift" follows a context rule, in both directions', () => {
   for (const [text, want] of cases) {
     assert.deepEqual(extractTechMentions(text), want, text);
   }
+});
+
+test('"swift development of iOS applications" is a stack requirement, the sales phrase is not', () => {
+  assert.equal(blocker('Requires swift development of iOS applications'), 'stack-mismatch');
+  assert.equal(blocker('Requires swift development of sales strategies on-site'), 'onsite-requirement');
 });
