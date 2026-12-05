@@ -178,7 +178,13 @@ export function writeJobPortals(root, job) {
     positive: positive.length ? positive : fallbackPositive,
     negative: listOrFallback(filters.negative, base.title_filter?.negative),
   };
-  if (base.title_filter_full) base.title_filter_full = { ...base.title_filter_full, ...base.title_filter };
+  if (base.title_filter_full) {
+    base.title_filter_full = {
+      ...base.title_filter_full,
+      ...base.title_filter,
+      negative: listOrFallback(filters.negative, base.title_filter_full.negative),
+    };
+  }
   base.location_filter = {
     ...(base.location_filter || {}),
     allow: listOrFallback(filters.allow, base.location_filter?.allow),
