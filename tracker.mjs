@@ -859,7 +859,7 @@ function syncIndex(db, states, ctx) {
     db.exec('DELETE FROM applications');
     const payCols = [...COMP_FIELDS, ...SALARY_COLUMNS];
     const insertApp = db.prepare(`INSERT INTO applications (id, pos, date, company, role, score, status, pdf, report, notes, extras, ${payCols.join(', ')}) VALUES (${Array(11 + payCols.length).fill('?').join(', ')})`);
-    const payCtx = { profile: readProfileTarget(getCareerOpsRoot()), mdPath: ctx.mdPath };
+    const payCtx = { profile: readProfileTarget(), mdPath: ctx.mdPath };
     for (const a of apps) insertApp.run(a.id, a.pos, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, payCtx));
 
     // Status history, rebuilt per row from the ledger plus the observations

@@ -114,3 +114,20 @@ test('a report with only advertised_comp is read by the report parser', () => {
   const blockD = pay('003-block-d.md');
   assert.deepEqual([blockD.comp_min, blockD.comp_max, blockD.pay_source], [130000, 160000, 'posted range in the JD']);
 });
+
+test('sync honours the CAREER_OPS_PROFILE override', async () => {
+  const body = summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n');
+  const ws = workspace('override', { reports: { '001-acme.md': body }, profile: 'compensation:\n  currency: USD\n' });
+  const other = join(tmp, 'other-profile.yml');
+  writeFileSync(other, 'compensation:\n  currency: CAD\n  fx_rates:\n    USD: 1.25\n');
+  process.env.CAREER_OPS_PROFILE = other;
+  try {
+    assert.equal((await run(ws, 'sync')).code, 0);
+    const { rows: r } = await rows(ws);
+    assert.equal(r[0].salary_currency, 'CAD');
+    assert.equal(r[0].salary_min, 187500);
+  } finally {
+    delete process.env.CAREER_OPS_PROFILE;
+  }
+  assert.equal((await run(workspace('override2', { reports: { '001-acme.md': body } }), 'sync')).code, 0);
+});
