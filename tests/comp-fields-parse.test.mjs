@@ -102,3 +102,13 @@ test('comp fields are written after a multiline advertised_comp value', () => {
     assert.match(String(ms.advertised_comp), /\$150K-\$200K/);
   }
 });
+
+test('an ATS salary cell with no currency keeps its bounds and leaves the currency null', () => {
+  const bare = compFromAts('115000-130000');
+  assert.deepEqual([bare.comp_min, bare.comp_max, bare.comp_currency, bare.comp_source], [115000, 130000, null, 'jd_stated']);
+  const coded = compFromAts('180000-220000 USD');
+  assert.deepEqual([coded.comp_min, coded.comp_max, coded.comp_currency], [180000, 220000, 'USD']);
+  assert.equal(compFromAts('115000').comp_min, 115000);
+  assert.equal(compFromAts('no figure'), null);
+  assert.equal(parseCompText('115000-130000'), null);
+});
