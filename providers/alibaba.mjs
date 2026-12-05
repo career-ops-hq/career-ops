@@ -84,7 +84,8 @@ export function parseAlibabaResponse(json, companyName) {
 
   const jobs = [];
   for (const p of list) {
-    const title = p.name || '';
+    if (!p || typeof p !== 'object') continue;
+    const title = typeof p.name === 'string' ? p.name : '';
     const id = p.id;
     if (!title || id == null) continue;
     // A lone surrogate in id throws URIError out of encodeURIComponent and
@@ -116,20 +117,22 @@ export default {
   id: 'alibaba',
 
   detect(entry) {
+    if (!entry || typeof entry !== 'object') return null;
     // Match the host, not a path segment, to avoid spoofed URLs.
     const url = entry.careers_url;
     if (typeof url !== 'string') return null;
     let u;
     try { u = new URL(url); } catch { return null; }
-    if (u.protocol !== 'https:' || u.hostname !== API_HOST) return null;
+    const host = u.hostname.replace(/\.$/, '').toLowerCase();
+    if (u.protocol !== 'https:' || u.username || u.password || host !== API_HOST) return null;
     return { url };
   },
 
   async fetch(entry, ctx) {
-    const keywords = Array.isArray(entry.keywords) && entry.keywords.length
+    const keywords = Array.isArray(entry?.keywords) && entry.keywords.length
       ? entry.keywords
       : DEFAULT_KEYWORDS;
-    const entryMaxPages = Number(entry.max_pages) > 0 ? Number(entry.max_pages) : DEFAULT_MAX_PAGES;
+    const entryMaxPages = Number(entry?.max_pages) > 0 ? Number(entry.max_pages) : DEFAULT_MAX_PAGES;
     // Honor the ctx.maxPages pagination hint (verify-portals' health probe passes 1).
     const probeMaxPages = Number(ctx?.maxPages) > 0 ? Number(ctx.maxPages) : Infinity;
     const maxPages = Math.min(entryMaxPages, probeMaxPages);

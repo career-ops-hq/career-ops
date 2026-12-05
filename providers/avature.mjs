@@ -77,14 +77,19 @@ const RESERVED_PAGINATION_KEYS = new Set([PRIMARY_OFFSET_PARAM.toLowerCase(), FA
 
 /** @param {import('./_types.js').PortalEntry} entry */
 function resolveConfig(entry) {
+  if (!entry || typeof entry !== 'object') return null;
   const raw = entry.api || entry.careers_url || '';
+  if (typeof raw !== 'string' || !raw.trim()) return null;
   let u;
   try {
     u = new URL(raw);
   } catch {
     return null;
   }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) return null;
+  const host = u.hostname.replace(/\.$/, '').toLowerCase();
+  if (!host) return null;
+  const origin = `${u.protocol}//${host}${u.port ? `:${u.port}` : ''}`;
   // Honour an explicit list path: a SearchJobs path (branded tenants may prefix
   // a locale, e.g. /en_US/searchjobs/SearchJobs) or a per-country opening page
   // (/careers/JobOpeningsSpain, the only listing some tenants have). Anything
@@ -101,7 +106,7 @@ function resolveConfig(entry) {
   for (const key of [...extraParams.keys()]) {
     if (RESERVED_PAGINATION_KEYS.has(key.toLowerCase())) extraParams.delete(key);
   }
-  return { searchUrl: `${u.origin}${searchPath}`, origin: u.origin, extraParams };
+  return { searchUrl: `${origin}${searchPath}`, origin, extraParams };
 }
 
 // The result-list toolbar (`<div class="list-controls ...">`, sort and pagination),
@@ -259,19 +264,14 @@ export function parseArticles(htmlText, origin) {
     const title = clean(urlM[2]);
     if (!title) continue;
     let url = decodeEntities(urlM[1]);
-    if (!/^https?:\/\//i.test(url)) {
-      // new URL resolves root-relative, path-relative and protocol-relative
-      // (//host/...) hrefs the way a browser would; string concatenation would
-      // turn the protocol-relative form into origin + "//host/...". A href it
-      // cannot resolve is dropped rather than emitted as a broken URL.
-      try {
-        url = new URL(url, origin).href;
-      } catch {
-        continue;
-      }
-      // A href with its own scheme (javascript:, data:, mailto:) is absolute,
-      // so new URL keeps it as it is: only http(s) is a job link.
-      if (!/^https?:\/\//i.test(url)) continue;
+    // Always validate and resolve through new URL so malformed https:// links
+    // and non-HTTP(S) / credential-bearing links are dropped cleanly.
+    try {
+      const parsed = new URL(url, origin);
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) continue;
+      url = parsed.href;
+    } catch {
+      continue;
     }
     const id = postingId(url);
     out.push({
@@ -290,10 +290,13 @@ export default {
   id: 'avature',
 
   detect(entry) {
+    if (!entry || typeof entry !== 'object') return null;
     const url = entry.api || entry.careers_url || '';
     if (typeof url !== 'string') return null;
     try {
-      const host = new URL(url).host.toLowerCase();
+      const parsed = new URL(url);
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) return null;
+      const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
       if (host === 'avature.net' || host.endsWith('.avature.net')) return { url };
     } catch {
       /* not absolute */
