@@ -82,7 +82,7 @@ Para cada pergunta, gerar a resposta seguindo:
 5. **career-ops proof point**: Incluir em "Informações adicionais" se houver campo para isso
 
 **Campos específicos do mercado brasileiro que aparecem com frequência:**
-- **Pretensão salarial (bruto, mensal ou anual)** → Faixa de `profile.yml`, em BRL, com nota "negociável conforme pacote total"
+- **Pretensão salarial (bruto, mensal ou anual)** → Em texto livre, use a faixa do perfil e mencione negociação somente se o candidato estiver aberto a ela. Se o campo aceitar apenas um número, confirme um valor que o candidato aceitaria mesmo sem negociação posterior. Confira moeda, período e regime. Se CLT/PJ estiver indefinido e mudar a resposta, apresente as duas bases e peça a escolha antes de preencher. Registre o valor como `stated` somente após confirmação de que foi comunicado ao empregador, respeitando a opção Draft without saving.
 - **Regime de contratação preferido (CLT/PJ)** → Responder conforme `profile.yml`, ou "aberto a ambos" se aplicável
 - **Disponibilidade / prazo para início** → Data realista considerando aviso prévio atual (CLT: 30 dias + 3 dias/ano)
 - **Autorização de trabalho** → Responder com clareza; se brasileiro: "Cidadão brasileiro, não necessita autorização"

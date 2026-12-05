@@ -297,6 +297,8 @@ Primeiro verifique se o próprio JD declara um valor salarial. Se não houver n�
 - **Tipo de empresa:** {categoria ou `Unknown`} — {confiança + uma frase de evidência}
 - **Confiabilidade de remuneração:** {tier} — sem valor salarial anunciado; pule divisão de componentes, linhas detalhadas de mercado e perguntas de verificação de RH
 
+Se o formulário brasileiro exigir uma pretensão numérica, acrescente uma nota separada após o Bloco D. Use as faixas do candidato e a evidência de senioridade para discutir um valor que ele aceitaria já na candidatura. A triagem pode terminar sem conversa nem negociação. Confirme moeda, período e CLT/PJ antes de recomendar o preenchimento. Mantenha a remuneração ausente como desconhecida e neutra na pontuação. O valor pedido pelo candidato não entra em `advertised_comp`.
+
 Quando um valor salarial anunciado existir, divida a remuneração em:
 
 - **Faixa anunciada:** o salário mostrado no JD ou fontes públicas
