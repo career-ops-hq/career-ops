@@ -35,7 +35,7 @@ export const SKILL_TOKENS = [
   'GraphQL', 'gRPC', 'Kafka', 'RabbitMQ',
   // Cloud / infra
   'AWS', 'Amazon Web Services', 'GCP', 'Google Cloud Platform', 'Google Cloud', 'Azure', 'Docker', 'Kubernetes', 'k8s', 'Terraform',
-  'Ansible', 'Helm', 'Jenkins', 'GitHub Actions', 'GitLab CI', 'Git', 'CI/CD',
+  'Ansible', 'Helm', 'Jenkins', 'GitHub Actions', 'GitLab CI', 'Git', 'CI/CD', 'CICD',
   'Prometheus', 'Grafana', 'Datadog', 'Supabase', 'Inngest', 'Linux',
   // Data / ML / AI
   'PyTorch', 'TensorFlow', 'scikit-learn', 'Pandas', 'NumPy', 'Spark',
@@ -234,6 +234,34 @@ export const SKILL_PATTERN = new RegExp(
 // language (punctuation like "Go," "Go/Rust" "(Go)" still counts).
 const GO_SKILL_PATTERN = /(?<!\w)Go(?![\w-])/;
 
+// Where grammar capitalizes the first word, so a capital letter there says
+// nothing about meaning: the start of a line, after a sentence end, and after
+// a list marker. A plain line start counts because a line break in posting
+// text mostly starts a new block. In the sample of 1,479 English job postings
+// used below, 40 of 40 lines drawn at random from those that follow a line
+// with no closing punctuation began a heading or a list line, 6 of them with
+// a verb ("Possess exceptional communication"). Two places only look like a
+// start. A line right after one that ends in "or" or "and" goes on with that
+// sentence ("Python or\nGo to build services"), and the period of a dotted
+// abbreviation ends no sentence ("e.g. Go to build services").
+// GO_VERB_OPENER and EXCEL_VERB_OPENER both begin with it.
+const SENTENCE_START = String.raw`(?:^(?<!\b(?:or|and)[ \t]*\r?\n?)|(?<!\.\w)[.!?])\s*(?:[-*+•·]\s*)?`;
+
+// At the start of a sentence or a list item, grammar capitalizes the verb too.
+// There "Go" followed by a word the verb takes reads as the verb: "Go above
+// and beyond", "Go beyond the brief", "Go the extra mile", "Go to market",
+// "Go live with the new system", and "Go To Market Lead" in title case.
+// extractSkills() removes those openers before GO_SKILL_PATTERN runs, like
+// EXCEL_VERB_OPENER below. Any other next word ("Go or Rust", "Go, Python",
+// "Go is a plus"), or a place inside a sentence ("Python or Go to build
+// services"), still counts. A list item such as "- Go to build our CLIs" is
+// lost with them, the cheaper mistake by the reasoning at EXCEL_SKILL_PATTERN.
+// In a sample of 1,479 English job postings, the two capitalized mentions
+// that open a sentence or a list item are both the verb ("Go above and
+// beyond" and "Go to" a website); the other 13 name the language after other
+// words.
+const GO_VERB_OPENER = new RegExp(String.raw`${SENTENCE_START}Go\s+(?:[Aa]bove|[Bb]eyond|[Tt]he|[Tt]o|[Ll]ive)\b`, 'gm');
+
 // 'Excel' is an everyday verb too ("excel in a fast-paced environment"), so it
 // gets the same treatment: a CASE-SENSITIVE pass of its own, and no 'excel' key
 // in CANONICAL (the 'safe' note there says why). As with 'Go', a CV has to write
@@ -258,7 +286,7 @@ const EXCEL_SKILL_PATTERN = /(?<!\w)Excel(?!\w)/;
 // such as "- Excel at an advanced level" is lost with them, the cheaper
 // mistake by the reasoning above. No capitalized mention in the sample is
 // followed by "at" or "in", so this changes none of its postings.
-const EXCEL_VERB_OPENER = /(?:^|[.!?])\s*(?:[-*+•·]\s*)?Excel\s+(?:at|in)\b/gm;
+const EXCEL_VERB_OPENER = new RegExp(String.raw`${SENTENCE_START}Excel\s+(?:at|in)\b`, 'gm');
 
 // 'Fine-tuning' is not in the list either, and case can't separate it from
 // prose the way it does for 'Go': "fine-tuning LLMs" is the skill, while
@@ -325,7 +353,7 @@ export const CANONICAL = {
   'power bi': 'Power BI',
   'github actions': 'GitHub Actions',
   'gitlab ci': 'GitLab CI',
-  'ci/cd': 'CI/CD',
+  'ci/cd': 'CI/CD', 'cicd': 'CI/CD', 'ci cd': 'CI/CD',
   'hugging face': 'Hugging Face',
   'react native': 'React Native',
   'prompt engineering': 'Prompt Engineering',
@@ -478,7 +506,7 @@ export function extractSkills(text) {
   for (const m of text.matchAll(SKILL_PATTERN)) {
     found.add(canonicalize(m[0]));
   }
-  if (GO_SKILL_PATTERN.test(text)) found.add('Go');
+  if (GO_SKILL_PATTERN.test(text.replace(GO_VERB_OPENER, ' '))) found.add('Go');
   if (SAFE_CERT_PATTERN.test(text)) found.add('SAFe');
   if (EXCEL_SKILL_PATTERN.test(text.replace(EXCEL_VERB_OPENER, ' '))) found.add('Excel');
   if (mentionsFineTuning(text)) found.add('Fine-tuning');

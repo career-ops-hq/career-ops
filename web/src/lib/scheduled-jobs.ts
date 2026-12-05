@@ -25,6 +25,8 @@ export type ScheduledJob = {
   nextRunAt?: string;
   every: number;
   unit: ScheduleUnit;
+  /** Scan time limit in minutes; absent = the runner's default. */
+  scanTimeoutMinutes?: number;
   createdAt: string;
   updatedAt: string;
   lastRunAt?: string;
@@ -46,7 +48,7 @@ export type JobRun = {
 
 type QueueItem = { id: string; jobId: string; queuedAt: string };
 type Store = { jobs: ScheduledJob[]; runs: JobRun[]; queue: QueueItem[] };
-type JobFields = Pick<ScheduledJob, "name" | "engine" | "filters" | "timezone" | "startAt" | "every" | "unit">;
+type JobFields = Pick<ScheduledJob, "name" | "engine" | "filters" | "timezone" | "startAt" | "every" | "unit" | "scanTimeoutMinutes">;
 
 export class ScheduledJobValidationError extends Error {
   constructor(message: string) {
@@ -108,8 +110,15 @@ export function parseScheduledJobInput(raw: unknown, base?: ScheduledJob): JobFi
     (input.filters && typeof input.filters === "object" ? input.filters : {}) as Record<string, unknown>,
     base?.filters || DEFAULT_FILTERS,
   );
+  let scanTimeoutMinutes: number | undefined = base?.scanTimeoutMinutes;
+  if (input.scanTimeoutMinutes === null) scanTimeoutMinutes = undefined;
+  else if (input.scanTimeoutMinutes !== undefined) {
+    const minutes = Number(input.scanTimeoutMinutes);
+    if (!Number.isFinite(minutes) || minutes <= 0) throw new ScheduledJobValidationError("Invalid scan time limit.");
+    scanTimeoutMinutes = Math.min(600, Math.max(5, Math.round(minutes)));
+  }
 
-  return { name, engine, unit, every, timezone, startAt, filters };
+  return { name, engine, unit, every, timezone, startAt, filters, ...(scanTimeoutMinutes ? { scanTimeoutMinutes } : {}) };
 }
 
 export function listScheduledJobs(): Pick<Store, "jobs" | "runs"> {
@@ -153,6 +162,7 @@ export async function patchScheduledJob(id: string, raw: unknown): Promise<Sched
     const startChanged = fields.startAt !== current.startAt;
     const cadenceChanged = fields.every !== current.every || fields.unit !== current.unit || fields.timezone !== current.timezone;
     Object.assign(current, fields, input.status ? { status: input.status } : {}, { updatedAt: new Date().toISOString() });
+    if (!fields.scanTimeoutMinutes) delete current.scanTimeoutMinutes;
     if (startChanged) current.nextRunAt = fields.startAt;
     else if (cadenceChanged) current.nextRunAt = nextScheduledRun(current.startAt, fields.every, fields.unit, Date.now(), fields.timezone) || current.nextRunAt;
     return current;

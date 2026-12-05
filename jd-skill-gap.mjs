@@ -392,8 +392,17 @@ const STOPWORDS = new Set([
 // SKILL_TOKEN_RE: a lowercase bullet still extracts nothing (see
 // diagnoseExtraction()). The JD's own spelling is kept, as for single words;
 // classifySkillGaps() canonicalizes it.
-function isPhraseMatch(match) {
-  return /\s/.test(match) && /^[A-Z]/.test(match);
+// Whole known-skill tokens that should be extracted directly from the shared
+// vocabulary before SKILL_TOKEN_RE runs: capitalized multi-word skills
+// ("Prompt Engineering", "Hugging Face"), leading-dot or slashed tokens
+// (".NET", "CI/CD"), and lowercase-leading mixed-case/digit tokens ("gRPC",
+// "k8s", "n8n") — while leaving capitalized single words ("React.js") to
+// SKILL_TOKEN_RE so its `.js` tail stays attached, and leaving ordinary
+// lowercase prose ("python and kubernetes experience") alone.
+function isVocabMatch(match) {
+  if (/\s/.test(match)) return /^[A-Z]/.test(match);
+  if (match.startsWith('.') || match.includes('/')) return true;
+  return /^[a-z]/.test(match) && /[A-Z0-9+.#]/.test(match);
 }
 
 // Requirement text written in Chinese is never a candidate: SKILL_TOKEN_RE and
@@ -596,23 +605,23 @@ function scanJd(jdText) {
 // context rules still apply: "Excel at stakeholder management" opens with the
 // verb (EXCEL_VERB_OPENER in skill-extract.mjs).
 function withoutSentenceOpener(text) {
-  const opener = /^\s*([A-Z][a-z]+)\s+[a-z]/.exec(text);
+  const opener = /^\s*([A-Z][a-z]+)(?:,\s*|\/|\s+)(?=[a-z])/.exec(text);
   if (!opener || extractSkills(text).has(canonicalize(opener[1]))) return text;
   const start = opener[0].indexOf(opener[1]);
   for (const m of text.matchAll(SKILL_PATTERN)) {
-    if (m.index === start && isPhraseMatch(m[0])) return text;
+    if (m.index === start && isVocabMatch(m[0])) return text;
   }
   return text.slice(opener[0].length - 1);
 }
 
 function addSkillTokens(text, skills) {
-  // Known multi-word skills first, each blanked out so the single-word pass
-  // below cannot also split it into fragments. Both passes are then added in
-  // the order the JD wrote them.
+  // Known shared-vocabulary tokens (phrases, .NET, CI/CD, gRPC, k8s, ...) first,
+  // blanked out so SKILL_TOKEN_RE below never slices ".NET" -> "NET" or
+  // "CI/CD" -> "CI","CD". Both passes are added in JD order.
   const found = [];
   let rest = text;
   for (const m of text.matchAll(SKILL_PATTERN)) {
-    if (!isPhraseMatch(m[0])) continue;
+    if (!isVocabMatch(m[0])) continue;
     found.push({ index: m.index, token: m[0] });
     rest = rest.slice(0, m.index) + ' '.repeat(m[0].length) + rest.slice(m.index + m[0].length);
   }

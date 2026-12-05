@@ -727,6 +727,8 @@ Save full evaluation in `reports/{###}-{company-slug}-{YYYY-MM-DD}.md`.
 - `{YYYY-MM-DD}` = current date
 - **Agency-mediated posting with unknown end employer (#1596):** slug is `confidential-{agency-slug}` (e.g. `042-confidential-hays-2026-07-06.md`). The file is NEVER renamed after the employer is revealed — update the title/header/YAML instead.
 
+When an exact direct employer or ATS URL for this same opening is confirmed, write the optional `**Official employer posting:**` line below with that bare URL. Keep the existing `**URL:**` rules unchanged. Omit the optional line for pasted descriptions, unverified links, or aggregator-only results. Do not guess a URL or copy one for a different opening. Keep this field label in English so the tracker can read it.
+
 **Report format:**
 
 ```markdown
@@ -734,6 +736,7 @@ Save full evaluation in `reports/{###}-{company-slug}-{YYYY-MM-DD}.md`.
 
 **Date:** {YYYY-MM-DD}
 **URL:**
+**Official employer posting:** {confirmed direct employer or ATS URL; omit this line if unknown}
 **Via:** {agency/recruiter firm, or — for direct applications}
 **Archetype:** {detected}
 <!-- When the role matches one of the user's targets, name it. When it matches

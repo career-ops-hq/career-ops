@@ -27,7 +27,10 @@
  * Matching rule (deliberately NOT fuzzy, per the issue): pair a tailored-CV
  * entry with a cv.md entry by {company, dates} — normalized on case/whitespace
  * only, via the same normalizeCompany() the rest of the tracker ecosystem uses
- * for company-name grouping (tracker-utils.mjs). Title is the field being
+ * for company-name grouping (tracker-utils.mjs). Dates also fold translated
+ * month names, "present" words and a trailing duration through an exact
+ * lookup table (normalizeDates), so a CV tailored into another language
+ * pairs with cv.md's dates. Title is the field being
  * checked, so it can never also be the matching key. An exact string match
  * (case/whitespace-normalized, no fuzzy similarity scoring) is a silent pass;
  * any other difference is a warning printed with both strings side by side so
@@ -196,16 +199,87 @@ export function parseTailoredExperience(payload) {
 
 // ── Normalization / matching ────────────────────────────────────────
 
-// Case/whitespace/dash normalization only — no fuzzy similarity. Any run of
-// hyphens, en dashes and em dashes is one separator, so Pandoc's
-// "09/2021 -- Present" pairs with a payload's "09/2021 - Present". A date
-// phrasing that differs in more than punctuation/spacing (e.g. "2020-2024"
-// on the cv.md side vs "June 2020 - Present" on the tailored side) will not
-// match, and the pair is reported as unmatched rather than forced together.
+// Month names and "present" words, for the Latin-script output languages, each
+// folded to one canonical token. A CV tailored into another language
+// translates its dates ("Setembro 2024 - Presente") while cv.md keeps
+// "September 2024 - Present". Both name the same dates, so they must give the
+// same key. This is an exact lookup table, not fuzzy matching: a word that is
+// not in it is left alone. Three-letter abbreviations ("Sep", "set.", "Dez")
+// come from the full names, and a prefix two months share ("jui": juin,
+// juillet) is dropped instead of guessed. Keys are accent-folded, like the
+// text they are matched against.
+const MONTH_NAMES = [
+  ['january', 'janeiro', 'enero', 'janvier', 'januar', 'gennaio', 'januari', 'styczen', 'stycznia'],
+  ['february', 'fevereiro', 'febrero', 'fevrier', 'februar', 'febbraio', 'februari', 'luty', 'lutego'],
+  ['march', 'marco', 'marzo', 'mars', 'marz', 'maart', 'marzec', 'marca'],
+  ['april', 'abril', 'avril', 'aprile', 'kwiecien', 'kwietnia'],
+  ['may', 'maio', 'mayo', 'mai', 'maggio', 'mei', 'maj', 'maja'],
+  ['june', 'junho', 'junio', 'juin', 'juni', 'giugno', 'czerwiec', 'czerwca'],
+  ['july', 'julho', 'julio', 'juillet', 'juli', 'luglio', 'lipiec', 'lipca'],
+  ['august', 'agosto', 'aout', 'augustus', 'sierpien', 'sierpnia'],
+  ['september', 'setembro', 'septiembre', 'septembre', 'settembre', 'wrzesien', 'wrzesnia'],
+  ['october', 'outubro', 'octubre', 'octobre', 'oktober', 'ottobre', 'pazdziernik', 'pazdziernika'],
+  ['november', 'novembro', 'noviembre', 'novembre', 'listopad', 'listopada'],
+  ['december', 'dezembro', 'diciembre', 'decembre', 'dezember', 'dicembre', 'grudzien', 'grudnia'],
+];
+const MONTH_TOKENS = (() => {
+  const tokens = new Map();
+  const prefixes = new Map();
+  MONTH_NAMES.forEach((names, index) => {
+    const token = `m${String(index + 1).padStart(2, '0')}`;
+    for (const name of names) {
+      tokens.set(name, token);
+      const prefix = name.slice(0, 3);
+      prefixes.set(prefix, prefixes.has(prefix) && prefixes.get(prefix) !== token ? null : token);
+    }
+  });
+  for (const [prefix, token] of prefixes) {
+    if (token && !tokens.has(prefix)) tokens.set(prefix, token);
+  }
+  // "sept" is a common English and French abbreviation.
+  tokens.set('sept', 'm09');
+  return tokens;
+})();
+const PRESENT_WORDS = new Set([
+  'present', 'current', 'now', 'today',
+  'presente', 'atual', 'atualmente', 'hoje',
+  'actual', 'actualidad', 'actualmente', 'hoy',
+  'heute', 'aktuell', 'oggi', 'attuale', 'nu', 'heden', 'obecnie',
+]);
+
+// A trailing duration such as "(3 years 3 months)" or "(5 meses)". It is
+// derived from the dates, so it adds nothing to the key, and a translated CV
+// translates it or drops it. It goes only when it follows the dates and reads
+// as a duration: one- or two-digit counts, each followed by a unit word, with
+// an optional connector between them ("3 anos e 3 meses", "1 year, 1 month").
+// A parenthesized range such as "(2019 - 2021)" is the dates themselves and
+// stays, so two such roles at one company keep different keys.
+const DURATION_SUFFIX = /(?<=\S)\s*\(\s*\d{1,2}\s*\p{L}+\.?(?:[\s,]+(?:\p{L}+\s+)?\d{1,2}\s*\p{L}+\.?)*\s*\)\s*$/u;
+
+function foldAccents(s) {
+  return s.normalize('NFD').replace(/\p{M}/gu, '').replace(/ł/g, 'l');
+}
+
+// Case/whitespace/dash normalization plus the month and "present" tables
+// above — no fuzzy similarity. Any run of hyphens, en dashes and em dashes is
+// one separator, so Pandoc's "09/2021 -- Present" pairs with a payload's
+// "09/2021 - Present", and "Setembro de 2024 - Presente" pairs with
+// "September 2024 - Present". A date phrasing that differs in more than that
+// (e.g. "2020-2024" on the cv.md side vs "June 2020 - Present" on the tailored
+// side) will not match, and the pair is reported as unmatched rather than
+// forced together.
 export function normalizeDates(s) {
-  return String(s ?? '')
-    .toLowerCase()
+  return foldAccents(String(s ?? '').toLowerCase())
+    .replace(DURATION_SUFFIX, '')
     .replace(/[–—]/g, '-')
+    .replace(/aujourd['’]hui/g, 'present')
+    .replace(/\p{L}+\.?/gu, word => {
+      const bare = word.replace(/\.$/, '');
+      if (PRESENT_WORDS.has(bare)) return 'present';
+      return MONTH_TOKENS.get(bare) ?? word;
+    })
+    // "setembro de 2024", "marzo del 2019": the connector goes with the month.
+    .replace(/\b(m\d\d)\s+(?:de|del)\s+(?=\d)/g, '$1 ')
     .replace(/\s*-+\s*/g, '-')
     .replace(/\s+/g, ' ')
     .trim();

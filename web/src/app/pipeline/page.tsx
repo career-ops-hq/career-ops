@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readInboxAges, readTrackerShape, readTriageProfile, requestReportReader, withAppliedDates, withCloseDates, type InboxJob } from "@/lib/career-ops";
+import { pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readCommuteIndex, readInboxAges, readTrackerShape, readTriageProfile, requestReportReader, withAppliedDates, withCloseDates, type Application, type InboxJob } from "@/lib/career-ops";
 import { parseReport } from "@/lib/format";
 import { applyPostingUrl } from "@/lib/posting-url.mjs";
 import { hideableStatus, openDecisionStatus, rowHiddenReason } from "@/lib/pipeline-freshness.mjs";
@@ -10,6 +10,7 @@ import { pipelineTab } from "@/lib/pipeline-navigation.mjs";
 import { scorePosting } from "@/lib/core/inbox-rank.mjs";
 import { applyInboxFit, loadFitTargets } from "@/lib/inbox-fit-profile.mjs";
 import { localDay } from "@/lib/home/awaiting.mjs";
+import { COMMUTE_FILE, commuteByRow, type CommuteCell } from "@/lib/pipeline-commute.mjs";
 
 export const dynamic = "force-dynamic"; // always read fresh local files
 
@@ -47,23 +48,29 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
   // Read on INBOX too: the EVALUATED and ALL tab counts there must match what
   // opening those tabs lists.
   const hiddenRows: Record<string, string> = {};
-  const readReport = requestReportReader();
+  const reportUrlOf = reportUrlReader();
   const candidates = applications.filter((a) => hideableStatus(a.status));
   const ages = await readAwaitingAges(candidates, localDay(), (app) => {
     if (!openDecisionStatus(app.status)) return "";
-    // One unreadable report must not take the whole list down: its row only loses the closed check.
-    let content = "";
-    try {
-      content = readReport(app)?.content ?? "";
-    } catch {
-      // The report page shows the read error itself.
-    }
-    const reportUrl = parseReport(content).fields.find((field) => field.label === "URL")?.value ?? "";
-    return applyPostingUrl(reportUrl, app.url, app.applyLink);
+    return applyPostingUrl(reportUrlOf(app), app.url, app.applyLink);
   });
   for (const app of candidates) {
     const reason = rowHiddenReason(app, ages[app.n]);
     if (reason) hiddenRows[app.n] = reason;
+  }
+  // Drive times from the commute plugin's data/commute.tsv. No file means no
+  // plugin: no column and no filter. A file that cannot be read is reported
+  // above the table instead of taking the page down. The inbox has no table.
+  let commute: Record<string, CommuteCell> | null = null;
+  let commuteError: string | null = null;
+  if (!onInbox) {
+    try {
+      const index = readCommuteIndex();
+      if (index?.error) commuteError = index.error;
+      else if (index) commute = commuteByRow(applications, index, reportUrlOf);
+    } catch (err) {
+      commuteError = `${COMMUTE_FILE} could not be read (${(err as NodeJS.ErrnoException).code ?? (err as Error).message}), so drive times are not shown.`;
+    }
   }
   return (
     <Suspense>
@@ -76,10 +83,36 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
         trackerShape={trackerShape}
         cvRows={cvRows}
         hiddenRows={hiddenRows}
+        commute={commute}
+        commuteError={commuteError}
         triage={onInbox ? readTriageProfile() : undefined}
       />
     </Suspense>
   );
+}
+
+/** The report's `**URL:**` field per tracker row, read once per row for both
+ *  the closed-posting check and the commute join. "" when the row has no
+ *  report or it cannot be read. */
+function reportUrlReader(): (app: Application) => string {
+  const readReport = requestReportReader();
+  const urls = new Map<string, string>();
+  return (app) => {
+    const key = `${app.n}\0${app.report}`;
+    let url = urls.get(key);
+    if (url === undefined) {
+      // One unreadable report must not take the whole list down: its row only loses the URL.
+      let content = "";
+      try {
+        content = readReport(app)?.content ?? "";
+      } catch {
+        // The report page shows the read error itself.
+      }
+      url = parseReport(content).fields.find((field) => field.label === "URL")?.value ?? "";
+      urls.set(key, url);
+    }
+    return url;
+  };
 }
 
 function withInboxFit(jobs: InboxJob[]): { jobs: InboxJob[]; error: string | null } {
