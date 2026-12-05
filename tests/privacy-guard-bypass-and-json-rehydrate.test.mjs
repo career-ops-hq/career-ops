@@ -60,7 +60,9 @@ test('TypedArrays beyond 8-bit and cross-realm Uint8Array views are inspected, n
   assert.throws(() => guard.assertSafe(u16), PrivacyGuardError, 'Uint16Array UTF-16 payload is blocked');
 
   // Cross-realm Uint8Array where `instanceof Uint8Array` is false in this realm.
-  const crossRealm = vm.runInNewContext(`new TextEncoder().encode(${JSON.stringify(FAKE.email)})`);
+  const crossRealm = vm.runInNewContext('Uint8Array.from(bytes)', {
+    bytes: Array.from(new TextEncoder().encode(FAKE.email)),
+  });
   assert.equal(crossRealm instanceof Uint8Array, false, 'precondition: cross-realm view');
   assert.throws(() => guard.assertSafe({ body: crossRealm }), PrivacyGuardError, 'cross-realm Uint8Array is blocked');
 
