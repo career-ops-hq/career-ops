@@ -620,12 +620,29 @@ func isLinkableLocalPDF(relPath string) bool {
 	if !strings.HasPrefix(relPath, "output/") || !strings.HasSuffix(strings.ToLower(relPath), ".pdf") {
 		return false
 	}
+	// A "%" could be decoded into "..", "/" or "\" by whatever opens the
+	// file:// link, so percent-encoded text never becomes a link.
+	if strings.ContainsAny(relPath, "%\\") {
+		return false
+	}
+	// Reject ".." before the path is cleaned: "output/a/../../x.pdf" cleans to
+	// a file outside output/.
+	for _, seg := range strings.Split(relPath, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
 	if !data.IsSafeRepoRelativePath(relPath) {
 		return false
 	}
 	base := strings.ToLower(relPath[strings.LastIndex(relPath, "/")+1:])
-	return strings.HasPrefix(base, "cv-") || strings.Contains(base, "cover")
+	return strings.HasPrefix(base, "cv-") || reCoverStem.MatchString(base)
 }
+
+// reCoverStem matches "cover" as a whole hyphen-delimited word of the file
+// name ("cover.pdf", "acme-cover.pdf", "024-acme-cover-jane.pdf"), not as part
+// of another word such as "discover".
+var reCoverStem = regexp.MustCompile(`(^|-)cover(-|\.pdf$)`)
 
 // localPDFLink makes styled a file:// link to relPath under careerOpsPath, or
 // returns it unchanged when the root is unknown or the path cannot be resolved.
