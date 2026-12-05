@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cadenceReachesWeekdays, cleanWeekdays, localWeekday, nextScheduledRun } from "../../src/lib/scheduled-cadence.mjs";
+import { cadenceReachesWeekdays, cleanEvery, cleanWeekdays, localWeekday, nextScheduledRun } from "../../src/lib/scheduled-cadence.mjs";
 
 test("a daily schedule keeps the saved first run during a repeated local hour", () => {
   const timezone = "America/New_York";
@@ -104,4 +104,12 @@ test("a fixed cadence that only ever lands on skipped days is unreachable", () =
   assert.equal(cadenceReachesWeekdays(saturday, 10_080, "minutes", "UTC", [1], now), false);
   assert.equal(nextScheduledRun(saturday, 168, "hours", now, "UTC", [1]), null);
   assert.equal(cadenceReachesWeekdays(saturday, 84, "hours", "UTC", [2], now), true);
+});
+
+test("an omitted cadence keeps the unit's minimum, so a minute job is never faster than 15 minutes", () => {
+  assert.equal(cleanEvery(undefined, "minutes", 1), 15);
+  assert.equal(cleanEvery(30, "minutes", 1), 30);
+  assert.equal(cleanEvery(undefined, "hours", 1), 1);
+  assert.equal(cleanEvery(20_000, "days", 1), 10_000);
+  assert.throws(() => cleanEvery("soon", "hours", 1), /Invalid cadence/);
 });

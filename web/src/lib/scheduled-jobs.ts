@@ -6,7 +6,7 @@ import {
   readScheduledStore,
   withScheduledStore,
 } from "./scheduled-jobs-store.mjs";
-import { cadenceReachesWeekdays, cleanWeekdays, nextScheduledRun } from "./scheduled-cadence.mjs";
+import { cadenceReachesWeekdays, cleanEvery as cleanCadence, cleanWeekdays, nextScheduledRun } from "./scheduled-cadence.mjs";
 import { assertScheduledJobBody } from "./scheduled-job-input.mjs";
 import { scheduledStorePath } from "./scheduled-runner-path.mjs";
 
@@ -72,10 +72,11 @@ function cleanUnit(value: unknown, fallback: ScheduleUnit): ScheduleUnit {
 }
 
 function cleanEvery(value: unknown, unit: ScheduleUnit, fallback: number): number {
-  const minimum = unit === "minutes" ? 15 : 1;
-  const parsed = value === undefined ? fallback : Number(value);
-  if (!Number.isFinite(parsed)) throw new ScheduledJobValidationError("Invalid cadence.");
-  return Math.min(10_000, Math.max(minimum, Math.round(parsed)));
+  try {
+    return cleanCadence(value, unit, fallback);
+  } catch (error) {
+    throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid cadence.");
+  }
 }
 
 function cleanStartAt(value: unknown, fallback: string): string {

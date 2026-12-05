@@ -1,3 +1,5 @@
+import { cadenceMinimum } from "./scheduled-job-client.mjs";
+
 function intervalMs(every, unit) {
   const amount = Number(every);
   if (!Number.isFinite(amount) || amount <= 0) return null;
@@ -92,6 +94,13 @@ export function cleanWeekdays(value) {
   const days = [...new Set(value.map(Number))].sort((a, b) => a - b);
   if (days.some((day) => !Number.isInteger(day) || day < 0 || day > 6)) throw new Error("Invalid weekdays.");
   return days.length && days.length < 7 ? days : undefined;
+}
+
+/** A job's repeat count: rounded, at least the unit's minimum, at most 10,000. */
+export function cleanEvery(value, unit, fallback) {
+  const parsed = value === undefined ? fallback : Number(value);
+  if (!Number.isFinite(parsed)) throw new Error("Invalid cadence.");
+  return Math.min(10_000, Math.max(cadenceMinimum(unit), Math.round(parsed)));
 }
 
 export function onAllowedWeekday(epochMs, timezone, weekdays) {
