@@ -40,4 +40,6 @@ check('README source table carries the same 5 § qualification and keeps 28 § a
   assert.match(five, /P5 \|$/);
   const changed = rows.find((l) => l.includes('28 § semesterlagen'));
   assert.ok(changed && !changed.includes('5 §'), '28 § row missing or mixed with 5 §');
+  assert.match(changed, /ändras så att semesterledighet med semesterlön ska förläggas redan under intjänandeåret/);
+  assert.match(changed, /som om anställningen hade upphört/);
 });
