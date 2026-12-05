@@ -192,6 +192,7 @@ language:
 | Wants an end-of-session review, or asks you to remember a correction | `retro`: writes only the rules the user accepts |
 | Asks about follow-ups or application cadence | `followup` |
 | Wants to classify application replies and review updates | `reply-watch` |
+| Wants new application mail in Gmail sorted, tracker updates proposed, or today's mail to-dos | `mailbox` — reads mail through the agent's own Gmail connector (no career-ops keys); `mailbox.mjs` decides every label, proposal and to-do; label changes need the user's yes; status changes go through `reply-watch` |
 | Wants to record application outcome & archive artifacts | `outcome` |
 | Wants to update the system | `update` |
 | Wants to queue a request for later / check the inbox between sessions | `agent-inbox` |
