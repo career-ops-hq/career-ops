@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -150,6 +150,61 @@ test('ensureSharedPdfServer fails fast when the child process exits before liste
   } finally {
     if (savedSocket === undefined) delete process.env.CAREER_OPS_PDF_SOCKET;
     else process.env.CAREER_OPS_PDF_SOCKET = savedSocket;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('startPdfServer cleans up socket and rethrows FS error without ReferenceError when PID write fails', async (t) => {
+  if (process.platform === 'win32') return t.skip('uses Unix socket path for .pid collision');
+  const dir = mkdtempSync(join(tmpdir(), 'co-pdf-pid-fail-'));
+  const socketPath = testSocket(dir, 'pidfail');
+  mkdirSync(`${socketPath}.pid`, { recursive: true });
+  try {
+    await assert.rejects(
+      startPdfServer({
+        socketPath,
+        launchBrowser: async () => ({ async close() {} }),
+        render: async () => ({ outputPath: 'x.pdf', pageCount: 1, size: 1 }),
+      }),
+      (err) => err && !(err instanceof ReferenceError),
+    );
+    assert.equal(existsSync(socketPath), false, 'failed startup must unlink bound socket');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('startPdfServer shutdown destroys queued requests and does not hang', { timeout: 3_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'co-pdf-shutdown-'));
+  const socketPath = testSocket(dir, 'shutdown');
+  let active = 0;
+  let releaseRenders;
+  const gate = new Promise((resolve) => { releaseRenders = resolve; });
+  let fourEntered;
+  const allFour = new Promise((resolve) => { fourEntered = resolve; });
+
+  const server = await startPdfServer({
+    socketPath,
+    launchBrowser: async () => ({ async close() {} }),
+    render: async (_browser, html, outputPath) => {
+      active += 1;
+      if (active === 4) fourEntered();
+      await gate;
+      return { outputPath, pageCount: 1, size: Buffer.byteLength(html) };
+    },
+  });
+  try {
+    const reqs = Array.from({ length: 5 }, (_, i) =>
+      requestPdfRender(socketPath, { html: `<p>${i}</p>`, outputPath: join(dir, `${i}.pdf`), opts: {}, timeoutMs: 2_000 })
+        .catch((err) => ({ rejected: err })),
+    );
+    await allFour;
+    await new Promise((r) => setTimeout(r, 30));
+    const closing = server.close();
+    releaseRenders();
+    await Promise.all([closing, ...reqs]);
+  } finally {
+    await server.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
