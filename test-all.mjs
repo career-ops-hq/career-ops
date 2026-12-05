@@ -17756,19 +17756,24 @@ try {
         // assertion below while reporting only "freeze section crashed".
         fail(`web/tests/lib is unreadable (${err.message}) — the #2185 unit suites cannot be gated`);
       }
-      // Three distinct states, so the message never misdescribes the failure: the
-      // unreadable case already called fail() above, an empty directory is its own
-      // fault, and only a non-empty list is actually run.
+      // The batch grows with every new web suite, so a fixed limit needs a hand
+      // edit each time the tree outgrows it. One second per discovered file,
+      // with today's 180 s as the floor: a good run took 116 s for ~449 files,
+      // so 1 s/file is ~4x headroom and the limit tracks the batch (#8375).
+      const webBatchTimeoutMs = Math.max(180_000, webUnits.length * 1_000);
       if (webUnits.length === 0) {
         if (existsSync(join(ROOT, 'web', 'tests', 'lib'))) {
           fail('web/tests/lib contains no *.test.mjs — the #2185 unit suites are not being gated');
         }
-      } else if (run(NODE, ['--experimental-strip-types', '--test', ...webUnits], { timeout: 180000 }) !== null) {
+      } else if (run(NODE, ['--experimental-strip-types', '--test', ...webUnits], { timeout: webBatchTimeoutMs }) !== null) {
         pass('web pdf write-scope unit suites pass (#2185)');
       } else {
-        // The signal distinguishes a timeout/kill from an assertion failure —
-        // run()'s default 30s is short for six suites in one child process.
-        const killed = lastRunFailure()?.signal;
+        // A timeout and an assertion failure read the same without this: node
+        // --test handles SIGTERM and exits 1, so execFileSync throws with
+        // status 1, signal null, code 'ETIMEDOUT' — the signal this site used
+        // to read is empty. run() records code in lastFailure for exactly
+        // this case (tests/helpers.mjs); read it as well as the signal, and
+        // print the limit so the line says how long the batch ran (#8375).
         // Surface the child's own output, for the same reason the per-file
         // node:test path does (see runDiscovered): a bare "failed" is not
         // actionable. It matters MORE here, because this is one child running
@@ -17777,7 +17782,10 @@ try {
         // which of the hundred broke. A flake that only reproduces on a slow
         // runner is then undiagnosable by construction, which is the half of
         // #4017 that outlived its own test.
-        fail(`web pdf write-scope unit suites failed${killed ? ` (killed: ${killed})` : ''} (run: node --experimental-strip-types --test ${webUnits.join(' ')})${formatRunFailure()}`);
+        const failure = lastRunFailure();
+        const timedOut = failure?.code === 'ETIMEDOUT';
+        const killed = failure?.signal;
+        fail(`web pdf write-scope unit suites failed${timedOut ? ` (timed out after ${webBatchTimeoutMs / 1000}s)` : killed ? ` (killed: ${killed})` : ''} (run: node --experimental-strip-types --test ${webUnits.join(' ')})${formatRunFailure()}`);
       }
 
       // Parity: everything web/package.json would run must be something we DO run.
