@@ -152,12 +152,10 @@ const SCHEMA_FIELDS = {
   status: 'status', pdf: 'pdf', report: 'report', notes: 'notes',
 };
 
-// Bumped whenever the derived index gains data an older sync did not record.
-// ensureFresh() rebuilds on a mismatch, so a db written before `extras` and
-// the stored header existed cannot serve an export that would silently drop
-// the columns it never captured. 3: status_events are rebuilt from the
-// ledger and carry a `source` (#5555).
-const SCHEMA_VERSION = '3';
+// ensureFresh() rebuilds indexes written with older derivation rules.
+// Version 4 invalidates indexes whose tracker hash may describe a later
+// snapshot than the rows they contain.
+const SCHEMA_VERSION = '4';
 
 // Where a status_events row came from. Only 'ledger' rows are derived; the
 // other two exist because a sync saw them and nothing else recorded them.
@@ -561,7 +559,8 @@ export function removeRowByNum(content, num) {
 // dedup-tracker.mjs).
 function parseTracker(states, ctx) {
   const diag = { mojibake: 0, scoreInStatus: 0, unknownStatus: 0, badId: 0, badDate: 0, strayPipes: 0 };
-  const { rows, layout } = parseMarkdownRows(readFileSync(ctx.mdPath, 'utf-8'), diag);
+  const snapshot = readFileSync(ctx.mdPath);
+  const { rows, layout } = parseMarkdownRows(snapshot.toString('utf-8'), diag);
 
   const usedIds = new Set();
   let maxId = 0;
@@ -614,11 +613,11 @@ function parseTracker(states, ctx) {
   }
   for (const app of apps) if (app.id === 0) app.id = ++maxId;
 
-  return { apps, diag, layout };
+  return { apps, diag, layout, snapshot };
 }
 
-function mdHash(ctx) {
-  return createHash('sha256').update(readFileSync(ctx.mdPath)).digest('hex');
+function mdHash(snapshot) {
+  return createHash('sha256').update(snapshot).digest('hex');
 }
 
 /**
@@ -731,7 +730,7 @@ function reportDiagnostics(diag, ctx) {
 
 function syncIndex(db, states, ctx) {
   const rebuildStarted = performance.now();
-  const { apps, diag, layout } = parseTracker(states, ctx);
+  const { apps, diag, layout, snapshot } = parseTracker(states, ctx);
   const parsedAt = performance.now();
   const ledger = readLedger(states, ctx);
   const timelines = foldObservations(ledger.observations);
@@ -774,7 +773,7 @@ function syncIndex(db, states, ctx) {
     }
 
     const setMeta = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
-    setMeta.run('md_sha256', mdHash(ctx));
+    setMeta.run('md_sha256', mdHash(snapshot));
     setMeta.run('ledger_sha256', ledger.hash);
     setMeta.run('schema_version', SCHEMA_VERSION);
     // The source layout, so export rebuilds this FILE rather than the default
@@ -848,7 +847,7 @@ function ensureFresh(db, states, ctx) {
   // about. A version mismatch forces the rebuild that fills them in.
   const version = db.prepare('SELECT value FROM meta WHERE key = ?').get('schema_version');
   const ledger = db.prepare('SELECT value FROM meta WHERE key = ?').get('ledger_sha256');
-  if (synced && synced.value === mdHash(ctx) && version?.value === SCHEMA_VERSION
+  if (synced && synced.value === mdHash(readFileSync(ctx.mdPath)) && version?.value === SCHEMA_VERSION
       && ledger?.value === readLedger(states, ctx).hash) return;
   ctx.error(`(index stale — resyncing from ${ctx.mdPath})`);
   syncIndex(db, states, ctx);
