@@ -26,6 +26,7 @@ import {
   toolNames,
 } from "../../src/lib/claude-invocation.mjs";
 import { codeRootAddDir } from "../../src/lib/core/code-root.mjs";
+import { SECRET_READ_DENY, plannerSecretDeny } from "../../src/lib/apply/planner-secret-deny.mjs";
 import { fenceArgs } from "../../src/lib/cli-fencing.mjs";
 // KNOWN_KINDS lives with the policy both CLIs read, not on Claude's path (#2507).
 import { CAPS, KNOWN_KINDS, capabilitiesFor } from "../../src/lib/worker-capabilities.mjs";
@@ -388,7 +389,7 @@ const routes = {
   prefill: (await import("../../src/app/api/apply/prefill/route.ts")).POST,
   answers: (await import("../../src/app/api/answers/route.ts")).POST,
 };
-const { runPlanner, plannerSecretDeny, SECRET_READ_DENY } = await import("../../src/lib/apply/planner.ts");
+const { runPlanner } = await import("../../src/lib/apply/planner.ts");
 
 const post = (route, url, body) => route(new Request(`http://fixture.invalid${url}`, {
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),

@@ -1,9 +1,9 @@
-import path from "node:path";
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
 import { addDirArgs, scopeFrom } from "@/lib/claude-invocation.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
+import { plannerSecretDeny } from "@/lib/apply/planner-secret-deny.mjs";
 import type { CliSpec } from "@/lib/clis";
 
 /**
@@ -32,58 +32,9 @@ import type { CliSpec } from "@/lib/clis";
 // then auto-approves (#2185, #2507).
 const ADVISOR_SCOPE = scopeFrom("Read,Glob,Grep");
 
-/**
- * Secrets the planner must never open. The planner reads a live application
- * form, so a hostile label can ask it to read a file and type the contents into
- * the page. The prompts fence the form text as untrusted data; this deny list
- * is the second layer, on the one runtime that can express it. Claude applies
- * Read rules to Glob and Grep as well, and the patterns are relative to the
- * planner's cwd, the data root, where `.env` holds the API keys (and where
- * docs/BACKUP_STRATEGIES.md suggests `.career-ops.env`). A path outside
- * the cwd is not covered, and neither is any other CLI, which is why the prompt
- * fencing stays the primary fix.
- */
-export const SECRET_READ_DENY = "Read(**/.env),Read(**/.env.*),Read(**/*.env)";
-
-/**
- * The Claude deny list for the planner's secrets, and the extra directory it may
- * be granted with `--add-dir` (#8433).
- *
- * SECRET_READ_DENY is relative to the cwd, and Claude Code documents such a rule
- * as covering the cwd only. On a split-root install the planner is also granted
- * the code root, which can hold a `.env` of its own (the checkout's, or web/'s),
- * so the same three patterns are repeated there as absolute rules
- * (`//abs/path/...`, Claude's spelling for a path from the filesystem root;
- * Windows paths are written in the POSIX form it normalizes them to,
- * `C:\x` → `//c/x`).
- *
- * A directory whose path cannot be written as a literal rule is NOT granted:
- * a comma would split the comma-joined deny list, a glob character (`* ? [ ] { }`)
- * or `!` would change what the pattern matches, and a UNC path has no drive form.
- * The planner then runs as it always has, with no `--add-dir`, rather than
- * reading a directory its secret deny does not cover. With no `addDir` the
- * result is SECRET_READ_DENY alone, so a single-root argv is unchanged.
- *
- * @param addDir the directory codeRootAddDir() returned, if any
- * @param platform whose path rules apply; a parameter so tests can cover Windows anywhere
- */
-export function plannerSecretDeny(
-  addDir: string | undefined,
-  platform: NodeJS.Platform = process.platform,
-): { deny: string; addDir?: string } {
-  if (!addDir) return { deny: SECRET_READ_DENY };
-  const lib = platform === "win32" ? path.win32 : path.posix;
-  let abs = lib.resolve(addDir);
-  if (platform === "win32") {
-    const drive = /^([A-Za-z]):[\\/]?(.*)$/.exec(abs);
-    if (!drive) return { deny: SECRET_READ_DENY };
-    abs = `/${drive[1].toLowerCase()}/${drive[2].replace(/\\/g, "/")}`;
-  }
-  if (/[,*?[\]{}!\\]/.test(abs)) return { deny: SECRET_READ_DENY };
-  const base = `/${abs.replace(/\/+$/, "")}`;
-  const rules = ["**/.env", "**/.env.*", "**/*.env"].map((glob) => `Read(${base}/${glob})`);
-  return { deny: `${SECRET_READ_DENY},${rules.join(",")}`, addDir };
-}
+// The secret deny rules live in a plain .mjs so node --test imports them
+// directly; re-exported here so existing importers keep one entry point.
+export { SECRET_READ_DENY } from "@/lib/apply/planner-secret-deny.mjs";
 
 /**
  * One form control, as much of it as the planner needs. Structurally satisfied
