@@ -116,7 +116,13 @@ func isWithinAnyRoot(roots []string, resolvedTarget string) bool {
 		if strings.TrimSpace(root) == "" {
 			continue
 		}
-		canonRoot, err := filepath.EvalSymlinks(root)
+		// The target is absolute, so a relative root such as "." (from --path .)
+		// has to be made absolute before its symlinks are resolved.
+		absRoot, err := filepath.Abs(root)
+		if err != nil {
+			continue
+		}
+		canonRoot, err := filepath.EvalSymlinks(absRoot)
 		if err != nil {
 			continue
 		}

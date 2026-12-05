@@ -172,3 +172,31 @@ func TestAppModelSurfacesInvalidOpenRequestsAsPipelineOpenFailedMsg(t *testing.T
 		t.Fatalf("expected ViewerOpenCoverLetterMsg failure to return PipelineOpenFailedMsg instead of silent stderr, got %#v", coverCmd())
 	}
 }
+
+func TestValidateLocalPDFAcceptsRelativeAllowedRoot(t *testing.T) {
+	dir := t.TempDir()
+	pdf := filepath.Join(dir, "cv.pdf")
+	if err := os.WriteFile(pdf, []byte("%PDF-1.4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(prev) })
+
+	if _, err := validateLocalPDF([]string{"."}, pdf); err != nil {
+		t.Fatalf("an existing PDF under a relative root must be accepted: %v", err)
+	}
+	other := t.TempDir()
+	outside := filepath.Join(other, "x.pdf")
+	if err := os.WriteFile(outside, []byte("%PDF-1.4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validateLocalPDF([]string{"."}, outside); err == nil {
+		t.Fatal("a PDF outside the relative root must still be refused")
+	}
+}
