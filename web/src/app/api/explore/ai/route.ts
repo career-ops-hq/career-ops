@@ -14,6 +14,9 @@ import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
 import { codexFencingSupported } from "@/lib/cli-fencing-probe.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { readJsonObject } from "@/lib/json-body";
+import * as yaml from "js-yaml";
+import { getProfilePath } from "@/lib/core/profile-path.mjs";
+import { exploreFilterFromProfile, exploreLocationClause } from "@/lib/explore-location-filter.mjs";
 
 // Deny list DERIVED, never hand-written: every one of the six advisor argvs
 // that spelled its own omitted MultiEdit, which --permission-mode acceptEdits
@@ -76,7 +79,14 @@ export async function POST(req: Request) {
   const memory = readMemory();
   const memoryLine = memory.trim() ? `\n\nWHAT YOU KNOW ABOUT THE USER (persistent memory):\n${memory.trim()}` : "";
   const knownBlock = lines.length ? `\n\n--- ALREADY KNOWN (dedup — do NOT propose these) ---\n${lines.join("\n")}` : "";
-  const prompt = `${mode}${OUTPUT_CONTRACT}${memoryLine}${knownBlock}\n\n--- USER INTENT ---\n${query}\n`;
+  let profile: unknown = null;
+  try {
+    profile = yaml.load(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
+  } catch {
+    // A missing or broken profile keeps the generous default.
+  }
+  const locationClause = exploreLocationClause(exploreFilterFromProfile(profile));
+  const prompt = `${mode}${OUTPUT_CONTRACT}${locationClause}${memoryLine}${knownBlock}\n\n--- USER INTENT ---\n${query}\n`;
 
   const isClaude = cliId === "claude";
   const isCodex = cliId === "codex";
