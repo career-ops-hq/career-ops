@@ -23,7 +23,21 @@ check('the semesterersättning row names termination, changed terms and the thre
   assert.ok(row, 'row missing');
   assert.match(row, /upphör/);
   assert.match(row, /28 §/);
-  assert.match(row, /högst tre månader/);
+  assert.match(row, /avses pågå i högst tre månader och inte varar längre/);
+  assert.match(row, /avtalat att semesterledighet inte ska läggas ut/);
+  assert.match(row, /längre anställning som tar slut i förtid omfattas inte av 5 §/);
   assert.match(row, /5 §/);
   assert.doesNotMatch(row, /gäller bara vid anställningens slut/);
+});
+
+check('README source table carries the same 5 § qualification and keeps 28 § apart', () => {
+  const rows = read('README.md').split('\n').filter((l) => l.startsWith('| Semesterersättning'));
+  const five = rows.find((l) => l.includes('5 § semesterlagen'));
+  assert.ok(five, '5 § row missing');
+  assert.match(five, /avses pågå i högst tre månader och inte varar längre/);
+  assert.match(five, /avtalat att semesterledighet inte ska läggas ut/);
+  assert.match(five, /tar slut i förtid omfattas inte/);
+  assert.match(five, /P5 \|$/);
+  const changed = rows.find((l) => l.includes('28 § semesterlagen'));
+  assert.ok(changed && !changed.includes('5 §'), '28 § row missing or mixed with 5 §');
 });
