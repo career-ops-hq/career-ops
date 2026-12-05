@@ -24,6 +24,7 @@ import type { Seniority } from "@/lib/inbox";
 // run-cli-support.mjs — see report-files.mjs for why it lives there.
 import { isReservedReportFile } from "@/lib/report-files.mjs";
 import { firstMarkdownLinkTarget, postingHref, soleMarkdownLinkTarget } from "@/lib/posting-url.mjs";
+import { COMMUTE_FILE, parseCommuteTsv, type CommuteIndex } from "@/lib/pipeline-commute.mjs";
 import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
 // Pure parser, no I/O — shared with the apply flow's CV resolver so the two
 // don't drift into two different definitions of "which report does this
@@ -166,6 +167,14 @@ export function readScanDates(): Map<string, string> {
 export function readScanHistoryLines(): string[] | null {
   const file = path.join(careerOpsRoot(), "data", "scan-history.tsv");
   return cachedFileValue(file, "scan-lines", (text) => text.split("\n"));
+}
+
+/** The commute plugin's data/commute.tsv, parsed (pipeline-commute.mjs).
+ *  null when the file is absent: no plugin, so no column and no filter. Other
+ *  read errors throw, so the caller can report a broken file. Reused until the
+ *  file's mtime or size changes; callers must not mutate it. */
+export function readCommuteIndex(): CommuteIndex | null {
+  return cachedFileValue(path.join(careerOpsRoot(), COMMUTE_FILE), "commute", parseCommuteTsv);
 }
 
 type CloseDateModule = {
