@@ -256,7 +256,7 @@ function stripMarkupRegions(html, dropStyle) {
   const out = [];
   let cursor = 0;
   for (const ev of scanMarkup(html)) {
-    if (ev.kind === 'comment' || (ev.kind === 'raw' && (ev.name === 'script' || dropStyle))) {
+    if (ev.kind === 'comment' || ev.kind === 'junk' || (ev.kind === 'raw' && (ev.name === 'script' || dropStyle))) {
       out.push(html.slice(cursor, ev.start), ' ');
       cursor = ev.end;
     }
@@ -265,56 +265,135 @@ function stripMarkupRegions(html, dropStyle) {
   return out.join('');
 }
 
+const isTagSpace = c => c === 9 || c === 10 || c === 12 || c === 13 || c === 32;
+const COMMENT_END = /--!?>/g;
+// Elements whose content the tokenizer reads as plain text (RCDATA / RAWTEXT),
+// so a "<" inside is not markup. `plaintext` never ends.
+const TEXT_MODE_ELEMENTS = new Set(['title', 'textarea', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext']);
+
 /**
- * End index (just past the `>`) of the tag whose name ends at `from`, or -1.
- * Quoted attribute values may hold `>`, `<!--`, `<style>` and the like. When a
- * quote never closes, falls back to the first `>` so one stray quote cannot
- * make every later tag rescan the rest of the document.
+ * Read one tag the way the HTML tokenizer does, from just after its name.
+ * Returns the index past the closing `>` and whether the tag is self-closing
+ * (`/>` outside any attribute value), or end -1 when the input ends inside the
+ * tag. A quote opens a value only straight after `=`; a `/` inside an unquoted
+ * value is part of the value; whitespace is the five ASCII characters.
  * @param {string} html
  * @param {number} from
- * @param {{quoteAware:boolean}} state
- * @returns {number}
+ * @returns {{end:number, selfClosing:boolean}}
  */
-function tagEnd(html, from, state) {
+function scanTag(html, from) {
   const n = html.length;
-  if (state.quoteAware) {
-    let quote = 0;
-    for (let j = from; j < n; j++) {
-      const c = html.charCodeAt(j);
-      if (quote) {
-        if (c === quote) quote = 0;
-      } else if (c === 34 || c === 39) {
-        quote = c;
-      } else if (c === 62) {
-        return j + 1;
-      }
+  const BEFORE_NAME = 0, NAME = 1, AFTER_NAME = 2, BEFORE_VALUE = 3, DQ = 4, SQ = 5, UQ = 6, AFTER_Q = 7, SELF = 8;
+  let st = BEFORE_NAME;
+  for (let j = from; j < n; j++) {
+    const c = html.charCodeAt(j);
+    switch (st) {
+      case BEFORE_NAME:
+        if (isTagSpace(c)) break;
+        if (c === 47) st = SELF;
+        else if (c === 62) return { end: j + 1, selfClosing: false };
+        else st = NAME;
+        break;
+      case NAME:
+        if (isTagSpace(c)) st = AFTER_NAME;
+        else if (c === 47) st = SELF;
+        else if (c === 62) return { end: j + 1, selfClosing: false };
+        else if (c === 61) st = BEFORE_VALUE;
+        break;
+      case AFTER_NAME:
+        if (isTagSpace(c)) break;
+        if (c === 47) st = SELF;
+        else if (c === 61) st = BEFORE_VALUE;
+        else if (c === 62) return { end: j + 1, selfClosing: false };
+        else st = NAME;
+        break;
+      case BEFORE_VALUE:
+        if (isTagSpace(c)) break;
+        if (c === 34) st = DQ;
+        else if (c === 39) st = SQ;
+        else if (c === 62) return { end: j + 1, selfClosing: false };
+        else st = UQ;
+        break;
+      case DQ:
+        if (c === 34) st = AFTER_Q;
+        break;
+      case SQ:
+        if (c === 39) st = AFTER_Q;
+        break;
+      case UQ:
+        if (isTagSpace(c)) st = BEFORE_NAME;
+        else if (c === 62) return { end: j + 1, selfClosing: false };
+        break;
+      case AFTER_Q:
+        if (isTagSpace(c)) st = BEFORE_NAME;
+        else if (c === 47) st = SELF;
+        else if (c === 62) return { end: j + 1, selfClosing: false };
+        else { st = BEFORE_NAME; j--; }
+        break;
+      default: // SELF: "/" seen
+        if (c === 62) return { end: j + 1, selfClosing: true };
+        st = BEFORE_NAME;
+        j--;
     }
-    state.quoteAware = false;
   }
-  const gt = html.indexOf('>', from);
-  return gt === -1 ? -1 : gt + 1;
+  return { end: -1, selfClosing: false };
 }
 
-const COMMENT_END = /--!?>/g;
+/**
+ * End of a `<script>` element's content: the index of its closing tag's `<`,
+ * or -1. Follows the tokenizer's script-data escape states, so a `</script>`
+ * inside `<!-- <script> ... </script> -->` does not end the element.
+ * @param {string} html
+ * @param {number} from
+ * @returns {number}
+ */
+function scriptEnd(html, from) {
+  const re = /<!--|-->|<script(?=[\t\n\f\r />])|<\/script(?=[\t\n\f\r />])/gi;
+  let state = 0; // 0 data, 1 escaped, 2 double escaped
+  re.lastIndex = from;
+  for (let m = re.exec(html); m; m = re.exec(html)) {
+    const tok = m[0].toLowerCase();
+    if (tok === '<!--') {
+      if (state === 0) state = 1;
+      re.lastIndex = m.index + 2; // the dashes may also start a "-->"
+    } else if (tok === '-->') {
+      state = 0;
+    } else if (tok === '<script') {
+      if (state === 1) state = 2;
+    } else if (state === 2) {
+      state = 1;
+    } else {
+      return m.index;
+    }
+  }
+  return -1;
+}
 
 /**
- * One linear pass over the markup. Yields each comment, each ordinary tag, and
- * each `<script>` / `<style>` element as a single "raw" event (its body is raw
- * text, so a "<!--" or a tag inside it is not markup). A "<" not followed by a
- * letter (or "/" and a letter) is text. Quoted attribute values never end a tag.
+ * One linear pass over the markup, following the HTML tokenizer. Yields:
+ * - `comment`: `<!-- -->`, including `<!-->`, `<!--->` and `--!>` endings;
+ * - `decl`: a bogus comment or declaration (`<!DOCTYPE ...>`, `<!x>`, `<?xml?>`,
+ *   `</>`, `</ x>`, CDATA outside SVG/MathML), which ends at the first ">", or
+ *   at the end of the input when there is none; CDATA inside SVG/MathML runs
+ *   to "]]>";
+ * - `tag`: an ordinary start or end tag (quoted values never end it);
+ * - `raw`: a whole `<script>` or `<style>` element, body included;
+ * - `junk`: a tag the input ends inside, which the browser drops.
+ * `<title>`, `<textarea>`, `<xmp>`, `<iframe>`, `<noembed>` and `<noframes>`
+ * contents are plain text. A "<" before anything else is text. Each position is
+ * read once, so every unfinished form costs the length of the input once.
  * @param {string} html
- * @returns {Generator<{kind:'comment'|'decl'|'tag'|'raw', start:number, end:number, name?:string, close?:boolean, bodyStart?:number, bodyEnd?:number, closed?:boolean}>}
+ * @returns {Generator<{kind:'comment'|'decl'|'tag'|'raw'|'junk', start:number, end:number, name?:string, close?:boolean, selfClosing?:boolean, bodyStart?:number, bodyEnd?:number, closed?:boolean}>}
  */
 function* scanMarkup(html) {
   const n = html.length;
-  const state = { quoteAware: true };
   let foreignDepth = 0; // open <svg>/<math> elements: CDATA is only a section there
   let i = 0;
   while (i < n) {
     const idx = html.indexOf('<', i);
     if (idx === -1) return;
+    const next = html[idx + 1];
     if (html.startsWith('<!--', idx)) {
-      // `<!-->` and `<!--->` are empty comments; otherwise `-->` or `--!>` ends it.
       let end;
       if (html[idx + 4] === '>') end = idx + 5;
       else if (html.startsWith('->', idx + 4)) end = idx + 6;
@@ -327,54 +406,67 @@ function* scanMarkup(html) {
       i = end;
       continue;
     }
-    // Markup declarations the browser never shows (HTML Standard, tokenization):
-    // `<!DOCTYPE ...>` ends at the first ">", even inside a quoted identifier
-    // (abrupt-doctype-*-identifier). `<!x ...>`, `<?xml ...>` and a `<![CDATA[`
-    // outside SVG/MathML are bogus comments up to the first ">". With no ">",
-    // the rest of the input is the comment. Only a CDATA section inside
-    // SVG/MathML runs to "]]>". A "<" followed by anything else is text.
-    if (html[idx + 1] === '!' || html[idx + 1] === '?') {
-      let declEndAt;
-      if (foreignDepth > 0 && html.startsWith('<![CDATA[', idx)) {
-        const close = html.indexOf(']]>', idx + 9);
-        declEndAt = close === -1 ? n : close + 3;
+    const close = next === '/';
+    if (next === '!' || next === '?' || (close && html[idx + 2] !== undefined && !/[a-zA-Z]/.test(html[idx + 2]))) {
+      let end;
+      if (close && html[idx + 2] === '>') {
+        end = idx + 3;
+      } else if (foreignDepth > 0 && html.startsWith('<![CDATA[', idx)) {
+        const cdataEnd = html.indexOf(']]>', idx + 9);
+        end = cdataEnd === -1 ? n : cdataEnd + 3;
       } else {
         const gt = html.indexOf('>', idx + 2);
-        declEndAt = gt === -1 ? n : gt + 1;
+        end = gt === -1 ? n : gt + 1;
       }
-      yield { kind: 'decl', start: idx, end: declEndAt };
-      i = declEndAt;
+      yield { kind: 'decl', start: idx, end };
+      i = end;
       continue;
     }
-    const close = html[idx + 1] === '/';
     const nameStart = idx + (close ? 2 : 1);
     const first = html.charCodeAt(nameStart) | 32;
     if (!(first >= 97 && first <= 122)) { i = idx + 1; continue; }
     let nameEnd = nameStart + 1;
-    while (nameEnd < n && !/[\s/>]/.test(html[nameEnd])) nameEnd++;
-    const end = tagEnd(html, nameEnd, state);
-    if (end === -1) return;
+    while (nameEnd < n && !isTagSpace(html.charCodeAt(nameEnd)) && html[nameEnd] !== '/' && html[nameEnd] !== '>') nameEnd++;
     const name = html.slice(nameStart, nameEnd).toLowerCase();
+    const { end, selfClosing } = scanTag(html, nameEnd);
+    if (end === -1) {
+      yield { kind: 'junk', start: idx, end: n };
+      return;
+    }
     if (!close && (name === 'style' || name === 'script')) {
-      const re = new RegExp('</' + name + '(?=[\\s/>])', 'gi');
-      re.lastIndex = end;
-      const m = re.exec(html);
-      if (!m) {
+      let bodyEnd;
+      if (name === 'script') {
+        bodyEnd = scriptEnd(html, end);
+      } else {
+        const re = /<\/style(?=[\t\n\f\r />])/gi;
+        re.lastIndex = end;
+        const m = re.exec(html);
+        bodyEnd = m ? m.index : -1;
+      }
+      if (bodyEnd === -1) {
         yield { kind: 'raw', name, start: idx, bodyStart: end, bodyEnd: n, end: n, closed: false };
         return;
       }
-      const closeEnd = tagEnd(html, m.index + 2 + name.length, state);
-      const rawEnd = closeEnd === -1 ? n : closeEnd;
-      yield { kind: 'raw', name, start: idx, bodyStart: end, bodyEnd: m.index, end: rawEnd, closed: true };
+      const closeTag = scanTag(html, bodyEnd + 2 + name.length);
+      const rawEnd = closeTag.end === -1 ? n : closeTag.end;
+      yield { kind: 'raw', name, start: idx, bodyStart: end, bodyEnd, end: rawEnd, closed: true };
       i = rawEnd;
       continue;
     }
     if (name === 'svg' || name === 'math') {
       if (close) foreignDepth = Math.max(0, foreignDepth - 1);
-      else if (html[end - 2] !== '/') foreignDepth++;
+      else if (!selfClosing) foreignDepth++;
     }
-    yield { kind: 'tag', start: idx, end, name, close };
+    yield { kind: 'tag', start: idx, end, name, close, selfClosing };
     i = end;
+    if (!close && TEXT_MODE_ELEMENTS.has(name) && !selfClosing) {
+      if (name === 'plaintext') return;
+      const re = new RegExp('</' + name + '(?=[\\t\\n\\f\\r />])', 'gi');
+      re.lastIndex = end;
+      const m = re.exec(html);
+      if (!m) return; // the rest is text
+      i = m.index;
+    }
   }
 }
 
