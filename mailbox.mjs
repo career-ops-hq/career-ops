@@ -19,6 +19,7 @@
  *                what the user changed (archived a to-do, starred a thread)
  *   plan-<run>.json  one `plan`, consumed by `commit --run <run>`
  *   log.jsonl    every label change committed, for `undo`
+ *   keep.json    senders the user said are never junk (`keep`)
  *   report.md    the last run's report
  *
  * Usage:
@@ -38,6 +39,9 @@
  *   node mailbox.mjs todo                         the open to-dos
  *   node mailbox.mjs summary                      one line of counts, for a notify plugin
  *   node mailbox.mjs undo <YYYY-MM-DD>            reverse label changes of that day
+ *   node mailbox.mjs keep [--forget] [<address> ...]
+ *                                                 list, add or remove senders whose
+ *                                                 mail is never sorted as junk
  *
  * Exit status: 0 done, 2 HALT (the input was refused; nothing was planned or
  * written), 1 any other error.
@@ -70,7 +74,8 @@ const USAGE = `Usage: node mailbox.mjs <command>
   clean [--run <id>]              delete the run's files after a no or a HALT
   todo                            the open to-dos
   summary                         one line of counts
-  undo <YYYY-MM-DD>               reverse that day's label changes`;
+  undo <YYYY-MM-DD>               reverse that day's label changes
+  keep [--forget] [<address> …]   list, add or remove senders never sorted as junk`;
 
 export const LABELS = Object.freeze({
   todo: 'career-ops/To do',
@@ -321,7 +326,7 @@ function labelOps(current, target, archive) {
  * Decide this run. Pure: reads nothing, writes nothing.
  * @returns {{ops, threads, proposals, help, events}}
  */
-export function plan({ fetched, records, state, apps, states, own, trackerPath }) {
+export function plan({ fetched, records, state, apps, states, own, trackerPath, keep = new Set() }) {
   const pending = new Set(pendingThreads(fetched, state));
   const byThread = indexRecords(records, pending);
   const self = new Set([...own, fetched.account]);
@@ -348,6 +353,10 @@ export function plan({ fetched, records, state, apps, states, own, trackerPath }
         note = `reader record refused: ${error}`;
       } else if (rec.category === 'other') {
         kind = 'none';
+      } else if (rec.category === 'junk' && keep.has(t.sender)) {
+        // The user said no to deleting this sender's mail once: never junk again.
+        kind = 'none';
+        note = 'sender is on the keep list, so it is not junk';
       } else if (rec.category === 'junk') {
         kind = 'junk';
       } else {
@@ -384,7 +393,7 @@ export function plan({ fetched, records, state, apps, states, own, trackerPath }
       }
       entry = kind === 'none' && prev ? { ...prev, messages: t.messages, labels: target, starred } : {
         messages: t.messages,
-        category: error ? 'review' : rec.category,
+        category: error ? 'review' : kind === 'none' ? 'other' : rec.category,
         labels: target,
         app: app ? app.num : null,
         domain: domainOf(t.sender),
@@ -514,6 +523,7 @@ function paths(root) {
     plan: run => join(dir, `plan-${run}.json`),
     log: join(dir, 'log.jsonl'),
     report: join(dir, 'report.md'),
+    keep: join(dir, 'keep.json'),
     proposals: join(root, 'data', 'reply-proposals'),
   };
 }
@@ -530,6 +540,28 @@ function readJson(file, what) {
   } catch {
     throw new Halt(`${what} is not valid JSON`);
   }
+}
+
+/** The senders the user keeps: mail from them is never sorted as junk. */
+export function readKeep(file) {
+  if (!existsSync(file)) return [];
+  const k = readJson(file, 'data/mailbox/keep.json');
+  if (!isObject(k) || k.version !== 1 || !Array.isArray(k.senders) || k.senders.some(a => senderAddress(a) !== a)) {
+    throw new Halt('data/mailbox/keep.json is not a keep list (version 1, lowercase sender addresses)');
+  }
+  return k.senders;
+}
+
+/** Add or remove addresses; returns the new list. Addresses come from Gmail metadata or the user. */
+export function updateKeep(list, addresses, forget) {
+  const given = addresses.map(a => {
+    const addr = senderAddress(a);
+    if (!addr) throw new Error(`keep: ${JSON.stringify(a)} is not an email address`);
+    return addr;
+  });
+  const set = new Set(list);
+  for (const a of given) forget ? set.delete(a) : set.add(a);
+  return [...set].sort();
 }
 
 export function readState(file) {
@@ -668,7 +700,8 @@ function main(argv) {
       const { path: trackerPath, apps } = loadTracker(root);
       const states = loadCanonicalStates(join(CODE_ROOT, 'templates', 'states.yml'));
       const own = loadSelfIdentities(getProfilePath(root));
-      const result = plan({ fetched, records, state, apps, states, own, trackerPath });
+      const keep = new Set(readKeep(p.keep));
+      const result = plan({ fetched, records, state, apps, states, own, trackerPath, keep });
       mkdirSync(p.dir, { recursive: true });
       // Each plan has its own file and id, so `commit` records exactly the plan the
       // user saw and applied, even if another `plan` ran since. A run that halts
@@ -747,6 +780,20 @@ function main(argv) {
         : [];
       for (const e of entries.reverse()) console.log(JSON.stringify({ thread: e.thread, add: e.remove, remove: e.add }));
       console.error(`undo: ${entries.length} label changes from ${day} reversed; apply them, then the next run reads the result`);
+      return 0;
+    }
+    case 'keep': {
+      validateFlags(args, [...HELP, '--forget'], USAGE);
+      const forget = args.includes('--forget');
+      const addresses = args.filter(a => a !== '--forget');
+      if (forget && !addresses.length) throw new Error('usage: node mailbox.mjs keep --forget <address> ...');
+      let list = readKeep(p.keep);
+      if (addresses.length) {
+        list = updateKeep(list, addresses, forget);
+        mkdirSync(p.dir, { recursive: true });
+        writeFileAtomic(p.keep, `${JSON.stringify({ version: 1, senders: list }, null, 2)}\n`);
+      }
+      console.log(list.length ? list.join('\n') : 'No kept senders.');
       return 0;
     }
     default:

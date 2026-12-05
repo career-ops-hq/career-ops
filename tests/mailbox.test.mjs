@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   LABELS, MAX_PROPOSALS, Halt, accountId, checkRecord, emptyState, isCalendarDate, parseFetched,
-  pendingThreads, plan, senderAddress, summaryLine, todoItems,
+  pendingThreads, plan, senderAddress, summaryLine, todoItems, updateKeep,
 } from '../mailbox.mjs';
 import { readReplyProposals } from '../lib/reply-proposals.mjs';
 import { resolveColumns, parseTrackerRow } from '../tracker-parse.mjs';
@@ -54,10 +54,10 @@ function record(id, extra = {}) {
   };
 }
 
-function run({ threads, records = [], state = emptyState(), tracker = TRACKER }) {
+function run({ threads, records = [], state = emptyState(), tracker = TRACKER, keep }) {
   return plan({
     fetched: parseFetched({ account: ACCOUNT, threads }), records: [records], state,
-    apps: apps(tracker), states: STATES, own: OWN, trackerPath: '/data/applications.md',
+    apps: apps(tracker), states: STATES, own: OWN, trackerPath: '/data/applications.md', keep,
   });
 }
 
@@ -489,4 +489,41 @@ test('a match on the company name alone is flagged for the user to check the sen
   assert.match(r.events[0].note, /^matched tracker #7 by name only: check that ats\.example really writes for this employer$/);
   const known = run({ threads: [thread('t2', { sender: 'jobs@examplelabs.com' })], records: [record('t2')] });
   assert.equal(known.events[0].note, '', 'the employer\'s own domain needs no warning');
+});
+
+test('junk from a kept sender is left alone and recorded as other; other junk is still junk', () => {
+  const threads = [
+    thread('cam', { sender: 'Camera <alerts@cam.example>' }),
+    thread('ad', { sender: 'deals@shop.example' }),
+  ];
+  const records = [
+    record('cam', { category: 'junk', company: '', role: '', quote: '' }),
+    record('ad', { category: 'junk', company: '', role: '', quote: '' }),
+  ];
+  const r = run({ threads, records, keep: new Set(['alerts@cam.example']) });
+  assert.deepEqual(r.ops, [{ thread: 'ad', add: [LABELS.junk], remove: ['INBOX'] }]);
+  assert.equal(r.threads.cam.category, 'other');
+  assert.deepEqual(r.threads.cam.labels, []);
+  assert.match(r.events.find(e => e.thread === 'cam').note, /keep list/);
+});
+
+test('the keep list takes only addresses, lowercased, and forgets on request', () => {
+  assert.deepEqual(updateKeep([], ['Cam <Alerts@Cam.Example>', 'b@x.example'], false), ['alerts@cam.example', 'b@x.example']);
+  assert.deepEqual(updateKeep(['alerts@cam.example', 'b@x.example'], ['b@x.example'], true), ['alerts@cam.example']);
+  assert.throws(() => updateKeep([], ['not an address'], false), /not an email address/);
+});
+
+test('CLI: keep adds a sender, plan honours it, a broken keep.json halts', t => {
+  const { dir, cli, write, plan } = sandbox(t);
+  assert.equal(cli('keep').stdout, 'No kept senders.\n');
+  assert.equal(cli('keep', 'alerts@cam.example').status, 0);
+  assert.equal(cli('keep').stdout, 'alerts@cam.example\n');
+  const fetched = write('fetched.json', { account: ACCOUNT, threads: [thread('cam', { sender: 'alerts@cam.example' })] });
+  const records = write('records-01.json', [record('cam', { category: 'junk', company: '', role: '', quote: '' })]);
+  const planned = plan(fetched, records);
+  assert.equal(planned.status, 0, planned.stderr);
+  assert.equal(planned.stdout, '');
+  assert.equal(cli('keep', '--forget', 'alerts@cam.example').stdout, 'No kept senders.\n');
+  writeFileSync(join(dir, 'data', 'mailbox', 'keep.json'), '{"version":1,"senders":["Not An Address"]}');
+  assert.equal(plan(fetched, records).status, 2);
 });
