@@ -79,7 +79,9 @@ function assertGreenhouseUrl(url) {
   } catch {
     throw new Error(`greenhouse: invalid URL: ${url}`);
   }
-  if (parsed.protocol !== 'https:') throw new Error(`greenhouse: URL must use HTTPS: ${url}`);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+    throw new Error(`greenhouse: URL must use HTTPS on default port without credentials: ${url}`);
+  }
   if (!ALLOWED_GREENHOUSE_HOSTS.has(parsed.hostname))
     throw new Error(`greenhouse: untrusted hostname "${parsed.hostname}" — must be one of: ${[...ALLOWED_GREENHOUSE_HOSTS].join(', ')}`);
   return url;
@@ -87,11 +89,12 @@ function assertGreenhouseUrl(url) {
 
 /** @param {import('./_types.js').PortalEntry} entry */
 function resolveApiUrl(entry) {
-  if (entry.api) {
-    assertGreenhouseUrl(entry.api);
-    return entry.api;
+  const api = typeof entry?.api === 'string' ? entry.api.trim() : '';
+  if (api) {
+    assertGreenhouseUrl(api);
+    return api;
   }
-  const url = entry.careers_url || '';
+  const url = typeof entry?.careers_url === 'string' ? entry.careers_url.trim() : '';
   // job-boards[.eu].greenhouse.io/<slug>, and the legacy boards[.eu] host that
   // still 301s there with the same slug. Both are read from the PARSED url,
   // never a regex over the raw string. That one found

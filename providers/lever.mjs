@@ -29,7 +29,9 @@ function assertLeverUrl(url) {
   } catch {
     throw new Error(`lever: invalid URL: ${url}`);
   }
-  if (parsed.protocol !== 'https:') throw new Error(`lever: URL must use HTTPS: ${url}`);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+    throw new Error(`lever: URL must use HTTPS on default port without credentials: ${url}`);
+  }
   if (!ALLOWED_LEVER_HOSTS.has(parsed.hostname))
     throw new Error(`lever: untrusted hostname "${parsed.hostname}" — must be one of: ${[...ALLOWED_LEVER_HOSTS].join(', ')}`);
   return url;
@@ -40,13 +42,14 @@ function resolveApiUrl(entry) {
   // Explicit api: wins — lets an entry keep a human-facing corporate
   // careers_url (e.g. https://www.coalfire.com/careers) while still pinning
   // the Lever postings board (mirrors greenhouse's api: precedence).
-  if (entry.api) {
-    assertLeverUrl(entry.api);
-    return entry.api;
+  const api = typeof entry?.api === 'string' ? entry.api.trim() : '';
+  if (api) {
+    assertLeverUrl(api);
+    return api;
   }
   let url;
   try {
-    url = new URL(entry.careers_url || '');
+    url = new URL(typeof entry?.careers_url === 'string' ? entry.careers_url.trim() : '');
   } catch {
     return null;
   }
