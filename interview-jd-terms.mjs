@@ -445,10 +445,12 @@ function main() {
   // safeIntFlag fell back to the default for anything that is not digits, so
   // `--top abc`, `--top 2.5`, `--top -3` and `--top ""` all listed 25 terms, and
   // `--top 0` listed none, each at exit 0. Checked before validateFlags, which
-  // exits 0 on --help; a swallowed flag (`--top --json`) is left to its
-  // requireOperand check.
+  // exits 0 on --help. Only a swallowed flag in the space form (`--top --json`)
+  // is left to requireOperand; `--top=--json` names its value explicitly, so it
+  // is checked here like any other value.
   const topRaw = flagValue(args, '--top');
-  if (topRaw !== undefined && !topRaw.startsWith('--')) {
+  const topSwallowed = !args.some((arg) => arg.startsWith('--top=')) && topRaw?.startsWith('--');
+  if (topRaw !== undefined && !topSwallowed) {
     const text = topRaw.trim();
     if (text === '') {
       console.error('Error: --top requires a value');
