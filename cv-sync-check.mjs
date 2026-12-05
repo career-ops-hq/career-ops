@@ -14,7 +14,10 @@ import { readFileSync, existsSync, statSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
+import { dump } from 'js-yaml';
+
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-resolver.mjs';
+import { scanHeadings, normBody } from './lib/personalization.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -27,14 +30,14 @@ const DATA_ROOT = getCareerOpsRoot();
 // docs/SCRIPTS.md lists `node cv-sync-check.mjs` as a runnable command, but the
 // script read no arguments at all: a mistyped flag was ignored and the checks
 // ran anyway, so `--hlep` looked like a successful run of whatever the caller
-// meant (#3565). KNOWN_FLAGS is exactly --help/-h because that is every flag
-// this file parses. Unrecognized flags exit 1 naming the flag; --help/-h print
+// meant (#3565). Unrecognized flags exit 1 naming the flag; --help/-h print
 // USAGE and exit 0.
 
-const KNOWN_FLAGS = ['--help', '-h'];
+const KNOWN_FLAGS = ['--review-brief-comp', '--help', '-h'];
 
 const USAGE = `Usage:
   node cv-sync-check.mjs            # run the cv.md / profile.yml / prompt checks
+  node cv-sync-check.mjs --review-brief-comp  # show profile and brief compensation for manual review
   node cv-sync-check.mjs --help|-h  # print this usage block and exit`;
 
 // Numbers that look like candidate metrics ("170+ hours", "300+ tests") belong
@@ -59,38 +62,57 @@ export function hardcodedMetrics(content) {
   return found;
 }
 
-// A marker covers only the quoted Markdown span immediately before it.
-// Unmarked market-specific ranges and narrative paraphrases are independent.
-export function mirrorWarnings(root, profile) {
-  const warnings = [];
-  const cvPath = join(root, 'cv.md');
-  const cv = existsSync(cvPath) ? readFileSync(cvPath, 'utf8') : null;
-  const marker = /`([^`\n]+)`\s*<!--\s*mirror: (cv\.md|compensation\.(?:target_range|minimum))\s*-->/g;
-  for (const file of ['modes/_brief.md', 'modes/_profile.md']) {
-    const path = join(root, file);
-    if (!existsSync(path)) continue;
-    const lines = readFileSync(path, 'utf8').split(/\r?\n/);
-    for (const [index, line] of lines.entries()) {
-      for (const [, copy, source] of line.matchAll(marker)) {
-        const location = file + ':' + (index + 1);
-        if (source === 'cv.md') {
-          if (cv !== null && !cv.includes(copy)) {
-            warnings.push(location + ': review quoted proof point against cv.md: ' + copy);
-          }
-        } else {
-          const value = profile?.compensation?.[source.split('.')[1]];
-          if (value == null || String(value).trim() !== copy.trim()) {
-            warnings.push(location + ': ' + copy + ' differs from profile ' + source + ': ' + (value ?? '(missing)'));
-          }
-        }
-      }
-    }
+// Keep the review separate from the setup checks: a candidate can compare
+// compensation without a CV, and a successful read says nothing about agreement.
+function reviewBriefComp() {
+  const profilePath = getProfilePath();
+  const briefPath = join(DATA_ROOT, 'modes', '_brief.md');
+  let compensation;
+  try {
+    compensation = loadYaml(readFileSync(profilePath, 'utf8'))?.compensation;
+  } catch (err) {
+    throw new Error(`Cannot read compensation from ${profilePath}: ${err.message.split('\n')[0]}`);
   }
-  return warnings;
+  if (!compensation || typeof compensation !== 'object' || Array.isArray(compensation) || !Object.keys(compensation).length) {
+    throw new Error(`Expected a compensation mapping in ${profilePath}.`);
+  }
+
+  let brief;
+  try {
+    brief = readFileSync(briefPath, 'utf8');
+  } catch (err) {
+    throw new Error(`Cannot read ${briefPath}: ${err.message}`);
+  }
+  const { heads, unsure } = scanHeadings(brief);
+  if (unsure) throw new Error(`Review ${briefPath} manually: ${unsure}.`);
+  const sections = heads.filter(({ heading }) => heading.toLowerCase() === '## comp strategy');
+  if (sections.length !== 1) {
+    throw new Error(`Expected one "## Comp Strategy" section in ${briefPath}, found ${sections.length}. Review the brief manually.`);
+  }
+  const { start, bodyStart, end } = sections[0];
+  const body = brief.slice(bodyStart, end);
+  if (!normBody(body)) throw new Error(`The compensation section in ${briefPath} is empty.`);
+
+  console.log(`${profilePath} · compensation`);
+  console.log(dump(compensation, { lineWidth: -1 }).trimEnd());
+  const headingLine = brief.slice(0, start).split('\n').length;
+  console.log(`\n${briefPath}:${headingLine} · Comp Strategy`);
+  console.log(body.trimEnd());
+  console.log('\nReview the rows for the same market, currency, period and contract type. Which, if any, should change?');
 }
 
 function main() {
-  validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE);
+  const args = process.argv.slice(2);
+  validateFlags(args, KNOWN_FLAGS, USAGE);
+  if (args.includes('--review-brief-comp')) {
+    try {
+      reviewBriefComp();
+    } catch (err) {
+      console.error(`Brief compensation review unavailable: ${err.message}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
 
   const warnings = [];
   const errors = [];
@@ -129,9 +151,7 @@ function main() {
     // `candidate[field]` string counts.
     let candidate;
     try {
-      const profile = loadYaml(profileContent);
-      candidate = profile?.candidate ?? {};
-      warnings.push(...mirrorWarnings(DATA_ROOT, profile));
+      candidate = loadYaml(profileContent)?.candidate ?? {};
     } catch (err) {
       candidate = null;
       warnings.push(`config/profile.yml could not be parsed as YAML: ${err.message.split('\n')[0]}`);

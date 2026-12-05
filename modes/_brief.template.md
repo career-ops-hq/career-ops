@@ -42,12 +42,6 @@ Your strongest, quantified accomplishments. Triage checks how many map to a JD.
 - {Accomplishment — metric, scope, impact}
 - {Accomplishment — metric, scope, impact}
 
-<!-- In this brief or _profile.md, mark a verbatim copy for npm run sync-check:
-     After a backtick-quoted salary value, add a Markdown HTML comment whose
-     contents are "mirror: compensation.target_range" or "mirror: compensation.minimum".
-     Use "mirror: cv.md" after an exact quoted CV proof point. Leave independent
-     market or contract bands unmarked. The checker reports differences for review. -->
-
 ## Comp Strategy
 | Target | Requirement |
 |--------|-------------|
