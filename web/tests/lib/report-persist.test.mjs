@@ -121,6 +121,32 @@ test("evaluateRunOutcome: missing envelope fails closed", () => {
   });
   assert.equal(outcome.ok, false);
   assert.match(outcome.message, /no <<report-md>> envelope/);
+  assert.doesNotMatch(outcome.message, /re-run it to verify/);
+  assert.match(outcome.message, /Check the run log for what the agent saw/);
+});
+
+test("evaluateRunOutcome: a malformed envelope on a clean exit still asks for a re-run", () => {
+  for (const error of [
+    "The <<report-md>> envelope was never closed — the report output is incomplete.",
+    "Found 2 <<report-md>> envelopes; refusing to guess which is the real report.",
+    "The report has no Machine Summary — the tracker row cannot be built from it.",
+  ]) {
+    const outcome = evaluateRunOutcome({ envelope: { ok: false, error }, noOutputMessage: null, sawError: false, cleanExit: true });
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.message, /re-run it to verify/);
+    assert.doesNotMatch(outcome.message, /agent's reason/);
+  }
+});
+
+test("evaluateRunOutcome: a crashed run still asks for a re-run", () => {
+  const outcome = evaluateRunOutcome({
+    envelope: { ok: false, error: "The <<report-md>> envelope was never closed." },
+    noOutputMessage: null,
+    sawError: false,
+    cleanExit: false,
+  });
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.message, /re-run it to verify/);
 });
 
 test("evaluateRunOutcome: clean envelope is ok", () => {

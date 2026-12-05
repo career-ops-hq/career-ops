@@ -1244,6 +1244,75 @@ async function exportMd(args, ctx) {
 
 // ── Main ────────────────────────────────────────────────────────────
 
+function trackerRowNums(content) {
+  const lines = content.split('\n');
+  const colmap = resolveColumns(lines.map(l => l.trim()));
+  const nums = new Set();
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t.startsWith('|')) continue;
+    const parts = t.split('|').map(c => c.trim());
+    const numCell = parts[colmap.num] ?? '';
+    if (numCell === '#' || /^[-: ]*$/.test(parts.join(''))) continue;
+    if (/^\d+$/.test(numCell)) nums.add(Number(numCell));
+  }
+  return nums;
+}
+
+// Follow-ups and contacts logged for a row stay in their files under its number
+// after the row is gone. Say so, so the user knows they now belong to no
+// application.
+async function followupNote(ctx, rawNum, liveNums) {
+  const num = String(rawNum).trim();
+  const target = Number(num);
+  const parts = [];
+  // Each file is read on its own: when one cannot be read, the count from the
+  // other still reaches the notice and the failure is reported apart.
+  const failures = [];
+  const path = process.env.CAREER_OPS_FOLLOWUPS || join(dirname(ctx.mdPath), 'follow-ups.md');
+  if (existsSync(path)) {
+    try {
+      const { parseFollowups, parseRedirects, resolveRedirect } = await import('./followup-cadence.mjs');
+      const content = readFileSync(path, 'utf-8');
+      const redirects = parseRedirects(content);
+      const count = parseFollowups(content).filter(f =>
+        f.appNum === target || (Number.isInteger(target) && resolveRedirect(f.appNum, redirects, liveNums) === target)
+      ).length;
+      if (count > 0) parts.push(`${count} follow-up entr${count === 1 ? 'y' : 'ies'} for #${num} in ${path}`);
+    } catch (err) {
+      failures.push(`follow-ups (${err.message})`);
+    }
+  }
+  const contactsPath = join(dirname(ctx.mdPath), 'contacts.tsv');
+  if (existsSync(contactsPath)) {
+    try {
+      const count = readFileSync(contactsPath, 'utf-8').split('\n')
+        .filter(l => l && !l.startsWith('#') && (l.split('\t')[7] ?? '').trim() === String(num)).length;
+      if (count > 0) parts.push(`${count} contact${count === 1 ? '' : 's'} for #${num} in ${contactsPath}`);
+    } catch (err) {
+      failures.push(`contacts (${err.message})`);
+    }
+  }
+  return {
+    note: parts.length ? `${parts.join(' and ')} will belong to no application` : '',
+    failures,
+  };
+}
+
+// The note is advice after the row is gone. A failure reading the follow-ups or
+// contacts is reported as its own problem and never as a failed delete.
+async function reportFollowupNote(ctx, num, liveNums, wrap) {
+  let result;
+  try {
+    result = await followupNote(ctx, num, liveNums);
+  } catch (err) {
+    ctx.error(`(follow-up notice skipped: ${err.message})`);
+    return;
+  }
+  if (result.note) ctx.error(wrap(result.note));
+  if (result.failures.length > 0) ctx.error(`(follow-up notice incomplete: could not read ${result.failures.join(' and ')})`);
+}
+
 // `delete --num N` removes one application row from applications.md and rebuilds
 // the derived index. The markdown stays the source of truth: callers (incl. the
 // web) orchestrate this script rather than editing applications.md directly.
@@ -1259,24 +1328,27 @@ async function deleteApp(args, ctx) {
     throw new TrackerExit(1);
   }
   if (args.includes('--dry-run')) {
-    const { removed, removedCount, report } = removeRowByNum(readFileSync(ctx.mdPath, 'utf-8'), num);
+    const before = readFileSync(ctx.mdPath, 'utf-8');
+    const { removed, removedCount, report } = removeRowByNum(before, num);
     if (!removed) {
       ctx.error(`No application numbered ${num} in ${ctx.mdPath}.`);
       throw new TrackerExit(1);
     }
     ctx.error(`Would remove application ${num} (${removedCount} row${removedCount > 1 ? 's' : ''}) from ${ctx.mdPath}.`);
     if (report) ctx.error(`(report file would be orphaned: ${report})`);
+    await reportFollowupNote(ctx, num, trackerRowNums(before), (note) => `(${note})`);
     return;
   }
 
   const trackerTransaction = await openTrackerTransaction(ctx.mdPath);
 
+  let before;
   let removal;
   // Beside the transaction's canonical path, not ctx.mdPath: a tracker reached
   // through a symlink keeps its backup next to the real file.
   const backupPath = `${trackerTransaction.path}.bak`;
   try {
-    const before = trackerTransaction.read();
+    before = trackerTransaction.read();
     removal = removeRowByNum(before, num);
     if (!removal.removed) {
       ctx.error(`No application numbered ${num} in ${ctx.mdPath}.`);
@@ -1310,6 +1382,7 @@ async function deleteApp(args, ctx) {
   ctx.error(`Removed application ${num} (${removedCount} row${removedCount > 1 ? 's' : ''}) from ${ctx.mdPath} and reindexed.`);
   ctx.error(`Tracker as it was before the delete: ${backupPath}`);
   if (report) ctx.error(`Note: report file may now be orphaned — ${report}`);
+  await reportFollowupNote(ctx, num, trackerRowNums(before), (note) => `Note: ${note}`);
 }
 
 const COMMANDS = { sync, query, history, export: exportMd, delete: deleteApp };

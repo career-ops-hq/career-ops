@@ -9,7 +9,7 @@ import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { loadYaml } from '../lib/yaml-document.mjs';
-import { parseCompanyHeading } from '../lib/cv-markdown.mjs';
+import { parseCompanyHeading, unescapeMarkdownPunctuation, unwrapPandocLine } from '../lib/cv-markdown.mjs';
 import { isMainModule } from '../lib/is-main-module.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from '../path-resolver.mjs';
 import { validateFlags } from '../lib/cli-flags.mjs';
@@ -31,10 +31,14 @@ export function sanitizeAtsText(text) {
 
 // A job date line. Year-first ("2020-2024"), a month and a year
 // ("Jan 2020 - Present"), or a numeric month ("09/2021 - Present").
-const CV_DATE_LINE = /^(?:\d{4}\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{4}|\d{1,2}\/\d{4}\b)/i;
+const CV_DATE_POINT = String.raw`(?:\d{4}\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{4}|\d{1,2}\/\d{4}\b)`;
+const CV_DATE_LINE = new RegExp(`^${CV_DATE_POINT}`, 'i');
+// A bold line can also be a job title, e.g. "2024 Graduate Engineer".
+const CV_DATE_ONLY = new RegExp(`^${CV_DATE_POINT}(?:\\s*(?:[-–—]+|to)\\s*(?:${CV_DATE_POINT}|present|current|now))?$`, 'i');
 
-function looksLikeCvDate(line) {
-  return CV_DATE_LINE.test(line);
+// Strip the field's outer emphasis without changing identifiers such as __dirname.
+function boldValue(line) {
+  return line.match(/^(\*\*|__)(.+?)\1$/)?.[2].trim();
 }
 
 function bulletItems(body) {
@@ -131,9 +135,10 @@ export function parseCvMarkdown(markdown) {
           const h3End = (j + 1 < h3Sections.length) ? h3Sections[j + 1].start : body.length;
           const h3Body = body.slice(h3Curr.index, h3End).trim();
 
-          const heading = parseCompanyHeading(`### ${h3Curr.title}`);
+          const companyTitle = unwrapPandocLine(h3Curr.title);
+          const heading = parseCompanyHeading(`### ${companyTitle}`);
           const entry = {
-            company: heading ? heading.company : h3Curr.title,
+            company: heading?.company ?? unescapeMarkdownPunctuation(boldValue(companyTitle) ?? companyTitle),
             location: heading ? heading.location : '',
             role: '',
             duration: '',
@@ -142,11 +147,12 @@ export function parseCvMarkdown(markdown) {
 
           const lines = h3Body.split('\n').map(l => l.trim()).filter(Boolean);
           for (const l of lines) {
-            const roleMatch = l.match(/^\*\*(.+?)\*\*$/);
-            if (roleMatch && !entry.role) {
-              entry.role = roleMatch[1].trim();
-            } else if (looksLikeCvDate(l) && !entry.duration) {
-              entry.duration = l.trim();
+            const line = unwrapPandocLine(l).trimEnd();
+            const bold = boldValue(line);
+            if (bold ? CV_DATE_ONLY.test(bold) : CV_DATE_LINE.test(line)) {
+              entry.duration ||= bold ?? line;
+            } else if (bold && !entry.role) {
+              entry.role = unescapeMarkdownPunctuation(bold);
             } else if (l.startsWith('- ') || l.startsWith('* ') || l.startsWith('• ')) {
               entry.bullets.push(l.replace(/^[-*•]\s+/, '').trim());
             }

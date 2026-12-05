@@ -28,7 +28,9 @@ import {
   nextFutureRun,
   recordCompletion,
   runnerResourcePath,
+  writeJobPortals,
   SCAN_TIMEOUT_MS,
+  scanTimeoutMs,
 } from "../../scripts/scheduled-jobs-runner.mjs";
 import { assertScheduledJobBody } from "../../src/lib/scheduled-job-input.mjs";
 import { scanFailureMessage, stderrCause } from "../../src/lib/scheduled-scan-error.mjs";
@@ -670,6 +672,33 @@ test("executeJob reports a scanner timeout as a timeout and does not retry it", 
   }
 });
 
+test("a job or the environment sets the scan time limit, bounded to 5-600 minutes", () => {
+  assert.equal(scanTimeoutMs({}, {}), SCAN_TIMEOUT_MS);
+  assert.equal(scanTimeoutMs({}, { CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES: "90" }), 90 * 60_000);
+  assert.equal(scanTimeoutMs({ scanTimeoutMinutes: 45 }, { CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES: "90" }), 45 * 60_000);
+  assert.equal(scanTimeoutMs({ scanTimeoutMinutes: 1 }, {}), 5 * 60_000);
+  assert.equal(scanTimeoutMs({}, { CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES: "9999" }), 600 * 60_000);
+  assert.equal(scanTimeoutMs({}, { CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES: "soon" }), SCAN_TIMEOUT_MS);
+
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-timeout-env-"));
+  fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nlocation_filter: {}\n", "utf8");
+  try {
+    let timeout = null;
+    const result = executeJob(temp, { id: "11111111-1111-4111-8111-111111111111", engine: "portals", filters: {}, timezone: "UTC", scanTimeoutMinutes: 90 }, {
+      env: {},
+      spawnFn: (command, args, options) => {
+        timeout = options.timeout;
+        const error = Object.assign(new Error("spawnSync ETIMEDOUT"), { code: "ETIMEDOUT" });
+        return { status: null, signal: "SIGTERM", stdout: "", stderr: "", error };
+      },
+    });
+    assert.equal(timeout, 90 * 60_000);
+    assert.equal(result.message, "Scanner timed out after 90 minutes.");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("scan failure messages skip progress, stack frames and the Node banner", () => {
   assert.equal(stderrCause(`${FULL_SCAN_PROGRESS}Error: portals.yml not found. Run onboarding first.\n`), "Error: portals.yml not found. Run onboarding first.");
   const uncaught = [
@@ -1000,5 +1029,40 @@ test("a resolver outage is an incomplete sweep, and a missed checkpoint does not
     assert.equal(unsaved.message, "Resolver stopped the sweep. 2 matching roles were not saved.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+test("writeJobPortals writes the job's filters into data/tmp", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-overlay-"));
+  try {
+    fs.writeFileSync(path.join(root, "portals.yml"), "title_filter:\n  positive: [engineer]\n");
+    const file = writeJobPortals(root, {
+      id: "11111111-2222-4333-8444-555555555555",
+      filters: { positive: ["backend"], block: ["on-site"] },
+    });
+
+    assert.equal(path.dirname(file), path.join(root, "data", "tmp"));
+    const written = yaml.load(fs.readFileSync(file, "utf8"));
+    assert.deepEqual(written.title_filter.positive, ["backend"]);
+    assert.deepEqual(written.location_filter.block, ["on-site"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("writeJobPortals keeps the overlay owner-only", { skip: process.platform === "win32" }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-overlay-"));
+  try {
+    fs.writeFileSync(path.join(root, "portals.yml"), "title_filter:\n  positive: [engineer]\n");
+    const file = writeJobPortals(root, {
+      id: "11111111-2222-4333-8444-555555555555",
+      filters: { positive: ["backend"] },
+    });
+
+    // The overlay carries the job's own filters, so it is written owner-only
+    // while it sits in data/tmp; Windows has no POSIX mode to assert.
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
