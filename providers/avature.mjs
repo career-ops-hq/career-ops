@@ -77,14 +77,19 @@ const RESERVED_PAGINATION_KEYS = new Set([PRIMARY_OFFSET_PARAM.toLowerCase(), FA
 
 /** @param {import('./_types.js').PortalEntry} entry */
 function resolveConfig(entry) {
+  if (!entry || typeof entry !== 'object') return null;
   const raw = entry.api || entry.careers_url || '';
+  if (typeof raw !== 'string' || !raw.trim()) return null;
   let u;
   try {
     u = new URL(raw);
   } catch {
     return null;
   }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) return null;
+  const host = u.hostname.replace(/\.$/, '').toLowerCase();
+  if (!host) return null;
+  const origin = `${u.protocol}//${host}${u.port ? `:${u.port}` : ''}`;
   // Honour an explicit list path: a SearchJobs path (branded tenants may prefix
   // a locale, e.g. /en_US/searchjobs/SearchJobs) or a per-country opening page
   // (/careers/JobOpeningsSpain, the only listing some tenants have). Anything
@@ -101,7 +106,7 @@ function resolveConfig(entry) {
   for (const key of [...extraParams.keys()]) {
     if (RESERVED_PAGINATION_KEYS.has(key.toLowerCase())) extraParams.delete(key);
   }
-  return { searchUrl: `${u.origin}${searchPath}`, origin: u.origin, extraParams };
+  return { searchUrl: `${origin}${searchPath}`, origin, extraParams };
 }
 
 // The result-list toolbar (`<div class="list-controls ...">`, sort and pagination),
@@ -238,9 +243,17 @@ export function countArticles(htmlText) {
   return splitCards(htmlText).length;
 }
 
-/** @param {string} htmlText @param {string} origin */
-export function parseArticles(htmlText, origin) {
+/**
+ * Like parseArticles, and also counts the cards whose JobDetail link was
+ * rejected (credentials, other scheme, unparseable), which are bad rows and not
+ * a sign that the selector stopped matching.
+ * @param {string} htmlText @param {string} origin
+ */
+export function parseArticlesDetailed(htmlText, origin) {
   const out = [];
+  let rejected = 0;
+  /** Raw link of every card that had one, accepted or not: the card's identity for repeat detection. */
+  const cardKeys = [];
   for (const block of splitCards(htmlText)) {
     // JobDetail path may or may not sit under /careers/ (branded tenants vary),
     // so anchor on JobDetail itself rather than a fixed prefix. Prefer the
@@ -259,19 +272,19 @@ export function parseArticles(htmlText, origin) {
     const title = clean(urlM[2]);
     if (!title) continue;
     let url = decodeEntities(urlM[1]);
-    if (!/^https?:\/\//i.test(url)) {
-      // new URL resolves root-relative, path-relative and protocol-relative
-      // (//host/...) hrefs the way a browser would; string concatenation would
-      // turn the protocol-relative form into origin + "//host/...". A href it
-      // cannot resolve is dropped rather than emitted as a broken URL.
-      try {
-        url = new URL(url, origin).href;
-      } catch {
+    cardKeys.push(url);
+    // Always validate and resolve through new URL so malformed https:// links
+    // and non-HTTP(S) / credential-bearing links are dropped cleanly.
+    try {
+      const parsed = new URL(url, origin);
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+        rejected++;
         continue;
       }
-      // A href with its own scheme (javascript:, data:, mailto:) is absolute,
-      // so new URL keeps it as it is: only http(s) is a job link.
-      if (!/^https?:\/\//i.test(url)) continue;
+      url = parsed.href;
+    } catch {
+      rejected++;
+      continue;
     }
     const id = postingId(url);
     out.push({
@@ -282,7 +295,12 @@ export function parseArticles(htmlText, origin) {
       postedAt: parsePosted(block),
     });
   }
-  return out;
+  return { articles: out, rejected, cardKeys };
+}
+
+/** @param {string} htmlText @param {string} origin */
+export function parseArticles(htmlText, origin) {
+  return parseArticlesDetailed(htmlText, origin).articles;
 }
 
 /** @type {Provider} */
@@ -290,10 +308,13 @@ export default {
   id: 'avature',
 
   detect(entry) {
+    if (!entry || typeof entry !== 'object') return null;
     const url = entry.api || entry.careers_url || '';
     if (typeof url !== 'string') return null;
     try {
-      const host = new URL(url).host.toLowerCase();
+      const parsed = new URL(url);
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) return null;
+      const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
       if (host === 'avature.net' || host.endsWith('.avature.net')) return { url };
     } catch {
       /* not absolute */
@@ -346,15 +367,15 @@ export default {
         redirect: 'error',
         headers: { accept: 'text/html' },
       });
-      const articles = parseArticles(htmlText, cfg.origin);
-      // Rows prove a listing page; without any, the page must still be one.
-      if (articles.length === 0 && !isListingPage(htmlText)) {
+      const { articles, rejected, cardKeys } = parseArticlesDetailed(htmlText, cfg.origin);
+      // Rows (even rejected ones) prove a listing page; without any, the page must still be one.
+      if (articles.length === 0 && rejected === 0 && !isListingPage(htmlText)) {
         throw Object.assign(
           new Error(`avature: ${url} does not look like an Avature listing page (a challenge, login or error page?)`),
           { notListingPage: true },
         );
       }
-      return { url, html: htmlText, articles, cards: countArticles(htmlText) };
+      return { url, html: htmlText, articles, rejected, cardKeys, cards: countArticles(htmlText) };
     };
     // Absorb a page's articles, returning how many were not already seen.
     const absorb = (articles) => {
@@ -374,10 +395,27 @@ export default {
       return fresh;
     };
 
-    // A page is stalled when it has no cards (empty) or every parsed article
-    // was already seen (the offset repeated a page). Zero fresh jobs alone is
-    // not enough: a page of cards that parseArticles dropped is still progress.
-    const stalled = (result, fresh) => result.cards === 0 || (fresh === 0 && result.articles.length > 0);
+    // Cards seen so far by their raw link, accepted or rejected, so a page of
+    // rejected cards that the offset repeats is still seen as a repeat.
+    const seenCards = new Set();
+    const absorbCards = (result) => {
+      let freshCards = 0;
+      for (const key of result.cardKeys) {
+        if (seenCards.has(key)) continue;
+        seenCards.add(key);
+        freshCards++;
+      }
+      result.freshCards = freshCards;
+      return freshCards;
+    };
+
+    // A page is stalled when it has no cards (empty) or nothing on it is new:
+    // every parsed article was already seen and every card link, accepted or
+    // rejected, was already seen on an earlier page (the offset repeated a page).
+    // A page with a fresh rejected card is still progress, even when its only
+    // accepted article is a repeat.
+    const stalled = (result, fresh) => result.cards === 0
+      || (fresh === 0 && result.freshCards === 0 && (result.articles.length > 0 || result.cardKeys.length > 0));
 
     let capped = false;
     for (let page = 0; page < maxPages; page++) {
@@ -390,6 +428,7 @@ export default {
         break;
       }
       let fresh = absorb(result.articles);
+      absorbCards(result);
 
       // Self-heal: the first paginated page didn't advance — either it repeated
       // page 0 (all-dup) or came back empty because the primary key is inert
@@ -410,7 +449,8 @@ export default {
           break;
         }
         const altFresh = absorb(altResult.articles);
-        if (altFresh > 0) {
+        absorbCards(altResult);
+        if (altFresh > 0 || altResult.freshCards > 0) {
           offsetParam = FALLBACK_OFFSET_PARAM;
           result = altResult;
           fresh = altFresh;
@@ -419,7 +459,8 @@ export default {
 
       // Empty vs broken, first page only (see assertParsedSomething doc
       // comment) — a later empty/short page is just the end of a real board.
-      if (page === 0 && result.articles.length === 0) assertParsedSomething(result.html, result.url);
+      // Cards whose link was rejected are bad rows, not a broken selector.
+      if (page === 0 && result.articles.length === 0 && result.rejected === 0) assertParsedSomething(result.html, result.url);
 
       // Stop only on an empty or repeated page. A full page whose links were all
       // dropped (non-http scheme, no title) still advanced, so the walk goes on.
