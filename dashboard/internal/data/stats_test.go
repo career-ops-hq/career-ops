@@ -31,6 +31,12 @@ func TestCanonicalizeArchetype(t *testing.T) {
 		{raw: "Deployment Engineer", expected: "Other / Cross-Functional"},
 		{raw: "AI Compliance Specialist", expected: "Other / Cross-Functional"},
 		{raw: "Metadata Curator", expected: "Other / Cross-Functional"},
+		// Plural and British spellings of whole words still classify
+		{raw: "Programme Manager", expected: "Product & Program Mgmt"},
+		{raw: "Programs Lead", expected: "Product & Program Mgmt"},
+		{raw: "Products Owner", expected: "Product & Program Mgmt"},
+		{raw: "Projects Coordinator", expected: "Product & Program Mgmt"},
+		{raw: "Programmatic Analyst", expected: "Other / Cross-Functional"},
 	}
 
 	for _, tt := range tests {
@@ -55,6 +61,8 @@ func TestDeriveSeniorityWordBoundaries(t *testing.T) {
 		{role: "Summer Interns, Platform", want: "Junior / Entry"},
 		{role: "Software Engineer Intern", want: "Junior / Entry"},
 		{role: "Engineering Internships", want: "Junior / Entry"},
+		{role: "Engineering Directors", want: "Executive"},
+		{role: "Programme Manager", want: "Lead / Manager"},
 		{role: "Student Researchers", want: "Junior / Entry"},
 		{role: "New Graduates Program Engineer", want: "Junior / Entry"},
 		{role: "Internal Tools Engineer", want: "Mid-Level"},
