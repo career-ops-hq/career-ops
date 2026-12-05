@@ -1696,4 +1696,4 @@ Keyword coverage (--keywords / --role) is advisory and never changes the score.`
     // Set exitCode (don't process.exit) so buffered stdout drains before exit.
     process.exitCode = pass ? 0 : 1;
   }
-                   }
+}
