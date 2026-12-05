@@ -4,7 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 
 	"github.com/santifer/career-ops/dashboard/internal/model"
 	"github.com/santifer/career-ops/dashboard/internal/theme"
@@ -185,5 +187,67 @@ func TestViewerBlockquoteRendersInlineLinksAndFormatting(t *testing.T) {
 	}
 	if !strings.Contains(rendered, "https://example.com/jobs/1") {
 		t.Fatalf("expected blockquote OSC 8 link URI to be emitted, got %q", rendered)
+	}
+}
+
+func TestViewerLinksCoverLetterAndMarkdownPDFPaths(t *testing.T) {
+	m := ViewerModel{
+		careerOpsPath: "/tmp/career-ops",
+		lines: []string{
+			"> PDF generated: output/cover.pdf",
+			"> [CV](output/cv-example.pdf)",
+			"Other: output/acme-staff-cover.pdf and output/notes.pdf and output/cv-../../x.pdf",
+		},
+		width:  120,
+		height: 20,
+		theme:  theme.NewTheme("catppuccin-mocha"),
+	}
+	rendered := m.renderAll()
+	joined := strings.Join(rendered, "\n")
+	for _, want := range []string{
+		"\x1b]8;;file:///tmp/career-ops/output/cover.pdf\x07",
+		"\x1b]8;;file:///tmp/career-ops/output/cv-example.pdf\x07",
+		"\x1b]8;;file:///tmp/career-ops/output/acme-staff-cover.pdf\x07",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected local PDF link %q in %q", want, joined)
+		}
+	}
+	for _, notWant := range []string{"/output/notes.pdf\x07", "/output/cv-../"} {
+		if strings.Contains(joined, "\x1b]8;;file://"+"/tmp/career-ops"+notWant) {
+			t.Errorf("unexpected link ending %q: an unrelated or unsafe PDF must stay plain text", notWant)
+		}
+	}
+	if strings.Contains(ansi.Strip(joined), "](") {
+		t.Errorf("markdown PDF link syntax should be hidden, got %q", ansi.Strip(joined))
+	}
+}
+
+func TestViewerReappliesActiveStylesOnWrappedLines(t *testing.T) {
+	prev := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	defer lipgloss.SetColorProfile(prev)
+
+	m := ViewerModel{
+		lines:  []string{"**" + strings.Repeat("important ", 8) + "**"},
+		width:  30,
+		height: 20,
+		theme:  theme.NewTheme("catppuccin-mocha"),
+	}
+	lines := m.renderAll()
+	if len(lines) < 3 {
+		t.Fatalf("expected the bold span to wrap onto several lines, got %d", len(lines))
+	}
+	first := reSGR.FindString(lines[0])
+	if first == "" {
+		t.Fatalf("expected the first line to carry the bold sequence, got %q", lines[0])
+	}
+	for i, line := range lines {
+		if !strings.HasPrefix(line, first) {
+			t.Errorf("line %d lost the active style at its start: %q", i, line)
+		}
+		if !strings.HasSuffix(line, "\x1b[m") && !strings.HasSuffix(line, "\x1b[0m") {
+			t.Errorf("line %d leaves the style open at its end: %q", i, line)
+		}
 	}
 }
