@@ -35,7 +35,7 @@ export const SKILL_TOKENS = [
   'GraphQL', 'gRPC', 'Kafka', 'RabbitMQ',
   // Cloud / infra
   'AWS', 'Amazon Web Services', 'GCP', 'Google Cloud Platform', 'Google Cloud', 'Azure', 'Docker', 'Kubernetes', 'k8s', 'Terraform',
-  'Ansible', 'Helm', 'Jenkins', 'GitHub Actions', 'GitLab CI', 'Git', 'CI/CD',
+  'Ansible', 'Helm', 'Jenkins', 'GitHub Actions', 'GitLab CI', 'Git', 'CI/CD', 'CICD',
   'Prometheus', 'Grafana', 'Datadog', 'Supabase', 'Inngest', 'Linux',
   // Data / ML / AI
   'PyTorch', 'TensorFlow', 'scikit-learn', 'Pandas', 'NumPy', 'Spark',
@@ -325,7 +325,7 @@ export const CANONICAL = {
   'power bi': 'Power BI',
   'github actions': 'GitHub Actions',
   'gitlab ci': 'GitLab CI',
-  'ci/cd': 'CI/CD',
+  'ci/cd': 'CI/CD', 'cicd': 'CI/CD', 'ci cd': 'CI/CD',
   'hugging face': 'Hugging Face',
   'react native': 'React Native',
   'prompt engineering': 'Prompt Engineering',
