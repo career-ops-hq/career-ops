@@ -454,9 +454,12 @@ const AMBIGUOUS_TECH = new Map([['rest', 'REST'], ['swift', 'Swift']]);
 // says so ("rest API", "swift programming").
 const AMBIGUOUS_TECH_CONTEXT = {
   rest: /^\s+(?:apis?|services?|endpoints?|architecture|backends?|clients?|framework|interfaces?)\b/i,
-  // Only words that cannot follow the adjective: "swift development cycles",
-  // "swift code reviews" and "swift engineers" are prose.
-  swift: /^\s+(?:programming|ios|language|codebase|swiftui)\b/i,
+  // "swift programming" names the language outright. "swift development",
+  // "swift engineers" and the like name it too, unless the phrase goes on as an
+  // adjective ("swift development cycles", "swift code reviews").
+  swift: new RegExp(
+    String.raw`^\s+(?:(?:programming|ios|language|codebase|swiftui)\b|(?:development|developers?|engineers?|engineering|apps?|code)\b(?!\s+(?:cycles?|turnaround|delivery|iterations?|reviews?|sprints?|loops?|pace|releases?|response|feedback)\b))`,
+    'i'),
 };
 const SWIFT_PROSE_NEXT = /^\s+(?:turnaround|response|reply|delivery|action|decision|resolution|execution|onboarding|hiring|feedback|progress|growth|learner|learners|mover|movers|pace|paced|moving)\b/i;
 
