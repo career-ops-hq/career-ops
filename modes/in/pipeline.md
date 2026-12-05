@@ -31,9 +31,10 @@ move to Processed → summary table. The notes below are India-specific.
   evaluating (AGENTS.md → "Aggregator Listings -- Confirm at the Employer").
   Listings posted by a consultancy, or that hide the employer, go through the
   agency-confirmation guardrail.
-- **LinkedIn, Indeed:** aggregator-style listings; same rule. A LinkedIn page
-  that hides the description behind a login is marked `- [!]` so the candidate
-  can paste the text.
+- **LinkedIn, Indeed:** aggregator-style listings; same rule. Extract a LinkedIn
+  JD under AGENTS.md → **LinkedIn JD loading guard (#4121)** before the
+  Playwright → WebFetch → WebSearch chain; a page whose description stays
+  unreadable is marked `- [!]` so the candidate can paste the text.
 - **Campus and national hiring portals** of the large IT services firms: the
   posting there is the employer's own, but eligibility rules change by drive.
   Read them from the page; never from memory (`modes/in/_shared.md` rule 7).

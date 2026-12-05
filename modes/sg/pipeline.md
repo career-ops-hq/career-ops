@@ -30,7 +30,9 @@ summary table. The notes below are Singapore-specific.
   agency-mediated per the agency-confirmation guardrail.
 - **LinkedIn SG / Indeed SG:** aggregator-style listings; confirm at the
   employer's own careers page / ATS before evaluating (see AGENTS.md
-  "Aggregator Listings -- Confirm at the Employer").
+  "Aggregator Listings -- Confirm at the Employer"). Extract a LinkedIn JD
+  under AGENTS.md → **LinkedIn JD loading guard (#4121)** before the
+  Playwright → WebFetch → WebSearch chain.
 - **Tech in Asia Jobs:** useful for startup roles; verify funding claims
   before weighting them.
 
