@@ -136,7 +136,7 @@ test('startPdfServer validates IPC payload and filters unknown/prototype opts wi
 test('ensureSharedPdfServer fails fast when the child process exits before listening', { timeout: 3_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'co-pdf-failfast-'));
   const scriptPath = join(dir, 'exit-immediately.mjs');
-  writeFileSync(scriptPath, 'process.exitCode = 2;\n');
+  writeFileSync(scriptPath, "throw new Error('exit before listening');\n");
   const savedSocket = process.env.CAREER_OPS_PDF_SOCKET;
   process.env.CAREER_OPS_PDF_SOCKET = testSocket(dir, 'never');
   const start = Date.now();
