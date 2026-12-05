@@ -35,17 +35,20 @@
  * hidden URLs are reported as context (navigation chrome is hidden on nearly
  * every real page); the one exception is text hidden by a tiny font-size (0 to
  * 1px), which is still scored for instruction-shaped lines. It advises; it
- * never blocks.
+ * never blocks. `--strict` is the opt-in gate for automation: the verdict is
+ * unchanged, but a ⚠ flagged run exits 3 instead of 0, so a pipeline can stop
+ * without parsing the text.
  *
  * Usage:
- *   node posting-guard.mjs --in FILE [--html|--text] [--json] [--out FILE]
- *   ... | node posting-guard.mjs [--html|--text] [--json]
+ *   node posting-guard.mjs --in FILE [--html|--text] [--json] [--out FILE] [--strict]
+ *   ... | node posting-guard.mjs [--html|--text] [--json] [--strict]
  *
  * Input stdin/file decoded as UTF-8 with replacement. Output: verdict line,
  * `--- findings ---` (JSON with --json), then `--- text ---` and the cleaned
  * text (or `saved=<path>` when --out is given). With --json, stdout carries the
  * JSON document and nothing else. Exit 0 when the input could be read and the
- * --out file written; 2 when either fails.
+ * --out file written; 3 when --strict was set and the verdict is ⚠ flagged;
+ * 2 when the input or the --out file fails.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -1331,7 +1334,7 @@ function verdict(f) {
 // ---------------------------------------------------------------------------
 
 function parseArgs(argv) {
-  const args = { in: null, mode: null, json: false, out: null, error: null };
+  const args = { in: null, mode: null, json: false, out: null, strict: false, error: null };
   const value = (i) => (argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : null);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -1346,7 +1349,7 @@ function parseArgs(argv) {
       args.out = value(i);
       if (!args.out) return { ...args, error: '--out needs a path' };
       i++;
-    } else if (a === '-h' || a === '--help') args.help = true;
+    } else if (a === '--strict') args.strict = true;
   }
   return args;
 }
@@ -1368,7 +1371,7 @@ export function main(argv = process.argv.slice(2)) {
     return 2;
   }
   if (args.help) {
-    console.log('Usage: node posting-guard.mjs [--in FILE] [--html|--text] [--json] [--out FILE]');
+    console.log('Usage: node posting-guard.mjs [--in FILE] [--html|--text] [--json] [--out FILE] [--strict]');
     return 0;
   }
   // Relative paths mean the data root, the way the modes write `jds/{slug}.md`.
@@ -1408,7 +1411,9 @@ export function main(argv = process.argv.slice(2)) {
     if (args.out) process.stdout.write(`saved=${args.out}\n`);
     else process.stdout.write(`--- text ---\n${clean}\n`);
   }
-  return 0;
+  // --strict is the only failing mode, and it fails on the targeting verdict
+  // alone: a hidden block is page furniture, not a reason to stop a pipeline.
+  return args.strict && f.verdict.startsWith('⚠') ? 3 : 0;
 }
 
 if (isMainModule(import.meta.url)) {
