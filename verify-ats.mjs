@@ -403,6 +403,15 @@ function hasMultiColumn(blob, blocks = false) {
  * @param {string} html
  * @returns {string}
  */
+/**
+ * The markup with every `<style>` element's contents removed.
+ * @param {string} html
+ * @returns {string}
+ */
+function stripStyleBodies(html) {
+  return html.replace(/(<style(?=[\s/>])[^>]*>)[\s\S]*?(<\/style(?=[\s/>])[^>]*>)/gi, '$1$2');
+}
+
 function extractStyleText(html) {
   return extractStyleBodies(html).join('\n');
 }
@@ -587,7 +596,8 @@ const P_CLOSERS = new Set([
  * @returns {string[]}
  */
 function sectionTitleTexts(contentHtml) {
-  const tagRe = /<[^>]+>/g;
+  // A tag starts with `<` or `</` and a letter; any other `<` is text ("< 10 years").
+  const tagRe = /<\/?[a-z][^>]*>/gi;
   // pieces[k] is the text before tag k; pieces[tags.length] is the tail.
   const pieces = [];
   const tags = [];
@@ -748,7 +758,8 @@ function auditAts(html, opts = {}) {
   const contentHtml = stripNonContentRegions(htmlNoCS);
   const text = extractVisibleText(htmlNoCS);
   const css = extractStyleText(htmlNoCS);
-  const inlineStyles = extractInlineStyles(htmlNoCS);
+  // Stylesheet bodies are CSS, not markup: a `style="…"` inside a CSS comment is not a rendered span.
+  const inlineStyles = extractInlineStyles(stripStyleBodies(htmlNoCS));
   const cssParsedDecls = extractStyleBodies(htmlNoCS)
     .flatMap(body => cssDeclarations(body, { blocks: true }))
     .map(parseCssDeclaration).filter(Boolean);
