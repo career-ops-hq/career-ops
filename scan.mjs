@@ -5892,6 +5892,7 @@ async function main() {
     const websearchProvider = makeWebsearchProvider({
       skipUrl: (url) => checkAggregatorRepost({ url }, aggregators),
       companyMatches,
+      cache: config.search_queries_cache,
     });
     for (const t of searchQueryTargets(config)) {
       if (filterCompany && !t.name.toLowerCase().includes(filterCompany) && !companyMatches(t.searchName)) continue;
