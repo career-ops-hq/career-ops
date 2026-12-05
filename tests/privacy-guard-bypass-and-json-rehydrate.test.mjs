@@ -192,3 +192,10 @@ test('JSON redaction keeps unrelated number lexemes, whitespace and key order by
     '{ "seed": 9007199254740993, "big": 1e400, "n": 1.50, "prompt": "{{PRIVACY_REDACTED_1}} says \\"hi\\"" ,"z":[ 12345678901234567890, "ok" ] }',
   );
 });
+
+test('an escaped email in a JSON string is reported once, not once per decoder', () => {
+  const guard = new PrivacyGuard({ values: [], autoDetect: { email: true, phone: false } });
+  const findings = guard.inspect('{"contact":"hr\\u0040company.example"}');
+  const total = findings.reduce((n, f) => n + f.count, 0);
+  assert.equal(total, 1, JSON.stringify(findings));
+});
