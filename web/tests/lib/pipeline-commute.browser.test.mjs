@@ -19,7 +19,8 @@ const ALL_ROWS = ["21", "22", "23", "24", "25", "26", "27"];
 async function openBrowser(t) {
   const origin = new URL(url);
   assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname));
-  const relative = path.relative(os.tmpdir(), fs.realpathSync(root));
+  // Resolve both sides: a symlinked TMPDIR (/tmp → /private/tmp on macOS) must not look like an escape.
+  const relative = path.relative(fs.realpathSync(os.tmpdir()), fs.realpathSync(root));
   assert.ok(relative && !relative.startsWith("..") && !path.isAbsolute(relative));
   assert.equal(fs.readFileSync(path.join(root, ".commute-fixture"), "utf8").trim(), "fictional-only");
   const { chromium } = await import("playwright-core");
