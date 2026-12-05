@@ -35,3 +35,12 @@ test('baseShare reads the whole percentage, decimals included', () => {
   const f = { comp_min: 200000, comp_max: 200000, comp_currency: 'USD', comp_period: 'year', comp_type: 'ote', comp_source: 'jd_stated' };
   assert.equal(normalizeSalary(f, { text: '62.50% base' }).min, 125000);
 });
+
+test('the period next to the amounts wins over a payment schedule', () => {
+  const salary = parseCompText('£60,000-£70,000 per year, paid monthly');
+  assert.deepEqual([salary.min, salary.max, salary.period], [60000, 70000, 'year']);
+  const monthly = parseCompText('£5,000-£6,000 per month');
+  assert.deepEqual([monthly.min, monthly.max], [60000, 72000]);
+  const hourly = parseCompText('$30-$35 per hour, paid monthly');
+  assert.deepEqual([hourly.min, hourly.max, hourly.period], [30, 35, 'hour']);
+});
