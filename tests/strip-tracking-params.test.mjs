@@ -23,6 +23,7 @@ const STRIPPED = [
   ['ref naming a board', 'https://acme.com/careers/job?gh_jid=55&ref=trueup', 'https://acme.com/careers/job?gh_jid=55'],
   ['functional params keep order and encoding', 'https://jobs.example.com/d?jobId=9&source=linkedin&lang=en-us&q=a%20b', 'https://jobs.example.com/d?jobId=9&lang=en-us&q=a%20b'],
   ['fragment survives', 'https://jobs.example.com/d?utm_source=x#apply', 'https://jobs.example.com/d#apply'],
+  ['tracking in the fragment stays, tracking in the query goes', 'https://jobs.example.com/d?utm_source=x#apply?utm_medium=y', 'https://jobs.example.com/d#apply?utm_medium=y'],
 ];
 
 for (const [name, input, expected] of STRIPPED) {
@@ -37,6 +38,7 @@ const UNCHANGED = [
   ['source naming something that is not a channel', 'https://jobs.example.com/j/7?source=alert'],
   ['a second question mark makes the query ambiguous', 'https://jobs.slalom.com/en_US/careersmarketplace/JobDetail?jobId=3522?source=LinkedIn&src=LinkedIn'],
   ['no query', 'https://jobs.example.com/j/7'],
+  ['a question mark inside the fragment is not a query', 'https://jobs.example.com/j#apply?step=1&utm_source=x'],
   ['unknown params', 'https://careers.footlocker.com/jobs/72655?lang=en-us&iis=Job%2BBoard&iisn=LinkedIn'],
   ['a local JD reference', 'local:jds/acme-eng.md'],
   ['not a URL', 'N/A'],

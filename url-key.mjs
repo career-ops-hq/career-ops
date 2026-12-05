@@ -75,10 +75,10 @@ function decodeQueryPart(part) {
  *
  * Drops every TRACKING_PARAMS name, plus `source`/`src`/`ref` when the value
  * names a referral channel (CHANNEL_PARAM_VALUE). Kept params keep their order
- * and their original encoding. The host, path, fragment and scheme are left
- * as written. A URL with a second `?` in its query is returned unchanged,
- * because where its query ends is ambiguous; so is anything that does not
- * parse as an http(s) URL.
+ * and their original encoding. The scheme, host and path are left as written,
+ * and so is everything after the first `#`, even a `?` inside it. A URL with a
+ * second `?` in its query is returned unchanged, because where its query ends
+ * is ambiguous; so is anything that does not parse as an http(s) URL.
  *
  * @param {string} raw
  * @returns {string}
@@ -92,9 +92,11 @@ export function stripTrackingParams(raw) {
     return raw;
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return raw;
+  // A `?` inside the fragment is not a query: the URL's query ends at the
+  // first `#`, so a fragment that starts first leaves nothing to strip.
   const queryStart = raw.indexOf('?');
-  if (queryStart < 0) return raw;
-  const hashStart = raw.indexOf('#', queryStart);
+  const hashStart = raw.indexOf('#');
+  if (queryStart < 0 || (hashStart >= 0 && hashStart < queryStart)) return raw;
   const query = raw.slice(queryStart + 1, hashStart < 0 ? undefined : hashStart);
   if (query.includes('?')) return raw;
   const kept = query.split('&').filter((pair) => {
