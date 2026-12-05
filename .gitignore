@@ -145,6 +145,8 @@ voice-dna.md
 config/plugins.yml
 plugins.local/
 plugins.lock
+templates.lock
+templates.lock.lock
 
 # Secrets (never commit — use .env.example as template)
 .env
