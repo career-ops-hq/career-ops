@@ -17,3 +17,11 @@ test('non-scalar comp values are rejected, not coerced', () => {
   assert.equal(normalizeCompFields({ ...base, comp_min: 1, comp_currency: ['USD'] }).comp_currency, null);
   assert.equal(normalizeCompFields({ ...base, comp_min: 1, comp_period: ['year'] }).comp_period, null);
 });
+
+import { parseCompText } from '../lib/comp-fields.mjs';
+
+test('the basis named with the range wins over a component word', () => {
+  assert.equal(parseCompText('Total compensation range $150K-$190K, including base and equity').type, 'total');
+  assert.equal(parseCompText('$150K-$190K base salary plus bonus').type, 'base');
+  assert.equal(parseCompText('Base salary $150K-$190K').type, 'base');
+});
