@@ -580,10 +580,10 @@ test("plannerSecretDeny: absolute rules for a granted dir; none when there is no
     deny: `${SECRET_READ_DENY},Read(//srv/career ops/code/**/.env),Read(//srv/career ops/code/**/.env.*),Read(//srv/career ops/code/**/*.env)`,
     addDir: "/srv/career ops/code/",
   });
-  // Windows: Claude matches against the POSIX form it normalizes C:\\ to
+  // Windows: Claude matches against the POSIX form it normalizes C:\ to
   assert.equal(
-    plannerSecretDeny("C:\\\\Users\\\\Fixture User\\\\career-ops", "win32").deny.split(",").at(-3),
-    "Read(//c/Users/Fixture User/career-ops/**/.env)",
+    plannerSecretDeny("C:\\career ops\\code", "win32").deny.split(",").at(-3),
+    "Read(//c/career ops/code/**/.env)",
   );
 });
 
