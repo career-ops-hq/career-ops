@@ -1363,7 +1363,7 @@ const TrackerRow = memo(function TrackerRow({
           {r.closesAt ? (
             <span className="whitespace-nowrap text-faint tabular-nums">{t("Closes {date}", { date: r.closesAt })}</span>
           ) : null}
-          {isReposted(r) && <Badge tone="info" title={`Reposted ${r.repostedAt}`}>Reposted</Badge>}
+          {isReposted(r) && <Badge tone="info" title={t("Reposted {date}", { date: r.repostedAt ?? "" })}>{t("Reposted")}</Badge>}
           {posting && (
             <a
               href={posting}
