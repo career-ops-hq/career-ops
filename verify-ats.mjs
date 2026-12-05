@@ -199,7 +199,31 @@ function parseFontFamilies(declaration) {
  * @returns {string}
  */
 function cssTrim(text) {
-  return text.replace(/^[ \t\n\f\r]+|[ \t\n\f\r]+$/g, '');
+  // Two scans from the ends. A `[ws]+$` regex retries from every start of a
+  // long whitespace run, which is quadratic.
+  let start = 0;
+  let end = text.length;
+  while (start < end && isCssSpaceCode(text.charCodeAt(start))) start++;
+  while (end > start && isCssSpaceCode(text.charCodeAt(end - 1))) end--;
+  return text.slice(start, end);
+}
+
+/**
+ * A declaration value without a trailing `! important`, case-insensitive, with
+ * any whitespace around the "!". One scan back from the end.
+ * @param {string} value
+ * @returns {string}
+ */
+function stripImportant(value) {
+  let end = value.length;
+  while (end > 0 && isCssSpaceCode(value.charCodeAt(end - 1))) end--;
+  if (end < 9 || value.slice(end - 9, end).toLowerCase() !== 'important') return value;
+  let bang = end - 9;
+  while (bang > 0 && isCssSpaceCode(value.charCodeAt(bang - 1))) bang--;
+  if (bang === 0 || value.charCodeAt(bang - 1) !== 0x21) return value;
+  bang--;
+  while (bang > 0 && isCssSpaceCode(value.charCodeAt(bang - 1))) bang--;
+  return value.slice(0, bang);
 }
 
 /**
@@ -348,6 +372,63 @@ function scanTag(html, from) {
   return { end: -1, selfClosing: false };
 }
 
+// Start tags that leave SVG/MathML content (HTML parsing: "in foreign content").
+const FOREIGN_BREAKOUT = new Set([
+  'b', 'big', 'blockquote', 'body', 'br', 'center', 'code', 'dd', 'div', 'dl', 'dt', 'em', 'embed',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'hr', 'i', 'img', 'li', 'listing', 'menu', 'meta',
+  'nobr', 'ol', 'p', 'pre', 'ruby', 's', 'small', 'span', 'strong', 'strike', 'sub', 'sup', 'table',
+  'tt', 'u', 'ul', 'var',
+]);
+const hasFontBreakoutAttribute = tag => ['color', 'face', 'size'].some(a => tagAttributes(tag).has(a));
+const SVG_INTEGRATION = new Set(['foreignobject', 'desc', 'title']);
+const MATH_TEXT_INTEGRATION = new Set(['mi', 'mo', 'mn', 'ms', 'mtext']);
+
+/**
+ * The attributes of one start tag, read the way the tokenizer reads them: a name
+ * runs to whitespace, "/", ">" or "=", the value is quoted or bare, and the
+ * first of two equal names wins. Text inside another attribute's quoted value is
+ * never an attribute. One forward pass over the tag.
+ * @param {string} tag the tag source, `<name ...>`
+ * @returns {Map<string,string>} lowercased name to raw value
+ */
+function tagAttributes(tag) {
+  const attrs = new Map();
+  const n = tag.length;
+  let i = 1;
+  while (i < n && !isTagSpace(tag.charCodeAt(i)) && tag[i] !== '/' && tag[i] !== '>') i++;
+  while (i < n) {
+    while (i < n && (isTagSpace(tag.charCodeAt(i)) || tag[i] === '/')) i++;
+    if (i >= n || tag[i] === '>') break;
+    const nameStart = i++;
+    while (i < n) {
+      const c = tag.charCodeAt(i);
+      if (isTagSpace(c) || c === 47 || c === 62 || c === 61) break;
+      i++;
+    }
+    const name = tag.slice(nameStart, i).toLowerCase();
+    let j = i;
+    while (j < n && isTagSpace(tag.charCodeAt(j))) j++;
+    let value = '';
+    if (tag[j] === '=') {
+      j++;
+      while (j < n && isTagSpace(tag.charCodeAt(j))) j++;
+      const quote = tag[j];
+      if (quote === '"' || quote === "'") {
+        const close = tag.indexOf(quote, j + 1);
+        value = tag.slice(j + 1, close === -1 ? n : close);
+        i = close === -1 ? n : close + 1;
+      } else {
+        let e = j;
+        while (e < n && !isTagSpace(tag.charCodeAt(e)) && tag[e] !== '>') e++;
+        value = tag.slice(j, e);
+        i = e;
+      }
+    }
+    if (!attrs.has(name)) attrs.set(name, value);
+  }
+  return attrs;
+}
+
 /**
  * End of a `<script>` element's content: the index of its closing tag's `<`,
  * or -1. Follows the tokenizer's script-data escape states, so a `</script>`
@@ -428,7 +509,17 @@ function matchesTagWord(html, at, word) {
 function* scanMarkup(html) {
   const n = html.length;
   const scriptCache = { dash: -2 };
-  let foreignDepth = 0; // open <svg>/<math> elements: CDATA is only a section there
+  // Open elements of SVG/MathML content, innermost last. HTML elements are not
+  // tracked: only foreign content changes how the tokenizer's next tokens read.
+  const foreignStack = [];
+  // Raw text, RCDATA and the self-closing flag are HTML rules. They apply when
+  // there is no foreign element open, or the innermost one is an integration
+  // point (SVG foreignObject/desc/title, MathML mi/mo/mn/ms/mtext and an
+  // annotation-xml carrying HTML), whose children are HTML again.
+  const inForeign = () => foreignStack.length > 0 && !foreignStack[foreignStack.length - 1].integration;
+  const leaveForeign = () => {
+    while (foreignStack.length && !foreignStack[foreignStack.length - 1].integration) foreignStack.pop();
+  };
   let i = 0;
   while (i < n) {
     const idx = html.indexOf('<', i);
@@ -452,7 +543,7 @@ function* scanMarkup(html) {
       let end;
       if (close && html[idx + 2] === '>') {
         end = idx + 3;
-      } else if (foreignDepth > 0 && html.startsWith('<![CDATA[', idx)) {
+      } else if (foreignStack.length > 0 && html.startsWith('<![CDATA[', idx)) {
         const cdataEnd = html.indexOf(']]>', idx + 9);
         end = cdataEnd === -1 ? n : cdataEnd + 3;
       } else {
@@ -474,7 +565,13 @@ function* scanMarkup(html) {
       yield { kind: 'junk', start: idx, end: n };
       return;
     }
-    if (!close && (name === 'style' || name === 'script')) {
+    // HTML start tags that end foreign content and are read as HTML again.
+    if (inForeign() && (close ? name === 'br' || name === 'p'
+      : FOREIGN_BREAKOUT.has(name) || (name === 'font' && hasFontBreakoutAttribute(html.slice(idx, end))))) {
+      leaveForeign();
+    }
+    const foreign = inForeign();
+    if (!close && (name === 'style' || name === 'script') && !(foreign && selfClosing)) {
       let bodyEnd;
       if (name === 'script') {
         bodyEnd = scriptEnd(html, end, scriptCache);
@@ -494,13 +591,31 @@ function* scanMarkup(html) {
       i = rawEnd;
       continue;
     }
-    if (name === 'svg' || name === 'math') {
-      if (close) foreignDepth = Math.max(0, foreignDepth - 1);
-      else if (!selfClosing) foreignDepth++;
+    if (close) {
+      // An end tag closes the nearest open foreign element of that name.
+      if (foreignStack.length) {
+        for (let k = foreignStack.length - 1; k >= 0; k--) {
+          if (foreignStack[k].name === name) { foreignStack.length = k; break; }
+        }
+      }
+    } else if (!selfClosing) {
+      if (name === 'svg' || name === 'math') {
+        foreignStack.push({ name, ns: name, integration: false });
+      } else if (foreign) {
+        const ns = foreignStack[foreignStack.length - 1].ns;
+        let integration = ns === 'svg' ? SVG_INTEGRATION.has(name) : MATH_TEXT_INTEGRATION.has(name);
+        if (ns === 'math' && name === 'annotation-xml') {
+          const encoding = (tagAttributes(html.slice(idx, end)).get('encoding') ?? '').toLowerCase();
+          integration = encoding === 'text/html' || encoding === 'application/xhtml+xml';
+        }
+        foreignStack.push({ name, ns, integration });
+      }
     }
     yield { kind: 'tag', start: idx, end, name, close, selfClosing };
     i = end;
-    if (!close && TEXT_MODE_ELEMENTS.has(name) && !selfClosing) {
+    // The self-closing flag only counts in foreign content: `<title/>` and
+    // `<textarea/>` in HTML still open their text mode.
+    if (!close && !foreign && TEXT_MODE_ELEMENTS.has(name)) {
       if (name === 'plaintext') return;
       const re = textModeClose(name);
       re.lastIndex = end;
@@ -571,8 +686,11 @@ function hasPhoneNumber(text) {
  */
 function linkContacts(html) {
   let email = false, phone = false;
-  for (const m of stripNonContentRegions(html).matchAll(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
-    const href = (m[1] ?? m[2]).trim();
+  for (const ev of scanMarkup(html)) {
+    if (ev.kind !== 'tag' || ev.close) continue;
+    const raw = tagAttributes(html.slice(ev.start, ev.end)).get('href');
+    if (raw === undefined) continue;
+    const href = raw.trim();
     if (/^mailto:.+@.+/i.test(href)) email = true;
     else if (/^tel:.*\d/i.test(href)) phone = true;
   }
@@ -593,7 +711,7 @@ function parseCssDeclaration(decl) {
   const prop = cssTrim(decl.slice(0, colon)).toLowerCase();
   if (!prop) return null;
   const rawVal = cssTrim(decl.slice(colon + 1));
-  const val = rawVal.replace(/[ \t\n\f\r]*![ \t\n\f\r]*important[ \t\n\f\r]*$/i, '');
+  const val = stripImportant(rawVal);
   return { prop, val };
 }
 
@@ -677,7 +795,13 @@ function extractStyleBodies(html) {
  * @returns {string[]}
  */
 function extractInlineStyles(html) {
-  return [...html.matchAll(/style\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map(m => m[1] ?? m[2]);
+  const styles = [];
+  for (const ev of scanMarkup(html)) {
+    if (ev.kind !== 'tag' || ev.close) continue;
+    const style = tagAttributes(html.slice(ev.start, ev.end)).get('style');
+    if (style !== undefined) styles.push(style);
+  }
+  return styles;
 }
 
 // UTF-16 code units for the punctuation `cssDeclarations` reacts to.
@@ -705,6 +829,7 @@ const LOWER_L = 0x6c;
 const isCssSpaceCode = c => c === 0x20 || c === 0x09 || c === LF || c === CR || c === FF;
 // What may not immediately precede `url` for it to name the function: a
 // character that would make it part of a longer identifier.
+const CUSTOM_PROPERTY_HEAD = /^[ \t\n\f\r]*--[^\s:;{}()]*[ \t\n\f\r]*:/;
 const URL_TAIL_BREAK = /[\w\u0080-\uffff-]/;
 
 /**
@@ -741,6 +866,7 @@ function cssDeclarations(style, { blocks = false } = {}) {
   let start = 0;
   let parts = null;
   let quote = 0;
+  let customValue = false;
   for (let i = 0; i < n; i++) {
     const c = style.charCodeAt(i);
     if (c === BACKSLASH && i + 1 < n) {
@@ -760,10 +886,18 @@ function cssDeclarations(style, { blocks = false } = {}) {
       start = i + 1;
       continue;
     }
-    if (blocks && c === LBRACE && depth === 0) {
-      parts = null;
-      start = i + 1;
-      continue;
+    // A `{` that follows `--name:` belongs to that custom property's value, not
+    // to a rule: its block and the declarations inside it stay in one
+    // declaration. Decided once per declaration, since `start` does not move
+    // while the value runs.
+    if (blocks && c === LBRACE && depth === 0 && !customValue) {
+      const head = parts === null ? style.slice(start, i) : parts.join('') + style.slice(start, i);
+      if (CUSTOM_PROPERTY_HEAD.test(head)) customValue = true;
+      else {
+        parts = null;
+        start = i + 1;
+        continue;
+      }
     }
     if ((c === SEMICOLON || (blocks && c === RBRACE)) && depth === 0) {
       if (parts === null) {
@@ -774,6 +908,7 @@ function cssDeclarations(style, { blocks = false } = {}) {
         parts = null;
       }
       start = i + 1;
+      customValue = false;
       continue;
     }
     // A `(` opening an unquoted `url(`. The three letters before it are
@@ -881,9 +1016,8 @@ function sectionTitleTexts(contentHtml) {
       continue;
     }
     if (!delimOpen && !/^<[a-z][a-z0-9]*\b/i.test(t)) continue;
-    const classMatch = t.match(/(?:^|\s)class\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/i);
-    const classes = classMatch ? (classMatch[1] ?? classMatch[2] ?? classMatch[3] ?? '') : '';
-    const heading = Boolean(classMatch) && /(?:^|\s)section-title(?:\s|$)/.test(classes);
+    const classes = tagAttributes(t).get('class');
+    const heading = classes !== undefined && /(?:^|[ \t\n\f\r])section-title(?:[ \t\n\f\r]|$)/.test(classes);
     const entry = { heading, k0: k + 1, order: headingOpens.length, matched: false };
     if (heading) headingOpens.push({ tag: name, order: entry.order, entry });
     if (name === 'p') {
@@ -1185,7 +1319,7 @@ function auditAts(html, opts = {}) {
   // comment, which the raw scan counted as a rendered image and docked every CV
   // built from the base template 5 points for.
   const imgs = contentTags.filter(ev => ev.name === 'img').map(ev => contentHtml.slice(ev.start, ev.end));
-  const contentImgs = imgs.filter(tag => !/class\s*=\s*(?:"[^"]*\bcv-photo\b[^"]*"|'[^']*\bcv-photo\b[^']*')/i.test(tag));
+  const contentImgs = imgs.filter(tag => !/(?:^|[ \t\n\f\r])cv-photo(?:[ \t\n\f\r]|$)/.test(tagAttributes(tag).get('class') ?? ''));
   if (contentImgs.length > 0 && text.length < TEXT_LOW_WITH_IMG) {
     imageScore = 0;
     add('images-text-baked', 'critical', `Found ${contentImgs.length} content image(s) with little surrounding text (${text.length} chars). Text baked into images is invisible to ATS.`);
