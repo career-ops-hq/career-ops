@@ -1,0 +1,19 @@
+// Parser and validator edge cases for lib/comp-fields.mjs.
+// Run: node --test tests/comp-fields-parse.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { normalizeCompFields } from '../lib/comp-fields.mjs';
+
+test('non-scalar comp values are rejected, not coerced', () => {
+  const base = { comp_source: 'jd_stated', comp_period: 'year', comp_type: 'base', comp_currency: 'USD' };
+  assert.doesNotThrow(() => normalizeCompFields({ ...base, comp_min: { toString: 1 }, comp_max: 150000 }));
+  assert.equal(normalizeCompFields({ ...base, comp_min: { toString: 1 }, comp_max: 150000 }).comp_min, null);
+  const seq = normalizeCompFields({ ...base, comp_min: [100000, 150000], comp_max: [1] });
+  assert.equal(seq.comp_min, null);
+  assert.equal(seq.comp_max, null);
+  assert.equal(normalizeCompFields({ ...base, comp_min: '$150,000', comp_max: 200000 }).comp_min, 150000);
+  assert.equal(normalizeCompFields({ ...base, comp_min: 1, comp_currency: ['USD'] }).comp_currency, null);
+  assert.equal(normalizeCompFields({ ...base, comp_min: 1, comp_period: ['year'] }).comp_period, null);
+});
