@@ -1,3 +1,4 @@
+import { parseStatusLog } from "./pipeline-sankey.mjs";
 /**
  * The day each tracker row was applied for, kept apart from the day it was
  * evaluated (the tracker's Date column).
@@ -39,4 +40,22 @@ export function appliedDatesByRow(applications, statusLogText, core) {
     dates.set(app.n, appDateSource === "evaluation-date-fallback" ? "" : appliedDate ?? "");
   }
   return dates;
+}
+
+/**
+ * The newest status-log date per tracker row: the last time its status moved.
+ * A row with no log entry is absent from the map.
+ *
+ * @param {string | null | undefined} statusLogText data/status-log.tsv, or null when absent
+ * @returns {Map<string, string>} tracker row number to YYYY-MM-DD
+ */
+export function lastStatusChangeByRow(statusLogText) {
+  const latest = new Map();
+  for (const entry of parseStatusLog(statusLogText ?? "")) {
+    if (!/^\d{4}-\d{2}-\d{2}/.test(entry.date)) continue;
+    const key = String(entry.num);
+    const day = entry.date.slice(0, 10);
+    if (!latest.has(key) || day > latest.get(key)) latest.set(key, day);
+  }
+  return latest;
 }
