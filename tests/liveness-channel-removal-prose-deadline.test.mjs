@@ -90,9 +90,18 @@ test('a dated closure of another subject or a future closure with an adverb stay
     'Our office was closed on 2026-11-26 for maintenance. Applications remain open.',
     'Our office was closed on 26 November for maintenance. Applications remain open.',
     'The branch was closed on Nov 26 for the holiday.',
+    'Our Series B funding round closed on May 15.',
+    'Our warehouse was closed on Nov 26.',
+    'Our campuses were closed on 2026-11-26.',
+    'Our offices across North America and Western Europe were closed on 2026-11-26.',
+    'Our office in St. Louis was closed on 2026-11-26.',
+    'Holiday schedule: Closed on Dec 25.',
+    'Customer support will remain closed on Dec 25.',
     'Applications will be officially closed on 2027-01-31.',
+    'Applications will be kept closed on 2027-01-31.',
   ]) {
     assert.notEqual(classify(text, ['Apply now']).result, 'expired', text);
   }
   assert.equal(classify('This posting was closed on 2020-06-10', []).result, 'expired');
+  assert.equal(classify('9 applications    Posted 27 Oct 2025    Closed on 26 Nov 2025', []).result, 'expired');
 });

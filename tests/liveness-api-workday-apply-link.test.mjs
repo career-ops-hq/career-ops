@@ -6,7 +6,7 @@ const cxs = 'https://acme.wd3.myworkdayjobs.com/wday/cxs/acme/External/job/Berli
 const base = 'https://acme.wd3.myworkdayjobs.com/en-US/External/job/Berlin/QA-Engineer_R0419758-1';
 
 test('a Workday apply link checks the posting endpoint, not an apply resource', () => {
-  for (const tail of ['/apply', '/apply/', '/apply/useMyLastApplication', '/apply/autofillWithResume']) {
+  for (const tail of ['/apply', '/apply/', '/APPLY', '/apply/useMyLastApplication', '/apply/autofillWithResume']) {
     assert.equal(resolveAtsApi(base + tail)?.apiUrl, cxs, tail);
   }
   assert.equal(resolveAtsApi(base)?.apiUrl, cxs);
