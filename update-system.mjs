@@ -4789,9 +4789,14 @@ export function manifestTreeFiles(paths, ref, userPaths = USER_PATHS, ctx = {}) 
   const safePaths = filterSafeManifestPaths(paths, userPaths, onRejected);
   const seen = new Set();
   const files = [];
+  if (safePaths.length === 0) return files;
+  // Read the tree once, not once per entry. The match is git's literal
+  // pathspec rule: an entry ending in a slash never selects a plain file.
+  const tree = runGit('ls-tree', '-r', '--name-only', '-z', ref).split('\0').filter(Boolean);
   for (const path of safePaths) {
-    const listed = runGit('--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', ref, '--', path);
-    for (const file of listed.split('\0').filter(Boolean)) {
+    const prefix = path.endsWith('/') ? path : `${path}/`;
+    for (const file of tree) {
+      if (file !== path && !file.startsWith(prefix)) continue;
       const reason = unsafeManifestPathReason(file, userPaths);
       if (reason) {
         onRejected(file, reason);
@@ -4846,6 +4851,69 @@ function argvBatches(paths, { cost = (path) => path.length + 1, budget: limit = 
   }
   if (batch.length > 0) batches.push(batch);
   return batches;
+}
+
+/**
+ * Whether two of these paths can be the same place on disk, or one can sit
+ * inside the other, on a filesystem that ignores case or Unicode form.
+ */
+function pathsOverlapOnDisk(paths) {
+  const keys = paths.map((path) => manifestPathSegments(path).join('/'));
+  const seen = new Set(keys);
+  if (seen.size !== keys.length) return true;
+  return keys.some((key) => {
+    for (let i = key.indexOf('/'); i !== -1; i = key.indexOf('/', i + 1)) {
+      if (seen.has(key.slice(0, i))) return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * Run one git call per batch of files instead of one per file, keeping what
+ * one call per file gave rollback:
+ *
+ * - `prepare` (the safety checks) runs on each file right before its batch,
+ *   not up front for every file. A file it returns false for is left out.
+ * - Paths that overlap on disk go one at a time, because acting on one can
+ *   change what the check on the other should see.
+ * - A failed batch may be half applied, so it is retried one file at a time
+ *   with fresh checks, and the error names the file that failed.
+ *
+ * @param {string[]} files
+ * @param {{label: string, prepare: (file: string) => boolean, run: (batch: string[]) => void}} steps
+ *   `label` completes "could not … <file>".
+ * @returns {string[]} The files `run` finished.
+ */
+export function runInCheckedBatches(files, { label, prepare, run }) {
+  const done = [];
+  const runGroup = (group) => {
+    const ready = [];
+    let stopped = null;
+    for (const file of group) {
+      try {
+        if (prepare(file)) ready.push(file);
+      } catch (err) {
+        stopped = new Error(`could not ${label} ${file}: ${err.message}`);
+        break;
+      }
+    }
+    if (ready.length > 0) {
+      try {
+        run(ready);
+        done.push(...ready);
+      } catch (err) {
+        if (ready.length === 1) throw new Error(`could not ${label} ${ready[0]}: ${err.message}`);
+        for (const file of ready) runGroup([file]);
+      }
+    }
+    if (stopped) throw stopped;
+  };
+  for (const batch of argvBatches(files)) {
+    if (pathsOverlapOnDisk(batch)) for (const file of batch) runGroup([file]);
+    else runGroup(batch);
+  }
+  return done;
 }
 
 /**
@@ -7805,29 +7873,27 @@ function rollback() {
       ...targetFiles.filter((file) => backupTreeFileSet.has(file) && !backupFileSet.has(file)),
     ];
 
-    const restored = [];
-    for (const file of restoreFiles) {
-      try {
+    const restored = runInCheckedBatches(restoreFiles, {
+      label: 'restore',
+      prepare: (file) => {
         const symlink = symlinkedAncestor(file);
         if (symlink) {
           console.error(`Rollback warning: ${file} has symlinked parent ${symlink}; leaving it untouched.`);
-          continue;
+          return false;
         }
         const nonDirectory = nonDirectoryAncestor(file);
         if (nonDirectory) {
           console.error(`Rollback warning: ${file} has non-directory parent ${nonDirectory}; leaving it untouched.`);
-          continue;
+          return false;
         }
         if (existsSync(join(ROOT, file)) && lstatSync(join(ROOT, file)).isDirectory()) {
           console.error(`Rollback warning: ${file} is now a directory; leaving it and its children untouched.`);
-          continue;
+          return false;
         }
-        git('--literal-pathspecs', 'checkout', latest, '--', file);
-        restored.push(file);
-      } catch (err) {
-        throw new Error(`could not restore ${file}: ${err.message}`);
-      }
-    }
+        return true;
+      },
+      run: (batch) => git('--literal-pathspecs', 'checkout', latest, '--', ...batch),
+    });
 
     const removalCandidates = [];
     if (targetPairAvailable) {
@@ -7847,14 +7913,14 @@ function rollback() {
     const trackedFileSet = removalCandidates.length > 0
       ? new Set(gitRaw('ls-files', '-z').split('\0').filter(Boolean))
       : new Set();
-    const removed = [];
-    for (const file of removalCandidates) {
-      const absolute = join(ROOT, file);
-      try {
+    const removed = runInCheckedBatches(removalCandidates, {
+      label: 'remove target-only file',
+      prepare: (file) => {
+        const absolute = join(ROOT, file);
         const symlink = symlinkedAncestor(file);
         if (symlink) {
           console.error(`Rollback warning: ${file} has symlinked parent ${symlink}; leaving it untouched.`);
-          continue;
+          return false;
         }
         // Same guard as the restore loop. With a regular file where a parent
         // directory used to be, there is nothing to remove at this path, and
@@ -7862,27 +7928,31 @@ function rollback() {
         const nonDirectory = nonDirectoryAncestor(file);
         if (nonDirectory) {
           console.error(`Rollback warning: ${file} has non-directory parent ${nonDirectory}; leaving it untouched.`);
-          continue;
+          return false;
         }
         if (existsSync(absolute) && lstatSync(absolute).isDirectory()) {
           console.error(`Rollback warning: ${file} became a directory; leaving it and its children untouched.`);
-          continue;
+          return false;
         }
         if (!trackedFileSet.has(file)) {
           if (existsSync(absolute)) {
             console.error(`Rollback warning: ${file} is not tracked, so rollback cannot tell whether this update wrote it; leaving it untouched.`);
           }
-          continue;
+          return false;
         }
-        git('--literal-pathspecs', 'rm', '-f', '--ignore-unmatch', '--', file);
+        // Delete the file here, not in the batched `git rm`. Given several
+        // files, git ignores a failed delete once one has worked: it exits 0
+        // and untracks the file it left on disk. The next rollback would then
+        // keep that file as the user's own. Only "already gone" is fine:
+        // existsSync() is also false for a dangling symlink.
         try { unlinkSync(absolute); } catch (err) {
-          if (existsSync(absolute)) throw err;
+          if (err.code !== 'ENOENT') throw err;
         }
-        removed.push(file);
-      } catch (err) {
-        throw new Error(`could not remove target-only file ${file}: ${err.message}`);
-      }
-    }
+        return true;
+      },
+      // The files are gone: this untracks them and prunes the empty directories.
+      run: (batch) => git('--literal-pathspecs', 'rm', '-q', '-f', '--ignore-unmatch', '--', ...batch),
+    });
 
     // Restore and stage only concrete backup files. `git rm` already staged
     // target-only deletions; no directory pathspec is ever passed to add/commit.
