@@ -6,6 +6,7 @@ import type { ScanEngine } from "@/lib/scheduled-jobs";
 import { DEFAULT_FILTERS, type ExploreFilters } from "@/lib/explore";
 import { FilterBuilder } from "@/components/explore/filter-builder";
 import { Modal } from "@/components/ui/modal";
+import { WeekdayPicker } from "@/components/scheduled-scans/weekday-picker";
 import { cadenceMinimum, cadenceValueForUnit, createScheduledJobRequest } from "@/lib/scheduled-job-client.mjs";
 import { scanEngineDetail, scanEngineLabel } from "@/lib/schedule-label.mjs";
 
@@ -22,6 +23,7 @@ export function CreateJobModal({
   const [engine, setEngine] = useState<ScanEngine>("full");
   const [every, setEvery] = useState(6);
   const [unit, setUnit] = useState<"minutes" | "hours" | "days">("hours");
+  const [weekdays, setWeekdays] = useState<number[]>([]);
   const [filters, setFilters] = useState<ExploreFilters>({
     ...DEFAULT_FILTERS,
     ats: [...DEFAULT_FILTERS.ats],
@@ -40,7 +42,7 @@ export function CreateJobModal({
     setError("");
 
     try {
-      await createScheduledJobRequest({ name, engine, every, unit, filters });
+      await createScheduledJobRequest({ name, engine, every, unit, weekdays, filters });
 
       onCreated();
       onClose();
@@ -129,6 +131,8 @@ export function CreateJobModal({
               </div>
             </div>
           </div>
+
+          <WeekdayPicker value={weekdays} onChange={setWeekdays} />
 
           {/* ─── Reuse FilterBuilder from Explore ─── */}
           <div className="rounded-xl border border-border bg-surface/30 p-4">

@@ -112,15 +112,19 @@ const TENANT_PATH_RE = /^\/(?:social-recruitment|campus-recruitment|apply)\/([^/
  * @returns {{ orgId: string, siteId: number, baseUrl: string, apiUrl: string } | null}
  */
 function parseTenantUrl(url) {
+  if (typeof url !== 'string') return null;
   let u;
   try { u = new URL(url); } catch { return null; }
-  if (u.protocol !== 'https:' || !ALLOWED_HOSTS.has(u.hostname)) return null;
+  const host = u.hostname.replace(/\.$/, '').toLowerCase();
+  if (u.protocol !== 'https:' || u.username || u.password || !ALLOWED_HOSTS.has(host)) return null;
   const m = TENANT_PATH_RE.exec(u.pathname);
   if (!m) return null;
   const siteId = Number(m[2]);
   if (!Number.isSafeInteger(siteId) || siteId <= 0) return null;
+  // Only the validated hostname is kept: an input port never picks the service.
+  const origin = `https://${host}`;
   const pathname = u.pathname.replace(/\/$/, '');
-  return { orgId: m[1], siteId, baseUrl: `${u.origin}${pathname}`, apiUrl: `${u.origin}${API_PATH}` };
+  return { orgId: m[1], siteId, baseUrl: `${origin}${pathname}`, apiUrl: `${origin}${API_PATH}` };
 }
 
 /**
@@ -218,6 +222,7 @@ export default {
   id: 'mokahr',
 
   detect(entry) {
+    if (!entry || typeof entry !== 'object') return null;
     const url = entry.careers_url;
     if (typeof url !== 'string') return null;
     if (!parseTenantUrl(url)) return null;
@@ -225,15 +230,15 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    const tenant = parseTenantUrl(entry.careers_url);
+    const tenant = parseTenantUrl(entry?.careers_url);
     if (!tenant) {
       throw new Error(`mokahr: careers_url must be an allowed HTTPS tenant URL on ${[...ALLOWED_HOSTS].join(' or ')} with a positive site ID`);
     }
 
-    const keywords = Array.isArray(entry.keywords) && entry.keywords.length
+    const keywords = Array.isArray(entry?.keywords) && entry.keywords.length
       ? entry.keywords
       : DEFAULT_KEYWORDS;
-    const entryMaxPages = Number(entry.max_pages) > 0 ? Number(entry.max_pages) : DEFAULT_MAX_PAGES;
+    const entryMaxPages = Number(entry?.max_pages) > 0 ? Number(entry.max_pages) : DEFAULT_MAX_PAGES;
     const maxPages = Math.min(entryMaxPages, Number(ctx?.maxPages) > 0 ? Number(ctx.maxPages) : Infinity);
 
     /** @type {Map<string, import('./_types.js').Job>} */

@@ -19,6 +19,7 @@
  */
 
 import { fetchJsonWithRetry, sleep } from "./_http.mjs";
+import { safeEncodeURIComponent } from "./_safe-url.mjs";
 
 // Jobstreet / SEEK provider — hits the public SEEK v5 JobSearch REST API.
 //
@@ -198,6 +199,16 @@ function toEpochMs(value) {
  *   title with the listing's `workTypes` (e.g. "[Part time]"); off by default
  * @returns {import('./_types.js').Job|null}
  */
+function trimStr(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function normalizeJobId(value) {
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "number" && Number.isSafeInteger(value)) return String(value);
+  return "";
+}
+
 export function parseJobstreetItem(
   item,
   origin,
@@ -206,21 +217,23 @@ export function parseJobstreetItem(
 ) {
   if (!item || typeof item !== "object") return null;
 
-  let title = (item.title || "").trim();
+  let title = trimStr(item.title);
   if (!title) return null;
 
   if (options.appendWorkType) {
     const types = Array.isArray(item.workTypes)
       ? /** @type {unknown[]} */ (item.workTypes)
-          .map((t) => String(t ?? "").trim())
+          .map((t) => trimStr(t))
           .filter(Boolean)
       : [];
     if (types.length) title = `${title} [${types.join(", ")}]`;
   }
 
   // Build job URL from the job ID — path prefix depends on the market host
-  const jobId = (item.id || "").trim();
-  if (!jobId) return null;
+  const rawId = normalizeJobId(item.id);
+  if (!rawId) return null;
+  const jobId = safeEncodeURIComponent(rawId);
+  if (jobId === null) return null;
   const url = `${origin}${jobDetailPath(origin)}${jobId}`;
 
   // Validate URL hostname belongs to allowed set
@@ -233,13 +246,11 @@ export function parseJobstreetItem(
 
   // Prefer advertiser.description for the branded company name, fall back
   // to companyName (which can be shorter/less specific), then entry name.
-  const company = (
-    item.advertiser?.description ||
-    item.companyName ||
-    fallbackCompany ||
-    ""
-  ).trim();
-  const location = (item.locations?.[0]?.label || "").trim();
+  const company =
+    trimStr(item.advertiser?.description)
+    || trimStr(item.companyName)
+    || trimStr(fallbackCompany);
+  const location = trimStr(item.locations?.[0]?.label);
   const postedAt = toEpochMs(item.listingDate);
 
   return {

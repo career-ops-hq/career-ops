@@ -410,6 +410,27 @@ try {
     }
   }
 
+  // The same posting served first as a relative href and then as an absolute one is a repeat,
+  // not progress: the inert jobOffset key must still trigger the offset fallback.
+  {
+    const card = (id, href) => `<article class="article article--result"><h3 class="title"><a class="link" href="${href}">Role ${id}</a></h3></article>`;
+    const rel = (ids) => ids.map((id) => card(id, `/careers/JobDetail/Role-${id}/${id}`)).join('');
+    const abs = (ids) => ids.map((id) => card(id, `${originB}/careers/JobDetail/Role-${id}/${id}`)).join('');
+    const calls = [];
+    const jobs = await avature.fetch({ name: 'X', api: base }, {
+      sleep: async () => {},
+      fetchText: async (url) => {
+        calls.push(url);
+        const u = new URL(url);
+        if (u.searchParams.get('jobOffset') !== null) return Number(u.searchParams.get('jobOffset')) === 0 ? rel([1, 2, 3, 4, 5, 6]) : abs([1, 2, 3, 4, 5, 6]);
+        const n = Number(u.searchParams.get('offset')) / 6;
+        return n === 0 ? abs([1, 2, 3, 4, 5, 6]) : n === 1 ? abs([7, 8, 9, 10, 11, 12]) : abs([13, 14]);
+      },
+    });
+    if (jobs.length === 14 && calls.some((u) => /[?&]offset=/.test(u))) pass('avature.fetch() treats a relative-then-absolute repeat of the same postings as a repeat and falls back to offset=');
+    else fail(`relative-then-absolute repeat: ${jobs.length} jobs (expected 14), offset fallback requested: ${calls.some((u) => /[?&]offset=/.test(u))}`);
+  }
+
   // A challenge, login or error page served with HTTP 200 is a named failure on every page.
   {
     const page = (n) => mkHtml([1, 2, 3, 4, 5, 6].map((i) => i + n * 6));

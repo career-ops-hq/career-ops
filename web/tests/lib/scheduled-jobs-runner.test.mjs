@@ -31,6 +31,7 @@ import {
   writeJobPortals,
   SCAN_TIMEOUT_MS,
   scanTimeoutMs,
+  touchTick,
 } from "../../scripts/scheduled-jobs-runner.mjs";
 import { assertScheduledJobBody } from "../../src/lib/scheduled-job-input.mjs";
 import { scanFailureMessage, stderrCause } from "../../src/lib/scheduled-scan-error.mjs";
@@ -99,6 +100,39 @@ test("overdue schedules queue once and advance directly to the next future run",
   assert.equal(enqueueDueJobs(store, now), 0);
   assert.equal(store.queue.length, 1);
   assert.equal(nextFutureRun("2026-08-08T08:00:00.000Z", 1, "hours", now), "2026-08-08T13:00:00.000Z");
+});
+
+test("a run due on a skipped weekday is not queued, and the schedule moves to the next allowed day", () => {
+  // Saturday 2026-12-05 06:00 UTC.
+  const now = Date.parse("2026-12-05T06:00:00.000Z");
+  const store = {
+    jobs: [{ id: "job-1", status: "active", startAt: "2026-12-05T06:00:00.000Z", every: 1, unit: "days", timezone: "UTC", weekdays: [1, 2, 3, 4, 5] }],
+    runs: [],
+    queue: [],
+  };
+  assert.equal(enqueueDueJobs(store, now), 0);
+  assert.equal(store.queue.length, 0);
+  assert.equal(store.jobs[0].nextRunAt, "2026-12-07T06:00:00.000Z");
+  assert.equal(enqueueDueJobs(store, Date.parse("2026-12-07T06:00:00.000Z")), 1);
+});
+
+test("a stale cursor on a skipped day still queues an allowed run that came due before the tick", () => {
+  // Cursor on Saturday 2026-12-05; the runner next ticks Monday 2026-12-07 06:00, after Monday's 00:00 run.
+  const store = {
+    jobs: [{ id: "job-1", status: "active", startAt: "2026-12-01T00:00:00.000Z", every: 1, unit: "days", timezone: "UTC", weekdays: [1], nextRunAt: "2026-12-05T00:00:00.000Z" }],
+    runs: [],
+    queue: [],
+  };
+  assert.equal(enqueueDueJobs(store, Date.parse("2026-12-07T06:00:00.000Z")), 1);
+  assert.equal(store.jobs[0].nextRunAt, "2026-12-14T00:00:00.000Z");
+
+  const early = {
+    jobs: [{ id: "job-2", status: "active", startAt: "2026-12-01T00:00:00.000Z", every: 1, unit: "days", timezone: "UTC", weekdays: [1], nextRunAt: "2026-12-05T00:00:00.000Z" }],
+    runs: [],
+    queue: [],
+  };
+  assert.equal(enqueueDueJobs(early, Date.parse("2026-12-06T06:00:00.000Z")), 0);
+  assert.equal(early.jobs[0].nextRunAt, "2026-12-07T00:00:00.000Z");
 });
 
 test("scan command honors the selected engine and bounded filters", () => {
@@ -655,6 +689,7 @@ test("executeJob reports a scanner timeout as a timeout and does not retry it", 
   try {
     let attempts = 0;
     const timedOut = executeJob(temp, job, {
+      env: {},
       spawnFn: () => {
         attempts += 1;
         // spawnSync's shape on a timeout: the progress printed so far, a kill
@@ -1064,5 +1099,30 @@ test("writeJobPortals keeps the overlay owner-only", { skip: process.platform ==
     assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the runner stamps its tick on every scheduled start", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-tick-"));
+  const storePath = path.join(temp, "data", "scheduled-jobs.json");
+  const runner = path.join(WEB_ROOT, "scripts", "scheduled-jobs-runner.mjs");
+  const env = { ...process.env, CAREER_OPS_ROOT: temp, CAREER_OPS_SCHEDULED_JOBS_PATH: storePath };
+  delete env.CAREER_OPS_DATA_DIR;
+  try {
+    const earlier = new Date("2026-01-01T00:00:00.000Z");
+    touchTick(storePath, earlier);
+    assert.equal(fs.statSync(`${storePath}.tick`).mtimeMs, earlier.getTime());
+
+    const idle = spawnSync(process.execPath, [runner], { cwd: WEB_ROOT, env, encoding: "utf8", timeout: 60_000 });
+    assert.equal(idle.status, 0, idle.stderr);
+    assert.deepEqual(JSON.parse(idle.stdout), { status: "idle" });
+    assert.ok(fs.statSync(`${storePath}.tick`).mtimeMs > earlier.getTime());
+
+    touchTick(storePath, earlier);
+    const interactive = spawnSync(process.execPath, [runner, "--interactive"], { cwd: WEB_ROOT, env, encoding: "utf8", timeout: 60_000 });
+    assert.equal(interactive.status, 0, interactive.stderr);
+    assert.equal(fs.statSync(`${storePath}.tick`).mtimeMs, earlier.getTime());
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
   }
 });

@@ -230,3 +230,6 @@ contribution does not edit this file: maintainers regenerate it on main with
 - 2026-12-05 `2026-12-05-santifer.6` (4 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
 - 2026-12-05 `2026-12-05-santifer.8` (5 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
 - 2026-12-05 `2026-12-05-santifer.9` (3 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
+- 2026-12-05 `2026-12-05-santifer.12` (102 boards, source `web-index:commoncrawl@2026-11-22`): Sites from the Common Crawl URL index, CC-MAIN-2026-34, -39 and -43 (Common Crawl terms of use)
+- 2026-12-05 `2026-12-05-santifer.13` (44 boards, source `ats-directory`): open-jobs, repository elliottdehn/open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs
+- 2026-12-05 `2026-12-05-santifer.14` (37 boards, source `web-index:commoncrawl@2026-11-22`): Hosts from the Common Crawl URL index (Common Crawl terms of use)
