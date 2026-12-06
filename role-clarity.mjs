@@ -124,7 +124,8 @@ export const SOFT_VERB_PATTERNS = [
 export function segmentText(text) {
   const segments = [];
   for (const line of String(text).split(/\r\n|[\r\n\u2028\u2029]/)) {
-    for (const part of line.split(/(?<=[.!?])\s+/)) {
+    // Preserve leading numbered-dot list prefixes ("1. Piloter ...") on the same segment.
+    for (const part of line.split(/(?<=[.!?])(?<!^\s*\d+\.)\s+/)) {
       const seg = part.trim();
       if (seg) segments.push(seg);
     }

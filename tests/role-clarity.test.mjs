@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { analyzeRoleClarity, MISSING_THRESHOLD, POINTS, SOFT_VERB_PATTERNS } from '../role-clarity.mjs';
+import { analyzeRoleClarity, MISSING_THRESHOLD, POINTS, segmentText, SOFT_VERB_PATTERNS } from '../role-clarity.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const status = (r, id) => r.points.find((p) => p.id === id).status;
@@ -503,4 +503,99 @@ test('posting text with language hints or imperative instructions never chooses 
   assert.deepEqual(hinted.languages, ['en', 'fr']);
   assert.deepEqual(hinted.points.map((p) => p.status), baseline.points.map((p) => p.status));
   assert.equal(hinted.askBeforeYouCommit, baseline.askBeforeYouCommit);
+});
+
+test('French review follow-ups: masculine plural, unit prepositions, numbered bullets, third-person responsable, elided articles', () => {
+  // 1. Masculine plural suffix `s` in INCL_E (rattachés, amenés, évalués).
+  assert.equal(status(analyzeRoleClarity('Rattachés au CTO.'), 'supervisor'), 'partial');
+  assert.equal(status(analyzeRoleClarity('Rattachées au CTO.'), 'supervisor'), 'partial');
+  assert.ok(
+    analyzeRoleClarity('Vous serez amenés à intervenir sur les migrations.').softVerbs.hits.some(
+      (h) => h.label === 'être amené à',
+    ),
+  );
+  assert.equal(status(analyzeRoleClarity('Les candidats seront évalués sur des KPIs.'), 'success'), 'partial');
+
+  // 2. Bare unit prepositions (de/des/du) must not count as a unit name; qualified & "De..." names still match.
+  assert.equal(
+    status(analyzeRoleClarity('Rattaché au CTO.\nRejoignez notre équipe de taille humaine.'), 'supervisor'),
+    'partial',
+  );
+  assert.equal(
+    status(analyzeRoleClarity('Rattaché au CTO.\nRejoignez notre équipe de.'), 'supervisor'),
+    'partial',
+  );
+  assert.equal(
+    status(analyzeRoleClarity('Rattaché au CTO.\nRejoignez notre équipe des.'), 'supervisor'),
+    'partial',
+  );
+  assert.equal(
+    status(analyzeRoleClarity('Rattaché au CTO.\nRejoignez notre équipe de recherche.'), 'supervisor'),
+    'present',
+  );
+  assert.equal(
+    status(analyzeRoleClarity("Rattaché au CTO.\nRejoignez l'équipe Design."), 'supervisor'),
+    'present',
+  );
+
+  // 3. Numbered-dot bullets stay attached to their action during segmentation; ordinary sentence splitting stays intact.
+  const numberedDot = analyzeRoleClarity('1. Piloter les évolutions de la plateforme.\n2. Déployer les nouveaux services.');
+  assert.equal(status(numberedDot, 'scope'), 'present');
+  const numberedParen = analyzeRoleClarity('1) Piloter les évolutions de la plateforme.\n2) Déployer les nouveaux services.');
+  assert.equal(status(numberedParen, 'scope'), 'present');
+  assert.deepEqual(segmentText('1. Piloter le projet. Déployer les services.'), [
+    '1. Piloter le projet.',
+    'Déployer les services.',
+  ]);
+  assert.deepEqual(segmentText('Completed in 2025. Next year we ship more.'), [
+    'Completed in 2025.',
+    'Next year we ship more.',
+  ]);
+
+  // 4. Third-person "le/la responsable de" in soft-verb or reporting lines does not count as owned scope.
+  const thirdPerson = analyzeRoleClarity(
+    '- Assister le responsable de la plateforme.\n- Aider la responsable de la qualité.',
+  );
+  assert.equal(status(thirdPerson, 'scope'), 'missing');
+  assert.equal(thirdPerson.softVerbs.count, 2);
+  assert.equal(status(analyzeRoleClarity('Rattaché au responsable de la plateforme.'), 'scope'), 'missing');
+  assert.equal(
+    status(analyzeRoleClarity('- Responsable de la plateforme.\n- Garant de la qualité.'), 'scope'),
+    'present',
+  );
+  assert.equal(
+    status(analyzeRoleClarity('Être responsable de la plateforme.\nAvoir la responsabilité du budget.'), 'scope'),
+    'present',
+  );
+
+  // 5. Elided complements (d'/d’ and de l'/de l’) match in ownership wording; non-preposition "devant" does not.
+  const elidedOwned = analyzeRoleClarity(
+    "Vous êtes responsable d'une plateforme.\nVous êtes responsable d’un budget.",
+  );
+  assert.equal(status(elidedOwned, 'scope'), 'present');
+  const elidedArticleOwned = analyzeRoleClarity(
+    "Vous êtes responsable de l'architecture.\nAvoir la responsabilité d'une équipe.",
+  );
+  assert.equal(status(elidedArticleOwned, 'scope'), 'present');
+  assert.equal(
+    status(analyzeRoleClarity('Vous êtes responsable de la qualité.\nVous êtes responsable du budget.'), 'scope'),
+    'present',
+  );
+  assert.equal(status(analyzeRoleClarity('Vous êtes responsable devant le comité.'), 'scope'), 'missing');
+
+  // 6. Elided articles (l'/l’) match in soft-verb patterns without breaking plural forms or word boundaries.
+  for (const apostrophe of ["'", '’']) {
+    const elidedSoft = analyzeRoleClarity(
+      `Assister l${apostrophe}équipe.\nAider l${apostrophe}équipe.\nSoutenir l${apostrophe}équipe.`,
+    );
+    assert.deepEqual(
+      elidedSoft.softVerbs.hits.map((h) => h.label),
+      ['assister', 'aider à', 'soutenir'],
+    );
+    assert.equal(elidedSoft.softVerbs.heavy, true);
+  }
+  const pluralSoft = analyzeRoleClarity('Assister les équipes.\nAider les équipes.\nSoutenir les équipes.');
+  assert.equal(pluralSoft.softVerbs.count, 3);
+  assert.equal(pluralSoft.softVerbs.heavy, true);
+  assert.equal(analyzeRoleClarity('Assister lentement.').softVerbs.count, 0);
 });
