@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,8 +26,9 @@ test('withHttpCache refuses symlinks on prune/read/write and rejects negative st
     const fakeKey = createHash('sha256').update('stale-key').digest('hex');
     symlinkSync(victim, join(cacheDir, fakeKey));
 
-    // Symlink in cacheDir must never be deleted by prune() even if old.
+    // Symlink in cacheDir must never be deleted by prune() and target stays intact.
     await withHttpCache({ dir: cacheDir, ttlMs: 1000, now: () => Date.now() + 365 * 86400_000 }, async () => {});
+    assert.ok(lstatSync(join(cacheDir, fakeKey)).isSymbolicLink(), 'prune must leave cache symlink intact');
     assert.equal(readFileSync(victim, 'utf8'), 'important-data');
 
     // Symlink at a real computed cache key is refused on both read and write.
