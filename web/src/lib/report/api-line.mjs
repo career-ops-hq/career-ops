@@ -1,0 +1,48 @@
+// The `[api]` ring entry the bug reporter records for a failed /api/* call
+// (logbuf.ts wraps window.fetch and calls this). Plain .mjs so node --test can
+// load it without a build, like scrub.mjs.
+//
+// Format (FORMAT.md, v2): `[api] <METHOD> <pathname> → <status>`. The method
+// is there because one route can fail for unrelated reasons per verb: a GET
+// and a POST to /api/cv-studio/N both answer 422 for different bugs (#7409).
+// Pathname only: a query string can carry a company name, and a body is never
+// read.
+
+/**
+ * The HTTP method fetch will use: `init.method` wins over a Request's own
+ * method, as in fetch itself; GET when neither names one.
+ * @param {unknown} input
+ * @param {{ method?: string } | undefined} init
+ * @returns {string}
+ */
+export function requestMethod(input, init) {
+  const fromInit = init && typeof init.method === "string" ? init.method : "";
+  const fromRequest =
+    input && typeof input === "object" && "method" in input && typeof input.method === "string" ? input.method : "";
+  const method = (fromInit || fromRequest || "GET").toUpperCase();
+  // A method is an HTTP token; anything else is not worth putting in a report.
+  return /^[A-Z][A-Z-]{0,15}$/.test(method) ? method : "?";
+}
+
+/**
+ * The ring entry for a failed API call, or null when the call is not one to
+ * record (not under /api/, succeeded, or an unparseable URL).
+ * @param {unknown} input  fetch's first argument: a string, URL or Request
+ * @param {{ method?: string } | undefined} init  fetch's second argument
+ * @param {{ ok: boolean, status: number }} res
+ * @param {string} origin  base for a relative URL (location.origin)
+ * @returns {string | null}
+ */
+export function apiFailureLine(input, init, res, origin) {
+  if (res.ok) return null;
+  let pathname;
+  try {
+    const href =
+      input && typeof input === "object" && "url" in input && typeof input.url === "string" ? input.url : String(input);
+    pathname = new URL(href, origin).pathname;
+  } catch {
+    return null;
+  }
+  if (!pathname.startsWith("/api/")) return null;
+  return `[api] ${requestMethod(input, init)} ${pathname} → ${res.status}`;
+}
