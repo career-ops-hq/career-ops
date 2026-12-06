@@ -59,6 +59,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run validate:portals` | `validate-portals.mjs` | Validate portals.yml shape before scanning |
 | `npm run tracker` | `tracker.mjs` | SQLite derived index over applications.md — sync/query/history/export |
 | `npm run find` | `find.mjs` | Resolve a report#/tracker#/company query to its full pipeline identity |
+| `npm run cv-metrics` | `cv-metrics.mjs` | Refresh the GitHub stars and download counts marked in `cv.md`, rounded down (shows the changes; `--write` applies them) |
 | `npm run attach-pdf -- 12 old-cv.pdf` | `attach-pdf.mjs` | Add a CV or cover letter made outside career-ops to its tracker row; `find` then lists the CV |
 | `npm run ics-interview -- invite.ics` | `ics-interview.mjs` | Read an interview invite's `.ics` (first VEVENT: start/end/length, time zone, link, organizer) and print a row to paste into `data/active-interviews.md` (read-only) |
 | `npm run plan-ics -- plan.json --out interview-prep/acme-analyst-plan.ics` | `plan-ics.mjs` | Write the `interview/plan` time blocks and the interview as one `.ics` to import into a calendar |
@@ -702,6 +703,37 @@ The input format is `Subject:`, `From:`, a blank line, then the message body.
 Use `--type recruiter|hiring-manager|peer|interviewer|internal-referral|other` to override the
 inferred type. `--company` and `--tracker` are validated against the same
 tracker row, so a contact cannot be attached across companies.
+
+---
+
+## cv-metrics
+
+Refreshes the public numbers a CV quotes (stars, downloads, pulls) before it is sent. A number is refreshed only when its line in `cv.md` carries a marker naming the source, right after it; the marker refers to the last number before it on that line:
+
+```markdown
+- A CSV parser on npm, 12,000+ downloads a year <!-- metric: npm-downloads-year fast-csv-lite -->
+- 300+ GitHub stars <!-- metric: github-stars janedoe/fast-csv-lite -->
+```
+
+| Source | Id | Value |
+|---|---|---|
+| `github-stars` | `owner/repo` | stars (`GITHUB_TOKEN` is sent when set, for a higher rate limit) |
+| `npm-downloads-year` | package | downloads in the last 365 days |
+| `pypi-downloads-month` | package | downloads in the last 30 days (pypistats.org) |
+| `crates-downloads` | crate | all-time downloads |
+| `docker-pulls` | `namespace/repo` | all-time pulls (`library/nginx` for an official image) |
+
+```bash
+node cv-metrics.mjs            # show what would change
+node cv-metrics.mjs --write    # update cv.md
+node cv-metrics.mjs --json
+```
+
+- The live value is rounded down to two significant figures (1,234 to 1,200) and written in the old number's style: separators, a `k`/`M` suffix, a trailing `+`. A value under one unit of the suffix is written plain, so it keeps both figures (850,000 under `2M+` becomes `850,000+`, not `0.8M+`). A refreshed number never claims more than the source shows; one that went down is lowered too. A number whose source failed keeps its old value, which may now be too high: the run exits 1 and names it, so check that number before sending the CV.
+- Only the number changes; the marker and the rest of the line stay. Markers are HTML comments: they are not CV text, so leave them out of the render payload; the fact gate never counts comment text as evidence.
+- A source that fails keeps its number and the run exits 1; every other number is still refreshed, and a failed source is asked again for the next number that names it. Markers on one number share one answer, so the report always matches what is written. No marker in `cv.md` means no network call.
+
+**Exit codes:** `0` done, `1` no `cv.md` or a source failed, `2` bad arguments.
 
 ---
 
