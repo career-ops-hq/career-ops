@@ -205,3 +205,104 @@ test('a state code is US evidence unless the policy country uses those letters',
   assert.equal(us('Remote Germany, DE').reason, 'remote_country_restricted');
   assert.equal(germany('Remote Germany, DE').eligible, true);
 });
+
+test('a spaced slash or dash separates places, so each City, ST keeps its state', () => {
+  for (const [code, country] of COLLIDING_STATE_CODES) {
+    for (const location of [
+      `River Bend, ${code} / Office City, SC`,
+      `River Bend, ${code} - Office City, SC`,
+      `River Bend, ${code} – Office City, SC`,
+      `River Bend, ${code} — Office City, SC`,
+    ]) {
+      assert.deepEqual(us(location), { eligible: true, reason: 'onsite_location_allowed' }, `${location}: ${code} is not ${country}`);
+    }
+    assert.equal(us(`Remote - River Bend, ${code} - Cedar Grove, TX`).reason, 'remote_region_allowed', `${code} is not ${country}`);
+    assert.equal(us(`Remote / River Bend, ${code} / Cedar Grove, TX`).reason, 'remote_region_allowed', `${code} is not ${country}`);
+  }
+});
+
+test('separating places on a spaced slash or dash still sees real countries', () => {
+  assert.equal(us('Remote - Toronto, Canada').reason, 'remote_country_restricted');
+  assert.equal(us('Remote / Berlin, Germany').reason, 'remote_country_restricted');
+  assert.equal(us('Remote - DE').reason, 'remote_country_restricted');
+  assert.equal(us('Toronto, ON, CA / Berlin, BE, DE').reason, 'onsite_country_restricted');
+  assert.deepEqual(us('Toronto, ON, CA / Office City, SC'), { eligible: true, reason: 'onsite_location_allowed' });
+
+  const canada = buildWorkplacePolicy({
+    onsite_locations: ['Toronto'],
+    onsite_countries: ['Canada'],
+    remote_countries: ['Canada'],
+  });
+  assert.equal(canada('Toronto, ON, CA / Office City, SC').eligible, true);
+  assert.equal(canada('Office City, CA / River Bend, SC').reason, 'onsite_outside_allowed_locations');
+
+  const germany = buildWorkplacePolicy({
+    onsite_locations: ['Berlin', 'Bremen'],
+    onsite_countries: ['Germany'],
+    remote_countries: ['Germany'],
+    remote_regions: ['Europe'],
+  });
+  assert.equal(germany('Berlin, TX / Munich, Germany').reason, 'onsite_country_restricted');
+  assert.equal(germany('Berlin, TX - Munich, Germany').reason, 'onsite_country_restricted');
+  assert.deepEqual(germany('Berlin, Germany / Austin, TX'), { eligible: true, reason: 'onsite_location_allowed' });
+
+  const spain = buildWorkplacePolicy({
+    onsite_locations: ['Barcelona'],
+    remote_countries: ['Spain'],
+    remote_regions: ['Europe'],
+  });
+  assert.equal(spain('Remote Europe - DE / Wilmington, DE').reason, 'remote_country_restricted');
+});
+
+test('an unspaced slash or dash stays inside one place', () => {
+  const hyphenated = buildWorkplacePolicy({
+    onsite_locations: ['Winston-Salem', 'Dallas/Fort Worth'],
+    onsite_countries: ['United States'],
+    remote_countries: ['United States'],
+  });
+  assert.deepEqual(hyphenated('Winston-Salem, NC'), { eligible: true, reason: 'onsite_location_allowed' });
+  assert.deepEqual(hyphenated('Dallas/Fort Worth, TX'), { eligible: true, reason: 'onsite_location_allowed' });
+  assert.deepEqual(hyphenated('Winston-Salem, NC / Dallas/Fort Worth, TX'), { eligible: true, reason: 'onsite_location_allowed' });
+});
+
+test('a country after a spaced slash or dash stays with its own place', () => {
+  const berlinUs = buildWorkplacePolicy({
+    onsite_locations: ['Berlin', 'Toronto', 'Office City'],
+    onsite_countries: ['United States'],
+    remote_countries: ['United States'],
+  });
+  for (const location of ['Berlin - Germany', 'Berlin / Germany', 'Berlin – Germany', 'Berlin — Germany', 'Berlin - DE', 'Toronto - Canada']) {
+    assert.equal(berlinUs(location).reason, 'onsite_country_restricted', location);
+  }
+  assert.equal(berlinUs('Berlin, Germany').reason, 'onsite_country_restricted');
+  assert.deepEqual(berlinUs('Berlin, TX'), { eligible: true, reason: 'onsite_location_allowed' });
+  assert.deepEqual(berlinUs('Office City - United States'), { eligible: true, reason: 'onsite_location_allowed' });
+  assert.deepEqual(berlinUs('Office City, SC - USA'), { eligible: true, reason: 'onsite_location_allowed' });
+  assert.deepEqual(berlinUs('Berlin - Germany / Office City, SC'), { eligible: true, reason: 'onsite_location_allowed' });
+
+  const germany = buildWorkplacePolicy({
+    onsite_locations: ['Berlin'],
+    onsite_countries: ['Germany'],
+    remote_countries: ['Germany'],
+  });
+  assert.deepEqual(germany('Berlin - Germany'), { eligible: true, reason: 'onsite_location_allowed' });
+  assert.deepEqual(germany('Berlin / DE'), { eligible: true, reason: 'onsite_location_allowed' });
+});
+
+test('a workplace suffix after a country keeps it with its place', () => {
+  const berlinUs = buildWorkplacePolicy({
+    onsite_locations: ['Berlin'],
+    onsite_countries: ['United States'],
+    remote_countries: ['United States'],
+  });
+  for (const location of ['Berlin - Germany (Hybrid)', 'Berlin / Germany (Onsite)', 'Berlin - DE (Hybrid)']) {
+    assert.equal(berlinUs(location).reason, 'onsite_country_restricted', location);
+  }
+
+  const germany = buildWorkplacePolicy({
+    onsite_locations: ['Berlin'],
+    onsite_countries: ['Germany'],
+    remote_countries: ['Germany'],
+  });
+  assert.deepEqual(germany('Berlin - Germany (Hybrid)'), { eligible: true, reason: 'onsite_location_allowed' });
+});

@@ -13,7 +13,7 @@ const TRANSIENT = 'transient';
 try {
   const workdayModule = await import(pathToFileURL(join(ROOT, 'providers/workday.mjs')).href);
   const workday = workdayModule.default;
-  const { parseWorkdayResponse, workdayDedupKey } = workdayModule;
+  const { parseWorkdayResponse, workdayDedupKey, normalizeWorkdaySearchTerms, resolveWorkdaySearchTerms } = workdayModule;
 
   // dedupKey (#3439) — one requisition served under several sites of the same
   // tenant must collapse to one key; different tenants/instances must not.
@@ -820,8 +820,8 @@ try {
   }
 
   // fetch() retry — a hostile or misconfigured Retry-After (e.g. 86400s = a
-  // full day) must not be honored verbatim: it's clamped to
-  // RETRY_MAX_DELAY_MS * 4 (32s) so a single bad header can't stall a
+  // full day) must not be honored verbatim: a 429 is clamped to the rate-limit
+  // ladder's maxDelayMs * 2 (60s) so a single bad header can't stall a
   // tenant's fetch indefinitely, defeating the point of a bounded backoff.
   let hostileRetrySleepCalls = [];
   let hostileRetryAttempts = 0;
@@ -831,10 +831,52 @@ try {
     if (hostileRetryAttempts === 1) { const err = new Error('HTTP 429'); err.status = 429; err.retryAfter = '86400'; throw err; }
     return { total: 0, jobPostings: [] };
   }, { sleep: async (ms) => { hostileRetrySleepCalls.push(ms); } }));
-  if (hostileRetrySleepCalls[0] === 32_000) {
-    pass('workday.fetch() clamps an oversized Retry-After to RETRY_MAX_DELAY_MS * 4');
+  if (hostileRetrySleepCalls[0] === 60_000) {
+    pass('workday.fetch() clamps an oversized 429 Retry-After to 60 s');
   } else {
-    fail(`workday retry-after clamp: expected 32000ms, got ${JSON.stringify(hostileRetrySleepCalls)}`);
+    fail(`workday retry-after clamp: expected 60000ms, got ${JSON.stringify(hostileRetrySleepCalls)}`);
+  }
+
+  // A burst of 429s without Retry-After walks the slower rate-limit ladder
+  // (6 retries, 2 s doubling, 30 s cap) instead of giving up after 4 quick tries.
+  {
+    const sleeps = [];
+    let attempts = 0;
+    const entry = { name: 'BurstCo', careers_url: 'https://burstco.wd1.myworkdayjobs.com/careers' };
+    const jobs = await workday.fetch(entry, mkWorkdayCtx(async () => {
+      attempts++;
+      if (attempts <= 6) { const err = new Error('HTTP 429'); err.status = 429; throw err; }
+      return { total: 1, jobPostings: [{ title: 'After Burst', externalPath: '/job/board/after-burst' }] };
+    }, { sleep: async (ms) => { sleeps.push(ms); } }));
+    const backoffs = sleeps.filter((ms) => ms >= 1000);
+    const doubling = backoffs.length === 6 && backoffs.every((ms, i) => ms >= Math.min(2000 * 2 ** i, 29_750) && ms <= Math.min(2000 * 2 ** i, 29_750) + 250);
+    if (attempts === 7 && jobs.length === 1 && doubling) {
+      pass('workday.fetch() rides out six 429s with exponential backoff (2 s doubling to a 30 s cap)');
+    } else {
+      fail(`workday 429 ladder: attempts=${attempts}, jobs=${jobs.length}, sleeps=${JSON.stringify(sleeps)}`);
+    }
+  }
+
+  // Two boards on the same tenant never have requests in flight together, and
+  // a request backing off after a 429 keeps the tenant's other requests waiting.
+  {
+    let inFlight = 0;
+    let peak = 0;
+    const order = [];
+    const ctx = mkWorkdayCtx(async (_url, opts) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      const body = JSON.parse(opts.body);
+      order.push(body.searchText || 'all');
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return { total: 1, jobPostings: [{ title: `Job ${order.length}`, externalPath: `/job/board/j${order.length}` }] };
+    });
+    const a = { name: 'SameTenant A', careers_url: 'https://sametenant.wd1.myworkdayjobs.com/careers' };
+    const b = { name: 'SameTenant B', careers_url: 'https://sametenant.wd1.myworkdayjobs.com/careers' };
+    await Promise.all([workday.fetch(a, ctx), workday.fetch(b, ctx)]);
+    if (peak === 1) pass('workday.fetch() keeps one request in flight per tenant across concurrent boards');
+    else fail(`per-tenant concurrency: peak ${peak} concurrent requests to one tenant`);
   }
 
   // fetch() retry — a non-retryable 4xx (e.g. malformed request) breaks
@@ -880,6 +922,19 @@ try {
   }
   if (deadFetchTextOpts?.redirect === 'manual') pass('workday.fetch() passes redirect:"manual" on the careers-page confirmation fetch (inspects Location, never follows it — SSRF guard)');
   else fail(`workday dead-tenant confirmation fetch: expected redirect:"manual", got ${JSON.stringify(deadFetchTextOpts)}`);
+
+  // The keyword path keeps the same dead-board relabel: the first keyword's
+  // failure must still confirm the careers page, not surface a raw 422.
+  try {
+    await workday.fetch({ ...entry, keywords: ['Engineer', 'Data'] }, mkWorkdayCtx(
+      async () => { const err = new Error('HTTP 422'); err.status = 422; throw err; },
+      { fetchText: async () => '<script>window.location.href = "https://community.workday.com/maintenance-page";</script>' },
+    ));
+    fail('workday.fetch() should have thrown for a confirmed-dead tenant on the keyword path');
+  } catch (err) {
+    if (err.status === 404) pass('workday.fetch() relabels a dead tenant as a synthetic 404 on the keyword path too');
+    else fail(`workday keyword dead-tenant relabel: expected status 404, got ${JSON.stringify(err.status)}`);
+  }
 
   // fetch() dead-board detection — a page-0 401/403 followed by a careers
   // page redirecting to Workday's own outage page is also relabeled as a
@@ -1161,6 +1216,162 @@ try {
     pass('workday.fetch() stays silent (no truncation warning) under the liveness probe cap');
   } else {
     fail(`workday probe should emit no warning, got: ${JSON.stringify(probeWarnings)}`);
+  }
+
+  // Per-tenant retry budget: a tenant that keeps answering 429 is skipped for
+  // the run once its backoff budget is spent, with one warning, and later
+  // calls for it make no requests.
+  {
+    workdayModule.resetWorkdayRetryBudgets();
+    const budgetEntry = { name: 'BudgetCo', careers_url: 'https://budgetco.wd5.myworkdayjobs.com/careers' };
+    let budgetCalls = 0;
+    const slept = [];
+    const always429 = async () => { budgetCalls++; const err = new Error('HTTP 429'); err.status = 429; err.retryAfter = '60'; throw err; };
+    const ctxBudget = mkWorkdayCtx(always429, { sleep: async (ms) => { slept.push(ms); } });
+    const { errors } = await captureConsoleErrors(async () => {
+      for (let i = 0; i < 3; i++) {
+        try { await workday.fetch(budgetEntry, ctxBudget); } catch { /* terminal failure is fine */ }
+      }
+    });
+    const spent = slept.reduce((a, b) => a + b, 0);
+    const callsAfterFirst = budgetCalls;
+    if (spent <= workdayModule.WORKDAY_TENANT_RETRY_BUDGET_MS && spent > 0) pass('workday retry backoff stays within the per-tenant budget');
+    else fail(`workday retry budget: slept ${spent} ms, budget ${workdayModule.WORKDAY_TENANT_RETRY_BUDGET_MS}`);
+    if (errors.filter(w => /budgetco\.wd5\.myworkdayjobs\.com skipped for the rest of this run/.test(w)).length === 1) {
+      pass('workday logs one skip warning when a tenant exhausts its retry budget');
+    } else {
+      fail(`workday skip warning: ${JSON.stringify(errors)}`);
+    }
+    try { await workday.fetch(budgetEntry, ctxBudget); } catch { /* skipped tenant */ }
+    if (budgetCalls === callsAfterFirst) pass('workday makes no further requests to a tenant skipped for the run');
+    else fail(`workday skipped tenant still fetched: ${budgetCalls - callsAfterFirst} extra calls`);
+    workdayModule.resetWorkdayRetryBudgets();
+  }
+
+  // Explicit keyword search (#8477): each keyword is one CXS searchText query,
+  // the union is deduped on the posting URL, and the result declares the
+  // query scope so scan.mjs can report it as keyword-scoped.
+  {
+    const normalized = normalizeWorkdaySearchTerms([' Engineer ', 'engineer', '', 42, 'Data']);
+    if (JSON.stringify(normalized) === JSON.stringify(['Engineer', 'Data'])) {
+      pass('normalizeWorkdaySearchTerms() trims, drops non-strings/empty, and dedupes case-insensitively');
+    } else {
+      fail(`normalizeWorkdaySearchTerms() = ${JSON.stringify(normalized)}`);
+    }
+    if (JSON.stringify(resolveWorkdaySearchTerms({ keywords: ['Engineer', 'ENGINEER', 'Data'] })) === JSON.stringify(['Engineer', 'Data'])) {
+      pass('resolveWorkdaySearchTerms() reads and normalizes entry.keywords');
+    } else {
+      fail('resolveWorkdaySearchTerms() did not normalize entry.keywords');
+    }
+
+    const bodies = [];
+    const keywordJobs = await workday.fetch({ ...entry, keywords: ['Engineer', 'Data'] }, mkWorkdayCtx(async (_url, opts) => {
+      bodies.push(JSON.parse(opts.body));
+      return {
+        total: 2,
+        jobPostings: [
+          { title: 'Platform Engineer', externalPath: '/job/USA/Platform-Engineer_R1' },
+          { title: 'Data Engineer', externalPath: '/job/USA/Data-Engineer_R2' },
+        ],
+      };
+    }));
+    const sent = bodies.map((body) => body.searchText);
+    if (JSON.stringify(sent) === JSON.stringify(['Engineer', 'Data']) && keywordJobs.length === 2) {
+      pass('workday.fetch() sends one searchText query per keyword and dedupes overlapping results');
+    } else {
+      fail(`keyword search: searchText=${JSON.stringify(sent)}, jobs=${keywordJobs.length}`);
+    }
+    if (JSON.stringify(keywordJobs.queryScope) === JSON.stringify({ config: 'keywords', queries: ['Engineer', 'Data'] })) {
+      pass('workday.fetch() marks keyword results with queryScope keywords');
+    } else {
+      fail(`keyword queryScope: ${JSON.stringify(keywordJobs.queryScope)}`);
+    }
+
+    const noKeywordBodies = [];
+    await workday.fetch({ ...entry, keywords: [] }, mkWorkdayCtx(async (_url, opts) => {
+      noKeywordBodies.push(JSON.parse(opts.body));
+      return { total: 1, jobPostings: [{ title: 'Engineer', externalPath: '/job/USA/Engineer_R3' }] };
+    }));
+    if (noKeywordBodies.length === 1 && noKeywordBodies[0].searchText === '') {
+      pass('workday.fetch() keeps the blind whole-board walk when keywords is empty');
+    } else {
+      fail(`empty keywords body: ${JSON.stringify(noKeywordBodies.map((b) => b.searchText))}`);
+    }
+
+    let probeBodies = 0;
+    const probeKeywordJobs = await workday.fetch({ ...entry, keywords: ['Engineer', 'Data'] }, mkWorkdayCtx(async (_url, opts) => {
+      probeBodies++;
+      if (JSON.parse(opts.body).offset > 0) throw new Error('probe budget: no second page');
+      return { total: 100, jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `Engineer ${i}`, externalPath: `/job/USA/Engineer_${i}` })) };
+    }, { maxPages: 1 }));
+    if (probeBodies === 1 && probeKeywordJobs.length === 20 && probeKeywordJobs.queryScope === undefined) {
+      pass('workday.fetch() does not fan out keywords under ctx.maxPages=1');
+    } else {
+      fail(`keyword probe: requests=${probeBodies}, jobs=${probeKeywordJobs?.length}, scope=${JSON.stringify(probeKeywordJobs?.queryScope)}`);
+    }
+
+    let keywordCalls = 0;
+    const { result: partialKeywordJobs, errors: keywordWarnings } = await captureConsoleErrors(() =>
+      workday.fetch({ ...entry, keywords: ['Engineer', 'Data'] }, mkWorkdayCtx(async () => {
+        keywordCalls++;
+        if (keywordCalls === 2) {
+          const err = new Error('keyword query failed');
+          err.status = 400; // non-retryable, so fetchJsonWithRetry does not turn it into a success
+          throw err;
+        }
+        return { total: 1, jobPostings: [{ title: 'Platform Engineer', externalPath: '/job/USA/Platform-Engineer_R4' }] };
+      })));
+    if (partialKeywordJobs.length === 1 && partialKeywordJobs.truncated?.reason === 'fetch-error'
+      && JSON.stringify(partialKeywordJobs.queryScope) === JSON.stringify({ config: 'keywords', queries: ['Engineer'] })
+      && keywordWarnings.some((w) => /keyword "Data" failed/.test(String(w)))) {
+      pass('workday.fetch() keeps earlier keyword results and marks a later keyword failure partial');
+    } else {
+      fail(`partial keyword fetch: jobs=${partialKeywordJobs.length}, truncated=${JSON.stringify(partialKeywordJobs.truncated)}, scope=${JSON.stringify(partialKeywordJobs.queryScope)}`);
+    }
+
+    const singleTermBodies = [];
+    const singleTermJobs = await workday.fetch({ ...entry, keywords: ['Engineer'] }, mkWorkdayCtx(async (_url, opts) => {
+      singleTermBodies.push(JSON.parse(opts.body));
+      return { total: 1, jobPostings: [{ title: 'Engineer', externalPath: '/job/USA/Engineer_R4' }] };
+    }));
+    if (JSON.stringify(singleTermBodies.map((body) => body.searchText)) === JSON.stringify(['Engineer'])
+      && JSON.stringify(singleTermJobs.queryScope) === JSON.stringify({ config: 'keywords', queries: ['Engineer'] })) {
+      pass('workday.fetch() sends a single keyword through the existing split path and still marks queryScope');
+    } else {
+      fail(`single keyword: searchText=${JSON.stringify(singleTermBodies.map((body) => body.searchText))}, scope=${JSON.stringify(singleTermJobs.queryScope)}`);
+    }
+
+    let capBodies = 0;
+    const { result: capJobs, errors: capWarnings } = await captureConsoleErrors(() =>
+      workday.fetch({ ...entry, keywords: ['Engineer', 'Data'], max_pages: 1 }, mkWorkdayCtx(async (_url, opts) => {
+        capBodies++;
+        const searchText = JSON.parse(opts.body).searchText;
+        return {
+          total: 40,
+          jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `${searchText} ${i}`, externalPath: `/job/USA/${searchText}-${i}` })),
+        };
+      })));
+    if (capBodies === 2 && capJobs.truncated?.reason === 'page-cap' && capJobs.length === 40
+      && capJobs.queryScope?.queries.length === 2
+      && capWarnings.some((w) => /keyword "Engineer" truncated at max_pages=1/.test(String(w)))) {
+      pass('workday.fetch() marks a multi-keyword page cap partial and keeps every keyword result');
+    } else {
+      fail(`multi-keyword cap: calls=${capBodies}, jobs=${capJobs.length}, truncated=${JSON.stringify(capJobs.truncated)}, warnings=${JSON.stringify(capWarnings)}`);
+    }
+
+    const sixTerms = ['a', 'b', 'c', 'd', 'e', 'f'];
+    let budgetCalls = 0;
+    const budgetJobs = await workday.fetch({ ...entry, keywords: sixTerms, max_pages: 1 }, mkWorkdayCtx(async () => {
+      budgetCalls++;
+      return { total: 1, jobPostings: [{ title: 'Engineer', externalPath: '/job/USA/Engineer_R5' }] };
+    }));
+    if (budgetCalls === 5 && budgetJobs.truncated?.reason === 'page-budget'
+      && budgetJobs.queryScope?.queries.length === 5
+      && budgetJobs.workdayTruncated === 'structural') {
+      pass('workday.fetch() shares pageBudget across keywords and marks the unqueried tail');
+    } else {
+      fail(`keyword page budget: calls=${budgetCalls}, truncated=${JSON.stringify(budgetJobs.truncated)}, scope=${JSON.stringify(budgetJobs.queryScope)}, workdayTruncated=${budgetJobs.workdayTruncated}`);
+    }
   }
 
 } catch (e) {

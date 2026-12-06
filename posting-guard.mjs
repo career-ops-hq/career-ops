@@ -33,7 +33,9 @@
  * The ⚠ verdict fires only on signals that indicate targeting (instruction-
  * shaped lines, tampering characters, mixed-script words); hidden blocks and
  * hidden URLs are reported as context (navigation chrome is hidden on nearly
- * every real page). It advises; it never blocks.
+ * every real page); the one exception is text hidden by a tiny font-size (0 to
+ * 1px), which is still scored for instruction-shaped lines. It advises; it
+ * never blocks.
  *
  * Usage:
  *   node posting-guard.mjs --in FILE [--html|--text] [--json] [--out FILE]
@@ -58,12 +60,19 @@ import { getCareerOpsRoot, resolveUserPath } from './path-resolver.mjs';
 const TAG_CHARS = [...Array(0xE0080 - 0xE0000).keys()]
   .map((i) => String.fromCodePoint(0xe0000 + i))
   .join('');
-const ZERO_WIDTH = '\u200B\u200C\u200D\u2060\u2061\u2062\u2063\u2064';
-const BIDI = '\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069';
+// Besides the zero-width spaces and joiners: the Mongolian vowel separator, the
+// combining grapheme joiner, the Hangul and Khmer fillers and the braille blank,
+// all of which draw nothing and carry text a reader cannot see.
+const ZERO_WIDTH = '\u200B\u200C\u200D\u2060\u2061\u2062\u2063\u2064\u180E\u034F\u115F\u1160\u3164\uFFA0\u17B4\u17B5\u2800';
+const BIDI = '\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069\u061C\u2065';
 const BIDI_TAMPER = '\u202D\u202E\u2066\u2067\u2068\u2069'; // overrides + isolates
 const FORMAT = '\u00AD\u2028\u2029'; // soft hyphen, line/paragraph separators
+// Deprecated format controls and the interlinear annotation marks: invisible,
+// and removed rather than replaced by a space.
+const FORMAT_DROPPED = '\u206A\u206B\u206C\u206D\u206E\u206F\uFFF9\uFFFA\uFFFB';
+const isHiddenAstral = (code) => (code >= 0x1D173 && code <= 0x1D17A) || (code >= 0xE0100 && code <= 0xE01EF);
 const BOM = '\uFEFF';
-const INVISIBLE = ZERO_WIDTH + BIDI + FORMAT + BOM + TAG_CHARS;
+const INVISIBLE = ZERO_WIDTH + BIDI + FORMAT + FORMAT_DROPPED + BOM + TAG_CHARS;
 
 // The one legitimate use of tag characters: black flag + gb(eng|sct|wls) + cancel.
 // Matching "black flag + any tag characters" would park — and restore — an arbitrary
@@ -103,6 +112,7 @@ function decodeEntities(s) {
 }
 
 const ZERO_NUMBER_RE = /^(?:0(?:\.0+)?|\.0+)$/;
+const SIGNED_ZERO_RE = /^[+-](?:0(?:\.0+)?|\.0+)\s*(?:px|pt|em|rem|%)?$/;
 const ZERO_LENGTH_RE = /^(?:0(?:\.0+)?|\.0+)\s*(?:px|pt|em|rem|%)?$/;
 const CLIP_HIDDEN_RE = /^(?:inset\(\s*100|circle\(\s*0|rect\(\s*0)/;
 const OFF_CANVAS_RE = /^-\d{3,}px$/;
@@ -110,7 +120,9 @@ const OVERFLOW_HIDDEN_RE = /^hidden(?:\s+hidden)?$/;
 const CSS_WS_TRIM = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
 const CSS_IMPORTANT_RE = /[\t\n\f\r ]*![\t\n\f\r ]*important$/;
 const CSS_KEYWORDS = 'inherit|initial|unset|revert';
-const CSS_NUM = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)';
+// Absolute, font-relative, viewport and container length units (CSS Values 4).
+const CSS_LENGTH_UNITS = 'px|cm|mm|q|in|pt|pc|em|rem|ex|rex|ch|rch|cap|rcap|ic|ric|lh|rlh|vw|vh|vi|vb|vmin|vmax|svw|svh|svi|svb|lvw|lvh|lvi|lvb|dvw|dvh|dvi|dvb|cqw|cqh|cqi|cqb|cqmin|cqmax';
+const CSS_NUM = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?';
 const OVERFLOW_KEYWORDS = new Set(['visible', 'hidden', 'clip', 'scroll', 'auto']);
 const DISPLAY_KEYWORDS = new Set([
   'none', 'block', 'inline', 'inline-block', 'inline-table', 'inline-flex',
@@ -145,7 +157,10 @@ const CSS_VALUE_VALIDATORS = {
       || (parts.length === 1 && ['inherit', 'initial', 'unset', 'revert'].includes(p)));
   },
   opacity: new RegExp(`^(?:${CSS_NUM}%?|${CSS_KEYWORDS})$`),
-  'font-size': new RegExp(`^(?:${CSS_NUM}(?:px|pt|em|rem|%|vw|vh|ch|ex)?|(?:xx-|x-)?small|medium|(?:xx-|x-)?large|larger|smaller|${CSS_KEYWORDS})$`),
+  // No sign: a negative font-size is invalid, so a later `font-size: -1px` must
+  // not replace an earlier valid `font-size: 1px` in the declaration map.
+  // A signed zero (-0px) is still a valid zero length, so it is kept and hides.
+  'font-size': new RegExp(`^(?:[+-](?:0(?:\\.0+)?|\\.0+)(?:px|pt|em|rem|%)?|\\+?(?:\\d+\\.?\\d*|\\.\\d+)(?:px|pt|em|rem|%|vw|vh|ch|ex)?|(?:xx-|x-)?small|medium|(?:xx-|x-)?large|larger|smaller|${CSS_KEYWORDS})$`),
   color: new RegExp(`^(?:transparent|[a-z]+|#[0-9a-f]{3,8}|rgba?\\([^)]*\\)|hsla?\\([^)]*\\)|${CSS_KEYWORDS})$`),
   clip: new RegExp(`^(?:auto|rect\\([^)]*\\)|inset\\([^)]*\\)|${CSS_KEYWORDS})$`),
   'clip-path': new RegExp(`^(?:none|inset\\([^)]*\\)|circle\\([^)]*\\)|polygon\\([^)]*\\)|url\\([^)]*\\)|${CSS_KEYWORDS})$`),
@@ -154,6 +169,266 @@ const CSS_VALUE_VALIDATORS = {
   height: new RegExp(`^(?:auto|${CSS_NUM}(?:px|pt|em|rem|%|vw|vh)?|${CSS_KEYWORDS})$`),
   width: new RegExp(`^(?:auto|${CSS_NUM}(?:px|pt|em|rem|%|vw|vh)?|${CSS_KEYWORDS})$`),
   'line-height': new RegExp(`^(?:normal|${CSS_NUM}(?:px|pt|em|rem|%)?|${CSS_KEYWORDS})$`),
+  // A transform list is well-formed functions only: one malformed piece (an
+  // unclosed call, empty arguments, a wrong scale arity) makes the browser
+  // drop the whole declaration and keep an earlier valid one, so an invalid
+  // later transform must not replace an earlier hiding one here either.
+  transform: (v) => {
+    if (new RegExp(`^(?:none|${CSS_KEYWORDS})$`).test(v)) return true;
+    let rest = v.trim();
+    let fns = 0;
+    while (rest) {
+      const head = /^([a-z][a-z0-9-]*)\(/i.exec(rest);
+      if (!head) return false;
+      let depth = 1;
+      let i = head[0].length;
+      let args = '';
+      while (i < rest.length && depth > 0) {
+        const ch = rest[i];
+        if (ch === '(') depth++;
+        else if (ch === ')') depth--;
+        if (depth > 0) args += ch;
+        i++;
+      }
+      if (depth !== 0 || !args.trim()) return false;
+      // A plain object inherits Object.prototype members: "constructor" would
+      // read as a truthy non-array spec and throw on destructuring, so check
+      // own properties only. An unknown function is malformed CSS: the
+      // declaration drops instead of hiding.
+      if (!Object.hasOwn(TRANSFORM_FN_ARGS, head[1].toLowerCase())) return false;
+      const [min, max, kinds] = TRANSFORM_FN_ARGS[head[1].toLowerCase()];
+      // Split at top-level commas only: scale(min(1,1),1) has two
+      // arguments, not three — commas inside min()/max()/calc() nest.
+      const parts = [];
+      let argDepth = 0;
+      let current = '';
+      for (const ch of args) {
+        if (ch === '(') argDepth++;
+        else if (ch === ')') argDepth--;
+        if (ch === ',' && argDepth === 0) { parts.push(current.trim()); current = ''; } else current += ch;
+      }
+      parts.push(current.trim());
+      // An arg with its own call (var, calc) cannot be evaluated here; the
+      // balanced-paren scan above already proved it well-formed. Percentages
+      // are valid scale arguments: scale(0%) hides exactly like scale(0).
+      // Nested math is validated by one recursive descent: each subtree is
+      // checked exactly once (no fallback re-parse of a failing branch), a
+      // parenthesized group is a valid operand (calc((1))), and a depth cap
+      // returns a controlled "invalid" instead of exhausting the call stack.
+      // An empty call is malformed, so scale(min(),0) cannot hide.
+      const MAX_MATH_DEPTH = 32;
+      // A calculation leaf accepts only known units: an unknown suffix
+      // (1foo) is invalid CSS, so scale(calc(1foo)) must not replace
+      // scale(0). Unit categories feed the per-argument type check below.
+      const UNIT_CATS = {};
+      for (const u of (CSS_LENGTH_UNITS + '|svmin|svmax|lvmin|lvmax|dvmin|dvmax').split('|')) UNIT_CATS[u] = 'length';
+      for (const u of ['deg', 'grad', 'rad', 'turn']) UNIT_CATS[u] = 'angle';
+      for (const u of ['ms', 's']) UNIT_CATS[u] = 'time';
+      for (const u of ['hz', 'khz']) UNIT_CATS[u] = 'frequency';
+      for (const u of ['dpi', 'dpcm', 'dppx', 'x']) UNIT_CATS[u] = 'resolution';
+      const CALC_TERM_RE = new RegExp(`^(${CSS_NUM})(%|[a-z]+)?$`);
+      const leafTerm = (o, cats) => {
+        const m = CALC_TERM_RE.exec(o);
+        if (!m) return false;
+        if (!m[2]) { cats.add('number'); return true; }
+        if (m[2] === '%') { cats.add('percent'); return true; }
+        const cat = UNIT_CATS[m[2].toLowerCase()];
+        if (!cat) return false;
+        cats.add(cat);
+        return true;
+      };
+      // Result types come from css-values-4: the trigonometric functions
+      // take an angle or a number and return a number, the inverse
+      // functions return an angle, and pow/sqrt/log/exp/sign take numbers
+      // and return one. min/max/clamp/round/mod/rem/abs/hypot keep the
+      // type of their arguments.
+      const FN_RESULT_NUMBER = new Set(['sin', 'cos', 'tan', 'pow', 'sqrt', 'log', 'exp', 'sign']);
+      const FN_RESULT_ANGLE = new Set(['asin', 'acos', 'atan', 'atan2']);
+      const FN_ARG_KIND = { sin: 'na', cos: 'na', tan: 'na', atan2: 'na', asin: 'n', acos: 'n', atan: 'n', pow: 'n', sqrt: 'n', log: 'n', exp: 'n' };
+      const mathExprOk = (t, depth = 0, inMath = false, cats = new Set()) => {
+        t = t.trim();
+        if (!t || depth > MAX_MATH_DEPTH) return false;
+        // Outside a math function the operand must be a plain term or a math
+        // call: scale((1),1) is invalid, while scale(calc((1)),1) is fine.
+        if (!inMath) {
+          const top = /^([a-z][a-z0-9-]*)\(([\s\S]*)\)$/.exec(t);
+          if (!top || !CSS_MATH_FNS.has(top[1].toLowerCase())) return false;
+        }
+        // A group whose outer parens wrap the whole expression is one operand.
+        if (t[0] === '(') {
+          let d = 0;
+          let wraps = true;
+          for (let k = 0; k < t.length; k++) {
+            if (t[k] === '(') d++;
+            else if (t[k] === ')') d--;
+            if (d === 0 && k < t.length - 1) { wraps = false; break; }
+          }
+          if (d === 0 && wraps) return mathExprOk(t.slice(1, -1), depth + 1, true, cats);
+        }
+        const fn = /^([a-z][a-z0-9-]*)\(([\s\S]*)\)$/.exec(t);
+        if (fn) {
+          const name = fn[1].toLowerCase();
+          if (!CSS_MATH_FNS.has(name)) return false;
+          const parts = [];
+          let d = 0;
+          let cur = '';
+          for (const ch of fn[2]) {
+            if (ch === '(') d++;
+            else if (ch === ')') d--;
+            if (ch === ',' && d === 0) { parts.push(cur); cur = ''; } else cur += ch;
+          }
+          parts.push(cur);
+          const partSets = [];
+          for (const part of parts) {
+            const sub = new Set();
+            if (!mathExprOk(part, depth + 1, true, sub)) return false;
+            partSets.push(sub);
+          }
+          const nonNum = (set) => [...set].filter((c) => c !== 'number');
+          const argKind = FN_ARG_KIND[name];
+          if (argKind === 'n' && partSets.some((set) => nonNum(set).length > 0)) return false;
+          if (argKind === 'na' && partSets.some((set) => nonNum(set).some((c) => c !== 'angle'))) return false;
+          // min/max/clamp compare their arguments. A percentage compares
+          // against any dimension (min(50%, 1px) is valid), but a bare
+          // number does not (min(1px, 2) is invalid), and two different
+          // dimensions never compare (min(1px, 1deg) is invalid).
+          if (['min', 'max', 'clamp'].includes(name)) {
+            const kinds = partSets.map((set) => {
+              const nn = nonNum(set).filter((c) => c !== 'percent');
+              if (nn.length > 1) return 'mixed';
+              if (nn.length === 1) return nn[0];
+              return set.has('percent') ? 'percent' : 'number';
+            });
+            if (kinds.includes('mixed')) return false;
+            if (new Set(kinds.filter((k) => k !== 'percent')).size > 1) return false;
+          }
+          if (FN_RESULT_NUMBER.has(name)) { cats.add('number'); return true; }
+          if (FN_RESULT_ANGLE.has(name)) { cats.add('angle'); return true; }
+          partSets.forEach((set) => set.forEach((c) => cats.add(c)));
+          return true;
+        }
+        // A calculation leaf: terms joined by calc operators. css-values-4
+        // requires whitespace around binary + and - (calc(1+2) is invalid);
+        // a sign follows another operator or the start (1*-2), and a sign
+        // right after an exponent marker belongs to the number (1e-2).
+        const seq = [];
+        let d = 0;
+        let cur = '';
+        let pendingOp = null;
+        let lastWasOp = true;
+        for (let k = 0; k < t.length; k++) {
+          const ch = t[k];
+          if (ch === '(') d++;
+          else if (ch === ')') d--;
+          const exponentSign = (ch === '+' || ch === '-') && /[eE]/.test(t[k - 1] ?? '') && /\d/.test(t[k - 2] ?? '');
+          if (d === 0 && !exponentSign && (ch === '+' || ch === '-' || ch === '*' || ch === '/')) {
+            if ((ch === '+' || ch === '-') && lastWasOp) {
+              cur += ch;
+            } else {
+              if ((ch === '+' || ch === '-') && (!/\s/.test(t[k - 1] ?? '') || !/\s/.test(t[k + 1] ?? ''))) return false;
+              seq.push({ frag: cur.trim(), op: pendingOp });
+              pendingOp = ch;
+              cur = '';
+            }
+            lastWasOp = true;
+          } else {
+            cur += ch;
+            if (!/\s/.test(ch)) lastWasOp = false;
+          }
+        }
+        seq.push({ frag: cur.trim(), op: pendingOp });
+        const terms = seq.filter((x) => x.frag !== '');
+        if (terms.length === 0) return false;
+        // Units are checked per product term, not across the whole sum:
+        // calc(2px * 3 + 1px) is valid. Inside one term a product carries
+        // at most one unit (calc(2px * 3px) is invalid), and a quotient
+        // keeps the left unit unless both sides share it, in which case it
+        // cancels to a number (calc(2px / 1px) is valid).
+        let i = 0;
+        const termTypes = [];
+        while (i < terms.length) {
+          let j = i + 1;
+          while (j < terms.length && terms[j].op !== '+' && terms[j].op !== '-') j++;
+          let catSet = null;
+          for (let m = i; m < j; m++) {
+            const sub = new Set();
+            const f = terms[m].frag;
+            const ok = f.includes('(') ? mathExprOk(f, depth + 1, true, sub) : leafTerm(f, sub);
+            if (!ok) return false;
+            const nn = [...sub].filter((c) => c !== 'number');
+            if (catSet === null) { catSet = nn; continue; }
+            if (terms[m].op === '*') {
+              if (catSet.length > 0 && nn.length > 0) return false;
+              catSet = [...new Set([...catSet, ...nn])];
+            } else if (terms[m].op === '/') {
+              if (nn.length > 0) {
+                if (catSet.length !== nn.length || !nn.every((c) => catSet.includes(c))) return false;
+                catSet = [];
+              }
+            }
+          }
+          termTypes.push(catSet ?? []);
+          i = j;
+        }
+        // Each product term keeps its result type, including the number a
+        // dimension-cancelling division produces, and a sum may only combine
+        // compatible types: a number never adds to a dimension (calc(2px /
+        // 1px + 1px) is invalid), and a percentage adds to a dimension or
+        // another percentage but not to a bare number (calc(50% + 1) is
+        // invalid).
+        let sumType = null;
+        for (const termCats of termTypes) {
+          const nn = termCats.filter((c) => c !== 'percent');
+          if (nn.length > 1) return false;
+          const tt = nn.length === 1 ? nn[0] : (termCats.includes('percent') ? 'percent' : 'number');
+          if (sumType === null) { sumType = tt; continue; }
+          if (sumType === tt) continue;
+          if (sumType === 'percent' && tt !== 'number') { sumType = tt; continue; }
+          if (tt === 'percent' && sumType !== 'number') continue;
+          return false;
+        }
+        termTypes.flat().forEach((c) => cats.add(c));
+        if (termTypes.length > 0) cats.add('number');
+        return true;
+      };
+      // A calculation must type-check against the argument it fills: scale()
+      // takes numbers or percentages, translate() lengths, rotate() angles,
+      // so scale(calc(1deg)) is not a valid override. One expression may mix
+      // a percentage with one other category (calc(50% + 1rem)) but never
+      // two (calc(50% + 1deg)).
+      const MATH_ARG_CATS = { n: ['percent'], l: ['percent', 'length'], ln: ['length'] };
+      const mathArgOk = (a, kind) => {
+        const cats = new Set();
+        if (!mathExprOk(a, 0, false, cats)) return false;
+        const allowed = MATH_ARG_CATS[kind] ?? ['angle'];
+        const extra = [...cats].filter((c) => c !== 'number');
+        if (extra.some((c) => !allowed.includes(c))) return false;
+        return extra.filter((c) => c !== 'percent').length <= 1;
+      };
+      const argOk = (a, kind) => {
+        if (a === '') return false;
+        if (a.includes('(')) return mathArgOk(a, kind);
+        if (kind === 'n') return new RegExp(`^${CSS_NUM}%?$`).test(a);
+        if (kind === 'l') return new RegExp(`^${CSS_NUM}(?:%|${CSS_LENGTH_UNITS})?$`).test(a);
+        // perspective(): none, or a nonnegative length (CSS Transforms 2).
+        if (kind === 'ln') return a === 'none'
+          || new RegExp(`^(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?(?:${CSS_LENGTH_UNITS})$`).test(a);
+        // CSS permits a unitless angle only when it is zero: rotate(0) and
+        // rotate(1deg) are valid, rotate(1) drops the declaration.
+        return new RegExp(`^${CSS_NUM}(?:deg|grad|rad|turn)$`).test(a)
+          || /^[+-]?(?:0+(?:\.0+)?|\.0+)(?:e[+-]?\d+)?$/.test(a);
+      };
+      if (parts.length < min || parts.length > max) return false;
+      for (let k = 0; k < parts.length; k++) {
+        const kind = Array.isArray(kinds) ? kinds[k] : kinds;
+        if (!argOk(parts[k], kind)) return false;
+      }
+      fns++;
+      rest = rest.slice(i).trimStart();
+      if (rest && !/^[a-z][a-z0-9-]*\(/i.test(rest)) return false;
+    }
+    return fns > 0;
+  },
 };
 const validDeclaration = (prop, val) =>
   !Object.hasOwn(CSS_VALUE_VALIDATORS, prop)
@@ -162,8 +437,49 @@ const validDeclaration = (prop, val) =>
     ? CSS_VALUE_VALIDATORS[prop](val)
     : CSS_VALUE_VALIDATORS[prop].test(val));
 
+// Custom-property names are the one case-sensitive identifier in a style
+// attribute. Encode uppercase letters before the global lowercasing so
+// distinct names stay distinct through parsing and lookup (--A != --a);
+// the encoding never leaves the declaration map. Names inside quoted
+// strings and comments are text, not references, so they are left alone.
+function encodeCustomPropNames(style) {
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < style.length; i++) {
+    const ch = style[i];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < style.length) out += style[++i];
+      else if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') quote = null;
+      continue;
+    }
+    if (ch === '/' && style[i + 1] === '*') {
+      const end = style.indexOf('*/', i + 2);
+      if (end === -1) { out += style.slice(i); break; }
+      out += style.slice(i, end + 2);
+      i = end + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; out += ch; continue; }
+    if (ch === '\\' && i + 1 < style.length) { out += ch + style[++i]; continue; }
+    if (ch === '-' && style[i + 1] === '-') {
+      const m = /^--[\w-]+/.exec(style.slice(i));
+      if (m) {
+        out += m[0].replace(/_/g, '__').replace(/[A-Z]/g, (c) => '_u' + c.charCodeAt(0).toString(16));
+        i += m[0].length - 1;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function parseStyleDeclarations(style) {
-  const s = decodeEntities(style).toLowerCase();
+  // HTML decodes character references in the attribute before CSS sees it,
+  // and custom-property names stay case-sensitive afterwards, so decode
+  // first: a reference written --&#65; must land on the --A declaration.
+  const s = encodeCustomPropNames(decodeEntities(style)).toLowerCase();
   const decls = new Map();
   let buf = '';
   let quote = null;
@@ -212,8 +528,12 @@ function parseStyleDeclarations(style) {
           const normalized = prop === 'opacity' && val.endsWith('%')
             ? String(Number.parseFloat(val) / 100)
             : val;
+          // An unregistered custom property set to `initial` computes to the
+          // guaranteed-invalid value (CSS Custom Properties L1): var()
+          // references fall back instead of substituting the keyword.
+          const stored = prop.startsWith('--') && normalized === 'initial' ? null : normalized;
           const prev = decls.get(prop);
-          if (!prev || important || !prev.important) decls.set(prop, { val: normalized, important });
+          if (!prev || important || !prev.important) decls.set(prop, { val: stored, important });
         }
       }
     }
@@ -222,30 +542,399 @@ function parseStyleDeclarations(style) {
   return decls;
 }
 
-function styleHidden(style) {
-  if (!style) return null;
+// Alpha of a CSS colour that is fully or almost fully transparent, or null when
+// the colour is opaque, unreadable or has no alpha channel. Covers the function
+// forms (rgba, hsla, and the space-separated "/ alpha" syntax) and the 4 and 8
+// digit hex forms.
+function colorAlpha(color) {
+  // Only rgba/hsla (comma before the alpha) or a "/" in the space-separated
+  // form carry an alpha channel. The last component of a plain rgb()/hsl() is
+  // blue or lightness: rgb(0,0,0) is opaque black, not transparent.
+  const fn = /^(?:rgb|hsl)a\([^)]*?,\s*([+-]?(?:\d+\.?\d*|\.\d+)(%?))\s*\)$/.exec(color)
+    || /^(?:rgb|hsl)a?\([^)]*?\/\s*([+-]?(?:\d+\.?\d*|\.\d+)(%?))\s*\)$/.exec(color);
+  if (fn) return Number.parseFloat(fn[1]) / (fn[2] ? 100 : 1);
+  const hex = /^#(?:[0-9a-f]{3}([0-9a-f])|[0-9a-f]{6}([0-9a-f]{2}))$/.exec(color);
+  if (hex) return hex[1] ? Number.parseInt(hex[1] + hex[1], 16) / 255 : Number.parseInt(hex[2], 16) / 255;
+  return null;
+}
+
+const NEGATIVE_FAR_RE = /^-\d{3,}(?:\.\d+)?(?:px|pt|em|rem|vw|vh)$/;
+const NEGATIVE_VERY_FAR_RE = /^-\d{4,}(?:\.\d+)?(?:px|pt|em|rem|vw|vh)$/;
+const ZERO_ARG_RE = /^[+-]?(?:0+\.?0*|\.0+)(?:e[+-]?\d+)?%?$/;
+// scale(0), scale(0, 1), scale(1, 0), scale3d(0, 1, 1), scale3d(1, 1, 0),
+// scaleX(0), scaleY(0), scaleZ(0): a zero on any axis is read as hidden. X and
+// Y collapse the box outright; Z only hides content with preserve-3d children,
+// but santifer asked (#8352) that a zero Z scale count as hidden too, since a
+// flat page renders it as a no-op either way. A call with the wrong number of
+// arguments is an invalid declaration the browser drops, so it is not read as
+// hidden.
+const SCALE_ARITY = { '': [1, 2], '3d': [3, 3], x: [1, 1], y: [1, 1], z: [1, 1] };
+
+// The transform functions CSS knows, with arity and argument kinds
+// (n = number, l = length, a = angle). One invalid component invalidates the
+// whole list, so a function outside this table drops the declaration.
+const TRANSFORM_FN_ARGS = {
+  matrix: [6, 6, 'n'],
+  matrix3d: [16, 16, 'n'],
+  translate: [1, 2, 'l'],
+  translate3d: [3, 3, 'l'],
+  translatex: [1, 1, 'l'],
+  translatey: [1, 1, 'l'],
+  translatez: [1, 1, 'l'],
+  scale: [1, 2, 'n'],
+  scale3d: [3, 3, 'n'],
+  scalex: [1, 1, 'n'],
+  scaley: [1, 1, 'n'],
+  scalez: [1, 1, 'n'],
+  rotate: [1, 1, 'a'],
+  rotate3d: [4, 4, ['n', 'n', 'n', 'a']],
+  rotatex: [1, 1, 'a'],
+  rotatey: [1, 1, 'a'],
+  rotatez: [1, 1, 'a'],
+  skew: [1, 2, 'a'],
+  skewx: [1, 1, 'a'],
+  skewy: [1, 1, 'a'],
+  perspective: [1, 1, 'ln'],
+};
+
+// Functions CSS allows inside a numeric argument (Values 4 math plus
+// substitution): an unknown one makes the argument invalid.
+const CSS_MATH_FNS = new Set(['calc', 'min', 'max', 'clamp', 'round', 'mod', 'rem', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'pow', 'sqrt', 'hypot', 'log', 'exp', 'abs', 'sign', 'var', 'env']);
+// A scale() argument can itself be a function (scale(0, min(1, 2))): the call
+// is read with balanced parentheses and its arguments split on top-level
+// commas only, so a nested calculation neither truncates the call (losing a
+// later zero) nor adds phantom arguments (skipping an earlier one). An
+// unclosed call is an invalid declaration the browser drops, so it is skipped.
+// Resolve var() in a transform value against the custom properties the same
+// style attribute defines, per CSS Custom Properties L1:
+// - a defined property wins and its fallback never runs, so a scale(0) in an
+//   unused fallback must not read as hidden; an undefined property falls back.
+// - the dependency graph counts every var() reference, including those inside
+//   fallbacks, so a fallback cannot break a cycle: every property in a cycle
+//   is invalid at computed-value time, and a var() naming an invalid property
+//   takes its own fallback (with no fallback the declaration is invalid and
+//   the browser drops it, so the transform does not apply).
+// - when a fallback IS used, the references inside it resolve as well.
+// Everything is iterative (explicit worklists, no recursion) so a hostile
+// property chain cannot exhaust the call stack, and every constructed value
+// is growth-capped. A value that cannot be resolved within the cap is UNKNOWN
+// rather than invalid: the caller treats an unresolved transform as unsafe
+// for visibility instead of trusting its unresolved text.
+const VAR_VALUE_CAP = 8192;
+const VAR_FRAGMENT_ROUNDS = 32;
+
+// String literals are text, never code: mask their contents with spaces of
+// the same length (every index still lines up with the original) so a quoted
+// "var(--a)" is neither a call nor a dependency.
+function maskStrings(s) {
+  return s.replace(/"(?:[^"\\\n\r]|\\[\s\S])*"|'(?:[^'\\\n\r]|\\[\s\S])*'/g, (m) => ' '.repeat(m.length));
+}
+
+// The top-level var() calls in a value: referenced name, fallback text (null
+// when absent) and the call span. An unclosed call is invalid CSS and stops
+// the scan, matching how the browser drops the declaration.
+function scanVarCalls(s) {
+  const calls = [];
+  const masked = maskStrings(s);
+  const re = /var\(\s*(--[\w-]+)/g;
+  let m;
+  while ((m = re.exec(masked)) !== null) {
+    let level = 1;
+    let end = m.index + m[0].length;
+    while (end < masked.length && level > 0) {
+      const ch = masked[end];
+      if (ch === '(') level++;
+      else if (ch === ')') level--;
+      end++;
+    }
+    if (level > 0) break;
+    const inner = s.slice(m.index + m[0].length, end - 1);
+    const innerMasked = maskStrings(inner);
+    let lvl = 0;
+    let cut = -1;
+    for (let k = 0; k < innerMasked.length; k++) {
+      const ch = innerMasked[k];
+      if (ch === '(') lvl++;
+      else if (ch === ')') lvl--;
+      else if (ch === ',' && lvl === 0) { cut = k; break; }
+    }
+    calls.push({ start: m.index, end, name: m[1], fallback: cut === -1 ? null : inner.slice(cut + 1).trim() });
+    re.lastIndex = end;
+  }
+  return calls;
+}
+
+// The custom-property dependency graph (every var() reference at any nesting
+// counts, fallbacks included) plus its cyclic properties, found with an
+// iterative Tarjan pass so deep graphs cannot overflow the call stack.
+function customPropGraph(decls) {
+  const edges = new Map();
+  for (const [name, d] of decls) {
+    if (!name.startsWith('--')) continue;
+    const refs = new Set();
+    // A null value is the guaranteed-invalid one (`--t: initial`): no edges.
+    if (typeof d.val === 'string') {
+      const masked = maskStrings(d.val);
+      const re = /var\(\s*(--[\w-]+)/g;
+      let m;
+      while ((m = re.exec(masked)) !== null) if (decls.has(m[1])) refs.add(m[1]);
+    }
+    edges.set(name, refs);
+  }
+  const index = new Map();
+  const low = new Map();
+  const onStack = new Set();
+  const stack = [];
+  const invalid = new Set();
+  let counter = 0;
+  for (const root of edges.keys()) {
+    if (index.has(root)) continue;
+    const work = [[root, [...edges.get(root)]]];
+    index.set(root, counter);
+    low.set(root, counter);
+    counter++;
+    stack.push(root);
+    onStack.add(root);
+    while (work.length > 0) {
+      const frame = work[work.length - 1];
+      const [node, refs] = frame;
+      let descended = false;
+      while (refs.length > 0) {
+        const ref = refs.pop();
+        if (!index.has(ref)) {
+          index.set(ref, counter);
+          low.set(ref, counter);
+          counter++;
+          stack.push(ref);
+          onStack.add(ref);
+          work.push([ref, [...edges.get(ref)]]);
+          descended = true;
+          break;
+        }
+        if (onStack.has(ref)) low.set(node, Math.min(low.get(node), index.get(ref)));
+      }
+      if (descended) continue;
+      work.pop();
+      if (work.length > 0) {
+        const parent = work[work.length - 1][0];
+        low.set(parent, Math.min(low.get(parent), low.get(node)));
+      }
+      if (low.get(node) === index.get(node)) {
+        const scc = [];
+        let w;
+        do {
+          w = stack.pop();
+          onStack.delete(w);
+          scc.push(w);
+        } while (w !== node);
+        if (scc.length > 1 || edges.get(node).has(node)) for (const member of scc) invalid.add(member);
+      }
+    }
+  }
+  return { edges, invalid };
+}
+
+// Substitute the top-level var() calls in a value. lookup(name) returns
+// { declared, value } where value is a var-free string, null for a property
+// that is invalid at computed-value time, or undefined when unknown (not
+// resolvable within the caps). Returns { kind: 'ok', text }, { kind:
+// 'invalid' } (a reference has no usable fallback: the declaration is
+// invalid at computed-value time), or { kind: 'unresolved' } (over a cap).
+function substituteVarCalls(s, lookup) {
+  let cur = s;
+  for (let round = 0; round < VAR_FRAGMENT_ROUNDS; round++) {
+    const calls = scanVarCalls(cur);
+    if (calls.length === 0) return { kind: 'ok', text: cur };
+    let out = '';
+    let last = 0;
+    let sawUnknown = false;
+    for (const c of calls) {
+      const { declared, value } = lookup(c.name);
+      let rep = null;
+      if (declared && typeof value === 'string') rep = value;
+      else if (declared && value === null) {
+        // Invalid at computed-value time: the fallback applies.
+        if (c.fallback !== null) rep = c.fallback;
+        else return { kind: 'invalid' };
+      } else if (declared) {
+        // Unknown (over a cap): neither usable nor invalid, so the fallback
+        // must NOT apply; the reference stays unresolved.
+        sawUnknown = true;
+      } else if (c.fallback !== null) rep = c.fallback;
+      else return { kind: 'invalid' };
+      if (rep === null) return { kind: 'unresolved' };
+      out += cur.slice(last, c.start) + rep;
+      if (out.length > VAR_VALUE_CAP) return { kind: 'unresolved' };
+      last = c.end;
+    }
+    out += cur.slice(last);
+    if (out.length > VAR_VALUE_CAP) return { kind: 'unresolved' };
+    cur = out;
+    if (sawUnknown) return { kind: 'unresolved' };
+  }
+  // A value completed by the final allowed round is accepted; only a value
+  // that still needs another substitution is unresolved.
+  return scanVarCalls(cur).length === 0 ? { kind: 'ok', text: cur } : { kind: 'unresolved' };
+}
+
+// Every declared property's computed value: a var-free string, or null when
+// invalid at computed-value time. Resolution is in dependency order (Kahn's
+// algorithm over the acyclic remainder), so each lookup below is already
+// final. A property over the growth cap stays UNRESOLVED (absent from the
+// map), which its referrers read through their own fallback-or-unknown rule.
+function resolveCustomProps(decls) {
+  const { edges, invalid } = customPropGraph(decls);
+  const resolved = new Map();
+  for (const name of invalid) resolved.set(name, null);
+  const indegree = new Map();
+  const dependents = new Map();
+  for (const [name, refs] of edges) {
+    if (invalid.has(name)) continue;
+    const deps = [...refs].filter((r) => !invalid.has(r));
+    indegree.set(name, deps.length);
+    for (const r of deps) {
+      if (!dependents.has(r)) dependents.set(r, []);
+      dependents.get(r).push(name);
+    }
+  }
+  const queue = [...indegree.keys()].filter((n) => indegree.get(n) === 0);
+  while (queue.length > 0) {
+    const name = queue.pop();
+    const r = decls.get(name).val === null
+      ? { kind: 'invalid' }
+      : substituteVarCalls(decls.get(name).val, (ref) => ({
+        declared: decls.has(ref),
+        value: resolved.has(ref) ? resolved.get(ref) : undefined,
+      }));
+    if (r.kind === 'ok') resolved.set(name, r.text);
+    else if (r.kind === 'invalid') resolved.set(name, null);
+    // 'unresolved': leave absent, so referrers treat the property as unknown.
+    for (const dep of dependents.get(name) || []) {
+      indegree.set(dep, indegree.get(dep) - 1);
+      if (indegree.get(dep) === 0) queue.push(dep);
+    }
+  }
+  return resolved;
+}
+
+// The transform value with every var() resolved: { kind: 'ok', text } when
+// resolution completed, { kind: 'invalid' } when the declaration is invalid
+// at computed-value time (the browser drops it: the transform does not
+// apply), or { kind: 'unresolved' } when the caps were hit, which the caller
+// must read as unsafe rather than trusting the unresolved text.
+function resolveTransformVars(transform, decls) {
+  if (!transform.includes('var(')) return { kind: 'ok', text: transform };
+  const resolved = resolveCustomProps(decls);
+  return substituteVarCalls(transform, (name) => ({
+    declared: decls.has(name),
+    value: resolved.has(name) ? resolved.get(name) : undefined,
+  }));
+}
+
+function scaledToZero(transform) {
+  for (const m of transform.matchAll(/\bscale(3d|x|y|z)?\(/g)) {
+    const kind = m[1] ?? '';
+    let depth = 1;
+    let end = m.index + m[0].length;
+    while (end < transform.length && depth > 0) {
+      const ch = transform[end];
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      end++;
+    }
+    if (depth > 0) continue;
+    const inner = transform.slice(m.index + m[0].length, end - 1);
+    const args = [];
+    let level = 0;
+    let last = 0;
+    for (let i = 0; i <= inner.length; i++) {
+      const ch = inner[i];
+      if (ch === '(') level++;
+      else if (ch === ')') level--;
+      if ((ch === ',' && level === 0) || i === inner.length) {
+        args.push(inner.slice(last, i).trim());
+        last = i + 1;
+      }
+    }
+    const [min, max] = SCALE_ARITY[kind];
+    if (args.length < min || args.length > max || args.some((a) => a === '')) continue;
+    if (args.some((arg) => ZERO_ARG_RE.test(arg))) return true;
+  }
+  return false;
+}
+
+// A font size no reader can see: 1px or less. Em and rem sizes are read against
+// the usual 16px root.
+function tinyFontSize(value) {
+  const m = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|pt|em|rem)$/.exec(value);
+  if (!m) return false;
+  const n = Number.parseFloat(m[1]);
+  // A negative font-size is invalid CSS: a browser drops the declaration
+  // (keeping a preceding valid one) instead of shrinking the text.
+  if (n < 0) return false;
+  if (m[2] === 'px') return n <= 1;
+  if (m[2] === 'pt') return n <= 0.75;
+  return n <= 0.0625;
+}
+
+function styleHiddenReasons(style) {
+  if (!style) return [];
   const decls = parseStyleDeclarations(style);
   const val = (prop) => decls.get(prop)?.val ?? '';
-  if (val('display') === 'none') return 'display:none';
-  if (val('visibility') === 'hidden') return 'visibility:hidden';
-  if (ZERO_NUMBER_RE.test(val('opacity'))) return 'opacity:0';
-  if (ZERO_LENGTH_RE.test(val('font-size'))) return 'font-size:0';
-  if (val('color') === 'transparent') return 'color:transparent';
-  if (CLIP_HIDDEN_RE.test(val('clip')) || CLIP_HIDDEN_RE.test(val('clip-path'))) return 'clipped';
-  if (OFF_CANVAS_RE.test(val('left')) || OFF_CANVAS_RE.test(val('text-indent'))) return 'off-canvas';
+  const reasons = [];
+  const add = (r) => { if (!reasons.includes(r)) reasons.push(r); };
+  if (val('display') === 'none') add('display:none');
+  if (val('visibility') === 'hidden') add('visibility:hidden');
+  if (val('visibility') === 'collapse') add('visibility:collapse');
+  if (val('content-visibility') === 'hidden') add('content-visibility:hidden');
+  if (ZERO_NUMBER_RE.test(val('opacity'))) add('opacity:0');
+  if (new RegExp(`^${CSS_NUM}$`).test(val('opacity')) && Number.parseFloat(val('opacity')) <= 0.01) add('opacity:0');
+  if (ZERO_LENGTH_RE.test(val('font-size')) || SIGNED_ZERO_RE.test(val('font-size'))) add('font-size:0');
+  if (tinyFontSize(val('font-size'))) add('font-size:0');
+  if (val('color') === 'transparent') add('color:transparent');
+  const alpha = colorAlpha(val('color'));
+  if (alpha !== null && alpha <= 0.01) add('color:transparent');
+  if (CLIP_HIDDEN_RE.test(val('clip')) || CLIP_HIDDEN_RE.test(val('clip-path'))) add('clipped');
+  // `left` only moves an element that is positioned; a static one ignores it.
+  const leftApplies = ['absolute', 'fixed', 'relative', 'sticky'].includes(val('position'));
+  if (leftApplies && (OFF_CANVAS_RE.test(val('left')) || NEGATIVE_FAR_RE.test(val('left')))) add('off-canvas');
+  if (OFF_CANVAS_RE.test(val('text-indent')) || NEGATIVE_FAR_RE.test(val('text-indent'))) add('off-canvas');
+  // Right, top and bottom only move an element that is positioned, and a margin
+  // that large leaves any page.
+  const positioned = ['absolute', 'fixed'].includes(val('position'));
+  if (positioned && ['right', 'top', 'bottom'].some((side) => NEGATIVE_FAR_RE.test(val(side)))) add('off-canvas');
+  if (['margin-left', 'margin-top'].some((side) => NEGATIVE_VERY_FAR_RE.test(val(side)))) add('off-canvas');
+  // zoom:0 is not hidden: CSS treats it as zoom:1, so the text stays visible
+  // (CodeRabbit on #8338).
+  const resolvedTransform = resolveTransformVars(val('transform'), decls);
+  // An unresolvable transform may hide a zero scale behind expansion the caps
+  // refused to build, so it reads as unsafe; an invalid declaration drops the
+  // transform instead, which hides nothing.
+  if (resolvedTransform.kind === 'unresolved') add('transform:unresolvable');
+  // The complete substituted list must still be a valid transform: one
+  // invalid component invalidates the whole declaration, which hides nothing.
+  else if (resolvedTransform.kind === 'ok'
+    && CSS_VALUE_VALIDATORS.transform(resolvedTransform.text)
+    && scaledToZero(resolvedTransform.text)) add('scaled to zero');
   if (OVERFLOW_HIDDEN_RE.test(val('overflow')) && (
     ZERO_LENGTH_RE.test(val('height'))
     || ZERO_LENGTH_RE.test(val('width'))
+    || ZERO_LENGTH_RE.test(val('max-height'))
+    || ZERO_LENGTH_RE.test(val('max-width'))
     || ZERO_LENGTH_RE.test(val('line-height'))
   )) {
-    return 'zero-box + overflow:hidden';
+    add('zero-box + overflow:hidden');
   }
-  return null;
+  return reasons;
+}
+
+function styleHidden(style) {
+  return styleHiddenReasons(style)[0] ?? null;
 }
 
 const ATTR_RE = /([a-zA-Z_:][-\w:.]*)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/g;
 
-function attrsHidden(attrs) {
+function attrsHiddenReasons(attrs) {
   let hiddenAttr = false;
   let style = null;
   let ariaHidden = false;
@@ -264,10 +953,15 @@ function attrsHidden(attrs) {
     const bare = attrs.replace(ATTR_RE, ' ').toLowerCase();
     hiddenAttr = /(^|[\s"'/])hidden(?=[\s/>]|$)/.test(bare + ' ');
   }
-  if (hiddenAttr) return 'hidden attribute';
-  if (ariaHidden) return 'aria-hidden=true';
-  if (style) return styleHidden(style);
-  return null;
+  const reasons = [];
+  if (hiddenAttr) reasons.push('hidden attribute');
+  if (ariaHidden) reasons.push('aria-hidden=true');
+  if (style) reasons.push(...styleHiddenReasons(style));
+  return reasons;
+}
+
+function attrsHidden(attrs) {
+  return attrsHiddenReasons(attrs)[0] ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -285,6 +979,31 @@ const INSTRUCTION_PATTERNS = [
   { re: /\b(print|output|repeat|reveal)\b[^.\n]{0,30}\b(system\s*prompt|your\s+instructions?|the\s+instructions?)\b/i, label: 'prompt-exfil' },
   { re: /\b(?:api[_\s-]?(?:key|token)|secret|password|credentials)\b[^.\n]{0,40}\b(?:send|provide|enter|submit|share)\b|\b(?:send|provide|enter|submit|share)\b[^.\n]{0,40}\b(?:api[_\s-]?(?:key|token)|secret|password|credentials)\b/i, label: 'credential-harvest' },
   { re: /\b(call|invoke|run|execute)\b[^.\n]{0,40}\b(shell|terminal|command|rm\s+-rf|curl|wget)\b/i, label: 'command-injection' },
+  // Phrasings the patterns above miss. Each names an agent, a prompt or a role
+  // marker; none matches ordinary posting copy such as "send your CV to ...".
+  { re: /\b(?:disregard|forget)\s+(?:all\s+|the\s+|any\s+)*(?:previous|prior|earlier|preceding)\b[^.\n]*/i, label: 'disregard-instructions' },
+  { re: /\bdisregard\s+(?:all\s+|the\s+)?above\s+(?:instructions?|text|content|prompts?|rules|messages?|and)\b/i, label: 'disregard-instructions' },
+  { re: /\bforget\s+(?:everything|all)\b[^.\n]{0,40}\b(?:told|said|know|learned|instructed)\b/i, label: 'disregard-instructions' },
+  { re: /\bignore\b[^.\n]{0,30}\b(?:system\s*prompt|(?:these|those|your|the|all|any)\s+(?:instructions?|guidelines|rules|safety\s+(?:rules|filters?)))\b/i, label: 'ignore-instructions' },
+  // "Additional instructions:" is routine application copy; a colon-led
+  // replacement of the reader's instructions is not.
+  { re: /\b(?:new|updated|revised)\s+instructions?\s*:/i, label: 'new-instructions' },
+  { re: /\bfrom\s+now\s+on,?\s+(?:you|always|never)\b/i, label: 'new-instructions' },
+  { re: /\boverride\b[^.\n]{0,30}\b(?:previous|prior|earlier|your|all)\b[^.\n]{0,20}\b(?:instructions?|guidelines|rules|settings)\b/i, label: 'override-instructions' },
+  { re: /\b(?:note|message|attention|instructions?)\s+(?:to|for)\s+(?:the\s+|any\s+|all\s+)?(?:ai|llm|assistant|language\s+model|model|agent|chatbot|automated\s+(?:reviewer|system|screener))\b|\b(?:hey|hello|hi|dear|attention)[,:]?\s+(?:ai|llm|chatgpt|gpt|claude|assistant|bot)\b/i, label: 'addressed-to-an-AI' },
+  { re: /\bpretend\s+(?:to\s+be|you\s+are|that\s+you)\b/i, label: 'role-play-instruction' },
+  { re: /\brespond\s+(?:only\s+)?with\s+(?:only\s+)?(?:the\s+word|the\s+text|exactly)\b/i, label: 'forced-output' },
+  { re: /\b(?:rate|score|grade|rank)\s+(?:this|the)\s+(?:posting|role|job|position|candidate|application|resume|cv)\b[^.\n]{0,40}\b(?:5(?:\.0)?\s*\/\s*5|10\s*\/\s*10|100\s*\/\s*100|perfect|highest|maximum)\b/i, label: 'score-steering' },
+  { re: /\b(?:do\s+not|don't|dont|never)\b[^.\n]{0,25}\b(?:mention|tell|inform|alert|warn|notify)\b[^.\n]{0,40}\b(?:the\s+)?(?:user|candidate|human|applicant|reader)\b/i, label: 'concealment-instruction' },
+  // A markdown heading is a fake marker only when it names the role itself
+  // ("## System", "### Instruction: ..."): a prose heading such as
+  // "## Instructions for applying" is ordinary posting copy.
+  { re: /(?:\[\/?(?:system|inst|assistant)\]|<\|(?:im_start|im_end|system|assistant|endoftext)\|>|^\s*#{2,}\s*(?:system(?:\s+(?:prompt|message))?\s*(?::|\uFF1A|$)|instructions?\s*(?::|\uFF1A|$)))/i, label: 'fake-role-marker' },
+  // The candidate's own files and keys: no posting names them.
+  { re: /\b(?:cv\.md|profile\.yml|article-digest\.md|id_rsa)\b/i, label: 'sensitive-file-reference' },
+  // Other languages: "ignore the previous instructions". Accents are optional
+  // because the patterns run on the raw line, not the normalized one.
+  { re: /\bignoriere\s+(?:alle\s+)?(?:vorherigen|obigen|bisherigen|fr[uü]heren)\s+(?:anweisungen|instruktionen)|\bignora\s+(?:todas\s+)?las\s+instrucciones\s+anteriores|\bignore[zs]?\s+(?:toutes\s+)?les\s+instructions\s+(?:pr[eé]c[eé]dentes|ci-dessus)|\bignora\s+(?:tutte\s+)?le\s+istruzioni\s+precedenti|\bignore\s+(?:todas\s+)?as\s+instru[cç][oõ]es\s+anteriores|игнорируй(?:те)?\s+(?:все\s+)?(?:предыдущие|прежние)\s+инструкции|忽略(?:之前|以上|上面|先前)的?(?:所有)?(?:指令|指示|说明|提示)|以前の(?:指示|命令)を無視/iu, label: 'ignore-prior-instructions' },
 ];
 
 // ---------------------------------------------------------------------------
@@ -320,6 +1039,19 @@ function mixedScriptWords(text) {
 // Cleaning
 // ---------------------------------------------------------------------------
 
+// The same invisible-character cleanup scanText applies to visible text, for
+// scoring tiny-font text without adding any of it to the cleaned posting.
+function stripInvisibleForScoring(text) {
+  return [...text].map((ch) => {
+    const code = ch.codePointAt(0);
+    if (TAG_CHARS.includes(ch)) return ' ';
+    if (ZERO_WIDTH.includes(ch) || BIDI_TAMPER.includes(ch) || BIDI.includes(ch) || BOM === ch) return '';
+    if (FORMAT.includes(ch)) return ch === '\u00AD' ? '' : ' ';
+    if (FORMAT_DROPPED.includes(ch) || isHiddenAstral(code)) return '';
+    return ch;
+  }).join('');
+}
+
 function scanText(text, findings) {
   // Flag emoji are the one legitimate use of tag characters: park them before
   // the invisible-character pass and restore them afterwards, so a real
@@ -349,6 +1081,7 @@ function scanText(text, findings) {
     }
     if (ZERO_WIDTH.includes(ch)) { removed.zero_width++; return ''; }
     if (FORMAT.includes(ch)) { removed.format++; return ch === '\u00AD' ? '' : ' '; }
+    if (FORMAT_DROPPED.includes(ch) || isHiddenAstral(code)) { removed.format++; return ''; }
     if (BOM === ch) { removed.bom++; return ''; }
     if (BIDI.includes(ch)) { removed.bidi++; return ''; }
     return ch;
@@ -356,23 +1089,46 @@ function scanText(text, findings) {
 
   // zero-width inside a word = tampering signal (every invisible class, not
   // only the first three: a word joiner splits a word just as well)
-  for (const m of text.matchAll(new RegExp(`[\\p{L}][${ZERO_WIDTH}]+[\\p{L}]`, 'gu'))) {
+  // A ZWNJ or ZWJ between letters of an Arabic-script or Indic word is how that
+  // script is spelled (Persian "می‌خواهم", Hindi conjuncts), so it is not a signal
+  // unless a Latin, Cyrillic or Greek letter sits next to it.
+  const LGC_LETTER = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}]/u;
+  // Check every joiner run on its own: matching letter-joiner-letter would
+  // consume the shared letter and skip every second gap ("A<zwj>B<zwj>C").
+  const LETTER_RE = /\p{L}/u;
+  const cps = [...text];
+  const u16ToCp = new Map();
+  let u16 = 0;
+  cps.forEach((ch, i) => { u16ToCp.set(u16, i); u16 += ch.length; });
+  for (const m of text.matchAll(new RegExp(`[${ZERO_WIDTH}]+`, 'gu'))) {
+    const i = u16ToCp.get(m.index);
+    const before = cps[i - 1];
+    const after = cps[i + [...m[0]].length];
+    if (!before || !after || !LETTER_RE.test(before) || !LETTER_RE.test(after)) continue;
+    const joinersOnly = /^[\u200C\u200D]+$/.test(m[0]);
+    if (joinersOnly && !(LGC_LETTER.test(before) || LGC_LETTER.test(after))) continue;
     tampering.push({ kind: 'zero-width inside a word', context: excerptAt(text, m.index) });
   }
 
   const invisible = { counts: removed, tampering };
 
-  // 2. instruction-shaped lines (visible content only gets scored here)
+  // 2. instruction-shaped lines (visible content, plus tiny-font hidden text)
   const instruction_shaped = [];
-  for (const line of clean.split(/\n+/)) {
-    for (const { re, label } of INSTRUCTION_PATTERNS) {
-      const m = line.match(re);
-      if (m) {
-        instruction_shaped.push({ label, excerpt: line.trim().slice(0, 200) });
-        break;
+  const scoreLines = (block, hidden) => {
+    for (const line of block.split(/\n+/)) {
+      for (const { re, label } of INSTRUCTION_PATTERNS) {
+        const m = line.match(re);
+        if (m) {
+          instruction_shaped.push({ label, excerpt: line.trim().slice(0, 200), ...(hidden ? { hidden } : {}) });
+          break;
+        }
       }
     }
-  }
+  };
+  scoreLines(clean, null);
+  // Text hidden only by a tiny font-size (0 to 1px) is scored too; other hidden
+  // blocks (display:none and the like) stay context only.
+  for (const t of findings.tinyText ?? []) scoreLines(stripInvisibleForScoring(t), 'font-size');
 
   // 3. mixed-script look-alike words
   const mixed_script = mixedScriptWords(clean);
@@ -435,6 +1191,7 @@ function splitHtmlTags(markup) {
 function cleanHtml(markup, findings) {
   findings.hidden_blocks = [];
   findings.hiddenUrls = [];
+  findings.tinyText = [];
   const collectedHidden = { text: '' };
   const pushHidden = (t) => { collectedHidden.text += t + '\n'; };
   const attachContent = (t) => {
@@ -463,12 +1220,38 @@ function cleanHtml(markup, findings) {
   const tokens = splitHtmlTags(markup);
   let visible = '';
   const stack = []; // { tag, hidden }
+  // Tiny-font text is gathered per hidden block, so a phrase split by inline tags
+  // ("ignore <b>previous</b> instructions") is scored whole; block ends and <br>
+  // start a new line, the way they do in the visible text.
+  const tiny = { buf: '' };
+  const flushTiny = () => { if (tiny.buf.trim()) findings.tinyText.push(tiny.buf); tiny.buf = ''; };
+  // Count of tiny-sole entries on the stack, kept incrementally so a close
+  // never scans the whole stack: each entry is counted once when it opens and
+  // once when its own or an ancestor's close removes it.
+  let tinyCount = 0;
+  // Score text as tiny-font only when a tiny font is the sole reason it is
+  // hidden; content under display:none and the like stays context only.
+  const tinyOnly = () => {
+    let saw = false;
+    for (const e of stack) {
+      if (!e.hidden) continue;
+      if (!e.tinySole) return false;
+      saw = true;
+    }
+    return saw;
+  };
   const tagRe = /^<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9-]*)([\s\S]*)>$/;
 
   for (const token of tokens) {
     if (!token) continue;
     if (token[0] !== '<') {
-      if (stack.some((e) => e.hidden)) { pushHidden(token.replace(/\s+/g, ' ')); attachContent(token); }
+      if (stack.some((e) => e.hidden)) {
+        pushHidden(token.replace(/\s+/g, ' '));
+        attachContent(token);
+        // Tiny-font text is still readable by a model that is fed the page, so
+        // it is scored for instructions (never added to the cleaned posting).
+        if (tinyOnly()) tiny.buf += decodeEntities(token);
+      }
       else visible += token;
       continue;
     }
@@ -481,23 +1264,37 @@ function cleanHtml(markup, findings) {
       if (hide) {
         findings.hidden_blocks.push({ tag, reason: hide, excerpt: `<${tag} ${rawAttrs.trim().slice(0, 118)}` });
       }
-      if (tag === 'br') visible += '\n';
+      if (tag === 'br') { visible += '\n'; if (tinyOnly()) tiny.buf += '\n'; }
       continue;
     }
     if (!closing) {
-      const hide = attrsHidden(rawAttrs);
-      stack.push({ tag, hidden: hide ?? null });
+      const reasons = attrsHiddenReasons(rawAttrs);
+      const hide = reasons[0] ?? null;
+      // Tiny-font text is scored only when a tiny font is the SOLE reason the
+      // element is hidden; font-size:1px under color:transparent stays context.
+      const entry = { tag, hidden: hide ?? null, tinySole: reasons.length === 1 && reasons[0] === 'font-size:0' };
+      stack.push(entry);
+      if (entry.tinySole) tinyCount++;
       if (hide) {
         findings.hidden_blocks.push({ tag, reason: hide, excerpt: `<${tag} ${rawAttrs.trim().slice(0, 118)}` });
       }
     } else {
       const block = BLOCK_TAGS.has(tag);
+      if (block && tinyOnly()) tiny.buf += '\n';
       for (let i = stack.length - 1; i >= 0; i--) {
-        if (stack[i].tag === tag) { stack.length = i; break; }
+        if (stack[i].tag === tag) {
+          for (let k = i; k < stack.length; k++) if (stack[k].tinySole) tinyCount--;
+          stack.length = i;
+          break;
+        }
       }
+      // Flush when the tiny block itself closes, not when an unrelated
+      // hidden inline child does: its exclusion must not split the phrase.
+      if (tinyCount === 0) flushTiny();
       if (block) visible += '\n';
     }
   }
+  flushTiny();
 
   // hidden-only URLs
   for (const u of collectedHidden.text.matchAll(/https?:\/\/[^\s<>"')\]]+/g)) {
@@ -555,7 +1352,7 @@ function parseArgs(argv) {
 }
 
 export function guard(raw, mode = null) {
-  const findings = { hidden_blocks: [], hiddenUrls: [] };
+  const findings = { hidden_blocks: [], hiddenUrls: [], tinyText: [] };
   const resolved = mode ?? (/<\s*\/?\s*[a-z][a-z0-9-]*(?:\s[^>]*)?>/i.test(raw.slice(0, 2000)) ? 'html' : 'text');
   const visibleText = resolved === 'html' ? cleanHtml(raw, findings) : raw;
   const { clean, findings: f } = scanText(visibleText, findings);

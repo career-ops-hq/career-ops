@@ -1,5 +1,7 @@
 import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers } from './tracker-parse.mjs';
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
+import { sectionKind } from './lib/pipeline-sections.mjs';
+import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
 
 // Portals write closure banners with typographic punctuation and accents:
 // WTTJ renders "Cette offre n’est plus disponible." with U+2019, not ASCII "'".
@@ -122,6 +124,12 @@ const HARD_EXPIRED_PATTERNS = [
   // utløper 20. november") and "Stillingen vil bli besatt" never do.
   /s[øo]knadsfristen (?:er utl[øo]pt|har gatt ut)/i,
   /\b(?:stillingen|annonsen) er (?:ikke lenger (?:ledig|aktiv|tilgjengelig)|besatt|utl[øo]pt)\b/i,
+  // Portuguese closure banner. ITJobs.pt answers a closed ad with HTTP 200 and
+  // a page headed "Anúncio inactivo" that says "O anúncio que procura expirou
+  // ou terá já sido removido", followed by related live ads. Without this it
+  // read no_apply_control (uncertain), so scan --verify never dropped it.
+  // Spelled in the normalized alphabet (ú -> u).
+  /\bo anuncio que procura expirou\b/i,
 ];
 
 const LISTING_PAGE_PATTERNS = [
@@ -366,11 +374,78 @@ function firstStatedMatch(patterns, lines = '') {
   });
 }
 
-function hasApplyControl(controls = []) {
-  return controls.some((control) => APPLY_PATTERNS.some((pattern) => pattern.test(control)));
+// Labels that mean Apply on one host only. Elsewhere "Submit Resume" can be a
+// talent-pool button, so it says nothing about the posting.
+const HOST_APPLY_PATTERNS = new Map([
+  // Apple labels Apply "Submit Resume". Without this a live Apple posting read
+  // no_apply_control. Only at the start of the label, so a link that merely
+  // mentions submitting a resume is not Apply. Accent-free: controls go through
+  // normalizeForMatch, so "Résumé" arrives as "Resume".
+  ['jobs.apple.com', [/^submit resume\b/i]],
+]);
+
+function hostApplyPatterns(url) {
+  try {
+    return HOST_APPLY_PATTERNS.get(new URL(url).hostname) ?? [];
+  } catch {
+    return [];
+  }
 }
 
-export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '', bodyText: rawBodyText = '', applyControls: rawApplyControls = [], now = new Date() } = {}) {
+function hasApplyControl(controls = [], url = '') {
+  const patterns = [...APPLY_PATTERNS, ...hostApplyPatterns(url)];
+  return controls.some((control) => patterns.some((pattern) => pattern.test(control)));
+}
+
+// A stored title can carry a trailing location tag ("Engineer - Remote United
+// States", "Engineer (Berlin)") that a migrated page does not repeat. Only a
+// bracket group or a dash/pipe suffix that reads as a location is dropped; a
+// department suffix ("Director - Engineering") is part of the role.
+const LOCATION_SUFFIX = /^(?:remote|hybrid|on[- ]?site|work from home|anywhere|[^,]+,\s*[A-Za-z]{2,}\b)/i;
+function roleWithoutLocationTag(normalizedTitle) {
+  const bracket = normalizedTitle.search(/\s*[([]/);
+  const head = bracket === -1 ? normalizedTitle : normalizedTitle.slice(0, bracket);
+  const dash = /\s[-\u2013\u2014|]\s/.exec(head);
+  if (dash && LOCATION_SUFFIX.test(head.slice(dash.index + dash[0].length).trim())) {
+    return head.slice(0, dash.index).trim();
+  }
+  return head.trim();
+}
+
+function squashWords(text) {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+// True when the page text names the role: the whole normalized title, or at
+// least 60% of its distinct words (a search hit may abbreviate the title).
+// A location tag in the title is ignored when it is the only thing missing.
+function pageNamesTitle(bodyText, title) {
+  const wanted = squashWords(normalizeForMatch(title));
+  if (!wanted) return true;
+  const haystack = ` ${squashWords(bodyText)} `;
+  if (haystack.includes(` ${wanted} `)) return true;
+  const role = squashWords(roleWithoutLocationTag(normalizeForMatch(title))) || wanted;
+  if (role !== wanted && haystack.includes(` ${role} `)) return true;
+  const words = [...new Set(role.split(' '))];
+  const found = words.filter((w) => haystack.includes(` ${w} `)).length;
+  return found / words.length >= 0.6;
+}
+
+// A sign-in page is a refusal of the request, not evidence the posting closed.
+// The body test needs a sentence that asks for sign-in, so a "Sign in" link in a
+// landing page's navigation does not match.
+const SIGN_IN_URL_PATTERNS = [
+  /\/(?:log|sign)[-_]?in(?:[/?#.]|$)/i,
+  /\/(?:sso|oauth2?|authorize|accounts?\/login|session\/new)(?:[/?#.]|$)/i,
+];
+const SIGN_IN_BODY_PATTERNS = [
+  /\b(?:sign|log) in to (?:continue|view|apply|access|your)\b/i,
+  /\bplease (?:sign|log) in\b/i,
+  /\byou (?:must|need to) (?:be )?(?:signed|logged) in\b|\byou (?:must|need to) (?:sign|log) in\b/i,
+  /\bforgot (?:your )?password\b/i,
+];
+
+export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '', bodyText: rawBodyText = '', applyControls: rawApplyControls = [], expectedTitle = '', now = new Date() } = {}) {
   const bodyLines = normalizeForMatch(rawBodyText, { keepLineBreaks: true });
   const bodyText = bodyLines.replace(/\n/g, ' ');
   const applyControls = (Array.isArray(rawApplyControls) ? rawApplyControls : []).map((control) => normalizeForMatch(control));
@@ -434,6 +509,24 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // "expired" permanently filters a real job out of scans.
   const jobId = jobIdToken(requestedUrl);
   if (jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId)) {
+    // With the role title in hand the landing page can be judged: a generic
+    // careers page that never names the role is the dead posting's redirect
+    // (a 302 to the careers home), not a migrated copy of it. A migrated
+    // posting keeps its title, so a page that shows the title stays uncertain.
+    if (firstMatch(SIGN_IN_URL_PATTERNS, finalUrl) || firstMatch(SIGN_IN_BODY_PATTERNS, bodyText)) {
+      return {
+        result: 'uncertain',
+        code: 'sign_in_required',
+        reason: `redirected to ${finalUrl} — a sign-in page, not evidence the posting closed`,
+      };
+    }
+    if (expectedTitle && bodyText.trim().length >= MIN_CONTENT_CHARS && !pageNamesTitle(bodyText, expectedTitle)) {
+      return {
+        result: 'expired',
+        code: 'redirected_to_landing',
+        reason: `redirected to ${finalUrl} — job id "${jobId}" missing from final URL and the page does not name "${expectedTitle}"`,
+      };
+    }
     return {
       result: 'uncertain',
       code: 'redirected_off_posting',
@@ -449,7 +542,7 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
     return { result: 'expired', code: 'deadline_passed', reason: `application deadline passed: ${pastDeadline}` };
   }
 
-  if (hasApplyControl(applyControls)) {
+  if (hasApplyControl(applyControls, finalUrl)) {
     return { result: 'active', code: 'apply_control_visible', reason: 'visible apply control detected' };
   }
 
@@ -698,4 +791,62 @@ export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAU
     rows.push({ num: row.num, company: row.company, role: row.role, status: row.status, url });
   }
   return rows;
+}
+
+const PIPELINE_CHECKBOX = /^(\s*-\s*)\[([ xX])\](.*)$/;
+
+function pipelinePendingRows(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  let inPending = false;
+  const rows = [];
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (/^##[ \t]/.test(t)) inPending = sectionKind(t) === 'pending';
+    if (!inPending) continue;
+    const m = lines[i].match(PIPELINE_CHECKBOX);
+    if (!m || m[2] !== ' ') continue;
+    const url = m[3].split('|')[0].trim();
+    if (/^https?:\/\/\S+$/i.test(url) && postingUrl(url)) rows.push({ index: i, url });
+  }
+  return { lines, rows };
+}
+
+/**
+ * Posting URLs of the open (`- [ ]`) rows under `## Pending` in pipeline.md,
+ * once each. `local:` JD rows and rows with no http(s) URL are not checkable.
+ *
+ * @param {string} pipelineText
+ * @returns {string[]}
+ */
+export function pendingPipelineUrls(pipelineText) {
+  return [...new Set(pipelinePendingRows(pipelineText).rows.map((r) => r.url))];
+}
+
+/**
+ * Close open Pending rows whose posting is in `closedUrls`. The checkbox flip
+ * is the inbox Skip button's own writer (applyInboxSkip), so the row leaves the
+ * inbox and the batch queue the same way; a `closed YYYY-MM-DD` cell is then
+ * appended to each row that flipped. No line is removed.
+ *
+ * @param {string} pipelineText
+ * @param {Iterable<string>} closedUrls
+ * @param {string} day YYYY-MM-DD
+ * @returns {{text: string, closed: string[]}}
+ */
+export function planPendingExpiry(pipelineText, closedUrls, day) {
+  const closed = new Set([...closedUrls].filter(Boolean));
+  const nl = String(pipelineText ?? '').includes('\r\n') ? '\r\n' : '\n';
+  let text = String(pipelineText ?? '');
+  const hit = [];
+  for (const url of new Set(pipelinePendingRows(text).rows.map((r) => r.url))) {
+    if (!closed.has(url)) continue;
+    const before = text.split(/\r?\n/);
+    const res = applyInboxSkip(text, url, true);
+    if (!res.ok || res.changed === 0) continue;
+    const after = res.text.split(/\r?\n/);
+    for (let i = 0; i < after.length; i++) if (after[i] !== before[i]) after[i] += ` | closed ${day}`;
+    text = after.join(nl);
+    for (let n = 0; n < res.changed; n++) hit.push(url);
+  }
+  return { text, closed: hit };
 }
