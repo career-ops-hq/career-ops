@@ -1,0 +1,136 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { parseCvTextToMarkdown } from "../../src/lib/cv/pdf-parser.ts";
+
+test("parseCvTextToMarkdown handles empty and whitespace-only text without inventing facts", () => {
+  const empty = parseCvTextToMarkdown("");
+  assert.equal(empty.markdown, "");
+  assert.deepEqual(empty.candidate, {});
+  assert.deepEqual(empty.skills, []);
+
+  const ws = parseCvTextToMarkdown("   \n\n  \t ");
+  assert.equal(ws.markdown, "");
+});
+
+test("parseCvTextToMarkdown omits fabricated placeholder name when sparse text has no person name", () => {
+  const parsed = parseCvTextToMarkdown("EXPERIENCE:\nBuilt services in TypeScript.");
+  assert.ok(parsed.markdown.startsWith("# CV\n"));
+  assert.doesNotMatch(parsed.markdown, /# CV -- Candidate/);
+});
+
+test("parseCvTextToMarkdown retains unknown sections and unheaded content", () => {
+  const input = `
+Jane Doe
+jane.doe@example.com | (555) 123-4567 | San Francisco, CA
+linkedin.com/in/janedoe | github.com/janedoe | janedoe.dev
+
+Senior ML Engineer with extensive experience in production LLM architectures and distributed systems.
+
+WORK EXPERIENCE
+Staff AI Engineer at Acme AI (2022 - Present)
+- Designed and built retrieval-augmented generation pipelines using LangChain and PyTorch.
+- Reduced inference latency by 45%.
+
+PROJECTS
+OpenSource LLM Bench
+- Developed an open-source evaluation suite with 1,200+ stars.
+
+AWARDS & HONORS
+- Best Paper Award at NeurIPS Workshop 2023.
+
+EDUCATION
+Master of Science in Computer Science, Stanford University
+Bachelor of Science in Mathematics, UC Berkeley
+`;
+
+  const parsed = parseCvTextToMarkdown(input);
+
+  assert.equal(parsed.candidate.fullName, "Jane Doe");
+  assert.equal(parsed.candidate.email, "jane.doe@example.com");
+  assert.equal(parsed.candidate.phone, "(555) 123-4567");
+  assert.equal(parsed.candidate.location, "San Francisco, CA");
+  assert.equal(parsed.candidate.linkedin, "linkedin.com/in/janedoe");
+  assert.equal(parsed.candidate.github, "github.com/janedoe");
+  assert.equal(parsed.candidate.portfolio, "janedoe.dev");
+
+  assert.ok(parsed.markdown.includes("# CV -- Jane Doe"));
+  assert.ok(parsed.markdown.includes("**Email:** jane.doe@example.com"));
+  assert.ok(parsed.markdown.includes("**Location:** San Francisco, CA"));
+  assert.ok(parsed.markdown.includes("Senior ML Engineer with extensive experience"));
+  assert.ok(parsed.markdown.includes("## Work Experience"));
+  assert.ok(parsed.markdown.includes("Staff AI Engineer at Acme AI"));
+  assert.ok(parsed.markdown.includes("Reduced inference latency by 45%"));
+  assert.ok(parsed.markdown.includes("## Projects"));
+  assert.ok(parsed.markdown.includes("OpenSource LLM Bench"));
+  assert.ok(parsed.markdown.includes("## Awards & Honors"));
+  assert.ok(parsed.markdown.includes("Best Paper Award at NeurIPS Workshop 2023"));
+  assert.ok(parsed.markdown.includes("## Education"));
+  assert.ok(parsed.markdown.includes("Master of Science in Computer Science, Stanford University"));
+});
+
+test("parseCvTextToMarkdown preserves existing markdown headings and content", () => {
+  const input = `# Jane Doe
+**Email:** jane@example.com
+
+## Professional Summary
+Experienced engineer.
+
+## Publications
+1. Doe, J. (2024). Scalable Transformers. Journal of ML.
+
+## Certifications
+- AWS Certified Machine Learning - Specialty
+`;
+
+  const parsed = parseCvTextToMarkdown(input);
+  assert.ok(parsed.markdown.includes("# CV -- Jane Doe"));
+  assert.ok(parsed.markdown.includes("## Professional Summary"));
+  assert.ok(parsed.markdown.includes("Experienced engineer."));
+  assert.ok(parsed.markdown.includes("## Publications"));
+  assert.ok(parsed.markdown.includes("Scalable Transformers"));
+  assert.ok(parsed.markdown.includes("## Certifications"));
+  assert.ok(parsed.markdown.includes("AWS Certified Machine Learning - Specialty"));
+});
+
+test("parseCvTextToMarkdown extracts uppercase names, ignores role/heading names, and bounds location scanning", () => {
+  const upper = parseCvTextToMarkdown("JANE DOE\njane@doe.dev\nMadrid, Spain\n\nEXPERIENCE\n- Built APIs");
+  assert.equal(upper.candidate.fullName, "JANE DOE");
+  assert.equal(upper.candidate.location, "Madrid, Spain");
+  assert.doesNotMatch(upper.markdown, /## Jane Doe/);
+
+  const dublin = parseCvTextToMarkdown("Jane Doe\njane@doe.dev | Dublin, Ireland");
+  assert.equal(dublin.candidate.location, "Dublin, Ireland");
+
+  const headingFirst = parseCvTextToMarkdown("# Summary\nExperienced distributed systems engineer.");
+  assert.equal(headingFirst.candidate.fullName, undefined);
+  assert.ok(headingFirst.markdown.startsWith("# CV\n"));
+
+  const roleOnly = parseCvTextToMarkdown("Software Engineer\njane@doe.dev");
+  assert.equal(roleOnly.candidate.fullName, undefined);
+  assert.equal(roleOnly.candidate.title, "Software Engineer");
+  assert.ok(roleOnly.markdown.startsWith("# CV\n"));
+
+  const start = performance.now();
+  const largeNoComma = parseCvTextToMarkdown("A" + "x ".repeat(240_000));
+  const elapsedMs = performance.now() - start;
+  assert.equal(largeNoComma.candidate.location, undefined);
+  assert.ok(elapsedMs < 500, `expected linear location matching, took ${elapsedMs}ms`);
+});
+
+test("parseCvTextToMarkdown matches C++ and literal Node.js cleanly while avoiding Go false positives", () => {
+  const prose = parseCvTextToMarkdown("Jane Doe\nI help teams go to market using C++, Rust, and NodeXjs.");
+  assert.ok(prose.skills.includes("C++"));
+  assert.ok(prose.skills.includes("Rust"));
+  assert.ok(!prose.skills.includes("Node.js"));
+  assert.ok(!prose.skills.includes("Go"));
+
+  const explicit = parseCvTextToMarkdown("Jane Doe\nSkills: Go, Python, Node.js");
+  assert.ok(explicit.skills.includes("Go"));
+  assert.ok(explicit.skills.includes("Python"));
+  assert.ok(explicit.skills.includes("Node.js"));
+
+  const emphasized = parseCvTextToMarkdown("Jane Doe\n**Skills:** Go, Python");
+  assert.ok(emphasized.skills.includes("Go"));
+  assert.ok(emphasized.skills.includes("Python"));
+  assert.equal(emphasized.candidate.location, undefined);
+});
