@@ -206,6 +206,14 @@ const CALL_SITES = [
     args: [],
     probe: 'none',
   },
+  {
+    // Spawns archive-posting --pipeline and verify-ats in sequence, so one argv
+    // cannot be probed as a whole; listed for the flag enumeration.
+    source: 'web/src/app/api/pipeline-op/route.ts',
+    script: null,
+    args: ['--pipeline'],
+    probe: 'none',
+  },
 ];
 
 /**
