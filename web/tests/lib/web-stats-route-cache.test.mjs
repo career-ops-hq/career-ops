@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createStatsRouteCache, localImportClosure, statsDepsToken, STATS_DEP_FILES } from '../web/src/lib/stats-cache.mjs';
+import { createStatsRouteCache, localImportClosure, statsDepsToken, STATS_DEP_FILES } from '../../src/lib/stats-cache.mjs';
 
 function makeRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stats-cache-'));
@@ -164,7 +164,7 @@ test('localImportClosure follows relative imports transitively, through cycles, 
 });
 
 test('the real stats.mjs closure covers the modules that shape its payload', () => {
-  const checkout = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  const checkout = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
   const names = localImportClosure(path.join(checkout, 'stats.mjs')).map((f) => path.relative(checkout, f).split(path.sep).join('/'));
   for (const expected of ['stats.mjs', 'followup-cadence.mjs', 'funnel-stages.mjs', 'tracker-parse.mjs', 'path-resolver.mjs', 'lib/local-today.mjs', 'lib/yaml-document.mjs']) {
     assert.ok(names.includes(expected), `${expected} missing from ${names.join(', ')}`);
@@ -189,8 +189,8 @@ test('GET /api/stats spawns against the data root and revalidates on input chang
     t.skip('this Node cannot import route.ts (no type stripping)');
     return;
   }
-  const checkout = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-  await import('../web/tests/helpers/web-ts-alias-loader.mjs');
+  const checkout = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+  await import('../helpers/web-ts-alias-loader.mjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stats-route-'));
   fs.mkdirSync(path.join(root, 'data'), { recursive: true });
   fs.writeFileSync(path.join(root, 'data', 'scan-history.tsv'), 'url\tdiscovered\tstatus\tdate\n');
@@ -205,7 +205,7 @@ test('GET /api/stats spawns against the data root and revalidates on input chang
   process.chdir(path.join(checkout, 'web'));
 
   try {
-    const { GET } = await import('../web/src/app/api/stats/route.ts');
+    const { GET } = await import('../../src/app/api/stats/route.ts');
     const first = await (await GET()).json();
     assert.equal(first.available, true, 'first call runs stats.mjs');
     assert.ok(first.stats && typeof first.stats === 'object');
