@@ -47,6 +47,8 @@ test('ui-server rejects malformed IPv4, short dotted literals, and invalid IPv6 
     '256.1.1.1',
     '[bad::ipv6::addr]',
     'bad::ipv6::addr',
+    'fe80::1%eth0',
+    '[fe80::1%eth0]',
     'host name',
     'evil.example&calc',
   ]) {

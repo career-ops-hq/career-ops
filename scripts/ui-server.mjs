@@ -27,6 +27,7 @@ const HOST_PATTERN = /^(localhost|[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA
 
 function isValidHost(val) {
   if (typeof val !== "string" || val.length === 0 || val.length > 255) return false;
+  if (val.includes("%")) return false;
   if (/^\d+(\.\d+)*$/.test(val)) return net.isIPv4(val);
   if (val.startsWith("[") && val.endsWith("]")) {
     return net.isIPv6(val.slice(1, -1));
