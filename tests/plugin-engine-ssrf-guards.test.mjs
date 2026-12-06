@@ -105,6 +105,20 @@ test('resolveAndValidate blocks private IPv6, trailing-dot loopback, and .local/
     resolveAndValidate('sub.localhost.', { allowsLocalhost: true, lookup: async () => [{ address: '10.0.0.5', family: 4 }] }),
     /blocked address/,
   );
+  assert.deepEqual(
+    await resolveAndValidate('localhost.', {
+      allowsLocalhost: true,
+      lookup: async (h) => {
+        assert.equal(h, 'localhost.');
+        return [{ address: '127.0.0.1', family: 4 }];
+      },
+    }),
+    ['127.0.0.1'],
+  );
+  await assert.rejects(
+    resolveAndValidate('localhost.', { allowsLocalhost: true, lookup: async () => [{ address: '10.0.0.5', family: 4 }] }),
+    /blocked address/,
+  );
 
   const seenLookups = [];
   const okLookup = async (h) => {

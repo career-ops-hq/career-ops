@@ -98,12 +98,14 @@ export async function resolveAndValidate(hostname, { allowsLocalhost = false, ti
   }
 
   const lower = clean.toLowerCase();
-  if (LOOPBACK_HOSTS.has(lower)) {
-    if (allowsLocalhost) return ['127.0.0.1'];
+  const isLoopbackName = LOOPBACK_HOSTS.has(lower) || lower.endsWith('.localhost');
+  if (isLoopbackName && !allowsLocalhost) {
     throw new Error(`plugin egress to ${clean} is blocked (loopback host without allowsLocalhost)`);
   }
-  if (lower.endsWith('.localhost') && !allowsLocalhost) {
-    throw new Error(`plugin egress to ${clean} is blocked (loopback host without allowsLocalhost)`);
+  // Only exact non-trailing-dot loopback names skip DNS; trailing-dot and
+  // subdomain forms (e.g. `localhost.`, `sub.localhost`) validate DNS answers.
+  if (LOOPBACK_HOSTS.has(lookupHost.toLowerCase())) {
+    return ['127.0.0.1'];
   }
   if (lower.endsWith('.local') || lower.endsWith('.internal')) {
     throw new Error(`plugin egress to ${clean} is blocked (private/internal hostname)`);
