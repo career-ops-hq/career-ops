@@ -22,8 +22,8 @@
  */
 
 import {
-  existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync,
-  unlinkSync, writeFileSync,
+  closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync,
+  openSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync,
 } from 'fs';
 import { randomUUID } from 'crypto';
 import { dirname, join, resolve } from 'path';
@@ -260,22 +260,37 @@ function claimSlot(reportsDir, num, occupied, token) {
   }
 }
 
+const UNSAFE_SENTINEL = Symbol('unsafe-sentinel');
+
 function readSentinelOwner(sentinel) {
+  let fd;
   try {
     const st = lstatSync(sentinel, { throwIfNoEntry: false });
-    if (!st || st.isSymbolicLink() || !st.isFile()) return null;
-    return JSON.parse(readFileSync(sentinel, 'utf-8'));
-  } catch {
+    if (!st) return null;
+    if (st.isSymbolicLink() || !st.isFile()) return UNSAFE_SENTINEL;
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+    fd = openSync(sentinel, flags);
+    const fdStat = fstatSync(fd);
+    if (!fdStat.isFile() || fdStat.size > 65536) return UNSAFE_SENTINEL;
+    return JSON.parse(readFileSync(fd, 'utf-8'));
+  } catch (err) {
+    if (err?.code === 'ELOOP') return UNSAFE_SENTINEL;
     return null;
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch {}
+    }
   }
 }
 
 function releaseSlot(reportsDir, num, { token, force = false } = {}) {
   const sentinel = sentinelPath(reportsDir, num);
   try {
-    const st = lstatSync(sentinel, { throwIfNoEntry: false });
-    if (!st || st.isSymbolicLink() || !st.isFile()) return false;
-    if (!force && readSentinelOwner(sentinel)?.token !== token) return false;
+    const owner = readSentinelOwner(sentinel);
+    if (owner === UNSAFE_SENTINEL) return false;
+    if (!force && owner?.token !== token) return false;
+    const unlinkStat = lstatSync(sentinel, { throwIfNoEntry: false });
+    if (!unlinkStat || unlinkStat.isSymbolicLink() || !unlinkStat.isFile()) return false;
     unlinkSync(sentinel);
     return true;
   } catch (err) {
@@ -416,7 +431,9 @@ export async function gcStaleReportReservations(options = {}) {
         if (!st || st.isSymbolicLink() || !st.isFile()) continue;
         if (now - st.mtimeMs > maxAgeMs) {
           const owner = readSentinelOwner(fullPath);
-          if (owner?.pid && processIsAlive(owner.pid)) continue;
+          if (owner === UNSAFE_SENTINEL || (owner?.pid && processIsAlive(owner.pid))) continue;
+          const unlinkStat = lstatSync(fullPath, { throwIfNoEntry: false });
+          if (!unlinkStat || unlinkStat.isSymbolicLink() || !unlinkStat.isFile()) continue;
           unlinkSync(fullPath);
           removed++;
           process.stderr.write(`reserve-report-num: GC stale sentinel ${name}\n`);

@@ -72,13 +72,18 @@ test('gcStaleReportReservations and releaseReportNumbers do not follow or delete
     return;
   }
 
+  const staleRegular = join(reportsDir, '008-RESERVED.md');
+  writeFileSync(staleRegular, JSON.stringify({ pid: 999999, token: 'dead-owner' }));
+  utimesSync(staleRegular, oldTime, oldTime);
+
   const gcCount = await gcStaleReportReservations({
     rootDir: dir,
     reportsDir,
     trackerPath: join(dir, 'applications.md'),
     maxAgeMs: 1000,
   });
-  assert.equal(gcCount, 0);
+  assert.equal(gcCount, 1);
+  assert.equal(existsSync(staleRegular), false);
   assert.equal(existsSync(linkSentinel), true);
   assert.equal(existsSync(outside), true);
 
