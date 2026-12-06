@@ -97,3 +97,19 @@ test('a 萬-magnitude profile floor is read in units of ten thousand', () => {
   assert.equal(result.unknown, false);
   assert.equal(result.score, 5);
 });
+
+test('a decimal 萬 magnitude keeps its period as a decimal point', () => {
+  // "120.500萬" is 120.5 萬 = 1,205,000. With the unit stripped first, the
+  // period read as a thousands separator and the figure came out 1,205,000,000.
+  const [one] = extractJdComp('年薪 NT$120.500萬').annual;
+  assert.deepEqual([one.min, one.max, one.currency], [1205000, 1205000, 'TWD']);
+  const [range] = extractJdComp('年薪 NT$120.500-150.500萬').annual;
+  assert.deepEqual([range.min, range.max], [1205000, 1505000]);
+  const [short] = extractJdComp('年薪 NT$120.5萬').annual;
+  assert.equal(short.min, 1205000);
+});
+
+test('a decimal 萬 magnitude in the profile floor is not inflated', () => {
+  assert.equal(profileFloor({ compensation: { minimum: 'NT$120.500萬' } }).value, 1205000);
+  assert.equal(profileFloor({ compensation: { minimum: 'NT$120.5萬' } }).value, 1205000);
+});

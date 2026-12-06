@@ -1281,14 +1281,30 @@ function parseCapturedRange(lo, hi) {
   const loText = clean(lo);
   if (!loText) return null;
   const hiText = clean(hi);
-  // 万/萬 (×10,000) is not in `parseAmount`'s unit vocabulary (k, m, LPA…),
-  // so the CJK magnitude is stripped before parsing and reapplied after. As
-  // with the shared "k" in "80-90k", a 万/萬 on either bound scales both:
-  // "120-150萬" is 1,200,000–1,500,000, never 120–150.
-  const wan = /[万萬]/.test(loText) || /[万萬]/.test(hiText);
-  const parsed = parseAmount((hiText ? `${loText}-${hiText}` : loText).replace(/[万萬]/g, ''));
-  if (!parsed) return null;
-  return wan ? { min: parsed.min * 10000, max: parsed.max * 10000, mid: parsed.mid * 10000 } : parsed;
+  return parseWithWan(hiText ? `${loText}-${hiText}` : loText);
+}
+
+/**
+ * parseAmount() for text that may carry a 万/萬 (×10,000) magnitude.
+ *
+ * parseAmount reads 万/萬 itself, with the Chinese separator rules (a period is
+ * a decimal point there: "120.500萬" is 1,205,000), and a 万/萬 on either bound
+ * of a range scales both. So the text goes in whole, unit included, and nothing
+ * is rescaled here. Stripping the unit first sent the figure through the generic
+ * rules, where "120.500" is a thousands group, and the rescale then read it as
+ * 1,205,000,000. Only a figure parseAmount cannot read with the unit on, such as
+ * the comma-grouped "1,200萬", falls back to strip-and-scale.
+ *
+ * @param {string} text
+ * @returns {{min: number, max: number, mid: number}|null}
+ */
+function parseWithWan(text) {
+  const whole = parseAmount(text);
+  if (whole || !/[万萬]/.test(text)) return whole;
+  const stripped = parseAmount(text.replace(/[万萬]/g, ''));
+  return stripped
+    ? { min: stripped.min * 10000, max: stripped.max * 10000, mid: stripped.mid * 10000 }
+    : null;
 }
 
 /**
@@ -1445,15 +1461,13 @@ export function profileFloor(profile) {
   // the currency and are not part of the figure `parseAmount` reads.
   const glued = /(?<![A-Za-z])(A|AU|C|CA|NZ|S|SG|HK|MX|R|NT|US)\$/i.exec(rawText);
   const amountText = glued ? rawText.replace(glued[0], '$') : rawText;
-  // 万/萬 (×10,000) is not in `parseAmount`'s unit vocabulary either; same
-  // strip-and-reapply as parseCapturedRange above.
-  const wanScale = /[万萬]/.test(amountText) ? 10000 : 1;
-  const parsed = parseAmount(amountText.replace(/[万萬]/g, ''));
+  // 万/萬 goes to parseAmount with the figure (see parseWithWan above).
+  const parsed = parseWithWan(amountText);
   const symbol = amountText.match(/[$€£¥₹]/)?.[0];
   const gluedCurrency = glued ? DOLLAR_PREFIX_CURRENCY[glued[1].toUpperCase()] : null;
   // A named currency ("C$100k", "EUR 90k", "90k €") outranks the bare-symbol guess.
   const named = compensationCurrency(rawText);
-  return { value: parsed ? parsed.min * wanScale : null, currency: declared ?? gluedCurrency ?? (named || toCurrencyCode(symbol)), raw: rawText };
+  return { value: parsed ? parsed.min : null, currency: declared ?? gluedCurrency ?? (named || toCurrencyCode(symbol)), raw: rawText };
 }
 
 /**
