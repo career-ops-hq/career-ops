@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'child_process';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { validateFlags } from '../lib/cli-flags.mjs';
+
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
 // Flag-only CLIs used to silently discard a stray positional argument:
 // `weekly-digest.mjs --summry` (a flag whose dashes were lost in editing, or a
@@ -19,14 +23,14 @@ const FLAG_ONLY_SCRIPTS = [
 
 for (const script of FLAG_ONLY_SCRIPTS) {
   test(`${script} rejects a stray positional argument`, () => {
-    const r = spawnSync(process.execPath, [script, 'stray-positional'], { encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [join(ROOT, script), 'stray-positional'], { encoding: 'utf8' });
     assert.notEqual(r.status, 0, 'a stray positional must be a usage error, not silently ignored');
     assert.match(r.stderr, /unexpected argument\(s\): stray-positional/);
   });
 }
 
 test('value-flag operands are not mistaken for positionals', () => {
-  const r = spawnSync(process.execPath, ['weekly-digest.mjs', '--from', '2099-01-01', '--to', '2099-01-31', '--dir', '/nonexistent-dir-xyz'], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [join(ROOT, 'weekly-digest.mjs'), '--from', '2099-01-01', '--to', '2099-01-31', '--dir', '/nonexistent-dir-xyz'], { encoding: 'utf8' });
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /--dir not found/, `operands must reach their flags: ${r.stderr}`);
 });
