@@ -12,7 +12,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT } from './helpers.mjs';
 
-const { normalizeCompanyName } = await import(pathToFileURL(join(ROOT, 'invite-match.mjs')).href);
+const { normalizeCompanyName, matchInvite, extractCjkLegalForms } = await import(pathToFileURL(join(ROOT, 'invite-match.mjs')).href);
+const { detectReposts, companyKey } = await import(pathToFileURL(join(ROOT, 'detect-reposts.mjs')).href);
 
 test('Japanese legal forms strip as prefix, suffix, or both', () => {
   assert.equal(normalizeCompanyName('株式会社ABC'), 'abc');
@@ -56,4 +57,37 @@ test('mixed CJK and Latin end forms strip together', () => {
   assert.equal(normalizeCompanyName('Acme 株式会社 Inc'), 'acme');
   assert.equal(normalizeCompanyName('株式会社ABC Co'), 'abc');
   assert.equal(normalizeCompanyName('Acme Inc 株式会社'), 'acme');
+});
+
+test('conflicting explicit Japanese legal forms stay separate in invite matching and repost clustering', () => {
+  assert.equal(extractCjkLegalForms('ABC株式会社'), '株式会社');
+  assert.equal(extractCjkLegalForms('ABC（株）'), '株式会社');
+  assert.equal(extractCjkLegalForms('ABC合同会社'), '合同会社');
+  assert.equal(extractCjkLegalForms('ABC'), null);
+
+  const trackerRows = [
+    { num: 1, company: 'ABC合同会社', role: 'SWE', status: 'Applied', date: '2026-01-01', notes: 'REQ-42' },
+    { num: 2, company: 'ABC', role: 'SWE', status: 'Applied', date: '2026-01-02', notes: '' },
+  ];
+  const matchedFromKK = matchInvite({ company: 'ABC株式会社', date: null, reqId: 'req-42' }, trackerRows);
+  assert.deepEqual(matchedFromKK.map((c) => c.appNumber), [2]);
+
+  const compatibleFromKK = matchInvite({ company: '株式会社ABC', date: null, reqId: null }, [
+    { num: 3, company: 'ABC（株）', role: 'SWE', status: 'Applied', date: '2026-01-03', notes: '' },
+  ]);
+  assert.equal(compatibleFromKK.length, 1);
+  assert.equal(compatibleFromKK[0].nameScore, 1);
+
+  const conflictReposts = detectReposts([
+    { status: 'added', url: 'https://a.example/1', company: 'ABC株式会社', title: 'Backend Engineer', date: new Date('2026-01-01T00:00:00Z'), dateStr: '2026-01-01' },
+    { status: 'added', url: 'https://a.example/2', company: 'ABC合同会社', title: 'Backend Engineer', date: new Date('2026-01-20T00:00:00Z'), dateStr: '2026-01-20' },
+  ]);
+  assert.equal(conflictReposts.length, 0, 'KK and GK must never merge into one repost cluster');
+
+  const mixedAgeClusters = detectReposts([
+    { status: 'added', url: 'https://a.example/1', company: '株式会社ABC', normCompany: '株式会社abc', title: 'Backend Engineer', date: new Date('2026-01-01T00:00:00Z'), dateStr: '2026-01-01' },
+    { status: 'added', url: 'https://a.example/2', company: 'ABC', normCompany: 'abc', title: 'Backend Engineer', date: new Date('2026-01-20T00:00:00Z'), dateStr: '2026-01-20' },
+  ]);
+  assert.equal(mixedAgeClusters.length, 1, 'mixed-age pre/post-CJK-strip rows for compatible forms cluster together');
+  assert.equal(companyKey({ company: '株式会社ABC', normCompany: '株式会社abc' }), 'abc');
 });

@@ -186,12 +186,58 @@ export { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS };
  * @param {string} name
  * @returns {string}
  */
-export function normalizeCompanyName(name) {
-  let key = String(name ?? '')
+const CJK_PAREN_FORMS = [
+  ['(株)', '株式会社'],
+  ['(有)', '有限会社'],
+  ['(同)', '合同会社'],
+  ['(資)', '合資会社'],
+  ['(名)', '合名会社'],
+];
+
+/**
+ * Strip CJK legal-entity forms only from the leading/trailing edges of an
+ * already normalized key, recording any stripped forms in `collected`.
+ */
+export function stripCjkEdgeForms(rawKey, collected = null) {
+  let key = String(rawKey ?? '').trim();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const form of CJK_LEGAL_FORMS) {
+      const prefixRe = new RegExp(`^${form}\\s*`);
+      const suffixRe = new RegExp(`\\s*${form}$`);
+      if (prefixRe.test(key)) {
+        if (collected) collected.push(form);
+        key = key.replace(prefixRe, '').trim();
+        changed = true;
+      }
+      if (suffixRe.test(key)) {
+        if (collected) collected.push(form);
+        key = key.replace(suffixRe, '').trim();
+        changed = true;
+      }
+    }
+  }
+  return key;
+}
+
+function stripEdgeFormsAndCollect(name) {
+  const pre = String(name ?? '')
     // NFKC before folding so full-width and half-width spellings of the same
     // name compare equal, matching the shared normalizeTextKey() contract.
     .normalize('NFKC')
-    .toLowerCase()
+    .toLowerCase();
+
+  const cjkForms = [];
+  // Capture edge parenthesized CJK legal abbreviations (e.g. "ABC（株）" / "（株）ABC")
+  // before removing parentheticals so 株式会社 stays distinguishable from bare names.
+  for (const [abbr, full] of CJK_PAREN_FORMS) {
+    const escaped = abbr.replace(/[()]/g, '\\$&');
+    const re = new RegExp(`^${escaped}|${escaped}$|\\s${escaped}(?=\\s|$)`);
+    if (re.test(pre)) cjkForms.push(full);
+  }
+
+  let key = pre
     .replace(/\([^)]*\)/g, ' ')
     .replace(/&/g, ' and ')
     // Letters and digits of ANY script, not just [a-z0-9]: the Latin-only
@@ -215,12 +261,10 @@ export function normalizeCompanyName(name) {
   let changed = true;
   while (changed) {
     changed = false;
-    for (const form of CJK_LEGAL_FORMS) {
-      const stripped = key.replace(new RegExp(`^${form}\\s*|\\s*${form}$`), '').trim();
-      if (stripped !== key) {
-        key = stripped;
-        changed = true;
-      }
+    const afterCjk = stripCjkEdgeForms(key, cjkForms);
+    if (afterCjk !== key) {
+      key = afterCjk;
+      changed = true;
     }
     for (const suffix of LEGAL_SUFFIXES) {
       const re = new RegExp(`\\s${suffix}$`);
@@ -239,7 +283,29 @@ export function normalizeCompanyName(name) {
     }
   }
 
-  return key;
+  return {
+    key,
+    cjkFormKey: cjkForms.length ? [...new Set(cjkForms)].sort().join('|') : null,
+  };
+}
+
+export function normalizeCompanyName(name) {
+  return stripEdgeFormsAndCollect(name).key;
+}
+
+/**
+ * Canonical key of explicit CJK edge legal forms on `name` (e.g. '株式会社',
+ * '合同会社'), or null when none are present. Used so 株式会社 and 合同会社
+ * are never merged as the same legal entity while bare names still match either.
+ */
+export function extractCjkLegalForms(name) {
+  return stripEdgeFormsAndCollect(name).cjkFormKey;
+}
+
+export function hasConflictingCjkLegalForm(nameA, nameB) {
+  const formA = extractCjkLegalForms(nameA);
+  const formB = extractCjkLegalForms(nameB);
+  return Boolean(formA && formB && formA !== formB);
 }
 
 /**
@@ -887,10 +953,15 @@ export function matchInvite(signals, trackerRows) {
 
   const targetKey = normalizeCompanyName(signals.company);
   if (!targetKey) return [];
+  const targetCjkForm = extractCjkLegalForms(signals.company);
   const reqId = signals.reqId?.toLowerCase();
 
   const scored = [];
   for (const row of trackerRows) {
+    if (targetCjkForm) {
+      const rowCjkForm = extractCjkLegalForms(row.company);
+      if (rowCjkForm && rowCjkForm !== targetCjkForm) continue;
+    }
     const rowKey = normalizeCompanyName(row.company);
     const nameScore = companySimilarity(targetKey, rowKey);
     if (nameScore <= 0) continue;
