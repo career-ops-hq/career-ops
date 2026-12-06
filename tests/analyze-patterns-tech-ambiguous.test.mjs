@@ -22,6 +22,9 @@ test('lowercase rails / java / ruby count when the next words name the stack', (
   assert.deepEqual(extractTechMentions('rails framework experience'), ['Rails']);
   assert.deepEqual(extractTechMentions('java developer needed'), ['Java']);
   assert.deepEqual(extractTechMentions('java 17 migration'), ['Java']);
+  assert.deepEqual(extractTechMentions('java experience required'), ['Java']);
+  // The prose reading is still refused when the next word is not a stack word.
+  assert.deepEqual(extractTechMentions('a cup of java every morning'), []);
   assert.deepEqual(extractTechMentions('ruby developer with gem experience'), ['Ruby']);
 });
 
