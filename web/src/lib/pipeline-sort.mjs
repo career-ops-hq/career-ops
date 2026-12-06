@@ -9,11 +9,11 @@ export function compareTrackerNumbers(a, b) {
   return Number(a?.n) - Number(b?.n);
 }
 
-export const DEFAULT_SORT = { key: "posted", dir: -1 };
+export const DEFAULT_SORT = { key: "score", dir: -1 };
 
 /**
- * The Pipeline sort from the URL. No sort param means the default (posted,
- * newest first); an explicit param, including one a saved view writes, wins.
+ * The Pipeline sort from the URL. No sort param means the default (score,
+ * best fit first); an explicit param, including one a saved view writes, wins.
  *
  * @param {string | null | undefined} sortParam
  * @param {string | null | undefined} dirParam
