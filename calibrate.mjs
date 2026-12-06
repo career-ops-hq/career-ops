@@ -506,6 +506,14 @@ if (isMainModule(import.meta.url)) {
   // to be a whole number of at least 1, in either flag spelling.
   const minBandRaw = hasFlag(argv, '--min-band-n') ? (flagValue(argv, '--min-band-n') ?? '') : undefined;
   const minBandText = minBandRaw === undefined ? '' : minBandRaw.trim();
+  // An empty or blank operand is a MISSING value whichever way it was spelled:
+  // `--min-band-n=` already exits 1 through the shared guard, so `--min-band-n ""`
+  // (which the guard lets through) gets the same message and exit code instead of
+  // a malformed-number exit 2.
+  if (minBandRaw !== undefined && minBandText === '') {
+    console.error('Error: --min-band-n requires a value');
+    process.exit(1);
+  }
   const minBandN = minBandRaw === undefined ? 5 : (/^[1-9]\d*$/.test(minBandText) ? Number(minBandText) : NaN);
   if (!Number.isSafeInteger(minBandN) || minBandN < 1) {
     console.error('--min-band-n must be a positive integer');
