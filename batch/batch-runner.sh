@@ -465,6 +465,23 @@ init_state() {
   fi
 }
 
+# Without its header, the rewrite in update_state_unlocked copies the first
+# data row as the header and writes that row again on every update. The caller
+# holds the state lock (run_with_state_lock), so the copy and rename cannot
+# drop a worker's concurrent update.
+repair_state_header_unlocked() {
+  [[ -s "$STATE_FILE" && "$(head -c 3 "$STATE_FILE")" != $'id\t' ]] || return 0
+  local heal
+  heal=$(mktemp "$STATE_FILE.tmp.XXXXXX") || return 1
+  if { printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'; cat "$STATE_FILE"; } > "$heal"; then
+    chmod "${STATE_FILE_MODE:-644}" "$heal" 2>/dev/null || true
+    mv -f "$heal" "$STATE_FILE"
+  else
+    rm -f "$heal"
+    return 1
+  fi
+}
+
 # A lock held longer than this is assumed abandoned, independent of the
 # PID-liveness check below. This exists because `kill -0 $pid` is unreliable
 # on Git Bash/Windows (MSYS PIDs from $!/$BASHPID don't reliably map to real
@@ -2424,6 +2441,7 @@ main() {
   init_state
 
   if [[ "$DRY_RUN" == "false" ]]; then
+    run_with_state_lock repair_state_header_unlocked
     reconcile_recovery_records
   fi
 
