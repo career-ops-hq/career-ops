@@ -40,7 +40,14 @@
  *   2  the profile does not parse, or a known key is set to a value readers ignore
  */
 
-import { readFileSync, existsSync } from 'fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+} from 'fs';
 import { join, dirname, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { hasYamlContent, loadYaml } from './lib/yaml-document.mjs';
@@ -49,6 +56,63 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
+const MAX_YAML_BYTES = 16 * 1024 * 1024;
+
+function lstatOrNull(filePath) {
+  try {
+    return lstatSync(filePath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function readRegularFileUtf8Bounded(filePath, maxBytes, label = 'file') {
+  const lst = lstatOrNull(filePath);
+  if (!lst) {
+    throw new Error(`${label} not found: ${filePath}`);
+  }
+  if (lst.isSymbolicLink()) {
+    throw new Error(`Refusing symlink for ${label}: ${filePath}`);
+  }
+  if (!lst.isFile()) {
+    throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+  }
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = openSync(filePath, flags);
+  } catch (err) {
+    if (err?.code === 'ELOOP') {
+      throw new Error(`Refusing symlink for ${label}: ${filePath}`);
+    }
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+    }
+    if (st.size > maxBytes) {
+      throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+    }
+    const chunks = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const bytesRead = readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total).toString('utf-8');
+  } finally {
+    closeSync(fd);
+  }
+}
 
 export const EXAMPLE_PATH = join(CODE_ROOT, 'config', 'profile.example.yml');
 export const DEFAULT_PROFILE_PATH = getProfilePath();
@@ -321,14 +385,29 @@ if (isMainModule(import.meta.url)) {
     console.error('Error: --profile requires a value');
     process.exit(1);
   }
+  const KNOWN_FLAGS = ['--profile', '--json', '--self-test', '--help', '-h'];
+  const USAGE = 'Usage: node validate-profile.mjs [--profile <path>] [--json] [--self-test]';
+  const isFlagToken = (a) => a.startsWith('--') || KNOWN_FLAGS.includes(a.split('=')[0]);
+  const unexpectedPositionals = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--profile') {
+      if (args[i + 1] !== undefined && !isFlagToken(args[i + 1])) i += 1;
+      continue;
+    }
+    if (!args[i].startsWith('-')) unexpectedPositionals.push(args[i]);
+  }
+  if (unexpectedPositionals.length > 0) {
+    console.error(`Error: unexpected argument(s): ${unexpectedPositionals.join(', ')}. ${USAGE}`);
+    process.exit(1);
+  }
   // Before anything else, --self-test included: an unknown flag (`--jsno`) used
   // to be ignored, and `--profile=path` fell through to the default profile
   // because indexOf() cannot see the `=` spelling. requireOperand: `--profile`
   // with nothing after it is a usage error, not a quiet fallback.
   validateFlags(
     args,
-    ['--profile', '--json', '--self-test', '--help', '-h'],
-    'Usage: node validate-profile.mjs [--profile <path>] [--json] [--self-test]',
+    KNOWN_FLAGS,
+    USAGE,
     { valueFlags: ['--profile'], requireOperand: true },
   );
   if (args.includes('--self-test')) runSelfTest();
@@ -345,8 +424,13 @@ Examples:
     process.exit(0);
   }
   const explicitProfile = flagValue(args, '--profile');
+  if (explicitProfile?.includes('\0')) {
+    console.error('Error: --profile path contains a NUL byte.');
+    process.exit(1);
+  }
   const profilePath = explicitProfile || DEFAULT_PROFILE_PATH;
-  if (!existsSync(profilePath)) {
+  const profileStat = lstatOrNull(profilePath);
+  if (!profileStat) {
     // A path the user typed that is not there is a usage error (exit 1, as the
     // header says); "nothing to validate" at exit 0 would read as a clean bill
     // of health for a typo. Only the default path may be absent: that is a
@@ -358,8 +442,22 @@ Examples:
     console.log(`No profile at ${profilePath} — nothing to validate.`);
     process.exit(0);
   }
-  const example = existsSync(EXAMPLE_PATH) ? readFileSync(EXAMPLE_PATH, 'utf-8') : '';
-  const { findings } = validateProfile(readFileSync(profilePath, 'utf-8'), example, profilePath);
+  if (profileStat.isSymbolicLink() || !profileStat.isFile()) {
+    console.error(`validate-profile: refusing unsafe profile target (symlink or non-regular file): ${profilePath}`);
+    process.exit(1);
+  }
+  let example = '';
+  let profileText;
+  try {
+    example = lstatOrNull(EXAMPLE_PATH)
+      ? readRegularFileUtf8Bounded(EXAMPLE_PATH, MAX_YAML_BYTES, 'example profile file')
+      : '';
+    profileText = readRegularFileUtf8Bounded(profilePath, MAX_YAML_BYTES, 'profile file');
+  } catch (err) {
+    console.error(`validate-profile: ${err.message}`);
+    process.exit(1);
+  }
+  const { findings } = validateProfile(profileText, example, profilePath);
   if (args.includes('--json')) {
     console.log(JSON.stringify({ profile: profilePath, findings }, null, 2));
   } else if (findings.length === 0) {
