@@ -82,3 +82,23 @@ test('an ASCII parenthesis qualifier and closing hashes do not hide a Japanese h
   const prose = extractJdSkillsByClass('必須スキル\n- Rust\n給与計算(経理)システムの Python 開発経験\n- Docker\n');
   assert.deepEqual(prose.required, ['Rust', 'Python', 'Docker']);
 });
+
+test('a Japanese heading with a parenthetical keeps its skill list or its qualifier', () => {
+  // A skill list in the parentheses is read; a qualifier is not a skill.
+  const list = extractJdSkillsByClass('必須条件(Python、Docker)\n- Rust\n');
+  assert.deepEqual([...list.required].sort(), ['Docker', 'Python', 'Rust']);
+  const qualifier = extractJdSkillsByClass('必須条件(経験者)\n- Rust\n');
+  assert.deepEqual(qualifier.required, ['Rust']);
+  // A complete preferred label with a qualifier is a section heading, so the
+  // bullet after it is preferred, not required.
+  for (const heading of ['歓迎スキル(経験者)', '歓迎スキル（任意）', '## 歓迎スキル(任意) ##']) {
+    const scan = extractJdSkillsByClass(`必須スキル\n- Rust\n${heading}\n- Docker\n`);
+    assert.deepEqual(scan.required, ['Rust'], heading);
+    assert.deepEqual(scan.preferred, ['Docker'], heading);
+  }
+  const preferredList = extractJdSkillsByClass('必須スキル\n- Rust\n歓迎スキル(Go、Kubernetes)\n- Docker\n');
+  assert.deepEqual([...preferredList.preferred].sort(), ['Docker', 'Go', 'Kubernetes']);
+  // A sentence that merely starts with the label is still prose.
+  const prose = extractJdSkillsByClass('必須スキル\n- Rust\n歓迎スキルとして(Go)の経験\n- Docker\n');
+  assert.equal(prose.sawPreferred, false);
+});

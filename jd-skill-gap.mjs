@@ -125,6 +125,19 @@ const PREFERRED_HEADER_TERMS = [
 // opening parenthesis (ASCII or fullwidth) for a qualifier, optional closing hashes ("## 必須条件 ##"), or a middle dot / slash joining two labels.
 const JA_HEADING_END = '(?=\\s*(?:[:\uFF1A\u3011\\]\uFF09)(\uFF08\\[\u30FB/\uFF0F]|#*\\s*$))';
 
+// A Japanese requirement or preferred label followed by one parenthetical, and
+// nothing else on the line: "必須条件(Python、Docker)", "歓迎スキル(経験者)",
+// "## 歓迎スキル(Go) ##". Group 1 is the parenthetical's content: either a skill
+// list or a qualifier. "歓迎スキルとして…" is prose and does not match, because
+// the parenthesis has to follow the label directly.
+const JA_PAREN_HEADING_RE = new RegExp(
+  '^(?:#{1,6}\\s*)?\u3010?\\s*(?:' + [
+    '歓迎条件', '歓迎スキル', '応募資格', '応募条件', '必須条件', '必須要件', '必須スキル',
+    '職務要件', '求める人材', '求める人物像', '求めるスキル',
+  ].join('|') + ')\\s*[(\uFF08]([^()\uFF08\uFF09]*)[)\uFF09]\\s*\u3011?\\s*(?:#+\\s*)?$',
+  'u',
+);
+
 const PREFERRED_HEADER_TERMS_CJK = [
   '\u52A0\u5206\u9879',         // 加分项 (zh-CN)
   '\u52A0\u5206\u9805\u76EE',   // 加分項目
@@ -472,6 +485,8 @@ function isPreferredSectionHeader(line) {
   // Preference wording followed by the thing preferred is one optional
   // requirement; requirementLineClass() still reads that line as preferred.
   if (PT_INLINE_PREFERENCE_RE.test(label)) return false;
+  // "歓迎スキル(経験者)": a complete preferred label with a parenthetical.
+  if (JA_PAREN_HEADING_RE.test(text.trim())) return true;
   if (/[:：]$/.test(label) || /^#{1,6}\s/.test(raw)
     || /^(?:\*\*[^*]+\*\*|__[^_]+__)$/.test(raw)) return true;
   // Preserve the existing heading-plus-inline-list form, e.g.
@@ -584,7 +599,11 @@ function scanJd(jdText) {
       let inline = colon === -1 ? '' : headerLine.slice(colon + 1);
       // A qualified heading may carry its list in parentheses instead:
       // "Basic Qualifications (Python and Kubernetes)", full-width included.
-      if (!inline && QUALIFIED_REQUIREMENT_HEADER_RE.test(headerLine)) {
+      // Japanese labels carry theirs the same way: "必須条件(Python、Docker)".
+      // A qualifier such as (経験者) holds no skill token and adds nothing.
+      const jaParen = !inline ? JA_PAREN_HEADING_RE.exec(headerLine.trim()) : null;
+      if (jaParen) inline = jaParen[1];
+      else if (!inline && QUALIFIED_REQUIREMENT_HEADER_RE.test(headerLine)) {
         const paren = headerLine.search(/[(（]/);
         if (paren !== -1) inline = headerLine.slice(paren + 1);
       }
@@ -594,7 +613,7 @@ function scanJd(jdText) {
       // other heading keeps the #5173 rule: a sentence after the colon ("About
       // you: Curious about Kubernetes.") is not a list.
       if (/[;,、，；]/.test(inline)) addSkillTokens(inline, collectorFor(blockClass, inline));
-      else if (QUALIFIED_REQUIREMENT_HEADER_RE.test(headerLine)) {
+      else if (jaParen || QUALIFIED_REQUIREMENT_HEADER_RE.test(headerLine)) {
         for (const skill of extractSkills(inline)) collectorFor(blockClass, inline).add(skill);
       }
       continue;
