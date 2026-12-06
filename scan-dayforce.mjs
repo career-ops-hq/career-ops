@@ -802,10 +802,11 @@ if (isMainModule(import.meta.url)) {
   // --tenant takes a value, so it is a valueFlag: validateFlags rejects any
   // `--flag=value` form of a flag that is not declared one, which would stop
   // `--tenant=gnghcm` here before parseArgs() could read it. parseArgs() reads
-  // both forms through flagValue(), and still owns the message for a missing
-  // value ("--tenant requires a value, e.g. --tenant gnghcm"): requireOperand
-  // stays off so that message is not replaced by its generic line.
-  validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE, { valueFlags: ['--tenant'] });
+  // both forms through flagValue(). requireOperand reports a value-less
+  // `--tenant` here with the shared "--tenant requires a value" line (exit 1);
+  // parseArgs() still rejects an empty or dash-led value and a repeated flag
+  // with different values, with its own message.
+  validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE, { valueFlags: ['--tenant'], requireOperand: true });
   main().catch(err => {
     console.error('Fatal:', err.message);
     // process.exitCode, not process.exit(): on Windows Node 24 aborts when
