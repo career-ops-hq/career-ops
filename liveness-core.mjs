@@ -40,7 +40,7 @@ const HARD_EXPIRED_PATTERNS = [
   // lookahead), or a channel-qualified fill ("filled through another channel",
   // which leaves THIS posting open). Both guards avoid the worse error: reading a LIVE posting whose
   // copy says "once the application form has been filled…" as expired.
-  /\b(?:job|jobs|position|role|posting|opening|vacancy|requisition|req|listing)\b[\s\S]{0,60}?(?<!\b(?:application|form)\s)has been filled\b(?!\s+out)(?!\s+(?:from|on|via|through)\b)/i,
+  /\b(?:job|jobs|position|role|posting|opening|vacancy|requisition|req|listing)\b[\s\S]{0,60}?(?<!\b(?:application|form)\s)has been filled\b(?!\s+out)(?!\s+(?:from|via|through)\b)(?!\s+on\s+(?!(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|(?:mon|tues?|wednes|thurs?|fri|satur|sun)day\b)))/i,
   /this job has expired/i,
   /job posting has expired/i,
   // "no longer accepting applications from staffing agencies / via email" is
@@ -157,7 +157,7 @@ const HARD_EXPIRED_PATTERNS = [
   // base and a combining mark that normalizeForMatch() strips ("すでに" → "すてに").
   /(?:この|本)?(?:求人|募集|ホシション)は?(?:既に|すてに)?(?:掲載を)?(?:終了|受付終了)(?:しました|いたしました|となりました)(?!ら)/u,
   // Chinese, simplified and traditional.
-  /(?:该|此|本)(?:职位|岗位|职缺|招聘信息)(?:已|已经)(?:下线|关闭|过期|结束|招满|停止招聘|失效)/u,
+  /(?<!如果|若是|若|假如|倘若|一旦|如)(?:该|此|本)(?:职位|岗位|职缺|招聘信息)(?:已|已经)(?:下线|关闭|过期|结束|招满|停止招聘|失效)/u,
   /(?:該|此|本)(?:職位|職缺|職務|招聘信息)(?:已|已經)(?:下架|關閉|過期|結束|額滿|失效)/u,
   // Portuguese closure banner. ITJobs.pt answers a closed ad with HTTP 200 and
   // a page headed "Anúncio inactivo" that says "O anúncio que procura expirou
@@ -391,10 +391,16 @@ function cutAtRelatedRail(text) {
   return relatedAt === -1 ? text : text.slice(0, relatedAt);
 }
 
+const HISTORICAL_DEADLINE_PREFIX = /\b(?:last|previous|prior|past|earlier|former)\s+(?:year|cycle|round|intake|season|term|session|semester)(?:'s|s')?[^\n]{0,20}$/i;
+
 function genericDeadlinePassed(bodyText, now, bodyLines = bodyText) {
   const scan = cutAtRelatedRail(bodyLines);
   const found = [];
   for (const match of scan.matchAll(LABELLED_DEADLINE)) {
+    // "Last year's application deadline: ..." names a past window, not this
+    // posting's own deadline.
+    const lineStart = scan.lastIndexOf('\n', match.index) + 1;
+    if (HISTORICAL_DEADLINE_PREFIX.test(scan.slice(lineStart, match.index))) continue;
     let date = latestDeadline(match);
     const rest = scan.slice(match.index + match[0].length, match.index + match[0].length + 80);
     const ext = EXTENDED_DEADLINE.exec(rest);
@@ -480,7 +486,7 @@ function opensTimeOrConditionClause(lines, match) {
 
 const CLOSED_ON_DATE_PART = String.raw`(?:\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{1,2}|\d{4}-\d{1,2}-\d{1,2}\b)`;
 const CLOSED_ON_DATE_RE = new RegExp(
-  String.raw`(?:^[ \t]*(?:[^\n]{0,30}\bposted\b[^\n.]{0,30}?[ \t]{2,})?|\b(?:job|jobs|position|role|posting|opening|vacancy|requisition|req|listing|advert(?:isement)?|applications?)\b[^.!?\n]{0,40}?\b)(?<!\b(?:will|to|may|might|could|should|would)\s+(?:be|remain|stay)(?:\s+(?:\w+ly|kept|held))?\s+)closed on ${CLOSED_ON_DATE_PART}(?![^\n]{0,20}\bfor\s+(?:the\s+)?(?:holidays?|maintenance|renovations?|christmas|new\s+year))`,
+  String.raw`(?:^[ \t]*(?:[^\n]{0,30}\bposted\b[ \t]+(?:(?:\d[\w./,-]*|${MONTH_NAME}\.?,?|ago|days?|weeks?|hours?|today|yesterday|on)[ \t]+){1,6})?|\b(?:job|jobs|position|role|posting|opening|vacancy|requisition|req|listing|advert(?:isement)?|applications?)\b[^.!?\n]{0,40}?\b)(?<!\b(?:will|to|may|might|could|should|would)\s+(?:be|remain|stay)(?:\s+(?:\w+ly|kept|held))?\s+)closed on ${CLOSED_ON_DATE_PART}(?![^\n]{0,20}\bfor\s+(?:the\s+)?(?:holidays?|maintenance|renovations?|christmas|new\s+year))`,
   'img',
 );
 
@@ -611,7 +617,10 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // expired verdict (#8427).
   const jobId = jobIdToken(requestedUrl);
   const lostJobId = Boolean(jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId));
-  if (lostJobId && (firstMatch(SIGN_IN_URL_PATTERNS, finalUrl) || firstMatch(SIGN_IN_BODY_PATTERNS, bodyText))) {
+  // Sign-in copy alone does not override a closure notice on the page; a sign-in
+  // URL still does.
+  if (lostJobId && (firstMatch(SIGN_IN_URL_PATTERNS, finalUrl)
+    || (firstMatch(SIGN_IN_BODY_PATTERNS, bodyText) && !firstStatedMatch(HARD_EXPIRED_PATTERNS, cutAtRelatedRail(bodyLines))))) {
     return {
       result: 'uncertain',
       code: 'sign_in_required',
