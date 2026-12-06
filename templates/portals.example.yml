@@ -1453,6 +1453,7 @@ search_queries:
 #   kula            careers.kula.ai/<slug>              (Kula career site, any path under it; reads the tenant RSS feed /<slug>/feed)
 #   darwinbox       <tenant>.darwinbox.in/ms/candidatev2/<companyId>/careers/...   (or darwinbox.com; the company id is required; a bare tenant host is not claimed)
 #   turbohire       <tenant>.turbohire.co               (TurboHire careers page, any path; the org id is looked up from the subdomain)
+#   varbi           <tenant>.varbi.com                  (HTTPS careers_url or api; reads /what:rssfeed/)
 #   careerpuck      app.careerpuck.com/job-board/<permalink>   (CareerPuck board, any path under it; the list is read from api.careerpuck.com)
 #   solidjobs       solid.jobs/public-api/offers/<division>
 #   comeet          api: https://www.comeet.co/careers-api/2.0/company/<uid>/positions?token=<token>
@@ -1481,6 +1482,7 @@ search_queries:
 #   avature         <tenant>.avature.net  (branded host → provider: avature + api: the /careers/SearchJobs URL)
 #   amazon          amazon.jobs           (global board; provider: amazon + an amazon: filter block, see below)
 #   goldman         higher.gs.com         (Goldman Sachs careers; optional goldman: { experiences: [...] }, see below)
+#   tiktok          lifeattiktok.com, careers.tiktok.com  (TikTok careers; the whole board, see below)
 #   successfactors  *.successfactors.(eu|com) / *.jobs2web.com  (SAP SF Recruiting Marketing / RMK boards;
 #                   branded hosts like jobs.<company>.com need provider: successfactors + api: <board origin>)
 #   successfactors-classic  career<N>.successfactors.(eu|com)/career?company=<ID>  (SAP's own hosted
@@ -1652,6 +1654,10 @@ search_queries:
 #
 # - name: Example TurboHire Co
 #   careers_url: https://exampleco.turbohire.co/          # any <tenant>.turbohire.co host
+#   enabled: true
+#
+# - name: Example Varbi Co
+#   careers_url: https://exampleco.varbi.com/se/
 #   enabled: true
 #
 # - name: Example CareerPuck Co
@@ -1847,6 +1853,8 @@ search_queries:
 #
 # - name: Example Workday Co
 #   careers_url: https://exampleco.wd5.myworkdayjobs.com/en-US/exampleco-careers  # any <tenant>.wd<N>.myworkdayjobs.com
+#   keywords: ["Engineer", "Data"]  # optional: each keyword is a server-side CXS searchText
+#                                   # query, results deduped; omit to walk the whole tenant
 #   max_pages: 100         # optional page cap (20 jobs/page, default 100, max 1500) —
 #                          # raise it for a tenant with 2000+ open postings (a warning
 #                          # is logged if the cap truncates real results)
@@ -2198,6 +2206,11 @@ search_queries:
 #   goldman:
 #     experiences: [PROFESSIONAL, EARLY_CAREER, CAMPUS]   # optional; the default reads all three public ones
 #   max_pages: 20          # optional page cap (100 roles/page, default 20, max 100)
+#   enabled: true
+#
+# - name: TikTok                          # one company: TikTok's own careers search API
+#   careers_url: https://lifeattiktok.com/   # auto-detected (lifeattiktok.com, careers.tiktok.com)
+#   max_pages: 60          # optional page cap (100 postings/page, default 60, max 200)
 #   enabled: true
 #
 # - name: Google                          # Google Careers (Alphabet companies included)
@@ -2812,6 +2825,10 @@ search_queries:
 
 tracked_companies:
 
+  - name: Västra Götalandsregionen
+    careers_url: https://vgregion.varbi.com/se/
+    enabled: true
+
   - name: YMCA of Greater Toronto
     careers_url: https://recruiting.ultipro.ca/YMC5001YMGT/JobBoard/7fde8f3e-7920-4d9d-8394-87bd44cc2330/
     provider: ultipro
@@ -2849,6 +2866,11 @@ tracked_companies:
     careers_url: https://jobs.bytedance.com
     keywords: ["AI", "大模型", "Agent"]
     enabled: true
+
+  - name: TikTok
+    careers_url: https://lifeattiktok.com/
+    notes: "Global hiring across the US, Europe, Asia and Latin America. Lists every role on its own careers site, which the scanner reads directly (no posting dates)."
+    enabled: false
 
   - name: DeepSeek
     careers_url: https://app.mokahr.com/social-recruitment/high-flyer/140576

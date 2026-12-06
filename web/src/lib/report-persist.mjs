@@ -46,6 +46,17 @@ export function evaluateRunOutcome({ envelope, noOutputMessage, sawError, cleanE
     const stopped = classifyEvaluationGate(text);
     if (stopped) return { ok: false, gated: true, ...stopped };
   }
+  // A clean exit with no envelope at all is the agent's own decision (e.g. it
+  // could not read the posting): say so instead of asking for a re-run. A
+  // malformed envelope (unclosed, duplicated, missing sections) is not a
+  // decision and keeps the re-run advice.
+  if (envelope?.ok === false && cleanExit && !sawError
+      && envelope.error === "The agent emitted no <<report-md>> envelope, so there is no report to save.") {
+    return {
+      ok: false,
+      message: `This evaluation didn't produce a report, so it isn't in your tracker. Check the run log for what the agent saw. Re-running won't help if it could not read the posting. (${envelope.error})`,
+    };
+  }
   if (envelope?.ok !== true || !cleanExit || sawError) {
     const why = envelope && envelope.ok === false ? ` (${envelope.error})` : "";
     return {

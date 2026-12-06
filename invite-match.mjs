@@ -1426,12 +1426,18 @@ if (isMainModule(import.meta.url)) {
       }
       const target = selection.target;
 
-      const applyResult = result.classification === 'invite'
-        ? applyInviteStatus(target.appNumber, { ...result.signals, date: extractInterviewDate(text) }, {
+      let applyResult;
+      if (result.classification === 'invite') {
+        applyResult = applyInviteStatus(target.appNumber, { ...result.signals, date: extractInterviewDate(text) }, {
           expectStatus: target.status,
           expectRow: trackerRowIdentity(trackerRows.find(row => row.num === target.appNumber)),
-        })
-        : applyRejectionStatus(target.appNumber);
+        });
+      } else {
+        const matchingRows = trackerRows.filter(row => row.num === target.appNumber);
+        applyResult = matchingRows.length === 1
+          ? applyRejectionStatus(target.appNumber, { expectRow: trackerRowIdentity(matchingRows[0]) })
+          : { error: `#${target.appNumber} is shared by multiple tracker rows; resolve the duplicate before retrying`, code: 'ambiguous' };
+      }
       const output = { ...result, applied: applyResult };
       if (summaryMode) {
         printSummary(result);

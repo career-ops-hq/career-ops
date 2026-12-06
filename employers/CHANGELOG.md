@@ -222,3 +222,11 @@ contribution does not edit this file: maintainers regenerate it on main with
 - 2026-12-01 `2026-12-01-santifer.4` (26 boards, source `ats-directory`): ATS Career Page URLs by Latmay, CC BY 4.0: https://latmay.com
 - 2026-12-04 `2026-12-04-santifer` (275 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
 - 2026-12-04 `2026-12-04-santifer.2` (5 boards, source `web-index:commoncrawl@2026-11-21`): Hosts from the Common Crawl web graph, cc-main-2026-aug-sep-oct (Common Crawl terms of use)
+- 2026-12-05 `2026-12-05-santifer` (298 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
+- 2026-12-05 `2026-12-05-santifer.2` (297 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
+- 2026-12-05 `2026-12-05-santifer.3` (296 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
+- 2026-12-05 `2026-12-05-santifer.4` (293 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
+- 2026-12-05 `2026-12-05-santifer.5` (298 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
+- 2026-12-05 `2026-12-05-santifer.6` (4 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
+- 2026-12-05 `2026-12-05-santifer.8` (5 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
+- 2026-12-05 `2026-12-05-santifer.9` (3 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
