@@ -688,10 +688,40 @@ try {
     {
       // Retry-After: 0 must not mean an immediate retry once the walk has slowed down.
       const r = await page2Fails(() => Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter: '0' }));
-      Array.isArray(r.jobs) && r.jobs.length === 12 && r.calls === 3 && r.waits[1] >= 500
+      // One wait covers the replay: the page delay is not slept a second time.
+      Array.isArray(r.jobs) && r.jobs.length === 12 && r.calls === 3 && r.waits[1] >= 500 && r.waits.length === 2
         ? pass('eightfold waits at least the slowed page delay before retrying a 429 with Retry-After: 0')
         : fail(`Retry-After 0: ${Array.isArray(r.jobs) ? r.jobs.length : r.jobs} jobs, ${r.calls} calls, waits=${r.waits.join(',')}`);
     }
+  }
+  {
+    // A 429 with no Retry-After still waits the slowed page delay: pages 2-4 each
+    // 429 once (recovered inside the request), pushing the delay to its 2000 ms
+    // cap, then page 5 429s with no header at all.
+    const waits = [];
+    let marker = -1;
+    const failedOnce = new Set();
+    const ctx = {
+      transport: 'http',
+      sleep: async (ms) => { waits.push(ms); },
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async (url) => {
+        const start = Number(new URL(url).searchParams.get('start') || 0);
+        if (start >= 10 && !failedOnce.has(start)) {
+          failedOnce.add(start);
+          if (start === 40) {
+            marker = waits.length;
+            throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}' });
+          }
+          throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter: '7' });
+        }
+        return pageOf(url, start >= 50 ? 2 : 10);
+      },
+    };
+    const jobs = await ef.fetch({ ...TENANT, max_pages: 6 }, ctx).catch((e) => e);
+    Array.isArray(jobs) && marker > 0 && waits[marker] >= 2000
+      ? pass('eightfold waits the slowed page delay before retrying a 429 that has no Retry-After')
+      : fail(`no Retry-After: ${Array.isArray(jobs) ? jobs.length : jobs} jobs, wait after failure ${waits[marker]}, waits=${waits.join(',')}`);
   }
   {
     // A body that fails validation is not a transient request failure.

@@ -595,9 +595,13 @@ export default {
       let pagesRead = 0;
       let lastPageFull = false;
 
+      let replaying = false;
       for (let page = 0; page < maxPages; page++) {
         const start = page * PAGE_SIZE;
-        if (requestsMade > 0) await abortableSleep((api === 'pcsx' ? PCSX_INTER_PAGE_DELAY_MS : INTER_PAGE_DELAY_MS) * rateFactor, ctx, currentAbortSignal());
+        // A replay of this page already waited, and was billed for, at least the
+        // page delay in the catch below: do not sleep it a second time.
+        if (requestsMade > 0 && !replaying) await abortableSleep(pacingMs(), ctx, currentAbortSignal());
+        replaying = false;
         requestsMade += 1;
 
         /** One request on whichever API this tenant is on. */
@@ -629,10 +633,12 @@ export default {
                   // retry earlier than the host asked, on any status that sends one
                   // (a 503 too). Hand a longer one to the walk, which honors it as
                   // the minimum wait and bills it to the budget. A Retry-After
-                  // shorter than the slowed page delay (0 included) goes the same way,
-                  // so a retry is never sooner than the pace the walk is now running at.
+                  // shorter than the slowed page delay (0 included), or missing on a
+                  // 429, goes the same way, so a retry is never sooner than the pace
+                  // the walk is now running at.
                   const retryAfterMs = parseRetryAfterMs(e?.retryAfter);
-                  return retryAfterMs === null || (retryAfterMs <= policy.maxDelayMs * 4 && (e?.status !== 429 || retryAfterMs >= pacingMs()));
+                  if (e?.status === 429) return retryAfterMs !== null && retryAfterMs >= pacingMs() && retryAfterMs <= policy.maxDelayMs * 4;
+                  return retryAfterMs === null || retryAfterMs <= policy.maxDelayMs * 4;
                 },
               },
             ));
@@ -719,17 +725,19 @@ export default {
           // (verify-portals needs the error), and an aborted board stops
           // waiting at once (abortableSleep).
           if (!probing && !currentAbortSignal()?.aborted && requestErrors.has(err) && isWaitable(err)) {
+            // A 429 already slowed the walk inside request(); anything else
+            // slows it now, before the wait is sized against the page delay.
+            if (status !== 429) slowDown();
             const retryAfterMs = parseRetryAfterMs(/** @type {any} */ (err)?.retryAfter);
             const backoffMs = Math.floor(Math.min(TRANSIENT_BACKOFF_CAP_MS, TRANSIENT_BACKOFF_BASE_MS * 2 ** transientAttempt) * Math.random());
             const waitMs = Math.max(retryAfterMs ?? 0, backoffMs, pacingMs());
             if (retryBudget.spentMs + waitMs <= retryBudget.maxMs) {
               retryBudget.spentMs += waitMs;
               transientAttempt += 1;
-              // A 429 already slowed the walk inside request().
-              if (status !== 429) slowDown();
               await abortableSleep(waitMs, ctx, currentAbortSignal());
               if (currentAbortSignal()?.aborted) throw err;
               page -= 1; // retry the same page
+              replaying = true;
               continue;
             }
           }
