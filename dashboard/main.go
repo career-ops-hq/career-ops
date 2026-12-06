@@ -67,7 +67,11 @@ func (m *appModel) reloadPipelineData() {
 	m.pipeline = m.pipeline.WithReloadedData(apps, metrics)
 	m.reloadPendingRows()
 	enrichArchetypes(m.careerOpsPath, apps, &m.pipeline)
-	m.statsMetrics = data.ComputeStatsMetrics(apps)
+	if archetypes, err := data.LoadProfileArchetypes(m.careerOpsPath); err != nil {
+		m.pipeline, _ = m.pipeline.Update(screens.PipelineProfileFailedMsg{Err: err.Error()})
+	} else {
+		m.statsMetrics = data.ComputeStatsMetrics(apps, archetypes)
+	}
 	// Count only apps with a score so the header reflects evaluated offers.
 	m.evaluatedCount = 0
 	for _, a := range apps {
@@ -799,7 +803,12 @@ func main() {
 	pm := screens.NewPipelineModel(t, apps, metrics, careerOpsPath, 120, 40)
 
 	enrichArchetypes(careerOpsPath, apps, &pm)
-	statsMetrics := data.ComputeStatsMetrics(apps)
+	archetypes, err := data.LoadProfileArchetypes(careerOpsPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	statsMetrics := data.ComputeStatsMetrics(apps, archetypes)
 
 	m := appModel{
 		pipeline:        pm,

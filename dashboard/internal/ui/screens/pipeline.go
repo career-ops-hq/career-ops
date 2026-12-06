@@ -127,6 +127,12 @@ type PipelineHistoryFailedMsg struct {
 	Err string
 }
 
+// PipelineProfileFailedMsg reports that modes/_profile.md could not be read
+// and the stats screen still shows the previous data.
+type PipelineProfileFailedMsg struct {
+	Err string
+}
+
 // PipelineTrackerFailedMsg reports that the tracker could not be read and the
 // screen is still showing the previous applications.
 //
@@ -667,6 +673,9 @@ func (m PipelineModel) Update(msg tea.Msg) (PipelineModel, tea.Cmd) {
 		return m, nil
 	case PipelineTrackerFailedMsg:
 		m.flash = "Tracker unavailable; showing previous applications: " + msg.Err
+		return m, nil
+	case PipelineProfileFailedMsg:
+		m.flash = "Profile unavailable; stats show the previous data: " + msg.Err
 		return m, nil
 	case PipelinePendingFailedMsg:
 		m.pendingErr = msg.Err
