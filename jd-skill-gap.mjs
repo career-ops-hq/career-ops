@@ -121,9 +121,9 @@ const PREFERRED_HEADER_TERMS = [
 // Japanese has no word boundary for \b to find, and these labels also open
 // ordinary sentences: "歓迎スキルとしてGoの経験", "必須スキルとしてPythonの経験",
 // "給与計算システムの Python 開発経験". A Japanese label is a heading only when
-// the line ends there or a delimiter follows: a colon, a closing bracket, an
-// opening parenthesis (ASCII or fullwidth) for a qualifier, optional closing hashes ("## 必須条件 ##"), or a middle dot / slash joining two labels.
-const JA_HEADING_END = '(?=\\s*(?:[:\uFF1A\u3011\\]\uFF09)(\uFF08\\[\u30FB/\uFF0F]|#*\\s*$))';
+// the line ends there or a delimiter follows: a colon, a closing bracket,
+// one complete parenthetical that ends the line (ASCII or fullwidth; "必須条件(Python、Docker)を満たす方" is a sentence, not a heading), optional closing hashes ("## 必須条件 ##"), or a middle dot / slash joining two labels.
+const JA_HEADING_END = '(?=\\s*(?:[:\uFF1A\u3011\\]\uFF09\\[\u30FB/\uFF0F]|[(\uFF08][^()\uFF08\uFF09]*[)\uFF09]\\s*\u3011?\\s*#*\\s*$|#*\\s*$))';
 
 // A Japanese requirement or preferred label followed by one parenthetical, and
 // nothing else on the line: "必須条件(Python、Docker)", "歓迎スキル(経験者)",

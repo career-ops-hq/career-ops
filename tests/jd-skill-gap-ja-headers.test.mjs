@@ -114,3 +114,17 @@ test('歓迎要件, the documented pair of 必須要件, heads a preferred block
   // Prose that starts with the label is still prose.
   assert.equal(extractJdSkillsByClass('必須要件\n- Rust\n歓迎要件として Docker の経験\n- Go\n').sawPreferred, false);
 });
+
+test('a label followed by a parenthetical and more prose is a sentence, not a heading', () => {
+  // Inside an open block, "必須条件(Python、Docker)を満たす方" is a requirement line:
+  // its skills are read and it does not switch the block.
+  const inBlock = extractJdSkillsByClass('必須スキル\n- Rust\n必須条件(Python、Docker)を満たす方\n- Go\n');
+  assert.deepEqual([...inBlock.required].sort(), ['Docker', 'Go', 'Python', 'Rust']);
+  // A preferred label with prose after the parenthetical does not open a preferred block.
+  const pref = extractJdSkillsByClass('必須スキル\n- Rust\n歓迎要件(Go)を満たす方\n- Docker\n');
+  assert.equal(pref.sawPreferred, false);
+  assert.ok(pref.required.includes('Docker'), 'Docker stays in the required block');
+  // The complete heading forms still work.
+  assert.deepEqual([...extractJdSkillsByClass('必須条件(Python、Docker)\n- Rust\n').required].sort(), ['Docker', 'Python', 'Rust']);
+  assert.deepEqual(extractJdSkillsByClass('必須スキル\n- Rust\n歓迎スキル(経験者)\n- Docker\n').preferred, ['Docker']);
+});
