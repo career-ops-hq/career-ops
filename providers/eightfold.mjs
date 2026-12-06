@@ -71,7 +71,8 @@
 // bug — the same request succeeds from a residential IP. A browser-like
 // User-Agent is sent to reduce (not eliminate) the friction.
 
-import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, isRetryableError, parseRetryAfterMs, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, abortableSleep, fetchJsonWithRetry, isRetryableError, parseRetryAfterMs, sleep } from './_http.mjs';
+import { currentAbortSignal } from './_connection-scope.mjs';
 import { coerceId } from './_ids.mjs';
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 
@@ -111,6 +112,8 @@ const PCSX_INTER_PAGE_DELAY_MS = 400;
 const RATE_LIMIT_BUDGET_MS = 5 * 60 * 1000;
 const TRANSIENT_BACKOFF_BASE_MS = 1000;
 const TRANSIENT_BACKOFF_CAP_MS = 60 * 1000;
+// The slowdown stops doubling here: 8x is 2s (v2) / 3.2s (PCSX) between pages.
+const MAX_RATE_FACTOR = 8;
 const PCSX_RETRY_POLICY = { retries: 5, baseDelayMs: 2_000, maxDelayMs: 32_000 };
 // The keys an `eightfold:` block may carry (#7792).
 const SEARCH_KEYS = ['queries', 'location'];
@@ -545,8 +548,14 @@ export default {
     // Mid-walk transient patience (#6633): 1 until a 429/5xx/network failure
     // doubles it, slowing every later page wait on this board.
     let rateFactor = 1;
-    let transientWaitsMs = 0;
+    const slowDown = () => { rateFactor = Math.min(MAX_RATE_FACTOR, rateFactor * 2); };
+    // One budget for the whole board: the walk-level waits below and the
+    // Retry-After / backoff waits inside fetchJsonWithRetry are both billed to it.
+    const retryBudget = { spentMs: 0, maxMs: RATE_LIMIT_BUDGET_MS };
     let transientAttempt = 0;
+    // Errors thrown by an HTTP request (not by body validation): only these
+    // are worth waiting out and asking again.
+    const requestErrors = new WeakSet();
     /** @type {number|null} */
     let fullWalkTotal = null;
     // Query runs only: the queries started (the board's queryScope), and
@@ -577,25 +586,43 @@ export default {
 
       for (let page = 0; page < maxPages; page++) {
         const start = page * PAGE_SIZE;
-        if (requestsMade > 0) await sleep((api === 'pcsx' ? PCSX_INTER_PAGE_DELAY_MS : INTER_PAGE_DELAY_MS) * rateFactor, ctx);
+        if (requestsMade > 0) await abortableSleep((api === 'pcsx' ? PCSX_INTER_PAGE_DELAY_MS : INTER_PAGE_DELAY_MS) * rateFactor, ctx, currentAbortSignal());
         requestsMade += 1;
 
         /** One request on whichever API this tenant is on. */
         const request = async (/** @type {string} */ which) => {
           const url = which === 'pcsx' ? buildPcsxUrl(tenant, start, search) : buildApiUrl(tenant, start, PAGE_SIZE, search);
           assertEightfoldUrl(url, branded); // SSRF guard before every fetch
-          return /** @type {any} */ (await fetchJsonWithRetry(
-            /** @type {any} */ (ctx),
-            url,
-            {
-              // redirect:'error' prevents SSRF via a server-side redirect; with
-              // assertEightfoldUrl above it guarantees the final hostname stays
-              // inside *.eightfold.ai or the entry's own eightfold_host.
-              redirect: 'error',
-              headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT, Accept: 'application/json' },
-            },
-            which === 'pcsx' ? PCSX_RETRY_POLICY : RETRY_POLICY,
-          ));
+          // A 429 that fetchJsonWithRetry recovers from never reaches the walk's
+          // catch, so watch for it here: it still means "slow down" (once per
+          // request, however many times it was retried inside).
+          let saw429 = false;
+          try {
+            return /** @type {any} */ (await fetchJsonWithRetry(
+              /** @type {any} */ (ctx),
+              url,
+              {
+                // redirect:'error' prevents SSRF via a server-side redirect; with
+                // assertEightfoldUrl above it guarantees the final hostname stays
+                // inside *.eightfold.ai or the entry's own eightfold_host.
+                redirect: 'error',
+                headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT, Accept: 'application/json' },
+              },
+              {
+                ...(which === 'pcsx' ? PCSX_RETRY_POLICY : RETRY_POLICY),
+                retryBudget,
+                isRetryable: (/** @type {any} */ e) => {
+                  if (e?.status === 429) saw429 = true;
+                  return isRetryableError(e);
+                },
+              },
+            ));
+          } catch (err) {
+            if (err !== null && typeof err === 'object') requestErrors.add(err);
+            throw err;
+          } finally {
+            if (saw429) slowDown();
+          }
         };
 
         /**
@@ -673,16 +700,18 @@ export default {
           // for the rest of the walk, and ask for the SAME page again — until
           // the per-board patience budget is spent. Probes still fail fast
           // (verify-portals needs the error), and an aborted board stops
-          // waiting at once inside sleep().
-          if (!probing && (status === 429 || isRetryableError(err))) {
+          // waiting at once (abortableSleep).
+          if (!probing && !currentAbortSignal()?.aborted && requestErrors.has(err) && (status === 429 || isRetryableError(err))) {
             const retryAfterMs = parseRetryAfterMs(/** @type {any} */ (err)?.retryAfter);
             const backoffMs = Math.floor(Math.min(TRANSIENT_BACKOFF_CAP_MS, TRANSIENT_BACKOFF_BASE_MS * 2 ** transientAttempt) * Math.random());
             const waitMs = Math.max(retryAfterMs ?? 0, backoffMs);
-            if (transientWaitsMs + waitMs <= RATE_LIMIT_BUDGET_MS) {
-              transientWaitsMs += waitMs;
+            if (retryBudget.spentMs + waitMs <= retryBudget.maxMs) {
+              retryBudget.spentMs += waitMs;
               transientAttempt += 1;
-              rateFactor *= 2;
-              await sleep(waitMs, ctx);
+              // A 429 already slowed the walk inside request().
+              if (status !== 429) slowDown();
+              await abortableSleep(waitMs, ctx, currentAbortSignal());
+              if (currentAbortSignal()?.aborted) throw err;
               page -= 1; // retry the same page
               continue;
             }

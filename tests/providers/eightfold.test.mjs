@@ -490,9 +490,106 @@ try {
     jobs.length === 12 && calls.length === 4 && waits.filter((w) => w >= 7000).length === 2
       ? pass('eightfold waits out a mid-walk 429 within its patience budget and completes the board')
       : fail(`429 patience: jobs=${jobs.length} calls=${calls.length} waits=${waits.join(',')}`);
-    pacing.length === 3 && pacing[1] === pacing[0] * 2 && pacing[2] === pacing[1] * 2
-      ? pass('eightfold halves its request rate after each 429')
+    // The two 429s hit the page-1 request and are recovered inside it, so the
+    // wait before page 2 is already doubled.
+    pacing.length === 1 && pacing[0] === 500
+      ? pass('eightfold doubles its page delay after a 429 recovered inside the first request')
       : fail(`429 pacing: ${pacing.join(',')}`);
+  }
+
+  // Review follow-ups for #8629. A ctx whose list pages answer 429 on demand.
+  const pageOf = (url, n = 10) => {
+    const start = Number(new URL(url).searchParams.get('start') || 0);
+    return { positions: Array.from({ length: n }, (_, i) => position(String(start + i), `R${start + i}`)), count: 1000 };
+  };
+  {
+    // A 429 that fetchJsonWithRetry recovers from inside one request still
+    // slows the walk: every page after the first 429s once, then succeeds.
+    const waits = [];
+    const seen429 = new Set();
+    const ctx = {
+      transport: 'http',
+      sleep: async (ms) => { waits.push(ms); },
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async (url) => {
+        const start = Number(new URL(url).searchParams.get('start') || 0);
+        if (start > 0 && !seen429.has(start)) {
+          seen429.add(start);
+          throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter: '7' });
+        }
+        return pageOf(url);
+      },
+    };
+    await ef.fetch({ ...TENANT, max_pages: 12 }, ctx).catch(() => {});
+    const pacing = waits.filter((w) => w < 7000);
+    pacing[0] === 250 && pacing[1] === 500 && pacing[2] === 1000
+      ? pass('eightfold slows down after a 429 that was retried and recovered inside one request')
+      : fail(`recovered-429 pacing: ${pacing.join(',')}`);
+    // ...and the slowdown stops doubling at 8x the base delay.
+    Math.max(...pacing) === 2000
+      ? pass('eightfold caps the 429 slowdown at 8x the base page delay')
+      : fail(`pacing cap: max ${Math.max(...pacing)} of ${pacing.join(',')}`);
+  }
+  {
+    // Retry-After waits inside fetchJsonWithRetry are charged to the same
+    // 5-minute board budget as the walk-level waits.
+    const waits = [];
+    const ctx = {
+      transport: 'http',
+      sleep: async (ms) => { waits.push(ms); },
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async (url) => {
+        if (Number(new URL(url).searchParams.get('start') || 0) > 0) {
+          throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter: '16' });
+        }
+        return pageOf(url);
+      },
+    };
+    const jobs = await ef.fetch(TENANT, ctx).catch((e) => e);
+    const patience = waits.filter((w) => w >= 1000).reduce((a, b) => a + b, 0);
+    Array.isArray(jobs) && jobs.length === 10 && patience <= 5 * 60 * 1000
+      ? pass('eightfold bills inner and walk-level 429 waits to one 5-minute budget and keeps the pages read')
+      : fail(`429 budget: ${Array.isArray(jobs) ? jobs.length : jobs} jobs, ${patience}ms waited`);
+  }
+  {
+    // A board whose watchdog fired must not sit out a walk-level wait.
+    const { withAbortScope } = await import(pathToFileURL(join(ROOT, 'providers/_connection-scope.mjs')).href);
+    const controller = new AbortController();
+    const ctx = {
+      transport: 'http',
+      sleep: (ms) => (ms >= 7000 ? new Promise(() => {}) : Promise.resolve()),
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async (url) => {
+        if (Number(new URL(url).searchParams.get('start') || 0) > 0) {
+          throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter: '7' });
+        }
+        return pageOf(url);
+      },
+    };
+    setTimeout(() => controller.abort(), 20);
+    const settled = await Promise.race([
+      withAbortScope(controller.signal, () => ef.fetch(TENANT, ctx)).then(() => 'done', () => 'done'),
+      new Promise((r) => setTimeout(() => r('hung'), 1500)),
+    ]);
+    settled === 'done'
+      ? pass('eightfold stops waiting out a 429 once the board is aborted')
+      : fail('eightfold kept sleeping through a board abort');
+  }
+  {
+    // A body that fails validation is not a transient request failure.
+    let calls = 0;
+    const waits = [];
+    const ctx = {
+      transport: 'http',
+      sleep: async (ms) => { waits.push(ms); },
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async () => { calls += 1; return {}; },
+    };
+    const entry = { ...TENANT, eightfold: { queries: ['data engineer'] } };
+    await ef.fetch(entry, ctx).catch(() => {});
+    calls === 1 && waits.length === 0
+      ? pass('eightfold does not wait out and retry a body that fails validation')
+      : fail(`validation error retried: ${calls} calls, waits=${waits.join(',')}`);
   }
 
   // PCSX names its fields differently from v2. These keys are a live
