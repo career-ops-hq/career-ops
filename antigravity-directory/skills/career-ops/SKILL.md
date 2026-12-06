@@ -3,7 +3,7 @@ name: career-ops
 description: "Open-source AI job search agent -- evaluate offers, generate CVs, scan portals, track applications. Use when the user pastes a job URL or JD, asks to scan portals, generate a CV/PDF, track applications, prepare for interviews, draft outreach/emails, or run any career-ops mode."
 arguments: mode
 user-invocable: true
-argument-hint: "[scan | discover | deep | pdf | ats | text | latex | latex-tex | cover | email | proposal | add | expand | eu-swe | oferta | ofertas | apply | capture | triage | batch | tracker | agent-inbox | pipeline | contacto | gambit | training | project | ideas | interview-prep | interview | master-profile | intake | retro | interview/plan | interview/practice | interview/debrief | interview-redflag | patterns | calibrate | offer-prep | titles | upskill | followup | reply-watch | outcome | update]"
+argument-hint: "[scan | discover | deep | pdf | ats | text | latex | latex-tex | cover | email | proposal | add | expand | eu-swe | oferta | ofertas | apply | capture | triage | batch | tracker | agent-inbox | pipeline | contacto | gambit | training | project | ideas | interview-prep | interview | master-profile | intake | retro | interview/plan | interview/practice | interview/debrief | interview-redflag | patterns | calibrate | offer-prep | titles | upskill | followup | reply-watch | outcome | update | help]"
 license: MIT
 ---
 
@@ -21,9 +21,10 @@ Resolve every path in this router against one of these two roots, never against 
 
 A skills catalog, or the career-ops plugin from a plugin directory (Claude or OpenAI), installs only this `SKILL.md`. The modes, scripts and `AGENTS.md` it routes to live in the career-ops repository, so no mode can run until career-ops is installed. Never improvise a mode from this file alone: an evaluation without the repo's modes and the user's CV is not a career-ops evaluation.
 
-1. Look for an existing install first: the directory in `CAREER_OPS_ROOT` if it is set, then `./career-ops`, then `~/career-ops`. The first one that contains both `AGENTS.md` and `modes/` is `PROJECT_ROOT`; tell the user which one you are using, read `PROJECT_ROOT/AGENTS.md` in full, and continue with their request.
-2. If there is none, tell the user in a few lines that career-ops is installed separately and runs from its own folder, and point them to its install instructions: https://career-ops.org/docs. Do not install it yourself. Once it is installed, they open their AI CLI inside that folder and ask again (a pasted job URL or JD included).
-3. For Claude Code, also give the plugin alternative: `/plugin marketplace add career-ops-hq/career-ops` then `/plugin install career-ops@career-ops`. Then stop.
+1. Look for an existing install before offering a new one: the directory in `CAREER_OPS_ROOT` if it is set, then `./career-ops`, then `~/career-ops`. The first one that contains both `AGENTS.md` and `modes/` is `PROJECT_ROOT`; tell the user which one you are using, read `PROJECT_ROOT/AGENTS.md` in full, and continue with their request.
+2. If there is none, tell the user in a few lines that career-ops runs from its own folder, and offer to set it up with `npx @santifer/career-ops@1.41.0 init`. It needs Node.js, downloads the latest release from https://github.com/career-ops-hq/career-ops into `./career-ops` and installs its dependencies. Ask before running it: it downloads and installs software. <!-- x-release-please-version -->
+3. With a yes, run it from the current directory (or the folder the user picks). Then treat the new `career-ops` folder as `PROJECT_ROOT`: read its `AGENTS.md` in full, run every script from it, and pick up the user's original request (a pasted job URL or JD included). If their CV and profile are not there yet, the first-run setup in `AGENTS.md` comes first: it walks them through it by chatting. Tell them that next time they can open their AI CLI inside that folder.
+4. If they prefer to install it themselves, give the one command (`npx @santifer/career-ops@1.41.0 init`, then `cd career-ops` and open the AI CLI there) and, for Claude Code, the plugin alternative: `/plugin marketplace add career-ops-hq/career-ops` then `/plugin install career-ops@career-ops`. Then stop. <!-- x-release-please-version -->
 
 ### Claude Code plugin install
 
@@ -52,6 +53,8 @@ Run the career-ops tracker mode and summarize the current statuses.
 ## Mode Routing
 
 Determine the mode from `$mode`:
+
+If `$mode` is `help`, `menu`, or `all`, or the user asks for "all commands" or "more workflows", show the full command catalog below and stop. These are discovery requests, not workflow modes: do not load a mode file or run a command.
 
 | Input | Mode |
 |-------|------|
@@ -150,7 +153,7 @@ Hosts that title sessions automatically name them after the invocation, so every
 
 ## Discovery Mode (no arguments)
 
-If your CLI supports `/career-ops`, show this menu. In Codex, surface the same options in plain text and map the requested mode the same way.
+If your CLI supports `/career-ops`, show the compact menu below when invoked with no arguments. In Codex, surface the same options in plain text and map the requested mode the same way.
 
 Concrete equivalents for Codex prompt-driven sessions:
 
@@ -163,7 +166,27 @@ Concrete equivalents for Codex prompt-driven sessions:
 /career-ops tracker        ↔ "Run the career-ops tracker mode and summarize the current statuses."
 ```
 
-Show this menu:
+### Menu presentation
+
+Use the host's normal Markdown rendering: a clear heading, short action labels, and inline code for commands (which the host renders in its monospace font). Career-Ops orange is `#DD7627`, with `#A55212` as the deeper accent; use a restrained green `🟢` for safe/local status and black/white as the terminal's neutrals. Use `🟠` as the orange cue where exact color styling is unavailable. Never emit raw ANSI escapes, HTML styling, or font/color commands: the host owns its terminal palette and typeface. Keep this readable in plain-text clients too.
+
+Show this menu by default:
+
+🟠 **Career-Ops** · your local-first career copilot
+
+**What would you like to do?**
+- **Evaluate a role** — paste a JD or URL, or run `/career-ops {JD}`.
+- **Find new roles** — `/career-ops scan`.
+- **Work your pipeline** — `/career-ops pipeline` · `/career-ops tracker` · `/career-ops followup`.
+- **Prepare for an interview** — `/career-ops interview` · `/career-ops interview-prep`.
+
+🟢 Human in control: drafts only; nothing is submitted or sent automatically.
+
+Ask for **all commands** to see every workflow. A pasted JD or job URL still starts the full pipeline.
+
+Show the full command catalog only when the user asks:
+
+If `$mode` is `help`, `menu`, or `all`, or the user asks for help, the menu, all commands, or more workflows, show the full catalog and stop. These are discovery requests, not workflow modes: do not load a mode file or run a command.
 
 ```
 career-ops -- AI Job Search Agent
