@@ -478,10 +478,11 @@ function selfTest() {
 // it, importing this module to unit-test its exports would run the whole CLI
 // against the real tracker inside the test process.
 import { isMainModule } from './lib/is-main-module.mjs';
-import { flagValue, hasFlag } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 
 // Derived from the flags this file actually accepts, so `--help` cannot
 // describe an option that does not exist.
+const KNOWN_FLAGS = ['--json', '--min-band-n', '--self-test', '--help', '-h'];
 const USAGE = `Usage:
   node calibrate.mjs [--json] [--min-band-n <n>] [--self-test]
 
@@ -491,14 +492,13 @@ const USAGE = `Usage:
   --help, -h   print this and exit`;
 
 if (isMainModule(import.meta.url)) {
-  // BEFORE any work. Unhandled, `--help` fell through to the analysis: this
-  // script printed a full report for it, which is not what the flag asks for
-  // and hides that it was never recognised.
-  if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
-    console.log(USAGE);
-    process.exit(0);
-  }
   const argv = process.argv.slice(2);
+  // BEFORE any work: an unrecognized or mistyped flag (`--jsoon`) fell
+  // through to the full analysis at exit 0, and `--help` printed the report
+  // instead of this usage block. validateFlags rejects the unknown flag
+  // first, then handles --help/-h; requireOperand catches a value-less
+  // `--min-band-n` before the positive-integer check below reads it as ''.
+  validateFlags(argv, KNOWN_FLAGS, USAGE, { valueFlags: ['--min-band-n'], requireOperand: true });
   if (argv.includes('--self-test')) selfTest();
 
   // indexOf() cannot see `--min-band-n=3`, which ran on the default floor of 5,
@@ -506,6 +506,14 @@ if (isMainModule(import.meta.url)) {
   // to be a whole number of at least 1, in either flag spelling.
   const minBandRaw = hasFlag(argv, '--min-band-n') ? (flagValue(argv, '--min-band-n') ?? '') : undefined;
   const minBandText = minBandRaw === undefined ? '' : minBandRaw.trim();
+  // An empty or blank operand is a MISSING value whichever way it was spelled:
+  // `--min-band-n=` already exits 1 through the shared guard, so `--min-band-n ""`
+  // (which the guard lets through) gets the same message and exit code instead of
+  // a malformed-number exit 2.
+  if (minBandRaw !== undefined && minBandText === '') {
+    console.error('Error: --min-band-n requires a value');
+    process.exit(1);
+  }
   const minBandN = minBandRaw === undefined ? 5 : (/^[1-9]\d*$/.test(minBandText) ? Number(minBandText) : NaN);
   if (!Number.isSafeInteger(minBandN) || minBandN < 1) {
     console.error('--min-band-n must be a positive integer');
