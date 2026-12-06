@@ -21,9 +21,15 @@ export function requestMethod(input, init) {
     input && typeof input === "object" && "method" in input && typeof input.method === "string" ? input.method : "";
   const method = (fromInit || fromRequest || "GET").toUpperCase();
   // A method is an HTTP token (RFC 9110 §5.6.2: one or more tchar); anything
-  // else is not worth putting in a report. push() caps the whole line's length.
-  return /^[!#$%&'*+\-.^_`|~0-9A-Z]+$/.test(method) ? method : "?";
+  // else is not worth putting in a report.
+  if (!/^[!#$%&'*+\-.^_`|~0-9A-Z]+$/.test(method)) return "?";
+  // push() cuts the whole line, so a long method would push the pathname and
+  // status out of it: show its start and mark the cut instead.
+  return method.length > MAX_METHOD ? `${method.slice(0, MAX_METHOD)}…` : method;
 }
+
+/** Longest method shown in full; a longer one is cut and ends in `…`. */
+export const MAX_METHOD = 32;
 
 /**
  * The ring entry for a failed API call, or null when the call is not one to

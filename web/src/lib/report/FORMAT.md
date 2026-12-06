@@ -34,8 +34,9 @@ the core↔web data contract.
 4. `## Recent errors` — fenced block, most recent last, max 20 entries,
    each `[error]|[onerror]|[rejection]|[api]`-prefixed and scrubbed. `[api]`
    entries are `[api] <METHOD> <pathname> → <status>` (server-side failures;
-   `<METHOD>` is upper-case, `GET` when the call named none, and `?` when it
-   is not an HTTP token). Pathname only: never a query string or a body.
+   `<METHOD>` is upper-case, `GET` when the call named none, `?` when it is
+   not an HTTP token, and cut to its first 32 characters plus `…` when
+   longer). Pathname only: never a query string or a body.
 
 ## The fingerprint
 

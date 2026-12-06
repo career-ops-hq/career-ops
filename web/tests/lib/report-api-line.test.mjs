@@ -9,7 +9,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apiFailureLine, requestMethod } from "../../src/lib/report/api-line.mjs";
+import { apiFailureLine, MAX_METHOD, requestMethod } from "../../src/lib/report/api-line.mjs";
 
 const ORIGIN = "http://localhost:3000";
 const fail = (status) => ({ ok: false, status });
@@ -79,6 +79,16 @@ test("requestMethod: any HTTP token is kept, whatever its punctuation, digits or
   assert.equal(requestMethod("/api/x", { method: "BASELINE-CONTROL-EXTENDED" }), "BASELINE-CONTROL-EXTENDED");
   const req = new Request(`${ORIGIN}/api/x`, { method: "X_REPORT2" });
   assert.equal(apiFailureLine(req, undefined, fail(500), ORIGIN), "[api] X_REPORT2 /api/x → 500");
+});
+
+test("api line: a long method is cut with a marker, so the pathname and status survive the line cap", () => {
+  const method = "X".repeat(300);
+  const line = apiFailureLine("/api/cv-studio/593", { method }, fail(422), ORIGIN);
+  assert.equal(line, `[api] ${"X".repeat(MAX_METHOD)}… /api/cv-studio/593 → 422`);
+  // logbuf's push() keeps the first 300 characters of a line.
+  assert.ok(line.slice(0, 300).endsWith("/api/cv-studio/593 → 422"));
+  assert.equal(requestMethod("/api/x", { method: "Y".repeat(MAX_METHOD) }), "Y".repeat(MAX_METHOD));
+  assert.equal(requestMethod("/api/x", { method: "Y".repeat(MAX_METHOD + 1) }), `${"Y".repeat(MAX_METHOD)}…`);
 });
 
 test("requestMethod: separators and non-ASCII are not token characters", () => {
