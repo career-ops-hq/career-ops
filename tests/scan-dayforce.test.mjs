@@ -12,6 +12,7 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   validateTenant,
   validateBoardCode,
@@ -70,11 +71,27 @@ test('parseArgs honors --tenant=value instead of scanning every board', () => {
   assert.throws(() => parseArgs(['--tenant=--debug']), /--tenant requires a value/);
 });
 
+test('every --tenant is checked, so a bad later one is not hidden by the first', () => {
+  for (const argv of [
+    ['--tenant', 'a', '--tenant'],
+    ['--tenant=a', '--tenant'],
+    ['--tenant', 'a', '--tenant', '--debug'],
+    ['--tenant=a', '--tenant='],
+    ['--tenant=a', '--tenant=--debug'],
+  ]) {
+    assert.throws(() => parseArgs(argv), /--tenant requires a value/, argv.join(' '));
+  }
+  assert.throws(() => parseArgs(['--tenant', 'a', '--tenant=b']), /more than once with different values/);
+  // The same tenant twice is harmless, and one flag still works in either form.
+  assert.strictEqual(parseArgs(['--tenant', 'a', '--tenant=a']).singleTenant, 'a');
+  assert.strictEqual(parseArgs(['--tenant', 'a', '--debug']).singleTenant, 'a');
+});
+
 test('the CLI accepts --tenant=value past flag validation', () => {
   // End to end: validateFlags runs before main(), and rejected every `=` form of a
   // flag it was not told takes a value. An empty value never reaches a scan, and
   // must be reported by parseArgs(), not as an unrecognized flag.
-  const script = new URL('../scan-dayforce.mjs', import.meta.url).pathname;
+  const script = fileURLToPath(new URL('../scan-dayforce.mjs', import.meta.url));
   for (const arg of ['--tenant=', '--tenant=--debug']) {
     const result = spawnSync(process.execPath, [script, arg], { encoding: 'utf8' });
     assert.strictEqual(result.status, 1, describeSpawn(result));

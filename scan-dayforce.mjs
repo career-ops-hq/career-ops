@@ -351,13 +351,26 @@ export function buildJobDescriptionText(content) {
  * @param {string[]} [argv]
  */
 export function parseArgs(argv = process.argv.slice(2)) {
-  // flagValue reads both `--tenant gnghcm` and `--tenant=gnghcm`. indexOf()
-  // alone cannot see the `=` form, so the value was silently dropped and the
-  // run scanned every board instead of the one asked for.
-  const tenant = flagValue(argv, '--tenant');
-  if (hasFlag(argv, '--tenant') && (tenant === undefined || tenant === '' || tenant.startsWith('--'))) {
-    throw new Error('--tenant requires a value, e.g. --tenant gnghcm');
+  // Every --tenant is read, left to right, in both `--tenant gnghcm` and
+  // `--tenant=gnghcm` forms. flagValue() returns only the first one, so a later
+  // bare `--tenant`, `--tenant=` or `--tenant --debug` was never looked at and
+  // `--tenant a --tenant` scanned tenant a with no word that the second was bad.
+  // The operand of a spaced --tenant is consumed even when it starts with a dash,
+  // so it is reported as a bad value rather than read as the next flag.
+  const tenants = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg !== '--tenant' && !String(arg).startsWith('--tenant=')) continue;
+    const value = arg === '--tenant' ? argv[++i] : arg.slice('--tenant='.length);
+    if (value === undefined || value === '' || value.startsWith('--')) {
+      throw new Error('--tenant requires a value, e.g. --tenant gnghcm');
+    }
+    tenants.push(value);
   }
+  if (new Set(tenants).size > 1) {
+    throw new Error(`--tenant given more than once with different values (${tenants.join(', ')}); pass one`);
+  }
+  const tenant = tenants[0];
   return {
     dryRun: argv.includes('--dry-run'),
     debug: argv.includes('--debug'),
