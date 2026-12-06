@@ -93,7 +93,7 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { htmlToText } from './providers/_html-to-text.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
 import { BOT_CHALLENGE_PATTERNS } from './liveness-core.mjs';
-import { validateFlags } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { exitIfEveryTargetFailed } from './lib/scan-exit.mjs';
@@ -351,14 +351,17 @@ export function buildJobDescriptionText(content) {
  * @param {string[]} [argv]
  */
 export function parseArgs(argv = process.argv.slice(2)) {
-  const tenantIdx = argv.indexOf('--tenant');
-  if (tenantIdx !== -1 && (argv[tenantIdx + 1] === undefined || argv[tenantIdx + 1].startsWith('--'))) {
+  // flagValue reads both `--tenant gnghcm` and `--tenant=gnghcm`. indexOf()
+  // alone cannot see the `=` form, so the value was silently dropped and the
+  // run scanned every board instead of the one asked for.
+  const tenant = flagValue(argv, '--tenant');
+  if (hasFlag(argv, '--tenant') && (tenant === undefined || tenant === '' || tenant.startsWith('--'))) {
     throw new Error('--tenant requires a value, e.g. --tenant gnghcm');
   }
   return {
     dryRun: argv.includes('--dry-run'),
     debug: argv.includes('--debug'),
-    singleTenant: tenantIdx !== -1 ? argv[tenantIdx + 1] : null,
+    singleTenant: tenant ?? null,
   };
 }
 
@@ -783,12 +786,10 @@ Exit status: 0 when the scan ran, 1 on a configuration or fatal error, 2 when ev
 `;
 
 if (isMainModule(import.meta.url)) {
-  // No `valueFlags` for --tenant, deliberately. Declaring it would accept
-  // `--tenant=gnghcm`, and parseArgs() reads the value by `indexOf('--tenant')`
-  // plus the next argv slot — so the `=` form is silently ignored and the run
-  // scans every board instead of the one asked for. A tenant name never starts
-  // with `-`, which is the only case valueFlags exists to protect, so the space
-  // form needs nothing here.
+  // No `valueFlags` for --tenant: a tenant name never starts with `-`, which
+  // is the only case valueFlags exists to protect, and `--tenant=gnghcm` is
+  // self-contained so validateFlags already accepts it. parseArgs() reads both
+  // forms through flagValue().
   //
   // It also keeps parseArgs()'s own message for a missing value ("--tenant
   // requires a value, e.g. --tenant gnghcm"), which says more than

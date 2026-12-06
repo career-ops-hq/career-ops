@@ -58,6 +58,18 @@ test('parseArgs reads CLI options only when explicitly called', () => {
   assert.throws(() => parseArgs(['--tenant', '--debug']), /--tenant requires a value/);
 });
 
+test('parseArgs honors --tenant=value instead of scanning every board', () => {
+  // indexOf('--tenant') cannot see the `=` form: the value was silently
+  // dropped, singleTenant came back null, and the run scanned every board.
+  assert.deepStrictEqual(parseArgs(['--tenant=gnghcm']), { dryRun: false, debug: false, singleTenant: 'gnghcm' });
+  assert.deepStrictEqual(
+    parseArgs(['--dry-run', '--tenant=roots', '--debug']),
+    { dryRun: true, debug: true, singleTenant: 'roots' },
+  );
+  assert.throws(() => parseArgs(['--tenant=']), /--tenant requires a value/);
+  assert.throws(() => parseArgs(['--tenant=--debug']), /--tenant requires a value/);
+});
+
 test('validateTenant/validateBoardCode — alphanumeric + _/- only', () => {
   assert.strictEqual(validateTenant('gnghcm'), true);
   assert.strictEqual(validateTenant('first-national'), true);
