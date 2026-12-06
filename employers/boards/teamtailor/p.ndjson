@@ -83,7 +83,7 @@
 {"ats":"teamtailor","board":"powerse","careers_url":"https://powerse.teamtailor.com","name":"Power SE","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.59","added":"2026-11-24"}
 {"ats":"teamtailor","board":"praesidium","careers_url":"https://praesidium.teamtailor.com","name":"Praesidium","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-23-santifer.17","added":"2026-11-23"}
 {"ats":"teamtailor","board":"praktika","careers_url":"https://praktika.teamtailor.com","name":"Praktika","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.72","added":"2026-11-24"}
-{"ats":"teamtailor","board":"praktikertjanst","careers_url":"https://praktikertjanst.teamtailor.com","name":"Praktikertjänst","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
+{"ats":"teamtailor","board":"praktikertjanst","careers_url":"https://praktikertjanst.teamtailor.com","name":"Praktikertjänst","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20","retired":true,"retired_reason":"policy"}
 {"ats":"teamtailor","board":"precisdigital","careers_url":"https://precisdigital.teamtailor.com","name":"Precis","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
 {"ats":"teamtailor","board":"predgeab","careers_url":"https://predgeab.teamtailor.com","name":"Predge AB","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.96","added":"2026-11-24"}
 {"ats":"teamtailor","board":"predicthq","careers_url":"https://predicthq.teamtailor.com","name":"PredictHQ","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.96","added":"2026-11-24"}
@@ -97,7 +97,7 @@
 {"ats":"teamtailor","board":"primechbuildingservices","careers_url":"https://primechbuildingservices.teamtailor.com","name":"Primech Building Services","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.50","added":"2026-11-24"}
 {"ats":"teamtailor","board":"primeflightuk","careers_url":"https://primeflightuk.teamtailor.com","name":"PrimeFlight","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.72","added":"2026-11-24"}
 {"ats":"teamtailor","board":"primekssnew","careers_url":"https://primekssnew.teamtailor.com","name":"Primekss","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
-{"ats":"teamtailor","board":"printcombv","careers_url":"https://printcombv.teamtailor.com","name":"Print.com","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
+{"ats":"teamtailor","board":"printcombv","careers_url":"https://printcombv.teamtailor.com","name":"Print.com","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20","retired":true,"retired_reason":"policy"}
 {"ats":"teamtailor","board":"printfulinc","careers_url":"https://printfulinc.teamtailor.com","name":"FYUL","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
 {"ats":"teamtailor","board":"prismatgmbh-1738940659","careers_url":"https://prismatgmbh-1738940659.teamtailor.com","name":"prismat GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.16","added":"2026-11-20"}
 {"ats":"teamtailor","board":"proactima","careers_url":"https://proactima.teamtailor.com","name":"Proactima","source":"ats-directory","contribution":"2026-11-20-santifer.79","added":"2026-11-20"}

@@ -23,7 +23,7 @@
 {"ats":"teamtailor","board":"delair","careers_url":"https://delair.teamtailor.com","name":"Delair","source":"ats-directory","contribution":"2026-11-20-santifer.73","added":"2026-11-20"}
 {"ats":"teamtailor","board":"delaware-1652081809","careers_url":"https://delaware-1652081809.teamtailor.com","name":"delaware France","source":"ats-directory","contribution":"2026-11-20-santifer.16","added":"2026-11-20"}
 {"ats":"teamtailor","board":"delco","careers_url":"https://delco.teamtailor.com","name":"Delco AB","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
-{"ats":"teamtailor","board":"delitea","careers_url":"https://delitea.teamtailor.com","name":"Delitea","source":"ats-directory","contribution":"2026-11-20-santifer.87","added":"2026-11-20"}
+{"ats":"teamtailor","board":"delitea","careers_url":"https://delitea.teamtailor.com","name":"Delitea","source":"ats-directory","contribution":"2026-11-20-santifer.87","added":"2026-11-20","retired":true,"retired_reason":"policy"}
 {"ats":"teamtailor","board":"delkia","careers_url":"https://delkia.teamtailor.com","name":"Delkia","source":"ats-directory","contribution":"2026-11-20-santifer.87","added":"2026-11-20"}
 {"ats":"teamtailor","board":"deltatec","careers_url":"https://deltatec.teamtailor.com","name":"Deltatec","source":"ats-directory","contribution":"2026-11-20-santifer.76","added":"2026-11-20"}
 {"ats":"teamtailor","board":"densiqgroup","careers_url":"https://densiqgroup.teamtailor.com","name":"Densiq Group","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
