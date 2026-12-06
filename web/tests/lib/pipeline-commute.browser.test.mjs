@@ -53,6 +53,9 @@ test("drive times show per row and the max-commute filter keeps its state in the
   await page.goto(`${origin.origin}/pipeline?tab=ALL`);
   await showsRows(ALL_ROWS);
   await page.getByRole("columnheader", { name: "commute" }).waitFor();
+  // At 1440px every fixed-width column keeps room; a mismatched width squeezed company, role, or resume to 0.
+  const widths = await page.$$eval("table[aria-label] thead th", (ths) => ths.map((th) => [th.textContent.trim(), Math.round(th.getBoundingClientRect().width)]));
+  assert.deepEqual(widths.filter(([, width]) => width < 40), [], "no column is squeezed away");
   assert.equal(await commuteOf("21"), "25 min");
   assert.equal(await commuteOf("22"), "45 min");
   assert.equal(await commuteOf("23"), "46 min");
