@@ -16,7 +16,7 @@
 import { pass, fail, ROOT, NODE } from './helpers.mjs';
 import { execFileSync } from 'child_process';
 import { mkdtempSync, rmSync } from 'fs';
-import { join } from 'path';
+import { isAbsolute, join } from 'path';
 import { tmpdir } from 'os';
 import { pathToFileURL } from 'url';
 import { canonicalizeTrackerPath } from '../path-resolver.mjs';
@@ -55,7 +55,9 @@ try {
     },
   ];
   for (const { label, got } of cases) {
-    canonicalizeTrackerPath(got) === want
+    // A relative answer would canonicalize against this process's cwd and could
+    // match by accident, so it fails before any comparison.
+    isAbsolute(got) && canonicalizeTrackerPath(got) === want
       ? pass(`${label}: ${RELATIVE} → <checkout>/${RELATIVE}`)
       : fail(`${label}: ${RELATIVE} resolved to ${got}, expected ${want}`);
   }
