@@ -49,7 +49,9 @@ const ROOT_DOCS = [
   ...readdirSync(join(ROOT, '.opencode', 'commands')).filter((f) => f.endsWith('.md')).map((f) => `.opencode/commands/${f}`),
 ].filter((f) => existsSync(join(ROOT, f)));
 
-const ALL_MODES = listTree(join(ROOT, 'modes'), { match: /\.md$/ }).map(rel);
+// The user's own files hold their house rules, not system documentation.
+const USER_MODES = new Set(['modes/_profile.md', 'modes/_custom.md', 'modes/_brief.md']);
+const ALL_MODES = listTree(join(ROOT, 'modes'), { match: /\.md$/ }).map(rel).filter((f) => !USER_MODES.has(f));
 // English modes only: rule 3 reads a negation word, and translations use their own.
 const ENGLISH_MODES = ALL_MODES.filter((f) => /^modes\/(?:_[\w-]+|[\w-]+|interview\/[\w-]+|pdf\/[\w-]+)\.md$/.test(f));
 const ALL_DOCS = [...ROOT_DOCS, ...ALL_MODES];
@@ -104,10 +106,26 @@ test('2. AGENTS.md says a bare number is the tracker #', () => {
 
 // ── 3. report numbers ───────────────────────────────────────────────────────
 
+const MAX_PLUS_ONE = /max(?:imum)?(?: existing)?\W{0,2}\s*\+\s*1/i;
+const NEGATION = /\b(?:never|not|don't)\b/i;
+
+/** True when every clause that names "max + 1" negates it before naming it. */
+function maxPlusOneNegated(line) {
+  return line.split(/[.;:—]/).every((clause) => {
+    const at = clause.search(MAX_PLUS_ONE);
+    return at < 0 || NEGATION.test(clause.slice(0, at));
+  });
+}
+
+test('3. the negation check reads the clause that names max + 1', () => {
+  assert.equal(maxPlusOneNegated('Never allocate max + 1.'), true);
+  assert.equal(maxPlusOneNegated('never compute max existing + 1 yourself'), true);
+  assert.equal(maxPlusOneNegated('Do not reuse a report number; allocate max + 1.'), false);
+  assert.equal(maxPlusOneNegated('Take max + 1, not a reserved number.'), false);
+});
+
 test('3. "max + 1" appears only as the thing never to do', () => {
-  const MAX_PLUS_ONE = /max(?:imum)?(?: existing)?\s*\+\s*1/i;
-  const NEGATED = /\b(?:never|not|don't|do not)\b/i;
-  assert.deepEqual(linesMatching(ENGLISH_DOCS, MAX_PLUS_ONE, (line) => !NEGATED.test(line)), []);
+  assert.deepEqual(linesMatching(ENGLISH_DOCS, MAX_PLUS_ONE, (line) => !maxPlusOneNegated(line)), []);
 });
 
 test('3. AGENTS.md and the fan-out rules name reserve-report-num.mjs', () => {

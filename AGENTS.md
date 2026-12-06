@@ -27,7 +27,7 @@ Generate user-facing content (CV, cover letters, application emails, form answer
 
 **Derived / accumulated (trust for narrative and phrasing; a number here is NOT a `cv.md` fact):**
 
-- `interview-prep/story-bank.md` and `interview-prep/{company}-{role}.md` (the user's own STAR stories and prep notes; consumed by `interview` and `apply`/`match-star`)
+- `interview-prep/story-bank.md` and `interview-prep/{company}-{role}.md` (the user's own STAR stories and prep notes)
 
 `story-bank.md` accumulates from AI-written prep documents, so a figure invented once to match a JD can return later as a fact. **Any quantified claim, scale figure, or scope-of-responsibility claim originating in a derived file must trace to a primary file above, or carry a confirming provenance marker on that story-bank entry** (`**Provenance:** source: cv.md` or `user-stated YYYY-MM-DD`). The other two markers, `derived-unverified` and `user-cannot-confirm`, confirm nothing; `story-provenance-check.mjs`'s header has the full convention. Treat an unmarked number from story-bank.md as `derived-unverified`, and run `node story-provenance-check.mjs --summary` before using a story-bank figure in generated content.
 
@@ -79,11 +79,11 @@ If yes → `node update-system.mjs apply --confirm`. If no → `node update-syst
 
 ## What is career-ops
 
-AI-powered, CLI-agnostic job search automation: pipeline tracking, offer evaluation, CV generation, portal scanning, batch processing. Runs on any AI coding CLI following the [open agent skill standard](https://agentskills.io) (`docs/SUPPORTED_CLIS.md` lists them).
+AI-powered, CLI-agnostic job search automation: pipeline tracking, offer evaluation, CV generation, portal scanning, batch processing. Runs on any AI coding CLI that follows the [open agent skill standard](https://agentskills.io).
 
 ### CLI invocation
 
-Every supported CLI reaches the same router, `.agents/skills/career-ops/SKILL.md`; its "Invocation Notes" cover each one, and `docs/SUPPORTED_CLIS.md` has each CLI's trust and headless flags. Where `/career-ops` is unavailable (Codex, for one), ask the CLI to run the mode by name (`Run career-ops scan mode`). Pi and Oh My Pi expose the router as `/skill:career-ops`. Never give a Pi worker `-a`.
+Every supported CLI reaches the same router, `.agents/skills/career-ops/SKILL.md`; its "Invocation Notes" cover each one, and `docs/SUPPORTED_CLIS.md` has each CLI's trust and headless flags. In Codex (`CODEX.md` imports this file), if `/career-ops` is unavailable, ask it to run the mode by name (`Run career-ops scan mode`); `codex exec "prompt"` runs one-shot workers. Pi and Oh My Pi expose the router as `/skill:career-ops`. Never give a Pi worker `-a`.
 
 ### Main Files
 
@@ -103,7 +103,7 @@ node doctor.mjs --json
 
 Read-only orientation, diagnosis, code review, and documentation work skip this check and must not copy onboarding templates as a side effect.
 
-Output: `{"onboardingNeeded", "data_root", "project_root", "missing", "unpersonalized", "warnings", "autoCopied"}`. Operate on `{data_root}` for user-layer files (see Data Contract → **Data root**); `project_root` is the code checkout. `missing` lists absent prerequisites; `warnings` holds non-blocking setup signals. The command is read-only: `autoCopied` stays empty unless onboarding adds `--init-templates`.
+Output: `{"onboardingNeeded": <bool>, "data_root": "<path>", "project_root": "<path>", "missing": [...], "unpersonalized": [...], "warnings": [...], "autoCopied": [...]}`. Operate on `{data_root}` for user-layer files (see Data Contract → **Data root**); `project_root` is the code checkout. `missing` lists absent prerequisites; `warnings` holds non-blocking setup signals. The command is read-only: `autoCopied` stays empty unless onboarding adds `--init-templates`.
 
 **`dataRootError` is a hard stop.** Doctor exits non-zero and reports it (`data_root` null, the refusal in `warnings[0]`) when the data root sits inside a Claude Code plugin install, where the next plugin update deletes every write. Do not onboard on this state: no `--init-templates`, no `cv.md`, no tracker. Show the user `warnings[0]`, wait for them to point `dataRootError.source` at a folder outside `~/.claude/plugins` (or remove it), then run doctor again. `modes/_onboarding.md` → "When the data root is refused" says when that needs a session restart.
 
@@ -134,7 +134,7 @@ Output: `{"onboardingNeeded", "data_root", "project_root", "missing", "unpersona
 
 > Write all human-facing output in `{language.output}` regardless of the language of these instructions or the job description. Keep market-specific terms from `language.modes_dir` when they are relevant, but explain them in the output language when needed.
 
-**Market mode sets.** `modes/` holds the English default, and `modes/_markets.md` lists the market sets and when to select one. Read it when `language.modes_dir` is set, when the user asks for a market's modes, or when a JD is written in another language. A JD's language only lets you *suggest* a set; the user's explicit choice always wins, and it never changes `language.output`.
+**Market mode sets.** `modes/` holds the English default, and `modes/_markets.md` lists the market sets and when to select one. Read it when `config/profile.yml` sets one (`language.modes_dir: modes/de`), when the user asks for a market's modes, or when a JD is written in another language. A JD's language only lets you *suggest* a set; the user's explicit choice always wins, and it never changes `language.output`.
 
 ### Skill Modes
 
@@ -177,7 +177,7 @@ Output: `{"onboardingNeeded", "data_root", "project_root", "missing", "unpersona
 | Asks about rejection patterns or targeting, or wants interview answers matched to best-fit roles | `patterns` |
 | Wants to know whether scores predict real outcomes | `calibrate`: advisory; never changes scoring |
 | Receives an offer/contract and wants to understand it before signing | `offer-prep`: describes clauses, never judges them |
-| Wants adjacent job titles from the CV to broaden the search | `titles` |
+| Wants to broaden the search with adjacent job titles suggested from the CV | `titles` |
 | Asks what skills to learn, or wants a skill-gap analysis of their pipeline | `upskill` |
 | Wants to build or enrich the profile from their documents (master CV, LinkedIn export, diplomas) | `intake`: writes nothing without explicit confirm |
 | Wants an end-of-session review, or asks you to remember a correction | `retro`: writes only the rules the user accepts |
