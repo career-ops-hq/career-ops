@@ -41,8 +41,8 @@ test('the docs-only classifier runs from the base checkout, not the PR checkout'
 
 test('the base checkout exists and is pinned to the base of the change', () => {
   assert.match(job, /path:\s*base/, 'no base checkout in the `changes` job');
-  assert.match(job, /ref:\s*\$\{\{\s*github\.base_ref \|\| github\.event\.merge_group\.base_sha\s*\}\}/,
-    'the base checkout must resolve for both pull_request and merge_group events');
+  assert.match(job, /ref:\s*\$\{\{\s*github\.base_ref \|\| github\.event\.merge_group\.base_sha \|\| github\.event\.before\s*\}\}/,
+    'the base checkout must resolve for pull_request, merge_group and push events');
 });
 
 test('the base checkout does not keep a token', () => {
