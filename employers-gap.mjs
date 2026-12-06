@@ -302,12 +302,28 @@ const USAGE = `Usage: node employers-gap.mjs [--include-applied] [--extra <file>
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
-  // BEFORE any work: an unrecognized or mistyped flag was silently ignored —
-  // `--offlin` ran the online provider checks the caller meant to skip, and
-  // `--extr file` dropped the extra URL file. validateFlags rejects the
-  // unknown flag first, then handles --help/-h; requireOperand catches a
-  // value-less `--extra`/`--out` before readFileSync/writeFileSync see an
-  // undefined path.
+  const VALUE_FLAGS = ['--extra', '--out'];
+  const isFlagToken = (a) => a.startsWith('--') || KNOWN_FLAGS.includes(a.split('=')[0]);
+  const unknownFlags = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (VALUE_FLAGS.includes(a)) {
+      if (args[i + 1] !== undefined && !isFlagToken(args[i + 1])) i += 1;
+      continue;
+    }
+    if (typeof a === 'string' && a.startsWith('-')) {
+      const flag = a.split('=')[0];
+      if (!KNOWN_FLAGS.includes(flag) || (a.includes('=') && !VALUE_FLAGS.includes(flag))) {
+        unknownFlags.push(a);
+      }
+    }
+  }
+  if (unknownFlags.length > 0) {
+    console.error(`Error: unrecognized flag(s): ${unknownFlags.join(', ')}. Valid flags: ${KNOWN_FLAGS.join(', ')}\n${USAGE}`);
+    process.exit(1);
+  }
+  // BEFORE any work: validateFlags handles missing operand (`--extra`/`--out`)
+  // and `--help`/`-h`.
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--extra', '--out'], requireOperand: true });
   const flag = (/** @type {string} */ k) => args.includes(k);
   const value = (/** @type {string} */ k) => flagValue(args, k) ?? undefined;

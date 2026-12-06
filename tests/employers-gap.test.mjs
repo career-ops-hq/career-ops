@@ -207,3 +207,15 @@ test('--extra and --out resolve relative paths from the data root, in both flag 
     assert.match(readFileSync(join(base, 'abs.out'), 'utf8'), /cwdco-board/);
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
+
+test('unknown flags reject with USAGE before provider checks while plain --help exits 0', () => {
+  const script = fileURLToPath(new URL('../employers-gap.mjs', import.meta.url));
+  const bad = spawnSync(process.execPath, [script, '--offlin'], { encoding: 'utf8', timeout: 30_000 });
+  assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+  assert.match(bad.stderr, /unrecognized flag\(s\): --offlin/);
+  assert.match(bad.stderr, /Usage: node employers-gap\.mjs/);
+
+  const help = spawnSync(process.execPath, [script, '--help'], { encoding: 'utf8', timeout: 30_000 });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /Usage: node employers-gap\.mjs/);
+});
