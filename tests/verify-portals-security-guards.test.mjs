@@ -65,6 +65,8 @@ test('parseAtsSlug rejects embedded credentials, custom ports, and traversal/enc
     'https://jobs.lever.co/%2e%2e',
     'https://jobs.lever.co/..%2fadmin',
     'https://boards-api.greenhouse.io/v1/boards/%2e%2e%2fadmin/jobs',
+    'https://boards.greenhouse.io/%20acme%20',
+    'https://boards.greenhouse.io/embed/job_board?for=%20acme%20',
     'https://jobs.ashbyhq.com/foo;matrix=1',
     'https://jobs.ashbyhq.com/a%2fb',
     'https://jobs.lever.co/%ZZ',
@@ -75,6 +77,8 @@ test('parseAtsSlug rejects embedded credentials, custom ports, and traversal/enc
   assert.deepEqual(parseAtsSlug('https://jobs.lever.co./acme'), { ats: 'lever', slug: 'acme' });
   assert.deepEqual(parseAtsSlug('https://boards.greenhouse.io./stripe'), { ats: 'greenhouse', slug: 'stripe' });
   assert.deepEqual(parseAtsSlug('https://boards.greenhouse.io/%61cme'), { ats: 'greenhouse', slug: 'acme' });
+  assert.deepEqual(parseAtsSlug('https://boards.greenhouse.io/acme%25'), { ats: 'greenhouse', slug: 'acme%' });
+  assert.deepEqual(parseAtsSlug('https://boards.greenhouse.io/embed/job_board?for=acme%25'), { ats: 'greenhouse', slug: 'acme%' });
 });
 
 test('probeSlug rejects unsafe or traversal slugs before issuing HTTP requests', async () => {
@@ -99,6 +103,22 @@ test('verifyCompanies handles non-positive or NaN concurrency bounds and empty i
     assert.equal(rows[0].status, 'live');
   }
   assert.deepEqual(await verifyCompanies([], { fetchJson }), []);
+});
+
+test('verifyCompanies preserves already-decoded slugs containing percent signs without double decoding', async () => {
+  const seenUrls = [];
+  const fetchJson = async (url) => {
+    seenUrls.push(url);
+    return { jobs: [{ id: 1 }] };
+  };
+  const rows = await verifyCompanies(
+    [{ name: 'Acme%', careers_url: 'https://boards.greenhouse.io/acme%25' }],
+    { fetchJson, fetchText: async () => '' },
+  );
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, 'live');
+  assert.equal(rows[0].slug, 'acme%');
+  assert.deepEqual(seenUrls, ['https://boards-api.greenhouse.io/v1/boards/acme%25/jobs']);
 });
 
 test('CLI rejects stray positional arguments and whitespace-only --file before scanning', () => {

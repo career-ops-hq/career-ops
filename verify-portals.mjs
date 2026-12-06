@@ -199,21 +199,23 @@ const ATS_URL_PATTERNS = [
   { ats: 'lever', host: 'jobs.lever.co', re: /^\/([^/?#]+)/ },
 ];
 
-function normalizeSafeSlug(rawSlug, { rejectEmbed = false } = {}) {
-  const slug = String(rawSlug || '').trim();
+function normalizeSafeSlug(rawSlug, { rejectEmbed = false, decode = true } = {}) {
+  const slug = String(rawSlug ?? '');
   if (!slug || slug === '.' || slug === '..') return null;
   if (rejectEmbed && slug === 'embed') return null;
   if (/[/?#\\;\s@]/.test(slug) || slug.includes('..')) return null;
-  let decoded;
-  try {
-    decoded = decodeURIComponent(slug).trim();
-  } catch {
-    return null;
+  let value = slug;
+  if (decode) {
+    try {
+      value = decodeURIComponent(slug);
+    } catch {
+      return null;
+    }
+    if (!value || value === '.' || value === '..') return null;
+    if (rejectEmbed && value === 'embed') return null;
+    if (/[/?#\\;\s@]/.test(value) || value.includes('..')) return null;
   }
-  if (!decoded || decoded === '.' || decoded === '..') return null;
-  if (rejectEmbed && decoded === 'embed') return null;
-  if (/[/?#\\;\s@]/.test(decoded) || decoded.includes('..')) return null;
-  return decoded;
+  return value;
 }
 
 /**
@@ -238,9 +240,14 @@ export function parseAtsSlug(url) {
   const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
   const { pathname, searchParams } = parsed;
   if (GREENHOUSE_BOARD_HOSTS.has(hostname)) {
-    let rawSlug = pathname.match(/^\/([^/?#]+)/)?.[1] ?? '';
-    if (!rawSlug || rawSlug === 'embed') rawSlug = searchParams.get('for') || '';
-    const slug = normalizeSafeSlug(rawSlug, { rejectEmbed: true });
+    const pathSlug = pathname.match(/^\/([^/?#]+)/)?.[1] ?? '';
+    let slug;
+    if (pathSlug && pathSlug !== 'embed') {
+      slug = normalizeSafeSlug(pathSlug, { rejectEmbed: true, decode: true });
+    } else {
+      const querySlug = searchParams.get('for') || '';
+      slug = normalizeSafeSlug(querySlug, { rejectEmbed: true, decode: false });
+    }
     if (!slug) return null;
     return { ats: 'greenhouse', slug };
   }
@@ -577,7 +584,7 @@ export function classifyFetchError(err) {
 export async function probeSlug(
   ats,
   slug,
-  { fetchJson = probeFetchJson, fetchEmbed = defaultFetchFullText, eu = false } = {},
+  { fetchJson = probeFetchJson, fetchEmbed = defaultFetchFullText, eu = false, decoded = false } = {},
 ) {
   const spec = ATS[ats];
   if (!spec)
@@ -589,7 +596,7 @@ export async function probeSlug(
       errorKind: 'unknown',
       reason: `unknown ATS: ${ats}`,
     };
-  const safeSlug = normalizeSafeSlug(slug);
+  const safeSlug = normalizeSafeSlug(slug, { decode: !decoded });
   if (!safeSlug)
     return {
       ats,
@@ -1022,7 +1029,7 @@ async function verifyOne(company, { fetchJson, fetchText, providers, httpCtx }) 
     // as scan.mjs reads it. Alternates below are other boards and keep the
     // defaults.
     const entryFetchJson = withEntryLimits({ fetchJson }, company).fetchJson;
-    const probe = await probeSlug(match.ats, match.slug, { fetchJson: entryFetchJson, eu: match.eu });
+    const probe = await probeSlug(match.ats, match.slug, { fetchJson: entryFetchJson, eu: match.eu, decoded: true });
     if (probe.status === 'live' || probe.status === 'empty') return { name, ...probe };
     // Wrong slug or ATS migration — cross-probe only for slug/unknown failures.
     if (probe.errorKind === 'slug_gone' || probe.errorKind === 'unknown') {
