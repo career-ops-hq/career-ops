@@ -12,7 +12,7 @@ import { cachedFileValue } from "@/lib/stat-file-cache.mjs";
 import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { resolveEvalModeFiles } from "@/lib/core/eval-mode-files.mjs";
 import { classifyTracker, parseApplications } from "@/lib/tracker-table.mjs";
-import { awaitingAge, agesByUrl } from "@/lib/home/awaiting-age.mjs";
+import { awaitingAge, agesByUrl, DEFAULT_STALE_AFTER_DAYS } from "@/lib/home/awaiting-age.mjs";
 import { parseStatusLog } from "@/lib/pipeline-sankey.mjs";
 import { appliedDatesByRow } from "@/lib/application-dates.mjs";
 // Pipeline rows are parsed in a plain .mjs for the same reason as
@@ -324,6 +324,18 @@ export async function withPostingDates(
 
 export type AwaitingAge = ReturnType<typeof awaitingAge>;
 
+/** portals.yml max_posting_age_days: the age past which an open posting is
+ *  marked stale. The default when the file or key is missing or invalid. */
+export function readStaleAfterDays(root = careerOpsRoot()): number {
+  try {
+    const doc = yaml.load(fs.readFileSync(portalsConfigPath(root), "utf8")) as { max_posting_age_days?: unknown } | null;
+    const n = Number(doc?.max_posting_age_days);
+    return Number.isInteger(n) && n > 0 ? n : DEFAULT_STALE_AFTER_DAYS;
+  } catch {
+    return DEFAULT_STALE_AFTER_DAYS;
+  }
+}
+
 /** Per tracker row: days since the scan first saw the posting, days since the
  *  board's posting date, and the last conclusive still-open check, keyed by row
  *  number. `fallbackUrl` supplies the posting URL when the tracker cell has none.
@@ -337,10 +349,11 @@ export async function readAwaitingAges(
   const mod = await loadPostingFactsModule();
   const index = mod ? postingFacts(mod) : null;
   const ages: Record<string, AwaitingAge> = {};
+  const staleAfter = readStaleAfterDays();
   for (const app of applications) {
     const href = postingHref(app.url) || fallbackUrl(app);
     const facts = mod && index && href ? mod.postingFactsForUrl(index, href) : null;
-    ages[app.n] = awaitingAge(facts as Parameters<typeof awaitingAge>[0], today, app.closesAt ?? "");
+    ages[app.n] = awaitingAge(facts as Parameters<typeof awaitingAge>[0], today, app.closesAt ?? "", staleAfter);
   }
   return ages;
 }
@@ -353,6 +366,7 @@ export async function readInboxAges(urls: string[], today: string): Promise<Reco
     urls,
     (url) => (mod && index ? (mod.postingFactsForUrl(index, url) as Parameters<typeof awaitingAge>[0]) : null),
     today,
+    readStaleAfterDays(),
   );
 }
 
