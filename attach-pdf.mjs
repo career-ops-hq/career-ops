@@ -231,14 +231,13 @@ export async function main(argv = process.argv.slice(2)) {
   const target = join(outputDir, name);
   const relTarget = relOf(name);
 
-  if (!pathIsInside(resolve(target), resolve(outputDir)) || !pathIsInsideCanonical(target, workspaceRoot)) {
-    console.error(`❌ Refusing to write ${relTarget} outside ${workspaceRoot}.`);
-    return 1;
-  }
-
   const targetStat = lstatSync(target, { throwIfNoEntry: false });
   if (targetStat?.isSymbolicLink()) {
     console.error(`❌ ${relTarget} is a symbolic link; nothing was copied.`);
+    return 1;
+  }
+  if (!pathIsInside(resolve(target), resolve(outputDir)) || !pathIsInsideCanonical(target, workspaceRoot)) {
+    console.error(`❌ Refusing to write ${relTarget} outside ${workspaceRoot}.`);
     return 1;
   }
   if (targetStat) {

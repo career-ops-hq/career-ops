@@ -311,8 +311,9 @@ function assertNotSymlink(targetPath) {
 // it exists to protect. A failed write costs resumability, not the results.
 function writeCheckpoint(cp) {
   try {
-    mkdirSync(CACHE_DIR, { recursive: true });
-    assertNotSymlink(CACHE_DIR);
+    const checkpointDir = path.dirname(CHECKPOINT_PATH);
+    mkdirSync(checkpointDir, { recursive: true });
+    assertNotSymlink(checkpointDir);
     assertNotSymlink(CHECKPOINT_PATH);
     writeFileAtomic(CHECKPOINT_PATH, JSON.stringify(cp)); // PID+UUID temp file + flush + retry rename
     return true;
