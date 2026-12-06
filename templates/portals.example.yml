@@ -366,6 +366,7 @@
 #   ashby            employmentType
 #   himalayas        employmentType ("Full Time", "Contractor", ...)
 #   kula             employmentType
+#   larajobs         employment
 #   lever            categories.commitment (free text per employer;
 #                    "Permanent" does not give the hours, so it stays unknown)
 #   personio         employment_type_slug and schedule_slug (careers page),
@@ -2576,7 +2577,7 @@ search_queries:
 #   posted: 30                            # optional: 1, 7 or 30 (days) — keeps the run small
 #   enabled: true
 #
-# - name: LaraJobs                        # Laravel / PHP jobs (public RSS feed)
+# - name: LaraJobs                        # Laravel / PHP jobs employers post on the board (one request)
 #   provider: larajobs
 #   enabled: true
 #
