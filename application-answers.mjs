@@ -96,13 +96,18 @@ function qaLines(entries, { labelKeys, valueKeys, fallback }) {
   }).slice(0, -1);
 }
 
+const COMPACT_CONTINUATION = '   ';
+
 function compactLines(entries, { labelKeys, valueKeys, fallback }) {
   if (entries.length === 0) return ['- None captured.'];
 
   return entries.map((entry, index) => {
     const label = inline(pick(entry, labelKeys)) || `${fallback} ${index + 1}`;
     const value = valueText(pick(entry, valueKeys)) || 'Not recorded';
-    return `${index + 1}. **${label}:** ${value}`;
+    // A multi-line value keeps every line: continuation lines are indented so
+    // the reader attaches them to this entry instead of dropping them.
+    const [first, ...rest] = value.replace(/\r\n/g, '\n').split('\n');
+    return [`${index + 1}. **${label}:** ${first}`, ...rest.map((line) => `${COMPACT_CONTINUATION}${line}`)].join('\n');
   });
 }
 
@@ -313,15 +318,31 @@ function parseQaEntries(block, labelKey, valueKey, onSkip) {
 function parseCompactEntries(block, labelKey, valueKey, onSkip) {
   if (!block || block === NONE_CAPTURED) return [];
   const entries = [];
-  for (const line of block.split('\n')) {
-    const hit = /^\d+\.\s+\*\*(.+):\*\*\s*(.*)$/.exec(line);
-    if (!hit) { if (line.trim()) onSkip?.(line); continue; }
-    const value = hit[2].trim();
+  let continuation = null;
+  const flush = () => {
+    if (!continuation) return;
+    const value = continuation.lines.join('\n').trim();
     entries.push({
-      [labelKey]: hit[1].trim(),
+      [labelKey]: continuation.label,
       [valueKey]: value === NOT_RECORDED_INLINE ? '' : value,
     });
+    continuation = null;
+  };
+  for (const line of block.split('\n')) {
+    const hit = /^\d+\.\s+\*\*(.+):\*\*\s*(.*)$/.exec(line);
+    if (hit) {
+      flush();
+      continuation = { label: hit[1].trim(), lines: [hit[2]] };
+      continue;
+    }
+    // An indented line continues the previous value (see compactLines).
+    if (continuation && line.startsWith(COMPACT_CONTINUATION)) {
+      continuation.lines.push(line.slice(COMPACT_CONTINUATION.length));
+      continue;
+    }
+    if (line.trim()) onSkip?.(line);
   }
+  flush();
   return entries;
 }
 
@@ -694,7 +715,26 @@ function upsertAsLf(reportText, snapshot) {
   }
 
   const prevState = prevParsed.state || 'filled';
-  const prevHash = existingMeta.contentHash || (strictReadable || prevState === 'submitted' ? applicationAnswersContentHash(prevParsed) : '');
+  // The stored Content-Hash only identifies the body while the body still
+  // hashes to it. A body edited by hand after sealing is archived under its own
+  // observed hash, so replaying the sealed content is not mistaken for a no-op
+  // and the edited text is never overwritten without a history entry.
+  const observedBodyHash = strictReadable || prevState === 'submitted' ? applicationAnswersContentHash(prevParsed) : '';
+  const bodyDiverged = Boolean(existingMeta.contentHash && strictReadable && observedBodyHash !== existingMeta.contentHash);
+  const prevHash = bodyDiverged ? observedBodyHash : (existingMeta.contentHash || observedBodyHash);
+  const sealedContentHash = bodyDiverged ? null : existingMeta.contentHash;
+  const divergedProvenance = bodyDiverged ? 'edited after sealing (body does not match the stored Content-Hash)' : null;
+
+  // A prior section whose entries cannot be read back would be archived as a
+  // lossy parse and the original lines lost. Refuse instead of dropping them.
+  if (!strictReadable && (existingMeta.hasVersionMeta || prevState === 'submitted') && prevHash !== nextHash) {
+    parseBodySnapshot(span.body, { strict: true, headingPrefix: '###' });
+  }
+
+  // A submitted section is never demoted by a write that omits the state.
+  if (snapshot?.state === undefined && prevState === 'submitted' && prevHash !== nextHash) {
+    throw new Error('Application answers are submitted: pass an explicit state (for example --state filled) to change their content');
+  }
 
   // Guard against accidental replay without --state: keep existing 'submitted'
   // state when incoming content is identical and caller omitted state.
@@ -709,10 +749,9 @@ function upsertAsLf(reportText, snapshot) {
 
   if (prevHash === nextHash && (strictReadable || existingMeta.hasVersionMeta)) {
     if (prevState === effectiveState) {
-      if (existingMeta.hasVersionMeta && prevParsed.date === effectiveNormalized.date) {
-        return report;
-      }
-      if (existingMeta.hasVersionMeta && prevState === 'submitted') {
+      // Same content and same state is a replay: keep the original date and
+      // version, for a sealed section or a legacy submitted one.
+      if (existingMeta.hasVersionMeta || prevState === 'submitted') {
         return report;
       }
     } else if (prevState === 'filled' && effectiveState === 'submitted') {
@@ -723,15 +762,15 @@ function upsertAsLf(reportText, snapshot) {
         version: existingMeta.hasVersionMeta ? currentVersion : null,
         date: prevParsed.date,
         state: prevState,
-        contentHash: existingMeta.contentHash,
-        observedHash: existingMeta.hasVersionMeta ? null : prevHash,
-        provenance: existingMeta.hasVersionMeta ? null : 'prior-on-disk (unsealed before versioning)',
+        contentHash: sealedContentHash,
+        observedHash: sealedContentHash ? null : prevHash,
+        provenance: divergedProvenance || (existingMeta.hasVersionMeta ? null : 'prior-on-disk (unsealed before versioning)'),
         supersedes: existingMeta.supersedes,
         snapshot: prevParsed,
       }));
       nextVersion = existingMeta.hasVersionMeta ? currentVersion + 1 : 1;
       supersedes = existingMeta.hasVersionMeta
-        ? `Version ${currentVersion} (${existingMeta.contentHash})`
+        ? `Version ${currentVersion} (${sealedContentHash ?? prevHash})`
         : `prior-on-disk (${prevHash})`;
     }
   } else if (existingMeta.hasVersionMeta || strictReadable || prevState === 'submitted') {
@@ -740,15 +779,15 @@ function upsertAsLf(reportText, snapshot) {
       version: existingMeta.hasVersionMeta ? currentVersion : null,
       date: prevParsed.date,
       state: prevState,
-      contentHash: existingMeta.contentHash,
-      observedHash: existingMeta.hasVersionMeta ? null : prevObservedHash,
-      provenance: existingMeta.hasVersionMeta ? null : 'prior-on-disk (unsealed before versioning)',
+      contentHash: sealedContentHash,
+      observedHash: sealedContentHash ? null : prevObservedHash,
+      provenance: divergedProvenance || (existingMeta.hasVersionMeta ? null : 'prior-on-disk (unsealed before versioning)'),
       supersedes: existingMeta.supersedes,
       snapshot: prevParsed,
     }));
     nextVersion = existingMeta.hasVersionMeta ? currentVersion + 1 : 1;
     supersedes = existingMeta.hasVersionMeta
-      ? `Version ${currentVersion} (${existingMeta.contentHash})`
+      ? `Version ${currentVersion} (${sealedContentHash ?? prevHash})`
       : `prior-on-disk (${prevObservedHash})`;
   } else {
     // Legacy unsealed non-submitted section that fails strict parsing (corrupted bytes).
