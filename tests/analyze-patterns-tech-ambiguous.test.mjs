@@ -59,6 +59,9 @@ test('lowercase java / ruby / rails in a skills phrase or a technology list stil
 
 test('a hyphen after "red" is the data structure, not the colour', () => {
   assert.deepEqual(extractTechMentions('Ruby red-black tree implementation required'), ['Ruby']);
+  assert.deepEqual(extractTechMentions('Ruby red-black-tree implementation required'), ['Ruby']);
+  assert.deepEqual(extractTechMentions('Ruby red-colored flags'), []);
+  assert.deepEqual(extractTechMentions('Ruby red-hot market'), []);
 });
 
 test('all-caps JAVA / RUBY / RAILS name the stack', () => {

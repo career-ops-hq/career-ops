@@ -472,8 +472,9 @@ const AMBIGUOUS_TECH_CONTEXT = {
 // mention is added from the "ruby on " prefix, deduped by index below.
 const RUBY_ON_RAILS_RE = /(?<=\bruby\s+on\s+)rails(?!\w)/gi;
 // "ruby red" is a colour, whatever the capitalization.
-// "Ruby red-black tree" is the data structure, so a hyphen after "red" is not the colour.
-const RUBY_PROSE_NEXT = /^\s+red\b(?![-\w])/i;
+// The one exception is the data structure: "Ruby red-black tree" is not the colour.
+// Any other "red-..." (red-colored, red-hot) and any "red" word stays prose.
+const RUBY_PROSE_NEXT = /^\s+red\b(?!-black(?:-tree)?\b)/i;
 // An all-caps JAVA / RUBY / RAILS is a deliberate spelling, not lowercase prose.
 const SHOUTED_TECH = new Set(['java', 'ruby', 'rails']);
 // A lowercase java / ruby / rails also names the stack in a skills phrase
