@@ -21,6 +21,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   readSync,
   realpathSync,
 } from "fs";
@@ -158,7 +159,7 @@ export function safeOutputPath(raw) {
   throw new Error(`Refusing to write the cover letter outside output/: ${raw}`);
 }
 
-/** True when absPath is a file (not output/ itself or a symlink escape) inside OUTPUT_ROOT. */
+/** True when absPath is a file (not output/ itself or a symlink) inside OUTPUT_ROOT. */
 function containedInOutput(absPath) {
   const rel = relative(OUTPUT_ROOT, absPath);
   if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
@@ -171,6 +172,17 @@ function containedInOutput(absPath) {
     const targetStat = lstatOrNull(absPath);
     if (targetStat && (targetStat.isSymbolicLink() || !targetStat.isFile())) {
       return false;
+    }
+    // Walk intermediate segments inside OUTPUT_ROOT so symlinks (even targeting
+    // another subdirectory inside output/) are rejected before canonicalization.
+    const parts = rel.split(/[\\/]/).filter(Boolean);
+    let probe = OUTPUT_ROOT;
+    for (let i = 0; i < parts.length - 1; i++) {
+      probe = join(probe, parts[i]);
+      const dirStat = lstatOrNull(probe);
+      if (dirStat && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
+        return false;
+      }
     }
     const realRoot = resolveCanonicalWithMissingTail(OUTPUT_ROOT);
     const realTarget = resolveCanonicalWithMissingTail(absPath);

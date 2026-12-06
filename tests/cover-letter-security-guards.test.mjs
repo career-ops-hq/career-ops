@@ -57,8 +57,11 @@ test('safeOutputPath rejects non-string/NUL paths and symlink escapes inside out
   writeFileSync(outsideFile, 'secret');
   const existingRegular = join(dataRoot, 'output', 'existing.pdf');
   writeFileSync(existingRegular, 'ok');
+  const internalRealDir = join(dataRoot, 'output', 'real-sub');
+  mkdirSync(internalRealDir, { recursive: true });
 
   const hasDirSym = canSymlink(outsideDir, join(dataRoot, 'output', 'escape-dir'), 'dir');
+  const hasInternalDirSym = canSymlink(internalRealDir, join(dataRoot, 'output', 'alias-dir'), 'dir');
   const hasLeafSym = canSymlink(outsideFile, join(dataRoot, 'output', 'escape-leaf.pdf'), 'file');
   const hasDanglingSym = canSymlink(
     join(outsideDir, 'missing-target'),
@@ -70,19 +73,30 @@ test('safeOutputPath rejects non-string/NUL paths and symlink escapes inside out
     import { join } from 'node:path';
     import { pathToFileURL } from 'node:url';
     const [root] = process.argv.slice(1);
-    const { safeOutputPath } = await import(pathToFileURL(join(root, 'generate-cover-letter.mjs')).href);
+    const { safeOutputPath, buildHtml } = await import(pathToFileURL(join(root, 'generate-cover-letter.mjs')).href);
     const attempt = (val) => {
       try { return { ok: true, path: safeOutputPath(val) }; }
       catch (err) { return { ok: false, error: err.message }; }
     };
+    const rendered = buildHtml({
+      candidate: { name: 'Ada Lovelace' },
+      letter: {
+        role_title: 'Principal Engineer',
+        opening: 'Excited to apply for this team.',
+        profile_intro: 'Built reliable distributed systems.',
+      },
+    });
     console.log('RESULT ' + JSON.stringify({
       okRegular: attempt('output/existing.pdf'),
+      okRealSub: attempt('output/real-sub/new.pdf'),
       badObj: attempt({}),
       badNul: attempt('output/bad\\0.pdf'),
       dirSym: attempt('output/escape-dir/pwned.pdf'),
+      internalDirSym: attempt('output/alias-dir/new.pdf'),
       leafSym: attempt('output/escape-leaf.pdf'),
       danglingSym: attempt('output/dangling-dir/pwned.pdf'),
       dirAsTarget: attempt('output'),
+      hasRenderedHtml: rendered.includes('Ada Lovelace') && rendered.includes('Principal Engineer'),
     }));
   `;
 
@@ -97,13 +111,16 @@ test('safeOutputPath rejects non-string/NUL paths and symlink escapes inside out
   assert.ok(line, `missing RESULT line: ${r.stdout}`);
   const res = JSON.parse(line.slice('RESULT '.length));
 
+  assert.equal(res.hasRenderedHtml, true);
   assert.equal(res.okRegular.ok, true);
+  assert.equal(res.okRealSub.ok, true);
   assert.equal(res.badObj.ok, false);
   assert.match(res.badObj.error, /Refusing/);
   assert.equal(res.badNul.ok, false);
   assert.match(res.badNul.error, /Refusing/);
   assert.equal(res.dirAsTarget.ok, false);
   if (hasDirSym) assert.equal(res.dirSym.ok, false);
+  if (hasInternalDirSym) assert.equal(res.internalDirSym.ok, false);
   if (hasLeafSym) assert.equal(res.leafSym.ok, false);
   if (hasDanglingSym) assert.equal(res.danglingSym.ok, false);
 });
