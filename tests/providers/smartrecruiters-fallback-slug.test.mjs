@@ -86,6 +86,7 @@ await check('SmartRecruiters parser keeps the legacy two-argument fallback', () 
 });
 
 await check('SmartRecruiters missing ref and id yields no row', async () => {
-  const jobs = await provider.fetch(entry, { fetchJson: async () => ({ content: [{ name: posting.name }, posting] }) });
+  const jobs = await provider.fetch(entry, { fetchJson: async () => ({ content: [{ name: 'Orphan Role Without Id' }, posting] }) });
   assert.deepEqual(jobs.map((j) => j.title), [posting.name]);
+  assert.equal(jobs[0].url, expectedUrl);
 });
