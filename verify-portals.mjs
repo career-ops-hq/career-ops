@@ -60,20 +60,36 @@ import { isBlockedAddress } from './providers/_ip-guard.mjs';
 // request. A hostname is checked where it resolves (providers/_ip-guard.mjs),
 // but a literal address is dialled without a lookup, so it is checked here.
 const MAX_PROBE_REDIRECTS = 5;
+const BLOCKED_REDIRECT_HOSTS = new Set(['localhost', '0', '0.0.0.0']);
+
+function isBlockedRedirectHost(hostname) {
+  const host = String(hostname || '')
+    .replace(/^\[|\]$/g, '')
+    .split('%')[0]
+    .replace(/\.+$/, '')
+    .toLowerCase();
+  if (!host) return true;
+  if (BLOCKED_REDIRECT_HOSTS.has(host)) return true;
+  if (host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return true;
+  return isIP(host) ? isBlockedAddress(host) : false;
+}
 
 /** Where a refused 3xx points, or null when the probe must not go there. */
 function probeRedirectTarget(err, from) {
   const status = err?.status;
   if (typeof status !== 'number' || status < 300 || status >= 400 || !err.location) return null;
   let next;
+  let origin;
   try {
+    origin = new URL(from);
     next = new URL(err.location, from);
   } catch {
     return null;
   }
   if (next.protocol !== 'https:' && next.protocol !== 'http:') return null;
-  const host = next.hostname.replace(/^\[|\]$/g, '');
-  if (isIP(host) && isBlockedAddress(host)) return null;
+  if (origin.protocol === 'https:' && next.protocol === 'http:') return null;
+  if (next.username || next.password) return null;
+  if (isBlockedRedirectHost(next.hostname)) return null;
   return next.href;
 }
 
@@ -120,18 +136,18 @@ const PROVIDERS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), 'provider
 export const ATS = {
   greenhouse: {
     probeUrl: (slug) =>
-      `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs`,
+      `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(slug)}/jobs`,
     jobCount: (json) => (Array.isArray(json?.jobs) ? json.jobs.length : null),
     // The board root publishes its owner: {"name":"Stripe","content":""}. The
     // Ashby and Lever posting APIs answer no such question, so those two read
     // their owner off the board page <title> instead (see below).
-    ownerUrl: (slug) => `https://boards-api.greenhouse.io/v1/boards/${slug}`,
+    ownerUrl: (slug) => `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(slug)}`,
     ownerKind: 'json',
     ownerName: (json) => (typeof json?.name === 'string' ? json.name.trim() : null),
   },
   ashby: {
     probeUrl: (slug) =>
-      `https://api.ashbyhq.com/posting-api/job-board/${slug}?includeCompensation=true`,
+      `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(slug)}?includeCompensation=true`,
     timeoutMs: ASHBY_TIMEOUT_MS,
     // The same body ceiling the provider reads this endpoint with, so a board
     // the scan can read is never reported missing here.
@@ -148,17 +164,17 @@ export const ATS = {
     // The posting API returns only {jobs, apiVersion}; the board page titles
     // itself with the owner ('deepset Jobs'), which is the only name either
     // Ashby or Lever exposes publicly (#3019).
-    ownerUrl: (slug) => `https://jobs.ashbyhq.com/${slug}`,
+    ownerUrl: (slug) => `https://jobs.ashbyhq.com/${encodeURIComponent(slug)}`,
     ownerKind: 'html',
     ownerName: (html) => boardTitleOwner(html),
   },
   lever: {
     // EU boards (jobs.eu.lever.co) resolve to api.eu.lever.co, mirroring the
     // provider's resolveApiUrl; the default is the base instance.
-    probeUrl: (slug, { eu = false } = {}) => `https://api.${eu ? 'eu.' : ''}lever.co/v0/postings/${slug}`,
+    probeUrl: (slug, { eu = false } = {}) => `https://api.${eu ? 'eu.' : ''}lever.co/v0/postings/${encodeURIComponent(slug)}`,
     timeoutMs: LEVER_TIMEOUT_MS,
     jobCount: (json) => (Array.isArray(json) ? json.length : null),
-    ownerUrl: (slug, { eu = false } = {}) => `https://jobs.${eu ? 'eu.' : ''}lever.co/${slug}`,
+    ownerUrl: (slug, { eu = false } = {}) => `https://jobs.${eu ? 'eu.' : ''}lever.co/${encodeURIComponent(slug)}`,
     ownerKind: 'html',
     ownerName: (html) => boardTitleOwner(html),
   },
@@ -183,6 +199,23 @@ const ATS_URL_PATTERNS = [
   { ats: 'lever', host: 'jobs.lever.co', re: /^\/([^/?#]+)/ },
 ];
 
+function normalizeSafeSlug(rawSlug, { rejectEmbed = false } = {}) {
+  const slug = String(rawSlug || '').trim();
+  if (!slug || slug === '.' || slug === '..') return null;
+  if (rejectEmbed && slug === 'embed') return null;
+  if (/[/?#\\;\s@]/.test(slug) || slug.includes('..')) return null;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(slug);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded === '.' || decoded === '..') return null;
+  if (rejectEmbed && decoded === 'embed') return null;
+  if (/[/?#\\;\s@]/.test(decoded) || decoded.includes('..')) return null;
+  return slug;
+}
+
 /**
  * Identify the ATS and slug embedded in a careers_url or api URL.
  *
@@ -199,17 +232,23 @@ export function parseAtsSlug(url) {
     return null;
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-  const { hostname, pathname, searchParams } = parsed;
+  if (parsed.username || parsed.password) return null;
+  const defaultPort = parsed.protocol === 'https:' ? '443' : '80';
+  if (parsed.port && parsed.port !== defaultPort) return null;
+  const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  const { pathname, searchParams } = parsed;
   if (GREENHOUSE_BOARD_HOSTS.has(hostname)) {
-    let slug = pathname.match(/^\/([^/?#]+)/)?.[1] ?? '';
-    if (!slug || slug === 'embed') slug = (searchParams.get('for') || '').trim();
-    if (!slug || slug === 'embed' || /[/?#\\\s]/.test(slug) || slug.includes('..')) return null;
+    let rawSlug = pathname.match(/^\/([^/?#]+)/)?.[1] ?? '';
+    if (!rawSlug || rawSlug === 'embed') rawSlug = searchParams.get('for') || '';
+    const slug = normalizeSafeSlug(rawSlug, { rejectEmbed: true });
+    if (!slug) return null;
     return { ats: 'greenhouse', slug };
   }
   for (const { ats, re, eu, host } of ATS_URL_PATTERNS) {
     if (hostname !== host) continue;
     const m = pathname.match(re);
-    if (m && m[1]) return eu ? { ats, slug: m[1], eu: true } : { ats, slug: m[1] };
+    const slug = m && m[1] ? normalizeSafeSlug(m[1]) : null;
+    if (slug) return eu ? { ats, slug, eu: true } : { ats, slug };
   }
   return null;
 }
@@ -550,7 +589,17 @@ export async function probeSlug(
       errorKind: 'unknown',
       reason: `unknown ATS: ${ats}`,
     };
-  const url = spec.probeUrl(slug, { eu });
+  const safeSlug = normalizeSafeSlug(slug);
+  if (!safeSlug)
+    return {
+      ats,
+      slug,
+      url: '',
+      status: 'missing',
+      errorKind: 'unknown',
+      reason: `invalid slug: ${String(slug || '')}`,
+    };
+  const url = spec.probeUrl(safeSlug, { eu });
   try {
     const probeOpts = {
       ...(spec.timeoutMs ? { timeoutMs: spec.timeoutMs } : {}),
@@ -561,7 +610,7 @@ export async function probeSlug(
     if (count == null)
       return {
         ats,
-        slug,
+        slug: safeSlug,
         url,
         status: 'missing',
         errorKind: 'unknown',
@@ -569,7 +618,7 @@ export async function probeSlug(
       };
     return {
       ats,
-      slug,
+      slug: safeSlug,
       url,
       status: count > 0 ? 'live' : 'empty',
       jobCount: count,
@@ -577,15 +626,15 @@ export async function probeSlug(
   } catch (err) {
     if (/** @type {any} */ (err)?.code === 'response_too_large' && spec.oversized) {
       try {
-        const count = await spec.oversized(slug, { fetchEmbed });
-        if (count != null) return { ats, slug, url, status: count > 0 ? 'live' : 'empty', jobCount: count };
+        const count = await spec.oversized(safeSlug, { fetchEmbed });
+        if (count != null) return { ats, slug: safeSlug, url, status: count > 0 ? 'live' : 'empty', jobCount: count };
       } catch {
         // Fall through: report the original size error, not the fallback's.
       }
     }
     return {
       ats,
-      slug,
+      slug: safeSlug,
       url,
       status: 'missing',
       errorKind: classifyFetchError(err),
@@ -909,6 +958,7 @@ export async function verifyCompanies(
   const list = (Array.isArray(companies) ? companies : []).filter(
     (c) => c && typeof c === 'object' && c.enabled !== false,
   );
+  if (list.length === 0) return [];
   const rows = new Array(list.length);
   let next = 0;
   const worker = async () => {
@@ -917,7 +967,8 @@ export async function verifyCompanies(
       rows[i] = await verifyOne(list[i], { fetchJson, fetchText, providers, httpCtx });
     }
   };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, list.length)) }, worker));
+  const safeConcurrency = Number.isFinite(concurrency) && concurrency >= 1 ? Math.floor(concurrency) : 6;
+  await Promise.all(Array.from({ length: Math.min(safeConcurrency, list.length) }, worker));
   return rows;
 }
 
@@ -1251,6 +1302,16 @@ async function main() {
   // detect-reposts.mjs and others.
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
+  const unexpectedArgs = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (VALUE_FLAGS.includes(args[i])) { i += 1; continue; }
+    if (typeof args[i] === 'string' && !args[i].startsWith('-')) unexpectedArgs.push(args[i]);
+  }
+  if (unexpectedArgs.length > 0) {
+    console.error(`Error: unexpected argument(s): ${unexpectedArgs.join(', ')}. Valid flags: ${KNOWN_FLAGS.join(', ')}`);
+    process.exit(1);
+  }
+
   const strict = hasFlag(args, '--strict');
   const fetchJson = probeFetchJson;
 
@@ -1262,9 +1323,9 @@ async function main() {
   // requireOperand above catches a bare `--file` (nothing follows),
   // `--file --anotherflag` (the next token looks like a flag), and
   // `--file=` (empty value in equals form, #5127). Keep this check as
-  // defense-in-depth so an empty path never reaches resolve('') the same way.
+  // defense-in-depth so an empty or whitespace-only path never reaches resolve('').
   const fileArg = flagValue(args, '--file');
-  if (hasFlag(args, '--file') && !fileArg) {
+  if (hasFlag(args, '--file') && !fileArg?.trim()) {
     console.error('Error: --file requires a value');
     process.exit(1);
   }
