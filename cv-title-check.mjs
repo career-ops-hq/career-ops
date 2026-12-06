@@ -32,7 +32,7 @@
  * lookup table (normalizeDates), so a CV tailored into another language
  * pairs with cv.md's dates. Title is the field being
  * checked, so it can never also be the matching key. An exact string match
- * (case/whitespace-normalized, no fuzzy similarity scoring) is a silent pass;
+ * (case/whitespace/dash-normalized, no fuzzy similarity scoring) is a silent pass;
  * any other difference is a warning printed with both strings side by side so
  * the user can judge intentional framing vs. unintended drift. Entries that
  * cannot be paired (a JD-only role, a cv.md entry never carried into this
@@ -285,8 +285,11 @@ export function normalizeDates(s) {
     .trim();
 }
 
+// The same dash rule as normalizeDates: cv.md's "Staff Engineer -- Platform" is
+// read as "Staff Engineer – Platform" before it gets here, and a payload title
+// is not, so the same title in both files was reported as a mismatch.
 export function normalizeTitle(s) {
-  return String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return String(s ?? '').replace(/\s*[-–—]+\s*/g, '-').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 function matchKey(company, dates) {
@@ -815,7 +818,7 @@ const USAGE = `Usage:
   node cv-title-check.mjs --self-test
 
 Pairs each tailored-CV {company, dates} entry against cv.md's canonical entry
-and flags an exact-string job-title mismatch (case and whitespace normalized,
+and flags an exact-string job-title mismatch (case, whitespace and dashes normalized,
 never fuzzy). Warn-only: it edits neither file.
 
   --summary     human-readable table instead of JSON
