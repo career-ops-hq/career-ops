@@ -40,3 +40,28 @@ test('Japanese closing headings end the requirements block', () => {
     assert.deepEqual(found, ['Python'], `${heading} should close the block, got ${found.join(', ') || '(none)'}`);
   }
 });
+
+test('a Japanese label inside a sentence is not a heading', () => {
+  // 歓迎スキルとして… must not open a nice-to-have block, and
+  // 給与計算システムの… must not close the requirements block.
+  const pref = extractJdSkillsByClass('必須スキル:\n- Rust\n歓迎スキルとしてGoの経験\n- Kubernetes\n');
+  assert.deepEqual([...pref.required].sort(), ['Go', 'Kubernetes', 'Rust']);
+  assert.ok(pref.required.includes('Kubernetes'), 'Kubernetes stayed in the required block');
+  assert.deepEqual(pref.preferred, [], 'no preferred block was opened by prose');
+  const payroll = extractJdSkillsByClass('必須スキル\n- Rust\n給与計算システムの Python 開発経験\n- Docker\n');
+  assert.deepEqual(payroll.required, ['Rust', 'Python', 'Docker']);
+  // 必須スキルとして… is prose too: with no real heading nothing is a block.
+  const inline = extractJdSkillsByClass('必須スキルとしてPythonの経験を求めます\n- Docker\n');
+  assert.equal(inline.sawRequired, false);
+});
+
+test('Japanese headings still work bare, bracketed, with a colon or a qualifier', () => {
+  for (const heading of ['歓迎スキル', '歓迎スキル：', '【歓迎スキル】', '歓迎条件・スキル', '## 歓迎スキル']) {
+    const scan = extractJdSkillsByClass(`必須スキル\n- Rust\n${heading}\n- Docker\n`);
+    assert.deepEqual(scan.preferred, ['Docker'], heading);
+  }
+  for (const heading of ['給与', '給与:', '給与：', '【給与】', '## 給与', '給与・待遇']) {
+    const scan = extractJdSkillsByClass(`必須スキル\n- Rust\n${heading}\n- Docker\n`);
+    assert.deepEqual(scan.required, ['Rust'], heading);
+  }
+});
