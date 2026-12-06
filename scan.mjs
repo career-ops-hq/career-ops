@@ -88,7 +88,7 @@ import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
 import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
-import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-resolver.mjs';
+import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { robotsAllows } from './robots-check.mjs';
 import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
@@ -126,6 +126,7 @@ import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
 import { boardTruncation, describeTruncation, partialBoardsNote, partialRepeatHints } from './lib/board-truncation.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
+import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries } from './lib/pipeline-md.mjs';
 
 export const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || path.join(DATA_ROOT, 'portals.yml');
 // An explicit override wins; otherwise the root fixed above, since the .env just
@@ -143,7 +144,7 @@ const PROFILE_PATH = hasProfileOverride() ? getProfilePath() : getProfilePath(DA
 // create data/pipeline.md in the cwd, then append the actual results to the
 // anchored one (#3510). One resolution, imported, cannot drift.
 export const SCAN_HISTORY_PATH = process.env.CAREER_OPS_SCAN_HISTORY || path.join(DATA_ROOT, 'data/scan-history.tsv');
-export const PIPELINE_PATH = process.env.CAREER_OPS_PIPELINE || path.join(DATA_ROOT, 'data/pipeline.md');
+export const PIPELINE_PATH = resolvePipelinePath(DATA_ROOT);
 
 // The closing hint names the lane's inbox when CAREER_OPS_PIPELINE is set.
 // `/career-ops pipeline` alone reads data/pipeline.md unless the agent's own
@@ -2460,186 +2461,6 @@ export function isUnseenLanguageVersion(seenRows, candidate, siblings = []) {
 }
 
 /**
- * The leading checkbox marker of a `data/pipeline.md` entry.
- *
- * Only ` `, `x`, and `X` are recognized. `- [!]` marks a URL that could not
- * be fetched, which is not evidence a posting was surfaced.
- *
- * Anchored, because the URL it guards is then matched anywhere in the entry: a
- * hand-written note that happens to contain checkbox syntax mid-sentence and a
- * link would otherwise seed that link and silently bury a live posting. Leading
- * whitespace is tolerated so an indented entry still dedupes, as it did when the
- * URL had to sit immediately after the checkbox.
- */
-const PIPELINE_CHECKBOX_RE = /^\s*- \[[ xX]\]\s+/;
-
-/**
- * As `PIPELINE_CHECKBOX_RE`, but rejecting indentation.
- *
- * The company/role gate stays exactly as strict as the `^- \[` anchor it
- * replaces: widening it would seed *more* role keys, and one role key suppresses
- * every other posting that shares it.
- */
-const PIPELINE_CHECKBOX_STRICT_RE = /^- \[[ xX]\]\s+/;
-
-/**
- * A labeled trailing segment of a pipeline entry, as written by the two writers
- * that emit one: `formatPipelineOffer` here (`posted:`, `trust:`, `yrs:`, `note:`) and
- * `appendRankAnnotation` in `rank-pipeline.mjs` (`rank:`).
- *
- * Labeled segments are appended after the positional columns, so one slides into
- * the location column whenever an offer has neither a location nor a
- * compensation. Used only to reject such a cell as a location.
- *
- * The label set is an ALLOW-LIST, not the shape `\p{L}[\p{L}\p{N} _-]*:` it
- * replaces. "Any word followed by a colon" is not a property that separates
- * metadata from locations: a location is free text on the board's side, and
- * `Remote: EMEA` / `Remote: Southeast US` (live Neo4j postings) are ordinary
- * values of that field. Reading one as metadata drops it to the bare wildcard
- * key, which then suppresses every city-specific variant of the same role —
- * exactly the collapse `dedup_include_location` exists to prevent, reintroduced
- * through the parser instead of the key.
- *
- * Deliberately NOT in the list: `score:`. `rank-pipeline.mjs` uses that word
- * only inside the prompt it sends an LLM ("score: 0-5, where 5 is an excellent
- * match"); the segment it actually writes to pipeline.md is `rank: {n}/5 — …`.
- * Prompt text is not a serialization format. Extend this list only alongside a
- * writer that really emits the label.
- *
- * Case-insensitive because the shape it replaces was (`\p{L}` spans both cases)
- * and because the two directions are not symmetric: failing to recognize a real
- * segment invents a city for a role and lets it resurface, while a genuine
- * location beginning `Posted: ` / `Rank: ` does not occur.
- */
-const PIPELINE_LABELED_SEGMENT_RE = /^(?:posted|trust|yrs|note|rank):\s/iu;
-
-/**
- * The `~~…~~` wrapper an expired entry is written with.
- *
- * Matched only at the start of the entry body, never searched for line-wide.
- * `~` is a legal URL character and a documented `note:` column may carry its own
- * strikethrough, so treating `~` as a global signal both truncates real URLs and
- * strips live entries of their pair. Expiry is a property of the entry, so it is
- * read at the entry boundary.
- */
-const PIPELINE_STRIKETHROUGH_RE = /^~~([\s\S]*?)~~/;
-
-/**
- * A URL inside a pipeline entry.
- *
- * Terminates on whitespace and `|` only. `|` cannot appear unencoded in a URL
- * and is this format's cell separator, so it is the one safe boundary; every
- * other character stays legal. `~` (RFC 3986 unreserved) and `)` (a sub-delim)
- * in particular must not terminate the match — excluding them truncated `~user`
- * paths and parenthesised region suffixes, and a truncated URL both stops
- * deduping and seeds a bare-origin key that everything else on that host then
- * false-matches against.
- *
- * `local:` entries are deliberately not matched — the gates this feeds have
- * always been http(s)-only.
- */
-const PIPELINE_URL_RE = /https?:\/\/[^\s|]+/;
-
-/**
- * Split a `data/pipeline.md` checkbox line into its entry body and expiry state.
- *
- * The body is whatever follows the checkbox, unwrapped when the entry is struck
- * out, so every caller parses the same cell sequence either way. An unclosed
- * wrapper still reads as expired: the opening `~~` is the marker.
- *
- * @param {string} line - One raw line of `data/pipeline.md`.
- * @param {RegExp} checkboxRe - Which checkbox anchor this gate accepts.
- * @returns {{body: string, expired: boolean}|null} Null when the line is not an
- *   entry at all.
- */
-function pipelineEntry(line, checkboxRe) {
-  const checkbox = line.match(checkboxRe);
-  if (!checkbox) return null;
-
-  const rest = line.slice(checkbox[0].length);
-  if (!rest.startsWith('~~')) return { body: rest, expired: false };
-
-  const closed = rest.match(PIPELINE_STRIKETHROUGH_RE);
-  return { body: closed ? closed[1] : rest.slice(2), expired: true };
-}
-
-/**
- * Extract the job URL from a `data/pipeline.md` checkbox line, wherever it sits.
- *
- * Six line shapes are documented across the modes, and only the one
- * `appendToPipeline` writes leads with the URL. The others lead with a report
- * number (`#NNN`, `modes/pipeline.md`), a report link
- * (`[NNN](reports/…)`, `reconcile-pipeline.mjs`), a pre-screen marker (`#--`,
- * `modes/pipeline.md`), or a strikethrough (`~~…~~`, `modes/pipeline.md` and
- * `modes/oferta.md`). Anchoring the URL to the checkbox missed all five.
- *
- * An expired entry still seeds a URL key; only its company/role pair is withheld
- * (see `extractPipelineCompanyRole`).
- *
- * @param {string} line - One raw line of `data/pipeline.md`.
- * @returns {string|null} The URL, or null when the line carries none.
- */
-function extractPipelineUrl(line) {
-  const entry = pipelineEntry(line, PIPELINE_CHECKBOX_RE);
-  if (!entry) return null;
-
-  const match = entry.body.match(PIPELINE_URL_RE);
-  return match ? match[0] : null;
-}
-
-/**
- * Extract the company/role pair from a `data/pipeline.md` checkbox line.
- *
- * Company and role are the two cells *after* the URL cell, not cells 1 and 2 —
- * see `extractPipelineUrl` for why the URL is not always first.
- *
- * Two shapes deliberately yield nothing, mirroring the `status !== 'added'`
- * rule the scan-history branch of `collectSeenCompanyRoles` already applies:
- *
- * - **Expired entries** (`~~…~~`). Strikethrough is how the pipeline records the
- *   same state scan-history records as `skipped_expired`; seeding a dead
- *   posting's role key would let a dead SF URL bury a live NY req. Read at the
- *   entry boundary, so a `note:` column containing its own strikethrough leaves
- *   a live entry's pair intact.
- * - **Pre-screen discards** (`#-- | {url} | skipped (…)`). The cell after the
- *   URL is a discard reason, not a company.
- *
- * The third cell after the URL is reported as `location` only where it really is
- * one, because that column is positional and means different things per shape:
- *
- * - Only in the URL-first shape (`urlIndex === 0`) — the one `appendToPipeline`
- *   writes — is it the location. A report-led processed entry (`#143 | {url} |
- *   … | 4.2/5 | PDF ✅`) puts the SCORE in that position, and keying on it would
- *   invent a city for an already-processed role.
- * - A labeled segment (`posted:` / `trust:` / `yrs:` / `note:` / `rank:`) slides into that
- *   position when the offer carried no location and no compensation, so it is
- *   skipped too. Only those five labels count — see
- *   {@link PIPELINE_LABELED_SEGMENT_RE} for why a bare `word:` prefix does not.
- *
- * Both fall back to `''` (location unknown), which `companyRoleDedupKey` reads as
- * "matches every city" — the conservative direction.
- *
- * @param {string} line - One raw line of `data/pipeline.md`.
- * @returns {{company: string, role: string, location: string}|null} The pair plus
- *   its location (`''` when unknown), or null when the line has none to contribute.
- */
-export function extractPipelineCompanyRole(line) {
-  const entry = pipelineEntry(line, PIPELINE_CHECKBOX_STRICT_RE);
-  if (!entry || entry.expired) return null;
-
-  const cells = entry.body.split('|').map(cell => cell.trim());
-  if (cells[0].startsWith('#--')) return null;
-
-  // A cached-JD row leads with its local reference instead of an http(s) url.
-  const urlIndex = cells.findIndex(cell => PIPELINE_URL_RE.test(cell) || LOCAL_JD_REF.test(cell));
-  if (urlIndex === -1) return null;
-
-  const [company = '', role = '', third = ''] = cells.slice(urlIndex + 1);
-  const location = urlIndex === 0 && !PIPELINE_LABELED_SEGMENT_RE.test(third) ? third : '';
-  return { company, role, location, url: cells[urlIndex] };
-}
-
-/**
  * Build the seen-URL set from already-read source texts. An absent file is
  * passed as '' (the readIfExists convention shared with
  * `collectSeenCompanyRoles`) — every parse below yields nothing on ''.
@@ -2656,23 +2477,6 @@ export function extractPipelineCompanyRole(line) {
  */
 function scanHistoryRows(text, rows) {
   return rows ?? parsedScanHistory(text);
-}
-
-// Heading depth decides which pipeline rows are finished work. `## Processed`
-// and a checked box are finished. A deeper heading is a subdivision, and a
-// shallower heading ends the section. collectSeenUrls and the pipeline write
-// share this so a row one of them releases is a row the other can write.
-const PIPELINE_SECTION_LEVEL = 2;
-
-function processedSectionAfter(line, inProcessed) {
-  const heading = line.match(/^(#+)\s+(.*)$/);
-  if (!heading || heading[1].length > PIPELINE_SECTION_LEVEL) return inProcessed;
-  return heading[1].length === PIPELINE_SECTION_LEVEL
-    && /^processed\b/i.test(heading[2].trim());
-}
-
-function pipelineRowIsFinished(line, inProcessed) {
-  return inProcessed || /^\s*- \[x\]/i.test(line);
 }
 
 export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, resolveLocalRef = null } = {}) {
@@ -2768,7 +2572,7 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
   }
 
   // pipeline.md — extract URLs from checkbox lines, wherever the URL sits in the
-  // line (see extractPipelineUrl: five of the six documented shapes lead with a
+  // line (see lib/pipeline-md.mjs: five of the six documented shapes lead with a
   // report number, a report link, or a strikethrough rather than the URL).
   //
   // This loop carried no age policy, which is what made
@@ -2779,7 +2583,7 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
   // What may be released is decided by whether the row is still ACTIONABLE. A
   // `- [ ]` row is a line the user can still pull from, and re-scanning it would
   // append a SECOND copy of a job already on the list. A `- [x]` row, or any row
-  // under `## Processed`, is finished work: no queue entry can be duplicated, so
+  // under `## Processed`, is finished work (`entry.finished`): no queue entry can be duplicated, so
   // the scan-history TTL is allowed to govern it alone. Release also requires the
   // URL to be a recheck candidate, so a pipeline-only URL is never un-pinned.
   // Sections are `##` in PIPELINE_SKELETON — `# Pipeline` is the document title,
@@ -2792,6 +2596,7 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
   //                                  under `## Pending` releases nothing
   //   at section level (`##`)        ends the previous section and opens this
   //                                  one; released only if it is `Processed`
+  //                                  or a localized Processed heading
   //   shallower (`#`)                outranks a section, so it ends it too — a
   //                                  `# Backlog` after `## Processed` must not
   //                                  inherit the released state
@@ -2799,21 +2604,19 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
   // Both failures are the same failure: a row that is still queued gets handed
   // back to the scanner, which appends a second copy of a job already on the
   // list. That duplication is what this function exists to prevent.
-  let inProcessed = false;
-  for (const line of pipelineText.split('\n')) {
-    inProcessed = processedSectionAfter(line, inProcessed);
-    let url = extractPipelineUrl(line);
+  for (const entry of pipelineEntries(pipelineText)) {
+    const posting = entryPosting(entry);
+    let url = entryUrl(entry);
     if (!url && typeof resolveLocalRef === 'function') {
       // A cached-JD row has no http url of its own. Its JD file names the
       // posting, so the row pins that posting like any queued url would.
-      const pair = extractPipelineCompanyRole(line);
-      url = pair && LOCAL_JD_REF.test(pair.url) ? resolveLocalRef(pair.url) : null;
+      url = posting && LOCAL_JD_REF.test(posting.url) ? resolveLocalRef(posting.url) : null;
     }
     if (!url) continue;
     const key = seenJobKey(url);
-    if (pipelineRowIsFinished(line, inProcessed) && recheckCandidates.has(key)) continue;
+    if (entry.finished && recheckCandidates.has(key)) continue;
     seen.add(key);
-    recordUrlVariant(variants, key, languageFormsFromUrl(url), extractPipelineCompanyRole(line)?.role);
+    recordUrlVariant(variants, key, languageFormsFromUrl(url), posting?.role);
     // A stale history row is still pinned while its actionable pipeline entry
     // exists. Keep its strong identity pinned for the same period, or an ATS
     // alias could slip through while the original URL remains queued.
@@ -3743,7 +3546,7 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   // pipeline.md — company/title are the two cells after the URL cell, plus
   // optional trailing columns (location, compensation, posted:/trust:/note:
   // segments). The URL is not always first, and expired/pre-screen shapes
-  // contribute no pair at all — see extractPipelineCompanyRole. Same failure the
+  // contribute no pair at all — see entryPosting in lib/pipeline-md.mjs. Same failure the
   // applications.md branch above fixed in #954: a positional regex read the
   // wrong cells, so the seen-set keyed on garbage.
   for (const { pair, postingUrl } of pipelineRoleRows(pipelineText, resolveLocalRef)) {
@@ -3779,8 +3582,8 @@ function trackerRoleRows(applicationsText) {
 // the conservative reading.
 function pipelineRoleRows(pipelineText, resolveLocalRef) {
   const rows = [];
-  for (const line of String(pipelineText ?? '').split('\n')) {
-    const pair = extractPipelineCompanyRole(line);
+  for (const entry of pipelineEntries(pipelineText)) {
+    const pair = entryPosting(entry);
     if (!pair) continue;
     const postingUrl = (typeof resolveLocalRef === 'function' && LOCAL_JD_REF.test(pair.url) && resolveLocalRef(pair.url)) || pair.url;
     rows.push({ pair, postingUrl });
@@ -4371,8 +4174,8 @@ function sameJobWriteKey(url) {
 // posting's own link in `_remote_url`. The posting link is what identifies the
 // job, so it supplies the dedup key and the scan-history url; the pipeline row
 // keeps the local reference, as it did before #7591. Only that exact shape
-// counts: any other non-http(s) url stays refused.
-const LOCAL_JD_REF = /^local:jds\/[A-Za-z0-9._-]+\.md$/;
+// (LOCAL_JD_REF in lib/pipeline-md.mjs) counts: any other non-http(s) url stays
+// refused.
 
 // The posting url a cached JD file recorded in its frontmatter when it was
 // saved. Null when the file is missing, unreadable or carries no safe url.
@@ -4438,14 +4241,12 @@ function releasedHistoryKeys(historyRows, policy) {
 
 function keysInPipeline(text, released = new Set(), resolveLocalRef = null) {
   const keys = new Set();
-  let inProcessed = false;
-  for (const line of String(text ?? '').split('\n')) {
-    inProcessed = processedSectionAfter(line, inProcessed);
-    let url = extractPipelineUrl(line);
+  for (const entry of pipelineEntries(text)) {
+    let url = entryUrl(entry);
     if (!url && typeof resolveLocalRef === 'function') {
       // A cached-JD row has no http url of its own. Its JD file names the posting,
       // so the same posting cached under another filename still matches.
-      const ref = pipelineEntry(line, PIPELINE_CHECKBOX_RE)?.body.split('|').map((cell) => cell.trim()).find((cell) => LOCAL_JD_REF.test(cell));
+      const ref = entryLocalRef(entry);
       url = ref ? resolveLocalRef(ref) : null;
     }
     if (!url) continue;
@@ -4453,7 +4254,7 @@ function keysInPipeline(text, released = new Set(), resolveLocalRef = null) {
     if (!key) continue;
     // An open `- [ ]` stays pinned even when history released the posting.
     // Releasing it would queue a second copy of a job still on the list.
-    if (pipelineRowIsFinished(line, inProcessed) && released.has(key)) continue;
+    if (entry.finished && released.has(key)) continue;
     keys.add(key);
   }
   return keys;
@@ -4463,17 +4264,10 @@ function keysInPipeline(text, released = new Set(), resolveLocalRef = null) {
 // reference instead of an http(s) url: an open row stays pinned, a finished
 // one (under ## Processed or ticked) only until history releases the posting.
 function localRefPinned(pipelineText, ref, key, released) {
-  let inProcessed = false;
-  for (const line of String(pipelineText ?? '').split('\n')) {
-    inProcessed = processedSectionAfter(line, inProcessed);
-    // Read the row body the way the http parser does, so a struck-through
-    // row (`- [ ] ~~local:jds/a.md | Company | Role~~`) still matches.
-    const body = pipelineEntry(line, PIPELINE_CHECKBOX_RE)?.body;
-    if (!body || !body.split('|').some((cell) => cell.trim() === ref)) continue;
-    if (pipelineRowIsFinished(line, inProcessed) && released.has(key)) continue;
-    return true;
-  }
-  return false;
+  // Cells are read the way the http parser reads them, so a struck-through
+  // row (`- [ ] ~~local:jds/a.md | Company | Role~~`) still matches.
+  return pipelineEntries(pipelineText)
+    .some((entry) => entry.cells.includes(ref) && !(entry.finished && released.has(key)));
 }
 
 // `historyRows` needs only the non-observational rows: releasedHistoryKeys
