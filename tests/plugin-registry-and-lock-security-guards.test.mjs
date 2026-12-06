@@ -99,6 +99,12 @@ test('loadRegistry and loadRegistryFiles skip array entries, non-regular files, 
   assert.ok(loaded.plugins.some((p) => p?.id === 'demo'));
   assert.equal(findInRegistry(root, 'demo')?.id, 'demo');
   assert.ok(validateRegistry(root).some((problem) => /registry entry must be a JSON object/.test(problem)));
+
+  const legacyRoot = mkdtempSync(path.join(tmpdir(), 'co-reg-legacy-'));
+  t.after(() => rmSync(legacyRoot, { recursive: true, force: true }));
+  writeFileSync(path.join(legacyRoot, 'plugins-registry.json'), JSON.stringify({ registryVersion: 1, plugins: [null, []] }));
+  assert.deepEqual(loadRegistry(legacyRoot).plugins, [null, []]);
+  assert.equal(findInRegistry(legacyRoot, 'demo'), null);
 });
 
 test('plugins/_lock handles malformed lock JSON, Object.prototype filenames, and symlinks safely', (t) => {

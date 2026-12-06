@@ -71,11 +71,10 @@ export function loadRegistry(root) {
     const st = lstatSync(f);
     if (st.isSymbolicLink() || !st.isFile()) return { registryVersion: 1, plugins: [] };
     const p = JSON.parse(readFileSync(f, 'utf8'));
-    if (!p || !Array.isArray(p.plugins)) return { registryVersion: 1, plugins: [] };
-    return {
-      ...p,
-      plugins: p.plugins.filter(e => e && typeof e === 'object'),
-    };
+    // Preserve raw legacy entries here (just like loadRegistryFiles above) so
+    // shape validators calling validateRegistry() still observe malformed entries
+    // such as null instead of silently filtering them out.
+    return p && Array.isArray(p.plugins) ? p : { registryVersion: 1, plugins: [] };
   } catch {
     return { registryVersion: 1, plugins: [] };
   }
@@ -236,5 +235,5 @@ export function validateRegistryEntry(e, { idRe, hookKinds, reservedEnv }) {
  * is decided by the engine's resolveSuccessorIds() (which also checks install + sha).
  */
 export function successorFor(root, bundledId) {
-  return loadRegistry(root).plugins.find(p => p && !Array.isArray(p) && p.supersedesBundled === true && p.id === bundledId) || null;
+  return loadRegistry(root).plugins.find(p => p && typeof p === 'object' && !Array.isArray(p) && p.supersedesBundled === true && p.id === bundledId) || null;
 }
