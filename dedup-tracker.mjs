@@ -532,9 +532,15 @@ if (!DRY_RUN) {
   });
 }
 try {
-const content = trackerTransaction
-  ? trackerTransaction.read()
-  : readRegularFileUtf8Bounded(APPS_FILE, MAX_TRACKER_BYTES, 'tracker file');
+const rawAppCheck = lstatOrNull(RAW_APPS_FILE);
+if (rawAppCheck && (rawAppCheck.isSymbolicLink() || !rawAppCheck.isFile())) {
+  throw new Error(`Refusing unsafe tracker target (symlink or non-regular file): ${RAW_APPS_FILE}`);
+}
+const content = readRegularFileUtf8Bounded(
+  trackerTransaction ? trackerTransaction.path : APPS_FILE,
+  MAX_TRACKER_BYTES,
+  'tracker file',
+);
 const lines = content.split('\n');
 // Header-aware column map (tolerates an inserted Location column, etc.).
 COLMAP = resolveColumns(lines);

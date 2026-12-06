@@ -178,3 +178,22 @@ test('dedup-tracker aborts before mutation on non-object, oversized, or symlinke
     assert.equal(readFileSync(tracker, 'utf-8'), DUP_TRACKER);
   }
 });
+
+test('dedup-tracker enforces 32 MiB size limit in both live and dry-run modes', (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-dedup-huge-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+  const hugeTracker = join(dir, 'applications.md');
+  writeFileSync(hugeTracker, Buffer.alloc(32 * 1024 * 1024 + 1, 0x20));
+
+  for (const args of [['--dry-run'], []]) {
+    const r = spawnSync(process.execPath, [DEDUP, ...args], {
+      cwd: dir,
+      encoding: 'utf-8',
+      timeout: 60_000,
+      env: cleanEnv(hugeTracker),
+    });
+    assert.equal(r.status, 1, `args ${JSON.stringify(args)}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /exceeds maximum size/);
+  }
+});
