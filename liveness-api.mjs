@@ -107,6 +107,13 @@ const GREENHOUSE_BOARD_HOSTS = new Set([
 ]);
 const SR_POSTING_PATH_RE = /^\/([^/]+)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Za-z0-9]+)(?:-[^/]*)?\/?$/i;
 
+// A Workday apply link is the posting path plus /apply (and further steps such as
+// /apply/useMyLastApplication). The CXS job endpoint has no such resource, so the
+// suffix would make a live posting answer 404 and read as removed.
+function withoutApplySuffix(jobPath) {
+  return jobPath.replace(/\/apply(?:\/.*)?$/i, '');
+}
+
 const ATS_PROVIDERS = [
   {
     id: 'greenhouse-embedded',
@@ -289,15 +296,15 @@ const ATS_PROVIDERS = [
         /^([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com\/(?:[a-z]{2}-[A-Z]{2}\/)?([^/?#]+)\/job\/(.+?)\/?$/
       );
       if (jobs) {
-        const [, tenant, shard, site, jobPath] = jobs;
-        return { hostKind: 'jobs', tenant, shard, site, jobPath };
+        const [, tenant, shard, site, rawPath] = jobs;
+        return { hostKind: 'jobs', tenant, shard, site, jobPath: withoutApplySuffix(rawPath) };
       }
       const siteMatch = `${u.hostname}${u.pathname}`.match(
         /^(wd[\w-]*)\.myworkdaysite\.com\/(?:[a-z]{2}-[A-Z]{2}\/)?recruiting\/([\w-]+)\/([^/?#]+)\/job\/(.+?)\/?$/
       );
       if (!siteMatch) return null;
-      const [, shard, tenant, site, jobPath] = siteMatch;
-      return { hostKind: 'site', tenant: tenant.toLowerCase(), shard, site, jobPath };
+      const [, shard, tenant, site, rawPath] = siteMatch;
+      return { hostKind: 'site', tenant: tenant.toLowerCase(), shard, site, jobPath: withoutApplySuffix(rawPath) };
     },
     api: ({ hostKind, tenant, shard, site, jobPath }) => hostKind === 'site'
       ? `https://${shard}.myworkdaysite.com/wday/cxs/${tenant}/${site}/job/${jobPath}`
