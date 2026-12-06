@@ -14,7 +14,16 @@
  * (renderHtmlToPdf is imported lazily inside main).
  */
 
-import { readFileSync, existsSync, mkdirSync } from "fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  realpathSync,
+} from "fs";
 import { dirname, resolve, join, relative, isAbsolute } from "path";
 import { fileURLToPath } from "url";
 import { parseArgs } from "util";
@@ -26,6 +35,7 @@ import { getCareerOpsRoot } from "./path-resolver.mjs";
 import { buildOutputName, slugFromReport } from "./lib/output-names.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
 // output/ is a USER-layer directory. Anchoring it to the script directory made
 // the cover letter unwritable under an external data directory: this module
 // insisted on <checkout>/output while the shared PDF guard in generate-pdf.mjs
@@ -33,6 +43,80 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // getCareerOpsRoot() returns the checkout when no external root is configured,
 // so the default install is unchanged.
 const OUTPUT_ROOT = resolve(getCareerOpsRoot(), "output");
+
+function lstatOrNull(targetPath) {
+  try {
+    return lstatSync(targetPath);
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+function resolveCanonicalWithMissingTail(targetPath) {
+  let cur = resolve(targetPath);
+  const tail = [];
+  while (true) {
+    const st = lstatOrNull(cur);
+    if (st) {
+      const realBase = realpathSync(cur);
+      return tail.length ? join(realBase, ...tail.reverse()) : realBase;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) {
+      throw new Error(`No existing ancestor for path: ${targetPath}`);
+    }
+    tail.push(relative(parent, cur));
+    cur = parent;
+  }
+}
+
+function readRegularFileUtf8Bounded(filePath, maxBytes, label = "file") {
+  const lst = lstatOrNull(filePath);
+  if (!lst) {
+    throw new Error(`${label} not found: ${filePath}`);
+  }
+  if (lst.isSymbolicLink()) {
+    throw new Error(`Refusing symlink for ${label}: ${filePath}`);
+  }
+  if (!lst.isFile()) {
+    throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+  }
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = openSync(filePath, flags);
+  } catch (err) {
+    if (err?.code === "ELOOP") {
+      throw new Error(`Refusing symlink for ${label}: ${filePath}`);
+    }
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+    }
+    if (st.size > maxBytes) {
+      throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+    }
+    const chunks = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const bytesRead = readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total).toString("utf-8");
+  } finally {
+    closeSync(fd);
+  }
+}
 
 /**
  * Resolve a requested cover-letter output path.
@@ -46,10 +130,10 @@ const OUTPUT_ROOT = resolve(getCareerOpsRoot(), "output");
  * @returns {string} Absolute path inside OUTPUT_ROOT.
  */
 export function safeOutputPath(raw) {
-  if (raw == null || String(raw).trim() === "") {
-    throw new Error("Refusing to write the cover letter outside output/: (empty path)");
+  if (typeof raw !== "string" || raw.trim() === "" || raw.includes("\0")) {
+    throw new Error("Refusing to write the cover letter outside output/: (empty or invalid path)");
   }
-  const trimmed = String(raw).trim();
+  const trimmed = raw.trim();
 
   const asWritten = resolve(trimmed);
   if (containedInOutput(asWritten)) return asWritten;
@@ -74,10 +158,27 @@ export function safeOutputPath(raw) {
   throw new Error(`Refusing to write the cover letter outside output/: ${raw}`);
 }
 
-/** True when absPath is a file (not output/ itself) still inside OUTPUT_ROOT. */
+/** True when absPath is a file (not output/ itself or a symlink escape) inside OUTPUT_ROOT. */
 function containedInOutput(absPath) {
   const rel = relative(OUTPUT_ROOT, absPath);
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
+
+  try {
+    const rootStat = lstatOrNull(OUTPUT_ROOT);
+    if (rootStat && (rootStat.isSymbolicLink() || !rootStat.isDirectory())) {
+      return false;
+    }
+    const targetStat = lstatOrNull(absPath);
+    if (targetStat && (targetStat.isSymbolicLink() || !targetStat.isFile())) {
+      return false;
+    }
+    const realRoot = resolveCanonicalWithMissingTail(OUTPUT_ROOT);
+    const realTarget = resolveCanonicalWithMissingTail(absPath);
+    const realRel = relative(realRoot, realTarget);
+    return realRel !== "" && !realRel.startsWith("..") && !isAbsolute(realRel);
+  } catch {
+    return false;
+  }
 }
 
 /** Assert that a payload object contains the required keys and that their values are non-empty strings. */
@@ -526,7 +627,9 @@ export const DEFAULT_COVER_MAX_PAGES = 1;
 export async function coverLetterVoiceNotes(html, { root = getCareerOpsRoot(), payload = {} } = {}) {
   const { voiceIssues, candidateOwnWords } = await import("./cv-voice.mjs");
   const cvPath = join(root, "cv.md");
-  const cv = existsSync(cvPath) ? readFileSync(cvPath, "utf-8") : "";
+  const cv = lstatOrNull(cvPath)
+    ? readRegularFileUtf8Bounded(cvPath, MAX_PAYLOAD_BYTES, "cv.md")
+    : "";
   const ownWords = [cv, candidateOwnWords(root), ...letterInputTexts(payload)].join("\n");
   const issues = voiceIssues(html, ownWords);
   const notes = [];
@@ -678,35 +781,51 @@ async function main() {
   }
   const args = parsed.args;
 
-  if (args.help || !args.payload) {
+  if (args.help || !args.payload || !args.payload.trim()) {
     console.log(USAGE);
     process.exit(args.help ? 0 : 1);
   }
 
-  const payloadPath = resolve(args.payload);
-  if (!existsSync(payloadPath)) {
-    console.error(`ERROR: payload file not found: ${payloadPath}`);
+  if (args.payload.includes("\0")) {
+    console.error("ERROR: invalid --payload path containing NUL byte.");
     process.exit(1);
   }
 
-  const payload = JSON.parse(readFileSync(payloadPath, "utf-8"));
+  const payloadPath = resolve(args.payload);
+  let payload;
+  try {
+    const rawPayload = readRegularFileUtf8Bounded(payloadPath, MAX_PAYLOAD_BYTES, "payload file");
+    payload = JSON.parse(rawPayload);
+  } catch (err) {
+    console.error(`ERROR: ${err.message}`);
+    process.exit(1);
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    console.error(`ERROR: payload JSON must be an object: ${payloadPath}`);
+    process.exit(1);
+  }
 
   if (args.out) {
     payload.output_path = args.out;
   }
 
-  if (!payload.output_path) {
-    payload.output_path = join(OUTPUT_ROOT, defaultCoverName(payload, args.report));
-  } else {
-    try {
-      payload.output_path = safeOutputPath(payload.output_path);
-    } catch (err) {
-      console.error(err.message);
-      process.exit(1);
-    }
+  const requestedOut = payload.output_path || join(OUTPUT_ROOT, defaultCoverName(payload, args.report));
+  try {
+    payload.output_path = safeOutputPath(requestedOut);
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
   }
 
-  if (!existsSync(OUTPUT_ROOT)) mkdirSync(OUTPUT_ROOT, { recursive: true });
+  const outputRootStat = lstatOrNull(OUTPUT_ROOT);
+  if (outputRootStat) {
+    if (outputRootStat.isSymbolicLink() || !outputRootStat.isDirectory()) {
+      console.error(`Refusing to write the cover letter outside output/: ${OUTPUT_ROOT}`);
+      process.exit(1);
+    }
+  } else {
+    mkdirSync(OUTPUT_ROOT, { recursive: true });
+  }
 
   try {
     const html = buildHtml(payload);
