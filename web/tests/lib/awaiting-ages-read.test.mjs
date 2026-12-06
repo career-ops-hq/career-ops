@@ -15,9 +15,30 @@ const repo = fileURLToPath(new URL("../../..", import.meta.url));
 process.env.CAREER_OPS_CODE_ROOT = repo;
 
 const { readAwaitingAges } = await import("../../src/lib/career-ops.ts");
+const { mergeLivenessLog } = await import("../../../lib/posting-facts.mjs");
+const { ageLabels } = await import("../../src/lib/home/awaiting-age.mjs");
 
 const TODAY = "2026-11-23";
 const POSTING = "https://jobs.example.com/role/42";
+
+test("a later uncertain sweep remains visible alongside the last conclusive check", async () => {
+  const fixture = useRoot();
+  try {
+    let log = mergeLivenessLog("", [{ url: POSTING, result: "active", code: "ok" }], "2026-11-20");
+    log = mergeLivenessLog(log, [{ url: POSTING, result: "uncertain", code: "blocked" }], "2026-12-06");
+    writeFileSync(join(process.env.CAREER_OPS_ROOT, "data", "liveness-checks.tsv"), log);
+    const ages = await readAwaitingAges([{ n: "1", url: POSTING }], "2026-12-06");
+    assert.equal(ages["1"].open.state, "open");
+    assert.equal(ageLabels(ages["1"]).open, "Open, checked 16 days ago; latest check uncertain (blocked), checked today");
+    const closed = mergeLivenessLog("", [{ url: POSTING, result: "expired", code: "expired_banner" }], "2026-11-20");
+    writeFileSync(join(process.env.CAREER_OPS_ROOT, "data", "liveness-checks.tsv"), mergeLivenessLog(closed, [{ url: POSTING, result: "uncertain", code: "blocked" }], "2026-12-06"));
+    const closedAges = await readAwaitingAges([{ n: "1", url: POSTING }], "2026-12-06");
+    assert.equal(closedAges["1"].open.state, "closed");
+    assert.match(ageLabels(closedAges["1"]).open, /latest check uncertain \(blocked\), checked today/);
+  } finally {
+    fixture.restore();
+  }
+});
 
 function useRoot() {
   const root = mkdtempSync(join(tmpdir(), "co-ages-read-"));
@@ -83,6 +104,20 @@ test("an edited liveness log or scan history is read again", async () => {
     writeFileSync(join(data, "scan-history.tsv"), `url\tfirst_seen\n${POSTING}\t2026-11-13\n# edited\n`);
     ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
     assert.equal(ages["1"].foundDays, 10);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("portals.yml max_posting_age_days sets the stale threshold; 60 days without it", async () => {
+  const fixture = useRoot();
+  try {
+    const root = process.env.CAREER_OPS_ROOT;
+    let ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].staleAfter, 60);
+    writeFileSync(join(root, "portals.yml"), "max_posting_age_days: 30\n");
+    ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].staleAfter, 30);
   } finally {
     fixture.restore();
   }

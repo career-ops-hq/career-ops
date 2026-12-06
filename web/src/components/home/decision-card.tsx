@@ -115,7 +115,12 @@ export function DecisionCard({ app, reason, age, onDecided }: { app: Application
           <span>·</span>
           <span>{labels.posted}</span>
           <span>·</span>
-          <span className={cn("font-medium", closed ? "text-red-700 dark:text-red-400" : age?.open.state === "open" ? "text-emerald-800 dark:text-emerald-400" : "text-faint")}>{labels.open}</span>
+          <span className={cn("font-medium", closed ? "text-red-700 dark:text-red-400" : age?.open.latestAttempt || age?.open.state === "uncertain" ? "text-amber-800 dark:text-amber-400" : age?.open.state === "open" ? "text-emerald-800 dark:text-emerald-400" : "text-faint")}>{labels.open}</span>
+          {labels.stale && (
+            <span data-testid="card-stale" title={labels.stale} className="rounded-md bg-amber-500/10 px-1.5 font-medium text-amber-800 dark:text-amber-400">
+              {t("Stale")}
+            </span>
+          )}
         </p>
       )}
       {reason && (

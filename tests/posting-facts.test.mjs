@@ -59,8 +59,24 @@ test('liveness log: uncertain and unreadable verdicts never overwrite a conclusi
     { url: 'https://a.example.com/j/2', result: 'expired', code: 'insufficient_content' },
   ], '2026-11-22');
   const parsed = parseLivenessLog(log);
-  assert.deepEqual(parsed.get('https://a.example.com/j/1'), { result: 'active', day: '2026-11-20', at: '2026-11-20' });
-  assert.equal(parsed.has('https://a.example.com/j/2'), false);
+  assert.deepEqual(parsed.get('https://a.example.com/j/1'), { result: 'active', day: '2026-11-20', at: '2026-11-20',
+    attempt: { result: 'uncertain', day: '2026-11-22', at: '2026-11-22', reason: 'blocked' } });
+  // With no conclusive answer yet, the unreadable page is kept with its code.
+  assert.deepEqual(parsed.get('https://a.example.com/j/2'), { result: 'uncertain', day: '2026-11-22', at: '2026-11-22', reason: 'insufficient_content' });
+});
+
+test('liveness log: a conclusive verdict replaces an uncertain one, a newer uncertain replaces an older one', () => {
+  const url = 'https://a.example.com/j/1';
+  let log = mergeLivenessLog('', [{ url, result: 'uncertain', code: 'blocked' }], '2026-11-20');
+  log = mergeLivenessLog(log, [{ url, result: 'uncertain', code: 'empty_document' }], '2026-11-21');
+  assert.deepEqual(parseLivenessLog(log).get(url), { result: 'uncertain', day: '2026-11-21', at: '2026-11-21', reason: 'empty_document' });
+  assert.match(log, /^url\tchecked_at\tresult\treason\n/);
+  assert.match(log, /\t2026-11-21\tuncertain\tempty_document\n/);
+  log = mergeLivenessLog(log, [{ url, result: 'expired', code: 'expired_banner' }], '2026-11-19');
+  assert.deepEqual(parseLivenessLog(log).get(url), { result: 'expired', day: '2026-11-19', at: '2026-11-19',
+    attempt: { result: 'uncertain', day: '2026-11-21', at: '2026-11-21', reason: 'empty_document' } });
+  assert.deepEqual(postingFactsIndex('', 'url\tchecked_at\tresult\treason\nhttps://b.example.com/j/9\t2026-12-06\tuncertain\tno_apply_control\n')
+    .get('https://b.example.com/j/9').check, { result: 'uncertain', day: '2026-12-06', reason: 'no_apply_control' });
 });
 
 test('liveness log: a newer row written after an older one still wins when parsing raw text', () => {
@@ -95,7 +111,8 @@ test('mergeLivenessLog selects the URL from a conclusive row, not a newer uncert
   ].join('\n');
   const lines = mergeLivenessLog(log, [], '2026-11-23').split('\n')
     .filter((line) => line && !line.startsWith('url\t'));
-  assert.equal(lines.length, 1);
+  assert.equal(lines.length, 2);
+  assert.ok(lines[1].startsWith('https://a.example.com/j/1\t'), 'the later attempt retains the same canonical source URL');
   assert.ok(
     lines[0].startsWith('https://a.example.com/j/1\t') && !lines[0].includes('utm_source'),
     `URL must come from the conclusive row: ${lines[0]}`,
