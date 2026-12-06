@@ -193,13 +193,10 @@ export function extractLevels(title) {
   return levels;
 }
 
+// "Jr."/"Sr."/"Snr" count as the words they stand for, so an abbreviated
+// junior title meets the same seniority gate as a spelled-out one.
 function extractSeniorities(title) {
-  return new Set(
-    normalizeTitle(title)
-      .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
-      .split(/\s+/)
-      .filter(w => SENIORITY_TOKENS.has(w))
-  );
+  return statedSeniorities(title);
 }
 
 /**
@@ -210,8 +207,7 @@ function extractSeniorities(title) {
  * opening from two (two different boards), so the title is the only evidence.
  *
  * An aggregator often abbreviates the employer's title, so "Sr."/"Snr" and
- * "Jr." count as the words they stand for here. roleFuzzyMatch does not need
- * this: it never splits on a seniority word stated on one side only.
+ * "Jr." count as the words they stand for here, as they do in roleFuzzyMatch.
  *
  * @param {string} a - First role title.
  * @param {string} b - Second role title.
