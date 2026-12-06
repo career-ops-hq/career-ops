@@ -2858,7 +2858,7 @@ tracked_companies:
 
   - name: OpenAI
     careers_url: https://openai.com/careers
-    api: https://api.ashbyhq.com/posting-api/job-board/openai
+    api: https://api.ashbyhq.com/posting-api/job-board/openai?includeCompensation=true
     enabled: true
 
   - name: ByteDance
