@@ -107,3 +107,56 @@ test('applyAdd rejects array payloads, non-string fields, and multiline section 
     /non-empty string \{ entry \}/,
   );
 });
+
+test('add-entry accepts exact 16 MiB multibyte payloads and rejects 16 MiB + 1 byte on file and stdin', (t) => {
+  const MAX_BYTES = 16 * 1024 * 1024;
+  const dir = mkdtempSync(join(tmpdir(), 'co-add-entry-limit-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const cv = join(dir, 'cv.md');
+  const digest = join(dir, 'article-digest.md');
+  writeFileSync(cv, '# CV\n\n## Projects\n\n- Existing\n');
+  writeFileSync(digest, '# Digest\n');
+  const env = cleanEnv({ CAREER_OPS_ROOT: dir, CAREER_OPS_CV: cv, CAREER_OPS_ARTICLE_DIGEST: digest });
+
+  const makePayloadOfBytes = (targetBytes) => {
+    const obj = { cv: { section: 'Projects', dedupKey: 'SizeBoundary', entry: '- **SizeBoundary** -- é' } };
+    const overhead = Buffer.byteLength(JSON.stringify(obj), 'utf8');
+    obj.cv.entry += 'a'.repeat(targetBytes - overhead);
+    const json = JSON.stringify(obj);
+    assert.equal(Buffer.byteLength(json, 'utf8'), targetBytes);
+    return json;
+  };
+
+  const exactJson = makePayloadOfBytes(MAX_BYTES);
+  const overJson = makePayloadOfBytes(MAX_BYTES + 1);
+
+  const exactFile = join(dir, 'exact.json');
+  const overFile = join(dir, 'over.json');
+  writeFileSync(exactFile, exactJson);
+  writeFileSync(overFile, overJson);
+
+  const okFile = spawnSync(process.execPath, [CLI, exactFile, '--dry-run'], {
+    env, encoding: 'utf8', timeout: 30_000,
+  });
+  assert.equal(okFile.status, 0, okFile.stderr);
+  assert.equal(JSON.parse(okFile.stdout).cv?.status, 'added');
+
+  const badFile = spawnSync(process.execPath, [CLI, overFile, '--dry-run'], {
+    env, encoding: 'utf8', timeout: 30_000,
+  });
+  assert.equal(badFile.status, 1);
+  assert.match(badFile.stderr, /exceeds \d+ byte limit/);
+
+  const okStdin = spawnSync(process.execPath, [CLI, '--stdin', '--dry-run'], {
+    input: exactJson, env, encoding: 'utf8', timeout: 30_000,
+  });
+  assert.equal(okStdin.status, 0, okStdin.stderr);
+  assert.equal(JSON.parse(okStdin.stdout).cv?.status, 'added');
+
+  const badStdin = spawnSync(process.execPath, [CLI, '--stdin', '--dry-run'], {
+    input: overJson, env, encoding: 'utf8', timeout: 30_000,
+  });
+  assert.equal(badStdin.status, 1);
+  assert.match(badStdin.stderr, /exceeds \d+ byte limit/);
+});

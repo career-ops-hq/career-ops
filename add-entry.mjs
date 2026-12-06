@@ -49,7 +49,7 @@
  * files so tests never touch a real user CV.
  */
 
-import { readFileSync, existsSync, lstatSync, realpathSync } from 'fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'fs';
 import { join, dirname, basename } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -340,6 +340,42 @@ async function readStdin() {
   return Buffer.concat(chunks).toString('utf-8');
 }
 
+function readBoundedPayloadFile(filePath, maxBytes) {
+  const st = lstatSync(filePath, { throwIfNoEntry: false });
+  if (!st) throw new Error(`payload file not found: ${filePath}`);
+  if (st.isSymbolicLink()) throw new Error(`refusing symlink payload file: ${filePath}`);
+  if (!st.isFile()) throw new Error(`payload path is not a regular file: ${filePath}`);
+  if (st.size > maxBytes) throw new Error(`payload file exceeds ${maxBytes} byte limit`);
+
+  const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = openSync(filePath, openFlags);
+  } catch (err) {
+    if (err?.code === 'ELOOP') throw new Error(`refusing symlink payload file: ${filePath}`);
+    throw err;
+  }
+  try {
+    const fst = fstatSync(fd);
+    if (!fst.isFile()) throw new Error(`payload path is not a regular file: ${filePath}`);
+    if (fst.size > maxBytes) throw new Error(`payload file exceeds ${maxBytes} byte limit`);
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    const chunks = [];
+    let total = 0;
+    while (total <= maxBytes) {
+      const toRead = Math.min(chunk.length, (maxBytes + 1) - total);
+      const n = readSync(fd, chunk, 0, toRead, null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) throw new Error(`payload file exceeds ${maxBytes} byte limit`);
+      chunks.push(Buffer.from(chunk.subarray(0, n)));
+    }
+    return Buffer.concat(chunks, total).toString('utf-8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
 
@@ -374,12 +410,7 @@ async function main() {
       if (!fileArg || !fileArg.trim() || fileArg.includes('\0')) {
         throw new Error('invalid payload file path');
       }
-      const st = lstatSync(fileArg, { throwIfNoEntry: false });
-      if (!st) throw new Error(`payload file not found: ${fileArg}`);
-      if (st.isSymbolicLink()) throw new Error(`refusing symlink payload file: ${fileArg}`);
-      if (!st.isFile()) throw new Error(`payload path is not a regular file: ${fileArg}`);
-      if (st.size > MAX_PAYLOAD_BYTES) throw new Error(`payload file exceeds ${MAX_PAYLOAD_BYTES} byte limit`);
-      raw = readFileSync(fileArg, 'utf-8');
+      raw = readBoundedPayloadFile(fileArg, MAX_PAYLOAD_BYTES);
     }
     payload = JSON.parse(raw);
   } catch (e) {
