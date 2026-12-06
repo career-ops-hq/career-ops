@@ -110,6 +110,38 @@ tracked_companies:
     fail(`valid per-entry title_filter was rejected:\n${entryValidOut}`);
   }
 
+  const workdayOptionsValid = writeYml('workday-search-options-valid.yml', `
+tracked_companies:
+  - name: "Acme"
+    careers_url: "https://acme.wd5.myworkdayjobs.com/acmecareers"
+    workday_search: false
+    workday_search_terms: ["Nurse", "Data"]
+`);
+  const workdayOptionsValidOut = validate(workdayOptionsValid);
+  if (workdayOptionsValidOut !== null && workdayOptionsValidOut.includes('0 errors')) {
+    pass('valid Workday search options pass validation');
+  } else {
+    fail(`valid Workday search options were rejected:\n${workdayOptionsValidOut}`);
+  }
+
+  const workdayOptionsInvalid = writeYml('workday-search-options-invalid.yml', `
+tracked_companies:
+  - name: "Acme"
+    careers_url: "https://acme.wd5.myworkdayjobs.com/acmecareers"
+    workday_search: "false"
+    workday_search_terms: "Nurse"
+`);
+  const workdayOptionsInvalidResult = validateWithOutput(workdayOptionsInvalid);
+  if (
+    workdayOptionsInvalidResult.status === 1
+    && workdayOptionsInvalidResult.output.includes('tracked_companies[0].workday_search')
+    && workdayOptionsInvalidResult.output.includes('tracked_companies[0].workday_search_terms')
+  ) {
+    pass('invalid Workday search option shapes are reported');
+  } else {
+    fail(`invalid Workday search options were not reported (exit ${workdayOptionsInvalidResult.status}):\n${workdayOptionsInvalidResult.output}`);
+  }
+
   const entryTitleFilterTypo = writeYml('entry-title-filter-typo.yml', `
 title_filter:
   positive: ["Engineer"]

@@ -1022,8 +1022,8 @@ export function parseWorkdayResponse(json, entry) {
 }
 
 /**
- * Normalize an entry's `keywords` list into the search terms Workday should
- * send as CXS `searchText`.
+ * Normalize a search-term list into the terms Workday should send as CXS
+ * `searchText`.
  *
  * @param {unknown} values
  * @returns {string[]}
@@ -1045,14 +1045,46 @@ export function normalizeWorkdaySearchTerms(values) {
 }
 
 /**
- * Resolve the search terms an entry opts into. Empty means the whole-board
- * blind pagination path.
+ * Resolve the terms an entry asks Workday to search. An explicit opt-out
+ * keeps the whole-board path; otherwise explicit entry terms take precedence
+ * over the effective title filter passed by scan.mjs.
  *
- * @param {{ keywords?: unknown }} entry
+ * @param {{ keywords?: unknown, workday_search?: unknown, workday_search_terms?: unknown }} entry
+ * @param {unknown} [titleFilterTerms]
  * @returns {string[]}
  */
-export function resolveWorkdaySearchTerms(entry) {
-  return normalizeWorkdaySearchTerms(entry?.keywords);
+export function resolveWorkdaySearchTerms(entry, titleFilterTerms) {
+  if (entry?.workday_search === false) return [];
+
+  const explicitTerms = normalizeWorkdaySearchTerms(entry?.workday_search_terms);
+  if (explicitTerms.length > 0) return explicitTerms;
+
+  // `keywords` predates the Workday-specific setting. Keep it working for
+  // existing portals.yml files while title_filter remains the default source.
+  const legacyTerms = normalizeWorkdaySearchTerms(entry?.keywords);
+  if (legacyTerms.length > 0) return legacyTerms;
+
+  return normalizeWorkdaySearchTerms(titleFilterTerms);
+}
+
+/**
+ * Name the configuration source for the queries so scan.mjs can report the
+ * scope honestly. Empty means the provider will read the whole board.
+ *
+ * @param {{ keywords?: unknown, workday_search?: unknown, workday_search_terms?: unknown }} entry
+ * @param {unknown} [titleFilterTerms]
+ * @returns {string | null}
+ */
+export function workdaySearchConfig(entry, titleFilterTerms) {
+  if (entry?.workday_search === false) return null;
+  if (normalizeWorkdaySearchTerms(entry?.workday_search_terms).length > 0) {
+    return 'workday_search_terms';
+  }
+  if (normalizeWorkdaySearchTerms(entry?.keywords).length > 0) return 'keywords';
+  if (normalizeWorkdaySearchTerms(titleFilterTerms).length > 0) {
+    return 'title_filter.positive';
+  }
+  return null;
 }
 
 /** @type {Provider} */
@@ -1114,8 +1146,13 @@ export default {
     const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
 
     // A probe asks only whether the board answers; never fan it out across
-    // keywords. An entry with no `keywords` keeps the whole-board blind walk.
-    const terms = ctxCap === Infinity ? resolveWorkdaySearchTerms(entry) : [];
+    // search terms. An entry with none keeps the whole-board blind walk.
+    const terms = ctxCap === Infinity
+      ? resolveWorkdaySearchTerms(entry, ctx?.workdaySearchTerms)
+      : [];
+    const searchConfig = terms.length > 0
+      ? workdaySearchConfig(entry, ctx?.workdaySearchTerms)
+      : null;
     const searchText = terms.length === 1 ? terms[0] : '';
     const useSplitPath = terms.length <= 1;
     const syntheticEntries = ctx?.syntheticEntries === true;
@@ -1674,7 +1711,7 @@ export default {
     }
 
     if (terms.length > 0 && keywordScope.length > 0) {
-      markKeywordScope(jobs, 'keywords', keywordScope);
+      markKeywordScope(jobs, searchConfig || 'keywords', keywordScope);
     }
 
     return jobs;

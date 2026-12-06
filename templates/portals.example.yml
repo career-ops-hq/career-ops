@@ -1853,8 +1853,10 @@ search_queries:
 #
 # - name: Example Workday Co
 #   careers_url: https://exampleco.wd5.myworkdayjobs.com/en-US/exampleco-careers  # any <tenant>.wd<N>.myworkdayjobs.com
-#   keywords: ["Engineer", "Data"]  # optional: each keyword is a server-side CXS searchText
-#                                   # query, results deduped; omit to walk the whole tenant
+#   # By default, each effective title_filter.positive term is queried separately.
+#   # Override those terms for this board, or set workday_search: false to scan all titles.
+#   workday_search_terms: ["Engineer", "Data"]
+#   # Legacy `keywords: [...]` remains supported as an explicit override.
 #   max_pages: 100         # optional page cap (20 jobs/page, default 100, max 1500) —
 #                          # raise it for a tenant with 2000+ open postings (a warning
 #                          # is logged if the cap truncates real results)
