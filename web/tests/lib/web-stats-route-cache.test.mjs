@@ -163,6 +163,24 @@ test('localImportClosure follows relative imports transitively, through cycles, 
   assert.ok(rel(localImportClosure(path.join(dir, 'entry.mjs'))).includes('lib/e.mjs'));
 });
 
+test('localImportClosure keeps an unreadable dependency listed so its restoration is noticed', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stats-closure-gone-'));
+  const w = (rel, text) => fs.writeFileSync(path.join(dir, rel), text);
+  const names = (files) => files.map((f) => path.basename(f));
+  w('entry.mjs', "import './b.mjs';\n");
+  w('b.mjs', "export const b = 1;\n");
+  const entry = path.join(dir, 'entry.mjs');
+  assert.deepEqual(names(localImportClosure(entry)), ['b.mjs', 'entry.mjs']);
+
+  fs.rmSync(path.join(dir, 'b.mjs'));
+  assert.deepEqual(names(localImportClosure(entry)), ['b.mjs', 'entry.mjs'], 'a vanished import stays in the list');
+
+  // Back again, now importing something new: the closure must follow.
+  w('b.mjs', "import './c.mjs';\nexport const b = 2;\n");
+  w('c.mjs', 'export const c = 1;\n');
+  assert.deepEqual(names(localImportClosure(entry)), ['b.mjs', 'c.mjs', 'entry.mjs']);
+});
+
 test('the real stats.mjs closure covers the modules that shape its payload', () => {
   const checkout = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
   const names = localImportClosure(path.join(checkout, 'stats.mjs')).map((f) => path.relative(checkout, f).split(path.sep).join('/'));
@@ -198,10 +216,12 @@ test('GET /api/stats spawns against the data root and revalidates on input chang
   fs.writeFileSync(path.join(root, 'data', 'applications.md'), '# Applications\n');
   // CAREER_OPS_ROOT beats CAREER_OPS_DATA_DIR in the core's resolver, so a runner
   // that exports it would have this test read its own tree: pin both, restore both.
-  const saved = { root: process.env.CAREER_OPS_ROOT, dataDir: process.env.CAREER_OPS_DATA_DIR, profile: process.env.CAREER_OPS_PROFILE };
+  const saved = { root: process.env.CAREER_OPS_ROOT, dataDir: process.env.CAREER_OPS_DATA_DIR, profile: process.env.CAREER_OPS_PROFILE, tracker: process.env.CAREER_OPS_TRACKER };
   process.env.CAREER_OPS_ROOT = root;
   process.env.CAREER_OPS_DATA_DIR = root;
   delete process.env.CAREER_OPS_PROFILE;
+  // CAREER_OPS_TRACKER relocates the tracker for both the route and stats.mjs.
+  delete process.env.CAREER_OPS_TRACKER;
   process.chdir(path.join(checkout, 'web'));
 
   try {
@@ -230,7 +250,7 @@ test('GET /api/stats spawns against the data root and revalidates on input chang
     const warm = await (await GET()).json();
     assert.equal(warm.stats.tracker.activeAppsCold, 0, 'a profile change recomputes the cold count');
   } finally {
-    for (const [name, value] of [['CAREER_OPS_ROOT', saved.root], ['CAREER_OPS_DATA_DIR', saved.dataDir], ['CAREER_OPS_PROFILE', saved.profile]]) {
+    for (const [name, value] of [['CAREER_OPS_ROOT', saved.root], ['CAREER_OPS_DATA_DIR', saved.dataDir], ['CAREER_OPS_PROFILE', saved.profile], ['CAREER_OPS_TRACKER', saved.tracker]]) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }

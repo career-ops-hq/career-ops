@@ -66,24 +66,28 @@ export function statsDepsToken(root, trackerFile, { profileFile = getProfilePath
 const LOCAL_IMPORT_RE = /(?:^|\n)\s*(?:import|export)\b[^'"`;]*?from\s*['"](\.[^'"]+)['"]|\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*\)|(?:^|\n)\s*import\s*['"](\.[^'"]+)['"]/g;
 
 function walkLocalImports(entry) {
-  const seen = new Set();
+  const stamps = new Map();
   const queue = [path.resolve(entry)];
   while (queue.length > 0) {
     const file = queue.pop();
-    if (seen.has(file)) continue;
+    if (stamps.has(file)) continue;
+    // Stamp before reading: an edit after this point changes the stamp we keep,
+    // so the closure is walked again. A file we cannot read stays in the list
+    // with its error stamp, so restoring it is noticed too.
+    stamps.set(file, fileStamp(file));
     let source;
     try {
       source = fs.readFileSync(file, "utf8");
     } catch {
-      continue; // not a file we can read: nothing to stamp or follow
+      continue;
     }
-    seen.add(file);
     for (const match of source.matchAll(LOCAL_IMPORT_RE)) {
       const spec = match[1] ?? match[2] ?? match[3];
       if (spec) queue.push(path.resolve(path.dirname(file), spec));
     }
   }
-  return [...seen].sort();
+  const files = [...stamps.keys()].sort();
+  return { files, stamps: files.map((f) => stamps.get(f)).join("\n") };
 }
 
 const importClosures = new Map();
@@ -101,9 +105,9 @@ export function localImportClosure(entry) {
   const key = path.resolve(entry);
   const known = importClosures.get(key);
   if (known && known.files.map(fileStamp).join("\n") === known.stamps) return known.files;
-  const files = walkLocalImports(key);
-  importClosures.set(key, { files, stamps: files.map(fileStamp).join("\n") });
-  return files;
+  const walked = walkLocalImports(key);
+  importClosures.set(key, walked);
+  return walked.files;
 }
 
 /**
