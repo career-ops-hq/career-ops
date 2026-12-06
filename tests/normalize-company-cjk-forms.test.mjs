@@ -101,16 +101,26 @@ test('conflicting explicit Japanese legal forms stay separate in invite matching
   ]);
   assert.equal(interiorMatch.length, 1, 'interior parenthetical tokens inside a name must not block matching');
 
+  assert.equal(extractCjkLegalForms('ABC株式会社 Technologies'), '株式会社');
+  assert.equal(extractCjkLegalForms('ABC合同会社 Technologies'), '合同会社');
+  const descConflict = detectReposts([
+    { status: 'added', url: 'https://a.example/20', company: 'ABC株式会社 Technologies', normCompany: 'abc株式会社', title: 'SRE', date: new Date('2026-01-01T00:00:00Z'), dateStr: '2026-01-01' },
+    { status: 'added', url: 'https://a.example/21', company: 'ABC合同会社 Technologies', normCompany: 'abc合同会社', title: 'SRE', date: new Date('2026-01-20T00:00:00Z'), dateStr: '2026-01-20' },
+  ]);
+  assert.equal(descConflict.length, 0, 'KK and GK with generic descriptors must never merge into one cluster');
+
   const dir = mkdtempSync(join(tmpdir(), 'co-cjk-agg-'));
   try {
     const portals = join(dir, 'portals.yml');
     writeFileSync(portals, 'job_boards:\n  - name: "ABC株式会社 Technologies"\n    aggregator: true\n');
     const aggregators = loadAggregatorCompanies(portals);
     assert.equal(aggregators.has('abc'), true, 'aggregator keys must strip CJK forms after descriptor stripping');
-    const skipped = detectReposts([
+    const aggRows = [
       { status: 'added', url: 'https://a.example/10', company: 'ABC株式会社 Technologies', normCompany: 'abc株式会社', title: 'SRE', date: new Date('2026-01-01T00:00:00Z'), dateStr: '2026-01-01' },
       { status: 'added', url: 'https://a.example/11', company: 'ABC株式会社 Technologies', normCompany: 'abc株式会社', title: 'SRE', date: new Date('2026-01-20T00:00:00Z'), dateStr: '2026-01-20' },
-    ], { aggregators });
+    ];
+    assert.equal(detectReposts(aggRows, 90, 1).length, 1, 'same rows cluster when no aggregator map suppresses them');
+    const skipped = detectReposts(aggRows, 90, 1, aggregators);
     assert.equal(skipped.length, 0, 'configured CJK+descriptor aggregator rows must be skipped');
   } finally {
     rmSync(dir, { recursive: true, force: true });

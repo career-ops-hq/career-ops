@@ -278,7 +278,7 @@ function stripEdgeFormsAndCollect(name) {
   for (const word of GENERIC_DESCRIPTORS) {
     const re = new RegExp(`\\s${word}$`);
     if (re.test(key)) {
-      key = key.replace(re, '').trim();
+      key = stripCjkEdgeForms(key.replace(re, '').trim(), cjkForms);
       break;
     }
   }
