@@ -65,3 +65,20 @@ test('Japanese headings still work bare, bracketed, with a colon or a qualifier'
     assert.deepEqual(scan.required, ['Rust'], heading);
   }
 });
+
+test('an ASCII parenthesis qualifier and closing hashes do not hide a Japanese heading', () => {
+  for (const heading of ['必須条件(経験者)', '必須条件（経験者）', '## 必須条件 ##', '## 必須条件##']) {
+    const scan = extractJdSkillsByClass(`${heading}\n- Rust\n- Docker\n`);
+    assert.deepEqual([...scan.required].sort(), ['Docker', 'Rust'], heading);
+  }
+  const preferred = extractJdSkillsByClass('必須スキル\n- Rust\n## 歓迎スキル ##\n- Docker\n');
+  assert.deepEqual(preferred.required, ['Rust']);
+  assert.deepEqual(preferred.preferred, ['Docker']);
+  for (const heading of ['給与(月給)', '給与（月給）', '## 給与 ##']) {
+    const scan = extractJdSkillsByClass(`必須スキル\n- Rust\n${heading}\n- Docker\n`);
+    assert.deepEqual(scan.required, ['Rust'], heading);
+  }
+  // A longer word that merely starts with the label is still prose.
+  const prose = extractJdSkillsByClass('必須スキル\n- Rust\n給与計算(経理)システムの Python 開発経験\n- Docker\n');
+  assert.deepEqual(prose.required, ['Rust', 'Python', 'Docker']);
+});

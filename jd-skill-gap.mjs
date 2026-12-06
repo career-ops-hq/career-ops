@@ -122,8 +122,8 @@ const PREFERRED_HEADER_TERMS = [
 // ordinary sentences: "歓迎スキルとしてGoの経験", "必須スキルとしてPythonの経験",
 // "給与計算システムの Python 開発経験". A Japanese label is a heading only when
 // the line ends there or a delimiter follows: a colon, a closing bracket, an
-// opening parenthesis for a qualifier, or a middle dot / slash joining two labels.
-const JA_HEADING_END = '(?=\\s*(?:[:\uFF1A\u3011\\]\uFF09)\uFF08\\[\u30FB/\uFF0F]|$))';
+// opening parenthesis (ASCII or fullwidth) for a qualifier, optional closing hashes ("## 必須条件 ##"), or a middle dot / slash joining two labels.
+const JA_HEADING_END = '(?=\\s*(?:[:\uFF1A\u3011\\]\uFF09)(\uFF08\\[\u30FB/\uFF0F]|#*\\s*$))';
 
 const PREFERRED_HEADER_TERMS_CJK = [
   '\u52A0\u5206\u9879',         // 加分项 (zh-CN)
