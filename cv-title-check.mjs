@@ -64,6 +64,9 @@ import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { flagValue, hasFlag } from './lib/cli-flags.mjs';
+// Cyclic with lib/cv-variants.mjs (which imports this module); safe, both use the other's exports only when called.
+import { resolveVariant, variantForArchetype, attributionProblems } from './lib/cv-variants.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import {
   boldLineText, findExperienceSections, headingText, toPlainText, EXPERIENCE_HEADING_NAMES,
@@ -289,7 +292,7 @@ export function normalizeTitle(s) {
   return String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
-function matchKey(company, dates) {
+export function matchKey(company, dates) {
   return `${normalizeCompany(company)}||${normalizeDates(dates)}`;
 }
 
@@ -812,12 +815,16 @@ function runSelfTest() {
 const args = process.argv.slice(2);
 const USAGE = `Usage:
   node cv-title-check.mjs <tailored-cv-payload.json> [--summary]
+  node cv-title-check.mjs --variant <name> [--summary]
+  node cv-title-check.mjs --archetype "<name>" [--summary]
   node cv-title-check.mjs --self-test
 
 Pairs each tailored-CV {company, dates} entry against cv.md's canonical entry
 and flags an exact-string job-title mismatch (case and whitespace normalized,
 never fuzzy). Warn-only: it edits neither file.
 
+  --variant     check data/cv-variants/<name>.md instead of a payload (#6792)
+  --archetype   pick the variant cv.variants maps to this archetype; none means cv.md (#6792)
   --summary     human-readable table instead of JSON
   --self-test   run the built-in cases against no payload
   --help, -h    show this message
@@ -825,7 +832,16 @@ never fuzzy). Warn-only: it edits neither file.
 
 const summaryMode = args.includes('--summary');
 const selfTestMode = args.includes('--self-test');
-const payloadPathArg = args.find(a => !a.startsWith('--'));
+const variantArg = flagValue(args, '--variant');
+const archetype = flagValue(args, '--archetype');
+const variantIdx = args.indexOf('--variant');
+const archetypeIdx = args.indexOf('--archetype');
+// Present without a usable name (`--variant`, `--variant=`, `--variant --summary`) is not an absent flag.
+const variantBad = (hasFlag(args, '--variant') && (!variantArg || variantArg.startsWith('--')))
+  || (hasFlag(args, '--archetype') && (!archetype || archetype.startsWith('--')));
+// An explicit --variant wins; otherwise the archetype's mapped variant, resolved below.
+let variantName = variantArg;
+const payloadPathArg = args.find((a, i) => !a.startsWith('--') && !(variantIdx >= 0 && i === variantIdx + 1) && !(archetypeIdx >= 0 && i === archetypeIdx + 1));
 
 if (isMainModule(import.meta.url)) {
   // Checked before the operand, which --self-test also legitimately lacks:
@@ -836,8 +852,29 @@ if (isMainModule(import.meta.url)) {
   } else if (selfTestMode) {
     runSelfTest();
   } else {
-    if (!payloadPathArg || !existsSync(payloadPathArg)) {
+    if (variantBad) {
+      console.error('Error: --variant requires a name (data/cv-variants/<name>.md); --archetype requires an archetype name');
+      process.exit(1);
+    }
+    // stdout stays pure JSON without --summary.
+    const say = summaryMode ? console.log : console.error;
+    if (!variantName && archetype) {
+      try {
+        variantName = variantForArchetype(archetype);
+      } catch (err) {
+        console.error(`Error: ${err.message}`);
+        process.exit(1);
+      }
+      if (variantName) say(`Variant: ${variantName} (from archetype "${archetype}")`);
+      else {
+        say('Variant: none (cv.md)');
+        if (!summaryMode) console.log(JSON.stringify({ variant: null }));
+        process.exit(0);
+      }
+    } else if (variantName && archetype) say(`Variant: ${variantName}`);
+    if (!variantName && (!payloadPathArg || !existsSync(payloadPathArg))) {
       console.error('Usage: node cv-title-check.mjs <tailored-cv-payload.json> [--summary]');
+      console.error('       node cv-title-check.mjs --variant <name> [--summary]');
       console.error('       node cv-title-check.mjs --self-test');
       process.exit(1);
     }
@@ -847,17 +884,26 @@ if (isMainModule(import.meta.url)) {
     }
 
     let payload;
-    try {
-      payload = JSON.parse(readFileSync(payloadPathArg, 'utf-8'));
-    } catch (err) {
-      console.error(`Error: could not parse ${payloadPathArg} as JSON: ${err.message}`);
-      process.exit(1);
+    if (!variantName) {
+      try {
+        payload = JSON.parse(readFileSync(payloadPathArg, 'utf-8'));
+      } catch (err) {
+        console.error(`Error: could not parse ${payloadPathArg} as JSON: ${err.message}`);
+        process.exit(1);
+      }
     }
 
     const cvEntries = parseCvExperience(readFileSync(CV_PATH, 'utf-8'));
     let tailoredEntries;
+    let attribution = [];
     try {
-      tailoredEntries = parseTailoredExperience(payload);
+      if (variantName) {
+        const variantText = readFileSync(resolveVariant(variantName), 'utf-8');
+        tailoredEntries = parseCvExperience(variantText);
+        attribution = attributionProblems(variantText, readFileSync(CV_PATH, 'utf-8'));
+      } else {
+        tailoredEntries = parseTailoredExperience(payload);
+      }
     } catch (err) {
       console.error(`Error: ${err.message}`);
       process.exit(1);
@@ -892,16 +938,20 @@ if (isMainModule(import.meta.url)) {
           console.log(`    tailored CV titles:  ${a.tailoredTitles.map(t => `"${t}"`).join(', ')}`);
         }
       }
-      if (result.unmatchedTailored.length > 0) {
+      for (const a of attribution) console.log(a.type === 'unverified' ? `\n⚠️  Unverified, review before tailoring: ${a.detail}` : `\n❌ ${a.type === 'metric' ? 'Metric paired with another outcome' : 'Moved to another employer'}: ${a.detail}`);
+      if (variantName) for (const e of result.unmatchedTailored) console.log(`\n❌ Not in cv.md: ${e.company} (${e.dates})`);
+      else if (result.unmatchedTailored.length > 0) {
         console.log(`\n  (${result.unmatchedTailored.length} tailored entr${result.unmatchedTailored.length === 1 ? 'y has' : 'ies have'} no matching {company, dates} in cv.md — not checked)`);
       }
     } else {
       // Additive key: null when the run was conclusive, {reason, message}
       // when nothing was compared.
-      console.log(JSON.stringify({ ...result, unverified }, null, 2));
+      console.log(JSON.stringify({ ...result, unverified, ...(variantName ? { attribution } : {}) }, null, 2));
     }
 
-    // Warn-only: a title mismatch is never a failing exit code.
-    process.exit(0);
+    // Warn-only: a title mismatch is never a failing exit code. A bullet moved
+    // to another employer, or an entry cv.md does not have, is a different
+    // claim, so it fails a variant run (#6792).
+    process.exit(attribution.some((a) => a.type !== 'unverified') || (variantName && result.unmatchedTailored.length) ? 1 : 0);
   }
 }
