@@ -11,7 +11,8 @@
 // every concurrent registry PR a guaranteed conflict). The legacy single-file
 // format is still read as a fallback for forks mid-migration.
 
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { isIP } from 'node:net';
 import path from 'node:path';
 
 import { fileURLToPath } from 'url';
@@ -39,7 +40,13 @@ export function loadRegistryFiles(root) {
   const out = [];
   for (const file of readdirSync(dir).filter(f => f.endsWith('.json')).sort()) {
     let entry = null;
-    try { entry = JSON.parse(readFileSync(path.join(dir, file), 'utf8')); } catch { /* fail-open */ }
+    const filePath = path.join(dir, file);
+    try {
+      const st = lstatSync(filePath);
+      if (!st.isSymbolicLink() && st.isFile()) {
+        entry = JSON.parse(readFileSync(filePath, 'utf8'));
+      }
+    } catch { /* fail-open */ }
     out.push({ file, entry });
   }
   return out;
@@ -52,6 +59,8 @@ export function loadRegistry(root) {
   if (existsSync(registryDirPath(base))) {
     const plugins = loadRegistryFiles(base)
       .map(({ entry }) => entry)
+      // Preserve raw arrays here so shape validators calling validateRegistryEntry()
+      // still inspect and report array JSON files rather than silently dropping them.
       .filter(e => e && typeof e === 'object');
     return { registryVersion: 1, plugins };
   }
@@ -59,7 +68,12 @@ export function loadRegistry(root) {
   const f = registryPath(base);
   if (!existsSync(f)) return { registryVersion: 1, plugins: [] };
   try {
+    const st = lstatSync(f);
+    if (st.isSymbolicLink() || !st.isFile()) return { registryVersion: 1, plugins: [] };
     const p = JSON.parse(readFileSync(f, 'utf8'));
+    // Preserve raw legacy entries here (just like loadRegistryFiles above) so
+    // shape validators calling validateRegistry() still observe malformed entries
+    // such as null instead of silently filtering them out.
     return p && Array.isArray(p.plugins) ? p : { registryVersion: 1, plugins: [] };
   } catch {
     return { registryVersion: 1, plugins: [] };
@@ -68,15 +82,16 @@ export function loadRegistry(root) {
 
 /** Find a registry entry by bare id, full name, or `career-ops-plugin-<id>`. */
 export function findInRegistry(root, nameOrId) {
+  const isEntry = p => p && typeof p === 'object' && !Array.isArray(p);
   const reg = loadRegistry(root);
   const found = reg.plugins.find(p =>
-    p.id === nameOrId || p.name === nameOrId || p.name === `career-ops-plugin-${nameOrId}`) || null;
+    isEntry(p) && (p.id === nameOrId || p.name === nameOrId || p.name === `career-ops-plugin-${nameOrId}`)) || null;
   if (found) return found;
 
   // Fallback to codebase root registry if not found
   const baseReg = loadRegistry(CODEBASE_ROOT);
   return baseReg.plugins.find(p =>
-    p.id === nameOrId || p.name === nameOrId || p.name === `career-ops-plugin-${nameOrId}`) || null;
+    isEntry(p) && (p.id === nameOrId || p.name === nameOrId || p.name === `career-ops-plugin-${nameOrId}`)) || null;
 }
 
 /**
@@ -123,8 +138,29 @@ export function sourceBadge(source) {
   }[source] || source;
 }
 
-/** The hosts the engine treats as loopback (plugins/_engine.mjs validateManifest). */
-const LOOPBACK_HOST_RE = /^(localhost|127\.\d+\.\d+\.\d+|::1|\[::1\])$/i;
+const REPO_RE = /^https:\/\/github\.com\/(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?!\.{1,2}(?:\.git)?$)(?!.*\.git$)[A-Za-z0-9_.-]+$/;
+
+function normalizeHostEntry(raw) {
+  const s = String(raw ?? '').trim().replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
+  if (isIP(s) === 6) {
+    try {
+      return new URL(`http://[${s}]/`).hostname.slice(1, -1);
+    } catch {
+      return s;
+    }
+  }
+  return s;
+}
+
+function isLoopbackHost(raw) {
+  const host = normalizeHostEntry(raw);
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (isIP(host) === 4) return host.split('.')[0] === '127';
+  if (host === '::1') return true;
+  if (/^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(host)) return true;
+  return false;
+}
 
 /**
  * Validate one registry entry's shape (used by the registry CI + a test-all
@@ -132,24 +168,58 @@ const LOOPBACK_HOST_RE = /^(localhost|127\.\d+\.\d+\.\d+|::1|\[::1\])$/i;
  * + `reservedEnv` are passed in from the engine to keep this module dep-free.
  */
 export function validateRegistryEntry(e, { idRe, hookKinds, reservedEnv }) {
+  if (!e || typeof e !== 'object' || Array.isArray(e)) return ['registry entry must be a JSON object'];
   const errs = [];
   if (typeof e.name !== 'string' || !e.name.startsWith('career-ops-plugin-')) errs.push('name must start with "career-ops-plugin-"');
   if (typeof e.id !== 'string' || !idRe.test(e.id)) errs.push('invalid id');
-  if (e.name && e.id && e.name !== `career-ops-plugin-${e.id}`) errs.push('name must equal career-ops-plugin-<id>');
-  if (!/^https:\/\/github\.com\/[^/]+\/[^/]+$/.test(e.repo || '')) errs.push('repo must be a https://github.com/<owner>/<repo> URL');
-  if (!/^[0-9a-f]{40}$/.test(e.sha || '')) errs.push('sha must be a 40-hex commit');
-  if (!Array.isArray(e.hooks) || e.hooks.length === 0 || e.hooks.some(h => !hookKinds.includes(h))) errs.push('hooks must be a non-empty subset of the hook kinds');
+  if (typeof e.name === 'string' && typeof e.id === 'string' && e.name !== `career-ops-plugin-${e.id}`) errs.push('name must equal career-ops-plugin-<id>');
+  if (typeof e.repo !== 'string' || !REPO_RE.test(e.repo)) errs.push('repo must be a https://github.com/<owner>/<repo> URL');
+  if (typeof e.sha !== 'string' || !/^[0-9a-f]{40}$/.test(e.sha)) errs.push('sha must be a 40-hex commit');
+  if (!Array.isArray(e.hooks) || e.hooks.length === 0 || e.hooks.some(h => typeof h !== 'string' || !hookKinds.includes(h))) errs.push('hooks must be a non-empty subset of the hook kinds');
+  else if (new Set(e.hooks).size !== e.hooks.length) errs.push('hooks must not contain duplicates');
   if (!Array.isArray(e.requiredEnv)) errs.push('requiredEnv must be an array');
-  else if (e.requiredEnv.some(n => reservedEnv.has(n) || /^AWS_/.test(n))) errs.push('requiredEnv declares a reserved/core-owned var');
+  else if (e.requiredEnv.some(n => typeof n !== 'string' || !n.trim() || reservedEnv.has(n) || /^AWS_/.test(n))) errs.push('requiredEnv declares a reserved/core-owned or invalid var');
+  if (e.optionalEnv !== undefined) {
+    if (!Array.isArray(e.optionalEnv)) errs.push('optionalEnv, if present, must be an array');
+    else if (e.optionalEnv.some(n => typeof n !== 'string' || !n.trim() || reservedEnv.has(n) || /^AWS_/.test(n))) errs.push('optionalEnv declares a reserved/core-owned or invalid var');
+  }
+  const hasAllowsLocalhostBool = typeof e.allowsLocalhost === 'boolean';
+  if (e.allowsLocalhost !== undefined && !hasAllowsLocalhostBool) errs.push('allowsLocalhost, if present, must be a boolean');
   if (!Array.isArray(e.allowedHosts)) errs.push('allowedHosts must be an array');
-  else if (Array.isArray(e.requiredEnv) && e.requiredEnv.length > 0 && e.allowedHosts.length === 0) errs.push('a keyed plugin must declare allowedHosts');
-  // The engine refuses a loopback host unless the manifest opted in, so the
-  // registry has to carry that opt-in: a reviewer sees it here, at review time,
-  // instead of finding it in the plugin's own manifest after install.
-  if (e.allowsLocalhost !== undefined && typeof e.allowsLocalhost !== 'boolean') errs.push('allowsLocalhost, if present, must be a boolean');
-  else if (Array.isArray(e.allowedHosts) && e.allowedHosts.some(h => LOOPBACK_HOST_RE.test(String(h))) && e.allowsLocalhost !== true) errs.push('allowedHosts contains a loopback host, so allowsLocalhost must be true');
-  if (typeof e.license !== 'string' || !e.license) errs.push('license is required');
-  if (typeof e.version !== 'string') errs.push('version is required');
+  else {
+    if (Array.isArray(e.requiredEnv) && e.requiredEnv.length > 0 && e.allowedHosts.length === 0) errs.push('a keyed plugin must declare allowedHosts');
+    if (e.allowsLocalhost === true && e.allowedHosts.length === 0) errs.push('allowsLocalhost requires a non-empty allowedHosts');
+    // Match plugins/_engine.mjs SSRF host-allowlist validation at registry
+    // review time so unsafe host entries cannot pass CI only to fail install.
+    for (const h of e.allowedHosts) {
+      if (typeof h !== 'string') { errs.push('allowedHosts entries must be strings'); continue; }
+      const trimmed = h.trim();
+      const hasBracket = trimmed.includes('[') || trimmed.includes(']');
+      if (hasBracket) {
+        const mBracket = trimmed.match(/^\[([^\]]+)\]$/);
+        if (!mBracket || isIP(mBracket[1]) !== 6) { errs.push(`allowedHosts contains invalid hostname entry: ${h}`); continue; }
+      }
+      const bare = normalizeHostEntry(trimmed);
+      if (!bare || /[\s/@?#\\%*]/.test(trimmed) || (!hasBracket && trimmed.includes(':') && isIP(bare) === 0)) {
+        errs.push(`allowedHosts contains invalid hostname entry: ${h}`);
+        continue;
+      }
+      if (/^(?:169\.254\.|metadata\.google\.internal$)/i.test(bare) || bare.endsWith('.internal') || bare.endsWith('.local')) {
+        errs.push(`allowedHosts may not target metadata/internal hosts: ${h}`);
+        continue;
+      }
+      const loopback = isLoopbackHost(bare);
+      if (loopback) {
+        if (e.allowsLocalhost === undefined || e.allowsLocalhost === false) {
+          errs.push('allowedHosts contains a loopback host, so allowsLocalhost must be true');
+        }
+      } else if (isIP(bare) !== 0) {
+        errs.push(`allowedHosts must be hostnames, not IP literals: ${h}`);
+      }
+    }
+  }
+  if (typeof e.license !== 'string' || !e.license.trim()) errs.push('license is required');
+  if (typeof e.version !== 'string' || !e.version.trim()) errs.push('version is required');
   // Optional successor marker: a community plugin can declare itself the
   // maintained successor of the bundled plugin with the SAME id. When present
   // it must be the literal boolean true; the engine only grants it precedence
@@ -165,5 +235,5 @@ export function validateRegistryEntry(e, { idRe, hookKinds, reservedEnv }) {
  * is decided by the engine's resolveSuccessorIds() (which also checks install + sha).
  */
 export function successorFor(root, bundledId) {
-  return loadRegistry(root).plugins.find(p => p.supersedesBundled === true && p.id === bundledId) || null;
+  return loadRegistry(root).plugins.find(p => p && typeof p === 'object' && !Array.isArray(p) && p.supersedesBundled === true && p.id === bundledId) || null;
 }
