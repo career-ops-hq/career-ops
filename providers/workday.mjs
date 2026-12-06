@@ -1690,7 +1690,7 @@ export default {
    * CXS detail field path (observed live on a multi-state bank posting):
    * `jobPostingInfo.location` (string, primary site) +
    * `jobPostingInfo.additionalLocations` (string array, the rest). Joined
-   * with "; " so location_filter's substring match sees every city.
+   * with " · " so location_filter's substring match sees every city.
    *
    * Any failure (unresolvable URL, network error, malformed response) leaves
    * job.location as the placeholder — same "stays as-is" policy as
@@ -1727,7 +1727,7 @@ export default {
       ? [info.location, ...(Array.isArray(info.additionalLocations) ? info.additionalLocations : [])]
         .filter((v) => typeof v === 'string' && v.trim())
       : [];
-    if (locations.length) job.location = locations.join('; ');
+    if (locations.length) job.location = locations.join(' · ');
     else job.locationUnresolved = true;
   },
 };

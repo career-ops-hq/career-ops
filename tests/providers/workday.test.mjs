@@ -1268,7 +1268,7 @@ try {
   } else {
     fail(`enrichLocation detail request: requests=${enrichRequests}, url=${JSON.stringify(enrichRequestedUrl)}`);
   }
-  if (rollupJob.location === 'WI Green Bay; MN Minneapolis; NE Omaha; WI Milwaukee; IL Chicago; WI Stevens Point'
+  if (rollupJob.location === 'WI Green Bay · MN Minneapolis · NE Omaha · WI Milwaukee · IL Chicago · WI Stevens Point'
       && rollupJob.location.includes('IL Chicago')) {
     pass('workday.enrichLocation() replaces the "N Locations" placeholder with the real joined list, including Chicago');
   } else {
