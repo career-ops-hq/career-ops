@@ -47,11 +47,25 @@ test('a --min-band-n that is not a whole number of at least 1 is refused', () =>
   withRoot((run) => {
     for (const args of [
       ['--min-band-n', '2.5'], ['--min-band-n', '3abc'], ['--min-band-n=2.5'],
-      ['--min-band-n', '0'], ['--min-band-n', '-1'], ['--min-band-n', ''], ['--min-band-n='], ['--min-band-n'],
+      ['--min-band-n', '0'], ['--min-band-n', '-1'], ['--min-band-n', ''],
     ]) {
       const r = run(...args);
       assert.equal(r.status, 2, `${JSON.stringify(args)}: exit ${r.status}\n${r.stdout}`);
       assert.match(r.stderr, /--min-band-n must be a positive integer/, r.stderr);
+      assert.equal(r.stdout, '', `${JSON.stringify(args)} printed a report`);
+    }
+  });
+});
+
+test('a --min-band-n with no operand at all is refused by the shared flag guard', () => {
+  // Missing operand, not malformed: validateFlags(requireOperand) rejects a
+  // bare trailing `--min-band-n` and an empty `--min-band-n=` with a usage
+  // error before calibrate's positive-integer check runs.
+  withRoot((run) => {
+    for (const args of [['--min-band-n='], ['--min-band-n']]) {
+      const r = run(...args);
+      assert.equal(r.status, 1, `${JSON.stringify(args)}: exit ${r.status}\n${r.stdout}`);
+      assert.match(r.stderr, /--min-band-n requires a value/, r.stderr);
       assert.equal(r.stdout, '', `${JSON.stringify(args)} printed a report`);
     }
   });
