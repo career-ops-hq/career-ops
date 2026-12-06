@@ -1161,6 +1161,42 @@ test("writeJobPortals writes the job's filters into data/tmp", () => {
   }
 });
 
+test("a scheduled saved-company scan keeps the company's positive keywords over the job's", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-company-"));
+  try {
+    fs.mkdirSync(path.join(root, "data"));
+    fs.writeFileSync(path.join(root, "data", "applications.md"),
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n");
+    fs.writeFileSync(path.join(root, "portals.yml"), yaml.dump({
+      title_filter: { positive: ["Contract"] },
+      tracked_companies: [{
+        name: "Library Board",
+        careers_url: "https://example.invalid/jobs",
+        title_filter: { positive: ["Librarian"] },
+        parser: { command: "node", script: "tests/fixtures/title-filter-board.mjs" },
+      }],
+    }));
+    const file = writeJobPortals(root, {
+      id: "11111111-2222-4333-8444-555555555555",
+      filters: { positive: ["Software"] },
+    });
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) if (key.startsWith("CAREER_OPS_")) delete env[key];
+    const scan = spawnSync(process.execPath, [path.join(WEB_ROOT, "..", "scan.mjs")], {
+      cwd: root,
+      env: { ...env, CAREER_OPS_ROOT: root, CAREER_OPS_PORTALS: file },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    assert.equal(scan.status, 0, scan.stderr + scan.stdout);
+    const pipeline = fs.readFileSync(path.join(root, "data", "pipeline.md"), "utf8");
+    assert.match(pipeline, /https:\/\/example\.invalid\/jobs\/4\b/);
+    assert.doesNotMatch(pipeline, /https:\/\/example\.invalid\/jobs\/2\b/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("writeJobPortals keeps the overlay owner-only", { skip: process.platform === "win32" }, () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-overlay-"));
   try {
