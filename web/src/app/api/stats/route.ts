@@ -5,7 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
-import { createStatsRouteCache, statsDepsToken } from "@/lib/stats-cache.mjs";
+import { createStatsRouteCache, localImportClosure, statsDepsToken } from "@/lib/stats-cache.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -57,7 +57,7 @@ export async function GET() {
   const resolver = await loadPathResolver();
   const token = resolver ? statsDepsToken(careerOpsRoot(), resolver.resolveTrackerPath(careerOpsRoot()), {
     profileFile: getProfilePath(careerOpsRoot()),
-    codeFiles: [script, path.join(/* turbopackIgnore: true */ resolveCodeRoot(process.cwd(), process.env), "templates", "states.yml")],
+    codeFiles: [...localImportClosure(script), path.join(/* turbopackIgnore: true */ resolveCodeRoot(process.cwd(), process.env), "templates", "states.yml")],
   }) : null;
 
   const body = await statsCache.get(token, async () => {

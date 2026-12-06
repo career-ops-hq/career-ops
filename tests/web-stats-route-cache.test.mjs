@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createStatsRouteCache, statsDepsToken, STATS_DEP_FILES } from '../web/src/lib/stats-cache.mjs';
+import { createStatsRouteCache, localImportClosure, statsDepsToken, STATS_DEP_FILES } from '../web/src/lib/stats-cache.mjs';
 
 function makeRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stats-cache-'));
@@ -143,6 +143,32 @@ test('statsDepsToken changes when a checkout file the payload is computed from c
   assert.notEqual(afterScript, before, 'a replaced stats.mjs invalidates');
   fs.writeFileSync(states, 'states:\n  - id: applied\n');
   assert.notEqual(statsDepsToken(root, tracker, { codeFiles }), afterScript, 'an edited states.yml invalidates');
+});
+
+test('localImportClosure follows relative imports transitively, through cycles, and notices a new import', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stats-closure-'));
+  fs.mkdirSync(path.join(dir, 'lib'));
+  const w = (rel, text) => fs.writeFileSync(path.join(dir, rel), text);
+  w('entry.mjs', "import { b } from './b.mjs';\nimport fs from 'node:fs';\nimport yaml from 'js-yaml';\n");
+  w('b.mjs', "import { c } from './lib/c.mjs';\nexport const b = 1;\n");
+  w('lib/c.mjs', "export * from '../b.mjs';\nconst d = await import('./d.mjs');\n");
+  w('lib/d.mjs', "export const d = 1;\n");
+  w('unrelated.mjs', 'export const x = 1;\n');
+  const rel = (files) => files.map((f) => path.relative(dir, f).split(path.sep).join('/'));
+  assert.deepEqual(rel(localImportClosure(path.join(dir, 'entry.mjs'))), ['b.mjs', 'entry.mjs', 'lib/c.mjs', 'lib/d.mjs']);
+
+  // An import added to a dependency shows up on the next call.
+  w('lib/d.mjs', "import './e.mjs';\nexport const d = 2;\n");
+  w('lib/e.mjs', 'export const e = 1;\n');
+  assert.ok(rel(localImportClosure(path.join(dir, 'entry.mjs'))).includes('lib/e.mjs'));
+});
+
+test('the real stats.mjs closure covers the modules that shape its payload', () => {
+  const checkout = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  const names = localImportClosure(path.join(checkout, 'stats.mjs')).map((f) => path.relative(checkout, f).split(path.sep).join('/'));
+  for (const expected of ['stats.mjs', 'followup-cadence.mjs', 'funnel-stages.mjs', 'tracker-parse.mjs', 'path-resolver.mjs', 'lib/local-today.mjs', 'lib/yaml-document.mjs']) {
+    assert.ok(names.includes(expected), `${expected} missing from ${names.join(', ')}`);
+  }
 });
 
 test('STATS_DEP_FILES names the files stats.mjs reads', () => {

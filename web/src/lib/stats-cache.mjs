@@ -63,6 +63,49 @@ export function statsDepsToken(root, trackerFile, { profileFile = getProfilePath
   return `${localDay(now)}\n${files.map(fileStamp).join("\n")}`;
 }
 
+const LOCAL_IMPORT_RE = /(?:^|\n)\s*(?:import|export)\b[^'"`;]*?from\s*['"](\.[^'"]+)['"]|\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*\)|(?:^|\n)\s*import\s*['"](\.[^'"]+)['"]/g;
+
+function walkLocalImports(entry) {
+  const seen = new Set();
+  const queue = [path.resolve(entry)];
+  while (queue.length > 0) {
+    const file = queue.pop();
+    if (seen.has(file)) continue;
+    let source;
+    try {
+      source = fs.readFileSync(file, "utf8");
+    } catch {
+      continue; // not a file we can read: nothing to stamp or follow
+    }
+    seen.add(file);
+    for (const match of source.matchAll(LOCAL_IMPORT_RE)) {
+      const spec = match[1] ?? match[2] ?? match[3];
+      if (spec) queue.push(path.resolve(path.dirname(file), spec));
+    }
+  }
+  return [...seen].sort();
+}
+
+const importClosures = new Map();
+
+/**
+ * Every local (relative) module `entry` loads, itself included, found by
+ * reading its import statements. The list is remembered until one of its files
+ * changes, then walked again, so an added import is picked up without a restart
+ * and a request costs stats, not reads.
+ *
+ * @param {string} entry - absolute path of the script
+ * @returns {string[]}
+ */
+export function localImportClosure(entry) {
+  const key = path.resolve(entry);
+  const known = importClosures.get(key);
+  if (known && known.files.map(fileStamp).join("\n") === known.stamps) return known.files;
+  const files = walkLocalImports(key);
+  importClosures.set(key, { files, stamps: files.map(fileStamp).join("\n") });
+  return files;
+}
+
 /**
  * One cached payload keyed by statsDepsToken(). A null token disables caching
  * (never read, never written) so an unresolvable dependency path recomputes
