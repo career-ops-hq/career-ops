@@ -205,25 +205,23 @@ export function normalizeCompanyName(name) {
     .replace(/\s+/g, ' ')
     .trim();
 
-  // CJK legal forms glue to the name without a space, so they strip at
-  // either end of the whole key rather than as trailing tokens. Chained like
-  // the Latin suffixes: "株式会社ABC株式会社" carries both.
+  // Legal forms strip from the two ENDS of the key, never from the middle:
+  // "Foo 株式会社 Bar" names a company that has the form inside it, and dropping
+  // it made that key equal to "Foo Bar". A CJK form glues to the name without a
+  // space ("アクメ株式会社"), so it is anchored at ^ or $ with optional spaces
+  // rather than matched as a trailing token. CJK forms and Latin suffixes share
+  // one loop, so a mixed name ("Acme 株式会社 Inc", "株式会社ABC Co") strips
+  // whichever end form is exposed next until none is left.
   let changed = true;
   while (changed) {
     changed = false;
     for (const form of CJK_LEGAL_FORMS) {
-      const re = new RegExp(`(^|\\s)${form}|${form}(\\s|$)`, 'g');
-      const stripped = key.replace(re, '$1$2').replace(/\s+/g, ' ').trim();
+      const stripped = key.replace(new RegExp(`^${form}\\s*|\\s*${form}$`), '').trim();
       if (stripped !== key) {
         key = stripped;
         changed = true;
       }
     }
-  }
-
-  changed = true;
-  while (changed) {
-    changed = false;
     for (const suffix of LEGAL_SUFFIXES) {
       const re = new RegExp(`\\s${suffix}$`);
       if (re.test(key)) {

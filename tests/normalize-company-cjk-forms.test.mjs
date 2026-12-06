@@ -41,3 +41,19 @@ test('the same employer matches across quoted forms', () => {
     assert.equal(normalizeCompanyName(variant), key, variant);
   }
 });
+
+test('a legal form inside a name is part of the name, not stripped', () => {
+  // Only the two ends strip. "Foo 株式会社 Bar" used to collapse to "foo bar".
+  assert.equal(normalizeCompanyName('Foo 株式会社 Bar'), 'foo 株式会社 bar');
+  assert.notEqual(normalizeCompanyName('Foo 株式会社 Bar'), normalizeCompanyName('Foo Bar'));
+  assert.equal(normalizeCompanyName('Foo合同会社Bar'), 'foo合同会社bar');
+  // Ends still strip, spaced or glued.
+  assert.equal(normalizeCompanyName('株式会社 ABC'), 'abc');
+  assert.equal(normalizeCompanyName('ABC 株式会社'), 'abc');
+});
+
+test('mixed CJK and Latin end forms strip together', () => {
+  assert.equal(normalizeCompanyName('Acme 株式会社 Inc'), 'acme');
+  assert.equal(normalizeCompanyName('株式会社ABC Co'), 'abc');
+  assert.equal(normalizeCompanyName('Acme Inc 株式会社'), 'acme');
+});
