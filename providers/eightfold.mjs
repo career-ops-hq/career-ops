@@ -71,7 +71,7 @@
 // bug — the same request succeeds from a residential IP. A browser-like
 // User-Agent is sent to reduce (not eliminate) the friction.
 
-import { BROWSER_LIKE_USER_AGENT, abortableSleep, fetchJsonWithRetry, isRetryableError, parseRetryAfterMs, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, abortableSleep, fetchJsonWithRetry, isCloudflareChallenge, isRetryableError, parseRetryAfterMs, sleep } from './_http.mjs';
 import { currentAbortSignal } from './_connection-scope.mjs';
 import { coerceId } from './_ids.mjs';
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
@@ -559,6 +559,11 @@ export default {
     // A body that is not JSON is a verdict about the response, not a transient
     // failure: it must not spend the board's retry budget.
     const isTransientError = (/** @type {any} */ e) => !(e instanceof SyntaxError) && isRetryableError(e);
+    // A Cloudflare challenge (cf-mitigated: challenge, even when served as a
+    // 429) is not throttling: waiting never clears it, so the walk stops.
+    const isWaitable = (/** @type {any} */ e) => !isCloudflareChallenge(e) && (e?.status === 429 || isTransientError(e));
+    // The page delay the walk is currently running at.
+    const pacingMs = () => (api === 'pcsx' ? PCSX_INTER_PAGE_DELAY_MS : INTER_PAGE_DELAY_MS) * rateFactor;
     // The status that ended a walk with pages already read (kept as partial).
     /** @type {number | string} */
     let stoppedOn = 429;
@@ -618,13 +623,16 @@ export default {
                   // A 429 that fetchJsonWithRetry recovers from never reaches the
                   // walk's catch, so every one is counted here: each still means
                   // "slow down".
-                  if (e?.status === 429) slowDown();
+                  if (e?.status === 429 && !isCloudflareChallenge(e)) slowDown();
                   if (!isTransientError(e)) return false;
                   // fetchJsonWithRetry clamps Retry-After to maxDelayMs * 4 and would
-                  // retry earlier than the host asked. Hand a longer one to the walk,
-                  // which honors it as the minimum wait and bills it to the budget.
-                  const retryAfterMs = e?.status === 429 ? parseRetryAfterMs(e.retryAfter) : null;
-                  return retryAfterMs === null || retryAfterMs <= policy.maxDelayMs * 4;
+                  // retry earlier than the host asked, on any status that sends one
+                  // (a 503 too). Hand a longer one to the walk, which honors it as
+                  // the minimum wait and bills it to the budget. A Retry-After
+                  // shorter than the slowed page delay (0 included) goes the same way,
+                  // so a retry is never sooner than the pace the walk is now running at.
+                  const retryAfterMs = parseRetryAfterMs(e?.retryAfter);
+                  return retryAfterMs === null || (retryAfterMs <= policy.maxDelayMs * 4 && (e?.status !== 429 || retryAfterMs >= pacingMs()));
                 },
               },
             ));
@@ -710,10 +718,10 @@ export default {
           // the per-board patience budget is spent. Probes still fail fast
           // (verify-portals needs the error), and an aborted board stops
           // waiting at once (abortableSleep).
-          if (!probing && !currentAbortSignal()?.aborted && requestErrors.has(err) && (status === 429 || isTransientError(err))) {
+          if (!probing && !currentAbortSignal()?.aborted && requestErrors.has(err) && isWaitable(err)) {
             const retryAfterMs = parseRetryAfterMs(/** @type {any} */ (err)?.retryAfter);
             const backoffMs = Math.floor(Math.min(TRANSIENT_BACKOFF_CAP_MS, TRANSIENT_BACKOFF_BASE_MS * 2 ** transientAttempt) * Math.random());
-            const waitMs = Math.max(retryAfterMs ?? 0, backoffMs);
+            const waitMs = Math.max(retryAfterMs ?? 0, backoffMs, pacingMs());
             if (retryBudget.spentMs + waitMs <= retryBudget.maxMs) {
               retryBudget.spentMs += waitMs;
               transientAttempt += 1;

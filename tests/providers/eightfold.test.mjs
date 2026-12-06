@@ -648,6 +648,52 @@ try {
       : fail(`Retry-After 60: ${Array.isArray(jobs) ? jobs.length : jobs} jobs, ${calls} calls, waits=${waits.join(',')}`);
   }
   {
+    // Page 2 fails once with the given error, then succeeds; returns what the
+    // walk did about it.
+    const page2Fails = async (makeErr) => {
+      const waits = [];
+      let calls = 0;
+      let failed = false;
+      const ctx = {
+        transport: 'http',
+        sleep: async (ms) => { waits.push(ms); },
+        fetchText: async () => { throw new Error('no fetchText'); },
+        fetchJson: async (url) => {
+          calls += 1;
+          const start = Number(new URL(url).searchParams.get('start') || 0);
+          if (start > 0 && !failed) { failed = true; throw makeErr(); }
+          return pageOf(url, start > 0 ? 2 : 10);
+        },
+      };
+      const origError = console.error;
+      console.error = () => {};
+      let jobs;
+      try { jobs = await ef.fetch(TENANT, ctx).catch((e) => e); } finally { console.error = origError; }
+      return { jobs, waits, calls };
+    };
+    {
+      // Retry-After on a 503 is honored in full too, not clamped by the request-level retry.
+      const r = await page2Fails(() => Object.assign(new Error('HTTP 503'), { status: 503, body: '{}', retryAfter: '60' }));
+      Array.isArray(r.jobs) && r.jobs.length === 12 && r.calls === 3 && Math.max(...r.waits) >= 60000
+        ? pass('eightfold honors a long Retry-After on a 5xx as the minimum wait')
+        : fail(`503 Retry-After 60: ${Array.isArray(r.jobs) ? r.jobs.length : r.jobs} jobs, ${r.calls} calls, waits=${r.waits.join(',')}`);
+    }
+    {
+      // A Cloudflare challenge served as a 429 is not throttling: stop, keep page 1.
+      const r = await page2Fails(() => Object.assign(new Error('HTTP 429 (Cloudflare challenge, cf-mitigated: challenge)'), { status: 429, body: '{}', cfMitigated: 'challenge' }));
+      Array.isArray(r.jobs) && r.jobs.length === 10 && r.jobs.eightfoldTruncated === true && r.calls === 2 && r.waits.every((w) => w <= 250)
+        ? pass('eightfold stops the walk on a Cloudflare challenge instead of waiting it out')
+        : fail(`challenge: ${Array.isArray(r.jobs) ? r.jobs.length : r.jobs} jobs, ${r.calls} calls, waits=${r.waits.join(',')}`);
+    }
+    {
+      // Retry-After: 0 must not mean an immediate retry once the walk has slowed down.
+      const r = await page2Fails(() => Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter: '0' }));
+      Array.isArray(r.jobs) && r.jobs.length === 12 && r.calls === 3 && r.waits[1] >= 500
+        ? pass('eightfold waits at least the slowed page delay before retrying a 429 with Retry-After: 0')
+        : fail(`Retry-After 0: ${Array.isArray(r.jobs) ? r.jobs.length : r.jobs} jobs, ${r.calls} calls, waits=${r.waits.join(',')}`);
+    }
+  }
+  {
     // A body that fails validation is not a transient request failure.
     let calls = 0;
     const waits = [];
