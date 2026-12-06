@@ -71,8 +71,13 @@ let activeModel = null;
 // in test-all.mjs) must NOT mutate process.env — a module-level loader here
 // leaked every .env key (including CAREER_OPS_CLI) into the importing process
 // and broke later CLI-resolution tests.
+//
+// The .env is user data, so it is read from the data root, the same file
+// scan.mjs, doctor.mjs and the other evaluators read. Reading the one beside the
+// code let a key left in the checkout stand in for one the data root's .env
+// did not set.
 function loadEnvFile() {
-  const envPath = path.join(__dirname, '.env');
+  const envPath = path.join(DATA_ROOT, '.env');
   if (!fs.existsSync(envPath)) return;
   for (const line of fs.readFileSync(envPath, 'utf-8').split('\n')) {
     const m = line.trim().match(/^([A-Z_][A-Z0-9_]*)=(.*)$/);
