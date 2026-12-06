@@ -45,7 +45,7 @@ import { resolveColumns, parseTrackerRow, extractReqNumber, trackerRowIdentity }
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS } from './tracker-utils.mjs';
+import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS } from './tracker-utils.mjs';
 import { inviteEvidence } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
@@ -166,7 +166,7 @@ function normalizeStatusKey(status) {
 // the vocabulary. Re-exported here so `import { LEGAL_SUFFIXES } from
 // './invite-match.mjs'` keeps working for existing callers while there is a
 // single definition. normalizeCompanyName() below chain-strips LEGAL_SUFFIXES.
-export { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS };
+export { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS };
 
 /**
  * Normalize a company name for matching: lowercase, strip punctuation and
@@ -205,7 +205,23 @@ export function normalizeCompanyName(name) {
     .replace(/\s+/g, ' ')
     .trim();
 
+  // CJK legal forms glue to the name without a space, so they strip at
+  // either end of the whole key rather than as trailing tokens. Chained like
+  // the Latin suffixes: "株式会社ABC株式会社" carries both.
   let changed = true;
+  while (changed) {
+    changed = false;
+    for (const form of CJK_LEGAL_FORMS) {
+      const re = new RegExp(`(^|\\s)${form}|${form}(\\s|$)`, 'g');
+      const stripped = key.replace(re, '$1$2').replace(/\s+/g, ' ').trim();
+      if (stripped !== key) {
+        key = stripped;
+        changed = true;
+      }
+    }
+  }
+
+  changed = true;
   while (changed) {
     changed = false;
     for (const suffix of LEGAL_SUFFIXES) {
