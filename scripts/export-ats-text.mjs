@@ -36,6 +36,7 @@ const CV_DATE_POINT = String.raw`(?:${YEAR_FIRST_DATE}|(?:jan|feb|mar|apr|may|ju
 const CV_DATE_LINE = new RegExp(`^${CV_DATE_POINT}`, 'i');
 // A bold line can also be a job title, e.g. "2024 Graduate Engineer".
 const CV_DATE_ONLY = new RegExp(`^${CV_DATE_POINT}(?:\\s*(?:[-–—]+|to)\\s*(?:${CV_DATE_POINT}|present|current|now))?$`, 'i');
+const ROLE_SUBHEADING = /^(?:highlights|achievements|responsibilities):?$/i;
 
 // Strip the field's outer emphasis without changing identifiers such as __dirname.
 function boldValue(line) {
@@ -156,6 +157,7 @@ export function parseCvMarkdown(markdown) {
             if (bold ? CV_DATE_ONLY.test(bold) : CV_DATE_LINE.test(line)) {
               entry.duration ||= bold ?? line;
             } else if (bold) {
+              if (entry.role && ROLE_SUBHEADING.test(bold)) continue;
               // A later bold heading starts another role only when its dates follow.
               if (entry.role && entry.duration && isEmploymentPeriod(lines[index + 1])) {
                 result.experience.push(entry);

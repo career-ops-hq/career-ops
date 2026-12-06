@@ -73,6 +73,32 @@ test('bullets and a bold subheading before the first period do not split one rol
     '--- EXPERIENCE ---\nEngineer at Acme (Jan 2024 - Present)\n- Shipped the tool.');
 });
 
+test('dated highlights stay with their role while a later job can have a single-year period', () => {
+  for (const heading of ['Highlights', 'HIGHLIGHTS:', 'Achievements', 'Responsibilities']) {
+    const cv = parseCvMarkdown([
+      '## Experience',
+      '### Acme',
+      '**Engineer**',
+      '2020 - 2024',
+      `**${heading}**`,
+      '2023',
+      '- Shipped the tool.',
+      '**Video Highlights Editor**',
+      '2019',
+      '- Edited match footage.',
+    ].join('\n'));
+
+    assert.equal(formatAtsText(cv, { section: 'experience' }), [
+      '--- EXPERIENCE ---',
+      'Engineer at Acme (2020 - 2024)',
+      '- Shipped the tool.',
+      '',
+      'Video Highlights Editor at Acme (2019)',
+      '- Edited match footage.',
+    ].join('\n'), heading);
+  }
+});
+
 test('a later position with year-first numeric dates matches a separate company entry', () => {
   const company = '### Acme';
   const first = '## Experience\n' + company + '\n**Lead**\n2023 - Present\n- Led the team.\n';
