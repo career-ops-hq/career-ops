@@ -99,9 +99,10 @@ function cleanUrl(value) {
  * is no `job:` namespace and no location in the feed. The title is
  * "Role — Company" (spaced em dash, company last), so the company is the
  * text after the LAST " — " — a role can itself carry dashes
- * ("122026 - Bolsista - Isi ... — FIERGS"). A title without the separator
- * falls back to `<dc:creator>` then the entry name for the company, as
- * before.
+ * ("122026 - Bolsista - Isi ... — FIERGS"). An item that does carry a
+ * `<job:company>` keeps its whole title and that company. A title without
+ * the separator falls back to `<dc:creator>` then the entry name for the
+ * company, as before.
  *
  * @param {string} xml - raw RSS feed body
  * @param {string} [defaultCompany] - fallback company when the feed omits one
@@ -120,12 +121,15 @@ export function parseLarajobsFeed(xml, defaultCompany = 'LaraJobs') {
     const rawTitle = tagText(item, 'title');
     if (!rawTitle) continue;
 
-    // "Role — Company": split on the LAST spaced em dash so a dashed role
-    // keeps its dashes and the trailing company always lands in `company`.
-    const sep = rawTitle.lastIndexOf(' — ');
+    // An explicit `job:company` wins and the title stays whole: a title such as
+    // "Laravel Engineer — Payments" carries a team, not the employer. Only when
+    // the namespace company is absent is "Role — Company" split, on the LAST
+    // spaced em dash so a dashed role keeps its dashes.
+    const nsCompany = tagText(item, 'job:company');
+    const sep = nsCompany ? -1 : rawTitle.lastIndexOf(' — ');
     const title = sep === -1 ? rawTitle : rawTitle.slice(0, sep).trim();
-    const company = (sep === -1 ? '' : rawTitle.slice(sep + 3).trim())
-      || tagText(item, 'job:company')
+    const company = nsCompany
+      || (sep === -1 ? '' : rawTitle.slice(sep + 3).trim())
       || tagText(item, 'dc:creator')
       || fallback;
     if (!title) continue;

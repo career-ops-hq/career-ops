@@ -116,6 +116,25 @@ try {
     fail(`parseLarajobsFeed mangled a dashed role: ${JSON.stringify(rssJobs[1])}`);
   }
 
+  // An item with a job:company keeps its whole title: the " — " tail is a team here.
+  const nsXml = [
+    '<rss xmlns:job="https://larajobs.com/ns/job"><channel>',
+    '<item><title>Laravel Engineer — Payments</title><link>https://larajobs.com/job/1</link><job:company>Acme</job:company></item>',
+    '<item><title>Laravel Engineer — Payments</title><link>https://larajobs.com/job/2</link></item>',
+    '</channel></rss>',
+  ].join('\n');
+  const nsJobs = parseLarajobsFeed(nsXml);
+  if (nsJobs[0]?.title === 'Laravel Engineer — Payments' && nsJobs[0]?.company === 'Acme') {
+    pass('parseLarajobsFeed keeps the full title when job:company is present');
+  } else {
+    fail(`parseLarajobsFeed split a title that has job:company: ${JSON.stringify(nsJobs[0])}`);
+  }
+  if (nsJobs[1]?.title === 'Laravel Engineer' && nsJobs[1]?.company === 'Payments') {
+    pass('parseLarajobsFeed still splits the title when there is no job:company');
+  } else {
+    fail(`parseLarajobsFeed no-namespace split changed: ${JSON.stringify(nsJobs[1])}`);
+  }
+
   // fetch() pins the request to larajobs.com and passes redirect:'error'
   const fetchJobs = await larajobs.fetch(
     { name: 'LaraJobs', provider: 'larajobs' },
