@@ -596,15 +596,16 @@ function scanJd(jdText) {
       // such as "About you: Curious and kind" is not read as a list.
       // The full-width colon and the CJK separators (、，；) count the same as
       // their ASCII forms: "任职要求：Python、Docker".
+      // A complete Japanese parenthetical heading is matched BEFORE the colon
+      // split: "必須条件(Python: 3年以上):" has colons inside and after the
+      // parenthesis, and splitting on the first one read the tail as the list.
+      // A qualifier such as (経験者) holds no skill token and adds nothing.
+      const jaParen = JA_PAREN_HEADING_RE.exec(headerLine.trim());
       const colon = headerLine.search(/[:：]/);
-      let inline = colon === -1 ? '' : headerLine.slice(colon + 1);
+      let inline = jaParen ? jaParen[1] : (colon === -1 ? '' : headerLine.slice(colon + 1));
       // A qualified heading may carry its list in parentheses instead:
       // "Basic Qualifications (Python and Kubernetes)", full-width included.
-      // Japanese labels carry theirs the same way: "必須条件(Python、Docker)".
-      // A qualifier such as (経験者) holds no skill token and adds nothing.
-      const jaParen = !inline ? JA_PAREN_HEADING_RE.exec(headerLine.trim()) : null;
-      if (jaParen) inline = jaParen[1];
-      else if (!inline && QUALIFIED_REQUIREMENT_HEADER_RE.test(headerLine)) {
+      if (!jaParen && !inline && QUALIFIED_REQUIREMENT_HEADER_RE.test(headerLine)) {
         const paren = headerLine.search(/[(（]/);
         if (paren !== -1) inline = headerLine.slice(paren + 1);
       }

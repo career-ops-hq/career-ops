@@ -141,3 +141,15 @@ test('a colon after the closing parenthetical still ends the heading', () => {
   const prose = extractJdSkillsByClass('必須スキル\n- Rust\n給与(月給)を含む:\n- Docker\n');
   assert.deepEqual(prose.required, ['Rust', 'Docker']);
 });
+
+test('a colon inside or after the parenthetical does not hide its skills', () => {
+  // The complete parenthetical heading is matched before the colon split.
+  for (const heading of ['必須条件(Python: 3年以上):', '必須条件(Python: 3年以上)', '必須条件（Python：3年以上）']) {
+    const scan = extractJdSkillsByClass(`${heading}\n- Rust\n`);
+    assert.deepEqual([...scan.required].sort(), ['Python', 'Rust'], heading);
+  }
+  // Ordinary colon headings and the other forms keep working.
+  assert.deepEqual([...extractJdSkillsByClass('必須条件: Python、Docker\n- Rust\n').required].sort(), ['Docker', 'Python', 'Rust']);
+  assert.deepEqual([...extractJdSkillsByClass('【必須条件(Python、Docker)】\n- Rust\n').required].sort(), ['Docker', 'Python', 'Rust']);
+  assert.deepEqual(extractJdSkillsByClass('必須条件(経験者)\n- Rust\n').required, ['Rust']);
+});
