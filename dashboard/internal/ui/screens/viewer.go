@@ -417,7 +417,7 @@ func (m ViewerModel) renderAll() []string {
 			flat = append(flat, s)
 		}
 	}
-	return balanceHyperlinks(flat)
+	return balanceHyperlinks(balanceStyles(flat))
 }
 
 func isTableLine(line string) bool {
@@ -541,9 +541,9 @@ var (
 	reBareURL        = regexp.MustCompile(`https?://\S*[^\s\)\]\.,;:!?]`)
 	reInlineCode     = regexp.MustCompile("`([^`]+)`")
 	reListNumber     = regexp.MustCompile(`^(\s*\d+\.\s+)(.*)$`)
-	reCoverLetterPDF = regexp.MustCompile(`PDF generated:\s*(output/[^\s]+\.pdf)`)
+	reCoverLetterPDF = regexp.MustCompile("PDF generated:\\s*`?(output/[^\\s`]+\\.pdf)`?")
 	reReportURLLine  = regexp.MustCompile(`^\*\*URL:\*\*\s*(\S+)`)
-	reRelPDFPath     = regexp.MustCompile(`output/cv-[^\s\)\]\.,;:!?"']+\.pdf`)
+	reRelPDFPath     = regexp.MustCompile(`output/[^\s\)\]\.,;:!?"']+\.pdf`)
 )
 
 func isHeadingLine(line string) bool {
@@ -611,6 +611,57 @@ type inlineMatch struct {
 	rendered   string
 }
 
+// isLinkableLocalPDF reports whether relPath names a generated CV or cover
+// letter under output/ that is safe to open: repo-relative with no ".." and a
+// file name that starts with "cv-" or has the "-cover" / "cover" stem the
+// generators write. Report text is derived from job postings (untrusted), so
+// any other output/ file stays plain text.
+func isLinkableLocalPDF(relPath string) bool {
+	if !strings.HasPrefix(relPath, "output/") || !strings.HasSuffix(strings.ToLower(relPath), ".pdf") {
+		return false
+	}
+	// A "%" could be decoded into "..", "/" or "\" by whatever opens the
+	// file:// link, so percent-encoded text never becomes a link.
+	if strings.ContainsAny(relPath, "%\\") {
+		return false
+	}
+	// Reject ".." before the path is cleaned: "output/a/../../x.pdf" cleans to
+	// a file outside output/.
+	for _, seg := range strings.Split(relPath, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	if !data.IsSafeRepoRelativePath(relPath) {
+		return false
+	}
+	base := strings.ToLower(relPath[strings.LastIndex(relPath, "/")+1:])
+	return strings.HasPrefix(base, "cv-") || reCoverStem.MatchString(base)
+}
+
+// reCoverStem matches "cover" as a whole hyphen-delimited word of the file
+// name ("cover.pdf", "acme-cover.pdf", "024-acme-cover-jane.pdf"), not as part
+// of another word such as "discover".
+var reCoverStem = regexp.MustCompile(`(^|-)cover(-|\.pdf$)`)
+
+// localPDFLink makes styled a file:// link to relPath under careerOpsPath, or
+// returns it unchanged when the root is unknown or the path cannot be resolved.
+func localPDFLink(careerOpsPath, relPath, styled string) string {
+	if careerOpsPath == "" {
+		return styled
+	}
+	joined := filepath.Join(careerOpsPath, filepath.FromSlash(relPath))
+	absPath, err := filepath.Abs(joined)
+	if err != nil {
+		return styled
+	}
+	forward := filepath.ToSlash(absPath)
+	if !strings.HasPrefix(forward, "/") {
+		forward = "/" + forward // Windows: C:/... → /C:/...
+	}
+	return hyperlink("file://"+forward, styled)
+}
+
 func findInlineMatch(s string, codeStyle, boldStyle, linkStyle lipgloss.Style, careerOpsPath string) *inlineMatch {
 	var best *inlineMatch
 	consider := func(loc []int, rendered func() string) {
@@ -630,7 +681,11 @@ func findInlineMatch(s string, codeStyle, boldStyle, linkStyle lipgloss.Style, c
 		consider(loc, func() string {
 			sm := reLink.FindStringSubmatch(s[loc[0]:loc[1]])
 			if len(sm) >= 3 {
-				return webHyperlink(markdownLinkTarget(sm[2]), linkStyle.Render(sm[1]))
+				target := markdownLinkTarget(sm[2])
+				if isLinkableLocalPDF(target) {
+					return localPDFLink(careerOpsPath, target, linkStyle.Render(sm[1]))
+				}
+				return webHyperlink(target, linkStyle.Render(sm[1]))
 			}
 			return s[loc[0]:loc[1]]
 		})
@@ -641,24 +696,13 @@ func findInlineMatch(s string, codeStyle, boldStyle, linkStyle lipgloss.Style, c
 			return webHyperlink(bare, linkStyle.Render(bare))
 		})
 	}
-	if loc := reRelPDFPath.FindStringIndex(s); loc != nil {
-		consider(loc, func() string {
-			relPath := s[loc[0]:loc[1]]
-			styled := linkStyle.Render(relPath)
-			if careerOpsPath == "" {
-				return styled
-			}
-			joined := filepath.Join(careerOpsPath, filepath.FromSlash(relPath))
-			absPath, err := filepath.Abs(joined)
-			if err != nil {
-				return styled
-			}
-			forward := filepath.ToSlash(absPath)
-			if !strings.HasPrefix(forward, "/") {
-				forward = "/" + forward // Windows: C:/... → /C:/...
-			}
-			return hyperlink("file://"+forward, styled)
-		})
+	for _, loc := range reRelPDFPath.FindAllStringIndex(s, -1) {
+		relPath := s[loc[0]:loc[1]]
+		if !isLinkableLocalPDF(relPath) {
+			continue
+		}
+		consider(loc, func() string { return localPDFLink(careerOpsPath, relPath, linkStyle.Render(relPath)) })
+		break
 	}
 	return best
 }
@@ -772,6 +816,39 @@ func balanceHyperlinks(lines []string) []string {
 	return out
 }
 
+// reSGR matches one SGR (colour / bold / underline) sequence.
+var reSGR = regexp.MustCompile("\x1b\\[([0-9;:]*)m")
+
+// balanceStyles makes every rendered line carry the SGR styles still active
+// from the lines above it. ansi.Wrap leaves a bold or coloured span's opening
+// sequence on the first line it wraps, so when that line is scrolled out of
+// view the continuation drew unstyled; the viewer draws lines independently.
+// Each line starts with the active sequences and ends with a reset when any
+// are still open, so scrolling cannot cut a style from its text or leak it
+// into the footer. Lines that are already balanced are unchanged.
+func balanceStyles(lines []string) []string {
+	out := make([]string, len(lines))
+	var active []string // SGR sequences in force since the last reset
+	for i, line := range lines {
+		prefix := strings.Join(active, "")
+		for _, sm := range reSGR.FindAllStringSubmatch(line, -1) {
+			if sm[1] == "" || sm[1] == "0" {
+				active = active[:0]
+			} else {
+				active = append(active, sm[0])
+			}
+		}
+		if prefix != "" {
+			line = prefix + line
+		}
+		if len(active) > 0 {
+			line += "\x1b[m"
+		}
+		out[i] = line
+	}
+	return out
+}
+
 func (m ViewerModel) styleLine(line string) string {
 	trimmed := strings.TrimSpace(line)
 	w := m.width - 6
@@ -809,8 +886,8 @@ func (m ViewerModel) styleLine(line string) string {
 	if strings.HasPrefix(trimmed, "> ") {
 		content := strings.TrimPrefix(trimmed, "> ")
 		border := lipgloss.NewStyle().Foreground(m.theme.Overlay).Render("▎ ")
-		textStyle := lipgloss.NewStyle().Foreground(m.theme.Subtext).Italic(true)
-		wrapped := strings.Split(ansi.Wrap(textStyle.Render(content), w-2, ""), "\n")
+		rendered := m.renderInlineElementsAs(content, m.theme.Subtext)
+		wrapped := strings.Split(ansi.Wrap(rendered, w-2, ""), "\n")
 		result := make([]string, 0, len(wrapped))
 		for i, line := range wrapped {
 			if i == 0 {
@@ -940,7 +1017,11 @@ func (m ViewerModel) handleStatusPicker(msg tea.KeyMsg) (ViewerModel, tea.Cmd) {
 	case "enter":
 		m.statusPicker = false
 		m.clampScrollOffset()
-		newStatus := m.currentStatusPairs()[m.statusCursor].Canonical
+		pairs := m.currentStatusPairs()
+		if len(pairs) == 0 || m.statusCursor < 0 || m.statusCursor >= len(pairs) {
+			return m, nil
+		}
+		newStatus := pairs[m.statusCursor].Canonical
 		return m, func() tea.Msg {
 			return ViewerUpdateStatusMsg{
 				App:       m.app,

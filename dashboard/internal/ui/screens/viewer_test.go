@@ -1,10 +1,14 @@
 package screens
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 
 	"github.com/santifer/career-ops/dashboard/internal/model"
 	"github.com/santifer/career-ops/dashboard/internal/theme"
@@ -161,5 +165,169 @@ func TestViewerIndentsWrappedBlockquoteLines(t *testing.T) {
 	}
 	if !strings.HasPrefix(lines[1], "  ") {
 		t.Fatalf("expected wrapped blockquote continuation to align with text, got %q", lines[1])
+	}
+}
+
+func TestViewerBlockquoteRendersInlineLinksAndFormatting(t *testing.T) {
+	m := ViewerModel{
+		lines: []string{
+			"> See [posting](https://example.com/jobs/1) with **key** `go` details.",
+		},
+		width:  80,
+		height: 20,
+		theme:  theme.NewTheme("catppuccin-mocha"),
+	}
+
+	rendered := strings.Join(m.renderAll(), "\n")
+	plain := ansi.Strip(rendered)
+
+	if strings.Contains(plain, "[") || strings.Contains(plain, "](") || strings.Contains(plain, "**") || strings.Contains(plain, "`") {
+		t.Fatalf("expected blockquote markdown syntax to be rendered cleanly, got %q", plain)
+	}
+	if !strings.Contains(plain, "posting") || !strings.Contains(plain, "key") || !strings.Contains(plain, "go") {
+		t.Fatalf("expected blockquote content text preserved, got %q", plain)
+	}
+	if !strings.Contains(rendered, "https://example.com/jobs/1") {
+		t.Fatalf("expected blockquote OSC 8 link URI to be emitted, got %q", rendered)
+	}
+}
+
+// fileURLFor is the file:// URL the viewer should emit for relPath under root,
+// with the leading slash a Windows drive path needs (C:/x becomes /C:/x) and
+// spaces and non-ASCII bytes percent-encoded the way OSC 8 URIs require.
+func fileURLFor(t *testing.T, root, relPath string) string {
+	t.Helper()
+	abs, err := filepath.Abs(filepath.Join(root, filepath.FromSlash(relPath)))
+	if err != nil {
+		t.Fatalf("abs: %v", err)
+	}
+	forward := filepath.ToSlash(abs)
+	if !strings.HasPrefix(forward, "/") {
+		forward = "/" + forward
+	}
+	uri, ok := osc8URI("file://" + forward)
+	if !ok {
+		t.Fatalf("osc8URI rejected %q", forward)
+	}
+	return uri
+}
+
+func TestViewerLinksCoverLetterAndMarkdownPDFPaths(t *testing.T) {
+	root := t.TempDir()
+	m := ViewerModel{
+		careerOpsPath: root,
+		lines: []string{
+			"> PDF generated: output/cover.pdf",
+			"> [CV](output/cv-example.pdf)",
+			"Other: output/acme-staff-cover.pdf and output/notes.pdf and output/cv-../../x.pdf",
+		},
+		width:  120,
+		height: 20,
+		theme:  theme.NewTheme("catppuccin-mocha"),
+	}
+	rendered := m.renderAll()
+	joined := strings.Join(rendered, "\n")
+	for _, want := range []string{
+		"\x1b]8;;" + fileURLFor(t, root, "output/cover.pdf") + "\x07",
+		"\x1b]8;;" + fileURLFor(t, root, "output/cv-example.pdf") + "\x07",
+		"\x1b]8;;" + fileURLFor(t, root, "output/acme-staff-cover.pdf") + "\x07",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected local PDF link %q in %q", want, joined)
+		}
+	}
+	for _, notWant := range []string{"output/notes.pdf", "output/cv-../"} {
+		if strings.Contains(joined, "\x1b]8;;"+fileURLFor(t, root, notWant)) {
+			t.Errorf("unexpected link ending %q: an unrelated or unsafe PDF must stay plain text", notWant)
+		}
+	}
+	if strings.Contains(ansi.Strip(joined), "](") {
+		t.Errorf("markdown PDF link syntax should be hidden, got %q", ansi.Strip(joined))
+	}
+}
+
+func TestViewerReappliesActiveStylesOnWrappedLines(t *testing.T) {
+	prev := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	defer lipgloss.SetColorProfile(prev)
+
+	m := ViewerModel{
+		lines:  []string{"**" + strings.Repeat("important ", 8) + "**"},
+		width:  30,
+		height: 20,
+		theme:  theme.NewTheme("catppuccin-mocha"),
+	}
+	lines := m.renderAll()
+	if len(lines) < 3 {
+		t.Fatalf("expected the bold span to wrap onto several lines, got %d", len(lines))
+	}
+	first := reSGR.FindString(lines[0])
+	if first == "" {
+		t.Fatalf("expected the first line to carry the bold sequence, got %q", lines[0])
+	}
+	for i, line := range lines {
+		if !strings.HasPrefix(line, first) {
+			t.Errorf("line %d lost the active style at its start: %q", i, line)
+		}
+		if !strings.HasSuffix(line, "\x1b[m") && !strings.HasSuffix(line, "\x1b[0m") {
+			t.Errorf("line %d leaves the style open at its end: %q", i, line)
+		}
+	}
+}
+
+func TestParseCoverLetterPathAcceptsBacktickedOutputPath(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "output"), 0o755); err != nil {
+		t.Fatalf("mkdir output: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "output", "cover-acme.pdf"), []byte("%PDF-1.4\n"), 0o600); err != nil {
+		t.Fatalf("write cover: %v", err)
+	}
+
+	lines := []string{"## Cover Letter Draft", "- PDF generated: `output/cover-acme.pdf`"}
+	if got := parseCoverLetterPath(lines, root); got != "output/cover-acme.pdf" {
+		t.Fatalf("parseCoverLetterPath = %q, want %q", got, "output/cover-acme.pdf")
+	}
+}
+
+func TestIsLinkableLocalPDF(t *testing.T) {
+	linked := []string{
+		"output/cover.pdf", "output/acme-cover.pdf", "output/024-zep-cover-jane-2026-11-07.pdf",
+		"output/cv-example.pdf", "output/CV-Example.PDF",
+	}
+	for _, p := range linked {
+		if !isLinkableLocalPDF(p) {
+			t.Errorf("%q should be linkable", p)
+		}
+	}
+	plain := []string{
+		"output/discover.pdf", "output/recover.pdf", "output/discover-x.pdf",
+		"output/%2e%2e/acme-cover.pdf", "output/cv-%2e%2e/%2e%2e/x.pdf", "output/%2E%2E%2Fcover.pdf",
+		"output/a/../../cover.pdf", "output/cv-a/../../x-cover.pdf", "output/../cover.pdf",
+		"output\\..\\cover.pdf", "output/notes.pdf", "cover.pdf",
+	}
+	for _, p := range plain {
+		if isLinkableLocalPDF(p) {
+			t.Errorf("%q must stay plain text", p)
+		}
+	}
+}
+
+func TestViewerLocalPDFLinkEncodesSpacesAndNonASCII(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "My Drive é")
+	m := ViewerModel{
+		careerOpsPath: root,
+		lines:         []string{"> PDF generated: output/acme-cover.pdf"},
+		width:         120,
+		height:        20,
+		theme:         theme.NewTheme("catppuccin-mocha"),
+	}
+	joined := strings.Join(m.renderAll(), "\n")
+	want := "\x1b]8;;" + fileURLFor(t, root, "output/acme-cover.pdf") + "\x07"
+	if !strings.Contains(joined, want) {
+		t.Fatalf("expected encoded link %q in %q", want, joined)
+	}
+	if !strings.Contains(want, "My%20Drive%20%C3%A9/output/acme-cover.pdf") {
+		t.Fatalf("link is not percent-encoded: %q", want)
 	}
 }
