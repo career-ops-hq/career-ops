@@ -248,8 +248,8 @@ export function isExcluded(relPath, { includeContacts = false, skipAgentSettings
   if (skipAgentSettings && isAgentSetting(lower)) return true;
   // Any .vcf is a vCard export from contacts.mjs, which takes a custom path.
   if (!includeContacts && isContactFile(dir, base)) return true;
-  // plugins.lock is a User Layer file (USER_PATHS), not a transient lock.
-  if (lower === 'plugins.lock') return false;
+  // plugins.lock and templates.lock are User Layer files (USER_PATHS), not transient locks.
+  if (lower === 'plugins.lock' || lower === 'templates.lock') return false;
   return /\.(lock|tmp|tick|part)$/.test(name);
 }
 
