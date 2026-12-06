@@ -13,6 +13,8 @@ for (const [name, body, expected] of [
   ['hyphen inside a name stays', '- Ex-Corp — reason\n', ['Ex-Corp']],
   ['en dash inside a name stays', '- Smith–Jones\n', ['Smith–Jones']],
   ['italic note line is not a bullet', '- Acme\n*Note: apply directly*\n**Important:** check visa\n', ['Acme']],
+  ['unspaced hyphen and bullet-dot entries keep working', '-Acme\n•Beta\n', ['Acme', 'Beta']],
+  ['separators inside Markdown link labels stay intact', '- [Acme: Labs](https://example.com) — warm\n- [Gamma — Core](https://gamma.example)\n', ['Acme: Labs', 'Gamma — Core']],
   ['bold and link entries unwrap cleanly', '- **Acme B.V.** — warm\n- [Beta](https://beta.example) — referral\n', ['Acme B.V.', 'Beta']],
 ]) {
   test('priority list: ' + name, () => {

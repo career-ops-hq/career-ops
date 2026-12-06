@@ -1612,17 +1612,21 @@ export function parsePriorityOverrides(briefText) {
     if (PRIORITY_HEADING_RE.test(line)) { inSection = true; continue; }
     if (inSection && /^\s*#{1,6}\s/.test(line)) break;
     if (!inSection) continue;
-    // "-", "*", "+", "•" and numbered ("1." / "1)") bullets all start an entry;
-    // require whitespace after the marker so "*Note:...*" / "**Bold:**" prose is ignored.
-    const bullet = /^\s*(?:[-*+•]\s+|\d{1,3}[.)]\s+)(.+?)\s*$/.exec(line);
+    // "-", "+", "•" accept optional whitespace ("-Acme" and "- Acme"), whereas
+    // "*" requires whitespace so "*Note:...*" / "**Bold:**" prose is ignored.
+    const bullet = /^\s*(?:[-+•]\s*|\*\s+|\d{1,3}[.)]\s+)(.+?)\s*$/.exec(line);
     if (!bullet) continue;
     // A placeholder the user never filled in.
     if (bullet[1].includes('{')) continue;
     // The reason follows a spaced dash, an em dash or a colon ("Acme: warm
-    // intro"). A plain hyphen inside a name ("Ex-Corp") is not a separator.
-    const rawName = bullet[1].split(/\s+[—–-]\s+|\s*—\s*|:\s+/)[0].trim();
+    // intro"). A separator inside a Markdown link label ("[Acme: Labs](...)")
+    // belongs to the company name, so unwrap a leading link before splitting.
+    const trimmedBullet = bullet[1].trim();
+    const mdLink = /^\[([^\]]+)\]\([^)]+\)(?:\s+[—–-]\s+|\s*—\s*|:\s+|$)/.exec(trimmedBullet);
+    const rawName = mdLink
+      ? mdLink[1]
+      : trimmedBullet.split(/\s+[—–-]\s+|\s*—\s*|:\s+/)[0].trim();
     const company = rawName
-      .replace(/^\[([^\]]+)\]\([^)]+\)$/, '$1')
       .replace(/^(\*\*|__|\*|_)(.+)\1$/, '$2')
       .trim();
     // A company name has at least one letter ("3M" yes, "42" or a rule "---" no).
@@ -1638,10 +1642,15 @@ export function parsePriorityOverrides(briefText) {
  * its "A B"), removes forms until none is left ("Acme Inc B.V." becomes
  * "acme"), and always keeps at least one word ("X B.V." stays "x").
  */
+const AMBIGUOUS_STACKED_LEGAL_WORDS = new Set([
+  'spa', 'as', 'sa', 'se', 'sl', 'nv', 'cv', 'ab', 'oy', 'ag', 'ug', 'company',
+]);
+
 function stripLegalForm(value) {
   const tokens = String(value ?? '').split(/[\s,()[\]{};]+/u).filter(Boolean);
   const letters = (t) => foldForCompare(t).replace(/ /g, '');
   const DOTTED = /^\p{L}(?:\.\p{L})+\.?$/u;
+  let strippedAny = false;
   for (;;) {
     while (tokens.length >= 2 && /^[.;:]+$/.test(tokens[tokens.length - 1])) tokens.pop();
     const last = tokens[tokens.length - 1];
@@ -1651,12 +1660,14 @@ function stripLegalForm(value) {
     const sepMatch = /^(.+?)[-/]([^-/]+)$/.exec(last);
     if (sepMatch && /\p{L}|\p{N}/u.test(sepMatch[1]) && !LEGAL_FORM_WORDS.has(letters(last)) && LEGAL_FORM_WORDS.has(foldForCompare(sepMatch[2]))) {
       tokens[tokens.length - 1] = sepMatch[1];
+      strippedAny = true;
       continue;
     }
     if (tokens.length < 2) break;
     // "B.V." / "P.L.C." / "A/S" as one token.
     if ((DOTTED.test(last) || /\//.test(last)) && LEGAL_FORM_WORDS.has(letters(last))) {
       tokens.pop();
+      strippedAny = true;
       continue;
     }
     // "B. V." / "S. A." / "S. A. B. V." as separate one-letter dotted tokens:
@@ -1669,12 +1680,19 @@ function stripLegalForm(value) {
       if ((k === start || k - start >= 2) && LEGAL_FORM_WORDS.has(tokens.slice(k).map(letters).join(''))) {
         tokens.length = k;
         poppedDotted = true;
+        strippedAny = true;
         break;
       }
     }
     if (poppedDotted) continue;
-    // "Inc", "GmbH", "Ltd." as a plain word.
-    if (LEGAL_FORM_WORDS.has(foldForCompare(last))) { tokens.pop(); continue; }
+    // "Inc", "GmbH", "Ltd." as a plain word; skip ambiguous ordinary nouns
+    // ("Spa", "As", "Company") once a terminal legal form was already stripped.
+    const folded = foldForCompare(last);
+    if (LEGAL_FORM_WORDS.has(folded) && !(strippedAny && AMBIGUOUS_STACKED_LEGAL_WORDS.has(folded))) {
+      tokens.pop();
+      strippedAny = true;
+      continue;
+    }
     break;
   }
   return foldForCompare(tokens.join(' '));

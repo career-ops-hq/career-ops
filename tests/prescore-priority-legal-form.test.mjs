@@ -41,6 +41,8 @@ for (const [company, entries, expected] of [
   ['Acme Inc', ['Acme S. A. B. V.'], 'Acme S. A. B. V.'],
   ['J. P.', ['J. P. B. V.'], 'J. P. B. V.'],
   ['Company U.', ['Company U. S. A.'], null],
+  ['Blue Spa LLC', ['Blue Inc'], null],
+  ['Blue Spa LLC', ['Blue Spa'], 'Blue Spa'],
 ]) {
   test(`priority match "${company}" vs ${JSON.stringify(entries)}`, () => {
     assert.equal(matchPriorityOverride(company, entries), expected);
