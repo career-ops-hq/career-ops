@@ -20,8 +20,9 @@ export function requestMethod(input, init) {
   const fromRequest =
     input && typeof input === "object" && "method" in input && typeof input.method === "string" ? input.method : "";
   const method = (fromInit || fromRequest || "GET").toUpperCase();
-  // A method is an HTTP token; anything else is not worth putting in a report.
-  return /^[A-Z][A-Z-]{0,15}$/.test(method) ? method : "?";
+  // A method is an HTTP token (RFC 9110 §5.6.2: one or more tchar); anything
+  // else is not worth putting in a report. push() caps the whole line's length.
+  return /^[!#$%&'*+\-.^_`|~0-9A-Z]+$/.test(method) ? method : "?";
 }
 
 /**

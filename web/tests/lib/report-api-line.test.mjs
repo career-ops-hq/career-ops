@@ -70,3 +70,19 @@ test("requestMethod: falls back to GET, and refuses a value that is not an HTTP 
   assert.equal(requestMethod("/api/x", { method: "" }), "GET");
   assert.equal(requestMethod("/api/x", { method: "GET /api/other → 200" }), "?");
 });
+
+test("requestMethod: any HTTP token is kept, whatever its punctuation, digits or length", () => {
+  assert.equal(requestMethod("/api/x", { method: "x_report2" }), "X_REPORT2");
+  assert.equal(requestMethod("/api/x", { method: "M-SEARCH" }), "M-SEARCH");
+  assert.equal(requestMethod("/api/x", { method: "A!#$%&'*+-.^_`|~9" }), "A!#$%&'*+-.^_`|~9");
+  assert.equal(requestMethod("/api/x", { method: "UPDATEREDIRECTREF" }), "UPDATEREDIRECTREF");
+  assert.equal(requestMethod("/api/x", { method: "BASELINE-CONTROL-EXTENDED" }), "BASELINE-CONTROL-EXTENDED");
+  const req = new Request(`${ORIGIN}/api/x`, { method: "X_REPORT2" });
+  assert.equal(apiFailureLine(req, undefined, fail(500), ORIGIN), "[api] X_REPORT2 /api/x → 500");
+});
+
+test("requestMethod: separators and non-ASCII are not token characters", () => {
+  for (const method of ["GET POST", "GET/1", "GET:", "(GET)", "GÉT", "GET\t", '"GET"']) {
+    assert.equal(requestMethod("/api/x", { method }), "?", method);
+  }
+});
