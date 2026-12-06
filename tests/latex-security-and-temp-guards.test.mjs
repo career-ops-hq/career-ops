@@ -171,7 +171,7 @@ test('build-cv-latex rejects bad flags/excess args, refuses symlink output, and 
     const roRes = spawnSync(process.execPath, [BUILD, input, roOut], {
       cwd: ROOT, encoding: 'utf8', timeout: 30_000, env: { ...process.env, CAREER_OPS_ROOT: dir },
     });
-    assert.notEqual(roRes.status, 0);
+    assert.equal(roRes.status, 1);
     assert.equal(readFileSync(roOut, 'utf8'), 'keep me');
     assert.equal(readdirSync(dir).some((name) => name.startsWith('.readonly.tex.part.')), false);
     chmodSync(roOut, 0o644);

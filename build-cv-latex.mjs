@@ -364,6 +364,13 @@ async function main() {
       process.exit(1);
     }
     if (preRenameLstat) {
+      const currentMode = preRenameLstat.mode & 0o777;
+      if (existingMode !== undefined && currentMode !== existingMode) {
+        throw new Error(`Permissions changed concurrently on ${absOutput}; refusing to overwrite with stale mode.`);
+      }
+      if (existingMode === undefined) {
+        chmodSync(stagedOut, currentMode);
+      }
       accessSync(absOutput, fsConstants.W_OK);
     }
     renameSyncWithRetry(stagedOut, absOutput);
