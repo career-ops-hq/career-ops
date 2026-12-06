@@ -166,6 +166,9 @@ const OWN_GUARD = new Map([
     '--throttle takes an OPTIONAL operand: bare `--throttle` is the 5000ms default, so requireOperand would reject a call the usage documents. ' +
     '--status keeps its own message ("--status needs a value"), locked by tests/check-liveness-status-flag.test.mjs. ' +
     '--file is rejected beside those, before any token is checked as a URL.'],
+  ['negotiation-roi.mjs',
+    'main() rejects a missing operand for --wage, --occurrences and --frequency with its own per-flag messages ' +
+    '("Error: --wage requires a value."), the #2950 guard its tests assert on; the generic line would name no flag.'],
 ]);
 
 // The ratchet. Raising this is a review conversation, not a formality: it means

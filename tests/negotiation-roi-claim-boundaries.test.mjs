@@ -118,6 +118,31 @@ test('analyze enforces the safety gate end-to-end on h-word prose and sentence-e
   assert.equal(result.uncalculable[0].claimType, 'percent-reduction');
 });
 
+test('an unknown flag is a usage error, not a silent run on defaults', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const script = fileURLToPath(new URL('../negotiation-roi.mjs', import.meta.url));
+  // `--wag` for --wage and `--summry` for --summary matched nothing, so the
+  // analysis ran on defaults with no word that the flag was never read.
+  for (const args of [['--wag', '50'], ['--summry'], ['--wage', '50', '--frequenc', 'weekly']]) {
+    const r = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', timeout: 15_000 });
+    assert.equal(r.status, 1, r.stderr || r.stdout);
+    assert.match(r.stderr, /unrecognized flag/, r.stderr);
+  }
+  // The = form of a value flag passes validation (and then meets the missing
+  // story-bank fixture here, not the flag check).
+  const eq = spawnSync(process.execPath, [script, '--wage=50'], { encoding: 'utf8', timeout: 15_000 });
+  assert.equal(eq.status, 1, eq.stderr || eq.stdout);
+  assert.match(eq.stderr, /not found/, eq.stderr);
+  // --help exits 0, but `--help --bogus` must error before any usage text.
+  const help = spawnSync(process.execPath, [script, '--help'], { encoding: 'utf8', timeout: 15_000 });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /Usage:/);
+  const helpBogus = spawnSync(process.execPath, [script, '--help', '--bogus'], { encoding: 'utf8', timeout: 15_000 });
+  assert.equal(helpBogus.status, 1, helpBogus.stderr || helpBogus.stdout);
+  assert.match(helpBogus.stderr, /unrecognized flag/, helpBogus.stderr);
+});
+
 test('a bare --frequency is a usage error, not an absent flag', async () => {
   const { spawnSync } = await import('node:child_process');
   const { fileURLToPath } = await import('node:url');
