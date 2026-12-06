@@ -121,3 +121,79 @@ if (!facetAccountsForTotal(2000, [
     fail(`404 detail documents logged ${JSON.stringify(errors)}`);
   }
 }
+
+// ── at the offset ceiling, only an exact facet match proves the total ─────
+if (!facetAccountsForTotal(2000, [
+  { facetParameter: 'jobFamily', values: [{ id: 'a', count: 1005 }, { id: 'b', count: 1005 }] },
+]) && facetAccountsForTotal(2000, [
+  { facetParameter: 'jobFamily', values: [{ id: 'a', count: 1000 }, { id: 'b', count: 1000 }] },
+])) {
+  pass('facetAccountsForTotal() needs an exact match at the offset ceiling (2010 vs a clamped 2000 still splits)');
+} else {
+  fail('facetAccountsForTotal() accepted near-agreement at the offset ceiling, or rejected an exact 2000');
+}
+
+// ── the soft budget is checked before each keyword query ──────────────────
+{
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  const queried = [];
+  try {
+    const { result: jobs } = await captureConsoleErrors(() => workday.fetch(
+      { ...ENTRY, keywords: ['alpha', 'beta', 'gamma'] },
+      mkCtx(async (url, opts) => {
+        if (isDetail(url)) return { jobPostingInfo: { location: 'A' } };
+        const body = JSON.parse(opts.body);
+        queried.push(body.searchText);
+        clock += WORKDAY_SOFT_BUDGET_MS; // the first keyword's one page spends the budget
+        return { total: 1, facets: [], jobPostings: [{ title: `${body.searchText} job`, externalPath: `/job/X/${body.searchText}_R1`, locationsText: 'X', postedOn: 'Posted Today' }] };
+      }),
+    ));
+    if (queried.length === 1 && jobs.length === 1 && jobs.workdayTruncated === workdayModule.WORKDAY_TRUNCATED_REASON.STRUCTURAL) {
+      pass('workday.fetch() starts no further keyword query past the soft time budget and tags the partial board structural');
+    } else {
+      fail(`keyword queries past the budget: ${JSON.stringify(queried)}, ${jobs?.length} jobs, tag ${jobs?.workdayTruncated}`);
+    }
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+// ── retries stop at a caller's deadline ───────────────────────────────────
+{
+  const { fetchJsonWithRetry } = await import(pathToFileURL(join(ROOT, 'providers/_http.mjs')).href);
+  let attempts = 0;
+  let slept = 0;
+  const err = await fetchJsonWithRetry({
+    fetchJson: async () => { attempts++; throw Object.assign(new Error('HTTP 503'), { status: 503 }); },
+    sleep: async (ms) => { slept += ms; },
+  }, 'https://x.example/api', {}, { retries: 3, baseDelayMs: 1000, maxDelayMs: 8000, deadlineAt: Date.now() + 200 }).catch((e) => e);
+  if (attempts === 1 && slept === 0 && err?.deadlineExceeded === true) {
+    pass('fetchJsonWithRetry() schedules no retry whose backoff would end past deadlineAt');
+  } else {
+    fail(`deadline retry made ${attempts} attempts, slept ${slept}ms, deadlineExceeded=${err?.deadlineExceeded}`);
+  }
+}
+
+// ── a sleep that overruns its backoff does not start a late attempt ───────
+{
+  const { fetchJsonWithRetry } = await import(pathToFileURL(join(ROOT, 'providers/_http.mjs')).href);
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  let attempts = 0;
+  try {
+    const err = await fetchJsonWithRetry({
+      fetchJson: async () => { attempts++; throw Object.assign(new Error('HTTP 503'), { status: 503 }); },
+      sleep: async () => { clock += 1000; }, // the backoff overruns by a second
+    }, 'https://x.example/api', {}, { retries: 3, baseDelayMs: 10, maxDelayMs: 20, deadlineAt: clock + 30 }).catch((e) => e);
+    if (attempts === 1 && err?.deadlineExceeded === true) {
+      pass('fetchJsonWithRetry() rechecks deadlineAt after the backoff sleep');
+    } else {
+      fail(`overrun backoff made ${attempts} attempts, deadlineExceeded=${err?.deadlineExceeded}`);
+    }
+  } finally {
+    Date.now = realNow;
+  }
+}
