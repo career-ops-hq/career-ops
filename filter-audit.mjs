@@ -73,7 +73,7 @@ by definition they match no positive keyword.`;
  * from there and has no company or status.
  */
 export function readHistory(tsv) {
-  const lines = String(tsv ?? '').split('\n');
+  const lines = String(tsv ?? '').replace(/^\uFEFF/, '').split('\n');
   if (lines[0]?.startsWith('url\t')) lines.shift();
   const seen = new Set();
   const rows = [];

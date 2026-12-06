@@ -1088,8 +1088,10 @@ const REPORT_ARCHETYPE_RE = new RegExp(
 );
 
 function parseReport(reportPath) {
-  const content = readTextIfExists(reportPath);
-  if (content === null) return null;
+  const raw = readTextIfExists(reportPath);
+  if (raw === null) return null;
+  // Reports saved with CRLF endings: the gap-table pattern's `.*?\n` cannot cross a CR.
+  const content = raw.replace(/\r\n?/g, '\n');
   const report = {
     company: null,
     role: null,

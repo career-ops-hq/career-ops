@@ -800,7 +800,7 @@ const PIPELINE_CHECKBOX = /^(\s*-\s*)\[([ xX])\](.*)$/;
 // sync-batch-input.mjs and the inbox read. A second Pending heading further
 // down is not checked, so the sweep never reports a row it cannot close.
 function pipelinePendingRows(text) {
-  const lines = String(text ?? '').split(/\r?\n/);
+  const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
   let inPending = false;
   const rows = [];
   for (let i = 0; i < lines.length; i++) {
