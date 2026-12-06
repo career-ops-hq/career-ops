@@ -64,6 +64,11 @@ console.log('\n🧪 Testing lib/update-manifest.mjs (#5554)...');
   } else {
     fail(`SYSTEM_PATHS does not list ${MANIFEST_MODULE}, so installs would never receive a new list`);
   }
+  if (SYSTEM_PATHS.includes('web/')) {
+    pass('the updater manifest ships the web UI');
+  } else {
+    fail('SYSTEM_PATHS does not list web/, so apply would leave an installed web UI stale');
+  }
   if (SYSTEM_PATHS[0] === '.gitattributes') {
     pass('.gitattributes stays the first entry');
   } else {
