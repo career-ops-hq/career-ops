@@ -786,15 +786,13 @@ Exit status: 0 when the scan ran, 1 on a configuration or fatal error, 2 when ev
 `;
 
 if (isMainModule(import.meta.url)) {
-  // No `valueFlags` for --tenant: a tenant name never starts with `-`, which
-  // is the only case valueFlags exists to protect, and `--tenant=gnghcm` is
-  // self-contained so validateFlags already accepts it. parseArgs() reads both
-  // forms through flagValue().
-  //
-  // It also keeps parseArgs()'s own message for a missing value ("--tenant
-  // requires a value, e.g. --tenant gnghcm"), which says more than
-  // requireOperand's generic line — the trade lib/cli-flags.mjs documents.
-  validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE);
+  // --tenant takes a value, so it is a valueFlag: validateFlags rejects any
+  // `--flag=value` form of a flag that is not declared one, which would stop
+  // `--tenant=gnghcm` here before parseArgs() could read it. parseArgs() reads
+  // both forms through flagValue(), and still owns the message for a missing
+  // value ("--tenant requires a value, e.g. --tenant gnghcm"): requireOperand
+  // stays off so that message is not replaced by its generic line.
+  validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE, { valueFlags: ['--tenant'] });
   main().catch(err => {
     console.error('Fatal:', err.message);
     // process.exitCode, not process.exit(): on Windows Node 24 aborts when

@@ -70,6 +70,22 @@ test('parseArgs honors --tenant=value instead of scanning every board', () => {
   assert.throws(() => parseArgs(['--tenant=--debug']), /--tenant requires a value/);
 });
 
+test('the CLI accepts --tenant=value past flag validation', () => {
+  // End to end: validateFlags runs before main(), and rejected every `=` form of a
+  // flag it was not told takes a value. An empty value never reaches a scan, and
+  // must be reported by parseArgs(), not as an unrecognized flag.
+  const script = new URL('../scan-dayforce.mjs', import.meta.url).pathname;
+  for (const arg of ['--tenant=', '--tenant=--debug']) {
+    const result = spawnSync(process.execPath, [script, arg], { encoding: 'utf8' });
+    assert.strictEqual(result.status, 1, describeSpawn(result));
+    assert.doesNotMatch(result.stderr, /unrecognized flag/, describeSpawn(result));
+    assert.match(result.stderr, /--tenant requires a value/, describeSpawn(result));
+  }
+  const unknown = spawnSync(process.execPath, [script, '--tenant=x', '--bogus'], { encoding: 'utf8' });
+  assert.strictEqual(unknown.status, 1, describeSpawn(unknown));
+  assert.match(unknown.stderr, /unrecognized flag\(s\): --bogus/, describeSpawn(unknown));
+});
+
 test('validateTenant/validateBoardCode — alphanumeric + _/- only', () => {
   assert.strictEqual(validateTenant('gnghcm'), true);
   assert.strictEqual(validateTenant('first-national'), true);
