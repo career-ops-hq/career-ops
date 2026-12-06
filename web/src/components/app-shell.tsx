@@ -57,7 +57,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
       </a>
       <MobileNav followupsEnabled={followupsEnabled} />
       <div className="flex min-h-screen">
-        <aside className={cn("sticky top-0 hidden print:hidden h-screen w-60 shrink-0 flex-col overflow-y-auto border-r border-border bg-surface/30 p-4", !collapsed && "md:flex")}>
+        <aside className={cn("sticky top-0 hidden print:hidden h-screen w-60 shrink-0 flex-col overflow-hidden border-r border-border bg-surface/30 p-4", !collapsed && "md:flex")}>
           <Link href="/" className="mb-8 flex items-center gap-2.5 px-1">
             <CoMark size={32} />
             <span className={`${instrumentSerif.className} relative -top-px text-2xl font-normal tracking-tight text-landing`}>
@@ -73,7 +73,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             </button>
           </div>
           <CommandPalette followupsEnabled={followupsEnabled} />
-          <nav className="flex flex-col gap-1">
+          <nav className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
             {visibleNavItems(followupsEnabled).map(({ href, label, icon: Icon, chip }) => {
               const active = isActivePath(href, pathname);
               return (
@@ -101,7 +101,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
 
           <WorkerPills />
 
-          <div className="mt-auto space-y-3 pb-16 pt-4 md-tall:pb-40">
+          <div className="mt-auto shrink-0 space-y-3 pb-16 pt-4 md-tall:pb-40">
             <UsageMeter />
             <ThemeToggle showLabel />
           </div>
