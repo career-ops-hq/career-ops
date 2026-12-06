@@ -32,6 +32,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { parseBoardUrl } from './seeds/employers-import.mjs';
 import { boardIdentity, inboxLineProblems, loadAggregatorDomains } from './seeds/employers-validate.mjs';
@@ -288,10 +289,28 @@ export function settle(gap, { checks, slugs }) {
 /** The list that would be shared: board addresses only, sorted, no duplicates. */
 export const shareList = (/** @type {ReturnType<typeof findGap>} */ gap) => [...gap.fresh.values()].map((f) => f.careers_url).sort();
 
+const KNOWN_FLAGS = ['--include-applied', '--extra', '--offline', '--json', '--list', '--out', '--help', '-h'];
+const USAGE = `Usage: node employers-gap.mjs [--include-applied] [--extra <file>] [--offline] [--json] [--list] [--out <file>]
+
+  --include-applied  count URLs of boards already applied to, not just open postings
+  --extra <file>     also read board URLs from this file (one per line)
+  --offline          classify against the registry only; no provider checks
+  --json             print the summary as JSON
+  --list             print the new and set-aside board addresses
+  --out <file>       write the share list to this file
+  --help, -h         print this and exit`;
+
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
+  // BEFORE any work: an unrecognized or mistyped flag was silently ignored —
+  // `--offlin` ran the online provider checks the caller meant to skip, and
+  // `--extr file` dropped the extra URL file. validateFlags rejects the
+  // unknown flag first, then handles --help/-h; requireOperand catches a
+  // value-less `--extra`/`--out` before readFileSync/writeFileSync see an
+  // undefined path.
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--extra', '--out'], requireOperand: true });
   const flag = (/** @type {string} */ k) => args.includes(k);
-  const value = (/** @type {string} */ k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
+  const value = (/** @type {string} */ k) => flagValue(args, k) ?? undefined;
   const root = getCareerOpsRoot();
   const known = loadRegistryIdentities(join(HERE, 'employers/boards'));
   const templatePath = join(HERE, 'templates/portals.example.yml');
