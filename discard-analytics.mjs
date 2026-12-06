@@ -192,6 +192,13 @@ if (isMainModule(import.meta.url)) {
   const argValue = (flag) => flagValue(args, flag) ?? null;
 
   const filterReason = argValue('--reason');
+  // `--reason ""` passes requireOperand the way `--log ""` does (below). An
+  // empty filter was read as no filter, so the summary covered every reason
+  // rather than the one asked for, and a blank one matched no entry at all.
+  if (filterReason !== null && !filterReason.trim()) {
+    console.error(`Error: --reason requires a value\n${USAGE}`);
+    process.exit(1);
+  }
   const topN = safeIntFlag(argValue('--top') ?? '10', 0);
   if (topN === 0) {
     console.error(`Error: --top requires a positive integer\n${USAGE}`);
