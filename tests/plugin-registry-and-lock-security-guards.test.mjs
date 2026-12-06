@@ -7,7 +7,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { diffPlugin, readLock, readLockForUpdate, removeLockEntry, writeLockEntry } from '../plugins/_lock.mjs';
-import { loadRegistry, loadRegistryFiles, validateRegistryEntry } from '../plugins/_registry.mjs';
+import { findInRegistry, loadRegistry, loadRegistryFiles, validateRegistryEntry } from '../plugins/_registry.mjs';
+import { validateRegistry } from '../validate-plugin-registry.mjs';
 
 const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
 const HOOK_KINDS = ['ingest', 'search', 'export'];
@@ -95,7 +96,9 @@ test('loadRegistry and loadRegistryFiles skip array entries, non-regular files, 
     assert.equal(byFile.get('escaped.json'), null);
   }
   const loaded = loadRegistry(root);
-  assert.deepEqual(loaded.plugins.map((p) => p.id), ['demo']);
+  assert.ok(loaded.plugins.some((p) => p?.id === 'demo'));
+  assert.equal(findInRegistry(root, 'demo')?.id, 'demo');
+  assert.ok(validateRegistry(root).some((problem) => /registry entry must be a JSON object/.test(problem)));
 });
 
 test('plugins/_lock handles malformed lock JSON, Object.prototype filenames, and symlinks safely', (t) => {

@@ -59,7 +59,9 @@ export function loadRegistry(root) {
   if (existsSync(registryDirPath(base))) {
     const plugins = loadRegistryFiles(base)
       .map(({ entry }) => entry)
-      .filter(e => e && typeof e === 'object' && !Array.isArray(e));
+      // Preserve raw arrays here so shape validators calling validateRegistryEntry()
+      // still inspect and report array JSON files rather than silently dropping them.
+      .filter(e => e && typeof e === 'object');
     return { registryVersion: 1, plugins };
   }
   // Legacy fallback: the old single-array file.
@@ -72,7 +74,7 @@ export function loadRegistry(root) {
     if (!p || !Array.isArray(p.plugins)) return { registryVersion: 1, plugins: [] };
     return {
       ...p,
-      plugins: p.plugins.filter(e => e && typeof e === 'object' && !Array.isArray(e)),
+      plugins: p.plugins.filter(e => e && typeof e === 'object'),
     };
   } catch {
     return { registryVersion: 1, plugins: [] };
@@ -81,15 +83,16 @@ export function loadRegistry(root) {
 
 /** Find a registry entry by bare id, full name, or `career-ops-plugin-<id>`. */
 export function findInRegistry(root, nameOrId) {
+  const isEntry = p => p && typeof p === 'object' && !Array.isArray(p);
   const reg = loadRegistry(root);
   const found = reg.plugins.find(p =>
-    p.id === nameOrId || p.name === nameOrId || p.name === `career-ops-plugin-${nameOrId}`) || null;
+    isEntry(p) && (p.id === nameOrId || p.name === nameOrId || p.name === `career-ops-plugin-${nameOrId}`)) || null;
   if (found) return found;
 
   // Fallback to codebase root registry if not found
   const baseReg = loadRegistry(CODEBASE_ROOT);
   return baseReg.plugins.find(p =>
-    p.id === nameOrId || p.name === nameOrId || p.name === `career-ops-plugin-${nameOrId}`) || null;
+    isEntry(p) && (p.id === nameOrId || p.name === nameOrId || p.name === `career-ops-plugin-${nameOrId}`)) || null;
 }
 
 /**
@@ -233,5 +236,5 @@ export function validateRegistryEntry(e, { idRe, hookKinds, reservedEnv }) {
  * is decided by the engine's resolveSuccessorIds() (which also checks install + sha).
  */
 export function successorFor(root, bundledId) {
-  return loadRegistry(root).plugins.find(p => p.supersedesBundled === true && p.id === bundledId) || null;
+  return loadRegistry(root).plugins.find(p => p && !Array.isArray(p) && p.supersedesBundled === true && p.id === bundledId) || null;
 }
