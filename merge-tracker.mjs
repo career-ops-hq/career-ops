@@ -2417,6 +2417,23 @@ export async function mergeTracker(options = {}) {
         return true;
       };
 
+      // True when both rows carry a posting URL, the URLs differ, and the pair
+      // crosses boards: at least one is an aggregator, and the two are not on
+      // the same aggregator board. urlDiffers() reads such a pair as UNKNOWN
+      // (#3652), which leaves the fuzzy title as the only evidence. Two URLs on
+      // one aggregator are not a cross-board pair even when neither carries an
+      // id: urlDiffers() already separates two different ids there, and a
+      // board with no id rule (Dice) spells one posting with or without `src`.
+      const crossBoardUnknown = (cand) => {
+        const candPostingUrl = postingUrl(cand);
+        const candUrl = normalizeUrl(candPostingUrl);
+        if (!addUrl || !candUrl || candUrl === addUrl) return false;
+        const candBoard = aggregatorDomain(candPostingUrl);
+        const addBoard = aggregatorDomain(addition.url);
+        if (!candBoard && !addBoard) return false;
+        return candBoard !== addBoard;
+      };
+
       // Remember the first submitted row this posting must not retarget.
       // Entry number and the fuzzy title search both skip it, then the search
       // continues. Warn once, after those tiers, and only when nothing else matched.
@@ -2437,35 +2454,22 @@ export async function mergeTracker(options = {}) {
         duplicate = existingApps.find(app =>
           app.num === addition.num && companiesMatch(app.company, addition.company)
           && !urlBlocksHeuristic(app) && !reqNumDiffers(app) && !jdRefDiffers(app)
-          // Same-run num collisions are reservation races, not row-id references:
-          // two TSVs that both claimed num=5 for DIFFERENT roles at one company
-          // are two distinct evaluations, and folding them keeps the first title
-          // with the second score (main renumbers and keeps both via the
-          // #1704/#1733 path). For a row queued THIS run, only accept the num
-          // match when the roles also fuzzy-match — consistent with tier-3's
-          // cross-run semantics. For rows already on disk, num remains the
-          // tracker row id and behavior is unchanged.
-          && (!app.addedThisRun || roleFuzzyMatch(addition.role, app.role))
+          // A num collision at the same company is not on its own evidence that
+          // the addition is the same posting (#8091): the number can be a
+          // hand-computed "max + 1", a legacy headerless TSV value, or a number
+          // re-reserved after its stale sentinel was collected, and a row with
+          // no URL (or an aggregator URL, which reads UNKNOWN at #3652) has
+          // nothing else to veto on. Require the same corroboration the fuzzy
+          // tier asks for — a fuzzy title match, plus the cross-board seniority
+          // check when the URLs sit on different boards. A visible duplicate the
+          // user can merge is safer than a silent overwrite of the row's score,
+          // date, report and notes. A legitimate re-evaluation of one posting
+          // still matches: it carries the row's title as well as its number.
+          && roleFuzzyMatch(addition.role, app.role)
+          && !(crossBoardUnknown(app) && !senioritiesAgree(addition.role, app.role))
           && !skipProtectedSubmitted(app)
         );
       }
-
-      // True when both rows carry a posting URL, the URLs differ, and the pair
-      // crosses boards: at least one is an aggregator, and the two are not on
-      // the same aggregator board. urlDiffers() reads such a pair as UNKNOWN
-      // (#3652), which leaves the fuzzy title as the only evidence. Two URLs on
-      // one aggregator are not a cross-board pair even when neither carries an
-      // id: urlDiffers() already separates two different ids there, and a
-      // board with no id rule (Dice) spells one posting with or without `src`.
-      const crossBoardUnknown = (cand) => {
-        const candPostingUrl = postingUrl(cand);
-        const candUrl = normalizeUrl(candPostingUrl);
-        if (!addUrl || !candUrl || candUrl === addUrl) return false;
-        const candBoard = aggregatorDomain(candPostingUrl);
-        const addBoard = aggregatorDomain(addition.url);
-        if (!candBoard && !addBoard) return false;
-        return candBoard !== addBoard;
-      };
 
       if (!csvImport && !duplicate) {
         // Company + role fuzzy match
