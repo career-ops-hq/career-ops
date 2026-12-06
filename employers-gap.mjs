@@ -33,7 +33,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolveUserPath } from './path-resolver.mjs';
 import { parseBoardUrl } from './seeds/employers-import.mjs';
 import { boardIdentity, inboxLineProblems, loadAggregatorDomains } from './seeds/employers-validate.mjs';
 
@@ -316,7 +316,11 @@ if (isMainModule(import.meta.url)) {
   const templatePath = join(HERE, 'templates/portals.example.yml');
   const templateBoards = boardsIn(existsSync(templatePath) ? readFileSync(templatePath, 'utf8') : null);
   const urls = collectInstanceUrls({ root, portalsPath: process.env.CAREER_OPS_PORTALS, includeApplied: flag('--include-applied') });
-  const extra = value('--extra');
+  // The files named on the command line resolve the way the modes write paths:
+  // a bare relative one from the data root, ./ and ../ from the working directory,
+  // an absolute one as given. Both `--extra f` and `--extra=f` reach this line.
+  const extraArg = value('--extra');
+  const extra = extraArg ? resolveUserPath(extraArg, root) : undefined;
   if (extra) for (const url of urlsIn(readFileSync(extra, 'utf8'))) urls.push({ source: 'extra', url });
   const gap = findGap(urls, { known, templateBoards });
   if (flag('--offline')) settle(gap, { slugs: loadRegistrySlugs(join(HERE, 'employers/boards')) });
@@ -344,6 +348,7 @@ if (isMainModule(import.meta.url)) {
       for (const r of [...gap.setAside.values()].sort((a, b) => a.careers_url.localeCompare(b.careers_url))) console.log(`  - ${r.careers_url}  (${r.why})`);
     }
   }
-  const out = value('--out');
+  const outArg = value('--out');
+  const out = outArg ? resolveUserPath(outArg, root) : undefined;
   if (out) { writeFileSync(out, list.join('\n') + (list.length ? '\n' : '')); console.error(`wrote ${list.length} board addresses to ${out}`); }
 }
