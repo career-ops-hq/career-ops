@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readCommuteIndex, readInboxAges, readTrackerShape, readTriageProfile, requestReportReader, withAppliedDates, withCloseDates, withPostingDates, type Application, type InboxJob } from "@/lib/career-ops";
+import { pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readCommuteIndex, readInboxAges, readTrackerShape, readTriageProfile, readLinkedReport, requestReportReader, withAppliedDates, withCloseDates, withPostingDates, type Application, type InboxJob } from "@/lib/career-ops";
 import { parseReport } from "@/lib/format";
 import { applyPostingUrl } from "@/lib/posting-url.mjs";
 import { hideableStatus, openDecisionStatus, rowHiddenReason } from "@/lib/pipeline-freshness.mjs";
@@ -21,7 +21,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
   const onInbox = pipelineTab(tab) === "INBOX";
   const summary = pipelineSummary();
   const reportUrlOf = reportUrlReader();
-  const applications = await withPostingDates(await withAppliedDates(await withCloseDates(summary.applications)), reportUrlOf);
+  const applications = await withPostingDates(await withAppliedDates(await withCloseDates(summary.applications)), linkedReportUrlOf);
   const { inbox } = summary;
   const pending = pendingInbox(inbox);
   const fitted = onInbox ? withInboxFit(pending) : null;
@@ -113,6 +113,20 @@ function reportUrlReader(): (app: Application) => string {
     }
     return url;
   };
+}
+
+/** The report URL for a row's own linked report only. Unlike reportUrlReader it
+ *  never falls back to the report whose number equals the row's, which can
+ *  belong to another role (#1733), so a row without a linked report stays
+ *  undated. */
+function linkedReportUrlOf(app: Application): string {
+  let content: string | null = null;
+  try {
+    content = readLinkedReport(app);
+  } catch {
+    // One unreadable report only leaves its row undated.
+  }
+  return content ? (parseReport(content).fields.find((field) => field.label === "URL")?.value ?? "") : "";
 }
 
 function withInboxFit(jobs: InboxJob[]): { jobs: InboxJob[]; error: string | null } {
