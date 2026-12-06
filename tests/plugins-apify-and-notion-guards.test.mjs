@@ -97,4 +97,25 @@ test('notion rejects unsafe IDs/paths, encodes cursors, blocks prototype keys, a
   assert.equal(Object.getPrototypeOf(dbs), null);
   assert.equal(dbs['__proto__'], 'ds-1');
   assert.ok(pageUrls.some((u) => u.includes('start_cursor=a%26b%3Dc')));
+
+  // Malformed queryDB / resolveDBs results (first or later page) must throw rather than silently truncate
+  let malformedPage = 0;
+  const malformedQueryClient = createNotionClient({
+    token: 'secret-notion-token',
+    parent: 'parent-1234',
+    fetch: async (url) => {
+      if (String(url).includes('/query')) {
+        malformedPage += 1;
+        return new Response(JSON.stringify(
+          malformedPage === 1
+            ? { results: [{ id: 'row-1' }], has_more: true, next_cursor: 'p2' }
+            : {},
+        ), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    },
+  });
+  await assert.rejects(malformedQueryClient.queryDB('ds-1'), /missing results array/);
+  await assert.rejects(malformedQueryClient.resolveDBs(), /missing results array/);
+  assert.deepEqual(await client.queryDB('ds-1'), []);
 });

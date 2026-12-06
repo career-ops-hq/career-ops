@@ -151,14 +151,17 @@ export function createNotionClient({ token, parent, fetch: fetchFn = globalThis.
     let cursor;
     do {
       const j = await api(`blocks/${pid}/children?page_size=100${cursor ? `&start_cursor=${encodeURIComponent(String(cursor))}` : ''}`, 'GET');
-      for (const b of (Array.isArray(j?.results) ? j.results : [])) {
+      if (!j || typeof j !== 'object' || !Array.isArray(j.results)) {
+        throw new Error('Notion blocks response missing results array');
+      }
+      for (const b of j.results) {
         if (b?.type !== 'child_database') continue;
         const bid = normalizeNotionId(b.id, 'database id');
         const db = await api(`databases/${bid}`, 'GET');
         const title = b?.child_database?.title;
         if (typeof title === 'string' && title) out[title] = db?.data_sources?.[0]?.id;
       }
-      cursor = j?.has_more ? j.next_cursor : null;
+      cursor = j.has_more ? j.next_cursor : null;
     } while (cursor);
     return out;
   }
@@ -168,8 +171,11 @@ export function createNotionClient({ token, parent, fetch: fetchFn = globalThis.
     let cursor, all = [];
     do {
       const j = await api(`data_sources/${dsid}/query`, 'POST', { page_size: 100, start_cursor: cursor });
-      if (Array.isArray(j?.results)) all.push(...j.results);
-      cursor = j?.has_more ? j.next_cursor : null;
+      if (!j || typeof j !== 'object' || !Array.isArray(j.results)) {
+        throw new Error('Notion query response missing results array');
+      }
+      all.push(...j.results);
+      cursor = j.has_more ? j.next_cursor : null;
     } while (cursor);
     return all;
   }
