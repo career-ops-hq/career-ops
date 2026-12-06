@@ -19,14 +19,21 @@ import { validateFlags } from './lib/cli-flags.mjs';
  * #1604 PR-2) — null until the first non-dry scan creates the file.
  */
 
-import { readFileSync, existsSync } from 'fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+} from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { normalizeStatus, analyzeFromContent, loadFollowupsEnabled, parseFollowups } from './followup-cadence.mjs';
-import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { getCareerOpsRoot, rawTrackerPath, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { parseStatusLogStages, recoverFunnelStages } from './funnel-stages.mjs';
 export { parseStatusLogStages } from './funnel-stages.mjs';
@@ -34,7 +41,63 @@ import { parseScanHistoryLine, OBSERVATIONAL_SCAN_HISTORY_STATUSES } from './lib
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
+const RAW_APPS_FILE = rawTrackerPath(DATA_ROOT);
 const APPS_FILE = resolveTrackerPath(DATA_ROOT);
+const MAX_STATS_FILE_BYTES = 32 * 1024 * 1024;
+
+function lstatOrNull(filePath) {
+  try {
+    return lstatSync(filePath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function readOptionalRegularFileUtf8Bounded(filePath, maxBytes, label = 'stats file') {
+  const lst = lstatOrNull(filePath);
+  if (!lst) return null;
+  if (lst.isSymbolicLink()) {
+    throw new Error(`Refusing symlink for ${label}: ${filePath}`);
+  }
+  if (!lst.isFile()) {
+    throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+  }
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = openSync(filePath, flags);
+  } catch (err) {
+    if (err?.code === 'ELOOP') {
+      throw new Error(`Refusing symlink for ${label}: ${filePath}`);
+    }
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+    }
+    if (st.size > maxBytes) {
+      throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+    }
+    const chunks = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const bytesRead = readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total).toString('utf-8');
+  } finally {
+    closeSync(fd);
+  }
+}
 const SCAN_HISTORY_FILE = join(DATA_ROOT, 'data', 'scan-history.tsv');
 const FOLLOWUPS_FILE = join(DATA_ROOT, 'data', 'follow-ups.md');
 const SCAN_RUNS_FILE = join(DATA_ROOT, 'data', 'scan-runs.tsv');
@@ -648,14 +711,26 @@ export function computeAllStats({
   statusLogFile = join(dirname(appsFile), 'status-log.tsv'),
   prune = false,
 } = {}) {
-  const read = (f) => (existsSync(f) ? readFileSync(f, 'utf-8') : null);
-  const apps = read(appsFile);
-  const scanHist = read(scanHistoryFile);
-  const fups = read(followupsFile);
-  const portals = read(portalsFile);
-  const runs = read(scanRunsFile);
-  const portalHealth = read(portalHealthFile);
-  const statusLog = read(statusLogFile);
+  const read = (f, label = 'stats file') => readOptionalRegularFileUtf8Bounded(f, MAX_STATS_FILE_BYTES, label);
+  if (appsFile === APPS_FILE) {
+    if (!process.env.CAREER_OPS_TRACKER?.trim()) {
+      const defaultDataStat = lstatOrNull(join(DATA_ROOT, 'data', 'applications.md'));
+      if (defaultDataStat && (defaultDataStat.isSymbolicLink() || !defaultDataStat.isFile())) {
+        throw new Error(`Refusing unsafe tracker target (symlink or non-regular file): ${join(DATA_ROOT, 'data', 'applications.md')}`);
+      }
+    }
+    const rawStat = lstatOrNull(RAW_APPS_FILE);
+    if (rawStat && (rawStat.isSymbolicLink() || !rawStat.isFile())) {
+      throw new Error(`Refusing unsafe tracker target (symlink or non-regular file): ${RAW_APPS_FILE}`);
+    }
+  }
+  const apps = read(appsFile, 'tracker file');
+  const scanHist = read(scanHistoryFile, 'scan-history.tsv');
+  const fups = read(followupsFile, 'follow-ups.md');
+  const portals = read(portalsFile, 'portals.yml');
+  const runs = read(scanRunsFile, 'scan-runs.tsv');
+  const portalHealth = read(portalHealthFile, 'portal-health.tsv');
+  const statusLog = read(statusLogFile, 'status-log.tsv');
   const trackerBase = apps ? computeTrackerStats(apps) : null;
   const scan = scanHist ? computeScanStats(scanHist) : null;
 
@@ -807,9 +882,25 @@ const USAGE = `Usage:
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
 
+  const unexpectedPositionals = args.filter((a) => typeof a === 'string' && !a.startsWith('-'));
+  if (unexpectedPositionals.length > 0) {
+    console.error(`Error: unexpected argument(s): ${unexpectedPositionals.join(', ')}\n${USAGE}`);
+    process.exit(1);
+  }
+  const unknownFlags = args.filter((a) => typeof a === 'string' && a.startsWith('-') && !KNOWN_FLAGS.includes(a));
+  if (unknownFlags.length > 0) {
+    console.error(`Error: unrecognized flag(s): ${unknownFlags.join(', ')}. Valid flags: ${KNOWN_FLAGS.join(', ')}\n${USAGE}`);
+    process.exit(1);
+  }
+
   validateFlags(args, KNOWN_FLAGS, USAGE);
 
-  const stats = computeAllStats({ prune: args.includes('--prune') });
-  if (args.includes('--summary')) printSummary(stats, { followupsEnabled: loadFollowupsEnabled() });
-  else console.log(JSON.stringify(stats, null, 2));
+  try {
+    const stats = computeAllStats({ prune: args.includes('--prune') });
+    if (args.includes('--summary')) printSummary(stats, { followupsEnabled: loadFollowupsEnabled() });
+    else console.log(JSON.stringify(stats, null, 2));
+  } catch (err) {
+    console.error(`stats: ${err.message}`);
+    process.exit(1);
+  }
 }
