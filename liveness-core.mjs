@@ -590,7 +590,7 @@ const EXPIRED_HISTORY_STATUS = /expired/i;
  * string. Detection only: it does not change what classifyLiveness returns.
  */
 export function isUnreadableVerdict(verdict) {
-  return verdict?.code === 'insufficient_content';
+  return verdict?.code === 'insufficient_content' || verdict?.code === 'workday_render_unconfirmed';
 }
 
 /**
