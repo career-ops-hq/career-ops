@@ -42,6 +42,10 @@ const cases = [
     'apply_control_visible', 'a reissued id with a hash route whose query names a sign-in'],
   [`https://ats.example.ai/careers/${UUID}`, 'https://ats.example.ai/careers/10069/#!/login',
     'sign_in_required', 'a reissued id that lands on a hashbang sign-in route'],
+  [`https://ats.example.ai/careers/Openings/${UUID}`, 'https://ats.example.ai/careers/openings/10069/role',
+    'redirected_off_posting', 'a path that differs only in case before the id'],
+  [`https://ats.example.ai/careers/${UUID.toUpperCase()}`, 'https://ats.example.ai/careers/10069/role',
+    'apply_control_visible', 'an upper-case UUID reissued as a number'],
 ];
 for (const [from, to, code, label] of cases) {
   const got = verdict(from, to);

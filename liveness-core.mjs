@@ -344,12 +344,15 @@ export function reissuedPostingId(requestedUrl, finalUrl, jobId = jobIdToken(req
   const hashRoute = /^#!?\//.test(to.hash) ? to.hash.replace(/^#!?/, '').split('?')[0] : '';
   if (firstMatch(SIGN_IN_URL_PATTERNS, to.pathname) || firstMatch(SIGN_IN_URL_PATTERNS, hashRoute)) return false;
   if (from.hostname.toLowerCase() !== to.hostname.toLowerCase()) return false;
-  const fromSegments = from.pathname.toLowerCase().split('/');
-  const toSegments = to.pathname.toLowerCase().split('/');
-  const at = fromSegments.indexOf(jobId);
+  // Paths are case-sensitive, so the part before the id is compared as
+  // written (/careers/Openings is not /careers/openings); only the id itself,
+  // whose hex digits a board may print in either case, is matched without it.
+  const fromSegments = from.pathname.split('/');
+  const toSegments = to.pathname.split('/');
+  const at = fromSegments.findIndex((segment) => segment.toLowerCase() === jobId);
   if (at < 1 || at >= toSegments.length) return false;
   if (fromSegments.slice(0, at).join('/') !== toSegments.slice(0, at).join('/')) return false;
-  const reissued = toSegments[at];
+  const reissued = toSegments[at].toLowerCase();
   return (UUID_ONLY.test(jobId) && NUMERIC_ID_ONLY.test(reissued))
     || (NUMERIC_ID_ONLY.test(jobId) && UUID_ONLY.test(reissued));
 }
