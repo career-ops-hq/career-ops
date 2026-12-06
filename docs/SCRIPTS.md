@@ -1087,12 +1087,14 @@ The comparison is by web release version, so on `--channel main` a `web/` that m
 To bring a stale `web/` up to date by hand, in the career-ops checkout (this replaces any change you made under `web/`; use `refs/heads/main` in place of the tag if you follow `main`):
 
 ```bash
-git fetch https://github.com/career-ops-hq/career-ops.git refs/tags/career-ops-vX.Y.Z
-git restore --source=FETCH_HEAD --staged --worktree -- web/
-git commit -m "chore: update web/ to career-ops-vX.Y.Z" -- web/
+git fetch https://github.com/career-ops-hq/career-ops.git refs/tags/career-ops-vX.Y.Z \
+  && git restore --source=FETCH_HEAD --staged --worktree -- web/ \
+  && git commit -m "chore: update web/ to career-ops-vX.Y.Z" -- web/
 ```
 
-Then, if the web app runs as a service, `node web/scripts/web-service.mjs restart`: it reinstalls and rebuilds before serving (see `web/README.md`). Otherwise run `npm ci` in `web/`, plus `npm run build` if you serve a production build.
+The `&&` stops at the first failure: after a failed fetch, `FETCH_HEAD` may still name an older fetch, and restoring from it would install the wrong `web/`.
+
+Then, if the web app runs as a service, `node web/scripts/web-service.mjs restart`: it reinstalls and rebuilds before serving (see `web/README.md`). Otherwise, stop the web app if you started it by hand (`npm start` in `web/`, or `npm run ui` from the repository root), run `npm ci && npm run build` in `web/`, and once both succeed start it again with `npm start`. If you only use `npm run dev`, `npm ci` is enough.
 
 **Exit codes:** `0` always.
 
