@@ -204,7 +204,8 @@ export function companyKey(row) {
   const stored = typeof row.normCompany === 'string' ? row.normCompany.trim() : '';
   if (stored) return stripCjkEdgeForms(stored) || stored;
   const raw = typeof row.company === 'string' ? row.company.trim() : '';
-  return normalizeCompanyName(raw) || raw.toLowerCase();
+  const normalized = normalizeCompanyName(raw);
+  return (normalized ? stripCjkEdgeForms(normalized) : '') || normalized || raw.toLowerCase();
 }
 
 // Companies the user has marked `aggregator: true` in portals.yml, as a Set of
@@ -245,7 +246,7 @@ export function loadAggregatorCompanies(portalsPath = PORTALS_PATH) {
         if (!entry || entry.aggregator !== true) continue;
         const raw = typeof entry.name === 'string' ? entry.name.trim() : '';
         if (!raw) continue;
-        const key = normalizeCompanyName(raw) || raw.toLowerCase();
+        const key = companyKey({ company: raw });
         if (key && !found.has(key)) found.set(key, raw);
       }
     }

@@ -226,15 +226,15 @@ function stripEdgeFormsAndCollect(name) {
     // NFKC before folding so full-width and half-width spellings of the same
     // name compare equal, matching the shared normalizeTextKey() contract.
     .normalize('NFKC')
-    .toLowerCase();
+    .toLowerCase()
+    .trim();
 
   const cjkForms = [];
   // Capture edge parenthesized CJK legal abbreviations (e.g. "ABC（株）" / "（株）ABC")
-  // before removing parentheticals so 株式会社 stays distinguishable from bare names.
+  // before removing parentheticals so 株式会社 stays distinguishable from bare names
+  // without misclassifying interior parentheticals inside a name.
   for (const [abbr, full] of CJK_PAREN_FORMS) {
-    const escaped = abbr.replace(/[()]/g, '\\$&');
-    const re = new RegExp(`^${escaped}|${escaped}$|\\s${escaped}(?=\\s|$)`);
-    if (re.test(pre)) cjkForms.push(full);
+    if (pre.startsWith(abbr) || pre.endsWith(abbr)) cjkForms.push(full);
   }
 
   let key = pre

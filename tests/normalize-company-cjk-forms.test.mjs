@@ -8,12 +8,14 @@
 // and detect-reposts split one company's reposts into per-variant clusters.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT } from './helpers.mjs';
 
 const { normalizeCompanyName, matchInvite, extractCjkLegalForms } = await import(pathToFileURL(join(ROOT, 'invite-match.mjs')).href);
-const { detectReposts, companyKey } = await import(pathToFileURL(join(ROOT, 'detect-reposts.mjs')).href);
+const { detectReposts, companyKey, loadAggregatorCompanies } = await import(pathToFileURL(join(ROOT, 'detect-reposts.mjs')).href);
 
 test('Japanese legal forms strip as prefix, suffix, or both', () => {
   assert.equal(normalizeCompanyName('株式会社ABC'), 'abc');
@@ -90,4 +92,27 @@ test('conflicting explicit Japanese legal forms stay separate in invite matching
   ]);
   assert.equal(mixedAgeClusters.length, 1, 'mixed-age pre/post-CJK-strip rows for compatible forms cluster together');
   assert.equal(companyKey({ company: '株式会社ABC', normCompany: '株式会社abc' }), 'abc');
+  assert.equal(companyKey({ company: 'ABC株式会社 Technologies' }), 'abc');
+  assert.equal(companyKey({ company: 'ABC株式会社 Technologies', normCompany: 'abc株式会社' }), 'abc');
+
+  assert.equal(extractCjkLegalForms('Foo (同) Bar株式会社'), '株式会社');
+  const interiorMatch = matchInvite({ company: 'Foo (同) Bar株式会社', date: null, reqId: null }, [
+    { num: 4, company: 'Foo (株) Bar株式会社', role: 'SWE', status: 'Applied', date: '2026-01-04', notes: '' },
+  ]);
+  assert.equal(interiorMatch.length, 1, 'interior parenthetical tokens inside a name must not block matching');
+
+  const dir = mkdtempSync(join(tmpdir(), 'co-cjk-agg-'));
+  try {
+    const portals = join(dir, 'portals.yml');
+    writeFileSync(portals, 'job_boards:\n  - name: "ABC株式会社 Technologies"\n    aggregator: true\n');
+    const aggregators = loadAggregatorCompanies(portals);
+    assert.equal(aggregators.has('abc'), true, 'aggregator keys must strip CJK forms after descriptor stripping');
+    const skipped = detectReposts([
+      { status: 'added', url: 'https://a.example/10', company: 'ABC株式会社 Technologies', normCompany: 'abc株式会社', title: 'SRE', date: new Date('2026-01-01T00:00:00Z'), dateStr: '2026-01-01' },
+      { status: 'added', url: 'https://a.example/11', company: 'ABC株式会社 Technologies', normCompany: 'abc株式会社', title: 'SRE', date: new Date('2026-01-20T00:00:00Z'), dateStr: '2026-01-20' },
+    ], { aggregators });
+    assert.equal(skipped.length, 0, 'configured CJK+descriptor aggregator rows must be skipped');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
