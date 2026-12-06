@@ -396,7 +396,10 @@ export function plan({ fetched, records, state, apps, states, own, trackerPath, 
         const p = proposalFor({ category: rec.category, quote: rec.quote, app, states, account: fetched.account, messageId: t.message_id, trackerPath });
         if (p) proposals.push(p);
       }
-      entry = kind === 'none' && prev ? { ...prev, messages: t.messages, labels: target, starred } : {
+      // A kept sender's thread that left the delete queue is no longer junk, so a
+      // star on it asks for help like any other.
+      const kept = kind === 'none' && prev?.category === 'junk' && keep.has(t.sender);
+      entry = kind === 'none' && prev ? { ...prev, ...(kept && { category: 'other' }), messages: t.messages, labels: target, starred } : {
         messages: t.messages,
         category: error ? 'review' : kind === 'none' ? 'other' : rec.category,
         labels: target,
@@ -609,7 +612,7 @@ export function writeProposal(dir, proposal) {
 /** A plan this old belongs to a run that was abandoned, not one still waiting for its commit. */
 const ABANDONED_PLAN_MS = 24 * 60 * 60 * 1000;
 
-/** Run ids of plans still waiting for their commit (not abandoned). */
+/** Run ids of plans still waiting for their commit (not abandoned: `commit` refuses those). */
 function pendingPlans(p) {
   if (!existsSync(p.dir)) return [];
   const now = Date.now();
@@ -740,6 +743,7 @@ function main(argv) {
       const run = flagValue(args, '--run');
       if (!/^[0-9a-f]{12}$/.test(run ?? '')) throw new Error('usage: node mailbox.mjs commit --run <id> [--failed <id,id>] (the id `plan` printed)');
       if (!existsSync(p.plan(run))) throw new Halt(`no plan ${run} to commit: it was committed already, or cleaned; run \`plan\` again`);
+      const abandoned = Date.now() - statSync(p.plan(run)).mtimeMs > ABANDONED_PLAN_MS;
       const saved = readJson(p.plan(run), `data/mailbox/plan-${run}.json`);
       // Only a thread that had a label change can have failed one.
       const changed = new Set(saved.ops.map(op => op.thread));
@@ -756,6 +760,11 @@ function main(argv) {
       if (saved.based_on !== sha256(stateText)) {
         rmSync(p.plan(run), { force: true });
         throw new Halt('the mailbox state changed after this plan was made (another run committed); its label changes are logged for `undo`, and the next run reads them as your own edits');
+      }
+      // `keep` stops waiting for a plan this old, so the keep list it was made with may be gone.
+      if (abandoned) {
+        rmSync(p.plan(run), { force: true });
+        throw new Halt('this plan is more than a day old, so its run counts as abandoned; its label changes are logged for `undo`, and the next run reads them as your own edits');
       }
       const since = state.last_run ? addDays(state.last_run, -1) : addDays(saved.today, -FIRST_RUN_DAYS);
       for (const [id, entry] of Object.entries(saved.threads)) {

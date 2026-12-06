@@ -420,7 +420,7 @@ test('CLI: clean --run deletes only that run\'s plan; a bare clean keeps fresh p
   utimesSync(join(box, `plan-${other}.json`), old, old);
   assert.equal(cli('clean', '--run', '../state').status, 1, 'a run id is 12 hex digits, never a path');
   assert.equal(cli('clean', '--run', mine).status, 0);
-  assert.deepEqual(readdirSync(box).sort(), [`plan-${other}.json`], 'the other run can still commit, however old its plan');
+  assert.deepEqual(readdirSync(box).sort(), [`plan-${other}.json`], 'clean --run never deletes another run\'s plan');
   utimesSync(join(box, `plan-${other}.json`), new Date(), new Date());
   assert.equal(cli('clean').status, 0);
   assert.deepEqual(readdirSync(box), [`plan-${other}.json`], 'a fresh plan is never swept');
@@ -525,6 +525,9 @@ test('new mail from a kept sender takes its thread out of the delete queue; othe
   assert.deepEqual(r.ops, [{ thread: 'cam', add: [], remove: [LABELS.junk] }]);
   assert.deepEqual(r.threads.cam.labels, []);
   assert.deepEqual(r.threads.ad.labels, [LABELS.junk], 'a sender nobody kept stays in the queue');
+  assert.equal(r.threads.cam.category, 'other', 'no longer junk, so a star on it asks for help');
+  const starred = run({ threads: [thread('cam', { sender: 'alerts@cam.example', messages: 2, labels: ['STARRED'] })], state: { ...state, threads: { cam: r.threads.cam } }, keep: kept });
+  assert.equal(starred.help.length, 1);
 });
 
 test('the keep list takes only addresses, lowercased, and forgets on request', () => {
@@ -549,6 +552,17 @@ test('CLI: keep adds a sender, plan honours it, a broken keep.json halts', t => 
   assert.equal(cli('keep').status, 0, 'listing is always fine');
   assert.equal(cli('clean', '--run', planned.stderr.match(/^run: (\w+)$/m)[1]).status, 0);
   assert.equal(cli('keep', '--forget', 'alerts@cam.example').stdout, 'No kept senders.\n');
+  // A plan older than a day no longer blocks `keep`, so `commit` refuses it.
+  const aged = plan(fetched, records);
+  const agedId = aged.stderr.match(/^run: (\w+)$/m)[1];
+  const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+  utimesSync(join(dir, 'data', 'mailbox', `plan-${agedId}.json`), old, old);
+  assert.equal(cli('keep', 'alerts@cam.example').status, 0);
+  const late = cli('commit', '--run', agedId);
+  assert.equal(late.status, 2);
+  assert.match(late.stdout, /more than a day old/);
+  assert.equal(existsSync(join(dir, 'data', 'mailbox', 'state.json')), false, 'nothing of the abandoned plan is recorded');
+  assert.equal(cli('keep', '--forget', 'alerts@cam.example').status, 0);
   writeFileSync(join(dir, 'data', 'mailbox', 'keep.json'), '{"version":1,"senders":["Not An Address"]}');
   assert.equal(plan(fetched, records).status, 2);
 });

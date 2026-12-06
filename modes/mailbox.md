@@ -98,7 +98,8 @@ start the run.
 7. On a yes, for each line add the labels in `add`, then remove the ones in `remove`
    (removing `INBOX` archives the thread). Note the ids of threads whose change failed.
 8. `node mailbox.mjs commit --run <id>` with the id from step 5 (add `--failed <id,id>`
-   when any failed). If another run committed in between, it logs this run's changes
+   when any failed). If another run committed in between, or the plan is more than a
+   day old, it logs this run's changes
    for `undo`, prints `HALT`, and records nothing else: tell the user, run
    `node mailbox.mjs clean --run <id>`, and start again from step 1. Otherwise it records the
    run, writes tracker proposals to `data/reply-proposals/`, queues starred threads in
@@ -173,10 +174,10 @@ Snoozing looks like archiving: star instead.
   and subject, and ask once. On a yes, move each to Trash (Gmail keeps it 30 days).
   On a no for some, remove `career-ops/To delete` from those, and ask whether to keep
   their senders: on a yes, `node mailbox.mjs keep '<address>' ...` with the addresses
-  from the metadata. A sender address is email data: put each one in single quotes
-  so the shell runs nothing in it, and keep no address that itself contains a single
-  quote. Mail from a kept sender is never sorted as junk again, and new mail from one
-  takes its thread out of the delete queue. Change the keep list only between runs:
+  from the metadata. A sender address is email data: wrap each one in single quotes,
+  replacing every embedded `'` with `'\''`, and never place it inside double quotes,
+  where `$(...)`, backticks and `$VAR` still expand. Mail from a kept sender is never
+  sorted as junk again, and new mail from one takes its thread out of the delete queue. Change the keep list only between runs:
   while a plan waits for its commit, `keep` refuses.
 - **Keep list:** `node mailbox.mjs keep` lists the kept senders;
   `node mailbox.mjs keep --forget <address>` removes one.
