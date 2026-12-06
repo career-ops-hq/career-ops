@@ -175,6 +175,24 @@ export function structuralGaps(text) {
   return gaps;
 }
 
+// The pre-Block-A sections of modes/oferta.md, by their English names. The
+// router reads the English file first, but a market file that restates a gate
+// in its own words and drops the unattended rule (ask the candidate on a
+// blacklist hit) contradicts it. Translated headings keep the English name in
+// parentheses, so the check survives a translation without judging its prose.
+export const REQUIRED_GATES = [
+  'Unattended runs', 'Liveness gate', 'Blacklist gate', 'Dealbreaker gate', 'Agency confirmation gate',
+];
+
+/** Pre-Block-A gates the mode never names outside comments and fenced blocks.
+ * @param {string} text Mode documentation.
+ * @returns {string[]} Missing gate names; empty when the mode names all of them.
+ */
+export function gateGaps(text) {
+  const prose = fenceParts(withoutComments(text)).visible.join('\n');
+  return REQUIRED_GATES.filter(name => !prose.includes(name));
+}
+
 /** Missing parts of the ATS keyword-coverage contract (modes/oferta.md step 1b).
  * The heading stays English in every locale, and the step is the JSON-file
  * command that starts keyword-match.mjs with the report path as its own
