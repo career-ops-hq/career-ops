@@ -97,8 +97,10 @@ const LEAD_IN_RE = new RegExp(
   'i',
 );
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})(?![\d-])/;
-const MON_D_Y_RE = new RegExp(`^(${MONTH_RE})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\s*,?\\s*(\\d{4})(?!\\d)`, 'i');
-const MON_D_RE = new RegExp(`^(${MONTH_RE})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?![\\d/])(?!\\s*,?\\s*\\d{3,})`, 'i');
+const MON_D_Y_RE = new RegExp(`^(${MONTH_RE})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\s*,?\\s*(\\d{4})(?![\\w/])`, 'i');
+const MON_D_RE = new RegExp(`^(${MONTH_RE})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?![\\w/])(?!\\s+\\d{3,})`, 'i');
+const COMMA_NUMBER_RE = /^\s*,\s*\d/;
+const COMMA_TIME_RE = /^\s*,\s*(?:(?:0?[1-9]|1[0-2])(?::[0-5]\d)?\s*[ap]m|(?:[01]?\d|2[0-3]):[0-5]\d)\b/i;
 const NUMERIC_RE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?!\d)/;
 const DATEISH_RE = new RegExp(`^(?:\\d|${MONTH_RE}\\b)`, 'i');
 
@@ -143,6 +145,11 @@ function readDate(tail, today) {
 
   m = MON_D_RE.exec(tail);
   if (m) {
+    // A numeric suffix after the comma can be a time or an unsupported year.
+    const suffix = tail.slice(m[0].length);
+    if (COMMA_NUMBER_RE.test(suffix) && !COMMA_TIME_RE.test(suffix)) {
+      return { unparsed: 'unrecognized date format' };
+    }
     const month = MONTHS[m[1].toLowerCase()];
     const day = Number(m[2]);
     const year = today.getUTCFullYear();
