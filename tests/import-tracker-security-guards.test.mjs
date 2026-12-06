@@ -152,6 +152,20 @@ test('import-tracker refuses broken symlink tracker before creating file', (t) =
   }
 });
 
+test('import-tracker refuses broken symlink tracker even when legacy applications.md exists', (t) => {
+  const fx = makeRoot({ tracker: null });
+  const missingTarget = join(fx.root, 'dangling-target.md');
+  writeFileSync(join(fx.root, 'applications.md'), '# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|---|---|---|---|---|---|---|---|\n');
+  try {
+    if (!trySymlink(missingTarget, fx.trackerPath)) { t.skip('symlink creation requires elevated privilege on Windows'); return; }
+    const r = runCli([fx.csvPath], fx.root);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /Refusing symlink tracker/i);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
 test('import-tracker refuses directory at tracker path cleanly', () => {
   const fx = makeRoot({ tracker: null });
   mkdirSync(fx.trackerPath, { recursive: true });

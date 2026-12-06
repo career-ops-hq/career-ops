@@ -420,13 +420,18 @@ if (isMainModule(import.meta.url)) {
   if (!fileStat.isFile()) fail(`not a regular file: ${file}`);
 
   const confirm = hasFlag(args, '--confirm');
-  const lexicalReadPath = rawTrackerPath(dataRoot);
-  let trackerPath = lexicalReadPath;
+  const envTracker = process.env.CAREER_OPS_TRACKER?.trim();
+  let trackerPath = rawTrackerPath(dataRoot);
   let tracker;
   try {
-    tracker = readTracker(lexicalReadPath);
+    if (!envTracker) {
+      const preferredPath = join(dataRoot, 'data', 'applications.md');
+      const preferredStat = inspectTrackerPath(preferredPath);
+      if (preferredStat?.isSymbolicLink()) throw new Error(`Refusing symlink tracker: ${preferredPath}`);
+      if (preferredStat && !preferredStat.isFile()) throw new Error(`Tracker path is not a regular file: ${preferredPath}`);
+    }
+    tracker = readTracker(trackerPath);
     if (!tracker.exists) {
-      const envTracker = process.env.CAREER_OPS_TRACKER?.trim();
       const lexicalWritePath = envTracker ? resolve(CODE_ROOT, envTracker) : resolveTrackerPathForWrite(dataRoot);
       const writeStat = inspectTrackerPath(lexicalWritePath);
       if (writeStat?.isSymbolicLink()) throw new Error(`Refusing symlink tracker: ${lexicalWritePath}`);
