@@ -81,6 +81,18 @@ test("an edited module that stats.mjs imports runs the script again", async () =
   assert.equal(runs() - before, 1);
 });
 
+test("an edited shipped file that those modules read runs the script again", async () => {
+  mkdirSync(join(codeRoot, "templates"));
+  for (const file of [join(codeRoot, "templates", "states.yml"), join(codeRoot, "tracker-aliases.json")]) {
+    writeFileSync(file, "{}\n");
+    await get();
+    const before = runs();
+    appendFileSync(file, "\n");
+    await get();
+    assert.equal(runs() - before, 1, file);
+  }
+});
+
 test("a file that appears later runs the script again", async () => {
   await get();
   const before = runs();

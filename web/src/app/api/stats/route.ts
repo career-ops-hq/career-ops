@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 type StatsBody = { available: boolean; stats: unknown };
 
 // stats.mjs reads the whole scan history (100+ MB on a long search) on every
-// run, so one run takes seconds. Its answer depends only on the data files
+// run, so one run takes seconds. Its answer depends only on the files listed
 // below, stats.mjs and the local modules it loads, and today's date (the cold
 // follow-up count and generatedAt), so a run is reused until one of those
 // changes. Only an available answer is kept: a failed run is tried again on
@@ -32,6 +32,7 @@ function localDay(): string {
 function statsToken(script: string, root: string): string {
   const tracker = resolveTrackerPath(root);
   const data = path.join(root, "data");
+  const code = path.dirname(script);
   return [
     localDay(),
     localModulesToken(script, filesToken),
@@ -44,6 +45,11 @@ function statsToken(script: string, root: string): string {
       path.join(data, "portal-health.tsv"),
       path.join(root, "portals.yml"),
       getProfilePath(root),
+      // Shipped files the modules read, which the import walk cannot see. The
+      // modules that read them sit beside stats.mjs and resolve these paths
+      // from their own directory, so the script's directory is the same root.
+      path.join(code, "templates", "states.yml"),
+      path.join(code, "tracker-aliases.json"),
     ]),
   ].join("\n");
 }
