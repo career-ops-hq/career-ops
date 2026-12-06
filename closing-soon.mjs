@@ -509,6 +509,16 @@ function printSummary(report) {
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
+  // `--tracker ""` (a shell variable that expanded to nothing) passes
+  // requireOperand, which refuses only `--tracker=` and a swallowed flag. Read
+  // as absent, it checked the data root's tracker instead of the one asked for,
+  // and the same went for --jds and --interviews. Checked before validateFlags,
+  // which exits 0 on --help, so `--tracker "" --help` fails like `--tracker= --help`.
+  const emptyPath = ['--tracker', '--jds', '--interviews'].find((flag) => flagValue(args, flag)?.trim() === '');
+  if (emptyPath) {
+    console.error(`Error: ${emptyPath} requires a value`);
+    process.exit(1);
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
 
