@@ -391,7 +391,9 @@ function cutAtRelatedRail(text) {
   return relatedAt === -1 ? text : text.slice(0, relatedAt);
 }
 
-const HISTORICAL_DEADLINE_PREFIX = /\b(?:last|previous|prior|past|earlier|former)\s+(?:year|cycle|round|intake|season|term|session|semester)(?:'s|s')?[^\n]{0,20}$/i;
+// The historical phrase must sit directly on the label (at most two modifier
+// words between them): earlier "last year" prose elsewhere on the line does not count.
+const HISTORICAL_DEADLINE_PREFIX = /\b(?:last|previous|prior|past|earlier|former)\s+(?:year|cycle|round|intake|season|term|session|semester)(?:'s|s')?(?:\s+[a-z-]+){0,2}\s*[:,-]?\s*$/i;
 
 function genericDeadlinePassed(bodyText, now, bodyLines = bodyText) {
   const scan = cutAtRelatedRail(bodyLines);
