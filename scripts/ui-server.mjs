@@ -23,7 +23,17 @@ function parsePort(val) {
   return p;
 }
 
-const HOST_PATTERN = /^(localhost|\d{1,3}(\.\d{1,3}){3}|[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*|\[[0-9a-fA-F:]+\])$/;
+const HOST_PATTERN = /^(localhost|[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*)$/;
+
+function isValidHost(val) {
+  if (typeof val !== "string" || val.length === 0 || val.length > 255) return false;
+  if (/^\d+(\.\d+)*$/.test(val)) return net.isIPv4(val);
+  if (val.startsWith("[") && val.endsWith("]")) {
+    return net.isIPv6(val.slice(1, -1));
+  }
+  if (val.includes(":")) return net.isIPv6(val);
+  return HOST_PATTERN.test(val);
+}
 
 function checkPortAvailable(testPort, testHost) {
   return new Promise((resolve) => {
@@ -43,6 +53,7 @@ const args = process.argv.slice(2);
 let port = 3000;
 let host = "127.0.0.1";
 let autoOpen = true;
+let helpRequested = false;
 
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
@@ -70,14 +81,14 @@ for (let i = 0; i < args.length; i++) {
       process.exit(1);
     }
     const val = args[++i];
-    if (!HOST_PATTERN.test(val)) {
+    if (!isValidHost(val)) {
       console.error(`\x1b[31mError:\x1b[0m Invalid --host value: "${val}". Must be a valid hostname or IP address.`);
       process.exit(1);
     }
     host = val;
   } else if (arg.startsWith("--host=")) {
     const val = arg.slice(7);
-    if (!HOST_PATTERN.test(val)) {
+    if (!isValidHost(val)) {
       console.error(`\x1b[31mError:\x1b[0m Invalid --host value: "${val}". Must be a valid hostname or IP address.`);
       process.exit(1);
     }
@@ -85,16 +96,20 @@ for (let i = 0; i < args.length; i++) {
   } else if (arg === "--no-open" || arg === "--noopen") {
     autoOpen = false;
   } else if (arg === "--help" || arg === "-h") {
-    console.log("Usage: npm run ui [options]");
-    console.log("Options:");
-    console.log("  --port=<num>    Port to listen on (default: 3000)");
-    console.log("  --host=<addr>   Host interface to bind to (default: 127.0.0.1)");
-    console.log("  --no-open       Do not open the browser automatically");
-    process.exit(0);
+    helpRequested = true;
   } else {
     console.error(`\x1b[31mError:\x1b[0m Unknown argument: "${arg}". Run with --help for usage.`);
     process.exit(1);
   }
+}
+
+if (helpRequested) {
+  console.log("Usage: npm run ui [options]");
+  console.log("Options:");
+  console.log("  --port=<num>    Port to listen on (default: 3000)");
+  console.log("  --host=<addr>   Host interface to bind to (default: 127.0.0.1)");
+  console.log("  --no-open       Do not open the browser automatically");
+  process.exit(0);
 }
 
 // The web app runs the checkout's own scripts, which need the root packages.
@@ -177,17 +192,25 @@ console.log("Press \x1b[1mCtrl+C\x1b[0m to stop.\n");
 // Function to open browser
 function openBrowser(targetUrl) {
   if (!autoOpen) return;
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(targetUrl);
+  } catch {
+    return;
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") return;
+  const safeHref = parsedUrl.href;
   const platform = process.platform;
   let cmd, cmdArgs;
   if (platform === "win32") {
     cmd = "cmd.exe";
-    cmdArgs = ["/c", "start", targetUrl];
+    cmdArgs = ["/c", "start", "", safeHref];
   } else if (platform === "darwin") {
     cmd = "open";
-    cmdArgs = [targetUrl];
+    cmdArgs = [safeHref];
   } else {
     cmd = "xdg-open";
-    cmdArgs = [targetUrl];
+    cmdArgs = [safeHref];
   }
   try {
     spawn(cmd, cmdArgs, { detached: true, stdio: "ignore" }).unref();
@@ -198,20 +221,43 @@ function openBrowser(targetUrl) {
 
 // Check if next is ready before opening
 let opened = false;
-let polling = true;
+let polling = autoOpen;
+let pollTimer = null;
+function schedulePoll(delayMs) {
+  if (!polling || opened) return;
+  pollTimer = setTimeout(pollReady, delayMs);
+}
+function clearPollTimer() {
+  polling = false;
+  if (pollTimer !== null) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+}
 function pollReady() {
+  pollTimer = null;
   if (opened || !polling) return;
+  let retryScheduled = false;
+  const scheduleRetry = () => {
+    if (retryScheduled || opened || !polling) return;
+    retryScheduled = true;
+    schedulePoll(500);
+  };
   const req = http.get(url, (res) => {
     res.resume();
     if (res.statusCode && res.statusCode < 500 && !opened && polling) {
       opened = true;
+      clearPollTimer();
       openBrowser(url);
-    } else if (polling && !opened) {
-      setTimeout(pollReady, 500);
+    } else {
+      scheduleRetry();
     }
   });
+  req.setTimeout(2000, () => {
+    req.destroy();
+  });
   req.on("error", () => {
-    if (polling && !opened) setTimeout(pollReady, 500);
+    scheduleRetry();
   });
 }
 
@@ -238,14 +284,14 @@ const child = spawn(process.execPath, serverArgs, {
   shell: false,
 });
 
-setTimeout(pollReady, 1000);
+if (autoOpen) schedulePoll(1000);
 
 // Graceful exit
 let shuttingDown = false;
 function cleanup() {
   if (shuttingDown) return;
   shuttingDown = true;
-  polling = false;
+  clearPollTimer();
   console.log("\nShutting down Career-ops UI...");
   if (child && !child.killed && child.exitCode === null) {
     if (isWindows) {
@@ -267,7 +313,7 @@ function cleanup() {
 process.on("SIGINT", cleanup);
 process.on("SIGTERM", cleanup);
 child.on("exit", (code, signal) => {
-  polling = false;
+  clearPollTimer();
   if (!opened && code !== 0) {
     console.error(`\x1b[31mError:\x1b[0m Web server exited ${code === null ? `on ${signal}` : `with code ${code}`} before it was ready. The output above says why.`);
   }
