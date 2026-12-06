@@ -857,14 +857,14 @@ const CUR = `[$€£¥₹]|(?:${ISO_CODES.join('|')})`;
 // Cap grouped runs: without this bound the trailing-currency scan retries
 // every suffix of a long grouped number with no currency, taking quadratic time.
 // Five groups already exceed any plausible salary in supported currencies.
-const NUM = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?:[.,]\d+)?\s*[kK]?`;
+const NUM = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?:[.,]\d+)?\s*(?:[kK]|[万萬])?`;
 
 // Range connectors between the two bounds: "-"/"to" in English, "et"/"à" in
 // French ("entre 75 000 EUR et 90 000 EUR", "de 50 000 EUR à 70 000 EUR"),
 // "bis" in German ("80.000 bis 100.000 EUR"). Each alternative is bounded by
 // the mandatory `\s*` on both sides, and if no number follows, the optional
 // group backtracks away cleanly ("50,000 et al." never partially matches).
-const RANGE_CONNECTOR = '(?:[-–—~〜]|to|et|à|bis)';
+const RANGE_CONNECTOR = '(?:[-–—~〜～]|to|et|à|bis|至|到)';
 
 // Leading currency: "$120,000 - $150,000", "EUR 80k-100k", "£95,000".
 const COMP_LEAD_RE = new RegExp(
@@ -1281,7 +1281,14 @@ function parseCapturedRange(lo, hi) {
   const loText = clean(lo);
   if (!loText) return null;
   const hiText = clean(hi);
-  return parseAmount(hiText ? `${loText}-${hiText}` : loText);
+  // 万/萬 (×10,000) is not in `parseAmount`'s unit vocabulary (k, m, LPA…),
+  // so the CJK magnitude is stripped before parsing and reapplied after. As
+  // with the shared "k" in "80-90k", a 万/萬 on either bound scales both:
+  // "120-150萬" is 1,200,000–1,500,000, never 120–150.
+  const wan = /[万萬]/.test(loText) || /[万萬]/.test(hiText);
+  const parsed = parseAmount((hiText ? `${loText}-${hiText}` : loText).replace(/[万萬]/g, ''));
+  if (!parsed) return null;
+  return wan ? { min: parsed.min * 10000, max: parsed.max * 10000, mid: parsed.mid * 10000 } : parsed;
 }
 
 /**
@@ -1438,12 +1445,15 @@ export function profileFloor(profile) {
   // the currency and are not part of the figure `parseAmount` reads.
   const glued = /(?<![A-Za-z])(A|AU|C|CA|NZ|S|SG|HK|MX|R|NT|US)\$/i.exec(rawText);
   const amountText = glued ? rawText.replace(glued[0], '$') : rawText;
-  const parsed = parseAmount(amountText);
+  // 万/萬 (×10,000) is not in `parseAmount`'s unit vocabulary either; same
+  // strip-and-reapply as parseCapturedRange above.
+  const wanScale = /[万萬]/.test(amountText) ? 10000 : 1;
+  const parsed = parseAmount(amountText.replace(/[万萬]/g, ''));
   const symbol = amountText.match(/[$€£¥₹]/)?.[0];
   const gluedCurrency = glued ? DOLLAR_PREFIX_CURRENCY[glued[1].toUpperCase()] : null;
   // A named currency ("C$100k", "EUR 90k", "90k €") outranks the bare-symbol guess.
   const named = compensationCurrency(rawText);
-  return { value: parsed ? parsed.min : null, currency: declared ?? gluedCurrency ?? (named || toCurrencyCode(symbol)), raw: rawText };
+  return { value: parsed ? parsed.min * wanScale : null, currency: declared ?? gluedCurrency ?? (named || toCurrencyCode(symbol)), raw: rawText };
 }
 
 /**
