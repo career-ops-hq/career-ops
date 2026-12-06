@@ -7,7 +7,7 @@ Processa URLs de vagas acumuladas em `data/pipeline.md`. O candidato adiciona UR
 1. **Ler** `data/pipeline.md` (busque com `grep -n -m 20 '^- \[ \] ' data/pipeline.md` e repita a busca após cada lote até mostrar apenas itens que você deixou em Pendentes nesta rodada, não leia o arquivo inteiro) → buscar itens `- [ ]` na seção "Pendentes"
 2. **Para cada URL pendente**:
    a. Reservar o próximo `REPORT_NUM` sequencial de forma atômica executando `node reserve-report-num.mjs` (e liberar o sentinel executando `node reserve-report-num.mjs --release <num>` após a gravação do relatório)
-   b. **Extrair JD** usando Playwright (browser_navigate + browser_snapshot) → WebFetch → WebSearch
+   b. **Extrair JD**: para URLs do LinkedIn, aplicar primeiro AGENTS.md → **LinkedIn JD loading guard (#4121)**; o orçamento de uma tentativa prevalece sobre a cadeia de fallback geral e se mantém na passagem para `auto-pipeline`. Caso contrário, usando Playwright (browser_navigate + browser_snapshot) → WebFetch → WebSearch
    c. Se a URL não for acessível → marcar como `- [!]` com nota e continuar
    d. **Executar auto-pipeline completa**: Avaliação A-F → Report .md → PDF (se score >= 3.0) → Tracker
    e. **Mover de "Pendentes" para "Processadas"**: `- [x] #NNN | URL | Empresa | Vaga | Score/5 | PDF ✅/❌`
@@ -42,12 +42,12 @@ Processa URLs de vagas acumuladas em `data/pipeline.md`. O candidato adiciona UR
 3. **WebSearch (último recurso):** Buscar em portais secundários que indexam o JD.
 
 **Casos especiais:**
-- **LinkedIn**: Pode exigir login → marcar com `[!]` e pedir ao candidato para colar o texto
+- **LinkedIn**: Seguir AGENTS.md → **LinkedIn JD loading guard (#4121)**: uma única tentativa de navegador, compartilhada entre modos. Se a vaga continuar como skeleton de carregamento ou ilegível, não navegar de novo; manter a URL original com `[!]` e pedir ao candidato para colar o texto ou indicar uma fonte permitida do empregador/ATS. Falha de carregamento não prova que a vaga foi encerrada
 - **PDF**: Se a URL aponta para um PDF, ler diretamente com o Read tool
 - **`local:` prefix**: Ler arquivo local. Exemplo: `local:jds/linkedin-pm-ai.md` → ler `jds/linkedin-pm-ai.md`
 - **Gupy / Greenhouse / Lever**: Plataformas comuns no Brasil. Playwright funciona bem com todas
 - **Vagas.com.br / InfoJobs / Catho**: Portais brasileiros, geralmente acessíveis via WebFetch
-- **LinkedIn BR**: Mesmas restrições do LinkedIn global — pode exigir login
+- **LinkedIn BR**: Mesma regra do LinkedIn acima
 
 ## Numeração automática
 
