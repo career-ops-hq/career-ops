@@ -13,20 +13,22 @@
 // What it counts is call sites, not checks at run time. A check that loops over
 // a table runs once per row but is one site here, so adding a row to an existing
 // table is not caught. Adding a section, or a new assertion to an existing one, is.
-// The match is textual, so a comment that reads like a call ("→ pass (no
-// signal)") counts too. Those rarely change, so they only raise the baseline.
+// It reads code only: a name in a string or a comment ("→ pass (no signal)")
+// is not a call, and a call is one whatever whitespace or comments sit between
+// the name and its parenthesis.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { codeMask } from './helpers.mjs';
 
-const INLINE_CHECK_CEILING = 2701;
+const INLINE_CHECK_CEILING = 2694;
 
 const ROOT = join(import.meta.dirname, '..');
 const BEGIN = /^\/\/ ── INLINE SECTIONS: BEGIN ─+$/gm;
 const END = /^\/\/ ── INLINE SECTIONS: END ─+$/gm;
-const CHECK_SITE = /\b(?:pass|fail|failIn)[ \t]*\(/g;
+const CHECK_NAME = /\b(?:pass|fail|failIn)\b/g;
 
 /**
  * The pass()/fail()/failIn() call sites between test-all.mjs's markers.
@@ -40,7 +42,17 @@ function countInlineCheckSites(runner) {
   if (begins.length !== 1 || ends.length !== 1 || begins[0].index > ends[0].index) {
     throw new Error(`test-all.mjs must carry one INLINE SECTIONS: BEGIN marker and one END marker after it (found ${begins.length} and ${ends.length})`);
   }
-  return runner.slice(begins[0].index, ends[0].index).match(CHECK_SITE)?.length ?? 0;
+  const region = runner.slice(begins[0].index, ends[0].index);
+  const isCode = codeMask(region);
+  let sites = 0;
+  for (const name of region.matchAll(CHECK_NAME)) {
+    if (!isCode[name.index]) continue;
+    // Step over whitespace and comments to the next code character.
+    let next = name.index + name[0].length;
+    while (next < region.length && (!isCode[next] || /\s/.test(region[next]))) next++;
+    if (region[next] === '(') sites++;
+  }
+  return sites;
 }
 
 test('test-all.mjs gains no inline checks (F218)', () => {
@@ -67,11 +79,15 @@ test('the count sees a new check site and ignores code outside the markers', () 
     "if (ok) pass('a'); else fail('b');",
     "failIn('section', 'c');",
     "pass ('spaced');",
-    'bypass(x); warn(y);',
+    "fail\n  ('split across lines');",
+    "failIn /* why */ ('commented', 'd');",
+    "// pass (a comment, not a call)",
+    "const label = 'fail(in a string)';",
+    'bypass(x); warn(y); passed(z);',
     end,
     "fail('after the markers');",
   ].join('\n');
-  assert.equal(countInlineCheckSites(runner), 4);
-  assert.equal(countInlineCheckSites(runner.replace(end, `pass('new');\n${end}`)), 5);
+  assert.equal(countInlineCheckSites(runner), 6);
+  assert.equal(countInlineCheckSites(runner.replace(end, `pass('new');\n${end}`)), 7);
   assert.throws(() => countInlineCheckSites(runner.replace(end, '')), /one INLINE SECTIONS: BEGIN marker and one END marker/);
 });
