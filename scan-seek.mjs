@@ -104,7 +104,14 @@ export function loadSearches(portals) {
     .map((s) => (typeof s === 'string' ? { keyword: s } : s))
     .filter((s) => s && typeof s.keyword === 'string' && s.keyword.trim())
     .map((s) => {
-      const entry = { keyword: s.keyword.trim(), location: (s.location || '').trim() };
+      // A non-string location (a YAML number or list) is kept as written:
+      // formatSeekLocation stringifies it and rejects an unknown one, with the
+      // entry named by the pre-flight check — where `(s.location || '').trim()`
+      // crashed the whole run with "trim is not a function".
+      const entry = {
+        keyword: s.keyword.trim(),
+        location: typeof s.location === 'string' ? s.location.trim() : (s.location ?? ''),
+      };
       const maxPages = s.max_pages ?? s.pages;
       if (maxPages !== undefined && maxPages !== null && maxPages !== '') {
         entry.max_pages = coercePositiveInt(maxPages);
