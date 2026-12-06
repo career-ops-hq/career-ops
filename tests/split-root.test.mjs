@@ -258,7 +258,7 @@ const WORKER_STUB = [
  * and merge behind shims, and decoy user files that must never be read. The
  * decoys make a wrong root visible instead of merely absent.
  */
-function makeCheckout(base, { realTools }) {
+function makeCheckout(base, { realTools, writeBatchInput = true }) {
   const dir = join(base, 'checkout');
   const binDir = join(base, 'bin');
   const captureDir = join(base, 'captures');
@@ -267,7 +267,9 @@ function makeCheckout(base, { realTools }) {
   writeFileSync(join(dir, 'batch', 'batch-runner.sh'), RUNNER_SRC);
   chmodSync(join(dir, 'batch', 'batch-runner.sh'), 0o755);
   writeFileSync(join(dir, 'batch', 'batch-prompt.md'), 'Fixture worker prompt.\n\nReport: reports/{{REPORT_NUM}}-{company-slug}-{{DATE}}.md\nTracker: batch/tracker-additions/{{ID}}.tsv\n');
-  writeFileSync(join(dir, 'batch', 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttps://example.com/one\tfixture\t-\n');
+  if (writeBatchInput) {
+    writeFileSync(join(dir, 'batch', 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttps://example.com/one\tfixture\t-\n');
+  }
   copyFileSync(join(ROOT, 'path-resolver.mjs'), join(dir, 'path-resolver.mjs'));
 
   if (realTools) {
@@ -312,11 +314,13 @@ function assertDataRootPersonalization(prompt) {
   }
 }
 
-test('batch-runner: personalization, spend_tier, reports and tracker additions follow the data root', () => {
+test('batch-runner: personalization, spend_tier, reports, runtime files and tracker additions follow the data root', () => {
   const base = mkdtempSync(join(tmpdir(), 'split-root-batch-'));
   try {
     const dataRoot = makeDataRoot(base);
-    const checkout = makeCheckout(base, { realTools: true });
+    mkdirSync(join(dataRoot, 'batch'), { recursive: true });
+    writeFileSync(join(dataRoot, 'batch', 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttps://example.com/one\tfixture\t-\n');
+    const checkout = makeCheckout(base, { realTools: true, writeBatchInput: false });
 
     const r = runBatch(checkout, { CAREER_OPS_ROOT: dataRoot });
     const output = `${r.stdout}\n${r.stderr}`;
@@ -336,14 +340,21 @@ test('batch-runner: personalization, spend_tier, reports and tracker additions f
     assert.equal(readFileSync(join(checkout.captureDir, 'model.txt'), 'utf8'), economyModel,
       'the worker model was not resolved from the data root\'s spend_tier');
 
-    // 3. The runner looked for the report where the allocator numbered it.
+    // 3. The runner kept batch runtime files (state, logs, locks, tmp) under
+    //    the data root and looked for the report where the allocator numbered it.
     //    Reports 001-003 and tracker row 3 exist only in the data root, so the
     //    real allocator hands out 004; "completed" means the runner then found
     //    a report 004 in its own reports directory.
-    const state = readFileSync(join(checkout.dir, 'batch', 'batch-state.tsv'), 'utf8').trim().split('\n');
+    const state = readFileSync(join(dataRoot, 'batch', 'batch-state.tsv'), 'utf8').trim().split('\n');
     const row = state[1]?.split('\t') ?? [];
     assert.deepEqual([row[2], row[5], row[6]], ['completed', '004', '4.5'],
       `expected offer 1 completed as report 004 with score 4.5, got: ${JSON.stringify(row)}\n${output}`);
+    assert.ok(!existsSync(join(checkout.dir, 'batch', 'batch-state.tsv')),
+      'batch-state.tsv was written into the checkout instead of the data root');
+    assert.ok(!existsSync(join(checkout.dir, 'batch', 'logs')),
+      'batch/logs was created in the checkout instead of the data root');
+    assert.ok(!existsSync(join(checkout.dir, 'batch', 'tmp')),
+      'batch/tmp was created in the checkout instead of the data root');
     assert.equal(listDir(join(dataRoot, 'reports')).filter((f) => f.startsWith('004-acme-')).length, 1,
       'report 004 is not in the data root');
     assert.deepEqual(listDir(join(checkout.dir, 'reports')), [], 'a report was written into the checkout');
@@ -366,8 +377,10 @@ test('batch-runner: personalization, spend_tier, reports and tracker additions f
 test('batch-runner: a .career-ops-data marker with a relative path is honored like the env override', () => {
   const base = mkdtempSync(join(tmpdir(), 'split-root-batch-marker-'));
   try {
-    makeDataRoot(base, 'marked-root');
-    const checkout = makeCheckout(base, { realTools: false });
+    const dataRoot = makeDataRoot(base, 'marked-root');
+    mkdirSync(join(dataRoot, 'batch'), { recursive: true });
+    writeFileSync(join(dataRoot, 'batch', 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttps://example.com/one\tfixture\t-\n');
+    const checkout = makeCheckout(base, { realTools: false, writeBatchInput: false });
     // Relative to the checkout, the way path-resolver.mjs resolves it.
     writeFileSync(join(checkout.dir, '.career-ops-data'), '../marked-root\n');
 
@@ -375,6 +388,10 @@ test('batch-runner: a .career-ops-data marker with a relative path is honored li
     const promptPath = join(checkout.captureDir, 'system-prompt.md');
     assert.ok(existsSync(promptPath), `the worker was never launched:\n${r.stdout}\n${r.stderr}`);
     assertDataRootPersonalization(readFileSync(promptPath, 'utf8'));
+    assert.ok(existsSync(join(dataRoot, 'batch', 'batch-state.tsv')),
+      'batch-state.tsv was not written under the marked data root');
+    assert.ok(!existsSync(join(checkout.dir, 'batch', 'batch-state.tsv')),
+      'batch-state.tsv leaked into the checkout under a .career-ops-data marker');
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

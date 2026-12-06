@@ -56,9 +56,12 @@ if [[ -f "$PROJECT_DIR/path-resolver.mjs" ]]; then
   fi
 fi
 BATCH_DIR="$SCRIPT_DIR"
+if [[ -n "${resolved_data_root:-}" ]]; then
+  BATCH_DIR="$DATA_ROOT/batch"
+fi
 INPUT_FILE="$BATCH_DIR/batch-input.tsv"
 STATE_FILE="$BATCH_DIR/batch-state.tsv"
-PROMPT_FILE="$BATCH_DIR/batch-prompt.md"
+PROMPT_FILE="$SCRIPT_DIR/batch-prompt.md"
 # The profile follows CAREER_OPS_PROFILE as well as the data root, like every
 # other reader does through path-resolver.mjs (#5144). Building it from the
 # data root here left a run reading the data root's profile for spend_tier and
@@ -98,13 +101,15 @@ LOGS_DIR="$BATCH_DIR/logs"
 DISCARD_LOG="$LOGS_DIR/discard.log"
 TRACKER_DIR="$DATA_ROOT/batch/tracker-additions"
 REPORTS_DIR="$DATA_ROOT/reports"
-# The runner's own bookkeeping (input, state, logs, locks) stays beside the
-# script. reserve-report-num.mjs and merge-tracker.mjs read batch-state.tsv
-# there too, and a data root's own copy beside it (resolveBatchStatePaths), and
-# both skip report numbers recorded as failed. The variable still names the file for every worker, and
-# learn.mjs reads it to tell a batch worker. Built from PROJECT_DIR, which is
-# the form node can open under Git Bash (see above).
-export CAREER_OPS_BATCH_STATE="$PROJECT_DIR/batch/batch-state.tsv"
+# On a split-root install, the runner's runtime bookkeeping (input, state,
+# logs, locks, tmp) lives under $DATA_ROOT/batch/ while prompts and scripts
+# stay in $SCRIPT_DIR. reserve-report-num.mjs and merge-tracker.mjs read
+# batch-state.tsv from both locations (resolveBatchStatePaths), and skip
+# report numbers recorded as failed. The variable still names the file for
+# every worker, and learn.mjs reads it to tell a batch worker. Built from
+# DATA_ROOT (which equals PROJECT_DIR on a single-root install), the form
+# node can open under Git Bash (see above).
+export CAREER_OPS_BATCH_STATE="$DATA_ROOT/batch/batch-state.tsv"
 # Workers run unattended, so nobody can confirm a change to the user's standing
 # rules. modes/_shared.md tells an agent that sees this flag not to write them.
 export CAREER_OPS_HEADLESS=1
@@ -212,10 +217,12 @@ Files:
   tracker-additions/   Tracker lines for post-batch merge
 
 With a data root outside the checkout (CAREER_OPS_ROOT, CAREER_OPS_DATA_DIR
-or a .career-ops-data marker), config/profile.yml, reports/ and
-batch/tracker-additions/ are read and written there. The other files stay
-beside this script. CAREER_OPS_PROFILE, when set, names the profile read for
-spend_tier and injected into the prompt, as it does for the other scripts.
+or a .career-ops-data marker), config/profile.yml, reports/,
+batch/tracker-additions/, and the batch runtime files (batch-input.tsv,
+batch-state.tsv, logs/, locks, tmp/) are read and written under the data root.
+Prompts and scripts stay beside this script in the checkout. CAREER_OPS_PROFILE,
+when set, names the profile read for spend_tier and injected into the prompt,
+as it does for the other scripts.
 
 Examples:
   # Dry run to see pending offers
@@ -322,7 +329,7 @@ fi
 
 MATCH_OUTPUT_LANGUAGE=""
 if [[ "$MODE" == "match" ]]; then
-  PROMPT_FILE="$BATCH_DIR/batch-prompt-match.md"
+  PROMPT_FILE="$SCRIPT_DIR/batch-prompt-match.md"
   SKIP_PDF=true
   # #5297: a match worker never sees the user profile, so targeting and
   # compensation cannot move the score. language.output is the one setting it
@@ -367,6 +374,7 @@ fi
 # noclobber makes the create atomic, so two runners started together cannot
 # both own the lock (and both stop the shared PDF painter on exit).
 acquire_lock() {
+  mkdir -p "$BATCH_DIR"
   if ! (set -C; printf '%s\n' "$MAIN_PID" > "$LOCK_FILE") 2>/dev/null; then
     local old_pid
     old_pid=$(cat "$LOCK_FILE" 2>/dev/null || true)
@@ -452,16 +460,74 @@ check_prerequisites() {
 
 # Status/watch mode only needs prior batch state, not worker prerequisites.
 check_status_prerequisites() {
+  if [[ -n "${BATCH_DIR:-}" && -n "${SCRIPT_DIR:-}" && "$BATCH_DIR" != "$SCRIPT_DIR" ]]; then
+    if [[ ! -f "$STATE_FILE" && -f "$SCRIPT_DIR/batch-state.tsv" ]]; then
+      STATE_FILE="$SCRIPT_DIR/batch-state.tsv"
+    fi
+    if [[ ! -f "$INPUT_FILE" && -f "$SCRIPT_DIR/batch-input.tsv" ]]; then
+      INPUT_FILE="$SCRIPT_DIR/batch-input.tsv"
+    fi
+  fi
   if [[ ! -f "$STATE_FILE" ]]; then
     echo "No state file found at $STATE_FILE"
     exit 0
   fi
 }
 
-# Initialize state file if it doesn't exist
+# On a split-root install, seed the data-root queue from a legacy checkout copy
+# on first run without ever writing to the checkout. Acquires the same queue
+# lock that sync-batch-input.mjs uses and creates the file exclusively so a
+# concurrent sync cannot be truncated or overwritten.
+seed_legacy_batch_input() {
+  if [[ -n "${BATCH_DIR:-}" && -n "${SCRIPT_DIR:-}" && "$BATCH_DIR" != "$SCRIPT_DIR" && ! -f "$INPUT_FILE" && -f "$SCRIPT_DIR/batch-input.tsv" ]]; then
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+      INPUT_FILE="$SCRIPT_DIR/batch-input.tsv"
+    elif [[ -f "$PROJECT_DIR/sync-batch-input.mjs" ]] && command -v node >/dev/null 2>&1; then
+      node --input-type=module -e '
+        import { pathToFileURL } from "node:url";
+        const [modPath, inputPath, legacyPath] = process.argv.slice(1);
+        const { seedLegacyBatchInput } = await import(pathToFileURL(modPath).href);
+        await seedLegacyBatchInput(inputPath, legacyPath);
+      ' "$PROJECT_DIR/sync-batch-input.mjs" "$INPUT_FILE" "$SCRIPT_DIR/batch-input.tsv"
+    else
+      mkdir -p "$BATCH_DIR"
+      # No-clobber fallback for minimal checkouts without sync-batch-input.mjs.
+      (set -C; cat "$SCRIPT_DIR/batch-input.tsv" > "$INPUT_FILE") 2>/dev/null || true
+    fi
+  fi
+}
+
+# Initialize state file if it doesn't exist. On a split-root install, preserve
+# any legacy checkout state by copying it under the data root (never touching
+# the checkout) so prior completed rows stay recognized and are not re-queued.
+# Rows whose id is assigned to a different URL in the active $INPUT_FILE are
+# omitted so stale legacy completions cannot mask a new queue entry.
 init_state() {
   if [[ ! -f "$STATE_FILE" ]]; then
-    printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$STATE_FILE"
+    if [[ -n "${BATCH_DIR:-}" && -n "${SCRIPT_DIR:-}" && "$BATCH_DIR" != "$SCRIPT_DIR" && -s "$SCRIPT_DIR/batch-state.tsv" ]]; then
+      if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        STATE_FILE="$SCRIPT_DIR/batch-state.tsv"
+      else
+        mkdir -p "$(dirname "$STATE_FILE")"
+        if [[ -f "$INPUT_FILE" ]]; then
+          awk -F'\t' '
+            NR == FNR {
+              if ($0 ~ /^[[:space:]]*#/ || $1 == "id" || $1 == "" || $2 == "") next
+              input_url[$1] = $2
+              next
+            }
+            FNR == 1 { print; next }
+            ($1 in input_url) && $2 != "" && input_url[$1] != $2 { next }
+            { print }
+          ' "$INPUT_FILE" "$SCRIPT_DIR/batch-state.tsv" > "$STATE_FILE"
+        else
+          cat "$SCRIPT_DIR/batch-state.tsv" > "$STATE_FILE"
+        fi
+      fi
+    else
+      mkdir -p "$(dirname "$STATE_FILE")"
+      printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$STATE_FILE"
+    fi
   fi
 }
 
@@ -671,28 +737,45 @@ run_with_state_flock() {
   return "$status"
 }
 
-# Get status of an offer from state file
+# Get status of an offer from state file. When an expected URL is passed,
+# require the state row's URL to match (or be empty for older records) so a
+# legacy completion for a reused numeric ID cannot mask a different queue URL.
 get_status() {
   local id="$1"
+  local url="${2:-}"
   if [[ ! -f "$STATE_FILE" ]]; then
     echo "none"
     return
   fi
   local status
-  status=$(awk -F'\t' -v id="$id" '$1 == id { print $3 }' "$STATE_FILE")
+  status=$(awk -F'\t' -v id="$id" -v url="$url" '$1 == id && (url == "" || $2 == "" || $2 == url) { print $3 }' "$STATE_FILE")
   echo "${status:-none}"
 }
 
 # Get retry count for an offer
 get_retries() {
   local id="$1"
+  local url="${2:-}"
   if [[ ! -f "$STATE_FILE" ]]; then
     echo "0"
     return
   fi
   local retries
-  retries=$(awk -F'\t' -v id="$id" '$1 == id { print $9 }' "$STATE_FILE")
+  retries=$(awk -F'\t' -v id="$id" -v url="$url" '$1 == id && (url == "" || $2 == "" || $2 == url) { print $9 }' "$STATE_FILE")
   echo "${retries:-0}"
+}
+
+# Look up the URL bound to an offer ID in $INPUT_FILE or $STATE_FILE.
+get_input_url() {
+  local id="$1"
+  [[ -f "$INPUT_FILE" ]] || return 0
+  awk -F'\t' -v id="$id" '$0 !~ /^[[:space:]]*#/ && $1 != "id" && $1 == id { print $2; exit }' "$INPUT_FILE"
+}
+
+get_state_url() {
+  local id="$1"
+  [[ -f "$STATE_FILE" ]] || return 0
+  awk -F'\t' -v id="$id" 'NR > 1 && $1 == id { print $2; exit }' "$STATE_FILE"
 }
 
 # Read spend_tier from $PROFILE_FILE (config/profile.yml, or the file
@@ -989,10 +1072,18 @@ recovery_record_is_superseded() {
 # mkdir lock.
 #
 # Exit codes: 0 merged · 3 superseded (record is stale, caller should drop
-# it) · anything else is a real failure. 3 avoids colliding with the 1 that
+# it) · 4 identity conflict (same id belongs to a different URL in state) ·
+# anything else is a real failure. 3/4 avoid colliding with the 1 that
 # acquire_state_lock returns when the lock itself is unreachable.
 reconcile_one_unlocked() {
   local id="$1"
+  local url="${2:-}"
+  local current_url
+  current_url=$(get_state_url "$id")
+  if [[ -n "$url" && -n "$current_url" && "$current_url" != "$url" ]]; then
+    echo "    Conflict: offer id=$id belongs to '$current_url' in state — keeping recovery record for '$url' separate."
+    return 4
+  fi
   local current
   current=$(get_status "$id")
   if recovery_record_is_superseded "$current"; then
@@ -1013,24 +1104,45 @@ reconcile_one() {
 # after its transition lands in $STATE_FILE (or is found to be superseded);
 # genuine failures leave the file in place for the run after that.
 reconcile_recovery_records() {
-  [[ -d "$RECOVERY_DIR" ]] || return 0
-
   local -a rec_files=()
+  local -a legacy_rec_files=()
   local f
-  for f in "$RECOVERY_DIR"/rec-*; do
-    [[ -f "$f" ]] || continue
-    rec_files+=("$f")
-  done
-  if (( ${#rec_files[@]} == 0 )); then
-    rmdir "$RECOVERY_DIR" 2>/dev/null || true
+  if [[ -d "$RECOVERY_DIR" ]]; then
+    for f in "$RECOVERY_DIR"/rec-*; do
+      [[ -f "$f" ]] || continue
+      rec_files+=("$f")
+    done
+  fi
+
+  local legacy_recovery_dir=""
+  local legacy_marker=""
+  if [[ -n "${BATCH_DIR:-}" && -n "${SCRIPT_DIR:-}" && "$BATCH_DIR" != "$SCRIPT_DIR" && -d "$SCRIPT_DIR/batch-state-recovery.d" ]]; then
+    legacy_recovery_dir="$SCRIPT_DIR/batch-state-recovery.d"
+    legacy_marker="$BATCH_DIR/.legacy-recovery-merged"
+    local base
+    for f in "$legacy_recovery_dir"/rec-*; do
+      [[ -f "$f" ]] || continue
+      base=$(basename "$f")
+      if [[ -f "$legacy_marker" ]] && grep -Fxq "$base" "$legacy_marker" 2>/dev/null; then
+        continue
+      fi
+      legacy_rec_files+=("$f")
+    done
+  fi
+
+  local total_recs=$(( ${#rec_files[@]} + ${#legacy_rec_files[@]} ))
+  if (( total_recs == 0 )); then
+    [[ -d "$RECOVERY_DIR" ]] && rmdir "$RECOVERY_DIR" 2>/dev/null || true
     return 0
   fi
 
-  echo "=== Reconciling ${#rec_files[@]} recovery record(s) from a prior interrupted run ==="
+  echo "=== Reconciling ${total_recs} recovery record(s) from a prior interrupted run ==="
   local merged=0 superseded=0 still_failed=0
   local rid rurl rstatus rstarted rcompleted rreport rscore rerror rretries
   local rline
   local rc
+
+  if (( ${#rec_files[@]} > 0 )); then
   for f in "${rec_files[@]}"; do
     rline=""
     # Don't split with `IFS=$'\t' read`: tab is IFS *whitespace*, so a run of
@@ -1046,6 +1158,16 @@ reconcile_recovery_records() {
       rm -f "$f"
       continue
     fi
+    local qurl surl
+    qurl=$(get_input_url "$rid")
+    surl=$(get_state_url "$rid")
+    if [[ -n "$rurl" ]] && { { [[ -n "$qurl" && "$qurl" != "$rurl" ]]; } || { [[ -n "$surl" && "$surl" != "$rurl" ]]; }; }; then
+      echo "    WARN: skipping recovery record $f (id=$rid url=$rurl conflicts with active url=${surl:-$qurl})" >&2
+      mkdir -p "$BATCH_DIR/batch-state-recovery-conflicts.d"
+      mv -f "$f" "$BATCH_DIR/batch-state-recovery-conflicts.d/$(basename "$f")"
+      superseded=$((superseded + 1))
+      continue
+    fi
     rc=0
     reconcile_one "$rid" "$rurl" "$rstatus" "$rstarted" "$rcompleted" "$rreport" "$rscore" "$rerror" "$rretries" || rc=$?
     if (( rc == 0 )); then
@@ -1057,16 +1179,63 @@ reconcile_recovery_records() {
       # same rollback on every subsequent run.
       rm -f "$f"
       superseded=$((superseded + 1))
+    elif (( rc == 4 )); then
+      mkdir -p "$BATCH_DIR/batch-state-recovery-conflicts.d"
+      mv -f "$f" "$BATCH_DIR/batch-state-recovery-conflicts.d/$(basename "$f")"
+      superseded=$((superseded + 1))
     else
       still_failed=$((still_failed + 1))
     fi
   done
+  fi
+
+  # Merge any pending legacy checkout recovery records into $STATE_FILE without
+  # modifying or deleting files in the checkout; track handled filenames under
+  # $BATCH_DIR so they are never re-applied on subsequent runs.
+  if (( ${#legacy_rec_files[@]} > 0 )); then
+  for f in "${legacy_rec_files[@]}"; do
+    rline=""
+    IFS= read -r rline < "$f" || true
+    IFS=$'\x1f' read -r rid rurl rstatus rstarted rcompleted rreport rscore rerror rretries <<< "${rline//$'\t'/$'\x1f'}"
+    local lbase
+    lbase=$(basename "$f")
+    if [[ -z "$rid" ]]; then
+      echo "    WARN: ignoring unreadable legacy recovery record $f" >&2
+      mkdir -p "$BATCH_DIR"
+      printf '%s\n' "$lbase" >> "$legacy_marker"
+      continue
+    fi
+    local lqurl lsurl
+    lqurl=$(get_input_url "$rid")
+    lsurl=$(get_state_url "$rid")
+    if [[ -n "$rurl" ]] && { { [[ -n "$lqurl" && "$lqurl" != "$rurl" ]]; } || { [[ -n "$lsurl" && "$lsurl" != "$rurl" ]]; }; }; then
+      echo "    WARN: skipping legacy recovery record $f (id=$rid url=$rurl conflicts with active url=${lsurl:-$lqurl})" >&2
+      mkdir -p "$BATCH_DIR"
+      printf '%s\n' "$lbase" >> "$legacy_marker"
+      superseded=$((superseded + 1))
+      continue
+    fi
+    rc=0
+    reconcile_one "$rid" "$rurl" "$rstatus" "$rstarted" "$rcompleted" "$rreport" "$rscore" "$rerror" "$rretries" || rc=$?
+    if (( rc == 0 )); then
+      mkdir -p "$BATCH_DIR"
+      printf '%s\n' "$lbase" >> "$legacy_marker"
+      merged=$((merged + 1))
+    elif (( rc == 3 || rc == 4 )); then
+      mkdir -p "$BATCH_DIR"
+      printf '%s\n' "$lbase" >> "$legacy_marker"
+      superseded=$((superseded + 1))
+    else
+      still_failed=$((still_failed + 1))
+    fi
+  done
+  fi
 
   echo "    Merged: $merged | Superseded: $superseded | Still unrecovered: $still_failed"
   if (( still_failed > 0 )); then
     echo "    WARN: $still_failed record(s) could not be merged even single-threaded — check $STATE_LOCK_DIR for a genuinely stuck lock. Unmerged records remain in $RECOVERY_DIR." >&2
   else
-    rmdir "$RECOVERY_DIR" 2>/dev/null || true
+    [[ -d "$RECOVERY_DIR" ]] && rmdir "$RECOVERY_DIR" 2>/dev/null || true
   fi
 }
 
@@ -1299,7 +1468,7 @@ process_offer() {
   # does — cannot read anything outside the project. Honouring TMPDIR here would
   # re-open that hole whenever TMPDIR is the usual /tmp. mktemp still randomizes
   # the name, so the symlink-guessability property above is unchanged.
-  local jd_tmp_dir="$PROJECT_DIR/batch/tmp"
+  local jd_tmp_dir="$DATA_ROOT/batch/tmp"
   mkdir -p "$jd_tmp_dir"
   local jd_file
   jd_file="$(mktemp "$jd_tmp_dir/batch-jd-${id}.XXXXXX")"
@@ -1426,9 +1595,9 @@ process_offer() {
       # already shipped in the bytes above. It only replaces the text when the page
       # is thin or the rescued JD is longer, and it fails open (any failure leaves
       # the stripped text as is, and the checks below decide as before).
-      if [[ -f "$BATCH_DIR/jd-rescue.mjs" && -s "$jd_raw_file" ]]; then
+      if [[ -f "${SCRIPT_DIR:-}/jd-rescue.mjs" && -s "$jd_raw_file" ]]; then
         _rs_rc=0
-        _rs_line=$(node "$BATCH_DIR/jd-rescue.mjs" "$url" "$jd_raw_file" "$jd_file" "$jd_prefetch_words" "${current_url:-$url}" 2>/dev/null) || _rs_rc=$?
+        _rs_line=$(node "${SCRIPT_DIR:-}/jd-rescue.mjs" "$url" "$jd_raw_file" "$jd_file" "$jd_prefetch_words" "${current_url:-$url}" 2>/dev/null) || _rs_rc=$?
         if [[ "$_rs_rc" -eq 3 ]]; then
           # The ATS says the posting is closed: terminal, even though the page text may look like a JD.
           jd_rescue_closed_note="posting closed (jd-rescue): $(printf '%s' "${_rs_line#*$'\t'}" | tr -c '[:print:]' ' ' | sed 's/^closed://; s/  */ /g')"
@@ -2272,8 +2441,8 @@ print_summary() {
     echo "Average score: $avg/5 ($score_count scored)"
   fi
 
-  if [[ -f "$BATCH_DIR/aggregate-tokens.mjs" ]]; then
-    if ! node "$BATCH_DIR/aggregate-tokens.mjs"; then
+  if [[ -f "${SCRIPT_DIR:-$BATCH_DIR}/aggregate-tokens.mjs" ]]; then
+    if ! node "${SCRIPT_DIR:-$BATCH_DIR}/aggregate-tokens.mjs"; then
       echo "Warning: token aggregation failed." >&2
     fi
   fi
@@ -2411,6 +2580,7 @@ main() {
     exit 0
   fi
 
+  seed_legacy_batch_input
   check_prerequisites
 
   resolve_worker_model
@@ -2466,7 +2636,7 @@ main() {
   # every other row before --limit is counted.
   local scope_ids=""
   if [[ -n "$SCOPE_COMPANY" ]]; then
-    if ! scope_ids=$(node "$BATCH_DIR/company-scope.mjs" --input "$INPUT_FILE" --company "$SCOPE_COMPANY"); then
+    if ! scope_ids=$(node "${SCRIPT_DIR:-$BATCH_DIR}/company-scope.mjs" --input "$INPUT_FILE" --company "$SCOPE_COMPANY"); then
       echo "ERROR: could not resolve --company scope (company-scope.mjs failed)." >&2
       exit 1
     fi
@@ -2491,7 +2661,7 @@ main() {
     fi
 
     local status
-    status=$(get_status "$id")
+    status=$(get_status "$id" "$url")
 
     # No command-line retry flag constitutes a user's agency answer.
     if [[ "$status" == "needs_confirmation" ]]; then
@@ -2510,7 +2680,7 @@ main() {
       fi
       # Check retry limit
       local retries
-      retries=$(get_retries "$id")
+      retries=$(get_retries "$id" "$url")
       if (( retries >= MAX_RETRIES )); then
         echo "SKIP #$id: max retries ($MAX_RETRIES) reached"
         continue
@@ -2527,7 +2697,7 @@ main() {
       # Skip failed offers that hit retry limit (unless --retry-failed)
       if [[ "$status" == "failed" ]]; then
         local retries
-        retries=$(get_retries "$id")
+        retries=$(get_retries "$id" "$url")
         if (( retries >= MAX_RETRIES )); then
           echo "SKIP #$id: failed and max retries reached (use --retry-failed to force)"
           continue
@@ -2561,7 +2731,7 @@ main() {
     echo "=== DRY RUN (no processing) ==="
     for i in "${!pending_ids[@]}"; do
       local status
-      status=$(get_status "${pending_ids[$i]}")
+      status=$(get_status "${pending_ids[$i]}" "${pending_urls[$i]}")
       echo "  #${pending_ids[$i]}: ${pending_urls[$i]} [${pending_sources[$i]}] (status: $status)"
     done
     echo ""

@@ -388,26 +388,28 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 // batchFilePath returns where to read one of batch/batch-runner.sh's files,
 // batch-input.tsv or batch-state.tsv.
 //
-// The runner keeps both beside itself in the checkout, even when
-// CAREER_OPS_ROOT, CAREER_OPS_DATA_DIR or a .career-ops-data marker put the
-// data root somewhere else (#5115, #5116). Reading them only from the data
-// root found nothing under that layout, so rows that rely on the batch tiers
-// lost their job URL. The checkout's copy wins when it exists. Only when it
-// does not exist is the data root's used, which covers files kept there by
-// hand and the case where no checkout can be found. Any other stat error
-// keeps the checkout path, so the read fails instead of picking up an older
-// copy from the data root. In the default layout both are the same file.
+// On a split-root install (CAREER_OPS_ROOT, CAREER_OPS_DATA_DIR or a
+// .career-ops-data marker), batch-runner.sh keeps runtime files under
+// <data root>/batch/, while older installs may still have them in the checkout.
+// The data root's copy wins when it exists. Only when it does not exist is the
+// checkout's copy used as a fallback. Any other stat error keeps the data-root
+// path, so the read fails instead of silently picking up an older copy from the
+// checkout. In the default layout both are the same file.
 //
 // A FindRepoRoot error is not reported here: main.go already warns about it
-// at startup, and the data root is the path this read used before.
+// at startup, and the data root is the primary path.
 func batchFilePath(careerOpsPath, name string) string {
+	dataPath := filepath.Join(careerOpsPath, "batch", name)
+	if _, statErr := os.Stat(dataPath); !errors.Is(statErr, fs.ErrNotExist) {
+		return dataPath
+	}
 	if root, err := FindRepoRoot(); err == nil && root != "" {
 		checkoutPath := filepath.Join(root, "batch", name)
 		if _, statErr := os.Stat(checkoutPath); !errors.Is(statErr, fs.ErrNotExist) {
 			return checkoutPath
 		}
 	}
-	return filepath.Join(careerOpsPath, "batch", name)
+	return dataPath
 }
 
 // loadBatchInputURLs reads batch-input.tsv and returns a map of batch ID -> job URL.
@@ -442,10 +444,25 @@ func loadBatchInputURLs(inputPath string) map[string]string {
 
 // batchEntry holds parsed data from batch-input.tsv.
 type batchEntry struct {
-	id      string
-	url     string
-	company string
-	role    string
+	id       string
+	inputURL string
+	url      string
+	company  string
+	role     string
+}
+
+func batchURLsMatch(stateURL, inputURL, resolvedURL string) bool {
+	stateKey := pendingURLKey(stateURL)
+	if stateKey == "" {
+		return false
+	}
+	if inputKey := pendingURLKey(inputURL); inputKey != "" && stateKey == inputKey {
+		return true
+	}
+	if resolvedKey := pendingURLKey(resolvedURL); resolvedKey != "" && stateKey == resolvedKey {
+		return true
+	}
+	return false
 }
 
 // loadJobURLs reads batch TSV files and returns a map of report_num -> job URL.
@@ -465,7 +482,7 @@ func loadJobURLs(inputPath, statePath string) map[string]string {
 		if len(fields) < 4 || fields[0] == "id" {
 			continue
 		}
-		e := batchEntry{id: fields[0]}
+		e := batchEntry{id: fields[0], inputURL: strings.TrimSpace(fields[1])}
 		notes := fields[3]
 
 		// Extract URL from notes: "Title @ Company | Match% | https://actual-url"
@@ -509,12 +526,16 @@ func loadJobURLs(inputPath, statePath string) map[string]string {
 			continue
 		}
 		id := fields[0]
+		stateURL := strings.TrimSpace(fields[1])
 		status := fields[2]
 		reportNum := fields[5]
 		if status != "completed" || reportNum == "" || reportNum == "-" {
 			continue
 		}
 		if e, ok := entries[id]; ok {
+			if !batchURLsMatch(stateURL, e.inputURL, e.url) {
+				continue
+			}
 			reportToURL[reportNum] = e.url
 			if len(reportNum) < 3 {
 				reportToURL[fmt.Sprintf("%03s", reportNum)] = e.url

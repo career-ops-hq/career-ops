@@ -320,22 +320,42 @@ export function resolveTrackerPathForWrite(root) {
 
 
 /**
- * Every batch/batch-state.tsv to take report numbers from. batch-runner.sh keeps
- * the file beside itself, in the checkout, wherever the data root is. batch/ is
- * System Layer, and batch-tailor.mjs, reconcile-pipeline.mjs, sync-batch-input.mjs
- * and the dashboard (#5254) all read the file there. A data root can hold a copy
- * of its own, and the failed rows in it still name reports that must not be
- * merged or handed out again. The runner never copies them into the checkout's
- * file, so both are read: preferring the checkout's once it existed dropped
- * them. In the default layout the two are one file.
+ * Resolve a batch runtime file or directory (e.g. `batch-state.tsv`,
+ * `batch-input.tsv`, `logs`) for reading. On a split-root install, batch
+ * runtime files live under `<rootDir>/batch/` while prompts and scripts stay
+ * in the checkout. Prefers the data-root path when it exists and falls back to
+ * the checkout copy so an install with state still in the old place keeps
+ * working. When neither exists, returns the data-root path. In the default
+ * single-root layout both are the same path.
  *
  * @param {string} rootDir The career-ops data root directory
- * @returns {string[]} Absolute paths, the checkout's first; a reader skips one that does not exist
+ * @param {string} name File or directory name under `batch/`
+ * @returns {string} Absolute path
+ */
+export function resolveBatchRuntimeReadPath(rootDir, name) {
+  const dataPath = resolve(rootDir, 'batch', name);
+  const checkoutPath = join(__dirname, 'batch', name);
+  if (dataPath === checkoutPath) return dataPath;
+  if (existsSync(dataPath)) return dataPath;
+  if (existsSync(checkoutPath)) return checkoutPath;
+  return dataPath;
+}
+
+/**
+ * Every batch/batch-state.tsv to take report numbers from. On a split-root
+ * install, batch-runner.sh keeps runtime files under `<rootDir>/batch/`, while
+ * an older install may still have a copy in the checkout's `batch/`. Failed
+ * rows in either file still name reports that must not be merged or handed out
+ * again, so both are read (data root first). In the default layout the two are
+ * one file.
+ *
+ * @param {string} rootDir The career-ops data root directory
+ * @returns {string[]} Absolute paths, the data root's first; a reader skips one that does not exist
  */
 export function resolveBatchStatePaths(rootDir) {
   const checkout = join(__dirname, 'batch', 'batch-state.tsv');
   const dataRoot = resolve(rootDir, 'batch', 'batch-state.tsv');
-  return dataRoot === checkout ? [checkout] : [checkout, dataRoot];
+  return dataRoot === checkout ? [dataRoot] : [dataRoot, checkout];
 }
 
 /**

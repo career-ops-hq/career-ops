@@ -261,30 +261,27 @@ try {
     rmSync(TMP, { recursive: true, force: true });
   }
 
-  // ── defaults resolve beside the script, even under an external data root ──
-  // When CAREER_OPS_ROOT points outside the checkout, --input and --state
-  // fall back to CHECKOUT_ROOT (the script's own directory), so the synced
-  // batch files stay where batch-runner.sh reads them.  --pipeline still
-  // resolves against CAREER_OPS, which is what scan.mjs writes to.
+  // ── defaults resolve under the external data root on a split-root install ──
+  // When CAREER_OPS_ROOT points outside the checkout, --input resolves under
+  // CAREER_OPS/batch/batch-input.tsv (where batch-runner.sh reads it on a
+  // split-root install) so the code checkout is never written to. --pipeline
+  // also resolves against CAREER_OPS.
   const extDataRootTmp = realpathSync(mkdtempSync(join(SANDBOX_DATA_ROOT, 'ext-data-root-')));
   try {
     const extPipeline = join(extDataRootTmp, 'pipeline.md');
     writeFileSync(extPipeline, '## Pending\n- [ ] https://ext.example/job-1\n', 'utf-8');
-    // Dry-run prints where a real run WOULD write; that must land in batch/
-    // beside the script (the checkout), not under the external data root.
-    // Before the CHECKOUT_ROOT fix this test passed vacuously: the CLI exited
-    // 0 while planning to write batch-input.tsv under the data root, which
-    // batch-runner.sh never reads.
+    // Dry-run prints where a real run WOULD write; that must land under the
+    // external data root's batch/ directory, not in the checkout.
     const batchDirMarker = `batch${sep}batch-input.tsv`;
     const extResult = runCli(
       ['--pipeline', extPipeline, '--dry-run'],
       { CAREER_OPS_ROOT: extDataRootTmp },
     );
     check(
-      'defaults resolve beside the script under an external data root',
+      'defaults resolve under the external data root on a split-root install',
       extResult.exitCode === 0
         && extResult.stdout.includes(batchDirMarker)
-        && !extResult.stdout.includes(extDataRootTmp.split(/[\\/]/).pop()),
+        && extResult.stdout.includes(extDataRootTmp.split(/[\\/]/).pop()),
     );
   } finally {
     rmSync(extDataRootTmp, { recursive: true, force: true });
