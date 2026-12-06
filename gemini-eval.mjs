@@ -64,6 +64,7 @@ import {
 } from './reserve-report-num.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
 
 // ---------------------------------------------------------------------------
 // Bootstrap: load .env before anything else
@@ -555,7 +556,7 @@ try {
   // payload and the transmitted one are the same request. The SDK issues its own
   // global fetch, so the ambient interceptor is the backstop for anything this
   // reconstruction misses.
-  const userTurn = `JOB DESCRIPTION TO EVALUATE:\n\n${jdText}`;
+  const userTurn = untrustedInput(jdText);
   assertGoogleRequestAllowed({
     systemInstruction: systemPrompt,
     turns: [userTurn],
