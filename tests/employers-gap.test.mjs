@@ -176,3 +176,34 @@ test('the CLI reads the install through the data-root helper, not the working di
   assert.match(src, /getCareerOpsRoot\(\)/);
   assert.doesNotMatch(src, /process\.cwd\(\)/);
 });
+
+test('--extra and --out resolve relative paths from the data root, in both flag forms', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { existsSync } = await import('node:fs');
+  const script = fileURLToPath(new URL('../employers-gap.mjs', import.meta.url));
+  const base = mkdtempSync(join(tmpdir(), 'employers-gap-root-'));
+  try {
+    const dataRoot = join(base, 'data');
+    const cwd = join(base, 'elsewhere');
+    mkdirSync(dataRoot); mkdirSync(cwd);
+    writeFileSync(join(dataRoot, 'extra.txt'), 'https://jobs.lever.co/rootco-board\n');
+    writeFileSync(join(cwd, 'cwd-extra.txt'), 'https://jobs.lever.co/cwdco-board\n');
+    const env = { ...process.env, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: '' };
+    const go = (...args) => spawnSync(process.execPath, [script, '--offline', ...args], { cwd, env, encoding: 'utf8', timeout: 30_000 });
+    for (const [label, args] of [['space', ['--extra', 'extra.txt', '--out', 'space.out']], ['equals', ['--extra=extra.txt', '--out=eq.out']]]) {
+      const r = go(...args);
+      assert.equal(r.status, 0, `${label}: ${r.stderr}`);
+      const outName = label === 'space' ? 'space.out' : 'eq.out';
+      assert.ok(existsSync(join(dataRoot, outName)), `${label}: --out lands in the data root`);
+      assert.ok(!existsSync(join(cwd, outName)), `${label}: --out does not land in the working directory`);
+      assert.match(readFileSync(join(dataRoot, outName), 'utf8'), /rootco-board/, label);
+    }
+    // ./ names the working directory on purpose; absolute paths are used as given.
+    const dot = go('--extra=./cwd-extra.txt', '--out=./dot.out');
+    assert.equal(dot.status, 0, dot.stderr);
+    assert.match(readFileSync(join(cwd, 'dot.out'), 'utf8'), /cwdco-board/);
+    const abs = go(`--extra=${join(cwd, 'cwd-extra.txt')}`, `--out=${join(base, 'abs.out')}`);
+    assert.equal(abs.status, 0, abs.stderr);
+    assert.match(readFileSync(join(base, 'abs.out'), 'utf8'), /cwdco-board/);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
