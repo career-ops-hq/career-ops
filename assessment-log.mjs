@@ -48,6 +48,7 @@ import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 const LOG_PATH = join(CAREER_OPS, 'data/assessments.tsv');
@@ -326,8 +327,13 @@ function printOpen(open, tz, source) {
 function addEntry(args, mode = 'add') {
   const fields = {};
   for (let i = 0; i < args.length; i++) {
-    const m = args[i].match(/^--(company|report|platform|subject|threshold|score|stale|kind|deadline|deliverable|requirements-url|submitted-at|proof)$/);
-    if (m) { fields[m[1]] = args[i + 1] ?? ''; i++; }
+    // Both spellings: `--company Acme` and `--company=Acme`. The `=` form is
+    // self-contained, so it must not consume the next argument.
+    const m = args[i].match(/^--(company|report|platform|subject|threshold|score|stale|kind|deadline|deliverable|requirements-url|submitted-at|proof)(?:=([\s\S]*))?$/);
+    if (m) {
+      if (m[2] !== undefined) fields[m[1]] = m[2];
+      else { fields[m[1]] = args[i + 1] ?? ''; i++; }
+    }
   }
   // LOCAL day: this is the date written into the appended assessments.tsv row,
   // and the UTC day stamped a user record with a day that had not happened yet
@@ -491,13 +497,15 @@ function printSummary(result) {
 }
 
 function openCommand(args) {
-  const tzIdx = args.indexOf('--tz');
   let zone;
   try {
-    if (tzIdx >= 0 && (args[tzIdx + 1] === undefined || args[tzIdx + 1].startsWith('--'))) {
+    // flagValue/hasFlag read `--tz=Zone` as well as `--tz Zone`; indexOf()
+    // cannot see the `=` form at all.
+    const tz = flagValue(args, '--tz');
+    if (hasFlag(args, '--tz') && (tz === undefined || tz === '' || tz.startsWith('--'))) {
       throw new Error('--tz requires an IANA timezone (e.g. America/Toronto)');
     }
-    zone = resolveTimeZone(tzIdx >= 0 ? args[tzIdx + 1] : undefined);
+    zone = resolveTimeZone(tz);
   } catch (e) {
     console.error(`assessment-log: ${e.message}`);
     process.exit(1);
@@ -530,8 +538,15 @@ function main() {
   }
 
   const validFlags = [...KNOWN_FLAGS, ...valueFlags, ...(args[0] === 'open' ? OPEN_FLAGS : [])];
-  const unknownFlags = args.filter((arg, index) =>
-    arg.startsWith('-') && !consumedValueIndices.has(index) && !validFlags.includes(arg));
+  // A `--flag=value` token names the part before '='; it is valid only for a
+  // value-taking flag (a boolean like --json with '=...' stays unknown), and it
+  // is self-contained so nothing marks the next index consumed. Same reading
+  // lib/cli-flags.mjs's validateFlags() gives.
+  const unknownFlags = args.filter((arg, index) => {
+    if (!arg.startsWith('-') || consumedValueIndices.has(index)) return false;
+    const flag = arg.split('=')[0];
+    return !validFlags.includes(flag) || (arg.includes('=') && !valueFlags.includes(flag));
+  });
   if (unknownFlags.length) {
     console.error(`assessment-log: unrecognized flag(s): ${unknownFlags.join(', ')}. Valid flags: ${validFlags.join(', ')}`);
     console.error(USAGE);
