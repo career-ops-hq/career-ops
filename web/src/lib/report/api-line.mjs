@@ -19,10 +19,12 @@ export function requestMethod(input, init) {
   const fromInit = init && typeof init.method === "string" ? init.method : "";
   const fromRequest =
     input && typeof input === "object" && "method" in input && typeof input.method === "string" ? input.method : "";
-  const method = (fromInit || fromRequest || "GET").toUpperCase();
+  const raw = fromInit || fromRequest || "GET";
   // A method is an HTTP token (RFC 9110 §5.6.2: one or more tchar); anything
-  // else is not worth putting in a report.
-  if (!/^[!#$%&'*+\-.^_`|~0-9A-Z]+$/.test(method)) return "?";
+  // else is not worth putting in a report. Checked before upper-casing, which
+  // turns some non-ASCII letters into ASCII ones (ß → SS, ſ → S).
+  if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(raw)) return "?";
+  const method = raw.toUpperCase();
   // push() cuts the whole line, so a long method would push the pathname and
   // status out of it: show its start and mark the cut instead.
   return method.length > MAX_METHOD ? `${method.slice(0, MAX_METHOD)}…` : method;

@@ -96,3 +96,12 @@ test("requestMethod: separators and non-ASCII are not token characters", () => {
     assert.equal(requestMethod("/api/x", { method }), "?", method);
   }
 });
+
+test("requestMethod: a non-ASCII letter that upper-cases to ASCII is still refused", () => {
+  // "geß".toUpperCase() is "GESS" and "ſet".toUpperCase() is "SET": valid
+  // tokens, so the check must run on the method as given.
+  for (const method of ["geß", "ſet", "ﬀ"]) {
+    assert.equal(requestMethod("/api/x", { method }), "?", method);
+  }
+  assert.equal(apiFailureLine("/api/x", { method: "ſet" }, fail(500), ORIGIN), "[api] ? /api/x → 500");
+});
