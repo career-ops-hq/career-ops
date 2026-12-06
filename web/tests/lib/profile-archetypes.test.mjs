@@ -52,8 +52,10 @@ test("an inline comment is not part of a name, and an empty first cell stays emp
     "<!-- between rows -->\n" +
     "|| Internal note |\n" +
     "|  | spaced empty |\n" +
-    "| Analytics Engineer | dbt |\n";
-  assert.deepEqual(parseProfileArchetypes(text), ["Data Engineer", "Analytics Engineer"]);
+    "| Analytics Engineer | dbt | <!-- a note that\n" +
+    "spans lines --> \n" +
+    "<!-- one\nmore --> | ML Engineer | models |\n";
+  assert.deepEqual(parseProfileArchetypes(text), ["Data Engineer", "Analytics Engineer", "ML Engineer"]);
 });
 
 test("a missing profile or table means no archetypes", (t) => {

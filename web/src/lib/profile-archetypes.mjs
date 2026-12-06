@@ -11,6 +11,30 @@ const MARKDOWN_HEADING = /^#{1,6}\s/;
 const SEPARATOR_CELL = /^:?-+:?$/;
 
 /**
+ * The text of one line outside HTML comments, and whether a comment is still
+ * open at its end. Mirrors stripHTMLComments in profile_archetypes.go.
+ */
+function stripHtmlComments(line, inComment) {
+  let visible = "";
+  let rest = line;
+  while (rest) {
+    if (inComment) {
+      const end = rest.indexOf("-->");
+      if (end < 0) return [visible, true];
+      rest = rest.slice(end + 3);
+      inComment = false;
+      continue;
+    }
+    const start = rest.indexOf("<!--");
+    if (start < 0) return [visible + rest, false];
+    visible += rest.slice(0, start);
+    rest = rest.slice(start + 4);
+    inComment = true;
+  }
+  return [visible, inComment];
+}
+
+/**
  * Archetype names from _profile.md text. A missing section or table gives [].
  * HTML comments, the header row and the separator row are skipped, and
  * emphasis markers around a name are stripped.
@@ -22,18 +46,12 @@ export function parseProfileArchetypes(text) {
   let inTable = false;
   let headerSeen = false;
   for (const raw of String(text ?? "").split("\n")) {
-    // An inline comment ("| **Data Engineer** <!-- primary --> |") is not
-    // part of the name; a comment that spans lines is handled below.
-    const line = raw.replace(/<!--.*?-->/g, "").trim();
-    if (!line && raw.includes("<!--")) continue;
-    if (inComment) {
-      inComment = !line.includes("-->");
-      continue;
-    }
-    if (line.startsWith("<!--")) {
-      inComment = !line.includes("-->");
-      continue;
-    }
+    const wasInComment = inComment;
+    let visible;
+    [visible, inComment] = stripHtmlComments(raw, inComment);
+    const line = visible.trim();
+    // A line that held only a comment is skipped; a blank line still ends the table.
+    if (!line && (wasInComment || raw.includes("<!--"))) continue;
     if (MARKDOWN_HEADING.test(line)) {
       if (inSection) break;
       inSection = TARGET_ROLES_HEADING.test(line);
