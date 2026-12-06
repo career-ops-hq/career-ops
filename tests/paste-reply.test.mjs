@@ -293,4 +293,16 @@ console.log('10. flag handling — = form, typos and a missing value are not the
   const emptyEq = run(['--file='], join(dir, 'empty.json'));
   check('an empty --file= exits non-zero with the missing-value message', emptyEq.status !== 0 && emptyEq.stderr.includes('--file requires a value'),
     `status=${emptyEq.status} stderr=${emptyEq.stderr.trim().slice(0, 300)}`);
+
+  // The empty separated operand is as missing as the empty equals form, and is
+  // reported ahead of --help instead of printing the help at exit 0.
+  const emptySep = run(['--file', ''], join(dir, 'empty-sep.json'));
+  check('an empty --file "" exits non-zero with the missing-value message', emptySep.status !== 0 && emptySep.stderr.includes('--file requires a value'),
+    `status=${emptySep.status} stderr=${emptySep.stderr.trim().slice(0, 300)}`);
+  const emptySepHelp = run(['--file', '', '--help'], join(dir, 'empty-sep-help.json'));
+  check('an empty --file "" before --help is not a successful help', emptySepHelp.status !== 0 && emptySepHelp.stderr.includes('--file requires a value') && emptySepHelp.stdout === '',
+    `status=${emptySepHelp.status} stdout=${emptySepHelp.stdout.slice(0, 80)} stderr=${emptySepHelp.stderr.trim().slice(0, 300)}`);
+  const help = run(['--help'], join(dir, 'help.json'));
+  check('a plain --help still prints usage and exits 0', help.status === 0 && help.stdout.includes('paste-reply.mjs'),
+    `status=${help.status}`);
 }

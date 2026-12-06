@@ -224,6 +224,13 @@ async function main() {
   // validateFlags splits on '=', and flagValue() reads what indexOf() cannot
   // see. requireOperand keeps the missing-value message ("--file requires a
   // value"), ahead of --help.
+  // requireOperand treats the empty equals form (`--file=`) as missing but not an
+  // empty separated operand, so `--file '' --help` printed the help at exit 0.
+  // Same condition, same message, and still ahead of --help.
+  if (args.some((a, i) => a === '--file' && args[i + 1] === '')) {
+    console.error('Error: --file requires a value');
+    process.exit(1);
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--file'], requireOperand: true });
 
   let input;
