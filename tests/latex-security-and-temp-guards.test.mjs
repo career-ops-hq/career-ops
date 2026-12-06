@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -154,12 +154,43 @@ test('build-cv-latex rejects bad flags/excess args, refuses symlink output, and 
     assert.equal(readFileSync(outside, 'utf8'), 'untouched');
   }
 
-  // Self-test uses an isolated mkdtempSync folder and leaves no predictable tmp files behind.
-  const selfRes = spawnSync(process.execPath, [BUILD, '--test'], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 });
+  // Preserve permissions and honor read-only targets on POSIX.
+  if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+    const privOut = join(dir, 'private.tex');
+    writeFileSync(privOut, 'old', { mode: 0o600 });
+    chmodSync(privOut, 0o600);
+    const privRes = spawnSync(process.execPath, [BUILD, input, privOut], {
+      cwd: ROOT, encoding: 'utf8', timeout: 30_000, env: { ...process.env, CAREER_OPS_ROOT: dir },
+    });
+    assert.equal(privRes.status, 0, privRes.stderr);
+    assert.equal(statSync(privOut).mode & 0o777, 0o600);
+
+    const roOut = join(dir, 'readonly.tex');
+    writeFileSync(roOut, 'keep me', { mode: 0o444 });
+    chmodSync(roOut, 0o444);
+    const roRes = spawnSync(process.execPath, [BUILD, input, roOut], {
+      cwd: ROOT, encoding: 'utf8', timeout: 30_000, env: { ...process.env, CAREER_OPS_ROOT: dir },
+    });
+    assert.notEqual(roRes.status, 0);
+    assert.equal(readFileSync(roOut, 'utf8'), 'keep me');
+    assert.equal(readdirSync(dir).some((name) => name.startsWith('.readonly.tex.part.')), false);
+    chmodSync(roOut, 0o644);
+  }
+
+  // Self-test uses an isolated mkdtempSync folder and cleans its own temp dir completely.
+  const isoTmp = join(dir, 'iso-tmp');
+  mkdirSync(isoTmp, { recursive: true });
+  const selfRes = spawnSync(process.execPath, [BUILD, '--test'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    timeout: 30_000,
+    env: { ...process.env, TMPDIR: isoTmp, TEMP: isoTmp, TMP: isoTmp },
+  });
   assert.equal(selfRes.status, 0, selfRes.stderr);
-  assert.equal(existsSync(join(tmpdir(), 'build-cv-latex-test.tex')), false);
-  assert.equal(existsSync(join(tmpdir(), 'build-cv-latex-test-input.json')), false);
   const report = JSON.parse(selfRes.stdout);
   assert.equal(report.status, 'self-test-passed');
+  assert.equal(dirname(dirname(report.path)), isoTmp);
+  assert.equal(existsSync(dirname(report.path)), false);
+  assert.deepEqual(readdirSync(isoTmp), []);
   assert.equal(readdirSync(dir).includes('out.tex'), false);
 });

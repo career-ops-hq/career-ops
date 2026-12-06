@@ -2,7 +2,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, stat } from 'fs/promises';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'fs';
+import { accessSync, chmodSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'fs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { resolve, dirname, basename, join } from 'path';
 import { fileURLToPath } from 'url';
@@ -337,13 +337,34 @@ async function main() {
     mkdirSync(outDir, { recursive: true });
   }
 
+  const initialStat = lstatSync(absOutput, { throwIfNoEntry: false });
+  if (initialStat && (initialStat.isSymbolicLink() || !initialStat.isFile())) {
+    console.error(`Refusing to overwrite ${initialStat.isSymbolicLink() ? 'symbolic link' : 'non-regular file'}: ${absOutput}`);
+    process.exit(1);
+  }
+  const existingMode = initialStat ? (initialStat.mode & 0o777) : undefined;
+  if (initialStat) {
+    accessSync(absOutput, fsConstants.W_OK);
+  }
+
   const stagedOut = join(outDir, `.${basename(absOutput)}.part.${process.pid}.${randomUUID()}`);
   try {
-    await writeFile(stagedOut, template, { encoding: 'utf-8', flag: 'wx' });
+    await writeFile(stagedOut, template, {
+      encoding: 'utf-8',
+      flag: 'wx',
+      ...(existingMode !== undefined ? { mode: existingMode } : {}),
+    });
+    if (existingMode !== undefined) {
+      chmodSync(stagedOut, existingMode);
+    }
     const preRenameLstat = lstatSync(absOutput, { throwIfNoEntry: false });
     if (preRenameLstat && (preRenameLstat.isSymbolicLink() || !preRenameLstat.isFile())) {
       console.error(`Refusing to overwrite ${preRenameLstat.isSymbolicLink() ? 'symbolic link' : 'non-regular file'}: ${absOutput}`);
+      rmSync(stagedOut, { force: true });
       process.exit(1);
+    }
+    if (preRenameLstat) {
+      accessSync(absOutput, fsConstants.W_OK);
     }
     renameSyncWithRetry(stagedOut, absOutput);
   } catch (err) {

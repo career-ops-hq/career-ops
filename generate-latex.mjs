@@ -24,7 +24,7 @@ import { randomUUID } from 'crypto';
 import { readFile, writeFile, stat, copyFile, rm } from 'fs/promises';
 import { resolve, basename, dirname, join } from 'path';
 import { execFileSync } from 'child_process';
-import { existsSync, lstatSync, mkdirSync } from 'fs';
+import { accessSync, constants as fsConstants, existsSync, lstatSync, mkdirSync } from 'fs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -290,6 +290,7 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
   if (report.compiled) {
     const compiledPdf = join(texDir, `${compileBase}.pdf`);
     let stagedPdf = null;
+    let finalized = false;
 
     try {
       const compiledStat = lstatSync(compiledPdf, { throwIfNoEntry: false });
@@ -300,10 +301,14 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
       if (preRenameStat && (preRenameStat.isSymbolicLink() || !preRenameStat.isFile())) {
         throw new Error(`refusing to overwrite ${preRenameStat.isSymbolicLink() ? 'symbolic link' : 'non-regular file'} at ${targetPdf}`);
       }
+      if (preRenameStat) {
+        accessSync(targetPdf, fsConstants.W_OK);
+      }
       stagedPdf = join(targetDir, `.${basename(targetPdf)}.part.${process.pid}.${randomUUID()}`);
       await copyFile(compiledPdf, stagedPdf);
       renameSyncWithRetry(stagedPdf, targetPdf);
       stagedPdf = null;
+      finalized = true;
       if (resolve(compiledPdf) !== resolve(targetPdf)) {
         await rm(compiledPdf, { force: true }).catch(() => {});
       }
@@ -320,6 +325,9 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
     } finally {
       if (stagedPdf) {
         await rm(stagedPdf, { force: true }).catch(() => {});
+      }
+      if (!finalized && engine === 'tectonic' && resolve(compiledPdf) !== resolve(targetPdf)) {
+        await rm(compiledPdf, { force: true }).catch(() => {});
       }
     }
 
