@@ -73,10 +73,38 @@ const (
 	minReadableBarW = 8
 )
 
-// Resize updates dimensions.
+// Resize updates dimensions and clamps scrollOffset to the resized viewport.
 func (m *StatsModel) Resize(width, height int) {
 	m.width = width
 	m.height = height
+	m.clampScroll()
+}
+
+func (m StatsModel) availHeight() int {
+	avail := m.height - 4 // header + help + padding
+	if avail < 3 {
+		return 3
+	}
+	return avail
+}
+
+func (m StatsModel) maxScrollOffset(body string) int {
+	contentLines := strings.Count(body, "\n") + 1
+	maxOffset := contentLines - m.availHeight()
+	if maxOffset < 0 {
+		return 0
+	}
+	return maxOffset
+}
+
+func (m *StatsModel) clampScroll() {
+	if m.scrollOffset < 0 {
+		m.scrollOffset = 0
+		return
+	}
+	if maxOffset := m.maxScrollOffset(m.renderBody()); m.scrollOffset > maxOffset {
+		m.scrollOffset = maxOffset
+	}
 }
 
 // contentWidth returns the number of columns a single panel may occupy. Above
@@ -141,21 +169,15 @@ func (m StatsModel) Update(msg tea.Msg) (StatsModel, tea.Cmd) {
 			m.scrollOffset += m.height / 2
 		case "pgup", "ctrl+u":
 			m.scrollOffset = max(0, m.scrollOffset-m.height/2)
+		case "g", "home":
+			m.scrollOffset = 0
+		case "G", "end":
+			m.scrollOffset = m.maxScrollOffset(m.renderBody())
 		} // end inner key switch
-		// Clamp against the full untruncated body height so panels beyond
-		// the first screen-full remain reachable regardless of terminal size.
-		// Using m.View() would measure the already-truncated render and
-		// produce a maxOffset of ~2, making content below the fold unreachable.
-		contentLines := strings.Count(m.renderBody(), "\n") + 1
-		maxOffset := contentLines - (m.height - 4)
-		if maxOffset < 0 {
-			maxOffset = 0
-		}
-		if m.scrollOffset > maxOffset {
-			m.scrollOffset = maxOffset
-		}
+		m.clampScroll()
 	case tea.WindowSizeMsg:
 		m.width, m.height = keyEvent.Width, keyEvent.Height
+		m.clampScroll()
 	} // end outer msg switch
 	return m, nil
 }
@@ -247,20 +269,20 @@ func (m StatsModel) View() string {
 	body := m.renderBody()
 
 	bodyLines := strings.Split(body, "\n")
+	availHeight := m.availHeight()
+	maxOffset := len(bodyLines) - availHeight
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
 	offset := m.scrollOffset
-	if offset >= len(bodyLines) {
-		offset = len(bodyLines) - 1
+	if offset > maxOffset {
+		offset = maxOffset
 	}
 	if offset < 0 {
 		offset = 0
 	}
 	if offset > 0 {
 		bodyLines = bodyLines[offset:]
-	}
-
-	availHeight := m.height - 4 // header + help + padding
-	if availHeight < 3 {
-		availHeight = 3
 	}
 	if len(bodyLines) > availHeight {
 		bodyLines = bodyLines[:availHeight]
