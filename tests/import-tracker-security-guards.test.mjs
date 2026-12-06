@@ -31,9 +31,12 @@ function makeRoot({ tracker = '# Applications Tracker\n\n| # | Date | Company | 
 }
 
 function runCli(args, root) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('CAREER_OPS_')),
+  );
   return spawnSync(process.execPath, [SCRIPT, ...args], {
     cwd: ROOT,
-    env: { ...process.env, CAREER_OPS_ROOT: root },
+    env: { ...env, CAREER_OPS_ROOT: root },
     encoding: 'utf-8',
   });
 }

@@ -29,7 +29,7 @@ import { parseCsv } from './linkedin-join.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey } from './tracker-parse.mjs';
 import { loadCanonicalStates, resolveCanonicalState } from './tracker-utils.mjs';
 import { normalizeUrl } from './url-key.mjs';
-import { getCareerOpsRoot, resolveTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
+import { getCareerOpsRoot, rawTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import { reserveReportNumbers, releaseReportNumbers } from './reserve-report-num.mjs';
 import { tsvSafe, slugifyCompany, isPostingUrl } from './lib/tracker-addition.mjs';
 import { hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -420,16 +420,18 @@ if (isMainModule(import.meta.url)) {
   if (!fileStat.isFile()) fail(`not a regular file: ${file}`);
 
   const confirm = hasFlag(args, '--confirm');
-  let trackerPath = resolveTrackerPath(dataRoot);
+  const lexicalReadPath = rawTrackerPath(dataRoot);
+  let trackerPath = lexicalReadPath;
   let tracker;
   try {
-    tracker = readTracker(trackerPath);
+    tracker = readTracker(lexicalReadPath);
     if (!tracker.exists) {
-      const writePath = resolveTrackerPathForWrite(dataRoot);
-      const writeStat = inspectTrackerPath(writePath);
-      if (writeStat?.isSymbolicLink()) throw new Error(`Refusing symlink tracker: ${writePath}`);
-      if (writeStat && !writeStat.isFile()) throw new Error(`Tracker path is not a regular file: ${writePath}`);
-      trackerPath = writePath;
+      const envTracker = process.env.CAREER_OPS_TRACKER?.trim();
+      const lexicalWritePath = envTracker ? resolve(CODE_ROOT, envTracker) : resolveTrackerPathForWrite(dataRoot);
+      const writeStat = inspectTrackerPath(lexicalWritePath);
+      if (writeStat?.isSymbolicLink()) throw new Error(`Refusing symlink tracker: ${lexicalWritePath}`);
+      if (writeStat && !writeStat.isFile()) throw new Error(`Tracker path is not a regular file: ${lexicalWritePath}`);
+      trackerPath = resolveTrackerPathForWrite(dataRoot);
     }
   } catch (err) {
     fail(err.message);
