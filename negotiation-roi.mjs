@@ -12,7 +12,8 @@
  *
  *   A story-bank.md numeric claim is used ONLY if the same number, with a
  *   matching unit, ALSO appears verbatim in cv.md — for a before/after claim,
- *   both numbers in the SAME cv.md sentence. If it doesn't, the claim is
+ *   both numbers in the SAME cv.md sentence, where the second may leave its
+ *   unit out ("8 hours to 2"). If it doesn't, the claim is
  *   EXCLUDED from output entirely — not flagged, not included with a
  *   caveat. Pulling an unverified figure into words a candidate will say out
  *   loud in a negotiation is a higher-stakes place for a fabrication to land
@@ -109,6 +110,12 @@ const WAGE_TEXT_RE = /\$\s?(\d+(?:\.\d+)?)\s*(?:\/|per\s+)\s*(?:hr|hour)\b/i;
 // example this issue was filed with). `[^.\n\d]{0,40}?` keeps the connector
 // short so unrelated numbers elsewhere in the sentence aren't bridged.
 const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?)?\b/gi;
+
+// The same phrase in cv.md with no unit on the second number ("8 hours to 2").
+// The gate reads that number as hours only when nothing after it says what else
+// it counts: the clause ends there, or a connecting word follows. "8 hours to 2
+// engineers" and "8 hours to 2,000 requests" are not a reduction to 2 hours.
+const CV_BARE_HOURS_RE = /(?<![\w.,])(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)(?=\s*(?:$|[;:!?)]|[.,](?!\d))|\s+(?:by|with|using|through|via|after|per|each|every|for|while|when|and(?!\s+\d))\b)/gi;
 
 const PERCENT_REDUCTION_RE = /(?:cut|reduced?|decreased?|dropped|shaved)[^.\n]{0,60}?by\s+(\d+(?:\.\d+)?)\s*%/gi;
 
@@ -207,6 +214,8 @@ function cvSentences(text) {
 
 /**
  * Verify a claim's number(s) appear verbatim (with a matching unit) in cv.md.
+ * The second number of a time reduction may leave its unit out, as in the story
+ * bank: "8 hours to 2" in cv.md backs the same words there (CV_BARE_HOURS_RE).
  * A time reduction needs both numbers in ONE cv.md sentence: "8 hours of
  * on-call coverage" in one bullet and "a 2 hours workshop" in another are two
  * unrelated facts, not a reduction from 8 hours to 2.
@@ -220,8 +229,10 @@ export function verifyClaim(claim, cvText) {
   if (claim.type === 'time-reduction') {
     const beforeVariants = numberVariants(claim.before.value, HOUR_UNIT_FAMILY);
     const afterVariants = numberVariants(claim.after.value, isMinutes(claim.after.unit) ? MINUTE_UNIT_FAMILY : HOUR_UNIT_FAMILY);
+    const statesBareHours = (sentence) => !isMinutes(claim.after.unit)
+      && [...sentence.matchAll(CV_BARE_HOURS_RE)].some((m) => Number(m[1]) === claim.before.value && Number(m[2]) === claim.after.value);
     const verified = cvSentences(text).some((sentence) =>
-      anyVariantInText(beforeVariants, sentence) && anyVariantInText(afterVariants, sentence));
+      (anyVariantInText(beforeVariants, sentence) && anyVariantInText(afterVariants, sentence)) || statesBareHours(sentence));
     return { verified, checkedVariants: [...beforeVariants, ...afterVariants] };
   }
   if (claim.type === 'percent-reduction') {
