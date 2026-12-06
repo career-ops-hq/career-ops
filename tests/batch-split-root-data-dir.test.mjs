@@ -14,6 +14,9 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, relative, resolve } from 'node:path';
 import { getBash, linkNodeModules, ROOT, toBashPath } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { batchInputLockTarget, seedLegacyBatchInput } from '../sync-batch-input.mjs';
+import { acquirePipelineLock } from '../pipeline-lock.mjs';
+import { releaseOrWarn } from '../lib/dir-lock.mjs';
 
 const RUNNER_SRC = readFileSync(join(ROOT, 'batch', 'batch-runner.sh'), 'utf8').replace(/\r\n/g, '\n');
 const MODES = ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_ROOT', 'marker'];
@@ -451,4 +454,114 @@ test('batch-tailor.mjs names the data-root batch-state.tsv when neither root has
   assert.equal(r.status, 1, describeSpawn(r));
   assert.ok(r.stderr.includes(join(f.data, 'batch', 'batch-state.tsv')),
     `expected missing-file error to name the data-root path:\n${r.stderr}`);
+});
+
+test('sync-batch-input.mjs --prune prunes legacy checkout queue before copying and allocates above original max ID', (t) => {
+  const f = makeScriptFixture(t, 'sync-batch-input.mjs', { assets: ['tracker-aliases.json'], nodeModules: true });
+  if (!f) return;
+  write(join(f.code, 'batch', 'batch-input.tsv'), [
+    '# batch-input.tsv',
+    '2\thttps://example.com/kept\tpipeline\tKept',
+    '5\thttps://example.com/stale\tpipeline\tStale',
+  ].join('\n') + '\n');
+  write(join(f.data, 'data', 'pipeline.md'), [
+    '## Pending',
+    '- [ ] https://example.com/kept | Acme | Engineer',
+    '- [ ] https://example.com/fresh | Beta | Engineer',
+  ].join('\n') + '\n');
+
+  const r = spawnSync(process.execPath, [join(f.code, 'sync-batch-input.mjs'), '--prune'], {
+    cwd: f.base,
+    encoding: 'utf8',
+    timeout: 30_000,
+    env: cleanEnv({ CAREER_OPS_DATA_DIR: f.data }),
+  });
+  assert.equal(r.status, 0, describeSpawn(r));
+  const content = readFileSync(join(f.data, 'batch', 'batch-input.tsv'), 'utf8');
+  assert.doesNotMatch(content, /https:\/\/example\.com\/stale/, 'stale legacy row must be pruned');
+  assert.match(content, /^2\thttps:\/\/example\.com\/kept\t/m, 'surviving legacy ID must be preserved');
+  assert.match(content, /^6\thttps:\/\/example\.com\/fresh\t/m, 'new ID must be allocated above original max ID 5');
+});
+
+test('seedLegacyBatchInput respects queue-writer lock and never overwrites a concurrently created queue', async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'batch-seed-lock-')));
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const legacyPath = join(base, 'checkout', 'batch', 'batch-input.tsv');
+  const inputPath = join(base, 'data', 'batch', 'batch-input.tsv');
+  write(legacyPath, 'id\turl\tsource\tnotes\n1\thttps://example.com/legacy\tpipeline\t-\n');
+
+  const lock = await acquirePipelineLock(batchInputLockTarget(inputPath));
+  let seedDone = false;
+  const seedPromise = seedLegacyBatchInput(inputPath, legacyPath).then((res) => {
+    seedDone = true;
+    return res;
+  });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(seedDone, false, 'seeding must wait while sync-batch-input holds the queue lock');
+
+  // Simulate sync-batch-input creating the data-root queue before releasing the lock.
+  write(inputPath, 'id\turl\tsource\tnotes\n1\thttps://example.com/concurrent-new\tpipeline\t-\n');
+  releaseOrWarn(lock);
+
+  const seeded = await seedPromise;
+  assert.equal(seeded, false, 'seeding must not overwrite a file created while waiting for the lock');
+  const finalContent = readFileSync(inputPath, 'utf8');
+  assert.match(finalContent, /https:\/\/example\.com\/concurrent-new/);
+  assert.doesNotMatch(finalContent, /https:\/\/example\.com\/legacy/);
+});
+
+test('batch-runner.sh does not apply legacy checkout state for a different queue URL', (t) => {
+  const f = makeRunnerCheckout(t);
+  const data = join(f.base, 'user-data');
+  // Data-root already has a new queue reusing ID 1 for /new, while ID 2 matches /legacy-done.
+  write(join(data, 'batch', 'batch-input.tsv'), [
+    'id\turl\tsource\tnotes',
+    '1\thttps://example.com/new\tpipeline\t-',
+    '2\thttps://example.com/legacy-done\tpipeline\t-',
+  ].join('\n') + '\n');
+  write(join(f.code, 'batch', 'batch-state.tsv'), [
+    STATE_HEADER.trimEnd(),
+    '1\thttps://example.com/old\tcompleted\t-\t-\t001\t4.5\t-\t0',
+    '2\thttps://example.com/legacy-done\tcompleted\t-\t-\t002\t4.3\t-\t0',
+  ].join('\n') + '\n');
+
+  // Dry run must still schedule ID 1 (/new) and skip ID 2 (/legacy-done).
+  const dry = runRunner(f, data, { CAREER_OPS_DATA_DIR: data }, ['--dry-run']);
+  assert.equal(dry.status, 0, describeSpawn(dry, 'dry-run failed:\n'));
+  assert.match(dry.stdout, /#1.*https:\/\/example\.com\/new/, 'dry-run must not skip /new due to legacy /old');
+  assert.doesNotMatch(dry.stdout, /https:\/\/example\.com\/legacy-done/, 'dry-run must preserve matching legacy completion');
+
+  // Real run must evaluate ID 1 (/new) and preserve ID 2 (/legacy-done) without re-evaluating it.
+  const run = runRunner(f, data, { CAREER_OPS_DATA_DIR: data }, ['--max-retries', '2']);
+  assert.equal(run.status, 0, describeSpawn(run, 'run failed:\n'));
+  const state = readFileSync(join(data, 'batch', 'batch-state.tsv'), 'utf8');
+  assert.match(state, /^1\thttps:\/\/example\.com\/new\tcompleted\t/m, '/new must be evaluated');
+  assert.match(state, /^2\thttps:\/\/example\.com\/legacy-done\tcompleted\t/m, 'matching legacy completion must be kept');
+  assert.ok(!existsSync(join(data, 'batch', 'logs', '001-2.log')), 'matching legacy completion must not be re-evaluated');
+});
+
+test('batch-runner.sh skips identity-conflicting legacy recovery records while keeping matching ones recoverable', (t) => {
+  const f = makeRunnerCheckout(t);
+  const data = join(f.base, 'user-data');
+  write(join(data, 'batch', 'batch-input.tsv'), [
+    'id\turl\tsource\tnotes',
+    '1\thttps://example.com/url-b\tpipeline\t-',
+    '2\thttps://example.com/url-match\tpipeline\t-',
+  ].join('\n') + '\n');
+  write(join(data, 'batch', 'batch-state.tsv'),
+    STATE_HEADER + '1\thttps://example.com/url-b\tfailed\t-\t-\t-\t-\ttransient\t0\n');
+  const legacyRecDir = join(f.code, 'batch', 'batch-state-recovery.d');
+  write(join(legacyRecDir, 'rec-conflict'),
+    '1\thttps://example.com/url-a\tcompleted\t-\t-\t001\t4.5\t-\t0\n');
+  write(join(legacyRecDir, 'rec-match'),
+    '2\thttps://example.com/url-match\tcompleted\t-\t-\t002\t4.4\t-\t0\n');
+
+  const run = runRunner(f, data, { CAREER_OPS_DATA_DIR: data }, ['--max-retries', '2']);
+  assert.equal(run.status, 0, describeSpawn(run, 'run failed:\n'));
+  const state = readFileSync(join(data, 'batch', 'batch-state.tsv'), 'utf8');
+  assert.match(state, /^1\thttps:\/\/example\.com\/url-b\tcompleted\t/m, 'conflicting legacy recovery must not mask url-b');
+  assert.doesNotMatch(state, /https:\/\/example\.com\/url-a/, 'conflicting legacy recovery must not overwrite state');
+  assert.match(state, /^2\thttps:\/\/example\.com\/url-match\tcompleted\t/m, 'matching legacy recovery must be merged');
+  assert.ok(!existsSync(join(data, 'batch', 'logs', '001-2.log')), 'matching recovered job must not be re-evaluated');
+  assert.ok(existsSync(join(legacyRecDir, 'rec-conflict')), 'conflicting legacy file stays separate in checkout');
 });

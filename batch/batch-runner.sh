@@ -475,14 +475,24 @@ check_status_prerequisites() {
 }
 
 # On a split-root install, seed the data-root queue from a legacy checkout copy
-# on first run without ever writing to the checkout.
+# on first run without ever writing to the checkout. Acquires the same queue
+# lock that sync-batch-input.mjs uses and creates the file exclusively so a
+# concurrent sync cannot be truncated or overwritten.
 seed_legacy_batch_input() {
   if [[ -n "${BATCH_DIR:-}" && -n "${SCRIPT_DIR:-}" && "$BATCH_DIR" != "$SCRIPT_DIR" && ! -f "$INPUT_FILE" && -f "$SCRIPT_DIR/batch-input.tsv" ]]; then
     if [[ "${DRY_RUN:-false}" == "true" ]]; then
       INPUT_FILE="$SCRIPT_DIR/batch-input.tsv"
+    elif [[ -f "$PROJECT_DIR/sync-batch-input.mjs" ]] && command -v node >/dev/null 2>&1; then
+      node --input-type=module -e '
+        import { pathToFileURL } from "node:url";
+        const [modPath, inputPath, legacyPath] = process.argv.slice(1);
+        const { seedLegacyBatchInput } = await import(pathToFileURL(modPath).href);
+        await seedLegacyBatchInput(inputPath, legacyPath);
+      ' "$PROJECT_DIR/sync-batch-input.mjs" "$INPUT_FILE" "$SCRIPT_DIR/batch-input.tsv"
     else
       mkdir -p "$BATCH_DIR"
-      cat "$SCRIPT_DIR/batch-input.tsv" > "$INPUT_FILE"
+      # No-clobber fallback for minimal checkouts without sync-batch-input.mjs.
+      (set -C; cat "$SCRIPT_DIR/batch-input.tsv" > "$INPUT_FILE") 2>/dev/null || true
     fi
   fi
 }
@@ -490,6 +500,8 @@ seed_legacy_batch_input() {
 # Initialize state file if it doesn't exist. On a split-root install, preserve
 # any legacy checkout state by copying it under the data root (never touching
 # the checkout) so prior completed rows stay recognized and are not re-queued.
+# Rows whose id is assigned to a different URL in the active $INPUT_FILE are
+# omitted so stale legacy completions cannot mask a new queue entry.
 init_state() {
   if [[ ! -f "$STATE_FILE" ]]; then
     if [[ -n "${BATCH_DIR:-}" && -n "${SCRIPT_DIR:-}" && "$BATCH_DIR" != "$SCRIPT_DIR" && -s "$SCRIPT_DIR/batch-state.tsv" ]]; then
@@ -497,7 +509,20 @@ init_state() {
         STATE_FILE="$SCRIPT_DIR/batch-state.tsv"
       else
         mkdir -p "$(dirname "$STATE_FILE")"
-        cat "$SCRIPT_DIR/batch-state.tsv" > "$STATE_FILE"
+        if [[ -f "$INPUT_FILE" ]]; then
+          awk -F'\t' '
+            NR == FNR {
+              if ($0 ~ /^[[:space:]]*#/ || $1 == "id" || $1 == "" || $2 == "") next
+              input_url[$1] = $2
+              next
+            }
+            FNR == 1 { print; next }
+            ($1 in input_url) && $2 != "" && input_url[$1] != $2 { next }
+            { print }
+          ' "$INPUT_FILE" "$SCRIPT_DIR/batch-state.tsv" > "$STATE_FILE"
+        else
+          cat "$SCRIPT_DIR/batch-state.tsv" > "$STATE_FILE"
+        fi
       fi
     else
       mkdir -p "$(dirname "$STATE_FILE")"
@@ -712,28 +737,45 @@ run_with_state_flock() {
   return "$status"
 }
 
-# Get status of an offer from state file
+# Get status of an offer from state file. When an expected URL is passed,
+# require the state row's URL to match (or be empty for older records) so a
+# legacy completion for a reused numeric ID cannot mask a different queue URL.
 get_status() {
   local id="$1"
+  local url="${2:-}"
   if [[ ! -f "$STATE_FILE" ]]; then
     echo "none"
     return
   fi
   local status
-  status=$(awk -F'\t' -v id="$id" '$1 == id { print $3 }' "$STATE_FILE")
+  status=$(awk -F'\t' -v id="$id" -v url="$url" '$1 == id && (url == "" || $2 == "" || $2 == url) { print $3 }' "$STATE_FILE")
   echo "${status:-none}"
 }
 
 # Get retry count for an offer
 get_retries() {
   local id="$1"
+  local url="${2:-}"
   if [[ ! -f "$STATE_FILE" ]]; then
     echo "0"
     return
   fi
   local retries
-  retries=$(awk -F'\t' -v id="$id" '$1 == id { print $9 }' "$STATE_FILE")
+  retries=$(awk -F'\t' -v id="$id" -v url="$url" '$1 == id && (url == "" || $2 == "" || $2 == url) { print $9 }' "$STATE_FILE")
   echo "${retries:-0}"
+}
+
+# Look up the URL bound to an offer ID in $INPUT_FILE or $STATE_FILE.
+get_input_url() {
+  local id="$1"
+  [[ -f "$INPUT_FILE" ]] || return 0
+  awk -F'\t' -v id="$id" '$0 !~ /^[[:space:]]*#/ && $1 != "id" && $1 == id { print $2; exit }' "$INPUT_FILE"
+}
+
+get_state_url() {
+  local id="$1"
+  [[ -f "$STATE_FILE" ]] || return 0
+  awk -F'\t' -v id="$id" 'NR > 1 && $1 == id { print $2; exit }' "$STATE_FILE"
 }
 
 # Read spend_tier from $PROFILE_FILE (config/profile.yml, or the file
@@ -1030,10 +1072,18 @@ recovery_record_is_superseded() {
 # mkdir lock.
 #
 # Exit codes: 0 merged · 3 superseded (record is stale, caller should drop
-# it) · anything else is a real failure. 3 avoids colliding with the 1 that
+# it) · 4 identity conflict (same id belongs to a different URL in state) ·
+# anything else is a real failure. 3/4 avoid colliding with the 1 that
 # acquire_state_lock returns when the lock itself is unreachable.
 reconcile_one_unlocked() {
   local id="$1"
+  local url="${2:-}"
+  local current_url
+  current_url=$(get_state_url "$id")
+  if [[ -n "$url" && -n "$current_url" && "$current_url" != "$url" ]]; then
+    echo "    Conflict: offer id=$id belongs to '$current_url' in state — keeping recovery record for '$url' separate."
+    return 4
+  fi
   local current
   current=$(get_status "$id")
   if recovery_record_is_superseded "$current"; then
@@ -1108,6 +1158,16 @@ reconcile_recovery_records() {
       rm -f "$f"
       continue
     fi
+    local qurl surl
+    qurl=$(get_input_url "$rid")
+    surl=$(get_state_url "$rid")
+    if [[ -n "$rurl" ]] && { { [[ -n "$qurl" && "$qurl" != "$rurl" ]]; } || { [[ -n "$surl" && "$surl" != "$rurl" ]]; }; }; then
+      echo "    WARN: skipping recovery record $f (id=$rid url=$rurl conflicts with active url=${surl:-$qurl})" >&2
+      mkdir -p "$BATCH_DIR/batch-state-recovery-conflicts.d"
+      mv -f "$f" "$BATCH_DIR/batch-state-recovery-conflicts.d/$(basename "$f")"
+      superseded=$((superseded + 1))
+      continue
+    fi
     rc=0
     reconcile_one "$rid" "$rurl" "$rstatus" "$rstarted" "$rcompleted" "$rreport" "$rscore" "$rerror" "$rretries" || rc=$?
     if (( rc == 0 )); then
@@ -1118,6 +1178,10 @@ reconcile_recovery_records() {
       # finished. Dropping the file is correct; keeping it would retry the
       # same rollback on every subsequent run.
       rm -f "$f"
+      superseded=$((superseded + 1))
+    elif (( rc == 4 )); then
+      mkdir -p "$BATCH_DIR/batch-state-recovery-conflicts.d"
+      mv -f "$f" "$BATCH_DIR/batch-state-recovery-conflicts.d/$(basename "$f")"
       superseded=$((superseded + 1))
     else
       still_failed=$((still_failed + 1))
@@ -1141,13 +1205,23 @@ reconcile_recovery_records() {
       printf '%s\n' "$lbase" >> "$legacy_marker"
       continue
     fi
+    local lqurl lsurl
+    lqurl=$(get_input_url "$rid")
+    lsurl=$(get_state_url "$rid")
+    if [[ -n "$rurl" ]] && { { [[ -n "$lqurl" && "$lqurl" != "$rurl" ]]; } || { [[ -n "$lsurl" && "$lsurl" != "$rurl" ]]; }; }; then
+      echo "    WARN: skipping legacy recovery record $f (id=$rid url=$rurl conflicts with active url=${lsurl:-$lqurl})" >&2
+      mkdir -p "$BATCH_DIR"
+      printf '%s\n' "$lbase" >> "$legacy_marker"
+      superseded=$((superseded + 1))
+      continue
+    fi
     rc=0
     reconcile_one "$rid" "$rurl" "$rstatus" "$rstarted" "$rcompleted" "$rreport" "$rscore" "$rerror" "$rretries" || rc=$?
     if (( rc == 0 )); then
       mkdir -p "$BATCH_DIR"
       printf '%s\n' "$lbase" >> "$legacy_marker"
       merged=$((merged + 1))
-    elif (( rc == 3 )); then
+    elif (( rc == 3 || rc == 4 )); then
       mkdir -p "$BATCH_DIR"
       printf '%s\n' "$lbase" >> "$legacy_marker"
       superseded=$((superseded + 1))
@@ -2587,7 +2661,7 @@ main() {
     fi
 
     local status
-    status=$(get_status "$id")
+    status=$(get_status "$id" "$url")
 
     # No command-line retry flag constitutes a user's agency answer.
     if [[ "$status" == "needs_confirmation" ]]; then
@@ -2606,7 +2680,7 @@ main() {
       fi
       # Check retry limit
       local retries
-      retries=$(get_retries "$id")
+      retries=$(get_retries "$id" "$url")
       if (( retries >= MAX_RETRIES )); then
         echo "SKIP #$id: max retries ($MAX_RETRIES) reached"
         continue
@@ -2623,7 +2697,7 @@ main() {
       # Skip failed offers that hit retry limit (unless --retry-failed)
       if [[ "$status" == "failed" ]]; then
         local retries
-        retries=$(get_retries "$id")
+        retries=$(get_retries "$id" "$url")
         if (( retries >= MAX_RETRIES )); then
           echo "SKIP #$id: failed and max retries reached (use --retry-failed to force)"
           continue
@@ -2657,7 +2731,7 @@ main() {
     echo "=== DRY RUN (no processing) ==="
     for i in "${!pending_ids[@]}"; do
       local status
-      status=$(get_status "${pending_ids[$i]}")
+      status=$(get_status "${pending_ids[$i]}" "${pending_urls[$i]}")
       echo "  #${pending_ids[$i]}: ${pending_urls[$i]} [${pending_sources[$i]}] (status: $status)"
     done
     echo ""
