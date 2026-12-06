@@ -13,18 +13,20 @@
 // What it counts is call sites, not checks at run time. A check that loops over
 // a table runs once per row but is one site here, so adding a row to an existing
 // table is not caught. Adding a section, or a new assertion to an existing one, is.
+// The match is textual, so a comment that reads like a call ("→ pass (no
+// signal)") counts too. Those rarely change, so they only raise the baseline.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const INLINE_CHECK_CEILING = 2695;
+const INLINE_CHECK_CEILING = 2701;
 
 const ROOT = join(import.meta.dirname, '..');
 const BEGIN = /^\/\/ ── INLINE SECTIONS: BEGIN ─+$/gm;
 const END = /^\/\/ ── INLINE SECTIONS: END ─+$/gm;
-const CHECK_SITE = /\b(?:pass|fail|failIn)\(/g;
+const CHECK_SITE = /\b(?:pass|fail|failIn)[ \t]*\(/g;
 
 /**
  * The pass()/fail()/failIn() call sites between test-all.mjs's markers.
@@ -64,11 +66,12 @@ test('the count sees a new check site and ignores code outside the markers', () 
     begin,
     "if (ok) pass('a'); else fail('b');",
     "failIn('section', 'c');",
+    "pass ('spaced');",
     'bypass(x); warn(y);',
     end,
     "fail('after the markers');",
   ].join('\n');
-  assert.equal(countInlineCheckSites(runner), 3);
-  assert.equal(countInlineCheckSites(runner.replace(end, `pass('new');\n${end}`)), 4);
+  assert.equal(countInlineCheckSites(runner), 4);
+  assert.equal(countInlineCheckSites(runner.replace(end, `pass('new');\n${end}`)), 5);
   assert.throws(() => countInlineCheckSites(runner.replace(end, '')), /one INLINE SECTIONS: BEGIN marker and one END marker/);
 });
