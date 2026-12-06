@@ -63,7 +63,8 @@ try {
     ? pass(`followup-cadence resolves states.yml aliases under a data root (${cadenceExpected})`)
     : fail(`followup-cadence under a data root produced "${cadence}", expected "${cadenceExpected}"`);
 
-  // 3. Source-level guard against the class: a variable bound to getCareerOpsRoot()
+  // 3. Source-level guard against the class: a variable bound to getDataRoot()
+  //    (or its older name, getCareerOpsRoot())
   //    must not be joined onto a System Layer directory. modes/_profile.md,
   //    _custom.md and _brief.md are the documented exceptions — those specific
   //    files ARE user data that happens to live under modes/.
@@ -71,7 +72,7 @@ try {
   const offenders = [];
   for (const file of readdirSync(ROOT).filter(f => f.endsWith('.mjs'))) {
     const src = readFileSync(join(ROOT, file), 'utf-8');
-    const dataVars = [...src.matchAll(/const\s+(\w+)\s*=\s*getCareerOpsRoot\(\)/g)].map(m => m[1]);
+    const dataVars = [...src.matchAll(/const\s+(\w+)\s*=\s*(?:getCareerOpsRoot|getDataRoot)\(\)/g)].map(m => m[1]);
     if (!dataVars.length) continue;
     for (const v of dataVars) {
       const re = new RegExp(`join\\(\\s*${v}\\s*,\\s*['"\`](templates|modes)\\b([^)]*)\\)`, 'g');
@@ -94,6 +95,17 @@ try {
   /console\.error\(/.test(src.slice(src.indexOf('function canonicalStates'), src.indexOf('function normalizeStatus')))
     ? pass('normalize-statuses reports an unreadable states.yml on stderr instead of degrading silently')
     : fail('normalize-statuses swallows a states.yml load failure with no diagnostic (#3500)');
+
+  // 5. path-resolver names both roots: getCodeRoot() stays on the checkout,
+  //    getDataRoot() follows the override, and the older getCareerOpsRoot()
+  //    name is the same function.
+  const roots = JSON.parse(runWithDataRoot(
+    `import('./path-resolver.mjs').then(m => console.log(JSON.stringify(` +
+    `{ code: m.getCodeRoot(), data: m.getDataRoot(), alias: m.getCareerOpsRoot === m.getDataRoot })))`,
+  ));
+  roots.code === ROOT && roots.data === dataRoot && roots.alias === true
+    ? pass('getCodeRoot() is the checkout, getDataRoot() the override, getCareerOpsRoot an alias of it')
+    : fail(`path-resolver roots under a data root: ${JSON.stringify(roots)} (expected code=${ROOT}, data=${dataRoot}, alias=true)`);
 } finally {
   rmSync(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
