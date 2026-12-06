@@ -1072,6 +1072,28 @@ Possible JSON responses:
 
 The `local` field in the JSON output stays a bare semver string (e.g., `"1.32.0"`). A separate `local_sha` field is provided alongside it when the install is a git checkout — containing the short commit SHA (e.g., `"ae919b6f"`). For tarball installs without git metadata, `local_sha` will be omitted. This lets a bug report identify the exact tree under test, not just the release name (two installs pulled days apart can share a version string while running different code — see #3203).
 
+**`web`: whether `web/` is behind.** `web/` is its own release component (tagged `web-vX.Y.Z`) and `update` never changes it (#3269), so an install keeps the `web/` it was cloned with. That includes `web/scripts/scheduled-jobs-runner.mjs`, which a scheduled-scan service runs. `up-to-date`, `dismissed` and `update-available` therefore also carry a `web` object. It compares the `version` in the installed `web/package.json` with the one the target ships: `web/package.json` at the release tag, or at `main` with `--channel main`. `status` still describes the core only.
+
+| `web.status` | Meaning |
+|---|---|
+| `absent` | No `web/` in this checkout. Nothing to compare, and nothing is fetched |
+| `current` | Same version as the target (`local`, `remote`, `ref`) |
+| `stale` | Older than the target. `check` also prints a notice on stderr; stdout stays one JSON line |
+| `ahead` | Newer than the target, as in a checkout ahead of the release |
+| `unknown` | One side's version could not be read (missing or unparseable `web/package.json`, or the target's could not be fetched). `detail` says which. Never treated as stale |
+
+The comparison is by web release version, so on `--channel main` a `web/` that matches main's web version but predates commits made since that web release reads as `current`.
+
+To bring a stale `web/` up to date by hand, in the career-ops checkout (this replaces any change you made under `web/`; use `refs/heads/main` in place of the tag if you follow `main`):
+
+```bash
+git fetch https://github.com/career-ops-hq/career-ops.git refs/tags/career-ops-vX.Y.Z
+git restore --source=FETCH_HEAD --staged --worktree -- web/
+git commit -m "chore: update web/ to career-ops-vX.Y.Z" -- web/
+```
+
+Then, if the web app runs as a service, `node web/scripts/web-service.mjs restart`: it reinstalls and rebuilds before serving (see `web/README.md`). Otherwise run `npm ci` in `web/`, plus `npm run build` if you serve a production build.
+
 **Exit codes:** `0` always.
 
 ---
