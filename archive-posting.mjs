@@ -24,8 +24,8 @@
  */
 
 import { open, unlink, readFile } from 'fs/promises';
-import { createHash } from 'crypto';
-import { existsSync, mkdirSync } from 'fs';
+import { createHash, randomUUID } from 'crypto';
+import { existsSync, lstatSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -37,6 +37,8 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { detectNonContentMarker, MIN_ARCHIVE_CHARS } from './check-jd-archive.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -516,28 +518,30 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     await postingPdfText(pdfBuffer, { expectedText: bodyText, title: h1Text || detected.role || '', company: detected.company || company, expectedRole });
 
     const baseFilename = captureFilename(company, role, url);
+    const stagedPath = join(JDS_DIR, `.capture-${randomUUID()}.tmp`);
     let filename;
-    // URL identity separates requisitions; exclusive creation also preserves
-    // older snapshots of the same URL, including simultaneous captures.
-    for (let attempt = 0; ; attempt++) {
-      filename = attempt ? baseFilename.replace(/\.pdf$/, `-${attempt + 1}.pdf`) : baseFilename;
-      const outputPath = join(JDS_DIR, filename);
-      let file;
+    const file = await open(stagedPath, 'wx');
+    try {
+      await file.writeFile(pdfBuffer);
+      await file.close();
+      // Capture lookups see only complete PDFs. Serialize destination selection
+      // and the rename so concurrent captures still keep separate snapshots.
+      const lock = await acquireDirLock(join(JDS_DIR, '.posting-capture.lock'), {
+        timeoutMs: 8_000, retryMs: 80, staleMs: 30_000,
+      });
       try {
-        file = await open(outputPath, 'wx');
-      } catch (err) {
-        if (err.code === 'EEXIST') continue;
-        throw err;
+        filename = baseFilename;
+        for (let suffix = 2; lstatSync(join(JDS_DIR, filename), { throwIfNoEntry: false }); suffix++) {
+          filename = baseFilename.replace(/\.pdf$/, `-${suffix}.pdf`);
+        }
+        renameSyncWithRetry(stagedPath, join(JDS_DIR, filename));
+      } finally {
+        releaseOrWarn(lock);
       }
-      try {
-        await file.writeFile(pdfBuffer);
-        await file.close();
-      } catch (err) {
-        await file.close().catch(() => {});
-        await unlink(outputPath).catch(() => {});
-        throw err;
-      }
-      break;
+    } catch (err) {
+      await file.close().catch(() => {});
+      await unlink(stagedPath).catch(() => {});
+      throw err;
     }
     const reference = `local:jds/${filename}`;
     console.log(`   Output:  jds/${filename}`);
