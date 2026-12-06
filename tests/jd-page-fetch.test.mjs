@@ -927,6 +927,28 @@ test('fetchJdFromPage visibleFallback: an unclosed hidden <p> also ends at a blo
   } finally { net.restore(); }
 });
 
+test('fetchJdFromPage visibleFallback: a block-level tag inside a <template> does not end a hidden <p>', async () => {
+  const doc = `<html><body><main><h1>Staff Engineer</h1><p>${BODY}</p><p hidden>HIDDENLEAD<template><div>TPL</div></template>HIDDENTAIL</p><p>VISIBLE_END</p></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.doesNotMatch(jd.text, /HIDDENLEAD|HIDDENTAIL|TPL/);
+    assert.match(jd.text, /VISIBLE_END/);
+  } finally { net.restore(); }
+});
+
+test('fetchJdFromPage visibleFallback: a block-level tag outside a <template> still ends a hidden <p>', async () => {
+  const doc = `<html><body><main><h1>Staff Engineer</h1><p>${BODY}</p><p hidden>HIDDENLEAD<template><div>TPL</div></template>HIDDENTAIL<div>AFTERBLOCK</div></main></body></html>`;
+  const net = stubNetwork(() => html(doc));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.doesNotMatch(jd.text, /HIDDENLEAD|HIDDENTAIL|TPL/);
+    assert.match(jd.text, /AFTERBLOCK/);
+  } finally { net.restore(); }
+});
+
 test('fetchJdFromPage visibleFallback: <main-nav> is not <main>, so the real <main> stays the only region', async () => {
   const doc = `<html><body><nav>Site menu Login</nav><main-nav>CUSTOMNAV links</main-nav><main><h1>Staff Engineer</h1><p>${BODY}</p></main></body></html>`;
   const net = stubNetwork(() => html(doc));
