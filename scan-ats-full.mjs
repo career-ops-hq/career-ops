@@ -60,14 +60,14 @@
  */
 
 import { captureWorkplaceEvidence } from './providers/_country.mjs';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream } from 'fs';
+import { readFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream } from 'fs';
 import { finished } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import { createHash } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { renameSyncWithRetry } from './tracker-utils.mjs';
+import { renameSyncWithRetry, writeFileAtomic } from './tracker-utils.mjs';
 
 import { makeHttpCtx, fetchJson, fetchText, fetchTextHead, fetchTextStream } from './providers/_http.mjs';
 import { withConnectionScope, withAbortScope } from './providers/_connection-scope.mjs';
@@ -298,6 +298,13 @@ function currentScanRunId() {
   return raw;
 }
 
+function assertNotSymlink(targetPath) {
+  const st = lstatSync(targetPath, { throwIfNoEntry: false });
+  if (st?.isSymbolicLink()) {
+    throw new Error(`refusing to write through symbolic link: ${targetPath}`);
+  }
+}
+
 // Never throws: this runs from parallelEach's `finally`, so an escaping error
 // (ENOSPC, EACCES, read-only volume) would reject the whole sweep and discard
 // every in-memory match from a multi-hour run — the checkpoint killing the work
@@ -305,9 +312,9 @@ function currentScanRunId() {
 function writeCheckpoint(cp) {
   try {
     mkdirSync(CACHE_DIR, { recursive: true });
-    const tmp = `${CHECKPOINT_PATH}.tmp`;
-    writeFileSync(tmp, JSON.stringify(cp), 'utf-8');
-    renameSyncWithRetry(tmp, CHECKPOINT_PATH); // atomic: a crash mid-write can't corrupt the checkpoint; retries Windows contention
+    assertNotSymlink(CACHE_DIR);
+    assertNotSymlink(CHECKPOINT_PATH);
+    writeFileAtomic(CHECKPOINT_PATH, JSON.stringify(cp)); // PID+UUID temp file + flush + retry rename
     return true;
   } catch (err) {
     console.error(`\n⚠ checkpoint write failed (${err.message}) — sweep continues, --resume unavailable`);
@@ -891,6 +898,9 @@ export function parseArgs(argv) {
 // other format (join: a sitemap). The text is parsed before it is cached, so
 // the cache file always holds the array, like every other source's.
 export async function loadCompanyList(name, url, parseDataset, { cacheDir = CACHE_DIR, fetchJsonFn = fetchJson, fetchTextFn = fetchText } = {}) {
+  if (typeof name !== 'string' || !name || name === '.' || name === '..' || /[\/\\]/.test(name)) {
+    throw new Error(`invalid company cache source name: ${JSON.stringify(name)}`);
+  }
   mkdirSync(cacheDir, { recursive: true });
   const cacheFile = path.join(cacheDir, `${name}.json`);
   if (existsSync(cacheFile)) {
@@ -904,7 +914,13 @@ export async function loadCompanyList(name, url, parseDataset, { cacheDir = CACH
       ? parseDataset(await fetchTextFn(url, { timeoutMs: 30_000 }))
       : await fetchJsonFn(url, { timeoutMs: 30_000 });
     if (Array.isArray(data)) {
-      writeFileSync(cacheFile, JSON.stringify(data), 'utf-8');
+      try {
+        assertNotSymlink(cacheDir);
+        assertNotSymlink(cacheFile);
+        writeFileAtomic(cacheFile, JSON.stringify(data));
+      } catch {
+        // Cache persistence is best-effort; keep the fresh fetched list.
+      }
       return { list: data, status: 'ok' };
     }
   } catch (err) {
@@ -1019,10 +1035,14 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
     let out = null;
     let writeFailed = false;
     const sink = () => {
-      if (!gzip) {
+      if (!gzip && !writeFailed) {
         mkdirSync(cacheDir, { recursive: true });
+        if (lstatSync(cacheDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+          writeFailed = true;
+          return null;
+        }
         gzip = createGzip({ level: 1 });
-        out = createWriteStream(tmp);
+        out = createWriteStream(tmp, { flags: 'wx' });
         gzip.on('error', () => { writeFailed = true; });
         out.on('error', () => { writeFailed = true; });
         gzip.pipe(out);
@@ -1047,7 +1067,7 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
         delivered = true;
         if (!writeFailed) {
           const g = sink();
-          if (!g.write(text) && !writeFailed) await drainOrFailure(g, out);
+          if (g && !g.write(text) && !writeFailed) await drainOrFailure(g, out);
         }
         return onText(text);
       });
@@ -1089,8 +1109,11 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
     commit() {
       if (from !== 'network' || !existsSync(tmp)) return;
       try {
+        assertNotSymlink(cacheDir);
+        assertNotSymlink(file);
+        assertNotSymlink(metaFile);
         renameSyncWithRetry(tmp, file);
-        if (downloadedLastModified) writeFileSync(metaFile, JSON.stringify({ lastModified: downloadedLastModified }), 'utf-8');
+        if (downloadedLastModified) writeFileAtomic(metaFile, JSON.stringify({ lastModified: downloadedLastModified }));
         else removeQuietly(metaFile);
       } catch (err) {
         console.error(`⚠️  workable: could not keep the feed copy (${err.message}); the next run downloads the feed again`);
@@ -2842,6 +2865,9 @@ async function main() {
     if (opts.mdOut) {
       try {
         mkdirSync(opts.mdOut, { recursive: true });
+        assertNotSymlink(opts.mdOut);
+        const mdFile = path.join(opts.mdOut, `${date}.md`);
+        assertNotSymlink(mdFile);
         const digest = [
           `# Reverse ATS Scan — ${date}`,
           `> ${offers.length} jobs | since ${opts.sinceDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,
@@ -2852,8 +2878,8 @@ async function main() {
           }),
           '',
         ].join('\n');
-        writeFileSync(path.join(opts.mdOut, `${date}.md`), digest, 'utf-8');
-        log(`Markdown digest saved to ${path.join(opts.mdOut, `${date}.md`)}`);
+        writeFileAtomic(mdFile, digest);
+        log(`Markdown digest saved to ${mdFile}`);
       } catch (err) {
         console.error(`⚠️  Could not write markdown digest: ${err.message}`);
       }
@@ -2863,7 +2889,10 @@ async function main() {
   // Sweep completed — the checkpoint's job is done. A run the breaker stopped
   // did NOT complete: deleting here would destroy the resume point the outage
   // branch just wrote, which is the one case --resume exists for (#2283).
-  if (!opts.dryRun && !stoppedByOutage && existsSync(CHECKPOINT_PATH)) unlinkSync(CHECKPOINT_PATH);
+  if (!opts.dryRun && !stoppedByOutage) {
+    const cpStat = lstatSync(CHECKPOINT_PATH, { throwIfNoEntry: false });
+    if (cpStat && !cpStat.isSymbolicLink()) unlinkSync(CHECKPOINT_PATH);
+  }
 
   // The authoritative machine-readable result: lets a caller (e.g. the web)
   // tell a *degraded* scan (capped / stale dataset / undated dropped) apart
