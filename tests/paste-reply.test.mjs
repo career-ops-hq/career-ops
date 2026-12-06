@@ -282,7 +282,7 @@ console.log('10. flag handling — = form, typos and a missing value are not the
 
   const typoCandidates = join(dir, 'typo.json');
   const typo = run(['--flie', emailFile], typoCandidates);
-  check('a mistyped --flie exits non-zero naming the flag', typo.status !== 0 && typo.stderr.includes('--flie'),
+  check('a mistyped --flie exits non-zero naming the flag and prints USAGE', typo.status !== 0 && typo.stderr.includes('--flie') && typo.stderr.includes('Usage:'),
     `status=${typo.status} stderr=${typo.stderr.trim().slice(0, 300)}`);
   check('a mistyped flag writes no candidates file', !existsSync(typoCandidates));
 
