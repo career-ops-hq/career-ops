@@ -1724,7 +1724,7 @@ export function matchPriorityOverride(company, overrides) {
     // Once legal forms are stripped the names compare for equality only:
     // "Acme Labs" must not match an "Acme Inc" entry it merely contains.
     const entryBare = stripLegalForm(entry);
-    if (entryBare === bare) return entry;
+    if (entryBare === bare || entryBare === folded || bare === entryFolded) return entry;
   }
   return null;
 }
