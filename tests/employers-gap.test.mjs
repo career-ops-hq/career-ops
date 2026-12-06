@@ -5,6 +5,7 @@
 // Run:  node --test tests/employers-gap.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -178,7 +179,6 @@ test('the CLI reads the install through the data-root helper, not the working di
 });
 
 test('--extra and --out resolve relative paths from the data root, in both flag forms', async () => {
-  const { spawnSync } = await import('node:child_process');
   const { existsSync } = await import('node:fs');
   const script = fileURLToPath(new URL('../employers-gap.mjs', import.meta.url));
   const base = mkdtempSync(join(tmpdir(), 'employers-gap-root-'));
