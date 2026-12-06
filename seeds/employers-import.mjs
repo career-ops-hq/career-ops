@@ -86,6 +86,7 @@ const SUBDOMAIN_HOSTS = Object.freeze({
   'prevueaps.ca': 'prevueaps',
   'schoolspring.com': 'schoolspring',
   'taleez.com': 'taleez',
+  'varbi.com': 'varbi',
   'teamtailor.com': 'teamtailor',
   // Trakstar Hire, and its legacy Recruiterbox host for the same client.
   'hire.trakstar.com': 'trakstar',

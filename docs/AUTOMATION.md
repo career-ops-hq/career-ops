@@ -190,6 +190,16 @@ Run the installer again after you change them. On all three systems the worker
 appends its errors to `scheduled-jobs.log` next to the store
 (`data/scheduled-jobs.log` by default).
 
+#### Another scheduler
+
+A container has no crontab, so the installers cannot add the worker there. Run
+`node web/scripts/scheduled-jobs-runner.mjs` every 15 minutes from any scheduler
+that can reach the checkout (a systemd timer running `docker exec`, a sidecar, a
+host cron line), and set `CAREER_OPS_SCHEDULER=external` for the web process.
+The runner stamps `<store>.tick` on every start, and the page then shows
+"Ready" while the last check is under 35 minutes old, and "No recent check"
+after that, instead of looking for a crontab line or a launchd agent.
+
 After any of these, new postings land in `data/pipeline.md` under `## Pending` on
 each run. Next you decide which are worth your attention — cheaply.
 

@@ -10,7 +10,7 @@
       "properties": {
         "ats": {
           "description": "The ATS that hosts the board.",
-          "enum": ["greenhouse", "ashby", "lever", "workable", "smartrecruiters", "rippling", "join", "recruitee", "breezy", "bamboohr", "pinpoint", "applicantpro", "hibob", "hirehive", "homerun", "jazzhr", "keka", "personio", "prevueaps", "schoolspring", "taleez", "teamtailor", "trakstar", "turbohire", "zoho-recruit", "avature", "clearcompany", "jobvite", "eightfold", "adp-myjobs", "successfactors-classic", "oraclecloud", "csod", "phenom", "successfactors", "peoplesoft", "workday"]
+          "enum": ["greenhouse", "ashby", "lever", "workable", "smartrecruiters", "rippling", "join", "recruitee", "breezy", "bamboohr", "pinpoint", "applicantpro", "hibob", "hirehive", "homerun", "jazzhr", "keka", "personio", "prevueaps", "schoolspring", "taleez", "teamtailor", "trakstar", "turbohire", "varbi", "zoho-recruit", "avature", "clearcompany", "jobvite", "eightfold", "adp-myjobs", "successfactors-classic", "oraclecloud", "csod", "phenom", "successfactors", "peoplesoft", "workday"]
         },
         "region": {
           "description": "The region or host the board is on. Greenhouse and Lever: us or eu, always. Personio: com for <id>.jobs.personio.com, absent for <id>.jobs.personio.de. Zoho Recruit: the data-centre domain when it is not zohorecruit.com (au: .com.au, ca, cn: .com.cn, eu, in, jp, sa).",
@@ -132,7 +132,7 @@
         { "if": { "required": ["retired"] }, "then": { "required": ["retired_reason"] } },
         { "if": { "required": ["retired_reason"] }, "then": { "required": ["retired"] } },
         {
-          "if": { "properties": { "ats": { "enum": ["applicantpro", "hibob", "hirehive", "homerun", "jazzhr", "keka", "personio", "prevueaps", "schoolspring", "taleez", "teamtailor", "trakstar", "turbohire", "zoho-recruit", "avature", "eightfold"] } }, "required": ["ats"] },
+          "if": { "properties": { "ats": { "enum": ["applicantpro", "hibob", "hirehive", "homerun", "jazzhr", "keka", "personio", "prevueaps", "schoolspring", "taleez", "teamtailor", "trakstar", "turbohire", "varbi", "zoho-recruit", "avature", "eightfold"] } }, "required": ["ats"] },
           "then": { "properties": { "board": { "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" } } }
         },
         {

@@ -7,6 +7,7 @@ import {
   scanEngineDetail,
   scanEngineLabel,
   scheduleCadenceLabel,
+  scheduleWeekdaysLabel,
 } from "../../src/lib/schedule-label.mjs";
 
 test("one day is Daily, two days stay counted, and seven days are Weekly", () => {
@@ -54,4 +55,12 @@ test("the filter note says an empty list uses the portals.yml list", () => {
   assert.match(FILTER_FALLBACK_NOTE, /scheduled full scan.*title_filter/i);
   assert.match(FILTER_FALLBACK_NOTE, /always_allow/);
   assert.doesNotMatch(FILTER_FALLBACK_NOTE, /stay excluded/);
+});
+
+test("weekday labels name the common sets and list the rest", () => {
+  assert.equal(scheduleWeekdaysLabel(undefined), "");
+  assert.equal(scheduleWeekdaysLabel([]), "");
+  assert.equal(scheduleWeekdaysLabel([5, 4, 3, 2, 1]), "Mon-Fri");
+  assert.equal(scheduleWeekdaysLabel([6, 0]), "Weekends");
+  assert.equal(scheduleWeekdaysLabel([1, 3, 5]), "Mon, Wed, Fri");
 });

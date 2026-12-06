@@ -6,6 +6,7 @@ import type { ScheduledJob, ScanEngine } from "@/lib/scheduled-jobs";
 import { DEFAULT_FILTERS, type ExploreFilters } from "@/lib/explore";
 import { FilterBuilder } from "@/components/explore/filter-builder";
 import { Modal } from "@/components/ui/modal";
+import { WeekdayPicker } from "@/components/scheduled-scans/weekday-picker";
 import { cadenceMinimum, cadenceValueForUnit, updateScheduledJobRequest } from "@/lib/scheduled-job-client.mjs";
 import { FILTER_FALLBACK_NOTE, scanEngineLabel } from "@/lib/schedule-label.mjs";
 
@@ -24,6 +25,7 @@ export function EditJobModal({
   const [engine, setEngine] = useState<ScanEngine>("full");
   const [every, setEvery] = useState(6);
   const [unit, setUnit] = useState<"minutes" | "hours" | "days">("hours");
+  const [weekdays, setWeekdays] = useState<number[]>([]);
   const [filters, setFilters] = useState<ExploreFilters>({ ...DEFAULT_FILTERS, ats: [...DEFAULT_FILTERS.ats] });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -35,6 +37,7 @@ export function EditJobModal({
       setEngine(job.engine || "full");
       setEvery(job.every || 6);
       setUnit(job.unit || "hours");
+      setWeekdays(job.weekdays || []);
       // Merge job's persisted filters on top of defaults so all fields are defined
       setFilters({
         ...DEFAULT_FILTERS,
@@ -63,6 +66,7 @@ export function EditJobModal({
         engine,
         every,
         unit,
+        weekdays,
         filters,
       });
 
@@ -152,6 +156,8 @@ export function EditJobModal({
               </div>
             </div>
           </div>
+
+          <WeekdayPicker value={weekdays} onChange={setWeekdays} />
 
           {/* ─── Reuse FilterBuilder from Explore ─── */}
           <div className="rounded-xl border border-border bg-surface/30 p-4">

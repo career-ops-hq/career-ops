@@ -960,11 +960,12 @@ export function parseWorkdayResponse(json, entry) {
   const postings = Array.isArray(json?.jobPostings) ? json.jobPostings : [];
   const jobs = [];
   for (const j of postings) {
-    if (j == null) continue;
-    if (!j.externalPath || !String(j.title || '').trim()) continue;
+    if (j == null || typeof j !== 'object') continue;
+    const title = typeof j.title === 'string' ? j.title.trim() : '';
+    if (typeof j.externalPath !== 'string' || !j.externalPath || !title) continue;
     const minAgeDays = minAgeFromPostedOn(j.postedOn);
     jobs.push({
-      title: j.title || '',
+      title,
       url: jobBase + j.externalPath,
       company: entry.name,
       // The req token, NOT the whole externalPath. externalPath embeds the title
