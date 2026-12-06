@@ -1,0 +1,135 @@
+/**
+ * tests/pay-bands.test.mjs: per-location pay bands in advertised_comp.
+ *
+ * A posting that lists one range per city, state or zone was unparseable, so
+ * salary-gap.mjs left it out of the gap. The range used is now the band for
+ * the candidate's own location; with no band for that location the amount
+ * stays unparseable and the bands are listed. Fictional postings only.
+ *
+ * Run: node test-all.mjs --only pay-bands
+ */
+import { pass, fail } from './helpers.mjs';
+import { homePlace, locationBanded, parsePayBands, pickPayBand } from '../lib/pay-bands.mjs';
+import { reportToObservation, fold } from '../salary-gap.mjs';
+
+console.log('\npay-bands: per-location pay ranges');
+
+const check = (cond, msg) => (cond ? pass(msg) : fail(msg));
+const show = (v) => JSON.stringify(v);
+
+const SPRINGFIELD = homePlace('Springfield, IL');
+const PEORIA = homePlace('Peoria, IL');
+const AUSTIN = homePlace('Austin, TX');
+
+check(show(SPRINGFIELD) === show({ city: 'Springfield', state: 'IL' }), 'homePlace reads "City, ST"');
+check(show(homePlace('Illinois')) === show({ state: 'IL' }), 'homePlace reads a state name');
+check(homePlace('Remote') === null && homePlace('') === null && homePlace(null) === null, 'homePlace: no US place is null');
+
+// City labels before each range.
+const CITY = 'Springfield, IL: $150,000 - $170,000; Albany, NY: $160,000 - $180,000; New York, NY: $180,000 - $205,000';
+{
+  const bands = parsePayBands(CITY);
+  check(bands.length === 3, `three city bands (got ${bands.length})`);
+  check(bands.map((b) => b.label).join(' | ') === 'Springfield, IL | Albany, NY | New York, NY', `labels kept (got ${bands.map((b) => b.label).join(' | ')})`);
+  const pick = pickPayBand(bands, SPRINGFIELD);
+  check(pick && pick.min === 150000 && pick.max === 170000 && pick.matchedBy === 'city', `same city wins (got ${show(pick)})`);
+  check(pickPayBand(bands, PEORIA) === null, 'a different city in a listed state is no match: no guess');
+  check(pickPayBand(bands, null) === null, 'no home location: no pick');
+}
+
+// State tiers and an all-other tier.
+const STATES = 'CA, WA, NY: $185,000 - $245,000; all other U.S. states: $164,000 - $224,000';
+{
+  const bands = parsePayBands(STATES);
+  check(bands.length === 2, 'state tiers: 2 bands');
+  const wa = pickPayBand(bands, homePlace('Tacoma, WA'));
+  check(wa && wa.min === 185000 && wa.matchedBy === 'state', `a WA home gets the CA/WA/NY band (got ${show(wa)})`);
+  const il = pickPayBand(bands, SPRINGFIELD);
+  check(il && il.min === 164000 && il.max === 224000 && il.matchedBy === 'other', `an unlisted state falls to the all-other tier (got ${show(il)})`);
+}
+
+// State names, a closed parenthesis before the range, and a bare tier after it.
+{
+  const bands = parsePayBands('Illinois residents: $120,000 - $140,000; Colorado residents: $110,000 - $130,000');
+  const pick = pickPayBand(bands, PEORIA);
+  check(pick && pick.min === 120000 && pick.matchedBy === 'state', `"Illinois residents" matches an IL home (got ${show(pick)})`);
+  const paren = parsePayBands('Pay range (New York, NY) per year: $140,000 - $160,000; Pay range (all other U.S. states) per year: $115,000 - $135,000');
+  const other = pickPayBand(paren, AUSTIN);
+  check(other && other.min === 115000 && other.label === 'all other U.S. states', `closed parenthesis in a label (got ${show(other)})`);
+  const bare = parsePayBands('$72,000 to $118,000 national; $85,000 to $135,000 California');
+  check(bare.map((b) => b.label).join(' | ') === 'national | California', `bare labels after the range (got ${bare.map((b) => b.label).join(' | ')})`);
+  check(pickPayBand(bare, AUSTIN)?.min === 72000, 'a bare national tier serves an unlisted state');
+}
+
+// Codes that are also words, and cities named like a state.
+{
+  const codes = parsePayBands('WA, OR, CA: $150,000 - $170,000; IN, OH: $120,000 - $140,000');
+  check(pickPayBand(codes, homePlace('Salem, OR'))?.min === 150000, 'OR is Oregon in a list of codes');
+  check(pickPayBand(codes, homePlace('Gary, IN'))?.min === 120000, 'IN is Indiana in a list of codes');
+  check(show(homePlace('Gary, IN')) === show({ city: 'Gary', state: 'IN' }), 'homePlace keeps an Indiana city');
+  check(show(homePlace('New York, NY')) === show({ city: 'New York', state: 'NY' }), 'New York, NY is a city');
+  check(show(homePlace('Washington, DC')) === show({ city: 'Washington', state: 'DC' }), 'Washington, DC is not Washington state');
+  check(pickPayBand(parsePayBands(CITY), homePlace('Buffalo, NY')) === null, 'a New York, NY band is not the state band');
+  check(pickPayBand(parsePayBands('NY and IL: $120,000 - $140,000; TX or CO: $110,000 - $130,000'), AUSTIN)?.min === 110000, 'lower-case "or" still separates places');
+}
+
+// A place the label excludes, and a tier limited to a place.
+{
+  const except = parsePayBands('All locations except CA: $120,000 - $140,000; CA: $150,000 - $170,000');
+  check(pickPayBand(except, homePlace('Fresno, CA'))?.min === 150000, 'an excluded state does not match its own exclusion');
+  const outside = parsePayBands('Remote outside of California: $120,000 - $140,000; CA: $150,000 - $170,000');
+  check(pickPayBand(outside, homePlace('Fresno, CA'))?.min === 150000 && pickPayBand(outside, AUSTIN)?.min === 120000, '"outside of" serves every other state');
+  const only = parsePayBands('Remote (California): $150,000 - $170,000; New York: $160,000 - $180,000');
+  check(pickPayBand(only, AUSTIN) === null, 'a remote tier limited to a state is no match elsewhere');
+  const others = parsePayBands('$150,000 - $170,000 (Springfield, IL and others); $160,000 - $180,000 (New York, NY)');
+  check(pickPayBand(others, AUSTIN)?.min === 150000, '"and others" still serves an unlisted place');
+}
+
+// Zone labels with no place the parser can match: no guess.
+{
+  const bands = parsePayBands('Zone 1: $104,000 - $130,000; Zone 2: $93,000 - $113,000');
+  check(bands.length === 2 && locationBanded(bands), 'zone labels count as location bands');
+  check(pickPayBand(bands, SPRINGFIELD) === null, 'zones with no matching place: no pick');
+}
+
+// Unchanged: one range, per-level bands, hourly pay.
+{
+  check(!locationBanded(parsePayBands('$150,000 - $200,000')), 'single range: not location-banded');
+  check(!locationBanded(parsePayBands('$63,000 - $83,000 (Analyst I); $75,000 - $95,000 (Analyst II)')), 'per-level bands: not location-banded');
+  check(parsePayBands('Springfield, IL: $50 - $60 per hour; New York, NY: $65 - $75 per hour').length === 0, 'hourly bands are not annual pay: none');
+  check(parsePayBands('').length === 0 && parsePayBands(null).length === 0, 'empty text: no bands');
+}
+
+// salary-gap.mjs reads the home band from a report's advertised_comp.
+const report = (comp) => [
+  '# Eval: Example Co - Data Engineer',
+  '',
+  '## Machine Summary',
+  '',
+  '```yaml',
+  'company: "Example Co"',
+  'role: "Data Engineer"',
+  `advertised_comp: "${comp}"`,
+  '```',
+  '',
+].join('\n');
+{
+  const hit = reportToObservation(report(CITY), '001', '2026-11-01', SPRINGFIELD).observation;
+  check(hit.parsed && hit.parsed.min === 150000 && hit.parsed.max === 170000 && hit.parsed.mid === 160000, `report: home band parsed (got ${show(hit.parsed)})`);
+  check(hit.note.endsWith('band: Springfield, IL'), `report: note names the band (got ${hit.note})`);
+  check(hit.amount === CITY && !hit.bands, 'report: raw text kept, no band list when a band was used');
+
+  const miss = reportToObservation(report(CITY), '002', '2026-11-01', AUSTIN).observation;
+  check(miss.parsed === null && miss.bands?.length === 3 && miss.bands[2].label === 'New York, NY' && miss.bands[2].max === 205000,
+    `report: no band for home stays unparseable and lists the bands (got ${show(miss.bands)})`);
+
+  const single = reportToObservation(report('$150,000 - $170,000'), '003', '2026-11-01', SPRINGFIELD).observation;
+  check(single.parsed.min === 150000 && single.note === 'from report Machine Summary' && !single.bands, 'report: one range is unchanged');
+
+  const levels = reportToObservation(report('$63,000 - $83,000 (Analyst I); $75,000 - $95,000 (Analyst II)'), '004', '2026-11-01', SPRINGFIELD).observation;
+  check(levels.parsed === null && !levels.bands, 'report: per-level bands stay unparseable with no band list');
+
+  const result = fold([miss], { 2: { company: 'Example Co', role: 'Data Engineer' } }, null);
+  const u = result.quality.unparseable.find((x) => x.type === 'advertised');
+  check(u && u.bands?.length === 3, `fold: the unparseable entry carries the bands (got ${show(u)})`);
+}
