@@ -56,9 +56,12 @@ if [[ -f "$PROJECT_DIR/path-resolver.mjs" ]]; then
   fi
 fi
 BATCH_DIR="$SCRIPT_DIR"
+if [[ -n "${resolved_data_root:-}" ]]; then
+  BATCH_DIR="$DATA_ROOT/batch"
+fi
 INPUT_FILE="$BATCH_DIR/batch-input.tsv"
 STATE_FILE="$BATCH_DIR/batch-state.tsv"
-PROMPT_FILE="$BATCH_DIR/batch-prompt.md"
+PROMPT_FILE="$SCRIPT_DIR/batch-prompt.md"
 # The profile follows CAREER_OPS_PROFILE as well as the data root, like every
 # other reader does through path-resolver.mjs (#5144). Building it from the
 # data root here left a run reading the data root's profile for spend_tier and
@@ -98,13 +101,15 @@ LOGS_DIR="$BATCH_DIR/logs"
 DISCARD_LOG="$LOGS_DIR/discard.log"
 TRACKER_DIR="$DATA_ROOT/batch/tracker-additions"
 REPORTS_DIR="$DATA_ROOT/reports"
-# The runner's own bookkeeping (input, state, logs, locks) stays beside the
-# script. reserve-report-num.mjs and merge-tracker.mjs read batch-state.tsv
-# there too, and a data root's own copy beside it (resolveBatchStatePaths), and
-# both skip report numbers recorded as failed. The variable still names the file for every worker, and
-# learn.mjs reads it to tell a batch worker. Built from PROJECT_DIR, which is
-# the form node can open under Git Bash (see above).
-export CAREER_OPS_BATCH_STATE="$PROJECT_DIR/batch/batch-state.tsv"
+# On a split-root install, the runner's runtime bookkeeping (input, state,
+# logs, locks, tmp) lives under $DATA_ROOT/batch/ while prompts and scripts
+# stay in $SCRIPT_DIR. reserve-report-num.mjs and merge-tracker.mjs read
+# batch-state.tsv from both locations (resolveBatchStatePaths), and skip
+# report numbers recorded as failed. The variable still names the file for
+# every worker, and learn.mjs reads it to tell a batch worker. Built from
+# DATA_ROOT (which equals PROJECT_DIR on a single-root install), the form
+# node can open under Git Bash (see above).
+export CAREER_OPS_BATCH_STATE="$DATA_ROOT/batch/batch-state.tsv"
 # Workers run unattended, so nobody can confirm a change to the user's standing
 # rules. modes/_shared.md tells an agent that sees this flag not to write them.
 export CAREER_OPS_HEADLESS=1
@@ -212,10 +217,12 @@ Files:
   tracker-additions/   Tracker lines for post-batch merge
 
 With a data root outside the checkout (CAREER_OPS_ROOT, CAREER_OPS_DATA_DIR
-or a .career-ops-data marker), config/profile.yml, reports/ and
-batch/tracker-additions/ are read and written there. The other files stay
-beside this script. CAREER_OPS_PROFILE, when set, names the profile read for
-spend_tier and injected into the prompt, as it does for the other scripts.
+or a .career-ops-data marker), config/profile.yml, reports/,
+batch/tracker-additions/, and the batch runtime files (batch-input.tsv,
+batch-state.tsv, logs/, locks, tmp/) are read and written under the data root.
+Prompts and scripts stay beside this script in the checkout. CAREER_OPS_PROFILE,
+when set, names the profile read for spend_tier and injected into the prompt,
+as it does for the other scripts.
 
 Examples:
   # Dry run to see pending offers
@@ -322,7 +329,7 @@ fi
 
 MATCH_OUTPUT_LANGUAGE=""
 if [[ "$MODE" == "match" ]]; then
-  PROMPT_FILE="$BATCH_DIR/batch-prompt-match.md"
+  PROMPT_FILE="$SCRIPT_DIR/batch-prompt-match.md"
   SKIP_PDF=true
   # #5297: a match worker never sees the user profile, so targeting and
   # compensation cannot move the score. language.output is the one setting it
@@ -367,6 +374,7 @@ fi
 # noclobber makes the create atomic, so two runners started together cannot
 # both own the lock (and both stop the shared PDF painter on exit).
 acquire_lock() {
+  mkdir -p "$BATCH_DIR"
   if ! (set -C; printf '%s\n' "$MAIN_PID" > "$LOCK_FILE") 2>/dev/null; then
     local old_pid
     old_pid=$(cat "$LOCK_FILE" 2>/dev/null || true)
@@ -1299,7 +1307,7 @@ process_offer() {
   # does — cannot read anything outside the project. Honouring TMPDIR here would
   # re-open that hole whenever TMPDIR is the usual /tmp. mktemp still randomizes
   # the name, so the symlink-guessability property above is unchanged.
-  local jd_tmp_dir="$PROJECT_DIR/batch/tmp"
+  local jd_tmp_dir="$DATA_ROOT/batch/tmp"
   mkdir -p "$jd_tmp_dir"
   local jd_file
   jd_file="$(mktemp "$jd_tmp_dir/batch-jd-${id}.XXXXXX")"
@@ -1426,9 +1434,9 @@ process_offer() {
       # already shipped in the bytes above. It only replaces the text when the page
       # is thin or the rescued JD is longer, and it fails open (any failure leaves
       # the stripped text as is, and the checks below decide as before).
-      if [[ -f "$BATCH_DIR/jd-rescue.mjs" && -s "$jd_raw_file" ]]; then
+      if [[ -f "$PROJECT_DIR/batch/jd-rescue.mjs" && -s "$jd_raw_file" ]]; then
         _rs_rc=0
-        _rs_line=$(node "$BATCH_DIR/jd-rescue.mjs" "$url" "$jd_raw_file" "$jd_file" "$jd_prefetch_words" "${current_url:-$url}" 2>/dev/null) || _rs_rc=$?
+        _rs_line=$(node "$PROJECT_DIR/batch/jd-rescue.mjs" "$url" "$jd_raw_file" "$jd_file" "$jd_prefetch_words" "${current_url:-$url}" 2>/dev/null) || _rs_rc=$?
         if [[ "$_rs_rc" -eq 3 ]]; then
           # The ATS says the posting is closed: terminal, even though the page text may look like a JD.
           jd_rescue_closed_note="posting closed (jd-rescue): $(printf '%s' "${_rs_line#*$'\t'}" | tr -c '[:print:]' ' ' | sed 's/^closed://; s/  */ /g')"
@@ -2272,8 +2280,8 @@ print_summary() {
     echo "Average score: $avg/5 ($score_count scored)"
   fi
 
-  if [[ -f "$BATCH_DIR/aggregate-tokens.mjs" ]]; then
-    if ! node "$BATCH_DIR/aggregate-tokens.mjs"; then
+  if [[ -f "$PROJECT_DIR/batch/aggregate-tokens.mjs" ]]; then
+    if ! node "$PROJECT_DIR/batch/aggregate-tokens.mjs"; then
       echo "Warning: token aggregation failed." >&2
     fi
   fi
@@ -2466,7 +2474,7 @@ main() {
   # every other row before --limit is counted.
   local scope_ids=""
   if [[ -n "$SCOPE_COMPANY" ]]; then
-    if ! scope_ids=$(node "$BATCH_DIR/company-scope.mjs" --input "$INPUT_FILE" --company "$SCOPE_COMPANY"); then
+    if ! scope_ids=$(node "$PROJECT_DIR/batch/company-scope.mjs" --input "$INPUT_FILE" --company "$SCOPE_COMPANY"); then
       echo "ERROR: could not resolve --company scope (company-scope.mjs failed)." >&2
       exit 1
     fi

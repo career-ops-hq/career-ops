@@ -268,15 +268,15 @@ func writeBatchCheckoutFiles(t *testing.T, root, input, state string) {
 }
 
 func TestLoadPendingRowsReadsBatchFilesWhereTheTrackerLookupDoes(t *testing.T) {
-	// The data root is not the checkout: the batch files come from the
-	// checkout, through the same batchFilePath the tracker's URL lookup uses.
+	// The data root is not the checkout: the batch files prefer the data root,
+	// through the same batchFilePath the tracker's URL lookup uses.
 	checkout := t.TempDir()
-	writeBatchCheckoutFiles(t, checkout, statusInput, statusState)
+	stale := strings.ReplaceAll(statusState, "processing", "failed")
+	writeBatchCheckoutFiles(t, checkout, statusInput, stale)
 	dataRoot := t.TempDir()
 	writePending(t, dataRoot, statusPipeline)
-	stale := strings.ReplaceAll(statusState, "processing", "failed")
 	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-input.tsv"), statusInput)
-	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-state.tsv"), stale)
+	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-state.tsv"), statusState)
 	chdirForTest(t, checkout)
 
 	rows, err := LoadPendingRows(dataRoot)
@@ -284,7 +284,7 @@ func TestLoadPendingRowsReadsBatchFilesWhereTheTrackerLookupDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := statusByRole(rows)["Running"]; got != PendingStatusRunning {
-		t.Fatalf("Running read as %q: the data root's batch copy was used", got)
+		t.Fatalf("Running read as %q: the checkout's stale batch copy was used", got)
 	}
 }
 

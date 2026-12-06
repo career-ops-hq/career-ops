@@ -8,11 +8,11 @@ import (
 	"testing"
 )
 
-// batch/batch-runner.sh keeps batch-input.tsv and batch-state.tsv beside
-// itself in the checkout, even when CAREER_OPS_ROOT / CAREER_OPS_DATA_DIR / a
-// .career-ops-data marker put the data root somewhere else (#5115, #5116). The
-// dashboard's batch-based job URL fallbacks must read them from there, not
-// from the data root, or those rows lose their posting link.
+// On a split-root install (CAREER_OPS_ROOT / CAREER_OPS_DATA_DIR / a
+// .career-ops-data marker), batch/batch-runner.sh keeps batch-input.tsv and
+// batch-state.tsv under <data root>/batch/, while older installs may still have
+// them in the checkout. The dashboard's batch-based job URL fallbacks prefer
+// the data root and fall back to the checkout when the data root has none.
 
 const batchInputFixture = "id\turl\tsource\tnotes\n" +
 	"7\thttps://jobs.example.com/listing/7\tmanual\tPlatform Engineer @ Acme | 90% | https://jobs.example.com/acme-platform\n" +
@@ -93,31 +93,33 @@ func TestParseApplicationsReadsBatchFilesFromTheCheckout(t *testing.T) {
 	assertBatchTierURLs(t, dataRoot)
 }
 
-// writeStaleBatchDataRoot gives the data root its own batch files, whose URLs
-// differ from the checkout's, so a test can tell which copy was read.
-func writeStaleBatchDataRoot(t *testing.T, root string) {
+// writeStaleBatchCheckout gives the checkout its own stale batch files, whose
+// URLs differ from the data root's, so a test can tell which copy was read.
+func writeStaleBatchCheckout(t *testing.T, root string) {
 	t.Helper()
 	stale := func(s string) string { return strings.ReplaceAll(s, "jobs.example.com", "stale.example.com") }
+	writeTestFile(t, filepath.Join(root, repoRootMarker), "// marker\n")
 	writeTestFile(t, filepath.Join(root, "batch", "batch-input.tsv"), stale(batchInputFixture))
 	writeTestFile(t, filepath.Join(root, "batch", "batch-state.tsv"), stale(batchStateFixture))
 }
 
-func TestParseApplicationsPrefersCheckoutBatchFilesOverDataRootCopies(t *testing.T) {
+func TestParseApplicationsPrefersDataRootBatchFilesOverCheckoutCopies(t *testing.T) {
 	t.Setenv("CAREER_OPS_TRACKER", "")
 
 	checkout := t.TempDir()
-	writeBatchCheckout(t, checkout)
+	writeStaleBatchCheckout(t, checkout)
 	dataRoot := t.TempDir()
 	writeBatchDataRoot(t, dataRoot)
-	writeStaleBatchDataRoot(t, dataRoot)
+	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-input.tsv"), batchInputFixture)
+	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-state.tsv"), batchStateFixture)
 	chdirForTest(t, checkout)
 
 	assertBatchTierURLs(t, dataRoot)
 }
 
-func TestParseApplicationsDoesNotFallBackWhenTheCheckoutBatchFileIsUnreadable(t *testing.T) {
-	// Only a missing checkout file falls back. Any other stat error must not
-	// swap in the data root's older copy.
+func TestParseApplicationsDoesNotFallBackWhenTheDataRootBatchFileIsUnreadable(t *testing.T) {
+	// Only a missing data-root file falls back. Any other stat error must not
+	// swap in the checkout's older copy.
 	if runtime.GOOS == "windows" {
 		t.Skip("directory permissions do not block stat on Windows")
 	}
@@ -127,21 +129,22 @@ func TestParseApplicationsDoesNotFallBackWhenTheCheckoutBatchFileIsUnreadable(t 
 	t.Setenv("CAREER_OPS_TRACKER", "")
 
 	checkout := t.TempDir()
-	writeBatchCheckout(t, checkout)
+	writeStaleBatchCheckout(t, checkout)
 	dataRoot := t.TempDir()
 	writeBatchDataRoot(t, dataRoot)
-	writeStaleBatchDataRoot(t, dataRoot)
+	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-input.tsv"), batchInputFixture)
+	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-state.tsv"), batchStateFixture)
 	chdirForTest(t, checkout)
 
-	batchDir := filepath.Join(checkout, "batch")
+	batchDir := filepath.Join(dataRoot, "batch")
 	if err := os.Chmod(batchDir, 0o000); err != nil {
-		t.Fatalf("chmod checkout batch/: %v", err)
+		t.Fatalf("chmod data root batch/: %v", err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(batchDir, 0o755) })
 
 	for i, app := range mustParseApplications(t, dataRoot) {
 		if strings.Contains(app.JobURL, "stale.example.com") {
-			t.Errorf("row %d: JobURL = %q came from the data root's copy", i+1, app.JobURL)
+			t.Errorf("row %d: JobURL = %q came from the checkout's stale copy", i+1, app.JobURL)
 		}
 	}
 }
