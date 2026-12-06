@@ -48,7 +48,7 @@ function stubFetch(routes) {
 }
 
 test('CLI rejects unrecognized flags and unexpected positional arguments', () => {
-  for (const args of [['--depp'], ['--check-stlae'], ['--deep=false'], ['-x'], ['bogus']]) {
+  for (const args of [['--depp'], ['--check-stlae'], ['--deep=false'], ['-x'], ['bogus'], ['bogus', '--help']]) {
     const res = spawnSync(process.execPath, [SCRIPT, ...args], {
       cwd: tmpdir(),
       encoding: 'utf8',

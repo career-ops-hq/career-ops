@@ -88,22 +88,21 @@ async function ghJson(url, fetchImpl = fetch) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(new Error(`timeout after ${GH_TIMEOUT_MS}ms for ${url}`)), GH_TIMEOUT_MS);
   timer.unref?.();
-  let res;
   try {
-    res = await fetchImpl(url, { headers, signal: ac.signal });
+    const res = await fetchImpl(url, { headers, signal: ac.signal });
+    if (res.url && !String(res.url).startsWith(`${GITHUB_API}/`)) {
+      throw new Error(`unexpected redirect off api.github.com for ${url}: ${res.url}`);
+    }
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
+    const data = await res.json();
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error(`malformed JSON response for ${url}`);
+    }
+    return data;
   } finally {
     clearTimeout(timer);
   }
-  if (res.url && !String(res.url).startsWith(`${GITHUB_API}/`)) {
-    throw new Error(`unexpected redirect off api.github.com for ${url}: ${res.url}`);
-  }
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
-  const data = await res.json();
-  if (!data || typeof data !== 'object' || Array.isArray(data)) {
-    throw new Error(`malformed JSON response for ${url}`);
-  }
-  return data;
 }
 
 /**
@@ -275,14 +274,14 @@ without network access. Exits 1 when it finds a problem.
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
-  // Unknown flags and unexpected positionals are rejected before running any
-  // registry checks so typos like `--depp` or `--check-stlae` never succeed silently.
-  validateFlags(args, ['--deep', '--check-stale', '--help', '-h'], USAGE);
+  // Reject unexpected positionals before validateFlags can exit 0 on --help,
+  // and let validateFlags catch typos like `--depp` or `--check-stlae`.
   const positionals = args.filter(a => typeof a === 'string' && !a.startsWith('-'));
   if (positionals.length > 0) {
     console.error(`Error: unexpected argument(s): ${positionals.join(', ')}. Run with --help for usage.`);
     process.exit(1);
   }
+  validateFlags(args, ['--deep', '--check-stale', '--help', '-h'], USAGE);
   const root = process.cwd();
   const deep = hasFlag(args, '--deep');
   const checkStale = hasFlag(args, '--check-stale');
