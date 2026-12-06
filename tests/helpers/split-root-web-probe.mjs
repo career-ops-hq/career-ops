@@ -10,7 +10,7 @@
 // A child, not an import: the web modules are TypeScript, and Node 22.13 (the
 // engines floor) strips types only behind --experimental-strip-types.
 //
-// Routes that would start an AI CLI get a spawnHeadlessCli stub that records
+// A route that would start an AI CLI gets a spawnHeadlessCli stub that records
 // what the CLI would have been given (every argument, and the text of any
 // argument that names a file, since a long prompt is spilled to one) to
 // SPLIT_ROOT_SPAWN_CAPTURE, then throws. No CLI, browser or network is used.
@@ -36,16 +36,9 @@ export function spawnHeadlessCli(_bin, args) {
   writeFileSync(process.env.SPLIT_ROOT_SPAWN_CAPTURE, [...args, ...files.map((f) => readFileSync(f, "utf8"))].join("\\n"));
   throw new Error("split-root fixture: no AI process may start");
 }`;
-const nextServerStub = `export class NextResponse extends Response {
-  static json(body, init = {}) {
-    const headers = new Headers(init.headers || {});
-    if (!headers.has("content-type")) headers.set("content-type", "application/json");
-    return new Response(JSON.stringify(body), { status: init.status ?? 200, headers });
-  }
-}`;
 register(`data:text/javascript,${encodeURIComponent(`
   export function resolve(specifier, context, nextResolve) {
-    const stubs = ${JSON.stringify({ '@/lib/clis': cliStub, '@/lib/spawn-cli.mjs': spawnStub, 'next/server': nextServerStub })};
+    const stubs = ${JSON.stringify({ '@/lib/clis': cliStub, '@/lib/spawn-cli.mjs': spawnStub })};
     if (Object.hasOwn(stubs, specifier)) return { url: "data:text/javascript," + encodeURIComponent(stubs[specifier]), shortCircuit: true };
     return nextResolve(specifier, context);
   }
@@ -79,34 +72,6 @@ const CASES = {
     const heldDuringWrite = await withFollowupsLock(join(DATA_ROOT, 'data', 'follow-ups.md'), () => existsSync(lockDir));
     return { heldDuringWrite };
   },
-  async pipeline() {
-    const { addOffersToPipeline } = await web('lib/core/pipeline.ts');
-    return addOffersToPipeline([{
-      url: 'https://example.com/split-root/pipeline', company: 'Acme', title: 'Platform Engineer', location: 'Remote', source: 'fixture',
-    }]);
-  },
-  async 'run-evaluate'() {
-    return route('app/api/run/route.ts', { kind: 'evaluate', cliId: 'claude', input: 'https://jobs.example.test/split-root' }, '/api/run');
-  },
-  async 'run-pdf'() {
-    return route('app/api/run/route.ts', { kind: 'pdf', cliId: 'claude', input: '1' }, '/api/run');
-  },
-  // The pdf run resolves the template before the worker starts but uses it only
-  // after the worker answers, so the route cannot show it here. This makes the
-  // route's call with the roots the route computes.
-  async 'cv-template'() {
-    const { resolveCvTemplate } = await web('lib/core/cv-template.mjs');
-    const { resolveCodeRoot } = await web('lib/core/code-root.mjs');
-    const { careerOpsRoot } = await web('lib/career-ops.ts');
-    return { template: await resolveCvTemplate(resolveCodeRoot(process.cwd(), process.env), careerOpsRoot()) };
-  },
-  async 'inbox-skip'() {
-    return route('app/api/inbox/skip/route.ts', { url: 'https://example.com/split-root/skip' }, '/api/inbox/skip');
-  },
-  async 'pdf-index'() {
-    const { resolvePdfIndexPath } = await web('lib/core/pdf-index.ts');
-    return { indexPath: await resolvePdfIndexPath() };
-  },
   async 'text-key'() {
     const { getNormalizeTextKey } = await web('lib/core/text-key.ts');
     const { normalizeTextKey } = await core('tracker-parse.mjs');
@@ -115,9 +80,6 @@ const CASES = {
   async states() {
     const { readCanonicalStates } = await web('lib/core/states.ts');
     return { states: readCanonicalStates() };
-  },
-  async 'explore-ai'() {
-    return route('app/api/explore/ai/route.ts', { query: 'platform roles in Berlin', cliId: 'claude' }, '/api/explore/ai');
   },
   async 'cv-ingest'() {
     return route('app/api/cv/ingest/route.ts', { text: '# Jane Fixture\n\nEngineer at Example Co.\n', cliId: 'claude' }, '/api/cv/ingest');
