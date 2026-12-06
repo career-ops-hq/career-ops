@@ -33,14 +33,14 @@ func LoadProfileArchetypes(dataRoot string) ([]string, error) {
 func parseProfileArchetypes(text string) []string {
 	var names []string
 	inSection, inComment, inTable, headerSeen := false, false, false, false
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(strings.TrimRight(line, "\r"))
-		if inComment {
-			inComment = !strings.Contains(line, "-->")
-			continue
-		}
-		if strings.HasPrefix(line, "<!--") {
-			inComment = !strings.Contains(line, "-->")
+	for _, raw := range strings.Split(text, "\n") {
+		wasInComment := inComment
+		var line string
+		line, inComment = stripHTMLComments(raw, inComment)
+		line = strings.TrimSpace(line)
+		// A line that held only a comment is skipped; a blank line still ends
+		// the table.
+		if line == "" && (wasInComment || strings.Contains(raw, "<!--")) {
 			continue
 		}
 		if reMarkdownHeading.MatchString(line) {
@@ -60,7 +60,8 @@ func parseProfileArchetypes(text string) []string {
 			continue
 		}
 		inTable = true
-		cells := strings.Split(strings.Trim(line, "|"), "|")
+		// Only the outer pipe comes off: "|| note |" has an empty first cell.
+		cells := strings.Split(line[1:], "|")
 		if !headerSeen {
 			headerSeen = true
 			continue
@@ -75,4 +76,29 @@ func parseProfileArchetypes(text string) []string {
 		}
 	}
 	return names
+}
+
+// stripHTMLComments returns the visible text of one line, given whether an
+// earlier line left a comment open, and whether this line leaves one open.
+// A comment may start after visible text ("Notes <!--") and span lines.
+func stripHTMLComments(line string, inComment bool) (string, bool) {
+	var visible strings.Builder
+	for line != "" {
+		if inComment {
+			end := strings.Index(line, "-->")
+			if end < 0 {
+				return visible.String(), true
+			}
+			line, inComment = line[end+len("-->"):], false
+			continue
+		}
+		start := strings.Index(line, "<!--")
+		if start < 0 {
+			visible.WriteString(line)
+			break
+		}
+		visible.WriteString(line[:start])
+		line, inComment = line[start+len("<!--"):], true
+	}
+	return visible.String(), inComment
 }

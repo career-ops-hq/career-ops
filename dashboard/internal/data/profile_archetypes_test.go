@@ -64,6 +64,26 @@ func TestLoadProfileArchetypesReadsOnlyTheTargetRolesTable(t *testing.T) {
 	}
 }
 
+func TestLoadProfileArchetypesSkipsCommentsAndKeepsAnEmptyFirstCell(t *testing.T) {
+	root := writeProfile(t, "## Your Target Roles\n\n"+
+		"Notes <!-- an old table:\n| Archetype | Why |\n|---|---|\n| **Commented Role** | x |\n-->\n\n"+
+		"| Archetype | Why |\n|---|---|\n"+
+		"| **Data Engineer** <!-- primary --> | pipelines |\n"+
+		"<!-- between rows -->\n"+
+		"<!-- spans\nrows -->\n"+
+		"|| Internal note |\n"+
+		"|  | spaced empty |\n"+
+		"| Analytics Engineer | dbt |\n")
+	got, err := LoadProfileArchetypes(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"Data Engineer", "Analytics Engineer"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestLoadProfileArchetypesWithoutAProfile(t *testing.T) {
 	got, err := LoadProfileArchetypes(t.TempDir())
 	if err != nil || got != nil {

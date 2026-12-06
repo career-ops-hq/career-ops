@@ -39,3 +39,28 @@ func TestReloadKeepsStatsWhenTheProfileCannotBeRead(t *testing.T) {
 		}
 	}
 }
+
+// When both the status history and the profile fail on one reload, the notice
+// names both, and the evaluated count stays with the stats it heads.
+func TestReloadReportsAFailedHistoryAndProfileTogether(t *testing.T) {
+	root, _ := writeInboxRoot(t)
+	m := newInboxApp(t, root)
+	m.evaluatedCount = -1
+
+	for _, p := range []string{filepath.Join(root, "modes", "_profile.md"), filepath.Join(root, "data", "status-log.tsv")} {
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.reloadPipelineData()
+	view := ansi.Strip(m.pipeline.View())
+	if !strings.Contains(view, "Status history and profile unavailable; progress and stats use previous data") {
+		t.Fatalf("the notice does not name both failed reads:\n%s", view)
+	}
+	if m.evaluatedCount != -1 {
+		t.Fatalf("evaluatedCount = %d; a failed profile read must keep it with the previous stats", m.evaluatedCount)
+	}
+}
