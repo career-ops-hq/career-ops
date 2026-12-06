@@ -1,0 +1,42 @@
+// tests/jd-skill-gap-ja-headers.test.mjs — Japanese requirement, preferred
+// and closing headings must be recognized.
+//
+// REQUIREMENT_HEADER_RE's CJK list covered zh-TW / zh-CN only, so a Japanese
+// posting headed 必須条件 / 応募資格 opened no requirements block and
+// jd-skill-gap reported LOW CONFIDENCE (no-requirements-section) for every
+// Japanese JD — while modes/ja/ already ships Japanese as a supported
+// market. The same gap left 歓迎条件 (nice-to-have) unclassified and let a
+// 福利厚生 (benefits) section sweep perks into "required skills".
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { ROOT } from './helpers.mjs';
+
+const { extractJdSkills, extractJdSkillsByClass } = await import(pathToFileURL(join(ROOT, 'jd-skill-gap.mjs')).href);
+
+const BULLETS = '\n- Pythonの経験3年以上\n- Kubernetesの運用経験\n- Terraformの知識\n';
+const EXPECTED = ['Kubernetes', 'Python', 'Terraform'];
+
+for (const heading of ['必須条件', '必須要件', '必須スキル', '応募資格', '応募条件', '職務要件', '求める人材', '求める人物像', '求めるスキル', '必須条件:', '【応募資格】']) {
+  test(`requirement heading ${heading} opens the block`, () => {
+    const found = extractJdSkills(`${heading}${BULLETS}`).sort();
+    assert.deepEqual(found, EXPECTED, `${heading}: expected ${EXPECTED.join(', ')}, got ${found.join(', ') || '(none)'}`);
+  });
+}
+
+test('歓迎条件 / 歓迎スキル classify as preferred, not required', () => {
+  for (const heading of ['歓迎条件', '歓迎スキル']) {
+    const scan = extractJdSkillsByClass(`必須条件\n- Pythonの経験\n\n${heading}\n- Goの経験\n`);
+    assert.deepEqual(scan.required, ['Python'], `${heading}: required`);
+    assert.deepEqual(scan.preferred, ['Go'], `${heading}: preferred`);
+  }
+});
+
+test('Japanese closing headings end the requirements block', () => {
+  for (const heading of ['職務内容', '仕事内容', '業務内容', '福利厚生', '給与', '会社概要']) {
+    const jd = `必須条件\n- Pythonの経験\n\n${heading}\n- Kubernetesの運用経験\n`;
+    const found = extractJdSkills(jd).sort();
+    assert.deepEqual(found, ['Python'], `${heading} should close the block, got ${found.join(', ') || '(none)'}`);
+  }
+});

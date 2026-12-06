@@ -122,6 +122,9 @@ const PREFERRED_HEADER_TERMS_CJK = [
   '\u52A0\u5206\u9879',         // 加分项 (zh-CN)
   '\u52A0\u5206\u9805\u76EE',   // 加分項目
   '\u52A0\u5206\u689D\u4EF6',   // 加分條件
+  // Japanese nice-to-have headings.
+  '\u6B53\u8FCE\u6761\u4EF6',   // 歓迎条件
+  '\u6B53\u8FCE\u30B9\u30AD\u30EB', // 歓迎スキル
 ];
 
 // A Portuguese label that also starts requirement lines counts as a heading
@@ -227,6 +230,20 @@ const REQUIREMENT_HEADER_RE = new RegExp(
     '\u4EFB\u804C\u8981\u6C42',   // 任职要求
     '\u4EFB\u804C\u8D44\u683C',   // 任职资格
     '\u6761\u4EF6\u8981\u6C42',   // 条件要求
+    // Japanese (modes/ja/). Japanese postings head their must-have block
+    // 応募資格 / 必須条件 / 必須スキル or phrase it as the candidate sought
+    // (求める人材); without these every Japanese JD read as
+    // no-requirements-section — the gap the zh entries above close for
+    // Chinese postings.
+    '\u5FDC\u52DF\u8CC7\u683C',   // 応募資格
+    '\u5FDC\u52DF\u6761\u4EF6',   // 応募条件
+    '\u5FC5\u9808\u6761\u4EF6',   // 必須条件
+    '\u5FC5\u9808\u8981\u4EF6',   // 必須要件
+    '\u5FC5\u9808\u30B9\u30AD\u30EB', // 必須スキル
+    '\u8077\u52D9\u8981\u4EF6',   // 職務要件
+    '\u6C42\u3081\u308B\u4EBA\u6750', // 求める人材
+    '\u6C42\u3081\u308B\u4EBA\u7269\u50CF', // 求める人物像
+    '\u6C42\u3081\u308B\u30B9\u30AD\u30EB', // 求めるスキル
     ...PREFERRED_HEADER_TERMS_CJK,
   ].join('|') + ')).*$',
   'im'
@@ -304,6 +321,13 @@ const NON_REQUIREMENT_HEADER_RE = new RegExp(
     '\u85AA\u8D44',               // 薪资
     '\u516C\u53F8\u4ECB\u7ECD',   // 公司介绍
     '\u5173\u4E8E\u6211\u4EEC',   // 关于我们
+    // Japanese closing headers — responsibilities, benefits, company profile.
+    '\u8077\u52D9\u5185\u5BB9',   // 職務内容
+    '\u4ED5\u4E8B\u5185\u5BB9',   // 仕事内容
+    '\u696D\u52D9\u5185\u5BB9',   // 業務内容
+    '\u798F\u5229\u539A\u751F',   // 福利厚生
+    '\u7D66\u4E0E',               // 給与
+    '\u4F1A\u793E\u6982\u8981',   // 会社概要
   ].join('|') + ')).*$',
   'im'
 );
