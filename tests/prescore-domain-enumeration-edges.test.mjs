@@ -11,6 +11,8 @@ for (const [title, want] of [
   ['Director of Senior Electrical Engineers and Nurses', 1],
   ['Nurses and Director of Senior Electrical Engineers', 1],
   ['Director of Platform Engineers', 5],
+  ['Director of Software Engineers for Hospitals and Nurses', 5],
+  ['Director of Engineers for Hospitals and Nurses', 5],
   ['Software Engineer for Hospitals and Nurses', 5],
   ['Remote - Software Engineer', 5],
 ]) {

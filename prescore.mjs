@@ -865,7 +865,17 @@ export function scoreDomain(title) {
     // Engineers") evaluate the post-preposition occupation list as well.
     const prepMatch = /\s+\b(for|of|in|to|at|on|with)\b\s+/i.exec(bare);
     const headPhrase = prepMatch ? bare.slice(0, prepMatch.index) : bare;
-    const tailPhrase = prepMatch ? bare.slice(prepMatch.index + prepMatch[0].length) : '';
+    // A domain phrase after a tech role in the tail ("Director of Software
+    // Engineers for Hospitals and Nurses") belongs to that role: cut it before
+    // splitting on the conjunction. A location tail ("... in London") is not
+    // cut here; the occupation match drops it per item.
+    let tailPhrase = prepMatch ? bare.slice(prepMatch.index + prepMatch[0].length) : '';
+    const domainPrep = /\s+\b(?:for|of|to|with|at|on)\b\s+/i.exec(tailPhrase);
+    if (domainPrep) {
+      const beforeDomain = tailPhrase.slice(0, domainPrep.index);
+      const lastItem = beforeDomain.split(/\s*(?:\band\b|[,&/])\s*/i).pop() ?? '';
+      if (TECH_ROLE_RE.test(lastItem)) tailPhrase = beforeDomain;
+    }
     const splitItems = (text) => text
       .split(/\s*(?:\band\b|[,&/])\s*/i)
       .map((item) => item.trim())
