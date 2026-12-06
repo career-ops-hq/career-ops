@@ -67,3 +67,16 @@ test("a row number the ledger cannot key on resolves from notes alone", () => {
   const log = ledger("50\t2026-09-02\tEvaluated\tApplied\tset-status\t");
   assert.deepEqual(datesFor([row("—", "applied 2026-09-09")], log), { "—": "2026-09-09" });
 });
+
+import { lastStatusChangeByRow } from "../../src/lib/application-dates.mjs";
+
+test("the last status change is the newest status-log date per row", () => {
+  const log = ledger(
+    "40\t2026-09-01\t-\tEvaluated\tset-status\t",
+    "40\t2026-09-03\tApplied\tResponded\tset-status\t",
+    "40\t2026-09-02\tEvaluated\tApplied\tset-status\t",
+    "41\t2026-08-01\t-\tEvaluated\tset-status\t",
+  );
+  assert.deepEqual(Object.fromEntries(lastStatusChangeByRow(log)), { 40: "2026-09-03", 41: "2026-08-01" });
+  assert.equal(lastStatusChangeByRow(null).size, 0);
+});
