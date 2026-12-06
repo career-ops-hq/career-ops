@@ -128,6 +128,7 @@ test('an unknown flag is a usage error, not a silent run on defaults', async () 
     const r = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', timeout: 15_000 });
     assert.equal(r.status, 1, r.stderr || r.stdout);
     assert.match(r.stderr, /unrecognized flag/, r.stderr);
+    assert.match(r.stderr, /Usage:/, r.stderr);
   }
   // The = form of a value flag passes validation (and then meets the missing
   // story-bank fixture here, not the flag check).
