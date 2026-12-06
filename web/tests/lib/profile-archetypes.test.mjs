@@ -46,6 +46,16 @@ test("reads only the first table under Your Target Roles", () => {
   assert.deepEqual(parseProfileArchetypes(text), ["Design Verification Engineer", "Physical Design"]);
 });
 
+test("an inline comment is not part of a name, and an empty first cell stays empty", () => {
+  const text = "## Your Target Roles\n\n| Archetype | Why |\n|---|---|\n" +
+    "| **Data Engineer** <!-- primary --> | pipelines |\n" +
+    "<!-- between rows -->\n" +
+    "|| Internal note |\n" +
+    "|  | spaced empty |\n" +
+    "| Analytics Engineer | dbt |\n";
+  assert.deepEqual(parseProfileArchetypes(text), ["Data Engineer", "Analytics Engineer"]);
+});
+
 test("a missing profile or table means no archetypes", (t) => {
   assert.deepEqual(readProfileArchetypes(dataRoot(t)), []);
   assert.deepEqual(readProfileArchetypes(dataRoot(t, "# Profile\n\n## Your Target Roles\n\nTBD\n")), []);

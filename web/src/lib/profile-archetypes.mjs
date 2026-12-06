@@ -22,7 +22,10 @@ export function parseProfileArchetypes(text) {
   let inTable = false;
   let headerSeen = false;
   for (const raw of String(text ?? "").split("\n")) {
-    const line = raw.trim();
+    // An inline comment ("| **Data Engineer** <!-- primary --> |") is not
+    // part of the name; a comment that spans lines is handled below.
+    const line = raw.replace(/<!--.*?-->/g, "").trim();
+    if (!line && raw.includes("<!--")) continue;
     if (inComment) {
       inComment = !line.includes("-->");
       continue;
@@ -46,7 +49,8 @@ export function parseProfileArchetypes(text) {
       headerSeen = true;
       continue;
     }
-    const first = line.replace(/^\|+|\|+$/g, "").split("|")[0].trim();
+    // Only the outer pipe: "|| note |" has an empty first cell.
+    const first = line.slice(1).split("|")[0].trim();
     if (SEPARATOR_CELL.test(first)) continue;
     const name = first.replace(/^[*_]+|[*_]+$/g, "").trim();
     if (name) names.push(name);
