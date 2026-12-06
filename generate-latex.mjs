@@ -24,7 +24,8 @@ import { randomUUID } from 'crypto';
 import { readFile, writeFile, stat, copyFile, rm } from 'fs/promises';
 import { resolve, basename, dirname, join } from 'path';
 import { execFileSync } from 'child_process';
-import { existsSync, lstatSync, mkdirSync, renameSync } from 'fs';
+import { existsSync, lstatSync, mkdirSync } from 'fs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
@@ -301,7 +302,7 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
       }
       stagedPdf = join(targetDir, `.${basename(targetPdf)}.part.${process.pid}.${randomUUID()}`);
       await copyFile(compiledPdf, stagedPdf);
-      renameSync(stagedPdf, targetPdf);
+      renameSyncWithRetry(stagedPdf, targetPdf);
       stagedPdf = null;
       if (resolve(compiledPdf) !== resolve(targetPdf)) {
         await rm(compiledPdf, { force: true }).catch(() => {});

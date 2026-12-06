@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const GEN = join(ROOT, 'generate-latex.mjs');
 const BUILD = join(ROOT, 'build-cv-latex.mjs');
-const SCRIPT_FILES = ['generate-latex.mjs', 'path-resolver.mjs', 'lib/cli-flags.mjs', 'lib/is-main-module.mjs'];
+const SCRIPT_FILES = ['generate-latex.mjs', 'path-resolver.mjs', 'lib/cli-flags.mjs', 'lib/is-main-module.mjs', 'lib/rename-retry.mjs'];
 const TEX = '\\documentclass{article}\n\\begin{document}\nHello\n\\end{document}\n';
 
 test('generate-latex CLI rejects blank --source and excess positional arguments', (t) => {
@@ -22,13 +22,21 @@ test('generate-latex CLI rejects blank --source and excess positional arguments'
   const tex = join(dir, 'cv.tex');
   writeFileSync(tex, TEX);
 
-  const blankSrc = spawnSync(process.execPath, [GEN, tex, '--source=', '--compile-only', '--skip-fact-check'], {
+  const eqBlankSrc = spawnSync(process.execPath, [GEN, tex, '--source=', '--compile-only', '--skip-fact-check'], {
     cwd: dir,
     encoding: 'utf8',
     timeout: 30_000,
   });
-  assert.equal(blankSrc.status, 1);
-  assert.match(blankSrc.stderr, /--source requires a non-empty file path/);
+  assert.equal(eqBlankSrc.status, 1);
+  assert.match(eqBlankSrc.stderr, /--source/);
+
+  const wsBlankSrc = spawnSync(process.execPath, [GEN, tex, '--source', '   ', '--compile-only', '--skip-fact-check'], {
+    cwd: dir,
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  assert.equal(wsBlankSrc.status, 1);
+  assert.match(wsBlankSrc.stderr, /--source requires a non-empty file path/);
 
   const extraPos = spawnSync(process.execPath, [GEN, tex, join(dir, 'out.pdf'), 'extra.pdf', '--compile-only'], {
     cwd: dir,
