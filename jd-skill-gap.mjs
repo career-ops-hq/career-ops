@@ -132,7 +132,7 @@ const JA_HEADING_END = '(?=\\s*(?:[:\uFF1A\u3011\\]\uFF09)(\uFF08\\[\u30FB/\uFF0
 // the parenthesis has to follow the label directly.
 const JA_PAREN_HEADING_RE = new RegExp(
   '^(?:#{1,6}\\s*)?\u3010?\\s*(?:' + [
-    '歓迎条件', '歓迎スキル', '応募資格', '応募条件', '必須条件', '必須要件', '必須スキル',
+    '歓迎条件', '歓迎要件', '歓迎スキル', '応募資格', '応募条件', '必須条件', '必須要件', '必須スキル',
     '職務要件', '求める人材', '求める人物像', '求めるスキル',
   ].join('|') + ')\\s*[(\uFF08]([^()\uFF08\uFF09]*)[)\uFF09]\\s*\u3011?\\s*(?:#+\\s*)?$',
   'u',
@@ -145,6 +145,7 @@ const PREFERRED_HEADER_TERMS_CJK = [
   // Japanese nice-to-have headings.
   '\u6B53\u8FCE\u6761\u4EF6' + JA_HEADING_END,   // 歓迎条件
   '\u6B53\u8FCE\u30B9\u30AD\u30EB' + JA_HEADING_END, // 歓迎スキル
+  '\u6B53\u8FCE\u8981\u4EF6' + JA_HEADING_END, // 歓迎要件 (modes/ja/README.md pairs it with 必須要件)
 ];
 
 // A Portuguese label that also starts requirement lines counts as a heading

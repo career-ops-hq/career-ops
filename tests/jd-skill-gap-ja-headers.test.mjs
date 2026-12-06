@@ -102,3 +102,15 @@ test('a Japanese heading with a parenthetical keeps its skill list or its qualif
   const prose = extractJdSkillsByClass('必須スキル\n- Rust\n歓迎スキルとして(Go)の経験\n- Docker\n');
   assert.equal(prose.sawPreferred, false);
 });
+
+test('歓迎要件, the documented pair of 必須要件, heads a preferred block', () => {
+  for (const heading of ['歓迎要件', '歓迎要件:', '【歓迎要件】', '## 歓迎要件', '歓迎要件(経験者)']) {
+    const scan = extractJdSkillsByClass(`必須要件\n- Rust\n${heading}\n- Docker\n`);
+    assert.deepEqual(scan.required, ['Rust'], heading);
+    assert.deepEqual(scan.preferred, ['Docker'], heading);
+  }
+  const list = extractJdSkillsByClass('必須要件\n- Rust\n歓迎要件(Go、Kubernetes)\n- Docker\n');
+  assert.deepEqual([...list.preferred].sort(), ['Docker', 'Go', 'Kubernetes']);
+  // Prose that starts with the label is still prose.
+  assert.equal(extractJdSkillsByClass('必須要件\n- Rust\n歓迎要件として Docker の経験\n- Go\n').sawPreferred, false);
+});
