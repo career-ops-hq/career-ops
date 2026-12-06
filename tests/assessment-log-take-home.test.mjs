@@ -149,6 +149,34 @@ ok('CLI: add take-home, submit appends a row (append-only), open lists then drop
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+ok('CLI: value flags read in both spellings — `--flag value` and `--flag=value`', () => {
+  // The hand-rolled validation matched only the bare flag token, so
+  // `open --tz=Europe/Berlin` was refused as an unrecognized flag and
+  // `add --company=Acme` with it. session-activity, gemini-eval and
+  // agent-inbox read both spellings (#8554/#8555/#8557); this CLI did not.
+  const root = mkdtempSync(join(tmpdir(), 'al-eqforms-'));
+  mkdirSync(join(root, 'data'), { recursive: true });
+  const cli = (...a) => spawnSync(NODE, [join(ROOT, 'assessment-log.mjs'), ...a], {
+    cwd: root, encoding: 'utf-8', env: { ...process.env, CAREER_OPS_ROOT: root },
+  });
+  try {
+    let r = cli('add', '--kind=take-home', '--company=EqCorp', '--platform=portal', '--subject=Demo',
+      '--deadline=2099-01-01T17:00:00-08:00', '--deliverable=video');
+    assert.equal(r.status, 0, describeSpawn(r));
+    r = cli('open', '--tz=America/Toronto', '--json');
+    assert.equal(r.status, 0, describeSpawn(r));
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.timeZone, 'America/Toronto');
+    assert.equal(out.open.length, 1);
+    assert.equal(out.open[0].company, 'EqCorp');
+    // A boolean flag stays boolean: the `=` form on one is still unknown.
+    assert.notEqual(cli('open', '--json=yes').status, 0);
+    // A missing value keeps its own message, in either spelling.
+    assert.match(cli('open', '--tz=').stderr, /--tz requires an IANA timezone/);
+    assert.match(cli('open', '--tz', '--json').stderr, /--tz requires an IANA timezone/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // --- review follow-ups (#5736) ---
 ok('strict date validation rejects impossible calendar dates, clocks and offsets', () => {
   const { isOffsetDateTime, isIsoDate, isLocalDateTime } = mod;
