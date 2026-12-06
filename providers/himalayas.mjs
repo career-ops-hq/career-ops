@@ -1,22 +1,192 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-// Himalayas provider - board-wide remote jobs API
-// (https://himalayas.app/jobs/api?limit=20). Returns { jobs: [...], nextCursor? }.
-// Walk the feed's cursor pages so scan.mjs's title_filter / location_filter can do
-// the local gating consistently with other zero-token board providers.
+// Himalayas provider - remote jobs API.
+//
+// Two modes, both free and zero-auth on https://himalayas.app:
+//   1. Unfiltered board feed (default): GET https://himalayas.app/jobs/api?limit=20
+//      Walks opaque `nextCursor` tokens so scan.mjs's title_filter / location_filter
+//      can gate consistently with other zero-token board providers.
+//   2. Filtered search (when any search filter key is configured on the entry):
+//      GET https://himalayas.app/jobs/api/search
+//      Supports Himalayas' documented server-side filters (`q`, `country`,
+//      `worldwide`, `exclude_worldwide`, `seniority`, `employment_type`,
+//      `company`, `timezone`, `sort`) and walks 1-based `page` parameters until
+//      an empty page, deduplicating on normalized job URL.
 //
 // Wire in via a `job_boards:` entry with `provider: himalayas`.
 
+import { hasControlChar } from './_config-utils.mjs';
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { normalizeEmploymentType } from './_employment-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const FEED_URL = 'https://himalayas.app/jobs/api?limit=20';
+const SEARCH_URL = 'https://himalayas.app/jobs/api/search';
 const TRUSTED_HOST = 'himalayas.app';
 const DEFAULT_MAX_PAGES = 10;
 const MAX_PAGES_CAP = 50;
 const INTER_PAGE_DELAY_MS = 200;
+const MAX_FILTER_LENGTH = 200;
+const VALID_SORTS = new Set([
+  'relevant',
+  'recent',
+  'salaryAsc',
+  'salaryDesc',
+  'nameAToZ',
+  'nameZToA',
+  'jobs',
+]);
+
+/**
+ * Validate a single-line string filter value.
+ * @param {unknown} raw
+ * @param {string} key
+ * @param {string} where
+ * @returns {string|undefined}
+ */
+function parseStringFilter(raw, key, where) {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!text || text.length > MAX_FILTER_LENGTH || hasControlChar(text)) {
+    throw new Error(`himalayas: ${key} in ${where} must be one line of 1-${MAX_FILTER_LENGTH} characters`);
+  }
+  return text;
+}
+
+/**
+ * Validate a comma-separated string or string[] filter value (e.g. seniority, employment_type, company).
+ * @param {unknown} raw
+ * @param {string} key
+ * @param {string} where
+ * @returns {string|undefined}
+ */
+function parseListFilter(raw, key, where) {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (Array.isArray(raw)) {
+    if (raw.length === 0) return undefined;
+    const parts = [];
+    for (const item of raw) {
+      const text = typeof item === 'string' ? item.trim() : '';
+      if (!text || hasControlChar(text)) {
+        throw new Error(`himalayas: ${key} in ${where} must be a non-empty string or array of strings`);
+      }
+      parts.push(text);
+    }
+    const joined = parts.join(',');
+    if (joined.length > MAX_FILTER_LENGTH) {
+      throw new Error(`himalayas: ${key} in ${where} exceeds ${MAX_FILTER_LENGTH} characters`);
+    }
+    return joined;
+  }
+  return parseStringFilter(raw, key, where);
+}
+
+/**
+ * Validate an optional boolean filter value.
+ * @param {unknown} raw
+ * @param {string} key
+ * @param {string} where
+ * @returns {boolean|undefined}
+ */
+function parseBooleanFilter(raw, key, where) {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw === 'boolean') return raw;
+  throw new Error(`himalayas: ${key} in ${where} must be a boolean`);
+}
+
+/**
+ * Extract and validate optional `/jobs/api/search` filter keys from a `job_boards:` entry.
+ * Exported for unit tests. Throws on malformed config before any network request.
+ *
+ * @param {any} entry
+ * @returns {{ q?: string, country?: string, worldwide?: boolean, exclude_worldwide?: boolean, seniority?: string, employment_type?: string, company?: string, timezone?: string, sort?: string }}
+ */
+export function himalayasFilters(entry) {
+  /** @type {{ q?: string, country?: string, worldwide?: boolean, exclude_worldwide?: boolean, seniority?: string, employment_type?: string, company?: string, timezone?: string, sort?: string }} */
+  const filters = {};
+  const where = `entry "${entry?.name ?? '?'}"`;
+
+  const q = parseStringFilter(entry?.q, 'q', where);
+  if (q !== undefined) filters.q = q;
+
+  const country = parseStringFilter(entry?.country, 'country', where);
+  if (country !== undefined) filters.country = country;
+
+  const worldwide = parseBooleanFilter(entry?.worldwide, 'worldwide', where);
+  if (worldwide !== undefined) filters.worldwide = worldwide;
+
+  const excludeWorldwide = parseBooleanFilter(entry?.exclude_worldwide, 'exclude_worldwide', where);
+  if (excludeWorldwide !== undefined) filters.exclude_worldwide = excludeWorldwide;
+
+  const seniority = parseListFilter(entry?.seniority, 'seniority', where);
+  if (seniority !== undefined) filters.seniority = seniority;
+
+  const employmentType = parseListFilter(entry?.employment_type, 'employment_type', where);
+  if (employmentType !== undefined) filters.employment_type = employmentType;
+
+  const company = parseListFilter(entry?.company, 'company', where);
+  if (company !== undefined) filters.company = company;
+
+  if (entry?.timezone !== undefined && entry?.timezone !== null && entry?.timezone !== '') {
+    const rawTz = typeof entry.timezone === 'number' && Number.isFinite(entry.timezone)
+      ? String(entry.timezone)
+      : entry.timezone;
+    const timezone = parseStringFilter(rawTz, 'timezone', where);
+    if (timezone !== undefined) filters.timezone = timezone;
+  }
+
+  if (entry?.sort !== undefined && entry?.sort !== null && entry?.sort !== '') {
+    const sort = parseStringFilter(entry.sort, 'sort', where);
+    if (!sort || !VALID_SORTS.has(sort)) {
+      throw new Error(`himalayas: sort ${JSON.stringify(entry.sort)} in ${where} must be one of: ${[...VALID_SORTS].join(', ')}`);
+    }
+    filters.sort = sort;
+  }
+
+  return filters;
+}
+
+/**
+ * Build one `/jobs/api/search` page URL for validated filters. Exported for unit tests.
+ *
+ * @param {ReturnType<typeof himalayasFilters>} filters
+ * @param {number} [page]
+ * @returns {string}
+ */
+export function buildHimalayasSearchUrl(filters, page = 1) {
+  const url = new URL(SEARCH_URL);
+  if (filters.q !== undefined) url.searchParams.set('q', filters.q);
+  if (filters.country !== undefined) url.searchParams.set('country', filters.country);
+  if (filters.worldwide !== undefined) url.searchParams.set('worldwide', String(filters.worldwide));
+  if (filters.exclude_worldwide !== undefined) url.searchParams.set('exclude_worldwide', String(filters.exclude_worldwide));
+  if (filters.seniority !== undefined) url.searchParams.set('seniority', filters.seniority);
+  if (filters.employment_type !== undefined) url.searchParams.set('employment_type', filters.employment_type);
+  if (filters.company !== undefined) url.searchParams.set('company', filters.company);
+  if (filters.timezone !== undefined) url.searchParams.set('timezone', filters.timezone);
+  if (filters.sort !== undefined) url.searchParams.set('sort', filters.sort);
+  if (page > 1) url.searchParams.set('page', String(page));
+  return assertHimalayasUrl(url.href);
+}
+
+/**
+ * Surface Himalayas' HTTP 400 JSON `errors` string so a bad filter in portals.yml
+ * reads as an actionable config error rather than a bare "HTTP 400".
+ * @param {any} err
+ * @returns {string|null}
+ */
+function himalayasRejection(err) {
+  if (err?.status !== 400 || typeof err.body !== 'string') return null;
+  let detail;
+  try {
+    detail = JSON.parse(err.body)?.errors;
+  } catch {
+    return null;
+  }
+  if (typeof detail !== 'string') return null;
+  const clean = [...detail].filter(c => c >= ' ' && c !== '\u007f').join('').trim().slice(0, 300);
+  return clean ? `Himalayas rejected the request (HTTP 400): ${clean}` : null;
+}
 
 /** @param {string} url */
 function assertHimalayasUrl(url) {
@@ -80,20 +250,74 @@ export default {
   id: 'himalayas',
 
   detect(entry) {
-    return entry?.provider === 'himalayas' ? { url: FEED_URL } : null;
+    if (entry?.provider !== 'himalayas') return null;
+    try {
+      const filters = himalayasFilters(entry);
+      if (Object.keys(filters).length > 0) {
+        return { url: buildHimalayasSearchUrl(filters, 1) };
+      }
+    } catch {
+      // Never throws: malformed filter falls back here and is reported by fetch().
+    }
+    return { url: FEED_URL };
   },
 
   /**
-   * Fetches and normalizes postings from the Himalayas public feed.
-   * @param {{ provider?: string, name?: string, max_pages?: number }} entry - The job_boards entry being processed.
+   * Fetches and normalizes postings from the Himalayas public API:
+   * `/jobs/api/search` (1-based `page`) when any search filter is set on the entry,
+   * otherwise the board-wide `/jobs/api?limit=20` cursor feed.
+   * @param {{ provider?: string, name?: string, max_pages?: number, q?: string, country?: string, worldwide?: boolean, exclude_worldwide?: boolean, seniority?: string|string[], employment_type?: string|string[], company?: string|string[], timezone?: string|number, sort?: string }} entry - The job_boards entry being processed.
    * @param {import('./_types.js').Context} ctx - HTTP context.
    * @returns {Promise<Array<{title: string, url: string, company: string, location: string, postedAt?: number}>>}
    */
   async fetch(entry, ctx) {
+    const filters = himalayasFilters(entry);
     const maxPages = Number.isInteger(entry.max_pages) && entry.max_pages > 0
       ? Math.min(entry.max_pages, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
     const probeCap = Number.isInteger(ctx.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
     const pageLimit = Math.min(maxPages, probeCap);
+    const retryOpts = probeCap === Infinity ? {} : { retries: 0 };
+
+    if (Object.keys(filters).length > 0) {
+      const jobs = [];
+      const seen = new Set();
+      let lastJson = null;
+      for (let page = 1; page <= pageLimit; page++) {
+        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+        const searchUrl = buildHimalayasSearchUrl(filters, page);
+        let json;
+        try {
+          json = await fetchJsonWithRetry(ctx, searchUrl, { redirect: 'error' }, retryOpts);
+        } catch (err) {
+          if (probeCap !== Infinity) throw err;
+          const rejection = himalayasRejection(err);
+          if (rejection) throw new Error(`himalayas: ${entry.name || 'Himalayas'}: ${rejection}`, { cause: err });
+          throw err;
+        }
+        if (!json || !Array.isArray(json.jobs)) {
+          throw new Error(`himalayas: unexpected API response - expected { jobs: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`);
+        }
+        if (json.jobs.length === 0) return jobs;
+        lastJson = json;
+        for (const job of parseHimalayasResponse(json)) {
+          if (seen.has(job.url)) continue;
+          seen.add(job.url);
+          jobs.push(job);
+        }
+      }
+      // If the response metadata proves we reached the end on the cap page, do not mark truncated.
+      const exhaustedByMetadata = lastJson !== null
+        && Number.isInteger(lastJson.totalCount)
+        && Number.isInteger(lastJson.offset)
+        && Number.isInteger(lastJson.limit)
+        && lastJson.offset + lastJson.limit >= lastJson.totalCount;
+      if (probeCap === Infinity && !exhaustedByMetadata) {
+        console.error(`⚠️  himalayas: ${entry.name || 'Himalayas'} truncated at max_pages=${maxPages} (${jobs.length} jobs)`);
+        markTruncated(jobs, 'page-cap', { fetched: jobs.length });
+      }
+      return jobs;
+    }
+
     const jobs = [];
     const cursors = new Set();
     let cursor = null;
@@ -111,7 +335,7 @@ export default {
         ctx,
         feedUrl,
         { redirect: 'error' },
-        probeCap === Infinity ? {} : { retries: 0 },
+        retryOpts,
       );
       if (!json || !Array.isArray(json.jobs)) {
         throw new Error(`himalayas: unexpected API response - expected { jobs: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`);
