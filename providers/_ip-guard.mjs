@@ -235,8 +235,10 @@ export function isBlockedAddress(address) {
       return isBlockedAddress(v4At(6, 7));
     }
     // ISATAP (RFC 5214): *::0:5efe:a.b.c.d or *::200:5efe:a.b.c.d embeds IPv4 in groups 6..7.
-    if ((groups[4] === 0x0000 || groups[4] === 0x0200) && groups[5] === 0x5efe) {
-      return isBlockedAddress(v4At(6, 7));
+    // Only short-circuit when the embedded IPv4 is blocked so private IPv6 prefixes still apply.
+    if ((groups[4] === 0x0000 || groups[4] === 0x0200) && groups[5] === 0x5efe
+      && isBlockedAddress(v4At(6, 7))) {
+      return true;
     }
     // Teredo (RFC 4380, 2001:0::/32) carries the server IPv4 in groups 2..3
     // and the bitwise-inverted client IPv4 in groups 6..7.

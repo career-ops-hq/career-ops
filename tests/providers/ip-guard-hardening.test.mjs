@@ -23,10 +23,12 @@ test('isBlockedAddress blocks ISATAP, Teredo private/metadata, site-local, disca
     // Benchmarking 2001:2::/48 (RFC 5180)
     '2001:2::1',
     '2001:0002:0000:ffff::1',
-    // ISATAP (RFC 5214) embedding private / loopback / metadata IPv4
+    // ISATAP (RFC 5214) embedding private / loopback / metadata IPv4 or under private IPv6 prefixes
     '2001:4860:4860::5efe:127.0.0.1',
     '2001:4860:4860::200:5efe:169.254.169.254',
     '2606:4700::5efe:7f00:1',
+    'fd00::5efe:8.8.8.8',
+    'fe80::5efe:8.8.8.8',
     // Teredo (RFC 4380) carrying loopback / metadata server or XOR-inverted client IPv4
     '2001:0:7f00:1:0:0:f7f7:f7f7', // server 127.0.0.1
     '2001:0:808:808:0:0:80ff:fffe', // client ~0x80ff:fffe -> 127.0.0.1
