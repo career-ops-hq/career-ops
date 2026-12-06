@@ -44,7 +44,13 @@ test('a second positional argument is refused', () => {
 const STUB = `
 import dns from 'node:dns';
 import { appendFileSync } from 'node:fs';
+import { setHostResolver } from ${JSON.stringify(pathToFileURL(join(ROOT, 'liveness-browser.mjs')).href)};
 const ip = '93.184.216.34';
+// fetch-jd's pre-check resolves through liveness-browser's own resolver, which
+// asks dns/promises for A, AAAA and lookup. Patching only some of those left the
+// AAAA query free to reach the real network, so the resolver is replaced
+// wholesale, in the same module instance fetch-jd.mjs imports.
+setHostResolver(async () => [ip]);
 dns.lookup = (host, opts, cb) => { if (typeof opts === 'function') { cb = opts; opts = {}; } opts?.all ? cb(null, [{ address: ip, family: 4 }]) : cb(null, ip, 4); };
 dns.promises.lookup = async (h, o) => (o?.all ? [{ address: ip, family: 4 }] : { address: ip, family: 4 });
 dns.promises.resolve4 = async () => [ip];
