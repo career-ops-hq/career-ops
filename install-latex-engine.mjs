@@ -124,7 +124,6 @@ async function boundedDownload(fetchImpl, url, { timeoutMs, maxBytes }) {
       controller.abort(err);
       reject(err);
     }, safeTimeoutMs);
-    timer.unref?.();
   });
   timedOut.catch(() => {});
   // Raced as well as passed as `signal`, so an implementation that ignores the
@@ -263,7 +262,12 @@ export async function installTectonic({
   }
 
   const target = localTectonicPath(root, platform);
-  const targetStat = lstatSync(target, { throwIfNoEntry: false });
+  let targetStat;
+  try {
+    targetStat = lstatSync(target, { throwIfNoEntry: false });
+  } catch (err) {
+    return { status: 'failed', error: `Cannot inspect ${target}: ${err.message}` };
+  }
   if (targetStat?.isSymbolicLink()) {
     return { status: 'failed', error: `Refusing to install over symbolic link at ${target}` };
   }
