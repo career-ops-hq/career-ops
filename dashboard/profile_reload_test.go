@@ -57,7 +57,7 @@ func TestReloadReportsAFailedHistoryAndProfileTogether(t *testing.T) {
 	}
 	m.reloadPipelineData()
 	view := ansi.Strip(m.pipeline.View())
-	if !strings.Contains(view, "Status history and profile unavailable; progress and stats use previous data") {
+	if !strings.Contains(view, "Progress and Stats use previous data: ") {
 		t.Fatalf("the notice does not name both failed reads:\n%s", view)
 	}
 	if m.evaluatedCount != -1 {

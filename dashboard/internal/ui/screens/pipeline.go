@@ -670,12 +670,12 @@ func (m PipelineModel) Update(msg tea.Msg) (PipelineModel, tea.Cmd) {
 		// width still says which ones are stale.
 		switch {
 		case msg.HistoryErr != "" && msg.ProfileErr != "":
-			m.flash = "Status history and profile unavailable; progress and stats use previous data: " +
+			m.flash = "Progress and Stats use previous data: " +
 				msg.HistoryErr + "; " + msg.ProfileErr
 		case msg.HistoryErr != "":
 			m.flash = "Status history unavailable; progress uses previous data: " + msg.HistoryErr
 		default:
-			m.flash = "Profile unavailable; stats show the previous data: " + msg.ProfileErr
+			m.flash = "Profile unavailable; Stats use previous data: " + msg.ProfileErr
 		}
 		return m, nil
 	case PipelineTrackerFailedMsg:
