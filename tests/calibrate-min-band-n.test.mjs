@@ -62,12 +62,16 @@ test('a --min-band-n with no operand at all is refused by the shared flag guard'
   // bare trailing `--min-band-n` and an empty `--min-band-n=` with a usage
   // error before calibrate's positive-integer check runs.
   withRoot((run) => {
-    for (const args of [['--min-band-n='], ['--min-band-n'], ['--min-band-n', ''], ['--min-band-n', '  '], ['--min-band-n=  ']]) {
+    for (const args of [['--min-band-n='], ['--min-band-n'], ['--min-band-n', ''], ['--min-band-n', '  '], ['--min-band-n=  '], ['--min-band-n', '', '--help']]) {
       const r = run(...args);
       assert.equal(r.status, 1, `${JSON.stringify(args)}: exit ${r.status}\n${r.stdout}`);
       assert.match(r.stderr, /--min-band-n requires a value/, r.stderr);
       assert.equal(r.stdout, '', `${JSON.stringify(args)} printed a report`);
     }
+    const rBad = run('--jsoon');
+    assert.equal(rBad.status, 1);
+    assert.match(rBad.stderr, /unrecognized flag\(s\): --jsoon/);
+    assert.match(rBad.stderr, /Usage:/);
   });
 });
 

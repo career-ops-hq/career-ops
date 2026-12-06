@@ -1559,10 +1559,12 @@ const USAGE = `Usage:
 const KNOWN_FLAGS = ['--summary', '--self-test', '--help', '-h'];
 
 if (isMainModule(import.meta.url)) {
-  // BEFORE any work: an unrecognized or mistyped flag (`--sumary`) was
-  // silently ignored and the run went ahead in the wrong mode, and `--help`
-  // fell through to the analysis. validateFlags rejects the unknown flag
-  // first, then handles --help/-h. No value-taking flags here, so no
+  const unknownFlags = args.filter((a) => typeof a === 'string' && a.startsWith('-') && !KNOWN_FLAGS.includes(a));
+  if (unknownFlags.length > 0) {
+    console.error(`Error: unrecognized flag(s): ${unknownFlags.join(', ')}. Valid flags: ${KNOWN_FLAGS.join(', ')}\n${USAGE}`);
+    process.exit(1);
+  }
+  // BEFORE any work: handles --help/-h. No value-taking flags here, so no
   // valueFlags/requireOperand options apply.
   validateFlags(args, KNOWN_FLAGS, USAGE);
 if (selfTestMode) {

@@ -493,27 +493,41 @@ const USAGE = `Usage:
 
 if (isMainModule(import.meta.url)) {
   const argv = process.argv.slice(2);
-  // BEFORE any work: an unrecognized or mistyped flag (`--jsoon`) fell
-  // through to the full analysis at exit 0, and `--help` printed the report
-  // instead of this usage block. validateFlags rejects the unknown flag
-  // first, then handles --help/-h; requireOperand catches a value-less
-  // `--min-band-n` before the positive-integer check below reads it as ''.
+  const isFlagToken = (a) => a.startsWith('--') || KNOWN_FLAGS.includes(a.split('=')[0]);
+  const unknownFlags = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--min-band-n') {
+      if (argv[i + 1] !== undefined && !isFlagToken(argv[i + 1])) i += 1;
+      continue;
+    }
+    if (typeof a === 'string' && a.startsWith('-')) {
+      const flag = a.split('=')[0];
+      if (!KNOWN_FLAGS.includes(flag) || (a.includes('=') && flag !== '--min-band-n')) {
+        unknownFlags.push(a);
+      }
+    }
+  }
+  if (unknownFlags.length > 0) {
+    console.error(`Error: unrecognized flag(s): ${unknownFlags.join(', ')}. Valid flags: ${KNOWN_FLAGS.join(', ')}\n${USAGE}`);
+    process.exit(1);
+  }
+  // An empty or blank operand is a MISSING value whichever way it was spelled:
+  // check before validateFlags so `--min-band-n "" --help` exits 1 just like `--min-band-n= --help`.
+  const minBandRaw = hasFlag(argv, '--min-band-n') ? (flagValue(argv, '--min-band-n') ?? '') : undefined;
+  const minBandText = minBandRaw === undefined ? '' : minBandRaw.trim();
+  if (minBandRaw !== undefined && minBandText === '') {
+    console.error('Error: --min-band-n requires a value');
+    process.exit(1);
+  }
+  // BEFORE any work: validateFlags handles missing operand (`--min-band-n`)
+  // and `--help`/`-h`.
   validateFlags(argv, KNOWN_FLAGS, USAGE, { valueFlags: ['--min-band-n'], requireOperand: true });
   if (argv.includes('--self-test')) selfTest();
 
   // indexOf() cannot see `--min-band-n=3`, which ran on the default floor of 5,
   // and parseInt read `2.5` as 2 and `3abc` as 3, each at exit 0. The value has
   // to be a whole number of at least 1, in either flag spelling.
-  const minBandRaw = hasFlag(argv, '--min-band-n') ? (flagValue(argv, '--min-band-n') ?? '') : undefined;
-  const minBandText = minBandRaw === undefined ? '' : minBandRaw.trim();
-  // An empty or blank operand is a MISSING value whichever way it was spelled:
-  // `--min-band-n=` already exits 1 through the shared guard, so `--min-band-n ""`
-  // (which the guard lets through) gets the same message and exit code instead of
-  // a malformed-number exit 2.
-  if (minBandRaw !== undefined && minBandText === '') {
-    console.error('Error: --min-band-n requires a value');
-    process.exit(1);
-  }
   const minBandN = minBandRaw === undefined ? 5 : (/^[1-9]\d*$/.test(minBandText) ? Number(minBandText) : NaN);
   if (!Number.isSafeInteger(minBandN) || minBandN < 1) {
     console.error('--min-band-n must be a positive integer');
