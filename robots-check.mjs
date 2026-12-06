@@ -383,14 +383,15 @@ async function providerTransport(url, { headers, timeoutMs, maxBytes }) {
 
 /** Is this hostname safe to dial? Returns null, or a deny verdict. */
 async function guardHost(hostname, resolver) {
-  let host = String(hostname ?? '').trim().replace(/^\[|\]$/g, '');
+  const lookupHost = String(hostname ?? '').trim().replace(/^\[|\]$/g, '');
+  let host = lookupHost;
   const pct = host.indexOf('%');
   if (pct !== -1 && isIP(host.slice(0, pct)) === 6) {
     host = host.slice(0, pct);
   }
   host = host.replace(/\.+$/, '');
   const lower = host.toLowerCase();
-  if (!lower) return deny('robots_invalid_url', 'was not checked: no host in the URL');
+  if (!lower || !lookupHost) return deny('robots_invalid_url', 'was not checked: no host in the URL');
   if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local') || lower.endsWith('.internal') || lower === 'metadata.google.internal') {
     return deny('robots_blocked_address', `host ${host} is not a public address`);
   }
@@ -399,17 +400,17 @@ async function guardHost(hostname, resolver) {
   }
   let addresses;
   try {
-    addresses = await resolver(host);
+    addresses = await resolver(lookupHost);
   } catch (err) {
     const code = err?.code ?? err?.cause?.code;
-    if (RESOLVE_FAILURE_CODES.has(code)) return deny('robots_unresolvable', `host ${host} did not resolve (${code})`);
-    return deny('robots_unresolvable', `host ${host} could not be resolved (${String(err?.message ?? err).split('\n')[0]})`);
+    if (RESOLVE_FAILURE_CODES.has(code)) return deny('robots_unresolvable', `host ${lookupHost} did not resolve (${code})`);
+    return deny('robots_unresolvable', `host ${lookupHost} could not be resolved (${String(err?.message ?? err).split('\n')[0]})`);
   }
   if (!Array.isArray(addresses) || addresses.length === 0) {
-    return deny('robots_unresolvable', `host ${host} resolved to no addresses`);
+    return deny('robots_unresolvable', `host ${lookupHost} resolved to no addresses`);
   }
   const blocked = addresses.find((address) => isBlockedAddress(address));
-  if (blocked) return deny('robots_blocked_address', `host ${host} resolves to non-public address ${blocked}`);
+  if (blocked) return deny('robots_blocked_address', `host ${lookupHost} resolves to non-public address ${blocked}`);
   return null;
 }
 
@@ -479,7 +480,6 @@ function withTimeout(run, timeoutMs) {
       err.timedOut = true;
       reject(err);
     }, safeMs);
-    timer.unref?.();
   });
   return Promise.race([run(controller.signal), expired]).finally(() => clearTimeout(timer));
 }
