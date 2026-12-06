@@ -8,7 +8,7 @@
 {"ats":"teamtailor","board":"ebujobs","careers_url":"https://ebujobs.teamtailor.com","name":"EBU","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
 {"ats":"teamtailor","board":"ecobio","careers_url":"https://ecobio.teamtailor.com","name":"Ecobio","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
 {"ats":"teamtailor","board":"ecolenavale","careers_url":"https://ecolenavale.teamtailor.com","name":"École navale","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
-{"ats":"teamtailor","board":"ecombrazil","careers_url":"https://ecombrazil.teamtailor.com","name":"EISA Interagrícola S/A","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
+{"ats":"teamtailor","board":"ecombrazil","careers_url":"https://ecombrazil.teamtailor.com","name":"EISA Interagrícola S/A","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22","retired":true,"retired_reason":"policy"}
 {"ats":"teamtailor","board":"ecomeurope","careers_url":"https://ecomeurope.teamtailor.com","name":"ECOM Europe","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
 {"ats":"teamtailor","board":"ecomtradinggroup","careers_url":"https://ecomtradinggroup.teamtailor.com","name":"ECOM Trading","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
 {"ats":"teamtailor","board":"ecoonline","careers_url":"https://ecoonline.teamtailor.com","name":"EcoOnline","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
@@ -63,7 +63,7 @@
 {"ats":"teamtailor","board":"empet","careers_url":"https://empet.teamtailor.com","name":"Empet","source":"ats-directory","contribution":"2026-11-20-santifer.73","added":"2026-11-20"}
 {"ats":"teamtailor","board":"empleosknaufsouthamerica","careers_url":"https://empleosknaufsouthamerica.teamtailor.com","name":"Knauf South America","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
 {"ats":"teamtailor","board":"empre","careers_url":"https://empre.teamtailor.com","name":"EAG","source":"ats-directory","contribution":"2026-11-20-santifer.73","added":"2026-11-20"}
-{"ats":"teamtailor","board":"emtecgroup","careers_url":"https://emtecgroup.teamtailor.com","name":"Emtec","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
+{"ats":"teamtailor","board":"emtecgroup","careers_url":"https://emtecgroup.teamtailor.com","name":"Emtec","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20","retired":true,"retired_reason":"policy"}
 {"ats":"teamtailor","board":"enaexperu","careers_url":"https://enaexperu.teamtailor.com","name":"Enaex Perú","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
 {"ats":"teamtailor","board":"encoway","careers_url":"https://encoway.teamtailor.com","name":"encoway GmbH","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
 {"ats":"teamtailor","board":"endel","careers_url":"https://endel.teamtailor.com","name":"ALTRAD ENDEL","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
@@ -91,7 +91,7 @@
 {"ats":"teamtailor","board":"epionaholdinggmbh-1745582936","careers_url":"https://epionaholdinggmbh-1745582936.teamtailor.com","name":"Epiona Gruppe","source":"ats-directory","contribution":"2026-11-20-santifer.16","added":"2026-11-20"}
 {"ats":"teamtailor","board":"episer","careers_url":"https://episer.teamtailor.com","name":"EPI INDUSTRIES family of companies","source":"ats-directory","contribution":"2026-11-20-santifer.67","added":"2026-11-20"}
 {"ats":"teamtailor","board":"epsor","careers_url":"https://epsor.teamtailor.com","name":"Epsor","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
-{"ats":"teamtailor","board":"equiomgroup","careers_url":"https://equiomgroup.teamtailor.com","name":"Equiom Group","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
+{"ats":"teamtailor","board":"equiomgroup","careers_url":"https://equiomgroup.teamtailor.com","name":"Equiom Group","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22","retired":true,"retired_reason":"policy"}
 {"ats":"teamtailor","board":"equipjardin","careers_url":"https://equipjardin.teamtailor.com","name":"Equip'jardin","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
 {"ats":"teamtailor","board":"ergobaltics","careers_url":"https://ergobaltics.teamtailor.com","name":"ERGO","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
 {"ats":"teamtailor","board":"erikolsson","careers_url":"https://erikolsson.teamtailor.com","name":"Erik Olsson Fastighetsförmedling","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
@@ -136,7 +136,7 @@
 {"ats":"teamtailor","board":"evertrust","careers_url":"https://evertrust.teamtailor.com","name":"Evertrust","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
 {"ats":"teamtailor","board":"everymatrix","careers_url":"https://everymatrix.teamtailor.com","name":"EveryMatrix","source":"ats-directory","contribution":"2026-11-20-santifer.69","added":"2026-11-20"}
 {"ats":"teamtailor","board":"evimeria-1607938027","careers_url":"https://evimeria-1607938027.teamtailor.com","name":"Carasent","source":"ats-directory","contribution":"2026-11-24-santifer.83","added":"2026-11-24"}
-{"ats":"teamtailor","board":"evrocab-1692891239","careers_url":"https://evrocab-1692891239.teamtailor.com","name":"evroc","source":"ats-directory","contribution":"2026-11-24-santifer.71","added":"2026-11-24"}
+{"ats":"teamtailor","board":"evrocab-1692891239","careers_url":"https://evrocab-1692891239.teamtailor.com","name":"evroc","source":"ats-directory","contribution":"2026-11-24-santifer.71","added":"2026-11-24","retired":true,"retired_reason":"policy"}
 {"ats":"teamtailor","board":"exfluency-1746077743","careers_url":"https://exfluency-1746077743.teamtailor.com","name":"Exfluency","source":"ats-directory","contribution":"2026-11-20-santifer.16","added":"2026-11-20"}
 {"ats":"teamtailor","board":"expliseat","careers_url":"https://expliseat.teamtailor.com","name":"Expliseat","source":"ats-directory","contribution":"2026-11-20-santifer.73","added":"2026-11-20"}
 {"ats":"teamtailor","board":"expressprint-1618233852","careers_url":"https://expressprint-1618233852.teamtailor.com","name":"Expresta","source":"ats-directory","contribution":"2026-11-24-santifer.95","added":"2026-11-24"}

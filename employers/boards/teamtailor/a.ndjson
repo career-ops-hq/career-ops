@@ -37,7 +37,7 @@
 {"ats":"teamtailor","board":"advisensenorway","careers_url":"https://advisensenorway.teamtailor.com","name":"Advisense Norway","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
 {"ats":"teamtailor","board":"advokatbyrangulliksson-1675237460","careers_url":"https://advokatbyrangulliksson-1675237460.teamtailor.com","name":"Advokatbyrån Gulliksson","source":"web-index:commoncrawl@2026-11-22","contribution":"2026-12-05-santifer.12","added":"2026-12-05"}
 {"ats":"teamtailor","board":"advokatfirmandelphi","careers_url":"https://advokatfirmandelphi.teamtailor.com","name":"Advokatfirman Delphi","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
-{"ats":"teamtailor","board":"aedgroupe","careers_url":"https://aedgroupe.teamtailor.com","name":"AED GROUPE","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
+{"ats":"teamtailor","board":"aedgroupe","careers_url":"https://aedgroupe.teamtailor.com","name":"AED GROUPE","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20","retired":true,"retired_reason":"policy"}
 {"ats":"teamtailor","board":"aenergi","careers_url":"https://aenergi.teamtailor.com","name":"Å Energi","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
 {"ats":"teamtailor","board":"aenergi-glitre-nett","careers_url":"https://aenergi-glitre-nett.teamtailor.com","name":"Å Energi","source":"ats-directory","contribution":"2026-11-20-santifer.89","added":"2026-11-20"}
 {"ats":"teamtailor","board":"aesg","careers_url":"https://aesg.teamtailor.com","name":"AESG","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
@@ -58,7 +58,7 @@
 {"ats":"teamtailor","board":"aimopark-1664892294","careers_url":"https://aimopark-1664892294.teamtailor.com","name":"Aimo","source":"ats-directory","contribution":"2026-11-20-santifer.16","added":"2026-11-20"}
 {"ats":"teamtailor","board":"aire","careers_url":"https://aire.teamtailor.com","name":"Air-e","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
 {"ats":"teamtailor","board":"aireancientbath","careers_url":"https://aireancientbath.teamtailor.com","name":"AIRE Ancient Baths","source":"ats-directory","contribution":"2026-11-20-santifer.67","added":"2026-11-20"}
-{"ats":"teamtailor","board":"airforestry","careers_url":"https://airforestry.teamtailor.com","name":"AirForestry","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
+{"ats":"teamtailor","board":"airforestry","careers_url":"https://airforestry.teamtailor.com","name":"AirForestry","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22","retired":true,"retired_reason":"policy"}
 {"ats":"teamtailor","board":"airtificial","careers_url":"https://airtificial.teamtailor.com","name":"AIRTIFICIAL","source":"ats-directory","contribution":"2026-11-20-santifer.73","added":"2026-11-20"}
 {"ats":"teamtailor","board":"aitho","careers_url":"https://aitho.teamtailor.com","name":"Aitho","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}
 {"ats":"teamtailor","board":"aize","careers_url":"https://aize.teamtailor.com","name":"Aize","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.6","added":"2026-11-22"}

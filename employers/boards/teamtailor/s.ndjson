@@ -23,7 +23,7 @@
 {"ats":"teamtailor","board":"santashotels","careers_url":"https://santashotels.teamtailor.com","name":"Santa's Hotels","source":"ats-directory","contribution":"2026-11-20-santifer.79","added":"2026-11-20"}
 {"ats":"teamtailor","board":"santevet-1749740844","careers_url":"https://santevet-1749740844.teamtailor.com","name":"Santévet Group","source":"web-index:commoncrawl@2026-11-22","contribution":"2026-12-05-santifer.12","added":"2026-12-05"}
 {"ats":"teamtailor","board":"saps","careers_url":"https://saps.teamtailor.com","name":"Saps Service Management AB","source":"ats-directory","contribution":"2026-11-20-santifer.67","added":"2026-11-20"}
-{"ats":"teamtailor","board":"sarawakfrance","careers_url":"https://sarawakfrance.teamtailor.com","name":"Sarawak France","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-23-santifer.17","added":"2026-11-23"}
+{"ats":"teamtailor","board":"sarawakfrance","careers_url":"https://sarawakfrance.teamtailor.com","name":"Sarawak France","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-23-santifer.17","added":"2026-11-23","retired":true,"retired_reason":"policy"}
 {"ats":"teamtailor","board":"sariafrance","careers_url":"https://sariafrance.teamtailor.com","name":"SARIA France","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-23-santifer.17","added":"2026-11-23"}
 {"ats":"teamtailor","board":"sateliot-1747905572","careers_url":"https://sateliot-1747905572.teamtailor.com","name":"Sateliot","source":"web-index:commoncrawl@2026-11-22","contribution":"2026-12-05-santifer.12","added":"2026-12-05"}
 {"ats":"teamtailor","board":"satys-1734006380","careers_url":"https://satys-1734006380.teamtailor.com","name":"SATYS AEROSPACE","source":"web-index:commoncrawl@2026-11-22","contribution":"2026-12-05-santifer.12","added":"2026-12-05"}
@@ -101,7 +101,7 @@
 {"ats":"teamtailor","board":"sirona","careers_url":"https://sirona.teamtailor.com","name":"Sirona","source":"ats-directory","contribution":"2026-11-20-santifer.77","added":"2026-11-20"}
 {"ats":"teamtailor","board":"sisugroup","careers_url":"https://sisugroup.teamtailor.com","name":"Sisu Group","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.59","added":"2026-11-24"}
 {"ats":"teamtailor","board":"sitowise","careers_url":"https://sitowise.teamtailor.com","name":"Sitowise Oy","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
-{"ats":"teamtailor","board":"sixsense","careers_url":"https://sixsense.teamtailor.com","name":"SixSense Pte Ltd","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.79","added":"2026-11-24"}
+{"ats":"teamtailor","board":"sixsense","careers_url":"https://sixsense.teamtailor.com","name":"SixSense Pte Ltd","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.79","added":"2026-11-24","retired":true,"retired_reason":"policy"}
 {"ats":"teamtailor","board":"sixsenseslondon","careers_url":"https://sixsenseslondon.teamtailor.com","name":"Six Senses London","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
 {"ats":"teamtailor","board":"sixstories","careers_url":"https://sixstories.teamtailor.com","name":"Six Stories","source":"ats-directory","contribution":"2026-11-20-santifer.79","added":"2026-11-20"}
 {"ats":"teamtailor","board":"sizegrouplimited","careers_url":"https://sizegrouplimited.teamtailor.com","name":"Size Group Limited","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.50","added":"2026-11-24"}
@@ -166,7 +166,7 @@
 {"ats":"teamtailor","board":"spectramark-1669208252","careers_url":"https://spectramark-1669208252.teamtailor.com","name":"Spectra Sverige AB","source":"ats-directory","contribution":"2026-11-20-santifer.16","added":"2026-11-20"}
 {"ats":"teamtailor","board":"spendrups","careers_url":"https://spendrups.teamtailor.com","name":"Spendrups","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.59","added":"2026-11-24"}
 {"ats":"teamtailor","board":"spenst","careers_url":"https://spenst.teamtailor.com","name":"Spenst","source":"ats-directory","contribution":"2026-12-05-santifer.13","added":"2026-12-05"}
-{"ats":"teamtailor","board":"spg","careers_url":"https://spg.teamtailor.com","name":"SPG Carrière","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.96","added":"2026-11-24"}
+{"ats":"teamtailor","board":"spg","careers_url":"https://spg.teamtailor.com","name":"SPG Carrière","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.96","added":"2026-11-24","retired":true,"retired_reason":"policy"}
 {"ats":"teamtailor","board":"spidersilk","careers_url":"https://spidersilk.teamtailor.com","name":"spiderSilk","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
 {"ats":"teamtailor","board":"spiko","careers_url":"https://spiko.teamtailor.com","name":"Spiko","source":"ats-directory","contribution":"2026-11-20-santifer.73","added":"2026-11-20"}
 {"ats":"teamtailor","board":"spintrab","careers_url":"https://spintrab.teamtailor.com","name":"Spintr AB","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.96","added":"2026-11-24"}
@@ -190,7 +190,7 @@
 {"ats":"teamtailor","board":"stena","careers_url":"https://stena.teamtailor.com","name":"Stena","source":"ats-directory","contribution":"2026-11-20-santifer.87","added":"2026-11-20"}
 {"ats":"teamtailor","board":"stendahlsbil","careers_url":"https://stendahlsbil.teamtailor.com","name":"Stendahls Bil","source":"ats-directory","contribution":"2026-11-20-santifer.89","added":"2026-11-20"}
 {"ats":"teamtailor","board":"stendias","careers_url":"https://stendias.teamtailor.com","name":"Stendi AS","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20","retired":true,"retired_reason":"policy"}
-{"ats":"teamtailor","board":"steriks","careers_url":"https://steriks.teamtailor.com","name":"S:t Eriks","source":"ats-directory","contribution":"2026-11-20-santifer.79","added":"2026-11-20"}
+{"ats":"teamtailor","board":"steriks","careers_url":"https://steriks.teamtailor.com","name":"S:t Eriks","source":"ats-directory","contribution":"2026-11-20-santifer.79","added":"2026-11-20","retired":true,"retired_reason":"policy"}
 {"ats":"teamtailor","board":"stichtingouderenhuisvestingrotterdam","careers_url":"https://stichtingouderenhuisvestingrotterdam.teamtailor.com","name":"Stichting Ouderenhuisvesting Rotterdam","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.96","added":"2026-11-24"}
 {"ats":"teamtailor","board":"stichtingtravers","careers_url":"https://stichtingtravers.teamtailor.com","name":"Travers","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
 {"ats":"teamtailor","board":"stif","careers_url":"https://stif.teamtailor.com","name":"STIF","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.84","added":"2026-11-24"}
