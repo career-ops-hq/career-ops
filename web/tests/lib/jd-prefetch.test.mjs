@@ -110,7 +110,7 @@ test("a native miss falls back to guarded page-only reading, preserving closure"
     calls.push([script, args]);
     return script === "read-known-jd" ? { code: 0, stdout: nativePacket(null) } : { code: 3, stdout: "CLOSED_POSTING HTTP 410" };
   });
-  assert.deepEqual(calls, [["read-known-jd", ["--request", "-"]], ["fetch-jd", [ATS_URL, "--page-only"]]]);
+  assert.deepEqual(calls, [["read-known-jd", ["--request", "-"]], ["fetch-jd", [ATS_URL, "--page-only", "--visible"]]]);
   assert.deepEqual(result, { text: null, closedEvidence: "HTTP 410" });
 });
 
@@ -186,6 +186,7 @@ const urlJ = "https://jobs.example.com/job/1";
 function runner(fetchRes, browserRes) {
   const calls = [];
   const run = async (script, args) => {
+    if (script === "read-known-jd") return { code: 1, stdout: "" }; // the native read misses, so the page readers run
     calls.push([script, args]);
     return script === "fetch-jd" ? fetchRes : browserRes;
   };
@@ -212,7 +213,7 @@ test("prefetchJd does not open a browser when fetch-jd already answered, timed o
 test("prefetchJd does not open a browser for a request that was aborted", async () => {
   const controller = new AbortController();
   const { run, calls } = runner({ code: 1, stdout: "" }, browserOk(BROWSER_JD));
-  const wrapped = async (script, args, opts) => { const r = await run(script, args, opts); controller.abort(); return r; };
+  const wrapped = async (script, args, opts) => { const r = await run(script, args, opts); if (script === "fetch-jd") controller.abort(); return r; };
   const out = await prefetchJd(urlJ, wrapped, controller.signal);
   assert.deepEqual(out, { text: null, closedEvidence: null });
   assert.deepEqual(calls.map((c) => c[0]), ["fetch-jd"]);
@@ -252,7 +253,7 @@ test("prefetchJd asks the browser for a bounded read and passes the abort signal
   const controller = new AbortController();
   let seenArgs; let seenSignal;
   const run = async (script, args, opts) => {
-    if (script === "fetch-jd") return { code: 1, stdout: "" };
+    if (script === "fetch-jd" || script === "read-known-jd") return { code: 1, stdout: "" };
     seenArgs = args; seenSignal = opts?.signal;
     return browserOk(BROWSER_JD);
   };
@@ -264,7 +265,7 @@ test("prefetchJd asks the browser for a bounded read and passes the abort signal
 test("prefetchJd runs at most two browser reads at once and finishes them all", async () => {
   let active = 0; let peak = 0;
   const run = async (script, args) => {
-    if (script === "fetch-jd") return { code: 1, stdout: "" };
+    if (script === "fetch-jd" || script === "read-known-jd") return { code: 1, stdout: "" };
     active++; peak = Math.max(peak, active);
     await new Promise((r) => setTimeout(r, 15));
     active--;
@@ -323,7 +324,7 @@ test("prefetchJd does not open a browser for a page with several postings (fetch
 test("prefetchJd releases its browser slot when the read throws", async () => {
   let throwing = true; let calls = 0;
   const run = async (script) => {
-    if (script === "fetch-jd") return { code: 1, stdout: "" };
+    if (script === "fetch-jd" || script === "read-known-jd") return { code: 1, stdout: "" };
     calls++;
     if (throwing) throw new Error("boom");
     return browserOk(BROWSER_JD);
@@ -340,7 +341,7 @@ test("prefetchJd: a request aborted while it waits for a browser slot never star
   const gate = new Promise((r) => { release = r; });
   const started = [];
   const run = async (script, args) => {
-    if (script === "fetch-jd") return { code: 1, stdout: "" };
+    if (script === "fetch-jd" || script === "read-known-jd") return { code: 1, stdout: "" };
     started.push(args[0]);
     await gate;
     return browserOk(BROWSER_JD);
