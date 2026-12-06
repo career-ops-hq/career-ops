@@ -27,7 +27,11 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
-import { pass, fail } from './helpers.mjs';
+import { pass, fail, sealProcessGitEnv } from './helpers.mjs';
+
+// Before anything reads process.env: an inherited GIT_DIR or GIT_INDEX_FILE
+// would point the fixture's git runs, and the updater's, at another repository.
+sealProcessGitEnv();
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CANON = 'https://github.com/career-ops-hq/career-ops.git';
@@ -198,6 +202,9 @@ cp.execSync = function (command) {
     } else {
       fail(`a target off the reported ref was not refused cleanly (status ${r.status}) ${tail(r)}`);
     }
+    // The refused run cut a backup branch named to the second; clear it so the
+    // next run cannot collide with it.
+    reset(inst);
     // Non-vacuity: with the API reporting the fetched commit itself, the same
     // target installs.
     writeFileSync(refShaFile, `${target}\n`);
@@ -240,7 +247,9 @@ cp.execSync = function (command) {
     writeFileSync(join(inst, DIR_SYSTEM_FILE), local);
     const r = apply(inst);
     const out = r.stdout + r.stderr;
+    const bak = join(inst, `${DIR_SYSTEM_FILE}.bak`);
     if (r.status === 0 && out.includes(`${DIR_SYSTEM_FILE}  (local copy saved: ${DIR_SYSTEM_FILE}.bak)`)
+      && existsSync(bak) && readFileSync(bak, 'utf-8') === local
       && readFileSync(join(inst, DIR_SYSTEM_FILE), 'utf-8') === local
       && git(inst, 'rev-parse', `HEAD:${DIR_SYSTEM_FILE}`) === git(inst, 'rev-parse', `${installedSha}:${DIR_SYSTEM_FILE}`)
       && versionOf(inst) === next) {

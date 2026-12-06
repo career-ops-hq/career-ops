@@ -746,9 +746,12 @@ function failedInstallLeg() {
     rolledBack = run(install, withStubs(hermeticEnv(cfg), working), 'rollback');
     ok(rolledBack.exitCode === 0, `rollback succeeds (exit ${rolledBack.exitCode})`);
     ok(rolledBack.output.includes('Rollback complete'), 'rollback reports completion');
-    const rollbackFiles = git(install, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').split('\n');
-    ok(git(install, 'rev-parse', 'HEAD^') === updateCommit && rollbackFiles.includes('update-system.mjs'),
-      'rollback commits its restore on top of the update commit');
+    // The oracle is whatever the update commit changed, since which managed
+    // files differ between the newest release and HEAD varies by PR.
+    const updateFiles = git(install, 'diff-tree', '--no-commit-id', '--name-only', '-r', updateCommit).split('\n').filter(Boolean);
+    const rollbackFiles = git(install, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').split('\n').filter(Boolean);
+    ok(git(install, 'rev-parse', 'HEAD^') === updateCommit && updateFiles.length > 0 && updateFiles.every((f) => rollbackFiles.includes(f)),
+      'rollback commits its restore of every file the update changed, on top of the update commit');
     ok(!rollbackFiles.includes(staged), `the rollback commit leaves out ${staged}, which the user staged (#3504)`);
     ok(git(install, 'diff', '--cached', '--name-only').split('\n').includes(staged), `${staged} is still staged after rollback (#3504)`);
     ok(readFileSync(join(install, 'package.json'), 'utf-8') === packageBefore, 'rollback restored package.json');
