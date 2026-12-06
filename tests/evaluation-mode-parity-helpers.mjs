@@ -189,7 +189,8 @@ export const REQUIRED_GATES = [
  * @returns {string[]} Missing gate names; empty when the mode names all of them.
  */
 export function gateGaps(text) {
-  const prose = fenceParts(withoutComments(text)).visible.join('\n');
+  // Drop fences first, so a comment marker inside an example cannot swallow later prose.
+  const prose = withoutComments(fenceParts(text).visible.join('\n'));
   return REQUIRED_GATES.filter(name => !prose.includes(name));
 }
 

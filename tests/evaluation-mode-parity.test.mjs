@@ -109,6 +109,7 @@ test('gateGaps ignores gate names inside comments and fenced blocks', () => {
   assert.deepEqual(gateGaps(`<!-- ${all} -->\n`), REQUIRED_GATES);
   assert.deepEqual(gateGaps(`\`\`\`\n${all}\n\`\`\`\n`), REQUIRED_GATES);
   assert.deepEqual(gateGaps(all.replace('- **Blacklist gate**', '')), ['Blacklist gate']);
+  assert.deepEqual(gateGaps(`\`\`\`html\n<!-- unclosed\n\`\`\`\n${all}\n`), []);
 });
 
 // keyword-match.mjs reads every locale's keyword heading; a mode without the
