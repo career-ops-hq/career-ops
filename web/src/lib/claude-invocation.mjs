@@ -174,8 +174,28 @@ export function claudeCliArgs({ kind, prompt, codeRoot }) {
     ...(capabilitiesFor(kind).writes ? [] : ["--strict-mcp-config"]),
     "--allowedTools", scope.allowed,
     "--disallowedTools", scope.disallowed,
-    ...(codeRoot ? ["--add-dir", codeRoot] : []),
+    ...addDirArgs(codeRoot),
   ];
+}
+
+/**
+ * The `--add-dir` tail of a Claude argv: `["--add-dir", dir]`, or nothing.
+ *
+ * Every Claude worker the web app starts in the data root appends this after
+ * its tool flags, so a split-root install grants exactly one extra directory
+ * and a single-root install (no dir) keeps the argv it always had. Pass the
+ * value core/code-root.mjs's codeRootAddDir() returns; it is undefined when
+ * the code root is the cwd. The path is one argv element, so a space in it
+ * needs no quoting: no shell ever parses this array.
+ *
+ * Claude-only. Codex, Gemini and the rest take their own argv from their spec
+ * (or from cli-fencing.mjs), and nothing here adds a directory to theirs.
+ *
+ * @param {string | undefined} dir
+ * @returns {string[]}
+ */
+export function addDirArgs(dir) {
+  return dir ? ["--add-dir", dir] : [];
 }
 
 /**
