@@ -322,6 +322,31 @@ try {
       }
     }
 
+    // visibility is inherited but a descendant can turn it back on, so a
+    // hidden host hides its own text and not what opts back in.
+    const VISIBILITY = `<script>
+      customElements.define('x-veil', class extends HTMLElement {
+        connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = this.getAttribute('shadow'); }
+      });
+    </script>`;
+    const SHOWN = '<p style=&quot;visibility:visible&quot;>This job has expired</p>';
+    const HIDDEN = '<p>This job has expired</p>';
+    for (const [label, markup, expected] of [
+      ['a visible notice under a visibility: hidden host', `<x-veil style="display:block;visibility:hidden" shadow="${SHOWN}"></x-veil>`, 'expired'],
+      ['a visible notice under a visibility: hidden wrapper', `<x-veil shadow="<div style=&quot;visibility:hidden&quot;>${SHOWN}</div>"></x-veil>`, 'expired'],
+      ['a notice that inherits visibility: hidden', `<x-veil style="display:block;visibility:hidden" shadow="${HIDDEN}"></x-veil>`, 'active'],
+      ['bare text under a visibility: hidden host', '<x-veil style="display:block;visibility:hidden" shadow="This job has expired"></x-veil>', 'active'],
+    ]) {
+      const result = await check(shadowUrl, {
+        [shadowUrl]: html(`<main>${POSTING}${markup}<button type="button">Apply</button></main>`, VISIBILITY),
+      });
+      if (result.result === expected) {
+        pass(`${label} reads ${expected}`);
+      } else {
+        fail(`${label}: ${JSON.stringify(result)}`);
+      }
+    }
+
     // A button slotted into another component's <header> is page chrome too:
     // the climb follows the slot, not only the DOM parent.
     const SLOTTED = `<script>

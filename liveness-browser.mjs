@@ -607,15 +607,18 @@ export const readVisibleText = () => {
   // is under a content-visibility: hidden one, which skips rendering its
   // contents.
   const skipsContents = (style) => style.display === 'none' || style.contentVisibility === 'hidden';
-  const rendered = (element) => {
+  const laidOut = (element) => {
     const style = window.getComputedStyle(element);
-    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (style.display === 'none') return false;
     const above = (node) => node.assignedSlot ?? node.parentElement ?? node.getRootNode()?.host;
     for (let up = above(element); up; up = above(up)) {
       if (skipsContents(window.getComputedStyle(up))) return false;
     }
     return style.display === 'contents' || element.getClientRects().length > 0;
   };
+  // visibility, unlike the above, can be turned back on by a descendant, so a
+  // hidden host or wrapper does not rule out what is inside it.
+  const invisible = (element) => window.getComputedStyle(element).visibility === 'hidden';
   const parts = [document.body?.innerText ?? ''];
   const roots = [document];
   for (let i = 0; i < roots.length; i += 1) {
@@ -626,16 +629,19 @@ export const readVisibleText = () => {
     // A host with content-visibility: hidden keeps its own box but skips
     // rendering its contents, its shadow root included.
     const host = roots[i].host;
-    if (i === 0 || !rendered(host) || window.getComputedStyle(host).contentVisibility === 'hidden') continue;
+    if (i === 0 || !laidOut(host) || window.getComputedStyle(host).contentVisibility === 'hidden') continue;
     // Direct children, text nodes included: a root can hold the notice as bare
     // text ("This job has expired<button>Apply</button>").
     for (const child of roots[i].childNodes) {
       if (child.nodeType === Node.TEXT_NODE) {
-        if (child.textContent.trim()) parts.push(child.textContent);
+        if (child.textContent.trim() && !invisible(host)) parts.push(child.textContent);
         continue;
       }
       if (child.nodeType !== Node.ELEMENT_NODE) continue;
-      if (/^(?:style|script|template|link)$/i.test(child.localName) || !rendered(child)) continue;
+      if (/^(?:style|script|template|link)$/i.test(child.localName) || !laidOut(child)) continue;
+      // innerText leaves out invisible text and keeps visible descendants, but
+      // only for an element with a box; a display: contents one has none.
+      if (invisible(child) && window.getComputedStyle(child).display === 'contents') continue;
       const text = child.innerText;
       if (text && text.trim()) parts.push(text);
     }
