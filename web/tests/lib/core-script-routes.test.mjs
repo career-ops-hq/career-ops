@@ -444,7 +444,7 @@ test("portals/verify sizes the child timeout to the portals it will check (#8631
   }
 });
 
-test("portals/verify says how large the sweep was when it times out", async () => {
+test("portals/verify says the list is too large for the limit and points to the CLI", async () => {
   // Given a verifier that never finishes inside the floor budget: shrink it by
   // wrapping execFile so the test does not wait 110 s
   standIn("verify-portals", "setTimeout(() => {}, 60_000);");
@@ -457,7 +457,10 @@ test("portals/verify says how large the sweep was when it times out", async () =
     const { GET } = await route("portals/verify");
     const { body } = await call(GET);
     assert.equal(body.available, false);
-    assert.equal(body.error, "timed out after 110s checking 0 portals");
+    assert.equal(
+      body.error,
+      "timed out: 0 portals is too many to check within the 110s limit; run node verify-portals.mjs to check them all",
+    );
   } finally {
     childProcess.execFile = wrapped;
     syncBuiltinESMExports();

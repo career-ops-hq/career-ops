@@ -64,3 +64,33 @@ test("countVerifiableEntries counts enabled tracked_companies and job_boards onl
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("countVerifiableEntries counts exactly the rows verify-portals.mjs produces", async () => {
+  // The budget is only right if both sides apply the same filter. Compare
+  // against the core itself, so a change to either filter shows up here.
+  // Name-only entries with no providers loaded never touch the network.
+  const { verifyPortalsFile } = await import("../../../verify-portals.mjs");
+  const noNetwork = async () => {
+    throw new Error("unexpected fetch");
+  };
+  const dir = mkdtempSync(join(tmpdir(), "co-verify-parity-"));
+  try {
+    const file = join(dir, "portals.yml");
+    const cases = {
+      "both lists, disabled entries":
+        "tracked_companies:\n  - name: A\n  - name: B\n    enabled: false\n  - name: C\n    enabled: true\njob_boards:\n  - name: D\n  - name: E\n    enabled: false\n",
+      "non-object entries":
+        "tracked_companies:\n  - plain string\n  - null\n  - 42\n  - [nested]\n  - name: A\njob_boards:\n  - true\n  - name: B\n",
+      "a non-boolean enabled is still enabled": "tracked_companies:\n  - name: A\n    enabled: 'false'\n  - name: B\n    enabled: 0\n",
+      "lists that are not arrays": "tracked_companies:\n  name: A\njob_boards: oops\n",
+      "empty lists": "tracked_companies: []\njob_boards:\n",
+    };
+    for (const [label, body] of Object.entries(cases)) {
+      writeFileSync(file, body);
+      const { results } = await verifyPortalsFile(file, { fetchJson: noNetwork });
+      assert.equal(countVerifiableEntries(file), results.length, label);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

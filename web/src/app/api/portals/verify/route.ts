@@ -56,7 +56,7 @@ export async function GET() {
           : typeof e.code === "string"
             ? e.code
             : e.killed
-              ? `timed out after ${Math.round(timeout / 1000)}s checking ${entries} portals`
+              ? `timed out: ${entries} portals is too many to check within the ${Math.round(timeout / 1000)}s limit; run node verify-portals.mjs to check them all`
               : e.signal
                 ? `killed by ${e.signal}`
                 : `exit code ${e.code}`;
