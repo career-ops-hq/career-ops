@@ -257,7 +257,8 @@ export function formatSeekLocation(location, site = SEEK_SITES.nz) {
   }
   const key = slugify(raw);
   if (site.countrySlugs.includes(key)) return '';
-  if (site.locations[key]) return site.locations[key];
+  // Own keys only: `constructor` is on every object and was returned as a slug.
+  if (Object.hasOwn(site.locations, key)) return site.locations[key];
   throw new Error(`Unknown SEEK ${site.label} location ${JSON.stringify(location)}; use a known ${site.label} region/city or a canonical "in-..." SEEK path slug`);
 }
 
