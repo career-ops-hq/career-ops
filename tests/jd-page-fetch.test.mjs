@@ -745,6 +745,20 @@ test('fetchJdFromPage visibleFallback refuses a stub page under the word floor',
   } finally { net.restore(); }
 });
 
+test('fetchJdFromPage visibleFallback says a page with several postings is ambiguous, and returns no text', async () => {
+  const other = { '@type': 'JobPosting', title: 'Other Job', description: `<p>${BODY} Different.</p>` };
+  const listing = page(`<p>${BODY}</p>`, { extraLd: [other], body: `<main><p>${BODY}</p></main>` });
+  const net = stubNetwork(() => html(listing));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd, 'an explicit answer, not a plain miss');
+    assert.equal(jd.ambiguous, true);
+    assert.equal(jd.text, '');
+    // Without the opt-in the contract is unchanged: a plain miss.
+    assert.equal(await fetchJdFromPage('https://careers.example.com/job/1'), null);
+  } finally { net.restore(); }
+});
+
 test('fetchJdFromPage visibleFallback never scores a closed posting', async () => {
   const closed = `<html><body><main><p>This job is no longer available.</p><p>${BODY}</p></main></body></html>`;
   const net = stubNetwork(() => html(closed));

@@ -17,6 +17,8 @@
  * Exit 3 with `CLOSED_POSTING <evidence>` on stdout when the page itself says the
  * posting is closed: a JobPosting past its validThrough date, closure text
  * in the visible page, or a page that answers HTTP 404 or 410.
+ * Exit 4 with `AMBIGUOUS_POSTING` on stdout, only with --visible, when the page lists several
+ * postings, so a caller does not read the same listing in a browser as one JD.
  * Exit 1 with empty stdout and no stderr noise otherwise — a miss is the
  * expected "fall back to the browser path" case, not an error condition, and
  * a visible miss is the whole point: never a fabricated JD.
@@ -89,6 +91,14 @@ Options:
   if (result.closed) {
     process.stdout.write(`CLOSED_POSTING ${result.evidence}`);
     process.exitCode = 3;
+    return;
+  }
+
+  // The page lists several postings (only asked for with --visible): not one JD, and not a miss
+  // either, since a browser read of the same page would be the same listing.
+  if (result.ambiguous) {
+    process.stdout.write('AMBIGUOUS_POSTING');
+    process.exitCode = 4;
     return;
   }
 

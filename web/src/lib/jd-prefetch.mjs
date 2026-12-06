@@ -180,6 +180,8 @@ export async function prefetchJd(input, run, signal) {
       const m = /^CLOSED_POSTING ([\s\S]{1,200})$/.exec(out);
       return m ? { text: null, closedEvidence: m[1] } : miss;
     }
+    // Exit 4 (a page listing several postings) is not a plain miss: a browser would read the same
+    // listing, so only exit 1 goes on to the browser and every other code is a miss.
     if (result.code === 1 && !signal?.aborted) {
       // A plain miss: no ATS API, no structured data, no readable page text. Read it in a browser
       // here, before the worker starts, because the worker's own WebFetch may be blocked (#7507).

@@ -314,6 +314,12 @@ test("prefetchJd keeps query parameter boundaries: one parameter holding '&' is 
   assert.ok((await prefetchJd(requested, same)).text);
 });
 
+test("prefetchJd does not open a browser for a page with several postings (fetch-jd exit 4)", async () => {
+  const { run, calls } = runner({ code: 4, stdout: "AMBIGUOUS_POSTING" }, browserOk(BROWSER_JD));
+  assert.deepEqual(await prefetchJd(urlJ, run), { text: null, closedEvidence: null });
+  assert.deepEqual(calls.map((c) => c[0]), ["fetch-jd"]);
+});
+
 test("prefetchJd releases its browser slot when the read throws", async () => {
   let throwing = true; let calls = 0;
   const run = async (script) => {
