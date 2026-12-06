@@ -767,7 +767,16 @@ function parseArgs(argv) {
       if (BOOLEAN_FLAGS.has(name) && inline !== undefined) throw new Error(`--${name} takes no value`);
       if (VALUE_FLAGS.has(name)) {
         const value = inline !== undefined ? inline : argv[++i];
-        if (value === undefined || (inline === undefined && value.startsWith('--'))) throw new Error(`--${name} requires a value`);
+        // A following token that is one of this CLI's own flags means the value was
+        // left out (`--url --json`). Any other text is the value, even when it starts
+        // with `--`: a title may read "--internal build".
+        const isOwnFlag = (t) => {
+          if (t === '--help' || t === '-h') return true;
+          if (!t.startsWith('--')) return false;
+          const n = t.slice(2).split('=')[0];
+          return VALUE_FLAGS.has(n) || BOOLEAN_FLAGS.has(n);
+        };
+        if (value === undefined || (inline === undefined && isOwnFlag(value))) throw new Error(`--${name} requires a value`);
         out.flags[name] = value;
         continue;
       }

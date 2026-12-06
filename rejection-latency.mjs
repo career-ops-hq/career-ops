@@ -700,7 +700,8 @@ if (isMainModule(import.meta.url)) {
   const profileCourtesy = Number.parseInt(profileCourtesyRaw, 10);
   if (profileCourtesyRaw !== undefined && profileCourtesyRaw !== null
       && (!/^\d+$/.test(String(profileCourtesyRaw).trim()) || Number(profileCourtesyRaw) < 1)) {
-    console.error(`rejection-latency: config/profile.yml rejection_latency.courtesy_days must be a positive whole number; using the default of ${DEFAULT_COURTESY_DAYS} days.`);
+    const cliWins = cliCourtesyDays !== null && Number.parseInt(cliCourtesyDays, 10) > 0;
+    console.error(`rejection-latency: config/profile.yml rejection_latency.courtesy_days must be a positive whole number; ${cliWins ? `ignored, --courtesy-days ${Number.parseInt(cliCourtesyDays, 10)} is used` : `using the default of ${DEFAULT_COURTESY_DAYS} days`}.`);
   }
   const cliCourtesy = cliCourtesyDays === null ? NaN : Number.parseInt(cliCourtesyDays, 10);
   const courtesyDays = Number.isFinite(cliCourtesy) && cliCourtesy > 0

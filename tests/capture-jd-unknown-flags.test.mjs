@@ -65,6 +65,20 @@ test('a value flag followed by another flag reports the missing value', () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('a value that starts with -- is text when it is not one of the CLI flags', () => {
+  const root = scratch();
+  try {
+    const r = run(['--url', 'https://acme.test/jobs/5', '--title', '--internal build', '--json'], root);
+    assert.equal(r.status, 0, `exit ${r.status}\n${r.stdout}${r.stderr}`);
+    assert.equal(JSON.parse(r.stdout).ok, true);
+    for (const flag of ['--json', '--commit', '--company', '--help']) {
+      const missing = run(['--url', 'https://acme.test/jobs/5', '--title', flag], root);
+      assert.equal(missing.status, 2, `--title ${flag}: exit ${missing.status}\n${missing.stdout}${missing.stderr}`);
+      assert.match(missing.stderr, /--title requires a value/, missing.stderr);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('a valid capture still runs with flags in either spelling', () => {
   const root = scratch();
   try {
