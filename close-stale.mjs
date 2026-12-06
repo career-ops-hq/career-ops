@@ -406,7 +406,7 @@ if (isMainModule(import.meta.url)) {
 
   const todayArg = valueOf('--today');
   if (todayArg !== null && !parseDate(todayArg)) fail(`--today expects YYYY-MM-DD, received "${todayArg}".`);
-  const today = todayArg ?? localToday();
+  const today = todayArg?.trim() ?? localToday();
 
   let days = DEFAULT_DAYS;
   const daysArg = valueOf('--days');
@@ -415,6 +415,9 @@ if (isMainModule(import.meta.url)) {
       fail(`--days expects a positive whole number of days, received "${daysArg}".`);
     }
     days = Number(daysArg);
+  }
+  if (days > daysBetween('0000-01-01', today)) {
+    fail('--days puts the cutoff outside the supported calendar range.');
   }
 
   let states;
