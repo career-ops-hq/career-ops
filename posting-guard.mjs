@@ -1335,7 +1335,13 @@ function parseArgs(argv) {
   const value = (i) => (argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : null);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--in') {
+    // `--in=FILE` and `--out=FILE` too, as lib/cli-flags.mjs reads flags.
+    const eq = /^--(in|out)=/.exec(a);
+    if (eq) {
+      const v = a.slice(eq[0].length);
+      if (!v) return { ...args, error: `--${eq[1]} needs a path` };
+      args[eq[1]] = v;
+    } else if (a === '--in') {
       args.in = value(i);
       if (!args.in) return { ...args, error: '--in needs a path' };
       i++;
@@ -1347,6 +1353,10 @@ function parseArgs(argv) {
       if (!args.out) return { ...args, error: '--out needs a path' };
       i++;
     } else if (a === '-h' || a === '--help') args.help = true;
+    // Anything else used to be skipped, so the guard read stdin instead of
+    // the posting, found nothing and printed "✅ clean" (and wrote an empty
+    // --out file). A mistyped argument must stop the run, not pass it.
+    else return { ...args, error: `unknown argument: ${a}` };
   }
   return args;
 }
