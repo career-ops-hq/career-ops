@@ -21,6 +21,7 @@
 //                     built-in default query is used.
 
 import { BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
+import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const DEFAULT_API = 'https://glints.com/api/v2-alc/graphql';
@@ -112,15 +113,27 @@ function deriveBaseUrl(apiUrl) {
  * @param {string} fallbackCompany — company name fallback from portal entry
  * @returns {{title: string, url: string, company: string, location: string, postedAt: number|undefined}|null}
  */
+function trimStr(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function normalizeId(value) {
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
+  return '';
+}
+
 export function parseGlintsItem(item, baseUrl, fallbackCompany) {
   if (!item || typeof item !== 'object') return null;
 
-  const title = (item.title || '').trim();
+  const title = trimStr(item.title);
   if (!title) return null;
 
-  // Build job URL from the job ID
-  const jobId = (item.id || '').trim();
-  if (!jobId) return null;
+  // Build job URL from the job ID (strings or integer IDs; drop objects / lone surrogates)
+  const rawId = normalizeId(item.id);
+  if (!rawId) return null;
+  const jobId = safeEncodeURIComponent(rawId);
+  if (jobId === null) return null;
   const url = `${baseUrl}/id/opportunities/jobs/${jobId}`;
 
   // Validate URL hostname
@@ -133,8 +146,8 @@ export function parseGlintsItem(item, baseUrl, fallbackCompany) {
     return null;
   }
 
-  const company = (item.company?.name || item.company?.brandName || fallbackCompany || '').trim();
-  const location = (item.city?.name || '').trim();
+  const company = trimStr(item.company?.name) || trimStr(item.company?.brandName) || trimStr(fallbackCompany);
+  const location = trimStr(item.city?.name);
   const postedAt = toEpochMs(item.createdAt);
 
   return { title, url, company, location, ...(postedAt != null ? { postedAt } : {}) };

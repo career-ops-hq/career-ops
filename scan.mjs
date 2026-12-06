@@ -87,7 +87,7 @@ import { closesAtIso } from './lib/posting-close.mjs';
 import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
-import { canonicalJobKey, normalizeUrl, LANGUAGE_PARAMS, languageSubtag, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
+import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { robotsAllows } from './robots-check.mjs';
@@ -3747,7 +3747,9 @@ function sanitizePipelineUrl(value) {
   // a backtick opens inline code, and `<`/`>` can be read as HTML. Encoding
   // keeps the value a URL (a server decodes it back) where HTML-escaping would
   // turn it into markup the reader has to unescape.
-  return safePostingUrl(value)
+  // Tracking params come off first, so the row a person opens carries no click
+  // or campaign ids. Dedup is unaffected: canonicalJobKey already ignores them.
+  return stripTrackingParams(safePostingUrl(value))
     .replace(/[\\[\]]/g, char => MARKDOWN_ESCAPE_CHARS[char])
     .replace(/`/g, '%60')
     .replace(/</g, '%3C')
