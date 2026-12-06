@@ -336,6 +336,8 @@ export function parseSmartRecruitersResponse(json, companyName, companySlug) {
       : loc.remote ? 'remote'
       : 'onsite';
     const rawTitle = typeof j.name === 'string' ? j.name.trim() : '';
+    // A row without a usable title is malformed: skip it, keep its neighbors.
+    if (!rawTitle) return [];
     const slugified = rawTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
     let url = '';
     if (typeof j.ref === 'string') {
@@ -364,13 +366,15 @@ export function parseSmartRecruitersResponse(json, companyName, companySlug) {
         url = `https://jobs.smartrecruiters.com/${fallbackSlug}/${encodedId}${slugified ? `-${slugified}` : ''}`;
       }
     }
+    // A row with neither a usable ref nor a usable id has no URL to open.
+    if (!url) return [];
     const requisitionId = coerceId(j.refNumber);
     const language = coerceId(j.language?.code);
     // releasedDate is the posting's publish time. Without it every row was
     // undated, and the posting-age and --since filters pass an undated row.
     const postedAt = toEpochMs(j.releasedDate);
     return [{
-      title: j.name || '',
+      title: rawTitle,
       url,
       location,
       company: companyName,
