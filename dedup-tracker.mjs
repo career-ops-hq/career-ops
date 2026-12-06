@@ -24,7 +24,7 @@ import {
 } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
-import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { getCareerOpsRoot, rawTrackerPath, resolveTrackerPath } from './path-resolver.mjs';
 import { relatePostingLanguageKeys, postingLanguageKey, normalizeUrl } from './url-key.mjs';
 import {
   openTrackerTransaction, rebuildRow, normalizeCompany, corporateFormTokensMatch,
@@ -39,6 +39,7 @@ const CAREER_OPS = getCareerOpsRoot();
 // Support both layouts: data/applications.md (boilerplate) and applications.md
 // (original). CAREER_OPS_TRACKER lets tests point the script at an isolated
 // fixture so the real user tracker is never touched.
+const RAW_APPS_FILE = rawTrackerPath(CAREER_OPS);
 const APPS_FILE = resolveTrackerPath(CAREER_OPS);
 // Report links resolve against the same root merge-tracker.mjs uses, so the
 // two tools read the same report for the same cell.
@@ -481,12 +482,23 @@ function parseAppLine(line) {
 }
 
 // Read
+const defaultDataTracker = join(CAREER_OPS, 'data', 'applications.md');
+const dataTrackerStat = !process.env.CAREER_OPS_TRACKER?.trim() ? lstatOrNull(defaultDataTracker) : null;
+if (dataTrackerStat && (dataTrackerStat.isSymbolicLink() || !dataTrackerStat.isFile())) {
+  console.error(`Refusing unsafe tracker target (symlink or non-regular file): ${defaultDataTracker}`);
+  process.exit(1);
+}
+const rawAppsStat = lstatOrNull(RAW_APPS_FILE);
+if (rawAppsStat && (rawAppsStat.isSymbolicLink() || !rawAppsStat.isFile())) {
+  console.error(`Refusing unsafe tracker target (symlink or non-regular file): ${RAW_APPS_FILE}`);
+  process.exit(1);
+}
 const appsStat = lstatOrNull(APPS_FILE);
-if (!appsStat) {
+if (!rawAppsStat && !appsStat) {
   console.log('No applications.md found. Nothing to dedup.');
   process.exit(0);
 }
-if (appsStat.isSymbolicLink() || !appsStat.isFile()) {
+if (appsStat && (appsStat.isSymbolicLink() || !appsStat.isFile())) {
   console.error(`Refusing unsafe tracker target (symlink or non-regular file): ${APPS_FILE}`);
   process.exit(1);
 }
@@ -796,7 +808,30 @@ for (const idx of sortedRemoveIndices) {
 
 console.log(`\n📊 ${removed} duplicates removed`);
 
-if (!DRY_RUN && removed > 0) {
+const pendingPath = join(dirname(APPS_FILE), '.dedup-pending-moves.json');
+let pending = { contacts: [], followups: [] };
+let pendingValid = true;
+if (!DRY_RUN) {
+  // Validate pending moves BEFORE committing tracker removals so an unreadable,
+  // symlinked, non-object, or oversized file never loses prior pending moves.
+  try {
+    if (lstatOrNull(pendingPath)) {
+      const saved = JSON.parse(readRegularFileUtf8Bounded(pendingPath, MAX_PENDING_BYTES, 'pending moves file'));
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+        throw new Error('pending moves JSON must be an object');
+      }
+      const clean = (list) => (Array.isArray(list) ? list : [])
+        .filter(m => m && Number.isInteger(m.from) && Number.isInteger(m.to));
+      pending = { contacts: clean(saved.contacts), followups: clean(saved.followups) };
+    }
+  } catch (err) {
+    pendingValid = false;
+    console.error(`⚠ pending follow-up moves could not be read (${pendingPath}): ${err.message}`);
+    process.exitCode = 1;
+  }
+}
+
+if (!DRY_RUN && pendingValid && removed > 0) {
   const backupPath = `${APPS_FILE}.bak`;
   const bakStat = lstatOrNull(backupPath);
   if (bakStat && (bakStat.isSymbolicLink() || !bakStat.isFile())) {
@@ -852,6 +887,8 @@ if (!DRY_RUN && removed > 0) {
     console.log(`✅ Written to ${APPS_FILE} (backup: ${backupPath})`);
     committed = true;
   }
+} else if (!pendingValid) {
+  console.error('Refusing to mutate tracker while pending follow-up moves file is unreadable.');
 } else if (DRY_RUN) {
   console.log('(dry-run — no changes written)');
 } else {
@@ -865,26 +902,12 @@ liveNums = new Set(entries.filter(e => !committed || !linesToRemove.has(e.lineId
 
 // After the tracker lock is released: both hooks re-read the row this run
 // wrote, and the follow-up seeder takes its own lock.
+if (pendingValid) {
 try {
   // The removed rows' follow-ups and contacts belong to the row that kept
   // their place. Left under the old number the kept row shows none, and the
   // Applied seeding below would start its cadence over. A move that fails is
   // kept in a small pending file beside the tracker so a later run completes it.
-  const pendingPath = join(dirname(APPS_FILE), '.dedup-pending-moves.json');
-  let pending = { contacts: [], followups: [] };
-  try {
-    if (lstatOrNull(pendingPath)) {
-      const saved = JSON.parse(readRegularFileUtf8Bounded(pendingPath, MAX_PENDING_BYTES, 'pending moves file'));
-      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
-        throw new Error('pending moves JSON must be an object');
-      }
-      const clean = (list) => (Array.isArray(list) ? list : [])
-        .filter(m => m && Number.isInteger(m.from) && Number.isInteger(m.to));
-      pending = { contacts: clean(saved.contacts), followups: clean(saved.followups) };
-    }
-  } catch (err) {
-    console.error(`⚠ pending follow-up moves could not be read (${pendingPath}): ${err.message}`);
-  }
   const fresh = committed ? removedInto : [];
   if (!DRY_RUN && (fresh.length > 0 || pending.contacts.length > 0 || pending.followups.length > 0)) {
     // Drop stale pending moves whose source number has since been reused by a live application.
@@ -934,6 +957,7 @@ try {
   }
 } finally {
   for (const release of releaseClaims) release();
+}
 }
 
 // Off unless a test asks. The counts are how many times the keys were built,

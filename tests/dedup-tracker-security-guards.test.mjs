@@ -125,7 +125,7 @@ test('dedup-tracker refuses symlinked tracker, directory tracker, and symlinked 
   }
 });
 
-test('dedup-tracker safely handles non-object and symlinked .dedup-pending-moves.json', (t) => {
+test('dedup-tracker aborts before mutation on non-object, oversized, or symlinked .dedup-pending-moves.json', (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-dedup-pend-')));
   const outside = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-dedup-pout-')));
   t.after(() => {
@@ -134,17 +134,9 @@ test('dedup-tracker safely handles non-object and symlinked .dedup-pending-moves
   });
 
   const tracker = join(dir, 'applications.md');
-  const uniqueTracker = [
-    '# Applications Tracker',
-    '',
-    HEADER,
-    SEP,
-    '| 1 | 2026-10-01 | Acme | Backend Engineer | 4.5/5 | Evaluated | ❌ | [1](reports/001-acme.md) |  |',
-    '',
-  ].join('\n');
-  writeFileSync(tracker, uniqueTracker);
+  writeFileSync(tracker, DUP_TRACKER);
 
-  // Array JSON in .dedup-pending-moves.json warns cleanly and does not crash
+  // Array JSON in .dedup-pending-moves.json stops before mutating tracker and leaves file intact
   const pending = join(dir, '.dedup-pending-moves.json');
   writeFileSync(pending, '[]');
   const rArr = spawnSync(process.execPath, [DEDUP], {
@@ -153,10 +145,24 @@ test('dedup-tracker safely handles non-object and symlinked .dedup-pending-moves
     timeout: 60_000,
     env: cleanEnv(tracker),
   });
-  assert.equal(rArr.status, 0, rArr.stdout + rArr.stderr);
+  assert.equal(rArr.status, 1, rArr.stdout + rArr.stderr);
   assert.match(rArr.stderr, /pending moves JSON must be an object/);
+  assert.equal(readFileSync(tracker, 'utf-8'), DUP_TRACKER);
+  assert.equal(readFileSync(pending, 'utf-8'), '[]');
 
-  // Symlinked .dedup-pending-moves.json is refused with warning (no external write/read)
+  // Oversized (> 16 MiB) pending file also stops before mutating tracker and is not deleted
+  writeFileSync(pending, Buffer.alloc(16 * 1024 * 1024 + 1, 0x20));
+  const rHuge = spawnSync(process.execPath, [DEDUP], {
+    cwd: dir,
+    encoding: 'utf-8',
+    timeout: 60_000,
+    env: cleanEnv(tracker),
+  });
+  assert.equal(rHuge.status, 1, rHuge.stdout + rHuge.stderr);
+  assert.match(rHuge.stderr, /exceeds maximum size/);
+  assert.equal(readFileSync(tracker, 'utf-8'), DUP_TRACKER);
+
+  // Symlinked .dedup-pending-moves.json is refused with status 1 without touching tracker or target
   rmSync(pending, { force: true });
   const outsideJson = join(outside, 'pending-target.json');
   writeFileSync(outsideJson, JSON.stringify({ contacts: [{ from: 99, to: 1 }], followups: [] }));
@@ -167,7 +173,8 @@ test('dedup-tracker safely handles non-object and symlinked .dedup-pending-moves
       timeout: 60_000,
       env: cleanEnv(tracker),
     });
-    assert.equal(rPendSym.status, 0, rPendSym.stdout + rPendSym.stderr);
+    assert.equal(rPendSym.status, 1, rPendSym.stdout + rPendSym.stderr);
     assert.match(rPendSym.stderr, /Refusing symlink/);
+    assert.equal(readFileSync(tracker, 'utf-8'), DUP_TRACKER);
   }
 });
