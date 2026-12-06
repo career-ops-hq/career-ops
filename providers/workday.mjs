@@ -239,7 +239,9 @@ const SPLIT_PAGE_BUDGET_FACTOR = 5;
 export const WORKDAY_SOFT_BUDGET_MS = envLimit('CAREER_OPS_WORKDAY_SOFT_BUDGET_MS', 240_000);
 
 // A facet whose value counts add up to less than this share of the board's
-// typical facet coverage is not a partition of the board. Workday lists at most
+// typical facet coverage (capped at the offset ceiling, so facets that count a
+// posting several times cannot raise the bar over one that partitions the
+// board) is not a partition of the board. Workday lists at most
 // a few dozen values per facet, so a facet with one value per requisition
 // (circlek's Job_Requisition: 55 values of 1 posting each, on a board of
 // ~10,600) or a five-bucket `distance` facet covers almost nothing; splitting
@@ -371,25 +373,25 @@ function medianFacetCoverage(facets, skip = new Set()) {
 
 /**
  * True when some facet's value counts add up to the response's own `total`
- * (within 1% below the offset ceiling, exactly at it), so that facet partitions the board and `total` is honest.
+ * within 1%, so that facet partitions the board and `total` is honest. Always
+ * false at the offset ceiling, where `total` may be the clamp itself.
  *
  * Taking the largest facet as the true board size (trueTotalFromFacets) reads
  * a multi-valued facet as a clamp: greystar|wd1|external (2026-12-06) reports
  * total 1371 and its jobFamily facet sums to exactly 1371, but its Skills facet
  * counts each posting once per skill and sums to 10,664. That made an honest
- * board look offset-clamped and cost it 60 slice queries. On a board that is
- * really clamped, every facet that partitions it sums to the true size, which
- * is above the ceiling, so none can match the clamped `total`.
+ * board look offset-clamped and cost it 60 slice queries.
  *
  * Exported for the test suite.
  */
 export function facetAccountsForTotal(total, facets, { exclude = [] } = {}) {
   if (typeof total !== 'number' || total <= 0) return false;
   const skip = new Set(exclude);
-  // At the ceiling, near-agreement is not proof: a 2,010-posting board split
-  // 1005+1005 would pass a 1% tolerance and leave 10 postings unread behind
-  // the clamp. Only an exact match there means the board really is 2,000.
-  const tolerance = total >= WORKDAY_OFFSET_CEILING ? 0 : Math.max(1, Math.round(total * 0.01));
+  // At the ceiling no match is proof, not even an exact one: a facet that some
+  // postings carry no value for can sum to 2,000 on a 2,700-posting board.
+  // Leave the verdict to the largest facet (trueTotalFromFacets).
+  if (total >= WORKDAY_OFFSET_CEILING) return false;
+  const tolerance = Math.max(1, Math.round(total * 0.01));
   for (const facet of Array.isArray(facets) ? facets : []) {
     if (skip.has(facet?.facetParameter)) continue;
     const coverage = facetCoverage(facet);
@@ -504,7 +506,7 @@ export function chooseSplitFacet(facets, { exclude = [], locationHints } = {}) {
     // Location hints below may still pick an under-covering location facet on
     // purpose; only the generic choice needs a real partition.
     const coverage = values.reduce((sum, v) => sum + v.count, 0);
-    if (median !== null && coverage < median * MIN_SPLIT_FACET_COVERAGE) continue;
+    if (median !== null && coverage < Math.min(median, WORKDAY_OFFSET_CEILING) * MIN_SPLIT_FACET_COVERAGE) continue;
     const largest = Math.max(...values.map((v) => v.count));
     // Tie-break on value count: a finer partition leaves less to re-split.
     if (best === null || largest < best.largest || (largest === best.largest && values.length > best.values.length)) {

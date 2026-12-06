@@ -17,7 +17,7 @@ console.log('\nProvider — workday board time budget and abort');
 
 const workdayModule = await import(pathToFileURL(join(ROOT, 'providers/workday.mjs')).href);
 const workday = workdayModule.default;
-const { WORKDAY_SOFT_BUDGET_MS, facetAccountsForTotal } = workdayModule;
+const { WORKDAY_SOFT_BUDGET_MS, facetAccountsForTotal, chooseSplitFacet } = workdayModule;
 const { withAbortScope } = await import(pathToFileURL(join(ROOT, 'providers/_connection-scope.mjs')).href);
 
 const ENTRY = { name: 'BudgetCo', careers_url: 'https://budgetco.wd1.myworkdayjobs.com/External' };
@@ -122,15 +122,26 @@ if (!facetAccountsForTotal(2000, [
   }
 }
 
-// ── at the offset ceiling, only an exact facet match proves the total ─────
-if (!facetAccountsForTotal(2000, [
-  { facetParameter: 'jobFamily', values: [{ id: 'a', count: 1005 }, { id: 'b', count: 1005 }] },
-]) && facetAccountsForTotal(2000, [
-  { facetParameter: 'jobFamily', values: [{ id: 'a', count: 1000 }, { id: 'b', count: 1000 }] },
-])) {
-  pass('facetAccountsForTotal() needs an exact match at the offset ceiling (2010 vs a clamped 2000 still splits)');
-} else {
-  fail('facetAccountsForTotal() accepted near-agreement at the offset ceiling, or rejected an exact 2000');
+// ── at the offset ceiling, no facet match proves the total ────────────────
+{
+  const facet = (facetParameter, counts) => ({ facetParameter, values: counts.map((count, i) => ({ id: `${facetParameter}${i}`, count })) });
+  // A 2,010-posting board (near agreement), then a 2,700-posting board whose
+  // timeType facet is partial and sums to exactly the clamped 2,000.
+  if (!facetAccountsForTotal(2000, [facet('jobFamily', [1005, 1005])])
+    && !facetAccountsForTotal(2000, [facet('timeType', [1500, 500]), facet('jobFamily', [1350, 1350])])) {
+    pass('facetAccountsForTotal() never accepts a clamped total at the offset ceiling');
+  } else {
+    fail('facetAccountsForTotal() accepted a total sitting at the offset ceiling');
+  }
+
+  // Skills counts each posting once per skill, which drags the median above
+  // the coverage of the facet that really partitions the 2,700 postings.
+  const picked = chooseSplitFacet([facet('jobFamily', [1350, 1350]), facet('Skills', Array(6).fill(2000))]);
+  if (picked?.facetParameter === 'jobFamily') {
+    pass('chooseSplitFacet() keeps a complete partition beside a multi-valued facet');
+  } else {
+    fail(`chooseSplitFacet() picked ${picked?.facetParameter} over the complete partition`);
+  }
 }
 
 // ── the soft budget is checked before each keyword query ──────────────────
