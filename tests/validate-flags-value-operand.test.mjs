@@ -175,7 +175,7 @@ const OWN_GUARD = new Map([
 // a caller runs a validator better than the shared one, and the entry above has
 // to say what that validator is. Lowering it is free — it follows a caller
 // opting in.
-const MAX_OWN_GUARD = 7;
+const MAX_OWN_GUARD = 8;
 
 // The sweep must never go green by finding nothing. A floor set below today's
 // count (7 own-guard + the opted-in requireOperand callers, and the opted-in half

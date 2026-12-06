@@ -131,9 +131,23 @@ test('an unknown flag is a usage error, not a silent run on defaults', async () 
   }
   // The = form of a value flag passes validation (and then meets the missing
   // story-bank fixture here, not the flag check).
-  const eq = spawnSync(process.execPath, [script, '--wage=50'], { encoding: 'utf8', timeout: 15_000 });
-  assert.equal(eq.status, 1, eq.stderr || eq.stdout);
-  assert.match(eq.stderr, /not found/, eq.stderr);
+  // An empty temp root is pinned so a developer's own CAREER_OPS_ROOT (with a
+  // real story bank) cannot turn this into a successful run.
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const emptyRoot = mkdtempSync(join(tmpdir(), 'roi-flags-'));
+  try {
+    const eq = spawnSync(process.execPath, [script, '--wage=50'], {
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...process.env, CAREER_OPS_ROOT: emptyRoot, CAREER_OPS_DATA_DIR: '' },
+    });
+    assert.equal(eq.status, 1, eq.stderr || eq.stdout);
+    assert.match(eq.stderr, /not found/, eq.stderr);
+  } finally {
+    rmSync(emptyRoot, { recursive: true, force: true });
+  }
   // --help exits 0, but `--help --bogus` must error before any usage text.
   const help = spawnSync(process.execPath, [script, '--help'], { encoding: 'utf8', timeout: 15_000 });
   assert.equal(help.status, 0, help.stderr);
