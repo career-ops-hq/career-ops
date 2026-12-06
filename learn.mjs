@@ -458,7 +458,11 @@ const APPLY_VALUE_FLAGS = ['--accept', '--reject', '--reply', '--reply-file'];
 
 function unknownFlags(args, { booleans = [], values = [] }) {
   const consumed = new Set();
+  // Left to right, like validateFlags(): an argument an earlier value flag
+  // already took as its operand is not itself a flag, so it cannot take the
+  // next one. `--reply --reply --bogus` is a reply of "--reply", then `--bogus`.
   args.forEach((a, i) => {
+    if (consumed.has(i)) return;
     if (values.includes(a) && args[i + 1] !== undefined) consumed.add(i + 1);
   });
   return args.filter((a, i) => {

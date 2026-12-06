@@ -436,6 +436,13 @@ test('an unknown flag is refused, not silently ignored', () => {
     assert(applyTypo.status !== 0, `apply --accpt exited ${applyTypo.status}`);
     assert(applyTypo.stderr.includes('--accpt'), `stderr names the flag: ${applyTypo.stderr.trim().slice(0, 300)}`);
 
+    // An operand an earlier value flag took is not a flag: the second --reply
+    // below is the reply's text, so --bogus after it is still unknown.
+    const hidden = run(root, ['apply', candidates, '--accept', '1', '--reply', '--reply', '--bogus']);
+    assert(hidden.status !== 0, `apply with a hidden --bogus exited ${hidden.status}`);
+    assert(hidden.stderr.includes('--bogus'), `stderr names --bogus: ${hidden.stderr.trim().slice(0, 300)}`);
+    assert(!existsSync(join(root, 'data', 'learning', 'ledger.jsonl')), 'a refused apply recorded a ledger entry');
+
     // A boolean with an = value is still unknown; a value flag's operand is
     // consumed even when it starts with a dash (a reply can).
     assert(run(root, ['check', candidates, '--summary=yes']).status !== 0, '--summary=yes refused');
