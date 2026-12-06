@@ -460,6 +460,41 @@ try {
       : fail(`429 handling: ${jobs.length} jobs, urls=${[...new Set(calls.map((c) => c.url.split('?')[0]))].join(' ')}`);
   }
 
+  // A rate limit is a request to slow down, not a signal that the board ended
+  // (#6633): the walk waits (Retry-After as the minimum), halves its request
+  // rate, and asks for the same page again — and the board completes.
+  {
+    const waits = [];
+    const calls = [];
+    let failures = 2;
+    const ctx = {
+      transport: 'http',
+      sleep: async (ms) => { waits.push(ms); },
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async (url) => {
+        calls.push(url);
+        if (failures > 0) {
+          failures -= 1;
+          throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter: '7' });
+        }
+        const start = Number(new URL(url).searchParams.get('start') || 0);
+        return start === 0
+          ? { positions: Array.from({ length: 10 }, (_, i) => position(String(i), `R${i}`)), count: 12 }
+          : { positions: [position('10', 'R10'), position('11', 'R11')], count: 12 };
+      },
+    };
+    // The first fetch is the page-1 request; the two 429s hit the page-2
+    // request, which then succeeds: 4 list requests for 12 postings.
+    const jobs = await ef.fetch(TENANT, ctx);
+    const pacing = waits.filter((w) => w < 7000);
+    jobs.length === 12 && calls.length === 4 && waits.filter((w) => w >= 7000).length === 2
+      ? pass('eightfold waits out a mid-walk 429 within its patience budget and completes the board')
+      : fail(`429 patience: jobs=${jobs.length} calls=${calls.length} waits=${waits.join(',')}`);
+    pacing.length === 3 && pacing[1] === pacing[0] * 2 && pacing[2] === pacing[1] * 2
+      ? pass('eightfold halves its request rate after each 429')
+      : fail(`429 pacing: ${pacing.join(',')}`);
+  }
+
   // PCSX names its fields differently from v2. These keys are a live
   // /api/pcsx/search position (careers.qualcomm.com, 2026-10-07): postedTs and
   // atsJobId, never v2's t_create / ats_job_id / canonicalPositionUrl. Fed

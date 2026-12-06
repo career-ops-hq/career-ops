@@ -71,7 +71,7 @@
 // bug — the same request succeeds from a residential IP. A browser-like
 // User-Agent is sent to reduce (not eliminate) the friction.
 
-import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, isRetryableError, parseRetryAfterMs, sleep } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 
@@ -99,6 +99,18 @@ const RETRY_POLICY = { retries: 3, baseDelayMs: 500, maxDelayMs: 8_000 };
 // 400ms between pages and a 2s-to-32s backoff walk the board where 250ms with a
 // 0.5s-to-8s backoff stalls partway.
 const PCSX_INTER_PAGE_DELAY_MS = 400;
+// Mid-walk transient patience (#6633): a 429 (or a 5xx, or a dropped
+// connection) after pages have been read is a request to slow down, not a
+// signal that the board ended. The walk honors Retry-After as the minimum
+// wait, otherwise backs off exponentially with jitter up to this cap, halves
+// its request rate for the rest of the walk, and asks for the same page
+// again — giving up only when this per-board patience budget is spent. The
+// per-request retries inside fetchJsonWithRetry have their own bounded policy,
+// so the budget is billed from the walk-level waits; pages already read are
+// kept either way, as before.
+const RATE_LIMIT_BUDGET_MS = 5 * 60 * 1000;
+const TRANSIENT_BACKOFF_BASE_MS = 1000;
+const TRANSIENT_BACKOFF_CAP_MS = 60 * 1000;
 const PCSX_RETRY_POLICY = { retries: 5, baseDelayMs: 2_000, maxDelayMs: 32_000 };
 // The keys an `eightfold:` block may carry (#7792).
 const SEARCH_KEYS = ['queries', 'location'];
@@ -530,6 +542,11 @@ export default {
     // reason wins when a query run hits more than one.
     /** @type {Set<'rate-limited'|'fetch-error'|'page-cap'>} */
     const partialReasons = new Set();
+    // Mid-walk transient patience (#6633): 1 until a 429/5xx/network failure
+    // doubles it, slowing every later page wait on this board.
+    let rateFactor = 1;
+    let transientWaitsMs = 0;
+    let transientAttempt = 0;
     /** @type {number|null} */
     let fullWalkTotal = null;
     // Query runs only: the queries started (the board's queryScope), and
@@ -560,7 +577,7 @@ export default {
 
       for (let page = 0; page < maxPages; page++) {
         const start = page * PAGE_SIZE;
-        if (requestsMade > 0) await sleep(api === 'pcsx' ? PCSX_INTER_PAGE_DELAY_MS : INTER_PAGE_DELAY_MS, ctx);
+        if (requestsMade > 0) await sleep((api === 'pcsx' ? PCSX_INTER_PAGE_DELAY_MS : INTER_PAGE_DELAY_MS) * rateFactor, ctx);
         requestsMade += 1;
 
         /** One request on whichever API this tenant is on. */
@@ -650,6 +667,26 @@ export default {
           json = await readPage();
         } catch (err) {
           const status = /** @type {any} */ (err)?.status;
+          // A rate limit is a request to slow down, not a signal that the
+          // board ended (#6633): wait (Retry-After as the minimum, otherwise
+          // exponential backoff with jitter, capped), halve the request rate
+          // for the rest of the walk, and ask for the SAME page again — until
+          // the per-board patience budget is spent. Probes still fail fast
+          // (verify-portals needs the error), and an aborted board stops
+          // waiting at once inside sleep().
+          if (!probing && (status === 429 || isRetryableError(err))) {
+            const retryAfterMs = parseRetryAfterMs(/** @type {any} */ (err)?.retryAfter);
+            const backoffMs = Math.floor(Math.min(TRANSIENT_BACKOFF_CAP_MS, TRANSIENT_BACKOFF_BASE_MS * 2 ** transientAttempt) * Math.random());
+            const waitMs = Math.max(retryAfterMs ?? 0, backoffMs);
+            if (transientWaitsMs + waitMs <= RATE_LIMIT_BUDGET_MS) {
+              transientWaitsMs += waitMs;
+              transientAttempt += 1;
+              rateFactor *= 2;
+              await sleep(waitMs, ctx);
+              page -= 1; // retry the same page
+              continue;
+            }
+          }
           // A probe of a query walk rethrows even after a page, unwrapped, as
           // ADDING_A_PROVIDER.md requires; the full walk keeps its existing rule.
           if (status === 429 && (query === null ? all.length > 0 : pagesReadTotal > 0 && !probing)) {
