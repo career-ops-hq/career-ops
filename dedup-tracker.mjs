@@ -12,7 +12,16 @@
  * Run: node career-ops/dedup-tracker.mjs [--dry-run]
  */
 
-import { readFileSync, copyFileSync, existsSync, mkdirSync, writeFileSync, unlinkSync } from 'fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  unlinkSync,
+} from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
@@ -20,7 +29,7 @@ import { relatePostingLanguageKeys, postingLanguageKey, normalizeUrl } from './u
 import {
   openTrackerTransaction, rebuildRow, normalizeCompany, corporateFormTokensMatch,
   MIN_STEM_CHARS, loadCanonicalStates, resolveCanonicalStateId, resolveCanonicalState,
-  stripStatusDecoration, appendLedgerRows,
+  stripStatusDecoration, appendLedgerRows, writeFileAtomic, backupFileAtomically,
   resolveWorkspaceRoot, containedReportFile, reportUrlToken,
 } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow, isUnsetUrlCell, normalizeVia, extractReqNumber, extractTrackerReportLinks, parseScore, normalizeTextKey } from './tracker-parse.mjs';
@@ -45,8 +54,73 @@ const USAGE = `Usage: node dedup-tracker.mjs [--dry-run]`;
 
 const cliArgs = process.argv.slice(2);
 
+const unexpectedPositionals = cliArgs.filter((a) => typeof a === 'string' && !a.startsWith('-'));
+if (unexpectedPositionals.length > 0) {
+  console.error(`Error: unexpected argument(s): ${unexpectedPositionals.join(', ')}. ${USAGE}`);
+  process.exit(1);
+}
+
 validateFlags(cliArgs, KNOWN_FLAGS, USAGE);
-const DRY_RUN = process.argv.includes('--dry-run');
+const DRY_RUN = cliArgs.includes('--dry-run');
+
+const MAX_TRACKER_BYTES = 32 * 1024 * 1024;
+const MAX_PENDING_BYTES = 16 * 1024 * 1024;
+
+function lstatOrNull(filePath) {
+  try {
+    return lstatSync(filePath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function readRegularFileUtf8Bounded(filePath, maxBytes, label = 'file') {
+  const lst = lstatOrNull(filePath);
+  if (!lst) {
+    throw new Error(`${label} not found: ${filePath}`);
+  }
+  if (lst.isSymbolicLink()) {
+    throw new Error(`Refusing symlink for ${label}: ${filePath}`);
+  }
+  if (!lst.isFile()) {
+    throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+  }
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = openSync(filePath, flags);
+  } catch (err) {
+    if (err?.code === 'ELOOP') {
+      throw new Error(`Refusing symlink for ${label}: ${filePath}`);
+    }
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+    }
+    if (st.size > maxBytes) {
+      throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+    }
+    const chunks = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const bytesRead = readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total).toString('utf-8');
+  } finally {
+    closeSync(fd);
+  }
+}
 
 // Status advancement order (higher = more advanced in pipeline), keyed by
 // states.yml id. Only the ORDER lives here. Every spelling of a state (label,
@@ -407,9 +481,14 @@ function parseAppLine(line) {
 }
 
 // Read
-if (!existsSync(APPS_FILE)) {
+const appsStat = lstatOrNull(APPS_FILE);
+if (!appsStat) {
   console.log('No applications.md found. Nothing to dedup.');
   process.exit(0);
+}
+if (appsStat.isSymbolicLink() || !appsStat.isFile()) {
+  console.error(`Refusing unsafe tracker target (symlink or non-regular file): ${APPS_FILE}`);
+  process.exit(1);
 }
 
 let trackerTransaction = null;
@@ -438,7 +517,9 @@ if (!DRY_RUN) {
   });
 }
 try {
-const content = trackerTransaction ? trackerTransaction.read() : readFileSync(APPS_FILE, 'utf-8');
+const content = trackerTransaction
+  ? trackerTransaction.read()
+  : readRegularFileUtf8Bounded(APPS_FILE, MAX_TRACKER_BYTES, 'tracker file');
 const lines = content.split('\n');
 // Header-aware column map (tolerates an inserted Location column, etc.).
 COLMAP = resolveColumns(lines);
@@ -717,7 +798,13 @@ console.log(`\n📊 ${removed} duplicates removed`);
 
 if (!DRY_RUN && removed > 0) {
   const backupPath = `${APPS_FILE}.bak`;
-  copyFileSync(APPS_FILE, backupPath);
+  const bakStat = lstatOrNull(backupPath);
+  if (bakStat && (bakStat.isSymbolicLink() || !bakStat.isFile())) {
+    console.error(`Refusing unsafe backup target (symlink or non-regular file): ${backupPath}`);
+    process.exitCode = 1;
+    throw new Error(`Refusing unsafe backup target: ${backupPath}`);
+  }
+  backupFileAtomically(APPS_FILE);
   // Loaded only when a status moves, so a run that just drops duplicates keeps
   // the import closure it always had.
   if (promotions.length > 0) {
@@ -786,8 +873,11 @@ try {
   const pendingPath = join(dirname(APPS_FILE), '.dedup-pending-moves.json');
   let pending = { contacts: [], followups: [] };
   try {
-    if (existsSync(pendingPath)) {
-      const saved = JSON.parse(readFileSync(pendingPath, 'utf-8'));
+    if (lstatOrNull(pendingPath)) {
+      const saved = JSON.parse(readRegularFileUtf8Bounded(pendingPath, MAX_PENDING_BYTES, 'pending moves file'));
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+        throw new Error('pending moves JSON must be an object');
+      }
       const clean = (list) => (Array.isArray(list) ? list : [])
         .filter(m => m && Number.isInteger(m.from) && Number.isInteger(m.to));
       pending = { contacts: clean(saved.contacts), followups: clean(saved.followups) };
@@ -824,8 +914,12 @@ try {
       }
     }
     try {
-      if (left.contacts.length > 0 || left.followups.length > 0) writeFileSync(pendingPath, JSON.stringify(left));
-      else if (existsSync(pendingPath)) unlinkSync(pendingPath);
+      const pendingOutStat = lstatOrNull(pendingPath);
+      if (pendingOutStat && (pendingOutStat.isSymbolicLink() || !pendingOutStat.isFile())) {
+        throw new Error(`Refusing unsafe pending moves path (symlink or non-regular file): ${pendingPath}`);
+      }
+      if (left.contacts.length > 0 || left.followups.length > 0) writeFileAtomic(pendingPath, JSON.stringify(left));
+      else if (pendingOutStat) unlinkSync(pendingPath);
     } catch (err) {
       console.error(`⚠ pending follow-up moves could not be saved (${pendingPath}): ${err.message}`);
     }
