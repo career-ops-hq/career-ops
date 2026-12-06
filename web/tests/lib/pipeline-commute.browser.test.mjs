@@ -102,9 +102,6 @@ test("drive times show per row and the max-commute filter keeps its state in the
   await showsRows(["21", "22"]);
   assert.equal(param("min"), "4");
   assert.equal(param("commute"), "45");
-  // The default sort is Posted, so the first click lands on score descending.
-  await page.getByRole("columnheader", { name: "score" }).getByRole("button").click();
-  await until(async () => param("sort") === "score" && param("dir") === "-1", "descending score sort");
   await page.getByRole("columnheader", { name: "score" }).getByRole("button").click();
   await until(async () => param("sort") === "score" && param("dir") === "1", "ascending score sort");
   await until(async () => JSON.stringify(await shown()) === JSON.stringify(["22", "21"]), "rows sorted by score ascending");
