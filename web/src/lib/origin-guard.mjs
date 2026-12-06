@@ -42,17 +42,30 @@
 // directly, this module answers callers who arrive through a browser the user
 // already trusts.
 
-/** Lowercase a Host/authority, drop the port, unwrap a bracketed IPv6 literal. */
+/** Canonicalize a bare IPv6 literal to RFC 5952 compressed lowercase form. */
+function canonicalizeHostLiteral(raw) {
+  if (!raw || !raw.includes(":")) return raw;
+  try {
+    const parsed = new URL(`http://[${raw}]`).hostname;
+    return parsed.startsWith("[") && parsed.endsWith("]") ? parsed.slice(1, -1) : parsed;
+  } catch {
+    return raw;
+  }
+}
+
+/** Lowercase a Host/authority, drop the port, unwrap and canonicalize an IPv6 literal. */
 export function normalizeHost(hostHeader) {
   if (!hostHeader) return "";
   const host = String(hostHeader).trim().toLowerCase();
   if (host.startsWith("[")) {
     const end = host.indexOf("]");
-    return end === -1 ? host.slice(1) : host.slice(1, end);
+    const inner = end === -1 ? host.slice(1) : host.slice(1, end);
+    return canonicalizeHostLiteral(inner);
   }
   // A single colon is host:port; two or more is a bare IPv6 literal (no port).
   const colon = host.indexOf(":");
-  if (colon === -1 || host.indexOf(":", colon + 1) !== -1) return host;
+  if (colon === -1) return host;
+  if (host.indexOf(":", colon + 1) !== -1) return canonicalizeHostLiteral(host);
   return host.slice(0, colon);
 }
 

@@ -49,6 +49,17 @@ function checkPortAvailable(testPort, testHost) {
   });
 }
 
+function normalizeCliHost(val) {
+  const unbracketed = val.startsWith("[") && val.endsWith("]") ? val.slice(1, -1) : val;
+  if (!net.isIPv6(unbracketed)) return unbracketed;
+  try {
+    const parsed = new URL(`http://[${unbracketed}]`).hostname;
+    return parsed.startsWith("[") && parsed.endsWith("]") ? parsed.slice(1, -1) : parsed;
+  } catch {
+    return unbracketed;
+  }
+}
+
 // Parse command-line flags
 const args = process.argv.slice(2);
 let port = 3000;
@@ -86,14 +97,14 @@ for (let i = 0; i < args.length; i++) {
       console.error(`\x1b[31mError:\x1b[0m Invalid --host value: "${val}". Must be a valid hostname or IP address.`);
       process.exit(1);
     }
-    host = val.startsWith("[") ? val.slice(1, -1) : val;
+    host = normalizeCliHost(val);
   } else if (arg.startsWith("--host=")) {
     const val = arg.slice(7);
     if (!isValidHost(val)) {
       console.error(`\x1b[31mError:\x1b[0m Invalid --host value: "${val}". Must be a valid hostname or IP address.`);
       process.exit(1);
     }
-    host = val.startsWith("[") ? val.slice(1, -1) : val;
+    host = normalizeCliHost(val);
   } else if (arg === "--no-open" || arg === "--noopen") {
     autoOpen = false;
   } else if (arg === "--help" || arg === "-h") {

@@ -21,9 +21,24 @@ test("normalizeHost lowercases and strips the port", () => {
   assert.equal(normalizeHost("127.0.0.1:8080"), "127.0.0.1");
 });
 
-test("normalizeHost unwraps a bracketed IPv6 host", () => {
+test("normalizeHost unwraps and canonicalizes IPv6 hosts", () => {
   assert.equal(normalizeHost("[::1]:3000"), "::1");
   assert.equal(normalizeHost("[::1]"), "::1");
+  assert.equal(normalizeHost("[2001:0db8:0:0:0:0:0:1]:3000"), "2001:db8::1");
+  assert.equal(normalizeHost("2001:0db8:0:0:0:0:0:1"), "2001:db8::1");
+  assert.equal(normalizeHost("[0:0:0:0:0:0:0:1]"), "::1");
+  assert.equal(isLoopbackHost("0:0:0:0:0:0:0:1"), true);
+  const hosts = parseAllowedHosts("2001:0db8:0:0:0:0:0:1");
+  assert.equal(hosts.has("2001:db8::1"), true);
+  assert.equal(
+    checkRequest({
+      secFetchSite: "same-origin",
+      origin: "http://[2001:db8::1]:3000",
+      host: "[2001:db8::1]:3000",
+      allowedHosts: hosts,
+    }).ok,
+    true,
+  );
 });
 
 test("normalizeHost returns empty string for a missing host", () => {

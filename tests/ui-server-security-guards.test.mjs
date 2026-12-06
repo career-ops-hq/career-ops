@@ -62,7 +62,14 @@ test('ui-server rejects malformed IPv4, short dotted literals, and invalid IPv6 
   }
 
   // Valid IPv6 / IPv4 with --help should still parse cleanly and exit 0
-  for (const goodHost of ['127.0.0.1', '::1', '[::1]', 'localhost']) {
+  for (const goodHost of [
+    '127.0.0.1',
+    '::1',
+    '[::1]',
+    '2001:0db8:0:0:0:0:0:1',
+    '[2001:0db8:0:0:0:0:0:1]',
+    'localhost',
+  ]) {
     const okRes = runUi(['--host', goodHost, '--help']);
     assert.equal(okRes.status, 0, `--host ${goodHost} --help failed: ${okRes.stderr}`);
   }
