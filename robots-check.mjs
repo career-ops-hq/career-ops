@@ -494,6 +494,7 @@ async function loadPolicy(origin, { fetchImpl, resolver, timeoutMs, userAgent, m
     ? Math.min(maxRedirects, MAX_REDIRECTS_CAP)
     : ROBOTS_MAX_REDIRECTS;
   let target = `${origin}/robots.txt`;
+  let prevProtocol = null;
   for (let hop = 0; hop <= safeMaxRedirects; hop++) {
     const parsed = new URL(target);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -504,6 +505,9 @@ async function loadPolicy(origin, { fetchImpl, resolver, timeoutMs, userAgent, m
     }
     const guarded = await guardHost(parsed.hostname, resolver);
     if (guarded) return guarded;
+    if (prevProtocol === 'https:' && parsed.protocol === 'http:') {
+      return deny('robots_redirect_refused', 'redirected from HTTPS to HTTP');
+    }
 
     let status;
     let location;
@@ -539,12 +543,10 @@ async function loadPolicy(origin, { fetchImpl, resolver, timeoutMs, userAgent, m
       } catch {
         return deny('robots_redirect_refused', `redirected to an invalid URL`);
       }
-      if (parsed.protocol === 'https:' && next.protocol === 'http:') {
-        return deny('robots_redirect_refused', 'redirected from HTTPS to HTTP');
-      }
       if (next.username || next.password) {
         return deny('robots_redirect_refused', 'redirect target must not include embedded credentials');
       }
+      prevProtocol = parsed.protocol;
       target = next.href;
       continue;
     }
@@ -561,7 +563,7 @@ async function loadPolicy(origin, { fetchImpl, resolver, timeoutMs, userAgent, m
     if (hasUndecodableRule(body)) return deny('robots_undecodable', 'has a User-agent/Allow/Disallow line that is not valid UTF-8');
     return { body };
   }
-  return deny('robots_too_many_redirects', `redirected more than ${maxRedirects} times`);
+  return deny('robots_too_many_redirects', `redirected more than ${safeMaxRedirects} times`);
 }
 
 const defaultCache = new Map();
