@@ -40,8 +40,8 @@ func LoadDashboardPrefs(careerOpsPath string) (DashboardPrefs, error) {
 	return prefs, nil
 }
 
-// SaveDashboardPrefs replaces the saved preferences, writing a temporary file
-// and renaming it so an interrupted write leaves the previous file intact.
+// SaveDashboardPrefs replaces the saved preferences through writeFileAtomic,
+// so an interrupted write leaves the previous file intact.
 // An empty careerOpsPath saves nothing.
 func SaveDashboardPrefs(careerOpsPath string, prefs DashboardPrefs) error {
 	if careerOpsPath == "" {
@@ -55,14 +55,5 @@ func SaveDashboardPrefs(careerOpsPath string, prefs DashboardPrefs) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".dashboard-prefs-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) // no-op once renamed
-	_, writeErr := tmp.Write(append(raw, '\n'))
-	if err := errors.Join(writeErr, tmp.Close()); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return writeFileAtomic(path, append(raw, '\n'))
 }
