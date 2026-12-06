@@ -602,15 +602,16 @@ export const readVisibleText = () => {
   // each shadow root's host and direct children are checked here. A hidden
   // "This job has expired" template must not close a live posting.
   // A display: contents host has no boxes of its own, so its composed
-  // ancestors (through enclosing shadow hosts) decide: under a display: none
-  // parent the whole subtree is hidden, contents or not, and so it is under
-  // a content-visibility: hidden one, which skips rendering its contents.
+  // ancestors (through slots and enclosing shadow hosts) decide: under a
+  // display: none one the whole subtree is hidden, contents or not, and so it
+  // is under a content-visibility: hidden one, which skips rendering its
+  // contents.
   const skipsContents = (style) => style.display === 'none' || style.contentVisibility === 'hidden';
   const rendered = (element) => {
     const style = window.getComputedStyle(element);
     if (style.display === 'none' || style.visibility === 'hidden') return false;
-    for (let up = element.parentElement ?? element.getRootNode()?.host; up;
-      up = up.parentElement ?? up.getRootNode()?.host) {
+    const above = (node) => node.assignedSlot ?? node.parentElement ?? node.getRootNode()?.host;
+    for (let up = above(element); up; up = above(up)) {
       if (skipsContents(window.getComputedStyle(up))) return false;
     }
     return style.display === 'contents' || element.getClientRects().length > 0;

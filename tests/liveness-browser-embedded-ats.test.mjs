@@ -297,6 +297,31 @@ try {
       fail(`display: contents host, visible: ${JSON.stringify(contentsShown)}`);
     }
 
+    // A slotted host sits under its slot, not only its DOM parent: a hidden
+    // container around the slot hides it.
+    const SLOTS = `${BARE}<script>
+      customElements.define('x-box', class extends HTMLElement {
+        connectedCallback() {
+          this.attachShadow({ mode: 'open' }).innerHTML = '<div style="' + this.getAttribute('box') + '"><slot></slot></div>';
+        }
+      });
+    </script>`;
+    const SLOTTED_NOTICE = '<x-bare style="display:contents" notice="This job has expired"></x-bare>';
+    for (const [label, attrs, expected] of [
+      ['slotted into a display: none container', 'box="display:none"', 'active'],
+      ['slotted into a content-visibility: hidden container', 'box="content-visibility:hidden"', 'active'],
+      ['slotted into a visible container', 'box=""', 'expired'],
+    ]) {
+      const result = await check(shadowUrl, {
+        [shadowUrl]: html(`<main>${POSTING}<x-box ${attrs}>${SLOTTED_NOTICE}</x-box><button type="button">Apply</button></main>`, SLOTS),
+      });
+      if (result.result === expected) {
+        pass(`a display: contents notice ${label} reads ${expected}`);
+      } else {
+        fail(`display: contents notice ${label}: ${JSON.stringify(result)}`);
+      }
+    }
+
     // A button slotted into another component's <header> is page chrome too:
     // the climb follows the slot, not only the DOM parent.
     const SLOTTED = `<script>
