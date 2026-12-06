@@ -58,7 +58,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
       <MobileNav followupsEnabled={followupsEnabled} />
       <div className="flex min-h-screen">
         <aside className={cn("sticky top-0 hidden print:hidden h-screen w-60 shrink-0 flex-col overflow-y-auto border-r border-border bg-surface/30 p-4", !collapsed && "md:flex")}>
-          <Link href="/" className="mb-8 flex items-center gap-2.5 px-1">
+          <Link href="/" className="mb-6 flex items-center gap-2.5 px-1">
             <CoMark size={32} />
             <span className={`${instrumentSerif.className} relative -top-px text-2xl font-normal tracking-tight text-landing`}>
               career-ops
