@@ -1084,7 +1084,7 @@ The `local` field in the JSON output stays a bare semver string (e.g., `"1.32.0"
 
 The comparison is by web release version, so on `--channel main` a `web/` that matches main's web version but predates commits made since that web release reads as `current`.
 
-To bring a stale `web/` up to date by hand, run these steps in the checkout `check` reported on. From a linked git worktree that is the checkout with `main` checked out, not the worktree, because `check` redirects there (see **update** below); it is the worktree itself only when `CAREER_OPS_UPDATE_IN_WORKTREE=1` is set. The steps replace any change you made under `web/`. Use `refs/heads/main` in place of the tag if you follow `main`:
+To bring a stale `web/` up to date by hand, run these steps in the checkout `check` reported on. That is the checkout you ran `check` in, including a linked worktree that has `main` checked out. The one exception is a linked worktree on another branch: `check` redirects from there to the checkout that has `main` (see **update** below), so run the steps in that checkout. With `CAREER_OPS_UPDATE_IN_WORKTREE=1` set, `check` reports on the worktree itself. The steps replace any change you made under `web/`. Use `refs/heads/main` in place of the tag if you follow `main`:
 
 ```bash
 git fetch https://github.com/career-ops-hq/career-ops.git refs/tags/career-ops-vX.Y.Z \
