@@ -139,7 +139,8 @@ async function boundedDownload(fetchImpl, url, { timeoutMs, maxBytes }) {
       let finalUrl;
       try { finalUrl = new URL(res.url); } catch { throw new Error(`invalid response URL: ${res.url}`); }
       if (finalUrl.protocol !== 'https:' || finalUrl.username || finalUrl.password) {
-        throw new Error(`untrusted redirect destination: ${finalUrl.protocol}//${finalUrl.hostname}`);
+        const safeDest = finalUrl.origin && finalUrl.origin !== 'null' ? finalUrl.origin : `${finalUrl.protocol} ${finalUrl.hostname}`;
+        throw new Error(`untrusted redirect destination: ${safeDest}`);
       }
     }
     if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
