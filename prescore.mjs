@@ -871,6 +871,7 @@ export function scoreDomain(title) {
       .map((item) => item.trim())
       .filter((item) => item !== '');
     let items;
+    let rebuiltCore = null;
     if (tailPhrase && !TECH_ROLE_RE.test(headPhrase)) {
       // The preposition belongs to the last head item ("Nurses and Director
       // of Engineers"): keep the items before it and rejoin that one.
@@ -882,12 +883,22 @@ export function scoreDomain(title) {
       items.push(lastHead && first ? `${lastHead} ${prepMatch[1].toLowerCase()} ${first}` : (first ?? lastHead));
       items.push(...tailItems);
       items = items.filter(Boolean);
+      // The rebuilt item ("Director of Senior Electrical Engineers") is a
+      // leadership prefix plus an occupation: match the occupation apart from
+      // the prefix so the prefix never counts against the word limit.
+      if (lastHead && first) rebuiltCore = first;
     } else {
       items = splitItems(headPhrase);
     }
     // Fold each item the way occupations fold ("HVAC-Technician", double
     // spaces): the padded forms only match one consistent spelling.
-    const engineerItem = (item) => /^(?:[\w-]+\s+){0,3}engineers?$/.test(foldForCompare(item));
+    // A trailing location or domain phrase ("Engineers in London") is not part
+    // of the occupation, so it is cut before the word-limit match.
+    const occupationCore = (item) => {
+      const core = rebuiltCore !== null && item.endsWith(` ${rebuiltCore}`) ? rebuiltCore : item;
+      return foldForCompare(core.replace(/\s+(?:for|of|in|to|at|on|with)\s+.*$/i, ''));
+    };
+    const engineerItem = (item) => /^(?:[\w-]+\s+){0,3}engineers?$/.test(occupationCore(item));
     const tradeItem = (item) => {
       const padded = ` ${foldForCompare(item)} `;
       return NON_SOFTWARE_TITLE_TERMS.some((term) => {
