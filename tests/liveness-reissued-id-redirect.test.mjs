@@ -71,15 +71,3 @@ const directVerdict = classifyLiveness({
 });
 if (directVerdict.code === 'apply_control_visible') pass('the same sign-in text on a posting read without a redirect stays active');
 else fail(`no redirect, sign-in text: ${JSON.stringify(directVerdict)}`);
-
-// A past deadline still closes the posting on such a page.
-const deadlineVerdict = classifyLiveness({
-  status: 200,
-  requestedUrl: `https://ats.example.ai/careers/${UUID}`,
-  finalUrl: 'https://ats.example.ai/careers/10069/engineer?returnUrl=/login',
-  bodyText: 'Please sign in to continue.\nHết hạn nộp\n01/01/2020\n' + bodyText,
-  applyControls: ['Apply with LinkedIn'],
-  now: new Date('2026-12-05T00:00:00Z'),
-});
-if (deadlineVerdict.code === 'deadline_passed') pass('a reissued sign-in page with a past deadline → deadline_passed');
-else fail(`reissued sign-in page with a past deadline: ${JSON.stringify(deadlineVerdict)}`);

@@ -555,16 +555,6 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
       reason: `redirected to ${finalUrl} — job id "${jobId}" missing from final URL`,
     };
   }
-
-  // A stated deadline in the past closes the posting even though the page and
-  // its Apply button are intact (CareerViet, #4832). Read after the redirect
-  // guard: on a listing page the date belongs to some other job's card.
-  const pastDeadline = deadlinePassed(bodyText, now);
-  if (pastDeadline) {
-    return { result: 'expired', code: 'deadline_passed', reason: `application deadline passed: ${pastDeadline}` };
-  }
-
-  // Read after the deadline, which closes a posting whatever page shows it.
   // A reissued-id redirect still went somewhere the requested URL did not
   // name, so a page that asks the reader to sign in is the board's sign-in,
   // whatever Apply-shaped button it shows ("Apply with LinkedIn"). Only these
@@ -575,6 +565,14 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
       code: 'sign_in_required',
       reason: `redirected to ${finalUrl} — a sign-in page, not evidence the posting closed`,
     };
+  }
+
+  // A stated deadline in the past closes the posting even though the page and
+  // its Apply button are intact (CareerViet, #4832). Read after the redirect
+  // guard: on a listing page the date belongs to some other job's card.
+  const pastDeadline = deadlinePassed(bodyText, now);
+  if (pastDeadline) {
+    return { result: 'expired', code: 'deadline_passed', reason: `application deadline passed: ${pastDeadline}` };
   }
 
   if (hasApplyControl(applyControls)) {
