@@ -175,10 +175,10 @@ Show this menu by default:
 🟠 **Career-Ops** · your local-first career copilot
 
 **What would you like to do?**
-- **Evaluate a role** — paste a JD or URL, or run `/career-ops {JD}`.
-- **Find new roles** — `/career-ops scan`.
-- **Work your pipeline** — `/career-ops pipeline` · `/career-ops tracker` · `/career-ops followup`.
-- **Prepare for an interview** — `/career-ops interview` · `/career-ops interview-prep`.
+- 🟠 **Evaluate a role** — paste a JD or URL, or run `/career-ops {JD}`.
+- 🟢 **Find new roles** — `/career-ops scan`.
+- ⚪ **Work your pipeline** — `/career-ops pipeline` · `/career-ops tracker` · `/career-ops followup`.
+- ⚫ **Prepare for an interview** — `/career-ops interview` · `/career-ops interview-prep`.
 
 🟢 Human in control: drafts only; nothing is submitted or sent automatically.
 

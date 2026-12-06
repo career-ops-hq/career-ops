@@ -51,6 +51,9 @@ test('each compact discovery menu shows the primary workflows and full-catalog h
     assert.match(menu, /\/career-ops \{JD\}/, `${rel} should show direct JD evaluation`);
     assert.match(menu, /all commands/, `${rel} should explain how to see every mode`);
     assert.match(menu, /🟠/, `${rel} should include the brand accent`);
+    assert.match(menu, /🟢/, `${rel} should include the green accent`);
+    assert.match(menu, /⚪/, `${rel} should include the white neutral`);
+    assert.match(menu, /⚫/, `${rel} should include the black neutral`);
   }
 });
 
