@@ -1459,7 +1459,7 @@ npm run company:funded -- --self-test
 
 Defaults: last 3 months, `--sort date`, sources `techcrunch,prnewswire,guardian,hn`. `siliconangle` is available opt-in via `--sources`. `--sort score` ranks by source and funding-detail confidence instead.
 
-Runs without `--dry-run` write JSON under `output/` and a Markdown report under `reports/`.
+Runs without `--dry-run` write JSON and a Markdown report under `output/`.
 
 Source diagnostics are included in JSON output and surfaced in human output when a source has errors, is blocked, returns no items, or when no candidates are found.
 
