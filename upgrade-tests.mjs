@@ -1165,7 +1165,18 @@ function fallbackPersistentRewriteBlockerLeg() {
     ok(output.includes(`Update stopped while checking out ${DIR}`), `apply names the path it stopped on (${DIR})`);
     // The cleanup's new observable: the restore's own failure is reported by
     // name, instead of being rethrown before the additions cleanup ran.
-    ok(output.includes('could not restore from HEAD: modes/pdf ('), `the blocked restore is reported honestly by name (${DIR})`);
+    // Whether the restore's own checkout is blocked depends on the host's git:
+    // on macOS it rewrites the unchanged modes/pdf/hm-audit.md and hits the
+    // read-only directory; on the Linux CI runner it leaves that file alone,
+    // so the restore succeeds and reports it. Only a blocked restore can show
+    // this observable, so a successful one is reported as not qualified, like
+    // the chmod probe above, instead of failing. The invariants below still
+    // hold either way.
+    if (output.includes(`Restored 1 path it stopped on (${DIR}) from HEAD.`)) {
+      console.log(`  NOTE [fallback-persistent-rewrite-blocker] the restore of ${DIR} was not blocked on this host - the by-name report was not qualified here`);
+    } else {
+      ok(output.includes('could not restore from HEAD: modes/pdf ('), `the blocked restore is reported honestly by name (${DIR})`);
+    }
     // The assertion the old code failed: everything the batches before the
     // failure wrote is gone again even though the restore checkout itself
     // failed - enumerated in full, and checked in the index too, since a
