@@ -538,15 +538,20 @@ test('French review follow-ups: masculine plural, unit prepositions, numbered bu
     'present',
   );
 
-  // 3. Numbered-dot bullets stay attached to their action during segmentation; ordinary sentence splitting stays intact.
+  // 3. Numbered-dot bullets stay attached to their action for the French pack while English-only evidence stays unchanged.
   const numberedDot = analyzeRoleClarity('1. Piloter les évolutions de la plateforme.\n2. Déployer les nouveaux services.');
   assert.equal(status(numberedDot, 'scope'), 'present');
   const numberedParen = analyzeRoleClarity('1) Piloter les évolutions de la plateforme.\n2) Déployer les nouveaux services.');
   assert.equal(status(numberedParen, 'scope'), 'present');
-  assert.deepEqual(segmentText('1. Piloter le projet. Déployer les services.'), [
+  assert.deepEqual(segmentText('1. Piloter le projet. Déployer les services.', { preserveNumberedPrefix: true }), [
     '1. Piloter le projet.',
     'Déployer les services.',
   ]);
+  assert.deepEqual(segmentText('1. You will deliver weekly reports.'), ['1.', 'You will deliver weekly reports.']);
+  const enNumbered = analyzeRoleClarity('1. You will deliver weekly reports.', { languages: ['en'] });
+  assert.deepEqual(enNumbered.points.find((p) => p.id === 'deliverables').evidence, ['You will deliver weekly reports.']);
+  const defaultNumbered = analyzeRoleClarity('1. You will deliver weekly reports.');
+  assert.deepEqual(defaultNumbered.points.find((p) => p.id === 'deliverables').evidence, ['You will deliver weekly reports.']);
   assert.deepEqual(segmentText('Completed in 2025. Next year we ship more.'), [
     'Completed in 2025.',
     'Next year we ship more.',
@@ -565,6 +570,13 @@ test('French review follow-ups: masculine plural, unit prepositions, numbered bu
   );
   assert.equal(
     status(analyzeRoleClarity('Être responsable de la plateforme.\nAvoir la responsabilité du budget.'), 'scope'),
+    'present',
+  );
+  assert.equal(
+    status(
+      analyzeRoleClarity('Vous serez directement responsable de la plateforme.\nVous serez également responsable du budget.'),
+      'scope',
+    ),
     'present',
   );
 

@@ -121,11 +121,11 @@ export const SOFT_VERB_PATTERNS = [
  * Split text into trimmed segments (lines, then sentences within a line).
  * Every segment is an exact substring of the input.
  */
-export function segmentText(text) {
+export function segmentText(text, { preserveNumberedPrefix = false } = {}) {
+  const splitRe = preserveNumberedPrefix ? /(?<=[.!?])(?<!^\s*\d+\.)\s+/ : /(?<=[.!?])\s+/;
   const segments = [];
   for (const line of String(text).split(/\r\n|[\r\n\u2028\u2029]/)) {
-    // Preserve leading numbered-dot list prefixes ("1. Piloter ...") on the same segment.
-    for (const part of line.split(/(?<=[.!?])(?<!^\s*\d+\.)\s+/)) {
+    for (const part of line.split(splitRe)) {
       const seg = part.trim();
       if (seg) segments.push(seg);
     }
@@ -310,9 +310,10 @@ const DETECTORS = {
   cadence: detectCadence,
 };
 
-function detectPointAcrossPacks(id, segments, packs) {
+function detectPointAcrossPacks(id, segmentsByMode, packs) {
   let best = { status: 'missing', evidence: [] };
   for (const pack of packs) {
+    const segments = pack.preserveNumberedPrefix ? segmentsByMode.preserved : segmentsByMode.default;
     const candidate = DETECTORS[id](segments, pack);
     // Strict > so the first pack wins a tie (preserving EN output on ties).
     if (STATUS_RANK[candidate.status] > STATUS_RANK[best.status]) {
@@ -325,26 +326,32 @@ function detectPointAcrossPacks(id, segments, packs) {
 
 // --- soft verbs -------------------------------------------------------------
 
-function detectSoftVerbs(segments, packs, extraSoftVerbs) {
-  const patterns = [];
-  for (const pack of packs) {
-    if (Array.isArray(pack.softVerbs)) patterns.push(...pack.softVerbs);
-  }
-  for (const extra of Array.isArray(extraSoftVerbs) ? extraSoftVerbs : []) {
-    if (extra && typeof extra.label === 'string' && extra.pattern instanceof RegExp) patterns.push(extra);
-  }
+function detectSoftVerbs(segmentsByMode, packs, extraSoftVerbs) {
   const hits = [];
-  for (const seg of segments) {
-    for (const { label, pattern } of patterns) {
-      // A fresh, global copy per check: a supplied /g or /y pattern is never
-      // mutated (no shared lastIndex), and every occurrence counts as a hit.
-      const scan = new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, '') + 'g');
-      for (const m of seg.matchAll(scan)) {
-        if (m[0] === '') continue;
-        hits.push({ label, evidence: quote(seg, m.index, m[0].length) });
+  const scanPatterns = (segments, patterns) => {
+    for (const seg of segments) {
+      for (const { label, pattern } of patterns) {
+        // A fresh, global copy per check: a supplied /g or /y pattern is never
+        // mutated (no shared lastIndex), and every occurrence counts as a hit.
+        const scan = new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, '') + 'g');
+        for (const m of seg.matchAll(scan)) {
+          if (m[0] === '') continue;
+          hits.push({ label, evidence: quote(seg, m.index, m[0].length) });
+        }
       }
     }
+  };
+  for (const pack of packs) {
+    if (Array.isArray(pack.softVerbs) && pack.softVerbs.length) {
+      const segments = pack.preserveNumberedPrefix ? segmentsByMode.preserved : segmentsByMode.default;
+      scanPatterns(segments, pack.softVerbs);
+    }
   }
+  const extras = [];
+  for (const extra of Array.isArray(extraSoftVerbs) ? extraSoftVerbs : []) {
+    if (extra && typeof extra.label === 'string' && extra.pattern instanceof RegExp) extras.push(extra);
+  }
+  if (extras.length) scanPatterns(segmentsByMode.default, extras);
   return {
     count: hits.length,
     heavy: hits.length >= SOFT_VERB_HEAVY_THRESHOLD,
@@ -365,13 +372,19 @@ function detectSoftVerbs(segments, packs, extraSoftVerbs) {
  */
 export function analyzeRoleClarity(text, options = {}) {
   const input = typeof text === 'string' ? text : '';
-  const segments = segmentText(input);
-  const emptyInput = segments.length === 0;
+  const defaultSegments = segmentText(input);
+  const emptyInput = defaultSegments.length === 0;
   const languages = resolveLanguages(options.languages);
   const packs = languages.map((code) => LANGUAGE_PACKS[code]);
+  const segmentsByMode = {
+    default: defaultSegments,
+    preserved: packs.some((p) => p.preserveNumberedPrefix)
+      ? segmentText(input, { preserveNumberedPrefix: true })
+      : defaultSegments,
+  };
 
   const points = POINTS.map(({ id, label }) => {
-    const { status, evidence } = detectPointAcrossPacks(id, segments, packs);
+    const { status, evidence } = detectPointAcrossPacks(id, segmentsByMode, packs);
     return { id, label, status, evidence };
   });
 
@@ -395,7 +408,7 @@ export function analyzeRoleClarity(text, options = {}) {
     points,
     counts,
     missingThreshold: MISSING_THRESHOLD,
-    softVerbs: detectSoftVerbs(segments, packs, options.extraSoftVerbs),
+    softVerbs: detectSoftVerbs(segmentsByMode, packs, options.extraSoftVerbs),
     askBeforeYouCommit,
     questions,
     note: 'Advisory only: keyword evidence from the posting text, no effect on the 1-5 score.',
