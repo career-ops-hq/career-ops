@@ -21,7 +21,7 @@
  * temp dir; never touches the repo's real data/reply-candidates.json.
  */
 
-import { execFileSync, spawn } from 'child_process';
+import { execFileSync, spawn, spawnSync } from 'child_process';
 import { readFileSync, writeFileSync, mkdtempSync, existsSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -255,4 +255,42 @@ console.log('9. concurrent runs lose no entry and crash no writer (#4920)');
 
   const leftovers = readdirSync(dir).filter((f) => f.endsWith('.tmp') || f.endsWith('.lock'));
   check('no temp file or lock directory is left behind', leftovers.length === 0, leftovers.join(', '));
+}
+
+// ---------------------------------------------------------------------------
+console.log('10. flag handling — = form, typos and a missing value are not the interactive prompt');
+{
+  // indexOf('--file') cannot see `--file=path`, and an unknown flag like
+  // `--flie` matched nothing at all: both fell through to collectInteractive(),
+  // a hang on a terminal and "no subject or body text found" under a pipe.
+  const run = (args, candidates) => spawnSync(NODE, [CLI, ...args], {
+    cwd: ROOT,
+    env: { ...process.env, CAREER_OPS_REPLY_CANDIDATES: candidates },
+    input: '',
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+
+  const dir = tmp('paste-reply-flags-');
+  const emailFile = join(dir, 'email.txt');
+  writeFileSync(emailFile, 'Subject: equals form\n\nBody via the equals form.');
+
+  const eqCandidates = join(dir, 'eq.json');
+  const eq = run([`--file=${emailFile}`], eqCandidates);
+  check('--file=<path> appends like the space form', eq.status === 0 && JSON.parse(readFileSync(eqCandidates, 'utf8')).length === 1,
+    `status=${eq.status} stderr=${eq.stderr.trim().slice(0, 300)}`);
+
+  const typoCandidates = join(dir, 'typo.json');
+  const typo = run(['--flie', emailFile], typoCandidates);
+  check('a mistyped --flie exits non-zero naming the flag', typo.status !== 0 && typo.stderr.includes('--flie'),
+    `status=${typo.status} stderr=${typo.stderr.trim().slice(0, 300)}`);
+  check('a mistyped flag writes no candidates file', !existsSync(typoCandidates));
+
+  const bare = run(['--file'], join(dir, 'bare.json'));
+  check('a bare --file exits non-zero with the missing-value message', bare.status !== 0 && bare.stderr.includes('--file requires a value'),
+    `status=${bare.status} stderr=${bare.stderr.trim().slice(0, 300)}`);
+
+  const emptyEq = run(['--file='], join(dir, 'empty.json'));
+  check('an empty --file= exits non-zero with the missing-value message', emptyEq.status !== 0 && emptyEq.stderr.includes('--file requires a value'),
+    `status=${emptyEq.status} stderr=${emptyEq.stderr.trim().slice(0, 300)}`);
 }

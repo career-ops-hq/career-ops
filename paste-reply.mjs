@@ -51,6 +51,7 @@ import { writeFileAtomic } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 
 const DATA_ROOT = getCareerOpsRoot();
 export const CANDIDATES_PATH = process.env.CAREER_OPS_REPLY_CANDIDATES
@@ -192,8 +193,9 @@ export function collectInteractive() {
   });
 }
 
-function printHelp() {
-  console.log(`paste-reply.mjs — manual/no-Gmail input into the reply-watch.mjs pipeline (#1802)
+const KNOWN_FLAGS = ['--file', '--help', '-h'];
+
+const USAGE = `paste-reply.mjs — manual/no-Gmail input into the reply-watch.mjs pipeline (#1802)
 
 Usage:
   node paste-reply.mjs                  interactive: prompts for subject, from, body
@@ -211,25 +213,22 @@ If no Subject:/From: header lines are found, the whole file is treated as the bo
 Appends one normalized candidate to data/reply-candidates.json (creates it if
 missing; never overwrites or removes existing entries). Run
 \`node reply-watch.mjs\` afterward to classify it and review tracker updates —
-this script never runs reply-watch.mjs or touches data/applications.md itself.`);
-}
+this script never runs reply-watch.mjs or touches data/applications.md itself.`;
 
 async function main() {
   const args = process.argv.slice(2);
 
-  if (args.includes('--help') || args.includes('-h')) {
-    printHelp();
-    return;
-  }
+  // Without this, a mistyped --flie or an unrecognized flag fell through to
+  // the interactive prompt — a hang on a terminal, a confusing "no subject or
+  // body" under a pipe. valueFlags lets the `--file=path` form through:
+  // validateFlags splits on '=', and flagValue() reads what indexOf() cannot
+  // see. requireOperand keeps the missing-value message ("--file requires a
+  // value"), ahead of --help.
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--file'], requireOperand: true });
 
-  const fileIdx = args.indexOf('--file');
   let input;
-  if (fileIdx !== -1) {
-    const filePath = args[fileIdx + 1];
-    if (!filePath) {
-      console.error('Error: --file requires a path argument.');
-      process.exit(1);
-    }
+  if (hasFlag(args, '--file')) {
+    const filePath = flagValue(args, '--file');
     if (!fs.existsSync(filePath)) {
       console.error(`Error: file not found: ${filePath}`);
       process.exit(1);
