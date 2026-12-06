@@ -44,3 +44,25 @@ test('extractBlockerType does not misclassify prose rails/java as stack-mismatch
     'stack-mismatch',
   );
 });
+
+test('lowercase java / ruby / rails in a skills phrase or a technology list still count', () => {
+  assert.deepEqual(extractTechMentions('lack of java'), ['Java']);
+  assert.deepEqual(extractTechMentions('experience with rails'), ['Rails']);
+  assert.deepEqual(extractTechMentions('java, spring'), ['Java']);
+  assert.deepEqual(extractTechMentions('python, java'), ['Python', 'Java']);
+  assert.deepEqual(extractTechMentions('ruby/rails'), ['Ruby', 'Rails']);
+  // Beverage prose and colour prose stay out.
+  assert.deepEqual(extractTechMentions('coffee, java and tea'), []);
+  assert.deepEqual(extractTechMentions('lunch of java and tea'), []);
+  assert.deepEqual(extractTechMentions('Ruby red flags in the loop'), []);
+});
+
+test('a hyphen after "red" is the data structure, not the colour', () => {
+  assert.deepEqual(extractTechMentions('Ruby red-black tree implementation required'), ['Ruby']);
+});
+
+test('all-caps JAVA / RUBY / RAILS name the stack', () => {
+  assert.deepEqual(extractTechMentions('JAVA required'), ['Java']);
+  assert.deepEqual(extractTechMentions('RUBY required'), ['Ruby']);
+  assert.deepEqual(extractTechMentions('RAILS required'), ['Rails']);
+});
