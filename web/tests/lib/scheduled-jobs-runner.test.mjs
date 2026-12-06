@@ -188,6 +188,83 @@ test("scheduled overlay falls back to portal title keywords and preserves hard l
   }
 });
 
+test("an empty job filter list keeps the user's portals.yml list, and a job list replaces it", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-fallback-"));
+  fs.writeFileSync(path.join(temp, "portals.yml"), [
+    "title_filter:",
+    "  positive: [engineer]",
+    "  negative: [intern, sales]",
+    "location_filter:",
+    "  allow: [Remote]",
+    "  block: [Texas]",
+    "  block_hard: [Brazil]",
+    "  always_allow: [Austin]",
+    "",
+  ].join("\n"), "utf8");
+  const run = (filters) => {
+    let overlay;
+    const result = executeJob(temp, { id: "33333333-3333-4333-8333-333333333333", engine: "full", filters }, {
+      spawnFn: (_node, _args, options) => {
+        overlay = yaml.load(fs.readFileSync(options.env.CAREER_OPS_PORTALS, "utf8"));
+        return { status: 0, stdout: JSON.stringify({ postingsKept: 0 }), stderr: "" };
+      },
+    });
+    assert.equal(result.state, "success");
+    return overlay;
+  };
+  try {
+    for (const filters of [{}, { negative: [], allow: [], block: [], blockHard: [], alwaysAllow: [] }]) {
+      const overlay = run(filters);
+      assert.deepEqual(overlay.title_filter.negative, ["intern", "sales"]);
+      assert.deepEqual(overlay.location_filter.allow, ["Remote"]);
+      assert.deepEqual(overlay.location_filter.block, ["Texas"]);
+      assert.deepEqual(overlay.location_filter.block_hard, ["Brazil"]);
+      assert.deepEqual(overlay.location_filter.always_allow, ["Austin"]);
+    }
+    const overlay = run({ negative: ["staff"], block: ["Ohio"] });
+    assert.deepEqual(overlay.title_filter.negative, ["staff"]);
+    assert.deepEqual(overlay.location_filter.block, ["Ohio"]);
+    assert.deepEqual(overlay.location_filter.allow, ["Remote"]);
+    assert.match(fs.readFileSync(path.join(temp, "portals.yml"), "utf8"), /intern, sales/);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("an empty job negative list keeps the full profile's own negatives, not the quick profile's", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-full-negative-"));
+  fs.writeFileSync(path.join(temp, "portals.yml"), [
+    "title_filter:",
+    "  positive: [engineer]",
+    "  negative: [intern]",
+    "title_filter_full:",
+    "  positive: [architect]",
+    "  negative: [sales]",
+    "location_filter: {}",
+    "",
+  ].join("\n"), "utf8");
+  const run = (filters) => {
+    let overlay;
+    executeJob(temp, { id: "44444444-4444-4444-8444-444444444444", engine: "full", filters }, {
+      spawnFn: (_node, _args, options) => {
+        overlay = yaml.load(fs.readFileSync(options.env.CAREER_OPS_PORTALS, "utf8"));
+        return { status: 0, stdout: JSON.stringify({ postingsKept: 0 }), stderr: "" };
+      },
+    });
+    return overlay;
+  };
+  try {
+    const inherited = run({});
+    assert.deepEqual(inherited.title_filter.negative, ["intern"]);
+    assert.deepEqual(inherited.title_filter_full.negative, ["sales"]);
+    const own = run({ negative: ["staff"] });
+    assert.deepEqual(own.title_filter.negative, ["staff"]);
+    assert.deepEqual(own.title_filter_full.negative, ["staff"]);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("scheduled scan hands core the profile path the web resolves, not the raw relative value", () => {
   // The scanner runs with cwd = the checkout, but the web resolves a relative
   // CAREER_OPS_PROFILE under the data root it passes, so forwarding the raw value
