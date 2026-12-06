@@ -177,6 +177,29 @@ func TestParseApplicationsFallsBackToDataRootBatchFilesWithoutACheckout(t *testi
 	assertBatchTierURLs(t, dataRoot)
 }
 
+func TestParseApplicationsIgnoresCrossRootBatchIDMismatch(t *testing.T) {
+	// If data-root batch-input.tsv defines id 8 -> Y while checkout retains
+	// id 8 -> X completed as report 002 in batch-state.tsv, report 002 must not
+	// be assigned Y's URL.
+	t.Setenv("CAREER_OPS_TRACKER", "")
+
+	checkout := t.TempDir()
+	writeStaleBatchCheckout(t, checkout)
+	dataRoot := t.TempDir()
+	writeBatchDataRoot(t, dataRoot)
+	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-input.tsv"),
+		"id\turl\tsource\tnotes\n8\thttps://jobs.example.com/different/8\tmanual\tDifferent @ Other | 90% | https://jobs.example.com/different-role\n")
+	chdirForTest(t, checkout)
+
+	apps := mustParseApplications(t, dataRoot)
+	if len(apps) != 3 {
+		t.Fatalf("expected 3 applications, got %d", len(apps))
+	}
+	if got := apps[1].JobURL; got != "" {
+		t.Errorf("row 2 (report 002 with mismatched cross-root ID 8): JobURL = %q, want empty", got)
+	}
+}
+
 func TestParseApplicationsFallsBackToDataRootBatchFilesTheCheckoutLacks(t *testing.T) {
 	// A checkout with no batch files of its own must not hide the data root's.
 	t.Setenv("CAREER_OPS_TRACKER", "")

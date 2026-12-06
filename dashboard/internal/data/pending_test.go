@@ -288,6 +288,38 @@ func TestLoadPendingRowsReadsBatchFilesWhereTheTrackerLookupDoes(t *testing.T) {
 	}
 }
 
+func TestLoadPendingRowsIgnoresCrossRootBatchIDMismatch(t *testing.T) {
+	// If data-root batch-input.tsv has 1 -> Y while checkout retains 1 -> X
+	// completed in batch-state.tsv, the fallback state row for X must not mark Y
+	// as completed. Matching URLs still associate.
+	checkout := t.TempDir()
+	writeBatchCheckoutFiles(
+		t,
+		checkout,
+		"id\turl\tsource\tnotes\n1\thttps://jobs.example.com/old\tpipeline\tOld\n2\thttps://jobs.example.com/same\tpipeline\tSame\n",
+		"id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n"+
+			"1\thttps://jobs.example.com/old\tcompleted\t-\t-\t001\t4.0\t-\t0\n"+
+			"2\thttps://jobs.example.com/same\tcompleted\t-\t-\t002\t4.1\t-\t0\n",
+	)
+	dataRoot := t.TempDir()
+	writePending(t, dataRoot, "# Pipeline\n## Pending\n- [ ] https://jobs.example.com/new | Acme | New\n- [ ] https://jobs.example.com/same | Acme | Same\n")
+	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-input.tsv"),
+		"id\turl\tsource\tnotes\n1\thttps://jobs.example.com/new\tmanual\tNew\n2\thttps://jobs.example.com/same\tmanual\tSame\n")
+	chdirForTest(t, checkout)
+
+	rows, err := LoadPendingRows(dataRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := statusByRole(rows)
+	if got["New"] != PendingStatusQueued {
+		t.Errorf("New (mismatched cross-root ID 1): status = %q, want %q", got["New"], PendingStatusQueued)
+	}
+	if got["Same"] != PendingStatusDone {
+		t.Errorf("Same (matching URL ID 2): status = %q, want %q", got["Same"], PendingStatusDone)
+	}
+}
+
 func TestLoadPendingRowsWithoutBatchFilesHasNoStatus(t *testing.T) {
 	root := t.TempDir()
 	writeTestFile(t, filepath.Join(root, repoRootMarker), "// marker\n")

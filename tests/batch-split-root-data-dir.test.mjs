@@ -346,6 +346,102 @@ test('reconcile-pipeline.mjs prefers data-root batch-state.tsv over checkout cop
 
 // ── batch-tailor.mjs ─────────────────────────────────────────────────────────
 
+test('batch-runner.sh preserves legacy checkout queue, state, and pending recovery records on first split-root run', (t) => {
+  const f = makeRunnerCheckout(t);
+  const data = join(f.base, 'user-data');
+  // Seed legacy runtime files in the checkout (as a pre-split-root install would have).
+  write(join(f.code, 'batch', 'batch-input.tsv'), [
+    'id\turl\tsource\tnotes',
+    '1\thttps://example.com/legacy-done\tpipeline\t-',
+    '2\thttps://example.com/legacy-recovered\tpipeline\t-',
+    '3\thttps://example.com/legacy-queued\tpipeline\t-',
+  ].join('\n') + '\n');
+  write(join(f.code, 'batch', 'batch-state.tsv'),
+    STATE_HEADER + '1\thttps://example.com/legacy-done\tcompleted\t-\t-\t001\t4.2\t-\t0\n');
+  const legacyRecDir = join(f.code, 'batch', 'batch-state-recovery.d');
+  write(join(legacyRecDir, 'rec-legacy01'),
+    '2\thttps://example.com/legacy-recovered\tcompleted\t-\t-\t002\t4.4\t-\t0\n');
+
+  const beforeCheckoutBatch = readdirSync(join(f.code, 'batch')).sort();
+  const beforeRecFiles = readdirSync(legacyRecDir).sort();
+  if (CAN_CHMOD) {
+    chmodSync(join(legacyRecDir, 'rec-legacy01'), 0o444);
+    chmodSync(legacyRecDir, 0o555);
+    chmodSync(join(f.code, 'batch', 'batch-input.tsv'), 0o444);
+    chmodSync(join(f.code, 'batch', 'batch-state.tsv'), 0o444);
+  }
+  f.lockReadonly();
+
+  try {
+    const r1 = runRunner(f, data, { CAREER_OPS_DATA_DIR: data });
+    assert.equal(r1.status, 0, describeSpawn(r1, 'first split-root migration run failed:\n'));
+
+    // Checkout must remain completely untouched.
+    assert.deepEqual(readdirSync(join(f.code, 'batch')).sort(), beforeCheckoutBatch);
+    assert.deepEqual(readdirSync(legacyRecDir).sort(), beforeRecFiles);
+
+    // Data-root state must preserve legacy completed row, merged legacy recovery
+    // row, and the newly processed row 3.
+    const state1 = readFileSync(join(data, 'batch', 'batch-state.tsv'), 'utf8');
+    assert.match(state1, /^1\thttps:\/\/example\.com\/legacy-done\tcompleted\t/m);
+    assert.match(state1, /^2\thttps:\/\/example\.com\/legacy-recovered\tcompleted\t/m);
+    assert.match(state1, /^3\thttps:\/\/example\.com\/legacy-queued\tcompleted\t/m);
+    assert.ok(!existsSync(join(data, 'batch', 'logs', '001-1.log')), 'legacy completed offer 1 must not be re-evaluated');
+    assert.ok(!existsSync(join(data, 'batch', 'logs', '001-2.log')), 'legacy recovered offer 2 must not be re-evaluated');
+
+    // Second run must not re-apply the legacy recovery record or re-run anything.
+    const r2 = runRunner(f, data, { CAREER_OPS_DATA_DIR: data });
+    assert.equal(r2.status, 0, describeSpawn(r2, 'second split-root run failed:\n'));
+    assert.doesNotMatch(r2.stdout, /Reconciling .* recovery record/);
+    assert.match(r2.stdout, /No offers to process/);
+  } finally {
+    f.unlock();
+    if (CAN_CHMOD) {
+      try { chmodSync(legacyRecDir, 0o755); } catch { /* ignore */ }
+      try { chmodSync(join(legacyRecDir, 'rec-legacy01'), 0o644); } catch { /* ignore */ }
+      try { chmodSync(join(f.code, 'batch', 'batch-input.tsv'), 0o644); } catch { /* ignore */ }
+      try { chmodSync(join(f.code, 'batch', 'batch-state.tsv'), 0o644); } catch { /* ignore */ }
+    }
+  }
+});
+
+test('sync-batch-input.mjs preserves legacy checkout batch-input.tsv when data root has none', (t) => {
+  const f = makeScriptFixture(t, 'sync-batch-input.mjs', { assets: ['tracker-aliases.json'], nodeModules: true });
+  if (!f) return;
+  write(join(f.code, 'batch', 'batch-input.tsv'),
+    '# batch-input.tsv\n1\thttps://example.com/legacy-queued\tpipeline\tLegacy\n');
+  write(join(f.data, 'data', 'pipeline.md'), [
+    '## Pending',
+    '- [ ] https://example.com/legacy-queued | Acme | Engineer',
+    '- [ ] https://example.com/new-job | Gamma | Engineer',
+  ].join('\n') + '\n');
+
+  if (CAN_CHMOD) {
+    chmodSync(join(f.code, 'batch', 'batch-input.tsv'), 0o444);
+    chmodSync(join(f.code, 'batch'), 0o555);
+    chmodSync(f.code, 0o555);
+  }
+
+  try {
+    const r = spawnSync(process.execPath, [join(f.code, 'sync-batch-input.mjs')], {
+      cwd: f.base,
+      encoding: 'utf8',
+      timeout: 30_000,
+      env: cleanEnv({ CAREER_OPS_DATA_DIR: f.data }),
+    });
+    assert.equal(r.status, 0, describeSpawn(r));
+    const content = readFileSync(join(f.data, 'batch', 'batch-input.tsv'), 'utf8');
+    assert.match(content, /^1\thttps:\/\/example\.com\/legacy-queued\t/m, 'legacy queued row must be preserved');
+    assert.match(content, /^2\thttps:\/\/example\.com\/new-job\t/m, 'new row must continue IDs after legacy input');
+    assert.equal((content.match(/legacy-queued/g) || []).length, 1, 'legacy queued row must not be duplicated');
+  } finally {
+    f.unlock();
+    if (CAN_CHMOD) {
+      try { chmodSync(join(f.code, 'batch', 'batch-input.tsv'), 0o644); } catch { /* ignore */ }
+    }
+  }
+});
+
 test('batch-tailor.mjs names the data-root batch-state.tsv when neither root has one', (t) => {
   const f = makeScriptFixture(t, 'batch-tailor.mjs');
   if (!f) return;

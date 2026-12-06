@@ -444,10 +444,25 @@ func loadBatchInputURLs(inputPath string) map[string]string {
 
 // batchEntry holds parsed data from batch-input.tsv.
 type batchEntry struct {
-	id      string
-	url     string
-	company string
-	role    string
+	id       string
+	inputURL string
+	url      string
+	company  string
+	role     string
+}
+
+func batchURLsMatch(stateURL, inputURL, resolvedURL string) bool {
+	stateKey := pendingURLKey(stateURL)
+	if stateKey == "" {
+		return false
+	}
+	if inputKey := pendingURLKey(inputURL); inputKey != "" && stateKey == inputKey {
+		return true
+	}
+	if resolvedKey := pendingURLKey(resolvedURL); resolvedKey != "" && stateKey == resolvedKey {
+		return true
+	}
+	return false
 }
 
 // loadJobURLs reads batch TSV files and returns a map of report_num -> job URL.
@@ -467,7 +482,7 @@ func loadJobURLs(inputPath, statePath string) map[string]string {
 		if len(fields) < 4 || fields[0] == "id" {
 			continue
 		}
-		e := batchEntry{id: fields[0]}
+		e := batchEntry{id: fields[0], inputURL: strings.TrimSpace(fields[1])}
 		notes := fields[3]
 
 		// Extract URL from notes: "Title @ Company | Match% | https://actual-url"
@@ -511,12 +526,16 @@ func loadJobURLs(inputPath, statePath string) map[string]string {
 			continue
 		}
 		id := fields[0]
+		stateURL := strings.TrimSpace(fields[1])
 		status := fields[2]
 		reportNum := fields[5]
 		if status != "completed" || reportNum == "" || reportNum == "-" {
 			continue
 		}
 		if e, ok := entries[id]; ok {
+			if !batchURLsMatch(stateURL, e.inputURL, e.url) {
+				continue
+			}
 			reportToURL[reportNum] = e.url
 			if len(reportNum) < 3 {
 				reportToURL[fmt.Sprintf("%03s", reportNum)] = e.url

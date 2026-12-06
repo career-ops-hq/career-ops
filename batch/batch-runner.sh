@@ -460,16 +460,49 @@ check_prerequisites() {
 
 # Status/watch mode only needs prior batch state, not worker prerequisites.
 check_status_prerequisites() {
+  if [[ -n "${BATCH_DIR:-}" && -n "${SCRIPT_DIR:-}" && "$BATCH_DIR" != "$SCRIPT_DIR" ]]; then
+    if [[ ! -f "$STATE_FILE" && -f "$SCRIPT_DIR/batch-state.tsv" ]]; then
+      STATE_FILE="$SCRIPT_DIR/batch-state.tsv"
+    fi
+    if [[ ! -f "$INPUT_FILE" && -f "$SCRIPT_DIR/batch-input.tsv" ]]; then
+      INPUT_FILE="$SCRIPT_DIR/batch-input.tsv"
+    fi
+  fi
   if [[ ! -f "$STATE_FILE" ]]; then
     echo "No state file found at $STATE_FILE"
     exit 0
   fi
 }
 
-# Initialize state file if it doesn't exist
+# On a split-root install, seed the data-root queue from a legacy checkout copy
+# on first run without ever writing to the checkout.
+seed_legacy_batch_input() {
+  if [[ -n "${BATCH_DIR:-}" && -n "${SCRIPT_DIR:-}" && "$BATCH_DIR" != "$SCRIPT_DIR" && ! -f "$INPUT_FILE" && -f "$SCRIPT_DIR/batch-input.tsv" ]]; then
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+      INPUT_FILE="$SCRIPT_DIR/batch-input.tsv"
+    else
+      mkdir -p "$BATCH_DIR"
+      cat "$SCRIPT_DIR/batch-input.tsv" > "$INPUT_FILE"
+    fi
+  fi
+}
+
+# Initialize state file if it doesn't exist. On a split-root install, preserve
+# any legacy checkout state by copying it under the data root (never touching
+# the checkout) so prior completed rows stay recognized and are not re-queued.
 init_state() {
   if [[ ! -f "$STATE_FILE" ]]; then
-    printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$STATE_FILE"
+    if [[ -n "${BATCH_DIR:-}" && -n "${SCRIPT_DIR:-}" && "$BATCH_DIR" != "$SCRIPT_DIR" && -s "$SCRIPT_DIR/batch-state.tsv" ]]; then
+      if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        STATE_FILE="$SCRIPT_DIR/batch-state.tsv"
+      else
+        mkdir -p "$(dirname "$STATE_FILE")"
+        cat "$SCRIPT_DIR/batch-state.tsv" > "$STATE_FILE"
+      fi
+    else
+      mkdir -p "$(dirname "$STATE_FILE")"
+      printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$STATE_FILE"
+    fi
   fi
 }
 
@@ -1021,24 +1054,45 @@ reconcile_one() {
 # after its transition lands in $STATE_FILE (or is found to be superseded);
 # genuine failures leave the file in place for the run after that.
 reconcile_recovery_records() {
-  [[ -d "$RECOVERY_DIR" ]] || return 0
-
   local -a rec_files=()
+  local -a legacy_rec_files=()
   local f
-  for f in "$RECOVERY_DIR"/rec-*; do
-    [[ -f "$f" ]] || continue
-    rec_files+=("$f")
-  done
-  if (( ${#rec_files[@]} == 0 )); then
-    rmdir "$RECOVERY_DIR" 2>/dev/null || true
+  if [[ -d "$RECOVERY_DIR" ]]; then
+    for f in "$RECOVERY_DIR"/rec-*; do
+      [[ -f "$f" ]] || continue
+      rec_files+=("$f")
+    done
+  fi
+
+  local legacy_recovery_dir=""
+  local legacy_marker=""
+  if [[ -n "${BATCH_DIR:-}" && -n "${SCRIPT_DIR:-}" && "$BATCH_DIR" != "$SCRIPT_DIR" && -d "$SCRIPT_DIR/batch-state-recovery.d" ]]; then
+    legacy_recovery_dir="$SCRIPT_DIR/batch-state-recovery.d"
+    legacy_marker="$BATCH_DIR/.legacy-recovery-merged"
+    local base
+    for f in "$legacy_recovery_dir"/rec-*; do
+      [[ -f "$f" ]] || continue
+      base=$(basename "$f")
+      if [[ -f "$legacy_marker" ]] && grep -Fxq "$base" "$legacy_marker" 2>/dev/null; then
+        continue
+      fi
+      legacy_rec_files+=("$f")
+    done
+  fi
+
+  local total_recs=$(( ${#rec_files[@]} + ${#legacy_rec_files[@]} ))
+  if (( total_recs == 0 )); then
+    [[ -d "$RECOVERY_DIR" ]] && rmdir "$RECOVERY_DIR" 2>/dev/null || true
     return 0
   fi
 
-  echo "=== Reconciling ${#rec_files[@]} recovery record(s) from a prior interrupted run ==="
+  echo "=== Reconciling ${total_recs} recovery record(s) from a prior interrupted run ==="
   local merged=0 superseded=0 still_failed=0
   local rid rurl rstatus rstarted rcompleted rreport rscore rerror rretries
   local rline
   local rc
+
+  if (( ${#rec_files[@]} > 0 )); then
   for f in "${rec_files[@]}"; do
     rline=""
     # Don't split with `IFS=$'\t' read`: tab is IFS *whitespace*, so a run of
@@ -1069,12 +1123,45 @@ reconcile_recovery_records() {
       still_failed=$((still_failed + 1))
     fi
   done
+  fi
+
+  # Merge any pending legacy checkout recovery records into $STATE_FILE without
+  # modifying or deleting files in the checkout; track handled filenames under
+  # $BATCH_DIR so they are never re-applied on subsequent runs.
+  if (( ${#legacy_rec_files[@]} > 0 )); then
+  for f in "${legacy_rec_files[@]}"; do
+    rline=""
+    IFS= read -r rline < "$f" || true
+    IFS=$'\x1f' read -r rid rurl rstatus rstarted rcompleted rreport rscore rerror rretries <<< "${rline//$'\t'/$'\x1f'}"
+    local lbase
+    lbase=$(basename "$f")
+    if [[ -z "$rid" ]]; then
+      echo "    WARN: ignoring unreadable legacy recovery record $f" >&2
+      mkdir -p "$BATCH_DIR"
+      printf '%s\n' "$lbase" >> "$legacy_marker"
+      continue
+    fi
+    rc=0
+    reconcile_one "$rid" "$rurl" "$rstatus" "$rstarted" "$rcompleted" "$rreport" "$rscore" "$rerror" "$rretries" || rc=$?
+    if (( rc == 0 )); then
+      mkdir -p "$BATCH_DIR"
+      printf '%s\n' "$lbase" >> "$legacy_marker"
+      merged=$((merged + 1))
+    elif (( rc == 3 )); then
+      mkdir -p "$BATCH_DIR"
+      printf '%s\n' "$lbase" >> "$legacy_marker"
+      superseded=$((superseded + 1))
+    else
+      still_failed=$((still_failed + 1))
+    fi
+  done
+  fi
 
   echo "    Merged: $merged | Superseded: $superseded | Still unrecovered: $still_failed"
   if (( still_failed > 0 )); then
     echo "    WARN: $still_failed record(s) could not be merged even single-threaded — check $STATE_LOCK_DIR for a genuinely stuck lock. Unmerged records remain in $RECOVERY_DIR." >&2
   else
-    rmdir "$RECOVERY_DIR" 2>/dev/null || true
+    [[ -d "$RECOVERY_DIR" ]] && rmdir "$RECOVERY_DIR" 2>/dev/null || true
   fi
 }
 
@@ -1434,9 +1521,9 @@ process_offer() {
       # already shipped in the bytes above. It only replaces the text when the page
       # is thin or the rescued JD is longer, and it fails open (any failure leaves
       # the stripped text as is, and the checks below decide as before).
-      if [[ -f "$PROJECT_DIR/batch/jd-rescue.mjs" && -s "$jd_raw_file" ]]; then
+      if [[ -f "${SCRIPT_DIR:-}/jd-rescue.mjs" && -s "$jd_raw_file" ]]; then
         _rs_rc=0
-        _rs_line=$(node "$PROJECT_DIR/batch/jd-rescue.mjs" "$url" "$jd_raw_file" "$jd_file" "$jd_prefetch_words" "${current_url:-$url}" 2>/dev/null) || _rs_rc=$?
+        _rs_line=$(node "${SCRIPT_DIR:-}/jd-rescue.mjs" "$url" "$jd_raw_file" "$jd_file" "$jd_prefetch_words" "${current_url:-$url}" 2>/dev/null) || _rs_rc=$?
         if [[ "$_rs_rc" -eq 3 ]]; then
           # The ATS says the posting is closed: terminal, even though the page text may look like a JD.
           jd_rescue_closed_note="posting closed (jd-rescue): $(printf '%s' "${_rs_line#*$'\t'}" | tr -c '[:print:]' ' ' | sed 's/^closed://; s/  */ /g')"
@@ -2280,8 +2367,8 @@ print_summary() {
     echo "Average score: $avg/5 ($score_count scored)"
   fi
 
-  if [[ -f "$PROJECT_DIR/batch/aggregate-tokens.mjs" ]]; then
-    if ! node "$PROJECT_DIR/batch/aggregate-tokens.mjs"; then
+  if [[ -f "${SCRIPT_DIR:-$BATCH_DIR}/aggregate-tokens.mjs" ]]; then
+    if ! node "${SCRIPT_DIR:-$BATCH_DIR}/aggregate-tokens.mjs"; then
       echo "Warning: token aggregation failed." >&2
     fi
   fi
@@ -2419,6 +2506,7 @@ main() {
     exit 0
   fi
 
+  seed_legacy_batch_input
   check_prerequisites
 
   resolve_worker_model
@@ -2474,7 +2562,7 @@ main() {
   # every other row before --limit is counted.
   local scope_ids=""
   if [[ -n "$SCOPE_COMPANY" ]]; then
-    if ! scope_ids=$(node "$PROJECT_DIR/batch/company-scope.mjs" --input "$INPUT_FILE" --company "$SCOPE_COMPANY"); then
+    if ! scope_ids=$(node "${SCRIPT_DIR:-$BATCH_DIR}/company-scope.mjs" --input "$INPUT_FILE" --company "$SCOPE_COMPANY"); then
       echo "ERROR: could not resolve --company scope (company-scope.mjs failed)." >&2
       exit 1
     fi
