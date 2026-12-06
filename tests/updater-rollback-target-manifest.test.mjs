@@ -8,6 +8,7 @@
  * a target-only file replaced by a directory.
  */
 
+import { execFileSync } from 'node:child_process';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -26,10 +27,13 @@ import {
   MANIFEST_USER_PATH_OVERLAPS,
   isSafeManifestPath,
   manifestTreeFiles,
+  pruneOldBackupBranches,
   pruneStaleTargetRefs,
   targetRefForBackup,
 } from '../update-system.mjs';
-import { fail, makeUpdaterRepo, pass, rmSync } from './helpers.mjs';
+import { fail, makeUpdaterRepo, pass, rmSync, sealProcessGitEnv } from './helpers.mjs';
+
+sealProcessGitEnv();
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const updaterSource = readFileSync(join(ROOT, 'update-system.mjs'), 'utf8');
@@ -224,6 +228,94 @@ function rejectedBy(fn) {
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ── 5b. Old backup branches are deleted; what a user or rollback needs is kept ──
+{
+  const { dir, g, ctx } = makeUpdaterRepo({ prefix: 'co-backup-retention-' });
+  const linked = mkdtempSync(join(tmpdir(), 'co-backup-retention-wt-'));
+  try {
+    writeFileSync(join(dir, 'seed.txt'), 'seed\n');
+    g('add', 'seed.txt');
+    g('commit', '-qm', 'seed');
+    const commit = g('rev-parse', 'HEAD');
+    const name = (n, version = '1.2.3') => `backup-pre-update-${version}-2026090${n}T120000Z`;
+    const addBackup = (branch) => {
+      g('branch', branch, commit);
+      g('update-ref', targetRefForBackup(branch), commit);
+    };
+    const hasRef = (ref) => {
+      try { g('show-ref', '--verify', '--quiet', ref); return true; }
+      catch { return false; }
+    };
+    const hasBranch = (branch) => hasRef(`refs/heads/${branch}`);
+
+    // The version sorts against the date, so ordering by name would keep the wrong ones.
+    const backups = [name(1, '9.0.0'), name(2, '8.0.0'), name(3), name(4), name(5), name(6)];
+    backups.forEach(addBackup);
+    const handNamed = [
+      'backup-pre-update-manual',
+      'backup-pre-update-1.2.3',
+      `${name(1)}-keep`,
+      `my-${name(1)}`,
+    ];
+    handNamed.forEach((branch) => g('branch', branch, commit));
+    g('worktree', 'add', '-q', join(linked, 'wt'), backups[0]);
+    g('checkout', '-q', backups[1]);
+
+    const deleted = pruneOldBackupBranches(ctx);
+    check(
+      JSON.stringify(deleted) === JSON.stringify([backups[2]])
+        && !hasBranch(backups[2]) && !hasRef(targetRefForBackup(backups[2])),
+      'a backup branch beyond the newest 3 is deleted with its target ref',
+      `wrong branches deleted: ${JSON.stringify(deleted)}`,
+    );
+    check(
+      backups.slice(3).every((branch) => hasBranch(branch) && hasRef(targetRefForBackup(branch))),
+      'the newest 3 backups keep their branch and target ref',
+      'a retained backup or its target ref was removed',
+    );
+    check(
+      hasBranch(backups[0]) && hasBranch(backups[1]),
+      'an old backup checked out here or in a linked worktree is kept',
+      'a checked-out backup branch was deleted',
+    );
+    check(
+      handNamed.every(hasBranch),
+      'hand-named branches that only resemble a backup survive',
+      `a hand-named branch was deleted: ${handNamed.filter((branch) => !hasBranch(branch)).join(', ')}`,
+    );
+
+    g('checkout', '-q', 'HEAD~0');
+    g('update-ref', '-d', targetRefForBackup(backups[4]));
+    g('update-ref', '-d', targetRefForBackup(backups[5]));
+    pruneOldBackupBranches(ctx, 0);
+    check(
+      hasBranch(backups[5]) && hasBranch(backups[3]) && !hasBranch(backups[4]),
+      'retention never drops the newest backup or the one rollback would restore',
+      'retention removed the newest backup or the newest paired one',
+    );
+
+    // Same stamp: the commit date decides, and here it runs against the name order.
+    const tied = ['1.0.0', '2.0.0', '3.0.0', '4.0.0'].map((version) => name(9, version));
+    tied.forEach((branch, i) => {
+      const date = `2026-09-09T12:00:0${i}Z`;
+      const tip = execFileSync('git', ['commit-tree', `${commit}^{tree}`, '-m', 'backup'], {
+        cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date },
+      }).trim();
+      g('branch', branch, tip);
+      g('update-ref', targetRefForBackup(branch), tip);
+    });
+    pruneOldBackupBranches(ctx);
+    check(
+      JSON.stringify(tied.map(hasBranch)) === JSON.stringify([false, true, true, true]),
+      'backups with the same stamp are kept in the order rollback lists them',
+      `wrong same-stamp backups kept: ${JSON.stringify(tied.map(hasBranch))}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(linked, { recursive: true, force: true });
   }
 }
 
