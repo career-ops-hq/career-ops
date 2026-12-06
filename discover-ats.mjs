@@ -138,6 +138,7 @@ const WORKDAY_INSTANCES = ['wd1', 'wd2', 'wd3', 'wd5', 'wd10', 'wd12', 'wd101', 
 const USAGE = `Usage:
   node discover-ats.mjs --in companies.yml            # PREVIEW — resolve + print entries, write nothing
   node discover-ats.mjs --in companies.yml --write    # opt in: append resolved entries to portals.yml
+  node discover-ats.mjs --in companies.yml --dry-run  # preview, even next to --write
   node discover-ats.mjs Stripe Ramp Mollie            # company names as positional args
   node discover-ats.mjs --in companies.yml --summary  # human-readable table
   node discover-ats.mjs --in companies.yml --vendors gh,ashby,lever  # restrict probes
@@ -1145,8 +1146,9 @@ function runSelfTest() {
 // ── CLI arg parsing ──────────────────────────────────────────────────
 
 // --write is the explicit opt-in to modify portals.yml (a user-layer file);
-// without it the run is preview-only. --dry-run is accepted as a harmless alias
-// for "don't write" (the default) so an older invocation never surprises anyone.
+// without it the run is preview-only. --dry-run means "don't write": alone it
+// restates the default, and next to --write it wins, so a run that asks for a
+// dry run never touches portals.yml.
 const KNOWN_FLAGS = ['--in', '--vendors', '--small-threshold', '--write', '--dry-run', '--summary', '--self-test', '--help', '-h'];
 const VALUE_FLAGS = ['--in', '--vendors', '--small-threshold'];
 
@@ -1212,9 +1214,11 @@ function parseArgs(argv) {
     inPath: valueOf('--in'),
     vendors,
     includeWorkday,
-    // Preview by default; only --write may touch portals.yml. --dry-run is an
-    // accepted no-op alias (it just reaffirms the default).
-    write: args.includes('--write'),
+    // Preview by default; only --write may touch portals.yml, and --dry-run
+    // overrides it. Only --write was read before, so `--write --dry-run` wrote
+    // portals.yml.
+    write: args.includes('--write') && !args.includes('--dry-run'),
+    dryRun: args.includes('--dry-run'),
     summary: args.includes('--summary'),
     selfTest: args.includes('--self-test'),
     names,
@@ -1311,7 +1315,8 @@ async function main() {
     } else if (opts.write && fresh.length && !existsSync(PORTALS_PATH)) {
       warnings.push(`--write given but portals.yml not found at ${PORTALS_PATH} — printing entries instead`);
     } else if (!opts.write && fresh.length) {
-      warnings.push(`preview only — ${fresh.length} new entr${fresh.length === 1 ? 'y' : 'ies'} shown in pendingEntries; re-run with --write to append them to portals.yml`);
+      const rerun = opts.dryRun ? 'with --write and without --dry-run' : 'with --write';
+      warnings.push(`preview only — ${fresh.length} new entr${fresh.length === 1 ? 'y' : 'ies'} shown in pendingEntries; re-run ${rerun} to append them to portals.yml`);
     }
     return { fresh, duplicates, snippets, written };
   };
