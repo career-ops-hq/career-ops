@@ -71,7 +71,21 @@ export function containedReportTarget(reportField, reportsRoot) {
   const linkTarget = firstLinkTarget(reportField);
   if (linkTarget == null) return null;
   const reportPath = resolve(reportsRoot, linkTarget.trim().replace(/^(\.\.\/)+/, ''));
-  return reportPath.startsWith(reportsRoot + sep) ? reportPath : null;
+  if (!reportPath.startsWith(reportsRoot + sep)) return null;
+  // The prefix test above is lexical. `reports/` can hold a directory link (a
+  // symlink, or a Windows junction) that stays inside the root as a string and
+  // points outside it once resolved, so an ordinary link and a linked-out one
+  // have to be told apart here. Only when the root exists: without it there is
+  // nothing under it to follow, and the lexical answer is already right.
+  if (!existsSync(reportsRoot)) return reportPath;
+  // The boundary is the link's own top-level folder under the root, resolved —
+  // not the root itself. main accepts a `data/` (and so a `reports/`) folder
+  // that is a link to another disk, and resolving both sides keeps that
+  // working: the link lands where the folder does. A link nested below it that
+  // lands outside the folder it names is still refused.
+  const [topLevel, ...rest] = relative(reportsRoot, reportPath).split(sep);
+  const boundary = rest.length > 0 ? join(reportsRoot, topLevel) : reportsRoot;
+  return pathIsInsideCanonical(reportPath, boundary) ? reportPath : null;
 }
 
 /**
