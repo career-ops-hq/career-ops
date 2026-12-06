@@ -86,14 +86,14 @@ for (let i = 0; i < args.length; i++) {
       console.error(`\x1b[31mError:\x1b[0m Invalid --host value: "${val}". Must be a valid hostname or IP address.`);
       process.exit(1);
     }
-    host = val;
+    host = val.startsWith("[") ? val.slice(1, -1) : val;
   } else if (arg.startsWith("--host=")) {
     const val = arg.slice(7);
     if (!isValidHost(val)) {
       console.error(`\x1b[31mError:\x1b[0m Invalid --host value: "${val}". Must be a valid hostname or IP address.`);
       process.exit(1);
     }
-    host = val;
+    host = val.startsWith("[") ? val.slice(1, -1) : val;
   } else if (arg === "--no-open" || arg === "--noopen") {
     autoOpen = false;
   } else if (arg === "--help" || arg === "-h") {
