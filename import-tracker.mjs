@@ -20,7 +20,7 @@
  *   node import-tracker.mjs <export.csv> --day-first  # read 03/04/2026 as 3 April
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'fs';
+import { readFileSync, writeFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
@@ -29,7 +29,7 @@ import { parseCsv } from './linkedin-join.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey } from './tracker-parse.mjs';
 import { loadCanonicalStates, resolveCanonicalState } from './tracker-utils.mjs';
 import { normalizeUrl } from './url-key.mjs';
-import { getCareerOpsRoot, resolveTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
+import { getCareerOpsRoot, rawTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import { reserveReportNumbers, releaseReportNumbers } from './reserve-report-num.mjs';
 import { tsvSafe, slugifyCompany, isPostingUrl } from './lib/tracker-addition.mjs';
 import { hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -269,8 +269,18 @@ export function additionTsv(entry, num, { locationColumn, urlColumn }) {
   return `${labels.join('\t')}\n${fields.map(tsvSafe).join('\t')}\n`;
 }
 
+function inspectTrackerPath(trackerPath) {
+  if (typeof trackerPath !== 'string' || !trackerPath || trackerPath.includes('\0')) {
+    throw new Error('Invalid tracker path.');
+  }
+  return lstatSync(trackerPath, { throwIfNoEntry: false });
+}
+
 function readTracker(trackerPath) {
-  if (!existsSync(trackerPath)) return { exists: false, rows: [], colmap: null };
+  const st = inspectTrackerPath(trackerPath);
+  if (!st) return { exists: false, rows: [], colmap: null };
+  if (st.isSymbolicLink()) throw new Error(`Refusing symlink tracker: ${trackerPath}`);
+  if (!st.isFile()) throw new Error(`Tracker path is not a regular file: ${trackerPath}`);
   const lines = readFileSync(trackerPath, 'utf-8').split(/\r?\n/);
   const colmap = resolveColumns(lines);
   return { exists: true, colmap, rows: lines.map((l) => parseTrackerRow(l, colmap)).filter(Boolean) };
@@ -314,10 +324,13 @@ function printPreview(plan, { source, confirm, urlColumn, trackerExists, blocked
 
 const TRACKER_HEADER = ['#', 'Date', 'Company', 'Role', 'Score', 'Status', 'PDF', 'Report', 'Notes'];
 
-function createTracker(path, withUrl) {
+function createTracker(trackerPath, withUrl) {
+  const existing = inspectTrackerPath(trackerPath);
+  if (existing?.isSymbolicLink()) throw new Error(`Refusing symlink tracker: ${trackerPath}`);
+  if (existing) throw new Error(`Tracker path already exists: ${trackerPath}`);
   const cols = withUrl ? [...TRACKER_HEADER, 'URL'] : TRACKER_HEADER;
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `# Applications Tracker\n\n| ${cols.join(' | ')} |\n|${cols.map(() => '---').join('|')}|\n`, { flag: 'wx' });
+  mkdirSync(dirname(trackerPath), { recursive: true });
+  writeFileSync(trackerPath, `# Applications Tracker\n\n| ${cols.join(' | ')} |\n|${cols.map(() => '---').join('|')}|\n`, { flag: 'wx' });
 }
 
 // The re-run must reach the same tracker and batch state as this import, from any
@@ -388,16 +401,46 @@ if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
   validateFlags(args, ['--confirm', '--day-first', '--help', '-h'], usage(), { requireOperand: true });
   const fail = (msg) => { console.error(`import-tracker: ${msg}`); process.exit(1); };
-  const named = args.find((a) => !a.startsWith('-'));
-  if (!named) fail('name the CSV file to import. See --help.');
+  const positionals = args.filter((a) => !a.startsWith('-'));
+  if (positionals.length === 0) fail('name the CSV file to import. See --help.');
+  if (positionals.length > 1) fail(`unexpected extra argument(s): ${positionals.slice(1).join(' ')}. Expected a single CSV file.`);
+  const named = positionals[0];
+  if (!named || !named.trim()) fail('name the CSV file to import. See --help.');
+  if (named.includes('\0')) fail('invalid file path: NUL byte.');
   const dataRoot = getCareerOpsRoot();
   const file = isAbsolute(named) ? named : join(dataRoot, named);
-  if (!existsSync(file)) fail(`no such file: ${file}`);
+  let fileStat;
+  try {
+    fileStat = lstatSync(file, { throwIfNoEntry: false });
+  } catch (err) {
+    fail(`cannot inspect ${file}: ${err.message}`);
+  }
+  if (!fileStat) fail(`no such file: ${file}`);
+  if (fileStat.isSymbolicLink()) fail(`refusing symlink input file: ${file}`);
+  if (!fileStat.isFile()) fail(`not a regular file: ${file}`);
 
   const confirm = hasFlag(args, '--confirm');
-  let trackerPath = resolveTrackerPath(dataRoot);
-  let tracker = readTracker(trackerPath);
-  if (!tracker.exists) trackerPath = resolveTrackerPathForWrite(dataRoot);
+  const envTracker = process.env.CAREER_OPS_TRACKER?.trim();
+  let trackerPath = rawTrackerPath(dataRoot);
+  let tracker;
+  try {
+    if (!envTracker) {
+      const preferredPath = join(dataRoot, 'data', 'applications.md');
+      const preferredStat = inspectTrackerPath(preferredPath);
+      if (preferredStat?.isSymbolicLink()) throw new Error(`Refusing symlink tracker: ${preferredPath}`);
+      if (preferredStat && !preferredStat.isFile()) throw new Error(`Tracker path is not a regular file: ${preferredPath}`);
+    }
+    tracker = readTracker(trackerPath);
+    if (!tracker.exists) {
+      const lexicalWritePath = envTracker ? resolve(CODE_ROOT, envTracker) : resolveTrackerPathForWrite(dataRoot);
+      const writeStat = inspectTrackerPath(lexicalWritePath);
+      if (writeStat?.isSymbolicLink()) throw new Error(`Refusing symlink tracker: ${lexicalWritePath}`);
+      if (writeStat && !writeStat.isFile()) throw new Error(`Tracker path is not a regular file: ${lexicalWritePath}`);
+      trackerPath = resolveTrackerPathForWrite(dataRoot);
+    }
+  } catch (err) {
+    fail(err.message);
+  }
 
   let plan;
   try {
@@ -423,8 +466,12 @@ if (isMainModule(import.meta.url)) {
   if (!confirm || !toImport.length) process.exit(0);
 
   if (!tracker.exists) {
-    createTracker(trackerPath, withUrl);
-    tracker = readTracker(trackerPath);
+    try {
+      createTracker(trackerPath, withUrl);
+      tracker = readTracker(trackerPath);
+    } catch (err) {
+      fail(err.message);
+    }
   }
   console.log('');
   process.exit(await writeImport(toImport, { colmap: tracker.colmap }));
