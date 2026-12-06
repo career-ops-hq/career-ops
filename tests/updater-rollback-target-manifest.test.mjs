@@ -10,11 +10,13 @@
 
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   lstatSync,
   readFileSync,
+  readdirSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -27,6 +29,7 @@ import {
   isSafeManifestPath,
   manifestTreeFiles,
   pruneStaleTargetRefs,
+  runInCheckedBatches,
   targetRefForBackup,
 } from '../update-system.mjs';
 import { fail, makeUpdaterRepo, pass, rmSync } from './helpers.mjs';
@@ -292,9 +295,122 @@ function rejectedBy(fn) {
       'control-character tree filenames are rejected without filesystem-dependent fixtures',
       `control-character concrete entry survived: ${JSON.stringify(synthetic)}`,
     );
+
+    // The tree is listed once and matched here, so the matching has to agree
+    // with the pathspecs git used to be given, one entry at a time.
+    const entries = [
+      'system/nested', 'system/nested/', 'system/nest', 'system/root.txt',
+      'system/root.txt/', 'system/', 'absent-direct.txt',
+    ];
+    const disagreed = entries.filter((entry) => {
+      const byGit = ctx.git('--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', 'HEAD', '--', entry)
+        .split('\0').filter(Boolean);
+      return JSON.stringify(manifestTreeFiles([entry], 'HEAD', [], ctx)) !== JSON.stringify(byGit);
+    });
+    check(
+      disagreed.length === 0,
+      'manifest entries select the same tree files as git literal pathspecs do',
+      `entries matched differently from git: ${JSON.stringify(disagreed)}`,
+    );
+
+    let treeReads = 0;
+    manifestTreeFiles(entries, 'HEAD', [], { git: (...args) => { treeReads++; return ctx.git(...args); } });
+    check(
+      treeReads === 1,
+      'manifest tree expansion reads the tree once, however many entries there are',
+      `manifest tree expansion made ${treeReads} git calls for ${entries.length} entries`,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// ── 6b. Batches keep the per-file guarantees ──
+{
+  const log = [];
+  const done = runInCheckedBatches(['a.txt', 'skip.txt', 'b.txt'], {
+    label: 'restore',
+    prepare: (file) => { log.push(`check ${file}`); return file !== 'skip.txt'; },
+    run: (batch) => log.push(`run ${batch.join(',')}`),
+  });
+  check(
+    done.join() === 'a.txt,b.txt'
+      && log.join('|') === 'check a.txt|check skip.txt|check b.txt|run a.txt,b.txt',
+    'a batch runs once over the files that passed their check, and reports only those',
+    `unexpected batch: ${JSON.stringify({ done, log })}`,
+  );
+
+  // Two batches: the second one's checks must see what the first one did.
+  const long = Array.from({ length: 100 }, (_, i) => `${'x'.repeat(120)}${i}.txt`);
+  const order = [];
+  runInCheckedBatches(long, {
+    label: 'restore',
+    prepare: () => { order.push('check'); return true; },
+    run: () => { order.push('run'); },
+  });
+  check(
+    order.filter((step) => step === 'run').length === 2
+      && order.indexOf('run') < order.lastIndexOf('check'),
+    "each batch's checks run right before that batch, not all up front",
+    `checks and runs were ordered wrongly: ${order.join(',')}`,
+  );
+
+  // On a case-insensitive disk these share a location, so acting on one
+  // changes what the check on the other sees.
+  for (const overlapping of [['Foo', 'foo/x.txt'], ['foo/x.txt', 'FOO'], ['Same.mjs', 'same.mjs']]) {
+    const steps = [];
+    runInCheckedBatches(overlapping, {
+      label: 'restore',
+      prepare: (file) => { steps.push(`check ${file}`); return true; },
+      run: (batch) => steps.push(`run ${batch.join(',')}`),
+    });
+    check(
+      steps.join('|') === overlapping.map((file) => `check ${file}|run ${file}`).join('|'),
+      `overlapping paths run one at a time: ${overlapping.join(' + ')}`,
+      `overlapping paths shared a batch: ${steps.join('|')}`,
+    );
+  }
+
+  // A failed batch may be half applied: go one at a time, checking again, so
+  // the error names the file.
+  const retry = [];
+  let message = '';
+  try {
+    runInCheckedBatches(['one', 'two', 'three'], {
+      label: 'restore',
+      prepare: (file) => { retry.push(`check ${file}`); return true; },
+      run: (batch) => {
+        retry.push(`run ${batch.join(',')}`);
+        if (batch.includes('two')) throw new Error('disk says no');
+      },
+    });
+  } catch (err) {
+    message = err.message;
+  }
+  check(
+    message === 'could not restore two: disk says no'
+      && retry.slice(3).join('|') === 'run one,two,three|check one|run one|check two|run two',
+    'a failed batch is retried one file at a time, with fresh checks, and names the file that failed',
+    `unexpected retry: ${JSON.stringify({ message, retry })}`,
+  );
+
+  // A check that throws must not strand the files checked before it.
+  const ran = [];
+  let checkMessage = '';
+  try {
+    runInCheckedBatches(['one', 'two', 'three'], {
+      label: 'remove target-only file',
+      prepare: (file) => { if (file === 'two') throw new Error('cannot unlink'); return true; },
+      run: (batch) => ran.push(...batch),
+    });
+  } catch (err) {
+    checkMessage = err.message;
+  }
+  check(
+    checkMessage === 'could not remove target-only file two: cannot unlink' && ran.join() === 'one',
+    'a check that throws names its file after the files already checked are finished',
+    `unexpected failure: ${JSON.stringify({ checkMessage, ran })}`,
+  );
 }
 
 const manifestBody = (paths) => `[\n${paths.map((path) => `  ${JSON.stringify(path)},`).join('\n')}\n];`;
@@ -338,18 +454,18 @@ function rollbackChildEnv() {
   return env;
 }
 
-function runRollback(dir, timeout = 30_000) {
+function runRollback(dir, timeout = 30_000, env = {}) {
   return spawnSync(process.execPath, ['update-system.mjs', 'rollback'], {
     cwd: dir,
     encoding: 'utf8',
     timeout,
-    env: rollbackChildEnv(),
+    env: { ...rollbackChildEnv(), ...env },
   });
 }
 
 // Long names, so a couple of hundred files overflow the 32,767-character
-// Windows command line when passed as one argv. Rollback restores one file per
-// git call, so the count is kept low and the length is carried by the names.
+// Windows command line when passed as one argv. The length is carried by the
+// names, so the fixture stays small.
 const bulkFile = (i) => `system/nested/bulk/${'argv-length-'.repeat(11)}${String(i).padStart(4, '0')}.txt`;
 
 function seedRollbackRepo(prefix, { paired, fetchTarget, targetChangesPreExisting = false, bulkFiles = 0, backupLayout = 'module' }) {
@@ -996,6 +1112,103 @@ function readMaybe(path) {
       'bulk files were not restored from the backup',
     );
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ── 15b. Real CLI: the number of git processes does not follow the file count ──
+// Rollback used to start git once per file, so its process count grew with the update.
+{
+  const RESTORED = 100;
+  const ADDED = 100;
+  const fixture = makeUpdaterRepo({ prefix: 'co-rollback-process-count-' });
+  const { dir, g } = fixture;
+  const backup = 'backup-pre-update-1.2.3-20260907T160000Z';
+  const trace = mkdtempSync(join(tmpdir(), 'co-rollback-trace-'));
+  try {
+    putManifest(dir, ['update-system.mjs', 'system/']);
+    for (let i = 0; i < RESTORED; i++) put(dir, `system/kept/${i}.txt`, `backup ${i}\n`);
+    g('add', '-A');
+    g('commit', '-qm', 'backup state');
+    g('branch', backup, g('rev-parse', 'HEAD'));
+    for (let i = 0; i < RESTORED; i++) put(dir, `system/kept/${i}.txt`, `target ${i}\n`);
+    for (let i = 0; i < ADDED; i++) put(dir, `system/added/${i}.txt`, `added ${i}\n`);
+    g('add', '-A');
+    g('commit', '-qm', 'target state');
+    g('update-ref', targetRefForBackup(backup), g('rev-parse', 'HEAD'));
+
+    const result = runRollback(dir, 60_000, { GIT_TRACE2_EVENT: trace });
+    const processes = readdirSync(trace).length;
+    check(
+      result.status === 0
+        && g('diff', '--name-only', backup, 'HEAD') === ''
+        && !existsSync(join(dir, 'system/added')),
+      'a batched rollback leaves exactly the backup tree, with no empty directories behind',
+      `batched rollback differs from the backup (status ${result.status}): ${outputOf(result).slice(-400)}`,
+    );
+    check(
+      processes > 0 && processes < 60,
+      `rollback of ${RESTORED + ADDED} files starts few git processes (${processes})`,
+      `rollback of ${RESTORED + ADDED} files started ${processes} git processes`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(trace, { recursive: true, force: true });
+  }
+}
+
+// ── 15c. Real CLI: a target-only file that cannot be deleted can be retried ──
+// `git rm` over several files ignores a failed delete after the first one that
+// worked: it exits 0 and untracks the file it left on disk. The next rollback
+// would then take that file for the user's own and keep it for good.
+if (process.platform === 'win32' || process.getuid?.() === 0) {
+  console.log('  SKIP: undeletable target-only file (needs POSIX permissions and a non-root user)');
+} else {
+  const fixture = makeUpdaterRepo({ prefix: 'co-rollback-undeletable-' });
+  const { dir, g } = fixture;
+  const backup = 'backup-pre-update-1.2.3-20260907T170000Z';
+  const locked = join(dir, 'system/locked');
+  try {
+    putManifest(dir, ['update-system.mjs', 'system/']);
+    put(dir, 'system/kept.txt', 'backup\n');
+    g('add', '-A');
+    g('commit', '-qm', 'backup state');
+    g('branch', backup, g('rev-parse', 'HEAD'));
+    put(dir, 'system/kept.txt', 'target\n');
+    put(dir, 'system/added.txt', 'target-only, deletable\n');
+    put(dir, 'system/locked/stuck.txt', 'target-only, stuck\n');
+    g('add', '-A');
+    g('commit', '-qm', 'target state');
+    g('update-ref', targetRefForBackup(backup), g('rev-parse', 'HEAD'));
+
+    chmodSync(locked, 0o555);
+    const blocked = runRollback(dir);
+    const output = outputOf(blocked);
+    check(
+      blocked.status !== 0
+        && /could not remove target-only file system\/locked\/stuck\.txt/.test(output),
+      'rollback fails and names the target-only file it could not delete',
+      `undeletable file was not reported (status ${blocked.status}): ${output.slice(-400)}`,
+    );
+    check(
+      g('ls-files', '--', 'system/locked/stuck.txt') === 'system/locked/stuck.txt'
+        && existsSync(join(locked, 'stuck.txt')),
+      'a target-only file that could not be deleted stays tracked',
+      'rollback untracked a target-only file it left on disk',
+    );
+
+    chmodSync(locked, 0o755);
+    const retried = runRollback(dir);
+    check(
+      // The index, not HEAD: the first run's removals are already staged, and
+      // the second run commits only the paths it handled itself.
+      retried.status === 0 && !existsSync(locked)
+        && g('diff', '--cached', '--name-only', backup) === '',
+      'running rollback again after fixing the permissions removes the file',
+      `retried rollback did not finish (status ${retried.status}): ${outputOf(retried).slice(-400)}`,
+    );
+  } finally {
+    if (existsSync(locked)) chmodSync(locked, 0o755);
     rmSync(dir, { recursive: true, force: true });
   }
 }

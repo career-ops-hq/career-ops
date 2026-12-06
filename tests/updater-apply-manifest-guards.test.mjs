@@ -278,7 +278,7 @@ console.log('\n🧪 Testing updater apply target manifest guards (#3825)...');
 
   // Rollback restore checkout passes --literal-pathspecs
   const rollbackBody = updaterSource.slice(applyEnd);
-  const rollbackCheckoutPattern = /git\(\s*['"]--literal-pathspecs['"],\s*['"]checkout['"],\s*latest,\s*['"]--['"],\s*file\s*\)/;
+  const rollbackCheckoutPattern = /git\(\s*['"]--literal-pathspecs['"],\s*['"]checkout['"],\s*latest,\s*['"]--['"],\s*\.\.\.batch\s*\)/;
   check(
     rollbackCheckoutPattern.test(rollbackBody),
     'rollback restore checkout passes "--literal-pathspecs"',
