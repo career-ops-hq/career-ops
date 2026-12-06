@@ -128,3 +128,16 @@ test('a label followed by a parenthetical and more prose is a sentence, not a he
   assert.deepEqual([...extractJdSkillsByClass('必須条件(Python、Docker)\n- Rust\n').required].sort(), ['Docker', 'Python', 'Rust']);
   assert.deepEqual(extractJdSkillsByClass('必須スキル\n- Rust\n歓迎スキル(経験者)\n- Docker\n').preferred, ['Docker']);
 });
+
+test('a colon after the closing parenthetical still ends the heading', () => {
+  for (const heading of ['給与(月給):', '給与（月給）：']) {
+    const scan = extractJdSkillsByClass(`必須スキル\n- Rust\n${heading}\n- Docker\n`);
+    assert.deepEqual(scan.required, ['Rust'], `${heading} closes the block`);
+  }
+  // A skill list before the colon is read, and a qualifier adds nothing.
+  assert.deepEqual([...extractJdSkillsByClass('必須条件(Python、Docker):\n- Rust\n').required].sort(), ['Docker', 'Python', 'Rust']);
+  assert.deepEqual(extractJdSkillsByClass('必須スキル\n- Rust\n歓迎スキル(経験者)：\n- Docker\n').preferred, ['Docker']);
+  // Prose after the parenthetical is still prose, colon or not.
+  const prose = extractJdSkillsByClass('必須スキル\n- Rust\n給与(月給)を含む:\n- Docker\n');
+  assert.deepEqual(prose.required, ['Rust', 'Docker']);
+});

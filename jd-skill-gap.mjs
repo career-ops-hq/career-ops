@@ -122,8 +122,8 @@ const PREFERRED_HEADER_TERMS = [
 // ordinary sentences: "歓迎スキルとしてGoの経験", "必須スキルとしてPythonの経験",
 // "給与計算システムの Python 開発経験". A Japanese label is a heading only when
 // the line ends there or a delimiter follows: a colon, a closing bracket,
-// one complete parenthetical that ends the line (ASCII or fullwidth; "必須条件(Python、Docker)を満たす方" is a sentence, not a heading), optional closing hashes ("## 必須条件 ##"), or a middle dot / slash joining two labels.
-const JA_HEADING_END = '(?=\\s*(?:[:\uFF1A\u3011\\]\uFF09\\[\u30FB/\uFF0F]|[(\uFF08][^()\uFF08\uFF09]*[)\uFF09]\\s*\u3011?\\s*#*\\s*$|#*\\s*$))';
+// one complete parenthetical, with an optional colon, that ends the line (ASCII or fullwidth; "必須条件(Python、Docker)を満たす方" is a sentence, not a heading), optional closing hashes ("## 必須条件 ##"), or a middle dot / slash joining two labels.
+const JA_HEADING_END = '(?=\\s*(?:[:\uFF1A\u3011\\]\uFF09\\[\u30FB/\uFF0F]|[(\uFF08][^()\uFF08\uFF09]*[)\uFF09][:\uFF1A]?\\s*\u3011?\\s*#*\\s*$|#*\\s*$))';
 
 // A Japanese requirement or preferred label followed by one parenthetical, and
 // nothing else on the line: "必須条件(Python、Docker)", "歓迎スキル(経験者)",
@@ -134,7 +134,7 @@ const JA_PAREN_HEADING_RE = new RegExp(
   '^(?:#{1,6}\\s*)?\u3010?\\s*(?:' + [
     '歓迎条件', '歓迎要件', '歓迎スキル', '応募資格', '応募条件', '必須条件', '必須要件', '必須スキル',
     '職務要件', '求める人材', '求める人物像', '求めるスキル',
-  ].join('|') + ')\\s*[(\uFF08]([^()\uFF08\uFF09]*)[)\uFF09]\\s*\u3011?\\s*(?:#+\\s*)?$',
+  ].join('|') + ')\\s*[(\uFF08]([^()\uFF08\uFF09]*)[)\uFF09][:\uFF1A]?\\s*\u3011?\\s*(?:#+\\s*)?$',
   'u',
 );
 
