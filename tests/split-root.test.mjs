@@ -26,13 +26,28 @@
 // worker replaced: a preloaded fetch stub stands in for OpenRouter, a `claude`
 // stub on PATH stands in for the batch worker.
 //
+// The rest of the file covers the other call sites the 2026-10-11 audit found
+// looking up a system file under the data root (findings F45, F62, F63), one
+// case per site, each named for it:
+//
+//   web/src/...             the web loaders and routes that read a script, a
+//                           mode or templates/states.yml. Each runs in a child
+//                           (tests/helpers/split-root-web-probe.mjs) with cwd
+//                           <checkout>/web, as `next start` runs.
+//   ollama-eval.mjs,        reserved report numbers against the checkout's
+//   openai-eval.mjs         tracker and batch state, not the data root's.
+//
+// Every site passed when these cases were added. A site that is found broken
+// gets its case marked `{ todo: '<site>' }` until its fix lands, so CI stays
+// green and the case flips to a normal one with the fix.
+//
 // Run:  node --test tests/split-root.test.mjs
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
-  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync,
+  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -401,4 +416,243 @@ test('batch-runner: with no data root configured, nothing about the checkout lay
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+});
+
+// ── web/src: loaders and routes that read system files (F45, F62) ───────────
+
+const WEB_PROBE = join(ROOT, 'tests', 'helpers', 'split-root-web-probe.mjs');
+const DECOY_MODE = 'DATA-ROOT-DECOY-MODE: a data root never holds system modes\n';
+
+/**
+ * makeDataRoot() plus what the web sites read: a market modes_dir and a user CV
+ * template in the profile, the template itself, a pipeline row to skip, and
+ * decoy system modes. A loader that reads the data root's modes/ picks up the
+ * decoy marker instead of finding nothing.
+ */
+function makeWebDataRoot(base) {
+  const dir = makeDataRoot(base);
+  writeFileSync(join(dir, 'config', 'profile.yml'), [
+    'candidate:',
+    '  full_name: Data Root Candidate',
+    'language:',
+    '  modes_dir: modes/de',
+    'cv:',
+    '  template: split-root',
+    '',
+  ].join('\n'));
+  mkdirSync(join(dir, 'data', 'templates'), { recursive: true });
+  copyFileSync(join(ROOT, 'templates', 'cv-template.html'), join(dir, 'data', 'templates', 'cv-template.split-root.html'));
+  writeFileSync(join(dir, 'data', 'pipeline.md'), '# Pipeline\n\n## Pending\n\n- [ ] https://example.com/split-root/skip | Acme | Eng\n');
+  for (const mode of ['discover.md', 'cv-ingest.md']) writeFileSync(join(dir, 'modes', mode), DECOY_MODE);
+  return dir;
+}
+
+/** Run one probe case under a data root and return what it reported. */
+function webProbe(name, dataRoot, base, extraEnv = {}) {
+  const out = join(base, `probe-${name}.json`);
+  const r = spawnSync(process.execPath, ['--no-warnings', '--experimental-strip-types', WEB_PROBE, name], {
+    cwd: join(ROOT, 'web'), encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'],
+    env: splitEnv({
+      CAREER_OPS_ROOT: dataRoot,
+      // Unset, so each module finds the checkout as `next start` does: the
+      // parent of its cwd.
+      CAREER_OPS_CODE_ROOT: '',
+      CAREER_OPS_PDF_INDEX: '',
+      CAREER_OPS_PORTALS: '',
+      CAREER_OPS_FOLLOWUPS_LOCK: '',
+      SPLIT_ROOT_OUT: out,
+      SPLIT_ROOT_SPAWN_CAPTURE: join(base, `spawn-${name}.txt`),
+      ...extraEnv,
+    }),
+  });
+  assert.equal(r.error, undefined, `spawn failed: ${r.error?.message}`);
+  assert.equal(r.status, 0, describeSpawn(r, `web probe ${name} exited ${r.status}`));
+  return JSON.parse(readFileSync(out, 'utf8'));
+}
+
+/** Run a web case in its own scratch base and data root. */
+function withWebDataRoot(fn) {
+  const base = mkdtempSync(join(tmpdir(), 'split-root-web-'));
+  try {
+    return fn(makeWebDataRoot(base), base);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+}
+
+// A route that passed every check reached the CLI stub, which throws.
+const STUB_REACHED = JSON.stringify({ error: 'split-root fixture: no AI process may start' });
+
+test('web lib/core/followups-lock.ts: holds the core follow-ups lock (followup-seed.mjs)', () => {
+  withWebDataRoot((dataRoot, base) => {
+    const lockDir = join(realpathSync(tmpdir()), `career-ops-followups-split-root-${process.pid}`);
+    const result = webProbe('followups-lock', dataRoot, base, { CAREER_OPS_FOLLOWUPS_LOCK: lockDir });
+    assert.equal(result.heldDuringWrite, true,
+      'the write ran without the core follow-ups lock: followup-seed.mjs was looked for under the data root');
+    assert.equal(existsSync(lockDir), false, 'the follow-ups lock was not released');
+  });
+});
+
+test('web lib/core/pipeline.ts: adds offers through scan.mjs and lib/local-today.mjs', () => {
+  withWebDataRoot((dataRoot, base) => {
+    const result = webProbe('pipeline', dataRoot, base);
+    assert.deepEqual(result, { added: 1 });
+    assert.match(readFileSync(join(dataRoot, 'data', 'pipeline.md'), 'utf8'), /example\.com\/split-root\/pipeline/,
+      'the offer did not reach the data root\'s pipeline.md');
+    assert.match(readFileSync(join(dataRoot, 'data', 'scan-history.tsv'), 'utf8'), /example\.com\/split-root\/pipeline/,
+      'the offer did not reach the data root\'s scan-history.tsv');
+  });
+});
+
+test('web app/api/run/route.ts evaluate: finds the modes_dir evaluation mode in the checkout', () => {
+  withWebDataRoot((dataRoot, base) => {
+    const result = webProbe('run-evaluate', dataRoot, base);
+    assert.equal(result.body, STUB_REACHED, `the run stopped before the CLI (HTTP ${result.status})`);
+    assert.match(result.spawned, /modes[\\/]de[\\/][^"\s]+\.md/,
+      'the prompt does not name the modes/de evaluation mode: language.modes_dir was checked against the data root');
+  });
+});
+
+test('web app/api/run/route.ts pdf: finds generate-pdf.mjs in the checkout', () => {
+  withWebDataRoot((dataRoot, base) => {
+    const result = webProbe('run-pdf', dataRoot, base);
+    assert.equal(result.body, STUB_REACHED,
+      `the pdf run stopped before the CLI (HTTP ${result.status}): generate-pdf.mjs was looked for under the data root`);
+  });
+});
+
+// run/route.ts hands resolveCvTemplate() the same `codeRoot` it checks
+// generate-pdf.mjs against, which the case above covers. The template is used
+// only after the worker answers, so this case calls the resolver directly.
+test('web lib/core/cv-template.mjs (run/route.ts pdf): resolves the user template through the checkout\'s cv-templates.mjs', () => {
+  withWebDataRoot((dataRoot, base) => {
+    const result = webProbe('cv-template', dataRoot, base);
+    assert.equal(result.template, 'data/templates/cv-template.split-root.html',
+      'the user\'s cv.template was replaced by the base template: cv-templates.mjs was looked for under the data root');
+  });
+});
+
+test('web app/api/inbox/skip/route.ts: finds pipeline-lock.mjs in the checkout', () => {
+  withWebDataRoot((dataRoot, base) => {
+    const result = webProbe('inbox-skip', dataRoot, base);
+    assert.equal(result.status, 200, `inbox skip answered HTTP ${result.status}: ${result.body}`);
+    assert.match(readFileSync(join(dataRoot, 'data', 'pipeline.md'), 'utf8'), /^- \[x\] https:\/\/example\.com\/split-root\/skip /m,
+      'the data root\'s pipeline row was not checked off');
+  });
+});
+
+test('web lib/core/pdf-index.ts: loads tracker-utils.mjs from the checkout', () => {
+  withWebDataRoot((dataRoot, base) => {
+    const result = webProbe('pdf-index', dataRoot, base);
+    assert.equal(result.indexPath, join(realpathSync(dataRoot), 'data', 'pdf-index.tsv'),
+      'no PDF index path: tracker-utils.mjs was looked for under the data root');
+  });
+});
+
+test('web lib/core/text-key.ts: loads normalizeTextKey from the checkout\'s tracker-parse.mjs', () => {
+  withWebDataRoot((dataRoot, base) => {
+    const result = webProbe('text-key', dataRoot, base);
+    assert.equal(result.isCore, true, 'the web fell back to its local key: tracker-parse.mjs was looked for under the data root');
+  });
+});
+
+test('web lib/core/states.ts: reads templates/states.yml from the checkout', async () => {
+  const { load } = await import('js-yaml');
+  const shipped = load(readFileSync(join(ROOT, 'templates', 'states.yml'), 'utf8')).states;
+  withWebDataRoot((dataRoot, base) => {
+    const { states } = webProbe('states', dataRoot, base);
+    assert.deepEqual(states.map((s) => [s.label, s.aliases]), shipped.map((s) => [s.label, s.aliases ?? []]),
+      'the states are not the checkout\'s states.yml: the web fell back to its built-in list without aliases');
+  });
+});
+
+test('web app/api/explore/ai/route.ts: reads modes/discover.md from the checkout', () => {
+  withWebDataRoot((dataRoot, base) => {
+    const result = webProbe('explore-ai', dataRoot, base);
+    assert.equal(result.body, STUB_REACHED, `AI search stopped before the CLI (HTTP ${result.status})`);
+    assert.ok(result.spawned.includes(readFileSync(join(ROOT, 'modes', 'discover.md'), 'utf8')),
+      'the prompt is missing the checkout\'s modes/discover.md');
+    assert.ok(!result.spawned.includes(DECOY_MODE), 'the prompt carries the data root\'s decoy modes/discover.md');
+  });
+});
+
+test('web app/api/cv/ingest/route.ts: never reads modes/cv-ingest.md from the data root', () => {
+  withWebDataRoot((dataRoot, base) => {
+    const result = webProbe('cv-ingest', dataRoot, base);
+    assert.equal(result.body, STUB_REACHED, `CV ingest stopped before the CLI (HTTP ${result.status})`);
+    assert.ok(!result.spawned.includes(DECOY_MODE), 'the prompt carries the data root\'s decoy modes/cv-ingest.md');
+    // The checkout ships no modes/cv-ingest.md yet, so the route uses its inline
+    // prompt. Once one ships, the prompt must carry it.
+    const shipped = join(ROOT, 'modes', 'cv-ingest.md');
+    if (existsSync(shipped)) {
+      assert.ok(result.spawned.includes(readFileSync(shipped, 'utf8')), 'the prompt is missing the checkout\'s modes/cv-ingest.md');
+    }
+  });
+});
+
+// ── ollama-eval.mjs, openai-eval.mjs: report-number reservation (F63) ───────
+
+/**
+ * Run a local-model evaluator against a data root, with its HTTP API stubbed,
+ * and return the new report files in the data root. The data root's batch state
+ * marks report 004 failed; only an allocator that reads the data root's batch
+ * state skips it.
+ */
+function runLocalEvaluator(script, answerBody, extraArgs) {
+  const base = mkdtempSync(join(tmpdir(), `split-root-${script.replace('.mjs', '')}-`));
+  try {
+    const dataRoot = makeDataRoot(base);
+    mkdirSync(join(dataRoot, 'batch'), { recursive: true });
+    writeFileSync(join(dataRoot, 'batch', 'batch-state.tsv'),
+      'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
+      + '9\thttps://example.com/failed\tfailed\t-\t-\t004\t-\tfixture\t0\n');
+    const stub = join(base, 'fetch-stub.mjs');
+    writeFileSync(stub, `const EVAL_REPLY = ${JSON.stringify(VALID_EVALUATION)};
+globalThis.fetch = async (input) => {
+  const path = new URL(String(input)).pathname;
+  ${answerBody}
+  throw new Error('split-root fixture: unexpected fetch ' + input);
+};
+`);
+    const cwd = join(base, 'decoy-cwd');
+    mkdirSync(cwd, { recursive: true });
+    const env = Object.fromEntries(Object.entries(splitEnv({ CAREER_OPS_ROOT: dataRoot, DOTENV_CONFIG_QUIET: 'true' }))
+      .filter(([key]) => !/^(OLLAMA_|OPENAI_|NODE_OPTIONS$|HTTPS?_PROXY$|ALL_PROXY$)/i.test(key)));
+    const r = spawnSync(process.execPath, ['--import', pathToFileURL(stub).href, join(ROOT, script),
+      ...extraArgs, 'Acme Corp is hiring a Senior Platform Engineer in Berlin.'], {
+      cwd, encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'], env,
+    });
+    assert.equal(r.error, undefined, `spawn failed: ${r.error?.message}`);
+    assert.equal(r.status, 0, describeSpawn(r, `${script} exited ${r.status}`));
+    return readdirSync(join(dataRoot, 'reports')).filter((f) => !/^00[1-3]-/.test(f));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+}
+
+function assertReservedFromDataRoot(script, reports) {
+  assert.deepEqual(reports.map((f) => f.slice(0, 4)), ['005-'],
+    `${script} wrote ${JSON.stringify(reports)}: expected one report numbered 005, after the data root's failed 004`);
+}
+
+test('ollama-eval.mjs: reserves the report number against the data root', () => {
+  const answer = `if (path === '/api/tags') return new Response('{"models":[{"name":"split-root"}]}', { status: 200 });
+  if (path === '/api/chat') {
+    const body = JSON.stringify({ message: { content: EVAL_REPLY }, done: false }) + '\\n'
+      + JSON.stringify({ message: { content: '' }, done: true }) + '\\n';
+    return new Response(body, { status: 200, headers: { 'content-type': 'application/x-ndjson' } });
+  }`;
+  assertReservedFromDataRoot('ollama-eval.mjs',
+    runLocalEvaluator('ollama-eval.mjs', answer, ['--url', 'http://127.0.0.1:11434', '--model', 'split-root']));
+});
+
+test('openai-eval.mjs: reserves the report number against the data root', () => {
+  const answer = `if (path === '/v1/chat/completions') {
+    const event = (obj) => 'data: ' + JSON.stringify(obj) + '\\n\\n';
+    const body = event({ choices: [{ delta: { content: EVAL_REPLY }, finish_reason: null }] })
+      + event({ choices: [{ delta: {}, finish_reason: 'stop' }] }) + 'data: [DONE]\\n\\n';
+    return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }`;
+  assertReservedFromDataRoot('openai-eval.mjs',
+    runLocalEvaluator('openai-eval.mjs', answer, ['--url', 'http://127.0.0.1:1234/v1', '--model', 'split-root']));
 });
