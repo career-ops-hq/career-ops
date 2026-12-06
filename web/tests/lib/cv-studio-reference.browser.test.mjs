@@ -80,6 +80,10 @@ test("desktop: the job description and report sit beside the editor, switching k
   assert.equal(await page.evaluate(() => window.__jdInjected ?? null), null);
   assert.equal(await page.locator('[role="tabpanel"] script, [role="tabpanel"] img').count(), 0);
   await page.getByText("Archived in the evaluation report").waitFor();
+  // The live posting stays apart from the archive, labelled as possibly changed.
+  const live = page.getByRole("link", { name: "Live posting" });
+  assert.equal(await live.getAttribute("href"), "https://jobs.example.com/fixture-delta");
+  assert.match(await live.locator("xpath=..").innerText(), /the live page may have changed since the evaluation/);
 
   await tab(page, "Report").click();
   const reportPanel = page.getByRole("tabpanel", { name: "Report" });

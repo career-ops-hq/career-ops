@@ -49,9 +49,12 @@ export async function studioReferenceNodes(n: string): Promise<StudioReference> 
 
 function JobDescriptionView({ jd, heading, postingUrl }: { jd: JobDescription; heading: string | null; postingUrl: string | null }) {
   const posting = postingUrl && (
-    <a href={postingUrl} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-brand-text hover:underline">
-      Live posting <ExternalLink className="size-3" aria-hidden />
-    </a>
+    <span>
+      <a href={postingUrl} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-brand-text hover:underline">
+        Live posting <ExternalLink className="size-3" aria-hidden />
+      </a>{" "}
+      (the live page may have changed since the evaluation)
+    </span>
   );
   if (jd.kind === "missing") {
     return (
@@ -59,7 +62,7 @@ function JobDescriptionView({ jd, heading, postingUrl }: { jd: JobDescription; h
         {heading && <p className="mb-3 text-sm font-medium text-foreground">{heading}</p>}
         <Unavailable title="No archived job description">
           {MISSING[jd.reason](jd)}
-          {posting && <span className="mt-2 block text-xs">{posting} (the live page may have changed since the evaluation)</span>}
+          {posting && <span className="mt-2 block text-xs">{posting}</span>}
         </Unavailable>
       </div>
     );

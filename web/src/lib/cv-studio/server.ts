@@ -262,17 +262,28 @@ export async function loadStudioReference(n: string): Promise<StudioReferenceLoa
 const NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const NONBLOCK = fs.constants.O_NONBLOCK ?? 0;
 
+// open() with O_NOFOLLOW refuses a link with ELOOP (EMLINK on FreeBSD).
+const LINK_REFUSED = new Set(["ELOOP", "EMLINK"]);
+
 /**
- * A jds/ capture's text, or null when it is not a regular file or is over the
- * inline cap. Checked on the open handle, the way jd-local.mjs reads jds/: a
- * link, a FIFO or a file swapped after the containment check is not read.
+ * A jds/ capture's text, or null when it is gone, is a link, is not a regular
+ * file or is over the inline cap. Checked on the open handle, the way
+ * jd-local.mjs reads jds/: a link, a FIFO or a file swapped after the
+ * containment check is not read. Any other read error (EACCES, EIO) is thrown,
+ * so the panel says the reference could not be read instead of calling the
+ * capture an unsupported format.
  */
 function readCaptureText(file: string): string | null {
   let fd: number;
   try {
+    // Without O_NOFOLLOW (Windows), refuse a link before opening. A link
+    // swapped in between the two calls still has to resolve inside jds/.
+    if (!NOFOLLOW && fs.lstatSync(file).isSymbolicLink()) return null;
     fd = fs.openSync(file, fs.constants.O_RDONLY | NOFOLLOW | NONBLOCK);
-  } catch {
-    return null;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || (code && LINK_REFUSED.has(code))) return null;
+    throw err;
   }
   try {
     const stat = fs.fstatSync(fd);

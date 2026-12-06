@@ -6,12 +6,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import "../helpers/web-ts-alias-loader.mjs";
 import { CAPTURE_TEXT_LIMIT, REFERENCE_TABS, isInlineCapture, pickJobDescription, referenceTabForKey } from "../../src/lib/cv-studio/reference.mjs";
 
 const REPO_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const core = await import(path.join(REPO_ROOT, "check-jd-archive.mjs"));
+const core = await import(pathToFileURL(path.join(REPO_ROOT, "check-jd-archive.mjs")).href);
 const archive = {
   extractStrippedJdSection: core.extractStrippedJdSection,
   hasEmbeddedJdArchive: core.hasEmbeddedJdArchive,
@@ -159,6 +159,20 @@ test("the server does not read a capture that is a link or too large", async () 
     loaded = await loadStudioReference("42");
     assert.deepEqual(loaded.jd, { kind: "missing", reason: "capture-not-text", file: "042-northwind-traders-big.md" });
   } finally {
+    cleanup();
+  }
+});
+
+test("a capture that cannot be read is an error, not an unsupported format", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
+  const { root, cleanup } = workspace();
+  const capture = path.join(root, "jds", "042-northwind-traders-locked.md");
+  try {
+    fs.writeFileSync(path.join(root, "reports", "042-northwind-traders-2026-03-01.md"), report());
+    fs.writeFileSync(capture, "Locked capture.\n");
+    fs.chmodSync(capture, 0o000);
+    assert.deepEqual(await loadStudioReference("42"), { error: true });
+  } finally {
+    fs.chmodSync(capture, 0o600);
     cleanup();
   }
 });
