@@ -556,6 +556,12 @@ export default {
     // Errors thrown by an HTTP request (not by body validation): only these
     // are worth waiting out and asking again.
     const requestErrors = new WeakSet();
+    // A body that is not JSON is a verdict about the response, not a transient
+    // failure: it must not spend the board's retry budget.
+    const isTransientError = (/** @type {any} */ e) => !(e instanceof SyntaxError) && isRetryableError(e);
+    // The status that ended a walk with pages already read (kept as partial).
+    /** @type {number | string} */
+    let stoppedOn = 429;
     /** @type {number|null} */
     let fullWalkTotal = null;
     // Query runs only: the queries started (the board's queryScope), and
@@ -593,10 +599,7 @@ export default {
         const request = async (/** @type {string} */ which) => {
           const url = which === 'pcsx' ? buildPcsxUrl(tenant, start, search) : buildApiUrl(tenant, start, PAGE_SIZE, search);
           assertEightfoldUrl(url, branded); // SSRF guard before every fetch
-          // A 429 that fetchJsonWithRetry recovers from never reaches the walk's
-          // catch, so watch for it here: it still means "slow down" (once per
-          // request, however many times it was retried inside).
-          let saw429 = false;
+          const policy = which === 'pcsx' ? PCSX_RETRY_POLICY : RETRY_POLICY;
           try {
             return /** @type {any} */ (await fetchJsonWithRetry(
               /** @type {any} */ (ctx),
@@ -609,19 +612,25 @@ export default {
                 headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT, Accept: 'application/json' },
               },
               {
-                ...(which === 'pcsx' ? PCSX_RETRY_POLICY : RETRY_POLICY),
+                ...policy,
                 retryBudget,
                 isRetryable: (/** @type {any} */ e) => {
-                  if (e?.status === 429) saw429 = true;
-                  return isRetryableError(e);
+                  // A 429 that fetchJsonWithRetry recovers from never reaches the
+                  // walk's catch, so every one is counted here: each still means
+                  // "slow down".
+                  if (e?.status === 429) slowDown();
+                  if (!isTransientError(e)) return false;
+                  // fetchJsonWithRetry clamps Retry-After to maxDelayMs * 4 and would
+                  // retry earlier than the host asked. Hand a longer one to the walk,
+                  // which honors it as the minimum wait and bills it to the budget.
+                  const retryAfterMs = e?.status === 429 ? parseRetryAfterMs(e.retryAfter) : null;
+                  return retryAfterMs === null || retryAfterMs <= policy.maxDelayMs * 4;
                 },
               },
             ));
           } catch (err) {
             if (err !== null && typeof err === 'object') requestErrors.add(err);
             throw err;
-          } finally {
-            if (saw429) slowDown();
           }
         };
 
@@ -701,7 +710,7 @@ export default {
           // the per-board patience budget is spent. Probes still fail fast
           // (verify-portals needs the error), and an aborted board stops
           // waiting at once (abortableSleep).
-          if (!probing && !currentAbortSignal()?.aborted && requestErrors.has(err) && (status === 429 || isRetryableError(err))) {
+          if (!probing && !currentAbortSignal()?.aborted && requestErrors.has(err) && (status === 429 || isTransientError(err))) {
             const retryAfterMs = parseRetryAfterMs(/** @type {any} */ (err)?.retryAfter);
             const backoffMs = Math.floor(Math.min(TRANSIENT_BACKOFF_CAP_MS, TRANSIENT_BACKOFF_BASE_MS * 2 ** transientAttempt) * Math.random());
             const waitMs = Math.max(retryAfterMs ?? 0, backoffMs);
@@ -718,13 +727,19 @@ export default {
           }
           // A probe of a query walk rethrows even after a page, unwrapped, as
           // ADDING_A_PROVIDER.md requires; the full walk keeps its existing rule.
-          if (status === 429 && (query === null ? all.length > 0 : pagesReadTotal > 0 && !probing)) {
+          // A transient failure that outlasted the patience budget ends a full
+          // walk the way a 429 does: keep the pages read and say the board is
+          // partial. (A query walk already keeps a failed query's pages and
+          // moves on through the fetch-error path below.)
+          const transientExhausted = query === null && !probing && !currentAbortSignal()?.aborted && requestErrors.has(err) && isTransientError(err);
+          if ((status === 429 || transientExhausted) && (query === null ? all.length > 0 : pagesReadTotal > 0 && !probing)) {
             // Large PCSX tenants rate-limit a sustained walk (measured: Microsoft
             // 429s after ~20 pages at 1 req/s even with backoff). Keep the pages
             // already collected and say the board is partial — never silently.
             // A query run counts pages, not postings: a query that matched
             // nothing still read a page. Its remaining queries are skipped below.
             rateLimited = true;
+            stoppedOn = status ?? 'error';
             break;
           } else if (query !== null && !probing && status !== 429) {
             // One query failing (a 5xx or network error after retries, a 403 on
@@ -774,7 +789,7 @@ export default {
 
       if (query === null) fullWalkTotal = total;
       if (rateLimited) {
-        console.error(`⚠️  eightfold: ${label} stopped early on HTTP 429 (${read}${total === null ? '' : ` of ${total}`} jobs) — the board is partial, not empty`);
+        console.error(`⚠️  eightfold: ${label} stopped early on ${typeof stoppedOn === 'number' ? `HTTP ${stoppedOn}` : 'a transient error'} (${read}${total === null ? '' : ` of ${total}`} jobs) — the board is partial, not empty`);
         partialReasons.add('rate-limited');
       } else if (failed) {
         const cause = failed instanceof Error ? failed.message : String(failed);
@@ -801,7 +816,7 @@ export default {
         // group holds every other Eightfold entry behind it meanwhile.
         const skipped = walks.slice(attempted.length);
         if (skipped.length > 0) {
-          console.error(`⚠️  eightfold: ${entry.name} skipped ${skipped.length} remaining quer${skipped.length === 1 ? 'y' : 'ies'} after HTTP 429 (${skipped.map((q) => JSON.stringify(q)).join(', ')}) — scan again later for them`);
+          console.error(`⚠️  eightfold: ${entry.name} skipped ${skipped.length} remaining quer${skipped.length === 1 ? 'y' : 'ies'} after ${typeof stoppedOn === 'number' ? `HTTP ${stoppedOn}` : 'a transient error'} (${skipped.map((q) => JSON.stringify(q)).join(', ')}) — scan again later for them`);
         }
         break;
       }

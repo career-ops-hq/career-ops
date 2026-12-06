@@ -491,9 +491,10 @@ try {
       ? pass('eightfold waits out a mid-walk 429 within its patience budget and completes the board')
       : fail(`429 patience: jobs=${jobs.length} calls=${calls.length} waits=${waits.join(',')}`);
     // The two 429s hit the page-1 request and are recovered inside it, so the
-    // wait before page 2 is already doubled.
-    pacing.length === 1 && pacing[0] === 500
-      ? pass('eightfold doubles its page delay after a 429 recovered inside the first request')
+    // wait before page 2 is already slowed.
+    // Each of the two 429s doubles the delay (250 x 2 x 2).
+    pacing.length === 1 && pacing[0] === 1000
+      ? pass('eightfold doubles its page delay for every 429 recovered inside the first request')
       : fail(`429 pacing: ${pacing.join(',')}`);
   }
 
@@ -574,6 +575,77 @@ try {
     settled === 'done'
       ? pass('eightfold stops waiting out a 429 once the board is aborted')
       : fail('eightfold kept sleeping through a board abort');
+  }
+  {
+    // A transient failure that outlasts the patience budget keeps the pages
+    // already read and marks the board partial; with nothing read it throws.
+    const mk = (okPages) => ({
+      transport: 'http',
+      sleep: async () => {},
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async (url) => {
+        if (Number(new URL(url).searchParams.get('start') || 0) / 10 < okPages) return pageOf(url);
+        throw Object.assign(new Error('HTTP 503'), { status: 503, body: '{}' });
+      },
+    });
+    const origError = console.error;
+    console.error = () => {};
+    let kept; let firstPage;
+    try {
+      kept = await ef.fetch(TENANT, mk(1)).catch((e) => e);
+      firstPage = await ef.fetch(TENANT, mk(0)).then(() => null, (e) => e);
+    } finally {
+      console.error = origError;
+    }
+    Array.isArray(kept) && kept.length === 10 && kept.eightfoldTruncated === true
+      ? pass('eightfold keeps the pages it read when a 5xx outlasts the retry budget, and marks the board partial')
+      : fail(`5xx after budget: ${Array.isArray(kept) ? `${kept.length} jobs` : kept}`);
+    firstPage instanceof Error && firstPage.status === 503
+      ? pass('eightfold still throws when the very first page fails with a 5xx')
+      : fail(`first-page 503: ${firstPage}`);
+  }
+  {
+    // A 200 whose body is not JSON is not transient: no retries, no budget spent.
+    let calls = 0;
+    const waits = [];
+    const ctx = {
+      transport: 'http',
+      sleep: async (ms) => { waits.push(ms); },
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async (url) => {
+        calls += 1;
+        if (Number(new URL(url).searchParams.get('start') || 0) > 0) throw new SyntaxError('Unexpected token < in JSON');
+        return pageOf(url);
+      },
+    };
+    const err = await ef.fetch(TENANT, ctx).then(() => null, (e) => e);
+    err instanceof SyntaxError && calls === 2 && waits.every((w) => w <= 250)
+      ? pass('eightfold does not retry or spend budget on a malformed JSON body')
+      : fail(`malformed JSON: ${err}, ${calls} calls, waits=${waits.join(',')}`);
+  }
+  {
+    // Retry-After longer than the request-level clamp is honored as the minimum
+    // wait (v2 clamps to 32s inside fetchJsonWithRetry).
+    const waits = [];
+    let calls = 0;
+    let limited = false;
+    const ctx = {
+      transport: 'http',
+      sleep: async (ms) => { waits.push(ms); },
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async (url) => {
+        calls += 1;
+        if (Number(new URL(url).searchParams.get('start') || 0) > 0 && !limited) {
+          limited = true;
+          throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter: '60' });
+        }
+        return pageOf(url, Number(new URL(url).searchParams.get('start') || 0) > 0 ? 2 : 10);
+      },
+    };
+    const jobs = await ef.fetch(TENANT, ctx).catch((e) => e);
+    Array.isArray(jobs) && jobs.length === 12 && calls === 3 && Math.max(...waits) >= 60000
+      ? pass('eightfold waits at least the full Retry-After when it exceeds the request-level clamp')
+      : fail(`Retry-After 60: ${Array.isArray(jobs) ? jobs.length : jobs} jobs, ${calls} calls, waits=${waits.join(',')}`);
   }
   {
     // A body that fails validation is not a transient request failure.
