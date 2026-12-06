@@ -689,6 +689,7 @@ test("executeJob reports a scanner timeout as a timeout and does not retry it", 
   try {
     let attempts = 0;
     const timedOut = executeJob(temp, job, {
+      env: {},
       spawnFn: () => {
         attempts += 1;
         // spawnSync's shape on a timeout: the progress printed so far, a kill
