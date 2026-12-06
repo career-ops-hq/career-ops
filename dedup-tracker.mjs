@@ -516,6 +516,9 @@ const promotions = [];
 const removedInto = [];
 let preLiveNums = new Set();
 let liveNums = new Set();
+const pendingPath = join(dirname(APPS_FILE), '.dedup-pending-moves.json');
+let pending = { contacts: [], followups: [] };
+let pendingValid = true;
 let COLMAP;
 if (!DRY_RUN) {
   try {
@@ -808,9 +811,6 @@ for (const idx of sortedRemoveIndices) {
 
 console.log(`\n📊 ${removed} duplicates removed`);
 
-const pendingPath = join(dirname(APPS_FILE), '.dedup-pending-moves.json');
-let pending = { contacts: [], followups: [] };
-let pendingValid = true;
 if (!DRY_RUN) {
   // Validate pending moves BEFORE committing tracker removals so an unreadable,
   // symlinked, non-object, or oversized file never loses prior pending moves.
