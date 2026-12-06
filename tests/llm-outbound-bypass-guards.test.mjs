@@ -3,7 +3,7 @@
 // Request/URL inputs, and stale Content-Length cleanup during redaction.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PrivacyGuard, PrivacyGuardError } from '../lib/privacy-guard.mjs';
+import { CATEGORY, PrivacyGuard, PrivacyGuardError } from '../lib/privacy-guard.mjs';
 import { assertLlmRequestAllowed, isLlmRequestUrl } from '../lib/llm-outbound.mjs';
 import { wrapFetch } from '../lib/pii-interceptor.mjs';
 
@@ -38,12 +38,24 @@ test('isLlmRequestUrl catches percent-encoded paths, duplicate slashes, matrix p
   }
 });
 
-test('assertLlmRequestAllowed accepts URL instances and wrapFetch strips stale Content-Length on redact', async () => {
+test('assertLlmRequestAllowed accepts URL instances and wrapFetch preserves headers / strips stale Content-Length on redact', async () => {
   const guard = new PrivacyGuard({ values: [FAKE_EMAIL], autoDetect: { email: false, phone: false } });
   const targetUrl = new URL('https://api.openai.com/v1/responses');
+  assert.equal(
+    assertLlmRequestAllowed(targetUrl, JSON.stringify({ prompt: 'clean role summary' }), {
+      guard,
+      requireLlmHost: true,
+      allowRedact: false,
+    }).allowed,
+    true,
+  );
   assert.throws(
-    () => assertLlmRequestAllowed(targetUrl, JSON.stringify({ prompt: FAKE_EMAIL }), { guard, requireLlmHost: true }),
-    PrivacyGuardError,
+    () => assertLlmRequestAllowed(targetUrl, JSON.stringify({ prompt: FAKE_EMAIL }), {
+      guard,
+      requireLlmHost: true,
+      allowRedact: false,
+    }),
+    (err) => err instanceof PrivacyGuardError && err.category === CATEGORY.CONFIGURED_TEXT,
   );
 
   let seenHeaders = null;
@@ -69,4 +81,16 @@ test('assertLlmRequestAllowed accepts URL instances and wrapFetch strips stale C
   assert.equal(seenHeaders.has('content-length'), false);
   assert.match(seenBody, /PRIVACY_REDACTED_1/);
   assert.equal(seenBody.includes(FAKE_EMAIL), false);
+
+  function* oneShotHeaders() {
+    yield ['authorization', 'Bearer test-token'];
+    yield ['content-type', 'application/json'];
+  }
+  await wrapped('https://gateway.corp/v1/chat/completions', {
+    method: 'POST',
+    headers: oneShotHeaders(),
+    body: payload,
+  });
+  assert.equal(seenHeaders instanceof Headers, true);
+  assert.equal(seenHeaders.get('authorization'), 'Bearer test-token');
 });
