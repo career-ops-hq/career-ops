@@ -2083,6 +2083,7 @@ if (isMainModule(import.meta.url)) {
   validateFlags(args, KNOWN_FLAGS, USAGE, {
     valueFlags: VALUE_FLAGS,
     requireOperand: true,
+    rejectPositionals: true,
   });
 
   const rawMinThreshold = flagValue(args, '--min-threshold');
