@@ -2779,20 +2779,32 @@ function driftWords(text) {
 // two statements: one shared tool name plus "using" is not the same work.
 const DRIFT_LINK_NEUTRAL = new Set(['using', 'following', 'regarding', 'concerning', 'excluding']);
 
+// What the drift check needs to know about a language: how to cut a text into
+// words, which words are the closed class, which keys two inflections of one
+// word share, which words are in predicate position, and which participles
+// cannot link two statements. English is the original path.
+const DRIFT_EN = {
+  words: driftWords,
+  isFunctionWord: word => DRIFT_FUNCTION_WORDS.has(word),
+  keys: word => driftKeys(word),
+  predicates: statement => predicateWords(statement),
+  linkNeutral: DRIFT_LINK_NEUTRAL,
+};
+
 /** Content words: everything outside the closed class, with no bare numbers (the metric gate owns those). */
-function driftContentWords(text) {
-  return driftWords(text).filter(word => !DRIFT_FUNCTION_WORDS.has(word) && /\p{L}/u.test(word));
+function driftContentWords(text, lang = DRIFT_EN) {
+  return lang.words(text).filter(word => !lang.isFunctionWord(word) && /\p{L}/u.test(word));
 }
 
 /** The key set of a whole statement. */
-function driftKeySet(words) {
+function driftKeySet(words, lang = DRIFT_EN) {
   const keys = new Set();
-  for (const word of words) for (const key of driftKeys(word)) keys.add(key);
+  for (const word of words) for (const key of lang.keys(word)) keys.add(key);
   return keys;
 }
 
 /** Whether any inflection of `word` is in a key set. */
-const hasKey = (keys, word) => [...driftKeys(word)].some(key => keys.has(key));
+const hasKey = (keys, word, lang = DRIFT_EN) => [...lang.keys(word)].some(key => keys.has(key));
 
 /**
  * True for the skills block of templates/cv-template.tex: an `\item` of a list
@@ -2963,14 +2975,14 @@ function splitSwap(entry) {
 const SWAP_FORMAT = 'allow_swaps entries must read "source word -> CV word"';
 
 /** Parse `allow_swaps` entries ("used -> led") into source-key/target-key pairs. */
-function parseSwaps(entries = []) {
+function parseSwaps(entries = [], lang = DRIFT_EN) {
   return entries.map((entry) => {
     const parts = splitSwap(entry);
     if (!parts) throw new Error(`${SWAP_FORMAT}, got: ${entry}`);
     const [from, to] = parts;
     // Every source-side word must be in the anchor: "used Kafka -> led" must
     // not apply to a bullet whose source mentions Kafka but never says "used".
-    return { from: driftWords(from), to: driftKeySet(driftWords(to)) };
+    return { from: lang.words(from), to: driftKeySet(lang.words(to), lang) };
   });
 }
 
@@ -2982,20 +2994,22 @@ function parseSwaps(entries = []) {
  *
  * @param {string} targetText rendered document
  * @param {string} sourceText the user's source files, joined
- * @param {{allowSwaps?: string[], allowFacts?: string[]}} [options]
+ * @param {{allowSwaps?: string[], allowFacts?: string[], language?: 'en'|'fr'}} [options]
  *   allowFacts: single-word `allow_facts` entries, which the user has declared
  *   true wherever they appear, so they are allowed in predicate position too.
+ *   language: the language of both the document and its sources (default 'en').
  * @returns {{kind: 'drift', value: string, line: string, sourceLine: string, added: string[], blocking: boolean}[]}
  */
-export function bulletDriftClaims(targetText, sourceText, { allowSwaps = [], allowFacts = [] } = {}) {
-  const swaps = parseSwaps(allowSwaps);
-  const declared = driftKeySet(allowFacts.map(fact => String(fact).trim()).filter(fact => !/\s/u.test(fact)));
+export function bulletDriftClaims(targetText, sourceText, { allowSwaps = [], allowFacts = [], language = 'en' } = {}) {
+  const lang = DRIFT_LANGUAGES[language];
+  const swaps = parseSwaps(allowSwaps, lang);
+  const declared = driftKeySet(allowFacts.map(fact => String(fact).trim()).filter(fact => !/\s/u.test(fact)), lang);
   const sources = sourceStatementsOf(sourceText)
     .map(stripListMarker)
     .filter(statement => !HEADING_RE.test(statement))
     .map((statement) => {
-      const content = driftContentWords(statement);
-      return { statement, keys: driftKeySet(content) };
+      const content = driftContentWords(statement, lang);
+      return { statement, keys: driftKeySet(content, lang) };
     })
     .filter(source => source.keys.size);
   if (!sources.length) return [];
@@ -3003,32 +3017,32 @@ export function bulletDriftClaims(targetText, sourceText, { allowSwaps = [], all
   const claims = [];
   for (const bullet of renderedBullets(targetText)) {
     for (const statement of factStatements(bullet).map(stripListMarker)) {
-      const content = [...new Set(driftContentWords(statement))];
+      const content = [...new Set(driftContentWords(statement, lang))];
       if (!content.length) continue;
-      const predicates = predicateWords(statement);
+      const predicates = lang.predicates(statement);
       // Anchor: the source statement sharing the most distinct content words.
       // Two shared words, or every word of a one-word statement: the
       // threshold the scope and authorship checks above use to link entries.
-      const required = Math.min(2, content.filter(word => !DRIFT_LINK_NEUTRAL.has(word)).length);
+      const required = Math.min(2, content.filter(word => !lang.linkNeutral.has(word)).length);
       // Shared words are counted without the bullet's own predicate words: a
       // source that shares the verb under test ("Led ...") must not score on
       // it, tie in as an anchor and then vouch for that verb. The threshold
       // above still counts the whole bullet, so dropping the verb never lets
       // one shared tool name link a bullet on its own.
       const predicateSet = new Set(predicates.map(({ word }) => word));
-      const linking = content.filter(word => !DRIFT_LINK_NEUTRAL.has(word) && !predicateSet.has(word));
+      const linking = content.filter(word => !lang.linkNeutral.has(word) && !predicateSet.has(word));
       // Ties keep every tied statement: which one is "the" anchor would
       // otherwise depend on the order of cv.md, and a word any of them
       // supports is supported.
       let anchors = [];
       let best = 0;
       for (const source of sources) {
-        const shared = linking.filter(word => hasKey(source.keys, word)).length;
+        const shared = linking.filter(word => hasKey(source.keys, word, lang)).length;
         if (shared > best) { best = shared; anchors = [source]; } else if (shared === best && shared) anchors.push(source);
       }
       if (!anchors.length || !required || best < required) continue;
-      const allowedBy = (anchor, word) => hasKey(anchor.keys, word) || hasKey(declared, word)
-        || swaps.some(swap => hasKey(swap.to, word) && swap.from.every(fromWord => hasKey(anchor.keys, fromWord)));
+      const allowedBy = (anchor, word) => hasKey(anchor.keys, word, lang) || hasKey(declared, word, lang)
+        || swaps.some(swap => hasKey(swap.to, word, lang) && swap.from.every(fromWord => hasKey(anchor.keys, fromWord, lang)));
       const unsupported = predicates
         .filter(({ word }) => !anchors.some(anchor => allowedBy(anchor, word)));
       if (!unsupported.length) continue;
@@ -3039,6 +3053,9 @@ export function bulletDriftClaims(targetText, sourceText, { allowSwaps = [], all
         sourceLine: anchors[0].statement,
         added: [...new Set(unsupported.map(({ word }) => word))],
         blocking: unsupported.some(({ certain }) => certain),
+        // Only a non-English finding names its language, so an English one is
+        // the object it always was.
+        ...(language === 'en' ? {} : { language }),
       });
     }
   }
@@ -3048,10 +3065,10 @@ export function bulletDriftClaims(targetText, sourceText, { allowSwaps = [], all
 }
 
 /** Remediation text for a drift finding, shared by assertFacts and the CLI. */
-export function driftClaimAdvice({ added = [], sourceLine = '' }) {
+export function driftClaimAdvice({ added = [], sourceLine = '', language = 'en' }) {
   // The source bullet's own verb, not its first content word: a labelled
   // source ("Billing: Used Kafka ...") would otherwise suggest a swap on a noun.
-  const anchorWord = predicateWords(sourceLine)[0]?.word ?? 'source word';
+  const anchorWord = DRIFT_LANGUAGES[language].predicates(sourceLine)[0]?.word ?? 'source word';
   const swap = `"${anchorWord} -> ${added[0] ?? 'cv word'}"`;
   return `the CV opens a clause with ${added.map(word => `"${word}"`).join(', ')}, which its source bullet does not use. ` +
     'Keep the source\'s verb, or, if the new word is true for this work, add it to cv.md ' +
@@ -3204,6 +3221,365 @@ const ZH_ADOPTION_CHECKS = [
   { target: /成为[^，。；,;]{0,8}标准/gu, source: /标准|规范/u },
 ];
 
+// French (#8696). Space-delimited like English, so the statement and clause
+// split, the opening-verb rule and the token overlap keep the English shape;
+// what changes is the lexicon and the morphology around the verb. French
+// writes a CV bullet with a past participle ("Dirigé la migration"), an
+// infinitive ("Piloter la migration") or the first person ("J'ai piloté la
+// migration"), and the same word is a noun as often as a verb (le pilote, la
+// porte, le conduit, l'aide), so a bare present form counts as a verb only
+// before an object.
+//
+// The verbs are matched with their accents: dirigé is the participle and
+// dirige the present, and folding the accent would merge the two. Object
+// tokens are accent-folded, so cv.md written without accents still links.
+//
+// The tiers mean what the English ones mean, and the same words are left out
+// on purpose: "développé", "géré" and "assuré" stay unranked, so a source
+// that says them supports a claim instead of capping it (the English
+// "Developed" and "Managed"). "Direction", "gestion" and "pilotage" are
+// nouns, not verbs.
+const frParticiples = stem => [`${stem}é`, `${stem}ée`, `${stem}és`, `${stem}ées`];
+const frVerbForms = stem => [...frParticiples(stem), `${stem}er`];
+const FR_VERB_FORMS = [
+  // Tier 1 — participation. Someone else owned the outcome.
+  [1, [...frVerbForms('particip'), ...frVerbForms('contribu'), ...frVerbForms('aid'), ...frVerbForms('collabor'),
+    'soutenir', 'soutenu', 'soutenue', 'soutenus', 'soutenues']],
+  // Tier 2 — execution. Did the work, without claiming the mandate.
+  [2, [...frVerbForms('implément'), 'construire', 'construit', 'construite', 'construits', 'construites',
+    'concevoir', 'conçu', 'conçue', 'conçus', 'conçues']],
+  // Tier 3 — ownership. Claims the mandate as well as the work.
+  [3, [...frVerbForms('dirig'), ...frVerbForms('pilot'), ...frVerbForms('men'), ...frVerbForms('port'),
+    ...frVerbForms('supervis'), ...frVerbForms('fond'), ...frVerbForms('architectur'), 'conduire']],
+];
+// Present forms that are also a noun: they open a verb only before an object.
+const FR_PRESENT_FORMS = [
+  [1, ['participe', 'contribue', 'aide', 'collabore', 'soutient']],
+  [2, ['implémente', 'conçois', 'conçoit']],
+  [3, ['dirige', 'pilote', 'mène', 'porte', 'supervise', 'fonde', 'conduit']],
+];
+const FR_VERB_TIERS = new Map(FR_VERB_FORMS.flatMap(([tier, forms]) => forms.map(form => [form, tier])));
+const FR_PRESENT_TIERS = new Map(FR_PRESENT_FORMS.flatMap(([tier, forms]) => forms.map(form => [form, tier])));
+
+// "mené à bien" carries out the work, "mené à 40 % de hausse" is a result, and
+// "porté par l'équipe" / "dirigé par X" is somebody else acting: only the
+// first is an ownership claim, the way "led to" is not in English.
+const FR_CAUSAL_VERB_RE = /^(?:mené|menée|menés|menées|mener|mène|porté|portée|portés|portées|porter|porte|conduit|conduire)$/u;
+const FR_PASSIVE_RE = /^(?:par|vers)(?![\p{L}])/u;
+const FR_CAUSAL_RE = /^(?:à|au|aux|sur)(?![\p{L}])/u;
+const FR_CARRIED_OUT_RE = /^à\s+bien(?![\p{L}])/u;
+const FR_OBJECT_OPENER_RE = /^(?:(?:le|la|les|un|une|des|du|mon|ma|mes|notre|nos|ce|cet|cette|ces)(?![\p{L}])|l'|d'|\d)/u;
+const FR_PARTICIPATION_OBJECT_RE = /^(?:à|au|aux)(?![\p{L}])/u;
+
+// Verbs that name something the candidate built or delivered, followed by a
+// marker that nobody else was involved: "livré seul", "développé en
+// autonomie". The marker makes it an ownership claim, the way 独立完成 is.
+const FR_SOLO_VERB = '(?:livr[ée]|d[ée]velopp[ée]|r[ée]alis[ée]|con[çc]u|construit|cr[ée][ée]|d[ée]ploy[ée]|cod[ée]|[ée]crit|impl[ée]ment[ée]|automatis[ée]|int[ée]gr[ée]|refondu|mis\\s+en\\s+(?:place|œuvre|oeuvre))(?:e|s|es)?';
+const FR_SCOPE_PHRASES = [
+  [new RegExp(`^${FR_SOLO_VERB}\\s+(?:enti[eè]rement\\s+)?(?:seule?s?|en\\s+(?:totale\\s+)?autonomie|de\\s+bout\\s+en\\s+bout)(?![\\p{L}])`, 'u'), 3],
+  [/^(?:pris(?:e|es)?|prendre)\s+en\s+charge(?![\p{L}])(?!\s+par(?![\p{L}]))/u, 3],
+  [/^(?:mis(?:e|es)?|mettre)\s+en\s+(?:place|œuvre|oeuvre)(?![\p{L}])(?!\s+par(?![\p{L}]))/u, 2],
+];
+// "J'ai été responsable de la facturation". Read before the subject is
+// stripped, since the verb "été" is what separates this from a title line
+// ("Responsable de la facturation"), which claims nothing.
+const FR_RESPONSIBLE_RE = /^(?:j'(?:ai\s+été|étais)|nous\s+(?:avons\s+été|étions)|je\s+(?:suis|étais))\s+(?:le\s+|la\s+)?(?:seule?\s+)?responsable\s+(?:de|du|des|d')(?![\p{L}])/u;
+// Phrases a source uses for participation that no single word carries.
+const FR_SCOPE_PHRASE_TIERS = [
+  [/^(?:travaillé|travailler)\s+sur(?![\p{L}])/u, 1],
+  [/^(?:fait|faisais)\s+partie\s+(?:de|du|des)(?![\p{L}])/u, 1],
+  [/^membre\s+(?:de|du|des)(?![\p{L}])/u, 1],
+];
+// A heading names a role: any of these supports an ownership claim.
+const FR_TITLE_NOUNS = new Set([
+  'responsable', 'directeur', 'directrice', 'chef', 'lead', 'architecte', 'fondateur', 'fondatrice', 'pilote', 'manager',
+]);
+
+// First-person prose opens with the subject: "J'ai piloté", "Nous avons mené".
+const FR_SUBJECT_RE = /^(?:j'(?:ai|avais)\s+|je\s+|nous\s+avons\s+|nous\s+|on\s+a\s+)/u;
+const FR_ADVERB_RE = /^(?:(?:également|aussi|ensuite|notamment|principalement|activement|entièrement|totalement|pleinement|personnellement|directement|successivement|concrètement|réellement|efficacement|ainsi|puis|et)\s+)+/u;
+// A clause is one work item and the verb that governs it, so a coordinator
+// splits as a comma does, as in SCOPE_CLAUSE_SPLIT_RE.
+const FR_CLAUSE_SPLIT_RE = /\s*[,;:]\s*|\s+(?:et|puis|tandis\s+que|pendant\s+que|avant\s+de|après\s+avoir|apres\s+avoir|ainsi\s+que)\s+/iu;
+
+/** Split a French statement into clauses, so a verb is weighed only against its own work item. */
+function frScopeClauses(statement) {
+  return String(statement ?? '')
+    .split(FR_CLAUSE_SPLIT_RE)
+    .map(clause => clause.trim())
+    .filter(Boolean);
+}
+
+/** A French clause lower-cased, with the typographic apostrophe folded and the quote marks and list marker removed. */
+function frLowerClause(clause) {
+  return stripListMarker(clause).replace(HEADING_RE, '').toLowerCase()
+    .replace(/[‘’]/gu, "'").replace(/^["«»“”\s]+/u, '').trim();
+}
+
+/** A French clause with its subject and leading adverbs removed, so it opens with the verb. */
+function frClauseHead(clause) {
+  return frLowerClause(clause).replace(FR_SUBJECT_RE, '').replace(FR_ADVERB_RE, '').trim();
+}
+
+/** The opening verb of a French clause with its tier, or null when it opens with none or with a noun use. */
+function frOpeningScopeVerb(clause) {
+  const lowered = frLowerClause(clause);
+  const head = lowered.replace(FR_SUBJECT_RE, '').replace(FR_ADVERB_RE, '').trim();
+  const responsible = lowered.match(FR_RESPONSIBLE_RE);
+  if (responsible) return { verb: responsible[0], tier: 3 };
+  for (const [pattern, tier] of FR_SCOPE_PHRASES) {
+    const match = head.match(pattern);
+    if (match) return { verb: match[0], tier };
+  }
+  const word = head.match(/^[\p{L}-]+/u)?.[0];
+  if (!word) return null;
+  const rest = head.slice(word.length).trimStart();
+  let tier = FR_VERB_TIERS.get(word);
+  if (!tier) {
+    tier = FR_PRESENT_TIERS.get(word);
+    if (!tier) return null;
+    if (!FR_OBJECT_OPENER_RE.test(rest) && !(tier === 1 && FR_PARTICIPATION_OBJECT_RE.test(rest))) return null;
+  }
+  if (FR_PASSIVE_RE.test(rest)) return null;
+  if (FR_CAUSAL_VERB_RE.test(word) && FR_CAUSAL_RE.test(rest) && !FR_CARRIED_OUT_RE.test(rest)) return null;
+  return { verb: word, tier };
+}
+
+/** sourceClauseTier for French: a heading takes its strongest verb or title word, a clause its opening verb. */
+function frSourceClauseTier(clause, heading) {
+  if (heading) {
+    const words = frLowerClause(clause).match(/[\p{L}]+/gu) ?? [];
+    return Math.max(0, ...words.map(word => (FR_TITLE_NOUNS.has(word) ? 3
+      : FR_VERB_TIERS.get(word) ?? FR_PRESENT_TIERS.get(word) ?? 0)));
+  }
+  const head = frClauseHead(clause);
+  for (const [pattern, tier] of FR_SCOPE_PHRASE_TIERS) {
+    if (pattern.test(head)) return tier;
+  }
+  return frOpeningScopeVerb(clause)?.tier ?? Infinity;
+}
+
+/** Lower-case a French text and remove its accents, so "système" and "systeme" are one token. */
+function frFold(text) {
+  return String(text ?? '').toLowerCase().replace(/[‘’]/gu, "'")
+    .replace(/œ/gu, 'oe').replace(/æ/gu, 'ae').normalize('NFD').replace(/\p{M}+/gu, '');
+}
+
+// Function words of three or more letters. attributionTokens only knows the
+// English ones, and a shared "pour" or "dans" must not link two entries.
+const FR_STOP_WORDS = new Set([
+  'les', 'des', 'une', 'aux', 'est', 'sont', 'ont', 'qui', 'que', 'dont', 'par', 'pour', 'dans', 'avec', 'sans',
+  'sous', 'sur', 'vers', 'chez', 'entre', 'depuis', 'pendant', 'avant', 'apres', 'lors', 'afin', 'selon', 'via',
+  'mais', 'donc', 'car', 'ainsi', 'aussi', 'comme', 'tout', 'tous', 'toute', 'toutes', 'plus', 'moins', 'tres',
+  'cette', 'ces', 'ses', 'son', 'leur', 'leurs', 'mon', 'mes', 'notre', 'nos', 'votre', 'vos', 'nous', 'vous',
+  'elle', 'ils', 'elles', 'cet', 'ete', 'etre', 'avoir', 'ai', 'avons', 'avait', 'avais', 'etais',
+  'egalement', 'ensuite', 'notamment', 'puis', 'responsable', 'seul', 'seule', 'seuls', 'seules', 'autonomie',
+]);
+const FR_VERB_TOKENS = new Set([...FR_VERB_TIERS.keys(), ...FR_PRESENT_TIERS.keys()].map(frFold));
+
+/**
+ * Object tokens of a French clause: its content words, accent-folded and with
+ * a plural "s" or "x" dropped, scope verbs and function words removed. Scope
+ * verbs are removed so a tier word cannot link two entries.
+ */
+function frScopeObjectTokens(text) {
+  // A verb phrase ("mise en place", "livré seul") is a scope verb too, and
+  // its words must not link two entries either.
+  const head = frClauseHead(text);
+  const verb = frOpeningScopeVerb(text)?.verb;
+  return frFold(verb && head.startsWith(verb) ? head.slice(verb.length) : head)
+    .split(/[^\p{L}\p{N}+#./-]+/u)
+    .map(token => token.replace(/[./-]+$/u, ''))
+    .map(token => (token.length >= 5 && /[sx]$/u.test(token) ? token.slice(0, -1) : token))
+    .filter(token => token.length >= 3 && /\p{L}/u.test(token) && !FR_STOP_WORDS.has(token) && !FR_VERB_TOKENS.has(token));
+}
+
+// The French counterparts of ADOPTION_CHECKS, paired the same way: the wording
+// to catch, and a loose lemma that counts as evidence for it. JavaScript's \b
+// is ASCII-only, so a letter boundary is spelled out.
+const FR_B = '(?<![\\p{L}\\p{N}])';
+const FR_ORG = "(?:entreprise|organisation|soci[eé]t[eé]|groupe|bo[iî]te)";
+const FR_ART = "(?:l['’]\\s*|la\\s+)";
+// Evidence of reach beyond one team. Deliberately loose, like the English
+// side: it can only silence a claim.
+const FR_REACH_EVIDENCE = new RegExp(
+  `${FR_B}(?:toute\\s+${FR_ART}${FR_ORG}|l['’]\\s*ensemble\\s+de\\s+${FR_ART}${FR_ORG}|[àa]\\s+l['’]\\s*[ée]chelle|${FR_ORG}\\s+enti[eè]re|` +
+  `(?:company|org(?:ani[sz]ation)?)[-\\s]?wide|transvers\\p{L}*|tous\\s+les\\s+(?:services|d[ée]partements|[ée]quipes|pays|sites))`, 'iu',
+);
+// "déployé dans" alone is usually an environment ("déployé dans le cloud"),
+// so the claim needs a reach after it: a client, several places, all of them.
+const FR_DEPLOY_REACH = "(?:chez|aupr[eè]s\\s+de|dans\\s+(?:toutes|toute|tous|tout|l['’]\\s*ensemble|plusieurs|\\d+|les\\s+(?:[\\p{L}-]+\\s+){0,2}(?:[ée]quipes|services|filiales|pays|sites|[ée]tablissements|agences)))";
+const FR_USAGE_EVIDENCE = new RegExp(
+  `${FR_B}adopt|${FR_B}(?:utilis|repris|d[ée]ploy)[ée](?:e|s|es)?\\s+(?:par|chez|aupr[eè]s)`, 'iu',
+);
+const FR_ADOPTION_CHECKS = [
+  {
+    target: new RegExp(`${FR_B}utilis[ée](?:e|s|es)?\\s+(?:quotidiennement|tous\\s+les\\s+jours|chaque\\s+jour|au\\s+quotidien)`, 'giu'),
+    source: new RegExp(`${FR_B}(?:quotidien|journalier|tous\\s+les\\s+jours|chaque\\s+jour)`, 'iu'),
+  },
+  {
+    target: new RegExp(
+      `${FR_B}(?:(?:dans|par|[àa]\\s+travers|au\\s+sein\\s+de)\\s+(?:toute\\s+${FR_ART}|l['’]\\s*ensemble\\s+de\\s+${FR_ART})|` +
+      `[àa]\\s+l['’]\\s*[ée]chelle\\s+de\\s+(?:toute\\s+)?${FR_ART})${FR_ORG}`, 'giu',
+    ),
+    source: FR_REACH_EVIDENCE,
+  },
+  { target: new RegExp(`${FR_B}adopt[ée](?:e|s|es)?\\s+par`, 'giu'), source: new RegExp(`${FR_B}adopt`, 'iu') },
+  { target: new RegExp(`${FR_B}utilis[ée](?:e|s|es)?\\s+par`, 'giu'), source: FR_USAGE_EVIDENCE },
+  { target: new RegExp(`${FR_B}repris(?:e|es)?\\s+par`, 'giu'), source: FR_USAGE_EVIDENCE },
+  {
+    target: new RegExp(`${FR_B}d[ée]ploy[ée](?:e|s|es)?\\s+${FR_DEPLOY_REACH}`, 'giu'),
+    source: new RegExp(`${FR_B}adopt|${FR_B}d[ée]ploy[ée](?:e|s|es)?\\s+${FR_DEPLOY_REACH}|${FR_B}d[ée]ploiement\\s+${FR_DEPLOY_REACH}`, 'iu'),
+  },
+  {
+    target: new RegExp(`${FR_B}(?:devenu(?:e|s|es)?\\s+(?:le\\s+|la\\s+|un\\s+|une\\s+)?(?:standard|norme)|standard\\s+(?:dans|au\\s+sein\\s+de|chez|pour\\s+toute))`, 'giu'),
+    source: new RegExp(`${FR_B}(?:standard|norme|normalis|uniformis)`, 'iu'),
+  },
+];
+
+// SOURCE-ANCHORED BULLET DRIFT in French. The check anchors each bullet to one
+// source statement and blocks a word in predicate position that the anchor does
+// not hold in any inflection (see bulletDriftClaims), so it needs four things
+// per language, and the French ones are below: the words to cut a text into
+// (accent-folded, elisions split: "l'outil" is "l" and "outil"), the closed
+// class, the keys two inflections of one word share, and which words are in
+// predicate position.
+//
+// French inflection is suffix-driven, so the keys are the word and the stems
+// left by each common suffix: "piloté", "piloter", "pilote" and "pilotage" all
+// share "pilot". A stem that is too eager only vouches for a verb the source
+// does not hold, which is the safe direction. An irregular participle is
+// folded onto its infinitive first ("mis" → "mettre").
+const FR_DRIFT_FUNCTION_WORDS = new Set([
+  'le', 'la', 'les', 'l', 'un', 'une', 'des', 'du', 'de', 'd', 'au', 'aux', 'a', 'en', 'dans', 'sur', 'sous', 'par',
+  'pour', 'avec', 'sans', 'chez', 'vers', 'entre', 'contre', 'depuis', 'pendant', 'avant', 'apres', 'lors', 'selon',
+  'via', 'afin', 'et', 'ou', 'ni', 'mais', 'donc', 'car', 'que', 'qu', 'qui', 'quoi', 'dont', 'ce', 'cet', 'cette',
+  'ces', 'se', 's', 'sa', 'son', 'ses', 'leur', 'leurs', 'mon', 'ma', 'mes', 'notre', 'nos', 'votre', 'vos', 'ne',
+  'n', 'pas', 'plus', 'moins', 'tres', 'tout', 'tous', 'toute', 'toutes', 'y', 'il', 'elle', 'ils', 'elles', 'on',
+  'je', 'j', 'tu', 'nous', 'vous', 'me', 'm', 'te', 't', 'lui', 'eux', 'est', 'sont', 'etait', 'etaient', 'ete',
+  'etre', 'ai', 'as', 'avons', 'avez', 'ont', 'avait', 'avaient', 'eu', 'avoir', 'comme', 'ainsi', 'aussi',
+  'egalement', 'ensuite', 'puis', 'encore', 'deja', 'meme', 'autre', 'autres', 'chaque', 'plusieurs', 'quelques',
+  'ceux', 'celui', 'celle', 'celles', 'lorsque', 'quand', 'si',
+]);
+const FR_DRIFT_IRREGULAR = new Map(Object.entries({
+  mis: 'mettre', mise: 'mettre', mises: 'mettre', pris: 'prendre', prise: 'prendre', prises: 'prendre',
+  fait: 'faire', faite: 'faire', faits: 'faire', faites: 'faire', conduit: 'conduire', conduite: 'conduire',
+  construit: 'construire', construite: 'construire', construits: 'construire', construites: 'construire',
+  concu: 'concevoir', concue: 'concevoir', concus: 'concevoir', concues: 'concevoir', conception: 'concevoir',
+  ecrit: 'ecrire', ecrite: 'ecrire', ecrits: 'ecrire', ecrites: 'ecrire',
+  soutenu: 'soutenir', soutenue: 'soutenir', soutenus: 'soutenir', soutenues: 'soutenir',
+  obtenu: 'obtenir', obtenue: 'obtenir', obtenus: 'obtenir', devenu: 'devenir', devenue: 'devenir',
+  permis: 'permettre', reduit: 'reduire', reduite: 'reduire', produit: 'produire', produite: 'produire',
+  introduit: 'introduire', introduite: 'introduire', resolu: 'resoudre', resolue: 'resoudre',
+  compris: 'comprendre', comprise: 'comprendre', appris: 'apprendre', repris: 'reprendre', reprise: 'reprendre',
+  entrepris: 'entreprendre', entreprise: 'entreprendre', mene: 'mener', menee: 'mener',
+}));
+const FR_DRIFT_SUFFIXES = [
+  'issements', 'issement', 'ations', 'ation', 'ements', 'ement', 'ages', 'age', 'eurs', 'eur', 'euses', 'euse',
+  'ions', 'ion', 'ees', 'ee', 'es', 'er', 're', 'ez', 'ons', 'ent', 'ant', 'ais', 'ait', 'e', 's', 'x', 'u', 'i', 't',
+];
+
+/** The comparison keys of one folded French word: itself and the stem each common suffix leaves. */
+const FR_DRIFT_KEY_CACHE = new Map();
+function frDriftKeys(raw) {
+  // Folded here too: an allow_facts entry reaches this as the user typed it.
+  const word = frFold(raw);
+  const cached = FR_DRIFT_KEY_CACHE.get(word);
+  if (cached) return cached;
+  const keys = new Set();
+  for (const form of [word, FR_DRIFT_IRREGULAR.get(word)].filter(Boolean)) {
+    keys.add(form);
+    for (const suffix of FR_DRIFT_SUFFIXES) {
+      if (form.endsWith(suffix) && form.length - suffix.length >= 3) keys.add(form.slice(0, -suffix.length));
+    }
+  }
+  FR_DRIFT_KEY_CACHE.set(word, keys);
+  return keys;
+}
+
+/** Lower-cased, accent-folded word tokens of a French statement, in order; an elision is split off. */
+function frDriftWords(text) {
+  return (frFold(text).replace(/'/gu, ' ').match(/[\p{L}\p{N}][\p{L}\p{N}+#.-]*/gu) ?? [])
+    .map(word => word.replace(/[.-]+$/u, ''))
+    .filter(Boolean);
+}
+
+// Participles that do not end in "-é". Only these forms of FR_DRIFT_IRREGULAR
+// are participles: "conception" and "entreprise" are nouns.
+const FR_DRIFT_PARTICIPLES = new Set([
+  'mis', 'pris', 'fait', 'conduit', 'construit', 'concu', 'concus', 'ecrit', 'soutenu', 'soutenus', 'obtenu', 'obtenus',
+  'devenu', 'devenus', 'permis', 'reduit', 'produit', 'introduit', 'resolu', 'resolus', 'compris', 'appris', 'repris',
+  'entrepris',
+]);
+// "-ité" and "-été" end a noun (qualité, sécurité, société), not a participle.
+const FR_DRIFT_NOUN_ENDING_RE = /(?:ité|été|eté)s?$/u;
+
+// What opens a direct object. "du", "des" and "d'" are left out: a noun takes
+// them as readily as a verb does ("Gestion du projet", "Suivi des incidents"),
+// the way an English preposition after "-ed" does.
+const FR_DRIFT_OBJECT_OPENERS = new Set([
+  'le', 'la', 'les', 'l', 'un', 'une', 'mon', 'ma', 'mes', 'notre', 'nos', 'ce', 'cet', 'cette', 'ces',
+]);
+const FR_DRIFT_SUBJECTS = new Set(['j', 'je', 'nous']);
+const FR_DRIFT_AUXILIARIES = new Set(['ai', 'avons', 'avais', 'avions']);
+// "-ment" adverbs open a clause as in English "-ly": "Activement piloté ...".
+const FR_DRIFT_ADVERB_RE = /^\p{L}+ment$/u;
+const FR_DRIFT_LINK_NEUTRAL = new Set(['utilisant', 'suivant', 'concernant', 'excluant']);
+
+/**
+ * The words in predicate position in a French statement: the first word of
+ * each clause, after a subject ("j'ai", "nous avons") and adverbs. The
+ * statement-initial word always counts. It blocks when it reads as a verb (a
+ * past participle, an irregular one, an infinitive, or any word before an
+ * object); otherwise it may be a noun the bullet opens with ("Gestion de la
+ * facturation"), so it warns. A later clause counts only when it opens with a
+ * participle or an infinitive, and blocks only before an object.
+ *
+ * The participle test reads the accented word, since the folded "pilote" is
+ * the present and the participle "piloté" at once.
+ *
+ * @returns {{word: string, certain: boolean}[]}
+ */
+function frPredicateWords(statement) {
+  const words = [];
+  const isParticiple = raw => (/(?:é|ée|és|ées)$/u.test(raw) && !FR_DRIFT_NOUN_ENDING_RE.test(raw))
+    || FR_DRIFT_PARTICIPLES.has(frFold(raw));
+  // An infinitive is a verb only before an object: "premier", "dossier" and
+  // "poker" end in "-er" too.
+  const isInfinitive = raw => /er$/u.test(raw) && raw.length > 4;
+  const text = stripListMarker(statement);
+  const label = text.match(/^([^,;:.!?]{1,60}):\s+(?=\S)/u);
+  if (label) {
+    const [first] = frLowerClause(label[1]).replace(/'/gu, ' ').match(/[\p{L}]+/gu) ?? [];
+    if (first && isParticiple(first)) words.push({ word: frFold(first), certain: true });
+  }
+  frScopeClauses(label ? text.slice(label[0].length) : text).forEach((clause, index) => {
+    let raw = (frLowerClause(clause).replace(/'/gu, ' ').match(/[\p{L}\p{N}][\p{L}\p{N}+#.-]*/gu) ?? []);
+    while (raw.length && (FR_DRIFT_SUBJECTS.has(frFold(raw[0])) || FR_DRIFT_ADVERB_RE.test(raw[0]))) {
+      const subject = FR_DRIFT_SUBJECTS.has(frFold(raw[0]));
+      raw = raw.slice(1);
+      if (subject && raw.length && FR_DRIFT_AUXILIARIES.has(frFold(raw[0]))) raw = raw.slice(1);
+    }
+    const [first, next] = raw;
+    if (!first) return;
+    const folded = frFold(first);
+    if (FR_DRIFT_FUNCTION_WORDS.has(folded) || !/\p{L}/u.test(first)) return;
+    const takesObject = FR_DRIFT_OBJECT_OPENERS.has(frFold(next ?? '')) || /^\d/u.test(next ?? '');
+    if (index === 0) words.push({ word: folded, certain: isParticiple(first) || takesObject });
+    else if (isParticiple(first) || (isInfinitive(first) && takesObject)) words.push({ word: folded, certain: takesObject });
+  });
+  return words;
+}
+
+const DRIFT_FR = {
+  words: frDriftWords,
+  isFunctionWord: word => FR_DRIFT_FUNCTION_WORDS.has(word),
+  keys: frDriftKeys,
+  predicates: frPredicateWords,
+  linkNeutral: FR_DRIFT_LINK_NEUTRAL,
+};
+const DRIFT_LANGUAGES = { en: DRIFT_EN, fr: DRIFT_FR };
+
 // One entry per language the scope and adoption checks can read. English is
 // the original path, unchanged. A language without an entry is not checked,
 // and verifyFacts reports that instead of a clean pass.
@@ -3225,6 +3601,15 @@ const SCOPE_PROFILES = {
     tokens: zhScopeObjectTokens,
     accuses: zhScopeAccuses,
     adoptionChecks: ZH_ADOPTION_CHECKS,
+  },
+  fr: {
+    statements: factStatements,
+    clauses: frScopeClauses,
+    openingVerb: frOpeningScopeVerb,
+    sourceTier: frSourceClauseTier,
+    tokens: frScopeObjectTokens,
+    accuses: (shared, tokens) => shared.length >= Math.min(2, tokens.length),
+    adoptionChecks: FR_ADOPTION_CHECKS,
   },
 };
 
@@ -3594,19 +3979,74 @@ function looksEnglish(text) {
   if (letters.length && nonLatin.length / letters.length > 0.3) return false;
   let english = 0;
   let other = 0;
-  // Addresses are not prose. "com" is Portuguese for "with", so the contact
-  // line of a short CV (jane@example.com, github.com/jane) counted as two or
-  // three Portuguese words and outvoted its English (#5348).
-  // Start each address at a token boundary instead of retrying every suffix
-  // of a long non-address token (quadratic time for pasted text/OCR).
-  const prose = text.replace(/(?<!\S)(?:\S+@\S+|\S+:\/\/\S+)|(?<![\p{L}\p{N}-])[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+\S*/gu, ' ');
-  for (const [word] of prose.matchAll(/[\p{L}]+/gu)) {
-    if (word.length > 1 && word === word.toUpperCase()) continue;
+  for (const word of proseWords(text)) {
     const lower = word.toLowerCase();
     if (ENGLISH_FUNCTION_WORDS.has(lower)) english++;
     else if (OTHER_FUNCTION_WORDS.has(lower)) other++;
   }
   return !(other >= 2 && other > english);
+}
+
+/**
+ * The words of a text that count as evidence of its language: letter runs,
+ * minus addresses and all-caps tokens.
+ *
+ * Addresses are not prose. "com" is Portuguese for "with", so the contact
+ * line of a short CV (jane@example.com, github.com/jane) counted as two or
+ * three Portuguese words and outvoted its English (#5348). Each address
+ * starts at a token boundary instead of retrying every suffix of a long
+ * non-address token (quadratic time for pasted text/OCR).
+ */
+function proseWords(text) {
+  const prose = text.replace(/(?<!\S)(?:\S+@\S+|\S+:\/\/\S+)|(?<![\p{L}\p{N}-])[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+\S*/gu, ' ');
+  const words = [];
+  for (const [word] of prose.matchAll(/[\p{L}]+/gu)) {
+    if (word.length > 1 && word === word.toUpperCase()) continue;
+    words.push(word);
+  }
+  return words;
+}
+
+// Function words that only French uses among the languages above. Words French
+// shares with Spanish, Portuguese, Italian or German are left out, and so are
+// `le`, `de`, `en` and `la`, which three of those languages also write: a text
+// reads as French only when these outnumber every other language's words.
+const FRENCH_FUNCTION_WORDS = new Set([
+  'les', 'des', 'du', 'et', 'pour', 'avec', 'par', 'une', 'dans', 'sur', 'au', 'aux', 'est', 'qui',
+  'sont', 'ont', 'cette', 'ces', 'leurs', 'chez',
+]);
+// What OTHER_FUNCTION_WORDS holds that French writes too: counting these as
+// another language's evidence would make a French text "not French".
+const FRENCH_SHARED_WORDS = new Set([
+  ...FRENCH_FUNCTION_WORDS, 'le', 'de', 'en', 'la', 'que', 'se', 'es', 'y', 'il', 'da', 'di',
+]);
+
+/**
+ * Whether a text reads as French, for the scope and adoption checks.
+ *
+ * The same discipline as looksEnglish: Latin script, addresses and all-caps
+ * tokens skipped, and at least two function words only French uses, more of
+ * them than English ones and than the function words of any other market
+ * language. A text with no evidence either way is not French, so it keeps
+ * reporting that it was not checked.
+ *
+ * @param {string} text plain text, after stripMarkup
+ * @returns {boolean}
+ */
+function looksFrench(text) {
+  const letters = text.match(/\p{L}/gu) ?? [];
+  const nonLatin = text.match(/(?!\p{Script=Latin})\p{L}/gu) ?? [];
+  if (letters.length && nonLatin.length / letters.length > 0.3) return false;
+  let french = 0;
+  let english = 0;
+  let other = 0;
+  for (const word of proseWords(text)) {
+    const lower = word.toLowerCase();
+    if (FRENCH_FUNCTION_WORDS.has(lower)) french++;
+    else if (ENGLISH_FUNCTION_WORDS.has(lower)) english++;
+    else if (OTHER_FUNCTION_WORDS.has(lower) && !FRENCH_SHARED_WORDS.has(lower)) other++;
+  }
+  return french >= 2 && french > english && french > other;
 }
 
 // Characters whose Traditional and Simplified forms differ, paired by
@@ -3618,16 +4058,17 @@ const TRADITIONAL_HAN = '們這個與為開發實現設計負責參協經驗從�
 const SIMPLIFIED_HAN = '们这个与为开发实现设计负责参协经验从统导带领对时会来过进业务产项数据团队户级员网优构编写机处际标';
 
 /**
- * The language the scope and adoption checks read a text in: 'en', 'zh'
- * (Simplified Chinese), or null when no profile covers it.
+ * The language the scope and adoption checks read a text in: 'en', 'fr',
+ * 'zh' (Simplified Chinese), or null when no profile covers it.
  *
  * Chinese is Han script above 30% of the letters, the bar looksEnglish already
  * uses for "not English", with almost no kana (Japanese mixes kanji and kana)
  * and more Simplified than Traditional forms. Everything else is decided by
- * looksEnglish exactly as before.
+ * looksEnglish exactly as before, and a text it rejects is French when
+ * looksFrench finds it so.
  *
  * @param {string} text plain text, after stripMarkup
- * @returns {'en'|'zh'|null}
+ * @returns {'en'|'fr'|'zh'|null}
  */
 function scopeLanguage(text) {
   const letters = text.match(/\p{L}/gu) ?? [];
@@ -3639,7 +4080,8 @@ function scopeLanguage(text) {
     if (kana.length <= han.length * 0.05 && traditional <= simplified) return 'zh';
     return null;
   }
-  return looksEnglish(text) ? 'en' : null;
+  if (looksEnglish(text)) return 'en';
+  return looksFrench(text) ? 'fr' : null;
 }
 
 /**
@@ -3651,24 +4093,28 @@ function scopeLanguage(text) {
  * document they could not read. Reporting the gap through `coverage` keeps
  * that from reading as "checked and clean".
  *
- * @param {'en'|'zh'|null} targetLanguage
- * @param {'en'|'zh'|null} sourceLanguage
+ * @param {'en'|'fr'|'zh'|null} targetLanguage
+ * @param {'en'|'fr'|'zh'|null} sourceLanguage
  * @returns {string|null}
  */
 function scopeLanguageGap(targetLanguage, sourceLanguage) {
   if (targetLanguage && targetLanguage === sourceLanguage) return null;
   const advice = 'Check ownership verbs and adoption claims by hand.';
-  if (targetLanguage !== 'zh' && sourceLanguage !== 'zh') {
+  // Only English and an uncovered language: the one pairing with nothing
+  // else to name. A pairing with French or Chinese says which one.
+  const plain = language => language !== 'zh' && language !== 'fr';
+  if (plain(targetLanguage) && plain(sourceLanguage)) {
     const targetEnglish = targetLanguage === 'en';
     const sourceEnglish = sourceLanguage === 'en';
     const subject = !targetEnglish && !sourceEnglish
       ? 'The document and its sources are'
       : !targetEnglish ? 'The document is' : 'Its sources are';
     return `${subject} not in English, so the scope-verb, bullet-drift and adoption checks did not run: their word lists ` +
-      `cover only English and Simplified Chinese. ${advice}`;
+      `cover only English, French and Simplified Chinese. ${advice}`;
   }
   const name = language => (language === 'zh' ? 'Simplified Chinese'
-    : language === 'en' ? 'English' : 'a language the checks do not cover');
+    : language === 'fr' ? 'French'
+      : language === 'en' ? 'English' : 'a language the checks do not cover');
   return `The document is in ${name(targetLanguage)} and its sources are in ${name(sourceLanguage)}, so the ` +
     `scope-verb, bullet-drift and adoption checks did not run: they compare a document only with sources in the same language. ${advice}`;
 }
@@ -4183,9 +4629,12 @@ export function verifyFacts(targetText, {
   // scope finding the user waived in allow_facts reports nothing, so it must
   // not hide a drift elsewhere in the same bullet.
   const scopeLines = new Set(scopeFacts.filter(({ value }) => !allowedFacts.has(value)).map(({ line }) => line));
-  // The drift check's closed word class and inflection folding are English,
-  // so it runs only on an English document with English sources.
-  const driftFacts = (languageGap || scopeTargetLanguage !== 'en' ? [] : bulletDriftClaims(targetText, sourceText, { allowSwaps: config.allow_swaps, allowFacts: config.allow_facts }))
+  // The drift check's closed word class and inflection folding are per
+  // language (DRIFT_LANGUAGES: English and French). A document in another
+  // language, Chinese included, does not run it.
+  const driftFacts = (languageGap || !DRIFT_LANGUAGES[scopeTargetLanguage]
+    ? []
+    : bulletDriftClaims(targetText, sourceText, { allowSwaps: config.allow_swaps, allowFacts: config.allow_facts, language: scopeTargetLanguage }))
     .filter(({ line }) => !scopeLines.has(line));
   // A teammate's sentence can contain the exact wording of an unsupported
   // authorship claim, so sourceContainsFact must not waive that finding.

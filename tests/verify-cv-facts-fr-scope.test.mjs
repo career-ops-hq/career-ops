@@ -1,0 +1,310 @@
+// tests/verify-cv-facts-fr-scope.test.mjs — the scope-verb, bullet-drift and
+// adoption checks of verify-cv-facts.mjs on a French document checked against
+// a French cv.md (#8696).
+//
+// Before the `fr` profile a French CV or letter got `scope-not-checked`: the
+// three checks did not run and the agent flow read the warning as a pass. Each
+// case below runs the French wording and expects the verdict its English
+// counterpart gets, and the cases that keep a language unchecked pin that it
+// still says so, never a clean pass.
+//
+// All names and figures are synthetic.
+import { pass, fail, rmSync, ROOT } from './helpers.mjs';
+import assert from 'node:assert';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import {
+  verifyFacts, scopeInflationClaims, adoptionClaims, bulletDriftClaims, driftClaimAdvice,
+} from '../verify-cv-facts.mjs';
+
+const ok = (name, fn) => { try { fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); } };
+
+const FR_SOURCE = `## Expérience
+
+- Participé à la migration du système de facturation, contribué au basculement de la base de données.
+- Contribué à certaines fonctionnalités de l'outil interne.
+- Piloté la refonte du portail client avec l'équipe produit.
+- Utilisé Kafka pour l'ingestion d'événements dans le service de paiement.
+- Mise en place de tests automatisés sur le service de paiement.
+`;
+
+const work = mkdtempSync(join(tmpdir(), 'cv-facts-fr-'));
+const frSrc = join(work, 'fr-src.md');
+const enSrc = join(work, 'en-src.md');
+const cfg = join(work, 'cfg.json');
+writeFileSync(frSrc, FR_SOURCE);
+writeFileSync(enSrc, 'Contributed to the billing migration for the payments team and the customers.');
+writeFileSync(cfg, '{}');
+const list = (...items) => `<html lang="fr"><body><ul>${items.map(item => `<li>${item}</li>`).join('')}</ul></body></html>`;
+const check = (doc, source = frSrc) => verifyFacts(doc, { sourcePaths: [source], configPath: cfg });
+const scope = (target, source = FR_SOURCE) => scopeInflationClaims(target, source, 'fr').map(claim => claim.value);
+const adoption = (target, source = FR_SOURCE) => adoptionClaims(target, source, 'fr').map(claim => claim.value).sort();
+const drift = (target, source = FR_SOURCE) => bulletDriftClaims(list(target), source, { language: 'fr' });
+
+try {
+  console.log('\nverify-cv-facts — French scope, adoption and drift checks');
+
+  // ── Coverage: the checks run, and the warning is gone ──
+  ok('a French CV against a French cv.md is read: no "not checked" coverage', () => {
+    const result = check(list(
+      'Participé à la migration du système de facturation, contribué au basculement de la base de données.',
+      "Contribué à certaines fonctionnalités de l'outil interne.",
+    ));
+    assert.strictEqual(result.verdict, 'pass');
+    assert.strictEqual(result.coverage, null);
+  });
+
+  ok('the CLI no longer prints the "not in English" sentence for a French CV', () => {
+    const doc = join(work, 'out.html');
+    writeFileSync(doc, list('Participé à la migration du système de facturation, pour les équipes de la société.', "Contribué à certaines fonctionnalités de l'outil interne."));
+    const run = spawnSync(process.execPath, [join(ROOT, 'verify-cv-facts.mjs'), doc, '--source', frSrc, '--config', cfg], { encoding: 'utf-8' });
+    const output = `${run.stdout}${run.stderr}`;
+    assert.strictEqual(run.status, 0, output);
+    assert.ok(!/not checked|not in English|did not run/.test(output), output);
+  });
+
+  ok('the French repro blocks the inflated verbs on a CV and on a letter', () => {
+    const cv = check(list(
+      'Dirigé la migration du système de facturation, livré seul le basculement de la base de données.',
+      "Fondé l'outil interne, adopté par toute l'entreprise, utilisé quotidiennement.",
+    ));
+    assert.strictEqual(cv.verdict, 'block');
+    assert.strictEqual(cv.coverage, null);
+    const kinds = cv.unsupportedFacts.filter(claim => claim.kind === 'scope').map(claim => claim.value);
+    assert.deepStrictEqual(kinds.sort(), [
+      "fondé l'outil interne",
+      'dirigé la migration du système de facturation',
+      'livré seul le basculement de la base de données',
+    ].sort());
+    const letter = check("J'ai dirigé la migration du système de facturation et piloté le basculement de la base de données.");
+    assert.strictEqual(letter.verdict, 'block');
+    assert.strictEqual(letter.coverage, null);
+  });
+
+  ok('adoption claims warn on a French CV and carry the claim, not a block', () => {
+    const result = check(list("Outil adopté par toute l'entreprise, utilisé quotidiennement par les équipes."));
+    assert.strictEqual(result.coverage, null);
+    const values = result.advisoryFacts.filter(claim => claim.kind === 'adoption').map(claim => claim.value).sort();
+    assert.deepStrictEqual(values, ['adopté par', "par toute l'entreprise", 'utilisé quotidiennement']);
+    assert.strictEqual(result.unsupportedFacts.some(claim => claim.kind === 'adoption'), false);
+  });
+
+  // ── Languages without a profile stay unchecked, and say so ──
+  ok('Spanish, German, Italian and Portuguese documents are still reported as not checked', () => {
+    const cases = [
+      ['Lideré la migración de facturación para el equipo de pagos y los clientes.', 'Contribuí a la migración de facturación para el equipo de pagos.'],
+      ['Leitung der Migration der Abrechnung für das Team und die Kunden.', 'Mitarbeit an der Migration der Abrechnung für das Team und die Kunden.'],
+      ['Ho guidato la migrazione della fatturazione per il team e i clienti della società.', 'Ho contribuito alla migrazione della fatturazione per il team e i clienti della società.'],
+      ['Liderei a migração da faturação para a equipa de pagamentos e os clientes.', 'Contribuí para a migração da faturação para a equipa de pagamentos.'],
+    ];
+    for (const [target, source] of cases) {
+      const src = join(work, 'other-src.md');
+      writeFileSync(src, source);
+      const result = check(target, src);
+      assert.strictEqual(result.coverage?.reason, 'scope-not-checked', target);
+      assert.notStrictEqual(result.verdict, 'pass', target);
+    }
+  });
+
+  ok('a French document with an English source, and the reverse, is reported as not checked and names French', () => {
+    const frDoc = check('Dirigé la migration du système de facturation pour les équipes.', enSrc);
+    assert.strictEqual(frDoc.coverage?.reason, 'scope-not-checked');
+    assert.match(frDoc.coverage.message, /French/);
+    assert.strictEqual(frDoc.unsupportedFacts.some(claim => claim.kind === 'scope'), false);
+    const enDoc = check('Led the billing migration.', frSrc);
+    assert.strictEqual(enDoc.coverage?.reason, 'scope-not-checked');
+    assert.match(enDoc.coverage.message, /French/);
+  });
+
+  ok('a text too short to be recognised as French is not checked, never passed', () => {
+    const result = check('Dirigé la migration.', frSrc);
+    assert.strictEqual(result.coverage?.reason, 'scope-not-checked');
+  });
+
+  ok('English still reads as English and still blocks the same inflation', () => {
+    const src = join(work, 'en-cv.md');
+    writeFileSync(src, '- Contributed to the billing migration for the payments team.');
+    const result = check('<ul><li>Led the billing migration for the payments team.</li></ul>', src);
+    assert.strictEqual(result.verdict, 'block');
+    assert.strictEqual(result.coverage, null);
+    assert.deepStrictEqual(result.unsupportedFacts.filter(claim => claim.kind === 'scope').map(claim => claim.value), ['led the billing migration for the payments team']);
+  });
+
+  // ── Scope inflation: detected ──
+  ok('an ownership verb over a participation source is reported, in every form a CV writes it', () => {
+    for (const target of [
+      'Dirigé la migration du système de facturation.',
+      "J'ai piloté la migration du système de facturation.",
+      'Nous avons mené la migration du système de facturation.',
+      'Piloter la migration du système de facturation.',
+      'Pilote la migration du système de facturation.',
+      'Supervisé la migration du système de facturation.',
+      'Fondé la migration du système de facturation.',
+      "J'ai également dirigé la migration du système de facturation.",
+    ]) {
+      assert.strictEqual(scope(target).length, 1, target);
+    }
+  });
+
+  ok('a solo or end-to-end claim is ownership, and so is "mené à bien"', () => {
+    for (const target of [
+      'Livré seul la migration du système de facturation.',
+      'Développé en autonomie la migration du système de facturation.',
+      'Mené à bien la migration du système de facturation.',
+      "J'ai été responsable de la migration du système de facturation.",
+      'Pris en charge la migration du système de facturation.',
+    ]) {
+      assert.strictEqual(scope(target).length, 1, target);
+    }
+  });
+
+  ok('an execution verb over a participation source is reported', () => {
+    for (const target of [
+      'Conçu la migration du système de facturation.',
+      'Construit la migration du système de facturation.',
+      'Mise en place de la migration du système de facturation.',
+      'Implémenté la migration du système de facturation.',
+    ]) {
+      assert.strictEqual(scope(target).length, 1, target);
+    }
+  });
+
+  ok('each clause of a compound bullet is weighed against its own work item', () => {
+    const found = scope("Participé à la migration du système de facturation et dirigé la refonte du portail client avec l'équipe produit.");
+    assert.deepStrictEqual(found, []);
+    const inflated = scope("Participé à la refonte du portail client et dirigé la migration du système de facturation.");
+    assert.deepStrictEqual(inflated, ['dirigé la migration du système de facturation']);
+  });
+
+  // ── Scope inflation: accepted ──
+  ok('the source verb, a weaker verb and a restatement are accepted', () => {
+    for (const target of [
+      'Participé à la migration du système de facturation.',
+      'Contribué à la migration du système de facturation.',
+      'Aidé à la migration du système de facturation.',
+      "J'ai participé à la migration des systèmes de facturation.",
+      'Piloté la refonte du portail client.',
+    ]) {
+      assert.deepStrictEqual(scope(target), [], target);
+    }
+  });
+
+  ok('a source that already says the stronger verb, or a verb the table cannot rank, supports the claim', () => {
+    assert.deepStrictEqual(scope('Dirigé la refonte du portail client.'), []);
+    assert.deepStrictEqual(scope('Dirigé la migration du système de facturation.', '- Développé la migration du système de facturation.'), []);
+    assert.deepStrictEqual(scope('Dirigé la migration du système de facturation.', "- J'ai dirigé la migration du système de facturation."), []);
+  });
+
+  ok('a title, a heading and an unrelated entry do not make a claim', () => {
+    assert.deepStrictEqual(scope('Pilote de projet pour la migration du système de facturation.'), []);
+    assert.deepStrictEqual(scope('Responsable de la migration du système de facturation.'), []);
+    assert.deepStrictEqual(scope('Dirigé la migration de la plateforme de paiement.'), []);
+    assert.deepStrictEqual(scope('Dirigé la migration du système de facturation.', '### Migration du système de facturation'), []);
+    // A heading naming a role supports the claim.
+    assert.deepStrictEqual(scope('Dirigé la migration du système de facturation.', '### Responsable de la migration du système de facturation'), []);
+  });
+
+  ok('causation and the passive are not ownership: "porté à", "mené à", "dirigé par"', () => {
+    for (const target of [
+      'Porté à 99 % la disponibilité du système de facturation.',
+      'Mené à une baisse des coûts du système de facturation.',
+      'Dirigé par la migration du système de facturation.',
+      'Porté par la migration du système de facturation.',
+    ]) {
+      assert.deepStrictEqual(scope(target), [], target);
+    }
+  });
+
+  ok('accents do not change what is read: cv.md without them links to the CV with them', () => {
+    assert.strictEqual(scope('Dirigé la migration du système de facturation.', '- Participe a la migration du systeme de facturation.').length, 0, 'unranked present is a supporting source');
+    assert.strictEqual(scope('Dirigé la migration du système de facturation.', '- Participé à la migration du systeme de facturation.').length, 1);
+  });
+
+  // ── Adoption ──
+  ok('adoption wording the sources never make is reported', () => {
+    assert.deepStrictEqual(adoption("Outil adopté par toute l'entreprise."), ['adopté par', "par toute l'entreprise"]);
+    assert.deepStrictEqual(adoption("Outil utilisé par plusieurs équipes."), ['utilisé par']);
+    assert.deepStrictEqual(adoption("Outil repris par l'équipe support."), ['repris par']);
+    assert.deepStrictEqual(adoption('Outil utilisé quotidiennement.'), ['utilisé quotidiennement']);
+    assert.deepStrictEqual(adoption("Outil déployé chez 5 clients."), ['déployé chez']);
+    assert.deepStrictEqual(adoption("Outil déployé dans toutes les filiales."), ['déployé dans toutes']);
+    assert.deepStrictEqual(adoption("Mise en place à l'échelle de l'entreprise."), ["à l'échelle de l'entreprise"]);
+    assert.deepStrictEqual(adoption('Devenu le standard de la plateforme.'), ['devenu le standard']);
+  });
+
+  ok('a source that states the adoption in its own words supports it', () => {
+    assert.deepStrictEqual(adoption("Outil adopté par toute l'entreprise.", "- L'outil a été adopté par les équipes."), ["par toute l'entreprise"]);
+    assert.deepStrictEqual(adoption('Outil adopté par les équipes.', "- L'outil a été adopté par les équipes."), []);
+    assert.deepStrictEqual(adoption('Outil utilisé quotidiennement.', "- Utilisé tous les jours par l'équipe support."), []);
+    assert.deepStrictEqual(adoption("Outil utilisé par toute l'entreprise.", "- Utilisé par toute l'entreprise."), []);
+    assert.deepStrictEqual(adoption('Outil utilisé par plusieurs équipes.', "- Utilisé par l'équipe support."), []);
+  });
+
+  ok('a tool the CV merely used, or a place it deployed to, is not an adoption claim', () => {
+    // "Utilisé Kafka" in the source does not vouch for "utilisé par", and an
+    // environment after "déployé dans" is not a reach.
+    assert.deepStrictEqual(adoption('Utilisé Kafka pour ingérer des événements.'), []);
+    assert.deepStrictEqual(adoption('Déployé dans le cloud AWS.'), []);
+    assert.deepStrictEqual(adoption("Au sein de l'entreprise Acme, j'ai développé un outil."), []);
+    assert.deepStrictEqual(adoption('Déployé sur AWS avec Terraform.'), []);
+  });
+
+  // ── Bullet drift ──
+  ok('a keyword-preserving bullet that changes what was done is reported', () => {
+    const dirige = drift("Dirigé une migration Kafka pour le service de paiement");
+    assert.strictEqual(dirige.length, 1);
+    assert.deepStrictEqual(dirige[0].added, ['dirige']);
+    assert.strictEqual(dirige[0].blocking, true);
+    assert.strictEqual(dirige[0].language, 'fr');
+    assert.strictEqual(drift('Spearheadé le déploiement Kafka pour le service de paiement').length, 1);
+    assert.strictEqual(drift("Conçu l'API Kafka, déployé le service de paiement").length, 1);
+  });
+
+  ok('inflections, nominalisations and the infinitive of the source verb are accepted', () => {
+    for (const target of [
+      "Utilisé Kafka pour l'ingestion d'événements dans le service de paiement",
+      "J'ai utilisé Kafka pour l'ingestion d'événements dans le service de paiement",
+      "Utiliser Kafka pour l'ingestion d'événements dans le service de paiement",
+      'Pilotage de la refonte du portail client avec l\'équipe produit',
+      'Piloter la refonte du portail client avec l\'équipe produit',
+      "Conception de l'ingestion d'événements dans le service de paiement avec Kafka",
+      'Qualité logicielle : mise en place de tests automatisés sur le service de paiement',
+    ]) {
+      assert.deepStrictEqual(drift(target).filter(claim => claim.blocking), [], target);
+    }
+  });
+
+  ok('an opening noun the source lacks warns instead of blocking', () => {
+    const noun = drift("Sécurité du service de paiement avec Kafka pour l'ingestion d'événements");
+    assert.strictEqual(noun.length, 1);
+    assert.strictEqual(noun[0].blocking, false);
+    assert.strictEqual(drift("Premier module Kafka pour l'ingestion d'événements dans le service de paiement")[0]?.blocking ?? false, false);
+  });
+
+  ok('an allow_swaps entry and an allow_facts word waive a French drift', () => {
+    const target = list('Supervisé une migration Kafka pour le service de paiement');
+    const base = { language: 'fr' };
+    assert.strictEqual(bulletDriftClaims(target, FR_SOURCE, base).length, 1);
+    assert.strictEqual(bulletDriftClaims(target, FR_SOURCE, { ...base, allowSwaps: ['utilisé -> supervisé'] }).length, 0);
+    assert.strictEqual(bulletDriftClaims(target, FR_SOURCE, { ...base, allowFacts: ['supervisé'] }).length, 0);
+  });
+
+  ok('the drift advice names the source verb of a French line', () => {
+    const [claim] = drift('Dirigé une migration Kafka pour le service de paiement');
+    assert.match(driftClaimAdvice(claim), /"utilise -> dirige"/);
+  });
+
+  ok('the verdict reports a French drift, and an English one is unchanged', () => {
+    const result = check(list('Dirigé une migration Kafka pour le service de paiement'));
+    assert.strictEqual(result.verdict, 'block');
+    assert.ok(result.unsupportedFacts.some(claim => claim.kind === 'drift'));
+    const src = join(work, 'en-drift.md');
+    writeFileSync(src, '- Used Kafka for event ingestion in the billing service.');
+    const en = check(list('Led a Kafka migration for the billing service.').replace('lang="fr"', 'lang="en"'), src);
+    assert.ok(en.unsupportedFacts.some(claim => claim.kind === 'drift' && !('language' in claim)));
+  });
+} finally {
+  rmSync(work, { recursive: true, force: true });
+}
