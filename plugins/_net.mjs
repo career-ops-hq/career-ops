@@ -84,8 +84,9 @@ export function isLoopbackHost(raw) {
 }
 
 export async function resolveAndValidate(hostname, { allowsLocalhost = false, timeoutMs = DEFAULT_DNS_TIMEOUT_MS, lookup = dnsLookup } = {}) {
+  const lookupHost = String(hostname ?? '').trim().replace(/^\[|\]$/g, '');
   const clean = normalizeHostEntry(hostname);
-  if (!clean) throw new Error('plugin egress: empty hostname');
+  if (!clean || !lookupHost) throw new Error('plugin egress: empty hostname');
 
   // An IP literal host: validate directly (no DNS).
   if (isIP(clean)) {
@@ -97,8 +98,11 @@ export async function resolveAndValidate(hostname, { allowsLocalhost = false, ti
   }
 
   const lower = clean.toLowerCase();
-  if (LOOPBACK_HOSTS.has(lower) || lower.endsWith('.localhost')) {
+  if (LOOPBACK_HOSTS.has(lower)) {
     if (allowsLocalhost) return ['127.0.0.1'];
+    throw new Error(`plugin egress to ${clean} is blocked (loopback host without allowsLocalhost)`);
+  }
+  if (lower.endsWith('.localhost') && !allowsLocalhost) {
     throw new Error(`plugin egress to ${clean} is blocked (loopback host without allowsLocalhost)`);
   }
   if (lower.endsWith('.local') || lower.endsWith('.internal')) {
@@ -116,22 +120,21 @@ export async function resolveAndValidate(hostname, { allowsLocalhost = false, ti
         err.code = 'dns_timeout';
         reject(err);
       }, limit);
-      timer.unref?.();
     });
     // A late rejection from the abandoned lookup must not become an unhandled one.
-    const pending = Promise.resolve(lookup(clean, { all: true }));
+    const pending = Promise.resolve(lookup(lookupHost, { all: true }));
     pending.catch(() => {});
     addrs = await Promise.race([pending, timeout]);
   } catch (err) {
-    throw new Error(`plugin egress: cannot resolve ${clean} — ${err.message}`);
+    throw new Error(`plugin egress: cannot resolve ${lookupHost} — ${err.message}`);
   } finally {
     clearTimeout(timer);
   }
-  if (!addrs.length) throw new Error(`plugin egress: ${clean} resolved to no addresses`);
+  if (!addrs.length) throw new Error(`plugin egress: ${lookupHost} resolved to no addresses`);
   for (const { address } of addrs) {
     if (isBlockedIp(address)) {
       if (allowsLocalhost && isLoopbackLiteral(address)) continue;
-      throw new Error(`plugin egress: ${clean} resolves to a blocked address (${address}) — possible SSRF/rebinding`);
+      throw new Error(`plugin egress: ${lookupHost} resolves to a blocked address (${address}) — possible SSRF/rebinding`);
     }
   }
   return addrs.map(a => a.address);

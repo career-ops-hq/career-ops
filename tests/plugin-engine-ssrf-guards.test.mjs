@@ -95,10 +95,24 @@ test('resolveAndValidate blocks private IPv6, trailing-dot loopback, and .local/
 
   assert.deepEqual(await resolveAndValidate('[::1]', { allowsLocalhost: true, lookup: boom }), ['::1']);
   assert.deepEqual(await resolveAndValidate('0:0:0:0:0:0:0:1', { allowsLocalhost: true, lookup: boom }), ['::1']);
-  assert.deepEqual(await resolveAndValidate('sub.localhost.', { allowsLocalhost: true, lookup: boom }), ['127.0.0.1']);
 
-  const okLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+  const subLoopbackLookup = async (h) => {
+    assert.equal(h, 'sub.localhost.');
+    return [{ address: '127.0.0.1', family: 4 }];
+  };
+  assert.deepEqual(await resolveAndValidate('sub.localhost.', { allowsLocalhost: true, lookup: subLoopbackLookup }), ['127.0.0.1']);
+  await assert.rejects(
+    resolveAndValidate('sub.localhost.', { allowsLocalhost: true, lookup: async () => [{ address: '10.0.0.5', family: 4 }] }),
+    /blocked address/,
+  );
+
+  const seenLookups = [];
+  const okLookup = async (h) => {
+    seenLookups.push(h);
+    return [{ address: '93.184.216.34', family: 4 }];
+  };
   assert.deepEqual(await resolveAndValidate('api.example.com.', { lookup: okLookup }), ['93.184.216.34']);
+  assert.deepEqual(seenLookups, ['api.example.com.']);
 });
 
 test('guardedFetch blocks creds, HTTPS->HTTP downgrades, strips creds across port redirects, and clamps large timeouts', async (t) => {

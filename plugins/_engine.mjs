@@ -546,7 +546,7 @@ function makeGuardedFetch(allowedHosts, { allowsLocalhost = false } = {}) {
     hostOk(current);
     // SSRF: reject a host that resolves to a private/loopback/metadata address
     // (re-checked on every redirect hop). Loopback allowed only when opted in.
-    await resolveAndValidate(normalizeHostEntry(current.hostname), { allowsLocalhost });
+    await resolveAndValidate(current.hostname, { allowsLocalhost });
     let reqHeaders = { ...headers };
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const controller = new AbortController();
@@ -554,7 +554,6 @@ function makeGuardedFetch(allowedHosts, { allowsLocalhost = false } = {}) {
       // headers and then drips (or stalls) is cut off like one that never answers.
       // It is released once the body is read, cancelled or refused.
       const timer = setTimeout(() => controller.abort(), safeTimeoutMs);
-      timer.unref?.();
       const release = () => clearTimeout(timer);
       let res;
       try {
@@ -573,7 +572,7 @@ function makeGuardedFetch(allowedHosts, { allowsLocalhost = false } = {}) {
           throw new Error(`plugin egress refused HTTPS->HTTP downgrade redirect to ${next.href}`);
         }
         hostOk(next); // re-validate the redirect target before following it
-        await resolveAndValidate(normalizeHostEntry(next.hostname), { allowsLocalhost });
+        await resolveAndValidate(next.hostname, { allowsLocalhost });
         if (next.origin !== current.origin) {
           // Don't forward credentials across an origin (host, port, or scheme)
           // change (what the platform fetch does for cross-origin redirects).
@@ -865,7 +864,6 @@ export async function runHook(kind, payload, { root, dataRoot = root, dryRun = f
     const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMER_MS ? timeoutMs : DEFAULT_HOOK_TIMEOUT_MS;
     const timeout = new Promise((_, rej) => {
       timer = setTimeout(() => rej(new Error(`timed out after ${safeTimeoutMs}ms`)), safeTimeoutMs);
-      timer.unref?.();
     });
     try {
       const result = await Promise.race([invoke, timeout]);
