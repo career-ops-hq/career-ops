@@ -33,20 +33,25 @@
  * means "the posting contains wording of this kind", and the reader still has
  * to judge whether the wording is specific enough.
  *
- * English only. Locale mode sets can extend the soft-verb list without editing
- * this file by passing `extraSoftVerbs` to analyzeRoleClarity().
+ * Language packs: ships with English (`en`) and French (`fr`, in
+ * `lib/role-clarity-fr.mjs`). Every active pack reads the posting and the
+ * strongest status per point is kept (first pack wins a tie) — no `--lang`
+ * flag and no language detection, so posting text never chooses a code path.
+ * Pass `{ languages: ['en'] }` to analyzeRoleClarity() to narrow the reading,
+ * or `extraSoftVerbs` to extend the soft-verb list without editing this file.
  *
  * Run: node role-clarity.mjs <jd-file>             (JSON to stdout)
  *      node role-clarity.mjs <jd-file> --summary   (human-readable)
  *      node role-clarity.mjs --self-test
  *
- * Issue #6091 — github.com/career-ops-hq/career-ops
+ * Issues #6091, #8208 — github.com/career-ops-hq/career-ops
  */
 
 import { readFileSync, existsSync, statSync } from 'fs';
 import { isAbsolute, resolve } from 'path';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
+import { FR_PACK } from './lib/role-clarity-fr.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 
 /** Three or more `missing` points trigger the "ask before you commit" list. */
@@ -157,44 +162,94 @@ function firstMatches(segments, test, limit = 2, focus = null) {
   return out;
 }
 
+// --- language packs ---------------------------------------------------------
+// Every pack supplies the same pattern names. EN_PACK is the original English
+// pattern set, unchanged; additional packs live under lib/role-clarity-*.mjs.
+
+export const EN_PACK = Object.freeze({
+  code: 'en',
+
+  // The title after "reports to" must be a real word, not just an article ("Reports to the.")
+  // or a placeholder ("Reports to: TBD", "Reports to: N/A").
+  // A label form counts too: "Reports to: Head of X", "Reporting to – X", "Reports to - X",
+  // with or without Markdown emphasis ("**Reports to:** X", "Reports to: **X**").
+  reportsTo: /(?<![A-Za-z0-9])(?:reports?|reporting)\s+(?:directly\s+)?to[*_]*(?:\s*[:–—][*_]*\s*|\s+-\s*|\s+)[*_]*(?:(?:the|our|a|an)\s+)?(?!(?:the|our|a|an|n\/a|tb[dca]|none|unknown|not\s+(?:specified|disclosed)|to\s+be\s+determined)(?![\p{L}\p{M}0-9]))\p{L}[\p{L}\p{M}\w&/'-]*/iu,
+  // A named department or team: "in the Education Department", "Department of Finance", "Student Services Team".
+  namedDepartment: /\b(?:in|within|of|for|from)\s+(?:the\s+)?[\w&\s-]{2,40}?\b(?:department|division|team|group|office|unit)\b|\b[A-Z][\w&-]+\s+(?:Department|Division|Team|Group|Office|Unit)\b|\b(?:department|division)\s+of\s+[A-Z]\w+/i,
+  supervisorWord: /\b(?:supervisor|line\s+manager|manager|director|head\s+of|team\s+lead|lead)\b/i,
+  supervisorContext: /\b(?:under|with|alongside|led\s+by|guidance\s+of|direction\s+of|join(?:ing)?)\b/i,
+  departmentJoin: /\b(?:join|within|part\s+of)\s+(?:the|our)\s+[\w&\s-]{2,40}\b(?:department|division|team|group|office|unit)\b/i,
+  departmentWord: /\b(?:department|division|team|group|office|unit)\b/i,
+  titledDepartment: /\b[A-Z][\w&-]+\s+(?:Department|Division|Team|Group|Office)\b/,
+
+  ownedAction: /\b(?:responsible\s+for|accountable\s+for|you\s+will\s+(?:own|lead|manage|run|build|design|develop|deliver|drive|oversee|create|maintain|write|plan)|will\s+(?:own|lead|manage|oversee)|own(?:ing)?\s+the|lead(?:ing)?\s+the|owns?\s+)\b/i,
+  responsibilityHeading: /^(?:#+\s*)?(?:key\s+|main\s+|core\s+)?(?:responsibilities|duties|what\s+you(?:'|’)?ll\s+do|what\s+you\s+will\s+do|the\s+role|scope(?:\s+of\s+work)?|about\s+the\s+role)\s*:?\s*$/i,
+
+  deliverableWord: /\b(?:deliverables?|outputs?|you\s+will\s+(?:produce|deliver|publish|write|prepare|ship|launch|create|build|draft)|will\s+(?:produce|deliver|publish|ship|launch))\b/i,
+  formatNoun: /\b(?:reports?|dashboards?|curricul(?:um|a)|courses?|documents?|documentation|plans?|roadmaps?|modules?|manuals?|guides?|presentations?|policies|policy|prototypes?|releases?|pipelines?|datasets?|playbooks?|runbooks?|proposals?|specs?|specifications?|training\s+materials?|workshops?|handbooks?)\b/i,
+
+  measureTerm: /\b(?:success\s+(?:is|will\s+be|looks\s+like|means|measure)|measured\s+(?:by|on|against)|KPIs?|OKRs?|metrics?|targets?|quota|success\s+criteria|performance\s+indicators?)\b/i,
+  horizonTerm: /\b(?:first|initial)\s+(?:30|60|90|three|six|3|6)\b|\bwithin\s+(?:the\s+first\s+)?(?:\d+|three|six|a\s+few)\s+(?:days|weeks|months)\b|\b(?:30|60|90)[-\s]day\b|\bby\s+the\s+end\s+of\s+(?:the\s+)?(?:first\s+)?(?:quarter|term|semester|\d+\s+months)\b|\bfirst\s+(?:quarter|year|term|semester)\b/i,
+
+  coordVerb: /\b(?:work(?:s|ing)?\s+(?:closely\s+|cross-functionally\s+)?with|partner(?:s|ing)?\s+with|collaborat(?:e|es|ing)\s+with|liais(?:e|es|ing)\s+with|coordinat(?:e|es|ing)\s+with|cross-functional)\b/i,
+  namedGroup: /\b(?:engineering|engineers|product|design(?:ers)?|finance|legal|HR|human\s+resources|marketing|sales|operations|support|data|security|IT|vendors?|suppliers?|instructors?|faculty|executives?|leadership|customers?|clients?|procurement|regional\s+managers?|account\s+managers?|recruiters?|trainers?|developers?|analysts?|nurses?|teachers?)\b/i,
+
+  cadenceTerm: /\b(?:daily|weekly|bi-?weekly|fortnightly|monthly|quarterly|annual(?:ly)?|sprints?|release\s+cycles?|each\s+(?:week|month|quarter|term|semester)|every\s+(?:\d+|two|three|other)?\s*(?:days?|weeks?|months?|quarters?)|per\s+(?:week|month|quarter)|on\s+a\s+(?:daily|weekly|monthly|quarterly)\s+basis)\b/i,
+  deliveryContext: /\b(?:deliver\w*|release\w*|ship\w*|updates?|report\w*|review\w*|check-?ins?|milestones?|launch\w*|publish\w*|cycles?|sprints?|deadlines?|demos?|stand-?ups?)\b/i,
+  vagueCadence: /\b(?:regular(?:ly)?|ongoing|periodic(?:ally)?|timely|tight\s+deadlines?|deadlines?|fast-paced)\b/i,
+
+  softVerbs: SOFT_VERB_PATTERNS,
+});
+
+export const LANGUAGE_PACKS = Object.freeze({
+  en: EN_PACK,
+  fr: FR_PACK,
+});
+
+export const DEFAULT_LANGUAGES = Object.freeze(Object.keys(LANGUAGE_PACKS));
+
+const STATUS_RANK = { missing: 0, partial: 1, present: 2 };
+
+function resolveLanguages(requested) {
+  if (!Array.isArray(requested)) return [...DEFAULT_LANGUAGES];
+  const seen = new Set();
+  const resolved = [];
+  for (const raw of requested) {
+    if (typeof raw !== 'string') continue;
+    const code = raw.trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(LANGUAGE_PACKS, code) && !seen.has(code)) {
+      seen.add(code);
+      resolved.push(code);
+    }
+  }
+  return resolved.length ? resolved : [...DEFAULT_LANGUAGES];
+}
+
 // --- per-point detectors ----------------------------------------------------
 // Each returns { status: 'present' | 'partial' | 'missing', evidence: string[] }.
 
-// The title after "reports to" must be a real word, not just an article ("Reports to the.")
-// or a placeholder ("Reports to: TBD", "Reports to: N/A").
-// A label form counts too: "Reports to: Head of X", "Reporting to – X", "Reports to - X",
-// with or without Markdown emphasis ("**Reports to:** X", "Reports to: **X**").
-const REPORTS_TO = /(?<![A-Za-z0-9])(?:reports?|reporting)\s+(?:directly\s+)?to[*_]*(?:\s*[:–—][*_]*\s*|\s+-\s*|\s+)[*_]*(?:(?:the|our|a|an)\s+)?(?!(?:the|our|a|an|n\/a|tb[dca]|none|unknown|not\s+(?:specified|disclosed)|to\s+be\s+determined)(?![\p{L}\p{M}0-9]))\p{L}[\p{L}\p{M}\w&/'-]*/iu;
-// A named department or team: "in the Education Department", "Department of Finance", "Student Services Team".
-const NAMED_DEPARTMENT = /\b(?:in|within|of|for|from)\s+(?:the\s+)?[\w&\s-]{2,40}?\b(?:department|division|team|group|office|unit)\b|\b[A-Z][\w&-]+\s+(?:Department|Division|Team|Group|Office|Unit)\b|\b(?:department|division)\s+of\s+[A-Z]\w+/i;
-const SUPERVISOR_WORD = /\b(?:supervisor|line\s+manager|manager|director|head\s+of|team\s+lead|lead)\b/i;
-const DEPARTMENT_WORD = /\b(?:department|division|team|group|office|unit)\b/i;
-
-function detectSupervisor(segments) {
-  const strong = firstMatches(segments, (s) => REPORTS_TO.test(s), 1, REPORTS_TO);
+function detectSupervisor(segments, pack) {
+  const strong = firstMatches(segments, (s) => pack.reportsTo.test(s), 1, pack.reportsTo);
   if (strong.length) {
     // Both halves of the point must be evidenced: who, and in which department.
-    const dept = firstMatches(segments, (s) => NAMED_DEPARTMENT.test(s), 1, NAMED_DEPARTMENT);
+    const dept = firstMatches(segments, (s) => pack.namedDepartment.test(s), 1, pack.namedDepartment);
     if (dept.length) return { status: 'present', evidence: dept[0] === strong[0] ? strong : [...strong, ...dept] };
     return { status: 'partial', evidence: strong };
   }
   const weak = firstMatches(
     segments,
-    (s) => SUPERVISOR_WORD.test(s) && /\b(?:under|with|alongside|led\s+by|guidance\s+of|direction\s+of|join(?:ing)?)\b/i.test(s)
-      || /\b(?:join|within|part\s+of)\s+(?:the|our)\s+[\w&\s-]{2,40}\b(?:department|division|team|group|office|unit)\b/i.test(s)
-      || (DEPARTMENT_WORD.test(s) && /\b[A-Z][\w&-]+\s+(?:Department|Division|Team|Group|Office)\b/.test(s)),
+    (s) => (pack.supervisorWord.test(s) && pack.supervisorContext.test(s))
+      || pack.departmentJoin.test(s)
+      || (pack.titledDepartment ? (pack.departmentWord.test(s) && pack.titledDepartment.test(s)) : false),
     2,
-    DEPARTMENT_WORD,
+    pack.departmentWord,
   );
   return weak.length ? { status: 'partial', evidence: weak } : { status: 'missing', evidence: [] };
 }
 
-const OWNED_ACTION = /\b(?:responsible\s+for|accountable\s+for|you\s+will\s+(?:own|lead|manage|run|build|design|develop|deliver|drive|oversee|create|maintain|write|plan)|will\s+(?:own|lead|manage|oversee)|own(?:ing)?\s+the|lead(?:ing)?\s+the|owns?\s+)\b/i;
-const RESPONSIBILITY_HEADING = /^(?:#+\s*)?(?:key\s+|main\s+|core\s+)?(?:responsibilities|duties|what\s+you(?:'|’)?ll\s+do|what\s+you\s+will\s+do|the\s+role|scope(?:\s+of\s+work)?|about\s+the\s+role)\s*:?\s*$/i;
-
-function detectScope(segments) {
-  const owned = firstMatches(segments, (s) => OWNED_ACTION.test(s), 3, OWNED_ACTION);
-  const headingIdx = segments.findIndex((s) => RESPONSIBILITY_HEADING.test(s));
+function detectScope(segments, pack) {
+  const owned = firstMatches(segments, (s) => pack.ownedAction.test(s), 3, pack.ownedAction);
+  const headingIdx = segments.findIndex((s) => pack.responsibilityHeading.test(s));
   if (owned.length >= 2) return { status: 'present', evidence: owned.slice(0, 2) };
   if (owned.length === 1) return { status: 'partial', evidence: owned };
   if (headingIdx !== -1) {
@@ -206,55 +261,42 @@ function detectScope(segments) {
   return { status: 'missing', evidence: [] };
 }
 
-const DELIVERABLE_WORD = /\b(?:deliverables?|outputs?|you\s+will\s+(?:produce|deliver|publish|write|prepare|ship|launch|create|build|draft)|will\s+(?:produce|deliver|publish|ship|launch))\b/i;
-const FORMAT_NOUN = /\b(?:reports?|dashboards?|curricul(?:um|a)|courses?|documents?|documentation|plans?|roadmaps?|modules?|manuals?|guides?|presentations?|policies|policy|prototypes?|releases?|pipelines?|datasets?|playbooks?|runbooks?|proposals?|specs?|specifications?|training\s+materials?|workshops?|handbooks?)\b/i;
-
-function detectDeliverables(segments) {
-  const both = firstMatches(segments, (s) => DELIVERABLE_WORD.test(s) && FORMAT_NOUN.test(s), 2, DELIVERABLE_WORD);
+function detectDeliverables(segments, pack) {
+  const both = firstMatches(segments, (s) => pack.deliverableWord.test(s) && pack.formatNoun.test(s), 2, pack.deliverableWord);
   if (both.length) return { status: 'present', evidence: both };
-  const word = firstMatches(segments, (s) => DELIVERABLE_WORD.test(s), 2, DELIVERABLE_WORD);
+  const word = firstMatches(segments, (s) => pack.deliverableWord.test(s), 2, pack.deliverableWord);
   return word.length ? { status: 'partial', evidence: word } : { status: 'missing', evidence: [] };
 }
 
-const MEASURE_TERM = /\b(?:success\s+(?:is|will\s+be|looks\s+like|means|measure)|measured\s+(?:by|on|against)|KPIs?|OKRs?|metrics?|targets?|quota|success\s+criteria|performance\s+indicators?)\b/i;
-const HORIZON_TERM = /\b(?:first|initial)\s+(?:30|60|90|three|six|3|6)\b|\bwithin\s+(?:the\s+first\s+)?(?:\d+|three|six|a\s+few)\s+(?:days|weeks|months)\b|\b(?:30|60|90)[-\s]day\b|\bby\s+the\s+end\s+of\s+(?:the\s+)?(?:first\s+)?(?:quarter|term|semester|\d+\s+months)\b|\bfirst\s+(?:quarter|year|term|semester)\b/i;
-
-function detectSuccess(segments) {
+function detectSuccess(segments, pack) {
   // `present` only when ONE segment ties a measure to the initial period. A
   // measure and a horizon in unrelated sentences ("The first 90 days are
   // onboarding. Annual KPIs decide bonuses.") is `partial`.
-  const linked = firstMatches(segments, (s) => MEASURE_TERM.test(s) && HORIZON_TERM.test(s), 1, MEASURE_TERM);
+  const linked = firstMatches(segments, (s) => pack.measureTerm.test(s) && pack.horizonTerm.test(s), 1, pack.measureTerm);
   if (linked.length) return { status: 'present', evidence: linked };
-  const measure = firstMatches(segments, (s) => MEASURE_TERM.test(s), 1, MEASURE_TERM);
-  const horizon = firstMatches(segments, (s) => HORIZON_TERM.test(s), 1, HORIZON_TERM);
+  const measure = firstMatches(segments, (s) => pack.measureTerm.test(s), 1, pack.measureTerm);
+  const horizon = firstMatches(segments, (s) => pack.horizonTerm.test(s), 1, pack.horizonTerm);
   const either = [...measure, ...horizon];
   return either.length ? { status: 'partial', evidence: either } : { status: 'missing', evidence: [] };
 }
 
-const COORD_VERB = /\b(?:work(?:s|ing)?\s+(?:closely\s+|cross-functionally\s+)?with|partner(?:s|ing)?\s+with|collaborat(?:e|es|ing)\s+with|liais(?:e|es|ing)\s+with|coordinat(?:e|es|ing)\s+with|cross-functional)\b/i;
-const NAMED_GROUP = /\b(?:engineering|engineers|product|design(?:ers)?|finance|legal|HR|human\s+resources|marketing|sales|operations|support|data|security|IT|vendors?|suppliers?|instructors?|faculty|executives?|leadership|customers?|clients?|procurement|regional\s+managers?|account\s+managers?|recruiters?|trainers?|developers?|analysts?|nurses?|teachers?)\b/i;
-
-function detectCoordination(segments) {
+function detectCoordination(segments, pack) {
   const named = firstMatches(
     segments,
     (s) => {
-      const m = COORD_VERB.exec(s);
-      return m !== null && NAMED_GROUP.test(s.slice(m.index, m.index + m[0].length + 80));
+      const m = pack.coordVerb.exec(s);
+      return m !== null && pack.namedGroup.test(s.slice(m.index, m.index + m[0].length + 80));
     },
   );
   if (named.length) return { status: 'present', evidence: named };
-  const verbOnly = firstMatches(segments, (s) => COORD_VERB.test(s), 2, COORD_VERB);
+  const verbOnly = firstMatches(segments, (s) => pack.coordVerb.test(s), 2, pack.coordVerb);
   return verbOnly.length ? { status: 'partial', evidence: verbOnly } : { status: 'missing', evidence: [] };
 }
 
-const CADENCE_TERM = /\b(?:daily|weekly|bi-?weekly|fortnightly|monthly|quarterly|annual(?:ly)?|sprints?|release\s+cycles?|each\s+(?:week|month|quarter|term|semester)|every\s+(?:\d+|two|three|other)?\s*(?:days?|weeks?|months?|quarters?)|per\s+(?:week|month|quarter)|on\s+a\s+(?:daily|weekly|monthly|quarterly)\s+basis)\b/i;
-const DELIVERY_CONTEXT = /\b(?:deliver\w*|release\w*|ship\w*|updates?|report\w*|review\w*|check-?ins?|milestones?|launch\w*|publish\w*|cycles?|sprints?|deadlines?|demos?|stand-?ups?)\b/i;
-const VAGUE_CADENCE = /\b(?:regular(?:ly)?|ongoing|periodic(?:ally)?|timely|tight\s+deadlines?|deadlines?|fast-paced)\b/i;
-
-function detectCadence(segments) {
-  const strong = firstMatches(segments, (s) => CADENCE_TERM.test(s) && DELIVERY_CONTEXT.test(s), 2, CADENCE_TERM);
+function detectCadence(segments, pack) {
+  const strong = firstMatches(segments, (s) => pack.cadenceTerm.test(s) && pack.deliveryContext.test(s), 2, pack.cadenceTerm);
   if (strong.length) return { status: 'present', evidence: strong };
-  const weak = firstMatches(segments, (s) => CADENCE_TERM.test(s) || VAGUE_CADENCE.test(s), 2, CADENCE_TERM);
+  const weak = firstMatches(segments, (s) => pack.cadenceTerm.test(s) || pack.vagueCadence.test(s), 2, pack.cadenceTerm);
   return weak.length ? { status: 'partial', evidence: weak } : { status: 'missing', evidence: [] };
 }
 
@@ -267,10 +309,26 @@ const DETECTORS = {
   cadence: detectCadence,
 };
 
+function detectPointAcrossPacks(id, segments, packs) {
+  let best = { status: 'missing', evidence: [] };
+  for (const pack of packs) {
+    const candidate = DETECTORS[id](segments, pack);
+    // Strict > so the first pack wins a tie (preserving EN output on ties).
+    if (STATUS_RANK[candidate.status] > STATUS_RANK[best.status]) {
+      best = candidate;
+      if (best.status === 'present') break;
+    }
+  }
+  return best;
+}
+
 // --- soft verbs -------------------------------------------------------------
 
-function detectSoftVerbs(segments, extraSoftVerbs) {
-  const patterns = [...SOFT_VERB_PATTERNS];
+function detectSoftVerbs(segments, packs, extraSoftVerbs) {
+  const patterns = [];
+  for (const pack of packs) {
+    if (Array.isArray(pack.softVerbs)) patterns.push(...pack.softVerbs);
+  }
   for (const extra of Array.isArray(extraSoftVerbs) ? extraSoftVerbs : []) {
     if (extra && typeof extra.label === 'string' && extra.pattern instanceof RegExp) patterns.push(extra);
   }
@@ -299,7 +357,8 @@ function detectSoftVerbs(segments, extraSoftVerbs) {
  * Analyze one posting's text.
  *
  * @param {string} text - Posting text (data; only pattern-matched, never acted on).
- * @param {{extraSoftVerbs?: Array<{label: string, pattern: RegExp}>}} [options]
+ * @param {{languages?: string[], extraSoftVerbs?: Array<{label: string, pattern: RegExp}>}} [options]
+ *   `languages` narrows which language packs are read (default: `['en', 'fr']`).
  *   `extraSoftVerbs` lets a locale mode set add its own soft-verb patterns.
  * @returns {object} Fixed-shape result; see the file header.
  */
@@ -307,9 +366,11 @@ export function analyzeRoleClarity(text, options = {}) {
   const input = typeof text === 'string' ? text : '';
   const segments = segmentText(input);
   const emptyInput = segments.length === 0;
+  const languages = resolveLanguages(options.languages);
+  const packs = languages.map((code) => LANGUAGE_PACKS[code]);
 
   const points = POINTS.map(({ id, label }) => {
-    const { status, evidence } = DETECTORS[id](segments);
+    const { status, evidence } = detectPointAcrossPacks(id, segments, packs);
     return { id, label, status, evidence };
   });
 
@@ -329,10 +390,11 @@ export function analyzeRoleClarity(text, options = {}) {
 
   return {
     emptyInput,
+    languages,
     points,
     counts,
     missingThreshold: MISSING_THRESHOLD,
-    softVerbs: detectSoftVerbs(segments, options.extraSoftVerbs),
+    softVerbs: detectSoftVerbs(segments, packs, options.extraSoftVerbs),
     askBeforeYouCommit,
     questions,
     note: 'Advisory only: keyword evidence from the posting text, no effect on the 1-5 score.',
@@ -399,6 +461,13 @@ function runSelfTest() {
     extraSoftVerbs: [{ label: 'ondersteuning', pattern: /\bondersteuning\b/i }],
   });
   eq('extra soft verbs extend the list', extended.softVerbs.count, 1);
+
+  const frSupervisor = analyzeRoleClarity('Rattaché(e) au Directeur technique au sein du pôle Data.');
+  eq('French supervisor and named unit present', frSupervisor.points.find((p) => p.id === 'supervisor').status, 'present');
+  const frSoft = analyzeRoleClarity('Vous pourrez être amené à participer aux projets selon les besoins.');
+  eq('French soft verbs counted', frSoft.softVerbs.count >= 3, true);
+  const frCadenceExcl = analyzeRoleClarity('Vous accompagnez les utilisateurs au quotidien.');
+  eq('French "au quotidien" excluded from cadence', frCadenceExcl.points.find((p) => p.id === 'cadence').status, 'missing');
 
   console.log(`\nrole-clarity self-test: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
