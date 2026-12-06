@@ -593,9 +593,10 @@ function titlesOverlapAsPhrase(jd, target) {
     outer.includes(' sre ') && !SRE_LEADERSHIP_RE.test(outer) && !SRE_OTHER_ROLE_RE.test(outer);
   const contained = (outer, inner) => {
     if (isBareSre(inner)) return allowsBareSre(outer);
+    const hasSre = outer.includes(' sre ') || inner.includes(' sre ');
     return outer.includes(inner)
       && (SRE_LEADERSHIP_RE.test(inner) || !SRE_LEADERSHIP_RE.test(outer))
-      && (SRE_OTHER_ROLE_RE.test(inner) || !SRE_OTHER_ROLE_RE.test(outer));
+      && (!hasSre || SRE_OTHER_ROLE_RE.test(inner) || !SRE_OTHER_ROLE_RE.test(outer));
   };
   if (contained(jdText, targetText)) return true;
   // A canonical bare "sre" (either spelling) is specific enough on its own:

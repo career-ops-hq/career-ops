@@ -43,3 +43,9 @@ for (const posting of [
     assert.equal(score(posting, ['Site Reliability Engineer']), 3);
   });
 }
+
+test('non-SRE phrase containment still matches Associate/Assistant modifiers', () => {
+  assert.equal(score('Associate Software Engineer', ['Software Engineer']), 5);
+  assert.equal(score('Assistant Professor', ['Professor']), 5);
+  assert.equal(score('SRE Consultant', ['Site Reliability Engineer']), 3);
+});
