@@ -304,6 +304,16 @@ test("prefetchJd keeps the posting identity: another job id or another path case
   }
 });
 
+test("prefetchJd keeps query parameter boundaries: one parameter holding '&' is not two parameters", async () => {
+  const requested = "https://jobs.example.com/jobs?jobId=1&lang=en";
+  // One parameter, jobId, whose value is "1&lang=en": a different query, so a different page.
+  const { run } = runner({ code: 1, stdout: "" }, browserOk(BROWSER_JD, { url: "https://jobs.example.com/jobs?jobId=1%26lang%3Den" }));
+  assert.deepEqual(await prefetchJd(requested, run), { text: null, closedEvidence: null });
+  // The same two parameters in another order are still the same page.
+  const { run: same } = runner({ code: 1, stdout: "" }, browserOk(BROWSER_JD, { url: "https://jobs.example.com/jobs?lang=en&jobId=1" }));
+  assert.ok((await prefetchJd(requested, same)).text);
+});
+
 test("prefetchJd releases its browser slot when the read throws", async () => {
   let throwing = true; let calls = 0;
   const run = async (script) => {

@@ -77,7 +77,7 @@ function samePage(requested, final) {
       const x = new URL(u);
       const query = [...x.searchParams]
         .filter(([key]) => !TRACKING_PARAM.test(key))
-        .map(([key, value]) => `${key}=${value}`)
+        .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
         .sort()
         .join("&");
       return `${x.hostname.toLowerCase().replace(/^www\./, "")}${x.pathname.replace(/\/+$/, "")}?${query}`;
