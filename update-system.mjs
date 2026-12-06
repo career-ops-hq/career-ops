@@ -7963,27 +7963,38 @@ function rollback() {
     ];
 
     const restored = [];
-    for (const file of restoreFiles) {
-      try {
-        const symlink = symlinkedAncestor(file);
-        if (symlink) {
-          console.error(`Rollback warning: ${file} has symlinked parent ${symlink}; leaving it untouched.`);
-          continue;
+    const checkoutArgs = ['--literal-pathspecs', 'checkout', latest, '--'];
+    const checkoutBudget = ARGV_BUDGET - checkoutArgs.join(' ').length - 1;
+    for (const candidates of argvBatches(restoreFiles, { budget: checkoutBudget })) {
+      const batch = [];
+      for (const file of candidates) {
+        try {
+          const symlink = symlinkedAncestor(file);
+          if (symlink) {
+            console.error(`Rollback warning: ${file} has symlinked parent ${symlink}; leaving it untouched.`);
+            continue;
+          }
+          const nonDirectory = nonDirectoryAncestor(file);
+          if (nonDirectory) {
+            console.error(`Rollback warning: ${file} has non-directory parent ${nonDirectory}; leaving it untouched.`);
+            continue;
+          }
+          if (existsSync(join(ROOT, file)) && lstatSync(join(ROOT, file)).isDirectory()) {
+            console.error(`Rollback warning: ${file} is now a directory; leaving it and its children untouched.`);
+            continue;
+          }
+          batch.push(file);
+        } catch (err) {
+          throw new Error(`could not restore ${file}: ${err.message}`);
         }
-        const nonDirectory = nonDirectoryAncestor(file);
-        if (nonDirectory) {
-          console.error(`Rollback warning: ${file} has non-directory parent ${nonDirectory}; leaving it untouched.`);
-          continue;
-        }
-        if (existsSync(join(ROOT, file)) && lstatSync(join(ROOT, file)).isDirectory()) {
-          console.error(`Rollback warning: ${file} is now a directory; leaving it and its children untouched.`);
-          continue;
-        }
-        git('--literal-pathspecs', 'checkout', latest, '--', file);
-        restored.push(file);
-      } catch (err) {
-        throw new Error(`could not restore ${file}: ${err.message}`);
       }
+      if (batch.length === 0) continue;
+      try {
+        git(...checkoutArgs, ...batch);
+      } catch (err) {
+        throw new Error(`could not restore checkout batch: ${err.message}`);
+      }
+      restored.push(...batch);
     }
 
     const removalCandidates = [];

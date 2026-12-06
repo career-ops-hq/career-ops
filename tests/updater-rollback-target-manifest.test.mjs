@@ -430,18 +430,17 @@ function rollbackChildEnv() {
   return env;
 }
 
-function runRollback(dir, timeout = 30_000) {
+function runRollback(dir, timeout = 30_000, extraEnv = {}) {
   return spawnSync(process.execPath, ['update-system.mjs', 'rollback'], {
     cwd: dir,
     encoding: 'utf8',
     timeout,
-    env: rollbackChildEnv(),
+    env: { ...rollbackChildEnv(), ...extraEnv },
   });
 }
 
 // Long names, so a couple of hundred files overflow the 32,767-character
-// Windows command line when passed as one argv. Rollback restores one file per
-// git call, so the count is kept low and the length is carried by the names.
+// Windows command line when passed as one argv.
 const bulkFile = (i) => `system/nested/bulk/${'argv-length-'.repeat(11)}${String(i).padStart(4, '0')}.txt`;
 
 function seedRollbackRepo(prefix, { paired, fetchTarget, targetChangesPreExisting = false, bulkFiles = 0, backupLayout = 'module' }) {
@@ -1064,12 +1063,29 @@ function readMaybe(path) {
       'the bulk fixture is longer than the Windows command-line limit',
       `bulk fixture is only ${argvChars} characters`,
     );
-    const result = runRollback(dir, 180_000);
+    const trace = join(dir, '.git', 'rollback-trace.json');
+    const result = runRollback(dir, 180_000, { GIT_TRACE2_EVENT: trace });
     const output = outputOf(result);
     check(
       result.status === 0 && !result.error,
       'rollback succeeds with more restored files than one command line can name',
       `bulk rollback failed (status ${result.status}): ${output.slice(-600)}`,
+    );
+    const checkouts = readFileSync(trace, 'utf8').trim().split('\n')
+      .map((line) => JSON.parse(line))
+      .filter((event) => event.event === 'start' && event.argv.includes('checkout')
+        && event.argv.includes(fixture.backup))
+      .map((event) => event.argv.slice(1));
+    check(
+      checkouts.length > 0 && checkouts.length <= 10,
+      'bulk rollback restores files in bounded checkout batches',
+      `bulk rollback used ${checkouts.length} checkout commands`,
+    );
+    check(
+      checkouts.every((args) => args[0] === '--literal-pathspecs'
+        && args[3] === '--' && args.join(' ').length <= 8000),
+      'each rollback checkout keeps literal file paths within the argv budget',
+      'a rollback checkout lost literal paths, the option terminator, or the argv bound',
     );
     check(
       /rollback system files/.test(g('log', '-1', '--format=%s')),
@@ -1086,6 +1102,58 @@ function readMaybe(path) {
         && readMaybe(join(dir, bulkFile(BULK - 1))) === `backup ${BULK - 1}\n`,
       'the bulk files carry their backup bytes after rollback',
       'bulk files were not restored from the backup',
+    );
+    check(
+      readMaybe(join(dir, 'cv.md')) === 'user cv current\n'
+        && readMaybe(join(dir, 'writing-samples/private.md')) === 'user sibling current\n',
+      'bulk rollback leaves protected user files byte-identical',
+      'bulk rollback changed a protected user file',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// A post-checkout hook fails after git has written the index and worktree.
+{
+  const { dir, g, backup, backupCommit, targetCommit } = seedRollbackRepo('co-rollback-checkout-fails-', {
+    paired: true,
+    fetchTarget: false,
+  });
+  try {
+    put(dir, 'update-system.mjs', `${updaterSource}\n// fixture local edit\n`);
+    g('update-ref', 'refs/career-ops/staged-update', targetCommit);
+    g('update-ref', 'refs/career-ops/overlay-base', targetCommit);
+    const hooks = join(dir, '.git', 'failing-checkout-hooks');
+    mkdirSync(hooks);
+    writeFileSync(join(hooks, 'post-checkout'), '#!/bin/sh\necho "post-checkout failure after writes" >&2\nexit 1\n', { mode: 0o755 });
+    g('config', 'core.hooksPath', hooks);
+
+    const result = runRollback(dir);
+    const output = outputOf(result);
+    check(
+      result.status !== 0 && /post-checkout failure after writes/.test(output)
+        && !/Rollback complete/.test(output),
+      'a checkout failure after writes aborts rollback without reporting success',
+      `unexpected checkout failure result: ${result.status} ${output}`,
+    );
+    check(
+      readMaybe(join(dir, 'update-system.mjs')) === updaterSource,
+      'the failing checkout can already have restored worktree bytes',
+      'the checkout failure did not exercise a write before the error',
+    );
+    check(
+      g('rev-parse', 'HEAD') === targetCommit && g('rev-parse', backup) === backupCommit
+        && g('rev-parse', targetRefForBackup(backup)) === targetCommit,
+      'a failed checkout leaves HEAD, the backup, and the paired target unchanged',
+      'a failed checkout advanced HEAD or changed a rollback ref',
+    );
+    check(
+      existsSync(join(dir, 'target-only.mjs'))
+        && g('rev-parse', 'refs/career-ops/staged-update') === targetCommit
+        && g('rev-parse', 'refs/career-ops/overlay-base') === targetCommit,
+      'a failed checkout skips target-only removal and update-state clearing',
+      'rollback continued downstream after its checkout failed',
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
