@@ -58,6 +58,7 @@ These files contain your personal data, customizations, and work product. Update
 | `data/agent-inbox.md` | Your request queue drained at session start (written by `agent-inbox.mjs`; `add` appends, and `add --supersede` can also tick existing pending items) |
 | `data/reply-candidates.json` | Your normalized employer-reply candidates (subject, body, sender, signal, plus optional `received_at`/`date` — read by `reply-watch.mjs`; a reliable received date is required for date-guarded company-wide rejection suggestions) |
 | `data/reply-proposals/*.json` | Local integration status proposals with quoted evidence; read-only until explicit review in `reply-watch.mjs`. Acceptance writes status plus a `[reply-proposal:<digest>]` Notes receipt atomically through `set-status.mjs`; keep receipts to prevent replay. See `docs/REPLY_PROPOSALS.md` for the v1 draft contract; the format may change until a real producer writes to the directory. |
+| `data/mailbox/*` | The `mailbox` mode's state: what each sorted Gmail thread was given (`state.json`, so the next run sees what you archived or starred), each pending `plan-<run>.json`, every committed label change (`log.jsonl`, for `undo`), and the last `report.md`. Between `plan` and `commit` it also holds the run's scratch files (`fetched.json` with subjects, `records-*.json` with quotes); a pending `plan-<run>.json` holds quotes too, in its proposals' evidence. `commit` removes the run's files (`clean --run <id>` does after a no or a HALT; `clean` without an id, after a run that halted before `plan` printed one, removes the scratch files and only plans older than a day, so a stopped run's plan can stay on disk until then). The state, the log and the report hold thread ids, sender domains and categories, never email text. Written only by `mailbox.mjs` and the mode. Deleting it makes the next run treat recent mail as new. |
 | `data/learning/*` | Your retro state: the candidates and reply files, pending checks, and the ledger of accepted and rejected rules (written by `learn.mjs`, never loaded into a prompt) |
 | `data/pdf-index.tsv` | PDF↔report linkage manifest (written by `generate-pdf.mjs`, and by `attach-pdf.mjs` for a PDF made outside career-ops, keyed `tracker:<#>` when its row has no report; read by `find.mjs`, the dashboard, and the `email` mode) |
 | `data/offers/*` | Your received offers/contracts, promise notes, prep reports, and reply drafts (PII — gitignored, written by the `offer-prep` mode) |
@@ -168,6 +169,7 @@ These files contain system logic, scripts, templates, and instructions that impr
 | `modes/interview/*` | Interview prep planning, practice, and debrief skills |
 | `modes/agent-inbox.md` | Agent inbox (queued requests) instructions |
 | `modes/reply-watch.md` | Employer reply classification instructions |
+| `modes/mailbox.md` | Mailbox sorting instructions (labels, reader rules, proposals) |
 | `modes/retro.md` | Session review instructions: propose rules for `learn.mjs` to check |
 | `modes/update.md` | System update instructions |
 | `modes/ar/*` | Arabic language modes |
