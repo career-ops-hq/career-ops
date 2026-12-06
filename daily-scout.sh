@@ -66,7 +66,8 @@ if ! flock -n 9; then
 fi
 
 # cron gets a minimal PATH; node and claude live in the user's toolchain dirs.
-export PATH="$HOME/.local/bin:$HOME/.nvm/versions/node/$(ls -1 "$HOME/.nvm/versions/node" 2>/dev/null | tail -1)/bin:/usr/local/bin:/usr/bin:/bin"
+# node comes from mise since the Omarchy migration (30 Oct 2026); nvm is kept as a fallback.
+export PATH="$HOME/.local/bin:$HOME/.local/share/mise/installs/node/latest/bin:$HOME/.nvm/versions/node/$(ls -1 "$HOME/.nvm/versions/node" 2>/dev/null | tail -1)/bin:/usr/local/bin:/usr/bin:/bin"
 command -v node >/dev/null || { log "FATAL: node not on PATH"; exit 1; }
 
 log "=== daily-scout start (eval=$RUN_EVAL, max=$MAX_EVAL) ==="
