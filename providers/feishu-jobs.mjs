@@ -74,7 +74,6 @@ function resolveFeishuOrigin(value) {
   let url;
   try { url = new URL(value); } catch { return null; }
   if (url.protocol !== 'https:' || url.username || url.password) return null;
-  if (url.port && url.port !== '443') return null;
   const hostname = url.hostname.replace(/\.$/, '').toLowerCase();
   const isByteDanceOwn = hostname === 'jobs.bytedance.com';
   const isSharedTenant = hostname.endsWith('.jobs.feishu.cn') && hostname.length > '.jobs.feishu.cn'.length && !hostname.startsWith('.');

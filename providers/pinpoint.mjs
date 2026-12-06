@@ -50,7 +50,6 @@ function resolveApiUrl(entry) {
     return null;
   }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
-  if (parsed.port && parsed.port !== '443') return null;
   const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
   if (!PINPOINT_HOST_RE.test(hostname)) return null;
   return `https://${hostname}/postings.json`;

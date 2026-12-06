@@ -40,7 +40,10 @@ test('provider URL guards reject embedded credentials and unexpected ports, whil
   assert.ok(amazonMod.default.detect({ careers_url: 'https://www.amazon.jobs./en/search' }));
 
   assert.equal(bamboohrMod.default.detect({ careers_url: 'https://u:p@acme.bamboohr.com/careers' }), null);
-  assert.equal(bamboohrMod.default.detect({ careers_url: 'https://acme.bamboohr.com:8443/careers' }), null);
+  assert.deepEqual(
+    bamboohrMod.default.detect({ careers_url: 'https://acme.bamboohr.com:8443/careers' }),
+    { url: 'https://acme.bamboohr.com/careers/list' },
+  );
   assert.deepEqual(
     bamboohrMod.default.detect({ careers_url: 'https://acme.bamboohr.com./careers' }),
     { url: 'https://acme.bamboohr.com/careers/list' },
@@ -61,7 +64,14 @@ test('provider URL guards reject embedded credentials and unexpected ports, whil
   );
 
   assert.equal(feishuMod.default.detect({ careers_url: 'https://u:p@jobs.bytedance.com' }), null);
-  assert.equal(feishuMod.default.detect({ careers_url: 'https://jobs.bytedance.com:8443' }), null);
+  assert.deepEqual(
+    feishuMod.default.detect({ careers_url: 'https://jobs.bytedance.com:8443/experienced' }),
+    { url: 'https://jobs.bytedance.com' },
+  );
+  assert.deepEqual(
+    feishuMod.default.detect({ careers_url: 'https://tenant.jobs.feishu.cn:8443/index' }),
+    { url: 'https://tenant.jobs.feishu.cn' },
+  );
   assert.deepEqual(
     feishuMod.default.detect({ careers_url: 'https://jobs.bytedance.com./experienced' }),
     { url: 'https://jobs.bytedance.com' },
@@ -72,7 +82,10 @@ test('provider URL guards reject embedded credentials and unexpected ports, whil
   assert.ok(meituanMod.default.detect({ careers_url: 'https://zhaopin.meituan.com./web/social' }));
 
   assert.equal(pinpointMod.default.detect({ careers_url: 'https://u:p@acme.pinpointhq.com' }), null);
-  assert.equal(pinpointMod.default.detect({ careers_url: 'https://acme.pinpointhq.com:8443' }), null);
+  assert.deepEqual(
+    pinpointMod.default.detect({ careers_url: 'https://acme.pinpointhq.com:8443' }),
+    { url: 'https://acme.pinpointhq.com/postings.json' },
+  );
   assert.deepEqual(
     pinpointMod.default.detect({ careers_url: 'https://acme.pinpointhq.com.' }),
     { url: 'https://acme.pinpointhq.com/postings.json' },
@@ -123,20 +136,31 @@ test('glints honors ctx.maxPages probe budget and canonical entry.max_pages', as
   );
   assert.deepEqual(seenPages, [1]);
   assert.equal(jobs.length, 1);
+  assert.equal(jobs.truncated, undefined);
 
   seenPages.length = 0;
-  await glintsMod.default.fetch(
-    { name: 'Glints', max_pages: 2, pageSize: 1 },
-    {
-      sleep: async () => {},
-      fetchJson: async (_u, opts) => {
-        const p = JSON.parse(opts.body).variables.data.page;
-        seenPages.push(p);
-        return makePage(p);
+  const origError = console.error;
+  const warnings = [];
+  console.error = (m) => warnings.push(String(m));
+  let cappedJobs;
+  try {
+    cappedJobs = await glintsMod.default.fetch(
+      { name: 'Glints', max_pages: 2, pageSize: 1 },
+      {
+        sleep: async () => {},
+        fetchJson: async (_u, opts) => {
+          const p = JSON.parse(opts.body).variables.data.page;
+          seenPages.push(p);
+          return makePage(p);
+        },
       },
-    },
-  );
+    );
+  } finally {
+    console.error = origError;
+  }
   assert.deepEqual(seenPages, [1, 2]);
+  assert.equal(cappedJobs.truncated?.reason, 'page-cap');
+  assert.ok(warnings.some(w => w.includes('raise max_pages')));
 });
 
 test('amazon rejects off-domain or protocol-relative job_path URLs and fractional ctx.maxPages', async () => {
@@ -193,6 +217,7 @@ test('meituan and tencent handle null/malformed rows, unsafe PostURL, and fracti
       Posts: [
         null,
         { RecruitPostName: 'XSS', PostURL: 'javascript:alert(1)' },
+        { RecruitPostName: 'PoisonId', PostURL: 'javascript:void(0)', PostId: { toString: null } },
         { RecruitPostName: 'Surrogate', PostId: 'bad\uD800id' },
         { RecruitPostName: 'Creds', PostURL: 'https://u:p@careers.tencent.com/jobdesc.html?postId=1' },
         { RecruitPostName: 'Valid', PostId: '42' },
@@ -201,6 +226,29 @@ test('meituan and tencent handle null/malformed rows, unsafe PostURL, and fracti
   }, '腾讯');
   assert.equal(tc.jobs.length, 1);
   assert.equal(tc.jobs[0].url, 'https://careers.tencent.com/jobdesc.html?postId=42');
+
+  let skipPageCalls = 0;
+  const skippedPageJobs = await tencentMod.default.fetch(
+    { name: '腾讯', careers_url: 'https://careers.tencent.com/search.html' },
+    {
+      sleep: async () => {},
+      fetchJson: async () => {
+        skipPageCalls += 1;
+        if (skipPageCalls === 1) {
+          return {
+            Data: {
+              Count: 101,
+              Posts: Array.from({ length: 100 }, () => ({ RecruitPostName: '   ', PostId: 'bad' })),
+            },
+          };
+        }
+        return { Data: { Count: 101, Posts: [{ RecruitPostName: 'Page2 Role', PostId: '101' }] } };
+      },
+    },
+  );
+  assert.equal(skipPageCalls, 2);
+  assert.equal(skippedPageJobs.length, 1);
+  assert.equal(skippedPageJobs[0].title, 'Page2 Role');
 
   let tcCalls = 0;
   const tcJobs = await tencentMod.default.fetch(

@@ -72,9 +72,14 @@ export function parseTencentResponse(json, companyName) {
         /* invalid PostURL → try PostId fallback below */
       }
     }
-    if (!url && p.PostId != null && String(p.PostId).trim() !== '') {
-      const encodedId = safeEncodeURIComponent(String(p.PostId).trim());
-      if (encodedId !== null) url = `https://careers.tencent.com/jobdesc.html?postId=${encodedId}`;
+    if (!url) {
+      const rawId = typeof p.PostId === 'string'
+        ? p.PostId.trim()
+        : (typeof p.PostId === 'number' && Number.isSafeInteger(p.PostId) ? String(p.PostId) : '');
+      if (rawId) {
+        const encodedId = safeEncodeURIComponent(rawId);
+        if (encodedId !== null) url = `https://careers.tencent.com/jobdesc.html?postId=${encodedId}`;
+      }
     }
     if (!title || !url) continue;
     jobs.push({
@@ -153,7 +158,7 @@ export default {
         }
         succeededOnce = true;
         const { jobs, total, rawCount } = parseTencentResponse(json, entry.name || '腾讯');
-        if (jobs.length === 0) break;
+        if (!rawCount) break;
 
         for (const job of jobs) {
           if (!seen.has(job.url)) seen.set(job.url, job);

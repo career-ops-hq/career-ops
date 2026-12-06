@@ -91,7 +91,6 @@ function resolveOrigin(entry) {
     return null;
   }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
-  if (parsed.port && parsed.port !== '443') return null;
   const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
   if (!BAMBOOHR_HOST_RE.test(hostname)) return null;
   return `https://${hostname}`;

@@ -268,6 +268,13 @@ export default {
       // Stop if no more pages
       if (json?.data?.searchJobsV3?.hasMore === false) break;
       if (jobsInPage.length < pageSize) break;
+      if (page === maxPages) {
+        if (probeMaxPages > entryMaxPages) {
+          console.error(`  ⚠ glints: truncated at ${page * pageSize} postings — raise max_pages on this entry for complete coverage`);
+          partialReason ??= 'page-cap';
+        }
+        break;
+      }
 
       // Rate-limit courtesy delay
       await sleep(300, ctx);
