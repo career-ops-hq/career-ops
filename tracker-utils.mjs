@@ -891,6 +891,17 @@ export function userFileWriteTarget(path) {
 }
 
 /**
+ * The transition ledger sits beside the tracker file, so CAREER_OPS_TRACKER
+ * redirects (tests, custom layouts) keep it next to the tracker it describes.
+ *
+ * @param {string} trackerPath
+ * @returns {string}
+ */
+export function statusLogPath(trackerPath) {
+  return join(dirname(trackerPath), 'status-log.tsv');
+}
+
+/**
  * Append whole rows to a line-oriented user file (status-log.tsv, scan-history.tsv,
  * scan-runs.tsv, portal-health.tsv), first closing an unterminated last row.
  *
