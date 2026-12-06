@@ -31,9 +31,18 @@ const isText = (v) => typeof v === 'string' && v.trim() !== '';
 // since a pack can be validated on Windows.
 const hasDotDot = (rel) => isText(rel) && rel.split(/[\\/]/).includes('..');
 
+/** Safe lstat wrapper so NUL bytes or OS lookup errors become null, never uncaught throws. */
+function safeLstat(p) {
+  try {
+    return lstatSync(p, { throwIfNoEntry: false });
+  } catch {
+    return null;
+  }
+}
+
 /** Absolute path of `rel` when it stays inside `root`, else null. */
 function inside(root, rel) {
-  if (!isText(rel) || path.isAbsolute(rel)) return null;
+  if (!isText(rel) || rel.includes('\0') || path.isAbsolute(rel)) return null;
   const abs = path.resolve(root, rel);
   return abs.startsWith(root + path.sep) ? abs : null;
 }
@@ -55,7 +64,7 @@ function realInside(realRoot, abs) {
 export function validatePack(dir) {
   const root = path.resolve(dir);
   const manifestPath = path.join(root, 'pack.json');
-  const manifestLstat = lstatSync(manifestPath, { throwIfNoEntry: false });
+  const manifestLstat = safeLstat(manifestPath);
   if (manifestLstat?.isSymbolicLink()) {
     return ['pack.json is a symlink (outside or indirect manifest not allowed)'];
   }
@@ -111,10 +120,12 @@ export function validatePack(dir) {
       const rel = files[kind];
       if (!isText(rel)) {
         problems.push(`${eid}: files.${kind} missing`);
+      } else if (rel.includes('\0')) {
+        problems.push(`${eid}: files.${kind} "${rel}": missing file (NUL byte in path)`);
       } else {
         const abs = inside(root, rel);
         const expected = `${FILE_PREFIX[kind]}.${entry.id}.html`;
-        const absLstat = abs ? lstatSync(abs, { throwIfNoEntry: false }) : null;
+        const absLstat = abs ? safeLstat(abs) : null;
         if (!abs) problems.push(`${eid}: files.${kind} "${rel}" is outside the pack`);
         else if (hasDotDot(rel)) problems.push(`${eid}: files.${kind} "${rel}" contains a \`..\` segment`);
         else if (path.basename(rel) !== expected) problems.push(`${eid}: files.${kind} "${rel}" does not match the filename convention "${expected}"`);
@@ -126,8 +137,9 @@ export function validatePack(dir) {
 
       const prel = previews[kind];
       const pabs = inside(root, prel);
-      const pabsLstat = pabs ? lstatSync(pabs, { throwIfNoEntry: false }) : null;
+      const pabsLstat = pabs ? safeLstat(pabs) : null;
       if (!isText(prel)) problems.push(`${eid}: previews.${kind} missing`);
+      else if (prel.includes('\0')) problems.push(`${eid}: previews.${kind} "${prel}": invalid path (NUL byte)`);
       else if (!pabs) problems.push(`${eid}: previews.${kind} "${prel}" is outside the pack`);
       else if (hasDotDot(prel)) problems.push(`${eid}: previews.${kind} "${prel}" contains a \`..\` segment`);
       else if (pabsLstat?.isSymbolicLink()) problems.push(`${eid}: previews.${kind} "${prel}" ${realInside(realRoot, pabs) ? 'is a symlink (symlinks are not allowed)' : 'is outside the pack (symlink)'}`);

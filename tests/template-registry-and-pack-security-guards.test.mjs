@@ -85,6 +85,30 @@ test('validate-template-pack rejects symlinked pack.json, intra-pack symlinks, a
   const arrProblems = validatePack(arrPack);
   assert.ok(arrProblems.some((p) => /template entry is not an object/.test(p)));
 
+  const nulPack = join(base, 'nul-pack');
+  mkdirSync(nulPack, { recursive: true });
+  writeFileSync(join(nulPack, 'pack.json'), JSON.stringify({
+    packVersion: 1,
+    id: 'demo',
+    name: 'career-ops-template-demo',
+    displayName: 'Demo',
+    description: 'Demo pack',
+    author: 'someone',
+    license: 'MIT',
+    version: '0.1.0',
+    templates: [{
+      id: 'plain',
+      displayName: 'Plain',
+      kind: 'cv',
+      ats: true,
+      atsRisk: 'none',
+      files: { cv: 'templates/cv-template.plain.html\u0000bad' },
+      previews: { cv: 'previews/plain-cv.png\u0000bad' },
+    }],
+  }));
+  const nulProblems = validatePack(nulPack);
+  assert.ok(nulProblems.some((p) => /NUL byte/.test(p)));
+
   if (process.platform !== 'win32') {
     const symPack = join(base, 'sym-pack');
     const realManifest = join(base, 'real-pack.json');
