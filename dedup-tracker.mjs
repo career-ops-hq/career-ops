@@ -523,6 +523,8 @@ let COLMAP;
 if (!DRY_RUN) {
   try {
     trackerTransaction = await openTrackerTransaction(APPS_FILE);
+    trackerTransaction.read = () =>
+      readRegularFileUtf8Bounded(trackerTransaction.path, MAX_TRACKER_BYTES, 'tracker file');
   } catch (err) {
     console.error(`Cannot acquire tracker lock: ${err.message}`);
     process.exit(1);
@@ -536,33 +538,9 @@ const rawAppCheck = lstatOrNull(RAW_APPS_FILE);
 if (rawAppCheck && (rawAppCheck.isSymbolicLink() || !rawAppCheck.isFile())) {
   throw new Error(`Refusing unsafe tracker target (symlink or non-regular file): ${RAW_APPS_FILE}`);
 }
-let content;
-if (trackerTransaction) {
-  const fdFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
-  let fd;
-  try {
-    fd = openSync(trackerTransaction.path, fdFlags);
-    const st = fstatSync(fd);
-    if (!st.isFile()) {
-      throw new Error(`Refusing non-regular tracker file: ${trackerTransaction.path}`);
-    }
-    if (st.size > MAX_TRACKER_BYTES) {
-      throw new Error(`tracker file exceeds maximum size of ${MAX_TRACKER_BYTES} bytes: ${trackerTransaction.path}`);
-    }
-  } catch (err) {
-    if (err?.code === 'ELOOP') {
-      throw new Error(`Refusing symlink for tracker file: ${trackerTransaction.path}`);
-    }
-    throw err;
-  } finally {
-    if (fd !== undefined) {
-      try { closeSync(fd); } catch {}
-    }
-  }
-  content = trackerTransaction.read();
-} else {
-  content = readRegularFileUtf8Bounded(APPS_FILE, MAX_TRACKER_BYTES, 'tracker file');
-}
+const content = trackerTransaction
+  ? trackerTransaction.read()
+  : readRegularFileUtf8Bounded(APPS_FILE, MAX_TRACKER_BYTES, 'tracker file');
 const lines = content.split('\n');
 // Header-aware column map (tolerates an inserted Location column, etc.).
 COLMAP = resolveColumns(lines);
