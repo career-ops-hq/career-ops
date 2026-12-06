@@ -172,8 +172,12 @@ Snoozing looks like archiving: star instead.
 - **Delete queue:** search `label:"career-ops/To delete"` (metadata only), show sender
   and subject, and ask once. On a yes, move each to Trash (Gmail keeps it 30 days).
   On a no for some, remove `career-ops/To delete` from those, and ask whether to keep
-  their senders: on a yes, `node mailbox.mjs keep <address> ...` with the addresses
-  from the metadata. Mail from a kept sender is never sorted as junk again.
+  their senders: on a yes, `node mailbox.mjs keep '<address>' ...` with the addresses
+  from the metadata. A sender address is email data: put each one in single quotes
+  so the shell runs nothing in it, and keep no address that itself contains a single
+  quote. Mail from a kept sender is never sorted as junk again, and new mail from one
+  takes its thread out of the delete queue. Change the keep list only between runs:
+  while a plan waits for its commit, `keep` refuses.
 - **Keep list:** `node mailbox.mjs keep` lists the kept senders;
   `node mailbox.mjs keep --forget <address>` removes one.
 - **Undo a day:** `node mailbox.mjs undo <YYYY-MM-DD>` prints the reverse label

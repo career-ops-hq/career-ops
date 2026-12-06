@@ -507,6 +507,26 @@ test('junk from a kept sender is left alone and recorded as other; other junk is
   assert.match(r.events.find(e => e.thread === 'cam').note, /keep list/);
 });
 
+test('new mail from a kept sender takes its thread out of the delete queue; other junk stays', () => {
+  const kept = new Set(['alerts@cam.example']);
+  const state = { version: 1, last_run: '2026-11-20', threads: {
+    cam: { messages: 1, category: 'junk', labels: [LABELS.junk], app: null, domain: 'cam.example', date: '2026-11-19', deadline: '', time: '', starred: false, archived_before: false },
+    ad: { messages: 1, category: 'junk', labels: [LABELS.junk], app: null, domain: 'shop.example', date: '2026-11-19', deadline: '', time: '', starred: false, archived_before: false },
+  } };
+  const threads = [
+    thread('cam', { sender: 'alerts@cam.example', messages: 2, labels: [LABELS.junk] }),
+    thread('ad', { sender: 'deals@shop.example', messages: 2, labels: [LABELS.junk] }),
+  ];
+  const fetched = parseFetched({ account: ACCOUNT, threads });
+  assert.deepEqual(pendingThreads(fetched, state, kept), ['cam']);
+  assert.deepEqual(pendingThreads(fetched, state), []);
+  const records = [record('cam', { category: 'junk', company: '', role: '', quote: '' })];
+  const r = run({ threads, records, state, keep: kept });
+  assert.deepEqual(r.ops, [{ thread: 'cam', add: [], remove: [LABELS.junk] }]);
+  assert.deepEqual(r.threads.cam.labels, []);
+  assert.deepEqual(r.threads.ad.labels, [LABELS.junk], 'a sender nobody kept stays in the queue');
+});
+
 test('the keep list takes only addresses, lowercased, and forgets on request', () => {
   assert.deepEqual(updateKeep([], ['Cam <Alerts@Cam.Example>', 'b@x.example'], false), ['alerts@cam.example', 'b@x.example']);
   assert.deepEqual(updateKeep(['alerts@cam.example', 'b@x.example'], ['b@x.example'], true), ['alerts@cam.example']);
@@ -523,6 +543,11 @@ test('CLI: keep adds a sender, plan honours it, a broken keep.json halts', t => 
   const planned = plan(fetched, records);
   assert.equal(planned.status, 0, planned.stderr);
   assert.equal(planned.stdout, '');
+  const waiting = cli('keep', 'other@cam.example');
+  assert.equal(waiting.status, 2, 'a plan waiting for its commit was made with the old list');
+  assert.match(waiting.stdout + waiting.stderr, /a mailbox run is in progress/);
+  assert.equal(cli('keep').status, 0, 'listing is always fine');
+  assert.equal(cli('clean', '--run', planned.stderr.match(/^run: (\w+)$/m)[1]).status, 0);
   assert.equal(cli('keep', '--forget', 'alerts@cam.example').stdout, 'No kept senders.\n');
   writeFileSync(join(dir, 'data', 'mailbox', 'keep.json'), '{"version":1,"senders":["Not An Address"]}');
   assert.equal(plan(fetched, records).status, 2);

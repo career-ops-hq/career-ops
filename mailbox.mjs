@@ -307,10 +307,14 @@ export function emptyState() {
   return { version: 1, last_run: null, threads: {} };
 }
 
-/** Threads with mail nobody has sorted yet: new threads, or known ones with new messages. */
-export function pendingThreads(fetched, state) {
+/**
+ * Threads with mail nobody has sorted yet: new threads, or known ones with new
+ * messages. A thread in the delete queue is left there, unless its sender is
+ * kept: new mail from a kept sender must take it out of the queue.
+ */
+export function pendingThreads(fetched, state, keep = new Set()) {
   return fetched.threads
-    .filter(t => !t.labels.includes(LABELS.junk))
+    .filter(t => !t.labels.includes(LABELS.junk) || keep.has(t.sender))
     .filter(t => !state.threads[t.thread_id] || t.messages > state.threads[t.thread_id].messages)
     .map(t => t.thread_id);
 }
@@ -327,7 +331,7 @@ function labelOps(current, target, archive) {
  * @returns {{ops, threads, proposals, help, events}}
  */
 export function plan({ fetched, records, state, apps, states, own, trackerPath, keep = new Set() }) {
-  const pending = new Set(pendingThreads(fetched, state));
+  const pending = new Set(pendingThreads(fetched, state, keep));
   const byThread = indexRecords(records, pending);
   const self = new Set([...own, fetched.account]);
   const ops = [];
@@ -380,9 +384,10 @@ export function plan({ fetched, records, state, apps, states, own, trackerPath, 
         }
       }
       // Mail that is not job mail keeps whatever our labels it already has: a
-      // personal follow-up on a to-do thread must not clear the to-do.
+      // personal follow-up on a to-do thread must not clear the to-do. A kept
+      // sender's thread leaves the delete queue.
       const target = kind === 'none'
-        ? [...current].filter(l => TOOL_LABELS.has(l))
+        ? [...current].filter(l => TOOL_LABELS.has(l) && !(l === LABELS.junk && keep.has(t.sender)))
         : { todo: [LABELS.todo], filed: [LABELS.filed], junk: [LABELS.junk], review: [LABELS.review] }[kind];
       const { add, remove } = labelOps(current, target, kind === 'filed' || kind === 'junk');
       if (add.length || remove.length) ops.push({ thread: t.thread_id, add, remove });
@@ -604,6 +609,21 @@ export function writeProposal(dir, proposal) {
 /** A plan this old belongs to a run that was abandoned, not one still waiting for its commit. */
 const ABANDONED_PLAN_MS = 24 * 60 * 60 * 1000;
 
+/** Run ids of plans still waiting for their commit (not abandoned). */
+function pendingPlans(p) {
+  if (!existsSync(p.dir)) return [];
+  const now = Date.now();
+  const ids = [];
+  for (const name of readdirSync(p.dir)) {
+    const m = name.match(/^plan-([0-9a-f]{12})\.json$/);
+    if (!m) continue;
+    try {
+      if (now - statSync(join(p.dir, name)).mtimeMs <= ABANDONED_PLAN_MS) ids.push(m[1]);
+    } catch { /* gone already */ }
+  }
+  return ids.sort();
+}
+
 /**
  * The run's scratch files hold subjects and quotes; the state, log and report
  * do not. With a run id, that run's plan goes too, and no other. Without one
@@ -683,7 +703,7 @@ function main(argv) {
       validateFlags(args, HELP, USAGE);
       if (!args[0]) throw new Error('usage: node mailbox.mjs pending <fetched.json>');
       const fetched = parseFetched(readJson(args[0], 'fetched.json'));
-      const ids = pendingThreads(fetched, readState(p.state));
+      const ids = pendingThreads(fetched, readState(p.state), new Set(readKeep(p.keep)));
       for (let i = 0; i < ids.length; i += BATCH) console.log(ids.slice(i, i + BATCH).join(','));
       return 0;
     }
@@ -789,6 +809,10 @@ function main(argv) {
       if (forget && !addresses.length) throw new Error('usage: node mailbox.mjs keep --forget <address> ...');
       let list = readKeep(p.keep);
       if (addresses.length) {
+        // A plan already printed was made with the old list, and its label changes
+        // may be applied before its commit: change the list only between runs.
+        const open = pendingPlans(p);
+        if (open.length) throw new Halt(`a mailbox run is in progress (plan ${open.join(', ')} not committed): commit it, or run \`node mailbox.mjs clean --run <id>\`, then change the keep list`);
         list = updateKeep(list, addresses, forget);
         mkdirSync(p.dir, { recursive: true });
         writeFileAtomic(p.keep, `${JSON.stringify({ version: 1, senders: list }, null, 2)}\n`);
