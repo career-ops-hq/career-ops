@@ -1,4 +1,4 @@
-import { coreProfileEnv } from "@/lib/core/profile-path.mjs";
+import { coreProfileEnv, getProfilePath } from "@/lib/core/profile-path.mjs";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -55,7 +55,7 @@ export async function GET() {
   if (!fs.existsSync(script)) return Response.json({ available: false, stats: null });
 
   const resolver = await loadPathResolver();
-  const token = resolver ? statsDepsToken(careerOpsRoot(), resolver.resolveTrackerPath(careerOpsRoot())) : null;
+  const token = resolver ? statsDepsToken(careerOpsRoot(), resolver.resolveTrackerPath(careerOpsRoot()), { profileFile: getProfilePath(careerOpsRoot()) }) : null;
 
   const body = await statsCache.get(token, async () => {
     const stdout = await new Promise<string>((resolve) => {

@@ -7,10 +7,19 @@
 // transient error does not pin the card to "unavailable".
 import fs from "node:fs";
 import path from "node:path";
+import { getProfilePath } from "./core/profile-path.mjs";
 
 // The files computeAllStats() reads, relative to the data root — except the
 // tracker (and status-log.tsv beside it), whose path resolves through the
 // core's path-resolver the same way stats.mjs resolves it.
+// The calendar day where the user is, as lib/local-today.mjs: stats.mjs stamps
+// generatedAt with it and its follow-up counts depend on it, so the payload
+// must not outlive the day it was computed on.
+function localDay(now) {
+  const p = (n, width = 2) => String(n).padStart(width, "0");
+  return `${p(now.getFullYear(), 4)}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+}
+
 export const STATS_DEP_FILES = [
   path.join("data", "scan-history.tsv"),
   path.join("data", "follow-ups.md"),
@@ -38,14 +47,18 @@ function fileStamp(file) {
 /**
  * The cache key for one /api/stats payload: the stamps of every input file.
  * `trackerFile` is the resolved tracker path; status-log.tsv sits beside it.
+ * The profile (follow-up cadence and the follow_ups.enabled switch live there)
+ * is stamped too, at the path the route hands the child as CAREER_OPS_PROFILE,
+ * and so is the local day.
  *
  * @param {string} root - data root (careerOpsRoot())
  * @param {string} trackerFile - resolved tracker path
+ * @param {{ profileFile?: string, now?: Date }} [opts]
  * @returns {string}
  */
-export function statsDepsToken(root, trackerFile) {
-  const files = [...STATS_DEP_FILES.map((f) => path.join(root, f)), trackerFile, path.join(path.dirname(trackerFile), "status-log.tsv")];
-  return files.map(fileStamp).join("\n");
+export function statsDepsToken(root, trackerFile, { profileFile = getProfilePath(root), now = new Date() } = {}) {
+  const files = [...STATS_DEP_FILES.map((f) => path.join(root, f)), trackerFile, path.join(path.dirname(trackerFile), "status-log.tsv"), profileFile];
+  return `${localDay(now)}\n${files.map(fileStamp).join("\n")}`;
 }
 
 /**
@@ -56,6 +69,9 @@ export function statsDepsToken(root, trackerFile) {
  */
 export function createStatsRouteCache() {
   let cache = null;
+  // The compute in flight, shared by every caller that arrives with the same
+  // token so a burst of misses spawns stats.mjs once.
+  let pending = null;
   return {
     /**
      * @param {string | null} token
@@ -64,9 +80,20 @@ export function createStatsRouteCache() {
      */
     async get(token, compute) {
       if (token !== null && cache && cache.token === token) return cache.body;
-      const body = await compute();
-      if (token !== null && body !== null && body !== undefined) cache = { token, body };
-      return body;
+      if (token !== null && pending && pending.token === token) return pending.promise;
+      const promise = (async () => {
+        const body = await compute();
+        if (token !== null && body !== null && body !== undefined) cache = { token, body };
+        return body;
+      })();
+      if (token === null) return promise;
+      const slot = { token, promise };
+      pending = slot;
+      try {
+        return await promise;
+      } finally {
+        if (pending === slot) pending = null;
+      }
     },
   };
 }

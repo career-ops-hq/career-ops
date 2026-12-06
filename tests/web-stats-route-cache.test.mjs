@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createStatsRouteCache, statsDepsToken, STATS_DEP_FILES } from '../web/src/lib/stats-cache.mjs';
 
 function makeRoot() {
@@ -62,6 +63,67 @@ test('createStatsRouteCache computes once per token and never caches failures', 
   assert.equal(disabled, 2, 'a null token never caches');
 });
 
+test('createStatsRouteCache shares one in-flight compute between concurrent misses', async () => {
+  const cache = createStatsRouteCache();
+  let calls = 0;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const compute = async () => { calls += 1; await gate; return { available: true, n: calls }; };
+  const burst = [cache.get('t1', compute), cache.get('t1', compute), cache.get('t1', compute)];
+  release();
+  const bodies = await Promise.all(burst);
+  assert.equal(calls, 1, 'three concurrent misses spawn once');
+  assert.deepEqual(bodies[1], bodies[0]);
+  assert.deepEqual(bodies[2], bodies[0]);
+
+  // A different token does not join the other token's compute.
+  let other = 0;
+  await cache.get('t2', async () => { other += 1; return { ok: true }; });
+  assert.equal(other, 1);
+
+  // A failed shared compute is shared by the burst but not remembered.
+  let failures = 0;
+  const failing = async () => { failures += 1; await Promise.resolve(); return null; };
+  await Promise.all([cache.get('t3', failing), cache.get('t3', failing)]);
+  assert.equal(failures, 1);
+  await cache.get('t3', failing);
+  assert.equal(failures, 2, 'the failure was not cached');
+});
+
+test('statsDepsToken changes with the local day, so a payload does not outlive midnight', () => {
+  const root = makeRoot();
+  const tracker = path.join(root, 'data', 'applications.md');
+  fs.writeFileSync(tracker, '# tracker\n');
+  const evening = statsDepsToken(root, tracker, { now: new Date(2026, 11, 6, 23, 59) });
+  assert.equal(statsDepsToken(root, tracker, { now: new Date(2026, 11, 6, 0, 1) }), evening, 'same local day, same token');
+  assert.notEqual(statsDepsToken(root, tracker, { now: new Date(2026, 11, 7, 0, 1) }), evening, 'next local day invalidates');
+});
+
+test('statsDepsToken tracks the profile file, including a CAREER_OPS_PROFILE override', () => {
+  const root = makeRoot();
+  const tracker = path.join(root, 'data', 'applications.md');
+  fs.writeFileSync(tracker, '# tracker\n');
+  const profile = path.join(root, 'config', 'profile.yml');
+  fs.mkdirSync(path.dirname(profile), { recursive: true });
+  fs.writeFileSync(profile, 'follow_ups:\n  enabled: true\n');
+  const before = statsDepsToken(root, tracker);
+  fs.writeFileSync(profile, 'follow_ups:\n  enabled: false\n');
+  assert.notEqual(statsDepsToken(root, tracker), before, 'a profile edit invalidates');
+
+  const override = path.join(root, 'elsewhere.yml');
+  fs.writeFileSync(override, 'follow_ups:\n  enabled: true\n');
+  const saved = process.env.CAREER_OPS_PROFILE;
+  process.env.CAREER_OPS_PROFILE = override;
+  try {
+    const viaOverride = statsDepsToken(root, tracker);
+    fs.writeFileSync(override, 'follow_ups:\n  enabled: false\n');
+    assert.notEqual(statsDepsToken(root, tracker), viaOverride, 'an edit to the override file invalidates');
+  } finally {
+    if (saved === undefined) delete process.env.CAREER_OPS_PROFILE;
+    else process.env.CAREER_OPS_PROFILE = saved;
+  }
+});
+
 test('STATS_DEP_FILES names the files stats.mjs reads', () => {
   assert.deepEqual(STATS_DEP_FILES, [
     path.join('data', 'scan-history.tsv'),
@@ -80,14 +142,19 @@ test('GET /api/stats spawns against the data root and revalidates on input chang
     t.skip('this Node cannot import route.ts (no type stripping)');
     return;
   }
-  const checkout = path.dirname(path.dirname(new URL(import.meta.url).pathname));
+  const checkout = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
   await import('../web/tests/helpers/web-ts-alias-loader.mjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stats-route-'));
   fs.mkdirSync(path.join(root, 'data'), { recursive: true });
   fs.writeFileSync(path.join(root, 'data', 'scan-history.tsv'), 'url\tdiscovered\tstatus\tdate\n');
   fs.writeFileSync(path.join(root, 'portals.yml'), 'job_boards: []\n');
   fs.writeFileSync(path.join(root, 'data', 'applications.md'), '# Applications\n');
+  // CAREER_OPS_ROOT beats CAREER_OPS_DATA_DIR in the core's resolver, so a runner
+  // that exports it would have this test read its own tree: pin both, restore both.
+  const saved = { root: process.env.CAREER_OPS_ROOT, dataDir: process.env.CAREER_OPS_DATA_DIR, profile: process.env.CAREER_OPS_PROFILE };
+  process.env.CAREER_OPS_ROOT = root;
   process.env.CAREER_OPS_DATA_DIR = root;
+  delete process.env.CAREER_OPS_PROFILE;
   process.chdir(path.join(checkout, 'web'));
 
   try {
@@ -103,8 +170,23 @@ test('GET /api/stats spawns against the data root and revalidates on input chang
     const third = await (await GET()).json();
     assert.equal(third.available, true, 'a changed input recomputes');
     assert.notDeepEqual(third, first, 'the recomputed payload reflects the new row');
+
+    // The profile's cadence feeds the cold count, so editing it must show up
+    // without touching any other input file.
+    fs.writeFileSync(path.join(root, 'data', 'applications.md'), '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|---|---|---|---|---|---|---|---|\n| 1 | 2026-11-01 | A | R | 4.0/5 | Applied | | | |\n');
+    fs.writeFileSync(path.join(root, 'data', 'follow-ups.md'), '| # | App# | Date | Company | Role | Channel | Contact | Notes |\n|---|---|---|---|---|---|---|---|\n| 1 | 1 | 2026-11-08 | A | R | email | x | |\n| 2 | 1 | 2026-11-15 | A | R | email | x | |\n');
+    fs.mkdirSync(path.join(root, 'config'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'config', 'profile.yml'), 'followup_cadence:\n  applied_max_followups: 2\n');
+    const cold = await (await GET()).json();
+    assert.equal(cold.stats.tracker.activeAppsCold, 1, 'two follow-ups at a limit of 2 is cold');
+    fs.writeFileSync(path.join(root, 'config', 'profile.yml'), 'followup_cadence:\n  applied_max_followups: 5\n');
+    const warm = await (await GET()).json();
+    assert.equal(warm.stats.tracker.activeAppsCold, 0, 'a profile change recomputes the cold count');
   } finally {
-    delete process.env.CAREER_OPS_DATA_DIR;
+    for (const [name, value] of [['CAREER_OPS_ROOT', saved.root], ['CAREER_OPS_DATA_DIR', saved.dataDir], ['CAREER_OPS_PROFILE', saved.profile]]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     process.chdir(checkout);
   }
 });
