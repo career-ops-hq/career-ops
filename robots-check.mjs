@@ -382,7 +382,7 @@ async function providerTransport(url, { headers, timeoutMs, maxBytes }) {
 }
 
 /** Is this hostname safe to dial? Returns null, or a deny verdict. */
-async function guardHost(hostname, resolver) {
+async function guardHost(hostname, resolver, timeoutMs = ROBOTS_TIMEOUT_MS) {
   const lookupHost = String(hostname ?? '').trim().replace(/^\[|\]$/g, '');
   let host = lookupHost;
   const pct = host.indexOf('%');
@@ -398,10 +398,16 @@ async function guardHost(hostname, resolver) {
   if (isIP(host)) {
     return isBlockedAddress(host) ? deny('robots_blocked_address', `host ${host} is not a public address`) : null;
   }
+  const safeMs = normalizeTimeoutMs(timeoutMs);
   let addresses;
   try {
-    addresses = await resolver(lookupHost);
+    const pending = Promise.resolve(resolver(lookupHost));
+    pending.catch(() => {});
+    addresses = await withTimeout(() => pending, safeMs);
   } catch (err) {
+    if (err?.timedOut) {
+      return deny('robots_timeout', `DNS lookup timed out after ${safeMs}ms`);
+    }
     const code = err?.code ?? err?.cause?.code;
     if (RESOLVE_FAILURE_CODES.has(code)) return deny('robots_unresolvable', `host ${lookupHost} did not resolve (${code})`);
     return deny('robots_unresolvable', `host ${lookupHost} could not be resolved (${String(err?.message ?? err).split('\n')[0]})`);
@@ -484,6 +490,21 @@ function withTimeout(run, timeoutMs) {
   return Promise.race([run(controller.signal), expired]).finally(() => clearTimeout(timer));
 }
 
+async function validateRobotsTarget(parsed, resolver, timeoutMs, prevProtocol = null) {
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return deny('robots_redirect_refused', `redirected to unsupported protocol ${parsed.protocol}`);
+  }
+  if (parsed.username || parsed.password) {
+    return deny('robots_redirect_refused', 'redirect target must not include embedded credentials');
+  }
+  const guarded = await guardHost(parsed.hostname, resolver, timeoutMs);
+  if (guarded) return guarded;
+  if (prevProtocol === 'https:' && parsed.protocol === 'http:') {
+    return deny('robots_redirect_refused', 'redirected from HTTPS to HTTP');
+  }
+  return null;
+}
+
 /**
  * Fetch one origin's robots.txt and reduce it to a policy: either the body to
  * match paths against, or a verdict that holds for every path on the origin.
@@ -494,21 +515,11 @@ async function loadPolicy(origin, { fetchImpl, resolver, timeoutMs, userAgent, m
     ? Math.min(maxRedirects, MAX_REDIRECTS_CAP)
     : ROBOTS_MAX_REDIRECTS;
   let target = `${origin}/robots.txt`;
-  let prevProtocol = null;
-  for (let hop = 0; hop <= safeMaxRedirects; hop++) {
-    const parsed = new URL(target);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return deny('robots_redirect_refused', `redirected to unsupported protocol ${parsed.protocol}`);
-    }
-    if (parsed.username || parsed.password) {
-      return deny('robots_redirect_refused', 'redirect target must not include embedded credentials');
-    }
-    const guarded = await guardHost(parsed.hostname, resolver);
-    if (guarded) return guarded;
-    if (prevProtocol === 'https:' && parsed.protocol === 'http:') {
-      return deny('robots_redirect_refused', 'redirected from HTTPS to HTTP');
-    }
+  let currentParsed = new URL(target);
+  const initialDenied = await validateRobotsTarget(currentParsed, resolver, safeTimeoutMs);
+  if (initialDenied) return initialDenied;
 
+  for (let hop = 0; ; hop++) {
     let status;
     let location;
     let body;
@@ -543,10 +554,13 @@ async function loadPolicy(origin, { fetchImpl, resolver, timeoutMs, userAgent, m
       } catch {
         return deny('robots_redirect_refused', `redirected to an invalid URL`);
       }
-      if (next.username || next.password) {
-        return deny('robots_redirect_refused', 'redirect target must not include embedded credentials');
+      // Validate hop safety (host blocklist, then HTTPS->HTTP downgrade) before enforcing redirect budget.
+      const nextDenied = await validateRobotsTarget(next, resolver, safeTimeoutMs, currentParsed.protocol);
+      if (nextDenied) return nextDenied;
+      if (hop >= safeMaxRedirects) {
+        return deny('robots_too_many_redirects', `redirected more than ${safeMaxRedirects} times`);
       }
-      prevProtocol = parsed.protocol;
+      currentParsed = next;
       target = next.href;
       continue;
     }

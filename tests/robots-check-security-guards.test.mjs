@@ -102,3 +102,21 @@ test('robotsAllows ignores out-of-range timeoutMs and invalid maxRedirects witho
     assert.deepEqual([res.allowed, res.code], [true, 'robots_allowed']);
   }
 });
+
+test('robotsAllows bounds slow DNS resolution by timeoutMs and classifies downgrades when maxRedirects is 0', async () => {
+  const slowDns = await robotsAllows('https://slow-dns.example.com/jobs', {
+    fetchImpl: async () => new Response('User-agent: *\nAllow: /\n', { status: 200 }),
+    resolver: () => new Promise(() => {}),
+    cache: new Map(),
+    timeoutMs: 25,
+  });
+  assert.deepEqual([slowDns.allowed, slowDns.code], [false, 'robots_timeout']);
+
+  const downZero = await robotsAllows('https://down-zero.example.com/jobs', {
+    fetchImpl: async () => new Response('', { status: 302, headers: { location: 'http://down-zero.example.com/robots.txt' } }),
+    resolver: async () => PUBLIC,
+    cache: new Map(),
+    maxRedirects: 0,
+  });
+  assert.deepEqual([downZero.allowed, downZero.code], [false, 'robots_redirect_refused']);
+});
