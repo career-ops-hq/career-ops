@@ -274,6 +274,38 @@ function sliceGroups(body, headingPrefix = '###') {
   return groups;
 }
 
+const SECTION_META_LINE_RE = /^\*\*(?:Date|State|Version|Content-Hash|Observed-Hash|Provenance|Supersedes):\*\*/;
+
+/**
+ * Text in a rendered section body that the group parser never reads: lines
+ * before the first `###` group other than the metadata lines, and anything in
+ * the version history outside its `<details>` blocks. Rewriting the section
+ * would drop it without a trace, so callers refuse instead.
+ *
+ * @param {string} body
+ * @returns {string[]}
+ */
+function unconsumedSectionLines(body) {
+  const headings = [
+    '### Free-text answers', '### Selections made', '### Other field values', '### Files used', VERSION_HISTORY_HEADING,
+  ];
+  let first = body.length;
+  for (const heading of headings) {
+    const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const hit = findUnfencedHeading(body, new RegExp(`^${escaped}[ \\t]*$`));
+    if (hit && hit.index < first) first = hit.index;
+  }
+  const lost = body.slice(0, first).split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !SECTION_META_LINE_RE.test(line));
+  const history = sliceGroups(body, '###').history;
+  if (history) {
+    const rest = history.replace(/<details>\s*\n[\s\S]*?\n<\/details>/g, '');
+    for (const line of rest.split('\n')) if (line.trim()) lost.push(line.trim());
+  }
+  return lost;
+}
+
 /** `1. **Label**` followed by a `>` quote block. */
 function parseQaEntries(block, labelKey, valueKey, onSkip) {
   if (!block || block === NONE_CAPTURED) return [];
@@ -742,6 +774,22 @@ function upsertAsLf(reportText, snapshot) {
     ? 'submitted'
     : normalized.state;
   const effectiveNormalized = effectiveState === normalized.state ? normalized : { ...normalized, state: effectiveState };
+
+  // Text outside the parsed groups would vanish from the rewritten section and
+  // from the archive. A pure replay (same content, same state) rewrites nothing.
+  const isReplay = prevHash === nextHash && (strictReadable || existingMeta.hasVersionMeta)
+    && prevState === effectiveState && (existingMeta.hasVersionMeta || prevState === 'submitted');
+  // A stub with no group headings, no version metadata and no submission (the
+  // pre-answers placeholder) has nothing structured to lose; replacing it is the
+  // long-standing behavior.
+  const hasStructure = existingMeta.hasVersionMeta || prevState === 'submitted'
+    || /^### (?:Free-text answers|Selections made|Other field values|Files used)[ \t]*$/m.test(span.body);
+  if (!isReplay && hasStructure) {
+    const unconsumed = unconsumedSectionLines(span.body);
+    if (unconsumed.length) {
+      throw new Error(`Application Answers section has ${unconsumed.length} line${unconsumed.length === 1 ? '' : 's'} outside the answer groups that a rewrite would drop: ${unconsumed.join(' | ')}`);
+    }
+  }
 
   const currentVersion = existingMeta.version ?? 1;
   let nextVersion = currentVersion;
