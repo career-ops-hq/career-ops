@@ -1,9 +1,9 @@
 // tests/tracker-relative-override-cwd.test.mjs: a relative CAREER_OPS_TRACKER
 // names one file, whatever directory the process starts in.
 //
-// DATA_CONTRACT.md: a relative override "resolves against the repository root,
-// whatever the working directory, in the CLI scripts, the web UI and the Go
-// dashboard alike". Before that held, the CLI resolved it against cwd and the
+// DATA_CONTRACT.md → "Tracker Path & Writes": a relative override resolves
+// against the repository root in the CLI scripts, the web UI and the Go
+// dashboard. Before that held, the CLI resolved it against cwd and the
 // web against <checkout>/web, so the web UI read one tracker while set-status
 // wrote another, with no error.
 //
@@ -19,11 +19,14 @@ import { mkdtempSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { pathToFileURL } from 'url';
+import { canonicalizeTrackerPath } from '../path-resolver.mjs';
 
 console.log('\nRelative CAREER_OPS_TRACKER resolves against the checkout from any cwd');
 
 const RELATIVE = 'data/applications.md';
-const want = join(ROOT, RELATIVE);
+// Canonical on both sides: the web resolver realpaths, the CLI's rawTrackerPath
+// does not, and a symlinked data/ or checkout ancestor names one file two ways.
+const want = canonicalizeTrackerPath(join(ROOT, RELATIVE));
 const elsewhere = mkdtempSync(join(tmpdir(), 'career-ops-tracker-cwd-'));
 const dataRoot = mkdtempSync(join(tmpdir(), 'career-ops-tracker-data-'));
 
@@ -52,7 +55,7 @@ try {
     },
   ];
   for (const { label, got } of cases) {
-    got === want
+    canonicalizeTrackerPath(got) === want
       ? pass(`${label}: ${RELATIVE} → <checkout>/${RELATIVE}`)
       : fail(`${label}: ${RELATIVE} resolved to ${got}, expected ${want}`);
   }
