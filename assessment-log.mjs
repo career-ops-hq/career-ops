@@ -329,7 +329,7 @@ function addEntry(args, mode = 'add') {
   for (let i = 0; i < args.length; i++) {
     // Both spellings: `--company Acme` and `--company=Acme`. The `=` form is
     // self-contained, so it must not consume the next argument.
-    const m = args[i].match(/^--(company|report|platform|subject|threshold|score|stale|kind|deadline|deliverable|requirements-url|submitted-at|proof)(?:=(.*))?$/);
+    const m = args[i].match(/^--(company|report|platform|subject|threshold|score|stale|kind|deadline|deliverable|requirements-url|submitted-at|proof)(?:=([\s\S]*))?$/);
     if (m) {
       if (m[2] !== undefined) fields[m[1]] = m[2];
       else { fields[m[1]] = args[i + 1] ?? ''; i++; }

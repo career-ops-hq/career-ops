@@ -2,7 +2,7 @@
 // assessment-log.mjs (#5733). Synthetic fixtures only.
 import { pass, fail, ROOT, NODE } from './helpers.mjs';
 import assert from 'node:assert';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -212,4 +212,32 @@ ok('open --tz with no value fails instead of falling back silently', () => {
     assert.ok(exitedNonZero(r), describeSpawn(r, 'expected a non-zero exit'));
     assert.match(r.stderr, /--tz requires/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+ok('CLI: --flag=value with an embedded newline or U+2028 behaves like the separated form, not dropped', () => {
+  const run = (proof, spelling) => {
+    const root = mkdtempSync(join(tmpdir(), 'al-eq-'));
+    mkdirSync(join(root, 'data'), { recursive: true });
+    try {
+      const args = ['add', '--kind', 'take-home', '--company', 'ExampleCorp', '--platform', 'portal', '--subject', 'Demo', '--deadline', '2099-01-01T17:00:00-08:00',
+        ...(spelling === 'equals' ? [`--proof=${proof}`] : ['--proof', proof])];
+      const r = spawnSync(NODE, [join(ROOT, 'assessment-log.mjs'), ...args], {
+        cwd: root, encoding: 'utf-8', env: { ...process.env, CAREER_OPS_ROOT: root },
+      });
+      const log = join(root, 'data', 'assessments.tsv');
+      return { r, row: existsSync(log) ? readFileSync(log, 'utf-8').split('\n').filter((l) => l.startsWith('20')).map((l) => l.split('\t').slice(1).join('\t')).join('\n') : null };
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  };
+  // A newline is refused outright, in either spelling, and nothing is written.
+  const sepLf = run('see a\nb', 'separated');
+  const eqLf = run('see a\nb', 'equals');
+  assert.ok(exitedNonZero(sepLf.r), describeSpawn(sepLf.r, 'separated form must reject'));
+  assert.ok(exitedNonZero(eqLf.r), describeSpawn(eqLf.r, 'equals form must reject like the separated one'));
+  assert.match(eqLf.r.stderr, /--proof must not contain tabs or newlines/);
+  assert.strictEqual(eqLf.row, null);
+  // U+2028 (which `.` does not match) must reach the same outcome and the same row.
+  const sepLs = run('see a\u2028b', 'separated');
+  const eqLs = run('see a\u2028b', 'equals');
+  assert.strictEqual(eqLs.r.status, sepLs.r.status, describeSpawn(eqLs.r, 'equals form diverged from separated'));
+  assert.strictEqual(eqLs.row, sepLs.row);
 });
