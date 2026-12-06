@@ -7,15 +7,33 @@
 //
 // No network and no browser: the error path returns from main() before the
 // browser launches, which the spawn case pins.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveInteramtKeywords } from '../scan-interamt.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
+
+// scan-interamt.mjs reads portals.yml while it loads, so a static import would
+// read the developer's own file (and fail on a malformed one). Point it at an
+// empty fixture root first, import afterwards, then put the environment back.
+const initRoot = mkdtempSync(join(tmpdir(), 'interamt-init-'));
+writeFileSync(join(initRoot, 'portals.yml'), '{}\n');
+const savedEnv = { CAREER_OPS_ROOT: process.env.CAREER_OPS_ROOT, CAREER_OPS_PORTALS: process.env.CAREER_OPS_PORTALS };
+process.env.CAREER_OPS_ROOT = initRoot;
+process.env.CAREER_OPS_PORTALS = join(initRoot, 'portals.yml');
+let resolveInteramtKeywords;
+try {
+  ({ resolveInteramtKeywords } = await import('../scan-interamt.mjs'));
+} finally {
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
+after(() => rmSync(initRoot, { recursive: true, force: true }));
 
 test('no block configured means the caller falls back to its defaults', () => {
   assert.deepEqual(resolveInteramtKeywords(undefined, null), { keywords: null });
