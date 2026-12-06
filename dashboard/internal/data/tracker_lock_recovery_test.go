@@ -264,3 +264,39 @@ func TestAcquireTrackerLockClaimsReplacementHoldingOwnToken(t *testing.T) {
 		t.Fatalf("lock dir still exists after release: %v", statErr)
 	}
 }
+
+// os.SameFile cannot tell a deleted-and-recreated directory from the original on
+// filesystems that reuse file indexes (NTFS), so a directory that changed since
+// it was judged stale must be refused even when SameFile still says "same".
+func TestTrackerLockRemoveStaleDirVerifiedRefusesDirectoryChangedSinceJudgment(t *testing.T) {
+	lockDir := filepath.Join(t.TempDir(), "tracker.lock")
+	if err := os.Mkdir(lockDir, 0o755); err != nil {
+		t.Fatalf("create lock dir: %v", err)
+	}
+	judged, err := os.Stat(lockDir)
+	if err != nil {
+		t.Fatalf("stat lock dir: %v", err)
+	}
+	later := judged.ModTime().Add(time.Hour)
+	if err := os.Chtimes(lockDir, later, later); err != nil {
+		t.Fatalf("touch lock dir: %v", err)
+	}
+	if current, statErr := os.Stat(lockDir); statErr != nil || !os.SameFile(judged, current) {
+		t.Fatalf("precondition: touched directory should keep its identity (err=%v)", statErr)
+	}
+	if removed := removeStaleDirVerified(lockDir, judged); removed {
+		t.Fatal("removeStaleDirVerified deleted a directory that changed after it was judged stale")
+	}
+	if _, statErr := os.Stat(lockDir); statErr != nil {
+		t.Fatalf("directory should still exist: %v", statErr)
+	}
+
+	// An untouched directory is still reclaimed.
+	fresh, err := os.Stat(lockDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !removeStaleDirVerified(lockDir, fresh) {
+		t.Fatal("unchanged stale directory should be removed")
+	}
+}

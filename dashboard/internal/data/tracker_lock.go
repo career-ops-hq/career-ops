@@ -244,10 +244,20 @@ func removeStaleDirVerified(dir string, judged fs.FileInfo) bool {
 		return false
 	}
 	current, err := os.Stat(dir)
-	if err != nil || !os.SameFile(judged, current) {
+	if err != nil || !sameDirectoryAsJudged(judged, current) {
 		return false
 	}
 	return os.RemoveAll(dir) == nil
+}
+
+// sameDirectoryAsJudged reports whether current is still the directory that was
+// judged stale. os.SameFile alone is not enough: NTFS can hand a deleted
+// directory's file index to the directory created next, so a replacement lock
+// can look identical. A stale directory is by definition not being written, so
+// an unchanged modification time is also required: a replacement (or any
+// directory touched since it was judged) is left alone.
+func sameDirectoryAsJudged(judged, current fs.FileInfo) bool {
+	return os.SameFile(judged, current) && judged.ModTime().Equal(current.ModTime())
 }
 
 func writeTrackerLockOwnerExclusive(ownerPath string, content []byte) error {
