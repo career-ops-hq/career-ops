@@ -106,15 +106,18 @@ test('statsDepsToken tracks the profile file, including a CAREER_OPS_PROFILE ove
   const profile = path.join(root, 'config', 'profile.yml');
   fs.mkdirSync(path.dirname(profile), { recursive: true });
   fs.writeFileSync(profile, 'follow_ups:\n  enabled: true\n');
-  const before = statsDepsToken(root, tracker);
-  fs.writeFileSync(profile, 'follow_ups:\n  enabled: false\n');
-  assert.notEqual(statsDepsToken(root, tracker), before, 'a profile edit invalidates');
-
-  const override = path.join(root, 'elsewhere.yml');
-  fs.writeFileSync(override, 'follow_ups:\n  enabled: true\n');
+  // A runner that exports CAREER_OPS_PROFILE would point the default lookup at
+  // its own file: clear it for the default-profile half, restore it after.
   const saved = process.env.CAREER_OPS_PROFILE;
-  process.env.CAREER_OPS_PROFILE = override;
+  delete process.env.CAREER_OPS_PROFILE;
   try {
+    const before = statsDepsToken(root, tracker);
+    fs.writeFileSync(profile, 'follow_ups:\n  enabled: false\n');
+    assert.notEqual(statsDepsToken(root, tracker), before, 'a profile edit invalidates');
+
+    const override = path.join(root, 'elsewhere.yml');
+    fs.writeFileSync(override, 'follow_ups:\n  enabled: true\n');
+    process.env.CAREER_OPS_PROFILE = override;
     const viaOverride = statsDepsToken(root, tracker);
     fs.writeFileSync(override, 'follow_ups:\n  enabled: false\n');
     assert.notEqual(statsDepsToken(root, tracker), viaOverride, 'an edit to the override file invalidates');
@@ -122,6 +125,24 @@ test('statsDepsToken tracks the profile file, including a CAREER_OPS_PROFILE ove
     if (saved === undefined) delete process.env.CAREER_OPS_PROFILE;
     else process.env.CAREER_OPS_PROFILE = saved;
   }
+});
+
+test('statsDepsToken changes when a checkout file the payload is computed from changes', () => {
+  const root = makeRoot();
+  const tracker = path.join(root, 'data', 'applications.md');
+  fs.writeFileSync(tracker, '# tracker\n');
+  const script = path.join(root, 'stats.mjs');
+  const states = path.join(root, 'states.yml');
+  fs.writeFileSync(script, '// v1\n');
+  fs.writeFileSync(states, 'states: []\n');
+  const codeFiles = [script, states];
+  const before = statsDepsToken(root, tracker, { codeFiles });
+  assert.equal(statsDepsToken(root, tracker, { codeFiles }), before, 'unchanged code, same token');
+  fs.writeFileSync(script, '// v2, longer\n');
+  const afterScript = statsDepsToken(root, tracker, { codeFiles });
+  assert.notEqual(afterScript, before, 'a replaced stats.mjs invalidates');
+  fs.writeFileSync(states, 'states:\n  - id: applied\n');
+  assert.notEqual(statsDepsToken(root, tracker, { codeFiles }), afterScript, 'an edited states.yml invalidates');
 });
 
 test('STATS_DEP_FILES names the files stats.mjs reads', () => {

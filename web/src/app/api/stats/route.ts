@@ -55,7 +55,10 @@ export async function GET() {
   if (!fs.existsSync(script)) return Response.json({ available: false, stats: null });
 
   const resolver = await loadPathResolver();
-  const token = resolver ? statsDepsToken(careerOpsRoot(), resolver.resolveTrackerPath(careerOpsRoot()), { profileFile: getProfilePath(careerOpsRoot()) }) : null;
+  const token = resolver ? statsDepsToken(careerOpsRoot(), resolver.resolveTrackerPath(careerOpsRoot()), {
+    profileFile: getProfilePath(careerOpsRoot()),
+    codeFiles: [script, path.join(/* turbopackIgnore: true */ resolveCodeRoot(process.cwd(), process.env), "templates", "states.yml")],
+  }) : null;
 
   const body = await statsCache.get(token, async () => {
     const stdout = await new Promise<string>((resolve) => {

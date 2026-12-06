@@ -49,15 +49,17 @@ function fileStamp(file) {
  * `trackerFile` is the resolved tracker path; status-log.tsv sits beside it.
  * The profile (follow-up cadence and the follow_ups.enabled switch live there)
  * is stamped too, at the path the route hands the child as CAREER_OPS_PROFILE,
- * and so is the local day.
+ * and so is the local day. `codeFiles` are checkout files the payload is
+ * computed from (stats.mjs itself, templates/states.yml): replacing either under
+ * a running server must not keep serving the old payload.
  *
  * @param {string} root - data root (careerOpsRoot())
  * @param {string} trackerFile - resolved tracker path
- * @param {{ profileFile?: string, now?: Date }} [opts]
+ * @param {{ profileFile?: string, now?: Date, codeFiles?: string[] }} [opts]
  * @returns {string}
  */
-export function statsDepsToken(root, trackerFile, { profileFile = getProfilePath(root), now = new Date() } = {}) {
-  const files = [...STATS_DEP_FILES.map((f) => path.join(root, f)), trackerFile, path.join(path.dirname(trackerFile), "status-log.tsv"), profileFile];
+export function statsDepsToken(root, trackerFile, { profileFile = getProfilePath(root), now = new Date(), codeFiles = [] } = {}) {
+  const files = [...STATS_DEP_FILES.map((f) => path.join(root, f)), trackerFile, path.join(path.dirname(trackerFile), "status-log.tsv"), profileFile, ...codeFiles];
   return `${localDay(now)}\n${files.map(fileStamp).join("\n")}`;
 }
 
