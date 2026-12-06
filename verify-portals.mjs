@@ -206,14 +206,14 @@ function normalizeSafeSlug(rawSlug, { rejectEmbed = false } = {}) {
   if (/[/?#\\;\s@]/.test(slug) || slug.includes('..')) return null;
   let decoded;
   try {
-    decoded = decodeURIComponent(slug);
+    decoded = decodeURIComponent(slug).trim();
   } catch {
     return null;
   }
   if (!decoded || decoded === '.' || decoded === '..') return null;
   if (rejectEmbed && decoded === 'embed') return null;
   if (/[/?#\\;\s@]/.test(decoded) || decoded.includes('..')) return null;
-  return slug;
+  return decoded;
 }
 
 /**

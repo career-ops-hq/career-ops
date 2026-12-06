@@ -64,7 +64,7 @@ test('parseAtsSlug rejects embedded credentials, custom ports, and traversal/enc
     'https://boards.greenhouse.io/embed/job_board?for=.',
     'https://jobs.lever.co/%2e%2e',
     'https://jobs.lever.co/..%2fadmin',
-    'https://boards-api.greenhouse.io/v1/boards/%2e/jobs',
+    'https://boards-api.greenhouse.io/v1/boards/%2e%2e%2fadmin/jobs',
     'https://jobs.ashbyhq.com/foo;matrix=1',
     'https://jobs.ashbyhq.com/a%2fb',
     'https://jobs.lever.co/%ZZ',
@@ -74,6 +74,7 @@ test('parseAtsSlug rejects embedded credentials, custom ports, and traversal/enc
 
   assert.deepEqual(parseAtsSlug('https://jobs.lever.co./acme'), { ats: 'lever', slug: 'acme' });
   assert.deepEqual(parseAtsSlug('https://boards.greenhouse.io./stripe'), { ats: 'greenhouse', slug: 'stripe' });
+  assert.deepEqual(parseAtsSlug('https://boards.greenhouse.io/%61cme'), { ats: 'greenhouse', slug: 'acme' });
 });
 
 test('probeSlug rejects unsafe or traversal slugs before issuing HTTP requests', async () => {
