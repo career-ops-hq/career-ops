@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { tryAcquireDirLockSync } from '../lib/dir-lock.mjs';
 import { installPack, removePack, installedPacks, readLock } from '../lib/templates-install.mjs';
 import { runCommand } from '../templates.mjs';
+import { backupPaths } from '../backup.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SHA = 'b'.repeat(40);
@@ -902,4 +903,52 @@ test('add of an unregistered pack with --sha and --confirm installs it as unveri
   assert.equal(await runCommand(e.r, 'add', ['someone/career-ops-template-demo', '--sha', pin, '--confirm'], { clone: e.clone, log: e.log }), 0, e.out.join('\n'));
   assert.deepEqual(e.calls, [{ url: URL_, sha: pin }]);
   assert.equal(readLock(e.r).packs.demo.source, 'unverified');
+});
+
+test('a backup takes the pack files templates.lock records, not only the lock', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const warnings = [];
+  const failed = [];
+  const paths = backupPaths(r, warnings, failed);
+  for (const f of ['templates/demo/cv-template.plain.html', 'templates/demo/cover-letter-template.plain.html']) assert.ok(paths.includes(f), f);
+  assert.deepEqual([warnings, failed], [[], []]);
+});
+
+test('a backup says so when pack files live in a checkout outside the data root', () => {
+  const checkout = root();
+  const data = root(false);
+  installPack(checkout, { entry: reg(), clone: cloner(() => packDir()), lockRoot: data });
+  const warnings = [];
+  const paths = backupPaths(data, warnings, []);
+  assert.deepEqual(paths.filter((p) => p.includes('demo')), []);
+  assert.equal(warnings.length, 1, JSON.stringify(warnings));
+  assert.match(warnings[0], /template packs[\s\S]*outside the data root/);
+});
+
+test('a backup fails on a templates.lock it cannot read, and never follows a lock path out of the pack', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const record = readLock(r).packs.demo;
+  writeFileSync(join(r, 'templates.lock'), lockJson({ demo: { ...record, files: { 'templates/demo/../../secret.txt': 'sha256-x' } } }));
+  writeFileSync(join(r, 'secret.txt'), 'private');
+  let failed = [];
+  assert.ok(!backupPaths(r, [], failed).some((p) => p.includes('secret')));
+  assert.match(JSON.stringify(failed), /outside templates\/demo/);
+  writeFileSync(join(r, 'templates.lock'), '{');
+  failed = [];
+  backupPaths(r, [], failed);
+  assert.match(JSON.stringify(failed), /not valid JSON/);
+});
+
+test('git ignores installed pack folders and none of the shipped template folders', (t) => {
+  const git = (...args) => spawnSync('git', args, { cwd: ROOT, encoding: 'utf-8' });
+  const tracked = git('ls-files', 'templates');
+  if (tracked.status !== 0 || !tracked.stdout) return t.skip('not a git checkout');
+  const ignored = (p) => git('check-ignore', '--no-index', '-q', p).status === 0;
+  assert.equal(ignored('templates/demo/cv-template.plain.html'), true);
+  const shipped = tracked.stdout.split('\n').filter((f) => f.split('/').length > 2);
+  assert.ok(shipped.length > 0);
+  assert.deepEqual(shipped.filter(ignored), []);
+  assert.equal(ignored('templates/sections/new-section.html'), false);
 });
