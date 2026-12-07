@@ -899,8 +899,13 @@ function parseStyleDeclarations(style) {
           // guaranteed-invalid value (CSS Custom Properties L1): var()
           // references fall back instead of substituting the keyword.
           const stored = key.startsWith('--') && normalized === 'initial' ? null : normalized;
+          // The escape flags travel with the value so var()/url() scans
+          // downstream can tell an escape-decoded character from a literal
+          // one. Only the opacity percent path rewrites the text, and a
+          // rewritten number has no escapes to track.
+          const storedEsc = stored === checkVal ? valEsc : null;
           const prev = decls.get(key);
-          if (!prev || important || !prev.important) decls.set(key, { val: stored, important });
+          if (!prev || important || !prev.important) decls.set(key, { val: stored, esc: storedEsc, important });
         }
       }
     }
@@ -997,32 +1002,53 @@ const VAR_FRAGMENT_ROUNDS = 32;
 // String literals are text, never code: mask their contents with spaces of
 // the same length (every index still lines up with the original) so a quoted
 // "var(--a)" is neither a call nor a dependency.
-function maskStrings(s) {
-  return s.replace(/"(?:[^"\\\n\r]|\\[\s\S])*"|'(?:[^'\\\n\r]|\\[\s\S])*'/g, (m) => ' '.repeat(m.length));
-}
-
-// Mask unquoted url() tokens the way maskStrings masks strings: var() is
-// not recognized inside a url token, and with escapes already decoded an
-// escaped paren now reads as ')' and must not look like a delimiter to the
-// var() scanner (verified in Chrome: --t:url( var\\28--missing/\\29)
-// substitutes the url token and the transform stays none). Detection
-// mirrors the splitter: the name folds ASCII case, a name code point
-// before it makes it an ordinary function, and a quoted argument keeps
-// normal function handling (its string is already masked).
-function maskUrls(s) {
+// Mask quoted strings and unquoted url() tokens in one left-to-right pass:
+// var() is recognized inside neither, so neither may leak a delimiter or a
+// phantom call into the var() scanner. The pass needs the escape flags the
+// splitter keeps with each value: an escaped '(' is identifier content, not
+// a URL opener (verified in Chrome: url\28 var(--missing) is one function
+// token named "url(var(", so nothing references --missing), and an escaped
+// character before url( keeps it one identifier (\21url( is the function
+// "!url(", whose var() argument is a real reference).
+function maskStringsAndUrls(s, esc) {
   const a = s.split('');
-  for (let k = 0; k + 3 < a.length; k++) {
-    if (foldAscii(a[k].charCodeAt(0)) !== 117 || foldAscii(a[k + 1].charCodeAt(0)) !== 114
-      || foldAscii(a[k + 2].charCodeAt(0)) !== 108 || a[k + 3] !== '(') continue;
-    if (k > 0 && isCssNameChar(a[k - 1])) continue;
-    let j = k + 4;
-    while (j < a.length && CSS_WS_CHAR.test(a[j])) j++;
-    if (a[j] === '"' || a[j] === "'") continue;
-    for (let p = k; p < a.length; p++) {
-      const c = a[p];
-      a[p] = ' ';
-      if (c === ')') break;
+  const escAt = (i) => (esc ? !!esc[i] : false);
+  let k = 0;
+  while (k < a.length) {
+    const c = a[k];
+    if (!escAt(k) && (c === '"' || c === "'")) {
+      const q = c;
+      a[k] = ' ';
+      let p = k + 1;
+      while (p < a.length) {
+        const ch = a[p];
+        a[p] = ' ';
+        p++;
+        if (!escAt(p - 1) && (ch === q || ch === '\n' || ch === '\r' || ch === '\f')) break;
+      }
+      k = p;
+      continue;
     }
+    if (k + 3 < a.length && a[k + 3] === '(' && !escAt(k + 3)
+      && foldAscii(a[k].charCodeAt(0)) === 117 && foldAscii(a[k + 1].charCodeAt(0)) === 114
+      && foldAscii(a[k + 2].charCodeAt(0)) === 108
+      && (k === 0 || (!escAt(k - 1) && !isCssNameChar(a[k - 1])))) {
+      let j = k + 4;
+      while (j < a.length && !escAt(j) && CSS_WS_CHAR.test(a[j])) j++;
+      // A quoted url() is an ordinary function: leave it unmasked and let
+      // the string rule mask its argument, so later var() calls stay visible.
+      if (j < a.length && !escAt(j) && (a[j] === '"' || a[j] === "'")) { k += 1; continue; }
+      let p = k;
+      while (p < a.length) {
+        const ch = a[p];
+        a[p] = ' ';
+        p++;
+        if (!escAt(p - 1) && ch === ')') break;
+      }
+      k = p;
+      continue;
+    }
+    k += 1;
   }
   return a.join('');
 }
@@ -1030,12 +1056,16 @@ function maskUrls(s) {
 // The top-level var() calls in a value: referenced name, fallback text (null
 // when absent) and the call span. An unclosed call is invalid CSS and stops
 // the scan, matching how the browser drops the declaration.
-function scanVarCalls(s) {
+function scanVarCalls(s, esc = null) {
   const calls = [];
-  const masked = maskUrls(maskStrings(s));
+  const masked = maskStringsAndUrls(s, esc);
   const re = /var\(\s*(--[\w-]+)/g;
   let m;
   while ((m = re.exec(masked)) !== null) {
+    // var( must start a function token: an escaped character or a name code
+    // point before the v makes it part of a longer identifier (verified in
+    // Chrome: the function "url(var(" holds no var() reference).
+    if (m.index > 0 && ((esc && esc[m.index - 1]) || isCssNameChar(masked[m.index - 1]))) continue;
     let level = 1;
     let end = m.index + m[0].length;
     while (end < masked.length && level > 0) {
@@ -1045,8 +1075,9 @@ function scanVarCalls(s) {
       end++;
     }
     if (level > 0) break;
-    const inner = s.slice(m.index + m[0].length, end - 1);
-    const innerMasked = maskStrings(inner);
+    const innerStart = m.index + m[0].length;
+    const inner = s.slice(innerStart, end - 1);
+    const innerMasked = maskStringsAndUrls(inner, esc ? esc.slice(innerStart, end - 1) : null);
     let lvl = 0;
     let cut = -1;
     for (let k = 0; k < innerMasked.length; k++) {
@@ -1055,7 +1086,19 @@ function scanVarCalls(s) {
       else if (ch === ')') lvl--;
       else if (ch === ',' && lvl === 0) { cut = k; break; }
     }
-    calls.push({ start: m.index, end, name: m[1], fallback: cut === -1 ? null : inner.slice(cut + 1).trim() });
+    let fallback = null;
+    let fallbackEsc = null;
+    if (cut !== -1) {
+      const raw = inner.slice(cut + 1);
+      const lead = (/^\s+/.exec(raw) || [''])[0].length;
+      const trail = (/\s+$/.exec(raw) || [''])[0].length;
+      fallback = raw.slice(lead, trail ? raw.length - trail : raw.length);
+      if (esc) {
+        const fbEsc = esc.slice(innerStart + cut + 1, end - 1);
+        fallbackEsc = fbEsc.slice(lead, trail ? fbEsc.length - trail : fbEsc.length);
+      }
+    }
+    calls.push({ start: m.index, end, name: m[1], fallback, fallbackEsc });
     re.lastIndex = end;
   }
   return calls;
@@ -1071,7 +1114,7 @@ function customPropGraph(decls) {
     const refs = new Set();
     // A null value is the guaranteed-invalid one (`--t: initial`): no edges.
     if (typeof d.val === 'string') {
-      const masked = maskUrls(maskStrings(d.val));
+      const masked = maskStringsAndUrls(d.val, d.esc || null);
       const re = /var\(\s*(--[\w-]+)/g;
       let m;
       while ((m = re.exec(masked)) !== null) if (decls.has(m[1])) refs.add(m[1]);
@@ -1137,41 +1180,50 @@ function customPropGraph(decls) {
 // resolvable within the caps). Returns { kind: 'ok', text }, { kind:
 // 'invalid' } (a reference has no usable fallback: the declaration is
 // invalid at computed-value time), or { kind: 'unresolved' } (over a cap).
-function substituteVarCalls(s, lookup) {
+function substituteVarCalls(s, esc, lookup) {
   let cur = s;
+  let curEsc = esc || null;
   for (let round = 0; round < VAR_FRAGMENT_ROUNDS; round++) {
-    const calls = scanVarCalls(cur);
-    if (calls.length === 0) return { kind: 'ok', text: cur };
+    const calls = scanVarCalls(cur, curEsc);
+    if (calls.length === 0) return { kind: 'ok', text: cur, esc: curEsc };
     let out = '';
+    let outEsc = curEsc ? [] : null;
     let last = 0;
     let sawUnknown = false;
     for (const c of calls) {
-      const { declared, value } = lookup(c.name);
+      const { declared, value, valueEsc } = lookup(c.name);
       let rep = null;
-      if (declared && typeof value === 'string') rep = value;
+      let repEsc = null;
+      if (declared && typeof value === 'string') { rep = value; repEsc = valueEsc || null; }
       else if (declared && value === null) {
         // Invalid at computed-value time: the fallback applies.
-        if (c.fallback !== null) rep = c.fallback;
+        if (c.fallback !== null) { rep = c.fallback; repEsc = c.fallbackEsc || null; }
         else return { kind: 'invalid' };
       } else if (declared) {
         // Unknown (over a cap): neither usable nor invalid, so the fallback
         // must NOT apply; the reference stays unresolved.
         sawUnknown = true;
-      } else if (c.fallback !== null) rep = c.fallback;
+      } else if (c.fallback !== null) { rep = c.fallback; repEsc = c.fallbackEsc || null; }
       else return { kind: 'invalid' };
       if (rep === null) return { kind: 'unresolved' };
       out += cur.slice(last, c.start) + rep;
+      if (outEsc) {
+        for (let p = last; p < c.start; p++) outEsc.push(curEsc[p]);
+        for (let p = 0; p < rep.length; p++) outEsc.push(repEsc ? repEsc[p] : 0);
+      }
       if (out.length > VAR_VALUE_CAP) return { kind: 'unresolved' };
       last = c.end;
     }
     out += cur.slice(last);
+    if (outEsc) for (let p = last; p < cur.length; p++) outEsc.push(curEsc[p]);
     if (out.length > VAR_VALUE_CAP) return { kind: 'unresolved' };
     cur = out;
+    curEsc = outEsc;
     if (sawUnknown) return { kind: 'unresolved' };
   }
   // A value completed by the final allowed round is accepted; only a value
   // that still needs another substitution is unresolved.
-  return scanVarCalls(cur).length === 0 ? { kind: 'ok', text: cur } : { kind: 'unresolved' };
+  return scanVarCalls(cur, curEsc).length === 0 ? { kind: 'ok', text: cur, esc: curEsc } : { kind: 'unresolved' };
 }
 
 // Every declared property's computed value: a var-free string, or null when
@@ -1197,13 +1249,17 @@ function resolveCustomProps(decls) {
   const queue = [...indegree.keys()].filter((n) => indegree.get(n) === 0);
   while (queue.length > 0) {
     const name = queue.pop();
-    const r = decls.get(name).val === null
+    const d = decls.get(name);
+    const r = d.val === null
       ? { kind: 'invalid' }
-      : substituteVarCalls(decls.get(name).val, (ref) => ({
+      : substituteVarCalls(d.val, d.esc || null, (ref) => ({
         declared: decls.has(ref),
-        value: resolved.has(ref) ? resolved.get(ref) : undefined,
+        value: resolved.has(ref)
+          ? (resolved.get(ref) === null ? null : resolved.get(ref).text)
+          : undefined,
+        valueEsc: resolved.get(ref)?.esc ?? null,
       }));
-    if (r.kind === 'ok') resolved.set(name, r.text);
+    if (r.kind === 'ok') resolved.set(name, { text: r.text, esc: r.esc });
     else if (r.kind === 'invalid') resolved.set(name, null);
     // 'unresolved': leave absent, so referrers treat the property as unknown.
     for (const dep of dependents.get(name) || []) {
@@ -1219,12 +1275,15 @@ function resolveCustomProps(decls) {
 // at computed-value time (the browser drops it: the transform does not
 // apply), or { kind: 'unresolved' } when the caps were hit, which the caller
 // must read as unsafe rather than trusting the unresolved text.
-function resolveTransformVars(transform, decls) {
+function resolveTransformVars(transform, transformEsc, decls) {
   if (!transform.includes('var(')) return { kind: 'ok', text: transform };
   const resolved = resolveCustomProps(decls);
-  return substituteVarCalls(transform, (name) => ({
+  return substituteVarCalls(transform, transformEsc || null, (name) => ({
     declared: decls.has(name),
-    value: resolved.has(name) ? resolved.get(name) : undefined,
+    value: resolved.has(name)
+      ? (resolved.get(name) === null ? null : resolved.get(name).text)
+      : undefined,
+    valueEsc: resolved.get(name)?.esc ?? null,
   }));
 }
 
@@ -1303,7 +1362,7 @@ function styleHiddenReasons(style) {
   if (['margin-left', 'margin-top'].some((side) => NEGATIVE_VERY_FAR_RE.test(val(side)))) add('off-canvas');
   // zoom:0 is not hidden: CSS treats it as zoom:1, so the text stays visible
   // (CodeRabbit on #8338).
-  const resolvedTransform = resolveTransformVars(val('transform'), decls);
+  const resolvedTransform = resolveTransformVars(val('transform'), decls.get('transform')?.esc ?? null, decls);
   // An unresolvable transform may hide a zero scale behind expansion the caps
   // refused to build, so it reads as unsafe; an invalid declaration drops the
   // transform instead, which hides nothing.
