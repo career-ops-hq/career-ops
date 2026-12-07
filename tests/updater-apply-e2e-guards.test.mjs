@@ -54,7 +54,7 @@ try {
   // tracked file of the user's own outside every manifest.
   const inst = join(base, 'inst');
   mkdirSync(inst);
-  const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, maxBuffer: 64 << 20 }).toString().split('\0').filter(Boolean);
+  const tracked = execFileSync('git', ['-c', `safe.directory=${ROOT}`, 'ls-files', '-z'], { cwd: ROOT, maxBuffer: 64 << 20 }).toString().split('\0').filter(Boolean);
   for (const f of tracked) {
     const src = join(ROOT, f);
     if (!existsSync(src)) continue;
