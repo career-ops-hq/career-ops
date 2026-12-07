@@ -1371,7 +1371,10 @@ the run would mix two configurations: different `--ats`, `--limit` or
 the checkpoint was written (`title_filter` / `title_filter_full`,
 `title_filter_overrides`, `location_filter`, `content_filter`,
 `domain_filter`). The error names the filter that changed; restore it to finish
-the sweep, or delete the checkpoint to start fresh.
+the sweep, or delete the checkpoint to start fresh. A checkpoint written by a
+`--shuffle` sweep is refused even when the next run drops `--shuffle`, because
+no flags reproduce its order; `--resume-if-compatible` starts a fresh sweep
+instead.
 
 A source marked `stopOn429` in `SOURCES` stops when its host keeps throttling
 the sweep, even after the retries of each board. Such a source is parked: the
