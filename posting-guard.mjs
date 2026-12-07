@@ -1001,12 +1001,38 @@ function maskStrings(s) {
   return s.replace(/"(?:[^"\\\n\r]|\\[\s\S])*"|'(?:[^'\\\n\r]|\\[\s\S])*'/g, (m) => ' '.repeat(m.length));
 }
 
+// Mask unquoted url() tokens the way maskStrings masks strings: var() is
+// not recognized inside a url token, and with escapes already decoded an
+// escaped paren now reads as ')' and must not look like a delimiter to the
+// var() scanner (verified in Chrome: --t:url( var\\28--missing/\\29)
+// substitutes the url token and the transform stays none). Detection
+// mirrors the splitter: the name folds ASCII case, a name code point
+// before it makes it an ordinary function, and a quoted argument keeps
+// normal function handling (its string is already masked).
+function maskUrls(s) {
+  const a = s.split('');
+  for (let k = 0; k + 3 < a.length; k++) {
+    if (foldAscii(a[k].charCodeAt(0)) !== 117 || foldAscii(a[k + 1].charCodeAt(0)) !== 114
+      || foldAscii(a[k + 2].charCodeAt(0)) !== 108 || a[k + 3] !== '(') continue;
+    if (k > 0 && isCssNameChar(a[k - 1])) continue;
+    let j = k + 4;
+    while (j < a.length && CSS_WS_CHAR.test(a[j])) j++;
+    if (a[j] === '"' || a[j] === "'") continue;
+    for (let p = k; p < a.length; p++) {
+      const c = a[p];
+      a[p] = ' ';
+      if (c === ')') break;
+    }
+  }
+  return a.join('');
+}
+
 // The top-level var() calls in a value: referenced name, fallback text (null
 // when absent) and the call span. An unclosed call is invalid CSS and stops
 // the scan, matching how the browser drops the declaration.
 function scanVarCalls(s) {
   const calls = [];
-  const masked = maskStrings(s);
+  const masked = maskUrls(maskStrings(s));
   const re = /var\(\s*(--[\w-]+)/g;
   let m;
   while ((m = re.exec(masked)) !== null) {
@@ -1045,7 +1071,7 @@ function customPropGraph(decls) {
     const refs = new Set();
     // A null value is the guaranteed-invalid one (`--t: initial`): no edges.
     if (typeof d.val === 'string') {
-      const masked = maskStrings(d.val);
+      const masked = maskUrls(maskStrings(d.val));
       const re = /var\(\s*(--[\w-]+)/g;
       let m;
       while ((m = re.exec(masked)) !== null) if (decls.has(m[1])) refs.add(m[1]);
