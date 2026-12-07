@@ -174,14 +174,17 @@ rule before you move the file, and stop tracking any copy Git already has:
 
 ```bash
 cd ~/career-data
-grep -qxF .env .gitignore 2>/dev/null || echo .env >> .gitignore
-git rm --cached --ignore-unmatch .env
-git add .gitignore && git commit -m "Ignore .env"
+git check-ignore -q --no-index .env || printf '\n.env\n' >> .gitignore
+git check-ignore -q --no-index .env &&
+  git rm -q --cached --ignore-unmatch .env &&
+  git add .gitignore && git commit -m "Ignore .env"
 ```
 
-`git rm --cached` keeps the file on disk but leaves earlier commits untouched. If you ever
-pushed a commit that held `.env`, the keys are in the remote's history: revoke them with
-each provider and issue new ones.
+The second `check-ignore` confirms Git now ignores `.env`, and the `&&` chain stops before
+the commit if that check or the `git rm` fails. `git rm --cached` keeps the file on disk but
+leaves earlier commits untouched. If any earlier commit holds `.env`, pushed or not, its
+keys are in that history and the next push sends them: revoke them with each provider and
+issue new ones before you push.
 
 ---
 
