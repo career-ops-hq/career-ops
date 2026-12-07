@@ -70,7 +70,8 @@ let directTransportPromise = null;
 
 // Preserve test stubs installed either before module load (--import/--require)
 // or after load (globalThis.fetch = ...), while routing unstubbed native
-// Node fetch through an undici Agent that omits ALPNProtocols (#7785).
+// Node fetch through an undici Agent built on directConnect, which sets the TLS
+// ClientHello per host (see providers/_tls-connect.mjs).
 function isNativeFetch(fn) {
   if (typeof fn !== 'function' || fn !== INITIAL_GLOBAL_FETCH) return false;
   return Function.prototype.toString.call(fn).includes('internal/deps/undici/undici');
