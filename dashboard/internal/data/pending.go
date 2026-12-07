@@ -354,8 +354,8 @@ func encodeAfterHost(raw string) string {
 // one, and an unreadable batch file must not show every row as not queued.
 //
 // The batch files are found through batchFilePath, so they are the ones the
-// tracker's URL lookup reads: beside batch/batch-runner.sh in the checkout
-// when it has them, else in the data root.
+// tracker's URL lookup reads: in the data root when it has them, else beside
+// batch/batch-runner.sh in the checkout.
 func LoadPendingRows(careerOpsPath string) ([]PendingRow, error) {
 	text, err := os.ReadFile(PendingPipelinePath(careerOpsPath))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -414,13 +414,20 @@ func loadBatchStatuses(inputPath, statePath string) (map[string]string, error) {
 		return nil, fmt.Errorf("read %s: %w", statePath, err)
 	}
 
-	stateByID := map[int]string{}
+	type batchStateRow struct {
+		urlKey string
+		status string
+	}
+	stateByID := map[int]batchStateRow{}
 	for _, fields := range tsvRows(state) {
 		if len(fields) < 3 {
 			continue
 		}
 		if id, err := strconv.Atoi(fields[0]); err == nil {
-			stateByID[id] = strings.TrimSpace(fields[2])
+			stateByID[id] = batchStateRow{
+				urlKey: pendingURLKey(fields[1]),
+				status: strings.TrimSpace(fields[2]),
+			}
 		}
 	}
 
@@ -441,12 +448,12 @@ func loadBatchStatuses(inputPath, statePath string) (map[string]string, error) {
 
 	out := make(map[string]string, len(newest))
 	for key, id := range newest {
-		state, ok := stateByID[id]
-		if !ok {
+		row, ok := stateByID[id]
+		if !ok || row.urlKey != key {
 			out[key] = PendingStatusQueued
 			continue
 		}
-		out[key] = pendingStatusFor(state)
+		out[key] = pendingStatusFor(row.status)
 	}
 	return out, nil
 }

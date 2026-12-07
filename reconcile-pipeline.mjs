@@ -25,7 +25,7 @@ import { readFileSync, existsSync, readdirSync, copyFileSync, realpathSync, stat
 import { join, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { normalizeReportLink } from './tracker-links.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolveBatchRuntimeReadPath } from './path-resolver.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
@@ -48,8 +48,9 @@ validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperan
 
 const DRY_RUN = args.includes('--dry-run');
 
-// Pipeline writes stay inside the data root. Batch state can also live in the
-// code checkout, where batch-runner.sh keeps it under batch/.
+// Pipeline writes stay inside the data root. Batch state lives under the data
+// root on a split-root install, with fallback to the code checkout for older
+// installs that still have batch-state.tsv there.
 // Symlinks are resolved first (realpathSync) so an in-repo symlink cannot
 // smuggle the real target outside the tree past a purely lexical check.
 function resolveInsideRepo(inputPath, fallbackPath, flag, roots = [CAREER_OPS]) {
@@ -57,9 +58,16 @@ function resolveInsideRepo(inputPath, fallbackPath, flag, roots = [CAREER_OPS]) 
   let repoRoots, targetReal;
   try {
     repoRoots = roots.map(root => realpathSync(root));
-    // The target may not exist yet (e.g. a fresh --pipeline path); fall back to
-    // its parent directory so the symlink-resolved boundary check still applies.
-    targetReal = existsSync(abs) ? realpathSync(abs) : realpathSync(dirname(abs));
+    // The target (or its parent, e.g. <data root>/batch/ on a fresh split-root
+    // install) may not exist yet; walk up to the nearest existing ancestor so
+    // the symlink-resolved boundary check still applies without failing ENOENT.
+    let existing = abs;
+    while (!existsSync(existing)) {
+      const parent = dirname(existing);
+      if (parent === existing) break;
+      existing = parent;
+    }
+    targetReal = realpathSync(existing);
   } catch {
     console.error(`Invalid ${flag}: cannot resolve path (${abs})`);
     process.exit(1);
@@ -84,7 +92,8 @@ const defaultPipeline = existsSync(join(CAREER_OPS, 'data/pipeline.md'))
   ? join(CAREER_OPS, 'data/pipeline.md')
   : join(CAREER_OPS, 'pipeline.md');
 const PIPELINE_FILE = resolveInsideRepo(flagValue(args, '--pipeline'), defaultPipeline, '--pipeline');
-const STATE_FILE = resolveInsideRepo(flagValue(args, '--state'), join(CODEBASE_ROOT, 'batch/batch-state.tsv'), '--state', [CODEBASE_ROOT, CAREER_OPS]);
+const defaultState = resolveBatchRuntimeReadPath(CAREER_OPS, 'batch-state.tsv');
+const STATE_FILE = resolveInsideRepo(flagValue(args, '--state'), defaultState, '--state', [CAREER_OPS, CODEBASE_ROOT]);
 const REPORTS_DIR = join(CAREER_OPS, 'reports');
 
 // ---- guards ----

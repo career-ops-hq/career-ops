@@ -56,7 +56,7 @@ import { tmpdir } from 'os';
 import { createHash } from 'crypto';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolveBatchRuntimeReadPath } from './path-resolver.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { isAggregatorUrl } from './url-key.mjs';
@@ -86,6 +86,35 @@ export function batchInputLockTarget(inputPath) {
   const identity = createHash('sha256').update(canonicalInputPath(resolve(inputPath))).digest('hex');
   const uid = typeof process.getuid === 'function' ? `-${process.getuid()}` : '';
   return join(realpathSync(tmpdir()), `career-ops-batch-input-locks${uid}`, identity);
+}
+
+/**
+ * Atomically seed a missing data-root batch-input.tsv from a legacy checkout
+ * copy under the same queue-writer lock that sync-batch-input.mjs uses, without
+ * overwriting a file created concurrently.
+ * @param {string} inputPath
+ * @param {string} legacyPath
+ * @returns {Promise<boolean>} true if seeded, false if inputPath already existed or legacyPath was absent
+ */
+export async function seedLegacyBatchInput(inputPath, legacyPath) {
+  if (existsSync(inputPath) || !existsSync(legacyPath)) return false;
+  const lock = await acquirePipelineLock(batchInputLockTarget(inputPath));
+  const release = () => releaseOrWarn(lock);
+  process.once('exit', release);
+  try {
+    if (existsSync(inputPath) || !existsSync(legacyPath)) return false;
+    mkdirSync(dirname(inputPath), { recursive: true });
+    try {
+      writeFileSync(inputPath, readFileSync(legacyPath), { flag: 'wx' });
+      return true;
+    } catch (err) {
+      if (err && err.code === 'EEXIST') return false;
+      throw err;
+    }
+  } finally {
+    release();
+    process.off('exit', release);
+  }
 }
 
 const SECTION_RE = /^##\s+/;
@@ -384,12 +413,15 @@ if (isMainModule(import.meta.url)) {
     return value;
   }
 
-  function resolveInsideRepo(inputPath, fallbackPath, flag, root = CAREER_OPS) {
+  function resolveInsideRepo(inputPath, fallbackPath, flag, roots = [CAREER_OPS]) {
     // Explicit user-passed paths are trusted as-is; only defaults are checked.
     if (inputPath) return resolve(inputPath);
     const abs = resolve(fallbackPath);
-    const rel = relative(root, abs);
-    if (rel.startsWith('..') || isAbsolute(rel)) {
+    const allowed = Array.isArray(roots) ? roots : [roots];
+    if (!allowed.some((root) => {
+      const rel = relative(root, abs);
+      return !rel.startsWith('..') && !isAbsolute(rel);
+    })) {
       console.error(`Invalid ${flag}: path must stay inside the career-ops root (${abs})`);
       process.exit(1);
     }
@@ -400,9 +432,18 @@ if (isMainModule(import.meta.url)) {
     ? join(CAREER_OPS, 'data/pipeline.md')
     : join(CAREER_OPS, 'pipeline.md');
   const PIPELINE_FILE = resolveInsideRepo(argValue('--pipeline'), defaultPipeline, '--pipeline');
-  const inputPath = resolveInsideRepo(argValue('--input'), join(CHECKOUT_ROOT, 'batch', 'batch-input.tsv'), '--input', CHECKOUT_ROOT);
+  // On a split-root install, batch-input.tsv lives under the data root so
+  // batch-runner.sh reads the same queue and the code checkout is never
+  // written to. batch-state.tsv prefers the data root and falls back to the
+  // checkout copy so older installs still dedupe against prior runs.
+  const explicitInput = argValue('--input');
+  const inputPath = resolveInsideRepo(explicitInput, join(CAREER_OPS, 'batch', 'batch-input.tsv'), '--input', CAREER_OPS);
   const INPUT_FILE = canonicalInputPath(inputPath);
-  const STATE_FILE = resolveInsideRepo(argValue('--state'), join(CHECKOUT_ROOT, 'batch', 'batch-state.tsv'), '--state', CHECKOUT_ROOT);
+  const legacyCheckoutInput = (!explicitInput && resolve(CAREER_OPS) !== resolve(CHECKOUT_ROOT))
+    ? join(CHECKOUT_ROOT, 'batch', 'batch-input.tsv')
+    : null;
+  const defaultState = resolveBatchRuntimeReadPath(CAREER_OPS, 'batch-state.tsv');
+  const STATE_FILE = resolveInsideRepo(argValue('--state'), defaultState, '--state', [CAREER_OPS, CHECKOUT_ROOT]);
 
   // --url: normalized the way parsePending normalizes each row, so the match
   // and the dedupe below compare the same form of the URL.
@@ -462,10 +503,13 @@ if (isMainModule(import.meta.url)) {
   try {
     const existingUrls = new Set();
     let startId = 1;
-    if (existsSync(INPUT_FILE)) {
-      const inputText = readFileSync(INPUT_FILE, 'utf-8');
-      for (const u of urlsFromTsv(inputText, 1)) existingUrls.add(u);
-      startId = Math.max(startId, maxTsvId(inputText) + 1);
+    const seedInputPath = existsSync(INPUT_FILE)
+      ? INPUT_FILE
+      : (legacyCheckoutInput && existsSync(legacyCheckoutInput) ? legacyCheckoutInput : null);
+    let seedInputText = seedInputPath ? readFileSync(seedInputPath, 'utf-8') : null;
+    if (seedInputText !== null) {
+      for (const u of urlsFromTsv(seedInputText, 1)) existingUrls.add(u);
+      startId = Math.max(startId, maxTsvId(seedInputText) + 1);
     }
     if (existsSync(STATE_FILE)) {
       const stateText = readFileSync(STATE_FILE, 'utf-8');
@@ -476,7 +520,7 @@ if (isMainModule(import.meta.url)) {
     // Under --prune the rows to add come from the same locked read as the keep
     // set, so a URL that left Pending during the lock wait is neither kept nor queued.
     let queueable = pending;
-    if (PRUNE && existsSync(INPUT_FILE)) {
+    if (PRUNE && seedInputText !== null) {
       // Read under the lock: a sync that held it first may have appended a row
       // for a URL that became Pending after the unlocked read above.
       const lockedText = existsSync(PIPELINE_FILE) ? readFileSync(PIPELINE_FILE, 'utf-8') : '';
@@ -486,10 +530,14 @@ if (isMainModule(import.meta.url)) {
       }
       const keep = new Set(parsePending(lockedText, { includeUnsafe: true }).map((e) => e.url));
       queueable = dropAggregatorDuplicates(parsePending(lockedText));
-      const pruned = pruneBatchInput(readFileSync(INPUT_FILE, 'utf-8'), keep);
+      const pruned = pruneBatchInput(seedInputText, keep);
       if (pruned.dropped > 0) {
         console.log(`✂️  ${DRY_RUN ? 'Would prune' : 'Pruned'} ${pruned.dropped} row${pruned.dropped === 1 ? '' : 's'} no longer Pending from batch-input.tsv (${pruned.kept} kept)`);
-        if (!DRY_RUN) writeFileAtomic(INPUT_FILE, pruned.text);
+        seedInputText = pruned.text;
+        if (!DRY_RUN) {
+          mkdirSync(dirname(INPUT_FILE), { recursive: true });
+          writeFileAtomic(INPUT_FILE, pruned.text);
+        }
       }
     }
 
@@ -528,7 +576,11 @@ if (isMainModule(import.meta.url)) {
 
     if (!existsSync(INPUT_FILE)) {
       mkdirSync(dirname(INPUT_FILE), { recursive: true });
-      writeFileSync(INPUT_FILE, `# batch-input.tsv — generated by sync-batch-input.mjs\n# id<tab>url<tab>source<tab>notes\n`);
+      if (seedInputText !== null) {
+        writeFileSync(INPUT_FILE, seedInputText);
+      } else {
+        writeFileSync(INPUT_FILE, `# batch-input.tsv — generated by sync-batch-input.mjs\n# id<tab>url<tab>source<tab>notes\n`);
+      }
     }
 
     const existing = readFileSync(INPUT_FILE, 'utf-8');
