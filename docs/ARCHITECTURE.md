@@ -75,8 +75,8 @@ Scripts maintain data consistency:
 
 The `dashboard/` directory contains a standalone Go TUI application that visualizes the pipeline:
 
-- Filter tabs: Inbox, All, Evaluated, Speculative, Interview, Assessment, Responded, Applied, Top ≥4, Skip, Rejected, Discarded, Other. Inbox lists the Pending rows of `data/pipeline.md`; the dashboard opens on All. Other holds rows whose status is not canonical and is hidden while empty
-- Sort modes (tracker tabs): Score, Date, Company, Status, Location, Pay, Last contact, Posted. The Inbox keeps its own sort: Score, Posted, Company, Location
+- Filter tabs: Inbox, All, Evaluated, Speculative, Interview, Assessment, Responded, Applied, Top ≥4, Skip, Rejected, Discarded, Other. Inbox lists the Pending rows of `data/pipeline.md`; the dashboard opens on All. Other holds rows whose status does not normalize to a canonical one and is hidden while empty
+- Sort modes (tracker tabs): Score, Date, Company, Status, Location, Pay, Last contact, Posted. The Inbox keeps its own sort: Rank, Posted, Company, Location
 - Grouped/flat view
 - Lazy-loaded report previews
 - Inline status picker
