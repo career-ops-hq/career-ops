@@ -43,6 +43,8 @@ import { fileURLToPath } from 'node:url';
 import { checkLivenessViaApi, isAtsPosting, resolveAtsApi } from './liveness-api.mjs';
 import { isAggregatorUrl } from './url-key.mjs';
 import { normalizeCompany } from './tracker-utils.mjs';
+import { atsVendorOf } from './ats-vendor.mjs';
+import { atsBoardUrlOf } from './history-ats-seeds.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
 import { makeHttpCtx } from './providers/_http.mjs';
 import { ripplingBoardSlug } from './providers/_rippling-board.mjs';
@@ -100,6 +102,15 @@ const SUBDOMAIN_BOARD_HOSTS = {
 };
 const SUBDOMAIN_BOARD_RE = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.(recruitee\.com|bamboohr\.com|breezy\.hr|pinpointhq\.com)$/;
 const NON_TENANT_SUBDOMAINS = new Set(['www', 'app', 'api']);
+// ATSs with no rule here whose posting links the scanner's history-seed rule
+// (history-ats-seeds.mjs) reduces to the board itself: one URL per board, in a
+// form the vendor's provider reads as that board. A vendor whose seed keeps the
+// posting's own path, or names another board, stays out: a known board stops
+// the slug probes.
+const HISTORY_SEED_VENDORS = new Set([
+  'applicantpro', 'csod', 'gem', 'homerun', 'icims', 'inhire', 'inrecruiting', 'jazzhr', 'jobvite',
+  'keka', 'oraclecloud', 'polymer', 'schoolspring', 'teamtailor', 'trakstar', 'turbohire',
+]);
 
 /**
  * The careers URL of the board a posting URL belongs to, or '' when the URL is
@@ -141,6 +152,8 @@ export function boardOfPosting(url) {
   }
   if (host === 'join.com' && seg[0] === 'companies' && seg[1]) return buildBoardUrl({ ats: 'join', board: seg[1] }) || '';
   if (/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.jobs\.personio\.(de|com)$/.test(host)) return `https://${host}`;
+  const vendor = atsVendorOf(url);
+  if (HISTORY_SEED_VENDORS.has(vendor)) return atsBoardUrlOf(url, vendor) || '';
   return '';
 }
 
