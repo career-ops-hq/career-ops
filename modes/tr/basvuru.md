@@ -2,10 +2,22 @@
 
 Aday bir başvuru formunu doldururken çalışan etkileşimli mod. Ekrandakileri okur, önceki ilan raporunu yükler ve formun her alanı için kişiselleştirilmiş yanıtlar üretir.
 
+## Kapsam
+
+Yalnızca bu checkout içinde çalış. `node apply-scope.mjs root` komutunu çalıştır ve yalnızca yazdırdığı klasörleri oku veya ara. Bu liste bu checkout'tur; `CAREER_OPS_ROOT` veya `CAREER_OPS_DATA_DIR` ayarlıysa veri kökü de listeye eklenir.
+
+Ev dizininde arama yapma. Başka bir career-ops kurulumunda grep yapma, dosya açma.
+
+Formu bu projenin başlattığı bir Playwright tarayıcısında aç. `node apply-scope.mjs launch-options` komutunu çalıştır ve çıkan nesneyi `chromium.launch`'a ver. `chromium.connect` veya `connectOverCDP` çağırma. `DevToolsActivePort` dosyasını okuma. Uzaktan hata ayıklama portu veya bir Chrome kullanıcı veri klasörü verme.
+
+Playwright yoksa adaydan soruları yapıştırmasını veya ekran görüntüsü paylaşmasını iste.
+
+Formu gönderme. Submit, Send veya Apply düğmesinden önce dur. Ancak aday formu gönderdiğini onayladıktan sonra devam et.
+
 ## Gereksinimler
 
-- **Playwright varsa (tercih edilen):** Claude tarayıcıyla etkileşime geçebilir, formu doğrudan okuyabilir.
-- **Playwright yoksa:** Aday ekran görüntüsü paylaşır veya soruları metin olarak yapıştırır.
+- **En iyisi görünür modda Playwright.** Aday bu projenin başlattığı tarayıcıyı görür; ajan o sayfayı kullanır.
+- **Playwright yoksa:** Aday ekran görüntüsü paylaşır veya soruları metin olarak yapıştırır. Adayın zaten açık olan bir tarayıcısına bağlanma.
 
 ## İş Akışı
 
@@ -124,6 +136,81 @@ Formda görünenden fazla soru varsa:
 - Adaydan scroll yapıp yeni bir ekran görüntüsü paylaşmasını iste
 - Ya da kalan soruları yapıştırmasını iste
 - Formun tamamı kapsanana kadar iterasyon halinde işle
+
+## Bilinen ATS Tuhaflıkları
+
+Playwright ile yürütülen ~12 başvuruda (Ashby, Greenhouse, Lever, Workable) sahada denendi. Hesaba katılmazsa bu tuhaflıklar bir başvuru çalışmasını sessizce bozar.
+
+### Ashby — e-postaya göre aday tekilleştirme
+
+- **Belirti:** Aynı şirkete ikinci başvuruyu göndermek sessizce başarısız olur veya mevcut aday kaydıyla birleşir. Ashby adayları şirket başına e-posta adresine göre tekilleştirir.
+- **Ajan:** E-posta alanını doldurmadan önce `reports/` içinde aynı şirket için daha önceki bir rapor olup olmadığına bak. Varsa adayı uyar ve önerilen değer olarak bir `+etiket` takma adı doldur (ör. `user+teamname@domain.com`).
+- **Aday:** Form gönderilmeden önce e-postayı onaylar veya değiştirir.
+
+### Ashby — otomatik tarayıcı oturumları gönderimde reddedilebilir
+
+- **Belirti:** Bir Ashby formu (`jobs.ashbyhq.com`), aday görünür pencerede Submit'e kendisi tıklasa bile Playwright'ın kontrol ettiği bir tarayıcıdan gelen gönderimi olası spam diye reddedebilir. Doldurulmuş bir form veya bir tıklama, gönderimin kanıtı değildir.
+- **Ajan:** Gerçek başvuru sunucusu belli olunca yanıtları taslak olarak hazırla ve ilanın/başvurunun tam URL'sini al, sonra son form için adayı kendi normal tarayıcısına yönlendir. Mümkünse o URL'yi sistem tarayıcısında aç; değilse doğrudan bağlantıyı ver. Yanıtların numaralı, kopyala-yapıştır listesini ve yüklenecek dosyaları sun. Tarayıcı çerezlerini aktarma, Playwright'ta doldurulan durumun oraya taşınacağını iddia etme. Playwright'tan yapılan bir gönderim reddedildiyse adaya başarısız olduğunu söyle ve aynı tarayıcı yönlendirmesini öner. Otomasyon izlerini gizlemeye veya sitenin doğrulamasını atlatmaya çalışma.
+- **Aday:** Formu kendi normal tarayıcısında doldurup gözden geçirir, gereken doğrulamayı tamamlar ve orada gönderir. Ajan başvuruyu `submitted` olarak işaretlemeden veya takipçide Applied yapmadan önce sitenin başarı sayfasını ya da onay e-postasını teyit eder; aksi halde yanıtlar `filled` olarak kalır.
+
+### Lever — hCaptcha onay kutusu/radyo tıklamalarını yakalar
+
+- **Belirti:** Onay kutularına veya radyo düğmelerine programla yapılan `click()`, form ortasında bir hCaptcha sınamasını tetikler ve formun geri kalanının doldurulmasını engeller.
+- **Ajan:** Yalnızca `<input type="text">`, `<textarea>` ve `<select>` alanlarını doldur. Tüm onay kutularını, radyo düğmelerini ve captcha bileşenini atla. Adayın işaretleyebilmesi için atlanan alanları önerilen değerleriyle listele.
+- **Aday:** Onay kutularını tamamlar, captcha'yı çözer ve Submit'e tıklar.
+
+### Workable — SPA yeniden çizimleri form referanslarını bozar
+
+- **Belirti:** Workable'ın SPA'sı doldurmalar arasında form bileşenlerini yeniden çizer ve öğe referanslarını geçersiz kılar. Art arda gelen `fill()` çağrıları bayat öğe hatalarına çarpar.
+- **Ajan:** Her yanıtı panoya kopyala ve numaralı bir yapıştırma listesi sun. Playwright etkinse her alan için, her yapıştırmadan önce öğeyi yeniden sorgulayarak `Ctrl+V` gönder; referansları alanlar arasında önbelleğe alma.
+- **Aday:** Panodan yapıştırma başarısız olursa kalan yanıtları elle yapıştırır, sonra gönderir.
+
+### React-select otomatik tamamlama bileşenleri
+
+- **Belirti:** `react-select` (Greenhouse, Ashby ve Lever'de konum/departman alanlarında yaygın) her tuş vuruşunda iç DOM'unu yok edip yeniden oluşturur. Önbelleğe alınan referanslar anında bayatlar.
+- **Ajan:** Kısa gecikmelerle (~100 ms) karakter karakter yaz. Yeni DOM durumunu almak için her seçimden sonra yeniden snapshot al. Etkileşimler arasında öğe referanslarını asla önbelleğe alma.
+- **Aday:** Devam etmeden önce seçilen her değerin doğru olduğunu kontrol eder, yanlış seçimi yerinde düzeltir.
+
+### Çok büyük yerel `<select>` öğeleri (1 000+ seçenek)
+
+- **Belirti:** Ülke, üniversite veya bölüm açılır menüleri binlerce `<option>` içerir. Bunların snapshot'ını almak bağlamı doldurur ve ajanı kilitler.
+- **Ajan:** Değere veya görünen etikete göre doğrudan `select_option` kullan. Seçenek listesinin tamamının snapshot'ını asla alma. Tam etiket bilinmiyorsa seçenekleri bağlama dökmek yerine değeri adaya sor.
+- **Aday:** Ajan `config/profile.yml`'den çıkaramadığında doğru etiketi verir.
+
+### Tekrarlanan kayıt bölümleri ("Add Another") — alanları her kayda göre sınırla
+
+- **Belirti:** İş Deneyimi, Eğitim ve Diller/Beceriler bölümleri "Job Title", "Company", "Month" ve "Year" gibi etiketleri birden çok blokta tekrarlar. Sayfa genelinde rol + etiketle arama yanlış kayda denk gelebilir; tek bir kayıt içinde bile başlangıç ve bitiş tarihleri aynı etiketleri paylaşabilir. Workday'de doğrulandı; bir form kayıtları tekrarladığı her yerde bu düzeni uygula.
+- **Ajan:**
+  1. Önceden doldurulmuş kayıtlar ve boş yer tutucular dahil mevcut blokları say ve incele. Bunları bu başvuru için düşünülen, kaynağa dayalı kayıtlarla eşleştir; doğru mevcut değerleri koru ve uygun boş blokları yeniden kullan. Yalnızca eksik blokları ekle; neyin zaten var olduğuna bakmadan her kayıt için bir tıklama yapma.
+  2. Formun, mevcut kayıt tamamlanmadan yeni bir boş kayda izin verip vermediğini kontrol et. İzin veriyorsa eksik blokları doldurmadan önce oluştur; vermiyorsa bir sonrakini eklemeden önce mevcut kaydı doldur ve doğrula. Doğru bölümün kayıt ekleme düğmesini ("Add Another" veya yerelleştirilmiş karşılığı) hedefle, her eklemenin bitmesini bekle ve bir sonraki tıklamadan önce yeni bloğun var olduğunu doğrula. Emin olmadığın bir tıklamadan sonra körlemesine tekrar denemek yerine yeniden say; yoksa kopya kayıtlar oluşur.
+  3. Sayfanın taze bir okumasından, düşünülen her kaydı ve alanı benzersiz bir öğe referansına eşle ya da o kayıt ve alan grubuyla sınırlı, tam olarak tek bir kontrole çözümlenen bir locator kullan. Kayıtları olduğu kadar başlangıç/bitiş tarih gruplarını da ayırt et. Sayfa genelinde yalnızca rol + etiket kullanma, belirsizliği susturmak için ilk eşleşmeyi seçme. Hedef benzersiz olarak belirlenemiyorsa tahmin etmek yerine dur ve adaya sor.
+  4. Herhangi bir ekleme, silme, yeniden sıralama veya form yeniden çiziminden sonra (koşullu alanların ortaya çıkması dahil), referansları yeniden kullanmadan önce etkilenen bölümü yeniden oku ve ekleme/silme düğmeleri dahil kayıt-alan eşlemesini yeniden kur. Önceki bir DOM durumundan kalan önbelleğe alınmış referansları veya konum sıralarını yeniden kullanma. Toplu doldurma, bir bileşenin daha katı yenileme kuralının önüne asla geçmez.
+  5. En fazla 2–3 kayıtlık küçük gruplar halinde doldur, sonra devam etmeden önce her alanın değerini/seçimini yeniden okuyup düşünülen kaydıyla karşılaştır; daha küçük son grubu da doğrula. Her bloktaki zorunlu alanları kontrol et ve ilerlemeden önce yanlış yere giden değerleri düzelt. Workday'de bunu aşağıdaki set-value tuhaflığıyla birleştir ki değerler gerçek tuş vuruşlarıyla ya da açık doğrulamayla kaydedilsin.
+- **Aday:** Son Review adımında tüm kayıtları gözden geçirir ve son gönderim kararını verir. Ajan yine de Submit/Send/Apply'a tıklamadan önce durur.
+
+### İlan sitesi sunucusu ≠ başvuru sunucusu — "Apply"dan sonra URL'yi yeniden kontrol et
+
+- **Belirti:** İlan bir ATS'de bulunur, ama **Apply**'a tıklamak asıl form için kullanıcıyı *farklı* bir ATS'ye yönlendirir. Kurumsal kariyer siteleri (genellikle Phenom, iCIMS veya Radancy üzerinde barındırılanlar) sık sık bir Workday, Greenhouse veya SmartRecruiters başvuru akışına yönlendirir. Doldurma taktiklerini *ilan sitesinin* URL'sine göre seçmek yanlış tuhaflıkların uygulanmasına yol açar.
+- **Ajan:** `modes/apply.md` → Step 5 ön kontrolünden sonra Apply düğmesini/yönlendirmeyi izle ve form alanlarını gerçekten gösteren sayfanın URL'sini oku. Doldurma taktiklerini ilanın bulunduğu siteye değil, *o* sunucuya göre seç. Özellikle bir `myworkdayjobs.com` yönlendirmesi aşağıdaki Workday tuhaflığının geçerli olduğu anlamına gelir.
+- **Aday:** Ajan doldurmaya başlamadan önce hedef sayfanın doğru şirket/rol gibi göründüğünü onaylar.
+
+### Workday — set-value React alanlarında kaydedilmez
+
+- **Belirti:** Bir Workday metin alanının değerini programla (gerçek tuş vuruşları olmadan) ayarlamak alanı görsel olarak dolu ama Workday'in doğrulaması için boş bırakır: React `onChange` hiç tetiklenmez, bu yüzden Save görünürde dolu bir alan için "required" hatası verir. Evet/Hayır açılır menüleri de seçenek sırasını sorudan soruya değiştirir; bu yüzden konuma göre yapılan bir tıklama yanlış yanıtı seçebilir (ör. *çalışma izniniz var mı?* sorusunda "No").
+- **Ajan:** Zorunlu metin alanlarında gerçek tuş vuruşlarıyla **yaz** (odaklan → tümünü seç → yaz) ya da Save, Next, Continue veya Submit'ten önce her değerin kaydedildiğini doğrula. Her adımda Save, Next, Continue veya Submit'ten önce `modes/apply.md` → Step 7b zorunlu alan taramasını çalıştır: Workday her deneyim bloğuna, blok oluşana kadar görünmeyen zorunlu bir `Role Description` ekler; tarama yapılmazsa bu, blok başına bir doğrulama hatası olarak ortaya çıkar. `modes/apply.md` → Step 4b kaynaklarından doldur: kimlik ve iletişim için `config/profile.yml` (adres bloğu çoğu zaman ekranın altındadır), işverenler, unvanlar, tarihler ve rol açıklamaları için uyarlanmış CV. Açılır menülerde konuma göre tıklamak yerine **yazarak seç** (aç → seçenek metnini yaz → vurgulananı onayla) ve her seçimi doğrula.
+- **Aday:** Save/Submit'ten önce doldurulan adımı, özellikle çalışma izni/sponsorluk açılır menülerini ve EEO/yasal beyanları gözden geçirir.
+
+### Workday — ilan yayındayken doğrudan `/apply` bağlantısı 404 verebilir (#6417)
+
+- **Belirti:** Doğrudan `.../job/<slug>/apply` adresine giden bir bağlantı (çoğunlukla `utm_*`/`source=` parametreli, öne çıkarılmış bir LinkedIn gönderisinden) "Sorry, the page you are looking for doesn't exist" gösterir. Aynı URL `/apply` olmadan tam ilan metnini açar. `check-liveness.mjs` kendisine verilen URL'yi kontrol eder ve Workday API yolu `/apply`'ı korur; bu yüzden yayındaki bir ilan süresi dolmuş gibi görünebilir.
+- **Ajan:** İlanı kapanmış olarak kaydetme. Önce `/apply` ekini ve sorgu dizesini (`utm_*`, `source=`) kaldır, sonra yayında olup olmadığı kontrolünü çalıştır, ilanı bu liste URL'sinden aç ve sayfanın kendi Apply düğmesini kullan. O liste de yoksa ilan kapanmıştır ve normal kapanmış ilan işlemleri uygulanır.
+- **Aday:** 404'ü kendi tarayıcısında görürse, başlaması için ona liste URL'sini ver.
+
+### SuccessFactors ailesi — yüklenen özgeçmiş kayıtlı profilden sessizce ayrışabilir (#1870)
+
+- **Belirti:** Bazı ATS portalları (SuccessFactors ailesinde doğrulandı; başkalarında da olası) yüklenen özgeçmişi bir kez ayrıştırıp saklar ve sonraki bir yeniden yüklemede veya profil düzenlemesinde güvenilir biçimde yeniden ayrıştırmaz. Portalın iç kaydı, adayın gönderdiğini düşündüğü dosyadan sessizce uzaklaşabilir; özellikle ilk profil oluşturulduktan *sonra* eklenen iş geçmişi kayıtlarında. Hata, uyarı veya adaya gösterilen bir fark yoktur; kayıp ancak sonradan biri (ör. görüşmede kayıtlı profili okuyan bir işe alım uzmanı) boşluğu fark ederse ortaya çıkar. Bu, #1560 (career-ops'un bir kariyer sitesini okuması) ve #1741 (takılan bir pipeline'ı kurtarma) ile aynı şey değildir: burada gönderilen içeriği bozan işverenin kendi sistemidir.
+- **Ajan:** Bu portallardan biri üzerinden yapılan bir gönderimden sonra, portal "profilimi önizle", "gönderilen özgeçmişi görüntüle" veya "başvuruyu gözden geçir" gibi bir adım sunuyorsa, başvuru akışını kapatmadan önce bunu adaya **zorunlu kontrol** olarak göster; yalnızca yüklemenin başarılı olduğunu teyit edip durma. Aday daha sonra belirli bir sağlayıcıda kırpılma veya uyuşmazlık olduğunu doğrularsa raporda işaretle ve adaydan aynı sağlayıcı üzerinden yürüyen diğer etkin başvuruları da kontrol etmesini iste (`modes/apply.md` → Step 9). Doğrulanmış tek bir vaka, o sağlayıcıdaki diğer süren başvurularda da aynı şeyin olmuş olma ihtimalini artırır.
+- **Aday:** Profil/özgeçmiş önizleme adımı varsa kullanır ve başvuruyu bitmiş saymadan önce gerçek iş geçmişiyle karşılaştırır. Önizleme adımı yoksa portalın gerçekte neyi sakladığını doğrulamanın şu an bir yolu yoktur; bunu sessizliğin başarı anlamına geldiğini varsaymak yerine bilinen bir kör nokta olarak ele al.
 
 ## Kritik Kural
 

@@ -13,10 +13,9 @@ import { fileURLToPath } from 'url';
 import { findTitleFilterConflicts } from './lib/title-filter-conflicts.mjs';
 import { sectionState, scanHeadings, SECTIONS } from './lib/personalization.mjs';
 import { discoverPlugins, pluginRoots, pluginStatus, resolveSuccessorIds } from './plugins/_engine.mjs';
-import { getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, resolveTrackerPath } from './path-resolver.mjs';
 import { parseConfigByExtension } from './jsonc-parse.mjs';
 import { validateFlags, flagValue } from './lib/cli-flags.mjs';
-import { geminiNodeFloor } from './lib/gemini-node-floor.mjs';
 import { SKILL_ENTRYPOINTS } from './scaffolder/bin/skill-entrypoints.mjs';
 import { nodeFloor } from './lib/node-floor.mjs';
 import { classifyChromiumLaunchError } from './lib/chromium-launch-error.mjs';
@@ -25,6 +24,8 @@ import { LINKEDIN_DOCTOR_LABEL, linkedInPluginFix } from './lib/linkedin-import.
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
+const explicitTarget = flagValue(argv, '--target') || null;
+const codeRoot = explicitTarget ? resolve(explicitTarget) : __dirname;
 
 // path-resolver.mjs refuses an explicit data root inside a plugin install copy,
 // and some modules loaded below resolve the root as they load. Ask once, first,
@@ -38,6 +39,8 @@ try {
     // onboardingNeeded stays true so nothing proceeds on this root.
     console.log(JSON.stringify({
       onboardingNeeded: true,
+      data_root: null,
+      project_root: codeRoot,
       missing: [],
       unpersonalized: [],
       warnings: [err.message],
@@ -57,17 +60,18 @@ try {
 // copy made without `npm install`) died with a raw ERR_MODULE_NOT_FOUND stack
 // from the very check that exists to report missing dependencies. Loading them
 // dynamically lets that failure be caught and reported with the fix.
-let hasYamlContent, loadYaml, dotenv, AGENT_CLIS, validateProfile, EXAMPLE_PATH;
-let resolveExtractorMode, auditUserTemplates, browserLaunchOptions, resolveBrowserExecutable, snapshotBrowserProcessEnv;
+let loadYaml, dotenv, AGENT_CLIS, validateProfile, EXAMPLE_PATH;
+let resolveExtractorMode, auditUserTemplates, browserLaunchOptions, resolveBrowserExecutable, snapshotBrowserProcessEnv, checkRemotePageBrowser;
 try {
   [
-    { hasYamlContent, loadYaml },
+    { loadYaml },
     { default: dotenv },
     { AGENT_CLIS },
     { validateProfile, EXAMPLE_PATH },
     { resolveExtractorMode },
     { auditUserTemplates },
     { browserLaunchOptions, resolveBrowserExecutable, snapshotBrowserProcessEnv },
+    { checkRemotePageBrowser },
   ] = await Promise.all([
     import('./lib/yaml-document.mjs'),
     import('dotenv'),
@@ -76,6 +80,7 @@ try {
     import('./browser-extract.mjs'),
     import('./cv-templates.mjs'),
     import('./lib/browser-launch.mjs'),
+    import('./lib/remote-page-browser-check.mjs'),
   ]);
 } catch (err) {
   let missing = [];
@@ -94,7 +99,7 @@ try {
 // silently diagnosed THIS checkout instead of the one asked for. Handled via
 // lib/cli-flags.mjs's validateFlags() (#2775), which rejects unrecognized
 // flags before --help so `--help --bogus` still errors.
-const KNOWN_FLAGS = ['--target', '--json', '--init-templates', '--strict', '--cli', '--help', '-h'];
+const KNOWN_FLAGS = ['--target', '--json', '--init-templates', '--strict', '--cli', '--check-data', '--help', '-h'];
 
 // Both take a value, as the next argv token or as `--flag=value`. validateFlags
 // accepts either form, so both are read with flagValue(): an indexOf() lookup
@@ -108,6 +113,8 @@ const USAGE = `Usage:
   node doctor.mjs --strict           # also probe portals.yml entries (network)
   node doctor.mjs --target <path>    # diagnose another career-ops checkout
   node doctor.mjs --cli <name>       # check a specific CLI's integration
+  node doctor.mjs --check-data       # read-only integrity check of tracker, report links and JD captures
+  node doctor.mjs --check-data --json # same, machine-readable
   node doctor.mjs --help             # show this message
 
 CLIs: ${AGENT_CLIS.join(', ')}`;
@@ -120,8 +127,7 @@ CLIs: ${AGENT_CLIS.join(', ')}`;
 // shared message.
 validateFlags(argv, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
-const explicitTarget = flagValue(argv, '--target') || null;
-const projectRoot = explicitTarget || getCareerOpsRoot();
+const projectRoot = explicitTarget ? resolve(explicitTarget) : getCareerOpsRoot();
 // --target diagnoses a whole other checkout, so that checkout's profile is the
 // one that counts; otherwise CAREER_OPS_PROFILE applies as it does everywhere.
 // With no override the path is the root the doctor started from: the human run
@@ -147,7 +153,6 @@ const profileFromEnvFile = (root) => {
 // the one case that means "diagnose this whole other checkout" — code layer
 // included — so it keeps pointing both roots at the same place, matching how
 // tests/doctor-tracked-bak-files.test.mjs already exercises it.
-const codeRoot = explicitTarget || __dirname;
 const JSON_OUT = argv.includes('--json');
 const INIT_TEMPLATES = argv.includes('--init-templates');
 if (INIT_TEMPLATES && !JSON_OUT) {
@@ -157,6 +162,14 @@ if (INIT_TEMPLATES && !JSON_OUT) {
 // --strict adds a live reachability probe of every portals.yml entry (network).
 // Opt-in so the default `npm run doctor` stays fast and fully offline.
 const STRICT = argv.includes('--strict');
+// --check-data is the read-only integrity pass over the resolved data root: the
+// tracker parses, every Report link resolves, and every report carries (or has
+// a jds/ capture for) its archived JD. Those checks already exist inside
+// verify-pipeline.mjs, fix-report-links.mjs --dry-run and
+// check-jd-archive.mjs, but a user who moved a data root has no single command
+// that answers "is this root healthy?" — this composes the three, writes
+// nothing, and exits non-zero on a hard problem.
+const CHECK_DATA = argv.includes('--check-data');
 
 const cliFlag = flagValue(argv, '--cli') ?? null;
 
@@ -490,7 +503,13 @@ function playwrightDepsFix() {
   return `Run: ${sudo}npx playwright install-deps chromium`;
 }
 
+// Set by the suites that spawn doctor many times to test other checks: each
+// browser launch costs seconds, and two per run add up to timeouts under load.
+const SKIP_BROWSER_ENV = 'CAREER_OPS_DOCTOR_SKIP_BROWSER';
+const skipBrowserLaunch = () => Boolean(process.env[SKIP_BROWSER_ENV]);
+
 async function checkPlaywright(browserProcessEnv) {
+  if (skipBrowserLaunch()) return { pass: true, label: `Playwright chromium: skipped (${SKIP_BROWSER_ENV} is set)` };
   let chromium;
   try {
     ({ chromium } = await import('playwright'));
@@ -513,13 +532,14 @@ async function checkPlaywright(browserProcessEnv) {
   // tests the exact binary the runtime uses and catches stub-installs (directory
   // present but no binary — just ABOUT + LICENSE files).
   let browser;
-  // The configured browser, so the check tests what the rest of the repo will
-  // actually launch rather than always probing the bundled Chromium.
+  // The browser PDF rendering launches: the configured one or the bundled
+  // Chromium. checkRemotePageBrowser covers the launch third-party pages get,
+  // which can succeed on the system Chrome with this one missing.
   const override = resolveBrowserExecutable({ projectRoot, processEnv: browserProcessEnv });
   try {
     browser = await chromium.launch(browserLaunchOptions(
       { headless: true },
-      { projectRoot, processEnv: browserProcessEnv },
+      { projectRoot, processEnv: browserProcessEnv, localContentOnly: true },
     ));
     return {
       pass: true,
@@ -578,6 +598,9 @@ const MCP_CONFIGS = [
   // configured" (#2252).
   { cli: 'opencode', files: ['opencode.json', 'opencode.jsonc'], userFiles: () => opencodeUserConfigFiles() },
   { cli: 'omp',      files: ['.omp/mcp.json', '.omp/.mcp.json', 'mcp.json', '.mcp.json'] },
+  // Antigravity (agy) keeps its servers in one user-level file, which
+  // `agy mcp add` writes. It has no project-level MCP file.
+  { cli: 'antigravity', files: [], antigravityUser: true },
 ];
 
 // Server qualifies if its definition references the @playwright/mcp package,
@@ -616,6 +639,24 @@ function readConfigIfPresent(file) {
 // the tests point it at a tmpdir so this never reads the real machine.
 function claudeConfigDir() {
   return process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
+}
+
+// Antigravity's user-level MCP file, written by `agy mcp add`. The shape is
+// `{ "mcpServers": { "<name>": { "command", "args", "disabled" } } }`: the same
+// bucket Claude uses, but a server is switched off with `disabled: true`
+// (`agy mcp disable`), not `enabled: false`.
+function antigravityUserConfigFiles() {
+  return [join(homedir(), '.gemini', 'config', 'mcp_config.json')];
+}
+
+function hasPlaywrightInAntigravity(configs) {
+  return configs.some((cfg) => {
+    const servers = cfg && typeof cfg === 'object' ? cfg.mcpServers : null;
+    if (!servers || typeof servers !== 'object') return false;
+    return Object.values(servers).some((def) => def
+      && def.disabled !== true && def.disabled !== 'true'
+      && isPlaywrightServer(def, { allowDisabled: true }));
+  });
 }
 
 // OpenCode's USER-level config sources, in ASCENDING precedence order
@@ -987,6 +1028,9 @@ function isPlaywrightMcpFromClaudeJson(root) {
 function isPlaywrightMcpConfigured(root, activeCli) {
   const entry = MCP_CONFIGS.find((c) => c.cli === activeCli);
   if (!entry) return false; // known CLI but no MCP file mapping; caller warns
+  if (entry.antigravityUser) {
+    return hasPlaywrightInAntigravity(antigravityUserConfigFiles().map(readConfigIfPresent).filter(Boolean));
+  }
   // OpenCode reads every source below (user-level configs, then the project)
   // and MERGES them, so the question is about the effective server map — not
   // whether any one file mentions the package (hasPlaywrightInMergedOpenCode).
@@ -1163,11 +1207,15 @@ function checkPlaywrightMcp(root, activeCli) {
     warn: true,
     label: `Playwright MCP tools not detected (active CLI: ${activeCli})`,
     fix: [
-      entry.plugins
+      activeCli === 'antigravity'
+        ? 'No enabled Playwright MCP server was found in ~/.gemini/config/mcp_config.json (the file `agy mcp add` writes).'
+        : entry.plugins
         ? `No project-level MCP config, no server in .claude.json (~/.claude.json, or $CLAUDE_CONFIG_DIR/.claude.json when set), and no enabled plugin providing one, was detected for ${activeCli}.`
         : `No project-level MCP config was detected for ${activeCli}.`,
       activeCli === 'opencode'
         ? 'Add the Playwright MCP server to opencode.json (project; see opencode.example.json) or to the global ~/.config/opencode/opencode.json[c] (or $OPENCODE_CONFIG), or pass --cli <name> if you actually run a different CLI.'
+        : activeCli === 'antigravity'
+          ? 'Add it with: agy mcp add playwright -- npx @playwright/mcp@latest (add --browser msedge to use Edge), or pass --cli <name> if you actually run a different CLI.'
         : activeCli === 'omp'
           ? 'Add the Playwright MCP server to .omp/mcp.json, or pass --cli <name> if you actually run a different CLI.'
           : `Add the Playwright MCP server to your ${activeCli} config, or install a plugin that provides it (e.g. /plugin install playwright@claude-plugins-official).`,
@@ -1257,7 +1305,8 @@ function emptyYamlPrereqs(root) {
   return USER_LAYER_PREREQS.filter((prereq) => {
     if (!prereq.emptyImpact || !prereqPresent(root, prereq)) return false;
     try {
-      return !hasYamlContent(readFileSync(prereqFile(root, prereq), 'utf-8'));
+      const value = loadYaml(readFileSync(prereqFile(root, prereq), 'utf-8'));
+      return value == null || (Object.prototype.toString.call(value) === '[object Object]' && Object.keys(value).length === 0);
     } catch {
       return false;
     }
@@ -1280,8 +1329,41 @@ function checkEnvFileProfile(root) {
   };
 }
 
+// A setup YAML that is present but that the runtime loader cannot parse, as a
+// failing check, or null. Every reader goes through loadYaml, so this rejects
+// exactly what a scan or an evaluation would: malformed syntax and a stream of
+// several documents. An empty or comment-only file parses (to null) and is
+// left to the empty-file warning. Parser messages, reasons and snippets can
+// quote file content (even an unknown alias or tag name), so only fixed text
+// and the numeric line and column are reported.
+function invalidYamlPrereq(root, prereq) {
+  const { path } = prereq;
+  if (!path.endsWith('.yml') || !prereqPresent(root, prereq)) return null;
+  let source;
+  try {
+    source = readFileSync(prereqFile(root, prereq), 'utf-8');
+  } catch {
+    return { pass: false, label: `${path}: YAML file could not be read`, fix: [`Check that ${path} is a readable file`] };
+  }
+  try {
+    loadYaml(source);
+    return null;
+  } catch (err) {
+    // js-yaml's fixed reason for a `---` stream; it carries no position.
+    if (err?.reason === 'expected a single document in the stream, but found more') {
+      return { pass: false, label: `${path}: invalid YAML (expected a single document)`, fix: [`Keep ${path} to one YAML document (no second \`---\`)`] };
+    }
+    const { line, column } = err?.mark || {};
+    const position = Number.isInteger(line) && line >= 0 && Number.isInteger(column) && column >= 0
+      ? ` (line ${line + 1}, column ${column + 1})` : '';
+    return { pass: false, label: `${path}: invalid YAML${position}`, fix: [`Fix the YAML syntax in ${path}${position ? ' at that position' : ''}`] };
+  }
+}
+
 function checkPrereq(prereq) {
   const { path, fix } = prereq;
+  const invalid = invalidYamlPrereq(projectRoot, prereq);
+  if (invalid) return invalid;
   if (emptyYamlPrereqs(projectRoot).includes(prereq)) {
     return { warn: true, label: `${path} ${EMPTY_YAML_REASON}; ${prereq.emptyImpact}`, fix };
   }
@@ -1473,8 +1555,8 @@ function pluginState(manifest, cfg) {
   return { ...s, missingEnv, enabled: s.configured && missingEnv.length === 0 };
 }
 
-function activePlugins(root) {
-  return discoverPlugins(pluginRoots(root), resolveSuccessorIds(root));
+function activePlugins(root, dataRoot = root) {
+  return discoverPlugins(pluginRoots(root, dataRoot), resolveSuccessorIds(root, dataRoot));
 }
 
 function checkPlugins(root) {
@@ -1483,7 +1565,7 @@ function checkPlugins(root) {
   // data root. Reading plugins from the data root reports "none installed"
   // while `node plugins.mjs list` on the same install lists them. --target
   // sets codeRoot to the directory it was given.
-  try { manifests = activePlugins(codeRoot); } catch { return { pass: true, label: 'Plugins: none' }; }
+  try { manifests = activePlugins(codeRoot, root); } catch { return { pass: true, label: 'Plugins: none' }; }
   if (manifests.length === 0) return { pass: true, label: 'Plugins: none installed' };
   const { cfg, error: cfgError } = readPluginConfigSync(root);
   // Reported before the per-plugin lines, because when the config did not parse
@@ -1630,24 +1712,33 @@ async function main() {
   const pluginInstall = checkPluginInstall(projectRoot);
   const userLayerWritable = !pluginInstall || pluginInstall.pass;
 
+  const playwrightCheck = await checkPlaywright(browserProcessEnv);
+  const prereqChecks = new Map(USER_LAYER_PREREQS.map((prereq) => [prereq.path, checkPrereq(prereq)]));
+  const profileParses = prereqChecks.get('config/profile.yml').pass !== false;
+
   const checks = [
     checkNodeVersion(),
-    // Devuelve null salvo que el CLI activo sea Gemini: el filter(Boolean) de
-    // abajo lo descarta, así que ningún otro usuario ve un check que no le toca.
-    geminiNodeFloor(activeCli, process.versions.node),
     checkBillingSource(),
     checkDependencies(),
     pluginInstall,
     checkWebDependencies(),
     checkTrackedBakFiles(codeRoot),
     checkSkillEntrypoints(codeRoot),
-    await checkPlaywright(browserProcessEnv),
+    playwrightCheck,
+    ...(skipBrowserLaunch()
+      ? []
+      : await checkRemotePageBrowser({ probe: { projectRoot, processEnv: browserProcessEnv }, bundledCheckPassed: playwrightCheck.pass === true })),
     checkPlaywrightMcp(process.cwd(), activeCli),
-    checkScanExtractor(projectRoot),
-    ...USER_LAYER_PREREQS.map(checkPrereq),
+    // An unparseable profile falls back to MCP in the runtime loader; that is
+    // not a successful configuration check when diagnosing a broken file.
+    profileParses && checkScanExtractor(projectRoot),
+    ...prereqChecks.values(),
     checkFonts(),
     checkPersonalization(projectRoot),
-    checkProfileShape(projectRoot),
+    // The shape check quotes the parser's message for a profile that does not
+    // parse, and that message can carry file content (an alias or tag name).
+    // The prereq line above already reports the broken file, by position only.
+    profileParses && checkProfileShape(projectRoot),
     checkTitleFilterConflicts(projectRoot),
     checkCvShape(projectRoot),
     checkUserTemplates(projectRoot),
@@ -1661,7 +1752,7 @@ async function main() {
   ].filter(Boolean);
 
   // Network-bound portals.yml reachability probe — only under --strict.
-  if (STRICT) {
+  if (STRICT && prereqChecks.get('portals.yml').pass !== false) {
     checks.push(await checkPortalSlugs(projectRoot));
   }
 
@@ -1750,11 +1841,13 @@ const PERSONALIZATION_FILES = [
     path: 'modes/_profile.md',
     template: 'modes/_profile.template.md',
     impact: 'evaluations score against the template author\'s targeting, not yours',
+    emptyImpact: 'evaluations have no archetypes or targeting from your modes/_profile.md',
   },
   {
     path: 'modes/_brief.md',
     template: 'modes/_brief.template.md',
     impact: 'triage reads literal {placeholders} instead of your archetypes',
+    emptyImpact: 'triage has none of your archetypes',
   },
 ];
 
@@ -1769,7 +1862,7 @@ function templatePlaceholders(text) {
 // content. Missing files are NOT reported here — that is `missing`'s job.
 function unpersonalizedFiles(root) {
   const out = [];
-  for (const { path, template, impact } of PERSONALIZATION_FILES) {
+  for (const { path, template, impact, emptyImpact } of PERSONALIZATION_FILES) {
     const targetPath = join(root, ...path.split('/'));
     // The checkout's template first, as the web reads it, so doctor and the web
     // agree on which sections are still template text even when a separate data
@@ -1789,12 +1882,12 @@ function unpersonalizedFiles(root) {
     // placeholder, so it would pass as personalized while the web asks for
     // every section (#5340).
     if (!target.trim()) {
-      out.push({ path, reason: 'is empty', impact });
+      out.push({ path, reason: 'is empty', impact: emptyImpact });
       continue;
     }
     if (path === 'modes/_profile.md') {
       // A _profile.md written in the user's own structure, without any of the
-      // eight ## Your … headings, is quiet here rather than reported as missing
+      // nine ## Your … headings, is quiet here rather than reported as missing
       // every section (#5126). Missing prerequisites speak for absent files.
       const userHeadings = new Set(scanHeadings(target).heads.filter((h) => h.level === 2).map((h) => h.heading));
       const hasAnyTemplateHeading = SECTIONS.some((s) => userHeadings.has(s.heading));
@@ -1810,7 +1903,9 @@ function unpersonalizedFiles(root) {
         continue;
       }
       const states = sectionState(target, tpl);
-      const unfilled = states.filter((s) => s.state !== 'filled');
+      // An optional section counts as unfilled only once its heading is in the file.
+      const optional = new Set(SECTIONS.filter((s) => s.optional).map((s) => s.heading));
+      const unfilled = states.filter((s) => s.state !== 'filled' && !(optional.has(s.heading) && !userHeadings.has(s.heading)));
       if (unfilled.length > 0) {
         const n = unfilled.length;
         const templateCount = unfilled.filter((s) => s.state === 'template').length;
@@ -1930,9 +2025,10 @@ function onboardingState(root) {
   // MCP project configuration belongs to the launch checkout. `root` is the
   // user-data layer and may point elsewhere under split-checkout installs.
   const mcpCheck = checkPlaywrightMcp(process.cwd(), activeCli);
+  const emptyPrereqs = emptyYamlPrereqs(root);
   const unpersonalized = [
     ...unpersonalizedFiles(root),
-    ...emptyYamlPrereqs(root).map(({ path, emptyImpact }) => ({ path, reason: EMPTY_YAML_REASON, impact: emptyImpact })),
+    ...emptyPrereqs.map(({ path, emptyImpact }) => ({ path, reason: EMPTY_YAML_REASON, impact: emptyImpact })),
   ];
   const titleFilterIssues = titleFilterConflicts(root);
   // Every other check in this function is data-layer and correctly uses this
@@ -1945,6 +2041,7 @@ function onboardingState(root) {
   const cvShape = checkCvShape(root);
   const userTemplates = checkUserTemplates(root);
   const envFileProfile = checkEnvFileProfile(root);
+  const invalidYaml = USER_LAYER_PREREQS.map((prereq) => invalidYamlPrereq(root, prereq)).filter(Boolean);
   const warnings = [
     ...(cliWarning ? [cliWarning] : []),
     ...(pluginInstall && !pluginInstall.pass ? [`${pluginInstall.label}\n→ ${pluginInstall.fix}`] : []),
@@ -1954,6 +2051,7 @@ function onboardingState(root) {
     ...(cvShape?.warn ? [`${cvShape.label}\n→ ${[].concat(cvShape.fix || []).join('\n  ')}`] : []),
     ...(userTemplates?.warn ? [`${userTemplates.label}\n→ ${[].concat(userTemplates.fix || []).join('\n  ')}`] : []),
     ...(envFileProfile ? [`${envFileProfile.label}\n→ ${envFileProfile.fix.join('\n  ')}`] : []),
+    ...invalidYaml.map((check) => check.label),
     ...unpersonalized.map((u) => `${u.path} ${u.reason} — ${u.impact}\n→ Personalize it from cv.md before running evaluations.`),
   ];
 
@@ -1968,18 +2066,18 @@ function onboardingState(root) {
     // Travels in the JSON so a consumer can tell "nothing enabled" from "the
     // config did not parse" — the two used to be the same empty list.
     pluginConfigError = error;
-    plugins = activePlugins(codeRoot).map((m) => {
+    plugins = activePlugins(codeRoot, root).map((m) => {
       const s = pluginState(m, cfg);
       return { id: m.id, hooks: m.hooks, enabled: s.enabled, missingEnv: s.missingEnv };
     });
   } catch { plugins = []; }
   return {
-    onboardingNeeded: missing.length > 0,
+    onboardingNeeded: missing.length > 0 || emptyPrereqs.length > 0,
+    data_root: root,
+    project_root: codeRoot,
     missing,
-    // Non-blocking by design: career-ops is meant to work out of the box, so an
-    // unedited personalization file must not gate the whole system. It DOES have
-    // to be visible — surfaced as its own field the agent can branch on rather
-    // than a string it has to pattern-match out of `warnings`.
+    // Template-derived Markdown warnings stay non-blocking. The empty YAML
+    // entries also tell onboarding which existing prerequisites need input.
     unpersonalized,
     // Present only when it fired: a coherent title_filter adds no key.
     ...(titleFilterIssues ? { titleFilterConflicts: titleFilterIssues } : {}),
@@ -1995,7 +2093,268 @@ function onboardingState(root) {
   };
 }
 
-if (JSON_OUT) {
+/**
+ * The tracker a data root carries when no environment override applies: the
+ * documented `data/applications.md`, or the legacy root copy.
+ */
+function defaultTrackerPath(rootDir) {
+  const preferred = join(rootDir, 'data', 'applications.md');
+  return existsSync(preferred) ? preferred : join(rootDir, 'applications.md');
+}
+
+/**
+ * Read-only integrity pass over the data root (--check-data).
+ *
+ * Three questions, each answered by the module that already owns it:
+ *   - does the tracker exist and parse, and does every Report link resolve?
+ *     (fixReportLinks in inspection mode — it returns the dead links without
+ *     writing, so this never mutates the tracker)
+ *   - does every report carry an archived JD or a matching jds/ capture?
+ *     (checkJdArchive; a live tracker row is a soft review-due warning)
+ *
+ * @param {string} root resolved data root
+ */
+export async function checkDataRoot(root, { ignoreTrackerOverride = false } = {}) {
+  // Loaded here, not at module scope: a plain `node doctor.mjs` must keep
+  // running in a checkout whose dependencies are not installed yet (that is
+  // exactly what its own dependency check reports), and these pull in
+  // js-yaml. Only --check-data needs them.
+  const [
+    { resolveColumns, parseTrackerRow, isHeaderRow, isSeparatorRow, parseMarkdownLinks },
+    { fixReportLinks },
+    { checkJdArchive, findUnarchivedApplications },
+    { trackerLinkDirsFor, findDeadReportLink },
+  ] = await Promise.all([
+    import('./tracker-parse.mjs'),
+    import('./fix-report-links.mjs'),
+    import('./check-jd-archive.mjs'),
+    import('./tracker-utils.mjs'),
+  ]);
+  // The root the caller named (--target included), never the environment's:
+  // `CAREER_OPS_ROOT=/data/a` with `--target /data/b` has to check /data/b, or
+  // the command reports the wrong tree's health.
+  const dataRoot = root || getCareerOpsRoot();
+  // `--target` names a whole other checkout, so `CAREER_OPS_TRACKER` (which
+  // points at the checkout this process runs from) must not redirect the check
+  // outside it. Without --target the override keeps its normal meaning: it is
+  // how a user names a tracker that does not live under the data root.
+  const rawTracker = ignoreTrackerOverride ? defaultTrackerPath(dataRoot) : null;
+  const trackerPath = ignoreTrackerOverride ? canonicalizeTrackerPath(rawTracker) : resolveTrackerPath(dataRoot);
+  const reportsDir = join(dataRoot, 'reports');
+  const jdsDir = join(dataRoot, 'jds');
+  const result = {
+    ok: true,
+    dataRoot,
+    tracker: { path: trackerPath, exists: existsSync(trackerPath), readable: true, rows: 0, hasHeader: false, hasReportColumn: false, malformedRows: [] },
+    reportLinks: { dead: [], ambiguous: [], inspectionErrors: [] },
+    jdArchive: { reportsScanned: 0, missing: [], reviewDue: [], unarchivedApplications: [], warnings: [], error: null },
+  };
+  if (!result.tracker.exists) {
+    result.ok = false;
+    return result;
+  }
+
+  let lines;
+  try {
+    lines = readFileSync(trackerPath, 'utf-8').split(/\r?\n/);
+  } catch (err) {
+    // A moved tracker can exist and still be unreadable (permissions, or a
+    // directory where the file should be). Report it in the same shape as any
+    // other failure instead of throwing past both renderers, which would leave
+    // `--check-data --json` with no JSON at all.
+    result.tracker.readable = false;
+    result.tracker.readError = err?.code || err?.message || String(err);
+    result.ok = false;
+    return result;
+  }
+
+  // A file that parses as nothing is not a healthy tracker. Without this, an
+  // empty or unrelated file yields zero rows and zero findings, and the command
+  // reports success for a root that holds no tracker at all. A header with no
+  // rows stays acceptable: that is a fresh tracker, not a missing one.
+  result.tracker.hasHeader = lines.some((line) => isHeaderRow(line));
+  if (!result.tracker.hasHeader) {
+    result.tracker.schemaError = 'no recognisable tracker table header';
+    result.ok = false;
+    return result;
+  }
+
+  const cols = resolveColumns(lines);
+  result.tracker.hasReportColumn = cols.report != null;
+  // All three checks this command composes need somewhere to put a report link.
+  // A tracker header with no Report column cannot express one, so every row
+  // would pass as "no link to check" and the data would read as fine. Keep a
+  // complete header-only tracker valid: the column exists, there is just nothing
+  // in it yet.
+  if (!result.tracker.hasReportColumn) {
+    result.tracker.schemaError = 'tracker has no Report column';
+    result.ok = false;
+    return result;
+  }
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (isHeaderRow(line) || isSeparatorRow(line)) continue;
+    if (parseTrackerRow(line, cols)) {
+      result.tracker.rows += 1;
+      continue;
+    }
+    // A numbered row the shared parser rejects (cut off before its Notes cell,
+    // say) is invisible to both the row count and the link inspection, so the
+    // command would report success while a real application went unchecked.
+    if (/^\|\s*\d+\s*\|/.test(line)) {
+      result.tracker.malformedRows.push({ line: i + 1, text: line.trim().slice(0, 160) });
+    }
+  }
+  if (result.tracker.malformedRows.length > 0) result.ok = false;
+
+  const linkDirs = ignoreTrackerOverride
+    ? [...new Set([dirname(trackerPath), dirname(rawTracker)])]
+    : trackerLinkDirsFor(dataRoot);
+  const inspected = fixReportLinks(lines, linkDirs, dataRoot);
+  result.reportLinks.dead = inspected.changed.map(({ num, company, role, link, line }) => ({ num, company, role, link, line }));
+  // fixReportLinks reports an inspection failure as `{ link, errors: [{ path, error }] }`.
+  // Serialize the nested causes; reading a flat `error` yields "undefined". This
+  // runs before the skipped-cell loop below, which appends to the same array.
+  result.reportLinks.inspectionErrors = inspected.inspectionErrors.map(({ num, company, role, cell, line, link, errors }) => ({
+    num,
+    company,
+    role,
+    cell,
+    line,
+    link,
+    errors: (errors || []).map(({ path: failedPath, error }) => ({
+      path: failedPath,
+      error: error?.code || error?.message || String(error),
+    })),
+  }));
+  // `skipped` is a cell that holds a link but is not one bare link: text around
+  // it, or several links. Leaving those out of the rewrite is right, but it must
+  // not also skip checking the target — a dead link hidden behind a stray word
+  // is still a dead link. Only a cell with two or more links stays a manual
+  // review item, because the command cannot tell which one the row means.
+  for (const entry of inspected.skipped) {
+    if (parseMarkdownLinks(entry.cell || '').length > 1) {
+      result.reportLinks.ambiguous.push({ num: entry.num, company: entry.company, role: entry.role, link: entry.link, line: entry.line });
+      continue;
+    }
+    let failure = null;
+    const deadLink = findDeadReportLink(entry.cell, linkDirs, dataRoot, {
+      onInspectionError: (found) => { failure = found; },
+    });
+    if (failure) {
+      result.reportLinks.inspectionErrors.push({
+        num: entry.num,
+        company: entry.company,
+        role: entry.role,
+        cell: entry.cell,
+        line: entry.line,
+        link: failure.link,
+        errors: (failure.errors || []).map(({ path: failedPath, error }) => ({
+          path: failedPath,
+          error: error?.code || error?.message || String(error),
+        })),
+      });
+    } else if (deadLink !== null) {
+      result.reportLinks.dead.push({ num: entry.num, company: entry.company, role: entry.role, link: deadLink, line: entry.line });
+    }
+  }
+
+  let archive;
+  try {
+    archive = checkJdArchive(reportsDir, jdsDir, { trackerPath });
+  } catch (err) {
+    // A regular file named `reports` reaches an unguarded readdirSync inside the
+    // archive check. Report it in the same structured shape as every other
+    // failure, so `--check-data --json` still emits JSON.
+    result.jdArchive.error = { path: reportsDir, error: err?.code || err?.message || String(err) };
+    result.ok = false;
+    return result;
+  }
+  result.jdArchive.reportsScanned = archive.reportsScanned;
+  for (const finding of archive.findings) {
+    const item = { file: finding.file, report: finding.report, detail: finding.detail };
+    if (finding.type === 'missing-jd-archive') result.jdArchive.missing.push(item);
+    else if (finding.type === 'jd-archive-review-due') result.jdArchive.reviewDue.push(item);
+  }
+  result.jdArchive.warnings = archive.warnings;
+  // A sent application with no report file is invisible to checkJdArchive,
+  // which walks reports/. check-jd-archive.mjs lists those rows separately;
+  // they are the records a moved root is most likely to have lost (a capture
+  // linked from the tracker that did not come along). Soft, as there: listed,
+  // never a non-zero exit.
+  result.jdArchive.unarchivedApplications = findUnarchivedApplications(trackerPath, reportsDir, jdsDir)
+    .map(({ row, company, role, status }) => ({ row, company, role, status }));
+
+  result.ok = result.reportLinks.dead.length === 0
+    && result.reportLinks.inspectionErrors.length === 0
+    && result.jdArchive.missing.length === 0
+    && result.tracker.malformedRows.length === 0;
+  return result;
+}
+
+function printDataCheck(result) {
+  console.log(`\nData root: ${result.dataRoot}`);
+  if (!result.tracker.exists) {
+    console.log(red(`✗ tracker: ${result.tracker.path} does not exist`));
+    return;
+  }
+  if (!result.tracker.readable) {
+    console.log(red(`✗ tracker: ${result.tracker.path} could not be read (${result.tracker.readError})`));
+    return;
+  }
+  if (result.tracker.schemaError) {
+    console.log(red(`✗ tracker: ${result.tracker.path} — ${result.tracker.schemaError}`));
+    return;
+  }
+  console.log(`${green('✓')} tracker: ${result.tracker.rows} row(s) in ${result.tracker.path}`);
+  for (const row of result.tracker.malformedRows) {
+    console.log(red(`✗ tracker row at line ${row.line} is not a complete row: ${row.text}`));
+  }
+  const { dead, ambiguous, inspectionErrors } = result.reportLinks;
+  if (dead.length === 0 && inspectionErrors.length === 0) {
+    console.log(`${green('✓')} report links: all resolve`);
+  }
+  for (const row of dead) {
+    console.log(red(`✗ report link #${row.num} ${row.company} — ${row.role}: ${row.link} does not resolve (line ${row.line})`));
+  }
+  for (const row of inspectionErrors) {
+    const causes = (row.errors || []).map(({ path: failedPath, error }) => `${failedPath}: ${error}`).join('; ');
+    console.log(red(`✗ report link #${row.num} ${row.company} — ${row.role}: could not inspect ${row.link} (${causes})`));
+  }
+  for (const row of ambiguous) {
+    console.log(yellow(`⚠ report cell #${row.num} ${row.company} — ${row.role} holds more than one link; review by hand`));
+  }
+  const archive = result.jdArchive;
+  if (archive.error) {
+    console.log(red(`✗ JD archive: could not inspect ${archive.error.path} (${archive.error.error})`));
+  } else if (archive.missing.length === 0) {
+    console.log(`${green('✓')} JD archive: ${archive.reportsScanned} report(s) checked, none missing`);
+  }
+  for (const item of archive.missing) {
+    console.log(red(`✗ JD archive: ${item.file} has no archived JD and no jds/ capture`));
+  }
+  for (const item of archive.reviewDue) {
+    console.log(yellow(`⚠ JD archive: ${item.file} is missing its JD but the tracker row is still live`));
+  }
+  for (const item of archive.unarchivedApplications || []) {
+    console.log(yellow(`⚠ JD archive: #${item.row} ${item.company} — ${item.role} (${item.status}) was sent, but no report or jds/ capture records the posting`));
+  }
+  for (const warning of archive.warnings) {
+    console.log(yellow(`⚠ ${warning.file}: ${warning.detail}`));
+  }
+  console.log(result.ok ? green('\nData check passed.') : red('\nData check found problems.'));
+}
+
+if (CHECK_DATA) {
+  const result = await checkDataRoot(projectRoot, { ignoreTrackerOverride: Boolean(explicitTarget) });
+  if (JSON_OUT) console.log(JSON.stringify(result, null, 2));
+  else printDataCheck(result);
+  // Not process.exit(): on POSIX, stdout writes to a pipe are asynchronous, and
+  // an exit here can truncate a large --json report mid-write. Setting the code
+  // lets the process end after stdout drains.
+  process.exitCode = result.ok ? 0 : 1;
+} else if (JSON_OUT) {
   console.log(JSON.stringify(onboardingState(projectRoot)));
   process.exit(0);
 } else {

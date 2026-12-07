@@ -34,7 +34,7 @@ jobs:
       # and Issues read/write on this repository only. Its release PR runs CI
       # like any other PR. Everything here uses the App token, so this job's
       # GITHUB_TOKEN stays read-only.
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app-token
         with:
           client-id: ${{ secrets.RELEASE_APP_ID }}
@@ -58,6 +58,11 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Nothing in this file pushes over git: release-please gets its own App
+          # token, and the Latest re-assertion uses `gh release edit`. Keep the
+          # checkout tokenless.
+          persist-credentials: false
       # A tag on the wrong commit would publish whatever version that commit
       # carries: stop unless the release and scaffolder/package.json agree.
       - name: Check the release tag matches the scaffolder version
@@ -103,6 +108,11 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Nothing in this file pushes over git: release-please gets its own App
+          # token, and the Latest re-assertion uses `gh release edit`. Keep the
+          # checkout tokenless.
+          persist-credentials: false
       - name: Keep the career-ops release marked as Latest
         env:
           GH_TOKEN: ${{ github.token }}

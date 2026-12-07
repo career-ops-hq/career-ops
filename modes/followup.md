@@ -144,9 +144,11 @@ Shorter than first (2-3 sentences). Take a **new angle**:
 - Don't repeat the first follow-up's content
 - Still reference the role specifically
 
-### Cold Application (followupCount >= 2)
+### Cold Application (urgency `cold`)
 
-Do NOT generate another follow-up. Instead suggest:
+The cadence script marks only `Applied` rows cold, once they reach the cap in the cadence table below (2 follow-ups by default). `Responded`, `Assessment` and `Interview` rows have no cap, so keep drafting for them.
+
+For a cold row, do NOT generate another follow-up. Instead suggest:
 > "This application has had {N} follow-ups with no response. Consider:
 > - Updating status to `Discarded` if the role seems filled
 > - Trying a different contact via `/career-ops contacto`

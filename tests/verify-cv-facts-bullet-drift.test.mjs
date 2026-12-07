@@ -44,6 +44,20 @@ for (const [bullet, word] of [
     claims.length === 1 && claims[0].kind === 'drift' && claims[0].added.includes(word), claims);
 }
 
+// A bullet that opens with a defined term names the work: "Learning" in
+// "Learning Management System (LMS)" is part of a name, not a verb.
+const LMS_SOURCE = '- Took ownership of the failing outsourced migration to ASP.NET, diagnosed and resolved critical issues, stabilized the platform, and successfully delivered the upgraded system.\n';
+const lms = bulletDriftClaims(ul('<strong>Learning Management System (LMS) migration,</strong> took ownership of the failing outsourced migration to ASP.NET, diagnosed and resolved critical issues, stabilized the platform and delivered the upgraded system.'), LMS_SOURCE);
+check('a defined term with its acronym is not read as an opening verb', lms.length === 0, lms);
+const lmsDrift = bulletDriftClaims(ul('Learning Management System (LMS) migration, rebuilt the platform and delivered the upgraded system'), LMS_SOURCE);
+check('the clauses after a defined term are still checked',
+  lmsDrift.length === 1 && lmsDrift[0].added.includes('rebuilt') && !lmsDrift[0].added.includes('learning'), lmsDrift);
+for (const bullet of ['Building Kafka pipelines for event ingestion in the billing service', 'Building Kafka Pipelines (KP) for event ingestion in the billing service']) {
+  const claims = drift(ul(bullet));
+  check(`an -ing verb before a name that is not a defined term still counts ("${bullet.slice(0, 30)}...")`,
+    claims.length === 1 && claims[0].added.includes('building'), claims);
+}
+
 const kafka = drift(ul('Led a Kafka migration for the billing service'))[0];
 check('quotes the anchored source bullet, not the whole source',
   kafka?.sourceLine === 'Used Kafka for event ingestion in the billing service', kafka);
@@ -114,6 +128,61 @@ check('-ing list nouns in later clauses are not read as verbs',
   check('one shared non-verb word is still not an anchor',
     bulletDriftClaims(ul('Built it using a 3CX'), '- Ran it on 3CX.\n').length === 0, null);
 }
+// #6889: a soft-wrapped bullet or paragraph in cv.md is one statement on the
+// source side, so a verbatim or reworded CV bullet does not read a continuation
+// line's verb as drift. A new block (next list item, heading) still breaks.
+{
+  const wrappedBullet = '### Acme Corp\n\n'
+    + '- Migrated the previous service desk tool for the operations team across the\n'
+    + '  organization, established the CMDB through Discovery and its business services\n';
+  const verbatim = ul('Migrated the previous service desk tool for the operations team across the organization, established the CMDB through Discovery and its business services');
+  check('a verbatim copy of a wrapped source bullet does not flag "established"',
+    bulletDriftClaims(verbatim, wrappedBullet).length === 0, bulletDriftClaims(verbatim, wrappedBullet));
+
+  const wrappedParagraph = 'Joined the platform team as its sole engineer for the operations group the day the vendor\n'
+    + 'contract was signed, built the initial foundation.\n';
+  const paraCopy = ul('Joined the platform team as its sole engineer for the operations group the day the vendor contract was signed, built the initial foundation.');
+  check('a verbatim copy of a wrapped source paragraph does not flag "built"',
+    bulletDriftClaims(paraCopy, wrappedParagraph).length === 0, bulletDriftClaims(paraCopy, wrappedParagraph));
+
+  // jwwoody's variant: a reworded bullet must not anchor to the continuation
+  // line and flag its own opening verb, which the source bullet also uses.
+  const wrappedReworded = '### Acme Corp\n**Software Engineer**\n\n'
+    + '- Contributed across the wider backend service layer: signed-URL generation, livestream access\n'
+    + '  rules and HLS asset endpoints in the media service.\n';
+  const reworded = ul('Contributed endpoints for signed URLs, livestream access rules and video assets to our backend media services.');
+  check('a reworded CV bullet does not flag the source bullet\'s own opening verb',
+    !bulletDriftClaims(reworded, wrappedReworded).some(claim => claim.added.includes('contributed')),
+    bulletDriftClaims(reworded, wrappedReworded));
+
+  // Guard: a new list item after a wrapped bullet stays its own statement, so a
+  // later bullet's verb cannot vouch for an unrelated CV bullet. If the wrap
+  // swallowed the next item, "led" below would be vouched and the drift lost.
+  const wrappedThenEntry = '- Supported the pricing team on the 2024\n'
+    + '  repricing analysis end to end\n'
+    + '- Led the migration of reporting to Snowflake\n';
+  check('a new list item after a wrapped bullet stays its own statement',
+    bulletDriftClaims(ul('Led the 2024 repricing analysis'), wrappedThenEntry).some(claim => claim.added.includes('led')),
+    bulletDriftClaims(ul('Led the 2024 repricing analysis'), wrappedThenEntry));
+
+  // Unicode bullet markers (LIST_MARKER_RE recognises • ‣ ◦ ⁃ ∙) also open a
+  // block, so consecutive •-items are not merged and a later item's verb does
+  // not vouch across the boundary.
+  const unicodeBullets = '• Supported the pricing team on the 2024 repricing analysis\n'
+    + '• Led the migration of reporting to Snowflake\n';
+  check('a Unicode-bulleted list item stays its own statement',
+    bulletDriftClaims(ul('Led the 2024 repricing analysis'), unicodeBullets).some(claim => claim.added.includes('led')),
+    bulletDriftClaims(ul('Led the 2024 repricing analysis'), unicodeBullets));
+
+  // A thematic break (---, ***, ___) is a block boundary, so statements on
+  // either side are not merged and a verb below the rule does not vouch above.
+  const thematicBreak = 'Presented the Q3 product roadmap\n'
+    + '---\n'
+    + 'Led the migration of reporting to Snowflake\n';
+  check('a thematic break keeps the statements on either side separate',
+    bulletDriftClaims(ul('Led the Q3 product roadmap'), thematicBreak).some(claim => claim.added.includes('led')),
+    bulletDriftClaims(ul('Led the Q3 product roadmap'), thematicBreak));
+}
 // Review on #6630: an opening modifier from the JD is not a verb, so it warns.
 {
   const [modifier] = drift(ul('Scalable ETL pipeline built in Python for finance reporting'));
@@ -166,6 +235,35 @@ check('reads LaTeX \\resumeItem bullets',
   drift('\\begin{document}\\resumeItem{Led a Kafka migration for the billing service}\\end{document}').length === 1, null);
 check('reads LaTeX \\item bullets',
   drift('\\begin{document}\\begin{itemize}\\item Rebuilt the payments service\n\\end{itemize}\\end{document}').length === 1, null);
+
+// The skills block of templates/cv-template.tex is one unlabelled \item of
+// "Category: items" rows. It lists skills and states no action, so it is not a
+// bullet: its first row must not read as a verb ("opens a clause with 'static'").
+const SKILLS_TEX = (rows) => '\\begin{document}\\section{Technical Skills}\n\\begin{itemize}\n[leftmargin=0.15in, label={}]\\small{\\item{\n'
+  + rows.map(row => `        ${row} \\\\\n`).join('') + '}}\n\\end{itemize}\\end{document}';
+const SKILLS_SOURCE = '# Jane Doe\n\n## Skills\n\n- Programming languages: Python, C\n- Security: Static analysis, fuzzing\n';
+const skillsDrift = (rows) => bulletDriftClaims(SKILLS_TEX(rows), SKILLS_SOURCE);
+check('does not read the LaTeX skills block as a bullet (rows in another order than cv.md)',
+  skillsDrift(['\\textbf{Security}{: }{Static analysis, fuzzing}', '\\textbf{Programming languages}{: }{Python, C}']).length === 0,
+  skillsDrift(['\\textbf{Security}{: }{Static analysis, fuzzing}', '\\textbf{Programming languages}{: }{Python, C}']));
+check('reads it the same with a row that has no category',
+  skillsDrift(['\\textbf{Security}{: }{Static analysis, fuzzing}', '{Python, C}']).length === 0, null);
+check('still reads a real \\item bullet next to the skills block',
+  drift(SKILLS_TEX(['\\textbf{Data}{: }{Kafka ingestion, billing service}'])
+    .replace('\\end{document}', '\\begin{itemize}\\item Rebuilt the payments service\n\\end{itemize}\\end{document}')).length === 1, null);
+check('a bullet that only starts with a bold label is still a bullet',
+  drift('\\begin{document}\\begin{itemize}\\item \\textbf{Payments}{: }Rebuilt the payments service\n\\end{itemize}\\end{document}').length === 1, null);
+check('reads it the same when no row has a category',
+  skillsDrift(['{Python, Docker, Kubernetes}', '{Static analysis, fuzzing}']).length === 0,
+  skillsDrift(['{Python, Docker, Kubernetes}', '{Static analysis, fuzzing}']));
+check('reads it the same with the list options on the \\begin line',
+  bulletDriftClaims(SKILLS_TEX(['\\textbf{Security}{: }{Static analysis, fuzzing}']).replace('\\begin{itemize}\n[', '\\begin{itemize}['),
+    SKILLS_SOURCE).length === 0, null);
+check('a bullet shaped like a skills row in a labelled list is still a bullet',
+  drift('\\begin{document}\\begin{itemize}\\item{\n\\textbf{Payments}{: }{Rebuilt the payments service} \\\\\n}\n\\end{itemize}\\end{document}').length === 1, null);
+check('a skills-shaped item after a closed unlabelled list is still a bullet',
+  drift(SKILLS_TEX(['\\textbf{Data}{: }{Kafka ingestion, billing service}'])
+    .replace('\\end{document}', '\\begin{itemize}\\item{\\textbf{Payments}{: }{Rebuilt the payments service} \\\\}\n\\end{itemize}\\end{document}')).length === 1, null);
 check('reads markdown bullets',
   drift('## Experience\n- Spearheaded the 2024 repricing analysis\n').length === 1, null);
 check('prose outside a list is not anchored',
@@ -201,6 +299,21 @@ try {
 
   check('verifyFacts passes the source bullet verbatim',
     run(ul('Used Kafka for event ingestion in the billing service')).verdict === 'pass', null);
+
+  // Source files are joined before the drift check reads them. A file with no
+  // trailing newline must not soft-wrap into the next file's opening line, or a
+  // verb from the second file would vouch for a bullet anchored in the first.
+  // fileA deliberately has no trailing newline.
+  {
+    const fileA = join(tmp, 'a.md');
+    const fileB = join(tmp, 'b.md');
+    writeFileSync(fileA, '- Supported the pricing team on the 2024 repricing analysis');
+    writeFileSync(fileB, 'Presented the migration of reporting to Snowflake\n');
+    write();
+    const across = verifyFacts(ul('Presented the 2024 repricing analysis'), { sourcePaths: [fileA, fileB], configPath: config });
+    check('a verb in a second source file does not vouch across the file boundary',
+      across.unsupportedFacts.some(claim => claim.kind === 'drift' && claim.added.includes('presented')), across);
+  }
 
   write({ allow_swaps: ['used -> led'] });
   check('allow_swaps in cv-facts.json clears the block',

@@ -3,6 +3,10 @@
 import { coerceId } from './_ids.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { departmentTeamFields } from './_department-team.mjs';
+import { employmentTypeField } from './_employment-type.mjs';
+import { workplaceField } from './_workplace-type.mjs';
+import { isWorkModelOnly } from './greenhouse.mjs';
 
 // Lever provider — hits the public postings endpoint.
 // Auto-detects from careers_url via jobs.(eu.)?lever.co/<slug>.
@@ -57,6 +61,29 @@ function resolveApiUrl(entry) {
 // does not count as already saying Remote.
 const REMOTE_WORD_RE = /(?<![\p{L}\p{M}\p{N}])remote(?![\p{L}\p{M}\p{N}])/iu;
 
+function resolveRawPlaces(categories) {
+  const primary = typeof categories?.location === 'string' ? categories.location.trim() : '';
+  const all = Array.isArray(categories?.allLocations)
+    ? categories.allLocations.filter(l => typeof l === 'string' && l.trim()).map(l => l.trim())
+    : [];
+  const merged = [];
+  for (const l of [primary, ...all]) {
+    if (l && !merged.some(m => m.toLowerCase() === l.toLowerCase())) merged.push(l);
+  }
+  return merged;
+}
+
+/**
+ * Deduplicated individual places from `categories.location` and `categories.allLocations`,
+ * in order, case-insensitively deduped, without appended "Remote" or work models.
+ * Exported for tests.
+ * @param {any} categories
+ * @returns {string[]}
+ */
+export function resolvePlaces(categories) {
+  return resolveRawPlaces(categories).filter(l => !isWorkModelOnly(l));
+}
+
 /** Fold `categories.location` together with any extra `categories.allLocations`
  *  into one string. Lever puts a SINGLE primary city in `location`, and exposes
  *  the full set on multi-location postings in `allLocations` — reading only the
@@ -72,14 +99,7 @@ const REMOTE_WORD_RE = /(?<![\p{L}\p{M}\p{N}])remote(?![\p{L}\p{M}\p{N}])/iu;
  *  @param {any} categories
  *  @param {unknown} workplaceType */
 function resolveLocation(categories, workplaceType) {
-  const primary = typeof categories?.location === 'string' ? categories.location.trim() : '';
-  const all = Array.isArray(categories?.allLocations)
-    ? categories.allLocations.filter(l => typeof l === 'string' && l.trim()).map(l => l.trim())
-    : [];
-  const merged = [];
-  for (const l of [primary, ...all]) {
-    if (l && !merged.some(m => m.toLowerCase() === l.toLowerCase())) merged.push(l);
-  }
+  const merged = resolveRawPlaces(categories);
   const remote = typeof workplaceType === 'string' && workplaceType.trim().toLowerCase() === 'remote';
   if (remote && !merged.some(m => REMOTE_WORD_RE.test(m))) merged.push('Remote');
   return merged.join('; ');
@@ -90,9 +110,9 @@ function resolveLocation(categories, workplaceType) {
  * gates, visa_filter) match against: the same three parts browser-extract's
  * normalizeLeverJob() builds a JD from, in page order. `descriptionPlain` alone
  * is the intro only; the requirements live in `lists` and the trailing copy in
- * `additionalPlain`, both already in this board-wide payload. Lever also leaves
- * `descriptionPlain` empty while `description` holds the HTML (3817 of 3933
- * jobgether postings on 2026-10-10), so the intro falls back to that HTML.
+ * `additionalPlain`, both already in this board-wide payload. Lever can leave
+ * a plain-text field empty while still providing its HTML counterpart
+ * (`description` for the intro, `additional` for the closing copy).
  *
  * Exported for tests.
  *
@@ -105,7 +125,75 @@ export function leverDescription(j) {
   const lists = Array.isArray(j?.lists)
     ? j.lists.map((/** @type {any} */ l) => [str(l?.text), htmlToText(l?.content)].filter(Boolean).join('\n'))
     : [];
-  return [intro, ...lists, str(j?.additionalPlain)].filter(Boolean).join('\n\n');
+  const closing = str(j?.additionalPlain) || htmlToText(j?.additional);
+  return [intro, ...lists, closing].filter(Boolean).join('\n\n');
+}
+
+// Annualization multipliers for Lever's salaryRange.interval values
+// (lever/postings-api: salaryRange is { currency, interval, min, max }).
+// Observed live on real boards: 'per-year-salary', 'per-hour-wage',
+// 'per-month-salary', 'per-day-wage'. The rest follow Lever's
+// per-{period}-{salary|wage} naming; an interval not in this table leaves
+// salary off rather than guessing (same rule as ashby.mjs's
+// INTERVAL_MULTIPLIERS lookup). Same annualization basis as
+// Ashby: 40 h/week, 52 weeks/year, 5 days/week.
+//
+// Also seen on public boards (576-board sample, 2026-11-24) but left out on
+// purpose: 'per-week-salary', 'bi-week-salary', 'semi-month-salary',
+// 'bi-month-salary' and 'one-time'. They are rare, and many of their figures
+// are in another unit (an hourly 16-20 under 'per-week-salary', a yearly
+// 290000-322000 under 'bi-week-salary'). Annualized, those would turn into
+// salaries that salary_filter wrongly rejects or accepts.
+const LEVER_INTERVAL_MULTIPLIERS = {
+  'per-hour-wage': 2080,
+  'per-day-wage': 260,
+  'per-week-wage': 52,
+  'per-month-salary': 12,
+  'per-year-salary': 1,
+};
+
+/**
+ * Map a Lever posting's salaryRange to the Job.salary shape
+ * ({ min, max, currency }, annualized), or undefined when the posting
+ * carries no usable range. Follows parseCompensation() in ashby.mjs:
+ * only a real number counts, a one-sided range fills the missing bound
+ * from the other, bounds are ordered, and an unrecognised interval
+ * leaves salary off. A range with no bound above 0 is no salary.
+ *
+ * Exported for tests.
+ *
+ * @param {any} j - one posting from the v0 postings list
+ * @returns {{min: number, max: number, currency: string} | undefined}
+ */
+export function leverSalary(j) {
+  const range = j?.salaryRange;
+  if (!range || typeof range !== 'object') return undefined;
+  // An interval naming an inherited Object property (e.g. 'constructor')
+  // resolves to a truthy non-number, which would annualize to NaN in
+  // Job.salary. Require a string interval that is an own property of the
+  // table, the way ashby.mjs guards its INTERVAL_MULTIPLIERS lookup.
+  if (typeof range.interval !== 'string' || !Object.hasOwn(LEVER_INTERVAL_MULTIPLIERS, range.interval)) return undefined;
+  const multiplier = LEVER_INTERVAL_MULTIPLIERS[/** @type {keyof typeof LEVER_INTERVAL_MULTIPLIERS} */ (range.interval)];
+  if (!multiplier) return undefined;
+  /** @param {unknown} v */
+  const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
+  const minValue = num(range.min);
+  const maxValue = num(range.max);
+  // No usable bound, or no bound above 0. A { min: 0, max: 0 } range (seen
+  // live) is a placeholder, not a salary: kept as salary { min: 0, max: 0 },
+  // any salary_filter min would reject it and drop the job. A 0 floor under
+  // a real maximum ("up to 150000") still counts.
+  if ((minValue ?? 0) <= 0 && (maxValue ?? 0) <= 0) return undefined;
+  const annualizedMin = minValue !== undefined ? minValue * multiplier : undefined;
+  const annualizedMax = maxValue !== undefined ? maxValue * multiplier : undefined;
+  const resolvedMin = /** @type {number} */ (annualizedMin ?? annualizedMax);
+  const resolvedMax = /** @type {number} */ (annualizedMax ?? annualizedMin);
+  const currency = typeof range.currency === 'string' ? range.currency.trim().toUpperCase() : '';
+  return {
+    min: Math.min(resolvedMin, resolvedMax),
+    max: Math.max(resolvedMin, resolvedMax),
+    currency,
+  };
 }
 
 /** @type {Provider} */
@@ -243,24 +331,46 @@ export default {
         json = await readPaged();
       }
     }
-    if (!Array.isArray(json)) return [];
+    // [] is an empty board; any other body is a changed or failing API and must
+    // not read as "no open roles" (ADDING_A_PROVIDER.md, "Defensive parsing").
+    // readPaged() already throws on a non-array page.
+    if (!Array.isArray(json)) {
+      const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : json === null ? 'null' : typeof json;
+      throw new Error(`lever: unexpected response for ${entry.name} — expected an array of postings, got: [${got}]`);
+    }
     const boardSlug = new URL(apiUrl).pathname.match(/^\/v0\/postings\/([^/]+)\/?$/)?.[1] || '';
-    const mapped = json.map(j => ({
-      title: j.text || '',
-      url: j.hostedUrl || '',
-      company: entry.name,
-      listingIdentity: boardSlug && typeof j.id === 'string' && j.id.trim()
-        ? { ats_provider: 'lever', board_slug: boardSlug, posting_id: j.id }
-        : undefined,
-      location: resolveLocation(j.categories, j.workplaceType),
-      // Lever's v0 postings list ships the full description for free (same
-      // payload, no per-job request) — enables scan.mjs content_filter.
-      description: leverDescription(j),
-      postedAt: typeof j.createdAt === 'number' ? j.createdAt : undefined,
-      // Lever's posting uuid; the v0 board API exposes no employer requisition
-      // field, so requisitionId stays unset rather than being inferred.
-      externalId: coerceId(j.id),
-    }));
+    const mapped = json.map(j => {
+      const places = resolvePlaces(j.categories);
+      const country = typeof j.country === 'string' && j.country.trim() ? j.country.trim() : undefined;
+      return {
+        title: j.text || '',
+        url: j.hostedUrl || '',
+        company: entry.name,
+        listingIdentity: boardSlug && typeof j.id === 'string' && j.id.trim()
+          ? { ats_provider: 'lever', board_slug: boardSlug, posting_id: j.id }
+          : undefined,
+        location: resolveLocation(j.categories, j.workplaceType),
+        ...(places.length > 0 ? { locations: places } : {}),
+        ...(country ? { country } : {}),
+        // Lever's v0 postings list ships the full description for free (same
+        // payload, no per-job request) — enables scan.mjs content_filter.
+        description: leverDescription(j),
+        postedAt: typeof j.createdAt === 'number' ? j.createdAt : undefined,
+        // Lever's salaryRange ({ currency, interval, min, max }) maps to
+        // Job.salary annualized; an unknown interval or no usable number
+        // leaves salary off rather than guessing (#6907).
+        salary: leverSalary(j),
+        // Lever's posting uuid; the v0 board API exposes no employer requisition
+        // field, so requisitionId stays unset rather than being inferred.
+        externalId: coerceId(j.id),
+        ...workplaceField(j.workplaceType),
+        // `categories.commitment` is free text each employer writes ("Full-time",
+        // "Internship", "Fixed-Term", "Contractor"). "Permanent" states the term,
+        // not the type, and is left off with anything else unrecognized.
+        ...employmentTypeField(j.categories?.commitment),
+        ...departmentTeamFields(j.categories?.department, j.categories?.team),
+      };
+    });
     if (/** @type {any} */ (json).leverTruncated) /** @type {any} */ (mapped).leverTruncated = /** @type {any} */ (json).leverTruncated;
     return mapped;
   },

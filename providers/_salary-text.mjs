@@ -6,7 +6,7 @@
 // with _ are never loaded as providers (see _registry.mjs).
 
 /**
- * Rewrite a number's separators into a form parseFloat reads correctly.
+ * Rewrite a number's separators into a form Number reads correctly.
  *
  * Both separators mean different things in different markets: Spain, Germany,
  * Italy, the Netherlands and Brazil group thousands with a period ("35.000" is
@@ -46,11 +46,114 @@ function canonicalizeSeparators(numStr) {
   return numStr.replace(grouped, '$1').replace(sep, '.');
 }
 
+const ISO_4217_CODES = new Set(Intl.supportedValuesOf('currency'));
+
+/**
+ * Whether a token is an ISO-4217 currency code, in any case ("USD", "eur").
+ *
+ * @param {unknown} token
+ * @returns {boolean}
+ */
+export function isCurrencyCode(token) {
+  return ISO_4217_CODES.has(String(token ?? '').toUpperCase());
+}
+
+/**
+ * Canonical ISO-4217 currency code for a token (mapping RMB to CNY), or null.
+ *
+ * @param {unknown} token
+ * @returns {string | null}
+ */
+function canonicalCurrencyCode(token) {
+  const upper = String(token ?? '').toUpperCase();
+  if (upper === 'RMB') return 'CNY';
+  return ISO_4217_CODES.has(upper) ? upper : null;
+}
+
+// Chinese spellings: 万/萬 (x10,000), "N薪" (months of pay per year), the
+// 年薪 / 月薪 period words, 税前 (gross) and the 人民币 / 元 currency words.
+const ZH_HINT_RE = /[万萬薪元]|人民币|人民幣|[税稅][前后後]|[\/／]\s*[年月]|每[年月]/;
+const ZH_MONTHS_RE = /[\s·•*×xX,]*(\d+)\s*薪/g;
+const ZH_ANNUAL_RE = /年薪|\/\s*年|每年/;
+const ZH_MONTHLY_RE = /月薪|\/\s*月|每月/;
+const ZH_UNIT = /** @type {Record<string, number>} */ ({ k: 1000, K: 1000, 万: 10000, 萬: 10000 });
+
+/**
+ * The one "N薪" month count a text states, undefined when it states none, NaN
+ * when it states two different ones.
+ *
+ * @param {string} text
+ * @returns {number | undefined}
+ */
+function zhMonthCount(text) {
+  const counts = new Set([...text.matchAll(ZH_MONTHS_RE)].map((m) => Number(m[1])));
+  if (counts.size > 1) return NaN;
+  return counts.size === 1 ? [...counts][0] : undefined;
+}
+
+/**
+ * parseAmount() for a string written the Chinese way ("25-40K·15薪",
+ * "年薪 60-80 万人民币"). The result is always an annual figure: a 年薪 amount
+ * is taken as written, and an amount with a month count is that count of
+ * monthly pay ("25-40K·15薪" is 375,000-600,000). A monthly amount with no
+ * month count stays unparseable, for the reason parseAmount() gives for "per
+ * month": the multiplier is not in the string. So does 税后 (net pay), and so
+ * does anything with words left over once the known tokens are removed
+ * ("35k 起", "50 万用户").
+ *
+ * A parenthetical is a note, not part of the figure: it is read for the
+ * period words, and for a month count when the text outside it states none
+ * ("25-40K（15薪）").
+ *
+ * @param {string} raw
+ * @returns {{min: number, max: number, mid: number} | null}
+ */
+function parseChineseAmount(raw) {
+  const text = raw.normalize('NFKC');
+  if (/[税稅][后後]/.test(text)) return null;
+  const notes = [...text.matchAll(/\(([^()]*)\)/g)].map((m) => m[1]).join(' ');
+  let s = text.replace(/\([^()]*\)/g, ' ');
+
+  const months = zhMonthCount(s) ?? zhMonthCount(notes);
+  // A count outside 12-24 ("0薪", "3薪") is not months of pay per year.
+  if (months !== undefined && !(months >= 12 && months <= 24)) return null;
+  // The period words count wherever they stand: "25-40K（月薪）" is monthly.
+  const annual = ZH_ANNUAL_RE.test(text);
+  const monthly = ZH_MONTHLY_RE.test(text);
+  if (annual && monthly) return null;
+  if (monthly && months === undefined) return null;
+
+  s = s
+    .replace(ZH_MONTHS_RE, ' ')
+    .replace(/年薪|月薪|[税稅]前|每[年月]|\/\s*[年月]/g, ' ')
+    .replace(/人民[币幣]|[€$£¥元]/g, ' ')
+    .replace(/(?<![A-Za-z])([A-Z]{3}|rmb|cny)(?![A-Za-z])/g, (token, code) => (canonicalCurrencyCode(code) ? ' ' : token))
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const bounds = s.match(/^(\d[\d.,]*)\s*([kK万萬])?(?:\s*(?:[-–—~]|至|到)\s*(\d[\d.,]*)\s*([kK万萬])?)?$/);
+  if (!bounds) return null;
+  const toNum = (numStr, unit) => {
+    // "2.5万" is a decimal, never period-grouped thousands.
+    const n = /[万萬]/.test(unit ?? '')
+      ? (/^\d+(?:\.\d+)?$/.test(numStr) ? Number(numStr) : NaN)
+      : Number(canonicalizeSeparators(numStr));
+    return Number.isFinite(n) ? n * (unit ? ZH_UNIT[unit] : 1) : null;
+  };
+  const lo = toNum(bounds[1], bounds[2] || bounds[4]); // "60-80 万": 万 applies to both
+  const hi = bounds[3] === undefined ? lo : toNum(bounds[3], bounds[4] || bounds[2]);
+  if (lo === null || hi === null) return null;
+  const factor = annual ? 1 : months ?? 1;
+  const min = Math.min(lo, hi) * factor, max = Math.max(lo, hi) * factor;
+  return { min, max, mid: (min + max) / 2 };
+}
+
 /**
  * Parse a written amount or range into numbers. Annual suffixes and currency
  * tokens are stripped, never interpreted: the currency is the caller's to
  * read, and a non-annual period ("/hr", "per month") leaves the string
  * unparseable, so it returns null rather than a figure in the wrong unit.
+ * Chinese spellings are read by parseChineseAmount() above.
  *
  * @param {unknown} raw
  * @returns {{min: number, max: number, mid: number} | null}
@@ -58,6 +161,34 @@ function canonicalizeSeparators(numStr) {
 export function parseAmount(raw) {
   let s = String(raw ?? '').trim();
   if (!s || s === '?' || s === '-' || /^(n\/?a|null)$/i.test(s)) return null;
+  if (ZH_HINT_RE.test(s)) return parseChineseAmount(s);
+  // Decided on the whole string, before any label, bullet suffix or note is
+  // cut away: "Monthly salary: 5,000 USD" and "5,000 USD • per month" lose
+  // their period with the text around the number, and would read as annual.
+  const period = compensationPeriod(s);
+  if (period && period !== 'annual') return null;
+  // Strings copied verbatim from a JD carry a leading label ("Annual Salary
+  // Range: $165,000 - $190,000") and a trailing bullet suffix ("$204.4K -
+  // $352K • Offers Equity"). Both are dropped before anything below reads the
+  // number, so the separator logic only ever sees the amount itself. Only a
+  // colon BEFORE the first digit is a label: one after it belongs to a note
+  // ("$150,000 (note: negotiable)"), and cutting there would drop the amount.
+  const firstDigit = s.search(/\d/);
+  const labelColon = firstDigit === -1 ? -1 : s.lastIndexOf(':', firstDigit);
+  if (labelColon !== -1) s = s.slice(labelColon + 1).trim();
+  s = s.split('•')[0].trim();
+  // A bracketed magnitude ("80–100 USD (in thousands)") scales the figure, so
+  // it is read before the note strip below, which would drop it and leave
+  // thousands read as units.
+  let scale = 1;
+  const magnitude = s.match(/\s*\(\s*(?:in\s+)?(thousands?|k|millions?|mm|mn)(?:\s+[A-Za-z]{3})?\s*\)\s*$/i);
+  if (magnitude) {
+    scale = /^(?:thousands?|k)$/i.test(magnitude[1]) ? 1000 : 1_000_000;
+    s = s.slice(0, magnitude.index).trim();
+  }
+  // A trailing parenthetical with no digits is a note ("(note: negotiable)",
+  // "(Spain)"), never part of the figure.
+  s = s.replace(/\s*\([^()\d]*\)\s*$/, '').trim();
   // Keep period recognition separate from amount parsing, but allow an explicit
   // annual suffix to coexist with the numeric value.
   // It may appear on either side of a trailing currency token ("60k CAD per
@@ -73,22 +204,27 @@ export function parseAmount(raw) {
   // (or a no-break / thin space) followed by exactly three digits and no fourth
   // is grouping, so "80 - 90k" and other spaced ranges keep their meaning.
   s = s
-    .replace(/(^|[\s–—-])(?:[Kk][Rr]\.?|[A-Z]{3})\s*(?=\d)/g, '$1')
+    .replace(/(^|[\s–—-])(?:([Kk][Rr]\.?)|([A-Z]{3}))\s*(?=\d)/g, (token, lead, kr, code) => (kr || canonicalCurrencyCode(code) ? lead : token))
     .replace(/\s*[Kk][Rr]\.?$/, '')
     .replace(/,-(?=\s|$|[–—-])/g, '')
     .replace(/(\d)[    ](?=\d{3}(?!\d))/g, '$1')
     .trim();
   // Strip currency symbols anywhere (US pay-transparency ranges often repeat the
-  // symbol on both bounds: "$123,684—$254,644 USD") and a trailing 3-letter
-  // ISO-4217-style alpha token (any case — "450k SEK", "80-90k eur"). Exactly
-  // three letters, so the lone "k" magnitude suffix ("80k") is never eaten, and
-  // prose ("competitive") still fails the numeric match below even after losing
-  // its last three letters.
-  s = s.replace(/[€$£¥]/g, '').replace(/\s*[A-Za-z]{3}\s*$/, '').trim();
+  // symbol on both bounds: "$123,684—$254,644 USD") and a trailing ISO-4217
+  // code (any case — "450k SEK", "80-90k eur"). Only a real code is stripped:
+  // any three letters would turn "100k tax" into 100k, a qualifier read as
+  // salary data. RMB is not an ISO code but is the usual spelling of CNY, so
+  // it counts. A three-letter token also never eats the lone "k" magnitude
+  // suffix ("80k").
+  s = s.replace(/[€$£¥]/g, '')
+    .replace(/\s*([A-Za-z]{3})\s*$/, (token, code) => (canonicalCurrencyCode(code) ? '' : token))
+    .trim();
   s = stripAnnual(s);
   const toNum = (numStr, kFlag) => {
-    const n = parseFloat(canonicalizeSeparators(numStr));
-    return Number.isNaN(n) ? null : (kFlag ? n * 1000 : n);
+    const n = Number(canonicalizeSeparators(numStr));
+    // "80k (in thousands)" names two magnitudes; neither reading is safe.
+    if (!Number.isFinite(n) || (kFlag && scale !== 1)) return null;
+    return n * (kFlag ? 1000 : scale);
   };
   const range = s.match(/^([\d.,]+)\s*(k)?\s*[-–—]\s*([\d.,]+)\s*(k)?$/i);
   if (range) {
@@ -110,12 +246,19 @@ export function parseAmount(raw) {
  * The pay period a compensation string names, or null when it names none.
  *
  * @param {unknown} raw
- * @returns {'annual' | 'monthly' | 'hourly' | null}
+ * @returns {'annual' | 'monthly' | 'weekly' | 'daily' | 'hourly' | null}
  */
 export function compensationPeriod(raw) {
   const value = String(raw ?? '');
+  // Chinese: 年薪 is annual, and so is an amount with an "N薪" month count,
+  // because parseAmount() annualizes it. 月薪 alone is monthly.
+  const zh = value.normalize('NFKC');
+  if (ZH_ANNUAL_RE.test(zh) || /\d\s*薪/.test(zh)) return 'annual';
+  if (ZH_MONTHLY_RE.test(zh)) return 'monthly';
   if (/(?:\/\s*(?:year|yr)\b|\bper\s+(?:year|annum)\b|\bannual(?:ly)?\b|\byearly\b)/i.test(value)) return 'annual';
   if (/(?:\/\s*(?:month|mo)\b|\bper\s+month\b|\bmonthly\b)/i.test(value)) return 'monthly';
+  if (/(?:\/\s*(?:week|wk)\b|\bper\s+week\b|\bweekly\b)/i.test(value)) return 'weekly';
+  if (/(?:\/\s*day\b|\bper\s+day\b|\bdaily\b)/i.test(value)) return 'daily';
   if (/(?:\/\s*(?:hour|hr)\b|\bper\s+hour\b|\bhourly\b)/i.test(value)) return 'hourly';
   return null;
 }
@@ -135,7 +278,7 @@ const CURRENCY_CODE_RE = /(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])/g;
  */
 export function compensationCurrency(raw) {
   const text = String(raw ?? '');
-  const codes = new Set(text.match(CURRENCY_CODE_RE) || []);
+  const codes = new Set((text.match(CURRENCY_CODE_RE) || []).map(canonicalCurrencyCode).filter(Boolean));
   const symbols = new Set([...text].map((c) => CURRENCY_SYMBOLS[c]).filter(Boolean));
   if (codes.size === 1) return [...codes][0];
   if (codes.size === 0 && symbols.size === 1) return [...symbols][0];
@@ -155,5 +298,7 @@ export function parseAnnualCompensation(raw) {
   const text = String(raw ?? '');
   const period = compensationPeriod(text);
   if (period && period !== 'annual') return null;
-  return parseAmount(text.replace(CURRENCY_CODE_RE, ' ').replace(/\s+/g, ' '));
+  return parseAmount(
+    text.replace(CURRENCY_CODE_RE, (code) => (canonicalCurrencyCode(code) ? ' ' : code)).replace(/\s+/g, ' '),
+  );
 }

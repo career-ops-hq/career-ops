@@ -50,7 +50,23 @@ Before generating any application answers, verify that the form still points to 
 
 **Blacklist check (#1742):** before any form filling starts, if `data/blacklist.md` exists, check both the visible company and posting URL against it. For `Scope: company` (also the default for blank or unsupported scopes), match the company case- and punctuation-insensitively. For `Scope: domain`, treat the Company cell as a hostname suffix: compare it with the posting URL's hostname, ignoring case and a trailing dot, and match only the exact host or a subdomain (`ibm.com` matches `jobs.ibm.com`, never `notibm.com`). Keep dots and hyphens distinct. If the URL is missing or invalid, domain rules cannot match; still check company rules. The file is the candidate's own do-not-apply list — on a hit, STOP and surface their own recorded decision: "{Company} is on your blacklist (since {Since}): *{Reason}*. Do you still want to apply?" Require an explicit yes before generating or filling anything — never silently refuse, never silently proceed; the candidate's call always wins. Absent file = skip this check.
 
-**Duplicate check:** once per new posting, before writing a CV, run `node precheck-duplicate.mjs --company "$COMPANY" --title "$TITLE" [--req "$REQ"] [--url "$URL"]` (read-only, advisory; set each variable from the posting with single quotes, or pass an argument array, and never paste posting text into the command string, since `$(...)` in a posting title would be expanded inside double quotes) and show any hit in one line, e.g. "Possible repost of #N (Applied, date)". A Rejected match is a warning, not a block; the candidate decides.
+**Duplicate check:** once per new posting, before writing a CV, run the fixed command below and show any hit in one line, e.g. "Possible repost of #N (Applied, date)". It is read-only and advisory. The company, title, requisition ID and URL are posting text, so never type them into a command line, not even inside quotes: `$(...)` or a backtick in a name runs inside double quotes, and an apostrophe breaks single quotes (`modes/oferta.md`, **Command arguments**). Write `{"company": "…", "title": "…"}` to a JSON file with your file tool, adding `"req"` and `"url"` when the posting has them, then run the command with that file's path in place of `{json-file}`. It passes each value to the script as its own argument, with no shell in between:
+
+```bash
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+const fail = msg => { console.error("precheck-duplicate: " + msg); process.exit(1); };
+if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+for (const k of ["company", "title"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+const args = ["precheck-duplicate.mjs", "--company=" + p.company, "--title=" + p.title];
+for (const k of ["req", "url"]) if (p[k] != null) { if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string"); args.push("--" + k + "=" + p[k]); }
+process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+' {json-file}
+```
+
+A Rejected match is a warning, not a block; the candidate decides.
 
 **Cross-channel check (#1596):** before drafting — and ALWAYS before the user authorizes an agency to submit on their behalf — check `data/applications.md` for an existing row with the same company+role under a different Via (agency vs direct, or two agencies). A double submission burns the candidate with both the agency and the employer. If found, stop and ask the user which channel owns the candidacy. If the end employer is still unknown (Company `?`), the check still runs in degraded form — it is never silently skipped:
 
@@ -68,6 +84,7 @@ This is a reminder, not a gate — surface it and continue drafting immediately;
 2. If a URL is available, verify liveness with Playwright:
    - active posting evidence: title/role + job description or form fields + submit/apply path
    - closed posting evidence: expired/closed/no longer accepting applications, missing JD with only nav/footer, hard redirect to generic careers/search, or 404/410
+   - a Workday link ending in `/apply` that returns 404 is not closed yet: strip `/apply` and the query string, then check that listing URL, as **Workday — a direct `/apply` link can 404 while the posting is live (#6417)** under Known ATS Quirks says
 3. Compare the visible company and posting against the matched report (see **Posting identity** below).
 4. If the identity does not hold, the matched report belongs to a different application. Stop before drafting and ask:
    "The form appears to be for [visible company] — [visible role], which is not the posting in the matched report, [report company] — [report role]. Do you want me to evaluate this posting as a new one, draft answers without saving them to a report, or stop?"
@@ -143,7 +160,7 @@ If a field matches, warn the candidate BEFORE generating or filling an answer fo
 
 ## Step 5e — Fixed-term contract disclosure (#4534)
 
-Before drafting answers, read the matched report's Block G fixed-term finding and any visible JD text. If either explicitly describes the role as fixed-term — for example `18 month contract`, `6-month contract`, `fixed-term`, `fixed-term contract position`, `temporary position/role/assignment`, or `term position` — surface one reminder before the first answer:
+Before drafting answers, read the matched report's Block G fixed-term finding and any visible JD text. On the **Draft without saving** path (Step 5), read only the visible JD text: the matched report was set aside, and its Block G describes another posting. If either explicitly describes the role as fixed-term — for example `18 month contract`, `6-month contract`, `fixed-term`, `fixed-term contract position`, `temporary position/role/assignment`, or `term position` — surface one reminder before the first answer:
 
 > ℹ️ **Fixed-term role reminder:** [Render in {language.output}: quote the exact fixed-term phrase and preserve any stated duration verbatim. State that the role is explicitly time-limited, then suggest confirming renewal expectations, benefits, end-of-term/notice terms, and whether the total package reflects the finite term. If compensation comes up, say only that fixed-term roles can use different compensation structures and that current benchmarks for this market and role should be verified before choosing an anchor.]
 
@@ -178,7 +195,7 @@ Before drafting answers, read the matched report's Block G fixed-term finding an
 
    - **Exit 0** → the JSON on stdout is the base snapshot of previous answers. `null` means the report has no section; treat it as a fresh application.
    - **Non-zero exit** → the section is partially unreadable and strict mode refused it, naming every unreadable line on stderr. Do NOT fall back to reading the section as prose, and do NOT proceed with a partial base — a silently dropped answer looks like an answer the candidate never gave, and an absorbed one corrupts an answer they did give. Show the candidate the named lines and ask whether to fix the report first or continue without the affected answers.
-   - A **Section H** (`## H) Draft Application Answers`, drafted during evaluation before any form was seen) has its own reader, because its body is a convention rather than a format this repo writes:
+   - A **Section H** (`## H) Draft Application Answers (draft)`, drafted during evaluation before any form was seen) has its own reader, because its body is a convention rather than a format this repo writes. The reader finds the block by the trailing `(draft)` marker first, so a translated heading still resolves; reports written before the marker existed are found by the English name or the `H)` letter:
 
      ```bash
      node application-answers.mjs --report reports/NNN-company-role-date.md --read-draft
@@ -216,13 +233,36 @@ tailoring that made the application relevant.
 
 1. **The bundle first, because its path needs no lookup.** An application with a
    bundle keeps its tailored CV at a path derived from the report number, the
-   company and the role, so nothing has to stay in sync for it to resolve:
-   `node application-artifacts.mjs --report {report#} --company "{company}" --role "{role}"`
-   prints every path as JSON, where `cv` → `tailored` → `html` holds the document's
+   company and the role, so nothing has to stay in sync for it to resolve. The
+   company and role are posting text, so never type them into a command line, not
+   even inside quotes: `$(...)` or a backtick in a name runs inside double quotes,
+   and an apostrophe breaks single quotes (`modes/oferta.md`, **Command arguments**).
+   Write `{"report": "{report#}", "company": "{company}", "role": "{role}"}` to a
+   JSON file with your file tool, using the report's company and role as its header
+   gives them, then run the fixed command below with that file's path in place of
+   `{json-file}`. It passes each value to the script as its own argument, with no
+   shell in between:
+
+   ```bash
+   node --input-type=module -e '
+   import { readFileSync } from "node:fs";
+   import { spawnSync } from "node:child_process";
+   const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+   const fail = msg => { console.error("application-artifacts: " + msg); process.exit(1); };
+   if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+   if (!/^[0-9]+$/.test(String(p.report))) fail("report must be a report number");
+   for (const k of ["company", "role"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+   const args = ["application-artifacts.mjs", "--report=" + p.report, "--company=" + p.company, "--role=" + p.role];
+   if (p.version != null) { if (!/^[0-9]+$/.test(String(p.version))) fail("version must be a number"); args.push("--version=" + p.version); }
+   process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+   ' {json-file}
+   ```
+
+   It prints every path as JSON, where `cv` → `tailored` → `html` holds the document's
    path, `cv/tailored/vNNN/cv.html` on disk. That is where `modes/pdf.md` writes it. Read the `.html` and not the `.pdf`: same content,
    readable directly.
 2. Several tailoring versions? The bundle keys them `v001`, `v002`, and so on. Take
-   the highest one that exists on disk, and pass it back as `--version N` when you
+   the highest one that exists on disk, and add `"version": N` to the JSON file when you
    want the other paths beside it.
 3. No bundle, so a flat `output/cv-{candidate}[-{report}]-{company}-{YYYY-MM-DD}.html`.
    `data/pdf-index.tsv` can shorten the search here, but it is a hint and not an
@@ -284,6 +324,9 @@ Identify ALL visible questions:
 - Salary fields (range, expectation)
 - Upload fields (resume, cover letter PDF)
 
+Read `modes/_writing.md` → **AI-use disclosure** and apply its employer-policy
+check before drafting. Use only policy text for the current posting or form.
+
 On the **Draft without saving** path (Step 5), no report belongs to this posting: classify every question as new, and leave the matched report, its Section H, its `## Application Answers` and its tailored CV out of the answers.
 
 Classify each question:
@@ -315,6 +358,11 @@ For each question, generate the response following:
 5. **career-ops proof point**: Include in "Additional info" if there is a field for it
 6. **Recruiter-side risk map**: Use `modes/heuristics/recruiter-side.md` to identify what doubt the question is trying to resolve (motivation, stack fit, logistics, comp, work-auth, availability, seniority) and answer that doubt directly.
 7. **Disclosure discipline**: Answer logistics questions truthfully when asked, but do not volunteer sensitive or HR-only details in unrelated motivation/fit answers.
+
+If opted in, add the AI-use note only to the close of an appropriate free-text
+field, such as a cover letter or a general application statement. Skip it when
+no field naturally fits or when the note cannot fit the confirmed limit without
+displacing the answer. Keep it out of the CV and leave uploaded files alone.
 
 Before marking any free-text answer ready for copy-paste, count the **final** response against that field's confirmed limit, including spaces and punctuation. For HTML `maxlength`, use the browser's JavaScript string length (UTF-16 code units), the same measure the control enforces. For a word limit, follow the form's displayed counter when available. Shorten and recount any over-limit answer; if it still cannot fit without losing essential facts, flag it for the candidate to revise instead of presenting it as ready. Recheck after every edit. Show `used/allowed characters` (or words) next to each answer with a confirmed limit; show `limit unknown` when no limit was confirmed. A missing limit is never proof that an answer fits.
 

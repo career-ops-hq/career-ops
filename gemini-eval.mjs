@@ -30,9 +30,10 @@ if (process.platform === 'win32') {
  * Model deprecation reference (per Google AI for Developers, May 2026):
  *   - gemini-2.0-flash       deprecated 2026-03-31  (do not use — generateContent 404)
  *   - gemini-2.0-flash-lite  deprecated 2026-03-31
- *   - gemini-2.5-flash       deprecated 2026-06-17
- *   - gemini-2.5-flash-lite  deprecated 2026-07-22
- *   - gemini-3.5-flash       prior Flash generation (still available)
+ *   - gemini-2.5-flash       routed to gemini-3.5-flash-lite from 2026-12-01
+ *   - gemini-2.5-pro         routed to gemini-3.8-flash from 2026-12-01
+ *   - gemini-2.5-flash-lite  not deprecated, no shutdown date announced
+ *   - gemini-3.5-flash       routed to gemini-3.6-flash
  *   - gemini-3.6-flash       current default (stable)
  *
  * Stable Gemini models follow a 12-month lifecycle from their release date.
@@ -46,11 +47,12 @@ import { createHash } from 'crypto';
 import { readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync } from 'fs';
 import { join, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
-import { TokenAccumulator, formatBreakdown } from './utils/token-tracker.mjs';
+import { TokenAccumulator, formatBreakdown, normalizeGeminiUsage } from './utils/token-tracker.mjs';
 import { redactIfEnabled } from './utils/privacy-filter.mjs';
 import {
-  isPostingUrl, normalizedTrackerScore, slugifyCompany, tsvSafe,
+  isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
 } from './lib/tracker-addition.mjs';
+import { NO_INVENTED_PAY_RULE, normalizeEvaluationText } from './lib/eval-evidence.mjs';
 
 const tracker = new TokenAccumulator();
 tracker.recordZeroToken('scan');
@@ -176,7 +178,7 @@ if (existsSync(PATHS.profileYml)) {
     const rawModesDir = profile && profile.language && profile.language.modes_dir;
     if (rawModesDir) {
       const candidates = Array.isArray(rawModesDir) ? rawModesDir : [rawModesDir];
-      // AGENTS.md "Output Language vs Market Modes": the FIRST declared entry
+      // modes/_markets.md "Multiple simultaneous target markets": the FIRST declared entry
       // is always primary. Resolve IT first, before touching the rest — an
       // unusable primary falls back to the DEFAULT evaluation mode, and must
       // NEVER silently promote a later declared market into the primary slot
@@ -338,34 +340,39 @@ function readFile(path, label) {
 
 function validateEvaluationShape(text) {
   const issues = [];
+  // The letter must end the word: `## Analysis` is not Block A, nor `## Gaps`
+  // Block G (the /i flag would otherwise let any heading through). Same guard
+  // as openrouter-runner.mjs's validateEvaluationResponse().
   const requiredBlocks = [
-    ['A', /(?:^|\n)#{1,3}\s*(?:A[).:-]?|Block A\b)/im],
-    ['B', /(?:^|\n)#{1,3}\s*(?:B[).:-]?|Block B\b)/im],
-    ['C', /(?:^|\n)#{1,3}\s*(?:C[).:-]?|Block C\b)/im],
-    ['D', /(?:^|\n)#{1,3}\s*(?:D[).:-]?|Block D\b)/im],
-    ['E', /(?:^|\n)#{1,3}\s*(?:E[).:-]?|Block E\b)/im],
-    ['F', /(?:^|\n)#{1,3}\s*(?:F[).:-]?|Block F\b)/im],
-    ['G', /(?:^|\n)#{1,3}\s*(?:G[).:-]?|Block G\b)/im],
+    ['A', /(?:^|\n)#{1,3}\s*(?:A(?![A-Za-z0-9])[).:-]?|Block A\b)/im],
+    ['B', /(?:^|\n)#{1,3}\s*(?:B(?![A-Za-z0-9])[).:-]?|Block B\b)/im],
+    ['C', /(?:^|\n)#{1,3}\s*(?:C(?![A-Za-z0-9])[).:-]?|Block C\b)/im],
+    ['D', /(?:^|\n)#{1,3}\s*(?:D(?![A-Za-z0-9])[).:-]?|Block D\b)/im],
+    ['E', /(?:^|\n)#{1,3}\s*(?:E(?![A-Za-z0-9])[).:-]?|Block E\b)/im],
+    ['F', /(?:^|\n)#{1,3}\s*(?:F(?![A-Za-z0-9])[).:-]?|Block F\b)/im],
+    ['G', /(?:^|\n)#{1,3}\s*(?:G(?![A-Za-z0-9])[).:-]?|Block G\b)/im],
   ];
 
   for (const [label, pattern] of requiredBlocks) {
     if (!pattern.test(text)) issues.push(`missing Block ${label}`);
   }
 
-  const summary = text.match(/---SCORE_SUMMARY---\s*([\s\S]*?)---END_SUMMARY---/);
+  // Read the way the other evaluators read it (#6332): parseScoreSummary()
+  // drops the bold and bullet marks a model puts on the keys
+  // (`**COMPANY:** Acme`, `- **SCORE**: 4.2/5`). Matched with `^KEY:`, a
+  // bolded summary failed this check, and the evaluation was thrown away.
+  const summary = parseScoreSummary(text);
   if (!summary) {
     issues.push('missing SCORE_SUMMARY block');
   } else {
-    const summaryBlock = summary[1];
-    for (const key of ['COMPANY', 'ROLE', 'ARCHETYPE', 'LEGITIMACY']) {
-      const field = summaryBlock.match(new RegExp(`^\\s*${key}:\\s*(.+)$`, 'mi'));
-      const value = field?.[1]?.trim() ?? '';
-      if (!value || (key !== 'COMPANY' && value.toLowerCase() === 'unknown')) {
-        issues.push(`SCORE_SUMMARY ${key} is required`);
+    for (const key of ['company', 'role', 'archetype', 'legitimacy']) {
+      const value = summary[key].trim();
+      if (!value || (key !== 'company' && value.toLowerCase() === 'unknown')) {
+        issues.push(`SCORE_SUMMARY ${key.toUpperCase()} is required`);
       }
     }
 
-    const score = summaryBlock.match(/^\s*SCORE:\s*([0-9]+(?:\.[0-9]+)?)/mi);
+    const score = summary.score.match(/^([0-9]+(?:\.[0-9]+)?)/);
     const scoreValue = score ? Number(score[1]) : NaN;
     if (!Number.isFinite(scoreValue) || scoreValue < 0 || scoreValue > 5) {
       issues.push('SCORE_SUMMARY score must be a number between 0 and 5');
@@ -403,7 +410,7 @@ const ofertaPrompt = resolvedOfertaRel === CANONICAL_OFERTA_REL
 // agent has all declared candidates' vocabulary/legal-concept context, not just
 // the primary one. It must pick per-JD by market signal (hiring-entity
 // jurisdiction, currency, benefits/legal vocabulary), never by JD language alone
-// — see AGENTS.md "Output Language vs Market Modes".
+// — see modes/_markets.md "Multiple simultaneous target markets".
 for (const extraDir of extraModesDirs) {
   const extraLabel = join(extraDir, '_shared.md').replace(/\\/g, '/');
   const extraContent = readFile(join(CODE_ROOT, extraDir, '_shared.md'), extraLabel);
@@ -430,8 +437,12 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
   profileContent,
   customContent,
   jdText,
+  // The user turn below carries the JD. Left in the context too, it went to
+  // Gemini twice, inside systemInstruction and again as the user turn; it is
+  // still counted toward the budget once (#3950, as in openai-eval.mjs).
+  jdInContext: false,
   noCompress,
-  maxTokens: 1_048_576, // gemini-2.5-flash context window
+  maxTokens: 1_048_576, // gemini-3.6-flash input token limit
 });
 
 if (contextOnly) {
@@ -475,7 +486,7 @@ ${contextBody}
 IMPORTANT OPERATING RULES FOR THIS CLI SESSION
 ═══════════════════════════════════════════════════════
 1. You do NOT have access to WebSearch, Playwright, or file writing tools.
-   - For Block D (Comp research): provide salary estimates based on your training data, clearly noted as estimates.
+   - ${NO_INVENTED_PAY_RULE}
    - For Block G (Legitimacy): analyze the JD text only; skip URL/page freshness checks.
    - Post-evaluation file saving is handled by the script, not by you.
 2. ${languageInstruction}
@@ -494,6 +505,26 @@ LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
 // Deterministic seam for context-resolution tests. This reports the computed
 // budget without constructing a client or making a network request.
 if (!contextOnly) {
+
+// ---------------------------------------------------------------------------
+// Ending a run after a request
+// ---------------------------------------------------------------------------
+// Once the request has been made, the run ends by setting the exit code and
+// letting the event loop drain, not with process.exit(). On Windows, some Node
+// versions can abort in process.exit() after a request (nodejs/node#56645), and
+// the run then ends with exit code 3221226505 instead of 1; ollama-eval.mjs has
+// the versions and the measurement (#7096).
+//
+// This is top-level code, so the caller awaits the promise returned here. It
+// never settles, so nothing after the await runs, and Node exits with
+// process.exitCode once nothing else is pending: an exit code that is already
+// set wins over the unsettled-await code 13. The unref'd timer still ends a run
+// that something holds open, without holding the process open itself.
+function exitWhenDrained(code) {
+  process.exitCode = code;
+  setTimeout(() => process.exit(code), 5_000).unref();
+  return new Promise(() => {});
+}
 
 // ---------------------------------------------------------------------------
 // Call Gemini API
@@ -531,13 +562,7 @@ try {
   });
   const result = await model.generateContent(userTurn);
   evaluationText = result.response.text();
-  const usage = {
-    prompt_tokens: result.response.usageMetadata?.promptTokenCount ?? 0,
-    completion_tokens: result.response.usageMetadata?.candidatesTokenCount ?? 0,
-    total_tokens: result.response.usageMetadata?.totalTokenCount ?? 0,
-    cached_tokens: result.response.usageMetadata?.cachedContentTokenCount ?? 0
-  };
-  tracker.record('evaluation', usage);
+  tracker.record('evaluation', normalizeGeminiUsage(result.response.usageMetadata));
 } catch (err) {
   const sanitizedMsg = (err.message || '').split(apiKey).join('[REDACTED]');
   console.error('❌  Gemini API error:', sanitizedMsg);
@@ -546,15 +571,17 @@ try {
   } else if (sanitizedMsg.includes('quota') || sanitizedMsg.includes('rate')) {
     console.error('    You may have hit the free-tier rate limit. Wait 60s and retry.');
   }
-  process.exit(1);
+  await exitWhenDrained(1);
 }
+
+evaluationText = normalizeEvaluationText(evaluationText, jdText);
 
 try {
   validateEvaluationShape(evaluationText);
 } catch (err) {
   console.error('❌  Gemini output failed validation:', err.message);
   console.error('    No report was saved. Retry, lower temperature, or use the Claude pipeline for this JD.');
-  process.exit(1);
+  await exitWhenDrained(1);
 }
 
 // ---------------------------------------------------------------------------
@@ -568,35 +595,13 @@ console.log(evaluationText);
 // ---------------------------------------------------------------------------
 // Parse score summary
 // ---------------------------------------------------------------------------
-const summaryMatch = evaluationText.match(
-  /---SCORE_SUMMARY---\s*([\s\S]*?)---END_SUMMARY---/
-);
-
-let company    = 'unknown';
-let role       = 'unknown';
-let score      = '?';
-let archetype  = 'unknown';
-let legitimacy = 'unknown';
-
-if (summaryMatch) {
-  const block = summaryMatch[1];
-  const extract = (key) => {
-    const prefix = `${key}:`;
-    const lines = block.split('\n');
-    for (const line of lines) {
-      const trimmed = line.trimStart();
-      if (trimmed.startsWith(prefix)) {
-        return trimmed.slice(prefix.length).trim();
-      }
-    }
-    return 'unknown';
-  };
-  company    = extract('COMPANY');
-  role       = extract('ROLE');
-  score      = extract('SCORE');
-  archetype  = extract('ARCHETYPE');
-  legitimacy = extract('LEGITIMACY');
-}
+// The same reading the validator above passed (parseScoreSummary, #6332).
+const summary    = parseScoreSummary(evaluationText);
+const company    = summary?.company    || 'unknown';
+const role       = summary?.role       || 'unknown';
+const score      = summary?.score      || '?';
+const archetype  = summary?.archetype  || 'unknown';
+const legitimacy = summary?.legitimacy || 'unknown';
 
 // ---------------------------------------------------------------------------
 // Save report

@@ -463,3 +463,25 @@ config/privacy.yml
 # whole master CV. data/* already covers it; named here as well, like the
 # ledger above, so a hand-trimmed .gitignore still keeps it out. #5779
 data/intake-snapshots/
+
+# Added by career-ops update-system.mjs.
+# System-owned ignore rules that were missing from this file. Your own rules
+# are never modified, reordered or removed: the updater only appends patterns
+# it cannot already find somewhere in this file. Reordering these lines, or
+# moving them elsewhere in the file, is safe and will not bring them back.
+# Deleting or commenting one out is not: they are system-owned, several of
+# them guard files holding personal data, and the next update re-adds any
+# that is no longer present as a live pattern.
+# System files this checkout three-way merges with upstream on update (#4326).
+# Same reason as above: it describes this clone, not the project.
+config/system-overlay.txt
+!web/package-lock.json
+!test-fixtures/**
+!/documents/
+!documents/.gitkeep
+!documents/README.md
+# harvest-buildlist.mjs output — a generated, user-specific company list
+# (which companies YOU chose to track), and its --resume progress file.
+# Regenerate with `npm run harvest:buildlist`.
+buildlist-*.yml
+buildlist-*.yml.progress.json

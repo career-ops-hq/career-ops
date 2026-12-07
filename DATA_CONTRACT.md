@@ -10,11 +10,13 @@ These files contain your personal data, customizations, and work product. Update
 |------|---------|
 | `.career-ops-web/chats/*.json` | Local assistant conversation history (gitignored, not verified profile facts); only the chat API writes these files |
 | `.career-ops-web/cv-studio/*.json` | Your CV Studio edits to a tailored CV, one file per report number (gitignored); only the CV Studio API writes these files |
+| `.career-ops-web/runs/*.md` | Local logs for finished web worker runs, one file per job ID. A stopped evaluation records its reason, whether confirmation is required, and the message shown to the user. These files are gitignored, preserved by updates, and included in user-layer backups. Only `POST /api/runs/save` writes them. |
 | `cv.md` | Your CV in markdown |
 | `config/profile.yml` | Your identity, targets, comp range |
 | `config/cv-facts.json` | Your CV fact-check allowlist and forbidden phrases |
 | `config/benchmarks.yml` | Your market calibration benchmark overrides (optional; copy `templates/benchmarks.yml` here and edit — read by `funnel-velocity.mjs`) |
 | `config/local-paths.txt` | Files *this clone* owns that upstream does not ship — one repo-relative path per line (optional; copy `config/local-paths.example.txt` here and edit). See [Fork-local paths](#fork-local-paths) below |
+| `config/system-overlay.txt` | System files this install edits and wants three-way merged with upstream on every update — one repo-relative file per line (optional). See [System file overlays](#system-file-overlays) below |
 | `modes/_profile.md` | Your archetypes, narrative, negotiation scripts |
 | `modes/_custom.md` | Your house rules, custom workflows & output preferences (procedural — survives updates) |
 | `modes/_brief.md` | Your compact profile brief (~1.5–2K tokens) read by the two-pass triage first pass |
@@ -23,7 +25,7 @@ These files contain your personal data, customizations, and work product. Update
 | `interview-prep/story-bank.md` | Your accumulated STAR+R stories |
 | `interview-prep/{company}-{role}.md` | Company-specific interview prep reports (written by `/career-ops interview-prep`) |
 | `interview-prep/sessions/*.md` | Interview sessions — real transcripts + mock sessions (sensitive: real names/companies; gitignored except scaffold). Drives `patterns` Step 1b targeting signal and `interview-redflag` analysis. Scaffold files (`README.md`, `.gitkeep`) are system-owned. |
-| `documents/*` | Your profile intake sources — master CV, LinkedIn export, diplomas, reference letters (PII — gitignored except scaffold; read locally by `intake.mjs`, see `modes/intake.md`). Scaffold files (`README.md`, `.gitkeep`) are system-owned. |
+| `documents/*` | Your profile intake sources — master CV, LinkedIn export, diplomas, reference letters, an AI assistant's export (`docs/INTAKE_AI_EXPORT.md`) (PII — gitignored except scaffold; read locally by `intake.mjs`, see `modes/intake.md`). Scaffold files (`README.md`, `.gitkeep`) are system-owned. |
 | `data/.hired-share-state.json` | Hired Wall ask-state (asked/shared/later/never per hire) — the anti-nag memory; never committed, never read by anything but `hired-share.mjs` |
 | `data/.community-asks/` | Community-ask markers (`star`, `manifesto`, `off`): one file per ask, created the moment it is shown — the anti-nag memory of `community-asks.mjs`; never committed, never read by anything else. Updates keep it, so an ask never comes back after an update or a reinstall that keeps the data |
 | `data/.gitkeep` | System-owned empty directory scaffold; the updater writes only this exact file and preserves all user files in `data/` |
@@ -37,13 +39,15 @@ These files contain your personal data, customizations, and work product. Update
 | `plugins.local/` | Your own / private plugins (never auto-updated) |
 | `plugins.lock` | Integrity pins + recorded consent for your enabled plugins (generated; never auto-updated) |
 | `data/applications.md` | Your application tracker (source of truth) |
+| `data/role-change-radar/*.json` | Local Role Change Radar baselines, plain-text captures, provenance, timestamps, SHA-256 hashes, comparisons and per-comparison review state. Written only by manually triggered Radar actions through `role-change-radar.mjs`, using locks and atomic replacement. Never overwrites archived reports or the tracker. Gitignored by `data/*`; deleting it loses Radar history and future-check baselines. |
 | `data/career-profile.yml` | Your source-backed Master Career Profile; written only after explicit review of imported CV facts |
 | `data/applications.db` | Derived query index over `applications.md` and `status-log.tsv` (SQLite, rebuilt by `node tracker.mjs sync`). Its `status_events` table, read by `tracker.mjs history`, is derived from the ledger: every sync rebuilds a row's events from `status-log.tsv` folded through `foldObservations()` in `funnel-velocity.mjs`, so `correction` and retraction lines apply. The one thing it adds is a status the ledger does not explain (a hand edit in `applications.md`, which writes no ledger row), recorded as observed at the sync that saw it and shown by `history` as `(no ledger row; observed at sync)`. Safe to delete: the next sync rebuilds every ledger-derived event exactly, and only those hand-edit observations are lost |
 | `data/pipeline.md` | Your URL inbox |
 | `data/scan-history.tsv` | Your scan history: one tab-separated row per posting the scanners have seen. Columns are append-only — a new column goes at the end and existing ones never move — so older rows may have fewer columns, and a missing cell reads as empty. The column order is declared in `lib/scan-history-columns.mjs`; what each column holds is in the Scan History table of `modes/scan.md`. A cell that would run as a spreadsheet formula is stored with one extra leading `'`; `parseScanHistoryLine` removes it. |
+| `data/liveness-checks.tsv` | Last conclusive liveness verdict per posting URL: `url\tchecked_at\tresult` (`active` or `expired`; `checked_at` is the local observation time with its UTC offset, `YYYY-MM-DDTHH:MM:SS+HH:MM`), one row per URL, rewritten in place by `check-liveness.mjs` (uncertain results are not recorded, and an older observation never replaces a newer one). Read by `lib/posting-facts.mjs` for the Today page. Safe to delete: the next liveness check starts it again |
 | `data/scan-runs.tsv` | Your per-run scan counters (appended by `scan.mjs`, read by `stats.mjs`) |
 | `data/scheduled-jobs.json` | Your local scheduled-scan definitions, queue, and bounded run history (written by the web UI and `web/scripts/scheduled-jobs-runner.mjs`) |
-| `data/portal-health.tsv` | Consecutive reachability status for scanned portals (appended by `scan.mjs`; statuses: `reachable`, `empty`, `slug_gone`, `network`, `auth`, `server`, `unknown`, `unverified_zero`, `partial` — the later ones joined the vocabulary over time, so older files carry only the first four; `unverified_zero` means a provider returned no jobs without any observed successful HTTP response, and `partial` means the provider said it read the board only partly (page cap, rate limit, fetch error; see `lib/board-truncation.mjs`); `unverified_zero` counts toward the failure streak, while `partial` resets it, since the board answered, and repeats are reported on their own line) |
+| `data/portal-health.tsv` | Consecutive reachability status for scanned portals (appended by `scan.mjs`; statuses: `reachable`, `empty`, `slug_gone`, `network`, `auth`, `server`, `unknown`, `rate_limit`, `unverified_zero`, `partial` — the later ones joined the vocabulary over time, so older files carry only the first four; `rate_limit` means HTTP 429 and counts toward the failure streak, not as an empty board; `unverified_zero` means a provider returned no jobs without any observed successful HTTP response, and `partial` means the provider said it read the board only partly (page cap, rate limit, fetch error; see `lib/board-truncation.mjs`); `unverified_zero` counts toward the failure streak, while `partial` resets it, since the board answered, and repeats are reported on their own line) |
 | `data/dead-boards.tsv` | Boards that returned three consecutive 404s during mass reverse ATS sweeps (written by `scan-ats-full.mjs`; unlike `data/portal-health.tsv`, this does not track the user's configured portals; re-probed after 30 days — safe to delete, the next sweep rebuilds it) |
 | `data/cache/provider-ids/<provider>.json` | Values a provider resolved on one scan and reuses on the next, one JSON object per provider (written by `scan.mjs` and `scan-ats-full.mjs` through `provider-id-cache.mjs`; join.com keeps company ids here) — safe to delete, the next scan looks them up again |
 | `data/cache/http/` | Board responses saved for a few minutes so a repeat `scan` can reuse them (written by `scan.mjs` through `providers/_http-cache.mjs`). Each file name is a hash. The URL is not stored, because a query string can carry a token. Safe to delete. The next scan downloads the boards again. |
@@ -62,11 +66,12 @@ These files contain your personal data, customizations, and work product. Update
 | `data/blacklist.md` | Your do-not-apply list (opt-in — absence = no filtering; never auto-populated: only you, or the agent on your explicit instruction, write to it. Its `Scope` is `company` (default: normalized feed company name) or `domain` (the Company cell is a hostname suffix matched to the posting URL); no parent/subsidiary relationship is inferred. Respected by `scan.mjs`, by `discover-new-companies.mjs` and `discover-ats.mjs` (a blacklisted company is never proposed, probed, or written to `portals.yml`), and by the `auto-pipeline`/`oferta`/`apply` gates; never a scoring input. The discover scripts read it from `{DATA_ROOT}/data/blacklist.md`, overridable with `CAREER_OPS_BLACKLIST`) |
 | `data/assessments.tsv` | Your append-only skills-assessment log: `{date}\t{company}\t{report#\|-}\t{platform}\t{subject}\t{threshold%\|-}\t{score%\|-}\t{stale_note}`. Appended by `node assessment-log.mjs add`; never edited in place. Empty stale_note = no staleness observed. Optional trailing cells for take-home / demo-recording assignments: `{kind}\t{deadline}\t{deliverable}\t{requirements_url}\t{submitted_at}\t{proof}` (kind `skills-test` when absent; a submission is a new appended row via `assessment-log.mjs submit`). Read by `assessment-log.mjs` |
 | `data/contacts.tsv` | Your job-search phonebook (third-party PII — gitignored): `{name}\t{company}\t{type}\t{title}\t{phone}\t{email}\t{linkedin}\t{tracker#\|-}\t{notes}`. `type` optional; when present must be one of the enum (recruiter\|hiring-manager\|peer\|interviewer\|internal-referral\|other), else flagged in `quality`. Written by the `contacto` mode only after you confirm; lines are updated in place when a contact's details change (unlike the append-only salary log). Read by `contacts.mjs` |
-| `data/Connections.csv` | Your LinkedIn connections export (third-party PII — gitignored, never committed, never touched by the updater). Placed here by you: LinkedIn → Settings → Data Privacy → Get a copy of your data → Connections. Read fresh on every run by `linkedin-join.mjs`, which writes no cache, index or sidecar state, so the file is disposable — delete it after use and re-export when you need it again. Never enters a prompt and never leaves the machine; only rows you paste by hand reach `data/contacts.tsv` |
+| `data/Connections.csv` | Your LinkedIn connections export (third-party PII — gitignored, never committed, never touched by the updater). Placed here by you: LinkedIn → Settings → Data Privacy → Get a copy of your data → Connections. Read fresh on every run by `linkedin-join.mjs`, which writes no cache, index or sidecar state, so the file is disposable — delete it after use and re-export when you need it again. The file itself never enters a prompt and never leaves the machine. Its **output** does reach your CLI's context when you ask the agent to run the join, and from there your AI provider sees it: the name, title, LinkedIn URL and email of each matching connection. By default the join matches every company in your tracker and `portals.yml`; `--company <name>` limits it to one; run it in a plain terminal instead if you would rather it didn't. Only rows you paste by hand reach `data/contacts.tsv` |
+| `data/writing-profile.json` | Your writing habits, measured from `writing-samples/` by `writing-profile.mjs`: per sample, the mean and longest sentence, contractions and first-person "I" per 100 words, plus the range across your samples. Plain counts, no model involved; each number names the sample it came from. Rebuilt by running `node writing-profile.mjs`, and never edited by the updater. Read by `generate-cover-letter.mjs`, which prints a note on stderr when a letter sits well outside that range (never blocks the PDF). `_profile.md` stays the authority on voice; this file is only a ruler |
 | `writing-samples/*` | Your personal writing samples for style calibration (except `writing-samples/README.md`, which is system-owned documentation delivered by updates) |
 | `reports/*` | Your evaluation reports, including optional `job_facts_cache` metadata; `reports/.gitkeep` is the system-owned directory scaffold and may be replaced by the updater. `evaluation-cache.mjs` projects only the public allowlist documented in `batch/batch-prompt.md`; candidate-fit data never enters the reusable job-facts payload. Reports and application bundles remain private user-layer files. No sharing or separate cache store is introduced. |
 | `batch/tracker-additions/*.tsv` | Pending tracker rows, one TSV per evaluation (gitignored). `merge-tracker.mjs` reads them from the data root, not the checkout |
-| `output/*` | Your generated PDFs; `output/.gitkeep` is the system-owned directory scaffold and may be replaced by the updater |
+| `output/*` | Your generated PDFs, named `{NNN}-{company-slug}-{kind}-{candidate-slug}-{YYYY-MM-DD}[-{variant}].{ext}` (#6667, audited by `check-output-names.mjs`); `output/.gitkeep` is the system-owned directory scaffold and may be replaced by the updater. **`output/` holds deliverables only.** Agent working files that are not deliverables (company-history and role-clarity JSON, proposed-CV and CV-change proposals, coverage reports, cover drafts) go in the one subdirectory `output/diagnostics/`, named `{NNN}-{company-slug}-{kind}[-...].{ext}` (for example `024-zep-company-history.json`). Render payloads and render logs are temporary and are deleted after a successful render. `check-output-names.mjs` accepts `diagnostics/`, reports any other subdirectory, and never renames or deletes anything. **One legacy exception:** scans written by `github-evidence.mjs` before #7006 sit in `output/` as `github-evidence-{YYYY-MM-DD}.{md,json}`. New scans are written to `output/diagnostics/` with the same name (they have no report number: they describe you across all repos). `evidence-freshness.mjs` and `github-evidence.mjs` read both places through `lib/github-evidence-paths.mjs` and take the newest by date, so old scans still count. Nothing is moved for you; move them by hand if you like. `check-output-names.mjs` keeps accepting the legacy names in `output/` until the fallback has shipped for a release, then the exemption goes |
 | `jds/*` | Your saved job descriptions; `jds/.gitkeep` is the system-owned directory scaffold and may be replaced by the updater |
 | `templates/cv-{candidate}-{company-slug}.html`, `templates/cover-{candidate}-{company-slug}.html` | Your per-application generated CVs/cover letters, for installs that save the HTML twin under `templates/` instead of `output/` (#3636). `templates/` is otherwise system-owned (base CV/cover templates), so these are recognized by name rather than directory: anything under `templates/` starting with `cv-` or `cover-` that is NOT one of the shipped `cv-template*.html` / `cover-letter-template*.html` files is treated as your data — see `isGeneratedTemplateArtifact()` in `update-system.mjs` |
 | `templates/cv-template.{name}.html` / `.tex`, `templates/cover-letter-template.{name}.html` / `.tex` | Your own named CV/cover-letter template variant, when `{name}` matches `cv.template` / `cover_letter.template` in `config/profile.yml`, or in the profile an exported `CAREER_OPS_PROFILE` names (the updater never loads a `.env`; it reads both, and skips with a warning a data-root profile it cannot parse while the override is the one in force; the convention `cv-templates.mjs`'s `resolveTemplate()` reads — see its `KINDS`). `templates/` is otherwise system-owned, and a variant file this install created shares that directory and naming shape with the real shipped variants (`cv-template.zh-minimal.html`, ...), so it is recognized by cross-referencing the configured template name rather than by directory — see `isUserConfiguredTemplateVariant()` in `update-system.mjs`. An unconfigured or differently-named `cv-template.*.html` file is not covered by this carve-out and is still managed as a system file (updated or pruned normally). This is distinct from `templates/cv-{candidate}-{company-slug}.html` / `templates/cover-{candidate}-{company-slug}.html`, which is generated per-application *output*, not an authored template *variant*. |
@@ -94,6 +99,30 @@ Three declarations are refused, loudly, naming the entry:
 | An absolute path, or one containing `..` | Would extend "never touch" over files outside the checkout |
 | A path the system layer already ships | The file would silently stop receiving updates, with no other signal that it had been frozen |
 | `config/local-paths.txt` itself | It is gitignored by default, so nothing updates it; listing it protects against a threat that does not exist and reads as though it did. A fork whose CI runs the suite un-ignores and commits it (see `config/local-paths.example.txt`); it is then tracked and not ignored, which both guards accept |
+
+### System file overlays
+
+A direct edit to a system-layer file keeps the whole local file and skips upstream's changes to it: `apply` lists the file and leaves it alone, or, with `--force`, replaces it with upstream's version (your copy goes to `<file>.bak`). For an edit you mean to keep across updates while still taking upstream's changes, list the file in `config/system-overlay.txt` under the data root (gitignored, read at runtime):
+
+```text
+# one repo-relative file per line; blank lines and # comments ignored
+dashboard/internal/ui/screens/pipeline.go
+providers/greenhouse.mjs
+```
+
+For a listed file, `apply` runs a three-way merge (`git merge-file`) of your version, the upstream version your edits started from, and the new upstream version. After each update, `refs/career-ops/overlay-base` records that starting point per file: the new upstream version for a file that received it, the previous one for a file the update kept as it was. `rollback` restores the record from before the update.
+
+The updater keeps its copies inside the git directory, under `career-ops/overlay/<backup branch>/` (`git rev-parse --git-path career-ops/overlay` prints the path), never next to your files. `<backup branch>` is the `backup-pre-update-*` branch the update created (`git branch --list "backup-pre-update-*"`), and each saved copy or conflict file is printed with its full path when it is written.
+
+- **Clean merge:** the file gets both sides and is staged and committed like the rest of the update, under the normal commit rules (on a branch other than the default, the update is staged and left for you to commit). Your pre-merge version is saved in the run's directory, and the update prints its path.
+- **Conflict:** the update stops before it changes any file. The run's directory holds `<file>.merge` with diff3 conflict markers. Resolve the markers in that `.merge` file, leave it where it is, and run the update again: the next run installs your resolution, taken as already merged with that upstream version, and merges only what upstream changed since. Your file itself can stay as it was or hold the same resolution. Editing only your file is not a resolution, and the conflict is reported again. Or use `--force` to take upstream's version.
+- **No merge possible** (upstream removed the file or stopped managing it, ships it as a symbolic link, or no earlier upstream version has it): the file is treated like any other local edit, and kept unless you pass `--force`. For the updater itself, which must load upstream's version to run, the update stops instead, and your version is put back. Merged text is only ever written to a regular file.
+
+If an update merges but cannot record `refs/career-ops/overlay-base`, it saves the starting points to `career-ops/overlay/base-retry.json` in the git directory, and the next update records them before merging anything. Until that succeeds, an update with overlaid files stops before changing any file.
+
+An entry must be a single file the system layer ships. A directory, a user-layer path, or a file the updater never touches is refused, naming the entry. Removing a line turns off the merge and hands the file back to the ordinary rules. A merged version an update already committed reads as upstream's, so the next update replaces it with upstream's version and saves no copy; an edit made since is a local edit, kept unless you pass `--force`. Copy the file elsewhere first if you want your edit back later.
+
+Use an overlay as a last resort. User-specific facts and house rules belong in the user-layer files above (`modes/_profile.md`, `modes/_custom.md`, `config/profile.yml`), and new integrations in a plugin. An overlay is for behaviour coupled to core code that neither can reach.
 
 ## System Layer (safe to auto-update)
 
@@ -140,12 +169,14 @@ These files contain system logic, scripts, templates, and instructions that impr
 | `modes/retro.md` | Session review instructions: propose rules for `learn.mjs` to check |
 | `modes/update.md` | System update instructions |
 | `modes/ar/*` | Arabic language modes |
+| `modes/at/*` | Austria market modes (English) |
 | `modes/da/*` | Danish language modes |
 | `modes/de/*` | German language modes |
 | `modes/es/*` | Spanish language modes |
 | `modes/fr/*` | French language modes |
 | `modes/hi/*` | Hindi language modes |
 | `modes/id/*` | Indonesian language modes |
+| `modes/in/*` | India market modes (English) |
 | `modes/it/*` | Italian language modes |
 | `modes/ja/*` | Japanese language modes |
 | `modes/ko/*` | Korean language modes |
@@ -171,6 +202,7 @@ These files contain system logic, scripts, templates, and instructions that impr
 | `plugins.mjs` | Plugin CLI (list/run/available/add/new/enable/skill/trust/remove) |
 | `plugins-registry/` | Curated community plugins, one `<id>.json` per plugin (the trust root) |
 | `plugin-install.mjs` / `plugin-audit.mjs` / `validate-plugin-registry.mjs` | Plugin install/audit/registry-validation utilities |
+| `seeds/` | Scanner seed sources: the VC portfolio fetchers (`seeds/vc-portfolios.mjs`) and the employer registry's tools: validator, inbox rules, importer and fold (`seeds/employers-*.mjs`) |
 | `config/plugins.example.yml` | Plugin activation template (seed for `config/plugins.yml`) |
 | `opencode.example.json` | OpenCode project config template (seed for `opencode.json`; ships Playwright MCP registration) |
 | `batch/batch-prompt.md` | Batch worker prompt |
@@ -189,6 +221,15 @@ These files contain system logic, scripts, templates, and instructions that impr
 | `writing-samples/README.md` | System-owned onboarding documentation for the writing-samples directory |
 | `seed-fixture.mjs` / `test-fixtures/*` | Upgrade-test fixtures and seeder (system layer; fictional data, never user data) |
 | `upgrade-tests.mjs` | Dynamic upgrade regression harness (PR gate: old install applies the commit under test hermetically) |
+
+## Repository only (not updated on installs)
+
+Tracked in the repository, but `update-system.mjs` never writes, updates or deletes them on an install: they are neither system layer nor user layer.
+
+| File | Purpose |
+|------|---------|
+| `employers/` | The employer registry: community-maintained pointers from an employer to its ATS board, CC BY 4.0 (see `employers/README.md`). Each release refreshes `boards/`, `contributions/` (the manifests, which carry the attribution), `LICENSE` and `THIRD_PARTY_NOTICES.md`; `inbox/` stays in the repository. |
+| `employers-gap.mjs` | Lists the job boards in your own files (portals, pipeline, scan history; tracker and reports with `--include-applied`) that the registry does not have, after asking each one, through the scanner's provider, whether it lists jobs. Reads only; shares nothing |
 
 ## The Rule
 
@@ -214,4 +255,4 @@ When resolved, all User Layer files/directories (e.g. `cv.md`, `config/profile.y
 - **`CAREER_OPS_TRACKER`** can be set to override the applications tracker file path directly (relative paths are resolved relative to the repository root).
 - **`CAREER_OPS_BLACKLIST`** overrides the `data/blacklist.md` path read by `discover-new-companies.mjs` and `discover-ats.mjs` (the same pattern as their `CAREER_OPS_PORTALS` / `CAREER_OPS_SCAN_HISTORY` overrides); unset, they read `{DATA_ROOT}/data/blacklist.md`.
 - **Read Resolution:** If no tracker override is set, reading resolves to `{DATA_ROOT}/data/applications.md` if it exists; otherwise falls back to `{DATA_ROOT}/applications.md`.
-- **Write Resolution:** All writes (including merge operations and first-run creation) target the canonical location `{DATA_ROOT}/data/applications.md`.
+- **Write Resolution:** Writes, merges included, go to the tracker that read resolution finds. Only when that file does not exist is it created: at the `CAREER_OPS_TRACKER` path when that is set, otherwise at `{DATA_ROOT}/data/applications.md`.

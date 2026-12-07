@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as awaitedModule from '../lib/jd-page-fetch.mjs';
-import { pageClosureEvidence, jdFromPageHtml, fetchJdFromPage, capJdText, markCappedAtsText, isLinkedInHost, MIN_PAGE_JD_WORDS, TRUNCATION_NOTICE } from '../lib/jd-page-fetch.mjs';
+import { pageClosureEvidence, jdFromPageHtml, fetchJdFromPage, capJdText, markCappedAtsText, isLinkedInHost, sameDocument, MIN_PAGE_JD_WORDS, TRUNCATION_NOTICE } from '../lib/jd-page-fetch.mjs';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -148,13 +148,34 @@ test('fetchJdFromPage gives up on a redirect loop', async () => {
 test('fetchJdFromPage misses quietly on a non-HTML answer, an error status, and a thrown fetch', async () => {
   for (const handler of [
     () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }),
-    () => new Response('nope', { status: 404, headers: { 'content-type': 'text/html' } }),
+    () => new Response('nope', { status: 500, headers: { 'content-type': 'text/html' } }),
+    () => new Response('blocked', { status: 403, headers: { 'content-type': 'text/html' } }),
     () => { throw new Error('network down'); },
   ]) {
     const net = stubNetwork(handler);
     try { assert.equal(await fetchJdFromPage('https://careers.example.com/job/1'), null); }
     finally { net.restore(); }
   }
+});
+
+test('fetchJdFromPage reports a page answering 404 or 410 as closed, with no JD text', async () => {
+  for (const status of [404, 410]) {
+    const net = stubNetwork(() => new Response('<p>Not found</p>', { status, headers: { 'content-type': 'text/html' } }));
+    try {
+      const out = await fetchJdFromPage('https://careers.example.com/job/1');
+      assert.equal(out.closed, true, String(status));
+      assert.equal(out.text, '');
+      assert.equal(out.evidence, `HTTP ${status}`);
+    } finally { net.restore(); }
+  }
+});
+
+test('a 404 reached through a redirect to another page stays a miss', async () => {
+  const net = stubNetwork((url) => url.endsWith('/job/1')
+    ? new Response(null, { status: 302, headers: { location: 'https://careers.example.com/jobs' } })
+    : new Response('gone', { status: 404, headers: { 'content-type': 'text/html' } }));
+  try { assert.equal(await fetchJdFromPage('https://careers.example.com/job/1'), null); }
+  finally { net.restore(); }
 });
 
 test('fetchJdFromPage refuses an oversized body', async () => {
@@ -419,6 +440,70 @@ test('a job URL that redirects to a different page is a miss, not that page\'s p
   try {
     assert.equal(await fetchJdFromPage('https://careers.example.com/job/1'), null);
   } finally { net.restore(); }
+});
+
+// A board that moves its postings under a path prefix (a Jibe host sends /jobs/<id> to
+// /careers-home/jobs/<id>; a locale redirect adds /en_US) still serves the requested posting.
+test('a redirect that only adds a path prefix and keeps the job id is the same posting', async () => {
+  const cases = [
+    ['https://careers.example.com/jobs/abc123', 'https://careers.example.com/careers-home/jobs/abc123'],
+    ['https://careers.example.com/careers/JobDetail?jobId=4471', 'https://careers.example.com/en_US/careers/JobDetail?jobId=4471'],
+  ];
+  for (const [requested, landed] of cases) {
+    const net = stubNetwork((u) => u === requested
+      ? new Response(null, { status: 302, headers: { location: landed } })
+      : html(page(`<p>${BODY}</p>`)));
+    try {
+      const out = await fetchJdFromPage(requested);
+      assert.ok(out && out.method === 'ld+json', `${requested} -> ${landed} must read the posting's JD`);
+    } finally { net.restore(); }
+  }
+});
+
+test('sameDocument accepts a prefix redirect only when it keeps the job id, the host and the query', () => {
+  const req = 'https://careers.example.com/jobs/abc123';
+  assert.equal(sameDocument(req, 'https://careers.example.com/careers-home/jobs/abc123'), true);
+  assert.equal(sameDocument(req, 'https://www.careers.example.com/careers-home/jobs/abc123/'), true);
+  assert.equal(sameDocument(req, 'https://careers.example.com/careers-home/jobs'), false, 'a listing');
+  assert.equal(sameDocument(req, 'https://careers.example.com/careers-home/jobs/abc124'), false, 'another job');
+  assert.equal(sameDocument(req, 'https://careers.example.com/careers-home/jobs/abc123?error=true'), false, 'a changed query');
+  assert.equal(sameDocument(req, 'https://other.example.com/careers-home/jobs/abc123'), false, 'another host');
+  assert.equal(sameDocument(req, 'https://careers.example.com/x/myjobs/abc123'), false, 'a suffix that splits a segment');
+  assert.equal(sameDocument(req, 'https://careers.example.com/abc123'), false, 'a shorter path');
+  assert.equal(sameDocument('https://careers.example.com/careers', 'https://careers.example.com/en/careers'), false, 'no job id to keep');
+  assert.equal(sameDocument('https://careers.example.com/2026/jobs', 'https://careers.example.com/en/2026/jobs'), false, 'a year is not a job id');
+  assert.equal(sameDocument('https://careers.example.com/careers#/job/123', 'https://careers.example.com/en/careers'), false, 'an id only in the fragment never reaches the server');
+  assert.equal(sameDocument(req, 'https://careers.example.com/jobs/999/jobs/abc123'), false, 'a prefix that names another id');
+  assert.equal(sameDocument(req, 'https://careers.example.com/jobs//abc123'), false, 'an empty segment is still a different path');
+  assert.equal(sameDocument(req, 'https://careers.example.com/careers-home//jobs/abc123'), false, 'an empty segment in the added prefix');
+  assert.equal(sameDocument('https://careers.example.com/careers?utm_id=campaign123', 'https://careers.example.com/en/careers?utm_id=campaign123'), false, 'a tracking parameter is not a job id');
+  assert.equal(sameDocument('https://careers.example.com/careers?jobId=4471&utm_id=campaign123', 'https://careers.example.com/en/careers?jobId=4471&utm_id=campaign123'), true, 'a real jobId still counts next to a tracking parameter');
+  assert.equal(sameDocument('https://careers.example.com/careers?jobId=4471&x=a%26y%3Db', 'https://careers.example.com/en/careers?jobId=4471&x=a&y=b'), false, 'an encoded & in a value is not a parameter boundary');
+});
+
+test('a prefix redirect onto a page whose JobPosting names another job is still a miss', async () => {
+  const requested = 'https://careers.example.com/jobs/abc123';
+  const net = stubNetwork((u) => u === requested
+    ? new Response(null, { status: 302, headers: { location: 'https://careers.example.com/careers-home/jobs/abc123' } })
+    : html(page(`<p>${BODY}</p>`, { posting: { url: 'https://careers.example.com/careers-home/jobs/zzz999' } })));
+  try {
+    assert.equal(await fetchJdFromPage(requested), null);
+  } finally { net.restore(); }
+});
+
+test('a shared tracking id does not make another job\'s JobPosting look like this posting', async () => {
+  const requested = 'https://careers.example.com/careers?jobId=4471&utm_id=campaign123';
+  const net = stubNetwork((u) => u === requested
+    ? new Response(null, { status: 302, headers: { location: 'https://careers.example.com/en/careers?jobId=4471&utm_id=campaign123' } })
+    : html(page(`<p>${BODY}</p>`, { posting: { url: 'https://careers.example.com/en/careers?jobId=4472&utm_id=campaign123' } })));
+  try {
+    assert.equal(await fetchJdFromPage(requested), null);
+  } finally { net.restore(); }
+});
+
+test('a closure banner on the page a prefix redirect lands on is this posting\'s closure', () => {
+  const closed = page(`<p>${BODY}</p>`, { body: '<p>This job is no longer available.</p>' });
+  assert.ok(pageClosureEvidence(closed, 'https://careers.example.com/jobs/abc123', 'https://careers.example.com/careers-home/jobs/abc123'));
 });
 
 test('conditional text before a closure banner does not hide the banner', async () => {

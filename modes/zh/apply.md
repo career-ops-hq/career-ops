@@ -50,7 +50,23 @@
 
 **黑名单检查（#1742）：** 开始填写之前，如果存在 `data/blacklist.md`，把页面上的公司名称和职位 URL 都与它比对。对于 `Scope: company`（空白或不支持的 scope 也按这个处理），比对公司名称时忽略大小写和标点。对于 `Scope: domain`，把 Company 列当作主机名后缀：与职位 URL 的主机名比较，忽略大小写和末尾的点，只匹配完全相同的主机或其子域名（`ibm.com` 匹配 `jobs.ibm.com`，但绝不匹配 `notibm.com`）。点和连字符要区分开。如果 URL 缺失或无效，域名规则无法匹配，但仍要检查公司规则。这个文件是候选人自己的不投递名单。命中时，停下来，把候选人自己记录的决定告诉他："{Company} 在你的黑名单里（自 {Since} 起）：*{Reason}*。你还要投吗？" 必须得到明确的肯定答复后，才能生成或填写任何内容。不要默默拒绝，也不要默默继续；最终由候选人决定。文件不存在则跳过这项检查。
 
-**重复投递检查：** 每个新职位在生成简历之前运行一次 `node precheck-duplicate.mjs --company "$COMPANY" --title "$TITLE" [--req "$REQ"] [--url "$URL"]`（只读，仅供参考；每个变量都用单引号从职位信息中赋值，或者以参数数组传入，绝不要把职位文本直接粘贴进命令字符串，因为职位名称里的 `$(...)` 在双引号中会被展开），用一行显示命中结果，例如"可能是 #N 的重新发布（Applied，日期）"。匹配到 Rejected 的记录只是提醒，不是阻断；由候选人决定。
+**重复投递检查：** 每个新职位在生成简历之前运行一次下面的固定命令，用一行显示命中结果，例如"可能是 #N 的重新发布（Applied，日期）"。它只读，仅供参考。公司、职位名称、招聘编号和 URL 都是职位页面上的文字，所以绝不要把它们写进命令行，即使加了引号也不行：名称里的 `$(...)` 或反引号在双引号里会被执行，撇号会打断单引号（`modes/oferta.md`，**Command arguments**）。用文件工具把 `{"company": "…", "title": "…"}` 写入一个 JSON 文件，职位信息里有招聘编号和 URL 时再加上 `"req"` 和 `"url"`，然后运行下面的命令，用该文件的路径替换 `{json-file}`。它把每个值作为单独的参数传给脚本，中间不经过 shell：
+
+```bash
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+const fail = msg => { console.error("precheck-duplicate: " + msg); process.exit(1); };
+if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+for (const k of ["company", "title"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+const args = ["precheck-duplicate.mjs", "--company=" + p.company, "--title=" + p.title];
+for (const k of ["req", "url"]) if (p[k] != null) { if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string"); args.push("--" + k + "=" + p[k]); }
+process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+' {json-file}
+```
+
+匹配到 Rejected 的记录只是提醒，不是阻断；由候选人决定。
 
 **跨渠道检查（#1596）：** 起草之前，并且在用户授权中介代为提交之前**一定**要做：检查 `data/applications.md` 中是否已有同一公司加同一职位、但 Via 不同的记录（中介与直投，或两个不同的中介）。重复提交会让候选人同时得罪中介和雇主。如果发现，停下来问用户由哪个渠道负责这次申请。如果最终雇主仍然未知（Company 为 `?`），检查仍以降级方式进行，绝不默默跳过：
 
@@ -68,6 +84,7 @@
 2. 如果有 URL，用 Playwright 确认职位是否仍在招聘：
    - 仍在招聘的证据：标题/职位名称，加上职位描述或表单字段，再加上提交/申请入口
    - 已关闭的证据：显示已过期/已关闭/不再接受申请，JD 缺失且只有导航栏/页脚，强制跳转到通用的招聘首页或搜索页，或者 404/410
+   - 以 `/apply` 结尾的 Workday 链接返回 404 还不算已关闭：先去掉 `/apply` 和查询字符串，再检查这个职位页面 URL，见 Known ATS Quirks 中的 **Workday — 直接的 `/apply` 链接可能在职位仍开放时返回 404（#6417）**
 3. 把页面上的公司和职位与匹配到的报告比对（见下文 **Posting identity**）。
 4. 如果身份不一致，说明匹配到的报告属于另一次申请。在起草之前停下来问：
    "这个表单看起来是 [页面上的公司] 的 [页面上的职位]，不是匹配报告中的职位，即 [报告中的公司] 的 [报告中的职位]。你希望我把它作为新职位评估、只起草回答而不保存到报告，还是停止？"
@@ -143,7 +160,7 @@
 
 ## 步骤 5e — 固定期限合同提示（#4534）
 
-起草回答之前，读取匹配报告中 Block G 关于固定期限的结论，以及页面上能看到的 JD 文本。如果其中任何一处明确说明这是固定期限岗位，例如 `18 month contract`、`6-month contract`、`fixed-term`、`fixed-term contract position`、`temporary position/role/assignment` 或 `term position`，在第一个回答之前给出一条提醒：
+起草回答之前，读取匹配报告中 Block G 关于固定期限的结论，以及页面上能看到的 JD 文本。在 **Draft without saving** 路径下（步骤 5），只读取页面上能看到的 JD 文本：匹配报告已经放到一边，它的 Block G 描述的是另一个职位。如果其中任何一处明确说明这是固定期限岗位，例如 `18 month contract`、`6-month contract`、`fixed-term`、`fixed-term contract position`、`temporary position/role/assignment` 或 `term position`，在第一个回答之前给出一条提醒：
 
 > ℹ️ **固定期限岗位提醒：** [用 {language.output} 输出：引用原文中表示固定期限的短语，原样保留其中写明的期限。说明该岗位明确有时间限制，然后建议确认续约预期、福利、到期/离职通知条款，以及整体薪酬是否考虑了有限的期限。如果谈到薪酬，只说明固定期限岗位可能采用不同的薪酬结构，在确定报价之前应核实这个市场和这个职位当前的基准水平。]
 
@@ -178,7 +195,7 @@
 
    - **退出码 0** → 标准输出中的 JSON 就是之前回答的基础快照。`null` 表示报告中没有这一部分，按全新的申请处理。
    - **非零退出码** → 这一部分有内容无法读取，严格模式拒绝了它，并在标准错误中列出每一行无法读取的内容。不要退回去把这一部分当作普通文本阅读，也不要在不完整的基础上继续：被悄悄丢掉的回答，看起来就像候选人从没回答过；被误吸收的内容，会破坏候选人确实给过的回答。把这些行展示给候选人，问他是先修复报告，还是不带这些受影响的回答继续。
-   - **Section H**（`## H) Draft Application Answers`，在评估时、看到任何表单之前起草）有自己的读取器，因为它的正文只是一种约定，不是本仓库写入的固定格式：
+   - **Section H**（`## H) Draft Application Answers (draft)`，在评估时、看到任何表单之前起草）有自己的读取器，因为它的正文只是一种约定，不是本仓库写入的固定格式。读取器先按结尾的 `(draft)` 标记查找这一部分，所以翻译过的标题也能找到；标记出现之前写的报告，则按英文名称或 `H)` 字母查找：
 
      ```bash
      node application-answers.mjs --report reports/NNN-company-role-date.md --read-draft
@@ -207,10 +224,25 @@
 
 **在起草或填写任何内容之前，先找到定制简历：**
 
-1. **先找 bundle，因为它的路径不需要查找。** 有 bundle 的申请，定制简历的路径由报告编号、公司和职位推导出来，不需要任何同步就能找到：
-   `node application-artifacts.mjs --report {report#} --company "{company}" --role "{role}"`
-   以 JSON 输出所有路径，其中 `cv` → `tailored` → `html` 就是文档的路径，在磁盘上是 `cv/tailored/vNNN/cv.html`。`modes/pdf.md` 就是写到这里的。读取 `.html` 而不是 `.pdf`：内容相同，可以直接读。
-2. 有多个定制版本？bundle 用 `v001`、`v002` 等编号区分。取磁盘上存在的最高版本；需要它旁边的其他路径时，用 `--version N` 传回去。
+1. **先找 bundle，因为它的路径不需要查找。** 有 bundle 的申请，定制简历的路径由报告编号、公司和职位推导出来，不需要任何同步就能找到。公司和职位是职位页面上的文字，所以绝不要把它们写进命令行，即使加了引号也不行：名称里的 `$(...)` 或反引号在双引号里会被执行，撇号会打断单引号（`modes/oferta.md`，**Command arguments**）。用文件工具把 `{"report": "{report#}", "company": "{company}", "role": "{role}"}` 写入一个 JSON 文件，公司和职位按报告开头写的填，然后运行下面这条固定命令，用该文件的路径替换 `{json-file}`。它把每个值作为单独的参数传给脚本，中间不经过 shell：
+
+   ```bash
+   node --input-type=module -e '
+   import { readFileSync } from "node:fs";
+   import { spawnSync } from "node:child_process";
+   const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+   const fail = msg => { console.error("application-artifacts: " + msg); process.exit(1); };
+   if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+   if (!/^[0-9]+$/.test(String(p.report))) fail("report must be a report number");
+   for (const k of ["company", "role"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+   const args = ["application-artifacts.mjs", "--report=" + p.report, "--company=" + p.company, "--role=" + p.role];
+   if (p.version != null) { if (!/^[0-9]+$/.test(String(p.version))) fail("version must be a number"); args.push("--version=" + p.version); }
+   process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+   ' {json-file}
+   ```
+
+   它以 JSON 输出所有路径，其中 `cv` → `tailored` → `html` 就是文档的路径，在磁盘上是 `cv/tailored/vNNN/cv.html`。`modes/pdf.md` 就是写到这里的。读取 `.html` 而不是 `.pdf`：内容相同，可以直接读。
+2. 有多个定制版本？bundle 用 `v001`、`v002` 等编号区分。取磁盘上存在的最高版本；需要它旁边的其他路径时，在 JSON 文件里加上 `"version": N`。
 3. 没有 bundle，就找平铺的 `output/cv-{candidate}[-{report}]-{company}-{YYYY-MM-DD}.html`。
    `data/pdf-index.tsv` 可以缩小搜索范围，但它只是线索，不是答案。它的列是 `report \t pdf \t html \t format \t date`，没有表示文档类型的列：`generate-pdf.mjs` 写入新行时会删掉同一报告编号之前的所有行，而 `generate-cover-letter.mjs` 用同一个函数、同一个报告编号渲染，所以某个报告对应的那一行可能指向自荐信而不是简历。信任这个路径之前先读一下，并记住 `cover-…` 文件绝不是简历。`node find.mjs {report#}` 从 tracker 一侧查到的也是同一份清单，并且只返回 PDF 路径，所以它同样无法告诉你那是哪种文档。通过 `latex` / `latex-tex` 路径生成的简历根本不在这份清单里，因为只有 `generate-pdf.mjs` 会写入它。
 4. 清单里没有，或者指向了错误类型的文档？退回到在 `output/` 中按文件名匹配：找这次申请对应公司的 `cv-…` 文件，优先 `.html` 或 `.tex`（可直接读）而不是 `.pdf`。公司 slug 要按完整词匹配：`cv-…-meta-…` 绝不能被当成 Metabase 的简历。这些文件名包含公司和日期，但不包含职位，所以如果 `output/` 中有这家公司的多份简历，不要直接取最新的：问候选人哪一份是为这份报告生成的。同一雇主的两个职位，恰恰是最新文件会是错误文档的情况。
@@ -433,6 +465,12 @@ node application-answers.mjs --report reports/NNN-company-role-date.md --input a
 - **现象：** 用程序设置 Workday 文本字段的值（不经过真实按键），字段看起来已经填好，但在 Workday 的校验看来是空的：React 的 `onChange` 从未触发，所以点 Save 时，一个看起来已经填好的字段会报"必填"。是/否下拉框的选项顺序也会因问题而异，所以按位置点击可能选错答案（例如在 *are you authorized to work?* 上选成 "No"）。
 - **助手：** 对必填文本字段，用真实按键**输入**（聚焦 → 全选 → 输入），或者在 Save、Next、Continue 或 Submit 之前核实每个值都已被记录。在每一步的 Save、Next、Continue 或 Submit 之前，执行步骤 7b 的必填项检查：Workday 会为每段经历区块添加一个必填的 `Role Description`，在区块出现之前看不到，否则会每个区块各报一个校验错误。按步骤 4b 的来源填写：身份和联系方式用 `config/profile.yml`（地址区块常常要往下滚才能看到），雇主、职位名称、日期和职位描述用定制简历。对下拉框，使用**输入查找**（打开 → 输入选项文字 → 确认高亮项），而不是按位置点击，并核实每个选择。
 - **候选人：** 在 Save/Submit 之前检查填好的步骤，尤其是工作许可/担保类下拉框，以及任何 EEO/法律声明。
+
+### Workday — 直接的 `/apply` 链接可能在职位仍开放时返回 404（#6417）
+
+- **现象：** 直接指向 `.../job/<slug>/apply` 的链接（常见于带有 `utm_*`/`source=` 参数的 LinkedIn 推广帖子）显示 "Sorry, the page you are looking for doesn't exist"。同一个 URL 去掉 `/apply` 后能载入完整的 JD。`check-liveness.mjs` 检查的是传给它的 URL，它的 Workday API 路径会保留 `/apply`，所以一个仍开放的职位可能被判定为已过期。
+- **助手：** 不要把职位记录为已关闭。先去掉 `/apply` 后缀和查询字符串（`utm_*`、`source=`），再运行存活检查，从这个职位页面 URL 打开职位，并使用页面自己的 Apply 按钮。如果这个职位页面也不存在了，说明职位已关闭，按正常的已关闭职位流程处理。
+- **候选人：** 如果在自己的浏览器中遇到这个 404，给他职位页面的 URL，让他从那里开始。
 
 ### SuccessFactors 系列 — 上传的简历可能与系统存储的档案悄悄不一致（#1870）
 

@@ -11,7 +11,7 @@
  * Run: node career-ops/normalize-statuses.mjs [--dry-run]
  */
 
-import { readFileSync, copyFileSync, existsSync, mkdirSync } from 'fs';
+import { readFileSync, copyFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
@@ -29,11 +29,6 @@ import { isMainModule } from './lib/is-main-module.mjs';
 // unreadable under CAREER_OPS_ROOT / .career-ops-data, and the catch below
 // turned that into a silent "everything is unknown" (#3500).
 const CODEBASE_ROOT = dirname(fileURLToPath(import.meta.url));
-const CAREER_OPS = getCareerOpsRoot();
-const APPS_FILE = resolveTrackerPath(CAREER_OPS);
-
-// Ensure required directories exist (fresh setup)
-mkdirSync(join(CAREER_OPS, 'data'), { recursive: true });
 
 // Canonical status mapping
 let statesCache = null;
@@ -102,7 +97,7 @@ function normalizeStatus(raw) {
 
   // Already canonical (English, per states.yml) — just fix casing/bold
   const canonical = [
-    'Evaluated', 'Applied', 'Responded', 'Assessment', 'Interview',
+    'Evaluated', 'Speculative', 'Applied', 'Responded', 'Assessment', 'Interview',
     'Offer', 'Hired', 'Rejected', 'Discarded', 'SKIP',
   ];
   for (const c of canonical) {
@@ -158,6 +153,8 @@ const args = process.argv.slice(2);
 
 // Unrecognized flags exit 1 naming the flag; --help/-h print USAGE and exit 0.
 validateFlags(args, KNOWN_FLAGS, USAGE);
+
+const APPS_FILE = resolveTrackerPath(getCareerOpsRoot());
 
 // Read applications.md
 if (!existsSync(APPS_FILE)) {

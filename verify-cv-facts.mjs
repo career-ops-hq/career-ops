@@ -14,6 +14,7 @@
 
 import { existsSync, readFileSync } from 'fs';
 import { isAbsolute, join, basename } from 'path';
+import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { findExperienceSections, headingText, boldLineText, toPlainText, normalizePandocLine } from './lib/cv-markdown.mjs';
@@ -116,9 +117,26 @@ const LETTER_RE = /\p{L}/u;
 const TOOL_PHRASE_PATTERN = /^(?=.{1,80}$)[\p{L}\p{N}.][\p{L}\p{N}+#./-]*(?:\s+[\p{L}\p{N}.][\p{L}\p{N}+#./-]*){0,2}$/u;
 const DELEGATED_PARTY_RE = /\b(?:vendors?|agenc(?:y|ies)|contractors?|consultanc(?:y|ies)|consultants?|external teams?|outsourc(?:ed|ing)|implementation partners?)\b/i;
 const DELEGATION_RE = /\b(?:commissioned|coordinated|directed|engaged|hired|managed|oversaw|partnered with|supervised)\b/i;
-const DIRECT_AUTHORSHIP_SIGNAL_RE = /\b(?:authored|built|coded|developed|engineered|implemented|programmed|wrote)\b/i;
-const THIRD_PARTY_EXECUTION_RE = /\b(?:vendors?|agenc(?:y|ies)|contractors?|consultanc(?:y|ies)|consultants?|external teams?|outsourc(?:ed|ing)|implementation partners?)\b[^.;!?]{0,120}\b(?:which|who|that)\b[^.;!?]{0,120}\b(?:authored|built|coded|developed|engineered|implemented|programmed|wrote)\b/i;
-const DIRECT_AUTHORSHIP_CLAIM_RE = /\b(authored|built|coded|developed|engineered|implemented|programmed|wrote)\b\s+(?:the\s+|an?\s+|my\s+|our\s+)?([^.;!?]{1,160})/giu;
+const EXECUTION_VERBS = 'authored|built|coded|developed|engineered|fine[- ]tuned|implemented|programmed|wrote';
+const DIRECT_AUTHORSHIP_SIGNAL_RE = new RegExp(String.raw`\b(?:${EXECUTION_VERBS})\b`, 'i');
+// Allow department and descriptive modifiers before "team". Exclude clause
+// and phrase connectors so "the engineer on our team" stays an individual subject.
+const TEAM_MODIFIER = String.raw`(?!(?:a|an|the|my|our|his|her|their|and|but|or|while|who|which|that|of|on|in|at|from|for|with|alongside|to|by)\s)[a-z][a-z0-9]*(?:-[a-z0-9]+)*\s+`;
+const TEAM_SUBJECT = String.raw`(?:(?:(?:a|my|our|the)\s+)?teammates?|(?:the|our|my)\s+(?:${TEAM_MODIFIER}){0,3}team)`;
+const TEAM_RELATIVE = String.raw`(?:\s*,\s*|\s+)(?:who|which|that)\s+`;
+const TEAM_PREDICATE = String.raw`(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}(?:${EXECUTION_VERBS})\b`;
+const PREDICATE_BOUNDARY = new RegExp(
+  String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=(?:${EXECUTION_VERBS})\b)`, 'i',
+);
+const TEAM_SUBJECT_RE = new RegExp(
+  String.raw`^${TEAM_SUBJECT}(?:${TEAM_RELATIVE}|\s+)${TEAM_PREDICATE}`, 'i',
+);
+const THIRD_PARTY_EXECUTION_RE = new RegExp(
+  String.raw`${DELEGATED_PARTY_RE.source}[^.;!?]{0,120}\b(?:which|who|that)\b[^.;!?]{0,120}${DIRECT_AUTHORSHIP_SIGNAL_RE.source}`, 'i',
+);
+const DIRECT_AUTHORSHIP_CLAIM_RE = new RegExp(
+  String.raw`\b(${EXECUTION_VERBS})\b\s+(?:the\s+|an?\s+|my\s+|our\s+)?((?:[^.;!?]|\.(?=\d)){1,160})`, 'giu',
+);
 const ATTRIBUTION_STOP_WORDS = new Set([
   'a', 'an', 'and', 'as', 'at', 'authored', 'build', 'built', 'by', 'coded',
   'commissioned', 'coordinated', 'created', 'developed', 'directed', 'engineered',
@@ -144,6 +162,7 @@ const METRIC_NOUNS = [
   // 20 passed the gate silently, which is the exact fabrication class this
   // script exists to catch.
   'staff', 'personnel', 'people', 'technicians', 'operators', 'contractors',
+  'consultants',
   'vendors', 'scientists', 'researchers', 'volunteers', 'students', 'patients',
   'crew',
   // People a candidate mentored or hired: "Mentored 12 interns" against a
@@ -163,6 +182,17 @@ const METRIC_NOUNS = [
   'graduates', 'alumni', 'teachers', 'instructors', 'educators', 'faculty',
   'schools', 'districts', 'campuses', 'classrooms', 'programs', 'programmes',
   'workshops', 'assessments', 'exams',
+  // Singular English forms, plus one plural that had no entry (#5406 review).
+  // A count of one is not a plural: a German "1 Standort" read as "1 locations"
+  // while an English source saying "1 location" produced no claim at all, so a
+  // truthful translation was reported as invented. The lazy match still binds
+  // the NEAREST noun, so "10 years as engineer" stays "10 years" and never
+  // becomes ten engineers. The four singulars are guarded below when they act
+  // as modifiers ("30 candidate interviews" counts interviews), while a direct
+  // "1 Standort" still binds. "offices" is here for "3 Büros" against "3
+  // offices": both fold to facilities. Each singular folds to its plural
+  // canonical in NOUN_SYNONYMS below.
+  'consultant', 'candidate', 'engineer', 'location', 'offices',
   // German (language.output: de / modes/de). Without these a German CV or cover
   // letter produced no count claim at all and only got the coverage warning,
   // so "45 Mitarbeiter" against a source saying 20 passed unchecked. Inflected
@@ -179,6 +209,17 @@ const METRIC_NOUNS = [
   'mitarbeitern', 'mitarbeiterinnen', 'teammitglieder', 'teammitgliedern',
   'nutzer', 'nutzern', 'entwickler', 'entwicklern', 'entwicklerinnen',
   'ingenieure', 'ingenieuren', 'ingenieurinnen',
+  // Remaining German count nouns (#5125). Each form is listed explicitly and
+  // folded to the English canonical noun in NOUN_SYNONYMS, the same rule the
+  // block above follows. "Berater" was the gap review called out: a German CV
+  // wrote "45 Berater" beside "10 Schulen" and only the schools count was read.
+  // "Benutzer" is the other common spelling of "Nutzer"; both fold to users.
+  'berater', 'beratern', 'beraterinnen',
+  'bewerber', 'bewerbern', 'bewerbungen', 'kandidaten',
+  'studenten', 'schüler', 'schülern', 'azubis', 'schulen',
+  'standort', 'niederlassungen',
+  'benutzer', 'benutzern', 'leute', 'leuten', 'personen',
+  'ingenieur', 'büros', 'bürogebäude',
   // French (language.output: fr / modes/fr), on the same terms as German above:
   // plural forms listed explicitly and folded to the English canonical noun in
   // NOUN_SYNONYMS, so "Encadré 45 collaborateurs" checks against a cv.md that
@@ -196,6 +237,10 @@ const METRIC_NOUNS = [
   'projets', 'chantiers', 'usines', 'bâtiments', 'agences', 'magasins',
   'outils', 'serveurs', 'rapports', 'déploiements', 'formations',
   'clientes', 'recrutements', 'interventions',
+  // Remaining French count nouns (#5125). "candidates" already reads because
+  // French spells it like English; "membres" stays out deliberately, since
+  // "membres du jury" or "membres actifs" is not a headcount.
+  'candidats', 'écoles', 'bureaux',
 ];
 // How many words may sit between a number and the noun it counts. The same
 // regex parses the generated CV and the sources, so the window is symmetric by
@@ -246,6 +291,57 @@ const SPELLED_MAGNITUDES = new Map([
 ]);
 const SPELLED_MAGNITUDE_ALT = [...SPELLED_MAGNITUDES.keys()].join('|');
 
+// These four singulars were added for counts of one, but they also appear as
+// attributive modifiers: "30 candidate interviews" counts the interviews, not
+// thirty candidates. Let a singular bind only when no other listed count noun
+// follows it as the head of the same noun phrase. Direct counts before a
+// preposition, conjunction, relative pronoun, or common CV verb still bind:
+// "1 engineer to support teams" stays one engineer, not one team. A second
+// number is a hard barrier for the window, so "1 Standort mit 1 Ingenieur"
+// still reads as two counts. Every other noun keeps the lazy nearest-noun rule.
+const ATTRIBUTIVE_SINGULAR_NOUNS = new Set(['consultant', 'candidate', 'engineer', 'location']);
+const BASE_COUNT_NOUNS = METRIC_NOUNS.filter((noun) => !ATTRIBUTIVE_SINGULAR_NOUNS.has(noun));
+const ATTRIBUTIVE_BREAK_WORDS = [
+  // Prepositions, conjunctions, and relative pronouns.
+  'to', 'for', 'with', 'at', 'in', 'on', 'by', 'from', 'of', 'as', 'into',
+  'onto', 'over', 'under', 'across', 'within', 'without', 'about', 'after',
+  'before', 'during', 'per', 'via', 'through', 'between', 'among', 'against',
+  'around', 'behind', 'beyond', 'despite', 'except', 'inside', 'outside',
+  'toward', 'towards', 'upon', 'versus', 'than', 'near', 'and', 'or', 'but',
+  'nor', 'so', 'yet', 'while', 'when', 'where', 'which', 'who', 'whom',
+  'whose', 'that', 'if', 'because', 'since', 'although', 'though', 'whether',
+  // Common CV verbs. A singular count followed by one of these is the head of
+  // the phrase, not a modifier before the later noun.
+  'lead', 'leads', 'leading', 'led', 'manage', 'manages', 'managed', 'managing',
+  'support', 'supports', 'supported', 'supporting', 'build', 'builds', 'built',
+  'building', 'run', 'runs', 'ran', 'running', 'own', 'owns', 'owned', 'owning',
+  'drive', 'drives', 'drove', 'driven', 'driving', 'deliver', 'delivers',
+  'delivered', 'delivering', 'develop', 'develops', 'developed', 'developing',
+  'design', 'designs', 'designed', 'designing', 'create', 'creates', 'created',
+  'creating', 'improve', 'improves', 'improved', 'improving', 'reduce',
+  'reduces', 'reduced', 'reducing', 'increase', 'increases', 'increased',
+  'increasing', 'grow', 'grows', 'grew', 'grown', 'growing', 'mentor',
+  'mentors', 'mentored', 'mentoring', 'train', 'trains', 'trained', 'training',
+  'coach', 'coaches', 'coached', 'coaching', 'partner', 'partners', 'partnered',
+  'partnering', 'collaborate', 'collaborates', 'collaborated', 'collaborating',
+  'serve', 'serves', 'served', 'serving', 'hire', 'hired', 'hiring', 'work',
+  'works', 'worked', 'working', 'contribute', 'contributes', 'contributed',
+  'contributing', 'base', 'based', 'basing', 'embed', 'embeds', 'embedded',
+  'embedding', 'join', 'joins', 'joined', 'joining', 'use', 'uses', 'used',
+  'using', 'have', 'has', 'had', 'having', 'make', 'makes', 'made', 'making',
+  'help', 'helps', 'helped', 'helping', 'enable', 'enables', 'enabled',
+  'enabling', 'allow', 'allows', 'allowed', 'allowing', 'require', 'requires',
+  'required', 'requiring', 'keep', 'keeps', 'kept', 'keeping',
+];
+const ATTRIBUTIVE_BREAK_ALT = ATTRIBUTIVE_BREAK_WORDS.join('|');
+const ATTRIBUTIVE_MODIFIER = String.raw`(?!\b(?:${ATTRIBUTIVE_BREAK_ALT})\b)\p{L}[\p{L}\p{M}-]*`;
+const COUNT_NOUN_ALT = [
+  ...[...ATTRIBUTIVE_SINGULAR_NOUNS].map((noun) =>
+    String.raw`${noun}(?!\s+(?:${ATTRIBUTIVE_MODIFIER}\s+){0,${MODIFIER_WINDOW - 1}}(?:${METRIC_NOUNS.join('|')})(?![\p{L}\p{N}]))`
+  ),
+  ...BASE_COUNT_NOUNS,
+].join('|');
+
 const COUNT_CLAIM_RE = new RegExp(
   // LAZY (`{0,N}?`), so the number binds to the NEAREST noun in the window
   // rather than the farthest. Greedy, the quantifier consumed as many filler
@@ -281,7 +377,10 @@ const COUNT_CLAIM_RE = new RegExp(
   // window. `(?:[\p{L}\p{N}]+-)*` lets the counted noun close a hyphenated
   // compound ("318 TryHackMe-Rooms"): German writes the modifier and the noun
   // as one hyphenated token, which a whitespace-only window never saw.
-  String.raw`(?<![A-Za-z]-)\b(?!1C\b)(\d[\d,.]*(?:[kKmMbB]\b|\s+(?:${SPELLED_MAGNITUDE_ALT})\b)?)\s*\+?\s*(?:\p{L}[\p{L}\p{M}-]*\s+){0,${MODIFIER_WINDOW}}?(?:[\p{L}\p{N}]+-)*(${METRIC_NOUNS.join('|')})(?![\p{L}\p{N}])`,
+  // COUNT_NOUN_ALT guards the English singulars added for counts of one so an
+  // attributive use ("30 candidate interviews") leaves the number to the head
+  // noun instead of inventing a candidate count.
+  String.raw`(?<![A-Za-z]-)\b(?!1C\b)(\d[\d,.]*(?:[kKmMbB]\b|\s+(?:${SPELLED_MAGNITUDE_ALT})\b)?)\s*\+?\s*(?:\p{L}[\p{L}\p{M}-]*\s+){0,${MODIFIER_WINDOW}}?(?:[\p{L}\p{N}]+-)*(${COUNT_NOUN_ALT})(?![\p{L}\p{N}])`,
   'giu'
 );
 const NOUN_SYNONYMS = new Map([
@@ -295,6 +394,14 @@ const NOUN_SYNONYMS = new Map([
   // restating a source's "20 staff" is a paraphrase, not a fabrication.
   ['personnel', 'staff'],
   ['labs', 'laboratories'],
+  // Singular English forms fold to the plural canonical the German and French
+  // blocks already use, so "1 Standort" and "1 location" compare equal (a count
+  // of one is not a plural), and "3 Büros" matches "3 offices" (#5406 review).
+  ['consultant', 'consultants'],
+  ['candidate', 'candidates'],
+  ['engineer', 'engineers'],
+  ['location', 'locations'],
+  ['offices', 'facilities'],
   // German forms fold to the English canonical noun (see METRIC_NOUNS).
   ['mitarbeiter', 'employees'],
   ['mitarbeitern', 'employees'],
@@ -312,6 +419,28 @@ const NOUN_SYNONYMS = new Map([
   ['ingenieure', 'engineers'],
   ['ingenieuren', 'engineers'],
   ['ingenieurinnen', 'engineers'],
+  ['berater', 'consultants'],
+  ['beratern', 'consultants'],
+  ['beraterinnen', 'consultants'],
+  ['bewerber', 'candidates'],
+  ['bewerbern', 'candidates'],
+  ['bewerbungen', 'applications'],
+  ['kandidaten', 'candidates'],
+  ['studenten', 'students'],
+  ['schüler', 'students'],
+  ['schülern', 'students'],
+  ['azubis', 'trainees'],
+  ['schulen', 'schools'],
+  ['standort', 'locations'],
+  ['niederlassungen', 'locations'],
+  ['benutzer', 'users'],
+  ['benutzern', 'users'],
+  ['leute', 'people'],
+  ['leuten', 'people'],
+  ['personen', 'people'],
+  ['ingenieur', 'engineers'],
+  ['büros', 'facilities'],
+  ['bürogebäude', 'buildings'],
   ['projekte', 'projects'],
   ['projekten', 'projects'],
   ['standorte', 'locations'],
@@ -373,6 +502,9 @@ const NOUN_SYNONYMS = new Map([
   ['formations', 'courses'],
   ['clientes', 'clients'],
   ['recrutements', 'hires'],
+  ['candidats', 'candidates'],
+  ['écoles', 'schools'],
+  ['bureaux', 'facilities'],
 ]);
 // One claim, however it is spelled (#5348). Each pattern below is a spelling of
 // a percentage, an amount of money or a multiplier, and canonicalMetric() folds
@@ -385,8 +517,13 @@ const NOUN_SYNONYMS = new Map([
 // Currency codes are matched case-sensitively: lowercase "eur" or "gbp" in prose
 // is not a currency. A bare "pound(s)" is left out because it is also a weight.
 const MAGNITUDE_ALT = String.raw`(?:\s?(?:thousand|million|billion)\b|\s?[kKmMbB](?![\p{L}]))`;
+const PERCENT_CLAIM_PATTERNS = [
+  /\b\d+(?:[.,]\d+)?[^\S\n]?(?:%|(?:percent|per\s?cent|pct)\b)/gi,
+  /(?<![\p{L}\p{N}])%\d+(?:[.,]\d+)?(?![\p{L}\p{N}])/gu,
+];
+
 const SIMPLE_CLAIM_PATTERNS = [
-  /\b\d+(?:\.\d+)?[^\S\n]?(?:%|(?:percent|per\s?cent|pct)\b)/gi,
+  ...PERCENT_CLAIM_PATTERNS,
   new RegExp(String.raw`(?<![\w$€£])[$€£]\s?\d[\d,.]*(?:\s?(?:thousand|million|billion)\b|\s?[kKmMbB])?`, 'gu'),
   new RegExp(String.raw`(?:\b(?:USD|EUR|GBP)|\bUS\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
   new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:USD|EUR|GBP)\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
@@ -411,9 +548,9 @@ const CURRENCY_SYMBOLS = new Map([
  * @returns {string}
  */
 function canonicalMetric(raw) {
+  const percent = /^(?:%(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*(?:%|percent|per\s?cent|pct))$/i.exec(raw.trim());
+  if (percent) return (percent[1] ?? percent[2]).replace(',', '.') + '%';
   const claim = normalizeClaim(raw);
-  const percent = /^(\d+(?:\.\d+)?) ?(?:%|percent|per ?cent|pct)$/.exec(claim);
-  if (percent) return `${percent[1]}%`;
   const multiplier = /^(\d+(?:\.\d+)?) ?(?:x|-? ?fold)$/.exec(claim);
   if (multiplier) return `${multiplier[1]}x`;
   const amount = String.raw`(\d[\d.]*)(?: ?(thousand|million|billion|[kmb]))?`;
@@ -712,6 +849,17 @@ function looksToolShaped(rawValue) {
   // connector inside a capitalised phrase ("Kubernetes on AWS") makes it not
   // tool-shaped, which leaves it to the prose-word check in isLikelyTool.
   return trimmed.split(/\s+/).every(word => /^[\p{Lu}]/u.test(word));
+}
+
+/** A Title Case phrase of plain words, with no digit. "Distributed Systems"
+ *  is posting vocabulary, so the skills check warns on it. A product token is
+ *  one word, or it carries a digit or a mark (".", "+", "#", "/"). */
+function plainTitlePhrase(rawValue) {
+  const trimmed = String(rawValue).trim();
+  if (/\d/.test(trimmed)) return false;
+  const words = trimmed.split(/\s+/);
+  if (words.length < 2) return false;
+  return words.every(word => /^[\p{L}]+(?:[-'’][\p{L}]+)*$/u.test(word));
 }
 
 /**
@@ -1044,6 +1192,61 @@ function atEmployerClaims(text) {
  * shape-only behaviour as before: a tool-shaped fragment is extracted, an
  * ordinary lowercase one is not.
  */
+// A tool list in a Chinese sentence: "使用 Go、Kafka 和 Elasticsearch 搭建消息管道",
+// "基于 Spring Boot 开发", "技术栈：React、Node.js". The trigger is the Chinese
+// for "using" / "built on" / "tech stack:", and the list is the run of names
+// in Latin script right after it, joined by 、 , / 和 与 及 以及. It ends at the
+// first Chinese word that is not one of those joiners, so the rest of the
+// sentence is never read as a name. A tool with a Chinese name (飞书, 钉钉) is
+// not read: without word boundaries a name cannot be told from the prose
+// around it.
+const HAN_RE = /\p{Script=Han}/u;
+const ZH_TOOL_TRIGGER_RE = /(?:使用|基于|基於|采用|採用|技术栈\s*[:：]|技術棧\s*[:：])\s*/gu;
+const ZH_TOOL_NAME = String.raw`[A-Za-z.][A-Za-z0-9+#./-]*(?: [A-Za-z0-9][A-Za-z0-9+#./-]*){0,3}`;
+const ZH_TOOL_ITEM_RE = new RegExp(String.raw`^\s*(${ZH_TOOL_NAME})\s*(?:等)?\s*(?:(?:、|,|，|/|以及|和|与|與|及)\s*(?=[A-Za-z.]))?`, 'u');
+
+// Chinese puts a name flush against the words around it ("使用Go和Kafka搭建"),
+// and a Han character is a letter, so the word-boundary lookup every other fact
+// uses (`sourceSpellsFact`) does not find "go" there. For a name read from a
+// Chinese list, a Han character beside it is a boundary too.
+function sourceNamesZhTool(sourceNormalized, name) {
+  if (sourceContainsFact(sourceNormalized, name)) return true;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+  return new RegExp(`(?:^|[^\\p{L}\\p{N}+#/-]|(?<=\\p{Script=Han}))${escaped}(?=$|[^\\p{L}\\p{N}+#/-]|\\p{Script=Han})`, 'iu').test(sourceNormalized);
+}
+
+/**
+ * Tool names in Chinese tool lists that the sources do not name.
+ *
+ * @param {string} clean - text with markup already stripped
+ * @param {string|null} sourceNormalized - the source lookup text; null reads every name
+ * @returns {string[]}
+ */
+function zhToolClaims(clean, sourceNormalized = null) {
+  if (!HAN_RE.test(clean)) return [];
+  const names = [];
+  for (const trigger of clean.matchAll(ZH_TOOL_TRIGGER_RE)) {
+    let rest = clean.slice(trigger.index + trigger[0].length, trigger.index + trigger[0].length + MAX_SOURCE_LOOKUP_LENGTH);
+    for (let item = ZH_TOOL_ITEM_RE.exec(rest); item; item = ZH_TOOL_ITEM_RE.exec(rest)) {
+      const name = normalizeFact(item[1].replace(/[./-]+$/, ''));
+      if (name && LETTER_RE.test(name) && !(sourceNormalized != null && sourceNamesZhTool(sourceNormalized, name))) names.push(name);
+      rest = rest.slice(item[0].length);
+    }
+  }
+  return names;
+}
+
+// A prize named in a sentence. Requires a capitalised name ("Nobel Prize",
+// "Example Industry Award") so a lowercase "award" in ordinary prose is not a claim.
+const PROSE_AWARD_RE = /\b((?:[Nn]obel|[Pp]ulitzer)\s+[Pp]rize|(?:[\p{Lu}][\p{L}\p{N}&.'’-]*\s+){1,6}(?:Prize|Award|Medal|Fellowship))\b/gu;
+const AWARD_SENTENCE_VERB_RE = /^(?:won|received|awarded|earned|named|granted|given)\s+/i;
+
+function awardClaimValue(raw) {
+  const stripped = String(raw).replace(AWARD_SENTENCE_VERB_RE, '');
+  if (stripped !== raw && /(?:prize|award|medal|fellowship)\s*$/i.test(stripped)) return normalizeFact(stripped);
+  return normalizeFact(raw);
+}
+
 export function factClaims(text, sourceNormalized = null) {
   const clean = stripMarkup(text);
   const claims = [];
@@ -1152,9 +1355,17 @@ export function factClaims(text, sourceNormalized = null) {
       }
     }
   }
+  for (const value of zhToolClaims(clean, sourceNormalized)) claims.push({ kind: 'tool', value });
   // Pushed one at a time, like the tool names: spread into push(), a page of
   // 150,000 statements overflows the call stack.
   for (const claim of atEmployerClaims(text)) claims.push(claim);
+  // A prize in a sentence is the same claim as an award-title field. The
+  // pattern keeps a lowercase "award" in ordinary prose, and reads a name
+  // such as "Nobel Prize" or "Example Industry Award".
+  for (const match of clean.matchAll(PROSE_AWARD_RE)) {
+    const value = awardClaimValue(match[1]);
+    if (value) claims.push({ kind: 'award', value });
+  }
   // Report each claim once. Both tool patterns read most names, so without
   // this every tool would be listed twice. Repeated employer and title claims
   // collapse too, as they already did in verifyFacts.
@@ -1173,8 +1384,11 @@ export function factClaims(text, sourceNormalized = null) {
 // them. The job title only WARNS: cv-title-check.mjs is deliberately warn-only
 // about titles, because reframing one is sometimes the candidate's call, and a
 // second check that blocked on the same field would overrule that choice.
-// Skills lists are not read here. Rewording a skill into the posting's
-// vocabulary is the reformulation the tailoring is allowed to do.
+// A skills line is not one claim. skillToolClaims reads each token. A single
+// capitalised name, or a token with a digit or a product mark, blocks when no
+// source contains it. A Title Case phrase of more than one plain word
+// ("Distributed Systems") warns: it is posting vocabulary, so generation
+// continues. Lowercase wording stays unchecked.
 //
 // Templates with section partials (#2183) may use other class names, and a
 // markdown CV has no markup to read, so neither is covered.
@@ -1257,8 +1471,34 @@ function removeBalancedElements(raw, openRe) {
  * accounting for potential nested tags of the same type (e.g. nowrap spans inside
  * a span field like job-company, or nested divs inside edu-title).
  */
+// The class carries the meaning; the element does not. A template is free to
+// render `job-company` or `edu-org` as a <td>, an <li>, a <p> or a <strong>, and
+// to quote the class with either character. One list, used by every reader and
+// every strip in this file: a second list is how the field was read in one layout
+// and missed in another, and how a nested `edu-org` ended up read twice.
+const FIELD_ELEMENT_TAGS = 'span|div|td|th|li|p|dd|dt|section|strong|em';
+
+/**
+ * A regex matching an opening tag that carries `cls` in its class attribute.
+ * Group 1 is the tag name, which `removeBalancedElements` and
+ * `findBalancedElements` both rely on.
+ *
+ * @param {string} cls - Class name, matched on word boundaries so a class that
+ *   merely contains it (`not-job-companyish`) is not a match.
+ * @returns {RegExp}
+ */
+function classedElementRe(cls) {
+  return new RegExp(
+    // `class=` has to be the attribute itself, so a whitespace or a quote precedes
+    // it. `\bclass=` also matched `data-class=`, which turned any element carrying
+    // that data attribute into a structured field.
+    String.raw`<(${FIELD_ELEMENT_TAGS})\b[^>]*[\s"']class=(?:"[^"]*(?<![\w-])${cls}(?![\w-])[^"]*"|'[^']*(?<![\w-])${cls}(?![\w-])[^']*')[^>]*>`,
+    'gi',
+  );
+}
+
 function extractStructuredFieldInners(raw, cls) {
-  const openRe = new RegExp(String.raw`<(span|div)\b[^>]*\bclass="[^"]*(?<![\w-])${cls}(?![\w-])[^"]*"[^>]*>`, 'gi');
+  const openRe = classedElementRe(cls);
   return findBalancedElements(raw, openRe).map(el => raw.slice(el.contentStart, el.contentEnd));
 }
 
@@ -1282,10 +1522,7 @@ export function structuredFieldClaims(text) {
       // edu-title encloses its edu-org span or div, which is read on its own.
       // Remove the full nested classed element (accounting for inner formatting
       // spans); unclassed formatting spans like nowrap wrappers must be kept.
-      const withoutEduOrg = removeBalancedElements(
-        inner,
-        /<(span|div)\b[^>]*\bclass="[^"]*(?<![\w-])edu-org(?![\w-])[^"]*"[^>]*>/gi,
-      );
+      const withoutEduOrg = removeBalancedElements(inner, classedElementRe('edu-org'));
       const cleaned = removeBalancedElements(
         withoutEduOrg,
         /<span\b[^>]*\bclass="[^"]*"[^>]*>/gi,
@@ -1299,6 +1536,71 @@ export function structuredFieldClaims(text) {
   }
   const seen = new Set();
   return claims.filter(({ kind, value }) => !seen.has(`${kind}\n${value}`) && seen.add(`${kind}\n${value}`));
+}
+
+/**
+ * Tool-shaped tokens on a skills line or a competency tag.
+ *
+ * The whole line is not a claim: "status notes, agendas, Kubernetes" may
+ * reword the first items and still invent the last. "and" and "or" split a
+ * token the way a comma does. A single capitalised name, or a token with a
+ * digit or a product mark, blocks when no source contains it. A Title Case
+ * phrase of more than one plain word warns instead. Lowercase items are left
+ * alone. A LaTeX skills row is read the same way as an HTML skill item.
+ *
+ * @param {string} text generated HTML or LaTeX
+ * @returns {{kind: string, value: string, blocking: boolean}[]}
+ */
+const LATEX_SKILL_ROW_RE = /^\s*(?:\\textbf\{(?:[^{}]|\{[^{}]*\})*\}\{: \})?\{((?:[^{}]|\{[^{}]*\})*)\}\s*\\\\/gm;
+
+function skillTokens(text) {
+  const tokens = [];
+  for (const piece of String(text).split(/[,;|•·]/)) {
+    for (const part of piece.split(/\s+\b(?:and|or)\b\s+/i)) {
+      const trimmed = part.replace(/^(?:and|or)\b\s+/i, '').trim();
+      if (trimmed) tokens.push(trimmed);
+    }
+  }
+  return tokens;
+}
+
+function plainLatexSkillText(value) {
+  let text = String(value);
+  const wrap = /\\(?:textit|textbf|emph|texttt|textsc)\{([^{}]*)\}/g;
+  for (let pass = 0; pass < 4; pass++) {
+    const next = text.replace(wrap, '$1');
+    if (next === text) break;
+    text = next;
+  }
+  return text.replace(/\\([&%$#_{}])/g, '$1');
+}
+
+function pushSkillTokens(claims, seen, text) {
+  for (const trimmed of skillTokens(text)) {
+    if (!looksToolShaped(trimmed)) continue;
+    const value = normalizeFact(trimmed);
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    // Classify the normalized claim. A trailing period is not part of the
+    // name ("Distributed Systems."), and the raw token would block on it.
+    claims.push({ kind: 'tool', value, blocking: !plainTitlePhrase(value) });
+  }
+}
+
+export function skillToolClaims(text) {
+  const raw = latexBody(text ?? '');
+  const claims = [];
+  const seen = new Set();
+  for (const cls of ['skill-item', 'competency-tag']) {
+    for (const inner of extractStructuredFieldInners(raw, cls)) {
+      const withoutCategory = removeBalancedElements(inner, classedElementRe('skill-category'));
+      pushSkillTokens(claims, seen, stripMarkup(withoutCategory));
+    }
+  }
+  for (const match of raw.matchAll(LATEX_SKILL_ROW_RE)) {
+    pushSkillTokens(claims, seen, plainLatexSkillText(match[1]));
+  }
+  return claims;
 }
 
 // Association checks compare bounded records, never the joined source bag.
@@ -1340,12 +1642,27 @@ function sourceEducation(text) {
 }
 
 const DATE_MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+// "2021年3月 - 至今", "2021年3月至2023年6月", "2021年至今": the Chinese spelling of
+// "Mar 2021 - Present". Rewritten as "3/2021 - 至今" so the reader below takes it.
+// Only a string with a 年 date or a Chinese "present" is touched.
+const ZH_DATE_RE = /(?:19|20)\d{2}\s*年|至今|迄今|现在|現在|目前/;
+const ZH_PRESENT_RE = /^(?:至今|迄今|现在|現在|目前)$/;
+function spellZhDates(value) {
+  if (!ZH_DATE_RE.test(value)) return value;
+  return value
+    .replace(/((?:19|20)\d{2})\s*年\s*(\d{1,2})\s*月份?/g, '$2/$1')
+    .replace(/((?:19|20)\d{2})\s*年/g, '$1')
+    .replace(/(?<=\d)\s*(?:至|到|~|～)\s*(?=\d)/g, ' - ')
+    // "2021年3月至今", "2021年3月到现在", "2021年3月至目前"
+    .replace(/(?<=\d)\s*(?:至|到|~|～)?\s*(?=(?:至今|迄今|现在|現在|目前)$)/, ' - ');
+}
+
 function dateEndpoints(value) {
-  const clean = normalizeFact(stripMarkup(value)).replace(/\b((?:19|20)\d{2})-(\d{2})\b/g, '$2/$1');
+  const clean = spellZhDates(normalizeFact(stripMarkup(value))).replace(/\s*--\s*/g, ' - ').replace(/\b((?:19|20)\d{2})-(\d{2})\b/g, '$2/$1');
   const parts = clean.split(/\s*[-–—]+\s*|\s+to\s+/);
   if (parts.length > 2) return null;
   const dates = parts.map(part => {
-    if (/^(?:present|current|now)$/.test(part)) return { year: 'present', month: '' };
+    if (/^(?:present|current|now)$/.test(part) || ZH_PRESENT_RE.test(part)) return { year: 'present', month: '' };
     const m = part.trim().match(/^(?:(\d{1,2})[/.]|([a-z]+)\s+)?((?:19|20)\d{2})$/);
     if (!m) return null;
     const month = m[1] ? Number(m[1]) : m[2] ? DATE_MONTHS.indexOf(m[2].slice(0, 3)) + 1 : '';
@@ -1409,7 +1726,7 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
   }
   for (const item of blocks('edu-item')) {
     const rawTitle = extractStructuredFieldInners(item, 'edu-title')[0] || '';
-    const title = norm(removeBalancedElements(rawTitle, /<(span|div)\b[^>]*\bclass="[^"]*(?<![\w-])edu-org(?![\w-])[^"]*"[^>]*>/gi));
+    const title = norm(removeBalancedElements(rawTitle, classedElementRe('edu-org')));
     const org = field(item, 'edu-org'), year = field(item, 'edu-year');
     if (!title || !org) { gaps.add('Education associations require both a degree and a school.'); continue; }
     const pairs = education.filter(entry => norm(entry.org) === norm(org) && norm(entry.title) === title);
@@ -1430,10 +1747,44 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
   const linesWithMetrics = texts => texts.flatMap(text => text.split(/\r?\n/).map(line => ({ line, metrics: metricClaims(line) })));
   const allSourceLines = linesWithMetrics(sourceTexts);
   const explicitlyAllowed = allowedMetricSet('', config.allow_metrics || []);
-  for (const context of jobContexts) {
+  const metricContexts = jobContexts.map(context => ({
+    lines: findBalancedElements(context.html, /<(li)\b[^>]*>/gi)
+      .map(el => stripMarkup(context.html.slice(el.contentStart, el.contentEnd))),
+    sources: context.sources,
+  }));
+  // Cover prose has no job classes. Reuse the employer reader rather than
+  // treating the addressed company or a future plan as employment evidence.
+  const prose = removeBalancedElements(String(targetText), classedElementRe('job'));
+  for (const statement of sourceStatementsOf(prose)) {
+    if (!metricClaims(statement).size || FORWARD_MARKER_RE.test(statement)) continue;
+    const employers = factClaims(statement).filter(claim => claim.kind === 'employer');
+    if (employers.length !== 1) continue;
+    const employer = employers[0].value;
+    const exact = experience.filter(entry => norm(entry.company) === employer);
+    const matches = exact.length ? exact
+      : experience.filter(entry => sourceContainsFact(norm(entry.company), employer));
+    if (!matches.length) {
+      // No job block to compare against (#7577): the employer is named in the
+      // source only outside a job entry (a bold line, a #### heading, an
+      // unrecognized section, or a client or tool in a bullet). Say the
+      // comparison did not run rather than pass quietly, but only when it would
+      // have run: a metric the source carries that is not waived, and an
+      // employer the source does name.
+      const comparable = [...metricClaims(statement)].some(metric => !explicitlyAllowed.has(metric)
+        && allSourceLines.some(entry => entry.metrics.has(metric)));
+      if (comparable && !allowedFacts.has(employer)
+        && sourceTexts.some(text => sourceContainsFact(norm(text), employer))) {
+        gaps.add('Metric context could not be checked for an employer with no job entry in the source (job entries are read from ### headings under an Experience section).');
+      }
+      continue;
+    }
+    // A shortened name must identify one employer, not pool different jobs.
+    if (new Set(matches.map(entry => norm(entry.company))).size !== 1) continue;
+    metricContexts.push({ lines: [statement], sources: matches.flatMap(entry => sourceStatementsOf(entry.body)) });
+  }
+  for (const context of metricContexts) {
     const sourceLines = linesWithMetrics(context.sources);
-    for (const el of findBalancedElements(context.html, /<(li)\b[^>]*>/gi)) {
-      const line = stripMarkup(context.html.slice(el.contentStart, el.contentEnd));
+    for (const line of context.lines) {
       for (const metric of metricClaims(line)) {
         if (explicitlyAllowed.has(metric)) continue;
         const sources = sourceLines.filter(entry => entry.metrics.has(metric));
@@ -1458,6 +1809,45 @@ function factStatements(text) {
     .filter(Boolean);
 }
 
+/**
+ * A line that opens its own block: list item, ordered item, heading, table row
+ * (leading pipe, as lib/cv-markdown.mjs parses them), quote, HTML tag, or a
+ * thematic break. The bullet markers mirror LIST_MARKER_RE so a Unicode-
+ * bulleted list keeps each item a separate statement.
+ */
+const BLOCK_START_RE = /^\s*(?:[-*+•‣◦⁃∙]\s|\d+[.)]\s|#|\||>|<)|^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/u;
+/** A line that closes its block: heading, table row, bold-only label, or an explicit hard break. */
+const BLOCK_END_RE = /^\s*(?:#|\|)|^\s*\*\*[^*]+\*\*\s*$|(?:\\|\s{2}|>)$/u;
+
+/**
+ * Join soft-wrapped continuation lines in Markdown source so a bullet or
+ * paragraph that spans several physical lines reads as one statement. A line
+ * continues the previous one unless it opens its own block, the previous line
+ * closes one, or either line is blank.
+ *
+ * This runs on source text and cover prose only. In structured generated text a newline separates
+ * elements, so factStatements keeps splitting on every newline there; joining
+ * soft wraps in generated text regresses the "a phrase spanning two statements
+ * is not a claim" self-test.
+ */
+function joinSoftWraps(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  return lines
+    .map((line, i) => {
+      if (i === 0) return line;
+      const prev = lines[i - 1];
+      const soft = line.trim() && prev.trim()
+        && !BLOCK_START_RE.test(line) && !BLOCK_END_RE.test(prev);
+      return soft ? ` ${line.trim()}` : `\n${line}`;
+    })
+    .join('');
+}
+
+/** factStatements for source documents: soft-wrapped lines are one statement. */
+function sourceStatementsOf(text) {
+  return factStatements(joinSoftWraps(text));
+}
+
 /** Return conservative content tokens used only to link a rewrite to its source statement. */
 function attributionTokens(text) {
   return normalizeFact(text)
@@ -1476,17 +1866,26 @@ function attributionTokens(text) {
  * statements that also contain a direct implementation verb are left alone;
  * an explicit relative clause such as "vendor X, which built Y" is treated as
  * third-party execution evidence rather than candidate direct-work evidence.
+ * An explicit teammate subject supplies that attribution without a delegation verb.
  */
 export function delegatedAuthorshipClaims(targetText, sourceText) {
-  const sourceStatements = factStatements(sourceText);
+  // Both parties can describe their work in one bullet. Keep the subject
+  // attached to its own clause whichever order the author uses.
+  const subjectBoundary = new RegExp(
+    String.raw`(?:\s*[,;]\s*(?:(?:and|but|while)\s+)?|\s+(?:and|but|while)\s+)(?=(?:I|${TEAM_SUBJECT})\s)`
+    + String.raw`|(?:\s*,\s*|\s+)(?:with|alongside)\s+(?=${TEAM_SUBJECT}${TEAM_RELATIVE}${TEAM_PREDICATE})`, 'i',
+  );
+  const splitSubjects = statements => statements.flatMap(statement => statement.split(subjectBoundary).map(stripListMarker));
+  const sourceStatements = splitSubjects(sourceStatementsOf(sourceText));
   const directSources = sourceStatements
-    .filter(statement => DIRECT_AUTHORSHIP_SIGNAL_RE.test(statement))
-    .filter(statement => !THIRD_PARTY_EXECUTION_RE.test(statement))
-    .map(statement => new Set(attributionTokens(statement)));
+    .filter(statement => !THIRD_PARTY_EXECUTION_RE.test(statement) && !TEAM_SUBJECT_RE.test(statement))
+    .flatMap(statement => statement.split(PREDICATE_BOUNDARY))
+    .flatMap(part => [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)])
+    .map(match => attributionTokens(match[2]));
   const delegatedSources = sourceStatements
-    .filter(statement => DELEGATED_PARTY_RE.test(statement) && DELEGATION_RE.test(statement))
-    .filter(statement => (
-      !DIRECT_AUTHORSHIP_SIGNAL_RE.test(statement) || THIRD_PARTY_EXECUTION_RE.test(statement)
+    .filter(statement => TEAM_SUBJECT_RE.test(statement) || (
+      DELEGATED_PARTY_RE.test(statement) && DELEGATION_RE.test(statement)
+      && (!DIRECT_AUTHORSHIP_SIGNAL_RE.test(statement) || THIRD_PARTY_EXECUTION_RE.test(statement))
     ))
     .map(statement => ({
       statement,
@@ -1495,17 +1894,21 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
   if (!delegatedSources.length) return [];
 
   const claims = [];
-  for (const statement of factStatements(targetText)) {
+  for (const statement of splitSubjects(factStatements(targetText))) {
     // Keeping the third-party attribution is not an authorship escalation.
-    if (DELEGATED_PARTY_RE.test(statement)) continue;
-    DIRECT_AUTHORSHIP_CLAIM_RE.lastIndex = 0;
-    for (const match of statement.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)) {
+    if (DELEGATED_PARTY_RE.test(statement) || TEAM_SUBJECT_RE.test(statement)) continue;
+    // Separate objects only after checking the subject inherited by these predicates.
+    const predicates = statement.split(PREDICATE_BOUNDARY);
+    for (const match of predicates.flatMap(part => [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)])) {
       const value = normalizeFact(`${match[1]} ${match[2]}`);
-      const tokens = [...new Set(attributionTokens(match[2]))];
+      const workItem = attributionTokens(match[2]);
+      const tokens = [...new Set(workItem)];
       if (tokens.length < 2) continue;
-      // Explicit direct-work evidence wins over a nearby delegated project
-      // that happens to use the same technology or artifact vocabulary.
-      if (directSources.some(source => tokens.filter(token => source.has(token)).length >= 2)) {
+      // Require the claimed work item in a single direct predicate. Related
+      // artifacts can share terms, and separate predicates can each supply one.
+      if (directSources.some(source => source.some((_, start) => (
+        workItem.every((token, offset) => token === source[start + offset])
+      )))) {
         continue;
       }
       const delegatedSource = delegatedSources.find(source => (
@@ -1821,7 +2224,7 @@ const SCOPE_VERB_TIERS = new Map([
 // built: an allow_facts entry a user would actually write ("led the migration")
 // can never match a value that still carries its "- " prefix, which would leave
 // the documented escape hatch unusable on any real bulleted CV.
-const LIST_MARKER_RE = /^[\s•‣◦⁃∙*+-]+/u;
+const LIST_MARKER_RE = /^(?:[\s•‣◦⁃∙*+-]|\d+[.)]\s)+/u;
 
 /** Drop a leading list marker so a bullet and a plain sentence read the same. */
 function stripListMarker(statement) {
@@ -2046,7 +2449,15 @@ export function scopeInflationClaims(targetText, sourceText, language = 'en') {
       // candidate did, so it is no evidence that the source is weaker.
       const linked = overlaps.filter(({ shared, source }) => profile.accuses(shared, tokens) && !source.heading);
       if (!linked.length) continue;
-      const vouched = overlaps.some(({ overlap, source }) => overlap > 0 && source.tier >= opening.tier);
+            const vouched = overlaps.some(({ shared, source }) => {
+        if (!shared.length || source.tier < opening.tier) return false;
+
+        if (language === 'zh' && source.tier === Infinity && !source.heading) {
+          return profile.accuses(shared, tokens);
+        }
+
+        return true;
+      });
       if (vouched) continue;
 
       const closest = linked.reduce((best, next) => (next.overlap > best.overlap ? next : best));
@@ -2282,6 +2693,24 @@ function driftKeySet(words) {
 const hasKey = (keys, word) => [...driftKeys(word)].some(key => keys.has(key));
 
 /**
+ * True for the skills block of templates/cv-template.tex: an `\item` of a list
+ * declared with `label={}` that holds only skills rows, "{Category}{: }{items} \\"
+ * or, for an entry without a category, "{items} \\" (build-cv-latex.mjs). Those
+ * rows list skills, they state no action, so the verb-drift check must not read
+ * them as a bullet (skill names are checked as claims elsewhere). The template's
+ * real bullets are `\resumeItem`s, and an `\item` in a labelled list is always
+ * read, whatever its formatting.
+ */
+function isLatexSkillsBlock(raw, index, content) {
+  const before = raw.slice(0, index);
+  const open = before.lastIndexOf('\\begin{itemize}');
+  if (open < 0 || before.includes('\\end{itemize}', open)) return false;
+  if (!/^\\begin\{itemize\}\s*\[[^\]]*\blabel\s*=\s*\{\s*\}[^\]]*\]/u.test(before.slice(open))) return false;
+  if (!content.match(LATEX_SKILL_ROW_RE)) return false;
+  return content.replace(LATEX_SKILL_ROW_RE, '').replace(/[{}\s]/gu, '') === '';
+}
+
+/**
  * Rendered bullets: HTML list items, markdown list lines, and LaTeX
  * `\item` / `\resumeItem{...}`. Only bullets are anchored. A summary sentence
  * or a cover-letter paragraph is free prose, not a restatement of one source
@@ -2298,6 +2727,7 @@ function renderedBullets(text) {
     bullets.push(stripMarkup(match[1]));
   }
   for (const match of raw.matchAll(/\\item\b\s*([\s\S]*?)(?=\\item\b|\\end\{|$)/g)) {
+    if (isLatexSkillsBlock(raw, match.index, match[1])) continue;
     bullets.push(stripMarkup(match[1]));
   }
   if (!bullets.length) {
@@ -2368,6 +2798,25 @@ const DRIFT_PASSIVE_PREPOSITIONS = new Set([
   'by', 'on', 'in', 'with', 'from', 'into', 'upon', 'around', 'across', 'via', 'through', 'under', 'over', 'within', 'atop',
 ]);
 
+// A clause that opens with a defined term, a capitalized name followed by its
+// own acronym in parentheses ("Learning Management System (LMS) migration"),
+// names the work the way a label does. Its first word is part of that name, so
+// "Learning" or "Building" there is a noun, not the candidate's verb. Only the
+// opening word is spared: the clauses after the term are still checked.
+// Requiring the acronym to spell the name's initials keeps a real verb before
+// a capitalized object ("Building Kafka pipelines") in predicate position.
+const DEFINED_TERM_RE = /^((?:\p{Lu}[\p{L}\p{N}'’-]*\s+(?:(?:of|and|for|the|&)\s+)?)+)\((\p{Lu}[\p{Lu}\p{N}&]+)\)/u;
+
+function opensWithDefinedTerm(clause) {
+  const match = String(clause).match(DEFINED_TERM_RE);
+  if (!match) return false;
+  const initials = match[1].trim().split(/\s+/u)
+    .filter(word => /^\p{Lu}/u.test(word))
+    .map(word => word[0])
+    .join('');
+  return initials.length >= 2 && initials === match[2].replace(/[^\p{Lu}]/gu, '');
+}
+
 function predicateWords(statement) {
   const words = [];
   const isVerbal = word => /ed$/u.test(word) || IRREGULAR_FORMS.has(word);
@@ -2388,6 +2837,7 @@ function predicateWords(statement) {
     if (tokens[0] === 'to' && tokens.length > 1) tokens = tokens.slice(1);
     const [first, next] = tokens;
     if (!first || DRIFT_FUNCTION_WORDS.has(first) || !/\p{L}/u.test(first)) return;
+    if (opensWithDefinedTerm(clause)) return;
     // The statement-initial word always counts. It blocks when it reads as a
     // verb (a past or "-ing" form, or any word before an object opener:
     // "Lead the migration"); otherwise it may be an opening modifier from the
@@ -2438,7 +2888,7 @@ function parseSwaps(entries = []) {
 export function bulletDriftClaims(targetText, sourceText, { allowSwaps = [], allowFacts = [] } = {}) {
   const swaps = parseSwaps(allowSwaps);
   const declared = driftKeySet(allowFacts.map(fact => String(fact).trim()).filter(fact => !/\s/u.test(fact)));
-  const sources = factStatements(sourceText)
+  const sources = sourceStatementsOf(sourceText)
     .map(stripListMarker)
     .filter(statement => !HEADING_RE.test(statement))
     .map((statement) => {
@@ -2695,6 +3145,78 @@ function compactMagnitude(raw) {
   });
 }
 
+// Counts in a Chinese sentence: "拥有8年经验", "30人团队", "日均调用500万次",
+// "提升3倍". COUNT_CLAIM_RE needs a noun from METRIC_NOUNS after a space;
+// Chinese writes the number flush against a measure word, so none of these
+// was a claim and a raised figure passed the gate (#6941).
+//
+// A claim is a digit run with a measure word from a closed list, with 万 and
+// 亿 as magnitudes. The key keeps the number as written: "8年", "3倍", "30人"
+// (人, 名 and 位 all count people), "20家". A figure with a magnitude is keyed
+// without its measure word ("500万次" and "500万" are both "500万"), because a
+// rewrite moves that word freely ("调用300万次" / "调用量达300万") and the
+// figure is what gets inflated.
+//
+// Not read: a calendar year ("2021年"), an ordinal ("第3名"), a range in any
+// spelling ("3-5年", "3至5年", "三到五年": neither end is a claim, so two
+// spellings of one range cannot disagree), and a number glued to a Latin
+// name ("Python3", "GPT-4").
+const ZH_MEASURES = '年(?![级代度])|个月|人(?![民工])|名|位(?!数)|个|次(?![方元])|倍|家|项(?!目)';
+const ZH_COUNT_RE = new RegExp(
+  String.raw`(?<![A-Za-z0-9.,_/#+\-–—－~～第])(?<![\d一二两三四五六七八九十]\s?[至到]\s?)(\d[\d,]*(?:\.\d+)?)\s*[+多余]?\s*(?:(百万|千万|万|亿)\s*[+多余]?\s*)?(${ZH_MEASURES})?`,
+  'gu',
+);
+// "五年", "十余人", "二十名", "两倍": a spelled number before the measure words
+// a CV counts with. 一 is left alone, as "one" is in English ("一名工程师"), and
+// so are 个 and 次, which follow a numeral in ordinary words ("二次开发").
+const ZH_NUMERAL_RE = /(?<![第数几十百千万亿零〇一二两三四五六七八九\d.])([二两三四五六七八九]?十[一二三四五六七八九]?|[二两三四五六七八九])(?=\s*[多余]?\s*(?:年(?![级代度])|个月|人(?![民工])|名|倍))/gu;
+const ZH_NUMERAL_DIGITS = '一二三四五六七八九';
+
+function zhNumeralValue(raw) {
+  const digit = c => (c === '两' ? 2 : ZH_NUMERAL_DIGITS.indexOf(c) + 1);
+  const ten = raw.indexOf('十');
+  if (ten === -1) return digit(raw);
+  return (ten === 1 ? digit(raw[0]) : 1) * 10 + (ten < raw.length - 1 ? digit(raw[ten + 1]) : 0);
+}
+
+// A plan, not a record: "未来3年", "接下来6个月", and "前3个月" in a clause that
+// looks forward ("入职后前3个月将梳理现有系统"). The English rule is the same:
+// a time span after "first" / "next" in a forward-looking clause is a horizon.
+const ZH_FORWARD_LEAD_RE = /(?:未来|未來|今后|今後|接下来的?|接下來的?)\s*$/u;
+const ZH_HORIZON_LEAD_RE = /[前头頭]\s*$/u;
+const ZH_FORWARD_MARKER_RE = /将|將|计划|計劃|打算|希望|准备|準備|入职后|入職後/u;
+
+function isZhPlanHorizon(text, index) {
+  const lead = text.slice(Math.max(0, index - 6), index);
+  if (ZH_FORWARD_LEAD_RE.test(lead)) return true;
+  if (!ZH_HORIZON_LEAD_RE.test(lead)) return false;
+  const start = Math.max(...['。', '；', '！', '？', '\n'].map(stop => text.lastIndexOf(stop, index - 1))) + 1;
+  const stop = text.slice(index).search(/[。；！？\n]/);
+  return ZH_FORWARD_MARKER_RE.test(text.slice(start, stop === -1 ? text.length : index + stop));
+}
+
+/**
+ * Count claims written the Chinese way, as canonical keys.
+ *
+ * @param {string} clean - text with markup already stripped
+ * @returns {string[]}
+ */
+function zhCountClaims(clean, { keepPlanHorizons = false } = {}) {
+  if (!HAN_RE.test(clean)) return [];
+  const claims = [];
+  const text = clean.replace(ZH_NUMERAL_RE, numeral => String(zhNumeralValue(numeral)));
+  for (const match of text.matchAll(ZH_COUNT_RE)) {
+    const [, rawNumber, magnitude, measure] = match;
+    if (!magnitude && !measure) continue;
+    const number = rawNumber.replace(/,/g, '');
+    if (measure === '年' && !magnitude && YEAR_LIKE.test(number)) continue;
+    if (!keepPlanHorizons && !magnitude && (measure === '年' || measure === '个月') && isZhPlanHorizon(text, match.index)) continue;
+    const unit = magnitude ? '' : /^[人名位]$/.test(measure) ? '人' : measure;
+    claims.push(`${number}${magnitude ?? ''}${unit}`);
+  }
+  return claims;
+}
+
 /** Extract metric-like claims that require source evidence. */
 export function metricClaims(text, { keepPlanHorizons = false } = {}) {
   // Expand only known count units in numeric compounds, then run the same
@@ -2715,6 +3237,7 @@ export function metricClaims(text, { keepPlanHorizons = false } = {}) {
     const noun = match[2].toLowerCase();
     claims.add(normalizeClaim(`${compactMagnitude(match[1])} ${NOUN_SYNONYMS.get(noun) ?? noun}`));
   }
+  for (const claim of zhCountClaims(clean, { keepPlanHorizons })) claims.add(claim);
   return claims;
 }
 
@@ -2798,8 +3321,12 @@ function countShapedSpans(text) {
  *
  * TWO KNOWN BLIND SPOTS, stated rather than implied:
  *
- *   - Coincidental coverage. One listed noun ("3 sites") silences the warning
- *     for a document whose other counts use nouns outside the lexicon.
+ *   - Partial lexicon. A listed noun ("3 sites") silences the warning for a
+ *     document whose other counts use nouns outside the lexicon. The German and
+ *     French blocks cover the core forms, not every noun; "45 Spezialisten
+ *     beside 10 Schulen" stays under-reported until that noun joins
+ *     METRIC_NOUNS. The pinned tests assert this so a later widening is
+ *     deliberate.
  *   - CJK. This detector needs whitespace: it locates a count by a digit run
  *     that is not preceded by a letter and is followed by one. Japanese and
  *     Chinese put digits flush against the surrounding text ("3拠点で45名"),
@@ -2809,8 +3336,10 @@ function countShapedSpans(text) {
  *     regex — separate work, and the reason this is a partial answer.
  *
  * So this closes the silent pass for space-delimited languages (de, es, tr, pt,
- * it, pl, ru, ...). A ja/zh CV can still reach 'pass' unchecked, which is why
- * the real answer is a lexicon those languages are in, not a better detector.
+ * it, pl, ru, ...). Chinese counts are read by zhCountClaims() and compared
+ * with the sources like the English ones (#6941); a Chinese count with a
+ * measure word outside its list, and every Japanese count, can still reach
+ * 'pass' unchecked.
  *
  * @param {string} targetText
  * @returns {{reason: string, message: string, spans: string[]}|null}
@@ -2824,13 +3353,17 @@ export function diagnoseCoverage(targetText) {
   // horizons report "none matched the metric extractor, whose noun list is
   // English-only" -- a false warn blaming the lexicon for counts it had read fine.
   COUNT_CLAIM_RE.lastIndex = 0;
-  const recognized = [...stripMarkup(String(targetText ?? '')).matchAll(COUNT_CLAIM_RE)];
-  if (recognized.length > 0) return null;
+  const plain = stripMarkup(String(targetText ?? ''));
+  const recognized = [...plain.matchAll(COUNT_CLAIM_RE)];
+  // A Chinese count the extractor read ("8 年", "30 人团队") was checked.
+  // Raw here too: a plan horizon ("未来 3 个月") was read, not missed.
+  if (recognized.length > 0 || zhCountClaims(plain, { keepPlanHorizons: true }).length > 0) return null;
   return {
     reason: 'no-count-claims-recognized',
     message:
       `${spans.length} count-like claims are present but none matched the metric extractor, whose noun ` +
-      'list covers English, German and French only — so no count in this document was checked against your sources. ' +
+      'list is not exhaustive: it reads English, German and French counts, but not every count noun in ' +
+      'those languages, so no count in this document was checked against your sources. ' +
       'Percentages, currency and multipliers were still checked. Verify the counts by hand, or add ' +
       'them to allow_metrics in config/cv-facts.json once confirmed.',
     spans,
@@ -2911,7 +3444,7 @@ export function auditClaims(targetText, sourceText, config = {}) {
 export function loadFactConfig(path) {
   const keys = ['allow_metrics', 'allow_facts', 'allow_swaps', 'forbidden_phrases', 'warn_phrases'];
   if (!existsSync(path)) return { missing: true, config: Object.fromEntries(keys.map(key => [key, []])) };
-  const config = JSON.parse(readFileSync(path, 'utf-8'));
+  const config = JSON.parse(readFileSync(path, 'utf-8').replace(/^\uFEFF/, ''));
   for (const key of keys) {
     if (config[key] == null) config[key] = [];
     else if (!Array.isArray(config[key])) throw new Error(`${key} must be an array in ${path}`);
@@ -3076,11 +3609,14 @@ function sourceContainsFact(sourceText, value) {
 
 function sourceSpellsFact(sourceText, value) {
   if (value.length > MAX_SOURCE_LOOKUP_LENGTH) return false;
-  const escaped = value
+  const isDate = dateEndpoints(value) !== null;
+  const normVal = isDate ? value.replace(/\s*--\s*/g, ' - ') : value;
+  const normSrc = isDate ? sourceText.replace(/\s*--\s*/g, ' - ') : sourceText;
+  const escaped = normVal
     .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     .replace(/\s+/g, '\\s+')
     .replace(/-/g, `[-${FOLDED_DASH}]`);
-  return new RegExp(`(?:^|[^\\p{L}\\p{N}+#/-])${escaped}(?=$|[^\\p{L}\\p{N}+#/-])`, 'iu').test(sourceText);
+  return new RegExp(`(?:^|[^\\p{L}\\p{N}+#/-])${escaped}(?=$|[^\\p{L}\\p{N}+#/-])`, 'iu').test(normSrc);
 }
 
 /**
@@ -3101,7 +3637,17 @@ function sourceSpellsFact(sourceText, value) {
  * which are read the way CommonMark reads them (see the rules below).
  * A bracket pair with no link target after it is left alone.
  */
-export function collapseMarkdownLinks(text) {
+export function collapseMarkdownLinks(text, { keepLines = false } = {}) {
+  // keepLines puts back the line breaks a removed span held, so the result
+  // has the same line numbers as the input (claimEvidence cites lines).
+  // A link kept as its label, with keepLines the line breaks around the label
+  // in place: those before it, then those after it.
+  const keep = (link, label) => {
+    if (!keepLines) return label;
+    const start = /^\[\s*/.exec(link)[0].length;
+    const lineBreaks = (span) => span.replace(/[^\n]/g, '');
+    return lineBreaks(link.slice(0, start)) + label + lineBreaks(link.slice(start + label.length));
+  };
   let out = '';
   let i = 0;
   const opener = /\[\s*([^\][]*?)\s*\]\(/y;
@@ -3119,7 +3665,7 @@ export function collapseMarkdownLinks(text) {
           j++;
         }
         if (depth === 0) {
-          out += m[1];
+          out += keep(text.slice(i, j), m[1]);
           i = j;
           continue;
         }
@@ -3127,7 +3673,7 @@ export function collapseMarkdownLinks(text) {
     }
     out += text[i++];
   }
-  out = out.replace(/\[\s*([^\][]*?)\s*\]\s?\[[^\][]*\]/g, '$1');
+  out = out.replace(/\[\s*([^\][]*?)\s*\]\s?\[[^\][]*\]/g, (link, label) => keep(link, label));
   // A definition is dropped whole. Anything that is not one, as CommonMark
   // reads it, is text a reader sees and stays:
   //   - it starts its line, after at most three spaces, and cannot interrupt a
@@ -3146,9 +3692,90 @@ export function collapseMarkdownLinks(text) {
   const definition = new RegExp(String.raw`^(?<!${paragraphAbove})${sp}{0,3}\[[^\][]+\]:${sp}*(?:\r?\n${sp}*)?(?:<[^<>\r\n]*>|\S+)(?:(?:${sp}+|${sp}*\r?\n${sp}*)${title})?${sp}*(?=\r?$)`, 'gm');
   for (let before = ''; before !== out;) {
     before = out;
-    out = out.replace(definition, ' ');
+    out = out.replace(definition, (span) => (keepLines ? blankSpan(span) : ' '));
   }
   return out;
+}
+
+// Use the escape for backticks in the Markdown regexes so the CLI help
+// source check can distinguish them from template literals.
+/** Find the end of a fence, including an unclosed fence inside a container. */
+function markdownFenceEnd(text, start, fence, quoteDepth, listIndent) {
+  const nextLine = /(?:\r\n?|\n)([^\r\n]*)/g;
+  const linePrefix = /^((?: {0,3}>[ \t]?)*)( *)/;
+  const closer = /^(\x60{3,}|~{3,})[ \t]*$/;
+  nextLine.lastIndex = start;
+  for (let line; (line = nextLine.exec(text));) {
+    const [, quotes, padding] = linePrefix.exec(line[1]);
+    const depth = quotes.replace(/[^>]/g, '').length;
+    if (depth < quoteDepth || (listIndent > padding.length && line[1].slice(quotes.length).trim())) {
+      return nextLine.lastIndex - line[1].length;
+    }
+    if (depth !== quoteDepth || padding.length > listIndent + 3) continue;
+    const close = closer.exec(line[1].slice(quotes.length + padding.length))?.[1];
+    if (close?.[0] === fence[0] && close.length >= fence.length) return nextLine.lastIndex;
+  }
+  return text.length;
+}
+
+/** Blank raw HTML comments without touching literal examples in Markdown code. */
+function maskMarkdownComments(text) {
+  if (!text.includes('<!--')) return text;
+  // Scan in source order: an open comment owns its contents, as do fenced
+  // blocks and matched inline code spans. An unmatched backtick owns nothing.
+  const fenceOpen = /^(?<quotes>(?: {0,3}>[ \t]?)*)(?<padding> {0,3})(?<list>(?:[-+*]|\d{1,9}[.)]) {1,4})?(?:(?<backtickFence>\x60{3,})[^\x60\r\n]*|(?<tildeFence>~{3,})[^\r\n]*)(?=\r?$)/;
+  const indentedLine = /(?: {4}| {0,3}\t)[^\r\n]*/.source;
+  // Four spaces inside a list may introduce a real comment. Only treat an
+  // indented example as code when the previous block boundary is unambiguous.
+  const indentedBlock = String.raw`(?:(?<![\s\S])|(?<=^#{1,6}[ \t][^\r\n]*\r?\n[ \t]*\r?\n))${indentedLine}(?:\r?\n${indentedLine})*`;
+  const backtickRun = /(?<span>\x60+)/.source;
+  const htmlBlock = /^ {0,3}<\/?(?<html>address|article|aside|blockquote|details|dialog|div|dl|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|li|main|menu|nav|ol|p|section|summary|table|tbody|td|th|thead|tr|ul)(?=[ \t/>]|\r?$)/i;
+  const tokens = new RegExp([fenceOpen.source, indentedBlock, htmlBlock.source, /\\[\\\x60<]|<!--/.source, backtickRun].join('|'), 'gim');
+  const blockStart = /^ {0,3}(?:<!--|#{1,6}(?=[ \t]|\r?$)|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))/;
+  // At CRLF, the regex engine can match ^ between the two characters.
+  const blankLine = /^(?<!\r)[ \t]*\r?$/;
+  const htmlBlockEnd = new RegExp(blankLine.source, 'gm');
+  const spanBoundaries = new RegExp([fenceOpen.source, htmlBlock.source, blockStart.source, blankLine.source, backtickRun].join('|'), 'gim');
+  let result = '';
+  let copied = 0;
+  const maskComment = start => {
+    const close = text.indexOf('-->', start + '<!--'.length);
+    const end = close === -1 ? text.length : close + '-->'.length;
+    result += text.slice(copied, start) + blankSpan(text.slice(start, end));
+    copied = end;
+  };
+  for (let token; (token = tokens.exec(text));) {
+    const [marker] = token;
+    const { quotes, padding, list, backtickFence, tildeFence, span, html } = token.groups;
+    const fence = backtickFence ?? tildeFence;
+    if (fence) {
+      const quoteDepth = quotes.replace(/[^>]/g, '').length;
+      const listIndent = list ? padding.length + list.length : 0;
+      tokens.lastIndex = markdownFenceEnd(text, tokens.lastIndex, fence, quoteDepth, listIndent);
+    } else if (span) {
+      // Only a run of exactly the same length closes a code span. Stop at a
+      // paragraph break or a line beginning a new Markdown block.
+      spanBoundaries.lastIndex = tokens.lastIndex;
+      for (let close; (close = spanBoundaries.exec(text)) && close.groups.span;) {
+        if (close.groups.span.length !== span.length) continue;
+        tokens.lastIndex = spanBoundaries.lastIndex;
+        break;
+      }
+    } else if (html) {
+      // Markdown delimiters inside a raw HTML block are ordinary text. Blank
+      // comments there even if the surrounding text resembles a code fence.
+      htmlBlockEnd.lastIndex = tokens.lastIndex;
+      const end = htmlBlockEnd.exec(text)?.index ?? text.length;
+      for (let start = text.indexOf('<!--', tokens.lastIndex); start !== -1 && start < end; start = text.indexOf('<!--', copied)) {
+        maskComment(start);
+      }
+      tokens.lastIndex = Math.max(end, copied);
+    } else if (marker === '<!--') {
+      maskComment(token.index);
+      tokens.lastIndex = copied;
+    }
+  }
+  return result + text.slice(copied);
 }
 
 export function verifyFacts(targetText, {
@@ -3156,12 +3783,24 @@ export function verifyFacts(targetText, {
   planTexts = [],
   configPath = DEFAULT_CONFIG,
   cwd = process.cwd(),
+  evidence = false,
 } = {}) {
   // Per file, before the join: stripMarkup keeps only the body of a LaTeX
   // document, and run on the joined text it would discard every source read
   // ahead of a .tex one as if it were that document's preamble.
-  const sourceTexts = sourcePaths.map(path => latexBody(readIfExists(resolveInputPath(path, cwd))));
-  const sourceText = sourceTexts.join('\n');
+  // Read once, so the evidence below cites the same text the gate checked.
+  // A retired claim inside an HTML comment cannot support a generated claim.
+  // Keep newlines so --json still cites the original line of visible evidence.
+  const rawSources = sourcePaths.map(path => {
+    const raw = readIfExists(resolveInputPath(path, cwd));
+    if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) return maskMarkdownComments(raw);
+    return /\.html?$/i.test(path) ? raw.replace(/<!--[\s\S]*?(?:-->|$)/g, blankSpan) : raw;
+  });
+  const sourceTexts = rawSources.map(latexBody);
+  // Separate files with a blank line, not a bare newline: a file with no
+  // trailing newline would otherwise soft-wrap into the next file's opening
+  // line when the drift and authorship checks join soft wraps.
+  const sourceText = sourceTexts.join('\n\n');
   const { missing: configMissing, config } = loadFactConfig(resolveInputPath(configPath, cwd));
   const allowed = allowedMetricSet(sourceText, config.allow_metrics);
   const targetClaims = metricClaims(targetText);
@@ -3183,9 +3822,13 @@ export function verifyFacts(targetText, {
   const unsourced = ({ value }) => !sourceContainsFact(sourceLookup, value) && !allowedFacts.has(value);
   const fieldClaims = structuredFieldClaims(targetText).filter(unsourced);
   const associations = structuredAssociationClaims(targetText, sourceTexts, config);
-  const namedFacts = [
+  const skillClaims = skillToolClaims(targetText);
+  const namedCandidates = [
     ...factClaims(targetText, sourceLookup),
-    ...delegatedAuthorshipClaims(targetText, sourceText),
+    ...skillClaims.filter(claim => claim.blocking),
+  ];
+  const namedFacts = [
+    ...namedCandidates,
     ...fieldClaims.filter(claim => claim.blocking).map(({ kind, value }) => ({ kind, value })),
   ].filter(unsourced);
   // Scope and adoption claims resolve their own source evidence — a verb-tier
@@ -3206,7 +3849,14 @@ export function verifyFacts(targetText, {
   // so it runs only on an English document with English sources.
   const driftFacts = (languageGap || scopeTargetLanguage !== 'en' ? [] : bulletDriftClaims(targetText, sourceText, { allowSwaps: config.allow_swaps, allowFacts: config.allow_facts }))
     .filter(({ line }) => !scopeLines.has(line));
-  const comparedFacts = [...scopeFacts, ...driftFacts.filter(({ blocking }) => blocking), ...associations.blocked]
+  // A teammate's sentence can contain the exact wording of an unsupported
+  // authorship claim, so sourceContainsFact must not waive that finding.
+  const comparedFacts = [
+    ...delegatedAuthorshipClaims(targetText, sourceText),
+    ...scopeFacts,
+    ...driftFacts.filter(({ blocking }) => blocking),
+    ...associations.blocked,
+  ]
     .filter(({ value }) => !allowedFacts.has(value));
   // Adoption claims warn instead of block. The phrase list cannot see every
   // way a source states reach, and a block makes the PDF step tell the agent to
@@ -3217,6 +3867,9 @@ export function verifyFacts(targetText, {
     ...fieldClaims.filter(claim => !claim.blocking).map(({ kind, value, line }) => ({ kind, value, line })),
     // A drift whose only new verb is ambiguous ("and automated reporting").
     ...driftFacts.filter(({ blocking }) => !blocking),
+    // A multi-word Title Case skill ("Distributed Systems"). The same unsourced
+    // test as a blocking tool: the phrase in cv.md word for word is not a finding.
+    ...skillClaims.filter(claim => !claim.blocking).filter(unsourced),
   ].filter(({ value }) => !allowedFacts.has(value));
   const unsupportedFacts = [...namedFacts, ...comparedFacts]
     .filter((claim, index, claims) => claims.findIndex(other => other.kind === claim.kind && other.value === claim.value) === index);
@@ -3240,6 +3893,23 @@ export function verifyFacts(targetText, {
       message: [priorCoverage?.message, ...associations.warnings].filter(Boolean).join(' ') }
     : priorCoverage;
   const blocked = invented.length || unsupportedFacts.length || forbidden.length;
+  // Only on request: the PDF generators and the text report never read it.
+  const sourceMetrics = evidence ? sourceMetricClaims(sourceText) : null;
+  const evidenceFields = evidence ? {
+    evidence: claimEvidence(
+      [
+        ...[...targetClaims].filter(claim => sourceMetrics.has(claim)).map(value => ({ kind: 'metric', value })),
+        ...[...namedCandidates, ...structuredFieldClaims(targetText), ...skillClaims.filter(claim => !claim.blocking)]
+          .filter(({ value }) => sourceContainsFact(sourceLookup, value)),
+        // factClaims leaves out the Chinese-list tools the sources name, which
+        // are exactly the ones with a source line.
+        ...zhToolClaims(stripMarkup(targetText))
+          .filter(value => sourceNamesZhTool(sourceLookup, value))
+          .map(value => ({ kind: 'tool', value, zhList: true })),
+      ],
+      sourcePaths.map((path, index) => ({ path, text: rawSources[index] })),
+    ),
+  } : {};
   return {
     verdict: blocked ? 'block' : (warnings.length || advisoryFacts.length || coverage) ? 'warn' : 'pass',
     invented,
@@ -3252,7 +3922,73 @@ export function verifyFacts(targetText, {
     // finding. It rides along so a caller can say the phrase lists were never
     // loaded instead of printing a clean result the reader takes for "checked".
     configMissing,
+    ...evidenceFields,
   };
+}
+
+/**
+ * The source line behind each claim the gate passed (#1033). A claim is listed
+ * with the first line of a source file that supports it on its own; a claim the
+ * sources support only across a wrapped line is listed with `source: null`.
+ * Claims passed only by allow_metrics, allow_facts or a cover letter's answers
+ * have no source line and are not listed. Nothing here changes the verdict.
+ *
+ * @param {{kind: string, value: string}[]} claims claims the gate found in the sources
+ * @param {{path: string, text: string}[]} files the raw source files, in order
+ * @returns {{kind: string, value: string, source: string|null, line: number|null, text: string|null}[]}
+ */
+function claimEvidence(claims, files) {
+  const lines = files.flatMap(({ path, text }) => sourceFileLines(path, text));
+  for (const entry of lines) {
+    entry.metrics = sourceMetricClaims(entry.text);
+    entry.lookup = normalizeFact(stripMarkup(entry.text));
+  }
+  const seen = new Set();
+  const found = [];
+  const supports = (entry, { kind, value, zhList }) => (
+    kind === 'metric' ? entry.metrics.has(value)
+      : zhList ? sourceNamesZhTool(entry.lookup, value)
+        : sourceContainsFact(entry.lookup, value));
+  for (const claim of claims) {
+    const { kind, value } = claim;
+    const key = `${kind}\n${value}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const hit = lines.find(entry => supports(entry, claim));
+    found.push({ kind, value, source: hit?.path ?? null, line: hit?.number ?? null, text: hit?.raw.trim() ?? null });
+  }
+  return found;
+}
+
+/** Blank a span of text and keep its line breaks, so line numbers stay put. */
+function blankSpan(span) {
+  return span.replace(/[^\n]/g, ' ');
+}
+
+/**
+ * Numbered lines of one source file, holding only the text the gate reads: for
+ * a LaTeX document the body without comments, never a script or style block,
+ * and markdown links reduced to their text. A delimiter line keeps the text
+ * beside the delimiter.
+ */
+function sourceFileLines(path, text) {
+  let visible = String(text);
+  if (LATEX_DOCUMENT_RE.test(visible)) {
+    visible = visible.replace(LATEX_COMMENT_RE, '');
+    const body = LATEX_BODY_RE.exec(visible);
+    if (body) {
+      const start = body.index + body[0].indexOf('{document}') + '{document}'.length;
+      const end = start + body[1].length;
+      visible = blankSpan(visible.slice(0, start)) + visible.slice(start, end) + blankSpan(visible.slice(end));
+    }
+  }
+  visible = collapseMarkdownLinks(visible.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\b[^>]*>/gi, blankSpan), { keepLines: true });
+  const raw = String(text).split(/\r?\n/);
+  const lines = [];
+  visible.split(/\r?\n/).forEach((line, index) => {
+    if (line.trim()) lines.push({ path, number: index + 1, text: line, raw: raw[index] });
+  });
+  return lines;
 }
 
 /**
@@ -3262,8 +3998,13 @@ export function verifyFacts(targetText, {
  * past metric into the plan set.
  */
 const PAST_TIME_CLAIM_RE = /\b(?:have|has|had|spent|worked)\s+(?:[\p{L}\p{M}-]+\s+){0,4}\d[\d,.]*\s*\+?\s*(?:months|years|weeks|days)\b/giu;
-const PAST_PERCENT_CLAIM_RE = /\b(?:grew|increased|improved|reduced|generated|achieved|delivered|managed|led)\b[^.!?;\n]{0,80}?\d[\d,.]*\s*(?:%|(?:percent|per\s?cent|pct)\b)/giu;
+const PAST_ACHIEVEMENT_VERB_RE = /\b(?:grew|increased|improved|reduced|generated|achieved|delivered|managed|led)\b/i;
+// The relative clause can omit "that", as in "the 20% I achieved".
+const RELATIVE_SUBJECT_RE = /^\s+(?:(?:that|which)\s+)?(?:I|we|you|they|he|she|it|(?:my|our|the)\s+team)\s+(?:(?:had|have|previously|already)\s+)*$/i;
 const DURATION_INTRO_RE = /^\s*(?:over|in|within|for|during|across)\b[^,;:]*?\d[\d,.]*\s*\+?\s*(?:days|weeks|months|years)\s*$/i;
+// Recognize Turkish plans only where the number directly modifies the
+// planned change. A later intention cannot license an earlier percentage.
+const TR_PERCENT_PLAN_RE = /(?<![\p{L}\p{N}])(%\d+(?:[.,]\d+)?)\s+(?:oran[ıI]nda\s+)?\p{L}+(?:(?:may[ıI]|mey[iİ])\s+(?:planl[ıI]yorum|hedefl[iİ]yorum|amaçl[ıI]yorum)|(?:acağ[ıI]m|eceğ[iİ]m))(?![\p{L}\p{M}])/giu;
 
 /**
  * Sentence bounds at `.`, `!`, `?`, or newline — used so a duration intro
@@ -3289,10 +4030,32 @@ function pastClaimMetrics(span) {
     for (const claim of metricClaims(text, { keepPlanHorizons: true })) claims.add(claim);
   };
   for (const match of span.matchAll(PAST_TIME_CLAIM_RE)) add(match[0]);
-  for (const match of span.matchAll(PAST_PERCENT_CLAIM_RE)) {
-    const markerAfterVerb = match[0].search(FORWARD_MARKER_RE) > 0;
-    if (markerAfterVerb) continue;
-    add(match[0]);
+  for (const [index, segment] of span.split(FORWARD_MARKER_RE).entries()) {
+    // After "will", "have increased" is future perfect. Skip that verb only:
+    // a later independent achievement in the same clause still needs evidence.
+    const firstVerb = PAST_ACHIEVEMENT_VERB_RE.exec(segment);
+    const futurePerfect = index > 0 && firstVerb
+      && /^\s*(?:already\s+)?have\s+(?:already\s+)?$/i.test(segment.slice(0, firstVerb.index));
+    const part = futurePerfect ? segment.slice(firstVerb.index + firstVerb[0].length) : segment;
+    for (let i = 0; i < part.length;) {
+      const { end } = clauseBounds(part, i, { extendCoordinated: false });
+      const clause = part.slice(i, end);
+      const verb = clause.search(PAST_ACHIEVEMENT_VERB_RE);
+      if (verb >= 0) {
+        const beforeVerb = clause.slice(0, verb);
+        for (const pattern of PERCENT_CLAIM_PATTERNS) {
+          for (const match of beforeVerb.matchAll(pattern)) {
+            if (RELATIVE_SUBJECT_RE.test(beforeVerb.slice(match.index + match[0].length))) {
+              claims.add(canonicalMetric(match[0]));
+            }
+          }
+        }
+        for (const claim of metricClaims(clause.slice(verb))) {
+          if (claim.endsWith('%')) claims.add(claim);
+        }
+      }
+      i = end + 1;
+    }
   }
   return claims;
 }
@@ -3332,7 +4095,14 @@ function plannedClaims(targetText, planTexts) {
     const sentence = clean.slice(s0, s1);
     const planAssertion = isPlanAssertion(span, sentence);
     const pastInSpan = pastClaimMetrics(span);
-    for (const claim of metricClaims(clean.slice(i, end))) {
+    const remaining = clean.slice(i, end);
+    // In Turkish, uppercase I pairs with dotless ı and uppercase İ with i.
+    // Remove only the recognized plan metric before checking the rest of the span.
+    const nonTurkishPlans = remaining.replace(TR_PERCENT_PLAN_RE, (match, percent) => {
+      forward.add(canonicalMetric(percent));
+      return match.slice(percent.length);
+    });
+    for (const claim of metricClaims(nonTurkishPlans)) {
       if (pastInSpan.has(claim)) past.add(claim);
       else if (planAssertion) forward.add(claim);
       else past.add(claim);
@@ -3389,14 +4159,16 @@ function parseCliArgs(args) {
   let targetArg = '';
   let configPath = DEFAULT_CONFIG;
   let json = false;
+  let help = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--source' || arg === '--config') {
-      if (!args[i + 1]) throw new Error(`${arg} requires a path`);
+      const next = args[i + 1];
+      if (!next || next.startsWith('-')) throw new Error(`${arg} requires a path`);
       if (arg === '--source') sourcePaths.push(args[++i]);
       else configPath = args[++i];
     } else if (arg === '--help' || arg === '-h') {
-      return { help: true };
+      help = true;
     } else if (arg === '--json') {
       json = true;
     } else if (arg.startsWith('--')) {
@@ -3407,7 +4179,7 @@ function parseCliArgs(args) {
       throw new Error(`unexpected extra positional argument: ${arg}`);
     }
   }
-  return { targetArg, sourcePaths, configPath, json, help: false };
+  return { targetArg, sourcePaths, configPath, json, help };
 }
 
 /** Return the command-line usage text. */
@@ -3422,7 +4194,8 @@ source bullet they restate) absent from source files.
 Default sources: cv.md and article-digest.md.
 A cover letter also reads the answers supplied for that letter, which support
 only a number the letter states as a plan. The rendered letter is not a source.
-Default config:  config/cv-facts.json (optional)`;
+Default config:  config/cv-facts.json (optional)
+--json also lists, under "evidence", the source line behind each claim that passed.`;
 }
 
 /** Exercise the metric extraction regressions that the shared gate depends on. */
@@ -3530,6 +4303,20 @@ function runSelfTest() {
     const r = verifyFacts(t, { sourcePaths: [], configPath: '/nonexistent' });
     return `${r.verdict}${r.coverage ? ' +' + r.coverage.reason : ''}`;
   };
+  // --json names the source line behind a claim that passed (#1033), and only
+  // when asked: the text report and the PDF generators get the same result.
+  const exampleCv = fileURLToPath(new URL('./examples/cv-example.md', import.meta.url));
+  const backed = verifyFacts('- Reduced model deployment time to 4 hours.', { sourcePaths: [exampleCv], configPath: '/nonexistent', evidence: true });
+  equal('a passing claim names the source line behind it', [backed.verdict, backed.evidence], ['pass', [{
+    kind: 'metric', value: '4 hours', source: exampleCv, line: 23,
+    text: '- Reduced model deployment time from 2 weeks to 4 hours with CI/CD pipeline (GitHub Actions + SageMaker)',
+  }]]);
+  equal('links keep their line numbers for evidence',
+    collapseMarkdownLinks('[Profile\nlink](https://example.invalid)\n[a\nb][ref]\n\n[ref]:\nhttps://x.invalid\nKafka', { keepLines: true }).split('\n').length, 8);
+  equal('a line break before a link label stays before it',
+    collapseMarkdownLinks('[\nKafka](https://example.invalid) [\nSpark][r]', { keepLines: true }), '\nKafka \nSpark');
+  equal('no evidence unless asked',
+    'evidence' in verifyFacts('- Reduced model deployment time to 4 hours.', { sourcePaths: [exampleCv], configPath: '/nonexistent' }), false);
   equal('two plan horizons do not trigger a coverage warning',
     verdictOf("I'd approach the first 90 days by listening, and the first 30 days by shipping."), 'pass');
   equal(
@@ -4042,6 +4829,21 @@ function runSelfTest() {
   equal('zh: an English adoption phrase is not read on the zh path',
     zhAdoptionOf('Used daily across the engineering org.', '开发了内部工具。'), []);
 
+    equal('zh: a generic Skills clause cannot vouch for a scope upgrade',
+    zhScopeOf('主导了计费系统迁移。',
+      '参与了计费系统迁移。\n熟悉分布式系统。'),
+    ['主导了计费系统迁移']);
+
+  equal('zh: one shared bigram is not enough for unranked vouching',
+    zhScopeOf('主导了计费系统迁移。',
+      '参与了计费系统迁移。\n熟悉日志系统。'),
+    ['主导了计费系统迁移']);
+
+  equal('zh: a sufficiently matching unranked clause still vouches',
+    zhScopeOf('主导了计费系统迁移。',
+      '参与了计费系统迁移。\n熟悉计费系统迁移。'),
+    []);
+
   console.log(`verify-cv-facts self-test: ${passed} passed, ${failed} failed`);
   return failed ? 1 : 0;
 }
@@ -4132,10 +4934,15 @@ export function runCli(args = process.argv.slice(2)) {
     console.error(`ERROR: --source file not found: ${missingSources.join(', ')}`);
     return 1;
   }
+  if (parsed.sourcePaths.length === 0 && !existsSync(DEFAULT_SOURCES[0])) {
+    console.error(`ERROR: cv.md not found: ${DEFAULT_SOURCES[0]}`);
+    return 1;
+  }
   try {
     const result = verifyFacts(readFileSync(targetPath, 'utf-8'), {
       sourcePaths: parsed.sourcePaths.length ? parsed.sourcePaths : DEFAULT_SOURCES,
       configPath: parsed.configPath,
+      evidence: parsed.json,
     });
     // On stderr, before any verdict line and regardless of it: with no config
     // the phrase lists are empty, so "passed" below means the phrase check never
@@ -4182,7 +4989,7 @@ export function runCli(args = process.argv.slice(2)) {
     return 1;
   } catch (err) {
     if (parsed.json) {
-      console.log(JSON.stringify({ verdict: 'block', invented: [], unsupportedFacts: [], advisoryFacts: [], forbidden: [], warnings: [], coverage: null, errors: [err.message] }));
+      console.log(JSON.stringify({ verdict: 'block', invented: [], unsupportedFacts: [], advisoryFacts: [], forbidden: [], warnings: [], coverage: null, evidence: [], errors: [err.message] }));
       return 1;
     }
     console.error(`ERROR: ${err.message}`);

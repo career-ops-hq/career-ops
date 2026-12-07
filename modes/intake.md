@@ -23,7 +23,8 @@ confirm.**
 ## Inputs
 
 - `documents/` — intake folder (user layer, gitignored): `cv/`, `linkedin/`,
-  `diplomas/`, `references/`
+  `diplomas/`, `references/`, `ai-export/` (an AI assistant's answer to the
+  prompt in `docs/INTAKE_AI_EXPORT.md`)
 - `config/profile.yml`, `cv.md`, `modes/_profile.md` — merge targets
 - `data/intake-state.json` — fingerprints of already-ingested sources
   (written by `intake.mjs --commit`, user layer)
@@ -87,6 +88,16 @@ FIRST. Then, per source type:
   about-summary
 - **diplomas/transcripts** → verified degree names, dates, coursework
 - **references** → referee quotes, competency language
+- **AI assistant export** (`ai-export/`) → numbered facts in the form
+  `[N] CATEGORY | fact` with `when`, `evidence` and `confidence` lines. Each
+  one is a lead, not a fact: the assistant may misremember. Show the user its
+  date, evidence and confidence with every proposal. Propose `high` and
+  `medium` facts for `cv.md` / `config/profile.yml`; offer `low` ones only as
+  questions. The assistant's own interpretations (PERSONALITY, WORK_STYLE,
+  VALUES, GOALS and its closing "Patterns") never go to `cv.md`; offer them for
+  `modes/_profile.md` only if the user asks. Its "Questions" section is a list
+  to ask the user, not facts. If the answer says the assistant had no memory or
+  history of the user, there is nothing to propose.
 
 Rules (non-negotiable):
 

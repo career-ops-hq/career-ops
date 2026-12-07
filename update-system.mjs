@@ -46,7 +46,7 @@
  */
 
 import { execFile, execFileSync, execSync, spawnSync } from 'child_process';
-import { copyFileSync, readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, lstatSync, statSync, mkdtempSync, realpathSync, writeSync } from 'fs';
+import { copyFileSync, readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, lstatSync, statSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, writeSync, readlinkSync, symlinkSync, chmodSync, renameSync, openSync, closeSync, fstatSync, fchmodSync, constants as fsConstants } from 'fs';
 import { join, dirname, basename, resolve, posix as pathPosix } from 'path';
 import { tmpdir } from 'os';
 import { randomBytes, timingSafeEqual } from 'crypto';
@@ -104,14 +104,85 @@ export function consumeReexecMarker() {
 
 const BACKUP_BRANCH_RE = /^backup-pre-update-\d+\.\d+\.\d+-\d{8}T\d{6}Z$/;
 
+/**
+ * Claim `.update-lock` atomically. `flag: 'wx'` is O_EXCL, so the kernel picks
+ * one winner when two `apply` runs start together; a check-then-write let both
+ * observe no lock and both proceed to mutate the same checkout.
+ * @param {string} root
+ * @returns {boolean} true when this run now holds the lock
+ */
+export function claimUpdateLock(root) {
+  try {
+    writeFileSync(join(root, '.update-lock'), new Date().toISOString(), { flag: 'wx' });
+    return true;
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code === 'EEXIST') return false;
+    throw err;
+  }
+}
+
+/**
+ * Release `.update-lock`, tolerating one that is already gone.
+ * @param {string} root
+ */
+export function releaseUpdateLock(root) {
+  try {
+    unlinkSync(join(root, '.update-lock'));
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') throw err;
+  }
+}
+
+/**
+ * How recent `.update-lock` has to be to count as a live parent.
+ *
+ * Generous on purpose: an apply that installs a dependency set can run for
+ * minutes, and the point is to exclude a lock left behind by a crashed update
+ * hours or days ago, not to time a healthy one.
+ */
+const LEGACY_REEXEC_MAX_LOCK_AGE_MS = 30 * 60_000;
+/** Clock skew tolerated on a lock stamped slightly in the future. */
+const LEGACY_REEXEC_FUTURE_SKEW_MS = 60_000;
+
+/**
+ * Does this `.update-lock` content belong to an update that could still be
+ * running? The file holds the ISO timestamp the claimer wrote.
+ *
+ * Unreadable content answers no: a lock this function cannot date is not
+ * evidence of a live parent, and the caller falls back to asking for
+ * confirmation.
+ *
+ * @param {string} lockText
+ * @param {number} [now]
+ * @returns {boolean}
+ */
+export function legacyLockLooksLive(lockText, now = Date.now()) {
+  const started = Date.parse(String(lockText ?? '').trim());
+  if (!Number.isFinite(started)) return false;
+  const age = now - started;
+  return age >= -LEGACY_REEXEC_FUTURE_SKEW_MS && age <= LEGACY_REEXEC_MAX_LOCK_AGE_MS;
+}
+
 function isLegacyReexec() {
   if (process.env.CAREER_OPS_UPDATE_REEXEC !== '1') {
     return false;
   }
   // A matching backup branch is durable state, not proof that a parent updater
-  // is currently running. Legacy children have no authenticated marker, so
-  // the parent's active update lock is the remaining proof of a real reexec.
-  if (!existsSync(join(ROOT, '.update-lock'))) {
+  // is currently running. Legacy children have no authenticated marker, so the
+  // parent's update lock is the remaining proof — and the lock has to look live.
+  //
+  // Merely existing is not enough: the lock survives a crash (one exit path even
+  // leaks it, see the note in apply()), so a stale file plus any old backup
+  // branch armed this path, after which CAREER_OPS_UPDATE_REEXEC=1 alone skipped
+  // --confirm, created no backup branch, and trusted the _TARGET_REF/_SHA in the
+  // environment without the identity check.
+  let lockText;
+  try {
+    lockText = readFileSync(join(ROOT, '.update-lock'), 'utf8');
+  } catch {
+    return false;
+  }
+  if (!legacyLockLooksLive(lockText)) {
     return false;
   }
   const backupBranch = process.env.CAREER_OPS_UPDATE_BACKUP_BRANCH || '';
@@ -168,8 +239,11 @@ export const UPDATE_APPLIED_INSTALL_FAILED_EXIT = 3;
 // directories. Keep this escape hatch small and reviewable: aliases, parents,
 // children, and case/Unicode variants are not overlaps.
 //
-// Rollback reads this list; apply() does not. apply() leaves the user-layer
-// decision to rejectUserLayerPaths, entry by entry.
+// Rollback reads this list, and apply() does too when refusing user-layer
+// entries: the exact overlaps stay allowed while any other user-layer entry
+// in a target manifest is refused on its own, out loud, and the rest of the
+// update completes (#3782). The re-exec import closure stays fatal - a
+// refused import cannot be skipped.
 export const MANIFEST_USER_PATH_OVERLAPS = Object.freeze([
   'writing-samples/README.md',
   'interview-prep/sessions/.gitkeep',
@@ -334,6 +408,7 @@ const BOOTSTRAP_PATHS = [
  */
 export const USER_PATHS = [
   '.career-ops-web/',
+  '.env',
   'cv.md',
   'config/profile.yml',
   'modes/_profile.md',
@@ -492,6 +567,803 @@ export function effectiveUserPaths(root = ROOT) {
   return [...USER_PATHS, ...localUserPaths(root)];
 }
 
+/** A path folded segment by segment the way manifest screening folds it. */
+function foldedPath(path) {
+  return path.split('/').map((segment) =>
+    segment.normalize('NFC').toLowerCase().toUpperCase().toLowerCase()).join('/');
+}
+
+// Local system-file overlays (#4326). A file listed here stays a system file
+// and keeps receiving upstream changes, but through a three-way merge with this
+// install's edits instead of the checkout's raw overwrite (or, without
+// `--force`, instead of being frozen at the local version). Same file shape as
+// LOCAL_PATHS_FILE; it lives under the data root with the other config files.
+export const SYSTEM_OVERLAY_FILE = 'config/system-overlay.txt';
+// Merge ancestors, per file: a commit whose tree holds, for each overlaid
+// file, the upstream blob its content last absorbed. A file an update kept at
+// its local version keeps its older entry, so the changes it skipped are not
+// later read as local reverts. A file with no entry falls back to history.
+export const OVERLAY_BASE_REF = 'refs/career-ops/overlay-base';
+const OVERLAY_BASE_BACKUP_PREFIX = 'refs/backup-pre-update-overlay-base/';
+// Marks an update commit that wrote merged content into these files, so the
+// history fallback in overlayBaseBlob() never mistakes it for upstream's blob.
+const OVERLAY_MERGED_TRAILER = 'Career-Ops-Overlay-Merged: ';
+// rollback()'s commit subject, followed by the backup branch it restored.
+const ROLLBACK_COMMIT_SUBJECT = 'chore: rollback system files from ';
+// A merge that could not record its bases saves them here for the next run.
+const OVERLAY_BASE_RETRY_FILE = 'base-retry.json';
+// The base commits are bookkeeping, not the user's work: a fixed identity
+// keeps them from depending on, or reading as, the user's git config.
+const OVERLAY_COMMIT_IDENTITY = {
+  GIT_AUTHOR_NAME: 'career-ops updater',
+  GIT_AUTHOR_EMAIL: 'updater@career-ops.invalid',
+  GIT_COMMITTER_NAME: 'career-ops updater',
+  GIT_COMMITTER_EMAIL: 'updater@career-ops.invalid',
+};
+const OVERLAY_PENDING_FILE = 'pending.json';
+const BLOB_ID_RE = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+
+/**
+ * Read + validate SYSTEM_OVERLAY_FILE. Each entry must be one file the system
+ * layer ships: a directory would make every file under it an extension point
+ * (a non-goal of #4326), and a user-layer path never needs merging.
+ *
+ * @param {string} [root=ROOT] - Checkout the listed files belong to.
+ * @param {string[]} [systemPaths=SYSTEM_PATHS] - Manifest the entries must fall under.
+ * @param {string} [dataRoot=root] - Data root holding the declaration (the
+ *   checkout unless CAREER_OPS_ROOT or a marker file moves the user layer).
+ * @param {(path: string) => boolean} [shipped] - Whether a release ever
+ *   shipped the file as a file. apply() checks the installed and target
+ *   trees, so a file upstream has since removed still passes; a name that was
+ *   only ever a directory, or a file under a shipped prefix that no release
+ *   had, is refused.
+ * @returns {string[]} Overlaid files. Empty when the file is absent.
+ */
+export function localOverlayPaths(root = ROOT, systemPaths = SYSTEM_PATHS, dataRoot = root, shipped = null) {
+  const file = join(dataRoot, SYSTEM_OVERLAY_FILE);
+  if (!existsSync(file)) return [];
+  const declared = parseLocalPaths(readFileSync(file, 'utf-8'));
+  const userPaths = effectiveUserPaths(root);
+  for (const path of declared) {
+    let reason = path.endsWith('/')
+      ? 'list files one per line, not directories'
+      : unsafeManifestPathReason(path, userPaths);
+    if (!reason && !systemPaths.some((entry) => pathMatchesManifest(path, entry))) {
+      reason = 'it is not a system file, so updates never touch it and there is nothing to merge';
+    }
+    if (!reason) {
+      const absolute = join(root, ...path.split('/'));
+      if (systemPaths.includes(`${path}/`) || (existsSync(absolute) && statSync(absolute).isDirectory())) {
+        reason = 'it is a directory; list files one per line';
+      } else if (shipped && !shipped(path)) {
+        reason = 'neither the installed version nor the update ships it as a file, so there is nothing to merge with';
+      }
+    }
+    if (reason) throw new Error(`${SYSTEM_OVERLAY_FILE}: refusing "${path}" — ${reason}`);
+  }
+  return declared;
+}
+
+/** The ref that pairs an updater backup branch with the overlay base it replaced. */
+export function overlayBaseRefForBackup(backupBranch) {
+  return `${OVERLAY_BASE_BACKUP_PREFIX}${backupBranch}`;
+}
+
+/**
+ * Where the updater keeps overlay copies, conflict files and the pending
+ * resolutions: inside the git directory, which holds no user-layer file, so
+ * none of these writes can replace one. Copies go in one directory per run,
+ * named after its backup branch, which the re-exec'd child shares.
+ *
+ * @param {string} [root=ROOT]
+ * @returns {string} Absolute directory (not created here).
+ */
+export function overlayArtifactRoot(root = ROOT) {
+  return join(gitIn(root, 'rev-parse', '--absolute-git-dir'), 'career-ops', 'overlay');
+}
+
+/**
+ * Save one overlay artifact under `dir`, at the file's own relative path.
+ * Exclusive creation: an existing file is never replaced.
+ *
+ * @param {string} dir - A run directory under overlayArtifactRoot().
+ * @param {string} file - Repo-relative path the artifact belongs to.
+ * @param {{from?: string, content?: Buffer|string, suffix?: string}} what -
+ *   copy `from`, or write `content`; `suffix` is appended to the name.
+ * @returns {string} The absolute path written.
+ */
+export function saveOverlayArtifact(dir, file, { from, content, suffix = '' }) {
+  const dest = join(dir, ...`${file}${suffix}`.split('/'));
+  mkdirSync(dirname(dest), { recursive: true });
+  if (content !== undefined) writeFileSync(dest, content, { flag: 'wx' });
+  else copyFileSync(from, dest, fsConstants.COPYFILE_EXCL);
+  return dest;
+}
+
+/**
+ * Conflicts the user was asked to resolve, by file: the local blob at the
+ * time, the upstream blob it conflicted with, and the conflict file (`merge`).
+ * Once the user resolves that file, a later run merges the resolution against
+ * that upstream blob, which it already contains, instead of conflicting again.
+ *
+ * @param {string} artifactRoot - overlayArtifactRoot().
+ * @returns {Record<string, {local: string, upstream: string, merge?: string}>}
+ */
+export function readOverlayPending(artifactRoot) {
+  try {
+    const parsed = JSON.parse(readFileSync(join(artifactRoot, OVERLAY_PENDING_FILE), 'utf-8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Replace the pending resolutions; an empty map removes the file. */
+export function writeOverlayPending(artifactRoot, pending) {
+  const path = join(artifactRoot, OVERLAY_PENDING_FILE);
+  if (Object.keys(pending).length === 0) {
+    rmSync(path, { force: true });
+    return;
+  }
+  mkdirSync(artifactRoot, { recursive: true });
+  writeFileSync(path, `${JSON.stringify(pending, null, 2)}\n`);
+}
+
+/**
+ * The commit an install started from, for the question "did this install
+ * change the file": the commit it shares with upstream, or, when the two
+ * histories share nothing at all (a fresh `git init` copy, a shallow clone),
+ * the install's own first commit. `baseline` is null when neither can be read;
+ * `mergeBase` is null whenever the histories share nothing.
+ * @returns {{mergeBase: string|null, baseline: string|null}}
+ */
+function installBaseline(upstreamRef, runGit) {
+  let mergeBase = null;
+  try {
+    mergeBase = runGit('merge-base', 'HEAD', upstreamRef) || null;
+  } catch {
+    mergeBase = null;
+  }
+  if (mergeBase) return { mergeBase, baseline: mergeBase };
+  try {
+    const first = runGit('rev-list', '--max-parents=0', 'HEAD')
+      .split('\n').map((l) => l.trim()).filter(Boolean)[0] || null;
+    return { mergeBase, baseline: first };
+  } catch {
+    return { mergeBase, baseline: null };
+  }
+}
+
+/**
+ * The merge ancestor of an overlaid file: the upstream blob its content last
+ * absorbed, before the install's own edits.
+ *
+ * OVERLAY_BASE_REF's entry for the file answers that once an update has
+ * recorded one. Without an entry (the first update that knows about overlays,
+ * a file listed since, or a rollback past them), the attribution
+ * locallyModifiedSystemFiles() relies on: the last update commit that changed
+ * the file installed upstream's blob, unless it is one that merged an overlay
+ * into it. Failing that, the commit the install shares with upstream; an
+ * install that shares none has no ancestor.
+ *
+ * @param {string} file - Repo-relative path.
+ * @param {string} upstreamRef - The pinned target commit.
+ * @param {{git?: Function}} [ctx] - Injectable git runner, for tests.
+ * @returns {string|null} Blob id, or null when no ancestor has the file.
+ */
+export function overlayBaseBlob(file, upstreamRef, ctx = {}) {
+  const runGit = ctx.git || git;
+  const blobAt = (rev) => {
+    try {
+      return runGit('rev-parse', '--verify', '--quiet', `${rev}:${file}`) || null;
+    } catch {
+      return null;
+    }
+  };
+  blobAt.commit = (ref) => {
+    try {
+      return runGit('rev-parse', '--verify', '--quiet', `${ref}^{commit}`) || null;
+    } catch {
+      return null;
+    }
+  };
+  const recorded = blobAt(OVERLAY_BASE_REF);
+  if (recorded) return recorded;
+  try {
+    // A rollback commit put the file back as it was on its backup branch, so
+    // the update it undid is no ancestor of what is on disk: the walk goes on
+    // from that branch, past it. With the branch gone, the starting point is
+    // the only safe answer.
+    let rev = 'HEAD';
+    for (let hops = 0; rev && hops < 32; hops++) {
+      const log = runGit(
+        'log', '--format=%x1e%H%n%B', '--grep=^chore: auto-update system files',
+        `--grep=^${ROLLBACK_COMMIT_SUBJECT}`, rev, '--', file,
+      );
+      let next = null;
+      for (const entry of log.split('\x1e').slice(1)) {
+        const [commit, subject = '', ...body] = entry.trim().split('\n');
+        if (subject.startsWith(ROLLBACK_COMMIT_SUBJECT)) {
+          const branch = subject.slice(ROLLBACK_COMMIT_SUBJECT.length).trim();
+          next = BACKUP_BRANCH_RE.test(branch) ? blobAt.commit(`refs/heads/${branch}`) : null;
+          break;
+        }
+        const trailer = body.find((line) => line.startsWith(OVERLAY_MERGED_TRAILER));
+        let merged = [];
+        try {
+          merged = trailer ? JSON.parse(trailer.slice(OVERLAY_MERGED_TRAILER.length)) : [];
+        } catch {
+          continue; // An unreadable trailer cannot vouch for upstream's blob.
+        }
+        if (!merged.includes(file)) return blobAt(commit.trim());
+      }
+      rev = next;
+    }
+  } catch {
+    // Unreadable history: fall back to the starting point.
+  }
+  // Only a commit shared with upstream. With unrelated histories, the
+  // install's own first commit may already hold the customization, which
+  // would then read as "no local edit" and be checked out over: with no
+  // ancestor, the file is kept instead.
+  const { mergeBase } = installBaseline(upstreamRef, runGit);
+  return mergeBase ? blobAt(mergeBase) : null;
+}
+
+/**
+ * Whether text still carries any line of a diff3 conflict block. Each marker
+ * counts on its own: a resolution that removed only some of them is still
+ * unresolved. `=======` counts only as a whole line, as merge-file writes it.
+ */
+function hasConflictMarkers(text) {
+  return /^(?:<{7}|\|{7}|>{7})(?: |\r?$)|^={7}\r?$/m.test(text);
+}
+
+/**
+ * What a checkout of `content` (git's stored form, LF for text) writes at
+ * `file` under the attributes in force now, so a path a checkout gives CRLF
+ * (`eol=crlf`, `core.autocrlf=true`) keeps CRLF on disk.
+ *
+ * @param {string} file - Repo-relative path whose attributes apply.
+ * @param {Buffer|string} content
+ * @param {{root?: string}} [ctx]
+ * @returns {Buffer}
+ */
+export function overlayCheckoutForm(file, content, ctx = {}) {
+  const root = ctx.root || ROOT;
+  const id = execFileSync('git', ['hash-object', '-w', '--no-filters', '--stdin'], {
+    cwd: root, input: content, encoding: 'utf-8', timeout: gitTimeoutMs(['hash-object']),
+  }).trim();
+  return execFileSync('git', ['cat-file', '--filters', `--path=${file}`, id], {
+    cwd: root, timeout: gitTimeoutMs(['cat-file']), maxBuffer: 256 * 1024 * 1024,
+  });
+}
+
+/**
+ * The conflict file a pending entry names, once the user has resolved it: a
+ * regular file with no conflict markers left. Null while it is unresolved or
+ * gone, so the conflict is reported again.
+ *
+ * @param {{merge?: string}} pending - A readOverlayPending() entry.
+ * @returns {string|null}
+ */
+function resolvedOverlayMerge(pending) {
+  if (typeof pending?.merge !== 'string' || pending.merge === '') return null;
+  try {
+    if (!lstatSync(pending.merge).isFile()) return null;
+    return hasConflictMarkers(readFileSync(pending.merge, 'utf-8')) ? null : pending.merge;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Write merged text over an overlaid file after the checkout, never through a
+ * link: the path must still be a regular file under no symlinked directory.
+ * The bytes go to a sibling first and replace the file by rename, which keeps
+ * its mode and never follows the destination.
+ *
+ * @param {string} file - Repo-relative path.
+ * @param {Buffer|string} content
+ * @param {{root?: string, rename?: Function}} [ctx] - `rename` replaces the
+ *   file (renameSyncWithRetry in apply(), for Windows sharing contention).
+ */
+export function writeOverlayFile(file, content, ctx = {}) {
+  const root = ctx.root || ROOT;
+  const linked = symlinkedAncestor(file, root);
+  if (linked) throw new Error(`${linked} is a symlink; not writing ${file} through it`);
+  const destination = join(root, ...file.split('/'));
+  const stat = lstatSync(destination);
+  if (!stat.isFile()) throw new Error(`${file} is not a regular file after the checkout; not writing to it`);
+  const temp = `${destination}.career-ops-merge-${process.pid}`;
+  try {
+    writeFileSync(temp, content, { flag: 'wx' });
+    chmodSync(temp, stat.mode & 0o777);
+    // apply() passes renameSyncWithRetry (#3046), which it lazy-imports.
+    (ctx.rename || renameSync)(temp, destination);
+  } catch (err) {
+    rmSync(temp, { force: true });
+    throw err;
+  }
+}
+
+/**
+ * Three-way merge each overlaid file with the target's version (#4326).
+ *
+ * It runs before the checkout and writes nothing in the worktree, so a
+ * conflict can stop the update while every file is still as the user left it.
+ * The local side is the worktree file as git would store it (`hash-object
+ * --path` applies the same line-ending conversion a commit would), so
+ * uncommitted edits count and a CRLF checkout does not conflict on every line.
+ *
+ * Results, per file (each carries `base`, the ancestor used, when known):
+ *   - `none`: nothing to merge (no local edit, or the file is gone locally).
+ *     The ordinary update path handles it.
+ *   - `changed`: with `planOnly` (`--force`), a local edit no merge was run for.
+ *   - `merged`: `content` is the clean merge in git's stored form, to convert
+ *     (overlayCheckoutForm) and write after the checkout.
+ *   - `conflict`: `content` carries diff3 conflict markers, and `worktree` is
+ *     the file's own blob (`local` is the merge input, which an accepted
+ *     resolution replaces); without `content`, the file still holds the
+ *     markers of an earlier conflict (`reason`).
+ *   - `kept`: no merge is possible (`reason`); the caller treats the file like
+ *     any other local edit, so it is kept unless `--force` is given.
+ *
+ * @param {string[]} files - localOverlayPaths() entries in this update.
+ * @param {string} targetRef - The pinned target commit.
+ * @param {{root?: string, localSources?: Map<string, string>,
+ *   pending?: Record<string, {local: string, upstream: string, merge?: string}>,
+ *   planOnly?: boolean, retired?: Set<string>}} [ctx] -
+ *   `root` is a test seam. `localSources` maps a file to the path holding this
+ *   install's version when the worktree no longer does (the self-bootstrap
+ *   checkout replaced it). `pending` is readOverlayPending(). `planOnly` skips
+ *   running merges. `retired` lists files the update no longer manages: an
+ *   edited one is kept, never merged, since nothing would stage the result.
+ * @returns {{file: string, status: string, base?: string|null, local?: string,
+ *   upstream?: string, worktree?: string, content?: Buffer, conflicts?: number,
+ *   reason?: string}[]}
+ */
+export function mergeSystemOverlays(files, targetRef, ctx = {}) {
+  const root = ctx.root || ROOT;
+  const runGit = (...args) => gitIn(root, ...args);
+  const blob = (id) => execFileSync('git', ['cat-file', 'blob', id], {
+    cwd: root, timeout: gitTimeoutMs(['cat-file']), maxBuffer: 256 * 1024 * 1024,
+  });
+  const readable = (id) => {
+    try {
+      runGit('cat-file', '-e', `${id}^{blob}`);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const scratch = mkdtempSync(join(tmpdir(), 'career-ops-overlay-'));
+  try {
+    return files.map((file) => {
+      const source = ctx.localSources?.get(file) || join(root, ...file.split('/'));
+      let base = overlayBaseBlob(file, targetRef, { git: runGit });
+      let sourceStat = null;
+      try {
+        sourceStat = lstatSync(source);
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+      if (!sourceStat) return { file, status: 'none', base };
+      // Merged text is only ever written to a regular file: a link would send
+      // the write to whatever it points at.
+      if (!sourceStat.isFile()) return { file, status: 'kept', base, reason: 'it is not a regular file' };
+      let local = runGit('hash-object', '-w', `--path=${file}`, '--', source);
+      // What the file holds now. `local` becomes the resolution when one is
+      // accepted; a new conflict records this one, so the next run still
+      // accepts the file as the user left it.
+      const worktree = local;
+      const pending = ctx.pending?.[file];
+      if (pending) {
+        if (hasConflictMarkers(readFileSync(source, 'utf-8'))) {
+          return { file, status: 'conflict', base, local, reason: 'it still holds the conflict markers of the last update' };
+        }
+        // A resolution counts only when the user resolved the conflict file
+        // the last run wrote: an edit to the file itself says nothing about the
+        // conflicting lines. Once accepted, it already holds that upstream
+        // version, so it is merged against it, not the older ancestor.
+        const resolution = resolvedOverlayMerge(pending);
+        if (resolution && BLOB_ID_RE.test(String(pending.upstream)) && readable(pending.upstream)) {
+          const resolved = runGit('hash-object', '-w', `--path=${file}`, '--', resolution);
+          if (local !== pending.local && local !== resolved) {
+            return {
+              file, status: 'conflict', base, local,
+              reason: `it changed since the conflict, and your resolution in ${resolution} does not have those changes: `
+                + 'add them there, or undo them in the file',
+            };
+          }
+          local = resolved;
+          base = pending.upstream;
+        }
+      }
+      if (!base) return { file, status: 'kept', base, reason: 'no earlier upstream version to merge against' };
+      if (local === base) return { file, status: 'none', base };
+      if (ctx.retired?.has(file)) {
+        return { file, status: 'kept', base, local, reason: 'upstream no longer ships it as a system file' };
+      }
+      let upstream = null;
+      let upstreamMode = null;
+      try {
+        // The parent tree's own listing, matched by name: ls-tree reads path
+        // arguments as patterns.
+        const slash = file.lastIndexOf('/');
+        const name = file.slice(slash + 1);
+        for (const entry of runGit('ls-tree', '-z', `${targetRef}:${slash === -1 ? '' : file.slice(0, slash)}`).split('\0')) {
+          const tab = entry.indexOf('\t');
+          const [mode, type, id] = entry.slice(0, tab).split(' ');
+          if (tab !== -1 && type === 'blob' && entry.slice(tab + 1) === name) [upstream, upstreamMode] = [id, mode];
+        }
+      } catch {
+        upstream = null;
+      }
+      if (!upstream) return { file, status: 'kept', base, local, reason: 'upstream no longer ships it' };
+      if (upstreamMode !== '100644' && upstreamMode !== '100755') {
+        return { file, status: 'kept', base, local, reason: 'upstream ships it as a symbolic link, not a regular file' };
+      }
+      if (ctx.planOnly) return { file, status: 'changed', base, local, upstream };
+
+      const sides = ['local', 'base', 'upstream'].map((name) => join(scratch, name));
+      [local, base, upstream].forEach((id, i) => writeFileSync(sides[i], blob(id)));
+      const args = [
+        'merge-file', '-p', '--diff3',
+        '-L', 'yours', '-L', 'previous upstream', '-L', 'new upstream', ...sides,
+      ];
+      const result = spawnSync('git', args, {
+        cwd: root, timeout: gitTimeoutMs(args), maxBuffer: 256 * 1024 * 1024,
+      });
+      if (result.error) throw result.error;
+      // merge-file exits with the number of conflicts (at most 127), or a
+      // negative value on error, which a binary file produces.
+      const sideIds = { base, local, upstream };
+      // A clean merge stays in git's stored form: the checkout may install new
+      // attributes for the file, so it is converted when written, after it
+      // (overlayCheckoutForm). A conflict is written now, for the user.
+      if (result.status === 0) return { file, status: 'merged', ...sideIds, content: result.stdout };
+      if (result.status > 0 && result.status < 128) {
+        return {
+          file, status: 'conflict', ...sideIds, worktree, content: overlayCheckoutForm(file, result.stdout, { root }), conflicts: result.status,
+        };
+      }
+      return { file, status: 'kept', ...sideIds, reason: `git merge-file could not merge it (${String(result.stderr).trim() || `exit ${result.status}`})` };
+    });
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Which local copy holds an overlaid updater file's local version, once the
+ * self-bootstrap checkout has replaced the worktree file with the target's.
+ *
+ * A parent that knows about overlays lists the files it saved (`handoff`, the
+ * CAREER_OPS_UPDATE_OVERLAY_SOURCES value) into the run directory. A parent
+ * from before overlays passes nothing, but it saved a locally edited updater
+ * file to `<file>.bak` (#2337) before its checkout. That copy is used only when
+ * this run wrote it: no older than the run's backup branch, with the worktree
+ * now holding the target's version. An older `.bak` is never merged.
+ *
+ * That parent goes on with its checkout even when the `.bak` copy fails. A
+ * file it replaced that way, holding a committed customization (HEAD's blob
+ * is neither the target's nor the merge base), is reported in `lost`: merging
+ * the checkout would silently drop the customization, so the caller stops.
+ *
+ * @param {string[]} files - Overlaid files.
+ * @param {{handoff?: string, runDir: string, backupBranch: string,
+ *   targetRef: string, root?: string}} ctx
+ * @returns {{sources: Map<string, string>, lost: string[]}} `sources`: file →
+ *   absolute path of its local version.
+ */
+export function bootstrapOverlaySources(files, ctx) {
+  const root = ctx.root || ROOT;
+  const sources = new Map();
+  const lost = [];
+  if (ctx.handoff !== undefined) {
+    let listed = [];
+    try {
+      listed = JSON.parse(ctx.handoff);
+    } catch {
+      listed = [];
+    }
+    for (const file of files) {
+      if (Array.isArray(listed) && listed.includes(file)) sources.set(file, join(ctx.runDir, ...file.split('/')));
+    }
+    return { sources, lost };
+  }
+  const since = backupTimestamp(ctx.backupBranch);
+  const runGit = (...args) => gitIn(root, ...args);
+  const blobAt = (rev, file) => {
+    try {
+      return runGit('rev-parse', '--verify', '--quiet', `${rev}:${file}`) || null;
+    } catch {
+      return null;
+    }
+  };
+  for (const file of files) {
+    const absolute = join(root, ...file.split('/'));
+    const target = blobAt(ctx.targetRef, file);
+    if (!target || !existsSync(absolute)) continue;
+    if (runGit('hash-object', `--path=${file}`, '--', absolute) !== target) continue;
+    const bak = join(root, ...`${file}.bak`.split('/'));
+    // The branch name keeps whole seconds, so `since` is at or before the
+    // moment the branch, and then the copy, were written.
+    if (since && existsSync(bak) && statSync(bak).mtimeMs >= since) {
+      sources.set(file, bak);
+      continue;
+    }
+    const head = blobAt('HEAD', file);
+    if (head && head !== target && head !== overlayBaseBlob(file, ctx.targetRef, { git: runGit })) lost.push(file);
+  }
+  return { sources, lost };
+}
+
+/**
+ * The merge bases the next update should use: the target's blob for each
+ * overlaid file that received it, and the previous base for one this update
+ * kept at its local version.
+ *
+ * @param {{file: string, base?: string|null}[]} results - mergeSystemOverlays().
+ * @param {Set<string>} preserved - Files the update kept out of its checkout.
+ * @param {string} targetRef - The commit installed.
+ * @param {{git?: Function}} [ctx]
+ * @returns {Map<string, string>} file → blob id.
+ */
+export function nextOverlayBase(results, preserved, targetRef, ctx = {}) {
+  const runGit = ctx.git || git;
+  const next = new Map();
+  for (const { file, base } of results) {
+    let blob = null;
+    if (preserved.has(file)) {
+      blob = base || null;
+    } else {
+      try {
+        blob = runGit('rev-parse', '--verify', '--quiet', `${targetRef}:${file}`) || null;
+      } catch {
+        blob = null;
+      }
+    }
+    if (blob) next.set(file, blob);
+  }
+  return next;
+}
+
+/** A commit whose tree holds exactly `entries` (file → blob id). */
+function overlayBaseCommit(entries, root) {
+  const scratch = mkdtempSync(join(tmpdir(), 'career-ops-overlay-index-'));
+  try {
+    const env = { ...process.env, ...OVERLAY_COMMIT_IDENTITY, GIT_INDEX_FILE: join(scratch, 'index') };
+    const run = (args, input) => execFileSync('git', args, {
+      cwd: root, env, encoding: 'utf-8', input, timeout: gitTimeoutMs(args),
+    }).trim();
+    run(['read-tree', '--empty']);
+    const records = [...entries]
+      .filter(([, blob]) => BLOB_ID_RE.test(blob))
+      .map(([file, blob]) => `100644 ${blob}\t${file}\0`).join('');
+    if (records) run(['update-index', '--add', '-z', '--index-info'], records);
+    return run(['commit-tree', run(['write-tree']), '-m', 'career-ops overlay merge bases']);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Record the merge bases for the next update (nextOverlayBase()), after a
+ * successful one.
+ *
+ * @param {Map<string, string>} entries - file → blob id.
+ * @param {{root?: string}} [ctx]
+ * @returns {string} The commit OVERLAY_BASE_REF now names.
+ */
+export function writeOverlayBase(entries, ctx = {}) {
+  const root = ctx.root || ROOT;
+  const commit = overlayBaseCommit(entries, root);
+  gitIn(root, 'update-ref', OVERLAY_BASE_REF, commit);
+  return commit;
+}
+
+/**
+ * writeOverlayBase() after an update committed, made retryable: the entries
+ * are saved under the artifact root first and removed once the ref holds
+ * them. If the ref write fails, the next update writes them before it merges
+ * anything (settleOverlayBase()); merging against the older bases would read
+ * this update's upstream changes as local edits.
+ *
+ * @param {Map<string, string>} entries - file → blob id.
+ * @param {{root?: string}} [ctx]
+ * @returns {{saved: boolean, error?: Error}} `error` when the ref was not
+ *   written; `saved` whether a later run can retry it.
+ */
+export function recordOverlayBase(entries, ctx = {}) {
+  const root = ctx.root || ROOT;
+  let retryFile = null;
+  try {
+    const artifacts = overlayArtifactRoot(root);
+    mkdirSync(artifacts, { recursive: true });
+    retryFile = join(artifacts, OVERLAY_BASE_RETRY_FILE);
+    writeFileSync(retryFile, `${JSON.stringify(Object.fromEntries(entries), null, 2)}\n`);
+  } catch {
+    retryFile = null;
+  }
+  try {
+    writeOverlayBase(entries, { root });
+  } catch (error) {
+    return { saved: retryFile !== null, error };
+  }
+  if (retryFile) rmSync(retryFile, { force: true });
+  return { saved: retryFile !== null };
+}
+
+/**
+ * Write the bases an earlier update saved but could not record. Throws when
+ * that still fails: apply() then stops before it pairs its backup with stale
+ * bases, and rollback reports the merge base as not restored.
+ *
+ * @param {{root?: string, hint?: string}} [ctx] - `hint` ends the error message.
+ * @returns {boolean} Whether a saved set was written.
+ */
+export function settleOverlayBase(ctx = {}) {
+  const root = ctx.root || ROOT;
+  const retryFile = join(overlayArtifactRoot(root), OVERLAY_BASE_RETRY_FILE);
+  if (!existsSync(retryFile)) return false;
+  try {
+    const saved = JSON.parse(readFileSync(retryFile, 'utf-8'));
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw new Error('not a file → blob map');
+    writeOverlayBase(new Map(Object.entries(saved)), { root });
+  } catch (err) {
+    throw new Error(
+      `The last update could not record ${OVERLAY_BASE_REF}, and writing it now failed too (${err.message}). `
+      + `${ctx.hint ? `${ctx.hint} ` : ''}The bases it needs are in ${retryFile}.`,
+    );
+  }
+  rmSync(retryFile, { force: true });
+  return true;
+}
+
+/**
+ * Pair this run's backup branch with the overlay base in force before it, so
+ * rollback can put that one back. Written as soon as the backup is paired
+ * with its target, before anything can make rollback select it. "No base yet"
+ * is recorded too, as an empty tree, so rollback never has to guess.
+ *
+ * @param {string} backupBranch
+ * @param {{root?: string}} [ctx]
+ */
+export function pairOverlayBase(backupBranch, ctx = {}) {
+  const root = ctx.root || ROOT;
+  const runGit = ctx.git || ((...args) => gitIn(root, ...args));
+  // An error (a timeout, a locked repository) is not "no base": it throws,
+  // stopping the update before checkout, instead of pairing an empty
+  // ancestor that rollback would then restore over the real one.
+  const current = overlayRefTarget(OVERLAY_BASE_REF, runGit);
+  runGit('update-ref', overlayBaseRefForBackup(backupBranch), current || overlayBaseCommit(new Map(), root));
+}
+
+/**
+ * The object `ref` names, or null only when for-each-ref confirms it is
+ * absent. Lookup errors propagate.
+ */
+function overlayRefTarget(ref, runGit) {
+  for (const line of runGit('for-each-ref', '--format=%(objectname) %(refname)', ref).split('\n')) {
+    const [object, name] = line.trim().split(' ');
+    if (name === ref) return object;
+  }
+  return null;
+}
+
+/**
+ * Put back the overlay base paired with the backup rollback restored. A
+ * backup with no pair predates overlays, so no base existed then: the ref is
+ * deleted, but only once the lookup confirms the pair is absent: a lookup or
+ * write that fails throws, so rollback can say so (and be retried) instead of
+ * reporting a clean finish over the wrong ancestor.
+ *
+ * A file rollback could not restore still holds the update's content, so it
+ * keeps its current base (`keep`): its base must match what is on disk.
+ *
+ * @param {string} backupBranch - The backup branch rollback restored.
+ * @param {{git?: Function, root?: string, keep?: string[]}} [ctx] - `git` and
+ *   `root` are test seams; `keep` lists files rollback left as they were.
+ * @returns {string|null} The commit OVERLAY_BASE_REF now names, or null when removed.
+ */
+export function restoreOverlayBase(backupBranch, ctx = {}) {
+  const runGit = ctx.git || git;
+  const lookup = (ref) => overlayRefTarget(ref, runGit);
+  let restored = lookup(overlayBaseRefForBackup(backupBranch));
+  const keep = (ctx.keep || []).filter(Boolean);
+  if (keep.length > 0) {
+    const entriesOf = (commit) => new Map(commit
+      ? runGit('ls-tree', '-r', '-z', commit).split('\0').filter(Boolean).map((line) => {
+        const tab = line.indexOf('\t');
+        return [line.slice(tab + 1), line.slice(0, tab).split(' ')[2]];
+      })
+      : []);
+    const current = entriesOf(lookup(OVERLAY_BASE_REF));
+    const next = entriesOf(restored);
+    for (const file of keep) {
+      if (current.has(file)) next.set(file, current.get(file));
+      else next.delete(file);
+    }
+    restored = overlayBaseCommit(next, ctx.root || ROOT);
+  }
+  if (restored) {
+    runGit('update-ref', OVERLAY_BASE_REF, restored);
+    return restored;
+  }
+  runGit('update-ref', '-d', OVERLAY_BASE_REF);
+  return null;
+}
+
+/**
+ * Remove overlay run directories whose backup branch is gone, the way
+ * pruneStaleTargetRefs() removes their paired refs.
+ *
+ * @param {{root?: string, git?: Function}} [ctx]
+ * @returns {string[]} Run directories removed (their backup branch names).
+ */
+export function pruneOverlayRuns(ctx = {}) {
+  const root = ctx.root || ROOT;
+  const runGit = ctx.git || ((...args) => gitIn(root, ...args));
+  const dir = overlayArtifactRoot(root);
+  if (!existsSync(dir)) return [];
+  const branches = new Set(
+    runGit('for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*')
+      .split('\n').filter(Boolean),
+  );
+  const pruned = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !BACKUP_BRANCH_RE.test(entry.name) || branches.has(entry.name)) continue;
+    rmSync(join(dir, entry.name), { recursive: true, force: true });
+    pruned.push(entry.name);
+  }
+  return pruned;
+}
+
+/**
+ * Put each overlay's saved local version back over the worktree file, after a
+ * failed update restored system paths from HEAD: an uncommitted overlay edit
+ * is in no commit, only in its saved copy (#4326).
+ *
+ * @param {{file: string, copy?: string}[]} overlays - Planned merges with their copies.
+ * @param {{root?: string}} [ctx]
+ * @returns {string[]} Files that could not be put back.
+ */
+export function restoreOverlayCopies(overlays, ctx = {}) {
+  const root = ctx.root || ROOT;
+  const failed = [];
+  for (const { file, copy } of overlays) {
+    if (!copy) continue;
+    try {
+      // As restoreBytesWithoutFollowingLinks(): a link the checkout left at the
+      // path is replaced, and a symlinked parent is refused.
+      const linked = symlinkedAncestor(file, root);
+      if (linked) throw new Error(`${linked} is a symlink; not writing through it`);
+      const destination = join(root, ...file.split('/'));
+      try {
+        if (lstatSync(destination).isSymbolicLink()) unlinkSync(destination);
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+      copyFileSync(copy, destination);
+      console.error(`Put back your local version of ${file} (the copy in ${copy} stays).`);
+    } catch (err) {
+      failed.push(file);
+      console.error(`Could not put back your local version of ${file} (${err.message}); it is in ${copy}.`);
+    }
+  }
+  return failed;
+}
+
+/** The update commit message, naming any file it merged an overlay into. */
+export function updateCommitMessage(version, overlayMerged = []) {
+  const subject = `chore: auto-update system files to v${version}`;
+  return overlayMerged.length > 0
+    ? `${subject}\n\n${OVERLAY_MERGED_TRAILER}${JSON.stringify([...overlayMerged].sort())}`
+    : subject;
+}
+
 function manifestPathSegments(path) {
   const withoutTrailingSlash = path.endsWith('/') ? path.slice(0, -1) : path;
   return withoutTrailingSlash.split('/').map((segment) =>
@@ -547,6 +1419,13 @@ function unsafeManifestPathReason(path, userPaths) {
  * Whether a manifest entry is canonical and cannot address user data.
  * Comparisons against protected paths are segment-based, NFC-normalized, and
  * case-folded so filesystem aliases fail closed on macOS and Windows.
+ *
+ * Trust model:
+ * A self-updater that re-execs the fetched update-system.mjs trusts upstream,
+ * and no guard changes that. The manifest guards defend against a mis-authored
+ * or corrupted manifest and against user-layer paths ever entering the write
+ * set, not against an adversarial release. .env is protected as user-owned in
+ * practice even though only .env.example is shipped in SYSTEM_PATHS.
  */
 export function isSafeManifestPath(path, userPaths = USER_PATHS) {
   return unsafeManifestPathReason(path, userPaths) === null;
@@ -569,7 +1448,7 @@ function filterSafeManifestPaths(paths, userPaths, onRejected = () => {}) {
   return safe;
 }
 
-function assertSafeManifestPaths(paths, userPaths, label) {
+export function assertSafeManifestPaths(paths, userPaths, label) {
   if (!Array.isArray(paths) || paths.length === 0) {
     throw new Error(`${label} is missing or empty; refusing to update`);
   }
@@ -794,8 +1673,13 @@ export function rejectUserLayerPaths(manifestPaths, userPaths, probes = {}) {
   // Segment-boundary containment: `cv` must not claim `cv.md`, and `cv.md` must
   // not claim `cv.md.bak` (the over-match userLayerViolations documents at :655).
   const isUnder = (child, parent) => child.startsWith(`${parent}/`);
-  const declared = userPaths.map(trimSlash);
-  const declaredDirs = userPaths.filter((path) => path.endsWith('/')).map(trimSlash);
+  // Compare case-folded keys, the same normalization userPathCoversDeclaration
+  // already applies through manifestPathSegments(): on a case-insensitive
+  // filesystem a case variant (.ENV, DATA/cv.md) writes the same inode as the
+  // user path it varies, so it must refuse the same way. The probes below keep
+  // the raw spelling — tracked/exists/claimsSubtree describe the real tree.
+  const foldKey = (path) => manifestPathSegments(path).join('/');
+  const declared = userPaths.map(foldKey);
 
   const kept = [];
   const refused = [];
@@ -808,12 +1692,33 @@ export function rejectUserLayerPaths(manifestPaths, userPaths, probes = {}) {
       continue;
     }
     const entry = trimSlash(path);
+    const key = foldKey(path);
     // Names a user path, or stands above one and would sweep it up.
-    if (declared.some((userPath) => entry === userPath || isUnder(userPath, entry))) {
+    if (declared.some((userPath) => key === userPath || isUnder(userPath, key))) {
       refused.push(path);
       continue;
     }
-    if (declaredDirs.some((dir) => isUnder(entry, dir))) {
+    // A child of a declaration, matched against EVERY ancestor declaration,
+    // slashed or not — never just the first match. A fixed user file (.env,
+    // cv.md) has no children — a target spelling one would make git replace
+    // the file with a directory at checkout — so the child is refused
+    // outright. An overlapping subtree claim listed EARLIER (data/ before
+    // data/secrets) must not soften that refusal; only an unbroken chain of
+    // subtree claims adjudicates the child below. The segment boundary in
+    // isUnder() keeps a sibling like .env.example eligible. A declaration
+    // claims a subtree by the trailing-slash spelling, or a directory on disk
+    // or upstream.
+    const ancestors = declared
+      .map((userPath, i) => (isUnder(key, userPath) ? userPaths[i] : null))
+      .filter(Boolean);
+    if (ancestors.length > 0) {
+      const allSubtree = ancestors.every(
+        (declaration) => declaration.endsWith('/') || claimsSubtree(declaration),
+      );
+      if (!allSubtree) {
+        refused.push(path);
+        continue;
+      }
       // A subtree claim inside user territory is open-ended — upstream decides its
       // contents in this release and every later one — so it cannot be adjudicated
       // once and is refused outright.
@@ -1059,6 +1964,28 @@ export function targetIdentityRefusal(targetSha, authoritativeSha, refspec, ctx 
  * @param {boolean} isReexec - Whether this is the re-exec'd child.
  * @returns {string} A message describing the actual state of the install.
  */
+/**
+ * `apply --expect-sha <sha>`: refuse when the commit this run pinned is not the
+ * one the caller previewed. apply() fetches the target again, so without this
+ * a push between the preview and the apply installs something the user never
+ * saw. Pinned once per run, the SHA is exact: no window is left between the
+ * comparison and the install.
+ *
+ * @param {string} targetSha - Commit apply() pinned from its own fetch.
+ * @param {string|null|undefined} expected - Flag value; undefined means unset.
+ * @returns {string|null} Reason to refuse, or null to continue.
+ */
+export function expectedShaRefusal(targetSha, expected) {
+  if (expected === undefined) return null;
+  if (typeof expected !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(expected)) {
+    return '--expect-sha needs a full commit SHA';
+  }
+  if (expected.toLowerCase() !== targetSha.toLowerCase()) {
+    return `the target moved since the preview (previewed ${expected.slice(0, 12)}, upstream is now ${targetSha.slice(0, 12)}); review the new version and run the update again`;
+  }
+  return null;
+}
+
 export function refusalMessage(targetSha, reason, isReexec) {
   const state = isReexec
     ? 'The self-bootstrap files (update-system.mjs and its import closure) were already\n' +
@@ -1098,16 +2025,18 @@ export function pruneStaleTargetRefs(ctx = {}) {
     runGit('for-each-ref', '--format=%(refname)', 'refs/heads/backup-pre-update-*')
       .split('\n').filter(Boolean),
   );
-  const prefix = 'refs/backup-pre-update-target/';
-  const targetRefs = runGit('for-each-ref', '--format=%(refname)', prefix)
-    .split('\n').filter(Boolean);
   const pruned = [];
-  for (const targetRef of targetRefs) {
-    const backupBranch = targetRef.slice(prefix.length);
-    if (!BACKUP_BRANCH_RE.test(backupBranch)) continue;
-    if (branches.has(`refs/heads/${backupBranch}`)) continue;
-    runGit('update-ref', '-d', targetRef);
-    pruned.push(targetRef);
+  // The overlay base a backup replaced (#4326) is paired the same way.
+  for (const prefix of ['refs/backup-pre-update-target/', OVERLAY_BASE_BACKUP_PREFIX]) {
+    const targetRefs = runGit('for-each-ref', '--format=%(refname)', prefix)
+      .split('\n').filter(Boolean);
+    for (const targetRef of targetRefs) {
+      const backupBranch = targetRef.slice(prefix.length);
+      if (!BACKUP_BRANCH_RE.test(backupBranch)) continue;
+      if (branches.has(`refs/heads/${backupBranch}`)) continue;
+      runGit('update-ref', '-d', targetRef);
+      pruned.push(targetRef);
+    }
   }
   return pruned;
 }
@@ -1480,7 +2409,7 @@ function redirectToMainCheckout(cmd, argv = process.argv, env = process.env) {
     if (cmd === 'check') {
       // Agents stay quiet on unknown statuses (AGENTS.md); `apply` carries the
       // actionable message.
-      console.log(JSON.stringify({ status: 'worktree-without-main', local: localVersion(), worktree_branch: target.branch }));
+      console.log(JSON.stringify({ status: 'worktree-without-main', local: localVersion(), worktree_branch: target.branch, detail: target.error }));
       return 0;
     }
     throw new Error(target.error);
@@ -1592,10 +2521,12 @@ export function parsePorcelainStatus(status) {
     const code = field.slice(0, 2);
     entries.push({ code, path: field.slice(3) });
     // R (rename) and C (copy) always sit in the first status column and are
-    // followed by one extra field — the origin path. Emit it too.
+    // followed by one extra field — the origin path. Emit it too. A rename's
+    // origin is marked: it is gone from the index and the disk, which a
+    // restore has to put back, where a copy's origin still exists.
     if (code[0] === 'R' || code[0] === 'C') {
       const origin = fields[++i];
-      if (origin) entries.push({ code, path: origin });
+      if (origin) entries.push(code[0] === 'R' ? { code, path: origin, renameOrigin: true } : { code, path: origin });
     }
   }
   return entries;
@@ -2436,26 +3367,13 @@ export function locallyModifiedSystemFiles(paths, upstreamRef = 'FETCH_HEAD', ct
   // what it started from, and is used instead. The upstream difference is NOT
   // a usable fallback here: in a copy with no local edits every file upstream
   // has touched since reads as different from upstream, gets preserved, and
-  // never updates again without `--force`.
-  let mergeBase = null;
-  try {
-    mergeBase = runGit('merge-base', 'HEAD', upstreamRef) || null;
-  } catch {
-    mergeBase = null;
-  }
+  // never updates again without `--force`. installBaseline() is shared with
+  // the overlay merge's last-resort ancestor (#4326).
+  const { mergeBase, baseline } = installBaseline(upstreamRef, runGit);
   // A pending snapshot identifies files delivered by the withheld update,
   // not a replacement for the install's history baseline. Preserved local
   // customizations must remain candidates even when the snapshot carries them.
   const stagedBaseline = stagedUpdateBaseline(runGit, paths);
-  let baseline = mergeBase;
-  if (!baseline) {
-    try {
-      baseline = runGit('rev-list', '--max-parents=0', 'HEAD')
-        .split('\n').map((l) => l.trim()).filter(Boolean)[0] || null;
-    } catch {
-      baseline = null;
-    }
-  }
 
   const differsFromUpstream = new Set(diffNames(upstreamRef));
   // No readable history at all leaves the previous `HEAD` fallback: it diffs
@@ -2535,6 +3453,98 @@ export function locallyModifiedSystemFiles(paths, upstreamRef = 'FETCH_HEAD', ct
         }
       } catch {
         // An unreadable comparison keeps the candidates: over-report.
+      }
+    }
+
+    // Files an update delivered that still differ from what it delivered. The
+    // content is upstream's when upstream published it AFTER the delivered
+    // version: the install took a newer upstream file ahead of a release, in a
+    // commit of its own. Reporting it preserves it, the next update commit then
+    // does not change it, and the delivered version stays the reference on
+    // every later update, so the file never updates again. The direction
+    // matters: content upstream published BEFORE the delivered version is a
+    // revert the user chose, and stays reported (#3129).
+    const deliveredDiffers = [...changedLocally].filter((file) => deliveredBy.has(file));
+    if (deliveredDiffers.length > 0) {
+      try {
+        // Mode and blob each update commit installed, per file. A version is
+        // matched on both, so upstream's content with a mode upstream never
+        // shipped (a local chmod) stays the user's (#6891 review).
+        const deliveredVersion = new Map();
+        for (const [commit, files] of byCommit) {
+          const pending = files.filter((file) => changedLocally.has(file));
+          for (const batch of argvBatches(pending)) {
+            for (const line of runGit('ls-tree', '-r', '--full-tree', commit, '--', ...batch).split('\n')) {
+              const tab = line.indexOf('\t');
+              if (tab < 0) continue;
+              const [mode, , sha] = line.slice(0, tab).split(' ');
+              deliveredVersion.set(line.slice(tab + 1), `${mode} ${sha}`);
+            }
+          }
+        }
+        // `mode sha` of the new side of a `--raw` line, or null for a zero sha:
+        // a deletion, or a worktree file git did not hash, which stays reported.
+        const rawVersion = (line) => {
+          const parts = line.slice(0, line.indexOf('\t')).split(' ');
+          return parts[3] && !/^0+$/.test(parts[3]) ? `${parts[1]} ${parts[3]}` : null;
+        };
+        const worktreeVersion = new Map();
+        for (const batch of argvBatches(deliveredDiffers)) {
+          for (const line of runGit('diff', '--raw', '--no-abbrev', '--no-renames', upstreamRef, '--', ...batch).split('\n')) {
+            if (!line.startsWith(':')) continue;
+            const version = rawVersion(line);
+            if (version) worktreeVersion.set(line.slice(line.indexOf('\t') + 1), version);
+          }
+        }
+        // The commits that published each version of each path upstream. A
+        // merge is diffed against its first parent, so a version that exists
+        // only as a merge's resolution is attributed to that merge. Git older
+        // than 2.31 has no --diff-merges, and the throw keeps the candidates.
+        const publishedRange = mergeBase ? `${mergeBase}..${upstreamRef}` : upstreamRef;
+        const publishedBy = new Map();
+        for (const batch of argvBatches(deliveredDiffers)) {
+          const log = runGit('log', '--diff-merges=first-parent', '--raw', '--no-abbrev', '--no-renames', '--format=%x1e%H', publishedRange, '--', ...batch);
+          let commit = null;
+          for (const line of log.split('\n')) {
+            if (line.startsWith('\x1e')) {
+              commit = line.slice(1).trim();
+              continue;
+            }
+            if (!commit || !line.startsWith(':')) continue;
+            const version = rawVersion(line);
+            if (!version) continue;
+            const path = line.slice(line.indexOf('\t') + 1);
+            if (!publishedBy.has(path)) publishedBy.set(path, new Map());
+            const byVersion = publishedBy.get(path);
+            if (!byVersion.has(version)) byVersion.set(version, new Set());
+            byVersion.get(version).add(commit);
+          }
+        }
+        const isAncestor = (older, newer) => {
+          try {
+            runGit('merge-base', '--is-ancestor', older, newer);
+            return true;
+          } catch {
+            return false;
+          }
+        };
+        for (const file of deliveredDiffers) {
+          // Both versions must be found upstream: without the delivered one,
+          // newer and older cannot be told apart, and over-reporting is the
+          // safe side.
+          const versions = publishedBy.get(file);
+          const delivered = versions?.get(deliveredVersion.get(file));
+          const taken = versions?.get(worktreeVersion.get(file));
+          if (!delivered || !taken) continue;
+          // Newer means published on history that already held the delivered
+          // version: a commit that published it is an ancestor of one that
+          // published the worktree's. Position in a log listing cannot say
+          // this once a merge joins two lines of history (#6891 review).
+          const newer = [...taken].some((t) => [...delivered].some((d) => d !== t && isAncestor(d, t)));
+          if (newer) changedLocally.delete(file);
+        }
+      } catch {
+        // Unreadable history keeps the candidates: over-report.
       }
     }
 
@@ -2693,9 +3703,22 @@ export function pathFullyPreserved(path, preservedPaths, preservedSet, ref, ctx 
   if (preservedSet.size === 0) return false;
   const runGitQuiet = ctx.git || gitQuiet;
   const isDirectory = path.endsWith('/');
-  const preservedHere = preservedPaths.filter((f) => (isDirectory ? f.startsWith(path) : f === path));
+  // A slashless entry can still claim a directory: the validators accept that
+  // spelling, so a preserved file under `entry/` marks the directory case,
+  // while an exact match marks the file case. preservedPaths describe the
+  // LOCAL tree; when the TARGET ships the other kind, the caller's
+  // preservedCheckoutCollision() check has already refused the entry before
+  // this skip can hide it.
+  const preservedHere = isDirectory
+    ? preservedPaths.filter((f) => f.startsWith(path))
+    : preservedPaths.filter((f) => f === path || f.startsWith(`${path}/`));
   if (preservedHere.length === 0) return false;
-  if (!isDirectory) return true;
+  // An exactly preserved file skips WITHOUT an upstream lookup: the string
+  // match already proves the local content stays, and the lookup both cost a
+  // round-trip per preserved file and broke the update when it failed (#2337
+  // / test 9b). A target directory in the file's place never reaches here —
+  // the collision check runs first at every call site that holds the listing.
+  if (!isDirectory && preservedHere.includes(path)) return true;
   let upstreamFiles = [];
   try {
     upstreamFiles = runGitQuiet('ls-tree', '-r', '--name-only', ref, '--', path)
@@ -2799,6 +3822,14 @@ export function planSystemCheckout(updatePaths, preservedPaths, upstreamFiles) {
   for (const path of updatePaths) {
     const spec = path.endsWith('/') ? path.slice(0, -1) : path;
     const upstream = upstreamFiles.filter((f) => f === spec || f.startsWith(`${spec}/`));
+    // A cross-version file/directory collision is classified before the
+    // fully-preserved shortcut, so the exact-preserve skip can never hide a
+    // shipped directory. The entry routes to checkout, where
+    // checkoutSystemPathsBatched() refuses it before any git run.
+    if (preservedCheckoutCollision(path, preservedPaths, upstreamFiles)) {
+      plan.checkout.push(path);
+      continue;
+    }
     // The loop's rule, fed this listing instead of a per-directory ls-tree.
     const fullyPreserved = pathFullyPreserved(path, preservedPaths, preservedSet, '', { git: () => upstream.join('\n') });
     if (fullyPreserved === true) plan.preserved.push(path);
@@ -2806,6 +3837,148 @@ export function planSystemCheckout(updatePaths, preservedPaths, upstreamFiles) {
     else plan.checkout.push(path);
   }
   return plan;
+}
+
+const foldedUpstreamCache = new WeakMap();
+/** Folded copy of an upstream listing, computed once per listing (callers pass the same array for every manifest entry). */
+function foldedListing(files) {
+  let folded = foldedUpstreamCache.get(files);
+  if (!folded) {
+    folded = files.map(foldedPath);
+    foldedUpstreamCache.set(files, folded);
+  }
+  return folded;
+}
+
+/**
+ * Whether a manifest entry cannot be checked out safely because the LOCAL
+ * preserved layout and the TARGET tree disagree about what the entry is: one
+ * side holds a file where the other holds a directory. preservedPaths
+ * describe the local tree, upstreamFiles the target's, and across versions an
+ * entry can change kind. Neither checkout resolution is acceptable — naming
+ * the bare entry would write the target's content over the preserved side,
+ * and expanding would silently skip what the target ships — so the caller
+ * refuses before any git run. Returns a short reason string, or null when the
+ * entry is safe to check out. An empty listing bounds the guarantee: a
+ * genuinely empty target tree and an unavailable listing are indistinguishable
+ * here, so no collision is asserted then and the entry proceeds under the
+ * caller's existing absent-upstream handling.
+ *
+ * @param {string} path - Manifest entry (`dir/` or a file, either spelling).
+ * @param {string[]} preservedPaths - Files the update keeps out of the checkout.
+ * @param {string[]} upstreamFiles - Every file in the target tree (`ls-tree -r --name-only`).
+ * @returns {string | null}
+ */
+export function preservedCheckoutCollision(path, preservedPaths, upstreamFiles) {
+  if (upstreamFiles.length === 0) return null;
+  // Folded like manifest screening: on a case-insensitive filesystem
+  // `lib/Local` and `lib/local` are one location. The folding is conservative
+  // (it can only add aliases), which is safe on case-sensitive ones too.
+  const fold = foldedPath;
+  const dir = fold(path.endsWith('/') ? path : `${path}/`);
+  const spec = fold(path.endsWith('/') ? path.slice(0, -1) : path);
+  const preservedChildren = preservedPaths.some((file) => fold(file).startsWith(dir));
+  const preservedExact = preservedPaths.some((file) => fold(file) === spec);
+  const foldedUpstream = foldedListing(upstreamFiles);
+  const targetFile = foldedUpstream.some((file) => file === spec);
+  const targetDir = foldedUpstream.some((file) => file.startsWith(dir));
+  if (preservedChildren && targetFile && !targetDir) {
+    return `the target ships ${spec} as a file but preserved local files sit under it as a directory`;
+  }
+  if (preservedExact && targetDir && !targetFile) {
+    return `the target ships ${spec} as a directory but a preserved local file stands in its place`;
+  }
+  return null;
+}
+
+/**
+ * Whether ONE concrete checkout spec cannot be written safely because the
+ * preserved local layout disagrees about its shape — the entry-level
+ * preservedCheckoutCollision() check applied at the depth the checkout
+ * actually writes. A manifest entry can be clean at the top while a target
+ * file sits where preserved local files form a directory (`lib/nested` shipped
+ * as a file, `lib/nested/local.md` preserved), or a target directory sits on a
+ * preserved local file's place. Git resolves either by deleting the preserved
+ * side, so both planners refuse the entry before any git run. Ordinary
+ * siblings share neither prefix and still update.
+ *
+ * @param {string} spec - Concrete target file the checkout would write.
+ * @param {string[]} preservedPaths - Files the update keeps out of the checkout.
+ * @returns {string | null}
+ */
+export function preservedSpecCollision(spec, preservedPaths) {
+  const file = spec.endsWith('/') ? spec.slice(0, -1) : spec;
+  const foldedFile = foldedPath(file);
+  for (const preserved of preservedPaths) {
+    const foldedPreserved = foldedPath(preserved);
+    if (foldedPreserved === foldedFile) continue;
+    if (foldedPreserved.startsWith(`${foldedFile}/`)) {
+      return `the target ships ${file} as a file but preserved local files sit under it as a directory`;
+    }
+    if (foldedFile.startsWith(`${foldedPreserved}/`)) {
+      return `the target ships files under ${preserved} but a preserved local file stands in its place`;
+    }
+  }
+  return null;
+}
+
+/**
+ * The pathspecs apply()'s per-path fallback checkout names for one manifest
+ * entry, by the same rule checkoutSystemPathsBatched() plans the batched run:
+ * a directory entry with preserved files under it, spelled `dir/` or `dir`,
+ * expands to its upstream files minus the preserved ones; every other entry
+ * names itself. The
+ * fallback passes --literal-pathspecs, so no `:(exclude)` spec can reach it —
+ * there it would be read as a literal filename, fail the checkout, and abort
+ * the update (#3825 review). An empty result means the entry's upstream
+ * content is all preserved and there is nothing to check out. An empty
+ * upstreamFiles means the target tree listing is unavailable or the tree is
+ * empty; the entry then names itself and the loop's absent-upstream handling
+ * decides.
+ *
+ * @param {string} path - Manifest entry (`dir/` or a file).
+ * @param {string[]} preservedPaths - Files the update keeps out of the checkout.
+ * @param {string[]} upstreamFiles - Every file in the target tree (`ls-tree -r --name-only`).
+ * @returns {string[]}
+ */
+export function fallbackCheckoutSpecs(path, preservedPaths, upstreamFiles) {
+  if (upstreamFiles.length === 0) return [path];
+  // A directory entry need not end in '/': the manifest validators accept the
+  // slashless spelling, so directory-ness is read from the TARGET listing —
+  // the entry claims a directory exactly when the listing ships children
+  // under `dir/`. preservedPaths describe the local tree; when the two trees
+  // disagree about the entry's kind the entry names itself here and
+  // preservedCheckoutCollision() makes the caller refuse. Matching `dir/`
+  // with its slash keeps `mode` from claiming `modes/`.
+  const dir = path.endsWith('/') ? path : `${path}/`;
+  const targetChildren = upstreamFiles.filter((file) => file.startsWith(dir));
+  if (targetChildren.length === 0) return [path];
+  if (!preservedPaths.some((file) => file.startsWith(dir))) return [path];
+  const preservedSet = new Set(preservedPaths);
+  return targetChildren.filter((file) => !preservedSet.has(file));
+}
+
+/**
+ * The fallback's literal checkout for one manifest entry, in argvBatches()
+ * runs under the same ARGV_BUDGET rule checkoutSystemPathsBatched() uses: a
+ * directory entry with preserved files under it can expand to thousands of
+ * filenames, and one git call carrying all of them outgrows a Windows
+ * command line, aborting an update that batching would have completed. The
+ * fixed arguments (including the pinned target and the '--' separator)
+ * count against each batch's budget. Throws on the first failed batch; the
+ * caller's per-path restore then covers whatever earlier batches wrote.
+ *
+ * @param {string[]} fallbackSpecs - Output of fallbackCheckoutSpecs() for the entry.
+ * @param {string} targetCommit
+ * @param {{git?: Function}} [ctx] - `git` is a test seam.
+ */
+export function fallbackCheckoutBatched(fallbackSpecs, targetCommit, ctx = {}) {
+  const runGitQuiet = ctx.git || gitQuiet;
+  const fixedArgs = ['--literal-pathspecs', 'checkout', targetCommit, '--'];
+  const fixed = fixedArgs.reduce((total, arg) => total + arg.length + 1, 0);
+  for (const batch of argvBatches(fallbackSpecs, { budget: ARGV_BUDGET - fixed })) {
+    runGitQuiet(...fixedArgs, ...batch);
+  }
 }
 
 /**
@@ -2832,13 +4005,36 @@ export function checkoutSystemPathsBatched(updatePaths, preservedPaths, upstream
   const attempted = ctx.attempted || [];
   const plan = planSystemCheckout(updatePaths, preservedPaths, upstreamFiles);
   const preservedSet = new Set(preservedPaths);
+  // Refuse a cross-version file/directory collision before any git run: the
+  // checkout would either write the target over the preserved local side or
+  // silently skip what the target ships. Every entry is preflighted before
+  // the first batch writes anything, so a collision late in the list cannot
+  // leave a partial primary write behind. In normal apply the fallback
+  // loop's own collision check runs before the pathFullyPreserved skip, so
+  // the refusal speaks there too.
+  for (const path of plan.checkout) {
+    const collision = preservedCheckoutCollision(path, preservedPaths, upstreamFiles);
+    if (collision) throw new Error(`Cannot check out ${path}: ${collision}`);
+  }
   // Each pathspec, and the manifest entry it came from. A file entry that is
-  // itself preserved never reaches plan.checkout, so only a directory entry can
-  // have preserved files under it.
+  // itself preserved reaches plan.checkout only in the collision shape just
+  // refused, so below only a directory entry can have preserved files under
+  // it.
   const entryOf = new Map();
   for (const path of plan.checkout) {
-    const hasPreserved = path.endsWith('/') && preservedPaths.some((file) => file.startsWith(path));
-    const specs = hasPreserved ? upstreamFiles.filter((file) => file.startsWith(path) && !preservedSet.has(file)) : [path];
+    // Either directory spelling: a slashless entry with preserved files under
+    // it must expand the same way, or the bare-directory checkout would write
+    // upstream's files over the preserved ones.
+    const dir = path.endsWith('/') ? path : `${path}/`;
+    const hasPreserved = preservedPaths.some((file) => file.startsWith(dir));
+    const specs = hasPreserved ? upstreamFiles.filter((file) => file.startsWith(dir) && !preservedSet.has(file)) : [path];
+    // The entry-level collision check above looks at the entry itself; a
+    // collision can also sit BELOW it, between a concrete target file and the
+    // preserved local layout. Refuse here too, still before the first write.
+    for (const spec of specs) {
+      const specCollision = preservedSpecCollision(spec, preservedPaths);
+      if (specCollision) throw new Error(`Cannot check out ${path}: ${specCollision}`);
+    }
     for (const spec of specs) entryOf.set(spec, path);
   }
   // Literal: with no `:(exclude)` magic left, a file name from the target tree
@@ -2894,6 +4090,7 @@ export function revertPaths(paths, protectedPaths = new Set(), ctx = {}) {
   if (paths.length === 0) return;
   const stranded = [];
   const unchecked = [];
+  const unrestored = [];
   // A file the update kept out is never one of its additions either.
   if (exclude.length > 0) protectedPaths = new Set([...protectedPaths, ...exclude]);
   // Must restore from HEAD, not from the index (#915 bug 1). After
@@ -2913,21 +4110,32 @@ export function revertPaths(paths, protectedPaths = new Set(), ctx = {}) {
     if (kept.includes(pathspec)) continue;
     if (kept.length === 0 || headHasFilesBesides(pathspec, kept, runGit)) {
       try {
-        runGit('checkout', 'HEAD', '--', p, ...kept.map((file) => `${EXCLUDE_PATHSPEC_PREFIX}${file}`));
+        // literal: a kept file is a real filename, and one like `docs/[x].md`
+        // read as a glob would exclude the wrong files and reset this one.
+        runGit('checkout', 'HEAD', '--', p, ...kept.map((file) => `${LITERAL_EXCLUDE_PATHSPEC_PREFIX}${file}`));
       } catch (err) {
         // Only remove if the path genuinely doesn't exist in HEAD.
-        // Other errors (permissions, corrupt refs) should re-throw.
         let existsInHead = true;
         try { runGit('cat-file', '-e', `HEAD:${pathspec}`); } catch { existsInHead = false; }
-        if (existsInHead) throw err;
-        // A file newly introduced by the update is removed so the working tree
-        // matches HEAD. A directory is not removed wholesale: it may already have
-        // held the user's own untracked files before the update created it
-        // upstream, and deleting it took those along. removeAdditionsNotInHead()
-        // below deletes only what the update added to it.
-        if (!isDirectoryPath(p, join(root, pathspec))) {
-          try { runGit('rm', '-f', '--ignore-unmatch', '--', pathspec); } catch { /* ignore */ }
-          try { rmSync(join(root, pathspec), { force: true }); } catch { /* already gone */ }
+        if (existsInHead) {
+          // A persistent write blocker (an unwritable directory, a file held
+          // open) can defeat the HEAD checkout itself: the old behaviour
+          // rethrew here, which skipped the additions cleanup below and every
+          // path after this one. Record the failure with its specific error
+          // and fall through instead - the update's additions under the path
+          // are still removed, the remaining paths are still restored, and
+          // the caller hears the honest failure once everything was tried.
+          unrestored.push(`${pathspec} (${String(err.message).split('\n')[0]})`);
+        } else {
+          // A file newly introduced by the update is removed so the working tree
+          // matches HEAD. A directory is not removed wholesale: it may already have
+          // held the user's own untracked files before the update created it
+          // upstream, and deleting it took those along. removeAdditionsNotInHead()
+          // below deletes only what the update added to it.
+          if (!isDirectoryPath(p, join(root, pathspec))) {
+            try { runGit('rm', '-f', '--ignore-unmatch', '--', pathspec); } catch { /* ignore */ }
+            try { rmSync(join(root, pathspec), { force: true }); } catch { /* already gone */ }
+          }
         }
       }
     }
@@ -2947,6 +4155,7 @@ export function revertPaths(paths, protectedPaths = new Set(), ctx = {}) {
   // restored first; then the caller hears it failed, so it does not report a
   // full restore and points at `rollback` instead.
   const problems = [];
+  if (unrestored.length > 0) problems.push(`could not restore from HEAD: ${unrestored.join(', ')}`);
   if (stranded.length > 0) problems.push(`could not remove ${stranded.length} file(s) the update added: ${stranded.join(', ')}`);
   if (unchecked.length > 0) problems.push(`could not list what the update added under ${unchecked.join(', ')}`);
   if (problems.length > 0) throw new Error(problems.join('; '));
@@ -3007,6 +4216,36 @@ export function restoreAfterFailedUpdate(paths, protectedPaths, { what, ...ctx }
 }
 
 /**
+ * Put a saved copy's bytes back at a worktree path without following a link.
+ *
+ * A forced checkout can replace a user's file with a symlink (upstream tracks
+ * some paths as mode 120000). copyFileSync() follows a symlink at its
+ * destination, so a plain copy would write the user's bytes into the link's
+ * referent, a different file. A symlink at the destination is removed first so
+ * the copy recreates a regular file at the path; a symlinked parent directory
+ * is refused, since the write would land outside the path's own directory.
+ * The source copy is never touched, so a failure leaves the .bak in place.
+ *
+ * @param {string} root - Repo root.
+ * @param {string} backup - Repo-relative source copy.
+ * @param {string} file - Repo-relative destination.
+ * @param {Function} copyFile - copyFileSync or a test seam.
+ */
+function restoreBytesWithoutFollowingLinks(root, backup, file, copyFile) {
+  const linked = symlinkedAncestor(file, root);
+  if (linked) throw new Error(`${linked} is a symlink; not writing through it`);
+  const destination = join(root, ...file.split('/'));
+  let isLink = false;
+  try {
+    isLink = lstatSync(destination).isSymbolicLink();
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  if (isLink) unlinkSync(destination);
+  copyFile(join(root, ...backup.split('/')), destination);
+}
+
+/**
  * Put an install's own edits to updater files back after a failed self-reexec.
  *
  * The self-bootstrap overwrites updater files this install had changed, after
@@ -3025,7 +4264,7 @@ export function restoreBootstrapBackups(backups, ctx = {}) {
   const failed = [];
   for (const { file, backup } of backups) {
     try {
-      copyFile(join(root, ...backup.split('/')), join(root, ...file.split('/')));
+      restoreBytesWithoutFollowingLinks(root, backup, file, copyFile);
       console.error(`Put back your local version of ${file} (the copy in ${backup} stays).`);
     } catch (err) {
       failed.push(file);
@@ -3033,6 +4272,336 @@ export function restoreBootstrapBackups(backups, ctx = {}) {
     }
   }
   return failed;
+}
+
+/**
+ * The pre-update index entry (mode + blob) for every path that was STAGED
+ * before apply() ran, read from the porcelain snapshot already taken at the
+ * start. Unstaged and untracked paths need no record: restoring them means
+ * returning the index to HEAD's entry, which `git reset -q HEAD -- <path>`
+ * does without any saved state.
+ *
+ * @param {{code: string, path: string}[]} statusEntries - parsePorcelainStatus() output.
+ * @param {{gitRaw?: Function, root?: string}} [ctx] - Test seams.
+ * @returns {Map<string, {mode: string, sha: string}>}
+ */
+export function capturePreUpdateIndex(statusEntries, ctx = {}) {
+  const root = ctx.root || ROOT;
+  const runRaw = ctx.gitRaw || ((...args) => gitRawIn(root, ...args));
+  const staged = new Set(
+    statusEntries
+      .filter((entry) => entry.code[0] !== ' ' && entry.code[0] !== '?' && entry.code[0] !== '!')
+      .map((entry) => entry.path),
+  );
+  const state = new Map();
+  // The index and the worktree are recorded apart, because a deletion can be
+  // in either one alone:
+  // - `D ` + `?? path`: the entry was removed from the index and a new file
+  //   put on disk. The index has no entry; the file stays (deleted: false).
+  // - `MD` / `AD`: an edit was staged, then the file deleted. The staged blob
+  //   is recorded below; the file is absent (deleted: true).
+  // - ` D`: an unstaged deletion. The index is HEAD's; the file is absent.
+  // - a rename's origin: the entry moved to the destination and the file with
+  //   it. It is the staged deletion's shape, or a checkout that recreates it
+  //   is undone as a HEAD reset — which resurrects the file and degrades the
+  //   staged rename to a copy.
+  // A checkout that recreated an absent file is then undone as a deletion
+  // instead of being reset to HEAD's entry (which would resurrect the file).
+  const untracked = new Set(statusEntries.filter((entry) => entry.code === '??').map((entry) => entry.path));
+  for (const entry of statusEntries) {
+    const stagedDeletion = entry.code[0] === 'D' || entry.renameOrigin === true;
+    if (stagedDeletion || entry.code[1] === 'D') {
+      state.set(entry.path, { deleted: !untracked.has(entry.path), stagedDeletion });
+      if (stagedDeletion) staged.delete(entry.path);
+    }
+  }
+  if (staged.size === 0) return state;
+  // ls-files -s records mode and blob for every index entry; -z keeps quoting
+  // out of unusual names, the same reason the status parse uses it.
+  for (const record of runRaw('ls-files', '-s', '-z').split('\0')) {
+    if (!record) continue;
+    const tab = record.indexOf('\t');
+    const [mode, sha] = record.slice(0, tab).split(' ');
+    const path = record.slice(tab + 1);
+    if (!staged.has(path)) continue;
+    const entry = { ...state.get(path), mode, sha };
+    // The worktree state is a third fact, independent of HEAD and the staged
+    // blob: one edit can be staged while the disk holds other content — bytes
+    // the local-edit detector credits to upstream (taken ahead of a release,
+    // or a reverted edit), so no .bak protects them. Record what the disk
+    // held so a failed update restores exactly that state:
+    // - a symlink is recorded by its TARGET and recreated, never followed:
+    //   hashing it would read the referent, and writing the staged blob would
+    //   materialize a regular file over the link;
+    // - a regular file's RAW bytes and exec bit, read straight from disk: a
+    //   git blob round trip would run the clean and smudge filters
+    //   (autocrlf, eol attributes, custom filters), which are not byte-exact;
+    //   the path instead of guessing the disk held the staged blob.
+    const diskPath = join(root, ...path.split('/'));
+    let stat = null;
+    try {
+      stat = lstatSync(diskPath);
+    } catch (err) {
+      // ENOENT is the staged-then-deleted shape: nothing on disk to record,
+      // and the restore removes what the checkout recreated.
+      if (err?.code !== 'ENOENT') entry.worktreeCaptureFailed = true;
+    }
+    if (stat?.isSymbolicLink()) {
+      try {
+        entry.worktreeSymlink = readlinkSync(diskPath);
+      } catch {
+        entry.worktreeCaptureFailed = true;
+      }
+    } else if (stat?.isFile()) {
+      entry.worktreePerms = stat.mode & 0o7777;
+      try {
+        entry.worktreeBytes = readFileSync(diskPath);
+      } catch {
+        entry.worktreeCaptureFailed = true;
+      }
+    } else if (stat) {
+      // A directory, FIFO, socket or device is not a regular file: reading it
+      // would block or return nothing meaningful, so the path is reported as
+      // unrecorded and its bytes are left as the checkout wrote them.
+      entry.worktreeCaptureFailed = true;
+    }
+    state.set(path, entry);
+  }
+  return state;
+}
+
+/**
+ * Re-take the pre-update snapshot at a write boundary: after the fetch and the
+ * other network waits, immediately before updater or system files are backed
+ * up and checked out. The snapshot apply() takes at its start predates those
+ * waits. A path the user edited or staged during them is not in it, so a
+ * failed update would reset that edit to HEAD (it is not "protected") and a
+ * restaged blob would come back as the older entry. Both the dirty-path set and
+ * the staged-entry map are rebuilt in place from current status, so every
+ * holder of them (protected set, restore exclusions, dirty-state restore)
+ * sees the same, current picture. The user-layer violation check still
+ * compares against this snapshot, so only changes made AFTER the boundary
+ * can be attributed to the update.
+ *
+ * @param {Set<string>} statusPaths - initialStatusPaths, rebuilt in place.
+ * @param {Map<string, object>} indexState - initialIndexState, rebuilt in place.
+ * @param {{statusEntries?: {code: string, path: string}[], gitRaw?: Function, root?: string}} [ctx] - Test seams.
+ * @returns {string[]} Paths dirty now that were not in the snapshot being replaced.
+ */
+export function refreshPreUpdateSnapshot(statusPaths, indexState, ctx = {}) {
+  // Read first: a failed status leaves the snapshot being replaced untouched.
+  const entries = ctx.statusEntries || gitStatusEntries(ctx.root || ROOT);
+  const fresh = capturePreUpdateIndex(entries, ctx);
+  const added = entries.map((entry) => entry.path).filter((file) => !statusPaths.has(file));
+  statusPaths.clear();
+  for (const entry of entries) statusPaths.add(entry.path);
+  indexState.clear();
+  for (const [file, value] of fresh) indexState.set(file, value);
+  return added;
+}
+
+/**
+ * Create a short-named sibling (`.cor-<8 hex>`) with `create(path)`, an
+ * exclusive create (symlinkSync, or openSync with 'wx') that fails rather than
+ * overwrite. Ownership is explicit, not inferred from an error code: the
+ * sibling is ours only once `create` has returned, and we then record its
+ * device/inode. A failure inside `create` never makes the path ours, so
+ * nothing is removed (EEXIST retries under a new name; any other error
+ * propagates with the path untouched). Limit: a path race by another process
+ * between the identity check and rmSync is not prevented.
+ * @param {string} dir
+ * @param {(path: string) => (number|void)} create - May return an open fd it created.
+ * @param {{tempSuffix?: () => string}} [ctx] - Test seam for the random suffix.
+ * @returns {{path: string, dev: bigint, ino: bigint}} The path this call created.
+ */
+function createRestoreSibling(dir, create, ctx = {}) {
+  const suffix = ctx.tempSuffix || (() => randomBytes(4).toString('hex'));
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const path = join(dir, `.cor-${suffix()}`);
+    let fd;
+    try {
+      fd = create(path);
+    } catch (err) {
+      if (err && err.code === 'EEXIST') continue;
+      throw err;
+    }
+    // Identity of the object we created: the open descriptor when we hold one.
+    const st = typeof fd === 'number' ? fstatSync(fd, { bigint: true }) : lstatSync(path, { bigint: true });
+    return { path, fd, dev: st.dev, ino: st.ino };
+  }
+  throw new Error('could not find an unused temporary name for the restore');
+}
+
+/**
+ * Remove a sibling this restore created, but only if the path still is that
+ * same object (device and inode): if something replaced it since, it is not
+ * ours and stays.
+ * @param {{path: string, dev: bigint, ino: bigint}} sibling
+ */
+function removeOwnedSibling(sibling) {
+  try {
+    const st = lstatSync(sibling.path, { bigint: true });
+    if (st.dev === sibling.dev && st.ino === sibling.ino) rmSync(sibling.path, { force: true });
+  } catch { /* already gone: nothing to remove */ }
+}
+
+/**
+ * Return every pre-update-dirty path a failed update's checkouts wrote to its
+ * exact pre-update state, where revertPaths() deliberately leaves them alone
+ * (resetting them to HEAD would destroy an edit the checkout left
+ * byte-identical, and a preserved file was never written at all). For each
+ * written dirty file:
+ * - the worktree gets the local edit back from its .bak when the checkout
+ *   overwrote different bytes (the --force shape backupSystemFiles() covers);
+ *   an equal-content edit needs no copy, since the checkout wrote the same
+ *   bytes it found;
+ * - the index gets its pre-update entry back: the recorded mode+blob for an
+ *   edit staged before apply, HEAD's entry for an unstaged one (or no entry,
+ *   when HEAD does not track the path), so `git status` after the restore
+ *   shows exactly what the user had rather than the blob the checkout staged.
+ * Failures are reported, not thrown: every other path still gets its restore,
+ * matching revertPaths()'s record-and-continue contract.
+ *
+ * @param {string[]} entries - Manifest entries the update's checkouts wrote.
+ * @param {{initialStatusPaths: Set<string>, initialIndexState: Map<string, {mode: string, sha: string}>, backupByFile?: Map<string, string>, preservedSet?: Set<string>}} state
+ * @param {{git?: Function, root?: string, copyFile?: Function}} [ctx] - Test seams.
+ * @returns {string[]} Files whose pre-update state could not be fully restored.
+ */
+export function restoreWrittenDirtyState(entries, state, ctx = {}) {
+  const root = ctx.root || ROOT;
+  const copyFile = ctx.copyFile || copyFileSync;
+  const runGit = ctx.git || gitQuiet;
+  const backupByFile = state.backupByFile || new Map();
+  const preservedSet = state.preservedSet || new Set();
+  // A forced-overwritten IGNORED file is at-risk and backed up like any
+  // untracked one (#5088), but `git status --untracked-files=all` does not
+  // report ignored paths, so initialStatusPaths never names it: only its .bak
+  // records that the update wrote over pre-update local content. Include the
+  // backed-up files, or the restore drops the staged blob the checkout wrote
+  // without putting the user's bytes back.
+  const dirtyCandidates = new Set([...state.initialStatusPaths, ...backupByFile.keys()]);
+  const writtenDirty = [...dirtyCandidates].filter((file) =>
+    !preservedSet.has(file) && entries.some((entry) => pathMatchesManifest(file, entry)));
+  const unrestored = [];
+  for (const file of writtenDirty) {
+    const backup = backupByFile.get(file);
+    if (!backup) continue;
+    try {
+      restoreBytesWithoutFollowingLinks(root, backup, file, copyFile);
+      console.error(`Put back your local version of ${file} (the copy in ${backup} stays).`);
+    } catch (err) {
+      unrestored.push(`${file} (${String(err.message).split('\n')[0]})`);
+    }
+  }
+  for (const file of writtenDirty) {
+    const staged = state.initialIndexState.get(file);
+    const backup = backupByFile.get(file);
+    try {
+      // The file the checkout recreated is removed below, and a symlinked
+      // parent would point that delete outside the worktree: refuse it here,
+      // before the index changes, as restoreBytesWithoutFollowingLinks does.
+      const linked = staged?.deleted ? symlinkedAncestor(file, root) : null;
+      if (linked) throw new Error(`${linked} is a symlink; the recreated file was left in place`);
+      // The index first, independently of what is on disk: a staged deletion
+      // had no entry (update-index removes it whatever the file holds, where
+      // `git rm --cached` refuses content that differs from HEAD and the
+      // index), a staged edit had its recorded blob, anything else HEAD's.
+      if (staged?.stagedDeletion) runGit('update-index', '--force-remove', '--', file);
+      else if (staged?.sha) {
+        runGit('update-index', '--cacheinfo', `${staged.mode},${staged.sha},${file}`);
+        // The worktree goes back to its own recorded pre-update bytes, not
+        // assumed to be the staged blob: the .bak put back above covers an
+        // at-risk edit, but an edit the local-edit detector credits to a
+        // previous update gets no backup, and its on-disk bytes can be the
+        // staged edit, the update's own content taken ahead of a release, or
+        // a reverted edit. The recorded raw bytes (or symlink target) are
+        // written back directly, never through git's clean and smudge
+        // filters, which are not byte-exact. Skipped when the disk already
+        // matches, and refused through a symlinked parent for
+        // restoreBytesWithoutFollowingLinks()'s reason.
+        if (!backup) {
+          const linkedParent = symlinkedAncestor(file, root);
+          if (linkedParent) throw new Error(`${linkedParent} is a symlink; the pre-update worktree state was not put back`);
+          if (staged.worktreeCaptureFailed) throw new Error('the pre-update worktree state could not be recorded, so the checkout\'s bytes were left as they are');
+          const diskPath = join(root, ...file.split('/'));
+          if (staged.worktreeSymlink !== undefined) {
+            // The path was itself a symlink: put the link back, never its referent's bytes.
+            let current = null;
+            try {
+              current = lstatSync(diskPath).isSymbolicLink() ? readlinkSync(diskPath) : null;
+            } catch { /* absent: recreate below */ }
+            if (current !== staged.worktreeSymlink) {
+              // Create the replacement first, then rename it over the path, so a
+              // failed symlink creation leaves the checkout's file in place.
+              const linkTmp = createRestoreSibling(dirname(diskPath), (p) => symlinkSync(staged.worktreeSymlink, p), ctx);
+              try {
+                (ctx.rename || renameSync)(linkTmp.path, diskPath);
+              } catch (err) {
+                removeOwnedSibling(linkTmp);
+                throw err;
+              }
+            }
+          } else if (staged.worktreeBytes) {
+            // Raw bytes back, written directly: `git restore` would pass them
+            // through the smudge filter. A symlink the checkout left at the
+            // path is unlinked first so the write cannot follow it.
+            let current = null;
+            let currentPerms = null;
+            let isLink = false;
+            try {
+              const st = lstatSync(diskPath);
+              isLink = st.isSymbolicLink();
+              currentPerms = st.mode & 0o7777;
+              if (!isLink) current = readFileSync(diskPath);
+            } catch { /* absent: written below */ }
+            const wantedPerms = staged.worktreePerms ?? 0o644;
+            if (!(current && current.equals(staged.worktreeBytes) && currentPerms === wantedPerms)) {
+              // Replace rather than overwrite, and only after a complete write:
+              // the checkout's file may be more readable than the user's was,
+              // so the bytes go into a new sibling created with the recorded
+              // permissions, then renamed over the path. A failed write leaves
+              // the existing file in place (rename also replaces a symlink
+              // itself without following it).
+              // A short basename in the same directory: appending to the file's own name
+              // can exceed NAME_MAX for a long path component.
+              // Exclusive create (no overwrite); the bytes are then written
+              // without following a symlink swapped in at that name.
+              const tmp = createRestoreSibling(
+                dirname(diskPath),
+                (p) => openSync(p, 'wx', 0o600),
+                ctx,
+              );
+              try {
+                // Write and chmod through the descriptor we created, never by
+                // reopening the pathname.
+                (ctx.writeFile || ((_p, data, fd) => writeFileSync(fd, data)))(tmp.path, staged.worktreeBytes, tmp.fd);
+                fchmodSync(tmp.fd, wantedPerms);
+                closeSync(tmp.fd);
+                tmp.fd = undefined;
+                (ctx.rename || renameSync)(tmp.path, diskPath);
+              } catch (err) {
+                if (tmp.fd !== undefined) { try { closeSync(tmp.fd); } catch { /* ignore */ } }
+                removeOwnedSibling(tmp);
+                throw err;
+              }
+            }
+          }
+          // No record and no capture failure: the path was absent before the
+          // update (a staged edit then deleted); it is removed again below.
+        }
+      } else runGit('--literal-pathspecs', 'reset', '-q', 'HEAD', '--', file);
+      // Then the worktree: a file absent before the update is removed again.
+      // An untracked replacement (deleted: false) was put back from its .bak.
+      if (staged?.deleted) rmSync(join(root, ...file.split('/')), { force: true });
+    } catch (err) {
+      unrestored.push(`${file} (${String(err.message).split('\n')[0]})`);
+    }
+  }
+  if (unrestored.length > 0) {
+    console.error(`Could not fully restore the pre-update state of: ${unrestored.join(', ')}`);
+    console.error('Run `node update-system.mjs rollback` to return to the version before this update.');
+  }
+  return unrestored;
 }
 
 /**
@@ -3150,21 +4719,60 @@ export function expandToShippedFiles(paths, ref = 'FETCH_HEAD', ctx = {}) {
   const seen = new Set();
   const files = [];
   const take = (p) => { if (p && !seen.has(p)) { seen.add(p); files.push(p); } };
+  // Deliberately uncaught, for the same reason as isTracked: `ls-tree --
+  // absent/` exits 0 with empty output, so a stale manifest entry needs no
+  // handling here. A throw is therefore a real failure — an unreadable ref,
+  // a timeout, a corrupt object store — and swallowing it would report "this
+  // directory ships nothing" and drop every file under it from staging.
+  //
+  // -z: raw, NUL-separated names. Without it git quotes anything non-ASCII
+  // per core.quotePath, and a quoted name is not a usable pathspec.
+  // --literal-pathspecs: a directory prefix still resolves, but no name is
+  // ever reinterpreted as a glob.
+  const expandDir = (dir) => {
+    const listed = runGit('--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', ref, '--', dir);
+    for (const file of listed.split('\0')) take(file);
+  };
+
+  // A slashless entry can still name a directory in the target tree (#7250):
+  // passed through as a filename it reaches addPaths, whose rejectDirectories
+  // guard throws on it, and the update stops at staging. Probe every slashless
+  // entry in ONE ls-tree so ordinary file entries stay a single extra call for
+  // the whole manifest; only actual directories pay for a recursive listing.
+  const slashless = paths.filter((path) => !path.endsWith('/'));
+  const slashlessSet = new Set(slashless);
+  const slashlessDirs = new Set();
+  if (slashless.length > 0) {
+    // -t: a probe covering both `lib` and `lib/nested` descends into lib for
+    // the nested pathspec, and without -t git drops the lib tree record from
+    // the output. The parent then reads as an ordinary file below, a bare
+    // directory reaches addPaths, and its guard stops the update at staging.
+    // argvBatches with the fixed arguments counted: several hundred slashless
+    // entries in one call can outgrow a Windows command line, and this probe
+    // is deliberately uncaught (see above), so it must not be able to throw
+    // for that reason outside the staging try.
+    const fixedArgs = ['--literal-pathspecs', 'ls-tree', '-z', '-t', ref, '--'];
+    const fixed = fixedArgs.reduce((total, arg) => total + arg.length + 1, 0);
+    let probed = '';
+    for (const batch of argvBatches(slashless, { budget: ARGV_BUDGET - fixed })) {
+      probed += runGit(...fixedArgs, ...batch);
+    }
+    for (const record of probed.split('\0')) {
+      if (!record) continue;
+      const tab = record.indexOf('\t');
+      if (tab === -1) continue;
+      // "<mode> SP <type> SP <sha> TAB <name>"; a prefix pathspec could match
+      // a longer name, so only an exact hit on a probed entry counts.
+      if (record.slice(0, tab).split(' ')[1] === 'tree' && slashlessSet.has(record.slice(tab + 1))) {
+        slashlessDirs.add(record.slice(tab + 1));
+      }
+    }
+  }
 
   for (const path of paths) {
-    if (!path.endsWith('/')) { take(path); continue; }
-    // Deliberately uncaught, for the same reason as isTracked: `ls-tree --
-    // absent/` exits 0 with empty output, so a stale manifest entry needs no
-    // handling here. A throw is therefore a real failure — an unreadable ref,
-    // a timeout, a corrupt object store — and swallowing it would report "this
-    // directory ships nothing" and drop every file under it from staging.
-    //
-    // -z: raw, NUL-separated names. Without it git quotes anything non-ASCII
-    // per core.quotePath, and a quoted name is not a usable pathspec.
-    // --literal-pathspecs: a directory prefix still resolves, but no name is
-    // ever reinterpreted as a glob.
-    const listed = runGit('--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', ref, '--', path);
-    for (const file of listed.split('\0')) take(file);
+    if (path.endsWith('/')) { expandDir(path); continue; }
+    if (slashlessDirs.has(path)) { expandDir(`${path}/`); continue; }
+    take(path);
   }
   return files;
 }
@@ -3387,6 +4995,7 @@ function rejectDirectories(paths, root) {
 // place that has to recognise such an entry again — the index-commit guard —
 // reads the prefix from here rather than re-spelling it.
 const EXCLUDE_PATHSPEC_PREFIX = ':(exclude)';
+const LITERAL_EXCLUDE_PATHSPEC_PREFIX = ':(exclude,literal)';
 
 /**
  * The concrete FILE list to stage and scope-commit for an update.
@@ -4066,11 +5675,12 @@ async function checkMainChannel(local, marker, runCurlGet, localSha, runGitProbe
   //
   // VERSION is release metadata, not a complete description of the system
   // tree. Compare the installed commit with main as well, so same-version
-  // manifest/file drift is visible (#2630). A failed commit lookup is
-  // deliberately conservative: version checks still work offline/behind a
-  // restricted git transport. The main-ref lookup runs alongside the version
-  // sources, not after them: sequentially, a black-holed network paid the curl
-  // budget twice before the git fallback even started.
+  // manifest/file drift is visible (#2630). A failed commit lookup in a git
+  // checkout reports update-available (reason main-commit-unresolved), never
+  // up-to-date (#7095): the user asked for main, and an unknown main commit is
+  // not proof the install matches it. The main-ref lookup runs alongside the
+  // version sources, not after them: sequentially, a black-holed network paid
+  // the curl budget twice before the git fallback even started.
   const [rawVersion, releaseRaw, remoteCommit] = await Promise.all([
     runCurlGet(RAW_VERSION_URL, [], (reason) => { failed.version = reason; }),
     runCurlGet(RELEASES_API, [
@@ -4095,9 +5705,10 @@ async function checkMainChannel(local, marker, runCurlGet, localSha, runGitProbe
     try {
       const release = JSON.parse(releaseRaw);
       changelog = release.body || '';
-      const rawTag = String(release.tag_name || '').trim();
-      const match = rawTag.match(SEMVER_RE);
-      releaseVersion = match ? match[1] : '';
+      // Only a career-ops release counts, the same test apply() and the release
+      // channel's latestRelease() use. SEMVER_RE alone takes any `-v<semver>`
+      // tag, so a sibling `web-v2.0.0` release read as career-ops 2.0.0 (#7329).
+      releaseVersion = releaseTagVersion(release.tag_name);
     } catch {
       // Unparseable body; treat as no release source
     }
@@ -4182,7 +5793,14 @@ async function checkMainChannel(local, marker, runCurlGet, localSha, runGitProbe
     }
   }
 
-  if (compareVersions(local, remote) >= 0 && !systemTreeDrift) {
+  // In a git checkout, a failed main-ref lookup (rate limit, filtered API host)
+  // leaves drift unknown (#7095). Saying up-to-date would end the update flow
+  // before the main preview the user asked for, so report the conservative
+  // answer instead. With no checkout (localCommit empty) there is no drift
+  // check to run, and the version comparison alone decides, as before.
+  const mainCommitUnresolved = Boolean(localCommit) && !remoteCommit;
+
+  if (compareVersions(local, remote) >= 0 && !systemTreeDrift && !mainCommitUnresolved) {
     return { status: 'up-to-date', local, remote, local_commit: localCommit || undefined, ...(localSha ? { local_sha: localSha } : {}), remote_commit: remoteCommit || undefined };
   }
 
@@ -4195,7 +5813,9 @@ async function checkMainChannel(local, marker, runCurlGet, localSha, runGitProbe
     status: 'update-available',
     local,
     remote,
-    reason: systemTreeDrift ? 'system-files-changed' : 'version-changed',
+    reason: systemTreeDrift
+      ? 'system-files-changed'
+      : (compareVersions(local, remote) < 0 ? 'version-changed' : 'main-commit-unresolved'),
     local_commit: localCommit || undefined,
     ...(localSha ? { local_sha: localSha } : {}),
     remote_commit: remoteCommit || undefined,
@@ -4219,6 +5839,17 @@ async function check() {
   // update-available would only lead the agent to offer an update that fails.
   if (outsideGitCheckout()) {
     console.log(JSON.stringify({ status: 'not-a-git-checkout', local: localVersion() }));
+    return;
+  }
+  // A checkout git cannot read: git missing, or refusing the directory (a
+  // container running git as a user other than the checkout's owner gets
+  // "detected dubious ownership"). Both channels would answer without the
+  // local commit, up-to-date included, while apply() fails here.
+  try {
+    gitQuiet('rev-parse', 'HEAD');
+  } catch (err) {
+    const detail = String(err.stderr || '').trim().split(/\r?\n/)[0] || err.message;
+    console.log(JSON.stringify({ status: 'checkout-unreadable', local: localVersion(), detail }));
     return;
   }
 
@@ -4508,6 +6139,11 @@ export function shellQuoteArg(value) {
 export function updateCommitCommand(version, usedIndexCommit, expandedPathsToStage, ctx = {}) {
   const message = `chore: auto-update system files to v${version}`;
   if (usedIndexCommit) return `git commit -m "${message}"`;
+  // --literal-pathspecs is a GLOBAL git option (commitPathspecs passes it the
+  // same way): ahead of the subcommand, so an expanded filename holding
+  // brackets can never glob-match a different tracked file. Behind `commit`
+  // the flag does not exist and the command fails outright.
+  const literal = 'git --literal-pathspecs commit';
   // Reuse the scoped commit's file on failure. Withheld commits need their own
   // file, written by the same helper: large updates exceed Windows argv limits.
   let pathspecArgs;
@@ -4518,7 +6154,7 @@ export function updateCommitCommand(version, usedIndexCommit, expandedPathsToSta
     // Match main's recovery fallback if the git directory is not writable.
     pathspecArgs = `-- ${expandedPathsToStage.map(p => `'${p.replace(/'/g, "'\\''")}'`).join(' ')}`;
   }
-  return `git commit -m "${message}" ${pathspecArgs}`;
+  return `${literal} -m "${message}" ${pathspecArgs}`;
 }
 
 /**
@@ -4667,7 +6303,13 @@ async function apply() {
   const commitOnBranch = commitOnBranchOptIn();
   const updateConfirmed = process.argv.includes('--confirm') ||
     (isReexec && (process.env.CAREER_OPS_UPDATE_CONFIRM === '1' || legacyReexec));
-  const initialStatusPaths = new Set(gitStatusEntries().map(entry => entry.path));
+  const initialStatusEntries = gitStatusEntries();
+  const initialStatusPaths = new Set(initialStatusEntries.map(entry => entry.path));
+  // The pre-update index entry for every staged path, so a failed update can
+  // put the index back exactly: a staged edit stays staged, an unstaged one
+  // returns to HEAD's entry, and neither inherits the blob a checkout staged
+  // over it.
+  const initialIndexState = capturePreUpdateIndex(initialStatusEntries);
   // Backups created by this apply run are expected updater output, not user
   // files the checkout modified. Record only successful copies so an unrelated
   // pre-existing .bak can never receive this exemption.
@@ -4707,16 +6349,10 @@ async function apply() {
     return;
   }
 
-  // Check for lock
-  const lockFile = join(ROOT, '.update-lock');
-  if (existsSync(lockFile) && !isReexec) {
+  // Claim the lock atomically: two concurrent applies must not both win.
+  if (!isReexec && !claimUpdateLock(ROOT)) {
     console.error('Update already in progress (.update-lock exists). If stuck, delete it manually.');
     process.exit(1);
-  }
-
-  // Create lock
-  if (!isReexec) {
-    writeFileSync(lockFile, new Date().toISOString());
   }
 
   try {
@@ -4798,11 +6434,22 @@ async function apply() {
       ? pinInheritedTarget(inheritedTarget)
       : pinRefToCommit('FETCH_HEAD');
 
+    // Overlay merge bases an earlier update saved but could not record (#4326)
+    // are the bases in force: write them before this backup is paired with
+    // the current one, or rollback would restore the bases from before that
+    // update under its files. Failing that, stop before anything is paired.
+    if (settleOverlayBase({ hint: 'Overlaid files are not merged until it is: nothing was changed.' })) {
+      console.log(`Recorded the overlay merge bases the last update could not (${OVERLAY_BASE_REF}).`);
+    }
+
     // Pair the attempted target with this run's backup as soon as it is pinned.
     // Rollback reads this durable ref; FETCH_HEAD is process-global and any
     // later fetch can move it. A re-exec inherits its parent's commit, so it
     // re-pairs the same one.
     git('update-ref', pairedTargetRef, targetCommit);
+    // And with the overlay merge base in force before it (#4326), before
+    // anything can make rollback select this backup.
+    pairOverlayBase(backupBranch);
 
     // 2b. Verify the target before touching a single file, on both axes.
     //
@@ -4820,6 +6467,8 @@ async function apply() {
     if (!inheritedTarget) {
       const identity = targetIdentityRefusal(targetCommit, authoritativeCommit, targetRefspec);
       if (identity) throw new Error(refusalMessage(targetCommit, identity, isReexec));
+      const moved = expectedShaRefusal(targetCommit, argvFlagValue(process.argv, '--expect-sha'));
+      if (moved) throw new Error(refusalMessage(targetCommit, moved, isReexec));
       if (!authoritativeCommit) {
         console.error(`Note: could not reach the GitHub ref API, so the target could not be cross-checked against upstream ${targetRefspec}.`);
         console.error(`It is still the commit this run fetched from ${CANONICAL_REPO} ${targetRefspec}.`);
@@ -4830,9 +6479,29 @@ async function apply() {
     if (refusal) {
       throw new Error(refusalMessage(targetCommit, refusal, isReexec));
     }
+
+    // The data root holds the user layer, including config/system-overlay.txt
+    // and the profile whose template variants step 3b preserves.
+    let dataRoot = ROOT;
+    let profilePaths = [];
+    try {
+      const { getCareerOpsRoot, getProfilePath } = await import('./path-resolver.mjs');
+      dataRoot = getCareerOpsRoot();
+      // The override's profile and the data root's own: the templates directory
+      // is the data root's, so a variant either one selects must survive.
+      profilePaths = [getProfilePath(), getProfilePath(dataRoot)];
+    } catch (err) {
+      // A refused root is a misconfiguration the resolver exists to report:
+      // falling back would read the overlay list and profile from the code
+      // root without a word.
+      if (err?.name === 'UnsafeDataRootError') throw err;
+      // Very old targets may not have path-resolver.mjs yet; ROOT is the
+      // historical data root and remains the safe compatibility fallback.
+    }
     if (!isReexec) {
       try {
         pruneStaleTargetRefs();
+        pruneOverlayRuns();
       } catch (err) {
         // Retention housekeeping must not prevent an otherwise safe update.
         console.error(`Updater warning: could not prune stale backup target refs (${err.message}).`);
@@ -4842,9 +6511,13 @@ async function apply() {
     // The fetched manifest is trusted updater code, but its paths still reach
     // git. Validate their canonical form before even the self-bootstrap
     // checkout, and fail closed when the target updater or its manifest is
-    // missing/corrupt. Whether an entry names the user layer is not decided
-    // here: rejectUserLayerPaths refuses those entry by entry (3a), so one bad
-    // entry cannot block every install.
+    // missing/corrupt. Once effectiveUserPaths() is available below, the same
+    // lists are validated against it too, and the outcomes differ by kind:
+    // a malformed (non-canonical) entry aborts before the self-bootstrap, a
+    // user-layer entry in the target updater's re-exec import closure is fatal
+    // because a refused import cannot be skipped, and an ordinary user-layer
+    // manifest entry is refused per entry, out loud, before any system
+    // checkout, with the rest of the update completing (#3782).
     try {
       git('show', `${targetCommit}:update-system.mjs`);
     } catch (err) {
@@ -4863,6 +6536,32 @@ async function apply() {
     // the local list, which must not be empty on the first upgrade to this layout.
     adoptTargetManifest(remoteSystemPaths);
     const manifestUserPaths = effectiveUserPaths();
+    // Overlay declarations are checked against the installed and the target
+    // manifest together (#4326): a listed file upstream has since dropped must
+    // reach the ordinary deletion handling, not a "not a system file" refusal.
+    let installedSystemPaths = [];
+    try {
+      installedSystemPaths = manifestSystemPathsAt('HEAD').paths;
+    } catch {
+      // Unreadable: the two lists below still cover every current file.
+    }
+    const overlayManifest = mergePathLists(SYSTEM_PATHS, remoteSystemPaths, installedSystemPaths);
+    // ...and each must be a file the installed tree or the target tree holds.
+    const overlayShipped = (path) => ['HEAD', targetCommit].some((rev) => {
+      try {
+        return gitQuiet('cat-file', '-t', `${rev}:${path}`) === 'blob';
+      } catch {
+        return false;
+      }
+    });
+    // A target manifest entry naming the user layer (cv.md, data/, .env) is a
+    // manifest error, but refusing it must not abort the update (#3782): the
+    // merged-list refusal below drops the entry out loud before any checkout,
+    // so one bad entry never bricks every install's updates. The re-exec
+    // import closure below stays fatal - a refused import cannot be skipped
+    // without breaking the target updater. MANIFEST_USER_PATH_OVERLAPS keeps
+    // the byte-exact system scaffolds (.gitkeep keepers, dir READMEs) inside
+    // user directories allowed through the refusal's overlap rules.
     const validatedManifestPaths = assertCanonicalManifestPaths(
       mergePathLists(SYSTEM_PATHS, remoteSystemPaths, BOOTSTRAP_PATHS),
       'Merged updater manifest',
@@ -4873,6 +6572,8 @@ async function apply() {
       // The .bak copies of updater files this install had edited, for the catch:
       // restoring from HEAD alone would leave those edits only in the .bak.
       const bootstrapBackups = [];
+      // The same for overlaid updater files (#4326), copied under the git dir.
+      const overlayCopies = [];
       // What this process checked out for the child, declared outside the try so
       // the catch can put it back: a child that fails would otherwise leave the
       // target's updater files in place over the old system files.
@@ -4912,6 +6613,8 @@ async function apply() {
             + 'Your files were NOT touched. Please report this — it is a manifest error.',
           );
         }
+        // Same boundary for the self-bootstrap checkout the parent runs first.
+        refreshPreUpdateSnapshot(initialStatusPaths, initialIndexState);
         const bootstrapAtRisk = locallyModifiedSystemFiles(reexecFiles, targetCommit);
         if (bootstrapAtRisk.length > 0) {
           console.log('');
@@ -4926,6 +6629,25 @@ async function apply() {
           }
           console.log('Self-bootstrap must load the upstream versions; the local versions remain in the backups above.');
           console.log('');
+        }
+        // An overlaid updater file (#4326) is replaced here too, before the
+        // child can merge it. Copy each one into this run's artifact directory,
+        // flagged above or not (a merged overlay is committed, so attribution
+        // reads it as upstream's), and tell the child to merge from the copy.
+        // A copy that fails stops the update: the checkout below would leave
+        // the local version nowhere.
+        const declaredOverlays = localOverlayPaths(ROOT, overlayManifest, dataRoot, overlayShipped);
+        const overlayRunDir = join(overlayArtifactRoot(), backupBranch);
+        const overlaySources = [];
+        for (const file of reexecFiles.filter((f) => declaredOverlays.includes(f))) {
+          const source = join(ROOT, ...file.split('/'));
+          if (!existsSync(source)) continue;
+          try {
+            overlayCopies.push({ file, copy: saveOverlayArtifact(overlayRunDir, file, { from: source }) });
+            overlaySources.push(file);
+          } catch (err) {
+            throw new Error(`Could not save your overlaid ${file} before loading the new updater (${err.message}). Nothing was changed.`);
+          }
         }
         checkedOutForReexec = reexecFiles;
         git('--literal-pathspecs', 'checkout', targetCommit, '--', ...reexecFiles);
@@ -4954,6 +6676,7 @@ async function apply() {
             // The child must install the tree this parent pinned and verified,
             // not whatever its own fetch of targetRef happens to resolve.
             CAREER_OPS_UPDATE_TARGET_SHA: targetCommit,
+            CAREER_OPS_UPDATE_OVERLAY_SOURCES: JSON.stringify(overlaySources),
             ...(updateForce ? { CAREER_OPS_UPDATE_FORCE: '1' } : {}),
             ...(commitOnBranch ? { CAREER_OPS_UPDATE_COMMIT_ON_BRANCH: '1' } : {}),
             // Keep the legacy confirmation channel for older target updaters;
@@ -4978,8 +6701,20 @@ async function apply() {
         }
         // The child restores what it checked out itself; the files it was
         // loaded from are this process's to put back.
-        restoreAfterFailedUpdate(checkedOutForReexec, initialStatusPaths, { what: 'updater file(s) loaded to run the new version' });
+        // Pre-update-dirty updater files are excluded from the HEAD reset: a
+        // genuine local edit has a .bak that restoreBootstrapBackups() puts
+        // back, and an edit whose content already matched the target was no
+        // edit the checkout changed — resetting it to HEAD would lose it.
+        restoreAfterFailedUpdate(checkedOutForReexec, initialStatusPaths, { what: 'updater file(s) loaded to run the new version', exclude: [...initialStatusPaths] });
         restoreBootstrapBackups(bootstrapBackups);
+        // restoreBootstrapBackups() returns the worktree bytes; the index can
+        // still hold the blob the bootstrap checkout staged over a pre-update
+        // edit. Put the pre-update index entries back too.
+        restoreWrittenDirtyState(checkedOutForReexec, { initialStatusPaths, initialIndexState });
+        // The guarded restore: a link the checkout or the restores above left
+        // at the path is replaced, never written through, and a symlinked
+        // parent is refused.
+        restoreOverlayCopies(overlayCopies);
         if (timedOut) {
           // A killed child may have stopped between two checkouts without
           // restoring anything of its own.
@@ -5028,51 +6763,14 @@ async function apply() {
       console.log('');
     }
 
-    // 3b. Local edits to system files (#2337). The checkout is a raw overwrite,
-    // so anything this install fixed locally and upstream has not adopted is
-    // about to vanish silently. Default is to KEEP the local version and say
-    // so; `--force` overwrites. Either way a .bak of the local content is
-    // written first, so the fix is recoverable even from the forced path.
-    const preservedPaths = [];
-    const atRisk = locallyModifiedSystemFiles(updatePaths, targetCommit);
-    if (atRisk.length > 0) {
-      console.log('');
-      console.log(`${atRisk.length} system file(s) differ from upstream because THIS install changed them:`);
-      for (const result of backupSystemFiles(atRisk)) {
-        if (result.error) {
-          // A .bak we could not write is worth saying out loud, but it must not
-          // abort the update — the file itself is still listed either way.
-          console.log(`  ${result.file}  (could not write ${result.backup}: ${result.error})`);
-        } else {
-          generatedBackupPaths.add(result.backup);
-          console.log(`  ${result.file}  (local copy saved: ${result.backup})`);
-        }
-      }
-      if (updateForce) {
-        console.log('--force: overwriting them with the upstream version.');
-      } else {
-        preservedPaths.push(...atRisk);
-        console.log('Keeping your versions. They will NOT receive upstream changes.');
-        console.log('Re-run with `node update-system.mjs apply --force --confirm` to take the upstream version instead.');
-      }
-      console.log('');
-    }
     // Read the active template defaults BEFORE checkout. A configured variant
     // can be present upstream under the same filename; in that case the
     // generic locallyModifiedSystemFiles() baseline check may no longer flag
     // it, but checkout would still overwrite the user's local content.
-    let dataRoot = ROOT;
-    let profilePaths = [];
-    try {
-      const { getCareerOpsRoot, getProfilePath } = await import('./path-resolver.mjs');
-      dataRoot = getCareerOpsRoot();
-      // The override's profile and the data root's own: the templates directory
-      // is the data root's, so a variant either one selects must survive.
-      profilePaths = [getProfilePath(), getProfilePath(dataRoot)];
-    } catch {
-      // Very old targets may not have path-resolver.mjs yet; ROOT is the
-      // historical data root and remains the safe compatibility fallback.
-    }
+    // This runs before the snapshot below, not after it: these are the last
+    // waits before checkout, and a file staged during them must be in the
+    // snapshot and the backups that a failed update restores from.
+    // (dataRoot and profilePaths are resolved at 2a, before the bootstrap.)
     let configuredVariantRemoteFiles = [];
     try {
       configuredVariantRemoteFiles = git('ls-tree', '-r', '--name-only', targetCommit, '--', 'templates')
@@ -5091,14 +6789,178 @@ async function apply() {
     for (const warning of configuredSnapshot.warnings) console.log(`Warning: ${warning}`);
     const configuredReferencePaths = configuredSnapshot.localFiles;
     const configuredAtRisk = configuredSnapshot.preservedPaths;
+
+    // 3b. Local edits to system files (#2337). The checkout is a raw overwrite,
+    // so anything this install fixed locally and upstream has not adopted is
+    // about to vanish silently. Default is to KEEP the local version and say
+    // so; `--force` overwrites. Either way a .bak of the local content is
+    // written first, so the fix is recoverable even from the forced path.
+    // Write boundary (see refreshPreUpdateSnapshot): the start snapshot predates
+    // the fetch. Re-take it before any system file is backed up or written.
+    refreshPreUpdateSnapshot(initialStatusPaths, initialIndexState);
+    const preservedPaths = [];
+    // file -> .bak for every successful backup, so a failed update can put a
+    // FORCEd-overwritten local edit back (restoreWrittenDirtyState).
+    const backupByFile = new Map();
+    // Overlaid files (#4326) are merged rather than kept or overwritten, so they
+    // are planned first and leave the list below. The plan writes nothing in
+    // the worktree; a conflict stops the update before the checkout, once the
+    // configured-template check below has had its say. Copies and conflict
+    // files go in this run's directory under the git dir (overlayArtifactRoot),
+    // where the parent also saved any overlaid updater file before its
+    // bootstrap checkout: that copy, not the worktree, holds the local version.
+    // A declared file this update no longer manages (upstream dropped it from
+    // the manifest) is still planned, so an edited one is reported and kept
+    // with the other local edits instead of being skipped without a word. It
+    // stays out of the checkout, which only covers updatePaths.
+    const overlayFiles = localOverlayPaths(ROOT, overlayManifest, dataRoot, overlayShipped);
+    const overlayRetired = new Set(
+      overlayFiles.filter((file) => !updatePaths.some((path) => pathMatchesManifest(file, path))),
+    );
+    const overlayArtifacts = overlayFiles.length > 0 ? overlayArtifactRoot() : '';
+    const overlayRunDir = overlayArtifacts ? join(overlayArtifacts, backupBranch) : '';
+    // Bases an earlier update saved but could not record were written before
+    // the backup was paired (2a), so every merge below reads them.
+    const { sources: overlayLocalSources, lost: overlayLost } = overlayFiles.length > 0
+      ? bootstrapOverlaySources(overlayFiles, {
+        // Trusted only from an authenticated parent; without it, only a .bak
+        // this run wrote is used (see bootstrapOverlaySources).
+        handoff: authenticatedReexec ? process.env.CAREER_OPS_UPDATE_OVERLAY_SOURCES : undefined,
+        runDir: overlayRunDir,
+        backupBranch,
+        targetRef: targetCommit,
+      })
+      : { sources: new Map(), lost: [] };
+    // A parent from before overlays replaced these with no copy: merging the
+    // checkout would drop the committed customization without a word. Stop;
+    // the parent restores its checkout from HEAD, which still holds it.
+    if (overlayLost.length > 0 && !updateForce) {
+      throw new Error(
+        `The updater that started this run replaced overlaid file(s) without saving a copy: ${overlayLost.join(', ')}. `
+        + 'Nothing was changed. Your committed version is in HEAD; if the file still shows the upstream version, '
+        + `run \`git checkout HEAD -- ${overlayLost.join(' ')}\`. Then run the update again (a transient copy failure `
+        + `clears), remove the file from ${SYSTEM_OVERLAY_FILE}, or run with --force to take the upstream version.`,
+      );
+    }
+    const overlayPending = overlayArtifacts ? readOverlayPending(overlayArtifacts) : {};
+    // --force takes upstream's version, so no merge is run for it to wait on.
+    const overlayResults = overlayFiles.length > 0
+      ? mergeSystemOverlays(overlayFiles, targetCommit, {
+        localSources: overlayLocalSources, pending: overlayPending, planOnly: updateForce, retired: overlayRetired,
+      })
+      : [];
+    // An overlaid updater file the bootstrap already replaced cannot be kept
+    // at its local version the ordinary way, so one that cannot be merged
+    // stops the update; the parent then puts the local version back.
+    const bootstrapKept = overlayResults.filter((r) => r.status === 'kept' && overlayLocalSources.has(r.file));
+    if (bootstrapKept.length > 0 && !updateForce) {
+      for (const { file, reason } of bootstrapKept) console.log(`Overlay ${file} cannot be merged: ${reason}.`);
+      throw new Error(
+        `Overlaid updater file(s) cannot be merged: ${bootstrapKept.map((r) => r.file).join(', ')}. Nothing was changed. `
+        + `Remove them from ${SYSTEM_OVERLAY_FILE}, or run with --force to take the upstream version.`,
+      );
+    }
+    // A file that cannot be merged is an ordinary local edit, handled below.
+    const overlayKept = overlayResults.filter((r) => r.status === 'kept' && !overlayLocalSources.has(r.file));
+    for (const { file, reason } of overlayKept) console.log(`Overlay ${file} cannot be merged: ${reason}.`);
+    // Copy every overlay the update will replace. One that cannot be copied is
+    // never merged: it is kept like any other local edit.
+    let overlayMerges = [];
+    for (const r of overlayResults.filter((x) => x.status === 'merged' || x.status === 'changed' || x.status === 'conflict')) {
+      if (r.status !== 'conflict') {
+        try {
+          r.copy = overlayLocalSources.get(r.file)
+            || saveOverlayArtifact(overlayRunDir, r.file, { from: join(ROOT, ...r.file.split('/')) });
+        } catch (err) {
+          console.log(`Overlay ${r.file} will not be merged: could not save a copy of it (${err.message}).`);
+          overlayKept.push(r);
+          continue;
+        }
+      }
+      overlayMerges.push(r);
+    }
+    // Every saved copy, for the failure paths. --force clears overlayMerges, but
+    // a forced overlay's copy may be the only one left if its .bak failed too.
+    const overlaySaved = overlayMerges.filter((r) => r.copy);
+    if (updateForce) {
+      const replaced = overlayMerges.filter((r) => r.copy);
+      if (replaced.length > 0) {
+        console.log(`--force: taking the upstream version of ${replaced.length} overlaid file(s); your versions are saved:`);
+        for (const { file, copy } of replaced) console.log(`  ${file}  (${copy})`);
+      }
+      overlayMerges = [];
+    }
+    const overlayHandled = new Set(overlayMerges.map((r) => r.file));
+    const atRisk = mergePathLists(
+      locallyModifiedSystemFiles(updatePaths, targetCommit).filter((file) => !overlayHandled.has(file)),
+      overlayKept.map((r) => r.file),
+    );
+    if (atRisk.length > 0) {
+      console.log('');
+      console.log(`${atRisk.length} system file(s) differ from upstream because THIS install changed them:`);
+      for (const result of backupSystemFiles(atRisk)) {
+        if (result.error) {
+          // A .bak we could not write is worth saying out loud, but it must not
+          // abort the update — the file itself is still listed either way.
+          console.log(`  ${result.file}  (could not write ${result.backup}: ${result.error})`);
+        } else {
+          generatedBackupPaths.add(result.backup);
+          backupByFile.set(result.file, result.backup);
+          console.log(`  ${result.file}  (local copy saved: ${result.backup})`);
+        }
+      }
+      if (updateForce) {
+        console.log('--force: overwriting them with the upstream version.');
+      } else {
+        preservedPaths.push(...atRisk);
+        console.log('Keeping your versions. They will NOT receive upstream changes.');
+        console.log('Re-run with `node update-system.mjs apply --force --confirm` to take the upstream version instead.');
+      }
+      console.log('');
+    }
     if (configuredAtRisk.length > 0) {
       preservedPaths.push(...configuredAtRisk.filter((file) => !preservedPaths.includes(file)));
       console.log(`Keeping configured template variant(s) with local content: ${configuredAtRisk.join(', ')}`);
     }
-    // Excluding by pathspec keeps the index and the working tree in agreement:
-    // checking out and restoring afterwards would leave the index holding the
-    // upstream blob, so the scoped commit below would record the very content
-    // the user asked to keep out.
+    // A preserved file is not checked out or staged, so a merge written into
+    // it would be left uncommitted; it keeps its local version instead.
+    overlayMerges = overlayMerges.filter(({ file }) => !preservedPaths.includes(file));
+    // Any conflict left stops the update here, before the checkout. The run
+    // records which upstream version each conflict was against and where its
+    // conflict file is. Resolving that file is the explicit step: the next run
+    // merges the resolution against that version instead of conflicting again
+    // (mergeSystemOverlays' `pending`), while an edit to the overlaid file
+    // alone conflicts again.
+    const overlayConflicts = overlayMerges.filter((r) => r.status === 'conflict');
+    if (overlayConflicts.length > 0) {
+      console.log('');
+      console.log(`${overlayConflicts.length} overlaid file(s) conflict with upstream's changes. Nothing was updated.`);
+      for (const r of overlayConflicts) {
+        if (r.content === undefined) {
+          console.log(`  ${r.file}  (${r.reason})`);
+          continue;
+        }
+        const merge = saveOverlayArtifact(overlayRunDir, r.file, { content: r.content, suffix: '.merge' });
+        // `local` is what the file holds, not the merge input: after an
+        // accepted resolution conflicts with a newer target, the file the user
+        // left unchanged is still accepted on the next run.
+        overlayPending[r.file] = { local: r.worktree, upstream: r.upstream, merge };
+        console.log(`  ${r.file}  (${r.conflicts} conflict(s); the merge with markers is in ${merge})`);
+      }
+      writeOverlayPending(overlayArtifacts, overlayPending);
+      console.log('Resolve the markers in that .merge file, leave it where it is, and run the update again:');
+      console.log('the next run installs your resolution, merged with this upstream version. Your file itself');
+      console.log('can stay as it is, or hold the same resolution; other edits to it conflict again.');
+      console.log('Or run `node update-system.mjs apply --force --confirm` to take the upstream version.');
+      throw new Error(`Overlay merge conflict in ${overlayConflicts.map((r) => r.file).join(', ')}`);
+    }
+    // Excluding by pathspec at the scoped commit's staging keeps the index
+    // and the working tree in agreement: checking a preserved file out and
+    // restoring it afterwards would leave the index holding the upstream
+    // blob, so the commit would record the very content the user asked to
+    // keep out. The checkouts themselves leave preserved files out by
+    // expansion instead — see checkoutSystemPathsBatched() and
+    // fallbackCheckoutSpecs().
     const preserveSpecs = preservedPaths.map((file) => `${EXCLUDE_PATHSPEC_PREFIX}${file}`);
 
     const preservedSet = new Set(preservedPaths);
@@ -5110,6 +6972,14 @@ async function apply() {
     // failure falls back to the per-path loop below, which names the path that
     // failed and restores what was written, including anything this attempt
     // wrote before it stopped.
+    // Every failed-update restore below excludes the pre-update-dirty paths
+    // alongside the preserved ones: a file the install had already edited to
+    // the target's content is not preserved (it does not differ from
+    // upstream), yet resetting it to HEAD would destroy an edit the checkout
+    // left byte-identical. Genuinely edited files are already in
+    // preservedPaths; this only spares the equal-content ones. Their index
+    // keeps the staged blob, which `git status` shows.
+    const restoreExclusions = mergePathLists(preservedPaths, [...initialStatusPaths]);
     const batchAttempted = [];
     let batched = false;
     const upstreamFiles = upstreamTreeOutput.split('\0').filter(Boolean);
@@ -5119,29 +6989,64 @@ async function apply() {
         updated.push(...result.updated);
         skippedPaths.push(...result.skipped);
         batched = true;
-      } catch {
+      } catch (err) {
+        // A collision refusal is a verdict about the manifest, not a batch
+        // failure: the per-path loop would write the entries listed before the
+        // colliding one and then refuse the same path, and its restore would
+        // reset those writes — including a pre-update edit whose content
+        // already matched the target, which preserving never flagged. Nothing
+        // has been written yet here, so let the refusal speak as-is.
+        if (String(err?.message || '').startsWith('Cannot check out ')) throw err;
         // Retried path by path below.
       }
     }
     for (const path of batched ? [] : updatePaths) {
-      // `git checkout <ref> -- <path> :(exclude)<path>` errors with "did not
-      // match any file(s)" when the exclusions cancel the whole pathspec — and
-      // that error is indistinguishable from a genuine failure at the catch
-      // below, so it would abort the entire update. Skip the entry outright
-      // when nothing would be left to check out; when the directory's upstream
-      // content could not be enumerated ('unknown'), still check it out but let
-      // the catch treat a cancel-out error as benign (#3824). It reads the same
-      // pinned target this loop checks out from, not FETCH_HEAD.
-      const preservedState = pathFullyPreserved(path, preservedPaths, preservedSet, targetCommit);
-      if (preservedState === true) continue;
+      // In the catch's non-benign branch this loop restores what it wrote;
+      // the collision refusal below throws inside the same try so an earlier
+      // path's writes — or a partial write the primary attempt left — are
+      // restored before the error rethrows.
+      let preservedState;
       try {
+        // Refuse a cross-version file/directory collision before the
+        // exact-preserve skip and before touching the worktree: neither the
+        // skip (which would hide what the target ships) nor the checkout
+        // (which would write over the preserved side) is acceptable. The
+        // refusal message never matches the benign-cancel regex, so the catch
+        // below rethrows it instead of reporting a silent skip.
+        const collision = preservedCheckoutCollision(path, preservedPaths, upstreamFiles);
+        if (collision) throw new Error(`Cannot check out ${path}: ${collision}`);
+        // An entry whose upstream content is all preserved has nothing to check
+        // out. Skip it outright rather than letting git say so: the checkout
+        // would fail with "did not match any file(s)", which the catch below
+        // cannot tell from a genuine failure, and it would abort the entire
+        // update (#3824). pathFullyPreserved reads the same pinned target this
+        // loop checks out from, not FETCH_HEAD.
+        preservedState = pathFullyPreserved(path, preservedPaths, preservedSet, targetCommit);
+        if (preservedState === true) continue;
+        // Name the entry the way checkoutSystemPathsBatched() does — a
+        // directory with preserved files under it expands to its upstream files
+        // minus the preserved ones, and an entry left with nothing to check out
+        // is skipped here — so this checkout can pass --literal-pathspecs: a
+        // `:(exclude)` spec would be read as a literal filename there, fail the
+        // checkout, and abort the update (#3825).
+        const fallbackSpecs = fallbackCheckoutSpecs(path, preservedPaths, upstreamFiles);
+        if (fallbackSpecs.length === 0) continue;
+        // The entry-level check above looks at the entry itself; refuse a
+        // collision sitting below it before any git run here too, matching
+        // checkoutSystemPathsBatched().
+        for (const spec of fallbackSpecs) {
+          const specCollision = preservedSpecCollision(spec, preservedPaths);
+          if (specCollision) throw new Error(`Cannot check out ${path}: ${specCollision}`);
+        }
         // stderr is piped rather than inherited here. A path absent upstream is
         // an EXPECTED skip (a stale manifest entry such as `.gemini/commands/`),
         // but execFileSync inherits stderr by default, so git printed
         // `error: pathspec '...' did not match any file(s) known to git`
         // immediately before the success banner — which reads as a failed
         // update and sends people chasing the wrong root cause (#1998).
-        gitQuiet('checkout', targetCommit, '--', path, ...preserveSpecs);
+        fallbackCheckoutBatched(fallbackSpecs, targetCommit);
+        // Only after every batch landed: the catch restores this path on any
+        // failed run, including one batch of several.
         updated.push(path);
       } catch (err) {
         // A path genuinely absent upstream is the expected skip. But the catch
@@ -5167,8 +7072,16 @@ async function apply() {
           // batchAttempted: paths a failed batched checkout may have written
           // that this loop had not reached yet.
           const written = mergePathLists(updated, batchAttempted).filter((p) => p !== path);
-          restoreAfterFailedUpdate(written, initialStatusPaths, { what: 'system path(s) it had already updated', exclude: preservedPaths });
-          restoreAfterFailedUpdate([path], initialStatusPaths, { what: `path it stopped on (${path})`, exclude: preservedPaths });
+          // Pre-update-dirty paths join the exclusions: a file the install had
+          // already edited to the target's content is not preserved (it does
+          // not differ from upstream), yet resetting it to HEAD would destroy
+          restoreAfterFailedUpdate(written, initialStatusPaths, { what: 'system path(s) it had already updated', exclude: restoreExclusions });
+          restoreAfterFailedUpdate([path], initialStatusPaths, { what: `path it stopped on (${path})`, exclude: restoreExclusions });
+          // The exclusion above spares pre-update-dirty paths from the HEAD
+          // reset; their exact pre-update state (worktree bytes and index
+          // entry) is restored separately here.
+          restoreWrittenDirtyState(mergePathLists(written, [path]), { initialStatusPaths, initialIndexState, backupByFile, preservedSet });
+          restoreOverlayCopies(overlaySaved);
           throw err;
         }
         skippedPaths.push(path);
@@ -5176,6 +7089,29 @@ async function apply() {
     }
     if (skippedPaths.length > 0) {
       console.log(`Skipped ${skippedPaths.length} path(s) absent upstream: ${skippedPaths.join(', ')}`);
+    }
+
+    // The checkout wrote upstream's version of each overlaid file; replace it
+    // with the clean merge planned in 3b. The file's manifest entry is in
+    // `updated`, so the update commit stages the merged content. A write that
+    // fails is handled like a failed checkout: restore what the update wrote,
+    // then put each overlay's saved local version back over it. The merge is
+    // converted to its checkout form only now, under the attributes the
+    // checkout just installed, and written only over a regular file.
+    try {
+      // Lazy, like the .gitignore write: see the top-of-file self-loading note.
+      const { renameSyncWithRetry } = overlayMerges.length > 0 ? await import('./tracker-utils.mjs') : {};
+      for (const { file, content, copy } of overlayMerges) {
+        writeOverlayFile(file, overlayCheckoutForm(file, content), { rename: renameSyncWithRetry });
+        console.log(`Merged your overlay into the new upstream version: ${file} (your version before the merge: ${copy})`);
+      }
+    } catch (err) {
+      console.error(`Update stopped while writing a merged overlay (${err.message}).`);
+      const written = mergePathLists(updated, batchAttempted);
+      restoreAfterFailedUpdate(written, initialStatusPaths, { what: 'system path(s) it had already updated', exclude: restoreExclusions });
+      restoreWrittenDirtyState(written, { initialStatusPaths, initialIndexState, backupByFile, preservedSet });
+      restoreOverlayCopies(overlaySaved);
+      throw err;
     }
 
     // All tracked system files need the same stale-file treatment. In
@@ -5320,14 +7256,31 @@ async function apply() {
       // not silently proceed — that would let a real violation slip
       // through. Revert what we already applied and abort.
       console.error(`Aborting: could not validate user-layer safety (${err.message}).`);
+      // Both repairs are attempted: a path the HEAD restore cannot put back
+      // must not stop a forced-overwritten dirty file getting its bytes and
+      // index entry back (restoreWrittenDirtyState reports its own failures).
+      const revertFailures = [];
       try {
-        revertPaths(updated, initialStatusPaths, { exclude: preservedPaths });
+        revertPaths(updated, initialStatusPaths, { exclude: restoreExclusions });
       } catch (revertErr) {
+        revertFailures.push(revertErr.message);
+      }
+      try {
+        const unrestored = restoreWrittenDirtyState(updated, { initialStatusPaths, initialIndexState, backupByFile, preservedSet });
+        if (unrestored.length > 0) revertFailures.push(`could not fully restore ${unrestored.join(', ')}`);
+      } catch (restoreErr) {
+        revertFailures.push(restoreErr.message);
+      }
+      // Both repairs above are caught, so this always runs: a revert that
+      // failed partway may already have reset an overlay to HEAD, and its
+      // uncommitted version is only in the saved copy (#4326).
+      restoreOverlayCopies(overlaySaved);
+      if (revertFailures.length > 0) {
         // If the revert itself fails (likely whatever broke `git
         // status` also broke `git checkout --`), don't lose the
         // original validation error — chain it via `cause`.
         throw new Error(
-          `Validation failed (${err.message}) and revert also failed (${revertErr.message})`,
+          `Validation failed (${err.message}) and revert also failed (${revertFailures.join('; ')})`,
           { cause: err },
         );
       }
@@ -5344,13 +7297,24 @@ async function apply() {
       // user; leaving them as-is is the safe choice — the user decides
       // what to do with them.
       const violation = new Error('Update aborted: user files were touched.');
+      const revertFailures = [];
       try {
-        revertPaths([...updated], initialStatusPaths, { exclude: preservedPaths });
+        revertPaths([...updated], initialStatusPaths, { exclude: restoreExclusions });
       } catch (revertErr) {
+        revertFailures.push(revertErr.message);
+      }
+      try {
+        const unrestored = restoreWrittenDirtyState([...updated], { initialStatusPaths, initialIndexState, backupByFile, preservedSet });
+        if (unrestored.length > 0) revertFailures.push(`could not fully restore ${unrestored.join(', ')}`);
+      } catch (restoreErr) {
+        revertFailures.push(restoreErr.message);
+      }
+      restoreOverlayCopies(overlaySaved);
+      if (revertFailures.length > 0) {
         // If the revert itself fails, don't lose the safety-violation
         // diagnostic — chain it via `cause` so the user sees both.
         throw new Error(
-          `Safety violation (${violation.message}) and revert also failed (${revertErr.message})`,
+          `Safety violation (${violation.message}) and revert also failed (${revertFailures.join('; ')})`,
           { cause: violation },
         );
       }
@@ -5447,15 +7411,16 @@ async function apply() {
       // staged. Content is committed identically either way; only the mode bits
       // ride on the index-based path.
       //
-      // `pathsToStage` is a git PATHSPEC list, not a path list: the preserved
-      // entries in it are `:(exclude)<path>`, which match no staged path at all.
-      // Handing them to the guard as owned paths would leave a preserved file
-      // claimed by its enclosing owned directory (`providers/` covering
-      // `providers/acme.mjs`) — so strip the exclusions out and pass the
-      // preserved list separately, where preservation outranks ownership.
-      const ownedPaths = pathsToStage.filter((spec) => !spec.startsWith(EXCLUDE_PATHSPEC_PREFIX));
+      // Ownership is judged on the EXPANDED list, not the manifest spelling:
+      // staging expands a slashless directory entry to its concrete shipped
+      // files, and git's name-only output reports those files — the original
+      // spelling (`lib`) would match none of them, marking the update's own
+      // staged files as unrelated work in the notice below and needlessly
+      // blocking the index commit. The expanded list never carries a preserved
+      // file (expansion excludes them), and the preserved argument still wins
+      // for anything preserved that did get staged.
       const unrelated = stagedPathsOutside(
-        [...ownedPaths, ...materializedSkillEntrypoints],
+        [...expandedPathsToStage, ...materializedSkillEntrypoints],
         preservedPaths,
       );
       usedIndexCommit = unrelated.length === 0;
@@ -5475,14 +7440,14 @@ async function apply() {
           commitCommand: updateCommitCommand(remote, usedIndexCommit, expandedPathsToStage),
           unrelatedStaged: unrelated,
           unrelatedUnstaged: unstagedPathsOutside(
-            [...ownedPaths, ...materializedSkillEntrypoints], preservedPaths,
+            [...expandedPathsToStage, ...materializedSkillEntrypoints], preservedPaths,
           ),
         }));
       } else if (branchDecision.commit && usedIndexCommit) {
-        git('commit', '-m', `chore: auto-update system files to v${remote}`);
+        git('commit', '-m', updateCommitMessage(remote, overlayMerges.map((r) => r.file)));
         clearStagedUpdate();
       } else if (branchDecision.commit) {
-        commitPathspecs(`chore: auto-update system files to v${remote}`, expandedPathsToStage);
+        commitPathspecs(updateCommitMessage(remote, overlayMerges.map((r) => r.file)), expandedPathsToStage, { literal: true });
         clearStagedUpdate();
       }
     } catch (e) {
@@ -5513,6 +7478,24 @@ async function apply() {
         );
       }
       // Otherwise, genuinely nothing to commit (already up to date)
+    }
+
+    // Record each overlaid file's next merge ancestor (#4326): the target's
+    // blob where the file received it, its previous base where the update kept
+    // the local version. A resolved conflict is merged now, so none is pending.
+    // A ref write that fails is retried by the next update before it merges
+    // anything (recordOverlayBase(), settleOverlayBase()).
+    try {
+      const { saved, error } = recordOverlayBase(nextOverlayBase(overlayResults, preservedSet, targetCommit));
+      if (error) {
+        console.error(`Updater warning: could not record ${OVERLAY_BASE_REF} (${error.message}).`);
+        console.error(saved
+          ? 'The next update records it before merging any overlaid file.'
+          : 'Saving it for a retry failed too: the next update merges overlaid files against older bases, and they may conflict.');
+      }
+      if (overlayArtifacts) writeOverlayPending(overlayArtifacts, {});
+    } catch (err) {
+      console.error(`Updater warning: could not clear the overlay conflicts this update resolved (${err.message}).`);
     }
 
     // Verify the update actually produced a coherent install before claiming
@@ -5565,7 +7548,7 @@ async function apply() {
 
   } finally {
     // Remove lock
-    if (!isReexec && existsSync(lockFile)) unlinkSync(lockFile);
+    if (!isReexec) releaseUpdateLock(ROOT);
   }
 }
 
@@ -5934,6 +7917,53 @@ function rollback() {
 
     // The restored tree no longer contains the withheld update snapshot.
     clearStagedUpdate();
+    // Nor the merge bases the update recorded for overlaid files (#4326):
+    // merging against them would read that update's changes as local reverts.
+    // An overlaid file the loop above left untouched still holds the update's
+    // content: it keeps its current base, and the rollback is incomplete.
+    const restoredSet = new Set(restored);
+    const removedSet = new Set(removed);
+    // Files still holding the update's content: one the loops above did not
+    // restore, and a target-only file they left on disk (an untracked one).
+    const leftAsUpdated = mergePathLists(
+      restoreFiles.filter((file) => !restoredSet.has(file)),
+      targetFiles.filter((file) => !restoredSet.has(file) && !removedSet.has(file) && existsSync(join(ROOT, file))),
+    );
+    // Which of them have a base entry. Only for-each-ref's empty answer means
+    // "no base"; a lookup that fails keeps every such file's current base.
+    let baseFiles = null;
+    try {
+      const baseCommit = overlayRefTarget(OVERLAY_BASE_REF, git);
+      baseFiles = new Set(baseCommit ? gitRaw('ls-tree', '-r', '-z', '--name-only', baseCommit).split('\0').filter(Boolean) : []);
+    } catch (err) {
+      console.error(`Rollback warning: could not read ${OVERLAY_BASE_REF} (${err.message}).`);
+    }
+    const overlaySkipped = baseFiles ? leftAsUpdated.filter((file) => baseFiles.has(file)) : leftAsUpdated;
+    let overlayBaseRestored = overlaySkipped.length === 0;
+    if (!overlayBaseRestored) {
+      console.error(baseFiles
+        ? `Rollback warning: overlaid file(s) left at the updated version: ${overlaySkipped.join(', ')}. Fix the paths named above and run rollback again.`
+        : `Rollback warning: kept the current merge base of ${overlaySkipped.length} file(s) rollback left at the updated version. Fix the paths named above and run rollback again.`);
+    }
+    try {
+      // Bases the undone update saved for a retry (its ref write failed) are
+      // the bases in force: write them first, so a file left as updated keeps
+      // the base its content has. That also removes the retry file before the
+      // restore, so no later apply can write it over the restored ref.
+      settleOverlayBase();
+      restoreOverlayBase(latest, { keep: overlaySkipped });
+    } catch (err) {
+      overlayBaseRestored = false;
+      console.error(`Rollback warning: could not restore ${OVERLAY_BASE_REF} for ${latest} (${err.message}).`);
+      console.error(`Before the next update, set it to ${overlayBaseRefForBackup(latest)}, or delete it if that ref does not exist,`);
+      let retryFile = OVERLAY_BASE_RETRY_FILE;
+      try {
+        retryFile = join(overlayArtifactRoot(), OVERLAY_BASE_RETRY_FILE);
+      } catch {
+        // The bare name still tells the user what to look for.
+      }
+      console.error(`and delete ${retryFile} if it is still there.`);
+    }
 
     // package.json is back at the backup's version, but node_modules still
     // holds what the update installed, and package-lock.json is not tracked,
@@ -5941,7 +7971,10 @@ function rollback() {
     const dependencies = refreshDependencies();
 
     const summary = `Restored ${restored.length} file(s) from ${latest}, removed ${removed.length} target-only file(s).`;
-    if (dependencies.ok) {
+    if (!overlayBaseRestored) {
+      console.error(`Rollback incomplete. ${summary} Overlaid files or their merge base were not restored (see above).`);
+      process.exitCode = 1;
+    } else if (dependencies.ok) {
       console.log(`Rollback complete. ${summary}`);
     } else {
       console.error(`Rollback incomplete. ${summary}`);

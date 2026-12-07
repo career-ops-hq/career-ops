@@ -4,7 +4,7 @@
  * generate-pdf.mjs — HTML → PDF via Playwright
  *
  * Usage:
- *   node career-ops/generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check]
+ *   node career-ops/generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--upload-copy] [--upload-role="Role"]
  *   node career-ops/generate-pdf.mjs --batch=<manifest.json> [--format=letter|a4] [--country=XX] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check]
  *
  * --batch renders every document in a JSON manifest (an array of
@@ -56,25 +56,44 @@
  * means no gate, and combining the two is rejected rather than silently
  * honouring one over the other. A `block` verdict already fails without it.
  *
+ * --upload-copy also writes a copy of a CV under the name an employer should
+ * see, for uploads made by hand (LinkedIn Easy Apply, email):
+ * {output dir}/upload/{output stem}/First-Last-Role-CV.pdf. The name comes from
+ * candidate.full_name in config/profile.yml and the role: --upload-role="…",
+ * else the tracker row linked to --report, else the CV's printed headline
+ * (lib/upload-name.mjs, the builder the web apply flow uses, #6399).
+ * --upload-role implies --upload-copy. The copy
+ * is never indexed in data/pdf-index.tsv and never replaces the output; one
+ * folder per output file means two applications for the same role never
+ * collide, and a re-render refreshes its own copy. `cv.upload_copy: true` in
+ * config/profile.yml turns it on for every single-file CV render.
+ *
  * Requires: @playwright/test (or playwright) installed.
  * Uses Chromium headless to render the HTML and produce a clean, ATS-parseable PDF.
  */
 
-import { resolve, dirname, relative, sep, isAbsolute, basename } from 'path';
+import { resolve, dirname, relative, sep, isAbsolute, basename, join } from 'path';
 import { readFile } from 'fs/promises';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'fs';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { randomUUID } from 'node:crypto';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-resolver.mjs';
 import { readStyleTokens, injectThemeStyle, readCvSectionOrder, readLockedSections, readCvPageBudget } from './theme-style.mjs';
+import { loadYaml } from './lib/yaml-document.mjs';
 import { validateCvExperienceOrder } from './cv-experience-order.mjs';
 import { resolvePdfIndexPath, resolveTrackerPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
+import { linkedReportNumbers, parseTrackerRow, resolveColumns } from './tracker-parse.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { stripEmptyRenderedSections } from './cv-sections-core.mjs';
 import { PAGE_CSS_SIZE, PAGE_FORMATS, normalizePageFormat, pageFormatForCountry, resolvePageFormat } from './lib/page-format.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
+// The section-title table and its folding live in lib/cv-section-aliases.mjs, so
+// the cv.md checks read the same names this script renders. Re-exported for the
+// tests and callers that import them from here.
+import { foldDiacritics, SECTION_ALIAS_ENTRIES, SECTION_ALIASES } from './lib/cv-section-aliases.mjs';
+export { foldDiacritics, SECTION_ALIAS_ENTRIES };
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const trackerPath = resolveTrackerPath(getCareerOpsRoot());
@@ -391,189 +410,6 @@ function normalizeTextForATS(html) {
   }
 }
 
-/**
- * Strip diacritics so a heading is recognized regardless of how it was typed.
- *
- * Rendered Polish headings are not always spelled with their diacritics —
- * "Wykształcenie" and "Wyksztalcenie" both occur in already-generated CVs.
- * NFD splits most Polish letters into a base plus a combining mark we drop;
- * ł (U+0142) has no canonical decomposition, so it needs its own pass.
- *
- * Only used for alias lookup — display titles keep their diacritics.
- */
-function foldDiacritics(text) {
-  return text
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/ł/g, 'l');
-}
-
-/**
- * Heading spelling -> canonical section key.
- *
- * Polish (modes/pl) and Chinese (modes/zh-TW, modes/zh) are here because without
- * these aliases the rendered non-English titles match nothing derived from the
- * English cv.md: validateCvSectionOrder() finds fewer than two comparable
- * sections and silently returns, leaving the section-order guard disabled on
- * every CV rendered in those modes, and cv.sections resolves no block at all.
- *
- * Keys are folded on construction so authored diacritics match stripped input.
- */
-const SECTION_ALIASES = new Map([
-  // English — cv.md is the source of truth and is written in English.
-  ['summary', 'summary'],
-  ['professional summary', 'summary'],
-  ['competencies', 'competencies'],
-  ['core competencies', 'competencies'],
-  ['experience', 'experience'],
-  ['work experience', 'experience'],
-  ['professional experience', 'experience'],
-  ['projects', 'projects'],
-  ['selected projects', 'projects'],
-  ['personal projects', 'projects'],
-  ['education', 'education'],
-  ['education & certifications', 'education'],
-  ['certifications', 'certifications'],
-  ['awards', 'awards'],
-  ['honors', 'awards'],
-  ['honours', 'awards'],
-  ['awards & honors', 'awards'],
-  ['awards and honors', 'awards'],
-  ['honors & awards', 'awards'],
-  ['awards & honours', 'awards'],
-  ['skills', 'skills'],
-  ['technical skills', 'skills'],
-  ['interests', 'interests'],
-  // Polish — the vocabulary documented in modes/pl/README.md, plus the word-order
-  // variants that turn up in practice (both "Kompetencje kluczowe" and
-  // "Kluczowe kompetencje" are used for the same section).
-  ['podsumowanie', 'summary'],
-  ['podsumowanie zawodowe', 'summary'],
-  ['profil zawodowy', 'summary'],
-  ['kompetencje', 'competencies'],
-  ['kompetencje kluczowe', 'competencies'],
-  ['kluczowe kompetencje', 'competencies'],
-  ['doświadczenie', 'experience'],
-  ['doświadczenie zawodowe', 'experience'],
-  ['przebieg kariery', 'experience'],
-  ['projekty', 'projects'],
-  ['kluczowe projekty', 'projects'],
-  ['wybrane projekty', 'projects'],
-  ['wykształcenie', 'education'],
-  ['edukacja', 'education'],
-  ['wykształcenie i certyfikaty', 'education'],
-  ['certyfikaty', 'certifications'],
-  ['certyfikaty i szkolenia', 'certifications'],
-  ['szkolenia i certyfikaty', 'certifications'],
-  ['nagrody', 'awards'],
-  ['wyróżnienia', 'awards'],
-  ['nagrody i wyróżnienia', 'awards'],
-  ['umiejętności', 'skills'],
-  ['umiejętności techniczne', 'skills'],
-  // Spanish — the same failure again: with no entries here, a Spanish CV
-  // rendered in the documented modes/pdf.md order (Experiencia before Formación)
-  // was rejected against a cv.md listing Formación first, and --allow-reorder was
-  // the only way through. The vocabulary is what generated Spanish CVs render
-  // (Perfil Profesional, Competencias Clave, Experiencia Profesional, Formación,
-  // Certificaciones, Habilidades) plus each section's everyday synonyms. Keys are
-  // folded through foldDiacritics below, so accented and unaccented spellings
-  // both resolve.
-  ['perfil', 'summary'],
-  ['perfil profesional', 'summary'],
-  ['resumen', 'summary'],
-  ['resumen profesional', 'summary'],
-  ['competencias', 'competencies'],
-  ['competencias clave', 'competencies'],
-  ['competencias principales', 'competencies'],
-  ['experiencia', 'experience'],
-  ['experiencia profesional', 'experience'],
-  ['experiencia laboral', 'experience'],
-  ['trayectoria profesional', 'experience'],
-  ['proyectos', 'projects'],
-  ['proyectos destacados', 'projects'],
-  ['proyectos personales', 'projects'],
-  ['proyectos y laboratorios', 'projects'],
-  ['formación', 'education'],
-  ['formación académica', 'education'],
-  ['educación', 'education'],
-  ['estudios', 'education'],
-  ['certificaciones', 'certifications'],
-  ['certificados', 'certifications'],
-  ['premios', 'awards'],
-  ['reconocimientos', 'awards'],
-  ['premios y reconocimientos', 'awards'],
-  ['habilidades', 'skills'],
-  ['habilidades técnicas', 'skills'],
-  ['conocimientos técnicos', 'skills'],
-  ['herramientas e idiomas', 'skills'],
-  ['intereses', 'interests'],
-  // Chinese — the same failure the Polish block above fixes, for the two Chinese
-  // markets this repo ships modes for: Traditional (modes/zh-TW) and Simplified
-  // (modes/zh), rendered through templates/cv-template.zh-minimal.html. Both
-  // scripts are listed against every key because a CV written in either renders
-  // through this one alias table. The vocabulary is the repo's own: the
-  // `sections` payload in tests/zh-minimal-template.test.mjs (个人简介, 核心能力,
-  // 工作经历, 精选项目, 教育经历, 认证, 技术栈) and the modes' wording
-  // (e.g. "專業摘要" in modes/zh-TW/oferta.md), plus the everyday synonyms of
-  // each — the titles have no single canonical spelling because they come from
-  // a user-supplied `sections` override, not from DEFAULT_SECTION_TITLES.
-  ['專業摘要', 'summary'],
-  ['专业摘要', 'summary'],
-  ['摘要', 'summary'],
-  ['個人簡介', 'summary'],
-  ['个人简介', 'summary'],
-  ['簡介', 'summary'],
-  ['简介', 'summary'],
-  ['核心能力', 'competencies'],
-  ['核心競爭力', 'competencies'],
-  ['核心竞争力', 'competencies'],
-  ['工作經歷', 'experience'],
-  ['工作经历', 'experience'],
-  ['工作經驗', 'experience'],
-  ['工作经验', 'experience'],
-  ['專業經歷', 'experience'],
-  ['专业经历', 'experience'],
-  ['專案', 'projects'],
-  ['项目', 'projects'],
-  ['專案經驗', 'projects'],
-  ['项目经验', 'projects'],
-  ['專案經歷', 'projects'],
-  ['项目经历', 'projects'],
-  ['專案成就', 'projects'],
-  ['项目成就', 'projects'],
-  ['精選專案', 'projects'],
-  ['精选项目', 'projects'],
-  ['學歷', 'education'],
-  ['学历', 'education'],
-  ['教育背景', 'education'],
-  ['教育經歷', 'education'],
-  ['教育经历', 'education'],
-  ['證照', 'certifications'],
-  ['证照', 'certifications'],
-  ['證書', 'certifications'],
-  ['证书', 'certifications'],
-  ['專業證照', 'certifications'],
-  ['专业证书', 'certifications'],
-  ['認證', 'certifications'],
-  ['认证', 'certifications'],
-  ['資格認證', 'certifications'],
-  ['资格认证', 'certifications'],
-  ['獲獎', 'awards'],
-  ['获奖', 'awards'],
-  ['獎項', 'awards'],
-  ['奖项', 'awards'],
-  ['榮譽', 'awards'],
-  ['荣誉', 'awards'],
-  ['技能', 'skills'],
-  ['專長', 'skills'],
-  ['专长', 'skills'],
-  ['技術能力', 'skills'],
-  ['技术能力', 'skills'],
-  ['技術棧', 'skills'],
-  ['技术栈', 'skills'],
-  ['興趣', 'interests'],
-  ['兴趣', 'interests'],
-].map(([alias, key]) => [foldDiacritics(alias), key]));
 
 function normalizeSectionTitle(text) {
   return text
@@ -921,6 +757,117 @@ export function warnLongPortalFields(html, outputPath, limit = PORTAL_LENGTH_LIM
   }
   for (const w of warnings) console.warn(`⚠️  ${w}`);
   return warnings;
+}
+
+/**
+ * The manual-upload copy of a CV: {output dir}/upload/{output stem}/{name},
+ * where {name} is `First-Last-Role-CV.pdf` (lib/upload-name.mjs) from the
+ * profile's full name and the role: the caller's (--upload-role, else the
+ * tracker row), else the CV's printed headline. A name over the portal limit
+ * (#5629) drops the role. Exported for tests.
+ *
+ * The name builder loads only when a copy is asked for, so a render that
+ * wants none needs nothing beyond what it needed before.
+ *
+ * @param {string} outputPath - The canonical PDF path.
+ * @param {{ fullName?: string, role?: string, html?: string }} opts
+ * @returns {Promise<string>}
+ */
+export async function uploadCopyPath(outputPath, { fullName = '', role = '', html = '' } = {}) {
+  const { cvUploadName } = await import('./lib/upload-name.mjs');
+  let name = cvUploadName({ fullName, role: role || headlineText(html) });
+  if ([...name].length > PORTAL_LENGTH_LIMIT) name = cvUploadName({ fullName });
+  const stem = basename(outputPath).replace(/\.pdf$/i, '');
+  return join(dirname(outputPath), 'upload', stem, name);
+}
+
+/**
+ * What config/profile.yml says about the upload copy: the candidate's full
+ * name, and whether `cv.upload_copy` turns the copy on. A value that is not
+ * true or false is reported, not guessed at. Exported for tests.
+ *
+ * @param {string} profilePath
+ * @returns {{ fullName: string, uploadCopy: boolean, invalid?: string }}
+ */
+export function readUploadCopySettings(profilePath) {
+  let doc;
+  try {
+    if (!existsSync(profilePath)) return { fullName: '', uploadCopy: false };
+    doc = loadYaml(readFileSync(profilePath, 'utf-8')) || {};
+  } catch {
+    return { fullName: '', uploadCopy: false };
+  }
+  const fullName = typeof doc?.candidate?.full_name === 'string' ? doc.candidate.full_name.trim() : '';
+  const raw = doc?.cv?.upload_copy;
+  if (raw == null || typeof raw === 'boolean') return { fullName, uploadCopy: raw === true };
+  return { fullName, uploadCopy: false, invalid: `cv.upload_copy "${raw}" is not true or false` };
+}
+
+/**
+ * The Role cell of the tracker row whose report link is `reportNum`, or ''.
+ * The posting's own title, which is what the web apply flow names its upload
+ * after (#6399); a CV headline often joins two titles. Exported for tests.
+ *
+ * @param {string} reportNum
+ * @param {string} trackerFile
+ * @returns {string}
+ */
+export function trackerRoleForReport(reportNum, trackerFile) {
+  if (!reportNum) return '';
+  let lines;
+  try {
+    lines = readFileSync(trackerFile, 'utf-8').split(/\r?\n/);
+  } catch {
+    return '';
+  }
+  const colmap = resolveColumns(lines);
+  for (const line of lines) {
+    const row = parseTrackerRow(line, colmap);
+    if (row && linkedReportNumbers(row.report, row.notes).some((n) => Number(n) === Number(reportNum))) return row.role;
+  }
+  return '';
+}
+
+/**
+ * Copy a rendered CV to its manual-upload path. Only a plain file copy: the
+ * canonical PDF and data/pdf-index.tsv are left as they are. Exported for
+ * tests.
+ *
+ * @param {string} outputPath - The canonical PDF, already written.
+ * @param {{ fullName?: string, role?: string, html?: string, workspaceRoot?: string }} opts
+ * @returns {Promise<string>} The copy's path. Rejects when the copy would land outside the workspace.
+ */
+export async function writeUploadCopy(outputPath, opts = {}) {
+  const target = await uploadCopyPath(outputPath, opts);
+  // Checked before mkdirSync: the canonical PDF's own check ran before
+  // upload/ existed, so a symlinked output/upload would escape it.
+  if (!isWorkspaceOutputPath(target, opts.workspaceRoot)) {
+    throw new Error(`${target} is outside the tracker workspace`);
+  }
+  mkdirSync(dirname(target), { recursive: true });
+  copyFileSync(outputPath, target);
+  return target;
+}
+
+/**
+ * writeUploadCopy for a render that already wrote its PDF and index row. A
+ * failed copy is a warning, as a failed manifest update is: failing the run
+ * here would make a caller such as CV Studio restore the old HTML beside the
+ * new PDF, two revisions on disk. Exported for tests.
+ *
+ * @param {string} outputPath - The canonical PDF, already written.
+ * @param {{ fullName?: string, role?: string, html?: string, workspaceRoot?: string }} opts
+ * @returns {Promise<string|null>} The copy's path, or null when none was written.
+ */
+export async function writeUploadCopyOrWarn(outputPath, opts = {}) {
+  try {
+    const copy = await writeUploadCopy(outputPath, opts);
+    console.log(`📎 Upload copy: ${copy}`);
+    return copy;
+  } catch (err) {
+    console.error(`⚠️  Upload copy not written: ${err.message}. The PDF itself is fine.`);
+    return null;
+  }
 }
 
 /**
@@ -1361,7 +1308,7 @@ export function reorderCvSections(html, order) {
     if (unresolved.length === 0 || unrecognized.size === 0) return;
     const names = unresolved.map(name => `"${displayTitle(name)}"`).join(', ');
     const titles = [...unrecognized.values()].map(title => `"${title}"`).join(', ');
-    console.warn(`⚠️  config/profile.yml cv.sections names ${names}, which matched no section in this CV. The CV also renders ${unrecognized.size} section title(s) the section-order alias table doesn't recognize (${titles}) — if one of those is the section you meant, its title needs an entry in SECTION_ALIASES in generate-pdf.mjs. Otherwise the name has no effect and can be dropped.`);
+    console.warn(`⚠️  config/profile.yml cv.sections names ${names}, which matched no section in this CV. The CV also renders ${unrecognized.size} section title(s) the section-order alias table doesn't recognize (${titles}) — if one of those is the section you meant, its title needs an entry in SECTION_ALIASES in lib/cv-section-aliases.mjs. Otherwise the name has no effect and can be dropped.`);
   };
   if (chosen.length < 2) {
     reportUnresolved();
@@ -1601,7 +1548,9 @@ export const ARTIFACT_KINDS = ['cv', 'cover'];
  *
  * Precedence, most specific first:
  *   1. An explicit kind (the --kind flag, a batch entry's `kind`, opts.kind).
- *   2. A `cv-` prefix, the CV convention every generator writes. It wins over
+ *   2. A standard name from lib/output-names.mjs (`{NNN}-{company}-{kind}-...`),
+ *      which carries its kind as a token after the report number and company.
+ *   2b. A `cv-` prefix, the CV convention every generator writes. It wins over
  *      the cover check so a company whose own name starts with "Cover" keeps
  *      its CV filed as a CV.
  *   3. `cover` as the leading or trailing token: both real conventions, the
@@ -1628,6 +1577,25 @@ export function resolveArtifactKind(explicit, outputPath) {
   }
 
   const name = basename(outputPath || '').toLowerCase().replace(/\.[^.]*$/, '');
+  // Standard names from lib/output-names.mjs (#6667) lead with the report
+  // number, so neither the prefix nor the suffix rules below see their kind
+  // token. A renderer-owned `.overflow` / `.overflow-2` draft keeps its kind.
+  // Read inline rather than imported: isolated generate-pdf fixtures copy a
+  // fixed list of this script's imports. tests/pdf-index-kind.test.mjs keeps it
+  // in step with parseOutputName(). Exactly one kind token, else it falls
+  // through (a name carrying two is ambiguous without the report's company).
+  const stdName = name.replace(/\.overflow(-\d+)?$/, '');
+  // Count only the kind words between two dashes in the name's head
+  // (`{company}-{kind}-{candidate}`), as parseOutputName() does: a company that
+  // starts with "Cover" or a candidate that ends with it carries no second
+  // kind, while adjacent tokens ("-cover-cv-") are both seen. Read inline
+  // rather than imported (fixtures copy a fixed list of imports);
+  // tests/pdf-index-kind.test.mjs keeps it in step with the builder.
+  const stdHead = /^\d{3,}-(.+)-\d{4}-\d{2}-\d{2}(?:-(?:ats|canva))?$/.exec(stdName);
+  const stdKinds = stdHead
+    ? stdHead[1].split('-').slice(1, -1).filter((part) => part === 'cv' || part === 'cover')
+    : [];
+  if (stdKinds.length === 1) return { kind: stdKinds[0], source: 'name' };
   if (name.startsWith('cv-')) return { kind: 'cv', source: 'name' };
   if (/^cover([-_]|$)/.test(name) || /[-_]cover$/.test(name)) {
     return { kind: 'cover', source: 'name' };
@@ -1641,9 +1609,10 @@ export function resolveArtifactKind(explicit, outputPath) {
  * in the file's basename (`cv-ana-042-acme-2026-10-30.pdf` -> `042`); the
  * output name is tried first, then the input name. Directories are ignored.
  *
- * An ATS variant (an `ats` token in the name) is never inferred: modes/pdf.md
- * renders it without --report on purpose, because an indexed ATS PDF would
- * replace the styled CV the dashboard opens for that report.
+ * An ATS variant (an `ats` token in the name, including a `.ats.pdf` suffix)
+ * is never inferred: modes/pdf.md renders it without --report on purpose,
+ * because an indexed ATS PDF would replace the styled CV the dashboard opens
+ * for that report.
  *
  * @param {string} [outputPath] - Destination PDF path.
  * @param {string} [inputPath] - Source HTML path.
@@ -1654,7 +1623,7 @@ export function inferReportNumber(outputPath, inputPath) {
   for (const p of [outputPath, inputPath]) {
     const name = basename(p || '');
     if (!name) continue;
-    if (/(^|[-_])ats([-_.]|$)/i.test(name)) return null;
+    if (/(^|[-_.])ats([-_.]|$)/i.test(name)) return null;
     const m = name.match(/[-_](\d{3})[-_]/);
     if (m) return { reportNum: m[1], from: p };
   }
@@ -1851,6 +1820,7 @@ async function generatePDF() {
   const args = process.argv.slice(2);
   let skipFactCheck = false;
   let strictFactCheck = false;
+  let uploadCopyFlag = false, uploadRole = '';
 
   // Parse arguments
   // Empty, not 'cv': an omitted --kind must fall through to inference from the
@@ -1861,11 +1831,17 @@ async function generatePDF() {
   // No flag seen yet: null, not a paper size. The default belongs to
   // lib/page-format.mjs, which ranks it below the user's config/profile.yml.
   let inputPath, outputPath, format = null, country = null, reportNum = '', allowReorder = false, allowNonChronological = false;
-  let maxPages = 2, maxPagesInput = '2', maxPagesSupplied = false, strictPages = false, batchManifestPath = null;
+  let maxPages = 2, maxPagesInput = '2', maxPagesSupplied = false, strictPages = false, batchManifestPath = null, batchSupplied = false;
 
   for (const arg of args) {
     if (arg.startsWith('--format=')) {
       format = arg.split('=')[1].toLowerCase();
+    } else if (arg === '--format') {
+      // A flag missing its operand, like the bare --country below. Left alone it
+      // falls through to the positional arms and is dropped, so `--format letter`
+      // printed the PDF on the profile's sheet instead of the one asked for.
+      // The empty value fails the format check below before any work.
+      format = '';
     } else if (arg.startsWith('--country=')) {
       country = arg.slice('--country='.length);
     } else if (arg === '--country') {
@@ -1894,7 +1870,14 @@ async function generatePDF() {
       kindSupplied = true;
       kindFlag = arg.slice('--kind='.length).trim();
     } else if (arg.startsWith('--batch=')) {
+      batchSupplied = true;
       batchManifestPath = arg.slice('--batch='.length);
+    } else if (arg === '--batch') {
+      // The same missing-operand case. Dropped, `in.html out.pdf --batch m.json`
+      // rendered the two positional paths and never read the manifest. Marked
+      // supplied, because the batch branch below treats an empty path as absent.
+      batchSupplied = true;
+      batchManifestPath = '';
     } else if (arg === '--max-pages') {
       // A flag missing its operand, not an absent flag. Left alone it falls
       // through to the positional arms, and cv.max_pages from the profile would
@@ -1917,6 +1900,11 @@ async function generatePDF() {
       strictFactCheck = true;
     } else if (arg === '--skip-fact-check') {
       skipFactCheck = true;
+    } else if (arg === '--upload-copy') {
+      uploadCopyFlag = true;
+    } else if (arg.startsWith('--upload-role=')) {
+      uploadCopyFlag = true;
+      uploadRole = arg.slice('--upload-role='.length).trim();
     } else if (!inputPath) {
       inputPath = arg;
     } else if (!outputPath) {
@@ -1934,6 +1922,11 @@ async function generatePDF() {
   // substitution the flag exists to prevent.
   if (reportSupplied && !reportNum) {
     console.error('Invalid --report "". Use a numeric report number, e.g. --report=42.');
+    process.exit(1);
+  }
+
+  if (batchSupplied && !batchManifestPath) {
+    console.error('Invalid --batch "". Name the manifest, e.g. --batch=output/batch.json.');
     process.exit(1);
   }
 
@@ -2013,11 +2006,17 @@ async function generatePDF() {
       console.error('--kind is not valid with --batch. Set "kind" per entry in the manifest instead.');
       process.exit(1);
     }
+    // A batch renders many CVs for many applications in one go; the upload
+    // copy is for the one CV a person is about to attach by hand.
+    if (uploadCopyFlag) {
+      console.error('--upload-copy is not valid with --batch. Render the CV you are about to upload on its own.');
+      process.exit(1);
+    }
     return runBatchFromManifest(batchManifestPath, { format, flagFormat, country, flagBudget, profileBudget, allowReorder, allowNonChronological, skipFactCheck, strictFactCheck });
   }
 
   if (!inputPath || !outputPath) {
-    console.error('Usage: node generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check]');
+    console.error('Usage: node generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--upload-copy] [--upload-role="Role"]');
     console.error('   or: node generate-pdf.mjs --batch=<manifest.json> [--format=letter|a4] [--country=XX] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check]');
     console.error('');
     console.error('Batch mode renders every document in the JSON manifest (an array of');
@@ -2126,7 +2125,7 @@ async function generatePDF() {
     else warnFactGateNotRun();
   }
 
-  return renderHtmlToPdf(html, outputPath, {
+  const result = await renderHtmlToPdf(html, outputPath, {
     format,
     baseDir: dirname(inputPath),
     reportNum,
@@ -2136,6 +2135,21 @@ async function generatePDF() {
     strictPages: budget.strictPages,
     styleTokens: readStyleTokens(workspaceProfilePath()),
   });
+
+  // The manual-upload copy: a CV only, and only once the output path holds
+  // the render (an overflow draft is not the CV anyone should send).
+  const upload = readUploadCopySettings(workspaceProfilePath());
+  if (upload.invalid) console.warn(`⚠️  ${upload.invalid}; no upload copy from config/profile.yml. Pass --upload-copy for this render.`);
+  if ((uploadCopyFlag || upload.uploadCopy) && !result.draftPath) {
+    if (resolveArtifactKind(kindFlag, outputPath).kind === 'cv') {
+      const role = uploadRole || trackerRoleForReport(reportNum, trackerPath);
+      const copy = await writeUploadCopyOrWarn(result.outputPath || outputPath, { fullName: upload.fullName, role, html });
+      if (copy) result.uploadCopyPath = copy;
+    } else if (uploadCopyFlag) {
+      console.warn('⚠️  --upload-copy applies to a CV only; no copy written for this document.');
+    }
+  }
+  return result;
 }
 
 /**
@@ -2449,7 +2463,7 @@ export async function inlineLocalFonts(html) {
 export async function launchChromium(options = {}) {
   const { chromium } = await import('playwright');
   const { projectRoot, ...launchOptions } = options;
-  return chromium.launch(browserLaunchOptions(launchOptions, { projectRoot }));
+  return chromium.launch(browserLaunchOptions(launchOptions, { projectRoot, localContentOnly: true }));
 }
 
 /**
@@ -2536,6 +2550,88 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
   }
 }
 
+// What the CV page may load while it renders (GHSA-m426).
+//
+// The page is written to a temporary file and loaded from file://, so that a
+// template can load an image next to the CV by a relative path. But markup
+// that needs no JavaScript (<iframe>, <embed>, <object>, <img>, <link
+// rel=stylesheet>) loads any file: URL the HTML names, and page.pdf() paints
+// it. The route used to let every file: request through, so HTML influenced by
+// a job posting could put ~/.env or config/profile.yml into the PDF the user
+// sends to an employer.
+//
+// Now a file: request loads only when it is:
+//   - the document itself, in the main frame, or
+//   - an image, font or stylesheet under the CV's own directory (symlinks
+//     resolved, so a link cannot point out of it), or
+//   - the image the user set as candidate.photo in config/profile.yml, which
+//     modes/pdf.md lets the agent reference by path.
+// An image, font or stylesheet cannot paint a text file's contents, and a
+// frame or plugin object never loads. data: stays allowed (inlineLocalFonts
+// turns template fonts into data: URLs), and anything else is aborted, as before.
+const LOCAL_ASSET_TYPES = new Set(['image', 'font', 'stylesheet']);
+
+/**
+ * Whether the PDF page may load one request.
+ *
+ * @param {{ url: string, resourceType?: string, isMainDocument?: boolean }} request
+ * @param {{ mainDocUrl: string, baseDir: string, photoPath?: string | null }} scope
+ *   `baseDir` and `photoPath` are real paths (realpathSync).
+ * @returns {boolean}
+ */
+export function pdfRequestAllowed({ url, resourceType = '', isMainDocument = true }, { mainDocUrl, baseDir, photoPath = null }) {
+  if (url.startsWith('data:')) return true;
+  if (!url.startsWith('file:')) return false;
+  if (url === mainDocUrl) return isMainDocument;
+  if (!LOCAL_ASSET_TYPES.has(resourceType)) return false;
+  let real;
+  try {
+    real = realpathSync(fileURLToPath(url));
+  } catch {
+    return false;
+  }
+  if (resourceType === 'image' && photoPath && real === photoPath) return true;
+  const rel = relative(baseDir, real);
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+// The same rule as a second layer the page enforces itself, should the route
+// ever be bypassed: no frames, no plugin objects, local or inline assets only.
+export const RENDER_CSP = "default-src 'none'; img-src file: data:; font-src file: data:; "
+  + "style-src 'unsafe-inline' file: data:; frame-src 'none'; child-src 'none'; object-src 'none'; "
+  + "base-uri 'none'; form-action 'none'";
+
+/** Put RENDER_CSP first in <head>, so it governs everything after it. */
+export function injectRenderCsp(html) {
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${RENDER_CSP}">`;
+  if (/<head\b[^>]*>/i.test(html)) return html.replace(/<head\b[^>]*>/i, (tag) => `${tag}${meta}`);
+  if (/<html\b[^>]*>/i.test(html)) return html.replace(/<html\b[^>]*>/i, (tag) => `${tag}<head>${meta}</head>`);
+  return `${meta}${html}`;
+}
+
+// The real path of candidate.photo when it names a local file: the one local
+// image outside the CV's directory that a render may load. A relative value
+// resolves from the data root, then the checkout, as in build-cv-html.mjs.
+function configuredPhotoPath(profilePath) {
+  let value = '';
+  try {
+    const doc = loadYaml(readFileSync(profilePath, 'utf-8'));
+    value = typeof doc?.candidate?.photo === 'string' ? doc.candidate.photo.trim() : '';
+  } catch {
+    return null;
+  }
+  if (!value || /^[a-z][a-z0-9+.-]+:/i.test(value)) return null;
+  const candidates = isAbsolute(value) ? [value] : [resolve(getCareerOpsRoot(), value), resolve(__dirname, value)];
+  for (const candidate of candidates) {
+    try {
+      return realpathSync(candidate);
+    } catch {
+      // try the next location
+    }
+  }
+  return null;
+}
+
 /**
  * Render one already-normalized HTML document to a PDF on an already-launched
  * browser. This is the page-level half of the render — it owns the per-document
@@ -2613,6 +2709,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
 
   html = injectPrintPageCss(html, format, opts.country);
   html = await inlineLocalFonts(html);
+  html = injectRenderCsp(html);
 
   // Write HTML to a temp file in baseDir so page.goto() gives a file://
   // origin that can load local images, fonts, and other resources.
@@ -2628,7 +2725,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     // cv.md, the job posting and the evaluation report, and postings are untrusted
     // input (AGENTS.md). With JS off an injected <script> cannot run; with
     // non-local requests aborted an injected <img src="https://…"> cannot beacon
-    // out. file:/data: subresources still load, which is all a template needs.
+    // out. Local requests are narrowed by pdfRequestAllowed (GHSA-m426).
     //
     // newContext(), not newPage(): javaScriptEnabled is a Playwright context
     // option with no per-page equivalent, and a fresh context per document also
@@ -2639,17 +2736,30 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
       ? await browser.newContext({ javaScriptEnabled: false })
       : null;
     page = context ? await context.newPage() : await browser.newPage();
+    const mainDocUrl = pathToFileURL(tmpHtmlPath).href;
     if (page.route) {
+      const scope = {
+        mainDocUrl,
+        baseDir: realpathSync(baseDir),
+        photoPath: configuredPhotoPath(workspaceProfilePath(opts.workspaceRoot)),
+      };
       await page.route('**/*', (route) => {
-        const url = route.request().url();
-        return url.startsWith('file:') || url.startsWith('data:')
+        const request = route.request();
+        // A test double may implement only url(); then the only file: request
+        // it can describe is the document itself.
+        const isMainDocument = typeof request.isNavigationRequest === 'function'
+          && typeof request.frame === 'function' && typeof page.mainFrame === 'function'
+          ? request.isNavigationRequest() && request.frame() === page.mainFrame()
+          : true;
+        const resourceType = typeof request.resourceType === 'function' ? request.resourceType() : '';
+        return pdfRequestAllowed({ url: request.url(), resourceType, isMainDocument }, scope)
           ? route.continue()
           : route.abort();
       });
     }
 
-    // Load from file:// so the page origin allows local subresources
-    await page.goto(pathToFileURL(tmpHtmlPath).href, {
+    // Load from file:// so the page origin allows the CV's local images
+    await page.goto(mainDocUrl, {
       waitUntil: 'load',
     });
 

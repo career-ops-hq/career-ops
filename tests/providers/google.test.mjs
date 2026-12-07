@@ -116,9 +116,9 @@ try {
     const { ctx, calls } = recordingCtx((c) => linkPage(fullPageIds(1000 + Number(pageOf(c.url) || '1') * PAGE_SIZE)));
     let jobs;
     const logged = await captureErrors(async () => { jobs = await provider.fetch({ name: 'Google', google: { queries: ['strategy'] }, max_pages: 2 }, ctx); });
-    calls.length === 2 && jobs.length === PAGE_SIZE * 2
-      ? pass('google.fetch() stops at max_pages when every page is full')
-      : fail(`google max_pages cap: ${calls.length} requests, ${jobs?.length} jobs`);
+    calls.length === 2 && jobs.length === PAGE_SIZE * 2 && jobs.truncated?.reason === 'page-cap' && jobs.truncated?.fetched === PAGE_SIZE * 2
+      ? pass('google.fetch() stops at max_pages when every page is full and marks page-cap')
+      : fail(`google max_pages cap: ${calls.length} requests, ${jobs?.length} jobs, truncated=${JSON.stringify(jobs?.truncated)}`);
     logged.some((l) => /hit the 2-page cap on at least one query — raise max_pages/.test(l))
       ? pass('google.fetch() warns when the page cap truncated a query')
       : fail(`google cap warning: ${JSON.stringify(logged)}`);
@@ -208,6 +208,15 @@ try {
       : fail(`google decoded markup: ${JSON.stringify(j && [j.title, j.company, j.location])}`);
   }
 
+  for (const queries of [[''], ['   '], ['', 'business strategy'], ['alpha', 'beta']]) {
+    const { ctx } = recordingCtx(() => linkPage([]));
+    const jobs = await provider.fetch({ name: 'Google', google: { queries } }, ctx);
+    const expected = queries.every(q => q.trim()) ? { config: 'google.queries', queries } : undefined;
+    JSON.stringify(jobs.queryScope) === JSON.stringify(expected)
+      ? pass('Google query scope agrees with ' + JSON.stringify(queries))
+      : fail('Unexpected query scope for ' + JSON.stringify(queries));
+  }
+
   // ── probe: ctx.maxPages walks one query, one page, one request ──
   {
     const { ctx, calls } = recordingCtx(() => linkPage(fullPageIds(100))); // a full page
@@ -215,6 +224,19 @@ try {
     calls.length === 1 && pageOf(calls[0].url) === null
       ? pass('google.fetch() spends exactly one request under ctx.maxPages, even with a full page and two queries')
       : fail(`google probe made ${calls.length} requests: ${calls.map((c) => c.url)}`);
+  }
+
+  // A failed unrestricted request leaves a keyword-only, truncated result.
+  {
+    const { ctx } = recordingCtx(({ url }) => {
+      if (!qOf(url)) throw Object.assign(new Error('Not Found'), { status: 404 });
+      return linkPage(['5000']);
+    });
+    let jobs;
+    await captureErrors(async () => { jobs = await provider.fetch({ name: 'Google', google: { queries: ['', 'engineer'] } }, ctx); });
+    jobs.length === 1 && jobs.truncated?.reason === 'fetch-error' && JSON.stringify(jobs.queryScope?.queries) === '["engineer"]'
+      ? pass('google.fetch() reports keyword scope when the unrestricted request fails')
+      : fail('google.fetch() lost keyword scope or truncation after the unrestricted request failed');
   }
 
   // ── error handling ──
@@ -236,9 +258,9 @@ try {
     const { ctx } = recordingCtx((c) => query(c.url));
     let jobs; let logged;
     logged = await captureErrors(async () => { jobs = await provider.fetch({ name: 'Google', google: { queries: ['strategy'] }, max_pages: 5 }, ctx); });
-    jobs?.length === PAGE_SIZE && logged.some((l) => /stopped "strategy" at page 2/.test(l)) && !logged.some((l) => /raise max_pages/.test(l))
-      ? pass('google.fetch() keeps the pages collected when a later page fails, warns, and does not blame max_pages')
-      : fail(`google later-page failure: ${jobs?.length} jobs, ${JSON.stringify(logged)}`);
+    jobs?.length === PAGE_SIZE && jobs.truncated?.reason === 'fetch-error' && jobs.truncated?.fetched === PAGE_SIZE && logged.some((l) => /stopped "strategy" at page 2/.test(l)) && !logged.some((l) => /raise max_pages/.test(l))
+      ? pass('google.fetch() keeps the pages collected when a later page fails, warns, and marks fetch-error')
+      : fail(`google later-page failure: ${jobs?.length} jobs, ${JSON.stringify(logged)}, truncated=${JSON.stringify(jobs?.truncated)}`);
   }
   {
     // A later query whose first request fails keeps the earlier query's jobs,
@@ -250,9 +272,38 @@ try {
     const logged = await captureErrors(async () => {
       try { jobs = await provider.fetch({ name: 'Google', google: { queries: ['alpha', 'beta'] } }, ctx); } catch (e) { threw = e; }
     });
-    !threw && jobs?.length === 2 && logged.some((l) => /stopped "beta" at page 1/.test(l))
-      ? pass('google.fetch() keeps an earlier query\'s jobs when a later query\'s first request fails, and warns')
-      : fail(`google later-query failure: threw=${threw?.message} jobs=${jobs?.length} ${JSON.stringify(logged)}`);
+    !threw && jobs?.length === 2 && jobs.truncated?.reason === 'fetch-error' && logged.some((l) => /stopped "beta" at page 1/.test(l))
+      ? pass('google.fetch() keeps an earlier query\'s jobs when a later query\'s first request fails, warns, and marks fetch-error')
+      : fail(`google later-query failure: threw=${threw?.message} jobs=${jobs?.length} ${JSON.stringify(logged)}, truncated=${JSON.stringify(jobs?.truncated)}`);
+  }
+  {
+    // An earlier query whose first request fails keeps a later query's jobs,
+    // warns, and does not throw.
+    const err404 = Object.assign(new Error('Not Found'), { status: 404 });
+    const query = (url) => { if (qOf(url) === 'alpha') throw err404; return linkPage(['5000', '5001']); };
+    const { ctx } = recordingCtx((c) => query(c.url));
+    let jobs; let threw = null;
+    const logged = await captureErrors(async () => {
+      try { jobs = await provider.fetch({ name: 'Google', google: { queries: ['alpha', 'beta'] } }, ctx); } catch (e) { threw = e; }
+    });
+    !threw && jobs?.length === 2 && jobs.truncated?.reason === 'fetch-error' && logged.some((l) => /stopped "alpha" at page 1/.test(l))
+      ? pass('google.fetch() keeps a later query\'s jobs when an earlier query\'s first request fails, warns, and marks fetch-error')
+      : fail(`google earlier-query failure: threw=${threw?.message} jobs=${jobs?.length} ${JSON.stringify(logged)}, truncated=${JSON.stringify(jobs?.truncated)}`);
+  }
+  {
+    // When EVERY query fails on page 1, throws the first query's error (total outage).
+    const errAlpha = Object.assign(new Error('alpha failed'), { status: 503 });
+    const errBeta = Object.assign(new Error('beta failed'), { status: 500 });
+    const query = (url) => {
+      if (qOf(url) === 'alpha') throw errAlpha;
+      throw errBeta;
+    };
+    const { ctx } = recordingCtx((c) => query(c.url));
+    let threw = null;
+    try { await provider.fetch({ name: 'Google', google: { queries: ['alpha', 'beta'] } }, ctx); } catch (e) { threw = e; }
+    threw === errAlpha
+      ? pass('google.fetch() throws the first failure when every query fails on page 1 (total outage)')
+      : fail(`google total outage: threw=${threw?.message}, expected alpha failed`);
   }
   {
     // While probing, a rejection propagates unwrapped (verify-portals needs it).
@@ -263,6 +314,303 @@ try {
     threw === boom
       ? pass('google.fetch() propagates a fetch rejection unwrapped during a probe')
       : fail(`google probe rejection: ${threw?.message}`);
+  }
+
+  // ── full_board: one unqueried walk of the whole listing ──
+  {
+    const FULL = { name: 'Google', google: { full_board: true, queries: ['strategy', 'ops'], location: 'United States' } };
+    // Page 1 is the real card markup (title, employer, locations); pages 2..N
+    // are full link pages; the last is short.
+    const lastPage = 60;
+    const respond = (c) => {
+      const page = Number(pageOf(c.url) || '1');
+      if (page === 1) return CARDS_HTML.replace('</ul>', linkPage(fullPageIds(900000).slice(0, PAGE_SIZE - 2)) + '</ul>');
+      if (page < lastPage) return linkPage(fullPageIds(1000000 + page * PAGE_SIZE));
+      return linkPage(['7', '8', '9']);
+    };
+    const { ctx, calls } = recordingCtx(respond);
+    let jobs;
+    const logged = await captureErrors(async () => { jobs = await provider.fetch(FULL, ctx); });
+
+    calls.every((c) => qOf(c.url) === null && /[?&]location=United\+States\b/.test(c.url) && /[?&]sort_by=date\b/.test(c.url) && c.opts?.redirect === 'error')
+      ? pass('full_board requests the listing with no q, keeps location and sort_by=date, redirect:"error" throughout')
+      : fail(`full_board request URLs: ${calls.slice(0, 3).map((c) => c.url).join(' ')}`);
+    calls.length === lastPage
+      ? pass('full_board walks one listing past the 50-page query cap to its short last page, and ignores queries')
+      : fail(`full_board made ${calls.length} requests, expected ${lastPage}`);
+    jobs.truncated === undefined && !logged.some((l) => /cap/.test(l))
+      ? pass('full_board that reaches the end of the listing is not marked partial')
+      : fail(`full_board end: truncated=${JSON.stringify(jobs.truncated)}, logged ${JSON.stringify(logged)}`);
+    const yt = jobs.find((x) => x.externalId === '127792359805985478');
+    yt?.title === 'Product Manager II, YouTube Ads & AI/ML' && yt?.company === 'YouTube'
+      && yt?.location === 'Kirkland, WA, USA; Mountain View, CA, USA'
+      ? pass('full_board rows carry the card\'s real title, employer and locations, so title, blacklist and location filters see them')
+      : fail(`full_board card row = ${JSON.stringify(yt)}`);
+    JSON.stringify(yt?.locations) === JSON.stringify(['Kirkland, WA, USA', 'Mountain View, CA, USA'])
+      && !('locations' in (jobs.find((x) => x.externalId === '7') || { locations: 1 }))
+      ? pass('google.fetch() returns the card\'s separate locations as locations, omitted when the card names none')
+      : fail(`locations = ${JSON.stringify(yt?.locations)}`);
+  }
+  {
+    // The full-board budget: 200 pages by default, max_pages overrides up to 300.
+    resolveMaxPages({ google: { full_board: true } }) === 200
+      && resolveMaxPages({ google: { full_board: true }, max_pages: 120 }) === 120
+      && resolveMaxPages({ google: { full_board: true }, max_pages: 9999 }) === 300
+      && resolveMaxPages({ google: { queries: ['x'] }, max_pages: 9999 }) === 50
+      && resolveMaxPages({ google: {} }) === 10
+      ? pass('resolveMaxPages() gives full_board its own budget (default 200, cap 300) and leaves query mode at 10/50')
+      : fail('resolveMaxPages() full_board budget wrong');
+    const { ctx, calls } = recordingCtx((c) => linkPage(fullPageIds(5000000 + Number(pageOf(c.url) || '1') * PAGE_SIZE)));
+    let jobs;
+    const logged = await captureErrors(async () => { jobs = await provider.fetch({ name: 'Google', google: { full_board: true }, max_pages: 3 }, ctx); });
+    calls.length === 3 && jobs.truncated?.reason === 'page-cap' && jobs.truncated?.fetched === PAGE_SIZE * 3
+      && logged.some((l) => /3-page cap on the full board \(60 postings read\) — raise max_pages on this entry for more \(up to 300\)/.test(l))
+      ? pass('full_board at its page cap marks page-cap and names the full-board budget')
+      : fail(`full_board cap: ${calls.length} calls, truncated=${JSON.stringify(jobs?.truncated)}, logged ${JSON.stringify(logged)}`);
+  }
+  {
+    const { ctx, calls } = recordingCtx((c) => linkPage(fullPageIds(6000000 + Number(pageOf(c.url) || '1') * PAGE_SIZE)));
+    await provider.fetch({ name: 'Google', google: { full_board: true } }, { ...ctx, maxPages: 1 });
+    calls.length === 1 && qOf(calls[0].url) === null
+      ? pass('full_board under ctx.maxPages makes one request')
+      : fail(`full_board probe: ${calls.length} calls`);
+    const boom = new Error('down');
+    let thrown = null;
+    try {
+      await provider.fetch({ name: 'Google', google: { full_board: true } }, { ...recordingCtx(() => { throw boom; }).ctx, maxPages: 1 });
+    } catch (e) { thrown = e; }
+    thrown === boom
+      ? pass('full_board propagates a rejection unwrapped during a probe')
+      : fail(`full_board probe rejection: ${thrown}`);
+  }
+
+  // ── page 1 links to postings but no card parses -> throw, not an empty board ──
+  {
+    // A posting ID that is not numeric: counted as a posting link, never parsed.
+    const odd = (id) => `<a href="jobs/results/${id}-role">x</a>`;
+    const page1 = `<!doctype html>${['aaa', 'bbb', 'ccc'].map(odd).join('\n')}`;
+    let thrown = null;
+    try {
+      await provider.fetch({ name: 'Google', google: { full_board: true } }, recordingCtx(() => page1).ctx);
+    } catch (e) { thrown = e; }
+    thrown && /no card could be parsed/.test(thrown.message)
+      ? pass('page 1 with posting links but no parsed cards throws')
+      : fail(`unparsable page 1 should throw, got ${thrown}`);
+    const empty = await provider.fetch({ name: 'Google', google: { full_board: true } },
+      recordingCtx(() => '<!doctype html><a href="jobs/results/?location=US">all</a>').ctx);
+    Array.isArray(empty) && empty.length === 0
+      ? pass('page 1 with no posting links still returns []')
+      : fail(`empty page 1 should return [], got ${JSON.stringify(empty)}`);
+    const { ctx, calls } = recordingCtx(({ n }) => (n === 0 ? linkPage(fullPageIds(1000)) : page1));
+    let later;
+    const warned = await captureErrors(async () => { later = await provider.fetch({ name: 'Google', google: { full_board: true } }, ctx); });
+    later.length === PAGE_SIZE && calls.length === 2
+      && later.truncated?.reason === 'unparsable-page' && later.truncated?.fetched === PAGE_SIZE
+      && warned.some((l) => /stopped the full board at page 2/.test(l))
+      ? pass('an unparsable later page ends the walk, warns, and marks the result partial')
+      : fail(`later unparsable page: ${later.length} jobs, ${calls.length} calls, truncated=${JSON.stringify(later.truncated)}`);
+    const { ctx: endCtx } = recordingCtx(({ n }) => (n === 0 ? linkPage(fullPageIds(1000)) : '<!doctype html><p>No more results</p>'));
+    const ended = await provider.fetch({ name: 'Google', google: { full_board: true } }, endCtx);
+    ended.length === PAGE_SIZE && ended.truncated === undefined
+      ? pass('a later page with no posting links is the normal end (no marker)')
+      : fail(`later empty page: truncated=${JSON.stringify(ended.truncated)}`);
+  }
+
+  // ── short-page stop counts posting links, not parsed cards ──
+  {
+    const { countPostingLinks, postingLinkIds } = mod;
+    // 19 cards + 1 posting whose ID the parser cannot read = a full page of 20.
+    const mixed = (start) => `<!doctype html>${fullPageIds(start).slice(0, PAGE_SIZE - 1).map((id) => link(id)).join('\n')}
+<a href="jobs/results/x${start}-odd">x</a>`;
+    const { ctx, calls } = recordingCtx(({ n }) => (n === 0 ? mixed(2000) : linkPage(['3000', '3001'])));
+    let jobs;
+    const unreadWarn = await captureErrors(async () => { jobs = await provider.fetch({ name: 'Google', google: { full_board: true } }, ctx); });
+    calls.length === 2 && jobs.length === PAGE_SIZE - 1 + 2
+      ? pass('a full page with one unparsable posting link is not read as short')
+      : fail(`mixed full page: ${calls.length} calls, ${jobs.length} jobs`);
+    jobs.truncated?.reason === 'unread-postings' && jobs.truncated?.fetched === PAGE_SIZE + 1
+      && unreadWarn.some((l) => /could not read 1 linked posting\(s\) \(21 read\)/.test(l))
+      ? pass('a linked posting no card returned marks the result partial and warns')
+      : fail(`unread posting: truncated=${JSON.stringify(jobs.truncated)}`);
+    // Page 1 links a posting with no title anywhere; page 2 returns its card.
+    // Every posting is in the result, so it is not marked partial.
+    const titleless = `<!doctype html>${fullPageIds(5000).slice(0, PAGE_SIZE - 1).map((id) => link(id)).join('\n')}
+<a href="jobs/results/5999">x</a>`;
+    const { ctx: lateCtx, calls: lateCalls } = recordingCtx(({ n }) => (n === 0 ? titleless : linkPage(['5999', '6000'])));
+    let late;
+    const lateWarn = await captureErrors(async () => { late = await provider.fetch({ name: 'Google', google: { full_board: true } }, lateCtx); });
+    lateCalls.length === 2 && late.length === PAGE_SIZE + 1 && late.truncated === undefined
+      && !lateWarn.some((l) => /could not read/.test(l))
+      ? pass('a posting a later page returns is not left marked unread')
+      : fail(`late return: ${lateCalls.length} calls, ${late.length} jobs, truncated=${JSON.stringify(late.truncated)}`);
+    // Single quotes, no slug, mixed case: the parser reads every link shape the counter counts.
+    const shapes = `<!doctype html><h3>Single</h3><a href='jobs/results/71-single'>x</a>
+<h3>Bare</h3><A HREF=jobs/results/72>x</A>`;
+    const shaped = mod.parseResultsPage(shapes);
+    shaped.map((c) => `${c.id}:${c.title}`).join(',') === '71:Single,72:Bare'
+      && countPostingLinks(shapes) === shaped.length
+      ? pass('parseResultsPage reads every link shape countPostingLinks counts')
+      : fail(`link shapes: ${JSON.stringify(shaped)}`);
+    const { ctx: bareCtx } = recordingCtx(() => `<!doctype html><h3>Bare</h3><a href="jobs/results/72">x</a>`);
+    const bare = await provider.fetch({ name: 'Google', google: { full_board: true } }, bareCtx);
+    bare[0]?.url.endsWith('/jobs/results/72') && bare.truncated === undefined
+      ? pass('a posting link with no slug keeps a working URL')
+      : fail(`bare link url: ${bare[0]?.url}`);
+    // Page 2 repeats 19 postings from page 1 and adds one new posting whose
+    // card does not parse: that is new content, so the walk goes on to page 3.
+    const repeatPlusOdd = `<!doctype html>${fullPageIds(2000).slice(0, PAGE_SIZE - 1).map((id) => link(id)).join('\n')}
+<a href='jobs/results/2500-odd'>x</a>`;
+    const { ctx: rpCtx, calls: rpCalls } = recordingCtx(({ n }) => (n === 0 ? linkPage(fullPageIds(2000))
+      : n === 1 ? repeatPlusOdd : linkPage(['4000', '4001'])));
+    const rp = await provider.fetch({ name: 'Google', google: { full_board: true } }, rpCtx);
+    rpCalls.length === 3 && rp.length === PAGE_SIZE + 1 + 2 && rp.truncated === undefined
+      && rp.some((j) => j.externalId === '2500')
+      ? pass('a repeated page with one new single-quoted posting returns it and walks on')
+      : fail(`repeat + odd: ${rpCalls.length} calls, ${rp.length} jobs, truncated=${JSON.stringify(rp.truncated)}`);
+    // A page that only repeats earlier postings still ends the walk.
+    const { ctx: reCtx, calls: reCalls } = recordingCtx(() => linkPage(fullPageIds(2000)));
+    await provider.fetch({ name: 'Google', google: { full_board: true } }, reCtx);
+    reCalls.length === 2
+      ? pass('a page that only repeats earlier postings still ends the walk')
+      : fail(`re-served page: ${reCalls.length} calls`);
+    [...postingLinkIds(`${link('77')}<a href='jobs/results/77-other'>y</a><a href="jobs/results/abc">z</a>`)].join(',') === '77,abc'
+      ? pass('postingLinkIds keys a posting by its numeric ID')
+      : fail('postingLinkIds keyed wrongly');
+    countPostingLinks(mixed(2000)) === PAGE_SIZE
+      && countPostingLinks('<a href="jobs/results/?q=x">a</a><a href="https://www.google.com/about/careers/applications/jobs/results/">b</a>') === 0
+      && countPostingLinks(`${link('5')}${link('5')}`) === 1
+      ? pass('countPostingLinks counts distinct postings and skips listing links')
+      : fail('countPostingLinks miscounted');
+  }
+
+  // ── posted date: read from the page's inline AF_initDataCallback data block ──
+  // Shape observed live 2026-11-23: data = [jobs[], null, total, pageSize], each
+  // job [0] id, [1] title, …, [12] [postedEpochSeconds, nanos].
+  const dataRow = (id, epochS) => {
+    const row = Array(13).fill(null);
+    row[0] = id; row[1] = `Role ${id}`;
+    row[12] = epochS === undefined ? null : [epochS, 116000000];
+    return row;
+  };
+  const dataBlock = (rows, key = 'ds:1') =>
+    `<script>AF_initDataCallback({key: '${key}', hash: '2', data:${JSON.stringify([rows, null, rows.length, 20])}, sideChannel: {}});</script>`;
+  const NOV_20 = 1795190400; // 2026-11-20T00:00:00Z
+  {
+    // A row's date attaches to the card with the same id, as epoch ms; a card
+    // whose row has no date gets no postedAt (unknown, not stale).
+    const html = `${dataBlock([dataRow('111', NOV_20), dataRow('222')])}${linkPage(['111', '222'])}`;
+    const { ctx } = recordingCtx(() => html);
+    const jobs = await provider.fetch({ name: 'Google', google: { queries: ['x'] } }, ctx);
+    const a = jobs.find((j) => j.externalId === '111');
+    const b = jobs.find((j) => j.externalId === '222');
+    a?.postedAt === NOV_20 * 1000 && b && !('postedAt' in b)
+      ? pass('google.fetch() sets postedAt (epoch ms) from the data block, and omits it for a row with no date')
+      : fail(`google postedAt: ${JSON.stringify(jobs)}`);
+  }
+  {
+    // No data block, or a block that does not parse: cards still come back, undated.
+    const broken = `<script>AF_initDataCallback({key: 'ds:1', hash: '2', data:[[["111", sideChannel: {}});</script>`;
+    for (const [label, html] of [['no block', linkPage(['111'])], ['malformed block', `${broken}${linkPage(['111'])}`]]) {
+      const { ctx } = recordingCtx(() => html);
+      const jobs = await provider.fetch({ name: 'Google', google: { queries: ['x'] } }, ctx);
+      jobs.length === 1 && !('postedAt' in jobs[0])
+        ? pass(`google.fetch() keeps the card without postedAt when the page has ${label}`)
+        : fail(`google ${label}: ${JSON.stringify(jobs)}`);
+    }
+  }
+  {
+    // The block is found by shape, not by key, and an implausible epoch is dropped.
+    const { parsePostedDates } = mod;
+    const other = `<script>AF_initDataCallback({key: 'ds:0', hash: '1', data:["config", 1], sideChannel: {}});</script>`;
+    const dates = typeof parsePostedDates === 'function'
+      ? parsePostedDates(`${other}${dataBlock([dataRow('111', NOV_20), dataRow('222', 5), dataRow('abc', NOV_20)], 'ds:7')}`)
+      : new Map();
+    dates.get('111') === NOV_20 * 1000 && !dates.has('222') && !dates.has('abc') && dates.size === 1
+      ? pass('parsePostedDates() finds the block by shape under any key and drops pre-2000 epochs and non-numeric ids')
+      : fail(`parsePostedDates: ${JSON.stringify([...dates])}`);
+  }
+  {
+    // Descriptions ride in the block, so ", sideChannel:" inside a JSON string
+    // must not cut the block short and cost every date on the page.
+    const { parsePostedDates } = mod;
+    const tricky = dataRow('111', NOV_20);
+    tricky[3] = 'Own the build, sideChannel: attacks and all';
+    const dates = typeof parsePostedDates === 'function'
+      ? parsePostedDates(dataBlock([tricky, dataRow('222', NOV_20)]))
+      : new Map();
+    dates.size === 2
+      ? pass('parsePostedDates() reads past ", sideChannel:" inside a description string')
+      : fail(`parsePostedDates early cut: ${JSON.stringify([...dates])}`);
+  }
+  {
+    // Future epochs (milliseconds read as seconds, say) are dropped; a digit-string
+    // epoch is read; a later block is used when the first shaped one has no dates.
+    const { parsePostedDates } = mod;
+    const NOW = (NOV_20 + 3 * 86_400) * 1000;
+    const rows = [dataRow('111', NOV_20 * 1000), dataRow('222', NOV_20 + 30 * 86_400), dataRow('333')];
+    rows[2][12] = [String(NOV_20), 0];
+    const undated = dataBlock([dataRow('999')], 'ds:0');
+    const dates = typeof parsePostedDates === 'function'
+      ? parsePostedDates(`${undated}${dataBlock(rows)}`, NOW)
+      : new Map();
+    dates.size === 1 && dates.get('333') === NOV_20 * 1000
+      ? pass('parsePostedDates() drops future and ms-scale epochs, reads a digit-string epoch, and moves past an undated block')
+      : fail(`parsePostedDates bounds: ${JSON.stringify([...dates])}`);
+  }
+  {
+    // Cards with no dates anywhere: one warning, because max_posting_age_days has
+    // silently stopped applying. Dated cards: no warning.
+    const run = async (html) => {
+      const { ctx } = recordingCtx(() => html);
+      return captureErrors(() => provider.fetch({ name: 'Google', google: { queries: ['x', 'y'] } }, ctx));
+    };
+    const undatedLog = await run(linkPage(['111']));
+    const datedLog = await run(`${dataBlock([dataRow('111', NOV_20)])}${linkPage(['111'])}`);
+    undatedLog.filter((l) => /no posting dates/.test(l)).length === 1 && !datedLog.some((l) => /no posting dates/.test(l))
+      ? pass('google.fetch() warns once when a board returns jobs but no posting dates, and not when it has dates')
+      : fail(`google no-dates warning: undated=${JSON.stringify(undatedLog)} dated=${JSON.stringify(datedLog)}`);
+  }
+  {
+    // A page whose dates belong to none of its cards still warns: the check is on
+    // the returned jobs, not on whether some date was parsed.
+    const { ctx } = recordingCtx(() => `${dataBlock([dataRow('222', NOV_20)])}${linkPage(['111'])}`);
+    const log = await captureErrors(() => provider.fetch({ name: 'Google', google: { queries: ['x'] } }, ctx));
+    log.filter((l) => /no posting dates/.test(l)).length === 1
+      ? pass('google.fetch() warns when dates were parsed but none matched a returned job')
+      : fail(`google unmatched-dates warning: ${JSON.stringify(log)}`);
+  }
+  {
+    // The text "AF_initDataCallback(" inside a description does not end the block.
+    const { parsePostedDates } = mod;
+    const tricky = dataRow('111', NOV_20);
+    tricky[3] = 'See AF_initDataCallback({key: \'ds:9\', hash: \'1\', data: in our docs';
+    const dates = typeof parsePostedDates === 'function'
+      ? parsePostedDates(dataBlock([tricky, dataRow('222', NOV_20)]))
+      : new Map();
+    dates.size === 2
+      ? pass('parsePostedDates() reads past "AF_initDataCallback(" inside a description string')
+      : fail(`parsePostedDates quoted callback: ${JSON.stringify([...dates])}`);
+  }
+  {
+    // A job kept from an earlier query without a date takes the date a later
+    // query's page has for it; one job per id either way.
+    const { ctx } = recordingCtx((c) => (qOf(c.url) === 'alpha'
+      ? linkPage(['111'])
+      : `${dataBlock([dataRow('111', NOV_20)])}${linkPage(['111'])}`));
+    const jobs = await provider.fetch({ name: 'Google', google: { queries: ['alpha', 'beta'] } }, ctx);
+    jobs.length === 1 && jobs[0].postedAt === NOV_20 * 1000
+      ? pass('google.fetch() fills a missing postedAt from a later query that repeats the job')
+      : fail(`google later-date fill: ${JSON.stringify(jobs)}`);
+  }
+  {
+    // full_board reads the same results pages, so its rows carry the date too.
+    const { ctx } = recordingCtx(() => `${dataBlock([dataRow('111', NOV_20)])}${linkPage(['111', '222'])}`);
+    const jobs = await provider.fetch({ name: 'Google', google: { full_board: true } }, ctx);
+    const dated = jobs.find((j) => j.externalId === '111');
+    const undated = jobs.find((j) => j.externalId === '222');
+    jobs.length === 2 && dated?.postedAt === NOV_20 * 1000 && undated && !('postedAt' in undated)
+      ? pass('full_board attaches postedAt from the data block and leaves an unmatched card undated')
+      : fail(`google full_board postedAt: ${JSON.stringify(jobs)}`);
   }
 
 } catch (e) {

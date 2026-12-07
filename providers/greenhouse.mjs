@@ -8,10 +8,12 @@
 // country_eligibility filter and visa_filter all read that field, and without
 // it every Greenhouse board passed those filters blind.
 
+import { departmentTeamFields, sourceLabels } from './_department-team.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { intInRange } from './_config-utils.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 // A board too big to read with every body inline (content=true) is read as the
 // plain list instead (#6560). With the entry's opt-in
@@ -40,10 +42,12 @@ function parseDetailConfig(entry) {
 
 const LEGACY_BOARD_HOSTS = new Set(['boards.greenhouse.io', 'boards.eu.greenhouse.io']);
 const JOB_BOARD_HOSTS = new Set(['job-boards.greenhouse.io', 'job-boards.eu.greenhouse.io']);
+const BOARD_SLUG_RE = /^[A-Za-z0-9._-]+$/;
 
 const ALLOWED_GREENHOUSE_HOSTS = new Set([
   'boards-api.greenhouse.io',
   'boards.greenhouse.io',
+  'boards.eu.greenhouse.io',
   'job-boards.greenhouse.io',
   'job-boards.eu.greenhouse.io',
 ]);
@@ -84,45 +88,66 @@ function resolveApiUrl(entry) {
     const parsed = new URL(url);
     const boardHost = (JOB_BOARD_HOSTS.has(parsed.hostname) && (parsed.protocol === 'https:' || parsed.protocol === 'http:'))
       || (LEGACY_BOARD_HOSTS.has(parsed.hostname) && parsed.protocol === 'https:');
-    if (boardHost) slug = parsed.pathname.split('/').find(Boolean) ?? null;
+    if (boardHost) {
+      slug = parsed.pathname.split('/').find(Boolean) ?? null;
+      // Embed boards carry the token in ?for= (e.g. /embed/job_board?for=stripe).
+      // The path segment is literally "embed", which resolves to a nonexistent
+      // board and 404s — the token is the only usable slug.
+      if (!slug || slug.toLowerCase() === 'embed') {
+        slug = parsed.searchParams.get('for')?.trim() || null;
+      }
+    }
   } catch {
     // unparseable url: no board to read
   }
-  // Embed boards carry the token in ?for= (e.g. /embed/job_board?for=stripe).
-  // The path segment is literally "embed", which resolves to a nonexistent
-  // board and 404s — the token is the only usable slug.
-  if (!slug || slug === 'embed') {
-    try {
-      // Only a Greenhouse URL names a board in ?for=: on any other site the param
-      // is unrelated (example.com/jobs?for=stripe) and must not select a board.
-      slug = new URL(assertGreenhouseUrl(url)).searchParams.get('for');
-    } catch {
-      // unparseable, non-HTTPS or non-Greenhouse URL: no board to read
-    }
+  if (!slug || slug.toLowerCase() === 'embed' || slug === '.' || slug.includes('..') || !BOARD_SLUG_RE.test(slug)) {
+    return null;
   }
-  if (!slug || slug === 'embed') return null;
   return `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs`;
 }
 
 // NaN-safe Date.parse — `|| undefined` would also coerce a valid epoch 0.
 function toEpochMs(value) {
-  if (!value) return undefined;
+  if (typeof value !== 'string') return undefined;
   const parsed = Date.parse(value);
   return Number.isNaN(parsed) ? undefined : parsed;
+}
+
+// The documented envelope is { jobs: [...] }. Only that container, present and
+// empty, is an empty board; anything else ({}, { error }, { jobs: null }, a bare
+// string) is an API change or an error served with a 200, and returning [] for
+// it would read as "no open roles" on every scan (ADDING_A_PROVIDER.md,
+// "Defensive parsing").
+/** @param {any} json @param {{ name: string }} entry @returns {any[]} */
+function usableBoardJobs(json, entry) {
+  if (json && Array.isArray(json.jobs)) {
+    return json.jobs.filter(/** @param {any} job */ job => (
+      typeof job?.title === 'string' && job.title.trim() !== ''
+      && typeof job.absolute_url === 'string' && job.absolute_url.trim() !== ''
+    ));
+  }
+  const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : json === null ? 'null' : typeof json;
+  throw new Error(`greenhouse: unexpected response for ${entry.name} — expected jobs[], got: [${got}]`);
 }
 
 // ── Office enrichment ───────────────────────────────────────────────
 // Some Greenhouse boards put the *work model* ("Hybrid", "In-Office",
 // "Distributed") in location.name and keep the actual city in the separate
-// offices[] array — which the /jobs list endpoint does not return. For those
-// boards scan.mjs's location_filter never sees a city, so every role is
-// evaluated against the string "Hybrid" and silently dropped. Same bug class
-// as #1073 (Ashby dropping secondaryLocations), different provider.
-//
-// The city is recoverable from /v1/boards/{slug}/offices, which nests
-// offices → departments → jobs and costs one extra request. That request is
-// only worth making for boards that actually exhibit the pattern: boards
+// offices[] array. The /jobs?content=true payload embeds offices[] per job (#6911),
+// while the plain /jobs endpoint without content=true does not. For the latter
+// (oversized-board fallback), the city is recoverable from /v1/boards/{slug}/offices,
+// which nests offices → departments → jobs and costs one extra request. That request
+// is only worth making for boards that actually exhibit the pattern: boards
 // already reporting real cities pay nothing (Datadog's /offices is 2.8MB).
+
+// /offices gets its own ceiling. It repeats the board's job list once per
+// office in the nested tree, so it outgrows the shared 10 MB / 10 s defaults
+// long before /jobs does: Stripe's was 29.2 MB on 2026-11-09 for a 769-job
+// board, and every run aborted, leaving each Stripe role as a bare "Hybrid"
+// the location filter cannot place. 64 MB / 60 s leaves 2x headroom on the
+// largest board seen while still bounding a hostile endpoint.
+export const OFFICES_MAX_BYTES = 64 * 1024 * 1024;
+export const OFFICES_TIMEOUT_MS = 60_000;
 
 const WORK_MODEL = /^(?:hybrid|in[-\s]?office|on[-\s]?site|distributed|remote|flexible)$/i;
 
@@ -151,6 +176,33 @@ export function officesUrlFor(apiUrl) {
 }
 
 /**
+ * Extract clean office name if non-empty string, or '' otherwise.
+ * @param {any} office
+ * @returns {string}
+ */
+function officeName(office) {
+  return typeof office === 'string' ? office.trim() : (typeof office?.name === 'string' ? office.name.trim() : '');
+}
+
+/**
+ * Trim, skip unnamed, dedupe in a Set, and sort office names.
+ * Accepts an array of office objects (from j.offices) or an iterable of office names.
+ * Exported for tests.
+ * @param {unknown} offices
+ * @returns {string[]}
+ */
+export function extractSortedOfficeNames(offices) {
+  if (!offices) return [];
+  const set = new Set();
+  const iter = offices instanceof Set || Array.isArray(offices) ? offices : [];
+  for (const item of iter) {
+    const name = officeName(item);
+    if (name) set.add(name);
+  }
+  return [...set].sort();
+}
+
+/**
  * Build jobId → Set(office names) by walking offices → departments → jobs.
  * A job listed under several offices collects all of them, which is how a
  * genuinely multi-site role keeps every city it is open to.
@@ -164,7 +216,7 @@ export function buildOfficeMap(json) {
     if (!Array.isArray(offices)) return;
     for (const office of offices) {
       if (!office || typeof office !== 'object') continue;
-      const name = typeof office.name === 'string' ? office.name.trim() : '';
+      const name = officeName(office);
       if (name) {
         for (const dept of Array.isArray(office.departments) ? office.departments : []) {
           for (const job of Array.isArray(dept?.jobs) ? dept.jobs : []) {
@@ -189,13 +241,19 @@ export function buildOfficeMap(json) {
 // tags are gone. That pipeline (and its rationale) now lives in
 // _html-to-text.mjs, shared with the providers added in #3175's phase 2;
 // this wrapper keeps greenhouse's tested export name.
+//
+// The body is kept whole (no DESCRIPTION_CAP), like ashby, lever, gem and
+// join, because the description filters read the end of a JD too, where visa
+// wording usually sits. Measured on 7,933 public Greenhouse postings (2026-11-26),
+// 6,959 ran past 4,000 characters (median 6,161), and the cut hid 106
+// sponsorship refusals from visa_filter and 538 offers from strict mode.
 
 /**
  * Entity-decoded markup → stripped plain text. Exported for tests.
  * @param {unknown} content
  */
 export function contentToText(content) {
-  return htmlToText(content);
+  return htmlToText(content, { cap: Infinity });
 }
 
 /** @type {Provider} */
@@ -211,10 +269,10 @@ export default {
     }
   },
 
-  // Titles, URLs and dates only: the same list without content=true, and no
-  // /offices lookup. A fraction of fetch()'s bytes (5 live boards sampled
-  // 2026-10-07: 99 KB against 1.67 MB). scan-ats-full.mjs uses it to rule a
-  // board out before paying for fetch(); nothing here is filtered on.
+  // Titles, URLs and dates only: the same list without content=true. A fraction
+  // of fetch()'s bytes (5 live boards sampled 2026-10-07: 99 KB against 1.67 MB).
+  // scan-ats-full.mjs uses it to rule a board out before paying for fetch();
+  // nothing here is filtered on.
   async fetchListing(entry, ctx) {
     const apiUrl = resolveApiUrl(entry);
     if (!apiUrl) throw new Error(`greenhouse: cannot derive API URL for ${entry.name}`);
@@ -224,19 +282,18 @@ export default {
     const listUrl = new URL(apiUrl);
     listUrl.searchParams.delete('content');
     const json = /** @type {any} */ (await ctx.fetchJson(assertGreenhouseUrl(listUrl.href), { redirect: 'error' }));
-    const jobs = Array.isArray(json?.jobs) ? json.jobs : [];
-    return jobs
-      .filter(/** @param {any} j */ j => j.absolute_url)
-      .map(/** @param {any} j */ j => ({ title: j.title || '', url: j.absolute_url, postedAt: toEpochMs(j.first_published) }));
+    return usableBoardJobs(json, entry)
+      .map(/** @param {any} j */ j => ({ title: j.title, url: j.absolute_url, postedAt: toEpochMs(j.first_published) }));
   },
 
   async fetch(entry, ctx) {
     const apiUrl = resolveApiUrl(entry);
     if (!apiUrl) throw new Error(`greenhouse: cannot derive API URL for ${entry.name}`);
     assertGreenhouseUrl(apiUrl);
-    // content=true embeds each posting's body in the list response (one
-    // request, no per-job detail fetches). searchParams.set is idempotent, so
-    // an entry.api that already pins the param can't end up with a duplicate.
+    // content=true embeds each posting's body and offices[] in the list response
+    // (one request, no per-job detail fetches or /offices lookup). searchParams.set
+    // is idempotent, so an entry.api that already pins the param can't end up
+    // with a duplicate.
     const listUrl = new URL(apiUrl);
     listUrl.searchParams.set('content', 'true');
     // Re-validate the final href: the guard chain runs on the exact string
@@ -260,8 +317,7 @@ export default {
       json = await ctx.fetchJson(assertGreenhouseUrl(bare.href), { redirect: 'error' });
       bodiesInline = false;
     }
-    const jobs = Array.isArray(json?.jobs) ? json.jobs : [];
-    const usable = jobs.filter(/** @param {any} j */ j => j.absolute_url);
+    const usable = usableBoardJobs(json, entry);
     const boardSlug = new URL(apiUrl).pathname.match(/^\/v1\/boards\/([^/]+)\/jobs\/?$/)?.[1] || '';
 
     if (!bodiesInline) {
@@ -274,7 +330,7 @@ export default {
         // visa, country eligibility) cannot judge these postings. Say so.
         if (!probing) console.warn(`[greenhouse] ${entry.name}: board too large for content=true; read without descriptions, so description-based filters (content_filter, visa, country eligibility) cannot judge these postings.${fetchDetails ? '' : ' Set greenhouse.fetchDetails: true on this entry to fetch bodies for title-matched postings.'}`);
       } else {
-        const wanted = usable.filter(/** @param {any} j */ j => j.id != null && titleWanted(j.title || ''));
+        const wanted = usable.filter(/** @param {any} j */ j => j.id != null && titleWanted(j.title));
         const candidates = wanted.slice(0, detailLimit);
         let attempted = 0;
         let filled = 0;
@@ -300,14 +356,17 @@ export default {
       }
     }
 
-    // Only pay for /offices when this board actually hides its cities there.
+    // /offices is only needed when bodiesInline is false (oversized-board
+    // fallback without content=true), because the content=true payload already
+    // embeds offices[] per job (#6911). Even then, only pay for /offices when
+    // this board actually hides its cities there.
     let officeMap = null;
-    if (usable.some(/** @param {any} j */ j => isWorkModelOnly(j.location?.name))) {
+    if (!bodiesInline && usable.some(/** @param {any} j */ j => isWorkModelOnly(j.location?.name))) {
       const officesUrl = officesUrlFor(apiUrl);
       if (officesUrl) {
         try {
           assertGreenhouseUrl(officesUrl);
-          officeMap = buildOfficeMap(await ctx.fetchJson(officesUrl, { redirect: 'error' }));
+          officeMap = buildOfficeMap(await ctx.fetchJson(officesUrl, { redirect: 'error', maxBytes: OFFICES_MAX_BYTES, timeoutMs: OFFICES_TIMEOUT_MS }));
         } catch (err) {
           // No /offices on this board, or it failed — fall back to the bare
           // work-model string. Enrichment is best-effort; a scan must never
@@ -324,22 +383,26 @@ export default {
       }
     }
 
-    return usable.map(/** @param {any} j */ (j) => {
+    const mapped = usable.map(/** @param {any} j */ (j) => {
       let location = j.location?.name || '';
-      if (officeMap && isWorkModelOnly(location)) {
-        const offices = officeMap.get(j.id);
-        // Sorted, not in /offices traversal order. The set is built by walking
-        // the office tree, so the order is Greenhouse's, and it is not promised
-        // to be stable between responses. Unsorted, a board that re-orders its
-        // offices rewrites this string, which changes the posting's location
-        // dedupe key (scan.mjs `normalizeLocationForDedup`) and the row already
-        // written to scan-history.tsv — so a posting nothing changed about
-        // reads as new. Sorting costs nothing and removes the dependency.
-        if (offices && offices.size > 0) location = [location, ...[...offices].sort()].join(' · ');
+      const raw = typeof j.location?.name === 'string' ? j.location.name.trim() : '';
+      const workModel = isWorkModelOnly(raw);
+      // Sorted, not in /offices traversal order or payload order. The set
+      // deduplicates and sorts so re-ordered offices cannot rewrite the
+      // location string or the dedupe key (scan.mjs `normalizeLocationForDedup`).
+      const offices = bodiesInline ? j.offices : officeMap?.get(j.id);
+      const officeList = extractSortedOfficeNames(offices);
+      if (workModel && officeList.length > 0) {
+        location = [location, ...officeList].join(' · ');
       }
+      const places = [
+        ...(raw && !workModel ? [raw] : []),
+        ...officeList.filter(name => !isWorkModelOnly(name)),
+      ];
+      const locations = [...new Set(places)];
       const description = contentToText(j.content);
       return {
-        title: j.title || '',
+        title: j.title,
         url: j.absolute_url,
         company: entry.name,
         listingIdentity: boardSlug && (typeof j.id === 'string' || (typeof j.id === 'number' && Number.isSafeInteger(j.id)))
@@ -351,12 +414,22 @@ export default {
         externalId: coerceId(j.id),
         requisitionId: coerceId(j.requisition_id),
         location,
+        ...(locations.length > 0 ? { locations } : {}),
         // Omitted entirely when the board ships no body — same shape as
         // cryptocurrencyjobs/remotli, so "no signal" stays distinguishable
         // from an empty string downstream.
         ...(description ? { description } : {}),
         postedAt: toEpochMs(j.first_published),
+        ...departmentTeamFields(sourceLabels(Array.isArray(j.departments) ? j.departments.map(d => d?.name) : undefined)),
       };
     });
+    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+    if (!bodiesInline && !probing) {
+      const withBody = mapped.filter((job) => job.description).length;
+      if (withBody < mapped.length) {
+        markTruncated(mapped, 'descriptions-omitted', { fetched: withBody, total: mapped.length });
+      }
+    }
+    return mapped;
   },
 };

@@ -127,19 +127,20 @@ export const BASELINE_TOKENS = new Set([
  * @param {unknown} value - Raw title, possibly not a string.
  * @returns {string} Lowercased, accent-folded text.
  */
-function normalizeTitle(value) {
+export function normalizeTitle(value) {
   const text = typeof value === 'string' ? value : String(value ?? '');
   return text
     .toLowerCase()
     .normalize('NFD')
-    // Only marks sitting on an ASCII Latin base. Stripping EVERY \p{Mn} also
+    // Only marks sitting on an ASCII Latin base, the whole run of them ("ế"
+    // decomposes to e + two marks). Stripping EVERY \p{Mn} also
     // reached marks that carry meaning in other scripts: Devanagari matras
     // (कंपनी and कपनी became one token), Cyrillic breve (Йогурт -> иогурт) and
     // Japanese dakuten (バックエンド -> ハックエント, voiced kana folded onto
     // unvoiced). Latin accent-folding — the reason this function exists, per
     // the Sênior case — is unchanged, because those marks always follow an
     // ASCII base once the title is lowercased.
-    .replace(/(?<=[a-z])\p{Mn}/gu, '')
+    .replace(/(?<=[a-z])\p{Mn}+/gu, '')
     .normalize('NFC');
 }
 
@@ -201,6 +202,39 @@ function extractSeniorities(title) {
   );
 }
 
+/**
+ * Check whether two titles state the same seniority words.
+ *
+ * Stricter than roleFuzzyMatch, which lets "Senior" or "Principal" stand on one
+ * title alone. merge-tracker uses it where the posting URLs cannot tell one
+ * opening from two (two different boards), so the title is the only evidence.
+ *
+ * An aggregator often abbreviates the employer's title, so "Sr."/"Snr" and
+ * "Jr." count as the words they stand for here. roleFuzzyMatch does not need
+ * this: it never splits on a seniority word stated on one side only.
+ *
+ * @param {string} a - First role title.
+ * @param {string} b - Second role title.
+ * @returns {boolean} True when both titles state the same set of seniority words, or none.
+ */
+export function senioritiesAgree(a, b) {
+  const senA = statedSeniorities(a);
+  const senB = statedSeniorities(b);
+  return senA.size === senB.size && [...senA].every(s => senB.has(s));
+}
+
+const SENIORITY_ABBREVIATIONS = new Map([['sr', 'senior'], ['snr', 'senior'], ['jr', 'junior']]);
+
+function statedSeniorities(title) {
+  return new Set(
+    normalizeTitle(title)
+      .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
+      .split(/\s+/)
+      .map(w => SENIORITY_ABBREVIATIONS.get(w) ?? w)
+      .filter(w => SENIORITY_TOKENS.has(w))
+  );
+}
+
 // Short acronyms are invisible to the tokenizer (it drops every word of three
 // letters or fewer except SHORT_SPECIALTY), so "Enterprise Account Executive -
 // DNB" and "Enterprise Account Executive - FSI" tokenize identically. Read them
@@ -242,8 +276,11 @@ export function roleFuzzyMatch(a, b) {
   // title that tokenizes to 0 words (e.g. a company posting just "Member of
   // Technical Staff" with no suffix) — tokenization can never be the reason
   // an exact repost fails to dedupe.
-  const textA = String(a ?? '').trim().toLowerCase();
-  const textB = String(b ?? '').trim().toLowerCase();
+  // Trim after the rewrite. cell() trims the stored slash, so a pipe at
+  // either edge ("VP |", "| Engineering") has to land on the same text.
+  const storedTitle = (value) => String(value ?? '').toLowerCase().replace(/\s*\|\s*/g, ' / ').trim();
+  const textA = storedTitle(a);
+  const textB = storedTitle(b);
   if (textA && textA === textB) return true;
 
   const senA = extractSeniorities(a);

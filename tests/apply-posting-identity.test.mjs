@@ -240,6 +240,38 @@ ok('the localized apply modes are found', () => {
   assert.ok(localized.length >= 19, `only ${localized.length} localized apply modes recognized: ${localized.join(', ')}`);
 });
 
+// Step 5e (#4534) reads the matched report's Block G, but on Draft without
+// saving that report describes another posting. Every mode that carries the
+// step has to say so in the step itself.
+const fixedTermModes = ['modes/apply.md', ...localized].filter(f => read(f).split('\n').some(l => /^## .*#4534/.test(l)));
+ok('the fixed-term steps are found', () => {
+  // apply, nb, vi, zh and zh-TW at the time of writing.
+  assert.ok(fixedTermModes.length >= 5, `only ${fixedTermModes.length} apply modes carry a #4534 step: ${fixedTermModes.join(', ')}`);
+});
+for (const file of fixedTermModes) {
+  ok(`${file}: the fixed-term step reads only the JD on an unsaved draft`, () => {
+    const lines = read(file).split('\n');
+    const body = sectionAt(lines, lines.findIndex(l => /^## .*#4534/.test(l)));
+    assert.ok(body.includes('**Draft without saving**'), 'Step 5e reads the set-aside report\'s Block G on the unsaved path');
+  });
+}
+
+// Step 5 counts a 404 as closed, but a Workday `/apply` link can 404 while its
+// listing is live (#6417). The exception sits in Known ATS Quirks, far below,
+// so the 404 rule itself has to point at it before a live posting is refused.
+const preflight404 = ['modes/apply.md', ...localized].filter(f => read(f).includes('404/410'));
+ok('the preflight 404 rules are found', () => {
+  // apply, ja, nb, vi, zh and zh-TW at the time of writing.
+  assert.ok(preflight404.length >= 6, `only ${preflight404.length} apply modes treat a 404 as closed: ${preflight404.join(', ')}`);
+});
+for (const file of preflight404) {
+  ok(`${file}: the preflight 404 rule points at the Workday /apply exception`, () => {
+    const lines = read(file).split('\n');
+    const at = lines.findIndex(l => l.includes('404/410'));
+    assert.ok(lines[at + 1]?.includes('`/apply`') && lines[at + 1].includes('#6417'), 'the line after the 404/410 rule does not name the Workday /apply exception (#6417)');
+  });
+}
+
 /** The `## ` steps between the role change and post-apply whose lists read `## Application Answers`. */
 function answerReadingSections(lines) {
   const role = lines.findIndex(isRolePrompt);
@@ -292,9 +324,11 @@ for (const file of localized) {
   });
 }
 
-ok('modes/sg/apply.md defers to the canonical write rule', () => {
-  assert.ok(read('modes/sg/apply.md').includes(WRITE_RULE));
-});
+for (const file of ['modes/sg/apply.md', 'modes/at/apply.md', 'modes/in/apply.md']) {
+  ok(`${file} defers to the canonical write rule`, () => {
+    assert.ok(read(file).includes(WRITE_RULE));
+  });
+}
 
 ok('modes/nl/solliciteren.md keeps no exact-title guard of its own', () => {
   // The Dutch rule refused an adapted answer set even for a retitled posting,
@@ -392,7 +426,7 @@ ok('modes/nl/solliciteren.md rechecks the posting before each post-apply write',
 // The output template opens with "Based on: Report #NNN | Score | Archetype".
 // An unsaved draft has no report, so each template says what replaces it. The
 // report-number placeholder is the part no translation changes.
-for (const file of ['modes/apply.md', 'modes/sg/apply.md', ...localized]) {
+for (const file of ['modes/apply.md', 'modes/sg/apply.md', 'modes/at/apply.md', 'modes/in/apply.md', ...localized]) {
   ok(`${file}: the output header drops the report on an unsaved draft`, () => {
     const lines = read(file).split('\n');
     const at = lines.findIndex(l => /#(NNN|\{###\})/.test(l));

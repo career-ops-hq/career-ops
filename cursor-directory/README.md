@@ -8,19 +8,18 @@ This is the career-ops plugin for the Cursor Marketplace. Project home: https://
 
 The plugin adds one skill, `career-ops`. The skill is a router: the modes, scripts and rules it follows live in a career-ops folder on your machine.
 
-On first use the skill looks for an existing career-ops folder: the one named in `CAREER_OPS_ROOT`, then `./career-ops`, then `~/career-ops`. If there is none, it asks you before installing one with `npx @santifer/career-ops@1.40.0 init`. After that, paste a job URL or ask for a mode, for example a portal scan or a tailored CV. <!-- x-release-please-version -->
+On first use the skill looks for an existing career-ops folder: the one named in `CAREER_OPS_ROOT`, then `./career-ops`, then `~/career-ops`. If there is none, the skill points you to the career-ops install instructions at https://career-ops.org/docs. Once career-ops is installed, open its folder in Cursor, then paste a job URL or ask for a mode, for example a portal scan or a tailored CV.
 
 career-ops runs in the Cursor agent, in the editor and in the Cursor CLI: the agent runs its scripts on your machine.
 
 ## What it runs, sends and fetches
 
-**The plugin itself** is one Markdown file. It has no hooks, no MCP servers, no rules, no subagents and no scripts, and it runs nothing until you agree to the install.
+**The plugin itself** is one Markdown file. It has no hooks, no MCP servers, no rules, no subagents and no scripts, and it neither runs nor installs anything.
 
-**The install**, only after you say yes:
+**The install** is a separate step you run yourself, following https://career-ops.org/docs:
 
-- `npx` downloads the `@santifer/career-ops` installer from the npm registry.
-- The installer asks the GitHub API for the latest career-ops release and clones it from github.com/career-ops-hq/career-ops into `./career-ops`.
-- It runs `npm install` in that folder. That downloads the Node packages from the npm registry, and Playwright downloads a Chromium browser.
+- It asks the GitHub API for the latest career-ops release and downloads it from github.com/career-ops-hq/career-ops into its own folder.
+- It installs the Node packages career-ops depends on from the npm registry, and Playwright downloads a Chromium browser.
 
 **Day to day**, career-ops runs Node scripts from that folder:
 

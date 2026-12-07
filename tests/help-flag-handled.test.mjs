@@ -34,6 +34,7 @@ const FIXED = [
   'calibrate.mjs', 'salary-gap.mjs', 'tracker-sync-check.mjs',
   'story-provenance-check.mjs', 'negotiation-roi.mjs', 'jd-skill-gap.mjs',
   'fetch-jd.mjs', 'seed-fixture.mjs', 'batch-evaluate-gemini.mjs', 'match-star.mjs',
+  'cv-templates.mjs',
 ];
 
 // ── Isolation ───────────────────────────────────────────────────────────────
@@ -137,7 +138,7 @@ for (const script of FIXED) {
     // Usage that lists an option the script ignores is worse than none — it
     // sends the user to write a flag that silently does nothing.
     const src = readFileSync(join(ROOT, script), 'utf-8');
-    const documented = [...help(script).stdout.matchAll(/^\s+(--[a-z-]+)/gm)].map((m) => m[1]);
+    const documented = [...help(script).stdout.matchAll(/^\s+(--[a-z0-9-]+)/gm)].map((m) => m[1]);
     assert.ok(documented.length > 0, 'the usage block lists no flags');
     const phantom = documented.filter((f) => f !== '--help' && !src.includes(`'${f}'`));
     assert.deepEqual(phantom, [], `${script} documents flag(s) it does not accept: ${phantom.join(', ')}`);
@@ -176,9 +177,7 @@ test('-h is accepted wherever --help is, and suppresses the same work', () => {
 // Each of these has the same defect the six fixed here had: an unrecognised
 // flag is discarded, so `--help` falls through and the script runs.
 const KNOWN_WITHOUT_HELP = new Set([
-  'cv-templates.mjs',
   'generate-cover-letter.mjs', 'generate-pdf.mjs',
-  'validate-plugin-registry.mjs', 'validate-untrusted-content-coverage.mjs',
   // generate-latex.mjs and verify-portals.mjs were here and have since been
   // fixed upstream; the ratchet's other end caught that on the rebase and
   // required their removal, which is the half of it that keeps the list from
@@ -197,7 +196,6 @@ const KNOWN_WITHOUT_HELP = new Set([
   //
   // keyword-match.mjs left once --help printed usage and exited 0
   // before it looked for a report.
-  'batch/aggregate-tokens.mjs',
   'plugins/h1b-sponsor/install-h1b-index.mjs',
   'plugins/h1b-sponsor/token.mjs',
 
