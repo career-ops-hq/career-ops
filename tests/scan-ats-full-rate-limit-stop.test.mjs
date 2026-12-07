@@ -76,6 +76,9 @@ for (const status of [429, 403]) {
       assert.equal(Number.isInteger(checkpoint.current?.resumeAt), true);
       assert.equal(checkpoint.current.resumeAt > 0 && checkpoint.current.resumeAt < 30, true);
       assert.match(result.stderr, /throttling this client/i);
+      // The resume line names the throttle, not the DNS-outage stop's resolver.
+      assert.match(result.stderr, /Rerun with --resume once the host stops throttling/);
+      assert.doesNotMatch(result.stderr, /resolver recovers/);
     } finally {
       cleanup();
     }

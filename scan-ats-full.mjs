@@ -2751,7 +2751,10 @@ async function main() {
       // Only claim resumability when a checkpoint actually exists: --dry-run
       // writes none, and a failed write (ENOSPC, read-only volume) leaves at
       // best the last periodic checkpoint — nothing at the offset named here.
-      if (checkpointWritten) log(`     Rerun with --resume once the resolver recovers — checkpointed at company ${startAt + lastResumeAt} of ${name}.`);
+      if (checkpointWritten) {
+        const waitFor = stopReason === 'rate-limit' ? 'the host stops throttling' : 'the resolver recovers';
+        log(`     Rerun with --resume once ${waitFor} — checkpointed at company ${startAt + lastResumeAt} of ${name}.`);
+      }
       break;
     }
     completedSources.add(name);
