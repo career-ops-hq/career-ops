@@ -20,8 +20,10 @@ import { ROOT, NODE, rmSync } from './helpers.mjs';
 import { describeEvalModeFiles, resolveEvalModeFiles } from '../lib/eval-mode-files.mjs';
 
 const resolve = (modesDir) => resolveEvalModeFiles(ROOT, modesDir);
+// A core-only checkout has no web/, so there is no copy to compare.
+const NO_WEB = !existsSync(join(ROOT, 'web', 'src'));
 
-test('the web copy is byte-identical to lib/eval-mode-files.mjs', () => {
+test('the web copy is byte-identical to lib/eval-mode-files.mjs', { skip: NO_WEB }, () => {
   const core = readFileSync(join(ROOT, 'lib', 'eval-mode-files.mjs'));
   const web = readFileSync(join(ROOT, 'web', 'src', 'lib', 'core', 'eval-mode-files.mjs'));
   assert.ok(core.equals(web), 'web/src/lib/core/eval-mode-files.mjs drifted from lib/eval-mode-files.mjs');
