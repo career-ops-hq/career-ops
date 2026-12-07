@@ -41,8 +41,8 @@ export const MARKET_CONTEXT_MARK = '\n\n--- MARKET CONTEXT (canonical scoring ru
 
 /** `modes` or one directory below it; the value is read as a path and quoted into prompts. */
 const MODES_DIR_RE = /^modes(?:\/[A-Za-z0-9_-]+)?$/;
-/** The block range a title states ("A-G", "A–H"), not those letters inside a word ("DATA-FLOW"). */
-const EVAL_MODE_TITLE_RE = /(?<![A-Za-z0-9])A[-\u2010-\u2015][F-H](?![A-Za-z0-9])/;
+/** The block range a title states ("A-G", "A–H"), not those letters inside a word ("DATA-FLOW", "A-FÖRMIG"). */
+const EVAL_MODE_TITLE_RE = /(?<![\p{L}\p{N}])A[-\u2010-\u2015][F-H](?![\p{L}\p{N}])/u;
 
 /**
  * @param {unknown} value - One raw `language.modes_dir` entry.

@@ -100,10 +100,12 @@ test('a directory with two evaluation modes, or a _shared.md that is no file, is
     mkdirSync(join(root, 'modes', 'yy', '_shared.md'), { recursive: true });
     writeFileSync(join(root, 'modes', 'yy', 'a.md'), '# Mode: a — Full A-G Evaluation\n');
     assert.match(resolveEvalModeFiles(root, 'modes/yy').warnings[0], /has no _shared\.md/);
-    // A-F inside a word is no block range: DATA-FLOW does not make a second evaluation mode.
+    // A-F inside a word, ASCII or not, is no block range and makes no second evaluation mode.
     mkdirSync(join(root, 'modes', 'zz'), { recursive: true });
     writeFileSync(join(root, 'modes', 'zz', '_shared.md'), '# Shared\n');
     writeFileSync(join(root, 'modes', 'zz', 'architecture.md'), '# DATA-FLOW\n');
+    writeFileSync(join(root, 'modes', 'zz', 'buero.md'), '# A-FÖRMIGE BÜROGEBÄUDE\n');
+    writeFileSync(join(root, 'modes', 'zz', 'gebaeude.md'), '# ÜA-G\n');
     writeFileSync(join(root, 'modes', 'zz', 'offer.md'), '# Mode: offer — Full A-H Evaluation\n');
     assert.deepEqual(resolveEvalModeFiles(root, 'modes/zz').evaluationFiles, ['modes/oferta.md', 'modes/zz/offer.md']);
   } finally {
