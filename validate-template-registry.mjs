@@ -55,14 +55,14 @@ if (isMainModule(import.meta.url)) {
     '1 with one line per problem otherwise. No network; no pack content is read.',
   ].join('\n');
   const fail = (msg) => { process.stderr.write(`${usage}\n${msg}\n`); process.exit(2); };
-  // Before validateFlags, which answers --help with exit 0: a repeated --root is a
-  // usage error whatever else is on the line.
+  // Before validateFlags, which answers --help with exit 0: a repeated --root or a
+  // positional is a usage error whatever else is on the line.
   const rootFlags = argv.filter((a) => a === '--root' || a.startsWith('--root='));
   if (rootFlags.length > 1) fail('--root given more than once');
-  validateFlags(argv, ['--root', '--help', '-h'], usage, { valueFlags: ['--root'], requireOperand: true, usageExitCode: 2 });
-  const rootArg = flagValue(argv, '--root');
   const operandAt = argv.indexOf('--root') + 1;
   if (argv.some((a, i) => !a.startsWith('-') && !(i === operandAt && operandAt > 0))) fail('unexpected argument');
+  validateFlags(argv, ['--root', '--help', '-h'], usage, { valueFlags: ['--root'], requireOperand: true, usageExitCode: 2 });
+  const rootArg = flagValue(argv, '--root');
   if (hasFlag(argv, '--root') && !rootArg?.trim()) fail('--root needs a directory');
   const root = rootArg ? path.resolve(rootArg) : DEFAULT_ROOT;
   if (!existsSync(root) || !statSync(root).isDirectory()) fail(`--root ${root} is not a directory`);

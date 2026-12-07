@@ -3,7 +3,7 @@
 // validate-plugin-registry.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -220,4 +220,35 @@ test('--help prints usage and does not validate', () => {
   assert.equal(r.status, 0);
   assert.match(r.stdout, /Usage: node validate-template-registry\.mjs/);
   assert.doesNotMatch(r.stdout, /✓/);
+});
+
+// Four guards first proposed by hakarrr in #8651.
+test('a registry file that is a symlink or a directory is never read as an entry', { skip: process.platform === 'win32' }, () => {
+  const outside = join(root(), 'outside.json');
+  writeFileSync(outside, JSON.stringify(good()));
+  const r = root({ 'ok.json': good({ id: 'ok', name: 'career-ops-template-ok', repo: 'https://github.com/a/career-ops-template-ok' }) });
+  symlinkSync(outside, join(r, 'templates-registry', 'reactive.json'));
+  mkdirSync(join(r, 'templates-registry', 'dir.json'));
+  const { packs, invalid } = loadRegistry(r, { idRe: ID_RE });
+  assert.deepEqual(packs.map((p) => p.id), ['ok']);
+  assert.deepEqual(invalid.map((i) => i.file), ['dir.json', 'reactive.json']);
+  assert.deepEqual(validateRegistry(r), ['dir.json: not a JSON object', 'reactive.json: not a JSON object']);
+});
+
+test('a license of only whitespace is rejected', () => {
+  assert.match(entryProblems(good({ license: '   ' })).join('; '), /license is required/);
+});
+
+test('validateRegistryEntry reports a non-object instead of throwing', () => {
+  for (const e of [null, undefined, 'reactive', 7, [good()]]) {
+    assert.deepEqual(entryProblems(e), ['registry entry must be a JSON object'], String(e));
+  }
+});
+
+test('a positional argument is a usage error even beside --help', () => {
+  for (const args of [['--help', 'stray'], ['stray', '-h']]) {
+    const r = spawnSync('node', ['validate-template-registry.mjs', ...args], { cwd: ROOT, encoding: 'utf-8' });
+    assert.equal(r.status, 2, args.join(' '));
+    assert.match(r.stderr, /unexpected argument/);
+  }
 });
