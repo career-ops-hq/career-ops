@@ -78,6 +78,8 @@ copyFileSync(join(ROOT, 'lib', 'lock-path.mjs'), join(sandbox, 'lib', 'lock-path
 copyFileSync(join(ROOT, 'lib', 'yaml-document.mjs'), join(sandbox, 'lib', 'yaml-document.mjs'));
 // generate-pdf.mjs dates its PDF index row with lib/local-today.mjs.
 copyFileSync(join(ROOT, 'lib', 'local-today.mjs'), join(sandbox, 'lib', 'local-today.mjs'));
+// generate-pdf.mjs shares its shipped-font pattern with lib/template-manifest.mjs.
+copyFileSync(join(ROOT, 'lib', 'template-manifest.mjs'), join(sandbox, 'lib', 'template-manifest.mjs'));
 
 // theme-style.mjs and tracker-utils.mjs both `import * as yaml from 'js-yaml'`,
 // which resolves by walking up into the repo's node_modules -- from the
