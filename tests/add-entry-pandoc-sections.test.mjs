@@ -80,6 +80,21 @@ test('a new role joins the Pandoc Experience section', () => {
   assert.equal(findExperienceSections(out.cv).length, 1);
 });
 
+test('a heading indented up to three spaces ends the section, as it starts one', () => {
+  // `   ## Skills` is a level-two heading to lib/cv-markdown.mjs (and to
+  // CommonMark). Read as body text, it let Projects run on through Skills: a
+  // bold Skills entry made a new project a duplicate, or the project landed
+  // under Skills.
+  const indented = (t) => (t === 'Skills' ? `   ## ${t}` : HEADINGS.smallcaps(t));
+  const text = cv(indented).replace('-   Python, Go', '-   **Ledger**, Python, Go');
+  assert.doesNotMatch(locateSection(text, 'Projects').body, /Python, Go/);
+
+  const out = applyAdd(project('Ledger', '- **Ledger** -- Double-entry bookkeeping CLI'), { cvText: text });
+  assert.equal(out.result.cv.status, 'added');
+  const at = out.cv.indexOf('**Ledger** --');
+  assert.ok(at > out.cv.indexOf(indented('Projects')) && at < out.cv.indexOf(indented('Skills')));
+});
+
 test('control: a section that is absent is still created at the end', () => {
   const text = cv(HEADINGS.smallcaps);
   const out = applyAdd({ cv: { section: 'Awards', dedupKey: 'Hackathon', entry: '- **Hackathon** -- First place, 2024' } }, { cvText: text });
