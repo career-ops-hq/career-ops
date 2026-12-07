@@ -5,6 +5,7 @@ import { forEachScanHistoryLine, forEachScanHistoryTextLine, scanHistoryCell } f
 import { detectColumns, extractCellUrl, isHeaderRow, isSeparatorRow, linkedReportNumbers, reportUrlForNumbers as reportUrlFromReports } from './tracker-parse.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { resolveConfig as resolveCsodConfig } from './providers/csod.mjs';
+import greenhouse from './providers/greenhouse.mjs';
 import { hireHiveTenantOf } from './providers/hirehive.mjs';
 import { resolveHibobTenant } from './providers/hibob.mjs';
 import { resolveHomerunFeedUrl } from './providers/homerun.mjs';
@@ -79,11 +80,12 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     if (parts[0]?.toLowerCase() === 'embed') {
       // An embed link (/embed/job_app?for=acme&token=…) names its board in
       // ?for=, which the provider reads the same way; "embed" is the route.
-      // Without a board there is no seed, rather than one dead /embed seed
-      // shared by every such link.
-      const board = u.searchParams.get('for')?.trim();
-      if (!board) return null;
-      u.pathname = `/${board}`;
+      // A link the provider refuses gives no seed: one with no board would
+      // become a dead /embed seed shared by every such link, and one whose
+      // board breaks the provider's slug rules (for=acme%2Fother) would read
+      // as the board its first segment names.
+      if (!greenhouse.detect({ careers_url: u.href })) return null;
+      u.pathname = `/${u.searchParams.get('for').trim()}`;
     } else if (parts[0]) u.pathname = `/${parts[0]}`;
   } else if (FIRST_SEGMENT_VENDORS.has(vendor)) {
     // The Jobvite provider reads a board from jobs.jobvite.com/<slug> only; an

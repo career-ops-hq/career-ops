@@ -38,6 +38,21 @@ test('an embed link that names no board gives no seed', () => {
   }
 });
 
+test('an embed link whose board the provider refuses gives no seed, not another board', () => {
+  for (const link of [
+    // Decodes to acme/other: seeded as /acme/other, it would scan acme's board.
+    'https://boards.greenhouse.io/embed/job_app?for=acme%2Fother&token=4012345',
+    'https://job-boards.greenhouse.io/embed/job_board?for=acme%20corp',
+    'https://job-boards.greenhouse.io/embed/job_board?for=Embed',
+    'https://job-boards.greenhouse.io/embed/job_board?for=..',
+    // Not a board host, so the provider reads no board from it.
+    'https://app.greenhouse.io/embed/job_app?for=acme',
+  ]) {
+    assert.equal(greenhouse.detect({ careers_url: link }), null, `provider: ${link}`);
+    assert.equal(atsBoardUrlOf(link, 'greenhouse'), null, link);
+  }
+});
+
 test('embed links from different companies seed one board each', () => {
   const root = mkdtempSync(join(tmpdir(), 'history-seeds-embed-'));
   try {
