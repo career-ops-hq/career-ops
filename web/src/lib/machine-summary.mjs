@@ -1,5 +1,5 @@
 import * as yaml from "js-yaml";
-import { machineSummarySection } from "./machine-summary-section.mjs";
+import { machineSummaryFence } from "./machine-summary-section.mjs";
 
 /**
  * @typedef {"critical"|"high"|"meaningful"|"preferred"|"low_signal"} Importance
@@ -27,7 +27,24 @@ const EVIDENCE_LABEL = {
   red_flags: "Red flags",
 };
 
-const FENCE = /^##\s*Machine Summary\s*\n+```(?:yaml|yml)?\s*\n([\s\S]*?)\n```/i;
+/**
+ * The report's own Machine Summary as a plain object, or null when it has
+ * none, its YAML does not parse, or the YAML is not a mapping. The web app's
+ * copy of lib/machine-summary.mjs, which reads through core's loadYaml.
+ * @param {string} markdown
+ * @returns {Record<string, any> | null}
+ */
+export function loadMachineSummary(markdown) {
+  const fence = machineSummaryFence(markdown);
+  if (!fence) return null;
+  let data;
+  try {
+    data = yaml.load(fence.body);
+  } catch {
+    return null;
+  }
+  return data && typeof data === "object" && !Array.isArray(data) ? data : null;
+}
 
 const strings = (v) => (Array.isArray(v) ? v.map((s) => String(s ?? "").trim()).filter(Boolean) : []);
 
@@ -38,15 +55,8 @@ const strings = (v) => (Array.isArray(v) ? v.map((s) => String(s ?? "").trim()).
  * @returns {MachineSummary | null}
  */
 export function readMachineSummary(report) {
-  const fence = machineSummarySection(report).match(FENCE)?.[1];
-  if (!fence) return null;
-  let raw;
-  try {
-    raw = yaml.load(fence);
-  } catch {
-    return null;
-  }
-  if (!raw || typeof raw !== "object") return null;
+  const raw = loadMachineSummary(report);
+  if (!raw) return null;
   const evidence = raw.score_evidence && typeof raw.score_evidence === "object" ? raw.score_evidence : {};
   return {
     decision: String(raw.final_decision ?? "").trim(),

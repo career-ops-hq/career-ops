@@ -72,8 +72,9 @@ import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import {
-  COMP_FIELDS, compFromReport, isPosted, normalizeCompFields, normalizeSalary, readMachineSummary, readProfileTarget,
+  COMP_FIELDS, compFromReport, isPosted, normalizeCompFields, normalizeSalary, readProfileTarget,
 } from './lib/comp-fields.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { payRecord, NO_PAY } from './lib/pay-record.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
 
@@ -349,7 +350,7 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
   if (path) {
     try { md = readFileSync(path, 'utf-8'); } catch { md = null; }
   }
-  const ms = md ? readMachineSummary(md) : null;
+  const ms = md ? loadMachineSummary(md) : null;
   let fields = ms ? normalizeCompFields(ms) : null;
   let text = typeof ms?.advertised_comp === 'string' ? ms.advertised_comp : '';
   // The scorer writes advertised_comp but not always comp_source: read the

@@ -13,7 +13,6 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import {
   evaluateRunOutcome,
-  yamlScalar,
   formatScore,
   parseReportMeta,
   reportSlug,
@@ -157,15 +156,6 @@ test("evaluateRunOutcome: clean envelope is ok", () => {
     cleanExit: true,
   });
   assert.equal(outcome.ok, true);
-});
-
-test("yamlScalar: reads quoted, bare, and null", () => {
-  const block = `company: "Acme AI"\nrole: Engineer\nvia: null\nscore: 4.2\n`;
-  assert.equal(yamlScalar(block, "company"), "Acme AI");
-  assert.equal(yamlScalar(block, "role"), "Engineer");
-  assert.equal(yamlScalar(block, "via"), null);
-  assert.equal(yamlScalar(block, "score"), "4.2");
-  assert.equal(yamlScalar(block, "missing"), null);
 });
 
 test("formatScore: normalizes to X.X/5", () => {
