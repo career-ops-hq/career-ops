@@ -9,7 +9,7 @@
 // clustered anyway would make "no clusters for the aggregator" pass on a build
 // where the flag does nothing at all.
 
-import { mkdtempSync, writeFileSync, rmSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { pass, fail } from './helpers.mjs';
@@ -17,7 +17,7 @@ import {
   parseScanHistory, detectReposts, loadAggregatorCompanies, companyKey,
 } from '../detect-reposts.mjs';
 import {
-  computePostingChurn, buildCompanyCards, isAggregatorCompany,
+  computePostingChurn, buildCompanyCards, isAggregatorCompany, loadRepostClusters,
 } from '../company-history.mjs';
 
 console.log('\naggregator companies — skipped, and visibly skipped');
@@ -166,4 +166,53 @@ try {
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });
+}
+
+// ── KK vs GK: a flag on one legal entity is not the other's ─────────
+{
+  const dirCjk = mkdtempSync(join(tmpdir(), 'career-ops-aggregators-cjk-'));
+  try {
+    const portals = join(dirCjk, 'portals.yml');
+    writeFileSync(portals, [
+      'tracked_companies:',
+      '  - name: 株式会社ボード',
+      '    aggregator: true',
+      '',
+    ].join('\n'));
+    const loaded = loadAggregatorCompanies(portals);
+    if (isAggregatorCompany('株式会社ボード', loaded)
+      && !isAggregatorCompany('合同会社ボード', loaded)
+      && isAggregatorCompany('ボード', loaded)) {
+      pass('an aggregator flag on a KK covers it and a bare name, never the GK sharing its stripped key');
+    } else {
+      fail('aggregator lookup merged a KK flag onto a GK, or lost the bare-name match');
+    }
+  } finally {
+    rmSync(dirCjk, { recursive: true, force: true });
+  }
+}
+
+// ── Card scoping: a KK card must not inherit a GK's rows or clusters ──
+{
+  const dirCard = mkdtempSync(join(tmpdir(), 'career-ops-card-cjk-'));
+  try {
+    mkdirSync(join(dirCard, 'data'));
+    const hist = join(dirCard, 'data', 'scan-history.tsv');
+    writeFileSync(hist, [
+      HEADER,
+      row('https://kk.example/1', '2026-07-01', 'Platform Engineer', '株式会社アカネ'),
+      row('https://kk.example/2', '2026-07-08', 'Platform Engineer', '株式会社アカネ'),
+      row('https://gk.example/1', '2026-07-01', 'Platform Engineer', '合同会社アカネ'),
+      row('https://gk.example/2', '2026-07-08', 'Platform Engineer', '合同会社アカネ'),
+    ].join('\n'));
+    const { clusters } = loadRepostClusters(dirCard, hist, join(dirCard, 'portals.yml'), '株式会社アカネ');
+    const urls = clusters.flatMap((c) => (c.appearances || []).map((a) => a.url));
+    if (clusters.length === 1 && urls.every((u) => u.startsWith('https://kk.example/'))) {
+      pass('a KK company card keeps only the KK rows and their cluster');
+    } else {
+      fail(`KK card scoping leaked the GK entity: ${JSON.stringify(clusters)}`);
+    }
+  } finally {
+    rmSync(dirCard, { recursive: true, force: true });
+  }
 }

@@ -22,7 +22,7 @@
 
 import path from 'node:path';
 import { createAdmissionGate } from './lib/admission-gate.mjs';
-import { normalizeCompanyName } from './invite-match.mjs';
+import { normalizeCompanyName, extractCjkLegalForms } from './invite-match.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import {
@@ -33,6 +33,17 @@ import {
 } from './scan.mjs';
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// normalizeCompanyName strips CJK legal forms into one key, so on its own it
+// merges 株式会社ABC with 合同会社ABC — two different legal entities — in the
+// dedup space, and an admitted KK role would swallow a later GK one. Keep an
+// explicit form in the key: snapshot rows and offers are keyed from raw names
+// through the same function, so the marker is consistent on both sides, and a
+// bare name keeps its form-free key, which is the pre-CJK-strip behaviour.
+const dedupCanonicalizer = (name) => {
+  const form = extractCjkLegalForms(name);
+  return form ? `${normalizeCompanyName(name)}\u0000${form}` : normalizeCompanyName(name);
+};
 
 /** Lowercase, hyphen-separated slug for the SEEK SEO path. */
 export function slugify(text) {
@@ -80,16 +91,16 @@ export function createLocalGate({ config = {}, gateOptions = {}, seenRoles } = {
     roles = seenRoles;
     locatedBases = new Set();
   } else {
-    const snapshot = loadDedupSnapshot({}, normalizeCompanyName, { includeLocation });
+    const snapshot = loadDedupSnapshot({}, dedupCanonicalizer, { includeLocation });
     roles = new Set(snapshot.seenCompanyRoles);
     locatedBases = new Set(snapshot.seenCompanyRoleBases);
   }
   const counts = gate.counts;
   counts.duplicateRole = 0;
 
-  const baseKeyOf = (offer) => companyRoleDedupKey(offer.company, offer.title, normalizeCompanyName);
+  const baseKeyOf = (offer) => companyRoleDedupKey(offer.company, offer.title, dedupCanonicalizer);
   const roleKey = (offer) => (includeLocation
-    ? companyRoleDedupKey(offer.company, offer.title, normalizeCompanyName, offer.location)
+    ? companyRoleDedupKey(offer.company, offer.title, dedupCanonicalizer, offer.location)
     : baseKeyOf(offer));
 
   return {

@@ -55,7 +55,7 @@ import { tmpdir } from 'os';
 import { loadYaml } from './lib/yaml-document.mjs';
 
 import { parseScanHistory, detectReposts, companyKey, loadAggregatorCompanies, isKeyLookup } from './detect-reposts.mjs';
-import { normalizeCompanyName } from './invite-match.mjs';
+import { normalizeCompanyName, extractCjkLegalForms, hasConflictingCjkLegalForm } from './invite-match.mjs';
 import { normalizeCompany, resolveTrackerPath, companiesMatchIgnoringCorporateForm } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -301,7 +301,9 @@ function rowsFromCompanyKeysTouchingCard(rows, companyName) {
   if (!cardKey) return rows;
   const groups = new Map();
   for (const row of rows) {
-    const key = companyKey(row);
+    // companyKey strips CJK legal forms, so keep the explicit form in the
+    // grouping: a KK's card must not inherit a GK's rows (or its clusters).
+    const key = `${companyKey(row)}\u0000${extractCjkLegalForms(row.company) || ''}`;
     const group = groups.get(key);
     if (group) group.push(row);
     else groups.set(key, [row]);
@@ -676,7 +678,15 @@ export function isAggregatorCompany(companyName, aggregators) {
   if (!isKeyLookup(aggregators) || aggregators.size === 0) return false;
   const raw = String(companyName || '').trim();
   if (!raw) return false;
-  return aggregators.has(normalizeCompanyName(raw) || raw.toLowerCase());
+  const key = normalizeCompanyName(raw) || raw.toLowerCase();
+  if (!aggregators.has(key)) return false;
+  // The key alone merges a KK with a GK (normalizeCompanyName strips the CJK
+  // legal form). When the lookup carries the flagged name as written — the Map
+  // loadAggregatorCompanies returns — an explicit-form conflict on both sides
+  // names two different legal entities, and the flag for one is not the other's.
+  const listed = aggregators instanceof Map ? aggregators.get(key) : undefined;
+  if (typeof listed === 'string' && hasConflictingCjkLegalForm(raw, listed)) return false;
+  return true;
 }
 
 // --- Single-company lookup ---

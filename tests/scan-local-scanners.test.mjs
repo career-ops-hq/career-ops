@@ -344,3 +344,15 @@ test('scan-seek.mjs: --help exits 0 without scanning; unknown flag, missing oper
   assert.strictEqual(run('--pages', '0').status, 1);
 });
 
+
+test('local gate: a KK and a GK with the same stripped key are not deduped together', () => {
+  const open = { titleFilter: () => true, locationFilter: () => true, blacklist: new Map(), seen: new Set() };
+  const gate = createLocalGate({ gateOptions: open, seenRoles: new Set() });
+  const kk = { url: 'https://seek.test/job/1', company: '株式会社アカネ', title: 'Platform Engineer', location: 'Tokyo' };
+  assert.strictEqual(gate.check(kk), null);
+  assert.strictEqual(gate.check({ ...kk, url: 'https://seek.test/job/2' }), 'duplicate-role');
+  // Same title, same stripped key, different legal entity: admitted, not deduped.
+  const gk = { ...kk, url: 'https://seek.test/job/3', company: '合同会社アカネ' };
+  assert.strictEqual(gate.check(gk), null);
+  assert.strictEqual(gate.check({ ...gk, url: 'https://seek.test/job/4' }), 'duplicate-role');
+});

@@ -35,7 +35,7 @@ import { join } from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { matchedTitleKeywords, seenJobKey, PORTALS_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { foldTitle } from './title-keywords.mjs';
-import { normalizeCompanyName } from './invite-match.mjs';
+import { normalizeCompanyName, hasConflictingCjkLegalForm } from './invite-match.mjs';
 import { parseScanHistoryLine } from './lib/scan-history-columns.mjs';
 import { parseScore, unwrapReportUrlToken } from './tracker-parse.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -161,8 +161,10 @@ export function companyTitleFilters(cfg) {
     const key = normalizeCompanyName(entry.name);
     if (!positives.length || !key) continue;
     const prior = byCompany.get(key);
-    if (prior) prior.positive.push(...positives);
-    else byCompany.set(key, { company: String(entry.name), positive: [...positives] });
+    if (prior) {
+      prior.positive.push(...positives);
+      prior.names.push(String(entry.name));
+    } else byCompany.set(key, { company: String(entry.name), names: [String(entry.name)], positive: [...positives] });
   }
   return byCompany;
 }
@@ -174,10 +176,11 @@ export function audit(titleFilter, history, scoresByUrl, companyFilters = new Ma
   const stats = new Map(positives.map((k) => [k, newStat(k)]));
   // A company's own filter replaces the global one: its rows are replayed against it.
   const scopes = new Map();
-  for (const [key, { company, positive }] of companyFilters) {
+  for (const [key, { company, names, positive }] of companyFilters) {
     const own = dedupePositives(positive).positives;
     scopes.set(key, {
       filter: { positive: own },
+      names: names ?? [company],
       stats: new Map(own.map((k) => [k, { company, ...newStat(k) }])),
     });
   }
@@ -189,7 +192,13 @@ export function audit(titleFilter, history, scoresByUrl, companyFilters = new Ma
   let unmatched = 0;
 
   for (const row of history) {
-    const scope = scopes.size && row.company ? scopes.get(companyKey(row.company)) : undefined;
+    const scopeFor = scopes.size && row.company ? scopes.get(companyKey(row.company)) : undefined;
+    // normalizeCompanyName strips CJK legal forms, so the key alone merges a
+    // KK with a GK: a scope applies only when a contributing entry does not
+    // conflict with the row's explicit form (a bare entry or row matches either).
+    const scope = scopeFor && scopeFor.names.some((n) => !hasConflictingCjkLegalForm(row.company, n))
+      ? scopeFor
+      : undefined;
     const hit = matchedTitleKeywords(row.title, scope ? scope.filter : filter);
     if (hit.length === 0) {
       // Present in history but matched nothing: the filter changed since this
