@@ -418,7 +418,9 @@ export async function checkUrlLiveness(page, url) {
     writeFileSync(mode, 'fail');
     const preview = run(dir, preload, [...retryFlags, '--dry-run'], 2);
     assert.equal(preview.status, 0, preview.stderr);
-    assert.ok(!readFileSync(fetched, 'utf8').split('\n').includes(url));
+    const previewRequests = readFileSync(fetched, 'utf8').trim().split('\n');
+    assert.equal(previewRequests.length, 2);
+    for (const entry of previewRequests) assert.match(entry, /^sandbox-co-\d+$/);
     assert.equal(readFileSync(checkpoint, 'utf8'), original);
     writeFileSync(fetched, '');
     const failed = run(dir, preload, retryFlags, 2);
