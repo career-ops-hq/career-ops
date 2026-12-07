@@ -480,7 +480,8 @@ function encodeCustomPropNames(style) {
 // `display: none` to the renderer (a \ followed by 1-6 hex digits is that
 // code point, one following whitespace is swallowed as the terminator), and
 // a declaration left in escaped form reads as an invalid keyword and drops
-// out of the cascade, hiding the block from detection.
+// out of the cascade, hiding the block from detection. Callers handle the
+// backslash-newline case themselves; only real escapes reach this function.
 function consumeEscape(s, i) {
   let j = i + 1;
   if (j < s.length && /[0-9a-f]/.test(s[j])) {
@@ -496,14 +497,67 @@ function consumeEscape(s, i) {
       : String.fromCodePoint(cp);
     return { text, next: j - 1 };
   }
-  if (j < s.length && (s[j] === '\n' || s[j] === '\f')) {
-    return { text: '', next: j };
-  }
-  if (j < s.length && s[j] === '\r') {
-    return { text: '', next: s[j + 1] === '\n' ? j + 1 : j };
-  }
   if (j < s.length) return { text: s[j], next: j };
   return { text: '', next: i };
+}
+
+const CSS_WS_CHAR = /[\t\n\f\r ]/;
+
+// Decoding must not launder one token into another. A custom-property name
+// or var() reference spelled with escapes must land on the same internal key
+// as its plain spelling, but must NOT collide with a different property whose
+// encoded form it merely resembles: encode only the characters that came out
+// of an escape, so a decoded `--_u41` (from `--\5fu41`) becomes `--__u41`
+// instead of aliasing the encoding of `--A` (CSS custom properties are
+// case-sensitive, which is why encodeCustomPropNames exists at all).
+function encodeDecodedNames(buf, esc) {
+  let out = '';
+  const outEsc = [];
+  let q = null;
+  for (let k = 0; k < buf.length; k++) {
+    const ch = buf[k];
+    if (q) {
+      out += ch;
+      outEsc.push(esc[k]);
+      if (ch === '\\' && k + 1 < buf.length) { out += buf[k + 1]; outEsc.push(esc[k + 1]); k++; }
+      else if (ch === q) q = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { q = ch; out += ch; outEsc.push(esc[k]); continue; }
+    if (ch === '-' && buf[k + 1] === '-') {
+      const m = /^--[\w-]+/.exec(buf.slice(k));
+      if (m) {
+        for (let j = 0; j < m[0].length; j++) {
+          const c = m[0][j];
+          if (esc[k + j] && (c === '_' || (c >= 'A' && c <= 'Z'))) {
+            const rep = c === '_' ? '__' : '_u' + c.charCodeAt(0).toString(16);
+            out += rep;
+            for (let t = 0; t < rep.length; t++) outEsc.push(false);
+          } else {
+            out += c;
+            outEsc.push(esc[k + j]);
+          }
+        }
+        k += m[0].length - 1;
+        continue;
+      }
+    }
+    out += ch;
+    outEsc.push(esc[k]);
+  }
+  return [out, outEsc];
+}
+
+// Trim leading/trailing whitespace the source actually wrote. A whitespace
+// decoded from an escape is part of the token itself (`block\20` is the
+// identifier "block ", not the keyword block), so it must survive trimming
+// and fail validation below instead of being laundered into a keyword.
+function trimUnescaped(text, esc) {
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi && !esc[lo] && CSS_WS_CHAR.test(text[lo])) lo++;
+  while (hi > lo && !esc[hi - 1] && CSS_WS_CHAR.test(text[hi - 1])) hi--;
+  return [text.slice(lo, hi), esc.slice(lo, hi)];
 }
 
 function parseStyleDeclarations(style) {
@@ -513,64 +567,99 @@ function parseStyleDeclarations(style) {
   const s = encodeCustomPropNames(decodeEntities(style)).toLowerCase();
   const decls = new Map();
   let buf = '';
+  let esc = []; // esc[k] marks buf[k] as decoded from an escape sequence
+  let invalidDecl = false;
   let quote = null;
   let depth = 0;
+  const append = (text, fromEscape) => {
+    for (let k = 0; k < text.length; k++) esc.push(fromEscape);
+    buf += text;
+  };
   for (let i = 0; i <= s.length; i++) {
     const ch = s[i];
     if (quote) {
       if (i === s.length) break;
-      buf += ch;
+      append(ch, false);
       if (ch === '\\' && i + 1 < s.length) {
-        if (s[i + 1] === '\r' && s[i + 2] === '\n') buf += ch + s[++i] + s[++i];
-        else buf += ch + s[++i];
+        if (s[i + 1] === '\r' && s[i + 2] === '\n') append(ch + s[++i] + s[++i], false);
+        else append(ch + s[++i], false);
       }
       else if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') quote = null;
       continue;
     }
     if (ch === '/' && s[i + 1] === '*') {
       const end = s.indexOf('*/', i + 2);
-      buf += ' ';
+      append(' ', false);
       i = end === -1 ? s.length - 1 : end + 1;
       continue;
     }
     if (ch === '"' || ch === "'") {
       quote = ch;
-      buf += ch;
+      append(ch, false);
       continue;
     }
     if (ch === '\\' && i + 1 < s.length) {
+      // Outside a quoted string a backslash followed by a newline is not a
+      // line continuation, it is a parse error: the browser drops the whole
+      // declaration instead of joining the fragments (`display:b\` + LF +
+      // `lock` stays display:none), so the guard must drop it too.
+      if (s[i + 1] === '\n' || s[i + 1] === '\f' || s[i + 1] === '\r') {
+        invalidDecl = true;
+        i += (s[i + 1] === '\r' && s[i + 2] === '\n') ? 2 : 1;
+        continue;
+      }
       const dec = consumeEscape(s, i);
-      buf += dec.text;
+      append(dec.text, true);
       i = dec.next;
       continue;
     }
     if (ch === '(') depth += 1;
     else if (ch === ')') depth = Math.max(0, depth - 1);
     if ((ch !== ';' || depth > 0) && i !== s.length) {
-      buf += ch;
+      append(ch, false);
       continue;
     }
-    const colon = buf.indexOf(':');
-    if (colon > 0) {
-      const prop = buf.slice(0, colon).replace(CSS_WS_TRIM, '');
-      const rawVal = buf.slice(colon + 1).replace(CSS_WS_TRIM, '');
+    const [normBuf, normEsc] = encodeDecodedNames(buf, esc);
+    // An escaped colon is part of the identifier (`display\3a none` is an
+    // unknown property, not display:none), so only an unescaped colon can
+    // separate the property from the value.
+    let colon = -1;
+    for (let k = 0; k < normBuf.length; k++) {
+      if (normBuf[k] === ':' && !normEsc[k]) { colon = k; break; }
+    }
+    if (!invalidDecl && colon > 0) {
+      const [prop] = trimUnescaped(normBuf.slice(0, colon), normEsc.slice(0, colon));
+      const [rawVal, rawValEsc] = trimUnescaped(normBuf.slice(colon + 1), normEsc.slice(colon + 1));
       if (prop && rawVal) {
+        // Whitespace decoded from an escape lives inside a token, so the
+        // value can never validate the way the trimmed text suggests.
+        const escapedWs = rawValEsc.some((f, k) => f && CSS_WS_CHAR.test(rawVal[k]));
         const important = CSS_IMPORTANT_RE.test(rawVal);
-        const val = rawVal.replace(CSS_IMPORTANT_RE, '').replace(CSS_WS_TRIM, '');
-        if (val && validDeclaration(prop, val)) {
-          const normalized = prop === 'opacity' && val.endsWith('%')
+        const stripped = rawVal.replace(CSS_IMPORTANT_RE, '');
+        const [val, valEsc] = trimUnescaped(stripped, rawValEsc.slice(0, stripped.length));
+        // A number token can never contain an escape: `opacity:\31` is the
+        // identifier "1" to the browser, which rejects it and keeps the
+        // previous declaration. Unit letters may be escaped (0\70x is 0px),
+        // so only the numeric part is checked.
+        const num = new RegExp(`^(${CSS_NUM})(?:%|[a-z]+)?$`).exec(val);
+        const escapedNum = num !== null && valEsc.slice(0, num[1].length).some(Boolean);
+        const key = prop.startsWith('--') ? prop : prop.toLowerCase();
+        if (val && !escapedWs && !escapedNum && validDeclaration(key, val)) {
+          const normalized = key === 'opacity' && val.endsWith('%')
             ? String(Number.parseFloat(val) / 100)
             : val;
           // An unregistered custom property set to `initial` computes to the
           // guaranteed-invalid value (CSS Custom Properties L1): var()
           // references fall back instead of substituting the keyword.
-          const stored = prop.startsWith('--') && normalized === 'initial' ? null : normalized;
-          const prev = decls.get(prop);
-          if (!prev || important || !prev.important) decls.set(prop, { val: stored, important });
+          const stored = key.startsWith('--') && normalized === 'initial' ? null : normalized;
+          const prev = decls.get(key);
+          if (!prev || important || !prev.important) decls.set(key, { val: stored, important });
         }
       }
     }
     buf = '';
+    esc = [];
+    invalidDecl = false;
   }
   return decls;
 }
