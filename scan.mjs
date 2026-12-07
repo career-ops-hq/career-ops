@@ -4541,12 +4541,15 @@ export async function appendToPipeline(offers, {
   scanHistoryPath = SCAN_HISTORY_PATH,
   historyPolicy = null,
   resolveLocalRef = localJdPostingUrl,
+  signal,
+  onCommitted,
 } = {}) {
   if (offers.length === 0) return 0;
 
   // The row count comes back through the lock so the caller can tell a saved
   // offer from one this write boundary refused (#7740).
   return await withPipelineLock(pipelinePath, async () => {
+    signal?.throwIfAborted();
     // Auto-create with standard skeleton if missing (fresh-install guard).
     let text = existsSync(pipelinePath)
       ? readFileSync(pipelinePath, 'utf-8')
@@ -4567,7 +4570,15 @@ export async function appendToPipeline(offers, {
     // filter is belt-and-braces: offersMissingFromPipeline already drops those
     // through sameJobWriteKey, but a row joined from an empty entry would be a
     // bare `- [ ]  | Company | Role` line the pipeline mode still parses.
-    const rows = fresh.map(formatPipelineOffer).filter(Boolean);
+    const rows = [];
+    const written = [];
+    for (const offer of fresh) {
+      const row = formatPipelineOffer(offer);
+      if (row) {
+        rows.push(row);
+        written.push(offer);
+      }
+    }
     if (rows.length === 0) return 0;
 
     const headings = [...text.matchAll(/^##[ \t].*$/gm)];
@@ -4592,6 +4603,9 @@ export async function appendToPipeline(offers, {
     }
 
     atomicWriteFile(pipelinePath, text);
+    // Publish the exact batch before a stop can run while the caller waits
+    // for a separate ledger (such as scan history).
+    onCommitted?.(written);
     return rows.length;
   });
 }

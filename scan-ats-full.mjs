@@ -1909,7 +1909,7 @@ async function filterLive(offers, onChecked) {
   return live;
 }
 
-async function recoverShuffledMatches(cp, seenUrls, blacklist, date, signal) {
+async function recoverShuffledMatches(cp, seenUrls, blacklist, date, signal, onCommitted) {
   const held = filterBlacklistedOffers(cp.offers || [], blacklist, { includeBlacklisted: cp.includeBlacklisted }).offers;
   const decisions = new Map(cp.heldLiveness || []);
   const fresh = unseenCheckpointOffers(held, seenUrls);
@@ -1936,11 +1936,12 @@ async function recoverShuffledMatches(cp, seenUrls, blacklist, date, signal) {
       });
     }
   }
-  if (!decisions.size && !historyRepairs.length) return [];
+  if (!decisions.size && !historyRepairs.length) return;
   const kept = held.filter(offer => decisions.get(offer.url));
   signal.throwIfAborted();
-  await appendToPipeline(kept);
-  signal.throwIfAborted();
+  await appendToPipeline(fresh.filter(offer => decisions.get(offer.url)), { signal, onCommitted });
+  // Once committed, always start the history write. If a stop interrupts
+  // its lock wait, the retained checkpoint can repair the row on retry.
   await appendToScanHistory(kept.concat(historyRepairs), date);
   // An expired offer may turn up again in this sweep without --liveness.
   for (const offer of held) {
@@ -1949,9 +1950,6 @@ async function recoverShuffledMatches(cp, seenUrls, blacklist, date, signal) {
       seenUrls.add(seenJobKey(offer.url));
     }
   }
-  // Retrying a history write for a role already in the pipeline doesn't
-  // make that role new again.
-  return fresh.filter(offer => decisions.get(offer.url));
 }
 
 // ── Main ────────────────────────────────────────────────────────────
@@ -2383,6 +2381,9 @@ async function main() {
     const stopOn = (signal, code) => {
       if (stopping || mainSettled) return;
       stopping = true;
+      if (recoveredOffers.length) {
+        console.error(`Saved ${recoveredOffers.length} recovered ${recoveredOffers.length === 1 ? 'match' : 'matches'} to the pipeline before the stop.`);
+      }
       if (recovery) {
         recovery.abort();
         console.error(`\n⛔ ${signal}: recovery stopped. Start a fresh sweep to retry the preserved shuffled checkpoint.`);
@@ -2409,7 +2410,8 @@ async function main() {
           const fate = saved ? 'saved to pipeline'
             : (opts.liveness && checkpointed ? 'held in the checkpoint' : 'not saved');
           const nextStep = opts.shuffle ? 'start a fresh sweep' : 'continue with --resume';
-          console.error(`\n⛔ ${signal}: sweep stopped — ${newOffers.length} matches so far, ${fate}, ${checkpointed ? `checkpoint written (${nextStep})` : 'no checkpoint written'}.`);
+          const matches = recoveredOffers.length ? 'new matches in the fresh sweep' : 'matches so far';
+          console.error(`\n⛔ ${signal}: sweep stopped — ${newOffers.length} ${matches}, ${fate}, ${checkpointed ? `checkpoint written (${nextStep})` : 'no checkpoint written'}.`);
           if (checkpointed && opts.shuffle && opts.liveness && kept.length) {
             console.error('The next non-dry sweep will check the held matches before replacing this checkpoint.');
           }
@@ -2427,7 +2429,9 @@ async function main() {
   // The fresh sweep cannot replace the old checkpoint until recovery finishes.
   if (recovery) {
     try {
-      recoveredOffers = await recoverShuffledMatches(cp, seenUrls, blacklist, date, recovery.signal);
+      await recoverShuffledMatches(cp, seenUrls, blacklist, date, recovery.signal, (written) => {
+        recoveredOffers = written;
+      });
     } catch (err) {
       if (!recovery.signal.aborted) {
         throw new Error(`Could not finish saving held matches. Rerun to retry from ${CHECKPOINT_PATH}. ${err.message}`, { cause: err });

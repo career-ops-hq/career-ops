@@ -498,3 +498,88 @@ export async function checkUrlLiveness(page, url) {
 recoverHeldMatch(['--resume-if-compatible', '--liveness'], 'active');
 recoverHeldMatch(['--shuffle'], 'expired');
 recoverHeldMatch(['--liveness'], 'active', true);
+
+// Stop on real lock contention, on either side of the pipeline commit. The
+// losing writer must report exactly the roles it saved and leave a retry point.
+for (const stage of ['pipeline', 'history']) {
+  const dir = mkdtempSync(join(tmpdir(), 'ats-full-recovery-lock-'));
+  try {
+    const { preload } = prepare(dir);
+    const pipeline = join(dir, 'data', 'pipeline.md');
+    const history = join(dir, 'data', 'scan-history.tsv');
+    const url = 'https://example.test/jobs/recovered';
+    const competingUrl = 'https://example.test/jobs/other-writer';
+    const urls = stage === 'history' ? [url, competingUrl] : [url];
+    const offers = urls.map(url => ({ url, company: 'Acme', title: 'Director', source: 'greenhouse-full' }));
+    writeCheckpoint(dir, { ...baseCheckpoint, ats: ['greenhouse'], shuffle: true, liveness: false, offers });
+
+    const lockPreload = join(dir, 'hold-lock.mjs');
+    writeFileSync(lockPreload, `
+import './preload.mjs';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { acquirePipelineLock } from ${JSON.stringify(pathToFileURL(join(ROOT, 'pipeline-lock.mjs')).href)};
+const historyStage = ${stage === 'history'};
+const pipelineLock = await acquirePipelineLock(${JSON.stringify(pipeline)});
+const historyLock = historyStage && await acquirePipelineLock(${JSON.stringify(history)});
+if (historyLock) process.on('exit', () => historyLock.release());
+else {
+  process.once('SIGTERM', () => pipelineLock.release());
+  // A slow stdout consumer can leave the old lock waiter running after the
+  // stop report is written. Let that waiter settle before the exit callback.
+  const write = process.stdout.write.bind(process.stdout);
+  process.stdout.write = (chunk, done) => write(chunk, () => process.once('beforeExit', done));
+}
+const mkdir = fs.mkdirSync;
+let signalled = false;
+fs.mkdirSync = (...args) => {
+  try { return mkdir(...args); }
+  catch (err) {
+    if (err.code === 'EEXIST' && historyStage && args[0] === pipelineLock.lockDir) {
+      // Another writer commits one of the candidates after initial dedup.
+      fs.appendFileSync(${JSON.stringify(pipeline)}, ${JSON.stringify('- [ ] ' + competingUrl + ' | Acme | Director\n')});
+      pipelineLock.release();
+    } else if (err.code === 'EEXIST' && !signalled && args[0] === (historyLock || pipelineLock).lockDir) {
+      signalled = true;
+      if (process.platform === 'win32') setImmediate(() => process.emit('SIGTERM'));
+      else process.kill(process.pid, 'SIGTERM');
+    }
+    throw err;
+  }
+};
+syncBuiltinESMExports();
+`);
+    const runId = '123-1-12345678-1234-1234-1234-123456789abc';
+    const stopped = run(dir, lockPreload, ['--resume-if-compatible'], 1, {
+      ...childEnv(dir), CAREER_OPS_SCAN_RUN: runId,
+    });
+    assert.equal(stopped.status, 0, stopped.stderr);
+    const report = JSON.parse(stopped.stdout);
+    const committed = stage === 'history';
+    const rows = () => readFileSync(pipeline, 'utf8').split('\n')
+      .filter(line => line.startsWith('- [ ] ')).map(line => line.slice(6).split(' | ')[0]).sort();
+    assert.equal(report.stoppedEarly, true);
+    assert.equal(report.checkpointAvailable, true);
+    assert.equal(report.saved, committed);
+    assert.equal(report.postingsKept, Number(committed));
+    assert.deepEqual(report.offers.map(o => o.url), committed ? [url] : []);
+    assert.deepEqual(rows(), committed ? [...urls].sort() : []);
+    const checkpoint = JSON.parse(readFileSync(join(dir, 'data/cache/ats-full-checkpoint.json'), 'utf8'));
+    assert.deepEqual(checkpoint.offers, offers);
+    assert.deepEqual(checkpoint.partialSave, { runId, saved: report.saved, postingsKept: report.postingsKept });
+
+    const retry = run(dir, preload, ['--resume-if-compatible']);
+    assert.equal(retry.status, 0, retry.stderr);
+    const resumed = JSON.parse(retry.stdout);
+    assert.equal(resumed.saved, !committed);
+    assert.equal(resumed.postingsKept, committed ? 0 : 1);
+    assert.deepEqual(resumed.offers.map(o => o.url), committed ? [] : [url]);
+    assert.deepEqual(rows(), [...urls].sort());
+    assert.deepEqual(parsedScanHistory(readFileSync(history, 'utf8')).map(row => row.url).sort(), [...urls].sort());
+    pass(`SIGTERM during shuffled recovery at the ${stage} lock reports committed rows and preserves a retry`);
+  } catch (err) {
+    fail(`SIGTERM during shuffled recovery at the ${stage} lock: ${err.message}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
