@@ -105,7 +105,7 @@ Positionera "Builder" som en yrkessignal -- inte som "hobbyist". De verkliga pro
 
 ### Portfolio som proof point (använd vid ansökningar med hög insats)
 
-<!-- [ANPASSA] Om du har en live-demo, en dashboard eller ett publikt projekt, konfigurera det i `{DATA_ROOT}/modes/_profile.md`.
+<!-- [ANPASSA] Om du har en live-demo, en dashboard eller ett publikt projekt, konfigurera det i `config/profile.yml` under `narrative.dashboard`.
      Exempel:
      dashboard:
        url: "https://dindomän.dev/demo"
@@ -113,7 +113,7 @@ Positionera "Builder" som en yrkessignal -- inte som "hobbyist". De verkliga pro
        when_to_share: "LLMOps, AI Platform, Observability-roller"
      Läses från config/profile.yml -> narrative.proof_points och narrative.dashboard -->
 
-Om kandidaten har en live-demo eller en dashboard (kolla `profile.yml`), erbjud åtkomst i relevanta ansökningar.
+Om kandidaten har en live-demo eller en dashboard (kolla `config/profile.yml` -> `narrative.dashboard`), erbjud åtkomst i relevanta ansökningar.
 
 ### Löneintelligens (Comp Intelligence)
 

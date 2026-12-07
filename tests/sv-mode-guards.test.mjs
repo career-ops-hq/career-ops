@@ -37,7 +37,9 @@ check('_shared.md sends personalization to _profile.md, not to this system file'
   const text = read('_shared.md');
   assert.doesNotMatch(text, /ANPASSA DEN HÄR FILEN/);
   assert.doesNotMatch(text, /konfigurera det här\./);
-  assert.match(text, /konfigurera det i `\{DATA_ROOT\}\/modes\/_profile\.md`/);
+  assert.match(text, /konfigurera det i `config\/profile\.yml` under `narrative\.dashboard`/);
+  assert.doesNotMatch(text, /konfigurera det i `\{DATA_ROOT\}\/modes\/_profile\.md`/);
+  assert.match(text, /kolla `config\/profile\.yml` -> `narrative\.dashboard`/);
 });
 
 check('README source table carries the same 5 § qualification and keeps 28 § apart', () => {
@@ -61,4 +63,14 @@ check('Swedish pipeline step 1 carries the pending-search fallback past the firs
   assert.match(line, /needs_confirmation/);
   assert.match(line, /utan `-m 20`/);
   assert.match(line, /post 21/);
+});
+
+check('Swedish pipeline step 1 resolves the inbox on every run and searches the resolved path', () => {
+  const line = read('pipeline.md').split('\n').find((l) => l.startsWith('1. **Läs** inkorgen'));
+  assert.ok(line, 'step 1 missing');
+  assert.match(line, /vid varje körning, före första sökningen/);
+  assert.match(line, /\.env/);
+  assert.match(line, /alltid byts mot `"\{INBOX\}"`/);
+  assert.match(line, /på varje körning och inte bara för en spårfil/);
+  assert.doesNotMatch(line, /när inkorgen är en spårfil/);
 });
