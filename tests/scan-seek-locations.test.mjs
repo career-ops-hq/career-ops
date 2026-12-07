@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import { buildLocationFilter } from '../scan.mjs';
-import { parseSeekPage } from '../scan-seek.mjs';
+import { parseSeekPage, formatSeekLocation, buildSeekUrl, SEEK_SITES } from '../scan-seek.mjs';
 
 const SEEK_HTML_LOCATIONS = `<html><script>window.SEEK_REDUX_DATA = ${JSON.stringify({
   results: { results: { jobs: [
@@ -46,4 +46,16 @@ test('seek work arrangement reaches the workplace_policy: remote NZ admitted, hy
   assert.strictEqual(filter(remote.location, remote.url, remote.title, remote), true);
   assert.strictEqual(filter(hybrid.location, hybrid.url, hybrid.title, hybrid), false);
   assert.strictEqual(filter(onsite.location, onsite.url, onsite.title, onsite), true);
+});
+
+test('a location named after an Object.prototype member is unknown, not a slug', () => {
+  // site.locations[key] read inherited members, so "constructor" came back as
+  // the Object function and was spliced into the URL.
+  for (const site of [SEEK_SITES.nz, SEEK_SITES.au]) {
+    for (const name of ['constructor', 'Constructor', 'valueOf', 'hasOwnProperty', 'toString']) {
+      assert.throws(() => formatSeekLocation(name, site), /Unknown SEEK .* location/, `${site.label} ${name}`);
+      assert.throws(() => buildSeekUrl({ keyword: 'engineer', location: name }, { site }), /Unknown SEEK/, `${site.label} ${name}`);
+    }
+  }
+  assert.strictEqual(formatSeekLocation('Auckland'), 'in-All-Auckland');
 });

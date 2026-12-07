@@ -185,23 +185,29 @@ const OK_CHILD = 'console.log("OK");';
   const { join } = await import('node:path');
   const { ROOT } = await import('./helpers.mjs');
   const src = readFileSync(join(ROOT, 'test-all.mjs'), 'utf8');
+  const helpersSrc = readFileSync(join(ROOT, 'tests', 'helpers.mjs'), 'utf8');
 
   const siteLines = src.split('\n');
   const siteIdx = siteLines.findIndex((l) => l.includes('fail(') && l.includes('webUnits.join('));
   const site = siteIdx >= 0 ? siteLines[siteIdx] : undefined;
-  // The ETIMEDOUT read lives on the `timedOut` line just above the fail()
-  // call, not in the message itself — check the block, not the one line.
+  // The ETIMEDOUT read lives in describeRunEnd (tests/helpers.mjs), not at
+  // the call site — check the block above the fail() call for the describeRunEnd
+  // wiring, and the helper itself for the code read.
   const siteBlock = siteIdx >= 0 ? siteLines.slice(Math.max(0, siteIdx - 15), siteIdx + 1).join('\n') : '';
-  if (site && /\.code\s*===\s*'ETIMEDOUT'/.test(siteBlock)) {
-    pass('the web-unit batch failure reads the timeout off lastRunFailure().code, not just its signal');
-  } else if (site) {
-    fail(`the web-unit batch failure must read code 'ETIMEDOUT' — node --test exits 1 with signal null on a timeout: ${site.trim()}`);
+  if (!site) {
+    fail('no web-unit batch fail() line found — this check has lost its subject');
+  } else if (/describeRunEnd\(lastRunFailure\(\)/.test(siteBlock) && site.includes('(${how})')) {
+    pass('the web-unit batch failure reports the run end through describeRunEnd, not a bare failure');
+  } else {
+    fail(`the web-unit batch failure must report through describeRunEnd — node --test exits 1 with signal null on a timeout: ${site.trim()}`);
   }
 
-  if (site && site.includes('timed out after')) {
-    pass('the web-unit batch failure prints how long the batch ran before timing out');
-  } else if (site) {
-    fail(`the web-unit batch failure must print 'timed out after' with the limit: ${site.trim()}`);
+  const helperStart = helpersSrc.indexOf('export function describeRunEnd');
+  const helperBlock = helperStart >= 0 ? helpersSrc.slice(helperStart, helpersSrc.indexOf('\n}\n', helperStart)) : '';
+  if (/\.code\s*===\s*'ETIMEDOUT'/.test(helperBlock) && /killed after \$\{budgetMs \/ 1000\}s/.test(helperBlock)) {
+    pass("describeRunEnd reads the timeout off lastRunFailure().code and prints how long the batch ran");
+  } else {
+    fail("describeRunEnd must read code 'ETIMEDOUT' and report the budget in seconds — node --test exits 1 with signal null on a timeout");
   }
 
   const runLine = src.split('\n').find((l) => l.includes('...webUnits]') && l.includes('{ timeout:'));
@@ -213,7 +219,7 @@ const OK_CHILD = 'console.log("OK");';
     pass('the web-unit batch timeout is not a fixed 180000 literal');
   }
 
-  if (/webBatchTimeoutMs\s*=\s*Math\.max\(\s*180_?000\s*,\s*webUnits\.length\s*\*\s*1_?000\s*\)/.test(src)) {
+  if (/WEB_UNIT_BUDGET_MS\s*=\s*Math\.max\(\s*180_?000\s*,\s*webUnits\.length\s*\*\s*1_?000\s*\)/.test(src)) {
     pass('the web-unit batch timeout is 1 s per discovered file, with the old 180 s as the floor');
   } else {
     fail('the web-unit batch timeout must be Math.max(180_000, webUnits.length * 1_000) — 1 s per file, floor 180 s');

@@ -19,6 +19,8 @@ const check = (ok, label, detail) => (ok ? pass(label) : fail(detail ? `${label}
 const PIECE = 'é'.repeat(4096); // two bytes per char, so a chunk boundary can split one
 const DOC = Array.from({ length: 64 }, (_, i) => `<job>${i}${PIECE}</job>`).join('');
 const aborted = { endless: false };
+let onEndlessClose;
+const endlessClosed = new Promise((resolve) => { onEndlessClose = resolve; });
 
 async function writeSlowly(res, text, pieces = 16) {
   const step = Math.ceil(text.length / pieces);
@@ -46,7 +48,7 @@ const server = createServer(async (req, res) => {
     return;
   }
   if (req.url === '/endless') {
-    res.on('close', () => { if (!res.writableFinished) aborted.endless = true; });
+    res.on('close', () => { if (!res.writableFinished) aborted.endless = true; onEndlessClose(); });
     res.writeHead(200, { 'content-type': 'application/xml' });
     try {
       for (let i = 0; i < 2000 && !res.destroyed; i++) {
@@ -107,7 +109,9 @@ try {
     {
       let calls = 0;
       const result = await fetchTextStream(`${base}/endless`, { maxBytes: 100 * 1024 * 1024 }, () => { calls++; return calls < 3 ? undefined : false; });
-      await new Promise((r) => setTimeout(r, 50));
+      let timer;
+      await Promise.race([endlessClosed, new Promise((resolve) => { timer = setTimeout(resolve, 2000); })]);
+      clearTimeout(timer);
       check(result.complete === false && calls === 3, 'onText returning false stops the read');
       check(aborted.endless, 'stopping early cancels the body, so the server sees the connection close');
     }

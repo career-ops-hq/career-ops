@@ -293,7 +293,9 @@ function normalizeList(value) {
  * gapText concatenates every gap description (hard stops, soft gaps, Gap
  * table rows) — the haystack the skill tokenizer runs over.
  */
-export function parseReportGaps(content) {
+export function parseReportGaps(rawContent) {
+  // Reports saved with CRLF endings: the gap-table pattern's `.*?\n` cannot cross a CR.
+  const content = String(rawContent ?? '').replace(/\r\n?/g, '\n');
   const gapDescriptions = [];
   let score = null;
   let hasMachineSummary = false;
