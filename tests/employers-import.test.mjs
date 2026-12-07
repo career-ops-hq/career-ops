@@ -114,6 +114,7 @@ test('every ATS, region and Workday host form round-trips through its builder', 
     { ats: 'oraclecloud', board: 'acme.fa.em2.oraclecloud.com/CX_2' },
     { ats: 'oraclecloud', board: 'acme.fa.us2.oraclecloud26.com/WMCareers' },
     { ats: 'csod', board: 'acme/4/acme' },
+    { ats: 'paylocity', board: '0f8fad5b-d9cb-469f-a165-70867728950e' },
     { ats: 'workday', board: 'acme/wd5/External_Careers', workday_host: 'jobs' },
     { ats: 'workday', board: 'acme/wd103/Careers', workday_host: 'site' },
   ];
@@ -192,6 +193,7 @@ const VARIANTS = [
   ['https://career8.successfactors.com/career/?company=acme-01', { ats: 'successfactors-classic', board: 'career8/com/acme-01' }],
   ['https://career-acme.csod.com/ux/ats/careersite/4/home?c=career-acme&lang=en-US', { ats: 'csod', board: 'career-acme/4/career-acme' }],
   ['https://Acme.csod.com/ux/ats/careersite/12/home/?c=AcmeCorp', { ats: 'csod', board: 'acme/12/AcmeCorp' }],
+  ['https://recruiting.paylocity.com/Recruiting/Jobs/All/0F8FAD5B-D9CB-469F-A165-70867728950E/', { ats: 'paylocity', board: '0f8fad5b-d9cb-469f-a165-70867728950e' }],
   ['https://Acme.fa.em2.oraclecloud.com/hcmUI/CandidateExperience/no/sites/CX_2/requisitions?keyword=x', { ats: 'oraclecloud', board: 'acme.fa.em2.oraclecloud.com/CX_2' }],
   ['https://acme.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/job/12345', { ats: 'oraclecloud', board: 'acme.fa.us2.oraclecloud.com/CX_1001' }],
 ];
@@ -255,6 +257,9 @@ const REJECTS = [
   ['https://careers-api.clearcompany.com/v1/acme', /lowercase GUID/],
   ['https://careers-api.clearcompany.com/', /careers-api\.clearcompany\.com\/v1\/<siteId>/],
   ['https://careers-content.clearcompany.com/js/v1/career-site.js', /siteId/],
+  ['https://recruiting.paylocity.com.example/Recruiting/Jobs/All/0f8fad5b-d9cb-469f-a165-70867728950e', /not a board host/],
+  ['https://recruiting.paylocity.com/Recruiting/Jobs/All/0f8fad5b-d9cb-469f-a165-70867728950g', /requires a GUID/],
+  ['https://recruiting.paylocity.com/Recruiting/Jobs/All/', /requires a GUID/],
   ['https://jobs.jobvite.com/api/jobs', /placeholder/],
   ['https://myjobs.adp.com/public/staffing/v1/career-site/acme', /own routes/],
   ['https://acme.eu.eightfold.ai/careers', /the board is <company>\.eightfold\.ai/],
@@ -356,7 +361,7 @@ test('importList: canonical inbox lines, every default written out; duplicates a
     [3, 'the same board as line 2'],
     [5, 'name contains an email address'],
     [6, 'website "not a domain" is not a domain name'],
-    [8, 'indeed.com is not a board host of a supported ATS (greenhouse, ashby, lever, workable, smartrecruiters, rippling, join, recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio, prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, zoho-recruit, avature, clearcompany, jobvite, eightfold, adp-myjobs, successfactors-classic, oraclecloud, csod, phenom, successfactors, peoplesoft, workday)'],
+    [8, 'indeed.com is not a board host of a supported ATS (greenhouse, ashby, lever, workable, smartrecruiters, rippling, join, recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio, prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, zoho-recruit, avature, clearcompany, jobvite, eightfold, adp-myjobs, successfactors-classic, oraclecloud, csod, paylocity, phenom, successfactors, peoplesoft, workday)'],
   ]);
   assert.equal(r.derivedNames, 1);
   assert.equal(r.rewritten, 2);
@@ -462,7 +467,7 @@ test('CLI: the committed boards and new ones become an inbox the validator accep
     assert.equal(written.reduce((sum, n) => sum + n, 0), known.length + 2);
     assert.equal(readFileSync(`${list}.rejected.csv`, 'utf8'), 'line,input,reason\n'
       + `${known.length + 4},https://nope.example/jobs,`
-      + '"nope.example is not a board host of a supported ATS (greenhouse, ashby, lever, workable, smartrecruiters, rippling, join, recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio, prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, zoho-recruit, avature, clearcompany, jobvite, eightfold, adp-myjobs, successfactors-classic, oraclecloud, csod, phenom, successfactors, peoplesoft, workday)"\n');
+      + '"nope.example is not a board host of a supported ATS (greenhouse, ashby, lever, workable, smartrecruiters, rippling, join, recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio, prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, zoho-recruit, avature, clearcompany, jobvite, eightfold, adp-myjobs, successfactors-classic, oraclecloud, csod, paylocity, phenom, successfactors, peoplesoft, workday)"\n');
 
     const ownFiles = writeOwnDomainInbox(dir, ownDomain, '2026-11-10');
     const fileCount = parts + ownFiles.length + Number(ownFiles.length > 0); // includes the manifest
@@ -486,6 +491,28 @@ test('CLI: the committed boards and new ones become an inbox the validator accep
     const again = node(IMPORTER, [list, '--login', 'octocat', '--date', '2026-11-10'], dir);
     assert.equal(again.status, 2);
     assert.match(again.stderr, /already has files for 2026-11-10-octocat/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('CLI: named Paylocity boards import as lowercase GUIDs and pass inbox validation', () => {
+  const dir = checkout();
+  try {
+    const base = 'https://recruiting.paylocity.com/Recruiting/Jobs/All/';
+    const canonical = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const uppercase = '1F8FAD5B-D9CB-469F-A165-70867728950E';
+    const unnamed = '2f8fad5b-d9cb-469f-a165-70867728950e';
+    const list = join(dir, 'list.csv');
+    writeFileSync(list, ['url,name', `${base}${canonical},Acme`, `${base}${uppercase}/,Example Co`, `${base}${unnamed},`].join('\n'));
+    const r = node(IMPORTER, [list, '--login', 'OctoCat', '--date', '2026-11-10'], dir);
+    assert.equal(r.status, 0, r.stderr);
+    const inbox = readFileSync(join(dir, 'employers', 'inbox', '2026-11-10-octocat.ndjson'), 'utf8');
+    assert.deepEqual(inbox.trim().split('\n').map((line) => JSON.parse(line)), [
+      { ats: 'paylocity', board: canonical, name: 'Acme' },
+      { ats: 'paylocity', board: uppercase.toLowerCase(), name: 'Example Co' },
+    ]);
+    assert.match(readFileSync(`${list}.rejected.csv`, 'utf8'), /a paylocity board requires an employer name/);
+    const v = node(VALIDATOR, [], dir);
+    assert.equal(v.status, 0, v.stderr);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
