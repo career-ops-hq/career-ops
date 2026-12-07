@@ -762,30 +762,11 @@ const USAGE = `Usage:
   --help, -h   print this and exit`;
 
 if (isMainModule(import.meta.url)) {
-  const cliArgs = process.argv.slice(2);
-  const isFlagToken = (a) => a.startsWith('--') || KNOWN_FLAGS.includes(a.split('=')[0]);
-  const unknownFlags = [];
-  for (let i = 0; i < cliArgs.length; i++) {
-    const a = cliArgs[i];
-    if (VALUE_FLAGS.includes(a)) {
-      if (cliArgs[i + 1] !== undefined && !isFlagToken(cliArgs[i + 1])) i += 1;
-      continue;
-    }
-    if (typeof a === 'string' && a.startsWith('-')) {
-      const flag = a.split('=')[0];
-      if (!KNOWN_FLAGS.includes(flag) || (a.includes('=') && !VALUE_FLAGS.includes(flag))) {
-        unknownFlags.push(a);
-      }
-    }
-  }
-  if (unknownFlags.length > 0) {
-    console.error(`Error: unrecognized flag(s): ${unknownFlags.join(', ')}. Valid flags: ${KNOWN_FLAGS.join(', ')}\n${USAGE}`);
-    process.exit(1);
-  }
   // BEFORE any work, and before --help: `--help --bogus` must still error
-  // rather than exit 0. validateFlags also handles --help itself.
+  // rather than exit 0. validateFlags rejects unknown flags first and then
+  // handles --help itself.
   // requireOperand stays off: main() keeps its own per-flag missing-value
   // messages (#2950), recorded in OWN_GUARD in tests/validate-flags-value-operand.test.mjs.
-  validateFlags(cliArgs, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS });
+  validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS });
   main();
 }
