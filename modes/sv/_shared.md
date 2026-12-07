@@ -1,7 +1,7 @@
 # Delad kontext -- career-ops (Svenska)
 
 <!-- ============================================================
-     ANPASSA DEN HÄR FILEN
+     SYSTEMFIL: ANPASSA INTE HÄR, ANVÄND {DATA_ROOT}/modes/_profile.md
      ============================================================
      Den här filen innehåller den delade kontexten för alla career-ops-modes
      i den svenska versionen. Innan du använder career-ops MÅSTE du:
@@ -105,7 +105,7 @@ Positionera "Builder" som en yrkessignal -- inte som "hobbyist". De verkliga pro
 
 ### Portfolio som proof point (använd vid ansökningar med hög insats)
 
-<!-- [ANPASSA] Om du har en live-demo, en dashboard eller ett publikt projekt, konfigurera det här.
+<!-- [ANPASSA] Om du har en live-demo, en dashboard eller ett publikt projekt, konfigurera det i `{DATA_ROOT}/modes/_profile.md`.
      Exempel:
      dashboard:
        url: "https://dindomän.dev/demo"
@@ -140,7 +140,7 @@ I svenska annonser och förhandlingar förekommer termer som inte finns på EN/E
 | **Kollektivavtal** | Avtal mellan fackförbund och arbetsgivare eller arbetsgivarorganisation. Reglerar lön, tjänstepension, uppsägningstid, övertid | Kolla om bolaget har avtal och vilket. Ger ofta tjänstepension, försäkringar och föräldralön |
 | **Tjänstepension** | Betalas av arbetsgivaren utöver allmän pension. För privatanställda tjänstemän ofta ITP, där ITP 1 är 4,5 % upp till en nivå och 30 % över den (se Alecta) | Räkna in den i den totala ersättningen. Fråga efter vilken plan och vilken nivå |
 | **Semester** | 25 dagar per helt intjänandeår enligt semesterlagen. Vid anställning som börjar sent på intjänandeåret (efter 31 augusti) kan färre dagar vara lagligt under det första semesteråret. Många kollektivavtal och bolag ger fler | Under 25 dagar för ett helt år är under lagens miniminivå, men granska det första semesteråret separat. 25 dagar är standard. Fler än 30 är mycket bra |
-| **Semesterlön och semesterersättning** | Semesterlön betalas under ledigheten, och vid rörlig lön tillkommer ett procentuellt tillägg (semesterlön på rörlig lön, 16 a § semesterlagen). Semesterersättning betalas i stället för semesterlön i tre fall: när anställningen upphör innan intjänad semesterlön har betalats ut, när anställningsvillkoren ändras så att semestern läggs ut redan under intjänandeåret (båda 28 § semesterlagen) och vid en anställning som avses pågå i högst tre månader och inte varar längre, när parterna har avtalat att semesterledighet inte ska läggas ut (5 §). En längre anställning som tar slut i förtid omfattas inte av 5 §: där gäller 28 § när anställningen upphör | Räkna med tillägget vid jämförelse av erbjudanden med rörlig lön. Semesterersättning gäller vid anställningens slut och vid en anställning på högst tre månader utan semesterledighet, om det är avtalat. Den ersätter inte semesterlön under en löpande längre anställning |
+| **Semesterlön och semesterersättning** | Semesterlön betalas under ledigheten, och vid rörlig lön tillkommer ett procentuellt tillägg (semesterlön på rörlig lön, 16 a § semesterlagen). Semesterersättning betalas i stället för semesterlön i tre fall: när anställningen upphör innan intjänad semesterlön har betalats ut, när anställningsvillkoren ändras så att semestern läggs ut redan under intjänandeåret (båda 28 § semesterlagen) och vid en anställning som avses pågå i högst tre månader och inte varar längre, när parterna har avtalat att semesterledighet inte ska läggas ut (5 §). En längre anställning som tar slut i förtid omfattas inte av 5 §: där gäller 28 § när anställningen upphör | Räkna med tillägget vid jämförelse av erbjudanden med rörlig lön. Semesterersättning gäller vid anställningens slut, när anställningsvillkoren ändras så att semestern läggs ut under intjänandeåret (28 §) och vid en anställning på högst tre månader utan semesterledighet, om det är avtalat. Den ersätter i övrigt inte semesterlön under en löpande längre anställning |
 | **Föräldralön** | Tillägg från arbetsgivaren till föräldrapenningen, ofta via kollektivavtal | Ett verkligt plus för den som planerar familj. Fråga efter det |
 | **Friskvårdsbidrag** | Arbetsgivarens bidrag till motion, ofta skattefritt upp till en nivå | Litet men vanligt. Räkna det inte som ersättning i jämförelsen |
 | **A-kassa** | Frivillig arbetslöshetsförsäkring, ofta kopplad till fackförbundet (inkomstförsäkring finns som tillägg) | Ingen förmån från arbetsgivaren, men relevant för trygghet. Kolla uppsägningsvillkoren |

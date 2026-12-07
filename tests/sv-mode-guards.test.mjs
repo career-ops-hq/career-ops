@@ -28,6 +28,16 @@ check('the semesterersättning row names termination, changed terms and the thre
   assert.match(row, /längre anställning som tar slut i förtid omfattas inte av 5 §/);
   assert.match(row, /5 §/);
   assert.doesNotMatch(row, /gäller bara vid anställningens slut/);
+  // The evaluation column must name the 28 § changed-terms case too.
+  assert.match(row, /ändras så att semestern läggs ut under intjänandeåret \(28 §\)/);
+  assert.doesNotMatch(row, /Den ersätter inte semesterlön under en löpande/);
+});
+
+check('_shared.md sends personalization to _profile.md, not to this system file', () => {
+  const text = read('_shared.md');
+  assert.doesNotMatch(text, /ANPASSA DEN HÄR FILEN/);
+  assert.doesNotMatch(text, /konfigurera det här\./);
+  assert.match(text, /konfigurera det i `\{DATA_ROOT\}\/modes\/_profile\.md`/);
 });
 
 check('README source table carries the same 5 § qualification and keeps 28 § apart', () => {
