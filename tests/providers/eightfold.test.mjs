@@ -461,8 +461,15 @@ try {
   }
 
   // A rate limit is a request to slow down, not a signal that the board ended
-  // (#6633): the walk waits (Retry-After as the minimum), halves its request
-  // rate, and asks for the same page again — and the board completes.
+  // (#6633): the walk waits, doubles its page delay per 429, and asks for the
+  // same page again — and the board completes. This fixture's 429s carry NO
+  // Retry-After on purpose: fetchJsonWithRetry only absorbs a 429 whose
+  // Retry-After lands inside its own clamp window (a missing or out-of-window
+  // one is handed to the walk, see the isRetryable contract in eightfold.mjs),
+  // so with it absent every 429 reaches the walk-level retry this test is
+  // about. With a Retry-After of 7s the inner retry recovered the request
+  // itself (two 7s waits) and the walk-level path never ran — santifer's
+  // catch on the previous version of this test.
   {
     const waits = [];
     const calls = [];
@@ -475,7 +482,7 @@ try {
         calls.push(url);
         if (failures > 0) {
           failures -= 1;
-          throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter: '7' });
+          throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}' });
         }
         const start = Number(new URL(url).searchParams.get('start') || 0);
         return start === 0
@@ -483,19 +490,26 @@ try {
           : { positions: [position('10', 'R10'), position('11', 'R11')], count: 12 };
       },
     };
-    // The first fetch is the page-1 request; the two 429s hit the page-2
-    // request, which then succeeds: 4 list requests for 12 postings.
+    // Page 1's request 429s twice and is retried at walk level before it
+    // succeeds; page 2 then succeeds on its first try: 4 list requests for
+    // 12 postings. A broken walk-level retry (no re-ask of the same page)
+    // fails here: the board comes back partial or the fetch throws.
     const jobs = await ef.fetch(TENANT, ctx);
-    const pacing = waits.filter((w) => w < 7000);
-    jobs.length === 12 && calls.length === 4 && waits.filter((w) => w >= 7000).length === 2
+    jobs.length === 12 && calls.length === 4
       ? pass('eightfold waits out a mid-walk 429 within its patience budget and completes the board')
-      : fail(`429 patience: jobs=${jobs.length} calls=${calls.length} waits=${waits.join(',')}`);
-    // The two 429s hit the page-1 request and are recovered inside it, so the
-    // wait before page 2 is already slowed.
-    // Each of the two 429s doubles the delay (250 x 2 x 2).
-    pacing.length === 1 && pacing[0] === 1000
-      ? pass('eightfold doubles its page delay for every 429 recovered inside the first request')
-      : fail(`429 pacing: ${pacing.join(',')}`);
+      : fail(`429 patience: jobs=${Array.isArray(jobs) ? jobs.length : jobs} calls=${calls.length} waits=${waits.join(',')}`);
+    // Three waits: two walk-level retry waits, then the page delay before
+    // page 2. No 7s-scale wait: the inner retry never ran (no Retry-After to
+    // honor), which is exactly what routes these 429s to the walk level.
+    // Each walk-level wait is at least the page delay current at that 429:
+    // the delay doubles per 429 (250 -> 500 -> 1000), and a Retry-After-free
+    // retry is never sooner than that pace.
+    waits.length === 3
+      && waits[0] >= 500 && waits[0] < 7000
+      && waits[1] >= 1000 && waits[1] < 7000
+      && waits[2] === 1000
+      ? pass('eightfold walk-level retry waits honor the doubled page delay')
+      : fail(`429 walk-level waits: ${waits.join(',')}`);
   }
 
   // Review follow-ups for #8629. A ctx whose list pages answer 429 on demand.
