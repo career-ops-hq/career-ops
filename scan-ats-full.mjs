@@ -1909,7 +1909,7 @@ async function filterLive(offers, onChecked) {
   return live;
 }
 
-async function recoverShuffledMatches(cp, seenUrls, blacklist, date) {
+async function recoverShuffledMatches(cp, seenUrls, blacklist, date, signal) {
   const held = filterBlacklistedOffers(cp.offers || [], blacklist, { includeBlacklisted: cp.includeBlacklisted }).offers;
   const decisions = new Map(cp.heldLiveness || []);
   const fresh = unseenCheckpointOffers(held, seenUrls);
@@ -1928,6 +1928,7 @@ async function recoverShuffledMatches(cp, seenUrls, blacklist, date) {
     if (pending.length) {
       console.error(`Checking ${pending.length} held match(es) from the previous shuffled sweep before starting fresh.`);
       await filterLive(pending, (offer, keep) => {
+        signal.throwIfAborted();
         decisions.set(offer.url, keep);
         if (!writeCheckpoint({ ...cp, heldLiveness: [...decisions] })) {
           throw new Error('Could not checkpoint the liveness result for a held match.');
@@ -1937,7 +1938,9 @@ async function recoverShuffledMatches(cp, seenUrls, blacklist, date) {
   }
   if (!decisions.size && !historyRepairs.length) return [];
   const kept = held.filter(offer => decisions.get(offer.url));
+  signal.throwIfAborted();
   await appendToPipeline(kept);
+  signal.throwIfAborted();
   await appendToScanHistory(kept.concat(historyRepairs), date);
   // An expired offer may turn up again in this sweep without --liveness.
   for (const offer of held) {
@@ -2155,17 +2158,6 @@ async function main() {
   // the two sides of that comparison on different clocks.
   const date = localToday();
 
-  // A shuffled offset cannot be reused, but its offers may be the only copy.
-  // When the checkpoint does not say whether liveness ran, verify to be safe.
-  let recoveredOffers = [];
-  if (cp?.shuffle && !opts.dryRun) {
-    try {
-      recoveredOffers = await recoverShuffledMatches(cp, seenUrls, blacklist, date);
-    } catch (err) {
-      throw new Error(`Could not finish saving held matches. Rerun to retry from ${CHECKPOINT_PATH}. ${err.message}`, { cause: err });
-    }
-  }
-
   // Same defensive default as completedSources/counters below: a version-1
   // checkpoint that lost its offers array would otherwise set this to undefined
   // and throw on the next line, instead of degrading to an empty resume.
@@ -2270,6 +2262,8 @@ async function main() {
   // reports the work ACTUALLY done. totalCompaniesScanned is bumped by a whole
   // source's planned entries up front, and its errors fold into totalErrors only
   // once it finishes. The handler and the checkpoint both read stoppedScanCounts.
+  let recoveredOffers = [];
+  let recovery = cp?.shuffle && !opts.dryRun ? new AbortController() : null;
   let writeStopCheckpoint = () => false;
   let flushBoardStores = () => {};
   const liveSeedCounters = { companiesScanned: 0, errors: 0, rateLimitedBoards: 0 };
@@ -2291,6 +2285,7 @@ async function main() {
       // runner counts only exit 0 as a finished sweep.
       if (flushed || mainSettled) return;
       flushed = true;
+      recovery?.abort();
       void (async () => {
         let saved = false;
         let kept = [];
@@ -2334,8 +2329,10 @@ async function main() {
             checkpointAvailable = writeStopCheckpoint(partialSave) === true;
             if (!checkpointAvailable) {
               const existing = loadCheckpoint();
-              if (existing?.current || existing?.parked) {
-                writeCheckpoint({ ...existing, partialSave });
+              if (existing?.current || existing?.parked || (recovery && existing?.shuffle)) {
+                // Recovery can stop between sources. Retain its offers and
+                // latest liveness decisions, including when current is null.
+                if (!recovery || runId) writeCheckpoint({ ...existing, partialSave });
                 checkpointAvailable = true;
               }
             }
@@ -2386,6 +2383,11 @@ async function main() {
     const stopOn = (signal, code) => {
       if (stopping || mainSettled) return;
       stopping = true;
+      if (recovery) {
+        recovery.abort();
+        console.error(`\n⛔ ${signal}: recovery stopped. Start a fresh sweep to retry the preserved shuffled checkpoint.`);
+        process.exit(code);
+      }
       void (async () => {
         let saved = false;
         let checkpointed = false;
@@ -2421,6 +2423,19 @@ async function main() {
     process.on('SIGINT', () => stopOn('SIGINT', 130));
   }
 
+  // The stop handler is installed before recovery can wait on liveness.
+  // The fresh sweep cannot replace the old checkpoint until recovery finishes.
+  if (recovery) {
+    try {
+      recoveredOffers = await recoverShuffledMatches(cp, seenUrls, blacklist, date, recovery.signal);
+    } catch (err) {
+      if (!recovery.signal.aborted) {
+        throw new Error(`Could not finish saving held matches. Rerun to retry from ${CHECKPOINT_PATH}. ${err.message}`, { cause: err });
+      }
+    }
+    if (recovery.signal.aborted) return;
+    recovery = null;
+  }
 
   const snapshotCounters = () => ({
     totalCompaniesScanned, totalErrors, totalRateLimitedBoards, totalRetiredBoardsSkipped,

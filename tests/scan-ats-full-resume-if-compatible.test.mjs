@@ -53,13 +53,13 @@ function writeCheckpoint(dir, body) {
   writeFileSync(join(dir, 'data', 'cache', 'ats-full-checkpoint.json'), JSON.stringify(body), 'utf-8');
 }
 
-function run(dir, preload, args, limit = 1) {
+function run(dir, preload, args, limit = 1, env = childEnv(dir)) {
   return spawnSync(NODE, [
     '--import', pathToFileURL(preload).href,
     join(ROOT, 'scan-ats-full.mjs'),
     '--ats', 'greenhouse', '--limit', String(limit), '--since', '7', '--json',
     ...args,
-  ], { cwd: dir, encoding: 'utf-8', timeout: 30_000, env: childEnv(dir) });
+  ], { cwd: dir, encoding: 'utf-8', timeout: 30_000, env });
 }
 
 const baseCheckpoint = {
@@ -393,8 +393,13 @@ export async function checkUrlLiveness(page, url) {
   appendFileSync('fetched.txt', url + '\\n');
   const result = readFileSync('mode', 'utf8');
   if (result === 'fail') throw new Error('simulated liveness failure');
-  if (result === 'fail-second') {
-    if (url.endsWith('/second')) throw new Error('simulated second check failure');
+  if (result === 'stop-second') {
+    if (url.endsWith('/second')) {
+      // Windows cannot deliver SIGTERM to a Node handler via process.kill.
+      if (process.platform === 'win32') process.emit('SIGTERM');
+      else process.kill(process.pid, 'SIGTERM');
+      await new Promise((_, reject) => setTimeout(() => reject(new Error('stop not handled')), 5000));
+    }
     return { result: 'active' };
   }
   if (result === 'fail-history') {
@@ -430,11 +435,27 @@ export async function checkUrlLiveness(page, url) {
     assert.equal(readFileSync(pipeline, 'utf8'), initialPipeline);
 
     if (failHistory) {
-      writeFileSync(mode, 'fail-second');
+      // The prior sweep may have checkpointed between sources with no active
+      // offset. Its held offers and completed checks still belong to that sweep.
+      const betweenSources = { ...JSON.parse(original), current: null };
+      writeCheckpoint(dir, betweenSources);
+      writeFileSync(mode, 'stop-second');
       writeFileSync(fetched, '');
-      const interrupted = run(dir, preload, retryFlags, 2);
-      assert.equal(interrupted.status, 1, interrupted.stderr);
+      const runId = '123-1-12345678-1234-1234-1234-123456789abc';
+      const interrupted = run(dir, preload, retryFlags, 2, { ...childEnv(dir), CAREER_OPS_SCAN_RUN: runId });
+      assert.equal(interrupted.status, 0, `signal=${interrupted.signal}; ${interrupted.stderr}`);
+      const report = JSON.parse(interrupted.stdout);
+      assert.equal(report.stoppedEarly, true);
+      assert.equal(report.checkpointAvailable, true);
+      assert.deepEqual(report.offers, []);
+      assert.equal(report.saved, false);
       assert.deepEqual(readFileSync(fetched, 'utf8').trim().split('\n'), urls);
+      const preserved = JSON.parse(readFileSync(checkpoint, 'utf8'));
+      assert.equal(preserved.current, null);
+      assert.equal(preserved.shuffle, true);
+      assert.deepEqual(preserved.offers, betweenSources.offers);
+      assert.deepEqual(preserved.heldLiveness, [[url, true]]);
+      assert.deepEqual(preserved.partialSave, { runId, saved: false, postingsKept: 0 });
 
       writeFileSync(mode, 'fail-history');
       writeFileSync(fetched, '');
@@ -465,7 +486,7 @@ export async function checkUrlLiveness(page, url) {
       const saved = existsSync(file) ? readFileSync(file, 'utf8') : '';
       for (const heldUrl of urls) assert.equal(saved.split(heldUrl).length - 1, verdict === 'active' ? 1 : 0, file);
     }
-    pass(failHistory ? 'retries resume at the second held match and repair a partial history write'
+    pass(failHistory ? 'SIGTERM preserves the old shuffled checkpoint and retries finish the interrupted recovery'
       : `${retryFlags.join(' ')} recovers a shuffled checkpoint's ${verdict} match before scanning`);
   } catch (err) {
     fail(`${retryFlags.join(' ')} recovering a held match: ${err.message}`);

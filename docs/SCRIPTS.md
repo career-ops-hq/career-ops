@@ -1377,9 +1377,9 @@ When a checkpoint records `--shuffle`, the next sweep must start fresh, even
 if you drop `--shuffle`. Before replacing the checkpoint, the next non-dry
 run saves any outstanding matches and includes them in its results. It uses
 the interrupted sweep's liveness setting for those matches. If that sweep
-requested `--liveness`, only matches that pass verification are saved, even
-if the new sweep omits the flag. An interruption preserves completed checks
-for the next run.
+requested `--liveness`, recovery keeps `active` and `uncertain` matches and
+drops `expired` matches, even if the new sweep omits the flag. An interruption
+preserves completed checks for the next run.
 
 Older checkpoints do not record whether the sweep used `--shuffle`. If you
 know an older sweep was shuffled, omit both `--resume` and
