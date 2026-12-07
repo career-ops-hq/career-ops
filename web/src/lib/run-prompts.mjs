@@ -51,7 +51,7 @@ const SAFE_COMPANY_NAME = /^[\p{L}\p{N} .,&'()+/-]+$/u;
  * inline instead of writing it), and a guard that greps route.ts for the marker
  * text matched the route's own comments instead. See test-all.mjs §55.6.
  *
- * @param {{kind: string, input: string, memory: string, today: string, postedAt?: string, lang?: {output: string, modesDir: string, evalModeFile: string}}} args
+ * @param {{kind: string, input: string, memory: string, today: string, postedAt?: string, lang?: {output: string, modesDir: string, modesDirs?: string[], evalModeFile: string, sharedFiles: string[], evaluationFiles: string[]}}} args
  * @returns {string}
  */
 /** ISO calendar date, the only form the dashboard's POSTED column parses. */
@@ -244,7 +244,14 @@ export function buildPrompt({ kind, input, memory, today, postedAt, lang, cvTemp
   // readLanguageConfig() touches the filesystem, so callers that cannot supply
   // it (tests, future callers) keep working instead of this module reaching for
   // fs itself and losing its "plain module, testable as a value" property.
-  const resolvedLang = lang ?? { output: "en", modesDir: "modes", modesDirs: ["modes"], evalModeFile: "modes/oferta.md" };
+  const resolvedLang = lang ?? {
+    output: "en",
+    modesDir: "modes",
+    modesDirs: ["modes"],
+    evalModeFile: "modes/oferta.md",
+    sharedFiles: ["modes/_shared.md"],
+    evaluationFiles: ["modes/oferta.md"],
+  };
   // language.modes_dir may declare MULTIPLE simultaneous candidate markets
   // (#3793 — e.g. an immigrant candidate applying in both Canada and China at
   // once). `modesDirs` carries every declared market (primary first);
@@ -258,11 +265,15 @@ export function buildPrompt({ kind, input, memory, today, postedAt, lang, cvTemp
   const declaredMarkets = allDeclaredMarkets.filter(Boolean);
   const isMultiMarket = declaredMarkets.length > 1;
   const sharedMarketDirs = declaredMarkets.filter((dir) => dir !== "modes");
-  const sharedMarketNote = sharedMarketDirs.length
-    ? ` Also read ${sharedMarketDirs.map((dir) => fromCheckout(`${dir}/_shared.md`, codeRoot)).join(" and ")} for ${
-        isMultiMarket ? "these markets'" : "this market's"
-      } vocabulary, benefits and legal concepts, and keep those terms (explained in the output language) where relevant.`
-    : "";
+  // The evaluate prompt already names these files in its ordered read list, so
+  // there the note only says what to keep from them.
+  const sharedMarketFiles = sharedMarketDirs.map((dir) => fromCheckout(`${dir}/_shared.md`, codeRoot)).join(" and ");
+  const marketsOwn = isMultiMarket ? "these markets'" : "this market's";
+  const sharedMarketNote = !sharedMarketDirs.length
+    ? ""
+    : kind === "evaluate"
+      ? ` Keep ${marketsOwn} vocabulary, benefits and legal concepts from ${sharedMarketFiles} (explained in the output language) where relevant.`
+      : ` Also read ${sharedMarketFiles} for ${marketsOwn} vocabulary, benefits and legal concepts, and keep those terms (explained in the output language) where relevant.`;
   // Market selection affects evaluation persistence. Research is read-only and
   // may use the shared context without receiving evaluation-only stop rules.
   const marketSelectionNote = kind === "evaluate" && isMultiMarket
@@ -378,7 +389,7 @@ ${postingInput}`;
   }
   return `${profileLine}You are running the OFFICIAL career-ops job evaluation, HEADLESS, on the user's own machine. Today is ${today}. Run the REAL career-ops evaluation — do NOT improvise your own scoring.
 
-1. Read ${fromCheckout(resolvedLang.evalModeFile, codeRoot)} and follow it EXACTLY — EVERY section its report template specifies, in its order, including the Machine Summary. Do not treat any list of sections in THIS prompt as the set to produce; that file is the only source of truth for which sections exist. Ground the fit in THIS person: read cv.md, ${profile} and modes/_profile.md.
+1. Read these mode files in this order: ${[...resolvedLang.sharedFiles, ...resolvedLang.evaluationFiles].map((rel) => fromCheckout(rel, codeRoot)).join(", ")}. Then follow ${fromCheckout(resolvedLang.evalModeFile, codeRoot)} EXACTLY — EVERY section its report template specifies, in its order, including the Machine Summary. Do not treat any list of sections in THIS prompt as the set to produce; that file is the only source of truth for which sections exist. Ground the fit in THIS person: read cv.md, ${profile} and modes/_profile.md.
 
    ${localJd ? localJdStep(localJd) : prefetchedJd ? prefetchedJdStep(prefetchedJd) : closedEvidence ? closedPostingStep(closedEvidence) : `Use WebFetch to read the posting (you are headless — Playwright is unavailable), and mark the report header "Verification: unconfirmed (batch mode)".
 

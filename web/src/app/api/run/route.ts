@@ -125,6 +125,8 @@ export async function POST(req: Request) {
         mode: fs.readFileSync(/* turbopackIgnore: true */ requiredPath, "utf8"),
         canonicalMode: fs.readFileSync(/* turbopackIgnore: true */ path.join(root, "modes/oferta.md"), "utf8"),
         shared: fs.readFileSync(/* turbopackIgnore: true */ path.join(root, "modes/_shared.md"), "utf8"),
+        // sharedFiles[0] is modes/_shared.md; the rest are the declared markets' layers.
+        marketShared: lang.sharedFiles.slice(1).map((rel) => fs.readFileSync(/* turbopackIgnore: true */ path.join(root, rel), "utf8")),
         batch: fs.readFileSync(/* turbopackIgnore: true */ path.join(root, "batch/batch-prompt.md"), "utf8"),
         sections: evaluation.sections,
       });

@@ -63,9 +63,23 @@ test("market-specific instructions and language composition survive scoped evalu
   assert.match(instructions, /Rollen-Zusammenfassung/);
   assert.match(instructions, /Level und Strategie/);
   assert.ok(!instructions.includes("Vorstellungsgesprächs-Plan"));
-  const prompt = buildPrompt({ kind: "evaluate", input: "https://jobs.example.test/1", today: "2026-10-25", memory: "", lang: { output: "en", modesDir: "modes/de", evalModeFile: "modes/de/angebot.md" }, evaluationInstructions: instructions });
+  const prompt = buildPrompt({ kind: "evaluate", input: "https://jobs.example.test/1", today: "2026-10-25", memory: "", lang: { output: "en", modesDir: "modes/de", modesDirs: ["modes/de"], evalModeFile: "modes/de/angebot.md", sharedFiles: ["modes/_shared.md", "modes/de/_shared.md"], evaluationFiles: ["modes/oferta.md", "modes/de/angebot.md"] }, evaluationInstructions: instructions });
   assert.match(prompt, /Write all human-facing output in "en"/);
   assert.match(prompt, /modes\/de\/_shared.md/);
+});
+
+// #8740: the focused branch inlines each market's _shared.md as market context,
+// after the canonical scoring sections it may refine and before Block A.
+test("scoped evaluation carries each market's _shared.md as market context", () => {
+  const de = read("modes/de/_shared.md");
+  const zh = read("modes/zh/_shared.md");
+  const instructions = selectedEvaluationInstructions({ ...source, mode: read("modes/de/angebot.md"), marketShared: [de, zh], sections: ["summary"] });
+  const deAt = instructions.indexOf(`MARKET CONTEXT (canonical scoring rules still apply)\n${de}`);
+  const zhAt = instructions.indexOf(`MARKET CONTEXT (canonical scoring rules still apply)\n${zh}`);
+  assert.ok(deAt > instructions.indexOf("## Archetype Detection"), "market context follows the canonical scoring sections");
+  assert.ok(zhAt > deAt, "primary market first");
+  assert.ok(instructions.indexOf("## Block A — Role Summary") > zhAt, "market context precedes Block A");
+  assert.ok(!selectedEvaluationInstructions({ ...source, sections: ["summary"] }).includes(de), "no market, no market context");
 });
 
 test("missing canonical instructions fail before a model can run", () => {
