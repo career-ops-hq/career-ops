@@ -460,3 +460,9 @@ test('Japanese multipliers (倍) are checked while Korean lines with 倍 get no 
 
   assert.deepEqual([...metricClaims('성능을 25倍 개선했습니다.')], []);
 });
+
+test('a calendar marker does not bind a year to a count noun', () => {
+  assert.deepEqual([...metricClaims('2024年度 社員研修を担当しました。')], []);
+  assert.deepEqual([...metricClaims('45名の社員')], ['45 employees']);
+  assert.deepEqual([...metricClaims('3日間の社員研修')], []);
+});

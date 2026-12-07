@@ -2214,6 +2214,10 @@ function countMatches(clean, { keepPlanHorizons = false, zhOwned = hanOwnedByZh(
   const allMatches = [...clean.matchAll(COUNT_CLAIM_RE)];
   return allMatches.filter((match) => {
     if (zhOwned && match[3] !== undefined) return false;
+    if (match[3] !== undefined && YEAR_LIKE.test(match[3].replace(/[,.]/g, ''))) {
+      const classifier = match[0].slice(match[3].length, match[0].length - match[4].length);
+      if (/[年月日期度]|FY/i.test(classifier)) return false;
+    }
     if (isDisclosedRequirement(clean, match, allMatches)) return false;
     if (isEmployerFigure(clean, match)) return false;
     if (keepPlanHorizons) return true;
