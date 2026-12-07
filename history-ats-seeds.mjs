@@ -11,6 +11,7 @@ import { resolveHibobTenant } from './providers/hibob.mjs';
 import { resolveHomerunFeedUrl } from './providers/homerun.mjs';
 import { resolveSite as resolveOracleSite } from './providers/oraclecloud.mjs';
 import { resolveBoardUrl as resolvePaylocityBoardUrl } from './providers/paylocity.mjs';
+import { ripplingBoardSlug } from './providers/_rippling-board.mjs';
 import { resolveBoard as resolveTalentlinkBoard } from './providers/talentlink.mjs';
 import { extractClient as extractTrakstarClient } from './providers/trakstar.mjs';
 import { resolveWorkspaceRoot } from './tracker-utils.mjs';
@@ -42,7 +43,6 @@ const FIRST_SEGMENT_VENDORS = new Map([
   ['ashby', new Set()],
   ['jobvite', new Set(['api'])],
   ['lever', new Set()],
-  ['rippling', new Set(['api'])],
   ['smartrecruiters', new Set()],
   ['velorahr', new Set()],
   ['workable', new Set(['api', 'j'])],
@@ -94,6 +94,14 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     // A bare host names no board; the provider would refuse it.
     if (!parts[0] || FIRST_SEGMENT_VENDORS.get(vendor).has(parts[0].toLowerCase())) return null;
     u.pathname = `/${parts[0]}`;
+  } else if (vendor === 'rippling') {
+    // A board is served under /<slug>, /<locale>/<slug>, /embed/<slug> and
+    // /<locale>/embed/<slug>. The provider reads all four through
+    // ripplingBoardSlug, so the seed names the board by its slug; a path that
+    // names no board (the API, a bare host) gives no seed.
+    const slug = ripplingBoardSlug(u.pathname);
+    if (!slug) return null;
+    u.pathname = `/${slug}`;
   } else if (Object.hasOwn(BOARD_HOST_OF, vendor)) {
     if (u.hostname.toLowerCase() !== BOARD_HOST_OF[vendor] || !parts[0]) return null;
     u.pathname = `/${parts[0]}`;
