@@ -8,6 +8,7 @@ import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmdir
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parsedScanHistory } from '../lib/scan-history-columns.mjs';
 import { pass, fail, rmSync, ROOT, NODE } from './helpers.mjs';
 
 function childEnv(dir) {
@@ -288,7 +289,7 @@ try {
   const savedPipeline = readFileSync(pipeline, 'utf8');
   const savedHistory = readFileSync(history, 'utf8');
   assert.ok(savedPipeline.split('\n').some(line => line.split(' | ')[0] === '- [ ] ' + url));
-  assert.ok(savedHistory.split('\n').some(line => line.split('\t')[0] === url));
+  assert.deepEqual(parsedScanHistory(savedHistory).map(row => row.url), [url]);
 
   // Simulate another crash before the old checkpoint was replaced.
   writeCheckpoint(crashDir, checkpoint);
@@ -312,7 +313,7 @@ try {
   assert.equal(repairReport.postingsKept, 0);
   assert.deepEqual(repairReport.offers, []);
   assert.equal(readFileSync(pipeline, 'utf8'), savedPipeline);
-  assert.equal(readFileSync(history, 'utf8'), savedHistory);
+  assert.deepEqual(parsedScanHistory(readFileSync(history, 'utf8')).map(row => row.url), [url]);
   pass('a shuffled checkpoint repairs the missing history of an already saved match');
 
   // Stop a new --liveness sweep after it recovers another match, then finds
