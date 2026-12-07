@@ -8,7 +8,7 @@ console.log('\nProvider — level');
 
 const levelModule = await import(pathToFileURL(join(ROOT, 'providers/level.mjs')).href);
 const level = levelModule.default;
-const { parseLevelJob, createLevelFeedSplitter, loadLevelFeed, LEVEL_FEED_URL } = levelModule;
+const { parseLevelJob, createLevelFeedSplitter, loadLevelFeed, LEVEL_CATALOGUE_URLS, LEVEL_CATALOGUE_PARTS, LEVEL_FEED_TIMEOUT_MS, LEVEL_FEED_PART_MAX_BYTES } = levelModule;
 
 const check = (condition, ok, bad) => {
   if (condition) pass(ok);
@@ -56,8 +56,8 @@ check(level.id === 'level', 'level.id is "level"', `level.id is ${JSON.stringify
 {
   const hit = level.detect({ name: 'Level', provider: 'level' });
   check(
-    hit && hit.url === LEVEL_FEED_URL,
-    'level.detect() resolves provider:level to the recent feed URL',
+    hit && hit.url === LEVEL_CATALOGUE_URLS[0],
+    'level.detect() resolves provider:level to the first catalogue part URL',
     `level.detect() returned ${JSON.stringify(hit)}`,
   );
   check(level.detect({ name: 'Level' }) === null, 'level.detect() returns null without provider:level', 'level.detect() claimed an entry without provider:level');
@@ -135,6 +135,14 @@ check(level.id === 'level', 'level.id is "level"', `level.id is ${JSON.stringify
     'parseLevelJob refuses a non-https apply_url and falls back to the Level page',
     `http apply url = ${JSON.stringify(httpApply?.url)}`,
   );
+  // A self-linked apply_url is rejected before the selection, so the
+  // tracking params go: the canonical page URL is the fallback (#4241).
+  const selfLinked = parseLevelJob(jobBlock({ apply_url: 'https://jobsbylevel.com/jobs/business-development-representative-at-miro-8462d2?utm_source=feed&utm_medium=feed' }));
+  check(
+    selfLinked?.url === 'https://jobsbylevel.com/jobs/business-development-representative-at-miro-8462d2',
+    'parseLevelJob refuses a self-linked apply_url and falls back to the canonical Level page',
+    `self-linked apply url = ${JSON.stringify(selfLinked?.url)}`,
+  );
   check(parseLevelJob(jobBlock({ title: undefined })) === null, 'parseLevelJob drops a row with no title', 'a title-less row was kept');
   check(parseLevelJob(jobBlock({ url: undefined, link: undefined, apply_url: undefined })) === null, 'parseLevelJob drops a row with no URL at all', 'a URL-less row was kept');
   const paddedId = parseLevelJob(jobBlock({ id: ' 00000622-51dc-4584-a87c-7b5a4fd245aa ' }));
@@ -195,6 +203,41 @@ check(level.id === 'level', 'level.id is "level"', `level.id is ${JSON.stringify
   check(splitter.sawRoot && splitter.sawRootEnd, 'the splitter saw the <jobs> root open and close', 'splitter root flags not set');
 }
 
+// ── 5b. Splitter — a literal </job> inside description CDATA is posting text ──
+{
+  // The literal closing tag sits inside the description CDATA; the splitter
+  // must not end the posting there, whole or in chunks.
+  const cdataJob = jobBlock({ description: '<p>Closing tag </job> inside the description.</p><p>Still the same job.</p>' });
+  const second = jobBlock({ id: '11111111-2222-3333-4444-555555555555', title: 'Second Job' });
+  const checkCdata = (label, blocks) => {
+    check(
+      blocks.length === 2 && blocks.every((b) => b.startsWith('<job ') && b.endsWith('</job>')),
+      `the splitter keeps a </job> inside description CDATA whole (${label})`,
+      `${label} split blocks: ${blocks.length}`,
+    );
+    const first = parseLevelJob(blocks[0]);
+    check(
+      first?.description?.includes('Closing tag') && first?.description?.includes('Still the same job'),
+      `the CDATA posting keeps its full description (${label})`,
+      `${label} description = ${JSON.stringify(first?.description)}`,
+    );
+    check(
+      parseLevelJob(blocks[1])?.title === 'Second Job',
+      `the job after the CDATA posting still parses (${label})`,
+      `${label} second title = ${JSON.stringify(parseLevelJob(blocks[1])?.title)}`,
+    );
+  };
+  const wholeBlocks = [];
+  const whole = createLevelFeedSplitter((block) => wholeBlocks.push(block));
+  whole.push(feedDoc(cdataJob, second));
+  checkCdata('whole', wholeBlocks);
+  const chunkBlocks = [];
+  const chunked = createLevelFeedSplitter((block) => chunkBlocks.push(block));
+  const doc = feedDoc(cdataJob, second);
+  for (let i = 0; i < doc.length; i += 7) chunked.push(doc.slice(i, i + 7));
+  checkCdata('7-char chunks', chunkBlocks);
+}
+
 // ── 6. loadLevelFeed — transport, empty vs broken, probe behaviour ──
 const stubStream = (chunks, { throwErr = null } = {}) => {
   const calls = [];
@@ -209,12 +252,33 @@ const stubStream = (chunks, { throwErr = null } = {}) => {
 };
 
 {
-  const stream = stubStream([feedDoc(jobBlock(), jobBlock({ id: '11111111-2222-3333-4444-555555555555', title: 'Second Job' }))]);
-  const jobs = await loadLevelFeed({ fetchStream: stream });
-  check(jobs.length === 2, 'loadLevelFeed returns both jobs from one streamed read', `jobs: ${jobs.length}`);
+  // One request per catalogue part, each with its own timeout and byte
+  // ceiling; the stub answers every part with one job.
+  let n = 0;
+  const calls = [];
+  const perPart = async (url, opts, onText) => {
+    calls.push({ url, opts });
+    n += 1;
+    await onText(feedDoc(jobBlock({ id: `00000000-0000-0000-0000-0000000000${String(n).padStart(2, '0')}`, title: `Part Job ${n}` })));
+    return { bytes: 0, complete: true };
+  };
+  const jobs = await loadLevelFeed({ fetchStream: perPart });
+  check(jobs.length === LEVEL_CATALOGUE_PARTS, `loadLevelFeed returns one job per catalogue part (${LEVEL_CATALOGUE_PARTS})`, `jobs: ${jobs.length}`);
   check(
-    stream.calls.length === 1 && stream.calls[0].url === LEVEL_FEED_URL && stream.calls[0].opts.redirect === 'error',
-    'loadLevelFeed makes exactly one request to the feed with redirect: error',
+    calls.length === LEVEL_CATALOGUE_PARTS
+      && calls.every((call, i) => call.url === LEVEL_CATALOGUE_URLS[i] && call.opts.redirect === 'error'
+        && call.opts.timeoutMs === LEVEL_FEED_TIMEOUT_MS && call.opts.maxBytes === LEVEL_FEED_PART_MAX_BYTES),
+    'loadLevelFeed makes one request per catalogue part, each with the per-part timeout and byte ceiling',
+    `calls: ${JSON.stringify(calls.map((c) => c.url))}`,
+  );
+}
+{
+  // A urls override reads exactly those parts (one part here).
+  const stream = stubStream([feedDoc(jobBlock())]);
+  const jobs = await loadLevelFeed({ fetchStream: stream, urls: [LEVEL_CATALOGUE_URLS[0]] });
+  check(
+    jobs.length === 1 && stream.calls.length === 1 && stream.calls[0].url === LEVEL_CATALOGUE_URLS[0] && stream.calls[0].opts.redirect === 'error',
+    'loadLevelFeed with a urls override reads exactly those parts',
     `calls: ${JSON.stringify(stream.calls)}`,
   );
 }
@@ -237,13 +301,45 @@ const stubStream = (chunks, { throwErr = null } = {}) => {
   check(err && /ended before <\/jobs>/.test(err.message), 'loadLevelFeed throws when the feed is cut short', `truncated error: ${err?.message}`);
 }
 {
-  // Probe cooperation: ctx.maxPages: 1 still means exactly one list request.
+  // Probe cooperation: ctx.maxPages: 1 still means exactly one list request —
+  // the first catalogue part, not the whole catalogue.
   const stream = stubStream([feedDoc(jobBlock())]);
   const jobs = await level.fetch({ name: 'Level', provider: 'level' }, { maxPages: 1, fetchStream: stream });
   check(
-    jobs.length === 1 && stream.calls.length === 1,
-    'level.fetch() under a probe makes exactly one list request',
+    jobs.length === 1 && stream.calls.length === 1 && stream.calls[0].url === LEVEL_CATALOGUE_URLS[0],
+    'level.fetch() under a probe makes exactly one list request, to the first catalogue part',
     `probe calls: ${stream.calls.length}, jobs: ${jobs.length}`,
+  );
+}
+{
+  // The entry's own limits reach the feed: timeout_ms and max_response_mb
+  // are passed through to every part request, per part.
+  const stream = stubStream([feedDoc(jobBlock())]);
+  const jobs = await level.fetch(
+    { name: 'Level', provider: 'level', timeout_ms: 45_000, max_response_mb: 40 },
+    { maxPages: 1, fetchStream: stream },
+  );
+  check(
+    jobs.length === 1 && stream.calls.length === 1
+      && stream.calls[0].opts.timeoutMs === 45_000 && stream.calls[0].opts.maxBytes === 40 * 1024 * 1024,
+    "level.fetch() passes the entry's timeout_ms and max_response_mb through to the part request",
+    `entry-limit calls: ${JSON.stringify(stream.calls.map((c) => c.opts))}`,
+  );
+}
+{
+  // Invalid entry limits fall back to the provider defaults, not to a
+  // zero or unbounded request.
+  const stream = stubStream([feedDoc(jobBlock())]);
+  const jobs = await level.fetch(
+    { name: 'Level', provider: 'level', timeout_ms: 'soon', max_response_mb: -5 },
+    { maxPages: 1, fetchStream: stream },
+  );
+  check(
+    jobs.length === 1 && stream.calls.length === 1
+      && stream.calls[0].opts.timeoutMs === LEVEL_FEED_TIMEOUT_MS
+      && stream.calls[0].opts.maxBytes === LEVEL_FEED_PART_MAX_BYTES,
+    'level.fetch() ignores an invalid timeout_ms / max_response_mb and keeps the defaults',
+    `invalid-limit calls: ${JSON.stringify(stream.calls.map((c) => c.opts))}`,
   );
 }
 {

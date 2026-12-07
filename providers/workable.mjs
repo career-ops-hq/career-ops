@@ -509,10 +509,15 @@ export function feedCountryName(code) {
  * The text of one child element of a feed `<job>`: its CDATA sections joined,
  * any text outside them entity-decoded, trimmed. Empty when the element is
  * absent.
+ *
+ * `trim: false` returns the raw value: the Level provider's posting id reads
+ * through this untrimmed, because the identity must never be trimmed — a
+ * padded id is unusable, not a clean id with whitespace removed.
  * @param {string} block
  * @param {string} name
+ * @param {{ trim?: boolean }} [opts]
  */
-export function readFeedField(block, name) {
+export function readFeedField(block, name, { trim = true } = {}) {
   const open = `<${name}>`;
   const start = block.indexOf(open);
   if (start === -1) return '';
@@ -532,7 +537,7 @@ export function readFeedField(block, name) {
     pos = next;
     if (!block.startsWith('<![CDATA[', pos)) break; // the closing tag, or markup the feed does not use
   }
-  return out.trim();
+  return trim ? out.trim() : out;
 }
 
 /**

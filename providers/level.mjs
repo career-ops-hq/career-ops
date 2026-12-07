@@ -13,11 +13,21 @@
 //
 // PUBLIC XML FEED, NO AUTH. The board publishes a static XML feed with no
 // key, cookie or session (`https://jobsbylevel.com/feeds`, measured
-// 2026-12-03):
+// 2026-12-07):
 //
-//   /feeds/jobs/recent.xml  Jobs posted in the last 7 days, one file.
-//                            4,506 jobs / ~40 MB on 2026-12-03 (the feeds
-//                            page warns it can exceed 50 MB on busy weeks).
+//   /feeds/jobs/1.xml … /feeds/jobs/16.xml  The full catalogue, split into
+//   16 parts that together hold every job exactly once. ~62,000 jobs /
+//   ~560 MB total (operator index, 2026-12-07); a part runs to ~35 MB,
+//   some past 30 MB — which is why a 128-file split exists for aggregators
+//   with a file-size cap. Each part is its own `<jobs>` document, read in
+//   its own streamed request with its own byte ceiling.
+//
+//   /feeds/jobs/recent.xml  Jobs posted in the last 7 days, one file
+//   (~40 MB). The operator's routine-fetch path ("Recent jobs (start here
+//   for routine fetches)") — NOT read here: a provider must cover the full
+//   inventory, so this provider reads the 16 catalogue parts instead.
+//   A job always stays in the same part file, so the parts can be fetched
+//   one after another without any job being missed or counted twice.
 //
 // SOURCE INDEXING POLICY (proposal #4241, provider PR invited 2026-11-11).
 // Operator: Level (jobsbylevel.com), founder-submitted with a role contact
@@ -36,16 +46,21 @@
 // disallows the feed); this provider sends the shared career-ops UA, so
 // that block is the one that applies.
 //
-// WHY recent.xml, NOT THE FULL INVENTORY. The full catalogue is 16 parts of
-// ~11 MB each (~29,000 jobs, ~200 MB with descriptions) or one ~186 MB
-// file — not a bounded read for a zero-token local scanner, and the operator
-// confirmed the recent file is the routine-fetch path ("Recent jobs (start
-// here for routine fetches)"). A scan runs regularly, so the last 7 days is
-// the working set; the provider reads exactly one request per scan. The
-// level 1-4 marker is the board's own AI-involvement classifier, not a
-// ranking signal, and it maps to no `Job` field, so it is not carried.
+// WHY THE 16 PARTS, NOT recent.xml. The full catalogue is the complete
+// inventory of live jobs, and the Source Indexing Policy asks a provider to
+// cover it: a posting older than seven days is never in recent.xml, and a
+// scan that runs more than seven days after a posting is published cannot
+// discover it there either. One ~186 MB file is not a bounded read for a
+// zero-token local scanner, but 16 parts are: each part is its own request
+// with its own byte ceiling and timeout, and only the parsed postings fill
+// memory. A scan runs regularly, so the last 7 days is the working set for
+// most boards — but the working set is not the inventory, and this provider
+// reads the inventory. The level 1-4 marker is the board's own
+// AI-involvement classifier, not a ranking signal, and it maps to no `Job`
+// field, so it is not carried.
 //
-// FEED SHAPE (measured 2026-12-03, 4,506 jobs). Each `<job id="…">` holds
+// FEED SHAPE (measured 2026-12-03 on recent.xml; the catalogue parts carry
+// the same `<jobs>/<job>` format). Each `<job id="…">` holds
 // `id`, `title`, `url` + `link` (the Level page, with `utm_*` tracking
 // params — stripped here), `company`, `company_url`, `apply_url`,
 // `level` / `level_label`, `location` (`<city>` + `<country>` children),
@@ -59,23 +74,34 @@
 // feed's shape); only the parsed postings fill memory.
 
 import { fetchTextStream } from './_http.mjs';
-import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
+import { readFeedField } from './workable.mjs';
 
-/** The 7-day feed: one request, the whole working set. */
-export const LEVEL_FEED_URL = 'https://jobsbylevel.com/feeds/jobs/recent.xml';
-// The whole transfer: ~40 MB on 2026-12-03, over 50 MB on busy weeks.
+/** The catalogue, split into 16 parts: each part its own request + byte ceiling. */
+export const LEVEL_CATALOGUE_PARTS = 16;
+export function levelFeedPartUrl(part) {
+  return `https://jobsbylevel.com/feeds/jobs/${part}.xml`;
+}
+export const LEVEL_CATALOGUE_URLS = Array.from(
+  { length: LEVEL_CATALOGUE_PARTS },
+  (_, i) => levelFeedPartUrl(i + 1),
+);
+// One request per part, so the timeout applies per part, not to the whole
+// catalogue: the old single-file value, kept.
 export const LEVEL_FEED_TIMEOUT_MS = 5 * 60_000;
-export const LEVEL_FEED_MAX_BYTES = 128 * 1024 * 1024;
+// Per part, not for the whole read: a part runs to ~35 MB (some past 30 MB,
+// 2026-12-07), so this is ~2x the largest seen part, not a limit a real
+// part approaches.
+export const LEVEL_FEED_PART_MAX_BYTES = 64 * 1024 * 1024;
 // One `<job>` has been seen at up to about 44 KB in the workable feed; the
 // Level descriptions run to a few KB, so this is headroom, not a limit a
 // real posting approaches.
 const MAX_FEED_JOB_CHARS = 1024 * 1024;
-// A 7-day feed holds about 4,500 jobs (2026-12-03); past this the feed's
-// shape has changed, and failing loud beats silently returning a partial
-// board as complete.
-export const LEVEL_MAX_KEPT_JOBS = 10_000;
+// The catalogue holds about 62,000 jobs (61,830 in the operator's index,
+// 2026-12-07); past this the feed's shape has changed, and failing loud
+// beats silently returning a partial board as complete.
+export const LEVEL_MAX_KEPT_JOBS = 100_000;
 
 const FEED_ROOT_OPEN = '<jobs>';
 const FEED_ROOT_CLOSE = '</jobs>';
@@ -85,60 +111,10 @@ const FEED_JOB_CLOSE = '</job>';
 const FEED_TAIL_CHARS = Math.max(FEED_ROOT_OPEN.length, FEED_ROOT_CLOSE.length, FEED_JOB_CLOSE.length) - 1;
 
 /**
- * The text of one child element of a feed `<job>`: its CDATA sections joined,
- * any text outside them entity-decoded, trimmed. Empty when the element is
- * absent. (Mirrors workable.mjs's `readFeedField` for the same feed shape.)
- * @param {string} block
- * @param {string} name
- */
-export function readLevelField(block, name) {
-  const inner = tagInner(block, name);
-  if (inner === null) return '';
-  return readFieldInner(inner, true);
-}
-
-/**
- * Like {@link readLevelField} but without the final trim: the posting id is
- * read through this, because the identity must never be trimmed — a padded
- * id is unusable, not a clean id with whitespace removed.
- * @param {string} block
- * @param {string} name
- */
-function readLevelFieldRaw(block, name) {
-  const inner = tagInner(block, name);
-  if (inner === null) return '';
-  return readFieldInner(inner, false);
-}
-
-/**
- * @param {string} inner
- * @param {boolean} trim
- */
-function readFieldInner(inner, trim) {
-  let out = '';
-  let pos = 0;
-  while (pos < inner.length) {
-    if (inner.startsWith('<![CDATA[', pos)) {
-      const end = inner.indexOf(']]>', pos + 9);
-      if (end === -1) break;
-      out += inner.slice(pos + 9, end);
-      pos = end + 3;
-      continue;
-    }
-    const next = inner.indexOf('<', pos);
-    if (next === -1) {
-      out += decodeEntities(inner.slice(pos));
-      break;
-    }
-    out += decodeEntities(inner.slice(pos, next));
-    pos = next;
-    if (!inner.startsWith('<![CDATA[', pos)) break; // the closing tag, or markup the feed does not use
-  }
-  return trim ? out.trim() : out;
-}
-
-/**
  * Raw inner XML of the first `<name>…</name>` in `block`, or null when absent.
+ * Still local: `readFeedField` cannot reach a nested element (the `<city>`
+ * inside `<location>`), so the location is opened here and its children are
+ * read with `readFeedField`.
  * @param {string} block
  * @param {string} name
  */
@@ -234,15 +210,15 @@ const PAY_PERIODS = {
  * @param {string} block
  */
 function levelSalaryField(block) {
-  const rawMin = toFiniteNumber(readLevelField(block, 'salary_min'));
-  const rawMax = toFiniteNumber(readLevelField(block, 'salary_max'));
+  const rawMin = toFiniteNumber(readFeedField(block, 'salary_min'));
+  const rawMax = toFiniteNumber(readFeedField(block, 'salary_max'));
   if (rawMin === undefined && rawMax === undefined) return {};
-  const frequency = readLevelField(block, 'salary_frequency').toLowerCase();
+  const frequency = readFeedField(block, 'salary_frequency').toLowerCase();
   const pay = PAY_PERIODS[frequency];
   if (!pay) return {};
   const min = (rawMin ?? rawMax) * pay.factor;
   const max = (rawMax ?? rawMin) * pay.factor;
-  const currency = readLevelField(block, 'salary_currency').toUpperCase();
+  const currency = readFeedField(block, 'salary_currency').toUpperCase();
   const salary = { min, max, period: pay.period };
   if (currency) salary.currency = currency;
   const posted = {};
@@ -259,19 +235,24 @@ function levelSalaryField(block) {
  * @param {string} block
  */
 export function parseLevelJob(block) {
-  const title = readLevelField(block, 'title');
-  const company = readLevelField(block, 'company');
-  const pageUrl = canonicalLevelUrl(readLevelField(block, 'url'))
-    || canonicalLevelUrl(readLevelField(block, 'link'));
-  const url = httpsUrl(readLevelField(block, 'apply_url')) || pageUrl;
+  const title = readFeedField(block, 'title');
+  const company = readFeedField(block, 'company');
+  const pageUrl = canonicalLevelUrl(readFeedField(block, 'url'))
+    || canonicalLevelUrl(readFeedField(block, 'link'));
+  // A self-linked apply_url is rejected before the selection, so the
+  // tracking params go: the canonical page URL is the fallback (#4241).
+  // An external employer URL still wins over the Level page.
+  const applyUrl = httpsUrl(readFeedField(block, 'apply_url'));
+  const selfLinked = applyUrl !== undefined && canonicalLevelUrl(applyUrl) !== undefined;
+  const url = (!selfLinked ? applyUrl : undefined) || pageUrl;
   if (!title || !url) return null;
 
   const locationInner = tagInner(block, 'location');
-  const city = locationInner === null ? '' : readLevelField(locationInner, 'city');
-  const country = readLevelField(block, 'country');
-  const postedAt = toEpochMs(readLevelField(block, 'date'));
-  const description = htmlToText(readLevelField(block, 'description'));
-  const id = cleanPostingId(readLevelFieldRaw(block, 'id'));
+  const city = locationInner === null ? '' : readFeedField(locationInner, 'city');
+  const country = readFeedField(block, 'country');
+  const postedAt = toEpochMs(readFeedField(block, 'date'));
+  const description = htmlToText(readFeedField(block, 'description'));
+  const id = cleanPostingId(readFeedField(block, 'id', { trim: false }));
 
   /** @type {import('./_types.js').Job} */
   const job = {
@@ -279,7 +260,7 @@ export function parseLevelJob(block) {
     url,
     company,
     location: city,
-    ...employmentTypeField(readLevelField(block, 'contract_type')),
+    ...employmentTypeField(readFeedField(block, 'contract_type')),
     ...levelSalaryField(block),
   };
   if (city) job.locations = [city];
@@ -293,7 +274,7 @@ export function parseLevelJob(block) {
   // The feed's dedicated `remote` flag states the work model. It is the one
   // field that says so; the city text is never read for it, so a "Hybrid"
   // city on a remote-flagged row still reads remote here.
-  if (readLevelField(block, 'remote') === '1') job.workplaceType = 'remote';
+  if (readFeedField(block, 'remote') === '1') job.workplaceType = 'remote';
   return job;
 }
 
@@ -306,6 +287,25 @@ function findJobStart(buf, from) {
     at = buf.indexOf('<job', at + 4);
   }
   return -1;
+}
+
+/**
+ * Index of the `</job>` that closes the job starting at `start`, or -1.
+ * A literal `</job>` inside a description CDATA section is posting text,
+ * not the end of the job: a candidate only counts when every CDATA section
+ * opened before it has closed.
+ */
+function findJobClose(buf, start) {
+  let from = start;
+  for (;;) {
+    const end = buf.indexOf(FEED_JOB_CLOSE, from);
+    if (end === -1) return -1;
+    const head = buf.slice(start, end);
+    const opens = head.split('<![CDATA[').length - 1;
+    const closes = head.split(']]>').length - 1;
+    if (opens <= closes) return end;
+    from = end + FEED_JOB_CLOSE.length;
+  }
 }
 
 /**
@@ -333,7 +333,7 @@ export function createLevelFeedSplitter(onBlock) {
           return;
         }
         if (sawRoot && buf.slice(0, start).includes(FEED_ROOT_CLOSE)) sawRootEnd = true;
-        const end = buf.indexOf(FEED_JOB_CLOSE, start);
+        const end = findJobClose(buf, start);
         if (end === -1) {
           if (buf.length - start > MAX_FEED_JOB_CHARS) {
             throw new Error(`level feed: a <job> element runs past ${MAX_FEED_JOB_CHARS} characters without a closing tag`);
@@ -356,51 +356,88 @@ export function createLevelFeedSplitter(onBlock) {
 }
 
 /**
- * Read the 7-day feed and return its postings.
+ * Read the catalogue and return its postings.
  *
- * One request, streamed: the document is ~40 MB, so it is parsed one `<job>`
- * at a time and only the parsed postings fill memory. Throws, so the caller
- * keeps nothing from a bad read, when the response is not the feed (no
- * `<jobs>` root), when it ends before `</jobs>` (a body cut short would
- * otherwise read as a smaller feed), when a `<job>` never closes, and when
- * more than `maxKeptJobs` jobs pass the parse (the kept postings, not the
- * download, are what fills memory).
+ * Sixteen requests, streamed: each part is a ~35 MB document, so it is
+ * parsed one `<job>` at a time and only the parsed postings fill memory.
+ * Throws, so the caller keeps nothing from a bad read, when a part's
+ * response is not the feed (no `<jobs>` root), when it ends before
+ * `</jobs>` (a body cut short would otherwise read as a smaller feed),
+ * when a `<job>` never closes, and when more than `maxKeptJobs` jobs pass
+ * the parse (the kept postings, not the download, are what fills memory).
  *
  * @param {{
  *   fetchStream?: typeof fetchTextStream,
  *   timeoutMs?: number,
  *   maxBytes?: number,
  *   maxKeptJobs?: number,
+ *   urls?: string[],
  * }} [opts]
  */
 export async function loadLevelFeed({
   fetchStream = fetchTextStream,
   timeoutMs = LEVEL_FEED_TIMEOUT_MS,
-  maxBytes = LEVEL_FEED_MAX_BYTES,
+  maxBytes = LEVEL_FEED_PART_MAX_BYTES,
   maxKeptJobs = LEVEL_MAX_KEPT_JOBS,
+  urls = LEVEL_CATALOGUE_URLS,
 } = {}) {
   const jobs = [];
   let rows = 0;
-  const splitter = createLevelFeedSplitter((block) => {
-    rows++;
-    const job = parseLevelJob(block);
-    if (!job) return;
-    if (jobs.length >= maxKeptJobs) {
-      throw new Error(`level feed: more than ${maxKeptJobs} jobs in the 7-day feed; the feed shape has changed`);
-    }
-    jobs.push(job);
-  });
+  for (const url of urls) {
+    const splitter = createLevelFeedSplitter((block) => {
+      rows++;
+      const job = parseLevelJob(block);
+      if (!job) return;
+      if (jobs.length >= maxKeptJobs) {
+        throw new Error(`level feed: more than ${maxKeptJobs} jobs in the catalogue; the feed shape has changed`);
+      }
+      jobs.push(job);
+    });
 
-  // A fixed literal URL, so there is no host to check before the request;
-  // redirect: 'error' keeps the response on that host.
-  await fetchStream(LEVEL_FEED_URL, { timeoutMs, maxBytes, redirect: 'error' }, (text) => { splitter.push(text); });
-  if (!splitter.sawRoot) {
-    throw new Error('level feed: unexpected response — no <jobs> element');
-  }
-  if (!splitter.sawRootEnd) {
-    throw new Error(`level feed: the response ended before </jobs> after ${rows} <job> rows; the feed was cut short`);
+    // A fixed literal URL, so there is no host to check before the request;
+    // redirect: 'error' keeps the response on that host.
+    await fetchStream(url, { timeoutMs, maxBytes, redirect: 'error' }, (text) => { splitter.push(text); });
+    if (!splitter.sawRoot) {
+      throw new Error(`level feed: unexpected response from ${url} — no <jobs> element`);
+    }
+    if (!splitter.sawRootEnd) {
+      throw new Error(`level feed: ${url} ended before </jobs> after ${rows} <job> rows; the feed was cut short`);
+    }
   }
   return jobs;
+}
+
+// The entry's own limits, with the same validation rules lib/entry-timeout.mjs
+// and lib/entry-response-cap.mjs apply to the ctx fetchers — which do not wrap
+// fetchStream, so a stream-only provider reads the entry itself. The timeout
+// and the byte ceiling apply per catalogue part, the way the defaults do.
+const MAX_TIMER_MS = 2_147_483_647;
+
+/** @param {{ name?: string, timeout_ms?: unknown }} entry */
+function entryTimeoutMs(entry) {
+  const raw = entry?.timeout_ms;
+  if (raw === undefined || raw === null) return LEVEL_FEED_TIMEOUT_MS;
+  if (!Number.isInteger(raw) || raw < 1 || raw > MAX_TIMER_MS) {
+    console.error(
+      `⚠️  ${entry?.name}: timeout_ms must be a whole number from 1 to ${MAX_TIMER_MS}, got ${JSON.stringify(raw)} — ignored`,
+    );
+    return LEVEL_FEED_TIMEOUT_MS;
+  }
+  return raw;
+}
+
+/** @param {{ name?: string, max_response_mb?: unknown }} entry */
+function entryMaxBytes(entry) {
+  const raw = entry?.max_response_mb;
+  if (raw === undefined || raw === null) return LEVEL_FEED_PART_MAX_BYTES;
+  const maxBytes = typeof raw === 'number' ? Math.floor(raw * 1024 * 1024) : NaN;
+  if (!Number.isFinite(maxBytes) || maxBytes < 1) {
+    console.error(
+      `⚠️  ${entry?.name}: max_response_mb must be a positive number, got ${JSON.stringify(raw)} — ignored`,
+    );
+    return LEVEL_FEED_PART_MAX_BYTES;
+  }
+  return maxBytes;
 }
 
 /** @type {Provider} */
@@ -408,15 +445,24 @@ export default {
   id: 'level',
 
   detect(entry) {
-    return entry?.provider === 'level' ? { url: LEVEL_FEED_URL } : null;
+    return entry?.provider === 'level' ? { url: LEVEL_CATALOGUE_URLS[0] } : null;
   },
 
   async fetch(entry, ctx) {
-    // A single-document feed: one request whether the caller is a scan or a
-    // liveness probe, so ctx.maxPages has nothing to paginate. A fetchStream
-    // rejection propagates unwrapped — there is no per-page catch to swallow
-    // it — so a probe reads it as the board's own failure, not "missing".
+    // A multi-part feed: one request per catalogue part, so a probe reads
+    // the first part only — verify-portals' and audit-portals' health probe
+    // sets ctx.maxPages (1), the way paged providers cap at maxPages. A
+    // fetchStream rejection propagates unwrapped — there is no per-part catch
+    // to swallow it — so a probe reads it as the board's own failure, not
+    // "missing".
     const stream = ctx?.fetchStream ?? fetchTextStream;
-    return loadLevelFeed({ fetchStream: stream });
+    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+    const urls = probing ? LEVEL_CATALOGUE_URLS.slice(0, ctx.maxPages) : LEVEL_CATALOGUE_URLS;
+    return loadLevelFeed({
+      fetchStream: stream,
+      timeoutMs: entryTimeoutMs(entry),
+      maxBytes: entryMaxBytes(entry),
+      urls,
+    });
   },
 };
