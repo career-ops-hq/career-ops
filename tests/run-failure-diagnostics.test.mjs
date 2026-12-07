@@ -156,7 +156,7 @@ const OK_CHILD = 'console.log("OK");';
   const fixture = join(dir, 'sleeps.test.mjs');
   writeFileSync(
     fixture,
-    `import { test } from 'node:test';\ntest('sleeps past the timeout', async () => { await new Promise((r) => setTimeout(r, 20_000)); });\n`,
+    `const { test } = await import('node:test');\ntest('sleeps past the timeout', async () => { await new Promise((r) => setTimeout(r, 20_000)); });\n`,
   );
   try {
     const out = run(NODE, ['--test', fixture], { timeout: 2000 });
