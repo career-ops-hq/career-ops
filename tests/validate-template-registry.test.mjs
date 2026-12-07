@@ -159,6 +159,11 @@ test('an id that is another entry\'s name is reported, whichever file comes firs
   const y = good({ id: 'career-ops-template-x', name: 'career-ops-template-career-ops-template-x', repo: 'https://github.com/a/career-ops-template-career-ops-template-x' });
   const p = validateRegistry(root({ 'x.json': x, 'career-ops-template-x.json': y }));
   assert.ok(p.some((q) => /career-ops-template-x[^\n]*both an id and a name/.test(q)), JSON.stringify(p));
+  // Files are read sorted: here the entry that owns the name comes first.
+  const a = good({ id: 'a', name: 'career-ops-template-a', repo: 'https://github.com/a/career-ops-template-a' });
+  const b = good({ id: 'career-ops-template-a', name: 'career-ops-template-career-ops-template-a', repo: 'https://github.com/a/career-ops-template-career-ops-template-a' });
+  const reversed = validateRegistry(root({ 'a.json': a, 'career-ops-template-a.json': b }));
+  assert.ok(reversed.some((q) => /career-ops-template-a[^\n]*both an id and a name/.test(q)), JSON.stringify(reversed));
 });
 
 test('loadRegistry with an idRe drops a file whose name is not <id>.json', () => {
