@@ -2,7 +2,7 @@
 // (#5951). The clone is injected, so nothing here touches the network.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, mkdirSync, symlinkSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, chmodSync, lstatSync } from 'node:fs';
+import { cpSync, mkdtempSync, mkdirSync, symlinkSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, chmodSync, lstatSync, realpathSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,6 +60,9 @@ function root(withTemplates = true) {
   if (withTemplates) mkdirSync(join(r, 'templates'));
   return r;
 }
+// templates.lock keeps each checkout's packs under its path from the data root;
+// "." is the usual case, where the checkout is the data root.
+const lockJson = (packs, key = '.') => JSON.stringify({ lockfileVersion: 1, checkouts: { [key]: packs } });
 const reg = (over = {}) => ({ name: 'career-ops-template-demo', id: 'demo', repo: URL_, kind: ['cv', 'cover'], themes: 1, ats: true, license: 'MIT', version: '0.1.0', sha: SHA, ...over });
 
 test('installs only the declared files into templates/<id>/ and records a lock entry', () => {
@@ -104,7 +107,7 @@ test('add creates a data root that does not exist yet before writing templates.l
   const e = addEnv();
   const data = join(mk('tpl-data-parent-'), 'career-ops-data');
   assert.equal(await runCommand(e.r, 'add', ['demo'], { clone: e.clone, log: e.log, lockRoot: data }), 0, e.out.join('\n'));
-  assert.equal(readLock(data).packs.demo.sha, SHA);
+  assert.equal(readLock(data, e.r).packs.demo.sha, SHA);
 });
 
 test('a registry kind of ["both"] agrees with a pack whose templates cover cv and cover', () => {
@@ -242,7 +245,7 @@ test('remove never follows a lock path out of templates/<id>/', () => {
   const r = root();
   const victim = join(r, 'victim.txt');
   writeFileSync(victim, 'keep');
-  writeFileSync(join(r, 'templates.lock'), JSON.stringify({ lockfileVersion: 1, packs: { demo: { files: { '../victim.txt': 'sha256-x' } } } }));
+  writeFileSync(join(r, 'templates.lock'), lockJson({ demo: { files: { '../victim.txt': 'sha256-x' } } }));
   assert.throws(() => removePack(r, 'demo', { force: true }), /outside/);
   assert.equal(existsSync(victim), true);
 });
@@ -294,7 +297,7 @@ test('remove refuses a pack id that is not a pack id, before reading any path', 
     const r = root();
     const victim = join(r, 'victim.txt');
     writeFileSync(victim, 'keep');
-    writeFileSync(join(r, 'templates.lock'), JSON.stringify({ lockfileVersion: 1, packs: { [id]: { files: { 'victim.txt': 'sha256-x' } } } }));
+    writeFileSync(join(r, 'templates.lock'), lockJson({ [id]: { files: { 'victim.txt': 'sha256-x' } } }));
     assert.throws(() => removePack(r, id, { force: true }), /invalid pack id/, JSON.stringify(id));
     assert.equal(readFileSync(victim, 'utf-8'), 'keep', JSON.stringify(id));
   }
@@ -406,16 +409,17 @@ test('templates.lock lives under lockRoot while the pack files stay under root',
   assert.equal(await runCommand(e.r, 'add', ['demo'], { clone: e.clone, log: e.log, lockRoot: data }), 0);
   assert.equal(existsSync(join(e.r, 'templates', 'demo', 'cv-template.plain.html')), true);
   assert.equal(existsSync(join(e.r, 'templates.lock')), false);
-  assert.equal(readLock(data).packs.demo.sha, SHA);
+  assert.equal(readLock(data, e.r).packs.demo.sha, SHA);
   assert.deepEqual(installedPacks(e.r, { lockRoot: data }).map((p) => [p.id, p.modified]), [['demo', []]]);
   assert.equal(await runCommand(e.r, 'remove', ['demo'], { log: e.log, lockRoot: data }), 0);
   assert.equal(existsSync(join(e.r, 'templates', 'demo', 'cv-template.plain.html')), false);
-  assert.deepEqual(readLock(data).packs, {});
+  assert.deepEqual(readLock(data, e.r).packs, {});
 });
 
 test('the CLI reads templates.lock from the data root (CAREER_OPS_ROOT)', () => {
   const data = mk('tpl-data-');
-  writeFileSync(join(data, 'templates.lock'), JSON.stringify({ lockfileVersion: 1, packs: { 'from-data-root': { version: '1.0.0', sha: SHA, source: 'registry', files: {} } } }));
+  const key = relative(realpathSync(data), realpathSync(ROOT)).replaceAll('\\', '/');
+  writeFileSync(join(data, 'templates.lock'), lockJson({ 'from-data-root': { version: '1.0.0', sha: SHA, source: 'registry', files: {} } }, key));
   const r = spawnSync('node', ['templates.mjs', 'list'], { cwd: ROOT, encoding: 'utf-8', env: { ...process.env, CAREER_OPS_ROOT: data } });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /from-data-root/);
@@ -442,7 +446,7 @@ test('the lock is written through a temp file that is renamed into place', () =>
   const r = root();
   installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
   assert.deepEqual(readdirSync(r).filter((f) => f.endsWith('.tmp')), []);
-  assert.ok(JSON.parse(readFileSync(join(r, 'templates.lock'), 'utf-8')).packs.demo);
+  assert.ok(JSON.parse(readFileSync(join(r, 'templates.lock'), 'utf-8')).checkouts['.'].demo);
 });
 
 // Anything squatting on the temp lock path makes the exclusive create fail after
@@ -537,7 +541,7 @@ test('a lock record without a valid files map is rejected, and remove leaves the
   installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
   const record = readLock(r).packs.demo;
   for (const files of [undefined, null, [], 'x', 7, { 'templates/demo/cv-template.plain.html': 7 }]) {
-    writeFileSync(join(r, 'templates.lock'), JSON.stringify({ lockfileVersion: 1, packs: { demo: { ...record, files } } }));
+    writeFileSync(join(r, 'templates.lock'), lockJson({ demo: { ...record, files } }));
     const before = lockText(r);
     assert.throws(() => readLock(r), /templates\.lock[\s\S]*"demo"[\s\S]*files/, JSON.stringify(files));
     assert.throws(() => removePack(r, 'demo', { force: true }), /templates\.lock/, JSON.stringify(files));
@@ -545,11 +549,11 @@ test('a lock record without a valid files map is rejected, and remove leaves the
     assert.equal(existsSync(join(r, 'templates/demo/cv-template.plain.html')), true, 'the pack files stay');
   }
   for (const rec of [null, [], 'demo']) {
-    writeFileSync(join(r, 'templates.lock'), JSON.stringify({ lockfileVersion: 1, packs: { demo: rec } }));
+    writeFileSync(join(r, 'templates.lock'), lockJson({ demo: rec }));
     assert.throws(() => readLock(r), /"demo"/, JSON.stringify(rec));
   }
   // An explicitly empty map is a record of a pack with no files, not a malformed one.
-  writeFileSync(join(r, 'templates.lock'), JSON.stringify({ lockfileVersion: 1, packs: { demo: { ...record, files: {} } } }));
+  writeFileSync(join(r, 'templates.lock'), lockJson({ demo: { ...record, files: {} } }));
   assert.deepEqual(readLock(r).packs.demo.files, {});
 });
 
@@ -641,7 +645,7 @@ test('list flags a lock path outside the pack directory without reading it', () 
   const rel = 'templates/demo/../../secret.txt';
   const lock = readLock(r);
   lock.packs.demo.files[rel] = 'sha256-' + createHash('sha256').update('private').digest('hex');
-  writeFileSync(join(r, 'templates.lock'), JSON.stringify(lock));
+  writeFileSync(join(r, 'templates.lock'), lockJson(lock.packs));
   // The hash matches what is at that path, so reading it would report it unchanged.
   const demo = installedPacks(r).find((p) => p.id === 'demo');
   assert.ok(demo.modified.includes(rel), JSON.stringify(demo.modified));
@@ -724,7 +728,7 @@ test('a lock pack id that is not a valid pack id is rejected, and remove does no
   installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
   const record = readLock(r).packs.demo;
   for (const id of ['..', '../x', 'a/b', 'Demo', '-x', '']) {
-    writeFileSync(join(r, 'templates.lock'), JSON.stringify({ lockfileVersion: 1, packs: { [id]: record } }));
+    writeFileSync(join(r, 'templates.lock'), lockJson({ [id]: record }));
     assert.throws(() => readLock(r), /templates\.lock[\s\S]*pack id/, JSON.stringify(id));
     assert.throws(() => installedPacks(r), /templates\.lock/, JSON.stringify(id));
   }
@@ -774,4 +778,61 @@ test('add refuses a target that is one entry\'s name and another\'s id, and clon
   assert.equal(await runCommand(e.r, 'add', ['career-ops-template-x'], { clone: e.clone, log: e.log }), 1);
   assert.match(e.out.join('\n'), /matches more than one registry entry/);
   assert.deepEqual(e.calls, []);
+});
+
+// ---- a record belongs to the checkout that holds its files (#5953) ----
+const CV_REL = 'templates/demo/cv-template.plain.html';
+const install = (r, data, over = {}) => installPack(r, { entry: reg(), clone: cloner(() => packDir()), lockRoot: data, ...over });
+const listed = (r, data) => installedPacks(r, { lockRoot: data }).map((p) => [p.id, p.modified]);
+
+test('a second checkout on the same data root neither sees nor removes the first one\'s pack', () => {
+  const [a, b, data] = [root(), root(), mk('tpl-data-')];
+  install(a, data);
+  const before = readFileSync(join(data, 'templates.lock'), 'utf-8');
+  assert.deepEqual(listed(b, data), []);
+  for (const force of [false, true]) {
+    assert.throws(() => removePack(b, 'demo', { lockRoot: data, force }), /"demo" is not installed in this checkout[\s\S]*tpl-root-/);
+  }
+  assert.equal(readFileSync(join(data, 'templates.lock'), 'utf-8'), before);
+  assert.equal(existsSync(join(a, CV_REL)), true);
+  assert.deepEqual(listed(a, data), [['demo', []]]);
+});
+
+test('each checkout installs, replaces and removes its own copy of a pack', () => {
+  const [a, b, data] = [root(), root(), mk('tpl-data-')];
+  install(a, data);
+  install(b, data);
+  install(b, data, { force: true, entry: reg({ version: '0.2.0' }), clone: cloner(() => packDir(manifest({ version: '0.2.0' }))) });
+  assert.equal(readLock(data, a).packs.demo.version, '0.1.0');
+  assert.equal(readLock(data, b).packs.demo.version, '0.2.0');
+  removePack(b, 'demo', { lockRoot: data });
+  assert.equal(existsSync(join(b, CV_REL)), false);
+  assert.equal(existsSync(join(a, CV_REL)), true);
+  assert.deepEqual(listed(a, data), [['demo', []]]);
+  removePack(a, 'demo', { lockRoot: data });
+  assert.deepEqual(JSON.parse(readFileSync(join(data, 'templates.lock'), 'utf-8')).checkouts, {});
+});
+
+test('a checkout that is its own data root keeps its packs when the folder moves', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const moved = join(mk('tpl-moved-'), 'career-ops');
+  renameSync(r, moved);
+  assert.deepEqual(installedPacks(moved).map((p) => [p.id, p.modified]), [['demo', []]]);
+});
+
+test('a symlinked spelling of the checkout or the data root names the same record', { skip: process.platform === 'win32' }, () => {
+  const [r, data, links] = [root(), mk('tpl-data-'), mk('tpl-links-')];
+  symlinkSync(r, join(links, 'code'), 'dir');
+  symlinkSync(data, join(links, 'data'), 'dir');
+  install(join(links, 'code'), join(links, 'data'));
+  assert.deepEqual(listed(r, data), [['demo', []]]);
+});
+
+test('a lock with a malformed checkout entry is rejected', () => {
+  const r = root();
+  for (const body of [{ packs: {} }, { checkouts: [] }, { checkouts: { '.': null } }, { checkouts: { '../other': [] } }]) {
+    writeFileSync(join(r, 'templates.lock'), JSON.stringify({ lockfileVersion: 1, ...body }));
+    assert.throws(() => readLock(r), /templates\.lock/, JSON.stringify(body));
+  }
 });
