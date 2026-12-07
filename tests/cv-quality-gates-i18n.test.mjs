@@ -413,6 +413,8 @@ test('languageFromHtml requires a whole lang attribute and headingPatterns ancho
   assert.equal(languageFromHtml('<html xml:lang="de" lang="de">'), 'de');
   assert.equal(languageFromHtml('<html data-lang="en">'), null);
   assert.equal(languageFromHtml('<html xml:lang="de">'), null);
+  assert.equal(languageFromHtml('<!-- <html lang="en"> --><html lang="de">'), 'de');
+  assert.equal(languageFromHtml('<html data-x=\'lang="en"\' lang="de">'), 'de');
 
   const eduPatterns = headingPatterns('education', ['en', 'fr', 'es']);
   assert.equal(eduPatterns.some(re => re.test('informations personnelles')), false);

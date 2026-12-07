@@ -898,11 +898,34 @@ export function normalizeLanguageTag(tag) {
  * @param {string} html
  * @returns {string|null} a supported code, or null
  */
-export const HTML_LANG_ATTR_RE = /<html\b[^>]*?(?<=[\s"'/])lang\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const HTML_COMMENT_RE = /<!--[\s\S]*?(?:-->|$)/g;
+const HTML_START_TAG_RE = /<html(?:\s((?:[^>"']|"[^"]*"|'[^']*')*))?\s*\/?>/i;
+const HTML_ATTR_RE = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+
+/**
+ * Return the raw `lang` attribute value on the first real `<html>` start tag,
+ * ignoring HTML comments and `lang=...` text inside other quoted attributes.
+ *
+ * @param {string} html
+ * @returns {string|null}
+ */
+export function htmlLangAttribute(html) {
+  const withoutComments = String(html ?? '').replace(HTML_COMMENT_RE, '');
+  const tag = withoutComments.match(HTML_START_TAG_RE);
+  const attrs = tag?.[1];
+  if (!attrs) return null;
+  HTML_ATTR_RE.lastIndex = 0;
+  for (const attr of attrs.matchAll(HTML_ATTR_RE)) {
+    if (attr[1].toLowerCase() === 'lang') {
+      return attr[2] ?? attr[3] ?? attr[4] ?? null;
+    }
+  }
+  return null;
+}
 
 export function languageFromHtml(html) {
-  const m = String(html ?? '').match(HTML_LANG_ATTR_RE);
-  return m ? normalizeLanguageTag(m[1] ?? m[2] ?? m[3]) : null;
+  const raw = htmlLangAttribute(html);
+  return raw ? normalizeLanguageTag(raw) : null;
 }
 
 /**
