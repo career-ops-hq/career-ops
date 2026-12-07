@@ -17,7 +17,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
-import { getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
+import { defaultPipelinePath, getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
 import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
 import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -235,7 +235,9 @@ function loadUntrusted(root) {
   for (const dir of ['jds', 'data/jds']) {
     for (const path of listFiles(join(root, dir), /\.(md|txt)$/)) docs.push(readFileSync(path, 'utf8'));
   }
-  for (const path of [resolvePipelinePath(root), join(root, 'data/reply-candidates.json'), join(root, 'data/agent-inbox.md')]) {
+  // A lane run reads its own inbox and still the default one.
+  const inboxes = new Set([defaultPipelinePath(root), resolvePipelinePath(root)]);
+  for (const path of [...inboxes, join(root, 'data/reply-candidates.json'), join(root, 'data/agent-inbox.md')]) {
     const text = readOrNull(path);
     if (text != null) docs.push(text);
   }

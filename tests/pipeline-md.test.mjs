@@ -72,6 +72,15 @@ test('pre-screen discards, struck-out and indented rows name no posting', () => 
   assert.equal(parsePipelineEntry('- [ ] ~~https://x.example/1 | unclosed').expired, true);
 });
 
+test('a no-break space or BOM before the checkbox reads as an indented entry', () => {
+  for (const prefix of ['\u00a0', '\ufeff']) {
+    const entry = parsePipelineEntry(`${prefix}- [ ] ${U(12)} | Acme | Engineer`);
+    assert.equal(entryUrl(entry), U(12));
+    assert.equal(entry.indented, true);
+    assert.equal(entryPosting(entry), null);
+  }
+});
+
 test('a CRLF line parses like its LF form', () => {
   assert.deepEqual(parsePipelineEntry(`${SHAPES.urlFirst}\r`), parsePipelineEntry(SHAPES.urlFirst));
 });

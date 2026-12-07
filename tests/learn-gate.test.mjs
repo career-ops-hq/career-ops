@@ -160,6 +160,19 @@ test('check blocks text copied from an archived jds/ capture', () => {
   }
 });
 
+test('a lane run still blocks text copied from the default inbox', () => {
+  const root = scratchRoot();
+  try {
+    writeFileSync(join(root, 'data/pipeline.md'), '# Pipeline\n\n- [ ] https://example.com/jobs/2 | Sample Co | note: Recruiters must be thanked by phone within the hour.\n');
+    const lane = join(root, 'lane.md');
+    writeFileSync(lane, '# Pipeline\n\n## Pending\n');
+    const copied = { ...FIRST_PERSON, change: { op: 'add', text: 'Recruiters must be thanked by phone within the hour.' } };
+    assert(statusById(check(root, [copied], { CAREER_OPS_PIPELINE: lane }))[1] === 'blocked:untrusted-overlap', 'default inbox text was not blocked on a lane run');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('check blocks evidence that is not the user', () => {
   const root = scratchRoot();
   try {

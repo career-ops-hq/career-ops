@@ -38,7 +38,7 @@ import { localToday } from './lib/local-today.mjs';
 import { canonicalJobKey } from './url-key.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
-import { pipelineUrls } from './lib/pipeline-md.mjs';
+import { entryLocalRef, entryUrl, pipelineEntries, pipelineUrls } from './lib/pipeline-md.mjs';
 import { resolveColumns, parseTrackerRow, isHeaderRow, isSeparatorRow } from './tracker-parse.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 
@@ -180,7 +180,10 @@ function buildSnapshot() {
     ? trackerSnapshotRows(readFileSync(APPLICATIONS_PATH, 'utf8')) : [];
   // pipeline.md uses a checklist format (`- [ ] url`), not a markdown table.
   const pipeline = existsSync(PIPELINE_PATH)
-    ? pipelineUrls(readFileSync(PIPELINE_PATH, 'utf8')).map(url => Object.freeze({ url }))
+    ? pipelineEntries(readFileSync(PIPELINE_PATH, 'utf8'))
+        .map(entry => entryUrl(entry) ?? entryLocalRef(entry))
+        .filter(Boolean)
+        .map(url => Object.freeze({ url }))
     : [];
   return Object.freeze({
     applications: Object.freeze(applications),
