@@ -26,6 +26,8 @@ import {
   MANIFEST_MODULE,
   MANIFEST_USER_PATH_OVERLAPS,
   isSafeManifestPath,
+  listBackupBranchNames,
+  rollbackBackupBranch,
   manifestTreeFiles,
   pruneOldBackupBranches,
   pruneStaleTargetRefs,
@@ -1409,4 +1411,69 @@ function readMaybe(path) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// ── 5c. Retention and rollback agree on the branch names and on lookup failures ──
+{
+  const { dir, g, ctx } = makeUpdaterRepo({ prefix: 'co-backup-agree-' });
+  try {
+    writeFileSync(join(dir, 'seed.txt'), 'seed\n');
+    g('add', 'seed.txt');
+    g('commit', '-qm', 'seed');
+    const commit = g('rev-parse', 'HEAD');
+    const name = (n) => `backup-pre-update-1.2.3-2026090${n}T120000Z`;
+    [1, 2, 3, 4].forEach((n) => g('branch', name(n), commit));
+    g('update-ref', targetRefForBackup(name(1)), commit);
+    g('update-ref', targetRefForBackup(name(4)), commit);
+    g('tag', name(4), commit);
+
+    const names = listBackupBranchNames(ctx.git);
+    check(
+      !names.includes('heads/' + name(4)) && names.includes(name(4)),
+      'a tag named like a backup does not change the branch spelling',
+      `ambiguous name leaked: ${JSON.stringify(names)}`,
+    );
+    check(
+      rollbackBackupBranch(names.join('\n'), ctx.git) === name(4),
+      'rollback and retention both pick the newest paired backup',
+      'rollback picked a different backup than retention protects',
+    );
+
+    const flaky = (...args) => {
+      if (args[0] === 'show-ref') {
+        const err = new Error('git timed out');
+        err.status = null;
+        throw err;
+      }
+      return ctx.git(...args);
+    };
+    let threw = false;
+    try { pruneOldBackupBranches({ git: flaky }, 1); } catch { threw = true; }
+    check(
+      threw && [1, 2, 3, 4].every((n) => hasBranchIn(g, name(n))),
+      'a failed paired-ref lookup aborts retention without deleting anything',
+      'retention deleted a backup after a failed ref lookup',
+    );
+
+    const failing = (...args) => {
+      if (args[0] === 'branch' && args[1] === '-D' && args[2] === name(2)) throw new Error('boom');
+      return ctx.git(...args);
+    };
+    g('update-ref', targetRefForBackup(name(3)), commit);
+    g('update-ref', targetRefForBackup(name(2)), commit);
+    try { pruneOldBackupBranches({ git: failing }, 1); } catch { /* expected */ }
+    const stale = !hasBranchIn(g, name(3)) && g('for-each-ref', targetRefForBackup(name(3))) !== '';
+    check(
+      !stale,
+      'target refs are pruned even when a later branch delete fails',
+      'a deleted backup kept its paired target ref',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function hasBranchIn(g, branch) {
+  try { g('show-ref', '--verify', '--quiet', `refs/heads/${branch}`); return true; }
+  catch { return false; }
 }

@@ -2053,6 +2053,13 @@ const BACKUP_BRANCH_RETENTION = 3;
  * @param {number} [keep] - How many newest backups to retain (minimum 1).
  * @returns {string[]} Deleted branch names.
  */
+export function listBackupBranchNames(runGit = git) {
+  return runGit('for-each-ref', '--sort=-committerdate', '--format=%(refname:lstrip=2)', 'refs/heads/backup-pre-update-*')
+    .split('\n')
+    .map((name) => name.trim())
+    .filter(Boolean);
+}
+
 export function pruneOldBackupBranches(ctx = {}, keep = BACKUP_BRANCH_RETENTION) {
   const runGit = ctx.git || git;
   const backups = runGit('for-each-ref', '--sort=-committerdate', '--format=%(refname:lstrip=2)%09%(worktreepath)', 'refs/heads/backup-pre-update-*')
@@ -2063,12 +2070,17 @@ export function pruneOldBackupBranches(ctx = {}, keep = BACKUP_BRANCH_RETENTION)
   backups.sort(([a], [b]) => backupTimestamp(b) - backupTimestamp(a));
   const rollbackTarget = rollbackBackupBranch(backups.map(([name]) => name).join('\n'), runGit);
   const deleted = [];
-  for (const [name, checkedOutAt] of backups.slice(Math.max(1, keep))) {
-    if (checkedOutAt || name === rollbackTarget) continue;
-    runGit('branch', '-D', name);
-    deleted.push(name);
+  try {
+    for (const [name, checkedOutAt] of backups.slice(Math.max(1, keep))) {
+      if (checkedOutAt || name === rollbackTarget) continue;
+      runGit('branch', '-D', name);
+      deleted.push(name);
+    }
+  } finally {
+    if (deleted.length > 0) {
+      try { pruneStaleTargetRefs(ctx); } catch { /* the next apply repairs stale refs */ }
+    }
   }
-  if (deleted.length > 0) pruneStaleTargetRefs(ctx);
   return deleted;
 }
 
@@ -2101,13 +2113,15 @@ function newestBackupBranch(branches, accept = () => true) {
 
 // A newer backup with no paired target (a retry that died before the fetch
 // pinned one) must not hide an older backup that still can name its release.
-function rollbackBackupBranch(branches, runGit = git) {
+export function rollbackBackupBranch(branches, runGit = git) {
   const paired = newestBackupBranch(branches, (branch) => {
     try {
       runGit('show-ref', '--verify', '--quiet', targetRefForBackup(branch));
       return branch;
-    } catch {
-      // This backup has no paired target. Try the next older one.
+    } catch (err) {
+      // Exit 1 is a confirmed missing ref: try the next older backup. Any
+      // other failure (timeout, spawn error) must not read as "no pair".
+      if (err && err.status !== 1) throw err;
     }
   });
   return paired || newestBackupBranch(branches);
@@ -7847,7 +7861,7 @@ function rollback() {
   // backup branches up — and check files out — in the enclosing repo (#3334).
   assertOwnGitToplevel();
   try {
-    const branches = git('for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
+    const branches = listBackupBranchNames().join('\n');
     const latest = rollbackBackupBranch(branches);
     if (!latest) {
       console.error('No backup branches found. Nothing to rollback.');
