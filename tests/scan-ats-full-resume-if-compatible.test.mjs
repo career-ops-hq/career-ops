@@ -2,8 +2,9 @@
 // is present. --resume refuses a different --ats list or a changed portals.yml
 // and exits 1, which would repeat on every later run. The scheduled flag warns
 // and starts a fresh sweep instead.
+import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -264,3 +265,126 @@ if (process.argv.includes('--shuffle')) {
 } finally {
   rmSync(shuffleDir, { recursive: true, force: true });
 }
+
+// A stopped --liveness scan keeps its unverified matches only in its checkpoint.
+// The active posting disappears from the boards. The expired one reappears
+// in a new sweep that did not ask for liveness on its own matches.
+function recoverHeldMatch(retryFlags, verdict, failHistory = false) {
+  const dir = mkdtempSync(join(tmpdir(), 'ats-full-shuffled-held-'));
+  const url = 'https://example.test/jobs/held';
+  const urls = failHistory ? [url, 'https://example.test/jobs/second'] : [url];
+  try {
+    const { preload, fetched } = prepare(dir, ['sandbox-co-0', 'sandbox-co-1', 'sandbox-co-2']);
+    const mode = join(dir, 'mode');
+    writeFileSync(mode, 'interrupt');
+    appendFileSync(preload, `
+import { readFileSync } from 'node:fs';
+import { register } from 'node:module';
+register('./liveness-hooks.mjs', import.meta.url);
+const mode = readFileSync('mode', 'utf8');
+const held = ${JSON.stringify(urls)}.map((url, i) => ({
+  title: 'Director ' + i, company: 'Acme', postedAt: Date.now(), url,
+}));
+if (mode === 'interrupt') {
+  let started = 0;
+  provider.fetch = async () => {
+    if (++started === 1) return held;
+    setImmediate(() => process.emit('SIGTERM'));
+    return new Promise(() => {});
+  };
+} else if (mode === 'expired') {
+  const fetchBoard = provider.fetch;
+  provider.fetch = async (...args) => { await fetchBoard(...args); return held; };
+}
+`);
+    writeFileSync(join(dir, 'liveness-hooks.mjs'), `
+export function resolve(specifier, context, nextResolve) {
+  if (context.parentURL?.endsWith('/scan-ats-full.mjs')
+      && ['./liveness-browser.mjs', './lib/hardened-chromium.mjs'].includes(specifier)) {
+    return { url: new URL('./liveness-stub.mjs', import.meta.url).href, shortCircuit: true };
+  }
+  return nextResolve(specifier, context);
+}
+`);
+    writeFileSync(join(dir, 'liveness-stub.mjs'), `
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+export const chromium = { launch: async () => ({ close: async () => {} }) };
+export const newLivenessPage = async () => ({});
+export async function checkUrlLiveness(page, url) {
+  appendFileSync('fetched.txt', url + '\\n');
+  const result = readFileSync('mode', 'utf8');
+  if (result === 'fail') throw new Error('simulated liveness failure');
+  if (result === 'fail-second') {
+    if (url.endsWith('/second')) throw new Error('simulated second check failure');
+    return { result: 'active' };
+  }
+  if (result === 'fail-history') {
+    mkdirSync('data/scan-history.tsv');
+    return { result: 'active' };
+  }
+  return { result };
+}
+`);
+    const checkpoint = join(dir, 'data', 'cache', 'ats-full-checkpoint.json');
+    const pipeline = join(dir, 'data', 'pipeline.md');
+    const history = join(dir, 'data', 'scan-history.tsv');
+    const stopped = run(dir, preload, ['--shuffle', '--liveness'], 2);
+    assert.equal(stopped.status, 0, stopped.stderr);
+    assert.equal(JSON.parse(stopped.stdout).stoppedEarly, true);
+    const original = readFileSync(checkpoint, 'utf8');
+    assert.deepEqual(JSON.parse(original).offers.map(o => o.url), urls);
+    assert.ok(!readFileSync(pipeline, 'utf8').includes(url));
+
+    writeFileSync(mode, 'fail');
+    const preview = run(dir, preload, [...retryFlags, '--dry-run'], 2);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.ok(!readFileSync(fetched, 'utf8').includes(url));
+    assert.equal(readFileSync(checkpoint, 'utf8'), original);
+    writeFileSync(fetched, '');
+    const failed = run(dir, preload, retryFlags, 2);
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.equal(readFileSync(fetched, 'utf8').trim(), url);
+    assert.equal(readFileSync(checkpoint, 'utf8'), original);
+    assert.ok(!readFileSync(pipeline, 'utf8').includes(url));
+
+    if (failHistory) {
+      writeFileSync(mode, 'fail-second');
+      writeFileSync(fetched, '');
+      const interrupted = run(dir, preload, retryFlags, 2);
+      assert.equal(interrupted.status, 1, interrupted.stderr);
+      assert.deepEqual(readFileSync(fetched, 'utf8').trim().split('\n'), urls);
+
+      writeFileSync(mode, 'fail-history');
+      writeFileSync(fetched, '');
+      const partial = run(dir, preload, retryFlags, 2);
+      assert.equal(partial.status, 1, partial.stderr);
+      assert.equal(readFileSync(fetched, 'utf8').trim(), urls[1]);
+      const savedPipeline = readFileSync(pipeline, 'utf8');
+      for (const heldUrl of urls) assert.equal(savedPipeline.split(heldUrl).length - 1, 1);
+      assert.deepEqual(JSON.parse(readFileSync(checkpoint, 'utf8')).offers.map(o => o.url), urls);
+      rmdirSync(history);
+    }
+    writeFileSync(mode, failHistory ? 'fail' : verdict);
+    writeFileSync(fetched, '');
+    const recovered = run(dir, preload, retryFlags, 2);
+    assert.equal(recovered.status, 0, recovered.stderr);
+    const boards = readFileSync(fetched, 'utf8').trim().split('\n');
+    if (!failHistory) assert.equal(boards.shift(), url);
+    assert.equal(boards.length, 2);
+    assert.ok(boards.every(name => name.startsWith('sandbox-co-')));
+    for (const file of [pipeline, history]) {
+      const saved = existsSync(file) ? readFileSync(file, 'utf8') : '';
+      for (const heldUrl of urls) assert.equal(saved.split(heldUrl).length - 1, verdict === 'active' ? 1 : 0, file);
+    }
+    pass(failHistory ? 'retries resume at the second held match and repair a partial history write'
+      : `${retryFlags.join(' ')} recovers a shuffled checkpoint's ${verdict} match before scanning`);
+  } catch (err) {
+    fail(`${retryFlags.join(' ')} recovering a held match: ${err.message}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+recoverHeldMatch(['--resume-if-compatible', '--liveness'], 'active');
+recoverHeldMatch(['--shuffle'], 'expired');
+recoverHeldMatch(['--liveness'], 'active', true);

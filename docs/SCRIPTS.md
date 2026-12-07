@@ -1373,10 +1373,17 @@ the checkpoint was written (`title_filter` / `title_filter_full`,
 `domain_filter`). The error names the filter that changed; restore it to finish
 the sweep, or delete the checkpoint to start fresh.
 
-A sweep started with `--shuffle` must start fresh after an interruption, even
-if you drop `--shuffle` on the next run. Older checkpoints do not record this
-flag. If you know an older sweep was shuffled, rerun without `--resume`.
-An ordered checkpoint can only be resumed without `--shuffle`.
+When a checkpoint records `--shuffle`, the next sweep must start fresh, even
+if you drop `--shuffle`. If the interrupted sweep used `--liveness`, the next
+non-dry run checks its pending matches and saves those that pass before
+replacing the checkpoint. This applies even if the new sweep omits
+`--liveness`. If verification is interrupted again, completed checks are
+retained for the next run.
+
+Older checkpoints do not record whether the sweep used `--shuffle`. If you
+know an older sweep was shuffled, omit both `--resume` and
+`--resume-if-compatible` to start fresh. An ordered checkpoint can only be
+resumed without `--shuffle`.
 
 `--resume-if-compatible` continues the same way when the checkpoint matches.
 When it does not, the command warns and starts a fresh sweep. A scheduled full

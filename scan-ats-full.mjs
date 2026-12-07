@@ -1845,7 +1845,7 @@ export async function parallelEach(items, limit, fn, onItemDone = null, shouldSt
 
 // ── Liveness verification (reuses liveness-browser.mjs) ────────────
 
-async function filterLive(offers) {
+async function filterLive(offers, onChecked) {
   let chromium, checkUrlLiveness, newLivenessPage;
   try {
     ({ chromium } = await import('./lib/hardened-chromium.mjs'));
@@ -1869,13 +1869,43 @@ async function filterLive(offers) {
       const { result, reason } = await checkUrlLiveness(page, offer.url);
       const icon = result === 'active' ? '✅' : result === 'expired' ? '❌' : '⚠️';
       console.error(`  ${icon} ${result.padEnd(9)} ${offer.company} | ${offer.title}${result === 'expired' ? ` (${reason})` : ''}`);
-      if (result !== 'expired') live.push(offer); // keep 'uncertain' — transient errors retry next scan
+      const keep = result !== 'expired'; // keep 'uncertain' — transient errors retry next scan
+      if (keep) live.push(offer);
+      onChecked?.(offer, keep);
     }
   } finally {
     await browser.close();
   }
   console.error(`  → ${live.length}/${offers.length} passed liveness`);
   return live;
+}
+
+async function recoverShuffledMatches(cp, seenUrls, blacklist, date) {
+  const held = filterBlacklistedOffers(cp.offers || [], blacklist, { includeBlacklisted: cp.includeBlacklisted }).offers;
+  const checked = new Map(cp.heldLiveness || []);
+  const pending = unseenCheckpointOffers(held, seenUrls).filter(offer => !checked.has(offer.url));
+  if (pending.length) {
+    console.error(`Checking ${pending.length} held match(es) from the previous shuffled sweep before starting fresh.`);
+    await filterLive(pending, (offer, keep) => {
+      checked.set(offer.url, keep);
+      // A timed-out run can continue at the next URL. Both ledger writes can
+      // also be retried if the process stops after only the first one.
+      if (!writeCheckpoint({ ...cp, heldLiveness: [...checked] })) {
+        throw new Error('Could not checkpoint the liveness result for a held match.');
+      }
+    });
+  }
+  if (!checked.size) return;
+  const kept = held.filter(offer => checked.get(offer.url));
+  await appendToPipeline(kept);
+  await appendToScanHistory(kept, date);
+  // An expired offer may turn up again in this sweep without --liveness.
+  for (const offer of held) {
+    if (checked.has(offer.url)) {
+      seenUrls.add(dedupTokenFor(offer, providerForSource(offer.source)));
+      seenUrls.add(seenJobKey(offer.url));
+    }
+  }
 }
 
 // ── Main ────────────────────────────────────────────────────────────
@@ -2081,6 +2111,16 @@ async function main() {
   // recheck window against using the local day (#3070). Stamping it in UTC put
   // the two sides of that comparison on different clocks.
   const date = localToday();
+
+  // A shuffled offset cannot be reused, but its offers may be the only copy.
+  // When the checkpoint does not say whether liveness ran, verify to be safe.
+  if (cp?.shuffle && cp.liveness !== false && !opts.dryRun) {
+    try {
+      await recoverShuffledMatches(cp, seenUrls, blacklist, date);
+    } catch (err) {
+      throw new Error(`Could not finish saving held matches. Rerun to retry from ${CHECKPOINT_PATH}. ${err.message}`, { cause: err });
+    }
+  }
 
   // Same defensive default as completedSources/counters below: a version-1
   // checkpoint that lost its offers array would otherwise set this to undefined
@@ -2318,6 +2358,9 @@ async function main() {
             : (opts.liveness && checkpointed ? 'held in the checkpoint' : 'not saved');
           const nextStep = opts.shuffle ? 'start a fresh sweep' : 'continue with --resume';
           console.error(`\n⛔ ${signal}: sweep stopped — ${newOffers.length} matches so far, ${fate}, ${checkpointed ? `checkpoint written (${nextStep})` : 'no checkpoint written'}.`);
+          if (checkpointed && opts.shuffle && opts.liveness && kept.length) {
+            console.error('The next non-dry sweep will check the held matches before replacing this checkpoint.');
+          }
         } catch (err) {
           console.error(`\n⛔ ${signal}: sweep stopped; saving failed (${err.message}).`);
         }
@@ -2343,6 +2386,8 @@ async function main() {
     ats: opts.ats,
     limit: opts.limit === Infinity ? null : opts.limit,
     shuffle: opts.shuffle,
+    liveness: opts.liveness,
+    includeBlacklisted: opts.includeBlacklisted,
     includeUndated: opts.includeUndated,
     filters,
     completedSources: [...completedSources],
