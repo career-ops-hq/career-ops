@@ -76,7 +76,15 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     if (u.hostname.toLowerCase() === 'boards.greenhouse.io') {
       u.hostname = 'job-boards.greenhouse.io';
     }
-    if (parts[0]) u.pathname = `/${parts[0]}`;
+    if (parts[0]?.toLowerCase() === 'embed') {
+      // An embed link (/embed/job_app?for=acme&token=…) names its board in
+      // ?for=, which the provider reads the same way; "embed" is the route.
+      // Without a board there is no seed, rather than one dead /embed seed
+      // shared by every such link.
+      const board = u.searchParams.get('for')?.trim();
+      if (!board) return null;
+      u.pathname = `/${board}`;
+    } else if (parts[0]) u.pathname = `/${parts[0]}`;
   } else if (FIRST_SEGMENT_VENDORS.has(vendor)) {
     // The Jobvite provider reads a board from jobs.jobvite.com/<slug> only; an
     // app.jobvite.com feed URL works as `api:`, never as a careers_url.
