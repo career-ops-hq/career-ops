@@ -489,7 +489,10 @@ function encodeCustomPropNames(style) {
       out += '--' + name
         .replace(/_/g, '__')
         .replace(/[A-Z]/g, (c) => '_u' + c.charCodeAt(0).toString(16))
-        .replace(/[^\w-]/g, (c) => '_x' + c.codePointAt(0).toString(16));
+        // Fixed width: '_xe91' must read as one character (U+0E91), never as
+        // U+00E9 followed by a literal '1'. Encoded per UTF-16 code unit, so a
+        // plain spelling and an escape spelling of one name agree.
+        .replace(/[^\w-]/g, (c) => '_x' + c.charCodeAt(0).toString(16).padStart(4, '0'));
       i = j - 1;
       continue;
     }
@@ -583,6 +586,28 @@ function trimUnescaped(text, esc) {
   return [text.slice(lo, hi), esc.slice(lo, hi)];
 }
 
+// An unescaped '!' at the top level of a value: the only place a bang is
+// legal is the priority suffix, handled by the caller. Quotes and function
+// arguments are content, and esc[k] marks characters an escape produced —
+// those belong to identifiers, not the token stream's punctuation.
+function hasTopLevelBang(text, esc) {
+  let depth = 0;
+  let q = null;
+  for (let k = 0; k < text.length; k++) {
+    const ch = text[k];
+    if (q) {
+      if (ch === '\\' && k + 1 < text.length) k++;
+      else if (ch === q) q = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { q = ch; continue; }
+    if (ch === '(') { depth++; continue; }
+    if (ch === ')') { depth = Math.max(0, depth - 1); continue; }
+    if (ch === '!' && depth === 0 && !esc[k]) return true;
+  }
+  return false;
+}
+
 function parseStyleDeclarations(style) {
   // HTML decodes character references in the attribute before CSS sees it,
   // and custom-property names stay case-sensitive afterwards, so decode
@@ -663,13 +688,17 @@ function parseStyleDeclarations(style) {
         // -- discarding it would activate their fallbacks, which a browser
         // never does for a property that was successfully declared.
         const escapedWs = !isCustomProp && rawValEsc.some((f, k) => f && CSS_WS_CHAR.test(rawVal[k]));
-        // An escaped bang is part of the identifier, not a priority
-        // delimiter: `block\21important` is the value "block!important",
-        // which the property rejects. Escaped letters in a genuine
-        // !important (and its keyword casing) stay valid.
+        // The priority suffix is punctuation and whitespace, and every one
+        // of those characters must be a real token boundary, not something
+        // an escape smuggled into an identifier: `!\20 important` decodes
+        // to "! important" but the escaped space belongs to the ident
+        // " important", so there is no priority here (verified in Chrome:
+        // the declaration is invalid and drops). Escaped LETTERS in a
+        // genuine !important (and its keyword casing) stay valid.
         const importantMatch = CSS_IMPORTANT_RE.exec(rawVal);
+        const suffixStart = importantMatch ? rawVal.length - importantMatch[0].length : 0;
         const important = importantMatch !== null
-          && !rawValEsc[rawVal.length - importantMatch[0].length + importantMatch[0].indexOf('!')];
+          && ![...importantMatch[0]].some((ch, k) => rawValEsc[suffixStart + k] && (ch === '!' || CSS_WS_CHAR.test(ch)));
         const stripped = important ? rawVal.replace(CSS_IMPORTANT_RE, '') : rawVal;
         const [val, valEsc] = trimUnescaped(stripped, rawValEsc.slice(0, stripped.length));
         // Escapes decode after the source-wide lowercase, so a keyword or
@@ -684,7 +713,15 @@ function parseStyleDeclarations(style) {
         const num = new RegExp(`^(${CSS_NUM})(?:%|[a-z]+)?$`).exec(checkVal);
         const escapedNum = !isCustomProp && num !== null && valEsc.slice(0, num[1].length).some(Boolean);
         const key = isCustomProp ? prop : prop.toLowerCase();
-        if (checkVal && !escapedWs && !escapedNum && validDeclaration(key, checkVal)) {
+        // An unescaped top-level '!' that did not form a valid priority
+        // invalidates the whole declaration (CSS Cascade: the bang exists
+        // only for !important — verified in Chrome: `--u: a ! b` is dropped
+        // and the earlier declaration stands). An escaped bang is part of
+        // an identifier; one inside a string or a function's arguments is
+        // content. Real properties fail validation on their own.
+        if (checkVal && !escapedWs && !escapedNum
+          && !(isCustomProp && hasTopLevelBang(val, valEsc))
+          && validDeclaration(key, checkVal)) {
           const normalized = key === 'opacity' && checkVal.endsWith('%')
             ? String(Number.parseFloat(checkVal) / 100)
             : checkVal;
