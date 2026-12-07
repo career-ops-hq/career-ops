@@ -155,7 +155,9 @@ const HARD_EXPIRED_PATTERNS = [
   /(?<![\p{L}\p{N}])(?:данная|эта|указанная) вакансия (?:уже )?(?:закрыта|в архиве|больше не актуальна|неактуальна|снята с публикации|не актуальна)(?![\p{L}\p{N}])/iu,
   // Japanese. Only kana without a dakuten: NFD splits a voiced kana into the
   // base and a combining mark that normalizeForMatch() strips ("すでに" → "すてに").
-  /(?:この|本)?(?:求人|募集|ホシション)は?(?:既に|すてに)?(?:掲載を|募集を)?(?:終了|受付終了)(?:しました|いたしました|となりました)(?!ら)/u,
+  // Not a question (しましたか？), not a conditional (しましたら), and not a
+  // notice about an earlier cycle (昨年の募集は…). しましたから… stays a closure.
+  /(?<!昨年度?の|去年の|前年度?の|前回の|前期の|過去の|以前の|\d{4}年度?の)(?:この|本)?(?:求人|募集|ホシション)は?(?:既に|すてに)?(?:掲載を|募集を)?(?:終了|受付終了)(?:しました|いたしました|となりました)(?!ら|か(?!ら)|[?？])/u,
   // Chinese, simplified and traditional.
   /(?<!如果|若是|若|假如|倘若|一旦|如)(?:该|此|本)(?:职位|岗位|职缺|招聘信息)(?:已|已经)(?:下线|关闭|过期|结束|招满|停止招聘|失效)/u,
   /(?:該|此|本)(?:職位|職缺|職務|招聘信息)(?:已|已經)(?:下架|關閉|過期|結束|額滿|失效)/u,
@@ -382,7 +384,7 @@ function latestDeadline(match) {
 // role closes on ..." is prose about THIS posting, and cutting the scan there
 // would hide the posting's own deadline (CodeRabbit on #8339). Matched on the
 // line-preserving form, which aligns index for index with bodyText.
-const RELATED_JOBS_HEADING = /(?:^|\n)[ \t]*(?:#{1,6}[ \t]+)?(?:similar (?:jobs|roles|positions|openings|vacancies|listings)(?: (?:at|from|in|to)\b[^\n]{0,40})?|jobs similar to this(?: one)?|related (?:jobs|roles|positions|openings|vacancies|listings)|other (?:jobs|roles|positions|openings|vacancies|listings)(?: (?:at|from|in|you|like)\b[^\n]{0,40})?|you (?:might|may) also (?:like|be interested in)|more (?:jobs|roles|positions|openings|vacancies) (?:like this|(?:at|from|in)\b[^\n]{0,40})|jobs you (?:might|may) (?:also )?(?:like|be interested in)|open (?:jobs|roles|positions|vacancies) at\b[^\n]{0,40}|recommended(?: (?:jobs|roles|positions|openings|for you))?|recently viewed(?: jobs)?|people also viewed|explore (?:more|other) (?:jobs|roles|openings)|viec lam tuong tu|(?:ahnliche|andere|weitere) (?:jobs|stellen|stellenangebote|positionen)|emplois? similaires?|autres offres(?: d'emploi)?|ofertas (?:similares|relacionadas)|empleos (?:similares|relacionados)|(?:vacantes|puestos|posiciones) similares|otr(?:as ofertas|os empleos)|vagas semelhantes|offerte simili|vergelijkbare vacatures|похожие вакансии)[ \t]*(?:\(\d+\))?(?:[ \t]*:[ \t]*[^\n]*)?[ \t]*(?:\n|$)/i;
+const RELATED_JOBS_HEADING = /(?:^|\n)[ \t]*(?:#{1,6}[ \t]+)?(?:similar (?:jobs|roles|positions|openings|vacancies|listings)(?: (?:at|from|in|to)\b[^\n]{0,40})?|jobs similar to this(?: one)?|related (?:jobs|roles|positions|openings|vacancies|listings)|other (?:jobs|roles|positions|openings|vacancies|listings)(?: (?:at|from|in|you|like)\b[^\n]{0,40})?|you (?:might|may) also (?:like|be interested in)|more (?:jobs|roles|positions|openings|vacancies) (?:like this|(?:at|from|in)\b[^\n]{0,40})|jobs you (?:might|may) (?:also )?(?:like|be interested in)|open (?:jobs|roles|positions|vacancies) at\b[^\n]{0,40}|recommended(?: (?:jobs|roles|positions|openings|for you))?|recently viewed(?: jobs)?|people also viewed|explore (?:more|other) (?:jobs|roles|openings)|viec lam tuong tu|(?:ahnliche|andere|weitere) (?:jobs|stellen|stellenangebote|positionen)|emplois? similaires?|autres offres(?: d'emploi)?|ofertas (?:similares|relacionadas)|empleos (?:similares|relacionados)|(?:vacantes|puestos|posiciones) similares|otr(?:as ofertas|os empleos)|vagas semelhantes|offerte simili|vergelijkbare vacatures|похожие вакансии|関連(?:する)?求人|類似求人|似た求人|おすすめ(?:の)?求人)[ \t]*(?:\(\d+\))?(?:[ \t]*:[ \t]*[^\n]*)?[ \t]*(?:\n|$)/i;
 
 // A labelled date or a closure notice under a related-jobs rail belongs to
 // another job's card, so both scans stop at the rail (CodeRabbit on #8339).

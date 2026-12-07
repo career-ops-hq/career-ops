@@ -135,3 +135,23 @@ test('the Japanese closure notice matches a dakuten kana noun and adverb', () =>
     assert.equal(v.code, 'expired_body', line);
   }
 });
+
+test('Japanese closure notices ignore related rails, questions and earlier cycles (CodeRabbit on #8339)', () => {
+  for (const line of [
+    '関連求人\nこのポジションは募集を終了しました',
+    '類似求人 (3):\nこの求人は募集を終了しました',
+    'この求人は募集を終了しましたか？',
+    'この求人は募集を終了しましたか?',
+    '昨年の募集は終了しました',
+    '前回の求人は募集を終了しました',
+    '2025年の募集は終了しました',
+  ]) {
+    assert.notEqual(classify(`${PAD}\n${line}\n`, ['Apply now']).result, 'expired', line);
+  }
+  for (const line of [
+    'この求人は募集を終了しましたから、ご注意ください',
+    'このポジションは募集を終了しました',
+  ]) {
+    assert.equal(classify(`${PAD}\n${line}\n`, ['Apply now']).result, 'expired', line);
+  }
+});
