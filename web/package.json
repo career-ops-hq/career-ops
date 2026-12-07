@@ -35,7 +35,7 @@
     "@types/node": "26.6.11",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.3.0",
-    "postcss": "^8.5.18",
+    "postcss": "^8.5.34",
     "tailwindcss": "^4.3.5",
     "typescript": "7.0.2"
   },
