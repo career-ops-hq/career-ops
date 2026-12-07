@@ -493,25 +493,6 @@ const USAGE = `Usage:
 
 if (isMainModule(import.meta.url)) {
   const argv = process.argv.slice(2);
-  const isFlagToken = (a) => a.startsWith('--') || KNOWN_FLAGS.includes(a.split('=')[0]);
-  const unknownFlags = [];
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === '--min-band-n') {
-      if (argv[i + 1] !== undefined && !isFlagToken(argv[i + 1])) i += 1;
-      continue;
-    }
-    if (typeof a === 'string' && a.startsWith('-')) {
-      const flag = a.split('=')[0];
-      if (!KNOWN_FLAGS.includes(flag) || (a.includes('=') && flag !== '--min-band-n')) {
-        unknownFlags.push(a);
-      }
-    }
-  }
-  if (unknownFlags.length > 0) {
-    console.error(`Error: unrecognized flag(s): ${unknownFlags.join(', ')}. Valid flags: ${KNOWN_FLAGS.join(', ')}\n${USAGE}`);
-    process.exit(1);
-  }
   // An empty or blank operand is a MISSING value whichever way it was spelled:
   // check before validateFlags so `--min-band-n "" --help` exits 1 just like `--min-band-n= --help`.
   const minBandRaw = hasFlag(argv, '--min-band-n') ? (flagValue(argv, '--min-band-n') ?? '') : undefined;

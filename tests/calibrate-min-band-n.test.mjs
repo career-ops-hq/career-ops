@@ -71,7 +71,9 @@ test('a --min-band-n with no operand at all is refused by the shared flag guard'
     const rBad = run('--jsoon');
     assert.equal(rBad.status, 1);
     assert.match(rBad.stderr, /unrecognized flag\(s\): --jsoon/);
-    assert.match(rBad.stderr, /Usage:/);
+    // validateFlags prints the error without the usage text, the convention
+    // its other callers' tests pin (usage on stderr would read as --help).
+    assert.doesNotMatch(rBad.stderr, /Usage:/);
   });
 });
 
