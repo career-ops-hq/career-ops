@@ -450,3 +450,13 @@ test('comparison decides zh vs lexicon extraction once across target and source,
   assert.deepEqual([...metricClaims('金民秀 45명 6팀')], ['45 people', '6 teams']);
   assert.equal(diagnoseCoverage('金民秀 45명 6팀'), null);
 });
+
+test('Japanese multipliers (倍) are checked while Korean lines with 倍 get no zh-measure claim', () => {
+  const blocked = auditClaims('処理速度を25倍に改善しました。', '処理速度を2倍に改善しました。');
+  assert.deepEqual(blocked.invented, ['25倍']);
+
+  const passed = auditClaims('処理速度を2倍に改善しました。', '処理速度を2倍に改善しました。');
+  assert.deepEqual(passed.invented, []);
+
+  assert.deepEqual([...metricClaims('성능을 25倍 개선했습니다.')], []);
+});

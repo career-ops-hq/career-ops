@@ -3247,13 +3247,18 @@ const ZH_TRAD_TO_SIMP = new Map([
 const ZH_TRAD_TO_SIMP_RE = /[個項萬億餘兩幾級]/gu;
 
 function zhCountClaims(clean, { keepPlanHorizons = false, zhOwned = hanOwnedByZh(clean) } = {}) {
-  if (!zhOwned) return [];
+  const hasKana = /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(clean);
+  if (!zhOwned && !hasKana) return [];
   const claims = [];
   const normalized = clean.replace(ZH_TRAD_TO_SIMP_RE, ch => ZH_TRAD_TO_SIMP.get(ch));
   const text = normalized.replace(ZH_NUMERAL_RE, numeral => String(zhNumeralValue(numeral)));
   for (const match of text.matchAll(ZH_COUNT_RE)) {
     const [, rawNumber, magnitude, measure] = match;
     if (!magnitude && !measure) continue;
+    // When the lexicon owns the comparison (e.g. Japanese), extract only the
+    // measures the lexicon lacks (multipliers and 万/億 magnitudes) so the
+    // two paths stay disjoint by measure.
+    if (!zhOwned && !magnitude && measure !== '倍') continue;
     const number = rawNumber.replace(/,/g, '');
     if (measure === '年' && !magnitude && YEAR_LIKE.test(number)) continue;
     if (!keepPlanHorizons && !magnitude && (measure === '年' || measure === '个月') && isZhPlanHorizon(text, match.index)) continue;
