@@ -31,7 +31,10 @@ const END = /^\/\/ ── INLINE SECTIONS: END ─+$/gm;
 // The name, then any run of whitespace, /* block */ and // line comments, then `(`.
 // Each alternative has one way to end (a block comment at its first */, a line
 // comment at its newline), so a run of slashes and stars cannot backtrack.
-const CHECK_SITE = /\b(?:pass|fail|failIn)(?:\s|\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/[^\n]*\n)*\(/g;
+// The whole pattern is a lookahead: each name is judged where it starts and the
+// match consumes nothing, so a false start inside a string ("pass //") cannot
+// swallow the real calls after it.
+const CHECK_SITE = /\b(?=(?:pass|fail|failIn)(?:\s|\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/[^\n]*\n)*\()/g;
 
 /**
  * The pass()/fail()/failIn() call sites between test-all.mjs's markers.
@@ -76,11 +79,13 @@ test('the count sees a new check site and ignores code outside the markers', () 
     "failIn /* why */ ('commented', 'd');",
     "let n = 4; const half = n++ / 2; pass('after a division');",
     'const label = `${pass}${(1)}`;',
+    "const note = \"pass //\"; pass('kept'); pass('hidden?');",
+    '(0);',
     'bypass(x); warn(y); passed(z);',
     end,
     "fail('after the markers');",
   ].join('\n');
-  assert.equal(countInlineCheckSites(runner), 7);
-  assert.equal(countInlineCheckSites(runner.replace(end, `pass('new');\n${end}`)), 8);
+  assert.equal(countInlineCheckSites(runner), 10);
+  assert.equal(countInlineCheckSites(runner.replace(end, `pass('new');\n${end}`)), 11);
   assert.throws(() => countInlineCheckSites(runner.replace(end, '')), /one INLINE SECTIONS: BEGIN marker and one END marker/);
 });
