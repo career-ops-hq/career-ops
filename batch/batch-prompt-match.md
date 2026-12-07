@@ -70,6 +70,26 @@ Run these steps in order.
    - Do NOT write a tracker TSV line to `batch/tracker-additions/`.
    - Print the failed JSON payload as a real fenced code block (```json ... ```) with `"status": "failed"` and exit.
 
+### Step 1.4 — Blacklist gate (#1742)
+
+If `data/blacklist.md` exists, check the JD's company (`Scope: company`, the default) and `{{URL}}`'s hostname (`Scope: domain`, exact host or a subdomain) against it, as in `batch/batch-prompt.md` Step 1.4. On a hit, unless the job message carries the user's explicit `evaluate anyway` for this posting, write nothing and return:
+
+```json
+{
+  "status": "needs_confirmation",
+  "reason": "blacklist",
+  "id": "{{ID}}",
+  "url": "{{URL}}",
+  "company": "{matched Company cell}",
+  "question": "{Company} is on your blacklist (since {Since}): {Reason}. Evaluate it anyway?",
+  "report_num": "{{REPORT_NUM}}",
+  "score": null,
+  "pdf": null,
+  "report": null,
+  "error": null
+}
+```
+
 ### Step 1.5 — Agency confirmation gate (#4359)
 
 If the JD suggests an agency/recruiter intermediary ("our client", agency domain, no employer named) and no agency has been confirmed, stop immediately and return the standard `needs_confirmation` JSON payload:
