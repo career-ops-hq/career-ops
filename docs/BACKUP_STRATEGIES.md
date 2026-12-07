@@ -149,8 +149,12 @@ git clone https://github.com/career-ops-hq/career-ops.git ~/career-ops
 gh repo clone career-data ~/career-data
 cd ~/career-ops && npm install && npx playwright install chromium
 echo "$HOME/career-data" > .career-ops-data
+cp .env.example ~/career-data/.env   # the backup leaves .env out; fill in your keys again
 node doctor.mjs
 ```
+
+The repository holds no `.env`, so the clone arrives without your API keys. Copy them back
+into `~/career-data/.env` from wherever you keep them safe, such as a password manager.
 
 The code is a fresh clone, so `node update-system.mjs` keeps working normally. Your data
 never passes through it.
@@ -165,6 +169,20 @@ the first `git add -A`. The `git grep --cached` line checks what you staged befo
 anything is committed or pushed. Run it again after `git add -A` whenever
 you add files you did not write yourself.
 
+If `~/career-data` was already a repository before your `.env` moved into it, add the
+rule before you move the file, and stop tracking any copy Git already has:
+
+```bash
+cd ~/career-data
+grep -qxF .env .gitignore 2>/dev/null || echo .env >> .gitignore
+git rm --cached --ignore-unmatch .env
+git add .gitignore && git commit -m "Ignore .env"
+```
+
+`git rm --cached` keeps the file on disk but leaves earlier commits untouched. If you ever
+pushed a commit that held `.env`, the keys are in the remote's history: revoke them with
+each provider and issue new ones.
+
 ---
 
 ## Pattern 2: sync to a cloud drive with rclone
@@ -178,9 +196,16 @@ rclone config                         # create a remote, e.g. "gdrive"; optional
 rclone sync ~/career-data gdrive:career-data --exclude .env --progress   # keep your API keys off the drive
 ```
 
+`--exclude .env` stops later syncs from uploading the file, but it does not delete a copy an
+earlier sync already put on the remote: `rclone sync` leaves excluded files alone there.
+Delete it with `rclone deletefile gdrive:career-data/.env`, and if that remote is not a
+`crypt` remote, revoke the keys with each provider and issue new ones.
+
 `rclone sync` makes the destination match the source, deletions included. Run it in the
 same direction every time, and use `rclone copy` if you would rather never delete on the
 remote. To restore, swap the arguments: `rclone copy gdrive:career-data ~/career-data`.
+The remote holds no `.env`, so put your keys back in `~/career-data/.env` yourself, as in
+Pattern 1.
 
 There is no history: a file you damage today is synced over tomorrow's copy. Turn on your
 provider's version history, or combine this with Pattern 3.
