@@ -29,7 +29,9 @@ const ROOT = join(import.meta.dirname, '..');
 const BEGIN = /^\/\/ ── INLINE SECTIONS: BEGIN ─+$/gm;
 const END = /^\/\/ ── INLINE SECTIONS: END ─+$/gm;
 // The name, then any run of whitespace, /* block */ and // line comments, then `(`.
-const CHECK_SITE = /\b(?:pass|fail|failIn)(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*)*\(/g;
+// Each alternative has one way to end (a block comment at its first */, a line
+// comment at its newline), so a run of slashes and stars cannot backtrack.
+const CHECK_SITE = /\b(?:pass|fail|failIn)(?:\s|\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/[^\n]*\n)*\(/g;
 
 /**
  * The pass()/fail()/failIn() call sites between test-all.mjs's markers.
