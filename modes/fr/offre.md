@@ -140,7 +140,7 @@ Signaux (details dans `modes/oferta.md` -> Block G) :
 - **Tableau des signaux :** chaque signal avec constat et poids (Positive / Neutral / Concerning)
 - **Contexte :** reserves (role de niche, fonction publique, vivier permanent, etc.)
 
-**Prior-contact FYI (sans effet sur le score) :** executer `node company-history.mjs --company "<entreprise>"` et suivre `responsiveness.label` comme decrit dans `modes/oferta.md`. Ne change ni le score ni l'Assessment.
+**Prior-contact FYI (sans effet sur le score) :** ne jamais taper le nom de l'entreprise dans une ligne de commande, meme entre guillemets (il peut contenir `$`, des backticks, des guillemets ou `;`) : ecrire `{"company": "…"}` dans un fichier JSON avec l'outil de fichiers, executer `node company-history.mjs --input {json-file}` et suivre `responsiveness.label` comme decrit dans `modes/oferta.md`. Ne change ni le score ni l'Assessment.
 
 **Cas particuliers :** fonction publique et universites (60-90 jours est normal), viviers permanents, roles de niche et de direction, startups au perimetre flou. Sans date et sans autre signal d'alerte : `Proceed with Caution` avec une note sur les donnees limitees -- jamais `Suspicious` sans preuve.
 

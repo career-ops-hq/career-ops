@@ -44,11 +44,12 @@ async function main() {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) {
     console.log(`Usage:
-  node fetch-jd.mjs <url>
+  node fetch-jd.mjs <url> [--page-only]
   node fetch-jd.mjs --help
 
 Options:
-  --help, -h  Print this usage block and exit`);
+  --page-only  Skip the ATS API after a caller already tried it
+  --help, -h   Print this usage block and exit`);
     process.exit(0);
   }
 
@@ -62,7 +63,7 @@ Options:
   // Tier 1: the ATS's public API. Tier 2: the page's own JSON-LD JobPosting, for
   // template-driven boards no API covers (Phenom, bespoke sites) whose visible
   // HTML carries no JD at all.
-  const result = (await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS))
+  const result = (args[1] === '--page-only' ? null : await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS))
     ?? (await fetchJdFromPage(url, TEXT_CAP, TIMEOUT_MS));
   // No stderr, by design: the caller's browser/WebFetch fallback is the
   // intended next step, and warning on every non-covered host would make the

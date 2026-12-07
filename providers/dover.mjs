@@ -78,7 +78,8 @@ export function resolveBoard(entry) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:' || parsed.hostname !== HOST) return null;
+  const host = parsed.hostname.replace(/\.+$/, '').toLowerCase();
+  if (parsed.protocol !== 'https:' || host !== HOST || parsed.username || parsed.password || parsed.port) return null;
   const [company, marker, board] = parsed.pathname.split('/').filter(Boolean);
   // The <Company>/careers/<uuid> route is checked first: a company literally
   // named "jobs" gives /jobs/careers/<uuid>, which must not be read as the
@@ -90,6 +91,7 @@ export function resolveBoard(entry) {
     } catch {
       decoded = company;
     }
+    if (decoded === '.' || decoded === '..') decoded = 'company';
     return { company: decoded, board: board.toLowerCase(), slug: null };
   }
   if (company === 'jobs' && marker && SLUG_RE.test(marker)) {
@@ -231,8 +233,11 @@ export default {
       const name = typeof lookup.name === 'string' ? lookup.name.trim() : '';
       if (name) company = name;
     }
-    // Config-derived segment: encoded once, outside the row loop.
-    const companySegment = encodeURIComponent(company);
+    // lookup.name from `/jobs/<slug>` is host-controlled API data: encode
+    // surrogate-safely and refuse `.`/`..` path traversal segments, falling back
+    // to the validated slug (already restricted to SLUG_RE).
+    const encodedCompany = company && company !== '.' && company !== '..' ? safeEncodeURIComponent(company) : null;
+    const companySegment = encodedCompany ?? safeEncodeURIComponent(board.slug || 'company') ?? 'company';
     const companyName = entry.name || company;
 
     const jobs = [];

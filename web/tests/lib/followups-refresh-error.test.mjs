@@ -43,5 +43,5 @@ test("a failed cadence run shows the server's reason instead of the missing-scri
   assert.equal(followupsAfterServerError(null).error, "The follow-ups request failed.");
 
   assert.match(view, /if \(!r\.ok\) return setData\(followupsAfterServerError\(/);
-  assert.match(view, /data\.error \? \(\s*<EmptyPanel title="Cadence failed"/);
+  assert.match(view, /data\.error \? \(\s*<EmptyPanel title=\{?t\("Cadence failed"\)\}?/);
 });

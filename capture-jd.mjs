@@ -527,6 +527,7 @@ function appendPendingRowUnlocked(pipelinePath, row, url, beforeAppend = () => {
 
   const headings = [...text.matchAll(/^##[ \t].*$/gm)];
   const pending = headings.find((h) => sectionKind(h[0]) === 'pending');
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
 
   let next;
   if (!pending) {
@@ -534,7 +535,7 @@ function appendPendingRowUnlocked(pipelinePath, row, url, beforeAppend = () => {
     const insertAt = processed ? processed.index : text.length;
     const head = text.slice(0, insertAt).replace(/\s+$/, '');
     const tail = text.slice(insertAt).replace(/^\s+/, '');
-    next = `${head}\n\n## Pending\n\n${row}\n\n${tail}`;
+    next = `${head}${eol}${eol}## Pending${eol}${eol}${row}${eol}${eol}${tail}`;
   } else {
     const nextHeading = headings.find((h) => h.index > pending.index);
     const insertAt = nextHeading ? nextHeading.index : text.length;
@@ -543,10 +544,10 @@ function appendPendingRowUnlocked(pipelinePath, row, url, beforeAppend = () => {
     // `## Pending` heading, matching the format modes/pipeline.md documents.
     const head = text.slice(0, insertAt).replace(/\s+$/, '');
     const tail = text.slice(insertAt).replace(/^\s+/, '');
-    const lastLine = head.split('\n').pop() || '';
-    const gap = /^##/.test(lastLine) ? '\n\n' : '\n';
-    next = `${head}${gap}${row}\n\n${tail}`;
-    if (!text.slice(insertAt)) next = `${head}${gap}${row}\n`;
+    const lastLine = head.split(/\r?\n/).pop() || '';
+    const gap = /^##/.test(lastLine) ? eol + eol : eol;
+    next = `${head}${gap}${row}${eol}${eol}${tail}`;
+    if (!text.slice(insertAt)) next = `${head}${gap}${row}${eol}`;
   }
 
   beforeAppend();

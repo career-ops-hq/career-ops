@@ -73,13 +73,15 @@ export function parseJibeapplyResponse(json, entry) {
   if (!origin) {
     try { origin = new URL(entry.api || '').origin; } catch { /* ignore */ }
   }
+  const str = (v) => (typeof v === 'string' ? v.trim() : '');
+  const slugVal = (v) => (typeof v === 'string' ? v.trim() : (typeof v === 'number' && Number.isSafeInteger(v) ? String(v) : ''));
   const items = Array.isArray(json?.jobs) ? json.jobs : [];
   return items
     .map(item => {
-      if (item == null) return null;
-      const d = item.data ?? item;
-      const title = String(d.title || '').trim();
-      const slug = d.slug || d.req_id;
+      if (item == null || typeof item !== 'object') return null;
+      const d = item.data && typeof item.data === 'object' ? item.data : item;
+      const title = str(d.title);
+      const slug = slugVal(d.slug) || slugVal(d.req_id);
       if (!title || !slug) return null;
       // A lone surrogate in slug throws URIError out of encodeURIComponent and
       // aborts the whole page's .map(); drop just this job (the trailing
@@ -89,8 +91,8 @@ export function parseJibeapplyResponse(json, entry) {
       return {
         title,
         url: `${origin}/jobs/${encodedSlug}`,
-        company: String(d.hiring_organization || entry.name || '').trim(),
-        location: d.full_location || [d.city, d.country].filter(Boolean).join(', '),
+        company: str(d.hiring_organization) || str(entry.name),
+        location: str(d.full_location) || [str(d.city), str(d.country)].filter(Boolean).join(', '),
       };
     })
     .filter(Boolean);

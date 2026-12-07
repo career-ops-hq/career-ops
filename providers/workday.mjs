@@ -11,7 +11,8 @@
 // "Posted 5 Days Ago", "Posted 30+ Days Ago"); postedAt is derived from it
 // and omitted for the unbounded "30+ Days Ago" form.
 
-import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isRetryableError, sleep } from './_http.mjs';
+import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 
 // Why one paginated pass (the unfaceted root crawl, or one facet-split slice)
 // stopped. COMPLETE covers both "ran out of pages" and "hit the offset
@@ -55,7 +56,141 @@ const MAX_PAGES_CAP = 1500;
 // silently truncates an entire tenant (e.g. a 3,383-posting tenant reduced to
 // 20 jobs on page 2). Non-transient errors (4xx other than 429) are not
 // retried — retrying a malformed request just wastes the budget.
-const RETRY_POLICY = { retries: 3 };
+//
+// A 429 gets its own, slower ladder (`rateLimit`): the WAF answers in bursts
+// that outlast the 5xx ladder's ~3.5 s, so a tenant was truncated after four
+// quick 429s (2026-10-15: 300+ truncations in one scheduled run). Six retries
+// from 2 s doubling to a 30 s cap, Retry-After honoured up to 60 s.
+const RETRY_POLICY = { retries: 3, rateLimit: { retries: 6, baseDelayMs: 2_000, maxDelayMs: 30_000 } };
+
+function envLimit(name, fallback) {
+  const n = Number.parseInt(process.env[name] ?? '', 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+// Concurrency across the whole process, not just within one tenant's loop.
+// scan.mjs runs up to 10 boards at once; without this, several entries for the
+// same tenant (and many tenants behind the same WAF) hit it in parallel. One
+// request per tenant at a time, four Workday requests overall. A request holds
+// its slot through its own retry backoff, so a tenant answering 429 is left
+// alone until it recovers. Tune with CAREER_OPS_WORKDAY_TENANT_CONCURRENCY and
+// CAREER_OPS_WORKDAY_CONCURRENCY.
+export const WORKDAY_TENANT_CONCURRENCY = envLimit('CAREER_OPS_WORKDAY_TENANT_CONCURRENCY', 1);
+export const WORKDAY_CONCURRENCY = envLimit('CAREER_OPS_WORKDAY_CONCURRENCY', 4);
+const workdayLimiter = createKeyedLimiter({ perKey: WORKDAY_TENANT_CONCURRENCY, total: WORKDAY_CONCURRENCY });
+
+/** The tenant a CXS URL belongs to (its host), the key concurrency is limited on. */
+export function workdayTenantKey(url) {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return String(url);
+  }
+}
+
+/**
+ * The key a tenant's retry budget is kept under: the host, plus the CXS tenant
+ * when one myworkdaysite.com host serves several (/wday/cxs/{tenant}/...).
+ */
+export function workdayBudgetKey(url) {
+  const host = workdayTenantKey(url);
+  if (!host.endsWith('.myworkdaysite.com')) return host;
+  try {
+    const m = /\/wday\/cxs\/([^/]+)\//.exec(new URL(url).pathname);
+    return m ? `${host}/${m[1].toLowerCase()}` : host;
+  } catch {
+    return host;
+  }
+}
+
+// Total backoff time one tenant may spend per run (default 10 min). Once spent,
+// the tenant is skipped for the rest of the run, so a WAF that keeps answering
+// 429 cannot stretch a scan past its unit timeout.
+// CAREER_OPS_WORKDAY_RETRY_BUDGET_MS overrides it.
+export const WORKDAY_TENANT_RETRY_BUDGET_MS = envLimit('CAREER_OPS_WORKDAY_RETRY_BUDGET_MS', 600_000);
+const tenantRetryState = new Map();
+
+// Circuit breaker. Once consecutive 429s (each one a request that spent its full
+// 429 ladder or its tenant retry budget) have come from WORKDAY_BREAKER_HOSTS
+// distinct tenant hosts with no success in between, every later Workday request
+// in this run fails at once. Three is the number of parent proxies Workday
+// traffic is spread across, so three different hosts refusing means the limit is
+// not one tenant's. CAREER_OPS_WORKDAY_BREAKER_HOSTS overrides it.
+export const WORKDAY_BREAKER_HOSTS = envLimit('CAREER_OPS_WORKDAY_BREAKER_HOSTS', 3);
+const breaker = { hosts: new Set(), open: false };
+const loggedRateLimitHosts = new Set();
+const RATE_LIMIT_BODY_LOG_BYTES = 200;
+
+/** True once the breaker has stopped Workday requests for this run. */
+export function workdayBreakerOpen() {
+  return breaker.open;
+}
+
+/** Clear per-tenant retry budgets and breaker state. Exported for the test suite. */
+export function resetWorkdayRetryBudgets() {
+  tenantRetryState.clear();
+  breaker.hosts.clear();
+  breaker.open = false;
+  loggedRateLimitHosts.clear();
+}
+
+function noteRateLimited(key, err) {
+  if (!loggedRateLimitHosts.has(key)) {
+    loggedRateLimitHosts.add(key);
+    const body = String(err?.body ?? '').slice(0, RATE_LIMIT_BODY_LOG_BYTES).replace(/\s+/g, ' ');
+    console.error(`⚠️  workday: ${key} answered 429, Retry-After ${err?.retryAfter ?? 'absent'}, body[0..${RATE_LIMIT_BODY_LOG_BYTES}]: ${body}`);
+  }
+  breaker.hosts.add(key);
+  if (!breaker.open && breaker.hosts.size >= WORKDAY_BREAKER_HOSTS) {
+    breaker.open = true;
+    console.error(`⚠️  workday: circuit breaker open: HTTP 429 from ${breaker.hosts.size} different tenant hosts in a row (${[...breaker.hosts].join(', ')}); no further Workday requests this run`);
+  }
+}
+
+function breakerError() {
+  const err = new Error('workday circuit breaker open: repeated HTTP 429 across tenant hosts');
+  err.status = 429;
+  err.attempts = 0;
+  err.workdayBreakerOpen = true;
+  return err;
+}
+
+function wdFetchJson(ctx, url, opts, policy = RETRY_POLICY) {
+  const key = workdayTenantKey(url);
+  const budgetKey = workdayBudgetKey(url);
+  let state = tenantRetryState.get(budgetKey);
+  if (!state) {
+    state = { spentMs: 0, maxMs: WORKDAY_TENANT_RETRY_BUDGET_MS, skipped: false };
+    tenantRetryState.set(budgetKey, state);
+  }
+  return workdayLimiter.run(key, async () => {
+    if (breaker.open) throw breakerError();
+    if (state.skipped) {
+      const err = new Error(`tenant skipped for this run: retry budget of ${state.maxMs} ms spent`);
+      err.status = 429;
+      err.attempts = 0;
+      err.retryBudgetExhausted = true;
+      throw err;
+    }
+    try {
+      // Re-checked before every attempt: a retry waiting out its backoff must not
+      // send once another tenant has opened the breaker.
+      const guarded = Object.create(ctx);
+      guarded.fetchJson = (u, o) => (breaker.open ? Promise.reject(breakerError()) : ctx.fetchJson(u, o));
+      const isRetryable = (e) => !e?.workdayBreakerOpen && isRetryableError(e);
+      const out = await fetchJsonWithRetry(guarded, url, opts, { isRetryable, ...policy, retryBudget: state });
+      breaker.hosts.clear();
+      return out;
+    } catch (err) {
+      if (err?.status === 429 && !err.workdayBreakerOpen) noteRateLimited(key, err);
+      if (err?.retryBudgetExhausted && !state.skipped) {
+        state.skipped = true;
+        console.error(`⚠️  workday: ${key} skipped for the rest of this run: ${Math.round(state.spentMs / 1000)}s spent retrying HTTP 429/5xx (budget ${Math.round(state.maxMs / 1000)}s)`);
+      }
+      throw err;
+    }
+  });
+}
 
 // Delay between successive pages *within one tenant's own pagination loop*
 // (not between tenants — that's scan-ats-full.mjs's concurrency, a separate
@@ -819,17 +954,51 @@ function listingIdentityOf(ep, externalPath) {
   return { listingIdentity: { ats_provider: 'workday', board_slug: ep.boardSlug, posting_id: postingId } };
 }
 
+// The CXS search endpoint rolls up any multi-location requisition into a bare
+// count string ("6 Locations", "2 locations") instead of naming the cities —
+// observed live on a multi-state bank tenant, whose detail page lists cities
+// in four states but whose search result reports only "6 Locations". A location
+// this shape can never match a city/state/country keyword in location_filter,
+// so a role eligible in the wanted city with 5 other offices looks unmatchable. Exported
+// so scan.mjs / scan-ats-full.mjs can gate detail-page enrichment on it too.
+export function isLocationCountPlaceholder(location) {
+  return /^\s*\d+\s+locations?\s*$/i.test(String(location || ''));
+}
+
+// A count ("6 Locations") or "Multiple Locations" label names no place, with
+// or without the " · Remote" marker. A posting still carrying one after the
+// detail attempt has an undecided location, not a rejected one.
+export function isUnresolvedMultiLocation(location) {
+  const bare = String(location || '').replace(REMOTE_SUFFIX_RE, '');
+  return isLocationCountPlaceholder(bare) || /^\s*multiple\s+locations?\s*$/i.test(bare);
+}
+
+// The CXS detail endpoint lives at the same /wday/cxs/{tenant}/{site} base as
+// the search endpoint, with the job's own externalPath appended
+// (externalPath already starts with "/job/..."). Derived from the job's own
+// URL (jobBase + externalPath, see parseWorkdayResponse) rather than the
+// portal entry, so enrichLocation needs no `entry` argument — matching
+// icims.mjs's enrichDate(job, ctx) signature.
+const WORKDAY_JOB_URL_RE = /^(https:\/\/([\w-]+)\.wd[\w-]*\.myworkdayjobs\.com)\/([^/]+)(\/job\/[^?#]*)/;
+function workdayDetailUrlFromJobUrl(jobUrl) {
+  const m = String(jobUrl || '').match(WORKDAY_JOB_URL_RE);
+  if (!m) return null;
+  const [, origin, tenant, site, path] = m;
+  return `${origin}/wday/cxs/${tenant}/${site}${path}`;
+}
+
 export function parseWorkdayResponse(json, entry) {
   const ep = resolveEndpoint(entry);
   const jobBase = ep?.jobBase || '';
   const postings = Array.isArray(json?.jobPostings) ? json.jobPostings : [];
   const jobs = [];
   for (const j of postings) {
-    if (j == null) continue;
-    if (!j.externalPath || !String(j.title || '').trim()) continue;
+    if (j == null || typeof j !== 'object') continue;
+    const title = typeof j.title === 'string' ? j.title.trim() : '';
+    if (typeof j.externalPath !== 'string' || !j.externalPath || !title) continue;
     const minAgeDays = minAgeFromPostedOn(j.postedOn);
     jobs.push({
-      title: j.title || '',
+      title,
       url: jobBase + j.externalPath,
       company: entry.name,
       // The req token, NOT the whole externalPath. externalPath embeds the title
@@ -850,6 +1019,40 @@ export function parseWorkdayResponse(json, entry) {
     });
   }
   return jobs;
+}
+
+/**
+ * Normalize an entry's `keywords` list into the search terms Workday should
+ * send as CXS `searchText`.
+ *
+ * @param {unknown} values
+ * @returns {string[]}
+ */
+export function normalizeWorkdaySearchTerms(values) {
+  if (!Array.isArray(values)) return [];
+  const terms = [];
+  const seen = new Set();
+  for (const value of values) {
+    if (typeof value !== 'string') continue;
+    const term = value.trim();
+    if (!term) continue;
+    const key = term.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    terms.push(term);
+  }
+  return terms;
+}
+
+/**
+ * Resolve the search terms an entry opts into. Empty means the whole-board
+ * blind pagination path.
+ *
+ * @param {{ keywords?: unknown }} entry
+ * @returns {string[]}
+ */
+export function resolveWorkdaySearchTerms(entry) {
+  return normalizeWorkdaySearchTerms(entry?.keywords);
 }
 
 /** @type {Provider} */
@@ -874,7 +1077,7 @@ export default {
    * origin/referer clears it without needing per-tenant config (same fix
    * as providers/glints.mjs's firewall).
    *
-   * @param {{ name?: string, api?: string, careers_url?: string, max_pages?: number }} entry
+   * @param {{ name?: string, api?: string, careers_url?: string, max_pages?: number, keywords?: string[] }} entry
    * @param {{ fetchJson: (url: string, opts?: object) => Promise<any>, sinceMs?: number, maxPages?: number, syntheticEntries?: boolean }} ctx
    * @returns {Promise<Array<{title: string, url: string, company: string, location: string, postedAt?: number}>>}
    */
@@ -894,7 +1097,7 @@ export default {
         referer: `${ep.jobBase}/`,
       },
     };
-    const makeBody = (offset, appliedFacets) => JSON.stringify({ limit: PAGE_SIZE, offset, searchText: '', appliedFacets });
+    const makeBody = (offset, appliedFacets, searchText) => JSON.stringify({ limit: PAGE_SIZE, offset, searchText, appliedFacets });
     const sinceMs = typeof ctx?.sinceMs === 'number' ? ctx.sinceMs : null;
     const maxPages = resolveMaxPages(entry);
 
@@ -909,6 +1112,14 @@ export default {
     // below (pagesToFetch === maxPages) stays quiet. No effect on real scans,
     // which don't set ctx.maxPages.
     const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+
+    // A probe asks only whether the board answers; never fan it out across
+    // keywords. An entry with no `keywords` keeps the whole-board blind walk.
+    const terms = ctxCap === Infinity ? resolveWorkdaySearchTerms(entry) : [];
+    const searchText = terms.length === 1 ? terms[0] : '';
+    const useSplitPath = terms.length <= 1;
+    const syntheticEntries = ctx?.syntheticEntries === true;
+    const queryLabel = terms.length === 1 ? `keyword "${terms[0]}" ` : '';
 
     // Shared across the unfaceted crawl and every slice, so one tenant's total
     // cost is bounded no matter how its facets fan out.
@@ -936,9 +1147,9 @@ export default {
      * Returns the facets alongside the jobs because the caller needs them to
      * decide whether this query was clamped and, if so, what to split it on.
      */
-    const runQuery = async (appliedFacets) => {
+    const runQuery = async (appliedFacets, searchText = '', label = '') => {
       pagesSpent++;
-      const first = await fetchJsonWithRetry(ctx, ep.api, { ...postOpts, body: makeBody(0, appliedFacets) }, RETRY_POLICY);
+      const first = await wdFetchJson(ctx, ep.api, { ...postOpts, body: makeBody(0, appliedFacets, searchText) }, RETRY_POLICY);
       const jobs = parseWorkdayResponse(first, entry);
 
       const total = typeof first?.total === 'number' ? first.total : null;
@@ -996,14 +1207,14 @@ export default {
           pagesSpent++;
           let json;
           try {
-            json = await fetchJsonWithRetry(ctx, ep.api, { ...postOpts, body: makeBody(page * PAGE_SIZE, appliedFacets) }, RETRY_POLICY);
+            json = await wdFetchJson(ctx, ep.api, { ...postOpts, body: makeBody(page * PAGE_SIZE, appliedFacets, searchText) }, RETRY_POLICY);
           } catch (err) {
             const jobsSummary = `${jobs.length}${total !== null ? ` of ${total}` : ''} jobs`;
             // err.attempts (set by fetchJsonWithRetry) is the actual request count —
             // a non-retryable error can end the loop after just one attempt, well
             // short of RETRY_POLICY.retries + 1.
             const attempts = err.attempts ?? RETRY_POLICY.retries + 1;
-            console.error(`⚠️  workday: ${entry.name} truncated at ${page + 1} of ${pagesToFetch} pages after ${attempts} attempts (${jobsSummary}): ${err.message}`);
+            console.error(`⚠️  workday: ${entry.name} ${label}truncated at ${page + 1} of ${pagesToFetch} pages after ${attempts} attempts (${jobsSummary}): ${err.message}`);
             stopReason = STOP_REASON.FETCH_ERROR;
             break;
           }
@@ -1024,159 +1235,231 @@ export default {
       return { jobs, total, facets, stopReason, clamped };
     };
 
-    let root;
-    try {
-      root = await runQuery({});
-    } catch (err) {
-      if (CONFIRMED_DEAD_API_STATUSES.has(err.status) && await confirmDeadViaCareersPage(ep, ctx)) {
-        const notFound = new Error(`workday: ${entry.name} confirmed dead (maintenance page)`);
-        notFound.status = 404;
-        throw notFound;
-      }
-      throw err;
-    }
-    const { total, stopReason } = root;
-
-    // Set when the split ran out of depth, slices, or splittable facets with
-    // part of the board still unreached — the difference between "this is the
-    // whole board" and "this is as much of it as we could get".
+    let jobs = [];
+    let total = null;
+    let stopReason = STOP_REASON.COMPLETE;
+    let rootClamped = false;
     let splitIncomplete = false;
-    // Distinguishes the two ways a split can stay incomplete: a fixed bound
-    // (slice/depth/facet budget) versus a transient fetch failure. Retrying a
-    // structural exhaustion just re-runs the same slices into the same wall —
-    // only a transient one is worth scan-ats-full.mjs's sequential retry pass.
     let splitStructural = false;
     let slicesSpent = 0;
-    let jobs = root.jobs;
+    // Terms actually queried. A single term still walks the split path below,
+    // so seed it here; the multi-term branch appends as each query starts.
+    let keywordScope = terms.length === 1 ? terms : [];
+    let anyKeywordCap = false;
+    let anyKeywordFetchError = false;
+    let anyKeywordNoDateSkip = false;
 
-    if (root.clamped) {
-      // Slices overlap wherever a posting carries several values of the split
-      // facet, and every slice re-includes what the unfaceted page 0 already
-      // returned, so the union is deduped on the posting URL. Only the split
-      // path dedups: an unclamped tenant returns exactly what it paginated.
-      const seen = new Set();
-      const out = [];
-      const absorb = (pageJobs) => {
-        for (const job of pageJobs) {
-          if (seen.has(job.url)) continue;
-          seen.add(job.url);
-          out.push(job);
+    if (terms.length > 1) {
+      // Several keywords: each is its own paginated query, merged on the
+      // posting URL. They share pageBudget and pagesSpent with the whole
+      // fetch, so N keywords cannot multiply the tenant's request budget.
+      const seen = new Map();
+      for (const term of terms) {
+        if (budgetExhausted) break;
+        if (pagesSpent >= pageBudget) {
+          budgetExhausted = true;
+          break;
         }
-      };
-
-      /**
-       * Absorb one query's jobs and, when it came back clamped, recurse into a
-       * facet that partitions it. `applied` accumulates the filters, `excluded`
-       * the facet parameters already spent — without which the next level would
-       * keep re-deriving the same partition.
-       */
-      const split = async (result, applied, depth, excluded) => {
-        absorb(result.jobs);
-        // A slice that stopped early is not a slice that finished. `clamped` is
-        // only ever true for stopReason 'complete', so without this the
-        // `!result.clamped` return below absorbs a slice's partial jobs and
-        // reports the board recovered — the one thing this path exists to
-        // avoid. 'early-stop' (and 'no-date-skip', which only drops postings
-        // the sweep would discard anyway) stay exempt: those slices are
-        // genuinely done for this sweep's purposes.
-        //
-        // 'cap' only counts against an UNCLAMPED query, matching the entry-cap
-        // warning below. A clamped query reports total at the ceiling, which is
-        // exactly maxPages * PAGE_SIZE, so it always ends at the cap — that is
-        // the clamp being detected, not pages going unread, and it is what the
-        // split then recovers. Tagging it would put "(still incomplete)" on
-        // every clamped board and say nothing.
+        let result;
+        try {
+          result = await runQuery({}, term, `keyword "${term}" `);
+        } catch (err) {
+          if (keywordScope.length === 0 && CONFIRMED_DEAD_API_STATUSES.has(err.status)
+            && await confirmDeadViaCareersPage(ep, ctx)) {
+            const notFound = new Error(`workday: ${entry.name} confirmed dead (maintenance page)`);
+            notFound.status = 404;
+            throw notFound;
+          }
+          if (keywordScope.length === 0) throw err;
+          anyKeywordFetchError = true;
+          console.error(`⚠️  workday: ${entry.name} keyword "${term}" failed after ${keywordScope.length} successful keyword(s) — keeping the ${seen.size} jobs collected so far: ${err.message}`);
+          break;
+        }
+        keywordScope.push(term);
+        for (const job of result.jobs) {
+          if (!seen.has(job.url)) seen.set(job.url, job);
+        }
+        if (result.stopReason === STOP_REASON.NO_DATE_SKIP) anyKeywordNoDateSkip = true;
         if (result.stopReason === STOP_REASON.FETCH_ERROR) {
-          splitIncomplete = true; // transient — worth a retry
-        } else if (result.stopReason === STOP_REASON.CAP && !result.clamped) {
-          splitIncomplete = true;
-          splitStructural = true; // a fixed bound (max_pages), retrying reaches it again
+          anyKeywordFetchError = true;
+          break;
         }
-        if (!result.clamped) return;
-
-        if (depth >= MAX_SPLIT_DEPTH) { splitIncomplete = true; splitStructural = true; return; }
-        const facet = chooseSplitFacet(result.facets, {
-          exclude: excluded,
-          locationHints: ctx?.locationHints,
-        });
-        if (!facet) { splitIncomplete = true; splitStructural = true; return; }
-
-        // The clamp is detected against the LARGEST facet sum, but the split
-        // runs on whichever facet partitions most finely. Postings outside the
-        // chosen facet's values are never requested by any slice, so a facet
-        // that covers materially less than the board can finish every slice
-        // cleanly and still leave the board short — reported recovered, which
-        // is the failure this path exists to avoid.
-        //
-        // Materiality matters here, and the bar comes from the response. Real
-        // facets disagree by a point or two (a posting missing a facet value is
-        // absent from that facet's counts), so the chosen facet sits just under
-        // the max on essentially every board — DSG: trueTotal 8367, chosen
-        // jobFamily 8366. A bare `chosen < trueTotal` would tag every one of
-        // them, the tag-that-says-nothing case 'cap' already had to avoid above.
-        // The spread across the OTHER counted facets measures that ordinary
-        // disagreement (77 on DSG, 2 on cvshealth); a gap wider than it is real
-        // undercoverage. The chosen facet is excluded from the spread because a
-        // badly under-covering facet is itself the minimum, and leaving it in
-        // would inflate the bar to exactly the gap it should be judged against.
-        const chosenCoverage = facet.values.reduce((sum, v) => sum + v.count, 0);
-        const trueTotal = trueTotalFromFacets(result.facets, { exclude: Object.keys(applied) });
-        // A location-scoped split covers less than the board on purpose (Citi:
-        // the US slice is 1,461 of ~4,200 worldwide postings). Judging it
-        // against the whole board flagged every such tenant "still incomplete"
-        // although every in-scope posting was read. Each slice's own clamp is
-        // still checked recursively below, so a truly short slice is caught.
-        if (trueTotal !== null && !facet.locationScoped) {
-          const others = [];
-          for (const f of Array.isArray(result.facets) ? result.facets : []) {
-            if (f?.facetParameter === facet.facetParameter) continue;
-            if (Object.prototype.hasOwnProperty.call(applied, f?.facetParameter)) continue; // disjunctive counts, see trueTotalFromFacets
-            const coverage = facetCoverage(f);
-            if (coverage !== null) others.push(coverage);
+        if (result.clamped || result.stopReason === STOP_REASON.CAP) {
+          anyKeywordCap = true;
+          if (result.clamped) {
+            console.error(`⚠️  workday: ${entry.name} keyword "${term}" offset-clamped at ${WORKDAY_OFFSET_CEILING} — keyword search returned ${result.jobs.length} jobs; narrow the keyword for full coverage`);
+          } else if (syntheticEntries) {
+            console.error(`⚠️  workday: ${entry.name} keyword "${term}" truncated at ${maxPages} pages (${result.jobs.length}${result.total !== null ? ` of ${result.total}` : ''} jobs)`);
+          } else {
+            console.error(`⚠️  workday: ${entry.name} keyword "${term}" truncated at max_pages=${maxPages} (${result.jobs.length}${result.total !== null ? ` of ${result.total}` : ''} jobs) — raise max_pages on this entry or narrow the keyword`);
           }
-          const spread = others.length > 0 ? Math.max(...others) - Math.min(...others) : 0;
-          if (trueTotal - chosenCoverage > spread) { splitIncomplete = true; splitStructural = true; }
         }
+      }
+      jobs = [...seen.values()];
+      stopReason = anyKeywordFetchError
+        ? STOP_REASON.FETCH_ERROR
+        : anyKeywordCap
+          ? STOP_REASON.CAP
+          : anyKeywordNoDateSkip
+            ? STOP_REASON.NO_DATE_SKIP
+            : STOP_REASON.COMPLETE;
+    } else {
+      // No keyword, or exactly one: the existing whole-board/split path, with
+      // searchText='' or the single term.
+      let root;
+      try {
+        root = await runQuery({}, searchText, queryLabel);
+      } catch (err) {
+        if (CONFIRMED_DEAD_API_STATUSES.has(err.status) && await confirmDeadViaCareersPage(ep, ctx)) {
+          const notFound = new Error(`workday: ${entry.name} confirmed dead (maintenance page)`);
+          notFound.status = 404;
+          throw notFound;
+        }
+        throw err;
+      }
+      total = root.total;
+      stopReason = root.stopReason;
+      rootClamped = root.clamped;
 
-        for (const value of facet.values) {
-          if (slicesSpent >= MAX_SPLIT_SLICES) { splitIncomplete = true; splitStructural = true; break; }
-          if (pagesSpent >= pageBudget) { splitIncomplete = true; splitStructural = true; break; }
-          slicesSpent++;
-          await sleep(INTER_PAGE_DELAY_MS, ctx);
-          const nextApplied = { ...applied, [facet.facetParameter]: [value.id] };
-          // runQuery()'s page-0 fetch is unguarded — fine for the one page-0 of
-          // an ordinary board, but here it runs once per slice against a tenant
-          // that is by definition large, which is where a WAF or rate limiter
-          // lives. Letting it throw would abandon the whole tenant including
-          // the unfaceted crawl already absorbed into `out`, so a dead slice
-          // becomes an incomplete split and the rest of the partition is still
-          // tried. Same accounting as a slice that died mid-pagination.
-          let sliceResult;
-          try {
-            sliceResult = await runQuery(nextApplied);
-          } catch (err) {
-            const attempts = err.attempts ?? RETRY_POLICY.retries + 1;
-            console.error(`⚠️  workday: ${entry.name} slice ${facet.facetParameter}=${value.id} failed on its first page after ${attempts} attempts: ${err.message}`);
+      // Set when the split ran out of depth, slices, or splittable facets with
+      // part of the board still unreached — the difference between "this is the
+      // whole board" and "this is as much of it as we could get".
+      // Distinguishes the two ways a split can stay incomplete: a fixed bound
+      // (slice/depth/facet budget) versus a transient fetch failure. Retrying a
+      // structural exhaustion just re-runs the same slices into the same wall —
+      // only a transient one is worth scan-ats-full.mjs's sequential retry pass.
+      jobs = root.jobs;
+
+      if (root.clamped) {
+        // Slices overlap wherever a posting carries several values of the split
+        // facet, and every slice re-includes what the unfaceted page 0 already
+        // returned, so the union is deduped on the posting URL. Only the split
+        // path dedups: an unclamped tenant returns exactly what it paginated.
+        const seen = new Set();
+        const out = [];
+        const absorb = (pageJobs) => {
+          for (const job of pageJobs) {
+            if (seen.has(job.url)) continue;
+            seen.add(job.url);
+            out.push(job);
+          }
+        };
+
+        /**
+         * Absorb one query's jobs and, when it came back clamped, recurse into a
+         * facet that partitions it. `applied` accumulates the filters, `excluded`
+         * the facet parameters already spent — without which the next level would
+         * keep re-deriving the same partition.
+         */
+        const split = async (result, applied, depth, excluded) => {
+          absorb(result.jobs);
+          // A slice that stopped early is not a slice that finished. `clamped` is
+          // only ever true for stopReason 'complete', so without this the
+          // `!result.clamped` return below absorbs a slice's partial jobs and
+          // reports the board recovered — the one thing this path exists to
+          // avoid. 'early-stop' (and 'no-date-skip', which only drops postings
+          // the sweep would discard anyway) stay exempt: those slices are
+          // genuinely done for this sweep's purposes.
+          //
+          // 'cap' only counts against an UNCLAMPED query, matching the entry-cap
+          // warning below. A clamped query reports total at the ceiling, which is
+          // exactly maxPages * PAGE_SIZE, so it always ends at the cap — that is
+          // the clamp being detected, not pages going unread, and it is what the
+          // split then recovers. Tagging it would put "(still incomplete)" on
+          // every clamped board and say nothing.
+          if (result.stopReason === STOP_REASON.FETCH_ERROR) {
+            splitIncomplete = true; // transient — worth a retry
+          } else if (result.stopReason === STOP_REASON.CAP && !result.clamped) {
             splitIncomplete = true;
-            continue;
+            splitStructural = true; // a fixed bound (max_pages), retrying reaches it again
           }
-          await split(
-            sliceResult,
-            nextApplied,
-            depth + 1,
-            [...excluded, facet.facetParameter],
-          );
-        }
-      };
+          if (!result.clamped) return;
 
-      await split(root, {}, 0, []);
-      jobs = out;
+          if (depth >= MAX_SPLIT_DEPTH) { splitIncomplete = true; splitStructural = true; return; }
+          const facet = chooseSplitFacet(result.facets, {
+            exclude: excluded,
+            locationHints: ctx?.locationHints,
+          });
+          if (!facet) { splitIncomplete = true; splitStructural = true; return; }
 
-      // Distinct from the cap warning below: nothing about this tenant's entry
-      // can be edited to fix it, and the count that matters is what the split
-      // recovered on top of the ceiling.
-      const short = splitIncomplete || budgetExhausted ? ' (still incomplete)' : '';
-      console.error(`⚠️  workday: ${entry.name} offset-clamped at ${WORKDAY_OFFSET_CEILING} — recovered ${jobs.length} jobs via ${slicesSpent} facet slices${short}`);
+          // The clamp is detected against the LARGEST facet sum, but the split
+          // runs on whichever facet partitions most finely. Postings outside the
+          // chosen facet's values are never requested by any slice, so a facet
+          // that covers materially less than the board can finish every slice
+          // cleanly and still leave the board short — reported recovered, which
+          // is the failure this path exists to avoid.
+          //
+          // Materiality matters here, and the bar comes from the response. Real
+          // facets disagree by a point or two (a posting missing a facet value is
+          // absent from that facet's counts), so the chosen facet sits just under
+          // the max on essentially every board — DSG: trueTotal 8367, chosen
+          // jobFamily 8366. A bare `chosen < trueTotal` would tag every one of
+          // them, the tag-that-says-nothing case 'cap' already had to avoid above.
+          // The spread across the OTHER counted facets measures that ordinary
+          // disagreement (77 on DSG, 2 on cvshealth); a gap wider than it is real
+          // undercoverage. The chosen facet is excluded from the spread because a
+          // badly under-covering facet is itself the minimum, and leaving it in
+          // would inflate the bar to exactly the gap it should be judged against.
+          const chosenCoverage = facet.values.reduce((sum, v) => sum + v.count, 0);
+          const trueTotal = trueTotalFromFacets(result.facets, { exclude: Object.keys(applied) });
+          // A location-scoped split covers less than the board on purpose (Citi:
+          // the US slice is 1,461 of ~4,200 worldwide postings). Judging it
+          // against the whole board flagged every such tenant "still incomplete"
+          // although every in-scope posting was read. Each slice's own clamp is
+          // still checked recursively below, so a truly short slice is caught.
+          if (trueTotal !== null && !facet.locationScoped) {
+            const others = [];
+            for (const f of Array.isArray(result.facets) ? result.facets : []) {
+              if (f?.facetParameter === facet.facetParameter) continue;
+              if (Object.prototype.hasOwnProperty.call(applied, f?.facetParameter)) continue; // disjunctive counts, see trueTotalFromFacets
+              const coverage = facetCoverage(f);
+              if (coverage !== null) others.push(coverage);
+            }
+            const spread = others.length > 0 ? Math.max(...others) - Math.min(...others) : 0;
+            if (trueTotal - chosenCoverage > spread) { splitIncomplete = true; splitStructural = true; }
+          }
+
+          for (const value of facet.values) {
+            if (slicesSpent >= MAX_SPLIT_SLICES) { splitIncomplete = true; splitStructural = true; break; }
+            if (pagesSpent >= pageBudget) { splitIncomplete = true; splitStructural = true; break; }
+            slicesSpent++;
+            await sleep(INTER_PAGE_DELAY_MS, ctx);
+            const nextApplied = { ...applied, [facet.facetParameter]: [value.id] };
+            // runQuery()'s page-0 fetch is unguarded — fine for the one page-0 of
+            // an ordinary board, but here it runs once per slice against a tenant
+            // that is by definition large, which is where a WAF or rate limiter
+            // lives. Letting it throw would abandon the whole tenant including
+            // the unfaceted crawl already absorbed into `out`, so a dead slice
+            // becomes an incomplete split and the rest of the partition is still
+            // tried. Same accounting as a slice that died mid-pagination.
+            let sliceResult;
+            try {
+              sliceResult = await runQuery(nextApplied, searchText, queryLabel);
+            } catch (err) {
+              const attempts = err.attempts ?? RETRY_POLICY.retries + 1;
+              console.error(`⚠️  workday: ${entry.name} slice ${facet.facetParameter}=${value.id} failed on its first page after ${attempts} attempts: ${err.message}`);
+              splitIncomplete = true;
+              continue;
+            }
+            await split(
+              sliceResult,
+              nextApplied,
+              depth + 1,
+              [...excluded, facet.facetParameter],
+            );
+          }
+        };
+
+        await split(root, {}, 0, []);
+        jobs = out;
+
+        // Distinct from the cap warning below: nothing about this tenant's entry
+        // can be edited to fix it, and the count that matters is what the split
+        // recovered on top of the ceiling.
+        const short = splitIncomplete || budgetExhausted ? ' (still incomplete)' : '';
+        console.error(`⚠️  workday: ${entry.name} offset-clamped at ${WORKDAY_OFFSET_CEILING} — recovered ${jobs.length} jobs via ${slicesSpent} facet slices${short}`);
+      }
+
     }
 
     // Resolve `"53 Locations"` placeholders into the real places (#3860). Runs
@@ -1247,24 +1530,34 @@ export default {
         // otherwise), so this posting spends at most what is left and the
         // documented ceiling holds for every tenant, not just healthy ones.
         const remaining = MAX_DETAIL_REQUESTS - requests;
-        const policy = { ...RETRY_POLICY, retries: Math.min(RETRY_POLICY.retries, remaining - 1) };
+        const policy = { ...RETRY_POLICY, retries: Math.min(RETRY_POLICY.retries, remaining - 1), maxAttempts: remaining };
         // Fetched once and parsed twice: the location and the date both live in
         // this one document, and a second GET for the date would double the
         // cost of the enrichment for a field that is already in hand.
         let detail;
         try {
-          detail = await fetchJsonWithRetry(meteredCtx, `${ep.cxsBase}${externalPath}`, detailOpts, policy);
-        } catch {
+          detail = await wdFetchJson(meteredCtx, `${ep.cxsBase}${externalPath}`, detailOpts, policy);
+        } catch (err) {
           // Fail soft, per posting. A detail document that 404s, rate-limits or
           // returns something unexpected leaves the placeholder exactly as it
           // was, which is the pre-#3860 behaviour — never a dropped posting and
           // never an empty location, which reads as "location unknown"
           // downstream and would be a worse lie than the count.
+          // The placeholder is flagged below so scan.mjs holds it for the next
+          // scan instead of booking a location reject.
           failed++;
+          console.error(`⚠️  workday: ${entry.name} detail fetch failed for ${externalPath} (status ${err?.status ?? 'none'}): ${err?.message ?? err}`);
+          // The tenant is skipped or the breaker is open: every later detail
+          // request would reject at once while still paying the pacing sleep.
+          if (workdayBreakerOpen() || tenantRetryState.get(workdayBudgetKey(`${ep.cxsBase}${externalPath}`))?.skipped) break;
           continue;
         }
         const places = locationsFromDetail(detail);
-        if (places === '') { failed++; continue; }
+        if (places === '') {
+          failed++;
+          console.error(`⚠️  workday: ${entry.name} detail document for ${externalPath} carried no location`);
+          continue;
+        }
         // The list row may already say "5 Locations · Remote". Replacing it
         // with the city would drop the only signal a Remote allow-list sees.
         const wasFullyRemote = typeof job.location === 'string' && REMOTE_SUFFIX_RE.test(job.location);
@@ -1280,6 +1573,9 @@ export default {
           job.postedAt = started;
           redated++;
         }
+      }
+      for (const job of jobs) {
+        if (isUnresolvedMultiLocation(job.location)) job.locationUnresolved = true;
       }
       if (allPlaceholders.length > 0) {
         const capped = pending.length > attempted ? `, ${pending.length - attempted} left unresolved by the ${MAX_DETAIL_REQUESTS}-request cap` : '';
@@ -1316,11 +1612,10 @@ export default {
     // synthesizes entries AND can reach the cap (discover-ats.mjs and
     // verify-portals.mjs both probe with ctx.maxPages: 1, which never sets
     // stopReason to 'cap'), so it is the one place that opts out.
-    const syntheticEntries = ctx?.syntheticEntries === true;
-    if (stopReason === STOP_REASON.CAP && !root.clamped) {
+    if (stopReason === STOP_REASON.CAP && !rootClamped && useSplitPath) {
       const jobsSummary = `${jobs.length}${total !== null ? ` of ${total}` : ''} jobs`;
       if (!syntheticEntries) {
-        console.error(`⚠️  workday: ${entry.name} truncated at max_pages=${maxPages} (${jobsSummary}) — raise max_pages on this entry for more`);
+        console.error(`⚠️  workday: ${entry.name} ${queryLabel}truncated at max_pages=${maxPages} (${jobsSummary}) — raise max_pages on this entry for more`);
       } else {
         // Workday's CXS backend can report `total` as exactly
         // maxPages*PAGE_SIZE when the real count is far higher (e.g.
@@ -1329,7 +1624,7 @@ export default {
         // Flag it, don't explain it here. A tenant whose facets prove the
         // clamp takes the facet-split path above instead of this warning.
         const suspectTag = total !== null && total === maxPages * PAGE_SIZE ? ' (total may be Workday-capped, not real)' : '';
-        console.error(`⚠️  workday: ${entry.name} truncated at ${maxPages} pages (${jobsSummary})${suspectTag}`);
+        console.error(`⚠️  workday: ${entry.name} ${queryLabel}truncated at ${maxPages} pages (${jobsSummary})${suspectTag}`);
       }
       // Canonical partial-read signal for scan.mjs (lib/board-truncation.mjs).
       // workdayTruncated is left alone: scan-ats-full.mjs reads its values to
@@ -1340,6 +1635,19 @@ export default {
       // matching the warning.
       if (ctxCap === Infinity) {
         /** @type {any} */ (jobs).truncated = { reason: 'page-cap', fetched: jobs.length, ...(total !== null ? { total } : {}) };
+      }
+    }
+    // The multi-keyword branch logs its own per-keyword cap line; the union
+    // still needs the canonical partial-read marker. A page-budget stop also
+    // leaves later keywords unqueried, so it is partial even without a cap.
+    if (!useSplitPath && ctxCap === Infinity) {
+      if (anyKeywordFetchError) {
+        markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
+      } else if (anyKeywordCap) {
+        markTruncated(jobs, 'page-cap', { fetched: jobs.length });
+      }
+      if (budgetExhausted) {
+        markTruncated(jobs, 'page-budget', { fetched: jobs.length });
       }
     }
     // 'no-date-skip' hits many tenants in a full-directory scan (a company
@@ -1365,6 +1673,62 @@ export default {
         : WORKDAY_TRUNCATED_REASON.TRANSIENT;
     }
 
+    if (terms.length > 0 && keywordScope.length > 0) {
+      markKeywordScope(jobs, 'keywords', keywordScope);
+    }
+
     return jobs;
+  },
+
+  /**
+   * Fill in the real location list for a job whose search-result location is
+   * a bare count placeholder ("6 Locations") — see isLocationCountPlaceholder
+   * above. No-ops immediately (no network call) for any job that already has
+   * a real location, so callers can invoke this unconditionally for every
+   * title-filter-passing job without paying a detail fetch for jobs that
+   * don't need one.
+   *
+   * CXS detail field path (observed live on a multi-state bank posting):
+   * `jobPostingInfo.location` (string, primary site) +
+   * `jobPostingInfo.additionalLocations` (string array, the rest). Joined
+   * with " · " so location_filter's substring match sees every city.
+   *
+   * Any failure (unresolvable URL, network error, malformed response) leaves
+   * job.location as the placeholder — same "stays as-is" policy as
+   * icims.mjs's enrichDate.
+   */
+  async enrichLocation(job, ctx) {
+    // A health probe (ctx.maxPages) only asks whether the board answers; it
+    // spends no detail request, as the bulk resolver in fetch() does not.
+    if (Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0) return;
+    if (!isUnresolvedMultiLocation(job.location)) return;
+    // The bulk resolver already tried this posting inside the request budget;
+    // a second GET would add volume for the same answer.
+    if (job.locationUnresolved) return;
+    if (!isLocationCountPlaceholder(job.location)) { job.locationUnresolved = true; return; }
+    const detailUrl = workdayDetailUrlFromJobUrl(job.url);
+    if (!detailUrl) { job.locationUnresolved = true; return; }
+    let json;
+    try {
+      json = await ctx.fetchJson(detailUrl, {
+        redirect: 'error',
+        headers: {
+          accept: 'application/json',
+          'user-agent': BROWSER_LIKE_USER_AGENT,
+          'accept-language': 'en-US,en;q=0.9',
+        },
+      });
+    } catch (err) {
+      job.locationUnresolved = true;
+      console.error(`⚠️  workday: detail fetch failed for ${detailUrl} (status ${err?.status ?? 'none'}): ${err?.message ?? err}`);
+      return;
+    }
+    const info = json?.jobPostingInfo;
+    const locations = info
+      ? [info.location, ...(Array.isArray(info.additionalLocations) ? info.additionalLocations : [])]
+        .filter((v) => typeof v === 'string' && v.trim())
+      : [];
+    if (locations.length) job.location = locations.join(' · ');
+    else job.locationUnresolved = true;
   },
 };

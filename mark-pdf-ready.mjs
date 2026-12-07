@@ -153,7 +153,8 @@ if (changed && !flags.dryRun) {
   const parts = lines[target.lineIdx].split('|').map(s => s.trim());
   while (parts.length <= colmap.pdf) parts.push('');
   parts[colmap.pdf] = '✅';
-  lines[target.lineIdx] = rebuildRow(parts);
+  // Keep the CR of a CRLF tracker; the trimmed cells dropped it.
+  lines[target.lineIdx] = lines[target.lineIdx].endsWith('\r') ? rebuildRow(parts) + '\r' : rebuildRow(parts);
   try {
     writeFileAtomic(APPS_FILE, lines.join('\n'));
   } catch (err) {
