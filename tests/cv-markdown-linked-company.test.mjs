@@ -57,6 +57,8 @@ test('control: brackets without a link and plain headings stay as written', () =
   assert.deepEqual(heading('### Acme — Remote'), { company: 'Acme', location: 'Remote' });
   assert.equal(heading('### [Acme](https://acme.example)'), null, 'a heading without a separator is still not an entry');
   assert.deepEqual(heading('### Acme [EU] (Holdings) — Berlin'), { company: 'Acme [EU] (Holdings)', location: 'Berlin' });
+  // Escaped brackets are literal text in Markdown, not a link.
+  assert.deepEqual(heading('### \\[Acme\\](https://acme.example) — Remote'), { company: '[Acme](https://acme.example)', location: 'Remote' });
 });
 
 test('the ATS plain-text export names the company without link markup', () => {
