@@ -3313,7 +3313,7 @@ export function metricClaims(text, { keepPlanHorizons = false, zhOwned } = {}) {
     // "2024年" is the year 2024, not a duration — see YEAR_LIKE. Restricted to
     // the duration concept so an ordinary count that happens to be four digits
     // ("2019 users") is still checked.
-    if (canonical === 'years' && YEAR_LIKE.test(number.replace(/[,.]/g, ''))) continue;
+    if (match[3] !== undefined && canonical === 'years' && YEAR_LIKE.test(number.replace(/[,.]/g, ''))) continue;
     claims.add(normalizeClaim(`${compactMagnitude(number)} ${canonical}`));
   }
   for (const claim of zhCountClaims(clean, { keepPlanHorizons, zhOwned: resolvedZhOwned })) claims.add(claim);

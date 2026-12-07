@@ -437,12 +437,14 @@ test('languageFromHtml requires a whole lang attribute and headingPatterns ancho
 test('comparison decides zh vs lexicon extraction once across target and source, and Hangul disables zhOwned', () => {
   const tmpDir = mkdtempSync(join(tmpdir(), 'cv-gates-zh-stability-'));
   try {
-    const targetPath = join(tmpDir, 'target.html');
     const sourcePath = join(tmpDir, 'source.md');
-    writeFileSync(targetPath, '<p>管理45名员工。</p>');
     writeFileSync(sourcePath, '管理45名员工。ソニー');
-    const report = verifyFacts(targetPath, [sourcePath]);
-    assert.deepEqual(report.invented, []);
+    const report = verifyFacts('<p>管理45名员工。</p>', {
+      sourcePaths: [sourcePath],
+      cwd: tmpDir,
+      configPath: 'config/__no_such_config__.json',
+    });
+    assert.deepEqual([...report.invented], []);
     assert.notEqual(report.verdict, 'block');
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
@@ -467,4 +469,23 @@ test('a calendar marker does not bind a year to a count noun', () => {
   assert.deepEqual([...metricClaims('2024年度 社員研修を担当しました。')], []);
   assert.deepEqual([...metricClaims('45名の社員')], ['45 employees']);
   assert.deepEqual([...metricClaims('3日間の社員研修')], []);
+});
+
+test('explicit English durations like 2000 years remain checked while 2024年 is skipped', () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'cv-gates-year-like-'));
+  try {
+    const sourcePath = join(tmpDir, 'source.md');
+    writeFileSync(sourcePath, 'Built systems over 1000 years.');
+    const report = verifyFacts('<p>Built systems over 2000 years.</p>', {
+      sourcePaths: [sourcePath],
+      cwd: tmpDir,
+      configPath: 'config/__no_such_config__.json',
+    });
+    assert.equal(report.verdict, 'block');
+    assert.deepEqual([...report.invented], ['2000 years']);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  assert.deepEqual([...metricClaims('2024年')], []);
 });
