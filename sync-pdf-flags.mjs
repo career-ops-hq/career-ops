@@ -295,7 +295,7 @@ export async function syncTrackerPdfFlags(options = {}) {
           // parts includes leading empty string, so its length is at least colmap max + 1
           while (parts.length <= colmap.pdf) parts.push('');
           parts[colmap.pdf] = '✅';
-          lines[i] = rebuildRow(parts);
+          lines[i] = rebuildRow(parts) + (lines[i].endsWith('\r') ? '\r' : '');
           updated++;
           if (!flags.json && !flags.dryRun) {
             console.log(`✅ #${row.num} ${row.company} — ${row.role}: PDF flag updated to ✅`);

@@ -227,20 +227,20 @@ function parseMuseCard(seg, locationParam, now = Date.now()) {
  *
  * @param {string} html
  * @param {{ location?: string, now?: number }} [opts]
- * @returns {{ total: number, jobs: Array<{ title: string, url: string, company: string, location: string, postedAt?: number, externalId?: string }>, layoutError: string | null }}
+ * @returns {{ total: number, jobs: Array<{ title: string, url: string, company: string, location: string, postedAt?: number, externalId?: string }>, layoutError: string | null, cardCount: number }}
  */
 export function parseSearchPage(html, { location = '', now = Date.now() } = {}) {
   if (typeof html !== 'string') {
-    return { total: 0, jobs: [], layoutError: 'themuse: layout change — search page is not HTML text' };
+    return { total: 0, jobs: [], layoutError: 'themuse: layout change — search page is not HTML text', cardCount: 0 };
   }
   const countMatch = COUNT_RE.exec(html);
   if (!countMatch) {
-    return { total: 0, jobs: [], layoutError: 'themuse: layout change — no h1.sr-count on the search page' };
+    return { total: 0, jobs: [], layoutError: 'themuse: layout change — no h1.sr-count on the search page', cardCount: 0 };
   }
   // "122,312 jobs" — strip the thousands separator before reading the number.
   const countDigits = cleanText(countMatch[1]).replace(/,/g, '').match(/\d+/);
   if (!countDigits) {
-    return { total: 0, jobs: [], layoutError: 'themuse: layout change — h1.sr-count carries no job count' };
+    return { total: 0, jobs: [], layoutError: 'themuse: layout change — h1.sr-count carries no job count', cardCount: 0 };
   }
   const total = parseInt(countDigits[0], 10);
 
@@ -248,7 +248,7 @@ export function parseSearchPage(html, { location = '', now = Date.now() } = {}) 
   CARD_OPEN_RE.lastIndex = 0;
   for (const m of html.matchAll(CARD_OPEN_RE)) starts.push(/** @type {number} */ (m.index));
   if (total > 0 && starts.length === 0) {
-    return { total, jobs: [], layoutError: `themuse: layout change — ${total} jobs reported but no job cards found` };
+    return { total, jobs: [], layoutError: `themuse: layout change — ${total} jobs reported but no job cards found`, cardCount: 0 };
   }
 
   const jobs = [];
@@ -269,7 +269,10 @@ export function parseSearchPage(html, { location = '', now = Date.now() } = {}) 
     const job = parseMuseCard(seg, location, now);
     if (job) jobs.push(job);
   }
-  return { total, jobs, layoutError };
+  // cardCount is the source-returned card count, counted BEFORE malformed
+  // cards are dropped above: fetch() uses it to recognise a short final
+  // page (the board ended on its own) as opposed to a full page.
+  return { total, jobs, layoutError, cardCount: starts.length };
 }
 
 /**
@@ -414,11 +417,16 @@ export default {
     const pagesToFetch = probing ? Math.min(pageCount, ctx.maxPages) : pageCount;
     /** @type {'complete'|'cap'|'fetch-error'|'layout-change'} */
     let stopReason = 'complete';
+    // A page that returns fewer cards than PAGE_SIZE is the board ending
+    // on its own (the h1 total can run stale) — not a page-cap stop, and
+    // no further pages need fetching. Checked for page 1 here and for
+    // later pages inside the loop. (CodeRabbit review on PR #7011.)
+    let endedShort = first.cardCount < PAGE_SIZE;
 
     // Pages 2+ stay tolerant: a page that exhausts retries, OR comes back
     // with a changed layout, truncates with a warning and returns whatever
     // was already gathered instead of discarding it.
-    for (let page = 2; page <= pagesToFetch; page++) {
+    for (let page = 2; page <= pagesToFetch && !endedShort; page++) {
       await sleep(INTER_PAGE_DELAY_MS, ctx);
       const url = assertMuseUrl(buildSearchUrl(params, page));
       let html;
@@ -440,9 +448,15 @@ export default {
         break;
       }
       jobs.push(...parsed.jobs);
+      if (parsed.cardCount < PAGE_SIZE) {
+        // Short page: the source ended here, even if the h1 total implied
+        // more pages. Stop with 'complete' — do not mark it a cap stop.
+        endedShort = true;
+        break;
+      }
     }
 
-    if (stopReason === 'complete' && !probing && rawPageCount > ceiling) {
+    if (stopReason === 'complete' && !probing && !endedShort && rawPageCount > ceiling) {
       stopReason = 'cap';
       console.error(`⚠️  themuse: stopped at the ${ceiling}-page cap (${jobs.length} of ${first.total} jobs) — raise max_pages on this entry to fetch more, or narrow the search with location, query or posted`);
     }

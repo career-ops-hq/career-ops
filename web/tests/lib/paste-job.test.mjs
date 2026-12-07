@@ -94,10 +94,10 @@ test("Add job has an accessible Link / Paste text switch and keeps the URL form"
   const src = readFileSync(join(WEB, "src", "components", "quick-evaluate.tsx"), "utf8");
   assert.match(src, /role="tablist"/);
   assert.match(src, /role="tab"/);
-  assert.match(src, /aria-selected=\{tab === t\}/);
-  assert.match(src, /tabIndex=\{tab === t \? 0 : -1\}/);
+  assert.match(src, /aria-selected=\{tab === (?:t|tabKey)\}/);
+  assert.match(src, /tabIndex=\{tab === (?:t|tabKey) \? 0 : -1\}/);
   assert.match(src, /role="tabpanel"/);
   assert.match(src, /hidden=\{tab !== "link"\}/);
   assert.match(src, /<PasteJobForm evaluationSections=\{sections\} \/>/);
-  assert.match(src, /placeholder="Paste a job URL to evaluate…"/, "the URL tab is unchanged");
+  assert.match(src, /placeholder=(?:"Paste a job URL to evaluate…"|\{t\("Paste a job URL to evaluate…"\)\})/, "the URL tab is unchanged");
 });

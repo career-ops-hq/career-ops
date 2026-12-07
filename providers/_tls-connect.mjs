@@ -14,6 +14,7 @@ import tls from 'node:tls';
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 const DEFAULT_KEEP_ALIVE_DELAY_MS = 60_000;
+const MAX_TIMER_MS = 2_147_483_647;
 
 function stripHostBracketsAndPort(value) {
   if (!value) return '';
@@ -28,14 +29,17 @@ function stripHostBracketsAndPort(value) {
 function resolveServerName(servername, configuredServername, host, hostname) {
   const explicit = servername || configuredServername;
   if (explicit) {
-    const bare = stripHostBracketsAndPort(explicit);
+    const bare = stripHostBracketsAndPort(explicit).replace(/\.+$/, '');
     return !bare || net.isIP(bare) ? undefined : bare;
   }
   if (host) {
-    const bare = stripHostBracketsAndPort(host);
+    const bare = stripHostBracketsAndPort(host).replace(/\.+$/, '');
     if (bare && !net.isIP(bare)) return bare;
   }
-  if (hostname && !net.isIP(hostname)) return hostname;
+  if (hostname) {
+    const bare = stripHostBracketsAndPort(hostname).replace(/\.+$/, '');
+    if (bare && !net.isIP(bare)) return bare;
+  }
   return undefined;
 }
 
@@ -63,13 +67,13 @@ export function createDirectConnect(connectOpts = {}) {
 
   const timeoutMs = timeout === 0 || timeout === false
     ? 0
-    : (typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0
+    : (typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0 && timeout <= MAX_TIMER_MS
       ? timeout
       : DEFAULT_CONNECT_TIMEOUT_MS);
   const keepAliveEnabled = keepAlive == null ? true : Boolean(keepAlive);
-  const keepAliveDelay = keepAliveInitialDelay === undefined
-    ? DEFAULT_KEEP_ALIVE_DELAY_MS
-    : keepAliveInitialDelay;
+  const keepAliveDelay = typeof keepAliveInitialDelay === 'number' && Number.isFinite(keepAliveInitialDelay) && keepAliveInitialDelay >= 0
+    ? Math.min(keepAliveInitialDelay, MAX_TIMER_MS)
+    : DEFAULT_KEEP_ALIVE_DELAY_MS;
 
   return function directConnect({ hostname, host, protocol, port, servername, localAddress, httpSocket }, callback) {
     const isHttps = protocol === 'https:';

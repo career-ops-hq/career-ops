@@ -18,10 +18,13 @@ import { appliedDatesByRow } from "@/lib/application-dates.mjs";
 // tracker-table.mjs: so `node --test` can exercise the real parser.
 import { parseInbox, splitLines } from "@/lib/pipeline-table.mjs";
 import { reconcileInbox } from "@/lib/inbox-pending.mjs";
+import { profileAuthorizedRegions, profileTargetSeniority } from "@/lib/profile-keywords.mjs";
+import type { Seniority } from "@/lib/inbox";
 // One definition of the `{n}-RESERVED.md` convention, shared with
 // run-cli-support.mjs — see report-files.mjs for why it lives there.
 import { isReservedReportFile } from "@/lib/report-files.mjs";
-import { firstMarkdownLinkTarget, postingHref, soleMarkdownLinkTarget } from "@/lib/posting-url.mjs";
+import { applyPostingUrl, firstMarkdownLinkTarget, postingHref, resolvePostingUrl, soleMarkdownLinkTarget } from "@/lib/posting-url.mjs";
+import { COMMUTE_FILE, parseCommuteTsv, type CommuteIndex } from "@/lib/pipeline-commute.mjs";
 import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
 // Pure parser, no I/O — shared with the apply flow's CV resolver so the two
 // don't drift into two different definitions of "which report does this
@@ -166,6 +169,14 @@ export function readScanHistoryLines(): string[] | null {
   return cachedFileValue(file, "scan-lines", (text) => text.split("\n"));
 }
 
+/** The commute plugin's data/commute.tsv, parsed (pipeline-commute.mjs).
+ *  null when the file is absent: no plugin, so no column and no filter. Other
+ *  read errors throw, so the caller can report a broken file. Reused until the
+ *  file's mtime or size changes; callers must not mutate it. */
+export function readCommuteIndex(): CommuteIndex | null {
+  return cachedFileValue(path.join(careerOpsRoot(), COMMUTE_FILE), "commute", parseCommuteTsv);
+}
+
 type CloseDateModule = {
   closeDatesByUrl: (text: string) => Map<string, string>;
   closeDateForUrl: (index: Map<string, string>, url: string) => string;
@@ -195,11 +206,13 @@ async function loadCloseDateModule(): Promise<CloseDateModule | null> {
  *  file or module leaves the rows unchanged. Any other read error is thrown.
  *  Success is cached. A failed import is not. */
 export async function withCloseDates(applications: Application[]): Promise<Application[]> {
-  const text = read("data/scan-history.tsv");
-  if (!text) return applications;
   const mod = await loadCloseDateModule();
   if (!mod) return applications;
-  const index = mod.closeDatesByUrl(text);
+  // Parsed once per scan-history version: the file can run to hundreds of MB,
+  // and re-parsing it on every request made each page load take seconds.
+  const file = path.join(careerOpsRoot(), "data", "scan-history.tsv");
+  const index = cachedFileValue(file, "close-dates", (text) => (text ? mod.closeDatesByUrl(text) : null));
+  if (!index) return applications;
   return applications.map((app) => {
     const href = postingHref(app.url);
     if (!href) return app;
@@ -267,6 +280,47 @@ async function loadPostingFactsModule(): Promise<PostingFactsModule | null> {
   }
 }
 
+/** Posting-facts index over scan-history.tsv and liveness-checks.tsv, built
+ *  once per version of the two files. A missing scan history is not cached:
+ *  the index is then built from the liveness log alone, which is small. The
+ *  index is shared between requests, so callers only read it. */
+function postingFacts(mod: PostingFactsModule): Map<string, unknown> {
+  const data = path.join(careerOpsRoot(), "data");
+  const liveness = path.join(data, "liveness-checks.tsv");
+  const index = cachedFileValue(
+    path.join(data, "scan-history.tsv"),
+    "posting-facts",
+    (text) => mod.postingFactsIndex(text, read("data/liveness-checks.tsv") ?? ""),
+    [liveness],
+  );
+  return index ?? mod.postingFactsIndex("", read("data/liveness-checks.tsv") ?? "");
+}
+
+/** Join the posted and reposted days from scan history onto tracker rows by
+ *  posting URL, then the Apply Link, then `fallbackUrl` (the report's URL
+ *  field), the first that yields a posting URL. A missing file or module
+ *  leaves the rows unchanged. */
+export async function withPostingDates(
+  applications: Application[],
+  fallbackUrl: (app: Application) => string = () => "",
+): Promise<Application[]> {
+  const mod = await loadPostingFactsModule();
+  if (!mod) return applications;
+  try {
+    fs.statSync(path.join(careerOpsRoot(), "data", "scan-history.tsv"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return applications;
+    throw error;
+  }
+  const index = postingFacts(mod);
+  return applications.map((app) => {
+    const href = resolvePostingUrl(app.url, app.applyLink) || applyPostingUrl(fallbackUrl(app), "", "");
+    const facts = href ? (mod.postingFactsForUrl(index, href) as { postedAt?: string; repostedAt?: string } | null) : null;
+    if (!facts) return app;
+    return { ...app, postedAt: facts.postedAt || undefined, repostedAt: facts.repostedAt || undefined };
+  });
+}
+
 export type AwaitingAge = ReturnType<typeof awaitingAge>;
 
 /** Per tracker row: days since the scan first saw the posting, days since the
@@ -280,7 +334,7 @@ export async function readAwaitingAges(
   fallbackUrl: (app: Application) => string = () => "",
 ): Promise<Record<string, AwaitingAge>> {
   const mod = await loadPostingFactsModule();
-  const index = mod ? mod.postingFactsIndex(read("data/scan-history.tsv") ?? "", read("data/liveness-checks.tsv") ?? "") : null;
+  const index = mod ? postingFacts(mod) : null;
   const ages: Record<string, AwaitingAge> = {};
   for (const app of applications) {
     const href = postingHref(app.url) || fallbackUrl(app);
@@ -293,7 +347,7 @@ export async function readAwaitingAges(
 /** Same facts as readAwaitingAges, for raw inbox listings keyed by URL. */
 export async function readInboxAges(urls: string[], today: string): Promise<Record<string, AwaitingAge>> {
   const mod = await loadPostingFactsModule();
-  const index = mod ? mod.postingFactsIndex(read("data/scan-history.tsv") ?? "", read("data/liveness-checks.tsv") ?? "") : null;
+  const index = mod ? postingFacts(mod) : null;
   return agesByUrl(
     urls,
     (url) => (mod && index ? (mod.postingFactsForUrl(index, url) as Parameters<typeof awaitingAge>[0]) : null),
@@ -326,6 +380,10 @@ export type Application = {
   url: string;
   /** Calendar day the posting closes, from scan history. Absent when that file has no day for this URL. */
   closesAt?: string;
+  /** Board posting date from scan history (YYYY-MM-DD). Absent when the scan has none. */
+  postedAt?: string;
+  /** Newest relisting day from scan history, see lib/posting-facts.mjs. Absent when never relisted. */
+  repostedAt?: string;
 };
 
 /**
@@ -960,4 +1018,29 @@ export function readLanguageConfig(): LanguageConfig {
   }
   const modesDir = modesDirs[0];
   return { output, modesDir, modesDirs, evalModeFile: resolveEvalModeFile(codeRoot, modesDir) };
+}
+
+export type TriageProfile = {
+  /** regions the candidate may work from → the "location may not be eligible" warning */
+  authorizedRegions: string[];
+  /** least-senior level the candidate targets → the below-target warning */
+  targetSeniority: Seniority | null;
+};
+
+/** The candidate's own triage config from config/profile.yml, so the inbox's
+ *  zero-token warnings (location eligibility, seniority below target) reflect
+ *  WHOEVER is using the app, never a hardcoded profile. They complement inbox
+ *  fit (core/inbox-rank.mjs), which only ever adds points: these flag the rows
+ *  fit cannot see are a poor match. Best-effort: a bare checkout or malformed
+ *  profile yields no warnings (inbox fit reports profile errors already). */
+export function readTriageProfile(): TriageProfile {
+  try {
+    const parsed = yaml.load(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
+    return {
+      authorizedRegions: profileAuthorizedRegions(parsed),
+      targetSeniority: profileTargetSeniority(parsed),
+    };
+  } catch {
+    return { authorizedRegions: [], targetSeniority: null };
+  }
 }

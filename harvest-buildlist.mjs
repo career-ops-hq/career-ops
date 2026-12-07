@@ -1315,6 +1315,17 @@ const KNOWN_FLAGS = [
 const VALUE_FLAGS = ['--out', '--limit', '--delay', '--portals-file'];
 
 async function main(argv) {
+  // `--out ""` (a shell variable that expanded to nothing) passes
+  // requireOperand, which refuses only `--out=` and a swallowed flag. Read as
+  // absent, the sweep ran with no progress file and printed the YAML instead of
+  // writing it, and an empty --portals-file deduped against the data root's
+  // portals.yml. Checked before validateFlags, which exits 0 on --help, so
+  // `--out "" --help` fails as `--out= --help` does.
+  const emptyPath = ['--out', '--portals-file'].find((name) => flagValue(argv, name)?.trim() === '');
+  if (emptyPath) {
+    console.error(`Error: ${emptyPath} requires a value`);
+    return 1;
+  }
   validateFlags(argv, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
   const flag = (name) => hasFlag(argv, name);
 

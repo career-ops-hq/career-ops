@@ -19,7 +19,8 @@
 // not just inferred from field naming.
 
 import { htmlToText as sharedHtmlToText } from './_html-to-text.mjs';
-import { countryNameFromIso } from './_country.mjs';
+import { countryNameFromIso, hasWholeWord as containsWholeWord } from './_country.mjs';
+import { safeEncodeURIComponent } from './_safe-url.mjs';
 
 const GEM_API_URL = 'https://jobs.gem.com/api/public/graphql/batch';
 const ALLOWED_GEM_HOSTS = new Set(['jobs.gem.com', 'api.gem.com']);
@@ -123,6 +124,9 @@ function assertGemUrl(url) {
     throw new Error(`gem: invalid URL: ${url}`);
   }
   if (parsed.protocol !== 'https:') throw new Error(`gem: URL must use HTTPS: ${url}`);
+  if (parsed.username || parsed.password || parsed.port) {
+    throw new Error(`gem: URL must not specify credentials or a custom port: ${url}`);
+  }
   if (!ALLOWED_GEM_HOSTS.has(parsed.hostname))
     throw new Error(`gem: untrusted hostname "${parsed.hostname}" — must be one of: ${[...ALLOWED_GEM_HOSTS].join(', ')}`);
   return url;
@@ -130,7 +134,7 @@ function assertGemUrl(url) {
 
 /** Resolve an explicitly pinned URL for Gem's documented REST job-board API. */
 function resolveRestApiUrl(entry) {
-  const raw = typeof entry.api === 'string' ? entry.api : '';
+  const raw = typeof entry?.api === 'string' ? entry.api.trim() : '';
   if (!raw) return null;
   let parsed;
   try {
@@ -139,13 +143,14 @@ function resolveRestApiUrl(entry) {
     return null;
   }
   if (parsed.protocol !== 'https:' || parsed.hostname !== 'api.gem.com') return null;
+  if (parsed.username || parsed.password || parsed.port) return null;
   if (!/^\/job_board\/v0\/[^/?#]+\/job_posts\/?$/.test(parsed.pathname)) return null;
   return parsed;
 }
 
 /** @param {import('./_types.js').PortalEntry} entry */
 function resolveBoardId(entry) {
-  const raw = typeof entry.careers_url === 'string' ? entry.careers_url : '';
+  const raw = typeof entry?.careers_url === 'string' ? entry.careers_url.trim() : '';
   if (!raw) return null;
   let parsed;
   try {
@@ -153,7 +158,8 @@ function resolveBoardId(entry) {
   } catch {
     return null;
   }
-  if (parsed.hostname !== 'jobs.gem.com') return null;
+  if (parsed.protocol !== 'https:' || parsed.hostname !== 'jobs.gem.com') return null;
+  if (parsed.username || parsed.password || parsed.port) return null;
   const match = parsed.pathname.match(/^\/([^/?#]+)/);
   return match ? match[1] : null;
 }
@@ -172,10 +178,7 @@ const GEM_POSTING_PATH_RE = /^\/[^/?#]+\/[^/?#]+\/?$/;
  * @param {string} text
  * @param {string} word
  */
-function containsWholeWord(text, word) {
-  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu').test(text);
-}
+
 
 /**
  * Location name plus the country behind `isoCountry` when the name doesn't
@@ -214,10 +217,10 @@ export default {
     if (restApiUrl) {
       assertGemUrl(restApiUrl.href);
       const json = /** @type {any} */ (await ctx.fetchJson(restApiUrl.href, { redirect: 'error' }));
-      return parseRestResponse(json, entry.name);
+      return parseRestResponse(json, entry?.name);
     }
     const boardId = resolveBoardId(entry);
-    if (!boardId) throw new Error(`gem: cannot derive board id for ${entry.name}`);
+    if (!boardId) throw new Error(`gem: cannot derive board id for ${entry?.name}`);
     assertGemUrl(GEM_API_URL);
 
     const body = JSON.stringify([
@@ -239,7 +242,17 @@ export default {
     const postings = listResult?.data?.oatsExternalJobPostings?.jobPostings;
     if (!Array.isArray(postings)) return [];
 
-    const validPostings = postings.filter(/** @param {any} p */ p => p.extId && p.title);
+    const validPostings = [];
+    for (const p of postings) {
+      if (!p || typeof p !== 'object') continue;
+      const extId = typeof p.extId === 'string'
+        ? p.extId.trim()
+        : (typeof p.extId === 'number' && Number.isFinite(p.extId) ? String(p.extId) : '');
+      const title = typeof p.title === 'string' ? p.title.trim() : '';
+      const encodedExtId = extId ? safeEncodeURIComponent(extId) : null;
+      if (!extId || !encodedExtId || !title) continue;
+      validPostings.push({ posting: p, extId, encodedExtId, title });
+    }
 
     // Enrichment, not core data — postedAt/description matter but their
     // absence shouldn't fail the whole board. One extra batched POST (one
@@ -249,9 +262,9 @@ export default {
     if (validPostings.length > 0) {
       try {
         const detailBody = JSON.stringify(
-          validPostings.map(/** @param {any} p */ p => ({
+          validPostings.map(({ extId }) => ({
             operationName: 'ExternalJobPostingQuery',
-            variables: { boardId, extId: p.extId },
+            variables: { boardId, extId },
             query: JOB_DETAIL_QUERY,
           }))
         );
@@ -262,11 +275,14 @@ export default {
           redirect: 'error',
         }));
         if (Array.isArray(detailJson)) {
-          for (const entry of detailJson) {
-            const posting = entry?.data?.oatsExternalJobPosting;
-            if (posting?.extId) {
-              postedAtByExtId.set(posting.extId, toEpochMsFromSeconds(posting.firstPublishedTsSec));
-              descriptionByExtId.set(posting.extId, buildJobDescriptionText(posting));
+          for (const detailItem of detailJson) {
+            const posting = detailItem?.data?.oatsExternalJobPosting;
+            const detailId = typeof posting?.extId === 'string'
+              ? posting.extId.trim()
+              : (typeof posting?.extId === 'number' && Number.isFinite(posting.extId) ? String(posting.extId) : '');
+            if (detailId) {
+              postedAtByExtId.set(detailId, toEpochMsFromSeconds(posting.firstPublishedTsSec));
+              descriptionByExtId.set(detailId, buildJobDescriptionText(posting));
             }
           }
         }
@@ -276,13 +292,13 @@ export default {
       }
     }
 
-    return validPostings.map(/** @param {any} p */ p => ({
-      title: p.title || '',
-      url: `https://jobs.gem.com/${boardId}/${p.extId}`,
-      company: entry.name,
+    return validPostings.map(({ posting: p, extId, encodedExtId, title }) => ({
+      title,
+      url: `https://jobs.gem.com/${boardId}/${encodedExtId}`,
+      company: entry?.name,
       location: Array.isArray(p.locations) ? [...new Set(p.locations.map(formatLocation).filter(Boolean))].join(' · ') : '',
-      description: descriptionByExtId.get(p.extId) || '',
-      postedAt: postedAtByExtId.get(p.extId),
+      description: descriptionByExtId.get(extId) || '',
+      postedAt: postedAtByExtId.get(extId),
     }));
   },
 };
@@ -322,7 +338,9 @@ export function parseRestResponse(json, companyName) {
       let url;
       try {
         const parsed = new URL(j.absolute_url);
-        if (parsed.protocol !== 'https:' || parsed.hostname !== 'jobs.gem.com' || !GEM_POSTING_PATH_RE.test(parsed.pathname)) return null;
+        if (parsed.protocol !== 'https:' || parsed.hostname !== 'jobs.gem.com'
+            || parsed.username || parsed.password || parsed.port
+            || !GEM_POSTING_PATH_RE.test(parsed.pathname)) return null;
         url = parsed.href;
       } catch {
         return null;
