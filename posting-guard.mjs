@@ -127,12 +127,32 @@ const BLOCK_MATCHING = { '(': ')', '[': ']', '{': '}' };
 // browser reads the name, so any escape spelling (\75 rl() is url() too;
 // "url" that is only the tail of a longer identifier (myurl() is a normal
 // function token whose contents nest blocks as usual.
+function foldAscii(code) {
+  return (code >= 65 && code <= 90) ? code + 32 : code;
+}
+
+// A CSS name code point: letter, digit, '_' or any code point >= U+0080
+// (CSS Syntax 4.2), plus '-', which continues an identifier even though it
+// is not a name code point. Escape-decoded letters keep their case until
+// the browser compares names case-insensitively, so "url" is matched with
+// ASCII case folding (verified in Chrome: \55 RL([) is url([)).
+function isCssNameChar(c) {
+  const code = c.charCodeAt(0);
+  return code >= 0x80 || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+    || (code >= 48 && code <= 57) || c === '_' || c === '-';
+}
+
+function isCssNonPrintable(c) {
+  const code = c.charCodeAt(0);
+  return code <= 0x08 || code === 0x0B || (code >= 0x0E && code <= 0x1F) || code === 0x7F;
+}
+
 function isUrlFunctionStart(buf, esc) {
   const n = buf.length;
-  if (n < 3 || buf.charCodeAt(n - 3) !== 117 || buf.charCodeAt(n - 2) !== 114 || buf.charCodeAt(n - 1) !== 108) return false;
+  if (n < 3 || foldAscii(buf.charCodeAt(n - 3)) !== 117 || foldAscii(buf.charCodeAt(n - 2)) !== 114 || foldAscii(buf.charCodeAt(n - 1)) !== 108) return false;
   if (n === 3) return true;
   const at = n - 4;
-  return !esc[at] && !/[\p{L}\p{N}_-]/u.test(buf[at]);
+  return !esc[at] && !isCssNameChar(buf[at]);
 }
 const CSS_KEYWORDS = 'inherit|initial|unset|revert';
 // Absolute, font-relative, viewport and container length units (CSS Values 4).
@@ -625,14 +645,16 @@ function scanValue(text, esc) {
       else if (ch === q) q = null;
       continue;
     }
-    if (esc[k]) continue;
-    if (ch === '"' || ch === "'") { q = ch; continue; }
     // An unquoted url() is one token ending at the first unescaped ')' or
     // EOF; the brackets inside open no block (same rule as the splitter —
-    // the two must agree, verified in Chrome). Escaped letters are decoded
-    // in the buffer already, so any escape spelling of "url" is caught.
-    if (ch === 'u' && text.slice(k, k + 4) === 'url('
-      && (k === 0 || (!esc[k - 1] && !/[\p{L}\p{N}_-]/u.test(text[k - 1])))) {
+    // the two must agree, verified in Chrome). This check runs BEFORE the
+    // escape skip: the u/r/l letters may themselves be decoded from escapes
+    // (\75 rl() is url()), and decoded letter case is insignificant
+    // (\55 RL() is url() too). The '(' must be a real token boundary, not
+    // an escaped character.
+    if (k + 3 < text.length && text[k + 3] === '(' && !esc[k + 3]
+      && foldAscii(text.charCodeAt(k)) === 117 && foldAscii(text.charCodeAt(k + 1)) === 114 && foldAscii(text.charCodeAt(k + 2)) === 108
+      && (k === 0 || (!esc[k - 1] && !isCssNameChar(text[k - 1])))) {
       let j = k + 4;
       while (j < text.length && !esc[j] && CSS_WS_CHAR.test(text[j])) j++;
       if (j >= text.length || esc[j] || (text[j] !== '"' && text[j] !== "'")) {
@@ -641,6 +663,8 @@ function scanValue(text, esc) {
         continue;
       }
     }
+    if (esc[k]) continue;
+    if (ch === '"' || ch === "'") { q = ch; continue; }
     if (ch === '(' || ch === '[' || ch === '{') { stack.push(BLOCK_MATCHING[ch]); continue; }
     if (ch === ')' || ch === ']' || ch === '}') {
       // Only the innermost open block's own closer is matched. Any other
@@ -737,14 +761,31 @@ function parseStyleDeclarations(style) {
       if (s[j] !== '"' && s[j] !== "'") {
         append('(', false);
         i += 1;
+        // Bad-url content (CSS Syntax 4.5.2): a quote, '(' or non-printable
+        // inside an unquoted url, an invalid escape, or whitespace not
+        // closed by ')' or EOF makes the token a bad-url, and a declaration
+        // containing one is invalid (verified in Chrome: --t:url(] a) drops,
+        // so an earlier --t:scale(0) stands). The token still runs to the
+        // first unescaped ')' or EOF either way.
+        let badUrl = false;
         while (i < s.length) {
           const c = s[i];
           if (c === ')') { append(')', false); break; }
+          if (!badUrl) {
+            if (c === '"' || c === "'" || c === '(' || isCssNonPrintable(c)) badUrl = true;
+            else if (CSS_WS_CHAR.test(c)) {
+              let k = i;
+              while (k < s.length && CSS_WS_CHAR.test(s[k])) k++;
+              if (k >= s.length) { i = k; break; }
+              if (s[k] === ')') { append(')', false); i = k; break; }
+              badUrl = true;
+              i = k;
+              continue;
+            }
+          }
           if (c === '\\' && i + 1 < s.length) {
             if (s[i + 1] === '\n' || s[i + 1] === '\f' || s[i + 1] === '\r') {
-              // Backslash-newline is a bad-url parse error: the declaration
-              // is invalid, same as the escape branch outside a url token.
-              invalidDecl = true;
+              badUrl = true;
               i += (s[i + 1] === '\r' && s[i + 2] === '\n') ? 3 : 2;
               continue;
             }
@@ -756,7 +797,10 @@ function parseStyleDeclarations(style) {
           append(c, false);
           i += 1;
         }
-        continue;
+        if (badUrl) invalidDecl = true;
+        if (i < s.length) continue;
+        // EOF ended the url token: fall through so the final declaration
+        // still flushes (verified in Chrome: --t:url(foo declares --t).
       }
     }
     // A ';' ends a declaration only at the top level: inside any CSS block
