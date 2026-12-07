@@ -877,17 +877,71 @@ export function buildLocationFilter(locationFilter) {
 // the location filter — unless the provider gave a lower bound on the age
 // (`minAgeDays`, e.g. Workday's "Posted 30+ Days Ago") that already puts the
 // offer outside the window (#7514). `now` is injectable for deterministic tests.
+//
+// `knownSince` (epoch ms, optional) is the latest moment scan-history says the
+// posting already existed: see earliestHistoryDates. A board that re-dates a
+// listing (a bump or a refresh) gives a newer postedAt for the same URL, so age
+// is judged on the earlier of the two (#8748). The filter carries its `cutoff`
+// so the history reader can keep only the dates that can change a verdict.
 export function buildPostingAgeFilter(maxAgeDays, now = Date.now()) {
   const max = Number(maxAgeDays);
-  if (!Number.isInteger(max) || max <= 0) return () => true;
+  if (!Number.isInteger(max) || max <= 0) return Object.assign(() => true, { cutoff: null });
   const cutoff = now - max * 24 * 60 * 60 * 1000; // N days in ms, subtracted from now
-  return (postedAt, minAgeDays) => {
-    if (typeof postedAt !== 'number' || !Number.isFinite(postedAt)) {
+  const filter = (postedAt, minAgeDays, knownSince) => {
+    const provided = typeof postedAt === 'number' && Number.isFinite(postedAt) ? postedAt : null;
+    const known = typeof knownSince === 'number' && Number.isFinite(knownSince) ? knownSince : null;
+    if (known !== null && known < cutoff) return false;
+    if (provided === null) {
       // Strictly greater: "30+" against a 30-day window could still be day 30.
       return !(Number.isFinite(minAgeDays) && minAgeDays > max);
     }
-    return postedAt >= cutoff;
+    return provided >= cutoff;
   };
+  return Object.assign(filter, { cutoff });
+}
+
+// The latest moment a scan-history day (YYYY-MM-DD) can end anywhere: its UTC
+// start plus 36 hours, the end of that date at UTC-12. `posted_at` is a UTC
+// day and `first_seen` a local one, so either may be read here; this bound is
+// never earlier than the posting's real time, so it never makes a posting
+// older than it is. NaN for anything that is not a real calendar day.
+const HISTORY_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+export function historyDayBound(day) {
+  const m = HISTORY_DAY_RE.exec(String(day ?? '').trim());
+  if (!m) return NaN;
+  const start = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  // Date.UTC rolls 2026-02-31 over to March: refuse it rather than guess.
+  if (new Date(start).toISOString().slice(0, 10) !== m[0]) return NaN;
+  return start + 36 * 60 * 60 * 1000;
+}
+
+/**
+ * Per posting, the latest moment scan-history says it already existed: the
+ * earliest of its first `posted_at` (skipped_dup rows excluded, as in
+ * lib/posting-facts.mjs) and its earliest `first_seen`, as a historyDayBound.
+ * A listing can't be newer than the first day the scanner saw it (#8748).
+ *
+ * Fed one line at a time from the dedup pass, so the file is never held
+ * whole. Only dates before `cutoff` are kept: a later one can never change the
+ * age filter's verdict, and keeping every URL would grow with the history.
+ *
+ * @param {number} cutoff epoch ms, the age filter's cutoff
+ * @returns {{add: (line: string) => void, dates: Map<string, number>}} keyed by seenJobKey
+ */
+export function earliestHistoryDates(cutoff) {
+  const dates = new Map();
+  const add = (line) => {
+    const firstSeen = historyDayBound(scanHistoryCell(line, 'first_seen'));
+    const status = (scanHistoryCell(line, 'status') || 'added').trim();
+    const posted = status === 'skipped_dup' ? NaN : historyDayBound(scanHistoryCell(line, 'posted_at'));
+    const bound = Math.min(Number.isNaN(firstSeen) ? Infinity : firstSeen, Number.isNaN(posted) ? Infinity : posted);
+    if (!(bound < cutoff)) return;
+    const key = seenJobKey(scanHistoryCell(line, 'url').trim());
+    if (!key) return;
+    const previous = dates.get(key);
+    if (previous === undefined || bound < previous) dates.set(key, bound);
+  };
+  return { add, dates };
 }
 
 // ── Posted-date lower bound (shared by the filter and the early-stop) ──
@@ -4254,18 +4308,22 @@ export function loadFingerprintHistory(historyPath = SCAN_HISTORY_PATH) {
  *   those URLs only, merged in file order as collectPostingAttributes does.
  * - `fingerprintHistory` (with `fingerprints`): collectFingerprintHistory's
  *   records, from any status.
+ * - `historyDates` (with `ageCutoff`): earliestHistoryDates' map, from any
+ *   status, for the posting-age filter (#8748).
  *
  * @param {(fn: (line: string) => void) => void} eachLine - Line source:
  *   forEachScanHistoryLine for a path, forEachScanHistoryTextLine for text.
- * @param {{attributeKeys?: Set<string>|null, fingerprints?: boolean, rows?: boolean}} [want]
+ * @param {{attributeKeys?: Set<string>|null, fingerprints?: boolean, rows?: boolean, ageCutoff?: number|null}} [want]
  */
-function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false, rows = false } = {}) {
+function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false, rows = false, ageCutoff = null } = {}) {
   const historyRows = [];
   const postingAttributes = new Map();
   const fingerprintHistory = [];
   const wantAttributes = attributeKeys && attributeKeys.size > 0;
+  const ages = Number.isFinite(ageCutoff) ? earliestHistoryDates(ageCutoff) : null;
   eachLine((line) => {
     if (!line.trim()) return;
+    if (ages) ages.add(line);
     const observational = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(scanHistoryCell(line, 'status') || 'added');
     const keepRow = rows && !observational;
     const keepFingerprint = fingerprints && scanHistoryCell(line, 'fingerprint').trim() !== '';
@@ -4280,7 +4338,7 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
       if (record) fingerprintHistory.push(record);
     }
   });
-  return { historyRows, postingAttributes, fingerprintHistory };
+  return { historyRows, postingAttributes, fingerprintHistory, historyDates: ages ? ages.dates : new Map() };
 }
 
 /**
@@ -4300,7 +4358,7 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
  *   Scan-history recheck policy, shared by the URL and company+role sets.
  * @param {(name: unknown) => string} [canonicalize=defaultCompanyNormalizer] -
  *   Company canonicalizer for the role keys.
- * @returns {{seen: Set<string>, recheckEligible: number, seenCompanyRoles: Set<string>, seenCompanyRoleBases: Set<string>, seenCompanyRoleRequisitions: Map<string, Set<string>>, locatedRequisitionsByBase: Map<string, Set<string>>, seenCompanyRoleLanguages: Map<string, Set<string>>, locatedLanguagesByBase: Map<string, Set<string>>, fingerprintHistory: Array<{url: string, dateStr: string, company: string, title: string, fingerprint: string}>}}
+ * @returns {{seen: Set<string>, recheckEligible: number, seenCompanyRoles: Set<string>, seenCompanyRoleBases: Set<string>, seenCompanyRoleRequisitions: Map<string, Set<string>>, locatedRequisitionsByBase: Map<string, Set<string>>, seenCompanyRoleLanguages: Map<string, Set<string>>, locatedLanguagesByBase: Map<string, Set<string>>, fingerprintHistory: Array<{url: string, dateStr: string, company: string, title: string, fingerprint: string}>, historyDates: Map<string, number>}}
  */
 // Same path seam as loadSeenUrls/appendToPipeline: anchored defaults, explicit
 // paths for a caller with its own lane or a test with a fixture.
@@ -4309,15 +4367,16 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   pipelinePath = PIPELINE_PATH,
   applicationsPath = APPLICATIONS_PATH,
   includeLocation = false,
+  ageCutoff = null,
 } = {}) {
   const pipelineText = readIfExists(pipelinePath);
   const applicationsText = readIfExists(applicationsPath);
   // One streamed pass over the history, keeping only what the readers below
   // use (seen URLs, posting attributes, company roles, fingerprints). The file
   // is never held whole: at a few hundred MB that alone cost over a GB.
-  const { historyRows, postingAttributes, fingerprintHistory } = readDedupHistory(
+  const { historyRows, postingAttributes, fingerprintHistory, historyDates } = readDedupHistory(
     (fn) => forEachScanHistoryLine(scanHistoryPath, fn),
-    { rows: true, fingerprints: true, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
+    { rows: true, fingerprints: true, ageCutoff, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
   );
   const { seen, recheckEligible, identityPromotableUrls, variants: seenUrlVariants } = collectSeenUrls(
     { pipelineText, applicationsText, historyRows },
@@ -4343,7 +4402,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
     resolveLocalRef: localJdPostingUrl,
     postingAttributes,
   });
-  return { seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory };
+  return { seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates };
 }
 
 // Standard skeleton created on fresh install — matches the format documented
@@ -5868,7 +5927,12 @@ async function main() {
   const dedupIncludeLanguage = resolveDedupIncludeLanguage(config);
   const preferredLanguages = resolvePreferredLanguages(config);
   const preferredLanguageRank = preferredLanguages.length ? preferredLanguageRanker(preferredLanguages) : null;
-  const dedupSnapshot = loadDedupSnapshot(historyPolicy, canonicalizeCompany, { includeLocation: dedupIncludeLocation });
+  const dedupSnapshot = loadDedupSnapshot(historyPolicy, canonicalizeCompany, {
+    includeLocation: dedupIncludeLocation,
+    ageCutoff: postingAgeFilter.cutoff,
+  });
+  // #8748: the earliest date scan-history knows for a URL, for the age filter.
+  const historyDates = dedupSnapshot.historyDates ?? new Map();
   const seenUrls = dedupSnapshot.seen;
   const seenUrlVariants = dedupSnapshot.seenUrlVariants ?? new Map();
   const seenCompanyRoles = dedupSnapshot.seenCompanyRoles;
@@ -6247,7 +6311,8 @@ async function main() {
           continue;
         }
         if (!company._isBoard) employerLocationAccepted.add(locationUrl);
-        if (!postingAgeFilter(job.postedAt, job.minAgeDays)) {
+        const knownSince = historyDates.get(seenJobKey(offerPostingUrl(job) || job.url));
+        if (!postingAgeFilter(job.postedAt, job.minAgeDays, knownSince)) {
           totalFilteredPostingAge++;
           st.age++;
           if (!dryRun) ageFilteredOffers.push({ ...job, source: sourceName });
