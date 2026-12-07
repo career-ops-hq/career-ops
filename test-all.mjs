@@ -83,7 +83,7 @@ import { join, dirname, basename, relative, delimiter } from 'path';
 import { tmpdir, availableParallelism } from 'os';
 import { fileURLToPath, pathToFileURL } from 'url';
 import * as yaml from 'js-yaml';
-import { pass, fail, failIn, failureList, warn, stripJsComments, run, runRejects, runAcrossUtcDay, runAcrossLocalDay, lastRunFailure, formatRunFailure, fileExists, finish, results, absorbResults, importSuiteContained, linkNodeModules, ROOT, QUICK, NODE, DEFAULT_SCRIPT_TIMEOUT_MS, NODE_TEST_BUDGET_FACTOR, getBash, toBashPath, hermeticGitEnv, pinSandboxDataRoot, exitOnInterrupt, ownRootEnv } from './tests/helpers.mjs';
+import { pass, fail, failIn, failureList, warn, stripJsComments, run, runRejects, runAcrossUtcDay, runAcrossLocalDay, lastRunFailure, describeRunEnd, formatRunFailure, fileExists, finish, results, absorbResults, importSuiteContained, linkNodeModules, ROOT, QUICK, NODE, DEFAULT_SCRIPT_TIMEOUT_MS, nodeTestBudgetMs, getBash, toBashPath, hermeticGitEnv, pinSandboxDataRoot, exitOnInterrupt, ownRootEnv } from './tests/helpers.mjs';
 import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { REQUIRED_TOOL_ENV, declaresTool } from './tests/required-tools.mjs';
 import { collectMjsFiles } from './lib/mjs-files.mjs';
@@ -348,12 +348,12 @@ async function runDiscovered(filter = null, tools = null) {
       // a bare 30s script budget cannot cover on slow-spawn platforms
       // (Windows). Derived from the helpers constant so sandbox runs that
       // shrink the default shrink this budget with it.
-      const out = run(NODE, ['--test', f], { timeout: DEFAULT_SCRIPT_TIMEOUT_MS * NODE_TEST_BUDGET_FACTOR });
+      const out = run(NODE, ['--test', f], { timeout: nodeTestBudgetMs(rel) });
       const failure = lastRunFailure();
       // run()'s timeout for node:test suites is the FACTOR-scaled budget above.
       // Said the way the parallel loop says it, since a killed suite has no
       // exit status to print — and the line reports the budget actually given.
-      const budgetMs = DEFAULT_SCRIPT_TIMEOUT_MS * NODE_TEST_BUDGET_FACTOR;
+      const budgetMs = nodeTestBudgetMs(rel);
       const how = failure?.code === 'ETIMEDOUT'
         ? `killed after ${budgetMs / 1000}s`
         : `exit ${failure?.status ?? '?'}`;
@@ -385,8 +385,8 @@ async function runDiscovered(filter = null, tools = null) {
 // and one that keeps the event loop open is cut off after a grace period
 // instead of riding along until finish(). Both are reported, not hidden.
 
-// A node:test suite gets DEFAULT_SCRIPT_TIMEOUT_MS × NODE_TEST_BUDGET_FACTOR
-// (tests/helpers.mjs), the same budget the in-process loop gives it.
+// A node:test suite gets nodeTestBudgetMs(rel) (tests/helpers.mjs): DEFAULT_SCRIPT_TIMEOUT_MS × NODE_TEST_BUDGET_FACTOR,
+// — the same budget the in-process loop gives it.
 // The serial loop has no limit for an imported suite at all; a child that never
 // exits must not hang the whole run, so this one is only a backstop.
 const PARALLEL_SUITE_TIMEOUT_MS = 5 * 60_000;
@@ -464,7 +464,7 @@ async function runSuiteInChild(f, scratch, index) {
     return { ms: 0, lingered: false, report: () => failIn(rel, SUITE_REFUSALS[kind](rel)) };
   }
   if (kind === 'node-test') {
-    const r = await spawnSuite(['--test', f], DEFAULT_SCRIPT_TIMEOUT_MS * NODE_TEST_BUDGET_FACTOR);
+    const r = await spawnSuite(['--test', f], nodeTestBudgetMs(rel));
     const how = r.timedOut ? `killed after ${Math.round(r.ms / 1000)}s` : `exit ${r.status ?? '?'}`;
     return { ms: r.ms, lingered: false, report: () => reportNodeTestSuite(rel, r.status === 0, r.stdout, r, how) };
   }
@@ -1246,7 +1246,7 @@ try {
     // something still notices it creeping. Nothing did: the reason
     // tracker-writer-lock-tests.mjs was killed rather than flagged is that
     // spending 29 of its 30 seconds looked exactly like spending 2 — the suite
-    // reported "runs OK" either way, right up to the run where it did not.
+    // reported a pass either way, right up to the run where it did not.
     //
     // So the ceiling is not the only signal any more. A script that eats most
     // of its budget says so while it is still passing, which is the point at
@@ -1262,7 +1262,7 @@ try {
     const status = result !== null ? 0 : (failure?.status ?? null);
     const crashed = result === null && crashedBeforeRunning(failure);
     if (status === expectExit && !crashed) {
-      pass(expectExit === 0 ? `${name} runs OK` : `${name} exits ${expectExit} as declared`);
+      pass(`${name} exits ${expectExit} as declared`);
     } else if (allowFail && status !== null && !crashed) {
       // Allowed, not confirmed: the exit depends on user data a developer's
       // copy may carry, so say what happened rather than why it might have.
@@ -1440,14 +1440,15 @@ try {
     fail('verify-cv-facts treated script contents as visible CV facts');
   }
 
-  const visibleResult = run(NODE, ['verify-cv-facts.mjs', visibleMetric], {
+  if (runRejects(NODE, ['verify-cv-facts.mjs', visibleMetric], {
+    stderr: /Metric-like claims absent from sources:\n\s+- 918273645 users/,
+  }, {
     stdio: ['pipe', 'pipe', 'pipe'],
     env: factEnv,
-  });
-  if (visibleResult === null) {
+  })) {
     pass('verify-cv-facts still flags visible unsupported metrics');
   } else {
-    fail('verify-cv-facts missed a visible unsupported metric');
+    fail(`verify-cv-facts missed a visible unsupported metric${formatRunFailure()}`);
   }
 
   rmSync(tmp, { recursive: true, force: true });
@@ -2700,18 +2701,23 @@ for (const f of skillEntrypoints) {
   }
 }
 
-// Check user files are NOT tracked (gitignored)
+// Check user files are NOT tracked and are gitignored. Untracked alone is not
+// enough: a file missing from .gitignore is one `git add .` away from a commit.
+// A failed git command is a failure here, never a pass.
 const userFiles = [
   'config/profile.yml', 'modes/_profile.md', 'portals.yml',
 ];
 for (const f of userFiles) {
   const tracked = run('git', ['ls-files', f]);
-  if (tracked === '') {
-    pass(`User file gitignored: ${f}`);
-  } else if (tracked === null) {
-    pass(`User file gitignored: ${f}`);
-  } else {
+  if (tracked === null) {
+    fail(`git ls-files failed for ${f}${formatRunFailure()}`);
+  } else if (tracked !== '') {
     fail(`User file IS tracked (should be gitignored): ${f}`);
+  } else if (run('git', ['check-ignore', '-q', f]) === null) {
+    // check-ignore exits 1 for "not ignored" and 128 for an error; either fails.
+    fail(`User file is not gitignored: ${f}${formatRunFailure()}`);
+  } else {
+    pass(`User file untracked and gitignored: ${f}`);
   }
 }
 
@@ -6472,6 +6478,8 @@ tracked_companies:
   writeFileSync(emptyKeywordPath, `
 title_filter:
   positive: ["AI", "   "]
+location_filter:
+  allow: ["Remote", "   "]
 tracked_companies:
   - name: "Acme"
     careers_url: "https://jobs.lever.co/acme"
@@ -6548,18 +6556,16 @@ tracked_companies:
     fail('validate-portals should accept templates/portals.example.yml');
   }
 
-  const invalidProviderResult = run(NODE, ['validate-portals.mjs', '--file', invalidProviderPath]);
-  if (invalidProviderResult === null) {
+  if (runRejects(NODE, ['validate-portals.mjs', '--file', invalidProviderPath], { stdout: 'tracked_companies[0].provider: unknown provider "missing-provider"' })) {
     pass('validate-portals rejects unknown explicit providers');
   } else {
-    fail('validate-portals should reject unknown explicit providers');
+    fail(`validate-portals should reject unknown explicit providers${formatRunFailure()}`);
   }
 
-  const emptyKeywordResult = run(NODE, ['validate-portals.mjs', '--file', emptyKeywordPath]);
-  if (emptyKeywordResult === null) {
+  if (runRejects(NODE, ['validate-portals.mjs', '--file', emptyKeywordPath], { stdout: /title_filter\.positive\[1\]: keyword must not be empty\n.*location_filter\.allow\[1\]: keyword must not be empty/ })) {
     pass('validate-portals rejects empty title/location keywords');
   } else {
-    fail('validate-portals should reject empty title/location keywords');
+    fail(`validate-portals should reject empty title/location keywords${formatRunFailure()}`);
   }
 
   const duplicateCompanyResult = run(NODE, ['validate-portals.mjs', '--file', duplicateCompanyPath]);
@@ -6569,11 +6575,10 @@ tracked_companies:
     fail('validate-portals should warn on duplicate enabled company names');
   }
 
-  const badContentFilterResult = run(NODE, ['validate-portals.mjs', '--file', badContentFilterPath]);
-  if (badContentFilterResult === null) {
+  if (runRejects(NODE, ['validate-portals.mjs', '--file', badContentFilterPath], { stdout: 'content_filter.positive[1]: keyword must not be empty' })) {
     pass('validate-portals rejects empty content_filter keywords');
   } else {
-    fail('validate-portals should reject empty content_filter keywords');
+    fail(`validate-portals should reject empty content_filter keywords${formatRunFailure()}`);
   }
 
   const deadByTitleKeywordResult = run(NODE, ['validate-portals.mjs', '--file', deadByTitleKeywordPath]);
@@ -6583,11 +6588,10 @@ tracked_companies:
     fail('validate-portals should warn (not error) on a dead by_title_keyword entry');
   }
 
-  const badVisaFilterResult = run(NODE, ['validate-portals.mjs', '--file', badVisaFilterPath]);
-  if (badVisaFilterResult === null) {
+  if (runRejects(NODE, ['validate-portals.mjs', '--file', badVisaFilterPath], { stdout: /visa_filter\.require_mention: must be a boolean when set\n.*visa_filter\.positive\[1\]: keyword must not be empty/ })) {
     pass('validate-portals rejects invalid visa_filter (empty keyword / non-boolean require_mention)');
   } else {
-    fail('validate-portals should reject invalid visa_filter');
+    fail(`validate-portals should reject invalid visa_filter${formatRunFailure()}`);
   }
 
   rmSync(tmp, { recursive: true, force: true });
@@ -12114,9 +12118,7 @@ try {
     // --dry-run): must error, exit 1, and — critically — never reach the
     // write path.
     writeFileSync(tracker, seedTracker);
-    const checkResult = run(NODE, ['dedup-tracker.mjs', '--check'], { env });
-    const checkFailure = lastRunFailure();
-    if (checkResult === null && checkFailure?.status === 1 && /unrecognized flag/i.test(checkFailure.stderr)) {
+    if (runRejects(NODE, ['dedup-tracker.mjs', '--check'], { stderr: 'unrecognized flag(s): --check' }, { env })) {
       pass('dedup-tracker --check (unrecognized flag) errors and exits 1 (#2744 repro)');
     } else {
       fail(`dedup-tracker --check should error and exit 1 with an "unrecognized flag" message: ${formatRunFailure()}`);
@@ -12132,10 +12134,8 @@ try {
     // short-circuits, otherwise `dedup-tracker.mjs --help --check` would
     // exit 0 instead of erroring.
     writeFileSync(tracker, seedTracker);
-    const mixedResult = run(NODE, ['dedup-tracker.mjs', '--help', '--check'], { env });
-    const mixedFailure = lastRunFailure();
-    if (mixedResult === null && mixedFailure?.status === 1 && /unrecognized flag/i.test(mixedFailure.stderr)
-        && !/Usage:/.test(mixedFailure.stdout || '')) {
+    if (runRejects(NODE, ['dedup-tracker.mjs', '--help', '--check'], { stderr: 'unrecognized flag(s): --check' }, { env })
+        && !/Usage:/.test(lastRunFailure().stdout)) {
       pass('dedup-tracker --help --check still rejects the unrecognized flag (#2746)');
     } else {
       fail(`dedup-tracker --help+--check should still error, not exit clean: ${formatRunFailure()}`);
@@ -15933,10 +15933,14 @@ try {
   // the per-request call must NOT re-embed the full systemPrompt inline (that
   // would defeat stable-prefix caching and duplicate the context)
   const noInlinePrefix = !/generateContent\(\[[\s\S]*?\{\s*text:\s*systemPrompt\s*\}/.test(src);
-  // inline template, or a named turn (#5571 hands the same turn to the PII guard first in the same block)
+  // inline template, or a named turn (#5571 hands the same turn to the PII guard
+  // first in the same block). The named form is built either from the literal or
+  // from untrustedInput(), the shared data-not-instructions envelope every
+  // evaluator now spreads in.
+  const namedJdTurn = '(?:`JOB DESCRIPTION TO EVALUATE[^`]*`|untrustedInput\\([^)]*\\))';
   const carriesJdTurn =
     /generateContent\(`JOB DESCRIPTION TO EVALUATE/.test(src) ||
-    /(?:const|let|var)\s+(\w+)\s*=\s*`JOB DESCRIPTION TO EVALUATE[^`]*`[^{}]*?assertGoogleRequestAllowed\(\s*\{[^{}]*?\bturns:\s*\[\s*\1\s*\][^{}]*?\}\s*\);?[^{}]*?await\s+(?:\w+\.)?generateContent\(\s*\1\s*\)/.test(src);
+    new RegExp(`(?:const|let|var)\\s+(\\w+)\\s*=\\s*${namedJdTurn}[^{}]*?assertGoogleRequestAllowed\\(\\s*\\{[^{}]*?\\bturns:\\s*\\[\\s*\\1\\s*\\][^{}]*?\\}\\s*\\);?[^{}]*?await\\s+(?:\\w+\\.)?generateContent\\(\\s*\\1\\s*\\)`).test(src);
   if (usesSystemInstruction && noInlinePrefix && carriesJdTurn) {
     pass('gemini-eval moves the static prefix to systemInstruction and sends only the JD turn (#1709)');
   } else {
@@ -17759,16 +17763,19 @@ try {
       // Three distinct states, so the message never misdescribes the failure: the
       // unreadable case already called fail() above, an empty directory is its own
       // fault, and only a non-empty list is actually run.
+      // One budget for the run() timeout and the message that reports it.
+      const WEB_UNIT_BUDGET_MS = 180000;
       if (webUnits.length === 0) {
         if (existsSync(join(ROOT, 'web', 'tests', 'lib'))) {
           fail('web/tests/lib contains no *.test.mjs — the #2185 unit suites are not being gated');
         }
-      } else if (run(NODE, ['--experimental-strip-types', '--test', ...webUnits], { timeout: 180000 }) !== null) {
+      } else if (run(NODE, ['--experimental-strip-types', '--test', ...webUnits], { timeout: WEB_UNIT_BUDGET_MS }) !== null) {
         pass('web pdf write-scope unit suites pass (#2185)');
       } else {
-        // The signal distinguishes a timeout/kill from an assertion failure —
-        // run()'s default 30s is short for six suites in one child process.
-        const killed = lastRunFailure()?.signal;
+        // A timeout/kill must read differently from an assertion failure.
+        // node --test handles SIGTERM and exits 1, so the signal alone misses
+        // it; describeRunEnd() also reads the ETIMEDOUT code (#8375).
+        const how = describeRunEnd(lastRunFailure(), WEB_UNIT_BUDGET_MS);
         // Surface the child's own output, for the same reason the per-file
         // node:test path does (see runDiscovered): a bare "failed" is not
         // actionable. It matters MORE here, because this is one child running
@@ -17777,7 +17784,7 @@ try {
         // which of the hundred broke. A flake that only reproduces on a slow
         // runner is then undiagnosable by construction, which is the half of
         // #4017 that outlived its own test.
-        fail(`web pdf write-scope unit suites failed${killed ? ` (killed: ${killed})` : ''} (run: node --experimental-strip-types --test ${webUnits.join(' ')})${formatRunFailure()}`);
+        fail(`web pdf write-scope unit suites failed (${how}) (run: node --experimental-strip-types --test ${webUnits.join(' ')})${formatRunFailure()}`);
       }
 
       // Parity: everything web/package.json would run must be something we DO run.

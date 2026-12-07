@@ -15,7 +15,8 @@
  *   3. No employer name → `unidentified` (AGENTS.md step 5: a Block G signal; never guess).
  *   4. Find the employer's board: `tracked_companies` in portals.yml, then ATS links
  *      of the same company already in data/scan-history.tsv, then slug probing over
- *      the discover-ats vendors (plus Personio). No board → `no_board`.
+ *      the discover-ats vendors (plus Personio). An empty SmartRecruiters probe is
+ *      no board: that API answers an empty list for any slug (#4179). No board → `no_board`.
  *   5. List every board found and match the title:
  *      - the same title (gender tags dropped, `Sr.` → `senior`), the only near
  *        title (token Dice ≥ 0.8) when both have three words or more, or the
@@ -45,7 +46,7 @@ import { normalizeCompany } from './tracker-utils.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
 import { makeHttpCtx } from './providers/_http.mjs';
 import { ripplingBoardSlug } from './providers/_rippling-board.mjs';
-import { buildCandidateUrls, deriveSlug } from './discover-ats.mjs';
+import { buildCandidateUrls, deriveSlug, emptyProbeProvesNothing } from './discover-ats.mjs';
 import { buildBoardUrl } from './lib/ats-board-url.mjs';
 import { forEachScanHistoryLine, forEachScanHistoryTextLine, scanHistoryCell } from './lib/scan-history-columns.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -284,7 +285,11 @@ export async function confirmAtEmployer(posting, deps = {}) {
   const boards = knownBoards(company, { portalsText, historyText, historyPath }).map((url) => ({ url, source: 'known' }));
   if (!boards.length) {
     const probed = await Promise.all(candidates(company).map(async (c) => [c, await listBoard(c, company)]));
-    for (const [c, jobs] of probed) if (Array.isArray(jobs)) { boards.push({ url: c, source: 'probe' }); lists.set(c, jobs); }
+    for (const [c, jobs] of probed) {
+      // An empty SmartRecruiters answer comes back for any slug, so it is no board (#4179).
+      if (!Array.isArray(jobs) || (!jobs.length && emptyProbeProvesNothing(c))) continue;
+      boards.push({ url: c, source: 'probe' }); lists.set(c, jobs);
+    }
   }
   if (!boards.length) return out({ verdict: 'no_board', evidence: `no ATS board found for "${company}"` });
 

@@ -84,9 +84,10 @@ import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, forEachScanHistoryLine, forEachScanHistoryTextLine, parseScanHistoryLine, parsedScanHistory, scanHistoryCell, scanHistoryRawCell } from './lib/scan-history-columns.mjs';
 import { closesAtIso } from './lib/posting-close.mjs';
+import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
-import { canonicalJobKey, normalizeUrl, LANGUAGE_PARAMS, languageSubtag, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
+import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { robotsAllows } from './robots-check.mjs';
@@ -465,6 +466,10 @@ export function matchedTitleKeywords(title, titleFilter) {
 //     matches, so block: [Dublin] does not drop "Dublin, OH".
 //   - `block` matches → reject
 //   - `allow` empty → pass (already cleared block)
+//   - an `always_allow` or `allow` keyword matches the METRO of a US suburb
+//     ("Round Rock, TX" is in "Austin, TX") → pass. Checked after both block
+//     tiers, which never read the metro, and a keyword that also names the
+//     metro's state ("TX", "New York") gains nothing here.
 //   - `allow` non-empty → must match a keyword, an exact worldwide label when
 //     non-strict and both allow-lists contain only countries (#6413), OR the
 //     TITLE carries an explicit remote marker (see titleSignalsRemote below),
@@ -598,62 +603,10 @@ function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
     });
 }
 
-// Frozen USPS state-name + abbreviation table. Not a world gazetteer: only
+// USPS_STATES is a state-name + abbreviation table. Not a world gazetteer: only
 // consulted when always_allow already names the United States as a country,
 // so EU-targeted configs (no US token) keep their previous semantics.
 const US_COUNTRY_ALWAYS_ALLOW = new Set(['united states', 'usa', 'u.s.', 'u.s.a.']);
-const USPS_STATES = Object.freeze([
-  Object.freeze(['alabama', 'al']),
-  Object.freeze(['alaska', 'ak']),
-  Object.freeze(['arizona', 'az']),
-  Object.freeze(['arkansas', 'ar']),
-  Object.freeze(['california', 'ca']),
-  Object.freeze(['colorado', 'co']),
-  Object.freeze(['connecticut', 'ct']),
-  Object.freeze(['delaware', 'de']),
-  Object.freeze(['florida', 'fl']),
-  Object.freeze(['georgia', 'ga']),
-  Object.freeze(['hawaii', 'hi']),
-  Object.freeze(['idaho', 'id']),
-  Object.freeze(['illinois', 'il']),
-  Object.freeze(['indiana', 'in']),
-  Object.freeze(['iowa', 'ia']),
-  Object.freeze(['kansas', 'ks']),
-  Object.freeze(['kentucky', 'ky']),
-  Object.freeze(['louisiana', 'la']),
-  Object.freeze(['maine', 'me']),
-  Object.freeze(['maryland', 'md']),
-  Object.freeze(['massachusetts', 'ma']),
-  Object.freeze(['michigan', 'mi']),
-  Object.freeze(['minnesota', 'mn']),
-  Object.freeze(['mississippi', 'ms']),
-  Object.freeze(['missouri', 'mo']),
-  Object.freeze(['montana', 'mt']),
-  Object.freeze(['nebraska', 'ne']),
-  Object.freeze(['nevada', 'nv']),
-  Object.freeze(['new hampshire', 'nh']),
-  Object.freeze(['new jersey', 'nj']),
-  Object.freeze(['new mexico', 'nm']),
-  Object.freeze(['new york', 'ny']),
-  Object.freeze(['north carolina', 'nc']),
-  Object.freeze(['north dakota', 'nd']),
-  Object.freeze(['ohio', 'oh']),
-  Object.freeze(['oklahoma', 'ok']),
-  Object.freeze(['oregon', 'or']),
-  Object.freeze(['pennsylvania', 'pa']),
-  Object.freeze(['rhode island', 'ri']),
-  Object.freeze(['south carolina', 'sc']),
-  Object.freeze(['south dakota', 'sd']),
-  Object.freeze(['tennessee', 'tn']),
-  Object.freeze(['texas', 'tx']),
-  Object.freeze(['utah', 'ut']),
-  Object.freeze(['vermont', 'vt']),
-  Object.freeze(['virginia', 'va']),
-  Object.freeze(['washington', 'wa']),
-  Object.freeze(['west virginia', 'wv']),
-  Object.freeze(['wisconsin', 'wi']),
-  Object.freeze(['wyoming', 'wy']),
-]);
 
 // 2-letter codes: comma-state (", OH" / ",OH, USA") or a trailing token
 // ("Dublin OH", Workday URL hint "dublin oh"). Not a generic word-boundary —
@@ -806,6 +759,23 @@ const GENERIC_REMOTE_ALLOW = new Set(['remote', 'remote work', 'work from home',
 const US_STATE_NAMES = new Set(USPS_STATES.map(([name]) => name).filter(name => !US_STATE_NAMES_ALSO_COUNTRIES.has(name)));
 const US_STATE_NAME_MATCHERS = [...US_STATE_NAMES].map(compileLocationKeyword);
 
+// Does any keyword name the metro of one of the posting's US places? A keyword
+// that matches the metro's state on its own is a state entry, and a metro can
+// cross a state line ("Overland Park, KS" is in "Kansas City, MO"), so it does
+// not count.
+function matchesMetro(original, matchers) {
+  const { metro } = normalizeLocation(original);
+  if (!metro) return false;
+  return metro.split('; ').some((name) => {
+    const code = name.slice(-2);
+    const stateName = USPS_STATES.find(([, abbr]) => abbr === code.toLowerCase())?.[0] ?? '';
+    return matchers.some((m) => m(name.toLowerCase(), name)
+      && !m(code.toLowerCase(), code)
+      && !m(stateName, stateName)
+      && !m(`, ${code.toLowerCase()}`, `, ${code}`));
+  });
+}
+
 // `url` and `title` are optional. Callers that omit them get the original
 // location-only semantics, which is what the existing unit tests exercise.
 export function buildLocationFilter(locationFilter) {
@@ -882,6 +852,7 @@ export function buildLocationFilter(locationFilter) {
     if (allow.length === 0) return true;
     const allowHits = allow.filter(matches);
     if (allowHits.some(m => !genericRemoteAllow.has(m))) return true;
+    if (matchesMetro(original, [...alwaysAllow, ...allow])) return true;
     if (allowHits.length > 0) return !outsideHome(original, hint);
     if (!strict && countryOnlyAllow && WORLDWIDE_LOCATION_LABELS.has(lower)) return true;
     // Last resort only. Deliberately placed AFTER `block` so a remote title can
@@ -3973,7 +3944,9 @@ function sanitizePipelineUrl(value) {
   // a backtick opens inline code, and `<`/`>` can be read as HTML. Encoding
   // keeps the value a URL (a server decodes it back) where HTML-escaping would
   // turn it into markup the reader has to unescape.
-  return safePostingUrl(value)
+  // Tracking params come off first, so the row a person opens carries no click
+  // or campaign ids. Dedup is unaffected: canonicalJobKey already ignores them.
+  return stripTrackingParams(safePostingUrl(value))
     .replace(/[\\[\]]/g, char => MARKDOWN_ESCAPE_CHARS[char])
     .replace(/`/g, '%60')
     .replace(/</g, '%3C')
@@ -4080,6 +4053,7 @@ function postedAtIsoDate(postedAt) {
   return new Date(postedAt).toISOString().slice(0, 10);
 }
 export function formatScanHistoryRow(offer, date, status = 'added') {
+  const place = normalizeLocation(offer.location);
   const record = {
     url: offerPostingUrl(offer),
     first_seen: date,
@@ -4117,6 +4091,11 @@ export function formatScanHistoryRow(offer, date, status = 'added') {
     // Job.employmentType, normalized again so a local parser's raw label
     // ("Contractor") is stored the way a provider's is; '' when unknown.
     employment_type: normalizeEmploymentType(offer.employmentType) ?? '',
+    // `location` above stays as the provider wrote it, the way `company` does
+    // beside `normalized_company`.
+    normalized_location: place.location,
+    work_mode: place.workMode,
+    metro: place.metro,
   };
   return SCAN_HISTORY_COLUMNS.map((name) => sanitizeTsvField(record[name])).join('\t');
 }
@@ -4593,20 +4572,22 @@ export async function appendToPipeline(offers, {
 
     const headings = [...text.matchAll(/^##[ \t].*$/gm)];
     const pending = headings.find(h => sectionKind(h[0]) === 'pending');
+    const eol = text.includes('\r\n') ? '\r\n' : '\n';
 
     if (!pending) {
       // No Pending section found — insert one before Processed (or at end)
       const processed = headings.find(h => sectionKind(h[0]) === 'processed');
       const insertAt = processed ? processed.index : text.length;
-      const block = `\n## Pending\n\n` + rows.join('\n') + '\n\n';
+      const block = `${eol}## Pending${eol}${eol}` + rows.join(eol) + eol + eol;
       text = text.slice(0, insertAt) + block + text.slice(insertAt);
     } else {
       // Find the end of existing Pending content (next ## or end)
       const afterMarker = pending.index + pending[0].length;
       const nextSection = text.indexOf('\n## ', afterMarker);
-      const insertAt = nextSection === -1 ? text.length : nextSection;
+      // Land before the \r of a CRLF line break so it stays one break.
+      const insertAt = nextSection === -1 ? text.length : (text[nextSection - 1] === '\r' ? nextSection - 1 : nextSection);
 
-      const block = '\n' + rows.join('\n') + '\n';
+      const block = eol + rows.join(eol) + eol;
       text = text.slice(0, insertAt) + block + text.slice(insertAt);
     }
 
@@ -5219,9 +5200,9 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
     hadBrowserOffer = true;
     return page;
   }
-  const checkPage = (page, url) => headed
-    ? checkUrlLivenessWithFallback(page, url, { getHeadedPage: () => headed.get(), robotsGate })
-    : checkUrlLiveness(page, url);
+  const checkPage = (page, url, expectedTitle = '') => headed
+    ? checkUrlLivenessWithFallback(page, url, { getHeadedPage: () => headed.get(), robotsGate, expectedTitle })
+    : checkUrlLiveness(page, url, { expectedTitle });
 
   // Two permanent buckets, one observational, one transient passthrough:
   //   verified  → active pages, transient nav errors and a still-empty page
@@ -5251,7 +5232,7 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
       // as in check-liveness.mjs. Only an inconclusive null needs the browser.
       if (!verdict) {
         offerPage = await browserForOffer();
-        verdict = await checkPage(offerPage, verifyTargetUrl(offer));
+        verdict = await checkPage(offerPage, verifyTargetUrl(offer), offer.title);
       }
       const { result, code, reason } = verdict;
       if (result === 'expired') {

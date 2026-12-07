@@ -346,6 +346,55 @@ computrabajoHelp.result === 'uncertain' && computrabajoHelp.code === 'no_apply_c
   ? pass('the "¿Cómo postularme?" help link is not an Apply control')
   : fail(`the help link alone classified ${computrabajoHelp.result}/${computrabajoHelp.code}, expected uncertain/no_apply_control`);
 
+console.log('\nliveness-core — the Apple "Submit Resume" control');
+
+// jobs.apple.com labels Apply "Submit Resume". Without a pattern for it a live
+// posting read no_apply_control. The label counts on that host only, and at the
+// start of a control only, so a link that merely contains the phrase is not an
+// Apply control.
+const appleUrl = 'https://jobs.apple.com/en-us/details/200000000/software-engineer';
+const appleBody = 'Summary\nJoin a team that builds and operates the services behind products used by people around the world.\n'.repeat(4);
+// The control walk joins the visible text and the aria-label into one string.
+for (const label of ['Submit Resume', 'Submit Résumé', 'Submit Resume Submit Resume: Software Engineer 200000000']) {
+  const appleApply = classifyLiveness({
+    status: 200,
+    requestedUrl: appleUrl,
+    finalUrl: appleUrl,
+    bodyText: appleBody,
+    applyControls: ['Share', label],
+  });
+  appleApply.result === 'active' && appleApply.code === 'apply_control_visible'
+    ? pass(`"${label}" marks an Apple posting active`)
+    : fail(`"${label}" classified ${appleApply.result}/${appleApply.code}, expected active/apply_control_visible`);
+}
+const appleHelp = classifyLiveness({
+  status: 200,
+  requestedUrl: appleUrl,
+  finalUrl: appleUrl,
+  bodyText: appleBody,
+  applyControls: ['Share', 'How do I submit resume updates?'],
+});
+appleHelp.result === 'uncertain' && appleHelp.code === 'no_apply_control'
+  ? pass('a help link with "submit resume" mid-label is not an Apply control')
+  : fail(`the help link alone classified ${appleHelp.result}/${appleHelp.code}, expected uncertain/no_apply_control`);
+
+for (const otherUrl of [
+  'https://careers.example.com/job/200000000',
+  'https://jobs.apple.com.example.com/en-us/details/200000000/software-engineer',
+]) {
+  const elsewhere = classifyLiveness({
+    status: 200,
+    requestedUrl: otherUrl,
+    finalUrl: otherUrl,
+    bodyText: appleBody,
+    applyControls: ['Share', 'Submit Resume'],
+  });
+  const host = new URL(otherUrl).hostname;
+  elsewhere.result === 'uncertain' && elsewhere.code === 'no_apply_control'
+    ? pass(`"Submit Resume" on ${host} is not an Apply control`)
+    : fail(`"Submit Resume" on ${host} classified ${elsewhere.result}/${elsewhere.code}, expected uncertain/no_apply_control`);
+}
+
 console.log('\nliveness-core — Bulgarian apply controls');
 
 // dev.bg and zaplata.bg label Apply "Кандидатствай", wherewework.bg
@@ -1006,3 +1055,29 @@ for (const notice of ['Når søknadsfristen er utløpt, blir søkerlisten offent
     ? pass(`"${notice}" leaves a Norwegian posting active`)
     : fail(`"${notice}" classified ${open.result}/${open.code}, expected active/apply_control_visible`);
 }
+
+console.log('\nliveness-core — the ITJobs.pt closed-ad banner');
+
+// ITJobs.pt answers a closed ad with HTTP 200, the banner below and a list of
+// related live ads; the apply addresses of a live ad sit behind a sign-in, so
+// neither page has an apply control. Before the pattern both read
+// no_apply_control (uncertain) and a closed ad was never dropped.
+const itjobsUrl = 'https://www.itjobs.pt/oferta/517413/devsecops';
+const itjobsRelated = 'Outros anúncios relacionados poderão ser do seu interesse:\nSenior DevSecOps Engineer\nLisboa\nPlatform Engineer\nPorto\n'.repeat(3);
+const itjobs = (bodyText, applyControls = []) => classifyLiveness({ status: 200, requestedUrl: itjobsUrl, finalUrl: itjobsUrl, bodyText, applyControls });
+for (const banner of [
+  'Anúncio inactivo\nO anúncio que procura expirou ou terá já sido removido.',
+  'O ANUNCIO QUE PROCURA EXPIROU OU TERA JA SIDO REMOVIDO',
+]) {
+  for (const controls of [[], ['Candidatar']]) {
+    const r = itjobs(`${banner}\n${itjobsRelated}`, controls);
+    r.result === 'expired' && r.code === 'expired_body'
+      ? pass(`ITJobs.pt "${banner.split('\n').pop()}" -> expired (controls: ${controls.length})`)
+      : fail(`ITJobs.pt closed ad classified ${r.result}/${r.code}, expected expired/expired_body`);
+  }
+}
+// A live ad whose copy says a certificate or a contract expired stays as it was.
+const itjobsLive = itjobs(`DevSecOps Engineer\nO certificado do anúncio anterior expirou; procuramos alguém para o renovar.\n${itjobsRelated}`);
+itjobsLive.result !== 'expired'
+  ? pass('ITJobs.pt live ad that mentions "expirou" elsewhere is not read as closed')
+  : fail(`ITJobs.pt live ad classified ${itjobsLive.result}/${itjobsLive.code}, expected not expired`);

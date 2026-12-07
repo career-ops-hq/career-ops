@@ -105,7 +105,9 @@ const BANDS = [
  * @returns {{ latestType: string|null, feedback: string[] }}
  */
 export function parseOutcomeJournal(text) {
-  const entries = String(text ?? '').split(/^## Entry: /m).slice(1);
+  // A journal saved with CRLF endings (a Windows editor) keeps its blockquote
+  // lines intact only after the endings are normalized: `.` stops at the CR.
+  const entries = String(text ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split(/^## Entry: /m).slice(1);
   let latestType = null;
   const feedback = [];
   for (const entry of entries) {
@@ -121,7 +123,7 @@ export function parseOutcomeJournal(text) {
     if (typeMatch) latestType = canonicalOutcome(typeMatch[1]);
     // Feedback is a blockquote under "Verbatim Feedback"; "None recorded" is
     // the explicit empty marker outcome.mjs writes, not user content.
-    const fbMatch = entry.match(/- \*\*Verbatim Feedback\*\*:\n((?:> .*\n?)+)/);
+    const fbMatch = entry.match(/- \*\*Verbatim Feedback\*\*:[ \t]*\n((?:> .*\n?)+)/);
     if (fbMatch) {
       const fb = fbMatch[1].split('\n').map((l) => l.replace(/^> ?/, '').trim()).filter(Boolean).join(' ');
       if (fb && fb !== 'None recorded') feedback.push(fb);

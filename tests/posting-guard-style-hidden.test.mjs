@@ -37,7 +37,7 @@ test('styleHidden catches !important, spacing, and CSS comment variants of hidde
     ['display/*comment*/: none', 'display:none'],
     ['display: none /* unclosed', 'display:none'],
     ["content: '/*'; display: none", 'display:none'],
-    ['left: -9999px !important', 'off-canvas'],
+    ['position: absolute; left: -9999px !important', 'off-canvas'],
     ['clip-path: inset(100%) !important', 'clipped'],
   ];
 
