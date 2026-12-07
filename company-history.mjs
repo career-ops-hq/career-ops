@@ -299,6 +299,12 @@ export function loadFollowupRows(rootDir = DATA_ROOT, overridePath) {
 function rowsFromCompanyKeysTouchingCard(rows, companyName) {
   const cardKey = normalizeCompany(String(companyName || ''));
   if (!cardKey) return rows;
+  // The card key below keeps characters like 株 that companyKey strips, so an
+  // abbreviated row (アカネ（株）) fails both textual matches against a bare
+  // card name while unscoped detection groups them together. Accept the row
+  // when the stripped keys agree and the explicit forms do not conflict —
+  // a missing form on either side is compatible, KK vs GK is not.
+  const cardStrippedKey = companyKey({ company: String(companyName || '') });
   const groups = new Map();
   for (const row of rows) {
     // companyKey strips CJK legal forms, so keep the explicit form in the
@@ -314,7 +320,9 @@ function rowsFromCompanyKeysTouchingCard(rows, companyName) {
     for (const row of group) {
       // The same variants getCompanyCard() accepts, or the card it falls back
       // to would lose its clusters.
-      if (normalizeCompany(row.company) === cardKey || companiesMatchIgnoringCorporateForm(row.company, companyName)) {
+      if (normalizeCompany(row.company) === cardKey
+        || companiesMatchIgnoringCorporateForm(row.company, companyName)
+        || (cardStrippedKey && companyKey(row) === cardStrippedKey && !hasConflictingCjkLegalForm(row.company, companyName))) {
         onCard = true;
         break;
       }
@@ -601,11 +609,13 @@ export function buildCompanyCards(sources, opts = {}) {
   // function that built the lookup (see isAggregatorCompany).
   const aggregatorNameByCardKey = new Map();
   if (sources.aggregators instanceof Map) {
-    for (const rawName of sources.aggregators.values()) {
-      const cardKey = normalizeCompany(String(rawName || ''));
-      if (!cardKey) continue;
-      aggregatorNameByCardKey.set(cardKey, rawName);
-      keys.add(cardKey);
+    for (const value of sources.aggregators.values()) {
+      for (const rawName of Array.isArray(value) ? value : [value]) {
+        const cardKey = normalizeCompany(String(rawName || ''));
+        if (!cardKey) continue;
+        aggregatorNameByCardKey.set(cardKey, rawName);
+        keys.add(cardKey);
+      }
     }
   }
 
@@ -685,7 +695,10 @@ export function isAggregatorCompany(companyName, aggregators) {
   // loadAggregatorCompanies returns — an explicit-form conflict on both sides
   // names two different legal entities, and the flag for one is not the other's.
   const listed = aggregators instanceof Map ? aggregators.get(key) : undefined;
-  if (typeof listed === 'string' && hasConflictingCjkLegalForm(raw, listed)) return false;
+  const names = Array.isArray(listed) ? listed : (typeof listed === 'string' ? [listed] : []);
+  // Every flagged name under the key counts: a company flagged in its own
+  // right is covered even when another entity shares the stripped key.
+  if (names.length > 0 && !names.some((n) => !hasConflictingCjkLegalForm(raw, n))) return false;
   return true;
 }
 

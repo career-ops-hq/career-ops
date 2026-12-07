@@ -356,3 +356,18 @@ test('local gate: a KK and a GK with the same stripped key are not deduped toget
   assert.strictEqual(gate.check(gk), null);
   assert.strictEqual(gate.check({ ...gk, url: 'https://seek.test/job/4' }), 'duplicate-role');
 });
+
+test('local gate: a bare name dedupes against the abbreviated explicit form', () => {
+  const open = () => ({ titleFilter: () => true, locationFilter: () => true, blacklist: new Map(), seen: new Set() });
+  const gate = createLocalGate({ gateOptions: open(), seenRoles: new Set() });
+  const abbr = { url: 'https://seek.test/job/1', company: 'アカネ（株）', title: 'Platform Engineer', location: 'Tokyo' };
+  assert.strictEqual(gate.check(abbr), null);
+  assert.strictEqual(gate.check({ ...abbr, url: 'https://seek.test/job/2', company: 'アカネ' }), 'duplicate-role');
+  const gate2 = createLocalGate({ gateOptions: open(), seenRoles: new Set() });
+  const bare = { url: 'https://seek.test/job/3', company: 'アカネ', title: 'Platform Engineer', location: 'Tokyo' };
+  assert.strictEqual(gate2.check(bare), null);
+  assert.strictEqual(gate2.check({ ...bare, url: 'https://seek.test/job/4', company: '株式会社アカネ' }), 'duplicate-role');
+  // A bare name is compatible with either entity, so it dedupes against both;
+  // only two EXPLICIT conflicting forms (KK vs GK) stay separate.
+  assert.strictEqual(gate2.check({ ...bare, url: 'https://seek.test/job/5', company: '合同会社アカネ' }), 'duplicate-role');
+});

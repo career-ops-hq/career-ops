@@ -164,7 +164,13 @@ export function companyTitleFilters(cfg) {
     if (prior) {
       prior.positive.push(...positives);
       prior.names.push(String(entry.name));
-    } else byCompany.set(key, { company: String(entry.name), names: [String(entry.name)], positive: [...positives] });
+      prior.contribs.push({ name: String(entry.name), positive: [...positives] });
+    } else byCompany.set(key, {
+      company: String(entry.name),
+      names: [String(entry.name)],
+      positive: [...positives],
+      contribs: [{ name: String(entry.name), positive: [...positives] }],
+    });
   }
   return byCompany;
 }
@@ -176,11 +182,15 @@ export function audit(titleFilter, history, scoresByUrl, companyFilters = new Ma
   const stats = new Map(positives.map((k) => [k, newStat(k)]));
   // A company's own filter replaces the global one: its rows are replayed against it.
   const scopes = new Map();
-  for (const [key, { company, names, positive }] of companyFilters) {
+  for (const [key, { company, names, positive, contribs }] of companyFilters) {
     const own = dedupePositives(positive).positives;
+    // Keyword provenance is kept per contributing entry: the pooled key
+    // merges a KK with a GK, and a row must only ever be replayed against
+    // the entries whose explicit form does not conflict with it.
+    const kept = contribs ?? [{ name: names?.[0] ?? company, positive }];
     scopes.set(key, {
       filter: { positive: own },
-      names: names ?? [company],
+      contribs: kept.map((c) => ({ name: c.name, positive: dedupePositives(c.positive).positives })),
       stats: new Map(own.map((k) => [k, { company, ...newStat(k) }])),
     });
   }
@@ -194,12 +204,17 @@ export function audit(titleFilter, history, scoresByUrl, companyFilters = new Ma
   for (const row of history) {
     const scopeFor = scopes.size && row.company ? scopes.get(companyKey(row.company)) : undefined;
     // normalizeCompanyName strips CJK legal forms, so the key alone merges a
-    // KK with a GK: a scope applies only when a contributing entry does not
-    // conflict with the row's explicit form (a bare entry or row matches either).
-    const scope = scopeFor && scopeFor.names.some((n) => !hasConflictingCjkLegalForm(row.company, n))
-      ? scopeFor
-      : undefined;
-    const hit = matchedTitleKeywords(row.title, scope ? scope.filter : filter);
+    // KK with a GK: only the entries compatible with the row's explicit form
+    // contribute keywords (a bare entry or row matches either side), and the
+    // other entity's keywords never reach it.
+    const compatible = scopeFor
+      ? scopeFor.contribs.filter((c) => !hasConflictingCjkLegalForm(row.company, c.name))
+      : [];
+    const scope = compatible.length > 0 ? scopeFor : undefined;
+    const rowFilter = !scope ? filter
+      : compatible.length === scope.contribs.length ? scope.filter
+      : { positive: [...new Set(compatible.flatMap((c) => c.positive))] };
+    const hit = matchedTitleKeywords(row.title, rowFilter);
     if (hit.length === 0) {
       // Present in history but matched nothing: the filter changed since this
       // row was recorded. Worth surfacing rather than silently dropping.

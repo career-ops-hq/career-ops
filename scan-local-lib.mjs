@@ -103,6 +103,42 @@ export function createLocalGate({ config = {}, gateOptions = {}, seenRoles } = {
     ? companyRoleDedupKey(offer.company, offer.title, dedupCanonicalizer, offer.location)
     : baseKeyOf(offer));
 
+  // The form marker dedupCanonicalizer embeds (key + "\u0000<form>") makes
+  // exact-key comparison too weak in both directions: a bare name must still
+  // match the same company written with an abbreviated form (アカネ matches
+  // アカネ（株）), while explicit conflicting forms (KK vs GK) stay separate.
+  // So the stores index each key by its formless shape plus the forms seen
+  // under it, and a lookup matches any entry whose form is compatible —
+  // either side bare, or the same form.
+  const FORM_RE = /\u0000([^:]*)/;
+  const splitForm = (key) => {
+    const m = FORM_RE.exec(key);
+    return m ? [key.replace(FORM_RE, ''), m[1]] : [key, ''];
+  };
+  const toFormIndex = (keys) => {
+    const m = new Map();
+    for (const k of keys) {
+      const [formless, form] = splitForm(k);
+      if (!m.has(formless)) m.set(formless, new Set());
+      m.get(formless).add(form);
+    }
+    return m;
+  };
+  const addKey = (m, key) => {
+    const [formless, form] = splitForm(key);
+    if (!m.has(formless)) m.set(formless, new Set());
+    m.get(formless).add(form);
+  };
+  const hasCompatible = (m, key, form) => {
+    const forms = m.get(splitForm(key)[0]);
+    if (!forms) return false;
+    for (const f of forms) if (!(f && form && f !== form)) return true;
+    return false;
+  };
+
+  const rolesIdx = toFormIndex(roles);
+  const locatedIdx = toFormIndex(locatedBases);
+
   return {
     counts,
     roleKey,
@@ -110,18 +146,21 @@ export function createLocalGate({ config = {}, gateOptions = {}, seenRoles } = {
       const reason = gate.check(offer);
       if (reason) return reason;
       const key = roleKey(offer);
+      const form = extractCjkLegalForms(offer.company) || '';
       // A tracker row with no city is the wildcard, and a located row is the
       // wildcard for a later offer that names no city. A different city does
       // not match either of those.
       const bare = includeLocation ? baseKeyOf(offer) : key;
-      if (roles.has(key) || (key !== bare && roles.has(bare)) || (key === bare && locatedBases.has(bare))) {
+      if (hasCompatible(rolesIdx, key, form)
+        || (key !== bare && hasCompatible(rolesIdx, bare, form))
+        || (key === bare && hasCompatible(locatedIdx, bare, form))) {
         // gate.check already counted this posting as admitted.
         counts.admitted--;
         counts.duplicateRole++;
         return 'duplicate-role';
       }
-      roles.add(key);
-      if (key !== bare) locatedBases.add(bare);
+      addKey(rolesIdx, key);
+      if (key !== bare) addKey(locatedIdx, bare);
       return null;
     },
   };

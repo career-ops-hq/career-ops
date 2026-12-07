@@ -120,3 +120,24 @@ test('a company filter does not reach a different CJK legal entity sharing the s
   const bare = audit(cfg.title_filter, [row(3, 'Welding Engineer', 'アカネ')], new Map(), companyTitleFilters(cfg));
   assert.equal(bare.unmatchedRows, 0);
 });
+
+test('conflicting CJK entities keep their own keyword scopes', () => {
+  const cfg = {
+    title_filter: { positive: ['Inference'] },
+    tracked_companies: [
+      { name: '株式会社アカネ', title_filter: { positive: ['Welding'] } },
+      { name: '合同会社アカネ', title_filter: { positive: ['Robotics'] } },
+    ],
+  };
+  const r = audit(cfg.title_filter, [
+    row(1, 'Welding Engineer', '株式会社アカネ'),
+    row(2, 'Robotics Engineer', '株式会社アカネ'),
+    row(3, 'Robotics Engineer', '合同会社アカネ'),
+  ], new Map(), companyTitleFilters(cfg));
+  // The KK row with the GK keyword falls back to the global filter, which
+  // admits only "Inference" — it must not be credited to the GK's scope.
+  assert.equal(r.unmatchedRows, 1);
+  const kw = Object.fromEntries(r.companyRows.map((x) => [x.keyword, x.hits]));
+  assert.equal(kw['Welding'], 1);
+  assert.equal(kw['Robotics'], 1);
+});

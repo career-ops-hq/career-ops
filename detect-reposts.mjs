@@ -89,7 +89,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { normalizeCompanyName, extractCjkLegalForms, stripCjkEdgeForms } from './invite-match.mjs';
+import { normalizeCompanyName, extractCjkLegalForms, stripCjkEdgeForms, hasConflictingCjkLegalForm } from './invite-match.mjs';
 import { flagValue, validateFlags, safeIntFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { parseDate } from './lib/parse-date.mjs';
@@ -225,9 +225,11 @@ export function companyKey(row) {
 // sandboxed test, CI). Absent, unreadable or malformed all degrade to "no
 // aggregators", which is exactly the behaviour before this existed — the
 // detector must never fail because an optional config is missing.
-// Returns a Map of key -> the raw name as written in portals.yml, not a bare
-// Set. The key is what the detector matches on; the raw name is what a reader
-// has to see. company-history.mjs renders a card for a flagged company even
+// Returns a Map of key -> ALL the raw names as written in portals.yml, not a
+// bare Set. The key is what the detector matches on; the raw names are what a
+// reader has to see, and what the explicit-form conflict check compares
+// against — two flagged companies can share one stripped key and each keeps
+// its own flag. company-history.mjs renders a card for a flagged company even
 // when it has no tracker rows and no clusters, and without the original name
 // that card would be titled with the normalized key — "joinupch" rather than
 // "joinup.ch". Map.has() is identical to Set.has() on the matching path.
@@ -247,7 +249,10 @@ export function loadAggregatorCompanies(portalsPath = PORTALS_PATH) {
         const raw = typeof entry.name === 'string' ? entry.name.trim() : '';
         if (!raw) continue;
         const key = companyKey({ company: raw });
-        if (key && !found.has(key)) found.set(key, raw);
+        if (!key) continue;
+        const names = found.get(key);
+        if (names) names.push(raw);
+        else found.set(key, [raw]);
       }
     }
   } catch {
@@ -564,9 +569,19 @@ export function detectReposts(rows, windowDays = DEFAULT_WINDOW_DAYS, minSpan = 
 
   const clusters = [];
   for (const [key, groupRows] of byCompany) {
-    if (groupRows.length < 2) continue;
-    if (skip && skip.has(key)) continue;
-    clusters.push(...detectRepostsInGroup(groupRows, windowDays, minSpan));
+    let rows = groupRows;
+    if (skip && skip.has(key)) {
+      // The key merges a KK with a GK, so a flag on one must not silence the
+      // other: exclude only the rows compatible with a flagged name (a bare
+      // row or the same explicit form) and keep conflicting entities in the
+      // analysis. A hand-built Set carries no names to compare — keep the
+      // whole-key skip it always meant.
+      const flagged = skip instanceof Map ? skip.get(key) : null;
+      if (!Array.isArray(flagged)) continue;
+      rows = groupRows.filter((row) => flagged.every((n) => hasConflictingCjkLegalForm(row.company, n)));
+    }
+    if (rows.length < 2) continue;
+    clusters.push(...detectRepostsInGroup(rows, windowDays, minSpan));
   }
   return clusters.sort((a, b) => (a.lastSeen < b.lastSeen ? 1 : -1));
 }
