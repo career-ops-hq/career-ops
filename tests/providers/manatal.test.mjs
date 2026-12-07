@@ -163,6 +163,12 @@ try {
     seeds,
   );
   check(atsBoardUrlOf('https://www.careers-page.com/') === null, 'a link without a slug gives no seed', null);
+  const refused = [
+    'https://www.careers-page.com:8443/acme/job/A',
+    'https://user:pw@www.careers-page.com/acme/job/A',
+    'https://www.careers-page.com/ac.me/job/A',
+  ].map((url) => atsBoardUrlOf(url));
+  check(refused.every((seed) => seed === null), 'a link the provider refuses gives no seed', refused);
 
   // Empty vs broken
   check(parseManatalResponse(page([]), 'Acme', 'acme').length === 0, 'results: [] is an empty board', null);
