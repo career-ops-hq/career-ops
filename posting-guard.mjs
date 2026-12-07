@@ -586,18 +586,24 @@ function trimUnescaped(text, esc) {
   return [text.slice(lo, hi), esc.slice(lo, hi)];
 }
 
-// The last unescaped '!' outside every block and string, or -1. The only
-// place a top-level bang is legal is the priority suffix, handled by the
-// caller. CSS simple blocks come in (), [] and {} flavours and only their
-// matching closer ends them — a mismatched closer is content — and esc[k]
-// marks characters an escape produced: those belong to identifiers, never
-// to the token stream's punctuation (verified in Chrome: --n:[!] declares
-// --n, and --t:f(\) ! b) keeps the bang inside the function).
-function topLevelBang(text, esc) {
+// One structural scan of a value: the index of the last unescaped '!' at
+// the top level (-1 when there is none) and whether an unmatched closing
+// bracket appears at the top level. The only place a top-level bang is
+// legal is the priority suffix, handled by the caller, and an unmatched
+// top-level closer invalidates the whole declaration (CSS Custom
+// Properties L1; verified in Chrome: --t:scale(0);--t:[!]] keeps
+// scale(0)). CSS simple blocks come in (), [] and {} flavours and only
+// their matching closer ends them — a mismatched closer inside a block is
+// content — and esc[k] marks characters an escape produced: those belong
+// to identifiers, never to the token stream's punctuation (verified in
+// Chrome: --n:[!] declares --n, and --t:f(\) ! b) keeps the bang inside
+// the function).
+function scanValue(text, esc) {
   const MATCHING = { '(': ')', '[': ']', '{': '}' };
   const stack = [];
   let q = null;
-  let last = -1;
+  let bang = -1;
+  let strayCloser = false;
   for (let k = 0; k < text.length; k++) {
     const ch = text[k];
     if (q) {
@@ -609,12 +615,13 @@ function topLevelBang(text, esc) {
     if (ch === '"' || ch === "'") { q = ch; continue; }
     if (ch === '(' || ch === '[' || ch === '{') { stack.push(MATCHING[ch]); continue; }
     if (ch === ')' || ch === ']' || ch === '}') {
-      if (stack.length && stack[stack.length - 1] === ch) stack.pop();
+      if (stack.length === 0) strayCloser = true;
+      else if (stack[stack.length - 1] === ch) stack.pop();
       continue;
     }
-    if (ch === '!' && stack.length === 0) last = k;
+    if (ch === '!' && stack.length === 0) bang = k;
   }
-  return last;
+  return { bang, strayCloser };
 }
 
 function parseStyleDeclarations(style) {
@@ -636,12 +643,18 @@ function parseStyleDeclarations(style) {
     const ch = s[i];
     if (quote) {
       if (i === s.length) break;
-      append(ch, false);
       if (ch === '\\' && i + 1 < s.length) {
+        // A quoted escape is two source characters; append the pair once.
+        // Appending the backslash on its own first doubled it, so later
+        // quote-boundary scans closed the string at the escaped quote and
+        // misread everything after it (e.g. --t:"a\"b"!important lost its
+        // priority to a later scale(0)).
         if (s[i + 1] === '\r' && s[i + 2] === '\n') append(ch + s[++i] + s[++i], false);
         else append(ch + s[++i], false);
+        continue;
       }
-      else if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') quote = null;
+      append(ch, false);
+      if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') quote = null;
       continue;
     }
     if (ch === '/' && s[i + 1] === '*') {
@@ -708,7 +721,8 @@ function parseStyleDeclarations(style) {
         // " important", so there is no priority (verified in Chrome: the
         // declaration is invalid and drops). Escaped LETTERS in a genuine
         // !important (and its keyword casing) stay valid.
-        const bang = topLevelBang(rawVal, rawValEsc);
+        const structure = scanValue(rawVal, rawValEsc);
+        const bang = structure.bang;
         let important = false;
         let stripped = rawVal;
         let strippedEsc = rawValEsc;
@@ -738,11 +752,14 @@ function parseStyleDeclarations(style) {
         // An unescaped top-level '!' that did not form a valid priority
         // invalidates the whole declaration (CSS Cascade: the bang exists
         // only for !important — verified in Chrome: `--u: a ! b` is dropped
-        // and the earlier declaration stands). An escaped bang is part of
-        // an identifier; one inside a string or a function's arguments is
+        // and the earlier declaration stands), and so does an unmatched
+        // top-level closing bracket (verified in Chrome: `--t:[!]]` drops
+        // and the earlier scale(0) stands). An escaped bang is part of an
+        // identifier; one inside a string or a function's arguments is
         // content. Real properties fail validation on their own.
         if (checkVal && !escapedWs && !escapedNum
-          && !(isCustomProp && topLevelBang(val, valEsc) !== -1)
+          && !(isCustomProp && (structure.strayCloser
+            || (bang !== -1 && (!important || scanValue(val, valEsc).bang !== -1))))
           && validDeclaration(key, checkVal)) {
           const normalized = key === 'opacity' && checkVal.endsWith('%')
             ? String(Number.parseFloat(checkVal) / 100)
