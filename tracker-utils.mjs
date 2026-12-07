@@ -519,6 +519,38 @@ export function resolveWorkspaceRootFor(rootDir) {
 }
 
 /**
+ * True when an output path lands inside the tracker workspace, checked
+ * lexically and again after resolving links (see pathIsInsideCanonical).
+ *
+ * Shared by every writer that publishes a CV/PDF artifact (generate-pdf.mjs,
+ * img-to-pdf.mjs and the CV builders) so the boundary has one implementation.
+ *
+ * @param {string} outputPath - Absolute output path to validate.
+ * @param {string} [workspaceRoot] - Boundary; defaults to the tracker workspace.
+ * @returns {boolean} True only when the path is inside the workspace.
+ */
+export function isWorkspaceOutput(outputPath, workspaceRoot = resolveWorkspaceRootFor(getCareerOpsRoot())) {
+  return pathIsInsideCanonical(outputPath, workspaceRoot);
+}
+
+/**
+ * True when an output path is inside the tracker workspace OR the OS temp dir.
+ *
+ * The CV builders also render ephemeral previews into `os.tmpdir()` (the web
+ * template-gallery route does, via renderTemplatePreview), so their boundary is
+ * the workspace plus temp. `img-to-pdf.mjs` and `generate-pdf.mjs` keep the
+ * stricter `isWorkspaceOutput`: they publish a user-visible artifact, not a
+ * preview.
+ *
+ * @param {string} outputPath - Absolute output path to validate.
+ * @param {string} [workspaceRoot] - Workspace boundary.
+ * @returns {boolean}
+ */
+export function isWorkspaceOrTempOutput(outputPath, workspaceRoot = resolveWorkspaceRootFor(getCareerOpsRoot())) {
+  return isWorkspaceOutput(outputPath, workspaceRoot) || pathIsInsideCanonical(outputPath, tmpdir());
+}
+
+/**
  * Directories a tracker's relative links can be resolved from, for
  * findDeadReportLink(). The realpathed tracker's folder comes first, then the
  * folder of the tracker path as given, deduplicated.
@@ -567,7 +599,7 @@ export function resolvePdfIndexPath(trackerPath) {
  * @param {string} path - Raw tracker path from config, env, or the default.
  * @returns {string} Absolute canonical path when the file exists, else resolved path.
  */
-import { canonicalizeTrackerPath, rawTrackerPath, storedSpelling } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, getCareerOpsRoot, rawTrackerPath, storedSpelling } from './path-resolver.mjs';
 export { canonicalizeTrackerPath };
 
 /**
@@ -642,12 +674,30 @@ export function pathIsInsideCanonical(childPath, parentDir) {
   if (!pathIsInside(child, parent)) return false;
 
   try {
-    const canonicalParent = realpathSync(parent);
-    const canonicalChild = realpathSync(nearestExistingPath(child));
+    // Canonicalize through each side's nearest existing ancestor, re-appending
+    // the not-yet-created tail. A workspace that does not exist yet (a fresh
+    // data root, a fixture's tmp dir) canonicalizes like a created one, so an
+    // in-workspace output is still accepted; a symlinked ancestor still fails
+    // the check when the real target is outside.
+    const canonicalParent = canonicalForContainment(parent);
+    const canonicalChild = canonicalForContainment(child);
     return pathIsInside(canonicalChild, canonicalParent);
   } catch {
     return false;
   }
+}
+
+/**
+ * Realpath a path whose final segments may not exist yet: the nearest existing
+ * ancestor is canonicalized, and the missing tail is re-appended unchanged.
+ *
+ * @param {string} absPath - Absolute path to canonicalize.
+ * @returns {string} Canonical absolute path.
+ */
+function canonicalForContainment(absPath) {
+  const existing = nearestExistingPath(absPath);
+  const tail = relative(existing, absPath);
+  return tail === '' ? realpathSync(existing) : resolve(realpathSync(existing), tail);
 }
 
 /**

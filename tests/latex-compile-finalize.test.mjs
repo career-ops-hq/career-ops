@@ -12,14 +12,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { linkNodeModules } from './helpers.mjs';
+
+// Probe once whether the repo's dependency tree can be linked into a sandbox, so
+// a fresh clone without node_modules skips this suite with the reason instead of
+// failing on a child that cannot resolve js-yaml.
+const DEPS_PROBE = mkdtempSync(join(tmpdir(), 'latex-finalize-deps-'));
+const DEPS_REASON = linkNodeModules(DEPS_PROBE);
+rmSync(DEPS_PROBE, { recursive: true, force: true });
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const SCRIPT_FILES = ['generate-latex.mjs', 'path-resolver.mjs', 'lib/cli-flags.mjs', 'lib/is-main-module.mjs'];
+const SCRIPT_FILES = ['generate-latex.mjs', 'path-resolver.mjs', 'tracker-utils.mjs', 'tracker-parse.mjs', 'tracker-aliases.json'];
 const TEX = '\\documentclass{article}\n\\begin{document}\nHello\n\\end{document}\n';
 
 // Answers --version, then either writes {outdir}/{base}.pdf or fails like a
@@ -46,6 +54,15 @@ function makeWorkspace() {
     mkdirSync(dirname(join(dir, file)), { recursive: true });
     copyFileSync(join(ROOT, file), join(dir, file));
   }
+  // generate-latex.mjs now imports tracker-utils.mjs, whose own closure pulls
+  // in several lib/ modules (yaml-document, dir-lock, rename-retry). Copy the
+  // whole lib/ tree so the isolated copy resolves every static import, and link
+  // the checkout's node_modules so the copied lib/yaml-document.mjs resolves
+  // js-yaml. tracker-parse.mjs reads tracker-aliases.json beside itself at load,
+  // which the SCRIPT_FILES copy above brings along.
+  cpSync(join(ROOT, 'lib'), join(dir, 'lib'), { recursive: true });
+  const depsReason = linkNodeModules(dir);
+  if (depsReason) throw new Error(depsReason);
   const fake = join(dir, 'tectonic');
   writeFileSync(fake, FAKE_TECTONIC);
   chmodSync(fake, 0o755);
@@ -60,13 +77,13 @@ function runLatex(dir, args, mode) {
     cwd: dir,
     encoding: 'utf-8',
     timeout: 30_000,
-    env: { ...process.env, FAKE_TECTONIC: mode },
+    env: { ...process.env, FAKE_TECTONIC: mode, CAREER_OPS_ROOT: dir },
   });
   assert.equal(result.error, undefined, `generate-latex.mjs failed to spawn: ${result.error?.message}`);
   return { ...result, report: JSON.parse(result.stdout) };
 }
 
-const skip = process.platform === 'win32' && 'the fake tectonic is a shebang script';
+const skip = process.platform === 'win32' ? 'the fake tectonic is a shebang script' : (DEPS_REASON ?? false);
 
 test('a successful fake compile exits 0 with the PDF at the target', { skip }, () => {
   const { dir, work } = makeWorkspace();

@@ -28,6 +28,7 @@ import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { isWorkspaceOrTempOutput } from './tracker-utils.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 
@@ -411,6 +412,11 @@ async function main() {
 
   if (!inputPath) {
     console.error(USAGE);
+    process.exit(1);
+  }
+
+  if (outputPath && !isWorkspaceOrTempOutput(resolve(outputPath))) {
+    console.error(`Refusing to write the CV outside the tracker workspace: ${resolve(outputPath)}`);
     process.exit(1);
   }
 

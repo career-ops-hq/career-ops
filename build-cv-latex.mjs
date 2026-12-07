@@ -12,6 +12,7 @@ import { hasRequiredFields, hasText, validatePayload } from './lib/cv-payload-sc
 import { latexPayloadFactHtml } from './lib/cv-payload-facts.mjs';
 import { resolvePageFormat } from './lib/page-format.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
+import { isWorkspaceOrTempOutput } from './tracker-utils.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMPLATE_PATH = resolve(__dirname, 'templates', 'cv-template.tex');
@@ -172,6 +173,10 @@ async function main() {
   const absOutput = resolve(outputPath);
   const outDir = dirname(absOutput);
 
+  if (!isWorkspaceOrTempOutput(absOutput)) {
+    console.error(`Refusing to write the CV outside the tracker workspace: ${absOutput}`);
+    process.exit(1);
+  }
   if (!existsSync(absInput)) {
     console.error(`Input file not found: ${absInput}`);
     process.exit(1);
