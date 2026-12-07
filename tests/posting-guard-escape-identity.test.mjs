@@ -150,3 +150,30 @@ test('a quoted escape inside a string does not hide the !important suffix', () =
   const { clean } = guard(`<div style='--t:"a\\"b"!important;--t:scale(0);transform:var(--t)'>Apply today</div>`, 'html');
   assert.ok(clean.includes('Apply today'), `quoted escape hid the priority: ${JSON.stringify(clean)}`);
 });
+
+test('an unclosed block swallows the rest of the style attribute', () => {
+  // The ; after --t:([)] sits inside the still-open ( block (a mismatched
+  // closer cannot close an outer block), so the transform declaration never
+  // exists and the text stays visible (Chrome: --t drops as invalid,
+  // computed transform none). The same holds for { blocks.
+  for (const v of ['([)]', '{[}]']) {
+    const { clean } = guard(`<div style="--t:${v};transform:scale(0)">Apply today</div>`, 'html');
+    assert.ok(clean.includes('Apply today'), `unclosed block ${v} split at the inner semicolon: ${JSON.stringify(clean)}`);
+  }
+});
+
+test('a semicolon inside a square block is value content, not a separator', () => {
+  // --n:[;] is one declaration; substituting [;] makes the transform
+  // invalid and the text stays visible (Chrome: --n computes to [;],
+  // transform none).
+  const { clean } = guard('<div style="--n:[;];transform:var(--n,scale(0))">Apply today</div>', 'html');
+  assert.ok(clean.includes('Apply today'), `semicolon inside a block split the declaration: ${JSON.stringify(clean)}`);
+});
+
+test('a real property after an unclosed block never takes effect', () => {
+  // display:none sits inside the unclosed [ block of the --x value, so it
+  // is never declared and the text stays visible (Chrome: --x computes to
+  // "[;display:none", display stays block).
+  const { clean } = guard('<div style="display:block;--x:[;display:none">Apply today</div>', 'html');
+  assert.ok(clean.includes('Apply today'), `swallowed display:none took effect: ${JSON.stringify(clean)}`);
+});

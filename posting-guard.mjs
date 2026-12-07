@@ -119,6 +119,9 @@ const OFF_CANVAS_RE = /^-\d{3,}px$/;
 const OVERFLOW_HIDDEN_RE = /^hidden(?:\s+hidden)?$/;
 const CSS_WS_TRIM = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
 const CSS_IMPORTANT_RE = /^![\t\n\f\r ]*important$/i;
+// CSS simple blocks come in (), [] and {} flavours and only their matching
+// closer ends them (CSS Syntax L3).
+const BLOCK_MATCHING = { '(': ')', '[': ']', '{': '}' };
 const CSS_KEYWORDS = 'inherit|initial|unset|revert';
 // Absolute, font-relative, viewport and container length units (CSS Values 4).
 const CSS_LENGTH_UNITS = 'px|cm|mm|q|in|pt|pc|em|rem|ex|rex|ch|rch|cap|rcap|ic|ric|lh|rlh|vw|vh|vi|vb|vmin|vmax|svw|svh|svi|svb|lvw|lvh|lvi|lvb|dvw|dvh|dvi|dvb|cqw|cqh|cqi|cqb|cqmin|cqmax';
@@ -592,14 +595,13 @@ function trimUnescaped(text, esc) {
 // legal is the priority suffix, handled by the caller, and an unmatched
 // top-level closer invalidates the whole declaration (CSS Custom
 // Properties L1; verified in Chrome: --t:scale(0);--t:[!]] keeps
-// scale(0)). CSS simple blocks come in (), [] and {} flavours and only
-// their matching closer ends them — a mismatched closer inside a block is
-// content — and esc[k] marks characters an escape produced: those belong
+// scale(0)). A closer is matched only when it ends the innermost open
+// block; a mismatched closer inside a block is unmatched too. esc[k]
+// marks characters an escape produced: those belong
 // to identifiers, never to the token stream's punctuation (verified in
 // Chrome: --n:[!] declares --n, and --t:f(\) ! b) keeps the bang inside
 // the function).
 function scanValue(text, esc) {
-  const MATCHING = { '(': ')', '[': ']', '{': '}' };
   const stack = [];
   let q = null;
   let bang = -1;
@@ -613,10 +615,14 @@ function scanValue(text, esc) {
     }
     if (esc[k]) continue;
     if (ch === '"' || ch === "'") { q = ch; continue; }
-    if (ch === '(' || ch === '[' || ch === '{') { stack.push(MATCHING[ch]); continue; }
+    if (ch === '(' || ch === '[' || ch === '{') { stack.push(BLOCK_MATCHING[ch]); continue; }
     if (ch === ')' || ch === ']' || ch === '}') {
-      if (stack.length === 0) strayCloser = true;
-      else if (stack[stack.length - 1] === ch) stack.pop();
+      // Only the innermost open block's own closer is matched. Any other
+      // closer is unmatched — it cannot close an outer block — and an
+      // unmatched closer invalidates the whole declaration (verified in
+      // Chrome: --t:([)] drops, while --n:[!] declares).
+      if (stack.length && stack[stack.length - 1] === ch) stack.pop();
+      else strayCloser = true;
       continue;
     }
     if (ch === '!' && stack.length === 0) bang = k;
@@ -634,7 +640,7 @@ function parseStyleDeclarations(style) {
   let esc = []; // esc[k] marks buf[k] as decoded from an escape sequence
   let invalidDecl = false;
   let quote = null;
-  let depth = 0;
+  const stack = [];
   const append = (text, fromEscape) => {
     for (let k = 0; k < text.length; k++) esc.push(fromEscape);
     buf += text;
@@ -683,9 +689,16 @@ function parseStyleDeclarations(style) {
       i = dec.next;
       continue;
     }
-    if (ch === '(') depth += 1;
-    else if (ch === ')') depth = Math.max(0, depth - 1);
-    if ((ch !== ';' || depth > 0) && i !== s.length) {
+    // A ';' ends a declaration only at the top level: inside any CSS block
+    // it is value content. The splitter keeps the same typed stack as
+    // scanValue — a mismatched closer ends nothing — so an unclosed block
+    // swallows the rest of the attribute exactly like the browser
+    // (verified in Chrome: --n:[;] is one declaration, and
+    // --t:{[}];transform:scale(0) never declares the transform).
+    if (ch === '(' || ch === '[' || ch === '{') stack.push(BLOCK_MATCHING[ch]);
+    else if ((ch === ')' || ch === ']' || ch === '}')
+      && stack.length && stack[stack.length - 1] === ch) stack.pop();
+    if ((ch !== ';' || stack.length > 0) && i !== s.length) {
       append(ch, false);
       continue;
     }
