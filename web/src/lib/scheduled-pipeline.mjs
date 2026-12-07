@@ -69,7 +69,7 @@ export function postScanSteps(job, codeRoot) {
     steps.push({ name: "reposts", command: node, args: ["detect-reposts.mjs", "--window", "30", "--min-span", "14", "--summary"], optional: true, scanLock: false });
   }
   if (pipeline.liveness) {
-    steps.push({ name: "liveness", command: node, args: ["check-liveness.mjs", "--tracker", "--pipeline", "--discard-expired", "--apply"], optional: true, scanLock: true });
+    steps.push({ name: "liveness", command: node, args: ["check-liveness.mjs", "--tracker", "--pipeline", "--discard-expired", "--apply", "--uncertain-ok"], optional: true, scanLock: true });
   }
   if (pipeline.score) {
     const { model, limit, livenessGate, resumePaused } = pipeline.score;
