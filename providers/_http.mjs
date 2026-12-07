@@ -916,7 +916,10 @@ export function isRetryableError(err) {
  *
  * @param {() => Promise<any>} request - Performs one attempt.
  * @param {{ sleep?: (ms: number) => Promise<void> }} ctx - Transport context (may supply a test clock).
- * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number, maxAttempts?: number,
+ * `deadlineAt` (epoch ms), when set, stops retrying once a backoff would end
+ * past it; the rethrown error carries `deadlineExceeded: true`.
+ *
+ * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number, maxAttempts?: number, deadlineAt?: number,
  *   isRetryable?: (err: any) => boolean, rateLimit?: { retries?: number, baseDelayMs?: number, maxDelayMs?: number } }} [policy]
  * @returns {Promise<any>} Whatever `request` resolves to on its first success.
  */
@@ -962,6 +965,13 @@ async function withRetry(request, ctx, policy = {}) {
       const delayMs = retryAfterMs !== null
         ? Math.min(retryAfterMs, clamp)
         : backoff + Math.random() * jitterMs;
+      // A caller's own deadline (epoch ms): a retry whose backoff would end past
+      // it is not scheduled, so the caller gets the failure back in time to
+      // keep what it already has instead of losing it to an outer watchdog.
+      if (Number.isFinite(policy.deadlineAt) && Date.now() + delayMs >= policy.deadlineAt) {
+        if (err !== null && (typeof err === 'object' || typeof err === 'function')) err.deadlineExceeded = true;
+        throw err;
+      }
       const retryBudget = policy.retryBudget;
       if (retryBudget) {
         if (retryBudget.spentMs + delayMs > retryBudget.maxMs) {
@@ -975,6 +985,11 @@ async function withRetry(request, ctx, policy = {}) {
       // a doomed attempt (#5570).
       await abortableSleep(delayMs, ctx, currentAbortSignal());
       if (currentAbortSignal()?.aborted) throw err;
+      // A sleep can overrun its delay; never start an attempt past the deadline.
+      if (Number.isFinite(policy.deadlineAt) && Date.now() >= policy.deadlineAt) {
+        if (err !== null && (typeof err === 'object' || typeof err === 'function')) err.deadlineExceeded = true;
+        throw err;
+      }
     }
   }
 }

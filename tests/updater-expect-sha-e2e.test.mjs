@@ -189,6 +189,44 @@ cp.execSync = function (command) {
     if (r.status === 0 && v === second.v) pass('release channel: the annotated tag resolves to the commit and a matching SHA installs');
     else fail(`release channel: matching install failed (status ${r.status}, VERSION ${v}) ${(r.stderr + r.stdout).slice(-400)}`);
   }
+  // Backup retention after a finished update. A stale ref lock makes one old
+  // backup impossible to delete, on every platform.
+  reset(inst);
+  {
+    const old = [1, 2, 3, 4].map((n) => `backup-pre-update-1.0.0-2020010${n}T000000Z`);
+    const manual = 'backup-pre-update-keep-me';
+    for (const b of [...old, manual]) git(inst, 'branch', b, installedSha);
+    const backups = () => git(inst, 'branch', '--list', 'backup-pre-update-*', '--format=%(refname:short)').split('\n');
+    const lock = join(inst, '.git', 'refs', 'heads', `${old[1]}.lock`);
+    writeFileSync(lock, '');
+    const blocked = apply(inst, '--channel', 'main', `--expect-sha=${second.sha}`);
+    if (blocked.status === 0 && instVersion() === second.v && /Update complete/.test(blocked.stdout)
+      && /could not remove old backup branches/.test(blocked.stderr) && old.every((b) => backups().includes(b))) {
+      pass('a failed backup cleanup warns and the finished update still exits 0');
+    } else fail(`failed backup cleanup changed the update result (status ${blocked.status}) ${(blocked.stderr + blocked.stdout).slice(-400)}`);
+    rmSync(lock);
+    // Stamps have one-second precision: move this backup back so the retry cannot need its name.
+    const first = backups().find((b) => b !== manual && !old.includes(b));
+    const moved = first.replace(/\d{8}T\d{6}Z$/, '20200105T000000Z');
+    for (const ref of git(inst, 'for-each-ref', '--format=%(refname)').split('\n').filter((r) => r.endsWith(`/${first}`))) {
+      git(inst, 'update-ref', ref.replace(first, moved), ref);
+      git(inst, 'update-ref', '-d', ref);
+    }
+
+    git(inst, 'reset', '-q', '--hard', installedSha);
+    const cleaned = apply(inst, '--channel', 'main', `--expect-sha=${second.sha}`);
+    const left = backups();
+    const kept = left.filter((b) => b !== manual);
+    if (cleaned.status === 0 && left.includes(manual) && kept.length === 3 && kept.includes(old[3]) && !kept.includes(old[2])) {
+      pass('a finished update keeps the newest 3 backups and leaves a hand-named branch alone');
+    } else fail(`backup cleanup kept the wrong branches (status ${cleaned.status}): ${left.join(', ')} ${cleaned.stderr.slice(-300)}`);
+
+    const newest = kept.find((b) => b !== moved && !old.includes(b));
+    const back = spawnSync(process.execPath, ['update-system.mjs', 'rollback'], { cwd: inst, env, encoding: 'utf-8', timeout: 90000 });
+    if (back.status === 0 && back.stdout.includes(`Rolling back to: ${newest}`) && instVersion().split(/\s+/)[0] === installedVersion) {
+      pass('rollback after the cleanup still restores the newest backup');
+    } else fail(`rollback after the cleanup failed (status ${back.status}) ${(back.stderr + back.stdout).slice(-400)}`);
+  }
   // The preload, not a real curl or npm, answered the updater: the release lookup
   // and the dependency refresh both went through it.
   {

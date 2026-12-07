@@ -553,10 +553,6 @@ const twoPassManifestChecks = [
     pattern: /if \(restored\.length > 0\) addPaths\(restored\)/,
   },
   {
-    name: 'rollback removes only concrete target files absent from the complete backup tree',
-    pattern: /const backupTreeFiles = targetPairAvailable[\s\S]{0,800}?gitRaw\([^)]*'ls-tree'[^)]*latest[\s\S]{0,3000}?const conflict = backupTreeConflict\(file\);[\s\S]{0,300}?removalCandidates\.push\(file\)/,
-  },
-  {
     name: 'rollback commit is scoped to concrete restore/removal files under literal pathspecs (#3504)',
     // An index commit only when nothing unrelated is staged; otherwise scoped
     // to the staged rollback paths, read from a file. Never a path list on argv.
@@ -796,6 +792,14 @@ if (appearsInOrder(rollbackSource, [
   pass('rollback derives target removals only from the durable backup-paired ref, never FETCH_HEAD');
 } else {
   fail('rollback can derive target removals from a mutable or unpaired ref');
+}
+
+const completeBackupTree = /const backupTreeFiles = targetPairAvailable\s*\? gitRaw\('--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', latest, '--'\)/;
+const conflictFreeRemovals = /for \(const file of targetFiles\) \{\s*const conflict = backupTreeConflict\(file\);\s*if \(!conflict\) \{\s*removalCandidates\.push\(file\)/;
+if (completeBackupTree.test(rollbackSource) && conflictFreeRemovals.test(rollbackSource)) {
+  pass('rollback removes only concrete target files absent from the complete backup tree');
+} else {
+  fail('rollback removes only concrete target files absent from the complete backup tree');
 }
 
 // #1706: update-system.mjs must be self-loading — no static (top-level) relative
