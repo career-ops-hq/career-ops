@@ -3988,10 +3988,11 @@ function foldPdfPunctuation(text) {
 
 // "TechFin Corp -- Austin, TX" (examples/cv-example.md): in an employment entry,
 // the name before the separator is the employer a document would carry on its
-// own. Only "--" and an em dash count; a single hyphen is too often part of a
-// name. A project's title is matched whole: "Python -- Data tool" must not
-// block every document that lists Python.
-const HEADING_SEPARATOR_RE = /\s+(?:--|\u2014)\s+/;
+// own. "--", Pandoc's "---", an en dash and an em dash count. A single hyphen,
+// which parseCompanyHeading() also reads, is too often part of a name here. A
+// project's title is matched whole: "Python -- Data tool" must not block every
+// document that lists Python.
+const HEADING_SEPARATOR_RE = /\s+(?:-{2,3}|[\u2013\u2014])\s+/;
 
 /**
  * The text a code span shows, as CommonMark reads it: a line ending becomes a
