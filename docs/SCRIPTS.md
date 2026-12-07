@@ -1367,11 +1367,16 @@ to) the directory walk. Other flags: `--verbose`, `--json`, `--include-undated`,
 
 `--resume` continues an interrupted sweep from its checkpoint, and refuses when
 the run would mix two configurations: different `--ats`, `--limit` or
-`--include-undated` flags, `--shuffle`, or a `portals.yml` filter edited since
+`--include-undated` flags, or a `portals.yml` filter edited since
 the checkpoint was written (`title_filter` / `title_filter_full`,
 `title_filter_overrides`, `location_filter`, `content_filter`,
 `domain_filter`). The error names the filter that changed; restore it to finish
 the sweep, or delete the checkpoint to start fresh.
+
+A sweep started with `--shuffle` must start fresh after an interruption, even
+if you drop `--shuffle` on the next run. Older checkpoints do not record this
+flag. If you know an older sweep was shuffled, rerun without `--resume`.
+An ordered checkpoint can only be resumed without `--shuffle`.
 
 `--resume-if-compatible` continues the same way when the checkpoint matches.
 When it does not, the command warns and starts a fresh sweep. A scheduled full

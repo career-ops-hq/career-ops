@@ -3,7 +3,7 @@
 // and exits 1, which would repeat on every later run. The scheduled flag warns
 // and starts a fresh sweep instead.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -23,10 +23,10 @@ function childEnv(dir) {
   };
 }
 
-function prepare(dir) {
+function prepare(dir, companies = ['sandbox-co-0']) {
   writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - director\n', 'utf-8');
   mkdirSync(join(dir, 'data', 'cache', 'ats-companies'), { recursive: true });
-  writeFileSync(join(dir, 'data', 'cache', 'ats-companies', 'greenhouse.json'), JSON.stringify(['sandbox-co-0']), 'utf-8');
+  writeFileSync(join(dir, 'data', 'cache', 'ats-companies', 'greenhouse.json'), JSON.stringify(companies), 'utf-8');
   writeFileSync(join(dir, 'data', 'pipeline.md'), '# Pipeline\n\n## Pendientes\n', 'utf-8');
   const fetched = join(dir, 'fetched.txt');
   const sinceFile = join(dir, 'since.txt');
@@ -51,11 +51,11 @@ function writeCheckpoint(dir, body) {
   writeFileSync(join(dir, 'data', 'cache', 'ats-full-checkpoint.json'), JSON.stringify(body), 'utf-8');
 }
 
-function run(dir, preload, args) {
+function run(dir, preload, args, limit = 1) {
   return spawnSync(NODE, [
     '--import', pathToFileURL(preload).href,
     join(ROOT, 'scan-ats-full.mjs'),
-    '--ats', 'greenhouse', '--limit', '1', '--since', '7', '--json',
+    '--ats', 'greenhouse', '--limit', String(limit), '--since', '7', '--json',
     ...args,
   ], { cwd: dir, encoding: 'utf-8', timeout: 30_000, env: childEnv(dir) });
 }
@@ -222,3 +222,45 @@ function unavailableList(flag) {
 
 unavailableList('--resume-if-compatible');
 unavailableList('--resume');
+
+// A shuffled sweep's saved offset indexes a different list on a plain resume.
+// Let the CLI write the real checkpoint after one board, without network or OS signals.
+const shuffleDir = mkdtempSync(join(tmpdir(), 'ats-full-shuffled-stop-'));
+try {
+  const { preload, fetched } = prepare(shuffleDir, ['sandbox-co-0', 'sandbox-co-1', 'sandbox-co-2']);
+  appendFileSync(preload, `
+if (process.argv.includes('--shuffle')) {
+  let started = 0;
+  const fetchBoard = provider.fetch;
+  provider.fetch = async (...args) => {
+    if (++started === 1) return fetchBoard(...args);
+    setImmediate(() => process.emit('SIGTERM'));
+    return new Promise(() => {});
+  };
+}
+`);
+  const stopped = run(shuffleDir, preload, ['--shuffle'], 2);
+  const checkpoint = JSON.parse(readFileSync(join(shuffleDir, 'data', 'cache', 'ats-full-checkpoint.json'), 'utf8'));
+  if (stopped.status !== 0 || !JSON.parse(stopped.stdout).stoppedEarly || checkpoint.current.resumeAt !== 1) {
+    fail(`shuffled sweep did not stop with a checkpoint: ${stopped.stdout} ${stopped.stderr}`);
+  }
+  writeFileSync(fetched, '');
+  const strict = run(shuffleDir, preload, ['--resume'], 2);
+  const reason = /--shuffle/.test(strict.stderr) && !/rerun with the original flags/.test(strict.stderr);
+  if (strict.status === 1 && reason && readFileSync(fetched, 'utf8') === '') {
+    pass('--resume rejects an interrupted shuffled sweep before fetching any boards');
+  } else {
+    fail(`--resume after --shuffle: status=${strict.status}\n${strict.stderr}`);
+  }
+  writeCheckpoint(shuffleDir, checkpoint);
+  writeFileSync(fetched, '');
+  const soft = run(shuffleDir, preload, ['--resume-if-compatible'], 2);
+  const boards = readFileSync(fetched, 'utf8').trim().split('\n').sort();
+  if (soft.status === 0 && /Starting a fresh sweep/.test(soft.stderr) && boards.join(',') === 'sandbox-co-0,sandbox-co-1') {
+    pass('--resume-if-compatible starts the ordered sweep from its first board after --shuffle');
+  } else {
+    fail(`--resume-if-compatible after --shuffle: status=${soft.status} boards=${boards}\n${soft.stderr}`);
+  }
+} finally {
+  rmSync(shuffleDir, { recursive: true, force: true });
+}

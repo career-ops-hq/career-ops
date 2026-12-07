@@ -205,7 +205,9 @@ export function checkpointMismatch(cp, opts) {
   if (!cp) return 'missing checkpoint';
   const reasons = [];
 
-  if (opts?.shuffle) {
+  if (cp.shuffle) {
+    reasons.push('the checkpoint was written with --shuffle (order is not reproducible)');
+  } else if (opts?.shuffle) {
     reasons.push('--shuffle is set (order is not reproducible)');
   }
 
@@ -1899,7 +1901,9 @@ export function resumeRejected(cp, opts, filters, { freshOnMismatch = false } = 
     console.error(`⚠️  Checkpoint at ${CHECKPOINT_PATH} does not match this run (${why}). Starting a fresh sweep. The checkpoint will be overwritten.`);
     return true;
   }
-  if (mismatch && changed.length > 0) {
+  if (cp?.shuffle) {
+    console.error(`Error: ${why}. Start a fresh sweep without --resume.`);
+  } else if (mismatch && changed.length > 0) {
     console.error(`Error: checkpoint was written with different settings (${mismatch}; portals.yml ${changed.join(', ')} changed) — rerun with matching flags and filters, pass --resume-if-compatible to start fresh on mismatch, or delete ${CHECKPOINT_PATH} to start fresh.`);
   } else if (mismatch) {
     console.error(`Error: checkpoint was written with different settings (${mismatch}) — rerun with the original flags, pass --resume-if-compatible to start fresh on mismatch, or delete ${CHECKPOINT_PATH} to start fresh.`);
@@ -1922,8 +1926,8 @@ async function main() {
   const config = loadYaml(readFileSync(PORTALS_PATH, 'utf-8'));
   const filters = filterFingerprints(config);
   let checkpoint = null;
+  const cp = loadCheckpoint();
   if (opts.resume || opts.resumeIfCompatible) {
-    const cp = loadCheckpoint();
     if (opts.resume) {
       if (!cp) {
         console.error(`Error: --resume passed but no checkpoint found at ${CHECKPOINT_PATH}.`);
@@ -1934,7 +1938,9 @@ async function main() {
     } else if (cp && !resumeRejected(cp, opts, filters, { freshOnMismatch: true })) {
       checkpoint = cp;
     }
-  } else if (loadCheckpoint() && !opts.dryRun) {
+  } else if (cp?.shuffle && !opts.dryRun) {
+    console.error(`⚠️  This fresh run will overwrite the checkpoint from the previous --shuffle sweep at ${CHECKPOINT_PATH}.`);
+  } else if (cp && !opts.dryRun) {
     console.error(`⚠️  Unfinished sweep checkpoint found at ${CHECKPOINT_PATH} — pass --resume to continue it; this fresh run will overwrite it.`);
   }
   // Resume reuses the ORIGINAL cutoff so the date window stays consistent
@@ -2309,8 +2315,9 @@ async function main() {
             saved = true;
           }
           const fate = saved ? 'saved to pipeline'
-            : (opts.liveness && checkpointed ? 'held in the checkpoint for the --resume liveness pass' : 'not saved');
-          console.error(`\n⛔ ${signal}: sweep stopped — ${newOffers.length} matches so far, ${fate}, ${checkpointed ? 'checkpoint written (continue with --resume)' : 'no checkpoint written'}.`);
+            : (opts.liveness && checkpointed ? 'held in the checkpoint' : 'not saved');
+          const nextStep = opts.shuffle ? 'start a fresh sweep' : 'continue with --resume';
+          console.error(`\n⛔ ${signal}: sweep stopped — ${newOffers.length} matches so far, ${fate}, ${checkpointed ? `checkpoint written (${nextStep})` : 'no checkpoint written'}.`);
         } catch (err) {
           console.error(`\n⛔ ${signal}: sweep stopped; saving failed (${err.message}).`);
         }
@@ -2335,6 +2342,7 @@ async function main() {
     cutoffMs: cutoff,
     ats: opts.ats,
     limit: opts.limit === Infinity ? null : opts.limit,
+    shuffle: opts.shuffle,
     includeUndated: opts.includeUndated,
     filters,
     completedSources: [...completedSources],
@@ -2751,7 +2759,10 @@ async function main() {
       // Only claim resumability when a checkpoint actually exists: --dry-run
       // writes none, and a failed write (ENOSPC, read-only volume) leaves at
       // best the last periodic checkpoint — nothing at the offset named here.
-      if (checkpointWritten) log(`     Rerun with --resume once the resolver recovers — checkpointed at company ${startAt + lastResumeAt} of ${name}.`);
+      if (checkpointWritten) {
+        const nextStep = opts.shuffle ? 'Start a fresh sweep' : 'Rerun with --resume';
+        log(`     ${nextStep} once the resolver recovers — checkpointed at company ${startAt + lastResumeAt} of ${name}.`);
+      }
       break;
     }
     completedSources.add(name);

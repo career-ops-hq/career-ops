@@ -106,6 +106,12 @@ const { loadCheckpoint, checkpointCompatible, checkpointMismatch } = mod;
   if (checkpointMismatch(cp, opts) === null) pass('checkpointMismatch returns null on identical settings');
   else fail(`expected null mismatch, got: ${checkpointMismatch(cp, opts)}`);
 
+  if (!checkpointCompatible({ ...cp, shuffle: true }, { ...opts, shuffle: true })) {
+    pass('matching --shuffle flags cannot reproduce the saved sample');
+  } else {
+    fail('accepted a shuffled checkpoint because both runs passed --shuffle');
+  }
+
   if (!checkpointCompatible(cp, { ...opts, ats: ['greenhouse'] })) pass('ats mismatch rejected');
   else fail('ats mismatch accepted');
 
