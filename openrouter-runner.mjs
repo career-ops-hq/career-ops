@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
 import { outputLanguageInstruction, parseModesDir, parseOutputLanguage } from './profile-language.mjs';
 import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
 import { normalizedTrackerScore } from './lib/tracker-addition.mjs';
@@ -1198,7 +1199,7 @@ async function cmdEvaluate(input, ctx) {
 
   let resultObj;
   try {
-    resultObj = await callOpenRouter(systemPrompt, `Evaluate this job listing:\n\n${jdText}`);
+    resultObj = await callOpenRouter(systemPrompt, `Evaluate this job listing:${untrustedInput(jdText)}`);
   } catch (e) {
     if (e.name === 'QuotaExhaustedError' || e instanceof QuotaExhaustedError) {
       throw e;
