@@ -45,7 +45,7 @@ dest="$HOME/career-data"
   fi
   # Move the User Layer files and folders you actually have, skipping any that
   # don't exist. Stop at the first move that fails.
-  for p in cv.md article-digest.md voice-dna.md portals.yml \
+  for p in .env cv.md article-digest.md voice-dna.md portals.yml \
            data reports output jds interview-prep documents writing-samples \
            config/profile.yml config/cv-facts.json config/benchmarks.yml config/plugins.yml \
            modes/_profile.md modes/_custom.md modes/_brief.md batch/tracker-additions; do
@@ -175,7 +175,7 @@ encrypts file names and contents before they leave your machine.
 
 ```bash
 rclone config                         # create a remote, e.g. "gdrive"; optionally a crypt remote on top
-rclone sync ~/career-data gdrive:career-data --progress
+rclone sync ~/career-data gdrive:career-data --exclude .env --progress   # keep your API keys off the drive
 ```
 
 `rclone sync` makes the destination match the source, deletions included. Run it in the
