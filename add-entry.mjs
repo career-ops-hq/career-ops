@@ -343,11 +343,12 @@ async function readStdin() {
 function readBoundedPayloadFile(filePath, maxBytes) {
   const st = lstatSync(filePath, { throwIfNoEntry: false });
   if (!st) throw new Error(`payload file not found: ${filePath}`);
-  if (st.isSymbolicLink()) throw new Error(`refusing symlink payload file: ${filePath}`);
-  if (!st.isFile()) throw new Error(`payload path is not a regular file: ${filePath}`);
-  if (st.size > maxBytes) throw new Error(`payload file exceeds ${maxBytes} byte limit`);
 
-  const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  // The opened descriptor is the only thing validated: any pathname
+  // re-check leaves a replacement window. O_NONBLOCK keeps a swapped-in
+  // FIFO from hanging the open before fstat can reject it (POSIX blocks a
+  // read-open on a writerless FIFO); it is a no-op for regular files.
+  const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
   let fd;
   try {
     fd = openSync(filePath, openFlags);

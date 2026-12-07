@@ -89,6 +89,22 @@ test('add-entry refuses conflicting --stdin + file, excess positionals, director
   }
 });
 
+test('add-entry rejects a FIFO payload path promptly instead of hanging on open', (t) => {
+  if (process.platform === 'win32') { t.skip('mkfifo is POSIX-only'); return; }
+  const dir = mkdtempSync(join(tmpdir(), 'add-entry-fifo-'));
+  try {
+    const fifo = join(dir, 'payload.json');
+    const mk = spawnSync('mkfifo', [fifo]);
+    if (mk.status !== 0) { t.skip('mkfifo unavailable'); return; }
+    const run = spawnSync(process.execPath, [CLI, fifo, '--dry-run'], { encoding: 'utf-8', timeout: 10000 });
+    assert.notEqual(run.error?.code, 'ETIMEDOUT', 'a swapped-in FIFO blocked the payload open');
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /not a regular file/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('applyAdd rejects array payloads, non-string fields, and multiline section headings', () => {
   const cvText = '# CV\n\n## Projects\n';
   const articleText = '# Digest\n';
