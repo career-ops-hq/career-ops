@@ -52,6 +52,23 @@ test('a linked company heading is read as its link text', () => {
   assert.equal(cvMarkdown.stripMarkdownLinks('[Acme](https://acme.example) and [Globex](https://globex.example)'), 'Acme and Globex');
 });
 
+test('a link after a literal backslash is still a link', () => {
+  // `\\` is a literal backslash; only an odd run of backslashes escapes a bracket.
+  assert.deepEqual(heading('### \\\\[Acme](https://acme.example) — Remote'), { company: '\\Acme', location: 'Remote' });
+  assert.deepEqual(heading('### [Acme\\\\](https://acme.example) — Remote'), { company: 'Acme\\', location: 'Remote' });
+  assert.equal(cvMarkdown.stripMarkdownLinks('\\\\[Acme](https://acme.example)'), '\\\\Acme');
+  // Three: a literal backslash, then an escaped bracket.
+  assert.deepEqual(heading('### \\\\\\[Acme\\](https://acme.example) — Remote'), { company: '\\[Acme](https://acme.example)', location: 'Remote' });
+});
+
+test('a link label keeps a trailing # or {…}, and the heading still drops its own', () => {
+  assert.deepEqual(heading('### Acme — [Remote #](https://acme.example)'), { company: 'Acme', location: 'Remote #' });
+  assert.deepEqual(heading('### Acme — [Remote {US}](https://acme.example)'), { company: 'Acme', location: 'Remote {US}' });
+  assert.deepEqual(heading('### Acme — [Remote #](https://acme.example) ##'), { company: 'Acme', location: 'Remote #' });
+  assert.deepEqual(heading('### [Acme](https://acme.example) — Remote ##'), { company: 'Acme', location: 'Remote' });
+  assert.deepEqual(heading('### [Acme](https://acme.example) — Remote {#acme}'), { company: 'Acme', location: 'Remote' });
+});
+
 test('control: brackets without a link and plain headings stay as written', () => {
   assert.deepEqual(heading('### [Acme Labs] — Berlin'), { company: '[Acme Labs]', location: 'Berlin' });
   assert.deepEqual(heading('### Acme — Remote'), { company: 'Acme', location: 'Remote' });
