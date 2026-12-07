@@ -83,7 +83,7 @@ import join, { parseCompanySitemap } from './providers/join.mjs';
 import { loadWorkableFeed, WORKABLE_FEED_URL } from './providers/workable.mjs';
 import { openProviderIdCache, PROVIDER_ID_CACHE_DIR } from './provider-id-cache.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
-import { buildEmploymentTypeFilter, buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, collectSeenUrls, unrecordedOffersInHistory, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
+import { buildEmploymentTypeFilter, buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { normalizeEmploymentType } from './providers/_employment-type.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
@@ -1874,7 +1874,7 @@ export async function parallelEach(items, limit, fn, onItemDone = null, shouldSt
 
 // ── Liveness verification (reuses liveness-browser.mjs) ────────────
 
-async function filterLive(offers, onChecked) {
+async function filterLive(offers) {
   let chromium, checkUrlLiveness, newLivenessPage;
   try {
     ({ chromium } = await import('./lib/hardened-chromium.mjs'));
@@ -1898,58 +1898,13 @@ async function filterLive(offers, onChecked) {
       const { result, reason } = await checkUrlLiveness(page, offer.url);
       const icon = result === 'active' ? '✅' : result === 'expired' ? '❌' : '⚠️';
       console.error(`  ${icon} ${result.padEnd(9)} ${offer.company} | ${offer.title}${result === 'expired' ? ` (${reason})` : ''}`);
-      const keep = result !== 'expired'; // keep 'uncertain' — transient errors retry next scan
-      if (keep) live.push(offer);
-      onChecked?.(offer, keep);
+      if (result !== 'expired') live.push(offer); // keep 'uncertain' — transient errors retry next scan
     }
   } finally {
     await browser.close();
   }
   console.error(`  → ${live.length}/${offers.length} passed liveness`);
   return live;
-}
-
-async function recoverShuffledMatches(cp, seenUrls, blacklist, date, signal, onCommitted) {
-  const held = filterBlacklistedOffers(cp.offers || [], blacklist, { includeBlacklisted: cp.includeBlacklisted }).offers;
-  const decisions = new Map(cp.heldLiveness || []);
-  const fresh = unseenCheckpointOffers(held, seenUrls);
-  let historyRepairs = [];
-  if (cp.liveness === false) {
-    for (const offer of fresh) decisions.set(offer.url, true);
-    // A crash can leave a pipeline row without its history row. Only repair
-    // offers actually in the pipeline: the tracker also contributes seen URLs.
-    if (fresh.length < held.length && existsSync(PIPELINE_PATH)) {
-      const { seen } = collectSeenUrls({ pipelineText: readFileSync(PIPELINE_PATH, 'utf8') });
-      const inPipeline = held.filter(offer => seen.has(seenJobKey(offer.url)));
-      [historyRepairs] = unrecordedOffersInHistory([['added', inPipeline]]);
-    }
-  } else {
-    const pending = fresh.filter(offer => !decisions.has(offer.url));
-    if (pending.length) {
-      console.error(`Checking ${pending.length} held match(es) from the previous shuffled sweep before starting fresh.`);
-      await filterLive(pending, (offer, keep) => {
-        signal.throwIfAborted();
-        decisions.set(offer.url, keep);
-        if (!writeCheckpoint({ ...cp, heldLiveness: [...decisions] })) {
-          throw new Error('Could not checkpoint the liveness result for a held match.');
-        }
-      });
-    }
-  }
-  if (!decisions.size && !historyRepairs.length) return;
-  const kept = held.filter(offer => decisions.get(offer.url));
-  signal.throwIfAborted();
-  await appendToPipeline(fresh.filter(offer => decisions.get(offer.url)), { signal, onCommitted });
-  // Once committed, always start the history write. If a stop interrupts
-  // its lock wait, the retained checkpoint can repair the row on retry.
-  await appendToScanHistory(kept.concat(historyRepairs), date);
-  // An expired offer may turn up again in this sweep without --liveness.
-  for (const offer of held) {
-    if (decisions.has(offer.url)) {
-      seenUrls.add(dedupTokenFor(offer, providerForSource(offer.source)));
-      seenUrls.add(seenJobKey(offer.url));
-    }
-  }
 }
 
 // ── Main ────────────────────────────────────────────────────────────
@@ -1972,7 +1927,8 @@ export function resumeRejected(cp, opts, filters, { freshOnMismatch = false } = 
   if (changed.length > 0) parts.push(`portals.yml ${changed.join(', ')}`);
   const why = parts.join('; ');
   if (freshOnMismatch) {
-    console.error(`⚠️  Checkpoint at ${CHECKPOINT_PATH} does not match this run (${why}). Starting a fresh sweep. The checkpoint will be overwritten.`);
+    const fate = opts?.dryRun ? 'The dry run leaves the checkpoint in place.' : 'The checkpoint will be overwritten.';
+    console.error(`⚠️  Checkpoint at ${CHECKPOINT_PATH} does not match this run (${why}). Starting a fresh sweep. ${fate}`);
     return true;
   }
   if (cp?.shuffle) {
@@ -2094,6 +2050,21 @@ async function main() {
   // Raw title_filter config, needed by matchedTitleKeywords() to scope
   // content_filter.by_title_keyword the same way scan.mjs does.
   opts.titleFilterConfig = fullTitleFilterConfig;
+
+  if (!opts.dryRun && cp?.shuffle && Array.isArray(cp.offers) && cp.offers.length) {
+    // A fresh sweep replaces this checkpoint. Its offers may exist nowhere else.
+    // Save the snapshot we inspected before the new sweep can write or remove it.
+    const backup = `${CHECKPOINT_PATH}.bak`;
+    try {
+      assertNotSymlink(path.dirname(backup));
+      assertNotSymlink(CHECKPOINT_PATH);
+      assertNotSymlink(backup);
+      writeFileAtomic(backup, JSON.stringify(cp), { mode: 0o600 });
+    } catch (err) {
+      throw new Error(`Could not back up the shuffled checkpoint to ${backup}. The fresh sweep has not started. ${err.message}`, { cause: err });
+    }
+    console.error(`Kept the previous shuffled checkpoint and its matches at ${backup}.`);
+  }
 
   // User-layer history is an opt-in additive board directory. It fills vendors
   // that have no public community dataset without changing the tracker schema,
@@ -2260,8 +2231,6 @@ async function main() {
   // reports the work ACTUALLY done. totalCompaniesScanned is bumped by a whole
   // source's planned entries up front, and its errors fold into totalErrors only
   // once it finishes. The handler and the checkpoint both read stoppedScanCounts.
-  let recoveredOffers = [];
-  let recovery = cp?.shuffle && !opts.dryRun ? new AbortController() : null;
   let writeStopCheckpoint = () => false;
   let flushBoardStores = () => {};
   const liveSeedCounters = { companiesScanned: 0, errors: 0, rateLimitedBoards: 0 };
@@ -2283,7 +2252,6 @@ async function main() {
       // runner counts only exit 0 as a finished sweep.
       if (flushed || mainSettled) return;
       flushed = true;
-      recovery?.abort();
       void (async () => {
         let saved = false;
         let kept = [];
@@ -2307,12 +2275,6 @@ async function main() {
           }
         }
         try {
-          // The scheduler uses one saved flag for the entire list. If new
-          // matches are still awaiting liveness, only report recovered saves.
-          if (recoveredOffers.length) {
-            kept = saved ? recoveredOffers.concat(kept) : recoveredOffers;
-            saved = true;
-          }
           const runId = currentScanRunId();
           const partialSave = {
             saved,
@@ -2327,10 +2289,8 @@ async function main() {
             checkpointAvailable = writeStopCheckpoint(partialSave) === true;
             if (!checkpointAvailable) {
               const existing = loadCheckpoint();
-              if (existing?.current || existing?.parked || (recovery && existing?.shuffle)) {
-                // Recovery can stop between sources. Retain its offers and
-                // latest liveness decisions, including when current is null.
-                if (!recovery || runId) writeCheckpoint({ ...existing, partialSave });
+              if (existing?.current || existing?.parked) {
+                writeCheckpoint({ ...existing, partialSave });
                 checkpointAvailable = true;
               }
             }
@@ -2381,14 +2341,6 @@ async function main() {
     const stopOn = (signal, code) => {
       if (stopping || mainSettled) return;
       stopping = true;
-      if (recoveredOffers.length) {
-        console.error(`Saved ${recoveredOffers.length} recovered ${recoveredOffers.length === 1 ? 'match' : 'matches'} to the pipeline before the stop.`);
-      }
-      if (recovery) {
-        recovery.abort();
-        console.error(`\n⛔ ${signal}: recovery stopped. Start a fresh sweep to retry the preserved shuffled checkpoint.`);
-        process.exit(code);
-      }
       void (async () => {
         let saved = false;
         let checkpointed = false;
@@ -2407,14 +2359,11 @@ async function main() {
             await appendToScanHistory(kept, date);
             saved = true;
           }
+          const held = opts.shuffle ? 'held in the checkpoint' : 'held in the checkpoint for the --resume liveness pass';
           const fate = saved ? 'saved to pipeline'
-            : (opts.liveness && checkpointed ? 'held in the checkpoint' : 'not saved');
+            : (opts.liveness && checkpointed ? held : 'not saved');
           const nextStep = opts.shuffle ? 'start a fresh sweep' : 'continue with --resume';
-          const matches = recoveredOffers.length ? 'new matches in the fresh sweep' : 'matches so far';
-          console.error(`\n⛔ ${signal}: sweep stopped — ${newOffers.length} ${matches}, ${fate}, ${checkpointed ? `checkpoint written (${nextStep})` : 'no checkpoint written'}.`);
-          if (checkpointed && opts.shuffle && opts.liveness && kept.length) {
-            console.error('The next non-dry sweep will check the held matches before replacing this checkpoint.');
-          }
+          console.error(`\n⛔ ${signal}: sweep stopped — ${newOffers.length} matches so far, ${fate}, ${checkpointed ? `checkpoint written (${nextStep})` : 'no checkpoint written'}.`);
         } catch (err) {
           console.error(`\n⛔ ${signal}: sweep stopped; saving failed (${err.message}).`);
         }
@@ -2425,21 +2374,6 @@ async function main() {
     process.on('SIGINT', () => stopOn('SIGINT', 130));
   }
 
-  // The stop handler is installed before recovery can wait on liveness.
-  // The fresh sweep cannot replace the old checkpoint until recovery finishes.
-  if (recovery) {
-    try {
-      await recoverShuffledMatches(cp, seenUrls, blacklist, date, recovery.signal, (written) => {
-        recoveredOffers = written;
-      });
-    } catch (err) {
-      if (!recovery.signal.aborted) {
-        throw new Error(`Could not finish saving held matches. Rerun to retry from ${CHECKPOINT_PATH}. ${err.message}`, { cause: err });
-      }
-    }
-    if (recovery.signal.aborted) return;
-    recovery = null;
-  }
 
   const snapshotCounters = () => ({
     totalCompaniesScanned, totalErrors, totalRateLimitedBoards, totalRetiredBoardsSkipped,
@@ -2464,8 +2398,6 @@ async function main() {
     ats: opts.ats,
     limit: opts.limit === Infinity ? null : opts.limit,
     shuffle: opts.shuffle,
-    liveness: opts.liveness,
-    includeBlacklisted: opts.includeBlacklisted,
     includeUndated: opts.includeUndated,
     filters,
     completedSources: [...completedSources],
@@ -2972,11 +2904,9 @@ async function main() {
   if (!opts.dryRun) await saveProviderIdCacheBestEffort(idCaches);
 
   const blacklistResult = filterBlacklistedOffers(newOffers, blacklist, { includeBlacklisted: opts.includeBlacklisted });
-  let freshOffers = blacklistResult.offers;
-  if (freshOffers.length && opts.liveness) freshOffers = await filterLive(freshOffers);
-  const newestFirst = (a, b) => (b.postedAt || 0) - (a.postedAt || 0);
-  freshOffers.sort(newestFirst);
-  const offers = recoveredOffers.length ? recoveredOffers.concat(freshOffers).sort(newestFirst) : freshOffers;
+  let offers = blacklistResult.offers;
+  if (offers.length && opts.liveness) offers = await filterLive(offers);
+  offers.sort((a, b) => (b.postedAt || 0) - (a.postedAt || 0));
 
   printScanSummaryHeader('Reverse ATS Scan', date, log);
   log(`Companies scanned:  ${totalCompaniesScanned}${capHit ? ` of ${totalCompaniesAvailable} (capped)` : ''}`);
@@ -3031,12 +2961,11 @@ async function main() {
   }
 
   // Persist (unless dry-run, or nothing to save).
-  if (freshOffers.length && !opts.dryRun) {
-    await appendToPipeline(freshOffers);
-    await appendToScanHistory(freshOffers, date);
-  }
-  const saved = offers.length > 0 && !opts.dryRun;
-  if (saved) {
+  let saved = false;
+  if (offers.length && !opts.dryRun) {
+    await appendToPipeline(offers);
+    await appendToScanHistory(offers, date);
+    saved = true;
     log(`\nResults saved to ${PIPELINE_PATH} and data/scan-history.tsv`);
 
     if (opts.mdOut) {
@@ -3045,14 +2974,9 @@ async function main() {
         assertNotSymlink(opts.mdOut);
         const mdFile = path.join(opts.mdOut, `${date}.md`);
         assertNotSymlink(mdFile);
-        const verifiedCount = (opts.liveness ? freshOffers.length : 0)
-          + (cp?.liveness === false ? 0 : recoveredOffers.length);
-        let livenessSummary = 'no liveness check';
-        if (verifiedCount === offers.length) livenessSummary = 'liveness ✓';
-        else if (verifiedCount) livenessSummary = `liveness checked for ${verifiedCount}/${offers.length} jobs`;
         const digest = [
           `# Reverse ATS Scan — ${date}`,
-          `> ${offers.length} jobs | since ${opts.sinceDays}d | ${livenessSummary}`,
+          `> ${offers.length} jobs | since ${opts.sinceDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,
           '',
           ...offers.map(o => {
             const posted = o.postedAt ? new Date(o.postedAt).toISOString().slice(0, 10) : 'n/a';

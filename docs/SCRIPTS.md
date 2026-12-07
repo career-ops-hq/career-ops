@@ -1373,13 +1373,13 @@ the checkpoint was written (`title_filter` / `title_filter_full`,
 `domain_filter`). The error names the filter that changed; restore it to finish
 the sweep, or delete the checkpoint to start fresh.
 
-When a checkpoint records `--shuffle`, the next sweep must start fresh, even
-if you drop `--shuffle`. Before replacing the checkpoint, the next non-dry
-run saves any outstanding matches and includes them in its results. It uses
-the interrupted sweep's liveness setting for those matches. If that sweep
-requested `--liveness`, recovery keeps `active` and `uncertain` matches and
-drops `expired` matches, even if the new sweep omits the flag. An interruption
-preserves completed checks for the next run.
+A checkpoint written with `--shuffle` cannot be resumed, even if you drop
+the flag on the next run. `--resume` leaves that checkpoint in place.
+`--resume-if-compatible` starts a fresh sweep. Before a non-dry fresh sweep
+replaces a shuffled checkpoint containing matches, it saves a JSON snapshot at
+`data/cache/ats-full-checkpoint.json.bak`. This file holds the most recent
+such checkpoint. Its matches are available for inspection and are not added
+to the new sweep's results.
 
 Older checkpoints do not record whether the sweep used `--shuffle`. If you
 know an older sweep was shuffled, omit both `--resume` and
@@ -1392,7 +1392,7 @@ sweep records where that source stopped and continues with the next source. In
 every other source, a throttled board counts as an unreachable board, and the
 source is not parked. The summary lists the parked sources, and the `--json`
 result carries them in `parkedSources`. The seed passes wait for the run that
-finishes the parked sources. For an ordered sweep, `--resume` continues each parked source from the
+finishes the parked sources. `--resume` continues each parked source from the
 place where it stopped and skips the sources that finished. If the company list
 of a parked source changed, that source starts again from the first company. If
 the list cannot be downloaded, the sweep uses the expired cached copy of it. The
