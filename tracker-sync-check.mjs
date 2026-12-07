@@ -65,7 +65,7 @@ import { roleFuzzyMatch } from './role-matcher.mjs';
 import { normalizeCompanyName, companySimilarity, hasConflictingCjkLegalForm } from './invite-match.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
-import { loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, writeFileAtomic } from './tracker-utils.mjs';
+import { loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, replaceUserFile } from './tracker-utils.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -247,7 +247,7 @@ export function rekeyTrackerRefs(path, moves, { live } = {}) {
       return ref.replace(num, String(to));
     });
   }
-  if (moved > 0) writeFileAtomic(path, content);
+  if (moved > 0) replaceUserFile(path, content);
   return { moved };
 }
 

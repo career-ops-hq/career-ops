@@ -206,7 +206,10 @@ export function foldObservations(observations) {
  * (dedup-tracker). The ledger is append-only, so the removed row's lines stay as
  * written and these copies go under the kept number: each surviving observation
  * of the removed row (retractions and corrections already applied), with its
- * date and source and a `moved from #N` note. Moves are applied in order, so a
+ * date and source and a `moved from #N` note. A corrected observation is copied
+ * as `set-status`, a day-math source that accumulates: copied as `correction`,
+ * it would be applied again on read and replace an earlier observation of the
+ * same state. The note keeps the provenance. Moves are applied in order, so a
  * chain (#12 → #9, then #9 → #7) carries #12's history on to #7.
  *
  * @param {string} logContent - status-log.tsv as it is now.
@@ -219,7 +222,9 @@ export function movedLedgerLines(logContent, moves, states) {
   let out = '';
   for (const { from, to } of moves) {
     const lines = (timelines.get(from) ?? [])
-      .map(o => `${to}\t${o.date}\t${o.from ?? '-'}\t${o.to}\t${o.source}\tmoved from #${from}\n`);
+      .map(o => o.source === 'correction'
+        ? `${to}\t${o.date}\t${o.from ?? '-'}\t${o.to}\tset-status\tmoved from #${from} (a correction there)\n`
+        : `${to}\t${o.date}\t${o.from ?? '-'}\t${o.to}\t${o.source}\tmoved from #${from}\n`);
     out += lines.join('');
     if (lines.length > 0) timelines.set(to, [...(timelines.get(to) ?? []), ...timelines.get(from)]);
   }

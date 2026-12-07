@@ -9,13 +9,13 @@
 import { pass, fail, rmSync, ROOT } from './helpers.mjs';
 import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 import assert from 'node:assert';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, chmodSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { analyze, parseStatusLog, foldObservations } from '../funnel-velocity.mjs';
-import { parseObservations, getStatedObservations } from '../salary-gap.mjs';
+import { parseObservations, getStatedObservations, copySalaryObservations } from '../salary-gap.mjs';
 import { extractTrackerRef } from '../tracker-sync-check.mjs';
 import { loadCanonicalStates } from '../tracker-utils.mjs';
 
@@ -113,7 +113,7 @@ function sandbox(fn, { tracker = TRACKER, log = STATUS_LOG, salary = SALARY, ref
   const appendsPath = join(dir, 'ledger-appends.jsonl');
   const ledgerAppends = () => (existsSync(appendsPath) ? readFileSync(appendsPath, 'utf-8') : '')
     .split('\n').filter(Boolean).map(l => JSON.parse(l));
-  try { return fn({ node, read, ledgerAppends }); } finally { rmSync(dir, { recursive: true, force: true }); }
+  try { return fn({ node, read, ledgerAppends, files }); } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 const timelineOf = (log, num) => foldObservations(parseStatusLog(log, STATES).observations).get(num) ?? [];
@@ -170,6 +170,25 @@ for (const [label, fixture] of [
   }, { ...fixture, refuseLedger: true }));
 }
 
+ok('merge: a corrected observation is copied so it does not correct again under the kept number', () => {
+  // #9 responded, reapplied, responded again, then corrected that second date.
+  const log = [
+    '7\t2026-10-01\t-\tEvaluated\tset-status\t',
+    '9\t2026-10-01\t-\tEvaluated\tset-status\t',
+    '9\t2026-10-03\tEvaluated\tApplied\tset-status\t',
+    '9\t2026-10-10\tApplied\tResponded\tset-status\t',
+    '9\t2026-10-12\tResponded\tApplied\tset-status\t',
+    '9\t2026-10-20\tApplied\tResponded\tset-status\t',
+    '9\t2026-10-21\tApplied\tResponded\tcorrection\twrong day',
+    ''].join('\n');
+  sandbox(({ node, read }) => {
+    const r = node('dedup-tracker.mjs');
+    assert.equal(r.status, 0, r.all);
+    const kept = timelineOf(read('log'), 7).filter(o => o.to === 'Responded' && o.dayMath).map(o => o.date);
+    assert.deepEqual(kept, ['2026-10-10', '2026-10-21']);
+  }, { log });
+});
+
 ok('merge: velocity counts the merged application once', () => sandbox(({ node, read }) => {
   assert.equal(node('dedup-tracker.mjs').status, 0);
   assert.equal(velocity(read('tracker'), read('log')).appliedToResponded.n, 1);
@@ -200,6 +219,34 @@ ok('merge: a salary observation the kept row already has is not copied again', (
     assert.equal(getStatedObservations(parseObservations(read('salary')), 7).length, 1);
   }, { salary });
 });
+
+ok('merge: a stated figure from another round on the same day is still copied', () => {
+  const salary = [
+    '9\t2026-10-10\tstated\t150000\tUSD\trecruiter call\t\tscreen\tRecruiter',
+    '7\t2026-10-10\tstated\t150000\tUSD\trecruiter call\t\thiring manager\tManager',
+    ''].join('\n');
+  sandbox(({ node, read }) => {
+    assert.equal(node('dedup-tracker.mjs').status, 0);
+    assert.deepEqual(getStatedObservations(parseObservations(read('salary')), 7).map(o => o.round).sort(), ['hiring manager', 'screen']);
+  }, { salary });
+});
+
+ok('copySalaryObservations: a truncated line under the kept number does not count as the observation', () => sandbox(({ files, read }) => {
+  writeFileSync(files.salary, `${SALARY}7\n`);
+  assert.deepEqual(copySalaryObservations(files.salary, [{ from: 9, to: 7 }]), { moved: 1 });
+  assert.equal(getStatedObservations(parseObservations(read('salary')), 7).length, 1);
+}));
+
+// replaceUserFile keeps the mode; Windows has no group or other bits to keep.
+if (process.platform !== 'win32') {
+  ok('merge: the salary and active-interviews files keep their permissions', () => sandbox(({ node, files }) => {
+    chmodSync(files.salary, 0o600);
+    chmodSync(files.interviews, 0o600);
+    assert.equal(node('dedup-tracker.mjs').status, 0);
+    assert.equal(statSync(files.salary).mode & 0o777, 0o600);
+    assert.equal(statSync(files.interviews).mode & 0o777, 0o600);
+  }));
+}
 
 ok('merge: an active-interviews reference to the removed row points at the kept row', () => sandbox(({ node, read }) => {
   assert.equal(node('dedup-tracker.mjs').status, 0);
