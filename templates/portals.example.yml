@@ -2863,8 +2863,7 @@ tracked_companies:
 
   - name: OpenAI
     careers_url: https://openai.com/careers
-    scan_method: websearch
-    scan_query: 'site:openai.com/careers "Solutions" OR "Forward Deployed" OR "AI Engineer"'
+    api: https://api.ashbyhq.com/posting-api/job-board/openai?includeCompensation=true
     enabled: true
 
   - name: ByteDance
@@ -3022,15 +3021,13 @@ tracked_companies:
 
   - name: Talkdesk
     careers_url: https://www.talkdesk.com/careers
-    scan_method: websearch
-    scan_query: 'site:talkdesk.com/careers "AI" OR "Solutions Architect" OR "AI Engineer"'
+    api: https://boards-api.greenhouse.io/v1/boards/talkdesk2/jobs
     notes: "Lisbon. Contact center AI. EMEA friendly."
     enabled: true
 
   - name: Twilio
     careers_url: https://jobs.twilio.com
-    scan_method: websearch
-    scan_query: 'site:jobs.twilio.com "AI" OR "Voice" "Solutions" OR "Architect"'
+    api: https://boards-api.greenhouse.io/v1/boards/twilio/jobs
     notes: "Voice/messaging infrastructure."
     enabled: true
 
@@ -3107,8 +3104,7 @@ tracked_companies:
 
   - name: Make.com (Celonis)
     careers_url: https://www.make.com/en/careers
-    scan_method: websearch
-    scan_query: 'site:make.com/en/careers OR "make.com" "engineer" OR "solutions" site:jobs.ashbyhq.com'
+    api: https://boards-api.greenhouse.io/v1/boards/make/jobs
     notes: "Celonis parent company. Automation platform."
     enabled: true
 
