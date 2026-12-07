@@ -49,7 +49,7 @@ export function instructionSections(markdown) {
  * Select excerpts of the canonical mode instead of making the worker read omitted tasks.
  * `marketShared` holds the text of each declared market's `_shared.md`, primary first.
  */
-export function selectedEvaluationInstructions({ mode, canonicalMode, shared, marketShared = [], batch, sections }) {
+export function selectedEvaluationInstructions({ mode, canonicalMode, shared, marketShared = /** @type {string[]} */ ([]), batch, sections }) {
   const parsed = parseEvaluationOptions(sections);
   if (!parsed.ok) throw new Error(parsed.error);
   if (parsed.full) return null;
