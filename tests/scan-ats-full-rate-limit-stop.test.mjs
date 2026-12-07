@@ -86,22 +86,31 @@ function throttledPreload(status) {
 `;
 }
 
-// Greenhouse answers `greenhouseStatus` (200 = an empty board); Lever answers an
-// empty board. Every requested board slug is logged as "{host} {slug}".
-function loggingPreload(logFile, greenhouseStatus) {
+// Each board host answers its status: 200 is an empty board, another number is
+// that HTTP status, and 'dns' is a refusing resolver (EREFUSED). Every other
+// URL, the company directories included, answers 404. Every requested board
+// slug is logged as "{host} {slug}".
+function loggingPreload(logFile, greenhouseStatus, leverStatus = 200) {
   return `import { appendFileSync } from 'node:fs';
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const answer = (status, emptyBoard) => {
+  if (status === 'dns') {
+    const cause = Object.assign(new Error('queryA EREFUSED'), { code: 'EREFUSED' });
+    return Promise.reject(Object.assign(new TypeError('fetch failed'), { cause }));
+  }
+  return status === 200 ? json(emptyBoard) : json({}, status);
+};
 globalThis.fetch = async (url) => {
   const href = String(url);
-  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   const gh = href.match(/boards-api\\.greenhouse\\.io\\/v1\\/boards\\/([^/?]+)/);
   if (gh) {
     appendFileSync(${JSON.stringify(logFile)}, 'greenhouse ' + gh[1] + '\\n');
-    return ${greenhouseStatus} === 200 ? json({ jobs: [] }) : json({}, ${greenhouseStatus});
+    return answer(${JSON.stringify(greenhouseStatus)}, { jobs: [] });
   }
   const lever = href.match(/api\\.lever\\.co\\/v0\\/postings\\/([^/?]+)/);
   if (lever) {
     appendFileSync(${JSON.stringify(logFile)}, 'lever ' + lever[1] + '\\n');
-    return json([]);
+    return answer(${JSON.stringify(leverStatus)}, []);
   }
   return json({}, 404);
 };
@@ -167,6 +176,88 @@ test('a parked Greenhouse lets Lever run, and --resume finishes Greenhouse from 
     const ghFetched = new Set(loggedSlugs(logFile, 'greenhouse'));
     assert.deepEqual([...ghFetched].sort(), greenhouse.slice(resumeAt).sort(), 'greenhouse continues from its parked offset');
     assert.equal(existsSync(join(dir, CHECKPOINT_REL)), false, 'a finished sweep removes its checkpoint');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function parkGreenhouse(dir, logFile) {
+  const first = runIn(dir, { preloadBody: loggingPreload(logFile, 429), ats: 'greenhouse,lever' });
+  assert.equal(first.status, 0, first.stderr);
+  const checkpoint = JSON.parse(readFileSync(join(dir, CHECKPOINT_REL), 'utf8'));
+  assert.equal(Number.isInteger(checkpoint.parked?.greenhouse?.resumeAt), true, JSON.stringify(checkpoint));
+  writeFileSync(logFile, '', 'utf8');
+  return checkpoint.parked.greenhouse.resumeAt;
+}
+
+test('--resume sweeps a parked source again from the first company when its list changed', () => {
+  const dir = makeSandbox({
+    greenhouse: Array.from({ length: 30 }, (_, i) => `gh-co-${i}`),
+    lever: ['lever-co-0'],
+  });
+  const logFile = join(dir, 'requests.log');
+  try {
+    parkGreenhouse(dir, logFile);
+    const changed = Array.from({ length: 31 }, (_, i) => `gh-new-${i}`);
+    writeFileSync(join(dir, 'data', 'cache', 'ats-companies', 'greenhouse.json'), JSON.stringify(changed), 'utf8');
+    const resumed = runIn(dir, { preloadBody: loggingPreload(logFile, 200), ats: 'greenhouse,lever', args: ['--resume'] });
+    assert.equal(resumed.status, 0, resumed.stderr);
+    assert.match(resumed.stderr, /company list changed since it was parked/);
+    const summary = JSON.parse(resumed.stdout);
+    assert.deepEqual(summary.parkedSources, [], JSON.stringify(summary));
+    assert.deepEqual([...new Set(loggedSlugs(logFile, 'greenhouse'))].sort(), [...changed].sort());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a parked source whose company list cannot be downloaded stays parked', () => {
+  const dir = makeSandbox({
+    greenhouse: Array.from({ length: 30 }, (_, i) => `gh-co-${i}`),
+    lever: ['lever-co-0'],
+  });
+  const logFile = join(dir, 'requests.log');
+  try {
+    const resumeAt = parkGreenhouse(dir, logFile);
+    // No cached list, and the directory download answers 404.
+    rmSync(join(dir, 'data', 'cache', 'ats-companies', 'greenhouse.json'));
+    const resumed = runIn(dir, { preloadBody: loggingPreload(logFile, 200), ats: 'greenhouse,lever', args: ['--resume'] });
+    assert.equal(resumed.status, 0, resumed.stderr);
+    const summary = JSON.parse(resumed.stdout);
+    assert.deepEqual(summary.parkedSources, ['greenhouse'], JSON.stringify(summary));
+    assert.equal(summary.stoppedByOutage, true, JSON.stringify(summary));
+    assert.deepEqual(loggedSlugs(logFile, 'greenhouse'), []);
+    const checkpoint = JSON.parse(readFileSync(join(dir, CHECKPOINT_REL), 'utf8'));
+    assert.equal(checkpoint.parked?.greenhouse?.resumeAt, resumeAt, JSON.stringify(checkpoint));
+    assert.equal(checkpoint.completedSources.includes('greenhouse'), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a stop inside a parked source keeps the resume point of the source interrupted before it', () => {
+  // Run 1: Greenhouse is parked, then a refusing resolver stops the sweep
+  // inside Lever, so the checkpoint holds both a parked Greenhouse and a
+  // current Lever. Run 2 resumes Greenhouse first and the resolver stops it
+  // too: Lever's resume point must still be in the checkpoint.
+  const dir = makeSandbox({
+    greenhouse: Array.from({ length: 90 }, (_, i) => `gh-co-${i}`),
+    lever: Array.from({ length: 90 }, (_, i) => `lever-co-${i}`),
+  });
+  const logFile = join(dir, 'requests.log');
+  try {
+    const first = runIn(dir, { preloadBody: loggingPreload(logFile, 429, 'dns'), ats: 'greenhouse,lever' });
+    assert.equal(first.status, 0, first.stderr);
+    const firstCheckpoint = JSON.parse(readFileSync(join(dir, CHECKPOINT_REL), 'utf8'));
+    assert.equal(firstCheckpoint.current?.name, 'lever', JSON.stringify(firstCheckpoint));
+    assert.equal(Number.isInteger(firstCheckpoint.parked?.greenhouse?.resumeAt), true, JSON.stringify(firstCheckpoint));
+    const leverResumeAt = firstCheckpoint.current.resumeAt;
+
+    const resumed = runIn(dir, { preloadBody: loggingPreload(logFile, 'dns', 'dns'), ats: 'greenhouse,lever', args: ['--resume'] });
+    assert.equal(resumed.status, 0, resumed.stderr);
+    const checkpoint = JSON.parse(readFileSync(join(dir, CHECKPOINT_REL), 'utf8'));
+    assert.equal(checkpoint.current?.name, 'greenhouse', JSON.stringify(checkpoint));
+    assert.equal(checkpoint.parked?.lever?.resumeAt, leverResumeAt, JSON.stringify(checkpoint));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

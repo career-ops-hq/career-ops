@@ -2363,6 +2363,11 @@ async function main() {
   // SUSTAINED_429_LIMIT). A resumed checkpoint's entries stay here until their
   // source runs again, so a stop in an earlier source does not lose them.
   const parkedSources = new Map(Object.entries(checkpoint?.parked || {}));
+  // The resumed checkpoint's `current` belongs to a source that has not run
+  // again yet. A parked source earlier in the order runs first and writes its
+  // own `current`, so the record is carried in `parked` until its source runs;
+  // an interrupted run then still resumes that source from its offset.
+  const carriedCurrent = new Map(checkpoint?.current?.name ? [[checkpoint.current.name, checkpoint.current]] : []);
   const checkpointBase = () => ({
     version: 1,
     cutoffMs: cutoff,
@@ -2371,7 +2376,9 @@ async function main() {
     includeUndated: opts.includeUndated,
     filters,
     completedSources: [...completedSources],
-    ...(parkedSources.size ? { parked: Object.fromEntries(parkedSources) } : {}),
+    ...(parkedSources.size || carriedCurrent.size
+      ? { parked: Object.fromEntries([...carriedCurrent, ...parkedSources]) }
+      : {}),
     datasets: Object.fromEntries(Object.keys(datasetStatus).map((n) => [n, { status: datasetStatus[n], available: datasetSizes[n] ?? 0 }])),
     offers: newOffers,
     savedAt: new Date().toISOString(),
@@ -2468,8 +2475,10 @@ async function main() {
 
     let startAt = 0;
     let resumeRecord = checkpointResumeRecord(checkpoint, name);
+    const wasParked = resumeRecord !== null && resumeRecord !== checkpoint?.current;
     // This source runs now; whatever it leaves behind is written afresh below.
     parkedSources.delete(name);
+    carriedCurrent.delete(name);
     if (resumeRecord && source.restartOnResume) {
       log(`  ${name} — interrupted in the checkpoint; its list is rebuilt, so the pass starts again`);
       resumeRecord = null;
@@ -2479,12 +2488,20 @@ async function main() {
       const hashMismatch = resumeRecord.datasetHash != null
         && resumeRecord.datasetHash !== datasetHash;
       if (resumeRecord.datasetLen !== list.length || hashMismatch) {
-        // `current` was already compared before the sweep, where a scheduled
-        // run drops a stale checkpoint. A parked source is compared only here:
-        // --resume stays strict, and a scheduled run sweeps that source again.
-        if (opts.resume || resumeRecord === checkpoint?.current) {
+        // `current` was already compared before the sweep: --resume exits
+        // there, and a scheduled run drops the stale checkpoint.
+        if (!wasParked) {
           console.error(`Error: ${name} company dataset changed since the checkpoint — resume order is no longer valid. Delete ${CHECKPOINT_PATH} and rerun.`);
           process.exit(1);
+        }
+        // A parked source is compared only here, after earlier sources have
+        // run, so a mismatch never exits. A failed download with no cache is
+        // an empty list, not a new dataset: the source stays parked for a
+        // later run instead of finishing on nothing.
+        if (status === 'empty' && resumeRecord.datasetLen > 0) {
+          log(`\n  ⏸ ${name} — company list unavailable, so it stays parked`);
+          parkedSources.set(name, resumeRecord);
+          continue;
         }
         log(`  ${name} — company list changed since it was parked, so the pass starts again`);
         resumeRecord = null;
