@@ -118,7 +118,7 @@ const CLIP_HIDDEN_RE = /^(?:inset\(\s*100|circle\(\s*0|rect\(\s*0)/;
 const OFF_CANVAS_RE = /^-\d{3,}px$/;
 const OVERFLOW_HIDDEN_RE = /^hidden(?:\s+hidden)?$/;
 const CSS_WS_TRIM = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
-const CSS_IMPORTANT_RE = /[\t\n\f\r ]*![\t\n\f\r ]*important$/;
+const CSS_IMPORTANT_RE = /[\t\n\f\r ]*![\t\n\f\r ]*important$/i;
 const CSS_KEYWORDS = 'inherit|initial|unset|revert';
 // Absolute, font-relative, viewport and container length units (CSS Values 4).
 const CSS_LENGTH_UNITS = 'px|cm|mm|q|in|pt|pc|em|rem|ex|rex|ch|rch|cap|rcap|ic|ric|lh|rlh|vw|vh|vi|vb|vmin|vmax|svw|svh|svi|svb|lvw|lvh|lvi|lvb|dvw|dvh|dvi|dvb|cqw|cqh|cqi|cqb|cqmin|cqmax';
@@ -463,12 +463,35 @@ function encodeCustomPropNames(style) {
     if (ch === '"' || ch === "'") { quote = ch; out += ch; continue; }
     if (ch === '\\' && i + 1 < style.length) { out += ch + style[++i]; continue; }
     if (ch === '-' && style[i + 1] === '-') {
-      const m = /^--[\w-]+/.exec(style.slice(i));
-      if (m) {
-        out += m[0].replace(/_/g, '__').replace(/[A-Z]/g, (c) => '_u' + c.charCodeAt(0).toString(16));
-        i += m[0].length - 1;
-        continue;
+      // A browser decodes escape sequences before it reads the identifier,
+      // so --\61 B IS --aB and both spellings must land on one internal key.
+      // Scan the whole name, decoding escapes inside it (an escape keeps the
+      // identifier going whatever it decodes to; only an unescaped non-name
+      // character ends it), then encode case and any decoded non-name
+      // character so the global lowercasing and later parsing cannot
+      // disturb the identity: _ -> __, A-Z -> _u<hex>, anything else
+      // outside [\w-] -> _x<hex>. A backslash-newline ends the name here;
+      // the parse error is handled at declaration time.
+      let name = '';
+      let j = i + 2;
+      while (j < style.length) {
+        const c = style[j];
+        if (/[\w-]/.test(c) || c >= '\u0080') { name += c; j++; continue; }
+        if (c === '\\' && j + 1 < style.length
+          && style[j + 1] !== '\n' && style[j + 1] !== '\r' && style[j + 1] !== '\f') {
+          const dec = consumeEscape(style, j);
+          name += dec.text;
+          j = dec.next + 1;
+          continue;
+        }
+        break;
       }
+      out += '--' + name
+        .replace(/_/g, '__')
+        .replace(/[A-Z]/g, (c) => '_u' + c.charCodeAt(0).toString(16))
+        .replace(/[^\w-]/g, (c) => '_x' + c.codePointAt(0).toString(16));
+      i = j - 1;
+      continue;
     }
     out += ch;
   }
@@ -484,9 +507,9 @@ function encodeCustomPropNames(style) {
 // backslash-newline case themselves; only real escapes reach this function.
 function consumeEscape(s, i) {
   let j = i + 1;
-  if (j < s.length && /[0-9a-f]/.test(s[j])) {
+  if (j < s.length && /[0-9a-fA-F]/.test(s[j])) {
     let hex = '';
-    while (j < s.length && hex.length < 6 && /[0-9a-f]/.test(s[j])) hex += s[j++];
+    while (j < s.length && hex.length < 6 && /[0-9a-fA-F]/.test(s[j])) hex += s[j++];
     if (j < s.length && /[\t\n\f\r ]/.test(s[j])) {
       if (s[j] === '\r' && s[j + 1] === '\n') j += 2;
       else j += 1;
@@ -631,23 +654,40 @@ function parseStyleDeclarations(style) {
       const [prop] = trimUnescaped(normBuf.slice(0, colon), normEsc.slice(0, colon));
       const [rawVal, rawValEsc] = trimUnescaped(normBuf.slice(colon + 1), normEsc.slice(colon + 1));
       if (prop && rawVal) {
-        // Whitespace decoded from an escape lives inside a token, so the
-        // value can never validate the way the trimmed text suggests.
-        const escapedWs = rawValEsc.some((f, k) => f && CSS_WS_CHAR.test(rawVal[k]));
-        const important = CSS_IMPORTANT_RE.test(rawVal);
-        const stripped = rawVal.replace(CSS_IMPORTANT_RE, '');
+        const isCustomProp = prop.startsWith('--');
+        // Whitespace decoded from an escape lives inside a token, so a real
+        // property value can never validate the way the trimmed text
+        // suggests. A custom property is different: its value is a raw
+        // token stream (CSS Custom Properties L1), so an escape inside it
+        // is legitimate content, preserved for the var() consumers to judge
+        // -- discarding it would activate their fallbacks, which a browser
+        // never does for a property that was successfully declared.
+        const escapedWs = !isCustomProp && rawValEsc.some((f, k) => f && CSS_WS_CHAR.test(rawVal[k]));
+        // An escaped bang is part of the identifier, not a priority
+        // delimiter: `block\21important` is the value "block!important",
+        // which the property rejects. Escaped letters in a genuine
+        // !important (and its keyword casing) stay valid.
+        const importantMatch = CSS_IMPORTANT_RE.exec(rawVal);
+        const important = importantMatch !== null
+          && !rawValEsc[rawVal.length - importantMatch[0].length + importantMatch[0].indexOf('!')];
+        const stripped = important ? rawVal.replace(CSS_IMPORTANT_RE, '') : rawVal;
         const [val, valEsc] = trimUnescaped(stripped, rawValEsc.slice(0, stripped.length));
+        // Escapes decode after the source-wide lowercase, so a keyword or
+        // unit letter can arrive uppercase (\4E one -> None). CSS keywords
+        // and units are ASCII case-insensitive; custom-property token
+        // streams are not, so only real property values are folded.
+        const checkVal = isCustomProp ? val : val.toLowerCase();
         // A number token can never contain an escape: `opacity:\31` is the
         // identifier "1" to the browser, which rejects it and keeps the
         // previous declaration. Unit letters may be escaped (0\70x is 0px),
         // so only the numeric part is checked.
-        const num = new RegExp(`^(${CSS_NUM})(?:%|[a-z]+)?$`).exec(val);
-        const escapedNum = num !== null && valEsc.slice(0, num[1].length).some(Boolean);
-        const key = prop.startsWith('--') ? prop : prop.toLowerCase();
-        if (val && !escapedWs && !escapedNum && validDeclaration(key, val)) {
-          const normalized = key === 'opacity' && val.endsWith('%')
-            ? String(Number.parseFloat(val) / 100)
-            : val;
+        const num = new RegExp(`^(${CSS_NUM})(?:%|[a-z]+)?$`).exec(checkVal);
+        const escapedNum = !isCustomProp && num !== null && valEsc.slice(0, num[1].length).some(Boolean);
+        const key = isCustomProp ? prop : prop.toLowerCase();
+        if (checkVal && !escapedWs && !escapedNum && validDeclaration(key, checkVal)) {
+          const normalized = key === 'opacity' && checkVal.endsWith('%')
+            ? String(Number.parseFloat(checkVal) / 100)
+            : checkVal;
           // An unregistered custom property set to `initial` computes to the
           // guaranteed-invalid value (CSS Custom Properties L1): var()
           // references fall back instead of substituting the keyword.
