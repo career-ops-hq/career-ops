@@ -167,6 +167,14 @@ test('a real posting discussing access-denied errors is still archived', async (
   assert.ok(jdsFiles().includes(result.filename));
 });
 
+test('a real posting that names the edgesuite error host is still archived', async () => {
+  const bodyText = 'Backend Engineer at Acme. You will debug CDN failures that surface as errors.edgesuite.net pages and improve edge caching. Requirements: software development, incident diagnosis, and reliable service delivery.';
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText });
+  const result = await archiveUrl(browser, 'https://careers.acme.example/jobs/cdn', { role: 'Backend Engineer' });
+  assert.equal(pdfCalled(), true);
+  assert.ok(jdsFiles().includes(result.filename));
+});
+
 test('a Workday service interruption is refused before rendering', async () => {
   const { browser, pdfCalled } = makeFakeBrowser({ bodyText: 'English Workday is currently unavailable. We are experiencing a service interruption. Your service will be restored as quickly as possible.' });
   await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/outage', {}), /refusing to archive.*service interruption/i);
