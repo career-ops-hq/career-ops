@@ -1693,9 +1693,10 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
   // outcome. Never let a different bullet's figure silently support it.
   const stop = new Set(['with', 'from', 'into', 'over', 'have', 'that', 'were', 'while', 'about', 'their', 'there', 'which', 'through', 'across', 'within', 'after', 'before', 'during', 'being', 'been', 'each', 'every', 'other', 'than', 'then', 'them', 'they', 'when', 'where', 'what', 'more', 'most', 'some', 'such', 'only', 'also', 'just', 'like', 'very', 'used', 'using']);
   const words = text => new Set(norm(text).match(/\p{L}{4,}/gu)?.filter(word => !stop.has(word)) || []);
-  const linesWithMetrics = texts => texts.flatMap(text => text.split(/\r?\n/).map(line => ({ line, metrics: metricClaims(line) })));
+  const metricOptions = { zhOwned: comparisonUsesZh(targetText, ...sourceTexts, ...(config.allow_metrics || [])) };
+  const linesWithMetrics = texts => texts.flatMap(text => text.split(/\r?\n/).map(line => ({ line, metrics: metricClaims(line, metricOptions) })));
   const allSourceLines = linesWithMetrics(sourceTexts);
-  const explicitlyAllowed = allowedMetricSet('', config.allow_metrics || []);
+  const explicitlyAllowed = allowedMetricSet('', config.allow_metrics || [], metricOptions);
   const metricContexts = jobContexts.map(context => ({
     lines: findBalancedElements(context.html, /<(li)\b[^>]*>/gi)
       .map(el => stripMarkup(context.html.slice(el.contentStart, el.contentEnd))),
@@ -1705,7 +1706,7 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
   // treating the addressed company or a future plan as employment evidence.
   const prose = removeBalancedElements(String(targetText), classedElementRe('job'));
   for (const statement of sourceStatementsOf(prose)) {
-    if (!metricClaims(statement).size || FORWARD_MARKER_RE.test(statement)) continue;
+    if (!metricClaims(statement, metricOptions).size || FORWARD_MARKER_RE.test(statement)) continue;
     const employers = factClaims(statement).filter(claim => claim.kind === 'employer');
     if (employers.length !== 1) continue;
     const employer = employers[0].value;
@@ -1719,7 +1720,7 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
       // comparison did not run rather than pass quietly, but only when it would
       // have run: a metric the source carries that is not waived, and an
       // employer the source does name.
-      const comparable = [...metricClaims(statement)].some(metric => !explicitlyAllowed.has(metric)
+      const comparable = [...metricClaims(statement, metricOptions)].some(metric => !explicitlyAllowed.has(metric)
         && allSourceLines.some(entry => entry.metrics.has(metric)));
       if (comparable && !allowedFacts.has(employer)
         && sourceTexts.some(text => sourceContainsFact(norm(text), employer))) {
@@ -1734,7 +1735,7 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
   for (const context of metricContexts) {
     const sourceLines = linesWithMetrics(context.sources);
     for (const line of context.lines) {
-      for (const metric of metricClaims(line)) {
+      for (const metric of metricClaims(line, metricOptions)) {
         if (explicitlyAllowed.has(metric)) continue;
         const sources = sourceLines.filter(entry => entry.metrics.has(metric));
         if (sources.some(entry => norm(entry.line).replace(/^[-*+]\s*/, '') === norm(line))) continue;
@@ -2208,11 +2209,11 @@ function isEmployerFigure(clean, match) {
  * @param {string} clean
  * @returns {RegExpMatchArray[]}
  */
-function countMatches(clean, { keepPlanHorizons = false, skipUnspaced = hanOwnedByZh(clean) } = {}) {
+function countMatches(clean, { keepPlanHorizons = false, zhOwned = hanOwnedByZh(clean) } = {}) {
   COUNT_CLAIM_RE.lastIndex = 0;
   const allMatches = [...clean.matchAll(COUNT_CLAIM_RE)];
   return allMatches.filter((match) => {
-    if (skipUnspaced && match[3] !== undefined) return false;
+    if (zhOwned && match[3] !== undefined) return false;
     if (isDisclosedRequirement(clean, match, allMatches)) return false;
     if (isEmployerFigure(clean, match)) return false;
     if (keepPlanHorizons) return true;
@@ -3245,8 +3246,8 @@ const ZH_TRAD_TO_SIMP = new Map([
 ]);
 const ZH_TRAD_TO_SIMP_RE = /[個項萬億餘兩幾級]/gu;
 
-function zhCountClaims(clean, { keepPlanHorizons = false } = {}) {
-  if (!hanOwnedByZh(clean)) return [];
+function zhCountClaims(clean, { keepPlanHorizons = false, zhOwned = hanOwnedByZh(clean) } = {}) {
+  if (!zhOwned) return [];
   const claims = [];
   const normalized = clean.replace(ZH_TRAD_TO_SIMP_RE, ch => ZH_TRAD_TO_SIMP.get(ch));
   const text = normalized.replace(ZH_NUMERAL_RE, numeral => String(zhNumeralValue(numeral)));
@@ -3279,7 +3280,7 @@ function canonicalNoun(noun) {
 }
 
 /** Extract metric-like claims that require source evidence. */
-export function metricClaims(text, { keepPlanHorizons = false } = {}) {
+export function metricClaims(text, { keepPlanHorizons = false, zhOwned } = {}) {
   // Expand only known count units in numeric compounds, then run the same
   // plan/disclosure filters as spaced counts. Product IDs remain untouched.
   const clean = spellNumbers(stripMarkup(text, { keepLineBreaks: true })).replace(
@@ -3294,7 +3295,8 @@ export function metricClaims(text, { keepPlanHorizons = false } = {}) {
   for (const pattern of SIMPLE_CLAIM_PATTERNS) {
     for (const match of clean.matchAll(pattern)) claims.add(canonicalMetric(match[0]));
   }
-  for (const match of countMatches(clean, { keepPlanHorizons })) {
+  const resolvedZhOwned = zhOwned ?? hanOwnedByZh(clean);
+  for (const match of countMatches(clean, { keepPlanHorizons, zhOwned: resolvedZhOwned })) {
     // Groups 1-2 are the boundary-delimited branch, 3-4 the unspaced (CJK) one;
     // exactly one pair participates in any match.
     const number = match[1] ?? match[3];
@@ -3305,7 +3307,7 @@ export function metricClaims(text, { keepPlanHorizons = false } = {}) {
     if (canonical === 'years' && YEAR_LIKE.test(number.replace(/[,.]/g, ''))) continue;
     claims.add(normalizeClaim(`${compactMagnitude(number)} ${canonical}`));
   }
-  for (const claim of zhCountClaims(clean, { keepPlanHorizons })) claims.add(claim);
+  for (const claim of zhCountClaims(clean, { keepPlanHorizons, zhOwned: resolvedZhOwned })) claims.add(claim);
   return claims;
 }
 
@@ -3448,11 +3450,11 @@ export function diagnoseCoverage(targetText) {
  * percentage), so replacing normalizeClaim outright would drop those exceptions
  * instead of widening them. The union can only ever allow more, never less.
  */
-function allowedMetricSet(sourceText, allowMetrics) {
-  const allowed = sourceMetricClaims(sourceText);
+function allowedMetricSet(sourceText, allowMetrics, options) {
+  const allowed = sourceMetricClaims(sourceText, options);
   for (const entry of allowMetrics || []) {
     allowed.add(normalizeClaim(entry));
-    for (const canonical of sourceMetricClaims(String(entry))) allowed.add(canonical);
+    for (const canonical of sourceMetricClaims(String(entry), options)) allowed.add(canonical);
   }
   return allowed;
 }
@@ -3475,8 +3477,9 @@ function sourceMetricClaims(text, options) {
 
 /** Compare generated metric claims against source text without reading files. */
 export function auditClaims(targetText, sourceText, config = {}) {
-  const allowed = allowedMetricSet(sourceText, config.allow_metrics);
-  const invented = [...metricClaims(targetText)].filter(claim => !allowed.has(claim));
+  const metricOptions = { zhOwned: comparisonUsesZh(targetText, sourceText, ...(config.allow_metrics || [])) };
+  const allowed = allowedMetricSet(sourceText, config.allow_metrics, metricOptions);
+  const invented = [...metricClaims(targetText, metricOptions)].filter(claim => !allowed.has(claim));
   // Hoisted: stripMarkup re-ran the whole markup pass once per configured
   // phrase (CodeRabbit, reviewing #2175). Same result, one pass.
   const targetPlain = stripMarkup(targetText).toLowerCase();
@@ -3591,10 +3594,15 @@ const SIMPLIFIED_HAN = '们这个与为开发实现设计负责参协经验从�
  */
 /** Whether Han text is Chinese-script (Simplified or Traditional) rather than Japanese. */
 function hanOwnedByZh(text) {
+  if (/\p{Script=Hangul}/u.test(text)) return false;
   const han = text.match(/\p{Script=Han}/gu) ?? [];
   if (han.length === 0) return false;
   const kana = text.match(/[\p{Script=Hiragana}\p{Script=Katakana}]/gu) ?? [];
   return kana.length <= han.length * 0.05;
+}
+
+export function comparisonUsesZh(...texts) {
+  return hanOwnedByZh(stripMarkup(texts.filter(text => text != null).map(String).join('\n')));
 }
 
 function scopeLanguage(text) {
@@ -4107,9 +4115,10 @@ export function verifyFacts(targetText, {
   // line when the drift and authorship checks join soft wraps.
   const sourceText = sourceTexts.join('\n\n');
   const { missing: configMissing, config } = loadFactConfig(resolveInputPath(configPath, cwd));
-  const allowed = allowedMetricSet(sourceText, config.allow_metrics);
-  const targetClaims = metricClaims(targetText);
-  const planned = plannedClaims(targetText, planTexts);
+  const metricOptions = { zhOwned: comparisonUsesZh(targetText, sourceText, ...planTexts, ...(config.allow_metrics || [])) };
+  const allowed = allowedMetricSet(sourceText, config.allow_metrics, metricOptions);
+  const targetClaims = metricClaims(targetText, metricOptions);
+  const planned = plannedClaims(targetText, planTexts, metricOptions);
   const invented = [...targetClaims].filter(claim => !allowed.has(claim) && !planned.has(claim));
   // A markdown link keeps its target in the stripped source: "[Fabrikam](https://…) (Director)"
   // reads as "[fabrikam](https://…) (director)", so a claim that spans a link, such as
@@ -4331,10 +4340,10 @@ function sentenceBounds(text, index) {
   return { start, end };
 }
 
-function pastClaimMetrics(span) {
+function pastClaimMetrics(span, options = {}) {
   const claims = new Set();
   const add = (text) => {
-    for (const claim of metricClaims(text, { keepPlanHorizons: true })) claims.add(claim);
+    for (const claim of metricClaims(text, { ...options, keepPlanHorizons: true })) claims.add(claim);
   };
   for (const match of span.matchAll(PAST_TIME_CLAIM_RE)) add(match[0]);
   for (const [index, segment] of span.split(FORWARD_MARKER_RE).entries()) {
@@ -4357,7 +4366,7 @@ function pastClaimMetrics(span) {
             }
           }
         }
-        for (const claim of metricClaims(clause.slice(verb))) {
+        for (const claim of metricClaims(clause.slice(verb), options)) {
           if (claim.endsWith('%')) claims.add(claim);
         }
       }
@@ -4385,13 +4394,13 @@ function isPlanAssertion(span, sentence) {
  * @param {string[]} planTexts
  * @returns {Set<string>}
  */
-function plannedClaims(targetText, planTexts) {
+function plannedClaims(targetText, planTexts, options = {}) {
   const planText = planTexts.filter(text => typeof text === 'string').join('\n');
   if (!planText.trim()) return new Set();
   // keepPlanHorizons: answers often say "In my first 6 months I will…"; the
   // target-side horizon rule still drops those from invented claims, but the
   // plan evidence must retain the number so the letter can restate it.
-  const inPlans = sourceMetricClaims(planText, { keepPlanHorizons: true });
+  const inPlans = sourceMetricClaims(planText, { ...options, keepPlanHorizons: true });
   const clean = spellNumbers(stripMarkup(targetText, { keepLineBreaks: true }));
   const forward = new Set();
   const past = new Set();
@@ -4401,7 +4410,7 @@ function plannedClaims(targetText, planTexts) {
     const { start: s0, end: s1 } = sentenceBounds(clean, i);
     const sentence = clean.slice(s0, s1);
     const planAssertion = isPlanAssertion(span, sentence);
-    const pastInSpan = pastClaimMetrics(span);
+    const pastInSpan = pastClaimMetrics(span, options);
     const remaining = clean.slice(i, end);
     // In Turkish, uppercase I pairs with dotless ı and uppercase İ with i.
     // Remove only the recognized plan metric before checking the rest of the span.
@@ -4409,7 +4418,7 @@ function plannedClaims(targetText, planTexts) {
       forward.add(canonicalMetric(percent));
       return match.slice(percent.length);
     });
-    for (const claim of metricClaims(nonTurkishPlans)) {
+    for (const claim of metricClaims(nonTurkishPlans, options)) {
       if (pastInSpan.has(claim)) past.add(claim);
       else if (planAssertion) forward.add(claim);
       else past.add(claim);

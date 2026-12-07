@@ -47,7 +47,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { auditAts, isPass, DEFAULT_MIN_SCORE } from '../verify-ats.mjs';
-import { verifyFacts, metricClaims } from '../verify-cv-facts.mjs';
+import { verifyFacts, metricClaims, auditClaims, diagnoseCoverage } from '../verify-cv-facts.mjs';
 import { METRIC_NOUN_FORMS, SUPPORTED_LANGUAGES, headingPatterns, languageFromHtml, metricNounIndex } from '../cv-lexicons.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -430,4 +430,23 @@ test('languageFromHtml requires a whole lang attribute and headingPatterns ancho
   const arExpPatterns = headingPatterns('experience', ['ar']);
   assert.equal(arExpPatterns.some(re => re.test('الخبرة المهنية')), true);
   assert.equal(arExpPatterns.some(re => re.test('والخبرات')), true);
+});
+
+test('comparison decides zh vs lexicon extraction once across target and source, and Hangul disables zhOwned', () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'cv-gates-zh-stability-'));
+  try {
+    const targetPath = join(tmpDir, 'target.html');
+    const sourcePath = join(tmpDir, 'source.md');
+    writeFileSync(targetPath, '<p>管理45名员工。</p>');
+    writeFileSync(sourcePath, '管理45名员工。ソニー');
+    const report = verifyFacts(targetPath, [sourcePath]);
+    assert.deepEqual(report.invented, []);
+    assert.notEqual(report.verdict, 'block');
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  assert.deepEqual(auditClaims('管理45名员工。', '管理45名员工。ソニー').invented, []);
+  assert.deepEqual([...metricClaims('金民秀 45명 6팀')], ['45 people', '6 teams']);
+  assert.equal(diagnoseCoverage('金民秀 45명 6팀'), null);
 });
