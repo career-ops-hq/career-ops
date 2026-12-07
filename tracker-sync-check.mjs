@@ -62,7 +62,7 @@ import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey } from './tracker-parse.mjs';
 import { findColumn } from './process-quality.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
-import { normalizeCompanyName, companySimilarity } from './invite-match.mjs';
+import { normalizeCompanyName, companySimilarity, hasConflictingCjkLegalForm } from './invite-match.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { loadCanonicalStates, resolveCanonicalStateId, foldStatusInput } from './tracker-utils.mjs';
@@ -362,6 +362,9 @@ export function matchInterviewRow(interviewRow, trackerEntries) {
   const candidates = trackerEntries
     .map(entry => ({ entry, sim: companySimilarity(normCompany, normalizeCompanyName(entry.company)) }))
     .filter(({ sim }) => sim >= FUZZY_COMPANY_THRESHOLD)
+    // Identical stripped keys still name two entities when both sides carry
+    // explicit, different CJK legal forms (a KK and a GK): never pair across.
+    .filter(({ entry }) => !hasConflictingCjkLegalForm(company, entry.company))
     .filter(({ entry }) => roleFuzzyMatch(role, entry.role))
     .sort((a, b) => b.sim - a.sim);
 
@@ -604,6 +607,22 @@ function runSelfTest() {
     nonAsciiEntries
   );
   check(nonAsciiResult.entry !== null && nonAsciiResult.entry.num === 401, 'non-ASCII company name matches via matchInterviewRow instead of falling to unmatched (regression for the hand-copied Latin-only normalizer)');
+
+  // KK vs GK: one stripped key, two legal entities — the fuzzy path must not
+  // pair an interview row with the other entity's tracker entry.
+  const cjkEntries = [
+    { num: 402, company: '合同会社アカネ', role: 'Product Manager', status: 'Applied', lineNum: 1 },
+  ];
+  const cjkConflict = matchInterviewRow(
+    { Company: '株式会社アカネ', Role: 'Product Manager', Notes: '' },
+    cjkEntries
+  );
+  check(cjkConflict.entry === null && cjkConflict.method === 'unmatched', 'a KK interview row is not paired with a GK tracker entry on the same stripped key');
+  const cjkSame = matchInterviewRow(
+    { Company: '合同会社アカネ', Role: 'Product Manager', Notes: '' },
+    cjkEntries
+  );
+  check(cjkSame.entry !== null && cjkSame.entry.num === 402, 'the same CJK legal form still matches');
 
   // --- extractTrackerRef ---
   check(extractTrackerRef('Confirmed for Tuesday. #42 in tracker.') === 42, 'extracts "#N in tracker" reference');

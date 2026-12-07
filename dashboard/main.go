@@ -195,13 +195,7 @@ func (m appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case screens.ViewerOpenCoverLetterMsg:
-		path := msg.Path
-		return m, func() tea.Msg {
-			if err := openWithDefaultApp(path); err != nil {
-				fmt.Fprintf(os.Stderr, "WARN: could not open cover letter: %v\n", err)
-			}
-			return nil
-		}
+		return m, openLocalPDFCmd(pdfAllowedRoots(m.careerOpsPath), msg.Path)
 
 	case screens.ViewerUpdateStatusMsg:
 		normalized := data.NormalizeStatus(msg.NewStatus)
@@ -273,10 +267,10 @@ func (m appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case screens.PipelineOpenURLMsg:
-		return m, openCmd(msg.URL)
+		return m, openExternalURLCmd(msg.URL)
 
 	case screens.PipelineOpenPDFMsg:
-		return m, openCmd(msg.Path)
+		return m, openLocalPDFCmd(pdfAllowedRoots(m.careerOpsPath), msg.Path)
 
 	case screens.PipelineCopyPDFPathMsg:
 		return m, copyPathCmd(msg.Path)
@@ -346,18 +340,29 @@ func (m appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 }
 
-// openCmd wraps openWithDefaultApp (OS-specific) as a tea.Cmd. Shared by the
-// job-URL (`o`, pipeline and report viewer) and CV-PDF (`d`) actions.
-func openCmd(target string) tea.Cmd {
+// openRunCmd wraps an external opener as a tea.Cmd, surfacing failures back to
+// the active screen so alt-screen mode never drops errors into stderr (#3913).
+func openRunCmd(target string, opener func() error) tea.Cmd {
 	return func() tea.Msg {
-		if err := openWithDefaultApp(target); err != nil {
-			// Issue 3913: the dashboard runs with tea.WithAltScreen(), so a
-			// message on stderr is never visible. Report the failure back to
-			// the pipeline screen, which flashes it in the help bar.
+		if err := opener(); err != nil {
 			return screens.PipelineOpenFailedMsg{Target: target, Err: err.Error()}
 		}
 		return nil
 	}
+}
+
+// openCmd wraps openWithDefaultApp (OS-specific) as a tea.Cmd. Shared by direct
+// callers and fallback tests.
+func openCmd(target string) tea.Cmd {
+	return openRunCmd(target, func() error { return openWithDefaultApp(target) })
+}
+
+func openExternalURLCmd(rawURL string) tea.Cmd {
+	return openRunCmd(rawURL, func() error { return openExternalURL(rawURL) })
+}
+
+func openLocalPDFCmd(allowedRoots []string, rawPath string) tea.Cmd {
+	return openRunCmd(rawPath, func() error { return openLocalPDF(allowedRoots, rawPath) })
 }
 
 // runGeneratePDF runs the checkout's generate-pdf.mjs against the selected data root,
@@ -373,6 +378,12 @@ func runGeneratePDF(msg screens.PipelineGeneratePDFMsg) tea.Cmd {
 		root, err := filepath.Abs(msg.CareerOpsPath)
 		if err != nil {
 			return screens.PipelinePDFGeneratedMsg{Err: err.Error()}
+		}
+		if !data.IsSafeRepoRelativePath(msg.HTMLPath) || !data.IsSafeRepoRelativePath(msg.PDFPath) {
+			return screens.PipelinePDFGeneratedMsg{Err: "refusing to generate PDF outside workspace"}
+		}
+		if hasControlChars(msg.Format) || hasControlChars(msg.ReportNumber) {
+			return screens.PipelinePDFGeneratedMsg{Err: "PDF generation arguments contain control characters"}
 		}
 		pdfAbs := filepath.Join(root, filepath.FromSlash(msg.PDFPath))
 		args := []string{script, filepath.Join(root, filepath.FromSlash(msg.HTMLPath)), pdfAbs}
@@ -418,7 +429,7 @@ func runGeneratePDF(msg screens.PipelineGeneratePDFMsg) tea.Cmd {
 		if afterErr != nil || !pdfWrittenBetween(before, after) {
 			return screens.PipelinePDFGeneratedMsg{Err: summarizeUndelivered(out, pdfAbs)}
 		}
-		if err := openWithDefaultApp(pdfAbs); err != nil {
+		if err := openLocalPDF([]string{root}, pdfAbs); err != nil {
 			return screens.PipelinePDFGeneratedMsg{Err: fmt.Sprintf("PDF generated but could not open: %v", err)}
 		}
 		return screens.PipelinePDFGeneratedMsg{Path: pdfAbs}

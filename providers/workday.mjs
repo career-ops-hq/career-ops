@@ -954,17 +954,51 @@ function listingIdentityOf(ep, externalPath) {
   return { listingIdentity: { ats_provider: 'workday', board_slug: ep.boardSlug, posting_id: postingId } };
 }
 
+// The CXS search endpoint rolls up any multi-location requisition into a bare
+// count string ("6 Locations", "2 locations") instead of naming the cities —
+// observed live on a multi-state bank tenant, whose detail page lists cities
+// in four states but whose search result reports only "6 Locations". A location
+// this shape can never match a city/state/country keyword in location_filter,
+// so a role eligible in the wanted city with 5 other offices looks unmatchable. Exported
+// so scan.mjs / scan-ats-full.mjs can gate detail-page enrichment on it too.
+export function isLocationCountPlaceholder(location) {
+  return /^\s*\d+\s+locations?\s*$/i.test(String(location || ''));
+}
+
+// A count ("6 Locations") or "Multiple Locations" label names no place, with
+// or without the " · Remote" marker. A posting still carrying one after the
+// detail attempt has an undecided location, not a rejected one.
+export function isUnresolvedMultiLocation(location) {
+  const bare = String(location || '').replace(REMOTE_SUFFIX_RE, '');
+  return isLocationCountPlaceholder(bare) || /^\s*multiple\s+locations?\s*$/i.test(bare);
+}
+
+// The CXS detail endpoint lives at the same /wday/cxs/{tenant}/{site} base as
+// the search endpoint, with the job's own externalPath appended
+// (externalPath already starts with "/job/..."). Derived from the job's own
+// URL (jobBase + externalPath, see parseWorkdayResponse) rather than the
+// portal entry, so enrichLocation needs no `entry` argument — matching
+// icims.mjs's enrichDate(job, ctx) signature.
+const WORKDAY_JOB_URL_RE = /^(https:\/\/([\w-]+)\.wd[\w-]*\.myworkdayjobs\.com)\/([^/]+)(\/job\/[^?#]*)/;
+function workdayDetailUrlFromJobUrl(jobUrl) {
+  const m = String(jobUrl || '').match(WORKDAY_JOB_URL_RE);
+  if (!m) return null;
+  const [, origin, tenant, site, path] = m;
+  return `${origin}/wday/cxs/${tenant}/${site}${path}`;
+}
+
 export function parseWorkdayResponse(json, entry) {
   const ep = resolveEndpoint(entry);
   const jobBase = ep?.jobBase || '';
   const postings = Array.isArray(json?.jobPostings) ? json.jobPostings : [];
   const jobs = [];
   for (const j of postings) {
-    if (j == null) continue;
-    if (!j.externalPath || !String(j.title || '').trim()) continue;
+    if (j == null || typeof j !== 'object') continue;
+    const title = typeof j.title === 'string' ? j.title.trim() : '';
+    if (typeof j.externalPath !== 'string' || !j.externalPath || !title) continue;
     const minAgeDays = minAgeFromPostedOn(j.postedOn);
     jobs.push({
-      title: j.title || '',
+      title,
       url: jobBase + j.externalPath,
       company: entry.name,
       // The req token, NOT the whole externalPath. externalPath embeds the title
@@ -1503,20 +1537,27 @@ export default {
         let detail;
         try {
           detail = await wdFetchJson(meteredCtx, `${ep.cxsBase}${externalPath}`, detailOpts, policy);
-        } catch {
+        } catch (err) {
           // Fail soft, per posting. A detail document that 404s, rate-limits or
           // returns something unexpected leaves the placeholder exactly as it
           // was, which is the pre-#3860 behaviour — never a dropped posting and
           // never an empty location, which reads as "location unknown"
           // downstream and would be a worse lie than the count.
+          // The placeholder is flagged below so scan.mjs holds it for the next
+          // scan instead of booking a location reject.
           failed++;
+          console.error(`⚠️  workday: ${entry.name} detail fetch failed for ${externalPath} (status ${err?.status ?? 'none'}): ${err?.message ?? err}`);
           // The tenant is skipped or the breaker is open: every later detail
           // request would reject at once while still paying the pacing sleep.
           if (workdayBreakerOpen() || tenantRetryState.get(workdayBudgetKey(`${ep.cxsBase}${externalPath}`))?.skipped) break;
           continue;
         }
         const places = locationsFromDetail(detail);
-        if (places === '') { failed++; continue; }
+        if (places === '') {
+          failed++;
+          console.error(`⚠️  workday: ${entry.name} detail document for ${externalPath} carried no location`);
+          continue;
+        }
         // The list row may already say "5 Locations · Remote". Replacing it
         // with the city would drop the only signal a Remote allow-list sees.
         const wasFullyRemote = typeof job.location === 'string' && REMOTE_SUFFIX_RE.test(job.location);
@@ -1532,6 +1573,9 @@ export default {
           job.postedAt = started;
           redated++;
         }
+      }
+      for (const job of jobs) {
+        if (isUnresolvedMultiLocation(job.location)) job.locationUnresolved = true;
       }
       if (allPlaceholders.length > 0) {
         const capped = pending.length > attempted ? `, ${pending.length - attempted} left unresolved by the ${MAX_DETAIL_REQUESTS}-request cap` : '';
@@ -1634,5 +1678,57 @@ export default {
     }
 
     return jobs;
+  },
+
+  /**
+   * Fill in the real location list for a job whose search-result location is
+   * a bare count placeholder ("6 Locations") — see isLocationCountPlaceholder
+   * above. No-ops immediately (no network call) for any job that already has
+   * a real location, so callers can invoke this unconditionally for every
+   * title-filter-passing job without paying a detail fetch for jobs that
+   * don't need one.
+   *
+   * CXS detail field path (observed live on a multi-state bank posting):
+   * `jobPostingInfo.location` (string, primary site) +
+   * `jobPostingInfo.additionalLocations` (string array, the rest). Joined
+   * with " · " so location_filter's substring match sees every city.
+   *
+   * Any failure (unresolvable URL, network error, malformed response) leaves
+   * job.location as the placeholder — same "stays as-is" policy as
+   * icims.mjs's enrichDate.
+   */
+  async enrichLocation(job, ctx) {
+    // A health probe (ctx.maxPages) only asks whether the board answers; it
+    // spends no detail request, as the bulk resolver in fetch() does not.
+    if (Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0) return;
+    if (!isUnresolvedMultiLocation(job.location)) return;
+    // The bulk resolver already tried this posting inside the request budget;
+    // a second GET would add volume for the same answer.
+    if (job.locationUnresolved) return;
+    if (!isLocationCountPlaceholder(job.location)) { job.locationUnresolved = true; return; }
+    const detailUrl = workdayDetailUrlFromJobUrl(job.url);
+    if (!detailUrl) { job.locationUnresolved = true; return; }
+    let json;
+    try {
+      json = await ctx.fetchJson(detailUrl, {
+        redirect: 'error',
+        headers: {
+          accept: 'application/json',
+          'user-agent': BROWSER_LIKE_USER_AGENT,
+          'accept-language': 'en-US,en;q=0.9',
+        },
+      });
+    } catch (err) {
+      job.locationUnresolved = true;
+      console.error(`⚠️  workday: detail fetch failed for ${detailUrl} (status ${err?.status ?? 'none'}): ${err?.message ?? err}`);
+      return;
+    }
+    const info = json?.jobPostingInfo;
+    const locations = info
+      ? [info.location, ...(Array.isArray(info.additionalLocations) ? info.additionalLocations : [])]
+        .filter((v) => typeof v === 'string' && v.trim())
+      : [];
+    if (locations.length) job.location = locations.join(' · ');
+    else job.locationUnresolved = true;
   },
 };
