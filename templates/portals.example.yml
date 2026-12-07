@@ -1444,6 +1444,7 @@ search_queries:
 #   recruitee       <slug>.recruitee.com
 #   bamboohr        <tenant>.bamboohr.com               (or api: field)
 #   breezy          <tenant>.breezy.hr                  (or api: field)
+#   dvinci          <tenant>.dvinci-hr.com              (or provider: dvinci for a tenant on its own domain)
 #   taleez          <tenant>.taleez.com                 (or api: field)
 #   inhire          <tenant>.inhire.app                 (or api: field; Brazilian ATS, one list request per tenant)
 #   deel            jobs.deel.com/<slug>                (Deel job board; a tenant that redirects off-host is not readable)
@@ -1702,6 +1703,10 @@ search_queries:
 #
 # - name: Example Breezy Co
 #   careers_url: https://exampleco.breezy.hr              # any *.breezy.hr host
+#   enabled: true
+#
+# - name: Example d.vinci Co
+#   careers_url: https://exampleco.dvinci-hr.com/de/jobs   # any *.dvinci-hr.com host; a branded host also needs provider: dvinci
 #   enabled: true
 #
 # - name: Example Taleez Co
@@ -2833,6 +2838,11 @@ tracked_companies:
   - name: Västra Götalandsregionen
     careers_url: https://vgregion.varbi.com/se/
     enabled: true
+
+  # d.vinci tenant. Disabled so copying this file does not scan it.
+  - name: Hansgrohe
+    careers_url: https://hansgrohe.dvinci-hr.com/de/jobs
+    enabled: false
 
   - name: YMCA of Greater Toronto
     careers_url: https://recruiting.ultipro.ca/YMC5001YMGT/JobBoard/7fde8f3e-7920-4d9d-8394-87bd44cc2330/
