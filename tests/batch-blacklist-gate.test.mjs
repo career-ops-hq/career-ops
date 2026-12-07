@@ -50,7 +50,7 @@ function runnerFixture({ blacklist, notes = 'first' }) {
   const marker = join(root, 'worker-ran');
   writeFileSync(join(bin, 'claude'), `#!/usr/bin/env bash\necho ran > "${marker.replace(/\\/g, '/')}"\nexit 0\n`, { mode: 0o755 });
   const env = { ...process.env, PATH: bin + delimiter + process.env.PATH };
-  delete env.CAREER_OPS_ROOT;
+  env.CAREER_OPS_ROOT = root;
   delete env.CAREER_OPS_DATA_DIR;
   return {
     root, batch, marker,
@@ -110,6 +110,25 @@ for (const [name, opts] of [
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 }
+
+test('a hold moves aside what an earlier failed attempt left, so the merge cannot pick it up', () => {
+  const f = runnerFixture({ blacklist: TABLE });
+  try {
+    writeFileSync(join(f.batch, 'batch-state.tsv'),
+      'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
+      + '1\thttp://localhost/jobs/1\tfailed\tstart\tend\t042\t-\tworker crashed\t1\n');
+    mkdirSync(join(f.root, 'reports'));
+    writeFileSync(join(f.root, 'reports', '042-fabrikam-2026-01-31.md'), '# Fictional report\n');
+    mkdirSync(join(f.batch, 'tracker-additions'), { recursive: true });
+    writeFileSync(join(f.batch, 'tracker-additions', '1.tsv'), 'fictional row\n');
+    const result = f.run();
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.equal(stateRow(f.state(), 1)[2], 'needs_confirmation');
+    assert.deepEqual(f.artifacts(), []);
+    assert.deepEqual(readdirSync(join(f.batch, 'logs', 'quarantine')).sort(),
+      ['1-blacklist-hold-042-fabrikam-2026-01-31.md', '1-blacklist-hold-1.tsv']);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
 
 test('the hold line stays on one batch-state.tsv cell', () => {
   const f = runnerFixture({ blacklist: '| Company | Since | Scope | Reason |\n|---|---|---|---|\n| Fabrikam | 2026 | company | one\ttwo |\n', notes: 'Fabrikam' });

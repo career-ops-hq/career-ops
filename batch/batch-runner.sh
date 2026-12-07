@@ -1320,6 +1320,13 @@ process_offer() {
     return 1
   fi
   if [[ -n "$blacklist_hold" ]]; then
+    # A failed earlier attempt can leave its report and tracker addition. The
+    # failed row's report number is what keeps merge-tracker.mjs from merging
+    # them, and the hold row replaces it, so move them aside first.
+    local report_num
+    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
+    [[ -n "$report_num" && "$report_num" != "-" ]] || report_num="none"
+    quarantine_attempt_artifacts blacklist-hold
     local blacklist_rc=0
     update_state_retrying "$id" "$url" "needs_confirmation" "$started_at" "$started_at" "-" "-" "$blacklist_hold" "$retries" || blacklist_rc=$?
     echo "    Needs confirmation: $url — $blacklist_hold"
