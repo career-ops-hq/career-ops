@@ -1382,8 +1382,10 @@ result carries them in `parkedSources`. The seed passes wait for the run that
 finishes the parked sources. `--resume` continues each parked source from the
 place where it stopped and skips the sources that finished. If the company list
 of a parked source changed, that source starts again from the first company. If
-the list cannot be downloaded, the source stays parked. A run of DNS failures
-still stops the whole sweep, because a refusing resolver fails every source.
+the list cannot be downloaded, the sweep uses the expired cached copy of it. The
+source stays parked only when there is no cached copy either. A run of DNS
+failures still stops the whole sweep, because a refusing resolver fails every
+source.
 
 `--resume-if-compatible` continues the same way when the checkpoint matches.
 When it does not, the command warns and starts a fresh sweep. A scheduled full
