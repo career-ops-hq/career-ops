@@ -8,7 +8,8 @@
      1. Fylla i `{DATA_ROOT}/config/profile.yml` med dina personuppgifter
      2. Skapa `{DATA_ROOT}/cv.md` (CV i Markdown)
      3. (Valfritt) Skapa `{DATA_ROOT}/article-digest.md` med dina proof points
-     4. Lägga personliga val (målroller, narrativ, portfölj, lönenivåer) i `{DATA_ROOT}/modes/_profile.md`.
+     4. Lägga personliga val (målroller, narrativ, lönenivåer) i `{DATA_ROOT}/modes/_profile.md`.
+        Live-demo eller dashboard för portföljen anges i `config/profile.yml` under `narrative.dashboard`.
         Den här filen är en systemfil och skrivs över vid uppdatering. Avsnitten markerade med [ANPASSA]
         nedan är delade standardvärden som `_profile.md` åsidosätter.
      ============================================================ -->

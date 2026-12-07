@@ -74,3 +74,12 @@ check('Swedish pipeline step 1 resolves the inbox on every run and searches the 
   assert.match(line, /på varje körning och inte bara för en spårfil/);
   assert.doesNotMatch(line, /när inkorgen är en spårfil/);
 });
+
+check('the setup header and the portfolio lookup name the same location for the dashboard', () => {
+  const text = read('_shared.md');
+  const setup = text.split('\n').find((l) => l.includes('4. Lägga personliga val'));
+  assert.ok(setup, 'setup item 4 missing');
+  assert.doesNotMatch(setup, /portfölj/);
+  assert.match(text, /Live-demo eller dashboard för portföljen anges i `config\/profile\.yml` under `narrative\.dashboard`/);
+  assert.equal((text.match(/_profile\.md[^\n]*narrative\.dashboard|narrative\.dashboard[^\n]*_profile\.md/g) || []).length, 0);
+});
