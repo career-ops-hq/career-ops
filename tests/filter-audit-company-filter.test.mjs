@@ -141,3 +141,20 @@ test('conflicting CJK entities keep their own keyword scopes', () => {
   assert.equal(kw['Welding'], 1);
   assert.equal(kw['Robotics'], 1);
 });
+
+test('a hit is credited to the pooled scope stats under a differently-cased contrib spelling', () => {
+  // KK configures 'Robotics' and GK 'robotics'; pooled dedupe keeps the
+  // first spelling, but a GK row is replayed against the GK contrib's own
+  // spelling. The folded identities are the same keyword, so the hit must
+  // land in the scope's stats instead of disappearing with unmatchedRows 0.
+  const cfg = {
+    title_filter: { positive: ['Inference'] },
+    tracked_companies: [
+      { name: '株式会社アカネ', title_filter: { positive: ['Robotics'] } },
+      { name: '合同会社アカネ', title_filter: { positive: ['robotics'] } },
+    ],
+  };
+  const r = audit(cfg.title_filter, [row(1, 'Robotics Engineer', '合同会社アカネ')], new Map(), companyTitleFilters(cfg));
+  assert.equal(r.unmatchedRows, 0);
+  assert.deepEqual(r.companyRows.map((x) => [x.keyword, x.hits]), [['Robotics', 1]]);
+});

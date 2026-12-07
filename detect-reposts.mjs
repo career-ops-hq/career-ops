@@ -599,11 +599,19 @@ function partitionByCjkForm(group) {
   }
   if (forms.size <= 1) return [group];
   const buckets = new Map();
+  const bare = [];
   for (const row of group) {
-    const bucketKey = extractCjkLegalForms(row.company) || '';
-    if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
-    buckets.get(bucketKey).push(row);
+    const form = extractCjkLegalForms(row.company);
+    if (!form) { bare.push(row); continue; }
+    if (!buckets.has(form)) buckets.set(form, []);
+    buckets.get(form).push(row);
   }
+  // A bare name is compatible with every explicit entity (only two explicit
+  // conflicting forms stay separate), so bare rows corroborate each form's
+  // bucket instead of sitting in a singleton bucket of their own — with KK,
+  // GK and bare rows present, bucketing the bare rows alone drops a July
+  // KK+bare cluster the moment an out-of-window GK row appears.
+  for (const rows of buckets.values()) rows.push(...bare);
   return [...buckets.values()];
 }
 
@@ -646,7 +654,15 @@ function detectRepostsInGroup(rows, windowDays, minSpan = MIN_REPOST_SPAN_DAYS) 
       }
     }
   }
-  return results;
+  // Bare rows joined every form's bucket, so the same member set can surface
+  // from two buckets; report a cluster once.
+  const seen = new Set();
+  return results.filter((r) => {
+    const key = r.appearances.map((a) => `${a.url}|${a.date}`).join('\n');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 // The site a posting URL belongs to, for constraint 3 of the header: hostname,

@@ -1349,3 +1349,31 @@ const hOut = execFileSync('node', [scriptPath, '-h'], {
   cwd: dirname(scriptPath),
 });
 ok('-h prints usage', hOut.includes('Usage:'));
+
+// A bare name is compatible with either explicit CJK entity: with two
+// conflicting forms present, bare rows join every form's bucket instead of
+// sitting alone, so the July pair still clusters while 合同会社 stays out.
+{
+  const rows = [
+    row({ url: 'https://example.com/jobs/kk', company: 'アカネ（株）', date: new Date('2026-07-01T00:00:00Z'), dateStr: '2026-07-01' }),
+    row({ url: 'https://example.com/jobs/bare', company: 'アカネ', date: new Date('2026-07-08T00:00:00Z'), dateStr: '2026-07-08' }),
+    row({ url: 'https://example.com/jobs/gk', company: '合同会社アカネ', date: new Date('2026-11-01T00:00:00Z'), dateStr: '2026-11-01' }),
+  ];
+  const clusters = detectReposts(rows, 90);
+  eq('bare row clusters with the compatible explicit entity', clusters.length, 1);
+  eq('the cluster holds the July pair only', clusters[0]?.appearances?.map((a) => a.date), ['2026-07-01', '2026-07-08']);
+}
+
+// Bare rows join every compatible bucket, but the same member set must never
+// surface as two clusters.
+{
+  const rows = [
+    row({ url: 'https://example.com/jobs/b1', company: 'アカネ', date: new Date('2026-07-01T00:00:00Z'), dateStr: '2026-07-01' }),
+    row({ url: 'https://example.com/jobs/kk', company: 'アカネ（株）', date: new Date('2026-07-03T00:00:00Z'), dateStr: '2026-07-03' }),
+    row({ url: 'https://example.com/jobs/gk', company: '合同会社アカネ', date: new Date('2026-07-05T00:00:00Z'), dateStr: '2026-07-05' }),
+    row({ url: 'https://example.com/jobs/b2', company: 'アカネ', date: new Date('2026-07-08T00:00:00Z'), dateStr: '2026-07-08' }),
+  ];
+  const clusters = detectReposts(rows, 90);
+  const keys = clusters.map((c) => c.appearances.map((a) => a.url).sort().join('|'));
+  eq('no duplicate clusters from shared bare rows', new Set(keys).size, keys.length);
+}

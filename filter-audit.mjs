@@ -179,7 +179,10 @@ export function audit(titleFilter, history, scoresByUrl, companyFilters = new Ma
   const { positives, duplicates } = dedupePositives(titleFilter?.positive);
   const filter = { ...titleFilter, positive: positives };
 
-  const stats = new Map(positives.map((k) => [k, newStat(k)]));
+  // Stats are keyed by the same folded keyword identity dedupePositives
+  // uses: a scoped row is replayed against its own contrib's spelling
+  // ('robotics' where the pool kept 'Robotics'), and the hit must still land.
+  const stats = new Map(positives.map((k) => [foldTitle(k).trim(), newStat(k)]));
   // A company's own filter replaces the global one: its rows are replayed against it.
   const scopes = new Map();
   for (const [key, { company, names, positive, contribs }] of companyFilters) {
@@ -191,7 +194,7 @@ export function audit(titleFilter, history, scoresByUrl, companyFilters = new Ma
     scopes.set(key, {
       filter: { positive: own },
       contribs: kept.map((c) => ({ name: c.name, positive: dedupePositives(c.positive).positives })),
-      stats: new Map(own.map((k) => [k, { company, ...newStat(k) }])),
+      stats: new Map(own.map((k) => [foldTitle(k).trim(), { company, ...newStat(k) }])),
     });
   }
   const companyKeys = new Map();
@@ -223,7 +226,7 @@ export function audit(titleFilter, history, scoresByUrl, companyFilters = new Ma
     }
     const score = row.url ? scoresByUrl.get(seenJobKey(row.url)) : undefined;
     for (const k of hit) {
-      const s = (scope ? scope.stats : stats).get(k);
+      const s = (scope ? scope.stats : stats).get(foldTitle(k).trim());
       if (!s) continue;
       s.hits++;
       if (hit.length === 1) s.unique++;
