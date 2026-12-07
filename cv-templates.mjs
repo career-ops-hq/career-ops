@@ -12,7 +12,7 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
 import { getProfilePath, getCareerOpsRoot } from './path-resolver.mjs';
 import {
-  parseMeta, PARTIAL_SECTIONS, declaredSections, checkDeclaredSections,
+  parseMeta, PARTIAL_SECTIONS, declaredSections, checkDeclaredSections, SHIPPED_FONT_REF,
 } from './lib/template-manifest.mjs';
 
 // The manifest block and the section vocabulary live in lib/template-manifest.mjs
@@ -1168,14 +1168,13 @@ function fetchedUrls({ raw, name, media, svg, ns, frameset }) {
 // A style element with another type is not CSS; browsers ignore it.
 const cssStyleBodies = (doc) => doc.styles.filter(({ tag }) => /^(?:text\/css)?$/i.test(attrValue(tag, 'type') ?? '')).map(({ body }) => body);
 
-// generate-pdf.mjs inlines url('./fonts/<file>') from the checkout's fonts/, so
-// that one spelling in CSS needs no file beside the template.
+// What generate-pdf.mjs does before the browser sees a page: each shipped font
+// becomes a data: URL. Whatever still names a local file afterwards stays one.
 const SHIPPED_FONTS_DIR = resolve(__dirname, 'fonts');
-function isShippedFont(url) {
-  if (!url.startsWith('./fonts/')) return false;
-  const file = resolve(__dirname, url);
-  return file.startsWith(SHIPPED_FONTS_DIR + sep) && Boolean(statSync(file, { throwIfNoEntry: false })?.isFile());
-}
+const inlineShippedFonts = (html) => html.replace(SHIPPED_FONT_REF, (match, _quote, name) => {
+  const file = resolve(SHIPPED_FONTS_DIR, name);
+  return file.startsWith(SHIPPED_FONTS_DIR + sep) && statSync(file, { throwIfNoEntry: false })?.isFile() ? 'url(data:,)' : match;
+});
 
 // Requests made by one scanned document, and by every iframe srcdoc inside it.
 // `inheritedBase` is the base URL of the document that holds the markup: a
@@ -1218,9 +1217,12 @@ function scanRequests(doc, depth = 0, inheritedBase = new URL(DOCUMENT_URL), sha
     }
   };
   // A file on this machine, as opposed to a remote, data: or same-document URL.
-  const isLocal = (u) => {
+  const isLocal = (u, { sameDocFragment = false } = {}) => {
     const v = normalizeUrl(u);
-    if (v === '' || v.startsWith('{{') || v.startsWith('#')) return false;
+    if (v === '' || v.startsWith('{{')) return false;
+    // `#id` is the page itself unless a <base> sends it to a file. In CSS url()
+    // it is always a reference inside the page, as isRemote reads it.
+    if (v.startsWith('#') && (sameDocFragment || base.href === DOCUMENT_URL)) return false;
     try {
       const url = new URL(v, base);
       return url.protocol === 'file:' && (url.host === '' || url.host === 'localhost');
@@ -1250,7 +1252,7 @@ function scanRequests(doc, depth = 0, inheritedBase = new URL(DOCUMENT_URL), sha
     }
     const urls = fetchedUrls(tagInfo);
     if (urls.some((u) => isRemote(u))) remote.push(excerpt(raw));
-    local.push(...urls.filter(isLocal).map((u) => excerpt(u)));
+    local.push(...urls.filter((u) => isLocal(u)).map((u) => excerpt(u)));
   }
   // Only CSS-bearing content: <style> bodies and style="" values. A title or
   // visible text that happens to contain url(...) is prose, not a request.
@@ -1262,7 +1264,7 @@ function scanRequests(doc, depth = 0, inheritedBase = new URL(DOCUMENT_URL), sha
   for (const source of sources) {
     for (const u of cssRequestUrls(source)) {
       if (isRemote(u, { sameDocFragment: true })) remote.push(excerpt(`url(${u})`));
-      else if (isLocal(u) && !isShippedFont(u)) local.push(excerpt(u));
+      else if (isLocal(u, { sameDocFragment: true })) local.push(excerpt(u));
     }
   }
   const result = { remote, local, capped };
@@ -1339,7 +1341,7 @@ function documentsIn(doc, depth = 0) {
 export function localReferences(path) {
   let html;
   try { html = readFileSync(path, 'utf-8'); } catch { return []; } // renderLint reports the read error
-  return scanRequests(scanHtml(html)).local;
+  return scanRequests(scanHtml(inlineShippedFonts(html))).local;
 }
 
 const RENDER_RULES = [

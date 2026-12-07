@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { tryAcquireDirLockSync } from '../lib/dir-lock.mjs';
 import { installPack, removePack, installedPacks, readLock } from '../lib/templates-install.mjs';
 import { runCommand } from '../templates.mjs';
+import { backupPaths } from '../backup.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SHA = 'b'.repeat(40);
@@ -94,6 +95,7 @@ const MISMATCH = [
   ['theme count', { themes: 5 }, /themes/],
   ['ats flag', { ats: false }, /ats/],
   ['kind', { kind: ['cv'] }, /kind/],
+  ['license', { license: 'Apache-2.0' }, /license: registry "Apache-2\.0", pack\.json "MIT"/],
   ['id', { id: 'other', name: 'career-ops-template-other' }, /id/],
 ];
 test('a registry kind of ["both"] is refused for a pack that ships only a cv template', () => {
@@ -634,6 +636,7 @@ for (const live of [false, true]) {
     assert.equal(lstatSync(locked).isSymbolicLink(), true, 'the link is still there');
     assert.ok(readLock(r).packs.demo);
     assert.equal(removePack(r, 'demo', { force: true }).id, 'demo');
+    assert.throws(() => lstatSync(locked), { code: 'ENOENT' }, 'the link itself is gone');
     assert.equal(existsSync(target), live, 'only the link was removed, never its target');
   });
 }
@@ -835,4 +838,117 @@ test('a lock with a malformed checkout entry is rejected', () => {
     writeFileSync(join(r, 'templates.lock'), JSON.stringify({ lockfileVersion: 1, ...body }));
     assert.throws(() => readLock(r), /templates\.lock/, JSON.stringify(body));
   }
+});
+
+// ---- third round of #5953 review ----
+test('install refuses a Claude Code plugin copy, before cloning', () => {
+  const config = mk('tpl-claude-');
+  const copy = join(config, 'plugins', 'cache', 'market', 'career-ops');
+  mkdirSync(join(copy, 'templates'), { recursive: true });
+  const saved = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = config;
+  try {
+    const clone = cloner(() => packDir());
+    assert.throws(() => installPack(copy, { entry: reg(), clone, lockRoot: root() }), /Claude Code plugin/);
+    assert.deepEqual(clone.calls, []);
+    assert.equal(existsSync(join(copy, 'templates', 'demo')), false);
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = saved;
+  }
+});
+
+test('a command from another data root still waits for the one changing this checkout', () => {
+  const r = root();
+  const dataA = root(false);
+  const dataB = root(false);
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()), lockRoot: dataA });
+  const held = tryAcquireDirLockSync(join(realpathSync(r), 'templates.lock.lock'), { staleMs: 60_000 });
+  assert.ok(held, 'the test takes the checkout lock');
+  try {
+    assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()), lockRoot: dataB }), /another templates\.mjs process/);
+    assert.throws(() => removePack(r, 'demo', { lockRoot: dataA }), /another templates\.mjs process/);
+    assert.equal(existsSync(join(r, 'templates/demo/cv-template.plain.html')), true);
+  } finally {
+    held.release();
+  }
+  assert.equal(removePack(r, 'demo', { lockRoot: dataA }).id, 'demo');
+  for (const dir of [r, dataA, dataB]) assert.equal(existsSync(join(dir, 'templates.lock.lock')), false, dir);
+});
+
+test('a failed forced reinstall restores the file mode as well as the contents', (t) => {
+  if (process.platform === 'win32') return t.skip('no POSIX modes on Windows');
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const file = join(r, 'templates/demo/cv-template.plain.html');
+  chmodSync(file, 0o600);
+  // Something at the temp lock path makes the lock write, the last step, fail.
+  writeFileSync(join(r, `templates.lock.${process.pid}.tmp`), 'x');
+  assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()), force: true }), /EEXIST/);
+  assert.equal(readFileSync(file, 'utf-8'), CV);
+  assert.equal(lstatSync(file).mode & 0o777, 0o600);
+});
+
+test('add refuses a second --sha instead of letting it replace the first', async () => {
+  const e = addEnv();
+  const args = ['someone/career-ops-template-demo', '--sha', SHA, '--sha', 'c'.repeat(40), '--confirm'];
+  assert.equal(await runCommand(e.r, 'add', args, { clone: e.clone, log: e.log }), 2);
+  assert.match(e.out.join('\n'), /--sha was given twice/);
+  assert.deepEqual(e.calls, []);
+});
+
+test('add of an unregistered pack with --sha and --confirm installs it as unverified', async () => {
+  const e = addEnv();
+  const pin = 'c'.repeat(40);
+  assert.equal(await runCommand(e.r, 'add', ['someone/career-ops-template-demo', '--sha', pin, '--confirm'], { clone: e.clone, log: e.log }), 0, e.out.join('\n'));
+  assert.deepEqual(e.calls, [{ url: URL_, sha: pin }]);
+  assert.equal(readLock(e.r).packs.demo.source, 'unverified');
+});
+
+test('a backup takes the pack files templates.lock records, not only the lock', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const warnings = [];
+  const failed = [];
+  const paths = backupPaths(r, warnings, failed);
+  for (const f of ['templates/demo/cv-template.plain.html', 'templates/demo/cover-letter-template.plain.html']) assert.ok(paths.includes(f), f);
+  assert.deepEqual([warnings, failed], [[], []]);
+});
+
+test('a backup says so when pack files live in a checkout outside the data root', () => {
+  const checkout = root();
+  const data = root(false);
+  installPack(checkout, { entry: reg(), clone: cloner(() => packDir()), lockRoot: data });
+  const warnings = [];
+  const paths = backupPaths(data, warnings, []);
+  assert.deepEqual(paths.filter((p) => p.includes('demo')), []);
+  assert.equal(warnings.length, 1, JSON.stringify(warnings));
+  assert.match(warnings[0], /template packs[\s\S]*outside the data root/);
+});
+
+test('a backup fails on a templates.lock it cannot read, and never follows a lock path out of the pack', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const record = readLock(r).packs.demo;
+  writeFileSync(join(r, 'templates.lock'), lockJson({ demo: { ...record, files: { 'templates/demo/../../secret.txt': 'sha256-x' } } }));
+  writeFileSync(join(r, 'secret.txt'), 'private');
+  let failed = [];
+  assert.ok(!backupPaths(r, [], failed).some((p) => p.includes('secret')));
+  assert.match(JSON.stringify(failed), /outside templates\/demo/);
+  writeFileSync(join(r, 'templates.lock'), '{');
+  failed = [];
+  backupPaths(r, [], failed);
+  assert.match(JSON.stringify(failed), /not valid JSON/);
+});
+
+test('git ignores installed pack folders and none of the shipped template folders', (t) => {
+  const git = (...args) => spawnSync('git', args, { cwd: ROOT, encoding: 'utf-8' });
+  const tracked = git('ls-files', 'templates');
+  if (tracked.status !== 0 || !tracked.stdout) return t.skip('not a git checkout');
+  const ignored = (p) => git('check-ignore', '--no-index', '-q', p).status === 0;
+  assert.equal(ignored('templates/demo/cv-template.plain.html'), true);
+  const shipped = tracked.stdout.split('\n').filter((f) => f.split('/').length > 2);
+  assert.ok(shipped.length > 0);
+  assert.deepEqual(shipped.filter(ignored), []);
+  assert.equal(ignored('templates/sections/new-section.html'), false);
 });

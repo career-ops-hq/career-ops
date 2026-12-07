@@ -14,7 +14,7 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const SHA_RE = /^[0-9a-f]{40}$/;
-const USAGE = 'Usage: node templates.mjs [list | available | add <id|owner/repo> [--sha <commit> --confirm] [--force] | remove <id> [--force]]';
+const USAGE = 'Usage: node templates.mjs [list | available | add <id> [--force] | add <owner/repo> --sha <commit> --confirm [--force] | remove <id> [--force]]';
 
 /**
  * Split args into positionals and known flags. An unknown flag is an error
@@ -29,6 +29,7 @@ function parseArgs(args, allowed) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--sha' && allowed.includes('--sha')) {
+      if (sha) return { error: '--sha was given twice.' };
       const v = args[i + 1];
       if (!SHA_RE.test(v || '')) return { error: '--sha needs a 40-hex commit as the next argument.' };
       sha = v;
@@ -108,7 +109,9 @@ function cmdRemove(root, args, { log, lockRoot }) {
 }
 
 /**
- * Run one command against `root` and return the exit code. `clone` and `log`
+ * Run one command against `root` and return the exit code: 0, 1 for a target
+ * that cannot be resolved, 2 for bad usage. A failed operation throws, and the
+ * CLI below turns that into exit 1. `clone` and `log`
  * are injectable so tests can drive the same path the CLI takes, without the
  * network. Packs install under `root`, where cv-templates.mjs discovers them;
  * templates.lock is user-layer state and lives under `lockRoot`, the data root.
