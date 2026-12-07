@@ -761,6 +761,10 @@ function parseStyleDeclarations(style) {
       if (s[j] !== '"' && s[j] !== "'") {
         append('(', false);
         i += 1;
+        // Leading whitespace is stripped before the content begins, so it is
+        // never bad-url content (verified in Chrome: url( foo) is a valid
+        // token, url(foo bar) is not).
+        while (i < s.length && CSS_WS_CHAR.test(s[i])) i += 1;
         // Bad-url content (CSS Syntax 4.5.2): a quote, '(' or non-printable
         // inside an unquoted url, an invalid escape, or whitespace not
         // closed by ')' or EOF makes the token a bad-url, and a declaration
