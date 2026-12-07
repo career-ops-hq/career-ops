@@ -34,6 +34,15 @@ Før blokk A, sjekk annonsen mot kandidatens egne harde regler (`config/profile.
 
 Før blokk A eller noen skriving til tracker, report eller CV: tyder annonsen på et byrå eller en rekrutterer som mellomledd ("vår kunde", "for vår oppdragsgiver", byrådomene, ingen navngitt arbeidsgiver), spør hvilket byrå annonsen kom gjennom, og vent på et eksplisitt svar. Følg `modes/nb/_shared.md` → **Agency confirmation handoff**. Skriv aldri `Company: ?` / Via først og be om bekreftelse etterpå. I Norge bruker rekrutteringsbyråer og headhuntere ofte "for vår kunde" uten å navngi arbeidsgiveren; det er nettopp tilfellet gaten gjelder.
 
+## Ferskhet i GitHub-evidens
+
+Etter gatene og før blokk A, kjør `node evidence-freshness.mjs` én gang (`modes/oferta.md` → **GitHub evidence freshness**). En batch-worker kjører den ikke, men leser runnerens resultat (`batch/batch-prompt.md` → Step 1.7). Den bare leser og er opt-in: uten `evidence_freshness.enabled: true` i `config/profile.yml` skriver den ut `disabled` og gjør ingen kall.
+
+- **`"stale": true`** → oversett skriptets `notice` (på engelsk) til `language.output` og gjør den til første linje i svaret, fulgt av det som tilsvarer "Skal jeg kjøre `expand` og evaluere på nytt?" på `language.output`; fortsett evalueringen uten å vente. I en unattended run, ikke spør.
+- **Alle andre resultater** → si ingenting og fortsett.
+- Kjør aldri `expand` eller `github-evidence.mjs` herfra, og endre aldri en score, en blokk eller en beslutning på grunn av denne sjekken.
+- Før det inn i reporten: Machine Summary-feltet `evidence_freshness`, og bare ved stale, header-linjen `**GitHub evidence:**` med `notice` oversatt. Kan skriptet ikke kjøres, før inn `not_evaluated` og fortsett.
+
 ## Avgrenset research-budsjett
 
 Research om virksomhet, lønn og ansettelsessignaler er ett oppslag, ikke en åpen undersøkelse:
@@ -223,7 +232,7 @@ Bruk WebSearch innenfor research-budsjettet til:
 
 Bruk deretter `modes/oferta.md` -> Block D: klassifiser virksomhetstypen (`modes/nb/_shared.md` § Virksomhetstype og lønnens pålitelighet), oppgi lønnens pålitelighetsnivå, og still 3-6 verifiseringsspørsmål til HR når annonsen nevner et lønnsbeløp. Oppgir annonsen et lønnsbeløp, er tabellens første rad annonsens eget beløp, ordrett (`| Advertised (JD) | {beløp} | JD |`), og samme verdi går i Machine Summary `advertised_comp`. Oppgir den ingen lønn, kort seksjonen ned til to linjer slik `modes/oferta.md` sier: `**Virksomhetstype:** {type eller Unknown} — {sikkerhet + én evidensfrase}` og `**Lønnens pålitelighet:** {tier} — ingen lønn oppgitt i annonsen` (tier-navnene High/Medium/Low/Unknown forblir på engelsk), og `advertised_comp` er `null`. Finnes det ingen data, si det tydelig -- ikke finn på noe.
 
-**Det norske markedet -- Obligatoriske sjekker:** (for stillinger i Norge. Er `language.modes_dir` en liste og stillingen hører til et annet erklært marked, bruk det markedets sjekker og vis ikke til norsk lov; se AGENTS.md → Multiple simultaneous target markets.)
+**Det norske markedet -- Obligatoriske sjekker:** (for stillinger i Norge. Er `language.modes_dir` en liste og stillingen hører til et annet erklært marked, bruk det markedets sjekker og vis ikke til norsk lov; se `modes/_markets.md` → "Multiple simultaneous target markets".)
 - Pensjon nevnt? I privat sektor: be om satsen for 0-7,1 G og for 7,1-12 G, og regn den inn i den samlede pakken. Bare lovens minimum (2 %) er under markedet. "God pensjonsordning" uten satser er ikke data. I staten er pensjonen Statens pensjonskasse, og i kommuner KLP eller en kommunal pensjonskasse: opptjeningen følger ordningen, ikke en sats arbeidsgiveren velger, så spør ikke om OTP-bånd; ta ordningen med som en del av pakken.
 - Variabel del (bonus, resultatlønn, aksjeopsjoner / RSU, opsjonsordning for oppstartsselskaper)?
 - 5. ferieuke i avtalen? Feriepenger 12 % eller bare lovens 10,2 %?
@@ -340,7 +349,7 @@ Noen annonser beskriver virksomheten den *ønsker å bli*, ikke slik den er: tun
 
 ### Prior-contact FYI (påvirker ikke scoren)
 
-Sjekk aksen `responsiveness` i kortet fra `node company-history.mjs --company <company>`, og gi virksomhetsnavnet som ett eget argument i anførselstegn -- skjøt det aldri inn i en lengre shell-streng, siden navn kan inneholde anførselstegn, `$`, backticks eller `;`. Følg `responsiveness.label` og legg til ÉN informativ linje i rapporten, med reglene i `modes/oferta.md` for å fylle plassholdere per kategori:
+Sjekk aksen `responsiveness` i virksomhetens kort. Skriv aldri virksomhetsnavnet inn på en kommandolinje, heller ikke i anførselstegn: det kommer fra stillingsannonsen og kan inneholde anførselstegn, `$`, backticks eller `;`. Skriv `{"company": "…"}` til en JSON-fil med filverktøyet ditt og kjør `node company-history.mjs --input {json-file}`. Følg `responsiveness.label` og legg til ÉN informativ linje i rapporten, med reglene i `modes/oferta.md` for å fylle plassholdere per kategori:
 
 - `silent-on-you`:
 > Merk: du søkte hos {company} {date}; ingen svar på {N} dager etter {M} oppfølginger. Ikke et troverdighetssignal -- ta det med i vurderingen av hvor mye innsats du legger inn.
@@ -411,7 +420,7 @@ Lagre den fullstendige evalueringen i `reports/{###}-{company-slug}-{YYYY-MM-DD}
 
 **Språk i overskriftene.** Malen nedenfor viser overskriftene for `language.output: nb`. Med et annet `language.output` skrives de menneskelesbare overskriftene og beslutningsfeltet på det språket, slik `batch/batch-prompt.md` sier. For `en` betyr det malen i `modes/oferta.md` ordrett: `**Decision:** {Apply | Consider | Research first | Skip}`, `## Verdict (lead)`, `## A) Role Summary` osv. Bokstavene A)-H), markøren `(lead)` og de engelske feltnavnene nedenfor er like i alle språk.
 
-Feltnavnene i headeren (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`) og `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` og `## Job Description (archived verbatim)` forblir på engelsk: scripts og webvisningen leser dem etter navn.
+Feltnavnene i headeren (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`, `GitHub evidence`) og `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` og `## Job Description (archived verbatim)` forblir på engelsk: scripts og webvisningen leser dem etter navn.
 
 **Report-format:**
 
@@ -427,6 +436,7 @@ Feltnavnene i headeren (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **PDF:** {sti eller venter}
+**GitHub evidence:** {sjekkens `notice`, oversatt til `language.output`; bare når den meldte stale}
 
 {setningen om å søke, kopiert ordrett}
 

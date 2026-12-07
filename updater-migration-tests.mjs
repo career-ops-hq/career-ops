@@ -540,8 +540,9 @@ const twoPassManifestChecks = [
     name: 'apply commit is scoped to expanded update files, not directories (#3504)',
     // Through commitPathspecs, which keeps the list off argv (#5103), with
     // literal pathspecs so a bracketed filename is never read as a glob at
-    // commit time, matching staging and rollback.
-    pattern: /commitPathspecs\(`chore: auto-update system files to v\$\{remote\}`,\s*expandedPathsToStage,\s*\{\s*literal:\s*true\s*\}\)/,
+    // commit time, matching staging and rollback. The message names overlays
+    // merged in this update (#4326).
+    pattern: /commitPathspecs\(updateCommitMessage\(remote,[^\n]{0,80}?\),\s*expandedPathsToStage,\s*\{\s*literal:\s*true\s*\}\)/,
   },
   {
     name: 'rollback expands backup and target manifests to safe concrete tree files',
@@ -550,10 +551,6 @@ const twoPassManifestChecks = [
   {
     name: 'rollback restores and stages only concrete backup files',
     pattern: /if \(restored\.length > 0\) addPaths\(restored\)/,
-  },
-  {
-    name: 'rollback removes only concrete target files absent from the complete backup tree',
-    pattern: /const backupTreeFiles = targetPairAvailable[\s\S]{0,800}?gitRaw\([^)]*'ls-tree'[^)]*latest[\s\S]{0,3000}?const conflict = backupTreeConflict\(file\);[\s\S]{0,300}?removalCandidates\.push\(file\)/,
   },
   {
     name: 'rollback commit is scoped to concrete restore/removal files under literal pathspecs (#3504)',
@@ -593,7 +590,8 @@ const twoPassManifestChecks = [
     // #2337: a system file this install edited must be listed and backed up
     // before the checkout, not overwritten in silence.
     name: 'locally edited system files are detected before checkout (#2337)',
-    pattern: /const atRisk = locallyModifiedSystemFiles\(updatePaths, targetCommit\)/,
+    // Merged overlays leave the list; unmergeable ones join it (#4326).
+    pattern: /const atRisk = mergePathLists\(\s*locallyModifiedSystemFiles\(updatePaths, targetCommit\)/,
   },
   {
     name: 'the local copy is saved as .bak before any overwrite (#2337)',
@@ -794,6 +792,14 @@ if (appearsInOrder(rollbackSource, [
   pass('rollback derives target removals only from the durable backup-paired ref, never FETCH_HEAD');
 } else {
   fail('rollback can derive target removals from a mutable or unpaired ref');
+}
+
+const completeBackupTree = /const backupTreeFiles = targetPairAvailable\s*\? gitRaw\('--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', latest, '--'\)/;
+const conflictFreeRemovals = /for \(const file of targetFiles\) \{\s*const conflict = backupTreeConflict\(file\);\s*if \(!conflict\) \{\s*removalCandidates\.push\(file\)/;
+if (completeBackupTree.test(rollbackSource) && conflictFreeRemovals.test(rollbackSource)) {
+  pass('rollback removes only concrete target files absent from the complete backup tree');
+} else {
+  fail('rollback removes only concrete target files absent from the complete backup tree');
 }
 
 // #1706: update-system.mjs must be self-loading — no static (top-level) relative

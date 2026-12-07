@@ -41,6 +41,7 @@
  * Run: node company-history.mjs                    (JSON to stdout)
  *      node company-history.mjs --summary           (human-readable cards)
  *      node company-history.mjs --company "Acme"    (single-card lookup)
+ *      node company-history.mjs --input company.json (same lookup, name from a JSON file)
  *      node company-history.mjs --silence-window 21 (override default window)
  *      node company-history.mjs --include-stale     (include >365d-old facts in labels)
  *      node company-history.mjs --self-test
@@ -54,11 +55,11 @@ import { tmpdir } from 'os';
 import { loadYaml } from './lib/yaml-document.mjs';
 
 import { parseScanHistory, detectReposts, companyKey, loadAggregatorCompanies, isKeyLookup } from './detect-reposts.mjs';
-import { normalizeCompanyName } from './invite-match.mjs';
+import { normalizeCompanyName, extractCjkLegalForms, hasConflictingCjkLegalForm } from './invite-match.mjs';
 import { normalizeCompany, resolveTrackerPath, companiesMatchIgnoringCorporateForm } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { validateFlags, flagValue } from './lib/cli-flags.mjs';
+import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 import {
   parseFollowups,
   parseAppliedDate,
@@ -102,13 +103,15 @@ const companyCollator = new Intl.Collator('en');
 const compareCompany = (a, b) => companyCollator.compare(String(a), String(b));
 
 // --- CLI args ---
-const KNOWN_FLAGS = ['--summary', '--self-test', '--company', '--silence-window', '--include-stale', '--scan-history', '--followups', '--emit-signal', '--help', '-h'];
-const VALUE_FLAGS = ['--company', '--silence-window', '--scan-history', '--followups'];
+const KNOWN_FLAGS = ['--summary', '--self-test', '--company', '--input', '--silence-window', '--include-stale', '--scan-history', '--followups', '--emit-signal', '--help', '-h'];
+const VALUE_FLAGS = ['--company', '--input', '--silence-window', '--scan-history', '--followups'];
 
 const USAGE = `Usage:
   node company-history.mjs                       # full JSON evidence cards to stdout
   node company-history.mjs --summary              # human-readable cards
   node company-history.mjs --company "Acme"       # single-card lookup
+  node company-history.mjs --input company.json   # single-card lookup, name read from {"company": "..."}; no shell
+                                                   # ever sees it, so use this for a name taken from a job posting
   node company-history.mjs --silence-window 21    # override the default silence window (days)
   node company-history.mjs --include-stale        # include facts older than 365d in label computation
   node company-history.mjs --self-test            # run the in-memory test suite
@@ -120,6 +123,41 @@ const USAGE = `Usage:
                                                    # not JSON to begin with, so appending JSON Lines after it stays clean —
                                                    # bare --emit-signal (no --summary) exits 1 with this same explanation.
   node company-history.mjs --help                 # print this usage block and exit`;
+
+/**
+ * The company name from a `--input` JSON file, `{"company": "..."}`.
+ *
+ * A name taken from a job posting is untrusted text: typed into a shell
+ * command, even inside double quotes, `$(...)` and backticks in it still run.
+ * Reading it from a file the agent wrote with its file tool keeps the name out
+ * of every shell. The name is returned unchanged, so `--input` and `--company`
+ * select the same card for the same name.
+ *
+ * @param {string} file - Path to the JSON file.
+ * @returns {string} The company name.
+ * @throws {Error} When the file is unreadable, is not JSON, or has no
+ *   non-empty string `company`.
+ */
+export function readCompanyInput(file) {
+  let text;
+  try {
+    text = readFileSync(file, 'utf-8');
+  } catch (err) {
+    throw new Error(`cannot read --input ${file}: ${err.message}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // JSON.parse's message quotes the start of the file; keep it out of stderr.
+    throw new Error(`--input ${file} is not valid JSON`);
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)
+    || typeof parsed.company !== 'string' || parsed.company.trim() === '') {
+    throw new Error(`--input ${file} must hold a JSON object with a non-empty string "company"`);
+  }
+  return parsed.company;
+}
 
 function parseArgs(argv) {
   const args = argv.slice(2);
@@ -155,7 +193,21 @@ function parseArgs(argv) {
   }
 
   const summaryMode = args.includes('--summary');
-  const company = flagValue(args, '--company');
+  const inputFile = flagValue(args, '--input');
+  if (inputFile !== undefined && hasFlag(args, '--company')) {
+    console.error('Error: --input and --company both name the company; pass one.');
+    console.error(USAGE);
+    process.exit(1);
+  }
+  let company = flagValue(args, '--company');
+  if (inputFile !== undefined) {
+    try {
+      company = readCompanyInput(inputFile);
+    } catch (err) {
+      console.error(`company-history: ${err.message}`);
+      process.exit(1);
+    }
+  }
   const emitSignal = args.includes('--emit-signal');
 
   // --emit-signal REQUIRES --summary (and is incompatible with --company).
@@ -169,7 +221,7 @@ function parseArgs(argv) {
   // so `--company --summary --emit-signal` would otherwise still print a bare
   // JSON object followed by JSON Lines; reject that combination too.
   if (emitSignal && (!summaryMode || company)) {
-    console.error('Error: --emit-signal requires --summary and cannot be combined with --company (default and --company mode already print a single JSON document; appending JSON Lines after it would break JSON parsing of stdout). Use: node company-history.mjs --summary --emit-signal');
+    console.error('Error: --emit-signal requires --summary and cannot be combined with --company or --input (default and --company mode already print a single JSON document; appending JSON Lines after it would break JSON parsing of stdout). Use: node company-history.mjs --summary --emit-signal');
     console.error(USAGE);
     process.exit(1);
   }
@@ -247,9 +299,17 @@ export function loadFollowupRows(rootDir = DATA_ROOT, overridePath) {
 function rowsFromCompanyKeysTouchingCard(rows, companyName) {
   const cardKey = normalizeCompany(String(companyName || ''));
   if (!cardKey) return rows;
+  // The card key below keeps characters like 株 that companyKey strips, so an
+  // abbreviated row (アカネ（株）) fails both textual matches against a bare
+  // card name while unscoped detection groups them together. Accept the row
+  // when the stripped keys agree and the explicit forms do not conflict —
+  // a missing form on either side is compatible, KK vs GK is not.
+  const cardStrippedKey = companyKey({ company: String(companyName || '') });
   const groups = new Map();
   for (const row of rows) {
-    const key = companyKey(row);
+    // companyKey strips CJK legal forms, so keep the explicit form in the
+    // grouping: a KK's card must not inherit a GK's rows (or its clusters).
+    const key = `${companyKey(row)}\u0000${extractCjkLegalForms(row.company) || ''}`;
     const group = groups.get(key);
     if (group) group.push(row);
     else groups.set(key, [row]);
@@ -260,7 +320,9 @@ function rowsFromCompanyKeysTouchingCard(rows, companyName) {
     for (const row of group) {
       // The same variants getCompanyCard() accepts, or the card it falls back
       // to would lose its clusters.
-      if (normalizeCompany(row.company) === cardKey || companiesMatchIgnoringCorporateForm(row.company, companyName)) {
+      if (normalizeCompany(row.company) === cardKey
+        || companiesMatchIgnoringCorporateForm(row.company, companyName)
+        || (cardStrippedKey && companyKey(row) === cardStrippedKey && !hasConflictingCjkLegalForm(row.company, companyName))) {
         onCard = true;
         break;
       }
@@ -547,11 +609,13 @@ export function buildCompanyCards(sources, opts = {}) {
   // function that built the lookup (see isAggregatorCompany).
   const aggregatorNameByCardKey = new Map();
   if (sources.aggregators instanceof Map) {
-    for (const rawName of sources.aggregators.values()) {
-      const cardKey = normalizeCompany(String(rawName || ''));
-      if (!cardKey) continue;
-      aggregatorNameByCardKey.set(cardKey, rawName);
-      keys.add(cardKey);
+    for (const value of sources.aggregators.values()) {
+      for (const rawName of Array.isArray(value) ? value : [value]) {
+        const cardKey = normalizeCompany(String(rawName || ''));
+        if (!cardKey) continue;
+        aggregatorNameByCardKey.set(cardKey, rawName);
+        keys.add(cardKey);
+      }
     }
   }
 
@@ -624,7 +688,18 @@ export function isAggregatorCompany(companyName, aggregators) {
   if (!isKeyLookup(aggregators) || aggregators.size === 0) return false;
   const raw = String(companyName || '').trim();
   if (!raw) return false;
-  return aggregators.has(normalizeCompanyName(raw) || raw.toLowerCase());
+  const key = normalizeCompanyName(raw) || raw.toLowerCase();
+  if (!aggregators.has(key)) return false;
+  // The key alone merges a KK with a GK (normalizeCompanyName strips the CJK
+  // legal form). When the lookup carries the flagged name as written — the Map
+  // loadAggregatorCompanies returns — an explicit-form conflict on both sides
+  // names two different legal entities, and the flag for one is not the other's.
+  const listed = aggregators instanceof Map ? aggregators.get(key) : undefined;
+  const names = Array.isArray(listed) ? listed : (typeof listed === 'string' ? [listed] : []);
+  // Every flagged name under the key counts: a company flagged in its own
+  // right is covered even when another entity shares the stripped key.
+  if (names.length > 0 && !names.some((n) => !hasConflictingCjkLegalForm(raw, n))) return false;
+  return true;
 }
 
 // --- Single-company lookup ---
@@ -678,11 +753,10 @@ export function getCompanyCard(result, companyName, aggregators) {
 // established here per artemtrofymenko's PR #2788 review). Originally set to
 // 'no-response-friction' (the signal name); renamed to 'company-history' per
 // a follow-up (weak-preference, non-blocking) suggestion from the same
-// reviewer: the existing precedent is interview-redflag.mjs, which emits 4
-// different signal types under the RFC's enum but always tags
-// `sourceDetector: 'interview-redflag'` — the TOOL name, not any one signal
-// name. sourceDetector identifies the producing script, not the specific
-// signal type it happened to emit. This also future-proofs the value:
+// reviewer: the RFC thread's own 'interview-redflag' value names the
+// detector (modes/interview-redflag.md, which covers 4 different signal
+// types), not any one signal. sourceDetector identifies the producing
+// detector, not the specific signal type it happened to emit. This also future-proofs the value:
 // company-history.mjs already computes two independent axes
 // (responsiveness and postingChurn); only responsiveness feeds a signal
 // today (no-response-friction), but if postingChurn ever feeds a second

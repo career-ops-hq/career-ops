@@ -182,7 +182,8 @@ language:
 # Optional, off by default. The stale GitHub evidence check
 # (`node evidence-freshness.mjs`) that `oferta` and `auto-pipeline` run before
 # Block A, and the batch runner runs once per batch run. It compares the newest
-# output/github-evidence-*.json from `expand` with the PRs you authored and
+# github-evidence-*.json from `expand` (in output/diagnostics/, or output/ for
+# older scans) with the PRs you authored and
 # merged since then in repos you do not own, through one `gh search prs` call
 # with your logged-in `gh`. Stale at min_new_merged_prs PRs or once the scan is
 # older than max_age_days; with no scan on record, as soon as there is a merged
@@ -383,6 +384,16 @@ cover_letter:
 #   # message" instead of printing a concrete email address from candidate.email.
 #   # default_sender_note: "the email used to send this message"
 #   # signature_name: "Jane Smith"
+
+# ── AI-use disclosure ───────────────────────────────────────────────────────
+#
+# Optional closing note for cover letters, formal application emails, and
+# suitable free-text fields in application forms. Copy the block into your
+# profile and set enabled to true only if the statements reflect your process.
+# ai_disclosure:
+#   enabled: false
+#   include_repo_link: false
+#   wording: ""                 # Optional replacement. Blank uses the standard wording.
 
 # ── Proposal Drafts ─────────────────────────────────────────────────────────
 #

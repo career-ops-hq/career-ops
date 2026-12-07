@@ -15,7 +15,7 @@ import { readFileSync, existsSync } from 'fs';
 import { join, dirname, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { loadCanonicalStates, foldStatusInput } from './tracker-utils.mjs';
+import { loadCanonicalStates, foldStatusInput, stripStatusDecoration } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow, firstLinkTarget } from './tracker-parse.mjs';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -169,7 +169,9 @@ export function normalizeStatus(raw) {
   // foldStatusInput, not a bare toLowerCase: JS lowercases the Turkish dotted
   // capital `İ` to `i` + U+0307 and the mark survives, so every all-caps
   // Turkish row missed every alias (#2704 review).
-  const clean = foldStatusInput(String(raw).replace(/\s+\d{4}-\d{2}-\d{2}.*$/, ''));
+  // stripStatusDecoration, not a local date regex: the one here only knew a
+  // space before the date, so an `Applied (2026-01-02)` row matched no state.
+  const clean = foldStatusInput(stripStatusDecoration(raw));
   return statusAliasMap().get(clean) || clean;
 }
 
@@ -367,7 +369,7 @@ const CROSS_REF_TOKEN_RE = new RegExp(String.raw`(?<![\w-])#\d+\b|${ROW_WORD_REF
 // separator excludes `.!?` so a sentence boundary cannot be swallowed into it.
 // Same vocabulary as tracker-parse.mjs's REQ_NUMBER_RE (used by merge-tracker.mjs), which reads the same
 // Notes column.
-const REQ_LABELLED_HASH_RE = /\b(?:job\s*id|posting\s*id|requisition|req|jr|job|posting|ref(?:erence)?|r_)[\s:_-]*$/i;
+const REQ_LABELLED_HASH_RE = /\b(?:(?:requisition|req|job|posting|ref(?:erence)?)(?:\s*(?:id|number|no\.?))?|jr|r_)[\s:_-]*$/i;
 
 // Clause boundaries. A sentence break needs trailing whitespace, so "4.6/5" and
 // "e.g." are not boundaries; `;` and `|` never appear inside numbers or
@@ -837,6 +839,41 @@ export function isRetired(cleared, lastFollowupDate) {
   return true;
 }
 
+// --- Redirect directives ---
+// When dedup-tracker removes a duplicate row, the follow-ups already sent for
+// it still sit under the removed number. The log is append-only, so they are
+// not rewritten; a redirect line records where they now belong:
+//   - moved #9 → #7 (2026-12-02)
+// The cadence reads follow-ups, pins and retirements filed under #9 as #7's.
+// A number that is a live application again (reused) is never redirected.
+const MOVED_RE = /^-\s+moved\s+#(\d+)\s*(?:→|->)\s*#(\d+)(?:\s+\(\d{4}-\d{2}-\d{2}\))?(?:\s*[—–-].*)?\s*$/i;
+
+export function parseRedirects(content) {
+  const byApp = new Map();
+  for (const line of String(content ?? '').split('\n')) {
+    const m = line.match(MOVED_RE);
+    if (!m) continue;
+    const from = parseInt(m[1]);
+    const to = parseInt(m[2]);
+    if (from !== to) byApp.set(from, to);
+  }
+  return byApp;
+}
+
+// Follows a chain of redirects (#9 → #7 → #3) to the row that holds the
+// history. Stops at a live application, on a loop, or after a bounded walk.
+export function resolveRedirect(num, redirects, live) {
+  let current = num;
+  const seen = new Set([current]);
+  while (redirects.has(current) && !(live && live.has(current))) {
+    const next = redirects.get(current);
+    if (seen.has(next)) break;
+    seen.add(next);
+    current = next;
+  }
+  return current;
+}
+
 // --- Extract contacts from notes ---
 // Outreach recorded in notes is usually a NAME, not an email — LinkedIn, the
 // most common channel, never produces one. An email-only parser therefore
@@ -1033,7 +1070,17 @@ export function resolveReportPath(reportField, appsFile = APPS_FILE, repoRoot = 
 // days) — matching the cadence table in modes/followup.md ("Responded: every
 // 3 days · Assessment uses the responded cadence · Interview: thank-you, then
 // every 3 days, no limit").
-export function computeUrgency(status, daysSinceApp, daysSinceLastFollowup, followupCount) {
+//
+// `hasRepliableContact` says whether the tracker notes name somebody who can be
+// written to. For a thread where the company has already replied, a due
+// follow-up with a person on the other end is `urgent`, and one with nobody to
+// write to stays `overdue`. Without this, `urgent` was reachable only while
+// daysSinceApp < responded_initial (1 day), so a live thread aged into
+// `overdue` within a day and read the same as a dead no-reply row. It defaults
+// to false, so existing callers behave as before. `applied` is not escalated:
+// no reply has arrived, so a contact address is not evidence of a conversation.
+export function computeUrgency(status, daysSinceApp, daysSinceLastFollowup, followupCount, hasRepliableContact = false) {
+  const due = hasRepliableContact ? 'urgent' : 'overdue';
   if (status === 'applied') {
     if (followupCount >= CADENCE.applied_max_followups) return 'cold';
     if (followupCount === 0 && daysSinceApp >= CADENCE.applied_first) return 'overdue';
@@ -1042,18 +1089,18 @@ export function computeUrgency(status, daysSinceApp, daysSinceLastFollowup, foll
   }
   if (status === 'responded' || status === 'assessment') {
     if (daysSinceLastFollowup !== null) {
-      return daysSinceLastFollowup >= CADENCE.responded_subsequent ? 'overdue' : 'waiting';
+      return daysSinceLastFollowup >= CADENCE.responded_subsequent ? due : 'waiting';
     }
     if (daysSinceApp < CADENCE.responded_initial) return 'urgent';
-    if (daysSinceApp >= CADENCE.responded_subsequent) return 'overdue';
+    if (daysSinceApp >= CADENCE.responded_subsequent) return due;
     return 'waiting';
   }
   if (status === 'interview') {
     if (CADENCE.interview_followups === false) return 'waiting';
     if (daysSinceLastFollowup !== null) {
-      return daysSinceLastFollowup >= CADENCE.responded_subsequent ? 'overdue' : 'waiting';
+      return daysSinceLastFollowup >= CADENCE.responded_subsequent ? due : 'waiting';
     }
-    return daysSinceApp >= CADENCE.interview_thankyou ? 'overdue' : 'waiting';
+    return daysSinceApp >= CADENCE.interview_thankyou ? due : 'waiting';
   }
   return 'waiting';
 }
@@ -1123,15 +1170,34 @@ export function analyzeFromContent(trackerContent, followupsContent = '', { enab
   }
 
   const followups = parseFollowups(followupsContent);
-  const overrides = parseNextOverrides(String(followupsContent ?? ''));
-  const cleared = parseClearedDirectives(followupsContent);
+  const overridesRaw = parseNextOverrides(String(followupsContent ?? ''));
+  const clearedRaw = parseClearedDirectives(followupsContent);
   const appliedOn = statusLogAppliedDates(statusLogContent);
+
+  // Follow-ups, pins and retirements filed under a removed duplicate belong to
+  // the row that kept its place (redirect lines in follow-ups.md).
+  const redirects = parseRedirects(followupsContent);
+  const liveNums = new Set(apps.map(a => a.num));
+  const homeOf = (n) => resolveRedirect(n, redirects, liveNums);
+  // The kept row's own pin or retirement wins over one carried from a removed row.
+  const carry = (map) => {
+    const out = new Map();
+    for (const [n, v] of map) if (homeOf(n) === n) out.set(n, v);
+    for (const [n, v] of map) {
+      const home = homeOf(n);
+      if (home !== n && !out.has(home)) out.set(home, v);
+    }
+    return out;
+  };
+  const overrides = carry(overridesRaw);
+  const cleared = carry(clearedRaw);
 
   // Group follow-ups by app number
   const followupsByApp = new Map();
   for (const fu of followups) {
-    if (!followupsByApp.has(fu.appNum)) followupsByApp.set(fu.appNum, []);
-    followupsByApp.get(fu.appNum).push(fu);
+    const home = homeOf(fu.appNum);
+    if (!followupsByApp.has(home)) followupsByApp.set(home, []);
+    followupsByApp.get(home).push(fu);
   }
 
   const now = today();
@@ -1165,7 +1231,10 @@ export function analyzeFromContent(trackerContent, followupsContent = '', { enab
       if (lastDate) daysSinceLastFollowup = daysBetween(lastDate, now);
     }
 
-    let urgency = computeUrgency(normalized, daysSinceApp, daysSinceLastFollowup, followupCount);
+    // Extracted before urgency: whether a person can be written to is an input to it.
+    const contacts = extractContacts(app.notes);
+    const hasRepliableContact = contacts.some((c) => (c.email ? !/no-?reply|donotreply/i.test(c.email) : !!c.name));
+    let urgency = computeUrgency(normalized, daysSinceApp, daysSinceLastFollowup, followupCount, hasRepliableContact);
     let nextFollowupDate = computeNextFollowupDate(normalized, appliedDate, lastFollowupDate, followupCount);
 
     // A pinned next-date takes precedence over the computed cadence (explicit
@@ -1188,7 +1257,6 @@ export function analyzeFromContent(trackerContent, followupsContent = '', { enab
     const nextDate = nextFollowupDate ? parseDate(nextFollowupDate) : null;
     const daysUntilNext = nextDate ? daysBetween(now, nextDate) : null;
 
-    const contacts = extractContacts(app.notes);
     const reportPath = resolveReportPath(app.report);
 
     entries.push({

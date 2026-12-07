@@ -68,6 +68,27 @@ test('every evaluation mode, frozen ones included, writes the exact **URL:** lab
   }
 });
 
+test('interactive and batch generators put confirmed employer URLs in the report header', () => {
+  for (const file of ['modes/oferta.md', 'batch/batch-prompt.md']) {
+    const text = readModeText(ROOT, file);
+    const header = text.match(/^\*\*URL:\*\*[^\n]*\n\*\*Official employer posting:\*\*([^\n]*)$/m);
+    assert.ok(header, file);
+    assert.match(header[1], /confirmed direct employer or ATS URL; omit this line if unknown/i, file);
+    assert.match(text, /Omit the optional line for pasted descriptions, unverified links, or aggregator-only results/, file);
+  }
+});
+
+// A locale written before a pre-Block-A rule landed in modes/oferta.md skips
+// that rule for every user whose language.modes_dir selects it.
+test('every evaluation mode names the dealbreaker gate and the GitHub evidence freshness check', () => {
+  for (const file of ['oferta.md', ...discoverEvaluationModes(ROOT)]) {
+    const text = readModeText(ROOT, `modes/${file}`);
+    for (const marker of ['Dealbreaker gate', 'node evidence-freshness.mjs', '**GitHub evidence:**']) {
+      assert.ok(text.includes(marker), `${file}: missing ${marker}`);
+    }
+  }
+});
+
 // keyword-match.mjs reads every locale's keyword heading; a mode without the
 // block and its step never asks for the coverage check at all.
 test('canonical and re-synced locales embed ## Keyword Coverage and run keyword-match', () => {

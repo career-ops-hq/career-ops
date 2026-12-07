@@ -35,7 +35,16 @@
  * The "Pending" section heading is read in every language a mode writes it
  * in (lib/pipeline-sections.mjs, shared with reconcile-pipeline.mjs and scan.mjs).
  *
- * Run: node sync-batch-input.mjs [--dry-run] [--url <url>] [--pipeline <path>] [--input <path>] [--state <path>]
+ * --prune also rewrites batch-input.tsv to keep only the rows whose URL is still
+ * Pending, so a posting that left Pending (applied, rejected, closed) never
+ * drives a later batch run. Surviving rows keep their ids, and a row added in
+ * the same run takes an id above every id the file held before the prune, so an
+ * id is never handed to a different URL while batch-state.tsv still keys on it.
+ * Comment and header lines are kept. It refuses to run on a pipeline.md that
+ * has no Pending section (an unreadable heading must not empty the queue) and
+ * cannot be combined with --url.
+ *
+ * Run: node sync-batch-input.mjs [--dry-run] [--prune] [--url <url>] [--pipeline <path>] [--input <path>] [--state <path>]
  */
 
 import { readFileSync, writeFileSync, existsSync, appendFileSync, mkdirSync, realpathSync, lstatSync } from 'fs';
@@ -49,9 +58,8 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
+import { writeFileAtomic } from './tracker-utils.mjs';
 import { isAggregatorUrl } from './url-key.mjs';
-import { normalizeCompany } from './tracker-utils.mjs';
-import { normalizeTextKey } from './tracker-parse.mjs';
 import { acquirePipelineLock } from './pipeline-lock.mjs';
 import { releaseOrWarn } from './lib/dir-lock.mjs';
 
@@ -72,9 +80,12 @@ function canonicalInputPath(inputPath) {
 
 // A writable input can live in a read-only directory. Keep its lock in the
 // OS temp directory, with the same identity for direct paths and symlink aliases.
+// The lock root is per uid: on a shared /tmp another account's 0755 root would
+// make every mkdir fail with EACCES and the sync would wait out its timeout.
 export function batchInputLockTarget(inputPath) {
   const identity = createHash('sha256').update(canonicalInputPath(resolve(inputPath))).digest('hex');
-  return join(realpathSync(tmpdir()), 'career-ops-batch-input-locks', identity);
+  const uid = typeof process.getuid === 'function' ? `-${process.getuid()}` : '';
+  return join(realpathSync(tmpdir()), `career-ops-batch-input-locks${uid}`, identity);
 }
 
 const SECTION_RE = /^##\s+/;
@@ -200,10 +211,14 @@ export function buildNotes(labels) {
 /**
  * Parse pending entries out of raw pipeline.md text (mirrors reconcile-pipeline.mjs).
  * @param {string} text - Raw pipeline.md contents.
+ * @param {{includeUnsafe?: boolean}} [options] - `includeUnsafe` keeps every
+ *   parseable URL, including those the public-URL safety filter rejects; the
+ *   prune keep-set uses it so a row is never dropped for failing that filter.
  * @returns {Array<{url:string, company:string, title:string, notes:string}>}
  */
-export function parsePending(text) {
-  const lines = text.split(/\r?\n/);
+export function parsePending(text, { includeUnsafe = false } = {}) {
+  // A BOM on the first line would hide a `## Pending` heading placed there.
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   let pendStart = -1;
   for (let i = 0; i < lines.length; i++) {
     if (sectionKind(lines[i]) === 'pending') { pendStart = i; break; }
@@ -220,11 +235,17 @@ export function parsePending(text) {
     if (!PENDING_ITEM_RE.test(lines[i])) continue;
     const body = lines[i].replace(PENDING_ITEM_RE, '');
     const raw = lineUrl(body);
-    if (!isSafePublicHttpUrl(raw)) continue;
-    const url = new URL(raw).href;
+    if (!includeUnsafe && !isSafePublicHttpUrl(raw)) continue;
+    let url;
+    try { url = new URL(raw).href; } catch { continue; }
     out.push({ url, company: lineCompany(body), title: lineTitle(body), notes: buildNotes(extractLabels(body)) });
   }
   return out;
+}
+
+// The canonical form parsePending stores, so a hand-typed host case or default port still matches.
+function tsvUrlKey(url) {
+  try { return new URL(url).href; } catch { return url; }
 }
 
 /**
@@ -241,7 +262,7 @@ export function urlsFromTsv(text, urlCol) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('id\t')) continue;
     const url = line.split('\t')[urlCol];
-    if (url) set.add(url.trim());
+    if (url) set.add(tsvUrlKey(url.trim()));
   }
   return set;
 }
@@ -270,33 +291,47 @@ export function maxTsvId(text) {
 }
 
 /**
- * Drop aggregator rows that repeat a job another Pending row already carries.
- * Rows match on an exact normalized company plus title; a row missing either is
- * never matched. In a group with an employer-hosted row every aggregator row
- * goes; an aggregator-only group keeps its first row. Employer rows are never
- * dropped here, and input order is kept (#7259).
+ * Drop every Pending row whose URL is on an aggregator, so a job is queued for
+ * scoring only from an employer or ATS URL. An aggregator page often cannot be
+ * read (bot challenge, 403) and some hide the employer. Employer rows are never
+ * dropped, and input order is kept (#7259).
  * @param {Array<{url:string, company:string, title?:string}>} pending
  * @returns {Array<{url:string, company:string, title?:string}>}
  */
 export function dropAggregatorDuplicates(pending) {
-  const keyOf = (e) => {
-    const company = normalizeCompany(e.company);
-    const title = normalizeTextKey(e.title, ' ');
-    return company && title ? `${company}\t${title}` : null;
-  };
-  const hasEmployer = new Set();
-  for (const e of pending) {
-    const key = keyOf(e);
-    if (key && !isAggregatorUrl(e.url)) hasEmployer.add(key);
+  return pending.filter((e) => !isAggregatorUrl(e.url));
+}
+
+/**
+ * Whether pipeline.md text has a Pending section, in any language a mode writes it.
+ * @param {string} text - Raw pipeline.md contents.
+ * @returns {boolean}
+ */
+export function hasPendingSection(text) {
+  return text.replace(/^\uFEFF/, '').split(/\r?\n/).some((line) => sectionKind(line) === 'pending');
+}
+
+/**
+ * Drop every batch-input.tsv row whose URL is not in `pendingUrls`. Comment,
+ * header and blank lines stay, as does a row with no URL column (it is not a
+ * row this script wrote, so it is not this script's to delete). Surviving rows
+ * are unchanged, so their ids are kept.
+ * @param {string} text - Raw batch-input.tsv contents.
+ * @param {Set<string>} pendingUrls - URLs still Pending.
+ * @returns {{text: string, kept: number, dropped: number}}
+ */
+export function pruneBatchInput(text, pendingUrls) {
+  const out = [];
+  let kept = 0;
+  let dropped = 0;
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('id\t')) { out.push(line); continue; }
+    const url = (line.split('\t')[1] || '').trim();
+    if (!url || pendingUrls.has(tsvUrlKey(url))) { out.push(line); kept++; continue; }
+    dropped++;
   }
-  const keptAggregator = new Set();
-  return pending.filter((e) => {
-    const key = keyOf(e);
-    if (!key || !isAggregatorUrl(e.url)) return true;
-    if (hasEmployer.has(key) || keptAggregator.has(key)) return false;
-    keptAggregator.add(key);
-    return true;
-  });
+  return { text: out.join('\n'), kept, dropped };
 }
 
 /**
@@ -326,16 +361,18 @@ export function planBatchRows(pending, existingUrls, startId = 1) {
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
-  const USAGE = 'Usage: node sync-batch-input.mjs [--dry-run] [--url <url>] [--pipeline <path>] [--input <path>] [--state <path>]\n'
+  const USAGE = 'Usage: node sync-batch-input.mjs [--dry-run] [--prune] [--url <url>] [--pipeline <path>] [--input <path>] [--state <path>]\n'
     + '  Syncs pipeline.md "Pending" entries into batch/batch-input.tsv.\n'
+    + '  --prune      also drop the batch-input.tsv rows whose URL is no longer Pending (ids are kept).\n'
     + '  --url <url>  queue only the Pending row with this posting URL. Exit status:\n'
     + '               0 queued, 3 already in batch-input.tsv or batch-state.tsv (nothing to queue),\n'
     + '               4 not an unchecked Pending row whose URL is the first cell after "- [ ] ", 1 other errors.';
   const VALUE_FLAGS = ['--pipeline', '--input', '--state', '--url'];
   // A mistyped --dry-run must not fall through to a real write, and --input=path
   // must not be dropped in favour of the default file.
-  validateFlags(args, ['--dry-run', ...VALUE_FLAGS, '--help', '-h'], USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
+  validateFlags(args, ['--dry-run', '--prune', ...VALUE_FLAGS, '--help', '-h'], USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
   const DRY_RUN = hasFlag(args, '--dry-run');
+  const PRUNE = hasFlag(args, '--prune');
 
   function argValue(flag) {
     if (!hasFlag(args, flag)) return null;
@@ -378,6 +415,10 @@ if (isMainModule(import.meta.url)) {
     }
     ONLY_URL = new URL(urlArg).href;
   }
+  if (PRUNE && ONLY_URL) {
+    console.error('--prune cannot be combined with --url: it keeps only rows still Pending, and --url selects one.');
+    process.exit(1);
+  }
   const notPending = () => {
     console.error(`Not an unchecked Pending row in ${PIPELINE_FILE}: ${ONLY_URL} (the URL must be the first cell after "- [ ] ")`);
     process.exit(URL_EXIT.NOT_PENDING);
@@ -385,16 +426,30 @@ if (isMainModule(import.meta.url)) {
 
   if (!existsSync(PIPELINE_FILE)) {
     if (ONLY_URL) notPending();
+    if (PRUNE) {
+      console.error(`--prune refused: ${PIPELINE_FILE} does not exist, so every row would look stale.`);
+      process.exit(1);
+    }
     console.log('No pipeline.md found — nothing to sync.');
     process.exit(0);
   }
 
-  const allPending = parsePending(readFileSync(PIPELINE_FILE, 'utf-8'));
+  const pipelineText = readFileSync(PIPELINE_FILE, 'utf-8');
+  if (PRUNE && !hasPendingSection(pipelineText)) {
+    console.error(`--prune refused: ${PIPELINE_FILE} has no Pending section, so every row would look stale.`);
+    process.exit(1);
+  }
+  const allPending = parsePending(pipelineText);
   // The first matching row wins, as it does in planBatchRows.
   const selected = ONLY_URL ? allPending.filter((e) => e.url === ONLY_URL).slice(0, 1) : allPending;
-  const pending = dropAggregatorDuplicates(selected);
+  // An explicit --url is the user's own pick, so it is queued as asked.
+  const pending = ONLY_URL ? selected : dropAggregatorDuplicates(selected);
   const droppedAggregators = selected.length - pending.length;
-  if (pending.length === 0) {
+  const droppedNotice = () => {
+    if (droppedAggregators > 0) console.log(`🔁 Dropped ${droppedAggregators} aggregator row${droppedAggregators === 1 ? '' : 's'} (a job is scored only from an employer or ATS URL)`);
+  };
+  if (pending.length === 0 && !PRUNE) {
+    droppedNotice();
     if (ONLY_URL) notPending();
     console.log('No valid pending entries found — nothing to sync.');
     process.exit(0);
@@ -418,20 +473,45 @@ if (isMainModule(import.meta.url)) {
       startId = Math.max(startId, maxTsvId(stateText) + 1);
     }
 
-    const newRows = planBatchRows(pending, existingUrls, startId);
+    // Under --prune the rows to add come from the same locked read as the keep
+    // set, so a URL that left Pending during the lock wait is neither kept nor queued.
+    let queueable = pending;
+    if (PRUNE && existsSync(INPUT_FILE)) {
+      // Read under the lock: a sync that held it first may have appended a row
+      // for a URL that became Pending after the unlocked read above.
+      const lockedText = existsSync(PIPELINE_FILE) ? readFileSync(PIPELINE_FILE, 'utf-8') : '';
+      if (!hasPendingSection(lockedText)) {
+        console.error(`--prune refused: ${PIPELINE_FILE} has no Pending section, so every row would look stale.`);
+        process.exit(1);
+      }
+      const keep = new Set(parsePending(lockedText, { includeUnsafe: true }).map((e) => e.url));
+      queueable = dropAggregatorDuplicates(parsePending(lockedText));
+      const pruned = pruneBatchInput(readFileSync(INPUT_FILE, 'utf-8'), keep);
+      if (pruned.dropped > 0) {
+        console.log(`✂️  ${DRY_RUN ? 'Would prune' : 'Pruned'} ${pruned.dropped} row${pruned.dropped === 1 ? '' : 's'} no longer Pending from batch-input.tsv (${pruned.kept} kept)`);
+        if (!DRY_RUN) writeFileAtomic(INPUT_FILE, pruned.text);
+      }
+    }
+
+    const newRows = planBatchRows(queueable, existingUrls, startId);
     if (newRows.length === 0) {
+      droppedNotice();
       if (ONLY_URL) {
         console.log(`${ONLY_URL} is already in batch-input.tsv or batch-state.tsv — nothing to queue.`);
         process.exit(URL_EXIT.ALREADY_QUEUED);
       }
-      console.log(`All ${pending.length} pending entries already in batch-input.tsv or batch-state.tsv — nothing to sync.`);
+      if (queueable.length === 0) {
+        console.log('No pending entries — nothing to add.');
+        process.exit(0);
+      }
+      console.log(`All ${queueable.length} pending entries already in batch-input.tsv or batch-state.tsv — nothing to sync.`);
       process.exit(0);
     }
 
     console.log('=== Sync pipeline.md -> batch-input.tsv ===');
-    console.log(ONLY_URL ? `📋 Pipeline pending: ${allPending.length} entries, 1 selected with --url` : `📋 Pipeline pending: ${pending.length} entries`);
-    console.log(`⏭️  Already queued/processed: ${pending.length - newRows.length}`);
-    if (droppedAggregators > 0) console.log(`🔁 Dropped ${droppedAggregators} aggregator duplicate${droppedAggregators === 1 ? '' : 's'} of a pending job`);
+    console.log(ONLY_URL ? `📋 Pipeline pending: ${allPending.length} entries, 1 selected with --url` : `📋 Pipeline pending: ${queueable.length} entries`);
+    console.log(`⏭️  Already queued/processed: ${queueable.length - newRows.length}`);
+    droppedNotice();
     console.log(`➕ New entries to add: ${newRows.length}`);
     for (const e of newRows) {
       const label = e.company ? ` (${e.company})` : '';
@@ -451,7 +531,9 @@ if (isMainModule(import.meta.url)) {
       writeFileSync(INPUT_FILE, `# batch-input.tsv — generated by sync-batch-input.mjs\n# id<tab>url<tab>source<tab>notes\n`);
     }
 
-    appendFileSync(INPUT_FILE, newRows.map((e) => e.row).join('\n') + '\n');
+    const existing = readFileSync(INPUT_FILE, 'utf-8');
+    const lead = existing && !existing.endsWith('\n') ? '\n' : '';
+    appendFileSync(INPUT_FILE, lead + newRows.map((e) => e.row).join('\n') + '\n');
 
     console.log(`✅ ${newRows.length} entries appended to ${relative(process.cwd(), INPUT_FILE) || INPUT_FILE}`);
     console.log('   Run `./batch/batch-runner.sh` to evaluate them.');

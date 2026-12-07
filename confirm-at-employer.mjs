@@ -15,7 +15,8 @@
  *   3. No employer name → `unidentified` (AGENTS.md step 5: a Block G signal; never guess).
  *   4. Find the employer's board: `tracked_companies` in portals.yml, then ATS links
  *      of the same company already in data/scan-history.tsv, then slug probing over
- *      the discover-ats vendors (plus Personio). No board → `no_board`.
+ *      the discover-ats vendors (plus Personio). An empty SmartRecruiters probe is
+ *      no board: that API answers an empty list for any slug (#4179). No board → `no_board`.
  *   5. List every board found and match the title:
  *      - the same title (gender tags dropped, `Sr.` → `senior`), the only near
  *        title (token Dice ≥ 0.8) when both have three words or more, or the
@@ -44,9 +45,10 @@ import { isAggregatorUrl } from './url-key.mjs';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
 import { makeHttpCtx } from './providers/_http.mjs';
-import { buildCandidateUrls, deriveSlug } from './discover-ats.mjs';
+import { ripplingBoardSlug } from './providers/_rippling-board.mjs';
+import { buildCandidateUrls, deriveSlug, emptyProbeProvesNothing } from './discover-ats.mjs';
 import { buildBoardUrl } from './lib/ats-board-url.mjs';
-import { parsedScanHistory } from './lib/scan-history-columns.mjs';
+import { forEachScanHistoryLine, forEachScanHistoryTextLine, scanHistoryCell } from './lib/scan-history-columns.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -98,7 +100,6 @@ const SUBDOMAIN_BOARD_HOSTS = {
 };
 const SUBDOMAIN_BOARD_RE = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.(recruitee\.com|bamboohr\.com|breezy\.hr|pinpointhq\.com)$/;
 const NON_TENANT_SUBDOMAINS = new Set(['www', 'app', 'api']);
-const RIPPLING_SLUG_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
 
 /**
  * The careers URL of the board a posting URL belongs to, or '' when the URL is
@@ -134,8 +135,9 @@ export function boardOfPosting(url) {
   if (subMatch && !NON_TENANT_SUBDOMAINS.has(subMatch[1])) {
     return buildBoardUrl({ ats: SUBDOMAIN_BOARD_HOSTS[subMatch[2]], board: subMatch[1] }) || '';
   }
-  if (host === 'ats.rippling.com' && seg[0] && seg[0].toLowerCase() !== 'api' && RIPPLING_SLUG_RE.test(seg[0])) {
-    return buildBoardUrl({ ats: 'rippling', board: seg[0] }) || '';
+  if (host === 'ats.rippling.com') {
+    const slug = ripplingBoardSlug(u.pathname);
+    return slug ? buildBoardUrl({ ats: 'rippling', board: slug }) || '' : '';
   }
   if (host === 'join.com' && seg[0] === 'companies' && seg[1]) return buildBoardUrl({ ats: 'join', board: seg[1] }) || '';
   if (/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.jobs\.personio\.(de|com)$/.test(host)) return `https://${host}`;
@@ -146,8 +148,12 @@ export function boardOfPosting(url) {
 const LEGAL = /(?:[\s,]+(?:GmbH(?:\s*&\s*Co\.?\s*KG)?|mbH|AG|SE|KGaA|KG|Inc\.?|Ltd\.?|LLC|B\.V\.|S\.A\.|Holding|Group))+\s*$/i;
 const companyKey = (c) => normalizeCompany(String(c || '').replace(GENDER_TAG, ' ').trim().replace(LEGAL, '')) || '';
 
-/** Boards the user's own data already ties to this company: portals.yml, then scan history. */
-export function knownBoards(company, { portalsText = '', historyText = '' } = {}) {
+/**
+ * Boards the user's own data already ties to this company: portals.yml, then scan history.
+ * Pass the history as `historyPath` to stream it (a long-running history is
+ * hundreds of MB), or as `historyText`.
+ */
+export function knownBoards(company, { portalsText = '', historyText = '', historyPath = '' } = {}) {
   const key = companyKey(company);
   if (!key) return [];
   const out = new Set();
@@ -156,11 +162,16 @@ export function knownBoards(company, { portalsText = '', historyText = '' } = {}
       if (e?.careers_url && e.enabled !== false && companyKey(e.name) === key) out.add(e.careers_url);
     }
   } catch { /* an unreadable portals.yml only means no hint from it */ }
-  for (const row of parsedScanHistory(historyText)) {
-    if (!row.url || (companyKey(row.company) !== key && companyKey(row.normalized_company) !== key)) continue;
-    const board = boardOfPosting(row.url);
+  const eachLine = historyPath
+    ? (fn) => { try { forEachScanHistoryLine(historyPath, fn); } catch { /* an unreadable history only means no hint from it */ } }
+    : (fn) => forEachScanHistoryTextLine(historyText, fn);
+  eachLine((line) => {
+    if (!line.trim()) return;
+    const url = scanHistoryCell(line, 'url');
+    if (!url || (companyKey(scanHistoryCell(line, 'company')) !== key && companyKey(scanHistoryCell(line, 'normalized_company')) !== key)) return;
+    const board = boardOfPosting(url);
     if (board) out.add(board);
-  }
+  });
   return [...out];
 }
 
@@ -237,14 +248,14 @@ const unknownEmployer = (c) => !c || c === '?' || /^(confidential|undisclosed|un
 
 /**
  * @param {{url: string, company?: string, title?: string, origin?: string}} posting
- * @param {{listBoard?: Function, checkLiveness?: Function, portalsText?: string, historyText?: string, candidates?: Function}} [deps]
+ * @param {{listBoard?: Function, checkLiveness?: Function, portalsText?: string, historyText?: string, historyPath?: string, candidates?: Function}} [deps]
  * @returns {Promise<{verdict: string, match: ''|'origin'|'exact'|'near'|'contained', employerUrl: string, board: string, live: 'open'|'closed'|'unknown', complete: boolean, near: Array<{title: string, url: string}>, evidence: string}>}
  */
 export async function confirmAtEmployer(posting, deps = {}) {
   const {
     listBoard = makeBoardLister(),
     checkLiveness = (u) => checkLivenessViaApi(u).catch(() => null),
-    portalsText = '', historyText = '',
+    portalsText = '', historyText = '', historyPath = '',
     candidates = probeCandidates,
   } = deps;
   const url = String(posting?.url || '').trim();
@@ -271,10 +282,14 @@ export async function confirmAtEmployer(posting, deps = {}) {
   // 4. The employer's boards: known boards first; with none, every probe candidate that answers.
   // A board known from the user's own data is the employer's; a slug match alone is not proof of that.
   const lists = new Map();
-  const boards = knownBoards(company, { portalsText, historyText }).map((url) => ({ url, source: 'known' }));
+  const boards = knownBoards(company, { portalsText, historyText, historyPath }).map((url) => ({ url, source: 'known' }));
   if (!boards.length) {
     const probed = await Promise.all(candidates(company).map(async (c) => [c, await listBoard(c, company)]));
-    for (const [c, jobs] of probed) if (Array.isArray(jobs)) { boards.push({ url: c, source: 'probe' }); lists.set(c, jobs); }
+    for (const [c, jobs] of probed) {
+      // An empty SmartRecruiters answer comes back for any slug, so it is no board (#4179).
+      if (!Array.isArray(jobs) || (!jobs.length && emptyProbeProvesNothing(c))) continue;
+      boards.push({ url: c, source: 'probe' }); lists.set(c, jobs);
+    }
   }
   if (!boards.length) return out({ verdict: 'no_board', evidence: `no ATS board found for "${company}"` });
 
@@ -335,7 +350,7 @@ async function main(argv) {
   const httpUrl = (u) => { try { return ['http:', 'https:'].includes(new URL(u).protocol); } catch { return false; } };
   if (!posting || typeof posting.url !== 'string' || !httpUrl(posting.url.trim())) { console.error('confirm-at-employer: "url" must be an http(s) URL'); return 2; }
   const { PORTALS_PATH, SCAN_HISTORY_PATH } = await import('./scan.mjs');
-  const r = await confirmAtEmployer(posting, { portalsText: readText(PORTALS_PATH), historyText: readText(SCAN_HISTORY_PATH) });
+  const r = await confirmAtEmployer(posting, { portalsText: readText(PORTALS_PATH), historyPath: SCAN_HISTORY_PATH });
   if (hasFlag(argv, '--json')) { console.log(JSON.stringify(r, null, 2)); return 0; }
   console.log(`verdict:  ${r.verdict}`);
   if (r.employerUrl) console.log(`employer: ${r.employerUrl}`);

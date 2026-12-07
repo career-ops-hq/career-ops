@@ -13,8 +13,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { SYSTEM_PATHS } from '../lib/update-manifest.mjs';
+import { listTree } from '../lib/walk-tree.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -72,4 +73,24 @@ test('the router sends a first run to the onboarding steps', () => {
 test('the router stops on dataRootError before it reads the onboarding steps', () => {
   const router = read('.agents/skills/career-ops/SKILL.md');
   assert.match(router, /reports `dataRootError`, stop[^\n]*`modes\/_onboarding\.md`/);
+});
+
+test('every quoted AGENTS.md section a mode file cites is an AGENTS.md heading', () => {
+  // Citations drop heading suffixes such as "(IMPORTANT)" or "-- MANDATORY", so a
+  // name matches a heading it equals or starts, up to a word boundary.
+  const headings = [...agents.matchAll(/^#{1,6} (.+)$/gm)].map(([, title]) => title.trim());
+  const isHeading = (name) => headings.some((h) => h === name || h.startsWith(`${name} `));
+  const dangling = [];
+  for (const file of listTree(join(ROOT, 'modes'), { match: /\.md$/ }).map((path) => relative(ROOT, path))) {
+    const text = read(file);
+    // AGENTS.md → "X", AGENTS.md, section "X", and "X" in AGENTS.md (up to three connector words, any language)
+    const cited = [
+      ...text.matchAll(/AGENTS\.md`?\s*(?:→|§|,)?\s*(?:\p{L}+\s+)?"([^"\n]{3,80})"/gu),
+      ...text.matchAll(/"([^"\n]{3,80})"(?:\s+\p{L}+){1,3}\s+`?AGENTS\.md/gu),
+    ];
+    for (const [, name] of cited) {
+      if (!isHeading(name)) dangling.push(`${file}: "${name}"`);
+    }
+  }
+  assert.deepEqual(dangling, [], 'these mode files cite AGENTS.md headings it does not have (moved sections live in modes/_*.md)');
 });

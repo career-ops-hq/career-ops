@@ -32,6 +32,7 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { randomUUID } from 'crypto';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
+import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
@@ -41,7 +42,9 @@ import {
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
 import { endpointHeaders, buildTokenLimit } from './lib/endpoint-headers.mjs';
+import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import {
@@ -161,9 +164,48 @@ let apiKey     = process.env.OPENAI_API_KEY || '';
 let saveReport = true;
 let noCompress = false;
 
+// Value flags are read through lib/cli-flags.mjs, which sees both
+// `--flag value` and `--flag=value`. The loop that read them before matched each
+// flag only as its own token, so `--url=http://127.0.0.1:4000/v1` was skipped
+// and the JD and CV went to the default endpoint (api.openai.com) with
+// OPENAI_API_KEY instead of the gateway asked for; `--model=...` and `--key=...`
+// fell back to the environment the same way, each without a word. A flag with
+// an empty or missing value was skipped too; it now stops the run before any
+// request.
+const VALUE_FLAGS = ['--file', '--model', '--url', '--key', '--posting-url'];
+// Every occurrence is checked before any is used, so in `--model=a --model` the
+// second flag's missing value stops the run rather than going unnoticed.
+args.forEach((arg, i) => {
+  const flag = VALUE_FLAGS.find((name) => hasFlag([arg], name));
+  if (!flag) return;
+  const value = arg === flag ? args[i + 1] : flagValue([arg], flag);
+  if (value === undefined || !value.trim() || value.startsWith('--')) {
+    console.error(`❌  ${flag} requires a value`);
+    process.exit(1);
+  }
+});
+if (args.includes('--no-save')) saveReport = false;
+if (args.includes('--no-compress')) noCompress = true;
+
+// One pass in argument order, as the loop this replaces made: each occurrence
+// is read for its own value, so a later `--model` overrides an earlier one and
+// `--file a.txt --file b.txt` reads b.txt. The JD is the --file contents and the
+// words that are not a flag's value; the word after a value flag in the space
+// form is that flag's value, not JD text.
 for (let i = 0; i < args.length; i++) {
-  if (args[i] === '--file' && args[i + 1]) {
-    const filePath = args[++i];
+  const arg = args[i];
+  const flag = VALUE_FLAGS.find((name) => hasFlag([arg], name));
+  if (!flag) {
+    if (!arg.startsWith('--')) jdText += (jdText ? '\n' : '') + arg;
+    continue;
+  }
+  const value = arg === flag ? args[++i] : flagValue([arg], flag);
+  if (flag === '--model') modelName = value;
+  else if (flag === '--url') baseUrl = value.replace(/\/$/, '');
+  else if (flag === '--key') apiKey = value;
+  else if (flag === '--posting-url') postingUrl = value;
+  else {
+    const filePath = value;
     if (!existsSync(filePath)) {
       console.error(`❌  File not found: ${filePath}`);
       process.exit(1);
@@ -175,20 +217,6 @@ for (let i = 0; i < args.length; i++) {
       console.error(`    ${err.message}`);
       process.exit(1);
     }
-  } else if (args[i] === '--model' && args[i + 1]) {
-    modelName = args[++i];
-  } else if (args[i] === '--url' && args[i + 1]) {
-    baseUrl = args[++i].replace(/\/$/, '');
-  } else if (args[i] === '--key' && args[i + 1]) {
-    apiKey = args[++i];
-  } else if (args[i] === '--posting-url' && args[i + 1]) {
-    postingUrl = args[++i];
-  } else if (args[i] === '--no-save') {
-    saveReport = false;
-  } else if (args[i] === '--no-compress') {
-    noCompress = true;
-  } else if (!args[i].startsWith('--')) {
-    jdText += (jdText ? '\n' : '') + args[i];
   }
 }
 
@@ -208,14 +236,8 @@ if (postingUrl && !isPostingUrl(postingUrl)) {
   process.exit(1);
 }
 
-// Text derived from the endpoint is untrusted output, and it is the one place a
-// request's own key can come back out: a gateway can answer 200 with an error
-// event that quotes the key, not only a non-2xx body. Redact it before printing;
-// locally generated diagnostics never contain the key.
-function redactKey(text) {
-  const s = String(text ?? '');
-  return apiKey ? s.split(apiKey).join('[REDACTED]') : s;
-}
+// Redact the API key from endpoint-derived text before printing it.
+const redactKey = (text) => redactKeyWith(text, apiKey);
 
 // ---------------------------------------------------------------------------
 // Endpoint + security guard.
@@ -300,6 +322,25 @@ const profileContent = readFile(PATHS.profile,   'modes/_profile.md');
 const customContent = existsSync(PATHS.custom) ? readFileSync(PATHS.custom, 'utf-8').trim() : '';
 const languageInstruction = outputLanguageInstruction(parseOutputLanguage(profileYml));
 
+// Output cap. With no limit in the request, a gateway budgets the call for the
+// model's whole output window: OpenRouter reserves prompt + max output at the
+// model's price before generating anything, and answers HTTP 402 when the
+// balance cannot cover that reservation, even when the report costs cents.
+//
+// 32768 holds a full A-G report (about 9K tokens at the 99th percentile) plus
+// the reasoning a thinking model spends before it (up to ~26K seen), so the cap
+// bounds the reservation without cutting a normal evaluation short.
+const DEFAULT_MAX_TOKENS = 32768;
+
+// Empty means unset, as for every other variable here. Digits only, so "8k"
+// is refused instead of being read as 8.
+const maxTokensEnv = process.env.CAREER_OPS_MAX_TOKENS?.trim();
+const maxTokens = maxTokensEnv ? (/^\d+$/.test(maxTokensEnv) ? Number(maxTokensEnv) : NaN) : DEFAULT_MAX_TOKENS;
+if (!(maxTokens > 0)) {
+  console.error(`❌  Invalid CAREER_OPS_MAX_TOKENS: "${process.env.CAREER_OPS_MAX_TOKENS}" — must be a positive integer (output tokens).`);
+  process.exit(1);
+}
+
 // ---------------------------------------------------------------------------
 // Build system prompt with token budget management
 // ---------------------------------------------------------------------------
@@ -314,6 +355,7 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
   jdInContext: false, // The user message carries the JD; still budget it once.
   noCompress,
   modelName,
+  outputTokens: modelName === 'MiniMax-M4' ? maxTokens : undefined,
 });
 
 // Log token budget info
@@ -375,17 +417,6 @@ export function buildSystemMessage(prompt, host) {
 }
 
 // ---------------------------------------------------------------------------
-// Output cap. With no limit in the request, a gateway budgets the call for the
-// model's whole output window: OpenRouter reserves prompt + max output at the
-// model's price before generating anything, and answers HTTP 402 when the
-// balance cannot cover that reservation, even when the report costs cents.
-//
-// 32768 holds a full A-G report (about 9K tokens at the 99th percentile) plus
-// the reasoning a thinking model spends before it (up to ~26K seen), so the cap
-// bounds the reservation without cutting a normal evaluation short.
-const DEFAULT_MAX_TOKENS = 32768;
-
-// ---------------------------------------------------------------------------
 // Ending a run after a request
 // ---------------------------------------------------------------------------
 // Once a request has been made, the run ends by setting the exit code and
@@ -414,15 +445,6 @@ const timeoutRaw = (process.env.OPENAI_TIMEOUT_MS || '300000').trim();
 const timeoutMs = /^\d+$/.test(timeoutRaw) ? Number(timeoutRaw) : NaN;
 if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
   console.error(`❌  Invalid OPENAI_TIMEOUT_MS: "${process.env.OPENAI_TIMEOUT_MS}" — must be a positive integer of at most 2147483647 (milliseconds).`);
-  process.exit(1);
-}
-
-// Empty means unset, as for every other variable here. Digits only, so "8k"
-// is refused instead of being read as 8.
-const maxTokensEnv = process.env.CAREER_OPS_MAX_TOKENS?.trim();
-const maxTokens = maxTokensEnv ? (/^\d+$/.test(maxTokensEnv) ? Number(maxTokensEnv) : NaN) : DEFAULT_MAX_TOKENS;
-if (!(maxTokens > 0)) {
-  console.error(`❌  Invalid CAREER_OPS_MAX_TOKENS: "${process.env.CAREER_OPS_MAX_TOKENS}" — must be a positive integer (output tokens).`);
   process.exit(1);
 }
 
@@ -456,7 +478,7 @@ try {
       model:    modelName,
       messages: [
         buildSystemMessage(systemPrompt, endpointHost),
-        { role: 'user', content: `JOB DESCRIPTION TO EVALUATE:\n\n${jdText}` },
+        { role: 'user', content: untrustedInput(jdText) },
       ],
       stream:      true,
       ...(withUsage && { stream_options: { include_usage: true } }),

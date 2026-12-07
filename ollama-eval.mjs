@@ -26,6 +26,7 @@ import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
+import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
@@ -35,6 +36,7 @@ import {
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import {
@@ -148,9 +150,44 @@ if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_
 }
 let saveReport = true;
 
+// Value flags are read through lib/cli-flags.mjs, which sees both
+// `--flag value` and `--flag=value`. The loop that read them before matched each
+// flag only as its own token, so `--model=qwen3:8b` was skipped and the run used
+// the default model, `--url=...` the default server and `--posting-url=...` no
+// URL at all, each without a word. A flag with an empty or missing value was
+// skipped the same way; it now stops the run before the server is contacted.
+const VALUE_FLAGS = ['--file', '--model', '--url', '--posting-url'];
+// Every occurrence is checked before any is used, so in `--model=a --model` the
+// second flag's missing value stops the run rather than going unnoticed.
+args.forEach((arg, i) => {
+  const flag = VALUE_FLAGS.find((name) => hasFlag([arg], name));
+  if (!flag) return;
+  const value = arg === flag ? args[i + 1] : flagValue([arg], flag);
+  if (value === undefined || !value.trim() || value.startsWith('--')) {
+    console.error(`❌  ${flag} requires a value`);
+    process.exit(1);
+  }
+});
+if (args.includes('--no-save')) saveReport = false;
+
+// One pass in argument order, as the loop this replaces made: each occurrence
+// is read for its own value, so a later `--model` overrides an earlier one and
+// `--file a.txt --file b.txt` reads b.txt. The JD is the --file contents and the
+// words that are not a flag's value; the word after a value flag in the space
+// form is that flag's value, not JD text.
 for (let i = 0; i < args.length; i++) {
-  if (args[i] === '--file' && args[i + 1]) {
-    const filePath = args[++i];
+  const arg = args[i];
+  const flag = VALUE_FLAGS.find((name) => hasFlag([arg], name));
+  if (!flag) {
+    if (!arg.startsWith('--')) jdText += (jdText ? '\n' : '') + arg;
+    continue;
+  }
+  const value = arg === flag ? args[++i] : flagValue([arg], flag);
+  if (flag === '--model') modelName = value;
+  else if (flag === '--url') baseUrl = value.replace(/\/$/, '');
+  else if (flag === '--posting-url') postingUrl = value;
+  else {
+    const filePath = value;
     if (!existsSync(filePath)) {
       console.error(`❌  File not found: ${filePath}`);
       process.exit(1);
@@ -162,16 +199,6 @@ for (let i = 0; i < args.length; i++) {
       console.error(`    ${err.message}`);
       process.exit(1);
     }
-  } else if (args[i] === '--model' && args[i + 1]) {
-    modelName = args[++i];
-  } else if (args[i] === '--url' && args[i + 1]) {
-    baseUrl = args[++i].replace(/\/$/, '');
-  } else if (args[i] === '--posting-url' && args[i + 1]) {
-    postingUrl = args[++i];
-  } else if (args[i] === '--no-save') {
-    saveReport = false;
-  } else if (!args[i].startsWith('--')) {
-    jdText += (jdText ? '\n' : '') + args[i];
   }
 }
 
@@ -360,7 +387,7 @@ try {
     model:    modelName,
     messages: [
       { role: 'system', content: systemPrompt },
-      { role: 'user',   content: `JOB DESCRIPTION TO EVALUATE:\n\n${jdText}` },
+      { role: 'user',   content: untrustedInput(jdText) },
     ],
     // stream:true so response headers arrive with the FIRST token. With stream:false
     // Ollama sends nothing until the whole report is generated, and Node's undici client

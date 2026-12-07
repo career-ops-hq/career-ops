@@ -27,6 +27,29 @@ Si `data/blacklist.md` existe, comprobar la empresa contra él antes del Bloque 
 2. Esperar respuesta explícita — nunca rechazar ni proceder silenciosamente. Un sí explícito ejecuta la evaluación A-G completa (anotar la anulación en las notas del report); cualquier otra cosa detiene aquí.
 3. Sin coincidencia o sin `data/blacklist.md` → proceder. Una entrada de blacklist nunca cambia ningún score.
 
+## Dealbreaker gate
+
+Antes del Bloque A, comprobar el JD contra las reglas duras del propio candidato (`config/profile.yml` → `dealbreakers` y `compensation.minimum`, `modes/_profile.md`, `modes/_custom.md`), según `modes/oferta.md` → **Dealbreaker gate**. Una preferencia con peso (por ejemplo "5 days on site: 3.0") no es una regla dura: se puntúa en el Bloque A como siempre.
+
+Un hit exige una regla dura y una frase del JD que afirme el hecho que la rompe; un hecho inferido no es un hit. Un salario ausente nunca rompe un mínimo, y un rango salarial publicado rompe `compensation.minimum` solo cuando su tope queda por debajo del mínimo en la misma moneda y periodo.
+
+1. Con un hit, **detenerse antes del Bloque A**: sin investigación, sin report ni CV. En sesión interactiva, sin fila de tracker: citar cada regla rota y la frase del JD que la rompe, y preguntar "Esto rompe tu regla: {regla}. ¿La evalúo de todos modos?". En una ejecución headless, no preguntar: escribir la fila SKIP y terminar con la línea `needs_confirmation` exactamente como describe `modes/oferta.md` (en inglés).
+2. Un sí explícito, o una nueva ejecución que diga "evaluate anyway", ejecuta la evaluación completa; anotar la anulación en el report.
+3. Sin hit o sin reglas duras → proceder.
+
+## Agency confirmation gate (#1596, #4359)
+
+Antes del Bloque A o de cualquier escritura en tracker, report o CV, si el JD sugiere una agencia o recruiter intermediario ("nuestro cliente", dominio de agencia, ningún empleador nombrado), preguntar por qué agencia llegó la oferta y esperar una respuesta explícita. Seguir `modes/_shared.md` → **Agency confirmation handoff** (`modes/oferta.md` → **Agency confirmation gate**). Nunca escribir `Company: ?` / Via primero y pedir confirmación después.
+
+## GitHub evidence freshness
+
+Después de los gates y antes del Bloque A, ejecutar una vez `node evidence-freshness.mjs` (`modes/oferta.md` → **GitHub evidence freshness**). Un worker de batch no lo ejecuta: lee el resultado del runner (`batch/batch-prompt.md` → Step 1.7). Es de solo lectura y opcional: sin `evidence_freshness.enabled: true` en `config/profile.yml` imprime `disabled` y no hace ninguna llamada.
+
+- **`"stale": true`** → traducir la `notice` del script (en inglés) a `language.output` y ponerla como primera línea de la respuesta, seguida del equivalente de "¿Ejecuto `expand` y vuelvo a evaluar?" en `language.output`; continuar la evaluación sin esperar. En una ejecución desatendida, no preguntar.
+- **Cualquier otro resultado** → no decir nada y continuar.
+- Nunca ejecutar `expand` ni `github-evidence.mjs` desde aquí, y nunca cambiar un score, un bloque o una decisión por este chequeo.
+- Registrarlo en el report: campo `evidence_freshness` del Machine Summary y, solo si es stale, la línea de cabecera `**GitHub evidence:**` con la `notice` traducida. Si el script no puede ejecutarse, registrar `not_evaluated` y continuar.
+
 ## Bounded Research Budget
 
 La investigación de empresa, remuneración y señales de contratación debe ser una sola pasada, no una investigación abierta.
@@ -291,7 +314,7 @@ Analizar la oferta en busca de señales que indiquen si se trata de una vacante 
 
 ### Prior-contact FYI (no afecta al score)
 
-Ejecutar `node company-history.mjs --company <empresa>` pasando el nombre como argumento único entrecomillado. Ramificar según `responsiveness.label`: `silent-on-you` → informar historial de silencio; `mixed` → informar historial mixto; `responded-before` o `no-history` → no decir nada. NO alterar score ni Assessment.
+Nunca escribir el nombre de la empresa en una línea de comandos, ni siquiera entre comillas: viene de la oferta y puede contener comillas, `$`, backticks o `;`. Escribir `{"company": "…"}` en un archivo JSON con la herramienta de archivos y ejecutar `node company-history.mjs --input {json-file}`. Ramificar según `responsiveness.label`: `silent-on-you` → informar historial de silencio; `mixed` → informar historial mixto; `responded-before` o `no-history` → no decir nada. NO alterar score ni Assessment.
 
 ### Gestión de casos extremos:
 - **Gobierno/academia:** plazos más largos estándar (60-90 días normal).
@@ -387,6 +410,7 @@ Guardar la evaluación completa en `reports/{###}-{company-slug}-{YYYY-MM-DD}.md
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **PDF:** {ruta o pendiente}
+**GitHub evidence:** {la `notice` del chequeo, traducida a `language.output`; esta línea solo si es stale}
 
 {la frase de `## Veredicto (lead)`, copiada tal cual}
 

@@ -30,7 +30,8 @@ import { readFileSync, existsSync, statSync } from 'fs';
 import { join } from 'path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { flagValue, validateFlags } from './lib/cli-flags.mjs';
+import { flagValue, safeIntFlag, validateFlags } from './lib/cli-flags.mjs';
+import { localToday } from './lib/local-today.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 /**
@@ -192,14 +193,31 @@ if (isMainModule(import.meta.url)) {
   const argValue = (flag) => flagValue(args, flag) ?? null;
 
   const filterReason = argValue('--reason');
-  const parsedTopN = Number(argValue('--top') || '10');
-  const topN = Number.isInteger(parsedTopN) && parsedTopN > 0 ? parsedTopN : 10;
+  // `--reason ""` passes requireOperand the way `--log ""` does (below). An
+  // empty filter was read as no filter, so the summary covered every reason
+  // rather than the one asked for, and a blank one matched no entry at all.
+  if (filterReason !== null && !filterReason.trim()) {
+    console.error(`Error: --reason requires a value\n${USAGE}`);
+    process.exit(1);
+  }
+  const topN = safeIntFlag(argValue('--top') ?? '10', 0);
+  if (topN === 0) {
+    console.error(`Error: --top requires a positive integer\n${USAGE}`);
+    process.exit(1);
+  }
   const sinceArg = argValue('--since');
   // The filter compares --since with each ISO timestamp as text, so a value that
   // is not a real YYYY-MM-DD date filtered silently wrong: "2026-11-1" dropped
   // November 1-9, "2026/11/01" dropped every entry and "11/01/2026" kept them all.
   if (sinceArg !== null && !parseDate(sinceArg)) {
     console.error(`Error: --since expects a date as YYYY-MM-DD, got "${sinceArg}"\n${USAGE}`);
+    process.exit(1);
+  }
+  // A future --since is a usage error too, matching github-evidence: it can
+  // only filter out every entry, so "no discards" would read as "no filter
+  // rejections" when the date was simply mistyped.
+  if (sinceArg !== null && sinceArg.trim() > localToday()) {
+    console.error(`Error: --since must be on or before today (${localToday()}), got "${sinceArg}"\n${USAGE}`);
     process.exit(1);
   }
   const sinceDate = sinceArg?.trim() ?? null;

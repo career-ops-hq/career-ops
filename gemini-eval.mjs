@@ -30,9 +30,10 @@ if (process.platform === 'win32') {
  * Model deprecation reference (per Google AI for Developers, May 2026):
  *   - gemini-2.0-flash       deprecated 2026-03-31  (do not use — generateContent 404)
  *   - gemini-2.0-flash-lite  deprecated 2026-03-31
- *   - gemini-2.5-flash       deprecated 2026-06-17
- *   - gemini-2.5-flash-lite  deprecated 2026-07-22
- *   - gemini-3.5-flash       prior Flash generation (still available)
+ *   - gemini-2.5-flash       routed to gemini-3.5-flash-lite from 2026-12-01
+ *   - gemini-2.5-pro         routed to gemini-3.8-flash from 2026-12-01
+ *   - gemini-2.5-flash-lite  not deprecated, no shutdown date announced
+ *   - gemini-3.5-flash       routed to gemini-3.6-flash
  *   - gemini-3.6-flash       current default (stable)
  *
  * Stable Gemini models follow a 12-month lifecycle from their release date.
@@ -46,7 +47,7 @@ import { createHash } from 'crypto';
 import { readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync } from 'fs';
 import { join, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
-import { TokenAccumulator, formatBreakdown } from './utils/token-tracker.mjs';
+import { TokenAccumulator, formatBreakdown, normalizeGeminiUsage } from './utils/token-tracker.mjs';
 import { redactIfEnabled } from './utils/privacy-filter.mjs';
 import {
   isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
@@ -63,6 +64,7 @@ import {
 } from './reserve-report-num.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
 
 // ---------------------------------------------------------------------------
 // Bootstrap: load .env before anything else
@@ -83,6 +85,7 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 // Paths
 // ---------------------------------------------------------------------------
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
+import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
@@ -271,26 +274,50 @@ let saveReport = true;
 let noCompress = false;
 let contextOnly = false;
 
+// Value flags are read through lib/cli-flags.mjs, which sees both
+// `--flag value` and `--flag=value`. The loop that read them before matched each
+// flag only as its own token, so `--model=<id>` was skipped and the run used
+// GEMINI_MODEL or the default model, `--posting-url=...` left the report and the
+// tracker row without a URL, and `--file=...` was not read, each without a
+// word. A flag with an empty or missing value was skipped the same way; it now
+// stops the run before Gemini is called.
+const VALUE_FLAGS = ['--file', '--model', '--posting-url'];
+// Every occurrence is checked before any is used, so in `--model=a --model` the
+// second flag's missing value stops the run rather than going unnoticed.
+args.forEach((arg, i) => {
+  const flag = VALUE_FLAGS.find((name) => hasFlag([arg], name));
+  if (!flag) return;
+  const value = arg === flag ? args[i + 1] : flagValue([arg], flag);
+  if (value === undefined || !value.trim() || value.startsWith('--')) {
+    console.error(`❌  ${flag} requires a value`);
+    process.exit(1);
+  }
+});
+if (args.includes('--no-save')) saveReport = false;
+if (args.includes('--no-compress')) noCompress = true;
+if (args.includes('--context-only')) contextOnly = true;
+
+// One pass in argument order, as the loop this replaces made: each occurrence
+// is read for its own value, so a later `--model` overrides an earlier one and
+// `--file a.txt --file b.txt` reads b.txt. The JD is the --file contents and the
+// words that are not a flag's value; the word after a value flag in the space
+// form is that flag's value, not JD text.
 for (let i = 0; i < args.length; i++) {
-  if (args[i] === '--file' && args[i + 1]) {
-    const filePath = args[++i];
-    if (!existsSync(filePath)) {
-      console.error(`❌  File not found: ${filePath}`);
+  const arg = args[i];
+  const flag = VALUE_FLAGS.find((name) => hasFlag([arg], name));
+  if (!flag) {
+    if (!arg.startsWith('--')) jdText += (jdText ? '\n' : '') + arg;
+    continue;
+  }
+  const value = arg === flag ? args[++i] : flagValue([arg], flag);
+  if (flag === '--model') modelName = value;
+  else if (flag === '--posting-url') postingUrl = value;
+  else {
+    if (!existsSync(value)) {
+      console.error(`❌  File not found: ${value}`);
       process.exit(1);
     }
-    jdText = stripBom(readFileSync(filePath, 'utf-8')).trim();
-  } else if (args[i] === '--model' && args[i + 1]) {
-    modelName = args[++i];
-  } else if (args[i] === '--posting-url' && args[i + 1]) {
-    postingUrl = args[++i];
-  } else if (args[i] === '--no-save') {
-    saveReport = false;
-  } else if (args[i] === '--no-compress') {
-    noCompress = true;
-  } else if (args[i] === '--context-only') {
-    contextOnly = true;
-  } else if (!args[i].startsWith('--')) {
-    jdText += (jdText ? '\n' : '') + args[i];
+    jdText = stripBom(readFileSync(value, 'utf-8')).trim();
   }
 }
 
@@ -441,7 +468,7 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
   // still counted toward the budget once (#3950, as in openai-eval.mjs).
   jdInContext: false,
   noCompress,
-  maxTokens: 1_048_576, // gemini-2.5-flash context window
+  maxTokens: 1_048_576, // gemini-3.6-flash input token limit
 });
 
 if (contextOnly) {
@@ -554,20 +581,14 @@ try {
   // payload and the transmitted one are the same request. The SDK issues its own
   // global fetch, so the ambient interceptor is the backstop for anything this
   // reconstruction misses.
-  const userTurn = `JOB DESCRIPTION TO EVALUATE:\n\n${jdText}`;
+  const userTurn = untrustedInput(jdText);
   assertGoogleRequestAllowed({
     systemInstruction: systemPrompt,
     turns: [userTurn],
   });
   const result = await model.generateContent(userTurn);
   evaluationText = result.response.text();
-  const usage = {
-    prompt_tokens: result.response.usageMetadata?.promptTokenCount ?? 0,
-    completion_tokens: result.response.usageMetadata?.candidatesTokenCount ?? 0,
-    total_tokens: result.response.usageMetadata?.totalTokenCount ?? 0,
-    cached_tokens: result.response.usageMetadata?.cachedContentTokenCount ?? 0
-  };
-  tracker.record('evaluation', usage);
+  tracker.record('evaluation', normalizeGeminiUsage(result.response.usageMetadata));
 } catch (err) {
   const sanitizedMsg = (err.message || '').split(apiKey).join('[REDACTED]');
   console.error('❌  Gemini API error:', sanitizedMsg);

@@ -52,7 +52,7 @@
  * since the last sync, so the index can never serve stale reads.
  */
 
-import { readFileSync, copyFileSync, existsSync, mkdirSync, statSync } from 'fs';
+import { readFileSync, copyFileSync, existsSync, mkdirSync, statSync, accessSync, constants as fsConstants } from 'fs';
 import { createHash } from 'crypto';
 import { dirname, resolve, join, basename } from 'path';
 import { pathToFileURL, fileURLToPath } from 'url';
@@ -66,11 +66,15 @@ import {
 } from './tracker-parse.mjs';
 import {
   canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, loadCanonicalStates,
-  companiesMatchIgnoringCorporateForm,
+  companiesMatchIgnoringCorporateForm, pathIsInsideCanonical, resolveWorkspaceRoot,
 } from './tracker-utils.mjs';
 import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
+import {
+  COMP_FIELDS, compFromReport, isPosted, normalizeCompFields, normalizeSalary, readMachineSummary, readProfileTarget,
+} from './lib/comp-fields.mjs';
+import { payRecord, NO_PAY } from './lib/pay-record.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
 
 /**
@@ -156,8 +160,10 @@ const SCHEMA_FIELDS = {
 // ensureFresh() rebuilds on a mismatch, so a db written before `extras` and
 // the stored header existed cannot serve an export that would silently drop
 // the columns it never captured. 3: status_events are rebuilt from the
-// ledger and carry a `source` (#5555).
-const SCHEMA_VERSION = '3';
+// ledger and carry a `source` (#5555). 4: the comp_*, salary_* and pay_* columns
+// are filled from each report; an index a release without them re-synced is
+// stamped 3 with the columns present but empty.
+const SCHEMA_VERSION = '4';
 
 // Where a status_events row came from. Only 'ledger' rows are derived; the
 // other two exist because a sync saw them and nothing else recorded them.
@@ -262,7 +268,11 @@ export function openDb(DatabaseSync, path = defaultDbPath()) {
       CREATE INDEX IF NOT EXISTS idx_apps_company ON applications(company);
       CREATE INDEX IF NOT EXISTS idx_events_app ON status_events(app_id);
     `);
-    if (isNewDb) db.exec('COMMIT');
+    if (isNewDb) {
+      // The pay columns join the one schema transaction; a new index has no rows to refill.
+      migrateCompColumns(db);
+      db.exec('COMMIT');
+    }
     // CREATE TABLE IF NOT EXISTS leaves a db built by an older version alone, so
     // a column added after the fact has to be migrated in explicitly. Cheap and
     // idempotent; the rows are refilled by the next sync either way.
@@ -279,11 +289,136 @@ export function openDb(DatabaseSync, path = defaultDbPath()) {
       db.exec("ALTER TABLE status_events ADD COLUMN source TEXT NOT NULL DEFAULT 'sync'");
       db.exec("UPDATE status_events SET source = 'tracker' WHERE id IN (SELECT MIN(id) FROM status_events GROUP BY app_id)");
     }
+    // Columns just added are empty, so the sync hash goes with them and the next
+    // query resyncs. One transaction: a second opener waits out the lock and finds
+    // the columns, and a crash cannot leave the columns added with the hash kept.
+    if (!isNewDb && missingCompColumns(db).length > 0) {
+      db.exec('BEGIN IMMEDIATE');
+      if (migrateCompColumns(db)) db.exec("DELETE FROM meta WHERE key = 'md_sha256'");
+      db.exec('COMMIT');
+    }
   } catch (err) {
     db.close();
     throw err;
   }
   return db;
+}
+
+const COMP_COLUMN_TYPES = {
+  comp_min: 'REAL', comp_max: 'REAL', comp_currency: 'TEXT', comp_period: 'TEXT',
+  comp_type: 'TEXT', comp_source: 'TEXT',
+};
+
+/**
+ * Normalised salary (lib/comp-fields.mjs normalizeSalary: annual, profile
+ * currency, base where an OTE split is stated) and the first-class pay record
+ * (lib/pay-record.mjs), derived from each report's Machine Summary on every sync.
+ */
+export const SALARY_COLUMN_TYPES = {
+  salary_min: 'REAL', salary_max: 'REAL', salary_mid: 'REAL', salary_currency: 'TEXT',
+  salary_basis: 'TEXT',
+  pay_min: 'REAL', pay_max: 'REAL', pay_mid: 'REAL', pay_currency: 'TEXT',
+  pay_usd_min: 'REAL', pay_usd_max: 'REAL', pay_usd_mid: 'REAL', pay_fx_source: 'TEXT', pay_fx_date: 'TEXT',
+  period_original: 'TEXT', pay_type: 'TEXT', pay_source: 'TEXT', pay_raw: 'TEXT',
+  comp_cited: 'TEXT', salary_flags: 'TEXT',
+};
+export const SALARY_COLUMNS = Object.keys(SALARY_COLUMN_TYPES);
+const PAY_KEYS = ['pay_min', 'pay_max', 'pay_mid', 'pay_currency', 'pay_usd_min', 'pay_usd_max', 'pay_usd_mid', 'pay_fx_source', 'pay_fx_date', 'period_original', 'pay_type', 'pay_source', 'pay_raw'];
+
+/**
+ * Add the pay columns to an index created before they existed. Idempotent:
+ * only missing columns are added, so it runs on every open. Returns the number
+ * of columns added; the rows are refilled by the next sync.
+ */
+export function migrateCompColumns(db) {
+  const missing = missingCompColumns(db);
+  for (const [col, type] of missing) db.exec(`ALTER TABLE applications ADD COLUMN ${col} ${type}`);
+  return missing.length;
+}
+
+function missingCompColumns(db) {
+  const have = new Set(db.prepare('PRAGMA table_info(applications)').all().map((c) => c.name));
+  const wanted = [...COMP_FIELDS.map((col) => [col, COMP_COLUMN_TYPES[col]]), ...Object.entries(SALARY_COLUMN_TYPES)];
+  return wanted.filter(([col]) => !have.has(col));
+}
+
+/** comp_* and salary_* values for one tracker row from its report, in COMP_FIELDS then SALARY_COLUMNS order. */
+export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(getCareerOpsRoot()) } = {}) {
+  const path = reportFileFor(reportCell, mdPath);
+  let md = null;
+  if (path) {
+    try { md = readFileSync(path, 'utf-8'); } catch { md = null; }
+  }
+  const ms = md ? readMachineSummary(md) : null;
+  let fields = ms ? normalizeCompFields(ms) : null;
+  let text = typeof ms?.advertised_comp === 'string' ? ms.advertised_comp : '';
+  // The scorer writes advertised_comp but not always comp_source: read the
+  // posted figure with the report parser. Market figures never become pay.
+  if (md && !(fields && isPosted(fields.comp_source))) {
+    const found = compFromReport(md);
+    if (found.status === 'parsed' && found.fields) {
+      fields = found.fields;
+      text = text || found.evidence?.[0] || '';
+    }
+  }
+  const target = profile ?? { currency: 'USD', fxRates: {} };
+  const salary = normalizeSalary(fields, { currency: target.currency, fxRates: target.fxRates, text });
+  const pay = (fields && payRecord(fields, { text, derivedOn: localToday() })) || NO_PAY;
+  return [
+    ...COMP_FIELDS.map((k) => (fields ? fields[k] : null)),
+    salary ? salary.min : null,
+    salary ? salary.max : null,
+    salary ? salary.mid : null,
+    salary ? salary.currency : null,
+    salary ? salary.basis : null,
+    ...PAY_KEYS.map((k) => (pay[k] === '' ? null : pay[k] ?? null)),
+    salary ? salary.cited : null,
+    salary ? salary.flags.join(',') : null,
+  ];
+}
+
+// The report cell is a markdown link, relative to the tracker file
+// (`../reports/...`) or to the data root (`reports/...`).
+function reportFileFor(reportCell, mdPath) {
+  const target = firstLinkTarget(reportCell);
+  if (!target || !/\.md$/i.test(target)) return null;
+  // The report cell is user-editable: only a file inside the workspace is read,
+  // symlinks resolved.
+  const roots = [resolveWorkspaceRoot(mdPath), getCareerOpsRoot()];
+  for (const base of [dirname(mdPath), getCareerOpsRoot()]) {
+    const p = resolve(base, target);
+    if (existsSync(p)) return roots.some((root) => pathIsInsideCanonical(p, root)) ? p : null;
+  }
+  return null;
+}
+
+/**
+ * Fingerprint of every input the derived pay columns read besides the tracker:
+ * each linked report (size, mtime, ctime and whether it can be read) and the
+ * profile currency and FX rates. sync stores it; ensureFresh compares it, so a
+ * changed report or rate, or a report that could not be read at sync time,
+ * rebuilds the pay columns. One stat per distinct report link per query.
+ */
+function payInputsHash(reportCells, mdPath, profile = readProfileTarget()) {
+  const h = createHash('sha256');
+  h.update(JSON.stringify([profile.currency, Object.entries(profile.fxRates).sort()]));
+  for (const cell of [...new Set(reportCells)].sort()) {
+    let state = '';
+    if (firstLinkTarget(cell)) {
+      const file = reportFileFor(cell, mdPath);
+      state = 'missing';
+      if (file) {
+        try {
+          const st = statSync(file);
+          let readable = 'r';
+          try { accessSync(file, fsConstants.R_OK); } catch { readable = 'x'; }
+          state = `${st.size}:${st.mtimeMs}:${st.ctimeMs}:${readable}`;
+        } catch { /* stays missing */ }
+      }
+    }
+    h.update(`\n${cell}\t${state}`);
+  }
+  return h.digest('hex');
 }
 
 // ── Canonical states (templates/states.yml is the source of truth) ──
@@ -747,12 +882,18 @@ function syncIndex(db, states, ctx) {
   // once and then sticks.
   const today = localToday();
 
+  // Taken before any report is read, so a report edited mid-sync reads as changed next time.
+  const payProfile = readProfileTarget();
+  const payInputs = payInputsHash(apps.map((a) => a.report), ctx.mdPath, payProfile);
+
   db.exec('BEGIN');
   db.exec('PRAGMA defer_foreign_keys = ON'); // full rebuild — FKs settle at commit
   try {
     db.exec('DELETE FROM applications');
-    const insertApp = db.prepare('INSERT INTO applications (id, pos, date, company, role, score, status, pdf, report, notes, extras) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-    for (const a of apps) insertApp.run(a.id, a.pos, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras);
+    const payCols = [...COMP_FIELDS, ...SALARY_COLUMNS];
+    const insertApp = db.prepare(`INSERT INTO applications (id, pos, date, company, role, score, status, pdf, report, notes, extras, ${payCols.join(', ')}) VALUES (${Array(11 + payCols.length).fill('?').join(', ')})`);
+    const payCtx = { profile: payProfile, mdPath: ctx.mdPath };
+    for (const a of apps) insertApp.run(a.id, a.pos, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, payCtx));
 
     // Status history, rebuilt per row from the ledger plus the observations
     // only a sync made (see buildStatusHistory). Rows that left the markdown
@@ -777,6 +918,7 @@ function syncIndex(db, states, ctx) {
     setMeta.run('md_sha256', mdHash(ctx));
     setMeta.run('ledger_sha256', ledger.hash);
     setMeta.run('schema_version', SCHEMA_VERSION);
+    setMeta.run('pay_inputs_sha256', payInputs);
     // The source layout, so export rebuilds this FILE rather than the default
     // skeleton: the header and separator it read, the lines around the table,
     // the lines inside it that no rebuilt table can hold, and the line ending.
@@ -848,8 +990,12 @@ function ensureFresh(db, states, ctx) {
   // about. A version mismatch forces the rebuild that fills them in.
   const version = db.prepare('SELECT value FROM meta WHERE key = ?').get('schema_version');
   const ledger = db.prepare('SELECT value FROM meta WHERE key = ?').get('ledger_sha256');
+  // The pay columns also depend on each linked report and the profile's FX
+  // rates, which the tracker hash does not see.
+  const payInputs = db.prepare('SELECT value FROM meta WHERE key = ?').get('pay_inputs_sha256');
   if (synced && synced.value === mdHash(ctx) && version?.value === SCHEMA_VERSION
-      && ledger?.value === readLedger(states, ctx).hash) return;
+      && ledger?.value === readLedger(states, ctx).hash
+      && payInputs?.value === payInputsHash(db.prepare('SELECT report FROM applications').all().map((r) => r.report), ctx.mdPath)) return;
   ctx.error(`(index stale — resyncing from ${ctx.mdPath})`);
   syncIndex(db, states, ctx);
 }
@@ -929,7 +1075,8 @@ async function query(args, ctx) {
   // match "Acme Labs".
   const company = flagValue(args, '--company');
   const role = flagValue(args, '--role');
-  if (role) { where.push('role LIKE ?'); params.push(`%${role}%`); }
+  // Role is filtered in JS too: SQL LIKE folds only ASCII case, and `%` / `_` in the
+  // query would act as wildcards, so "Ingénieur" missed "INGÉNIEUR" and "100%" matched anything.
   const since = flagValue(args, '--since');
   if (since) {
     if (!DATE_RE.test(since)) { ctx.error('Error: --since must be YYYY-MM-DD'); throw new TrackerExit(1); }
@@ -949,24 +1096,40 @@ async function query(args, ctx) {
     where.push('id = ?'); params.push(id);
   }
 
-  let sql = 'SELECT id, date, company, role, score, status, pdf, report, notes FROM applications'
+  let sql = `SELECT id, date, company, role, score, status, pdf, report, notes, ${[...COMP_FIELDS, ...SALARY_COLUMNS].join(', ')} FROM applications`
     + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY id DESC';
-  const limit = parseInt(flagValue(args, '--limit') || '0', 10);
+  // parseInt read `--limit abc`, `--limit -1` and `--limit ""` as no limit and
+  // printed every row at exit 0, and `--limit 1.5` as 1, while `--limit=` was
+  // refused. A given --limit must be a positive integer, the same rule as --id.
+  let limit = 0;
+  if (args.some(arg => arg === '--limit' || arg.startsWith('--limit='))) {
+    limit = parseApplicationId(flagValue(args, '--limit'));
+    if (limit === null) { ctx.error('Error: --limit must be a positive integer'); throw new TrackerExit(1); }
+  }
   // Limit after the company filter. A SQL LIMIT taken first can hide the
   // suffix match behind a page of unrelated substring hits, or drop it when
   // the LIKE matches nothing.
-  if (!company && limit > 0) { sql += ' LIMIT ?'; params.push(limit); }
+  if (!company && !role && limit > 0) { sql += ' LIMIT ?'; params.push(limit); }
 
   let rows = db.prepare(sql).all(...params);
+  // NFKC first: a name typed precomposed and the same name stored decomposed (macOS)
+  // are one name.
+  // ς -> σ: toLowerCase picks the final form by position, so the same letters would otherwise
+  // fold differently in a query and in the longer stored name.
+  const fold = (text) => String(text ?? '').normalize('NFKC').toLowerCase().replace(/ς/g, 'σ');
+  if (role) {
+    const roleNeedle = fold(role);
+    rows = rows.filter((r) => fold(r.role).includes(roleNeedle));
+  }
   if (company) {
-    const needle = company.toLowerCase();
+    const needle = fold(company);
     rows = rows.filter((r) => {
       const cell = String(r.company ?? '');
-      if (cell.toLowerCase().includes(needle)) return true;
+      if (fold(cell).includes(needle)) return true;
       return companiesMatchIgnoringCorporateForm(cell, company);
     });
-    if (limit > 0) rows = rows.slice(0, limit);
   }
+  if ((company || role) && limit > 0) rows = rows.slice(0, limit);
   if (args.includes('--json')) {
     ctx.log(JSON.stringify(rows, null, 2));
   } else if (args.includes('--csv')) {
@@ -1237,6 +1400,75 @@ async function exportMd(args, ctx) {
 
 // ── Main ────────────────────────────────────────────────────────────
 
+function trackerRowNums(content) {
+  const lines = content.split('\n');
+  const colmap = resolveColumns(lines.map(l => l.trim()));
+  const nums = new Set();
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t.startsWith('|')) continue;
+    const parts = t.split('|').map(c => c.trim());
+    const numCell = parts[colmap.num] ?? '';
+    if (numCell === '#' || /^[-: ]*$/.test(parts.join(''))) continue;
+    if (/^\d+$/.test(numCell)) nums.add(Number(numCell));
+  }
+  return nums;
+}
+
+// Follow-ups and contacts logged for a row stay in their files under its number
+// after the row is gone. Say so, so the user knows they now belong to no
+// application.
+async function followupNote(ctx, rawNum, liveNums) {
+  const num = String(rawNum).trim();
+  const target = Number(num);
+  const parts = [];
+  // Each file is read on its own: when one cannot be read, the count from the
+  // other still reaches the notice and the failure is reported apart.
+  const failures = [];
+  const path = process.env.CAREER_OPS_FOLLOWUPS || join(dirname(ctx.mdPath), 'follow-ups.md');
+  if (existsSync(path)) {
+    try {
+      const { parseFollowups, parseRedirects, resolveRedirect } = await import('./followup-cadence.mjs');
+      const content = readFileSync(path, 'utf-8');
+      const redirects = parseRedirects(content);
+      const count = parseFollowups(content).filter(f =>
+        f.appNum === target || (Number.isInteger(target) && resolveRedirect(f.appNum, redirects, liveNums) === target)
+      ).length;
+      if (count > 0) parts.push(`${count} follow-up entr${count === 1 ? 'y' : 'ies'} for #${num} in ${path}`);
+    } catch (err) {
+      failures.push(`follow-ups (${err.message})`);
+    }
+  }
+  const contactsPath = join(dirname(ctx.mdPath), 'contacts.tsv');
+  if (existsSync(contactsPath)) {
+    try {
+      const count = readFileSync(contactsPath, 'utf-8').split('\n')
+        .filter(l => l && !l.startsWith('#') && (l.split('\t')[7] ?? '').trim() === String(num)).length;
+      if (count > 0) parts.push(`${count} contact${count === 1 ? '' : 's'} for #${num} in ${contactsPath}`);
+    } catch (err) {
+      failures.push(`contacts (${err.message})`);
+    }
+  }
+  return {
+    note: parts.length ? `${parts.join(' and ')} will belong to no application` : '',
+    failures,
+  };
+}
+
+// The note is advice after the row is gone. A failure reading the follow-ups or
+// contacts is reported as its own problem and never as a failed delete.
+async function reportFollowupNote(ctx, num, liveNums, wrap) {
+  let result;
+  try {
+    result = await followupNote(ctx, num, liveNums);
+  } catch (err) {
+    ctx.error(`(follow-up notice skipped: ${err.message})`);
+    return;
+  }
+  if (result.note) ctx.error(wrap(result.note));
+  if (result.failures.length > 0) ctx.error(`(follow-up notice incomplete: could not read ${result.failures.join(' and ')})`);
+}
+
 // `delete --num N` removes one application row from applications.md and rebuilds
 // the derived index. The markdown stays the source of truth: callers (incl. the
 // web) orchestrate this script rather than editing applications.md directly.
@@ -1252,24 +1484,27 @@ async function deleteApp(args, ctx) {
     throw new TrackerExit(1);
   }
   if (args.includes('--dry-run')) {
-    const { removed, removedCount, report } = removeRowByNum(readFileSync(ctx.mdPath, 'utf-8'), num);
+    const before = readFileSync(ctx.mdPath, 'utf-8');
+    const { removed, removedCount, report } = removeRowByNum(before, num);
     if (!removed) {
       ctx.error(`No application numbered ${num} in ${ctx.mdPath}.`);
       throw new TrackerExit(1);
     }
     ctx.error(`Would remove application ${num} (${removedCount} row${removedCount > 1 ? 's' : ''}) from ${ctx.mdPath}.`);
     if (report) ctx.error(`(report file would be orphaned: ${report})`);
+    await reportFollowupNote(ctx, num, trackerRowNums(before), (note) => `(${note})`);
     return;
   }
 
   const trackerTransaction = await openTrackerTransaction(ctx.mdPath);
 
+  let before;
   let removal;
   // Beside the transaction's canonical path, not ctx.mdPath: a tracker reached
   // through a symlink keeps its backup next to the real file.
   const backupPath = `${trackerTransaction.path}.bak`;
   try {
-    const before = trackerTransaction.read();
+    before = trackerTransaction.read();
     removal = removeRowByNum(before, num);
     if (!removal.removed) {
       ctx.error(`No application numbered ${num} in ${ctx.mdPath}.`);
@@ -1303,6 +1538,7 @@ async function deleteApp(args, ctx) {
   ctx.error(`Removed application ${num} (${removedCount} row${removedCount > 1 ? 's' : ''}) from ${ctx.mdPath} and reindexed.`);
   ctx.error(`Tracker as it was before the delete: ${backupPath}`);
   if (report) ctx.error(`Note: report file may now be orphaned — ${report}`);
+  await reportFollowupNote(ctx, num, trackerRowNums(before), (note) => `Note: ${note}`);
 }
 
 const COMMANDS = { sync, query, history, export: exportMd, delete: deleteApp };
@@ -1439,6 +1675,20 @@ if (isMainModule(import.meta.url)) {
   // return the exit status and write only to the streams it was given.
   if (Object.hasOwn(SUBCOMMAND_FLAGS, command)) {
     const { known, valueFlags, usage } = SUBCOMMAND_FLAGS[command];
+    // requireOperand refuses `--company=` and a swallowed flag, but not an
+    // empty string after the flag (a shell variable that expanded to
+    // nothing). Read as absent, `query --company ""` dropped the filter and
+    // printed every row, and `export --out ""` wrote to stdout instead of a
+    // file, both at exit 0. The numeric flags (--id, --limit, --min-score,
+    // --num) already refuse an empty value with their own message. Checked
+    // before validateFlags, which exits 0 on --help, so `--company "" --help`
+    // fails as `--company= --help` does.
+    const empty = ['--status', '--company', '--role', '--since', '--out']
+      .find(flag => valueFlags.includes(flag) && flagValue(args, flag)?.trim() === '');
+    if (empty) {
+      console.error(`Error: ${empty} requires a value`);
+      process.exit(1);
+    }
     // requireOperand: `query --company --json` must be a usage error, not an
     // unfiltered listing — no subcommand has a richer check of its own.
     validateFlags(args, known, usage, { valueFlags, requireOperand: true });

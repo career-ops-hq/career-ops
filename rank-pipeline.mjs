@@ -213,7 +213,9 @@ export function appendRankAnnotation(rawLine, score, reason) {
   const segment = formatRankSegment(score, reason);
   if (!segment) return rawLine;
   // Rides last, after posted:/trust:/note:, keeping scan.mjs's stable order.
-  return `${rawLine} | ${segment}`;
+  // A CRLF row keeps its \r at the very end, after the segment.
+  const cr = rawLine.endsWith('\r') ? '\r' : '';
+  return `${rawLine.slice(0, rawLine.length - cr.length)} | ${segment}${cr}`;
 }
 
 /**
@@ -237,7 +239,10 @@ export function applyAnnotations(text, pending, originalText = text) {
     const groups = new Map();
     String(source ?? '').split('\n').forEach((line, index) => {
       // Count already-ranked and processed occurrences without overwriting them.
-      const raw = line.split(` ${RANK_LABEL}`)[0].replace(/^- \[x\] /, '- [ ] ');
+      // A ranked CRLF row keeps its CR after the segment; the key keeps it too,
+      // so it matches the same row before it was ranked.
+      const cr = line.includes(` ${RANK_LABEL}`) && line.endsWith('\r') ? '\r' : '';
+      const raw = line.split(` ${RANK_LABEL}`)[0].replace(/^- \[x\] /, '- [ ] ') + cr;
       if (!groups.has(raw)) groups.set(raw, []);
       groups.get(raw).push(index);
     });
@@ -260,7 +265,8 @@ export function applyAnnotations(text, pending, originalText = text) {
       if (!hit) return line;
       hit.used = true;
       written += 1;
-      return `${line} | ${hit.segment}`;
+      const cr = line.endsWith('\r') ? '\r' : '';
+      return `${line.slice(0, line.length - cr.length)} | ${hit.segment}${cr}`;
     })
     .join('\n');
   return { text: out, written };
@@ -295,6 +301,32 @@ export function selectBatch(entries, limit) {
   const n = Number(limit);
   const effective = Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), LIMIT_CEILING) : DEFAULT_LIMIT;
   return entries.slice(0, effective);
+}
+
+export function cliIdentityName(raw) {
+  const base = String(raw ?? '').trim().split(/[\\/]/).pop() ?? '';
+  return base.replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
+}
+
+export function isHermesCli(raw) {
+  return cliIdentityName(raw) === 'hermes';
+}
+
+export function resolveForcedCli(raw) {
+  const trimmed = String(raw ?? '').trim();
+  const id = cliIdentityName(trimmed);
+  const candidate = CLI_CANDIDATES.find(c => c.bin === id || c.id === id);
+  if (candidate) {
+    // Keep what was typed for spawning when it is an explicit path or carries an
+    // executable suffix (claude.exe, codex.cmd), so a POSIX install that only has
+    // claude.exe on PATH still launches it, while preserving the candidate's
+    // sandbox / no-tool flags and environment. A bare name or an alias such as
+    // antigravity (even antigravity.exe) resolves to the candidate's own bin.
+    return trimmed.includes('/') || trimmed.includes('\\') || (id === candidate.bin && /\.(?:exe|cmd|bat)$/i.test(trimmed))
+      ? { ...candidate, bin: trimmed }
+      : candidate;
+  }
+  return { bin: trimmed, args: p => ['-p', p] };
 }
 
 /** First installed CLI in priority order wins. `probe` is injectable so tests touch no binaries. */
@@ -437,7 +469,8 @@ async function main(args) {
     return 1;
   }
   const model = flagValue(args, '--model');
-  const forced = flagValue(args, '--cli') ?? process.env.CAREER_OPS_RANK_CLI;
+  const forcedRaw = flagValue(args, '--cli') ?? process.env.CAREER_OPS_RANK_CLI;
+  const forced = forcedRaw?.trim() || undefined;
 
   const targetUrl = flagValue(args, '--url')?.trim();
   const rejectHermes = () => {
@@ -446,7 +479,7 @@ async function main(args) {
   };
   // With --url the row is looked up first, so a miss says so whatever CLI
   // was asked for; Hermes is refused once there is a row to rank.
-  if (forced === 'hermes' && targetUrl === undefined) return rejectHermes();
+  if (forced && isHermesCli(forced) && targetUrl === undefined) return rejectHermes();
 
   if (!existsSync(PIPELINE_PATH)) {
     if (hasFlag(args, '--url')) {
@@ -471,13 +504,13 @@ async function main(args) {
       console.error(`No unranked pending row has this URL as its first cell: ${targetUrl}`);
       return RANK_EXIT.NOT_PENDING;
     }
-    if (forced === 'hermes') return rejectHermes();
+    if (forced && isHermesCli(forced)) return rejectHermes();
   }
 
   const remembered = readRememberedCli(DATA_ROOT);
   const active = CLI_CANDIDATES.find(c => c.bin === remembered || c.id === remembered);
   const cli = forced
-    ? CLI_CANDIDATES.find(c => c.bin === forced) ?? { bin: forced, args: p => ['-p', p] }
+    ? resolveForcedCli(forced)
     : detectCli(active ? [active, ...CLI_CANDIDATES] : CLI_CANDIDATES);
   if (!cli) {
     console.error('No supported agent CLI found (tried: %s).', CLI_CANDIDATES.map(c => c.bin).join(', '));
@@ -558,7 +591,7 @@ async function main(args) {
   const reportAllFailed = () => console.error(`\n  Every call to ${cli.bin} failed. Check that \`${cli.bin}\` works on its own, or pick another CLI with --cli <name>.`);
 
   if (dryRun) {
-    for (const { raw, segment } of annotations) console.log(`${raw} | ${segment}`);
+    for (const { raw, segment } of annotations) console.log(`${raw.replace(/\r$/, '')} | ${segment}`);
     console.log(`\n  [dry-run] would annotate ${annotations.length} of ${selected.length} selected entr(ies).`);
     if (allFailed) {
       reportAllFailed();
@@ -729,6 +762,18 @@ function selfTest() {
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
+  // requireOperand refuses `--cli=` and a swallowed flag, but not an empty
+  // string after the flag (a shell variable that expanded to nothing). Read as
+  // absent, `--cli ""` ranked with whichever CLI was detected, ignoring
+  // CAREER_OPS_RANK_CLI too, and `--model ""` with the CLI's default model.
+  // Checked before validateFlags and main, which exit 0 on --help, so
+  // `--cli "" --help` fails as `--cli= --help` does.
+  for (const flag of ['--cli', '--model']) {
+    if (flagValue(args, flag)?.trim() === '') {
+      console.error(`Error: ${flag} requires a value`);
+      process.exit(1);
+    }
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, {
     valueFlags: VALUE_FLAGS,
     requireOperand: true,

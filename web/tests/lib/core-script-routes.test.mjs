@@ -155,6 +155,7 @@ test("the six analytics routes launch with process.execPath and windowsHide", as
 // fails here until it is driven there too. version execFiles git rather than a
 // core script, so it is driven for the launch shape alone.
 const DRIVEN_ROUTES = [
+  "answers",
   "company-history",
   "doctor",
   "followups",
@@ -175,6 +176,26 @@ test("version launches its git probe with windowsHide", async () => {
   assert.equal(made[0].file, "git", "version: launched git");
   assert.equal(made[0].script, "rev-parse", "version: asked for the short SHA");
   assert.equal(made[0].options?.windowsHide, true, "version: launched with windowsHide");
+});
+
+test("answers saves through the section writer with process.execPath and windowsHide", async () => {
+  // Given a report with no Application Answers section yet, and a writer that
+  // imports cleanly (so the save path is reached) and exits 0 when run
+  standIn("application-answers", "export function parseApplicationAnswersSection() { return null; }");
+  mkdirSync(join(dataRoot, "reports"), { recursive: true });
+  writeFileSync(join(dataRoot, "reports", "1-acme.md"), "# Acme - Engineer\n\nSome report body.\n");
+  const { POST } = await route("answers");
+  const req = new Request("http://localhost/api/answers", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ n: "1", questions: [{ question: "Why us?", answer: "fit" }] }),
+  });
+  const { body, launches: made } = await call(POST, req);
+  assert.ok(body.ok, `answers: the save answered ok (${JSON.stringify(body)})`);
+  assert.equal(made.length, 1, "answers: one launch");
+  assert.equal(made[0].file, process.execPath, "answers: launched with the very Node serving the page");
+  assert.match(String(made[0].script), /application-answers/, "answers: ran the section writer");
+  assert.equal(made[0].options?.windowsHide, true, "answers: launched with windowsHide");
 });
 
 test("census: the routes driven above are every route that calls execFile", () => {
@@ -403,4 +424,45 @@ test("portals/verify still parses a completed sweep", async () => {
       ["Globex", "broken"],
     ],
   );
+});
+
+test("portals/verify sizes the child timeout to the portals it will check (#8631)", async () => {
+  // Given a portals.yml far past the old fixed 110 s limit (2,700 entries took
+  // 2 min 18 s from the CLI), with one disabled entry the core never probes
+  const portals = join(dataRoot, "portals.yml");
+  const rows = Array.from({ length: 2000 }, (_, i) => `  - name: Co${i}\n    careers_url: https://example.com/${i}`);
+  writeFileSync(portals, `tracked_companies:\n${rows.join("\n")}\n  - name: Off\n    enabled: false\njob_boards:\n  - name: Board\n`);
+  standIn("verify-portals", 'console.log("  ✅ Acme — greenhouse/acme (3 live)");');
+  try {
+    const { GET } = await route("portals/verify");
+    const { body, launches: made } = await call(GET);
+    // Then the run completes, with a budget for 2,001 entries rather than 110 s
+    assert.equal(body.available, true);
+    assert.equal(made[0].options?.timeout, 2001 * 250);
+  } finally {
+    writeFileSync(portals, "tracked_companies: []\n");
+  }
+});
+
+test("portals/verify timeout reports the limit and portal count and points to the CLI", async () => {
+  // Given a verifier that never finishes inside the floor budget: shrink it by
+  // wrapping execFile so the test does not wait 110 s
+  standIn("verify-portals", "setTimeout(() => {}, 60_000);");
+  const wrapped = childProcess.execFile;
+  childProcess.execFile = function shortTimeout(file, args, options, callback) {
+    return wrapped.call(this, file, args, { ...options, timeout: 200 }, callback);
+  };
+  syncBuiltinESMExports();
+  try {
+    const { GET } = await route("portals/verify");
+    const { body } = await call(GET);
+    assert.equal(body.available, false);
+    assert.equal(
+      body.error,
+      "timed out after 110s checking 0 portals; run node verify-portals.mjs to check them all",
+    );
+  } finally {
+    childProcess.execFile = wrapped;
+    syncBuiltinESMExports();
+  }
 });

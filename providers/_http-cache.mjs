@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const storage = new AsyncLocalStorage();
@@ -13,7 +13,7 @@ const RETAIN_MS = 7 * 24 * 60 * 60 * 1000;
 
 // 0 is usable and means never fresh, so a GET rechecks every time.
 export function resolveHttpCacheTtlMs(raw, fallback = DEFAULT_TTL_MS) {
-  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  if (raw === undefined || raw === null || typeof raw === 'boolean' || String(raw).trim() === '') return fallback;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed < 0 || parsed > MAX_TIMER_MS) return fallback;
   return parsed;
@@ -44,8 +44,10 @@ async function prune(dir, now) {
     if (!kept) return;
     const full = join(dir, name);
     try {
-      const info = await stat(full);
-      if (info.mtimeMs < cutoff) await rm(full, { force: true });
+      const info = await lstat(full);
+      if (!info.isSymbolicLink() && info.isFile() && info.mtimeMs < cutoff) {
+        await rm(full, { force: true });
+      }
     } catch {}
   }));
 }
@@ -99,7 +101,12 @@ function cacheKey(method, url, opts, body) {
   // The cap is part of the request. A smaller maxBytes must not be answered
   // with a body saved under a larger one.
   const maxBytes = opts.maxBytes == null ? '' : String(opts.maxBytes);
-  return createHash('sha256').update(`${method}\n${url}\n${headerMaterial(opts.headers)}\n${maxBytes}\n${body}`).digest('hex');
+  const key = createHash('sha256').update(`${method}\n${url}\n${headerMaterial(opts.headers)}\n${maxBytes}\n${body}`).digest('hex');
+  // So is the charset the body is decoded with. It is hashed with the key
+  // above as a separate field, so no request body can end in the same text,
+  // and only when set, so the keys of every UTF-8 request stay what they were.
+  if (!opts.charset) return key;
+  return createHash('sha256').update(JSON.stringify([key, String(opts.charset)])).digest('hex');
 }
 
 function isFresh(entry, store) {
@@ -116,7 +123,7 @@ function parseEntry(raw) {
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed.body !== 'string' || !Number.isFinite(parsed.storedAt)) return null;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.body !== 'string' || !Number.isFinite(parsed.storedAt) || parsed.storedAt < 0) return null;
   const etag = typeof parsed.etag === 'string' && parsed.etag ? parsed.etag : null;
   return { storedAt: parsed.storedAt, body: parsed.body, etag };
 }
@@ -125,7 +132,10 @@ async function readEntry(store, key) {
   const memorized = store.memory.get(key);
   if (memorized) return memorized;
   try {
-    const entry = parseEntry(await readFile(join(store.dir, key), 'utf8'));
+    const target = join(store.dir, key);
+    const st = await lstat(target);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    const entry = parseEntry(await readFile(target, 'utf8'));
     if (entry) store.memory.set(key, entry);
     return entry;
   } catch {
@@ -135,16 +145,22 @@ async function readEntry(store, key) {
 
 async function writeEntry(store, key, entry) {
   if (!store.write) return;
+  const target = join(store.dir, key);
   const tmp = join(store.dir, `.${key}.${randomBytes(4).toString('hex')}.tmp`);
   try {
     await mkdir(store.dir, { recursive: true });
+    let targetSt = null;
+    try { targetSt = await lstat(target); } catch (err) {
+      if (err?.code !== 'ENOENT') return;
+    }
+    if (targetSt && (targetSt.isSymbolicLink() || !targetSt.isFile())) return;
     // The file does not hold the URL. Query strings on board requests can carry tokens.
     await writeFile(tmp, JSON.stringify({
       storedAt: entry.storedAt,
       body: entry.body,
       etag: entry.etag,
-    }));
-    await rename(tmp, join(store.dir, key));
+    }), { encoding: 'utf8', flag: 'wx' });
+    await rename(tmp, target);
   } catch {
     await rm(tmp, { force: true }).catch(() => {});
   }

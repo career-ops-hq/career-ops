@@ -166,6 +166,10 @@ Step 4 (attachment checklist) — the reader already has the application; these
 emails exist to unblock a process or reopen a scheduling gap, not to sell —
 and follow the dedicated sections below instead of the Step 5 structures.
 
+For `hr_application` and `cold_application`, apply the employer-policy check
+in `modes/_writing.md` → **AI-use disclosure** before drafting. Use any posting
+text available in the current context, including the archived JD for a report.
+
 ---
 
 ## Step 3 — Extract Fit Points
@@ -220,6 +224,10 @@ Rules:
 ---
 
 ## Step 5 — Draft Structure
+
+For `hr_application` and `cold_application`, include the optional note from
+`modes/_writing.md` → **AI-use disclosure** at the end of the body before
+the contact block and signature. Omit it from referral and process emails.
 
 Always output:
 

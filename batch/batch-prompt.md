@@ -188,7 +188,7 @@ Then return this as the final real fenced `json` block, serialized as in Step 6.
 
 Do this after Step 1.6 and before Step 2. It never stops the worker.
 
-The check is opt-in (`config/profile.yml` → `evidence_freshness.enabled: true`) and runs once per batch run, not once per worker: before the first offer, `batch-runner.sh` runs `node evidence-freshness.mjs` and, when the check is on, appends its JSON to this prompt under **Runtime: GitHub evidence freshness**. Do not run the script yourself; read `status`, `stale`, `reason` and the one-line `notice` from that section. They say how old the newest `output/github-evidence-*.json` from `expand` is, and how many PRs the candidate authored and merged since then in repos they do not own. This worker is unattended, so ask nothing, never run `expand` or `github-evidence.mjs`, and never change the score or decision because of it. Record it in the report instead: Machine Summary `evidence_freshness`, and, only when `stale` is true, the header line `**GitHub evidence:** {notice}` with the notice (printed in English) translated into `language.output`. With no such section (the check is off, which is the default, or it could not run), record `not_evaluated` and continue.
+The check is opt-in (`config/profile.yml` → `evidence_freshness.enabled: true`) and runs once per batch run, not once per worker: before the first offer, `batch-runner.sh` runs `node evidence-freshness.mjs` and, when the check is on, appends its JSON to this prompt under **Runtime: GitHub evidence freshness**. Do not run the script yourself; read `status`, `stale`, `reason` and the one-line `notice` from that section. They say how old the newest `github-evidence-*.json` from `expand` is (in `output/diagnostics/`, or `output/` for older scans), and how many PRs the candidate authored and merged since then in repos they do not own. This worker is unattended, so ask nothing, never run `expand` or `github-evidence.mjs`, and never change the score or decision because of it. Record it in the report instead: Machine Summary `evidence_freshness`, and, only when `stale` is true, the header line `**GitHub evidence:** {notice}` with the notice (printed in English) translated into `language.output`. With no such section (the check is off, which is the default, or it could not run), record `not_evaluated` and continue.
 
 ### Step 2 — Evaluate A-G
 
@@ -543,7 +543,7 @@ risk_summary:
 Rules:
 - Populate `confidence_gaps` with up to three non-empty strings naming the verification priorities; the examples show the empty form, `confidence_gaps: []`.
 - Use `[]` for `hard_stops`, `soft_gaps`, `top_strengths`, `discard_reasons`, `requirement_importance`, or `confidence_gaps` when empty.
-- `discard_reasons` items are canonical ids from `templates/discard-reasons.yml`: `salary_too_low`, `hybrid_required`, `tech_stack_mismatch`, `seniority_mismatch`, `geo_restriction`, `size_mismatch`, `company_culture`. Read that file for when each applies. Write the id alone, with no explanation after it (`geo_restriction`, not `geo_restriction: relocation required`); the explanation belongs in `hard_stops` or `soft_gaps`. When no id fits, write a short free-text reason instead of forcing the nearest id: `analyze-patterns.mjs` lists it as `other`, apart from the canonical shares, and a reason that keeps recurring there is how the vocabulary grows.
+- `discard_reasons` items are canonical ids from `templates/discard-reasons.yml`: `salary_too_low`, `hybrid_required`, `tech_stack_mismatch`, `seniority_mismatch`, `geo_restriction`, `size_mismatch`, `company_culture`, `posting_closed`. Read that file for when each applies. Write the id alone, with no explanation after it (`geo_restriction`, not `geo_restriction: relocation required`); the explanation belongs in `hard_stops` or `soft_gaps`. When no id fits, write a short free-text reason instead of forcing the nearest id: `analyze-patterns.mjs` lists it as `other`, apart from the canonical shares, and a reason that keeps recurring there is how the vocabulary grows.
 - `score` is numeric only, without `/5`.
 - `final_decision` must reflect the full evaluation, not only the CV match.
 - `advertised_comp` is the JD's **own** figure, verbatim; `null` when the JD states nothing — never estimate it and never substitute researched market data (Block D research stays in Block D). Batch workers never write `data/salary-observations.tsv` — the report itself is the advertised observation (`salary-gap.mjs` reads it).
@@ -600,6 +600,8 @@ reports/{{REPORT_NUM}}-{company-slug}-{{DATE}}.md
 
 `{company-slug}` is lowercase, hyphenated, and filesystem-safe: built as `modes/oferta.md` step 1 describes, it must match `^[a-z0-9-]+$`.
 
+When an exact direct employer or ATS URL for this same opening is confirmed, write the optional `**Official employer posting:**` line below with that bare URL. Keep the existing `**URL:**` rules unchanged. Omit the optional line for pasted descriptions, unverified links, or aggregator-only results. Do not guess a URL or copy one for a different opening. Keep this field label in English so the tracker can read it.
+
 Report header:
 
 ```markdown
@@ -612,6 +614,7 @@ Report header:
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **URL:** {{URL}}
+**Official employer posting:** {confirmed direct employer or ATS URL; omit this line if unknown}
 **PDF:** {output/cv-candidate-{{REPORT_NUM}}-{company-slug}-{{DATE}}.pdf if score >= resolved auto_pdf_score_threshold, otherwise a localized equivalent of `not generated — run /career-ops pdf {company-slug} to create on demand` in `language.output`}
 **Batch ID:** {{ID}}
 **GitHub evidence:** {the Step 1.7 `notice`, translated into `language.output`; this line only when it reported stale}

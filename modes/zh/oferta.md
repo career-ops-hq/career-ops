@@ -43,7 +43,7 @@
 2. 等候明确的回答 —— 不要默默拒绝，也不要默默继续。候选人的决定永远优先（与 score < 4.0 的规则同一种 HITL 精神）：明确的 yes 按正常流程做完整的 A-H 评估（在报告备注里记录这次 override）；其他情况都在这里停下，不出评估、报告或简历。
 3. 不命中，或者没有 `data/blacklist.md` → 继续。黑名单记录绝不改变任何地方的任何分数 —— 它是关卡，不是信号。
 
-## 硬性规则关卡
+## 硬性规则关卡（Dealbreaker gate）
 
 进入 Block A 之前，把 JD 与候选人自己的硬性规则比对。硬性规则是候选人明确写为 dealbreaker、hard skip、hard no、"never" 或 walk-away number 的那种。可能出现在 `config/profile.yml`（任何 `dealbreakers` 列表和 `compensation.minimum`）、`modes/_profile.md` 和 `modes/_custom.md` 中。有权重的偏好（例如"5 days on site: 3.0"）不是硬性规则，按正常方式在 Block A 中打分。
 
@@ -69,6 +69,15 @@
 ## 中介确认关卡（#1596, #4359）
 
 在 Block A 或任何 tracker/报告/简历写入之前，如果 JD 暗示存在中介/猎头之类的中间人（"our client"、agency domain、没有写明雇主），询问这条职位是通过哪家中介来的，并等候明确回答。按 `modes/_shared.md` → **Agency confirmation handoff**：被委派/headless 的 worker 返回 `needs_confirmation`，附上职位身份、证据和问题，然后不生成任何产物就停下。父进程负责询问，并且**只有**在用户为这条职位给出明确答复后才恢复。永远不要先写 `Company: ?` / Via，再之后“补确认”。确认后仍然用 `?` 表示未知雇主，把确认后的中介写入 Via。
+
+## GitHub 证据新鲜度检查
+
+各关卡之后、Block A 之前，运行一次 `node evidence-freshness.mjs`（`modes/oferta.md` → **GitHub evidence freshness**）。它只读、需主动开启：`config/profile.yml` 里没有 `evidence_freshness.enabled: true` 时，它输出 `disabled`，不发起任何调用。批处理 worker 不运行它，只读取 runner 提供的结果（`batch/batch-prompt.md` → Step 1.7）。
+
+- **`"stale": true`** → 把脚本输出的英文 `notice` 翻译成 `language.output`，作为回复的第一行，接着用 `language.output` 写出"要不要先运行 `expand`，再重新评估？"的对应说法；不等回答，继续评估。无人值守运行时不要提问。
+- **其他任何结果** → 什么都不说，继续。
+- 绝不从这里运行 `expand` 或 `github-evidence.mjs`，也绝不因为这个检查改动任何分数、Block 或决定。
+- 写进报告：Machine Summary 的 `evidence_freshness` 字段；仅在 stale 时，在报告头部加 `**GitHub evidence:**` 一行，内容为翻译后的 `notice`。脚本无法运行时，记为 `not_evaluated` 并继续。
 
 ## 调研预算上限
 
@@ -516,7 +525,7 @@ CV Top 5 修改 + LinkedIn Top 5 修改，用来最大化匹配。
 
 ### 过往联系提示（不计分）
 
-运行 `node company-history.mjs --company <company>` 并以**一个带引号的单一参数**传入公司名 —— 绝不要把它拼接进更长的 shell 字符串，公司名里完全可能合法地包含引号、`$`、反引号或 `;`。按 `responsiveness.label` 分支，在报告里附**一行**提示。`facts` 数组可能包含对同一家公司的多次申请，所以**按类别**分别用最新匹配填占位：对每个占位，使用与**它自己**条件匹配的那条最新 fact —— responded 占位用最新 responded fact，silent 占位用最新 silent fact —— 而不是用一条 fact 同时服务两类。当某一类有多条匹配时，为该类附上一个单独的计数（例如 ", and {K} earlier applications with the same pattern"），避免任何历史被略过或错误代表：
+查看该公司卡片的 `responsiveness` 轴。绝不要把公司名写进命令行，加引号也不行：公司名来自职位发布，可能包含引号、`$`、反引号或 `;`。用文件工具把 `{"company": "…"}` 写入一个 JSON 文件，然后运行 `node company-history.mjs --input {json-file}`。按 `responsiveness.label` 分支，在报告里附**一行**提示。`facts` 数组可能包含对同一家公司的多次申请，所以**按类别**分别用最新匹配填占位：对每个占位，使用与**它自己**条件匹配的那条最新 fact —— responded 占位用最新 responded fact，silent 占位用最新 silent fact —— 而不是用一条 fact 同时服务两类。当某一类有多条匹配时，为该类附上一个单独的计数（例如 ", and {K} earlier applications with the same pattern"），避免任何历史被略过或错误代表：
 
 - `silent-on-you`（用最新 silent fact 填；若还有其他 silent 申请，附上剩余条数）：
 > Note: you applied to {company} on {date}; no response in {N}d after {M} follow-ups. Not a legitimacy signal — factor into how much effort to invest.
@@ -711,6 +720,7 @@ I am happy to discuss further at your convenience.
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **PDF:** {path or pending}
+**GitHub evidence:** {检查输出的 `notice`，译成 `language.output`；仅在 stale 时有这一行}
 
 {`## 结论 (lead)` 的那一句，逐字复制}
 

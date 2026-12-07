@@ -95,6 +95,7 @@ test('every ATS, region and Workday host form round-trips through its builder', 
     { ats: 'teamtailor', board: 'acme' },
     { ats: 'trakstar', board: 'acme' },
     { ats: 'turbohire', board: 'acme' },
+    { ats: 'varbi', board: 'acme' },
     { ats: 'zoho-recruit', board: 'acme' },
     { ats: 'zoho-recruit', region: 'au', board: 'acme' },
     { ats: 'zoho-recruit', region: 'ca', board: 'acme' },
@@ -147,6 +148,9 @@ const VARIANTS = [
   ['https://apply.workable.com/huggingface/j/ABC123/', { ats: 'workable', board: 'huggingface' }],
   ['https://jobs.smartrecruiters.com/Foo/7430000-engineer', { ats: 'smartrecruiters', board: 'Foo' }],
   ['https://ats.rippling.com/acme-inc/jobs/123', { ats: 'rippling', board: 'acme-inc' }],
+  ['https://ats.rippling.com/en-GB/acme-inc/jobs', { ats: 'rippling', board: 'acme-inc' }],
+  ['https://ats.rippling.com/embed/acme-inc/jobs', { ats: 'rippling', board: 'acme-inc' }],
+  ['https://ats.rippling.com/en-US/embed/acme-inc/jobs/123', { ats: 'rippling', board: 'acme-inc' }],
   ['https://join.com/companies/acme/123-dev', { ats: 'join', board: 'acme' }],
   ['https://Acme.Recruitee.com/o/dev', { ats: 'recruitee', board: 'acme' }],
   ['https://acme.breezy.hr/p/abc', { ats: 'breezy', board: 'acme' }],
@@ -171,6 +175,7 @@ const VARIANTS = [
   ['https://acme.hire.trakstar.com/jobs/fk0abcd', { ats: 'trakstar', board: 'acme' }],
   ['https://acme.recruiterbox.com/jobs/fk0abcd', { ats: 'trakstar', board: 'acme' }],
   ['https://acme.turbohire.co/job/publicjobs/abc', { ats: 'turbohire', board: 'acme' }],
+  ['https://acme.varbi.com/se/what:job/jobID:123/', { ats: 'varbi', board: 'acme' }],
   ['https://acme.zohorecruit.com/jobs/Careers/1234000000001/Backend-Engineer', { ats: 'zoho-recruit', board: 'acme' }],
   ['https://acme.zohorecruit.eu/jobs/Emplois', { ats: 'zoho-recruit', region: 'eu', board: 'acme' }],
   ['https://Acme.ZohoRecruit.com.au/recruit/Portal.na', { ats: 'zoho-recruit', region: 'au', board: 'acme' }],
@@ -210,6 +215,9 @@ const REJECTS = [
   ['https://boards.greenhouse.io/embed/job_board', /without a board id/],
   ['https://jobs.lever.co/12345', /numeric-only/],
   ['https://jobs.ashbyhq.com/jobs', /placeholder/],
+  // Rippling: Cloudflare's own scripts and the API share the host; neither is a board.
+  ['https://ats.rippling.com/cdn-cgi/challenge-platform/scripts/jsd/main.js', /rippling URL without a board id/],
+  ['https://ats.rippling.com/en-GB/embed/', /rippling URL without a board id/],
   ['https://apply.workable.com/j/ABC123', /does not name the company/],
   ['https://join.com/jobs/123', /join\.com\/companies/],
   ['https://app.recruitee.com/', /own site/],
@@ -235,6 +243,7 @@ const REJECTS = [
   ['https://aide.taleez.com/', /"aide" is one of taleez's own subdomains/],
   ['https://taleez.com/apply/backend-engineer-abc', /does not name the company/],
   ['https://app.turbohire.co/', /"app" is one of turbohire's own subdomains/],
+  ['https://www.varbi.com/', /"www" is a placeholder or a URL path word/],
   ['https://www.zohorecruit.com/', /"www" is a placeholder/],
   ['https://acme.personio.de/', /not a board host/],
   [`https://${'a'.repeat(64)}.teamtailor.com/`, /at most 63 characters/],
@@ -347,7 +356,7 @@ test('importList: canonical inbox lines, every default written out; duplicates a
     [3, 'the same board as line 2'],
     [5, 'name contains an email address'],
     [6, 'website "not a domain" is not a domain name'],
-    [8, 'indeed.com is not a board host of a supported ATS (greenhouse, ashby, lever, workable, smartrecruiters, rippling, join, recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio, prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, zoho-recruit, avature, clearcompany, jobvite, eightfold, adp-myjobs, successfactors-classic, oraclecloud, csod, phenom, successfactors, peoplesoft, workday)'],
+    [8, 'indeed.com is not a board host of a supported ATS (greenhouse, ashby, lever, workable, smartrecruiters, rippling, join, recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio, prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, zoho-recruit, avature, clearcompany, jobvite, eightfold, adp-myjobs, successfactors-classic, oraclecloud, csod, phenom, successfactors, peoplesoft, workday)'],
   ]);
   assert.equal(r.derivedNames, 1);
   assert.equal(r.rewritten, 2);
@@ -453,7 +462,7 @@ test('CLI: the committed boards and new ones become an inbox the validator accep
     assert.equal(written.reduce((sum, n) => sum + n, 0), known.length + 2);
     assert.equal(readFileSync(`${list}.rejected.csv`, 'utf8'), 'line,input,reason\n'
       + `${known.length + 4},https://nope.example/jobs,`
-      + '"nope.example is not a board host of a supported ATS (greenhouse, ashby, lever, workable, smartrecruiters, rippling, join, recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio, prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, zoho-recruit, avature, clearcompany, jobvite, eightfold, adp-myjobs, successfactors-classic, oraclecloud, csod, phenom, successfactors, peoplesoft, workday)"\n');
+      + '"nope.example is not a board host of a supported ATS (greenhouse, ashby, lever, workable, smartrecruiters, rippling, join, recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio, prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, zoho-recruit, avature, clearcompany, jobvite, eightfold, adp-myjobs, successfactors-classic, oraclecloud, csod, phenom, successfactors, peoplesoft, workday)"\n');
 
     const ownFiles = writeOwnDomainInbox(dir, ownDomain, '2026-11-10');
     const fileCount = parts + ownFiles.length + Number(ownFiles.length > 0); // includes the manifest

@@ -10,14 +10,14 @@ Run `node update-system.mjs check --force --channel "$UPDATE_CHANNEL"` and parse
 
 **When the user asks for the latest `main` instead of the release** (checkout only; a plugin install refuses), run `node update-system.mjs check --force --channel main` instead, so an up-to-date release cannot end the flow, and follow Steps 2 to 4 with `main` as the target: Step 2 fetches `main` instead of the release tag, and Step 4 runs `node update-system.mjs apply --channel main --confirm` after the user confirms. The `check` without `--channel main` reports releases only, never commits merged to `main` between them. Following `main` is a one-off: the choice is not saved, and the session-start check still looks only at releases, so staying on `main` means running this flow again.
 
-- If `up-to-date`: Tell the user "career-ops is up to date (v{version})." and stop.
+- If `up-to-date`: Tell the user "career-ops is up to date (v{version})." and stop. When `web.status` is `stale`, say instead: "The core is up to date (v{version}), but the web UI (`web/`) is at v{web.local} and {web.ref} ships v{web.remote}. Updates don't change `web/`." Show the manual steps from `docs/SCRIPTS.md` → **update:check** and stop. Run none of them yourself.
 - If `offline`: Tell the user "Cannot reach GitHub to check for updates. Try again later." and stop. If the JSON carries a `detail` field, show it verbatim after that sentence: it is a fixed-English diagnostic naming what failed (for example `ENOENT` when curl is not installed, or a proxy or TLS error), and that is what the user needs to fix it.
 - If `no-remote-version`: Tell the user "Couldn't determine the latest career-ops release right now. Try again later." and stop.
 - If `managed-by-plugin`: career-ops runs as a Claude Code plugin, and `apply` and `rollback` refuse. Tell the user that Claude updates the plugin: from the career-ops entry under `/plugin` → **Installed** (**Update now**), or, for a plugin added in Claude desktop, with **Check for updates** under **Customize → Plugins**. Stop.
 - If `worktree-without-main`: Tell the user:
   > "This is a linked git worktree on branch '{worktree_branch}', and no checkout has 'main' checked out, so there is no main checkout to update. Check out main in your main checkout and re-run, or set CAREER_OPS_UPDATE_IN_WORKTREE=1 to update this worktree's branch instead."
   (If the JSON carries a `detail` field, show it verbatim). Stop the workflow here — do not proceed with preview, baseline, or apply against this worktree.
-- If `update-available`: Continue to Step 2.
+- If `update-available`: Continue to Step 2. When `web.status` is `stale`, tell the user that the update leaves `web/` at v{web.local}, behind the v{web.remote} that {web.ref} ships, and that `docs/SCRIPTS.md` → **update:check** has the manual steps.
 
 ### Target Checkout Resolution
 

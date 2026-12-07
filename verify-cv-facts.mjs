@@ -12,12 +12,13 @@
  *   node verify-cv-facts.mjs --self-test
  */
 
+import { createHash } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
 import { isAbsolute, join, basename } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { findExperienceSections, headingText, boldLineText, toPlainText, normalizePandocLine } from './lib/cv-markdown.mjs';
+import { findExperienceSections, headingText, boldLineText, toPlainText, normalizePandocLine, isExperienceHeading } from './lib/cv-markdown.mjs';
 
 // Two roots, because this gate compares user-layer files against a user-layer
 // config and previously resolved neither from the user's data root.
@@ -118,6 +119,9 @@ const TOOL_PHRASE_PATTERN = /^(?=.{1,80}$)[\p{L}\p{N}.][\p{L}\p{N}+#./-]*(?:\s+[
 const DELEGATED_PARTY_RE = /\b(?:vendors?|agenc(?:y|ies)|contractors?|consultanc(?:y|ies)|consultants?|external teams?|outsourc(?:ed|ing)|implementation partners?)\b/i;
 const DELEGATION_RE = /\b(?:commissioned|coordinated|directed|engaged|hired|managed|oversaw|partnered with|supervised)\b/i;
 const EXECUTION_VERBS = 'authored|built|coded|developed|engineered|fine[- ]tuned|implemented|programmed|wrote';
+// "Co-authored" is joint work, a different claim from "authored". Read the
+// prefix as part of the verb; any other prefix ("re-implemented") keeps it.
+const EXECUTION_CLAIM_VERB = String.raw`(?:co-)?(?:${EXECUTION_VERBS})`;
 const DIRECT_AUTHORSHIP_SIGNAL_RE = new RegExp(String.raw`\b(?:${EXECUTION_VERBS})\b`, 'i');
 // Allow department and descriptive modifiers before "team". Exclude clause
 // and phrase connectors so "the engineer on our team" stays an individual subject.
@@ -126,7 +130,7 @@ const TEAM_SUBJECT = String.raw`(?:(?:(?:a|my|our|the)\s+)?teammates?|(?:the|our
 const TEAM_RELATIVE = String.raw`(?:\s*,\s*|\s+)(?:who|which|that)\s+`;
 const TEAM_PREDICATE = String.raw`(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}(?:${EXECUTION_VERBS})\b`;
 const PREDICATE_BOUNDARY = new RegExp(
-  String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=(?:${EXECUTION_VERBS})\b)`, 'i',
+  String.raw`(?:\s*[,;]\s*(?:(?:and|but|or)\s+)?|\s+(?:and|but|or)\s+)(?=${EXECUTION_CLAIM_VERB}\b)`, 'i',
 );
 const TEAM_SUBJECT_RE = new RegExp(
   String.raw`^${TEAM_SUBJECT}(?:${TEAM_RELATIVE}|\s+)${TEAM_PREDICATE}`, 'i',
@@ -134,9 +138,14 @@ const TEAM_SUBJECT_RE = new RegExp(
 const THIRD_PARTY_EXECUTION_RE = new RegExp(
   String.raw`${DELEGATED_PARTY_RE.source}[^.;!?]{0,120}\b(?:which|who|that)\b[^.;!?]{0,120}${DIRECT_AUTHORSHIP_SIGNAL_RE.source}`, 'i',
 );
+// The object is optional so "the layer, which I built." still yields a claim:
+// RELATIVE_OBJECT_RE supplies its object from before the verb.
 const DIRECT_AUTHORSHIP_CLAIM_RE = new RegExp(
-  String.raw`\b(${EXECUTION_VERBS})\b\s+(?:the\s+|an?\s+|my\s+|our\s+)?((?:[^.;!?]|\.(?=\d)){1,160})`, 'giu',
+  String.raw`(?<![\p{L}\p{N}_])(?<!\bco-)(${EXECUTION_CLAIM_VERB})\b(?:\s+(?:the\s+|an?\s+|my\s+|our\s+)?((?:[^.;!?]|\.(?=\d)){1,160}))?`, 'giu',
 );
+// "X, which I built" names its object before the verb. The capture is X, back
+// to the previous clause boundary.
+const RELATIVE_OBJECT_RE = /(?:^|[,;:])\s*([^,;:]+?)\s*,?\s+(?:which|that)\s+(?:I|we)\s+(?:(?:also|then|even|[a-z]{2,24}ly)\s+){0,2}$/diu;
 const ATTRIBUTION_STOP_WORDS = new Set([
   'a', 'an', 'and', 'as', 'at', 'authored', 'build', 'built', 'by', 'coded',
   'commissioned', 'coordinated', 'created', 'developed', 'directed', 'engineered',
@@ -1613,10 +1622,20 @@ function sourceExperience(text) {
       const block = lines.slice(start, starts[i + 1] ?? lines.length);
       const company = headingText(block[0], 3).split(/\s+[-–—]+\s+/)[0];
       const body = block.slice(1).filter(line => line.trim());
-      const title = boldLineText(body[0]);
-      // Keep incomplete headers as evidence of employment. Dropping one
-      // could misclassify a genuine employer mentioned elsewhere as a client.
-      return [{ company, title: title || '', dates: title && body[1] ? toPlainText(body[1]) : '', body: body.join('\n') }];
+      // Keep the first record even for an incomplete employer header. Later
+      // bold headings only start a new role when followed by employment dates.
+      const roleStarts = [0];
+      for (let line = 1; line + 1 < body.length; line++) {
+        const title = boldLineText(body[line]);
+        if (title && !dateEndpoints(title) && dateEndpoints(toPlainText(body[line + 1]))) {
+          roleStarts.push(line);
+        }
+      }
+      return roleStarts.map((from, index) => {
+        const lines = body.slice(from, roleStarts[index + 1]);
+        const title = boldLineText(lines[0]) || '';
+        return { company, title, dates: title ? toPlainText(lines[1]) : '', body: lines.join('\n') };
+      });
     });
   });
 }
@@ -1856,13 +1875,78 @@ function attributionTokens(text) {
 }
 
 /**
+ * attributionTokens per phrase: a list break or coordinator ends a phrase, so
+ * dropping "and" from "billing API and payments" cannot pair "API payments".
+ */
+function attributionPhrases(text) {
+  return text.split(/\s*[,;:&]\s*|\s+(?:and|or|plus)\s+/iu)
+    .map(attributionTokens)
+    .filter(tokens => tokens.length);
+}
+
+/**
+ * The execution claims in one statement: whether each is joint ("co-built"),
+ * the normalized claim, its work-item tokens and those tokens as phrases. In
+ * "X, which I built Y" the work item is X then Y, like the rewrite "Built X Y".
+ */
+function executionPredicates(statement) {
+  return statement.split(PREDICATE_BOUNDARY).flatMap(part => (
+    [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)].map(match => {
+      const object = match[2] ?? '';
+      const relative = RELATIVE_OBJECT_RE.exec(part.slice(0, match.index));
+      return {
+        joint: /^co-/i.test(match[1]),
+        value: normalizeFact(relative
+          ? part.slice(relative.indices[1][0], match.index + match[0].length)
+          : `${match[1]} ${object}`),
+        tokens: [...attributionTokens(relative?.[1] ?? ''), ...attributionTokens(object)],
+        phrases: attributionPhrases(`${relative?.[1] ?? ''} ${object}`),
+      };
+    })
+  ));
+}
+
+/** Whether `tokens` holds `run` as one contiguous sequence. */
+function containsRun(tokens, run) {
+  return tokens.some((_, start) => run.every((token, offset) => token === tokens[start + offset]));
+}
+
+/**
+ * Whether a phrase of the source states a phrase of the claim: a run inside it,
+ * or for a one-word phrase the same whole phrase. "SSO" in "SSO dashboard"
+ * names another artifact.
+ */
+function statesPhrase(words, phrase) {
+  return phrase.length === 1 ? words.length === 1 && words[0] === phrase[0] : containsRun(words, phrase);
+}
+
+/**
+ * The runs of two or more words that one phrase of `claim` shares with one
+ * phrase of `other`, longest first from each start: phrases, not scattered
+ * words that recur across artifacts.
+ */
+function sharedRuns(claim, other) {
+  const runs = [];
+  for (const phrase of claim) {
+    for (let start = 0; start < phrase.length - 1; start++) {
+      let end = start + 2;
+      if (!other.some(words => containsRun(words, phrase.slice(start, end)))) continue;
+      while (end < phrase.length && other.some(words => containsRun(words, phrase.slice(start, end + 1)))) end++;
+      runs.push(phrase.slice(start, end));
+    }
+  }
+  return runs;
+}
+
+/**
  * Detect a narrow authorship escalation: a source explicitly attributes
  * execution to a third party, while the generated rewrite claims direct
  * implementation and drops that attribution.
  *
  * This deliberately does not guess from generic leadership prose. It requires
  * a delegation verb, a named third-party role, and at least two shared content
- * tokens between the source and generated statements. Ambiguous source
+ * tokens between the source and generated statements that no single direct
+ * predicate restated by the claim also names (#8457). Ambiguous source
  * statements that also contain a direct implementation verb are left alone;
  * an explicit relative clause such as "vendor X, which built Y" is treated as
  * third-party execution evidence rather than candidate direct-work evidence.
@@ -1879,9 +1963,7 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
   const sourceStatements = splitSubjects(sourceStatementsOf(sourceText));
   const directSources = sourceStatements
     .filter(statement => !THIRD_PARTY_EXECUTION_RE.test(statement) && !TEAM_SUBJECT_RE.test(statement))
-    .flatMap(statement => statement.split(PREDICATE_BOUNDARY))
-    .flatMap(part => [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)])
-    .map(match => attributionTokens(match[2]));
+    .flatMap(executionPredicates);
   const delegatedSources = sourceStatements
     .filter(statement => TEAM_SUBJECT_RE.test(statement) || (
       DELEGATED_PARTY_RE.test(statement) && DELEGATION_RE.test(statement)
@@ -1890,6 +1972,7 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
     .map(statement => ({
       statement,
       tokens: new Set(attributionTokens(statement)),
+      phrases: attributionPhrases(statement),
     }));
   if (!delegatedSources.length) return [];
 
@@ -1898,22 +1981,41 @@ export function delegatedAuthorshipClaims(targetText, sourceText) {
     // Keeping the third-party attribution is not an authorship escalation.
     if (DELEGATED_PARTY_RE.test(statement) || TEAM_SUBJECT_RE.test(statement)) continue;
     // Separate objects only after checking the subject inherited by these predicates.
-    const predicates = statement.split(PREDICATE_BOUNDARY);
-    for (const match of predicates.flatMap(part => [...part.matchAll(DIRECT_AUTHORSHIP_CLAIM_RE)])) {
-      const value = normalizeFact(`${match[1]} ${match[2]}`);
-      const workItem = attributionTokens(match[2]);
+    for (const { joint, value, tokens: workItem, phrases } of executionPredicates(statement)) {
       const tokens = [...new Set(workItem)];
       if (tokens.length < 2) continue;
+      // Joint work in the source backs a joint claim, never a sole one.
+      const ownWork = directSources.filter(source => joint || !source.joint);
       // Require the claimed work item in a single direct predicate. Related
       // artifacts can share terms, and separate predicates can each supply one.
-      if (directSources.some(source => source.some((_, start) => (
-        workItem.every((token, offset) => token === source[start + offset])
-      )))) {
-        continue;
-      }
-      const delegatedSource = delegatedSources.find(source => (
-        tokens.filter(token => source.tokens.has(token)).length >= 2
-      ));
+      // Match phrase by phrase: dropping "and" must not join "data warehouse"
+      // and "inventory management system" into a third artifact.
+      if (ownWork.some(source => phrases.every(phrase => (
+        source.phrases.some(words => statesPhrase(words, phrase))
+      )))) continue;
+      // A rewrite can merge or reorder source statements, so the claim can
+      // share words with unrelated delegated work (#8457). Those words are no
+      // link to it when each sits in a phrase of the claim that the candidate's
+      // own work states. A word the candidate states only elsewhere ("billing
+      // API" beside a claimed "payments API") names another artifact and
+      // explains nothing. A phrase the claim shares with the delegated work must
+      // sit whole in one direct predicate, so two cannot each explain half.
+      // A one-word list item ("SSO and RBAC") is stated only as that whole
+      // phrase, never as one word of a longer name ("payments dashboard").
+      const stated = new Set(ownWork.flatMap(source => [
+        ...sharedRuns(phrases, source.phrases).flat(),
+        ...phrases.filter(phrase => phrase.length === 1
+          && source.phrases.some(words => statesPhrase(words, phrase))).flat(),
+      ]));
+      const delegatedSource = delegatedSources.find(source => {
+        const shared = tokens.filter(token => source.tokens.has(token));
+        return shared.length >= 2 && !(
+          shared.every(token => stated.has(token))
+          && sharedRuns(phrases, source.phrases).every(run => ownWork.some(own => (
+            own.phrases.some(words => containsRun(words, run))
+          )))
+        );
+      });
       if (delegatedSource) {
         claims.push({ kind: 'authorship', value });
       }
@@ -2693,6 +2795,24 @@ function driftKeySet(words) {
 const hasKey = (keys, word) => [...driftKeys(word)].some(key => keys.has(key));
 
 /**
+ * True for the skills block of templates/cv-template.tex: an `\item` of a list
+ * declared with `label={}` that holds only skills rows, "{Category}{: }{items} \\"
+ * or, for an entry without a category, "{items} \\" (build-cv-latex.mjs). Those
+ * rows list skills, they state no action, so the verb-drift check must not read
+ * them as a bullet (skill names are checked as claims elsewhere). The template's
+ * real bullets are `\resumeItem`s, and an `\item` in a labelled list is always
+ * read, whatever its formatting.
+ */
+function isLatexSkillsBlock(raw, index, content) {
+  const before = raw.slice(0, index);
+  const open = before.lastIndexOf('\\begin{itemize}');
+  if (open < 0 || before.includes('\\end{itemize}', open)) return false;
+  if (!/^\\begin\{itemize\}\s*\[[^\]]*\blabel\s*=\s*\{\s*\}[^\]]*\]/u.test(before.slice(open))) return false;
+  if (!content.match(LATEX_SKILL_ROW_RE)) return false;
+  return content.replace(LATEX_SKILL_ROW_RE, '').replace(/[{}\s]/gu, '') === '';
+}
+
+/**
  * Rendered bullets: HTML list items, markdown list lines, and LaTeX
  * `\item` / `\resumeItem{...}`. Only bullets are anchored. A summary sentence
  * or a cover-letter paragraph is free prose, not a restatement of one source
@@ -2709,6 +2829,7 @@ function renderedBullets(text) {
     bullets.push(stripMarkup(match[1]));
   }
   for (const match of raw.matchAll(/\\item\b\s*([\s\S]*?)(?=\\item\b|\\end\{|$)/g)) {
+    if (isLatexSkillsBlock(raw, match.index, match[1])) continue;
     bullets.push(stripMarkup(match[1]));
   }
   if (!bullets.length) {
@@ -2779,6 +2900,25 @@ const DRIFT_PASSIVE_PREPOSITIONS = new Set([
   'by', 'on', 'in', 'with', 'from', 'into', 'upon', 'around', 'across', 'via', 'through', 'under', 'over', 'within', 'atop',
 ]);
 
+// A clause that opens with a defined term, a capitalized name followed by its
+// own acronym in parentheses ("Learning Management System (LMS) migration"),
+// names the work the way a label does. Its first word is part of that name, so
+// "Learning" or "Building" there is a noun, not the candidate's verb. Only the
+// opening word is spared: the clauses after the term are still checked.
+// Requiring the acronym to spell the name's initials keeps a real verb before
+// a capitalized object ("Building Kafka pipelines") in predicate position.
+const DEFINED_TERM_RE = /^((?:\p{Lu}[\p{L}\p{N}'’-]*\s+(?:(?:of|and|for|the|&)\s+)?)+)\((\p{Lu}[\p{Lu}\p{N}&]+)\)/u;
+
+function opensWithDefinedTerm(clause) {
+  const match = String(clause).match(DEFINED_TERM_RE);
+  if (!match) return false;
+  const initials = match[1].trim().split(/\s+/u)
+    .filter(word => /^\p{Lu}/u.test(word))
+    .map(word => word[0])
+    .join('');
+  return initials.length >= 2 && initials === match[2].replace(/[^\p{Lu}]/gu, '');
+}
+
 function predicateWords(statement) {
   const words = [];
   const isVerbal = word => /ed$/u.test(word) || IRREGULAR_FORMS.has(word);
@@ -2799,6 +2939,7 @@ function predicateWords(statement) {
     if (tokens[0] === 'to' && tokens.length > 1) tokens = tokens.slice(1);
     const [first, next] = tokens;
     if (!first || DRIFT_FUNCTION_WORDS.has(first) || !/\p{L}/u.test(first)) return;
+    if (opensWithDefinedTerm(clause)) return;
     // The statement-initial word always counts. It blocks when it reads as a
     // verb (a past or "-ing" form, or any word before an object opener:
     // "Lead the migration"); otherwise it may be an opening modifier from the
@@ -3679,6 +3820,228 @@ function markdownFenceEnd(text, start, fence, quoteDepth, listIndent) {
   return text.length;
 }
 
+// ── Fact visibility (hidden / ask-first entries in cv.md) ───────────────────
+// A cv.md entry whose first non-blank line under its heading is
+// `<!-- visibility: hidden -->` never reaches a CV; `<!-- visibility: ask -->`
+// reaches one only when the run names it (--allow-ask=<id>), after the candidate
+// agreed for this application. The marker is read in every Markdown source the
+// gate reads (cv.md, article-digest.md). The id is the heading as a slug, so
+// renaming the heading changes the id and an approval for the old one no longer
+// applies.
+// The entry still belongs to the candidate's files, for interviews and the
+// profile: the gate only stops a generated document from using it.
+const VISIBILITY_MARKER_RE = /^[ \t]*<!--[ \t]*visibility:[ \t]*(hidden|ask)[ \t]*-->[ \t]*$/i;
+// A closing run of # counts only after a space, as in CommonMark: "C#" stays "C#".
+const ENTRY_HEADING_RE = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
+const FENCE_RE = /^ {0,3}(\x60{3,}|~{3,})/; // \x60 is a backtick
+
+/** The id of a cv.md entry, from its heading: lowercase ASCII letters and digits, single dashes. */
+export function visibilityId(title) {
+  const text = String(title ?? '');
+  // Letters of any script are kept, so "项目" has an id; Latin accents are
+  // folded first, so ASCII ids stay what they were ("Café Ölund" -> cafe-olund).
+  const slug = text
+    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
+  if (slug || !text.trim()) return slug;
+  // A title with no letter or digit at all (symbols, emoji) still gets a stable id.
+  return `entry-${createHash('sha256').update(text.trim()).digest('hex').slice(0, 8)}`;
+}
+
+/**
+ * The cv.md entries marked hidden or ask-first. An entry runs from its heading to
+ * the next heading of the same or a higher level; the marker must be the first
+ * non-blank line under the heading.
+ *
+ * `employment` is true for an entry directly under an Experience-type section
+ * (`## Experience`, `## Experiência Profissional`, ...): its heading names an
+ * employer, as in "TechFin Corp -- Austin, TX".
+ *
+ * @param {string} markdown
+ * @returns {Array<{id: string, title: string, visibility: 'hidden'|'ask', employment: boolean, start: number, end: number}>}
+ */
+export function withheldEntries(markdown) {
+  const text = String(markdown ?? '');
+  const lines = [];
+  let offset = 0;
+  for (const raw of text.split(/(?<=\n)/)) {
+    lines.push({ raw, line: raw.replace(/\r?\n$/, ''), start: offset });
+    offset += raw.length;
+  }
+  // A `#` line inside a fenced code block is code, not a heading, and a fence or
+  // heading inside an HTML comment is neither: the comment owns its text.
+  // Comments are found by maskMarkdownComments(), the gate's own reader, so a
+  // `<!--` inside an inline code span, a code block or a fence's info string
+  // opens no comment. Fences and headings are read from the masked lines; the
+  // visibility marker, itself a comment, is read from the raw line.
+  const masked = maskMarkdownComments(text).split(/(?<=\n)/).map((raw) => raw.replace(/\r?\n$/, ''));
+  const inFence = [];
+  const visible = [];
+  let fence = null;
+  for (const line of masked) {
+    if (fence) {
+      inFence.push(true);
+      visible.push('');
+      const close = FENCE_RE.exec(line);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length && !line.trim().slice(close[1].length).trim()) fence = null;
+      continue;
+    }
+    inFence.push(false);
+    visible.push(line);
+    // A backtick fence's info string may not contain a backtick (CommonMark):
+    // "\x60\x60\x60a\x60b" is inline code, not a fence that hides the lines after it.
+    const open = FENCE_RE.exec(line);
+    if (open && !(open[1][0] === '\x60' && line.slice(open[0].length).includes('\x60'))) fence = open[1];
+  }
+  const headingAt = (index) => (inFence[index] ? null : ENTRY_HEADING_RE.exec(visible[index]));
+  const entries = [];
+  // The open headings above the current line, outermost first, each with
+  // whether it is an Experience-type section, read as findExperienceSections()
+  // reads one.
+  const parents = [];
+  lines.forEach((entry, index) => {
+    const heading = headingAt(index);
+    if (!heading) return;
+    const level = heading[1].length;
+    while (parents.length && parents[parents.length - 1].level >= level) parents.pop();
+    const parent = parents[parents.length - 1];
+    const title = heading[2].trim();
+    parents.push({ level, experience: isExperienceHeading(headingText(normalizePandocLine(visible[index].trim()), level) ?? '') });
+    let next = index + 1;
+    while (next < lines.length && !lines[next].line.trim()) next++;
+    const marker = next < lines.length ? VISIBILITY_MARKER_RE.exec(lines[next].line) : null;
+    if (!marker) return;
+    let end = text.length;
+    for (let after = index + 1; after < lines.length; after++) {
+      const other = headingAt(after);
+      if (other && other[1].length <= level) { end = lines[after].start; break; }
+    }
+    const employment = Boolean(parent?.experience);
+    entries.push({ id: visibilityId(title), title, visibility: marker[1].toLowerCase(), employment, start: entry.start, end });
+  });
+  return entries;
+}
+
+/** Whether a withheld entry stays out of this run: hidden always, ask unless named in allowAsk. */
+function entryWithheld(entry, allowAsk) {
+  return entry.visibility === 'hidden' || !allowAsk.includes(entry.id);
+}
+
+/** Blank the withheld entries of a cv.md text, keeping line breaks so line numbers stay put. */
+export function maskWithheldEntries(markdown, entries, allowAsk = []) {
+  let text = String(markdown ?? '');
+  for (const entry of [...entries].sort((a, b) => b.start - a.start)) {
+    if (!entryWithheld(entry, allowAsk)) continue;
+    text = text.slice(0, entry.start) + blankSpan(text.slice(entry.start, entry.end)) + text.slice(entry.end);
+  }
+  return text;
+}
+
+/**
+ * A generated document that names a withheld entry. The entry's own wording is
+ * no longer evidence (it is masked), so most of what it says already fails as
+ * unsourced; this catches its name, which a document can carry on its own.
+ */
+export function withheldEntryClaims(targetText, entries, allowAsk = []) {
+  const plain = normalizeFact(foldPdfPunctuation(stripMarkup(targetText)));
+  const seen = new Set();
+  const claims = [];
+  for (const entry of entries) {
+    if (!entryWithheld(entry, allowAsk) || seen.has(entry.id)) continue;
+    const names = withheldNames(entry.title, entry.employment);
+    if (!names.length) continue;
+    const named = names.some((name) => {
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'u').test(plain);
+    });
+    if (!named) continue;
+    seen.add(entry.id);
+    claims.push({ kind: entry.visibility === 'hidden' ? 'hidden' : 'ask-first', value: entry.title, id: entry.id });
+  }
+  return claims;
+}
+
+/**
+ * The requested --allow-ask ids, each checked against the withheld entries of
+ * every source: it must name exactly one entry, and that entry must be
+ * ask-first. Any other id stops the run with an error naming every such id, so
+ * a typo or a renamed heading can never pass as consent.
+ *
+ * @param {string[]} requested - Slugged ids from --allow-ask.
+ * @param {Array<{id: string, visibility: string}>} entries - Withheld entries of every source.
+ * @returns {string[]} The requested ids, all of them valid.
+ * @throws {Error} When an id names no entry, a hidden one, or more than one.
+ */
+export function approvedAskIds(requested, entries) {
+  const problems = [];
+  for (const id of requested) {
+    const matches = entries.filter((entry) => entry.id === id);
+    if (matches.length === 0) problems.push(`--allow-ask=${id} names no ask-first entry (a typo, or a renamed heading?)`);
+    else if (matches.some((entry) => entry.visibility === 'hidden')) problems.push(`--allow-ask=${id} names a hidden entry, which no run can approve`);
+    else if (matches.length > 1) problems.push(`--allow-ask=${id} names ${matches.length} ask-first entries; rename one heading so each id names one entry`);
+  }
+  if (problems.length) throw new Error(`${problems.join('; ')}. Fix the id or the heading, never the marker`);
+  return [...requested];
+}
+
+/**
+ * The punctuation generate-pdf.mjs rewrites before the gate reads a PDF's HTML
+ * (sanitizeText: dashes, smart quotes, ellipsis, zero-width, nbsp, arrows),
+ * folded the same way on both sides so "Harbor–Scanner" still matches.
+ */
+function foldPdfPunctuation(text) {
+  return String(text ?? '')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/\u2026/g, '...')
+    .replace(/[\u200B\u200C\u200D\u2060\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s*\u2192\s*/g, ' to ')
+    .replace(/\s*\u2190\s*/g, ' from ')
+    .replace(/\s*[\u2191\u2193]\s*/g, ' ');
+}
+
+// "TechFin Corp -- Austin, TX" (examples/cv-example.md): in an employment entry,
+// the name before the separator is the employer a document would carry on its
+// own. Only "--" and an em dash count; a single hyphen is too often part of a
+// name. A project's title is matched whole: "Python -- Data tool" must not
+// block every document that lists Python.
+const HEADING_SEPARATOR_RE = /\s+(?:--|\u2014)\s+/;
+
+/**
+ * The text a code span shows, as CommonMark reads it: a line ending becomes a
+ * space, then one space comes off each end only when both ends have one and
+ * the span is not all spaces. "\x60Harbor \x60Scanner" shows "Harbor Scanner".
+ */
+function codeSpanText(code) {
+  const text = code.replace(/\r\n?|\n/g, ' ');
+  return /^ [\s\S]* $/.test(text) && /[^ ]/.test(text) ? text.slice(1, -1) : text;
+}
+
+/** The names a document could use for a withheld entry: the full title, and for an employment entry its employer. */
+function withheldNames(title, employment = false) {
+  // What a document shows for the heading: a link's label, not its target; a
+  // code span's contents without the backticks ("\x60Harbor Scanner\x60" is
+  // "Harbor Scanner"), while a backtick run with no closing run of the same
+  // length stays as written; and no trailing Pandoc attribute block ("{#id .class}").
+  const shown = String(title).replace(/\s*\{[^{}]*\}\s*$/, '')
+    .replace(/(?<!\x60)(\x60+)(?!\x60)([\s\S]*?[^\x60])\1(?!\x60)/g, (_, ticks, code) => codeSpanText(code));
+  const raw = stripMarkup(collapseMarkdownLinks(shown));
+  const full = normalizeFact(foldPdfPunctuation(raw));
+  if (!full) return [];
+  if (!employment) return [full];
+  const first = normalizeFact(foldPdfPunctuation(raw.split(HEADING_SEPARATOR_RE)[0]));
+  return first && first !== full && first.length >= 3 ? [full, first] : [full];
+}
+
+/** Why a hidden or ask-first claim blocked, and what to do about it. */
+export function withheldClaimAdvice({ kind, id }) {
+  return kind === 'hidden'
+    ? 'cv.md marks this entry hidden: it never goes in a generated document'
+    : `cv.md marks this entry ask-first: use it only after the candidate agrees for this application, then rerun with --allow-ask=${id}`;
+}
+
 /** Blank raw HTML comments without touching literal examples in Markdown code. */
 function maskMarkdownComments(text) {
   if (!text.includes('<!--')) return text;
@@ -3743,9 +4106,15 @@ export function verifyFacts(targetText, {
   sourcePaths = DEFAULT_SOURCES,
   planTexts = [],
   configPath = DEFAULT_CONFIG,
-  cwd = process.cwd(),
+  cwd = getCareerOpsRoot(),
   evidence = false,
+  allowAsk = [],
 } = {}) {
+  const requestedAsk = [...new Set((Array.isArray(allowAsk) ? allowAsk : [allowAsk]).map(visibilityId).filter(Boolean))];
+  // Filled once the sources are read: an id approves an entry only when it names
+  // exactly one ask-first entry and nothing hidden; any other id throws.
+  const allowedAsk = [];
+  const withheld = [];
   // Per file, before the join: stripMarkup keeps only the body of a LaTeX
   // document, and run on the joined text it would discard every source read
   // ahead of a .tex one as if it were that document's preamble.
@@ -3754,7 +4123,15 @@ export function verifyFacts(targetText, {
   // Keep newlines so --json still cites the original line of visible evidence.
   const rawSources = sourcePaths.map(path => {
     const raw = readIfExists(resolveInputPath(path, cwd));
-    if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) return maskMarkdownComments(raw);
+    if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) withheld.push(...withheldEntries(raw));
+    return raw;
+  }).map((raw, index) => {
+    if (index === 0) allowedAsk.push(...approvedAskIds(requestedAsk, withheld));
+    const path = sourcePaths[index];
+    if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) {
+      // A hidden or not-approved ask-first entry is no evidence, like a retired claim.
+      return maskMarkdownComments(maskWithheldEntries(raw, withheldEntries(raw), allowedAsk));
+    }
     return /\.html?$/i.test(path) ? raw.replace(/<!--[\s\S]*?(?:-->|$)/g, blankSpan) : raw;
   });
   const sourceTexts = rawSources.map(latexBody);
@@ -3832,7 +4209,7 @@ export function verifyFacts(targetText, {
     // test as a blocking tool: the phrase in cv.md word for word is not a finding.
     ...skillClaims.filter(claim => !claim.blocking).filter(unsourced),
   ].filter(({ value }) => !allowedFacts.has(value));
-  const unsupportedFacts = [...namedFacts, ...comparedFacts]
+  const unsupportedFacts = [...withheldEntryClaims(targetText, withheld, allowedAsk), ...namedFacts, ...comparedFacts]
     .filter((claim, index, claims) => claims.findIndex(other => other.kind === claim.kind && other.value === claim.value) === index);
   const forbidden = config.forbidden_phrases
       .filter(Boolean)
@@ -3883,6 +4260,8 @@ export function verifyFacts(targetText, {
     // finding. It rides along so a caller can say the phrase lists were never
     // loaded instead of printing a clean result the reader takes for "checked".
     configMissing,
+    // The entries cv.md marks hidden or ask-first, and whether this run approved each.
+    withheld: withheld.map(({ id, title, visibility }) => ({ id, title, visibility, approved: visibility === 'ask' && allowedAsk.includes(id) })),
     ...evidenceFields,
   };
 }
@@ -4106,6 +4485,7 @@ export function assertFacts(targetText, options = {}) {
       const { kind, value, sourceLine } = claim;
       if (kind === 'scope') return `${kind}=${value} (source says: ${sourceLine}; ${scopeClaimAdvice(claim)})`;
       if (kind === 'drift') return `${kind}=${value} (source says: ${sourceLine}; ${driftClaimAdvice(claim)})`;
+      if (kind === 'hidden' || kind === 'ask-first') return `${kind}=${value} (${withheldClaimAdvice(claim)})`;
       return sourceLine ? `${kind}=${value} (source says: ${sourceLine})` : `${kind}=${value}`;
     }).join(', ')}`);
     if (result.forbidden.length) details.push(`forbidden phrases found: ${result.forbidden.join(', ')}`);
@@ -4121,8 +4501,15 @@ function parseCliArgs(args) {
   let configPath = DEFAULT_CONFIG;
   let json = false;
   let help = false;
+  const allowAsk = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
+    if (arg.startsWith('--allow-ask=')) {
+      const ids = arg.slice('--allow-ask='.length).split(',').map((id) => id.trim()).filter(Boolean);
+      if (!ids.length) throw new Error('--allow-ask= requires an entry id');
+      allowAsk.push(...ids);
+      continue;
+    }
     if (arg === '--source' || arg === '--config') {
       const next = args[i + 1];
       if (!next || next.startsWith('-')) throw new Error(`${arg} requires a path`);
@@ -4140,12 +4527,12 @@ function parseCliArgs(args) {
       throw new Error(`unexpected extra positional argument: ${arg}`);
     }
   }
-  return { targetArg, sourcePaths, configPath, json, help };
+  return { targetArg, sourcePaths, configPath, json, help, allowAsk };
 }
 
 /** Return the command-line usage text. */
 function usage() {
-  return `Usage: node verify-cv-facts.mjs <generated-document> [--source path] [--config path] [--json]
+  return `Usage: node verify-cv-facts.mjs <generated-document> [--source path] [--config path] [--allow-ask=<id>[,<id>]] [--json]
        node verify-cv-facts.mjs --self-test
 
 Checks generated candidate-facing text for unsupported metrics and explicitly asserted
@@ -4156,7 +4543,12 @@ Default sources: cv.md and article-digest.md.
 A cover letter also reads the answers supplied for that letter, which support
 only a number the letter states as a plan. The rendered letter is not a source.
 Default config:  config/cv-facts.json (optional)
---json also lists, under "evidence", the source line behind each claim that passed.`;
+--json also lists, under "evidence", the source line behind each claim that passed.
+A cv.md entry whose first line under its heading is <!-- visibility: hidden --> is never
+evidence, and a document that names it is blocked. <!-- visibility: ask --> works the same
+until the run names it: --allow-ask=<id>, the heading as a slug (lowercase, dashes),
+after the candidate agreed for this application. An id that names no ask-first entry,
+a hidden one, or more than one stops the check with an error.`;
 }
 
 /** Exercise the metric extraction regressions that the shared gate depends on. */
@@ -4903,7 +5295,9 @@ export function runCli(args = process.argv.slice(2)) {
     const result = verifyFacts(readFileSync(targetPath, 'utf-8'), {
       sourcePaths: parsed.sourcePaths.length ? parsed.sourcePaths : DEFAULT_SOURCES,
       configPath: parsed.configPath,
+      cwd: process.cwd(),
       evidence: parsed.json,
+      allowAsk: parsed.allowAsk,
     });
     // On stderr, before any verdict line and regardless of it: with no config
     // the phrase lists are empty, so "passed" below means the phrase check never
@@ -4938,6 +5332,10 @@ export function runCli(args = process.argv.slice(2)) {
         if (sourceLine) console.error(`      source: ${sourceLine}`);
         if (kind === 'scope' || kind === 'drift') {
           const advice = kind === 'scope' ? scopeClaimAdvice(claim) : driftClaimAdvice(claim);
+          console.error(`      ${advice[0].toUpperCase()}${advice.slice(1)}`);
+        }
+        if (kind === 'hidden' || kind === 'ask-first') {
+          const advice = withheldClaimAdvice(claim);
           console.error(`      ${advice[0].toUpperCase()}${advice.slice(1)}`);
         }
       }
