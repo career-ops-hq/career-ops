@@ -83,7 +83,7 @@ import join, { parseCompanySitemap } from './providers/join.mjs';
 import { loadWorkableFeed, WORKABLE_FEED_URL } from './providers/workable.mjs';
 import { openProviderIdCache, PROVIDER_ID_CACHE_DIR } from './provider-id-cache.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
-import { buildEmploymentTypeFilter, buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
+import { buildEmploymentTypeFilter, buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, collectSeenUrls, unrecordedOffersInHistory, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { normalizeEmploymentType } from './providers/_employment-type.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
@@ -1882,30 +1882,44 @@ async function filterLive(offers, onChecked) {
 
 async function recoverShuffledMatches(cp, seenUrls, blacklist, date) {
   const held = filterBlacklistedOffers(cp.offers || [], blacklist, { includeBlacklisted: cp.includeBlacklisted }).offers;
-  const checked = new Map(cp.heldLiveness || []);
-  const pending = unseenCheckpointOffers(held, seenUrls).filter(offer => !checked.has(offer.url));
-  if (pending.length) {
-    console.error(`Checking ${pending.length} held match(es) from the previous shuffled sweep before starting fresh.`);
-    await filterLive(pending, (offer, keep) => {
-      checked.set(offer.url, keep);
-      // A timed-out run can continue at the next URL. Both ledger writes can
-      // also be retried if the process stops after only the first one.
-      if (!writeCheckpoint({ ...cp, heldLiveness: [...checked] })) {
-        throw new Error('Could not checkpoint the liveness result for a held match.');
-      }
-    });
+  const decisions = new Map(cp.heldLiveness || []);
+  const fresh = unseenCheckpointOffers(held, seenUrls);
+  let historyRepairs = [];
+  if (cp.liveness === false) {
+    for (const offer of fresh) decisions.set(offer.url, true);
+    // A crash can leave a pipeline row without its history row. Only repair
+    // offers actually in the pipeline: the tracker also contributes seen URLs.
+    if (fresh.length < held.length && existsSync(PIPELINE_PATH)) {
+      const { seen } = collectSeenUrls({ pipelineText: readFileSync(PIPELINE_PATH, 'utf8') });
+      const inPipeline = held.filter(offer => seen.has(seenJobKey(offer.url)));
+      [historyRepairs] = unrecordedOffersInHistory([['added', inPipeline]]);
+    }
+  } else {
+    const pending = fresh.filter(offer => !decisions.has(offer.url));
+    if (pending.length) {
+      console.error(`Checking ${pending.length} held match(es) from the previous shuffled sweep before starting fresh.`);
+      await filterLive(pending, (offer, keep) => {
+        decisions.set(offer.url, keep);
+        if (!writeCheckpoint({ ...cp, heldLiveness: [...decisions] })) {
+          throw new Error('Could not checkpoint the liveness result for a held match.');
+        }
+      });
+    }
   }
-  if (!checked.size) return;
-  const kept = held.filter(offer => checked.get(offer.url));
+  if (!decisions.size && !historyRepairs.length) return [];
+  const kept = held.filter(offer => decisions.get(offer.url));
   await appendToPipeline(kept);
-  await appendToScanHistory(kept, date);
+  await appendToScanHistory(kept.concat(historyRepairs), date);
   // An expired offer may turn up again in this sweep without --liveness.
   for (const offer of held) {
-    if (checked.has(offer.url)) {
+    if (decisions.has(offer.url)) {
       seenUrls.add(dedupTokenFor(offer, providerForSource(offer.source)));
       seenUrls.add(seenJobKey(offer.url));
     }
   }
+  // Retrying a history write for a role already in the pipeline doesn't
+  // make that role new again.
+  return fresh.filter(offer => decisions.get(offer.url));
 }
 
 // ── Main ────────────────────────────────────────────────────────────
@@ -2114,9 +2128,10 @@ async function main() {
 
   // A shuffled offset cannot be reused, but its offers may be the only copy.
   // When the checkpoint does not say whether liveness ran, verify to be safe.
-  if (cp?.shuffle && cp.liveness !== false && !opts.dryRun) {
+  let recoveredOffers = [];
+  if (cp?.shuffle && !opts.dryRun) {
     try {
-      await recoverShuffledMatches(cp, seenUrls, blacklist, date);
+      recoveredOffers = await recoverShuffledMatches(cp, seenUrls, blacklist, date);
     } catch (err) {
       throw new Error(`Could not finish saving held matches. Rerun to retry from ${CHECKPOINT_PATH}. ${err.message}`, { cause: err });
     }
@@ -2270,6 +2285,12 @@ async function main() {
           }
         }
         try {
+          // The scheduler uses one saved flag for the entire list. If new
+          // matches are still awaiting liveness, only report recovered saves.
+          if (recoveredOffers.length) {
+            kept = saved ? recoveredOffers.concat(kept) : recoveredOffers;
+            saved = true;
+          }
           const runId = currentScanRunId();
           const partialSave = {
             saved,
@@ -2859,9 +2880,11 @@ async function main() {
   if (!opts.dryRun) await saveProviderIdCacheBestEffort(idCaches);
 
   const blacklistResult = filterBlacklistedOffers(newOffers, blacklist, { includeBlacklisted: opts.includeBlacklisted });
-  let offers = blacklistResult.offers;
-  if (offers.length && opts.liveness) offers = await filterLive(offers);
-  offers.sort((a, b) => (b.postedAt || 0) - (a.postedAt || 0));
+  let freshOffers = blacklistResult.offers;
+  if (freshOffers.length && opts.liveness) freshOffers = await filterLive(freshOffers);
+  const newestFirst = (a, b) => (b.postedAt || 0) - (a.postedAt || 0);
+  freshOffers.sort(newestFirst);
+  const offers = recoveredOffers.length ? recoveredOffers.concat(freshOffers).sort(newestFirst) : freshOffers;
 
   printScanSummaryHeader('Reverse ATS Scan', date, log);
   log(`Companies scanned:  ${totalCompaniesScanned}${capHit ? ` of ${totalCompaniesAvailable} (capped)` : ''}`);
@@ -2912,11 +2935,12 @@ async function main() {
   }
 
   // Persist (unless dry-run, or nothing to save).
-  let saved = false;
-  if (offers.length && !opts.dryRun) {
-    await appendToPipeline(offers);
-    await appendToScanHistory(offers, date);
-    saved = true;
+  if (freshOffers.length && !opts.dryRun) {
+    await appendToPipeline(freshOffers);
+    await appendToScanHistory(freshOffers, date);
+  }
+  const saved = offers.length > 0 && !opts.dryRun;
+  if (saved) {
     log(`\nResults saved to ${PIPELINE_PATH} and data/scan-history.tsv`);
 
     if (opts.mdOut) {
@@ -2925,9 +2949,14 @@ async function main() {
         assertNotSymlink(opts.mdOut);
         const mdFile = path.join(opts.mdOut, `${date}.md`);
         assertNotSymlink(mdFile);
+        const verifiedCount = (opts.liveness ? freshOffers.length : 0)
+          + (cp?.liveness === false ? 0 : recoveredOffers.length);
+        let livenessSummary = 'no liveness check';
+        if (verifiedCount === offers.length) livenessSummary = 'liveness ✓';
+        else if (verifiedCount) livenessSummary = `liveness checked for ${verifiedCount}/${offers.length} jobs`;
         const digest = [
           `# Reverse ATS Scan — ${date}`,
-          `> ${offers.length} jobs | since ${opts.sinceDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,
+          `> ${offers.length} jobs | since ${opts.sinceDays}d | ${livenessSummary}`,
           '',
           ...offers.map(o => {
             const posted = o.postedAt ? new Date(o.postedAt).toISOString().slice(0, 10) : 'n/a';

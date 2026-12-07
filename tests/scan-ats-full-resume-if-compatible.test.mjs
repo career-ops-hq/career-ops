@@ -266,6 +266,84 @@ if (process.argv.includes('--shuffle')) {
   rmSync(shuffleDir, { recursive: true, force: true });
 }
 
+// A crash after a periodic checkpoint can leave matches off both ledgers even
+// when liveness was disabled. The fresh board list returns no offers.
+const crashDir = mkdtempSync(join(tmpdir(), 'ats-full-shuffled-crash-'));
+try {
+  const { preload } = prepare(crashDir, ['sandbox-co-0', 'sandbox-co-1']);
+  const url = 'https://example.test/jobs/checkpoint-only';
+  const checkpoint = {
+    ...baseCheckpoint, ats: ['greenhouse'], shuffle: true, liveness: false,
+    offers: [{ url, company: 'Acme', title: 'Director', source: 'greenhouse-full' }],
+  };
+  const pipeline = join(crashDir, 'data', 'pipeline.md');
+  const history = join(crashDir, 'data', 'scan-history.tsv');
+  writeCheckpoint(crashDir, checkpoint);
+  const recovered = run(crashDir, preload, ['--resume-if-compatible']);
+  assert.equal(recovered.status, 0, recovered.stderr);
+  const result = JSON.parse(recovered.stdout);
+  assert.equal(result.postingsKept, 1);
+  assert.equal(result.saved, true);
+  assert.deepEqual(result.offers.map(o => o.url), [url]);
+  const savedPipeline = readFileSync(pipeline, 'utf8');
+  const savedHistory = readFileSync(history, 'utf8');
+  assert.ok(savedPipeline.split('\n').some(line => line.split(' | ')[0] === '- [ ] ' + url));
+  assert.ok(savedHistory.split('\n').some(line => line.split('\t')[0] === url));
+
+  // Simulate another crash before the old checkpoint was replaced.
+  writeCheckpoint(crashDir, checkpoint);
+  const retry = run(crashDir, preload, ['--resume-if-compatible']);
+  assert.equal(retry.status, 0, retry.stderr);
+  const retried = JSON.parse(retry.stdout);
+  assert.equal(retried.postingsKept, 0);
+  assert.equal(retried.saved, false);
+  assert.deepEqual(retried.offers, []);
+  assert.equal(readFileSync(pipeline, 'utf8'), savedPipeline);
+  assert.equal(readFileSync(history, 'utf8'), savedHistory);
+  pass('a fresh sweep saves and reports a checkpoint-only match without liveness exactly once');
+
+  // The original sweep may have died between its pipeline and history writes,
+  // before any recovery attempt had a chance to record decisions.
+  unlinkSync(history);
+  writeCheckpoint(crashDir, checkpoint);
+  const repaired = run(crashDir, preload, ['--resume-if-compatible']);
+  assert.equal(repaired.status, 0, repaired.stderr);
+  const repairReport = JSON.parse(repaired.stdout);
+  assert.equal(repairReport.postingsKept, 0);
+  assert.deepEqual(repairReport.offers, []);
+  assert.equal(readFileSync(pipeline, 'utf8'), savedPipeline);
+  assert.equal(readFileSync(history, 'utf8'), savedHistory);
+  pass('a shuffled checkpoint repairs the missing history of an already saved match');
+
+  // Stop a new --liveness sweep after it recovers another match, then finds
+  // one that still needs verifying. Only the latter belongs in its checkpoint.
+  const recoveredUrl = 'https://example.test/jobs/recovered-before-stop';
+  const pendingUrl = 'https://example.test/jobs/awaiting-check';
+  writeCheckpoint(crashDir, { ...checkpoint, offers: [{ ...checkpoint.offers[0], url: recoveredUrl }] });
+  appendFileSync(preload, `
+let started = 0;
+provider.fetch = async () => {
+  if (++started === 1) return [{ title: 'Director', company: 'Acme', url: ${JSON.stringify(pendingUrl)}, postedAt: Date.now() }];
+  setImmediate(() => process.emit('SIGTERM'));
+  return new Promise(() => {});
+};
+`);
+  const stopped = run(crashDir, preload, ['--resume-if-compatible', '--liveness'], 2);
+  assert.equal(stopped.status, 0, stopped.stderr);
+  const partial = JSON.parse(stopped.stdout);
+  assert.equal(partial.stoppedEarly, true);
+  assert.equal(partial.saved, true);
+  assert.equal(partial.postingsKept, 1);
+  assert.deepEqual(partial.offers.map(o => o.url), [recoveredUrl]);
+  const stoppedCheckpoint = JSON.parse(readFileSync(join(crashDir, 'data', 'cache', 'ats-full-checkpoint.json'), 'utf8'));
+  assert.deepEqual(stoppedCheckpoint.offers.map(o => o.url), [pendingUrl]);
+  pass('a stopped liveness sweep reports its saved recovery and checkpoints the unverified match');
+} catch (err) {
+  fail(`recovering a shuffled checkpoint without liveness: ${err.message}`);
+} finally {
+  rmSync(crashDir, { recursive: true, force: true });
+}
+
 // A stopped --liveness scan keeps its unverified matches only in its checkpoint.
 // The active posting disappears from the boards. The expired one reappears
 // in a new sweep that did not ask for liveness on its own matches.
@@ -328,24 +406,25 @@ export async function checkUrlLiveness(page, url) {
     const checkpoint = join(dir, 'data', 'cache', 'ats-full-checkpoint.json');
     const pipeline = join(dir, 'data', 'pipeline.md');
     const history = join(dir, 'data', 'scan-history.tsv');
+    const initialPipeline = readFileSync(pipeline, 'utf8');
     const stopped = run(dir, preload, ['--shuffle', '--liveness'], 2);
     assert.equal(stopped.status, 0, stopped.stderr);
     assert.equal(JSON.parse(stopped.stdout).stoppedEarly, true);
     const original = readFileSync(checkpoint, 'utf8');
     assert.deepEqual(JSON.parse(original).offers.map(o => o.url), urls);
-    assert.ok(!readFileSync(pipeline, 'utf8').includes(url));
+    assert.equal(readFileSync(pipeline, 'utf8'), initialPipeline);
 
     writeFileSync(mode, 'fail');
     const preview = run(dir, preload, [...retryFlags, '--dry-run'], 2);
     assert.equal(preview.status, 0, preview.stderr);
-    assert.ok(!readFileSync(fetched, 'utf8').includes(url));
+    assert.ok(!readFileSync(fetched, 'utf8').split('\n').includes(url));
     assert.equal(readFileSync(checkpoint, 'utf8'), original);
     writeFileSync(fetched, '');
     const failed = run(dir, preload, retryFlags, 2);
     assert.equal(failed.status, 1, failed.stderr);
     assert.equal(readFileSync(fetched, 'utf8').trim(), url);
     assert.equal(readFileSync(checkpoint, 'utf8'), original);
-    assert.ok(!readFileSync(pipeline, 'utf8').includes(url));
+    assert.equal(readFileSync(pipeline, 'utf8'), initialPipeline);
 
     if (failHistory) {
       writeFileSync(mode, 'fail-second');
@@ -368,6 +447,13 @@ export async function checkUrlLiveness(page, url) {
     writeFileSync(fetched, '');
     const recovered = run(dir, preload, retryFlags, 2);
     assert.equal(recovered.status, 0, recovered.stderr);
+    if (!failHistory) {
+      const result = JSON.parse(recovered.stdout);
+      const expected = verdict === 'active' ? urls : [];
+      assert.equal(result.postingsKept, expected.length);
+      assert.deepEqual(result.offers.map(o => o.url), expected);
+      assert.equal(result.saved, expected.length > 0);
+    }
     const boards = readFileSync(fetched, 'utf8').trim().split('\n');
     if (!failHistory) assert.equal(boards.shift(), url);
     assert.equal(boards.length, 2);
