@@ -60,7 +60,24 @@ const HARD_EXPIRED_PATTERNS = [
   // allows (d->- is word->non-word, so \b matches; the lookahead is what
   // catches closed-loop / closed-form / closed-source). "closedown" is
   // rejected by \b alone (d->o is word->word).
-  /this (?:job|role|position)(?: listing)? is closed\b(?!-)/i,
+  //
+  // "now" is optional for NHS Jobs (jobs.nhs.uk), which keeps a closed advert's
+  // whole page, attachments included, under "This job is now closed". An
+  // attachment named "HOW TO APPLY.pdf" reads as an Apply control, so a closed
+  // advert read active when it had one and uncertain when it did not.
+  /this (?:job|role|position)(?: listing)? is (?:now )?closed\b(?!-)/i,
+  // Apply for a public appointment (apply-for-public-appointment.service.gov.uk)
+  // keeps a closed role's whole page under a banner: "You can't apply for this
+  // appointment" over "The application deadline has passed or the appointment
+  // has been closed for applications." Every role page, open or closed, links
+  // the service's name, "Apply for a public appointment", outside its <nav>
+  // and has a "How to apply" accordion button. Both read as Apply controls, so
+  // a closed role read active. Either pattern decides it, so a reworded clause
+  // leaves the other. The heading counts only with the deadline clause after
+  // it: a department's eligibility copy can say "you can't apply for this
+  // appointment if you are a serving civil servant".
+  /\byou (?:can't|cannot) apply for this appointment\W+the application deadline has passed\b/i,
+  /\bthe appointment has been closed for applications\b/i,
   /job (listing )?not found/i,
   // Built In keeps a removed posting's full JD and its APPLY control, and says
   // it is gone only in a banner under the title: "Sorry, this job was removed
