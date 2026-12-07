@@ -87,7 +87,7 @@ test('any other non-text answer is refused with the field named, and nothing is 
     const { dir, res } = run(answers(patch));
     try {
       assert.equal(res.status, 1, `${field}\n${describeSpawn(res)}`);
-      assert.match(res.stderr, new RegExp(`onboard-write: ${field.replace(/\./g, '\\.')} must be text`), field);
+      assert.ok(res.stderr.includes(`onboard-write: ${field} must be text`), `${field}\n${describeSpawn(res)}`);
       assert.doesNotMatch(res.stderr, /is not a function/, field);
       assert.equal(existsSync(join(dir, 'config', 'profile.yml')), false, field);
       assert.equal(existsSync(join(dir, 'portals.yml')), false, field);
