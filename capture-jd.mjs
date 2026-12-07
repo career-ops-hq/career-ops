@@ -165,7 +165,7 @@ function companyFromUrl(url) {
     const tenant = parsed.pathname.split('/').filter(Boolean)[0] || '';
     // A Greenhouse embed link (/embed/job_app?for=acme&token=…) names its board
     // in ?for=, as the provider reads it: "embed" is the route, not a company.
-    if (host.endsWith('greenhouse.io') && tenant.toLowerCase() === 'embed') {
+    if (host.endsWith('.greenhouse.io') && tenant.toLowerCase() === 'embed') {
       return prettifySlug(parsed.searchParams.get('for') || '');
     }
     // Skip locale segments (`en_US`, `de-de`) and opaque ids; neither is a company.
