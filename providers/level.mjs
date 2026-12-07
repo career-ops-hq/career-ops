@@ -73,7 +73,7 @@
 // with `fetchTextStream` and parsed one `<job>` at a time (the workable
 // feed's shape); only the parsed postings fill memory.
 
-import { fetchTextStream } from './_http.mjs';
+import { fetchTextStream, isRetryableError, parseRetryAfterMs, sleep } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { readFeedField } from './workable.mjs';
@@ -106,9 +106,19 @@ export const LEVEL_MAX_KEPT_JOBS = 100_000;
 const FEED_ROOT_OPEN = '<jobs>';
 const FEED_ROOT_CLOSE = '</jobs>';
 const FEED_JOB_CLOSE = '</job>';
+const FEED_CDATA_OPEN = '<![CDATA[';
+const FEED_CDATA_CLOSE = ']]>';
 // Between jobs only a tail this long is kept: enough to finish any of these
 // tags when a chunk ends inside it.
-const FEED_TAIL_CHARS = Math.max(FEED_ROOT_OPEN.length, FEED_ROOT_CLOSE.length, FEED_JOB_CLOSE.length) - 1;
+const FEED_TAIL_CHARS = Math.max(FEED_ROOT_OPEN.length, FEED_ROOT_CLOSE.length, FEED_JOB_CLOSE.length, FEED_CDATA_OPEN.length, FEED_CDATA_CLOSE.length) - 1;
+
+// Bounded retry for one catalogue part (ADDING_A_PROVIDER.md): 429, any 5xx
+// and transport errors, exponential backoff + jitter, a Retry-After honoured
+// but clamped — the shared policy defaults. A part is ~35 MB, so a transient
+// 503 on part 16 must not discard the 15 parts already read.
+export const LEVEL_PART_MAX_RETRIES = 2;
+const LEVEL_PART_RETRY_BASE_DELAY_MS = 500;
+const LEVEL_PART_RETRY_MAX_DELAY_MS = 8_000;
 
 /**
  * Raw inner XML of the first `<name>…</name>` in `block`, or null when absent.
@@ -292,19 +302,32 @@ function findJobStart(buf, from) {
 /**
  * Index of the `</job>` that closes the job starting at `start`, or -1.
  * A literal `</job>` inside a description CDATA section is posting text,
- * not the end of the job: a candidate only counts when every CDATA section
- * opened before it has closed.
+ * not the end of the job. CDATA state is tracked, not counted: a literal
+ * `<![CDATA[` inside a description CDATA is equally posting text, and
+ * counting it as another opening delimiter breaks the balance for every
+ * `</job>` after it, so the job never closes and the whole catalogue fails.
+ * While inside CDATA only `]]>` is recognised.
  */
 function findJobClose(buf, start) {
-  let from = start;
+  let i = start;
+  let inCdata = false;
   for (;;) {
-    const end = buf.indexOf(FEED_JOB_CLOSE, from);
-    if (end === -1) return -1;
-    const head = buf.slice(start, end);
-    const opens = head.split('<![CDATA[').length - 1;
-    const closes = head.split(']]>').length - 1;
-    if (opens <= closes) return end;
-    from = end + FEED_JOB_CLOSE.length;
+    if (inCdata) {
+      const close = buf.indexOf(FEED_CDATA_CLOSE, i);
+      if (close === -1) return -1;
+      i = close + FEED_CDATA_CLOSE.length;
+      inCdata = false;
+    } else {
+      const open = buf.indexOf(FEED_CDATA_OPEN, i);
+      const end = buf.indexOf(FEED_JOB_CLOSE, i);
+      if (end === -1) return -1;
+      if (open !== -1 && open < end) {
+        i = open + FEED_CDATA_OPEN.length;
+        inCdata = true;
+      } else {
+        return end;
+      }
+    }
   }
 }
 
@@ -356,10 +379,89 @@ export function createLevelFeedSplitter(onBlock) {
 }
 
 /**
+ * Read one catalogue part and return its postings — but only after the part
+ * passes validation, so a failed attempt leaves nothing behind for the next
+ * attempt to inherit. A transient failure (429, any 5xx, a transport error)
+ * retries with exponential backoff + jitter, a Retry-After honoured but
+ * clamped; anything else — a non-429 4xx, a refused redirect, a body over
+ * the cap, a timeout that already ran its full timer — throws at once.
+ * A failure raised while parsing the streamed body (too many jobs, a job
+ * that never closes) is deterministic: retrying would download the same
+ * part again and fail the same way, so it is never retried. Nor is a part
+ * that fails validation after the read (no `<jobs>` root, a body cut short).
+ *
+ * @param {string} url
+ * @param {{
+ *   fetchStream: typeof fetchTextStream,
+ *   timeoutMs: number,
+ *   maxBytes: number,
+ *   maxKeptJobs: number,
+ *   jobsSoFar: number,
+ *   retries: number,
+ * }} opts
+ * @returns {Promise<{ jobs: Array<object>, rows: number }>}
+ */
+async function readCataloguePart(url, { fetchStream, timeoutMs, maxBytes, maxKeptJobs, jobsSoFar, retries }) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const partJobs = [];
+    let partRows = 0;
+    // A parse failure raised here is the attempt's own: stash it so the
+    // catch below can tell it apart from a transport failure, which is
+    // the only kind worth retrying.
+    let parseError = null;
+    const splitter = createLevelFeedSplitter((block) => {
+      partRows++;
+      const job = parseLevelJob(block);
+      if (!job) return;
+      if (jobsSoFar + partJobs.length >= maxKeptJobs) {
+        throw new Error(`level feed: more than ${maxKeptJobs} jobs in the catalogue; the feed shape has changed`);
+      }
+      partJobs.push(job);
+    });
+    const onText = (text) => {
+      try {
+        splitter.push(text);
+      } catch (err) {
+        parseError = err;
+        throw err;
+      }
+    };
+    try {
+      // A fixed literal URL, so there is no host to check before the request;
+      // redirect: 'error' keeps the response on that host.
+      await fetchStream(url, { timeoutMs, maxBytes, redirect: 'error' }, onText);
+    } catch (err) {
+      if (parseError) throw parseError;
+      lastErr = err;
+      if (attempt === retries || !isRetryableError(err)) throw err;
+      const retryAfterMs = parseRetryAfterMs(err?.retryAfter);
+      const backoff = Math.min(LEVEL_PART_RETRY_BASE_DELAY_MS * 2 ** attempt, LEVEL_PART_RETRY_MAX_DELAY_MS);
+      const delayMs = retryAfterMs !== null
+        ? Math.min(retryAfterMs, LEVEL_PART_RETRY_MAX_DELAY_MS * 4)
+        : backoff + Math.random() * 250;
+      await sleep(delayMs);
+      continue;
+    }
+    if (!splitter.sawRoot) {
+      throw new Error(`level feed: unexpected response from ${url} — no <jobs> element`);
+    }
+    if (!splitter.sawRootEnd) {
+      throw new Error(`level feed: ${url} ended before </jobs> after ${partRows} <job> rows; the feed was cut short`);
+    }
+    return { jobs: partJobs, rows: partRows };
+  }
+  throw lastErr;
+}
+
+/**
  * Read the catalogue and return its postings.
  *
  * Sixteen requests, streamed: each part is a ~35 MB document, so it is
  * parsed one `<job>` at a time and only the parsed postings fill memory.
+ * Each part retries transient failures (bounded, per part) and only joins
+ * the result once it passes validation, so a 503 on part 16 does not
+ * discard the 15 parts already read.
  * Throws, so the caller keeps nothing from a bad read, when a part's
  * response is not the feed (no `<jobs>` root), when it ends before
  * `</jobs>` (a body cut short would otherwise read as a smaller feed),
@@ -372,6 +474,7 @@ export function createLevelFeedSplitter(onBlock) {
  *   maxBytes?: number,
  *   maxKeptJobs?: number,
  *   urls?: string[],
+ *   retries?: number,
  * }} [opts]
  */
 export async function loadLevelFeed({
@@ -380,29 +483,12 @@ export async function loadLevelFeed({
   maxBytes = LEVEL_FEED_PART_MAX_BYTES,
   maxKeptJobs = LEVEL_MAX_KEPT_JOBS,
   urls = LEVEL_CATALOGUE_URLS,
+  retries = LEVEL_PART_MAX_RETRIES,
 } = {}) {
   const jobs = [];
-  let rows = 0;
   for (const url of urls) {
-    const splitter = createLevelFeedSplitter((block) => {
-      rows++;
-      const job = parseLevelJob(block);
-      if (!job) return;
-      if (jobs.length >= maxKeptJobs) {
-        throw new Error(`level feed: more than ${maxKeptJobs} jobs in the catalogue; the feed shape has changed`);
-      }
-      jobs.push(job);
-    });
-
-    // A fixed literal URL, so there is no host to check before the request;
-    // redirect: 'error' keeps the response on that host.
-    await fetchStream(url, { timeoutMs, maxBytes, redirect: 'error' }, (text) => { splitter.push(text); });
-    if (!splitter.sawRoot) {
-      throw new Error(`level feed: unexpected response from ${url} — no <jobs> element`);
-    }
-    if (!splitter.sawRootEnd) {
-      throw new Error(`level feed: ${url} ended before </jobs> after ${rows} <job> rows; the feed was cut short`);
-    }
+    const part = await readCataloguePart(url, { fetchStream, timeoutMs, maxBytes, maxKeptJobs, jobsSoFar: jobs.length, retries });
+    jobs.push(...part.jobs);
   }
   return jobs;
 }
@@ -452,9 +538,10 @@ export default {
     // A multi-part feed: one request per catalogue part, so a probe reads
     // the first part only — verify-portals' and audit-portals' health probe
     // sets ctx.maxPages (1), the way paged providers cap at maxPages. A
-    // fetchStream rejection propagates unwrapped — there is no per-part catch
-    // to swallow it — so a probe reads it as the board's own failure, not
-    // "missing".
+    // probe reads with retries off, so a fetchStream rejection propagates
+    // unwrapped — there is no per-part catch to swallow it — and the probe
+    // reads it as the board's own failure, not "missing". A normal scan
+    // retries each part (bounded, inside loadLevelFeed).
     const stream = ctx?.fetchStream ?? fetchTextStream;
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
     const urls = probing ? LEVEL_CATALOGUE_URLS.slice(0, ctx.maxPages) : LEVEL_CATALOGUE_URLS;
@@ -463,6 +550,7 @@ export default {
       timeoutMs: entryTimeoutMs(entry),
       maxBytes: entryMaxBytes(entry),
       urls,
+      retries: probing ? 0 : LEVEL_PART_MAX_RETRIES,
     });
   },
 };

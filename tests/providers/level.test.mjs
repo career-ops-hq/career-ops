@@ -238,6 +238,44 @@ check(level.id === 'level', 'level.id is "level"', `level.id is ${JSON.stringify
   checkCdata('7-char chunks', chunkBlocks);
 }
 
+// ── 5c. Splitter — a literal <![CDATA[ inside description CDATA is posting text ──
+{
+  // The description explains CDATA syntax, so it carries a literal
+  // `<![CDATA[` opener — and a literal `</job>` for good measure. Counting
+  // openers would break the balance for the real `</job>` and the job
+  // would never close; the state machine recognises only `]]>` inside
+  // CDATA, whole or in chunks.
+  const cdataJob = jobBlock({ description: '<p>Write <![CDATA[ to open a raw section; </job> here is just text.</p><p>Still the same job.</p>' });
+  const second = jobBlock({ id: '11111111-2222-3333-4444-555555555555', title: 'Second Job' });
+  const checkOpener = (label, blocks) => {
+    check(
+      blocks.length === 2 && blocks.every((b) => b.startsWith('<job ') && b.endsWith('</job>')),
+      `the splitter keeps a literal <![CDATA[ inside description CDATA whole (${label})`,
+      `${label} split blocks: ${blocks.length}`,
+    );
+    const first = parseLevelJob(blocks[0]);
+    check(
+      first?.description?.includes('Write') && first?.description?.includes('Still the same job'),
+      `the CDATA-opener posting keeps its full description (${label})`,
+      `${label} description = ${JSON.stringify(first?.description)}`,
+    );
+    check(
+      parseLevelJob(blocks[1])?.title === 'Second Job',
+      `the job after the CDATA-opener posting still parses (${label})`,
+      `${label} second title = ${JSON.stringify(parseLevelJob(blocks[1])?.title)}`,
+    );
+  };
+  const wholeBlocks = [];
+  const whole = createLevelFeedSplitter((block) => wholeBlocks.push(block));
+  whole.push(feedDoc(cdataJob, second));
+  checkOpener('whole', wholeBlocks);
+  const chunkBlocks = [];
+  const chunked = createLevelFeedSplitter((block) => chunkBlocks.push(block));
+  const doc = feedDoc(cdataJob, second);
+  for (let i = 0; i < doc.length; i += 7) chunked.push(doc.slice(i, i + 7));
+  checkOpener('7-char chunks', chunkBlocks);
+}
+
 // ── 6. loadLevelFeed — transport, empty vs broken, probe behaviour ──
 const stubStream = (chunks, { throwErr = null } = {}) => {
   const calls = [];
@@ -343,13 +381,116 @@ const stubStream = (chunks, { throwErr = null } = {}) => {
   );
 }
 {
-  // A fetchStream rejection while probing propagates unwrapped.
+  // A fetchStream rejection while probing propagates unwrapped — and the
+  // probe does not retry: one attempt, the same error object.
   const sentinel = new Error('boom');
+  const stream = stubStream([], { throwErr: sentinel });
   let err = null;
   try {
-    await level.fetch({ name: 'Level', provider: 'level' }, { maxPages: 1, fetchStream: stubStream([], { throwErr: sentinel }) });
+    await level.fetch({ name: 'Level', provider: 'level' }, { maxPages: 1, fetchStream: stream });
   } catch (e) { err = e; }
-  check(err === sentinel, 'level.fetch() propagates a probe rejection unwrapped', `probe error: ${err?.message}`);
+  check(err === sentinel && stream.calls.length === 1, 'level.fetch() propagates a probe rejection unwrapped, without retrying', `probe error: ${err?.message}, calls: ${stream.calls.length}`);
+}
+{
+  // A transient 503 on one part retries that part only: the failed part's
+  // jobs join the result once the retry succeeds.
+  let attempts = 0;
+  const flaky = async (url, opts, onText) => {
+    attempts++;
+    if (attempts === 1) {
+      const err = new Error('HTTP 503 Service Unavailable');
+      err.status = 503;
+      throw err;
+    }
+    await onText(feedDoc(jobBlock()));
+    return { bytes: 0, complete: true };
+  };
+  const jobs = await loadLevelFeed({ fetchStream: flaky, urls: [LEVEL_CATALOGUE_URLS[0]] });
+  check(
+    jobs.length === 1 && attempts === 2,
+    'loadLevelFeed retries a transient 503 on one part and keeps the job',
+    `retry jobs: ${jobs.length}, attempts: ${attempts}`,
+  );
+}
+{
+  // Jobs parsed by a failed attempt are not kept: the part's jobs join the
+  // result only after an attempt passes validation, so a retry that
+  // succeeds does not double-count them.
+  let attempts = 0;
+  const flaky = async (url, opts, onText) => {
+    attempts++;
+    await onText(feedDoc(jobBlock()));
+    if (attempts === 1) {
+      const err = new Error('HTTP 503 Service Unavailable');
+      err.status = 503;
+      throw err;
+    }
+    return { bytes: 0, complete: true };
+  };
+  const jobs = await loadLevelFeed({ fetchStream: flaky, urls: [LEVEL_CATALOGUE_URLS[0]] });
+  check(
+    jobs.length === 1 && attempts === 2,
+    'loadLevelFeed keeps a retried part\u2019s jobs exactly once',
+    `dedup jobs: ${jobs.length}, attempts: ${attempts}`,
+  );
+}
+{
+  // A 503 that never clears exhausts the bounded retry and throws — it
+  // does not return a partial board as complete.
+  let attempts = 0;
+  const failing = async () => {
+    attempts++;
+    const err = new Error('HTTP 503 Service Unavailable');
+    err.status = 503;
+    throw err;
+  };
+  let err = null;
+  try {
+    await loadLevelFeed({ fetchStream: failing, urls: [LEVEL_CATALOGUE_URLS[0]] });
+  } catch (e) { err = e; }
+  check(
+    err && /503/.test(err.message) && attempts === 3,
+    'loadLevelFeed throws after exhausting the bounded retry (3 attempts)',
+    `exhausted error: ${err?.message}, attempts: ${attempts}`,
+  );
+}
+{
+  // A non-retryable failure is not retried: one attempt, same error.
+  let attempts = 0;
+  const failing = async () => {
+    attempts++;
+    const err = new Error('HTTP 404 Not Found');
+    err.status = 404;
+    throw err;
+  };
+  let err = null;
+  try {
+    await loadLevelFeed({ fetchStream: failing, urls: [LEVEL_CATALOGUE_URLS[0]] });
+  } catch (e) { err = e; }
+  check(
+    err && /404/.test(err.message) && attempts === 1,
+    'loadLevelFeed does not retry a non-retryable 404',
+    `404 error: ${err?.message}, attempts: ${attempts}`,
+  );
+}
+{
+  // A part that fails validation is not retried either: a wrong-shape
+  // response would fail the same way on every attempt.
+  let attempts = 0;
+  const wrongShape = async (url, opts, onText) => {
+    attempts++;
+    await onText('<html><body>not a feed</body></html>');
+    return { bytes: 0, complete: true };
+  };
+  let err = null;
+  try {
+    await loadLevelFeed({ fetchStream: wrongShape, urls: [LEVEL_CATALOGUE_URLS[0]] });
+  } catch (e) { err = e; }
+  check(
+    err && /no <jobs> element/.test(err.message) && attempts === 1,
+    'loadLevelFeed does not retry a part that fails validation',
+    `validation error: ${err?.message}, attempts: ${attempts}`,
+  );
 }
 
 // ── 7. listingIdentity — the same posting at its Level page is already seen ──
