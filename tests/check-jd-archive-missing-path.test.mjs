@@ -51,7 +51,7 @@ test('an empty or missing --reports-dir or --tracker value exits 2 instead of ch
   for (const args of [['--reports-dir='], ['--reports-dir', ''], ['--reports-dir'], ['--tracker='], ['--tracker', ''], ['--tracker']]) {
     const r = run(...args);
     assert.equal(r.status, 2, `${args.join(' ')}\n${describeSpawn(r)}`);
-    assert.match(r.stderr, /--(reports-dir|tracker) requires a path/);
+    assert.match(r.stderr, /--(reports-dir|tracker) requires a (?:value|path)/);
   }
 });
 
@@ -60,4 +60,20 @@ test('control: existing paths, and --no-tracker with a missing --tracker, run as
   assert.equal(ok.status, 0, describeSpawn(ok));
   const skipped = run('--reports-dir', join(root, 'reports'), '--jds-dir', join(root, 'jds'), '--no-tracker', '--tracker', join(root, 'gone.md'));
   assert.equal(skipped.status, 0, describeSpawn(skipped));
+});
+
+test('a missing --jds-dir operand is a usage error', () => {
+  for (const args of [['--jds-dir'], ['--jds-dir='], ['--jds-dir', ''], ['--jds-dir', '--no-tracker']]) {
+    const r = run(...args);
+    assert.equal(r.status, 2, describeSpawn(r));
+    assert.match(r.stderr, /--jds-dir requires a (?:value|path)/);
+    assert.equal(r.stdout, '');
+  }
+});
+
+test('an unknown flag is a usage error even alongside --help', () => {
+  const r = run('--jds-dri=custom', '--help');
+  assert.equal(r.status, 2, describeSpawn(r));
+  assert.match(r.stderr, /unrecognized flag.*--jds-dri/);
+  assert.equal(r.stdout, '');
 });

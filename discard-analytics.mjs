@@ -31,6 +31,7 @@ import { join } from 'path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, safeIntFlag, validateFlags } from './lib/cli-flags.mjs';
+import { localToday } from './lib/local-today.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 /**
@@ -210,6 +211,13 @@ if (isMainModule(import.meta.url)) {
   // November 1-9, "2026/11/01" dropped every entry and "11/01/2026" kept them all.
   if (sinceArg !== null && !parseDate(sinceArg)) {
     console.error(`Error: --since expects a date as YYYY-MM-DD, got "${sinceArg}"\n${USAGE}`);
+    process.exit(1);
+  }
+  // A future --since is a usage error too, matching github-evidence: it can
+  // only filter out every entry, so "no discards" would read as "no filter
+  // rejections" when the date was simply mistyped.
+  if (sinceArg !== null && sinceArg.trim() > localToday()) {
+    console.error(`Error: --since must be on or before today (${localToday()}), got "${sinceArg}"\n${USAGE}`);
     process.exit(1);
   }
   const sinceDate = sinceArg?.trim() ?? null;

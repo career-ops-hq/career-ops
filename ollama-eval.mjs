@@ -36,6 +36,7 @@ import {
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import {
@@ -386,7 +387,7 @@ try {
     model:    modelName,
     messages: [
       { role: 'system', content: systemPrompt },
-      { role: 'user',   content: `JOB DESCRIPTION TO EVALUATE:\n\n${jdText}` },
+      { role: 'user',   content: untrustedInput(jdText) },
     ],
     // stream:true so response headers arrive with the FIRST token. With stream:false
     // Ollama sends nothing until the whole report is generated, and Node's undici client

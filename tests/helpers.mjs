@@ -848,25 +848,37 @@ const STACK_FRAME_RE = /^ {4}at \S.*:\d+:\d+\)?$/m;
  * the intended rejection, but also an uncaught TypeError (Node exits 1 for that
  * too), a signal, and the 30 s timeout. A script that crashed on the bad input
  * therefore read as "correctly rejected". This requires the expected exit
- * status, no signal, the expected message on stderr, and no stack trace there,
- * so a crash whose text happens to contain the message still fails.
+ * status, no signal, the expected message, and no stack trace on stderr, so a
+ * crash whose text happens to contain the message still fails.
+ *
+ * The message is matched on stderr, stdout, or both, wherever the script
+ * reports it (validate-portals.mjs prints its errors to stdout). At least one
+ * is required: a check with no message cannot tell a refusal from a crash.
  *
  * @param {string} cmd - Executable, resolved through the run() allowlist.
  * @param {string[]} args - Argument vector.
- * @param {{stderr: string|RegExp, status?: number|null}} expected - The rejection:
- *   a substring (or pattern) stderr must contain, and the exit status (default 1).
- *   A signal-killed child has status null; it still never passes, since any
- *   signal is refused.
+ * @param {{stderr?: string|RegExp, stdout?: string|RegExp, status?: number|null}} expected -
+ *   The rejection: a substring (or pattern) stderr and/or stdout must contain,
+ *   and the exit status (default 1). A signal-killed child has status null; it
+ *   still never passes, since any signal is refused.
  * @param {object} [opts={}] - Passed through to run().
  * @returns {boolean} True only for the intended rejection. On false,
  *   formatRunFailure() describes what the child actually did.
  */
-export function runRejects(cmd, args, { stderr, status = 1 }, opts = {}) {
+export function runRejects(cmd, args, { stderr, stdout, status = 1 }, opts = {}) {
+  if (stderr === undefined && stdout === undefined) {
+    throw new Error('runRejects() needs an expected stderr or stdout message');
+  }
   if (run(cmd, args, opts) !== null) return false;
   const f = lastFailure;
   if (!f || f.signal !== null || f.status !== status) return false;
   if (STACK_FRAME_RE.test(f.stderr)) return false;
-  return typeof stderr === 'string' ? f.stderr.includes(stderr) : stderr.test(f.stderr);
+  return matchesExpected(f.stderr, stderr) && matchesExpected(f.stdout, stdout);
+}
+
+function matchesExpected(text, expected) {
+  if (expected === undefined) return true;
+  return typeof expected === 'string' ? text.includes(expected) : expected.test(text);
 }
 
 /**
