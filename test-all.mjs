@@ -1246,7 +1246,7 @@ try {
     // something still notices it creeping. Nothing did: the reason
     // tracker-writer-lock-tests.mjs was killed rather than flagged is that
     // spending 29 of its 30 seconds looked exactly like spending 2 — the suite
-    // reported "runs OK" either way, right up to the run where it did not.
+    // reported a pass either way, right up to the run where it did not.
     //
     // So the ceiling is not the only signal any more. A script that eats most
     // of its budget says so while it is still passing, which is the point at
@@ -1262,7 +1262,7 @@ try {
     const status = result !== null ? 0 : (failure?.status ?? null);
     const crashed = result === null && crashedBeforeRunning(failure);
     if (status === expectExit && !crashed) {
-      pass(expectExit === 0 ? `${name} runs OK` : `${name} exits ${expectExit} as declared`);
+      pass(`${name} exits ${expectExit} as declared`);
     } else if (allowFail && status !== null && !crashed) {
       // Allowed, not confirmed: the exit depends on user data a developer's
       // copy may carry, so say what happened rather than why it might have.
@@ -1440,14 +1440,15 @@ try {
     fail('verify-cv-facts treated script contents as visible CV facts');
   }
 
-  const visibleResult = run(NODE, ['verify-cv-facts.mjs', visibleMetric], {
+  if (runRejects(NODE, ['verify-cv-facts.mjs', visibleMetric], {
+    stderr: /Metric-like claims absent from sources:\n\s+- 918273645 users/,
+  }, {
     stdio: ['pipe', 'pipe', 'pipe'],
     env: factEnv,
-  });
-  if (visibleResult === null) {
+  })) {
     pass('verify-cv-facts still flags visible unsupported metrics');
   } else {
-    fail('verify-cv-facts missed a visible unsupported metric');
+    fail(`verify-cv-facts missed a visible unsupported metric${formatRunFailure()}`);
   }
 
   rmSync(tmp, { recursive: true, force: true });
@@ -2700,18 +2701,23 @@ for (const f of skillEntrypoints) {
   }
 }
 
-// Check user files are NOT tracked (gitignored)
+// Check user files are NOT tracked and are gitignored. Untracked alone is not
+// enough: a file missing from .gitignore is one `git add .` away from a commit.
+// A failed git command is a failure here, never a pass.
 const userFiles = [
   'config/profile.yml', 'modes/_profile.md', 'portals.yml',
 ];
 for (const f of userFiles) {
   const tracked = run('git', ['ls-files', f]);
-  if (tracked === '') {
-    pass(`User file gitignored: ${f}`);
-  } else if (tracked === null) {
-    pass(`User file gitignored: ${f}`);
-  } else {
+  if (tracked === null) {
+    fail(`git ls-files failed for ${f}${formatRunFailure()}`);
+  } else if (tracked !== '') {
     fail(`User file IS tracked (should be gitignored): ${f}`);
+  } else if (run('git', ['check-ignore', '-q', f]) === null) {
+    // check-ignore exits 1 for "not ignored" and 128 for an error; either fails.
+    fail(`User file is not gitignored: ${f}${formatRunFailure()}`);
+  } else {
+    pass(`User file untracked and gitignored: ${f}`);
   }
 }
 
@@ -6472,6 +6478,8 @@ tracked_companies:
   writeFileSync(emptyKeywordPath, `
 title_filter:
   positive: ["AI", "   "]
+location_filter:
+  allow: ["Remote", "   "]
 tracked_companies:
   - name: "Acme"
     careers_url: "https://jobs.lever.co/acme"
@@ -6548,18 +6556,16 @@ tracked_companies:
     fail('validate-portals should accept templates/portals.example.yml');
   }
 
-  const invalidProviderResult = run(NODE, ['validate-portals.mjs', '--file', invalidProviderPath]);
-  if (invalidProviderResult === null) {
+  if (runRejects(NODE, ['validate-portals.mjs', '--file', invalidProviderPath], { stdout: 'tracked_companies[0].provider: unknown provider "missing-provider"' })) {
     pass('validate-portals rejects unknown explicit providers');
   } else {
-    fail('validate-portals should reject unknown explicit providers');
+    fail(`validate-portals should reject unknown explicit providers${formatRunFailure()}`);
   }
 
-  const emptyKeywordResult = run(NODE, ['validate-portals.mjs', '--file', emptyKeywordPath]);
-  if (emptyKeywordResult === null) {
+  if (runRejects(NODE, ['validate-portals.mjs', '--file', emptyKeywordPath], { stdout: /title_filter\.positive\[1\]: keyword must not be empty\n.*location_filter\.allow\[1\]: keyword must not be empty/ })) {
     pass('validate-portals rejects empty title/location keywords');
   } else {
-    fail('validate-portals should reject empty title/location keywords');
+    fail(`validate-portals should reject empty title/location keywords${formatRunFailure()}`);
   }
 
   const duplicateCompanyResult = run(NODE, ['validate-portals.mjs', '--file', duplicateCompanyPath]);
@@ -6569,11 +6575,10 @@ tracked_companies:
     fail('validate-portals should warn on duplicate enabled company names');
   }
 
-  const badContentFilterResult = run(NODE, ['validate-portals.mjs', '--file', badContentFilterPath]);
-  if (badContentFilterResult === null) {
+  if (runRejects(NODE, ['validate-portals.mjs', '--file', badContentFilterPath], { stdout: 'content_filter.positive[1]: keyword must not be empty' })) {
     pass('validate-portals rejects empty content_filter keywords');
   } else {
-    fail('validate-portals should reject empty content_filter keywords');
+    fail(`validate-portals should reject empty content_filter keywords${formatRunFailure()}`);
   }
 
   const deadByTitleKeywordResult = run(NODE, ['validate-portals.mjs', '--file', deadByTitleKeywordPath]);
@@ -6583,11 +6588,10 @@ tracked_companies:
     fail('validate-portals should warn (not error) on a dead by_title_keyword entry');
   }
 
-  const badVisaFilterResult = run(NODE, ['validate-portals.mjs', '--file', badVisaFilterPath]);
-  if (badVisaFilterResult === null) {
+  if (runRejects(NODE, ['validate-portals.mjs', '--file', badVisaFilterPath], { stdout: /visa_filter\.require_mention: must be a boolean when set\n.*visa_filter\.positive\[1\]: keyword must not be empty/ })) {
     pass('validate-portals rejects invalid visa_filter (empty keyword / non-boolean require_mention)');
   } else {
-    fail('validate-portals should reject invalid visa_filter');
+    fail(`validate-portals should reject invalid visa_filter${formatRunFailure()}`);
   }
 
   rmSync(tmp, { recursive: true, force: true });
@@ -12114,9 +12118,7 @@ try {
     // --dry-run): must error, exit 1, and — critically — never reach the
     // write path.
     writeFileSync(tracker, seedTracker);
-    const checkResult = run(NODE, ['dedup-tracker.mjs', '--check'], { env });
-    const checkFailure = lastRunFailure();
-    if (checkResult === null && checkFailure?.status === 1 && /unrecognized flag/i.test(checkFailure.stderr)) {
+    if (runRejects(NODE, ['dedup-tracker.mjs', '--check'], { stderr: 'unrecognized flag(s): --check' }, { env })) {
       pass('dedup-tracker --check (unrecognized flag) errors and exits 1 (#2744 repro)');
     } else {
       fail(`dedup-tracker --check should error and exit 1 with an "unrecognized flag" message: ${formatRunFailure()}`);
@@ -12132,10 +12134,8 @@ try {
     // short-circuits, otherwise `dedup-tracker.mjs --help --check` would
     // exit 0 instead of erroring.
     writeFileSync(tracker, seedTracker);
-    const mixedResult = run(NODE, ['dedup-tracker.mjs', '--help', '--check'], { env });
-    const mixedFailure = lastRunFailure();
-    if (mixedResult === null && mixedFailure?.status === 1 && /unrecognized flag/i.test(mixedFailure.stderr)
-        && !/Usage:/.test(mixedFailure.stdout || '')) {
+    if (runRejects(NODE, ['dedup-tracker.mjs', '--help', '--check'], { stderr: 'unrecognized flag(s): --check' }, { env })
+        && !/Usage:/.test(lastRunFailure().stdout)) {
       pass('dedup-tracker --help --check still rejects the unrecognized flag (#2746)');
     } else {
       fail(`dedup-tracker --help+--check should still error, not exit clean: ${formatRunFailure()}`);
@@ -15933,10 +15933,14 @@ try {
   // the per-request call must NOT re-embed the full systemPrompt inline (that
   // would defeat stable-prefix caching and duplicate the context)
   const noInlinePrefix = !/generateContent\(\[[\s\S]*?\{\s*text:\s*systemPrompt\s*\}/.test(src);
-  // inline template, or a named turn (#5571 hands the same turn to the PII guard first in the same block)
+  // inline template, or a named turn (#5571 hands the same turn to the PII guard
+  // first in the same block). The named form is built either from the literal or
+  // from untrustedInput(), the shared data-not-instructions envelope every
+  // evaluator now spreads in.
+  const namedJdTurn = '(?:`JOB DESCRIPTION TO EVALUATE[^`]*`|untrustedInput\\([^)]*\\))';
   const carriesJdTurn =
     /generateContent\(`JOB DESCRIPTION TO EVALUATE/.test(src) ||
-    /(?:const|let|var)\s+(\w+)\s*=\s*`JOB DESCRIPTION TO EVALUATE[^`]*`[^{}]*?assertGoogleRequestAllowed\(\s*\{[^{}]*?\bturns:\s*\[\s*\1\s*\][^{}]*?\}\s*\);?[^{}]*?await\s+(?:\w+\.)?generateContent\(\s*\1\s*\)/.test(src);
+    new RegExp(`(?:const|let|var)\\s+(\\w+)\\s*=\\s*${namedJdTurn}[^{}]*?assertGoogleRequestAllowed\\(\\s*\\{[^{}]*?\\bturns:\\s*\\[\\s*\\1\\s*\\][^{}]*?\\}\\s*\\);?[^{}]*?await\\s+(?:\\w+\\.)?generateContent\\(\\s*\\1\\s*\\)`).test(src);
   if (usesSystemInstruction && noInlinePrefix && carriesJdTurn) {
     pass('gemini-eval moves the static prefix to systemInstruction and sends only the JD turn (#1709)');
   } else {

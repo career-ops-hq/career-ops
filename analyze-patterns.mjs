@@ -449,11 +449,17 @@ const GO_USE_RE = new RegExp(String.raw`(?<=\b(?:${GO_USE_WORDS})\s+)Go(?!\w)${G
 // spelling the technology uses (REST, Swift) and not before a prose noun that
 // makes them an adjective ("Swift turnaround"); "the rest of the week" and
 // "swift turnaround" must never read as a stack requirement.
-const AMBIGUOUS_TECH = new Map([['rest', 'REST'], ['swift', 'Swift']]);
+const AMBIGUOUS_TECH = new Map([['rest', 'REST'], ['swift', 'Swift'], ['rails', 'Rails'], ['ruby', 'Ruby'], ['java', 'Java']]);
 // A lowercase "rest" or "swift" is still the technology when the next word
 // says so ("rest API", "swift programming").
 const AMBIGUOUS_TECH_CONTEXT = {
   rest: /^\s+(?:apis?|services?|endpoints?|architecture|backends?|clients?|framework|interfaces?)\b/i,
+  // "guard rails", "rails against" and "a cup of java" / "ruby red" are prose;
+  // a lowercase rails/ruby/java names the stack only when the next words say
+  // so ("rails framework", "ruby on rails", "java developer", "java 17").
+  rails: /^\s+(?:framework|developers?|development|engineers?|engineering|apps?|applications?|code|api|backends?|web|projects?|experience|\d+)\b/i,
+  ruby: /^\s+(?:on\s+rails\b|developers?|development|engineers?|engineering|programming|gems?|code|backends?|experience)/i,
+  java: /^\s+(?:developers?|development|engineers?|engineering|programming|code|backends?|spring(?:boot)?|jdk|jvm|ee|se|experience|\d+)\b/i,
   // "swift programming" names the language outright. "swift development",
   // "swift engineers" and the like name it too, unless the phrase goes on as an
   // adjective ("swift development cycles", "swift code reviews").
@@ -461,6 +467,38 @@ const AMBIGUOUS_TECH_CONTEXT = {
     String.raw`^\s+(?:(?:programming|ios|language|codebase|swiftui)\b|(?:development|developers?|engineers?|engineering|apps?|code)\b(?!\s+(?:of(?!\s+(?:ios|ipados|macos|watchos|swiftui|mobile|apps?|applications?|software|iphone)\b)|cycles?|turnaround|delivery|iterations?|reviews?|sprints?|loops?|pace|releases?|response|feedback|process|strateg(?:y|ies)|plans?)\b))`,
     'i'),
 };
+// "ruby on rails" names both stacks even all-lowercase: the rails half carries
+// no following tech word, so the context rule above cannot see it. The Rails
+// mention is added from the "ruby on " prefix, deduped by index below.
+const RUBY_ON_RAILS_RE = /(?<=\bruby\s+on\s+)rails(?!\w)/gi;
+// "ruby red" is a colour, whatever the capitalization.
+// The one exception is the data structure: "Ruby red-black tree" is not the colour.
+// Any other "red-..." (red-colored, red-hot) and any "red" word stays prose.
+const RUBY_PROSE_NEXT = /^\s+red\b(?!-black(?:-tree)?\b)/i;
+// An all-caps JAVA / RUBY / RAILS is a deliberate spelling, not lowercase prose.
+const SHOUTED_TECH = new Set(['java', 'ruby', 'rails']);
+// A lowercase java / ruby / rails also names the stack in a skills phrase
+// ("lack of java", "experience with rails") or in a list next to another
+// technology ("java, spring", "python, java", "ruby/rails").
+const STACK_LEAD_IN = /(?:\b(?:lack\s+of|knowledge\s+of|experience\s+(?:with|in)|proficien(?:t|cy)\s+(?:in|with)|skills?\s+(?:in|with)|expertise\s+(?:in|with)|familiar(?:ity)?\s+with|background\s+in|strong|missing|without))\s+(?:(?:and|or)\s+)?$/i;
+const LIST_SEP = String.raw`\s*(?:,|/|&|\+|\band\b|\bor\b)\s*(?:(?:and|or)\s+)?`;
+const LIST_AFTER = new RegExp(`^${LIST_SEP}(${TECH_MENTION_RE.source}|spring(?:\\s*boot)?)`, 'i');
+const LIST_BEFORE = new RegExp(`(${TECH_MENTION_RE.source})${LIST_SEP}$`, 'i');
+/** Is the tech word a plain, unambiguous technology (not itself a lowercase ambiguous word)? */
+function isPlainTech(word) {
+  const lower = word.toLowerCase();
+  // java / ruby / rails vouch for one another in a list ("ruby/rails"); rest and
+  // swift do not, since they are ordinary words more often than not.
+  return !AMBIGUOUS_TECH.has(lower) || word === AMBIGUOUS_TECH.get(lower) || SHOUTED_TECH.has(lower);
+}
+/** Does a lowercase ambiguous word sit in a skills phrase or a list of technologies? */
+function inStackList(text, start, end) {
+  if (STACK_LEAD_IN.test(text.slice(0, start))) return true;
+  const after = LIST_AFTER.exec(text.slice(end));
+  if (after && isPlainTech(after[1])) return true;
+  const before = LIST_BEFORE.exec(text.slice(0, start));
+  return Boolean(before && isPlainTech(before[1]));
+}
 const SWIFT_PROSE_NEXT = /^\s+(?:turnaround|response|reply|delivery|action|decision|resolution|execution|onboarding|hiring|feedback|progress|growth|learner|learners|mover|movers|pace|paced|moving)\b/i;
 
 /**
@@ -475,12 +513,20 @@ export function extractTechMentions(description) {
     const exact = AMBIGUOUS_TECH.get(m[0].toLowerCase());
     if (exact) {
       const tail = text.slice(m.index + m[0].length);
-      if (m[0] !== exact && !AMBIGUOUS_TECH_CONTEXT[m[0].toLowerCase()]?.test(tail)) continue;
+      const lower = m[0].toLowerCase();
+      const shouted = SHOUTED_TECH.has(lower) && m[0] === m[0].toUpperCase();
+      if (m[0] !== exact && !shouted && !AMBIGUOUS_TECH_CONTEXT[lower]?.test(tail)
+        && !(SHOUTED_TECH.has(lower) && inStackList(text, m.index, m.index + m[0].length))) continue;
       if (exact === 'Swift' && SWIFT_PROSE_NEXT.test(text.slice(m.index + m[0].length))) continue;
+      if (exact === 'Ruby' && RUBY_PROSE_NEXT.test(text.slice(m.index + m[0].length))) continue;
     }
     hits.push({ index: m.index, tech: TECH_CANONICAL.get(m[0].toLowerCase()) || m[0] });
   }
   const goAt = new Set();
+  for (const m of text.matchAll(RUBY_ON_RAILS_RE)) {
+    if (hits.some((h) => h.index === m.index)) continue;
+    hits.push({ index: m.index, tech: 'Rails' });
+  }
   for (const re of [GO_MENTION_RE, GO_USE_RE]) {
     for (const m of text.matchAll(re)) {
       if (goAt.has(m.index)) continue;

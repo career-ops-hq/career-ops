@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   EMPTY_SCHEDULES_HINT,
+  FILTER_FALLBACK_NOTE,
   SCHEDULED_SCANS_INTRO,
   scanEngineDetail,
   scanEngineLabel,
@@ -52,4 +53,15 @@ test("weekday labels name the common sets and list the rest", () => {
   assert.equal(scheduleWeekdaysLabel([5, 4, 3, 2, 1]), "Mon-Fri");
   assert.equal(scheduleWeekdaysLabel([6, 0]), "Weekends");
   assert.equal(scheduleWeekdaysLabel([1, 3, 5]), "Mon, Wed, Fri");
+});
+
+test("the filter note says an empty list uses the portals.yml list", () => {
+  assert.match(FILTER_FALLBACK_NOTE, /empty/i);
+  assert.match(FILTER_FALLBACK_NOTE, /portals\.yml/);
+  assert.match(FILTER_FALLBACK_NOTE, /keywords set here take precedence/i);
+  assert.match(FILTER_FALLBACK_NOTE, /except when a saved company has its own positive title keywords/i);
+  assert.match(FILTER_FALLBACK_NOTE, /always_allow is kept even when a block list matches it, but never when block_hard/);
+  assert.match(FILTER_FALLBACK_NOTE, /scheduled full scan.*title_filter/i);
+  assert.match(FILTER_FALLBACK_NOTE, /always_allow/);
+  assert.doesNotMatch(FILTER_FALLBACK_NOTE, /stay excluded/);
 });
