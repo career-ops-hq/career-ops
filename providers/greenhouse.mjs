@@ -363,7 +363,13 @@ export default {
         // No opt-in, a probe, or no title filter to narrow the reads to: the
         // board stays readable, but description-based filters (content_filter,
         // visa, country eligibility) cannot judge these postings. Say so.
-        if (!probing) console.warn(`[greenhouse] ${entry.name}: board too large for content=true; read without descriptions, so description-based filters (content_filter, visa, country eligibility) cannot judge these postings.${fetchDetails ? '' : ' Set greenhouse.fetchDetails: true on this entry to fetch bodies for title-matched postings.'}`);
+        // Suggest the opt-in only where it would change something: without a
+        // title filter (the full ATS scan, or a portal entry with no title
+        // filter) fetchDetails has no postings to narrow the reads to.
+        const hint = !fetchDetails && titleWanted && boardSlug
+          ? ' Set greenhouse.fetchDetails: true on this entry to fetch bodies for title-matched postings.'
+          : '';
+        if (!probing) console.warn(`[greenhouse] ${entry.name}: board too large for content=true; read without descriptions, so description-based filters (content_filter, visa, country eligibility) cannot judge these postings.${hint}`);
       } else {
         const wanted = usable.filter(/** @param {any} j */ j => j.id != null && titleWanted(j.title));
         const candidates = wanted.slice(0, detailLimit);
