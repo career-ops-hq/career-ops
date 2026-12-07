@@ -8,8 +8,9 @@ import { usePathname } from "next/navigation";
 import { cn } from "@/lib/cn";
 import { CoMark } from "@/components/co-mark";
 import { AssistantConsole } from "@/components/assistant-console";
-import { MobileNav } from "@/components/mobile-nav";
+import { MobileNav, translateNavChip, translateNavLabel } from "@/components/mobile-nav";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { useT } from "@/components/i18n-provider";
 import { BackToTop } from "@/components/back-to-top";
 import { CommandPalette } from "@/components/command-palette";
 import { JobsProvider } from "@/components/jobs/job-store";
@@ -25,6 +26,7 @@ import { visibleNavItems, isActivePath } from "@/lib/nav-items";
 
 export function AppShell({ children, followupsEnabled }: { children: React.ReactNode; followupsEnabled: boolean }) {
   const pathname = usePathname();
+  const t = useT();
   const [collapsed, setCollapsed] = useState(false);
   useEffect(() => {
     try {
@@ -51,7 +53,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
         href="#main-content"
         className="sr-only rounded-md bg-brand text-sm font-medium text-brand-foreground focus:not-sr-only focus:fixed focus:px-3 focus:py-2 focus:left-3 focus:top-3 focus:z-[100] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50"
       >
-        Skip to content
+        {t("Skip to content")}
       </a>
       <MobileNav followupsEnabled={followupsEnabled} />
       <div className="flex min-h-screen">
@@ -63,10 +65,10 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             </span>
           </Link>
           <div className="mb-4 flex items-center gap-1 px-1">
-            <button type="button" onClick={toggleSidebar} aria-label="Hide sidebar" title="Hide sidebar" className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-foreground">
+            <button type="button" onClick={toggleSidebar} aria-label={t("Hide sidebar")} title={t("Hide sidebar")} className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-foreground">
               <PanelLeftClose className="size-4" />
             </button>
-            <button type="button" onClick={cycleWidth} aria-label="Change page width" title="Page width: small / medium / full" className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-foreground">
+            <button type="button" onClick={cycleWidth} aria-label={t("Change page width")} title={t("Page width: small / medium / full")} className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-foreground">
               <MoveHorizontal className="size-4" />
             </button>
           </div>
@@ -86,10 +88,10 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
                   )}
                 >
                   <Icon className="size-4" />
-                  {label}
+                  {translateNavLabel(t, label)}
                   {chip && (
                     <span className="ml-auto rounded-full border border-brand/30 bg-brand-soft px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-brand-text">
-                      {chip}
+                      {translateNavChip(t, chip)}
                     </span>
                   )}
                 </Link>
@@ -105,7 +107,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
           </div>
         </aside>
         {collapsed && (
-          <button type="button" onClick={toggleSidebar} aria-label="Show sidebar" title="Show sidebar"
+          <button type="button" onClick={toggleSidebar} aria-label={t("Show sidebar")} title={t("Show sidebar")}
             className="fixed left-3 top-3 z-30 hidden rounded-md border border-border bg-surface p-2 text-muted hover:text-foreground md:block print:hidden">
             <PanelLeftOpen className="size-4" />
           </button>

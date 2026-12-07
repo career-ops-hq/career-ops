@@ -158,7 +158,7 @@ export function sha256(text) {
  * agent must not re-propose it; that is what makes re-runs idempotent).
  */
 export function computeDelta(state, sources) {
-  const recorded = new Map(Object.entries(state.ingested || {}));
+  const recorded = new Map(Object.entries(state?.ingested || {}));
   return sources.map((s) => {
     if (!s.hash) return { ...s, status: s.status || 'error' };
     const prev = recorded.get(s.path);
@@ -166,6 +166,20 @@ export function computeDelta(state, sources) {
     if (prev.hash !== s.hash) return { ...s, status: 'changed' };
     return { ...s, status: 'ingested' };
   });
+}
+
+function toNullProtoLedger(raw) {
+  const out = Object.create(null);
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [key, value] of Object.entries(raw)) {
+    Object.defineProperty(out, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out;
 }
 
 /**
@@ -179,9 +193,9 @@ class StateError extends Error {
   constructor(message) { super(message); this.name = 'StateError'; }
 }
 
-function loadState() {
+export function loadState() {
   // Absent is a first run — an empty ledger is correct.
-  if (!existsSync(STATE_FILE)) return { ingested: {} };
+  if (!existsSync(STATE_FILE)) return { ingested: toNullProtoLedger(null) };
   let parsed;
   try {
     parsed = JSON.parse(readFileSync(STATE_FILE, 'utf-8'));
@@ -202,9 +216,11 @@ function loadState() {
   // Absent is an empty ledger and `{}` is right. Present but not an object is
   // the same silent reset one level down — it was replaced with `{}` and then
   // written back by commitState, so every reviewed document looked new again.
-  if (parsed.ingested === undefined || parsed.ingested === null) parsed.ingested = {};
+  if (parsed.ingested === undefined || parsed.ingested === null) parsed.ingested = toNullProtoLedger(null);
   else if (typeof parsed.ingested !== 'object' || Array.isArray(parsed.ingested)) {
     throw new StateError(`${STATE_FILE} has an "ingested" that is not an object — fix or delete it.`);
+  } else {
+    parsed.ingested = toNullProtoLedger(parsed.ingested);
   }
   return parsed;
 }
@@ -510,7 +526,7 @@ async function commitState(result, only = []) {
   try {
     const all = only === COMMIT_ALL;
     const state = loadState();
-    state.ingested = state.ingested || {};
+    state.ingested = state.ingested || toNullProtoLedger(null);
     const now = new Date().toISOString();
     let count = 0;
     for (const s of computeDelta(state, result.sources.filter(source => source.status !== 'ingested'))) {
@@ -525,7 +541,12 @@ async function commitState(result, only = []) {
         mkdirSync(SNAPSHOT_DIR, { recursive: true });
         writeFileAtomic(join(SNAPSHOT_DIR, snapshotFileName(s.path)), s.text);
       }
-      state.ingested[s.path] = { hash: s.hash, ingestedAt: now };
+      Object.defineProperty(state.ingested, s.path, {
+        value: { hash: s.hash, ingestedAt: now },
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
       count += 1;
     }
     // Atomic for the same reason as hired-share's: a truncating write that is
@@ -673,8 +694,9 @@ function readSourceText(target, flag) {
  *     then the full text, so the agent reads it exactly as it would --text.
  *     The next --commit writes the snapshot, so this happens once per source.
  */
-function diffSource({ path, text }) {
-  const entry = loadState().ingested[path];
+export function diffSource({ path, text }) {
+  const ingested = loadState().ingested;
+  const entry = ingested && Object.hasOwn(ingested, path) ? ingested[path] : undefined;
   if (entry && entry.hash === sha256(text)) {
     return `intake: ${path} is unchanged since it was last committed (${entry.ingestedAt || 'date unknown'}).\n`;
   }

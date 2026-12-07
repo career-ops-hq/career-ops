@@ -46,6 +46,7 @@ import { createHash, randomUUID } from 'crypto';
 import { join, resolve } from 'path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 
 const ROOT = getCareerOpsRoot();
 const DEFAULT_TTL_MS = 30 * 60 * 1000;
@@ -203,26 +204,70 @@ export function describeActiveOwner(owner) {
   return `another session appears to already be active on "${owner.key}"${label}, started ${when} — continuing anyway`;
 }
 
-function runCli() {
-  const [,, cmd, arg] = process.argv;
-  const labelIdx = process.argv.indexOf('--label');
-  const label = labelIdx > -1 ? process.argv[labelIdx + 1] : undefined;
-  const tokenIdx = process.argv.indexOf('--token');
-  const token = tokenIdx > -1 ? process.argv[tokenIdx + 1] : undefined;
-  const ttlIdx = process.argv.indexOf('--ttl-ms');
-  const ttlMs = ttlIdx > -1 ? Number(process.argv[ttlIdx + 1]) : undefined;
+const USAGE = [
+  'Usage: node session-activity.mjs <claim|check|release|gc> [key] [options]',
+  '',
+  '  claim <key> [--label text] [--ttl-ms N]   Claim key as active (never blocks)',
+  '  check <key>                                Report whether key is currently claimed',
+  '  release <key> --token <token>              Release a claim this caller owns',
+  '  gc                                          Remove stale sentinels',
+  '',
+].join('\n');
 
-  if (cmd === '--help' || cmd === '-h' || !cmd) {
-    process.stdout.write([
-      'Usage: node session-activity.mjs <claim|check|release|gc> [key] [options]',
-      '',
-      '  claim <key> [--label text] [--ttl-ms N]   Claim key as active (never blocks)',
-      '  check <key>                                Report whether key is currently claimed',
-      '  release <key> --token <token>              Release a claim this caller owns',
-      '  gc                                          Remove stale sentinels',
-      '',
-    ].join('\n'));
+const KNOWN_FLAGS = ['--label', '--token', '--ttl-ms', '--help', '-h'];
+const VALUE_FLAGS = ['--label', '--token', '--ttl-ms'];
+
+// Positional argv entries: the subcommand, its key, and any extras. Value
+// flags and their operands are not positionals; validateFlags has already
+// rejected every other `--flag` spelling by the time this runs.
+function positionals(argv) {
+  const out = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (VALUE_FLAGS.includes(arg)) { i++; continue; }
+    if (VALUE_FLAGS.some((f) => arg.startsWith(`${f}=`))) continue;
+    out.push(arg);
+  }
+  return out;
+}
+
+// --ttl-ms feeds the staleness comparison `Date.now() - mtime > ttlMs`
+// directly. A NaN (e.g. `--ttl-ms abc`) makes every comparison false, so a
+// mistyped TTL would silently produce claims that never expire; a zero or
+// negative TTL makes every claim instantly stale. Neither is a usable TTL, so
+// reject both instead of running with a staleness window nobody asked for.
+function parseTtlMs(argv) {
+  const raw = flagValue(argv, '--ttl-ms');
+  if (raw === undefined) return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) {
+    process.stderr.write(`session-activity: --ttl-ms must be a positive number of milliseconds, got "${raw}"\n`);
+    process.exit(1);
+  }
+  return n;
+}
+
+function runCli(argv = process.argv.slice(2)) {
+  // Fail fast on a mistyped or valueless flag before it can fall through to
+  // default behavior (validateFlags also owns --help/-h). Without this,
+  // `claim key --labl x` silently claimed with no label, and
+  // `claim key --label --ttl-ms 500` silently stored "--ttl-ms" AS the label.
+  validateFlags(argv, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
+  const [cmd, arg, ...extra] = positionals(argv);
+  const label = flagValue(argv, '--label');
+  const token = flagValue(argv, '--token');
+  const ttlMs = parseTtlMs(argv);
+
+  if (!cmd) {
+    process.stdout.write(USAGE);
     return 0;
+  }
+
+  // Each subcommand takes at most one positional (its key); gc takes none.
+  const extraPositional = cmd === 'gc' ? (arg ?? extra[0]) : extra[0];
+  if (extraPositional !== undefined) {
+    process.stderr.write(`session-activity: unexpected argument "${extraPositional}"\n`);
+    return 1;
   }
 
   if (cmd === 'claim') {

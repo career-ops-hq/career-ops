@@ -220,3 +220,37 @@ test('--help prints usage and does not validate', () => {
   assert.match(r.stdout, /Usage: node validate-template-pack\.mjs/);
   assert.doesNotMatch(r.stdout, /✓/);
 });
+
+// The installer copies only the declared HTML, so a stylesheet in another file
+// would never arrive and the CV would render unstyled (#5953).
+const styled = (head) => pack(basePack(), {
+  'templates/cv-template.plain.html': CV.replace('<body>', `<head>${head}</head><body>`),
+  'templates/theme.css': 'body{color:red}',
+});
+
+test('a template that loads its stylesheet from another file is refused', () => {
+  for (const head of [
+    '<link rel="stylesheet" href="theme.css">',
+    '<LINK REL="alternate STYLESHEET" HREF=./theme.css>',
+    '<link rel="stylesheet" href="theme&#46;css">',
+    '<style>@import "theme.css";</style>',
+    '<style>@import url(theme.css);</style>',
+    '<style>@import url("theme.css") screen;</style>',
+  ]) {
+    has(validatePack(styled(head)), /cv-template\.plain\.html: linked-stylesheet: .*theme/);
+  }
+});
+
+test('inline CSS, data: stylesheets and local fonts are not linked stylesheets', () => {
+  for (const head of [
+    '<style>body{color:red}</style>',
+    '<style>@font-face{font-family:x;src:url("./fonts/x.woff2")}</style>',
+    '<style>/* @import "theme.css"; */ p::after{content:"@import url(theme.css)"}</style>',
+    '<style>@import url("data:text/css,body{}");</style>',
+    '<link rel="stylesheet" href="data:text/css,body{}">',
+    '<link rel="icon" href="theme.css">',
+  ]) {
+    assert.deepEqual(validatePack(styled(head)), [], head);
+  }
+});
+

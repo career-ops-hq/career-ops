@@ -1060,7 +1060,7 @@ export function scanHtml(html) {
 // only inside url(), image-set() or right after @import. @namespace takes a
 // namespace name, not a resource. Escapes are decoded in names and values.
 const CSS_IDENT = /(?:[a-zA-Z0-9_-]|[^\x00-\x7f]|\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\n\r\f])?|[^\n\r\f]))+/y;
-function cssRequestUrls(source) {
+function cssRequestUrls(source, { importsOnly = false } = {}) {
   // Input preprocessing: CRLF, CR and FF are LF, so a string ends at a CR and a
   // backslash-CRLF is one line continuation.
   const css = source.replace(/\r\n?|\f/g, '\n');
@@ -1074,7 +1074,7 @@ function cssRequestUrls(source) {
   const ident = (at) => { CSS_IDENT.lastIndex = at; const m = CSS_IDENT.exec(css); return m ? m[0] : null; };
   const isSpace = (c) => c === ' ' || c === '\t' || c === '\n';
   // A filter reference to an external document is not requested (probed); every other url() is.
-  const wanted = () => atRule !== 'namespace' && property !== 'filter' && property !== '-webkit-filter';
+  const wanted = () => (importsOnly ? atRule === 'import' : atRule !== 'namespace' && property !== 'filter' && property !== '-webkit-filter');
   while (i < css.length) {
     const c = css[i];
     if (c === '/' && css[i + 1] === '*') {
@@ -1165,6 +1165,9 @@ function fetchedUrls({ raw, name, media, svg, ns, frameset }) {
   return urls;
 }
 
+// A style element with another type is not CSS; browsers ignore it.
+const cssStyleBodies = (doc) => doc.styles.filter(({ tag }) => /^(?:text\/css)?$/i.test(attrValue(tag, 'type') ?? '')).map(({ body }) => body);
+
 // Requests made by one scanned document, and by every iframe srcdoc inside it.
 // `inheritedBase` is the base URL of the document that holds the markup: a
 // srcdoc document inherits its parent's, and its own <base> wins. A srcdoc
@@ -1226,10 +1229,7 @@ function scanRequests(doc, depth = 0, inheritedBase = new URL(DOCUMENT_URL), sha
   }
   // Only CSS-bearing content: <style> bodies and style="" values. A title or
   // visible text that happens to contain url(...) is prose, not a request.
-  const sources = doc.styles
-    // A style element with another type is not CSS; browsers ignore it.
-    .filter(({ tag }) => /^(?:text\/css)?$/i.test(attrValue(tag, 'type') ?? ''))
-    .map(({ body }) => body);
+  const sources = cssStyleBodies(doc);
   for (const { raw } of doc.tags) {
     const inline = attrValue(raw, 'style');
     if (inline) sources.push(inline);
@@ -1297,6 +1297,32 @@ function documentsIn(doc, depth = 0) {
   }
   if (depth === 0) nestedDocuments.set(doc, docs);
   return docs;
+}
+
+/**
+ * The stylesheets a template loads from outside itself: <link rel="stylesheet">
+ * and @import. A data: URL carries its own CSS and does not count. Not a
+ * renderLint rule, because a user's own template may sit beside its stylesheet;
+ * a template pack installs only the HTML it declares (#5953).
+ *
+ * @param {string} path Template file to read.
+ * @returns {string[]} one URL per reference, empty when the file cannot be read
+ */
+export function linkedStylesheets(path) {
+  let html;
+  try { html = readFileSync(path, 'utf-8'); } catch { return []; } // renderLint reports the read error
+  const urls = [];
+  for (const doc of documentsIn(scanHtml(html))) {
+    for (const { raw, name, ns } of doc.tags) {
+      if (ns !== 'html' || name !== 'link') continue;
+      if ((attrValue(raw, 'rel') ?? '').toLowerCase().split(/[\t\n\f\r ]+/).includes('stylesheet')) urls.push(urlValue(raw, 'href') ?? '');
+    }
+    for (const body of cssStyleBodies(doc)) urls.push(...cssRequestUrls(body, { importsOnly: true }));
+  }
+  return urls.filter((u) => {
+    const v = normalizeUrl(u);
+    return v !== '' && !v.startsWith('{{') && !/^data:/i.test(v);
+  });
 }
 
 const RENDER_RULES = [

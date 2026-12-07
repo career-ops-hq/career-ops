@@ -49,7 +49,7 @@ direnv reload      # with direnv
 exit; nix develop  # without direnv
 ```
 
-The same applies after a career-ops update, because the updater runs `npm install`. The updater's own `playwright install chromium` step can't write to the Nix store either, so it pauses for up to two minutes and then reports `playwright install skipped`. Inside the dev shell, that message is expected.
+The same applies after a career-ops update, because the updater runs `npm install`. The updater doesn't download a browser on NixOS, so its output includes `playwright install skipped on NixOS`. That line is expected: the dev shell already provides the browsers.
 
 ## 3. Configure Playwright MCP
 

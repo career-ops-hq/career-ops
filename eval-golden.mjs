@@ -29,6 +29,7 @@ import { join, dirname } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const GOLDEN_DIR = join(ROOT, 'evals', 'golden');
@@ -53,9 +54,7 @@ const COST_PER_RUN_USD = {};
 // ---------------------------------------------------------------------------
 // CLI args
 // ---------------------------------------------------------------------------
-const args = process.argv.slice(2);
-if (args.includes('--help') || args.includes('-h')) {
-  console.log(`eval-golden.mjs — golden-set eval harness (#1354)
+const HELP = `eval-golden.mjs — golden-set eval harness (#1354)
 
   --replay         Replay recorded fixtures (default; offline, $0, deterministic)
   --live           Call the model live via openai-eval.mjs (needs key + cv.md)
@@ -65,9 +64,16 @@ if (args.includes('--help') || args.includes('-h')) {
   --allow-missing  Replay: grade only the recorded cases instead of failing on
                    cases with no fixture for --model
   --help           Show this help
-`);
-  process.exit(0);
-}
+`;
+
+const args = process.argv.slice(2);
+// Fail fast on a mistyped flag before it can fall through to the defaults:
+// `--modle gpt-4o-mini --allow-missing` silently graded the cheap-stub
+// fixtures and could print PASS at exit 0 — a verdict on a model nobody asked
+// about. validateFlags also owns --help/-h (an unknown flag still errors even
+// when --help is present).
+validateFlags(args, ['--replay', '--live', '--model', '--golden', '--fixtures', '--allow-missing', '--help', '-h'], HELP,
+  { valueFlags: ['--model', '--golden', '--fixtures'], requireOperand: true });
 
 const mode  = args.includes('--live') ? 'live' : 'replay';
 const model = argValue('--model') || 'cheap-stub';
@@ -78,14 +84,25 @@ const goldenDir = argValue('--golden') || GOLDEN_DIR;
 const fixtureDir = argValue('--fixtures') || join(dirname(goldenDir), 'fixtures');
 
 /**
- * Read the value following a `--flag` token in argv.
+ * Read a value flag in either spelling, `--flag value` or `--flag=value`.
  *
- * @param {string} flag - The flag whose following value to return.
- * @returns {string|undefined} The value, or undefined if the flag is absent/last.
+ * indexOf() alone could not see `--model=gpt-4o-mini`, so the run graded the
+ * cheap-stub fixtures under the default model id instead of the model asked
+ * for (with --allow-missing, a PASS at exit 0). An empty value, a missing one,
+ * or one that is another flag fell back to the default the same way; those now
+ * stop the run instead.
+ *
+ * @param {string} flag - The flag whose value to return.
+ * @returns {string|undefined} The value, or undefined if the flag is absent.
  */
 function argValue(flag) {
-  const i = args.indexOf(flag);
-  return i >= 0 && i + 1 < args.length ? args[i + 1] : undefined;
+  if (!hasFlag(args, flag)) return undefined;
+  const value = flagValue(args, flag);
+  if (value === undefined || value.trim() === '' || value.startsWith('--')) {
+    console.error(`❌  ${flag} requires a value`);
+    process.exit(1);
+  }
+  return value;
 }
 
 /**

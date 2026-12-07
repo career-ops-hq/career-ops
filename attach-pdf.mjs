@@ -14,7 +14,9 @@
  *
  * What it does:
  *   - copies the file into output/, named by the standard in lib/output-names.mjs
- *     when the row has a report, else {company}-{kind}-{candidate}-{date}.pdf;
+ *     when the row has a report, else {company}-{kind}-{candidate}-{date}.pdf,
+ *     or {company}-{role}-{kind}-{candidate}-{date}.pdf when another row at the
+ *     same company already holds that name for the same day;
  *     it never overwrites an existing file;
  *   - records it in data/pdf-index.tsv under the row's report number, or under
  *     `tracker:<#>` when the row has none (find.mjs reads that key; readers that
@@ -30,10 +32,10 @@
  * import. Zero LLM, zero network.
  */
 
-import { copyFileSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, unlinkSync } from 'fs';
-import { basename, dirname, join, relative, sep } from 'path';
+import { copyFileSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, closeSync, statSync, unlinkSync } from 'fs';
+import { basename, dirname, join, relative, resolve, sep } from 'path';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
-import { resolvePdfIndexPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
+import { pathIsInside, pathIsInsideCanonical, resolvePdfIndexPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { parseTrackerRows, parsePdfIndex } from './find.mjs';
 import { applyManifestRow } from './generate-pdf.mjs';
@@ -69,10 +71,13 @@ export function looksLikePdf(path) {
 /**
  * The output/ filename for an attached PDF.
  *
- * @param {{ trackerNum:number, company:string, reportNum:string|null }} row
- * @param {{ kind:'cv'|'cover', date:string, candidate:string, reportsDir:string }} opts
+ * `withRole` puts the role in a name without a report, for a second row at the
+ * same company on the same day: two roles, two different CVs, one plain name.
+ *
+ * @param {{ trackerNum:number, company:string, role?:string, reportNum:string|null }} row
+ * @param {{ kind:'cv'|'cover', date:string, candidate:string, reportsDir:string, withRole?:boolean }} opts
  */
-export function attachedName(row, { kind, date, candidate, reportsDir }) {
+export function attachedName(row, { kind, date, candidate, reportsDir, withRole = false }) {
   if (row.reportNum) {
     try {
       return buildOutputName({
@@ -84,8 +89,22 @@ export function attachedName(row, { kind, date, candidate, reportsDir }) {
       // No candidate name, or an ambiguous one: fall through to the legacy shape.
     }
   }
-  const parts = [kebab(row.company) || `row-${row.trackerNum}`, kind, kebab(candidate), date].filter(Boolean);
+  const parts = [kebab(row.company) || `row-${row.trackerNum}`, withRole ? kebab(row.role ?? '') : '', kind, kebab(candidate), date]
+    .filter(Boolean);
   return `${parts.join('-')}.pdf`;
+}
+
+/**
+ * The index key that `pdf` is recorded under, other than `key`, or null. Every
+ * kind counts: a cover letter's file is as taken as a CV's.
+ */
+export function otherKeyFor(indexText, pdf, key) {
+  for (const line of String(indexText ?? '').split('\n')) {
+    if (!line.trim() || line.startsWith('#')) continue;
+    const [k, path] = line.split('\t');
+    if (path === pdf && k?.trim() && k.trim() !== key) return k.trim();
+  }
+  return null;
 }
 
 /**
@@ -109,7 +128,7 @@ function candidateName(dataRoot) {
 }
 
 function parseArgs(argv) {
-  const opts = { positional: [], kind: 'cv', date: '', dryRun: false, missing: false, help: false };
+  const opts = { positional: [], kind: 'cv', date: null, dryRun: false, missing: false, help: false };
   for (const arg of argv) {
     if (arg === '--help' || arg === '-h') opts.help = true;
     else if (arg === '--dry-run') opts.dryRun = true;
@@ -120,7 +139,9 @@ function parseArgs(argv) {
     else opts.positional.push(arg);
   }
   if (!['cv', 'cover'].includes(opts.kind)) throw new Error(`--kind must be cv or cover, not "${opts.kind}"`);
-  if (opts.date && !isRealDate(opts.date)) throw new Error(`--date must be a real YYYY-MM-DD date, not "${opts.date}"`);
+  // An empty `--date=` (often a shell variable that came back empty) is refused,
+  // not read as "no date": the fallback would file the PDF under another day.
+  if (opts.date !== null && !isRealDate(opts.date)) throw new Error(`--date must be a real YYYY-MM-DD date, not "${opts.date}"`);
   return opts;
 }
 
@@ -181,21 +202,48 @@ export async function main(argv = process.argv.slice(2)) {
     console.error(`❌ No such file: ${file}`);
     return 1;
   }
-  if (!looksLikePdf(file)) {
+  // existsSync is true for a directory too, and reading one throws EISDIR.
+  if (!statSync(file).isFile() || !looksLikePdf(file)) {
     console.error(`❌ ${file} is not a PDF.`);
     return 1;
   }
 
   const workspaceRoot = resolveWorkspaceRootFor(dataRoot);
   const outputDir = join(workspaceRoot, 'output');
+  if (lstatSync(outputDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    console.error('❌ output/ is a symbolic link; refusing to attach PDF into it.');
+    return 1;
+  }
+  if (lstatSync(manifestPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    console.error(`❌ ${relative(workspaceRoot, manifestPath).split(sep).join('/')} is a symbolic link; refusing to modify it.`);
+    return 1;
+  }
   const date = opts.date || (isRealDate(row.date) ? row.date : localToday());
-  const name = attachedName(row, { kind: opts.kind, date, candidate: candidateName(dataRoot), reportsDir: join(workspaceRoot, 'reports') });
-  const target = join(outputDir, name);
-  const relTarget = relative(workspaceRoot, target).split(sep).join('/');
   const key = indexKeyFor(row);
+  const nameOpts = { kind: opts.kind, date, candidate: candidateName(dataRoot), reportsDir: join(workspaceRoot, 'reports') };
+  const relOf = (name) => relative(workspaceRoot, join(outputDir, name)).split(sep).join('/');
+  let name = attachedName(row, nameOpts);
+  // Another row at the same company, attached the same day, holds the plain name:
+  // name this one by its role too. A row attaching again keeps the refusal below.
+  const firstCandidate = join(outputDir, name);
+  const owner = lstatSync(firstCandidate, { throwIfNoEntry: false }) ? otherKeyFor(readIndex(), relOf(name), key) : null;
+  if (owner && row.role) name = attachedName(row, { ...nameOpts, withRole: true });
+  const target = join(outputDir, name);
+  const relTarget = relOf(name);
 
-  if (existsSync(target)) {
-    console.error(`❌ ${relTarget} already exists; nothing was copied. Move it away or pass another --date.`);
+  const targetStat = lstatSync(target, { throwIfNoEntry: false });
+  if (targetStat?.isSymbolicLink()) {
+    console.error(`❌ ${relTarget} is a symbolic link; nothing was copied.`);
+    return 1;
+  }
+  if (!pathIsInside(resolve(target), resolve(outputDir)) || !pathIsInsideCanonical(target, workspaceRoot)) {
+    console.error(`❌ Refusing to write ${relTarget} outside ${workspaceRoot}.`);
+    return 1;
+  }
+  if (targetStat) {
+    const holder = otherKeyFor(readIndex(), relTarget, key);
+    console.error(`❌ ${relTarget} already exists${holder ? ` (indexed under ${holder})` : ''}; nothing was copied. `
+      + 'Move it away first, or attach under the row it belongs to.');
     return 1;
   }
   if (opts.dryRun) {
@@ -215,7 +263,9 @@ export async function main(argv = process.argv.slice(2)) {
   } catch (err) {
     // Not indexed: remove the copy made above, so running the command again is not
     // stopped by its own leftover file.
-    try { unlinkSync(target); } catch { /* already gone */ }
+    try {
+      if (!lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(target);
+    } catch { /* already gone */ }
     console.error(`❌ Could not update ${relative(workspaceRoot, manifestPath).split(sep).join('/')}: ${err.message}. Nothing was attached.`);
     return 1;
   }

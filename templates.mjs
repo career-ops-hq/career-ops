@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadRegistry } from './lib/templates-registry.mjs';
+import { ID_RE } from './validate-template-pack.mjs';
 import { installPack, installedPacks, removePack } from './lib/templates-install.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 
@@ -53,7 +54,10 @@ function cmdList(root, log, lockRoot) {
 }
 
 function cmdAvailable(root, log, lockRoot) {
-  const reg = loadRegistry(root).packs;
+  const { packs: reg, invalid } = loadRegistry(root, { idRe: ID_RE });
+  // Named before anything is rendered: an entry that is not valid must not stop
+  // the valid ones that follow it.
+  for (const { file, problems } of invalid) log.error(`✗ templates-registry/${file} skipped: ${problems.join('; ')}`);
   if (!reg.length) { log.log('No packs in the registry yet.'); return 0; }
   const have = new Set(installedPacks(root, { lockRoot }).map((p) => p.id));
   for (const e of reg) {
@@ -68,7 +72,12 @@ async function cmdAdd(root, args, { clone, log, lockRoot }) {
   const { positional, flags, sha } = parsed;
   const target = positional[0];
   if (!target || positional.length > 1) { log.error(USAGE); return 2; }
-  const registered = loadRegistry(root).packs.find((p) => p.id === target || p.name === target);
+  const matches = loadRegistry(root, { idRe: ID_RE }).packs.filter((p) => p.id === target || p.name === target);
+  if (matches.length > 1) {
+    log.error(`"${target}" matches more than one registry entry (${matches.map((p) => p.id).join(', ')}); run \`node templates.mjs available\` and add by id.`);
+    return 1;
+  }
+  const registered = matches[0];
   let result;
   if (registered) {
     if (sha) { log.error('--sha applies to an unregistered owner/repo; a registered pack installs at its pinned commit.'); return 2; }
