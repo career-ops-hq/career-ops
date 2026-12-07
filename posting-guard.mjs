@@ -1024,6 +1024,12 @@ function maskStringsAndUrls(s, esc) {
         const ch = a[p];
         a[p] = ' ';
         p++;
+        // The splitter preserves a quoted backslash pair as two characters
+        // with no escape flag, so an escaped quote reaches this scan
+        // looking like a closer. Consume the pair before testing for one,
+        // or the real closing quote starts a second mask that hides what
+        // follows the string (e.g. a var() reference).
+        if (ch === '\\' && p < a.length) { a[p] = ' '; p++; continue; }
         if (!escAt(p - 1) && (ch === q || ch === '\n' || ch === '\r' || ch === '\f')) break;
       }
       k = p;
@@ -1053,6 +1059,15 @@ function maskStringsAndUrls(s, esc) {
   return a.join('');
 }
 
+// A var( match counts only when it starts a function token: an escaped
+// character or a name code point before the v makes it part of a longer
+// identifier (verified in Chrome: the function "url(var(" holds no var()
+// reference). Shared by the substitution scan and the dependency scan so a
+// phantom reference can neither expose nor hide text.
+function isVarFunctionStart(masked, esc, index) {
+  return index === 0 || !((esc && esc[index - 1]) || isCssNameChar(masked[index - 1]));
+}
+
 // The top-level var() calls in a value: referenced name, fallback text (null
 // when absent) and the call span. An unclosed call is invalid CSS and stops
 // the scan, matching how the browser drops the declaration.
@@ -1062,10 +1077,7 @@ function scanVarCalls(s, esc = null) {
   const re = /var\(\s*(--[\w-]+)/g;
   let m;
   while ((m = re.exec(masked)) !== null) {
-    // var( must start a function token: an escaped character or a name code
-    // point before the v makes it part of a longer identifier (verified in
-    // Chrome: the function "url(var(" holds no var() reference).
-    if (m.index > 0 && ((esc && esc[m.index - 1]) || isCssNameChar(masked[m.index - 1]))) continue;
+    if (!isVarFunctionStart(masked, esc, m.index)) continue;
     let level = 1;
     let end = m.index + m[0].length;
     while (end < masked.length && level > 0) {
@@ -1117,7 +1129,10 @@ function customPropGraph(decls) {
       const masked = maskStringsAndUrls(d.val, d.esc || null);
       const re = /var\(\s*(--[\w-]+)/g;
       let m;
-      while ((m = re.exec(masked)) !== null) if (decls.has(m[1])) refs.add(m[1]);
+      while ((m = re.exec(masked)) !== null) {
+        if (!isVarFunctionStart(masked, d.esc || null, m.index)) continue;
+        if (decls.has(m[1])) refs.add(m[1]);
+      }
     }
     edges.set(name, refs);
   }
