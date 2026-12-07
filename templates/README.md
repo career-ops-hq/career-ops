@@ -121,7 +121,7 @@ Each entry in `templates`:
 
 Declared paths must name their file directly. An absolute path, a path that leaves the pack, a `..` segment and a symlink that resolves outside the pack all fail. Fields not listed here are not checked.
 
-Every declared template must carry the placeholders `validateTemplate` requires, and must pass `renderLint`: a script, remote asset or other construct the renderer drops fails the pack, with no advisory tier.
+Every declared template must carry the placeholders `validateTemplate` requires, and must pass `renderLint`: a script, remote asset or other construct the renderer drops fails the pack, with no advisory tier. Keep the CSS inline: a `<link rel="stylesheet">` or `@import` that loads another file also fails, because only the declared HTML is installed. A `data:` URL is fine.
 
 The validator lives in career-ops and imports `./cv-templates.mjs` and `./lib/is-main-module.mjs`, so a pack checkout does not contain it. Run it from a career-ops checkout, after `npm install --ignore-scripts` there, and pass the pack directory:
 
