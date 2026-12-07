@@ -7,9 +7,11 @@
 // kept number. Delete: nothing moves; readers stop counting the dead number and
 // the delete notice names what it leaves behind.
 import { pass, fail, rmSync, ROOT } from './helpers.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 import assert from 'node:assert';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { analyze, parseStatusLog, foldObservations } from '../funnel-velocity.mjs';
@@ -48,7 +50,40 @@ const INTERVIEWS = [
   '| Globex | Data Engineer | Scheduled | 2026-10-21 | #12 in tracker |',
   ''].join('\n');
 
-function sandbox(fn) {
+// The same posting where the kept row is already the furthest along: #9's
+// history still moves to #7, but no status is promoted.
+const TRACKER_NO_PROMOTION = ['# Applications Tracker', '', HEADER, SEP,
+  '| 7 | 2026-10-01 | Acme | Platform Engineer | 4.5/5 | Applied | ❌ | [40](reports/040-acme.md) |  |',
+  '| 9 | 2026-09-28 | Acme | Platform Engineer | 4.0/5 | Evaluated | ❌ | [40](reports/040-acme.md) |  |',
+  ''].join('\n');
+const STATUS_LOG_NO_PROMOTION = [
+  '9\t2026-09-28\t-\tEvaluated\tset-status\t',
+  '7\t2026-10-01\t-\tEvaluated\tset-status\t',
+  '7\t2026-10-03\tEvaluated\tApplied\tset-status\t',
+  ''].join('\n');
+
+// A preload that sees every append to status-log.tsv: it writes each one's text
+// to ledger-appends.jsonl and, with `refuse`, fails it, as a ledger that cannot
+// be written would. It replaces fs.appendFileSync and republishes it with
+// syncBuiltinESMExports() so the ESM import in tracker-utils.mjs sees it
+// (close-stale.test.mjs does the same). Reads of the ledger still work.
+function ledgerPreload(dir, { refuse }) {
+  const preload = join(dir, 'watch-ledger.mjs');
+  writeFileSync(preload, `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const realAppend = fs.appendFileSync;
+fs.appendFileSync = function appendFileSync(path, data, options) {
+  if (!String(path).endsWith('status-log.tsv')) return realAppend.call(this, path, data, options);
+  realAppend(${JSON.stringify(join(dir, 'ledger-appends.jsonl'))}, JSON.stringify(String(data)) + '\\n');
+  if (${refuse}) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+  return realAppend.call(this, path, data, options);
+};
+syncBuiltinESMExports();
+`);
+  return preload;
+}
+
+function sandbox(fn, { tracker = TRACKER, log = STATUS_LOG, salary = SALARY, refuseLedger = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'row-removal-refs-'));
   const data = join(dir, 'data');
   mkdirSync(data, { recursive: true });
@@ -58,9 +93,9 @@ function sandbox(fn) {
     salary: join(data, 'salary-observations.tsv'),
     interviews: join(data, 'active-interviews.md'),
   };
-  writeFileSync(files.tracker, TRACKER);
-  writeFileSync(files.log, STATUS_LOG);
-  writeFileSync(files.salary, SALARY);
+  writeFileSync(files.tracker, tracker);
+  writeFileSync(files.log, log);
+  writeFileSync(files.salary, salary);
   writeFileSync(files.interviews, INTERVIEWS);
   const env = {
     ...process.env,
@@ -68,13 +103,17 @@ function sandbox(fn) {
     CAREER_OPS_TRACKER: '',
     CAREER_OPS_FOLLOWUPS: '',
     CAREER_OPS_TRACKER_DB: join(dir, 'applications.db'),
+    NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import ${pathToFileURL(ledgerPreload(dir, { refuse: refuseLedger })).href}`.trim(),
   };
   const node = (script, ...args) => {
     const r = spawnSync(process.execPath, [join(ROOT, script), ...args], { encoding: 'utf-8', env, timeout: 30_000 });
     return { ...r, all: `${r.stdout ?? ''}${r.stderr ?? ''}` };
   };
   const read = (k) => readFileSync(files[k], 'utf-8');
-  try { return fn({ node, read }); } finally { rmSync(dir, { recursive: true, force: true }); }
+  const appendsPath = join(dir, 'ledger-appends.jsonl');
+  const ledgerAppends = () => (existsSync(appendsPath) ? readFileSync(appendsPath, 'utf-8') : '')
+    .split('\n').filter(Boolean).map(l => JSON.parse(l));
+  try { return fn({ node, read, ledgerAppends }); } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 const timelineOf = (log, num) => foldObservations(parseStatusLog(log, STATES).observations).get(num) ?? [];
@@ -83,7 +122,7 @@ const velocity = (tracker, log) =>
 
 console.log('\ntracker row removal — dependent references');
 
-ok('merge: the kept row inherits the removed row\'s dated status history', () => sandbox(({ node, read }) => {
+ok('merge: the kept row inherits the removed row\'s dated status history', () => sandbox(({ node, read, ledgerAppends }) => {
   const r = node('dedup-tracker.mjs');
   assert.equal(r.status, 0, r.all);
   assert.ok(!/^\|\s*9\s*\|/m.test(read('tracker')), 'premise: #9 was removed');
@@ -95,7 +134,41 @@ ok('merge: the kept row inherits the removed row\'s dated status history', () =>
   assert.equal(applied.date, '2026-10-03');
   assert.ok(kept.some(o => o.to === 'Responded' && o.dayMath && o.date === '2026-10-10'), 'kept row #7 lost the Responded date');
   assert.deepEqual(timelineOf(log, 12).map(o => o.to), ['Applied'], 'other applications are untouched');
+  // The copies and the promotion line went in as one write.
+  const appends = ledgerAppends();
+  assert.equal(appends.length, 1, JSON.stringify(appends));
+  assert.match(appends[0], /^7\t2026-10-03\tEvaluated\tApplied\tset-status\tmoved from #9$/m);
+  assert.match(appends[0], /^7\t\d{4}-\d{2}-\d{2}\tEvaluated\tResponded\tdedup-tracker\tfrom #9$/m);
 }));
+
+ok('merge: with no status to promote, the removed row\'s history still moves to the kept row', () => sandbox(({ node, read }) => {
+  const r = node('dedup-tracker.mjs');
+  assert.equal(r.status, 0, r.all);
+  assert.ok(!/^\|\s*9\s*\|/m.test(read('tracker')), 'premise: #9 was removed');
+  const log = read('log');
+  assert.ok(!log.includes('dedup-tracker'), `premise: nothing was promoted:\n${log}`);
+  assert.equal(log, `${STATUS_LOG_NO_PROMOTION}7\t2026-09-28\t-\tEvaluated\tset-status\tmoved from #9\n`);
+}, { tracker: TRACKER_NO_PROMOTION, log: STATUS_LOG_NO_PROMOTION }));
+
+// A status-log that cannot be written: the copies and the promotion fail in one
+// append, and the tracker goes back. A directory in place of the ledger
+// (dedup-tracker-promotion-ledger.test.mjs) fails at the read, before the
+// append this case is about.
+for (const [label, fixture] of [
+  ['with a promotion', {}],
+  ['with no promotion', { tracker: TRACKER_NO_PROMOTION, log: STATUS_LOG_NO_PROMOTION }],
+]) {
+  ok(`merge: a failed status-log append ${label} leaves the tracker and every ledger as they were`, () => sandbox(({ node, read, ledgerAppends }) => {
+    const before = { tracker: read('tracker'), log: read('log'), salary: read('salary'), interviews: read('interviews') };
+    const r = node('dedup-tracker.mjs');
+    assert.ok(exitedNonZero(r), describeSpawn(r, 'expected dedup-tracker to fail on the status-log append'));
+    assert.match(r.all, /Could not write the status log \(.+\), so the tracker was put back: no duplicate was removed\./, r.all);
+    assert.doesNotMatch(r.all, /Written to|copied to the kept row|moved to the kept row/, r.all);
+    for (const k of Object.keys(before)) assert.equal(read(k), before[k], `${k} changed`);
+    assert.equal(ledgerAppends().length, 1, 'premise: the one append carrying the copies was tried and failed');
+    assert.match(ledgerAppends()[0], /moved from #9/);
+  }, { ...fixture, refuseLedger: true }));
+}
 
 ok('merge: velocity counts the merged application once', () => sandbox(({ node, read }) => {
   assert.equal(node('dedup-tracker.mjs').status, 0);
@@ -115,6 +188,19 @@ ok('merge: the kept row inherits the removed row\'s salary observations, once', 
   assert.equal(read('salary'), salary);
 }));
 
+ok('merge: a salary observation the kept row already has is not copied again', () => {
+  // The same recruiter call logged under both numbers before the merge.
+  const salary = `${SALARY}7\t2026-10-10\tstated\t150000\tUSD\trecruiter call\talready on the kept row\n`;
+  sandbox(({ node, read }) => {
+    const r = node('dedup-tracker.mjs');
+    assert.equal(r.status, 0, r.all);
+    assert.ok(!/^\|\s*9\s*\|/m.test(read('tracker')), 'premise: #9 was removed');
+    assert.equal(read('salary'), salary, 'no copy was written');
+    assert.doesNotMatch(r.all, /salary observation/, r.all);
+    assert.equal(getStatedObservations(parseObservations(read('salary')), 7).length, 1);
+  }, { salary });
+});
+
 ok('merge: an active-interviews reference to the removed row points at the kept row', () => sandbox(({ node, read }) => {
   assert.equal(node('dedup-tracker.mjs').status, 0);
   const refs = read('interviews').split('\n').map(extractTrackerRef).filter(n => n !== null);
@@ -125,8 +211,16 @@ ok('delete: velocity stops counting the deleted row', () => sandbox(({ node, rea
   assert.equal(velocity(read('tracker'), read('log')).appliedToResponded.n, 1, 'premise: #9 counts before the delete');
   const r = node('tracker.mjs', 'delete', '--num', '9');
   assert.equal(r.status, 0, r.all);
-  assert.equal(read('log'), STATUS_LOG, 'the ledger is append-only');
   assert.equal(velocity(read('tracker'), read('log')).appliedToResponded.n, 0);
+}));
+
+ok('delete: moves nothing, so the status-log, salary and active-interviews files are byte-identical', () => sandbox(({ node, read }) => {
+  const r = node('tracker.mjs', 'delete', '--num', '9');
+  assert.equal(r.status, 0, r.all);
+  assert.ok(!/^\|\s*9\s*\|/m.test(read('tracker')), 'premise: #9 was deleted');
+  assert.equal(read('log'), STATUS_LOG);
+  assert.equal(read('salary'), SALARY);
+  assert.equal(read('interviews'), INTERVIEWS);
 }));
 
 ok('delete: the notice names the status-log, salary and active-interviews references left behind', () => sandbox(({ node }) => {
