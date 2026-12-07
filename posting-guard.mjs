@@ -122,6 +122,18 @@ const CSS_IMPORTANT_RE = /^![\t\n\f\r ]*important$/i;
 // CSS simple blocks come in (), [] and {} flavours and only their matching
 // closer ends them (CSS Syntax L3).
 const BLOCK_MATCHING = { '(': ')', '[': ']', '{': '}' };
+
+// True when a '(' continues the identifier "url". Escapes decode before the
+// browser reads the name, so any escape spelling (\75 rl() is url() too;
+// "url" that is only the tail of a longer identifier (myurl() is a normal
+// function token whose contents nest blocks as usual.
+function isUrlFunctionStart(buf, esc) {
+  const n = buf.length;
+  if (n < 3 || buf.charCodeAt(n - 3) !== 117 || buf.charCodeAt(n - 2) !== 114 || buf.charCodeAt(n - 1) !== 108) return false;
+  if (n === 3) return true;
+  const at = n - 4;
+  return !esc[at] && !/[\p{L}\p{N}_-]/u.test(buf[at]);
+}
 const CSS_KEYWORDS = 'inherit|initial|unset|revert';
 // Absolute, font-relative, viewport and container length units (CSS Values 4).
 const CSS_LENGTH_UNITS = 'px|cm|mm|q|in|pt|pc|em|rem|ex|rex|ch|rch|cap|rcap|ic|ric|lh|rlh|vw|vh|vi|vb|vmin|vmax|svw|svh|svi|svb|lvw|lvh|lvi|lvb|dvw|dvh|dvi|dvb|cqw|cqh|cqi|cqb|cqmin|cqmax';
@@ -615,6 +627,20 @@ function scanValue(text, esc) {
     }
     if (esc[k]) continue;
     if (ch === '"' || ch === "'") { q = ch; continue; }
+    // An unquoted url() is one token ending at the first unescaped ')' or
+    // EOF; the brackets inside open no block (same rule as the splitter —
+    // the two must agree, verified in Chrome). Escaped letters are decoded
+    // in the buffer already, so any escape spelling of "url" is caught.
+    if (ch === 'u' && text.slice(k, k + 4) === 'url('
+      && (k === 0 || (!esc[k - 1] && !/[\p{L}\p{N}_-]/u.test(text[k - 1])))) {
+      let j = k + 4;
+      while (j < text.length && !esc[j] && CSS_WS_CHAR.test(text[j])) j++;
+      if (j >= text.length || esc[j] || (text[j] !== '"' && text[j] !== "'")) {
+        while (j < text.length && (text[j] !== ')' || esc[j])) j++;
+        k = j; // land on the closing ')'; the loop step moves past it
+        continue;
+      }
+    }
     if (ch === '(' || ch === '[' || ch === '{') { stack.push(BLOCK_MATCHING[ch]); continue; }
     if (ch === ')' || ch === ']' || ch === '}') {
       // Only the innermost open block's own closer is matched. Any other
@@ -641,8 +667,19 @@ function parseStyleDeclarations(style) {
   let invalidDecl = false;
   let quote = null;
   const stack = [];
+  // tail mirrors the last few decoded chars so hot-loop lookahead (the
+  // url() check) never has to index into buf itself: buf is a long
+  // incrementally-built rope, and random access would flatten it on every
+  // call (measured: +6s on 100k-deep calc() nesting).
+  let tail = '';
+  let tailEsc = [];
   const append = (text, fromEscape) => {
-    for (let k = 0; k < text.length; k++) esc.push(fromEscape);
+    for (let k = 0; k < text.length; k++) {
+      esc.push(fromEscape);
+      tail += text[k];
+      tailEsc.push(fromEscape);
+    }
+    if (tail.length > 4) { tail = tail.slice(-4); tailEsc = tailEsc.slice(-4); }
     buf += text;
   };
   for (let i = 0; i <= s.length; i++) {
@@ -688,6 +725,39 @@ function parseStyleDeclarations(style) {
       append(dec.text, true);
       i = dec.next;
       continue;
+    }
+    // An unquoted url() is ONE token: its contents end at the first
+    // unescaped ')' or at EOF, and the brackets inside open no block
+    // (CSS Syntax; verified in Chrome: background-image:url([);display:none
+    // still hides, while url([;display:none swallows everything). A quoted
+    // url() is a normal function token; the quote branch handles it.
+    if (ch === '(' && isUrlFunctionStart(tail, tailEsc)) {
+      let j = i + 1;
+      while (j < s.length && CSS_WS_CHAR.test(s[j])) j++;
+      if (s[j] !== '"' && s[j] !== "'") {
+        append('(', false);
+        i += 1;
+        while (i < s.length) {
+          const c = s[i];
+          if (c === ')') { append(')', false); break; }
+          if (c === '\\' && i + 1 < s.length) {
+            if (s[i + 1] === '\n' || s[i + 1] === '\f' || s[i + 1] === '\r') {
+              // Backslash-newline is a bad-url parse error: the declaration
+              // is invalid, same as the escape branch outside a url token.
+              invalidDecl = true;
+              i += (s[i + 1] === '\r' && s[i + 2] === '\n') ? 3 : 2;
+              continue;
+            }
+            const dec = consumeEscape(s, i);
+            append(dec.text, true);
+            i = dec.next + 1;
+            continue;
+          }
+          append(c, false);
+          i += 1;
+        }
+        continue;
+      }
     }
     // A ';' ends a declaration only at the top level: inside any CSS block
     // it is value content. The splitter keeps the same typed stack as
@@ -788,6 +858,8 @@ function parseStyleDeclarations(style) {
     }
     buf = '';
     esc = [];
+    tail = '';
+    tailEsc = [];
     invalidDecl = false;
   }
   return decls;
