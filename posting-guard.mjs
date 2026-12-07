@@ -118,7 +118,7 @@ const CLIP_HIDDEN_RE = /^(?:inset\(\s*100|circle\(\s*0|rect\(\s*0)/;
 const OFF_CANVAS_RE = /^-\d{3,}px$/;
 const OVERFLOW_HIDDEN_RE = /^hidden(?:\s+hidden)?$/;
 const CSS_WS_TRIM = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
-const CSS_IMPORTANT_RE = /[\t\n\f\r ]*![\t\n\f\r ]*important$/i;
+const CSS_IMPORTANT_RE = /^![\t\n\f\r ]*important$/i;
 const CSS_KEYWORDS = 'inherit|initial|unset|revert';
 // Absolute, font-relative, viewport and container length units (CSS Values 4).
 const CSS_LENGTH_UNITS = 'px|cm|mm|q|in|pt|pc|em|rem|ex|rex|ch|rch|cap|rcap|ic|ric|lh|rlh|vw|vh|vi|vb|vmin|vmax|svw|svh|svi|svb|lvw|lvh|lvi|lvb|dvw|dvh|dvi|dvb|cqw|cqh|cqi|cqb|cqmin|cqmax';
@@ -586,13 +586,18 @@ function trimUnescaped(text, esc) {
   return [text.slice(lo, hi), esc.slice(lo, hi)];
 }
 
-// An unescaped '!' at the top level of a value: the only place a bang is
-// legal is the priority suffix, handled by the caller. Quotes and function
-// arguments are content, and esc[k] marks characters an escape produced —
-// those belong to identifiers, not the token stream's punctuation.
-function hasTopLevelBang(text, esc) {
-  let depth = 0;
+// The last unescaped '!' outside every block and string, or -1. The only
+// place a top-level bang is legal is the priority suffix, handled by the
+// caller. CSS simple blocks come in (), [] and {} flavours and only their
+// matching closer ends them — a mismatched closer is content — and esc[k]
+// marks characters an escape produced: those belong to identifiers, never
+// to the token stream's punctuation (verified in Chrome: --n:[!] declares
+// --n, and --t:f(\) ! b) keeps the bang inside the function).
+function topLevelBang(text, esc) {
+  const MATCHING = { '(': ')', '[': ']', '{': '}' };
+  const stack = [];
   let q = null;
+  let last = -1;
   for (let k = 0; k < text.length; k++) {
     const ch = text[k];
     if (q) {
@@ -600,12 +605,16 @@ function hasTopLevelBang(text, esc) {
       else if (ch === q) q = null;
       continue;
     }
+    if (esc[k]) continue;
     if (ch === '"' || ch === "'") { q = ch; continue; }
-    if (ch === '(') { depth++; continue; }
-    if (ch === ')') { depth = Math.max(0, depth - 1); continue; }
-    if (ch === '!' && depth === 0 && !esc[k]) return true;
+    if (ch === '(' || ch === '[' || ch === '{') { stack.push(MATCHING[ch]); continue; }
+    if (ch === ')' || ch === ']' || ch === '}') {
+      if (stack.length && stack[stack.length - 1] === ch) stack.pop();
+      continue;
+    }
+    if (ch === '!' && stack.length === 0) last = k;
   }
-  return false;
+  return last;
 }
 
 function parseStyleDeclarations(style) {
@@ -688,19 +697,32 @@ function parseStyleDeclarations(style) {
         // -- discarding it would activate their fallbacks, which a browser
         // never does for a property that was successfully declared.
         const escapedWs = !isCustomProp && rawValEsc.some((f, k) => f && CSS_WS_CHAR.test(rawVal[k]));
-        // The priority suffix is punctuation and whitespace, and every one
-        // of those characters must be a real token boundary, not something
-        // an escape smuggled into an identifier: `!\20 important` decodes
-        // to "! important" but the escaped space belongs to the ident
-        // " important", so there is no priority here (verified in Chrome:
-        // the declaration is invalid and drops). Escaped LETTERS in a
-        // genuine !important (and its keyword casing) stay valid.
-        const importantMatch = CSS_IMPORTANT_RE.exec(rawVal);
-        const suffixStart = importantMatch ? rawVal.length - importantMatch[0].length : 0;
-        const important = importantMatch !== null
-          && ![...importantMatch[0]].some((ch, k) => rawValEsc[suffixStart + k] && (ch === '!' || CSS_WS_CHAR.test(ch)));
-        const stripped = important ? rawVal.replace(CSS_IMPORTANT_RE, '') : rawVal;
-        const [val, valEsc] = trimUnescaped(stripped, rawValEsc.slice(0, stripped.length));
+        // The priority suffix starts at the bang itself: anything an escape
+        // produced BEFORE the bang is identifier content that stays with the
+        // value (verified in Chrome: --n:a\20!important declares --n as the
+        // identifier "a " with !important, the declaration stands). The bang
+        // must be unescaped and top-level — inside (), [] or {} it is block
+        // content — and the bang and any whitespace before "important" must
+        // be real token boundaries: `!\20 important` decodes to
+        // "! important" but the escaped space belongs to the ident
+        // " important", so there is no priority (verified in Chrome: the
+        // declaration is invalid and drops). Escaped LETTERS in a genuine
+        // !important (and its keyword casing) stay valid.
+        const bang = topLevelBang(rawVal, rawValEsc);
+        let important = false;
+        let stripped = rawVal;
+        let strippedEsc = rawValEsc;
+        if (bang !== -1) {
+          const tailEsc = rawValEsc.slice(bang);
+          const suffix = CSS_IMPORTANT_RE.exec(rawVal.slice(bang));
+          if (suffix
+            && ![...suffix[0]].some((ch, k) => tailEsc[k] && (ch === '!' || CSS_WS_CHAR.test(ch)))) {
+            important = true;
+            stripped = rawVal.slice(0, bang);
+            strippedEsc = rawValEsc.slice(0, bang);
+          }
+        }
+        const [val, valEsc] = trimUnescaped(stripped, strippedEsc);
         // Escapes decode after the source-wide lowercase, so a keyword or
         // unit letter can arrive uppercase (\4E one -> None). CSS keywords
         // and units are ASCII case-insensitive; custom-property token
@@ -720,7 +742,7 @@ function parseStyleDeclarations(style) {
         // an identifier; one inside a string or a function's arguments is
         // content. Real properties fail validation on their own.
         if (checkVal && !escapedWs && !escapedNum
-          && !(isCustomProp && hasTopLevelBang(val, valEsc))
+          && !(isCustomProp && topLevelBang(val, valEsc) !== -1)
           && validDeclaration(key, checkVal)) {
           const normalized = key === 'opacity' && checkVal.endsWith('%')
             ? String(Number.parseFloat(checkVal) / 100)
