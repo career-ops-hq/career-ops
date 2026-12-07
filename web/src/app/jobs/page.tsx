@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Check, AlertTriangle, Loader2, Trash2, CirclePause } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
-import { evaluationGateForJob, jobStateLabel } from "@/lib/job-gate.mjs";
+import { evaluationGateForJob, isClearableJob, jobStateLabel } from "@/lib/job-gate.mjs";
 import { pillTone } from "@/components/jobs/worker-pills";
 import { cn } from "@/lib/cn";
 import { useT } from "@/components/i18n-provider";
@@ -47,7 +47,7 @@ export default function JobsHistory() {
             })}
           </p>
         </div>
-        {jobs.some((j) => j.status !== "running") && (
+        {jobs.some(isClearableJob) && (
           <button
             onClick={clearFinished}
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"

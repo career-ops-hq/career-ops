@@ -60,7 +60,7 @@ function entityEvidenceKey(entry) {
 
 function classifyHeading(heading) {
   const text = heading.toLowerCase();
-  if (/^(experience|work experience|employment|professional experience|pengalaman kerja|pengalaman)$/.test(text)) return 'experiences';
+  if (/^(experience|work experience|employment|employment history|work history|professional experience|pengalaman kerja|pengalaman)$/.test(text)) return 'experiences';
   if (/^(projects?|selected projects|portfolio|proyek|proyek pilihan)$/.test(text)) return 'projects';
   if (/^(education|academic background|pendidikan)$/.test(text)) return 'education';
   if (/^(skills?|technical skills|core competencies|keahlian|keterampilan)$/.test(text)) return 'skills';
@@ -69,10 +69,52 @@ function classifyHeading(heading) {
   return null;
 }
 
+// Splits a skills line on `,` `;` and `|`, except inside (), [] or {}.
+function splitSkills(value) {
+  const parts = [];
+  let depth = 0;
+  let current = '';
+  for (const ch of value) {
+    if ('([{'.includes(ch)) depth++;
+    else if (')]}'.includes(ch)) depth = Math.max(0, depth - 1);
+    if (depth === 0 && ',;|'.includes(ch)) { parts.push(current); current = ''; } else current += ch;
+  }
+  parts.push(current);
+  return parts.map((s) => s.trim()).filter(Boolean);
+}
+
+// `**C++**: expert` names a skill and states a level; `**Languages:** BASIC,
+// Python` is a category over two skills. The label is read as a skill only when
+// it is not a category word and the value is a level word followed by nothing
+// but level details (years, experience, other level words).
+const SKILL_LEVELS = /^(?:expert|advanced|intermediate|beginner|proficient|fluent|native|familiar|working knowledge|strong|solid)\b/i;
+// A duration: a number (digits, a decimal or a word), an optional range, an
+// optional "+", then a unit. "over", "~" and the like may lead, and anything may
+// follow ("1 yr 6 mo", "3 years experience", "5+ yrs of experience").
+const DURATION_NUM = '(?:\\d+(?:\\.\\d+)?|\\.\\d+|a couple of|a few|half a|several|many|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)';
+const DURATION_RE = new RegExp(`^(?:(?:over|under|about|around|approx\\.?|nearly|almost|more than|less than|~|<|>)\\s*)?${DURATION_NUM}(?:\\s*(?:-|\u2013|to)\\s*${DURATION_NUM})?\\+?\\s*(?:years?|yrs?|y|months?|mos?)\\b`, 'i');
+const LEVEL_WORD_RE = /^(?:expert|advanced|intermediate|beginner|proficient|fluent|native|familiar|working knowledge|strong|solid)$/i;
+const LEVEL_DETAIL = { test: (p) => DURATION_RE.test(p) || LEVEL_WORD_RE.test(p) };
+const CATEGORY_LABEL = /^(?:languages?|programming languages?|tools?|frameworks?|libraries|technologies|technical|platforms?|databases?|cloud|devops|skills?|other|misc(?:ellaneous)?|soft skills|methodologies|testing|data|frontend|backend|os|operating systems|infrastructure|software|hardware|concepts|areas|domains?|certifications?)$/i;
+
+function levelLabelledSkill(label, payload) {
+  const name = label.replace(/\*\*(.+?)\*\*/g, '$1').trim();
+  if (!name || CATEGORY_LABEL.test(name)) return null;
+  const value = payload.trim();
+  const parts = splitSkills(value);
+  if (parts.length === 0 || !SKILL_LEVELS.test(parts[0])) return null;
+  if (!parts.slice(1).every((p) => LEVEL_DETAIL.test(p))) return null;
+  return `${name} (${value})`;
+}
+
 function parseCv(text, source) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const result = { candidate: {}, summary: [], experiences: [], projects: [], education: [], certifications: [], skills: [] };
   let section = null;
+  // Depth of the heading that opened the current section (`##` is 2), so an
+  // unrecognized heading at that depth or higher closes it instead of being
+  // read as an entry of the section before it (#6782).
+  let sectionDepth = 0;
   let entity = null;
   // How the current entry was opened: 'heading' (a ### line), 'line' (a
   // non-bullet line with no heading above it) or 'bullet' (a leading bullet).
@@ -100,7 +142,8 @@ function parseCv(text, source) {
     if (heading) {
       const title = heading[2].trim();
       const found = classifyHeading(title);
-      if (found) { section = found; entity = null; entityOrigin = null; return; }
+      if (found) { section = found; sectionDepth = heading[1].length; entity = null; entityOrigin = null; return; }
+      if (section && heading[1].length <= sectionDepth) { section = null; entity = null; entityOrigin = null; return; }
       if (section && ['experiences', 'projects', 'education'].includes(section)) {
         entity = { id: stableId(section, title, source), label: title,
           evidence: { source, line: lineNo, quote: raw.trim() }, facts: [] };
@@ -115,11 +158,19 @@ function parseCv(text, source) {
     // a title, not a `**Label:** value` pair, so it gets no trailing colon. A
     // line with a second bold span (`**Team**: **Data**`) is not one span.
     const wholeBold = unbulleted.match(/^\*\*((?:(?!\*\*).)+)\*\*$/);
-    const value = (wholeBold ? wholeBold[1] : unbulleted.replace(/^\*\*(.+?)\*\*:?\s*/, '$1: ')).trim();
+    const value = (wholeBold ? wholeBold[1] : unbulleted.replace(/^\*\*(.+?):?\*\*:?\s*/, '$1: ')).trim();
     if (!value) return;
     if (section === 'summary') addFact(section, value, lineNo);
     else if (section === 'skills') {
-      for (const skill of value.split(/[,;|]/).map((s) => s.trim()).filter(Boolean)) addFact(section, skill, lineNo);
+      // `**Category:** a, b` lists skills under a label. Each skill is its own
+      // fact, so the label is dropped rather than glued to the first one, and a
+      // separator inside brackets belongs to its skill: `Measurement (a, b)`.
+      const labelled = unbulleted.match(/^\*\*(.+?)(?::\*\*|\*\*:)\s*(.*)$/);
+      // Bold markers come off the chosen payload, labelled or not, before it is split.
+      const payload = (labelled ? labelled[2] : unbulleted).replace(/\*\*(.+?)\*\*/g, '$1');
+      const levelled = labelled ? levelLabelledSkill(labelled[1], payload) : null;
+      if (levelled) addFact(section, levelled, lineNo);
+      else for (const skill of splitSkills(payload)) addFact(section, skill, lineNo);
     } else if (section === 'certifications') addFact(section, value, lineNo);
     else if (['experiences', 'projects', 'education'].includes(section)) {
       const isBullet = /^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(raw);

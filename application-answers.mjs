@@ -507,7 +507,14 @@ export function parseDraftAnswersBlockH(reportText) {
   return { freeText };
 }
 
+// A CRLF report is edited as LF and written back as CRLF, so saving the
+// answers does not turn the whole report into LF.
 export function upsertApplicationAnswersSection(reportText, snapshot = {}) {
+  const updated = upsertAsLf(reportText, snapshot);
+  return String(reportText ?? '').includes('\r\n') ? updated.replace(/\r?\n/g, '\r\n') : updated;
+}
+
+function upsertAsLf(reportText, snapshot) {
   const report = String(reportText ?? '').replace(/\r\n/g, '\n');
   const section = formatApplicationAnswersSection(snapshot).trimEnd();
   const heading = findUnfencedHeading(report, /^## Application Answers[ \t]*$/);

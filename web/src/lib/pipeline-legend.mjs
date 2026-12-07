@@ -48,7 +48,7 @@ export function scoreLegendSentence() {
 /**
  * What a score cell shows. A tracker row can hold a number ("4.1/5"), a
  * letter grade, or nothing usable ("N/A", "-", empty) when the role was
- * closed before it got a score.
+ * stopped at a gate (a dealbreaker) before it got a score.
  *
  * @param {string | null | undefined} score
  * @returns {{scored: boolean, text: string}}
@@ -60,5 +60,5 @@ export function scoreCell(score) {
 }
 
 /** Key text and tooltip for a row with no evaluation score. */
-export const NO_SCORE_KEY = "means the role has no evaluation score. Roles closed before scoring, such as on a dealbreaker, also show it.";
-export const NO_SCORE_TITLE = "No evaluation score. A role closed before scoring also shows this.";
+export const NO_SCORE_KEY = "means the role has no evaluation score. Roles stopped before scoring, such as on a dealbreaker, also show it.";
+export const NO_SCORE_TITLE = "No evaluation score. A role stopped before scoring also shows this.";

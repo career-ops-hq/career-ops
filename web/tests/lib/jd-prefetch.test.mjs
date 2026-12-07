@@ -24,7 +24,7 @@ test("prefetchJd runs fetch-jd with the URL as a single argv entry and returns t
   });
   assert.equal(jd.text, JD.trim());
   assert.equal(jd.closedEvidence, null);
-  assert.deepEqual(seen, [["fetch-jd", ["https://careers.example.com/job/1?x=1&y=$(id)"]]]);
+  assert.deepEqual(seen, [["read-known-jd", ["--request", "-"]], ["fetch-jd", ["https://careers.example.com/job/1?x=1&y=$(id)"]]]);
 });
 
 test("prefetchJd does not run anything for a non-URL input", async () => {
@@ -81,7 +81,82 @@ test("prefetchJd does not start when the request is already aborted, and passes 
   assert.equal(ran, false);
 
   const controller = new AbortController();
-  let received;
-  await prefetchJd(url, async (_s, _a, opts) => { received = opts?.signal; return { code: 0, stdout: JD }; }, controller.signal);
-  assert.equal(received, controller.signal, "the run must be able to kill the child on abort");
+  const received = [];
+  await prefetchJd(url, async (_s, _a, opts) => { received.push(opts?.signal); return { code: 0, stdout: JD }; }, controller.signal);
+  assert.equal(received.length, 2);
+  assert.equal(received[0], received[1], "the native and page reads share one timeout/abort budget");
+  controller.abort();
+  assert.ok(received[0].aborted, "the run must be able to kill the child on abort");
+});
+
+const ATS_URL = "https://jobs.ashbyhq.com/fictional/11111111-1111-4111-8111-111111111111";
+function nativePacket(result, url = ATS_URL) {
+  return JSON.stringify({ version: 2, originalURL: url, sourcePostingURL: url, textCap: 20_000, result });
+}
+
+test("prefetchJd supplies structured JSON stdin and uses the native result without a second read", async () => {
+  const calls = [];
+  const result = await prefetchJd(ATS_URL, async (script, args, opts) => {
+    calls.push({ script, args, input: opts.input, maxBuffer: opts.maxBuffer });
+    return { code: 0, stdout: nativePacket({ url: ATS_URL, title: "Fictional engineer", text: JD }) };
+  });
+  assert.deepEqual(calls, [{ script: "read-known-jd", args: ["--request", "-"], input: JSON.stringify({ url: ATS_URL }), maxBuffer: 128 * 1024 }]);
+  assert.deepEqual(result, { text: "Fictional engineer\n\n" + JD.trim(), closedEvidence: null });
+});
+
+test("a native miss falls back to guarded page-only reading, preserving closure", async () => {
+  const calls = [];
+  const result = await prefetchJd(ATS_URL, async (script, args) => {
+    calls.push([script, args]);
+    return script === "read-known-jd" ? { code: 0, stdout: nativePacket(null) } : { code: 3, stdout: "CLOSED_POSTING HTTP 410" };
+  });
+  assert.deepEqual(calls, [["read-known-jd", ["--request", "-"]], ["fetch-jd", [ATS_URL, "--page-only"]]]);
+  assert.deepEqual(result, { text: null, closedEvidence: "HTTP 410" });
+});
+
+test("a complete native JD exactly at the text cap remains usable", async () => {
+  const jd = "x".repeat(20_000);
+  const calls = [];
+  const result = await prefetchJd(ATS_URL, async script => {
+    calls.push(script);
+    return { code: 0, stdout: nativePacket({ url: ATS_URL, title: "Fictional engineer", text: jd }) };
+  });
+  assert.deepEqual(calls, ["read-known-jd"]);
+  assert.deepEqual(result, { text: "Fictional engineer\n\n" + jd, closedEvidence: null });
+});
+
+test("a capped native JD stops the route instead of falling back or scoring partial text", async () => {
+  const calls = [];
+  const result = await prefetchJd(ATS_URL, async script => {
+    calls.push(script);
+    return { code: 0, stdout: nativePacket({ url: ATS_URL, title: "Fictional engineer", text: "x".repeat(20_000) + "…" }) };
+  });
+  assert.deepEqual(calls, ["read-known-jd"]);
+  assert.ok(isTruncatedJd(result.text));
+});
+
+test("a packet for a different posting is not used", async () => {
+  const out = await prefetchJd(ATS_URL, async script => script === "read-known-jd"
+    ? { code: 0, stdout: nativePacket({ url: ATS_URL, title: "Wrong posting", text: JD }, "https://example.test/other") }
+    : { code: 1, stdout: "" });
+  assert.deepEqual(out, { text: null, closedEvidence: null });
+});
+
+test("LinkedIn retains precedence: the backend starts neither reader", async () => {
+  let ran = false;
+  const out = await prefetchJd("https://uk.LinkedIn.com./jobs/123", async () => { ran = true; return { code: 0, stdout: JD }; });
+  assert.deepEqual(out, { text: null, closedEvidence: null });
+  assert.equal(ran, false);
+});
+
+test("aborting during the native read prevents the page fallback", async () => {
+  const controller = new AbortController();
+  const calls = [];
+  const res = await prefetchJd(ATS_URL, async script => {
+    calls.push(script);
+    controller.abort();
+    return { code: 0, stdout: nativePacket(null) };
+  }, controller.signal);
+  assert.deepEqual(calls, ["read-known-jd"]);
+  assert.deepEqual(res, { text: null, closedEvidence: null });
 });

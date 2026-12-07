@@ -118,10 +118,34 @@ const PREFERRED_HEADER_TERMS = [
   'diferenciais', 'diferencial', 'mais[- ]valia',
   'fa(?:c)?tores?\\s+de\\s+prefer[eê]ncia',
 ];
+// Japanese has no word boundary for \b to find, and these labels also open
+// ordinary sentences: "歓迎スキルとしてGoの経験", "必須スキルとしてPythonの経験",
+// "給与計算システムの Python 開発経験". A Japanese label is a heading only when
+// the line ends there or a delimiter follows: a colon, a closing bracket,
+// one complete parenthetical, with an optional colon, that ends the line (ASCII or fullwidth; "必須条件(Python、Docker)を満たす方" is a sentence, not a heading), optional closing hashes ("## 必須条件 ##"), or a middle dot / slash joining two labels.
+const JA_HEADING_END = '(?=\\s*(?:[:\uFF1A\u3011\\]\uFF09\\[\u30FB/\uFF0F]|[(\uFF08][^()\uFF08\uFF09]*[)\uFF09][:\uFF1A]?\\s*\u3011?\\s*#*\\s*$|#*\\s*$))';
+
+// A Japanese requirement or preferred label followed by one parenthetical, and
+// nothing else on the line: "必須条件(Python、Docker)", "歓迎スキル(経験者)",
+// "## 歓迎スキル(Go) ##". Group 1 is the parenthetical's content: either a skill
+// list or a qualifier. "歓迎スキルとして…" is prose and does not match, because
+// the parenthesis has to follow the label directly.
+const JA_PAREN_HEADING_RE = new RegExp(
+  '^(?:#{1,6}\\s*)?\u3010?\\s*(?:' + [
+    '歓迎条件', '歓迎要件', '歓迎スキル', '応募資格', '応募条件', '必須条件', '必須要件', '必須スキル',
+    '職務要件', '求める人材', '求める人物像', '求めるスキル',
+  ].join('|') + ')\\s*[(\uFF08]([^()\uFF08\uFF09]*)[)\uFF09][:\uFF1A]?\\s*\u3011?\\s*(?:#+\\s*)?$',
+  'u',
+);
+
 const PREFERRED_HEADER_TERMS_CJK = [
   '\u52A0\u5206\u9879',         // 加分项 (zh-CN)
   '\u52A0\u5206\u9805\u76EE',   // 加分項目
   '\u52A0\u5206\u689D\u4EF6',   // 加分條件
+  // Japanese nice-to-have headings.
+  '\u6B53\u8FCE\u6761\u4EF6' + JA_HEADING_END,   // 歓迎条件
+  '\u6B53\u8FCE\u30B9\u30AD\u30EB' + JA_HEADING_END, // 歓迎スキル
+  '\u6B53\u8FCE\u8981\u4EF6' + JA_HEADING_END, // 歓迎要件 (modes/ja/README.md pairs it with 必須要件)
 ];
 
 // A Portuguese label that also starts requirement lines counts as a heading
@@ -227,6 +251,20 @@ const REQUIREMENT_HEADER_RE = new RegExp(
     '\u4EFB\u804C\u8981\u6C42',   // 任职要求
     '\u4EFB\u804C\u8D44\u683C',   // 任职资格
     '\u6761\u4EF6\u8981\u6C42',   // 条件要求
+    // Japanese (modes/ja/). Japanese postings head their must-have block
+    // 応募資格 / 必須条件 / 必須スキル or phrase it as the candidate sought
+    // (求める人材); without these every Japanese JD read as
+    // no-requirements-section — the gap the zh entries above close for
+    // Chinese postings.
+    '\u5FDC\u52DF\u8CC7\u683C' + JA_HEADING_END,   // 応募資格
+    '\u5FDC\u52DF\u6761\u4EF6' + JA_HEADING_END,   // 応募条件
+    '\u5FC5\u9808\u6761\u4EF6' + JA_HEADING_END,   // 必須条件
+    '\u5FC5\u9808\u8981\u4EF6' + JA_HEADING_END,   // 必須要件
+    '\u5FC5\u9808\u30B9\u30AD\u30EB' + JA_HEADING_END, // 必須スキル
+    '\u8077\u52D9\u8981\u4EF6' + JA_HEADING_END,   // 職務要件
+    '\u6C42\u3081\u308B\u4EBA\u6750' + JA_HEADING_END, // 求める人材
+    '\u6C42\u3081\u308B\u4EBA\u7269\u50CF' + JA_HEADING_END, // 求める人物像
+    '\u6C42\u3081\u308B\u30B9\u30AD\u30EB' + JA_HEADING_END, // 求めるスキル
     ...PREFERRED_HEADER_TERMS_CJK,
   ].join('|') + ')).*$',
   'im'
@@ -304,6 +342,13 @@ const NON_REQUIREMENT_HEADER_RE = new RegExp(
     '\u85AA\u8D44',               // 薪资
     '\u516C\u53F8\u4ECB\u7ECD',   // 公司介绍
     '\u5173\u4E8E\u6211\u4EEC',   // 关于我们
+    // Japanese closing headers — responsibilities, benefits, company profile.
+    '\u8077\u52D9\u5185\u5BB9' + JA_HEADING_END,   // 職務内容
+    '\u4ED5\u4E8B\u5185\u5BB9' + JA_HEADING_END,   // 仕事内容
+    '\u696D\u52D9\u5185\u5BB9' + JA_HEADING_END,   // 業務内容
+    '\u798F\u5229\u539A\u751F' + JA_HEADING_END,   // 福利厚生
+    '\u7D66\u4E0E' + JA_HEADING_END,               // 給与
+    '\u4F1A\u793E\u6982\u8981' + JA_HEADING_END,   // 会社概要
   ].join('|') + ')).*$',
   'im'
 );
@@ -392,8 +437,17 @@ const STOPWORDS = new Set([
 // SKILL_TOKEN_RE: a lowercase bullet still extracts nothing (see
 // diagnoseExtraction()). The JD's own spelling is kept, as for single words;
 // classifySkillGaps() canonicalizes it.
-function isPhraseMatch(match) {
-  return /\s/.test(match) && /^[A-Z]/.test(match);
+// Whole known-skill tokens that should be extracted directly from the shared
+// vocabulary before SKILL_TOKEN_RE runs: capitalized multi-word skills
+// ("Prompt Engineering", "Hugging Face"), leading-dot or slashed tokens
+// (".NET", "CI/CD"), and lowercase-leading mixed-case/digit tokens ("gRPC",
+// "k8s", "n8n") — while leaving capitalized single words ("React.js") to
+// SKILL_TOKEN_RE so its `.js` tail stays attached, and leaving ordinary
+// lowercase prose ("python and kubernetes experience") alone.
+function isVocabMatch(match) {
+  if (/\s/.test(match)) return /^[A-Z]/.test(match);
+  if (match.startsWith('.') || match.includes('/')) return true;
+  return /^[a-z]/.test(match) && /[A-Z0-9+.#]/.test(match);
 }
 
 // Requirement text written in Chinese is never a candidate: SKILL_TOKEN_RE and
@@ -432,6 +486,8 @@ function isPreferredSectionHeader(line) {
   // Preference wording followed by the thing preferred is one optional
   // requirement; requirementLineClass() still reads that line as preferred.
   if (PT_INLINE_PREFERENCE_RE.test(label)) return false;
+  // "歓迎スキル(経験者)": a complete preferred label with a parenthetical.
+  if (JA_PAREN_HEADING_RE.test(text.trim())) return true;
   if (/[:：]$/.test(label) || /^#{1,6}\s/.test(raw)
     || /^(?:\*\*[^*]+\*\*|__[^_]+__)$/.test(raw)) return true;
   // Preserve the existing heading-plus-inline-list form, e.g.
@@ -540,11 +596,16 @@ function scanJd(jdText) {
       // such as "About you: Curious and kind" is not read as a list.
       // The full-width colon and the CJK separators (、，；) count the same as
       // their ASCII forms: "任职要求：Python、Docker".
+      // A complete Japanese parenthetical heading is matched BEFORE the colon
+      // split: "必須条件(Python: 3年以上):" has colons inside and after the
+      // parenthesis, and splitting on the first one read the tail as the list.
+      // A qualifier such as (経験者) holds no skill token and adds nothing.
+      const jaParen = JA_PAREN_HEADING_RE.exec(headerLine.trim());
       const colon = headerLine.search(/[:：]/);
-      let inline = colon === -1 ? '' : headerLine.slice(colon + 1);
+      let inline = jaParen ? jaParen[1] : (colon === -1 ? '' : headerLine.slice(colon + 1));
       // A qualified heading may carry its list in parentheses instead:
       // "Basic Qualifications (Python and Kubernetes)", full-width included.
-      if (!inline && QUALIFIED_REQUIREMENT_HEADER_RE.test(headerLine)) {
+      if (!jaParen && !inline && QUALIFIED_REQUIREMENT_HEADER_RE.test(headerLine)) {
         const paren = headerLine.search(/[(（]/);
         if (paren !== -1) inline = headerLine.slice(paren + 1);
       }
@@ -554,7 +615,7 @@ function scanJd(jdText) {
       // other heading keeps the #5173 rule: a sentence after the colon ("About
       // you: Curious about Kubernetes.") is not a list.
       if (/[;,、，；]/.test(inline)) addSkillTokens(inline, collectorFor(blockClass, inline));
-      else if (QUALIFIED_REQUIREMENT_HEADER_RE.test(headerLine)) {
+      else if (jaParen || QUALIFIED_REQUIREMENT_HEADER_RE.test(headerLine)) {
         for (const skill of extractSkills(inline)) collectorFor(blockClass, inline).add(skill);
       }
       continue;
@@ -596,23 +657,23 @@ function scanJd(jdText) {
 // context rules still apply: "Excel at stakeholder management" opens with the
 // verb (EXCEL_VERB_OPENER in skill-extract.mjs).
 function withoutSentenceOpener(text) {
-  const opener = /^\s*([A-Z][a-z]+)\s+[a-z]/.exec(text);
+  const opener = /^\s*([A-Z][a-z]+)(?:,\s*|\/|\s+)(?=[a-z])/.exec(text);
   if (!opener || extractSkills(text).has(canonicalize(opener[1]))) return text;
   const start = opener[0].indexOf(opener[1]);
   for (const m of text.matchAll(SKILL_PATTERN)) {
-    if (m.index === start && isPhraseMatch(m[0])) return text;
+    if (m.index === start && isVocabMatch(m[0])) return text;
   }
   return text.slice(opener[0].length - 1);
 }
 
 function addSkillTokens(text, skills) {
-  // Known multi-word skills first, each blanked out so the single-word pass
-  // below cannot also split it into fragments. Both passes are then added in
-  // the order the JD wrote them.
+  // Known shared-vocabulary tokens (phrases, .NET, CI/CD, gRPC, k8s, ...) first,
+  // blanked out so SKILL_TOKEN_RE below never slices ".NET" -> "NET" or
+  // "CI/CD" -> "CI","CD". Both passes are added in JD order.
   const found = [];
   let rest = text;
   for (const m of text.matchAll(SKILL_PATTERN)) {
-    if (!isPhraseMatch(m[0])) continue;
+    if (!isVocabMatch(m[0])) continue;
     found.push({ index: m.index, token: m[0] });
     rest = rest.slice(0, m.index) + ' '.repeat(m[0].length) + rest.slice(m.index + m[0].length);
   }
