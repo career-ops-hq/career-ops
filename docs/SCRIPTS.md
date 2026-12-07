@@ -1373,6 +1373,15 @@ the checkpoint was written (`title_filter` / `title_filter_full`,
 `domain_filter`). The error names the filter that changed; restore it to finish
 the sweep, or delete the checkpoint to start fresh.
 
+A source whose host keeps throttling the sweep, even after the retries of each
+board, is parked: the sweep records where that source stopped and continues
+with the next source. The summary lists the parked sources, and the `--json`
+result carries them in `parkedSources`. The seed passes wait for the run that
+finishes the parked sources. `--resume` continues each parked source from the
+place where it stopped and skips the sources that finished. A run of DNS
+failures still stops the whole sweep, because a refusing resolver fails every
+source.
+
 `--resume-if-compatible` continues the same way when the checkpoint matches.
 When it does not, the command warns and starts a fresh sweep. A scheduled full
 scan passes this flag so a leftover checkpoint cannot exit 1 on every later run.
