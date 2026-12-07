@@ -86,3 +86,12 @@ test("readLanguageConfig reports the shared resolver's markets and evaluation mo
     });
   }
 });
+
+test("readLanguageConfig logs why it skipped a modes_dir entry", (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  withProfile("language:\n  modes_dir: modes/does-not-exist\n", () => {
+    assert.equal(readLanguageConfig().evalModeFile, "modes/oferta.md");
+  });
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(warn.mock.calls[0].arguments[0], /language\.modes_dir "modes\/does-not-exist" not found/);
+});

@@ -29,7 +29,7 @@
  * promoted into the primary slot (modes/_markets.md, "Multiple simultaneous
  * target markets").
  */
-import { readdirSync, readFileSync, existsSync } from 'node:fs';
+import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
 export const BASE_MODES_DIR = 'modes';
@@ -41,7 +41,7 @@ export const MARKET_CONTEXT_MARK = '\n\n--- MARKET CONTEXT (canonical scoring ru
 
 /** `modes` or one directory below it; the value is read as a path and quoted into prompts. */
 const MODES_DIR_RE = /^modes(?:\/[A-Za-z0-9_-]+)?$/;
-const EVAL_MODE_TITLE_RE = /A[-‐-―][F-H]/;
+const EVAL_MODE_TITLE_RE = /A[-\u2010-\u2015][F-H]/;
 
 /**
  * @param {unknown} value - One raw `language.modes_dir` entry.
@@ -51,6 +51,15 @@ function normalizeModesDir(value) {
   if (typeof value !== 'string' || !value.trim()) return null;
   const normalized = posix.normalize(value.trim().replaceAll('\\', '/')).replace(/\/+$/, '');
   return MODES_DIR_RE.test(normalized) ? normalized : null;
+}
+
+/** @param {string} path */
+function isFile(path) {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -68,7 +77,7 @@ function evaluationModeNames(codeRoot, dir) {
   return names.sort().filter((name) => {
     if (!name.endsWith('.md') || name.startsWith('_') || name === 'README.md') return false;
     try {
-      const title = readFileSync(join(codeRoot, dir, name), 'utf8').replace(/^﻿/, '').split('\n', 1)[0];
+      const title = readFileSync(join(codeRoot, dir, name), 'utf8').replace(/^\uFEFF/, '').split('\n', 1)[0];
       return EVAL_MODE_TITLE_RE.test(title);
     } catch {
       return false;
@@ -86,7 +95,7 @@ function resolveMarket(codeRoot, value) {
   if (dir === null) return { warning: `modes_dir ${JSON.stringify(value)} is not "modes" or a directory directly under modes/; skipping` };
   if (dir === BASE_MODES_DIR) return { dir, evalModeFile: CANONICAL_EVAL_MODE_FILE };
   if (!existsSync(join(codeRoot, dir))) return { warning: `modes_dir "${dir}" not found; skipping` };
-  if (!existsSync(join(codeRoot, dir, '_shared.md'))) return { warning: `modes_dir "${dir}" has no _shared.md, so it is not a market set; skipping` };
+  if (!isFile(join(codeRoot, dir, '_shared.md'))) return { warning: `modes_dir "${dir}" has no _shared.md, so it is not a market set; skipping` };
   const names = evaluationModeNames(codeRoot, dir);
   if (names.length !== 1) {
     return { warning: `modes_dir "${dir}" has ${names.length ? `${names.length} evaluation modes (${names.join(', ')})` : 'no evaluation mode'}; expected exactly one; skipping` };

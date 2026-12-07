@@ -86,7 +86,7 @@ test('a modes_dir that is not a market set is skipped with a warning', () => {
   }
 });
 
-test('a directory with two evaluation modes is ambiguous, not resolved by sort order', () => {
+test('a directory with two evaluation modes, or a _shared.md that is no file, is not a market set', () => {
   const root = mkdtempSync(join(tmpdir(), 'eval-mode-files-'));
   try {
     mkdirSync(join(root, 'modes', 'xx'), { recursive: true });
@@ -96,6 +96,10 @@ test('a directory with two evaluation modes is ambiguous, not resolved by sort o
     const files = resolveEvalModeFiles(root, 'modes/xx');
     assert.deepEqual(files.evaluationFiles, ['modes/oferta.md']);
     assert.match(files.warnings[0], /2 evaluation modes \(a\.md, b\.md\)/);
+    // A directory named _shared.md is not the market's shared context.
+    mkdirSync(join(root, 'modes', 'yy', '_shared.md'), { recursive: true });
+    writeFileSync(join(root, 'modes', 'yy', 'a.md'), '# Mode: a — Full A-G Evaluation\n');
+    assert.match(resolveEvalModeFiles(root, 'modes/yy').warnings[0], /has no _shared\.md/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -914,7 +914,9 @@ export function readLanguageConfig(): LanguageConfig {
   } catch {
     /* no profile yet, or malformed — defaults are correct */
   }
-  const { markets, evalModeFile } = resolveEvalModeFiles(codeRoot, modesDir);
+  const { markets, evalModeFile, warnings } = resolveEvalModeFiles(codeRoot, modesDir);
+  // A skipped modes_dir entry falls back to English; the server log says why.
+  for (const warning of warnings) console.warn(`readLanguageConfig: language.${warning}`);
   return { output, modesDir: markets[0], modesDirs: markets, evalModeFile };
 }
 

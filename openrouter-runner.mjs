@@ -644,7 +644,7 @@ export {
 // ---------------------------------------------------------------------------
 function readRequiredSystemFile(relPath) {
   const text = readSystemFile(relPath);
-  if (text === null) throw new Error(`${relPath} is missing from the checkout at ${CODE_ROOT}`);
+  if (text === null) throw new Error(`${relPath} is missing from the career-ops checkout`);
   return text;
 }
 
