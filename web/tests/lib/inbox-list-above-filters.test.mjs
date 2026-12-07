@@ -27,7 +27,7 @@ test("a filter keeps the batch cap and a way to see more", () => {
   assert.match(triage, /const capped = !showAll;/);
   assert.doesNotMatch(triage, /const capped = !showAll && !anyFacet;/);
   assert.match(triage, /ordered\.slice\(0, BATCH\)/);
-  assert.match(triage, /See all \{ordered\.length\}\{anyFacet \? " matches" : " in inbox"\}/);
+  assert.match(triage, /(?:See all \{ordered\.length\}\{anyFacet \? " matches" : " in inbox"\}|anyFacet \? t\("See all \{n\} matches →", \{ n: ordered\.length \}\) : t\("See all \{n\} in inbox →", \{ n: ordered\.length \}\))/);
   assert.match(triage, /onClick=\{\(\) => setShowAll\(true\)\}/);
   assert.match(triage, /listTopRef\.current\?\.scrollIntoView/);
   assert.match(triage, /setShowAll\(false\)/);

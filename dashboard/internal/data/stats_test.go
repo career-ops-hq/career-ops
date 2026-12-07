@@ -26,12 +26,64 @@ func TestCanonicalizeArchetype(t *testing.T) {
 		{raw: "None", expected: "Unclassified"},
 		{raw: "Unknown", expected: "Unclassified"},
 		{raw: "random other role", expected: "Other / Cross-Functional"},
+		// Word-boundary guards: short tokens (pm, ai, admin) must not match inside unrelated words
+		{raw: "AI Development Lead", expected: "Other / Cross-Functional"},
+		{raw: "Deployment Engineer", expected: "Other / Cross-Functional"},
+		{raw: "AI Compliance Specialist", expected: "Other / Cross-Functional"},
+		{raw: "Metadata Curator", expected: "Other / Cross-Functional"},
+		// Plural and British spellings of whole words still classify
+		{raw: "Programme Manager", expected: "Product & Program Mgmt"},
+		{raw: "Programs Lead", expected: "Product & Program Mgmt"},
+		{raw: "Products Owner", expected: "Product & Program Mgmt"},
+		{raw: "Projects Coordinator", expected: "Product & Program Mgmt"},
+		{raw: "Programmatic Analyst", expected: "Other / Cross-Functional"},
+		{raw: "Senior PMs", expected: "Product & Program Mgmt"},
+		{raw: "AI PMs", expected: "Technical AI PM"},
+		{raw: "Headless CMS Engineers", expected: "Other / Cross-Functional"},
 	}
 
 	for _, tt := range tests {
 		got := CanonicalizeArchetype(tt.raw)
 		if got != tt.expected {
 			t.Errorf("CanonicalizeArchetype(%q) = %q, want %q", tt.raw, got, tt.expected)
+		}
+	}
+}
+
+func TestDeriveSeniorityWordBoundaries(t *testing.T) {
+	tests := []struct {
+		role string
+		want string
+	}{
+		{role: "VP, Engineering", want: "Executive"},
+		{role: "SVP of Engineering", want: "Executive"},
+		{role: "Head of AI", want: "Executive"},
+		{role: "Sr, Backend Engineer", want: "Senior"},
+		{role: "Jr. Data Engineer", want: "Junior / Entry"},
+		{role: "Software Engineering Internship", want: "Junior / Entry"},
+		{role: "Summer Interns, Platform", want: "Junior / Entry"},
+		{role: "Software Engineer Intern", want: "Junior / Entry"},
+		{role: "Engineering Internships", want: "Junior / Entry"},
+		{role: "Engineering Directors", want: "Executive"},
+		{role: "Programme Manager", want: "Lead / Manager"},
+		{role: "VPs of Engineering", want: "Executive"},
+		{role: "Heads of Data", want: "Executive"},
+		{role: "Team Leads", want: "Lead / Manager"},
+		{role: "Headless CMS Engineers", want: "Mid-Level"},
+		{role: "MVPs Team", want: "Mid-Level"},
+		{role: "Student Researchers", want: "Junior / Entry"},
+		{role: "New Graduates Program Engineer", want: "Junior / Entry"},
+		{role: "Internal Tools Engineer", want: "Mid-Level"},
+		{role: "Headless CMS Engineer", want: "Mid-Level"},
+		{role: "Staffing Coordinator", want: "Mid-Level"},
+		{role: "MVP Systems Builder", want: "Mid-Level"},
+		{role: "SRS Integration Engineer", want: "Mid-Level"},
+		{role: "JRS Platform Engineer", want: "Mid-Level"},
+		{role: "Sr. Backend Engineer", want: "Senior"},
+	}
+	for _, tt := range tests {
+		if got := deriveSeniority(tt.role); got != tt.want {
+			t.Errorf("deriveSeniority(%q) = %q, want %q", tt.role, got, tt.want)
 		}
 	}
 }
@@ -70,6 +122,13 @@ func TestCanonicalizeLocation(t *testing.T) {
 		{raw: "munich,", expected: "Munich"},
 		// Trailing-comma with whitespace: "Berlin, " -> state trims to "" -> return city
 		{raw: "Berlin, ", expected: "Berlin"},
+		// Regional and city acronyms preserve canonical uppercase casing
+		{raw: "usa", expected: "USA"},
+		{raw: "uk", expected: "UK"},
+		{raw: "nyc", expected: "NYC"},
+		{raw: "emea", expected: "EMEA"},
+		{raw: "apac", expected: "APAC"},
+		{raw: "latam", expected: "LATAM"},
 	}
 
 	for _, tt := range tests {

@@ -49,7 +49,71 @@ import { resolveHimalayasPosting } from './himalayas-posting.mjs';
 const TRACKING_PARAMS = [
   /^utm_/i, /^gh_src$/i, /^fbclid$/i, /^gclid$/i,
   /^mc_cid$/i, /^mc_eid$/i, /^igshid$/i, /^_hsenc$/i, /^_hsmi$/i, /^trk$/i, /^trackingid$/i,
+  /^msclkid$/i, /^gbraid$/i, /^wbraid$/i, /^yclid$/i, /^ttclid$/i, /^twclid$/i, /^li_fat_id$/i, /^mkt_tok$/i,
 ];
+
+// The generic names `source`, `src` and `ref` stay out of TRACKING_PARAMS (see
+// the RFC note above), but their VALUE can settle it: `source=LinkedIn` or
+// `src=Job Boards: LinkedIn` names the board a click came from, never a
+// posting. Only these channel values are dropped; any other value, such as an
+// Ashby `source=rLVNdemx1O` or a board's own `src=board`, is kept.
+const CHANNEL_PARAM_NAMES = /^(?:source|src|ref)$/i;
+const CHANNEL_PARAM_VALUE = /^(?:job\s*boards?\s*:\s*)?(?:linkedin\d*|linkedinjp|indeed|glassdoor|ziprecruiter|wellfound|dice|trueup)$/i;
+
+function decodeQueryPart(part) {
+  try {
+    return decodeURIComponent(part.replace(/\+/g, ' '));
+  } catch {
+    return part;
+  }
+}
+
+/**
+ * Removes click and campaign tracking from a posting URL and changes nothing
+ * else. It is meant for the URL a person reads and opens (a pipeline.md row),
+ * not for comparing URLs: normalizeUrl and canonicalJobKey are the keys.
+ *
+ * Drops every TRACKING_PARAMS name, plus `source`/`src`/`ref` when the value
+ * names a referral channel (CHANNEL_PARAM_VALUE). Kept params keep their order
+ * and their original encoding. The scheme, host and path are left as written,
+ * and so is everything after the first `#`, even a `?` inside it. A URL with a
+ * second `?` in its query is returned unchanged, because where its query ends
+ * is ambiguous; so is anything that does not parse as an http(s) URL.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+export function stripTrackingParams(raw) {
+  if (typeof raw !== 'string') return raw;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return raw;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return raw;
+  // A `?` inside the fragment is not a query: the URL's query ends at the
+  // first `#`, so a fragment that starts first leaves nothing to strip.
+  const queryStart = raw.indexOf('?');
+  const hashStart = raw.indexOf('#');
+  if (queryStart < 0 || (hashStart >= 0 && hashStart < queryStart)) return raw;
+  const query = raw.slice(queryStart + 1, hashStart < 0 ? undefined : hashStart);
+  if (query.includes('?')) return raw;
+  const kept = query.split('&').filter((pair) => {
+    if (!pair) return false;
+    const eq = pair.indexOf('=');
+    const key = decodeQueryPart(eq < 0 ? pair : pair.slice(0, eq));
+    const value = eq < 0 ? '' : decodeQueryPart(pair.slice(eq + 1)).trim();
+    if (TRACKING_PARAMS.some((re) => re.test(key))) return false;
+    if (CHANNEL_PARAM_NAMES.test(key) && CHANNEL_PARAM_VALUE.test(value)) return false;
+    return true;
+  });
+  const rebuilt = kept.join('&');
+  if (rebuilt === query) return raw;
+  return raw.slice(0, queryStart)
+    + (rebuilt ? `?${rebuilt}` : '')
+    + (hashStart < 0 ? '' : raw.slice(hashStart));
+}
 
 // Multi-employer job boards that re-list requisitions hosted elsewhere. One
 // opening routinely carries a LinkedIn URL, an Indeed URL and the employer's
@@ -730,7 +794,7 @@ export function relatePostingLanguageKeys(a, b) {
   return a.language && b.language ? 'distinct' : 'one-sided-language';
 }
 
-const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|[\w-]+\.wd[\w-]*\.myworkdayjobs\.com|wd[\w-]*\.myworkdaysite\.com)$/;
+export const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|[\w-]+\.wd[\w-]*\.myworkdayjobs\.com|wd[\w-]*\.myworkdaysite\.com|jobs\.jobvite\.com|[\w-]+\.teamtailor\.com|[\w-]+\.recruitee\.com)$/;
 
 /**
  * Two normalizeUrl() keys that canonicalJobKey() reads as one posting: an id
@@ -857,6 +921,15 @@ export function canonicalJobKey(raw) {
   // posting, not a Greenhouse one).
   canonicalizeKnownPostingUrl(u);
 
+  const google = googleCareersJobId(u.href);
+  if (google) return `google-careers:${google}`;
+
+  if (/\.icims\.com$/.test(u.hostname)) {
+    for (const key of [...u.searchParams.keys()]) {
+      if (/^(?:in_iframe|mobile|width|height|bga|wga|needsRedirect|jan1offset|jun1offset|hashed)$/i.test(key)) u.searchParams.delete(key);
+    }
+  }
+
   const indeed = indeedJobId(u);
   if (indeed) return `indeed.com:${indeed}`;
 
@@ -890,9 +963,20 @@ export function canonicalJobKey(raw) {
   }
   if (/^[\w-]+\.wd[\w-]*\.myworkdayjobs\.com$/.test(out.hostname)) {
     out.pathname = out.pathname.replace(/^\/[a-z]{2}-[a-z]{2}(?=\/[^/]+\/job\/)/, '');
+    out.pathname = out.pathname.replace(/^(\/[^/]+\/job\/.+?)\/apply(?:\/[^/]+)?$/, '$1');
   }
   if (/^wd[\w-]*\.myworkdaysite\.com$/.test(out.hostname)) {
     out.pathname = out.pathname.replace(/^\/[a-z]{2}-[a-z]{2}(?=\/recruiting\/[^/]+\/[^/]+\/job\/)/, '');
+    out.pathname = out.pathname.replace(/^(\/recruiting\/[^/]+\/[^/]+\/job\/.+?)\/apply(?:\/[^/]+)?$/, '$1');
+  }
+  if (out.hostname === 'jobs.jobvite.com') {
+    out.pathname = out.pathname.replace(/^(\/[^/]+\/job\/[^/]+)\/apply$/, '$1');
+  }
+  if (/\.recruitee\.com$/.test(out.hostname)) {
+    out.pathname = out.pathname.replace(/^((?:\/[a-z]{2}(?:-[a-z]{2})?)?\/o\/[^/]+)\/c\/new$/, '$1');
+  }
+  if (/\.teamtailor\.com$/.test(out.hostname)) {
+    out.pathname = out.pathname.replace(/^((?:\/[a-z]{2}(?:-[a-z]{2})?)?\/jobs\/\d+[^/]*)\/applications\/new$/, '$1');
   }
   return out.toString();
 }

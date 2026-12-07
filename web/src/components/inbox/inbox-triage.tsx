@@ -22,6 +22,7 @@ import { createInboxSkipActions, queueInboxSkip, reportSkipRejections, restoreSk
 import { useEvaluationOptions } from "@/components/evaluation-options";
 import { CONFIG_KEY, subscribeConfig } from "@/lib/config-events.mjs";
 import { DEFAULT_INBOX_SORT, INBOX_SORT_STORAGE_KEY, readInboxSort, writeInboxSort } from "@/lib/inbox-sort-pref.mjs";
+import { useT } from "@/components/i18n-provider";
 
 const SHORTLIST_KEY = "career-ops:shortlist";
 const HIDDEN_KEY = "career-ops:hidden";
@@ -49,6 +50,7 @@ export function InboxTriage({
   // would recompute every row on every render.
   const authorizedRegions = useMemo(() => triage?.authorizedRegions ?? [], [triage]);
   const targetSeniority = triage?.targetSeniority ?? null;
+  const t = useT();
   const { jobs, ready: jobsReady, startJob } = useJobs();
   const { sections, setSections } = useEvaluationOptions();
   // Serialize skip/undo per URL so a fast Undo cannot lose the race to Skip.
@@ -146,8 +148,8 @@ export function InboxTriage({
   // auto-dismiss the undo toast
   useEffect(() => {
     if (!undo || undo.busy || undo.error) return;
-    const t = setTimeout(() => setUndo((current) => current?.fn === undo.fn && !current.busy && !current.error ? null : current), 5000);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setUndo((current) => current?.fn === undo.fn && !current.busy && !current.error ? null : current), 5000);
+    return () => clearTimeout(timer);
   }, [undo]);
 
   // stable "now" for freshness (per mount)
@@ -259,7 +261,7 @@ export function InboxTriage({
       await notice.fn();
       setUndo((current) => current?.fn === notice.fn ? null : current);
     } catch (cause) {
-      const error = cause instanceof Error ? cause.message : "Could not undo this skip. Please try again.";
+      const error = cause instanceof Error ? cause.message : t("Could not undo this skip. Please try again.");
       setUndo((current) => current?.fn === notice.fn ? { ...current, busy: false, error } : current);
     } finally {
       undoRunning.current.delete(notice.fn);
@@ -277,10 +279,10 @@ export function InboxTriage({
     const actions = createInboxSkipActions((done) => persistSkip(job.url, done), () => {
       setHidden((h) => h.filter((u) => u !== job.url));
       setUndo((current) => current?.fn === notice.fn && !current.busy ? null : current);
-      setWriteError(`Could not skip ${job.company}. Please try Skip again.`);
+      setWriteError(t("Could not skip {company}. Please try Skip again.", { company: job.company }));
     });
     const notice: UndoNotice = {
-      label: `Skipped ${job.company}`,
+      label: t("Skipped {company}", { company: job.company }),
       fn: async () => {
         await actions.undo();
         setHidden((h) => h.filter((u) => u !== job.url));
@@ -298,7 +300,7 @@ export function InboxTriage({
     try {
       await Promise.all(urls.map((url) => persistSkip(url, false).then(() => {
         setHidden((h) => h.filter((u) => u !== url));
-      }).catch(() => setWriteError("Some jobs could not be restored. Try restore again."))));
+      }).catch(() => setWriteError(t("Some jobs could not be restored. Try restore again.")))));
     } finally {
       restoreRunning.current = false;
       setRestoring(false);
@@ -341,14 +343,14 @@ export function InboxTriage({
       (index) => {
         const url = urls[index];
         if (!alreadyHidden.has(url)) setHidden((h) => h.filter((item) => item !== url));
-        setWriteError("Could not skip every selected role.");
-        setUndo((current) => current?.fn === notice.fn ? { ...current, error: "Could not skip every selected role." } : current);
+        setWriteError(t("Could not skip every selected role."));
+        setUndo((current) => current?.fn === notice.fn ? { ...current, error: t("Could not skip every selected role.") } : current);
       },
     ).finally(() => router.refresh());
   };
   const skipSelected = () => {
     const jobs = skippableJobs(enriched.filter((e) => selected.has(e.job.url)).map((e) => e.job), scoreByUrl);
-    skipUrls(jobs, `Skipped ${jobs.length}`);
+    skipUrls(jobs, t("Skipped {n}", { n: jobs.length }));
   };
 
   const keyActions = useRef({
@@ -432,7 +434,7 @@ export function InboxTriage({
     if (scoreable.length === 0) return;
     const batchId = `shortlist-${Date.now()}`;
     for (const it of scoreable) {
-      startJob({ title: `Score · ${it.company}`, subtitle: it.role, kind: "evaluate", input: it.url, page: "/pipeline", batchId, evaluationSections: sections });
+      startJob({ title: t("Score · {company}", { company: it.company }), subtitle: it.role, kind: "evaluate", input: it.url, page: "/pipeline", batchId, evaluationSections: sections });
     }
     const sent = new Set(scoreable.map((item) => item.url));
     setShortlist((items) => items.filter((item) => !sent.has(item.url)));
@@ -446,12 +448,16 @@ export function InboxTriage({
       {/* batch header: fresh/filtered slice by default; "See all" lifts the cap */}
       <div ref={listTopRef} className="mt-4 flex items-baseline justify-between gap-3">
         <p className="text-sm font-medium text-foreground">
-          {anyFacet ? `${filtered.length} match${filtered.length === 1 ? "" : "es"}` : capped ? (sortMode === "newest" ? "Fresh — worth a look" : "Best fits") : "All roles"}
+          {anyFacet
+            ? t.n(filtered.length, "{n} match", "{n} matches")
+            : capped
+              ? (sortMode === "newest" ? t("Fresh — worth a look") : t("Best fits"))
+              : t("All roles")}
         </p>
         <div className="flex items-center gap-3">
-          <div role="group" aria-label="Sort inbox" className="flex items-center gap-2 text-xs">
-            <button type="button" aria-pressed={sortMode === "fit"} onClick={() => { setSortMode("fit"); setDefaultSaveFailed(false); }} className={cn("inline-flex items-center hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px] max-sm:justify-center", sortMode === "fit" ? "font-medium text-foreground" : "text-faint")}>Best fit</button>
-            <button type="button" aria-pressed={sortMode === "newest"} onClick={() => { setSortMode("newest"); setDefaultSaveFailed(false); }} className={cn("inline-flex items-center hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px] max-sm:justify-center", sortMode === "newest" ? "font-medium text-foreground" : "text-faint")}>Newest</button>
+          <div role="group" aria-label={t("Sort inbox")} className="flex items-center gap-2 text-xs">
+            <button type="button" aria-pressed={sortMode === "fit"} onClick={() => { setSortMode("fit"); setDefaultSaveFailed(false); }} className={cn("inline-flex items-center hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px] max-sm:justify-center", sortMode === "fit" ? "font-medium text-foreground" : "text-faint")}>{t("Best fit")}</button>
+            <button type="button" aria-pressed={sortMode === "newest"} onClick={() => { setSortMode("newest"); setDefaultSaveFailed(false); }} className={cn("inline-flex items-center hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px] max-sm:justify-center", sortMode === "newest" ? "font-medium text-foreground" : "text-faint")}>{t("Newest")}</button>
             <span aria-hidden="true" className="text-border">|</span>
             <button
               type="button"
@@ -459,13 +465,13 @@ export function InboxTriage({
               onClick={makeSortDefault}
               className="inline-flex items-center rounded-full border border-border px-2.5 py-0.5 text-faint hover:text-foreground disabled:border-transparent disabled:text-brand-text max-sm:min-h-[44px] max-sm:justify-center"
             >
-              {sortMode === defaultSort ? "✓ Default" : "Make default"}
+              {sortMode === defaultSort ? t("✓ Default") : t("Make default")}
             </button>
-            {defaultSaveFailed && <span role="status" className="text-red-700 dark:text-red-400">Can’t save in this browser</span>}
+            {defaultSaveFailed && <span role="status" className="text-red-700 dark:text-red-400">{t("Can’t save in this browser")}</span>}
           </div>
           {hiddenCount > 0 && (
             <button type="button" onClick={() => void restoreHidden()} disabled={restoring} aria-busy={restoring} className="text-xs text-faint transition-colors hover:text-foreground disabled:opacity-50 max-sm:min-h-[44px]">
-              {hiddenCount} hidden · {restoring ? "restoring…" : "restore"}
+              {restoring ? t("{n} hidden · restoring…", { n: hiddenCount }) : t("{n} hidden · restore", { n: hiddenCount })}
             </button>
           )}
         </div>
@@ -474,15 +480,15 @@ export function InboxTriage({
       {/* multi-select action bar */}
       {selected.size > 0 && (
         <div className="mt-2 flex items-center gap-3 rounded-lg border border-brand/30 bg-brand-soft px-3 py-2 text-sm">
-          <span className="font-medium text-brand-text tabular-nums">{selected.size} selected</span>
+          <span className="font-medium text-brand-text tabular-nums">{t("{n} selected", { n: selected.size })}</span>
           <button type="button" onClick={saveSelected} className="rounded-md bg-brand px-2.5 py-1 text-xs font-medium text-brand-foreground max-sm:min-h-[44px]">
-            Save to shortlist
+            {t("Save to shortlist")}
           </button>
           <button type="button" onClick={skipSelected} className="rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:border-brand/40 max-sm:min-h-[44px]">
-            Skip selected
+            {t("Skip selected")}
           </button>
           <button type="button" onClick={() => setSelected(new Set())} className="text-xs text-muted hover:text-foreground max-sm:min-h-[44px]">
-            Clear
+            {t("Clear")}
           </button>
         </div>
       )}
@@ -513,8 +519,8 @@ export function InboxTriage({
         </ul>
       ) : (
         <div className="mt-3 rounded-2xl border border-dashed border-border bg-surface/30 px-6 py-10 text-center">
-          <p className="font-display text-lg">No matches</p>
-          <p className="mx-auto mt-1 max-w-sm text-sm text-muted">Loosen the filters to see more of your inbox.</p>
+          <p className="font-display text-lg">{t("No matches")}</p>
+          <p className="mx-auto mt-1 max-w-sm text-sm text-muted">{t("Loosen the filters to see more of your inbox.")}</p>
         </div>
       )}
 
@@ -525,13 +531,13 @@ export function InboxTriage({
           onClick={() => setShowAll(true)}
           className="mt-3 inline-flex w-full items-center justify-center gap-1 rounded-xl border border-border bg-surface/40 py-2.5 text-sm font-medium text-muted transition-colors hover:border-brand/40 hover:text-brand-text max-sm:min-h-[44px]"
         >
-          See all {ordered.length}{anyFacet ? " matches" : " in inbox"} →
+          {anyFacet ? t("See all {n} matches →", { n: ordered.length }) : t("See all {n} in inbox →", { n: ordered.length })}
         </button>
       )}
 
       {/* empty-shortlist guidance (only once there's nothing saved) */}
       {shortlist.length === 0 && (
-        <p className="mt-4 text-center text-xs text-faint">Save roles worth a look, then score them together — one token spend.</p>
+        <p className="mt-4 text-center text-xs text-faint">{t("Save roles worth a look, then score them together — one token spend.")}</p>
       )}
       </div>
       <LinkedInPaste />
@@ -554,7 +560,7 @@ export function InboxTriage({
         anyActive={anyFacet}
         onClear={() => { setWithin(null); setSources(new Set()); setSeniorities(new Set()); setLocQ(""); setKw(""); }}
       />
-      <p className="mt-3 text-xs text-faint">j and k move. s saves. x skips. Shift+X skips the checked rows.</p>
+      <p className="mt-3 text-xs text-faint">{t("j and k move. s saves. x skips. Shift+X skips the checked rows.")}</p>
       </div>
 
       {/* undo toast (sits above the tray) */}
@@ -566,7 +572,7 @@ export function InboxTriage({
               {undo.error && <p role="alert" className="text-red-700 dark:text-red-400">{undo.error}</p>}
             </div>
             <button type="button" onClick={() => void handleUndo(undo)} disabled={undo.busy} aria-busy={Boolean(undo.busy)} className="inline-flex shrink-0 items-center gap-1 font-medium text-brand-text disabled:opacity-50 max-sm:min-h-[44px]">
-              <Undo2 className="size-3.5" /> {undo.busy ? "Undoing…" : undo.error ? "Retry undo" : "Undo"}
+              <Undo2 className="size-3.5" /> {undo.busy ? t("Undoing…") : undo.error ? t("Retry undo") : t("Undo")}
             </button>
           </div>
         </div>

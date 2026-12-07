@@ -322,7 +322,10 @@ async function cmdRun(args) {
     exitIfPluginDidNotRun(results, id, 'export');
     let failed = false;
     for (const r of results) {
-      if (r.ok) console.log(`${r.id} export: pushed ${r.result?.pushed ?? 0} record(s).`);
+      // A dry run's count is what would be pushed: nothing left the machine.
+      if (r.ok) console.log(dryRun
+        ? `${r.id} export: would push ${r.result?.pushed ?? 0} record(s) (--dry-run: nothing pushed).`
+        : `${r.id} export: pushed ${r.result?.pushed ?? 0} record(s).`);
       else {
         console.error(`${r.id} export failed: ${r.error}`);
         failed = true;
@@ -338,7 +341,7 @@ async function cmdRun(args) {
     exitIfPluginDidNotRun(results, id, 'notify');
     let failed = false;
     for (const r of results) {
-      if (r.ok) console.log(`${r.id} notify: sent.`);
+      if (r.ok) console.log(dryRun ? `${r.id} notify: checked (--dry-run: nothing sent).` : `${r.id} notify: sent.`);
       else {
         console.error(`${r.id} notify failed: ${r.error}`);
         failed = true;

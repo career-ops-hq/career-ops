@@ -9,7 +9,7 @@ import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { loadYaml } from '../lib/yaml-document.mjs';
-import { parseCompanyHeading } from '../lib/cv-markdown.mjs';
+import { parseCompanyHeading, unescapeMarkdownPunctuation, unwrapPandocLine } from '../lib/cv-markdown.mjs';
 import { isMainModule } from '../lib/is-main-module.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from '../path-resolver.mjs';
 import { validateFlags } from '../lib/cli-flags.mjs';
@@ -31,10 +31,21 @@ export function sanitizeAtsText(text) {
 
 // A job date line. Year-first ("2020-2024"), a month and a year
 // ("Jan 2020 - Present"), or a numeric month ("09/2021 - Present").
-const CV_DATE_LINE = /^(?:\d{4}\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{4}|\d{1,2}\/\d{4}\b)/i;
+const YEAR_FIRST_DATE = String.raw`\d{4}(?:[-/]\d{1,2}(?:[-/]\d{1,2})?)?\b`;
+const CV_DATE_POINT = String.raw`(?:${YEAR_FIRST_DATE}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{4}|\d{1,2}\/\d{4}\b)`;
+const CV_DATE_LINE = new RegExp(`^${CV_DATE_POINT}`, 'i');
+// A bold line can also be a job title, e.g. "2024 Graduate Engineer".
+const CV_DATE_ONLY = new RegExp(`^${CV_DATE_POINT}(?:\\s*(?:[-–—]+|to)\\s*(?:${CV_DATE_POINT}|present|current|now))?$`, 'i');
+const ROLE_SUBHEADING = /^(?:highlights|achievements|responsibilities):?$/i;
 
-function looksLikeCvDate(line) {
-  return CV_DATE_LINE.test(line);
+// Strip the field's outer emphasis without changing identifiers such as __dirname.
+function boldValue(line) {
+  return line.match(/^(\*\*|__)(.+?)\1$/)?.[2].trim();
+}
+
+function isEmploymentPeriod(rawLine) {
+  const line = unwrapPandocLine(rawLine).trimEnd();
+  return CV_DATE_ONLY.test(boldValue(line) ?? line);
 }
 
 function bulletItems(body) {
@@ -131,22 +142,28 @@ export function parseCvMarkdown(markdown) {
           const h3End = (j + 1 < h3Sections.length) ? h3Sections[j + 1].start : body.length;
           const h3Body = body.slice(h3Curr.index, h3End).trim();
 
-          const heading = parseCompanyHeading(`### ${h3Curr.title}`);
-          const entry = {
-            company: heading ? heading.company : h3Curr.title,
+          const companyTitle = unwrapPandocLine(h3Curr.title);
+          const heading = parseCompanyHeading(`### ${companyTitle}`);
+          const employer = {
+            company: heading?.company ?? unescapeMarkdownPunctuation(boldValue(companyTitle) ?? companyTitle),
             location: heading ? heading.location : '',
-            role: '',
-            duration: '',
-            bullets: [],
           };
+          let entry = { ...employer, role: '', duration: '', bullets: [] };
 
           const lines = h3Body.split('\n').map(l => l.trim()).filter(Boolean);
-          for (const l of lines) {
-            const roleMatch = l.match(/^\*\*(.+?)\*\*$/);
-            if (roleMatch && !entry.role) {
-              entry.role = roleMatch[1].trim();
-            } else if (looksLikeCvDate(l) && !entry.duration) {
-              entry.duration = l.trim();
+          for (const [index, l] of lines.entries()) {
+            const line = unwrapPandocLine(l).trimEnd();
+            const bold = boldValue(line);
+            if (bold ? CV_DATE_ONLY.test(bold) : CV_DATE_LINE.test(line)) {
+              entry.duration ||= bold ?? line;
+            } else if (bold) {
+              if (entry.role && ROLE_SUBHEADING.test(bold)) continue;
+              // A later bold heading starts another role only when its dates follow.
+              if (entry.role && entry.duration && isEmploymentPeriod(lines[index + 1])) {
+                result.experience.push(entry);
+                entry = { ...employer, role: '', duration: '', bullets: [] };
+              }
+              entry.role ||= unescapeMarkdownPunctuation(bold);
             } else if (l.startsWith('- ') || l.startsWith('* ') || l.startsWith('• ')) {
               entry.bullets.push(l.replace(/^[-*•]\s+/, '').trim());
             }
@@ -393,7 +410,8 @@ export function formatAtsText(profile = {}, options = {}) {
       .map(e => {
         const degree = sanitizeAtsText(e.degree || e.degree_name || '');
         const inst = sanitizeAtsText(e.institution || e.school || '');
-        const year = e.year ? `(${sanitizeAtsText(e.year)})` : '';
+        const rawYear = Number.isSafeInteger(e.year) && e.year > 0 ? String(e.year) : e.year;
+        const year = rawYear ? `(${sanitizeAtsText(rawYear)})` : '';
         if (degree && inst) {
           return `${degree} - ${inst}${year ? ` ${year}` : ''}`;
         }
