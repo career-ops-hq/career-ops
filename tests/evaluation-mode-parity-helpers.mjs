@@ -189,9 +189,40 @@ export const REQUIRED_GATES = [
  * @returns {string[]} Missing gate names; empty when the mode names all of them.
  */
 export function gateGaps(text) {
-  // Drop fences first, so a comment marker inside an example cannot swallow later prose.
-  const prose = withoutComments(fenceParts(text).visible.join('\n'));
+  const prose = proseLines(text).join('\n');
   return REQUIRED_GATES.filter(name => !prose.includes(name));
+}
+
+// One pass that tracks comments and fences together: a fence marker inside a
+// comment opens nothing, and a comment marker inside a fence hides nothing.
+function proseLines(text) {
+  const prose = [];
+  let fence = null;
+  let inComment = false;
+  for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
+    if (fence) {
+      const close = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+      continue;
+    }
+    let kept = '';
+    let rest = line;
+    while (rest) {
+      if (inComment) {
+        const end = rest.indexOf('-->');
+        if (end === -1) rest = '';
+        else { inComment = false; rest = rest.slice(end + 3); }
+      } else {
+        const start = rest.indexOf('<!--');
+        if (start === -1) { kept += rest; rest = ''; }
+        else { kept += rest.slice(0, start); inComment = true; rest = rest.slice(start + 4); }
+      }
+    }
+    const open = kept.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (open && kept === line && !(open[1][0] === '`' && open[2].includes('`'))) fence = open[1];
+    else prose.push(kept);
+  }
+  return prose;
 }
 
 /** Missing parts of the ATS keyword-coverage contract (modes/oferta.md step 1b).
