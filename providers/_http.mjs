@@ -485,6 +485,8 @@ async function readBoardText(url, opts, maxBytes, conditional) {
     return {
       body: text,
       etag: res.headers.get('etag'),
+      status: res.status,
+      headers: Object.fromEntries(res.headers),
       noStore: cacheControl.toLowerCase().includes('no-store'),
     };
   });
