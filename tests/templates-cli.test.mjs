@@ -952,3 +952,12 @@ test('git ignores installed pack folders and none of the shipped template folder
   assert.deepEqual(shipped.filter(ignored), []);
   assert.equal(ignored('templates/sections/new-section.html'), false);
 });
+
+test('list and available show the whole pinned SHA', async () => {
+  const e = addEnv();
+  assert.equal(await runCommand(e.r, 'add', ['demo'], { clone: e.clone, log: e.log }), 0);
+  e.out.length = 0;
+  await runCommand(e.r, 'list', [], { log: e.log });
+  await runCommand(e.r, 'available', [], { log: e.log });
+  assert.equal(e.out.filter((line) => line.includes(SHA)).length, 2, e.out.join('\n'));
+});

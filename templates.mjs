@@ -49,7 +49,7 @@ function cmdList(root, log, lockRoot) {
   if (!packs.length) { log.log('No template packs installed.'); return 0; }
   for (const p of packs) {
     const flag = p.modified.length ? `  ⚠️ ${p.modified.length} file(s) changed since install` : '';
-    log.log(`${p.id.padEnd(20)} v${p.version}  ${String(p.sha).slice(0, 10)}  ${p.source}  ${p.files.length} file(s)${flag}`);
+    log.log(`${p.id.padEnd(20)} v${p.version}  ${p.sha}  ${p.source}  ${p.files.length} file(s)${flag}`);
   }
   return 0;
 }
@@ -62,7 +62,7 @@ function cmdAvailable(root, log, lockRoot) {
   if (!reg.length) { log.log('No packs in the registry yet.'); return 0; }
   const have = new Set(installedPacks(root, { lockRoot }).map((p) => p.id));
   for (const e of reg) {
-    log.log(`${e.id.padEnd(20)} v${e.version}  ${e.themes} theme(s)  ${e.kind.join('+')}  ats=${e.ats}  ${e.sha.slice(0, 10)}${have.has(e.id) ? '  ✓ installed' : ''}`);
+    log.log(`${e.id.padEnd(20)} v${e.version}  ${e.themes} theme(s)  ${e.kind.join('+')}  ats=${e.ats}  ${e.sha}${have.has(e.id) ? '  ✓ installed' : ''}`);
   }
   return 0;
 }
