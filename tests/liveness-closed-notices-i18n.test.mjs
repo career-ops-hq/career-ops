@@ -127,6 +127,7 @@ test('the Japanese closure notice matches a dakuten kana noun and adverb', () =>
   for (const line of [
     'このポジションは終了しました',
     'このポジションは受付終了いたしました',
+    'このポジションは募集を終了しました',
     'この求人はすでに終了しました',
   ]) {
     const v = classify(`${PAD}\n${line}\n`, ['Apply now']);
