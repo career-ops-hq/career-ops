@@ -105,6 +105,34 @@ test('a stint whose dates match no heading leaves the heading another stint\'s d
   ]);
 });
 
+test('two dated roles under the newer heading both pair with it, not with the older one', () => {
+  const cv = [
+    '## Experience',
+    '',
+    '### Acme — Remote · Series B fintech',
+    '**Staff Engineer**',
+    '2022 – Present',
+    '**Engineer**',
+    '2020 – 2022',
+    '',
+    '### Globex — Berlin',
+    '**Senior Engineer**',
+    '2017 – 2020',
+    '',
+    '### Acme — Remote · Seed stage',
+    '**Intern**',
+    '2015 – 2017',
+    '',
+  ].join('\n');
+  const staff = { company: 'Acme', location: 'Remote · Series B fintech', role: 'Staff Engineer', dates: '2022 – Present' };
+  const engineer = { company: 'Acme', location: 'Remote · Series B fintech', role: 'Engineer', dates: '2020 – 2022' };
+  const globex = { company: 'Globex', location: 'Berlin', role: 'Senior Engineer', dates: '2017 – 2020' };
+  const intern = { company: 'Acme', location: 'Remote · Seed stage', role: 'Intern', dates: '2015 – 2017' };
+  const result = verifyStructure({ experience: [staff, engineer, globex, intern] }, cv);
+  assert.deepEqual(result.orderViolations, []);
+  assert.equal(result.verdict, 'pass');
+});
+
 test('control: several roles under one heading still pass, and a swap across employers is still flagged', () => {
   const cv = [
     '## Experience',

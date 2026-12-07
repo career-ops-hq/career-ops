@@ -162,7 +162,9 @@ export function pairExperience(payloadExperience, cvMdExperience) {
       pairing[p] = findCompanyIndex(cvMdExperience, entry.company, payloadExperience);
     } else {
       const key = datesKey(entryDates(entry));
-      const dated = key ? headings.filter((i) => !taken.has(i) && datesKey(cvMdExperience[i].text).includes(key)) : [];
+      // Every heading is open to a date match: one heading can hold several
+      // dated roles (a promotion). `taken` only steers the undated fallback.
+      const dated = key ? headings.filter((i) => datesKey(cvMdExperience[i].text).includes(key)) : [];
       if (dated.length !== 1) {
         undated.push([p, headings]);
         return;
