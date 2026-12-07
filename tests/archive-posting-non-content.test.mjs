@@ -137,6 +137,36 @@ test('a real posting is archived normally (control)', async () => {
   assert.ok(jdsFiles().includes(result.filename), 'the file was actually written to jds/');
 });
 
+// Akamai denial captured from a live posting; the employer URL and reference
+// are replaced, while the error wording and title-in-URL failure are retained.
+const ACCESS_DENIED_BODY = `Access Denied
+You don't have permission to access "https://careers.acme.example/jobs/backend-engineer" on this server.
+Reference #18.redacted
+https://errors.edgesuite.net/18.redacted`;
+
+for (const httpStatus of [403, 200]) {
+  test(`an Akamai Access Denied page with HTTP ${httpStatus} is refused before rendering`, async () => {
+    const before = jdsFiles();
+    const { browser, pdfCalled } = makeFakeBrowser({
+      bodyText: ACCESS_DENIED_BODY, title: 'Access Denied', h1: 'Access Denied', httpStatus,
+    });
+    await assert.rejects(
+      () => archiveUrl(browser, 'https://careers.acme.example/jobs/backend-engineer', { role: 'Backend Engineer' }),
+      /refusing to archive.*access.denied/i,
+    );
+    assert.equal(pdfCalled(), false);
+    assert.deepEqual(jdsFiles(), before, 'a denial must not create a capture');
+  });
+}
+
+test('a real posting discussing access-denied errors is still archived', async () => {
+  const bodyText = 'Backend Engineer at Acme. Investigate Access Denied errors and improve permission checks in production services. Requirements: software development, incident diagnosis, and reliable service delivery.';
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText });
+  const result = await archiveUrl(browser, 'https://careers.acme.example/jobs/security', { role: 'Backend Engineer' });
+  assert.equal(pdfCalled(), true);
+  assert.ok(jdsFiles().includes(result.filename));
+});
+
 test('a Workday service interruption is refused before rendering', async () => {
   const { browser, pdfCalled } = makeFakeBrowser({ bodyText: 'English Workday is currently unavailable. We are experiencing a service interruption. Your service will be restored as quickly as possible.' });
   await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/outage', {}), /refusing to archive.*service interruption/i);
