@@ -178,7 +178,8 @@ Snoozing looks like archiving: star instead.
   replacing every embedded `'` with `'\''`, and never place it inside double quotes,
   where `$(...)`, backticks and `$VAR` still expand. Mail from a kept sender is never
   sorted as junk again, and new mail from one takes its thread out of the delete queue. Change the keep list only between runs:
-  while a plan waits for its commit, `keep` refuses.
+  while a plan waits for its commit, `keep` refuses; a plan more than a day old also
+  blocks it until `node mailbox.mjs clean` removes that plan.
 - **Keep list:** `node mailbox.mjs keep` lists the kept senders;
   `node mailbox.mjs keep --forget <address>` removes one.
 - **Undo a day:** `node mailbox.mjs undo <YYYY-MM-DD>` prints the reverse label

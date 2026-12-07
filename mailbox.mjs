@@ -612,19 +612,24 @@ export function writeProposal(dir, proposal) {
 /** A plan this old belongs to a run that was abandoned, not one still waiting for its commit. */
 const ABANDONED_PLAN_MS = 24 * 60 * 60 * 1000;
 
-/** Run ids of plans still waiting for their commit (not abandoned: `commit` refuses those). */
+/**
+ * Run ids of plans not yet committed or cleaned: `fresh` ones still wait for their
+ * commit; `aged` ones (older than a day) `commit` refuses, but their label changes
+ * may still be applied, so they count until a bare `clean` removes them.
+ */
 function pendingPlans(p) {
-  if (!existsSync(p.dir)) return [];
+  const fresh = [];
+  const aged = [];
+  if (!existsSync(p.dir)) return { fresh, aged };
   const now = Date.now();
-  const ids = [];
   for (const name of readdirSync(p.dir)) {
     const m = name.match(/^plan-([0-9a-f]{12})\.json$/);
     if (!m) continue;
     try {
-      if (now - statSync(join(p.dir, name)).mtimeMs <= ABANDONED_PLAN_MS) ids.push(m[1]);
+      (now - statSync(join(p.dir, name)).mtimeMs <= ABANDONED_PLAN_MS ? fresh : aged).push(m[1]);
     } catch { /* gone already */ }
   }
-  return ids.sort();
+  return { fresh: fresh.sort(), aged: aged.sort() };
 }
 
 /**
@@ -761,7 +766,7 @@ function main(argv) {
         rmSync(p.plan(run), { force: true });
         throw new Halt('the mailbox state changed after this plan was made (another run committed); its label changes are logged for `undo`, and the next run reads them as your own edits');
       }
-      // `keep` stops waiting for a plan this old, so the keep list it was made with may be gone.
+      // A plan this old belongs to an abandoned run: its mail may have changed since.
       if (abandoned) {
         rmSync(p.plan(run), { force: true });
         throw new Halt('this plan is more than a day old, so its run counts as abandoned; its label changes are logged for `undo`, and the next run reads them as your own edits');
@@ -820,8 +825,10 @@ function main(argv) {
       if (addresses.length) {
         // A plan already printed was made with the old list, and its label changes
         // may be applied before its commit: change the list only between runs.
-        const open = pendingPlans(p);
-        if (open.length) throw new Halt(`a mailbox run is in progress (plan ${open.join(', ')} not committed): commit it, or run \`node mailbox.mjs clean --run <id>\`, then change the keep list`);
+        const { fresh, aged } = pendingPlans(p);
+        if (fresh.length) throw new Halt(`a mailbox run is in progress (plan ${fresh.join(', ')} not committed): commit it, or run \`node mailbox.mjs clean --run <id>\`, then change the keep list`);
+        // An aged plan's label changes can still be applied before `commit` refuses it.
+        if (aged.length) throw new Halt(`plan ${aged.join(', ')} is more than a day old and was never committed: run \`node mailbox.mjs clean\` (it removes plans older than a day), then change the keep list`);
         list = updateKeep(list, addresses, forget);
         mkdirSync(p.dir, { recursive: true });
         writeFileAtomic(p.keep, `${JSON.stringify({ version: 1, senders: list }, null, 2)}\n`);
