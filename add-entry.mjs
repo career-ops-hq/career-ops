@@ -343,6 +343,11 @@ async function readStdin() {
 function readBoundedPayloadFile(filePath, maxBytes) {
   const st = lstatSync(filePath, { throwIfNoEntry: false });
   if (!st) throw new Error(`payload file not found: ${filePath}`);
+  // Symlink refusal needs lstat too: O_NOFOLLOW only exists on POSIX, so
+  // without this check platforms lacking it (Windows) would silently follow
+  // a symlink payload. On POSIX the descriptor open below stays the
+  // authoritative check (a swap after this lstat still hits ELOOP).
+  if (st.isSymbolicLink()) throw new Error(`refusing symlink payload file: ${filePath}`);
 
   // The opened descriptor is the only thing validated: any pathname
   // re-check leaves a replacement window. O_NONBLOCK keeps a swapped-in
