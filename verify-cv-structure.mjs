@@ -47,7 +47,7 @@ import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { findExperienceSections, parseCompanyHeading, EXPERIENCE_HEADING_NAMES } from './lib/cv-markdown.mjs';
+import { findExperienceSections, headingText, parseCompanyHeading, EXPERIENCE_HEADING_NAMES } from './lib/cv-markdown.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_SOURCE = 'cv.md';
@@ -74,6 +74,90 @@ export function parseCvMdExperience(cvMdText) {
   // chronology, and stopping at the first would let a dropped descriptor or a
   // swap in the second pass unchecked.
   return findExperienceSections(cvMdText).flat().map(parseCompanyHeading).filter(Boolean);
+}
+
+/**
+ * parseCvMdExperience()'s entries, each with the lines written under its
+ * heading (titles, dates, bullets) up to the next level-3 heading. A cv.md
+ * that lists one employer twice, for someone who went back to an earlier
+ * employer, has two headings with the same name, and only the dates under
+ * each one tell them apart.
+ *
+ * @param {string} cvMdText
+ * @returns {{ company: string, location: string, text: string }[]}
+ */
+function parseCvMdEntriesWithText(cvMdText) {
+  const entries = [];
+  for (const section of findExperienceSections(cvMdText)) {
+    let current = null;
+    for (const line of section) {
+      const heading = parseCompanyHeading(line);
+      if (heading) {
+        current = { ...heading, text: '' };
+        entries.push(current);
+      } else if (headingText(line, 3) !== null) {
+        current = null;
+      } else if (current) {
+        current.text += `${line}\n`;
+      }
+    }
+  }
+  return entries;
+}
+
+// "2015 – 2019", "2015 - 2019" and "**2015 -- 2019**" name one range: every
+// dash reads as a hyphen, and spacing and case are dropped.
+function datesKey(text) {
+  return String(text ?? '').toLowerCase().replace(/[\u2010-\u2015\u2212]|-{1,3}/g, '-').replace(/\s+/g, '');
+}
+
+function sameCompanyHeadings(cvMdExperience, company) {
+  const target = normalizeCompany(company);
+  return cvMdExperience.flatMap((entry, index) => (normalizeCompany(entry.company) === target ? [index] : []));
+}
+
+/**
+ * The cv.md entry each payload entry renders, as an index into cvMdExperience
+ * (-1 when none matches), in payload order.
+ *
+ * A company under one cv.md heading pairs as findCompanyIndex() finds it,
+ * however many payload entries name it: several roles under one heading are
+ * several payload entries. A company under more than one heading pairs each
+ * payload entry with the heading whose own lines carry its `dates`. When the
+ * dates single out no heading (cv.md written without them, or reformatted in
+ * the payload), it pairs with the first of those headings that no earlier
+ * payload entry took, and a payload entry past the last heading stays with
+ * the last one. Pairing every one with the first heading compared each stint
+ * with the first, which flagged a faithful payload as reordered and passed a
+ * reordered one.
+ *
+ * @param {{company: string, dates?: string}[]} payloadExperience
+ * @param {{company: string, text?: string}[]} cvMdExperience
+ * @returns {number[]}
+ */
+export function pairExperience(payloadExperience, cvMdExperience) {
+  const taken = new Set();
+  return payloadExperience.map((entry) => {
+    const headings = sameCompanyHeadings(cvMdExperience, entry.company);
+    let index;
+    if (headings.length < 2) {
+      index = findCompanyIndex(cvMdExperience, entry.company, payloadExperience);
+    } else {
+      const key = datesKey(entry.dates);
+      const dated = key ? headings.filter((i) => datesKey(cvMdExperience[i].text).includes(key)) : [];
+      index = dated.length === 1 ? dated[0] : (headings.find((i) => !taken.has(i)) ?? headings[headings.length - 1]);
+    }
+    if (index !== -1) taken.add(index);
+    return index;
+  });
+}
+
+// A repeated employer is named with its dates: "Acme is rendered before
+// Globex" says nothing when cv.md has Acme both before and after Globex.
+function entryLabel(entry, cvMdExperience) {
+  return sameCompanyHeadings(cvMdExperience, entry.company).length > 1 && entry.dates
+    ? `${entry.company} (${entry.dates})`
+    : entry.company;
 }
 
 /**
@@ -141,9 +225,9 @@ function findCompanyIndex(entries, company, sourceEntries = []) {
  */
 export function checkExperienceOrder(payloadExperience, cvMdExperience) {
   const violations = [];
-  const cvMdIndexOf = (company) => findCompanyIndex(cvMdExperience, company, payloadExperience);
+  const pairing = pairExperience(payloadExperience, cvMdExperience);
   const resolved = payloadExperience
-    .map((e, payloadIndex) => ({ payloadIndex, company: e.company, cvMdIndex: cvMdIndexOf(e.company) }))
+    .map((e, payloadIndex) => ({ payloadIndex, company: entryLabel(e, cvMdExperience), cvMdIndex: pairing[payloadIndex] }))
     .filter((e) => e.cvMdIndex !== -1);
   for (let i = 0; i < resolved.length; i++) {
     for (let j = i + 1; j < resolved.length; j++) {
@@ -172,11 +256,16 @@ export function checkExperienceOrder(payloadExperience, cvMdExperience) {
  */
 export function checkLocationDescriptors(payloadExperience, cvMdExperience) {
   const violations = [];
-  for (const cvMdEntry of cvMdExperience) {
+  const pairing = pairExperience(payloadExperience, cvMdExperience);
+  for (const [cvMdIndex, cvMdEntry] of cvMdExperience.entries()) {
     const descriptorMatch = cvMdEntry.location.match(/·\s*(.+)$/);
     if (!descriptorMatch) continue; // cv.md itself has no descriptor for this entry — nothing to lose
     const descriptor = descriptorMatch[1].trim();
-    const payloadIndex = findCompanyIndex(payloadExperience, cvMdEntry.company, cvMdExperience);
+    // A repeated employer's heading is checked against the payload entry
+    // paired with it, not the first entry that names the company.
+    const payloadIndex = sameCompanyHeadings(cvMdExperience, cvMdEntry.company).length > 1
+      ? pairing.indexOf(cvMdIndex)
+      : findCompanyIndex(payloadExperience, cvMdEntry.company, cvMdExperience);
     const payloadEntry = payloadIndex === -1 ? undefined : payloadExperience[payloadIndex];
     if (!payloadEntry) continue; // entry omitted entirely from this tailored CV — a legitimate choice, not this check's concern
     const payloadLocation = String(payloadEntry.location || '');
@@ -210,7 +299,7 @@ export function checkLocationDescriptors(payloadExperience, cvMdExperience) {
  *   payload experience entry matched one of its entries.
  */
 export function verifyStructure(payload, cvMdText) {
-  const cvMdExperience = parseCvMdExperience(cvMdText);
+  const cvMdExperience = parseCvMdEntriesWithText(cvMdText);
   if (cvMdExperience.length === 0) {
     return { verdict: 'unverified', orderViolations: [], descriptorViolations: [] };
   }
