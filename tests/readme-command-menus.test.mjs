@@ -45,9 +45,10 @@ const menuCommands = (menu) => new Set([...menu.matchAll(/\/career-ops\s+([a-z0-
 test('each compact discovery menu shows the primary workflows and full-catalog hint', () => {
   for (const rel of COPIES) {
     const menu = discoveryMenu(read(rel), rel);
-    for (const command of ['scan', 'pipeline', 'tracker', 'followup', 'interview']) {
+    for (const command of ['scan', 'pipeline', 'tracker', 'followup', 'interview-prep']) {
       assert.match(menu, new RegExp(`/career-ops ${command}\\b`), `${rel} should show ${command}`);
     }
+    assert.doesNotMatch(menu, /\/career-ops interview(?:\s|`)/, `${rel} should not route the compact interview action to onboarding`);
     assert.match(menu, /\/career-ops \{JD\}/, `${rel} should show direct JD evaluation`);
     assert.match(menu, /all commands/, `${rel} should explain how to see every mode`);
     assert.match(menu, /🟠/, `${rel} should include the brand accent`);
