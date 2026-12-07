@@ -24,6 +24,10 @@ function normalizeForMatch(text = '', { keepLineBreaks = false } = {}) {
     .replace(/\s+/g, (run) => (keepLineBreaks && run.includes('\n') ? '\n' : ' '));
 }
 
+// Every year from 2000 up to the one before the current year, for the Japanese
+// earlier-cycle guard below.
+const JA_EARLIER_YEARS = Array.from({ length: Math.max(0, new Date().getFullYear() - 2000) }, (_, k) => 2000 + k).join('|');
+
 const HARD_EXPIRED_PATTERNS = [
   /(?<!\bthis\s+)job (?:is )?no longer available(?!\s+(?:in\b|on\b|via\b|through\b|near\b|remotely\b|on[- ]?site\b|hybrid\b|in[- ]office\b|in[- ]person\b|at\s+(?!this\s+time\b)|to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|anyone|everyone|the\s+public)\b)))/i,
   // "is no longer open" must stay on one sentence of the job copy. "no longer
@@ -156,8 +160,10 @@ const HARD_EXPIRED_PATTERNS = [
   // Japanese. Only kana without a dakuten: NFD splits a voiced kana into the
   // base and a combining mark that normalizeForMatch() strips ("すでに" → "すてに").
   // Not a question (しましたか？), not a conditional (しましたら), and not a
-  // notice about an earlier cycle (昨年の募集は…). しましたから… stays a closure.
-  /(?<!昨年度?の|去年の|前年度?の|前回の|前期の|過去の|以前の|\d{4}年度?の)(?:この|本)?(?:求人|募集|ホシション)は?(?:既に|すてに)?(?:掲載を|募集を)?(?:終了|受付終了)(?:しました|いたしました|となりました)(?!ら|か(?!ら)|[?？])/u,
+  // notice about an earlier cycle (昨年の募集は…, or an earlier explicit year; the
+  // current year stays a closure). しましたから… and しましたが… stay closures:
+  // normalizeForMatch() turns が into か, so a bare か cannot be told from が.
+  new RegExp(`(?<!昨年度?の|去年の|前年度?の|前回の|前期の|過去の|以前の|(?:${JA_EARLIER_YEARS})年度?の)(?:この|本)?(?:求人|募集|ホシション)は?(?:既に|すてに)?(?:掲載を|募集を)?(?:終了|受付終了)(?:しました|いたしました|となりました)(?!ら|か[?？]|[?？])`, 'u'),
   // Chinese, simplified and traditional.
   /(?<!如果|若是|若|假如|倘若|一旦|如)(?:该|此|本)(?:职位|岗位|职缺|招聘信息)(?:已|已经)(?:下线|关闭|过期|结束|招满|停止招聘|失效)/u,
   /(?:該|此|本)(?:職位|職缺|職務|招聘信息)(?:已|已經)(?:下架|關閉|過期|結束|額滿|失效)/u,
