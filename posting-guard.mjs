@@ -475,6 +475,37 @@ function encodeCustomPropNames(style) {
   return out;
 }
 
+// A browser decodes CSS escape sequences before it reads a declaration, so
+// the guard must decode them before it validates one: `display:\6e one` is
+// `display: none` to the renderer (a \ followed by 1-6 hex digits is that
+// code point, one following whitespace is swallowed as the terminator), and
+// a declaration left in escaped form reads as an invalid keyword and drops
+// out of the cascade, hiding the block from detection.
+function consumeEscape(s, i) {
+  let j = i + 1;
+  if (j < s.length && /[0-9a-f]/.test(s[j])) {
+    let hex = '';
+    while (j < s.length && hex.length < 6 && /[0-9a-f]/.test(s[j])) hex += s[j++];
+    if (j < s.length && /[\t\n\f\r ]/.test(s[j])) {
+      if (s[j] === '\r' && s[j + 1] === '\n') j += 2;
+      else j += 1;
+    }
+    const cp = parseInt(hex, 16);
+    const text = cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)
+      ? '\uFFFD'
+      : String.fromCodePoint(cp);
+    return { text, next: j - 1 };
+  }
+  if (j < s.length && (s[j] === '\n' || s[j] === '\f')) {
+    return { text: '', next: j };
+  }
+  if (j < s.length && s[j] === '\r') {
+    return { text: '', next: s[j + 1] === '\n' ? j + 1 : j };
+  }
+  if (j < s.length) return { text: s[j], next: j };
+  return { text: '', next: i };
+}
+
 function parseStyleDeclarations(style) {
   // HTML decodes character references in the attribute before CSS sees it,
   // and custom-property names stay case-sensitive afterwards, so decode
@@ -508,7 +539,9 @@ function parseStyleDeclarations(style) {
       continue;
     }
     if (ch === '\\' && i + 1 < s.length) {
-      buf += ch + s[++i];
+      const dec = consumeEscape(s, i);
+      buf += dec.text;
+      i = dec.next;
       continue;
     }
     if (ch === '(') depth += 1;
