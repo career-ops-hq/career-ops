@@ -75,6 +75,36 @@ test('without dates that match cv.md, stints pair with the headings in order', (
   assert.equal(verifyStructure({ experience: [NEW_ACME, OLD_ACME, GLOBEX].map(undated) }, CV).verdict, 'warn');
 });
 
+test('a payload that dates its stints with period instead of dates pairs the same way', () => {
+  // build-cv-html.mjs renders `dates || period`.
+  const period = ({ dates, ...entry }) => ({ ...entry, period: dates });
+  assert.equal(verifyStructure({ experience: [NEW_ACME, GLOBEX, OLD_ACME].map(period) }, CV).verdict, 'pass');
+  assert.deepEqual(verifyStructure({ experience: [OLD_ACME, GLOBEX, NEW_ACME].map(period) }, CV).orderViolations, [
+    '"Acme (2015 – 2019)" is rendered before "Globex", but cv.md has them in the opposite order',
+    '"Acme (2015 – 2019)" is rendered before "Acme (2022 – Present)", but cv.md has them in the opposite order',
+    '"Globex" is rendered before "Acme (2022 – Present)", but cv.md has them in the opposite order',
+  ]);
+});
+
+test('an expanded company name pairs each stint with its own heading', () => {
+  const corp = (entry) => ({ ...entry, company: 'Acme Corp' });
+  const faithful = verifyStructure({ experience: [corp(NEW_ACME), GLOBEX, corp(OLD_ACME)] }, CV);
+  assert.deepEqual(faithful.orderViolations, []);
+  assert.equal(faithful.verdict, 'pass');
+  const dropped = { ...corp(OLD_ACME), location: 'Remote' };
+  assert.deepEqual(verifyStructure({ experience: [corp(NEW_ACME), GLOBEX, dropped] }, CV).descriptorViolations, [
+    '"Acme" is missing its cv.md descriptor "Seed stage" (payload location: "Remote")',
+  ]);
+});
+
+test('a stint whose dates match no heading leaves the heading another stint\'s dates name', () => {
+  const experience = [{ ...OLD_ACME, dates: '2015-19' }, NEW_ACME, GLOBEX];
+  assert.deepEqual(verifyStructure({ experience }, CV).orderViolations, [
+    '"Acme (2015-19)" is rendered before "Acme (2022 – Present)", but cv.md has them in the opposite order',
+    '"Acme (2015-19)" is rendered before "Globex", but cv.md has them in the opposite order',
+  ]);
+});
+
 test('control: several roles under one heading still pass, and a swap across employers is still flagged', () => {
   const cv = [
     '## Experience',

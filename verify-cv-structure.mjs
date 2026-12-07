@@ -116,6 +116,21 @@ function sameCompanyHeadings(cvMdExperience, company) {
   return cvMdExperience.flatMap((entry, index) => (normalizeCompany(entry.company) === target ? [index] : []));
 }
 
+// The cv.md headings a payload entry's company names: its own, or, for an
+// expanded name ("Acme Corp" for cv.md's "Acme"), those of the company
+// findCompanyIndex() resolves it to.
+function companyHeadings(cvMdExperience, company, payloadExperience) {
+  const exact = sameCompanyHeadings(cvMdExperience, company);
+  if (exact.length) return exact;
+  const index = findCompanyIndex(cvMdExperience, company, payloadExperience);
+  return index === -1 ? [] : sameCompanyHeadings(cvMdExperience, cvMdExperience[index].company);
+}
+
+// build-cv-html.mjs renders `dates || period`, so either one dates a stint.
+function entryDates(entry) {
+  return entry.dates || entry.period;
+}
+
 /**
  * The cv.md entry each payload entry renders, as an index into cvMdExperience
  * (-1 when none matches), in payload order.
@@ -123,40 +138,51 @@ function sameCompanyHeadings(cvMdExperience, company) {
  * A company under one cv.md heading pairs as findCompanyIndex() finds it,
  * however many payload entries name it: several roles under one heading are
  * several payload entries. A company under more than one heading pairs each
- * payload entry with the heading whose own lines carry its `dates`. When the
- * dates single out no heading (cv.md written without them, or reformatted in
- * the payload), it pairs with the first of those headings that no earlier
- * payload entry took, and a payload entry past the last heading stays with
- * the last one. Pairing every one with the first heading compared each stint
+ * payload entry with the heading whose own lines carry its `dates` (or
+ * `period`), and an expanded name ("Acme Corp") counts as the company it
+ * resolves to. Those pairs are made first. A payload entry whose dates single
+ * out no heading (cv.md written without them, or reformatted in the payload)
+ * then pairs with the first of those headings still free, so it cannot take
+ * the heading a later entry's dates name, and one past the last heading stays
+ * with the last one. Pairing every one with the first heading compared each stint
  * with the first, which flagged a faithful payload as reordered and passed a
  * reordered one.
  *
- * @param {{company: string, dates?: string}[]} payloadExperience
+ * @param {{company: string, dates?: string, period?: string}[]} payloadExperience
  * @param {{company: string, text?: string}[]} cvMdExperience
  * @returns {number[]}
  */
 export function pairExperience(payloadExperience, cvMdExperience) {
   const taken = new Set();
-  return payloadExperience.map((entry) => {
-    const headings = sameCompanyHeadings(cvMdExperience, entry.company);
-    let index;
+  const pairing = [];
+  const undated = [];
+  payloadExperience.forEach((entry, p) => {
+    const headings = companyHeadings(cvMdExperience, entry.company, payloadExperience);
     if (headings.length < 2) {
-      index = findCompanyIndex(cvMdExperience, entry.company, payloadExperience);
+      pairing[p] = findCompanyIndex(cvMdExperience, entry.company, payloadExperience);
     } else {
-      const key = datesKey(entry.dates);
-      const dated = key ? headings.filter((i) => datesKey(cvMdExperience[i].text).includes(key)) : [];
-      index = dated.length === 1 ? dated[0] : (headings.find((i) => !taken.has(i)) ?? headings[headings.length - 1]);
+      const key = datesKey(entryDates(entry));
+      const dated = key ? headings.filter((i) => !taken.has(i) && datesKey(cvMdExperience[i].text).includes(key)) : [];
+      if (dated.length !== 1) {
+        undated.push([p, headings]);
+        return;
+      }
+      pairing[p] = dated[0];
     }
-    if (index !== -1) taken.add(index);
-    return index;
+    if (pairing[p] !== -1) taken.add(pairing[p]);
   });
+  for (const [p, headings] of undated) {
+    pairing[p] = headings.find((i) => !taken.has(i)) ?? headings[headings.length - 1];
+    taken.add(pairing[p]);
+  }
+  return pairing;
 }
 
 // A repeated employer is named with its dates: "Acme is rendered before
 // Globex" says nothing when cv.md has Acme both before and after Globex.
-function entryLabel(entry, cvMdExperience) {
-  return sameCompanyHeadings(cvMdExperience, entry.company).length > 1 && entry.dates
-    ? `${entry.company} (${entry.dates})`
+function entryLabel(entry, cvMdExperience, payloadExperience) {
+  return companyHeadings(cvMdExperience, entry.company, payloadExperience).length > 1 && entryDates(entry)
+    ? `${entry.company} (${entryDates(entry)})`
     : entry.company;
 }
 
@@ -227,7 +253,7 @@ export function checkExperienceOrder(payloadExperience, cvMdExperience) {
   const violations = [];
   const pairing = pairExperience(payloadExperience, cvMdExperience);
   const resolved = payloadExperience
-    .map((e, payloadIndex) => ({ payloadIndex, company: entryLabel(e, cvMdExperience), cvMdIndex: pairing[payloadIndex] }))
+    .map((e, payloadIndex) => ({ payloadIndex, company: entryLabel(e, cvMdExperience, payloadExperience), cvMdIndex: pairing[payloadIndex] }))
     .filter((e) => e.cvMdIndex !== -1);
   for (let i = 0; i < resolved.length; i++) {
     for (let j = i + 1; j < resolved.length; j++) {
