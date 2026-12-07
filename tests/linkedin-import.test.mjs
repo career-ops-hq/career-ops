@@ -118,6 +118,66 @@ test('a title above the link is kept, and a slug fills in when the paste has no 
   assert.equal(offers[1].url, `https://www.linkedin.com/jobs/view/${B}`);
 });
 
+test('a badge line between the location and the link is skipped, not taken as the title', () => {
+  const text = [
+    'Your job alert',
+    '',
+    'Senior Widget Director',
+    'Example Corp',
+    'Dallas, TX',
+    '',
+    'This company is actively hiring',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000001/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Senior Widget Director');
+  assert.equal(offer.company, 'Example Corp');
+  assert.equal(offer.location, 'Dallas, TX');
+});
+
+for (const badge of [
+  'Apply with resume & profile',
+  'This company is actively hiring',
+  'Fast growing',
+  '1 connection',
+  '2 connections',
+  '1 school alum',
+  '12 school alumni',
+  '$180K-$210K / year',
+  '$95,000 - $120,000 / year',
+]) {
+  test(`the badge "${badge}" above the link does not become the title`, () => {
+    const text = [
+      'Senior Widget Director',
+      'Example Corp',
+      'Dallas, TX',
+      '',
+      badge,
+      'View job: https://www.linkedin.com/comm/jobs/view/4000000002/?trk=x',
+    ].join('\n');
+    const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+    assert.equal(offer.title, 'Senior Widget Director');
+    assert.equal(offer.company, 'Example Corp');
+    assert.equal(offer.location, 'Dallas, TX');
+  });
+}
+
+test('several badge lines stacked above the link are all skipped', () => {
+  const text = [
+    'Senior Widget Director',
+    'Example Corp',
+    'Dallas, TX',
+    '',
+    '$180K-$210K / year',
+    '2 connections',
+    'Fast growing',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000003/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Senior Widget Director');
+  assert.equal(offer.company, 'Example Corp');
+});
+
 test('a tracking number on the link line does not take that posting\'s title', () => {
   const own = '4400001234';
   const other = '4400005678';
