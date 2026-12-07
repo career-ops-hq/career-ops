@@ -77,6 +77,7 @@ try {
     'https://evil.example/careers-page.com/acme',
     'not a url',
     null,
+    undefined,
     7,
   ]) {
     const hit = manatal.detect({ name: 'X', careers_url });
