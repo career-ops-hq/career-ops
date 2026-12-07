@@ -220,3 +220,24 @@ test('rows with no application date sort last, both directions', () => {
   assert.deepEqual(names(sortRows(rows, { key: 'applied', dir: -1 }, scoreNum)), ['Role 5', 'Role 2', 'Role 3', 'Role 4', 'Role 1']);
   assert.deepEqual(names(sortRows(rows, { key: 'applied', dir: 1 }, scoreNum)), ['Role 3', 'Role 2', 'Role 5', 'Role 1', 'Role 4']);
 });
+
+test('posted sorts newest first, and rows with no posting date sort last in both directions', () => {
+  const rows = [
+    { n: '1', postedAt: '2026-11-01' },
+    { n: '2', postedAt: '' },
+    { n: '3', postedAt: '2026-11-20' },
+    { n: '4', postedAt: '2026-10-01' },
+  ];
+  assert.deepEqual(sortRows(rows, { key: 'posted', dir: -1 }, () => NaN).map((r) => r.n), ['3', '1', '4', '2']);
+  assert.deepEqual(sortRows(rows, { key: 'posted', dir: 1 }, () => NaN).map((r) => r.n), ['4', '1', '3', '2']);
+});
+
+test('reposted sorts most recent first and puts never-reposted rows last', () => {
+  const rows = [
+    { n: '1', repostedAt: '2026-11-05' },
+    { n: '2' },
+    { n: '3', repostedAt: '2026-11-25' },
+  ];
+  assert.deepEqual(sortRows(rows, { key: 'reposted', dir: -1 }, () => NaN).map((r) => r.n), ['3', '1', '2']);
+  assert.deepEqual(sortRows(rows, { key: 'reposted', dir: 1 }, () => NaN).map((r) => r.n), ['1', '3', '2']);
+});
