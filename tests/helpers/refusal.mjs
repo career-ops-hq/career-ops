@@ -44,5 +44,7 @@ export function refused(result, { stderr, stdout, status = 1 }) {
 
 function matches(text, expected) {
   if (expected === undefined) return true;
-  return typeof expected === 'string' ? text.includes(expected) : expected.test(text);
+  // search(), not test(): test() on a /g or /y pattern starts from lastIndex,
+  // so reusing one expectation across two checks could fail the second.
+  return typeof expected === 'string' ? text.includes(expected) : text.search(expected) !== -1;
 }
