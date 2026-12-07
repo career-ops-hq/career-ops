@@ -55,7 +55,10 @@ const groups = supportedGroups();
 
 /**
  * TLS options for a Workday host. Cipher suites and signature algorithms are
- * Chrome's, in Chrome's order. `requestOCSP` adds the status_request extension
+ * Chrome's, in Chrome's order. The list keeps Chrome's last four static-RSA
+ * suites on purpose: a server picks them only when it supports neither TLS 1.3
+ * nor ECDHE, and leaving them out changes the cipher list that the fingerprint
+ * is built from. `requestOCSP` adds the status_request extension
  * and SSL_OP_NO_ENCRYPT_THEN_MAC drops encrypt_then_mac, as in Chrome's
  * ClientHello. GREASE values, extension order and certificate compression are
  * outside what OpenSSL can set.
