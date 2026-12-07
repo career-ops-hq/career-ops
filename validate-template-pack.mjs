@@ -7,15 +7,15 @@
 // ATS rules from atsLint (applied only to a template that claims `ats: true`),
 // and the render rules from renderLint, where every finding fails the pack: a
 // pack that needs a script or a remote asset is not a template pack. One rule is
-// its own: no linked stylesheet, because the installer copies only the HTML. Design
-// conventions beyond these (accent contrast, font floors) belong to the pack's
-// own authoring guide and CI.
+// its own: no local file beside the template (the shipped fonts excepted),
+// because the installer copies only the HTML. Design conventions beyond these
+// (accent contrast, font floors) belong to the pack's own authoring guide and CI.
 //
 // Nothing in the pack is executed; files are read as text.
 
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { atsLint, linkedStylesheets, renderLint, validateTemplate } from './cv-templates.mjs';
+import { atsLint, localReferences, renderLint, validateTemplate } from './cv-templates.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
 export const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -130,8 +130,8 @@ function lintTemplate(abs, kind, entry, where) {
   const render = renderLint(abs);
   if (render.error) problems.push(`${where}: render check could not read the file: ${render.error}`);
   for (const f of render.findings) problems.push(`${where}: ${f.id}: ${f.detail}`);
-  // Only the declared HTML is installed, so CSS in a file beside it never arrives.
-  for (const url of linkedStylesheets(abs)) problems.push(`${where}: linked-stylesheet: ${url} (a pack template carries its CSS inline)`);
+  // Only the declared HTML is installed, so a file beside it never arrives.
+  for (const url of localReferences(abs)) problems.push(`${where}: local-file: ${url} (only the template HTML is installed)`);
   if (entry.ats === true) {
     const ats = atsLint(abs, kind);
     if (ats.error) problems.push(`${where}: ATS check could not run: ${ats.error}`);

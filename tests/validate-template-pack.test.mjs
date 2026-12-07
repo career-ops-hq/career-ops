@@ -221,14 +221,14 @@ test('--help prints usage and does not validate', () => {
   assert.doesNotMatch(r.stdout, /✓/);
 });
 
-// The installer copies only the declared HTML, so a stylesheet in another file
-// would never arrive and the CV would render unstyled (#5953).
+// The installer copies only the declared HTML, so a file it asks for beside
+// itself never arrives and the CV renders without it (#5953).
 const styled = (head) => pack(basePack(), {
   'templates/cv-template.plain.html': CV.replace('<body>', `<head>${head}</head><body>`),
   'templates/theme.css': 'body{color:red}',
 });
 
-test('a template that loads its stylesheet from another file is refused', () => {
+test('a template that loads a local file is refused', () => {
   for (const head of [
     '<link rel="stylesheet" href="theme.css">',
     '<LINK REL="alternate STYLESHEET" HREF=./theme.css>',
@@ -236,19 +236,30 @@ test('a template that loads its stylesheet from another file is refused', () => 
     '<style>@import "theme.css";</style>',
     '<style>@import url(theme.css);</style>',
     '<style>@import url("theme.css") screen;</style>',
+    '</head><body><img src="theme.png">',
+    '</head><body><img srcset="theme.png 2x">',
+    '</head><body><div style="background:url(theme.png)">x</div>',
+    '<style>body{background:url("../theme.png")}</style>',
+    '<style>@font-face{font-family:x;src:url("./fonts/theme.woff2")}</style>',
+    '<style>@font-face{font-family:x;src:url("fonts/dm-sans-latin.woff2")}</style>',
+    '<style>@font-face{font-family:x;src:url("./fonts/../theme.css")}</style>',
+    '</head><body><img src="./fonts/dm-sans-latin.woff2" alt="theme">',
+    '</head><body><iframe srcdoc="<img src=theme.png>"></iframe>',
   ]) {
-    has(validatePack(styled(head)), /cv-template\.plain\.html: linked-stylesheet: .*theme/);
+    has(validatePack(styled(head)), /cv-template\.plain\.html: local-file: .*(theme|dm-sans)/);
   }
 });
 
-test('inline CSS, data: stylesheets and local fonts are not linked stylesheets', () => {
+test('inline CSS, data: URLs, placeholders and the shipped fonts are not local files', () => {
   for (const head of [
     '<style>body{color:red}</style>',
-    '<style>@font-face{font-family:x;src:url("./fonts/x.woff2")}</style>',
+    "<style>@font-face{font-family:x;src:url('./fonts/dm-sans-latin.woff2') format('woff2')}</style>",
     '<style>/* @import "theme.css"; */ p::after{content:"@import url(theme.css)"}</style>',
     '<style>@import url("data:text/css,body{}");</style>',
     '<link rel="stylesheet" href="data:text/css,body{}">',
     '<link rel="icon" href="theme.css">',
+    '</head><body><img src="{{PHOTO}}"><a href="theme.html">x</a>',
+    '</head><body><svg><rect fill="url(#theme)"/></svg>',
   ]) {
     assert.deepEqual(validatePack(styled(head)), [], head);
   }
