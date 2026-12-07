@@ -6,10 +6,11 @@
 // It invents no template policy. Placeholders come from validateTemplate, the
 // ATS rules from atsLint (applied only to a template that claims `ats: true`),
 // and the render rules from renderLint, where every finding fails the pack: a
-// pack that needs a script or a remote asset is not a template pack. One rule is
-// its own: no local file beside the template (the shipped fonts excepted),
-// because the installer copies only the HTML. Design conventions beyond these
-// (accent contrast, font floors) belong to the pack's own authoring guide and CI.
+// pack that needs a script or a remote asset is not a template pack. Its own rules
+// follow from the installer copying only the HTML: no local file beside the
+// template (the shipped fonts excepted) and no section partials. Design
+// conventions beyond these (accent contrast, font floors) belong to the pack's
+// own authoring guide and CI.
 //
 // Nothing in the pack is executed; files are read as text.
 
