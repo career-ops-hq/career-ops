@@ -12,7 +12,7 @@
  * Run: node career-ops/dedup-tracker.mjs [--dry-run]
  */
 
-import { readFileSync, copyFileSync, existsSync, mkdirSync } from 'fs';
+import { readFileSync, copyFileSync, existsSync, mkdirSync, writeFileSync, unlinkSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
@@ -421,6 +421,10 @@ const releaseClaims = [];
 // a real status change for that row number, so it gets the status hooks once
 // the write has landed.
 const promotions = [];
+// Removed row number -> the row that kept its place, for the follow-up log.
+const removedInto = [];
+let preLiveNums = new Set();
+let liveNums = new Set();
 let COLMAP;
 if (!DRY_RUN) {
   try {
@@ -619,14 +623,18 @@ for (const [company, companyEntries] of groups) {
         const promoted = stripStatusDecoration(bestStatus);
         const parts = lines[lineIdx].split('|').map(s => s.trim());
         parts[COLMAP.status] = promoted;
-        lines[lineIdx] = rebuildRow(parts);
+        lines[lineIdx] = rebuildRow(parts) + (lines[lineIdx].endsWith('\r') ? '\r' : '');
         const donorNum = cluster.find(e => e.status === bestStatus)?.num;
         console.log(`  📝 #${keeper.num}: status promoted to "${promoted}" (from #${donorNum})`);
         promotions.push({ keeper, from: keeper.status, to: promoted, donorNum });
       }
     }
 
-    // Merge notes from removed entries
+    // Merge notes from removed entries. Compare whole `; `-separated entries,
+    // not substrings: a removed note "contact: ana" is not already present just
+    // because the keeper says "contact: anastasia".
+    const hasNoteSegment = (notes, segment) =>
+      String(notes).split('; ').some((part) => part.trim() === segment);
     let mergedNotes = String(keeper.notes || '').trim();
     const originalNotes = mergedNotes;
     for (let k = 1; k < cluster.length; k++) {
@@ -634,14 +642,24 @@ for (const [company, companyEntries] of groups) {
       const dupReportNum = extractReportNum(dupReport);
       if (dupReportNum !== null && dupReportNum !== extractReportNum(keeper.report)) {
         const reportNote = `also evaluated in ${dupReport}`;
-        if (!mergedNotes.includes(dupReport)) {
+        if (!hasNoteSegment(mergedNotes, reportNote)) {
           mergedNotes = mergedNotes && mergedNotes !== 'N/A' && mergedNotes !== '-' ? `${mergedNotes}; ${reportNote}` : reportNote;
         }
       }
       const dupNotes = String(cluster[k].notes || '').trim();
       if (dupNotes && dupNotes !== 'N/A' && dupNotes !== '❌' && dupNotes !== 'pending' && dupNotes !== '-') {
-        if (!mergedNotes.includes(dupNotes)) {
-          mergedNotes = mergedNotes && mergedNotes !== 'N/A' && mergedNotes !== '-' ? `${mergedNotes}; ${dupNotes}` : dupNotes;
+        // The removed row's notes may hold several `; `-separated entries, so
+        // compare each one: when both rows say "a; b", neither entry is missing
+        // and nothing is appended.
+        const additions = dupNotes
+          .split('; ')
+          .map((part) => part.trim())
+          .filter(Boolean)
+          .filter((segment) => !hasNoteSegment(mergedNotes, segment));
+        if (additions.length > 0) {
+          mergedNotes = mergedNotes && mergedNotes !== 'N/A' && mergedNotes !== '-'
+            ? `${mergedNotes}; ${additions.join('; ')}`
+            : additions.join('; ');
         }
       }
     }
@@ -651,7 +669,7 @@ for (const [company, companyEntries] of groups) {
       if (lineIdx !== undefined) {
         const parts = lines[lineIdx].split('|').map(s => s.trim());
         parts[COLMAP.notes] = mergedNotes;
-        lines[lineIdx] = rebuildRow(parts);
+        lines[lineIdx] = rebuildRow(parts) + (lines[lineIdx].endsWith('\r') ? '\r' : '');
         keeper.notes = mergedNotes;
         console.log(`  📝 #${keeper.num}: notes merged`);
       }
@@ -669,7 +687,7 @@ for (const [company, companyEntries] of groups) {
       if (donor) {
         const parts = lines[keeper.lineIdx].split('|').map(s => s.trim());
         parts[COLMAP.url] = lines[donor.lineIdx].split('|').map(s => s.trim())[COLMAP.url];
-        lines[keeper.lineIdx] = rebuildRow(parts);
+        lines[keeper.lineIdx] = rebuildRow(parts) + (lines[keeper.lineIdx].endsWith('\r') ? '\r' : '');
         keeper.url = donor.url;
         console.log(`  🔗 #${keeper.num}: posting URL kept from #${donor.num}`);
       }
@@ -681,6 +699,7 @@ for (const [company, companyEntries] of groups) {
       const lineIdx = dup.lineIdx;
       if (lineIdx !== undefined) {
         linesToRemove.add(lineIdx);
+        removedInto.push({ from: dup.num, to: keeper.num });
         removed++;
         console.log(`🗑️  Remove #${dup.num} (${dup.company} — ${dup.role}, ${dup.score}) → kept #${keeper.num} (${keeper.score})`);
       }
@@ -751,6 +770,8 @@ if (!DRY_RUN && removed > 0) {
 } else {
   console.log('✅ No duplicates found');
 }
+preLiveNums = new Set(entries.map(e => e.num));
+liveNums = new Set(entries.filter(e => !committed || !linesToRemove.has(e.lineIdx)).map(e => e.num));
 } finally {
   trackerTransaction?.close();
 }
@@ -758,6 +779,57 @@ if (!DRY_RUN && removed > 0) {
 // After the tracker lock is released: both hooks re-read the row this run
 // wrote, and the follow-up seeder takes its own lock.
 try {
+  // The removed rows' follow-ups and contacts belong to the row that kept
+  // their place. Left under the old number the kept row shows none, and the
+  // Applied seeding below would start its cadence over. A move that fails is
+  // kept in a small pending file beside the tracker so a later run completes it.
+  const pendingPath = join(dirname(APPS_FILE), '.dedup-pending-moves.json');
+  let pending = { contacts: [], followups: [] };
+  try {
+    if (existsSync(pendingPath)) {
+      const saved = JSON.parse(readFileSync(pendingPath, 'utf-8'));
+      const clean = (list) => (Array.isArray(list) ? list : [])
+        .filter(m => m && Number.isInteger(m.from) && Number.isInteger(m.to));
+      pending = { contacts: clean(saved.contacts), followups: clean(saved.followups) };
+    }
+  } catch (err) {
+    console.error(`⚠ pending follow-up moves could not be read (${pendingPath}): ${err.message}`);
+  }
+  const fresh = committed ? removedInto : [];
+  if (!DRY_RUN && (fresh.length > 0 || pending.contacts.length > 0 || pending.followups.length > 0)) {
+    // Drop stale pending moves whose source number has since been reused by a live application.
+    const contactMoves = [...pending.contacts.filter(m => !preLiveNums.has(m.from)), ...fresh];
+    const followupMoves = [...pending.followups.filter(m => !preLiveNums.has(m.from)), ...fresh];
+    const left = { contacts: [], followups: [] };
+    if (contactMoves.length > 0) {
+      try {
+        const { rekeyContacts } = await import('./lib/contacts-rekey.mjs');
+        const { moved } = await rekeyContacts(join(dirname(APPS_FILE), 'contacts.tsv'), contactMoves, { live: liveNums });
+        if (moved > 0) console.log(`📇 ${moved} contact${moved === 1 ? '' : 's'} moved to the kept row`);
+      } catch (err) {
+        left.contacts = contactMoves;
+        console.error(`⚠ contacts were not moved to the kept row (kept for the next run): ${err.message}`);
+      }
+    }
+    if (followupMoves.length > 0) {
+      try {
+        const { recordFollowupRedirects } = await import('./followup-seed.mjs');
+        const { moved } = await recordFollowupRedirects(followupMoves, {
+          followupsPath: process.env.CAREER_OPS_FOLLOWUPS || join(dirname(APPS_FILE), 'follow-ups.md'),
+        });
+        if (moved > 0) console.log(`📅 ${moved} follow-up redirect${moved === 1 ? '' : 's'} recorded for the kept row`);
+      } catch (err) {
+        left.followups = followupMoves;
+        console.error(`⚠ follow-ups were not moved to the kept row (kept for the next run): ${err.message}`);
+      }
+    }
+    try {
+      if (left.contacts.length > 0 || left.followups.length > 0) writeFileSync(pendingPath, JSON.stringify(left));
+      else if (existsSync(pendingPath)) unlinkSync(pendingPath);
+    } catch (err) {
+      console.error(`⚠ pending follow-up moves could not be saved (${pendingPath}): ${err.message}`);
+    }
+  }
   if (committed) {
     for (const p of promotions) {
       const to = resolveCanonicalState(p.to, CANONICAL_STATES);

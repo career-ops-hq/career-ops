@@ -4,10 +4,13 @@ import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  EXTERNAL_TICK_FRESH_MS,
+  externalScheduleStatus,
   nextQuarterHour,
   osScheduleStatus,
   parseCrontab,
   parseLaunchctlPrint,
+  schedulerIsExternal,
 } from "../../src/lib/scheduled-os-schedule.mjs";
 
 const MODULE_URL = pathToFileURL(
@@ -91,4 +94,28 @@ test("osScheduleStatus returns the empty task on unsupported platforms", () => {
       EMPTY_TASK,
     );
   }
+});
+
+test("an external scheduler reads Ready from a fresh runner tick and reports a stale one", () => {
+  const now = new Date("2026-12-07T12:05:00.000Z");
+  const fresh = now.getTime() - 5 * 60_000;
+  assert.deepEqual(externalScheduleStatus({ tickMtimeMs: fresh, now }), {
+    exists: true,
+    enabled: true,
+    status: "Ready",
+    nextRun: null,
+    lastRun: new Date(fresh).toISOString(),
+  });
+  const stale = now.getTime() - EXTERNAL_TICK_FRESH_MS - 1;
+  assert.deepEqual(externalScheduleStatus({ tickMtimeMs: stale, now }), {
+    exists: true, enabled: false, status: "No recent check", nextRun: null, lastRun: new Date(stale).toISOString(),
+  });
+  assert.equal(externalScheduleStatus({ tickMtimeMs: null, now }).status, "No recent check");
+});
+
+test("only CAREER_OPS_SCHEDULER=external selects the external status", () => {
+  assert.equal(schedulerIsExternal({ CAREER_OPS_SCHEDULER: "external" }), true);
+  assert.equal(schedulerIsExternal({ CAREER_OPS_SCHEDULER: " External " }), true);
+  assert.equal(schedulerIsExternal({ CAREER_OPS_SCHEDULER: "cron" }), false);
+  assert.equal(schedulerIsExternal({}), false);
 });

@@ -15,7 +15,7 @@ export async function readCvDiskForRows(rows: CvRow[]) {
       const indexStatus = row.reportNumber == null
         ? "not-found"
         : (await pdfPathStatusForReport(String(row.reportNumber))).status;
-      const onDisk = tailoredCvOnDisk({ indexStatus, filenames, company: row.company });
+      const onDisk = tailoredCvOnDisk({ indexStatus, filenames, company: row.company, reportNumber: row.reportNumber });
       const disk = cvDiskState({ onDisk, trackerMarked: Boolean(row.trackerMarked) });
       return [row.n, { ...disk, applyPdfReady: reportApplyPdfReady(indexStatus) }] as const;
     }),

@@ -58,6 +58,7 @@ import taleez from '../providers/taleez.mjs';
 import teamtailor from '../providers/teamtailor.mjs';
 import trakstar from '../providers/trakstar.mjs';
 import turbohire from '../providers/turbohire.mjs';
+import varbi from '../providers/varbi.mjs';
 import zohoRecruit from '../providers/zoho-recruit.mjs';
 import avature from '../providers/avature.mjs';
 import clearcompany from '../providers/clearcompany.mjs';
@@ -74,7 +75,7 @@ import peoplesoft from '../providers/peoplesoft.mjs';
 const PROVIDERS = {
   greenhouse, ashby, lever, workable, smartrecruiters, rippling, join: joinProvider,
   recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio,
-  prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, 'zoho-recruit': zohoRecruit, avature, clearcompany, jobvite, eightfold, 'adp-myjobs': adpMyjobs, 'successfactors-classic': successfactorsClassic, oraclecloud, csod, phenom, successfactors, peoplesoft, workday,
+  prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, 'zoho-recruit': zohoRecruit, avature, clearcompany, jobvite, eightfold, 'adp-myjobs': adpMyjobs, 'successfactors-classic': successfactorsClassic, oraclecloud, csod, phenom, successfactors, peoplesoft, workday,
 };
 
 // The slug vendors discover-ats.mjs probes. The registry admits more: a board
@@ -114,6 +115,7 @@ const FORMS = [
   [{ ats: 'teamtailor', board: 'acme' }, 'https://acme.teamtailor.com'],
   [{ ats: 'trakstar', board: 'acme' }, 'https://acme.hire.trakstar.com'],
   [{ ats: 'turbohire', board: 'acme' }, 'https://acme.turbohire.co'],
+  [{ ats: 'varbi', board: 'acme' }, 'https://acme.varbi.com'],
   [{ ats: 'zoho-recruit', board: 'acme' }, 'https://acme.zohorecruit.com/jobs/Careers'],
   [{ ats: 'zoho-recruit', region: 'au', board: 'acme' }, 'https://acme.zohorecruit.com.au/jobs/Careers'],
   [{ ats: 'zoho-recruit', region: 'ca', board: 'acme' }, 'https://acme.zohorecruit.ca/jobs/Careers'],
@@ -144,7 +146,7 @@ test('the closed ATS list, each with the provider that reads its boards', () => 
   assert.deepEqual([...BOARD_ATS], [
     'greenhouse', 'ashby', 'lever', 'workable', 'smartrecruiters', 'rippling', 'join',
     'recruitee', 'breezy', 'bamboohr', 'pinpoint', 'applicantpro', 'hibob', 'hirehive', 'homerun', 'jazzhr', 'keka',
-    'personio', 'prevueaps', 'schoolspring', 'taleez', 'teamtailor', 'trakstar', 'turbohire', 'zoho-recruit',
+    'personio', 'prevueaps', 'schoolspring', 'taleez', 'teamtailor', 'trakstar', 'turbohire', 'varbi', 'zoho-recruit',
     'avature', 'clearcompany', 'jobvite', 'eightfold', 'adp-myjobs', 'successfactors-classic', 'oraclecloud', 'csod', 'phenom', 'successfactors', 'peoplesoft', 'workday',
   ]);
   assert.deepEqual(Object.keys(PROVIDERS).sort(), [...BOARD_ATS].sort());
@@ -197,7 +199,7 @@ test('detect() reads the board the URL names: region, case and Workday coordinat
 test('subdomain vendors lowercase the board; Ashby keeps its case', () => {
   for (const ats of [
     'recruitee', 'breezy', 'bamboohr', 'pinpoint', 'applicantpro', 'hibob', 'hirehive', 'homerun', 'jazzhr', 'keka',
-    'personio', 'prevueaps', 'schoolspring', 'taleez', 'teamtailor', 'trakstar', 'turbohire', 'zoho-recruit',
+    'personio', 'prevueaps', 'schoolspring', 'taleez', 'teamtailor', 'trakstar', 'turbohire', 'varbi', 'zoho-recruit',
   ]) {
     assert.equal(new URL(buildBoardUrl({ ats, board: 'AcmeCo' })).hostname.split('.')[0], 'acmeco', ats);
   }

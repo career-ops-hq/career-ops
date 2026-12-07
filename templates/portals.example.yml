@@ -193,6 +193,11 @@
 #   - `allow` empty → pass (already cleared block)
 #   - `allow` non-empty → must match at least one keyword
 #
+# A US suburb also counts as its metro for `always_allow` and `allow`: "Austin"
+# admits "Round Rock, TX". Both block tiers are checked first and never read the
+# metro, so listing the suburb in `block` still rejects it. An entry that also
+# names the metro's state ("TX", "New York") does not reach its suburbs.
+#
 # `always_allow` is optional. It rescues multi-location postings that name your
 # home region: with always_allow ["New York"] and block ["India"], a job listed
 # "Remote, New York or India" passes (New York wins), while "Remote, India" is
@@ -356,7 +361,7 @@
 # Keep only the employment types you want: full_time, part_time, contract,
 # temporary, internship. Applied right after the salary filter. It reads the
 # type a provider takes from the source's own field, never the title or
-# description. scan:full does not apply this filter yet.
+# description. scan:full applies it too, to the directory sweep and to --seeds.
 # Providers that set it, and the field each reads:
 #   ashby            employmentType
 #   himalayas        employmentType ("Full Time", "Contractor", ...)
@@ -393,6 +398,32 @@
 # employment_type_filter:
 #   allow: [contract, part_time]
 #   include_unknown: true
+
+# -- Staffing-agency filter (optional) --
+# Staffing agencies often post a role without naming the employer, so there is
+# nothing for the evaluation to score. List the agencies you want treated that
+# way. This list is yours: it is separate from data-static/aggregator-domains.txt
+# (maintained by the project), because an agency also hires for itself and
+# listing it there would drop real jobs.
+#
+# Semantics:
+#   - agencies: the posting's company name, matched WHOLE after ignoring case,
+#     accents and punctuation. "Apex" does not match "Apex Systems"; list each
+#     name an agency posts under.
+#   - hosts: the posting URL's host; a subdomain of a listed host matches too
+#   - at least one of agencies / hosts is required (a block that lists neither is
+#     a config error, since it would switch on and match nothing)
+#   - mode: flag (default) keeps the posting and adds the note "agency, employer
+#     unknown" to its data/pipeline.md line; skip drops it. Removals and flags are
+#     counted on the scan summary. A skipped posting is not marked seen, so
+#     removing the agency from the list brings it back on the next scan.
+#   - If this entire block is absent, nothing changes.
+#
+# Example: note postings from two agencies, and from one agency's own site
+# staffing_agency_filter:
+#   mode: flag             # or: skip
+#   agencies: [Michael Page, Morgan McKinley]
+#   hosts: [michaelpage.com]
 
 # -- Workplace filter (optional) --
 # Filter scanned jobs by workplace model (remote | hybrid | onsite).
@@ -1422,6 +1453,7 @@ search_queries:
 #   kula            careers.kula.ai/<slug>              (Kula career site, any path under it; reads the tenant RSS feed /<slug>/feed)
 #   darwinbox       <tenant>.darwinbox.in/ms/candidatev2/<companyId>/careers/...   (or darwinbox.com; the company id is required; a bare tenant host is not claimed)
 #   turbohire       <tenant>.turbohire.co               (TurboHire careers page, any path; the org id is looked up from the subdomain)
+#   varbi           <tenant>.varbi.com                  (HTTPS careers_url or api; reads /what:rssfeed/)
 #   careerpuck      app.careerpuck.com/job-board/<permalink>   (CareerPuck board, any path under it; the list is read from api.careerpuck.com)
 #   solidjobs       solid.jobs/public-api/offers/<division>
 #   comeet          api: https://www.comeet.co/careers-api/2.0/company/<uid>/positions?token=<token>
@@ -1450,6 +1482,7 @@ search_queries:
 #   avature         <tenant>.avature.net  (branded host → provider: avature + api: the /careers/SearchJobs URL)
 #   amazon          amazon.jobs           (global board; provider: amazon + an amazon: filter block, see below)
 #   goldman         higher.gs.com         (Goldman Sachs careers; optional goldman: { experiences: [...] }, see below)
+#   tiktok          lifeattiktok.com, careers.tiktok.com  (TikTok careers; the whole board, see below)
 #   successfactors  *.successfactors.(eu|com) / *.jobs2web.com  (SAP SF Recruiting Marketing / RMK boards;
 #                   branded hosts like jobs.<company>.com need provider: successfactors + api: <board origin>)
 #   successfactors-classic  career<N>.successfactors.(eu|com)/career?company=<ID>  (SAP's own hosted
@@ -1621,6 +1654,10 @@ search_queries:
 #
 # - name: Example TurboHire Co
 #   careers_url: https://exampleco.turbohire.co/          # any <tenant>.turbohire.co host
+#   enabled: true
+#
+# - name: Example Varbi Co
+#   careers_url: https://exampleco.varbi.com/se/
 #   enabled: true
 #
 # - name: Example CareerPuck Co
@@ -1816,6 +1853,8 @@ search_queries:
 #
 # - name: Example Workday Co
 #   careers_url: https://exampleco.wd5.myworkdayjobs.com/en-US/exampleco-careers  # any <tenant>.wd<N>.myworkdayjobs.com
+#   keywords: ["Engineer", "Data"]  # optional: each keyword is a server-side CXS searchText
+#                                   # query, results deduped; omit to walk the whole tenant
 #   max_pages: 100         # optional page cap (20 jobs/page, default 100, max 1500) —
 #                          # raise it for a tenant with 2000+ open postings (a warning
 #                          # is logged if the cap truncates real results)
@@ -2097,6 +2136,14 @@ search_queries:
 #   provider: deutschebahn                # optional — db.jobs host also auto-detects
 #   enabled: true
 #
+# - name: EPAM Systems                    # single-company; careers.epam.com job search API
+#   careers_url: https://careers.epam.com/en/jobs   # a branded domain: never auto-detected
+#   provider: epam                        # required
+#   epam:
+#     countries: []                       # optional ISO country codes, e.g. [DE]; [] = the worldwide board
+#   max_pages: 100                        # optional page cap (50 postings/page, default 100, max 200)
+#   enabled: true
+#
 # - name: Garena                          # single-company; public zero-auth POST API
 #   careers_url: https://careers.garena.com/global   # auto-detects on careers.garena.com
 #   provider: garena                      # optional — careers.garena.com host also auto-detects
@@ -2159,6 +2206,11 @@ search_queries:
 #   goldman:
 #     experiences: [PROFESSIONAL, EARLY_CAREER, CAMPUS]   # optional; the default reads all three public ones
 #   max_pages: 20          # optional page cap (100 roles/page, default 20, max 100)
+#   enabled: true
+#
+# - name: TikTok                          # one company: TikTok's own careers search API
+#   careers_url: https://lifeattiktok.com/   # auto-detected (lifeattiktok.com, careers.tiktok.com)
+#   max_pages: 60          # optional page cap (100 postings/page, default 60, max 200)
 #   enabled: true
 #
 # - name: Google                          # Google Careers (Alphabet companies included)
@@ -2402,6 +2454,11 @@ search_queries:
 #   max_pages: 20         # optional page cap (100 rows/request, default 20, max 200)
 #   enabled: true
 #
+# - name: Instahyre                       # India tech job board
+#   provider: instahyre                   # or careers_url: https://www.instahyre.com (auto-detected)
+#   max_pages: 100        # optional page cap (35 jobs/page, default 100, max 285 = the API's 10,000-row result window)
+#   enabled: true
+#
 # - name: Tech in Asia                   # SEA startup-ecosystem board
 #   provider: techinasia
 #   max_pages: 5          # optional page cap (1000 rows/request, default 5, max 50)
@@ -2600,10 +2657,6 @@ search_queries:
 #                               # default 10, max 250)
 #   enabled: true
 #
-# - name: Agentic Engineering Jobs       # AI-agent engineering roles (SSR HTML, one fetch)
-#   provider: agentic-jobs
-#   enabled: true
-#
 # - name: Yourator                        # Taiwanese startup/digital-roles board
 #   provider: yourator
 #   careers_url: https://www.yourator.co/jobs
@@ -2777,6 +2830,10 @@ search_queries:
 
 tracked_companies:
 
+  - name: Västra Götalandsregionen
+    careers_url: https://vgregion.varbi.com/se/
+    enabled: true
+
   - name: YMCA of Greater Toronto
     careers_url: https://recruiting.ultipro.ca/YMC5001YMGT/JobBoard/7fde8f3e-7920-4d9d-8394-87bd44cc2330/
     provider: ultipro
@@ -2806,14 +2863,18 @@ tracked_companies:
 
   - name: OpenAI
     careers_url: https://openai.com/careers
-    scan_method: websearch
-    scan_query: 'site:openai.com/careers "Solutions" OR "Forward Deployed" OR "AI Engineer"'
+    api: https://api.ashbyhq.com/posting-api/job-board/openai?includeCompensation=true
     enabled: true
 
   - name: ByteDance
     careers_url: https://jobs.bytedance.com
     keywords: ["AI", "大模型", "Agent"]
     enabled: true
+
+  - name: TikTok
+    careers_url: https://lifeattiktok.com/
+    notes: "Global hiring across the US, Europe, Asia and Latin America. Lists every role on its own careers site, which the scanner reads directly (no posting dates)."
+    enabled: false
 
   - name: DeepSeek
     careers_url: https://app.mokahr.com/social-recruitment/high-flyer/140576
@@ -2960,15 +3021,13 @@ tracked_companies:
 
   - name: Talkdesk
     careers_url: https://www.talkdesk.com/careers
-    scan_method: websearch
-    scan_query: 'site:talkdesk.com/careers "AI" OR "Solutions Architect" OR "AI Engineer"'
+    api: https://boards-api.greenhouse.io/v1/boards/talkdesk2/jobs
     notes: "Lisbon. Contact center AI. EMEA friendly."
     enabled: true
 
   - name: Twilio
     careers_url: https://jobs.twilio.com
-    scan_method: websearch
-    scan_query: 'site:jobs.twilio.com "AI" OR "Voice" "Solutions" OR "Architect"'
+    api: https://boards-api.greenhouse.io/v1/boards/twilio/jobs
     notes: "Voice/messaging infrastructure."
     enabled: true
 
@@ -3045,8 +3104,7 @@ tracked_companies:
 
   - name: Make.com (Celonis)
     careers_url: https://www.make.com/en/careers
-    scan_method: websearch
-    scan_query: 'site:make.com/en/careers OR "make.com" "engineer" OR "solutions" site:jobs.ashbyhq.com'
+    api: https://boards-api.greenhouse.io/v1/boards/make/jobs
     notes: "Celonis parent company. Automation platform."
     enabled: true
 
@@ -3200,6 +3258,14 @@ tracked_companies:
     careers_url: https://apply.remote.com/jobs
     notes: "Fully remote. Employer-of-record / global HR platform. Each posting names its hiring regions (EMEA, NORAM, LATAM, APAC)."
     enabled: true
+
+  - name: EPAM Systems
+    careers_url: https://careers.epam.com/en/jobs
+    provider: epam
+    epam:
+      countries: [DE]   # example: postings in Germany; omit for every country
+    notes: "Newtown, PA HQ; offices and remote roles across Europe, the Americas and Asia. Software engineering and IT consulting. Lists its roles on its own careers site, which the scanner reads directly."
+    enabled: false
 
   - name: ALDI Nord
     careers_url: https://www.aldi-nord.de/karriere/jobs.html

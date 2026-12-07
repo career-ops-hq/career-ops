@@ -234,6 +234,20 @@ export const LEGAL_SUFFIXES = [
   'pty', 'pte', 'pvt', 'sdn', 'bhd',
 ];
 
+// CJK legal forms are glued to the name with no separating space
+// ("株式会社ABC", "ABC株式会社"), so they cannot live in LEGAL_SUFFIXES —
+// that list strips space-delimited tokens. Stripped at either end, chained,
+// because a name can carry both ("株式会社ABC株式会社"). The single-kanji
+// abbreviations need no entry: NFKC folds （株）to "(株)", which the
+// parenthetical strip in normalizeCompanyName() already removes.
+export const CJK_LEGAL_FORMS = [
+  '\u682A\u5F0F\u4F1A\u793E',   // 株式会社 (kabushiki-gaisha)
+  '\u5408\u540C\u4F1A\u793E',   // 合同会社 (godo-gaisha)
+  '\u6709\u9650\u4F1A\u793E',   // 有限会社 (yugen-gaisha)
+  '\u5408\u8CC7\u4F1A\u793E',   // 合資会社 (goshi-gaisha)
+  '\u5408\u540D\u4F1A\u793E',   // 合名会社 (gomei-gaisha)
+];
+
 // Generic business-descriptor words that vary between how a recruiter signs
 // an email and how the tracker recorded the company, but are common enough
 // as substantive parts of a name (e.g. "Data Solutions" vs "Data Corp") that

@@ -72,6 +72,9 @@ test('proposed times in EN, DE and RU formats', () => {
   assert.equal(when('on Friday, 06.11.2026 at 01:00 pm (CET)'), '2026-11-06T13:00');
   assert.equal(when('DATE/TIME 13-11-2026 10:30 am - 11:15 am CET'), '2026-11-13T10:30');
   assert.equal(when('Date: Thu, 12/10/26 Time: 1:00 - 1:30 pm CET'), '2026-12-10T13:00', 'a weekday decides US month/day');
+  assert.equal(when('3 December 2026 at 11:30 - 12:00 pm'), '2026-12-03T11:30', 'a range across noon starts in the morning');
+  assert.equal(when('3 December 2026, 11 - 1pm'), '2026-12-03T11:00', 'the same without minutes');
+  assert.equal(when('3 December 2026 at 12:30 - 1:30 pm'), '2026-12-03T12:30', 'a range from noon stays in the afternoon');
   assert.equal(when('am 05.11.2026 um 14:00 Uhr'), '2026-11-05T14:00');
   assert.equal(when('вт, 17 нояб 2026 14:15 - 14:30'), '2026-11-17T14:15');
   assert.equal(when('your interview with Sam on Friday, 20th of November at 12 pm'), '2026-11-20T12:00');

@@ -57,9 +57,10 @@ import { closesAtIso } from '../lib/posting-close.mjs';
 import { cachedLookup } from './_cached-lookup.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { coerceId } from './_ids.mjs';
+import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
-import { flattenJsonLd } from './_json-ld.mjs';
+import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
 import { compensationPeriod, parseAmount } from './_salary-text.mjs';
 
 const HOST_RE = /^[a-z0-9][a-z0-9-]*\.applicantpro\.com$/;
@@ -242,12 +243,9 @@ export function parseDetail(html) {
   for (const match of html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script\s*>/gi)) {
     let parsed;
     try { parsed = JSON.parse(match[1]); } catch { continue; }
-    const node = flattenJsonLd(parsed).find((item) => {
-      const type = item?.['@type'];
-      return type === 'JobPosting' || (Array.isArray(type) && type.includes('JobPosting'));
-    });
+    const node = flattenJsonLd(parsed).find(isJobPosting);
     if (!node) continue;
-    const title = typeof node.title === 'string' ? node.title.replace(/\s+/g, ' ').trim() : '';
+    const title = typeof node.title === 'string' ? decodeEntities(node.title).replace(/\s+/g, ' ').trim() : '';
     const description = htmlToText(typeof node.description === 'string' ? node.description : '');
     const postedAt = toEpochMs(node.datePosted);
     const closesAt = tenantClosesAt(node, postedAt);

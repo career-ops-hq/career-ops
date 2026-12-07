@@ -8,9 +8,9 @@
 import { classifyLiveness, jobIdToken, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { BROWSER_LIKE_USER_AGENT } from './user-agent.mjs';
 import { isIP } from 'node:net';
-import { SINKHOLE_ADDRESSES, isBlockedAddress } from './providers/_ip-guard.mjs';
+import { isSinkholeAddress, isBlockedAddress } from './providers/_ip-guard.mjs';
 import { isPrivateUseName } from './lib/egress-proxy.mjs';
-import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { browserLaunchOptions, withWindowPosition } from './lib/browser-launch.mjs';
 
 const NAVIGATE_TIMEOUT_MS = 15_000;
 // Single-page-app ATS render the posting after domcontentloaded, so the page
@@ -307,7 +307,7 @@ export async function validateUrlSecurity(urlString) {
   }
   if (blocked.length > 0) {
     const denied = new Error(`Access denied: Egress guard blocked private target IP ${blocked[0].ip}`);
-    if (blocked.every(({ hit }) => SINKHOLE_ADDRESSES.has(hit))) denied.livenessCode = 'dns_sinkhole';
+    if (blocked.every(({ hit }) => isSinkholeAddress(hit))) denied.livenessCode = 'dns_sinkhole';
     throw denied;
   }
 }
@@ -568,7 +568,7 @@ export const postingIdentity = (address) => {
   };
 };
 
-export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRetry = true } = {}) {
+export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRetry = true, expectedTitle = '' } = {}) {
   const guardError = rejectPrivateOrInvalid(url);
   if (guardError) {
     return { result: 'uncertain', code: guardError.code, reason: guardError.reason };
@@ -649,7 +649,7 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
         try {
           reading = await readPage();
           lastError = null;
-          const { code } = classifyLiveness({ status: pageStatus, requestedUrl: url, ...reading });
+          const { code } = classifyLiveness({ status: pageStatus, requestedUrl: url, expectedTitle, ...reading });
           hydrating = HYDRATING_CODES.has(code);
           if (!hydrating) break;
         } catch (err) {
@@ -713,7 +713,7 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
 
     const reading = await pollPage(status);
     const { finalUrl } = reading;
-    let verdict = classifyLiveness({ status, requestedUrl: url, ...reading });
+    let verdict = classifyLiveness({ status, requestedUrl: url, expectedTitle, ...reading });
 
     // See BAMBOOHR_HOSTS above. Only fires on the specific verdict this
     // render race produces (a short/empty body, not an explicit closure
@@ -727,7 +727,7 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
             page.reload({ waitUntil: 'domcontentloaded', timeout: NAVIGATE_TIMEOUT_MS }));
           const reloadStatus = reloadResponse?.status() ?? status;
           const reloaded = await pollPage(reloadStatus);
-          const reloadVerdict = classifyLiveness({ status: reloadStatus, requestedUrl: url, ...reloaded });
+          const reloadVerdict = classifyLiveness({ status: reloadStatus, requestedUrl: url, expectedTitle, ...reloaded });
           const stillNotFound = reloadVerdict.code === 'insufficient_content' || reloadVerdict.code === 'listing_page';
           verdict = !stillNotFound
             ? { ...reloadVerdict, reason: `${reloadVerdict.reason} (after BambooHR reload retry)` }
@@ -757,11 +757,18 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
     // insufficient_content, also `uncertain` but with a code that says the page
     // did render something.
     if (verdict.code === 'insufficient_content' && !reading.bodyText.trim()) {
-      verdict = {
-        result: 'uncertain',
-        code: 'empty_page',
-        reason: 'page still empty when the poll ended — not trusted as evidence of removal',
-      };
+      const documentText = await response?.text?.().catch(() => null);
+      verdict = status >= 200 && status < 300 && documentText?.trim() === ''
+        ? {
+            result: 'uncertain',
+            code: 'empty_document',
+            reason: `HTTP ${status} with an empty document — nothing to read or render`,
+          }
+        : {
+            result: 'uncertain',
+            code: 'empty_page',
+            reason: 'page still empty when the poll ended — not trusted as evidence of removal',
+          };
     }
 
     if (page && page._blockedByGuard) {
@@ -833,7 +840,8 @@ export function createHeadedPageProvider(chromium, browserContext = {}) {
       if (page) return page;
       if (launchFailed) return null;
       try {
-        browser = await chromium.launch(browserLaunchOptions({ headless: false }, browserContext));
+        const args = withWindowPosition();
+        browser = await chromium.launch(browserLaunchOptions(args.length ? { headless: false, args } : { headless: false }, browserContext));
         const context = await browser.newContext(LIVENESS_CONTEXT_OPTIONS);
         page = await context.newPage();
         return page;
@@ -871,8 +879,8 @@ export function createHeadedPageProvider(chromium, browserContext = {}) {
 // code unchanged, with the reason extended: it can drop an escalation, never a
 // posting, because `uncertain` is never recorded as expired. A gate that throws
 // counts as a skip. With no gate passed, the retry runs as it always did.
-export async function checkUrlLivenessWithFallback(page, url, { getHeadedPage, robotsGate } = {}) {
-  const first = await checkUrlLiveness(page, url);
+export async function checkUrlLivenessWithFallback(page, url, { getHeadedPage, robotsGate, expectedTitle = '' } = {}) {
+  const first = await checkUrlLiveness(page, url, { expectedTitle });
   if (!getHeadedPage || !isChallengeResult(first)) {
     return first;
   }
@@ -893,7 +901,7 @@ export async function checkUrlLivenessWithFallback(page, url, { getHeadedPage, r
   }
   // The headed retry is for an anti-bot wall, which loaded; it does not also
   // earn the slow-page retry, which would push one URL past a minute.
-  const second = await checkUrlLiveness(headedPage, url, { extraSettleMs: 3_000, timeoutRetry: false });
+  const second = await checkUrlLiveness(headedPage, url, { extraSettleMs: 3_000, timeoutRetry: false, expectedTitle });
   if (isChallengeResult(second)) {
     return { ...second, reason: `${second.reason} (headed retry also blocked)` };
   }
