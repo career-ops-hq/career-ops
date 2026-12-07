@@ -10,6 +10,7 @@ import { isNestedCheckout, trackedFiles } from '../lib/mjs-files.mjs';
 import { localToday } from '../lib/local-today.mjs';
 import { getCareerOpsRoot } from '../path-resolver.mjs';
 import { describeDrift, diffSnapshots, snapshotDataRoot } from './data-root-guard.mjs';
+import { refused } from './helpers/refusal.mjs';
 import { REQUIRED_TOOL_ENV, toolRequired } from './required-tools.mjs';
 import { annotations, recapLines, stepSummary } from './failure-recap.mjs';
 import { formatManifest, looseManifest } from '../seeds/employers-fold.mjs';
@@ -836,49 +837,29 @@ export function describeRunEnd(failure, budgetMs) {
   return `exit ${failure?.status ?? '?'}`;
 }
 
-// A V8 stack frame as Node prints it for an uncaught exception:
-// `    at fn (/path/file.mjs:12:5)`, `    at /path/file.mjs:12:5`.
-const STACK_FRAME_RE = /^ {4}at \S.*:\d+:\d+\)?$/m;
-
 /**
  * Run a command that is expected to refuse its input, and report whether it
  * refused it the intended way.
  *
- * `run(...) === null` is not that check. run() returns null for every failure:
- * the intended rejection, but also an uncaught TypeError (Node exits 1 for that
- * too), a signal, and the 30 s timeout. A script that crashed on the bad input
- * therefore read as "correctly rejected". This requires the expected exit
- * status, no signal, the expected message, and no stack trace on stderr, so a
- * crash whose text happens to contain the message still fails.
- *
- * The message is matched on stderr, stdout, or both, wherever the script
- * reports it (validate-portals.mjs prints its errors to stdout). At least one
- * is required: a check with no message cannot tell a refusal from a crash.
+ * `run(...) === null` is not that check: run() returns null for every failure,
+ * a crash and a timeout included. This applies refused() from
+ * helpers/refusal.mjs to the failed run: the expected exit status, no signal,
+ * the expected message on stderr and/or stdout, and no stack trace on stderr.
  *
  * @param {string} cmd - Executable, resolved through the run() allowlist.
  * @param {string[]} args - Argument vector.
- * @param {{stderr?: string|RegExp, stdout?: string|RegExp, status?: number|null}} expected -
- *   The rejection: a substring (or pattern) stderr and/or stdout must contain,
- *   and the exit status (default 1). A signal-killed child has status null; it
- *   still never passes, since any signal is refused.
+ * @param {{stderr?: string|RegExp, stdout?: string|RegExp, status?: number}} expected -
+ *   The rejection, as refused() takes it. At least one message is required.
  * @param {object} [opts={}] - Passed through to run().
  * @returns {boolean} True only for the intended rejection. On false,
  *   formatRunFailure() describes what the child actually did.
  */
-export function runRejects(cmd, args, { stderr, stdout, status = 1 }, opts = {}) {
-  if (stderr === undefined && stdout === undefined) {
+export function runRejects(cmd, args, expected, opts = {}) {
+  if (expected.stderr === undefined && expected.stdout === undefined) {
     throw new Error('runRejects() needs an expected stderr or stdout message');
   }
   if (run(cmd, args, opts) !== null) return false;
-  const f = lastFailure;
-  if (!f || f.signal !== null || f.status !== status) return false;
-  if (STACK_FRAME_RE.test(f.stderr)) return false;
-  return matchesExpected(f.stderr, stderr) && matchesExpected(f.stdout, stdout);
-}
-
-function matchesExpected(text, expected) {
-  if (expected === undefined) return true;
-  return typeof expected === 'string' ? text.includes(expected) : expected.test(text);
+  return refused(lastFailure, expected);
 }
 
 /**

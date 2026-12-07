@@ -32,6 +32,7 @@ import {
   targetRefForBackup,
 } from '../update-system.mjs';
 import { fail, makeUpdaterRepo, pass, rmSync, sealProcessGitEnv } from './helpers.mjs';
+import { refused } from './helpers/refusal.mjs';
 
 sealProcessGitEnv();
 
@@ -1237,8 +1238,8 @@ function readMaybe(path) {
     const result = runRollback(dir);
     const output = outputOf(result);
     check(
-      result.status !== 0,
-      'rollback exits non-zero when its commit fails',
+      refused(result, { stderr: 'the rollback commit failed' }),
+      'rollback exits 1 when its commit fails',
       `rollback reported success although the commit failed: ${output.slice(-400)}`,
     );
     check(
