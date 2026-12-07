@@ -24,6 +24,7 @@ import {
   DNS_LABEL_ATS,
   WORKDAY_HOSTS,
   buildBoardUrl,
+  isOwnDomainHost,
   regionsOf,
 } from '../lib/ats-board-url.mjs';
 import {
@@ -67,6 +68,7 @@ import eightfold from '../providers/eightfold.mjs';
 import adpMyjobs from '../providers/adp-myjobs.mjs';
 import successfactorsClassic from '../providers/successfactors-classic.mjs';
 import csod from '../providers/csod.mjs';
+import paylocity from '../providers/paylocity.mjs';
 import oraclecloud from '../providers/oraclecloud.mjs';
 import phenom from '../providers/phenom.mjs';
 import successfactors from '../providers/successfactors.mjs';
@@ -75,7 +77,7 @@ import peoplesoft from '../providers/peoplesoft.mjs';
 const PROVIDERS = {
   greenhouse, ashby, lever, workable, smartrecruiters, rippling, join: joinProvider,
   recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio,
-  prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, 'zoho-recruit': zohoRecruit, avature, clearcompany, jobvite, eightfold, 'adp-myjobs': adpMyjobs, 'successfactors-classic': successfactorsClassic, oraclecloud, csod, phenom, successfactors, peoplesoft, workday,
+  prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, 'zoho-recruit': zohoRecruit, avature, clearcompany, jobvite, eightfold, 'adp-myjobs': adpMyjobs, 'successfactors-classic': successfactorsClassic, oraclecloud, csod, paylocity, phenom, successfactors, peoplesoft, workday,
 };
 
 // The slug vendors discover-ats.mjs probes. The registry admits more: a board
@@ -132,6 +134,7 @@ const FORMS = [
   [{ ats: 'successfactors-classic', board: 'career5/eu/ACME001' }, 'https://career5.successfactors.eu/career?company=ACME001'],
   [{ ats: 'successfactors-classic', board: 'career8/com/acmecorpP' }, 'https://career8.successfactors.com/career?company=acmecorpP'],
   [{ ats: 'csod', board: 'career-acme/4/career-acme' }, 'https://career-acme.csod.com/ux/ats/careersite/4/home?c=career-acme'],
+  [{ ats: 'paylocity', board: '0F8FAD5B-D9CB-469F-A165-70867728950E' }, 'https://recruiting.paylocity.com/Recruiting/Jobs/All/0f8fad5b-d9cb-469f-a165-70867728950e'],
   [{ ats: 'oraclecloud', board: 'acme.fa.us2.oraclecloud.com/CX_1001' }, 'https://acme.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/jobs'],
   [{ ats: 'oraclecloud', board: 'fa-acme-saasfaprod1.fa.ocs.oraclecloud.com/CX_1' }, 'https://fa-acme-saasfaprod1.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/jobs'],
   [{ ats: 'phenom', board: 'careers.acme.example' }, 'https://careers.acme.example'],
@@ -147,7 +150,7 @@ test('the closed ATS list, each with the provider that reads its boards', () => 
     'greenhouse', 'ashby', 'lever', 'workable', 'smartrecruiters', 'rippling', 'join',
     'recruitee', 'breezy', 'bamboohr', 'pinpoint', 'applicantpro', 'hibob', 'hirehive', 'homerun', 'jazzhr', 'keka',
     'personio', 'prevueaps', 'schoolspring', 'taleez', 'teamtailor', 'trakstar', 'turbohire', 'varbi', 'zoho-recruit',
-    'avature', 'clearcompany', 'jobvite', 'eightfold', 'adp-myjobs', 'successfactors-classic', 'oraclecloud', 'csod', 'phenom', 'successfactors', 'peoplesoft', 'workday',
+    'avature', 'clearcompany', 'jobvite', 'eightfold', 'adp-myjobs', 'successfactors-classic', 'oraclecloud', 'csod', 'paylocity', 'phenom', 'successfactors', 'peoplesoft', 'workday',
   ]);
   assert.deepEqual(Object.keys(PROVIDERS).sort(), [...BOARD_ATS].sort());
   for (const [ats, provider] of Object.entries(PROVIDERS)) assert.equal(provider.id, ats);
@@ -223,6 +226,12 @@ test('a csod test token is a whole hyphen-separated part, never a substring', ()
   }
 });
 
+test('Paylocity hosts belong to the ATS vendor', () => {
+  for (const host of ['recruiting.paylocity.com', 'paylocity.com']) {
+    assert.equal(isOwnDomainHost(host), false, host);
+  }
+});
+
 test('anything that does not fit returns null, never a guessed URL', () => {
   const bad = [
     {},
@@ -250,6 +259,9 @@ test('anything that does not fit returns null, never a guessed URL', () => {
     { ats: 'personio', region: 'de', board: 'acme' },             // .de is the default host
     { ats: 'teamtailor', region: 'eu', board: 'acme' },           // region on a non-regional ATS
     { ats: 'teamtailor', board: 'acme/other' },
+    { ats: 'paylocity', board: 'acme' },
+    { ats: 'paylocity', board: '0f8fad5b-d9cb-469f-a165-70867728950e', region: 'us' },
+    { ats: 'paylocity', board: '0f8fad5b-d9cb-469f-a165-70867728950e', workday_host: 'jobs' },
     // A subdomain board is one DNS label (at most 63 characters) that is not one of the vendor's own subdomains.
     { ats: 'teamtailor', board: 'acme.inc' },
     { ats: 'personio', board: 'acme_gmbh' },
