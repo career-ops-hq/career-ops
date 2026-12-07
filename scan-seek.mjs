@@ -104,7 +104,14 @@ export function loadSearches(portals) {
     .map((s) => (typeof s === 'string' ? { keyword: s } : s))
     .filter((s) => s && typeof s.keyword === 'string' && s.keyword.trim())
     .map((s) => {
-      const entry = { keyword: s.keyword.trim(), location: (s.location || '').trim() };
+      // A non-string location (a YAML number or list) is kept as written:
+      // formatSeekLocation stringifies it and rejects an unknown one, with the
+      // entry named by the pre-flight check — where `(s.location || '').trim()`
+      // crashed the whole run with "trim is not a function".
+      const entry = {
+        keyword: s.keyword.trim(),
+        location: typeof s.location === 'string' ? s.location.trim() : (s.location ?? ''),
+      };
       const maxPages = s.max_pages ?? s.pages;
       if (maxPages !== undefined && maxPages !== null && maxPages !== '') {
         entry.max_pages = coercePositiveInt(maxPages);
@@ -250,7 +257,8 @@ export function formatSeekLocation(location, site = SEEK_SITES.nz) {
   }
   const key = slugify(raw);
   if (site.countrySlugs.includes(key)) return '';
-  if (site.locations[key]) return site.locations[key];
+  // Own keys only: `constructor` is on every object and was returned as a slug.
+  if (Object.hasOwn(site.locations, key)) return site.locations[key];
   throw new Error(`Unknown SEEK ${site.label} location ${JSON.stringify(location)}; use a known ${site.label} region/city or a canonical "in-..." SEEK path slug`);
 }
 

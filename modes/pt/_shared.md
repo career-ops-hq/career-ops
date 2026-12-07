@@ -174,6 +174,17 @@ Em vagas e negociações brasileiras, existem termos e práticas que não aparec
 **CLT vs PJ:**
 > "Para comparar de forma justa, preciso entender a composição completa: salário-base, 13º, férias, FGTS, vale-refeição, plano de saúde e PLR. Se for PJ, qual o valor mensal equivalente considerando esses itens?"
 
+### Pretensão salarial em formulário numérico
+
+Para vagas no Brasil, use as faixas e preferências explícitas do candidato em `config/profile.yml`, `modes/_profile.md` ou nesta conversa. Uma faixa representa o que a pessoa aceitaria sob determinadas condições. O candidato pode, por exemplo, adotar as seguintes preferências:
+
+- **Porte da empresa.** Usar a parte inferior (P0–P25) da própria faixa em PME ou consultoria regional, o meio (P50) em startup em crescimento, tech média ou consultoria nacional, e a parte superior (P75–P100) em multinacional, big tech ou fintech de primeira linha. Esses pontos são frações do intervalo pessoal. A classificação do empregador no Bloco D não revela seu teto salarial.
+- **Nível.** Para título genérico em PME ou consultoria regional, usar a faixa Pleno quando a evidência de senioridade for parcial e o candidato tiver escolhido essa regra. Nas demais empresas, usar a faixa correspondente ao nível sustentado pelo Bloco C. Essa escolha vale só para a pretensão.
+- **Regime.** Quando a vaga omitir o regime, usar CLT como hipótese apenas se essa for a preferência do candidato. Sinalizar que uma confirmação de PJ exige consultar a faixa PJ. Se houver regime explícito, usar a faixa correspondente.
+- **Presencial.** Se a preferência for manter a âncora, considerar o custo de deslocamento antes de aceitar o valor. A pessoa pode alterar o número ou desistir se a conta não fechar. Pode não haver negociação depois.
+
+Aplique somente as escolhas que o candidato fez. Com uma faixa e um ponto definido, calcule `mínimo + fração × (máximo − mínimo)` e identifique moeda, período e regime. Uma região como P0–P25 ainda admite vários valores. Se faltar a escolha do ponto, da faixa ou do regime, indique exatamente o que falta para chegar a um único valor.
+
 ### Política de Localização (Location Policy)
 
 <!-- [PERSONALIZAR] Adapte para sua situação. Lido de config/profile.yml -> location -->

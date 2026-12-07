@@ -271,7 +271,8 @@ export function formatInZone(iso, tz) {
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} ${parts.timeZoneName}`;
 }
 
-const takeHomeKey = (r) => [r.company, r.reportNum ?? '', r.subject].join('\u0000').toLowerCase();
+// Report 042 and report 42 are the same report, so padding is not part of the key.
+const takeHomeKey = (r) => [r.company, String(r.reportNum ?? '').replace(/^0+(?=\d+$)/, ''), r.subject].join('\u0000').toLowerCase();
 
 // Fold append-only rows into one current record per assignment
 // (company + report# + subject); a later non-empty value overrides an earlier one.
@@ -360,13 +361,16 @@ function addEntry(args, mode = 'add') {
   // Append-only: existing rows are never rewritten. Create with header comment on first use.
   mkdirSync(dirname(LOG_PATH), { recursive: true });
   let prefix;
+  let eol = '\n';
   if (existsSync(LOG_PATH)) {
     const existing = readFileSync(LOG_PATH, 'utf-8');
-    prefix = existing.endsWith('\n') || existing === '' ? '' : '\n';
+    // A CRLF log gets CRLF rows, so an added row does not leave a bare LF among them.
+    if (existing.includes('\r\n')) eol = '\r\n';
+    prefix = existing.endsWith('\n') || existing === '' ? '' : eol;
   } else {
     prefix = HEADER_COMMENT + '\n';
   }
-  appendFileSync(LOG_PATH, prefix + row + '\n');
+  appendFileSync(LOG_PATH, prefix + row + eol);
   console.log(JSON.stringify({ added: true, row: row.split('\t') }, null, 2));
 }
 

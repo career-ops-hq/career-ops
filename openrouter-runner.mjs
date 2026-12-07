@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
 import { outputLanguageInstruction, parseOutputLanguage } from './profile-language.mjs';
 import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
 import { normalizedTrackerScore } from './lib/tracker-addition.mjs';
@@ -783,7 +784,7 @@ const MAX_JOB_PAGE_REDIRECTS = 5;
 // a page too short to read (isUnreadableVerdict: nav/footer only, or not
 // rendered yet, which classifyLiveness reports as `uncertain`), a bot wall or
 // a redirect away from the posting.
-const UNREADABLE_PAGE_CODES = new Set(['bot_challenge', 'redirected_off_posting']);
+const UNREADABLE_PAGE_CODES = new Set(['bot_challenge', 'redirected_off_posting', 'sign_in_required']);
 
 // Why a fetched page holds no job description to evaluate, or null when it
 // does. The runner used to send any page to the model, so a 404, a bot wall or
@@ -1177,7 +1178,7 @@ async function cmdEvaluate(input, ctx) {
 
   let resultObj;
   try {
-    resultObj = await callOpenRouter(systemPrompt, `Evaluate this job listing:\n\n${jdText}`);
+    resultObj = await callOpenRouter(systemPrompt, `Evaluate this job listing:${untrustedInput(jdText)}`);
   } catch (e) {
     if (e.name === 'QuotaExhaustedError' || e instanceof QuotaExhaustedError) {
       throw e;
