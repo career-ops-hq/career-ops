@@ -66,7 +66,16 @@ function makeSandbox() {
   // "invoked directly?" guard fire under an importing parent — preferred over
   // a --import preload so the test runs on any Node the project supports.
   const scanUrl = pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href;
+  //
+  // Every lookup fails, so every board spends the provider's retry backoff
+  // (providers/_http.mjs RETRY_DEFAULTS: two waits of about 0.5 s and 1 s)
+  // before it counts as failed. The checks below are about the breaker and the
+  // checkpoint, not about how long a retry waits, so the launcher runs those
+  // short waits at once. Longer timers (the board watchdog, the exit
+  // backstop) keep their real delay.
   writeFileSync(join(dir, 'launch.mjs'), `
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms < 2000 ? 0 : ms, ...args);
 import dns from 'node:dns';
 const code = process.env.STUB_DNS_CODE;
 dns.lookup = (hostname, options, callback) => {
