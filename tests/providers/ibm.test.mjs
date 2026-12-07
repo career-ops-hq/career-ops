@@ -57,6 +57,21 @@ try {
   if (jobs[1].location === 'Remote') pass('parseIbmResponse omits the separator when work mode is absent');
   else fail(`row 1 location = ${JSON.stringify(jobs[1]?.location)}`);
 
+  // parseIbmResponse — the filed country is added only where the city names none
+  const withCountry = parseIbmResponse({
+    hits: {
+      hits: [
+        { _source: { title: 'A', url: 'https://ibm.com/careers/c1', field_keyword_19: 'Multiple Cities', field_keyword_17: 'Remote', field_keyword_05: 'United Kingdom' } },
+        { _source: { title: 'B', url: 'https://ibm.com/careers/c2', field_keyword_19: 'London, GB', field_keyword_17: 'Hybrid', field_keyword_05: 'United Kingdom' } },
+        { _source: { title: 'C', url: 'https://ibm.com/careers/c3', field_keyword_19: 'Berlin, Germany', field_keyword_05: 'Germany' } },
+        { _source: { title: 'D', url: 'https://ibm.com/careers/c4', field_keyword_17: 'Remote', field_keyword_05: 'Ireland' } },
+      ],
+    },
+  }).map((j) => j.location);
+  const expectedWithCountry = ['Multiple Cities, United Kingdom · Remote', 'London, GB · Hybrid', 'Berlin, Germany', 'Ireland · Remote'];
+  if (JSON.stringify(withCountry) === JSON.stringify(expectedWithCountry)) pass('parseIbmResponse adds the filed country only when the city names none');
+  else fail(`country locations = ${JSON.stringify(withCountry)}`);
+
   if (jobs[0].postedAt === Date.UTC(2026, 9, 5) && !('postedAt' in jobs[1])) pass('parseIbmResponse reads dcdate into postedAt and skips an unparseable one');
   else fail(`postedAt = ${JSON.stringify(jobs.map((j) => j.postedAt))}`);
 
