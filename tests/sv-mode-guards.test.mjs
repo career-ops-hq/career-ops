@@ -53,3 +53,12 @@ check('README source table carries the same 5 § qualification and keeps 28 § a
   assert.match(changed, /ändras så att semesterledighet med semesterlön ska förläggas redan under intjänandeåret/);
   assert.match(changed, /som om anställningen hade upphört/);
 });
+
+check('Swedish pipeline step 1 carries the pending-search fallback past the first 20 entries', () => {
+  const line = read('pipeline.md').split('\n').find((l) => l.startsWith('1. **Läs** inkorgen'));
+  assert.ok(line, 'step 1 missing');
+  assert.match(line, /sök igen efter varje omgång/);
+  assert.match(line, /needs_confirmation/);
+  assert.match(line, /utan `-m 20`/);
+  assert.match(line, /post 21/);
+});
