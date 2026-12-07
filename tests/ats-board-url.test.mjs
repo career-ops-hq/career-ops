@@ -21,6 +21,8 @@ import {
   REGIONAL_BOARD_URL_BUILDERS,
   REGIONS,
   SLUG_RE,
+  CLEARCOMPANY_SITE_RE,
+  LOWERCASE_GUID_RE,
   DNS_LABEL_ATS,
   WORKDAY_HOSTS,
   buildBoardUrl,
@@ -224,6 +226,10 @@ test('a csod test token is a whole hyphen-separated part, never a substring', ()
   for (const board of ['acme-pilot/1/acme', 'acme-stg/1/acme', 'dev-acme/1/acme', 'acme-training/1/acme', 'test/1/acme']) {
     assert.equal(buildBoardUrl({ ats: 'csod', board }), null, board);
   }
+});
+
+test('CLEARCOMPANY_SITE_RE remains an alias of LOWERCASE_GUID_RE', () => {
+  assert.equal(CLEARCOMPANY_SITE_RE, LOWERCASE_GUID_RE);
 });
 
 test('Paylocity hosts belong to the ATS vendor', () => {
