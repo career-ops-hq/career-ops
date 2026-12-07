@@ -22,7 +22,7 @@ const WEB_URL_RE = /https?:\/\/[^\s|)>]+/i;
 // detect() refuses after it has taken a --limit slot.
 const HTTPS_VENDORS = new Set([
   'adp-workforcenow', 'applicantpro', 'breezy', 'comeet', 'csod', 'gem', 'homerun', 'inhire', 'inrecruiting', 'jazzhr',
-  'jobvite', 'join', 'keka', 'mokahr', 'oraclecloud', 'paylocity', 'personio', 'pinpoint', 'polymer',
+  'jobvite', 'join', 'keka', 'manatal', 'mokahr','oraclecloud', 'paylocity', 'personio', 'pinpoint', 'polymer',
   'prevueaps', 'recruitee', 'rippling', 'schoolspring', 'taleez', 'teamtailor',
   'trakstar', 'turbohire', 'velorahr', 'workable', 'zoho-recruit',
 ]);
@@ -96,6 +96,11 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     u.pathname = `/${parts[0]}`;
   } else if (Object.hasOwn(BOARD_HOST_OF, vendor)) {
     if (u.hostname.toLowerCase() !== BOARD_HOST_OF[vendor] || !parts[0]) return null;
+    u.pathname = `/${parts[0]}`;
+  } else if (vendor === 'manatal') {
+    // careers-page.com and www.careers-page.com name one board.
+    if (!parts[0]) return null;
+    u.hostname = 'www.careers-page.com';
     u.pathname = `/${parts[0]}`;
   } else if (vendor === 'join') {
     if (parts[0] !== 'companies' || !parts[1]) return null;

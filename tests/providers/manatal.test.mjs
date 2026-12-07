@@ -145,6 +145,25 @@ try {
     partial,
   );
 
+  check(
+    !('locations' in remote[1]),
+    'a place that names Remote stays out of locations',
+    remote[1],
+  );
+
+  // History seeds: every posting of one board is one seed the provider accepts.
+  const { atsBoardUrlOf } = await import(pathToFileURL(join(ROOT, 'history-ats-seeds.mjs')).href);
+  const seeds = [
+    'http://www.careers-page.com/acme/job/A',
+    'https://careers-page.com/acme/job/B/apply?src=x#top',
+  ].map((url) => atsBoardUrlOf(url));
+  check(
+    seeds.every((seed) => seed === 'https://www.careers-page.com/acme'),
+    'history posting links reduce to one HTTPS board seed',
+    seeds,
+  );
+  check(atsBoardUrlOf('https://www.careers-page.com/') === null, 'a link without a slug gives no seed', null);
+
   // Empty vs broken
   check(parseManatalResponse(page([]), 'Acme', 'acme').length === 0, 'results: [] is an empty board', null);
   for (const body of [{}, { results: null }, { detail: 'Not found.' }, '', null, 5]) {

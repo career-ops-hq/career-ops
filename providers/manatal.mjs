@@ -95,7 +95,8 @@ export function parseManatalResponse(json, companyName, slug) {
 
     const place = typeof row.location_display === 'string' ? row.location_display.trim() : '';
     const parts = place ? [place] : [];
-    if (row.is_remote === true && !REMOTE_WORD_RE.test(place)) parts.push('Remote');
+    const namesRemote = REMOTE_WORD_RE.test(place);
+    if (row.is_remote === true && !namesRemote) parts.push('Remote');
 
     const description = typeof row.description === 'string' ? htmlToText(row.description) : '';
     const id = Number.isSafeInteger(row.id) && row.id > 0 ? String(row.id) : '';
@@ -105,7 +106,7 @@ export function parseManatalResponse(json, companyName, slug) {
       url: `https://www.careers-page.com/${slug}/job/${hash}`,
       company: companyName,
       location: parts.join('; '),
-      ...(place ? { locations: [place] } : {}),
+      ...(place && !namesRemote ? { locations: [place] } : {}),
       ...(description ? { description } : {}),
       ...employmentTypeField(row.contract_details),
       ...(id ? { listingIdentity: { ats_provider: 'manatal', board_slug: slug, posting_id: id } } : {}),
