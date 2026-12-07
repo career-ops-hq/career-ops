@@ -97,6 +97,31 @@ expect('"this role is now closed-loop" prose',
   classify(NHS_OPEN_URL, `This role is now closed-loop: the team owns the service end to end. ${ROLE_COPY}`, ['Apply for this job']),
   'active', 'apply_control_visible');
 
+// A posting closed to one group of applicants and open to another is not
+// closed, with or without "now" and whichever group it names (#8730 review).
+// With its Apply control it reads active; without one it stays uncertain.
+for (const sentence of [
+  'This role is now closed to external applicants; internal candidates can still apply.',
+  'This role is now closed to internal candidates. External candidates can still apply.',
+  'This role is closed to external applicants; internal candidates can still apply.',
+  'This role is closed to internal candidates. External candidates can still apply.',
+]) {
+  expect(`"${sentence}" with an Apply control`,
+    classify(NHS_OPEN_URL, `${sentence}\n${ROLE_COPY}`, ['Apply for this job']), 'active', 'apply_control_visible');
+  expect(`"${sentence}" with no Apply control`,
+    classify(NHS_OPEN_URL, `${sentence}\n${ROLE_COPY}`, []), 'uncertain', 'no_apply_control');
+}
+
+// Closed to every applicant is still a closure, over an Apply control.
+for (const sentence of [
+  'This job is now closed to new applicants.',
+  'This job is now closed to applications.',
+  'This job is closed to new applicants.',
+]) {
+  expect(`"${sentence}"`,
+    classify(NHS_CLOSED_URL, `${sentence}\n${ROLE_COPY}`, ['Apply for this job']), 'expired', 'expired_body');
+}
+
 // -- The same pages in Chromium -----------------------------------------------
 
 const fixture = (name) => readFileSync(join(ROOT, 'tests', 'fixtures', `uk-gov-${name}.html`), 'utf-8');

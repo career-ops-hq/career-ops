@@ -65,7 +65,12 @@ const HARD_EXPIRED_PATTERNS = [
   // whole page, attachments included, under "This job is now closed". An
   // attachment named "HOW TO APPLY.pdf" reads as an Apply control, so a closed
   // advert read active when it had one and uncertain when it did not.
-  /this (?:job|role|position)(?: listing)? is (?:now )?closed\b(?!-)/i,
+  //
+  // "Closed to" takes the same guard as "no longer open to" above. "This role
+  // is now closed to external applicants; internal candidates can still apply"
+  // closes the posting to one group of applicants and leaves it open to the
+  // other, so it is not a closure. "Closed to new applicants" is.
+  /this (?:job|role|position)(?: listing)? is (?:now )?closed\b(?!-)(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))/i,
   // Apply for a public appointment (apply-for-public-appointment.service.gov.uk)
   // keeps a closed role's whole page under a banner: "You can't apply for this
   // appointment" over "The application deadline has passed or the appointment
