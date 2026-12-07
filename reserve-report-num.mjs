@@ -30,7 +30,7 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveBatchStatePaths } from './path-resolver.mjs';
 import {
-  extractTrackerReportNumbers, parseTrackerRow, resolveColumns,
+  extractTrackerReportNumbers, parseTrackerRow, resolveColumns, FOLLOWUP_REDIRECT_RE,
 } from './tracker-parse.mjs';
 import {
   acquireTrackerLock, canonicalizeTrackerPath, resolveTrackerPath, trackerLockDirFor,
@@ -217,6 +217,13 @@ export function occupiedTrackerNumbersFromLedgers(trackerPath, options = {}) {
     if (line.startsWith('|')) {
       const parts = line.split('|');
       if (LEDGER_NUM_RE.test(String(parts[1] ?? '').trim())) addLedgerNum(occupied, parts[2]);
+      continue;
+    }
+    // Both endpoints can still carry history after their rows are gone.
+    const redirect = line.match(FOLLOWUP_REDIRECT_RE);
+    if (redirect && Number(redirect[1]) !== Number(redirect[2])) {
+      addLedgerNum(occupied, redirect[1]);
+      addLedgerNum(occupied, redirect[2]);
       continue;
     }
     for (const re of FOLLOWUP_LINE_NUM_RES) {

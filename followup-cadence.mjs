@@ -16,7 +16,7 @@ import { join, dirname, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { loadCanonicalStates, foldStatusInput, stripStatusDecoration } from './tracker-utils.mjs';
-import { resolveColumns, parseTrackerRow, firstLinkTarget } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, firstLinkTarget, FOLLOWUP_REDIRECT_RE } from './tracker-parse.mjs';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
@@ -846,12 +846,10 @@ export function isRetired(cleared, lastFollowupDate) {
 //   - moved #9 → #7 (2026-12-02)
 // The cadence reads follow-ups, pins and retirements filed under #9 as #7's.
 // A number that is a live application again (reused) is never redirected.
-const MOVED_RE = /^-\s+moved\s+#(\d+)\s*(?:→|->)\s*#(\d+)(?:\s+\(\d{4}-\d{2}-\d{2}\))?(?:\s*[—–-].*)?\s*$/i;
-
 export function parseRedirects(content) {
   const byApp = new Map();
   for (const line of String(content ?? '').split('\n')) {
-    const m = line.match(MOVED_RE);
+    const m = line.match(FOLLOWUP_REDIRECT_RE);
     if (!m) continue;
     const from = parseInt(m[1]);
     const to = parseInt(m[2]);
