@@ -250,6 +250,50 @@ test('a template that loads a local file is refused', () => {
   }
 });
 
+test('a font spelling the renderer does not inline is refused', () => {
+  for (const src of [
+    "URL('./fonts/dm-sans-latin.woff2')",
+    'url("./fonts/\\64 m-sans-latin.woff2")',
+    'url(./fonts/dm-sans\\-latin.woff2)',
+    "image-set('./fonts/dm-sans-latin.woff2' 1x)",
+  ]) {
+    has(validatePack(styled(`<style>@font-face{font-family:x;src:${src}}</style>`)), /cv-template\.plain\.html: local-file: .*dm-sans/);
+  }
+});
+
+test('a #fragment is a local file when a local <base> points it at one', () => {
+  for (const head of [
+    '<base href="file:///tmp/theme.svg"></head><body><img src="#logo">',
+    '<base href="theme.svg"></head><body><svg><image href="#logo"/></svg>',
+  ]) {
+    has(validatePack(styled(head)), /cv-template\.plain\.html: local-file: #logo/);
+  }
+  for (const head of [
+    '</head><body><img src="#logo">',
+    '<base href="https://example.com/"><style>p{fill:url(#theme)}</style>',
+    '<base href="theme.svg"><style>p{filter:none;mask:url(#theme)}</style>',
+  ]) {
+    assert.deepEqual(validatePack(styled(head)).filter((p) => /local-file/.test(p)), [], head);
+  }
+});
+
+// Only the declared HTML is installed, so section partials never arrive: a
+// template that declares them cannot be resolved, and one that merely ships
+// them renders with the built-in sections instead.
+test('a template that declares or ships section partials is refused', () => {
+  for (const declared of ['sections: experience', 'sections: all', 'sections:']) {
+    const dir = pack(basePack(), {
+      'templates/cv-template.plain.html': `<!-- career-ops-template\n${declared}\n-->\n${CV}`,
+      'templates/sections/experience.html': '<div></div>',
+    });
+    has(validatePack(dir), /cv-template\.plain\.html: sections: /);
+  }
+  const undeclared = pack(basePack(), { 'templates/sections/experience.html': '<div></div>' });
+  has(validatePack(undeclared), /cv-template\.plain\.html: sections: /);
+  const declaredOnly = pack(basePack(), { 'templates/cv-template.plain.html': `<!-- career-ops-template\nsections: experience\n-->\n${CV}` });
+  has(validatePack(declaredOnly), /cv-template\.plain\.html: sections: /);
+});
+
 test('inline CSS, data: URLs, placeholders and the shipped fonts are not local files', () => {
   for (const head of [
     '<style>body{color:red}</style>',

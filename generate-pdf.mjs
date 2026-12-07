@@ -90,6 +90,7 @@ import { resolvePdfIndexPath, resolveTrackerPath, resolveWorkspaceRootFor, write
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { linkedReportNumbers, parseTrackerRow, resolveColumns } from './tracker-parse.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { SHIPPED_FONT_REF } from './lib/template-manifest.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { stripEmptyRenderedSections } from './cv-sections-core.mjs';
 import { PAGE_CSS_SIZE, PAGE_FORMATS, normalizePageFormat, pageFormatForCountry, resolvePageFormat } from './lib/page-format.mjs';
@@ -2541,10 +2542,9 @@ async function runBatchFromManifest(manifestPath, globals) {
 const _fontDataUrlCache = new Map();
 
 export async function inlineLocalFonts(html) {
-  const FONT_REF = /url\(\s*(['"]?)\.\/fonts\/([^'")\s]+)\1\s*\)/g;
   const MIME = { woff2: 'font/woff2', woff: 'font/woff', otf: 'font/otf', ttf: 'font/ttf' };
   const fontsDir = resolve(__dirname, 'fonts');
-  const names = [...new Set([...html.matchAll(FONT_REF)].map((m) => m[2]))];
+  const names = [...new Set([...html.matchAll(SHIPPED_FONT_REF)].map((m) => m[2]))];
   const dataUrls = new Map();
   for (const name of names) {
     // Containment check: ".." segments and absolute names (./fonts//etc/passwd)
@@ -2570,7 +2570,7 @@ export async function inlineLocalFonts(html) {
       console.warn(`⚠️  Font file not found, keeping original reference: fonts/${name}`);
     }
   }
-  return html.replace(FONT_REF, (match, _quote, name) => dataUrls.get(name) || match);
+  return html.replace(SHIPPED_FONT_REF, (match, _quote, name) => dataUrls.get(name) || match);
 }
 
 // Keep the PDF module's existing launch API while delegating the executable
