@@ -591,7 +591,7 @@ func deriveSeniority(role string) string {
 		containsWord(r, "president") || containsWord(r, "cto") || containsWord(r, "ceo") || containsWord(r, "cfo") || containsWord(r, "coo") || containsWord(r, "cio") || containsWord(r, "ciso") || containsWord(r, "cpo") || containsWord(r, "cmo") {
 		return "Executive"
 	}
-	if containsWord(r, "staff") || containsWord(r, "principal") || containsWord(r, "architect") || containsWord(r, "founding") {
+	if containsWord(r, "staff") || containsWord(r, "principal") || containsWord(r, "distinguished") || containsWord(r, "architect") || containsWord(r, "founding") {
 		return "Staff / Principal"
 	}
 	if containsWord(r, "senior") || containsWord(r, "sr") {
@@ -601,7 +601,7 @@ func deriveSeniority(role string) string {
 		return "Lead / Manager"
 	}
 	if containsWord(r, "junior") || containsWord(r, "jr") || containsWord(r, "intern") || containsWord(r, "interns") || containsWord(r, "internship") || containsWord(r, "internships") || containsWord(r, "student") || containsWord(r, "students") || containsWord(r, "graduate") || containsWord(r, "graduates") ||
-		containsWord(strings.ReplaceAll(r, "-", " "), "entry level") || containsWord(r, "trainee") || containsWord(r, "apprentice") || containsWord(r, "new grad") {
+		containsWord(strings.ReplaceAll(r, "-", " "), "entry level") || containsWord(r, "trainee") || containsWord(r, "apprentice") || containsWord(r, "new grad") || containsWord(r, "fresher") || containsWord(r, "freshers") {
 		return "Junior / Entry"
 	}
 	return "Mid-Level"
