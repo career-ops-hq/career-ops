@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Loader2, Send } from "lucide-react";
@@ -17,6 +17,7 @@ type ResolveResponse = {
   status?: "resolved" | "ambiguous" | "unresolved";
   applyUrl?: string | null;
   reason?: string;
+  writeError?: string;
   candidates?: ApplyCandidate[];
   error?: string;
 };
@@ -28,9 +29,16 @@ export function useStartApply() {
   const apply = useApply();
   const t = useT();
   const pendingRef = useRef<{ dest: ApplyDest; company: string } | null>(null);
+  const genRef = useRef(0);
   const [resolving, setResolving] = useState(false);
   const [choice, setChoice] = useState<ApplyResolveChoice | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      genRef.current += 1;
+    };
+  }, []);
 
   const openDest = (dest: ApplyDest, company: string) => {
     // usePathname() drops the query and hash. The list filter and the row anchor live there.
@@ -43,6 +51,7 @@ export function useStartApply() {
 
   const start = async (dest: ReturnType<typeof applyDestination>, company: string) => {
     if (dest.kind !== "apply") return;
+    const gen = ++genRef.current;
     pendingRef.current = { dest, company };
     setResolving(true);
     setError(null);
@@ -50,15 +59,19 @@ export function useStartApply() {
       const res = await fetch("/api/apply/resolve", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ n: dest.n }),
+        body: JSON.stringify({ n: dest.n, postingUrl: dest.url }),
       });
       const j = (await res.json().catch(() => ({}))) as ResolveResponse;
+      if (gen !== genRef.current) return;
       if (!res.ok || j.error) {
         setError(typeof j.error === "string" ? j.error : t("Could not work out where to apply."));
         openDest(dest, company);
         return;
       }
       if (j.status === "resolved" && j.applyUrl) {
+        if (j.writeError) {
+          setError(t("Opened the application form, but could not save the link to the report."));
+        }
         openDest({ ...dest, url: j.applyUrl }, company);
         return;
       }
@@ -69,16 +82,18 @@ export function useStartApply() {
         postingUrl: dest.url,
       });
     } catch {
+      if (gen !== genRef.current) return;
       setError(t("Could not work out where to apply."));
       openDest(dest, company);
     } finally {
-      setResolving(false);
+      if (gen === genRef.current) setResolving(false);
     }
   };
 
   const choose = async (url: string) => {
     const pending = pendingRef.current;
     if (!pending) return;
+    const gen = ++genRef.current;
     setResolving(true);
     setError(null);
     try {
@@ -88,6 +103,7 @@ export function useStartApply() {
         body: JSON.stringify({ n: pending.dest.n, pick: url }),
       });
       const j = (await res.json().catch(() => ({}))) as ResolveResponse;
+      if (gen !== genRef.current) return;
       if (!res.ok || j.error) {
         setError(typeof j.error === "string" ? j.error : t("Could not save that link."));
         return;
@@ -95,13 +111,16 @@ export function useStartApply() {
       setChoice(null);
       openDest({ ...pending.dest, url }, pending.company);
     } catch {
+      if (gen !== genRef.current) return;
       setError(t("Could not save that link."));
     } finally {
-      setResolving(false);
+      if (gen === genRef.current) setResolving(false);
     }
   };
 
   const dismiss = () => {
+    genRef.current += 1;
+    setResolving(false);
     setChoice(null);
     setError(null);
   };
