@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
-import { careerOpsRoot, rootScript, findReportFile } from "@/lib/career-ops";
+import { rootScript, findReportFile } from "@/lib/career-ops";
+import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { readJsonObject } from "@/lib/json-body";
 import { parseReport } from "@/lib/format";
 
 export const runtime = "nodejs";
@@ -68,21 +70,17 @@ function runResolver(args: string[]): Promise<{ stdout: string; stderr: string }
   const script = rootScript("linkedin-apply");
   return new Promise((resolve) => {
     execFile(
-      "node",
+      process.execPath,
       [script, ...args],
-      { cwd: careerOpsRoot(), timeout: 110_000, maxBuffer: 4_000_000 },
+      { cwd: resolveCodeRoot(process.cwd(), process.env), timeout: 110_000, maxBuffer: 4_000_000, windowsHide: true },
       (_err, stdout, stderr) => resolve({ stdout: stdout || "", stderr: stderr || "" }),
     );
   });
 }
 
 export async function POST(req: Request) {
-  let body: { n?: string; pick?: string };
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "bad json" }, { status: 400 });
-  }
+  const body = await readJsonObject<{ n?: string; pick?: string }>(req);
+  if (!body) return Response.json({ error: "bad json" }, { status: 400 });
 
   const n = String(body.n ?? "").trim();
   if (!n) return Response.json({ error: "a report number is required" }, { status: 400 });
