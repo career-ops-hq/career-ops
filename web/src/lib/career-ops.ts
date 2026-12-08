@@ -12,7 +12,7 @@ import { cachedFileValue } from "@/lib/stat-file-cache.mjs";
 import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { resolveEvalModeFiles } from "@/lib/core/eval-mode-files.mjs";
 import { classifyTracker, parseApplications } from "@/lib/tracker-table.mjs";
-import { awaitingAge, agesByUrl } from "@/lib/home/awaiting-age.mjs";
+import { awaitingAge, agesByUrl, staleAfterDays, DEFAULT_STALE_AFTER_DAYS } from "@/lib/home/awaiting-age.mjs";
 import { parseStatusLog } from "@/lib/pipeline-sankey.mjs";
 import { appliedDatesByRow } from "@/lib/application-dates.mjs";
 // Pipeline rows are parsed in a plain .mjs for the same reason as
@@ -324,11 +324,34 @@ export async function withPostingDates(
 
 export type AwaitingAge = ReturnType<typeof awaitingAge>;
 
+/** Days after which a card reads "Stale": `max_posting_age_days` from
+ *  portals.yml, or the default when the key is unset or not a positive whole
+ *  number. A display hint only, so a missing, unreadable or malformed
+ *  portals.yml falls back to the default instead of failing the page; the
+ *  Portals page is where a broken file surfaces. */
+export function readStaleAfterDays(): number {
+  try {
+    const value = cachedFileValue(portalsConfigPath(), "stale-after-days", (text) => {
+      try {
+        const doc = yaml.load(text);
+        return staleAfterDays(doc && typeof doc === "object" ? (doc as Record<string, unknown>).max_posting_age_days : undefined);
+      } catch {
+        return DEFAULT_STALE_AFTER_DAYS;
+      }
+    });
+    return value ?? DEFAULT_STALE_AFTER_DAYS;
+  } catch {
+    return DEFAULT_STALE_AFTER_DAYS;
+  }
+}
+
 /** Per tracker row: days since the scan first saw the posting, days since the
- *  board's posting date, and the last conclusive still-open check, keyed by row
- *  number. `fallbackUrl` supplies the posting URL when the tracker cell has none.
- *  Reads scan-history.tsv and liveness-checks.tsv only; never fetches. A
- *  missing file or module leaves every fact unknown ("unchecked"), never guessed. */
+ *  board's posting date, the last still-open check (conclusive, or uncertain
+ *  when no check could tell), and whether the posting is older than
+ *  `max_posting_age_days`, keyed by row number. `fallbackUrl` supplies the
+ *  posting URL when the tracker cell has none. Reads scan-history.tsv,
+ *  liveness-checks.tsv and portals.yml only; never fetches. A missing file or
+ *  module leaves every fact unknown ("unchecked"), never guessed. */
 export async function readAwaitingAges(
   applications: Application[],
   today: string,
@@ -336,11 +359,12 @@ export async function readAwaitingAges(
 ): Promise<Record<string, AwaitingAge>> {
   const mod = await loadPostingFactsModule();
   const index = mod ? postingFacts(mod) : null;
+  const staleAfter = readStaleAfterDays();
   const ages: Record<string, AwaitingAge> = {};
   for (const app of applications) {
     const href = postingHref(app.url) || fallbackUrl(app);
     const facts = mod && index && href ? mod.postingFactsForUrl(index, href) : null;
-    ages[app.n] = awaitingAge(facts as Parameters<typeof awaitingAge>[0], today, app.closesAt ?? "");
+    ages[app.n] = awaitingAge(facts as Parameters<typeof awaitingAge>[0], today, app.closesAt ?? "", staleAfter);
   }
   return ages;
 }
@@ -353,6 +377,7 @@ export async function readInboxAges(urls: string[], today: string): Promise<Reco
     urls,
     (url) => (mod && index ? (mod.postingFactsForUrl(index, url) as Parameters<typeof awaitingAge>[0]) : null),
     today,
+    readStaleAfterDays(),
   );
 }
 

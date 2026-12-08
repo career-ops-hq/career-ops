@@ -85,10 +85,39 @@ test("agesByUrl gives every listing found, posted, and open facts, and never gue
     "https://a.example/2": { firstSeen: "2026-11-21", postedAt: "", check: { result: "expired", day: "2026-11-22" } },
   };
   const ages = agesByUrl(["https://a.example/1", "https://a.example/2", "https://a.example/3"], (url) => facts[url] ?? null, TODAY);
-  assert.deepEqual(ages["https://a.example/1"], { foundDays: 3, postedDays: 13, open: { state: "open", checkedDays: 1 } });
+  assert.deepEqual(ages["https://a.example/1"], { foundDays: 3, postedDays: 13, stale: false, open: { state: "open", checkedDays: 1 } });
   assert.equal(ages["https://a.example/2"].open.state, "closed");
   assert.equal(ages["https://a.example/2"].postedDays, null);
-  assert.deepEqual(ages["https://a.example/3"], { foundDays: null, postedDays: null, open: { state: "unchecked", checkedDays: null } });
+  assert.deepEqual(ages["https://a.example/3"], { foundDays: null, postedDays: null, stale: false, open: { state: "unchecked", checkedDays: null } });
+  assert.equal(agesByUrl(["https://a.example/1"], (url) => facts[url], TODAY, 10)["https://a.example/1"].stale, true, "the threshold reaches each listing");
+});
+
+test("an uncertain check reads as uncertain with its reason and when, not as never checked (#8824)", () => {
+  const age = awaitingAge({ check: { result: "uncertain", day: "2026-11-21", code: "insufficient_content" } }, TODAY);
+  assert.deepEqual(age.open, { state: "uncertain", checkedDays: 2, reason: "insufficient_content" });
+  assert.equal(ageLabels(age).open, "Uncertain (insufficient content), checked 2 days ago");
+  assert.equal(ageLabels(awaitingAge({ check: { result: "uncertain", day: TODAY, code: "" } }, TODAY)).open, "Uncertain, checked today");
+  assert.equal(awaitingAge({ check: { result: "uncertain", day: "2026-11-21" } }, TODAY, "2026-11-22").open.state, "closed", "a past close date still decides it");
+});
+
+test("a posting older than the stale threshold is stale; a closed one is not", async () => {
+  const { staleAfterDays, DEFAULT_STALE_AFTER_DAYS } = await import("../../src/lib/home/awaiting-age.mjs");
+  assert.equal(DEFAULT_STALE_AFTER_DAYS, 60);
+  // Posted 61 days before TODAY; found much later.
+  const old = { firstSeen: "2026-11-20", postedAt: "2026-09-23" };
+  assert.equal(awaitingAge(old, TODAY).stale, true, "the posting date decides, with 60 days by default");
+  assert.equal(awaitingAge({ postedAt: "2026-09-24" }, TODAY).stale, false, "exactly 60 days is not stale");
+  assert.equal(awaitingAge(old, TODAY, "", 90).stale, false);
+  assert.equal(awaitingAge({ firstSeen: "2026-09-01" }, TODAY).stale, true, "the found day stands in when the board gave no date");
+  assert.equal(awaitingAge({ postedAt: "2026-11-20", firstSeen: "2026-09-01" }, TODAY).stale, false, "a board date wins over an old found day");
+  assert.equal(awaitingAge({}, TODAY).stale, false, "an unknown age is never stale");
+  assert.equal(awaitingAge({ ...old, check: { result: "expired", day: TODAY } }, TODAY).stale, false);
+  assert.equal(awaitingAge({ ...old, check: { result: "uncertain", day: TODAY } }, TODAY).stale, true);
+  assert.equal(staleAfterDays(undefined), 60);
+  assert.equal(staleAfterDays(null), 60);
+  assert.equal(staleAfterDays(30), 30);
+  assert.equal(staleAfterDays("45"), 45);
+  for (const bad of [0, -5, 1.5, "", "x", true, {}]) assert.equal(staleAfterDays(bad), 60, `bad value ${JSON.stringify(bad)}`);
 });
 
 test("a posted day one ahead of today (UTC evening skew) reads as posted today", () => {

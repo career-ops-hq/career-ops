@@ -29,13 +29,30 @@ function postedDaysSince(postedAt, today) {
   return a !== null && b !== null && a - b === DAY_MS ? 0 : null;
 }
 
+/** Days after which a card reads "Stale" when portals.yml sets no `max_posting_age_days`. */
+export const DEFAULT_STALE_AFTER_DAYS = 60;
+
 /**
- * @param {{firstSeen?: string, postedAt?: string, check?: {result: string, day: string}|null}|null|undefined} facts
+ * The stale threshold from portals.yml's `max_posting_age_days`: a positive
+ * whole number of days, else the default. The scan uses the same key to drop
+ * old postings; a card already in the pipeline is only marked, never hidden.
+ *
+ * @param {unknown} value
+ * @returns {number}
+ */
+export function staleAfterDays(value) {
+  const n = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : DEFAULT_STALE_AFTER_DAYS;
+}
+
+/**
+ * @param {{firstSeen?: string, postedAt?: string, check?: {result: string, day: string, code?: string}|null}|null|undefined} facts
  * @param {string} today YYYY-MM-DD
  * @param {string} [closesAt] scan-history close day, when the board gave one
- * @returns {{foundDays: number|null, postedDays: number|null, open: {state: "open"|"closed"|"unchecked", checkedDays: number|null}}}
+ * @param {number} [staleAfter] days after which an open or unchecked posting is stale
+ * @returns {{foundDays: number|null, postedDays: number|null, stale: boolean, open: {state: "open"|"closed"|"uncertain"|"unchecked", checkedDays: number|null, reason?: string}}}
  */
-export function awaitingAge(facts, today, closesAt = "") {
+export function awaitingAge(facts, today, closesAt = "", staleAfter = DEFAULT_STALE_AFTER_DAYS) {
   const check = facts?.check ?? null;
   let checkedDays = check ? wholeDaysSince(check.day, today) : null;
   const pastClose = isoDay.test(closesAt) && closesAt < today;
@@ -46,11 +63,15 @@ export function awaitingAge(facts, today, closesAt = "") {
     state = "closed";
     checkedDays = null;
   } else if (check?.result === "active") state = "open";
-  return {
-    foundDays: wholeDaysSince(facts?.firstSeen, today),
-    postedDays: postedDaysSince(facts?.postedAt, today),
-    open: { state, checkedDays },
-  };
+  else if (check?.result === "uncertain") state = "uncertain";
+  const foundDays = wholeDaysSince(facts?.firstSeen, today);
+  const postedDays = postedDaysSince(facts?.postedAt, today);
+  // The board's posting date when there is one, else the day the scan found it.
+  // A closed posting already says more than its age.
+  const ageDays = postedDays ?? foundDays;
+  const stale = state !== "closed" && ageDays !== null && ageDays > staleAfterDays(staleAfter);
+  const open = state === "uncertain" ? { state, checkedDays, reason: String(check?.code ?? "") } : { state, checkedDays };
+  return { foundDays, postedDays, stale, open };
 }
 
 /**
@@ -60,23 +81,31 @@ export function awaitingAge(facts, today, closesAt = "") {
  * @param {string[]} urls
  * @param {(url: string) => Parameters<typeof awaitingAge>[0]} lookup
  * @param {string} today YYYY-MM-DD
+ * @param {number} [staleAfter] days after which a posting is stale
  */
-export function agesByUrl(urls, lookup, today) {
+export function agesByUrl(urls, lookup, today, staleAfter = DEFAULT_STALE_AFTER_DAYS) {
   const out = {};
-  for (const url of urls) out[url] = awaitingAge(lookup(url), today);
+  for (const url of urls) out[url] = awaitingAge(lookup(url), today, "", staleAfter);
   return out;
 }
 
 const ago = (n) => (n === 0 ? "today" : `${n} ${n === 1 ? "day" : "days"} ago`);
 
+// A verdict code is a machine token (`insufficient_content`); the card shows
+// it as words. An unknown or missing code leaves the reason out.
+const reasonText = (code) => String(code ?? "").trim().replace(/_+/g, " ");
+
 export function ageLabels(age) {
   const { foundDays, postedDays, open } = age;
+  const checked = `checked ${open.checkedDays === null ? "earlier" : ago(open.checkedDays)}`;
+  const why = open.state === "uncertain" ? reasonText(open.reason) : "";
   return {
     found: foundDays === null ? "Found: unknown" : `Found ${ago(foundDays)}`,
     posted: postedDays === null ? "Posted: unknown" : `Posted ${ago(postedDays)}`,
     open:
-      open.state === "closed" ? (open.checkedDays === null ? "Closed" : `Closed, checked ${ago(open.checkedDays)}`)
-      : open.state === "open" ? `Open, checked ${open.checkedDays === null ? "earlier" : ago(open.checkedDays)}`
+      open.state === "closed" ? (open.checkedDays === null ? "Closed" : `Closed, ${checked}`)
+      : open.state === "open" ? `Open, ${checked}`
+      : open.state === "uncertain" ? `Uncertain${why ? ` (${why})` : ""}, ${checked}`
       : "Not checked",
   };
 }

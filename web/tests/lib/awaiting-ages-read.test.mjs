@@ -87,3 +87,47 @@ test("an edited liveness log or scan history is read again", async () => {
     fixture.restore();
   }
 });
+
+test("an uncertain check in the log reaches the card with its reason (#8824)", async () => {
+  const fixture = useRoot();
+  try {
+    writeFileSync(
+      join(process.env.CAREER_OPS_ROOT, "data", "liveness-checks.tsv"),
+      `url\tchecked_at\tresult\tcode\n${POSTING}\t2026-11-22\tuncertain\tblocked\n`,
+    );
+    const ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.deepEqual(ages["1"].open, { state: "uncertain", checkedDays: 1, reason: "blocked" });
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("the stale threshold comes from max_posting_age_days in portals.yml, 60 days when unset or broken", async () => {
+  const fixture = useRoot();
+  const root = process.env.CAREER_OPS_ROOT;
+  const savedPortals = process.env.CAREER_OPS_PORTALS;
+  delete process.env.CAREER_OPS_PORTALS;
+  try {
+    // Open, and found 20 days ago: under the default, over a 14-day setting.
+    writeFileSync(join(root, "data", "liveness-checks.tsv"), `url\tchecked_at\tresult\n${POSTING}\t2026-11-22\tactive\n`);
+    writeFileSync(join(root, "data", "scan-history.tsv"), `url\tfirst_seen\n${POSTING}\t2026-11-03\n`);
+    let ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].stale, false, "no portals.yml: the 60-day default");
+
+    writeFileSync(join(root, "portals.yml"), "max_posting_age_days: 14\n");
+    ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].stale, true);
+
+    writeFileSync(join(root, "portals.yml"), "title_filter:\n  positive: [engineer]\n");
+    ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].stale, false, "key unset: the default");
+
+    writeFileSync(join(root, "portals.yml"), "max_posting_age_days: [14\n  broken: : yaml\n");
+    ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].stale, false, "a malformed file does not fail the page");
+  } finally {
+    if (savedPortals === undefined) delete process.env.CAREER_OPS_PORTALS;
+    else process.env.CAREER_OPS_PORTALS = savedPortals;
+    fixture.restore();
+  }
+});
