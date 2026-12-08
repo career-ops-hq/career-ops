@@ -55,6 +55,8 @@ var (
 	// country names) to avoid prose false-positives like "Portugal eligible" or
 	// "remote in Germany", which describe eligibility, not the job's location.
 	reCityIntl = regexp.MustCompile(`(?i)\b(Porto|Lisbon|London|Berlin|Munich|Hamburg|Frankfurt|Cologne|D(?:ü|u)sseldorf|Stuttgart|Z(?:ü|u)rich|Geneva|Lausanne|Basel|Dublin|Cork|Amsterdam|Rotterdam|Eindhoven|Utrecht|Paris|Lyon|Madrid|Barcelona|Valencia|Stockholm|Gothenburg|Malm(?:ö|o)|Copenhagen|Oslo|Helsinki|Milan|Rome|Turin|Vienna|Brussels|Ghent|Antwerp|Luxembourg|Warsaw|Krak(?:ó|o)w|Wroc(?:ł|l)aw|Tallinn|Riga|Vilnius|Prague|Brno|Budapest|Bucharest|Sofia|Athens|Bengaluru|Bangalore|Singapore|Sydney|Toronto|Vancouver|Tel Aviv|S(?:ã|a)o Paulo)\b`)
+	// A matched span that is a range: a dash or "to" between two amounts.
+	reMoneyRangeSep = regexp.MustCompile(`[-–—]|\s+to\s+`)
 	// Individual amounts inside an already-matched span: "140", "210K", "209,983"
 	reMoneyPart = regexp.MustCompile(`(\d[\d,]*(?:\.\d+)?)\s*([KkMmBb]?)`)
 	// Estimate markers: "(est)", "(est;", "market est)" or "market" as its own
@@ -104,12 +106,16 @@ func buildMoneySpanRegex(currencies []string) *regexp.Regexp {
 	// A currency-first span is anchored by its token, so it still matches
 	// right after a letter ("US$120K", "年収¥8M"). Real span: group 1
 	// (currency first) or group 2 (amount first).
+	// A range reads "140-210K", with an en dash or an em dash, or "$140K to
+	// $210K". The "to" form needs a currency on the second amount, so prose like
+	// "$20 to 25 people" is not read as a range.
 	pattern := fmt.Sprintf(
-		`(~?(?:%s)\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?`+
-			`(?:\s*[-–]\s*(?:%s)?\d[\d,]*(?:\.\d+)?[KkMmBb]?)?)`+
+		`(~?(?:%[1]s)\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?`+
+			`(?:\s*[-–—]\s*(?:%[2]s)?\d[\d,]*(?:\.\d+)?[KkMmBb]?`+
+			`|\s+to\s+(?:%[2]s)\d[\d,]*(?:\.\d+)?[KkMmBb]?)?)`+
 			`|(?:^|[^\p{L}\p{N}])(~?\d[\d,]*(?:\.\d+)?[KkMmBb]?`+
-			`(?:\s*[-–]\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?)?`+
-			`\s+(?:%s))`,
+			`(?:\s*[-–—]\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?)?`+
+			`\s+(?:%[3]s))`,
 		strings.Join(prefixParts, "|"),
 		strings.Join(rangePrefixParts, "|"),
 		strings.Join(suffixParts, "|"),
@@ -227,7 +233,7 @@ func deriveNoteFields(app *model.CareerApplication) {
 		matches = append(matches, app.Notes[start:end])
 	}
 	for _, mm := range matches {
-		if strings.ContainsAny(mm, "-–") {
+		if reMoneyRangeSep.MatchString(mm) {
 			app.PayRange = mm
 			break
 		}
