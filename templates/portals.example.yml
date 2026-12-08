@@ -3167,8 +3167,8 @@ tracked_companies:
   - name: Safari AI
     careers_url: https://job-boards.greenhouse.io/safariai
     api: https://boards-api.greenhouse.io/v1/boards/safariai/jobs
-    notes: "Miami HQ / Vancouver engineering. Computer vision AI for operations in the physical economy."
-    enabled: true
+    notes: "Miami HQ / Vancouver engineering. Computer vision AI for operations in the physical economy. Disabled 2026-12-08: the Greenhouse board answers 404 and safari.ai redirects to a domain marketplace."
+    enabled: false
 
   - name: Hootsuite
     careers_url: https://job-boards.greenhouse.io/hootsuite
@@ -3738,8 +3738,9 @@ tracked_companies:
     enabled: true
 
   - name: CloudBees
-    careers_url: https://recruiting.paylocity.com/Recruiting/Jobs/All/a432d829-f701-4cf3-9108-56ef703b2ac5
-    notes: "CI/CD and software delivery platform."
+    careers_url: https://www.cloudbees.com/careers
+    api: https://api.ashbyhq.com/posting-api/job-board/cloudbees?includeCompensation=true
+    notes: "CI/CD and software delivery platform. Its careers page reads the cloudbees Ashby board; the old Paylocity board is empty."
     enabled: true
 
   - name: Kula
