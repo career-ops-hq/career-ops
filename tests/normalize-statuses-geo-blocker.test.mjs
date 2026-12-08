@@ -1,0 +1,29 @@
+// tests/normalize-statuses-geo-blocker.test.mjs — a status that merely mentions a
+// geo blocker is not a geo-blocker status.
+//
+// normalizeStatus() tested `/geo.?blocker/i` with no anchor, so any cell that
+// contained the words anywhere became SKIP. `Offer - geo blocker waived` and
+// `Interview (no geo-blocker)` are real pipeline states with a remark; the run
+// rewrote them to SKIP, and every later reader then dropped the application
+// from the active funnel. The bare label and its states.yml aliases are the
+// geo-blocker statuses.
+import { pass, fail } from './helpers.mjs';
+import assert from 'node:assert';
+import { normalizeStatus } from '../normalize-statuses.mjs';
+
+const ok = (name, fn) => { try { fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); } };
+
+console.log('\nnormalize-statuses — a geo blocker in a status cell');
+
+ok('the geo-blocker labels still normalize to SKIP', () => {
+  for (const cell of ['GEO BLOCKER', 'geo blocker', 'geo_blocker', 'Geo-Blocker', '**GEO BLOCKER**', 'GEO BLOCKER (Germany only)']) {
+    assert.strictEqual(normalizeStatus(cell).status, 'SKIP', cell);
+  }
+});
+
+ok('a state with a geo-blocker remark is not rewritten to SKIP', () => {
+  for (const cell of ['Offer - geo blocker waived', 'Interview (no geo-blocker)', 'Applied, geo blocker cleared']) {
+    const got = normalizeStatus(cell);
+    assert.notStrictEqual(got.status, 'SKIP', `${JSON.stringify(cell)} → ${JSON.stringify(got)}`);
+  }
+});

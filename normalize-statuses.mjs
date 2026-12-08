@@ -86,8 +86,9 @@ function normalizeStatus(raw) {
   // MONITOR → SKIP
   if (/^monitor$/i.test(s)) return { status: 'SKIP' };
 
-  // GEO BLOCKER → SKIP
-  if (/geo.?blocker/i.test(s)) return { status: 'SKIP' };
+  // GEO BLOCKER → SKIP. Anchored: a state that only mentions a geo blocker
+  // (`Offer - geo blocker waived`) keeps its state instead of becoming SKIP.
+  if (/^geo.?blocker\b/i.test(s)) return { status: 'SKIP' };
 
   // Repost #NNN → Discarded
   if (/^repost/i.test(s)) return { status: 'Discarded', moveToNotes: raw.trim() };
