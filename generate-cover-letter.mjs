@@ -735,8 +735,12 @@ async function main() {
     }
     // The person's own habits, from data/writing-profile.json when they built one.
     try {
-      const { loadProfile, profileNotes } = await import("./writing-profile.mjs");
-      for (const note of profileNotes(loadProfile(), html)) console.error(note);
+      const { loadProfile, staleProfile, profileNotes } = await import("./writing-profile.mjs");
+      const profile = loadProfile();
+      if (!profile && staleProfile()) {
+        console.error("Writing profile predates the current measurements; rebuild it: node writing-profile.mjs");
+      }
+      for (const note of profileNotes(profile, html)) console.error(note);
     } catch (err) {
       console.error(`Writing profile check skipped: ${err.message}`);
     }

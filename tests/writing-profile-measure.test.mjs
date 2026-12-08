@@ -52,10 +52,25 @@ test('the measurements version moves with the rules, so an older profile is not 
   assert.ok(PROFILE_VERSION >= 2);
   const root = mkdtempSync(join(tmpdir(), 'wp-ver-'));
   mkdirSync(join(root, 'data'));
+  const { staleProfile } = await import('../writing-profile.mjs');
+  assert.equal(staleProfile(root), false);
   writeFileSync(join(root, 'data', 'writing-profile.json'), JSON.stringify({ version: 1, sample_count: 3 }));
   assert.equal(loadProfile(root), null);
+  assert.equal(staleProfile(root), true);
   writeFileSync(join(root, 'data', 'writing-profile.json'), JSON.stringify({ version: PROFILE_VERSION, sample_count: 3 }));
   assert.equal(loadProfile(root).sample_count, 3);
+  assert.equal(staleProfile(root), false);
+});
+
+test('a decimal-comma figure is one word, a comma list stays separate', () => {
+  // Costs, 2,50, EUR
+  assert.equal(measure('Costs 2,50 EUR.').words, 3);
+  // Der, Preis, ist, 1234,56, EUR, hoch
+  assert.equal(measure('Der Preis ist 1234,56 EUR hoch.').words, 6);
+  // a comma list without spaces is not a decimal figure: I, scored, 3, 4, 5, overall, today
+  assert.equal(measure('I scored 3,4,5 overall today.').words, 7);
+  // a single fraction digit stays two words, as before
+  assert.equal(measure('Costs 1.250,50 EUR and 1,2 here.').words, 7);
 });
 
 test('adjacent decimals joined by a comma are separate words, grouped figures stay one', () => {

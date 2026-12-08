@@ -31,9 +31,9 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { stripMarkup } from './verify-cv-facts.mjs';
 
-// 2: sentence, word and first-person counts changed (abbreviations, figures, "I"),
-// so a profile measured by version 1 is ignored and rebuilt.
-export const PROFILE_VERSION = 2;
+// 3: sentence, word and first-person counts changed (abbreviations, decimal-comma
+// figures, "I"), so a profile measured by an older version is ignored and rebuilt.
+export const PROFILE_VERSION = 3;
 /** Fewer words than this across all samples is too little to call a habit. */
 export const MIN_SAMPLE_WORDS = 300;
 /** A letter shorter than this says too little to be measured. */
@@ -46,10 +46,11 @@ const LONGEST_SENTENCE_MARGIN = 1.25;
 const MEAN_SENTENCE_MARGIN = 1.15;
 const CONTRACTION_FLOOR = 0.5;
 
-// Grouped thousands ("1,250,000", "100,000.50", "1.250,50") or a dotted figure
-// ("3.5", "1.2.3") is one word. A comma that is not followed by exactly three
-// digits ends the figure, so "3.5,4.5" is two.
-const WORD = /\p{N}{1,3}(?:\.\p{N}{3})+,\p{N}+|\p{N}{1,3}(?:,\p{N}{3})+(?:\.\p{N}+)?(?!\p{N})|\p{N}+(?:\.\p{N}+)+|[\p{L}\p{N}]+(?:['\u2019][\p{L}]+)*/gu;
+// Grouped thousands ("1,250,000", "100,000.50", "1.250,50"), a decimal-comma
+// figure ("2,50 EUR") or a dotted figure ("3.5", "1.2.3") is one word. A comma
+// that is neither the thousands grouping nor a two-digit decimal ends the
+// figure, so "3.5,4.5" and "1,2" stay separate words.
+const WORD = /\p{N}{1,3}(?:\.\p{N}{3})+,\p{N}+|\p{N}{1,3}(?:,\p{N}{3})+(?:\.\p{N}+)?(?!\p{N})|(?<![\p{N},])\p{N}+,\p{N}{2}(?![\p{N},])|\p{N}+(?:\.\p{N}+)+|[\p{L}\p{N}]+(?:['\u2019][\p{L}]+)*/gu;
 const CONTRACTION = /\b(?:[\p{L}]+n['\u2019]t|[\p{L}]+['\u2019](?:ll|re|ve|d|m)|(?:i|it|that|there|here|he|she|what|let|who|where)['\u2019]s)\b/giu;
 
 // The pronoun "I", not the letter inside "I/O", "I.T.", "I-9" or "A/I".
@@ -230,6 +231,18 @@ export function loadProfile(root = getCareerOpsRoot()) {
     return data && typeof data === 'object' && data.version === PROFILE_VERSION ? data : null;
   } catch {
     return null;
+  }
+}
+
+/** True when a profile file exists but an older version measured it, so the caller can ask for a rebuild. */
+export function staleProfile(root = getCareerOpsRoot()) {
+  const path = profilePath(root);
+  if (!existsSync(path)) return false;
+  try {
+    const data = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
+    return Boolean(data && typeof data === 'object' && data.version !== PROFILE_VERSION);
+  } catch {
+    return false;
   }
 }
 
