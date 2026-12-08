@@ -114,19 +114,78 @@ func isFalseCityState(city, state string) bool {
 	return false
 }
 
-// titleCase returns a UTF-8 rune-aware title-cased version of s:
-// each word is lowercased and its first rune is converted with unicode.ToUpper.
+// locationAcronyms are region, country and city words that stay upper case,
+// the same ones CanonicalizeLocation returns for a one-word value.
+var locationAcronyms = map[string]bool{
+	"usa": true, "us": true, "uk": true, "uae": true, "eu": true,
+	"emea": true, "apac": true, "latam": true, "nyc": true, "ny": true,
+	"sf": true, "dc": true,
+}
+
+// locationConnectors stay lower case inside a place name or a note
+// ("Aix-en-Provence", "Remote (UK or EU)"), unless they begin the text.
+var locationConnectors = map[string]bool{
+	"en": true, "or": true, "and": true, "of": true, "de": true, "la": true,
+	"le": true, "del": true, "der": true, "von": true, "van": true,
+	"du": true, "da": true, "di": true,
+}
+
+// titleCase returns a UTF-8 rune-aware title-cased version of s. Each run of
+// letters is lowercased and its first rune upper-cased, so a word after "(",
+// "-", "/" or "." starts a new run ("Remote (EMEA)", "Winston-Salem",
+// "D.C."). A run in locationAcronyms is upper-cased whole, and a connector
+// from locationConnectors stays lower case after the first run. An apostrophe stays
+// inside its run, as before.
 func titleCase(s string) string {
 	words := strings.Fields(s)
+	runs := 0
 	for i, w := range words {
-		runes := []rune(strings.ToLower(w))
-		if len(runes) == 0 {
-			continue
+		var out []rune
+		var run []rune
+		flush := func() {
+			if len(run) == 0 {
+				return
+			}
+			lower := strings.ToLower(string(run))
+			runs++
+			if locationAcronyms[lower] {
+				out = append(out, []rune(strings.ToUpper(lower))...)
+			} else if runs > 1 && locationConnectors[lower] {
+				out = append(out, []rune(lower)...)
+			} else {
+				r := []rune(lower)
+				r[0] = unicode.ToUpper(r[0])
+				out = append(out, r...)
+			}
+			run = run[:0]
 		}
-		runes[0] = unicode.ToUpper(runes[0])
-		words[i] = string(runes)
+		for _, r := range w {
+			if unicode.IsLetter(r) || unicode.IsMark(r) || (r == '\'' && len(run) > 0) {
+				run = append(run, r)
+				continue
+			}
+			flush()
+			out = append(out, r)
+		}
+		flush()
+		words[i] = string(out)
 	}
 	return strings.Join(words, " ")
+}
+
+// canonicalRegionPart casings a comma-separated part after the city. A
+// two-letter first word already written in capitals is a state or country code ("TX", "TX / Remote",
+// "NY (Hybrid)"), so it stays upper case; the rest is title-cased.
+func canonicalRegionPart(part string) string {
+	part = strings.TrimSpace(part)
+	if len(part) <= 2 {
+		return strings.ToUpper(part)
+	}
+	words := strings.Fields(part)
+	if len(words) > 1 && words[0] == strings.ToUpper(words[0]) && len([]rune(words[0])) == 2 && unicode.IsLetter([]rune(words[0])[0]) && unicode.IsLetter([]rune(words[0])[1]) {
+		return strings.ToUpper(words[0]) + " " + titleCase(strings.Join(words[1:], " "))
+	}
+	return titleCase(part)
 }
 
 // CanonicalizeLocation normalizes casing and eliminates noise strings from location data.
@@ -204,12 +263,7 @@ func CanonicalizeLocation(raw string) string {
 		if state == "" {
 			return city
 		}
-		if len(state) <= 2 {
-			state = strings.ToUpper(state)
-		} else {
-			state = titleCase(state)
-		}
-		return city + ", " + state
+		return city + ", " + canonicalRegionPart(state)
 	}
 
 	// 3+ parts: normalize every component using the stable casing rule and filter false positives.
@@ -226,11 +280,7 @@ func CanonicalizeLocation(raw string) string {
 			}
 			normalized = append(normalized, city)
 		} else {
-			if len(trimmed) <= 2 {
-				normalized = append(normalized, strings.ToUpper(trimmed))
-			} else {
-				normalized = append(normalized, titleCase(trimmed))
-			}
+			normalized = append(normalized, canonicalRegionPart(trimmed))
 		}
 	}
 	if len(normalized) >= 2 && isFalseCityState(normalized[0], normalized[1]) {
