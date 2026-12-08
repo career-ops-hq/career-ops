@@ -6,7 +6,7 @@
 // Driven for real: pipeline.ts under the @/ loader, the code root is this
 // checkout (so the real scan.mjs writes), and the data root is a temp directory.
 //
-// Run (from web/, as `npm test` does):  node --test tests/lib/explore-add-count.test.mjs
+// Run (from web/, as `npm test` does):  node --experimental-strip-types --test tests/lib/explore-add-count.test.mjs
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
@@ -46,8 +46,10 @@ test("a posting already in the pipeline is not reported as added again", async (
 });
 
 test("a mixed batch counts only the new rows", async () => {
-  const sameJobOtherLink = { ...offer("1111"), url: "https://jobs.ashbyhq.com/acme/1111/?utm_source=x" };
-  assert.deepEqual(await addOffersToPipeline([sameJobOtherLink, offer("2222")]), { added: 1 });
-  assert.equal(rows("/acme/1111"), 1);
-  assert.equal(rows("/acme/2222"), 1);
+  // Seeded here, so the test holds on its own (--test-name-pattern) too.
+  await addOffersToPipeline([offer("3333")]);
+  const sameJobOtherLink = { ...offer("3333"), url: "https://jobs.ashbyhq.com/acme/3333/?utm_source=x" };
+  assert.deepEqual(await addOffersToPipeline([sameJobOtherLink, offer("4444")]), { added: 1 });
+  assert.equal(rows("/acme/3333"), 1);
+  assert.equal(rows("/acme/4444"), 1);
 });
