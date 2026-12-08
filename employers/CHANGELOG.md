@@ -238,4 +238,6 @@ contribution does not edit this file: maintainers regenerate it on main with
 - 2026-12-07 `2026-12-07-santifer.8` (191 boards, source `web-index:commoncrawl@2026-11-22`): Sites from the Common Crawl URL index, CC-MAIN-2026-34, -39 and -43 (Common Crawl terms of use)
 - 2026-12-07 `2026-12-07-santifer.10` (412 boards, source `web-index:commoncrawl@2026-11-22`): Sites from the Common Crawl URL index, CC-MAIN-2026-34, -39 and -43 (Common Crawl terms of use)
 - 2026-12-07 `2026-12-07-santifer.11` (21 boards, source `web-index:commoncrawl@2026-11-22`): Sites from the Common Crawl URL index, CC-MAIN-2026-34, -39 and -43 (Common Crawl terms of use)
+- 2026-12-08 `2026-12-08-santifer.12` (2 boards, source `web-index:wayback@2026-12-04`): Found by the project's discoverer in a public web index
 - 2026-12-08 `2026-12-08-santifer.13` (4 boards, source `web-index:commoncrawl@2026-11-22`): Sites from the Common Crawl URL index, CC-MAIN-2026-34, -39 and -43 (Common Crawl terms of use)
+- 2026-12-08 `2026-12-08-santifer.14` (2 boards, source `web-index:commoncrawl@2026-11-22`): Sites from the Common Crawl URL index, CC-MAIN-2026-34, -39 and -43 (Common Crawl terms of use)
