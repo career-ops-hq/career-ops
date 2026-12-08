@@ -2174,7 +2174,7 @@ function unrecordedOffersByStatus(buckets, eachLine) {
   const wanted = new Map();
   for (const [status, offers] of buckets) {
     if (!wanted.has(status)) wanted.set(status, new Set());
-    for (const offer of offers) wanted.get(status).add(historyScope(status, offer.source) + seenJobKey(offer.url));
+    for (const offer of offers) wanted.get(status).add(offerScope(status, offer) + seenJobKey(offer.url));
   }
   const recorded = new Map([...wanted.keys()].map((status) => [status, new Set()]));
   eachLine((line) => {
@@ -2184,13 +2184,16 @@ function unrecordedOffersByStatus(buckets, eachLine) {
     if (!keys) return;
     const url = scanHistoryRawCell(line, 0);
     if (!url) return;
-    const key = historyScope(rowStatus, scanHistoryRawCell(line, 2)) + seenJobKey(url);
-    if (keys.has(key)) recorded.get(rowStatus).add(key);
+    const scope = historyScope(rowStatus, scanHistoryRawCell(line, 2));
+    const job = seenJobKey(url);
+    for (const key of [scope + job, scope && `${scope}${scanHistoryRawCell(line, 3)}|${job}`]) {
+      if (key && keys.has(key)) recorded.get(rowStatus).add(key);
+    }
   });
   return buckets.map(([status, offers]) => {
     const seenHere = new Set(recorded.get(status));
     return offers.filter((offer) => {
-      const key = historyScope(status, offer.source) + seenJobKey(offer.url);
+      const key = offerScope(status, offer) + seenJobKey(offer.url);
       if (seenHere.has(key)) return false;
       seenHere.add(key);
       return true;
@@ -4170,6 +4173,14 @@ export function collectWebsearchTitleSkips(scanHistoryText) {
   return urls;
 }
 
+// A WebSearch hit that reaches a title rejection while its URL has a recorded skip
+// is one the filter released; its new rejection must be recorded under its own title.
+function titleRejectedOffer(job, source, snapshot) {
+  const offer = { ...job, source };
+  if (/^websearch(?:-|$)/.test(source) && snapshot.websearchTitleSkips.has(seenJobKey(job.url))) offer.retitledSkip = true;
+  return offer;
+}
+
 // With `titleGate` and `recordedTitles`, the pin lasts only while title_filter still
 // rejects the title that was recorded: widening the filter hands the posting back.
 export function isWebsearchTitleSkip(url, source, skippedUrls, titleGate = null, recordedTitles = null) {
@@ -4389,6 +4400,14 @@ function historyScope(status, portal) {
   return status === 'skipped_title' && /^websearch(?:-|$)/.test(portal || '') ? 'websearch|' : '';
 }
 
+// A WebSearch hit whose recorded skip was released (title_filter widened) and is
+// rejected again under a new title writes a row for that title, so the next scan
+// pins the title the filter now rejects, not the stale one.
+function offerScope(status, offer) {
+  const scope = historyScope(status, offer.source);
+  return scope && offer.retitledSkip ? `${scope}${offer.title}|` : scope;
+}
+
 // Only keys in `candidates` (the offers about to be written) are kept, so a
 // skip bucket with millions of rows costs a pass, not a set of millions.
 function keysInScanHistory(eachLine, status, policy = {}, candidates = null) {
@@ -4403,7 +4422,10 @@ function keysInScanHistory(eachLine, status, policy = {}, candidates = null) {
     if (!url) return;
     if (recheckable && !shouldDedupScanHistoryRow({ firstSeen: scanHistoryCell(line, 'first_seen'), status }, policy)) return;
     const key = sameJobWriteKey(url);
-    if (key && (!candidates || candidates.has(key))) keys.add(historyScope(status, scanHistoryCell(line, 'portal')) + key);
+    if (!key || (candidates && !candidates.has(key))) return;
+    const scope = historyScope(status, scanHistoryCell(line, 'portal'));
+    keys.add(scope + key);
+    if (scope) keys.add(`${scope}${scanHistoryCell(line, 'title')}|${key}`);
   });
   return keys;
 }
@@ -4415,7 +4437,7 @@ function offersMissingFromHistory(offers, status, eachLine, policy = {}) {
   const fresh = [];
   for (const offer of offers) {
     const base = offerWriteKey(offer);
-    const key = base && historyScope(status, offer.source) + base;
+    const key = base && offerScope(status, offer) + base;
     if (!key || keys.has(key)) continue;
     keys.add(key);
     fresh.push(offer);
@@ -6156,7 +6178,7 @@ async function main() {
         if (failedField === 'title') {
           totalFilteredTitle++;
           st.title++;
-          if (!dryRun) titleFilteredOffers.push({ ...job, source: sourceName });
+          if (!dryRun) titleFilteredOffers.push(titleRejectedOffer(job, sourceName, dedupSnapshot));
           continue;
         }
         if (failedField !== null) {
@@ -6223,7 +6245,7 @@ async function main() {
           if (!contentFilter(job.description, [], { titleMissed: true })) {
             totalFilteredTitle++;
             st.title++;
-            if (!dryRun) titleFilteredOffers.push({ ...job, source: sourceName });
+            if (!dryRun) titleFilteredOffers.push(titleRejectedOffer(job, sourceName, dedupSnapshot));
             continue;
           }
           totalRescuedByContent++;
