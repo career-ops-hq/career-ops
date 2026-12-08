@@ -78,6 +78,11 @@ function canonicalCurrencyCode(token) {
   return ISO_4217_CODES.has(upper) ? upper : null;
 }
 
+// Dollar-family prefixes (R$, S$, A$, C$, US$, CA$, AU$, NZ$, HK$, NT$, MX$)
+// shared by parseChineseAmount() and parseAmount() so NT$/HK$/S$/US$ work
+// identically on Chinese and non-Chinese salary strings.
+const DOLLAR_FAMILY_PREFIX_RE = /(?<![A-Za-z])(?:US|CA|AU|NZ|HK|NT|MX|R|S|A|C)\$/g;
+
 // Chinese spellings: 万/萬 (x10,000), "N薪" (months of pay per year), the
 // 年薪 / 月薪 period words, 税前 (gross) and the 人民币 / 元 currency words.
 const ZH_HINT_RE = /[万萬薪元]|人民币|人民幣|[税稅][前后後]|[\/／]\s*[年月]|每[年月]/;
@@ -134,12 +139,13 @@ function parseChineseAmount(raw) {
   s = s
     .replace(ZH_MONTHS_RE, ' ')
     .replace(/年薪|月薪|[税稅]前|每[年月]|\/\s*[年月]/g, ' ')
+    .replace(DOLLAR_FAMILY_PREFIX_RE, ' ')
     .replace(/人民[币幣]|[€$£¥元]/g, ' ')
     .replace(/(?<![A-Za-z])([A-Z]{3}|rmb|cny)(?![A-Za-z])/g, (token, code) => (canonicalCurrencyCode(code) ? ' ' : token))
     .replace(/\s+/g, ' ')
     .trim();
 
-  const bounds = s.match(/^(\d[\d.,]*)\s*([kK万萬])?(?:\s*(?:[-–—~]|至|到)\s*(\d[\d.,]*)\s*([kK万萬])?)?$/);
+  const bounds = s.match(/^(\d[\d.,]*)\s*([kK万萬])?(?:\s*(?:[-–—~〜]|至|到)\s*(\d[\d.,]*)\s*([kK万萬])?)?$/);
   if (!bounds) return null;
   const toNum = (numStr, unit) => {
     // "2.5万" is a decimal, never period-grouped thousands.
@@ -224,8 +230,8 @@ export function parseAmount(raw) {
     .replace(/(\d)['’ʼ](?=\d{3}(?!\d))/g, '$1')
     .replace(/\s*(?:[Kk][Rr]|zł|Kč|Ft|lei)\.?(?=\s*(?:$|[–—~〜-]|(?:to|through|thru|and)\b))/gi, '')
     .replace(/,-(?=\s|$|[–—~〜-])/g, '')
-    // Dollar-family prefixes (R$, S$, A$, C$, US$, NZ$, HK$, NT$, MX$)
-    .replace(/(?<![A-Za-z])(?:US|CA|AU|NZ|HK|NT|MX|R|S|A|C)\$/g, '')
+    // Dollar-family prefixes (R$, S$, A$, C$, US$, CA$, AU$, NZ$, HK$, NT$, MX$)
+    .replace(DOLLAR_FAMILY_PREFIX_RE, '')
     .trim();
   // Strip currency symbols anywhere (US pay-transparency ranges often repeat the
   // symbol on both bounds: "$123,684—$254,644 USD") and a trailing ISO-4217

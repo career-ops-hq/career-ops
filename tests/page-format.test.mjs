@@ -258,7 +258,7 @@ function coverSandbox() {
   mkdirSync(join(dir, 'providers'), { recursive: true });
   mkdirSync(join(dir, 'templates'), { recursive: true });
   mkdirSync(join(dir, 'output'), { recursive: true });
-  for (const f of ['generate-cover-letter.mjs', 'verify-cv-facts.mjs', 'cv-templates.mjs', 'path-resolver.mjs']) {
+  for (const f of ['generate-cover-letter.mjs', 'verify-cv-facts.mjs', 'cv-lexicons.mjs', 'cv-templates.mjs', 'path-resolver.mjs']) {
     copyFileSync(join(ROOT, f), join(dir, f));
   }
   copyFileSync(join(ROOT, 'lib', 'is-main-module.mjs'), join(dir, 'lib', 'is-main-module.mjs'));

@@ -502,16 +502,27 @@ async function main() {
       const pipelineMode = applyDiscards ? 'apply' : 'dry-run';
       const wasPending = new Set(pendingPipelineUrls(readFileSync(PIPELINE_PATH, 'utf-8')));
       const closing = expiredUrls.filter((u) => wasPending.has(u));
-      console.log(`\nClose expired pending (${pipelineMode}): ${closing.length} pipeline row(s)`);
-      for (const u of closing) console.log(`  ${applyDiscards ? '✅' : '·'} ${u}`);
       if (applyDiscards && closing.length > 0) {
         // Re-read under the lock: the sweep takes minutes and a scan may have appended since.
-        await withPipelineLock(PIPELINE_PATH, async () => {
+        const closed = await withPipelineLock(PIPELINE_PATH, async () => {
           const plan = planPendingExpiry(readFileSync(PIPELINE_PATH, 'utf-8'), closing, localToday());
           if (plan.closed.length > 0) atomicWriteFile(PIPELINE_PATH, plan.text);
+          return plan.closed;
         });
-      } else if (!applyDiscards && closing.length > 0) {
-        console.log('Re-run with --apply to write.');
+        // Report the rows the write closed, not the plan: a row skipped or
+        // moved during the sweep is left as it is, and is not listed.
+        const closedSet = new Set(closed);
+        console.log(`\nClose expired pending (${pipelineMode}): ${closed.length} pipeline row(s)`);
+        for (const u of closing) if (closedSet.has(u)) console.log(`  ✅ ${u}`);
+        const unchanged = closing.filter((u) => !closedSet.has(u));
+        if (unchanged.length) {
+          console.log(`  ${unchanged.length} no longer an open Pending row, left unchanged:`);
+          for (const u of unchanged) console.log(`  · ${u}`);
+        }
+      } else {
+        console.log(`\nClose expired pending (${pipelineMode}): ${closing.length} pipeline row(s)`);
+        for (const u of closing) console.log(`  · ${u}`);
+        if (closing.length > 0) console.log('Re-run with --apply to write.');
       }
     }
     const planned = fromTracker ? planExpiredDiscards(trackerText, expiredUrls, {

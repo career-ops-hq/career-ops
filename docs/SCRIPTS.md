@@ -1073,6 +1073,30 @@ Possible JSON responses:
 
 The `local` field in the JSON output stays a bare semver string (e.g., `"1.32.0"`). A separate `local_sha` field is provided alongside it when the install is a git checkout — containing the short commit SHA (e.g., `"ae919b6f"`). For tarball installs without git metadata, `local_sha` will be omitted. This lets a bug report identify the exact tree under test, not just the release name (two installs pulled days apart can share a version string while running different code — see #3203).
 
+**`web`: whether `web/` is behind.** `web/` is its own release component (tagged `web-vX.Y.Z`) and `update` never changes it (#3269), so an install keeps the `web/` it was cloned with. That includes `web/scripts/scheduled-jobs-runner.mjs`, which a scheduled-scan service runs. `up-to-date`, `dismissed` and `update-available` therefore also carry a `web` object. It compares the `version` in the installed `web/package.json` with the one the target ships: `web/package.json` at the release tag, or at `main` with `--channel main`. `status` still describes the core only.
+
+| `web.status` | Meaning |
+|---|---|
+| `absent` | No `web/` in this checkout. Nothing to compare, and nothing is fetched |
+| `current` | Same version as the target (`local`, `remote`, `ref`) |
+| `stale` | Older than the target. `check` also prints a notice on stderr; stdout stays one JSON line |
+| `ahead` | Newer than the target, as in a checkout ahead of the release |
+| `unknown` | One side's version could not be read (missing or unparseable `web/package.json`, or the target's could not be fetched). `detail` says which. Never treated as stale |
+
+The comparison is by web release version, so on `--channel main` a `web/` that matches main's web version but predates commits made since that web release reads as `current`.
+
+To bring a stale `web/` up to date by hand, run these steps in the checkout `check` reported on. That is the checkout you ran `check` in, including a linked worktree that has `main` checked out. The one exception is a linked worktree on another branch: `check` redirects from there to the checkout that has `main` (see **update** below), so run the steps in that checkout. With `CAREER_OPS_UPDATE_IN_WORKTREE=1` set, `check` reports on the worktree itself. The steps replace any change you made under `web/`. Use `refs/heads/main` in place of the tag if you follow `main`:
+
+```bash
+git fetch https://github.com/career-ops-hq/career-ops.git refs/tags/career-ops-vX.Y.Z \
+  && git restore --source=FETCH_HEAD --staged --worktree -- web/ \
+  && git commit -m "chore: update web/ to career-ops-vX.Y.Z" -- web/
+```
+
+The `&&` stops at the first failure: after a failed fetch, `FETCH_HEAD` may still name an older fetch, and restoring from it would install the wrong `web/`.
+
+Then, if the web app runs as a service, `node web/scripts/web-service.mjs restart`: it reinstalls and rebuilds before serving (see `web/README.md`). Otherwise, stop the web app if you started it by hand (`npm start` in `web/`, or `npm run ui` from the repository root), run `npm ci && npm run build` in `web/`, and once both succeed start it again with `npm start`. If you only use `npm run dev`, `npm ci` is enough.
+
 **Exit codes:** `0` always.
 
 ---
@@ -1103,7 +1127,7 @@ career-ops v1.32.0
 
 ## update
 
-Applies the upstream update. Creates a timestamped backup branch (`backup-pre-update-<version>-<YYYYMMDDTHHMMSSZ>`), fetches the latest published release from the canonical repo (`--channel main`: main's tip instead), checks out only system-layer files, runs `npm install`, and commits. The timestamp is derived from UTC ISO time with separators and milliseconds removed (for example, `backup-pre-update-1.8.1-20260608T071302Z`). User-owned files (`cv.md`, `config/profile.yml`, and files in `data/`, `reports/`, `output/`, and `jds/`) are preserved; only the system-owned scaffold files listed in `DATA_CONTRACT.md` may be replaced: the exact `.gitkeep` files, and the `README.md` in `documents/`, `interview-prep/sessions/` and `writing-samples/`. Each current-format backup has an internal paired target ref at `refs/backup-pre-update-target/<backup-branch>` so rollback can identify files introduced by that update. Target refs are retained while their backup branch exists; a later update prunes only paired refs whose backup branch was deleted.
+Applies the upstream update. Creates a timestamped backup branch (`backup-pre-update-<version>-<YYYYMMDDTHHMMSSZ>`), fetches the latest published release from the canonical repo (`--channel main`: main's tip instead), checks out only system-layer files, runs `npm install`, and commits. The timestamp is derived from UTC ISO time with separators and milliseconds removed (for example, `backup-pre-update-1.8.1-20260608T071302Z`). User-owned files (`cv.md`, `config/profile.yml`, and files in `data/`, `reports/`, `output/`, and `jds/`) are preserved; only the system-owned scaffold files listed in `DATA_CONTRACT.md` may be replaced: the exact `.gitkeep` files, and the `README.md` in `documents/`, `interview-prep/sessions/` and `writing-samples/`. Each current-format backup has an internal paired target ref at `refs/backup-pre-update-target/<backup-branch>` so rollback can identify files introduced by that update. Target refs are retained while their backup branch exists; a later update prunes only paired refs whose backup branch was deleted. After a finished update, only the newest 3 of these timestamped backup branches are kept and older ones are deleted. The exception is rollback: when none of the newest 3 has a paired target ref and an older one does, cleanup also keeps that older backup, because it is the one `rollback` restores. A branch with any other name, or one checked out in a worktree, is never deleted, and a failed cleanup prints a warning without failing the update.
 
 A system file this install has changed is not replaced. `update` lists it, tries to save a `.bak` copy beside it, and keeps your version, which then stops receiving upstream changes. `--force` replaces it with the upstream version. The updater's own files are the exception: `update` must run the new versions of those, so it always replaces them and leaves your version only in the `.bak`. If a `.bak` cannot be written, `update` says so next to the file and continues, so with `--force` that file is replaced without a copy. See "The Rule" in `DATA_CONTRACT.md`.
 
@@ -1145,7 +1169,7 @@ npm run update:test
 
 Tests whether job posting URLs are still live. Two rungs: a zero-token API check first (`liveness-api.mjs` — Greenhouse, Lever, Ashby, Workday, LinkedIn), falling back to headless Chromium (`liveness-browser.mjs`) for everything else or when the API is inconclusive. The browser rung detects expired patterns (e.g. "job no longer available"), HTTP 404/410, ATS redirect patterns, and apply-button presence, and supports multi-language expired patterns (English, German, French).
 
-Many ATS are single-page apps that render the posting after the HTML has loaded, so the browser rung reads the page straight away and again every 250 ms until the verdict is decisive, giving up after 4 s; a page that still has no recognised apply control or still shows too little text at that point keeps that verdict. Same-origin iframes are read on every pass as part of the page, since iCIMS renders the whole posting inside one; if the poll gives up while such a frame is present, the check waits up to 6 s more for the frames to fill and reads the page once more. A page with no text at all by then reads `uncertain` (`empty_page`): it shows no posting, no closure notice and no error page. A page with a little text but no closure notice reads `uncertain` too (`insufficient_content`). A posting whose own host has no usable address reads `uncertain` with the DNS outcome as its code: `dns_no_addresses` when the lookup returns nothing, `dns_sinkhole` when a DNS filter answers `0.0.0.0` or `::`. Neither proves the posting is gone, since an outage or the user's own filter looks the same, so `scan --verify` keeps it; a host that resolves into private space reads `blocked_host`, which `--verify` records for good.
+Many ATS are single-page apps that render the posting after the HTML has loaded, so the browser rung reads the page straight away and again every 250 ms until the verdict is decisive, giving up after 4 s; a page that still has no recognised apply control or still shows too little text at that point keeps that verdict. Same-origin iframes are read on every pass as part of the page, since iCIMS renders the whole posting inside one; if the poll gives up while such a frame is present, the check waits up to 6 s more for the frames to fill and reads the page once more. A page with no text at all by then reads `uncertain` (`empty_page`): it shows no posting, no closure notice and no error page. A page with a little text but no closure notice reads `uncertain` too (`insufficient_content`). A posting whose own host has no usable address reads `uncertain` with the DNS outcome as its code: `dns_no_addresses` when the lookup returns nothing, `dns_sinkhole` when a DNS filter answers `0.0.0.0`, `::` or an address in `192.0.0.0/24` (NordVPN's Threat Protection). Neither proves the posting is gone, since an outage or the user's own filter looks the same, so `scan --verify` keeps it; a host that resolves into private space reads `blocked_host`, which `--verify` records for good.
 
 The LinkedIn rung reads the guest posting endpoint, which returns the rendered posting as HTML and answers HTTP 200 for closed postings as well as live ones. Liveness therefore comes from two independent signals in the body — the "No longer accepting applications" banner and the apply control — and the rung only concludes when they agree: banner without apply control is expired, apply control without banner is live, a body carrying both or neither is `uncertain`. That `uncertain` is final rather than a fall-through, because a headless fetch of `linkedin.com/jobs/view/{id}` lands on a generic search page rather than the posting, so the browser rung has nothing better to offer. The endpoint is unauthenticated and rate-limited, so the rung spaces its own requests.
 
@@ -1310,7 +1334,7 @@ domain_filter:
 
 `data/scan-history.tsv` carries a **SimHash fingerprint** of the JD text in its 8th column (`fingerprint`), and the original posting date in its 9th column (`posted_at`). The fingerprint column exists to catch a specific double-submission hazard: the same role posted by the direct employer **and** by a recruitment agency, often with the employer name stripped from the agency listing. URL dedup and company+role dedup both miss this pair because the URLs and company names are different — but agencies rarely rewrite the requirements text, so a near-identical JD body is a reliable signal.
 
-The 12th column (`normalized_company`) stores the **canonical company key** — the raw company (col 5) run through the shared `normalizeCompanyName` (lowercased, punctuation/whitespace folded, trailing legal-entity suffixes stripped), so `Acme Inc.`, `Acme, Inc.` and `ACME  Inc` all resolve to `acme`. It is written at scan time so repost/name-matching (`detect-reposts.mjs`) keys on a stable value instead of re-deriving it or routing a legitimacy signal through script execution. The 15th column (`listing_key`) stores the v1 strong ATS identity digest when Greenhouse, Ashby or Lever supplies a complete provider, board and posting ID triple; `scan.mjs` uses it to deduplicate URL aliases across and within scans. It is blank when that identity is incomplete. Both columns are **additive and trailing**: rows written before they existed simply omit them (backward-compatible). All columns beyond col 7 are append-only — index-based readers (including the web parser, which reads only cols 0-6) are unaffected.
+The 12th column (`normalized_company`) stores the **canonical company key** — the raw company (col 5) run through the shared `normalizeCompanyName` (lowercased, punctuation/whitespace folded, trailing legal-entity suffixes stripped), so `Acme Inc.`, `Acme, Inc.` and `ACME  Inc` all resolve to `acme`. Rows written before a change to `normalizeCompanyName` keep the key they were written with, so a company whose key changed (for example a Japanese name with a 株式会社 form after #8625) can appear as two clusters in `detect-reposts.mjs` across that boundary. The column is append-only and is not rewritten; the split is one-time and stops growing once new rows are scanned. It is written at scan time so repost/name-matching (`detect-reposts.mjs`) keys on a stable value instead of re-deriving it or routing a legitimacy signal through script execution. The 15th column (`listing_key`) stores the v1 strong ATS identity digest when Greenhouse, Ashby or Lever supplies a complete provider, board and posting ID triple; `scan.mjs` uses it to deduplicate URL aliases across and within scans. It is blank when that identity is incomplete. Both columns are **additive and trailing**: rows written before they existed simply omit them (backward-compatible). All columns beyond col 7 are append-only — index-based readers (including the web parser, which reads only cols 0-6) are unaffected.
 
 How it works:
 
@@ -1348,7 +1372,26 @@ the run would mix two configurations: different `--ats`, `--limit` or
 the checkpoint was written (`title_filter` / `title_filter_full`,
 `title_filter_overrides`, `location_filter`, `content_filter`,
 `domain_filter`). The error names the filter that changed; restore it to finish
-the sweep, or delete the checkpoint to start fresh.
+the sweep, or delete the checkpoint to start fresh. A `--shuffle` sweep records
+`shuffle: true` in its checkpoint, and that checkpoint is refused even when the
+next run drops `--shuffle`, because no flags reproduce its order;
+`--resume-if-compatible` starts a fresh sweep instead. A checkpoint written
+before this marker existed does not carry it and is not refused, so if it came
+from a `--shuffle` sweep, delete it rather than resuming.
+
+A source marked `stopOn429` in `SOURCES` stops when its host keeps throttling
+the sweep, even after the retries of each board. Such a source is parked: the
+sweep records where that source stopped and continues with the next source. In
+every other source, a throttled board counts as an unreachable board, and the
+source is not parked. The summary lists the parked sources, and the `--json`
+result carries them in `parkedSources`. The seed passes wait for the run that
+finishes the parked sources. `--resume` continues each parked source from the
+place where it stopped and skips the sources that finished. If the company list
+of a parked source changed, that source starts again from the first company. If
+the list cannot be downloaded, the sweep uses the expired cached copy of it. The
+source stays parked only when there is no cached copy either. A run of DNS
+failures still stops the whole sweep, because a refusing resolver fails every
+source.
 
 `--resume-if-compatible` continues the same way when the checkpoint matches.
 When it does not, the command warns and starts a fresh sweep. A scheduled full
@@ -1436,7 +1479,7 @@ npm run company:funded -- --self-test
 
 Defaults: last 3 months, `--sort date`, sources `techcrunch,prnewswire,guardian,hn`. `siliconangle` is available opt-in via `--sources`. `--sort score` ranks by source and funding-detail confidence instead.
 
-Runs without `--dry-run` write JSON under `output/` and a Markdown report under `reports/`.
+Runs without `--dry-run` write JSON and a Markdown report under `output/`.
 
 Source diagnostics are included in JSON output and surfaced in human output when a source has errors, is blocked, returns no items, or when no candidates are found.
 

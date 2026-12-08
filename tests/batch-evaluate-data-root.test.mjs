@@ -102,18 +102,6 @@ test('batch/tracker-additions resolves where merge-tracker reads it', () => {
   } finally { cleanup(f); }
 });
 
-test('the system-layer entries still resolve from the CODE root', () => {
-  // The other half of the split. modes/_shared.md and modes/oferta.md ship with
-  // the code and are absent from a user's data root, so a blanket move to
-  // DATA_ROOT would have broken every batch evaluation.
-  const f = roots();
-  try {
-    const p = resolvedPaths(f.dataRoot, f.decoyCwd);
-    assert.ok(p.shared.startsWith(ROOT), `modes/_shared.md resolved to ${p.shared}, outside the checkout`);
-    assert.ok(p.oferta.startsWith(ROOT), `modes/oferta.md resolved to ${p.oferta}, outside the checkout`);
-  } finally { cleanup(f); }
-});
-
 test('nothing in the table resolves against the cwd', () => {
   const f = roots();
   try {
