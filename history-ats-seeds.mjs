@@ -138,8 +138,24 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     // a posting URL never carries.
     return null;
   } else if (vendor === 'workday') {
-    const withoutLocale = /^[a-z]{2}-[A-Z]{2}$/.test(parts[0] || '') ? parts.slice(1) : parts;
-    if (withoutLocale[0]) u.pathname = `/${withoutLocale[0]}`;
+    // The provider reads three board forms (providers/workday.mjs):
+    //   {tenant}.{wdN}.myworkdayjobs.com[/{locale}]/{site}
+    //   {host}.{wdN}.myworkdayjobs.com/wday/cxs/{tenant}/{site}, the CXS API,
+    //     whose first segment is the route, not the site (#3498)
+    //   {wdN}.myworkdaysite.com/recruiting/{tenant}/{site}, the tenant in the path
+    // A posting link keeps the board form it came from. A link copied from the
+    // browser starts with a locale (/en-US/recruiting/...), which the seed
+    // drops: the provider reads a myworkdaysite board only without one.
+    const segments = /^[a-z]{2}-[A-Z]{2}$/.test(parts[0] || '') ? parts.slice(1) : parts;
+    if (u.hostname.toLowerCase().endsWith('.myworkdaysite.com')) {
+      if (segments[0] !== 'recruiting' || !/^[\w-]+$/.test(segments[1] || '') || !segments[2]) return null;
+      u.pathname = `/recruiting/${segments[1]}/${segments[2]}`;
+    } else if (segments[0] === 'wday' && segments[1] === 'cxs') {
+      if (!/^[\w-]+$/.test(segments[2] || '') || !segments[3]) return null;
+      u.pathname = `/wday/cxs/${segments[2]}/${segments[3]}`;
+    } else if (segments[0]) {
+      u.pathname = `/${segments[0]}`;
+    }
   } else if (vendor === 'successfactors') {
     const endpointAt = parts.findIndex((part) => /^(?:job|search|tile-search-results|services)$/i.test(part));
     u.pathname = endpointAt > 0 ? `/${parts.slice(0, endpointAt).join('/')}` : '/';
