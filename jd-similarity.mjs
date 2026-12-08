@@ -80,7 +80,7 @@ function readsAsLevel(word, normalized, index) {
  * collapse that to whichever appeared earliest in the LEVELS table — reading a
  * junior-to-senior CV as junior.
  */
-function levelsIn(text) {
+export function levelsIn(text) {
   const normalized = String(text ?? '').toLowerCase();
   const found = new Set();
   LEVELS.forEach((words, level) => {

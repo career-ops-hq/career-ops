@@ -32,12 +32,14 @@
  */
 
 import { readFileSync, writeFileSync } from 'fs';
+import { join, resolve } from 'path';
 
 import { isMainModule } from './lib/is-main-module.mjs';
+import { getDataRoot, resolveUserPath } from './path-resolver.mjs';
 import { makeHttpCtx } from './providers/_http.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
 import { resolveCompany, deriveSlug, SLUG_RE } from './discover-ats.mjs';
-import { jaccardSimilarity, hardMismatch } from './jd-similarity.mjs';
+import { jaccardSimilarity, hardMismatch, levelsIn } from './jd-similarity.mjs';
 import greenhouse from './providers/greenhouse.mjs';
 import ashby from './providers/ashby.mjs';
 import lever from './providers/lever.mjs';
@@ -50,6 +52,11 @@ const PROVIDERS = {
   lever,
   workday,
 };
+
+const DISCOVER_VENDOR_IDS = { greenhouse: 'gh' };
+const RESOLVE_VENDORS = Object.keys(PROVIDERS)
+  .filter((k) => k !== 'workday')
+  .map((k) => DISCOVER_VENDOR_IDS[k] || k);
 
 /** Guest endpoint for one posting. `id` is digits-only by construction (see
  *  linkedInJobId), so nothing user-supplied is ever spliced into the host. */
@@ -215,12 +222,20 @@ export function titleScore(a, b) {
  * @param {{location?: string}} [opts]
  * @returns {{status: 'resolved'|'ambiguous'|'unresolved', match: object|null, candidates: object[], reason: string}}
  */
+function hasMultiLevelDifference(aText, bText) {
+  const a = levelsIn(aText);
+  const b = levelsIn(bText);
+  if (a.size <= 1 && b.size <= 1) return false;
+  return a.size !== b.size || [...a].some((l) => !b.has(l));
+}
+
 export function pickMatch(linkedInTitle, jobs, opts = {}) {
   const list = Array.isArray(jobs) ? jobs : [];
   if (!linkedInTitle || list.length === 0) {
     return { status: 'unresolved', match: null, candidates: [], reason: 'no board postings to match against' };
   }
 
+  const truncated = Boolean(opts.truncated || (jobs && jobs.leverTruncated));
   const wantLoc = normalizeTitle(opts.location || '');
   const scored = list
     .filter((j) => j && j.title && j.url)
@@ -235,6 +250,7 @@ export function pickMatch(linkedInTitle, jobs, opts = {}) {
         location: j.location || '',
         score: Math.min(1, score + locBonus),
         levelMismatch: hardMismatch(linkedInTitle, j.title),
+        multiLevelDiff: hasMultiLevelDifference(linkedInTitle, j.title),
       };
     })
     .filter((c) => !c.levelMismatch && c.score >= CANDIDATE_FLOOR)
@@ -247,6 +263,22 @@ export function pickMatch(linkedInTitle, jobs, opts = {}) {
   const [best, runnerUp] = scored;
   const margin = best.score - (runnerUp ? runnerUp.score : 0);
   if (best.score >= ACCEPT_THRESHOLD && margin >= ACCEPT_MARGIN) {
+    if (truncated) {
+      return {
+        status: 'ambiguous',
+        match: null,
+        candidates: scored.slice(0, 5),
+        reason: 'board listing was truncated, so none was chosen automatically',
+      };
+    }
+    if (best.multiLevelDiff) {
+      return {
+        status: 'ambiguous',
+        match: null,
+        candidates: scored.slice(0, 5),
+        reason: 'posting title names multiple seniority levels, so none was chosen automatically',
+      };
+    }
     return { status: 'resolved', match: best, candidates: scored.slice(0, 5), reason: 'unique high-confidence title match' };
   }
   return {
@@ -321,7 +353,10 @@ export async function resolveBoard(posting, ctx) {
     // `ctx` is required, not optional: resolveCompany has no default for it (only
     // runDiscovery supplies one), and omitting it fails every probe with an opaque
     // "cannot read properties of undefined" rather than a network error.
-    const { resolved, unresolved } = await resolveCompany({ name: posting.company, slug }, { ctx });
+    const { resolved, unresolved } = await resolveCompany(
+      { name: posting.company, slug },
+      { vendors: RESOLVE_VENDORS, ctx, includeWorkday: 'workday' in PROVIDERS },
+    );
     if (resolved) return { resolved, reason: `resolved via slug "${slug}"` };
     lastReason = unresolved?.reason ?? lastReason;
   }
@@ -667,6 +702,26 @@ function runSelfTest() {
   const noUrl = pickMatch('Senior Software Engineer', [{ title: 'Senior Software Engineer', url: '' }]);
   check(noUrl.status === 'unresolved', 'pickMatch drops a posting with no URL');
 
+  // Compound seniority ("Senior Staff ...") must not auto-resolve against "Senior ...".
+  const compound = pickMatch('Senior Staff Software Engineer', [
+    { title: 'Senior Software Engineer', url: 'https://x/1' },
+  ]);
+  check(compound.status === 'ambiguous' && compound.candidates.length === 1, 'pickMatch treats compound seniority difference as ambiguous');
+
+  // A truncated board (e.g. Lever cap) cannot auto-resolve: a sibling may have been cut off.
+  const truncatedJobs = Object.assign(
+    [{ title: 'Senior Software Engineer', url: 'https://x/1' }],
+    { leverTruncated: 'cap' },
+  );
+  const truncatedPick = pickMatch('Senior Software Engineer', truncatedJobs);
+  check(truncatedPick.status === 'ambiguous' && truncatedPick.candidates.length === 1, 'pickMatch refuses to auto-resolve a truncated board');
+
+  // Relative --report paths resolve against the data root; absolute paths stay unchanged.
+  const fakeRoot = resolve('tmp-co-data');
+  const absReport = resolve('tmp-abs', '001-acme.md');
+  check(resolveReportArg('reports/001-acme.md', fakeRoot) === join(fakeRoot, 'reports/001-acme.md'), 'resolveReportArg resolves relative path against data root');
+  check(resolveReportArg(absReport, fakeRoot) === absReport, 'resolveReportArg leaves absolute path unchanged');
+
   console.log(`\n  linkedin-apply self-test: ${pass} passed, ${fail} failed\n`);
   if (fail > 0) process.exit(1);
 }
@@ -687,6 +742,10 @@ function optValue(args, flag) {
   return v;
 }
 
+export function resolveReportArg(reportArg, dataRoot = getDataRoot()) {
+  return reportArg ? resolveUserPath(reportArg, dataRoot) : '';
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const unknown = args.filter((a) => a.startsWith('-') && !KNOWN_FLAGS.includes(a));
@@ -703,7 +762,7 @@ async function main() {
     return;
   }
 
-  const reportPath = optValue(args, '--report');
+  const reportPath = resolveReportArg(optValue(args, '--report'));
   const setUrl = optValue(args, '--set');
 
   // `--set` records a URL the user chose (an ambiguous pick, or one they pasted)
