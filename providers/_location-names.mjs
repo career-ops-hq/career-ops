@@ -1,0 +1,120 @@
+// @ts-check
+// Native-language names for the countries and cities European boards print
+// ("Deutschland", "München", "Allemagne", "Wien") and the words they use for a
+// remote role ("Homeoffice", "Télétravail", "Teletrabajo"). A location_filter
+// is written in English ("Germany", "Munich", "remote"), so without this a
+// board that localises its labels never matches the keyword the user wrote.
+//
+// Each group is one place or one idea: a keyword that names any member of a
+// group matches every member. Members are lower-case, as scan.mjs lower-cases
+// the location before matching, and an unaccented spelling is listed next to
+// each accented one because boards drop diacritics too ("Munchen", "Zurich").
+// Only names that cannot mean another place are listed: "Georgia", "Paris,
+// TX" and the like are left to the English matcher.
+
+/** @type {ReadonlyArray<readonly string[]>} */
+export const LOCATION_NAME_GROUPS = Object.freeze([
+  // countries
+  ['germany', 'deutschland', 'allemagne', 'alemania', 'germania', 'duitsland', 'tyskland', 'niemcy', 'alemanha'],
+  ['austria', 'österreich', 'osterreich', 'autriche', 'oostenrijk', 'österrike', 'osterrike', 'áustria', 'austria', 'ausztria'],
+  ['switzerland', 'schweiz', 'suisse', 'suiza', 'svizzera', 'zwitserland', 'schweiz', 'szwajcaria', 'suíça', 'suica'],
+  ['spain', 'spanien', 'españa', 'espana', 'espagne', 'spagna', 'espanha', 'spanje', 'hiszpania'],
+  ['france', 'frankreich', 'francia', 'frankrijk', 'frankrike', 'francja', 'frança', 'franca'],
+  ['italy', 'italien', 'italia', 'italie', 'italië', 'italie', 'włochy', 'wlochy', 'itália'],
+  ['netherlands', 'niederlande', 'países bajos', 'paises bajos', 'pays-bas', 'pays bas', 'paesi bassi', 'nederland', 'nederländerna', 'nederlanderna', 'holandia', 'países baixos', 'paises baixos'],
+  ['belgium', 'belgien', 'bélgica', 'belgica', 'belgique', 'belgio', 'belgië', 'belgie', 'belgia'],
+  ['sweden', 'schweden', 'suecia', 'suède', 'suede', 'svezia', 'zweden', 'sverige', 'szwecja', 'suécia', 'suecia'],
+  ['poland', 'polen', 'polonia', 'pologne', 'polska', 'polônia', 'polonia'],
+  ['portugal', 'portugal', 'portogallo', 'portugalia'],
+  ['denmark', 'dänemark', 'danemark', 'dinamarca', 'danimarca', 'denemarken', 'danmark', 'dania'],
+  ['norway', 'norwegen', 'noruega', 'norvège', 'norvege', 'norvegia', 'noorwegen', 'norge', 'norwegia'],
+  ['finland', 'finnland', 'finlandia', 'finlande', 'finlândia', 'finlandia', 'finland', 'suomi', 'finlandia'],
+  ['ireland', 'irland', 'irlanda', 'irlande', 'ierland', 'irlandia'],
+  ['czech republic', 'czechia', 'tschechien', 'república checa', 'republica checa', 'république tchèque', 'republique tcheque', 'repubblica ceca', 'tsjechië', 'tsjechie', 'tjeckien', 'czechy', 'česko', 'cesko'],
+  ['united kingdom', 'vereinigtes königreich', 'vereinigtes konigreich', 'reino unido', 'royaume-uni', 'royaume uni', 'regno unito', 'verenigd koninkrijk', 'storbritannien', 'wielka brytania'],
+  ['greece', 'griechenland', 'grecia', 'grèce', 'grece', 'griekenland', 'grekland', 'grecja', 'grécia'],
+  ['hungary', 'ungarn', 'hungría', 'hungria', 'hongrie', 'ungheria', 'hongarije', 'ungern', 'węgry', 'wegry', 'magyarország', 'magyarorszag'],
+  ['romania', 'rumänien', 'rumanien', 'rumania', 'roumanie', 'romênia', 'romenia', 'roemenië', 'roemenie', 'rumänien', 'rumunia', 'românia'],
+  ['brazil', 'brasilien', 'brasil', 'brésil', 'bresil', 'brasile', 'brazilië', 'brazilie', 'brazylia'],
+  // cities
+  ['munich', 'münchen', 'munchen', 'muenchen', 'monaco di baviera', 'múnich', 'munique', 'monachium'],
+  ['cologne', 'köln', 'koln', 'koeln', 'colonia', 'colonge', 'keulen', 'kolonia'],
+  ['vienna', 'wien', 'viena', 'vienne', 'vienna', 'wenen', 'wiedeń', 'wieden'],
+  ['zurich', 'zürich', 'zuerich', 'zúrich', 'zurigo', 'zurique'],
+  ['geneva', 'genf', 'genève', 'geneve', 'ginebra', 'ginevra', 'genebra', 'genewa'],
+  ['nuremberg', 'nürnberg', 'nurnberg', 'nuernberg', 'norimberga', 'núremberg', 'nuremberga', 'norymberga'],
+  ['prague', 'prag', 'praga', 'praha', 'praag'],
+  ['warsaw', 'warschau', 'varsovia', 'varsovie', 'varsavia', 'warschau', 'warszawa', 'varsóvia', 'varsovia'],
+  ['krakow', 'kraków', 'krakau', 'cracovia', 'cracovie', 'cracóvia', 'krakau'],
+  ['lisbon', 'lissabon', 'lisboa', 'lisbonne', 'lisbona'],
+  ['milan', 'mailand', 'milán', 'milan', 'milano', 'mediolan', 'milão', 'milao'],
+  ['rome', 'roma', 'rzym'],
+  ['turin', 'turin', 'turín', 'torino', 'turijn', 'turyn'],
+  ['florence', 'florenz', 'florencia', 'firenze', 'florentie', 'florencja', 'florença', 'florenca'],
+  ['copenhagen', 'kopenhagen', 'copenhague', 'copenaghen', 'köpenhamn', 'kopenhamn', 'kopenhaga', 'københavn', 'kobenhavn'],
+  ['brussels', 'brüssel', 'brussel', 'bruselas', 'bruxelles', 'bruxelas', 'bruksela'],
+  ['gothenburg', 'göteborg', 'goteborg', 'gotemburgo', 'göteborg', 'goteborg', 'gotenburg'],
+  ['the hague', 'den haag', 'la haya', 'la haye', "l'aia"],
+  ['seville', 'sevilla', 'séville', 'seville', 'siviglia', 'sevilha', 'sewilla'],
+  ['luxembourg', 'luxemburg', 'luxemburgo', 'lussemburgo', 'luksemburg'],
+  ['frankfurt', 'frankfurt am main', 'francfort', 'francoforte', 'frankfurt a. m.', 'frankfurt a.m.'],
+  ['hanover', 'hannover'],
+  ['bruges', 'brügge', 'brugge', 'brujas', 'bruges'],
+  ['antwerp', 'antwerpen', 'amberes', 'anvers', 'anversa', 'antuérpia', 'antuerpia'],
+  // work arrangement: the generic "remote" allow token
+  ['remote', 'homeoffice', 'home office', 'home-office', 'telearbeit', 'remoto', 'teletrabajo', 'teletrabalho', 'trabajo remoto', 'trabalho remoto', 'télétravail', 'teletravail', 'à distance', 'a distance', 'lavoro da remoto', 'da remoto', 'thuiswerk', 'thuiswerken', 'op afstand', 'distansarbete', 'hemarbete', 'på distans', 'pa distans', 'praca zdalna', 'zdalnie'],
+]);
+
+const dedupe = (names) => [...new Set(names)];
+
+/** @type {ReadonlyMap<string, readonly string[]>} */
+const GROUP_BY_NAME = new Map();
+for (const raw of LOCATION_NAME_GROUPS) {
+  const group = dedupe(raw);
+  for (const name of group) {
+    // A name used by two groups (a city spelled the same in two languages
+    // that is also a country) keeps its first group: no cross-over.
+    if (!GROUP_BY_NAME.has(name)) GROUP_BY_NAME.set(name, group);
+  }
+}
+
+/**
+ * Every spelling of the place or idea a location keyword names, the keyword
+ * itself first. A keyword with no group comes back alone.
+ * @param {string} keyword
+ * @returns {readonly string[]}
+ */
+export function locationNameVariants(keyword) {
+  const key = keyword.trim().toLowerCase();
+  const group = GROUP_BY_NAME.get(key);
+  if (!group) return [keyword];
+  return [keyword, ...group.filter((n) => n !== key)];
+}
+
+// A remote marker in a title, in the languages above. A bare word is not
+// enough ("Remoto" can start "Remoto Sensing" is English only because
+// scan.mjs's own marker covers that), so each marker must be followed by the
+// end of the title, punctuation or a closing bracket. A hybrid or partial
+// qualifier anywhere in the title cancels it: "Teilweise Homeoffice" and
+// "Híbrido / Remoto" describe an office job.
+const NEW_REMOTE_MARKER = new RegExp(
+  String.raw`(?<![\p{L}\p{N}])(?:home[ -]?office|telearbeit|telecommuting|t[eé]l[eé]travail|teletrabajo|teletrabalho|remoto|[àa] distance|lavoro da remoto|da remoto|thuiswerk|op afstand|distansarbete|hemarbete|p[aå] distans|praca zdalna|zdalnie)(?=$|\s*[^\p{L}\s]|\s+(?:m[oö]glich|possible|posible|poss[ií]vel|possibile|mogelijk|m[oö]jligt|mo[zż]liwa)(?![\p{L}\p{N}]))`,
+  'iu',
+);
+const REMOTE_NEGATOR = /(?<![\p{L}\p{N}])(?:nicht|kein|keine|ohne|no|sin|non|senza|sans|pas|niet|geen|zonder|inte|utan|nie|bez|n[aã]o|sem)(?![\p{L}\p{N}])/iu;
+const REMOTE_PARTIAL = /(?<![\p{L}\p{N}])(?:hybrid|hybride|hybrido|h[ií]brido|ibrido|hybrydowa|hybrydowo|teilweise|teils|partiel|partiellement|parcial|parcialmente|parziale|parzialmente|gedeeltelijk|deels|delvis|cz[eę][sś]ciowo|onsite|on-site|vor ort|presencial|sur site|in sede|op locatie)(?![\p{L}\p{N}])/iu;
+
+/**
+ * Whether a title in German, Spanish, French, Italian, Portuguese, Dutch,
+ * Swedish or Polish marks the role remote. Complements scan.mjs's English
+ * marker; the two are combined by `titleSignalsRemote`.
+ * @param {unknown} title
+ * @returns {boolean}
+ */
+export function localizedTitleSignalsRemote(title) {
+  if (typeof title !== 'string' || title.trim() === '') return false;
+  const text = title.normalize('NFC');
+  if (!NEW_REMOTE_MARKER.test(text)) return false;
+  if (REMOTE_NEGATOR.test(text) || REMOTE_PARTIAL.test(text)) return false;
+  return true;
+}
