@@ -61,6 +61,8 @@ import {
   CSOD_SITE_RE,
   CSOD_TENANT_RE,
   CSOD_TENANT_TEST_RE,
+  PAGEUP_BOARD_RE,
+  isPageupTestSite,
   SF_CLASSIC_DOMAINS,
   SF_CLASSIC_LABEL_RE,
   SLUG_RE,
@@ -235,6 +237,11 @@ export function boardProblem(ats, board) {
   if (ats === 'successfactors-classic') return sfClassicBoardProblem(board);
   if (ats === 'csod') return csodBoardProblem(board);
   if (ats === 'paylocity') return LOWERCASE_GUID_RE.test(board) ? null : "paylocity boards are the tenant's id, a lowercase GUID";
+  if (ats === 'pageup') {
+    if (!PAGEUP_BOARD_RE.test(board)) return 'pageup board must be tenant/site/lang with a 1- to 5-digit tenant without leading zeros, a lowercase alphanumeric site of up to 20 characters, and a lowercase language code';
+    const site = board.split('/')[1];
+    return isPageupTestSite(site) ? `pageup site ${show(site)} is a test site` : null;
+  }
   if (ats === 'oraclecloud') return oraclecloudBoardProblem(board);
   if (OWN_DOMAIN_ATS.includes(ats)) {
     if (ownDomainBoardUrl(ats, board) === null) {
