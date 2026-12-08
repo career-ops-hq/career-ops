@@ -4,6 +4,8 @@ import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { scheduledStorePath } from "@/lib/scheduled-runner-path.mjs";
 import { careerOpsEnvFlags, FROM_ENV, readConfigFile } from "@/lib/config-files.mjs";
 import { getT } from "@/lib/i18n/server";
+import { configNode } from "@/lib/config-view.mjs";
+import { ConfigValueView } from "@/components/config-value-view";
 
 type Entry = { label: string; abs: string; format?: "yaml" | "json"; pick?: string };
 
@@ -48,7 +50,13 @@ export async function ConfigFilesSection() {
                 </span>
               </summary>
               {r.status === "ok" && (
-                <pre className="max-h-[32rem] overflow-auto border-t border-border px-4 py-3 text-xs">{r.text}</pre>
+                <div className="space-y-4 border-t border-border px-4 py-3">
+                  <ConfigValueView node={configNode(r.doc)} />
+                  <details className="rounded-xl border border-border bg-surface/30">
+                    <summary className="cursor-pointer px-3 py-2 text-xs text-muted">{t("Raw YAML")}</summary>
+                    <pre className="max-h-[32rem] overflow-auto border-t border-border px-3 py-2 text-xs">{r.text}</pre>
+                  </details>
+                </div>
               )}
               {r.status === "error" && <p className="border-t border-border px-4 py-3 text-xs text-muted">{r.error}</p>}
             </details>
