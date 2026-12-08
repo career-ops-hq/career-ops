@@ -71,6 +71,7 @@ import adpMyjobs from '../providers/adp-myjobs.mjs';
 import successfactorsClassic from '../providers/successfactors-classic.mjs';
 import csod from '../providers/csod.mjs';
 import paylocity from '../providers/paylocity.mjs';
+import pageup from '../providers/pageup.mjs';
 import oraclecloud from '../providers/oraclecloud.mjs';
 import phenom from '../providers/phenom.mjs';
 import successfactors from '../providers/successfactors.mjs';
@@ -79,7 +80,7 @@ import peoplesoft from '../providers/peoplesoft.mjs';
 const PROVIDERS = {
   greenhouse, ashby, lever, workable, smartrecruiters, rippling, join: joinProvider,
   recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio,
-  prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, 'zoho-recruit': zohoRecruit, avature, clearcompany, jobvite, eightfold, 'adp-myjobs': adpMyjobs, 'successfactors-classic': successfactorsClassic, oraclecloud, csod, paylocity, phenom, successfactors, peoplesoft, workday,
+  prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, 'zoho-recruit': zohoRecruit, avature, clearcompany, jobvite, eightfold, 'adp-myjobs': adpMyjobs, 'successfactors-classic': successfactorsClassic, oraclecloud, csod, paylocity, pageup, phenom, successfactors, peoplesoft, workday,
 };
 
 // The slug vendors discover-ats.mjs probes. The registry admits more: a board
@@ -136,6 +137,7 @@ const FORMS = [
   [{ ats: 'successfactors-classic', board: 'career5/eu/ACME001' }, 'https://career5.successfactors.eu/career?company=ACME001'],
   [{ ats: 'successfactors-classic', board: 'career8/com/acmecorpP' }, 'https://career8.successfactors.com/career?company=acmecorpP'],
   [{ ats: 'csod', board: 'career-acme/4/career-acme' }, 'https://career-acme.csod.com/ux/ats/careersite/4/home?c=career-acme'],
+  [{ ats: 'pageup', board: '1045/cw/en-us' }, 'https://careers.pageuppeople.com/1045/cw/en-us/listing/'],
   [{ ats: 'paylocity', board: '0F8FAD5B-D9CB-469F-A165-70867728950E' }, 'https://recruiting.paylocity.com/Recruiting/Jobs/All/0f8fad5b-d9cb-469f-a165-70867728950e'],
   [{ ats: 'oraclecloud', board: 'acme.fa.us2.oraclecloud.com/CX_1001' }, 'https://acme.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/jobs'],
   [{ ats: 'oraclecloud', board: 'fa-acme-saasfaprod1.fa.ocs.oraclecloud.com/CX_1' }, 'https://fa-acme-saasfaprod1.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/jobs'],
@@ -152,7 +154,7 @@ test('the closed ATS list, each with the provider that reads its boards', () => 
     'greenhouse', 'ashby', 'lever', 'workable', 'smartrecruiters', 'rippling', 'join',
     'recruitee', 'breezy', 'bamboohr', 'pinpoint', 'applicantpro', 'hibob', 'hirehive', 'homerun', 'jazzhr', 'keka',
     'personio', 'prevueaps', 'schoolspring', 'taleez', 'teamtailor', 'trakstar', 'turbohire', 'varbi', 'zoho-recruit',
-    'avature', 'clearcompany', 'jobvite', 'eightfold', 'adp-myjobs', 'successfactors-classic', 'oraclecloud', 'csod', 'paylocity', 'phenom', 'successfactors', 'peoplesoft', 'workday',
+    'avature', 'clearcompany', 'jobvite', 'eightfold', 'adp-myjobs', 'successfactors-classic', 'oraclecloud', 'csod', 'paylocity', 'pageup', 'phenom', 'successfactors', 'peoplesoft', 'workday',
   ]);
   assert.deepEqual(Object.keys(PROVIDERS).sort(), [...BOARD_ATS].sort());
   for (const [ats, provider] of Object.entries(PROVIDERS)) assert.equal(provider.id, ats);
@@ -230,6 +232,28 @@ test('a csod test token is a whole hyphen-separated part, never a substring', ()
 
 test('CLEARCOMPANY_SITE_RE remains an alias of LOWERCASE_GUID_RE', () => {
   assert.equal(CLEARCOMPANY_SITE_RE, LOWERCASE_GUID_RE);
+});
+
+test('PageUp builds only valid registry ids on its shared vendor host', () => {
+  const ats = 'pageup';
+  for (const board of ['1/c/fr', '99999/a1234567890123456789/zh-hkg', '1045/contest/en', '1045/uat2/en']) {
+    assert.equal(buildBoardUrl({ ats, board }), `https://careers.pageuppeople.com/${board}/listing/`);
+  }
+  for (const board of [
+    '0/cw/en', '01045/cw/en', '100000/cw/en', 'acme/cw/en',
+    '1045//en', '1045/a12345678901234567890/en', '1045/c-w/en', '1045/CW/en', '1045/cw/EN',
+    '1045/cw/e', '1045/cw/eng', '1045/cw/en-', '1045/cw/en-long', '1045/cw/en-1',
+    '1045/cw', '1045/cw/en/listing', '1045/cw/en/',
+    ...['test', 'stage', 'staging', 'stg', 'uat', 'dev', 'sandbox', 'pilot', 'demo', 'train', 'training', 'cwuat']
+      .map((site) => `1045/${site}/en`),
+  ]) {
+    assert.equal(buildBoardUrl({ ats, board }), null, board);
+  }
+  assert.equal(buildBoardUrl({ ats, board: '1045/cw/en', region: 'us' }), null);
+  assert.equal(buildBoardUrl({ ats, board: '1045/cw/en', workday_host: 'jobs' }), null);
+  for (const host of ['careers.pageuppeople.com', 'pageuppeople.com']) {
+    assert.equal(isOwnDomainHost(host), false, host);
+  }
 });
 
 test('Paylocity hosts belong to the ATS vendor', () => {
