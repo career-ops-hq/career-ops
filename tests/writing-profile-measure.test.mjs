@@ -60,6 +60,14 @@ test('the measurements version moves with the rules, so an older profile is not 
   writeFileSync(join(root, 'data', 'writing-profile.json'), JSON.stringify({ version: PROFILE_VERSION, sample_count: 3 }));
   assert.equal(loadProfile(root).sample_count, 3);
   assert.equal(staleProfile(root), false);
+  // A profile from a NEWER version is not stale: rebuilding would downgrade it.
+  const { newerProfile } = await import('../writing-profile.mjs');
+  writeFileSync(join(root, 'data', 'writing-profile.json'), JSON.stringify({ version: PROFILE_VERSION + 1, sample_count: 3 }));
+  assert.equal(loadProfile(root), null);
+  assert.equal(staleProfile(root), false);
+  assert.equal(newerProfile(root), true);
+  writeFileSync(join(root, 'data', 'writing-profile.json'), JSON.stringify({ version: 1, sample_count: 3 }));
+  assert.equal(newerProfile(root), false);
 });
 
 test('a decimal-comma figure is one word, a comma list stays separate', () => {

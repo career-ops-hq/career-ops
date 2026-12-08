@@ -234,16 +234,26 @@ export function loadProfile(root = getCareerOpsRoot()) {
   }
 }
 
-/** True when a profile file exists but an older version measured it, so the caller can ask for a rebuild. */
-export function staleProfile(root = getCareerOpsRoot()) {
+function profileState(root) {
   const path = profilePath(root);
-  if (!existsSync(path)) return false;
+  if (!existsSync(path)) return 'none';
   try {
     const data = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
-    return Boolean(data && typeof data === 'object' && data.version !== PROFILE_VERSION);
+    if (!data || typeof data !== 'object' || data.version === PROFILE_VERSION) return 'current';
+    return typeof data.version === 'number' && data.version > PROFILE_VERSION ? 'newer' : 'older';
   } catch {
-    return false;
+    return 'none';
   }
+}
+
+/** True when a profile file exists but an older version measured it, so the caller can ask for a rebuild. */
+export function staleProfile(root = getCareerOpsRoot()) {
+  return profileState(root) === 'older';
+}
+
+/** True when a newer career-ops wrote the profile: rebuilding here would only downgrade it. */
+export function newerProfile(root = getCareerOpsRoot()) {
+  return profileState(root) === 'newer';
 }
 
 /** Samples under writing-samples/, text and Markdown only, never its README. */
