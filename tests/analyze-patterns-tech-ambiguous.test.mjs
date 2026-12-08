@@ -69,3 +69,47 @@ test('all-caps JAVA / RUBY / RAILS name the stack', () => {
   assert.deepEqual(extractTechMentions('RUBY required'), ['Ruby']);
   assert.deepEqual(extractTechMentions('RAILS required'), ['Rails']);
 });
+
+test('the verb "react" is not React', () => {
+  for (const prose of [
+    'Needs to react quickly to production incidents',
+    'Ability to react calmly and effectively in emergency situations',
+    'Understand and react to client needs',
+    'Ability to react and remain calm in difficult situations',
+    'Ability to react appropriately to feedback',
+  ]) {
+    assert.deepEqual(extractTechMentions(prose), [], prose);
+  }
+  // The gap falls through to the blocker it is about.
+  assert.equal(
+    extractBlockerType({ description: 'Hybrid role; must react quickly to incidents', severity: 'hard' }),
+    'onsite-requirement',
+  );
+});
+
+test('React, REACT and a lowercase react in a stack context still count', () => {
+  const cases = [
+    ['No React experience', ['React']],
+    ['REACT required', ['React']],
+    ['react js and node.js', ['React', 'Node.js']],
+    ['react developer needed', ['React']],
+    ['react development', ['React']],
+    ['react engineers wanted', ['React']],
+    ['react engineering', ['React']],
+    ['react components', ['React']],
+    ['react hooks', ['React']],
+    ['react apps', ['React']],
+    ['react applications', ['React']],
+    ['react code', ['React']],
+    ['react frontend', ['React']],
+    ['react front-end', ['React']],
+    ['react experience', ['React']],
+    ['react 18 upgrade', ['React']],
+    ['experience with react', ['React']],
+    ['WPF, react, angular or similar', ['React', 'Angular']],
+    ['react native apps', ['React Native']],
+  ];
+  for (const [text, want] of cases) {
+    assert.deepEqual(extractTechMentions(text), want, text);
+  }
+});
