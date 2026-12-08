@@ -293,7 +293,7 @@ const NON_CONTENT_MARKERS = [
   {
     category: 'access-denied',
     reason: 'looks like an Access Denied bot-block page, not a posting',
-    re: /(you don['’]t have permission to access\b[^\n]*\bon this server|reference\s*#([\w.]+)\s+https?:\/\/errors\.edgesuite\.net\/\1\b)/i,
+    re: /(you don['’]t have permission to access\b[^\n]*\bon this server|reference\s*#([\w.]+)\s+https?:\/\/errors\.edgesuite\.net\/\2\b)/i,
   },
   {
     category: 'paywall',
