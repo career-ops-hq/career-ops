@@ -92,12 +92,9 @@ export function parseCvMarkdown(markdown) {
   }
 
   // 2. Parse contact info lines
-  const contactLines = markdown.match(/^\*\*([A-Za-z]+):\*\*\s*(.+)$/gm) || [];
-  for (const line of contactLines) {
-    const m = line.match(/^\*\*([A-Za-z]+):\*\*\s*(.+)$/);
-    if (!m) continue;
-    const key = m[1].toLowerCase();
-    const val = m[2].trim();
+  for (const [, label, value] of markdown.matchAll(/^\*\*([A-Za-z]+):\*\*(.+)$/gm)) {
+    const key = label.toLowerCase();
+    const val = value.trim();
     if (key === 'email') result.email = val;
     else if (key === 'location') result.location = val;
     else if (key === 'linkedin') result.linkedin = val;
