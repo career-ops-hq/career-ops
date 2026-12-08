@@ -242,10 +242,12 @@ const GO_SKILL_PATTERN = /(?<!\w)Go(?![\w-])/;
 // with no closing punctuation began a heading or a list line, 6 of them with
 // a verb ("Possess exceptional communication"). Two places only look like a
 // start. A line right after one that ends in "or" or "and" goes on with that
-// sentence ("Python or\nGo to build services"), and the period of a dotted
-// abbreviation ends no sentence ("e.g. Go to build services").
+// sentence ("Python or\nGo to build services"), unless it opens with a list
+// marker: 7 of the 9 such lines in the sample start a new item. The period
+// that closes "e.g." or "i.e.", in any letter case, ends no sentence ("e.g. Go
+// to build services"); after another abbreviation, such as "U.S.", it can.
 // GO_VERB_OPENER and EXCEL_VERB_OPENER both begin with it.
-const SENTENCE_START = String.raw`(?:^(?<!\b(?:or|and)[ \t]*\r?\n?)|(?<!\.\w)[.!?])\s*(?:[-*+•·]\s*)?`;
+const SENTENCE_START = String.raw`(?:^(?<!\b(?:or|and)[ \t]*\r?\n?)|^(?=[ \t]*[-*+•·])|(?<![Ee]\.[Gg]|[Ii]\.[Ee])[.!?])\s*(?:[-*+•·]\s*)?`;
 
 // At the start of a sentence or a list item, grammar capitalizes the verb too.
 // There "Go" followed by a word the verb takes reads as the verb: "Go above
