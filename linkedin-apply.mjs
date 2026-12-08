@@ -721,6 +721,18 @@ function runSelfTest() {
   const absReport = resolve('tmp-abs', '001-acme.md');
   check(resolveReportArg('reports/001-acme.md', fakeRoot) === join(fakeRoot, 'reports/001-acme.md'), 'resolveReportArg resolves relative path against data root');
   check(resolveReportArg(absReport, fakeRoot) === absReport, 'resolveReportArg leaves absolute path unchanged');
+  check(
+    positionalUrl(['--report', 'reports/001-acme.md', 'https://www.linkedin.com/jobs/view/123/'], ['reports/001-acme.md']) === 'https://www.linkedin.com/jobs/view/123/',
+    'positionalUrl excludes the raw --report token when --report precedes the URL',
+  );
+  check(
+    positionalUrl(['https://www.linkedin.com/jobs/view/123/', '--report', 'reports/001-acme.md'], ['reports/001-acme.md']) === 'https://www.linkedin.com/jobs/view/123/',
+    'positionalUrl picks URL-first args',
+  );
+  check(
+    positionalUrl(['--report', absReport, 'https://www.linkedin.com/jobs/view/123/'], [absReport]) === 'https://www.linkedin.com/jobs/view/123/',
+    'positionalUrl excludes an absolute --report path',
+  );
 
   console.log(`\n  linkedin-apply self-test: ${pass} passed, ${fail} failed\n`);
   if (fail > 0) process.exit(1);
@@ -746,6 +758,11 @@ export function resolveReportArg(reportArg, dataRoot = getDataRoot()) {
   return reportArg ? resolveUserPath(reportArg, dataRoot) : '';
 }
 
+export function positionalUrl(args, consumedValues = []) {
+  const consumed = new Set(consumedValues.filter(Boolean));
+  return args.find((a) => !a.startsWith('-') && !consumed.has(a)) || '';
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const unknown = args.filter((a) => a.startsWith('-') && !KNOWN_FLAGS.includes(a));
@@ -762,7 +779,8 @@ async function main() {
     return;
   }
 
-  const reportPath = resolveReportArg(optValue(args, '--report'));
+  const rawReport = optValue(args, '--report');
+  const reportPath = resolveReportArg(rawReport);
   const setUrl = optValue(args, '--set');
 
   // `--set` records a URL the user chose (an ambiguous pick, or one they pasted)
@@ -780,8 +798,7 @@ async function main() {
   }
 
   // A value-carrying flag's value must not be mistaken for the positional URL.
-  const consumed = new Set([reportPath, setUrl].filter(Boolean));
-  const url = args.find((a) => !a.startsWith('-') && !consumed.has(a));
+  const url = positionalUrl(args, [rawReport, setUrl]);
   if (!url) {
     console.error(`A LinkedIn job posting URL is required.\n${HELP}`);
     process.exit(1);
