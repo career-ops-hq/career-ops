@@ -1067,3 +1067,12 @@ func TestParseApplicationsReadsOnlyTheReportHeaderForURLs(t *testing.T) {
 		t.Errorf("a URL past the header must not be used, got %q", got)
 	}
 }
+
+func TestNormalizeStatusNegatedEvaluadoIsNotEvaluated(t *testing.T) {
+	if got := NormalizeStatus("Evaluado"); got != "evaluated" {
+		t.Fatalf("Evaluado = %q, want evaluated", got)
+	}
+	if got := NormalizeStatus("No evaluado"); got == "evaluated" {
+		t.Fatalf("No evaluado normalized to evaluated")
+	}
+}

@@ -745,7 +745,7 @@ func NormalizeStatus(raw string) string {
 		return "discarded"
 	case strings.Contains(s, "speculative") || s == "spec" || s == "gambit":
 		return "speculative"
-	case strings.Contains(s, "evaluated") || strings.Contains(s, "evaluada") || strings.Contains(s, "evaluado") || s == "condicional" || s == "hold" || s == "evaluar" || s == "verificar" || strings.Contains(s, "değerlendirildi") || strings.Contains(s, "degerlendirildi") || s == "已评估" || s == "已評估":
+	case strings.Contains(s, "evaluated") || strings.Contains(s, "evaluada") || s == "evaluado" || s == "condicional" || s == "hold" || s == "evaluar" || s == "verificar" || strings.Contains(s, "değerlendirildi") || strings.Contains(s, "degerlendirildi") || s == "已评估" || s == "已評估":
 		return "evaluated"
 	default:
 		return s

@@ -40,3 +40,8 @@ ok('Spanish spellings the web accepts normalize too', () => {
     assert.strictEqual(normalizeStatus(cell).status, label, cell);
   }
 });
+
+ok('Reposté and a negated Evaluado are not rewritten', () => {
+  assert.notStrictEqual(normalizeStatus('Reposté').status, 'Discarded');
+  assert.notStrictEqual(normalizeStatus('No evaluado').status, 'Evaluated');
+});
