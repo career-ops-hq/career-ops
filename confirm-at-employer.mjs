@@ -237,10 +237,30 @@ const liveOf = (v) => (v?.result === 'active' ? 'open' : v?.result === 'expired'
 // AGENTS.md (Aggregator Listings) also names boards the shared list lacks. They are
 // added here only: the shared list also drives dedup in merge-tracker and scan.
 const EXTRA_AGGREGATORS = ['instahyre.com', 'cutshort.io', 'internshala.com', 'naukri.com'];
-const isAggregator = (u) => {
+// Getro uses arbitrary vanity domains. Use the configured board hosts, not
+// discovery provenance: a Getro result may already link to an employer's ATS.
+function getroBoardHosts(portalsText) {
+  const hosts = new Set();
+  try {
+    const entries = loadYaml(portalsText)?.job_boards;
+    if (!Array.isArray(entries)) return hosts;
+    for (const entry of entries) {
+      if (entry?.provider !== 'getro') continue;
+      try {
+        const url = new URL(entry.careers_url);
+        if (url.protocol === 'https:' || url.protocol === 'http:') {
+          hosts.add(url.hostname.toLowerCase().replace(/\.$/, ''));
+        }
+      } catch { /* one malformed board must not hide the other hosts */ }
+    }
+  } catch { /* unreadable config supplies no dynamic host hints */ }
+  return hosts;
+}
+const isAggregator = (u, configuredGetroHosts = new Set()) => {
   try { if (isAggregatorUrl(u)) return true; } catch { /* fall through */ }
   const h = hostOf(u).replace(/\.$/, '');
   if (!h) return false;
+  if (configuredGetroHosts.has(h)) return true;
   if (EXTRA_AGGREGATORS.some((d) => h === d || h.endsWith(`.${d}`))) return true;
   return builtinHost(h) !== null;
 };
@@ -262,16 +282,17 @@ export async function confirmAtEmployer(posting, deps = {}) {
   const company = String(posting?.company || '').trim();
   const title = String(posting?.title || '').trim();
   const origin = String(posting?.origin || '').trim();
+  const configuredGetroHosts = getroBoardHosts(portalsText);
   const out = (o) => ({ employerUrl: '', board: '', live: 'unknown', match: '', complete: false, near: [], evidence: '', ...o });
 
   // 1. Already the employer's posting.
-  if (url && !isAggregator(url)) {
+  if (url && !isAggregator(url, configuredGetroHosts)) {
     const v = isAtsPosting(url) ? await checkLiveness(url) : null;
     return out({ verdict: 'employer_url', employerUrl: url, board: boardOfPosting(url), live: liveOf(v),
       evidence: v ? `employer posting; ATS API: ${v.result}${v.reason ? ` (${v.reason})` : ''}` : 'employer posting; no ATS API for this host' });
   }
   // 2. The posting links to the employer.
-  if (origin && !isAggregator(origin)) {
+  if (origin && !isAggregator(origin, configuredGetroHosts)) {
     const v = isAtsPosting(origin) ? await checkLiveness(origin) : null;
     return out({ verdict: 'found', match: 'origin', employerUrl: origin, board: boardOfPosting(origin), live: liveOf(v),
       evidence: `employer link given by the posting${v ? `; ATS API: ${v.result}` : ''}` });

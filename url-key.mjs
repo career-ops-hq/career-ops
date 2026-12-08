@@ -144,6 +144,10 @@ const AGGREGATOR_SUPPLEMENT = [
   'ziprecruiter.com', // primary board; employers post directly
   'dice.com',        // primary board for tech; employers post directly
   'wellfound.com',   // primary board for startups; employers post directly; providers/wellfound.mjs
+  'arbeitsagentur.de', // multi-employer board; providers/arbeitsagentur.mjs (#8844)
+  'welcometothejungle.com', // both www and app boards; providers/wttj.mjs (#8844)
+  'ycombinator.com', // portfolio-company jobs, not YC's own employer board (#8844)
+  'getro.com',       // hosted multi-employer boards; vanity domains come from portals.yml (#8844)
   // Boards this repository's own scanner reads (#3652). Each host is emitted by
   // the provider named beside it, so a row arriving through scan, pipeline and
   // evaluate carries one of these URLs rather than an employer-controlled one.
