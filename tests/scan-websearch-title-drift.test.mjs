@@ -70,3 +70,30 @@ for (const [label, actual, expected] of [
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+// After title_filter widens, the released posting's new rejection is recorded
+// under its new title, so the next scan pins that title, not the stale one.
+{
+  const header = 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n';
+  const u = 'https://example.com/jobs/77';
+  const old = header + `${u}\t2026-11-04\twebsearch-api\tOld Title\tAcme\tskipped_title\n`;
+  const released = { url: u, source: 'websearch-api', title: 'New Title', company: 'Acme', retitledSkip: true };
+  const plain = { ...released, retitledSkip: undefined };
+  if (unrecordedOffers([released], 'skipped_title', old).length === 1) pass('a released WebSearch skip records its new rejection');
+  else fail('released WebSearch rejection not recorded');
+  if (unrecordedOffers([plain], 'skipped_title', old).length === 0) pass('an unreleased reworded hit is still not re-recorded');
+  else fail('unreleased reworded hit re-recorded');
+
+  const dir = mkdtempSync(join(tmpdir(), 'co-wsretitle-'));
+  try {
+    const file = join(dir, 'scan-history.tsv');
+    writeFileSync(file, old);
+    await appendToScanHistory([released], '2026-11-06', 'skipped_title', { historyPath: file });
+    await appendToScanHistory([released], '2026-11-07', 'skipped_title', { historyPath: file });
+    const rows = readFileSync(file, 'utf-8').trim().split('\n').filter(l => l.includes('skipped_title'));
+    if (rows.length === 2 && rows[1].includes('New Title')) pass('the new title is written once, not on every scan');
+    else fail(`expected 2 skipped_title rows, got ${rows.length}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
