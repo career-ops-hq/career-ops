@@ -239,7 +239,27 @@ export function findDeadReportLink(reportCell, trackerDir, dataRoot, options = {
  * @returns {string} Case-folded, punctuation-free, script-preserving key.
  */
 export function normalizeCompany(name) {
-  return normalizeTextKey(name);
+  return normalizeTextKey(foldCompanyText(name));
+}
+
+/**
+ * The three spellings of one employer that case and punctuation folding miss:
+ * a leading "The", a Latin-1 accent ("Café"), and a trailing "N.A." ("Acme
+ * Bank, N.A."). Accents fold only inside the Latin-1 Supplement block, so ż, ė,
+ * ġ, š and the other letters normalizeTextKey() keeps apart stay apart.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+export function foldCompanyText(name) {
+  return String(name ?? '')
+    .normalize('NFKC')
+    .replace(/[\u00C0-\u00FF]/g, (ch) => {
+      const base = ch.normalize('NFD');
+      return base.length > 1 ? base[0] : ch;
+    })
+    .replace(/(?<=\S)[,\s]+n\.\s?a\.?\s*$/i, '')
+    .replace(/^the\s+(?=\S)/i, '');
 }
 
 // True legal-entity suffixes, stripped repeatedly (chained) since a name can
@@ -356,8 +376,8 @@ export const MIN_STEM_CHARS = 3;
  *   different corporate form.
  */
 export function companiesMatchIgnoringCorporateForm(a, b, formWords = CORPORATE_FORM_WORDS) {
-  const ta = normalizeTextKey(a, ' ').split(' ').filter(Boolean);
-  const tb = normalizeTextKey(b, ' ').split(' ').filter(Boolean);
+  const ta = normalizeTextKey(foldCompanyText(a), ' ').split(' ').filter(Boolean);
+  const tb = normalizeTextKey(foldCompanyText(b), ' ').split(' ').filter(Boolean);
   return corporateFormTokensMatch(ta, tb, formWords);
 }
 
