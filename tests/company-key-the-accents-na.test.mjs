@@ -37,3 +37,12 @@ test('names that differ stay distinct', () => {
   assert.equal(normalizeCompany('The'), normalizeCompany('the'));
   assert.notEqual(normalizeCompany('The'), '');
 });
+
+test('an undotted N.A. folds like the dotted form', () => {
+  assert.equal(normalizeCompany('Acme Bank NA'), normalizeCompany('Acme Bank, N.A.'));
+});
+
+test('a padded leading The folds like the trimmed form', () => {
+  assert.equal(normalizeCompany(' The Acme'), normalizeCompany('The Acme'));
+  assert.notEqual(normalizeCompany(' The'), '');
+});

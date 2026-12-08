@@ -258,7 +258,8 @@ export function foldCompanyText(name) {
       const base = ch.normalize('NFD');
       return base.length > 1 ? base[0] : ch;
     })
-    .replace(/(?<=\S)[,\s]+n\.\s?a\.?\s*$/i, '')
+    .trim()
+    .replace(/(?<=\S)[,\s]+n\.?\s?a\.?$/i, '')
     .replace(/^the\s+(?=\S)/i, '');
 }
 
