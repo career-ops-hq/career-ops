@@ -324,25 +324,46 @@ export async function withPostingDates(
 
 export type AwaitingAge = ReturnType<typeof awaitingAge>;
 
+export type StaleThreshold = {
+  /** Days after which an open or unchecked posting reads "Stale". */
+  days: number;
+  /** Why portals.yml could not be used, for the user to fix; null when it was read or is absent. */
+  error: string | null;
+};
+
 /** Days after which a card reads "Stale": `max_posting_age_days` from
- *  portals.yml, or the default when the key is unset or not a positive whole
- *  number. A display hint only, so a missing, unreadable or malformed
- *  portals.yml falls back to the default instead of failing the page; the
- *  Portals page is where a broken file surfaces. */
-export function readStaleAfterDays(): number {
+ *  portals.yml, or the default when the file or the key is absent or the
+ *  value is not a positive whole number. A missing file is a valid setup and
+ *  is not reported. A file that cannot be read or parsed is not the same as a
+ *  missing one: the default still applies, so the page renders, and `error`
+ *  says what is wrong so the page can show it. */
+export function readStaleThreshold(): StaleThreshold {
+  let read: StaleThreshold | null;
   try {
-    const value = cachedFileValue(portalsConfigPath(), "stale-after-days", (text) => {
-      try {
-        const doc = yaml.load(text);
-        return staleAfterDays(doc && typeof doc === "object" ? (doc as Record<string, unknown>).max_posting_age_days : undefined);
-      } catch {
-        return DEFAULT_STALE_AFTER_DAYS;
+    read = cachedFileValue(portalsConfigPath(), "stale-after-days", (text): StaleThreshold => {
+      // Blank or comments only: not configured yet, which onboarding reports.
+      // js-yaml throws on a file with no document, so this is checked first.
+      if (!text.split(/\r?\n/).some((line) => line.trim() && !line.trim().startsWith("#"))) {
+        return { days: DEFAULT_STALE_AFTER_DAYS, error: null };
       }
+      let doc: unknown;
+      try {
+        doc = yaml.load(text);
+      } catch {
+        return { days: DEFAULT_STALE_AFTER_DAYS, error: "portals.yml contains invalid YAML" };
+      }
+      if (doc === undefined || doc === null) return { days: DEFAULT_STALE_AFTER_DAYS, error: null };
+      if (typeof doc !== "object" || Array.isArray(doc)) {
+        return { days: DEFAULT_STALE_AFTER_DAYS, error: "portals.yml must contain a YAML mapping" };
+      }
+      return { days: staleAfterDays((doc as Record<string, unknown>).max_posting_age_days), error: null };
     });
-    return value ?? DEFAULT_STALE_AFTER_DAYS;
-  } catch {
-    return DEFAULT_STALE_AFTER_DAYS;
+  } catch (error) {
+    // cachedFileValue returns null for ENOENT and rethrows every other failure.
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return { days: DEFAULT_STALE_AFTER_DAYS, error: `could not read portals.yml${code ? ` (${code})` : ""}` };
   }
+  return read ?? { days: DEFAULT_STALE_AFTER_DAYS, error: null };
 }
 
 /** Per tracker row: days since the scan first saw the posting, days since the
@@ -356,10 +377,10 @@ export async function readAwaitingAges(
   applications: Application[],
   today: string,
   fallbackUrl: (app: Application) => string = () => "",
+  staleAfter: number = readStaleThreshold().days,
 ): Promise<Record<string, AwaitingAge>> {
   const mod = await loadPostingFactsModule();
   const index = mod ? postingFacts(mod) : null;
-  const staleAfter = readStaleAfterDays();
   const ages: Record<string, AwaitingAge> = {};
   for (const app of applications) {
     const href = postingHref(app.url) || fallbackUrl(app);
@@ -377,7 +398,7 @@ export async function readInboxAges(urls: string[], today: string): Promise<Reco
     urls,
     (url) => (mod && index ? (mod.postingFactsForUrl(index, url) as Parameters<typeof awaitingAge>[0]) : null),
     today,
-    readStaleAfterDays(),
+    readStaleThreshold().days,
   );
 }
 

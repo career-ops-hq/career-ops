@@ -131,3 +131,41 @@ test("the stale threshold comes from max_posting_age_days in portals.yml, 60 day
     fixture.restore();
   }
 });
+
+// A missing portals.yml is a valid setup; a broken one is not, and the user
+// has to be told rather than silently given a different threshold.
+test("readStaleThreshold reports a broken portals.yml and stays quiet about a missing one", async () => {
+  const { readStaleThreshold } = await import("../../src/lib/career-ops.ts");
+  const fixture = useRoot();
+  const root = process.env.CAREER_OPS_ROOT;
+  const savedPortals = process.env.CAREER_OPS_PORTALS;
+  delete process.env.CAREER_OPS_PORTALS;
+  try {
+    assert.deepEqual(readStaleThreshold(), { days: 60, error: null }, "missing file");
+
+    writeFileSync(join(root, "portals.yml"), "max_posting_age_days: 14\n");
+    assert.deepEqual(readStaleThreshold(), { days: 14, error: null });
+
+    writeFileSync(join(root, "portals.yml"), "");
+    assert.deepEqual(readStaleThreshold(), { days: 60, error: null }, "an empty file is not broken");
+    writeFileSync(join(root, "portals.yml"), "# not set up yet\n\n");
+    assert.deepEqual(readStaleThreshold(), { days: 60, error: null }, "a comments-only file is not broken");
+
+    writeFileSync(join(root, "portals.yml"), "max_posting_age_days: [14\n  broken: : yaml\n");
+    assert.deepEqual(readStaleThreshold(), { days: 60, error: "portals.yml contains invalid YAML" });
+
+    writeFileSync(join(root, "portals.yml"), "- just\n- a list\n");
+    assert.deepEqual(readStaleThreshold(), { days: 60, error: "portals.yml must contain a YAML mapping" });
+
+    // A directory where the file should be: a read failure other than ENOENT.
+    rmSync(join(root, "portals.yml"));
+    mkdirSync(join(root, "portals.yml"));
+    const unreadable = readStaleThreshold();
+    assert.equal(unreadable.days, 60);
+    assert.match(unreadable.error ?? "", /^could not read portals\.yml/);
+  } finally {
+    if (savedPortals === undefined) delete process.env.CAREER_OPS_PORTALS;
+    else process.env.CAREER_OPS_PORTALS = savedPortals;
+    fixture.restore();
+  }
+});
