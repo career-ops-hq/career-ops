@@ -118,3 +118,9 @@ test("the /api/answers body cap fits a full question list at its kept length", (
   assert.ok(Buffer.byteLength(body, "utf8") <= MAX_ANSWERS_BODY_BYTES);
   assert.ok(Buffer.byteLength(body, "utf8") > 1024 * 1024, "the 1 MiB default would refuse this body");
 });
+
+test("the /api/answers body cap fits a full list of escaped control characters", () => {
+  const questions = Array.from({ length: MAX_QUESTIONS }, () => ({ question: "q".repeat(MAX_QUESTION_CHARS), answer: "\u0001".repeat(MAX_ANSWER_CHARS) }));
+  const body = JSON.stringify({ n: "001", questions, draft: false, cliId: "claude", state: "drafted" });
+  assert.ok(Buffer.byteLength(body, "utf8") <= MAX_ANSWERS_BODY_BYTES);
+});
