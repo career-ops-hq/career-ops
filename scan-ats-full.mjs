@@ -522,6 +522,40 @@ export function foldSourceScan({
   };
 }
 
+/**
+ * Where a source parked for a sustained throttle resumes, and what its counts
+ * give back. The breaker trips on the SUSTAINED_429_LIMIT-th board in a row
+ * that still answered 429 after its retries, and the resume point used to be
+ * the lowest unfinished index at that moment, which lies past every board of
+ * the streak. Those boards were counted unreachable and never fetched again
+ * in that sweep: about 130 Greenhouse boards a sweep, the single largest
+ * group of rate-limited boards. Resuming from the first board of the streak
+ * fetches them again once the host has cooled down.
+ *
+ * Everything from that index on is fetched again, so it comes off this pass's
+ * counts: the streak's boards come off errors and rate-limited boards, and the
+ * retired or empty boards skipped inside the range come off those skip counts,
+ * because the resumed run skips them again.
+ *
+ * @param {{ streak: Iterable<number>, skippedDead?: Iterable<number>, skippedEmpty?: Iterable<number>, resumeAt: number }} state
+ *   Local indices of the boards in the current 429 streak and of the boards
+ *   skipped as retired or empty since it began, and parallelEach's resumeAt.
+ * @returns {{ resumeAt: number, rateLimited: number, deadSkipped: number, emptySkipped: number }}
+ *   The rewound resume index and how many to take off each count.
+ */
+export function rateLimitRewind({ streak, skippedDead = [], skippedEmpty = [], resumeAt }) {
+  const indices = [...streak];
+  if (indices.length === 0) return { resumeAt, rateLimited: 0, deadSkipped: 0, emptySkipped: 0 };
+  const from = Math.min(resumeAt, ...indices);
+  const inRange = (list) => [...list].filter((i) => i >= from).length;
+  return {
+    resumeAt: from,
+    rateLimited: indices.length,
+    deadSkipped: inRange(skippedDead),
+    emptySkipped: inRange(skippedEmpty),
+  };
+}
+
 // Dataset entries are external input destined for URL interpolation — reject
 // anything outside a conservative slug charset.
 const SLUG_RE = /^[A-Za-z0-9._-]+$/;
@@ -2536,6 +2570,20 @@ async function main() {
     const emptyBoards = source.skipEmptyBoards ? loadEmptyBoards(EMPTY_BOARDS_PATH) : null;
     let emptyBoardsSkipped = 0;
     let consecutive429 = 0;
+    // Local indices of the boards in the current run of 429s, and of the
+    // boards skipped since it began; see rateLimitRewind().
+    const rateLimitStreak = new Set();
+    const skippedDeadInStreak = new Set();
+    const skippedEmptyInStreak = new Set();
+    const endRateLimitStreak = () => {
+      consecutive429 = 0;
+      // Once the breaker has tripped, the streak is what the rewind needs: a
+      // board still in flight that succeeds must not erase it.
+      if (resolverOutage) return;
+      rateLimitStreak.clear();
+      skippedDeadInStreak.clear();
+      skippedEmptyInStreak.clear();
+    };
     let stopReason = 'dns';
     flushBoardStores = () => {
       saveDeadBoardsBestEffort(deadBoards);
@@ -2599,10 +2647,12 @@ async function main() {
       const deadBoard = boardKey(entry);
       if (shouldSkipDeadBoard(deadBoards, name, deadBoard)) {
         deadBoardsSkipped++;
+        if (rateLimitStreak.size) skippedDeadInStreak.add(idx);
         return;
       }
       if (emptyBoards && shouldSkipEmptyBoard(emptyBoards, name, deadBoard)) {
         emptyBoardsSkipped++;
+        if (rateLimitStreak.size) skippedEmptyInStreak.add(idx);
         return;
       }
       try {
@@ -2618,7 +2668,7 @@ async function main() {
             if (!listingMayMatch(listing, { cutoff, titleFilter, companySlug: entry.name })) {
               if (!opts.includeUndated) droppedNoDate += undatedInListing(listing, cutoff);
               recordBoardResult(deadBoards, name, deadBoard, 200);
-              consecutive429 = 0;
+              endRateLimitStreak();
               consecutiveResolverFailures = 0;
               return;
             }
@@ -2626,7 +2676,7 @@ async function main() {
           const jobs = await source.provider.fetch(entry, sourceCtx);
           recordBoardResult(deadBoards, name, deadBoard, 200);
           if (emptyBoards) recordEmptyBoard(emptyBoards, name, deadBoard, jobs.length);
-          consecutive429 = 0;
+          endRateLimitStreak();
           consecutiveResolverFailures = 0;
           // Queued BEFORE the gate, deliberately: a board the gate cannot yet
           // judge has to stay in the retry list, and the gate below is what
@@ -2674,13 +2724,14 @@ async function main() {
         recordBoardFailure(deadBoards, name, deadBoard, err);
         if (source.stopOn429) {
           if (isRateLimitedBoardError(err)) {
+            rateLimitStreak.add(idx);
             if (++consecutive429 >= SUSTAINED_429_LIMIT && !resolverOutage) {
               resolverOutage = true;
               stopReason = 'rate-limit';
               resolverOutageCompany = entry.name;
             }
           } else {
-            consecutive429 = 0;
+            endRateLimitStreak();
           }
         }
         // A dead board and a dead resolver look identical one at a time; only
@@ -2712,6 +2763,22 @@ async function main() {
         writeStopCheckpoint();
       }
     }, () => resolverOutage);
+    // A source parked for a throttle resumes from the first board of the 429
+    // streak, not past it; see rateLimitRewind().
+    if (resolverOutage && stopReason === 'rate-limit') {
+      const rewind = rateLimitRewind({
+        streak: rateLimitStreak,
+        skippedDead: skippedDeadInStreak,
+        skippedEmpty: skippedEmptyInStreak,
+        resumeAt: lastResumeAt,
+      });
+      errors -= rewind.rateLimited;
+      rateLimitedBoards -= rewind.rateLimited;
+      deadBoardsSkipped -= rewind.deadSkipped;
+      emptyBoardsSkipped -= rewind.emptySkipped;
+      lastResumeAt = rewind.resumeAt;
+      lastDone = Math.min(lastDone, rewind.resumeAt);
+    }
     // parallelEach reports a completed callback even when a retired board was
     // skipped, so remove those entries from the live scan total after the
     // source pass. The retired count remains visible separately.
