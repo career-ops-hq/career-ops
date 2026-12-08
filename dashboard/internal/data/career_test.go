@@ -1087,3 +1087,19 @@ func TestNormalizeStatusOfferWithGeoBlockerRemark(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeStatusTerminalOfferIsNotAnOffer(t *testing.T) {
+	cases := map[string]string{
+		"Offer rejected":             "rejected",
+		"Offer - discarded":          "discarded",
+		"Offer - geo blocker waived": "offer",
+	}
+	for in, want := range cases {
+		if got := NormalizeStatus(in); got != want {
+			t.Fatalf("%q = %q, want %q", in, got, want)
+		}
+	}
+	if got := NormalizeStatus("Offer declined"); got == "offer" {
+		t.Fatalf("Offer declined = offer")
+	}
+}

@@ -724,6 +724,10 @@ func NormalizeStatus(raw string) string {
 
 	// `Offer - geo blocker waived` is an offer with a remark, not a skip.
 	leadingOffer := s == "offer" || strings.HasPrefix(s, "offer ") || strings.HasPrefix(s, "offer-") || strings.HasPrefix(s, "offer(") || strings.HasPrefix(s, "offer:")
+	// `Offer rejected` / `Offer declined` is terminal, not an open offer.
+	if leadingOffer && (strings.Contains(s, "reject") || strings.Contains(s, "rechaz") || strings.Contains(s, "reddedildi") || strings.Contains(s, "declin") || strings.Contains(s, "withdr") || strings.Contains(s, "discard") || strings.Contains(s, "descart") || strings.Contains(s, "expired") || strings.Contains(s, "cancel")) {
+		leadingOffer = false
+	}
 	switch {
 	// Most restrictive first — accepts English, Spanish, Turkish, and Chinese
 	case s == "hired" || s == "contratado" || s == "contratada" || s == "accepted" || s == "accept" || s == "kabul edildi" || s == "kabul_edildi" || s == "işe alındı" || s == "ise alindi" || s == "işe alindi" || s == "已入职" || s == "已入職":

@@ -28,7 +28,8 @@ ok('a state with a geo-blocker remark is not rewritten to SKIP', () => {
     // Intended: the cell is left untouched (unknown), never rewritten.
     assert.strictEqual(got.unknown, true, `${JSON.stringify(cell)} → ${JSON.stringify(got)}`);
   }
-  assert.strictEqual(normalizeStatus('Skip (geo blocker)').unknown, true);
+  assert.strictEqual(normalizeStatus('Skip (geo blocker)').status, 'SKIP');
+  assert.strictEqual(normalizeStatus('No Aplicar (geo blocker)').status, 'SKIP');
   assert.strictEqual(normalizeStatus('No geo blocker').unknown, true);
 });
 
