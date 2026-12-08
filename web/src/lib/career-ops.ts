@@ -11,6 +11,7 @@ import { readTrackerFile, resolveTrackerPath, trackerLinkDirs } from "@/lib/core
 import { cachedFileValue } from "@/lib/stat-file-cache.mjs";
 import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { resolveEvalModeFiles } from "@/lib/core/eval-mode-files.mjs";
+import { carriesSampleEmail } from "@/lib/sample-profile.mjs";
 import { classifyTracker, parseApplications } from "@/lib/tracker-table.mjs";
 import { awaitingAge, agesByUrl } from "@/lib/home/awaiting-age.mjs";
 import { parseStatusLog } from "@/lib/pipeline-sankey.mjs";
@@ -617,6 +618,11 @@ export function doctorState(snapshot?: Pick<PipelineSummary, "applications" | "i
         });
         const value = hasContent ? yaml.load(source) : null;
         emptyYaml ||= value == null || (Object.prototype.toString.call(value) === "[object Object]" && Object.keys(value as object).length === 0);
+        // Mirror doctor's sample-profile check: still the example's email.
+        if (rel === "config/profile.yml" && hasContent) {
+          const example = path.join(resolveCodeRoot(process.cwd(), process.env), "config", "profile.example.yml");
+          if (fs.existsSync(example)) emptyYaml ||= carriesSampleEmail(source, fs.readFileSync(example, "utf8"));
+        }
       } catch {
         // Match doctor.mjs when a file exists but cannot be read.
       }

@@ -24,9 +24,14 @@ export function bannerStaysDismissed(stored, missing) {
 }
 
 /** @param {{ missing: string[], unpersonalized?: { path: string, reason: string }[] }} doctor */
+// A YAML prerequisite doctor lists in `unpersonalized` still needs setup,
+// whatever the reason (no settings, or still the example's sample profile).
+// Matched by path, so a new doctor reason can't drop out of the banner.
+const SETUP_YAML = new Set(["config/profile.yml", "portals.yml"]);
+
 export function setupPaths(doctor) {
-  const emptyYaml = (doctor.unpersonalized ?? [])
-    .filter(entry => entry.reason === "has no settings (empty or only comments)")
+  const unsetYaml = (doctor.unpersonalized ?? [])
+    .filter(entry => SETUP_YAML.has(entry.path))
     .map(entry => entry.path);
-  return [...new Set([...doctor.missing, ...emptyYaml])];
+  return [...new Set([...doctor.missing, ...unsetYaml])];
 }
