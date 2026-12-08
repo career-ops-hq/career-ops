@@ -55,8 +55,6 @@ var (
 	// country names) to avoid prose false-positives like "Portugal eligible" or
 	// "remote in Germany", which describe eligibility, not the job's location.
 	reCityIntl = regexp.MustCompile(`(?i)\b(Porto|Lisbon|London|Berlin|Munich|Hamburg|Frankfurt|Cologne|D(?:ü|u)sseldorf|Stuttgart|Z(?:ü|u)rich|Geneva|Lausanne|Basel|Dublin|Cork|Amsterdam|Rotterdam|Eindhoven|Utrecht|Paris|Lyon|Madrid|Barcelona|Valencia|Stockholm|Gothenburg|Malm(?:ö|o)|Copenhagen|Oslo|Helsinki|Milan|Rome|Turin|Vienna|Brussels|Ghent|Antwerp|Luxembourg|Warsaw|Krak(?:ó|o)w|Wroc(?:ł|l)aw|Tallinn|Riga|Vilnius|Prague|Brno|Budapest|Bucharest|Sofia|Athens|Bengaluru|Bangalore|Singapore|Sydney|Toronto|Vancouver|Tel Aviv|S(?:ã|a)o Paulo)\b`)
-	// A matched span that is a range: a dash or "to" between two amounts.
-	reMoneyRangeSep = regexp.MustCompile(`[-–—]|\s+to\s+`)
 	// Individual amounts inside an already-matched span: "140", "210K", "209,983"
 	reMoneyPart = regexp.MustCompile(`(\d[\d,]*(?:\.\d+)?)\s*([KkMmBb]?)`)
 	// Estimate markers: "(est)", "(est;", "market est)" or "market" as its own
@@ -65,6 +63,10 @@ var (
 	// Funding/valuation context immediately after a money match: "$600M
 	// valuation", "$124M total raised", "$70M Series C" describe the company,
 	// not pay, and must not be picked up as the Pay column's figure.
+	// A rate period right after a money match: "$120/hr", "$4,000/month",
+	// "$50 per hour".
+	reRatePeriod     = regexp.MustCompile(`(?i)^\s*(?:/|per\s+|a\s+)\s*(?:hr|hour|day|wk|week|mo|month)\b`)
+	reMoneyRangeSep  = regexp.MustCompile(`[-–—]|\s+to\s+`)
 	reFundingContext = regexp.MustCompile(`(?i)^\s*(valuation|(total\s+)?raised|series\s|round\b)`)
 )
 
@@ -133,6 +135,18 @@ func isBareSymbol(tok string) bool {
 		}
 	}
 	return true
+}
+
+// hasLeadingZeroAmount reports whether a money span holds an integer written
+// with a leading zero ("000", "05"), which is a fragment of a grouped number.
+func hasLeadingZeroAmount(span string) bool {
+	for _, p := range reMoneyPart.FindAllStringSubmatch(span, -1) {
+		n := p[1]
+		if len(n) > 1 && n[0] == '0' && !strings.HasPrefix(n, "0.") && !strings.HasPrefix(n, "0,") {
+			return true
+		}
+	}
+	return false
 }
 
 // payCeiling converts a matched pay span to its top dollar amount for sorting:
@@ -221,7 +235,11 @@ func deriveNoteFields(app *model.CareerApplication) {
 	// that are actually funding/valuation figures ("$600M valuation", "$70M
 	// Series C") — they describe the company, not compensation.
 	// Submatch group 1 or 2: the real span, without reMoneySpan's boundary guard.
-	var matches []string
+	type paySpan struct {
+		text string
+		rate bool
+	}
+	var matches []paySpan
 	for _, m := range reMoneySpan.FindAllStringSubmatchIndex(app.Notes, -1) {
 		start, end := m[2], m[3]
 		if start < 0 {
@@ -230,18 +248,35 @@ func deriveNoteFields(app *model.CareerApplication) {
 		if reFundingContext.MatchString(app.Notes[end:]) {
 			continue
 		}
-		matches = append(matches, app.Notes[start:end])
+		// "150 000 USD" (a space as thousands separator) leaves "000 USD"
+		// once the amount-first branch starts after the space. A number with
+		// a leading zero is a fragment, not an amount.
+		if hasLeadingZeroAmount(app.Notes[start:end]) {
+			continue
+		}
+		matches = append(matches, paySpan{
+			text: app.Notes[start:end],
+			rate: reRatePeriod.MatchString(app.Notes[end:]),
+		})
 	}
-	for _, mm := range matches {
-		if reMoneyRangeSep.MatchString(mm) {
-			app.PayRange = mm
+	var chosen *paySpan
+	for i := range matches {
+		if reMoneyRangeSep.MatchString(matches[i].text) {
+			chosen = &matches[i]
 			break
 		}
 	}
-	if app.PayRange == "" && len(matches) > 0 {
-		app.PayRange = matches[0]
+	if chosen == nil && len(matches) > 0 {
+		chosen = &matches[0]
 	}
-	app.PayMax = payCeiling(app.PayRange)
+	if chosen != nil {
+		app.PayRange = chosen.text
+	}
+	// An hourly, daily, weekly or monthly rate is not an annual figure, so it
+	// keeps its text but must not sort as a tiny yearly salary.
+	if chosen == nil || !chosen.rate {
+		app.PayMax = payCeiling(app.PayRange)
+	}
 	if app.PayRange != "" {
 		switch {
 		case strings.Contains(lower, "(posted"):
