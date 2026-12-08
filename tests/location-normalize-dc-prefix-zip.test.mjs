@@ -1,0 +1,57 @@
+// tests/location-normalize-dc-prefix-zip.test.mjs
+// Three ways a US posting writes its location that normalizeLocation left as written, although
+// each names one place with certainty: the District of Columbia as "D.C.", a leading hybrid or
+// on-site marker, and a ZIP code in a part of its own.
+//
+// Run:  node --test tests/location-normalize-dc-prefix-zip.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { normalizeLocation } from '../lib/location-normalize.mjs';
+
+const CANONICAL = {
+  'Washington, D.C.': 'Washington, DC',
+  'Washington, D.C., United States': 'Washington, DC',
+  'Washington, D.C. 20001': 'Washington, DC',
+  'Austin, TX, 78701': 'Austin, TX',
+  'Austin, Texas, 78701-1234': 'Austin, TX',
+  'Hybrid - Austin, TX': 'Austin, TX',
+  'On-site: Austin, Texas': 'Austin, TX',
+  'In-office \u2013 New York, NY': 'New York, NY',
+};
+
+test('D.C., a ZIP part and a leading mode marker read as the canonical place', () => {
+  for (const [raw, want] of Object.entries(CANONICAL)) {
+    assert.equal(normalizeLocation(raw).location, want, raw);
+  }
+});
+
+test('a leading hybrid or on-site marker is returned as the work mode', () => {
+  assert.equal(normalizeLocation('Hybrid - Austin, TX').workMode, 'hybrid');
+  assert.equal(normalizeLocation('On-site: Austin, Texas').workMode, 'onsite');
+  assert.equal(normalizeLocation('In-office \u2013 New York, NY').workMode, 'onsite');
+});
+
+test('the metro follows once the place is read', () => {
+  assert.equal(normalizeLocation('Washington, D.C.').metro, 'Washington, DC');
+  assert.equal(normalizeLocation('Hybrid - Round Rock, TX').metro, 'Austin, TX');
+  assert.equal(normalizeLocation('Round Rock, TX, 78664').metro, 'Austin, TX');
+});
+
+test('results are idempotent', () => {
+  for (const raw of Object.keys(CANONICAL)) {
+    const once = normalizeLocation(raw);
+    const twice = normalizeLocation(once.location);
+    assert.equal(twice.location, once.location, raw);
+  }
+});
+
+test('places that stay uncertain keep their spelling', () => {
+  for (const raw of ['Remote - Austin, TX', 'Austin, 78701', 'D.C.', 'Remote Sensing Lab', 'Hybrid Cloud Lab, Austin, TX']) {
+    assert.equal(normalizeLocation(raw).location, raw, raw);
+  }
+  assert.equal(normalizeLocation('Hybrid').location, '');
+  // The marker on its own place, as a suffix does today: the place stays, the mode is reported.
+  assert.deepEqual(normalizeLocation('Hybrid - Austin'), { location: 'Austin', workMode: 'hybrid', metro: '' });
+});
