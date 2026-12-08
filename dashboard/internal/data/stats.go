@@ -559,7 +559,8 @@ func median(sorted []float64) float64 {
 // deriveSeniority extracts the seniority level from a raw job title.
 func deriveSeniority(role string) string {
 	r := strings.ToLower(role)
-	if containsWord(r, "chief") || containsWord(r, "vp") || containsWord(r, "svp") || containsWord(r, "evp") || strings.Contains(r, "vice president") || containsWord(r, "head") || containsWord(r, "director") {
+	if containsWord(r, "chief") || containsWord(r, "vp") || containsWord(r, "svp") || containsWord(r, "evp") || strings.Contains(r, "vice president") || containsWord(r, "head") || containsWord(r, "director") ||
+		containsWord(r, "president") || containsWord(r, "cto") || containsWord(r, "ceo") || containsWord(r, "cfo") || containsWord(r, "coo") || containsWord(r, "cio") || containsWord(r, "ciso") || containsWord(r, "cpo") || containsWord(r, "cmo") {
 		return "Executive"
 	}
 	if containsWord(r, "staff") || containsWord(r, "principal") || containsWord(r, "architect") || containsWord(r, "founding") {
@@ -571,7 +572,8 @@ func deriveSeniority(role string) string {
 	if containsWord(r, "lead") || containsWord(r, "manager") {
 		return "Lead / Manager"
 	}
-	if containsWord(r, "junior") || containsWord(r, "jr") || containsWord(r, "intern") || containsWord(r, "interns") || containsWord(r, "internship") || containsWord(r, "internships") || containsWord(r, "student") || containsWord(r, "students") || containsWord(r, "graduate") || containsWord(r, "graduates") {
+	if containsWord(r, "junior") || containsWord(r, "jr") || containsWord(r, "intern") || containsWord(r, "interns") || containsWord(r, "internship") || containsWord(r, "internships") || containsWord(r, "student") || containsWord(r, "students") || containsWord(r, "graduate") || containsWord(r, "graduates") ||
+		containsWord(strings.ReplaceAll(r, "-", " "), "entry level") || containsWord(r, "trainee") || containsWord(r, "apprentice") || containsWord(r, "new grad") {
 		return "Junior / Entry"
 	}
 	return "Mid-Level"
