@@ -42,8 +42,8 @@ await check('SmartRecruiters legacy display-name fallback also encodes the posti
   assert.equal(job.url, 'https://jobs.smartrecruiters.com/example-research/part%2F123-research-engineer');
 });
 
-await check('SmartRecruiters an encoded ID with no title has no trailing hyphen', () => {
-  const [job] = parseSmartRecruitersResponse({ content: [{ id: 'part/123' }] }, entry.name, 'ExampleLabs42');
+await check('SmartRecruiters an encoded ID with an empty title slug has no trailing hyphen', () => {
+  const [job] = parseSmartRecruitersResponse({ content: [{ id: 'part/123', name: '研究' }] }, entry.name, 'ExampleLabs42');
   assert.equal(job.url, `${publicBase}part%2F123`);
 });
 

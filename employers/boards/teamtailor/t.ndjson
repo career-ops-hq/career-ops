@@ -20,6 +20,7 @@
 {"ats":"teamtailor","board":"teambluemaxcluster","careers_url":"https://teambluemaxcluster.teamtailor.com","name":"maxcluster","source":"ats-directory","contribution":"2026-11-20-santifer.79","added":"2026-11-20"}
 {"ats":"teamtailor","board":"teambluenetherlands","careers_url":"https://teambluenetherlands.teamtailor.com","name":"team.blue Netherlands","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.84","added":"2026-11-24"}
 {"ats":"teamtailor","board":"teamblueslovakia","careers_url":"https://teamblueslovakia.teamtailor.com","name":"team.blue Slovakia","source":"ats-directory","contribution":"2026-11-20-santifer.87","added":"2026-11-20"}
+{"ats":"teamtailor","board":"teamblueticimax","careers_url":"https://teamblueticimax.teamtailor.com","name":"Ticimax","source":"ats-directory","contribution":"2026-12-05-santifer.13","added":"2026-12-05"}
 {"ats":"teamtailor","board":"teamlewis","careers_url":"https://teamlewis.teamtailor.com","name":"TEAM LEWIS","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
 {"ats":"teamtailor","board":"teamliquid","careers_url":"https://teamliquid.teamtailor.com","name":"Team Liquid","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.59","added":"2026-11-24"}
 {"ats":"teamtailor","board":"teamviewer","careers_url":"https://teamviewer.teamtailor.com","name":"TeamViewer Germany GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
@@ -32,8 +33,8 @@
 {"ats":"teamtailor","board":"teenageengineering-1607935813","careers_url":"https://teenageengineering-1607935813.teamtailor.com","name":"teenage engineering","source":"ats-directory","contribution":"2026-11-24-santifer.95","added":"2026-11-24"}
 {"ats":"teamtailor","board":"tekniq","careers_url":"https://tekniq.teamtailor.com","name":"Tekniq","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
 {"ats":"teamtailor","board":"teknoware","careers_url":"https://teknoware.teamtailor.com","name":"Teknoware","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.59","added":"2026-11-24"}
-{"ats":"teamtailor","board":"telenorsharedservices","careers_url":"https://telenorsharedservices.teamtailor.com","name":"Telenor","source":"ats-directory","contribution":"2026-11-20-santifer.73","added":"2026-11-20"}
-{"ats":"teamtailor","board":"telenorsweden","careers_url":"https://telenorsweden.teamtailor.com","name":"Telenor Sweden","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
+{"ats":"teamtailor","board":"telenorsharedservices","careers_url":"https://telenorsharedservices.teamtailor.com","name":"Telenor","source":"ats-directory","contribution":"2026-11-20-santifer.73","added":"2026-11-20","retired":true,"retired_reason":"policy"}
+{"ats":"teamtailor","board":"telenorsweden","careers_url":"https://telenorsweden.teamtailor.com","name":"Telenor Sweden","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20","retired":true,"retired_reason":"policy"}
 {"ats":"teamtailor","board":"teleplanglobe","careers_url":"https://teleplanglobe.teamtailor.com","name":"Teleplan Globe","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
 {"ats":"teamtailor","board":"teleste","careers_url":"https://teleste.teamtailor.com","name":"Teleste","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.84","added":"2026-11-24"}
 {"ats":"teamtailor","board":"telloxfinansservice","careers_url":"https://telloxfinansservice.teamtailor.com","name":"Tellox","source":"ats-directory","contribution":"2026-11-20-santifer.87","added":"2026-11-20"}
@@ -45,7 +46,7 @@
 {"ats":"teamtailor","board":"tersea","careers_url":"https://tersea.teamtailor.com","name":"Tersea","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
 {"ats":"teamtailor","board":"tet","careers_url":"https://tet.teamtailor.com","name":"Tet","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-23-santifer.31","added":"2026-11-23"}
 {"ats":"teamtailor","board":"tfbank","careers_url":"https://tfbank.teamtailor.com","name":"Avarda Group","source":"ats-directory","contribution":"2026-11-20-santifer.73","added":"2026-11-20"}
-{"ats":"teamtailor","board":"tgsfrance","careers_url":"https://tgsfrance.teamtailor.com","name":"TGS France","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
+{"ats":"teamtailor","board":"tgsfrance","careers_url":"https://tgsfrance.teamtailor.com","name":"TGS France","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20","retired":true,"retired_reason":"policy"}
 {"ats":"teamtailor","board":"thais","careers_url":"https://thais.teamtailor.com","name":"Thaïs","source":"ats-directory","contribution":"2026-11-20-santifer.73","added":"2026-11-20"}
 {"ats":"teamtailor","board":"thales","careers_url":"https://thales.teamtailor.com","name":"Thales Norway","source":"ats-directory","contribution":"2026-11-20-santifer.73","added":"2026-11-20"}
 {"ats":"teamtailor","board":"thatchamresearch-1728053163","careers_url":"https://thatchamresearch-1728053163.teamtailor.com","name":"Thatcham Research","source":"ats-directory","contribution":"2026-11-20-santifer.16","added":"2026-11-20"}
@@ -113,7 +114,7 @@
 {"ats":"teamtailor","board":"topdoctors","careers_url":"https://topdoctors.teamtailor.com","name":"Top Doctors Group","source":"ats-directory","contribution":"2026-11-20-santifer.67","added":"2026-11-20"}
 {"ats":"teamtailor","board":"toppansecurity","careers_url":"https://toppansecurity.teamtailor.com","name":"TOPPAN Security","source":"ats-directory","contribution":"2026-11-20-santifer.73","added":"2026-11-20"}
 {"ats":"teamtailor","board":"tornum","careers_url":"https://tornum.teamtailor.com","name":"Tornum Group","source":"ats-directory","contribution":"2026-11-20-santifer.87","added":"2026-11-20"}
-{"ats":"teamtailor","board":"totalenvironmentalcomplianceltd","careers_url":"https://totalenvironmentalcomplianceltd.teamtailor.com","name":"PTSG Water","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
+{"ats":"teamtailor","board":"totalenvironmentalcomplianceltd","careers_url":"https://totalenvironmentalcomplianceltd.teamtailor.com","name":"PTSG Water","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20","retired":true,"retired_reason":"policy"}
 {"ats":"teamtailor","board":"toteme","careers_url":"https://toteme.teamtailor.com","name":"TOTEME","source":"ats-directory","contribution":"2026-11-20-santifer.71","added":"2026-11-20"}
 {"ats":"teamtailor","board":"toyotacentergoteborg-1677231150","careers_url":"https://toyotacentergoteborg-1677231150.teamtailor.com","name":"Toyota Center Göteborg","source":"ats-directory","contribution":"2026-11-20-santifer.16","added":"2026-11-20"}
 {"ats":"teamtailor","board":"toyotaconnected","careers_url":"https://toyotaconnected.teamtailor.com","name":"Toyota Connected Europe","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-24-santifer.50","added":"2026-11-24"}

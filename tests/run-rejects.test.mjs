@@ -81,3 +81,34 @@ const MSG = 'No URL provided.';
   if (ok) pass('runRejects() matches a RegExp message');
   else fail(`runRejects() refused a refusal matching its RegExp: ${JSON.stringify(lastRunFailure())}`);
 }
+
+{
+  // validate-portals.mjs reports its errors on stdout, not stderr.
+  const ok = runRejects(NODE, ['-e', `console.log(${JSON.stringify(MSG)}); process.exitCode = 1;`], { stdout: MSG }, QUIET);
+  if (ok) pass('runRejects() matches a message on stdout');
+  else fail(`runRejects() refused a refusal reported on stdout: ${JSON.stringify(lastRunFailure())}`);
+}
+
+{
+  const ok = runRejects(NODE, ['-e', `console.error(${JSON.stringify(MSG)}); process.exitCode = 1;`], { stdout: MSG }, QUIET);
+  if (!ok) pass('runRejects() rejects a refusal whose stdout lacks the expected message');
+  else fail('runRejects() accepted a stdout expectation met only on stderr');
+}
+
+{
+  // A crash printing the stdout message first still carries a stack on stderr.
+  const ok = runRejects(NODE, ['-e', `console.log(${JSON.stringify(MSG)}); throw new TypeError('boom');`], { stdout: MSG }, QUIET);
+  if (!ok) pass('runRejects() rejects an uncaught exception even when stdout matches');
+  else fail('runRejects() counted an uncaught exception as the intended rejection on a stdout match');
+}
+
+{
+  let threw = false;
+  try {
+    runRejects(NODE, ['-e', 'process.exitCode = 1;'], {}, QUIET);
+  } catch {
+    threw = true;
+  }
+  if (threw) pass('runRejects() refuses an expectation with no stderr or stdout message');
+  else fail('runRejects() accepted an expectation with no message, which cannot tell a refusal from a crash');
+}

@@ -8,7 +8,7 @@ import { FilterBuilder } from "@/components/explore/filter-builder";
 import { Modal } from "@/components/ui/modal";
 import { WeekdayPicker } from "@/components/scheduled-scans/weekday-picker";
 import { cadenceMinimum, cadenceValueForUnit, createScheduledJobRequest } from "@/lib/scheduled-job-client.mjs";
-import { scanEngineDetail, scanEngineLabel } from "@/lib/schedule-label.mjs";
+import { FILTER_FALLBACK_NOTE, scanEngineDetail, scanEngineLabel } from "@/lib/schedule-label.mjs";
 
 export function CreateJobModal({
   isOpen,
@@ -137,6 +137,7 @@ export function CreateJobModal({
           {/* ─── Reuse FilterBuilder from Explore ─── */}
           <div className="rounded-xl border border-border bg-surface/30 p-4">
             <FilterBuilder filters={filters} onChange={setFilters} />
+            <p className="mt-3 text-xs text-muted">{FILTER_FALLBACK_NOTE}</p>
           </div>
 
           {/* ─── Actions ─── */}

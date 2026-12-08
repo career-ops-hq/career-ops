@@ -2041,6 +2041,37 @@ export function pruneStaleTargetRefs(ctx = {}) {
   return pruned;
 }
 
+/** Newest updater backup branches kept after a finished update. */
+const BACKUP_BRANCH_RETENTION = 3;
+
+/**
+ * Delete the updater's own backup branches beyond the newest `keep`, then the
+ * target refs paired with them. A name that is not strictly the updater's, a
+ * branch checked out in any worktree, and the branch rollback would restore are
+ * never deleted.
+ * @param {{git?: Function}} [ctx] - Test seam; defaults to the ROOT-bound runner.
+ * @param {number} [keep] - How many newest backups to retain (minimum 1).
+ * @returns {string[]} Deleted branch names.
+ */
+export function pruneOldBackupBranches(ctx = {}, keep = BACKUP_BRANCH_RETENTION) {
+  const runGit = ctx.git || git;
+  const backups = runGit('for-each-ref', '--sort=-committerdate', '--format=%(refname:lstrip=2)%09%(worktreepath)', 'refs/heads/backup-pre-update-*')
+    .split('\n')
+    .map((line) => line.split('\t'))
+    .filter(([name]) => BACKUP_BRANCH_RE.test(name));
+  // A stable sort, so equal timestamps keep the order rollback() lists them in.
+  backups.sort(([a], [b]) => backupTimestamp(b) - backupTimestamp(a));
+  const rollbackTarget = rollbackBackupBranch(backups.map(([name]) => name).join('\n'), runGit);
+  const deleted = [];
+  for (const [name, checkedOutAt] of backups.slice(Math.max(1, keep))) {
+    if (checkedOutAt || name === rollbackTarget) continue;
+    runGit('branch', '-D', name);
+    deleted.push(name);
+  }
+  if (deleted.length > 0) pruneStaleTargetRefs(ctx);
+  return deleted;
+}
+
 function backupTimestamp(branchName) {
   const match = branchName.match(/-(\d{8}T\d{6}Z)$/);
   if (!match) return 0;
@@ -2070,10 +2101,10 @@ function newestBackupBranch(branches, accept = () => true) {
 
 // A newer backup with no paired target (a retry that died before the fetch
 // pinned one) must not hide an older backup that still can name its release.
-function rollbackBackupBranch(branches) {
+function rollbackBackupBranch(branches, runGit = git) {
   const paired = newestBackupBranch(branches, (branch) => {
     try {
-      git('show-ref', '--verify', '--quiet', targetRefForBackup(branch));
+      runGit('show-ref', '--verify', '--quiet', targetRefForBackup(branch));
       return branch;
     } catch {
       // This backup has no paired target. Try the next older one.
@@ -7664,6 +7695,13 @@ async function apply() {
     }
     console.log(`Updated ${updated.length} system paths.${skippedBranchCommit ? ' Staged, not committed (see above).' : ''}`);
     console.log(`Rollback available: node update-system.mjs rollback`);
+    try {
+      const deleted = pruneOldBackupBranches();
+      if (deleted.length > 0) console.log(`Removed ${deleted.length} old backup branch(es); kept the newest ${BACKUP_BRANCH_RETENTION}.`);
+    } catch (err) {
+      // Retention housekeeping must not turn a finished update into a failed one.
+      console.error(`Updater warning: could not remove old backup branches (${err.message}).`);
+    }
 
   } finally {
     // Remove lock
@@ -7925,27 +7963,38 @@ function rollback() {
     ];
 
     const restored = [];
-    for (const file of restoreFiles) {
-      try {
-        const symlink = symlinkedAncestor(file);
-        if (symlink) {
-          console.error(`Rollback warning: ${file} has symlinked parent ${symlink}; leaving it untouched.`);
-          continue;
+    const checkoutArgs = ['--literal-pathspecs', 'checkout', latest, '--'];
+    const checkoutBudget = ARGV_BUDGET - checkoutArgs.join(' ').length - 1;
+    for (const candidates of argvBatches(restoreFiles, { budget: checkoutBudget })) {
+      const batch = [];
+      for (const file of candidates) {
+        try {
+          const symlink = symlinkedAncestor(file);
+          if (symlink) {
+            console.error(`Rollback warning: ${file} has symlinked parent ${symlink}; leaving it untouched.`);
+            continue;
+          }
+          const nonDirectory = nonDirectoryAncestor(file);
+          if (nonDirectory) {
+            console.error(`Rollback warning: ${file} has non-directory parent ${nonDirectory}; leaving it untouched.`);
+            continue;
+          }
+          if (existsSync(join(ROOT, file)) && lstatSync(join(ROOT, file)).isDirectory()) {
+            console.error(`Rollback warning: ${file} is now a directory; leaving it and its children untouched.`);
+            continue;
+          }
+          batch.push(file);
+        } catch (err) {
+          throw new Error(`could not restore ${file}: ${err.message}`);
         }
-        const nonDirectory = nonDirectoryAncestor(file);
-        if (nonDirectory) {
-          console.error(`Rollback warning: ${file} has non-directory parent ${nonDirectory}; leaving it untouched.`);
-          continue;
-        }
-        if (existsSync(join(ROOT, file)) && lstatSync(join(ROOT, file)).isDirectory()) {
-          console.error(`Rollback warning: ${file} is now a directory; leaving it and its children untouched.`);
-          continue;
-        }
-        git('--literal-pathspecs', 'checkout', latest, '--', file);
-        restored.push(file);
-      } catch (err) {
-        throw new Error(`could not restore ${file}: ${err.message}`);
       }
+      if (batch.length === 0) continue;
+      try {
+        git(...checkoutArgs, ...batch);
+      } catch (err) {
+        throw new Error(`could not restore checkout batch: ${err.message}`);
+      }
+      restored.push(...batch);
     }
 
     const removalCandidates = [];
