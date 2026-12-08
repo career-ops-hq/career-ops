@@ -22,7 +22,14 @@ function merge(status) {
     try {
       execFileSync(process.execPath, [join(ROOT, 'merge-tracker.mjs'), '--allow-headerless'], {
         stdio: 'pipe',
-        env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_ADDITIONS: adds },
+        env: {
+          ...process.env,
+          CAREER_OPS_TRACKER: tracker,
+          CAREER_OPS_ADDITIONS: adds,
+          // Isolate from the checkout's batch history: a failed report #1 there
+          // would make the batch-state guard refuse this fixture.
+          CAREER_OPS_BATCH_STATE: join(work, 'batch-state.tsv'),
+        },
       });
     } catch { /* a refused row leaves the tracker empty */ }
     return readFileSync(tracker, 'utf-8');
