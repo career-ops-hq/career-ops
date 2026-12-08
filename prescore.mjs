@@ -916,7 +916,7 @@ const NON_ANNUAL_BASE_RE = /(?:(?:\b(?:per\s+hour|an\s+hour|a\s+(?:month|week|da
 // ends at a letter or digit, not at \b: "mês" and "månad" end in a non-ASCII
 // letter.
 const END = String.raw`(?![\p{L}\p{N}])`;
-const NON_ANNUAL_EU = String.raw`(?:(?<![\p{L}\p{N}])(?:por\s+(?:m[êe]s|hora|dia|semana)|ao\s+(?:m[êe]s|dia)|mensais|mensal(?:mente)?|sal[áa]rio\s+mensal|semanal|di[áa]rio|al\s+(?:mese|giorno)|alla\s+settimana|all['’]ora|mensile|mensilmente|settimanale|giornalier[oa]|per\s+(?:maand|uur|week|dag|m[åa]nad|timme|vecka)|maandelijks|wekelijks|dagelijks|maandsalaris|uurtarief|i\s+m[åa]naden|m[åa]nadsl[öo]n|m[åa]natligen|miesi[ęe]cznie|(?:na|za)\s+(?:miesi[ąa]c|godzin[ęe])|tygodniowo|dziennie|im\s+Monat|in\s+der\s+Stunde|pro\s+Std\.?|par\s+mois|au\s+mois|sueldo\s+mensual|salario\s+mensual|por\s+d[íi]a)${END}|\/\s*(?:m[êe]s|mese|maand|mnd|m[åa]nad|miesi[ąa]c|Std\.?|uur|timme|godz\.?|settimana|vecka)${END})`;
+const NON_ANNUAL_EU = String.raw`(?:(?<![\p{L}\p{N}])(?:por\s+(?:m[êe]s|hora|dia|semana)|ao\s+(?:m[êe]s|dia)|mensais|mensal(?:mente)?|sal[áa]rio\s+mensal|semanal|di[áa]rio|al\s+(?:mese|giorno)|alla\s+settimana|all['’]ora|mensile|mensilmente|settimanale|giornalier[oa]|per\s+(?:maand|uur|week|dag|m[åa]nad|timme|vecka)|maandelijks|wekelijks|dagelijks|maandsalaris|uurtarief|i\s+m[åa]naden|m[åa]nadsl[öo]n|m[åa]natligen|miesi[ęe]cznie|(?:na|za)\s+(?:miesi[ąa]c|godzin[ęe])|tygodniowo|dziennie|im\s+Monat|in\s+der\s+Stunde|pro\s+Std\.?|par\s+mois|au\s+mois|sueldo\s+mensual|salario\s+mensual|por\s+d[íi]a)${END}|\/\s*(?:m[êe]s|mese|maand|mnd|m[åa]nad|miesi[ąa]c|mies\.?|Std\.?|uur|timme|godz\.?|settimana|vecka)${END})`;
 const NON_ANNUAL_RE = new RegExp(`${NON_ANNUAL_BASE_RE.source}|${NON_ANNUAL_EU}`, 'iu');
 
 const CONTEXT_CHARS = 40;
@@ -1370,8 +1370,9 @@ export function extractJdComp(jdText) {
     leadingItems.push({ match: m, token: m[1], lo: m[2], hi: m[3] });
   }
   // "€60.000 – 80.000 €" is one band: a trailing symbol match that sits inside
-  // a leading one would report it twice.
-  const trailing = trailingAll.filter((m) => !/^[€£]$/.test(m[4]) || !leadingItems.some((item) => m.index < item.match.index + item.match[0].length && item.match.index < m.index + m[0].length));
+  // a leading one would report it twice. A trailing match that overlaps one but
+  // ends on a different upper bound is another band, so it is kept.
+  const trailing = trailingAll.filter((m) => !/^[€£]$/.test(m[4]) || !leadingItems.some((item) => m.index < item.match.index + item.match[0].length && item.match.index < m.index + m[0].length && (item.hi ?? '') === (m[3] ?? '')));
   const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...leadingItems.map((item) => item.match), ...trailing, ...lpa]);
   const annual = [];
   let nonAnnual = null;
