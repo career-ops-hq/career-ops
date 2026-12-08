@@ -242,6 +242,34 @@ func CanonicalizeLocation(raw string) string {
 	return strings.Join(normalized, ", ")
 }
 
+// isDollarPay reports whether a pay range is in dollars. PayMax is the top of
+// the range as written, so a yen, euro or "A$" figure is not a dollar amount
+// and must not be averaged or bucketed with them. A range with no currency
+// symbol ("150-200K") is kept, as before.
+func isDollarPay(payRange string) bool {
+	for _, tok := range currencyTokens {
+		if tok == "$" || tok == "USD" {
+			continue
+		}
+		if strings.Contains(payRange, tok) {
+			return false
+		}
+	}
+	for i := 0; i < len(payRange); i++ {
+		if payRange[i] != '$' || i == 0 {
+			continue
+		}
+		prev := payRange[i-1]
+		if (prev >= 'A' && prev <= 'Z') || (prev >= 'a' && prev <= 'z') {
+			// "US$" is dollars; "A$", "C$", "HK$", "S$" are not.
+			if !(prev == 'S' && i >= 2 && payRange[i-2] == 'U') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // ScoreTierLabels names the fit-quality tiers, best first. ComputeStatsMetrics
 // emits ScoreTiers in this order but omits a tier with no applications, so a
 // tier's position in ScoreTiers does not identify it; its label does. The
@@ -360,7 +388,7 @@ func ComputeStatsMetrics(apps []model.CareerApplication, archetypes []string) mo
 	}
 
 	for _, app := range apps {
-		if app.PayMax <= 0 {
+		if app.PayMax <= 0 || !isDollarPay(app.PayRange) {
 			continue
 		}
 		payValues = append(payValues, app.PayMax)
