@@ -57,3 +57,11 @@ test('the measurements version moves with the rules, so an older profile is not 
   writeFileSync(join(root, 'data', 'writing-profile.json'), JSON.stringify({ version: PROFILE_VERSION, sample_count: 3 }));
   assert.equal(loadProfile(root).sample_count, 3);
 });
+
+test('adjacent decimals joined by a comma are separate words, grouped figures stay one', () => {
+  // I, grew, 3.5, 4.5, and, more, things, here, ok
+  assert.equal(measure('I grew 3.5,4.5 and more things here. ok').words, 9);
+  assert.equal(measure('Costs 1,250,000 and 3.5 and 100,000.50 here.').words, 7);
+  assert.equal(measure('Costs 1.250,50 EUR and 1,2 here.').words, 7);
+  assert.equal(measure('Version 1.2.3 shipped to 4,000 users in 3.5 weeks.').words, 9);
+});

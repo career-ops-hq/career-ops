@@ -46,8 +46,10 @@ const LONGEST_SENTENCE_MARGIN = 1.25;
 const MEAN_SENTENCE_MARGIN = 1.15;
 const CONTRACTION_FLOOR = 0.5;
 
-// A figure like "3.5" or "100,000" is one word.
-const WORD = /\p{N}+(?:[.,]\p{N}+)+|[\p{L}\p{N}]+(?:['\u2019][\p{L}]+)*/gu;
+// Grouped thousands ("1,250,000", "100,000.50", "1.250,50") or a dotted figure
+// ("3.5", "1.2.3") is one word. A comma that is not followed by exactly three
+// digits ends the figure, so "3.5,4.5" is two.
+const WORD = /\p{N}{1,3}(?:\.\p{N}{3})+,\p{N}+|\p{N}{1,3}(?:,\p{N}{3})+(?:\.\p{N}+)?(?!\p{N})|\p{N}+(?:\.\p{N}+)+|[\p{L}\p{N}]+(?:['\u2019][\p{L}]+)*/gu;
 const CONTRACTION = /\b(?:[\p{L}]+n['\u2019]t|[\p{L}]+['\u2019](?:ll|re|ve|d|m)|(?:i|it|that|there|here|he|she|what|let|who|where)['\u2019]s)\b/giu;
 
 // The pronoun "I", not the letter inside "I/O", "I.T.", "I-9" or "A/I".
