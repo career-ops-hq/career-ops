@@ -80,3 +80,12 @@ test('a space-grouped range names its currency once and groups both bounds', () 
 test('unrelated space-separated numbers are not joined', () => {
   assert.deepEqual(range('Level 5 100 people, 120 000 EUR'), [120000, 120000, 'EUR', 'year']);
 });
+
+test('"annual reviews" names a cycle, not the period of a monthly figure', () => {
+  assert.deepEqual(range('Paid monthly: $8,000 (annual reviews)'), [96000, 96000, 'USD', 'year']);
+  assert.deepEqual(range('Paid monthly: $8,000 with an annual bonus'), [96000, 96000, 'USD', 'year']);
+  assert.deepEqual(range('$8,000 per month, annual raises'), [96000, 96000, 'USD', 'year']);
+  // payroll wording beside a stated annual figure stays annual
+  assert.deepEqual(range('Paid biweekly, $104,000/year'), [104000, 104000, 'USD', 'year']);
+  assert.deepEqual(range('$120,000 annual salary, paid monthly'), [120000, 120000, 'USD', 'year']);
+});
