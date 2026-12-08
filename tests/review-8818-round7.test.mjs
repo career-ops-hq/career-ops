@@ -111,3 +111,26 @@ test('prescore: a modifier inside the salary phrase is not a company subject', (
     for (const [, ns] of hits) assert.equal(ns, true, jd);
   }
 });
+
+test('prescore: a revision clause has no subject, whatever modifiers it carries', () => {
+  const floor = profileFloor({ compensation: { currency: 'INR', minimum: '1500000' } });
+  const salaryOf = (jd) => extractJdComp(jd).annual.filter((h) => h.raw !== '8 LPA');
+  for (const jd of [
+    'Base ₹8 LPA is hereby raised to ₹18 LPA.',
+    'Base ₹8 LPA, sharply raised to ₹18 LPA.',
+    'Base ₹8 LPA now sharply raised to ₹18 LPA.',
+    'Salary for our team raised to ₹18 LPA.',
+  ]) {
+    for (const hit of salaryOf(jd)) assert.equal(hit.nonSalary, false, jd);
+  }
+  assert.equal(scoreComp(extractJdComp('Base ₹8 LPA is hereby raised to ₹18 LPA.'), floor).score, 5);
+  for (const jd of [
+    'Salary negotiable after we raised to ₹10 crore.',
+    'Salary negotiable, we raised to ₹10 crore.',
+    'Salary we raised to ₹10 crore.',
+    'Base ₹8 LPA, our team sharply raised to INR 10 crore.',
+    'Base ₹8 LPA when investors raised to ₹10 crore.',
+  ]) {
+    for (const hit of salaryOf(jd)) assert.equal(hit.nonSalary, true, jd);
+  }
+});

@@ -1212,23 +1212,37 @@ const REVISION_AMOUNT = String.raw`(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|r
 const REVISION_TO_RE = new RegExp(String.raw`^\s+(?:from\s+${REVISION_AMOUNT}\s+)?to\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*$`, 'iu');
 const REVISION_FROM_RE = /^\s+from\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*$/i;
 const REVISION_AMOUNT_RE = new RegExp(REVISION_AMOUNT, 'giu');
-// Words a subjectless revision clause may open with: ", was raised to", "has now been raised to".
-const PASSIVE_LEAD_RE = /^(?:\s|\b(?:was|is|were|are|be|been|being|has|have|had|will|got|gets|now|then|recently|just|also|again|further|later)\b)*$/i;
+// A clause that raises pay has no subject of its own. Aspect and voice words
+// ("was", "has been") and adverbs ("sharply", "hereby", "now") may stand
+// between the pay and "raised"; any other word before the verb is a subject.
+const REVISION_AUX = new Set(['was', 'is', 'were', 'are', 'be', 'been', 'being', 'has', 'have', 'had', 'will', 'shall', 'would', 'got', 'gets', 'get', 'to', 'not', 'then', 'now', 'also', 'just', 'again', 'further', 'later', 'soon', 'still', 'already', 'hereby', 'thus', 'therefore', 'hence', 'once', 'twice', 'recently', 'currently', 'effectively']);
+const REVISION_PRONOUN = new Set(['we', 'they', 'i', 'he', 'she', 'it', 'you', 'who', 'which']);
+// A subordinator opens a new clause that must bring its own subject.
+const CLAUSE_OPENER = /^(?:after|when|whenever|while|since|because|that|as|if|where|until|before|though|although|once)$/i;
 /**
- * The text between a pay label and "raised". Within the label's own noun
- * phrase ("Salary for our team raised to") the label governs. Once a comma or a
- * previous amount closes it, "raised" belongs to the pay only when the new
- * clause has no subject of its own: ", raised to" or "was raised to". A clause
- * that opens with any other word ("we raised", "our team raised") is funding.
+ * The text between a pay label and "raised". Inside the label's own noun
+ * phrase ("Salary for our team raised to") the label governs. After a comma, a
+ * previous amount or a subordinator, "raised" is a revision only when that
+ * clause is subjectless: tokens are dropped when they are adverbs or aspect
+ * words, and any word left over is a subject ("we", "our team", "investors").
+ * Without a boundary, a subject pronoun still rejects.
  */
 function isPayRevisionLead(gap) {
   const amounts = gap.match(REVISION_AMOUNT_RE) || [];
   if (amounts.filter((x) => /\d/.test(x)).length > 1) return false;
-  const words = gap.replace(REVISION_AMOUNT_RE, ' \u0001 ');
-  if (!/^[\p{L}\s,'’\u0001-]*$/u.test(words)) return false;
-  const boundary = Math.max(words.lastIndexOf(','), words.lastIndexOf('\u0001'));
-  if (boundary < 0) return true;
-  return PASSIVE_LEAD_RE.test(words.slice(boundary + 1));
+  const marked = gap.replace(REVISION_AMOUNT_RE, ' , ');
+  if (!/^[\p{L}\s,'’-]*$/u.test(marked)) return false;
+  const tokens = marked.replace(/,/g, ' , ').split(/\s+/).filter(Boolean);
+  let start = 0;
+  let boundary = false;
+  tokens.forEach((tok, i) => {
+    if (tok === ',' || CLAUSE_OPENER.test(tok)) { start = i + 1; boundary = true; }
+  });
+  const clause = tokens.slice(start).map((t) => t.toLowerCase().replace(/['’]s$/, ''));
+  if (boundary) {
+    return clause.every((t) => REVISION_AUX.has(t) || /^[a-z]+ly$/.test(t));
+  }
+  return !clause.some((t) => REVISION_PRONOUN.has(t));
 }
 function isNonSalaryFigure(text, index, length) {
   const before = text.slice(Math.max(0, index - CONTEXT_CHARS), index).split(/\n|[;!?]|\.\s/).at(-1);
