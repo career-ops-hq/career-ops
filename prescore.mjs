@@ -1217,6 +1217,9 @@ function isNonSalaryFigure(text, index, length) {
   for (const match of context.matchAll(COMP_KIND_RE)) {
     if (match.index >= before.length + length
       && /\b(?:plus|and|with)\b/i.test(context.slice(before.length + length, match.index))) continue;
+    // "Salary raised to ₹8 LPA" is a pay revision, not company capital: only a
+    // "raised" that does not lead into "to" labels a funding figure.
+    if (match[1] && /^raised$/i.test(match[1]) && /^\s+to\b/i.test(context.slice(match.index + match[0].length))) continue;
     const distance = match.index < before.length
       ? before.length - match.index - match[0].length
       : match.index - before.length - length;
