@@ -145,3 +145,14 @@ test('prescore: "after tax" and "before tax" are salary modifiers, not clause bo
     for (const hit of extractJdComp(jd).annual) assert.equal(hit.nonSalary, true, jd);
   }
 });
+
+test('prescore: after/before open a clause unless a pay noun follows', () => {
+  for (const jd of ['Salary set after Acme raised to ₹10 crore.', 'Salary negotiable after the round raised to ₹10 crore.', 'Salary before Initech raised to ₹10 crore.']) {
+    for (const hit of extractJdComp(jd).annual) assert.equal(hit.nonSalary, true, jd);
+  }
+  for (const jd of ['Salary after tax raised to ₹18 LPA.', 'Base before deductions raised to ₹18 LPA.', 'Salary after probation was raised to ₹18 LPA.']) {
+    const hits = extractJdComp(jd).annual;
+    assert.ok(hits.length > 0, jd);
+    for (const hit of hits) assert.equal(hit.nonSalary, false, jd);
+  }
+});
