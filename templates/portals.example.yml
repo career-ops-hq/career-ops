@@ -1457,6 +1457,7 @@ search_queries:
 #   varbi           <tenant>.varbi.com                  (HTTPS careers_url or api; reads /what:rssfeed/)
 #   hrmanager       candidate.hr-manager.net/vacancies/list.aspx?customer=<alias>   (or api: .../JobPortal.svc/<alias>/PositionList/json/; HR Manager, Nordic)
 #   talentech       jobs.talentech.com/<slug>           (any path under it; the feed address is read off the board page, or give api: https://careersites-api.talentech.io/feed/<uuid>?domain_id=<uuid>)
+#   jobylon         cdn.jobylon.com/jobs/companies/<id>/embed/v2/  (or company-groups/<id>; or emp.jobylon.com/companies/<id>; Jobylon, Swedish ATS)
 #   careerpuck      app.careerpuck.com/job-board/<permalink>   (CareerPuck board, any path under it; the list is read from api.careerpuck.com)
 #   solidjobs       solid.jobs/public-api/offers/<division>
 #   comeet          api: https://www.comeet.co/careers-api/2.0/company/<uid>/positions?token=<token>
@@ -1675,6 +1676,11 @@ search_queries:
 #
 # - name: Example Talentech Co
 #   careers_url: https://jobs.talentech.com/exampleco   # the career-site link off the careers page; any path under it works
+#   enabled: true
+#
+# - name: Example Jobylon Co
+#   careers_url: https://emp.jobylon.com/companies/1234/   # or the widget link https://cdn.jobylon.com/jobs/companies/1234/embed/v2/
+#   # Branded careers page: provider: jobylon + api: <widget link> (never auto-detected)
 #   enabled: true
 #
 # - name: Example CareerPuck Co
@@ -2857,6 +2863,10 @@ tracked_companies:
 
   - name: Elcare Nordic
     careers_url: https://jobs.talentech.com/elcarenordic
+    enabled: false
+
+  - name: Swede Ship
+    careers_url: https://emp.jobylon.com/companies/3156/
     enabled: false
 
   - name: YMCA of Greater Toronto
