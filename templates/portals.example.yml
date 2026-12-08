@@ -1455,6 +1455,7 @@ search_queries:
 #   darwinbox       <tenant>.darwinbox.in/ms/candidatev2/<companyId>/careers/...   (or darwinbox.com; the company id is required; a bare tenant host is not claimed)
 #   turbohire       <tenant>.turbohire.co               (TurboHire careers page, any path; the org id is looked up from the subdomain)
 #   varbi           <tenant>.varbi.com                  (HTTPS careers_url or api; reads /what:rssfeed/)
+#   hrmanager       candidate.hr-manager.net/vacancies/list.aspx?customer=<alias>   (or api: .../JobPortal.svc/<alias>/PositionList/json/; HR Manager, Nordic)
 #   careerpuck      app.careerpuck.com/job-board/<permalink>   (CareerPuck board, any path under it; the list is read from api.careerpuck.com)
 #   solidjobs       solid.jobs/public-api/offers/<division>
 #   comeet          api: https://www.comeet.co/careers-api/2.0/company/<uid>/positions?token=<token>
@@ -1664,6 +1665,11 @@ search_queries:
 #
 # - name: Example Varbi Co
 #   careers_url: https://exampleco.varbi.com/se/
+#   enabled: true
+#
+# - name: Example HR Manager Co
+#   careers_url: https://candidate.hr-manager.net/vacancies/list.aspx?customer=exampleco   # the vacancy-page link off the careers page; customer is the alias
+#   # Branded careers page: provider: hrmanager + customer: exampleco (never auto-detected)
 #   enabled: true
 #
 # - name: Example CareerPuck Co
@@ -2839,6 +2845,10 @@ tracked_companies:
   - name: Västra Götalandsregionen
     careers_url: https://vgregion.varbi.com/se/
     enabled: true
+
+  - name: Ålandsbanken
+    careers_url: https://candidate.hr-manager.net/vacancies/list.aspx?customer=alandsbanken
+    enabled: false
 
   - name: YMCA of Greater Toronto
     careers_url: https://recruiting.ultipro.ca/YMC5001YMGT/JobBoard/7fde8f3e-7920-4d9d-8394-87bd44cc2330/
