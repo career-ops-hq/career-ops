@@ -464,8 +464,9 @@ const AMBIGUOUS_TECH_CONTEXT = {
   java: /^\s+(?:developers?|development|engineers?|engineering|programming|code|backends?|spring(?:boot)?|jdk|jvm|ee|se|experience|\d+)\b/i,
   // "react quickly" and "react to feedback" are the verb; a lowercase react
   // names the library when the next word says so ("react developer",
-  // "react js", "react 18"); joined forms like "react/hooks" count too.
-  react: /^(?:\s+|[/-])(?:js|developers?|development|engineers?|engineering|components?|hooks?|apps?|applications?|code|front-?ends?|experience|\d+)\b/i,
+  // "react js", "react 18"); joined forms like "react/hooks" and the
+  // existing "react-native" spelling count too.
+  react: /^(?:-native|(?:\s+|[/-])(?:js|developers?|development|engineers?|engineering|components?|hooks?|apps?|applications?|code|front-?ends?|experience|\d+))\b/i,
   // "swift programming" names the language outright. "swift development",
   // "swift engineers" and the like name it too, unless the phrase goes on as an
   // adjective ("swift development cycles", "swift code reviews").
@@ -481,6 +482,9 @@ const RUBY_ON_RAILS_RE = /(?<=\bruby\s+on\s+)rails(?!\w)/gi;
 // The one exception is the data structure: "Ruby red-black tree" is not the colour.
 // Any other "red-..." (red-colored, red-hot) and any "red" word stays prose.
 const RUBY_PROSE_NEXT = /^\s+red\b(?!-black(?:-tree)?\b)/i;
+// A skills lead-in or neighboring technology can also precede a verb:
+// "strong and react quickly", "Python and react promptly".
+const REACT_PROSE_NEXT = /^(?:[/-]to|(?:\s+|[/-])(?:quickly|calmly|appropriately|effectively|promptly|rapidly|immediately|accordingly|as\s+needed|and\s+remain))\b/i;
 // An all-caps JAVA / RUBY / RAILS / REACT is a deliberate spelling, not lowercase prose.
 const SHOUTED_TECH = new Set(['java', 'ruby', 'rails', 'react']);
 // A lowercase java / ruby / rails / react also names the stack in a skills
@@ -521,8 +525,11 @@ export function extractTechMentions(description) {
       const tail = text.slice(m.index + m[0].length);
       const lower = m[0].toLowerCase();
       const shouted = SHOUTED_TECH.has(lower) && m[0] === m[0].toUpperCase();
-      if (m[0] !== exact && !shouted && !AMBIGUOUS_TECH_CONTEXT[lower]?.test(tail)
-        && !(SHOUTED_TECH.has(lower) && inStackList(text, m.index, m.index + m[0].length))) continue;
+      if (m[0] !== exact && !shouted) {
+        if (lower === 'react' && REACT_PROSE_NEXT.test(tail)) continue;
+        if (!AMBIGUOUS_TECH_CONTEXT[lower]?.test(tail)
+          && !(SHOUTED_TECH.has(lower) && inStackList(text, m.index, m.index + m[0].length))) continue;
+      }
       if (exact === 'Swift' && SWIFT_PROSE_NEXT.test(text.slice(m.index + m[0].length))) continue;
       if (exact === 'Ruby' && RUBY_PROSE_NEXT.test(text.slice(m.index + m[0].length))) continue;
     }

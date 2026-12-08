@@ -79,14 +79,19 @@ test('the verb "react" is not React', () => {
     'Ability to react appropriately to feedback',
     'Please react-to team feedback',
     'Ability to react/appropriately to feedback',
+    'Hybrid role; must be strong and react quickly to incidents',
+    'Strong react-to feedback ability',
+    'Must be strong and react and remain calm under stress',
   ]) {
     assert.deepEqual(extractTechMentions(prose), [], prose);
   }
   // The gap falls through to the blocker it is about.
   assert.equal(
-    extractBlockerType({ description: 'Hybrid role; must react quickly to incidents', severity: 'hard' }),
+    extractBlockerType({ description: 'Hybrid role; must be strong and react quickly to incidents', severity: 'hard' }),
     'onsite-requirement',
   );
+  assert.deepEqual(extractTechMentions('Use Python and react promptly to incidents'), ['Python']);
+  assert.deepEqual(extractTechMentions('Use Python and react as needed'), ['Python']);
 });
 
 test('React, REACT and a lowercase react in a stack context still count', () => {
@@ -110,10 +115,18 @@ test('React, REACT and a lowercase react in a stack context still count', () => 
     ['react experience', ['React']],
     ['react 18 upgrade', ['React']],
     ['experience with react', ['React']],
+    ['experience with react to build dashboards', ['React']],
     ['WPF, react, angular or similar', ['React', 'Angular']],
     ['react native apps', ['React Native']],
   ];
   for (const [text, want] of cases) {
     assert.deepEqual(extractTechMentions(text), want, text);
+  }
+});
+
+test('hyphenated React Native keeps its existing React classification', () => {
+  for (const description of ['Requires react-native experience', 'Requires React-Native experience']) {
+    assert.deepEqual(extractTechMentions(description), ['React'], description);
+    assert.equal(extractBlockerType({ description, severity: 'hard' }), 'stack-mismatch');
   }
 });
