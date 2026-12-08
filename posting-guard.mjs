@@ -121,7 +121,42 @@ const CLIP_HIDDEN_RE = /^(?:inset\(\s*100|circle\(\s*0|rect\(\s*0)/;
 const OFF_CANVAS_RE = /^-\d{3,}px$/;
 const OVERFLOW_HIDDEN_RE = /^hidden(?:\s+hidden)?$/;
 const CSS_WS_TRIM = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
-const CSS_IMPORTANT_RE = /[\t\n\f\r ]*![\t\n\f\r ]*important$/;
+const CSS_IMPORTANT_RE = /^![\t\n\f\r ]*important$/i;
+// CSS simple blocks come in (), [] and {} flavours and only their matching
+// closer ends them (CSS Syntax L3).
+const BLOCK_MATCHING = { '(': ')', '[': ']', '{': '}' };
+
+// True when a '(' continues the identifier "url". Escapes decode before the
+// browser reads the name, so any escape spelling (\75 rl() is url() too;
+// "url" that is only the tail of a longer identifier (myurl() is a normal
+// function token whose contents nest blocks as usual.
+function foldAscii(code) {
+  return (code >= 65 && code <= 90) ? code + 32 : code;
+}
+
+// A CSS name code point: letter, digit, '_' or any code point >= U+0080
+// (CSS Syntax 4.2), plus '-', which continues an identifier even though it
+// is not a name code point. Escape-decoded letters keep their case until
+// the browser compares names case-insensitively, so "url" is matched with
+// ASCII case folding (verified in Chrome: \55 RL([) is url([)).
+function isCssNameChar(c) {
+  const code = c.charCodeAt(0);
+  return code >= 0x80 || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+    || (code >= 48 && code <= 57) || c === '_' || c === '-';
+}
+
+function isCssNonPrintable(c) {
+  const code = c.charCodeAt(0);
+  return code <= 0x08 || code === 0x0B || (code >= 0x0E && code <= 0x1F) || code === 0x7F;
+}
+
+function isUrlFunctionStart(buf, esc) {
+  const n = buf.length;
+  if (n < 3 || foldAscii(buf.charCodeAt(n - 3)) !== 117 || foldAscii(buf.charCodeAt(n - 2)) !== 114 || foldAscii(buf.charCodeAt(n - 1)) !== 108) return false;
+  if (n === 3) return true;
+  const at = n - 4;
+  return !esc[at] && !isCssNameChar(buf[at]);
+}
 const CSS_KEYWORDS = 'inherit|initial|unset|revert';
 // Absolute, font-relative, viewport and container length units (CSS Values 4).
 const CSS_LENGTH_UNITS = 'px|cm|mm|q|in|pt|pc|em|rem|ex|rex|ch|rch|cap|rcap|ic|ric|lh|rlh|vw|vh|vi|vb|vmin|vmax|svw|svh|svi|svb|lvw|lvh|lvi|lvb|dvw|dvh|dvi|dvb|cqw|cqh|cqi|cqb|cqmin|cqmax';
@@ -466,16 +501,186 @@ function encodeCustomPropNames(style) {
     if (ch === '"' || ch === "'") { quote = ch; out += ch; continue; }
     if (ch === '\\' && i + 1 < style.length) { out += ch + style[++i]; continue; }
     if (ch === '-' && style[i + 1] === '-') {
-      const m = /^--[\w-]+/.exec(style.slice(i));
-      if (m) {
-        out += m[0].replace(/_/g, '__').replace(/[A-Z]/g, (c) => '_u' + c.charCodeAt(0).toString(16));
-        i += m[0].length - 1;
-        continue;
+      // A browser decodes escape sequences before it reads the identifier,
+      // so --\61 B IS --aB and both spellings must land on one internal key.
+      // Scan the whole name, decoding escapes inside it (an escape keeps the
+      // identifier going whatever it decodes to; only an unescaped non-name
+      // character ends it), then encode case and any decoded non-name
+      // character so the global lowercasing and later parsing cannot
+      // disturb the identity: _ -> __, A-Z -> _u<hex>, anything else
+      // outside [\w-] -> _x<hex>. A backslash-newline ends the name here;
+      // the parse error is handled at declaration time.
+      let name = '';
+      let j = i + 2;
+      while (j < style.length) {
+        const c = style[j];
+        if (/[\w-]/.test(c) || c >= '\u0080') { name += c; j++; continue; }
+        if (c === '\\' && j + 1 < style.length
+          && style[j + 1] !== '\n' && style[j + 1] !== '\r' && style[j + 1] !== '\f') {
+          const dec = consumeEscape(style, j);
+          name += dec.text;
+          j = dec.next + 1;
+          continue;
+        }
+        break;
       }
+      out += '--' + name
+        .replace(/_/g, '__')
+        .replace(/[A-Z]/g, (c) => '_u' + c.charCodeAt(0).toString(16))
+        // Fixed width: '_xe91' must read as one character (U+0E91), never as
+        // U+00E9 followed by a literal '1'. Encoded per UTF-16 code unit, so a
+        // plain spelling and an escape spelling of one name agree.
+        .replace(/[^\w-]/g, (c) => '_x' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+      i = j - 1;
+      continue;
     }
     out += ch;
   }
   return out;
+}
+
+// A browser decodes CSS escape sequences before it reads a declaration, so
+// the guard must decode them before it validates one: `display:\6e one` is
+// `display: none` to the renderer (a \ followed by 1-6 hex digits is that
+// code point, one following whitespace is swallowed as the terminator), and
+// a declaration left in escaped form reads as an invalid keyword and drops
+// out of the cascade, hiding the block from detection. Callers handle the
+// backslash-newline case themselves; only real escapes reach this function.
+function consumeEscape(s, i) {
+  let j = i + 1;
+  if (j < s.length && /[0-9a-fA-F]/.test(s[j])) {
+    let hex = '';
+    while (j < s.length && hex.length < 6 && /[0-9a-fA-F]/.test(s[j])) hex += s[j++];
+    if (j < s.length && /[\t\n\f\r ]/.test(s[j])) {
+      if (s[j] === '\r' && s[j + 1] === '\n') j += 2;
+      else j += 1;
+    }
+    const cp = parseInt(hex, 16);
+    const text = cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)
+      ? '\uFFFD'
+      : String.fromCodePoint(cp);
+    return { text, next: j - 1 };
+  }
+  if (j < s.length) return { text: s[j], next: j };
+  return { text: '', next: i };
+}
+
+const CSS_WS_CHAR = /[\t\n\f\r ]/;
+
+// Decoding must not launder one token into another. A custom-property name
+// or var() reference spelled with escapes must land on the same internal key
+// as its plain spelling, but must NOT collide with a different property whose
+// encoded form it merely resembles: encode only the characters that came out
+// of an escape, so a decoded `--_u41` (from `--\5fu41`) becomes `--__u41`
+// instead of aliasing the encoding of `--A` (CSS custom properties are
+// case-sensitive, which is why encodeCustomPropNames exists at all).
+function encodeDecodedNames(buf, esc) {
+  let out = '';
+  const outEsc = [];
+  let q = null;
+  for (let k = 0; k < buf.length; k++) {
+    const ch = buf[k];
+    if (q) {
+      out += ch;
+      outEsc.push(esc[k]);
+      if (ch === '\\' && k + 1 < buf.length) { out += buf[k + 1]; outEsc.push(esc[k + 1]); k++; }
+      else if (ch === q) q = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { q = ch; out += ch; outEsc.push(esc[k]); continue; }
+    if (ch === '-' && buf[k + 1] === '-') {
+      const m = /^--[\w-]+/.exec(buf.slice(k));
+      if (m) {
+        for (let j = 0; j < m[0].length; j++) {
+          const c = m[0][j];
+          if (esc[k + j] && (c === '_' || (c >= 'A' && c <= 'Z'))) {
+            const rep = c === '_' ? '__' : '_u' + c.charCodeAt(0).toString(16);
+            out += rep;
+            for (let t = 0; t < rep.length; t++) outEsc.push(false);
+          } else {
+            out += c;
+            outEsc.push(esc[k + j]);
+          }
+        }
+        k += m[0].length - 1;
+        continue;
+      }
+    }
+    out += ch;
+    outEsc.push(esc[k]);
+  }
+  return [out, outEsc];
+}
+
+// Trim leading/trailing whitespace the source actually wrote. A whitespace
+// decoded from an escape is part of the token itself (`block\20` is the
+// identifier "block ", not the keyword block), so it must survive trimming
+// and fail validation below instead of being laundered into a keyword.
+function trimUnescaped(text, esc) {
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi && !esc[lo] && CSS_WS_CHAR.test(text[lo])) lo++;
+  while (hi > lo && !esc[hi - 1] && CSS_WS_CHAR.test(text[hi - 1])) hi--;
+  return [text.slice(lo, hi), esc.slice(lo, hi)];
+}
+
+// One structural scan of a value: the index of the last unescaped '!' at
+// the top level (-1 when there is none) and whether an unmatched closing
+// bracket appears at the top level. The only place a top-level bang is
+// legal is the priority suffix, handled by the caller, and an unmatched
+// top-level closer invalidates the whole declaration (CSS Custom
+// Properties L1; verified in Chrome: --t:scale(0);--t:[!]] keeps
+// scale(0)). A closer is matched only when it ends the innermost open
+// block; a mismatched closer inside a block is unmatched too. esc[k]
+// marks characters an escape produced: those belong
+// to identifiers, never to the token stream's punctuation (verified in
+// Chrome: --n:[!] declares --n, and --t:f(\) ! b) keeps the bang inside
+// the function).
+function scanValue(text, esc) {
+  const stack = [];
+  let q = null;
+  let bang = -1;
+  let strayCloser = false;
+  for (let k = 0; k < text.length; k++) {
+    const ch = text[k];
+    if (q) {
+      if (ch === '\\' && k + 1 < text.length) k++;
+      else if (ch === q) q = null;
+      continue;
+    }
+    // An unquoted url() is one token ending at the first unescaped ')' or
+    // EOF; the brackets inside open no block (same rule as the splitter —
+    // the two must agree, verified in Chrome). This check runs BEFORE the
+    // escape skip: the u/r/l letters may themselves be decoded from escapes
+    // (\75 rl() is url()), and decoded letter case is insignificant
+    // (\55 RL() is url() too). The '(' must be a real token boundary, not
+    // an escaped character.
+    if (k + 3 < text.length && text[k + 3] === '(' && !esc[k + 3]
+      && foldAscii(text.charCodeAt(k)) === 117 && foldAscii(text.charCodeAt(k + 1)) === 114 && foldAscii(text.charCodeAt(k + 2)) === 108
+      && (k === 0 || (!esc[k - 1] && !isCssNameChar(text[k - 1])))) {
+      let j = k + 4;
+      while (j < text.length && !esc[j] && CSS_WS_CHAR.test(text[j])) j++;
+      if (j >= text.length || esc[j] || (text[j] !== '"' && text[j] !== "'")) {
+        while (j < text.length && (text[j] !== ')' || esc[j])) j++;
+        k = j; // land on the closing ')'; the loop step moves past it
+        continue;
+      }
+    }
+    if (esc[k]) continue;
+    if (ch === '"' || ch === "'") { q = ch; continue; }
+    if (ch === '(' || ch === '[' || ch === '{') { stack.push(BLOCK_MATCHING[ch]); continue; }
+    if (ch === ')' || ch === ']' || ch === '}') {
+      // Only the innermost open block's own closer is matched. Any other
+      // closer is unmatched — it cannot close an outer block — and an
+      // unmatched closer invalidates the whole declaration (verified in
+      // Chrome: --t:([)] drops, while --n:[!] declares).
+      if (stack.length && stack[stack.length - 1] === ch) stack.pop();
+      else strayCloser = true;
+      continue;
+    }
+    if (ch === '!' && stack.length === 0) bang = k;
+  }
+  return { bang, strayCloser };
 }
 
 function parseStyleDeclarations(style) {
@@ -485,62 +690,233 @@ function parseStyleDeclarations(style) {
   const s = encodeCustomPropNames(decodeEntities(style)).toLowerCase();
   const decls = new Map();
   let buf = '';
+  let esc = []; // esc[k] marks buf[k] as decoded from an escape sequence
+  let invalidDecl = false;
   let quote = null;
-  let depth = 0;
+  const stack = [];
+  // tail mirrors the last few decoded chars so hot-loop lookahead (the
+  // url() check) never has to index into buf itself: buf is a long
+  // incrementally-built rope, and random access would flatten it on every
+  // call (measured: +6s on 100k-deep calc() nesting).
+  let tail = '';
+  let tailEsc = [];
+  const append = (text, fromEscape) => {
+    for (let k = 0; k < text.length; k++) {
+      esc.push(fromEscape);
+      tail += text[k];
+      tailEsc.push(fromEscape);
+    }
+    if (tail.length > 4) { tail = tail.slice(-4); tailEsc = tailEsc.slice(-4); }
+    buf += text;
+  };
   for (let i = 0; i <= s.length; i++) {
     const ch = s[i];
     if (quote) {
       if (i === s.length) break;
-      buf += ch;
       if (ch === '\\' && i + 1 < s.length) {
-        if (s[i + 1] === '\r' && s[i + 2] === '\n') buf += ch + s[++i] + s[++i];
-        else buf += ch + s[++i];
+        // A quoted escape is two source characters; append the pair once.
+        // Appending the backslash on its own first doubled it, so later
+        // quote-boundary scans closed the string at the escaped quote and
+        // misread everything after it (e.g. --t:"a\"b"!important lost its
+        // priority to a later scale(0)).
+        if (s[i + 1] === '\r' && s[i + 2] === '\n') append(ch + s[++i] + s[++i], false);
+        else append(ch + s[++i], false);
+        continue;
       }
-      else if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') quote = null;
+      append(ch, false);
+      if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') quote = null;
       continue;
     }
     if (ch === '/' && s[i + 1] === '*') {
       const end = s.indexOf('*/', i + 2);
-      buf += ' ';
+      append(' ', false);
       i = end === -1 ? s.length - 1 : end + 1;
       continue;
     }
     if (ch === '"' || ch === "'") {
       quote = ch;
-      buf += ch;
+      append(ch, false);
       continue;
     }
     if (ch === '\\' && i + 1 < s.length) {
-      buf += ch + s[++i];
+      // Outside a quoted string a backslash followed by a newline is not a
+      // line continuation, it is a parse error: the browser drops the whole
+      // declaration instead of joining the fragments (`display:b\` + LF +
+      // `lock` stays display:none), so the guard must drop it too.
+      if (s[i + 1] === '\n' || s[i + 1] === '\f' || s[i + 1] === '\r') {
+        invalidDecl = true;
+        i += (s[i + 1] === '\r' && s[i + 2] === '\n') ? 2 : 1;
+        continue;
+      }
+      const dec = consumeEscape(s, i);
+      append(dec.text, true);
+      i = dec.next;
       continue;
     }
-    if (ch === '(') depth += 1;
-    else if (ch === ')') depth = Math.max(0, depth - 1);
-    if ((ch !== ';' || depth > 0) && i !== s.length) {
-      buf += ch;
+    // An unquoted url() is ONE token: its contents end at the first
+    // unescaped ')' or at EOF, and the brackets inside open no block
+    // (CSS Syntax; verified in Chrome: background-image:url([);display:none
+    // still hides, while url([;display:none swallows everything). A quoted
+    // url() is a normal function token; the quote branch handles it.
+    if (ch === '(' && isUrlFunctionStart(tail, tailEsc)) {
+      let j = i + 1;
+      while (j < s.length && CSS_WS_CHAR.test(s[j])) j++;
+      if (s[j] !== '"' && s[j] !== "'") {
+        append('(', false);
+        i += 1;
+        // Leading whitespace is stripped before the content begins, so it is
+        // never bad-url content (verified in Chrome: url( foo) is a valid
+        // token, url(foo bar) is not).
+        while (i < s.length && CSS_WS_CHAR.test(s[i])) i += 1;
+        // Bad-url content (CSS Syntax 4.5.2): a quote, '(' or non-printable
+        // inside an unquoted url, an invalid escape, or whitespace not
+        // closed by ')' or EOF makes the token a bad-url, and a declaration
+        // containing one is invalid (verified in Chrome: --t:url(] a) drops,
+        // so an earlier --t:scale(0) stands). The token still runs to the
+        // first unescaped ')' or EOF either way.
+        let badUrl = false;
+        while (i < s.length) {
+          const c = s[i];
+          if (c === ')') { append(')', false); break; }
+          if (!badUrl) {
+            if (c === '"' || c === "'" || c === '(' || isCssNonPrintable(c)) badUrl = true;
+            else if (CSS_WS_CHAR.test(c)) {
+              let k = i;
+              while (k < s.length && CSS_WS_CHAR.test(s[k])) k++;
+              if (k >= s.length) { i = k; break; }
+              if (s[k] === ')') { append(')', false); i = k; break; }
+              badUrl = true;
+              i = k;
+              continue;
+            }
+          }
+          if (c === '\\' && i + 1 < s.length) {
+            if (s[i + 1] === '\n' || s[i + 1] === '\f' || s[i + 1] === '\r') {
+              badUrl = true;
+              i += (s[i + 1] === '\r' && s[i + 2] === '\n') ? 3 : 2;
+              continue;
+            }
+            const dec = consumeEscape(s, i);
+            append(dec.text, true);
+            i = dec.next + 1;
+            continue;
+          }
+          append(c, false);
+          i += 1;
+        }
+        if (badUrl) invalidDecl = true;
+        if (i < s.length) continue;
+        // EOF ended the url token: fall through so the final declaration
+        // still flushes (verified in Chrome: --t:url(foo declares --t).
+      }
+    }
+    // A ';' ends a declaration only at the top level: inside any CSS block
+    // it is value content. The splitter keeps the same typed stack as
+    // scanValue — a mismatched closer ends nothing — so an unclosed block
+    // swallows the rest of the attribute exactly like the browser
+    // (verified in Chrome: --n:[;] is one declaration, and
+    // --t:{[}];transform:scale(0) never declares the transform).
+    if (ch === '(' || ch === '[' || ch === '{') stack.push(BLOCK_MATCHING[ch]);
+    else if ((ch === ')' || ch === ']' || ch === '}')
+      && stack.length && stack[stack.length - 1] === ch) stack.pop();
+    if ((ch !== ';' || stack.length > 0) && i !== s.length) {
+      append(ch, false);
       continue;
     }
-    const colon = buf.indexOf(':');
-    if (colon > 0) {
-      const prop = buf.slice(0, colon).replace(CSS_WS_TRIM, '');
-      const rawVal = buf.slice(colon + 1).replace(CSS_WS_TRIM, '');
+    const [normBuf, normEsc] = encodeDecodedNames(buf, esc);
+    // An escaped colon is part of the identifier (`display\3a none` is an
+    // unknown property, not display:none), so only an unescaped colon can
+    // separate the property from the value.
+    let colon = -1;
+    for (let k = 0; k < normBuf.length; k++) {
+      if (normBuf[k] === ':' && !normEsc[k]) { colon = k; break; }
+    }
+    if (!invalidDecl && colon > 0) {
+      const [prop] = trimUnescaped(normBuf.slice(0, colon), normEsc.slice(0, colon));
+      const [rawVal, rawValEsc] = trimUnescaped(normBuf.slice(colon + 1), normEsc.slice(colon + 1));
       if (prop && rawVal) {
-        const important = CSS_IMPORTANT_RE.test(rawVal);
-        const val = rawVal.replace(CSS_IMPORTANT_RE, '').replace(CSS_WS_TRIM, '');
-        if (val && validDeclaration(prop, val)) {
-          const normalized = prop === 'opacity' && val.endsWith('%')
-            ? String(Number.parseFloat(val) / 100)
-            : val;
+        const isCustomProp = prop.startsWith('--');
+        // Whitespace decoded from an escape lives inside a token, so a real
+        // property value can never validate the way the trimmed text
+        // suggests. A custom property is different: its value is a raw
+        // token stream (CSS Custom Properties L1), so an escape inside it
+        // is legitimate content, preserved for the var() consumers to judge
+        // -- discarding it would activate their fallbacks, which a browser
+        // never does for a property that was successfully declared.
+        const escapedWs = !isCustomProp && rawValEsc.some((f, k) => f && CSS_WS_CHAR.test(rawVal[k]));
+        // The priority suffix starts at the bang itself: anything an escape
+        // produced BEFORE the bang is identifier content that stays with the
+        // value (verified in Chrome: --n:a\20!important declares --n as the
+        // identifier "a " with !important, the declaration stands). The bang
+        // must be unescaped and top-level — inside (), [] or {} it is block
+        // content — and the bang and any whitespace before "important" must
+        // be real token boundaries: `!\20 important` decodes to
+        // "! important" but the escaped space belongs to the ident
+        // " important", so there is no priority (verified in Chrome: the
+        // declaration is invalid and drops). Escaped LETTERS in a genuine
+        // !important (and its keyword casing) stay valid.
+        const structure = scanValue(rawVal, rawValEsc);
+        const bang = structure.bang;
+        let important = false;
+        let stripped = rawVal;
+        let strippedEsc = rawValEsc;
+        if (bang !== -1) {
+          const tailEsc = rawValEsc.slice(bang);
+          const suffix = CSS_IMPORTANT_RE.exec(rawVal.slice(bang));
+          if (suffix
+            && ![...suffix[0]].some((ch, k) => tailEsc[k] && (ch === '!' || CSS_WS_CHAR.test(ch)))) {
+            important = true;
+            stripped = rawVal.slice(0, bang);
+            strippedEsc = rawValEsc.slice(0, bang);
+          }
+        }
+        const [val, valEsc] = trimUnescaped(stripped, strippedEsc);
+        // Escapes decode after the source-wide lowercase, so a keyword or
+        // unit letter can arrive uppercase (\4E one -> None). CSS keywords
+        // and units are ASCII case-insensitive; custom-property token
+        // streams are not, so only real property values are folded.
+        const checkVal = isCustomProp ? val : val.toLowerCase();
+        // A number token can never contain an escape: `opacity:\31` is the
+        // identifier "1" to the browser, which rejects it and keeps the
+        // previous declaration. Unit letters may be escaped (0\70x is 0px),
+        // so only the numeric part is checked.
+        const num = new RegExp(`^(${CSS_NUM})(?:%|[a-z]+)?$`).exec(checkVal);
+        const escapedNum = !isCustomProp && num !== null && valEsc.slice(0, num[1].length).some(Boolean);
+        const key = isCustomProp ? prop : prop.toLowerCase();
+        // An unescaped top-level '!' that did not form a valid priority
+        // invalidates the whole declaration (CSS Cascade: the bang exists
+        // only for !important — verified in Chrome: `--u: a ! b` is dropped
+        // and the earlier declaration stands), and so does an unmatched
+        // top-level closing bracket (verified in Chrome: `--t:[!]]` drops
+        // and the earlier scale(0) stands). An escaped bang is part of an
+        // identifier; one inside a string or a function's arguments is
+        // content. Real properties fail validation on their own.
+        if (checkVal && !escapedWs && !escapedNum
+          && !(isCustomProp && (structure.strayCloser
+            || (bang !== -1 && (!important || scanValue(val, valEsc).bang !== -1))))
+          && validDeclaration(key, checkVal)) {
+          const normalized = key === 'opacity' && checkVal.endsWith('%')
+            ? String(Number.parseFloat(checkVal) / 100)
+            : checkVal;
           // An unregistered custom property set to `initial` computes to the
           // guaranteed-invalid value (CSS Custom Properties L1): var()
           // references fall back instead of substituting the keyword.
-          const stored = prop.startsWith('--') && normalized === 'initial' ? null : normalized;
-          const prev = decls.get(prop);
-          if (!prev || important || !prev.important) decls.set(prop, { val: stored, important });
+          const stored = key.startsWith('--') && normalized === 'initial' ? null : normalized;
+          // The escape flags travel with the value so var()/url() scans
+          // downstream can tell an escape-decoded character from a literal
+          // one. Only the opacity percent path rewrites the text, and a
+          // rewritten number has no escapes to track.
+          const storedEsc = stored === checkVal ? valEsc : null;
+          const prev = decls.get(key);
+          if (!prev || important || !prev.important) decls.set(key, { val: stored, esc: storedEsc, important });
         }
       }
     }
     buf = '';
+    esc = [];
+    tail = '';
+    tailEsc = [];
+    invalidDecl = false;
   }
   return decls;
 }
@@ -629,19 +1005,82 @@ const VAR_FRAGMENT_ROUNDS = 32;
 // String literals are text, never code: mask their contents with spaces of
 // the same length (every index still lines up with the original) so a quoted
 // "var(--a)" is neither a call nor a dependency.
-function maskStrings(s) {
-  return s.replace(/"(?:[^"\\\n\r]|\\[\s\S])*"|'(?:[^'\\\n\r]|\\[\s\S])*'/g, (m) => ' '.repeat(m.length));
+// Mask quoted strings and unquoted url() tokens in one left-to-right pass:
+// var() is recognized inside neither, so neither may leak a delimiter or a
+// phantom call into the var() scanner. The pass needs the escape flags the
+// splitter keeps with each value: an escaped '(' is identifier content, not
+// a URL opener (verified in Chrome: url\28 var(--missing) is one function
+// token named "url(var(", so nothing references --missing), and an escaped
+// character before url( keeps it one identifier (\21url( is the function
+// "!url(", whose var() argument is a real reference).
+function maskStringsAndUrls(s, esc) {
+  const a = s.split('');
+  const escAt = (i) => (esc ? !!esc[i] : false);
+  let k = 0;
+  while (k < a.length) {
+    const c = a[k];
+    if (!escAt(k) && (c === '"' || c === "'")) {
+      const q = c;
+      a[k] = ' ';
+      let p = k + 1;
+      while (p < a.length) {
+        const ch = a[p];
+        a[p] = ' ';
+        p++;
+        // The splitter preserves a quoted backslash pair as two characters
+        // with no escape flag, so an escaped quote reaches this scan
+        // looking like a closer. Consume the pair before testing for one,
+        // or the real closing quote starts a second mask that hides what
+        // follows the string (e.g. a var() reference).
+        if (ch === '\\' && p < a.length) { a[p] = ' '; p++; continue; }
+        if (!escAt(p - 1) && (ch === q || ch === '\n' || ch === '\r' || ch === '\f')) break;
+      }
+      k = p;
+      continue;
+    }
+    if (k + 3 < a.length && a[k + 3] === '(' && !escAt(k + 3)
+      && foldAscii(a[k].charCodeAt(0)) === 117 && foldAscii(a[k + 1].charCodeAt(0)) === 114
+      && foldAscii(a[k + 2].charCodeAt(0)) === 108
+      && (k === 0 || (!escAt(k - 1) && !isCssNameChar(a[k - 1])))) {
+      let j = k + 4;
+      while (j < a.length && !escAt(j) && CSS_WS_CHAR.test(a[j])) j++;
+      // A quoted url() is an ordinary function: leave it unmasked and let
+      // the string rule mask its argument, so later var() calls stay visible.
+      if (j < a.length && !escAt(j) && (a[j] === '"' || a[j] === "'")) { k += 1; continue; }
+      let p = k;
+      while (p < a.length) {
+        const ch = a[p];
+        a[p] = ' ';
+        p++;
+        if (!escAt(p - 1) && ch === ')') break;
+      }
+      k = p;
+      continue;
+    }
+    k += 1;
+  }
+  return a.join('');
+}
+
+// A var( match counts only when it starts a function token: an escaped
+// character or a name code point before the v makes it part of a longer
+// identifier (verified in Chrome: the function "url(var(" holds no var()
+// reference). Shared by the substitution scan and the dependency scan so a
+// phantom reference can neither expose nor hide text.
+function isVarFunctionStart(masked, esc, index) {
+  return index === 0 || !((esc && esc[index - 1]) || isCssNameChar(masked[index - 1]));
 }
 
 // The top-level var() calls in a value: referenced name, fallback text (null
 // when absent) and the call span. An unclosed call is invalid CSS and stops
 // the scan, matching how the browser drops the declaration.
-function scanVarCalls(s) {
+function scanVarCalls(s, esc = null) {
   const calls = [];
-  const masked = maskStrings(s);
+  const masked = maskStringsAndUrls(s, esc);
   const re = /var\(\s*(--[\w-]+)/g;
   let m;
   while ((m = re.exec(masked)) !== null) {
+    if (!isVarFunctionStart(masked, esc, m.index)) continue;
     let level = 1;
     let end = m.index + m[0].length;
     while (end < masked.length && level > 0) {
@@ -651,8 +1090,9 @@ function scanVarCalls(s) {
       end++;
     }
     if (level > 0) break;
-    const inner = s.slice(m.index + m[0].length, end - 1);
-    const innerMasked = maskStrings(inner);
+    const innerStart = m.index + m[0].length;
+    const inner = s.slice(innerStart, end - 1);
+    const innerMasked = maskStringsAndUrls(inner, esc ? esc.slice(innerStart, end - 1) : null);
     let lvl = 0;
     let cut = -1;
     for (let k = 0; k < innerMasked.length; k++) {
@@ -661,7 +1101,19 @@ function scanVarCalls(s) {
       else if (ch === ')') lvl--;
       else if (ch === ',' && lvl === 0) { cut = k; break; }
     }
-    calls.push({ start: m.index, end, name: m[1], fallback: cut === -1 ? null : inner.slice(cut + 1).trim() });
+    let fallback = null;
+    let fallbackEsc = null;
+    if (cut !== -1) {
+      const raw = inner.slice(cut + 1);
+      const lead = (/^\s+/.exec(raw) || [''])[0].length;
+      const trail = (/\s+$/.exec(raw) || [''])[0].length;
+      fallback = raw.slice(lead, trail ? raw.length - trail : raw.length);
+      if (esc) {
+        const fbEsc = esc.slice(innerStart + cut + 1, end - 1);
+        fallbackEsc = fbEsc.slice(lead, trail ? fbEsc.length - trail : fbEsc.length);
+      }
+    }
+    calls.push({ start: m.index, end, name: m[1], fallback, fallbackEsc });
     re.lastIndex = end;
   }
   return calls;
@@ -677,10 +1129,13 @@ function customPropGraph(decls) {
     const refs = new Set();
     // A null value is the guaranteed-invalid one (`--t: initial`): no edges.
     if (typeof d.val === 'string') {
-      const masked = maskStrings(d.val);
+      const masked = maskStringsAndUrls(d.val, d.esc || null);
       const re = /var\(\s*(--[\w-]+)/g;
       let m;
-      while ((m = re.exec(masked)) !== null) if (decls.has(m[1])) refs.add(m[1]);
+      while ((m = re.exec(masked)) !== null) {
+        if (!isVarFunctionStart(masked, d.esc || null, m.index)) continue;
+        if (decls.has(m[1])) refs.add(m[1]);
+      }
     }
     edges.set(name, refs);
   }
@@ -743,41 +1198,50 @@ function customPropGraph(decls) {
 // resolvable within the caps). Returns { kind: 'ok', text }, { kind:
 // 'invalid' } (a reference has no usable fallback: the declaration is
 // invalid at computed-value time), or { kind: 'unresolved' } (over a cap).
-function substituteVarCalls(s, lookup) {
+function substituteVarCalls(s, esc, lookup) {
   let cur = s;
+  let curEsc = esc || null;
   for (let round = 0; round < VAR_FRAGMENT_ROUNDS; round++) {
-    const calls = scanVarCalls(cur);
-    if (calls.length === 0) return { kind: 'ok', text: cur };
+    const calls = scanVarCalls(cur, curEsc);
+    if (calls.length === 0) return { kind: 'ok', text: cur, esc: curEsc };
     let out = '';
+    let outEsc = curEsc ? [] : null;
     let last = 0;
     let sawUnknown = false;
     for (const c of calls) {
-      const { declared, value } = lookup(c.name);
+      const { declared, value, valueEsc } = lookup(c.name);
       let rep = null;
-      if (declared && typeof value === 'string') rep = value;
+      let repEsc = null;
+      if (declared && typeof value === 'string') { rep = value; repEsc = valueEsc || null; }
       else if (declared && value === null) {
         // Invalid at computed-value time: the fallback applies.
-        if (c.fallback !== null) rep = c.fallback;
+        if (c.fallback !== null) { rep = c.fallback; repEsc = c.fallbackEsc || null; }
         else return { kind: 'invalid' };
       } else if (declared) {
         // Unknown (over a cap): neither usable nor invalid, so the fallback
         // must NOT apply; the reference stays unresolved.
         sawUnknown = true;
-      } else if (c.fallback !== null) rep = c.fallback;
+      } else if (c.fallback !== null) { rep = c.fallback; repEsc = c.fallbackEsc || null; }
       else return { kind: 'invalid' };
       if (rep === null) return { kind: 'unresolved' };
       out += cur.slice(last, c.start) + rep;
+      if (outEsc) {
+        for (let p = last; p < c.start; p++) outEsc.push(curEsc[p]);
+        for (let p = 0; p < rep.length; p++) outEsc.push(repEsc ? repEsc[p] : 0);
+      }
       if (out.length > VAR_VALUE_CAP) return { kind: 'unresolved' };
       last = c.end;
     }
     out += cur.slice(last);
+    if (outEsc) for (let p = last; p < cur.length; p++) outEsc.push(curEsc[p]);
     if (out.length > VAR_VALUE_CAP) return { kind: 'unresolved' };
     cur = out;
+    curEsc = outEsc;
     if (sawUnknown) return { kind: 'unresolved' };
   }
   // A value completed by the final allowed round is accepted; only a value
   // that still needs another substitution is unresolved.
-  return scanVarCalls(cur).length === 0 ? { kind: 'ok', text: cur } : { kind: 'unresolved' };
+  return scanVarCalls(cur, curEsc).length === 0 ? { kind: 'ok', text: cur, esc: curEsc } : { kind: 'unresolved' };
 }
 
 // Every declared property's computed value: a var-free string, or null when
@@ -803,13 +1267,17 @@ function resolveCustomProps(decls) {
   const queue = [...indegree.keys()].filter((n) => indegree.get(n) === 0);
   while (queue.length > 0) {
     const name = queue.pop();
-    const r = decls.get(name).val === null
+    const d = decls.get(name);
+    const r = d.val === null
       ? { kind: 'invalid' }
-      : substituteVarCalls(decls.get(name).val, (ref) => ({
+      : substituteVarCalls(d.val, d.esc || null, (ref) => ({
         declared: decls.has(ref),
-        value: resolved.has(ref) ? resolved.get(ref) : undefined,
+        value: resolved.has(ref)
+          ? (resolved.get(ref) === null ? null : resolved.get(ref).text)
+          : undefined,
+        valueEsc: resolved.get(ref)?.esc ?? null,
       }));
-    if (r.kind === 'ok') resolved.set(name, r.text);
+    if (r.kind === 'ok') resolved.set(name, { text: r.text, esc: r.esc });
     else if (r.kind === 'invalid') resolved.set(name, null);
     // 'unresolved': leave absent, so referrers treat the property as unknown.
     for (const dep of dependents.get(name) || []) {
@@ -825,12 +1293,15 @@ function resolveCustomProps(decls) {
 // at computed-value time (the browser drops it: the transform does not
 // apply), or { kind: 'unresolved' } when the caps were hit, which the caller
 // must read as unsafe rather than trusting the unresolved text.
-function resolveTransformVars(transform, decls) {
+function resolveTransformVars(transform, transformEsc, decls) {
   if (!transform.includes('var(')) return { kind: 'ok', text: transform };
   const resolved = resolveCustomProps(decls);
-  return substituteVarCalls(transform, (name) => ({
+  return substituteVarCalls(transform, transformEsc || null, (name) => ({
     declared: decls.has(name),
-    value: resolved.has(name) ? resolved.get(name) : undefined,
+    value: resolved.has(name)
+      ? (resolved.get(name) === null ? null : resolved.get(name).text)
+      : undefined,
+    valueEsc: resolved.get(name)?.esc ?? null,
   }));
 }
 
@@ -909,7 +1380,7 @@ function styleHiddenReasons(style) {
   if (['margin-left', 'margin-top'].some((side) => NEGATIVE_VERY_FAR_RE.test(val(side)))) add('off-canvas');
   // zoom:0 is not hidden: CSS treats it as zoom:1, so the text stays visible
   // (CodeRabbit on #8338).
-  const resolvedTransform = resolveTransformVars(val('transform'), decls);
+  const resolvedTransform = resolveTransformVars(val('transform'), decls.get('transform')?.esc ?? null, decls);
   // An unresolvable transform may hide a zero scale behind expansion the caps
   // refused to build, so it reads as unsafe; an invalid declaration drops the
   // transform instead, which hides nothing.
