@@ -1221,7 +1221,7 @@ function isNonSalaryFigure(text, index, length) {
     // "raised" whose "to" leads straight into the figure is a revision. "We
     // raised to date $10M" keeps the funding label.
     if (match[1] && /^raised$/i.test(match[1]) && match.index + match[0].length <= before.length
-      && /^\s+to\s*[$₹€£¥]?\s*$/i.test(context.slice(match.index + match[0].length, before.length))) continue;
+      && /^\s+to\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*$/i.test(context.slice(match.index + match[0].length, before.length))) continue;
     const distance = match.index < before.length
       ? before.length - match.index - match[0].length
       : match.index - before.length - length;

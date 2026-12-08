@@ -31,3 +31,13 @@ test('prescore: plain "raised" funding stays non-salary', () => {
     assert.equal(hit.nonSalary, true);
   }
 });
+
+test('prescore: a currency word before the figure keeps a pay revision salary', () => {
+  for (const jd of ['Salary raised to INR 8 LPA.', 'Salary raised to Rs 8 LPA.', 'Salary raised to USD $90,000 a year.']) {
+    const comp = extractJdComp(jd);
+    assert.ok(comp.annual.length > 0, jd);
+    for (const hit of comp.annual) assert.equal(hit.nonSalary, false, jd);
+  }
+  const funding = extractJdComp('We raised to date INR 10 crore from investors.');
+  for (const hit of funding.annual) assert.equal(hit.nonSalary, true);
+});
