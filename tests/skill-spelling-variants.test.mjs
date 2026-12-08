@@ -62,3 +62,12 @@ test('a missing skill is still a gap under the new spellings', () => {
   const skills = extractJdSkills(jd('Next JS, ML Ops'));
   assert.deepEqual(classifySkillGaps(skills, '# Skills\nPython\n').gap.sort(), ['ML Ops', 'Next JS']);
 });
+
+test('a bare Vue is a skill, the French noun "vue" is not', () => {
+  for (const text of ['Experience with Vue and React', 'Skills: Vue, Nuxt', 'Vue 3']) {
+    assert.ok(extractSkills(text).has('Vue.js'), text);
+  }
+  for (const text of ['une vue d ensemble', "Vue d'ensemble des projets", 'vue sur la mer', "Une vue d\u2019ensemble du produit", 'Vue en production']) {
+    assert.ok(!extractSkills(text).has('Vue.js'), text);
+  }
+});

@@ -25,10 +25,12 @@ export const SKILL_TOKENS = [
   'JavaScript', 'TypeScript', 'Python3', 'Python', 'Ruby', 'Java', 'Golang', 'Rust', 'PHP',
   'Kotlin', 'Swift', 'Scala', 'Elixir', 'C\\+\\+', 'C#', 'C Sharp', '\\.NET', 'dotnet', 'SQL',
   // Frontend / frameworks
+  // A bare "Vue" is also the French noun ("une vue d'ensemble", "vue sur la mer"),
+  // so it does not match before d/de/des/du/sur/en.
   // "Next JS", "Node JS", "React JS", "Vue JS" and a bare "Vue" are how many
   // postings write these frameworks. Unlisted, the space splits the name in
   // jd-skill-gap ("Next", "JS"), and a CV that writes "Next.js" then misses it.
-  'React Native', 'ReactJS', 'React JS', 'React', 'Angular', 'Vue\\.?js', 'Vue JS', 'Vue', 'Svelte', 'Next\\.?js', 'Next JS',
+  'React Native', 'ReactJS', 'React JS', 'React', 'Angular', 'Vue\\.?js', 'Vue JS', 'Vue(?!\\s+(?:d|de|des|du|sur|en)(?!\\w)|\\s+d[\'\u2019])', 'Svelte', 'Next\\.?js', 'Next JS',
   'Django', 'Flask', 'FastAPI', 'Rails', 'Laravel', 'Symfony', 'Spring',
   'Node\\.?js', 'NodeJS', 'Node JS', 'ASP\\.NET',
   // Data stores

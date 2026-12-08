@@ -57,3 +57,17 @@ test('a euro-word posting is scored against a EUR floor', () => {
   assert.equal(scoreComp(extractJdComp('80k - 100k euros'), floor).score, 5);
   assert.equal(scoreComp(extractJdComp('40k - 50k euros'), floor).score, 1);
 });
+
+test('a lakh figure split from its unit by a line break is not an annual lakh figure', () => {
+  // The unit sits on the next line, away from the figure and its cadence.
+  const found = figures('Salary: ₹10\nlakh per month').map(([min]) => min);
+  assert.ok(!found.includes(1_000_000), `read ${found} as 10 lakh a year`);
+  assert.deepEqual(extractJdComp('Salary: ₹10 lakh per month').annual, []);
+});
+
+test('a "from" cue still opens the lower bound when a currency mark follows it', () => {
+  for (const text of ['from ₹10 lakh per annum', 'Salary from INR 10 lakh per annum', 'starting at Rs. 10 lakh', 'from ₹18 LPA']) {
+    assert.equal(extractJdComp(text).annual[0]?.open, true, text);
+  }
+  assert.equal(extractJdComp('₹10 lakh per annum').annual[0]?.open, false);
+});

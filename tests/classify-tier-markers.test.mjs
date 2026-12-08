@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import { classifyTier } from '../classify-tier.mjs';
 
 const cases = [
+  // A programme director runs the apprenticeship programme; they are not an apprentice.
+  ['Apprenticeship Programme Director', 'senior'],
+  ['Apprenticeship Program Director', 'senior'],
+  ['Apprentice Programme Lead', 'senior'],
+  ['Apprenticeship Programme Manager', 'intern'],
+  ['Software Apprentice', 'intern'],
   // "Jr" is the abbreviation of Junior, like "Sr" of Senior.
   ['Jr. Developer', 'entry'],
   ['Jr Data Analyst', 'entry'],
