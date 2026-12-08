@@ -19,6 +19,7 @@ import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { findExperienceSections, headingText, headingTextWithoutLinks, boldLineText, toPlainText, normalizePandocLine, isExperienceHeading } from './lib/cv-markdown.mjs';
+import { aliasSectionKey } from './lib/cv-section-aliases.mjs';
 import { metricNounIndex, isUnspacedScript, CJK_COUNTER_EXCLUSIONS } from './cv-lexicons.mjs';
 
 // Two roots, because this gate compares user-layer files against a user-layer
@@ -1579,7 +1580,7 @@ function sourceEducation(text) {
   for (const raw of text.split(/\r?\n/)) {
     const line = normalizePandocLine(raw);
     const heading = headingText(line, 2);
-    if (heading !== null) { inEducation = /^education$/i.test(heading); continue; }
+    if (heading !== null) { inEducation = aliasSectionKey(heading) === 'education'; continue; }
     if (!inEducation || !line.trim() || /^\s*[-*_]{3,}\s*$/.test(line)) continue;
     // The flat convention used in examples/cv-example.md. A multiline or
     // table convention needs its own parser; don't infer a tuple from prose.
