@@ -2,6 +2,7 @@ package data
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -182,14 +183,40 @@ func canonicalRegionPart(part string) string {
 		return strings.ToUpper(part)
 	}
 	words := strings.Fields(part)
-	if len(words) > 1 && words[0] == strings.ToUpper(words[0]) && len([]rune(words[0])) == 2 && unicode.IsLetter([]rune(words[0])[0]) && unicode.IsLetter([]rune(words[0])[1]) {
-		// Case the whole part, so a connector after the code ("US or Canada")
-		// is not the first run of its own call and keeps its lower case.
-		cased := strings.Fields(titleCase(part))
-		cased[0] = strings.ToUpper(words[0])
-		return strings.Join(cased, " ")
+	// Case the whole part once, so a connector after a code ("US or Canada")
+	// is not the first run of its own call and keeps its lower case.
+	cased := strings.Fields(titleCase(part))
+	for i, w := range words {
+		if i == 0 && len(words) > 1 && w == strings.ToUpper(w) && len([]rune(w)) == 2 && unicode.IsLetter([]rune(w)[0]) && unicode.IsLetter([]rune(w)[1]) {
+			cased[0] = strings.ToUpper(w)
+			continue
+		}
+		// A later word written as a state or province code ("TX or CA") keeps
+		// its capitals, with any brackets or punctuation around it.
+		if m := reRegionCodeWord.FindStringSubmatch(w); m != nil && regionCodes[m[2]] {
+			cased[i] = m[1] + m[2] + m[3]
+		}
 	}
-	return titleCase(part)
+	return strings.Join(cased, " ")
+}
+
+var reRegionCodeWord = regexp.MustCompile(`^([^\pL]*)(\pL{2})([^\pL]*)$`)
+
+// regionCodes are the US state and Canadian province codes. A two-letter word
+// in capitals that is one of them stays upper case wherever it sits in a part.
+var regionCodes = map[string]bool{
+	"AL": true, "AK": true, "AZ": true, "AR": true, "CA": true, "CO": true,
+	"CT": true, "DE": true, "DC": true, "FL": true, "GA": true, "HI": true,
+	"ID": true, "IL": true, "IN": true, "IA": true, "KS": true, "KY": true,
+	"LA": true, "ME": true, "MD": true, "MA": true, "MI": true, "MN": true,
+	"MS": true, "MO": true, "MT": true, "NE": true, "NV": true, "NH": true,
+	"NJ": true, "NM": true, "NY": true, "NC": true, "ND": true, "OH": true,
+	"OK": true, "OR": true, "PA": true, "RI": true, "SC": true, "SD": true,
+	"TN": true, "TX": true, "UT": true, "VT": true, "VA": true, "WA": true,
+	"WV": true, "WI": true, "WY": true,
+	"AB": true, "BC": true, "MB": true, "NB": true, "NL": true, "NS": true,
+	"NT": true, "NU": true, "ON": true, "PE": true, "QC": true, "SK": true,
+	"YT": true,
 }
 
 // CanonicalizeLocation normalizes casing and eliminates noise strings from location data.
