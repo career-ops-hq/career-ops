@@ -524,7 +524,7 @@ export async function mergeTracker(options = {}) {
     if (_aliasMap[lower]) return _aliasMap[lower];
 
     // DUPLICADO/Repost → Discarded
-    if (/^(duplicado|dup|repost)/i.test(lower)) return 'Discarded';
+    if (/^(duplicado|dup|repost(?:ed)?(?![\p{L}\p{M}\p{N}_]))/iu.test(lower)) return 'Discarded';
 
     // No states loaded (see above): keep the row's own status rather than record
     // an "Evaluated" it never claimed.

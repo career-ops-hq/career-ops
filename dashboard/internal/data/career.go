@@ -722,6 +722,8 @@ func NormalizeStatus(raw string) string {
 		s = strings.TrimSpace(s[:idx])
 	}
 
+	// `Contestada - 2026-05-01` leaves a dangling dash once the date is cut.
+	dashedBase := strings.TrimSpace(strings.TrimSuffix(s, "-"))
 	switch {
 	// Most restrictive first — accepts English, Spanish, Turkish, and Chinese
 	case s == "hired" || s == "contratado" || s == "contratada" || s == "accepted" || s == "accept" || s == "kabul edildi" || s == "kabul_edildi" || s == "işe alındı" || s == "ise alindi" || s == "işe alindi" || s == "已入职" || s == "已入職":
@@ -734,7 +736,7 @@ func NormalizeStatus(raw string) string {
 		return "assessment"
 	case s == "offer" || strings.Contains(s, "oferta") || strings.Contains(s, "teklif") || s == "录用" || s == "錄用":
 		return "offer"
-	case strings.Contains(s, "responded") || strings.Contains(s, "respondido") || s == "respondida" || s == "contestada" || strings.Contains(s, "yanıt verildi") || strings.Contains(s, "yanıt_verildi") || strings.Contains(s, "yanit verildi") || strings.Contains(s, "yanit_verildi") || s == "已回复" || s == "已回覆":
+	case strings.Contains(s, "responded") || strings.Contains(s, "respondido") || dashedBase == "respondida" || dashedBase == "contestada" || strings.Contains(s, "yanıt verildi") || strings.Contains(s, "yanıt_verildi") || strings.Contains(s, "yanit verildi") || strings.Contains(s, "yanit_verildi") || s == "已回复" || s == "已回覆":
 		return "responded"
 	case strings.Contains(s, "applied") || strings.Contains(s, "aplicado") || s == "enviada" || s == "aplicada" || s == "sent" || strings.Contains(s, "başvuruldu") || strings.Contains(s, "basvuruldu") || s == "已投递" || s == "已申请" || s == "已投遞" || s == "已申請":
 		return "applied"
@@ -745,7 +747,7 @@ func NormalizeStatus(raw string) string {
 		return "discarded"
 	case strings.Contains(s, "speculative") || s == "spec" || s == "gambit":
 		return "speculative"
-	case strings.Contains(s, "evaluated") || strings.Contains(s, "evaluada") || s == "evaluado" || s == "condicional" || s == "hold" || s == "evaluar" || s == "verificar" || strings.Contains(s, "değerlendirildi") || strings.Contains(s, "degerlendirildi") || s == "已评估" || s == "已評估":
+	case strings.Contains(s, "evaluated") || strings.Contains(s, "evaluada") || dashedBase == "evaluado" || s == "condicional" || s == "hold" || s == "evaluar" || s == "verificar" || strings.Contains(s, "değerlendirildi") || strings.Contains(s, "degerlendirildi") || s == "已评估" || s == "已評估":
 		return "evaluated"
 	default:
 		return s

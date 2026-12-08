@@ -1076,3 +1076,19 @@ func TestNormalizeStatusNegatedEvaluadoIsNotEvaluated(t *testing.T) {
 		t.Fatalf("No evaluado normalized to evaluated")
 	}
 }
+
+func TestNormalizeStatusDatedSpanishAliases(t *testing.T) {
+	cases := map[string]string{
+		"Contestada - 2026-05-01": "responded",
+		"Respondida - 2026-05-01": "responded",
+		"Evaluado - 2026-05-01":   "evaluated",
+	}
+	for in, want := range cases {
+		if got := NormalizeStatus(in); got != want {
+			t.Fatalf("%q = %q, want %q", in, got, want)
+		}
+	}
+	if got := NormalizeStatus("No evaluado - 2026-05-01"); got == "evaluated" {
+		t.Fatalf("No evaluado - date = evaluated")
+	}
+}
