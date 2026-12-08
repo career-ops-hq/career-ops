@@ -1303,7 +1303,7 @@ function emptyYamlPrereqs(root) {
   });
 }
 
-const SAMPLE_IDENTITY_REASON = 'still names the example\'s sample person (copied from config/profile.example.yml)';
+const SAMPLE_IDENTITY_REASON = 'still carries the example\'s sample email (copied from config/profile.example.yml)';
 const SAMPLE_IDENTITY_IMPACT = 'CVs, cover letters and form answers would carry the example\'s name and email, not yours';
 
 // A config/profile.yml copied from the example and never edited has settings,

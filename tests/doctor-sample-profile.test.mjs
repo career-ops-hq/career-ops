@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const EXAMPLE = readFileSync(join(ROOT, 'config', 'profile.example.yml'), 'utf8');
-const SAMPLE_REASON = "still names the example's sample person (copied from config/profile.example.yml)";
+const SAMPLE_REASON = "still carries the example's sample email (copied from config/profile.example.yml)";
 
 function fixture(t, profile) {
   const root = mkdtempSync(join(tmpdir(), 'career-ops-doctor-sample-'));
@@ -50,7 +50,7 @@ test('a profile copied from the example needs onboarding', (t) => {
 test('the human-readable run warns about the sample person and says how to redo setup', (t) => {
   const root = fixture(t, EXAMPLE);
   const out = doctor(root, false);
-  assert.match(out, /config\/profile\.yml still names the example's sample person/);
+  assert.match(out, /config\/profile\.yml still carries the example's sample email/);
   assert.match(out, /set up my profile again/);
 });
 
