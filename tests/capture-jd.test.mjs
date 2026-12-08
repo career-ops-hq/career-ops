@@ -760,7 +760,7 @@ test('the capture endpoint commits only when the request asks for it', async () 
     assert.equal(plain.ok, true, JSON.stringify(plain));
     assert.equal(plain.committed, false, JSON.stringify(plain));
     assert.equal(git('rev-parse', 'HEAD').stdout.trim(), head, 'no commit without commit: true');
-    assert.ok(readPipeline(root).includes('https://acme.test/jobs/server-no-commit'), 'the capture is still saved');
+    assert.ok(rowLines(root).some((l) => rowUrl(l) === 'https://acme.test/jobs/server-no-commit'), 'the capture is still saved');
 
     const pushOnly = await post({ url: 'https://acme.test/jobs/server-push-only', push: true, evaluate: false });
     assert.equal(pushOnly.committed, false, JSON.stringify(pushOnly));
