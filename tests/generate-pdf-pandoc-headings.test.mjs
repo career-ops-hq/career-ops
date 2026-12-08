@@ -72,6 +72,31 @@ test('a Pandoc span in a locked section is compared as the text it shows', () =>
   assert.throws(() => validateLockedSections(edited, cv(HEADINGS.smallcaps, pandocBody), ['education']), /was modified/);
 });
 
+test('a body span that wraps the hashes is body text, not the end of the section', () => {
+  // `[## Honors]{.smallcaps}` is a smallcaps span in Education's body. Read as
+  // a heading, it ended Education before the degree, so the locked section was
+  // empty in cv.md and a render that dropped the degree compared equal to it.
+  const source = cv(HEADINGS.plain, '[## Honors]{.smallcaps}\n\n- BS Computer Science, State University (2016)');
+  const render = (education) => sec('Professional Summary', '<p>Platform engineer.</p>') + sec('Work Experience', '<p>Acme</p>')
+    + sec('Education', education) + sec('Skills', '<p>Python, Go</p>');
+  assert.doesNotThrow(() => validateLockedSections(render('<p>Honors</p><ul><li>BS Computer Science, State University (2016)</li></ul>'), source, ['education']));
+  assert.throws(() => validateLockedSections(render(''), source, ['education']), /Locked section 'education' was modified/);
+});
+
+test('literal braces that end a title stay in it; only an attribute block is markup', () => {
+  // `{C++, Python}` holds no Pandoc attribute, so it is part of the title, and
+  // the configured key "Tools {C++, Python}" (folded as readLockedSections
+  // folds it) still names this section.
+  const source = '# Jane Doe\n\n## Tools {C++, Python}\n\n- Compilers, profilers\n';
+  const render = sec('Tools {C++, Python}', '<p>Compilers, profilers</p>');
+  assert.doesNotThrow(() => validateLockedSections(render, source, ['tools {c++, python}']));
+  assert.throws(() => validateLockedSections(render.replace('profilers', 'debuggers'), source, ['tools {c++, python}']), /was modified/);
+  for (const block of ['{#tools}', '{.unnumbered}', '{-}', '{#tools .unnumbered lang=en}', '{data-label="dev tools"}']) {
+    const attributed = source.replace('{C++, Python}', block);
+    assert.doesNotThrow(() => validateLockedSections(sec('Tools', '<p>Compilers, profilers</p>'), attributed, ['tools']), block);
+  }
+});
+
 test('control: a locked key cv.md does not have is still refused', () => {
   assert.throws(() => validateLockedSections(faithful, cv(HEADINGS.smallcaps), ['awards']), /locked_section 'awards' not found in cv\.md/);
 });

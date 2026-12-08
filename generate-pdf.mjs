@@ -446,12 +446,20 @@ function extractRenderedSectionOrder(html) {
   return sections;
 }
 
-// A cv.md heading's level and title. Pandoc's `[Education]{.smallcaps}` span,
-// its hard-break backslash and a trailing `{#education}` attribute block are
-// markup, not part of the title (#4879), as lib/cv-markdown.mjs reads them.
+// A heading's trailing Pandoc attribute block (`{#education .unnumbered}`,
+// `{-}`): each attribute is an `#id`, a `.class`, `-` or a `key=value`. A title
+// that ends in literal braces (`Tools {C++, Python}`) keeps them.
+const PANDOC_ATTRIBUTES_RE = /\{(?:\s*(?:[#.][^\s{}"=]+|-|[^\s{}"=#.-][^\s{}"=]*=(?:"[^"]*"|[^\s{}"]+))(?=[\s}]))+\s*\}\s*$/;
+
+// A cv.md heading's level and title. The `#` prefix is read from the line as
+// written, so a body span that wraps it (`[## Honors]{.smallcaps}`) stays body
+// text. In the title, Pandoc's `[Education]{.smallcaps}` span, its hard-break
+// backslash and a trailing `{#education}` attribute block are markup, not part
+// of the title (#4879).
 function sourceHeading(line) {
-  const heading = unwrapPandocLine(line).match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
-  return heading ? { level: heading[1].length, title: heading[2].replace(/\s*\{[^}]*\}\s*$/, '') } : null;
+  const heading = String(line).match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+  if (!heading) return null;
+  return { level: heading[1].length, title: unwrapPandocLine(heading[2]).replace(PANDOC_ATTRIBUTES_RE, '').trimEnd() };
 }
 
 function extractSourceSectionOrder(markdown) {
