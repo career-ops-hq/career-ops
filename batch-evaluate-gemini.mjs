@@ -27,7 +27,8 @@ import { localToday } from './lib/local-today.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
 import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
-import { parseOutputLanguage } from './profile-language.mjs';
+import { parseModesDir, parseOutputLanguage } from './profile-language.mjs';
+import { assembleEvalModeText, describeEvalModeFiles, resolveEvalModeFiles } from './lib/eval-mode-files.mjs';
 import {
   normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
 } from './lib/tracker-addition.mjs';
@@ -56,8 +57,6 @@ installPiiInterceptor();
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 export const PATHS = {
-  shared:      join(ROOT, 'modes', '_shared.md'),
-  oferta:      join(ROOT, 'modes', 'oferta.md'),
   cv:          join(DATA_ROOT, 'cv.md'),
   // DATA_ROOT, not ROOT. modes/_profile.md is USER LAYER in the Data Contract
   // — doctor.mjs auto-copies it into the user's root from
@@ -314,11 +313,17 @@ LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
   }
 
   console.log('📂 Loading context files...');
-  const sharedContext  = readFile(PATHS.shared, '_shared.md');
-  const ofertaLogic    = readFile(PATHS.oferta, 'oferta.md');
   const cvContent      = readFile(PATHS.cv, 'cv.md');
   const profileContent = readFile(PATHS.profile, '_profile.md');
   const profileYml     = readFile(PATHS.profileYml, 'profile.yml');
+  // language.modes_dir picks the market layers read on top of the English canon.
+  const modeFiles = resolveEvalModeFiles(ROOT, parseModesDir(profileYml));
+  for (const warning of modeFiles.warnings) console.warn(`⚠️ ${warning}`);
+  const { sharedContent: sharedContext, evaluationContent: ofertaLogic } = assembleEvalModeText(
+    modeFiles,
+    (rel) => readFile(join(ROOT, rel), rel),
+  );
+  console.log(`🧭 Mode files: ${describeEvalModeFiles(modeFiles)}`);
   // _custom.md is optional: an absent file is a valid end state, so no warning.
   const customContent  = existsSync(PATHS.custom) ? readFileSync(PATHS.custom, 'utf-8').trim() : '';
   const customSection  = customContent ? `
