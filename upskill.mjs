@@ -112,6 +112,7 @@ const LOW_FIT_SCORE = 4.0;
 // upskill, jd-skill-gap, and analyze-patterns share ONE source of truth. Re-
 // exported here so existing importers of extractSkills keep working unchanged.
 import { extractSkills } from './skill-extract.mjs';
+import { collapseMarkdownLinks } from './verify-cv-facts.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 import { rejectPrivateOrInvalid, validateUrlSecurity as validateResolvedAddresses } from './liveness-browser.mjs';
@@ -210,6 +211,10 @@ export function stripMarkdownComments(raw) {
  * aggregate and targeted paths cannot drift — the drift class #1896 exists to
  * prevent.
  *
+ * A markdown link in cv.md counts by its text, not its target, as in
+ * jd-skill-gap and keyword-match: a repo slug like `kafka-terraform-operator`
+ * in a URL is not a skill the CV shows a reader.
+ *
  * @param {string} cvRaw       raw cv.md (or cv-example.md)
  * @param {string} profileRaw  raw config/profile.yml
  * @param {(err: Error) => void} [onProfileParseFailure]  forwarded to yamlValueText
@@ -217,7 +222,7 @@ export function stripMarkdownComments(raw) {
  */
 export function knownSkillsText(cvRaw, profileRaw, onProfileParseFailure) {
   return [
-    stripMarkdownComments(cvRaw),
+    collapseMarkdownLinks(stripMarkdownComments(cvRaw)),
     yamlValueText(profileRaw, onProfileParseFailure),
   ].join('\n');
 }
