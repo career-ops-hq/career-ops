@@ -35,3 +35,34 @@ func TestStatsPayLeavesOutNonDollarAmounts(t *testing.T) {
 		t.Errorf("histogram holds %d rows, want 4", total)
 	}
 }
+
+// The currency prefix has to survive extraction from Notes, or "A$150K-200K"
+// reaches Stats as "$150K-200K" and counts as dollars.
+func TestStatsPayFromNotesKeepsDollarPrefixIdentity(t *testing.T) {
+	cases := []struct {
+		notes  string
+		wantIn bool
+		rng    string
+	}{
+		{"A$150K-200K", false, "A$150K-200K"},
+		{"Remote; C$120K-140K (est)", false, "C$120K-140K"},
+		{"NZ$100K-130K", false, "NZ$100K-130K"},
+		{"HK$800K", false, "HK$800K"},
+		{"S$90K-110K", false, "S$90K-110K"},
+		{"US$140K-180K", true, "$140K-180K"},
+		{"$140K-180K", true, "$140K-180K"},
+		{"Base: $140K-180K", true, "$140K-180K"},
+		{"Remote;$140K-180K", true, "$140K-180K"},
+	}
+	for _, c := range cases {
+		app := model.CareerApplication{Role: "Engineer", Notes: c.notes}
+		deriveNoteFields(&app)
+		if app.PayRange != c.rng {
+			t.Errorf("%q: PayRange = %q, want %q", c.notes, app.PayRange, c.rng)
+		}
+		sm := ComputeStatsMetrics([]model.CareerApplication{app}, nil)
+		if got := sm.Pay.Count == 1; got != c.wantIn {
+			t.Errorf("%q: counted in dollar Stats = %v, want %v", c.notes, got, c.wantIn)
+		}
+	}
+}
