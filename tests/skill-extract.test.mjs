@@ -532,12 +532,15 @@ try {
     'Office tools, e.g. Excel at an advanced level', 'Office tools, E.G. Excel at an advanced level',
     'Microsoft Word and\n• Excel at an advanced level',
     'Microsoft Word or\r\n  - Excel at a basic level (pivot tables)',
-    '- Excel at intermediate level; Power BI is a plus', '- Excel at expert level.'];
+    '- Excel at intermediate level; Power BI is a plus', '- Excel at expert level.',
+    '- Excel at an advanced level\n- Of the reporting tools, Power BI is optional.'];
   const excelProse = ['You will excel in a fast-paced environment', 'Do you excel under pressure?', 'Ambition to excel', 'Excellent written communication',
     'Excel at stakeholder management', 'Our team is growing. Excel in a fast-paced environment', '## Requirements\n- Excel in a fast-paced environment',
     'Worked with clients in the U.S. Excel at stakeholder management.', '- Mentor colleagues; and\n- Excel in a fast-paced environment',
     'Mentor colleagues and\n• Excel at stakeholder management',
-    '- Excel at an advanced level of stakeholder management'];
+    '- Excel at an advanced level of stakeholder management',
+    '- Excel at an advanced level\nof stakeholder management',
+    '- Excel at an advanced level  \r\n  Of stakeholder management'];
   const excelMissed = excelNamed.filter(text => !extractSkills(text).has('Excel'));
   const excelLeaks = excelProse.filter(text => extractSkills(text).has('Excel'));
   if (excelMissed.length === 0 && excelLeaks.length === 0 && canonicalize('excel') === 'excel' && canonicalize('Excel') === 'Excel') {

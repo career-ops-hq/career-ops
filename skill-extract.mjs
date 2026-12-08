@@ -287,8 +287,8 @@ const EXCEL_SKILL_PATTERN = /(?<!\w)Excel(?!\w)/;
 // extractSkills() removes them before EXCEL_SKILL_PATTERN runs. A list item
 // such as "- Excel at an advanced level" names the spreadsheet when the
 // proficiency phrase ends there. "Excel at an advanced level of stakeholder
-// management" still reads as the verb.
-const EXCEL_PROFICIENCY_LEVEL = String.raw`[ \t]+(?:an?[ \t]+)?(?:basic|intermediate|advanced|expert)[ \t]+level[ \t]*(?:$|[.,;:()])`;
+// management" still reads as the verb, even when "of" wraps to the next line.
+const EXCEL_PROFICIENCY_LEVEL = String.raw`[ \t]+(?:an?[ \t]+)?(?:basic|intermediate|advanced|expert)[ \t]+level[ \t]*(?:$(?!(?:\r\n|[\r\n\u2028\u2029])[ \t]*[Oo][Ff]\b)|[.,;:()])`;
 const EXCEL_VERB_OPENER = new RegExp(String.raw`${SENTENCE_START}Excel\s+(?:at\b(?!${EXCEL_PROFICIENCY_LEVEL})|in\b)`, 'gm');
 
 // 'Fine-tuning' is not in the list either, and case can't separate it from
