@@ -43,7 +43,11 @@
 // directly, this module answers callers who arrive through a browser the user
 // already trusts.
 
-/** Canonicalize a bare IPv6 literal to RFC 5952 compressed lowercase form. */
+/**
+ * Canonicalize a bare IPv6 literal to RFC 5952 compressed lowercase form.
+ * @param {string} raw
+ * @returns {string}
+ */
 function canonicalizeHostLiteral(raw) {
   if (!raw || !raw.includes(":")) return raw;
   try {
