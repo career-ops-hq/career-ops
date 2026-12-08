@@ -21,6 +21,24 @@ test('a period after a leading title abbreviation does not end the title', () =>
   assert.deepEqual(pairs('Jane Doe - Sr. Recruiter. Please join'), [['Jane Doe', 'Sr. Recruiter']]);
 });
 
+test('a period after a completed abbreviated title ends the sentence', () => {
+  assert.equal(trimTitle('Account Exec. Please contact the recruiter for directions.'), 'Account Exec');
+  assert.equal(trimTitle('Sr. Recruiter'), 'Sr. Recruiter');
+});
+
+test('a particle surname from a calendar attendee merges with the text mention', () => {
+  const ics = `BEGIN:VCALENDAR
+BEGIN:VEVENT
+SUMMARY:Interview loop
+DESCRIPTION:Panel: Pieter van der Berg - Engineering Manager
+ATTENDEE;CN="van der Berg, Pieter":mailto:pvdb@example.test
+END:VEVENT
+END:VCALENDAR`;
+  const r = analyzePanel(ics, table);
+  assert.deepEqual(r.panelists.map((p) => p.name), ['Pieter van der Berg']);
+  assert.equal(r.roles.find((x) => x.role === 'unknown'), undefined);
+});
+
 test('Name (Title) is read when the bracket holds a title word', () => {
   assert.deepEqual(pairs('Panel: Maria Rossi (Hiring Manager), Tom Lee (Data Privacy Officer)'), [
     ['Maria Rossi', 'Hiring Manager'],

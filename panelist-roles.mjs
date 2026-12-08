@@ -147,13 +147,22 @@ function trimName(raw) {
 
 // Only abbreviations that come BEFORE the rest of a title; "VP." or "Mgr." can end one.
 const TITLE_ABBREV = 'sr|jr|snr|asst|assoc|exec';
+// An abbreviation opens the title ("Sr. Recruiter", "Sr. Asst. Director"): its
+// period is part of the title. After other words it completed the title
+// ("Account Exec."), so the period ends the sentence instead.
+const ABBREV_OPENS_TITLE = new RegExp(`^(?:(?:${TITLE_ABBREV})\\.\\s+)*(?:${TITLE_ABBREV})$`, 'i');
 
 /** Cut a raw title segment down to the title itself. */
 export function trimTitle(raw) {
   let t = String(raw ?? '');
-  // sentence end or clause break; a period after a title abbreviation ("Sr.",
-  // "Asst.") is part of the title, not the end of it
-  t = t.split(new RegExp(`(?<!\\b(?:${TITLE_ABBREV}))\\.(?:\\s|$)|;`, 'i'))[0];
+  // sentence end or clause break
+  const endRe = /\.(?:\s|$)|;/g;
+  let em;
+  while ((em = endRe.exec(t)) !== null) {
+    if (em[0][0] !== ';' && ABBREV_OPENS_TITLE.test(t.slice(0, em.index))) continue;
+    t = t.slice(0, em.index);
+    break;
+  }
   // dangling clause after the title
   t = t.replace(/,?\s+(?:who|which|and\s+(?:will|is|are)|will|is|are|to\s+discuss|for\s+(?:a|the|your)|about)\s.*$/i, '');
   // trailing "and myself / me / I / the team ..."
@@ -300,13 +309,19 @@ export function extractPanelists(text, table) {
 // Name suffixes and credentials: "Jane Doe, PhD" is not "Last, First".
 const NAME_SUFFIX = /^(?:jr|sr|ii|iii|iv|phd|md|mba|cpa|pmp|esq|cfa|dds|rn)\.?$/i;
 
+// Surname particles: "van der Berg", "de la Cruz", "von der Leyen".
+const NAME_PARTICLE = /^(?:van(?:\s+(?:der|de|den|'t))?|von(?:\s+(?:der|dem|zum))?|de(?:\s+(?:la|las|los|l))?|der|den|ten|ter|di|da|del(?:la|lo)?|le|la|du|des|op(?:\s+de)?|het|al|el|bin|ibn)\b/i;
+
 /** "Doe, Jane" (the form calendars write) -> "Jane Doe", so it matches the same person named in the text. */
 function lastFirstToFirstLast(cn) {
   const m = /^([^,]+),\s*([^,]+)$/.exec(String(cn).trim());
   if (!m) return cn;
   const last = m[1].trim();
   const first = m[2].trim();
-  if (first.split(/\s+/).some((w) => NAME_SUFFIX.test(w)) || last.split(/\s+/).length > 2 || first.split(/\s+/).length > 2) return cn;
+  if (first.split(/\s+/).some((w) => NAME_SUFFIX.test(w)) || first.split(/\s+/).length > 2) return cn;
+  // A long surname is left alone unless its particles give it away ("van der
+  // Berg, Pieter"), so an organisation name is never flipped.
+  if (last.split(/\s+/).length > 2 && !NAME_PARTICLE.test(last)) return cn;
   return `${first} ${last}`;
 }
 
