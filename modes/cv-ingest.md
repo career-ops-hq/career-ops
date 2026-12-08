@@ -9,8 +9,9 @@ review step, confirms before anything is saved.
 > parse a CV into the same `cv.md` shape, or the A-F evaluation reads a different
 > CV depending on how the user set up. This mode is the single source of truth for
 > "CV to cv.md", the way `modes/oferta.md` is for scoring. The web runs it headless
-> (`web/src/app/api/cv/ingest/route.ts` reads this file); a CLI user gets it
-> through onboarding.
+> (`web/src/app/api/cv/ingest/route.ts` reads this file). The CLI does not load it
+> yet: `modes/_onboarding.md` Step 1 still builds `cv.md` itself. The CLI section
+> below describes the contract for when onboarding is pointed at this mode.
 
 ## The proposer-not-writer contract (read this first)
 
@@ -25,8 +26,10 @@ proposes the parsed markdown. The save is a separate, explicit step:
   answers `y`. Only then copy an existing `cv.md` to `cv.md.bak` and write. Never
   blind-overwrite a hand-tuned CV (see `DATA_CONTRACT.md`).
 
-Headless callers enforce this structurally by running the agent with
-Write/Edit/Bash disabled, so it cannot persist even by mistake.
+The web caller enforces this structurally for the CLIs the fencing layer can
+restrict (`claude`, `codex` and `pi`, see `web/src/lib/cli-fencing.mjs`): it runs
+the agent with Write/Edit/Bash disabled, so it cannot persist even by mistake.
+Other CLIs are not fenced, so for them the rule above is the only guard.
 
 ## Input
 
@@ -158,10 +161,11 @@ Here's your CV as markdown. Save it to cv.md? (y / edit / n)
 - **y:** if `cv.md` exists, copy it to `cv.md.bak` first, then write. If it is
   absent, just write.
 - **edit:** let them tweak before saving.
-- **n:** do not save; offer to adjust and re-show.
+- **n:** do not save; offer to adjust and re-show. Do not say "Saved".
 
-Then point them at the next step: "Saved. Run `/career-ops scan` to find roles, or
-paste a job URL and I'll score it against your CV."
+After a **y** (and only then), point them at the next step: "Saved. Run
+`/career-ops scan` to find roles, or paste a job URL and I'll score it against your
+CV."
 
 ## Degrade
 
