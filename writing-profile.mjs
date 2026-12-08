@@ -44,8 +44,12 @@ const LONGEST_SENTENCE_MARGIN = 1.25;
 const MEAN_SENTENCE_MARGIN = 1.15;
 const CONTRACTION_FLOOR = 0.5;
 
-const WORD = /[\p{L}\p{N}]+(?:['\u2019][\p{L}]+)*/gu;
+// A figure like "3.5" or "100,000" is one word.
+const WORD = /\p{N}+(?:[.,]\p{N}+)+|[\p{L}\p{N}]+(?:['\u2019][\p{L}]+)*/gu;
 const CONTRACTION = /\b(?:[\p{L}]+n['\u2019]t|[\p{L}]+['\u2019](?:ll|re|ve|d|m)|(?:i|it|that|there|here|he|she|what|let|who|where)['\u2019]s)\b/giu;
+
+// The pronoun "I", not the letter inside "I/O", "I.T.", "I-9" or "A/I".
+const FIRST_PERSON = /(?<![\p{L}\p{N}./-])I(?:['\u2019](?:ll|m|ve|d))?(?![\p{L}\p{N}/-]|\.\p{L})/gu;
 
 function round(n, places = 1) {
   const f = 10 ** places;
@@ -70,10 +74,30 @@ export function toParagraphs(text) {
     .filter(Boolean);
 }
 
+// A period after these does not end a sentence: titles and "vs", "e.g.", "i.e."
+// before a name, dotted initials ("U.S. Army"), and month names before a year.
+const TITLE_ABBREVIATION = /(?:^|[\s("'\u201C])(?:Mr|Mrs|Ms|Dr|Prof|St|Mt|Jr|Sr|vs|cf|Fig|approx|e\.g|i\.e)\.["'\u201D\u2019)]*$/;
+const DOTTED_INITIALS = /(?:^|[\s("'\u201C])(?:\p{Lu}\.){2,}$/u;
+const MONTH_ABBREVIATION = /(?:^|[\s("'\u201C])(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.$/;
+
+/** Put back the pieces that a split cut after an abbreviation. */
+function joinAbbreviations(pieces) {
+  const out = [];
+  for (const piece of pieces) {
+    const prev = out.at(-1);
+    if (prev !== undefined && (TITLE_ABBREVIATION.test(prev) || DOTTED_INITIALS.test(prev) || (MONTH_ABBREVIATION.test(prev) && /^\d/.test(piece)))) {
+      out[out.length - 1] = `${prev} ${piece}`;
+    } else {
+      out.push(piece);
+    }
+  }
+  return out;
+}
+
 function sentencesOf(paragraphs) {
   const out = [];
   for (const paragraph of paragraphs) {
-    const pieces = paragraph.split(/(?<=[.!?]["'\u201D\u2019)]*)\s+(?=[\p{Lu}"'\u201C(\d])/u).map((s) => s.trim()).filter(Boolean);
+    const pieces = joinAbbreviations(paragraph.split(/(?<=[.!?]["'\u201D\u2019)]*)\s+(?=[\p{Lu}"'\u201C(\d])/u).map((s) => s.trim()).filter(Boolean));
     // A greeting or a signature line is not a sentence of the writer's.
     if (pieces.length === 1 && !/[.!?]["'\u201D)]*$/.test(pieces[0]) && (pieces[0].match(WORD) ?? []).length < 5) continue;
     out.push(...pieces);
@@ -94,7 +118,7 @@ export function measure(text) {
   const words = lengths.reduce((a, b) => a + b, 0);
   const all = paragraphs.join(' ');
   const contractions = (all.match(CONTRACTION) ?? []).length;
-  const firstPerson = (all.match(/\bI(?:['\u2019](?:ll|m|ve|d))?\b/g) ?? []).length;
+  const firstPerson = (all.match(FIRST_PERSON) ?? []).length;
   const per100 = (n) => (words ? round((n / words) * 100) : 0);
   return {
     words,
