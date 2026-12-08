@@ -110,6 +110,10 @@ const MENTION_RE = new RegExp(
 // "a year of experience", "one full year". Only with experience named right
 // after it: "$100K a year, depending on experience" is pay, not a bar.
 const SINGLE_YEAR_RE = /\b(?:a|an|one)\s+(?:full\s+)?year\b/gi;
+// "a decade of experience", "two decades of experience", "half a decade". A
+// decade is ten years. Bare "decades of experience" states no figure and is
+// left out; "decade" alone is read only with a number or article before it.
+const DECADE_RE = new RegExp(`\\b(?:(half)\\s+)?(?:(a|an|one)|(${NUM}))[\\s-]*(?:\\+\\s*)?decades?\\b(?:\\s*\\+)?`, 'gi');
 // A tens word right before a single-year match: the "one" is the tail of a
 // compound dropped by the 20-year cutoff ("twenty-one year"), not a bar.
 const TENS_BEFORE_YEAR_RE = new RegExp(`(?:${TENS_WORDS.join('|')})[\\s\\u2013\\u2014-]+$`, 'i');
@@ -275,7 +279,7 @@ function toLines(input) {
  * @param {string} line
  */
 function sentences(line) {
-  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl)[.])\s+(?=[A-Z("0-9])|;\s+|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
+  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl|[Ee]xp)[.])\s+(?=[A-Z("0-9])|;\s+|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
 }
 
 /**
@@ -307,7 +311,8 @@ function headingKind(line, item) {
  */
 function hasFigure(text) {
   // A form value ("Years of experience: five") is a figure with the unit left off.
-  return /\d/.test(text) || text.search(MENTION_RE) !== -1 || YEARS_LABEL_RE.test(text);
+  return /\d/.test(text) || text.search(MENTION_RE) !== -1 || YEARS_LABEL_RE.test(text)
+    || text.search(SINGLE_YEAR_RE) !== -1 || text.search(DECADE_RE) !== -1;
 }
 
 /**
@@ -476,6 +481,15 @@ function mentionsIn(sentence, sectionKind) {
     if (TENS_BEFORE_YEAR_RE.test(sentence.slice(0, at))) continue;
     if (!SINGLE_YEAR_TRAIL.test(sentence.slice(at + m[0].length))) continue;
     consider(at, at + m[0].length, 1, null, 'year');
+  }
+
+  for (const m of sentence.matchAll(DECADE_RE)) {
+    const at = m.index ?? 0;
+    const count = m[1] ? 0.5 : m[2] ? 1 : toNumber(m[3]);
+    if (Number.isNaN(count) || count <= 0) continue;
+    // "twenty-one decades" and the like are not a bar; "a decade ago" never
+    // reaches here, the trail check in consider() drops it.
+    consider(at, at + m[0].length, count * 10, null, 'year');
   }
 
   const zh = sentence.includes('年') && ZH_EXPERIENCE.test(sentence) ? zhMentionsIn(sentence, sectionKind) : [];
