@@ -224,6 +224,7 @@ export async function withCloseDates(applications: Application[]): Promise<Appli
 
 type AppliedDateModule = {
   statusLogAppliedDates: (text: string) => Map<number, string>;
+  statusLogLastChanges: (text: string) => Map<number, string>;
   resolveAppliedDate: (app: Application, statusLogDate: string | null) => { appliedDate: string | null; appDateSource: string };
 };
 
@@ -237,7 +238,7 @@ async function loadAppliedDateModule(): Promise<AppliedDateModule | null> {
   );
   try {
     const mod = (await import(/* webpackIgnore: true */ pathToFileURL(file).href)) as Partial<AppliedDateModule>;
-    if (typeof mod.statusLogAppliedDates !== "function" || typeof mod.resolveAppliedDate !== "function") return null;
+    if (typeof mod.statusLogAppliedDates !== "function" || typeof mod.statusLogLastChanges !== "function" || typeof mod.resolveAppliedDate !== "function") return null;
     appliedDateModule = mod as AppliedDateModule;
     return appliedDateModule;
   } catch {
@@ -253,11 +254,10 @@ async function loadAppliedDateModule(): Promise<AppliedDateModule | null> {
 export async function withAppliedDates(applications: Application[]): Promise<Application[]> {
   const mod = await loadAppliedDateModule();
   const log = readApplicationStatusLog();
-  const changed = lastStatusChangeByRow(log);
-  const withChanged = applications.map((app) => ({ ...app, lastStatusChange: changed.get(app.n) ?? "" }));
-  if (!mod) return withChanged;
+  if (!mod) return applications;
   const dates = appliedDatesByRow(applications, log, mod);
-  return withChanged.map((app) => ({ ...app, appliedDate: dates.get(app.n) ?? "" }));
+  const changed = lastStatusChangeByRow(applications, log, mod);
+  return applications.map((app) => ({ ...app, appliedDate: dates.get(app.n) ?? "", lastStatusChange: changed.get(app.n) ?? "" }));
 }
 
 type PostingFactsModule = {

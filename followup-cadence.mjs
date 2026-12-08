@@ -654,6 +654,25 @@ export function statusLogAppliedDates(statusLogContent) {
   return dates;
 }
 
+// The newest ledger date per row: when its status last moved. Same fold as
+// statusLogAppliedDates, so a correction or a retraction decides the date.
+export function statusLogLastChanges(statusLogContent) {
+  const dates = new Map();
+  if (!statusLogContent) return dates;
+  let states;
+  try {
+    states = loadCanonicalStates(join(CODEBASE_ROOT, 'templates', 'states.yml'));
+  } catch (err) {
+    console.error(`[followup-cadence] cannot read canonical states, ignoring status-log.tsv: ${err.message}`);
+    return dates;
+  }
+  for (const [num, timeline] of foldObservations(parseStatusLog(statusLogContent, states).observations)) {
+    const last = timeline.filter(o => isRealCalendarDate(o.date)).pop();
+    if (last) dates.set(num, last.date);
+  }
+  return dates;
+}
+
 // Which date the cadence is measured from, and where it came from. A caller
 // cannot otherwise tell a real application date from the evaluation-date proxy,
 // so an inferred age reads exactly like a measured one — and acting on that

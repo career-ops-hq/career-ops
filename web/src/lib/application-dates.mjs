@@ -1,4 +1,3 @@
-import { parseStatusLog } from "./pipeline-sankey.mjs";
 /**
  * The day each tracker row was applied for, kept apart from the day it was
  * evaluated (the tracker's Date column).
@@ -43,19 +42,21 @@ export function appliedDatesByRow(applications, statusLogText, core) {
 }
 
 /**
- * The newest status-log date per tracker row: the last time its status moved.
- * A row with no log entry is absent from the map.
+ * The last time each tracker row's status moved, by the core's ledger rules
+ * (corrections replace a date, retractions remove one). A row with no log
+ * entry is "". Row numbers are matched as integers, so `007` finds row 7.
  *
+ * @param {Array<{n: string}>} applications
  * @param {string | null | undefined} statusLogText data/status-log.tsv, or null when absent
- * @returns {Map<string, string>} tracker row number to YYYY-MM-DD
+ * @param {{ statusLogLastChanges: (text: string) => Map<number, string> }} core followup-cadence.mjs
+ * @returns {Map<string, string>} tracker row number to YYYY-MM-DD, or ""
  */
-export function lastStatusChangeByRow(statusLogText) {
-  const latest = new Map();
-  for (const entry of parseStatusLog(statusLogText ?? "")) {
-    if (!/^\d{4}-\d{2}-\d{2}/.test(entry.date)) continue;
-    const key = String(entry.num);
-    const day = entry.date.slice(0, 10);
-    if (!latest.has(key) || day > latest.get(key)) latest.set(key, day);
+export function lastStatusChangeByRow(applications, statusLogText, core) {
+  const ledger = core.statusLogLastChanges(statusLogText ?? "");
+  const dates = new Map();
+  for (const app of applications) {
+    const num = /^\d+$/.test(String(app.n ?? "")) ? Number(app.n) : NaN;
+    dates.set(app.n, ledger.get(num) ?? "");
   }
-  return latest;
+  return dates;
 }
