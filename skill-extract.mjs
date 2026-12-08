@@ -282,13 +282,14 @@ const GO_VERB_OPENER = new RegExp(String.raw`${SENTENCE_START}Go\s+(?:[Aa]bove|[
 const EXCEL_SKILL_PATTERN = /(?<!\w)Excel(?!\w)/;
 
 // At the start of a sentence or a list item, grammar capitalizes the verb as
-// well. There "Excel at" and "Excel in" read as the verb ("Excel at
+// well. There "Excel at" and "Excel in" usually read as the verb ("Excel at
 // stakeholder management", "- Excel in a fast-paced environment"), and
 // extractSkills() removes them before EXCEL_SKILL_PATTERN runs. A list item
-// such as "- Excel at an advanced level" is lost with them, the cheaper
-// mistake by the reasoning above. No capitalized mention in the sample is
-// followed by "at" or "in", so this changes none of its postings.
-const EXCEL_VERB_OPENER = new RegExp(String.raw`${SENTENCE_START}Excel\s+(?:at|in)\b`, 'gm');
+// such as "- Excel at an advanced level" names the spreadsheet when the
+// proficiency phrase ends there. "Excel at an advanced level of stakeholder
+// management" still reads as the verb.
+const EXCEL_PROFICIENCY_LEVEL = String.raw`[ \t]+(?:an?[ \t]+)?(?:basic|intermediate|advanced|expert)[ \t]+level[ \t]*(?:$|[.,;:()])`;
+const EXCEL_VERB_OPENER = new RegExp(String.raw`${SENTENCE_START}Excel\s+(?:at\b(?!${EXCEL_PROFICIENCY_LEVEL})|in\b)`, 'gm');
 
 // 'Fine-tuning' is not in the list either, and case can't separate it from
 // prose the way it does for 'Go': "fine-tuning LLMs" is the skill, while

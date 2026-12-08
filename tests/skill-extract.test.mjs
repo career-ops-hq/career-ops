@@ -524,18 +524,24 @@ try {
   // through it. A sentence or list item that opens "Excel at" or "Excel in" is
   // the verb as well, also after "U.S." and as a list item after "and"; after a
   // noun, "at" and "in" leave the spreadsheet alone, and so do a line that goes
-  // on after "and" and a word after "e.g." or "E.G.".
+  // on after "and", a word after "e.g." or "E.G.", and an explicit proficiency
+  // level in a bulleted continuation.
   const excelNamed = ['Advanced Excel (pivot tables, VLOOKUP)', 'Microsoft Excel, Word', 'MS-Excel', 'Reporting in Excel.',
     'Skills: Excel, SQL', 'Microsoft Excel at an advanced level', 'Excel integration with Power BI',
     'Excel at stakeholder management. Reporting in Excel.', 'Microsoft Word and\nExcel at an advanced level',
-    'Office tools, e.g. Excel at an advanced level', 'Office tools, E.G. Excel at an advanced level'];
+    'Office tools, e.g. Excel at an advanced level', 'Office tools, E.G. Excel at an advanced level',
+    'Microsoft Word and\n• Excel at an advanced level',
+    'Microsoft Word or\r\n  - Excel at a basic level (pivot tables)',
+    '- Excel at intermediate level; Power BI is a plus', '- Excel at expert level.'];
   const excelProse = ['You will excel in a fast-paced environment', 'Do you excel under pressure?', 'Ambition to excel', 'Excellent written communication',
     'Excel at stakeholder management', 'Our team is growing. Excel in a fast-paced environment', '## Requirements\n- Excel in a fast-paced environment',
-    'Worked with clients in the U.S. Excel at stakeholder management.', '- Mentor colleagues; and\n- Excel in a fast-paced environment'];
+    'Worked with clients in the U.S. Excel at stakeholder management.', '- Mentor colleagues; and\n- Excel in a fast-paced environment',
+    'Mentor colleagues and\n• Excel at stakeholder management',
+    '- Excel at an advanced level of stakeholder management'];
   const excelMissed = excelNamed.filter(text => !extractSkills(text).has('Excel'));
   const excelLeaks = excelProse.filter(text => extractSkills(text).has('Excel'));
   if (excelMissed.length === 0 && excelLeaks.length === 0 && canonicalize('excel') === 'excel' && canonicalize('Excel') === 'Excel') {
-    pass('extractSkills Excel pass: the capitalized spreadsheet counts; the verb "excel", a sentence that opens "Excel at" or "Excel in", and "Excellent" do not, through extractSkills or canonicalize');
+    pass('extractSkills Excel pass: the capitalized spreadsheet counts, including proficiency phrases; verb openers and "Excellent" do not');
   } else {
     fail(`Excel handling => missed=${excelMissed.join(' | ')} leaked=${excelLeaks.join(' | ')} canonicalize(excel)=${canonicalize('excel')}`);
   }
