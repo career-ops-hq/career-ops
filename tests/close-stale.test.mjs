@@ -143,6 +143,17 @@ test('later signals skip a row: active interview, status-log transition, open fo
   });
 });
 
+test('whitespace around --today does not bypass a follow-up pinned for that day', () => {
+  const rows = [row(1, OLD, 'Pinned Co', 'Applied')];
+  const extra = { 'follow-ups.md': `- next #1 ${TODAY} (set 2026-10-20)\n` };
+  withRoot(rows, extra, ({ root }) => {
+    const result = run(root, ['--today', TODAY + ' ']);
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.deepEqual(closedNums(result.json), []);
+    assert.equal(result.json.skipped[0]?.reason, 'open-follow-up');
+  });
+});
+
 test('an active interview under another legal form of the company still skips the row', () => {
   const rows = [
     row(1, OLD, 'Kestrel Payments', 'Applied'),
