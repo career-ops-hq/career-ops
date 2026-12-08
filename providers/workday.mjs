@@ -575,12 +575,25 @@ const CXS_RE = /^https:\/\/([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com\/wday\/cxs\/
 // threw "cannot derive CXS endpoint".
 const SITE_RE = /^https:\/\/([\w-]+)\.myworkdaysite\.com\/recruiting\/([\w-]+)\/([^/?#]+)/;
 
-function makeEndpoint(origin, tenant, site, instance) {
+// The tenant id the CXS API expects for a tenant read off a hostname. A DNS
+// label cannot hold an underscore, so Workday serves a tenant whose id has one
+// (osv_chegg, vhr_otsuka, sallie_mae) on a hyphenated host (osv-chegg.wd5...),
+// and the CXS path wants the id: /wday/cxs/osv-chegg/... answers HTTP 422,
+// /wday/cxs/osv_chegg/... the board (verified live 2026-12-08 on 20 of the 34
+// hyphenated hosts in the public directory, the rest throttled or dead; the
+// 422 was 29 of a full sweep's 34 unreachable Workday boards). Tenant ids
+// never contain a hyphen, so the mapping is total. A CXS URL given as written
+// (CXS_RE) already names the id and is not touched.
+export function cxsTenantFromHost(hostTenant) {
+  return String(hostTenant).replace(/-/g, '_');
+}
+
+function makeEndpoint(origin, tenant, site, instance, cxsTenant = tenant) {
   return {
     // The board's id in the employer registry, `<tenant>/<wdN>/<site>`: what a
     // posting's listingIdentity names as its board.
     boardSlug: `${tenant}/${instance}/${site}`,
-    api: `${origin}/wday/cxs/${tenant}/${site}/jobs`,
+    api: `${origin}/wday/cxs/${cxsTenant}/${site}/jobs`,
     // externalPath is relative to the site, not the host root — without the
     // site segment the URL 404s.
     jobBase: `${origin}/${site}`,
@@ -588,7 +601,7 @@ function makeEndpoint(origin, tenant, site, instance) {
     // returns the posting's DETAIL document (GET, no body). That is the only
     // place a multi-location posting's real places exist — see
     // MULTI_LOCATION_PLACEHOLDER_RE.
-    cxsBase: `${origin}/wday/cxs/${tenant}/${site}`,
+    cxsBase: `${origin}/wday/cxs/${cxsTenant}/${site}`,
     origin,
   };
 }
@@ -632,7 +645,7 @@ function resolveEndpoint(entry) {
     const m = url.match(CAREERS_RE);
     if (!m) continue;
     const [, tenant, instance, site] = m;
-    return makeEndpoint(`https://${tenant}.${instance}.myworkdayjobs.com`, tenant, site, instance);
+    return makeEndpoint(`https://${tenant}.${instance}.myworkdayjobs.com`, tenant, site, instance, cxsTenantFromHost(tenant));
   }
   return null;
 }
@@ -1062,7 +1075,7 @@ function workdayDetailUrlFromJobUrl(jobUrl) {
   const m = String(jobUrl || '').match(WORKDAY_JOB_URL_RE);
   if (!m) return null;
   const [, origin, tenant, site, path] = m;
-  return `${origin}/wday/cxs/${tenant}/${site}${path}`;
+  return `${origin}/wday/cxs/${cxsTenantFromHost(tenant)}/${site}${path}`;
 }
 
 export function parseWorkdayResponse(json, entry) {
