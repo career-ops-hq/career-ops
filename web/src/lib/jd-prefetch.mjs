@@ -20,6 +20,10 @@ export function isTruncatedJd(text) {
 // The browser read (browser-extract.mjs --mode jd): the last server-side reader, for pages that need a
 // real browser (Dayforce) or whose host challenges Node's fetch but not a browser (Workday, #7182).
 const BROWSER_TEXT_CAP = 20_000;
+// Ask the reader for one unit past the cap. compactText() backs a cut off by one when it would split
+// a surrogate pair, so a cut at exactly the cap would come back at BROWSER_TEXT_CAP (ellipsis included)
+// and pass for a complete posting. One extra unit keeps every cut text above the cap.
+const BROWSER_REQUEST_CHARS = BROWSER_TEXT_CAP + 1;
 const BROWSER_TIMEOUT_MS = 20_000;
 const MIN_BROWSER_JD_WORDS = 80;
 // Same wording lib/jd-page-fetch.mjs appends to a cut text, so isTruncatedJd() recognises it and
@@ -185,7 +189,7 @@ export async function prefetchJd(input, run, signal) {
     if (result.code === 1 && !signal?.aborted) {
       // A plain miss: no ATS API, no structured data, no readable page text. Read it in a browser
       // here, before the worker starts, because the worker's own WebFetch may be blocked (#7507).
-      const browser = await withBrowserSlot(signal, () => run("browser-extract", [url, "--mode", "jd", "--max-chars", String(BROWSER_TEXT_CAP), "--timeout", String(BROWSER_TIMEOUT_MS)], { signal }));
+      const browser = await withBrowserSlot(signal, () => run("browser-extract", [url, "--mode", "jd", "--max-chars", String(BROWSER_REQUEST_CHARS), "--timeout", String(BROWSER_TIMEOUT_MS)], { signal }));
       return { text: browser ? browserJdText(browser, url) : null, closedEvidence: null };
     }
     if (result.code !== 0) return miss;

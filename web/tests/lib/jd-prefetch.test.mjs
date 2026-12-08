@@ -283,6 +283,22 @@ test("prefetchJd does not mark a browser read of exactly the cap as truncated", 
   assert.ok(out.text && !isTruncatedJd(out.text));
 });
 
+test("prefetchJd marks a browser read cut at a surrogate pair as truncated", async () => {
+  // The real reader backs a cut off by one unit rather than split a pair; that must not land the
+  // result back at the cap, where it would pass for a complete posting.
+  const { compactText } = await import("../../../browser-extract.mjs");
+  const filler = "Responsibilities and requirements for this role. ".repeat(500);
+  for (const offset of [19_999, 20_000]) {
+    const full = `${filler.slice(0, offset)}😀${filler}`;
+    const run = async (script, args) => {
+      if (script === "fetch-jd" || script === "read-known-jd") return { code: 1, stdout: "" };
+      return browserOk(compactText(full, Number(args[args.indexOf("--max-chars") + 1])));
+    };
+    const out = await prefetchJd(urlJ, run);
+    assert.ok(isTruncatedJd(out.text), `pair at ${offset}`);
+  }
+});
+
 test("prefetchJd treats a browser read that landed on another page as a miss", async () => {
   for (const finalUrl of ["https://jobs.example.com/search", "https://other.example.org/job/1", "https://jobs.example.com/"]) {
     const { run } = runner({ code: 1, stdout: "" }, browserOk(BROWSER_JD, { url: finalUrl }));
