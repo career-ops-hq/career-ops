@@ -53,6 +53,11 @@ export function classifyTier(title) {
     { pattern: /\bstaff\b/i, tier: 'senior', weight: 4 },
     { pattern: /\blead\b(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))/i, tier: 'senior', weight: 4 },
     { pattern: /\bsenior\b(?![\s-]+living\b)/i, tier: 'senior', weight: 4 },
+    // Spanish and Portuguese spell it with an accent ("Sénior", "Sênior").
+    { pattern: /\bs[eéê]nior\b(?![\s-]+living\b)/i, tier: 'senior', weight: 4 },
+    { pattern: /\b(?:svp|evp)\b/i, tier: 'senior', weight: 4 },
+    { pattern: /\bvice-president\b/i, tier: 'senior', weight: 4 },
+    { pattern: /\bdistinguished\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bsr\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bsr\./i, tier: 'senior', weight: 4 },
     { pattern: /\bhead\s+of\b/i, tier: 'senior', weight: 4 },
@@ -69,6 +74,13 @@ export function classifyTier(title) {
     { pattern: /\bentry\b/i, tier: 'entry', weight: 2 },
     { pattern: /\bassociate\b/i, tier: 'entry', weight: 2 },
     { pattern: /\bjunior\b/i, tier: 'entry', weight: 2 },
+    { pattern: /\bjr\b/i, tier: 'entry', weight: 2 },
+    { pattern: /\bj[uú]nior\b/i, tier: 'entry', weight: 2 },
+    { pattern: /\bfreshers?\b/i, tier: 'entry', weight: 2 },
+    // "New Grad", "New Graduate" and "Early Career" are explicit. A bare
+    // "Graduate" is left out on purpose: it is also a degree.
+    { pattern: /\bnew[\s-]+grad(?:uate)?s?\b/i, tier: 'entry', weight: 2 },
+    { pattern: /\bearly[\s-]+career\b/i, tier: 'entry', weight: 2 },
     { pattern: /\b[a-z]{2,}[\s-](i)\b/i, tier: 'entry', weight: 2 },
     { pattern: /\b(l1|l2)\b/i, tier: 'entry', weight: 2 },
 
@@ -77,6 +89,10 @@ export function classifyTier(title) {
     { pattern: /\bintern\b/i, tier: 'intern', weight: 1 },
     { pattern: /\btrainee\b/i, tier: 'intern', weight: 1 },
     { pattern: /\bco-op\b/i, tier: 'intern', weight: 1 },
+    { pattern: /\bapprentice(?:ship)?\b/i, tier: 'intern', weight: 1 },
+    { pattern: /\bworking\s+student\b/i, tier: 'intern', weight: 1 },
+    // German, French, Spanish and Portuguese words for an intern or trainee.
+    { pattern: /\b(?:werkstudent(?:in)?|praktikant(?:in)?|praktikum|azubi|auszubildende[nr]?|stagiaire|becari[oa]|pasante|est[aá]gio|estagi[aá]ri[oa])\b/i, tier: 'intern', weight: 1 },
     {
       pattern: {
         test: (t) => /\bgraduate\b/i.test(t) && /\b(program|scheme)\b/i.test(t),
@@ -119,7 +135,7 @@ export function classifyTier(title) {
     // deanship — the same doctrine the position loop below applies to
     // "Summer Intern, Director of Product". Without this the guard returns
     // early and inverts the very harm #3178 is about, on the same board.
-    const juniorAt = cleanTitle.search(/\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|entry(?:-level)?)\b/i);
+    const juniorAt = cleanTitle.search(/\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|jr|entry(?:-level)?)\b/i);
     if (juniorAt < 0 || juniorAt > associateAt) {
       const afterAssociate = cleanTitle.slice(associateAt + 'associate'.length);
       // WHITESPACE only, and at most two words of gap. Both bounds carry
@@ -134,7 +150,7 @@ export function classifyTier(title) {
       // is off the list because a firm's associate IS the junior lawyer, and
       // without the bound "Associate Counsel, Office of the General Counsel"
       // would match `general counsel` from the department name.
-      if (/^\s+(?:[a-z]+\s+){0,2}(director|vice\s+president|vp|principal|partner|chief|head\s+of|professor|dean|provost|chancellor|superintendent|general\s+counsel)\b/i.test(afterAssociate)) {
+      if (/^\s+(?:[a-z]+\s+){0,2}(director|vice[\s-]+president|vp|principal|partner|chief|head\s+of|professor|dean|provost|chancellor|superintendent|general\s+counsel)\b/i.test(afterAssociate)) {
         return 'senior';
       }
     }
@@ -145,10 +161,10 @@ export function classifyTier(title) {
   // not itself an internship. The bridge-noun set is a closed list — a generic
   // adjacency rule breaks "Junior Staff Accountant" (staff is a senior matcher but
   // not a bridge word for this construction).
-  const programBridge = /\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|entry(?:-level)?)\s+(?:program|scheme|talent|cohort)\b/i;
+  const programBridge = /\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|jr|entry(?:-level)?)\s+(?:program|scheme|talent|cohort)\b/i;
   if (programBridge.test(cleanTitle)) {
     const afterBridge = cleanTitle.replace(programBridge, ' ').trim();
-    if (/\b(chief|vp|vice\s+president|director|principal|staff|lead(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))|senior(?![\s-]+living\b)|sr\.?|head\s+of|partner)\b/i.test(afterBridge)) {
+    if (/\b(chief|vp|vice[\s-]+president|director|principal|staff|lead(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))|senior(?![\s-]+living\b)|sr\.?|head\s+of|partner)\b/i.test(afterBridge)) {
       return 'senior';
     }
   }
