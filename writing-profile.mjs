@@ -31,7 +31,9 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { stripMarkup } from './verify-cv-facts.mjs';
 
-export const PROFILE_VERSION = 1;
+// 2: sentence, word and first-person counts changed (abbreviations, figures, "I"),
+// so a profile measured by version 1 is ignored and rebuilt.
+export const PROFILE_VERSION = 2;
 /** Fewer words than this across all samples is too little to call a habit. */
 export const MIN_SAMPLE_WORDS = 300;
 /** A letter shorter than this says too little to be measured. */
@@ -76,16 +78,24 @@ export function toParagraphs(text) {
 
 // A period after these does not end a sentence: titles and "vs", "e.g.", "i.e."
 // before a name, dotted initials ("U.S. Army"), and month names before a year.
-const TITLE_ABBREVIATION = /(?:^|[\s("'\u201C])(?:Mr|Mrs|Ms|Dr|Prof|St|Mt|Jr|Sr|vs|cf|Fig|approx|e\.g|i\.e)\.["'\u201D\u2019)]*$/;
-const DOTTED_INITIALS = /(?:^|[\s("'\u201C])(?:\p{Lu}\.){2,}$/u;
+const TITLE_ABBREVIATION = /(?:^|[\s("'\u201C])(?:Mr|Mrs|Ms|Dr|Prof|vs|cf|approx|e\.g|i\.e)\.["'\u201D\u2019)]*$/;
+// These can also end a sentence ("I moved to the U.S. He stayed."), so they join
+// only when the next piece does not open like a fresh sentence.
+const AMBIGUOUS_ABBREVIATION = /(?:^|[\s("'\u201C])(?:(?:\p{Lu}\.){2,}|St\.|Mt\.|Jr\.|Sr\.|Fig\.)["'\u201D\u2019)]*$/u;
 const MONTH_ABBREVIATION = /(?:^|[\s("'\u201C])(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.$/;
+const SENTENCE_OPENER = /^["'\u201C(]*(?:I|I['\u2019](?:ll|m|ve|d)|He|She|It|We|They|You|The|This|That|These|Those|There|Then|Now|But|And|So|My|Our|His|Her|Their|After|Before|When|While|Since|Today|Later|Soon|Here|As|If|In|On|At|We['\u2019]re|It['\u2019]s)\b/;
 
 /** Put back the pieces that a split cut after an abbreviation. */
 function joinAbbreviations(pieces) {
   const out = [];
   for (const piece of pieces) {
     const prev = out.at(-1);
-    if (prev !== undefined && (TITLE_ABBREVIATION.test(prev) || DOTTED_INITIALS.test(prev) || (MONTH_ABBREVIATION.test(prev) && /^\d/.test(piece)))) {
+    if (
+      prev !== undefined &&
+      (TITLE_ABBREVIATION.test(prev) ||
+        (AMBIGUOUS_ABBREVIATION.test(prev) && !SENTENCE_OPENER.test(piece)) ||
+        (MONTH_ABBREVIATION.test(prev) && /^\d/.test(piece)))
+    ) {
       out[out.length - 1] = `${prev} ${piece}`;
     } else {
       out.push(piece);

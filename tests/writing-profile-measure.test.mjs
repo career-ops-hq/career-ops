@@ -33,3 +33,27 @@ test('the letter I inside I/O, I.T., I-9 or AI/ML is not first person', () => {
   // 4 pronouns in 10 words
   assert.equal(measure("I built it. I'm proud. I’ve shipped. I think so.").firstPersonPer100, 40);
 });
+
+test('an abbreviation that ends a sentence still ends it when a new sentence follows', () => {
+  assert.equal(measure('I moved to the U.S. I relocated in 2019.').sentences, 2);
+  assert.equal(measure('I moved to the U.S. He stayed.').sentences, 2);
+  assert.equal(measure('We met on 5th St. Then we left.').sentences, 2);
+  assert.equal(measure('I met Martin Luther King Jr. He spoke well.').sentences, 2);
+  // a name after the abbreviation is still one sentence
+  assert.equal(measure('I served in the U.S. Army for four years.').sentences, 1);
+  assert.equal(measure('I visited St. Louis last year.').sentences, 1);
+});
+
+test('the measurements version moves with the rules, so an older profile is not reused', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { loadProfile, PROFILE_VERSION } = await import('../writing-profile.mjs');
+  assert.ok(PROFILE_VERSION >= 2);
+  const root = mkdtempSync(join(tmpdir(), 'wp-ver-'));
+  mkdirSync(join(root, 'data'));
+  writeFileSync(join(root, 'data', 'writing-profile.json'), JSON.stringify({ version: 1, sample_count: 3 }));
+  assert.equal(loadProfile(root), null);
+  writeFileSync(join(root, 'data', 'writing-profile.json'), JSON.stringify({ version: PROFILE_VERSION, sample_count: 3 }));
+  assert.equal(loadProfile(root).sample_count, 3);
+});
