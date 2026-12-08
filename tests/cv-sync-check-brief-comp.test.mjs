@@ -64,6 +64,17 @@ test('stops at an indented heading after a compensation section with closing has
   assert.doesNotMatch(stdout, /Location Scoring|Private location/);
 });
 
+test('withholds the excerpt when a setext heading could start another section', t => {
+  const { run, briefPath } = fixture(t);
+  for (const underline of ['----------------', '===']) {
+    writeFileSync(briefPath, brief.replace('## Location Scoring', '\r\nLocation Scoring\r\n' + underline));
+    const { status, stdout, stderr } = run();
+    assert.equal(status, 1);
+    assert.equal(stdout, '');
+    assert.match(stderr, /Review the brief manually/);
+  }
+});
+
 test('honors the selected profile and keeps reading the brief from the data root', t => {
   const { root, run } = fixture(t);
   const selected = join(root, 'alternate.yml');

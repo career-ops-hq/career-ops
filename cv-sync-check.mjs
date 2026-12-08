@@ -91,6 +91,10 @@ function reviewBriefComp() {
   }
   const { start, bodyStart, end } = sections[0];
   const body = brief.slice(bodyStart, end);
+  // A Setext underline can end this section before the next hash-prefixed heading.
+  if (/^ {0,3}(?:-+|=+)[ \t]*$/m.test(body)) {
+    throw new Error(`Possible underlined heading in ${briefPath}. Review the brief manually.`);
+  }
   if (!normBody(body)) throw new Error(`The compensation section in ${briefPath} is empty.`);
 
   console.log(`${profilePath} · compensation`);
