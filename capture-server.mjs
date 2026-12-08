@@ -106,6 +106,16 @@ export function loadToken(dataRoot, { platform = process.platform } = {}) {
   }
   mkdirSync(path.dirname(file), { recursive: true });
   const token = randomBytes(24).toString('hex');
+  // writeFileSync's mode applies only when it creates the file, so an empty
+  // token file left with a loose mode (made by `touch`, say) is restricted
+  // before the new token goes into it.
+  if (platform !== 'win32' && existsSync(file)) {
+    try {
+      chmodSync(file, 0o600);
+    } catch (err) {
+      console.error(`capture-server: could not restrict ${file} to 0600: ${err?.message || err}`);
+    }
+  }
   writeFileSync(file, token + '\n', { mode: 0o600 });
   return { token, created: true, file };
 }
