@@ -72,6 +72,7 @@ test("readConfigFile redacts and drops comments from the source", () => {
     const r = readConfigFile(root, join(root, "config/plugins.yml"));
     assert.equal(r.status, "ok");
     assert.ok(!r.text.includes("sk-"), r.text);
+    assert.deepEqual(r.doc, { plugins: { apify: { enabled: true, api_token: REDACTED } } });
     assert.deepEqual(yaml.load(r.text), { plugins: { apify: { enabled: true, api_token: REDACTED } } });
   } finally {
     rmSync(base, { recursive: true, force: true });
@@ -116,6 +117,7 @@ test("readConfigFile shows only the picked key of the scheduled-jobs store", () 
     const r = readConfigFile(root, join(root, "data/scheduled-jobs.json"), { format: "json", pick: "jobs" });
     assert.equal(r.status, "ok");
     const doc = yaml.load(r.text);
+    assert.deepEqual(r.doc, doc);
     assert.deepEqual(Object.keys(doc), ["jobs"]);
     assert.equal(doc.jobs[0].webhook, `https://x.test/h?key=${REDACTED}`);
   } finally {

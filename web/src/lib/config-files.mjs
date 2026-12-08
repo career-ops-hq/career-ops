@@ -49,7 +49,7 @@ export function redactConfig(value) {
 
 /**
  * Read one config file, confined to `root` (the user's data folder).
- * Returns { status: "ok", text } | { status: "missing" | "outside" } | { status: "error", error }.
+ * Returns { status: "ok", text, doc } | { status: "missing" | "outside" } | { status: "error", error }.
  * The text is the redacted document re-dumped as YAML, so comments in the
  * source (which can hold a pasted key) never reach the page.
  * @param {string} root
@@ -70,7 +70,7 @@ export function readConfigFile(root, file, { format = "yaml", pick } = {}) {
   }
   if (pick && doc && typeof doc === "object") doc = { [pick]: doc[pick] ?? [] };
   const safe = redactConfig(doc ?? {});
-  return { status: "ok", text: yaml.dump(safe, { lineWidth: 120, noRefs: true }) };
+  return { status: "ok", text: yaml.dump(safe, { lineWidth: 120, noRefs: true }), doc: safe };
 }
 
 /** Names of the CAREER_OPS_* environment flags that are set; values never leave the server. */
