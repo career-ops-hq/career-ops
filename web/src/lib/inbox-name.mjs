@@ -9,12 +9,14 @@
 // import it.
 
 // Keys that name a posting rather than a visit: `jk`, `vjk`, `gh_jid`, `id`,
-// `jobId`, `job_id`, `req`, `reqId`, `postingId`, and a numeric `pid` (the
-// Microsoft careers posting id url-key.mjs reads). An exact list, so
+// `jobId`, `job_id`, `req`, `reqId`, `postingId`, and a numeric `pid` on
+// apply.careers.microsoft.com only (the posting id url-key.mjs reads there). An exact list, so
 // `tracking_id` or `session_id` never pass for one.
 const POSTING_ID_KEY = /^(v?jk|gh_jid|j?id|job_?id|req(_?id)?|posting_?id)$/i;
 const OPAQUE_VALUE = /^[A-Za-z0-9_-]{1,40}$/;
-const isPostingId = (k, v) => (POSTING_ID_KEY.test(k) && OPAQUE_VALUE.test(v)) || (k === "pid" && /^\d{1,20}$/.test(v));
+const MICROSOFT_CAREERS = "apply.careers.microsoft.com";
+const isPostingId = (host, k, v) =>
+  (POSTING_ID_KEY.test(k) && OPAQUE_VALUE.test(v)) || (host === MICROSOFT_CAREERS && k === "pid" && /^\d{1,20}$/.test(v));
 
 /**
  * @param {string} url
@@ -25,7 +27,7 @@ export function urlName(url) {
     const u = new URL(String(url));
     const host = u.hostname.replace(/^www\./, "");
     const path = u.pathname.replace(/\/+$/, "");
-    const ids = [...u.searchParams].filter(([k, v]) => isPostingId(k, v));
+    const ids = [...u.searchParams].filter(([k, v]) => isPostingId(host, k, v));
     return host + path + (ids.length ? "?" + ids.map(([k, v]) => `${k}=${v}`).join("&") : "");
   } catch {
     return String(url || "");

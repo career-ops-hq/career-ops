@@ -30,6 +30,7 @@ test("two Indeed postings on the same path keep their jk apart", () => {
   assert.equal(urlName("https://apply.careers.microsoft.com/careers?pid=101&domain=microsoft.com"), "apply.careers.microsoft.com/careers?pid=101");
   assert.notEqual(urlName("https://apply.careers.microsoft.com/careers?pid=101"), urlName("https://apply.careers.microsoft.com/careers?pid=102"));
   assert.equal(urlName("https://x.test/job?pid=abc"), "x.test/job");
+  assert.equal(urlName("https://x.test/job?pid=12345"), "x.test/job");
 });
 
 test("only the posting id is shown: no tracking, email, token, login or fragment", () => {
