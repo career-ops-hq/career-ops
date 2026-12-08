@@ -159,6 +159,23 @@ for (const httpStatus of [403, 200]) {
   });
 }
 
+test('an Akamai denial that echoes a very long URL is still refused', async () => {
+  const longUrl = `https://careers.acme.example/jobs/backend-engineer?${'utm_source=feed&'.repeat(60)}`;
+  const bodyText = `Access Denied
+You don't have permission to access "${longUrl}" on this server.
+Reference #18.redacted
+https://errors.edgesuite.net/18.redacted`;
+  assert.ok(bodyText.length > 600);
+  const before = jdsFiles();
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText, title: 'Access Denied', h1: 'Access Denied' });
+  await assert.rejects(
+    () => archiveUrl(browser, 'https://careers.acme.example/jobs/backend-engineer', { role: 'Backend Engineer' }),
+    /refusing to archive.*access.denied/i,
+  );
+  assert.equal(pdfCalled(), false);
+  assert.deepEqual(jdsFiles(), before);
+});
+
 test('a real posting discussing access-denied errors is still archived', async () => {
   const bodyText = 'Backend Engineer at Acme. Investigate Access Denied errors and improve permission checks in production services. Requirements: software development, incident diagnosis, and reliable service delivery.';
   const { browser, pdfCalled } = makeFakeBrowser({ bodyText });

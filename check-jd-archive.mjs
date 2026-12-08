@@ -337,6 +337,18 @@ const NON_CONTENT_MARKERS = [
 // separate lookup from the boolean hasEmbeddedJdArchive() below so the two
 // stay independently testable while sharing the exact same stripped-section
 // input.
+// The Akamai reference line repeated in its error URL is specific enough to
+// refuse at any length: a denial that echoes a long job URL outgrows the
+// short-page gate, and no real posting repeats a reference token in an
+// errors.edgesuite.net URL.
+const AKAMAI_REFERENCE_RE = /reference\s*#([\w.]+)\s+https?:\/\/errors\.edgesuite\.net\/\1\b/i;
+
+export function detectAkamaiReferenceDenial(text) {
+  return AKAMAI_REFERENCE_RE.test(text)
+    ? NON_CONTENT_MARKERS.find(marker => marker.category === 'access-denied')
+    : null;
+}
+
 export function detectNonContentMarker(strippedSection) {
   for (const marker of NON_CONTENT_MARKERS) {
     if (marker.re.test(strippedSection)) return marker;

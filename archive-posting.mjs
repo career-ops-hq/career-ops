@@ -35,7 +35,7 @@ import { cloudflareInterstitial } from './liveness-core.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { detectNonContentMarker, MIN_ARCHIVE_CHARS } from './check-jd-archive.mjs';
+import { detectAkamaiReferenceDenial, detectNonContentMarker, MIN_ARCHIVE_CHARS } from './check-jd-archive.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -75,7 +75,7 @@ export async function postingPdfText(bytes, { expectedText = '', title = '', com
       if (text.length > 300000) throw new Error('refusing to archive: PDF text exceeds the posting limit');
     }
     if (text.trim().length < MIN_ARCHIVE_CHARS) throw new Error('refusing to archive: PDF has insufficient readable posting text');
-    const marker = pageTexts.map(pageText => pageText.trim().length <= NON_CONTENT_PAGE_MAX_CHARS ? detectNonContentMarker(pageText) : null).find(Boolean) ?? null;
+    const marker = pageTexts.map(pageText => pageText.trim().length <= NON_CONTENT_PAGE_MAX_CHARS ? detectNonContentMarker(pageText) : detectAkamaiReferenceDenial(pageText)).find(Boolean) ?? null;
     if (marker) throw new Error(`refusing to archive: PDF ${marker.reason}`);
     const normalize = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     const extracted = normalize(text);
@@ -476,7 +476,7 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     }
     const nonContentMarker = bodyText.length <= NON_CONTENT_PAGE_MAX_CHARS
       ? detectNonContentMarker(bodyText)
-      : null;
+      : detectAkamaiReferenceDenial(bodyText);
     if (nonContentMarker) {
       throw new Error(`refusing to archive: page ${nonContentMarker.reason}`);
     }
