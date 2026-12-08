@@ -1225,13 +1225,14 @@ const CLAUSE_OPENER = /^(?:when|whenever|while|since|because|that|as|if|where|un
 const PREPOSITION_OPENER = /^(?:after|before)$/i;
 const PAY_MODIFIERS = new Set(['annual', 'yearly', 'quarterly', 'monthly', 'performance', 'midyear', 'mid-year', 'year-end', 'first', 'second', 'final', 'formal', 'salary', 'compensation', 'pay', 'probation', 'six-month', 'three-month']);
 const PAY_NOUNS = new Set(['tax', 'taxes', 'deduction', 'deductions', 'bonus', 'bonuses', 'commission', 'commissions', 'relocation', 'probation', 'review', 'reviews', 'appraisal', 'appraisals', 'incentive', 'incentives', 'benefits', 'allowances', 'allowance', 'pf', 'epf', 'esop', 'esops', 'equity', 'stock', 'rsu', 'rsus', 'overtime', 'onboarding', 'joining', 'training', 'confirmation']);
+const PAY_DETERMINERS = new Set(['the', 'a', 'an', 'our', 'your', 'their', 'its', 'his', 'her', 'this', 'each', 'every']);
 // A pay noun phrase: optional qualifiers, then a pay noun ("annual review",
 // "tax", "performance appraisal"). Anything else is the start of a clause.
 function followsPayNounPhrase(tokens, from) {
   for (let i = from; i < tokens.length; i += 1) {
     const t = tokens[i].toLowerCase();
     if (PAY_NOUNS.has(t)) return true;
-    if (!PAY_MODIFIERS.has(t)) return false;
+    if (!PAY_MODIFIERS.has(t) && !PAY_DETERMINERS.has(t)) return false;
   }
   return false;
 }
@@ -1262,8 +1263,11 @@ function isPayRevisionLead(gap) {
   }
   return !clause.some((t) => REVISION_PRONOUN.has(t));
 }
+// A pay label can sit a determiner and a pay noun phrase before "raised"
+// ("Salary before the annual review raised to"), past CONTEXT_CHARS.
+const REVISION_REACH = 24;
 function isNonSalaryFigure(text, index, length) {
-  const before = text.slice(Math.max(0, index - CONTEXT_CHARS), index).split(/\n|[;!?]|\.\s/).at(-1);
+  const before = text.slice(Math.max(0, index - CONTEXT_CHARS - REVISION_REACH), index).split(/\n|[;!?]|\.\s/).at(-1);
   const after = text.slice(index + length, index + length + CONTEXT_CHARS).split(/\n|[;!?]|\.\s/, 1)[0];
   const context = before + ' '.repeat(length) + after;
   let closest = Infinity;
