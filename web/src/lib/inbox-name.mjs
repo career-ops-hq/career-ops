@@ -2,9 +2,10 @@
 // company or role: nothing was fetched to read them from. Instead of " · ",
 // such a row is named by its URL's host and path, plus any posting-id query
 // param (an Indeed `jk`, a Greenhouse `gh_jid`), which tells two postings on
-// the same board apart. Only id-like keys with a short opaque value are shown,
-// so tracking params, emails or tokens never reach the screen; no scheme,
-// "www.", login or fragment either. Kept as plain .mjs so `node --test` can
+// the same board apart. Only an exact list of posting-id keys with a short
+// opaque value is shown, so tracking params and params like `email` or
+// `token` never reach the screen; no scheme, "www.", login or fragment
+// either. The value of an id key is shown as it is: it names the posting. Kept as plain .mjs so `node --test` can
 // import it.
 
 // Keys that name a posting rather than a visit: `jk`, `vjk`, `gh_jid`, `id`,
