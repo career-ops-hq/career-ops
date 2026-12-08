@@ -353,6 +353,8 @@ function latinHeadingKind(line, item) {
  * @param {'required'|'preferred'|'unclear'} fallback
  * @returns {'required'|'preferred'|'unclear'}
  */
+const BARE_FIGURE_WORDS = new Set(['preferred', 'ideally', 'ideal', 'required', 'nice', 'to', 'have', 'plus', 'bonus', 'desired', 'desirable', 'optional', 'a', 'is', 'are', 'but', 'and', 'or', 'better', 'minimum', 'min', 'max', 'of']);
+
 function mentionKind(sentence, at, fallback) {
   /** @type {{pos: number, kind: 'required'|'preferred'}[]} */
   const cues = [];
@@ -392,7 +394,11 @@ function mentionKind(sentence, at, fallback) {
     for (const y of clause.matchAll(/(?:years?|yrs?|decades?)\b/gi)) {
       if (EXPERIENCE_TRAIL.test(clause.slice((y.index ?? 0) + y[0].length))) return true;
     }
-    return false;
+    // "15+ preferred", "ideally 8": a bare figure with only cue words around it
+    // is an experience figure whose unit was left off.
+    const rest = clause.replace(new RegExp(`\\b(?:${Object.keys(WORD_NUMBERS).join('|')})\\b`, 'gi'), ' ').replace(/[\d.+,()\s-]+/g, ' ');
+    return !/\b(?:years?|yrs?|decades?|months?)\b/i.test(clause)
+      && rest.split(/\s+/).filter(Boolean).every((w) => BARE_FIGURE_WORDS.has(w.toLowerCase()));
   };
   const foreignPreferred = (pos) => clauseOf(pos) !== own && hasFigure(clauseOf(pos));
   if (trailing && !foreignPreferred(trailing.index ?? 0)) return 'preferred';

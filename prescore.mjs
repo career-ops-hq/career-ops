@@ -857,7 +857,7 @@ const CUR = `[$€£¥₹]|(?:${ISO_CODES.join('|')})`;
 // Cap grouped runs: without this bound the trailing-currency scan retries
 // every suffix of a long grouped number with no currency, taking quadratic time.
 // Five groups already exceed any plausible salary in supported currencies.
-const NUM = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?:[.,]\d+)?\s*[kK]?`;
+const NUM = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?:[.,]\d+)?(?:\s*[kK])?`;
 
 // Range connectors between the two bounds: "-"/"to" in English, "et"/"à" in
 // French ("entre 75 000 EUR et 90 000 EUR", "de 50 000 EUR à 70 000 EUR"),
@@ -868,7 +868,7 @@ const RANGE_CONNECTOR = '(?:[-–—~〜]|to|et|à|bis)';
 
 // Leading currency: "$120,000 - $150,000", "EUR 80k-100k", "£95,000".
 const COMP_LEAD_RE = new RegExp(
-  `(${CUR})\\s*(${NUM})(?:\\s*${RANGE_CONNECTOR}\\s*(?:${CUR})?\\s*(${NUM}))?`,
+  `(${CUR})\\s*(${NUM})(?:\\s*${RANGE_CONNECTOR}\\s*(?:(?:${CUR})\\s*)?(${NUM}))?`,
   'gi',
 );
 // Trailing currency: "80.000 - 100.000 EUR", "1,200,000 JPY". Symbols are not
@@ -878,7 +878,7 @@ const COMP_LEAD_RE = new RegExp(
 // EUR et 90 000 EUR"). Capture groups: 1 = lo, 2 = the code repeated after lo
 // (ignored), 3 = hi, 4 = the code that closes the match.
 const COMP_TRAIL_RE = new RegExp(
-  `\\b(${NUM})\\s*(?:(${ISO_CODES.join('|')}))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*((?:${ISO_CODES.join('|')}|euros?)\\b|[€£])`,
+  `\\b(${NUM})(?:\\s*(${ISO_CODES.join('|')}))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*((?:${ISO_CODES.join('|')}|euros?)\\b|[€£])`,
   'gi',
 );
 
@@ -1202,12 +1202,12 @@ function isOpenLowerBound(before, after, hi) {
     || (!hi && /\b(?:from|starting\s+at|starts?\s+at|at\s+least)\s*$/i.test(before.trimEnd()));
 }
 
-// An explicit bonus, stipend or budget is not an annual pay band, even when
+// An explicit bonus, stipend, budget or company funding/revenue figure is not an annual pay band, even when
 // it exceeds the magnitude heuristic below. Choose the nearest label within
 // the same short clause so "Base $150k, bonus $50k" keeps its actual salary.
 // Unlabelled bands and localized salary wording remain accepted: requiring an
 // English salary keyword would turn ordinary non-English disclosures unknown.
-const COMP_KIND_RE = /\b(?:(bonus|stipend|allowance|budget|sign[- ]on)|salary|base(?:\s+pay)?|wages?|annual\s+pay|ctc|ote)\b/gi;
+const COMP_KIND_RE = /\b(?:(bonus|stipend|allowance|budget|sign[- ]on|raised|funding|funded|valuation|investment|series\s+[a-f]|revenue|arr)|salary|base(?:\s+pay)?|wages?|annual\s+pay|ctc|ote)\b/gi;
 function isNonSalaryFigure(text, index, length) {
   const before = text.slice(Math.max(0, index - CONTEXT_CHARS), index).split(/\n|[;!?]|\.\s/).at(-1);
   const after = text.slice(index + length, index + length + CONTEXT_CHARS).split(/\n|[;!?]|\.\s/, 1)[0];
@@ -1242,7 +1242,7 @@ const LPA_NUM = String.raw`(?:\d{1,4}(?:\.\d+)?|\.\d+)`;
 // A figure starts at a digit or a leading dot (".5"), never inside another number;
 // "Rs.5" is the rupee abbreviation followed by 5.
 const LPA_START = String.raw`(?:(?<![\w.])|(?<=\bRs\.))`;
-const LPA_BOUND_CURRENCY = String.raw`(?:₹|INR|Rs\.?)?\s*`;
+const LPA_BOUND_CURRENCY = String.raw`(?:(?:₹|INR|Rs\.?)\s*)?`;
 const LPA_RE = new RegExp(`${LPA_START}(${LPA_NUM})(?:\\s*(?:[-–—]|to)\\s*${LPA_BOUND_CURRENCY}(${LPA_NUM}))?\\s*lpa\\b`, 'gi');
 /** The same notation in a single profile value, where one match is all that is wanted. */
 const LPA_FLOOR_RE = new RegExp(LPA_RE.source, 'i');
@@ -1253,7 +1253,7 @@ const LPA_MULTIPLIER = 100_000;
  * counts only with an Indian currency marker in front of it or an annual
  * marker behind it: "15 lakh users" and "10 crore downloads" stay out.
  */
-const LAKH_RE = new RegExp(`${LPA_START}(${LPA_NUM})(?:[ \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]*(lakhs?|lacs?|crores?|cr)?\\s*(?:[-–—]|to)\\s*${LPA_BOUND_CURRENCY}(${LPA_NUM}))?[ \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]*(lakhs?|lacs?|crores?|cr)\\b\\.?`, 'gi');
+const LAKH_RE = new RegExp(`${LPA_START}(${LPA_NUM})(?:(?:[ \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]*(lakhs?|lacs?|crores?|cr))?\\s*(?:[-–—]|to)\\s*${LPA_BOUND_CURRENCY}(${LPA_NUM}))?[ \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]*(lakhs?|lacs?|crores?|cr)\\b\\.?`, 'gi');
 const LAKH_CURRENCY_BEFORE_RE = /(?:₹|\bINR|\bRs\.?)\s*$/i;
 const LAKH_ANNUAL_AFTER_RE = /^\s*(?:per\s+annum|p\.?\s?a\.?|per\s+year|annually|yearly|\/\s*(?:yr|year))\b(?!\s+active\b)/i;
 const LAKH_MULTIPLIERS = { lakh: 100_000, lac: 100_000, crore: 10_000_000, cr: 10_000_000 };
