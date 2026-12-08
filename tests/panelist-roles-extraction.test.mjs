@@ -69,3 +69,8 @@ test('calendar entries: last-first names merge, rooms/groups/non-participants ar
   const names = analyzePanel(ICS, table).panelists.map((p) => p.name);
   assert.deepEqual(names, ['Jane Doe', 'Kim Park', 'Rivera, Jordan PhD']);
 });
+
+test('a leading space in a parenthesized title does not drop the panelist', () => {
+  assert.equal(trimTitle(' Sr. Recruiter'), 'Sr. Recruiter');
+  assert.deepEqual(pairs('Panel: Jane Doe ( Sr. Recruiter)'), [['Jane Doe', 'Sr. Recruiter']]);
+});

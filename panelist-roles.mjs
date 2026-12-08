@@ -154,7 +154,7 @@ const ABBREV_OPENS_TITLE = new RegExp(`^(?:(?:${TITLE_ABBREV})\\.\\s+)*(?:${TITL
 
 /** Cut a raw title segment down to the title itself. */
 export function trimTitle(raw) {
-  let t = String(raw ?? '');
+  let t = String(raw ?? '').trim();
   // sentence end or clause break
   const endRe = /\.(?:\s|$)|;/g;
   let em;
