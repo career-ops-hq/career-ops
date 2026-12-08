@@ -74,3 +74,27 @@ test('a leading space in a parenthesized title does not drop the panelist', () =
   assert.equal(trimTitle(' Sr. Recruiter'), 'Sr. Recruiter');
   assert.deepEqual(pairs('Panel: Jane Doe ( Sr. Recruiter)'), [['Jane Doe', 'Sr. Recruiter']]);
 });
+
+const ics1 = (desc, cn) => `BEGIN:VCALENDAR
+BEGIN:VEVENT
+SUMMARY:Interview loop
+DESCRIPTION:${desc}
+ATTENDEE;CN="${cn}":mailto:x@example.test
+END:VEVENT
+END:VCALENDAR`;
+
+test('review round 4: dotted credentials, nested brackets, completed abbreviation, do/dos/das', () => {
+  // Doe, Jane Ph.D. keeps its original order instead of becoming "Jane Ph.D. Doe"
+  const r1 = analyzePanel(ics1('Panel: Jane Doe - Recruiter', 'Doe, Jane Ph.D.'), table);
+  assert.ok(!r1.panelists.some((p) => p.name === 'Jane Ph.D. Doe'));
+  // a balanced nested bracket is a whole title
+  assert.deepEqual(pairs('Panel: Jane Doe (Head of Talent (EMEA))'), [['Jane Doe', 'Head of Talent (EMEA)']]);
+  // a bare completed abbreviation ends the title, an opening one does not
+  assert.deepEqual(pairs('Jane Doe - Exec. Please contact the recruiter for directions.').map((p) => p[1]), ['Exec']);
+  assert.equal(trimTitle('Exec. Director'), 'Exec. Director');
+  assert.equal(trimTitle('Sr. Recruiter'), 'Sr. Recruiter');
+  // do/dos/das surname particles merge a reversed calendar name
+  const r2 = analyzePanel(ics1('Panel: Ana dos Santos Silva - Engineering Manager', 'dos Santos Silva, Ana'), table);
+  assert.deepEqual(r2.panelists.map((p) => p.name), ['Ana dos Santos Silva']);
+  assert.equal(r2.roles.find((x) => x.role === 'unknown'), undefined);
+});

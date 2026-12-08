@@ -152,6 +152,10 @@ const TITLE_ABBREV = 'sr|jr|snr|asst|assoc|exec';
 // ("Account Exec."), so the period ends the sentence instead.
 const ABBREV_OPENS_TITLE = new RegExp(`^(?:(?:${TITLE_ABBREV})\\.\\s+)*(?:${TITLE_ABBREV})$`, 'i');
 
+// "Exec." is also a complete title ("Jane Doe - Exec. Please contact ..."), so
+// it opens a longer one only when a title word follows ("Exec. Director").
+const EXEC_OPENS_TITLE = /^\s*(?:director|assistant|assistants|recruiter|producer|secretary|officer|vp|chef|editor|manager|partner|sourcer|coordinator)\b/i;
+
 /** Cut a raw title segment down to the title itself. */
 export function trimTitle(raw) {
   let t = String(raw ?? '').trim();
@@ -159,7 +163,8 @@ export function trimTitle(raw) {
   const endRe = /\.(?:\s|$)|;/g;
   let em;
   while ((em = endRe.exec(t)) !== null) {
-    if (em[0][0] !== ';' && ABBREV_OPENS_TITLE.test(t.slice(0, em.index))) continue;
+    if (em[0][0] !== ';' && ABBREV_OPENS_TITLE.test(t.slice(0, em.index))
+      && !(/(?:^|\s)exec$/i.test(t.slice(0, em.index)) && !EXEC_OPENS_TITLE.test(t.slice(em.index + em[0].length)))) continue;
     t = t.slice(0, em.index);
     break;
   }
@@ -254,14 +259,25 @@ export function extractPanelists(text, table) {
 
     // 1b. Name (Title): the title in brackets, only when it carries a title
     // word, so "(he/him)" or "(Zoom host)" is not read as one.
-    const parenRe = new RegExp(`(${NAME_SRC})\\s*\\(([^()]{2,${MAX_TITLE}})\\)`, 'gu');
+    const parenRe = new RegExp(`(${NAME_SRC})\\s*\\(`, 'gu');
     let pm;
     while ((pm = parenRe.exec(line)) !== null) {
+      // The closing bracket that balances this one, so "(Head of Talent (EMEA))" is whole.
+      let depth = 1;
+      let end = parenRe.lastIndex;
+      while (end < line.length && depth > 0) {
+        if (line[end] === '(') depth += 1;
+        else if (line[end] === ')') depth -= 1;
+        end += 1;
+      }
+      if (depth !== 0) continue;
+      const inner = line.slice(parenRe.lastIndex, end - 1);
+      if (inner.length < 2 || inner.length > MAX_TITLE) continue;
       const name = trimName(pm[1]);
       if (!name) continue;
       const before = line.slice(0, pm.index).replace(/,\s*$/, '').replace(/(?:\b(?:hi|hello|hey|dear|thanks|thank you)\b[\s,]*)+$/i, '');
       if (before.trim() && !CONTEXT_OK.test(before) && !/\)\s*$/.test(before)) continue;
-      const title = trimTitle(pm[2]);
+      const title = trimTitle(inner);
       if (title && hasKeyword(title, table)) add(name, title, 'name-paren-title');
     }
 
@@ -310,7 +326,7 @@ export function extractPanelists(text, table) {
 const NAME_SUFFIX = /^(?:jr|sr|ii|iii|iv|phd|md|mba|cpa|pmp|esq|cfa|dds|rn)\.?$/i;
 
 // Surname particles: "van der Berg", "de la Cruz", "von der Leyen".
-const NAME_PARTICLE = /^(?:van(?:\s+(?:der|de|den|'t))?|von(?:\s+(?:der|dem|zum))?|de(?:\s+(?:la|las|los|l))?|der|den|ten|ter|di|da|del(?:la|lo)?|le|la|du|des|op(?:\s+de)?|het|al|el|bin|ibn)\b/i;
+const NAME_PARTICLE = /^(?:van(?:\s+(?:der|de|den|'t))?|von(?:\s+(?:der|dem|zum))?|de(?:\s+(?:la|las|los|l))?|der|den|ten|ter|di|da|del(?:la|lo)?|do|dos|das|le|la|du|des|op(?:\s+de)?|het|al|el|bin|ibn)\b/i;
 
 /** "Doe, Jane" (the form calendars write) -> "Jane Doe", so it matches the same person named in the text. */
 function lastFirstToFirstLast(cn) {
@@ -318,7 +334,7 @@ function lastFirstToFirstLast(cn) {
   if (!m) return cn;
   const last = m[1].trim();
   const first = m[2].trim();
-  if (first.split(/\s+/).some((w) => NAME_SUFFIX.test(w)) || first.split(/\s+/).length > 2) return cn;
+  if (first.split(/\s+/).some((w) => NAME_SUFFIX.test(w.replace(/\.(?=.)/g, ''))) || first.split(/\s+/).length > 2) return cn;
   // A long surname is left alone unless its particles give it away ("van der
   // Berg, Pieter"), so an organisation name is never flipped.
   if (last.split(/\s+/).length > 2 && !NAME_PARTICLE.test(last)) return cn;
