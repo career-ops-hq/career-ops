@@ -183,7 +183,11 @@ func canonicalRegionPart(part string) string {
 	}
 	words := strings.Fields(part)
 	if len(words) > 1 && words[0] == strings.ToUpper(words[0]) && len([]rune(words[0])) == 2 && unicode.IsLetter([]rune(words[0])[0]) && unicode.IsLetter([]rune(words[0])[1]) {
-		return strings.ToUpper(words[0]) + " " + titleCase(strings.Join(words[1:], " "))
+		// Case the whole part, so a connector after the code ("US or Canada")
+		// is not the first run of its own call and keeps its lower case.
+		cased := strings.Fields(titleCase(part))
+		cased[0] = strings.ToUpper(words[0])
+		return strings.Join(cased, " ")
 	}
 	return titleCase(part)
 }
