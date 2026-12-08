@@ -40,10 +40,10 @@ export function useStartApply() {
     };
   }, []);
 
-  const openDest = (dest: ApplyDest, company: string) => {
+  const openDest = (dest: ApplyDest, company: string, notice?: string) => {
     // usePathname() drops the query and hash. The list filter and the row anchor live there.
     const { pathname, search, hash } = window.location;
-    const args = applyOpenArgs({ dest, company, from: `${pathname}${search}${hash}` });
+    const args = applyOpenArgs({ dest, company, from: `${pathname}${search}${hash}`, notice });
     if (!args) return;
     apply.open(args.url, args.opts);
     router.push(args.href);
@@ -69,10 +69,10 @@ export function useStartApply() {
         return;
       }
       if (j.status === "resolved" && j.applyUrl) {
-        if (j.writeError) {
-          setError(t("Opened the application form, but could not save the link to the report."));
-        }
-        openDest({ ...dest, url: j.applyUrl }, company);
+        const notice = j.writeError
+          ? t("Opened the application form, but could not save the link to the report.")
+          : undefined;
+        openDest({ ...dest, url: j.applyUrl }, company, notice);
         return;
       }
       setChoice({

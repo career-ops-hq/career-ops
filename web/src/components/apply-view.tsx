@@ -1,6 +1,6 @@
 "use client";
 
-import { Loader2, Wand2, Asterisk, Paperclip, Sparkles, ArrowUpRight, ShieldCheck, RotateCcw, FileCheck2, AlertTriangle, Terminal, Check, ScanLine, PenLine, CheckCircle2, Info, ExternalLink, MousePointerClick, ArrowLeft, ClipboardCheck } from "lucide-react";
+import { Loader2, Wand2, Asterisk, Paperclip, Sparkles, ArrowUpRight, ShieldCheck, RotateCcw, FileCheck2, AlertTriangle, Terminal, Check, ScanLine, PenLine, CheckCircle2, Info, ExternalLink, MousePointerClick, ArrowLeft, ClipboardCheck, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { ApplyIssue, DriveStep } from "@/lib/apply/issue";
@@ -42,9 +42,30 @@ export function ApplyView() {
   const t = useT();
   const [input, setInput] = useState("");
 
+  const noticeBanner = a.notice ? (
+    <div
+      role="status"
+      className="mb-4 flex max-w-2xl items-start justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300"
+    >
+      <div className="flex items-start gap-2.5">
+        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-500" />
+        <span>{a.notice}</span>
+      </div>
+      <button
+        type="button"
+        onClick={a.clearNotice}
+        aria-label={t("Dismiss")}
+        className="rounded p-0.5 text-amber-800 transition-colors hover:text-amber-900 dark:text-amber-400 dark:hover:text-amber-200"
+      >
+        <X className="size-4" />
+      </button>
+    </div>
+  ) : null;
+
   if (a.status === "idle" || a.status === "error") {
     return (
       <div>
+        {noticeBanner}
         <div className="flex max-w-2xl items-center gap-2 rounded-full border border-border bg-surface/70 py-1.5 pl-4 pr-1.5 shadow-sm transition focus-within:border-brand/50 focus-within:shadow-md">
           <input
             value={input}
@@ -122,6 +143,7 @@ export function ApplyView() {
   return (
     <div className="mx-auto max-w-2xl">
       <style>{STYLE}</style>
+      {noticeBanner}
 
       {/* journey: Read → Draft → Review */}
       <PhaseRail phase={phase} />
