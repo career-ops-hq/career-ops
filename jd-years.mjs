@@ -382,7 +382,18 @@ function mentionKind(sentence, at, fallback) {
   if (inOwn.length > 0 && inOwn.every(c => c.kind === inOwn[0].kind)) return inOwn[0].kind;
   // A hyphenated count ("a 3-person team") is not an experience figure,
   // but a hyphenated year mention ("3-year experience") is one.
-  const hasFigure = (i) => new RegExp(`\\d+(?:\\.\\d)?(?!\\s*-(?!\\s*years?\\b)\\p{L})|\\b(?:${Object.keys(WORD_NUMBERS).join('|')})\\b|\\b(?:a|an|one)\\s+(?:full\\s+)?(?:year|decade)\\b`, 'iu').test(sentence.slice(bounds[i] + 1, bounds[i + 1]));
+  // A clause owns a cue only when it holds an experience figure of its own:
+  // "a year abroad" is a figure but not an experience one, so in "Preferred: a
+  // year abroad, 5 years of experience" the cue still reaches the 5 years.
+  const hasFigure = (i) => {
+    const clause = sentence.slice(bounds[i] + 1, bounds[i + 1]);
+    if (!new RegExp(`\\d+(?:\\.\\d)?(?!\\s*-(?!\\s*years?\\b)\\p{L})|\\b(?:${Object.keys(WORD_NUMBERS).join('|')})\\b|\\b(?:a|an|one)\\s+(?:full\\s+)?(?:year|decade)\\b`, 'iu').test(clause)) return false;
+    if (/\bexperience\b|\bexp\b/i.test(clause)) return true;
+    for (const y of clause.matchAll(/(?:years?|yrs?|decades?)\b/gi)) {
+      if (EXPERIENCE_TRAIL.test(clause.slice((y.index ?? 0) + y[0].length))) return true;
+    }
+    return false;
+  };
   const foreignPreferred = (pos) => clauseOf(pos) !== own && hasFigure(clauseOf(pos));
   if (trailing && !foreignPreferred(trailing.index ?? 0)) return 'preferred';
   for (let i = cues.length - 1; i >= 0; i--) {

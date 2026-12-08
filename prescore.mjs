@@ -1238,8 +1238,12 @@ function isNonSalaryFigure(text, index, length) {
  * reached only through a connector, so a long digit run cannot make the two
  * number groups backtrack against each other.
  */
-const LPA_NUM = String.raw`\d{1,4}(?:\.\d+)?`;
-const LPA_RE = new RegExp(`\\b(${LPA_NUM})(?:\\s*(?:[-–—]|to)\\s*(${LPA_NUM}))?\\s*lpa\\b`, 'gi');
+const LPA_NUM = String.raw`(?:\d{1,4}(?:\.\d+)?|\.\d+)`;
+// A figure starts at a digit or a leading dot (".5"), never inside another number;
+// "Rs.5" is the rupee abbreviation followed by 5.
+const LPA_START = String.raw`(?:(?<![\w.])|(?<=\bRs\.))`;
+const LPA_BOUND_CURRENCY = String.raw`(?:₹|INR|Rs\.?)?\s*`;
+const LPA_RE = new RegExp(`${LPA_START}(${LPA_NUM})(?:\\s*(?:[-–—]|to)\\s*${LPA_BOUND_CURRENCY}(${LPA_NUM}))?\\s*lpa\\b`, 'gi');
 /** The same notation in a single profile value, where one match is all that is wanted. */
 const LPA_FLOOR_RE = new RegExp(LPA_RE.source, 'i');
 const LPA_MULTIPLIER = 100_000;
@@ -1249,9 +1253,9 @@ const LPA_MULTIPLIER = 100_000;
  * counts only with an Indian currency marker in front of it or an annual
  * marker behind it: "15 lakh users" and "10 crore downloads" stay out.
  */
-const LAKH_RE = new RegExp(`\\b(${LPA_NUM})(?:\\s*(?:[-–—]|to)\\s*(${LPA_NUM}))?[ \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]*(lakhs?|lacs?|crores?|cr)\\b\\.?`, 'gi');
+const LAKH_RE = new RegExp(`${LPA_START}(${LPA_NUM})(?:[ \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]*(lakhs?|lacs?|crores?|cr)?\\s*(?:[-–—]|to)\\s*${LPA_BOUND_CURRENCY}(${LPA_NUM}))?[ \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]*(lakhs?|lacs?|crores?|cr)\\b\\.?`, 'gi');
 const LAKH_CURRENCY_BEFORE_RE = /(?:₹|\bINR|\bRs\.?)\s*$/i;
-const LAKH_ANNUAL_AFTER_RE = /^\s*(?:per\s+annum|p\.?\s?a\.?|per\s+year|annually|yearly|\/\s*(?:yr|year))\b/i;
+const LAKH_ANNUAL_AFTER_RE = /^\s*(?:per\s+annum|p\.?\s?a\.?|per\s+year|annually|yearly|\/\s*(?:yr|year))\b(?!\s+active\b)/i;
 const LAKH_MULTIPLIERS = { lakh: 100_000, lac: 100_000, crore: 10_000_000, cr: 10_000_000 };
 
 /**
@@ -1319,9 +1323,14 @@ export function extractJdComp(jdText) {
     const before = text.slice(Math.max(0, m.index - 12), m.index).split(/\r?\n/).at(-1);
     const after = text.slice(m.index + m[0].length, m.index + m[0].length + 20);
     if (!LAKH_CURRENCY_BEFORE_RE.test(before) && !LAKH_ANNUAL_AFTER_RE.test(after)) continue;
-    const unit = m[3].toLowerCase().replace(/s$/, '');
-    m.multiplier = LAKH_MULTIPLIERS[unit];
-    lpa.push(m);
+    // groups: 1 low, 2 optional unit after the low bound ("10 lakh - 2 crore"), 3 high, 4 unit
+    const multiplierOf = (u) => LAKH_MULTIPLIERS[u.toLowerCase().replace(/s$/, '')];
+    const hiMultiplier = multiplierOf(m[4]);
+    lpa.push(Object.assign([m[0], m[1], m[3]], {
+      index: m.index,
+      loMultiplier: m[2] ? multiplierOf(m[2]) : hiMultiplier,
+      hiMultiplier,
+    }));
   }
   // A figure the LPA or lakh notation already reads ("₹18 LPA") is not also a
   // currency-led figure: that read it as 18 rupees next to the real 1,800,000.
@@ -1412,8 +1421,8 @@ export function extractJdComp(jdText) {
     const { before, after } = figureContext(text, m.index, m[0].trimEnd().length);
     annual.push({
       index: m.index,
-      min: Math.min(lo, hi) * (m.multiplier ?? LPA_MULTIPLIER),
-      max: Math.max(lo, hi) * (m.multiplier ?? LPA_MULTIPLIER),
+      min: Math.min(lo * (m.loMultiplier ?? LPA_MULTIPLIER), hi * (m.hiMultiplier ?? LPA_MULTIPLIER)),
+      max: Math.max(lo * (m.loMultiplier ?? LPA_MULTIPLIER), hi * (m.hiMultiplier ?? LPA_MULTIPLIER)),
       // "from ₹18 LPA": the currency mark sits between the cue and the figure.
       open: isOpenLowerBound(before.replace(LAKH_CURRENCY_BEFORE_RE, ''), after, m[2]),
       currency: 'INR',
