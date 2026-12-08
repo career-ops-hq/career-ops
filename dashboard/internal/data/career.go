@@ -34,8 +34,10 @@ var (
 	// unescape in tracker-parse.mjs markdownLinkDestination().
 	reMarkdownDestEscape = regexp.MustCompile(`\\([\\()<> ])`)
 	reBatchID            = regexp.MustCompile(`(?m)^\*\*Batch ID:\*\*\s*(\d+)`)
-	reDiscardReasons     = regexp.MustCompile(`(?s)discard_reasons:\s*\n((?:\s*-\s*.+?\n)+)`)
-	reDiscardItem        = regexp.MustCompile(`\s*-\s*([^\n]+)`)
+	reDiscardKey         = regexp.MustCompile(`^discard_reasons:\s*$`)
+	reDiscardItem        = regexp.MustCompile(`^\s*-\s+(\S.*)$`)
+	reRemoteColon        = regexp.MustCompile(`(?i)\*\*Remote:\*\*\s*(.+)`)
+	reCompColon          = regexp.MustCompile(`(?i)\*\*Comp:\*\*\s*(.+)`)
 )
 
 // resolveReportPath converts a report link from the tracker into a path
@@ -791,9 +793,13 @@ func LoadReportSummary(careerOpsPath, reportPath string) (archetype, tldr, remot
 
 	if m := reRemote.FindStringSubmatch(text); m != nil {
 		remote = cleanTableCell(m[1])
+	} else if m := reRemoteColon.FindStringSubmatch(text); m != nil {
+		remote = cleanTableCell(m[1])
 	}
 
 	if m := reComp.FindStringSubmatch(text); m != nil {
+		comp = cleanTableCell(m[1])
+	} else if m := reCompColon.FindStringSubmatch(text); m != nil {
 		comp = cleanTableCell(m[1])
 	}
 
@@ -1444,17 +1450,43 @@ func LoadReportDiscardReasons(careerOpsPath, reportPath string) []string {
 	}
 	text := string(content)
 
-	match := reDiscardReasons.FindStringSubmatch(text)
-	if len(match) < 2 {
-		return nil
-	}
-
-	itemsMatch := reDiscardItem.FindAllStringSubmatch(match[1], -1)
+	// Read the YAML list line by line: it ends at the first line that is not
+	// an item, so the closing "---" of the front matter is never a reason.
 	var reasons []string
-	for _, item := range itemsMatch {
-		reasons = append(reasons, strings.TrimSpace(item[1]))
+	inList := false
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if !inList {
+			inList = reDiscardKey.MatchString(line)
+			continue
+		}
+		m := reDiscardItem.FindStringSubmatch(line)
+		if m == nil {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			break
+		}
+		if reason := SanitizeTerminalText(yamlScalar(m[1])); reason != "" {
+			reasons = append(reasons, reason)
+		}
 	}
 	return reasons
+}
+
+// yamlScalar returns a one-line YAML scalar without its surrounding quotes.
+func yamlScalar(raw string) string {
+	v := strings.TrimSpace(raw)
+	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+		if u, err := strconv.Unquote(v); err == nil {
+			return strings.TrimSpace(u)
+		}
+		return strings.TrimSpace(v[1 : len(v)-1])
+	}
+	if len(v) >= 2 && v[0] == '\'' && v[len(v)-1] == '\'' {
+		return strings.TrimSpace(strings.ReplaceAll(v[1:len(v)-1], "''", "'"))
+	}
+	return v
 }
 
 // SaveAnonymousStat records an anonymized win stat to data/reported-hires.tsv.
