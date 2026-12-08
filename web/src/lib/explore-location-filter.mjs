@@ -5,10 +5,10 @@ export function exploreFilterFromProfile(profile) {
 }
 
 /** Prompt text appended after the output contract; empty for "flexible" so the default prompt is unchanged. */
-export function exploreLocationClause(filter) {
+export function exploreLocationClause(filter, profilePath = "config/profile.yml") {
   if (filter !== "strict") return "";
-  return `- LOCATION IS A HARD PRE-FILTER for this user: their policy is config/profile.yml's
-  compensation.location_flexibility and location section (read them, do not hardcode a copy).
+  return `- LOCATION IS A HARD PRE-FILTER for this user: read compensation.location_flexibility
+  and the location section in ${JSON.stringify(profilePath)}; do not hardcode a copy.
   This overrides the generous-finder rule for location only. DISCARD any posting whose location
   is clearly outside that policy; do not include it with a caveat. Still INCLUDE + flag in "why"
   when the location is genuinely ambiguous from the shallow signal (for example "Remote" with no
