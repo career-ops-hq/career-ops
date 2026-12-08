@@ -158,6 +158,18 @@ test('formatPipelineRow writes a row the parser reads back', () => {
   assert.equal(formatPipelineRow([U(2)]), `- [ ] ${U(2)}`);
 });
 
+test('an upper-case scheme is a URL, kept as written', () => {
+  const url = 'HTTPS://Jobs.Example.com/acme/1';
+  assert.equal(entryUrl(parsePipelineEntry(`- [ ] ${url} | Acme | Engineer`)), url);
+});
+
+test('a non-ASCII capture name is a local JD reference; a path is not', () => {
+  const ref = 'local:jds/2026-12-08-株式会社アクメ-engineer-pasted-1a2b3c4d.md';
+  assert.equal(entryLocalRef(parsePipelineEntry(`- [ ] ${ref} | 株式会社アクメ | Engineer`)), ref);
+  assert.equal(entryLocalRef(parsePipelineEntry('- [ ] local:jds/../secrets.md | Acme')), null);
+  assert.equal(entryLocalRef(parsePipelineEntry('- [ ] local:jds/a b.md | Acme')), null);
+});
+
 test('entryLabels reads labeled cells after the first, with or without a space', () => {
   const entry = parsePipelineEntry(`- [ ] ${U(1)} | Acme | Engineer | Yrs:3-5 | note: keep | rank: 4.0/5 — fit`);
   assert.deepEqual(entryLabels(entry), { yrs: '3-5', note: 'keep', rank: '4.0/5 — fit' });

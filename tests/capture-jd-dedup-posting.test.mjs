@@ -63,3 +63,7 @@ test('the CLI writes no second row and no second capture', () => {
   try { captures = readdirSync(join(root, 'jds')); } catch { /* no jds/ at all: nothing captured */ }
   assert.deepEqual(captures, []);
 });
+
+test('a stored URL with an upper-case scheme is the same posting', () => {
+  assert.equal(urlAlreadyPresent('- [ ] HTTPS://example.com/jobs/1 | Acme | Engineer\n', 'HTTPS://example.com/jobs/1'), true);
+});

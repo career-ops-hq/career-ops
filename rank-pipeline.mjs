@@ -188,7 +188,7 @@ export function heuristicSegment(entry, targets) {
  */
 export function parsePendingEntries(text) {
   return pipelineEntries(text)
-    .filter(entry => !entry.checked && !entry.indented && entryLabels(entry).rank === undefined)
+    .filter(entry => !entry.checked && !entry.indented && !entry.line.includes(RANK_LABEL) && entryLabels(entry).rank === undefined)
     .map(({ index, line, cells }) => ({
       index,
       raw: line,
