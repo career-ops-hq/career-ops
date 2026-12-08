@@ -4,6 +4,7 @@ import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { readJsonObject } from "@/lib/json-body";
 import { EVALUATION_GATE_REASONS } from "@/lib/evaluation-gate.mjs";
+import { boundedOutput, oneLine } from "@/lib/run-log-format.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,21 +23,9 @@ type Body = {
 };
 
 // The client sends at most the last 8,000 characters of a run's output; the
-// caps only bound what an arbitrary local request can make this route hold
-// and write.
+// cap (with the output cap in run-log-format.mjs) only bounds what an
+// arbitrary local request can make this route hold and write.
 const MAX_BODY_BYTES = 1024 * 1024;
-const MAX_OUTPUT_CHARS = 100_000;
-
-// The log is read back by the CLI assistant, so a field meant for one line
-// stays on one line: a newline in it would start a heading of its own.
-const oneLine = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String(v)).replace(/[\r\n\u2028\u2029]+/g, " ").trim();
-
-// Keep the end of an oversized output: that is where the verdict is.
-function boundedOutput(v: unknown): string {
-  const text = typeof v === "string" ? v : "";
-  if (text.length <= MAX_OUTPUT_CHARS) return text;
-  return `[earlier output truncated]\n${text.slice(-MAX_OUTPUT_CHARS)}`;
-}
 
 // Persist a finished worker's log as markdown under a web-managed dir so the CLI
 // assistant can read past runs ("what did we find on that Anthropic role?").
