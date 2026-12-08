@@ -35,6 +35,7 @@ import { readFileSync, writeFileSync } from 'fs';
 
 import { isMainModule } from './lib/is-main-module.mjs';
 import { makeHttpCtx } from './providers/_http.mjs';
+import { decodeEntities } from './providers/_html-entities.mjs';
 import { resolveCompany, deriveSlug, SLUG_RE } from './discover-ats.mjs';
 import { jaccardSimilarity, hardMismatch } from './jd-similarity.mjs';
 import greenhouse from './providers/greenhouse.mjs';
@@ -102,43 +103,8 @@ export function linkedInJobId(raw) {
   return cur && /^\d+$/.test(cur) ? cur : null;
 }
 
-/** The named entities LinkedIn actually emits in topcard text. */
-const NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-
-/**
- * Decode HTML entities in ONE pass.
- *
- * Deliberately a single regex rather than a chain of .replace() calls. Chaining
- * double-unescapes: decoding `&amp;` first rewrites `&amp;lt;` to `&lt;`, which
- * the next replacement then turns into `<`, so a company literally named
- * "A&lt;B" would come out as "A<B" (CodeQL js/double-escaping). One pass
- * consumes each entity exactly once and never re-scans its own output.
- *
- * An unrecognized or out-of-range entity is left verbatim: this text becomes a
- * company name and a job title used for matching, where a wrong character is
- * worse than an undecoded one.
- *
- * @param {string} s
- * @returns {string}
- */
-function decodeEntities(s) {
-  return String(s ?? '').replace(
-    /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,31}));/g,
-    (match, dec, hex, name) => {
-      if (dec !== undefined || hex !== undefined) {
-        const code = dec !== undefined ? Number.parseInt(dec, 10) : Number.parseInt(hex, 16);
-        // Valid Unicode scalar values only; surrogates and out-of-range are left as-is.
-        if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return match;
-        return String.fromCodePoint(code);
-      }
-      const named = NAMED_ENTITIES[name.toLowerCase()];
-      return named === undefined ? match : named;
-    },
-  );
-}
-
 function collapse(s) {
-  return decodeEntities(s).replace(/\s+/g, ' ').trim();
+  return decodeEntities(String(s ?? '')).replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -601,6 +567,9 @@ function runSelfTest() {
   check(parseGuestPosting('<h2 class="topcard__title">Sales &amp;lt;3 Ops</h2>').title === 'Sales &lt;3 Ops', 'decodeEntities leaves an escaped entity escaped');
   check(parseGuestPosting('<h2 class="topcard__title">R&nosuchentity; Dev</h2>').title === 'R&nosuchentity; Dev', 'decodeEntities leaves an unknown entity verbatim');
   check(parseGuestPosting('<h2 class="topcard__title">Bad&#xD800; Dev</h2>').title === 'Bad&#xD800; Dev', 'decodeEntities refuses a surrogate code point');
+  check(parseGuestPosting('<h2 class="topcard__title">caf&eacute; Lead</h2>').title === 'café Lead', 'decodeEntities decodes &eacute;');
+  check(parseGuestPosting('<h2 class="topcard__title">Founder&rsquo;s Office</h2>').title === 'Founder’s Office', 'decodeEntities decodes &rsquo;');
+  check(parseGuestPosting('<h2 class="topcard__title">Bad&#1; Dev</h2>').title === 'Bad&#1; Dev', 'decodeEntities leaves C0 control &#1; verbatim');
 
   // candidateSlugs - each source rescues cases the other loses (verified live:
   // "Gradial"/gradialai resolves from the name, "Assembled"/assembledhq only
