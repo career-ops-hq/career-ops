@@ -1223,7 +1223,18 @@ const CLAUSE_OPENER = /^(?:when|whenever|while|since|because|that|as|if|where|un
 // tax", "before deductions"). Anything else after them is a clause of its own
 // ("after Acme raised", "after the round raised", "after we raised").
 const PREPOSITION_OPENER = /^(?:after|before)$/i;
+const PAY_MODIFIERS = new Set(['annual', 'yearly', 'quarterly', 'monthly', 'performance', 'midyear', 'mid-year', 'year-end', 'first', 'second', 'final', 'formal', 'salary', 'compensation', 'pay', 'probation', 'six-month', 'three-month']);
 const PAY_NOUNS = new Set(['tax', 'taxes', 'deduction', 'deductions', 'bonus', 'bonuses', 'commission', 'commissions', 'relocation', 'probation', 'review', 'reviews', 'appraisal', 'appraisals', 'incentive', 'incentives', 'benefits', 'allowances', 'allowance', 'pf', 'epf', 'esop', 'esops', 'equity', 'stock', 'rsu', 'rsus', 'overtime', 'onboarding', 'joining', 'training', 'confirmation']);
+// A pay noun phrase: optional qualifiers, then a pay noun ("annual review",
+// "tax", "performance appraisal"). Anything else is the start of a clause.
+function followsPayNounPhrase(tokens, from) {
+  for (let i = from; i < tokens.length; i += 1) {
+    const t = tokens[i].toLowerCase();
+    if (PAY_NOUNS.has(t)) return true;
+    if (!PAY_MODIFIERS.has(t)) return false;
+  }
+  return false;
+}
 /**
  * The text between a pay label and "raised". Inside the label's own noun
  * phrase ("Salary for our team raised to") the label governs. After a comma, a
@@ -1242,7 +1253,7 @@ function isPayRevisionLead(gap) {
   let boundary = false;
   tokens.forEach((tok, i) => {
     const opens = CLAUSE_OPENER.test(tok)
-      || (PREPOSITION_OPENER.test(tok) && !PAY_NOUNS.has((tokens[i + 1] ?? '').toLowerCase()));
+      || (PREPOSITION_OPENER.test(tok) && !followsPayNounPhrase(tokens, i + 1));
     if (tok === ',' || opens) { start = i + 1; boundary = true; }
   });
   const clause = tokens.slice(start).map((t) => t.toLowerCase().replace(/['’]s$/, ''));

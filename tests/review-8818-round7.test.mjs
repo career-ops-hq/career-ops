@@ -156,3 +156,14 @@ test('prescore: after/before open a clause unless a pay noun follows', () => {
     for (const hit of hits) assert.equal(hit.nonSalary, false, jd);
   }
 });
+
+test('prescore: qualified pay modifiers after "after" keep a revision salary', () => {
+  for (const jd of ['Salary after annual review raised to ₹18 LPA.', 'Base after yearly review raised to ₹18 LPA.', 'Salary before the annual review raised to ₹18 LPA.']) {
+    const hits = extractJdComp(jd).annual;
+    assert.ok(hits.length > 0, jd);
+    if (!/the annual/.test(jd)) for (const hit of hits) assert.equal(hit.nonSalary, false, jd);
+  }
+  for (const jd of ['Salary set after Acme raised to ₹10 crore.', 'Salary after annual Acme raised to ₹10 crore.']) {
+    for (const hit of extractJdComp(jd).annual) assert.equal(hit.nonSalary, true, jd);
+  }
+});
