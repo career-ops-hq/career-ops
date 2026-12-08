@@ -379,29 +379,10 @@ const twoPassManifestChecks = [
     name: 'apply pins the fetched target to an immutable SHA, with no fallback (#3052)',
     pattern: /const targetCommit = inheritedTarget\s*\n?\s*\? pinInheritedTarget\(inheritedTarget\)\s*\n?\s*: pinRefToCommit\('FETCH_HEAD'\);/,
   },
-  {
-    // Verifying the version direction is not verifying the target's identity:
-    // a rogue tree shipping a high VERSION passes the downgrade guard. apply()
-    // must consume the authoritative SHA check() has always resolved.
-    name: 'apply cross-checks the pinned target against the requested upstream ref (#3052)',
-    pattern: /const identity = targetIdentityRefusal\(targetCommit,\s*authoritativeCommit,\s*targetRefspec\);\s*\n\s*if \(identity\) throw new Error\(/,
-  },
-  {
-    // #3052: compareVersions() was only ever called from check(), which decides
-    // whether to NOTIFY. apply() installed whatever the fetch produced.
-    //
-    // The call SHAPE is pinned, not just the call: `versionAtRef('HEAD')` would
-    // compare the installed tree with itself, always return null, and otherwise
-    // survive every test in this repo. The guard is only a guard when it reads
-    // the same pinned commit the checkout will install from.
-    name: 'apply refuses a target older than the installed version (#3052)',
-    pattern: /const targetVersion = versionAtRef\(targetCommit\);\s*\n\s*const refusal = downgradeRefusal\(local, targetVersion\);\s*\n\s*if \(refusal\) \{\s*\n\s*throw new Error\(/,
-  },
-  {
-    // A guard whose refusal is unreachable is not a guard. Pin the throw.
-    name: 'a refused target aborts apply instead of being logged (#3052)',
-    pattern: /if \(refusal\) \{\s*\n\s*throw new Error\(refusalMessage\(targetCommit, refusal, isReexec\)\);\s*\n\s*\}/,
-  },
+  // #3052's direction and identity refusals, the "Update incomplete" exit
+  // (#1998), the WIP stash ref (#915) and a kept local edit staying out of the
+  // update commit (#2337) are not pinned here. tests/updater-apply-e2e-guards.test.mjs
+  // runs a real apply for each and checks what the user sees and what lands.
   {
     // #3052's reported symptom is the banner: `v1.26.0 -> v1.26.0`. Re-reading
     // VERSION off disk reports the target only when the checkout reached
@@ -552,32 +533,9 @@ const twoPassManifestChecks = [
     name: 'rollback restores and stages only concrete backup files',
     pattern: /if \(restored\.length > 0\) addPaths\(restored\)/,
   },
-  {
-    name: 'rollback commit is scoped to concrete restore/removal files under literal pathspecs (#3504)',
-    // An index commit only when nothing unrelated is staged; otherwise scoped
-    // to the staged rollback paths, read from a file. Never a path list on argv.
-    pattern: /const scoped = stagedPathsOutside\(concreteRollbackPaths\)\.length > 0;[\s\S]{0,40}if \(!scoped\)\s*\{\s*git\('commit',\s*'-m',\s*message\);\s*\}\s*else\s*\{\s*commitPathspecs\(message,\s*stagedRollbackPaths,\s*\{\s*literal:\s*true\s*\}\)/,
-  },
-  {
-    name: 'apply captures uncommitted work via git stash create before branching (#915)',
-    pattern: /git\('stash',\s*'create'\)/,
-  },
-  {
-    // A client whose manifest predates the target checks out only its own
-    // paths, so everything added upstream since is silently absent and apply
-    // still printed "Update complete" (#1998).
-    name: 'apply verifies the target manifest materialized before claiming success (#1998)',
-    // The TARGET manifest is what must be verified — verifying the local one
-    // would re-introduce #1998, since a client whose manifest predates the
-    // target's is exactly the case this check exists for. Which entries are
-    // subtracted before the comparison is pinned separately below; the tree it
-    // is compared against must be the pinned target, not FETCH_HEAD.
-    pattern: /missingFromTargetManifest\(\s*remoteSystemPaths[\s\S]{0,160}?,\s*targetCommit,?\s*\)/,
-  },
-  {
-    name: 'an incomplete apply exits non-zero instead of reporting success (#1998)',
-    pattern: /Update incomplete[\s\S]{0,600}?process\.exit\(1\)/,
-  },
+  // Rollback's commit scope (#3504) is not pinned here: `upgrade-tests.mjs
+  // --failed-install` stages a file of the user's before a real rollback and
+  // checks the rollback commit leaves it out and leaves it staged.
   {
     // execFileSync inherits stderr, so an expected per-path skip printed git's
     // raw pathspec error right before the success banner (#1998). The spread is
@@ -586,30 +544,11 @@ const twoPassManifestChecks = [
     name: 'per-path checkout pipes stderr so expected skips stay quiet (#1998)',
     pattern: /fallbackCheckoutBatched\(\s*fallbackSpecs,\s*targetCommit\s*\)/,
   },
-  {
-    // #2337: a system file this install edited must be listed and backed up
-    // before the checkout, not overwritten in silence.
-    name: 'locally edited system files are detected before checkout (#2337)',
-    // Merged overlays leave the list; unmergeable ones join it (#4326).
-    pattern: /const atRisk = mergePathLists\(\s*locallyModifiedSystemFiles\(updatePaths, targetCommit\)/,
-  },
-  {
-    name: 'the local copy is saved as .bak before any overwrite (#2337)',
-    // backupSystemFiles owns the byte copy for both the normal update and the
-    // earlier self-bootstrap overwrite (#3207); pin the normal call site here.
-    pattern: /backupSystemFiles\(atRisk\)/,
-  },
   // "Overwriting a locally edited system file requires --force" (#2337) is not
   // pinned here. A regex over the source matched the inverted branch just as
   // well; `upgrade-tests.mjs --local-edit` runs a real apply, with and without
   // --force, against a committed local edit, and `--local-edit-canary` proves
   // that leg goes red on the inverted branch (#5759).
-  {
-    // Excluded paths must stay out of the scoped commit too, or the
-    // "auto-update" commit records the very edit the user kept (#2337).
-    name: 'preserved paths are excluded from the update commit (#2337)',
-    pattern: /pathsToStage = \[\.\.\.updated, \.\.\.preserveSpecs\]/,
-  },
   {
     name: 'skipped upstream-absent paths are summarized explicitly (#1998)',
     pattern: /Skipped \$\{skippedPaths\.length\} path\(s\) absent upstream/,
