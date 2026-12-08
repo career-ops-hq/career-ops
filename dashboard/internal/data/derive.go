@@ -138,21 +138,31 @@ func isBareSymbol(tok string) bool {
 }
 
 // reDollarPrefix is a currency prefix written right before a dollar sign:
-// "A$", "C$", "NZ$", "HK$", "S$".
+// "A$", "C$", "NZ$", "HK$", "S$". Only the few bytes before the "$" are
+// searched: one boundary rune plus up to three letters.
 var reDollarPrefix = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])([A-Z]{1,3})$`)
 
 // withDollarPrefix moves a span that starts at "$" back over a currency prefix
 // glued to it, so "A$150K-200K" keeps its Australian identity instead of
-// reading as "$150K-200K". "US$" is dollars and stays as the bare "$" span.
+// reading as "$150K-200K". "US$" and "USD$" are dollars and stay as the bare
+// "$" span.
 func withDollarPrefix(notes string, start int) int {
 	if start <= 0 || notes[start] != '$' {
 		return start
 	}
-	m := reDollarPrefix.FindStringSubmatchIndex(notes[:start])
-	if m == nil || notes[m[2]:m[3]] == "US" {
+	window := notes[:start]
+	if len(window) > 8 {
+		window = window[len(window)-8:]
+	}
+	m := reDollarPrefix.FindStringSubmatchIndex(window)
+	if m == nil {
 		return start
 	}
-	return m[2]
+	prefix := window[m[2]:m[3]]
+	if prefix == "US" || prefix == "USD" {
+		return start
+	}
+	return start - (len(window) - m[2])
 }
 
 // hasLeadingZeroAmount reports whether a money span holds an integer written
