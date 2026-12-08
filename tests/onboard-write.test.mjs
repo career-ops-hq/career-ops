@@ -289,6 +289,22 @@ test('a forced rewrite reports the backup where it really is, also outside the d
   } finally { cleanup(dir); cleanup(elsewhere); }
 });
 
+test('a backslash in a POSIX file name stays in the reported backup path', { skip: process.platform === 'win32' }, () => {
+  const { dir, res } = run(ANSWERS);
+  try {
+    assert.equal(res.status, 0, describeSpawn(res));
+    const custom = join(dir, 'my\\portals.yml');
+    writeFileSync(custom, 'title_filter:\n  positive: ["Mine"]\n');
+    const env = { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: custom };
+    for (const k of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE']) delete env[k];
+    const forced = spawnSync(process.execPath, [SCRIPT, '--answers', join(dir, 'answers.json'), '--force', '--only', 'portals'], { encoding: 'utf8', env });
+    assert.equal(forced.status, 0, describeSpawn(forced));
+    const { backedUp } = JSON.parse(forced.stdout);
+    assert.ok(backedUp[0].startsWith('my\\portals.yml.bak-'), backedUp[0]);
+    assert.match(readFileSync(join(dir, backedUp[0]), 'utf8'), /Mine/);
+  } finally { cleanup(dir); }
+});
+
 test('a flag with no value, or with another flag as its value, exits 1 and writes nothing', () => {
   const dir = mkdtempSync(join(tmpdir(), 'onboard-write-'));
   try {

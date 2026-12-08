@@ -4,7 +4,7 @@
 // fields change, so every comment and every tracked company survives.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { compileKeyword, foldTitle } from './title-keywords.mjs';
@@ -430,7 +430,7 @@ export function main(argv = process.argv.slice(2)) {
     // inside it, else absolute (CAREER_OPS_PROFILE / CAREER_OPS_PORTALS can
     // point outside the root).
     const fromRoot = relative(root, resolve(backup));
-    backedUp.push(fromRoot && !fromRoot.startsWith('..') && !isAbsolute(fromRoot) ? fromRoot.split('\\').join('/') : resolve(backup));
+    backedUp.push(fromRoot && !fromRoot.startsWith('..') && !isAbsolute(fromRoot) ? fromRoot.split(sep).join('/') : resolve(backup));
   });
   planned.forEach((t, i) => {
     if (t.keep) return;
