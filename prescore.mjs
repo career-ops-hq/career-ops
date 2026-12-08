@@ -1208,6 +1208,18 @@ function isOpenLowerBound(before, after, hi) {
 // Unlabelled bands and localized salary wording remain accepted: requiring an
 // English salary keyword would turn ordinary non-English disclosures unknown.
 const COMP_KIND_RE = /\b(?:(bonus|stipend|allowance|budget|sign[- ]on|raised|funding|funded|valuation|investment|series\s+[a-f]|revenue|arr)|salary|compensation|base(?:\s+pay)?|wages?|annual\s+pay|ctc|ote)\b/gi;
+const REVISION_AMOUNT = String.raw`(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*\d[\d.,]*(?:\s*(?:-|–|to)\s*\d[\d.,]*)?\s*(?:lpa|lakhs?|crores?|cr|k|m|l)?`;
+const REVISION_TO_RE = new RegExp(String.raw`^\s+(?:from\s+${REVISION_AMOUNT}\s+)?to\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*$`, 'iu');
+const REVISION_FROM_RE = /^\s+from\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*$/i;
+const COMPANY_SUBJECT_RE = /\b(?:we|our|us|they|their|company|investors?|round|funding|firm|startup|team|founders?)\b/i;
+const REVISION_AMOUNT_RE = new RegExp(REVISION_AMOUNT, 'giu');
+/** The text between a pay label and "raised": words, at most the previous amount, no company subject. */
+function isPayRevisionLead(gap) {
+  if (COMPANY_SUBJECT_RE.test(gap)) return false;
+  const amounts = gap.match(REVISION_AMOUNT_RE) || [];
+  if (amounts.filter((x) => /\d/.test(x)).length > 1) return false;
+  return /^[\p{L}\s,'’-]*$/u.test(gap.replace(REVISION_AMOUNT_RE, ' '));
+}
 function isNonSalaryFigure(text, index, length) {
   const before = text.slice(Math.max(0, index - CONTEXT_CHARS), index).split(/\n|[;!?]|\.\s/).at(-1);
   const after = text.slice(index + length, index + length + CONTEXT_CHARS).split(/\n|[;!?]|\.\s/, 1)[0];
@@ -1219,16 +1231,20 @@ function isNonSalaryFigure(text, index, length) {
   for (const match of context.matchAll(COMP_KIND_RE)) {
     if (match.index >= before.length + length
       && /\b(?:plus|and|with)\b/i.test(context.slice(before.length + length, match.index))) continue;
-    // "Salary raised to ₹8 LPA" is a pay revision, not company capital: only a
-    // "raised" that follows a pay label in the same clause, and whose "to"
-    // leads straight into the figure, is a revision. "We raised to date $10M"
-    // and "We raised to $10M" keep the funding label.
+    // "Salary raised to ₹8 LPA" is a pay revision, not company capital. A
+    // "raised" is a revision when a pay label governs it: the text between them
+    // is words, plus at most the previous amount ("Salary ₹8 LPA was raised to
+    // ₹18 LPA", "Base ₹8 LPA, raised to ₹10 LPA"), with no company subject
+    // ("Base ₹8 LPA, we raised to INR 10 crore" is funding). Its "to" must lead
+    // straight into the figure, optionally after "from <amount>". "We raised
+    // to date $10M" and "We raised to $10M" keep the funding label.
     const raisedGoverned = match[1] && /^raised$/i.test(match[1]) && payLabelEnd >= 0
-      && /^[\p{L}\s'’-]*$/u.test(context.slice(payLabelEnd, match.index));
+      && isPayRevisionLead(context.slice(payLabelEnd, match.index));
     if (!match[1]) payLabelEnd = match.index + match[0].length;
     else if (!raisedGoverned) payLabelEnd = -1;
     if (match[1] && raisedGoverned && match.index + match[0].length <= before.length
-      && /^\s+to\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*$/i.test(context.slice(match.index + match[0].length, before.length))) continue;
+      && (REVISION_TO_RE.test(context.slice(match.index + match[0].length, before.length))
+        || REVISION_FROM_RE.test(context.slice(match.index + match[0].length, before.length)))) continue;
     const distance = match.index < before.length
       ? before.length - match.index - match[0].length
       : match.index - before.length - length;

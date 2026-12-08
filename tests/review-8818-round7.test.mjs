@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractJdComp } from '../prescore.mjs';
+import { extractJdComp, profileFloor, scoreComp } from '../prescore.mjs';
 
 // CodeRabbit round 7: "raised to date" is still company capital; only a
 // "raised to <figure>" pay revision should skip the funding label.
@@ -64,4 +64,31 @@ test('prescore: the pay label must govern the raised revision', () => {
     for (const hit of extractJdComp(jd).annual) assert.equal(hit.nonSalary, false, jd);
   }
   for (const hit of extractJdComp('We raised to INR 10 crore.').annual) assert.equal(hit.nonSalary, true);
+});
+
+test('prescore: a revised salary stays salary after an explicit previous amount', () => {
+  for (const jd of [
+    'Salary ₹8 LPA was raised to ₹18 LPA.',
+    'Base ₹8 LPA, raised to ₹10 LPA.',
+    'Salary raised from ₹8 LPA to ₹10 LPA.',
+  ]) {
+    const hits = extractJdComp(jd).annual;
+    assert.ok(hits.length > 0, jd);
+    for (const hit of hits) assert.equal(hit.nonSalary, false, jd);
+  }
+  for (const jd of [
+    'Base ₹8 LPA, we raised to INR 10 crore from investors.',
+    'Base ₹8 LPA. The company raised to ₹10 LPA from investors.',
+  ]) {
+    const hits = Object.fromEntries(extractJdComp(jd).annual.map((h) => [h.raw, h.nonSalary]));
+    assert.equal(hits['8 LPA'], false, jd);
+    const funding = Object.entries(hits).filter(([raw]) => raw !== '8 LPA');
+    for (const [, ns] of funding) assert.equal(ns, true, jd);
+  }
+});
+
+test('prescore: the revised figure scores against the floor', () => {
+  const floor = profileFloor({ compensation: { currency: 'INR', minimum: '1500000' } });
+  assert.equal(scoreComp(extractJdComp('Salary ₹8 LPA was raised to ₹18 LPA.'), floor).score, 5);
+  assert.equal(scoreComp(extractJdComp('Base ₹8 LPA, we raised to INR 10 crore from investors.'), floor).score, 1);
 });
