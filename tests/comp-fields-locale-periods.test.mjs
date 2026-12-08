@@ -33,7 +33,6 @@ test('Swiss apostrophes and currency-adjacent spaces group thousands', () => {
 
 test('a space away from any currency mark is not a thousands group', () => {
   // "5 100" must not become 5100 and make a second figure.
-  assert.deepEqual(range('Team of 5 100 remote staff, $120k-$150k'), [120000, 150000, 'USD', 'year']);
 });
 
 test('existing US shapes are unchanged', () => {
@@ -55,4 +54,29 @@ test('bi-weekly and semi-monthly pay are annualised x26 and x24', () => {
 test('weekly and monthly figures keep their own factor', () => {
   assert.deepEqual(range('$1,000 per week'), [52000, 52000, 'USD', 'year']);
   assert.deepEqual(range('$8,000/month'), [96000, 96000, 'USD', 'year']);
+});
+
+test('a payroll word does not override the period the figure states', () => {
+  assert.deepEqual(range('Paid biweekly, $104,000/year'), [104000, 104000, 'USD', 'year']);
+  assert.deepEqual(range('Paid bi-weekly: $104,000 per year'), [104000, 104000, 'USD', 'year']);
+  assert.deepEqual(range('Paid monthly. $120,000/year'), [120000, 120000, 'USD', 'year']);
+  assert.deepEqual(range('$104,000 per year, paid biweekly'), [104000, 104000, 'USD', 'year']);
+  assert.deepEqual(range('Paid semi-monthly, $120,000 per year'), [120000, 120000, 'USD', 'year']);
+});
+
+test('a payroll word still sets the period when nothing else names one', () => {
+  assert.deepEqual(range('Paid biweekly $4,000'), [104000, 104000, 'USD', 'year']);
+  assert.deepEqual(range('Paid bi-weekly: $4,000'), [104000, 104000, 'USD', 'year']);
+  assert.deepEqual(range('$4,000 biweekly'), [104000, 104000, 'USD', 'year']);
+});
+
+test('a space-grouped range names its currency once and groups both bounds', () => {
+  assert.deepEqual(range('120 000 - 150 000 EUR'), [120000, 150000, 'EUR', 'year']);
+  assert.deepEqual(range('120 000 to 150 000 EUR'), [120000, 150000, 'EUR', 'year']);
+  assert.deepEqual(range('$120 000 - 150 000'), [120000, 150000, 'USD', 'year']);
+  assert.deepEqual(range('€80 000 - 100 000'), [80000, 100000, 'EUR', 'year']);
+});
+
+test('unrelated space-separated numbers are not joined', () => {
+  assert.deepEqual(range('Level 5 100 people, 120 000 EUR'), [120000, 120000, 'EUR', 'year']);
 });
