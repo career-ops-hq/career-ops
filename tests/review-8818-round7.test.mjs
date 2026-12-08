@@ -134,3 +134,14 @@ test('prescore: a revision clause has no subject, whatever modifiers it carries'
     for (const hit of salaryOf(jd)) assert.equal(hit.nonSalary, true, jd);
   }
 });
+
+test('prescore: "after tax" and "before tax" are salary modifiers, not clause boundaries', () => {
+  for (const jd of ['Salary after tax raised to ₹18 LPA.', 'Base before tax was raised to ₹18 LPA.', 'Base after deductions raised to ₹18 LPA.']) {
+    const hits = extractJdComp(jd).annual;
+    assert.ok(hits.length > 0, jd);
+    for (const hit of hits) assert.equal(hit.nonSalary, false, jd);
+  }
+  for (const jd of ['Salary negotiable after we raised to ₹10 crore.', 'Salary negotiable after the round raised to ₹10 crore.', 'Base before our team raised to ₹10 crore.']) {
+    for (const hit of extractJdComp(jd).annual) assert.equal(hit.nonSalary, true, jd);
+  }
+});

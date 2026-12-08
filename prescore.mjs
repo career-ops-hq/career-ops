@@ -1218,7 +1218,11 @@ const REVISION_AMOUNT_RE = new RegExp(REVISION_AMOUNT, 'giu');
 const REVISION_AUX = new Set(['was', 'is', 'were', 'are', 'be', 'been', 'being', 'has', 'have', 'had', 'will', 'shall', 'would', 'got', 'gets', 'get', 'to', 'not', 'then', 'now', 'also', 'just', 'again', 'further', 'later', 'soon', 'still', 'already', 'hereby', 'thus', 'therefore', 'hence', 'once', 'twice', 'recently', 'currently', 'effectively']);
 const REVISION_PRONOUN = new Set(['we', 'they', 'i', 'he', 'she', 'it', 'you', 'who', 'which']);
 // A subordinator opens a new clause that must bring its own subject.
-const CLAUSE_OPENER = /^(?:after|when|whenever|while|since|because|that|as|if|where|until|before|though|although|once)$/i;
+const CLAUSE_OPENER = /^(?:when|whenever|while|since|because|that|as|if|where|until|though|although|once)$/i;
+// "after" and "before" take a noun phrase ("after tax", "before deductions") as
+// often as a clause. They open a clause only when a subject follows.
+const PREPOSITION_OPENER = /^(?:after|before)$/i;
+const SUBJECT_START = new Set([...REVISION_PRONOUN, 'the', 'a', 'an', 'our', 'their', 'its', 'my', 'his', 'her', 'your', 'this', 'these', 'those', 'investors', 'investor', 'founders', 'company']);
 /**
  * The text between a pay label and "raised". Inside the label's own noun
  * phrase ("Salary for our team raised to") the label governs. After a comma, a
@@ -1236,7 +1240,9 @@ function isPayRevisionLead(gap) {
   let start = 0;
   let boundary = false;
   tokens.forEach((tok, i) => {
-    if (tok === ',' || CLAUSE_OPENER.test(tok)) { start = i + 1; boundary = true; }
+    const opens = CLAUSE_OPENER.test(tok)
+      || (PREPOSITION_OPENER.test(tok) && SUBJECT_START.has((tokens[i + 1] ?? '').toLowerCase()));
+    if (tok === ',' || opens) { start = i + 1; boundary = true; }
   });
   const clause = tokens.slice(start).map((t) => t.toLowerCase().replace(/['’]s$/, ''));
   if (boundary) {
