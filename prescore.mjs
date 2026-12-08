@@ -1211,14 +1211,24 @@ const COMP_KIND_RE = /\b(?:(bonus|stipend|allowance|budget|sign[- ]on|raised|fun
 const REVISION_AMOUNT = String.raw`(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*\d[\d.,]*(?:\s*(?:-|–|to)\s*\d[\d.,]*)?\s*(?:lpa|lakhs?|crores?|cr|k|m|l)?`;
 const REVISION_TO_RE = new RegExp(String.raw`^\s+(?:from\s+${REVISION_AMOUNT}\s+)?to\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*$`, 'iu');
 const REVISION_FROM_RE = /^\s+from\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*$/i;
-const COMPANY_SUBJECT_RE = /\b(?:we|our|us|they|their|company|investors?|round|funding|firm|startup|team|founders?)\b/i;
 const REVISION_AMOUNT_RE = new RegExp(REVISION_AMOUNT, 'giu');
-/** The text between a pay label and "raised": words, at most the previous amount, no company subject. */
+// Words a subjectless revision clause may open with: ", was raised to", "has now been raised to".
+const PASSIVE_LEAD_RE = /^(?:\s|\b(?:was|is|were|are|be|been|being|has|have|had|will|got|gets|now|then|recently|just|also|again|further|later)\b)*$/i;
+/**
+ * The text between a pay label and "raised". Within the label's own noun
+ * phrase ("Salary for our team raised to") the label governs. Once a comma or a
+ * previous amount closes it, "raised" belongs to the pay only when the new
+ * clause has no subject of its own: ", raised to" or "was raised to". A clause
+ * that opens with any other word ("we raised", "our team raised") is funding.
+ */
 function isPayRevisionLead(gap) {
-  if (COMPANY_SUBJECT_RE.test(gap)) return false;
   const amounts = gap.match(REVISION_AMOUNT_RE) || [];
   if (amounts.filter((x) => /\d/.test(x)).length > 1) return false;
-  return /^[\p{L}\s,'’-]*$/u.test(gap.replace(REVISION_AMOUNT_RE, ' '));
+  const words = gap.replace(REVISION_AMOUNT_RE, ' \u0001 ');
+  if (!/^[\p{L}\s,'’\u0001-]*$/u.test(words)) return false;
+  const boundary = Math.max(words.lastIndexOf(','), words.lastIndexOf('\u0001'));
+  if (boundary < 0) return true;
+  return PASSIVE_LEAD_RE.test(words.slice(boundary + 1));
 }
 function isNonSalaryFigure(text, index, length) {
   const before = text.slice(Math.max(0, index - CONTEXT_CHARS), index).split(/\n|[;!?]|\.\s/).at(-1);

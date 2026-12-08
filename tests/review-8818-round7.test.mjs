@@ -92,3 +92,22 @@ test('prescore: the revised figure scores against the floor', () => {
   assert.equal(scoreComp(extractJdComp('Salary ₹8 LPA was raised to ₹18 LPA.'), floor).score, 5);
   assert.equal(scoreComp(extractJdComp('Base ₹8 LPA, we raised to INR 10 crore from investors.'), floor).score, 1);
 });
+
+test('prescore: a modifier inside the salary phrase is not a company subject', () => {
+  for (const jd of ['Salary for our team raised to ₹8 LPA.', 'Our team salary was raised to ₹8 LPA.', 'Base pay for the team raised to ₹8 LPA.']) {
+    const hits = extractJdComp(jd).annual;
+    assert.ok(hits.length > 0, jd);
+    for (const hit of hits) assert.equal(hit.nonSalary, false, jd);
+  }
+  const floor = profileFloor({ compensation: { currency: 'INR', minimum: '1500000' } });
+  assert.equal(scoreComp(extractJdComp('Salary for our team raised to ₹8 LPA.'), floor).score, 1);
+  for (const jd of [
+    'Base ₹8 LPA, we raised to INR 10 crore.',
+    'Base ₹8 LPA, our team raised to INR 10 crore.',
+    'Base ₹8 LPA. The company raised to ₹10 LPA.',
+    'Salary ₹8 LPA, investors raised to ₹10 crore.',
+  ]) {
+    const hits = Object.entries(Object.fromEntries(extractJdComp(jd).annual.map((h) => [h.raw, h.nonSalary]))).filter(([r]) => r !== '8 LPA');
+    for (const [, ns] of hits) assert.equal(ns, true, jd);
+  }
+});
