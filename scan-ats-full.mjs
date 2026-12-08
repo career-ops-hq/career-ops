@@ -2108,6 +2108,10 @@ async function main() {
     includeUndated: opts.includeUndated,
     syntheticEntries: true,
     locationHints: config?.location_filter,
+    // A provider's per-board notes (providerInfo) print only under --verbose:
+    // a full sweep produced thousands of them, burying the lines that need a
+    // look. Warnings are not routed here and always print.
+    info: opts.verbose ? (message) => console.error(message) : () => {},
   };
   // Each directory source hands its provider a slice of this store as ctx.idCache.
   const idCaches = openProviderIdCache(path.join(DATA_ROOT, PROVIDER_ID_CACHE_DIR));

@@ -825,6 +825,24 @@ export function isRefusedRedirectError(err) {
 }
 
 /**
+ * Print a provider's informational line: a note about one board that is not a
+ * failure and asks nothing of the user (Workday resolving multi-location
+ * placeholders, Greenhouse falling back to its plain list). The caller decides
+ * whether it is wanted: a context with an `info` function gets the line, and
+ * scan-ats-full.mjs passes one that prints only under --verbose, because a full
+ * directory sweep produced thousands of these lines (#8848). With no `info`, the
+ * line goes to stderr as before.
+ *
+ * @param {{ info?: (message: string) => void } | null | undefined} ctx
+ * @param {string} message
+ * @returns {void}
+ */
+export function providerInfo(ctx, message) {
+  if (typeof ctx?.info === 'function') ctx.info(message);
+  else console.error(message);
+}
+
+/**
  * Whether a failed request was a Cloudflare challenge, read from the
  * `cf-mitigated` header fetchInContext keeps on the error.
  *
