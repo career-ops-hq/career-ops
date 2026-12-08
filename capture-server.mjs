@@ -27,8 +27,9 @@
  *   GET  /health    → { ok, version }
  *   POST /capture   → { url, title?, text?, evaluate?, commit?, push? }  + X-Capture-Token
  *
- * A capture is committed unless `commit: false`; it is pushed only when the
- * request sets `push: true`.
+ * A capture is committed only when the request sets `commit: true`, and pushed
+ * only when it also sets `push: true`. The data root is often the user's own
+ * repo, so writing history there is the caller's choice, not the default.
  *
  * `evaluate: true` captures first, then starts ONE detached evaluation session
  * and returns immediately. The evaluation is logged to `data/capture-evals.log`;
@@ -251,7 +252,7 @@ async function handleCapture(req, res, ctx) {
     company: typeof body.company === 'string' ? body.company : '',
     role: typeof body.role === 'string' ? body.role : '',
     dataRoot: ctx.dataRoot,
-    commit: body.commit !== false,
+    commit: body.commit === true,
     // Pushing sends the JD and the inbox to the remote: only on an explicit request.
     push: body.push === true,
   });
