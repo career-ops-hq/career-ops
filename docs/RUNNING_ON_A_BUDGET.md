@@ -396,6 +396,15 @@ When choosing a budget-friendly model, you need strong reasoning capabilities to
 > ```
 > As with other hosted providers, this sends your CV and job description to the configured endpoint. How TopxAI handles request content is described at `https://api.topxai.xyz/privacy-policy`.
 >
+> bf16.ai (`https://api.bf16.ai/v1`) is another OpenAI-compatible endpoint that works the same way, serving 1M-context uncensored open-weight models (`deepseek/deepseek-v4.1-flash-uncensored`, `qwen/qwen4-35b-a3b-uncensored`, `zai-org/glm-5.3-flash-uncensored`, `zai-org/glm-5.3-uncensored`, `moonshotai/kimi-k3.1-pro-uncensored`) and router aliases (`bf16/auto`). Models and prices are listed at `https://bf16.ai/pricing` (and publicly at `https://api.bf16.ai/v1/models` with no key required):
+> ```bash
+> OPENAI_BASE_URL=https://api.bf16.ai/v1 \
+> OPENAI_MODEL=deepseek/deepseek-v4.1-flash-uncensored \
+> OPENAI_API_KEY=sk-bf16-v1-... \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. How bf16.ai handles request content and retention is described at `https://bf16.ai/privacy`.
+>
 > Run `node openai-eval.mjs --help` for per-provider examples. For 100% local/private use, point `--url` at a local server (LM Studio / llama.cpp / vLLM) or use `node ollama-eval.mjs`.
 
 > NVIDIA NIM also works (hosted `https://integrate.api.nvidia.com/v1` or a self-hosted container's `/v1`), e.g. `--model meta/llama-3.3-70b-instruct`. The hosted free tier can queue for minutes, so raise `OPENAI_TIMEOUT_MS` above the 300s default.
