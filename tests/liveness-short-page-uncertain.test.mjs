@@ -95,6 +95,15 @@ test('a thin Workday page that stays unconfirmed is reported as unreadable', () 
   assert.equal(isUnreadableVerdict(verdict), true);
 });
 
+test('a Workday API 429 or 5xx is reported as unreadable and dropped without pinning', async () => {
+  const offer = { company: 'Acme', title: 'Staff Engineer', url: URL };
+  const verdict = { result: 'uncertain', code: 'workday_api_unavailable', reason: 'Workday API answered 503' };
+  assert.equal(isUnreadableVerdict(verdict), true);
+  const result = await verifyOffers([offer], {}, { checkApi: async () => verdict });
+  assert.deepEqual(result.dropped.map((o) => o.url), [URL]);
+  assert.deepEqual([result.verified, result.expired, result.invalid], [[], [], []]);
+});
+
 test('scan --verify drops a thin Workday page without pinning it', async () => {
   const offer = { company: 'Acme', title: 'Staff Engineer', url: URL };
   const verdict = { result: 'uncertain', code: 'workday_render_unconfirmed', reason: 'unrendered' };
