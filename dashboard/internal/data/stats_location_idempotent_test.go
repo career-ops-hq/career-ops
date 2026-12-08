@@ -38,3 +38,23 @@ func TestCanonicalizeLocationKeepsConnectorAfterRegionCode(t *testing.T) {
 		}
 	}
 }
+
+func TestCanonicalizeLocationKeepsLaterRegionCodes(t *testing.T) {
+	for in, want := range map[string]string{
+		"Remote, TX or CA":         "Remote, TX or CA",
+		"Remote, tx or ca":         "Remote, Tx or Ca",
+		"Remote, US or CA":         "Remote, US or CA",
+		"Remote, Texas or CA":      "Remote, Texas or CA",
+		"Remote, NY / NJ / CT":     "Remote, NY / NJ / CT",
+		"Remote, Texas (TX) or CA": "Remote, Texas (TX) or CA",
+		"Remote, Texas or Canada":  "Remote, Texas or Canada",
+	} {
+		got := CanonicalizeLocation(in)
+		if got != want {
+			t.Errorf("CanonicalizeLocation(%q) = %q, want %q", in, got, want)
+		}
+		if again := CanonicalizeLocation(got); again != got {
+			t.Errorf("CanonicalizeLocation(%q) = %q, but again gives %q", got, got, again)
+		}
+	}
+}
