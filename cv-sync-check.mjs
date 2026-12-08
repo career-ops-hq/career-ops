@@ -85,7 +85,7 @@ function reviewBriefComp() {
   }
   const { heads, unsure } = scanHeadings(brief);
   if (unsure) throw new Error(`Review ${briefPath} manually: ${unsure}.`);
-  const sections = heads.filter(({ heading }) => heading.toLowerCase() === '## comp strategy');
+  const sections = heads.filter(({ heading }) => /^##[ \t]+comp strategy(?:[ \t]+#+)?$/i.test(heading));
   if (sections.length !== 1) {
     throw new Error(`Expected one "## Comp Strategy" section in ${briefPath}, found ${sections.length}. Review the brief manually.`);
   }
@@ -99,6 +99,19 @@ function reviewBriefComp() {
   console.log(`\n${briefPath}:${headingLine} · Comp Strategy`);
   console.log(body.trimEnd());
   console.log('\nReview the rows for the same market, currency, period and contract type. Which, if any, should change?');
+}
+
+function readSetupFile(path, label, missingMessage, errors) {
+  try {
+    if (!statSync(path).isFile()) {
+      errors.push(`${label} is not a regular file: ${path}`);
+      return null;
+    }
+    return readFileSync(path, 'utf-8');
+  } catch (error) {
+    errors.push(error.code === 'ENOENT' ? missingMessage : `Could not read ${label}: ${error.message}`);
+    return null;
+  }
 }
 
 function main() {
@@ -119,23 +132,19 @@ function main() {
 
   // 1. Check cv.md exists
   const cvPath = join(DATA_ROOT, 'cv.md');
-  if (!existsSync(cvPath)) {
-    errors.push('cv.md not found in project root. Create it with your CV in markdown format.');
-  } else {
-    const cvContent = readFileSync(cvPath, 'utf-8');
-    if (cvContent.trim().length < 100) {
-      warnings.push('cv.md seems too short. Make sure it contains your full CV.');
-    }
+  const cvContent = readSetupFile(cvPath, 'cv.md',
+    'cv.md not found in project root. Create it with your CV in markdown format.', errors);
+  if (cvContent !== null && cvContent.trim().length < 100) {
+    warnings.push('cv.md seems too short. Make sure it contains your full CV.');
   }
 
   // 2. Check profile.yml exists
   const profilePath = getProfilePath();
-  if (!existsSync(profilePath)) {
-    errors.push(hasProfileOverride()
-      ? `config/profile.yml not found: CAREER_OPS_PROFILE names ${profilePath}. Create that file, or unset the variable.`
-      : 'config/profile.yml not found. Copy from config/profile.example.yml and fill in your details.');
-  } else {
-    const profileContent = readFileSync(profilePath, 'utf-8');
+  const missingProfile = hasProfileOverride()
+    ? `config/profile.yml not found: CAREER_OPS_PROFILE names ${profilePath}. Create that file, or unset the variable.`
+    : 'config/profile.yml not found. Copy from config/profile.example.yml and fill in your details.';
+  const profileContent = readSetupFile(profilePath, 'config/profile.yml', missingProfile, errors);
+  if (profileContent !== null) {
     // Match the VALUE of each required field under `candidate`, against the
     // parsed YAML only. The shipped template documents optional fields with
     // commented-out examples (`#   # signature_name: "Jane Smith"`), and a

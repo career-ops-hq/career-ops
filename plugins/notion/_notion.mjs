@@ -21,16 +21,51 @@ import { loadYaml } from '../../lib/yaml-document.mjs';
 const DIR = dirname(fileURLToPath(import.meta.url));
 const STATES_PATH = join(DIR, '..', '..', 'templates', 'states.yml');
 const MAX = 1900; // safety margin under Notion's 2000-char rich_text limit
+const DEFAULT_TIMEOUT_MS = 15_000;
+const NOTION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+/**
+ * Validate a Notion resource identifier before interpolating it into an authenticated API path.
+ * @param {unknown} id
+ * @param {string} [label]
+ * @returns {string}
+ */
+export function normalizeNotionId(id, label = 'id') {
+  if (typeof id !== 'string' || !NOTION_ID_RE.test(id) || id.includes('..')) {
+    throw new Error(`Notion invalid ${label}: ${JSON.stringify(id)}`);
+  }
+  return encodeURIComponent(id);
+}
+
+function assertSafeApiPath(path) {
+  if (
+    typeof path !== 'string'
+    || !path
+    || path.startsWith('/')
+    || path.includes('\\')
+    || path.includes('#')
+    || path.includes('://')
+    || /[\x00-\x1f\x7f]/.test(path)
+    || /(?:^|\/)\.\.(?:\/|$)/.test(path.split('?')[0])
+  ) {
+    throw new Error(`Notion unsafe API path: ${JSON.stringify(path)}`);
+  }
+  return path;
+}
 
 // ── canonical states (templates/states.yml is the source of truth) ──────────
 let _states;
 function loadStates() {
   if (_states) return _states;
-  const doc = loadYaml(readFileSync(STATES_PATH, 'utf-8'));
-  const aliasMap = {};
-  for (const s of doc.states) {
+  const doc = /** @type {{ states?: Array<{ label?: unknown, aliases?: unknown[] }> }} */ (loadYaml(readFileSync(STATES_PATH, 'utf-8')));
+  /** @type {Record<string, string>} */
+  const aliasMap = Object.create(null);
+  for (const s of (Array.isArray(doc?.states) ? doc.states : [])) {
+    if (typeof s?.label !== 'string' || !s.label) continue;
     aliasMap[s.label.toLowerCase()] = s.label;
-    for (const a of (s.aliases || [])) aliasMap[String(a).toLowerCase()] = s.label;
+    for (const a of (Array.isArray(s.aliases) ? s.aliases : [])) {
+      aliasMap[String(a).toLowerCase()] = s.label;
+    }
   }
   _states = { aliasMap };
   return _states;
@@ -62,23 +97,47 @@ export function plain(prop) {
  * @param {{ token: string, parent: string, fetch?: Function }} cfg
  */
 export function createNotionClient({ token, parent, fetch: fetchFn = globalThis.fetch }) {
-  if (!token) throw new Error('NOTION_ACCESS_TOKEN is not set (.env) — the Notion plugin needs it to read/write.');
-  const HEADERS = { Authorization: `Bearer ${token}`, 'Notion-Version': '2025-09-03', 'Content-Type': 'application/json' };
+  if (typeof token !== 'string' || !token.trim() || /[\r\n\0]/.test(token)) {
+    throw new Error('NOTION_ACCESS_TOKEN is not set (.env) — the Notion plugin needs it to read/write.');
+  }
+  const HEADERS = { Authorization: `Bearer ${token.trim()}`, 'Notion-Version': '2025-09-03', 'Content-Type': 'application/json' };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   async function api(path, method, body) {
+    const safePath = assertSafeApiPath(path);
     await sleep(360); // ~3 req/s
     // ctx.fetch throws on non-2xx (its message carries the body); the !r.ok
     // branch below is the fallback when a plain global fetch is injected.
-    const r = await fetchFn(`https://api.notion.com/v1/${path}`, { method, headers: HEADERS, body: body ? JSON.stringify(body) : undefined });
-    const j = await r.json();
-    if (!r.ok) throw new Error(`Notion ${method} ${path} -> ${j.code}: ${j.message}`);
+    const init = {
+      method,
+      headers: HEADERS,
+      body: body ? JSON.stringify(body) : undefined,
+      ...(fetchFn === globalThis.fetch && typeof AbortSignal?.timeout === 'function'
+        ? { signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS) }
+        : {}),
+    };
+    const r = await fetchFn(`https://api.notion.com/v1/${safePath}`, init);
+    const rawText = typeof r.text === 'function' ? await r.text().catch(() => '') : '';
+    let j = null;
+    if (rawText) {
+      try { j = JSON.parse(rawText); } catch { /* non-JSON body */ }
+    } else if (typeof r.json === 'function') {
+      j = await r.json().catch(() => null);
+    }
+    if (!r.ok) {
+      const detail = j && typeof j === 'object'
+        ? `${j.code ?? r.status}: ${j.message ?? rawText.slice(0, 200)}`
+        : `${r.status}: ${rawText.slice(0, 200)}`;
+      throw new Error(`Notion ${method} ${safePath} -> ${detail}`);
+    }
+    if (j === null) throw new Error(`Notion ${method} ${safePath} returned non-JSON response`);
     return j;
   }
 
   /** Create a page in a data source. `markdown` (optional) becomes the page body. */
   async function createPage(dataSourceId, properties, markdown) {
-    const body = { parent: { type: 'data_source_id', data_source_id: dataSourceId }, properties };
+    const dsid = normalizeNotionId(dataSourceId, 'dataSourceId');
+    const body = { parent: { type: 'data_source_id', data_source_id: dsid }, properties };
     if (markdown) body.markdown = markdown;
     return api('pages', 'POST', body);
   }
@@ -86,14 +145,21 @@ export function createNotionClient({ token, parent, fetch: fetchFn = globalThis.
   /** Map of DB name → primary data source id for every DB under the parent page. */
   async function resolveDBs() {
     if (!parent) throw new Error('Set NOTION_PARENT_PAGE_ID in .env (the "Career Ops" parent page id).');
-    const out = {};
+    const pid = normalizeNotionId(parent, 'parent page id');
+    /** @type {Record<string, string | undefined>} */
+    const out = Object.create(null);
     let cursor;
     do {
-      const j = await api(`blocks/${parent}/children?page_size=100${cursor ? `&start_cursor=${cursor}` : ''}`, 'GET');
+      const j = await api(`blocks/${pid}/children?page_size=100${cursor ? `&start_cursor=${encodeURIComponent(String(cursor))}` : ''}`, 'GET');
+      if (!j || typeof j !== 'object' || !Array.isArray(j.results)) {
+        throw new Error('Notion blocks response missing results array');
+      }
       for (const b of j.results) {
-        if (b.type !== 'child_database') continue;
-        const db = await api(`databases/${b.id}`, 'GET');
-        out[b.child_database.title] = db.data_sources?.[0]?.id;
+        if (b?.type !== 'child_database') continue;
+        const bid = normalizeNotionId(b.id, 'database id');
+        const db = await api(`databases/${bid}`, 'GET');
+        const title = b?.child_database?.title;
+        if (typeof title === 'string' && title) out[title] = db?.data_sources?.[0]?.id;
       }
       cursor = j.has_more ? j.next_cursor : null;
     } while (cursor);
@@ -101,9 +167,13 @@ export function createNotionClient({ token, parent, fetch: fetchFn = globalThis.
   }
 
   async function queryDB(dataSourceId) {
+    const dsid = normalizeNotionId(dataSourceId, 'dataSourceId');
     let cursor, all = [];
     do {
-      const j = await api(`data_sources/${dataSourceId}/query`, 'POST', { page_size: 100, start_cursor: cursor });
+      const j = await api(`data_sources/${dsid}/query`, 'POST', { page_size: 100, start_cursor: cursor });
+      if (!j || typeof j !== 'object' || !Array.isArray(j.results)) {
+        throw new Error('Notion query response missing results array');
+      }
       all.push(...j.results);
       cursor = j.has_more ? j.next_cursor : null;
     } while (cursor);

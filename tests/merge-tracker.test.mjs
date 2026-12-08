@@ -5,6 +5,7 @@
 // integration test via the CAREER_OPS_TRACKER / CAREER_OPS_ADDITIONS env
 // overrides the script already supports for test isolation.
 import { pass, fail, NODE, ROOT, isolatedBatchStatePath } from './helpers.mjs';
+import { refused } from './helpers/refusal.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { execFileSync } from 'child_process';
@@ -592,7 +593,7 @@ try {
   // merge cannot masquerade as the loud failure this asserts.
   if (broken.killedBy) {
     fail(`merge-tracker was killed by ${broken.killedBy} instead of exiting`);
-  } else if (broken.exitCode !== 0) {
+  } else if (refused({ status: broken.exitCode, signal: broken.killedBy, stderr: broken.output }, { stderr: 'separator row' })) {
     pass('merge fails loudly when the tracker table has no separator row');
   } else {
     fail(`merge reported success against a separator-less tracker (exit ${broken.exitCode})`);

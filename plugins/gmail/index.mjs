@@ -21,6 +21,8 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { postingKey } from '../../url-key.mjs';
+import { resolvePipelinePath } from '../../path-resolver.mjs';
+import { entryUrl, pipelineEntries } from '../../lib/pipeline-md.mjs';
 import {
   extractUrls, isCleanUrl, isAuthenticEmail, parseRoleAtCompany,
   getMessageBody, companyFromUrl,
@@ -43,15 +45,11 @@ const legacyStatePath = () => resolve(STATE_FILE);
 // on the next ingest, once its admitted leads can be read back from the pipeline.
 // An absent/unreadable pipeline must leave the message retryable.
 function queuedPostingKeys(ctx) {
-  const path = process.env.CAREER_OPS_PIPELINE || join(ctx?.dataRoot || process.cwd(), 'data', 'pipeline.md');
   let text;
-  try { text = readFileSync(path, 'utf-8'); } catch { return new Set(); }
+  try { text = readFileSync(resolvePipelinePath(ctx?.dataRoot || process.cwd()), 'utf-8'); } catch { return new Set(); }
   const keys = new Set();
-  for (const line of text.split('\n')) {
-    const entry = line.match(/^\s*- \[[ xX]\]\s+(.+)$/);
-    if (!entry) continue;
-    const body = entry[1].startsWith('~~') ? entry[1].slice(2).split('~~')[0] : entry[1];
-    const url = body.match(/https?:\/\/[^\s|]+/)?.[0];
+  for (const entry of pipelineEntries(text)) {
+    const url = entryUrl(entry);
     if (url) keys.add(postingKey(url));
   }
   return keys;

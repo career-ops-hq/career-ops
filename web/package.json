@@ -15,19 +15,19 @@
     "node": "^22.13.0 || >=23.4.0"
   },
   "dependencies": {
-    "@paper-design/shaders-react": "^0.0.82",
+    "@paper-design/shaders-react": "^0.0.84",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "js-yaml": "^5.5.0",
     "lucide-react": "^1.80.0",
     "next": "16.4.6",
     "pdfjs-dist": "^6.5.438",
-    "playwright-core": "^1.65.1",
+    "playwright-core": "^1.65.2",
     "react": "^19.2.5",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.0.0",
     "remark-gfm": "^4.0.0",
-    "tailwind-merge": "^3.7.1"
+    "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.2.2",
@@ -35,7 +35,7 @@
     "@types/node": "26.6.11",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.3.0",
-    "postcss": "^8.5.18",
+    "postcss": "^8.5.34",
     "tailwindcss": "^4.3.5",
     "typescript": "7.0.2"
   },

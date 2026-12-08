@@ -6,6 +6,7 @@ import { X, History } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
 import { WorkerCard, pillTone, TONE } from "@/components/jobs/worker-card";
 import { workerDetailsLabel, workerIdentity } from "@/lib/worker-feedback.mjs";
+import { isClearableJob } from "@/lib/job-gate.mjs";
 import { cn } from "@/lib/cn";
 import { useT } from "@/components/i18n-provider";
 
@@ -20,7 +21,7 @@ export function WorkerPills() {
   const pathname = usePathname();
   if (jobs.length === 0) return null;
   const running = jobs.filter((j) => j.status === "running").length;
-  const finished = jobs.length - running;
+  const finished = jobs.filter(isClearableJob).length;
 
   return (
     <div className="mt-4 border-t border-border pt-3">

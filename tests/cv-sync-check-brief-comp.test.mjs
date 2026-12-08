@@ -54,6 +54,16 @@ test('shows original market rows beside the source for an existing brief', t => 
   assert.equal(readFileSync(briefPath, 'utf8'), brief);
 });
 
+test('stops at an indented heading after a compensation section with closing hashes', t => {
+  const { run, briefPath } = fixture(t);
+  writeFileSync(briefPath, brief.replace('## Comp Strategy', '## Comp Strategy ##')
+    .replace('## Location Scoring', '  ## Location Scoring'));
+  const { status, stdout, stderr } = run();
+  assert.equal(status, 0, stderr);
+  assert.match(stdout, /Domestic CLT/);
+  assert.doesNotMatch(stdout, /Location Scoring|Private location/);
+});
+
 test('honors the selected profile and keeps reading the brief from the data root', t => {
   const { root, run } = fixture(t);
   const selected = join(root, 'alternate.yml');
@@ -68,7 +78,11 @@ test('honors the selected profile and keeps reading the brief from the data root
 
 test('requests manual review when the section has a custom name or appears twice', t => {
   const { run, briefPath } = fixture(t);
-  for (const body of [brief.replace('Comp Strategy', 'Salary'), brief + '\n## Comp Strategy\nOther range']) {
+  for (const body of [
+    brief.replace('Comp Strategy', 'Salary'),
+    brief + '\n## Comp Strategy\nOther range',
+    brief + '\n## Comp Strategy ##\nOther range',
+  ]) {
     writeFileSync(briefPath, body);
     const { status, stdout, stderr } = run();
     assert.equal(status, 1);

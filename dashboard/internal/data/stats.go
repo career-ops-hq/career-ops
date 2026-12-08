@@ -5,52 +5,99 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/santifer/career-ops/dashboard/internal/i18n"
 	"github.com/santifer/career-ops/dashboard/internal/model"
 )
 
-// CanonicalizeArchetype maps raw, noisy LLM-extracted archetype strings
-// into structured canonical categories for high-signal analytics.
-func CanonicalizeArchetype(raw string) string {
-	r := strings.ToLower(strings.TrimSpace(raw))
+// containsWord reports whether s contains word bounded by non-letter/non-digit runes,
+// preventing short acronyms and stems ("pm", "ai", "intern", "head", "vp") from
+// colliding inside unrelated words ("development", "internal", "headless", "mvp").
+var noPluralWords = map[string]bool{"sr": true, "jr": true, "ai": true}
+
+func containsWord(s, word string) bool {
+	return wordIndex(s, word) >= 0
+}
+
+// wordIndex is the byte offset of the first containsWord match of word in s,
+// or -1 when there is none.
+func wordIndex(s, word string) int {
+	if word == "" {
+		return -1
+	}
+	for start := 0; start <= len(s)-len(word); {
+		idx := strings.Index(s[start:], word)
+		if idx < 0 {
+			return -1
+		}
+		at := start + idx
+		beforeOk := at == 0
+		if !beforeOk {
+			r, _ := utf8.DecodeLastRuneInString(s[:at])
+			beforeOk = !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		}
+		end := at + len(word)
+		afterOk := end == len(s)
+		if !afterOk {
+			r, _ := utf8.DecodeRuneInString(s[end:])
+			afterOk = !unicode.IsLetter(r) && !unicode.IsDigit(r)
+			// A regular plural is the same word ("directors", "PMs", "VPs",
+			// "heads of data"). Only a trailing "s" counts, so "headless" and
+			// "mvps" still do not match "head" or "vp".
+			// Seniority abbreviations ("sr", "jr") and "ai" take no plural: "SRS"
+			// is a requirements spec, not "Sr".
+			if !afterOk && r == 's' && !noPluralWords[word] {
+				rest := s[end+1:]
+				if rest == "" {
+					afterOk = true
+				} else {
+					r2, _ := utf8.DecodeRuneInString(rest)
+					afterOk = !unicode.IsLetter(r2) && !unicode.IsDigit(r2)
+				}
+			}
+		}
+		if beforeOk && afterOk {
+			return at
+		}
+		_, size := utf8.DecodeRuneInString(s[at:])
+		start = at + size
+	}
+	return -1
+}
+
+// CanonicalizeArchetype groups a report's archetype under one of the user's
+// archetypes, the names LoadProfileArchetypes reads from modes/_profile.md.
+// Evaluations detect against that table, so a report names one of them,
+// sometimes as a hybrid ("X (primary) + Y") or in a shorter form. A hybrid
+// goes to the archetype named first. A report archetype that matches none of
+// them is "Other". With no archetypes in the profile, the report's own label
+// is the group.
+func CanonicalizeArchetype(raw string, archetypes []string) string {
+	label := strings.TrimSpace(raw)
+	r := strings.ToLower(label)
 	if r == "" || r == "unknown" || r == "none" || r == "n/a" || r == "—" || r == "-" || strings.HasPrefix(r, "none ") {
 		return "Unclassified"
 	}
-
-	// Priority-based keyword classification
-	if strings.Contains(r, "agentic") || strings.Contains(r, "automation") {
-		return "Agentic & Automation"
+	if len(archetypes) == 0 {
+		return label
 	}
-	if strings.Contains(r, "solutions architect") || strings.Contains(r, "forward deployed") || strings.Contains(r, "deployment architect") {
-		return "AI Solutions & FDE"
+	best, bestAt := "", -1
+	for _, name := range archetypes {
+		at := wordIndex(r, strings.ToLower(name))
+		if at >= 0 && (bestAt < 0 || at < bestAt || (at == bestAt && len(name) > len(best))) {
+			best, bestAt = name, at
+		}
 	}
-	if strings.Contains(r, "technical ai pm") || (strings.Contains(r, "ai") && strings.Contains(r, "pm")) || (strings.Contains(r, "ai") && strings.Contains(r, "product manager")) {
-		return "Technical AI PM"
+	if best != "" {
+		return best
 	}
-	if strings.Contains(r, "llmops") || strings.Contains(r, "mlops") || strings.Contains(r, "platform") || strings.Contains(r, "infrastructure") {
-		return "AI Platform & LLMOps"
+	for _, name := range archetypes {
+		if containsWord(strings.ToLower(name), r) {
+			return name
+		}
 	}
-	if strings.Contains(r, "ai/ml") || strings.Contains(r, "ml engineer") || strings.Contains(r, "ai engineer") || strings.Contains(r, "ki- entwickler") || strings.Contains(r, "genai") || strings.Contains(r, "applied ai") {
-		return "AI & ML Engineering"
-	}
-	if strings.Contains(r, "transformation") || strings.Contains(r, "strategy") || strings.Contains(r, "consultant") || strings.Contains(r, "governance") || strings.Contains(r, "policy") {
-		return "AI Transformation & Governance"
-	}
-	if strings.Contains(r, "product") || strings.Contains(r, "project") || strings.Contains(r, "program") || strings.Contains(r, "pm") || strings.Contains(r, "projektkoordin") {
-		return "Product & Program Mgmt"
-	}
-	if strings.Contains(r, "data") || strings.Contains(r, "analytics") || strings.Contains(r, "business intelligence") {
-		return "Data & Analytics"
-	}
-	if strings.Contains(r, "support") || strings.Contains(r, "helpdesk") || strings.Contains(r, "service desk") || strings.Contains(r, "customer service") || strings.Contains(r, "onboarding") || strings.Contains(r, "administrator") || strings.Contains(r, "operations") || strings.Contains(r, "admin") {
-		return "IT & Technical Operations"
-	}
-	if strings.Contains(r, "research") || strings.Contains(r, "wissenschaft") || strings.Contains(r, "universit") || strings.Contains(r, "bildung") {
-		return "Research & Academia"
-	}
-
-	return "Other / Cross-Functional"
+	return "Other"
 }
 
 // isFalseCityState checks if extracted strings represent false positive location fragments.
@@ -120,6 +167,26 @@ func CanonicalizeLocation(raw string) string {
 			return "Dublin"
 		case "vienna", "wien":
 			return "Vienna"
+		case "usa":
+			return "USA"
+		case "uk":
+			return "UK"
+		case "uae":
+			return "UAE"
+		case "eu":
+			return "EU"
+		case "nyc":
+			return "NYC"
+		case "sf":
+			return "SF"
+		case "la":
+			return "LA"
+		case "emea":
+			return "EMEA"
+		case "apac":
+			return "APAC"
+		case "latam":
+			return "LATAM"
 		default:
 			return titleCase(c)
 		}
@@ -189,7 +256,8 @@ var ScoreTierLabels = []string{
 
 // ComputeStatsMetrics builds dimension-based breakdowns (archetype, work
 // mode, location, pay, pay histogram, and insight captions) from parsed applications.
-func ComputeStatsMetrics(apps []model.CareerApplication) model.StatsMetrics {
+// archetypes are the user's, from LoadProfileArchetypes.
+func ComputeStatsMetrics(apps []model.CareerApplication, archetypes []string) model.StatsMetrics {
 	sm := model.StatsMetrics{}
 
 	// 1. Archetype aggregation
@@ -206,7 +274,7 @@ func ComputeStatsMetrics(apps []model.CareerApplication) model.StatsMetrics {
 		if label == "" {
 			continue
 		}
-		canonical := CanonicalizeArchetype(label)
+		canonical := CanonicalizeArchetype(label, archetypes)
 		a, ok := archAccs[canonical]
 		if !ok {
 			a = &archAcc{}
@@ -491,19 +559,19 @@ func median(sorted []float64) float64 {
 // deriveSeniority extracts the seniority level from a raw job title.
 func deriveSeniority(role string) string {
 	r := strings.ToLower(role)
-	if strings.Contains(r, "chief") || strings.Contains(r, "vp ") || strings.Contains(r, "vice president") || strings.Contains(r, "head") || strings.Contains(r, "director") {
+	if containsWord(r, "chief") || containsWord(r, "vp") || containsWord(r, "svp") || containsWord(r, "evp") || strings.Contains(r, "vice president") || containsWord(r, "head") || containsWord(r, "director") {
 		return "Executive"
 	}
-	if strings.Contains(r, "staff") || strings.Contains(r, "principal") || strings.Contains(r, "architect") || strings.Contains(r, "founding") {
+	if containsWord(r, "staff") || containsWord(r, "principal") || containsWord(r, "architect") || containsWord(r, "founding") {
 		return "Staff / Principal"
 	}
-	if strings.Contains(r, "senior") || strings.Contains(r, "sr.") || strings.Contains(r, "sr ") {
+	if containsWord(r, "senior") || containsWord(r, "sr") {
 		return "Senior"
 	}
-	if strings.Contains(r, "lead") || strings.Contains(r, "manager") {
+	if containsWord(r, "lead") || containsWord(r, "manager") {
 		return "Lead / Manager"
 	}
-	if strings.Contains(r, "junior") || strings.Contains(r, "jr.") || strings.Contains(r, "intern") || strings.Contains(r, "student") || strings.Contains(r, "graduate") {
+	if containsWord(r, "junior") || containsWord(r, "jr") || containsWord(r, "intern") || containsWord(r, "interns") || containsWord(r, "internship") || containsWord(r, "internships") || containsWord(r, "student") || containsWord(r, "students") || containsWord(r, "graduate") || containsWord(r, "graduates") {
 		return "Junior / Entry"
 	}
 	return "Mid-Level"

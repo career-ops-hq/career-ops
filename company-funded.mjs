@@ -876,13 +876,13 @@ export function renderReport(result) {
   return `${lines.join('\n')}\n`;
 }
 
+// Both files go to output/. reports/ holds only numbered evaluation reports:
+// verify-pipeline's JD-archive check reads every .md there as one.
 function writeArtifacts(result) {
   const outDir = join(DATA_ROOT, 'output');
-  const reportDir = join(DATA_ROOT, 'reports');
   mkdirSync(outDir, { recursive: true });
-  mkdirSync(reportDir, { recursive: true });
   const jsonPath = join(outDir, `funded-companies-${result.generated_at}.json`);
-  const reportPath = join(reportDir, `funded-companies-${result.generated_at}.md`);
+  const reportPath = join(outDir, `funded-companies-${result.generated_at}.md`);
   writeFileSync(jsonPath, `${JSON.stringify(result, null, 2)}\n`, 'utf-8');
   writeFileSync(reportPath, renderReport(result), 'utf-8');
   return { jsonPath, reportPath };
