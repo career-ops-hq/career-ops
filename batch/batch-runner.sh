@@ -473,7 +473,7 @@ repair_state_header_unlocked() {
   [[ -s "$STATE_FILE" && "$(head -c 3 "$STATE_FILE")" != $'id\t' ]] || return 0
   local heal
   heal=$(mktemp "$STATE_FILE.tmp.XXXXXX") || return 1
-  if { printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'; cat "$STATE_FILE"; } > "$heal"; then
+  if { printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' && cat "$STATE_FILE"; } > "$heal"; then
     chmod "${STATE_FILE_MODE:-644}" "$heal" 2>/dev/null || true
     mv -f "$heal" "$STATE_FILE"
   else

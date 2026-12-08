@@ -84,3 +84,22 @@ test('a failed header repair stops the run instead of continuing with a headerle
     assert.equal(readFileSync(join(f.batch, 'batch-state.tsv'), 'utf8'), row);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+test('a failed header write stops the run even when copying the rows succeeds', { skip: process.platform === 'win32' }, () => {
+  const f = fixture();
+  try {
+    const row = '9\thttp://localhost/jobs/9\tskipped\t2026-12-02T12:00:00Z\t2026-12-02T12:01:00Z\t005\t-\tdealbreaker: "travel > 25%"\t0\n';
+    writeFileSync(join(f.batch, 'batch-state.tsv'), row);
+    const result = spawnSync(getBash(), [join(f.batch, 'batch-runner.sh'), '--model', 'test-model'], {
+      encoding: 'utf8', timeout: 120000,
+      env: {
+        ...process.env, PATH: join(f.root, 'bin') + delimiter + process.env.PATH,
+        // Fail only the header line, as a full disk would, and let the copy of the rows work.
+        'BASH_FUNC_printf%%': '() { if [[ "$1" == id* ]]; then return 1; fi; builtin printf "$@"; }',
+      },
+    });
+    assert.ifError(result.error);
+    assert.ok(Number.isInteger(result.status) && result.status !== 0, describeSpawn(result, `\n`));
+    assert.equal(readFileSync(join(f.batch, 'batch-state.tsv'), 'utf8'), row);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
