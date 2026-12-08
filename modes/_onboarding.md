@@ -18,7 +18,7 @@ Use the returned `missing` and `unpersonalized` fields to guide the user step by
 
 Leave out the steps whose files are already set up. **Ask one question at a time** and wait for the answer, as `interview` does: each quoted list below is what to cover, not one message to send. `interview` is the separate, longer CV deep-dive; offer it after setup, never instead of these steps.
 
-**Redoing setup.** When the user asks to set up their profile again and doctor reports nothing missing, say which of `cv.md`, `config/profile.yml` and `portals.yml` are already on file and ask which ones to redo. For each one they pick, run its step below as if the file needed setup, show what is on file now, and replace it only after they confirm (`--force --only profile` or `--force --only portals` for the YAML files).
+**Redoing setup.** When the user asks to set up their profile again, say which of `cv.md`, `config/profile.yml` and `portals.yml` are already on file and ask which of those to redo, whether or not doctor reports other files missing (the missing ones are set up as usual). For each one they pick, run its step below as if the file needed setup, show what is on file now, name each existing setting the new answers will not carry (a forced rebuild starts from the template, so those revert, and custom `tracked_companies` entries in `portals.yml` are dropped), and replace it only after they confirm (`--force --only profile` or `--force --only portals` for the YAML files).
 
 #### Step 0: Free Tier Check
 
@@ -41,7 +41,7 @@ Create `cv.md` from whatever they provide — clean markdown with standard secti
 #### Step 2: Profile (required)
 If `node doctor.mjs --json` `warnings` says the data-root `.env` sets `CAREER_OPS_PROFILE`, do not copy the example profile. Ask the user to export that variable in the shell (or shell profile) that starts the agent, then restart the session from it, or to remove the line from `.env`. A shell export does not reach an agent session that is already running, so run doctor again only after that.
 
-If `config/profile.yml` is missing, or doctor lists it in `unpersonalized` with no settings or as still naming the example's sample person, ask:
+If `config/profile.yml` is missing, or doctor lists it in `unpersonalized` with no settings or as still carrying the example's sample email, ask:
 > "I need a few details to personalize the system:
 > - Your full name and email
 > - Your location and timezone
@@ -91,9 +91,9 @@ JSON
 - When `candidate.years_of_experience` is under 2 (or, when they gave none, `cv.md` shows under 2 years of work), or the archetypes they target are entry level (`level` Entry, Junior or Graduate), also ask whether every CV should fit on one page. A yes becomes `"cv": { "max_pages": 1 }`. Add `"strict_pages": true` only if they want a CV that runs over to fail rather than warn. Never set it without asking: with no answer, a CV may run to two pages.
 - `max_posting_age_days` defaults to 45. Tell them it also hides long-open roles on a company's own board. Set 0 only when they ask for older postings.
 - Contact fields they did not give are blanked, so the example person never reaches a CV.
-- Existing files are kept by default. For each YAML prerequisite that doctor still reports as empty or comments-only, or a profile it reports as still naming the example's sample person (a copy of the example, so confirm with the user before replacing it), rerun `node onboard-write.mjs --answers - --force --only profile` or `node onboard-write.mjs --answers - --force --only portals` with the same answers JSON on stdin. Recheck that specific file immediately before replacing it and keep it if settings have since been added. Use the same data-root and file overrides as doctor, so the writer repairs the configured file. Rerun `node doctor.mjs --json` to confirm setup. For an existing file with settings, use `--force` only when the user asks to redo its setup. `node onboard-write.mjs --help` shows every field.
+- Existing files are kept by default. For each YAML prerequisite that doctor still reports as empty or comments-only, or a profile it reports as still carrying the example's sample email (a copy of the example, so confirm with the user before replacing it), rerun `node onboard-write.mjs --answers - --force --only profile` or `node onboard-write.mjs --answers - --force --only portals` with the same answers JSON on stdin. Recheck that specific file immediately before replacing it and keep it if settings have since been added. Use the same data-root and file overrides as doctor, so the writer repairs the configured file. Rerun `node doctor.mjs --json` to confirm setup. For an existing file with settings, use `--force` only when the user asks to redo its setup. `node onboard-write.mjs --help` shows every field.
 
-The writer prints `{"written": [...], "kept": [...]}`. Do not read the templates first, and do not edit `portals.yml` or the answered profile fields afterward. To change an answer, rerun with `--force --only profile` or `--force --only portals` for the file that answer lives in. Leave `minimum` out when they gave none.
+The writer prints `{"written": [...], "kept": [...], "backedUp": [...]}`. With `--force` it first copies each file it replaces to `{file}.bak-{timestamp}`; tell the user where that copy is. Do not read the templates first, and do not edit `portals.yml` or the answered profile fields afterward. To change an answer, rerun with `--force --only profile` or `--force --only portals` for the file that answer lives in. Leave `minimum` out when they gave none.
 
 For "remote or hybrid in the US", pass `"countries": ["United States", "USA"]`, and the writer adds this to `portals.yml`:
 

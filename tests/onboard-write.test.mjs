@@ -242,7 +242,13 @@ test('existing files are kept unless --force, and the summary says which', () =>
     assert.match(readFileSync(join(dir, 'portals.yml'), 'utf8'), /Mine/);
     const forced = spawnSync(process.execPath, [SCRIPT, '--answers', join(dir, 'answers.json'), '--target', dir, '--force'], { encoding: 'utf8', env });
     assert.equal(forced.status, 0, describeSpawn(forced));
-    assert.deepEqual(JSON.parse(forced.stdout).written.sort(), ['config/profile.yml', 'portals.yml']);
+    const forcedOut = JSON.parse(forced.stdout);
+    assert.deepEqual(forcedOut.written.sort(), ['config/profile.yml', 'portals.yml']);
+    // The replaced files were copied first, so the hand edit survives in the backup.
+    assert.equal(forcedOut.backedUp.length, 2);
+    const portalsBak = forcedOut.backedUp.find((rel) => rel.startsWith('portals.yml.bak-'));
+    assert.ok(portalsBak, JSON.stringify(forcedOut));
+    assert.match(readFileSync(join(dir, portalsBak), 'utf8'), /Mine/);
   } finally { cleanup(dir); }
 });
 
@@ -255,7 +261,9 @@ test('--force --only rewrites one file and leaves the other as the user edited i
     delete env.CAREER_OPS_ROOT;
     const again = spawnSync(process.execPath, [SCRIPT, '--answers', join(dir, 'answers.json'), '--target', dir, '--force', '--only', 'portals'], { encoding: 'utf8', env });
     assert.equal(again.status, 0, describeSpawn(again));
-    assert.deepEqual(JSON.parse(again.stdout), { written: ['portals.yml'], kept: ['config/profile.yml'] });
+    const againOut = JSON.parse(again.stdout);
+    assert.deepEqual({ written: againOut.written, kept: againOut.kept }, { written: ['portals.yml'], kept: ['config/profile.yml'] });
+    assert.deepEqual(againOut.backedUp.map((rel) => rel.replace(/\.bak-.*$/, '')), ['portals.yml']);
     assert.match(readFileSync(join(dir, 'config', 'profile.yml'), 'utf8'), /Edited By Hand/);
     const bad = spawnSync(process.execPath, [SCRIPT, '--answers', join(dir, 'answers.json'), '--target', dir, '--only', 'cv'], { encoding: 'utf8', env });
     assert.equal(bad.status, 1, describeSpawn(bad));
