@@ -56,6 +56,7 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { normalizeTextKey } from './tracker-parse.mjs';
 import { replaceUserFile, userFileWriteTarget } from './tracker-utils.mjs';
 import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
+import { headingText, normalizePandocLine } from './lib/cv-markdown.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -92,15 +93,21 @@ export function normalizeKey(s) {
 
 // Split a markdown doc into the block belonging to a `## <section>` heading:
 // { before, heading, body, after }. `body` runs up to the next `## ` heading
-// (or EOF). Returns null when the section is absent.
+// (or EOF). Returns null when the section is absent. Headings are read the
+// way lib/cv-markdown.mjs reads cv.md, so a Pandoc-converted
+// `## **[Projects]{.smallcaps}**` or `## Projects {#projects}` is the
+// Projects section rather than a reason to append a second one, and a heading
+// indented up to three spaces both starts and ends a section.
+const levelTwoHeading = (line) => headingText(normalizePandocLine(line), 2);
+
 export function locateSection(md, section) {
   const target = normalizeKey(section);
   const lines = md.split('\n');
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^##\s+(.*\S)\s*$/);
-    if (m && normalizeKey(m[1]) === target) {
+    const heading = levelTwoHeading(lines[i]);
+    if (heading !== null && normalizeKey(heading) === target) {
       let end = i + 1;
-      while (end < lines.length && !/^##\s+/.test(lines[end])) end++;
+      while (end < lines.length && levelTwoHeading(lines[end]) === null) end++;
       return {
         before: lines.slice(0, i).join('\n'),
         heading: lines[i],
