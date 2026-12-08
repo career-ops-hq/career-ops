@@ -6,7 +6,8 @@
 // live modules from the engine checkout, the way aggregator-id.ts does):
 //   validateCaptureUrl     jd-capture.mjs          what counts as a posting URL
 //   stripTrackingParams    url-key.mjs             which query params are noise
-//   linkedInJobId          lib/linkedin-url.mjs    which LinkedIn URL is a posting
+//   linkedInCanonicalKey   lib/linkedin-url.mjs    which LinkedIn URL is a posting
+//                          (it folds a trailing-dot host, as url-key.mjs does)
 //   canonicalLinkedInJobUrl lib/linkedin-import.mjs the one URL for that posting
 // No parser is restated here, so the row the web writes is the row the CLI would.
 //
@@ -18,7 +19,7 @@
  * @typedef {{
  *   validateCaptureUrl: (value: string) => string,
  *   stripTrackingParams: (raw: string) => string,
- *   linkedInJobId: (u: URL) => string | null,
+ *   linkedInCanonicalKey: (raw: string) => string,
  *   canonicalLinkedInJobUrl: (id: string) => string,
  * }} PipelineUrlCore
  */
@@ -65,7 +66,7 @@ export function pipelineUrlOffer(raw, core) {
     return { ok: false, error: ADD_URL_INVALID };
   }
   const parsed = new URL(valid);
-  const id = core.linkedInJobId(parsed);
+  const id = linkedInId(parsed.href, core);
   let url;
   let linkedIn = false;
   if (id) {
@@ -93,7 +94,19 @@ function onLinkedIn(parsed, core) {
   const probe = new URL(parsed.href);
   probe.pathname = "/jobs/view/1";
   probe.search = "";
-  return core.linkedInJobId(probe) !== null;
+  return linkedInId(probe.href, core) !== null;
+}
+
+/**
+ * The LinkedIn posting id in a URL, read through the core's canonical key
+ * ("{domain}:{id}", or "" for anything that is not a LinkedIn posting).
+ *
+ * @param {string} href
+ * @param {PipelineUrlCore} core
+ */
+function linkedInId(href, core) {
+  const key = core.linkedInCanonicalKey(href);
+  return key ? key.slice(key.indexOf(":") + 1) : null;
 }
 
 /**

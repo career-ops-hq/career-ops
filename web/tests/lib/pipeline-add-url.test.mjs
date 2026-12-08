@@ -26,12 +26,12 @@ import {
 import { parseInbox } from "../../src/lib/pipeline-table.mjs";
 import { validateCaptureUrl } from "../../../jd-capture.mjs";
 import { stripTrackingParams } from "../../../url-key.mjs";
-import { linkedInJobId } from "../../../lib/linkedin-url.mjs";
+import { linkedInCanonicalKey } from "../../../lib/linkedin-url.mjs";
 import { canonicalLinkedInJobUrl } from "../../../lib/linkedin-import.mjs";
 
 const WEB = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const CODE_ROOT = dirname(WEB);
-const CORE = { validateCaptureUrl, stripTrackingParams, linkedInJobId, canonicalLinkedInJobUrl };
+const CORE = { validateCaptureUrl, stripTrackingParams, linkedInCanonicalKey, canonicalLinkedInJobUrl };
 const ID = "4012345678";
 
 const offerFor = (raw) => pipelineUrlOffer(raw, CORE);
@@ -66,10 +66,10 @@ test("any other URL loses only the core's tracking params; its own query stays",
 
 test("the LinkedIn rule is the shared module's, injected, not a copy", () => {
   const calls = [];
-  const spy = { ...CORE, linkedInJobId: (u) => (calls.push(u.href), linkedInJobId(u)) };
+  const spy = { ...CORE, linkedInCanonicalKey: (raw) => (calls.push(raw), linkedInCanonicalKey(raw)) };
   const entry = pipelineUrlOffer(`https://www.linkedin.com/jobs/view/${ID}?trk=x`, spy);
   assert.equal(entry.ok, true);
-  assert.ok(calls.length >= 1, "linkedInJobId decided the LinkedIn shape");
+  assert.ok(calls.length >= 1, "linkedInCanonicalKey decided the LinkedIn shape");
   // A lookalike host is not LinkedIn: the shared module anchors the host.
   const lookalike = offerFor(`https://notlinkedin.com/jobs/view/${ID}?trk=x`);
   assert.equal(lookalike.ok, true);
@@ -80,6 +80,22 @@ test("the LinkedIn rule is the shared module's, injected, not a copy", () => {
   const loader = readFileSync(join(WEB, "src", "lib", "core", "pipeline-add-url.ts"), "utf8");
   assert.doesNotMatch(src, /jobs\\\/view|linkedin\\\.com|currentJobId"\)/, "no LinkedIn parser restated in web/");
   assert.match(loader, /"lib", "linkedin-url\.mjs"/, "the live core module is what pipeline-add-url.ts loads");
+});
+
+test("a trailing-dot LinkedIn host gets the same rules as the plain host", () => {
+  // The core's canonical key folds the dot (lib/linkedin-url.mjs), so the
+  // posting is reduced to /jobs/view/{id} and a non-posting page is refused.
+  const posting = offerFor(`https://www.linkedin.com./jobs/view/${ID}/?trk=x`);
+  assert.equal(posting.ok, true);
+  assert.equal(posting.linkedIn, true);
+  assert.equal(posting.url, offerFor(`https://www.linkedin.com/jobs/view/${ID}`).url);
+  assert.deepEqual(offerFor("https://www.linkedin.com./feed/"), { ok: false, error: ADD_URL_LINKEDIN_NOT_POSTING });
+  // A lookalike host stays an ordinary URL.
+  const lookalike = offerFor(`https://linkedin.com.evil.example/jobs/view/${ID}`);
+  assert.equal(lookalike.linkedIn, false);
+  // Only one trailing dot is folded: a double dot is not LinkedIn.
+  const doubled = offerFor(`https://www.linkedin.com../jobs/view/${ID}`);
+  assert.equal(doubled.ok === true && doubled.linkedIn, false);
 });
 
 test("a LinkedIn page that is not one posting is refused", () => {

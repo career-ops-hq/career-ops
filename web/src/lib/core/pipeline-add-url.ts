@@ -33,7 +33,7 @@ async function loadPipelineUrlCore(): Promise<PipelineUrlCore | null> {
     const core = {
       validateCaptureUrl: capture.validateCaptureUrl,
       stripTrackingParams: urlKey.stripTrackingParams,
-      linkedInJobId: linkedInUrl.linkedInJobId,
+      linkedInCanonicalKey: linkedInUrl.linkedInCanonicalKey,
       canonicalLinkedInJobUrl: linkedInImport.canonicalLinkedInJobUrl,
     };
     if (Object.values(core).some((fn) => typeof fn !== "function")) return null;
