@@ -100,11 +100,45 @@ export function parseIcimsSearchPage(html, origin, companyName) {
   return jobs;
 }
 
+// A first-page 3xx from an iCIMS host comes in three shapes (sampled
+// 2026-12-08 against the 578 boards a full directory sweep reported as a bare
+// "fetch failed"):
+//   - another https *.icims.com host, same /jobs/search path (about half): the
+//     tenant moved (careers-acme -> uscareers-acme, careers-ads-pipe ->
+//     careers-adspipe). The board is live on the new host.
+//   - the same host's /icims2/servlet/icims2 login root (the bare-host
+//     fallback of nearly every dead tenant): no public board there.
+//   - a host off iCIMS (the employer's own site, Workday): the board left iCIMS.
+// Only the first shape is followed, for one hop, and only onto https
+// *.icims.com: the same gate resolveOrigin() puts on every host this provider
+// requests. The other two are reported as a first-page 404, so fetch() tries
+// the next host and dead-board tracking can retire a tenant that is gone.
+// Before, all three surfaced as a refused redirect with no status: the moved
+// boards were never scanned, and the dead ones were never retired.
+const MAX_MOVED_HOPS = 1;
+
+/**
+ * Where a first-page redirect leads: a moved tenant's new origin, or null when
+ * the redirect means there is no board on this host. Exported for unit tests.
+ *
+ * @param {string} origin   The host that answered the 3xx.
+ * @param {string | null | undefined} location   Its Location header.
+ * @returns {string | null}
+ */
+export function movedIcimsOrigin(origin, location) {
+  if (typeof location !== 'string' || !location) return null;
+  let to;
+  try { to = new URL(location, origin); } catch { return null; }
+  if (to.protocol !== 'https:' || !to.hostname.endsWith('.icims.com')) return null;
+  if (to.origin === origin || !to.pathname.startsWith('/jobs')) return null;
+  return to.origin;
+}
+
 /**
  * Walk one host's search pages for `entry`. Split out of fetch() so a
  * fallback host runs exactly the same pagination and truncation rules.
  */
-async function fetchPortal(origin, entry, ctx) {
+async function fetchPortal(origin, entry, ctx, hops = 0) {
   const all = [];
   let prevFirstUrl = null;
   // Distinguishes "walked the whole board" from "stopped at the page cap".
@@ -116,8 +150,24 @@ async function fetchPortal(origin, entry, ctx) {
     if (pageNum > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
     let html;
     try {
-      html = await ctx.fetchText(searchUrl(origin, pageNum), { headers: HEADERS, redirect: 'error' });
+      // redirect:'manual' on the first page only: it never follows, like
+      // 'error', but a 3xx arrives with err.status and err.location, so a
+      // moved tenant can be told apart from a missing one (see
+      // movedIcimsOrigin). A later page has already proved the board exists.
+      html = await ctx.fetchText(searchUrl(origin, pageNum), { headers: HEADERS, redirect: pageNum === 0 ? 'manual' : 'error' });
     } catch (err) {
+      const status = /** @type {any} */ (err)?.status;
+      if (pageNum === 0 && typeof status === 'number' && status >= 300 && status < 400) {
+        const location = /** @type {any} */ (err).location;
+        const moved = movedIcimsOrigin(origin, location);
+        if (moved && hops < MAX_MOVED_HOPS) return fetchPortal(moved, entry, ctx, hops + 1);
+        const absent = /** @type {Error & { status?: number, firstPage?: boolean, location?: string }} */ (
+          new Error(`icims: first page redirected (${status} -> ${location || 'no Location'}) — no board on ${new URL(origin).hostname}`));
+        absent.status = 404;
+        absent.firstPage = true;
+        absent.location = location;
+        throw absent;
+      }
       // Only a first-page failure says anything about whether this host
       // has a board at all; fetch() uses the mark to decide on a fallback.
       // Later pages are marked too, explicitly false: an error with no mark
