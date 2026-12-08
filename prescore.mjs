@@ -1419,7 +1419,7 @@ export function extractJdComp(jdText) {
   for (const m of trailing) consider(m, m[4], m[1], m[3]);
   for (const m of lpa) {
     if (hasNonAnnualCadence(m)) {
-      nonAnnual ??= { raw: m[0].trim() };
+      nonAnnual ??= { raw: rawOf(m) };
       continue;
     }
     const lo = Number(m[1]);
@@ -1432,7 +1432,7 @@ export function extractJdComp(jdText) {
       max: Math.max(lo, hi) * LPA_MULTIPLIER,
       open: isOpenLowerBound(before, after, m[2]),
       currency: 'INR',
-      raw: m[0].trim() + (/^\s*\+/.test(after) ? '+' : ''),
+      raw: rawOf(m) + (/^\s*\+/.test(after) ? '+' : ''),
       nonSalary: isNonSalaryFigure(text, m.index, m[0].length),
     });
   }
