@@ -4,6 +4,7 @@ import { rootScript, findReportFile } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { readJsonObject } from "@/lib/json-body";
 import { parseReport } from "@/lib/format";
+import { postingUrl } from "@/lib/posting-url.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,6 +28,7 @@ type Resolution = {
   /** Where the answer came from, so the UI can explain itself. */
   source: "recorded" | "direct" | "resolved" | "manual";
   reason?: string;
+  writeError?: string;
   candidates?: { title: string; url: string; location: string; score: number }[];
   posting?: { title?: string; company?: string; location?: string; offsiteApply?: boolean };
   board?: { vendor?: string; slug?: string; jobCount?: number };
@@ -41,13 +43,8 @@ function isLinkedIn(url: string): boolean {
   }
 }
 
-function reportField(file: string, label: string): string {
-  try {
-    const meta = parseReport(fs.readFileSync(file, "utf8"));
-    return meta.fields.find((f) => f.label === label)?.value ?? "";
-  } catch {
-    return "";
-  }
+function fieldFromMeta(meta: ReturnType<typeof parseReport>, label: string): string {
+  return meta.fields.find((f) => f.label === label)?.value ?? "";
 }
 
 /** The resolver's JSON answer, or null when it did not produce a readable one.
@@ -79,7 +76,7 @@ function runResolver(args: string[]): Promise<{ stdout: string; stderr: string }
 }
 
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ n?: string; pick?: string }>(req);
+  const body = await readJsonObject<{ n?: string; pick?: string; postingUrl?: string }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
 
   const n = String(body.n ?? "").trim();
@@ -112,14 +109,27 @@ export async function POST(req: Request) {
     return Response.json({ status: "resolved", applyUrl: pick, source: "manual" } satisfies Resolution);
   }
 
+  let reportContent: string;
+  try {
+    reportContent = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT") {
+      return Response.json({ error: `no report found for #${n}` }, { status: 404 });
+    }
+    const msg = err instanceof Error ? err.message : "read failed";
+    return Response.json({ error: `could not read report #${n}: ${msg}` }, { status: 500 });
+  }
+  const meta = parseReport(reportContent);
+
   // Already recorded: answer from disk, no network, no spawn.
-  const recorded = reportField(file, "Apply URL");
-  if (recorded && /^https?:\/\//i.test(recorded)) {
+  const recorded = postingUrl(fieldFromMeta(meta, "Apply URL"));
+  if (recorded) {
     return Response.json({ status: "resolved", applyUrl: recorded, source: "recorded" } satisfies Resolution);
   }
 
-  const url = reportField(file, "URL");
-  if (!url || !/^https?:\/\//i.test(url)) {
+  const url = postingUrl(body.postingUrl) ?? postingUrl(fieldFromMeta(meta, "URL"));
+  if (!url) {
     return Response.json({
       status: "unresolved",
       applyUrl: null,
@@ -148,6 +158,7 @@ export async function POST(req: Request) {
       status: Resolution["status"];
       applyUrl: string | null;
       reason?: string;
+      writeError?: string;
       candidates?: Resolution["candidates"];
       posting?: Resolution["posting"];
       board?: Resolution["board"];
@@ -157,6 +168,7 @@ export async function POST(req: Request) {
       applyUrl: parsed.applyUrl,
       source: "resolved",
       reason: parsed.reason,
+      ...(parsed.writeError ? { writeError: parsed.writeError } : {}),
       candidates: parsed.candidates ?? [],
       posting: parsed.posting,
       board: parsed.board,
