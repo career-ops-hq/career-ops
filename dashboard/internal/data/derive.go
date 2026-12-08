@@ -137,6 +137,24 @@ func isBareSymbol(tok string) bool {
 	return true
 }
 
+// reDollarPrefix is a currency prefix written right before a dollar sign:
+// "A$", "C$", "NZ$", "HK$", "S$".
+var reDollarPrefix = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])([A-Z]{1,3})$`)
+
+// withDollarPrefix moves a span that starts at "$" back over a currency prefix
+// glued to it, so "A$150K-200K" keeps its Australian identity instead of
+// reading as "$150K-200K". "US$" is dollars and stays as the bare "$" span.
+func withDollarPrefix(notes string, start int) int {
+	if start <= 0 || notes[start] != '$' {
+		return start
+	}
+	m := reDollarPrefix.FindStringSubmatchIndex(notes[:start])
+	if m == nil || notes[m[2]:m[3]] == "US" {
+		return start
+	}
+	return m[2]
+}
+
 // hasLeadingZeroAmount reports whether a money span holds an integer written
 // with a leading zero ("000", "05"), which is a fragment of a grouped number.
 func hasLeadingZeroAmount(span string) bool {
@@ -254,6 +272,7 @@ func deriveNoteFields(app *model.CareerApplication) {
 		if hasLeadingZeroAmount(app.Notes[start:end]) {
 			continue
 		}
+		start = withDollarPrefix(app.Notes, start)
 		matches = append(matches, paySpan{
 			text: app.Notes[start:end],
 			rate: reRatePeriod.MatchString(app.Notes[end:]),
