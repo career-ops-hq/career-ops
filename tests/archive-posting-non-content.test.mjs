@@ -175,6 +175,14 @@ test('a real posting that names the edgesuite error host is still archived', asy
   assert.ok(jdsFiles().includes(result.filename));
 });
 
+test('a real posting with its own Reference # and the edgesuite host is still archived', async () => {
+  const bodyText = 'Backend Engineer. Reference #12345. Monitor errors.edgesuite.net responses and keep edge caching healthy. Requirements: software development, incident diagnosis, and reliable service delivery.';
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText });
+  const result = await archiveUrl(browser, 'https://careers.acme.example/jobs/ref', { role: 'Backend Engineer' });
+  assert.equal(pdfCalled(), true);
+  assert.ok(jdsFiles().includes(result.filename));
+});
+
 test('a Workday service interruption is refused before rendering', async () => {
   const { browser, pdfCalled } = makeFakeBrowser({ bodyText: 'English Workday is currently unavailable. We are experiencing a service interruption. Your service will be restored as quickly as possible.' });
   await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/outage', {}), /refusing to archive.*service interruption/i);
