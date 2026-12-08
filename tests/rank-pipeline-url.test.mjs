@@ -186,6 +186,15 @@ test('without --url the run still ranks every unranked row', t => {
   assert.equal((readFileSync(pipeline, 'utf8').match(/rank: 4\.2\/5/g) ?? []).length, 2);
 });
 
+test('a struck-out row is never queued, so --url reaches the live row with its URL', () => {
+  const rows = parsePendingEntries([
+    '- [ ] ~~https://x.test/1 | Acme | Engineer~~',
+    '- [ ] https://x.test/1 | Acme | Engineer',
+  ].join('\n'));
+  assert.deepEqual(rows.map((r) => r.index), [1]);
+  assert.deepEqual(selectByUrl(rows, 'https://x.test/1').map((r) => r.index), [1]);
+});
+
 test('a struck-out row ranked after its closing ~~ is not queued again', () => {
   const rows = parsePendingEntries([
     '- [ ] ~~https://x.test/1 | Acme | Engineer~~ | rank: 4.0/5 — fit',

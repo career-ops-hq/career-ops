@@ -183,12 +183,13 @@ export function heuristicSegment(entry, targets) {
 
 /**
  * Pending, not-yet-ranked rows, in file order. `- [x]` rows (already processed)
- * are structurally excluded, and a row already carrying `| rank: ` is skipped so
- * re-runs are idempotent without any state file.
+ * and struck-out rows (expired postings) are excluded, and a row already
+ * carrying `| rank: ` is skipped so re-runs are idempotent without any state file.
  */
 export function parsePendingEntries(text) {
   return pipelineEntries(text)
-    .filter(entry => !entry.checked && !entry.indented && !entry.line.includes(RANK_LABEL) && entryLabels(entry).rank === undefined)
+    .filter(entry => !entry.checked && !entry.indented && !entry.expired
+      && !entry.line.includes(RANK_LABEL) && entryLabels(entry).rank === undefined)
     .map(({ index, line, cells }) => ({
       index,
       raw: line,
