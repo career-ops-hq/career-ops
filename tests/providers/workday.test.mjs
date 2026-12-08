@@ -1456,6 +1456,14 @@ try {
     } else {
       fail(`title_filter search: ${JSON.stringify(titleBodies.map((b) => b.searchText))}`);
     }
+    const manyTerms = Array.from({ length: 61 }, (_, i) => `Term${i}`);
+    const cappedJobs = await workday.fetch(entry, mkWorkdayCtx(async () => ({ total: 0, jobPostings: [] }), { titleFilterPositive: manyTerms }));
+    const exactJobs = await workday.fetch(entry, mkWorkdayCtx(async () => ({ total: 0, jobPostings: [] }), { titleFilterPositive: manyTerms.slice(0, 60) }));
+    if (cappedJobs.truncated?.reason === 'search-terms-capped' && !exactJobs.truncated) {
+      pass('workday.fetch() marks the board partial when derived terms exceed the cap, not at exactly 60');
+    } else {
+      fail(`term cap marker: capped=${JSON.stringify(cappedJobs.truncated)} exact=${JSON.stringify(exactJobs.truncated)}`);
+    }
     const optOutBodies = [];
     await workday.fetch({ ...entry, workday_search: false }, mkWorkdayCtx(async (_url, opts) => {
       optOutBodies.push(JSON.parse(opts.body));
