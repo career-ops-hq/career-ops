@@ -1402,18 +1402,33 @@ try {
     if (JSON.stringify(resolveWorkdaySearchTerms(
       {},
       ['Engineer'],
-    )) === JSON.stringify(['Engineer'])) {
+    )) === JSON.stringify(['engineer'])) {
       pass('resolveWorkdaySearchTerms() uses the effective title filter passed by scan.mjs');
     } else {
       fail('resolveWorkdaySearchTerms() did not use the effective title filter');
     }
+    // representativeTitle() (reused below for AND-groups) expects a lowercased
+    // entry, so a title-filter term going to Workday is lowercased too — CXS
+    // search is case-insensitive, so this changes nothing about what matches.
     if (JSON.stringify(resolveWorkdaySearchTerms(
       {},
       ['stem:Engineer', 'word:Data', 'Engineer'],
-    )) === JSON.stringify(['Engineer', 'Data'])) {
+    )) === JSON.stringify(['engineer', 'data'])) {
       pass('resolveWorkdaySearchTerms() strips stem: and word: prefixes from title-filter search terms');
     } else {
       fail('resolveWorkdaySearchTerms() sent prefixed title-filter syntax to Workday');
+    }
+    // An AND-group positive ("director + engineering") still carries word:/stem:
+    // prefixes inside its parts, not just at the start of the whole entry.
+    // representativeTitle() (lib/title-filter-conflicts.mjs) already splits on
+    // `+` and strips each part's prefix, so reusing it here must do the same.
+    if (JSON.stringify(resolveWorkdaySearchTerms(
+      {},
+      ['stem:Director + word:Engineering'],
+    )) === JSON.stringify(['director engineering'])) {
+      pass('resolveWorkdaySearchTerms() splits an AND-group and strips each part\'s stem:/word: prefix');
+    } else {
+      fail(`resolveWorkdaySearchTerms() mishandled an AND-group positive: ${JSON.stringify(resolveWorkdaySearchTerms({}, ['stem:Director + word:Engineering']))}`);
     }
     if (resolveWorkdaySearchTerms(
       { workday_search: false, workday_search_terms: ['Data'] },

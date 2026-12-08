@@ -13,6 +13,7 @@
 
 import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isRetryableError, sleep } from './_http.mjs';
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
+import { representativeTitle } from '../lib/title-filter-conflicts.mjs';
 
 // Why one paginated pass (the unfaceted root crawl, or one facet-split slice)
 // stopped. COMPLETE covers both "ran out of pages" and "hit the offset
@@ -1047,8 +1048,14 @@ export function normalizeWorkdaySearchTerms(values) {
 /**
  * Translate title-filter positive terms into CXS search text.
  *
- * Local title matching accepts `stem:` and `word:` prefixes, but Workday CXS
- * should receive the underlying text rather than the local-filter syntax.
+ * Local title matching accepts `stem:`/`word:` prefixes and AND-groups
+ * (`director + engineering`), but Workday CXS should receive the underlying
+ * text rather than the local-filter syntax. `representativeTitle()`
+ * (lib/title-filter-conflicts.mjs) already does this translation for the
+ * scan's own conflict check -- it splits an AND-group on each `+` and strips
+ * a `stem:`/`word:` prefix from every part, not just the start of the whole
+ * entry -- so reuse it here instead of re-deriving the same rule. It expects
+ * a lowercased entry, matching how buildTitleFilter normalizes positives.
  *
  * @param {unknown} values
  * @returns {string[]}
@@ -1057,7 +1064,7 @@ export function normalizeWorkdayTitleSearchTerms(values) {
   if (!Array.isArray(values)) return [];
   const translated = values.map((value) => {
     if (typeof value !== 'string') return null;
-    const term = value.trim().replace(/^(?:stem|word)\s*:\s*/i, '').trim();
+    const term = representativeTitle(value.trim().toLowerCase());
     return term || null;
   });
   return normalizeWorkdaySearchTerms(translated);

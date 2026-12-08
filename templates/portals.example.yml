@@ -1860,6 +1860,10 @@ search_queries:
 #   max_pages: 100         # optional page cap (20 jobs/page, default 100, max 1500) —
 #                          # raise it for a tenant with 2000+ open postings (a warning
 #                          # is logged if the cap truncates real results)
+#                          # With multiple search terms this cap is a SHARED budget
+#                          # across all of them, not a per-term cap: a term that
+#                          # exhausts it leaves later terms unqueried. Raise it when
+#                          # several terms each expect many results.
 #   enabled: true
 #
 # - name: Example Oracle Recruiting Cloud Co

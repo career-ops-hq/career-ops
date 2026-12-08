@@ -75,7 +75,10 @@ const company = `tracked_companies:
 test('effective title_filter positives become separate Workday queries', () => {
   const { out, status, searchTexts } = runScan(`title_filter:\n  positive:\n    - "Engineer"\n    - "Data"\n${company}`);
   assert.equal(status, 0, out);
-  assert.deepEqual(searchTexts, ['Engineer', 'Data'], out);
+  // Lowercased: the provider reuses representativeTitle() (expects a
+  // lowercased entry) to also split an AND-group positive and strip each
+  // part's stem:/word: prefix. Workday's CXS search is case-insensitive.
+  assert.deepEqual(searchTexts, ['engineer', 'data'], out);
   assert.match(out, /read through keyword queries only/, out);
   assert.match(out, /title_filter\.positive/, out);
 });
@@ -83,7 +86,7 @@ test('effective title_filter positives become separate Workday queries', () => {
 test('a per-entry title_filter replaces the global Workday search terms', () => {
   const { out, status, searchTexts } = runScan(`title_filter:\n  positive:\n    - "Engineer"\n${company}    title_filter:\n      positive: ["Nurse"]\n`);
   assert.equal(status, 0, out);
-  assert.deepEqual(searchTexts, ['Nurse'], out);
+  assert.deepEqual(searchTexts, ['nurse'], out);
 });
 
 test('title-filter search is disabled when filter_on excludes titles', () => {
