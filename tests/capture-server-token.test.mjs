@@ -95,3 +95,14 @@ test('a token file created on first run is 0600', { skip: process.platform === '
   ensureToken(root);
   assert.equal(statSync(path.join(root, 'data', '.capture-token')).mode & 0o777, 0o600);
 });
+
+test('an empty token file with a loose mode is restricted before the new token is written', { skip: process.platform === 'win32' && 'Windows has no POSIX file modes' }, () => {
+  const root = dataRoot();
+  const file = path.join(root, 'data', '.capture-token');
+  writeFileSync(file, '');
+  chmodSync(file, 0o644);
+  const token = ensureToken(root);
+  assert.match(token, /^[0-9a-f]{48}$/);
+  assert.equal(readFileSync(file, 'utf-8').trim(), token);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+});
