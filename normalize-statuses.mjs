@@ -90,8 +90,8 @@ function normalizeStatus(raw) {
   // (`Offer - geo blocker waived`) keeps its state instead of becoming SKIP.
   if (/^geo.?blocker\b/i.test(s)) return { status: 'SKIP' };
 
-  // Repost #NNN → Discarded
-  if (/^repost/i.test(s)) return { status: 'Discarded', moveToNotes: raw.trim() };
+  // Repost #NNN → Discarded. Whole word: `Repostulado` is Spanish for "re-applied".
+  if (/^repost(?:ed)?\b/i.test(s)) return { status: 'Discarded', moveToNotes: raw.trim() };
 
   // "—" (em dash, no status) → Discarded
   if (s === '—' || s === '-' || s === '') return { status: 'Discarded' };
