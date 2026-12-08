@@ -827,7 +827,7 @@ export function scoreDomain(title) {
 
 // ── Compensation ─────────────────────────────────────────────────────
 
-const SYMBOL_CURRENCY = Object.freeze({ '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY', '₹': 'INR' });
+const SYMBOL_CURRENCY = Object.freeze({ '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY', '₹': 'INR', euro: 'EUR', euros: 'EUR', 'zł': 'PLN' });
 
 // "A$140,000", "C$150,000", "NZ$": a dollar sign with the country letters glued
 // to it names that country's dollar, not the US one. "US$" stays USD.
@@ -864,7 +864,30 @@ const NUM = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?
 // "bis" in German ("80.000 bis 100.000 EUR"). Each alternative is bounded by
 // the mandatory `\s*` on both sides, and if no number follows, the optional
 // group backtracks away cleanly ("50,000 et al." never partially matches).
-const RANGE_CONNECTOR = '(?:[-–—~〜]|to|et|à|bis)';
+// "und", "oder" (German), "y", "a" (Spanish), "e", "a" (Portuguese, Italian),
+// "tot" (Dutch), "till", "och" (Swedish) and "do" (Polish) join the bounds the
+// same way: "zwischen 60.000 und 75.000 EUR", "35.000€ a 45.000€". Each is a
+// whole word, so it cannot start inside another one. The words for "and" join
+// two bounds only after "between" (see BETWEEN_AND_RE): "$50,000 and $60,000
+// bonus" is two figures.
+const RANGE_CONNECTOR = '(?:[-–—~〜]|à|\\b(?:to|et|bis|a|tot|till|do)\\b)';
+
+// "between $90,000 and $120,000", "zwischen 60.000 und 75.000 EUR", "entre
+// 40.000 y 50.000 €", "tussen €3.500 en €4.500": "and" joins the bounds of one
+// band when "between" opens it.
+const BETWEEN_AND_RE = new RegExp(
+  `\\b(?:between|zwischen|entre|tussen|tra|mellan|między)\\s+(?:(?:${CUR})\\s*)?${NUM}\\s*(?:(?:${CUR}|euros?|zł)\\s*)?(and|und|y|e|en|och)(?=\\s)`,
+  'gi',
+);
+/**
+ * The text with each such connector overwritten by a hyphen of the same
+ * length, so every offset stays valid and the range patterns below read it as
+ * "-".
+ * @param {string} text
+ */
+function joinBetweenBounds(text) {
+  return text.replace(BETWEEN_AND_RE, (whole, word) => whole.slice(0, whole.length - word.length) + '-'.padEnd(word.length, ' '));
+}
 
 // Leading currency: "$120,000 - $150,000", "EUR 80k-100k", "£95,000".
 const COMP_LEAD_RE = new RegExp(
@@ -878,14 +901,23 @@ const COMP_LEAD_RE = new RegExp(
 // EUR et 90 000 EUR"). Capture groups: 1 = lo, 2 = the code repeated after lo
 // (ignored), 3 = hi, 4 = the code that closes the match.
 const COMP_TRAIL_RE = new RegExp(
-  `\\b(${NUM})\\s*(?:(${ISO_CODES.join('|')}))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*((?:${ISO_CODES.join('|')})\\b|[€£])`,
+  `\\b(${NUM})\\s*(?:(${ISO_CODES.join('|')}|euros?|[€£]|zł))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*((?:${ISO_CODES.join('|')}|euros?)\\b|[€£]|zł)`,
   'gi',
 );
 
 // Any cadence that is not "per year". A comp figure sitting next to one of
 // these is not an annual band and is treated as no evidence, never compared
 // against an annual floor.
-const NON_ANNUAL_RE = /(?:(?:\b(?:per\s+hour|an\s+hour|a\s+(?:month|week|day)|per\s+(?:hr|mo|wk)|hourly|per\s+day|daily|per\s+diem|per\s+week|weekly|per\s+month|monthly|(?:al|por)\s+(?:hora|día|dia|semana|mes)|mensual(?:es)?|semanal(?:es)?|diari[oa]|par\s+(?:heure|jour|semaine|mois)|mensuel(?:le)?|hebdomadaire|journalier|(?:pro|je)\s+(?:Stunde|Tag|Woche|Monat)|stündlich|täglich|wöchentlich|monatlich)|\/\s*(?:hr|hour|d|day|wk|week|mo|month|hora|día|dia|semana|mes|heure|jour|semaine|mois|Stunde|Tag|Woche|Monat))\b|月薪)/i;
+const NON_ANNUAL_BASE_RE = /(?:(?:\b(?:per\s+hour|an\s+hour|a\s+(?:month|week|day)|per\s+(?:hr|mo|wk)|hourly|per\s+day|daily|per\s+diem|per\s+week|weekly|per\s+month|monthly|(?:al|por)\s+(?:hora|día|dia|semana|mes)|mensual(?:es)?|semanal(?:es)?|diari[oa]|par\s+(?:heure|jour|semaine|mois)|mensuel(?:le)?|hebdomadaire|journalier|(?:pro|je)\s+(?:Stunde|Tag|Woche|Monat)|stündlich|täglich|wöchentlich|monatlich)|\/\s*(?:hr|hour|d|day|wk|week|mo|month|hora|día|dia|semana|mes|heure|jour|semaine|mois|Stunde|Tag|Woche|Monat))\b|月薪)/i;
+// The same cadences in Portuguese, Italian, Dutch, Swedish and Polish, and the
+// German, Spanish and French forms the list above lacks. Mirrors the period
+// vocabulary of compensationPeriod() in providers/_salary-text.mjs, so a
+// figure the provider reader calls monthly is not called annual here. A word
+// ends at a letter or digit, not at \b: "mês" and "månad" end in a non-ASCII
+// letter.
+const END = String.raw`(?![\p{L}\p{N}])`;
+const NON_ANNUAL_EU = String.raw`(?:(?<![\p{L}\p{N}])(?:por\s+(?:m[êe]s|hora|dia|semana)|ao\s+(?:m[êe]s|dia)|mensais|mensal(?:mente)?|sal[áa]rio\s+mensal|semanal|di[áa]rio|al\s+(?:mese|giorno)|alla\s+settimana|all['’]ora|mensile|mensilmente|settimanale|giornalier[oa]|per\s+(?:maand|uur|week|dag|m[åa]nad|timme|vecka)|maandelijks|wekelijks|dagelijks|maandsalaris|uurtarief|i\s+m[åa]naden|m[åa]nadsl[öo]n|m[åa]natligen|miesi[ęe]cznie|(?:na|za)\s+(?:miesi[ąa]c|godzin[ęe])|tygodniowo|dziennie|im\s+Monat|in\s+der\s+Stunde|pro\s+Std\.?|par\s+mois|au\s+mois|sueldo\s+mensual|salario\s+mensual|por\s+d[íi]a)${END}|\/\s*(?:m[êe]s|mese|maand|mnd|m[åa]nad|miesi[ąa]c|Std\.?|uur|timme|godz\.?|settimana|vecka)${END})`;
+const NON_ANNUAL_RE = new RegExp(`${NON_ANNUAL_BASE_RE.source}|${NON_ANNUAL_EU}`, 'iu');
 
 const CONTEXT_CHARS = 40;
 
@@ -904,9 +936,11 @@ function figureContext(text, index, length) {
 // describe the SAME figure and must not steal one another's postfix cadence.
 // Parenthetical amounts belong to their own level: an allowance inside a
 // salary explanation cannot intercept the salary's following "per month".
-const ANNUAL_RE = /\b(?:annual(?:ly)?|yearly|per\s+(?:year|annum)|a\s+year|al\s+año|por\s+año|par\s+an|pro\s+Jahr|jährlich)\b|\/\s*(?:yr|year)\b/i;
-const CADENCE_RE = new RegExp('(?:' + NON_ANNUAL_RE.source + ')|(?:' + ANNUAL_RE.source + ')', 'gi');
-const EXPLICIT_RATE_RE = /^(?:\/|(?:per|al|por|par|pro|je)\b|an\s+hour\b|a\s+(?:year|month|week|day)\b)/i;
+const ANNUAL_BASE_RE = /\b(?:annual(?:ly)?|yearly|per\s+(?:year|annum)|a\s+year|al\s+año|por\s+año|par\s+an|pro\s+Jahr|jährlich)\b|\/\s*(?:yr|year)\b/i;
+const ANNUAL_EU = String.raw`(?<![\p{L}\p{N}])(?:im\s+Jahr|jahresgehalt|jahreslohn|ao\s+ano|por\s+ano|anual(?:mente)?|anuais|all['’]anno|per\s+anno|annuo|annuale|annualmente|per\s+jaar|jaarlijks|jaarsalaris|per\s+[åa]r|[åa]rligen|[åa]rsl[öo]n|rocznie|annuel(?:le|lement)?|salario\s+anual)${END}`;
+const ANNUAL_RE = new RegExp(`${ANNUAL_BASE_RE.source}|${ANNUAL_EU}`, 'iu');
+const CADENCE_RE = new RegExp('(?:' + NON_ANNUAL_RE.source + ')|(?:' + ANNUAL_RE.source + ')', 'giu');
+const EXPLICIT_RATE_RE = /^(?:\/|(?:per|al|por|par|pro|je|ao|im|na|za|au|alla|all['’])\b|an\s+hour\b|a\s+(?:year|month|week|day)\b)/i;
 // Words that only qualify the pay: "$5,000, monthly, before tax" is still a rate.
 const PAY_QUALIFIER_ONLY_RE = /^(?:[,;\s]*(?:(?:before|after)\s+(?:tax(?:es)?|deductions)|(?:pre|post)-?tax|gross|net|taxable|in\s+total|in\s+(?:arrears|advance|full)|on\s+average|paid|approx\.?|approximately)\b)+[\s.,;!?]*$/i;
 // Payment complements describe the salary; paid benefit nouns do not.
@@ -1262,7 +1296,7 @@ const PLAUSIBLE_FLOOR_FRACTION = 0.25;
 function toCurrencyCode(token) {
   if (!token) return null;
   const trimmed = String(token).trim();
-  return SYMBOL_CURRENCY[trimmed] ?? (/^[A-Za-z]{3}$/.test(trimmed) ? trimmed.toUpperCase() : null);
+  return SYMBOL_CURRENCY[trimmed] ?? SYMBOL_CURRENCY[trimmed.toLowerCase()] ?? (/^[A-Za-z]{3}$/.test(trimmed) ? trimmed.toUpperCase() : null);
 }
 
 /**
@@ -1300,7 +1334,10 @@ function parseCapturedRange(lo, hi) {
  *            nonAnnual: {raw: string}|null}} `open` marks a lower bound with no top ("$100k+").
  */
 export function extractJdComp(jdText) {
-  const text = String(jdText ?? '');
+  const original = String(jdText ?? '');
+  const text = joinBetweenBounds(original);
+  // Matches are read on the joined text; the figure shows the words as written.
+  const rawOf = (/** @type {RegExpMatchArray} */ m) => original.slice(m.index, (m.index ?? 0) + m[0].length).trim();
   const leading = [...text.matchAll(COMP_LEAD_RE)];
   const trailingAll = [...text.matchAll(COMP_TRAIL_RE)];
   const lpa = [...text.matchAll(LPA_RE)];
@@ -1346,7 +1383,7 @@ export function extractJdComp(jdText) {
     if (!parsed) return;
     const { before, after } = figureContext(text, match.index, match[0].trimEnd().length);
     if (hasNonAnnualCadence(match)) {
-      nonAnnual ??= { raw: match[0].trim() };
+      nonAnnual ??= { raw: rawOf(match) };
       return;
     }
     // "$100k+": a lower bound with no top. Kept apart so a floor above it is
@@ -1372,7 +1409,7 @@ export function extractJdComp(jdText) {
       max: parsed.max,
       open,
       currency: currency || null,
-      raw: match[0].trim() + (/^\s*\+/.test(after) ? '+' : ''),
+      raw: rawOf(match) + (/^\s*\+/.test(after) ? '+' : ''),
       nonSalary: isNonSalaryFigure(text, match.index, match[0].length),
     });
   };
