@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -1370,8 +1369,12 @@ func ComputeProgressMetrics(apps []model.CareerApplication, history ...map[int]i
 		{Label: "  <3.0", Count: buckets[4]},
 	}
 
-	// Weekly activity: group by ISO week from Date field, show last 8 weeks.
+	// Weekly activity: group by ISO week from the Date field and show the eight
+	// calendar weeks that end with the latest dated week. A week with no
+	// applications stays in the list with a zero count, so a quiet week reads as
+	// a gap instead of vanishing and joining its neighbours.
 	weekCounts := make(map[string]int)
+	var latest time.Time
 	for _, app := range apps {
 		if app.Date == "" {
 			continue
@@ -1381,25 +1384,20 @@ func ComputeProgressMetrics(apps []model.CareerApplication, history ...map[int]i
 			continue
 		}
 		year, week := t.ISOWeek()
-		key := fmt.Sprintf("%d-W%02d", year, week)
-		weekCounts[key]++
+		weekCounts[fmt.Sprintf("%d-W%02d", year, week)]++
+		if t.After(latest) {
+			latest = t
+		}
 	}
-
-	// Sort weeks and take last 8
-	var weeks []string
-	for w := range weekCounts {
-		weeks = append(weeks, w)
-	}
-	sort.Strings(weeks)
-	if len(weeks) > 8 {
-		weeks = weeks[len(weeks)-8:]
-	}
-
-	for _, w := range weeks {
-		pm.WeeklyActivity = append(pm.WeeklyActivity, model.WeekActivity{
-			Week:  w,
-			Count: weekCounts[w],
-		})
+	if !latest.IsZero() {
+		for i := 7; i >= 0; i-- {
+			year, week := latest.AddDate(0, 0, -7*i).ISOWeek()
+			key := fmt.Sprintf("%d-W%02d", year, week)
+			pm.WeeklyActivity = append(pm.WeeklyActivity, model.WeekActivity{
+				Week:  key,
+				Count: weekCounts[key],
+			})
+		}
 	}
 
 	return pm
