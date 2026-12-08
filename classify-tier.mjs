@@ -161,8 +161,15 @@ export function classifyTier(title) {
   // not itself an internship. The bridge-noun set is a closed list — a generic
   // adjacency rule breaks "Junior Staff Accountant" (staff is a senior matcher but
   // not a bridge word for this construction).
-  const programBridge = /\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|jr|entry(?:-level)?|apprentice(?:ship)?)\s+(?:programs?|programmes?|schemes?|talent|cohort)\b/i;
-  if (programBridge.test(cleanTitle)) {
+  const programBridge = /\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|jr\.?|entry(?:-level)?|apprentice(?:ship)?)\s+(?:programs?|programmes?|schemes?|talent|cohort)\b/i;
+  // An earlier level marker in its own clause ("Intern, Apprenticeship
+  // Programme Director") is the role's level and stays; the guard then does not
+  // run, and the position rule below reads the leftmost marker.
+  const bridgeAt = cleanTitle.search(programBridge);
+  const beforeBridge = bridgeAt > 0 ? cleanTitle.slice(0, bridgeAt) : '';
+  const independentEarlierMarker = /[,;:|/\u2013\u2014-]\s*$/.test(beforeBridge)
+    && /\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|jr|entry(?:-level)?)\b/i.test(beforeBridge);
+  if (bridgeAt >= 0 && !independentEarlierMarker) {
     const afterBridge = cleanTitle.replace(programBridge, ' ').trim();
     if (/\b(chief|vp|vice[\s-]+president|director|principal|staff|lead(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))|senior(?![\s-]+living\b)|sr\.?|head\s+of|partner)\b/i.test(afterBridge)) {
       return 'senior';

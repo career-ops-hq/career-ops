@@ -1249,7 +1249,7 @@ const LPA_MULTIPLIER = 100_000;
  * counts only with an Indian currency marker in front of it or an annual
  * marker behind it: "15 lakh users" and "10 crore downloads" stay out.
  */
-const LAKH_RE = new RegExp(`\\b(${LPA_NUM})(?:\\s*(?:[-–—]|to)\\s*(${LPA_NUM}))?[ \\t]*(lakhs?|lacs?|crores?|cr)\\b\\.?`, 'gi');
+const LAKH_RE = new RegExp(`\\b(${LPA_NUM})(?:\\s*(?:[-–—]|to)\\s*(${LPA_NUM}))?[ \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]*(lakhs?|lacs?|crores?|cr)\\b\\.?`, 'gi');
 const LAKH_CURRENCY_BEFORE_RE = /(?:₹|\bINR|\bRs\.?)\s*$/i;
 const LAKH_ANNUAL_AFTER_RE = /^\s*(?:per\s+annum|p\.?\s?a\.?|per\s+year|annually|yearly|\/\s*(?:yr|year))\b/i;
 const LAKH_MULTIPLIERS = { lakh: 100_000, lac: 100_000, crore: 10_000_000, cr: 10_000_000 };
