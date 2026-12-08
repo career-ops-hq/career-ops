@@ -1076,3 +1076,14 @@ func TestNormalizeStatusNegatedEvaluadoIsNotEvaluated(t *testing.T) {
 		t.Fatalf("No evaluado normalized to evaluated")
 	}
 }
+
+func TestNormalizeStatusOfferWithGeoBlockerRemark(t *testing.T) {
+	if got := NormalizeStatus("Offer - geo blocker waived"); got != "offer" {
+		t.Fatalf("Offer - geo blocker waived = %q, want offer", got)
+	}
+	for _, c := range []string{"GEO BLOCKER", "Skip (geo blocker)", "No geo blocker"} {
+		if got := NormalizeStatus(c); got != "skip" {
+			t.Fatalf("%q = %q, want skip", c, got)
+		}
+	}
+}

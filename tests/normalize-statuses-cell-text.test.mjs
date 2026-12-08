@@ -25,7 +25,11 @@ ok('a state with a geo-blocker remark is not rewritten to SKIP', () => {
   for (const cell of ['Offer - geo blocker waived', 'Interview (no geo-blocker)', 'Applied, geo blocker cleared']) {
     const got = normalizeStatus(cell);
     assert.notStrictEqual(got.status, 'SKIP', `${JSON.stringify(cell)} → ${JSON.stringify(got)}`);
+    // Intended: the cell is left untouched (unknown), never rewritten.
+    assert.strictEqual(got.unknown, true, `${JSON.stringify(cell)} → ${JSON.stringify(got)}`);
   }
+  assert.strictEqual(normalizeStatus('Skip (geo blocker)').unknown, true);
+  assert.strictEqual(normalizeStatus('No geo blocker').unknown, true);
 });
 
 ok('Repostulado (re-applied) is not read as a repost', () => {
@@ -42,7 +46,7 @@ ok('Spanish spellings the web accepts normalize too', () => {
 });
 
 ok('Reposté (accented) is not read as a repost', () => {
-  for (const cell of ['Reposté', 'Repostée', 'Reposto\u0301']) {
+  for (const cell of ['Reposté', 'Repostée', 'Repost\u0301', 'Repost\u0301o']) {
     const r = normalizeStatus(cell);
     assert.notStrictEqual(r.status, 'Discarded', `${cell} -> ${JSON.stringify(r)}`);
   }
