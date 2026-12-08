@@ -319,6 +319,28 @@ export function rawTrackerPath(rootDir) {
 }
 
 /**
+ * The default pipeline inbox, root/data/pipeline.md, whatever lane is set.
+ *
+ * @param {string} rootDir The career-ops data root directory
+ * @returns {string}
+ */
+export function defaultPipelinePath(rootDir) {
+  return join(rootDir, 'data', 'pipeline.md');
+}
+
+/**
+ * The pipeline inbox: CAREER_OPS_PIPELINE when set (a lane's own inbox, used
+ * as given, so a relative value is relative to the working directory), else
+ * the default inbox. lib/pipeline-md.mjs parses what this names.
+ *
+ * @param {string} rootDir The career-ops data root directory
+ * @returns {string}
+ */
+export function resolvePipelinePath(rootDir) {
+  return process.env.CAREER_OPS_PIPELINE?.trim() || defaultPipelinePath(rootDir);
+}
+
+/**
  * Returns the resolved path to the tracker applications.md file for writing.
  * Priority: process.env.CAREER_OPS_TRACKER > root/data/applications.md.
  * Does not check for file existence, providing a deterministic write target.
