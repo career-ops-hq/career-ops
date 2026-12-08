@@ -41,3 +41,16 @@ test('prescore: a currency word before the figure keeps a pay revision salary', 
   const funding = extractJdComp('We raised to date INR 10 crore from investors.');
   for (const hit of funding.annual) assert.equal(hit.nonSalary, true);
 });
+
+test('prescore: the raised exemption needs a pay label in the same clause', () => {
+  const mixed = extractJdComp('Base ₹8 LPA. We raised to INR 10 crore from investors.');
+  const byRaw = Object.fromEntries(mixed.annual.map((h) => [h.raw, h.nonSalary]));
+  assert.equal(byRaw['8 LPA'], false);
+  assert.equal(byRaw['10 crore'], true);
+  for (const jd of ['We raised to $10M from investors.', 'Investors raised to INR 10 crore.']) {
+    for (const hit of extractJdComp(jd).annual) assert.equal(hit.nonSalary, true, jd);
+  }
+  for (const jd of ['Salary raised to INR 8 LPA.', 'Base pay raised to $90,000.']) {
+    for (const hit of extractJdComp(jd).annual) assert.equal(hit.nonSalary, false, jd);
+  }
+});

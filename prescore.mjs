@@ -1214,13 +1214,16 @@ function isNonSalaryFigure(text, index, length) {
   const context = before + ' '.repeat(length) + after;
   let closest = Infinity;
   let nonSalary = false;
+  let payLabelSeen = false;
   for (const match of context.matchAll(COMP_KIND_RE)) {
     if (match.index >= before.length + length
       && /\b(?:plus|and|with)\b/i.test(context.slice(before.length + length, match.index))) continue;
     // "Salary raised to ₹8 LPA" is a pay revision, not company capital: only a
-    // "raised" whose "to" leads straight into the figure is a revision. "We
-    // raised to date $10M" keeps the funding label.
-    if (match[1] && /^raised$/i.test(match[1]) && match.index + match[0].length <= before.length
+    // "raised" that follows a pay label in the same clause, and whose "to"
+    // leads straight into the figure, is a revision. "We raised to date $10M"
+    // and "We raised to $10M" keep the funding label.
+    if (!match[1]) payLabelSeen = true;
+    if (match[1] && /^raised$/i.test(match[1]) && payLabelSeen && match.index + match[0].length <= before.length
       && /^\s+to\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*$/i.test(context.slice(match.index + match[0].length, before.length))) continue;
     const distance = match.index < before.length
       ? before.length - match.index - match[0].length
