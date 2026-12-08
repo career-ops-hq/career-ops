@@ -86,11 +86,8 @@ function normalizeStatus(raw) {
   // MONITOR → SKIP
   if (/^monitor$/i.test(s)) return { status: 'SKIP' };
 
-  // GEO BLOCKER → SKIP. Anchored: a state that only mentions a geo blocker
-  // (`Offer - geo blocker waived`) keeps its state instead of becoming SKIP.
-  if (/^geo.?blocker\b/i.test(s)) return { status: 'SKIP' };
-  // An explicit skip label that names the blocker stays SKIP.
-  if (/^(?:skip|no aplicar)\b.*geo.?blocker/i.test(s)) return { status: 'SKIP' };
+  // GEO BLOCKER → SKIP
+  if (/geo.?blocker/i.test(s)) return { status: 'SKIP' };
 
   // Repost #NNN → Discarded. Whole word: `Repostulado` is Spanish for "re-applied".
   if (/^repost(?:ed)?(?![\p{L}\p{M}\p{N}_])/iu.test(s)) return { status: 'Discarded', moveToNotes: raw.trim() };

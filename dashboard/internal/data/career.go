@@ -722,23 +722,17 @@ func NormalizeStatus(raw string) string {
 		s = strings.TrimSpace(s[:idx])
 	}
 
-	// `Offer - geo blocker waived` is an offer with a remark, not a skip.
-	leadingOffer := s == "offer" || strings.HasPrefix(s, "offer ") || strings.HasPrefix(s, "offer-") || strings.HasPrefix(s, "offer(") || strings.HasPrefix(s, "offer:")
-	// `Offer rejected` / `Offer declined` is terminal, not an open offer.
-	if leadingOffer && (strings.Contains(s, "reject") || strings.Contains(s, "rechaz") || strings.Contains(s, "reddedildi") || strings.Contains(s, "declin") || strings.Contains(s, "withdr") || strings.Contains(s, "discard") || strings.Contains(s, "descart") || strings.Contains(s, "expired") || strings.Contains(s, "cancel")) {
-		leadingOffer = false
-	}
 	switch {
 	// Most restrictive first — accepts English, Spanish, Turkish, and Chinese
 	case s == "hired" || s == "contratado" || s == "contratada" || s == "accepted" || s == "accept" || s == "kabul edildi" || s == "kabul_edildi" || s == "işe alındı" || s == "ise alindi" || s == "işe alindi" || s == "已入职" || s == "已入職":
 		return "hired"
-	case strings.Contains(s, "no aplicar") || strings.Contains(s, "no_aplicar") || s == "skip" || s == "monitor" || (!leadingOffer && (strings.Contains(s, "geo blocker") || strings.Contains(s, "geo_blocker"))) || strings.Contains(s, "uygun değil") || strings.Contains(s, "uygun_değil") || strings.Contains(s, "uygun degil") || strings.Contains(s, "uygun_degil") || s == "不投" || s == "跳过" || s == "跳過":
+	case strings.Contains(s, "no aplicar") || strings.Contains(s, "no_aplicar") || s == "skip" || s == "monitor" || strings.Contains(s, "geo blocker") || strings.Contains(s, "geo_blocker") || strings.Contains(s, "uygun değil") || strings.Contains(s, "uygun_değil") || strings.Contains(s, "uygun degil") || strings.Contains(s, "uygun_degil") || s == "不投" || s == "跳过" || s == "跳過":
 		return "skip"
 	case strings.Contains(s, "interview") || strings.Contains(s, "entrevista") || strings.Contains(s, "mülakat") || strings.Contains(s, "mulakat") || s == "面试" || s == "面試":
 		return "interview"
 	case s == "assessment" || s == "screening" || s == "online assessment" || s == "online_assessment" || s == "online screening" || s == "笔试" || s == "测评" || s == "筆試" || s == "測評":
 		return "assessment"
-	case leadingOffer || strings.Contains(s, "oferta") || strings.Contains(s, "teklif") || s == "录用" || s == "錄用":
+	case s == "offer" || strings.Contains(s, "oferta") || strings.Contains(s, "teklif") || s == "录用" || s == "錄用":
 		return "offer"
 	case strings.Contains(s, "responded") || strings.Contains(s, "respondido") || s == "respondida" || s == "contestada" || strings.Contains(s, "yanıt verildi") || strings.Contains(s, "yanıt_verildi") || strings.Contains(s, "yanit verildi") || strings.Contains(s, "yanit_verildi") || s == "已回复" || s == "已回覆":
 		return "responded"

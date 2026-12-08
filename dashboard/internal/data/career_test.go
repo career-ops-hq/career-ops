@@ -1076,30 +1076,3 @@ func TestNormalizeStatusNegatedEvaluadoIsNotEvaluated(t *testing.T) {
 		t.Fatalf("No evaluado normalized to evaluated")
 	}
 }
-
-func TestNormalizeStatusOfferWithGeoBlockerRemark(t *testing.T) {
-	if got := NormalizeStatus("Offer - geo blocker waived"); got != "offer" {
-		t.Fatalf("Offer - geo blocker waived = %q, want offer", got)
-	}
-	for _, c := range []string{"GEO BLOCKER", "Skip (geo blocker)", "No geo blocker"} {
-		if got := NormalizeStatus(c); got != "skip" {
-			t.Fatalf("%q = %q, want skip", c, got)
-		}
-	}
-}
-
-func TestNormalizeStatusTerminalOfferIsNotAnOffer(t *testing.T) {
-	cases := map[string]string{
-		"Offer rejected":             "rejected",
-		"Offer - discarded":          "discarded",
-		"Offer - geo blocker waived": "offer",
-	}
-	for in, want := range cases {
-		if got := NormalizeStatus(in); got != want {
-			t.Fatalf("%q = %q, want %q", in, got, want)
-		}
-	}
-	if got := NormalizeStatus("Offer declined"); got == "offer" {
-		t.Fatalf("Offer declined = offer")
-	}
-}
