@@ -824,6 +824,52 @@ export function isRefusedRedirectError(err) {
     && err?.cause?.message === REDIRECT_REFUSAL_CAUSE_MESSAGE;
 }
 
+// Error codes, anywhere on the cause chain, and the label failureCause()
+// gives them. undici reports every transport failure as `TypeError: fetch
+// failed` and hangs the reason off `.cause` (sometimes two levels down), so the
+// message alone says nothing about why a board failed.
+const CAUSE_CODES = [
+  [/^(ENOTFOUND|EAI_AGAIN|EAI_NODATA|EAI_NONAME|ENOTIMP|EREFUSED|ESERVFAIL)$/, 'dns'],
+  [/^(ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT)$/, 'timeout'],
+  [/^(ECONNRESET|ECONNREFUSED|EPIPE|EHOSTUNREACH|ENETUNREACH|UND_ERR_SOCKET|UND_ERR_CLOSED)$/, 'connection'],
+  [/^(CERT_|ERR_TLS_|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_|ERR_SSL_)/, 'tls'],
+  [/^ECAREEROPS_BLOCKED_ADDRESS$/, 'blocked-address'],
+  [/^response_too_large$/, 'too-large'],
+];
+
+/**
+ * A short, stable label for why a board fetch failed, the same for every
+ * provider, so a sweep can count failures by cause and a person can see at a
+ * glance what to fix. Labels: `rate-limited`, `http-404`, `http-403`,
+ * `http-4xx`, `http-5xx`, `redirect` (a 3xx, refused or surfaced), `timeout`,
+ * `aborted`, `dns`, `connection`, `tls`, `blocked-address`, `too-large`,
+ * `parse` (the body was not what the provider expected), `other`.
+ *
+ * @param {any} err
+ * @returns {string}
+ */
+export function failureCause(err) {
+  const status = err?.status;
+  if (status === 429 || err?.rateLimited === true) return 'rate-limited';
+  if (typeof status === 'number') {
+    if (status === 404 || status === 403) return `http-${status}`;
+    if (status >= 300 && status < 400) return 'redirect';
+    if (status >= 500) return 'http-5xx';
+    if (status >= 400) return 'http-4xx';
+  }
+  if (isRefusedRedirectError(err)) return 'redirect';
+  for (let e = err, depth = 0; e && typeof e === 'object' && depth < 5; e = e.cause, depth++) {
+    const code = typeof e.code === 'string' ? e.code : '';
+    for (const [re, label] of CAUSE_CODES) if (code && re.test(code)) return label;
+    if (e.name === 'TimeoutError') return 'timeout';
+    if (e.name === 'AbortError') return 'aborted';
+    if (e.name === 'SyntaxError') return 'parse';
+  }
+  if (/\babort/i.test(String(err?.message || ''))) return 'aborted';
+  if (/\btimed? ?out\b/i.test(String(err?.message || ''))) return 'timeout';
+  return 'other';
+}
+
 /**
  * Whether a failed request was a Cloudflare challenge, read from the
  * `cf-mitigated` header fetchInContext keeps on the error.
