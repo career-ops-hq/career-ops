@@ -65,6 +65,7 @@ export const ATS_HOST_PATTERNS = [
   { id: 'deel', test: (h) => h === 'jobs.deel.com' },
   { id: 'dover', test: (h) => h === 'app.dover.com' },
   { id: 'kula', test: (h) => h === 'careers.kula.ai' },
+  { id: 'manatal', test: (h) => h === 'www.careers-page.com' || h === 'careers-page.com' },
   // providers/notion.mjs pins a single workspace label: one tenant host like
   // acme.notion.site. The bare domain and deeper subdomains are not scannable.
   { id: 'notion', test: (h) => /^[a-z0-9-]+\.notion\.site$/.test(h) },

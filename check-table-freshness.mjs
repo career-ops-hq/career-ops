@@ -555,6 +555,17 @@ function runSelfTest() {
 // --- Run (CLI only; guarded so the module is safely importable for tests) ---
 if (isMainModule(import.meta.url)) {
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS });
+  // A value flag given as the last argument has no value. flagValue() reads
+  // that the same as an absent flag, so a trailing `--today` or
+  // `--max-age-months` ran on the local day or the configured threshold, at
+  // exit 0: `--today $DAY` with $DAY unset checked the tables as of today
+  // instead of refusing. Only the last argument can be valueless this way;
+  // `--flag=` and `--flag --other` already reach the value checks below.
+  const lastArg = args[args.length - 1];
+  if (VALUE_FLAGS.includes(lastArg)) {
+    console.error(`Error: ${lastArg} requires a value`);
+    process.exit(1);
+  }
   if (selfTestMode) {
     runSelfTest();
   }

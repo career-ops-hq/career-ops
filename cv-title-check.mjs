@@ -64,6 +64,7 @@ import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import {
   boldLineText, findExperienceSections, headingText, toPlainText, EXPERIENCE_HEADING_NAMES,
@@ -831,18 +832,19 @@ never fuzzy). Warn-only: it edits neither file.
   --self-test   run the built-in cases against no payload
   --help, -h    show this message
 `;
+const KNOWN_FLAGS = ['--summary', '--self-test', '--help', '-h'];
 
 const summaryMode = args.includes('--summary');
 const selfTestMode = args.includes('--self-test');
 const payloadPathArg = args.find(a => !a.startsWith('--'));
 
 if (isMainModule(import.meta.url)) {
-  // Checked before the operand, which --self-test also legitimately lacks:
-  // without this, `--help` fell through to the "Usage:" error path and exited 1
-  // while the real work was skipped for the wrong reason.
-  if (args.includes('--help') || args.includes('-h')) {
-    console.log(USAGE);
-  } else if (selfTestMode) {
+  // BEFORE any work: an unrecognized or mistyped flag (`--sumary`) was
+  // silently ignored and the check ran in the wrong mode. validateFlags
+  // rejects the unknown flag first, then handles --help/-h. No value-taking
+  // flags here, so no valueFlags/requireOperand options apply.
+  validateFlags(args, KNOWN_FLAGS, USAGE);
+  if (selfTestMode) {
     runSelfTest();
   } else {
     if (!payloadPathArg || !existsSync(payloadPathArg)) {

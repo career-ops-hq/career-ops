@@ -49,13 +49,14 @@
  * files so tests never touch a real user CV.
  */
 
-import { readFileSync, existsSync, realpathSync } from 'fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'fs';
 import { join, dirname, basename } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { normalizeTextKey } from './tracker-parse.mjs';
 import { replaceUserFile, userFileWriteTarget } from './tracker-utils.mjs';
 import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
+import { headingText, normalizePandocLine } from './lib/cv-markdown.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -92,15 +93,21 @@ export function normalizeKey(s) {
 
 // Split a markdown doc into the block belonging to a `## <section>` heading:
 // { before, heading, body, after }. `body` runs up to the next `## ` heading
-// (or EOF). Returns null when the section is absent.
+// (or EOF). Returns null when the section is absent. Headings are read the
+// way lib/cv-markdown.mjs reads cv.md, so a Pandoc-converted
+// `## **[Projects]{.smallcaps}**` or `## Projects {#projects}` is the
+// Projects section rather than a reason to append a second one, and a heading
+// indented up to three spaces both starts and ends a section.
+const levelTwoHeading = (line) => headingText(normalizePandocLine(line), 2);
+
 export function locateSection(md, section) {
   const target = normalizeKey(section);
   const lines = md.split('\n');
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^##\s+(.*\S)\s*$/);
-    if (m && normalizeKey(m[1]) === target) {
+    const heading = levelTwoHeading(lines[i]);
+    if (heading !== null && normalizeKey(heading) === target) {
       let end = i + 1;
-      while (end < lines.length && !/^##\s+/.test(lines[end])) end++;
+      while (end < lines.length && levelTwoHeading(lines[end]) === null) end++;
       return {
         before: lines.slice(0, i).join('\n'),
         heading: lines[i],
@@ -249,8 +256,10 @@ export function applyAdd(payload, { cvText = null, articleText = null } = {}) {
   return out;
 }
 
+const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
+
 function applyAddLf(payload, { cvText = null, articleText = null } = {}) {
-  if (!payload || typeof payload !== 'object' || (!payload.cv && !payload.articleDigest && !payload.articleDigestUpdate)) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload) || (!payload.cv && !payload.articleDigest && !payload.articleDigestUpdate)) {
     throw new Error('payload must include at least one of: cv, articleDigest, articleDigestUpdate');
   }
 
@@ -259,11 +268,16 @@ function applyAddLf(payload, { cvText = null, articleText = null } = {}) {
   let articleDigest = articleText;
 
   if (payload.cv) {
+    if (typeof payload.cv !== 'object' || Array.isArray(payload.cv)) {
+      throw new Error('payload.cv requires { section, dedupKey, entry }');
+    }
     const { section, dedupKey, entry } = payload.cv;
-    if (!section || !entry) throw new Error('payload.cv requires { section, entry }');
+    if (typeof section !== 'string' || !section.trim() || /[\r\n]/.test(section) || typeof entry !== 'string' || !entry.trim()) {
+      throw new Error('payload.cv requires single-line string section and non-empty string entry');
+    }
     // dedupKey is what makes the insert idempotent — refuse to add without one
     // rather than silently allowing duplicate re-runs.
-    if (!normalizeKey(dedupKey)) throw new Error('payload.cv requires a non-empty dedupKey (used for dedup/idempotency)');
+    if (typeof dedupKey !== 'string' || !normalizeKey(dedupKey)) throw new Error('payload.cv requires a non-empty dedupKey (used for dedup/idempotency)');
     if (cvText === null) throw new Error(`cv.md not found — cannot add to a CV that does not exist`);
     if (cvHasEntry(cvText, section, dedupKey)) {
       result.cv = { status: 'duplicate', section };
@@ -274,9 +288,12 @@ function applyAddLf(payload, { cvText = null, articleText = null } = {}) {
   }
 
   if (payload.articleDigest) {
+    if (typeof payload.articleDigest !== 'object' || Array.isArray(payload.articleDigest)) {
+      throw new Error('payload.articleDigest requires { dedupKey, entry }');
+    }
     const { dedupKey, entry } = payload.articleDigest;
-    if (!entry) throw new Error('payload.articleDigest requires { entry }');
-    if (!normalizeKey(dedupKey)) throw new Error('payload.articleDigest requires a non-empty dedupKey (used for dedup/idempotency)');
+    if (typeof entry !== 'string' || !entry.trim()) throw new Error('payload.articleDigest requires non-empty string { entry }');
+    if (typeof dedupKey !== 'string' || !normalizeKey(dedupKey)) throw new Error('payload.articleDigest requires a non-empty dedupKey (used for dedup/idempotency)');
     // article-digest.md is optional; create it from a header when missing.
     const current = articleText === null
       ? '# Article Digest -- Proof Points\n\nCompact proof points from portfolio projects. Read by career-ops at evaluation time.\n'
@@ -292,8 +309,11 @@ function applyAddLf(payload, { cvText = null, articleText = null } = {}) {
 
   // After articleDigest, so one payload can add an entry and then update it.
   if (payload.articleDigestUpdate) {
+    if (typeof payload.articleDigestUpdate !== 'object' || Array.isArray(payload.articleDigestUpdate)) {
+      throw new Error('payload.articleDigestUpdate requires { dedupKey, bullet }');
+    }
     const { dedupKey, bullet } = payload.articleDigestUpdate;
-    if (!normalizeKey(dedupKey)) throw new Error('payload.articleDigestUpdate requires a non-empty dedupKey (the existing entry to update)');
+    if (typeof dedupKey !== 'string' || !normalizeKey(dedupKey)) throw new Error('payload.articleDigestUpdate requires a non-empty dedupKey (the existing entry to update)');
     if (typeof bullet !== 'string' || /[\r\n]/.test(bullet.trim()) || !bulletText(bullet)) {
       throw new Error('payload.articleDigestUpdate requires { bullet }: one line of text');
     }
@@ -314,8 +334,53 @@ function applyAddLf(payload, { cvText = null, articleText = null } = {}) {
 
 async function readStdin() {
   const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
+  let total = 0;
+  for await (const chunk of process.stdin) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_PAYLOAD_BYTES) {
+      process.stdin.destroy?.();
+      throw new Error(`stdin payload exceeds ${MAX_PAYLOAD_BYTES} byte limit`);
+    }
+    chunks.push(buf);
+  }
   return Buffer.concat(chunks).toString('utf-8');
+}
+
+function readBoundedPayloadFile(filePath, maxBytes) {
+  const st = lstatSync(filePath, { throwIfNoEntry: false });
+  if (!st) throw new Error(`payload file not found: ${filePath}`);
+  if (st.isSymbolicLink()) throw new Error(`refusing symlink payload file: ${filePath}`);
+  if (!st.isFile()) throw new Error(`payload path is not a regular file: ${filePath}`);
+  if (st.size > maxBytes) throw new Error(`payload file exceeds ${maxBytes} byte limit`);
+
+  const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = openSync(filePath, openFlags);
+  } catch (err) {
+    if (err?.code === 'ELOOP') throw new Error(`refusing symlink payload file: ${filePath}`);
+    throw err;
+  }
+  try {
+    const fst = fstatSync(fd);
+    if (!fst.isFile()) throw new Error(`payload path is not a regular file: ${filePath}`);
+    if (fst.size > maxBytes) throw new Error(`payload file exceeds ${maxBytes} byte limit`);
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    const chunks = [];
+    let total = 0;
+    while (total <= maxBytes) {
+      const toRead = Math.min(chunk.length, (maxBytes + 1) - total);
+      const n = readSync(fd, chunk, 0, toRead, null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) throw new Error(`payload file exceeds ${maxBytes} byte limit`);
+      chunks.push(Buffer.from(chunk.subarray(0, n)));
+    }
+    return Buffer.concat(chunks, total).toString('utf-8');
+  } finally {
+    closeSync(fd);
+  }
 }
 
 async function main() {
@@ -327,16 +392,33 @@ async function main() {
 
   const dryRun = args.includes('--dry-run');
   const useStdin = args.includes('--stdin');
-  const fileArg = args.find(a => !a.startsWith('-'));
+  const positionals = args.filter(a => !a.startsWith('-'));
 
-  if (!useStdin && !fileArg) {
+  if (useStdin && positionals.length > 0) {
+    console.error('add-entry: pass either a payload file or --stdin, not both.');
+    process.exit(1);
+  }
+  if (!useStdin && positionals.length === 0) {
     console.error(USAGE);
     process.exit(1);
   }
+  if (positionals.length > 1) {
+    console.error(`add-entry: unexpected extra argument(s): ${positionals.slice(1).join(' ')}`);
+    process.exit(1);
+  }
 
+  const fileArg = positionals[0];
   let payload;
   try {
-    const raw = useStdin ? await readStdin() : readFileSync(fileArg, 'utf-8');
+    let raw;
+    if (useStdin) {
+      raw = await readStdin();
+    } else {
+      if (!fileArg || !fileArg.trim() || fileArg.includes('\0')) {
+        throw new Error('invalid payload file path');
+      }
+      raw = readBoundedPayloadFile(fileArg, MAX_PAYLOAD_BYTES);
+    }
     payload = JSON.parse(raw);
   } catch (e) {
     console.error(`add-entry: could not read/parse payload: ${e.message}`);
