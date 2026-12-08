@@ -1548,6 +1548,7 @@ search_queries:
 #                   /Jobs/Details/<id> link carries no board id and is NOT claimed)
 #   remote-com      apply.remote.com  (Remote's own ATS, single company; any path, the board is always read whole)
 #   hirehive        <tenant>.hirehive.com  (any path, including a posting link; the board is always read from /api/v2/jobs)
+#   recman          <tenant>.recman.(io|no|page)  (any path; reads /sitemap.xml, then one request per posting page, newest first)
 #   trakstar        <client>.hire.trakstar.com or <client>.recruiterbox.com
 #                   (or api: https://jsapi.recruiterbox.com/v1/openings?client_name=<client>)
 #   talentlink      <tenant>.recruitmentplatform.com/[<site path>/][<page>.html]  (Lumesse TalentLink career page; a
@@ -1718,6 +1719,11 @@ search_queries:
 # - name: Example HireHive Co
 #   careers_url: https://exampleco.hirehive.com/   # any <tenant>.hirehive.com host
 #   max_pages: 20          # optional page cap (100 jobs/page, default 20, max 100)
+#   enabled: true
+#
+# - name: Example Recman Co
+#   careers_url: https://exampleco.recman.io/jobs   # any <tenant>.recman.io, .recman.no or .recman.page host
+#   max_pages: 50          # optional cap on posting pages read, one request each, newest first (default 50, max 500)
 #   enabled: true
 #
 # - name: Example TalentLink Co
