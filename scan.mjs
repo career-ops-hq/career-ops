@@ -6061,6 +6061,12 @@ async function main() {
       // the title filter below will drop. Absent when this company's filter_on
       // leaves the title out, since then no title is dropped.
       ...(normalizeFilterOn(company.filter_on).includes('title') ? { titleWanted: (title) => resolveEntryTitleGate(company).titleGate(title) === 'match' } : {}),
+      // Workday can use the effective title positives as server-side search
+      // terms before scanning the resulting pages. Do not send them when this
+      // scan intentionally leaves title matching out.
+      ...(provider.id === 'workday' && normalizeFilterOn(company.filter_on).includes('title')
+        ? { workdaySearchTerms: resolveEntryTitleGate(company).rawFilter?.positive }
+        : {}),
       idCache: idCaches.forProvider(provider.id),
     };
     applyEntryResponseCap(ctx, company);

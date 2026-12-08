@@ -674,6 +674,17 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
         }
       }
 
+      if (entry.workday_search !== undefined && typeof entry.workday_search !== 'boolean') {
+        add(errors, `${base}.workday_search`, 'workday_search must be true or false when set');
+      }
+      if (entry.workday_search_terms !== undefined) {
+        if (!Array.isArray(entry.workday_search_terms)) {
+          add(errors, `${base}.workday_search_terms`, 'workday_search_terms must be a list of strings');
+        } else {
+          validateKeywordList(entry.workday_search_terms, `${base}.workday_search_terms`, errors);
+        }
+      }
+
       validateParser(entry.parser, `${base}.parser`, errors);
     }
   };

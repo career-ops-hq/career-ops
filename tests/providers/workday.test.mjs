@@ -1391,6 +1391,38 @@ try {
     } else {
       fail('resolveWorkdaySearchTerms() did not normalize entry.keywords');
     }
+    if (JSON.stringify(resolveWorkdaySearchTerms(
+      { workday_search_terms: ['Data'] },
+      ['Engineer'],
+    )) === JSON.stringify(['Data'])) {
+      pass('resolveWorkdaySearchTerms() prefers explicit Workday terms');
+    } else {
+      fail('resolveWorkdaySearchTerms() did not prefer workday_search_terms');
+    }
+    if (JSON.stringify(resolveWorkdaySearchTerms(
+      {},
+      ['Engineer'],
+    )) === JSON.stringify(['Engineer'])) {
+      pass('resolveWorkdaySearchTerms() uses the effective title filter passed by scan.mjs');
+    } else {
+      fail('resolveWorkdaySearchTerms() did not use the effective title filter');
+    }
+    if (JSON.stringify(resolveWorkdaySearchTerms(
+      {},
+      ['stem:Engineer', 'word:Data', 'Engineer'],
+    )) === JSON.stringify(['Engineer', 'Data'])) {
+      pass('resolveWorkdaySearchTerms() strips stem: and word: prefixes from title-filter search terms');
+    } else {
+      fail('resolveWorkdaySearchTerms() sent prefixed title-filter syntax to Workday');
+    }
+    if (resolveWorkdaySearchTerms(
+      { workday_search: false, workday_search_terms: ['Data'] },
+      ['Engineer'],
+    ).length === 0) {
+      pass('workday_search: false disables entry and title-filter search terms');
+    } else {
+      fail('workday_search: false did not disable search terms');
+    }
 
     const bodies = [];
     const keywordJobs = await workday.fetch({ ...entry, keywords: ['Engineer', 'Data'] }, mkWorkdayCtx(async (_url, opts) => {
@@ -1408,6 +1440,21 @@ try {
       pass('workday.fetch() sends one searchText query per keyword and dedupes overlapping results');
     } else {
       fail(`keyword search: searchText=${JSON.stringify(sent)}, jobs=${keywordJobs.length}`);
+    }
+
+    const keywordSinceBodies = [];
+    const keywordSinceJobs = await workday.fetch({ ...entry, workday_search_terms: ['Engineer'] }, mkWorkdayCtx(async (_url, opts) => {
+      const body = JSON.parse(opts.body);
+      keywordSinceBodies.push(body);
+      if (body.offset === 0) {
+        return { total: 40, jobPostings: [{ title: 'Old Engineer', externalPath: '/job/USA/Old-Engineer_R10', postedOn: 'Posted 30 Days Ago' }] };
+      }
+      return { total: 40, jobPostings: [{ title: 'Recent Engineer', externalPath: '/job/USA/Recent-Engineer_R11', postedOn: 'Posted 1 Day Ago' }] };
+    }, { sinceMs: Date.now() - 7 * 86_400_000 }));
+    if (keywordSinceBodies.length === 2 && keywordSinceJobs.length === 2) {
+      pass('workday.fetch() disables date early-stop for keyword searches');
+    } else {
+      fail(`keyword date early-stop: requests=${keywordSinceBodies.length}, jobs=${keywordSinceJobs.length}`);
     }
     if (JSON.stringify(keywordJobs.queryScope) === JSON.stringify({ config: 'keywords', queries: ['Engineer', 'Data'] })) {
       pass('workday.fetch() marks keyword results with queryScope keywords');

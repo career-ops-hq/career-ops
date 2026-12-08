@@ -1096,8 +1096,8 @@ export function parseWorkdayResponse(json, entry) {
 }
 
 /**
- * Normalize an entry's `keywords` list into the search terms Workday should
- * send as CXS `searchText`.
+ * Normalize a search-term list into the terms Workday should send as CXS
+ * `searchText`.
  *
  * @param {unknown} values
  * @returns {string[]}
@@ -1119,14 +1119,65 @@ export function normalizeWorkdaySearchTerms(values) {
 }
 
 /**
- * Resolve the search terms an entry opts into. Empty means the whole-board
- * blind pagination path.
+ * Translate title-filter positive terms into CXS search text.
  *
- * @param {{ keywords?: unknown }} entry
+ * Local title matching accepts `stem:` and `word:` prefixes, but Workday CXS
+ * should receive the underlying text rather than the local-filter syntax.
+ *
+ * @param {unknown} values
  * @returns {string[]}
  */
-export function resolveWorkdaySearchTerms(entry) {
-  return normalizeWorkdaySearchTerms(entry?.keywords);
+export function normalizeWorkdayTitleSearchTerms(values) {
+  if (!Array.isArray(values)) return [];
+  const translated = values.map((value) => {
+    if (typeof value !== 'string') return null;
+    const term = value.trim().replace(/^(?:stem|word)\s*:\s*/i, '').trim();
+    return term || null;
+  });
+  return normalizeWorkdaySearchTerms(translated);
+}
+
+/**
+ * Resolve the terms an entry asks Workday to search. An explicit opt-out
+ * keeps the whole-board path; otherwise explicit entry terms take precedence
+ * over the effective title filter passed by scan.mjs.
+ *
+ * @param {{ keywords?: unknown, workday_search?: unknown, workday_search_terms?: unknown }} entry
+ * @param {unknown} [titleFilterTerms]
+ * @returns {string[]}
+ */
+export function resolveWorkdaySearchTerms(entry, titleFilterTerms) {
+  if (entry?.workday_search === false) return [];
+
+  const explicitTerms = normalizeWorkdaySearchTerms(entry?.workday_search_terms);
+  if (explicitTerms.length > 0) return explicitTerms;
+
+  // `keywords` predates the Workday-specific setting. Keep it working for
+  // existing portals.yml files while title_filter remains the default source.
+  const legacyTerms = normalizeWorkdaySearchTerms(entry?.keywords);
+  if (legacyTerms.length > 0) return legacyTerms;
+
+  return normalizeWorkdayTitleSearchTerms(titleFilterTerms);
+}
+
+/**
+ * Name the configuration source for the queries so scan.mjs can report the
+ * scope honestly. Empty means the provider will read the whole board.
+ *
+ * @param {{ keywords?: unknown, workday_search?: unknown, workday_search_terms?: unknown }} entry
+ * @param {unknown} [titleFilterTerms]
+ * @returns {string | null}
+ */
+export function workdaySearchConfig(entry, titleFilterTerms) {
+  if (entry?.workday_search === false) return null;
+  if (normalizeWorkdaySearchTerms(entry?.workday_search_terms).length > 0) {
+    return 'workday_search_terms';
+  }
+  if (normalizeWorkdaySearchTerms(entry?.keywords).length > 0) return 'keywords';
+  if (normalizeWorkdayTitleSearchTerms(titleFilterTerms).length > 0) {
+    return 'title_filter.positive';
+  }
+  return null;
 }
 
 /** @type {Provider} */
@@ -1188,8 +1239,14 @@ export default {
     const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
 
     // A probe asks only whether the board answers; never fan it out across
-    // keywords. An entry with no `keywords` keeps the whole-board blind walk.
-    const terms = ctxCap === Infinity ? resolveWorkdaySearchTerms(entry) : [];
+    // search terms. An entry with none keeps the whole-board blind walk.
+    const terms = ctxCap === Infinity
+      ? resolveWorkdaySearchTerms(entry, ctx?.workdaySearchTerms)
+      : [];
+    const searchSinceMs = terms.length > 0 ? null : sinceMs;
+    const searchConfig = terms.length > 0
+      ? workdaySearchConfig(entry, ctx?.workdaySearchTerms)
+      : null;
     const searchText = terms.length === 1 ? terms[0] : '';
     const useSplitPath = terms.length <= 1;
     const syntheticEntries = ctx?.syntheticEntries === true;
@@ -1273,7 +1330,7 @@ export default {
       // FETCH_ERROR must NOT produce the "raise max_pages" advice: that knob
       // does nothing for a tenant that died on a rate limit rather than hit the cap.
       let stopReason = STOP_REASON.COMPLETE;
-      if (pageIsPastWindow(jobs, sinceMs)) stopReason = STOP_REASON.EARLY_STOP;
+      if (pageIsPastWindow(jobs, searchSinceMs)) stopReason = STOP_REASON.EARLY_STOP;
       // Some tenants' CXS responses never include postedOn at all (e.g.
       // adventhealth, on every page). Early-stop can't apply then — there's
       // no dated posting to recognize as "past the window".
@@ -1284,7 +1341,7 @@ export default {
       // tenant will be dropped downstream as undated regardless of page count
       // (newest-first sort means if the *freshest* postings lack a date, older
       // ones will too). Return page 0's results instead of grinding to maxPages.
-      if (stopReason === STOP_REASON.COMPLETE && sinceMs !== null && ctx?.includeUndated !== true
+      if (stopReason === STOP_REASON.COMPLETE && searchSinceMs !== null && ctx?.includeUndated !== true
         && !sawAnyDatedPosting && jobs.length > 0) {
         stopReason = STOP_REASON.NO_DATE_SKIP;
       }
@@ -1330,7 +1387,7 @@ export default {
           jobs.push(...pageJobs);
           lastRawCount = Array.isArray(json?.jobPostings) ? json.jobPostings.length : 0;
           if (total === null && lastRawCount < PAGE_SIZE) break; // short page → last page reached
-          if (pageIsPastWindow(pageJobs, sinceMs)) { stopReason = STOP_REASON.EARLY_STOP; break; }
+          if (pageIsPastWindow(pageJobs, searchSinceMs)) { stopReason = STOP_REASON.EARLY_STOP; break; }
         }
         // A cap stop needs a full last page and the entry's own cap, not a
         // probe's ctx.maxPages (verify-portals/discover-ats probe with 1).
@@ -1814,7 +1871,7 @@ export default {
     }
 
     if (terms.length > 0 && keywordScope.length > 0) {
-      markKeywordScope(jobs, 'keywords', keywordScope);
+      markKeywordScope(jobs, searchConfig || 'keywords', keywordScope);
     }
 
     return jobs;

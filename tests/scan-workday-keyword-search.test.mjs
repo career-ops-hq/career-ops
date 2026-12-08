@@ -1,6 +1,5 @@
-// tests/scan-workday-keyword-search.test.mjs — a Workday entry with `keywords`
-// sends one CXS `searchText` query per keyword and scan.mjs reports the board
-// as keyword-scoped (#8477).
+// tests/scan-workday-keyword-search.test.mjs — Workday searches each effective
+// title_filter.positive term, with explicit entry overrides and opt-out (#8477).
 //
 // Drives the real scan.mjs (--dry-run) against a scratch data root, with
 // globalThis.fetch replaced by an --import preload that serves a fake tenant and
@@ -73,17 +72,50 @@ const company = `tracked_companies:
     careers_url: https://acme.wd5.myworkdayjobs.com/acmecareers
 `;
 
-test('keywords become one CXS searchText query each, and the scan reports the scope', () => {
-  const { out, status, searchTexts } = runScan(`title_filter:\n  positive:\n    - "Engineer"\n${company}    keywords: ["Engineer", "Data"]\n`);
+test('effective title_filter positives become separate Workday queries', () => {
+  const { out, status, searchTexts } = runScan(`title_filter:\n  positive:\n    - "Engineer"\n    - "Data"\n${company}`);
   assert.equal(status, 0, out);
   assert.deepEqual(searchTexts, ['Engineer', 'Data'], out);
   assert.match(out, /read through keyword queries only/, out);
-  assert.match(out, /"Engineer", "Data"/, out);
+  assert.match(out, /title_filter\.positive/, out);
 });
 
-test('a Workday entry without keywords keeps the whole-board blind walk', () => {
-  const { out, status, searchTexts } = runScan(`title_filter:\n  positive:\n    - "Engineer"\n${company}`);
+test('a per-entry title_filter replaces the global Workday search terms', () => {
+  const { out, status, searchTexts } = runScan(`title_filter:\n  positive:\n    - "Engineer"\n${company}    title_filter:\n      positive: ["Nurse"]\n`);
+  assert.equal(status, 0, out);
+  assert.deepEqual(searchTexts, ['Nurse'], out);
+});
+
+test('title-filter search is disabled when filter_on excludes titles', () => {
+  const { out, status, searchTexts } = runScan(`title_filter:\n  positive: ["Engineer"]\nfield_filters:\n  location:\n    positive: ["Austin"]\n${company}    filter_on: [location]\n    title_filter:\n      positive: ["Nurse"]\n`);
+  assert.equal(status, 0, out);
+  assert.deepEqual(searchTexts, [''], out);
+});
+
+test('workday_search_terms override title_filter positives', () => {
+  const { out, status, searchTexts } = runScan(`title_filter:\n  positive:\n    - "Engineer"\n${company}    workday_search_terms: ["Nurse", "Data"]\n`);
+  assert.equal(status, 0, out);
+  assert.deepEqual(searchTexts, ['Nurse', 'Data'], out);
+  assert.match(out, /workday_search_terms/, out);
+});
+
+test('workday_search false restores the whole-board query', () => {
+  const { out, status, searchTexts } = runScan(`title_filter:\n  positive:\n    - "Engineer"\n${company}    workday_search: false\n    workday_search_terms: ["Nurse"]\n`);
   assert.equal(status, 0, out);
   assert.deepEqual(searchTexts, [''], out);
   assert.doesNotMatch(out, /read through keyword queries only/, out);
+});
+
+test('a Workday entry with no configured terms keeps the whole-board query', () => {
+  const { out, status, searchTexts } = runScan(company);
+  assert.equal(status, 0, out);
+  assert.deepEqual(searchTexts, [''], out);
+  assert.doesNotMatch(out, /read through keyword queries only/, out);
+});
+
+test('legacy Workday keywords remain supported', () => {
+  const { out, status, searchTexts } = runScan(`${company}    keywords: ["Engineer", "Data"]\n`);
+  assert.equal(status, 0, out);
+  assert.deepEqual(searchTexts, ['Engineer', 'Data'], out);
+  assert.match(out, /keywords/, out);
 });
