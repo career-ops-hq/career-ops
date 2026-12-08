@@ -1207,14 +1207,15 @@ function isOpenLowerBound(before, after, hi) {
 // the same short clause so "Base $150k, bonus $50k" keeps its actual salary.
 // Unlabelled bands and localized salary wording remain accepted: requiring an
 // English salary keyword would turn ordinary non-English disclosures unknown.
-const COMP_KIND_RE = /\b(?:(bonus|stipend|allowance|budget|sign[- ]on|raised|funding|funded|valuation|investment|series\s+[a-f]|revenue|arr)|salary|base(?:\s+pay)?|wages?|annual\s+pay|ctc|ote)\b/gi;
+const COMP_KIND_RE = /\b(?:(bonus|stipend|allowance|budget|sign[- ]on|raised|funding|funded|valuation|investment|series\s+[a-f]|revenue|arr)|salary|compensation|base(?:\s+pay)?|wages?|annual\s+pay|ctc|ote)\b/gi;
 function isNonSalaryFigure(text, index, length) {
   const before = text.slice(Math.max(0, index - CONTEXT_CHARS), index).split(/\n|[;!?]|\.\s/).at(-1);
   const after = text.slice(index + length, index + length + CONTEXT_CHARS).split(/\n|[;!?]|\.\s/, 1)[0];
   const context = before + ' '.repeat(length) + after;
   let closest = Infinity;
   let nonSalary = false;
-  let payLabelSeen = false;
+  // End of the pay label that directly governs the next match, or -1.
+  let payLabelEnd = -1;
   for (const match of context.matchAll(COMP_KIND_RE)) {
     if (match.index >= before.length + length
       && /\b(?:plus|and|with)\b/i.test(context.slice(before.length + length, match.index))) continue;
@@ -1222,8 +1223,11 @@ function isNonSalaryFigure(text, index, length) {
     // "raised" that follows a pay label in the same clause, and whose "to"
     // leads straight into the figure, is a revision. "We raised to date $10M"
     // and "We raised to $10M" keep the funding label.
-    if (!match[1]) payLabelSeen = true;
-    if (match[1] && /^raised$/i.test(match[1]) && payLabelSeen && match.index + match[0].length <= before.length
+    const raisedGoverned = match[1] && /^raised$/i.test(match[1]) && payLabelEnd >= 0
+      && /^[\p{L}\s'’-]*$/u.test(context.slice(payLabelEnd, match.index));
+    if (!match[1]) payLabelEnd = match.index + match[0].length;
+    else if (!raisedGoverned) payLabelEnd = -1;
+    if (match[1] && raisedGoverned && match.index + match[0].length <= before.length
       && /^\s+to\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*$/i.test(context.slice(match.index + match[0].length, before.length))) continue;
     const distance = match.index < before.length
       ? before.length - match.index - match[0].length

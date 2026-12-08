@@ -54,3 +54,14 @@ test('prescore: the raised exemption needs a pay label in the same clause', () =
     for (const hit of extractJdComp(jd).annual) assert.equal(hit.nonSalary, false, jd);
   }
 });
+
+test('prescore: the pay label must govern the raised revision', () => {
+  const mixed = extractJdComp('Base ₹8 LPA, we raised to INR 10 crore from investors.');
+  const byRaw = Object.fromEntries(mixed.annual.map((h) => [h.raw, h.nonSalary]));
+  assert.equal(byRaw['8 LPA'], false);
+  assert.equal(byRaw['10 crore'], true);
+  for (const jd of ['Compensation raised to INR 8 LPA.', 'Base pay was raised to INR 8 LPA.', 'Salary raised to INR 8 LPA.']) {
+    for (const hit of extractJdComp(jd).annual) assert.equal(hit.nonSalary, false, jd);
+  }
+  for (const hit of extractJdComp('We raised to INR 10 crore.').annual) assert.equal(hit.nonSalary, true);
+});
