@@ -114,12 +114,25 @@ func isFalseCityState(city, state string) bool {
 	return false
 }
 
+// locationAcronyms are region and country words that stay upper case, the same
+// ones CanonicalizeLocation returns for a one-word value.
+var locationAcronyms = map[string]bool{
+	"usa": true, "us": true, "uk": true, "uae": true, "eu": true,
+	"emea": true, "apac": true, "latam": true,
+}
+
 // titleCase returns a UTF-8 rune-aware title-cased version of s:
 // each word is lowercased and its first rune is converted with unicode.ToUpper.
+// A word in locationAcronyms is upper-cased whole.
 func titleCase(s string) string {
 	words := strings.Fields(s)
 	for i, w := range words {
-		runes := []rune(strings.ToLower(w))
+		lower := strings.ToLower(w)
+		if locationAcronyms[lower] {
+			words[i] = strings.ToUpper(lower)
+			continue
+		}
+		runes := []rune(lower)
 		if len(runes) == 0 {
 			continue
 		}
