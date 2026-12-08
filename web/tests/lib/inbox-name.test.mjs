@@ -1,5 +1,5 @@
 // A row added from a pasted URL has no company or role (#8752). The inbox and
-// the shortlist name it by host + path instead of rendering " · ".
+// the shortlist name it by host + path (+ posting id) instead of " · ".
 //
 // Run (from web/):  node --test tests/lib/inbox-name.test.mjs
 import { test } from "node:test";
@@ -21,6 +21,20 @@ test("a URL-only posting is named by host and path, without the query", () => {
 
 test("two URL-only postings on the same board get different names", () => {
   assert.notEqual(urlName("https://boards.greenhouse.io/acme/jobs/1"), urlName("https://boards.greenhouse.io/acme/jobs/2"));
+});
+
+test("two Indeed postings on the same path keep their jk apart", () => {
+  assert.equal(urlName("https://www.indeed.com/viewjob?jk=abc123"), "indeed.com/viewjob?jk=abc123");
+  assert.notEqual(urlName("https://www.indeed.com/viewjob?jk=abc123"), urlName("https://www.indeed.com/viewjob?jk=def456"));
+  assert.equal(urlName("https://boards.greenhouse.io/acme?gh_jid=4567"), "boards.greenhouse.io/acme?gh_jid=4567");
+});
+
+test("only the posting id is shown: no tracking, email, token, login or fragment", () => {
+  assert.equal(
+    urlName("https://user:pw@www.indeed.com/viewjob?jk=abc123&utm_source=x&gclid=y&email=a%40b.test&token=secret123&tracking_id=t1&session_id=s1&refId=r1&ref=feed#top"),
+    "indeed.com/viewjob?jk=abc123",
+  );
+  assert.equal(urlName("https://x.test/job?id=" + "a".repeat(41)), "x.test/job");
 });
 
 test("text that is not a URL is shown as is", () => {

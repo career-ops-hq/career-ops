@@ -198,6 +198,7 @@ export function TriageRow({
             type="button"
             onClick={onSkip}
             title={t("Skip — hide from the inbox")}
+            aria-label={t("Skip {company} {role}", { company: name.company, role: name.role })}
             className="inline-flex items-center justify-center rounded-md p-1 text-faint transition-colors hover:bg-surface-hover hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px]"
           >
             <X className="size-4" />

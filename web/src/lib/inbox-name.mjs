@@ -1,19 +1,29 @@
 // What the inbox calls a posting. A row added from a pasted URL (#8752) has no
 // company or role: nothing was fetched to read them from. Instead of " · ",
-// such a row is named by its URL's host and path (no scheme, "www." or query,
-// so tracking params never show), which tells two postings on the same board
-// apart. Kept as plain .mjs so `node --test` can import it.
+// such a row is named by its URL's host and path, plus any posting-id query
+// param (an Indeed `jk`, a Greenhouse `gh_jid`), which tells two postings on
+// the same board apart. Only id-like keys with a short opaque value are shown,
+// so tracking params, emails or tokens never reach the screen; no scheme,
+// "www.", login or fragment either. Kept as plain .mjs so `node --test` can
+// import it.
+
+// Keys that name a posting rather than a visit: `jk`, `vjk`, `gh_jid`, `id`,
+// `jobId`, `job_id`, `req`, `reqId`, `postingId`. An exact list, so
+// `tracking_id` or `session_id` never pass for one.
+const POSTING_ID_KEY = /^(v?jk|gh_jid|j?id|job_?id|req(_?id)?|posting_?id)$/i;
+const OPAQUE_VALUE = /^[A-Za-z0-9_-]{1,40}$/;
 
 /**
  * @param {string} url
- * @returns {string} host + path, or the raw text when it is not a URL
+ * @returns {string} host + path (+ posting id params), or the raw text when it is not a URL
  */
 export function urlName(url) {
   try {
     const u = new URL(String(url));
     const host = u.hostname.replace(/^www\./, "");
     const path = u.pathname.replace(/\/+$/, "");
-    return host + path;
+    const ids = [...u.searchParams].filter(([k, v]) => POSTING_ID_KEY.test(k) && OPAQUE_VALUE.test(v));
+    return host + path + (ids.length ? "?" + ids.map(([k, v]) => `${k}=${v}`).join("&") : "");
   } catch {
     return String(url || "");
   }
