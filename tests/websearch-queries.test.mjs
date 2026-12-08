@@ -20,6 +20,33 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
   check(/CAREER_OPS_CLI=codex/.test(m.unsupportedSearchCli('codex') || ''), 'another configured CLI gets a message naming it', m.unsupportedSearchCli('codex'));
   check(/CAREER_OPS_CLI=claude/.test(m.unsupportedSearchCli('codex') || '') && !/unset/i.test(m.unsupportedSearchCli('codex') || ''), 'the advice sets CAREER_OPS_CLI=claude for the run, since unsetting it falls back to the value remembered in .env', m.unsupportedSearchCli('codex'));
 
+  // Windows npm shim: claude resolves to the script npm wrapped, run by node
+  {
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('fs');
+    const { tmpdir } = await import('os');
+    const { win32 } = await import('path');
+    const dir = mkdtempSync(join(tmpdir(), 'co-websearch-shim-'));
+    try {
+      const cli = join(dir, 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js');
+      mkdirSync(join(dir, 'node_modules', '@anthropic-ai', 'claude-code'), { recursive: true });
+      writeFileSync(cli, '');
+      writeFileSync(join(dir, 'claude.cmd'), '@ECHO off\r\n"%~dp0\\node.exe" "%~dp0\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*\r\n');
+      writeFileSync(join(dir, 'claude.ps1'), [
+        '#!/usr/bin/env pwsh',
+        '$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent',
+        '& "$basedir/node$exe"  "$basedir/node_modules/@anthropic-ai/claude-code/cli.js" $args',
+        'exit $LASTEXITCODE',
+        '',
+      ].join('\n'));
+      const env = { PATH: dir + win32.delimiter + join(dir, 'missing'), PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+      const launch = m.claudeLaunch(['-p', 'q'], { platform: 'win32', env });
+      check(launch.command === process.execPath && launch.args[0] === cli && launch.args.slice(1).join(' ') === '-p q',
+        'on Windows the claude npm shim resolves to its script, run by node', launch);
+      const posix = m.claudeLaunch(['-p', 'q'], { platform: 'linux', env: { CAREER_OPS_CLAUDE_BIN: '/x/fake' } });
+      check(posix.command === '/x/fake' && posix.args.join(' ') === '-p q', 'elsewhere CAREER_OPS_CLAUDE_BIN or claude is passed through', posix);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+
   // searchQueryTargets
   const targets = m.searchQueryTargets({
     search_queries: [
