@@ -16,6 +16,15 @@ export const MAX_QUESTION_CHARS = 2000;
 export const MAX_ANSWER_CHARS = 20000;
 
 /**
+ * Body cap for /api/answers. A full request carries MAX_QUESTIONS questions and
+ * answers at their kept length, which is about 880,000 characters: close to the
+ * 1 MiB default in plain ASCII and past it once the text has accents or other
+ * non-ASCII characters. A UTF-16 code unit is at most 3 bytes in UTF-8, and
+ * 64 KiB leaves room for the JSON keys and the other fields.
+ */
+export const MAX_ANSWERS_BODY_BYTES = MAX_QUESTIONS * (MAX_QUESTION_CHARS + MAX_ANSWER_CHARS) * 3 + 64 * 1024;
+
+/**
  * Split a pasted block into individual questions.
  *
  * Blank-line separated when the paste uses blank lines, because a single
