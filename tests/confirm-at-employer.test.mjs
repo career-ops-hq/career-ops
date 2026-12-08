@@ -241,6 +241,44 @@ test('step 1: aggregators AGENTS.md names but the shared list lacks are not the 
   assert.equal(lookalike.verdict, 'employer_url', 'label boundary, not a substring');
 });
 
+// VC talent networks list portfolio companies' roles under the fund's host.
+// A speedrun listing used to pass as the employer's own posting.
+const SPEEDRUN = 'https://speedrun-talent-network.com/jobs/director-of-marketing-emea-acme-c3d4e5f6';
+
+test('step 1: a VC talent-network listing is not the employer posting', async () => {
+  for (const url of [
+    SPEEDRUN,
+    'https://jobs.insightpartners.com/companies/acme/jobs/1001-director-of-marketing',
+    'https://careers.redpoint.com/companies/acme/jobs/1002-director-of-marketing',
+    'https://jobs.generalcatalyst.com/companies/acme/jobs/1003-director-of-marketing',
+    'https://careers.wing.vc/companies/acme/jobs/1004-director-of-marketing',
+    'https://www.indexventures.com/startup-jobs/acme/director-of-marketing/',
+    'https://jobs.thrivecap.com/companies/acme/jobs/1-director-of-marketing',
+    'https://jobs.sequoiacap.com/companies/acme/jobs/2-director-of-marketing',
+    'https://jobs.lsvp.com/companies/acme/jobs/3-director-of-marketing',
+    'https://jobs.kleinerperkins.com/companies/acme/jobs/4-director-of-marketing',
+  ]) {
+    const r = await confirmAtEmployer({ url, company: '', title: 'Director of Marketing' }, { checkLiveness: noLiveness });
+    assert.equal(r.verdict, 'unidentified', url);
+  }
+});
+
+test('a speedrun listing is confirmed on the employer board, not passed through as the employer', async () => {
+  const ashby = 'https://jobs.ashbyhq.com/acme/c3d4e5f6-0000-4000-8000-000000000001';
+  const historyText = HEADER
+    + `${ashby}\t2026-12-01\tashby\tDirector of Marketing - EMEA\tAcme\tadded\t\t\t\t\t\tacme\n`
+    + `${SPEEDRUN}\t2026-12-08\ta16z-speedrun-talent\tDirector of Marketing - EMEA\tAcme\tadded\t\t\t\t\t\tacme\n`;
+  const { listBoard, calls } = fakeBoards({ 'https://jobs.ashbyhq.com/acme': [
+    { title: 'Director of Marketing - EMEA', url: ashby },
+  ] });
+  const r = await confirmAtEmployer({ url: SPEEDRUN, company: 'Acme', title: 'Director of Marketing - EMEA' }, {
+    historyText, listBoard, checkLiveness: noLiveness, candidates: () => assert.fail('no probing when a board is known'),
+  });
+  assert.equal(r.verdict, 'found');
+  assert.equal(r.employerUrl, ashby);
+  assert.deepEqual(calls, ['https://jobs.ashbyhq.com/acme']);
+});
+
 test('every verdict the function returns is a declared one', () => {
   assert.deepEqual([...VERDICTS].sort(), ['board_without_role', 'employer_url', 'found', 'no_board', 'unidentified']);
 });
