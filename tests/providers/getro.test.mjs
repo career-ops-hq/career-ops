@@ -217,6 +217,22 @@ try {
   if (getroLocations[0]?.location === 'Zurich, Bern, Remote') pass('getro.fetch() joins multiple locations and appends a Remote tag from work_mode');
   else fail(`getro.fetch() location = ${JSON.stringify(getroLocations[0]?.location)}`);
 
+  // workplaceType comes from work_mode ("remote" | "on_site"); anything else leaves it unset.
+  const getroModes = await getro.fetch(okEntry, {
+    fetchJson: async () => ({
+      results: {
+        count: 4,
+        jobs: ['remote', 'on_site', 'flexible', null].map((work_mode, i) => ({ title: `Eng ${i}`, url: `https://jobs.examplevc.example/wm${i}`, organization: { name: 'Acme' }, locations: ['Zurich'], work_mode })),
+      },
+    }),
+  });
+  if (getroModes[0]?.workplaceType === 'remote')
+    pass('getro.fetch() sets workplaceType remote from work_mode "remote"');
+  else fail(`getro.fetch() workplaceType = ${JSON.stringify(getroModes.map((j) => j.workplaceType))}`);
+  if (getroModes.length === 4 && getroModes.slice(1).every((j) => j && !('workplaceType' in j)))
+    pass('getro.fetch() leaves workplaceType unset for on_site, an unknown or a null work_mode');
+  else fail(`getro.fetch() other work_mode = ${JSON.stringify(getroModes.slice(1).map((j) => j.workplaceType))}`);
+
   // Salary is extracted from the cents fields when the compensation_period is annual.
   const getroSalary = await getro.fetch(okEntry, {
     fetchJson: async () => ({
@@ -311,6 +327,107 @@ try {
     pass('getro.fetch() drops an old featured pin without stopping the walk, and still stops at an old posting in order');
   } else {
     fail(`getro.fetch() featured pin: ${pinnedCalls} pages, kept ${pinnedTitles}`);
+  }
+
+  // The page cap warns only when it is what ended the walk with postings left.
+  // Undated rows, so the age cutoff never applies unless a case dates them.
+  // `count: undefined` leaves the board's count out of the response; `lastPageRows`
+  // shortens the last page; `failPage` makes that page throw.
+  const capRun = async (entryExtra, { count, pages, maxPages, lastPageCreatedAt, lastPageRows = 20, failPage } = {}) => {
+    const warnings = [];
+    const origError = console.error;
+    console.error = (m) => warnings.push(String(m));
+    let calls = 0;
+    let jobsOut = [];
+    try {
+      jobsOut = await getro.fetch({ ...okEntry, ...entryExtra }, {
+        ...(maxPages ? { maxPages } : {}),
+        sleep: async () => {},
+        fetchJson: async (_url, opts) => {
+          calls++;
+          // The page index from the request body, not the call count, so a retry
+          // of a failed page asks for that page again.
+          const p = JSON.parse(opts.body).page;
+          if (p === failPage) throw new Error(`page ${p} blew up`);
+          const withCount = (jobs) => ({ results: { ...(count === undefined ? {} : { count }), jobs } });
+          if (p >= pages) return withCount([]);
+          const rows = p === pages - 1 ? lastPageRows : 20;
+          return withCount(Array.from({ length: rows }, (_, i) => ({
+            title: `t${p}-${i}`, url: `https://jobs.examplevc.example/cap-${p}-${i}`, organization: { name: 'Acme' },
+            ...(p === pages - 1 && lastPageCreatedAt ? { created_at: lastPageCreatedAt } : {}),
+          })));
+        },
+      });
+    } finally {
+      console.error = origError;
+    }
+    return { calls, jobs: jobsOut.length, truncated: jobsOut.truncated, warnings, capWarnings: warnings.filter((w) => w.includes('getro_max_pages')) };
+  };
+
+  const capHit = await capRun({ getro_max_pages: 2 }, { count: 100, pages: 5 });
+  if (capHit.calls === 2 && capHit.capWarnings.length === 1
+      && capHit.capWarnings[0].includes('ExampleVC truncated at getro_max_pages=2 (40 of 100 jobs)')) {
+    pass('getro.fetch() warns, naming the entry, when getro_max_pages ends the walk with postings left');
+  } else {
+    fail(`getro.fetch() cap warning: ${capHit.calls} pages, warnings ${JSON.stringify(capHit.capWarnings)}`);
+  }
+  // Each warned stop is also marked, so scan.mjs logs the board partial, not reachable.
+  if (capHit.truncated?.reason === 'page-cap' && capHit.truncated.fetched === 40) pass('getro.fetch() marks the board page-cap when getro_max_pages ends the walk with postings left');
+  else fail(`getro.fetch() cap cut: truncated = ${JSON.stringify(capHit.truncated)}`);
+
+  // At the hard cap, raising getro_max_pages reads nothing more, so the warning
+  // must not tell the user to; below it, it does.
+  const capHard = await capRun({ getro_max_pages: 5000 }, { count: 40000, pages: 1600 });
+  if (capHard.calls === 1500 && capHard.capWarnings.length === 1
+      && capHard.capWarnings[0].includes('truncated at getro_max_pages=1500 (30000 of 40000 jobs) — the 1500-page hard cap')
+      && !capHard.capWarnings[0].includes('raise getro_max_pages on this entry')
+      && capHit.capWarnings[0]?.includes('— raise getro_max_pages on this entry for more')) {
+    pass('getro.fetch() names the hard cap instead of advising a higher getro_max_pages when it is the 1500-page ceiling');
+  } else {
+    fail(`getro.fetch() hard-cap warning: ${capHard.calls} pages, ${JSON.stringify(capHard.capWarnings)}`);
+  }
+
+  const capExact = await capRun({ getro_max_pages: 2 }, { count: 40, pages: 2 });
+  const capProbe = await capRun({ getro_max_pages: 2 }, { count: 100, pages: 5, maxPages: 1 });
+  const capAged = await capRun({ getro_max_pages: 2, getro_max_age_days: 90 }, { count: 100, pages: 2, lastPageCreatedAt: staleCreatedAt });
+  if (capExact.capWarnings.length === 0 && capProbe.capWarnings.length === 0 && capAged.capWarnings.length === 0) {
+    pass('getro.fetch() does not warn when the board ends at the cap, a ctx.maxPages probe cuts it, or the age cutoff ends the last page');
+  } else {
+    fail(`getro.fetch() cap warning misfired: exact ${capExact.capWarnings.length}, probe ${capProbe.capWarnings.length}, aged ${capAged.capWarnings.length}`);
+  }
+  if (capExact.truncated === undefined && capProbe.truncated === undefined && capAged.truncated === undefined) {
+    pass('getro.fetch() leaves the board unmarked when it ends at the cap, a probe cuts it, or the age cutoff ends it');
+  } else {
+    fail(`getro.fetch() unwarned stops were marked: exact ${JSON.stringify(capExact.truncated)}, probe ${JSON.stringify(capProbe.truncated)}, aged ${JSON.stringify(capAged.truncated)}`);
+  }
+
+  // A short last page means the board ended there, even when the count is
+  // missing or claims more.
+  const capShortNoCount = await capRun({ getro_max_pages: 2 }, { count: undefined, pages: 2, lastPageRows: 15 });
+  const capShortOverCount = await capRun({ getro_max_pages: 2 }, { count: 100, pages: 2, lastPageRows: 15 });
+  const capFullNoCount = await capRun({ getro_max_pages: 2 }, { count: undefined, pages: 5 });
+  if (capShortNoCount.capWarnings.length === 0 && capShortOverCount.capWarnings.length === 0
+      && capFullNoCount.capWarnings.length === 1 && capFullNoCount.capWarnings[0].includes('(40 jobs)')) {
+    pass('getro.fetch() treats a short last page as the board ending, with or without a count, and still warns on a full one with no count');
+  } else {
+    fail(`getro.fetch() short last page: no count ${capShortNoCount.capWarnings.length}, count 100 ${capShortOverCount.capWarnings.length}, full with no count ${JSON.stringify(capFullNoCount.capWarnings)}`);
+  }
+
+  // A probe cap equal to the entry's cap is still the probe's cut.
+  const capProbeEqual = await capRun({ getro_max_pages: 1 }, { count: 100, pages: 5, maxPages: 1 });
+  // The last allowed page failing ends the walk on the error, not the cap.
+  const capFailLast = await capRun({ getro_max_pages: 2 }, { count: 100, pages: 5, failPage: 1 });
+  if (capProbeEqual.capWarnings.length === 0 && capProbeEqual.calls === 1
+      && capFailLast.capWarnings.length === 0 && capFailLast.jobs === 20
+      && capFailLast.warnings.some((w) => w.includes('truncated at page 2 of 2'))) {
+    pass('getro.fetch() does not warn on the cap when a probe cap equals it, or when the last allowed page fails');
+  } else {
+    fail(`getro.fetch() cap warning: probe=cap ${capProbeEqual.capWarnings.length} (${capProbeEqual.calls} calls), failed last page ${capFailLast.capWarnings.length} (${capFailLast.jobs} jobs, ${JSON.stringify(capFailLast.warnings)})`);
+  }
+  if (capFailLast.truncated?.reason === 'fetch-error' && capFailLast.truncated.fetched === 20 && capProbeEqual.truncated === undefined) {
+    pass('getro.fetch() marks a failed later page fetch-error, and leaves a probe cut at the cap unmarked');
+  } else {
+    fail(`getro.fetch() failed last page: truncated = ${JSON.stringify(capFailLast.truncated)}, probe=cap ${JSON.stringify(capProbeEqual.truncated)}`);
   }
 
   // A transient failure (timeout/abort — no .status set, matching a real AbortError)

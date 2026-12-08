@@ -54,6 +54,8 @@ const SCRIPTS = [
   ['validate-portals.mjs', '--self-tst'],
   ['verify-portals.mjs', '--stict'],
   ['verify-portals.mjs', '--flie'],
+  ['salary-gap.mjs', '--sumary'],
+  ['salary-gap.mjs', '--relocaton'],
 ];
 
 for (const [script, typo] of SCRIPTS) {
@@ -711,4 +713,101 @@ test('validate-portals.mjs --self-test still runs the self-test', () => {
   const r = runScript('validate-portals.mjs', '--self-test');
   assert.equal(r.status, 0, describeSpawn(r, `validate-portals.mjs --self-test exited ${r.status}, want 0`));
   assert.doesNotMatch(r.all, /unrecognized flag|Usage:/i, '--self-test no longer reaches the self-test');
+});
+
+// build-dashboard.mjs (#3565): --help/-h print usage and exit 0 without
+// running `go build`; an unknown flag exits 1 and prints the usage block along
+// with the error. None of these cases may reach the Go toolchain: every one
+// exits before it, so the test does not need Go installed.
+for (const flag of ['--help', '-h']) {
+  test(`build-dashboard.mjs ${flag} exits 0 and prints usage without building`, () => {
+    const r = runScript('build-dashboard.mjs', flag);
+    assert.equal(r.status, 0, describeSpawn(r, `build-dashboard.mjs ${flag} exited ${r.status}, want 0`));
+    assert.match(r.all, /Usage:/, `build-dashboard.mjs ${flag} printed no usage block`);
+    assert.doesNotMatch(r.all, /Built dashboard|Go toolchain not found|Build failed/, `build-dashboard.mjs ${flag} reached go build`);
+  });
+}
+
+test('build-dashboard.mjs rejects an unknown flag and prints the usage block', () => {
+  const r = runScript('build-dashboard.mjs', '--hlep');
+  assert.equal(r.status, 1, describeSpawn(r, `build-dashboard.mjs --hlep exited ${r.status}, want 1`));
+  assert.match(r.all, /unrecognized flag/i, 'build-dashboard.mjs did not name the unrecognized flag');
+  assert.ok(r.all.includes('--hlep'), 'build-dashboard.mjs did not echo --hlep back');
+  assert.match(r.all, /Usage:/, 'build-dashboard.mjs printed no usage block with the error');
+  assert.doesNotMatch(r.all, /Built dashboard|Go toolchain not found|Build failed/, 'an unknown flag reached go build');
+});
+
+test('build-dashboard.mjs --help --bogus still errors', () => {
+  const r = runScript('build-dashboard.mjs', '--help', '--bogus');
+  assert.equal(r.status, 1, describeSpawn(r, `build-dashboard.mjs --help --bogus exited ${r.status}, want 1`));
+  assert.match(r.all, /unrecognized flag/i);
+});
+
+
+test('salary-gap.mjs --help --bogus still errors', () => {
+  const r = runScript('salary-gap.mjs', '--help', '--bogus');
+  assert.equal(r.status, 1, describeSpawn(r, `salary-gap.mjs --help --bogus exited ${r.status}, want 1`));
+  assert.match(r.all, /unrecognized flag/i);
+});
+
+// A value flag with no operand used to take the NEXT flag as its value:
+// `--posting-location --home-location X` compared against a city named
+// "--home-location" and exited 0.
+test('salary-gap.mjs rejects a value flag whose operand is another flag', () => {
+  const root = mkdtempSync(join(tmpdir(), 'co-salary-gap-flags-'));
+  try {
+    const r = runScriptWithEnv({ CAREER_OPS_ROOT: root }, 'salary-gap.mjs',
+      '--relocation', '--gross', '100000', '--posting-location', '--home-location', 'Toronto, ON');
+    assert.equal(r.status, 1, describeSpawn(r, `exited ${r.status}, want 1`));
+    assert.match(r.all, /--posting-location requires a value/);
+    assert.equal(r.stdout, '', 'it printed a comparison anyway');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// cv-templates.mjs exits 2 for a usage error: exit 1 already means the
+// resolve/lint itself failed, and pdf/cover read that distinction.
+test('cv-templates.mjs rejects a mistyped flag instead of rendering the default format', () => {
+  const r = runScript('cv-templates.mjs', 'resolve', 'cv', '--formt=tex');
+  assert.equal(r.status, 2, describeSpawn(r, `exited ${r.status}, want 2`));
+  assert.match(r.all, /unrecognized flag/i);
+  assert.ok(r.all.includes('--formt=tex'), 'did not echo the typo back');
+});
+
+for (const flag of ['--help', '-h']) {
+  test(`cv-templates.mjs ${flag} exits 0 and prints usage`, () => {
+    const r = runScript('cv-templates.mjs', flag);
+    assert.equal(r.status, 0, describeSpawn(r, `exited ${r.status}, want 0`));
+    assert.match(r.stdout, /^Usage:/m);
+  });
+}
+
+test('cv-templates.mjs --help --bogus still errors', () => {
+  const r = runScript('cv-templates.mjs', '--help', '--bogus');
+  assert.equal(r.status, 2, describeSpawn(r, `exited ${r.status}, want 2`));
+  assert.match(r.all, /unrecognized flag/i);
+});
+
+test('cv-templates.mjs reads --format tex the same as --format=tex', () => {
+  // An empty data root: no user templates and no profile can change which
+  // file resolves, so only the flag form differs between the two runs.
+  const root = mkdtempSync(join(tmpdir(), 'co-cv-templates-format-'));
+  const env = { CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: '' };
+  try {
+    const spaced = runScriptWithEnv(env, 'cv-templates.mjs', 'resolve', 'cv', '--format', 'tex');
+    const joined = runScriptWithEnv(env, 'cv-templates.mjs', 'resolve', 'cv', '--format=tex');
+    assert.equal(joined.status, 0, describeSpawn(joined, 'resolve --format=tex failed'));
+    assert.equal(spaced.status, 0, describeSpawn(spaced, 'resolve --format tex failed'));
+    assert.match(joined.stdout.trim(), /\.tex$/);
+    assert.equal(spaced.stdout, joined.stdout, '`tex` was read as a template name');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('cv-templates.mjs rejects --format with no value', () => {
+  const r = runScript('cv-templates.mjs', 'resolve', 'cv', '--format');
+  assert.equal(r.status, 2, describeSpawn(r, `exited ${r.status}, want 2`));
+  assert.match(r.all, /--format requires a value/);
 });

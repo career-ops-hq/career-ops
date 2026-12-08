@@ -27,7 +27,7 @@
  *
  * Usage:
  *   node fix-slugs.mjs               # dry run (default, safe) — prints the diff, writes nothing
- *   node fix-slugs.mjs --dry-run     # same as above, explicit
+ *   node fix-slugs.mjs --dry-run     # preview, even with --fix or --apply
  *   node fix-slugs.mjs --fix         # write the resolved slugs back to portals.yml
  *   node fix-slugs.mjs --apply       # alias for --fix
  *   node fix-slugs.mjs --file <path> # use a specific portals file
@@ -41,6 +41,7 @@ import { verifyPortalsFile } from './verify-portals.mjs';
 import { replaceUserFile } from './tracker-utils.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { localToday } from './lib/local-today.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 
 // The data root's portals.yml, the same default verify-portals.mjs sweeps
@@ -55,7 +56,7 @@ const VALUE_FLAGS = ['--file'];
 
 const USAGE = `Usage:
   node fix-slugs.mjs               # dry run (default, safe) — prints the diff, writes nothing
-  node fix-slugs.mjs --dry-run     # same as above, explicit
+  node fix-slugs.mjs --dry-run     # preview, even with --fix or --apply
   node fix-slugs.mjs --fix         # write the resolved slugs back to portals.yml
   node fix-slugs.mjs --apply       # alias for --fix
   node fix-slugs.mjs --file <path> # use a specific portals file
@@ -309,7 +310,7 @@ function applyFix(lines, block, suggested, oldAts, dateStr) {
  * @param {{dryRun?: boolean, dateStr?: string}} [opts]
  * @returns {{text: string, fixes: Array<{name: string, oldAts: string, newAts: string, careersUrlOld: string, careersUrlNew: string}>}}
  */
-export function computeFixes(rawText, results, { dateStr = new Date().toISOString().slice(0, 10) } = {}) {
+export function computeFixes(rawText, results, { dateStr = localToday() } = {}) {
   const { lines, blocks } = splitCompanyBlocks(rawText);
   const blocksByName = new Map(blocks.map((b) => [b.name, b]));
 
@@ -383,8 +384,8 @@ async function main() {
 
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS });
 
-  const fix = args.includes('--fix') || args.includes('--apply');
-  const dryRun = !fix; // default is always safe — writing requires an explicit flag
+  const requestedWrite = args.includes('--fix') || args.includes('--apply');
+  const dryRun = args.includes('--dry-run') || !requestedWrite;
 
   const fileVal = flagValue(args, '--file');
   const filePath = resolve(fileVal || DEFAULT_PORTALS_PATH);

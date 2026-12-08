@@ -57,6 +57,7 @@ import { createHash } from 'crypto';
 import { dirname, resolve, join, basename } from 'path';
 import { pathToFileURL, fileURLToPath } from 'url';
 import { format } from 'util';
+import { performance } from 'node:perf_hooks';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -134,6 +135,9 @@ class TrackerExit extends Error {
 // variant of #3500: that one looked for this file under the data root, this one
 // looked for it under whatever directory the shell happened to be in.
 const CODEBASE_ROOT = dirname(fileURLToPath(import.meta.url));
+// Debug-only timing output, gated behind CAREER_OPS_DEBUG=1 so normal runs are
+// unchanged and no new stderr appears for users.
+const DEBUG = process.env.CAREER_OPS_DEBUG === '1';
 const STATES_PATH = join(CODEBASE_ROOT, 'templates/states.yml');
 const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |';
 const SEPARATOR = '|---|------|---------|------|-------|--------|-----|--------|-------|';
@@ -726,9 +730,12 @@ function reportDiagnostics(diag, ctx) {
 }
 
 function syncIndex(db, states, ctx) {
+  const rebuildStarted = performance.now();
   const { apps, diag, layout } = parseTracker(states, ctx);
+  const parsedAt = performance.now();
   const ledger = readLedger(states, ctx);
   const timelines = foldObservations(ledger.observations);
+  const ledgeredAt = performance.now();
   const observationsByNum = new Map();
   for (const obs of ledger.observations) {
     if (!observationsByNum.has(obs.num)) observationsByNum.set(obs.num, []);
@@ -788,6 +795,11 @@ function syncIndex(db, states, ctx) {
   } catch (err) {
     db.exec('ROLLBACK');
     throw err;
+  }
+  const committedAt = performance.now();
+  if (DEBUG) {
+    ctx.error(`tracker.mjs sync: indexed ${apps.length} applications in ${Math.round(committedAt - rebuildStarted)}ms `
+      + `(parse ${Math.round(parsedAt - rebuildStarted)}ms, ledger ${Math.round(ledgeredAt - parsedAt)}ms, write ${Math.round(committedAt - ledgeredAt)}ms)`);
   }
   return { apps, diag, ledger };
 }
@@ -939,7 +951,14 @@ async function query(args, ctx) {
 
   let sql = 'SELECT id, date, company, role, score, status, pdf, report, notes FROM applications'
     + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY id DESC';
-  const limit = parseInt(flagValue(args, '--limit') || '0', 10);
+  // parseInt read `--limit abc`, `--limit -1` and `--limit ""` as no limit and
+  // printed every row at exit 0, and `--limit 1.5` as 1, while `--limit=` was
+  // refused. A given --limit must be a positive integer, the same rule as --id.
+  let limit = 0;
+  if (args.some(arg => arg === '--limit' || arg.startsWith('--limit='))) {
+    limit = parseApplicationId(flagValue(args, '--limit'));
+    if (limit === null) { ctx.error('Error: --limit must be a positive integer'); throw new TrackerExit(1); }
+  }
   // Limit after the company filter. A SQL LIMIT taken first can hide the
   // suffix match behind a page of unrelated substring hits, or drop it when
   // the LIKE matches nothing.
@@ -1427,6 +1446,20 @@ if (isMainModule(import.meta.url)) {
   // return the exit status and write only to the streams it was given.
   if (Object.hasOwn(SUBCOMMAND_FLAGS, command)) {
     const { known, valueFlags, usage } = SUBCOMMAND_FLAGS[command];
+    // requireOperand refuses `--company=` and a swallowed flag, but not an
+    // empty string after the flag (a shell variable that expanded to
+    // nothing). Read as absent, `query --company ""` dropped the filter and
+    // printed every row, and `export --out ""` wrote to stdout instead of a
+    // file, both at exit 0. The numeric flags (--id, --limit, --min-score,
+    // --num) already refuse an empty value with their own message. Checked
+    // before validateFlags, which exits 0 on --help, so `--company "" --help`
+    // fails as `--company= --help` does.
+    const empty = ['--status', '--company', '--role', '--since', '--out']
+      .find(flag => valueFlags.includes(flag) && flagValue(args, flag)?.trim() === '');
+    if (empty) {
+      console.error(`Error: ${empty} requires a value`);
+      process.exit(1);
+    }
     // requireOperand: `query --company --json` must be a usage error, not an
     // unfiltered listing — no subcommand has a richer check of its own.
     validateFlags(args, known, usage, { valueFlags, requireOperand: true });

@@ -17,6 +17,7 @@ import { readFileSync, existsSync } from 'fs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { appendToPipeline, appendToScanHistory, PORTALS_PATH } from './scan.mjs';
+import { makeHttpCtx } from './providers/_http.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
 import { createAdmissionGate, formatSkipCounts } from './lib/admission-gate.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -140,7 +141,10 @@ async function main() {
 
   console.log(`🔍 Fetching latest HN Hiring data...`);
   
-  const ctx = { fetchJson: async (url) => (await fetch(url)).json() };
+  // The same HTTP context scan.mjs hands every provider: timeout, 10 MB body cap,
+  // a non-2xx guard with the status in the error, and the redirect option the
+  // provider passes (hackernews asks for redirect:'error').
+  const ctx = makeHttpCtx();
   const rawJobs = await hnProvider.fetch({ name: 'HN' }, ctx);
 
   const newOffers = [];
@@ -233,5 +237,9 @@ if (isMainModule(import.meta.url)) {
   // through to one. Inside the main-module guard because
   // tests/hn-scanner.test.mjs imports this module.
   validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE);
-  main().catch(err => { console.error("Fatal:", err.message); process.exit(1); });
+  // process.exitCode, not process.exit(1): a fatal error here comes after the
+  // HN requests, and on Windows Node 24 aborts when process.exit() runs right
+  // after a request (nodejs/node#56645, the crash in #3788), printing a libuv
+  // assertion and a crash code instead of this message and exit 1.
+  main().catch(err => { console.error("Fatal:", err.message); process.exitCode = 1; });
 }

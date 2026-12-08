@@ -88,3 +88,12 @@ test('--jd without a file is a usage error, not a match without the JD', () => {
   assert.match(r.stderr, /--jd requires a value/);
   assert.doesNotMatch(r.stdout, /Question:/);
 });
+
+test('--jd "" exits 1 instead of ranking without the JD, like --jd=', () => {
+  for (const args of [[QUESTION, '--jd', ''], [QUESTION, '--jd='], ['--jd', '', '--help']]) {
+    const r = run(args);
+    assert.equal(r.status, 1, `${args.join(' ')}\n${describeSpawn(r)}`);
+    assert.match(r.stderr, /--jd requires a value/);
+    assert.doesNotMatch(r.stdout, /Delivery|Collaboration/);
+  }
+});
