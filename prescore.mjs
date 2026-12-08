@@ -878,7 +878,7 @@ const COMP_LEAD_RE = new RegExp(
 // EUR et 90 000 EUR"). Capture groups: 1 = lo, 2 = the code repeated after lo
 // (ignored), 3 = hi, 4 = the code that closes the match.
 const COMP_TRAIL_RE = new RegExp(
-  `\\b(${NUM})\\s*(?:(${ISO_CODES.join('|')}))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*((?:${ISO_CODES.join('|')})\\b|[€£])`,
+  `\\b(${NUM})\\s*(?:(${ISO_CODES.join('|')}))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*((?:${ISO_CODES.join('|')}|euros?)\\b|[€£])`,
   'gi',
 );
 
@@ -1243,6 +1243,16 @@ const LPA_RE = new RegExp(`\\b(${LPA_NUM})(?:\\s*(?:[-–—]|to)\\s*(${LPA_NUM}
 /** The same notation in a single profile value, where one match is all that is wanted. */
 const LPA_FLOOR_RE = new RegExp(LPA_RE.source, 'i');
 const LPA_MULTIPLIER = 100_000;
+/**
+ * "₹18 lakhs", "INR 12-15 lakh", "18 lakh per annum", "₹1.8 crore". Unlike
+ * "LPA" these words carry no cadence or currency of their own, so a figure
+ * counts only with an Indian currency marker in front of it or an annual
+ * marker behind it: "15 lakh users" and "10 crore downloads" stay out.
+ */
+const LAKH_RE = new RegExp(`\\b(${LPA_NUM})(?:\\s*(?:[-–—]|to)\\s*(${LPA_NUM}))?\\s*(lakhs?|lacs?|crores?|cr)\\b\\.?`, 'gi');
+const LAKH_CURRENCY_BEFORE_RE = /(?:₹|\bINR|\bRs\.?)\s*$/i;
+const LAKH_ANNUAL_AFTER_RE = /^\s*(?:per\s+annum|p\.?\s?a\.?|per\s+year|annually|yearly|\/\s*(?:yr|year))\b/i;
+const LAKH_MULTIPLIERS = { lakh: 100_000, lac: 100_000, crore: 10_000_000, cr: 10_000_000 };
 
 /**
  * A stated annual figure smaller than this fraction of the user's own floor is
@@ -1262,6 +1272,7 @@ const PLAUSIBLE_FLOOR_FRACTION = 0.25;
 function toCurrencyCode(token) {
   if (!token) return null;
   const trimmed = String(token).trim();
+  if (/^euros?$/i.test(trimmed)) return 'EUR';
   return SYMBOL_CURRENCY[trimmed] ?? (/^[A-Za-z]{3}$/.test(trimmed) ? trimmed.toUpperCase() : null);
 }
 
@@ -1304,6 +1315,17 @@ export function extractJdComp(jdText) {
   const leading = [...text.matchAll(COMP_LEAD_RE)];
   const trailingAll = [...text.matchAll(COMP_TRAIL_RE)];
   const lpa = [...text.matchAll(LPA_RE)];
+  for (const m of text.matchAll(LAKH_RE)) {
+    const before = text.slice(Math.max(0, m.index - 12), m.index).split(/\r?\n/).at(-1);
+    const after = text.slice(m.index + m[0].length, m.index + m[0].length + 20);
+    if (!LAKH_CURRENCY_BEFORE_RE.test(before) && !LAKH_ANNUAL_AFTER_RE.test(after)) continue;
+    const unit = m[3].toLowerCase().replace(/s$/, '');
+    m.multiplier = LAKH_MULTIPLIERS[unit];
+    lpa.push(m);
+  }
+  // A figure the LPA or lakh notation already reads ("₹18 LPA") is not also a
+  // currency-led figure: that read it as 18 rupees next to the real 1,800,000.
+  const overlapsUnit = (m) => lpa.some((u) => m.index < u.index + u[0].length && u.index < m.index + m[0].length);
   // "from US$120,000 to US$150,000": the second bound carries its own glued
   // country letters, which the range pattern cannot consume, so read it as the
   // top of the same range instead of a separate figure below an open "from".
@@ -1312,7 +1334,7 @@ export function extractJdComp(jdText) {
   const leadingItems = [];
   let consumedTo = -1;
   for (const m of leading) {
-    if (m.index < consumedTo) continue;
+    if (m.index < consumedTo || overlapsUnit(m)) continue;
     const tail = m[3] === undefined ? rangeTail.exec(text.slice(m.index + m[0].length)) : null;
     const full = tail ? m[0] + tail[0] : '';
     if (tail && !/[\r\n]/.test(full.trim())) {
@@ -1334,7 +1356,7 @@ export function extractJdComp(jdText) {
   }
   // "€60.000 – 80.000 €" is one band: a trailing symbol match that sits inside
   // a leading one would report it twice.
-  const trailing = trailingAll.filter((m) => !/^[€£]$/.test(m[4]) || !leadingItems.some((item) => m.index < item.match.index + item.match[0].length && item.match.index < m.index + m[0].length));
+  const trailing = trailingAll.filter((m) => !overlapsUnit(m)).filter((m) => !/^[€£]$/.test(m[4]) || !leadingItems.some((item) => m.index < item.match.index + item.match[0].length && item.match.index < m.index + m[0].length));
   const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...leadingItems.map((item) => item.match), ...trailing, ...lpa]);
   const annual = [];
   let nonAnnual = null;
@@ -1390,8 +1412,8 @@ export function extractJdComp(jdText) {
     const { before, after } = figureContext(text, m.index, m[0].trimEnd().length);
     annual.push({
       index: m.index,
-      min: Math.min(lo, hi) * LPA_MULTIPLIER,
-      max: Math.max(lo, hi) * LPA_MULTIPLIER,
+      min: Math.min(lo, hi) * (m.multiplier ?? LPA_MULTIPLIER),
+      max: Math.max(lo, hi) * (m.multiplier ?? LPA_MULTIPLIER),
       open: isOpenLowerBound(before, after, m[2]),
       currency: 'INR',
       raw: m[0].trim() + (/^\s*\+/.test(after) ? '+' : ''),
