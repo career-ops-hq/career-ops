@@ -3558,9 +3558,9 @@ tracked_companies:
 
   - name: Bosch
     careers_url: https://jobs.bosch.com
-    scan_method: websearch
-    scan_query: 'site:jobs.bosch.com "Java" OR "Backend" OR "Cloud"'
-    notes: "Germany/Remote. IoT and automotive. Custom e-spirit CaaS portal (bosch-i3-caas-api.e-spirit.cloud)."
+    api: https://careers.smartrecruiters.com/BoschGroup
+    max_pages: 60          # about 5,100 postings, past the default 50-page cap
+    notes: "Germany/Remote. IoT and automotive. jobs.bosch.com links its country boards to SmartRecruiters (BoschGroup)."
     enabled: true
 
   - name: BMW Group
