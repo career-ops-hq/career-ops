@@ -464,8 +464,8 @@ const AMBIGUOUS_TECH_CONTEXT = {
   java: /^\s+(?:developers?|development|engineers?|engineering|programming|code|backends?|spring(?:boot)?|jdk|jvm|ee|se|experience|\d+)\b/i,
   // "react quickly" and "react to feedback" are the verb; a lowercase react
   // names the library when the next word says so ("react developer",
-  // "react js", "react 18").
-  react: /^\s+(?:js|developers?|development|engineers?|engineering|components?|hooks?|apps?|applications?|code|front-?ends?|experience|\d+)\b/i,
+  // "react js", "react 18"); joined forms like "react/hooks" count too.
+  react: /^(?:\s+|[/-])(?:js|developers?|development|engineers?|engineering|components?|hooks?|apps?|applications?|code|front-?ends?|experience|\d+)\b/i,
   // "swift programming" names the language outright. "swift development",
   // "swift engineers" and the like name it too, unless the phrase goes on as an
   // adjective ("swift development cycles", "swift code reviews").

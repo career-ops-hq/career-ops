@@ -77,6 +77,8 @@ test('the verb "react" is not React', () => {
     'Understand and react to client needs',
     'Ability to react and remain calm in difficult situations',
     'Ability to react appropriately to feedback',
+    'Please react-to team feedback',
+    'Ability to react/appropriately to feedback',
   ]) {
     assert.deepEqual(extractTechMentions(prose), [], prose);
   }
@@ -93,11 +95,13 @@ test('React, REACT and a lowercase react in a stack context still count', () => 
     ['REACT required', ['React']],
     ['react js and node.js', ['React', 'Node.js']],
     ['react developer needed', ['React']],
+    ['react-developer needed', ['React']],
     ['react development', ['React']],
     ['react engineers wanted', ['React']],
     ['react engineering', ['React']],
     ['react components', ['React']],
     ['react hooks', ['React']],
+    ['react/hooks experience', ['React']],
     ['react apps', ['React']],
     ['react applications', ['React']],
     ['react code', ['React']],
