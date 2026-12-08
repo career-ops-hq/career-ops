@@ -41,7 +41,13 @@ ok('Spanish spellings the web accepts normalize too', () => {
   }
 });
 
-ok('Reposté and a negated Evaluado are not rewritten', () => {
-  assert.notStrictEqual(normalizeStatus('Reposté').status, 'Discarded');
+ok('Reposté (accented) is not read as a repost', () => {
+  for (const cell of ['Reposté', 'Repostée', 'Reposto\u0301']) {
+    const r = normalizeStatus(cell);
+    assert.notStrictEqual(r.status, 'Discarded', `${cell} -> ${JSON.stringify(r)}`);
+  }
+});
+
+ok('a negated Evaluado is not evaluated', () => {
   assert.notStrictEqual(normalizeStatus('No evaluado').status, 'Evaluated');
 });
