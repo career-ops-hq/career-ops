@@ -80,3 +80,46 @@ for (const [text, min] of [
     assert.equal(r.min, min);
   });
 }
+
+// A decade range keeps both ends.
+for (const [text, min, max] of [
+  ['1-2 decades of experience', 10, 20],
+  ['1 to 2 decades of experience', 10, 20],
+  ['2-3 decades of experience', 20, 30],
+]) {
+  test(`decade range is read: ${JSON.stringify(text)}`, () => {
+    const r = read(text);
+    assert.equal(r.status, 'stated');
+    assert.equal(r.min, min);
+    assert.equal(r.max, max);
+  });
+}
+
+test('a preferred decade does not erase the required years before it', () => {
+  for (const text of [
+    '3 years of experience, a decade of experience preferred',
+    '3 years of experience required, two decades of experience preferred',
+    '3 years of experience, a year of Rust experience preferred',
+  ]) {
+    const r = read(text);
+    assert.equal(r.status, 'stated', text);
+    assert.equal(r.min, 3, text);
+  }
+});
+
+test('a capitalised company sentence after "exp." starts a new sentence', () => {
+  const r = read('3 years of exp. Founded in 2010.');
+  assert.equal(r.status, 'stated');
+  assert.equal(r.min, 3);
+  // "exp." followed by a requirement word still continues the sentence.
+  assert.equal(read('5 years exp. Required').min, 5);
+});
+
+test('year, single-year and decade mentions are read in textual order', () => {
+  // The degree alternative owns the first bar whatever its unit, so the later
+  // "5 years" is the overall one.
+  let r = read('A degree or a decade of experience, or 5 years of experience with a master\'s');
+  assert.equal(r.min, 5);
+  r = read('Bachelor\'s degree or a year of experience, or 5 years of experience');
+  assert.equal(r.min, 5);
+});

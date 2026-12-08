@@ -113,7 +113,8 @@ const SINGLE_YEAR_RE = /\b(?:a|an|one)\s+(?:full\s+)?year\b/gi;
 // "a decade of experience", "two decades of experience", "half a decade". A
 // decade is ten years. Bare "decades of experience" states no figure and is
 // left out; "decade" alone is read only with a number or article before it.
-const DECADE_RE = new RegExp(`\\b(?:(half)\\s+)?(?:(a|an|one)|(${NUM}))[\\s-]*(?:\\+\\s*)?decades?\\b(?:\\s*\\+)?`, 'gi');
+// A range ('1-2 decades', '2 to 3 decades') names both ends.
+const DECADE_RE = new RegExp(`\\b(?:(half)\\s+)?(?:(a|an|one)|(${NUM})(?:\\s*(?:-|\\u2013|to)\\s*(${NUM}))?)[\\s-]*(?:\\+\\s*)?decades?\\b(?:\\s*\\+)?`, 'gi');
 // A tens word right before a single-year match: the "one" is the tail of a
 // compound dropped by the 20-year cutoff ("twenty-one year"), not a bar.
 const TENS_BEFORE_YEAR_RE = new RegExp(`(?:${TENS_WORDS.join('|')})[\\s\\u2013\\u2014-]+$`, 'i');
@@ -279,7 +280,7 @@ function toLines(input) {
  * @param {string} line
  */
 function sentences(line) {
-  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl|[Ee]xp)[.])\s+(?=[A-Z("0-9])|;\s+|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
+  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl|[Ee]xp)[.])\s+(?=[A-Z("0-9])|;\s+|(?<=\b[Ee]xp[.])\s+(?=(?:We|Our|Founded|Established|Headquartered|Based|Since|Join|The|This|You|It|They|If|As)\b)|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
 }
 
 /**
@@ -381,7 +382,7 @@ function mentionKind(sentence, at, fallback) {
   if (inOwn.length > 0 && inOwn.every(c => c.kind === inOwn[0].kind)) return inOwn[0].kind;
   // A hyphenated count ("a 3-person team") is not an experience figure,
   // but a hyphenated year mention ("3-year experience") is one.
-  const hasFigure = (i) => new RegExp(`\\d+(?:\\.\\d)?(?!\\s*-(?!\\s*years?\\b)\\p{L})|\\b(?:${Object.keys(WORD_NUMBERS).join('|')})\\b`, 'iu').test(sentence.slice(bounds[i] + 1, bounds[i + 1]));
+  const hasFigure = (i) => new RegExp(`\\d+(?:\\.\\d)?(?!\\s*-(?!\\s*years?\\b)\\p{L})|\\b(?:${Object.keys(WORD_NUMBERS).join('|')})\\b|\\b(?:a|an|one)\\s+(?:full\\s+)?(?:year|decade)\\b|\\bdecades?\\b`, 'iu').test(sentence.slice(bounds[i] + 1, bounds[i + 1]));
   const foreignPreferred = (pos) => clauseOf(pos) !== own && hasFigure(clauseOf(pos));
   if (trailing && !foreignPreferred(trailing.index ?? 0)) return 'preferred';
   for (let i = cues.length - 1; i >= 0; i--) {
@@ -465,32 +466,44 @@ function mentionsIn(sentence, sectionKind) {
     });
   };
 
+  // Year, single-year and decade mentions are read in the order they appear, so
+  // the earlier-bar checks in consider() see the same sentence whatever the unit.
+  /** @type {Array<{at: number, run: () => void}>} */
+  const spans = [];
   for (const m of sentence.matchAll(MENTION_RE)) {
     const [whole, between, a, joiner, b, unit] = m;
     const at = m.index ?? 0;
-    // "and" joins a range only after "between"; otherwise "3 and 5 years" is two bars.
-    if (b && joiner?.toLowerCase() === 'and' && !between) {
-      consider(at + whole.length - (unit.length), at + whole.length, toNumber(b), null, unit);
-      continue;
-    }
-    consider(at, at + whole.length, toNumber(a), b ? toNumber(b) : null, unit);
+    spans.push({ at, run: () => {
+      // "and" joins a range only after "between"; otherwise "3 and 5 years" is two bars.
+      if (b && joiner?.toLowerCase() === 'and' && !between) {
+        consider(at + whole.length - (unit.length), at + whole.length, toNumber(b), null, unit);
+        return;
+      }
+      consider(at, at + whole.length, toNumber(a), b ? toNumber(b) : null, unit);
+    } });
   }
   for (const m of sentence.matchAll(SINGLE_YEAR_RE)) {
     const at = m.index ?? 0;
-    if (found.some(f => at >= f.at && at < f.end)) continue;
-    if (TENS_BEFORE_YEAR_RE.test(sentence.slice(0, at))) continue;
-    if (!SINGLE_YEAR_TRAIL.test(sentence.slice(at + m[0].length))) continue;
-    consider(at, at + m[0].length, 1, null, 'year');
+    spans.push({ at, run: () => {
+      if (found.some(f => at >= f.at && at < f.end)) return;
+      if (TENS_BEFORE_YEAR_RE.test(sentence.slice(0, at))) return;
+      if (!SINGLE_YEAR_TRAIL.test(sentence.slice(at + m[0].length))) return;
+      consider(at, at + m[0].length, 1, null, 'year');
+    } });
   }
-
   for (const m of sentence.matchAll(DECADE_RE)) {
     const at = m.index ?? 0;
-    const count = m[1] ? 0.5 : m[2] ? 1 : toNumber(m[3]);
-    if (Number.isNaN(count) || count <= 0) continue;
-    // "twenty-one decades" and the like are not a bar; "a decade ago" never
-    // reaches here, the trail check in consider() drops it.
-    consider(at, at + m[0].length, count * 10, null, 'year');
+    spans.push({ at, run: () => {
+      const count = m[1] ? 0.5 : m[2] ? 1 : toNumber(m[3]);
+      const top = m[4] ? toNumber(m[4]) : null;
+      if (Number.isNaN(count) || count <= 0 || (top !== null && (Number.isNaN(top) || top <= count))) return;
+      // "twenty-one decades" and the like are not a bar; "a decade ago" never
+      // reaches here, the trail check in consider() drops it.
+      consider(at, at + m[0].length, count * 10, top === null ? null : top * 10, 'year');
+    } });
   }
+  spans.sort((x, y) => x.at - y.at);
+  for (const span of spans) span.run();
 
   const zh = sentence.includes('年') && ZH_EXPERIENCE.test(sentence) ? zhMentionsIn(sentence, sectionKind) : [];
   found.push(...zh);
