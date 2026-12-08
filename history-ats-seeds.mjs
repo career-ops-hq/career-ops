@@ -9,6 +9,7 @@ import greenhouse from './providers/greenhouse.mjs';
 import { hireHiveTenantOf } from './providers/hirehive.mjs';
 import { resolveHibobTenant } from './providers/hibob.mjs';
 import { resolveHomerunFeedUrl } from './providers/homerun.mjs';
+import manatal from './providers/manatal.mjs';
 import { resolveSite as resolveOracleSite } from './providers/oraclecloud.mjs';
 import { resolveBoardUrl as resolvePaylocityBoardUrl } from './providers/paylocity.mjs';
 import { ripplingBoardSlug } from './providers/_rippling-board.mjs';
@@ -23,7 +24,7 @@ const WEB_URL_RE = /https?:\/\/[^\s|)>]+/i;
 // detect() refuses after it has taken a --limit slot.
 const HTTPS_VENDORS = new Set([
   'adp-workforcenow', 'applicantpro', 'breezy', 'comeet', 'csod', 'gem', 'homerun', 'inhire', 'inrecruiting', 'jazzhr',
-  'jobvite', 'join', 'keka', 'mokahr', 'oraclecloud', 'paylocity', 'personio', 'pinpoint', 'polymer',
+  'jobvite', 'join', 'keka', 'manatal', 'mokahr','oraclecloud', 'paylocity', 'personio', 'pinpoint', 'polymer',
   'prevueaps', 'recruitee', 'rippling', 'schoolspring', 'taleez', 'teamtailor',
   'trakstar', 'turbohire', 'velorahr', 'workable', 'zoho-recruit',
 ]);
@@ -104,6 +105,13 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     u.pathname = `/${slug}`;
   } else if (Object.hasOwn(BOARD_HOST_OF, vendor)) {
     if (u.hostname.toLowerCase() !== BOARD_HOST_OF[vendor] || !parts[0]) return null;
+    u.pathname = `/${parts[0]}`;
+  } else if (vendor === 'manatal') {
+    // careers-page.com and www.careers-page.com name one board. Seeds are
+    // sampled under --limit before detect() runs, so a URL the provider refuses
+    // (port, credentials, bad slug) is dropped here.
+    if (!manatal.detect({ careers_url: u.href })) return null;
+    u.hostname = 'www.careers-page.com';
     u.pathname = `/${parts[0]}`;
   } else if (vendor === 'join') {
     if (parts[0] !== 'companies' || !parts[1]) return null;

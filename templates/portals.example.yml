@@ -1451,6 +1451,7 @@ search_queries:
 #   keka            <tenant>.keka.com                   (Keka careers page, /careers; the feed id is read off that page)
 #   velorahr        <tenant>.career.velorahr.com/<slug>-<siteId>   (Velora HR career site, any path under it; the site id ending the first path segment is required)
 #   kula            careers.kula.ai/<slug>              (Kula career site, any path under it; reads the tenant RSS feed /<slug>/feed)
+#   manatal         (www.)careers-page.com/<slug>       (Manatal career page, any path under it; reads the public Career Page API)
 #   darwinbox       <tenant>.darwinbox.in/ms/candidatev2/<companyId>/careers/...   (or darwinbox.com; the company id is required; a bare tenant host is not claimed)
 #   turbohire       <tenant>.turbohire.co               (TurboHire careers page, any path; the org id is looked up from the subdomain)
 #   varbi           <tenant>.varbi.com                  (HTTPS careers_url or api; reads /what:rssfeed/)
@@ -1645,6 +1646,11 @@ search_queries:
 #
 # - name: Example Kula Co
 #   careers_url: https://careers.kula.ai/exampleco        # any careers.kula.ai/<slug> page
+#   enabled: true
+#
+# - name: Example Manatal Co
+#   careers_url: https://www.careers-page.com/exampleco   # any careers-page.com/<slug> page
+#   max_pages: 50          # optional page cap (100 jobs/page, default 50, max 500)
 #   enabled: true
 #
 # - name: Example Darwinbox Co
@@ -3745,6 +3751,11 @@ tracked_companies:
   - name: Kula
     careers_url: https://careers.kula.ai/hire
     notes: "Recruiting software. The vendor's own careers site, read through its public RSS feed."
+    enabled: false
+
+  - name: Manatal
+    careers_url: https://www.careers-page.com/manatal
+    notes: "Recruiting software. The vendor's own career page, read through its public Career Page API."
     enabled: false
 
   - name: Qase
