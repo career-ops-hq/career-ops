@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/santifer/career-ops/dashboard/internal/model"
 )
@@ -153,6 +154,13 @@ func payCeiling(span string) float64 {
 	return top
 }
 
+// validISODate reports whether d is a real calendar date. The note regexes
+// only match the shape, so "2026-13-45" or a ticket id reads as a date.
+func validISODate(d string) bool {
+	_, err := time.Parse("2006-01-02", d)
+	return err == nil
+}
+
 // deriveNoteFields populates Location, WorkMode, PayRange, PaySource and
 // LastContact from the application's Notes (plus Role for work-mode keywords).
 func deriveNoteFields(app *model.CareerApplication) {
@@ -253,7 +261,7 @@ func deriveNoteFields(app *model.CareerApplication) {
 	// live requisition and the earlier one is history. Taking the first match
 	// would pin the row to a req that has already been replaced.
 	for _, m := range rePostedOn.FindAllStringSubmatch(app.Notes, -1) {
-		if m[2] > app.PostedOn {
+		if validISODate(m[2]) && m[2] > app.PostedOn {
 			app.PostedOn = m[2]
 		}
 	}
@@ -268,7 +276,7 @@ func deriveNoteFields(app *model.CareerApplication) {
 	contactNotes := rePostedOn.ReplaceAllString(app.Notes, "$1")
 	last := app.Date
 	for _, d := range reISODate.FindAllString(contactNotes, -1) {
-		if d > last {
+		if validISODate(d) && d > last {
 			last = d
 		}
 	}
