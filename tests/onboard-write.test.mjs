@@ -271,6 +271,24 @@ test('--force --only rewrites one file and leaves the other as the user edited i
   } finally { cleanup(dir); }
 });
 
+test('a forced rewrite reports the backup where it really is, also outside the data root', () => {
+  const { dir, res } = run(ANSWERS);
+  const elsewhere = mkdtempSync(join(tmpdir(), 'onboard-portals-'));
+  try {
+    assert.equal(res.status, 0, describeSpawn(res));
+    const custom = join(elsewhere, 'my-portals.yml');
+    writeFileSync(custom, 'title_filter:\n  positive: ["Mine"]\n');
+    const env = { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: custom };
+    for (const k of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE']) delete env[k];
+    const forced = spawnSync(process.execPath, [SCRIPT, '--answers', join(dir, 'answers.json'), '--force', '--only', 'portals'], { encoding: 'utf8', env });
+    assert.equal(forced.status, 0, describeSpawn(forced));
+    const { backedUp } = JSON.parse(forced.stdout);
+    assert.equal(backedUp.length, 1);
+    assert.ok(backedUp[0].startsWith(`${custom}.bak-`), backedUp[0]);
+    assert.match(readFileSync(backedUp[0], 'utf8'), /Mine/);
+  } finally { cleanup(dir); cleanup(elsewhere); }
+});
+
 test('a flag with no value, or with another flag as its value, exits 1 and writes nothing', () => {
   const dir = mkdtempSync(join(tmpdir(), 'onboard-write-'));
   try {
