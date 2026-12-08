@@ -72,10 +72,14 @@ function envLimit(name, fallback) {
 // Concurrency across the whole process, not just within one tenant's loop.
 // scan.mjs runs up to 10 boards at once; without this, several entries for the
 // same tenant (and many tenants behind the same WAF) hit it in parallel. One
-// request per tenant at a time, four Workday requests overall. A request holds
-// its slot through its own retry backoff, so a tenant answering 429 is left
-// alone until it recovers. Tune with CAREER_OPS_WORKDAY_TENANT_CONCURRENCY and
-// CAREER_OPS_WORKDAY_CONCURRENCY.
+// request per tenant at a time, four Workday requests overall. Every tenant
+// sits behind the same Cloudflare WAF. It challenges a ClientHello that does
+// not look like a browser's (see _tls-connect.mjs), and it also challenges a
+// fast burst of requests from one client, so the browser-like handshake alone
+// is not enough. A full Workday sweep takes hours anyway, so the low rate costs
+// little. A request holds its slot through its own retry backoff, so a tenant
+// answering 429 is left alone until it recovers. Tune with
+// CAREER_OPS_WORKDAY_TENANT_CONCURRENCY and CAREER_OPS_WORKDAY_CONCURRENCY.
 export const WORKDAY_TENANT_CONCURRENCY = envLimit('CAREER_OPS_WORKDAY_TENANT_CONCURRENCY', 1);
 export const WORKDAY_CONCURRENCY = envLimit('CAREER_OPS_WORKDAY_CONCURRENCY', 4);
 const workdayLimiter = createKeyedLimiter({ perKey: WORKDAY_TENANT_CONCURRENCY, total: WORKDAY_CONCURRENCY });
@@ -199,7 +203,7 @@ function wdFetchJson(ctx, url, opts, policy = RETRY_POLICY) {
 // WAF-level rate limiting on any tenant that paginates several pages deep
 // (large boards like rollsroyce, sec, roche). Only tenants that loop past
 // page 1 pay this; no-date-skip and early-stopped tenants never do.
-const INTER_PAGE_DELAY_MS = 250;
+const INTER_PAGE_DELAY_MS = 150;
 
 // Offset past which some tenants' CXS backend stops paginating: it reports
 // `total` as exactly 2000 and answers offset=2000/4000 with the same postings

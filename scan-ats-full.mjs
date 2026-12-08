@@ -75,7 +75,7 @@ import { isResolverFailure, dnsPacingStats } from './providers/_dns-cache.mjs';
 import greenhouse from './providers/greenhouse.mjs';
 import lever from './providers/lever.mjs';
 import ashby from './providers/ashby.mjs';
-import workday, { WORKDAY_TRUNCATED_REASON } from './providers/workday.mjs';
+import workday, { WORKDAY_CONCURRENCY, WORKDAY_TRUNCATED_REASON } from './providers/workday.mjs';
 import icims from './providers/icims.mjs';
 import bamboohr from './providers/bamboohr.mjs';
 import paylocity, { boardUrl as paylocityBoardUrl } from './providers/paylocity.mjs';
@@ -626,6 +626,11 @@ export const SOURCES = {
   },
   workday: {
     provider: workday,
+    // The provider lets WORKDAY_CONCURRENCY requests out at a time. One board
+    // more than that fills the slot a board leaves idle between its pages;
+    // more boards only queue for a request slot, and the queue time counts
+    // against each board's COMPANY_TIMEOUT_MS.
+    concurrency: WORKDAY_CONCURRENCY + 1,
     dataset: `${DATASET_BASE}/workday_companies.json`,
     // Dataset entries are "tenant|instance|site" triples.
     toEntry: (line) => {
