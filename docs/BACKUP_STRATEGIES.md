@@ -174,15 +174,19 @@ rule before you move the file, and stop tracking any copy Git already has:
 
 ```bash
 cd ~/career-data
-git check-ignore -q --no-index .env || printf '\n.env\n' >> .gitignore
-git check-ignore -q --no-index .env &&
-  git rm -q --cached --ignore-unmatch .env &&
-  git add .gitignore && git commit -m "Ignore .env"
+(
+  # Stop if anything is already staged, so the commit holds only this change.
+  git diff --cached --quiet || { echo "Stopping: commit or unstage your staged changes first." >&2; exit 1; }
+  grep -qxF .env .gitignore 2>/dev/null || printf '\n.env\n' >> .gitignore
+  git rm -q --cached --ignore-unmatch .env || exit 1
+  git add .gitignore
+  git diff --cached --quiet || git commit -m "Ignore .env"
+)
 ```
 
-The second `check-ignore` confirms Git now ignores `.env`, and the `&&` chain stops before
-the commit if that check or the `git rm` fails. `git rm --cached` keeps the file on disk but
-leaves earlier commits untouched. If any earlier commit holds `.env`, pushed or not, its
+The rule goes into the repository's own `.gitignore` even when a global or
+`.git/info/exclude` rule already ignores `.env`, so a clone on another machine ignores it
+too. `git rm --cached` keeps the file on disk but leaves earlier commits untouched. If any earlier commit holds `.env`, pushed or not, its
 keys are in that history and the next push sends them: revoke them with each provider and
 issue new ones before you push.
 
