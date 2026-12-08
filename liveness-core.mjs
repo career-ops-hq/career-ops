@@ -1,6 +1,6 @@
 import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers } from './tracker-parse.mjs';
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
-import { sectionKind } from './lib/pipeline-sections.mjs';
+import { pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
 import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
 
 // Portals write closure banners with typographic punctuation and accents:
@@ -815,29 +815,18 @@ export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAU
   return rows;
 }
 
-const PIPELINE_CHECKBOX = /^(\s*-\s*)\[([ xX])\](.*)$/;
-
-// Only the first Pending section, up to the next `##` heading: the rows the
-// Skip writer (applyInboxSkip) can close, and the ones scan.mjs,
+// Only the first Pending section (lib/pipeline-md.mjs): the rows the Skip
+// writer (applyInboxSkip) can close, and the ones scan.mjs,
 // sync-batch-input.mjs and the inbox read. A second Pending heading further
 // down is not checked, so the sweep never reports a row it cannot close.
 function pipelinePendingRows(text) {
-  const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
-  let inPending = false;
-  const rows = [];
-  for (let i = 0; i < lines.length; i++) {
-    const t = lines[i].trim();
-    if (/^##[ \t]/.test(t)) {
-      if (inPending) break;
-      inPending = sectionKind(t) === 'pending';
-    }
-    if (!inPending) continue;
-    const m = lines[i].match(PIPELINE_CHECKBOX);
-    if (!m || m[2] !== ' ') continue;
-    const url = m[3].split('|')[0].trim();
-    if (/^https?:\/\/\S+$/i.test(url) && postingUrl(url)) rows.push({ index: i, url });
-  }
-  return { lines, rows };
+  const raw = String(text ?? '');
+  const section = pipelineSection(raw.split('\n'), 'pending');
+  if (!section) return [];
+  return pipelineEntries(raw)
+    .filter((entry) => entry.index >= section.start && entry.index < section.end && !entry.checked && !entry.expired)
+    .map((entry) => entry.cells[0])
+    .filter((url) => /^https?:\/\/\S+$/i.test(url) && postingUrl(url));
 }
 
 /**
@@ -848,7 +837,7 @@ function pipelinePendingRows(text) {
  * @returns {string[]}
  */
 export function pendingPipelineUrls(pipelineText) {
-  return [...new Set(pipelinePendingRows(pipelineText).rows.map((r) => r.url))];
+  return [...new Set(pipelinePendingRows(pipelineText))];
 }
 
 /**
@@ -867,7 +856,7 @@ export function planPendingExpiry(pipelineText, closedUrls, day) {
   const nl = String(pipelineText ?? '').includes('\r\n') ? '\r\n' : '\n';
   let text = String(pipelineText ?? '');
   const hit = [];
-  for (const url of new Set(pipelinePendingRows(text).rows.map((r) => r.url))) {
+  for (const url of new Set(pipelinePendingRows(text))) {
     if (!closed.has(url)) continue;
     const before = text.split(/\r?\n/);
     const res = applyInboxSkip(text, url, true);

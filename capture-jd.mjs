@@ -51,9 +51,9 @@ import {
   openSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
-import { sectionKind } from './lib/pipeline-sections.mjs';
+import { entryLocalRef, entryUrl, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
 import { captureIdentity, captureSlug, findCaptureForUrl, isSupportedCaptureExtension, validateCaptureUrl } from './jd-capture.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
@@ -381,14 +381,9 @@ export function findPastedCapture(jdsDir, identity) {
 
 /** The file name of a pipeline row that already cites this identity, if any. */
 function pastedRowName(pipelineText, identity) {
-  for (const line of pipelineText.split(/\r?\n/)) {
-    if (!/^\s*-\s*\[[ xX!]\]/.test(line)) continue;
-    const cells = line.replace(/^\s*-\s*\[[ xX!]\]\s*/, '').split('|');
-    const index = /^#\d+$/.test(cells[0].trim()) ? 1 : 0;
-    const cell = (cells[index] || '').trim().replace(/^~~/, '').replace(/~~$/, '');
-    if (!cell.startsWith(JD_REF_PREFIX)) continue;
-    const name = cell.slice(JD_REF_PREFIX.length);
-    if (pastedNameIdentity(name) === identity) return name;
+  for (const entry of pipelineEntries(pipelineText, { failed: true })) {
+    const name = entryLocalRef(entry)?.slice(JD_REF_PREFIX.length);
+    if (name && pastedNameIdentity(name) === identity) return name;
   }
   return null;
 }
@@ -444,7 +439,7 @@ async function capturePasted(input) {
   const addToPipeline = input.pipeline !== false;
 
   const jdsDir = path.join(dataRoot, 'jds');
-  const pipelinePath = path.join(dataRoot, 'data', 'pipeline.md');
+  const pipelinePath = resolvePipelinePath(dataRoot);
   const files = [];
   let name = null;
   let archived = false;
@@ -525,20 +520,20 @@ function appendPendingRowUnlocked(pipelinePath, row, url, beforeAppend = () => {
 
   if (urlAlreadyPresent(text, url)) return { appended: false, duplicate: true };
 
-  const headings = [...text.matchAll(/^##[ \t].*$/gm)];
-  const pending = headings.find((h) => sectionKind(h[0]) === 'pending');
+  const lines = text.split('\n');
+  const offsetOf = (line) => (line >= lines.length ? text.length : lines.slice(0, line).join('\n').length + (line > 0 ? 1 : 0));
+  const pending = pipelineSection(lines, 'pending');
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
 
   let next;
   if (!pending) {
-    const processed = headings.find((h) => sectionKind(h[0]) === 'processed');
-    const insertAt = processed ? processed.index : text.length;
+    const processed = pipelineSection(lines, 'processed');
+    const insertAt = processed ? offsetOf(processed.heading) : text.length;
     const head = text.slice(0, insertAt).replace(/\s+$/, '');
     const tail = text.slice(insertAt).replace(/^\s+/, '');
     next = `${head}${eol}${eol}## Pending${eol}${eol}${row}${eol}${eol}${tail}`;
   } else {
-    const nextHeading = headings.find((h) => h.index > pending.index);
-    const insertAt = nextHeading ? nextHeading.index : text.length;
+    const insertAt = offsetOf(pending.end);
     // Normalise the whitespace on both sides of the insert point so repeated
     // captures produce one row per line, and exactly one blank line under the
     // `## Pending` heading, matching the format modes/pipeline.md documents.
@@ -585,17 +580,10 @@ function samePosting(a, b) {
 
 /** Is this URL already a row (Pending or Processed) in the pipeline text? */
 export function urlAlreadyPresent(text, url) {
-  return text
-    .split(/\r?\n/)
-    .filter((line) => /^\s*-\s*\[[ xX!]\]/.test(line))
-    .some((line) => {
-      const cells = line.replace(/^\s*-\s*\[[ xX!]\]\s*/, '').split('|');
-      // Completed evaluations prefix the URL with a report number; expired
-      // rows wrap the URL and labels in strikethrough (modes/pipeline.md).
-      const index = /^#\d+$/.test(cells[0].trim()) ? 1 : 0;
-      const cell = (cells[index] || '').trim().replace(/^~~/, '').replace(/~~$/, '');
-      return samePosting(cell, url);
-    });
+  return pipelineEntries(text, { failed: true }).some((entry) => {
+    const posting = entryUrl(entry) ?? entryLocalRef(entry);
+    return posting !== null && samePosting(posting, url);
+  });
 }
 
 /**
@@ -704,7 +692,7 @@ export async function captureJd(input = {}) {
   }
 
   const jdsDir = path.join(dataRoot, 'jds');
-  const pipelinePath = path.join(dataRoot, 'data', 'pipeline.md');
+  const pipelinePath = resolvePipelinePath(dataRoot);
 
   const files = [];
   let capturePath = null;

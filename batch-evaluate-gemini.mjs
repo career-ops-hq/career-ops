@@ -20,7 +20,8 @@ import { execFileSync, execFile } from 'child_process';
 import { promisify } from 'util';
 import { rejectPrivateOrInvalid, checkUrlLiveness, LIVENESS_CONTEXT_OPTIONS } from './liveness-browser.mjs';
 import { isClosureEvidence } from './liveness-core.mjs';
-import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
+import { getCareerOpsRoot, getProfilePath, resolvePipelinePath } from './path-resolver.mjs';
+import { formatPipelineRow, parsePipelineEntry, pipelineEntries, setEntryChecked } from './lib/pipeline-md.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { replaceUserFile } from './tracker-utils.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -82,7 +83,7 @@ export const PATHS = {
   // reports success, the tracker gains no rows, and the evidence sits in a
   // directory the user has no reason to open.
   trackerAdditions: join(DATA_ROOT, 'batch', 'tracker-additions'),
-  pipeline:    join(DATA_ROOT, 'data', 'pipeline.md')
+  pipeline:    resolvePipelinePath(DATA_ROOT)
 };
 
 let apiKey;
@@ -214,9 +215,9 @@ export function parseBatchArgs(args) {
  * @returns {number[]}
  */
 export function pendingOfferIndices(pipelineLines, limit) {
-  const indices = pipelineLines
-    .map((l, i) => l.trim().startsWith('- [ ]') ? i : -1)
-    .filter(i => i !== -1);
+  const indices = pipelineEntries(pipelineLines.join('\n'))
+    .filter(entry => !entry.finished && !entry.expired)
+    .map(entry => entry.index);
   return limit > 0 ? indices.slice(0, limit) : indices;
 }
 
@@ -463,12 +464,12 @@ async function verifyPostingLiveness(browser, url) {
 }
 
 export async function processOffer(browser, line, idx, _evaluate = evaluateWithRetry, _checkLiveness = verifyPostingLiveness) {
-  const match = line.match(/- \[\s*\]\s+(https?:\/\/\S+)(?:\s*\|\s*([^|]+)\s*\|\s*(.+))?/);
-  if (!match) return { line, processed: false };
+  const entry = parsePipelineEntry(line);
+  if (!entry || entry.checked || entry.expired || !/^https?:\/\//.test(entry.cells[0])) return { line, processed: false };
 
-  const url = match[1];
-  let companyHint = match[2] ? match[2].trim() : 'Unknown';
-  let titleHint = match[3] ? match[3].trim() : 'Unknown';
+  const [url, company, title] = entry.cells;
+  let companyHint = company || 'Unknown';
+  let titleHint = title || 'Unknown';
 
   console.log(`\n========================================`);
   console.log(`🔄 Processing [${idx}]: ${companyHint} - ${titleHint}`);
@@ -481,8 +482,8 @@ export async function processOffer(browser, line, idx, _evaluate = evaluateWithR
     if (!isClosureEvidence(liveness)) {
       return { line, processed: false, outcome: 'unconfirmed-dead-posting' };
     }
-    const label = match[2] ? `${companyHint} | ${titleHint}` : url;
-    const newLine = `- [x] ~~${label}~~ — oferta nieaktywna`;
+    const label = company ? `${companyHint} | ${titleHint}` : url;
+    const newLine = formatPipelineRow([`~~${label}~~ — oferta nieaktywna`], { checked: true });
     console.log(`⏭️ Closed posting: ${companyHint} - ${titleHint}`);
     return { line: newLine, processed: true, outcome: 'dead-posting' };
   }
@@ -573,7 +574,7 @@ ${withJdArchiveSection(evaluationText.replace(/---SCORE_SUMMARY---[\s\S]*?---END
     console.log(`✅ Success: ${company} - ${role} | Score: ${score}/5 | Saved as ${filename}`);
     
     // Mark as checked
-    const newLine = line.replace(/- \[\s*\]/, '- [x]');
+    const newLine = setEntryChecked(line, true);
     return { line: newLine, processed: true };
 
   } catch (err) {

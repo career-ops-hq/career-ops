@@ -319,13 +319,16 @@ export function rawTrackerPath(rootDir) {
 }
 
 /**
- * The default pipeline inbox, root/data/pipeline.md, whatever lane is set.
+ * The default pipeline inbox, whatever lane is set: root/data/pipeline.md,
+ * or a legacy root/pipeline.md when only that one exists.
  *
  * @param {string} rootDir The career-ops data root directory
  * @returns {string}
  */
 export function defaultPipelinePath(rootDir) {
-  return join(rootDir, 'data', 'pipeline.md');
+  const current = join(rootDir, 'data', 'pipeline.md');
+  const legacy = join(rootDir, 'pipeline.md');
+  return !existsSync(current) && existsSync(legacy) ? legacy : current;
 }
 
 /**
