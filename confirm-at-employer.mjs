@@ -47,6 +47,7 @@ import { atsVendorOf } from './ats-vendor.mjs';
 import { atsBoardUrlOf } from './history-ats-seeds.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
 import { makeHttpCtx } from './providers/_http.mjs';
+import { resolveTenant as resolveInrecruitingTenant } from './providers/inrecruiting.mjs';
 import { ripplingBoardSlug } from './providers/_rippling-board.mjs';
 import { buildCandidateUrls, deriveSlug, emptyProbeProvesNothing } from './discover-ats.mjs';
 import { buildBoardUrl } from './lib/ats-board-url.mjs';
@@ -108,7 +109,7 @@ const NON_TENANT_SUBDOMAINS = new Set(['www', 'app', 'api']);
 // posting's own path, or names another board, stays out: a known board stops
 // the slug probes.
 const HISTORY_SEED_VENDORS = new Set([
-  'applicantpro', 'csod', 'gem', 'homerun', 'icims', 'inhire', 'inrecruiting', 'jazzhr', 'jobvite',
+  'applicantpro', 'csod', 'gem', 'homerun', 'icims', 'inhire', 'jazzhr', 'jobvite',
   'keka', 'oraclecloud', 'polymer', 'schoolspring', 'teamtailor', 'trakstar', 'turbohire',
 ]);
 
@@ -153,6 +154,19 @@ export function boardOfPosting(url) {
   if (host === 'join.com' && seg[0] === 'companies' && seg[1]) return buildBoardUrl({ ats: 'join', board: seg[1] }) || '';
   if (/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.jobs\.personio\.(de|com)$/.test(host)) return `https://${host}`;
   const vendor = atsVendorOf(url);
+  // An InRecruiting board is one language's career page: /en/career lists the
+  // English postings. A posting names its language (/jobs/<slug>/en/), which
+  // the history seed drops, and the provider reads a bare host as /it/career.
+  if (vendor === 'inrecruiting') {
+    const tenant = resolveInrecruitingTenant({ careers_url: url });
+    return tenant ? `${tenant.origin}/${tenant.lang}/career` : '';
+  }
+  // An Oracle posting names its site (…/sites/<site>/job/<id>). Without one,
+  // the provider falls back to the site CX_1, which can be another board.
+  if (vendor === 'oraclecloud') {
+    const sites = seg.indexOf('sites');
+    if (sites === -1 || !seg[sites + 1]) return '';
+  }
   if (HISTORY_SEED_VENDORS.has(vendor)) return atsBoardUrlOf(url, vendor) || '';
   return '';
 }

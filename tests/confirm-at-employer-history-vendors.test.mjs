@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { boardOfPosting, confirmAtEmployer, knownBoards } from '../confirm-at-employer.mjs';
+import { boardOfPosting, confirmAtEmployer, knownBoards, makeBoardLister } from '../confirm-at-employer.mjs';
 import { loadProviders, resolveProvider } from '../providers/_registry.mjs';
 
 const HEADER = 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\tfingerprint\tposted_at\ttrust_score\ttrust_flags\tnormalized_company\n';
@@ -88,6 +88,65 @@ test('a known board without the role establishes the absence', async () => {
   assert.equal(result.verdict, 'board_without_role');
   assert.equal(result.board, 'https://acme.teamtailor.com');
   assert.equal(result.complete, true);
+});
+
+test('an InRecruiting posting keeps its language, so the board read is the one it is listed on', async () => {
+  // /en/career lists the English postings and /it/career the Italian ones. A
+  // bare tenant host reads as /it/career, where an English title is missing.
+  const providers = await loadProviders(fileURLToPath(new URL('../providers', import.meta.url)));
+  const posting = 'https://acme.intervieweb.it/jobs/data-analyst-123/en/';
+  const board = boardOfPosting(posting);
+  assert.equal(board, 'https://acme.intervieweb.it/en/career');
+  assert.deepEqual(providers.get('inrecruiting').detect({ name: 'Acme', careers_url: board }), { url: 'https://acme.intervieweb.it/en/career' });
+  const asked = [];
+  const result = await confirmAtEmployer(
+    { url: 'https://www.linkedin.com/jobs/view/4005', company: 'Acme', title: 'Data Analyst' },
+    {
+      historyText: HEADER + row(posting, 'Data Analyst'),
+      listBoard: async (url) => { asked.push(url); return url === board ? [{ title: 'Data Analyst', url: posting }] : []; },
+      candidates: () => { throw new Error('slug probing ran'); },
+    },
+  );
+  assert.equal(result.verdict, 'found');
+  assert.deepEqual(asked, [board]);
+});
+
+test('an Oracle posting that names no site is not read as a board', async () => {
+  // A requisition's link can sit outside /sites/<site>/ (an ExternalURL, as in
+  // tests/providers/oraclecloud.test.mjs). The provider reads such a URL as
+  // the default site CX_1, which can be another board than the posting's.
+  const posting = 'https://acme.fa.us2.oraclecloud.com/some/external/link';
+  assert.equal(boardOfPosting(posting), '');
+  let probed = 0;
+  const result = await confirmAtEmployer(
+    { url: 'https://www.linkedin.com/jobs/view/4006', company: 'Acme', title: 'Senior Engineer' },
+    { historyText: HEADER + row(posting), listBoard: async () => null, candidates: () => { probed++; return []; } },
+  );
+  assert.equal(probed, 1);
+  assert.equal(result.verdict, 'no_board');
+  const site = ORACLE.replace(/CX_1$/, 'CX_1002');
+  assert.equal(boardOfPosting(`${site}/job/12345`), site);
+});
+
+test('a known ApplicantPro board read in part does not establish the absence', async () => {
+  // The list answers with fewer rows than its jobCount: the rest are unread.
+  const posting = 'https://acme.applicantpro.com/jobs/123456';
+  const listBoard = makeBoardLister({
+    fetchText: async () => '<script>new Listing({ organizationId : 1, domainId : 7, getParams : {} })</script>',
+    fetchJson: async () => ({ success: true, data: { jobs: [{ id: 123456, title: 'Senior Engineer', jobLocation: 'Remote' }], jobCount: 40 } }),
+  });
+  const realError = console.error;
+  console.error = () => {};
+  let result;
+  try {
+    result = await confirmAtEmployer(
+      { url: 'https://www.linkedin.com/jobs/view/4007', company: 'Acme', title: 'Staff Data Scientist' },
+      { historyText: HEADER + row(posting), listBoard, candidates: () => { throw new Error('slug probing ran'); } },
+    );
+  } finally { console.error = realError; }
+  assert.equal(result.verdict, 'board_without_role');
+  assert.equal(result.board, 'https://acme.applicantpro.com');
+  assert.equal(result.complete, false);
 });
 
 test('knownBoards gives each history board once', () => {
