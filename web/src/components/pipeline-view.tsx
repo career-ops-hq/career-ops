@@ -940,7 +940,7 @@ export function PipelineView({
                 <option value={`${sort.key}:${sort.dir}`}>{sort.key}</option>
               )}
               {PHONE_SORTS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
+                <option key={option.value} value={option.value}>{t(option.label)}</option>
               ))}
             </select>
           </label>
