@@ -261,9 +261,11 @@ function toLines(input) {
   // item: read without its marker, "Strong analytical skills" under Preferred
   // opened a Required section. A heading after an empty `<li></li>` looks the
   // same, and the flag only ever keeps a line without a colon from opening one.
+  // A hyphen, non-breaking hyphen, figure dash or minus sign all join a range:
+  // "3\u20115 years" read as a bare 5+ and the experience filter rejected a 3-5 role.
   const lines = [];
   let marker = false;
-  for (const l of text.replace(/[’‘]/g, "'").replace(/[^\S\r\n]+/g, ' ').split(/\r?\n/)) {
+  for (const l of text.replace(/[’‘]/g, "'").replace(/[\u2010-\u2012\u2212\uFE63\uFF0D]/g, '-').replace(/[\uFF10-\uFF19]/g, (d) => String(d.charCodeAt(0) - 0xFF10)).replace(/[^\S\r\n]+/g, ' ').split(/\r?\n/)) {
     const item = LIST_MARKER.test(l);
     const rest = l.replace(LIST_MARKER, '').trim();
     if (!rest) { marker ||= item; continue; }
