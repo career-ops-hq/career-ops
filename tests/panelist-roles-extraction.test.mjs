@@ -98,3 +98,16 @@ test('review round 4: dotted credentials, nested brackets, completed abbreviatio
   assert.deepEqual(r2.panelists.map((p) => p.name), ['Ana dos Santos Silva']);
   assert.equal(r2.roles.find((x) => x.role === 'unknown'), undefined);
 });
+
+test('review round 5: Exec. opens a longer title, and the bracket scan is bounded', () => {
+  assert.equal(trimTitle('Exec. Vice President'), 'Exec. Vice President');
+  assert.equal(trimTitle('Sr. Exec. Director'), 'Sr. Exec. Director');
+  assert.equal(trimTitle('Exec. Sr. Recruiter'), 'Exec. Sr. Recruiter');
+  assert.equal(trimTitle('Exec. Please contact the recruiter for directions.'), 'Exec');
+  assert.deepEqual(pairs('Jane Doe - Exec. Vice President').map((p) => p[1]), ['Exec. Vice President']);
+  const t0 = Date.now();
+  const hostile = 'Jane Doe ('.repeat(10000);
+  assert.deepEqual(pairs(hostile), []);
+  assert.ok(Date.now() - t0 < 2000, 'hostile bracket line must not scan quadratically');
+  assert.deepEqual(pairs('Panel: Jane Doe (Head of Talent (EMEA))'), [['Jane Doe', 'Head of Talent (EMEA)']]);
+});

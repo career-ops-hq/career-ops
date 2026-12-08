@@ -154,7 +154,10 @@ const ABBREV_OPENS_TITLE = new RegExp(`^(?:(?:${TITLE_ABBREV})\\.\\s+)*(?:${TITL
 
 // "Exec." is also a complete title ("Jane Doe - Exec. Please contact ..."), so
 // it opens a longer one only when a title word follows ("Exec. Director").
-const EXEC_OPENS_TITLE = /^\s*(?:director|assistant|assistants|recruiter|producer|secretary|officer|vp|chef|editor|manager|partner|sourcer|coordinator)\b/i;
+const EXEC_OPENS_TITLE = new RegExp(
+  `^\\s*(?:(?:${TITLE_ABBREV})\\.?\\s+)*(?:director|assistants?|recruiter|producer|secretary|officer|vp|chef|editor|manager|partner|sourcer|coordinator|vice|president|chief|head|deputy|managing|general|executive|senior|lead|staff|principal|regional|global|talent|hr|human|people|account|engineering|technical|hiring|operations|product|program|programme)\\b`,
+  'i',
+);
 
 /** Cut a raw title segment down to the title itself. */
 export function trimTitle(raw) {
@@ -265,7 +268,8 @@ export function extractPanelists(text, table) {
       // The closing bracket that balances this one, so "(Head of Talent (EMEA))" is whole.
       let depth = 1;
       let end = parenRe.lastIndex;
-      while (end < line.length && depth > 0) {
+      const limit = parenRe.lastIndex + MAX_TITLE + 1;
+      while (end < line.length && end <= limit && depth > 0) {
         if (line[end] === '(') depth += 1;
         else if (line[end] === ')') depth -= 1;
         end += 1;
