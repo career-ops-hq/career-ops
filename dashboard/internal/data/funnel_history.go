@@ -65,10 +65,21 @@ type ledgerObservation struct {
 	date string
 }
 
+type ledgerTransition struct {
+	from string
+	to   string
+}
+
 // parseStatusLedger folds the ledger once for both views.
 //
-// Reached keeps its long-standing, lenient rule: any line with a numeric
-// tracker # and non-empty date/from/to contributes both states' ranks.
+// Reached mirrors parseStatusLogStages in funnel-stages.mjs, the rule
+// stats.mjs and the web funnel use. Any line with a numeric tracker # and
+// non-empty date/from/to is a transition, in any date format. A `to` of "-"
+// retracts the row's latest surviving transition, and when the row's next
+// line restates a retracted stage as its `from`, that `from` proves nothing.
+// A `correction` line replaces the latest transition with the same `to`.
+// Only the transitions that survive count, by both their from and to ranks,
+// so a stage undone with set-status --undo leaves the funnel.
 //
 // LatestDate mirrors foldObservations in funnel-velocity.mjs rather than
 // taking a plain maximum, because the ledger is append-only and corrects
@@ -79,7 +90,8 @@ type ledgerObservation struct {
 // is deliberately not a gate here — for a display date a `backfill` line is
 // still the best information there is.
 func parseStatusLedger(content string) StatusLedger {
-	reached := make(map[int]int)
+	transitions := make(map[int][]ledgerTransition)
+	retracted := make(map[int]map[string]bool)
 	timelines := make(map[int][]ledgerObservation)
 	for _, line := range strings.Split(content, "\n") {
 		c := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
@@ -96,20 +108,46 @@ func parseStatusLedger(content string) StatusLedger {
 		if err != nil {
 			continue
 		}
-		for _, status := range c[2:4] {
-			if rank := funnelRank(status); rank > reached[num] {
-				reached[num] = rank
+		source := ""
+		if len(c) > 4 {
+			source = c[4]
+		}
+
+		tr := transitions[num]
+		if c[3] == "-" {
+			if len(tr) > 0 {
+				if retracted[num] == nil {
+					retracted[num] = make(map[string]bool)
+				}
+				retracted[num][strings.ToUpper(tr[len(tr)-1].to)] = true
+				tr = tr[:len(tr)-1]
+			}
+		} else {
+			step := ledgerTransition{from: c[2], to: c[3]}
+			if retracted[num][strings.ToUpper(step.from)] {
+				step.from = "-"
+			}
+			delete(retracted, num)
+			corrected := false
+			if source == "correction" {
+				for i := len(tr) - 1; i >= 0; i-- {
+					if tr[i].to == step.to {
+						tr[i] = step
+						corrected = true
+						break
+					}
+				}
+			}
+			if !corrected {
+				tr = append(tr, step)
 			}
 		}
+		transitions[num] = tr
 
 		if !reLedgerDate.MatchString(c[1]) {
 			continue
 		}
 		date, to := c[1], c[3]
-		source := ""
-		if len(c) > 4 {
-			source = c[4]
-		}
 		tl := timelines[num]
 		switch {
 		case to == "-":
@@ -132,6 +170,17 @@ func parseStatusLedger(content string) StatusLedger {
 			tl = append(tl, ledgerObservation{to: to, date: date})
 		}
 		timelines[num] = tl
+	}
+
+	reached := make(map[int]int)
+	for num, tr := range transitions {
+		for _, step := range tr {
+			for _, status := range []string{step.from, step.to} {
+				if rank := funnelRank(status); rank > reached[num] {
+					reached[num] = rank
+				}
+			}
+		}
 	}
 
 	latest := make(map[int]string, len(timelines))
