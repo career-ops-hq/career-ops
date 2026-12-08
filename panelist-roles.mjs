@@ -114,8 +114,9 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2
 const clean = (s, max) => String(s ?? '').replace(CONTROL, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 
 const CAP = "\\p{Lu}[\\p{L}'\u2019.-]*";
-const PARTICLE = '(?:van|von|der|den|de|del|della|da|di|la|le|bin|al|el)';
-const NAME_SRC = `${CAP}(?:\\s+(?:${PARTICLE}\\s+)?${CAP}){1,3}`;
+const PARTICLE = '(?:van|von|der|den|de|del|della|da|di|la|le|bin|al|el|do|dos|das|du|des|ten|ter)';
+// Up to two particles in a row: "Ana María de la Cruz", "Pieter van der Berg".
+const NAME_SRC = `${CAP}(?:\\s+(?:${PARTICLE}\\s+){0,2}${CAP}){1,3}`;
 const SEP_SRC = '(?=\\s+[-\u2013\u2014|]\\s+|,\\s+\\S)';
 
 // Words that start a sentence or a greeting and are not part of a name.
@@ -144,11 +145,15 @@ function trimName(raw) {
   return clean(name, MAX_NAME);
 }
 
+// Only abbreviations that come BEFORE the rest of a title; "VP." or "Mgr." can end one.
+const TITLE_ABBREV = 'sr|jr|snr|asst|assoc|exec';
+
 /** Cut a raw title segment down to the title itself. */
 export function trimTitle(raw) {
   let t = String(raw ?? '');
-  // sentence end or clause break
-  t = t.split(/\.(?:\s|$)|;/)[0];
+  // sentence end or clause break; a period after a title abbreviation ("Sr.",
+  // "Asst.") is part of the title, not the end of it
+  t = t.split(new RegExp(`(?<!\\b(?:${TITLE_ABBREV}))\\.(?:\\s|$)|;`, 'i'))[0];
   // dangling clause after the title
   t = t.replace(/,?\s+(?:who|which|and\s+(?:will|is|are)|will|is|are|to\s+discuss|for\s+(?:a|the|your)|about)\s.*$/i, '');
   // trailing "and myself / me / I / the team ..."
@@ -238,6 +243,19 @@ export function extractPanelists(text, table) {
       add(c.name, title, c.form === 'dash' ? 'name-dash-title' : 'name-comma-title');
     });
 
+    // 1b. Name (Title): the title in brackets, only when it carries a title
+    // word, so "(he/him)" or "(Zoom host)" is not read as one.
+    const parenRe = new RegExp(`(${NAME_SRC})\\s*\\(([^()]{2,${MAX_TITLE}})\\)`, 'gu');
+    let pm;
+    while ((pm = parenRe.exec(line)) !== null) {
+      const name = trimName(pm[1]);
+      if (!name) continue;
+      const before = line.slice(0, pm.index).replace(/,\s*$/, '').replace(/(?:\b(?:hi|hello|hey|dear|thanks|thank you)\b[\s,]*)+$/i, '');
+      if (before.trim() && !CONTEXT_OK.test(before) && !/\)\s*$/.test(before)) continue;
+      const title = trimTitle(pm[2]);
+      if (title && hasKeyword(title, table)) add(name, title, 'name-paren-title');
+    }
+
     // 2. lead-in, name without a title ("meeting with Jordan Rivera and Sam Lee")
     LEAD_IN.lastIndex = 0;
     let lm;
@@ -279,6 +297,19 @@ export function extractPanelists(text, table) {
   return found;
 }
 
+// Name suffixes and credentials: "Jane Doe, PhD" is not "Last, First".
+const NAME_SUFFIX = /^(?:jr|sr|ii|iii|iv|phd|md|mba|cpa|pmp|esq|cfa|dds|rn)\.?$/i;
+
+/** "Doe, Jane" (the form calendars write) -> "Jane Doe", so it matches the same person named in the text. */
+function lastFirstToFirstLast(cn) {
+  const m = /^([^,]+),\s*([^,]+)$/.exec(String(cn).trim());
+  if (!m) return cn;
+  const last = m[1].trim();
+  const first = m[2].trim();
+  if (first.split(/\s+/).some((w) => NAME_SUFFIX.test(w)) || last.split(/\s+/).length > 2 || first.split(/\s+/).length > 2) return cn;
+  return `${first} ${last}`;
+}
+
 /** Pull the first VEVENT's text and display names out of an .ics body. */
 export function readIcsText(body) {
   const text = [];
@@ -296,7 +327,10 @@ export function readIcsText(body) {
     if (alarm > 0) continue;
     if (p.name === 'SUMMARY' || p.name === 'DESCRIPTION') text.push(unescapeText(p.value));
     if ((p.name === 'ORGANIZER' || p.name === 'ATTENDEE') && p.params.CN) {
-      const n = trimName(unescapeText(p.params.CN));
+      // Rooms, equipment and groups are not people, and a NON-PARTICIPANT is not
+      // expected to attend (RFC 5545 3.2.3, 3.2.16).
+      if (/^(?:RESOURCE|ROOM|GROUP)$/i.test(p.params.CUTYPE ?? '') || /^NON-PARTICIPANT$/i.test(p.params.ROLE ?? '')) continue;
+      const n = trimName(lastFirstToFirstLast(unescapeText(p.params.CN)));
       if (n && !n.includes('@')) names.push({ name: n, source: p.name === 'ORGANIZER' ? 'ics-organizer' : 'ics-attendee' });
     }
   }
