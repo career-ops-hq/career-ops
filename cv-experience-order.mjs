@@ -36,7 +36,10 @@ export function parseExperienceStart(period) {
   if (typeof period !== 'string') return null;
   // A dash stays a dash: blanked with the other entities, "Jun &ndash; Aug 2022"
   // stops being a range.
+  // Hyphen, non-breaking hyphen, figure dash, en/em dash, horizontal bar and
+  // minus sign (Word and PDF exports write each of them) all join a range.
   const text = period
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
     .replace(/&(?:[nm]dash|#821[12]|#x201[34]);/gi, '-')
     .replace(/&(?:[a-z]+|#\d+|#x[0-9a-f]+);/gi, ' ')
     .trim();
