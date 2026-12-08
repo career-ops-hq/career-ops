@@ -47,6 +47,9 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // never fetched.
 
 const TEAMTAILOR_HOST_RE = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.teamtailor\.com$/i;
+// Vendor hosts that are not tenants: careers pages link to app. / tt. for the
+// employee login, and app.teamtailor.com/jobs.rss answers 200 with an HTML page.
+const VENDOR_SHELL_LABELS = new Set(['www', 'app', 'tt', 'login', 'sso']);
 
 /**
  * Validate a feed URL before fetching. Always HTTPS-only. The hostname is
@@ -87,7 +90,10 @@ function resolveFeedUrl(entry, { explicit = false } = {}) {
     return null;
   }
   if (parsed.protocol !== 'https:') return null;
-  if (!explicit && !TEAMTAILOR_HOST_RE.test(parsed.hostname)) return null;
+  if (!explicit) {
+    const tenant = TEAMTAILOR_HOST_RE.exec(parsed.hostname);
+    if (!tenant || VENDOR_SHELL_LABELS.has(tenant[1].toLowerCase())) return null;
+  }
   return `https://${parsed.hostname}/jobs.rss`;
 }
 
