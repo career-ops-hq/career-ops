@@ -89,3 +89,11 @@ test('"annual reviews" names a cycle, not the period of a monthly figure', () =>
   assert.deepEqual(range('Paid biweekly, $104,000/year'), [104000, 104000, 'USD', 'year']);
   assert.deepEqual(range('$120,000 annual salary, paid monthly'), [120000, 120000, 'USD', 'year']);
 });
+
+test('"annual" before a pay descriptor stays an annual cue; only a separate cycle is skipped', () => {
+  assert.deepEqual(range('$120,000 annual performance-based salary, paid monthly'), [120000, 120000, 'USD', 'year']);
+  assert.deepEqual(range('$120,000 annual merit-based pay, paid monthly'), [120000, 120000, 'USD', 'year']);
+  assert.deepEqual(range('$120,000 annual bonus-eligible salary, paid monthly'), [120000, 120000, 'USD', 'year']);
+  assert.deepEqual(range('$120,000/year'), [120000, 120000, 'USD', 'year']);
+  assert.deepEqual(range('Paid monthly: $8,000 (annual reviews)'), [96000, 96000, 'USD', 'year']);
+});
