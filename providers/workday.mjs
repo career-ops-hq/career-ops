@@ -1179,6 +1179,7 @@ const DERIVED_SEARCH_MAX_TERMS = 60;
 export function deriveSearchTerms(positive) {
   const terms = [];
   const seen = new Set();
+  let omitted = 0;
   for (const entry of Array.isArray(positive) ? positive : []) {
     if (typeof entry !== 'string') continue;
     let term = entry.trim();
@@ -1189,9 +1190,14 @@ export function deriveSearchTerms(positive) {
     const key = term.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
+    if (terms.length >= DERIVED_SEARCH_MAX_TERMS) {
+      omitted += 1;
+      continue;
+    }
     terms.push(term);
-    if (terms.length >= DERIVED_SEARCH_MAX_TERMS) break;
   }
+  // Distinct terms past the cap, so the caller can mark the board partial.
+  /** @type {any} */ (terms).omitted = omitted;
   return terms;
 }
 
@@ -1876,6 +1882,9 @@ export default {
       if (budgetExhausted) {
         markTruncated(jobs, 'page-budget', { fetched: jobs.length });
       }
+    }
+    if (!useSplitPath && /** @type {any} */ (terms).omitted > 0 && !/** @type {any} */ (jobs).truncated) {
+      markTruncated(jobs, 'search-terms-capped', { fetched: jobs.length });
     }
     // The whole-board/split path signals a page- or time-budget stop through
     // workdayTruncated (which lib/board-truncation.mjs already reads); the
