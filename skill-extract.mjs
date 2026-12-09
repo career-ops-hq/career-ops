@@ -27,14 +27,16 @@ export const SKILL_TOKENS = [
   // Frontend / frameworks
   // A bare "Vue" is also the French noun ("une vue d'ensemble", "vue sur la mer",
   // "point de vue"), so it does not match before d/de/des/du/sur or after a
-  // French determiner or preposition (de/du/une/la/cette/en/par, ...). "en" is a noun context too
+  // French determiner, adjective or preposition (de/du/une/la/bonne/par, ...);
+  // a version digit after it ("expérience de Vue 3") is the framework again.
+  // "en" is a noun context too
   // ("une vue en plongée") but also a real technical mention ("applications
   // Vue en production"), so "Vue en" is rejected only when what follows is not
   // a deployment word (production, développement, dev, équipe, test).
   // "Next JS", "Node JS", "React JS", "Vue JS" and a bare "Vue" are how many
   // postings write these frameworks. Unlisted, the space splits the name in
   // jd-skill-gap ("Next", "JS"), and a CV that writes "Next.js" then misses it.
-  'React Native', 'ReactJS', 'React JS', 'React', 'Angular', 'Vue\\.?js', 'Vue JS', '(?<!\\b(?:de|du|des|une|un|la|le|les|cette|ce|cet|mon|ma|ton|ta|son|sa|en|par)\\s+)Vue(?!\\s+(?:d|de|des|du|sur)(?!\\w)|\\s+d[\'\u2019])(?!\\s+en(?!\\w)(?!\\s*(?:production|d\\u00e9veloppement|developpement|dev|\\u00e9quipe|equipe|test)(?!\\w)))', 'Svelte', 'Next\\.?js', 'Next JS',
+  'React Native', 'ReactJS', 'React JS', 'React', 'Angular', 'Vue\\.?js', 'Vue JS', '(?:Vue(?=\\s+\\d)|(?<!\\b(?:de|du|des|une|un|la|le|les|cette|ce|cet|mon|ma|ton|ta|son|sa|en|par|bon|bonne|beau|bel|belle|nouveau|nouvel|nouvelle|meilleur|meilleure|autre|tout|toute|m\\u00eame|meme|seul|seule|petit|petite|grand|grande|premier|premi\\u00e8re|premiere)\\s+)Vue(?!\\s+(?:d|de|des|du|sur)(?!\\w)|\\s+d[\'\u2019])(?!\\s+en(?!\\w)(?!\\s*(?:production|d\\u00e9veloppement|developpement|dev|\\u00e9quipe|equipe|test)(?!\\w))))', 'Svelte', 'Next\\.?js', 'Next JS',
   'Django', 'Flask', 'FastAPI', 'Rails', 'Laravel', 'Symfony', 'Spring',
   'Node\\.?js', 'NodeJS', 'Node JS', 'ASP\\.NET',
   // Data stores
