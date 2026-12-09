@@ -404,6 +404,17 @@ try {
     (jobs) => jobs.length === 1 && jobs[0].url === 'https://jobs.polymer.co/acme/1008',
   );
 
+  // yobber.parseListing — one posting row; the row id feeds the posting URL.
+  const { parseListing: yobberParse } = await load('yobber.mjs');
+  check(
+    'yobber.parseListing',
+    () => [
+      yobberParse({ id: `${LONE}bad`, title: 'Bad Id' }, 'acme-ab-1', 'Acme'),
+      yobberParse({ id: 'good-1', title: 'Good Id' }, 'acme-ab-1', 'Acme'),
+    ],
+    ([bad, good]) => bad === null && good !== null && good.url === 'https://nya.yobber.se/acme-ab-1/jobs/good-1',
+  );
+
   // zoho-recruit.parseZohoJobsPage — for…of over the id="jobs" records; id feeds the posting URL.
   const { parseZohoJobsPage } = await load('zoho-recruit.mjs');
   const zohoRecord = (id, title) => ({ id, Posting_Title: title, Is_Locked: false, Publish: true });
@@ -601,6 +612,7 @@ try {
     'trakstar.mjs',
     'turbohire.mjs',
     'vdab.mjs',
+    'yobber.mjs',
     'zoho-recruit.mjs',
   ];
 

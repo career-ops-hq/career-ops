@@ -1549,6 +1549,7 @@ search_queries:
 #   remote-com      apply.remote.com  (Remote's own ATS, single company; any path, the board is always read whole)
 #   hirehive        <tenant>.hirehive.com  (any path, including a posting link; the board is always read from /api/v2/jobs)
 #   recman          <tenant>.recman.(io|no|page)  (any path; reads /sitemap.xml, then one request per posting page, newest first)
+#   yobber          nya.yobber.se/<company-slug>  (any path under it; reads the app's public Supabase API, whose client key is read from the app bundle at run time)
 #   trakstar        <client>.hire.trakstar.com or <client>.recruiterbox.com
 #                   (or api: https://jsapi.recruiterbox.com/v1/openings?client_name=<client>)
 #   talentlink      <tenant>.recruitmentplatform.com/[<site path>/][<page>.html]  (Lumesse TalentLink career page; a
@@ -1724,6 +1725,11 @@ search_queries:
 # - name: Example Recman Co
 #   careers_url: https://exampleco.recman.io/jobs   # any <tenant>.recman.io, .recman.no or .recman.page host
 #   max_pages: 50          # optional cap on posting pages read, one request each, newest first (default 50, max 500)
+#   enabled: true
+#
+# - name: Example Yobber Co
+#   careers_url: https://nya.yobber.se/example-ab-12345/jobs   # the company slug is the first path segment
+#   max_pages: 10          # optional page cap (100 jobs/page, default 10, max 50)
 #   enabled: true
 #
 # - name: Example TalentLink Co
@@ -2903,6 +2909,11 @@ tracked_companies:
 
   - name: Andøya Space
     careers_url: https://web103.reachmee.com/ext/I010/2575/main?site=6&validator=7d1c56c3cd8c332a3258fc623d0fc98d&lang=NO
+    enabled: false
+
+  - name: ICA Maxi Stormarknad Luleå
+    careers_url: https://nya.yobber.se/ica-maxi-stormarknad-lulea/jobs
+    notes: "Luleå, Sweden. Grocery retail. Board hosted on Yobber."
     enabled: false
 
   - name: YMCA of Greater Toronto
