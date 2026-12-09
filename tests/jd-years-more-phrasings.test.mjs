@@ -92,3 +92,9 @@ test('a non-experience figure does not take the preferred cue', () => {
   assert.equal(r.mentions[0].floor, 5);
   assert.equal(r.mentions[0].kind, 'preferred');
 });
+
+test('the unit check attaches to the cue-adjacent figure, not the clause', () => {
+  const r = parseYearsRequirement('3 years of experience, preferably 5+ including 1 year abroad.');
+  assert.equal(r.status, 'stated');
+  assert.equal(r.min, 3);
+});

@@ -406,11 +406,16 @@ function mentionKind(sentence, at, fallback) {
     // A figure right beside a cue ("preferably 5+ in fintech") is that cue's
     // own figure, domain qualifier or not - but a time span is not one
     // ("Preferred: 1 year abroad" leaves the cue for the real figure).
-    if (/(?:preferred|preferably|prefer|ideally|ideal|required|minimum|min\b|maximum|max\b|bonus|desired|optional)\s*(?:[:=]\s*)?\d|\d\s*\+?\s*(?:preferred|required|minimum|maximum|bonus|desired|optional)/i.test(clause)) {
-      if (!/\d+\s*(?:years?|yrs?|decades?)\b/i.test(clause)) return true;
-      for (const y of clause.matchAll(/(?:years?|yrs?|decades?)\b/gi)) {
-        if (EXPERIENCE_TRAIL.test(clause.slice((y.index ?? 0) + y[0].length))) return true;
-      }
+    const cueFig = /(?:preferred|preferably|prefer|ideally|ideal|required|minimum|min\b|maximum|max\b|bonus|desired|optional)\s*(?:[:=]\s*)?\d+(?:\.\d+)?\+?/i.exec(clause)
+      ?? /\d+(?:\.\d+)?\+?\s*(?:preferred|required|minimum|maximum|bonus|desired|optional)/i.exec(clause);
+    if (cueFig) {
+      // The unit that matters is the one on the cue's own figure: "preferably
+      // 5+ including 1 year abroad" owns the cue (no unit on the 5), while
+      // "Preferred: 1 year abroad" leaves it for the real figure.
+      const afterFig = clause.slice((cueFig.index ?? 0) + cueFig[0].length);
+      const unit = /^\s*(?:years?|yrs?|decades?)\b/i.exec(afterFig);
+      if (!unit) return true;
+      if (EXPERIENCE_TRAIL.test(afterFig.slice(unit[0].length))) return true;
     }
     // "15+ preferred", "ideally 8": a bare figure with only cue words around it
     // is an experience figure whose unit was left off.
