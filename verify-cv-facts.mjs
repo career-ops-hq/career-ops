@@ -2920,14 +2920,16 @@ function splitSwap(entry) {
 const SWAP_FORMAT = 'allow_swaps entries must read "source word -> CV word"';
 
 /** Parse `allow_swaps` entries ("used -> led") into source-key/target-key pairs. */
-function parseSwaps(entries = []) {
+function parseSwaps(entries = [], keySetOf = driftKeySet) {
   return entries.map((entry) => {
     const parts = splitSwap(entry);
     if (!parts) throw new Error(`${SWAP_FORMAT}, got: ${entry}`);
     const [from, to] = parts;
     // Every source-side word must be in the anchor: "used Kafka -> led" must
     // not apply to a bullet whose source mentions Kafka but never says "used".
-    return { from: driftWords(from), to: driftKeySet(driftWords(to)) };
+    // The destination keys come from the document's own language profile, so a
+    // declared French swap matches the accent-folded French keys.
+    return { from: driftWords(from), to: keySetOf(driftWords(to)) };
   });
 }
 
@@ -2946,14 +2948,14 @@ function parseSwaps(entries = []) {
  */
 export function bulletDriftClaims(targetText, sourceText, { allowSwaps = [], allowFacts = [], language = 'en' } = {}) {
   const profile = DRIFT_PROFILES[language] ?? DRIFT_PROFILES.en;
-  const swaps = parseSwaps(allowSwaps);
-  const declared = driftKeySet(allowFacts.map(fact => String(fact).trim()).filter(fact => !/\s/u.test(fact)));
   const keySetOf = words => {
     const keys = new Set();
     for (const word of words) for (const key of profile.keys(word)) keys.add(key);
     return keys;
   };
   const hasProfileKey = (keys, word) => [...profile.keys(word)].some(key => keys.has(key));
+  const swaps = parseSwaps(allowSwaps, keySetOf);
+  const declared = keySetOf(allowFacts.map(fact => String(fact).trim()).filter(fact => !/\s/u.test(fact)));
   const sources = profile.sourceStatements(sourceText)
     .map(stripListMarker)
     .filter(statement => !HEADING_RE.test(statement))
@@ -3201,8 +3203,9 @@ const FR_SCOPE_VERB_TIERS = new Map([
   ['automatisé', 2], ['automatiser', 2], ['industrialisé', 2], ['industrialiser', 2],
   // Tier 3 — ownership. Claims the mandate as well as the work.
   ['dirigé', 3], ['diriger', 3], ['piloté', 3], ['piloter', 3],
-  ['géré', 3], ['gérer', 3], ['supervisé', 3], ['superviser', 3],
-  ['encadré', 3], ['encadrer', 3], ['orchestré', 3], ['orchestrer', 3],
+  ['mené', 3], ['mener', 3], ['géré', 3], ['gérer', 3],
+  ['supervisé', 3], ['superviser', 3], ['encadré', 3], ['encadrer', 3],
+  ['orchestré', 3], ['orchestrer', 3], ['architecturé', 3], ['architecturer', 3],
   ['fondé', 3], ['fonder', 3], ['établi', 3], ['établir', 3],
   ['défini', 3], ['définir', 3],
 ]);
@@ -3224,8 +3227,11 @@ function frFactStatements(text) {
 // A coordinator joins two verbs without a comma too: "Contributed to the
 // migration et dirigé la refonte". It splits only before a scope verb, so "et"
 // inside a list of objects stays put.
+// The boundary after the verb is a Unicode letter test: \b is ASCII, so it does
+// not fire between "dirigé" and the space after it, and the coordinator never
+// split there.
 const FR_CLAUSE_SPLIT_RE = new RegExp(
-  `\\s*[,;:]\\s*|\\s+(?:et|puis|ainsi\\s+que)(?=\\s+(?:${FR_SCOPE_VERB_WORDS.join('|')})\\b)`,
+  `\\s*[,;:]\\s*|\\s+(?:et|puis|ainsi\\s+que)(?=\\s+(?:${FR_SCOPE_VERB_WORDS.join('|')})(?!\\p{L}))`,
   'iu',
 );
 
@@ -3237,9 +3243,26 @@ function frScopeClauses(statement) {
     .filter(Boolean);
 }
 
+// A bullet or paragraph opens with its subject ("J'ai", "Nous avons") and often
+// an adverb ("Également", "Seul"). Both are stripped before the verb is read, so
+// "J'ai dirigé la migration" is an ownership claim and "J'ai participé" is not.
+const FR_SUBJECT_RE = /^(?:j\s*['\u2019]\s*ai|j\s*['\u2019]|nous\s+avons|nous|il\s+a|elle\s+a|ils\s+ont|elles\s+ont|on\s+a|on)\s+/iu;
+const FR_LEADING_ADVERB_RE = /^(?:egalement|également|aussi|ensuite|puis|notamment|principalement|directement|entierement|entièrement|activement|conjointement|simultanement|simultanément|rapidement|quotidiennement|seul|seule|seuls|seules|en\s+charge\s+de|responsable\s+de)\s+/iu;
+
+/** A French clause with its list marker, subject and leading adverbs removed, so it opens with the verb. */
+function frClauseHead(clause) {
+  let text = stripListMarker(clause).trim();
+  for (let pass = 0; pass < 3; pass++) {
+    const next = text.replace(FR_SUBJECT_RE, '').replace(FR_LEADING_ADVERB_RE, '');
+    if (next === text) break;
+    text = next;
+  }
+  return text;
+}
+
 /** The opening verb of a French clause by its first word, with its tier, or null. */
 function frOpeningScopeVerb(clause) {
-  const text = stripListMarker(clause);
+  const text = frClauseHead(clause);
   const opening = text.match(/^([\p{L}]+)/u);
   if (!opening) return null;
   const verb = opening[1].toLowerCase();
@@ -3273,18 +3296,21 @@ const FR_STOP_WORDS = new Set([
 ]);
 
 /** Object tokens of a French clause: its words, less function words and verb forms. */
+const FR_STOP_WORDS_FOLDED = new Set([...FR_STOP_WORDS].map(stripAccents));
 function frScopeObjectTokens(text) {
   return normalizeFact(stripListMarker(text))
     .split(/[^\p{L}\p{N}+#./-]+/u)
-    .map(token => token.replace(/^[.'’-]+|[.'’-]+$/gu, ''))
-    .filter(token => token.length >= 3 && !FR_STOP_WORDS.has(token) && !FR_SCOPE_VERB_FOLDED.has(stripAccents(token)));
+    .map(token => stripAccents(token.replace(/^[.'’-]+|[.'’-]+$/gu, '')))
+    .filter(token => token.length >= 3 && !FR_STOP_WORDS_FOLDED.has(token) && !FR_SCOPE_VERB_FOLDED.has(token));
 }
 
 // The French counterparts of ADOPTION_CHECKS, paired the same way: the wording
 // to catch, and a loose lemma that counts as evidence for it.
 const FR_ADOPTION_CHECKS = [
   { target: /\b(?:adopt[ée]e?s?|repris[es]?|g[ée]n[ée]ralis[ée]e?s?)\s+par\b/giu, source: /adopt|reprend|g[ée]n[ée]ralis|utilis|d[ée]ploy/iu },
-  { target: /\b(?:toute\s+l['’]entreprise|à\s+l['’]échelle\s+de\s+l['’]entreprise|l['’]ensemble\s+de\s+l['’]entreprise|au\s+niveau\s+du\s+groupe)\b/giu, source: /entreprise|groupe|ensemble|tous|toutes|organisation/iu },
+  // Reach, not a mention: a source that says "pour cette entreprise" says nothing
+  // about the whole company, so the evidence has to be a reach expression.
+  { target: /\b(?:toute\s+l['’]entreprise|à\s+l['’]échelle\s+de\s+(?:l['’]entreprise|tout)|l['’]ensemble\s+de\s+l['’]entreprise|au\s+niveau\s+du\s+groupe)\b/giu, source: /toute\s+l['’]entreprise|à\s+l['’]échelle\s+de|ensemble\s+de\s+l['’]entreprise|entreprise\s+entière|tout\s+le\s+groupe|généralis|à\s+travers\s+l['’]entreprise|partout/iu },
   { target: /\b(?:DAU|MAU|utilisateurs\s+actifs)\b/giu, source: /DAU|MAU|utilisateurs\s+actifs|quotidien|mensuel/iu },
   { target: /\b(?:utilis[ée]e?s?|d[ée]ploy[ée]e?s?)\s+(?:par|dans|chez)\b/giu, source: /utilis|d[ée]ploy|adopt|install|client|équipe/iu },
   { target: /\b\d[\d\s.,]*\s+(?:utilisateurs|clients|comptes)\b/giu, source: /utilisateurs|clients|comptes|\d/iu },
@@ -3330,20 +3356,9 @@ const FR_DRIFT_FUNCTION_WORDS = new Set([
   'vers', 'via', 'notamment', 'aujourd', 'hui',
 ]);
 
-// A bullet opens with its subject ("J'ai", "Nous avons") and often an adverb
-// ("Également", "Seul"). Both are stripped so the word left is the predicate.
-const FR_SUBJECT_RE = /^(?:j\s*['\u2019]\s*ai|j\s*['\u2019]|nous\s+avons|nous|il\s+a|elle\s+a|ils\s+ont|elles\s+ont|on\s+a|on)\s+/iu;
-const FR_LEADING_ADVERB_RE = /^(?:egalement|aussi|ensuite|puis|notamment|principalement|directement|entierement|activement|conjointement|simultanement|rapidement|quotidiennement|seul|seule|seuls|seules|en\s+charge\s+de|responsable\s+de)\s+/iu;
-
 /** The predicate word of one French clause, or null when it does not open with one. */
 function frPredicateWord(clause) {
-  let text = stripListMarker(clause).trim();
-  for (let pass = 0; pass < 3; pass++) {
-    const next = text.replace(FR_SUBJECT_RE, '').replace(FR_LEADING_ADVERB_RE, '');
-    if (next === text) break;
-    text = next;
-  }
-  const [word] = driftWords(text);
+  const [word] = driftWords(frClauseHead(clause));
   if (!word || !/\p{L}/u.test(word) || FR_DRIFT_FUNCTION_WORDS.has(word)) return null;
   // A past participle: -é/-ée/-és/-ées, or one of the irregular forms above.
   // Both are only a WARNING (see the block comment), so an adjective that ends
@@ -3965,8 +3980,12 @@ function scopeLanguage(text) {
     const simplified = han.filter(char => SIMPLIFIED_HAN.includes(char)).length;
     return traditional <= simplified ? 'zh' : null;
   }
-  if (looksEnglish(text)) return 'en';
-  return looksFrench(text) ? 'fr' : null;
+  // French is a positive test and English is "nothing else stood out", so the
+  // positive one goes first: a French source with no "la"/"de" in it (one short
+  // bullet) used to read as English, and the coverage sentence then blamed the
+  // wrong side of the comparison.
+  if (looksFrench(text)) return 'fr';
+  return looksEnglish(text) ? 'en' : null;
 }
 
 /**

@@ -215,6 +215,87 @@ try {
     }
   });
 
+  console.log('\nverify-cv-facts — the parts of a French bullet the check has to get past');
+
+  const para = (sentence) => `<html lang="fr"><body><p>${sentence}</p></body></html>`;
+  const srcOf = (name, text) => sourceWith(name, `# Camille Durand\n\n## Expérience\n\n### Exemple Tech\n**Ingénieur backend**\nmars 2021 - aujourd'hui\n\n- ${text}\n`);
+
+  ok('a subject and its auxiliary are read past', () => {
+    // "J'ai dirigé" used to be read as the word "J", so the paragraph passed.
+    const result = verifyFacts(
+      para("J’ai dirigé la migration du système de facturation pour cette équipe."),
+      { sourcePaths: [srcOf('fr-jai.md', 'Participé à la migration du système de facturation pour cette équipe.')], configPath: cfg },
+    );
+    assert.strictEqual(result.verdict, 'block');
+    assert.ok(facts(result).some(claim => claim.startsWith('scope:') && claim.includes('dirigé')), JSON.stringify(facts(result)));
+  });
+
+  ok('a source that opens with "J’ai participé" does not vouch for ownership', () => {
+    const result = check(frCv({ bullets: [
+      'Dirigé la migration du système de facturation pour cette équipe.',
+      FR_BULLETS[1],
+      FR_BULLETS[2],
+    ] }), srcOf('fr-jai-src.md', "J'ai participé à la migration du système de facturation pour cette équipe."));
+    assert.strictEqual(result.verdict, 'block');
+    assert.ok(facts(result).some(claim => claim.startsWith('scope: dirigé')), JSON.stringify(facts(result)));
+  });
+
+  ok('a coordinator before an accented verb still splits the clause', () => {
+    // The boundary after "dirigé" is a Unicode letter test: "\b" is ASCII and
+    // does not fire there, which left the source as one participation clause and
+    // blocked a truthful bullet.
+    const result = check(frCv({ bullets: [
+      'Dirigé la refonte des paiements pour cette équipe.',
+      FR_BULLETS[1],
+      FR_BULLETS[2],
+    ] }), sourceWith('fr-et.md', FR_SOURCE.replace(FR_BULLETS[0], 'Participé à la migration du système de facturation et dirigé la refonte des paiements pour cette équipe.')));
+    assert.deepStrictEqual(facts(result), []);
+    assert.strictEqual(result.verdict, 'pass', JSON.stringify(advisories(result)));
+  });
+
+  ok('company-wide reach needs reach evidence, not a mention of the company', () => {
+    const result = check(frCv({ bullets: [
+      FR_BULLETS[0],
+      "Fondé un outil interne pour toute l'entreprise.",
+      FR_BULLETS[2],
+    ] }), srcOf('fr-reach.md', 'Fondé un outil interne pour cette entreprise.'));
+    assert.ok(advisories(result).includes("adoption: toute l'entreprise"), JSON.stringify(advisories(result)));
+  });
+
+  ok('object tokens compare with their accents folded', () => {
+    const result = check(frCv({ bullets: [
+      'Dirige le systeme pour cette equipe.',
+      FR_BULLETS[1],
+      FR_BULLETS[2],
+    ] }), srcOf('fr-tokens.md', 'Participé au système pour cette équipe.'));
+    assert.strictEqual(result.verdict, 'block');
+    assert.ok(facts(result).some(claim => claim.startsWith('scope: dirige le systeme')), JSON.stringify(facts(result)));
+  });
+
+  ok('an ownership verb the issue names is read', () => {
+    const result = check(frCv({ bullets: [
+      'Mené la refonte des paiements.',
+      FR_BULLETS[1],
+      FR_BULLETS[2],
+    ] }), srcOf('fr-mene.md', 'Participé à la refonte des paiements.'));
+    assert.ok(facts(result).some(claim => claim.startsWith('scope: mené')), JSON.stringify(facts(result)));
+  });
+
+  ok('a declared French swap clears the drift hint', () => {
+    const html = frCv({ bullets: [
+      'Négocié la migration du système de facturation.',
+      FR_BULLETS[1],
+      FR_BULLETS[2],
+    ] });
+    const hinted = check(html);
+    assert.ok(advisories(hinted).some(entry => entry.startsWith('drift: négocié')), JSON.stringify(advisories(hinted)));
+    const allow = join(work, 'allow-swap.json');
+    writeFileSync(allow, JSON.stringify({ allow_swaps: ['participé -> négocié'] }));
+    const cleared = verifyFacts(html, { sourcePaths: [frSrc], configPath: allow });
+    assert.deepStrictEqual(advisories(cleared), []);
+    assert.strictEqual(cleared.verdict, 'pass');
+  });
+
   console.log('\nverify-cv-facts — French is detected, the other market languages are not');
 
   const otherLanguage = (name, text) => {
