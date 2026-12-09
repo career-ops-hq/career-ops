@@ -85,3 +85,10 @@ test('a preferred figure in its own clause does not take the required minimum', 
   assert.equal(r.status, 'stated');
   assert.equal(r.min, 3);
 });
+
+test('a non-experience figure does not take the preferred cue', () => {
+  const r = parseYearsRequirement('Preferred: 1 year abroad, 5 years of experience.');
+  assert.equal(r.status, 'preferred-only');
+  assert.equal(r.mentions[0].floor, 5);
+  assert.equal(r.mentions[0].kind, 'preferred');
+});

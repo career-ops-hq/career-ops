@@ -404,8 +404,14 @@ function mentionKind(sentence, at, fallback) {
       if (EXPERIENCE_TRAIL.test(clause.slice((y.index ?? 0) + y[0].length))) return true;
     }
     // A figure right beside a cue ("preferably 5+ in fintech") is that cue's
-    // own figure, domain qualifier or not.
-    if (/(?:preferred|preferably|prefer|ideally|ideal|required|minimum|min\b|maximum|max\b|bonus|desired|optional)\s*(?:[:=]\s*)?\d|\d\s*\+?\s*(?:preferred|required|minimum|maximum|bonus|desired|optional)/i.test(clause)) return true;
+    // own figure, domain qualifier or not - but a time span is not one
+    // ("Preferred: 1 year abroad" leaves the cue for the real figure).
+    if (/(?:preferred|preferably|prefer|ideally|ideal|required|minimum|min\b|maximum|max\b|bonus|desired|optional)\s*(?:[:=]\s*)?\d|\d\s*\+?\s*(?:preferred|required|minimum|maximum|bonus|desired|optional)/i.test(clause)) {
+      if (!/\d+\s*(?:years?|yrs?|decades?)\b/i.test(clause)) return true;
+      for (const y of clause.matchAll(/(?:years?|yrs?|decades?)\b/gi)) {
+        if (EXPERIENCE_TRAIL.test(clause.slice((y.index ?? 0) + y[0].length))) return true;
+      }
+    }
     // "15+ preferred", "ideally 8": a bare figure with only cue words around it
     // is an experience figure whose unit was left off.
     const rest = clause.replace(new RegExp(`\\b(?:${Object.keys(WORD_NUMBERS).join('|')})\\b`, 'gi'), ' ').replace(/[\d.+,()\s-]+/g, ' ');
