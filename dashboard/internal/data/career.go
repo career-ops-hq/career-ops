@@ -1462,13 +1462,41 @@ func LoadReportDiscardReasons(careerOpsPath, reportPath string) []string {
 }
 
 // yamlScalar returns a one-line YAML scalar without its surrounding quotes.
+// yamlSlashEscapes rewrites YAML escape pairs for strconv, left to right, so a
+// doubled backslash stays doubled and only an unescaped backslash-slash becomes a
+// slash (strconv does not know that YAML-only escape).
+func yamlSlashEscapes(v string) string {
+	if !strings.Contains(v, `\/`) {
+		return v
+	}
+	var b strings.Builder
+	b.Grow(len(v))
+	for i := 0; i < len(v); {
+		if v[i] == '\\' && i+1 < len(v) {
+			if v[i+1] == '/' {
+				b.WriteByte('/')
+				i += 2
+				continue
+			}
+			if v[i+1] == '\\' {
+				b.WriteByte('\\')
+				b.WriteByte('\\')
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(v[i])
+		i++
+	}
+	return b.String()
+}
+
 func yamlScalar(raw string) string {
 	v := strings.TrimSpace(raw)
 	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
-		// YAML double quotes take escapes strconv does not ("\/" for a slash),
-		// so decode those first.
-		y := strings.ReplaceAll(v, `\/`, `/`)
-		if u, err := strconv.Unquote(y); err == nil {
+		// YAML double quotes take escapes strconv does not (a backslash-slash for a
+		// slash), so decode those first, keeping an escaped backslash intact.
+		if u, err := strconv.Unquote(yamlSlashEscapes(v)); err == nil {
 			return strings.TrimSpace(u)
 		}
 		return strings.TrimSpace(v[1 : len(v)-1])
