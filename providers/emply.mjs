@@ -32,7 +32,8 @@ import { safeEncodeURIComponent } from './_safe-url.mjs';
 
 const TENANT_RE = /^[a-z0-9](?:[a-z0-9-]{0,60}[a-z0-9])?$/;
 const HOST_RE = /^([a-z0-9](?:[a-z0-9-]{0,60}[a-z0-9])?)\.career\.emply\.com$/;
-const LIST_RE = /proceedBatch\(\s*\{\s*vacancies\s*:\s*JSON\.parse\(\s*'([\s\S]*?)'\s*\)/;
+// The string body is matched escape-aware: an escaped quote (\') followed by `)` is title text, not the end.
+const LIST_RE = /proceedBatch\(\s*\{\s*vacancies\s*:\s*JSON\.parse\(\s*'((?:[^'\\]|\\[\s\S])*)'\s*\)/;
 const MAX_PATH = 200;
 
 /**

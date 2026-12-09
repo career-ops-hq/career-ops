@@ -100,6 +100,11 @@ test('an apostrophe and a backslash in a title survive the JS-string round trip'
   assert.equal(jobs[0].title, "Cook's Assistant \\ Night");
 });
 
+test('an escaped apostrophe followed by a parenthesis does not end the JS string', async () => {
+  const jobs = await emply.fetch(entry, makeCtx(page([vacancy({ title: "Engineer (O')" }), vacancy({ id: 'x2', title: "Chef (m/f) ') x" })])));
+  assert.equal(jobs[0].title, "Engineer (O')");
+});
+
 test('an https external ad link is the job URL; a non-https one is ignored', () => {
   assert.equal(parseEmplyVacancy(vacancy({ externalCseAdLink: 'https://jobs.example.com/p/9' }), 'acme', 'A').url, 'https://jobs.example.com/p/9');
   assert.equal(parseEmplyVacancy(vacancy({ externalCseAdLink: 'javascript:alert(1)' }), 'acme', 'A').url, 'https://acme.career.emply.com/ad/production-planner-coordinator/abc123');
