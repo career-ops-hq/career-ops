@@ -22,7 +22,9 @@
 // that reaches conversion is unmistakable (same hook as
 // img-to-pdf-without-playwright.test.mjs), plus the pure parseArgs contract.
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { pass, fail, NODE, ROOT } from './helpers.mjs';
 import { parseArgs } from '../img-to-pdf.mjs';
 
@@ -86,8 +88,24 @@ check('cli: a mistyped flag exits 1', typo.status, 1);
 check('cli: a mistyped flag is named', /Unrecognized flag: --forse/.test(typo.text), true);
 check('cli: a mistyped flag never reaches conversion', /Conversion failed/.test(typo.text), false);
 
+// --help answers, but not instead of a bad flag: `--help --bogus` used to print
+// the usage and exit 0 without ever naming --bogus.
+const helpOnly = run(['--help']);
+check('cli: plain --help exits 0', helpOnly.status, 0);
+const helpWithBogus = run(['--help', '--bogus']);
+check('cli: --help does not hide an unknown flag', helpWithBogus.status, 1);
+check('cli: --help with an unknown flag names it', /Unrecognized flag: --bogus/.test(helpWithBogus.text), true);
+
 // The control: a well-formed command still gets as far as the image check, so
-// the new guard is not swallowing valid runs.
-const control = run(['no-such-image.png', 'out.pdf']);
+// the new guard is not swallowing valid runs. Both paths live in a fresh temp
+// directory, so a file that happens to be named like the fixture in whatever
+// directory the suite runs from cannot turn this into a real conversion.
+const controlDir = mkdtempSync(join(tmpdir(), 'img-to-pdf-argv-control-'));
+let control;
+try {
+  control = run([join(controlDir, 'no-such-image.png'), join(controlDir, 'out.pdf')]);
+} finally {
+  rmSync(controlDir, { recursive: true, force: true });
+}
 check('cli: a well-formed command is not refused by the argv guard', /Image not found/.test(control.text), true);
 check('cli: a well-formed command reports no argv error', /Unrecognized flag|One image per PDF/.test(control.text), false);

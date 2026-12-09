@@ -293,15 +293,19 @@ async function main() {
 
   const parsed = parseArgs(args);
 
-  if (parsed.help) {
-    usage();
-    return;
-  }
-
+  // The parser's error first: an unrecognized flag must be reported even when
+  // --help is also present, or `--help --bogus` answers a question nobody asked
+  // and never mentions the flag that was wrong (the ordering lib/cli-flags.mjs
+  // documents for the rest of the scripts).
   if (parsed.error) {
     console.error(`❌ ${parsed.error}`);
     usage();
     process.exit(1);
+  }
+
+  if (parsed.help) {
+    usage();
+    return;
   }
 
   const inputPath = resolve(parsed.inputPath);
