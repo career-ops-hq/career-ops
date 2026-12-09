@@ -169,3 +169,12 @@ test('probe: ctx.maxPages issues one request, and a rejection propagates unwrapp
   const boom = Object.assign(new Error('budget reached'), { name: 'ProbePageBudgetReached', status: 599 });
   await assert.rejects(reachmee.fetch(entry, makeCtx(boom, { maxPages: 1 })), (e) => e === boom);
 });
+
+test('a job table without an explicit <tbody> is read; a table with links but unreadable rows still throws', async () => {
+  const flat = pageA([['1', 'Planner', '2026-12-01', 'Oslo'], ['2', 'Cook', '2026-12-02', 'Bergen']]).replace('<tbody>', '').replace('</tbody>', '');
+  const jobs = await reachmee.fetch(entry, makeCtx(flat));
+  assert.deepEqual(jobs.map((j) => j.title), ['Planner', 'Cook']);
+  const unreadable = `<html><table id='jobsTable'><tr><td><span>${job(5)}</span></td></tr></table></html>`;
+  await assert.rejects(reachmee.fetch(entry, makeCtx(unreadable)), /no row could be read/);
+  assert.deepEqual(await reachmee.fetch(entry, makeCtx(`<html><table id='jobsTable'><tr><td>No jobs</td></tr></table></html>`)), []);
+});

@@ -110,7 +110,9 @@ export function parseReachmeeList(html, board, companyName) {
   const iTitle = Math.max(0, at('col-1'));
   const iPublished = at('col-5');
   const iPlace = at('col-9');
-  const body = table.match(/<tbody[\s\S]*?<\/tbody>/i)?.[0] ?? '';
+  // A table without an explicit <tbody> keeps its rows directly under <table>: read those, so
+  // posting links in it are never mistaken for an empty board. Header rows hold no <td>.
+  const body = table.match(/<tbody[\s\S]*?<\/tbody>/i)?.[0] ?? table;
   /** @type {import('./_types.js').Job[]} */
   const jobs = [];
   const seen = new Set();
