@@ -11,7 +11,7 @@ import {
   withResourceLock,
   withScheduledStore,
 } from "../src/lib/scheduled-jobs-store.mjs";
-import { nextScheduledRun } from "../src/lib/scheduled-cadence.mjs";
+import { nextScheduledRun, onAllowedWeekday } from "../src/lib/scheduled-cadence.mjs";
 import { isMainModule } from "../../lib/is-main-module.mjs";
 import { scheduledRunnerResourcePath, scheduledStorePath } from "../src/lib/scheduled-runner-path.mjs";
 import { getCareerOpsRoot } from "../../path-resolver.mjs";
@@ -40,12 +40,18 @@ export function enqueueDueJobs(store, nowMs = Date.now()) {
     const dueMs = Date.parse(dueAt);
     if (!Number.isFinite(dueMs) || dueMs > nowMs) continue;
 
-    if (!store.queue.some((item) => item.jobId === job.id)) {
+    const timezone = job.timezone || "UTC";
+    // A run due on a day the job skips (its first run, or one saved before the
+    // days changed) is passed over, and the schedule moves on. An allowed run
+    // that came due after it and before this tick still queues once.
+    const allowedDue = onAllowedWeekday(dueMs, timezone, job.weekdays)
+      || Date.parse(nextScheduledRun(job.startAt, job.every, job.unit, dueMs, timezone, job.weekdays) ?? "") <= nowMs;
+    if (allowedDue && !store.queue.some((item) => item.jobId === job.id)) {
       store.queue.push({ id: randomUUID(), jobId: job.id, queuedAt: new Date(nowMs).toISOString() });
       queued += 1;
     }
 
-    const nextRunAt = nextScheduledRun(job.startAt, job.every, job.unit, nowMs, job.timezone || "UTC");
+    const nextRunAt = nextScheduledRun(job.startAt, job.every, job.unit, nowMs, timezone, job.weekdays);
     if (nextRunAt) job.nextRunAt = nextRunAt;
     job.updatedAt = new Date(nowMs).toISOString();
   }
@@ -145,6 +151,12 @@ export function extractRolesFound(engine, stdout) {
   return match ? Number(match[1]) : 0;
 }
 
+// An empty job list keeps the user's own portals.yml list instead of clearing it.
+function listOrFallback(jobList, portalsList) {
+  if (Array.isArray(jobList) && jobList.length) return jobList;
+  return Array.isArray(portalsList) ? portalsList : [];
+}
+
 export function writeJobPortals(root, job) {
   if (!isSafeScheduledId(job.id)) throw new Error("Invalid scheduled job identifier.");
   const portalsPath = path.join(root, "portals.yml");
@@ -164,15 +176,21 @@ export function writeJobPortals(root, job) {
   base.title_filter = {
     ...(base.title_filter || {}),
     positive: positive.length ? positive : fallbackPositive,
-    negative: Array.isArray(filters.negative) ? filters.negative : [],
+    negative: listOrFallback(filters.negative, base.title_filter?.negative),
   };
-  if (base.title_filter_full) base.title_filter_full = { ...base.title_filter_full, ...base.title_filter };
+  if (base.title_filter_full) {
+    base.title_filter_full = {
+      ...base.title_filter_full,
+      ...base.title_filter,
+      negative: listOrFallback(filters.negative, base.title_filter_full.negative),
+    };
+  }
   base.location_filter = {
     ...(base.location_filter || {}),
-    allow: Array.isArray(filters.allow) ? filters.allow : [],
-    block: Array.isArray(filters.block) ? filters.block : [],
-    block_hard: Array.isArray(filters.blockHard) ? filters.blockHard : [],
-    always_allow: Array.isArray(filters.alwaysAllow) ? filters.alwaysAllow : [],
+    allow: listOrFallback(filters.allow, base.location_filter?.allow),
+    block: listOrFallback(filters.block, base.location_filter?.block),
+    block_hard: listOrFallback(filters.blockHard, base.location_filter?.block_hard),
+    always_allow: listOrFallback(filters.alwaysAllow, base.location_filter?.always_allow),
   };
 
   const tempDir = path.join(root, "data", "tmp");
@@ -452,11 +470,31 @@ function requestedJobId(args) {
   return index >= 0 ? args[index + 1] || null : null;
 }
 
+/**
+ * Stamp `<store>.tick`, the last-check time the Scheduled scans page shows.
+ * The install scripts' cron and launchd lines touch it too; a scheduler that
+ * calls the runner directly gets it from here.
+ */
+export function touchTick(storePath, now = new Date()) {
+  const tick = `${storePath}.tick`;
+  try {
+    fs.mkdirSync(path.dirname(tick), { recursive: true });
+    fs.closeSync(fs.openSync(tick, "a"));
+    fs.utimesSync(tick, now, now);
+  } catch (error) {
+    process.stderr.write(`scheduler tick: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+}
+
 async function main() {
   const root = getCareerOpsRoot();
-  const manualJobId = requestedJobId(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  const manualJobId = requestedJobId(args);
   const storePath = scheduledStorePath(root);
   const runnerResource = runnerResourcePath(storePath);
+  // A start from the page's "Check due jobs now" is not the outside scheduler
+  // checking in, so it must not refresh the heartbeat the page reports.
+  if (!manualJobId && !args.includes("--interactive")) touchTick(storePath);
 
   return withResourceLock(
     runnerResource,

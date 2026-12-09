@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
+import http2 from 'node:http2';
 import net from 'node:net';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -283,7 +284,83 @@ test('createDirectConnect strips ALPNProtocols, omits IP SNI, handles http and t
   }
 });
 
-test('unscoped native fetchJson uses no-ALPN tls.connect while preserving globalThis.fetch stubs', async () => {
+test('a Workday host gets the browser-like ClientHello, other hosts keep Node defaults', async () => {
+  const { createDirectConnect, isWorkdayHost, supportedGroups, BROWSER_LIKE_TLS } = await import('../../providers/_tls-connect.mjs');
+
+  assert.equal(isWorkdayHost('acme.wd3.myworkdayjobs.com'), true);
+  assert.equal(isWorkdayHost('ACME.WD5.MyWorkdayJobs.com'), true);
+  assert.equal(isWorkdayHost('wd3.myworkdaysite.com'), true);
+  assert.equal(isWorkdayHost('acme.wd3.myworkdayjobs.com.'), true);
+  assert.equal(isWorkdayHost('notmyworkdayjobs.com'), false);
+  assert.equal(isWorkdayHost('acme.myworkdayjobs.com.example.org'), false);
+  assert.equal(isWorkdayHost('boards-api.greenhouse.io'), false);
+  assert.equal(isWorkdayHost(undefined), false);
+
+  // An OpenSSL build that does not know a group rejects the whole list, so the
+  // next list is used; the profile carries whichever list this build accepts.
+  assert.equal(supportedGroups(['NoSuchGroup:X25519', 'X25519:P-256']), 'X25519:P-256');
+  assert.equal(supportedGroups(['NoSuchGroup']), undefined);
+  assert.equal(BROWSER_LIKE_TLS.ecdhCurve, supportedGroups());
+
+  const { default: tlsMod } = await import('node:tls');
+  const origTlsConnect = tlsMod.connect;
+  const captured = [];
+  tlsMod.connect = (opts) => {
+    captured.push(opts);
+    const sock = new EventEmitter();
+    sock.setKeepAlive = () => sock;
+    sock.setNoDelay = () => sock;
+    sock.destroy = () => sock;
+    queueMicrotask(() => sock.emit('error', new Error('stop')));
+    return sock;
+  };
+  const connectTo = (connect, hostname) => new Promise((resolve) => {
+    connect({ hostname, host: hostname, protocol: 'https:', port: 443 }, () => resolve());
+  });
+  try {
+    await connectTo(createDirectConnect({ ALPNProtocols: ['http/1.1'] }), 'acme.wd3.myworkdayjobs.com');
+    await connectTo(createDirectConnect(), 'wd3.myworkdaysite.com');
+    await connectTo(createDirectConnect({ ALPNProtocols: ['http/1.1'] }), 'boards-api.greenhouse.io');
+    await connectTo(createDirectConnect({ ciphers: 'TLS_AES_128_GCM_SHA256' }), 'acme.wd3.myworkdayjobs.com');
+  } finally {
+    tlsMod.connect = origTlsConnect;
+  }
+  const [workday, site, other, override] = captured;
+  for (const call of [workday, site]) {
+    assert.deepEqual(call.ALPNProtocols, ['h2', 'http/1.1'], 'a caller ALPN list is replaced by h2, http/1.1');
+    assert.equal(call.ciphers, BROWSER_LIKE_TLS.ciphers);
+    assert.equal(call.sigalgs, BROWSER_LIKE_TLS.sigalgs);
+    assert.equal(call.requestOCSP, true);
+    assert.equal(call.secureOptions, BROWSER_LIKE_TLS.secureOptions);
+  }
+  assert.equal('ALPNProtocols' in other, false, 'another host sends no ALPN list');
+  assert.equal('ciphers' in other, false);
+  assert.equal('sigalgs' in other, false);
+  assert.equal(override.ciphers, 'TLS_AES_128_GCM_SHA256', 'a cipher list the caller passes wins');
+  assert.deepEqual(override.ALPNProtocols, ['h2', 'http/1.1']);
+
+  // A real handshake with the profile: OpenSSL accepts every option, and undici
+  // speaks HTTP/2 when the server picks h2.
+  const { cert, key } = createTestCert();
+  const server = http2.createSecureServer({ cert, key, allowHTTP1: true }, (req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ httpVersion: req.httpVersion }));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const agent = new Agent({
+    connect: createDirectConnect({ ca: cert, servername: 'acme.wd3.myworkdayjobs.com', checkServerIdentity: () => undefined }),
+  });
+  try {
+    const res = await undiciFetch(`https://127.0.0.1:${server.address().port}/wday/cxs/acme/site/jobs`, { method: 'POST', body: '{}', dispatcher: agent });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { httpVersion: '2.0' });
+  } finally {
+    await agent.destroy();
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test('unscoped native fetchJson uses the direct connector while preserving globalThis.fetch stubs', async () => {
   // 1. In-process stub after _http.mjs import must still be honored even if
   // the host environment has trusted proxy egress variables configured.
   const realFetch = globalThis.fetch;
@@ -323,9 +400,12 @@ test('unscoped native fetchJson uses no-ALPN tls.connect while preserving global
   }
 
   // 3. Unstubbed native fetchJson (direct, inside withAbortScope, and under
-  // CAREER_OPS_CONNECTION_SCOPE=0 with signal) routes through tls.connect WITHOUT ALPNProtocols.
+  // CAREER_OPS_CONNECTION_SCOPE=0 with signal) routes through the direct
+  // connector: a Workday host gets the browser-like profile with ALPN
+  // h2, http/1.1, and another host sends no ALPNProtocols.
   const httpUrl = pathToFileURL(join(ROOT, 'providers/_http.mjs')).href;
   const scopeUrl = pathToFileURL(join(ROOT, 'providers/_connection-scope.mjs')).href;
+  const tlsConnectUrl = pathToFileURL(join(ROOT, 'providers/_tls-connect.mjs')).href;
   const nativeScript = `
     import assert from 'node:assert/strict';
     import dns from 'node:dns';
@@ -351,6 +431,7 @@ test('unscoped native fetchJson uses no-ALPN tls.connect while preserving global
     };
 
     const { makeHttpCtx } = await import(${JSON.stringify(httpUrl)});
+    const { BROWSER_LIKE_TLS } = await import(${JSON.stringify(tlsConnectUrl)});
     const { withAbortScope, withConnectionScope } = await import(${JSON.stringify(scopeUrl)});
 
     await assert.rejects(
@@ -370,14 +451,26 @@ test('unscoped native fetchJson uses no-ALPN tls.connect while preserving global
       ),
       /fetch failed|probe stop/i,
     );
+    delete process.env.CAREER_OPS_CONNECTION_SCOPE;
+    await assert.rejects(
+      makeHttpCtx().fetchJson('https://boards-api.greenhouse.io/v1/boards/acme/jobs'),
+      /fetch failed|probe stop/i,
+    );
 
-    assert.equal(recorded.length, 3, 'expected all 3 native paths to connect via tls.connect');
-    for (const call of recorded) {
-      assert.equal('ALPNProtocols' in call, false, 'ALPNProtocols must be omitted on TLS connect');
+    assert.equal(recorded.length, 4, 'expected all 4 native requests to connect via tls.connect');
+    const workdayCalls = recorded.slice(0, 3);
+    for (const call of workdayCalls) {
+      assert.deepEqual(call.ALPNProtocols, ['h2', 'http/1.1'], 'a Workday host offers h2 first');
+      assert.equal(call.ciphers, BROWSER_LIKE_TLS.ciphers);
+      assert.equal(call.sigalgs, BROWSER_LIKE_TLS.sigalgs);
+      assert.equal(call.requestOCSP, true);
     }
+    const other = recorded[3];
+    assert.equal('ALPNProtocols' in other, false, 'another host sends no ALPN list');
+    assert.equal('ciphers' in other, false, 'another host keeps Node default ciphers');
     assert.deepEqual(
       recorded.map((c) => c.servername),
-      ['acme.wd3.myworkdayjobs.com', 'abort.wd3.myworkdayjobs.com', 'noscope.wd3.myworkdayjobs.com'],
+      ['acme.wd3.myworkdayjobs.com', 'abort.wd3.myworkdayjobs.com', 'noscope.wd3.myworkdayjobs.com', 'boards-api.greenhouse.io'],
     );
   `;
   const nativeResult = spawnSync(process.execPath, ['--input-type=module', '-e', nativeScript], {

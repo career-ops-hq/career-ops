@@ -10,6 +10,7 @@ import { portalsConfigPath as resolvePortalsPath } from "@/lib/portals-config.mj
 import { readTrackerFile, resolveTrackerPath, trackerLinkDirs } from "@/lib/core/tracker-files.mjs";
 import { cachedFileValue } from "@/lib/stat-file-cache.mjs";
 import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
+import { resolveEvalModeFiles } from "@/lib/core/eval-mode-files.mjs";
 import { classifyTracker, parseApplications } from "@/lib/tracker-table.mjs";
 import { awaitingAge, agesByUrl } from "@/lib/home/awaiting-age.mjs";
 import { parseStatusLog } from "@/lib/pipeline-sankey.mjs";
@@ -23,7 +24,7 @@ import type { Seniority } from "@/lib/inbox";
 // One definition of the `{n}-RESERVED.md` convention, shared with
 // run-cli-support.mjs — see report-files.mjs for why it lives there.
 import { isReservedReportFile } from "@/lib/report-files.mjs";
-import { firstMarkdownLinkTarget, postingHref, soleMarkdownLinkTarget } from "@/lib/posting-url.mjs";
+import { applyPostingUrl, firstMarkdownLinkTarget, postingHref, resolvePostingUrl, soleMarkdownLinkTarget } from "@/lib/posting-url.mjs";
 import { COMMUTE_FILE, parseCommuteTsv, type CommuteIndex } from "@/lib/pipeline-commute.mjs";
 import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
 // Pure parser, no I/O — shared with the apply flow's CV resolver so the two
@@ -296,6 +297,31 @@ function postingFacts(mod: PostingFactsModule): Map<string, unknown> {
   return index ?? mod.postingFactsIndex("", read("data/liveness-checks.tsv") ?? "");
 }
 
+/** Join the posted and reposted days from scan history onto tracker rows by
+ *  posting URL, then the Apply Link, then `fallbackUrl` (the report's URL
+ *  field), the first that yields a posting URL. A missing file or module
+ *  leaves the rows unchanged. */
+export async function withPostingDates(
+  applications: Application[],
+  fallbackUrl: (app: Application) => string = () => "",
+): Promise<Application[]> {
+  const mod = await loadPostingFactsModule();
+  if (!mod) return applications;
+  try {
+    fs.statSync(path.join(careerOpsRoot(), "data", "scan-history.tsv"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return applications;
+    throw error;
+  }
+  const index = postingFacts(mod);
+  return applications.map((app) => {
+    const href = resolvePostingUrl(app.url, app.applyLink) || applyPostingUrl(fallbackUrl(app), "", "");
+    const facts = href ? (mod.postingFactsForUrl(index, href) as { postedAt?: string; repostedAt?: string } | null) : null;
+    if (!facts) return app;
+    return { ...app, postedAt: facts.postedAt || undefined, repostedAt: facts.repostedAt || undefined };
+  });
+}
+
 export type AwaitingAge = ReturnType<typeof awaitingAge>;
 
 /** Per tracker row: days since the scan first saw the posting, days since the
@@ -355,6 +381,10 @@ export type Application = {
   url: string;
   /** Calendar day the posting closes, from scan history. Absent when that file has no day for this URL. */
   closesAt?: string;
+  /** Board posting date from scan history (YYYY-MM-DD). Absent when the scan has none. */
+  postedAt?: string;
+  /** Newest relisting day from scan history, see lib/posting-facts.mjs. Absent when never relisted. */
+  repostedAt?: string;
 };
 
 /**
@@ -885,70 +915,20 @@ export type LanguageConfig = {
 };
 
 /**
- * A `modes_dir` value we are willing to turn into a filesystem path.
- *
- * profile.yml is user-editable and this value is used to read a directory and
- * to build a path handed to an agent, so it is validated rather than trusted:
- * a crafted `modes/../../etc` must not escape the checkout. Rejecting falls
- * back to the default, which is always correct, never dangerous.
- */
-const MODES_DIR_RE = /^modes(?:\/[A-Za-z0-9_-]+)?$/;
-
-/**
- * Every localized evaluation mode's title line states the block range it
- * produces — "Valutazione completa A-F", "完整的 A-G 维度评估", "전체 평가 A-G".
- * Older translations say A-F, newer ones A-G (Block G, posting legitimacy),
- * and modes/sg and modes/vi say A-H, so all three count; the dash may be ASCII
- * or typographic.
- *
- * This is what identifies the evaluation mode inside a market directory, in
- * preference to a hardcoded {dir → filename} map. A map would have to list
- * every market directory that exists today and would silently go stale the
- * next time a translation lands — the exact class of bug this function is
- * fixing. web/tests/lib/language-config-eval-mode.test.mjs checks that every
- * market directory in the repo resolves to an evaluation mode of its own.
- */
-const EVAL_MODE_TITLE_RE = /A[-\u2010-\u2015][F-H]/;
-
-const DEFAULT_EVAL_MODE = "modes/oferta.md";
-
-/**
- * Find the evaluation mode inside a market directory. Returns the default when
- * the directory is unreadable or nothing in it looks like an evaluation mode —
- * a wrong-but-working English evaluation beats a run that cannot start.
- */
-function resolveEvalModeFile(root: string, modesDir: string): string {
-  if (modesDir === "modes") return DEFAULT_EVAL_MODE;
-  let names: string[];
-  try {
-    names = fs.readdirSync(path.join(root, modesDir));
-  } catch {
-    return DEFAULT_EVAL_MODE;
-  }
-  for (const name of names.sort()) {
-    // `_shared.md`, `_profile.md` and friends are includes, never entry points.
-    if (!name.endsWith(".md") || name.startsWith("_") || name === "README.md") continue;
-    try {
-      const first = fs.readFileSync(path.join(root, modesDir, name), "utf8").split("\n", 1)[0] ?? "";
-      if (EVAL_MODE_TITLE_RE.test(first)) return `${modesDir}/${name}`;
-    } catch {
-      /* unreadable file — keep looking */
-    }
-  }
-  return DEFAULT_EVAL_MODE;
-}
-
-/**
  * Read the language configuration. Never throws: a missing or malformed
  * profile.yml yields the English/global default, because a broken config
  * should degrade the market vocabulary, not block every evaluation.
+ *
+ * Which market directories and evaluation mode apply comes from
+ * core/eval-mode-files.mjs, the byte copy of the resolver every CLI evaluation
+ * engine uses, so the web and the engines score a posting under the same rules.
  */
 export function readLanguageConfig(): LanguageConfig {
   // The profile is the user's (data root); the market mode directories it names
   // are system files and live in the code checkout.
   const root = careerOpsRoot();
   const codeRoot = resolveCodeRoot(process.cwd(), process.env);
-  let modesDirs = ["modes"];
+  let modesDir: unknown;
   let output = "en";
   try {
     const parsed = yaml.load(fs.readFileSync(getProfilePath(root), "utf8"));
@@ -957,38 +937,16 @@ export function readLanguageConfig(): LanguageConfig {
       if (language && typeof language === "object" && !Array.isArray(language)) {
         const l = language as Record<string, unknown>;
         if (typeof l.output === "string" && l.output.trim()) output = l.output.trim();
-        // modes_dir may be a single declared market (string, the historical
-        // shape) or a list of simultaneously declared candidate markets
-        // (#3793). Either shape normalizes to a string array here; an empty
-        // or fully-invalid list falls back to the ["modes"] default.
-        const rawModesDir = l.modes_dir;
-        const rawCandidates = Array.isArray(rawModesDir) ? rawModesDir : [rawModesDir];
-        const resolveDeclaredDir = (value: unknown): string | null => {
-          if (typeof value !== "string" || !value.trim()) return null;
-          const candidate = value.trim().replace(/\/+$/, "");
-          if (!MODES_DIR_RE.test(candidate)) return null;
-          return fs.existsSync(path.join(codeRoot, candidate)) ? candidate : null;
-        };
-        // The first declared entry is primary. Do not filter it away and
-        // silently promote a later market into the evaluation slot. This
-        // mirrors gemini-eval.mjs: invalid primary -> default modes, while
-        // valid secondary markets remain available as shared context.
-        const primary = resolveDeclaredDir(rawCandidates[0]);
-        const extras = rawCandidates.slice(1).map(resolveDeclaredDir).filter(
-          (value): value is string => value !== null,
-        );
-        if (primary) {
-          modesDirs = [primary, ...extras];
-        } else if (extras.length) {
-          modesDirs = ["modes", ...extras.filter((dir) => dir !== "modes")];
-        }
+        modesDir = l.modes_dir;
       }
     }
   } catch {
     /* no profile yet, or malformed — defaults are correct */
   }
-  const modesDir = modesDirs[0];
-  return { output, modesDir, modesDirs, evalModeFile: resolveEvalModeFile(codeRoot, modesDir) };
+  const { markets, evalModeFile, warnings } = resolveEvalModeFiles(codeRoot, modesDir);
+  // A skipped modes_dir entry falls back to English; the server log says why.
+  for (const warning of warnings) console.warn(`readLanguageConfig: language.${warning}`);
+  return { output, modesDir: markets[0], modesDirs: markets, evalModeFile };
 }
 
 export type TriageProfile = {
