@@ -32,9 +32,11 @@ const LAYOUTS = {
   'summary between the archive and A) (older batch reports)': HEADER + jd(FAKE) + '---\n\n' + REAL + SECTIONS,
 };
 
-test('the web app carries a byte-identical copy of the helper', { skip: NO_WEB }, () => {
-  assert.equal(readFileSync(join(ROOT, 'web/src/lib/machine-summary-section.mjs'), 'utf8'),
-    readFileSync(join(ROOT, 'lib/machine-summary-section.mjs'), 'utf8'));
+test('the web app carries byte-identical copies of the helper and its YAML reader', { skip: NO_WEB }, () => {
+  for (const name of ['machine-summary-section.mjs', 'yaml-document.mjs']) {
+    assert.equal(readFileSync(join(ROOT, 'web/src/lib', name), 'utf8'),
+      readFileSync(join(ROOT, 'lib', name), 'utf8'), `${name} must stay identical in web/`);
+  }
 });
 
 for (const [name, report] of Object.entries(LAYOUTS)) {

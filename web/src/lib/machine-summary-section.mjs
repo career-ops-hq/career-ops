@@ -25,7 +25,7 @@
  * keeps the two in step.
  */
 
-import * as yaml from 'js-yaml';
+import { hasYamlContent, loadYaml } from './yaml-document.mjs';
 
 const SUMMARY_HEADING = /^##[ \t]*Machine Summary[ \t]*\r?$/i;
 const JD_HEADING = /^##[ \t]+Job Description\b/i;
@@ -137,14 +137,6 @@ export function machineSummaryBlock(markdown) {
   return null;
 }
 
-/** True when `text` holds anything besides blank lines and comments. */
-function hasYamlContent(text) {
-  return String(text ?? '').split('\n').some((line) => {
-    const t = line.trim();
-    return t !== '' && !t.startsWith('#');
-  });
-}
-
 /**
  * The report's Machine Summary, parsed, with the block's offsets.
  *
@@ -157,12 +149,13 @@ function hasYamlContent(text) {
  * @param {{ schema?: unknown, load?: (text: string) => unknown }} [options]
  *   `schema` picks the js-yaml schema (evaluation-cache.mjs reads with
  *   JSON_SCHEMA so a date stays a string); `load` replaces the parser outright.
+ *   Parsing goes through loadYaml, as every other reader of a user file does.
  * @returns {{ summary: unknown, body: string, start: number, end: number, tag: string, fence: string } | null}
  */
 export function parseMachineSummaryBlock(markdown, options = {}) {
   const block = machineSummaryBlock(markdown);
   if (!block || !hasYamlContent(block.body)) return null;
-  const load = options.load ?? ((text) => yaml.load(text, options.schema ? { schema: options.schema } : undefined));
+  const load = options.load ?? ((text) => loadYaml(text, options.schema ? { schema: options.schema } : undefined));
   try {
     return { ...block, summary: load(block.body) };
   } catch {
