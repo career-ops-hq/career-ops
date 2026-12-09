@@ -47,6 +47,7 @@ git commit --no-verify skips all of them.`;
 // the same rule applied before the commit exists.
 // tests/githooks-pre-commit.test.mjs fails when the two drift.
 export const USER_PATHS = [
+  /^\.env$/,
   /^cv\.md$/,
   /^config\/profile\.yml$/,
   /^config\/plugins\.yml$/,
