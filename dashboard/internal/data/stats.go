@@ -149,7 +149,7 @@ func titleCase(s string) string {
 			}
 			lower := strings.ToLower(string(run))
 			runs++
-			if locationAcronyms[lower] {
+			if locationAcronym(lower) {
 				out = append(out, []rune(strings.ToUpper(lower))...)
 			} else if runs > 1 && locationConnectors[lower] {
 				out = append(out, []rune(lower)...)
@@ -193,8 +193,9 @@ func canonicalRegionPart(part string) string {
 		}
 		// A later letter run written as an uppercase state or province code
 		// ("TX or CA", "TX/CA") keeps its capitals, wherever punctuation sits.
-		// A lowercase run ("tx") and a connector run ("OR" the conjunction)
-		// keep the title case.
+		// A lowercase run ("tx") keeps the title case, and so does a
+		// connector that stands alone as a word ("TX OR CA"); joined by
+		// punctuation the same letters are the code ("CA/OR" is Oregon).
 		// Pair each raw run with the same-position run of the cased word. Casing
 		// can change byte lengths ("İSTANBUL" -> "İstanbul"), so offsets of the
 		// raw word never index the cased one; only the run sequence aligns.
@@ -208,7 +209,7 @@ func canonicalRegionPart(part string) string {
 		for j, loc := range idxs {
 			run := rawRuns[j]
 			b.WriteString(cased[i][last:loc[0]])
-			if len([]rune(run)) == 2 && run == strings.ToUpper(run) && regionCodes[run] && !locationConnectors[strings.ToLower(run)] {
+			if len([]rune(run)) == 2 && run == strings.ToUpper(run) && regionCodes[run] && (!locationConnectors[strings.ToLower(run)] || len(rawRuns) > 1) {
 				b.WriteString(run)
 			} else {
 				b.WriteString(cased[i][loc[0]:loc[1]])
@@ -219,6 +220,21 @@ func canonicalRegionPart(part string) string {
 		cased[i] = b.String()
 	}
 	return strings.Join(cased, " ")
+}
+
+// locationAcronym reports whether a lowercased word names a location acronym
+// under Unicode case folding, so "ſf" resolves like "sf" in the same pass and
+// repeated normalization is stable.
+func locationAcronym(w string) bool {
+	if locationAcronyms[w] {
+		return true
+	}
+	for k := range locationAcronyms {
+		if strings.EqualFold(w, k) {
+			return true
+		}
+	}
+	return false
 }
 
 var reLetterRun = regexp.MustCompile(`\pL+`)
