@@ -20,3 +20,9 @@ func TestFoldedAcronymResolvesInOnePass(t *testing.T) {
 		t.Errorf("second pass: %q -> %q", once, twice)
 	}
 }
+
+func TestSinglePartKeepsRegionCode(t *testing.T) {
+	if got := CanonicalizeLocation("Texas or CA"); got != "Texas or CA" {
+		t.Errorf("got %q", got)
+	}
+}

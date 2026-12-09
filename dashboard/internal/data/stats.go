@@ -315,6 +315,11 @@ func CanonicalizeLocation(raw string) string {
 		case "latam":
 			return "LATAM"
 		default:
+			// Keep original casing for region codes ("Texas or CA"); a plain
+			// two-letter word ("na") keeps ordinary title case.
+			if len([]rune(c)) > 2 || regionCodes[strings.ToUpper(c)] || locationAcronym(c) {
+				return canonicalRegionPart(strings.TrimSpace(parts[0]))
+			}
 			return titleCase(c)
 		}
 	} else if len(parts) == 2 {
