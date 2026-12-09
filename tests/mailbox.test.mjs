@@ -620,10 +620,22 @@ test('CLI: an unrelated successful run does not drop the retry window of a faile
   const old = write('fetched.json', { account: ACCOUNT, threads: [thread('t1', { date: '2026-01-05T10:00:00Z' })] });
   assert.equal(plan(old, write('records.json', [record('t1')])).status, 0);
   assert.equal(commit('--failed', 't1').status, 0);
-  // A run that did not fetch t1 (a skipped label, say) commits other mail.
+  // A run whose search skipped a label t1 also carries commits other mail.
+  assert.equal(cli('query', '--skip-label', 'Private').status, 0);
   assert.equal(plan(write('fetched.json', { account: ACCOUNT, threads: [thread('t2')] }), write('records.json', [record('t2')])).status, 0);
   assert.equal(commit().status, 0);
   assert.match(cli('query').stdout, /^\{after:2026\/01\/04 /, 'the window still reaches the failed thread');
+});
+
+test('CLI: a failed thread that a complete search no longer returns stops widening the search', t => {
+  const { cli, write, plan, commit } = sandbox(t);
+  assert.equal(plan(write('fetched.json', { account: ACCOUNT, threads: [thread('t1', { date: '2026-01-05T10:00:00Z' })] }), write('records.json', [record('t1')])).status, 0);
+  assert.equal(commit('--failed', 't1').status, 0);
+  // The user deleted it: a search with no skipped label does not return it.
+  assert.equal(cli('query').status, 0);
+  assert.equal(plan(write('fetched.json', { account: ACCOUNT, threads: [thread('t2')] }), write('records.json', [record('t2')])).status, 0);
+  assert.equal(commit().status, 0);
+  assert.doesNotMatch(cli('query').stdout, /after:2026\/01\/04/);
 });
 
 test('CLI: a commit halts while another one holds the lock, and leaves its plan to retry', t => {

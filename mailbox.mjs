@@ -338,7 +338,7 @@ function labelOps(current, target, archive) {
 
 /**
  * Decide this run. Pure: reads nothing, writes nothing.
- * @returns {{ops, threads, proposals, help, events}}
+ * @returns {{ops, threads, proposals, help, events, gone}}
  */
 export function plan({ fetched, records, state, apps, states, own, trackerPath, keep = new Set(), skipped = [] }) {
   const pending = new Set(pendingThreads(fetched, state, keep));
@@ -455,11 +455,15 @@ export function plan({ fetched, records, state, apps, states, own, trackerPath, 
     if (fetchedIds.has(id) || !prev.labels.some(l => QUEUES.includes(l))) continue;
     threads[id] = { ...prev, labels: prev.labels.filter(l => !QUEUES.includes(l)) };
   }
+  // A failed thread that a complete search did not return is gone (deleted, or
+  // moved where the search does not look): the query reached back to its date,
+  // so keeping it would widen every later search for nothing.
+  const gone = skipped.length || !isObject(state.failed) ? [] : Object.keys(state.failed).filter(id => !fetchedIds.has(id));
 
   if (proposals.length > MAX_PROPOSALS) {
     throw new Halt(`${proposals.length} tracker proposals in one run (limit ${MAX_PROPOSALS}); check the reader's records before trusting this run`);
   }
-  return { ops, threads, proposals, help, events };
+  return { ops, threads, proposals, help, events, gone };
 }
 
 // ---------------------------------------------------------------- report
@@ -751,6 +755,7 @@ function commit(p, run, args, root) {
   // not when an unrelated run succeeds; a run that did not fetch it changes nothing.
   const unfinished = isObject(state.failed) ? { ...state.failed } : {};
   for (const e of saved.events) if (e.kind !== 'handled' && !failed.has(e.thread)) delete unfinished[e.thread];
+  for (const id of Array.isArray(saved.gone) ? saved.gone : []) delete unfinished[id];
   for (const id of failed) unfinished[id] = saved.threads[id]?.date ?? since;
   for (const [id, day] of Object.entries(unfinished)) if (day < forget) delete unfinished[id];
   const retry = Object.values(unfinished).sort()[0];
