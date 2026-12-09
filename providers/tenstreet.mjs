@@ -78,6 +78,11 @@ export function parseTenstreetPage(html, companyId) {
       location: '',
     });
   });
+  // Independent signal: posting links present (in any markup) but no card read is a markup
+  // change, not an empty board. A carrier page with no posting links stays an empty board.
+  if (jobs.length === 0 && /\bactive_job_id=\d+/.test(page)) {
+    throw new Error(`tenstreet: company ${companyId} lists posting links but no card could be read — markup changed?`);
+  }
   return { company, jobs };
 }
 

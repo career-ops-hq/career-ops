@@ -60,6 +60,11 @@ try {
   const ctxOf = (body) => ({ sleep: async () => {}, fetchText: async () => body });
   const entry = { name: 'X', careers_url: 'https://pulse.tenstreet.com/share_app_index.php?company_id=99' };
   check((await p.fetch(entry, ctxOf(page([])))).length === 0, 'a known carrier with no job blocks is an empty board');
+  {
+    let err = null;
+    try { await p.fetch(entry, ctxOf(page(['<a href="/share_app_show_active_jobs.php?active_job_id=10&company_id=99">OTR Driver</a>']))); } catch (e) { err = e; }
+    check(err && /^tenstreet: .*posting links but no card could be read/.test(err.message), 'posting links in a changed markup (anchors, no onclick cards) throw instead of reading as empty');
+  }
   for (const [label, body] of [['the plain error body', 'Error: Not an active company or malformed URL.'], ['an empty body', ''], ['a page without the carrier name', '<html>' + card(1, 'T') + '</html>']]) {
     let err = null;
     try { await p.fetch(entry, ctxOf(body)); } catch (e) { err = e; }
