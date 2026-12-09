@@ -557,6 +557,31 @@ export function resolvePdfIndexPath(trackerPath) {
 }
 
 /**
+ * Resolve the PDF manifest for the workspace a data root owns.
+ *
+ * Same root as `livePdfIndex()` uses for the PDF paths the manifest names, so
+ * the two always agree. `resolvePdfIndexPath(trackerPath)` cannot: it takes the
+ * tracker path as given, and every reader passes the canonical one, so a
+ * tracker that is a symlinked FILE — `data/applications.md` linked into a
+ * private repo while `reports/` and `output/` stay in the checkout (#5374) —
+ * looked for the manifest beside the link's target instead of beside the link.
+ * The manifest was then missing, or another workspace's, and the readers said
+ * nothing: `sync-pdf-flags` synced zero rows, `find` reported no CV and
+ * `attach-pdf --missing` listed every row, all with a live PDF in the checkout.
+ *
+ * The raw tracker spelling is the one that resolves to the workspace the user
+ * ran the command in, which is the same choice `resolveWorkspaceRootFor()`
+ * documents for #3169 and #2471. `CAREER_OPS_PDF_INDEX` still overrides it.
+ *
+ * @param {string} rootDir - The career-ops data root directory.
+ * @returns {string} Absolute path to the PDF manifest.
+ */
+export function resolvePdfIndexPathFor(rootDir) {
+  return process.env.CAREER_OPS_PDF_INDEX
+    || join(resolveWorkspaceRootFor(rootDir), 'data', 'pdf-index.tsv');
+}
+
+/**
  * Convert the tracker path into one stable absolute spelling before hashing it.
  *
  * Equivalent tracker paths can be written in multiple ways, such as a relative

@@ -35,7 +35,7 @@
 import { copyFileSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, closeSync, statSync, unlinkSync } from 'fs';
 import { basename, dirname, join, relative, resolve, sep } from 'path';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
-import { pathIsInside, pathIsInsideCanonical, resolvePdfIndexPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
+import { pathIsInside, pathIsInsideCanonical, resolvePdfIndexPathFor, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { parseTrackerRows, parsePdfIndex } from './find.mjs';
 import { applyManifestRow } from './generate-pdf.mjs';
@@ -165,7 +165,7 @@ export async function main(argv = process.argv.slice(2)) {
     return 1;
   }
   const rows = parseTrackerRows(readFileSync(trackerPath, 'utf-8'));
-  const manifestPath = resolvePdfIndexPath(trackerPath);
+  const manifestPath = resolvePdfIndexPathFor(dataRoot);
   const readIndex = () => (existsSync(manifestPath) ? readFileSync(manifestPath, 'utf-8') : '');
 
   if (opts.missing) {

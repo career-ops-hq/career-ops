@@ -26,7 +26,7 @@
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve, dirname } from 'path';
 import { extractTrackerReportNumbers, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
-import { rebuildRow, resolveTrackerPath, resolvePdfIndexPath, openTrackerTransaction, writeFileAtomic, backupFileAtomically, resolveWorkspaceRoot, pathIsInsideCanonical } from './tracker-utils.mjs';
+import { rebuildRow, resolveTrackerPath, resolvePdfIndexPathFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, resolveWorkspaceRoot, pathIsInsideCanonical } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
@@ -383,9 +383,11 @@ if (isMainModule(import.meta.url)) {
     // a natural exit lets piped output (--json) flush.
     process.exitCode = await syncTrackerPdfFlags({
       appsFile,
-      // Derived from the TRACKER, not from this script's location, so a redirected
-      // CAREER_OPS_TRACKER moves the whole workspace together (#2471).
-      pdfManifest: resolvePdfIndexPath(appsFile),
+      // Derived from the TRACKER's workspace, not from this script's location, so a
+      // redirected CAREER_OPS_TRACKER moves the whole workspace together (#2471).
+      // Root-based, so a symlinked tracker file still finds the manifest that sits
+      // beside the link rather than one beside its target (#5374).
+      pdfManifest: resolvePdfIndexPathFor(DATA_ROOT),
       dataRoot: DATA_ROOT,
       flags,
     });
