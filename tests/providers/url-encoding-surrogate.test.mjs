@@ -623,6 +623,7 @@ try {
     'aldi-nord.mjs',
     'alibaba.mjs',
     'apple.mjs',
+    'appone.mjs',
     'arbeitsagentur.mjs',
     'bamboohr.mjs',
     'bite.mjs',

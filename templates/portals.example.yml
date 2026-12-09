@@ -1529,6 +1529,10 @@ search_queries:
 #   jazzhr          <tenant>.applytojob.com or <tenant>.applytojob.com/apply
 #   applicantpro    <tenant>.applicantpro.com (ApplicantPro / isolved Talent Acquisition; also a
 #                   www.applicantpro.com/openings/<tenant>/… link. One entry per tenant subdomain)
+#   applicantstack  <board>.applicantstack.com (ApplicantStack openings table; one entry per board subdomain)
+#   appone          jobs.appone.com/<board>  (AppOne career portal; one entry per board)
+#   careerplug      <board>.careerplug.com  (CareerPlug job list; one entry per board subdomain)
+#   hiringthing     <board>.hiringthing.com  (HiringThing careers page; vendor host only, a custom domain needs provider: hiringthing)
 #   pythonorg       python.org/jobs
 #   generalist-world generalist.world/jobs/  (curated generalist / operator roles board; SSR HTML, one fetch; or provider: generalist-world)
 #   applitrack      www.applitrack.com/<district>/onlineapp/  (Frontline AppliTrack K-12 board; optional default_location: "City, ST" is appended to site names that name no place)
@@ -2182,6 +2186,32 @@ search_queries:
 #     fetchDetails: false # optional: true fetches each posting's JSON-LD page for the description
 #     detailLimit: 25     # optional max detail calls when fetchDetails=true (max 100)
 #     # domainId: 12345   # optional: pin the site id instead of reading it from /jobs/
+#   enabled: true
+#
+# - name: Example ApplicantStack Co
+#   # ApplicantStack board. Auto-detects any <board>.applicantstack.com host. Reads the
+#   # server-rendered openings table; the host's robots.txt states Crawl-delay: 5, which is
+#   # the pause between pages.
+#   careers_url: https://exampleco.applicantstack.com/x/openings
+#   max_pages: 20          # optional cap on pages (default 20, max 100)
+#   enabled: true
+#
+# - name: Example AppOne Co
+#   # AppOne career portal. Auto-detects jobs.appone.com/<board>. One JSON request returns the whole board.
+#   careers_url: https://jobs.appone.com/exampleco
+#   enabled: true
+#
+# - name: Example CareerPlug Co
+#   # CareerPlug board. Auto-detects any <board>.careerplug.com host. Walks /jobs?page=N until an empty page.
+#   careers_url: https://exampleco.careerplug.com/jobs
+#   max_pages: 50          # optional cap on pages (default 50, max 200)
+#   enabled: true
+#
+# - name: Example HiringThing Co
+#   # HiringThing board. Auto-detects any <board>.hiringthing.com host; one request lists every open posting.
+#   # A white-labelled custom domain is not auto-detected: add `provider: hiringthing` and the
+#   # <board>.hiringthing.com address as api: instead.
+#   careers_url: https://exampleco.hiringthing.com/
 #   enabled: true
 #
 # - name: Example PeopleSoft Co
