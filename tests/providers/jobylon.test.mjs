@@ -208,5 +208,7 @@ test('employment_type maps to employmentType; a non-array container throws; an i
   assert.equal(jobs[0].employmentType, 'full_time');
   assert.equal('employmentType' in jobs[1], false);
   await assert.rejects(jobylon.fetch(entry, makeCtx("<script>JBL.embed_v2['jobs'] = null;</script>")), /not an array assignment/);
+  await assert.rejects(jobylon.fetch(entry, makeCtx("<script>JBL.embed_v2['jobs'] = [\n</script>")), /never closed/);
+  assert.deepEqual(await jobylon.fetch(entry, makeCtx("<script>JBL.embed_v2['jobs'] = [];</script>")), []);
   assert.deepEqual(await jobylon.fetch(entry, makeCtx(page(jobLiteral({ id: '1', url: '/jobs/1-internal/', is_internal: 'true' })))), []);
 });

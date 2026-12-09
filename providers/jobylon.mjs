@@ -113,6 +113,10 @@ export function parseJobylonEmbed(html, board) {
     throw new Error(`jobylon: ${MARKER} in the widget page for ${board} is not an array assignment (payload changed?)`);
   }
   const end = html.slice(start).search(/\n\s*\];/);
+  // ...and it must be closed: an unterminated array is a truncated or changed page, not an empty board.
+  if (end < 0 && !/^\s*=\s*\[\s*\]/.test(html.slice(start + MARKER.length, start + MARKER.length + 64))) {
+    throw new Error(`jobylon: ${MARKER} in the widget page for ${board} is never closed (page truncated or payload changed?)`);
+  }
   const block = end < 0 ? html.slice(start) : html.slice(start, start + end);
   const starts = [...block.matchAll(/\bid:\s*'([^'\\\n]*)',\s*\n\s*url:/g)];
   /** @type {import('./_types.js').Job[]} */
