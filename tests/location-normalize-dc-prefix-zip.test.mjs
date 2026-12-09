@@ -73,3 +73,10 @@ test('a marker that repeats to nothing leaves no place', () => {
   assert.deepEqual(normalizeLocation('Hybrid: Hybrid'), { location: '', workMode: 'hybrid', metro: '' });
   assert.equal(normalizeLocation('Hybrid: Austin, TX').location, 'Austin, TX');
 });
+
+test('trailing hybrid marker beats a leading on-site marker', () => {
+  assert.equal(normalizeLocation('On-site - Austin, TX (Hybrid)').workMode, 'hybrid');
+  assert.equal(normalizeLocation('On-site - Austin, TX (Hybrid)').location, 'Austin, TX');
+  assert.equal(normalizeLocation('Hybrid - Austin, TX (On-site)').workMode, 'hybrid');
+  assert.equal(normalizeLocation('On-site - Austin, TX').workMode, 'onsite');
+});
