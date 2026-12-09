@@ -195,10 +195,18 @@ func canonicalRegionPart(part string) string {
 		// ("TX or CA", "TX/CA") keeps its capitals, wherever punctuation sits.
 		// A lowercase run ("tx") and a connector run ("OR" the conjunction)
 		// keep the title case.
+		// Pair each raw run with the same-position run of the cased word. Casing
+		// can change byte lengths ("İSTANBUL" -> "İstanbul"), so offsets of the
+		// raw word never index the cased one; only the run sequence aligns.
+		idxs := reLetterRun.FindAllStringIndex(cased[i], -1)
+		rawRuns := reLetterRun.FindAllString(w, -1)
+		if len(idxs) != len(rawRuns) {
+			continue
+		}
 		var b strings.Builder
 		last := 0
-		for _, loc := range reLetterRun.FindAllStringIndex(w, -1) {
-			run := w[loc[0]:loc[1]]
+		for j, loc := range idxs {
+			run := rawRuns[j]
 			b.WriteString(cased[i][last:loc[0]])
 			if len([]rune(run)) == 2 && run == strings.ToUpper(run) && regionCodes[run] && !locationConnectors[strings.ToLower(run)] {
 				b.WriteString(run)
