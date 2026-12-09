@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import "../helpers/web-ts-alias-loader.mjs";
-import { MAX_ADD_BATCH_BYTES, addInBatches, batchOffersForAdd, utf8Bytes } from "../../src/lib/explore-add-batches.mjs";
+import { MAX_ADD_BATCH_BYTES, addInBatches, batchOffersForAdd, readAddOutcome, utf8Bytes } from "../../src/lib/explore-add-batches.mjs";
 
 // "Add all" sends the whole addable list in one request, and a scan puts no
 // ceiling on that list. These cases pin the batching that keeps every request
@@ -81,7 +81,7 @@ test("an offer bigger than the whole budget still gets a batch of its own", () =
 });
 
 test("the provider sends batches through addInBatches and finalises in a finally", () => {
-  assert.match(PROVIDER, /import\s*{\s*addInBatches,\s*batchOffersForAdd\s*}\s*from\s*"@\/lib\/explore-add-batches\.mjs"/);
+  assert.match(PROVIDER, /import\s*{\s*addInBatches,\s*batchOffersForAdd,\s*readAddOutcome\s*}\s*from\s*"@\/lib\/explore-add-batches\.mjs"/);
   assert.match(PROVIDER, /batches: batchOffersForAdd\(fresh\)/);
   // The body carries one batch, not the whole list.
   assert.match(PROVIDER, /JSON\.stringify\(\{ offers: batch \}\)/);
@@ -216,4 +216,57 @@ test("a batched add lands every offer through the real route", async () => {
     }
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// A successful response has to carry a JSON body. A 200 whose body cannot be
+// read is a batch that did not go through, not one that added nothing: counted
+// as zero additions it reads as success, the error is cleared, and the later
+// batches go out as if this one had landed.
+test("a 200 whose body cannot be read fails the batch instead of counting zero", async () => {
+  const broken = new Response("", { status: 200, headers: { "content-type": "application/json" } });
+  await assert.rejects(() => readAddOutcome(broken));
+});
+
+test("a broken 200 stops the run and keeps what the earlier batches added", async () => {
+  const json = (body, status) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const sent = [];
+  const result = await addInBatches({
+    batches: [batchOf(2), batchOf(2, 2), batchOf(2, 4)],
+    post: async (batch) => {
+      sent.push(batch.length);
+      return readAddOutcome(sent.length === 1
+        ? json({ added: batch.length }, 200)
+        : new Response("", { status: 200, headers: { "content-type": "application/json" } }));
+    },
+  });
+
+  assert.deepEqual(result, { added: 2, failure: { kind: "connection" } });
+  assert.deepEqual(sent, [2, 2], "the batches after the unreadable one are not sent");
+});
+
+test("a valid body still reports what the route added", async () => {
+  const r = new Response(JSON.stringify({ added: 3 }), { status: 200, headers: { "content-type": "application/json" } });
+  assert.deepEqual(await readAddOutcome(r), { ok: true, added: 3, status: 200, error: undefined });
+});
+
+test("a 200 carrying an error is still a failure", async () => {
+  const r = new Response(JSON.stringify({ added: 0, error: "pipeline is locked" }), { status: 200, headers: { "content-type": "application/json" } });
+  assert.equal((await readAddOutcome(r)).ok, false);
+});
+
+test("a refusal keeps the fallback body, so its reason still reads", async () => {
+  const refused = new Response(JSON.stringify({ added: 0, error: "too large" }), { status: 413, headers: { "content-type": "application/json" } });
+  assert.deepEqual(await readAddOutcome(refused), { ok: false, added: 0, status: 413, error: "too large" });
+  // A gateway error page is not JSON at all, and must not throw: the status
+  // already says the batch failed.
+  const html = new Response("<html>gateway</html>", { status: 502, headers: { "content-type": "text/html" } });
+  assert.deepEqual(await readAddOutcome(html), { ok: false, added: 0, status: 502, error: undefined });
+});
+
+test("the provider reads the add response through readAddOutcome", () => {
+  assert.match(PROVIDER, /import\s*{\s*addInBatches,\s*batchOffersForAdd,\s*readAddOutcome\s*}\s*from\s*"@\/lib\/explore-add-batches\.mjs"/);
+  assert.match(PROVIDER, /return readAddOutcome\(r\);/);
+  // The exact inline parse the add flow used to run, so this cannot pass on the
+  // old code: it swallowed a successful response's body failure into `{}`.
+  assert.doesNotMatch(PROVIDER, /const d = \(await r\.json\(\)\.catch\(\(\) => \(\{\}\)\)\) as \{ added\?: number; error\?: string \};/);
 });

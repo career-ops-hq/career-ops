@@ -82,3 +82,26 @@ export async function addInBatches({ batches, post, onAdded }) {
   }
   return { added, failure: null };
 }
+
+/**
+ * Turn one add response into the outcome addInBatches reads.
+ *
+ * A successful response has to carry a JSON body. A 200 whose body cannot be
+ * read is a batch that did not go through, not one that added nothing: parsed
+ * with a fallback it becomes `{}`, which reads as `ok: true, added: 0`, so the
+ * run reports success, clears the error and sends the later batches as if this
+ * one had landed. The rejection is left to addInBatches, which stops the run and
+ * keeps what the earlier batches added. Non-OK responses keep the fallback: the
+ * status has already failed them, and the body only carries the reason, which is
+ * not JSON at all when a gateway answers.
+ *
+ * @param {Response} response
+ * @returns {Promise<{ok: boolean, added: number, status: number, error?: string}>}
+ * @throws when a successful response's body cannot be read as JSON
+ */
+export async function readAddOutcome(response) {
+  const body = response.ok
+    ? await response.json()
+    : await response.json().catch(() => ({}));
+  return { ok: response.ok && !body?.error, added: body?.added ?? 0, status: response.status, error: body?.error };
+}

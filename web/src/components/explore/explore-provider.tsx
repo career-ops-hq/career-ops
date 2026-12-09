@@ -23,7 +23,7 @@ import { MAX_OFFER_LIMIT } from "@/lib/whats-new.mjs";
 import { isAbortError, isScannerMissing } from "@/lib/explore-error.mjs";
 import { postNdjsonXhr } from "@/lib/post-ndjson-xhr.mjs";
 import { settledExploreUrl } from "@/lib/explore-url.mjs";
-import { addInBatches, batchOffersForAdd } from "@/lib/explore-add-batches.mjs";
+import { addInBatches, batchOffersForAdd, readAddOutcome } from "@/lib/explore-add-batches.mjs";
 import { createRunOwner } from "@/lib/explore-run.mjs";
 import { intlLocale, type T, type Vars } from "@/lib/i18n";
 
@@ -461,8 +461,8 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ offers: batch }),
           });
-          const d = (await r.json().catch(() => ({}))) as { added?: number; error?: string };
-          return { ok: r.ok && !d.error, added: d.added ?? 0, status: r.status, error: d.error };
+          // A successful response has to carry a JSON body: see readAddOutcome.
+          return readAddOutcome(r);
         },
         onAdded: (batch) => setAdded((s) => new Set([...s, ...batch.map((o) => o.url)])),
       });
