@@ -1,0 +1,144 @@
+// tests/all-in-comp.test.mjs — all-in compensation from flags and the
+// profile's current package. A component nobody gave is left out of the sum
+// and listed, never filled with an assumed value.
+//
+// Run:  node --test tests/all-in-comp.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  computeAllIn, matchGap, resolvePackageConstants, readPackageConstants, currentPackage, buildResult,
+} from '../all-in-comp.mjs';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const SCRIPT = join(ROOT, 'all-in-comp.mjs');
+
+function withProfile(text, fn) {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'career-ops-allin-'));
+  try {
+    if (text != null) {
+      mkdirSync(join(dataRoot, 'config'), { recursive: true });
+      writeFileSync(join(dataRoot, 'config', 'profile.yml'), text);
+    }
+    return fn(dataRoot);
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+}
+
+function run(args, dataRoot) {
+  const decoyCwd = mkdtempSync(join(tmpdir(), 'career-ops-allin-cwd-'));
+  try {
+    return spawnSync(process.execPath, [SCRIPT, ...args], {
+      cwd: decoyCwd,
+      encoding: 'utf-8',
+      timeout: 60_000,
+      env: { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_PROFILE: '' },
+    });
+  } finally {
+    rmSync(decoyCwd, { recursive: true, force: true });
+  }
+}
+
+const CURRENT = [
+  'compensation:',
+  '  current:',
+  '    base: 120000',
+  '    bonus_pct: 5',
+  '    match_pct: 6',
+  '    pto_days: 26',
+  '',
+].join('\n');
+
+test('the formula sums cash, match, health, PTO and equity, less the commute', () => {
+  const r = computeAllIn({ base: 100000, bonusPct: 10, matchPct: 5, health: 10000, ptoDays: 26, commuteMonthly: 100, equity: 5000 });
+  assert.equal(r.cashTC, 110000);
+  assert.equal(r.matchAmount, 5000);
+  assert.ok(Math.abs(r.ptoValue - 11000) < 1e-6);
+  assert.equal(r.commuteAnnual, 1200);
+  assert.ok(Math.abs(r.allIn - 139800) < 1e-6);
+});
+
+test('a component nobody gave adds nothing and is listed', () => {
+  const r = buildResult(['--base', '100000'], resolvePackageConstants(null));
+  assert.equal(r.allIn, 100000);
+  for (const label of ['bonus', '401k match', 'health', 'PTO', 'commute cost', 'equity']) {
+    assert.ok(r.notGiven.includes(`${label}: not given, left out`), label);
+  }
+  assert.equal(r.current, null);
+  assert.equal(r.verdict, null);
+});
+
+test('--range supplies the base as its midpoint and says so', () => {
+  const r = buildResult(['--range', '$100,000 - $140,000'], resolvePackageConstants(null));
+  assert.equal(r.components.base, 120000);
+  assert.match(r.notGiven[0], /--range midpoint \$120,000/);
+});
+
+test('a profile without compensation.current.base gives no comparison', () => {
+  const c = resolvePackageConstants({ target_range: '$150K-200K', current: { bonus_pct: 10 } });
+  assert.equal(currentPackage(c), null);
+});
+
+test('a current-package figure the profile lacks is left out and listed', () => {
+  const pkg = currentPackage(resolvePackageConstants({ current: { base: 90000 } }));
+  assert.equal(pkg.bonusPct, 0);
+  assert.equal(pkg.matchPct, 0);
+  assert.ok(pkg.notGiven.includes('bonus: not in profile data, left out'));
+  assert.ok(pkg.notGiven.includes('401k match: not in profile data, left out'));
+  assert.ok(pkg.notGiven.includes('PTO: not in profile data, left out'));
+});
+
+test('the match baseline defaults to the current match and can be set apart', () => {
+  assert.equal(resolvePackageConstants({ current: { match_pct: 6 } }).matchBaselinePct, 6);
+  assert.equal(resolvePackageConstants({ current: { match_pct: 6 }, match_baseline_pct: 3 }).matchBaselinePct, 3);
+  assert.equal(resolvePackageConstants(null).matchBaselinePct, null);
+  assert.ok(Math.abs(matchGap(4, 190000, 6).annualGap - 3800) < 1e-6);
+  assert.equal(matchGap(6, 190000, 6), null);
+  assert.equal(matchGap(null, 190000, 6), null);
+});
+
+test('a missing profile is no package; a malformed one throws', () => {
+  withProfile(null, (root) => {
+    assert.equal(readPackageConstants(root).current.base, null);
+  });
+  withProfile('compensation: [unclosed\n', (root) => {
+    assert.throws(() => readPackageConstants(root));
+  });
+});
+
+test('the CLI reads compensation.current from the data root and compares', () => {
+  withProfile(CURRENT, (root) => {
+    const r = run(['--base', '130000', '--bonus', '5', '--match', '3', '--pto', '26', '--json'], root);
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.current.source, 'config/profile.yml compensation.current');
+    assert.equal(out.current.components.base, 120000);
+    assert.equal(out.current.components.matchPct, 6);
+    assert.ok(out.delta.dollars > 0);
+    assert.equal(out.match401kGap.baselinePct, 6);
+    assert.ok(Math.abs(out.match401kGap.annualGap - 3900) < 1e-6);
+  });
+});
+
+test('the CLI refuses a run with no base and no range', () => {
+  withProfile(null, (root) => {
+    const r = run(['--json'], root);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /--base or --range is required/);
+  });
+});
+
+test('--self-test passes', () => {
+  withProfile(null, (root) => {
+    const r = run(['--self-test'], root);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /self-test OK/);
+  });
+});
