@@ -736,6 +736,7 @@ async function main() {
     const factOptions = {
       label: "cover letter",
       planTexts: letterInputTexts(payload),
+      targetIsHtml: true,
     };
     const factCheck = assertFacts(html, factOptions);
     // Ahead of the verdict, because it qualifies it: with no config the phrase
