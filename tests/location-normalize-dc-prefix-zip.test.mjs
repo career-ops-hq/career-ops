@@ -68,3 +68,8 @@ test('a repeated mode marker is stripped once canonicalized', () => {
   const once = normalizeLocation('Hybrid - Hybrid - Austin, TX');
   assert.equal(normalizeLocation(once.location).location, once.location);
 });
+
+test('a marker that repeats to nothing leaves no place', () => {
+  assert.deepEqual(normalizeLocation('Hybrid: Hybrid'), { location: '', workMode: 'hybrid', metro: '' });
+  assert.equal(normalizeLocation('Hybrid: Austin, TX').location, 'Austin, TX');
+});
