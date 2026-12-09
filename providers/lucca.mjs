@@ -106,13 +106,17 @@ export function parseLuccaBoard(html, slug, company) {
   const seen = new Set();
   // Forward-only card scan: each card runs from its opening tag to the next `</li>` and the
   // scan resumes after it, so repeated openers without closers cannot be rescanned per opener.
-  const lower = source.toLowerCase();
+  // Closers are found case-insensitively in `source` itself (never in a lower-cased copy, whose
+  // length can differ: "İ" lower-cases to two code units), so every offset stays valid.
+  const closeRe = /<\/li>/gi;
   OFFER_OPEN_RE.lastIndex = 0;
   let open;
   while ((open = OFFER_OPEN_RE.exec(source)) !== null) {
     const cardStart = open.index + open[0].length;
-    const cardEnd = lower.indexOf('</li>', cardStart);
-    if (cardEnd === -1) throw new Error('lucca: a job offer card has no closing </li> — the board markup changed');
+    closeRe.lastIndex = cardStart;
+    const closer = closeRe.exec(source);
+    if (!closer) throw new Error('lucca: a job offer card has no closing </li> — the board markup changed');
+    const cardEnd = closer.index;
     OFFER_OPEN_RE.lastIndex = cardEnd + 5;
     const m = [null, source.slice(cardStart, cardEnd)];
     const link = LINK_RE.exec(m[1]);

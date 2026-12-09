@@ -51,6 +51,11 @@ for (const [label, want] of [['Fixed-term', 'temporary'], ['Internship | 3 - 6 m
   let err; try { parseLuccaBoard(`<body class="jobBoard">${'<li class="jobBoard-offers-item">'.repeat(40000)}`, 'exampleco', 'X'); } catch (e) { err = e; }
   check(/closing <\/li>/.test(err?.message ?? '') && Date.now() - t0 < 2000, 'repeated offer openers without closers are rejected in linear time');
 }
+{
+  // "İ" lower-cases to two code units; offsets must stay in the original text so the next card is not skipped.
+  const jobs = parseLuccaBoard(board([offer('a-1', 'İstanbul Engineer').trim(), offer('b-2', 'Second Role').trim().replace('</li>', '</LI>'), offer('c-3', 'Third Role').trim()]), 'exampleco', 'X');
+  check(jobs.length === 3 && jobs[0].title === 'İstanbul Engineer' && jobs[1].title === 'Second Role', 'a length-changing lower-case in a card does not drop the adjacent card; </LI> closes a card');
+}
 const entry = { name: 'ExampleCo', careers_url: 'https://jobs.world.luccasoftware.com/exampleco' };
 const U = 'https://jobs.world.luccasoftware.com/exampleco';
 
