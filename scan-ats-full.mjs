@@ -2320,6 +2320,7 @@ async function main() {
             domainFilterActive: Boolean(domainFilter),
             domainGatedBoards,
             domainGatedPostings,
+            ...(ignoredScanSettings.length ? { ignoredSettings: ignoredScanSettings } : {}),
             saved,
             offers: partial,
           }) + '\n', () => process.exit(0));

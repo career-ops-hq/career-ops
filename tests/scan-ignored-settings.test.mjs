@@ -6,7 +6,7 @@
 // same list so a caller can tell two runs of one portals.yml apart.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -138,4 +138,25 @@ job_boards: []
   assert.doesNotMatch(result.stderr, /does not read it/);
   const receipt = JSON.parse(result.stdout);
   assert.equal('ignored_settings' in receipt, false);
+});
+
+test('an empty visa_filter mapping is on in scan.mjs, so the full sweep reports it', () => {
+  assert.deepEqual(ignoredSettings({ visa_filter: {} }, 'scan-ats-full.mjs'), ['visa_filter']);
+  assert.deepEqual(ignoredSettings({ visa_filter: { enabled: true } }, 'scan-ats-full.mjs'), ['visa_filter']);
+  assert.deepEqual(ignoredSettings({ visa_filter: { enabled: false } }, 'scan-ats-full.mjs'), []);
+});
+
+test('the unread seniority_boost warning does not claim another path applies it', () => {
+  const lines = [];
+  warnIgnoredSettings(['title_filter.seniority_boost'], 'scan.mjs', (line) => lines.push(line));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /no scan path reads it/);
+  assert.doesNotMatch(lines[0], /Another scan path applies it/);
+});
+
+test('the full sweep SIGTERM payload carries ignoredSettings', () => {
+  const src = readFileSync(join(ROOT, 'scan-ats-full.mjs'), 'utf-8');
+  const early = src.slice(src.indexOf('stoppedEarly: true'));
+  const block = early.slice(0, early.indexOf('offers: partial'));
+  assert.match(block, /ignoredSettings: ignoredScanSettings/);
 });
