@@ -17,3 +17,11 @@ func TestStatsPayRejectsAusDollarPrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestIsDollarPayRejectsCompositeForeignPrefixes(t *testing.T) {
+	for _, in := range []string{"CAN$140K", "CAD$140K", "AUD$140K", "SGD$140K", "HKD$140K"} {
+		if isDollarPay(in) {
+			t.Errorf("%s counted as dollars", in)
+		}
+	}
+}

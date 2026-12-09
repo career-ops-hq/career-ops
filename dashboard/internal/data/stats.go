@@ -289,8 +289,9 @@ func isDollarPay(payRange string) bool {
 // foreignDollarPrefixes are the country letters that turn "$" into another
 // dollar currency, from the same set derive.go reads after a range.
 var foreignDollarPrefixes = map[string]bool{
-	"A": true, "AU": true, "AUS": true, "C": true, "CA": true, "NZ": true, "S": true,
-	"SG": true, "HK": true, "MX": true, "R": true, "NT": true,
+	"A": true, "AU": true, "AUS": true, "AUD": true,
+	"C": true, "CA": true, "CAN": true, "CAD": true, "NZ": true, "NZD": true, "S": true,
+	"SG": true, "SGD": true, "HK": true, "HKD": true, "MX": true, "MXN": true, "R": true, "NT": true,
 }
 
 // ScoreTierLabels names the fit-quality tiers, best first. ComputeStatsMetrics
