@@ -347,3 +347,15 @@ test('sortNewestFirst: drops a directory entry instead of returning it (readdirS
     assert.deepEqual(result, [basename(join(outputDir, 'exists.pdf'))]);
   });
 });
+
+test('locateTailoredPdf: company fallback skips a numbered CV made for another report', async () => {
+  await withFixture(
+    [['080-acme-cv-jane-doe-2026-01-02.pdf', 0]],
+    async (outputDir) => {
+      const other = await locateTailoredPdf({ n: '81', company: 'Acme', application: '', kind: 'cv' });
+      assert.ok(!('file' in other), 'report 81 must not be served report 80\'s CV');
+      const own = await locateTailoredPdf({ n: '80', company: 'Acme', application: '', kind: 'cv' });
+      assert.equal('file' in own ? own.file : '', join(outputDir, '080-acme-cv-jane-doe-2026-01-02.pdf'));
+    },
+  );
+});

@@ -10,6 +10,7 @@ import { isNestedCheckout, trackedFiles } from '../lib/mjs-files.mjs';
 import { localToday } from '../lib/local-today.mjs';
 import { getCareerOpsRoot } from '../path-resolver.mjs';
 import { describeDrift, diffSnapshots, snapshotDataRoot } from './data-root-guard.mjs';
+import { refused } from './helpers/refusal.mjs';
 import { REQUIRED_TOOL_ENV, toolRequired } from './required-tools.mjs';
 import { annotations, recapLines, stepSummary } from './failure-recap.mjs';
 import { formatManifest, looseManifest } from '../seeds/employers-fold.mjs';
@@ -276,6 +277,23 @@ export const DEFAULT_SCRIPT_TIMEOUT_MS = 30_000;
  * Windows gets double the factor for the doubled baseline.
  */
 export const NODE_TEST_BUDGET_FACTOR = process.platform === 'win32' ? 8 : 4;
+
+/**
+ * Suites whose own work is slow, as a multiple of the default node:test budget.
+ * employers-fold validates copies of the whole employer registry (about 50s
+ * alone), so a pool of busy cores pushes it past 120s.
+ */
+const SLOW_NODE_TEST_MULTIPLIER = new Map([['tests/employers-fold.test.mjs', 3]]);
+
+/**
+ * The budget in ms for one node:test suite.
+ *
+ * @param {string} rel - Repo-relative path of the suite.
+ * @returns {number}
+ */
+export function nodeTestBudgetMs(rel) {
+  return DEFAULT_SCRIPT_TIMEOUT_MS * NODE_TEST_BUDGET_FACTOR * (SLOW_NODE_TEST_MULTIPLIER.get(rel.replace(/\\/g, '/')) ?? 1);
+}
 
 let passed = 0;
 let failed = 0;
@@ -800,37 +818,48 @@ export function lastRunFailure() {
   return lastFailure;
 }
 
-// A V8 stack frame as Node prints it for an uncaught exception:
-// `    at fn (/path/file.mjs:12:5)`, `    at /path/file.mjs:12:5`.
-const STACK_FRAME_RE = /^ {4}at \S.*:\d+:\d+\)?$/m;
+/**
+ * How a failed run() ended, in the words a CI line should use.
+ *
+ * A timed-out `node --test` child does not look signalled: node handles
+ * SIGTERM and exits 1, so the record has status 1, signal null and only
+ * code 'ETIMEDOUT' to say the budget ran out. Reading the signal alone reports
+ * that as an assertion failure (#8375).
+ *
+ * @param {{status: number|null, signal: string|null, code: string|null}|null} failure lastRunFailure()
+ * @param {number} budgetMs the timeout the run() was given
+ * @returns {string} `killed after Ns`, `killed: <signal>` or `exit <status>`
+ */
+export function describeRunEnd(failure, budgetMs) {
+  if (failure?.code === 'ETIMEDOUT') return `killed after ${budgetMs / 1000}s`;
+  // Killed by something other than the timeout (OOM killer, a CI cancel).
+  if (failure?.signal) return `killed: ${failure.signal}`;
+  return `exit ${failure?.status ?? '?'}`;
+}
 
 /**
  * Run a command that is expected to refuse its input, and report whether it
  * refused it the intended way.
  *
- * `run(...) === null` is not that check. run() returns null for every failure:
- * the intended rejection, but also an uncaught TypeError (Node exits 1 for that
- * too), a signal, and the 30 s timeout. A script that crashed on the bad input
- * therefore read as "correctly rejected". This requires the expected exit
- * status, no signal, the expected message on stderr, and no stack trace there,
- * so a crash whose text happens to contain the message still fails.
+ * `run(...) === null` is not that check: run() returns null for every failure,
+ * a crash and a timeout included. This applies refused() from
+ * helpers/refusal.mjs to the failed run: the expected exit status, no signal,
+ * the expected message on stderr and/or stdout, and no stack trace on stderr.
  *
  * @param {string} cmd - Executable, resolved through the run() allowlist.
  * @param {string[]} args - Argument vector.
- * @param {{stderr: string|RegExp, status?: number|null}} expected - The rejection:
- *   a substring (or pattern) stderr must contain, and the exit status (default 1).
- *   A signal-killed child has status null; it still never passes, since any
- *   signal is refused.
+ * @param {{stderr?: string|RegExp, stdout?: string|RegExp, status?: number}} expected -
+ *   The rejection, as refused() takes it. At least one message is required.
  * @param {object} [opts={}] - Passed through to run().
  * @returns {boolean} True only for the intended rejection. On false,
  *   formatRunFailure() describes what the child actually did.
  */
-export function runRejects(cmd, args, { stderr, status = 1 }, opts = {}) {
+export function runRejects(cmd, args, expected, opts = {}) {
+  if (expected.stderr === undefined && expected.stdout === undefined) {
+    throw new Error('runRejects() needs an expected stderr or stdout message');
+  }
   if (run(cmd, args, opts) !== null) return false;
-  const f = lastFailure;
-  if (!f || f.signal !== null || f.status !== status) return false;
-  if (STACK_FRAME_RE.test(f.stderr)) return false;
-  return typeof stderr === 'string' ? f.stderr.includes(stderr) : stderr.test(f.stderr);
+  return refused(lastFailure, expected);
 }
 
 /**

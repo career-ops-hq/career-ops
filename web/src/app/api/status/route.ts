@@ -1,7 +1,10 @@
 import fs from "node:fs";
-import { rootScript } from "@/lib/career-ops";
+import { pathToFileURL } from "node:url";
+import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { runSetStatus } from "@/lib/core-cli";
 import { canonicalizeStatus } from "@/lib/core/states";
+import { readTrackerFile } from "@/lib/core/tracker-files.mjs";
+import { soleMarkdownLinkTarget } from "@/lib/posting-url.mjs";
 import { parseCliJson, trackerRowArg, clientErrorMessage } from "@/lib/status-cli.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
@@ -50,7 +53,7 @@ const CLIENT_ERROR_CODES = new Set(["usage", "invalid-state", "undo-unknown-prio
 // the document from the end rather than from the first `{`.
 
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ n?: string; status?: string; undo?: boolean; expectStatus?: unknown }>(req);
+  const body = await readJsonObject<{ n?: string; status?: string; undo?: boolean; expectStatus?: unknown; expectReport?: unknown }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
   const { n, status } = body;
   // The status the caller DISPLAYED, forwarded as --expect-status. Optional, so
@@ -63,9 +66,13 @@ export async function POST(req: Request) {
     return Response.json({ error: "expectStatus must be the displayed status" }, { status: 400 });
   }
   const expect = typeof expectStatus === "string" ? expectStatus.trim() : null;
+  const report = body.expectReport;
+  if (report !== undefined && (typeof report !== "string" || !soleMarkdownLinkTarget(report))) {
+    return Response.json({ error: "expectReport must be the displayed Report link" }, { status: 400 });
+  }
   // {n, undo: true} takes back the row's last logged change (set-status.mjs
   // --undo). The CLI picks the status to restore, so there is none to check.
-  if (body.undo === true) return writeStatus(n, null, expect);
+  if (body.undo === true) return writeStatus(n, null, expect, report);
   if (!n || typeof status !== "string" || !status.trim()) {
     return Response.json({ error: "n and status required" }, { status: 400 });
   }
@@ -83,10 +90,24 @@ export async function POST(req: Request) {
   if (!canon) {
     return Response.json({ error: `not a canonical status: ${status}` }, { status: 400 });
   }
-  return writeStatus(n, canon, expect);
+  return writeStatus(n, canon, expect, report);
 }
 
-async function writeStatus(n: unknown, canon: string | null, expect: string | null) {
+async function expectedTrackerIdentity(row: string, report: string): Promise<string | null> {
+  const content = readTrackerFile(careerOpsRoot());
+  if (content === null) return null;
+  // Match the exact displayed Report cell in the same parser the core writer
+  // uses. Its row hash then guards against changes before the writer locks.
+  const parserUrl = pathToFileURL(rootScript("tracker-parse")).href;
+  const { resolveColumns, parseTrackerRow, trackerRowIdentity } = await import(/* webpackIgnore: true */ parserUrl);
+  const lines = content.split("\n");
+  const options = { allowTabs: true, allowIndentation: true };
+  const columns = resolveColumns(lines, options);
+  const matches = lines.map((line) => parseTrackerRow(line, columns, options)).filter((candidate) => candidate?.num === Number(row));
+  return matches.length === 1 && matches[0].report === report ? trackerRowIdentity(matches[0]) : null;
+}
+
+async function writeStatus(n: unknown, canon: string | null, expect: string | null, report?: string) {
   // Same reason the status is checked above: answer a bad request before paying
   // for a process spawn and a tracker lock. `n` is typed as a string but arrives
   // from untrusted JSON, so it can be an array or an object, and `String(n)`
@@ -112,6 +133,19 @@ async function writeStatus(n: unknown, canon: string | null, expect: string | nu
     );
   }
 
+  let identity: string | null = null;
+  if (report !== undefined) {
+    try {
+      identity = await expectedTrackerIdentity(row, report.trim());
+    } catch (error) {
+      console.error("/api/status: tracker identity could not be checked", error);
+      return Response.json({ error: "Could not verify the tracker row" }, { status: 500 });
+    }
+    if (!identity) {
+      return Response.json({ error: "The tracker row changed. Reload and choose again.", code: "row-changed" }, { status: 409 });
+    }
+  }
+
   // --row: `n` is the tracker's # column, the same key this route has always
   // matched on. It is NOT a report number — the two counters diverge
   // permanently — so naming the number space is required, not cosmetic.
@@ -134,6 +168,7 @@ async function writeStatus(n: unknown, canon: string | null, expect: string | nu
     "--detach-jd-archive",
     "--json",
     ...(expect ? ["--expect-status", expect] : []),
+    ...(identity ? ["--expect-row", identity] : []),
   ]);
   const parsed = parseCliJson(stdout);
 
@@ -181,12 +216,30 @@ async function writeStatus(n: unknown, canon: string | null, expect: string | nu
     return Response.json({ error: "status update returned no result" }, { status: 500 });
   }
 
-  // Response shape is unchanged for existing callers; `changed` and
-  // `statusLogged` are additive.
+  // Response shape is unchanged for existing callers; `changed`,
+  // `statusLogged` and `followupSeeded` are additive.
+  //
+  // followupSeeded is forwarded rather than recomputed: since #3470 the CLI
+  // seeds the follow-up itself on a transition into Applied, so the web
+  // inherits the behaviour by delegating and has nothing of its own to do
+  // here. Only the fields the feedback reads are picked: on a failed seed the
+  // CLI adds `error` with err.message, which can carry an absolute path, and
+  // this route keeps those out of response bodies (see the stderr branches
+  // above). The raw error stays in the CLI output.
+  const seed = parsed.followupSeeded as { seeded?: unknown; nextDate?: unknown; reason?: unknown } | null | undefined;
   return Response.json({
     ok: true,
     status: canon ?? parsed.newStatus,
     changed: parsed.changed === true,
     statusLogged: parsed.statusLogged === true,
+    ...(seed && typeof seed === "object"
+      ? {
+          followupSeeded: {
+            seeded: seed.seeded === true,
+            nextDate: typeof seed.nextDate === "string" ? seed.nextDate : null,
+            ...(typeof seed.reason === "string" ? { reason: seed.reason } : {}),
+          },
+        }
+      : {}),
   });
 }

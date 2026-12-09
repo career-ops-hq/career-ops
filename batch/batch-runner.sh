@@ -137,6 +137,7 @@ CLI=claude
 RATE_LIMIT_SLEEP=300
 WORKER_TIMEOUT=1800
 THIN_ACTION=webfetch   # webfetch | skip | browser-extract: what to do when the JD is still empty after the prefetch and the ATS API fallback
+LIVENESS_GATE=false   # --liveness-gate: run check-liveness.mjs before each worker and skip a posting it finds closed
 BATCH_PAUSED=false
 EVIDENCE_FRESHNESS_JSON=""   # set once per run by check_evidence_freshness
 STATUS_ONLY=false
@@ -190,6 +191,11 @@ Options:
                        renders the page with browser-extract.mjs (headless Chromium,
                        zero model tokens, needs 'npx playwright install chromium') and
                        hands the recovered text to the worker
+  --liveness-gate      Before each worker, run check-liveness.mjs (zero model tokens, no
+                       scan-history writes). A posting it finds closed is recorded as
+                       skipped ("posting closed (liveness)") and listed in the run
+                       summary; a check that cannot decide (network error, blocked
+                       page, no browser) lets the worker run
   --rate-limit-sleep N Maximum adaptive retry delay in seconds; 0 pauses immediately
                        (default: 300; range: 0–2147483647; claude and grok)
   --status             Show batch progress and a per-job table, then exit
@@ -284,6 +290,7 @@ while [[ $# -gt 0 ]]; do
       esac
       shift 2
       ;;
+    --liveness-gate) LIVENESS_GATE=true; shift ;;
     --worker-timeout)
       if [[ $# -lt 2 ]] || ! [[ "$2" =~ ^[0-9]+$ ]]; then
         echo "ERROR: --worker-timeout must be a non-negative integer (seconds)."
@@ -821,6 +828,37 @@ log_discard() {
 }
 
 
+# Zero-token liveness gate (--liveness-gate). Runs check-liveness.mjs on one URL
+# without recording anything, and prints the reason and returns 3 only when it
+# reports the posting expired. Every other outcome (active, uncertain, a failed
+# or timed-out run, a missing script) returns 0 so the worker still runs: an
+# unreachable posting is never dropped. check-liveness.mjs does not print an
+# "expired" line for an unreadable page, so that line is closure evidence.
+# LIVENESS_CHECK_SCRIPT is overridable for tests.
+liveness_gate_check() {
+  local url="$1"
+  local script="${LIVENESS_CHECK_SCRIPT:-$PROJECT_DIR/check-liveness.mjs}"
+  [[ -f "$script" ]] || return 0
+  local out rc=0
+  if command -v timeout >/dev/null 2>&1; then
+    out=$(timeout 120 node "$script" --no-record --no-fallback "$url" 2>/dev/null) || rc=$?
+  else
+    out=$(node "$script" --no-record --no-fallback "$url" 2>/dev/null) || rc=$?
+  fi
+  # An expired result exits 1 after printing the Results: summary, which comes
+  # only after cleanup. Any other status (timeout 124, a signal, a fatal error
+  # before the summary) is an unfinished check, so the worker runs.
+  [[ "$rc" -eq 1 ]] || return 0
+  printf '%s\n' "$out" | grep -q '^Results: ' || return 0
+  local reason
+  reason=$(printf '%s\n' "$out" | awk '/^❌ expired/ { getline; sub(/^[[:space:]]+/, ""); print; exit }')
+  if printf '%s\n' "$out" | grep -q '^❌ expired'; then
+    printf '%s' "$reason" | tr -c '[:print:]' ' ' | head -c 160
+    return 3
+  fi
+  return 0
+}
+
 # The mode a plain redirect gives a new file (0644 under umask 022). mktemp
 # creates 0600, and the state file keeps the mode it has always had.
 STATE_FILE_MODE=$(printf '%o' "$(( 0666 & ~0$(umask) ))")
@@ -1239,6 +1277,27 @@ reserve_report_num_retrying() {
   return 1
 }
 
+# Print the hold line for a posting on data/blacklist.md, or nothing (#8735).
+# scan.mjs owns the match (#1742): a domain rule against the URL's host, a
+# company rule against the company in the notes, read the way --company reads
+# them (batch/company-scope.mjs). The URL and notes reach node as argv, never
+# as code. Tabs and line breaks are collapsed so the line fits one state cell.
+blacklist_hold_line() {
+  node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const [, project, file, url, notes] = process.argv;
+    const { loadBlacklist, findBlacklistEntry } = await import(pathToFileURL(`${project}/scan.mjs`).href);
+    const { companyOfNotes } = await import(pathToFileURL(`${project}/batch/company-scope.mjs`).href);
+    const entry = findBlacklistEntry(loadBlacklist(file), companyOfNotes(notes).trim(), url);
+    if (entry) {
+      const one = (t) => String(t ?? "").replace(/[\t\r\n]+/g, " ").trim();
+      const since = entry.since ? ` (since ${one(entry.since)})` : "";
+      const reason = entry.reason ? `: ${one(entry.reason)}` : "";
+      process.stdout.write(`blacklist "${one(entry.company)}"${since}${reason} - rerun in a session with "evaluate anyway" to evaluate`);
+    }
+  ' "$PROJECT_DIR" "$DATA_ROOT/data/blacklist.md" "$1" "$2"
+}
+
 # Process a single offer
 process_offer() {
   local id="$1" url="$2" source="$3" notes="$4"
@@ -1247,6 +1306,37 @@ process_offer() {
   started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   local retries
   retries=$(get_retries "$id")
+
+  # Blacklist gate (#8735, the batch side of #1742). A posting on the
+  # candidate's data/blacklist.md is held before a report number, a worker or
+  # any artifact exists, the same needs_confirmation hold an agency posting
+  # gets. A domain rule matches the URL; a company rule matches the company in
+  # the notes. The worker checks the JD's company again (batch-prompt.md Step
+  # 1.4). No file means no gate; a check that cannot run leaves the offer
+  # pending.
+  local blacklist_hold=""
+  if [[ -f "$DATA_ROOT/data/blacklist.md" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes"); then
+    echo "    ❌ Blacklist check failed for offer id=$id — leaving it pending for next run." >&2
+    return 1
+  fi
+  if [[ -n "$blacklist_hold" ]]; then
+    # A failed earlier attempt can leave its report and tracker addition. The
+    # failed row's report number is what keeps merge-tracker.mjs from merging
+    # them, and the hold row replaces it, so move them aside first.
+    local report_num
+    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
+    [[ -n "$report_num" && "$report_num" != "-" ]] || report_num="none"
+    quarantine_attempt_artifacts blacklist-hold
+    local blacklist_rc=0
+    update_state_retrying "$id" "$url" "needs_confirmation" "$started_at" "$started_at" "-" "-" "$blacklist_hold" "$retries" || blacklist_rc=$?
+    echo "    Needs confirmation: $url — $blacklist_hold"
+    if (( blacklist_rc == 2 )); then
+      echo "    ERROR: blacklist hold could not be persisted; stop and repair state before rerunning this posting." >&2
+      return 2
+    fi
+    return 0
+  fi
+
   local report_num
   if ! report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries"); then
     return 1
@@ -1429,6 +1519,13 @@ process_offer() {
   # the known ATS API hosts it resolves from the URL, so a private or unknown
   # host is a miss (exit 1), not a request.
   local jd_closed_note="$jd_rescue_closed_note"
+  if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" ]]; then
+    local _lv_reason _lv_rc=0
+    _lv_reason=$(liveness_gate_check "$url") || _lv_rc=$?
+    if [[ "$_lv_rc" -eq 3 ]]; then
+      jd_closed_note="posting closed (liveness): ${_lv_reason:-expired}"
+    fi
+  fi
   local jd_api_words=0
   if [[ ! -s "$jd_file" && -z "$jd_closed_note" && -f "$PROJECT_DIR/fetch-jd.mjs" ]]; then
     local jd_api_tmp jd_api_rc=0
@@ -1934,10 +2031,10 @@ process_offer() {
     if [[ "$parsed_status" == "needs_confirmation" ]]; then
       local question="${parsed_error:-Which agency did this posting come through?}"
       # A malformed/misattributed handoff stays held, never becomes retryable
-      # and never supplies an agency answer for a different posting.
+      # and never supplies an answer for a different posting.
       if ! node -e '
         const result = JSON.parse(process.argv[1]);
-        process.exit(result.reason === "agency_confirmation" &&
+        process.exit(["agency_confirmation", "blacklist"].includes(result.reason) &&
           result.url === process.argv[2] && String(result.id) === process.argv[3] ? 0 : 1);
       ' "$worker_result_json" "$url" "$id"; then
         question="Invalid confirmation handoff identity/reason; parent must inspect the job log and ask for this URL"
@@ -2179,6 +2276,7 @@ print_summary() {
   local total=0 completed=0 skipped=0 failed=0 pending=0 needs_confirmation=0
   local score_sum=0 score_count=0
   local -a dealbreaker_lines=()
+  local -a dead_lines=()
 
   while IFS=$'\t' read -r sid surl sstatus _ _ _ sscore serror _; do
     [[ "$sid" == "id" ]] && continue
@@ -2192,6 +2290,7 @@ print_summary() {
         ;;
       skipped) skipped=$((skipped + 1))
         [[ "$serror" == dealbreaker:* ]] && dealbreaker_lines+=("#$sid $surl — $serror")
+        [[ "$serror" == "posting closed (liveness)"* ]] && dead_lines+=("#$sid $surl — $serror")
         ;;
       failed) failed=$((failed + 1)) ;;
       needs_confirmation) needs_confirmation=$((needs_confirmation + 1)) ;;
@@ -2206,6 +2305,14 @@ print_summary() {
     local dealbreaker_line
     for dealbreaker_line in "${dealbreaker_lines[@]}"; do
       echo "  $dealbreaker_line"
+    done
+  fi
+
+  if (( ${#dead_lines[@]} > 0 )); then
+    echo "Dead postings (liveness gate): ${#dead_lines[@]} skipped, no worker spawned"
+    local dead_line
+    for dead_line in "${dead_lines[@]}"; do
+      echo "  $dead_line"
     done
   fi
 

@@ -49,9 +49,10 @@ import { resolveColumns, parseTrackerRow, extractTrackerReportNumbers } from './
 import { normalizeStatus } from './followup-cadence.mjs';
 import { parseStatusLogStages, recoverFunnelStages } from './funnel-stages.mjs';
 import { findCaptureForReport } from './jd-capture.mjs';
+import { NEXT_REPORT_SECTION_RE } from './lib/jd-archive-section.mjs';
 import { extractSkills } from './skill-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { validateFlags, flagValue, hasFlag, safeIntFlag } from './lib/cli-flags.mjs';
+import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 
 export const MIN_POSITIVE = 8;
 export const MIN_BASELINE = 20;
@@ -205,7 +206,10 @@ export function jdFromReport(reportText) {
   const m = JD_HEADING.exec(text);
   if (!m) return '';
   const rest = text.slice(m.index + m[0].length);
-  const next = rest.search(/^##[ \t]/m);
+  // Ends at the next report section, not at any `## ` line: a posting pasted
+  // verbatim keeps its own `## Requirements` heading, and cutting there lost
+  // the terms under it (or the whole JD, when the text above was short).
+  const next = rest.search(NEXT_REPORT_SECTION_RE);
   const body = stripHtmlComments(next === -1 ? rest : rest.slice(0, next), '').trim();
   return body.length >= MIN_JD_CHARS ? body : '';
 }
@@ -438,9 +442,28 @@ function selfTest() {
 
 function main() {
   const args = process.argv.slice(2);
+  // safeIntFlag fell back to the default for anything that is not digits, so
+  // `--top abc`, `--top 2.5`, `--top -3` and `--top ""` all listed 25 terms, and
+  // `--top 0` listed none, each at exit 0. Checked before validateFlags, which
+  // exits 0 on --help. Only a swallowed flag in the space form (`--top --json`)
+  // is left to requireOperand; `--top=--json` names its value explicitly, so it
+  // is checked here like any other value.
+  const topRaw = flagValue(args, '--top');
+  const topSwallowed = !args.some((arg) => arg.startsWith('--top=')) && topRaw?.startsWith('--');
+  if (topRaw !== undefined && !topSwallowed) {
+    const text = topRaw.trim();
+    if (text === '') {
+      console.error('Error: --top requires a value');
+      process.exit(1);
+    }
+    if (!/^[1-9]\d*$/.test(text) || !Number.isSafeInteger(Number(text))) {
+      console.error(`Error: --top must be a positive integer, got "${topRaw}"`);
+      process.exit(1);
+    }
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--top'], requireOperand: true });
   if (hasFlag(args, '--self-test')) process.exit(selfTest() ? 0 : 1);
-  const top = safeIntFlag(flagValue(args, '--top'), DEFAULT_TOP);
+  const top = topRaw === undefined ? DEFAULT_TOP : Number(topRaw.trim());
   const result = analyzeRoot(getCareerOpsRoot(), { top });
   console.log(args.includes('--json') ? JSON.stringify(result, null, 2) : renderMarkdown(result));
 }

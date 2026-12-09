@@ -125,8 +125,8 @@ If the final score is >= 4.5, generate a draft of responses for the application 
 
 ## Step 5 — Update Tracker
 
-Record it in the tracker the way `oferta` does ("Record in tracker"): a tracker-addition TSV merged by `node merge-tracker.mjs`, never a row written into `data/applications.md` by hand. Fill every field, including the Report link and PDF as ✅.
+Record it in the tracker the way `oferta` does ("Record in tracker"): a tracker-addition TSV merged by `node merge-tracker.mjs`, never a row written into `data/applications.md` by hand. Fill every field, including the Report link. Set the PDF field to ✅ when the PDF was generated and ❌ when it failed.
 
-**If an artifact-generation step fails after the JD and gates are resolved**, continue with the next ones and mark the failed step as pending in the tracker. An unavailable JD or unresolved liveness/confirmation gate stops the pipeline before evaluation and all artifact/tracker writes.
+**If an artifact-generation step fails after the JD and gates are resolved**, continue with the next ones and mark the failed step as pending in the tracker. An unavailable JD or unresolved liveness/confirmation gate stops the pipeline before evaluation and all artifact/tracker writes. One exception: in an unattended run, a dealbreaker hit on a posting that is not agency-mediated writes only the gate's SKIP tracker row (Step 0.7). An agency-mediated posting writes nothing.
 
 **Last step: the community ask (interactive runs only).** When `auto-pipeline` runs on its own, not inside `pipeline` (which asks once, at the end of its run), and this run saved its evaluation report, finish with `node community-asks.mjs next` and follow `modes/_community-asks.md`.

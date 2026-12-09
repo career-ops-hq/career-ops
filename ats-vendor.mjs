@@ -58,6 +58,32 @@ export const ATS_HOST_PATTERNS = [
   { id: 'trakstar', test: (h) => hostIs(h, 'hire.trakstar.com') || hostIs(h, 'recruiterbox.com') },
   { id: 'turbohire', test: (h) => hostIs(h, 'turbohire.co') },
   { id: 'workable', test: (h) => h === 'apply.workable.com' },
+  { id: 'applitrack', test: (h) => h === 'www.applitrack.com' || h === 'applitrack.com' },
+  { id: 'avature', test: (h) => hostIs(h, 'avature.net') },
+  { id: 'careerpuck', test: (h) => h === 'app.careerpuck.com' },
+  { id: 'clearcompany', test: (h) => h === 'careers-api.clearcompany.com' || h === 'careers-content.clearcompany.com' },
+  { id: 'deel', test: (h) => h === 'jobs.deel.com' },
+  { id: 'dover', test: (h) => h === 'app.dover.com' },
+  { id: 'kula', test: (h) => h === 'careers.kula.ai' },
+  { id: 'manatal', test: (h) => h === 'www.careers-page.com' || h === 'careers-page.com' },
+  // providers/notion.mjs pins a single workspace label: one tenant host like
+  // acme.notion.site. The bare domain and deeper subdomains are not scannable.
+  { id: 'notion', test: (h) => /^[a-z0-9-]+\.notion\.site$/.test(h) },
+  { id: 'softgarden', test: (h) => hostIs(h, 'softgarden.io') },
+  { id: 'collage', test: (h) => h === 'secure.collage.co' || h === 'api.collage.co' },
+  { id: 'darwinbox', test: (h) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.darwinbox\.(?:in|com)$/.test(h) },
+  { id: 'eightfold', test: (h) => /^[a-z0-9-]+\.eightfold\.ai$/.test(h) },
+  { id: 'hiringroom', test: (h) => hostIs(h, 'hiringroom.com') },
+  {
+    id: 'inhire',
+    test: (h) => /^[a-z0-9][a-z0-9-]*\.inhire\.app$/.test(h) && !['api', 'www', 'files'].includes(h.split('.')[0]),
+  },
+  {
+    id: 'inrecruiting',
+    test: (h) => /^[a-z0-9][a-z0-9-]*\.intervieweb\.it$/.test(h) && h !== 'inrecruiting.intervieweb.it' && h !== 'www.intervieweb.it',
+  },
+  { id: 'paycom', test: (h) => h === 'www.paycomonline.net' },
+  { id: 'velorahr', test: (h) => /^[a-z0-9][a-z0-9-]*\.career\.velorahr\.com$/.test(h) },
   {
     id: 'zoho-recruit',
     test: (h) => /(^|\.)zohorecruit\.(?:com|ca|eu|in|com\.au|jp|sa|com\.cn)$/.test(h),
@@ -80,7 +106,8 @@ export function atsVendorOf(rawUrl) {
     return null;
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-  const host = parsed.hostname.toLowerCase();
+  // A trailing root-label dot leaves a fully-qualified hostname unchanged.
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
   if (!host) return null;
   return ATS_HOST_PATTERNS.find(({ test }) => test(host))?.id ?? host;
 }

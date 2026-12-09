@@ -10,7 +10,7 @@
 // sits right on that floor, so requests race the timeout and abort. We give
 // Ashby a longer timeout plus a backoff+jitter retry (the backoff spaces
 // requests out to dodge rate-limiting).
-// See .planning/codebase/ashby-scan-abort-diagnosis.md.
+// Diagnosis: https://github.com/career-ops-hq/career-ops/pull/755
 import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
@@ -89,8 +89,7 @@ export function parseCompensation(job) {
 
   /** @param {any} v */
   const normalizeNum = (v) => {
-    if (v == null) return null;
-    if (typeof v === 'string' && v.trim() === '') return null;
+    if (typeof v !== 'number' && (typeof v !== 'string' || !v.trim())) return null;
     const n = Number(v);
     return Number.isFinite(n) && n >= 0 ? n : null;
   };
@@ -107,7 +106,7 @@ export function parseCompensation(job) {
     // bonus component may still hold a number, and reading it as salary would
     // report a percentage or a one-off as an annual figure.
     const salaryComponents = components.filter(
-      (c) => String(c?.compensationType ?? '').toLowerCase() === 'salary',
+      (c) => typeof c?.compensationType === 'string' && c.compensationType.toLowerCase() === 'salary',
     );
     if (!salaryComponents.length) return null;
     const withRange = salaryComponents.filter(
@@ -152,10 +151,9 @@ export function parseCompensation(job) {
   // for the legacy flat shape; applying it here would annualize a monthly figure
   // and present it as a salary with nothing signalling the substitution.
   const rawInterval = nested ? source.interval : (source.interval || comp.interval || '1 YEAR');
-  if (typeof rawInterval !== 'string' || !rawInterval.trim()) return null;
+  if (typeof rawInterval !== 'string' || !Object.hasOwn(INTERVAL_MULTIPLIERS, rawInterval)) return null;
   const interval = /** @type {keyof typeof INTERVAL_MULTIPLIERS} */ (rawInterval);
   const multiplier = INTERVAL_MULTIPLIERS[interval];
-  if (!multiplier) return null;
 
   // Coerce and validate numeric fields — malformed API payloads must not propagate
   const minValue = normalizeNum(source.minValue ?? comp.minValue);
@@ -163,8 +161,9 @@ export function parseCompensation(job) {
   const rawCurrency = source.currencyCode ?? source.currency ?? comp.currency;
   const currency = typeof rawCurrency === 'string' ? rawCurrency.trim() : '';
 
-  // If neither min nor max is provided, no valid compensation
-  if (minValue == null && maxValue == null) return null;
+  // A { min: 0, max: 0 } range (seen live) is a placeholder, not a salary:
+  // emitting { min: 0, max: 0 } makes salary_filter drop the posting.
+  if ((minValue ?? 0) <= 0 && (maxValue ?? 0) <= 0) return null;
 
   // Annualize the values
   const min = minValue != null ? minValue * multiplier : null;
@@ -211,7 +210,9 @@ function assertAshbyUrl(url, hosts = ALLOWED_ASHBY_HOSTS) {
   } catch {
     throw new Error(`ashby: invalid URL: ${url}`);
   }
-  if (parsed.protocol !== 'https:') throw new Error(`ashby: URL must use HTTPS: ${url}`);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+    throw new Error(`ashby: URL must use HTTPS on default port without credentials: ${url}`);
+  }
   if (!hosts.has(parsed.hostname))
     throw new Error(`ashby: untrusted hostname "${parsed.hostname}" — must be one of: ${[...hosts].join(', ')}`);
   return url;
@@ -222,11 +223,12 @@ function resolveApiUrl(entry) {
   // Explicit api: wins — lets an entry keep a human-facing corporate
   // careers_url (e.g. https://openai.com/careers) while still pinning the
   // Ashby posting-api board (mirrors greenhouse's api: precedence).
-  if (entry.api) {
-    assertAshbyUrl(entry.api);
-    return entry.api;
+  const api = typeof entry?.api === 'string' ? entry.api.trim() : '';
+  if (api) {
+    assertAshbyUrl(api);
+    return api;
   }
-  const slug = boardSlugFromCareersUrl(entry.careers_url || '');
+  const slug = boardSlugFromCareersUrl(entry?.careers_url || '');
   if (!slug) return null;
   return `https://api.ashbyhq.com/posting-api/job-board/${slug}?includeCompensation=true`;
 }
@@ -391,10 +393,7 @@ function toEpochMs(value) {
  * @param {string} text
  * @param {string} word
  */
-function containsWholeWord(text, word) {
-  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu').test(text);
-}
+import { hasWholeWord as containsWholeWord } from './_country.mjs';
 
 /**
  * Deduplicated individual places from `location` and `secondaryLocations`,
@@ -456,7 +455,7 @@ function formatLocation(j) {
   }
   const wt = typeof j.workplaceType === 'string' ? j.workplaceType.trim().toLowerCase() : '';
   const isRemote = wt ? wt === 'remote' : j.isRemote === true;
-  if (isRemote && !parts.some((p) => /remote/i.test(p))) parts.push('Remote');
+  if (isRemote && !parts.some((p) => containsWholeWord(p, 'remote'))) parts.push('Remote');
   return [...new Set(parts)].join(' · ');
 }
 

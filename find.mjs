@@ -156,7 +156,8 @@ export function livePdfIndex(pdfIndex, dataRoot, warn = () => {}) {
  * @param {ReturnType<typeof parseTrackerRows>} rows
  * @param {string} query - Report#, tracker#, or company/role fragment.
  * @param {Map<string,string>} [pdfIndex] - From parsePdfIndex().
- * @returns {Array<object>} Matching rows, each augmented with `pdfPath` (null when no PDF is indexed for its report).
+ * @returns {Array<object>} Matching rows, each augmented with `pdfPath` (null when no PDF is indexed for its report,
+ *   or, for a row with no report, under `tracker:<#>` by attach-pdf.mjs).
  */
 export function findMatches(rows, query, pdfIndex = new Map()) {
   const q = String(query ?? '').trim();
@@ -167,16 +168,21 @@ export function findMatches(rows, query, pdfIndex = new Map()) {
     const nq = normNum(q);
     hits = rows.filter(r => String(r.trackerNum) === nq || r.reportNum === nq);
   } else {
-    const ql = q.toLowerCase();
+    // NFKC first: a name typed precomposed and the same name stored decomposed (macOS) are one name.
+    // ς -> σ: toLowerCase picks the final form by position, so the same letters would otherwise
+    // fold differently in a query and in the longer stored name.
+    const fold = (s) => String(s ?? '').normalize('NFKC').toLowerCase().replace(/ς/g, 'σ');
+    const ql = fold(q);
     hits = rows.filter(r =>
-      r.company.toLowerCase().includes(ql) ||
-      r.role.toLowerCase().includes(ql) ||
+      fold(r.company).includes(ql) ||
+      fold(r.role).includes(ql) ||
       roleFuzzyMatch(r.company, q) ||
       roleFuzzyMatch(r.role, q));
   }
   return hits.map(r => ({
     ...r,
-    pdfPath: (r.reportNum !== null && pdfIndex.get(r.reportNum)) || null,
+    // A row with no report finds a PDF added with attach-pdf.mjs under its tracker number.
+    pdfPath: (r.reportNum !== null && pdfIndex.get(r.reportNum)) || pdfIndex.get(`tracker:${r.trackerNum}`) || null,
   }));
 }
 

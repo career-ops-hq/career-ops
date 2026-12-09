@@ -7,6 +7,9 @@ import { CANONICAL_STATES, statusDot } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import { isStaleRowError, saveStatus } from "@/lib/pipeline-status.mjs";
 import { appliedWriteAllowed, statusEditAction } from "@/lib/applied-confirm.mjs";
+import { savedLabel, statusFeedback } from "@/lib/status-feedback.mjs";
+import { useT } from "@/components/i18n-provider";
+import { translateStatus } from "@/lib/i18n";
 
 // Status writeback control. Updates the existing tracker row (status cell) via
 // /api/status — never adds rows. Reverts on failure; confirms with the
@@ -30,7 +33,7 @@ export function StatusSelect(props: StatusSelectProps) {
 
 function StatusEditor({ n, current, inline = false, applicationLabel, onSaved, heldSave, onHeldSave }: StatusSelectProps) {
   const [status, setStatus] = useState(current);
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState<ReturnType<typeof statusFeedback> | null>(null);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
@@ -45,8 +48,9 @@ function StatusEditor({ n, current, inline = false, applicationLabel, onSaved, h
   const pencil = useRef<HTMLButtonElement>(null);
   const select = useRef<HTMLSelectElement>(null);
   const router = useRouter();
+  const t = useT();
   const id = useId();
-  const label = applicationLabel ?? `application #${n}`;
+  const label = applicationLabel ?? t("application #{n}", { n });
 
   useEffect(() => {
     // Before the guard: a `current` that arrives mid-save is exactly the one a
@@ -95,17 +99,18 @@ function StatusEditor({ n, current, inline = false, applicationLabel, onSaved, h
     saving.current = true;
     setStatus(next);
     setBusy(true);
-    setSaved(false);
+    setSaved(null);
     setError("");
     // Record the attempt before the request, so a scroll that unmounts this
     // editor still has the chosen status and can show a later failure.
     onHeldSave?.({ type: "start", status: next });
     try {
-      const confirmed = await saveStatus(n, prev, next);
-      if (!confirmed) {
+      const result = await saveStatus(n, prev, next);
+      if (!result) {
         onHeldSave?.({ type: "clear" });
         return;
       }
+      const confirmed = result.status;
       // A filter or the row window may unmount this editor while the write is
       // in flight. Still refresh; the parent's callback captures identity,
       // never row position. Disabling a focused select can move focus to body.
@@ -115,17 +120,22 @@ function StatusEditor({ n, current, inline = false, applicationLabel, onSaved, h
       if (onSaved) onSaved(confirmed, restoreFocus);
       else router.refresh();
       onHeldSave?.({ type: "clear" });
+      // On a list tab the row can leave the tab it was in (Evaluated to Applied
+      // from the EVALUATED tab), which unmounts this editor: the follow-up
+      // date then shows only where the editor stays, the detail page and ALL.
       if (!mounted.current) return;
       setStatus(confirmed);
       setEditing(false);
-      setSaved(true);
+      // The CLI seeds the follow-up itself on a move to Applied (#3470) and
+      // reports it. Saying the date admits what was scheduled for the user.
+      setSaved(statusFeedback(result.followupSeeded));
       if (savedTimer.current) clearTimeout(savedTimer.current);
-      savedTimer.current = setTimeout(() => setSaved(false), 2000);
+      savedTimer.current = setTimeout(() => setSaved(null), 4000);
       if (inline && restoreFocus) {
         requestAnimationFrame(() => pencil.current?.focus());
       }
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : "Could not save status. Please try again.";
+      const message = cause instanceof Error ? cause.message : t("Could not save status. Please try again.");
       onHeldSave?.({ type: "fail", error: message });
       // The row moved under the picker. Reload it, so the retry the message
       // asks for starts from the status the row actually holds.
@@ -182,7 +192,7 @@ function StatusEditor({ n, current, inline = false, applicationLabel, onSaved, h
     <select
       ref={select}
       id={id}
-      aria-label={inline ? `Status for ${label}` : undefined}
+      aria-label={inline ? t("Status for {label}", { label }) : undefined}
       aria-invalid={errorShown ? true : undefined}
       aria-describedby={errorShown ? `${id}-error` : undefined}
       value={shown}
@@ -200,7 +210,7 @@ function StatusEditor({ n, current, inline = false, applicationLabel, onSaved, h
       )}
     >
       {!known && <option value={shown}>{shown}</option>}
-      {CANONICAL_STATES.map((s) => <option key={s} value={s}>{s}</option>)}
+      {CANONICAL_STATES.map((s) => <option key={s} value={s}>{translateStatus(t, s)}</option>)}
     </select>
   );
   return (
@@ -212,7 +222,7 @@ function StatusEditor({ n, current, inline = false, applicationLabel, onSaved, h
         {inline ? (editing || heldPending !== "") ? (
           <>
             {control}
-            <button type="button" aria-label={`Cancel editing status for ${label}`} title="Cancel" onClick={cancel} disabled={savingNow} className={buttonClass}>
+            <button type="button" aria-label={t("Cancel editing status for {label}", { label })} title={t("Cancel")} onClick={cancel} disabled={savingNow} className={buttonClass}>
               <X aria-hidden="true" className="size-3.5" />
             </button>
           </>
@@ -220,22 +230,22 @@ function StatusEditor({ n, current, inline = false, applicationLabel, onSaved, h
           <>
             <span className="flex min-w-0 items-center gap-1.5">
               <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", statusDot(shown))} />
-              <span className="min-w-0 truncate" title={shown}>{shown}</span>
+              <span className="min-w-0 truncate" title={translateStatus(t, shown)}>{translateStatus(t, shown)}</span>
             </span>
-            <button ref={pencil} type="button" aria-label={`Edit status for ${label}`} title="Edit status" onClick={() => { setError(""); onHeldSave?.({ type: "clear" }); setEditing(true); }} className={buttonClass}>
+            <button ref={pencil} type="button" aria-label={t("Edit status for {label}", { label })} title={t("Edit status")} onClick={() => { setError(""); onHeldSave?.({ type: "clear" }); setEditing(true); }} className={buttonClass}>
               <Pencil aria-hidden="true" className="size-4" />
             </button>
           </>
         ) : (
           <>
-            <label htmlFor={id} className="text-xs text-faint">status</label>
+            <label htmlFor={id} className="text-xs text-faint">{t("status")}</label>
             {control}
           </>
         )}
-        {inline && savingNow && <span role="status" className="shrink-0 text-xs text-faint">saving…</span>}
+        {inline && savingNow && <span role="status" className="shrink-0 text-xs text-faint">{t("saving…")}</span>}
         {inline && saved && (
           <span role="status" className="inline-flex shrink-0 animate-terminal-popup items-center gap-1 text-xs font-medium text-brand-text">
-            <Check aria-hidden="true" className="size-3" /> saved
+            <Check aria-hidden="true" className="size-3" /> {savedLabel(saved)}
           </span>
         )}
       </span>
@@ -246,14 +256,15 @@ function StatusEditor({ n, current, inline = false, applicationLabel, onSaved, h
             {appliedAsk.yesLabel}
           </button>
           <button type="button" onClick={declineApplied} disabled={savingNow} className="text-xs text-muted hover:text-foreground disabled:opacity-60">
-            Not yet
+            {t("Not yet")}
           </button>
         </span>
       )}
-      {!inline && savingNow && <span role="status" className="text-xs text-faint">saving…</span>}
+      {!inline && savingNow && <span role="status" className="text-xs text-faint">{t("saving…")}</span>}
       {!inline && saved && (
         <span role="status" className="animate-terminal-popup inline-flex items-center gap-1 text-xs font-medium text-brand-text">
-          <Check aria-hidden="true" className="size-3" /> saved
+          <Check aria-hidden="true" className="size-3" />
+          {savedLabel(saved)}
         </span>
       )}
       {errorShown && <span id={`${id}-error`} role="alert" className="basis-full whitespace-normal text-xs text-red-700 dark:text-red-400">{errorShown}</span>}

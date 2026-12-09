@@ -9,6 +9,7 @@
 이 파일은 한국 시장 레이어입니다: 용어, 시장 확인 사항, report 템플릿을 담습니다. 절차는 `modes/oferta.md`의 canonical 절차를 따릅니다. 블록 A 전에 그 파일을 읽고, 아래 섹션을 그곳에 적힌 그대로 적용합니다.
 
 - **Unattended runs**, **Liveness gate** (LinkedIn URL이면 먼저 AGENTS.md -> **LinkedIn JD loading guard**), **Local public facts reuse**, **Blacklist gate**, **Dealbreaker gate**, **Agency confirmation gate** -- 모두 블록 A 전에 실행합니다. 멈추는 gate는 여기서도 멈춥니다.
+- **GitHub evidence freshness**: gate 다음, 블록 A 전에 `node evidence-freshness.mjs`를 한 번 실행합니다. Batch worker는 이를 실행하지 않고 runner의 결과를 읽습니다(`batch/batch-prompt.md` -> Step 1.7). `"stale": true`이면 스크립트의 영어 `notice`를 `language.output`으로 번역해 답변 첫 줄로 쓰고, 이어서 "`expand`를 실행한 뒤 다시 평가할까요?"에 해당하는 문장을 `language.output`으로 덧붙인 다음 기다리지 않고 평가를 계속합니다(unattended run에서는 묻지 않습니다). 다른 결과에서는 아무 말도 하지 않습니다. 여기서 `expand`나 `github-evidence.mjs`를 절대 실행하지 말고, 이 검사 때문에 점수, 블록, 결정을 절대 바꾸지 않습니다. 결과는 Machine Summary의 `evidence_freshness` 필드에 기록하고, stale일 때만 리포트 헤더에 `**GitHub evidence:**` 줄을 추가합니다.
 - **Bounded Research Budget**: 블록 D와 G를 합쳐 WebSearch 최대 5회, `deep` 금지, subagent 금지.
 - Step 0과 블록 A-G의 세부 규칙(아래 각 블록에 표시), **Verdict (lead)**, **Risk Summary**, **Cover Letter Draft**, **Post-evaluation**.
 
@@ -141,7 +142,7 @@ Importance가 `critical` 또는 `high`인 `❌ Missing` / `⚠️ Partial` 행�
 - **신호 표:** 각 신호의 발견 사항과 가중치 (Positive / Neutral / Concerning)
 - **맥락:** 주의 사항(니치 역할, 공공기관, 상시 채용 등)
 
-**Prior-contact FYI (score에 영향 없음):** `node company-history.mjs --company "<회사>"`를 실행하고 `modes/oferta.md`에 설명된 대로 `responsiveness.label`에 따라 처리합니다. score와 Assessment 모두 바꾸지 않습니다.
+**Prior-contact FYI (score에 영향 없음):** 회사 이름을 명령줄에 절대 직접 쓰지 마세요. 따옴표 안이라도 안 됩니다(`$`, 백틱, 따옴표, `;`가 들어 있을 수 있음). 파일 도구로 `{"company": "…"}`를 JSON 파일에 쓰고 `node company-history.mjs --input {json-file}`를 실행한 뒤 `modes/oferta.md`에 설명된 대로 `responsiveness.label`에 따라 처리합니다. score와 Assessment 모두 바꾸지 않습니다.
 
 **특수한 경우:** 공공기관과 대학(60-90일은 정상), 상시 채용, 니치/임원 역할, 범위가 아직 정해지지 않은 스타트업. 날짜가 없고 다른 경고 신호도 없으면: 데이터가 부족하다는 메모와 함께 `Proceed with Caution` -- 근거 없이 `Suspicious`로 판단하지 않습니다.
 
@@ -186,7 +187,7 @@ report를 저장하고 tracker에 기록한 뒤, `modes/oferta.md` -> Cover Lett
 - `{YYYY-MM-DD}` = 오늘 날짜
 - 고용주가 밝혀지지 않은 에이전시 공고(#1596): slug는 `confidential-{agency-slug}`. 나중에 고용주가 밝혀져도 파일 이름은 절대 바꾸지 않습니다.
 
-헤더의 필드 이름(`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`)과 `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage`, `## Job Description (archived verbatim)`은 영어 그대로 둡니다. 스크립트와 웹 화면이 이름으로 읽습니다.
+헤더의 필드 이름(`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`, `GitHub evidence`)과 `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage`, `## Job Description (archived verbatim)`은 영어 그대로 둡니다. 스크립트와 웹 화면이 이름으로 읽습니다.
 
 **Report format:**
 
@@ -202,6 +203,7 @@ report를 저장하고 tracker에 기록한 뒤, `modes/oferta.md` -> Cover Lett
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **PDF:** {path or pending}
+**GitHub evidence:** {검사의 `notice`를 `language.output`으로 번역; stale일 때만 이 줄}
 
 {지원 여부를 한 문장으로, 그대로 복사}
 

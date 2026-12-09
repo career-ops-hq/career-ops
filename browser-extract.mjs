@@ -53,7 +53,7 @@ import { resolveAtsApi, JD_TEXT_API_ATS } from './liveness-api.mjs';
 import { resolveHimalayasPosting, retrieveHimalayasPosting } from './himalayas-posting.mjs';
 import { fetchJdFromPage } from './lib/jd-page-fetch.mjs';
 import { fetchJson } from './providers/_http.mjs';
-import { classifyLiveness, cloudflareInterstitial } from './liveness-core.mjs';
+import { classifyLiveness, cloudflareInterstitial, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
 import { HTML_TAG_RE, stripHtmlComments } from './providers/_html-to-text.mjs';
 import { isWorkModelOnly } from './providers/greenhouse.mjs';
@@ -69,6 +69,10 @@ const CAREER_OPS = getCareerOpsRoot();
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const HYDRATION_WAIT_MS = 2_000;
+// Playwright's error when the page navigated while page.evaluate() ran: a
+// client-side redirect after DOMContentLoaded (careers.ibm.com sends a closed
+// posting to /closedjob about two seconds in) or a page that reloads itself.
+const NAVIGATED_DURING_READ_RE = /Execution context was destroyed|because of a navigation/i;
 const JD_TEXT_CAP = 12_000;     // plenty for a JD; a fraction of a full snapshot
 const DEFAULT_LISTING_MAX = 200;
 const WORKDAY_TIMEOUT_MS = 10_000;
@@ -113,7 +117,12 @@ export function resolveExtractorMode(profilePath = getProfilePath()) {
 // Collapse runs of whitespace and cap length so the JD text stays compact.
 export function compactText(s, cap = JD_TEXT_CAP) {
   const text = String(s ?? '').replace(/[ \t ]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
-  return text.length > cap ? `${text.slice(0, cap)}…` : text;
+  if (text.length <= cap) return text;
+  if (!(cap > 0)) return '';
+  let cut = cap;
+  const code = text.charCodeAt(cut - 1);
+  if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+  return `${text.slice(0, cut)}…`;
 }
 
 /**
@@ -145,9 +154,16 @@ export function normalizeJd(raw, finalUrl, textCap = JD_TEXT_CAP) {
   const domText = compactText(String(raw?.text || ''), Infinity);
   const text = ldText.length > domText.length ? ldText : domText;
 
+  const domTitle = compactText(String(raw?.title || ''), Infinity);
+  // A title is plain text, not markup: decode entities (twice, as jdHtmlToText does,
+  // since JSON-LD is often escaped again) but never strip tags, so a literal
+  // "Engineer <C++>" keeps its angle brackets.
+  const ldTitle = typeof raw?.jsonLdTitle === 'string' ? decodeEntities(decodeEntities(raw.jsonLdTitle)) : '';
+  const resolvedTitle = domTitle || compactText(ldTitle.replace(/\s+/g, ' ').trim(), Infinity);
+
   return {
     url: finalUrl,
-    title: compactText(raw?.title || raw?.jsonLdTitle || '', 300),
+    title: compactText(resolvedTitle, 300),
     text: compactText(text, textCap),
     // For the liveness check in jdFailure() only. `text` has had nav/header/footer
     // stripped, and an expired-posting banner often sits in one of them. Never
@@ -254,10 +270,24 @@ export function normalizeWorkdayJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   if (str(info.jobReqId)) meta.push(`Req ID: ${str(info.jobReqId)}`);
   if (info.canApply === false) meta.push('Applications closed (canApply: false)');
 
+  // Retain bounded facts from this SAME parsed response. Missing or malformed
+  // canApply is unknown, never true; no canonical path is made from the input.
+  const hasCanApply = Object.hasOwn(info, 'canApply');
+  const jobPostingInfo = {};
+  for (const [field, limit] of [['title', 1000], ['jobReqId', 300], ['externalPath', 2048]]) {
+    const value = info[field];
+    if (Object.hasOwn(info, field) && typeof value === 'string' && value.trim()
+        && value.length <= limit && !/[\u0000-\u001f\u007f-\u009f]/u.test(value)) jobPostingInfo[field] = value;
+  }
+  if (hasCanApply && typeof info.canApply === 'boolean') jobPostingInfo.canApply = info.canApply;
+  const sourceFacts = { type: 'workday-cxs', canApplyState: !hasCanApply ? 'absent'
+    : typeof info.canApply === 'boolean' ? 'boolean' : 'invalid', jobPostingInfo };
+
   return {
     url: postingUrl,
     title: compactText(str(info.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+    sourceFacts,
   };
 }
 
@@ -341,7 +371,7 @@ export function normalizeAshbyJob(json, jobId, postingUrl, textCap = JD_TEXT_CAP
   if (!job) return null;
 
   const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
-  const body = str(job.descriptionPlain);
+  const body = str(job.descriptionPlain) || jdHtmlToText(job.descriptionHtml);
   if (!body) return null;
 
   const meta = [];
@@ -362,13 +392,19 @@ export function normalizeAshbyJob(json, jobId, postingUrl, textCap = JD_TEXT_CAP
   else if (job.isRemote === true) meta.push('Work model: Remote');
   if (job.isListed === false) meta.push('Not currently listed (isListed: false)');
 
+  // Preserve the actual field from this same parsed job, not an inferred
+  // status from wording in the JD. Missing/invalid is never listed=true.
+  const hasIsListed = Object.hasOwn(job, 'isListed');
+  const sourceFacts = { type: 'ashby-listing', isListedState: !hasIsListed ? 'absent'
+    : typeof job.isListed === 'boolean' ? 'boolean' : 'invalid',
+    ...(hasIsListed && typeof job.isListed === 'boolean' ? { isListed: job.isListed } : {}) };
   return {
     url: postingUrl,
     title: compactText(str(job.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
-    // isListed:false is NOT closure: Ashby serves an unlisted posting by direct
-    // link and it can still take applications. The note in the text is the only
-    // carrier; closure needs independent evidence.
+    // An unlisted posting can still accept applications. Preserve the observed
+    // value as evidence, not a closure verdict.
+    sourceFacts,
   };
 }
 
@@ -535,9 +571,10 @@ export function normalizeLeverJob(json, postingUrl, textCap = JD_TEXT_CAP) {
         .filter(Boolean)
         .join('\n\n')
     : '';
-  // Lever can leave descriptionPlain empty while description holds the HTML.
+  // Lever can leave the plain-text fields empty while still serving the HTML.
   const intro = str(json.descriptionPlain) || jdHtmlToText(json.description);
-  const body = [intro, lists, str(json.additionalPlain)].filter(Boolean).join('\n\n');
+  const closing = str(json.additionalPlain) || jdHtmlToText(json.additional);
+  const body = [intro, lists, closing].filter(Boolean).join('\n\n');
   if (!body) return null;
 
   const meta = [];
@@ -747,7 +784,12 @@ export function normalizeHireHiveJob(json, id, postingUrl, textCap = JD_TEXT_CAP
   const location = buildLocation(json);
   if (location) meta.push(`Location: ${location}`);
   if (str(json.type?.name)) meta.push(`Job type: ${str(json.type.name)}`);
-  const posted = str(json.published_date) || (Number.isFinite(json.publishedDate) ? new Date(json.publishedDate * 1000).toISOString() : '');
+  let posted = str(json.published_date);
+  if (!posted && Number.isFinite(json.publishedDate) && json.publishedDate > 0) {
+    const ms = json.publishedDate >= 1e12 ? json.publishedDate : json.publishedDate * 1000;
+    const d = new Date(ms);
+    if (!Number.isNaN(d.getTime())) posted = d.toISOString();
+  }
   if (posted) meta.push(`Posted: ${posted.slice(0, 10)}`);
   return {
     url: postingUrl,
@@ -942,7 +984,7 @@ export function normalizeHibobJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   if (str(ad.employmentType)) meta.push(`Type: ${str(ad.employmentType)}`);
   const min = field('payTransparencyMinSalary');
   const max = field('payTransparencyMaxSalary');
-  const range = [min, max].filter((v) => typeof v === 'number' && v > 0).map((v) => v.toLocaleString('en-US')).join(' – ');
+  const range = [min, max].filter((v) => Number.isFinite(v) && v > 0).map((v) => v.toLocaleString('en-US')).join(' – ');
   if (range) meta.push(`Salary: ${[range, str(field('payTransparencySalaryCurrency')), str(field('payTransparencySalaryPayPeriod'))].filter(Boolean).join(' ')}`);
 
   return {
@@ -1185,8 +1227,13 @@ export function challengeFailure({ status = 0, pageTitle = '', url = '' } = {}) 
  * because the "no longer available" banner usually sits in a header or footer
  * that readDom() strips — so the unstripped body is checked too. A result at or
  * above the floor is never reclassified: a full JD may quote such a phrase.
+ *
+ * `status` is the HTTP status of a document the page navigated to on its
+ * own, when there is one: then a 403/429/503 or other 5xx stays uncertain
+ * (`empty_text`) whatever the body says, and a 404/410 is gone. Without it
+ * (0) the page is judged by its body alone, as it always has been.
  */
-export function jdFailure(result, maxChars) {
+export function jdFailure(result, maxChars, status = 0) {
   const floor = Math.min(MIN_JD_TEXT_CHARS, maxChars);
   if (result.text.length >= floor) return null;
   // The shared liveness classifier, not a second phrase list. Only its
@@ -1194,11 +1241,12 @@ export function jdFailure(result, maxChars) {
   // page that has not rendered yet looks like (liveness-browser treats it the
   // same way), so it stays empty_text and remains worth retrying.
   const verdict = classifyLiveness({
+    status,
     requestedUrl: result.url,
     finalUrl: result.url,
     bodyText: `${result.text}\n${result.bodyText || ''}`,
   });
-  if (verdict.result === 'expired' && (verdict.code === 'expired_body' || verdict.code === 'expired_body_soft')) {
+  if (verdict.result === 'expired' && (verdict.code === 'http_gone' || verdict.code === 'expired_body' || verdict.code === 'expired_body_soft')) {
     return { error: `posting is no longer available (${verdict.reason})`, code: 'unavailable', url: result.url };
   }
   return {
@@ -1209,8 +1257,8 @@ export function jdFailure(result, maxChars) {
   };
 }
 
-function emitJd(result, maxChars) {
-  const failure = jdFailure(result, maxChars);
+function emitJd(result, maxChars, status = 0) {
+  const failure = jdFailure(result, maxChars, status);
   if (failure) {
     console.error(JSON.stringify(failure));
     process.exitCode = 1;
@@ -1220,6 +1268,95 @@ function emitJd(result, maxChars) {
   // shape `{ url, title, text }` is unchanged.
   const { bodyText: _bodyText, closed: _closed, evidence: _evidence, ...emitted } = result;
   process.stdout.write(JSON.stringify(emitted));
+}
+
+// liveness-core verdicts that say the posting itself is gone: a landed 404 or
+// 410, a closure URL, a closure statement. Its weaker
+// verdicts (expired_body_soft, deadline_passed, listing_page) are left out:
+// a page that left the posting usually meets its redirected-off-posting check
+// first, and where it does not, they are too weak to make a terminal verdict.
+const CLOSED_POSTING_CODES = new Set(['http_gone', 'expired_url', 'expired_body']);
+
+/**
+ * Two URLs name the same document when they differ at most in the fragment.
+ * Pure — exported for tests.
+ */
+export function sameDocumentUrl(a, b) {
+  try {
+    const x = new URL(a);
+    const y = new URL(b);
+    x.hash = '';
+    y.hash = '';
+    return x.href === y.href;
+  } catch {
+    return false;
+  }
+}
+
+// Query parameters that carry click or campaign tracking, never a posting
+// id. Their values are often long digit runs that would read as one.
+const TRACKING_PARAM_RE = /^(?:utm_.*|gclid|gbraid|wbraid|dclid|fbclid|msclkid|yclid|igshid|mc_cid|mc_eid|_hsenc|_hsmi)$/i;
+
+/**
+ * Whether a navigation from the posting's page to `toUrl` left the posting.
+ * Pure — exported for tests.
+ *
+ * Only when the path changed and every id-shaped token in the posting URL's
+ * path and query (liveness-core's JOB_ID_PATTERN: a 5+ digit run or a UUID)
+ * is gone from the new URL's path and query. A reload, or a change to the query alone, stays on the posting; so
+ * does a new path that keeps any of those tokens (a locale redirect).
+ * Tracking parameters are not read for tokens. A posting URL with no
+ * id-shaped token is never judged to have been left.
+ */
+export function leftPosting(fromUrl, toUrl) {
+  let from;
+  let to;
+  try {
+    from = new URL(fromUrl);
+    to = new URL(toUrl);
+  } catch {
+    return false;
+  }
+  if (from.origin === to.origin && from.pathname === to.pathname) return false;
+  for (const key of [...from.searchParams.keys()]) {
+    if (TRACKING_PARAM_RE.test(key)) from.searchParams.delete(key);
+  }
+  // Path and query only: a port or a hostname can carry a digit run too.
+  const ids = `${from.pathname}${from.search}`.match(new RegExp(JOB_ID_PATTERN, 'gi')) ?? [];
+  const landed = `${to.pathname}${to.search}`.toLowerCase();
+  return ids.length > 0 && ids.every((id) => !landed.includes(id.toLowerCase()));
+}
+
+/**
+ * Why the page a posting navigated to on its own cannot be emitted as its JD,
+ * or null when it can. Pure — exported for tests.
+ *
+ * jdFailure() reclassifies only text below the floor, because a full JD may
+ * quote a closure phrase. A page the posting LEFT for (leftPosting()) is
+ * different: a closed posting that redirects client-side (careers.ibm.com
+ * sends it to /closedjob) lands on a closure page long enough to clear the
+ * floor, which would otherwise be emitted as the JD. So that page is checked
+ * whatever its length. A navigation that stays on the posting gets
+ * jdFailure()'s rules alone, so a live JD quoting a closure phrase is not
+ * refused.
+ */
+export function landedPageFailure(postingUrl, result, status = 0, documentUrl = result.url) {
+  // Judged by the URL the landed document was loaded from, not the address
+  // it shows: a replaceState() rewrite after loading (a slug without the id)
+  // does not make the posting's own page a departure.
+  if (!leftPosting(postingUrl, documentUrl)) return null;
+  // The landed document's own HTTP status: a 403/429/503 or other 5xx page
+  // is uncertain whatever its text, a 404/410 is gone.
+  const verdict = classifyLiveness({
+    status,
+    requestedUrl: postingUrl,
+    finalUrl: documentUrl,
+    bodyText: `${result.text}\n${result.bodyText || ''}`,
+  });
+  if (verdict.result === 'expired' && CLOSED_POSTING_CODES.has(verdict.code)) {
+    return { error: `posting is no longer available (${verdict.reason})`, code: 'unavailable', url: result.url };
+  }
+  return null;
 }
 
 /**
@@ -1233,6 +1370,7 @@ function emitJd(result, maxChars) {
  */
 export function normalizeListing(anchors, finalUrl, max = DEFAULT_LISTING_MAX) {
   const jobs = [];
+  if (!(max > 0)) return { url: finalUrl, jobs };
   const seen = new Set();
   for (const a of Array.isArray(anchors) ? anchors : []) {
     const label = String(a?.label ?? '').replace(/\s+/g, ' ').trim();
@@ -1310,7 +1448,9 @@ export function parseArgs(argv) {
   // capped at nothing is a meaningful request), the other two do not.
   const num = (flag, ok, fallback) => {
     if (!hasFlag(args, flag)) return fallback;
-    const n = Number(flagValue(args, flag));
+    const raw = flagValue(args, flag);
+    if (raw == null || typeof raw === 'boolean' || String(raw).trim() === '') return fallback;
+    const n = Number(raw);
     return Number.isInteger(n) && ok(n) ? n : fallback;
   };
 
@@ -1415,9 +1555,22 @@ export async function readDom(page) {
     const fullBody = document.body?.innerText || '';
     const bodyText = fullBody.length > 4000 ? `${fullBody.slice(0, 2000)}\n…\n${fullBody.slice(-2000)}` : fullBody;
 
+    // The URL this document was loaded from and its HTTP status, from its own
+    // Navigation Timing entry: read in the same evaluate() as the text, so
+    // they describe the document read even when it replaced the posting's
+    // page on its own, and whatever pushState()/replaceState() did to the URL
+    // since. Absent when the browser does not expose them.
+    let documentInfo = null;
+    try {
+      const entry = performance.getEntriesByType('navigation')[0];
+      if (entry && typeof entry.name === 'string') {
+        documentInfo = { url: entry.name, status: Number(entry.responseStatus) || 0, type: String(entry.type || ''), timeOrigin: performance.timeOrigin };
+      }
+    } catch { /* no Navigation Timing */ }
+
     // The document's own title, which `title` above passes over for an <h1>:
     // challengeFailure() reads it.
-    return { title, text, anchors, jsonLdDescription, jsonLdTitle, bodyText, pageTitle: document.title || '' };
+    return { title, text, anchors, jsonLdDescription, jsonLdTitle, bodyText, pageTitle: document.title || '', document: documentInfo };
   });
 }
 
@@ -1504,27 +1657,80 @@ async function main() {
     });
     const page = await context.newPage();
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+    // The posting's page: the response goto() returned, after any server
+    // redirects. Not page.url(): a script that redirects before
+    // DOMContentLoaded has already moved the page on when goto() resolves.
+    const postingUrl = response?.url() || page.url();
+    // The posting document's time origin, which every new document resets: so
+    // a page that reloads itself onto the same URL still reads as another
+    // document. Null when it cannot be read; the URL comparison still applies.
+    const postingTimeOrigin = await page.evaluate(() => performance.timeOrigin).catch(() => null);
     await page.waitForTimeout(HYDRATION_WAIT_MS); // let SPAs hydrate
 
-    // Belt-and-suspenders: never emit content read from a private final URL.
-    const finalUrl = page.url();
-    const finalGuard = rejectPrivateOrInvalid(finalUrl);
-    if (finalGuard) {
+    // Belt-and-suspenders: never read or emit content from a private final URL.
+    const cannotRead = (finalUrl) => {
+      // A navigation the network refused (DNS, reset, timeout, or a request the
+      // route guard aborted) commits Chromium's own error page. That is a
+      // failed navigation, worth another attempt, not an unsupported URL.
+      if (/^chrome-error:/i.test(finalUrl)) {
+        console.error(JSON.stringify({ error: `navigation error: the page navigated to ${finalUrl}, which failed to load`, code: 'navigation_error' }));
+        process.exitCode = 1;
+        return true;
+      }
+      const finalGuard = rejectPrivateOrInvalid(finalUrl);
+      if (!finalGuard) return false;
       console.error(JSON.stringify({ error: `blocked final URL: ${finalGuard.reason}`, code: finalGuard.code }));
       process.exitCode = 1;
-      return;
+      return true;
+    };
+    let finalUrl = page.url();
+    if (cannotRead(finalUrl)) return;
+    let raw;
+    try {
+      raw = await readDom(page);
+    } catch (err) {
+      // The page navigated mid-read. Read the page it landed on, once; a second
+      // navigation fails as a navigation_error, as before. evaluate() waits for
+      // the new document's context, and the hydration wait lets it render.
+      if (!NAVIGATED_DURING_READ_RE.test(String(err?.message))) throw err;
+      await page.waitForTimeout(HYDRATION_WAIT_MS);
+      finalUrl = page.url();
+      if (cannotRead(finalUrl)) return;
+      raw = await readDom(page);
     }
-    const raw = await readDom(page);
+    // The document read, as it reports itself (readDom). It is another
+    // document than the posting's when the page replaced itself: its URL
+    // differs (a client-side redirect, landing mid-read, during the hydration
+    // wait or before goto() resolved), its time origin does (a reload onto the
+    // same URL after that baseline was read), or it is a reload at all, which
+    // goto()'s own navigation never is (a reload before the baseline). A 204
+    // or download never replaces the page, and pushState()/replaceState()
+    // change none of these. Not caught: a same-URL non-reload navigation
+    // (location.href = location.href) before the baseline, which is judged as
+    // the posting's own page. Without the entry, the page is judged as before.
+    const readDocument = raw.document;
+    const documentStatus = readDocument?.status || (response?.status() ?? 0);
+    const reloaded = typeof postingTimeOrigin === 'number' && typeof readDocument?.timeOrigin === 'number'
+      && readDocument.timeOrigin !== postingTimeOrigin;
+    const loadedAnotherDocument = Boolean(readDocument?.url)
+      && (!sameDocumentUrl(readDocument.url, postingUrl) || reloaded || readDocument.type === 'reload');
 
     if (mode === 'listing') {
       process.stdout.write(JSON.stringify(normalizeListing(raw.anchors, finalUrl, max)));
     } else {
-      const challenge = challengeFailure({ status: response?.status() ?? 0, pageTitle: raw.pageTitle, url: finalUrl });
-      if (challenge) {
-        console.error(JSON.stringify(challenge));
+      const challenge = challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, url: finalUrl });
+      const result = challenge ? null : normalizeJd(raw, finalUrl, maxChars);
+      // Judged whenever the page loaded another document on its own, whether
+      // that landed during the hydration wait or mid-read, and whatever
+      // history.replaceState() did to its URL since.
+      const closed = result && loadedAnotherDocument ? landedPageFailure(postingUrl, result, documentStatus, readDocument.url) : null;
+      if (challenge || closed) {
+        console.error(JSON.stringify(challenge || closed));
         process.exitCode = 1;
       } else {
-        emitJd(normalizeJd(raw, finalUrl, maxChars), maxChars);
+        // The landed document's status, only for a document the page loaded
+        // on its own: the posting's own page keeps its body-only judgement.
+        emitJd(result, maxChars, loadedAnotherDocument ? documentStatus : 0);
       }
     }
   } catch (err) {

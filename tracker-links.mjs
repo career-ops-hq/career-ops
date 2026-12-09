@@ -24,11 +24,45 @@ import { join, relative, sep } from 'path';
  * @returns {string} The same text with report links normalized.
  */
 export function normalizeReportLink(reportField, trackerDir, repoRoot) {
-  return reportField.replace(/\]\(([^()]*(?:\([^()]*\)[^()]*)*)\)/g, (whole, linkPath) => {
+  const text = String(reportField ?? '');
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const open = text.indexOf('](', i);
+    if (open === -1) {
+      out += text.slice(i);
+      break;
+    }
+    // A report filename can carry parentheses of its own, so scan to the
+    // matching ')' rather than a fixed nesting depth. Stop at a table cell
+    // boundary: whole rows reach this function, and a stray ')' in a later
+    // cell must not close an opener in this one.
+    let depth = 1;
+    let j = open + 2;
+    while (j < text.length && depth > 0 && text[j] !== '|') {
+      if (text[j] === '(') depth++;
+      else if (text[j] === ')') depth--;
+      j++;
+    }
+    if (depth !== 0) {
+      // Unclosed: keep the "](" as literal text and resume after it, so a
+      // later well-formed report link in the same cell is still normalized
+      // instead of being left behind with the malformed opener.
+      out += text.slice(i, open + 2);
+      i = open + 2;
+      continue;
+    }
+    const linkPath = text.slice(open + 2, j - 1);
+    out += text.slice(i, open + 2);
     const m = linkPath.match(/^(?:\.\.\/)*(reports\/.+)$/);
-    if (!m) return whole; // not a report path — leave untouched
-    const reportAbs = join(repoRoot, m[1]);
-    const rel = relative(trackerDir, reportAbs).split(sep).join('/');
-    return `](${rel})`;
-  });
+    if (!m) {
+      out += linkPath; // not a report path — leave untouched
+    } else {
+      const reportAbs = join(repoRoot, m[1]);
+      out += relative(trackerDir, reportAbs).split(sep).join('/');
+    }
+    out += ')';
+    i = j;
+  }
+  return out;
 }

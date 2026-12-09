@@ -63,6 +63,45 @@ test('liveness log: uncertain and unreadable verdicts never overwrite a conclusi
   assert.equal(parsed.has('https://a.example.com/j/2'), false);
 });
 
+test('liveness log: a newer row written after an older one still wins when parsing raw text', () => {
+  const log = [
+    'url\tchecked_at\tresult',
+    'https://a.example.com/j/1\t2026-11-23T10:00:00\texpired',
+    'https://a.example.com/j/1\t2026-11-23T09:00:00\tactive',
+  ].join('\n');
+  assert.deepEqual(parseLivenessLog(log).get('https://a.example.com/j/1'), {
+    result: 'expired', day: '2026-11-23', at: '2026-11-23T10:00:00',
+  });
+});
+
+test('liveness log: CRLF rows keep their verdict', () => {
+  const raw = 'https://a.example.com/j/1?utm_source=crlf';
+  const log = [
+    'url\tchecked_at\tresult',
+    `${raw}\t2026-11-23T10:00:00\texpired`,
+  ].join('\r\n') + '\r\n';
+  assert.deepEqual(parseLivenessLog(log).get('https://a.example.com/j/1'), {
+    result: 'expired', day: '2026-11-23', at: '2026-11-23T10:00:00',
+  });
+  const merged = mergeLivenessLog(log, [], '2026-11-24');
+  assert.ok(merged.includes(`${raw}\t2026-11-23T10:00:00\texpired`), `raw URL must survive the merge: ${merged}`);
+});
+
+test('mergeLivenessLog selects the URL from a conclusive row, not a newer uncertain one', () => {
+  const log = [
+    'url\tchecked_at\tresult',
+    'https://a.example.com/j/1\t2026-11-20\tactive',
+    'https://a.example.com/j/1?utm_source=uncertain\t2026-11-22\tuncertain',
+  ].join('\n');
+  const lines = mergeLivenessLog(log, [], '2026-11-23').split('\n')
+    .filter((line) => line && !line.startsWith('url\t'));
+  assert.equal(lines.length, 1);
+  assert.ok(
+    lines[0].startsWith('https://a.example.com/j/1\t') && !lines[0].includes('utm_source'),
+    `URL must come from the conclusive row: ${lines[0]}`,
+  );
+});
+
 test('facts carry the liveness verdict joined by posting url', () => {
   const log = mergeLivenessLog('', [{ url: 'https://a.example.com/j/1', result: 'active', code: 'ok' }], '2026-11-20');
   const index = postingFactsIndex('', log);
@@ -104,4 +143,77 @@ test('liveness log: an older observation from an earlier day does not replace a 
   let log = mergeLivenessLog('', [{ url, result: 'expired', code: 'expired_banner' }], '2026-11-23');
   log = mergeLivenessLog(log, [{ url, result: 'active', code: 'ok', checkedAt: '2026-11-22T23:59:00' }], '2026-11-23');
   assert.deepEqual(postingFactsForUrl(postingFactsIndex('', log), url).check, { result: 'expired', day: '2026-11-23' });
+});
+
+test('repostedAt is the newest posted_at when it is later than the first posting date', () => {
+  const url = 'https://boards.example.com/jobs/9';
+  const text = [
+    HEADER,
+    row({ url, first_seen: '2026-10-01', status: 'added', posted_at: '2026-09-28' }),
+    row({ url, first_seen: '2026-11-20', status: 'added', posted_at: '2026-11-18' }),
+  ].join('\n');
+  const facts = postingFactsForUrl(postingFactsIndex(text, ''), url);
+  assert.equal(facts.postedAt, '2026-09-28');
+  assert.equal(facts.repostedAt, '2026-11-18');
+});
+
+test('repostedAt falls back to a later added sighting when the board gave no posting date', () => {
+  const url = 'https://boards.example.com/jobs/10';
+  const text = [
+    HEADER,
+    row({ url, first_seen: '2026-10-01', status: 'added' }),
+    row({ url, first_seen: '2026-10-15', status: 'skipped_dup' }),
+    row({ url, first_seen: '2026-11-20', status: 'added' }),
+  ].join('\n');
+  assert.equal(postingFactsForUrl(postingFactsIndex(text, ''), url).repostedAt, '2026-11-20');
+});
+
+test('a posting seen once, or only repeated as skipped_dup, has no repostedAt', () => {
+  const once = 'https://boards.example.com/jobs/11';
+  const dup = 'https://boards.example.com/jobs/12';
+  const text = [
+    HEADER,
+    row({ url: once, first_seen: '2026-10-01', status: 'added', posted_at: '2026-09-30' }),
+    row({ url: dup, first_seen: '2026-10-01', status: 'added' }),
+    row({ url: dup, first_seen: '2026-11-01', status: 'skipped_dup' }),
+  ].join('\n');
+  const index = postingFactsIndex(text, '');
+  assert.equal(postingFactsForUrl(index, once).repostedAt, '');
+  assert.equal(postingFactsForUrl(index, dup).repostedAt, '');
+});
+
+test('a skipped_dup row that carries a newer posted_at sets no repostedAt', () => {
+  const url = 'https://boards.example.com/jobs/13';
+  const text = [
+    HEADER,
+    row({ url, first_seen: '2026-10-01', status: 'added', posted_at: '2026-09-30' }),
+    row({ url, first_seen: '2026-11-01', status: 'skipped_dup', posted_at: '2026-10-28' }),
+  ].join('\n');
+  assert.equal(postingFactsForUrl(postingFactsIndex(text, ''), url).repostedAt, '');
+});
+
+test('a skipped_dup row that comes first does not date the first posting', () => {
+  const url = 'https://boards.example.com/jobs/14';
+  const text = [
+    HEADER,
+    row({ url, first_seen: '2026-11-25', status: 'skipped_dup', posted_at: '2026-11-20' }),
+    row({ url, first_seen: '2026-11-02', status: 'added', posted_at: '2026-11-01' }),
+    row({ url, first_seen: '2026-11-16', status: 'added', posted_at: '2026-11-15' }),
+  ].join('\n');
+  const facts = postingFactsForUrl(postingFactsIndex(text, ''), url);
+  assert.equal(facts.postedAt, '2026-11-01');
+  assert.equal(facts.repostedAt, '2026-11-15');
+});
+
+test('a skipped_dup posted_at never becomes the posting date when no eligible row has one', () => {
+  const url = 'https://boards.example.com/jobs/15';
+  const text = [
+    HEADER,
+    row({ url, first_seen: '2026-10-01', status: 'added' }),
+    row({ url, first_seen: '2026-11-20', status: 'added' }),
+    row({ url, first_seen: '2026-11-30', status: 'skipped_dup', posted_at: '2026-11-30' }),
+  ].join('\n');
+  const facts = postingFactsForUrl(postingFactsIndex(text, ''), url);
+  assert.equal(facts.postedAt, '');
+  assert.equal(facts.repostedAt, '2026-11-20');
 });

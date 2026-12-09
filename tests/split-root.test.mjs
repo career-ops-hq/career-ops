@@ -26,13 +26,19 @@
 // worker replaced: a preloaded fetch stub stands in for OpenRouter, a `claude`
 // stub on PATH stands in for the batch worker.
 //
+// The web cases below cover four web modules that look up a system file
+// (a core script, templates/states.yml or a mode) and that no other suite runs
+// with the data root outside the checkout. Each runs in a child
+// (tests/helpers/split-root-web-probe.mjs) with cwd <checkout>/web and
+// CAREER_OPS_CODE_ROOT unset, as `next start` runs.
+//
 // Run:  node --test tests/split-root.test.mjs
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
-  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync,
+  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -401,4 +407,93 @@ test('batch-runner: with no data root configured, nothing about the checkout lay
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+});
+
+// ── web/src: system-file lookups no other suite runs under a split root ─────
+
+const WEB_PROBE = join(ROOT, 'tests', 'helpers', 'split-root-web-probe.mjs');
+const DECOY_MODE = 'DATA-ROOT-DECOY-MODE: a data root never holds system modes\n';
+
+/**
+ * makeDataRoot() plus a decoy modes/cv-ingest.md. A loader that reads the data
+ * root's modes/ picks up the decoy marker instead of finding nothing.
+ */
+function makeWebDataRoot(base) {
+  const dir = makeDataRoot(base);
+  writeFileSync(join(dir, 'modes', 'cv-ingest.md'), DECOY_MODE);
+  return dir;
+}
+
+/** Run one probe case under a data root and return what it reported. */
+function webProbe(name, dataRoot, base, extraEnv = {}) {
+  const out = join(base, `probe-${name}.json`);
+  const r = spawnSync(process.execPath, ['--no-warnings', '--experimental-strip-types', WEB_PROBE, name], {
+    cwd: join(ROOT, 'web'), encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'],
+    env: splitEnv({
+      CAREER_OPS_ROOT: dataRoot,
+      // Unset, so each module finds the checkout as `next start` does: the
+      // parent of its cwd.
+      CAREER_OPS_CODE_ROOT: '',
+      CAREER_OPS_FOLLOWUPS_LOCK: '',
+      SPLIT_ROOT_OUT: out,
+      SPLIT_ROOT_SPAWN_CAPTURE: join(base, `spawn-${name}.txt`),
+      ...extraEnv,
+    }),
+  });
+  assert.equal(r.error, undefined, `spawn failed: ${r.error?.message}`);
+  assert.equal(r.status, 0, describeSpawn(r, `web probe ${name} exited ${r.status}`));
+  return JSON.parse(readFileSync(out, 'utf8'));
+}
+
+/** Run a web case in its own scratch base and data root. */
+function withWebDataRoot(fn) {
+  const base = mkdtempSync(join(tmpdir(), 'split-root-web-'));
+  try {
+    return fn(makeWebDataRoot(base), base);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+}
+
+test('web lib/core/followups-lock.ts: holds the core follow-ups lock (followup-seed.mjs)', () => {
+  withWebDataRoot((dataRoot, base) => {
+    const lockDir = join(realpathSync(tmpdir()), `career-ops-followups-split-root-${process.pid}`);
+    const result = webProbe('followups-lock', dataRoot, base, { CAREER_OPS_FOLLOWUPS_LOCK: lockDir });
+    assert.equal(result.heldDuringWrite, true,
+      'the write ran without the core follow-ups lock: followup-seed.mjs was looked for under the data root');
+    assert.equal(existsSync(lockDir), false, 'the follow-ups lock was not released');
+  });
+});
+
+test('web lib/core/text-key.ts: loads normalizeTextKey from the checkout\'s tracker-parse.mjs', () => {
+  withWebDataRoot((dataRoot, base) => {
+    const result = webProbe('text-key', dataRoot, base);
+    assert.equal(result.isCore, true, 'the web fell back to its local key: tracker-parse.mjs was looked for under the data root');
+  });
+});
+
+test('web lib/core/states.ts: reads templates/states.yml from the checkout', async () => {
+  const { load } = await import('js-yaml');
+  const shipped = load(readFileSync(join(ROOT, 'templates', 'states.yml'), 'utf8')).states;
+  withWebDataRoot((dataRoot, base) => {
+    const { states } = webProbe('states', dataRoot, base);
+    assert.deepEqual(states.map((s) => [s.label, s.aliases]), shipped.map((s) => [s.label, s.aliases ?? []]),
+      'the states are not the checkout\'s states.yml: the web fell back to its built-in list without aliases');
+  });
+});
+
+test('web app/api/cv/ingest/route.ts: never reads modes/cv-ingest.md from the data root', () => {
+  withWebDataRoot((dataRoot, base) => {
+    const result = webProbe('cv-ingest', dataRoot, base);
+    // A route that passed every check reached the CLI stub, which throws.
+    assert.equal(result.body, JSON.stringify({ error: 'split-root fixture: no AI process may start' }),
+      `CV ingest stopped before the CLI (HTTP ${result.status})`);
+    assert.ok(!result.spawned.includes(DECOY_MODE), 'the prompt carries the data root\'s decoy modes/cv-ingest.md');
+    // The checkout ships no modes/cv-ingest.md yet, so the route uses its inline
+    // prompt. Once one ships, the prompt must carry it.
+    const shipped = join(ROOT, 'modes', 'cv-ingest.md');
+    if (existsSync(shipped)) {
+      assert.ok(result.spawned.includes(readFileSync(shipped, 'utf8')), 'the prompt is missing the checkout\'s modes/cv-ingest.md');
+    }
+  });
 });

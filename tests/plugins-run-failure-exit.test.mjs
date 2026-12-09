@@ -55,7 +55,17 @@ function disposableCheckout() {
   const linkReason = linkNodeModules(checkout, ROOT);
   if (linkReason) throw new Error(`linkNodeModules could not give the fixture a dependency tree: ${linkReason}`);
 
-  const plugin = join(checkout, 'plugins.local', 'fixture-run');
+  return checkout;
+}
+
+function dataRoot(indexCode = null, hooks = ['ingest']) {
+  const root = mkdtempSync(join(tmpdir(), 'fixture-run-'));
+  mkdirSync(join(root, 'config'), { recursive: true });
+  mkdirSync(join(root, 'data'), { recursive: true });
+  writeFileSync(join(root, 'data', 'applications.md'), '# Applications\n');
+  writeFileSync(join(root, 'data', 'pipeline.md'), '# Pipeline\n');
+
+  const plugin = join(root, 'plugins.local', 'fixture-run');
   mkdirSync(plugin, { recursive: true });
   writeFileSync(join(plugin, 'manifest.json'), JSON.stringify({
     id: 'fixture-run',
@@ -63,33 +73,25 @@ function disposableCheckout() {
     version: '0.0.0',
     apiVersion: 1,
     description: 'Throws unless settings.mode is list.',
-    hooks: ['ingest'],
+    hooks,
     requiredEnv: [],
     allowedHosts: [],
     humanInTheLoop: true,
     entry: 'index.mjs',
   }));
-  writeFileSync(join(plugin, 'index.mjs'), `export default { async ingest(ctx) {
+  const code = indexCode || `export default { async ingest(ctx) {
   if (ctx.settings?.mode !== 'list') {
     throw new Error('settings.mode must be list. Set plugins.fixture-run.mode: list in config/plugins.yml.');
   }
   return [];
 }};
-`);
-  return checkout;
-}
-
-function dataRoot() {
-  const root = mkdtempSync(join(tmpdir(), 'fixture-run-'));
-  mkdirSync(join(root, 'config'), { recursive: true });
-  mkdirSync(join(root, 'data'), { recursive: true });
-  writeFileSync(join(root, 'data', 'applications.md'), '# Applications\n');
-  writeFileSync(join(root, 'data', 'pipeline.md'), '# Pipeline\n');
+`;
+  writeFileSync(join(plugin, 'index.mjs'), code);
   return root;
 }
 
-function run(checkout, root) {
-  return spawnSync(process.execPath, [join(checkout, 'plugins.mjs'), 'run', 'fixture-run'], {
+function run(checkout, root, args = []) {
+  return spawnSync(process.execPath, [join(checkout, 'plugins.mjs'), 'run', 'fixture-run', ...args], {
     cwd: checkout,
     encoding: 'utf8',
     timeout: 20000,
@@ -137,9 +139,8 @@ test('an enabled plugin whose hook does not load exits 1 and does not claim zero
   guardRealCheckout(t);
   const checkout = disposableCheckout();
   t.after(() => rmSync(checkout, { recursive: true, force: true }));
-  writeFileSync(join(checkout, 'plugins.local', 'fixture-run', 'index.mjs'), 'export default { ingest: "not a function" };\n');
 
-  const root = dataRoot();
+  const root = dataRoot('export default { ingest: "not a function" };\n');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   writeFileSync(join(root, 'config', 'plugins.yml'), 'plugins:\n  fixture-run:\n    enabled: true\n    mode: list\n');
   const failed = run(checkout, root);
@@ -153,13 +154,41 @@ test('an ingest hook that returns a non-array exits 1 and does not claim zero jo
   guardRealCheckout(t);
   const checkout = disposableCheckout();
   t.after(() => rmSync(checkout, { recursive: true, force: true }));
-  writeFileSync(join(checkout, 'plugins.local', 'fixture-run', 'index.mjs'), 'export default { async ingest() { return { jobs: [] }; } };\n');
 
-  const root = dataRoot();
+  const root = dataRoot('export default { async ingest() { return { jobs: [] }; } };\n');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   writeFileSync(join(root, 'config', 'plugins.yml'), 'plugins:\n  fixture-run:\n    enabled: true\n    mode: list\n');
   const failed = run(checkout, root);
   assert.equal(failed.status, 1, failed.stdout + failed.stderr);
   assert.match(failed.stderr, /^fixture-run ingest failed: expected an array of jobs$/m);
   assert.doesNotMatch(failed.stdout, /0 found/);
+});
+
+test('a dry run of notify or export does not say it sent or pushed anything', (t) => {
+  guardRealCheckout(t);
+  const checkout = disposableCheckout();
+  t.after(() => rmSync(checkout, { recursive: true, force: true }));
+
+  const root = dataRoot(`export default {
+  async notify(ctx) { return { sent: !ctx.dryRun }; },
+  async export(snapshot, ctx) { return { pushed: 2 }; },
+};
+`, ['notify', 'export']);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'config', 'plugins.yml'), 'plugins:\n  fixture-run:\n    enabled: true\n');
+
+  const dryNotify = run(checkout, root, ['notify', 'hello', '--dry-run']);
+  assert.equal(dryNotify.status, 0, dryNotify.stderr);
+  assert.match(dryNotify.stdout, /^fixture-run notify: checked \(--dry-run: nothing sent\)\.$/m);
+  assert.doesNotMatch(dryNotify.stdout, /notify: sent/);
+  const notify = run(checkout, root, ['notify', 'hello']);
+  assert.equal(notify.status, 0, notify.stderr);
+  assert.match(notify.stdout, /^fixture-run notify: sent\.$/m);
+
+  const dryExport = run(checkout, root, ['export', '--dry-run']);
+  assert.equal(dryExport.status, 0, dryExport.stderr);
+  assert.match(dryExport.stdout, /^fixture-run export: would push 2 record\(s\) \(--dry-run: nothing pushed\)\.$/m);
+  const exported = run(checkout, root, ['export']);
+  assert.equal(exported.status, 0, exported.stderr);
+  assert.match(exported.stdout, /^fixture-run export: pushed 2 record\(s\)\.$/m);
 });

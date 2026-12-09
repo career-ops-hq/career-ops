@@ -68,7 +68,7 @@ import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
 import { parseStories } from './lib/story-bank.mjs';
 import { parseStoryBlocks } from './story-provenance-check.mjs';
-import { flagValue, hasFlag } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 
@@ -108,7 +108,7 @@ const WAGE_TEXT_RE = /\$\s?(\d+(?:\.\d+)?)\s*(?:\/|per\s+)\s*(?:hr|hour)\b/i;
 // Second unit is OPTIONAL and inherits the first ("8 hours to 2" — the
 // example this issue was filed with). `[^.\n\d]{0,40}?` keeps the connector
 // short so unrelated numbers elsewhere in the sentence aren't bridged.
-const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)?\b/gi;
+const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?)?\b/gi;
 
 const PERCENT_REDUCTION_RE = /(?:cut|reduced?|decreased?|dropped|shaved)[^.\n]{0,60}?by\s+(\d+(?:\.\d+)?)\s*%/gi;
 
@@ -164,6 +164,10 @@ export function extractQuantifiedClaims(storyText, storyTitle) {
 // ── Verification gate (the v1 safety boundary) ───────────────────────
 
 const HOUR_UNIT_FAMILY = ['hour', 'hours', 'hr', 'hrs', 'h'];
+const MINUTE_UNIT_FAMILY = ['minute', 'minutes', 'min', 'mins'];
+
+const isMinutes = (unit) => /^min/i.test(unit ?? '');
+const inHours = ({ value, unit }) => (isMinutes(unit) ? value / 60 : value);
 
 function numberVariants(value, unitFamily) {
   const num = String(value);
@@ -215,7 +219,7 @@ export function verifyClaim(claim, cvText) {
   const text = String(cvText || '');
   if (claim.type === 'time-reduction') {
     const beforeVariants = numberVariants(claim.before.value, HOUR_UNIT_FAMILY);
-    const afterVariants = numberVariants(claim.after.value, HOUR_UNIT_FAMILY);
+    const afterVariants = numberVariants(claim.after.value, isMinutes(claim.after.unit) ? MINUTE_UNIT_FAMILY : HOUR_UNIT_FAMILY);
     const verified = cvSentences(text).some((sentence) =>
       anyVariantInText(beforeVariants, sentence) && anyVariantInText(afterVariants, sentence));
     return { verified, checkedVariants: [...beforeVariants, ...afterVariants] };
@@ -269,9 +273,9 @@ export function resolveWage(storyText, opts) {
 export function computeCalculation(claim, storyText, opts) {
   if (claim.type !== 'time-reduction') return { calculation: null, reason: 'percent-only claim: no time baseline to convert into hours saved (out of scope for v1)' };
 
-  const hoursSaved = claim.before.value - claim.after.value;
+  const hoursSaved = inHours(claim.before) - inHours(claim.after);
   if (!(hoursSaved > 0)) {
-    return { calculation: null, reason: `not a time reduction (before ${claim.before.value}h is not greater than after ${claim.after.value}h)` };
+    return { calculation: null, reason: `not a time reduction (before ${inHours(claim.before)}h is not greater than after ${inHours(claim.after)}h)` };
   }
 
   const wageResolved = resolveWage(storyText, opts);
@@ -696,6 +700,11 @@ function main() {
     console.error('Error: --occurrences requires a value.');
     process.exit(1);
   }
+  const frequencyRaw = flagValue(args, '--frequency');
+  if (hasFlag(args, '--frequency') && !frequencyRaw) {
+    console.error('Error: --frequency requires a value.');
+    process.exit(1);
+  }
 
   if (!existsSync(STORY_BANK_PATH)) {
     console.error(`Error: ${STORY_BANK_PATH} not found.`);
@@ -713,7 +722,7 @@ function main() {
   }
   const wage = wageParsed.value;
 
-  const frequency = flagValue(args, '--frequency') ?? null;
+  const frequency = frequencyRaw ?? null;
   if (frequency && !Object.hasOwn(FREQUENCY_MAP, frequency)) {
     console.error(`Error: --frequency must be one of ${Object.keys(FREQUENCY_MAP).join(', ')}, got "${frequency}"`);
     process.exit(1);
@@ -739,6 +748,9 @@ function main() {
 
 // Derived from the flags this file actually accepts, so `--help` cannot
 // describe an option that does not exist.
+const KNOWN_FLAGS = ['--summary', '--wage', '--frequency', '--occurrences', '--self-test', '--help', '-h'];
+const VALUE_FLAGS = ['--wage', '--frequency', '--occurrences'];
+
 const USAGE = `Usage:
   node negotiation-roi.mjs [--summary] [--wage <n>] [--frequency <unit>] [--occurrences <n>] [--self-test]
 
@@ -750,12 +762,11 @@ const USAGE = `Usage:
   --help, -h   print this and exit`;
 
 if (isMainModule(import.meta.url)) {
-  // BEFORE any work. Unhandled, `--help` fell through to the analysis: this
-  // script printed a full report for it, which is not what the flag asks for
-  // and hides that it was never recognised.
-  if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
-    console.log(USAGE);
-    process.exit(0);
-  }
+  // BEFORE any work, and before --help: `--help --bogus` must still error
+  // rather than exit 0. validateFlags rejects unknown flags first and then
+  // handles --help itself.
+  // requireOperand stays off: main() keeps its own per-flag missing-value
+  // messages (#2950), recorded in OWN_GUARD in tests/validate-flags-value-operand.test.mjs.
+  validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS });
   main();
 }

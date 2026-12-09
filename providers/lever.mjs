@@ -29,7 +29,9 @@ function assertLeverUrl(url) {
   } catch {
     throw new Error(`lever: invalid URL: ${url}`);
   }
-  if (parsed.protocol !== 'https:') throw new Error(`lever: URL must use HTTPS: ${url}`);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+    throw new Error(`lever: URL must use HTTPS on default port without credentials: ${url}`);
+  }
   if (!ALLOWED_LEVER_HOSTS.has(parsed.hostname))
     throw new Error(`lever: untrusted hostname "${parsed.hostname}" — must be one of: ${[...ALLOWED_LEVER_HOSTS].join(', ')}`);
   return url;
@@ -40,13 +42,14 @@ function resolveApiUrl(entry) {
   // Explicit api: wins — lets an entry keep a human-facing corporate
   // careers_url (e.g. https://www.coalfire.com/careers) while still pinning
   // the Lever postings board (mirrors greenhouse's api: precedence).
-  if (entry.api) {
-    assertLeverUrl(entry.api);
-    return entry.api;
+  const api = typeof entry?.api === 'string' ? entry.api.trim() : '';
+  if (api) {
+    assertLeverUrl(api);
+    return api;
   }
   let url;
   try {
-    url = new URL(entry.careers_url || '');
+    url = new URL(typeof entry?.careers_url === 'string' ? entry.careers_url.trim() : '');
   } catch {
     return null;
   }
@@ -110,9 +113,9 @@ function resolveLocation(categories, workplaceType) {
  * gates, visa_filter) match against: the same three parts browser-extract's
  * normalizeLeverJob() builds a JD from, in page order. `descriptionPlain` alone
  * is the intro only; the requirements live in `lists` and the trailing copy in
- * `additionalPlain`, both already in this board-wide payload. Lever also leaves
- * `descriptionPlain` empty while `description` holds the HTML (3817 of 3933
- * jobgether postings on 2026-10-10), so the intro falls back to that HTML.
+ * `additionalPlain`, both already in this board-wide payload. Lever can leave
+ * a plain-text field empty while still providing its HTML counterpart
+ * (`description` for the intro, `additional` for the closing copy).
  *
  * Exported for tests.
  *
@@ -125,7 +128,8 @@ export function leverDescription(j) {
   const lists = Array.isArray(j?.lists)
     ? j.lists.map((/** @type {any} */ l) => [str(l?.text), htmlToText(l?.content)].filter(Boolean).join('\n'))
     : [];
-  return [intro, ...lists, str(j?.additionalPlain)].filter(Boolean).join('\n\n');
+  const closing = str(j?.additionalPlain) || htmlToText(j?.additional);
+  return [intro, ...lists, closing].filter(Boolean).join('\n\n');
 }
 
 // Annualization multipliers for Lever's salaryRange.interval values

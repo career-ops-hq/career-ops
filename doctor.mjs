@@ -13,12 +13,13 @@ import { fileURLToPath } from 'url';
 import { findTitleFilterConflicts } from './lib/title-filter-conflicts.mjs';
 import { sectionState, scanHeadings, SECTIONS } from './lib/personalization.mjs';
 import { discoverPlugins, pluginRoots, pluginStatus, resolveSuccessorIds } from './plugins/_engine.mjs';
-import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, resolveTrackerPath } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
 import { parseConfigByExtension } from './jsonc-parse.mjs';
 import { validateFlags, flagValue } from './lib/cli-flags.mjs';
 import { SKILL_ENTRYPOINTS } from './scaffolder/bin/skill-entrypoints.mjs';
 import { nodeFloor } from './lib/node-floor.mjs';
 import { classifyChromiumLaunchError } from './lib/chromium-launch-error.mjs';
+import { isNixOS, playwrightInstallFix } from './lib/playwright-install-hint.mjs';
 import { findExperienceSections, parseCompanyHeading, EXPERIENCE_HEADING_NAMES } from './lib/cv-markdown.mjs';
 import { LINKEDIN_DOCTOR_LABEL, linkedInPluginFix } from './lib/linkedin-import.mjs';
 
@@ -458,17 +459,6 @@ function checkSkillEntrypoints(root) {
   };
 }
 
-// The browsers `npx playwright install` downloads are dynamically linked against
-// FHS library paths, so on NixOS they fail to start (libglib-2.0.so.0 not
-// found). The flake dev shell points Playwright at nixpkgs' patched browsers
-// instead, and is the only fix that works there.
-function playwrightInstallFix() {
-  if (existsSync('/etc/NIXOS')) {
-    return 'On NixOS, run career-ops inside the flake dev shell (`nix develop`, or `direnv allow`) and re-enter it after `npm install`. Do not run `npx playwright install`: NixOS cannot run the browsers it downloads. See docs/NIXOS.md.';
-  }
-  return 'Run: npx playwright install chromium';
-}
-
 // Missing shared libraries are a host problem, not a download problem: the
 // browser is there and `npx playwright install` skips it. Playwright's own
 // remedy is install-deps, which installs system packages and so needs root.
@@ -485,7 +475,7 @@ function isDebianLike() {
 }
 
 function playwrightDepsFix() {
-  if (existsSync('/etc/NIXOS')) return playwrightInstallFix();
+  if (isNixOS()) return playwrightInstallFix();
   // On Windows the missing pieces are Media Foundation DLLs. install-deps
   // installs them through Playwright's install_media_pack.ps1, which enables a
   // Windows Server feature and so needs an administrator shell; Windows N
@@ -1329,8 +1319,41 @@ function checkEnvFileProfile(root) {
   };
 }
 
+// A setup YAML that is present but that the runtime loader cannot parse, as a
+// failing check, or null. Every reader goes through loadYaml, so this rejects
+// exactly what a scan or an evaluation would: malformed syntax and a stream of
+// several documents. An empty or comment-only file parses (to null) and is
+// left to the empty-file warning. Parser messages, reasons and snippets can
+// quote file content (even an unknown alias or tag name), so only fixed text
+// and the numeric line and column are reported.
+function invalidYamlPrereq(root, prereq) {
+  const { path } = prereq;
+  if (!path.endsWith('.yml') || !prereqPresent(root, prereq)) return null;
+  let source;
+  try {
+    source = readFileSync(prereqFile(root, prereq), 'utf-8');
+  } catch {
+    return { pass: false, label: `${path}: YAML file could not be read`, fix: [`Check that ${path} is a readable file`] };
+  }
+  try {
+    loadYaml(source);
+    return null;
+  } catch (err) {
+    // js-yaml's fixed reason for a `---` stream; it carries no position.
+    if (err?.reason === 'expected a single document in the stream, but found more') {
+      return { pass: false, label: `${path}: invalid YAML (expected a single document)`, fix: [`Keep ${path} to one YAML document (no second \`---\`)`] };
+    }
+    const { line, column } = err?.mark || {};
+    const position = Number.isInteger(line) && line >= 0 && Number.isInteger(column) && column >= 0
+      ? ` (line ${line + 1}, column ${column + 1})` : '';
+    return { pass: false, label: `${path}: invalid YAML${position}`, fix: [`Fix the YAML syntax in ${path}${position ? ' at that position' : ''}`] };
+  }
+}
+
 function checkPrereq(prereq) {
   const { path, fix } = prereq;
+  const invalid = invalidYamlPrereq(projectRoot, prereq);
+  if (invalid) return invalid;
   if (emptyYamlPrereqs(projectRoot).includes(prereq)) {
     return { warn: true, label: `${path} ${EMPTY_YAML_REASON}; ${prereq.emptyImpact}`, fix };
   }
@@ -1471,7 +1494,7 @@ Paste job URLs below as \`- [ ] {url}\` then run \`/career-ops pipeline\`.
 `;
 
 function checkPipelineFile() {
-  const filePath = process.env.CAREER_OPS_PIPELINE || join(projectRoot, 'data', 'pipeline.md');
+  const filePath = resolvePipelinePath(projectRoot);
   const shown = process.env.CAREER_OPS_PIPELINE ? filePath : 'data/pipeline.md';
   if (existsSync(filePath)) {
     return { pass: true, label: `${shown} ready` };
@@ -1522,8 +1545,8 @@ function pluginState(manifest, cfg) {
   return { ...s, missingEnv, enabled: s.configured && missingEnv.length === 0 };
 }
 
-function activePlugins(root) {
-  return discoverPlugins(pluginRoots(root), resolveSuccessorIds(root));
+function activePlugins(root, dataRoot = root) {
+  return discoverPlugins(pluginRoots(root, dataRoot), resolveSuccessorIds(root, dataRoot));
 }
 
 function checkPlugins(root) {
@@ -1532,7 +1555,7 @@ function checkPlugins(root) {
   // data root. Reading plugins from the data root reports "none installed"
   // while `node plugins.mjs list` on the same install lists them. --target
   // sets codeRoot to the directory it was given.
-  try { manifests = activePlugins(codeRoot); } catch { return { pass: true, label: 'Plugins: none' }; }
+  try { manifests = activePlugins(codeRoot, root); } catch { return { pass: true, label: 'Plugins: none' }; }
   if (manifests.length === 0) return { pass: true, label: 'Plugins: none installed' };
   const { cfg, error: cfgError } = readPluginConfigSync(root);
   // Reported before the per-plugin lines, because when the config did not parse
@@ -1680,6 +1703,8 @@ async function main() {
   const userLayerWritable = !pluginInstall || pluginInstall.pass;
 
   const playwrightCheck = await checkPlaywright(browserProcessEnv);
+  const prereqChecks = new Map(USER_LAYER_PREREQS.map((prereq) => [prereq.path, checkPrereq(prereq)]));
+  const profileParses = prereqChecks.get('config/profile.yml').pass !== false;
 
   const checks = [
     checkNodeVersion(),
@@ -1694,11 +1719,16 @@ async function main() {
       ? []
       : await checkRemotePageBrowser({ probe: { projectRoot, processEnv: browserProcessEnv }, bundledCheckPassed: playwrightCheck.pass === true })),
     checkPlaywrightMcp(process.cwd(), activeCli),
-    checkScanExtractor(projectRoot),
-    ...USER_LAYER_PREREQS.map(checkPrereq),
+    // An unparseable profile falls back to MCP in the runtime loader; that is
+    // not a successful configuration check when diagnosing a broken file.
+    profileParses && checkScanExtractor(projectRoot),
+    ...prereqChecks.values(),
     checkFonts(),
     checkPersonalization(projectRoot),
-    checkProfileShape(projectRoot),
+    // The shape check quotes the parser's message for a profile that does not
+    // parse, and that message can carry file content (an alias or tag name).
+    // The prereq line above already reports the broken file, by position only.
+    profileParses && checkProfileShape(projectRoot),
     checkTitleFilterConflicts(projectRoot),
     checkCvShape(projectRoot),
     checkUserTemplates(projectRoot),
@@ -1712,7 +1742,7 @@ async function main() {
   ].filter(Boolean);
 
   // Network-bound portals.yml reachability probe — only under --strict.
-  if (STRICT) {
+  if (STRICT && prereqChecks.get('portals.yml').pass !== false) {
     checks.push(await checkPortalSlugs(projectRoot));
   }
 
@@ -1847,7 +1877,7 @@ function unpersonalizedFiles(root) {
     }
     if (path === 'modes/_profile.md') {
       // A _profile.md written in the user's own structure, without any of the
-      // eight ## Your … headings, is quiet here rather than reported as missing
+      // nine ## Your … headings, is quiet here rather than reported as missing
       // every section (#5126). Missing prerequisites speak for absent files.
       const userHeadings = new Set(scanHeadings(target).heads.filter((h) => h.level === 2).map((h) => h.heading));
       const hasAnyTemplateHeading = SECTIONS.some((s) => userHeadings.has(s.heading));
@@ -1863,7 +1893,9 @@ function unpersonalizedFiles(root) {
         continue;
       }
       const states = sectionState(target, tpl);
-      const unfilled = states.filter((s) => s.state !== 'filled');
+      // An optional section counts as unfilled only once its heading is in the file.
+      const optional = new Set(SECTIONS.filter((s) => s.optional).map((s) => s.heading));
+      const unfilled = states.filter((s) => s.state !== 'filled' && !(optional.has(s.heading) && !userHeadings.has(s.heading)));
       if (unfilled.length > 0) {
         const n = unfilled.length;
         const templateCount = unfilled.filter((s) => s.state === 'template').length;
@@ -1999,6 +2031,7 @@ function onboardingState(root) {
   const cvShape = checkCvShape(root);
   const userTemplates = checkUserTemplates(root);
   const envFileProfile = checkEnvFileProfile(root);
+  const invalidYaml = USER_LAYER_PREREQS.map((prereq) => invalidYamlPrereq(root, prereq)).filter(Boolean);
   const warnings = [
     ...(cliWarning ? [cliWarning] : []),
     ...(pluginInstall && !pluginInstall.pass ? [`${pluginInstall.label}\n→ ${pluginInstall.fix}`] : []),
@@ -2008,6 +2041,7 @@ function onboardingState(root) {
     ...(cvShape?.warn ? [`${cvShape.label}\n→ ${[].concat(cvShape.fix || []).join('\n  ')}`] : []),
     ...(userTemplates?.warn ? [`${userTemplates.label}\n→ ${[].concat(userTemplates.fix || []).join('\n  ')}`] : []),
     ...(envFileProfile ? [`${envFileProfile.label}\n→ ${envFileProfile.fix.join('\n  ')}`] : []),
+    ...invalidYaml.map((check) => check.label),
     ...unpersonalized.map((u) => `${u.path} ${u.reason} — ${u.impact}\n→ Personalize it from cv.md before running evaluations.`),
   ];
 
@@ -2022,7 +2056,7 @@ function onboardingState(root) {
     // Travels in the JSON so a consumer can tell "nothing enabled" from "the
     // config did not parse" — the two used to be the same empty list.
     pluginConfigError = error;
-    plugins = activePlugins(codeRoot).map((m) => {
+    plugins = activePlugins(codeRoot, root).map((m) => {
       const s = pluginState(m, cfg);
       return { id: m.id, hooks: m.hooks, enabled: s.enabled, missingEnv: s.missingEnv };
     });

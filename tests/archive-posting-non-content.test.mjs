@@ -32,7 +32,20 @@ process.env.CAREER_OPS_ROOT = tmp;
 
 const { archiveUrl } = await import('../archive-posting.mjs');
 
-function makeFakeBrowser({ bodyText, title = 'Backend Engineer | Acme', h1 = 'Backend Engineer', httpStatus = 200, evaluateRejects = false }) {
+function fixturePdf(text) {
+  const escaped = text.replace(/[^\x20-\x7e]/g, ' ').replace(/[\\()]/g, '\\$&');
+  const lines = escaped.match(/.{1,80}(?:\s|$)|\S{1,80}/g) ?? [''];
+  const stream = `BT /F1 10 Tf 12 TL 30 750 Td ${lines.map((line, i) => `${i ? 'T* ' : ''}(${line.trim()}) Tj`).join('\n')} ET`;
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`];
+  let pdf = '%PDF-1.4\n';
+  const offsets = [0];
+  for (const [i, value] of objects.entries()) { offsets.push(Buffer.byteLength(pdf)); pdf += `${i + 1} 0 obj\n${value}\nendobj\n`; }
+  const xref = Buffer.byteLength(pdf);
+  pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.slice(1).map(n => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Root 1 0 R /Size 6 >>\nstartxref\n${xref}\n%%EOF`;
+  return Buffer.from(pdf);
+}
+
+function makeFakeBrowser({ bodyText, pdfText = bodyText, title = 'Backend Engineer | Acme', h1 = 'Backend Engineer', httpStatus = 200, evaluateRejects = false }) {
   let pdfCalled = false;
   const page = {
     _landedUrl: null,
@@ -56,7 +69,8 @@ function makeFakeBrowser({ bodyText, title = 'Backend Engineer | Acme', h1 = 'Ba
       if (evaluateRejects) throw new Error('fake: page.evaluate() failed (simulated extraction failure)');
       return bodyText;
     },
-    async pdf() { pdfCalled = true; return Buffer.from('%PDF-fake'); },
+    async emulateMedia({ media }) { assert.equal(media, 'screen'); },
+    async pdf() { pdfCalled = true; return fixturePdf(pdfText); },
   };
   const context = {
     async newPage() { return page; },
@@ -121,6 +135,82 @@ test('a real posting is archived normally (control)', async () => {
   assert.equal(pdfCalled(), true, 'a real posting must still be captured');
   assert.match(result.filename, /\.pdf$/);
   assert.ok(jdsFiles().includes(result.filename), 'the file was actually written to jds/');
+});
+
+// Akamai denial captured from a live posting; the employer URL and reference
+// are replaced, while the error wording and title-in-URL failure are retained.
+const ACCESS_DENIED_BODY = `Access Denied
+You don't have permission to access "https://careers.acme.example/jobs/backend-engineer" on this server.
+Reference #18.redacted
+https://errors.edgesuite.net/18.redacted`;
+
+for (const httpStatus of [403, 200]) {
+  test(`an Akamai Access Denied page with HTTP ${httpStatus} is refused before rendering`, async () => {
+    const before = jdsFiles();
+    const { browser, pdfCalled } = makeFakeBrowser({
+      bodyText: ACCESS_DENIED_BODY, title: 'Access Denied', h1: 'Access Denied', httpStatus,
+    });
+    await assert.rejects(
+      () => archiveUrl(browser, 'https://careers.acme.example/jobs/backend-engineer', { role: 'Backend Engineer' }),
+      /refusing to archive.*access.denied/i,
+    );
+    assert.equal(pdfCalled(), false);
+    assert.deepEqual(jdsFiles(), before, 'a denial must not create a capture');
+  });
+}
+
+test('a real posting discussing access-denied errors is still archived', async () => {
+  const bodyText = 'Backend Engineer at Acme. Investigate Access Denied errors and improve permission checks in production services. Requirements: software development, incident diagnosis, and reliable service delivery.';
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText });
+  const result = await archiveUrl(browser, 'https://careers.acme.example/jobs/security', { role: 'Backend Engineer' });
+  assert.equal(pdfCalled(), true);
+  assert.ok(jdsFiles().includes(result.filename));
+});
+
+test('a real posting that names the edgesuite error host is still archived', async () => {
+  const bodyText = 'Backend Engineer at Acme. You will debug CDN failures that surface as errors.edgesuite.net pages and improve edge caching. Requirements: software development, incident diagnosis, and reliable service delivery.';
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText });
+  const result = await archiveUrl(browser, 'https://careers.acme.example/jobs/cdn', { role: 'Backend Engineer' });
+  assert.equal(pdfCalled(), true);
+  assert.ok(jdsFiles().includes(result.filename));
+});
+
+test('a real posting with its own Reference # and the edgesuite host is still archived', async () => {
+  const bodyText = 'Backend Engineer. Reference #12345. Monitor errors.edgesuite.net responses and keep edge caching healthy. Requirements: software development, incident diagnosis, and reliable service delivery.';
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText });
+  const result = await archiveUrl(browser, 'https://careers.acme.example/jobs/ref', { role: 'Backend Engineer' });
+  assert.equal(pdfCalled(), true);
+  assert.ok(jdsFiles().includes(result.filename));
+});
+
+test('a real posting whose Reference # differs from the edgesuite URL token is still archived', async () => {
+  const bodyText = 'Backend Engineer. Reference #12345 https://errors.edgesuite.net/18.abc describes the CDN failures you will debug. Requirements: software development, incident diagnosis, and reliable service delivery.';
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText });
+  const result = await archiveUrl(browser, 'https://careers.acme.example/jobs/ref-mismatch', { role: 'Backend Engineer' });
+  assert.equal(pdfCalled(), true);
+  assert.ok(jdsFiles().includes(result.filename));
+});
+
+test('a Workday service interruption is refused before rendering', async () => {
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText: 'English Workday is currently unavailable. We are experiencing a service interruption. Your service will be restored as quickly as possible.' });
+  await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/outage', {}), /refusing to archive.*service interruption/i);
+  assert.equal(pdfCalled(), false);
+});
+
+test('a different posting is refused before rendering when a title was supplied', async () => {
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText: 'Backend Engineer at Acme. Build production services, ship reliable software, and support the platform team.' });
+  await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/wrong-role', { role: 'Data Scientist' }), /expected job title/i);
+  assert.equal(pdfCalled(), false);
+});
+
+test('visible posting text cannot make an empty generated PDF acceptable', async () => {
+  const { browser } = makeFakeBrowser({ bodyText: 'Backend Engineer at Acme. We need an experienced engineer to build reliable services and support a distributed platform team. Requirements include production operations and software delivery.', pdfText: '' });
+  await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/blank-pdf', {}), /refusing to archive.*PDF.*text/i);
+});
+
+test('the generated PDF must retain the posting text seen by Playwright', async () => {
+  const { browser } = makeFakeBrowser({ bodyText: 'Backend Engineer at Acme. We need an experienced engineer to build reliable services and support a distributed platform team. Requirements include production operations and software delivery.', pdfText: 'Workday is currently unavailable. We are experiencing a service interruption.' });
+  await assert.rejects(() => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/wrong-pdf', {}), /refusing to archive.*PDF/i);
 });
 
 test('a real extraction FAILURE (page.evaluate rejects) fails CLOSED — refuses to archive blind', async () => {
