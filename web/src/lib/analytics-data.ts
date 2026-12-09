@@ -1,6 +1,6 @@
 import { parseReport } from "@/lib/format";
 import { requestReportReader, type Application } from "@/lib/career-ops";
-import { machineSummarySection } from "@/lib/machine-summary-section.mjs";
+import { parseMachineSummaryBlock } from "@/lib/machine-summary-section.mjs";
 
 export type AnalyticsApplication = Application & {
   archetype: string;
@@ -15,10 +15,11 @@ export type AnalyticsApplication = Application & {
 const MONEY = /(?:[$€£¥₹₺₩]|USD|EUR|GBP|PLN|CHF|SGD|AUD|CAD)?\s*(\d[\d,]*(?:\.\d+)?)\s*([KkMmBb])?(?![A-Za-z])(?:\s*[-–]\s*(?:[$€£¥₹₺₩]|USD|EUR|GBP|PLN|CHF|SGD|AUD|CAD)?\s*(\d[\d,]*(?:\.\d+)?)\s*([KkMmBb])?(?![A-Za-z]))?/g;
 const NON_USD_CURRENCY = /(?:€|£|¥|₹|₺|₩|\b(?:EUR|GBP|PLN|CHF|SGD|AUD|CAD)\b)/i;
 
-function scalar(source: string, key: string): string {
-  const match = source.match(new RegExp(`^${key}:\\s*(.+)$`, "im"));
-  if (!match) return "";
-  return match[1].trim().replace(/^['"]|['"]$/g, "").replace(/^null$/i, "");
+/** One parsed Machine Summary value as text, or "" when it is absent. */
+function scalar(summary: unknown, key: string): string {
+  const value = summary && typeof summary === "object" ? (summary as Record<string, unknown>)[key] : undefined;
+  if (typeof value === "string") return value.trim();
+  return typeof value === "number" && Number.isFinite(value) ? String(value) : "";
 }
 
 function moneyNumber(value: string, suffix = ""): number {
@@ -87,7 +88,7 @@ function reportArchetype(content: string, fallbackArchetype: string): string {
   const meta = parseReport(content);
   // No summary, no YAML to read: the rest of the report includes the archived
   // JD, whose own "archetype:" line is not the report's.
-  const machine = machineSummarySection(content).match(/^##\s+Machine Summary[\s\S]*?```(?:yaml)?\s*([\s\S]*?)```/i)?.[1] ?? "";
+  const machine = parseMachineSummaryBlock(content)?.summary ?? "";
   const archetypeTable = content.match(/\*\*(?:Archetype detected|Archetype)\*\*\s*\|\s*([^|\n]+)/i)?.[1]?.replace(/\*+/g, "").trim() ?? "";
   return scalar(machine, "archetype_primary") || scalar(machine, "archetype") || archetypeTable || meta.fields.find((field) => field.label === "Archetype")?.value || fallbackArchetype;
 }

@@ -17,12 +17,11 @@ import { slugify } from "./pdf-paths.mjs";
 import { setInboxSkip } from "./inbox-skip.mjs";
 import { isJdRef } from "./jd-source.mjs";
 import { parseEvaluationOptions } from "./evaluation-options.mjs";
-import { machineSummarySection } from "./machine-summary-section.mjs";
+import { parseMachineSummaryBlock } from "./machine-summary-section.mjs";
 import { classifyEvaluationGate, evaluationGateConflictsWithReport } from "./evaluation-gate.mjs";
 import { APPLY_LINE } from "./report-sections.mjs";
 
 const ISO_DATE_RE = /^20\d{2}-\d{2}-\d{2}$/;
-const YAML_FENCE = /^##\s*Machine Summary\s*\n+```(?:yaml|yml)?\s*\n([\s\S]*?)\n```/i;
 const TITLE_RE = /^#\s+Evaluation:\s+(.+?)\s+(?:—|--|–|-)\s+(.+)$/m;
 
 /**
@@ -79,23 +78,19 @@ export function evaluationOutcomeEvent(outcome, { tokens, costUsd } = {}) {
 }
 
 /**
- * Read a YAML scalar from a Machine Summary fence. Quoted or bare; `null` / `~`
- * / empty → null. Does not parse nested maps — company/role/score/via are
- * top-level scalars in batch/batch-prompt.md.
+ * One Machine Summary value as text. The block is parsed once (#8733), so a
+ * quoted scalar, a JSON-style `key: value` and a trailing comment all come out
+ * as the value itself. `null` / `~` / empty → null.
  *
- * @param {string} block
+ * @param {unknown} summary
  * @param {string} key
  * @returns {string|null}
  */
-export function yamlScalar(block, key) {
-  const m = String(block ?? "").match(new RegExp(`^${key}:\\s*(.*)$`, "m"));
-  if (!m) return null;
-  let v = m[1].trim();
-  if (!v || v === "null" || v === "~") return null;
-  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-    v = v.slice(1, -1);
-  }
-  return v.trim() || null;
+function summaryScalar(summary, key) {
+  const value = summary && typeof summary === "object" ? summary[key] : undefined;
+  if (value === null || value === undefined) return null;
+  const text = typeof value === "string" ? value.trim() : String(value);
+  return text === "" ? null : text;
 }
 
 /**
@@ -136,12 +131,12 @@ function tsvUnsafe(value) {
 }
 
 export function parseReportMeta(markdown) {
-  const fence = machineSummarySection(markdown).match(YAML_FENCE)?.[1] ?? "";
+  const summary = parseMachineSummaryBlock(markdown)?.summary;
   const title = String(markdown ?? "").match(TITLE_RE);
-  const company = yamlScalar(fence, "company") || title?.[1]?.trim() || null;
-  const role = yamlScalar(fence, "role") || title?.[2]?.trim() || null;
-  const score = formatScore(yamlScalar(fence, "score"));
-  const via = yamlScalar(fence, "via");
+  const company = summaryScalar(summary, "company") || title?.[1]?.trim() || null;
+  const role = summaryScalar(summary, "role") || title?.[2]?.trim() || null;
+  const score = formatScore(summaryScalar(summary, "score"));
+  const via = summaryScalar(summary, "via");
   if (!company || !role) {
     return { ok: false, error: "The report's Machine Summary is missing company or role, so the tracker row cannot be built." };
   }

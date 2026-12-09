@@ -41,8 +41,7 @@ import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerL
 import { normalizeUrl, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { loadYaml } from './lib/yaml-document.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
+import { parseMachineSummaryBlock } from './lib/machine-summary-section.mjs';
 import { syncTrackerPdfFlags } from './sync-pdf-flags.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { occupiedTrackerNumbersFromLedgers } from './reserve-report-num.mjs';
@@ -650,16 +649,9 @@ export async function mergeTracker(options = {}) {
   function reportPostingLocation(reportField) {
     const reportPath = resolveReportPath(reportField);
     if (!reportPath) return '';
-    const fence = machineSummarySection(readFileSync(reportPath, 'utf-8'))
-      .match(/^##\s*Machine Summary\s*\n+```(?:yaml|yml)?\s*\n([\s\S]*?)\n```/i);
-    if (!fence) return '';
-    try {
-      const location = loadYaml(fence[1])?.posting_location;
-      return typeof location === 'string' ? location.trim() : '';
-    } catch {
-      // A malformed optional summary should not prevent the tracker merge.
-      return '';
-    }
+    // A malformed optional summary should not prevent the tracker merge.
+    const location = parseMachineSummaryBlock(readFileSync(reportPath, 'utf-8'))?.summary?.posting_location;
+    return typeof location === 'string' ? location.trim() : '';
   }
 
   // A row's posting URL for the URL guards: its URL cell, else the URL its

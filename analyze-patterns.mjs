@@ -19,7 +19,7 @@ import { join, dirname, relative, isAbsolute, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
+import { parseMachineSummaryBlock } from './lib/machine-summary-section.mjs';
 import { resolveColumns, parseTrackerRow, normalizeVia, firstLinkTarget } from './tracker-parse.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, trackerLinkDirsFor, resolveWorkspaceRoot, resolveWorkspaceRootFor } from './tracker-utils.mjs';
@@ -327,21 +327,11 @@ function normalizeScalar(value) {
 }
 
 export function parseMachineSummary(content) {
-  const fenceMatch = machineSummarySection(content).match(/^##\s*Machine Summary\s*\n+```(?:yaml|yml|json)?\s*\n([\s\S]*?)\n```/i);
-  if (!fenceMatch) return null;
-
-  const raw = fenceMatch[1].trim();
-  if (!raw) return null;
-
-  try {
-    const parsed = loadYaml(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return Object.fromEntries(
-      Object.entries(parsed).filter(([key]) => MACHINE_SUMMARY_FIELDS.has(key))
-    );
-  } catch {
-    return null;
-  }
+  const parsed = parseMachineSummaryBlock(content)?.summary;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return Object.fromEntries(
+    Object.entries(parsed).filter(([key]) => MACHINE_SUMMARY_FIELDS.has(key))
+  );
 }
 
 // --- Via channel analysis (#1596 follow-up) ---
