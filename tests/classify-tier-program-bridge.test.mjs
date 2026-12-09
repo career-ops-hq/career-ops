@@ -30,3 +30,8 @@ test('accented and abbreviated senior markers bridge the guard', () => {
   assert.equal(classifyTier('Intern Program SVP'), 'senior');
   assert.equal(classifyTier('Intern Program EVP'), 'senior');
 });
+
+test('plain VP and é-accented senior bridge the guard', () => {
+  assert.equal(classifyTier('Intern Program VP'), 'senior');
+  assert.equal(classifyTier('Intern Program Sénior Engineer'), 'senior');
+});
