@@ -18,6 +18,7 @@
  *   state.json   what each sorted thread was given, so the next run can see
  *                what the user changed (archived a to-do, starred a thread)
  *   plan-<run>.json  one `plan`, consumed by `commit --run <run>`
+ *   query.json   the labels `query` was told to skip, read by `plan`
  *   log.jsonl    every label change committed, for `undo`
  *   keep.json    senders the user said are never junk (`keep`)
  *   report.md    the last run's report
@@ -60,6 +61,7 @@ import { loadSelfIdentities } from './followup-cadence.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { validateFlags, flagValue } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { tryAcquireDirLockSync, releaseOrWarn } from './lib/dir-lock.mjs';
 
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 const HELP = ['--help', '-h'];
@@ -218,7 +220,11 @@ export function checkRecord(rec) {
   const time = rec.time ?? '';
   if (time !== '' && (!TIME.test(time) || deadline === '')) return 'time must be HH:MM and come with a deadline';
   const job = rec.category !== 'junk' && rec.category !== 'other';
-  if (!cleanText(rec.quote ?? '', 300, { empty: !job })) return job ? 'a job email needs a verbatim quote (at most 300 characters)' : 'quote is not plain text';
+  const quote = rec.quote ?? '';
+  if (!cleanText(quote, 300, { empty: !job })) return job ? 'a job email needs a verbatim quote (at most 300 characters)' : 'quote is not plain text';
+  // A tracker proposal carries the quote as its evidence, and lib/reply-proposals.mjs
+  // refuses every control character there, line breaks and tabs included.
+  if (/[\t\n\r]/.test(quote)) return 'quote must be one line, without line breaks or tabs';
   return null;
 }
 
@@ -310,12 +316,16 @@ export function emptyState() {
 /**
  * Threads with mail nobody has sorted yet: new threads, or known ones with new
  * messages. A thread in the delete queue is left there, unless its sender is
- * kept: new mail from a kept sender must take it out of the queue.
+ * kept: new mail from a kept sender must take it out of the queue. A thread
+ * whose label change failed is sorted again until one succeeds, whatever labels
+ * the failed change left on it.
  */
 export function pendingThreads(fetched, state, keep = new Set()) {
+  const failed = isObject(state.failed) ? state.failed : {};
+  const retry = t => Object.hasOwn(failed, t.thread_id);
   return fetched.threads
-    .filter(t => !t.labels.includes(LABELS.junk) || keep.has(t.sender))
-    .filter(t => !state.threads[t.thread_id] || t.messages > state.threads[t.thread_id].messages)
+    .filter(t => retry(t) || !t.labels.includes(LABELS.junk) || keep.has(t.sender))
+    .filter(t => retry(t) || !state.threads[t.thread_id] || t.messages > state.threads[t.thread_id].messages)
     .map(t => t.thread_id);
 }
 
@@ -330,7 +340,7 @@ function labelOps(current, target, archive) {
  * Decide this run. Pure: reads nothing, writes nothing.
  * @returns {{ops, threads, proposals, help, events}}
  */
-export function plan({ fetched, records, state, apps, states, own, trackerPath, keep = new Set() }) {
+export function plan({ fetched, records, state, apps, states, own, trackerPath, keep = new Set(), skipped = [] }) {
   const pending = new Set(pendingThreads(fetched, state, keep));
   const byThread = indexRecords(records, pending);
   const self = new Set([...own, fetched.account]);
@@ -437,9 +447,11 @@ export function plan({ fetched, records, state, apps, states, own, trackerPath, 
 
   // A thread the state says carries a queue label, but which this run did not
   // fetch, lost that label or was deleted: the query fetches every thread with
-  // one. If the user put the label back, the next run sees it again.
+  // one. If the user put the label back, the next run sees it again. A query
+  // that skipped labels is not complete: a queued thread that also carries a
+  // skipped label was left out, not unlabelled, so nothing is concluded then.
   const fetchedIds = new Set(fetched.threads.map(t => t.thread_id));
-  for (const [id, prev] of Object.entries(state.threads)) {
+  for (const [id, prev] of skipped.length ? [] : Object.entries(state.threads)) {
     if (fetchedIds.has(id) || !prev.labels.some(l => QUEUES.includes(l))) continue;
     threads[id] = { ...prev, labels: prev.labels.filter(l => !QUEUES.includes(l)) };
   }
@@ -532,6 +544,8 @@ function paths(root) {
     log: join(dir, 'log.jsonl'),
     report: join(dir, 'report.md'),
     keep: join(dir, 'keep.json'),
+    query: join(dir, 'query.json'),
+    lock: join(dir, 'commit.lock'),
     proposals: join(root, 'data', 'reply-proposals'),
   };
 }
@@ -558,6 +572,16 @@ export function readKeep(file) {
     throw new Halt('data/mailbox/keep.json is not a keep list (version 1, lowercase sender addresses)');
   }
   return k.senders;
+}
+
+/** The labels this run's `query` skipped (query.json), or [] when it skipped none. */
+export function readSkipped(file) {
+  if (!existsSync(file)) return [];
+  const q = readJson(file, 'data/mailbox/query.json');
+  if (!isObject(q) || !Array.isArray(q.skip_labels) || q.skip_labels.some(l => !cleanText(l, 225, { empty: false }))) {
+    throw new Halt('data/mailbox/query.json is not a query record (skip_labels: a list of label names)');
+  }
+  return q.skip_labels;
 }
 
 /** Add or remove addresses; returns the new list. Addresses come from Gmail metadata or the user. */
@@ -594,7 +618,9 @@ function loadState(file) {
   } catch {
     throw new Halt('data/mailbox/state.json is not valid JSON');
   }
-  if (!isObject(s) || s.version !== 1 || !isObject(s.threads)) throw new Halt('data/mailbox/state.json is not a mailbox state file');
+  if (!isObject(s) || s.version !== 1 || !isObject(s.threads) || (s.failed !== undefined && !isObject(s.failed))) {
+    throw new Halt('data/mailbox/state.json is not a mailbox state file');
+  }
   return { text, state: s };
 }
 
@@ -644,7 +670,7 @@ function removeScratch(p, run = null) {
   const now = Date.now();
   for (const name of readdirSync(p.dir)) {
     const file = join(p.dir, name);
-    let remove = name === 'fetched.json' || /^records-[\w-]+\.json$/.test(name);
+    let remove = name === 'fetched.json' || name === 'query.json' || /^records-[\w-]+\.json$/.test(name);
     if (!remove && /^plan-[0-9a-f]{12}\.json$/.test(name)) {
       if (run) remove = name === `plan-${run}.json`;
       else {
@@ -657,8 +683,14 @@ function removeScratch(p, run = null) {
   }
 }
 
-function queueHelp(text) {
-  execFileSync(process.execPath, [join(CODE_ROOT, 'agent-inbox.mjs'), 'add', text], { stdio: ['ignore', 'ignore', 'inherit'] });
+/**
+ * Queue one help request. The key is the run and the thread: a commit of the same
+ * plan retried after a failure queues nothing twice (agent-inbox.mjs add --once),
+ * while a star in a later run is a new request.
+ */
+function queueHelp(run, { thread, text }) {
+  const key = `mailbox-${sha256(JSON.stringify([run, thread])).slice(0, 24)}`;
+  execFileSync(process.execPath, [join(CODE_ROOT, 'agent-inbox.mjs'), 'add', text, '--once', key], { stdio: ['ignore', 'ignore', 'inherit'] });
 }
 
 // ---------------------------------------------------------------- commands
@@ -674,7 +706,72 @@ function cmdQuery(state, args, today) {
   }
   for (const s of skips) if (!cleanText(s ?? '', 225, { empty: false }) || /"/.test(s)) throw new Error('--skip-label needs a label name without quotes');
   const known = QUEUES.map(l => `label:"${l}"`).join(' ');
-  return [`{after:${since.replaceAll('-', '/')} ${known}}`, '-in:sent', '-in:chats', ...skips.map(s => `-label:"${s}"`)].join(' ');
+  return {
+    query: [`{after:${since.replaceAll('-', '/')} ${known}}`, '-in:sent', '-in:chats', ...skips.map(s => `-label:"${s}"`)].join(' '),
+    skips: [...new Set(skips)],
+  };
+}
+
+function commit(p, run, args, root) {
+  if (!existsSync(p.plan(run))) throw new Halt(`no plan ${run} to commit: it was committed already, or cleaned; run \`plan\` again`);
+  const abandoned = Date.now() - statSync(p.plan(run)).mtimeMs > ABANDONED_PLAN_MS;
+  const saved = readJson(p.plan(run), `data/mailbox/plan-${run}.json`);
+  // Only a thread that had a label change can have failed one.
+  const changed = new Set(saved.ops.map(op => op.thread));
+  const failed = new Set((flagValue(args, '--failed') ?? '').split(',').map(s => s.trim()).filter(id => changed.has(id)));
+  const { text: stateText, state } = loadState(p.state);
+  const stamp = new Date().toISOString();
+  // The applied changes are logged first, so `undo` can reverse them even
+  // when the rest of this commit is refused below.
+  mkdirSync(p.dir, { recursive: true });
+  for (const op of saved.ops) {
+    if (failed.has(op.thread)) continue;
+    appendFileSync(p.log, `${JSON.stringify({ date: saved.today, at: stamp, ...op })}\n`);
+  }
+  if (saved.based_on !== sha256(stateText)) {
+    rmSync(p.plan(run), { force: true });
+    throw new Halt('the mailbox state changed after this plan was made (another run committed); its label changes are logged for `undo`, and the next run reads them as your own edits');
+  }
+  // A plan this old belongs to an abandoned run: its mail may have changed since.
+  if (abandoned) {
+    rmSync(p.plan(run), { force: true });
+    throw new Halt('this plan is more than a day old, so its run counts as abandoned; its label changes are logged for `undo`, and the next run reads them as your own edits');
+  }
+  const since = state.last_run ? addDays(state.last_run, -1) : addDays(saved.today, -FIRST_RUN_DAYS);
+  for (const [id, entry] of Object.entries(saved.threads)) {
+    if (!failed.has(id)) state.threads[id] = entry;
+  }
+  const forget = addDays(saved.today, -KEEP_DAYS);
+  for (const [id, t] of Object.entries(state.threads)) {
+    if (t.date < forget && !t.labels.some(l => QUEUES.includes(l))) delete state.threads[id];
+  }
+  state.last_run = saved.today;
+  // Threads whose label change failed, with the date the query must reach back
+  // to. One leaves the list only when a later run sorts it without a failure,
+  // not when an unrelated run succeeds; a run that did not fetch it changes nothing.
+  const unfinished = isObject(state.failed) ? { ...state.failed } : {};
+  for (const e of saved.events) if (e.kind !== 'handled' && !failed.has(e.thread)) delete unfinished[e.thread];
+  for (const id of failed) unfinished[id] = saved.threads[id]?.date ?? since;
+  for (const [id, day] of Object.entries(unfinished)) if (day < forget) delete unfinished[id];
+  const retry = Object.values(unfinished).sort()[0];
+  if (retry) {
+    state.failed = unfinished;
+    state.retry_from = retry;
+  } else {
+    delete state.failed;
+    delete state.retry_from;
+  }
+  let written = 0;
+  for (const proposal of saved.proposals) if (writeProposal(p.proposals, proposal)) written++;
+  // A failed thread keeps its old state, so its star is seen, and queued, next run.
+  // A commit retried after a failure here does not queue the delivered ones again.
+  for (const h of saved.help) if (!failed.has(h.thread)) queueHelp(run, h);
+  writeFileAtomic(p.state, `${JSON.stringify(state, null, 2)}\n`);
+  const { apps } = loadTracker(root);
+  writeFileAtomic(p.report, renderReport({ state, apps, today: saved.today, since, events: saved.events, proposals: written, failed: failed.size }));
+  removeScratch(p, run);
+  console.log(summaryLine(state, { sorted: saved.events.filter(e => e.kind !== 'handled').length, proposals: written, failed: failed.size }));
+  return 0;
 }
 
 function main(argv) {
@@ -704,7 +801,11 @@ function main(argv) {
     }
     case 'query': {
       validateFlags(args, [...HELP, '--skip-label'], USAGE, { valueFlags: ['--skip-label'], requireOperand: true });
-      console.log(cmdQuery(readState(p.state), args, today));
+      const { query, skips } = cmdQuery(readState(p.state), args, today);
+      // `plan` needs to know the search left threads out (see plan()).
+      mkdirSync(p.dir, { recursive: true });
+      writeFileAtomic(p.query, `${JSON.stringify({ skip_labels: skips }, null, 2)}\n`);
+      console.log(query);
       return 0;
     }
     case 'pending': {
@@ -729,7 +830,8 @@ function main(argv) {
       const states = loadCanonicalStates(join(CODE_ROOT, 'templates', 'states.yml'));
       const own = loadSelfIdentities(getProfilePath(root));
       const keep = new Set(readKeep(p.keep));
-      const result = plan({ fetched, records, state, apps, states, own, trackerPath, keep });
+      const skipped = readSkipped(p.query);
+      const result = plan({ fetched, records, state, apps, states, own, trackerPath, keep, skipped });
       mkdirSync(p.dir, { recursive: true });
       // Each plan has its own file and id, so `commit` records exactly the plan the
       // user saw and applied, even if another `plan` ran since. A run that halts
@@ -747,52 +849,15 @@ function main(argv) {
       validateFlags(args, [...HELP, '--failed', '--run'], USAGE, { valueFlags: ['--failed', '--run'], requireOperand: true });
       const run = flagValue(args, '--run');
       if (!/^[0-9a-f]{12}$/.test(run ?? '')) throw new Error('usage: node mailbox.mjs commit --run <id> [--failed <id,id>] (the id `plan` printed)');
-      if (!existsSync(p.plan(run))) throw new Halt(`no plan ${run} to commit: it was committed already, or cleaned; run \`plan\` again`);
-      const abandoned = Date.now() - statSync(p.plan(run)).mtimeMs > ABANDONED_PLAN_MS;
-      const saved = readJson(p.plan(run), `data/mailbox/plan-${run}.json`);
-      // Only a thread that had a label change can have failed one.
-      const changed = new Set(saved.ops.map(op => op.thread));
-      const failed = new Set((flagValue(args, '--failed') ?? '').split(',').map(s => s.trim()).filter(id => changed.has(id)));
-      const { text: stateText, state } = loadState(p.state);
-      const stamp = new Date().toISOString();
-      // The applied changes are logged first, so `undo` can reverse them even
-      // when the rest of this commit is refused below.
-      mkdirSync(p.dir, { recursive: true });
-      for (const op of saved.ops) {
-        if (failed.has(op.thread)) continue;
-        appendFileSync(p.log, `${JSON.stringify({ date: saved.today, at: stamp, ...op })}\n`);
+      // One commit at a time: each reads the state, checks it against its plan and
+      // writes it back, and two overlapping ones would both pass the check.
+      const lock = tryAcquireDirLockSync(p.lock, { staleMs: 10 * 60 * 1000, createParent: true, owner: { mailbox: 'commit', run } });
+      if (!lock) throw new Halt('another mailbox commit is running; run this commit again when it has finished');
+      try {
+        return commit(p, run, args, root);
+      } finally {
+        releaseOrWarn(lock);
       }
-      if (saved.based_on !== sha256(stateText)) {
-        rmSync(p.plan(run), { force: true });
-        throw new Halt('the mailbox state changed after this plan was made (another run committed); its label changes are logged for `undo`, and the next run reads them as your own edits');
-      }
-      // A plan this old belongs to an abandoned run: its mail may have changed since.
-      if (abandoned) {
-        rmSync(p.plan(run), { force: true });
-        throw new Halt('this plan is more than a day old, so its run counts as abandoned; its label changes are logged for `undo`, and the next run reads them as your own edits');
-      }
-      const since = state.last_run ? addDays(state.last_run, -1) : addDays(saved.today, -FIRST_RUN_DAYS);
-      for (const [id, entry] of Object.entries(saved.threads)) {
-        if (!failed.has(id)) state.threads[id] = entry;
-      }
-      const forget = addDays(saved.today, -KEEP_DAYS);
-      for (const [id, t] of Object.entries(state.threads)) {
-        if (t.date < forget && !t.labels.some(l => QUEUES.includes(l))) delete state.threads[id];
-      }
-      state.last_run = saved.today;
-      const retry = [...failed].map(id => saved.threads[id]?.date ?? since).sort()[0];
-      if (retry) state.retry_from = retry;
-      else delete state.retry_from;
-      let written = 0;
-      for (const proposal of saved.proposals) if (writeProposal(p.proposals, proposal)) written++;
-      // A failed thread keeps its old state, so its star is seen, and queued, next run.
-      for (const h of saved.help) if (!failed.has(h.thread)) queueHelp(h.text);
-      writeFileAtomic(p.state, `${JSON.stringify(state, null, 2)}\n`);
-      const { apps } = loadTracker(root);
-      writeFileAtomic(p.report, renderReport({ state, apps, today: saved.today, since, events: saved.events, proposals: written, failed: failed.size }));
-      removeScratch(p, run);
-      console.log(summaryLine(state, { sorted: saved.events.filter(e => e.kind !== 'handled').length, proposals: written, failed: failed.size }));
-      return 0;
     }
     case 'todo': {
       validateFlags(args, HELP, USAGE);
