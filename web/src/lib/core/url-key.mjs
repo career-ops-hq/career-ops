@@ -274,7 +274,7 @@ export function postingUrlRelation(rawA, rawB) {
   return a.language && b.language ? "distinct" : "one-sided-language";
 }
 
-const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|[\w-]+\.wd[\w-]*\.myworkdayjobs\.com|wd[\w-]*\.myworkdaysite\.com|jobs\.jobvite\.com|[\w-]+\.teamtailor\.com|[\w-]+\.recruitee\.com)$/;
+const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|[\w-]+\.wd[\w-]*\.myworkdayjobs\.com|wd[\w-]*\.myworkdaysite\.com|jobs\.jobvite\.com|[\w-]+\.teamtailor\.com|[\w-]+\.recruitee\.com|[a-z0-9][a-z0-9-]*\.peopleforce\.io)$/;
 
 /**
  * Two normalizeUrl() keys that canonicalJobKey() reads as one posting: an
@@ -458,6 +458,11 @@ export function canonicalJobKey(raw) {
   }
   if (/\.teamtailor\.com$/.test(out.hostname)) {
     out.pathname = out.pathname.replace(/^((?:\/[a-z]{2}(?:-[a-z]{2})?)?\/jobs\/\d+[^/]*)\/applications\/new$/, "$1");
+  }
+  // A PeopleForce vacancy is its numeric id: the title slug and the /a/new
+  // application form are spellings of the same /careers/v/<id> page.
+  if (/^[a-z0-9][a-z0-9-]*\.peopleforce\.io$/.test(out.hostname)) {
+    out.pathname = out.pathname.replace(/^\/careers\/v\/([1-9][0-9]*)(?:-[^/]*)?(?:\/a\/new)?$/, "/careers/v/$1");
   }
   return out.toString();
 }
