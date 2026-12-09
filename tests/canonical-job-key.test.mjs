@@ -199,8 +199,9 @@ const SAME = [
       'https://acme.peopleforce.io/careers/v/235626',
       'https://acme.peopleforce.io/careers/v/235626-qa-engineer?source=dou',
       'https://ACME.peopleforce.io/careers/v/235626-QA-Engineer/a/new',
+      'http://acme.peopleforce.io/careers/v/235626/?utm_source=x',
     ],
-    'https://acme.peopleforce.io/careers/v/235626',
+    'peopleforce:acme/235626',
   ],
   [
     'google careers posting with and without the title slug, on either host',
@@ -307,6 +308,7 @@ const DIFFERENT = [
   ['https://acme.peopleforce.io/careers/v/235626-qa', 'https://acme.peopleforce.io/careers/v/235627-qa'],
   ['https://acme.peopleforce.io/careers/v/235626', 'https://other.peopleforce.io/careers/v/235626'],
   ['https://careers.example.com/careers/v/235626-qa', 'https://careers.example.com/careers/v/235626'],
+  ['https://app.peopleforce.io/careers/v/235626-qa', 'https://app.peopleforce.io/careers/v/235626'],
 ];
 
 test('variants of one posting share one key, on the CLI and the web copy', () => {
@@ -345,6 +347,17 @@ test('one gh_jid on two postings of another job board does not make them one', (
     postingUrlRelation('https://careers.acme.example/open?gh_jid=42', 'https://boards.greenhouse.io/acme/jobs/42'),
     'same',
   );
+});
+
+test('a PeopleForce vacancy is the same posting whatever its slug or query, on the CLI and the web copy', async () => {
+  const relations = [(await import('../url-key.mjs')).postingUrlRelation];
+  if (webKey) relations.push((await import(pathToFileURL(WEB_MIRROR).href)).postingUrlRelation);
+  const short = 'https://acme.peopleforce.io/careers/v/235626';
+  for (const relation of relations) {
+    assert.equal(relation('https://acme.peopleforce.io/careers/v/235626-qa-engineer?source=dou', short), 'same');
+    assert.equal(relation('https://acme.peopleforce.io/careers/v/235626-qa-engineer/a/new', short), 'same');
+    assert.equal(relation('https://acme.peopleforce.io/careers/v/235627', short), 'distinct');
+  }
 });
 
 test('a LinkedIn title that ends in a year is not a job id', () => {
