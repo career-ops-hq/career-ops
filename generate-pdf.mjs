@@ -86,7 +86,7 @@ import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-res
 import { readStyleTokens, injectThemeStyle, readCvSectionOrder, readLockedSections, readCvPageBudget } from './theme-style.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { validateCvExperienceOrder } from './cv-experience-order.mjs';
-import { resolvePdfIndexPath, resolveTrackerPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
+import { resolvePdfIndexPathFor, resolveTrackerPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { linkedReportNumbers, parseTrackerRow, resolveColumns } from './tracker-parse.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -1782,7 +1782,10 @@ export function applyManifestRow(existingLines, row) {
  * another machine.
  */
 async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind) {
-  const manifestPath = resolvePdfIndexPath(trackerPath);
+  // Same workspace-based resolver the readers use: with a symlinked tracker file
+  // the canonical tracker path points at the link's target, so a render would be
+  // recorded in a manifest no reader opens (#5374).
+  const manifestPath = resolvePdfIndexPathFor(getCareerOpsRoot());
   const toRel = (p) => relative(workspaceRoot, p).split(sep).join('/');
   const relPDF = toRel(pdfPath);
   const relHTML = workspaceRelativeManifestPath(htmlPath, workspaceRoot);

@@ -72,6 +72,23 @@ try {
     fail(`attach-pdf --missing listed a row that has a CV: ${missing.stdout.trim().slice(0, 300)}`);
   }
 
+  // --prune resolves the manifest's PDF paths against the same root, so a live
+  // row in this workspace is not mistaken for a file that is gone.
+  const prune = run('sync-pdf-flags.mjs', ['--prune', '--dry-run'], repo);
+  if (/🔎 would prune:|🗑️  pruned:/.test(prune.stdout)) {
+    fail(`--prune would delete a live row in the workspace: ${prune.stdout.trim().slice(0, 300)}`);
+  } else {
+    pass('--prune keeps a live manifest row in the workspace that owns the tracker');
+  }
+
+  // The writer of the manifest uses the same resolver as its readers.
+  const writer = readFileSync(join(ROOT, 'generate-pdf.mjs'), 'utf-8');
+  if (/resolvePdfIndexPathFor\(getCareerOpsRoot\(\)\)/.test(writer) && !/resolvePdfIndexPath\(trackerPath\)/.test(writer)) {
+    pass('generate-pdf records a render in the manifest its readers open');
+  } else {
+    fail('generate-pdf still derives the manifest from the canonical tracker path');
+  }
+
   // The tracker file itself is still read through the link.
   const tracker = readFileSync(join(repo, 'data', 'applications.md'), 'utf-8');
   if (/\| 1 \|/.test(tracker)) {
