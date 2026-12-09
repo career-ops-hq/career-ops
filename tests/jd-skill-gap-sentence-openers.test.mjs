@@ -57,6 +57,25 @@ test('wrapped Excel prose does not satisfy a spreadsheet requirement', () => {
   });
 });
 
+test('a prose qualifier after an Excel level does not satisfy a spreadsheet requirement', () => {
+  const cv = '## Experience\n- Excel at an advanced level, especially in stakeholder management';
+  assert.deepEqual(classifySkillGaps(['Excel'], cv), {
+    existing: [], supportedByResume: [], gap: ['Excel'],
+  });
+});
+
+test('wrapped Excel proficiency and spreadsheet examples satisfy a spreadsheet requirement', () => {
+  for (const entry of [
+    'Microsoft Word and\n• Excel at an advanced level\nof proficiency',
+    '- Excel at an advanced level (pivot tables)',
+    '- Excel at an advanced level, especially in creating pivot tables',
+  ]) {
+    assert.deepEqual(classifySkillGaps(['Excel'], `## Experience\n${entry}`), {
+      existing: [], supportedByResume: ['Excel'], gap: [],
+    }, entry);
+  }
+});
+
 test('a capitalized word followed by another one is a name, not an opener', () => {
   assert.ok(skillsOf('- Microsoft Excel and Word').includes('Microsoft'));
   assert.ok(skillsOf('- Apache Kafka in production').includes('Apache'));

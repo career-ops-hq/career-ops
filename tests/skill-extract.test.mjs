@@ -532,6 +532,10 @@ try {
     'Office tools, e.g. Excel at an advanced level', 'Office tools, E.G. Excel at an advanced level',
     'Microsoft Word and\n• Excel at an advanced level',
     'Microsoft Word or\r\n  - Excel at a basic level (pivot tables)',
+    'Microsoft Word and\n• Excel at an advanced level\nof proficiency',
+    '- Excel at an advanced level of proficiency',
+    '- Excel at a basic level\r\n  OF PROFICIENCY',
+    '- Excel at an advanced level, especially in creating pivot tables',
     '- Excel at intermediate level; Power BI is a plus', '- Excel at expert level.',
     '- Excel at an advanced level\n- Of the reporting tools, Power BI is optional.'];
   const excelProse = ['You will excel in a fast-paced environment', 'Do you excel under pressure?', 'Ambition to excel', 'Excellent written communication',
@@ -540,6 +544,8 @@ try {
     'Mentor colleagues and\n• Excel at stakeholder management',
     '- Excel at an advanced level of stakeholder management',
     '- Excel at an advanced level\nof stakeholder management',
+    '- Excel at an advanced level, especially in stakeholder management',
+    '- Excel at an advanced level;\r\n  Particularly at coordinating teams',
     '- Excel at an advanced level  \r\n  Of stakeholder management'];
   const excelMissed = excelNamed.filter(text => !extractSkills(text).has('Excel'));
   const excelLeaks = excelProse.filter(text => extractSkills(text).has('Excel'));
