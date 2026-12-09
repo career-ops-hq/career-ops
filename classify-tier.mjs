@@ -33,7 +33,8 @@ export function classifyTier(title) {
   }
 
   // Preprocess title to avoid false positives with common acronyms
-  let cleanTitle = title
+  // NFC, so a decomposed accent ("Ju\u0301nior") matches the precomposed matchers.
+  let cleanTitle = title.normalize('NFC')
     .replace(/\bA\.I\./ig, 'AI')
     .replace(/\bA\.I\b/ig, 'AI')
     .replace(/\bA\.\s+I\b/ig, 'AI')
@@ -161,7 +162,8 @@ export function classifyTier(title) {
   // not itself an internship. The bridge-noun set is a closed list — a generic
   // adjacency rule breaks "Junior Staff Accountant" (staff is a senior matcher but
   // not a bridge word for this construction).
-  const programBridge = /\b(?:intern(?:ship)?|trainee|co-op|graduate|j[uú]nior|jr\.?|entry(?:-level)?|apprentice(?:ship)?|early[\s-]career|new[\s-]grad(?:uate)?|working[\s-]student)\s+(?:programs?|programmes?|schemes?|talent|cohort)\b/i;
+  const levelMarkers = "(?:intern(?:ship)?|trainee|co-op|graduate|j[u\\u00fa]nior|jr\\.?|entry(?:-level)?|apprentice(?:ship)?|early[\\s-]career|new[\\s-]grad(?:uate)?|working[\\s-]student|freshers?|praktikum|stagiaire|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|becari[oa]|pasante|est[a\\u00e1]gio|estagi[a\\u00e1]ri[oa])";
+  const programBridge = new RegExp(`\\b${levelMarkers}\\s+(?:programs?|programmes?|schemes?|talent|cohort)\\b`, 'i');
   // An earlier level marker in its own clause ("Intern, Apprenticeship
   // Programme Director") is the role's level and stays; the guard then does not
   // run, and the position rule below reads the leftmost marker.
@@ -169,14 +171,16 @@ export function classifyTier(title) {
   const beforeBridge = bridgeAt > 0 ? cleanTitle.slice(0, bridgeAt) : '';
   // Any clause of its own before the bridge ("Intern, Office of the ...") marks
   // the level; the clause need not end right at the bridge.
-  const earlierLevel = /\b(?:intern(?:ship)?|trainee|co-op|graduate|j[uú]nior|jr\.?|entry(?:-level)?|apprentice(?:ship)?|early[\s-]career|new[\s-]grad(?:uate)?|working[\s-]student|freshers?|praktikum|stagiaire|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|becari[oa]|pasante|est[aá]gio|estagi[aá]ri[oa])\b/i;
+  const earlierLevel = new RegExp(`\\b${levelMarkers}\\b`, 'i');
   // The marker must sit in a clause of its own, closed by a real separator:
   // "Intern, Office of the ..." keeps the level, while "Intern and Graduate
   // Program Director" is one clause about a programme and stays senior.
   const bridgeParts = beforeBridge.split(/[,;:|/\u2013\u2014-]/);
   const independentEarlierMarker = bridgeParts.length > 1 && bridgeParts.slice(0, -1).some((clause) => earlierLevel.test(clause));
   if (bridgeAt >= 0 && !independentEarlierMarker) {
-    const afterBridge = cleanTitle.replace(programBridge, ' ').trim();
+    // Only the role clause counts: a senior word after a separator names the
+    // office, not the role ("Junior Program Analyst, Office of the Director").
+    const afterBridge = cleanTitle.replace(programBridge, ' ').trim().split(/[,;:|/\u2013\u2014-]/)[0];
     if (/\b(chief|vp|vice[\s-]+president|director|principal|staff|lead(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))|senior(?![\s-]+living\b)|sr\.?|head\s+of|partner)\b/i.test(afterBridge)) {
       return 'senior';
     }
