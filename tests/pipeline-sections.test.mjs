@@ -81,6 +81,13 @@ test('scan starts a Pending section before a localized processed section', async
   assert.equal(section(out, '## Verwerkt').length, 1);
 });
 
+test('scan appends to Pending when a tab separates the next heading from its ##', async (t) => {
+  const { pipeline } = sandbox(t, `## Pending\n\n- [ ] ${OPEN} | Acme | One\n\n##\tProcessed\n\n- [x] ${DONE} | Initech | Two\n`);
+  await appendToPipeline([{ url: 'https://jobs.example.com/new', company: 'Globex', title: 'Data Engineer', location: 'Remote' }], { pipelinePath: pipeline });
+  const out = readFileSync(pipeline, 'utf8');
+  assert.ok(out.indexOf('jobs.example.com/new') < out.indexOf('##\tProcessed'), out);
+});
+
 test('sync-batch-input reads a Dutch pending section', () => {
   assert.deepEqual(parsePending(pipelineIn('In afwachting', 'Verwerkt')).map((e) => e.url), [DONE, OPEN]);
 });
