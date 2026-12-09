@@ -1451,6 +1451,11 @@ search_queries:
 #   onlyfy          <tenant>.onlyfy.jobs                (onlyfy, formerly prescreen; or api: field)
 #   prospective     <tenant>.prospective.ch             (prospective.ch career site; or api: field)
 #   umantis         recruitingapp-<n>.de.umantis.com    (Abacus Umantis hosted tenant; a branded host needs provider: umantis)
+#   harri           harri.com/<slug>                    (Harri hospitality career page; the slug is the first path segment)
+#   higherme        app.higherme.com/careers/<brand>    (HigherMe career page; filtered public jobs API)
+#   hireclick       <tenant>.hireclick.com              (HireClick job board; the org GUID is read off the board page)
+#   tenstreet       pulse.tenstreet.com/...?company_id=<n>   (Tenstreet Driver Pulse company page)
+#   workstream      www.workstream.us/j/<id>[/<slug>]   (Workstream career site; a bare /j/<id> is resolved to its slug)
 #   taleez          <tenant>.taleez.com                 (or api: field)
 #   inhire          <tenant>.inhire.app                 (or api: field; Brazilian ATS, one list request per tenant)
 #   deel            jobs.deel.com/<slug>                (Deel job board; a tenant that redirects off-host is not readable)
@@ -3069,6 +3074,12 @@ tracked_companies:
 
   - name: Andøya Space
     careers_url: https://web103.reachmee.com/ext/I010/2575/main?site=6&validator=7d1c56c3cd8c332a3258fc623d0fc98d&lang=NO
+    enabled: false
+
+  - name: MK Manning
+    careers_url: https://mkmanning.recman.io/jobs
+    max_pages: 20
+    notes: "Swedish industrial staffing. Board hosted on Recman; the sitemap lists the postings and each posting page is read once."
     enabled: false
 
   - name: ICA Maxi Stormarknad Luleå

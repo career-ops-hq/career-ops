@@ -101,6 +101,29 @@ try {
     (jobs) => jobs.length === 1 && jobs[0].url === 'https://acme.career.emply.com/ad/good-job/b2',
   );
 
+  // cvwarehouse.parseJobPage — the job-link slug comes from the page.
+  const { parseJobPage: parseCvwarehouse } = await load('cvwarehouse.mjs');
+  const cvwBlock = (id, slug, title) => `<div data-item-collection="c-${id}" data-filter-city="X" data-filter-keywordsearchtitle="${title}" class=""><a class="jobLink" data-jobid="${id}" data-titleslug="${slug}" href="x">`;
+  check(
+    'cvwarehouse.parseJobPage',
+    () => parseCvwarehouse(
+      `<div id="no-jobs-on-filter"></div>${cvwBlock(1, `${LONE}bad`, 'Bad Slug')}${cvwBlock(2, 'good-slug', 'Good Slug')}`,
+      '00000000-0000-0000-0000-000000000000', 'X',
+    ),
+    (jobs) => jobs.length === 1 && jobs[0].url.includes('&job=2&q=good-slug'),
+  );
+
+  // appone.parseAppOneResponse — for…of over jobPosts[]; jobPostId feeds the posting URL.
+  const { parseAppOneResponse } = await load('appone.mjs');
+  check(
+    'appone.parseAppOneResponse',
+    () => parseAppOneResponse(
+      { jobPosts: [{ jobPostId: `${LONE}bad`, jobTitle: 'Bad Id' }, { jobPostId: 'ok5', jobTitle: 'Good Id' }] },
+      'x', 'X',
+    ),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://apply.appone.com/job/ok5',
+  );
+
   // inhire.parseInhireResponse — for…of over jobsPage[]; jobId feeds the posting URL.
   const { parseInhireResponse } = await load('inhire.mjs');
   check(
@@ -651,6 +674,7 @@ try {
     'bite.mjs',
     'bulldogjob.mjs',
     'candidateportal.mjs',
+    'cvwarehouse.mjs',
     'darwinbox.mjs',
     'deel.mjs',
     'dover.mjs',
