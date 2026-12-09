@@ -489,6 +489,23 @@ try {
   if (noLocParsed[2]?.location === 'Remote, Hungary') pass('parseWorkdayResponse prefers locationsText over URL path when present');
   else fail(`parseWorkdayResponse locationsText priority: expected "Remote, Hungary", got ${JSON.stringify(noLocParsed[2]?.location)}`);
 
+  // "<City> Area" (Workday's wording for a town's catchment) names the town; the suffix is dropped
+  // from the URL-path fallback ("Santiago-De-Quertaro_Area") and from locationsText ("Getafe Area"),
+  // but a region that merely ends in "Area" ("San Francisco Bay Area") is left alone.
+  const areaJson = {
+    jobPostings: [
+      { title: 'A', externalPath: '/job/Santiago-De-Quertaro_Area/A_JR1' },
+      { title: 'B', externalPath: '/job/Kuala-Lumpur-Area/B_JR2', locationsText: 'Kuala Lumpur Area' },
+      { title: 'C', externalPath: '/job/Getafe-Area/C_JR3', locationsText: 'Getafe Area' },
+      { title: 'D', externalPath: '/job/San-Francisco-Bay-Area/D_JR4', locationsText: 'San Francisco Bay Area' },
+      { title: 'E', externalPath: '/job/Greater-Boston-Area/E_JR5' },
+    ],
+  };
+  const areaParsed = parseWorkdayResponse(areaJson, noLocEntry).map((j) => j.location);
+  const areaWant = ['Santiago De Quertaro', 'Kuala Lumpur', 'Getafe', 'San Francisco Bay Area', 'Greater Boston Area'];
+  if (JSON.stringify(areaParsed) === JSON.stringify(areaWant)) pass('parseWorkdayResponse reads "<City> Area" as the named place and keeps regions');
+  else fail(`parseWorkdayResponse area suffix: expected ${JSON.stringify(areaWant)}, got ${JSON.stringify(areaParsed)}`);
+
   // parseWorkdayResponse — malformed percent-encoding in the URL path segment
   // must not throw (decodeURIComponent) and must not abort processing of
   // other job records in the same response.

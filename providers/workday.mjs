@@ -733,6 +733,21 @@ function minAgeFromPostedOn(label) {
   return m ? Number(m[1]) : undefined;
 }
 
+// Workday names a town's catchment "<City> Area" ("Getafe Area", and the slug
+// "/job/Santiago-De-Quertaro_Area/…"): the posting is in that town, so the
+// suffix is dropped. A region that only ends in "Area" is a region, not a town
+// plus a suffix, and stays: "San Francisco Bay Area", "Greater Boston Area",
+// "… Metro Area".
+const AREA_SUFFIX_RE = /^(.{3,}?)[\s_-]+area$/i;
+const REGION_STEM_RE = /(?:^greater\b|\b(?:bay|metro|metropolitan|capital|tri-?state|service)$)/i;
+
+/** @param {string} text */
+export function stripAreaSuffix(text) {
+  const m = AREA_SUFFIX_RE.exec(String(text || '').trim());
+  if (!m || REGION_STEM_RE.test(m[1].trim())) return text;
+  return m[1].trim();
+}
+
 // Workday URL path encodes location as /job/{Location-Slug}/{title-slug}.
 // Use it as fallback when locationsText is absent (common on some tenants).
 function locationFromPath(externalPath) {
@@ -740,7 +755,7 @@ function locationFromPath(externalPath) {
   if (!m) return '';
   let segment;
   try { segment = decodeURIComponent(m[1]); } catch { segment = m[1]; }
-  return segment.replace(/-/g, ' ');
+  return stripAreaSuffix(segment).replace(/-/g, ' ');
 }
 
 // A Workday tenant can publish the same requisition under several sites
@@ -942,7 +957,7 @@ export function locationsFromDetail(detail) {
   const extra = Array.isArray(info.additionalLocations) ? info.additionalLocations : [];
   const places = [info.location, ...extra]
     .filter((p) => typeof p === 'string' && p.trim() !== '')
-    .map((p) => p.trim());
+    .map((p) => stripAreaSuffix(p.trim()));
   // Deduped: a tenant that repeats the primary place inside additionalLocations
   // would otherwise ship it twice into a user-visible field.
   return [...new Set(places)].join(' · ');
@@ -1091,7 +1106,7 @@ export function parseWorkdayResponse(json, entry) {
       // externalId promises (CodeRabbit, #4297).
       requisitionId: reqFromWorkday(j),
       ...(listingIdentityOf(ep, j.externalPath)),
-      location: withFullyRemote(j.locationsText || locationFromPath(j.externalPath), j.remoteType),
+      location: withFullyRemote(stripAreaSuffix(j.locationsText) || locationFromPath(j.externalPath), j.remoteType),
       postedAt: parsePostedOn(j.postedOn),
       ...(minAgeDays !== undefined && { minAgeDays }),
     });
