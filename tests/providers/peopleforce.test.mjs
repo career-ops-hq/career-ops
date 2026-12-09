@@ -210,16 +210,23 @@ try {
     }
     check(dead?.status === 404 && /no such tenant/.test(dead.message), `a 302 to ${location} throws a 404`, dead?.message);
   }
-  for (const location of ['https://team.peopleforce.io/careers.json', 'https://evil.example/404', '']) {
+  for (const [status, location] of [
+    [301, 'https://team.peopleforce.io/careers.json'],
+    [301, 'https://evil.example/404'],
+    [301, ''],
+    // Only the 302 is the known dead-tenant answer.
+    [301, 'https://acme.peopleforce.io/404'],
+    [307, '/404'],
+  ]) {
     let other;
     try {
-      await peopleforce.fetch(entry, stubCtx([redirectError(301, location)]));
+      await peopleforce.fetch(entry, stubCtx([redirectError(status, location)]));
     } catch (err) {
       other = err;
     }
     check(
-      other?.status === undefined && /redirected \(301/.test(other?.message || ''),
-      `any other redirect (${JSON.stringify(location)}) is a named failure, not a 404`,
+      other?.status === undefined && new RegExp(`redirected \\(${status}`).test(other?.message || ''),
+      `any other redirect (${status} ${JSON.stringify(location)}) is a named failure, not a 404`,
       other?.message,
     );
   }

@@ -182,6 +182,15 @@ const SAME = [
     'https://acme.recruitee.com/o/data-engineer',
   ],
   [
+    'peopleforce vacancy with and without its title slug, a source tag, and its application form',
+    [
+      'https://acme.peopleforce.io/careers/v/235626',
+      'https://acme.peopleforce.io/careers/v/235626-qa-engineer?source=dou',
+      'https://ACME.peopleforce.io/careers/v/235626-QA-Engineer/a/new',
+    ],
+    'https://acme.peopleforce.io/careers/v/235626',
+  ],
+  [
     'google careers posting with and without the title slug, on either host',
     [
       'https://www.google.com/about/careers/applications/jobs/results/123456789-software-engineer',
@@ -243,6 +252,9 @@ const DIFFERENT = [
   ['https://acme.teamtailor.com/jobs/1-a/applications/new', 'https://acme.teamtailor.com/jobs/2-a'],
   ['https://acme.recruitee.com/o/a/c/new', 'https://acme.recruitee.com/o/b'],
   ['https://careers.example.com/o/a/c/new', 'https://careers.example.com/o/a'],
+  ['https://acme.peopleforce.io/careers/v/235626-qa', 'https://acme.peopleforce.io/careers/v/235627-qa'],
+  ['https://acme.peopleforce.io/careers/v/235626', 'https://other.peopleforce.io/careers/v/235626'],
+  ['https://careers.example.com/careers/v/235626-qa', 'https://careers.example.com/careers/v/235626'],
 ];
 
 test('variants of one posting share one key, on the CLI and the web copy', () => {

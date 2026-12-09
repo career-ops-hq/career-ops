@@ -272,7 +272,7 @@ export default {
         let notFound = false;
         try {
           const target = new URL(location, url);
-          notFound = target.hostname === `${tenant}.peopleforce.io` && target.pathname === '/404';
+          notFound = status === 302 && target.hostname === `${tenant}.peopleforce.io` && target.pathname === '/404';
         } catch { /* unparseable Location: not the known dead-tenant redirect */ }
         const deadErr = new Error(`peopleforce: ${url} redirected (${status} -> ${location})${notFound ? ' — no such tenant' : ''}`);
         if (notFound) /** @type {any} */ (deadErr).status = 404;
