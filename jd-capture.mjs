@@ -79,22 +79,34 @@ export function companySpellings(name) {
 }
 
 /**
- * The employer name a report records in its frontmatter, or null when it records
- * none (or still carries the `[company]` placeholder). Callers that only hold a
- * report's file name have the folded slug and nothing else, and the folded slug
- * cannot say which letters it replaced, so this is what lets the capture lookup
- * see both spellings of the same employer.
+ * The employer name a report records, or null when it records none. The report
+ * format has no frontmatter: it opens with `# Evaluation: {Company} — {Role}`
+ * and ends with the Machine Summary YAML fence, which is the schema's own copy
+ * of the name (batch/batch-prompt.md). That fence is read first and the title is
+ * the fallback, so a report written before the schema or trimmed by hand still
+ * resolves. Callers that hold only a report's file name have the folded slug and
+ * nothing else, and a folded slug cannot say which letters it replaced, so this
+ * is what lets the capture lookup see both spellings of the same employer.
  *
  * @param {unknown} reportText
  * @returns {string | null}
  */
 export function companyNameFromReport(reportText) {
-  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(reportText ?? ''));
-  if (!front) return null;
-  const line = /^company:[ \t]*(.*)$/m.exec(front[1]);
-  if (!line) return null;
-  const name = line[1].trim().replace(/^(['"])(.*)\1$/, '$2').trim();
-  return name === '' || /[\[\]]/.test(name) ? null : name;
+  const text = String(reportText ?? '');
+  // Placeholders and quoted values are not names: `{company}` in a template and
+  // `[company]` in an unfilled report must not become a slug that matches.
+  const usable = (value) => {
+    const name = String(value ?? '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+    return name === '' || /[\[\]{}]/.test(name) ? null : name;
+  };
+  const heading = /^##[ \t]+Machine Summary[ \t]*$/m.exec(text);
+  if (heading) {
+    const fence = /```[^\n]*\r?\n([\s\S]*?)```/.exec(text.slice(heading.index + heading[0].length));
+    const name = fence ? usable(/^company:[ \t]*(.*)$/m.exec(fence[1])?.[1]) : null;
+    if (name) return name;
+  }
+  const title = /^#[ \t]+Evaluation:[ \t]*(.+)$/m.exec(text);
+  return title ? usable(title[1].split('\u2014')[0]) : null;
 }
 
 /**

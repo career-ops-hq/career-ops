@@ -16,5 +16,7 @@ test('candidateFileSlug falls back when no Latin letter is left', () => {
 });
 test('openai-tailor builds the CV file name through candidateFileSlug', () => {
   const src = readFileSync(new URL('../openai-tailor.mjs', import.meta.url), 'utf8');
-  assert.match(src, /candidateName = candidateFileSlug\(candidateName\)/);
+  // main reads the name from profile.yml into rawName, so the fold is applied
+  // there; the helper keeps the "candidate" fallback main had.
+  assert.match(src, /const candidateName = candidateFileSlug\(rawName\)/);
 });
