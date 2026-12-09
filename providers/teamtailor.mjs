@@ -3,6 +3,7 @@ import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, resolveDefaultTimeoutMs, sleep } from './_http.mjs';
 import { isWorkModelOnly } from './greenhouse.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { SUBDOMAIN_RESERVED_LABELS } from '../lib/ats-board-url.mjs';
 /** @typedef {import('./_types.js').Provider} Provider */
 
 // Teamtailor provider — per-tenant public RSS feed.
@@ -49,7 +50,9 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 const TEAMTAILOR_HOST_RE = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.teamtailor\.com$/i;
 // Vendor hosts that are not tenants: careers pages link to app. / tt. for the
 // employee login, and app.teamtailor.com/jobs.rss answers 200 with an HTML page.
-const VENDOR_SHELL_LABELS = new Set(['www', 'app', 'tt', 'login', 'sso']);
+// The list lives in SUBDOMAIN_RESERVED_LABELS (lib/ats-board-url.mjs), which the inbox
+// validator and the URL builder read too.
+const VENDOR_SHELL_LABELS = new Set(SUBDOMAIN_RESERVED_LABELS.teamtailor);
 
 /**
  * Validate a feed URL before fetching. Always HTTPS-only. The hostname is
