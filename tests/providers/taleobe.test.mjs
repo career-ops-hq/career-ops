@@ -96,11 +96,19 @@ await check('fetch carries the session cookie to page two, passes redirect:error
   assert.equal(jobs.length, 12);
 });
 
-await check('a page that repeats rows ends the walk', async () => {
+await check('a source that repeats its last page past the end: two repeated pages in a row end the walk, complete', async () => {
   const ctx = stubCtx(() => page(rowsFrom(1000)));
   const jobs = await taleobe.fetch(entry, ctx);
-  assert.equal(ctx.calls.length, 2);
+  assert.equal(ctx.calls.length, 3);
   assert.equal(jobs.length, 10);
+  assert.equal(jobs.truncated, undefined);
+});
+
+await check('one full page of already-seen rows does not hide the postings after it', async () => {
+  const ctx = stubCtx((url, n) => (n === 3 ? page(rowsFrom(2000, 4)) : page(rowsFrom(1000))));
+  const jobs = await taleobe.fetch(entry, ctx);
+  assert.equal(ctx.calls.length, 3);
+  assert.equal(jobs.length, 14);
 });
 
 await check('the maintenance page and a non-Taleo page throw; a Taleo page with no rows is []', async () => {
