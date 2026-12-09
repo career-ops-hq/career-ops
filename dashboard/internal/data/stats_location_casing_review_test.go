@@ -26,3 +26,18 @@ func TestSinglePartKeepsRegionCode(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestFoldedTwoLetterCodeResolvesInOnePass(t *testing.T) {
+	if got := CanonicalizeLocation("Greenville, ſc"); got != "Greenville, SC" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestUnknownUppercasePrefixTitleCases(t *testing.T) {
+	if got := CanonicalizeLocation("HO CHI MINH"); got != "Ho Chi Minh" {
+		t.Errorf("got %q", got)
+	}
+	if got := CanonicalizeLocation("Austin, TX"); got != "Austin, TX" {
+		t.Errorf("code: got %q", got)
+	}
+}

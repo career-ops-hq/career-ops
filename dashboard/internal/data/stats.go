@@ -176,10 +176,11 @@ func titleCase(s string) string {
 
 // canonicalRegionPart casings a comma-separated part after the city. A
 // two-letter first word already written in capitals is a state or country code ("TX", "TX / Remote",
-// "NY (Hybrid)"), so it stays upper case; the rest is title-cased.
+// "NY (Hybrid)"), so it stays upper case - a word that is no known code ("HO CHI MINH")
+// title-cases with the rest.
 func canonicalRegionPart(part string) string {
 	part = strings.TrimSpace(part)
-	if len(part) <= 2 {
+	if len([]rune(part)) <= 2 {
 		return strings.ToUpper(part)
 	}
 	words := strings.Fields(part)
@@ -187,7 +188,7 @@ func canonicalRegionPart(part string) string {
 	// is not the first run of its own call and keeps its lower case.
 	cased := strings.Fields(titleCase(part))
 	for i, w := range words {
-		if i == 0 && len(words) > 1 && w == strings.ToUpper(w) && len([]rune(w)) == 2 && unicode.IsLetter([]rune(w)[0]) && unicode.IsLetter([]rune(w)[1]) {
+		if i == 0 && len(words) > 1 && w == strings.ToUpper(w) && len([]rune(w)) == 2 && unicode.IsLetter([]rune(w)[0]) && unicode.IsLetter([]rune(w)[1]) && (regionCodes[w] || locationAcronym(strings.ToLower(w))) {
 			cased[0] = strings.ToUpper(w)
 			continue
 		}
