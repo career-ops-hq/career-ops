@@ -74,6 +74,6 @@ test('a "from" cue still opens the lower bound when a currency mark follows it',
 
 test('an explicit non-INR currency keeps a lakh figure out of the INR path', () => {
   assert.ok(!extractJdComp('Salary: USD 10 lakh per annum').annual.some((f) => f.currency === 'INR'));
-  assert.ok(!extractJdComp('10 lakh per annum, paid in USD').annual.some((f) => f.currency === 'INR' && false)); // currency-free form still admitted
+  assert.ok(!extractJdComp('Salary: SEK 10 lakh per annum').annual.some((f) => f.currency === 'INR'));
   assert.deepEqual(figures('10 lakh per annum'), [[1_000_000, 1_000_000, 'INR']]);
 });

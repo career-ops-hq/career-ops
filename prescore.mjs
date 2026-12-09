@@ -1215,7 +1215,8 @@ const REVISION_AMOUNT_RE = new RegExp(REVISION_AMOUNT, 'giu');
 // A clause that raises pay has no subject of its own. Aspect and voice words
 // ("was", "has been") and adverbs ("sharply", "hereby", "now") may stand
 // between the pay and "raised"; any other word before the verb is a subject.
-const REVISION_AUX = new Set(['was', 'is', 'were', 'are', 'be', 'been', 'being', 'has', 'have', 'had', 'will', 'shall', 'would', 'got', 'gets', 'get', 'to', 'not', 'then', 'now', 'also', 'just', 'again', 'further', 'later', 'soon', 'still', 'already', 'hereby', 'thus', 'therefore', 'hence', 'once', 'twice', 'recently', 'currently', 'effectively']);
+// Pay modifiers count as auxiliaries: "after tax raised to ..." is a revision.
+const REVISION_AUX = new Set(['after', 'tax', 'taxes', 'gross', 'net', 'pre', 'post', 'base', 'was', 'is', 'were', 'are', 'be', 'been', 'being', 'has', 'have', 'had', 'will', 'shall', 'would', 'got', 'gets', 'get', 'to', 'not', 'then', 'now', 'also', 'just', 'again', 'further', 'later', 'soon', 'still', 'already', 'hereby', 'thus', 'therefore', 'hence', 'once', 'twice', 'recently', 'currently', 'effectively']);
 const REVISION_PRONOUN = new Set(['we', 'they', 'i', 'he', 'she', 'it', 'you', 'who', 'which']);
 // A subordinator opens a new clause that must bring its own subject.
 const CLAUSE_OPENER = /^(?:when|whenever|while|since|because|that|as|if|where|until|though|although|once)$/i;
@@ -1333,7 +1334,7 @@ const LAKH_RE = new RegExp(`${LPA_START}(${LPA_NUM})(?:(?:[ \\t\\u00a0\\u1680\\u
 const LAKH_CURRENCY_BEFORE_RE = /(?:₹|\bINR|\bRs\.?)\s*$/i;
 // A lakh figure admitted only by its annual suffix still must not carry an
 // explicit non-INR currency ("USD 10 lakh per annum" is not INR).
-const LAKH_FOREIGN_CURRENCY_RE = /(?:[$€£]|\b(?:USD|EUR|GBP|AUD|CAD|NZD|SGD|HKD|JPY|CNY|CHF|AED))\s*$/i;
+const LAKH_FOREIGN_CURRENCY_RE = /(?:[$€£¥₺₩]|zł|₴|\b(?:USD|EUR|GBP|AUD|CAD|NZD|SGD|HKD|JPY|CNY|CHF|AED|SEK|NOK|DKK|TRY|KRW|MXN|ZAR|BRL|PLN|UAH))\s*$/i;
 const LAKH_ANNUAL_AFTER_RE = /^\s*(?:per\s+annum|p\.?\s?a\.?|per\s+year|annually|yearly|\/\s*(?:yr|year))\b(?!\s+active\b)/i;
 const LAKH_MULTIPLIERS = { lakh: 100_000, lac: 100_000, crore: 10_000_000, cr: 10_000_000 };
 
