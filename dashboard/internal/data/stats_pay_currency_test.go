@@ -52,6 +52,7 @@ func TestStatsPayFromNotesKeepsDollarPrefixIdentity(t *testing.T) {
 		{"US$140K-180K", true, "$140K-180K"},
 		{"USD$150K-200K", true, "$150K-200K"},
 		{"$140K-180K", true, "$140K-180K"},
+		{"USD$140K to USD$210K", true, "$140K to USD$210K"},
 		{"Base: $140K-180K", true, "$140K-180K"},
 		{"Remote;$140K-180K", true, "$140K-180K"},
 	}

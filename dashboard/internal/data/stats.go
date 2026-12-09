@@ -261,8 +261,10 @@ func isDollarPay(payRange string) bool {
 		}
 		prev := payRange[i-1]
 		if (prev >= 'A' && prev <= 'Z') || (prev >= 'a' && prev <= 'z') {
-			// "US$" is dollars; "A$", "C$", "HK$", "S$" are not.
-			if !(prev == 'S' && i >= 2 && payRange[i-2] == 'U') {
+			// "US$" and "USD$" are dollars; "A$", "C$", "HK$", "S$" are not.
+			isUS := prev == 'S' && i >= 2 && payRange[i-2] == 'U'
+			isUSD := prev == 'D' && i >= 3 && payRange[i-3] == 'U' && payRange[i-2] == 'S'
+			if !isUS && !isUSD {
 				return false
 			}
 		}
