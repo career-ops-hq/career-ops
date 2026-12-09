@@ -62,3 +62,10 @@ test('review follow-ups: preferably figure, decimal comma, trailing Exp.', () =>
   assert.equal(c.status, 'stated');
   assert.equal(c.min, 3);
 });
+
+test('a cue word before "Exp." keeps the sentence whole', () => {
+  const r = parseYearsRequirement('Preferred Exp. 3 years in sales.');
+  assert.equal(r.status, 'preferred-only');
+  const r2 = parseYearsRequirement('3 years of exp. Acme was founded in 2010.');
+  assert.equal(r2.status, 'stated');
+});

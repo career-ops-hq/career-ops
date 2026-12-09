@@ -279,13 +279,14 @@ function toLines(input) {
 /**
  * Sentence split that leaves abbreviations ("B.S.", "e.g.", "U.S.") whole:
  * a leading "Exp." abbreviation stays ("Exp. 3-5 years"), a trailing one ends
- * the sentence before a capital ("3 years of exp. Acme was founded").
+ * the sentence before a capital ("3 years of exp. Acme was founded"),
+ * unless a cue or label word leads it ("Preferred Exp. 3 years" stays one).
  * a break needs two word characters before the stop. A Chinese full stop
  * (。！？；) always ends a sentence.
  * @param {string} line
  */
 function sentences(line) {
-  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl|[Ee]xp)[.])\s+(?=[A-Z("0-9])|;\s+|(?<=\b\w+\s+[Ee]xp[.])\s+(?=[A-Z("0-9])|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
+  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl|[Ee]xp)[.])\s+(?=[A-Z("0-9])|;\s+|(?<=\b\w+\s+[Ee]xp[.])(?<!\b(?:[Pp]referred|[Rr]equired|[Dd]esired|[Mm]in(?:imum)?|[Mm]ax(?:imum)?|[Ee]xperience)\s+[Ee]xp[.])\s+(?=[A-Z("0-9])|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
 }
 
 /**
