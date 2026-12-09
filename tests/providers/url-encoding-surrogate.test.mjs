@@ -260,6 +260,28 @@ try {
     (rows) => rows.length === 1 && rows[0].id === 'g-1',
   );
 
+  // harri.parseHarriPage — for…of over data.results; the id is the dedup key.
+  const { parseHarriPage } = await load('harri.mjs');
+  check(
+    'harri.parseHarriPage',
+    () => parseHarriPage({ data: { hits: 2, results: [
+      { id: `${LONE}bad`, aliasPosition: 'Bad' },
+      { id: 'g-1', aliasPosition: 'Good' },
+    ] } }, 'acme', 'X').jobs,
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://harri.com/acme/job/g-1',
+  );
+
+  // higherme.parseHigherMePage — for…of over data; the id is the dedup key.
+  const { parseHigherMePage } = await load('higherme.mjs');
+  check(
+    'higherme.parseHigherMePage',
+    () => parseHigherMePage({ data: [
+      { id: `${LONE}bad`, attributes: { title: 'Bad', status: 'published' } },
+      { id: 'g-1', attributes: { title: 'Good', status: 'published' } },
+    ], meta: { last_page: 1 } }, 'acme', 'X').jobs,
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://app.higherme.com/jobs/g-1',
+  );
+
   // tkms.parseQuery — for…of over jobs[].data; id is the dedup key.
   const { parseQuery } = await load('tkms.mjs');
   check(
@@ -637,7 +659,9 @@ try {
     'feishu-jobs.mjs',
     'flatchr.mjs',
     'garena.mjs',
+    'harri.mjs',
     'hibob.mjs',
+    'higherme.mjs',
     'inhire.mjs',
     'jibeapply.mjs',
     'kalibrr.mjs',

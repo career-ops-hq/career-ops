@@ -1839,6 +1839,29 @@ search_queries:
 #   careers_url: https://exampleco.breezy.hr              # any *.breezy.hr host
 #   enabled: true
 #
+# - name: Example Harri Co
+#   careers_url: https://harri.com/exampleco              # Harri hospitality career page (slug = first path segment)
+#   max_pages: 20          # optional page cap (100 jobs/page, default 20, max 200)
+#   enabled: true
+#
+# - name: Example HigherMe Co
+#   careers_url: https://app.higherme.com/careers/exampleco   # HigherMe career page (brand id)
+#   max_pages: 20          # optional page cap (100 jobs/page, default 20, max 200)
+#   enabled: true
+#
+# - name: Example HireClick Co
+#   careers_url: https://exampleco.hireclick.com          # any <tenant>.hireclick.com host
+#   enabled: true
+#
+# - name: Example Tenstreet Co
+#   careers_url: https://pulse.tenstreet.com/share_app_index.php?company_id=123   # Driver Pulse company page
+#   enabled: true
+#
+# - name: Example Workstream Co
+#   careers_url: https://www.workstream.us/j/0a1b2c3d/exampleco   # or the bare /j/<id> link
+#   max_pages: 20          # optional page cap (default 20, max 200)
+#   enabled: true
+#
 # - name: Example Taleez Co
 #   careers_url: https://exampleco.taleez.com             # any <tenant>.taleez.com careers site
 #   enabled: true
@@ -4090,6 +4113,32 @@ tracked_companies:
   - name: ROMTech
     careers_url: https://www.paycomonline.net/v4/ats/web.php/portal/74B8425BF3D1B3ACB19CC1353DC5FA0E/career-page
     notes: "Connected rehabilitation devices. Paycom career page."
+    enabled: false
+
+  # -- Boards on smaller ATS platforms (public pages; verified 2026-12-09) --
+  - name: Alba Restaurant
+    careers_url: https://harri.com/Albacareers
+    notes: "London restaurant. Harri hospitality career page."
+    enabled: false
+
+  - name: Amorino
+    careers_url: https://app.higherme.com/careers/amorino
+    notes: "Gelato shops, US and Europe. HigherMe career page."
+    enabled: false
+
+  - name: 30 Hop
+    careers_url: https://30hop.hireclick.com
+    notes: "Restaurant group, US Midwest. HireClick job board."
+    enabled: false
+
+  - name: Prime Inc.
+    careers_url: https://pulse.tenstreet.com/share_app_index.php?company_id=767
+    notes: "Trucking carrier, US. Tenstreet Driver Pulse page."
+    enabled: false
+
+  - name: Jimmy John's
+    careers_url: https://www.workstream.us/j/0d53fcf1/jimmy-johns
+    notes: "Sandwich shops, US. Workstream career site."
     enabled: false
 
   # ============================================================
