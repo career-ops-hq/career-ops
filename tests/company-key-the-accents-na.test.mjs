@@ -46,3 +46,19 @@ test('a padded leading The folds like the trimmed form', () => {
   assert.equal(normalizeCompany(' The Acme'), normalizeCompany('The Acme'));
   assert.notEqual(normalizeCompany(' The'), '');
 });
+
+test('a leading The followed by punctuation folds like one followed by a space', () => {
+  assert.equal(normalizeCompany('The-Acme'), normalizeCompany('The Acme'));
+  assert.equal(normalizeCompany('The, Acme'), normalizeCompany('Acme'));
+  assert.notEqual(normalizeCompany('Theatre Co'), normalizeCompany('atre co'));
+});
+
+test('an undotted NA folds only after a bank-style name', () => {
+  assert.notEqual(normalizeCompany('Groupe NA'), normalizeCompany('Groupe'));
+  assert.equal(normalizeCompany('Acme Trust NA'), normalizeCompany('Acme Trust'));
+});
+
+test('trailing punctuation after NA does not block the fold', () => {
+  assert.equal(normalizeCompany('Acme Bank NA,'), normalizeCompany('Acme Bank NA'));
+  assert.equal(normalizeCompany('Acme Bank, N.A.,'), normalizeCompany('Acme Bank'));
+});

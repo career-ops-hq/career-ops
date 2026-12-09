@@ -259,8 +259,9 @@ export function foldCompanyText(name) {
       return base.length > 1 ? base[0] : ch;
     })
     .trim()
-    .replace(/(?<=\S)[,\s]+n\.?\s?a\.?$/i, '')
-    .replace(/^the\s+(?=\S)/i, '');
+    .replace(/(?<=\S)[,\s]+n\.\s?a\.?[,\s]*$/i, '')
+    .replace(/(?<=\b(?:bank|trust))[,\s]+na[,\s]*$/i, '')
+    .replace(/^the(?:\s+|[^\p{L}\p{N}]+)(?=\S)/iu, '');
 }
 
 // True legal-entity suffixes, stripped repeatedly (chained) since a name can
