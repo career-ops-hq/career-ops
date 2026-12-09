@@ -87,3 +87,9 @@ test('a mode-only body after the prefix still selects hybrid', () => {
   assert.equal(normalizeLocation('On-site - Austin, TX').workMode, 'onsite');
   assert.equal(normalizeLocation('Hybrid - On-site').workMode, 'hybrid');
 });
+
+test('repeated mode markers resolve consistently', () => {
+  assert.equal(normalizeLocation('On-site - Hybrid - Austin, TX').workMode, 'hybrid');
+  assert.equal(normalizeLocation('On-site - Hybrid - Austin, TX').location, 'Austin, TX');
+  assert.equal(normalizeLocation('Hybrid - On-site - Austin, TX').workMode, 'hybrid');
+});
