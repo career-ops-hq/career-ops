@@ -60,3 +60,12 @@ for (const [title, tier] of cases) {
     assert.equal(classifyTier(title), tier);
   });
 }
+
+test('review follow-ups: separator for own-clause markers, fresher and praktikum lead', () => {
+  assert.equal(classifyTier('Intern and Graduate Program Director'), 'senior');
+  assert.equal(classifyTier('Graduate Program Director'), 'senior');
+  assert.equal(classifyTier('Intern, Office of the Apprenticeship Programme Director'), 'intern');
+  assert.equal(classifyTier('Fresher Associate Director'), 'entry');
+  assert.equal(classifyTier('Praktikum, Office of the Associate Dean'), 'intern');
+  assert.equal(classifyTier('Associate Director'), 'senior');
+});
