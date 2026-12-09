@@ -55,6 +55,7 @@ import { parseDate } from './lib/parse-date.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { parseActiveInterviews, findColumn } from './process-quality.mjs';
+import { cutText } from './lib/cut-text.mjs';
 
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 const STATES_FILE = join(CODE_ROOT, 'templates/states.yml');
@@ -191,9 +192,9 @@ export function extractClosingDates(text, today, { strictMarkers = true } = {}) 
     if (read && read.date) {
       dates.push({ date: isoDay(read.date), form: read.form, marker });
     } else if (read && read.unparsed) {
-      unparsed.push({ marker, text: `${match[0]}${after}`.slice(0, 48).trim(), reason: read.unparsed });
+      unparsed.push({ marker, text: cutText(`${match[0]}${after}`, 48).trim(), reason: read.unparsed });
     } else if (strictMarkers && marker !== 'closing') {
-      unparsed.push({ marker, text: `${match[0]}${after}`.slice(0, 48).trim(), reason: 'no date after marker' });
+      unparsed.push({ marker, text: cutText(`${match[0]}${after}`, 48).trim(), reason: 'no date after marker' });
     }
   }
   return { dates, unparsed };
