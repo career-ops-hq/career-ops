@@ -138,6 +138,9 @@ func TestCanonicalizeLocation(t *testing.T) {
 		{raw: "remote - emea", expected: "Remote - EMEA"},
 		// A rejected dash component rejects the whole location
 		{raw: "Department of CS - USA", expected: ""},
+		{raw: "Berlin, TX - N/A", expected: ""},
+		{raw: "Austin - TX - USA", expected: "Austin - TX - USA"},
+		{raw: "TX", expected: "TX"},
 	}
 
 	for _, tt := range tests {

@@ -137,30 +137,50 @@ var regionAcronyms = map[string]string{
 	"nyc": "NYC",
 }
 
-// canonicalPart applies the stable casing rule to one component of a location:
-// a known acronym keeps its capitals, a two-letter component is upper-cased
+// isNoiseLocation reports a value that names no place, the same strings the
+// whole-label filter rejects.
+func isNoiseLocation(p string) bool {
+	switch strings.TrimSpace(p) {
+	case "", "—", "-", "N/A":
+		return true
+	}
+	return false
+}
+
+// canonicalWord applies the stable casing rule to one word of a location: a
+// known acronym keeps its capitals, a two-letter word is upper-cased
 // ("tx" -> "TX"), and anything else is title-cased.
-func canonicalPart(part string) string {
-	p := strings.TrimSpace(part)
-	if p == "" {
-		return ""
-	}
-	// A spaced dash separates words of casing inside one component too:
-	// "Austin, TX - USA" carries a two-letter state and a region in one part.
-	if strings.Contains(p, " - ") {
-		segments := strings.Split(p, " - ")
-		for i, segment := range segments {
-			segments[i] = canonicalPart(segment)
-		}
-		return strings.Join(segments, " - ")
-	}
-	if canon, ok := regionAcronyms[strings.ToLower(p)]; ok {
+func canonicalWord(word string) string {
+	w := strings.TrimSpace(word)
+	if canon, ok := regionAcronyms[strings.ToLower(w)]; ok {
 		return canon
 	}
-	if len([]rune(p)) <= 2 {
-		return strings.ToUpper(p)
+	if len([]rune(w)) <= 2 {
+		return strings.ToUpper(w)
 	}
-	return titleCase(p)
+	return titleCase(w)
+}
+
+// canonicalPart cases one component of a location, which may itself hold two
+// words of casing around a spaced dash ("TX - USA"). ok is false when a word of
+// that component names no place, which rejects the location: "Berlin, TX -
+// N/A" is not a location with a state.
+func canonicalPart(part string) (string, bool) {
+	p := strings.TrimSpace(part)
+	if p == "" {
+		return "", true
+	}
+	if !strings.Contains(p, " - ") {
+		return canonicalWord(p), true
+	}
+	segments := strings.Split(p, " - ")
+	for i, segment := range segments {
+		if isNoiseLocation(segment) {
+			return "", false
+		}
+		segments[i] = canonicalWord(segment)
+	}
+	return strings.Join(segments, " - "), true
 }
 
 // CanonicalizeLocation normalizes casing and eliminates noise strings from location data.
@@ -189,9 +209,6 @@ func CanonicalizeLocation(raw string) string {
 		if isFalseCityState(c, "") {
 			return ""
 		}
-		if canon, ok := regionAcronyms[c]; ok {
-			return canon
-		}
 		switch c {
 		case "berlin":
 			return "Berlin"
@@ -217,16 +234,8 @@ func CanonicalizeLocation(raw string) string {
 			return "Dublin"
 		case "vienna", "wien":
 			return "Vienna"
-		case "uk":
-			return "UK"
-		case "eu":
-			return "EU"
-		case "sf":
-			return "SF"
-		case "la":
-			return "LA"
 		default:
-			return titleCase(c)
+			return canonicalWord(c)
 		}
 	} else if len(parts) == 2 {
 		city := CanonicalizeLocation(parts[0])
@@ -242,8 +251,11 @@ func CanonicalizeLocation(raw string) string {
 		if state == "" {
 			return city
 		}
-		state = canonicalPart(state)
-		return city + ", " + state
+		canonicalState, ok := canonicalPart(state)
+		if !ok {
+			return ""
+		}
+		return city + ", " + canonicalState
 	}
 
 	// 3+ parts: normalize every component using the stable casing rule and filter false positives.
@@ -260,7 +272,11 @@ func CanonicalizeLocation(raw string) string {
 			}
 			normalized = append(normalized, city)
 		} else {
-			normalized = append(normalized, canonicalPart(trimmed))
+			canonical, ok := canonicalPart(trimmed)
+			if !ok {
+				return ""
+			}
+			normalized = append(normalized, canonical)
 		}
 	}
 	if len(normalized) >= 2 && isFalseCityState(normalized[0], normalized[1]) {
