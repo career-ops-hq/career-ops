@@ -14,3 +14,14 @@ for (const [period, expected] of [
     assert.deepEqual(parseExperienceStart(period), expected);
   });
 }
+
+test('a day-bearing range starts in its first month', () => {
+  const r = parseExperienceStart('Jun 1 - Aug 31 2022');
+  assert.deepEqual(r, { year: 2022, month: 6 });
+  const crossed = parseExperienceStart('Nov 1, 2022 - Feb 28 2023');
+  assert.deepEqual(crossed, { year: 2022, month: 11 });
+});
+
+test('a single day-bearing date keeps its month', () => {
+  assert.deepEqual(parseExperienceStart('Jan 1, 2021'), { year: 2021, month: 1 });
+});
