@@ -71,3 +71,9 @@ test('a bare Vue is a skill, the French noun "vue" is not', () => {
     assert.ok(!extractSkills(text).has('Vue.js'), text);
   }
 });
+
+test('classifySkillGaps: a French CV line "applications Vue en production" covers a Vue JD', () => {
+  const skills = extractJdSkills(jd('Vue'));
+  const r = classifySkillGaps(skills, '## Experience\nDéveloppement d’applications Vue en production.\n');
+  assert.deepEqual(r.gap, []);
+});
