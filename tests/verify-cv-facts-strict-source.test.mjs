@@ -107,7 +107,8 @@ test('CLI: strict-source scope advice names no allowance, and default still name
 });
 
 test('strict-source coverage message names no allowance, and default still names allow_metrics (#6792)', () => {
-  const line = 'Atendí 30 pacientes y coordiné 12 turnos.';
+  // Finnish: cv-lexicons.mjs has no nouns for it, so no count is read.
+  const line = 'Hoidin 30 potilasta ja koordinoin 12 vuoroa.';
   const strict = run(line, cfg({}), true);
   assert.ok(strict.coverage, 'expected a coverage gap');
   assert.doesNotMatch(strict.coverage.message, /allow_|cv-facts\.json/);

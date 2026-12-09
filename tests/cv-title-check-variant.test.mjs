@@ -44,7 +44,7 @@ test('--variant=<name> selects the variant too', () => {
   assert.match(r.stdout, /"CTO"/);
 });
 
-for (const form of [['--variant'], ['--variant='], ['--variant', '--summary']]) {
+for (const form of [['--variant'], ['--variant='], ['--variant', ''], ['--variant', '--summary']]) {
   test(`${form[0]} with no name and a payload argument exits 1, not payload mode`, () => {
     const dir = mkdtempSync(join(tmpdir(), 'co-title-var-'));
     writeFileSync(join(dir, 'p.json'), '{"experience":[{"company":"Acme Corp","role":"Engineer","dates":"2020-2024"}]}');
@@ -53,7 +53,7 @@ for (const form of [['--variant'], ['--variant='], ['--variant', '--summary']]) 
       cwd: dir, encoding: 'utf-8', env: { ...process.env, CAREER_OPS_ROOT: dir },
     });
     assert.equal(r.status, 1, r.stdout);
-    assert.match(r.stderr, /--variant requires a name/);
+    assert.match(r.stderr, /--variant requires a value/);
   });
 }
 
