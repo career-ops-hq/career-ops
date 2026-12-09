@@ -73,17 +73,33 @@ try {
   }
 
   // --prune resolves the manifest's PDF paths against the same root, so a live
-  // row in this workspace is not mistaken for a file that is gone.
-  const prune = run('sync-pdf-flags.mjs', ['--prune', '--dry-run'], repo);
-  if (/🔎 would prune:|🗑️  pruned:/.test(prune.stdout)) {
-    fail(`--prune would delete a live row in the workspace: ${prune.stdout.trim().slice(0, 300)}`);
-  } else {
+  // row in this workspace is not mistaken for a file that is gone. Read the
+  // command's own report: a prune that failed before it reached the manifest
+  // (sync-pdf-flags exits 2 with manifest-read-error) prints no per-row action
+  // either, so "no 'would prune' line" also passes on a run that never opened
+  // the fixture manifest.
+  const prune = run('sync-pdf-flags.mjs', ['--prune', '--dry-run', '--json'], repo);
+  let pruned = null;
+  try {
+    pruned = JSON.parse(prune.stdout);
+  } catch {
+    fail(`--prune --json did not print JSON: ${(prune.stdout + prune.stderr).trim().slice(0, 200)}`);
+  }
+  if (prune.status === 0 && pruned && pruned.error === undefined
+      && pruned.pruned === 0 && pruned.kept === 1 && pruned.dryRun === true) {
     pass('--prune keeps a live manifest row in the workspace that owns the tracker');
+  } else {
+    fail(`--prune did not report a clean dry run (exit ${prune.status}): ${JSON.stringify(pruned)}`);
   }
 
   // The writer of the manifest uses the same resolver as its readers.
+  // The writer resolves through the workspace-based helper, and takes the
+  // manifest location once, when the render starts, so the row and the relative
+  // path beside it cannot come from two different workspaces.
   const writer = readFileSync(join(ROOT, 'generate-pdf.mjs'), 'utf-8');
-  if (/resolvePdfIndexPathFor\(getCareerOpsRoot\(\)\)/.test(writer) && !/resolvePdfIndexPath\(trackerPath\)/.test(writer)) {
+  if (/resolvePdfIndexPathFor\(dataRoot\)/.test(writer)
+      && /const manifestLocation = manifestTarget\(\);/.test(writer)
+      && !/resolvePdfIndexPath\(trackerPath\)/.test(writer)) {
     pass('generate-pdf records a render in the manifest its readers open');
   } else {
     fail('generate-pdf still derives the manifest from the canonical tracker path');

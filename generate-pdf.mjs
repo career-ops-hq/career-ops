@@ -1781,14 +1781,35 @@ export function applyManifestRow(existingLines, row) {
  * gitignored: it references gitignored output/ artifacts and is meaningless on
  * another machine.
  */
-async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind) {
-  // Same workspace-based resolver the readers use: with a symlinked tracker file
-  // the canonical tracker path points at the link's target, so a render would be
-  // recorded in a manifest no reader opens (#5374).
-  const manifestPath = resolvePdfIndexPathFor(getCareerOpsRoot());
-  const toRel = (p) => relative(workspaceRoot, p).split(sep).join('/');
+/**
+ * Where a render's manifest row goes, and the workspace its relative PDF path is
+ * measured against.
+ *
+ * Both come from one snapshot, taken when the render starts. The manifest used to
+ * be resolved at write time while the relative path beside it was computed
+ * against workspaceRoot, which is fixed when the module loads; the render awaits
+ * Chromium in between, and getCareerOpsRoot() re-reads the environment and the
+ * .career-ops-data marker on every call, so a data root that changed during that
+ * wait filed the row in one workspace's manifest with a path relative to
+ * another. Same workspace-based resolver the readers use (#5374).
+ *
+ * @returns {{manifestPath: string, workspaceRoot: string}}
+ */
+function manifestTarget() {
+  const dataRoot = getCareerOpsRoot();
+  return {
+    manifestPath: resolvePdfIndexPathFor(dataRoot),
+    workspaceRoot: resolveWorkspaceRootFor(dataRoot),
+  };
+}
+
+async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind, target) {
+  // The location and the root its paths are measured against are the render's
+  // own snapshot (manifestTarget), never a second read here.
+  const { manifestPath, workspaceRoot: manifestRoot } = target;
+  const toRel = (p) => relative(manifestRoot, p).split(sep).join('/');
   const relPDF = toRel(pdfPath);
-  const relHTML = workspaceRelativeManifestPath(htmlPath, workspaceRoot);
+  const relHTML = workspaceRelativeManifestPath(htmlPath, manifestRoot);
   const date = localToday();
 
   mkdirSync(dirname(manifestPath), { recursive: true });
@@ -2793,6 +2814,8 @@ function configuredPhotoPath(profilePath) {
  */
 async function renderInPage(browser, html, outputPath, opts = {}) {
   const outputRoot = opts.workspaceRoot || workspaceRoot;
+  // Taken before the render awaits Chromium: see manifestTarget().
+  const manifestLocation = manifestTarget();
   const format = resolvePageFormat(opts.format, { profilePath: workspaceProfilePath(opts.workspaceRoot), country: opts.country });
   const requestedBaseDir = resolve(opts.baseDir || outputRoot);
   // Temporary HTML is an output too: never let an external input path or
@@ -2958,7 +2981,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     console.log(`📦 Size: ${(pdfBuffer.length / 1024).toFixed(1)} KB`);
 
     try {
-      await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind);
+      await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind, manifestLocation);
       console.log(`🔗 Manifest: data/pdf-index.tsv updated${reportNum ? ` (report ${reportNum})` : ' (no --report given)'}`);
     } catch (err) {
       // The PDF itself succeeded — never fail the run over manifest bookkeeping.
