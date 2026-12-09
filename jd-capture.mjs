@@ -60,6 +60,57 @@ export function reportPrefix(num) {
 }
 
 /**
+ * The transliterations asciiFold adds for the letters NFKD leaves whole
+ * (ø -> o, ß -> ss, ł -> l). captureSlug() never learned them, so it names a
+ * capture with those letters deleted: the same company is "orsted" in a report
+ * file name and "rsted" in the capture that report archives.
+ */
+const FOLD_OUTPUTS = ['ae', 'oe', 'ss', 'ng', 'th', 'o', 'd', 'l', 'h', 'i', 't', 'k', 's'];
+
+/**
+ * Is `field` the name captureSlug() writes for the company whose folded slug is
+ * `slug`? Only the deleted letters can differ, and the report slug keeps no
+ * record of which letters they replaced, so every way of reaching `field` from
+ * `slug` by deleting transliteration outputs is accepted. Everything else is
+ * rejected: a different letter, an extra one, a different order, or a field that
+ * only begins the same way is another company's capture. The report number and
+ * the field boundary already narrow the candidates to one posting, which is what
+ * keeps the tolerated deletions from reaching across companies.
+ */
+function isLegacyReadingOf(field, slug) {
+  if (field === slug) return true;
+  // Positions in `slug` reachable from `at` by deleting transliteration outputs.
+  const deletions = (at) => {
+    const seen = new Set([at]);
+    const stack = [at];
+    while (stack.length > 0) {
+      const here = stack.pop();
+      for (const out of FOLD_OUTPUTS) {
+        const next = here + out.length;
+        if (!seen.has(next) && slug.startsWith(out, here)) {
+          seen.add(next);
+          stack.push(next);
+        }
+      }
+    }
+    return seen;
+  };
+  let reachable = new Set([0]);
+  for (const char of field) {
+    const next = new Set();
+    for (const at of reachable) {
+      for (const skip of deletions(at)) {
+        if (slug.charAt(skip) === char) next.add(skip + 1);
+      }
+    }
+    if (next.size === 0) return false;
+    reachable = next;
+  }
+  // The field has to account for the whole slug, trailing deletions included.
+  return [...reachable].some((at) => deletions(at).has(slug.length));
+}
+
+/**
  * Does `filename` name a capture belonging to `slug`'s company?
  *
  * Both grammars written here put the company first, after the report prefix and
@@ -79,10 +130,16 @@ function companyMatches(filename, slug) {
     .replace(/^\d+-/, '')                      // report prefix
     .replace(/^\d{4}-\d{2}-\d{2}[_-]/, '')     // capture date, when present
     .toLowerCase();
-  const s = slug.toLowerCase();
-  if (!rest.startsWith(s)) return false;
-  const next = rest.charAt(s.length);
-  return next === '' || next === '-' || next === '_' || next === '.';
+  // A company slug carries hyphens of its own ("iota-old", "mission-preborn"),
+  // so the field is whatever runs from here to one of the boundaries after it: a
+  // match has to end on one, or a longer company name that merely begins with
+  // this slug would answer for it.
+  for (let end = 0; end <= rest.length; end += 1) {
+    const boundary = end === rest.length || rest.charAt(end) === '-' || rest.charAt(end) === '_' || rest.charAt(end) === '.';
+    if (!boundary) continue;
+    if (isLegacyReadingOf(rest.slice(0, end), slug.toLowerCase())) return true;
+  }
+  return false;
 }
 
 /**
