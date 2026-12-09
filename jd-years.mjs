@@ -406,8 +406,10 @@ function mentionKind(sentence, at, fallback) {
     // A figure right beside a cue ("preferably 5+ in fintech") is that cue's
     // own figure, domain qualifier or not - but a time span is not one
     // ("Preferred: 1 year abroad" leaves the cue for the real figure).
-    const cueFig = /(?:preferred|preferably|prefer|ideally|ideal|required|minimum|min\b|maximum|max\b|bonus|desired|optional)\s*(?:[:=]\s*)?\d+(?:\.\d+)?\+?/i.exec(clause)
-      ?? /\d+(?:\.\d+)?\+?\s*(?:preferred|required|minimum|maximum|bonus|desired|optional)/i.exec(clause);
+    // The figure may carry a decimal-comma or a range tail ("1,5", "1-2").
+    const CUE_FIG = "\\d+(?:[.,]\\d+)?(?:\\s*[-~\\u2013\\u2014]\\s*\\d+(?:[.,]\\d+)?)?\\+?";
+    const cueFig = new RegExp(`(?:preferred|preferably|prefer|ideally|ideal|required|minimum|min\\b|maximum|max\\b|bonus|desired|optional)\\s*(?:[:=]\\s*)?${CUE_FIG}`, 'i').exec(clause)
+      ?? new RegExp(`${CUE_FIG}\\s*(?:preferred|required|minimum|maximum|bonus|desired|optional)`, 'i').exec(clause);
     if (cueFig) {
       // The unit that matters is the one on the cue's own figure: "preferably
       // 5+ including 1 year abroad" owns the cue (no unit on the 5), while

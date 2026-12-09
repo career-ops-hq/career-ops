@@ -98,3 +98,11 @@ test('the unit check attaches to the cue-adjacent figure, not the clause', () =>
   assert.equal(r.status, 'stated');
   assert.equal(r.min, 3);
 });
+
+test('a decimal-comma or range tail keeps the cue with its time span', () => {
+  for (const s of ['Preferred: 1,5 years abroad, 5 years of experience.', 'Preferred: 1-2 years abroad, 5 years of experience.']) {
+    const r = parseYearsRequirement(s);
+    assert.equal(r.status, 'preferred-only', s);
+    assert.equal(r.mentions[0].floor, 5, s);
+  }
+});
