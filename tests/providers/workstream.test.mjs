@@ -84,6 +84,20 @@ try {
     }
   }
 
+  // the slug discovery is retried on a transient 503
+  {
+    let n = 0;
+    const asked = [];
+    const flaky = { sleep: async () => {}, fetchText: async (u, opts) => {
+      asked.push(u);
+      if (u.endsWith('/positions') && n++ === 0) { const e = new Error('HTTP 503'); e.status = 503; throw e; }
+      if (u.endsWith('/positions') && opts?.redirect === 'manual') { const e = new Error('HTTP 301'); e.status = 301; e.location = `https://www.workstream.us/j/${HEX}/acme-cafe`; throw e; }
+      return page([card(1, 'Barista')]);
+    } };
+    const r = await p.fetch({ name: 'X', careers_url: `https://www.workstream.us/j/${HEX}` }, flaky);
+    check(r.length === 1 && asked.filter((u) => u === `https://www.workstream.us/j/${HEX}/positions`).length === 2, 'a transient 503 on the slug discovery is retried');
+  }
+
   // guard: no request for a bad entry
   {
     let n = 0;

@@ -55,7 +55,9 @@ function resolveBoard(entry) {
 /** Read the company slug from the 301 `/j/<hex>/positions` answers, without following it. */
 async function discoverSlug(hex, ctx) {
   try {
-    await ctx.fetchText(`${ORIGIN}/j/${hex}/positions`, { redirect: 'manual' });
+    // Retried like every other request (a transient 503 must not read as a missing board); the
+    // helper does not retry a 301, so the Location inspection below still sees it.
+    await fetchTextWithRetry(ctx, `${ORIGIN}/j/${hex}/positions`, { redirect: 'manual' });
   } catch (err) {
     const loc = /** @type {any} */ (err)?.location;
     if ([301, 302, 307, 308].includes(/** @type {any} */ (err)?.status) && typeof loc === 'string') {
