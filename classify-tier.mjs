@@ -135,7 +135,7 @@ export function classifyTier(title) {
     // deanship — the same doctrine the position loop below applies to
     // "Summer Intern, Director of Product". Without this the guard returns
     // early and inverts the very harm #3178 is about, on the same board.
-    const juniorAt = cleanTitle.search(/\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|jr|entry(?:-level)?|stagiaire|werkstudent(?:in)?|praktikant(?:in)?|azubi|becari[oa]|pasante|est[aá]gio|estagi[aá]ri[oa])\b/i);
+    const juniorAt = cleanTitle.search(/\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|jr\.?|entry(?:-level)?|apprentice(?:ship)?|early[\s-]career|new[\s-]grad(?:uate)?|working[\s-]student|stagiaire|werkstudent(?:in)?|praktikant(?:in)?|azubi|becari[oa]|pasante|est[aá]gio|estagi[aá]ri[oa])\b/i);
     if (juniorAt < 0 || juniorAt > associateAt) {
       const afterAssociate = cleanTitle.slice(associateAt + 'associate'.length);
       // WHITESPACE only, and at most two words of gap. Both bounds carry
@@ -167,8 +167,10 @@ export function classifyTier(title) {
   // run, and the position rule below reads the leftmost marker.
   const bridgeAt = cleanTitle.search(programBridge);
   const beforeBridge = bridgeAt > 0 ? cleanTitle.slice(0, bridgeAt) : '';
-  const independentEarlierMarker = /[,;:|/\u2013\u2014-]\s*$/.test(beforeBridge)
-    && /\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|jr|entry(?:-level)?)\b/i.test(beforeBridge);
+  // Any clause of its own before the bridge ("Intern, Office of the ...") marks
+  // the level; the clause need not end right at the bridge.
+  const earlierLevel = /\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|jr\.?|entry(?:-level)?|apprentice(?:ship)?|early[\s-]career|new[\s-]grad(?:uate)?|working[\s-]student|stagiaire|werkstudent(?:in)?|praktikant(?:in)?|azubi|becari[oa]|pasante|est[aá]gio|estagi[aá]ri[oa])\b/i;
+  const independentEarlierMarker = beforeBridge.split(/[,;:|/\u2013\u2014-]/).some((clause) => earlierLevel.test(clause));
   if (bridgeAt >= 0 && !independentEarlierMarker) {
     const afterBridge = cleanTitle.replace(programBridge, ' ').trim();
     if (/\b(chief|vp|vice[\s-]+president|director|principal|staff|lead(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))|senior(?![\s-]+living\b)|sr\.?|head\s+of|partner)\b/i.test(afterBridge)) {

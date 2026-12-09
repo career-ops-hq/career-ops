@@ -47,6 +47,12 @@ const cases = [
   ['Senior Intern Coordinator', 'senior'],
   ['Junior Staff Accountant', 'entry'],
   ['Associate Professor of Physics', 'senior'],
+  // Review follow-ups: the marker clause may carry office text before the
+  // bridge, and every new level marker counts in the guards.
+  ['Intern, Office of the Apprenticeship Programme Director', 'intern'],
+  ['Stagiaire, Apprenticeship Programme Director', 'intern'],
+  ['Apprentice, Office of the Associate Dean', 'intern'],
+  ['New Grad Associate Director', 'entry'],
 ];
 
 for (const [title, tier] of cases) {
