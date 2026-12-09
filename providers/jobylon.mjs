@@ -3,6 +3,7 @@
 
 import { fetchTextWithRetry } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
+import { employmentTypeField } from './_employment-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 // Jobylon provider — a single-company ATS adapter for `tracked_companies:`
@@ -107,12 +108,17 @@ export function parseJobylonDate(text) {
 export function parseJobylonEmbed(html, board) {
   const start = typeof html === 'string' ? html.indexOf(MARKER) : -1;
   if (start < 0) throw new Error(`jobylon: no job list (${MARKER}) in the widget page for ${board}`);
+  // The container must really be an array assignment (`= [`): `= null` or any other value is a changed payload, not an empty board.
+  if (!/^\s*=\s*\[/.test(html.slice(start + MARKER.length, start + MARKER.length + 64))) {
+    throw new Error(`jobylon: ${MARKER} in the widget page for ${board} is not an array assignment (payload changed?)`);
+  }
   const end = html.slice(start).search(/\n\s*\];/);
   const block = end < 0 ? html.slice(start) : html.slice(start, start + end);
   const starts = [...block.matchAll(/\bid:\s*'([^'\\\n]*)',\s*\n\s*url:/g)];
   /** @type {import('./_types.js').Job[]} */
   const jobs = [];
   const seen = new Set();
+  let readable = 0; // records with a title and a posting path, internal ones included
   starts.forEach((m, i) => {
     const part = block.slice(m.index, i + 1 < starts.length ? starts[i + 1].index : undefined);
     const str = (/** @type {string} */ key) => {
@@ -121,7 +127,9 @@ export function parseJobylonEmbed(html, board) {
     };
     const title = str('title');
     const path = str('url');
-    if (!title || !/^\/jobs\/[\w.~%-]+\/?$/.test(path) || /\bis_internal:\s*true\b/.test(part)) return;
+    if (!title || !/^\/jobs\/[\w.~%-]+\/?$/.test(path)) return;
+    readable++;
+    if (/\bis_internal:\s*true\b/.test(part)) return;
     const url = `${POSTING_ORIGIN}${path}`;
     if (seen.has(url)) return;
     seen.add(url);
@@ -129,6 +137,7 @@ export function parseJobylonEmbed(html, board) {
     const job = { title, url, company: str('company'), location: str('locations_text') };
     const postedAt = parseJobylonDate(str('published_date'));
     if (postedAt !== undefined) job.postedAt = postedAt;
+    Object.assign(job, employmentTypeField(str('employment_type')));
     const deps = (part.match(/departments:\s*\[([^\]]*)\]/) ?? [])[1] ?? '';
     const department = [...deps.matchAll(/'((?:[^'\\]|\\.)*)'/g)].map((d) => decodeEntities(unescapeJs(d[1])).trim()).filter(Boolean).join(' | ');
     if (department) job.department = department;
@@ -136,7 +145,8 @@ export function parseJobylonEmbed(html, board) {
     if (/^[1-9]\d{0,15}$/.test(id)) job.listingIdentity = { ats_provider: 'jobylon', board_slug: board, posting_id: id };
     jobs.push(job);
   });
-  if (!jobs.length && /\btitle:\s*'/.test(block)) {
+  // An internal-only board is a board with no public postings, not a parser failure.
+  if (!jobs.length && !readable && /\btitle:\s*'/.test(block)) {
     throw new Error(`jobylon: the widget page for ${board} holds job objects but none could be read (markup changed?)`);
   }
   return { jobs, rawCount: starts.length };

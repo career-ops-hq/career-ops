@@ -202,3 +202,11 @@ test('probe: ctx.maxPages issues one request, and a rejection propagates unwrapp
   const boom = Object.assign(new Error('budget reached'), { name: 'ProbePageBudgetReached', status: 599 });
   await assert.rejects(jobylon.fetch(entry, makeCtx(boom, { maxPages: 1 })), (e) => e === boom);
 });
+
+test('employment_type maps to employmentType; a non-array container throws; an internal-only board is empty', async () => {
+  const jobs = await jobylon.fetch(entry, makeCtx(page(jobLiteral(), jobLiteral({ id: '100002', url: '/jobs/100002-x/', employment_type: 'Something odd' }))));
+  assert.equal(jobs[0].employmentType, 'full_time');
+  assert.equal('employmentType' in jobs[1], false);
+  await assert.rejects(jobylon.fetch(entry, makeCtx("<script>JBL.embed_v2['jobs'] = null;</script>")), /not an array assignment/);
+  assert.deepEqual(await jobylon.fetch(entry, makeCtx(page(jobLiteral({ id: '1', url: '/jobs/1-internal/', is_internal: 'true' })))), []);
+});
