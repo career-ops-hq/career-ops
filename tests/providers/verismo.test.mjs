@@ -97,3 +97,10 @@ test('a fetch error propagates unchanged (also while probing)', async () => {
   const ctx = { ...makeCtx(err), maxPages: 1 };
   await assert.rejects(verismo.fetch(entry, /** @type {any} */ (ctx)), (e) => e === err);
 });
+
+test('single-quoted ad hrefs are read, and count as posting links when no row parses', () => {
+  const quoted = `<html><table class="ucListAds"><tr><td><a href='/jobs/ad/aaaa1111'>Quoted Role</a></td><td>Sweden</td></tr></table></html>`;
+  assert.deepEqual(parseVerismoList(quoted, ORIGIN, 'Acme').map((j) => j.url), [`${ORIGIN}/jobs/ad/aaaa1111`]);
+  const unparsed = `<html class="ucListAds"><div><a href='/jobs/ad/aaaa1111'>x</a></div></html>`;
+  assert.throws(() => parseVerismoList(unparsed, ORIGIN, 'Acme'), /ad links found/);
+});

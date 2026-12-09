@@ -27,7 +27,7 @@ import { fetchTextWithRetry } from './_http.mjs';
 
 const HOST_RE = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.verismo\.hr$/;
 const VENDOR_LABELS = new Set(['www', 'static', 'app', 'api']);
-const AD_HREF_RE = /href="\/jobs\/ad\/[A-Za-z0-9]{4,64}"/;
+const AD_HREF_RE = /href=(["'])\/jobs\/ad\/[A-Za-z0-9]{4,64}\1/;
 const MARKER_RE = /ucListAds|verismohr\.com/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -65,10 +65,10 @@ export function parseVerismoList(html, origin, company) {
   const jobs = [];
   const seen = new Set();
   for (const row of html.split(/<tr[\s>]/i).slice(1)) {
-    const link = row.match(/<a\b[^>]*href="(\/jobs\/ad\/[A-Za-z0-9]{4,64})"[^>]*>([\s\S]*?)<\/a>/i);
+    const link = row.match(/<a\b[^>]*href=(["'])(\/jobs\/ad\/[A-Za-z0-9]{4,64})\1[^>]*>([\s\S]*?)<\/a>/i);
     if (!link) continue;
-    const title = htmlToText(link[2]);
-    const url = `${origin}${link[1]}`;
+    const title = htmlToText(link[3]);
+    const url = `${origin}${link[2]}`;
     if (!title || seen.has(url)) continue;
     seen.add(url);
     const cells = [...row.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((c) => htmlToText(c[1]));
