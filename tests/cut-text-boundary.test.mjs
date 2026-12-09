@@ -19,6 +19,7 @@ import { cutText } from '../lib/cut-text.mjs';
 import { captureJd } from '../capture-jd.mjs';
 import { extractClosingDates } from '../closing-soon.mjs';
 import { fetchJobPage } from '../openrouter-runner.mjs';
+import { setHostResolver } from '../liveness-browser.mjs';
 
 const wellFormed = (s) => s.isWellFormed();
 
@@ -67,9 +68,17 @@ test('the JD text capped for the model never ends on half of an emoji', async ()
   const lead = title.length + 2; // "\n\n"
   const filler = JD.repeat(400).slice(0, 16_000 - 1 - lead);
   const text = `${filler}😀 and more words after the emoji`;
-  const content = await fetchJobPage(url, {
-    fetchApi: async () => ({ url, title, text, ats: 'greenhouse' }),
-  });
-  assert.equal(wellFormed(content), true);
-  assert.ok(content.length <= 16_000);
+  // fetchJobPage guards the URL with real DNS before the fetchApi seam runs; a
+  // DNS that maps the host privately (sinkhole, split-horizon) would fail this
+  // test before the fixture. Pin a public answer and restore it after.
+  const restoreResolver = setHostResolver(async () => ['93.184.216.34']);
+  try {
+    const content = await fetchJobPage(url, {
+      fetchApi: async () => ({ url, title, text, ats: 'greenhouse' }),
+    });
+    assert.equal(wellFormed(content), true);
+    assert.ok(content.length <= 16_000);
+  } finally {
+    restoreResolver();
+  }
 });
