@@ -18,6 +18,7 @@
 import { createHash } from 'crypto';
 import { lstatSync, readdirSync, statSync } from 'fs';
 import { join, extname } from 'path';
+import { asciiFold } from './lib/ascii-fold.mjs';
 
 const SLUG_MAX = 60;
 
@@ -60,54 +61,40 @@ export function reportPrefix(num) {
 }
 
 /**
- * The transliterations asciiFold adds for the letters NFKD leaves whole
- * (ø -> o, ß -> ss, ł -> l). captureSlug() never learned them, so it names a
- * capture with those letters deleted: the same company is "orsted" in a report
- * file name and "rsted" in the capture that report archives.
+ * Every spelling of `name` a capture field can carry.
+ *
+ * Two grammars write this company and they disagree about the letters NFKD
+ * leaves whole (ø, ß, ł): captureSlug() deletes them, so a capture is named
+ * `rsted`, while a report file name folds them through asciiFold and says
+ * `orsted`. Both spellings are derived here from the name itself, which is the
+ * only thing that knows which letters were dropped: a deleted letter never has
+ * to stand in for one that is still there, so Tesla and Tesa stay two companies.
+ *
+ * @param {unknown} name
+ * @returns {string[]} Distinct non-empty spellings.
  */
-const FOLD_OUTPUTS = ['ae', 'oe', 'ss', 'ng', 'th', 'o', 'd', 'l', 'h', 'i', 't', 'k', 's'];
+export function companySpellings(name) {
+  const spellings = [captureSlug(name), asciiFold(name).replace(/ /g, '-')];
+  return [...new Set(spellings.filter(Boolean))];
+}
 
 /**
- * Is `field` the name captureSlug() writes for the company whose folded slug is
- * `slug`? Only the deleted letters can differ, and the report slug keeps no
- * record of which letters they replaced, so every way of reaching `field` from
- * `slug` by deleting transliteration outputs is accepted. Everything else is
- * rejected: a different letter, an extra one, a different order, or a field that
- * only begins the same way is another company's capture. The report number and
- * the field boundary already narrow the candidates to one posting, which is what
- * keeps the tolerated deletions from reaching across companies.
+ * The employer name a report records in its frontmatter, or null when it records
+ * none (or still carries the `[company]` placeholder). Callers that only hold a
+ * report's file name have the folded slug and nothing else, and the folded slug
+ * cannot say which letters it replaced, so this is what lets the capture lookup
+ * see both spellings of the same employer.
+ *
+ * @param {unknown} reportText
+ * @returns {string | null}
  */
-function isLegacyReadingOf(field, slug) {
-  if (field === slug) return true;
-  // Positions in `slug` reachable from `at` by deleting transliteration outputs.
-  const deletions = (at) => {
-    const seen = new Set([at]);
-    const stack = [at];
-    while (stack.length > 0) {
-      const here = stack.pop();
-      for (const out of FOLD_OUTPUTS) {
-        const next = here + out.length;
-        if (!seen.has(next) && slug.startsWith(out, here)) {
-          seen.add(next);
-          stack.push(next);
-        }
-      }
-    }
-    return seen;
-  };
-  let reachable = new Set([0]);
-  for (const char of field) {
-    const next = new Set();
-    for (const at of reachable) {
-      for (const skip of deletions(at)) {
-        if (slug.charAt(skip) === char) next.add(skip + 1);
-      }
-    }
-    if (next.size === 0) return false;
-    reachable = next;
-  }
-  // The field has to account for the whole slug, trailing deletions included.
-  return [...reachable].some((at) => deletions(at).has(slug.length));
+export function companyNameFromReport(reportText) {
+  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(reportText ?? ''));
+  if (!front) return null;
+  const line = /^company:[ \t]*(.*)$/m.exec(front[1]);
+  if (!line) return null;
+  const name = line[1].trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+  return name === '' || /[\[\]]/.test(name) ? null : name;
 }
 
 /**
@@ -124,22 +111,17 @@ function isLegacyReadingOf(field, slug) {
  * answer for a company — the same mistake as matching the number alone, one
  * field further in.
  */
-function companyMatches(filename, slug) {
-  if (slug === '') return false; // supplied but unusable: attribute nothing
+function companyMatches(filename, spellings) {
   const rest = filename
     .replace(/^\d+-/, '')                      // report prefix
     .replace(/^\d{4}-\d{2}-\d{2}[_-]/, '')     // capture date, when present
     .toLowerCase();
-  // A company slug carries hyphens of its own ("iota-old", "mission-preborn"),
-  // so the field is whatever runs from here to one of the boundaries after it: a
-  // match has to end on one, or a longer company name that merely begins with
-  // this slug would answer for it.
-  for (let end = 0; end <= rest.length; end += 1) {
-    const boundary = end === rest.length || rest.charAt(end) === '-' || rest.charAt(end) === '_' || rest.charAt(end) === '.';
-    if (!boundary) continue;
-    if (isLegacyReadingOf(rest.slice(0, end), slug.toLowerCase())) return true;
-  }
-  return false;
+  return spellings.some((spelling) => {
+    const s = spelling.toLowerCase();
+    if (!rest.startsWith(s)) return false;
+    const next = rest.charAt(s.length);
+    return next === '' || next === '-' || next === '_' || next === '.';
+  });
 }
 
 /**
@@ -156,7 +138,7 @@ function companyMatches(filename, slug) {
  * @returns {{path: string, filename: string, ext: string, candidates: string[]}|null}
  *   null when no capture matches the report, or when companySlug matches none.
  */
-export function findCaptureForReport(jdsDir, reportNum, { companySlug } = {}) {
+export function findCaptureForReport(jdsDir, reportNum, { companySlug, companyName } = {}) {
   const target = Number(reportNum);
   if (!Number.isInteger(target) || target <= 0) return null;
 
@@ -198,9 +180,12 @@ export function findCaptureForReport(jdsDir, reportNum, { companySlug } = {}) {
   // posting record and, counting the lookup as a success, never archives the
   // real one. Report nothing found instead. The cost of being wrong the other
   // way is only a re-archive from the live URL.
+  const supplied = (companySlug !== undefined && companySlug !== null) || Boolean(companyName);
   let chosen = byRecency[0];
-  if (companySlug !== undefined && companySlug !== null) {
-    chosen = byRecency.find(e => companyMatches(e.name, String(companySlug)));
+  if (supplied) {
+    const spellings = [...(companyName ? companySpellings(companyName) : [])];
+    if (companySlug) spellings.push(String(companySlug));
+    chosen = spellings.length > 0 ? byRecency.find(e => companyMatches(e.name, spellings)) : undefined;
     if (!chosen) return null;
   }
 
