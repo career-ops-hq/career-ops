@@ -42,7 +42,7 @@ function tenantOf(raw) {
   } catch {
     return null;
   }
-  if (u.protocol !== 'https:' || u.username || u.password || u.port) return null;
+  if (u.protocol !== 'https:' || u.username || u.password) return null; // the port is ignored: only the hostname names the tenant
   const m = TENANT_HOST_RE.exec(u.hostname.toLowerCase().replace(/\.$/, ''));
   return m && !NOT_TENANTS.has(m[1]) ? m[1] : null;
 }
@@ -85,6 +85,7 @@ const MARKER_RE = /\bitemlist_(?:title|jobtitle)\b/i;
 const CLASSIC_RE = /<div\b[^>]*\bclass="itemlist_title"[^>]*>\s*<a\b[^>]*\bonclick="window\.open\('([^']+)'[^>]*>([\s\S]*?)<\/a>/i;
 const MODERN_RE = /<div\b[^>]*\bclass="itemlist_jobtitle"[^>]*>\s*<a\b[^>]*\bhref="([^"]+)"([^>]*)>([\s\S]*?)<\/a>/i;
 const PLACE_CLASSIC_RE = /<div\b[^>]*\bclass="itemlist_niederlassung"[^>]*>([\s\S]*?)<\/div>/i;
+const PAGER_TAG_RE = /<a\b[^>]*\bclass=["']backfor[\w-]*["'][^>]*>/gi;
 const PLACE_MODERN_RE = /<div\b[^>]*\bid="workplace"[^>]*>([\s\S]*?)<\/div>/i;
 
 /**
@@ -97,6 +98,11 @@ export function parseListPage(html, company) {
   const source = String(html ?? '');
   if (!ITEMLIST_RE.test(source)) throw new Error('prospective: response is not a prospective.ch vacancy list (no itemlist container)');
   /** @type {import('./_types.js').Job[]} */
+  const pagerSeqs = new Set();
+  for (const tag of source.matchAll(PAGER_TAG_RE)) {
+    const seq = /[?&;]seq=(\d+)(?!\d)/.exec(tag[0])?.[1];
+    if (seq) pagerSeqs.add(Number(seq));
+  }
   const jobs = [];
   const windows = source.split(/<div\b[^>]*\bclass="platform-item"[^>]*>/i).slice(1);
   let markers = 0;
@@ -124,7 +130,9 @@ export function parseListPage(html, company) {
   return {
     jobs,
     markers,
-    nextPage: (n) => new RegExp(`seq=${n}(?![0-9])`).test(source),
+    // Only the pager's own links (class `backfor...`) advertise another page: an employer posting
+    // URL elsewhere on the page that happens to carry `seq=2` must not.
+    nextPage: (n) => pagerSeqs.has(n),
   };
 }
 
@@ -156,16 +164,14 @@ export default {
       if (markers > 0 && parsed.length === 0) {
         throw new Error(`prospective: page ${page} of ${tenant} has vacancy markers but no row could be parsed — the listing markup changed`);
       }
-      let fresh = 0;
       for (const job of parsed) {
         if (seen.has(job.url)) continue;
         seen.add(job.url);
         jobs.push(job);
-        fresh++;
       }
-      // The pager decides: a page with no link to the next one is the last. A tenant that
-      // ignores `seq` serves the same rows again, which ends the walk too.
-      if (markers === 0 || fresh === 0 || !nextPage(page + 1)) break;
+      // The pager decides: a page with no pager link to the next one is the last. A page that
+      // repeats earlier postings may still link onward; the page ceiling bounds a source that lies.
+      if (markers === 0 || !nextPage(page + 1)) break;
       if (page === maxPages && entryMax <= ctxMax) capped = true;
     }
     if (capped) {

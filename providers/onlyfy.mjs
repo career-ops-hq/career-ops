@@ -48,7 +48,7 @@ function tenantOf(raw) {
   } catch {
     return null;
   }
-  if (u.protocol !== 'https:' || u.username || u.password || u.port) return null;
+  if (u.protocol !== 'https:' || u.username || u.password) return null; // the port is ignored: only the hostname names the tenant
   const m = TENANT_HOST_RE.exec(u.hostname.toLowerCase().replace(/\.$/, ''));
   return m && m[1] !== 'www' ? m[1] : null;
 }

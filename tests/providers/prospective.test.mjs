@@ -36,6 +36,7 @@ check(prospective.id === 'prospective', 'id is "prospective"');
 
 // ── detect ──
 check(prospective.detect(entry)?.url === 'https://exampleco.prospective.ch/', 'detect() claims <tenant>.prospective.ch');
+check(prospective.detect({ careers_url: 'https://exampleco.prospective.ch:8443/' })?.url === 'https://exampleco.prospective.ch/', 'detect() resolves the tenant by hostname and drops the port');
 check(prospective.detect({ api: 'https://exampleco.prospective.ch/index.cfm?x=1' })?.url === 'https://exampleco.prospective.ch/', 'detect() honours api and ignores the path');
 for (const bad of [
   { careers_url: 'https://exampleco.prospective.ch.evil.example/' },
@@ -45,7 +46,6 @@ for (const bad of [
   { careers_url: 'https://direktlink.prospective.ch/?view=abc' },
   { careers_url: 'http://exampleco.prospective.ch/' },
   { careers_url: 'https://u:p@exampleco.prospective.ch/' },
-  { careers_url: 'https://exampleco.prospective.ch:8443/' },
   { careers_url: 'https://jobs.exampleco.com/' },
   { api: 'https://a.prospective.ch/', careers_url: 'https://b.prospective.ch/' },
   { careers_url: 'junk' }, { careers_url: null }, { careers_url: 5 }, {}, null, undefined,
@@ -111,11 +111,18 @@ const makeCtx = (pages, log = []) => ({
   check(jobs.length === 2 && log.length === 1, 'modern: a page with no link to a next page is the whole board (one request)');
 }
 {
-  // A tenant that ignores `seq` and keeps linking onward must not loop.
+  // A page 2 that repeats page 1 but links to page 3 does not end the walk.
   const log = [];
-  const same = listPage([classic(ID1, 'One')], 2);
-  const jobs = await prospective.fetch(entry, makeCtx(new Map([[`${base}1`, same], [`${base}2`, listPage([classic(ID1, 'One')], 3)]]), log));
-  check(jobs.length === 1 && log.length === 2, 'a page that adds nothing new ends the walk');
+  const ID2 = '3e3bf1d1-41da-4cb7-c225-488470efc7c9';
+  const jobs = await prospective.fetch(entry, makeCtx(new Map([[`${base}1`, listPage([classic(ID1, 'One')], 2)], [`${base}2`, listPage([classic(ID1, 'One')], 3)], [`${base}3`, listPage([classic(ID2, 'Two')])]]), log));
+  check(jobs.length === 2 && log.length === 3 && !jobs.truncated, 'a duplicate-only page that links to the next page does not end the walk');
+}
+{
+  // A `seq=2` outside the pager (an employer posting URL) is not an onward page.
+  const log = [];
+  const page1 = listPage([modern('a?seq=2', 'A')]);
+  const jobs = await prospective.fetch(entry, makeCtx(new Map([[`${base}1`, page1]]), log));
+  check(jobs.length === 1 && log.length === 1, 'seq=2 in a posting URL does not request a second page');
 }
 {
   // The provider's own ceilings, whatever the pager claims.

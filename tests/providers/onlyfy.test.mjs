@@ -43,6 +43,7 @@ check(onlyfy.id === 'onlyfy', 'id is "onlyfy"');
 
 // ── detect ──
 check(onlyfy.detect(entry)?.url === U, 'detect() claims <tenant>.onlyfy.jobs');
+check(onlyfy.detect({ careers_url: 'https://exampleco.onlyfy.jobs:444/en' })?.url === U, 'detect() resolves the tenant by hostname and drops the port');
 check(onlyfy.detect({ api: 'https://exampleco.onlyfy.jobs/' })?.url === U, 'detect() honours api and ignores the path');
 for (const bad of [
   { careers_url: 'https://exampleco.onlyfy.jobs.evil.example/en' },
@@ -51,7 +52,6 @@ for (const bad of [
   { careers_url: 'https://www.onlyfy.jobs/' },
   { careers_url: 'http://exampleco.onlyfy.jobs/en' },
   { careers_url: 'https://user@exampleco.onlyfy.jobs/en' },
-  { careers_url: 'https://exampleco.onlyfy.jobs:444/en' },
   { careers_url: 'https://careers.exampleco.com/' },
   { api: 'https://a.onlyfy.jobs/', careers_url: 'https://b.onlyfy.jobs/' },
   { careers_url: 'junk' }, { careers_url: null }, { careers_url: 5 }, {}, null, undefined,
