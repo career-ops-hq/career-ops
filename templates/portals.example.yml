@@ -1444,6 +1444,13 @@ search_queries:
 #   recruitee       <slug>.recruitee.com
 #   bamboohr        <tenant>.bamboohr.com               (or api: field)
 #   breezy          <tenant>.breezy.hr                  (or api: field)
+#   cvwarehouse     jobpage.cvwarehouse.com/?companyGuid=<guid>   (CVWarehouse job page; the guid is required)
+#   hrlab           app.hrlab.de/<lang>/jobs/<tenant>   (HRlab vacancy list; opt-in hrlab: { fetchDetails, detailLimit })
+#   lucca           jobs.world.luccasoftware.com/<slug>  (Lucca Talent job board)
+#   odoo            <tenant>.odoo.com                   (Odoo Recruitment website, /jobs; a custom domain needs provider: odoo)
+#   onlyfy          <tenant>.onlyfy.jobs                (onlyfy, formerly prescreen; or api: field)
+#   prospective     <tenant>.prospective.ch             (prospective.ch career site; or api: field)
+#   umantis         recruitingapp-<n>.de.umantis.com    (Abacus Umantis hosted tenant; a branded host needs provider: umantis)
 #   taleez          <tenant>.taleez.com                 (or api: field)
 #   inhire          <tenant>.inhire.app                 (or api: field; Brazilian ATS, one list request per tenant)
 #   deel            jobs.deel.com/<slug>                (Deel job board; a tenant that redirects off-host is not readable)
@@ -1581,6 +1588,13 @@ search_queries:
 # host is used, and it must be a public named https host: no credentials, port,
 # IP address or local name; the provider reads its `/jobs` list).
 #
+# concludis is explicit-only as well: its job boards run on the employer's own
+# host (careers.<company>.com). Set `provider: concludis` + `careers_url` pointed
+# at the board's list page /prj/lst/<32 hex>/<name>.htm (host and path are used;
+# the host must be a public named https host). The same applies to an Odoo website
+# or an Abacus Umantis careers page on the employer's own domain: `provider: odoo`
+# / `provider: umantis` + `careers_url` (only the host is used).
+#
 # Eploy is also explicit-only: standard tenants use unrelated branded domains,
 # so a URL cannot be distinguished safely from a non-Eploy careers site. Set
 # `provider: eploy`; the provider reads the public `/live-jobs.xml` on that
@@ -1631,6 +1645,47 @@ search_queries:
 #   careers_url: https://empleo.exampleco.com/jobs        # Bizneo HR career site on the employer's own domain
 #   provider: bizneo       # required — branded domains cannot auto-detect
 #   max_pages: 30          # optional page cap (default 30, max 100)
+#   enabled: true
+#
+# - name: Example Concludis Co
+#   careers_url: https://careers.exampleco.com/prj/lst/0123456789abcdef0123456789abcdef/List.htm   # the board's list page
+#   provider: concludis    # required — branded hosts cannot auto-detect
+#   max_pages: 20          # optional page cap (25 postings/page, default 20, max 100)
+#   enabled: true
+#
+# - name: Example CVWarehouse Co
+#   careers_url: https://jobpage.cvwarehouse.com/?companyGuid=00000000-0000-0000-0000-000000000000
+#   enabled: true
+#
+# - name: Example HRlab Co
+#   careers_url: https://app.hrlab.de/en/jobs/exampleco   # any <lang>, tenant slug required
+#   # hrlab: { fetchDetails: true, detailLimit: 25 }       # optional: place, date and text from each posting page (default off)
+#   enabled: true
+#
+# - name: Example Lucca Co
+#   careers_url: https://jobs.world.luccasoftware.com/exampleco
+#   enabled: true
+#
+# - name: Example Odoo Co
+#   careers_url: https://exampleco.odoo.com/jobs          # any <tenant>.odoo.com host
+#   # Odoo website on its own domain: careers_url: https://careers.exampleco.com/jobs + provider: odoo
+#   max_pages: 30          # optional page cap (default 30, max 100)
+#   enabled: true
+#
+# - name: Example Onlyfy Co
+#   careers_url: https://exampleco.onlyfy.jobs/en         # any <tenant>.onlyfy.jobs host
+#   max_pages: 50          # optional page cap (default 50, max 200)
+#   enabled: true
+#
+# - name: Example Prospective Co
+#   careers_url: https://exampleco.prospective.ch/        # any <tenant>.prospective.ch host
+#   max_pages: 30          # optional page cap (default 30, max 100)
+#   enabled: true
+#
+# - name: Example Umantis Co
+#   careers_url: https://recruitingapp-1234.de.umantis.com/Jobs/All   # hosted tenant
+#   # Branded host: careers_url: https://jobs.exampleco.com/Jobs/All + provider: umantis
+#   max_pages: 50          # optional page cap (10 rows/page, default 50, max 200)
 #   enabled: true
 #
 # - name: Example Homerun Co
@@ -3816,6 +3871,50 @@ tracked_companies:
   - name: Calidad Pascual
     careers_url: https://pascual.career.velorahr.com/calidad-pascual-248
     notes: "Madrid. Food and dairy group (Pascual, Cafés Saula, Priégola); a few dozen offers at most, mostly operations, supply chain and administration. Velora HR is a Spanish ATS."
+    enabled: false
+
+  # -- Europe (concludis, CVWarehouse, HRlab, Lucca, Odoo, onlyfy, prospective.ch, Umantis career sites; checked 2026-12-09) --
+
+  - name: TOPTICA Photonics
+    careers_url: https://careers.toptica.com/prj/lst/a181a603769c1f98ad927e7367c7aa51/GesamtlisteOffenePositionen.htm
+    provider: concludis
+    notes: "Gräfelfing / Munich. Laser systems. concludis board on its own host (47 postings on 2026-12-09, 2 pages); the list has no place."
+    enabled: false
+
+  - name: Antwerp Space
+    careers_url: https://jobpage.cvwarehouse.com/?companyGuid=cb184417-1e4e-4b70-850f-be503d361263
+    notes: "Hoboken (Antwerp). Space electronics. CVWarehouse job page (12 postings on 2026-12-09, full texts in the list)."
+    enabled: false
+
+  - name: Swagelok B.E.S.T. Munich
+    careers_url: https://app.hrlab.de/en/jobs/karriere-best-fs
+    notes: "Garching. Fluid systems. HRlab vacancy list (3 postings on 2026-12-09); the list has no place, hrlab.fetchDetails fills it."
+    enabled: false
+
+  - name: Atmos Space Cargo
+    careers_url: https://jobs.world.luccasoftware.com/atmos-space-cargo
+    notes: "Lichtenau (Bavaria). Return capsules. Lucca Talent board (27 postings on 2026-12-09)."
+    enabled: false
+
+  - name: Arkadia Space
+    careers_url: https://arkadia-space.odoo.com/jobs
+    notes: "Castellon de la Plana (Spain). Propulsion. Odoo Recruitment website (11 postings on 2026-12-09)."
+    enabled: false
+
+  - name: EUMETSAT
+    careers_url: https://eumetsat.onlyfy.jobs/en
+    notes: "Darmstadt. Meteorological satellites. onlyfy career site (9 postings on 2026-12-09)."
+    enabled: false
+
+  - name: Pilatus Aircraft
+    careers_url: https://pilatus.prospective.ch/
+    notes: "Stans (Switzerland). Aircraft. prospective.ch classic paged list (22 pages of 10 on 2026-12-09)."
+    enabled: false
+
+  - name: Alfred-Wegener-Institut
+    careers_url: https://jobs.awi.de/Jobs/All
+    provider: umantis
+    notes: "Bremerhaven. Polar research. Abacus Umantis careers page on its own host (explicit provider); the list has no labelled place."
     enabled: false
 
   # -- AI / Developer Tools --
