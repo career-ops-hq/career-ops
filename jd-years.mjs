@@ -104,6 +104,10 @@ const MENTION_RE = new RegExp(
 // "a year of experience", "one full year". Only with experience named right
 // after it: "$100K a year, depending on experience" is pay, not a bar.
 const SINGLE_YEAR_RE = /\b(?:a|an|one)\s+(?:full\s+)?year\b/gi;
+// "a decade of experience", "two decades": the unit is a decade, which the
+// "N years" patterns never see (#8817). A bare plural ("decades of experience")
+// is a floor of two, the smallest honest reading.
+const DECADE_RE = /\b(?:(\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?decades?\b/gi;
 const SINGLE_YEAR_TRAIL = /^(?:'s|')?(?:\s+(?:of\s+)?(?:[\w/&-]+\s+){0,3}?(?:experience|exp)\b|\s+(?:in|as|working|managing|leading)\b)/i;
 
 // What may follow "years" for the mention to be about experience.
@@ -261,7 +265,7 @@ function toLines(input) {
  * @param {string} line
  */
 function sentences(line) {
-  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl)[.])\s+(?=[A-Z("0-9])|;\s+|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
+  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:[Aa]pprox|[Aa]ppr|[Ee]st|[Cc]a|[Mm]in|[Mm]ax|[Nn]o|[Vv]s|[Ii]ncl|[Ee]xcl|[Ee]xp|[Yy]rs|[Yy]r)[.])\s+(?=[A-Z("0-9])|;\s+|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
 }
 
 /**
@@ -307,6 +311,9 @@ function latinHeadingKind(line, item) {
   // A lead-in line that introduces a preferred list, however long ("It would
   // be great if you also have the following things").
   if (bare.length <= 120 && !hasFigure(bare) && PREFERRED_HEADING.test(bare) && /(?::|\bfollowing\b[\w\s]*)$/i.test(bare)) return 'preferred';
+  // A line that states a bar is a sentence, not a section title: "a year" alone
+  // on a line was read as a heading and its figure was lost (#8817).
+  if (bare.search(SINGLE_YEAR_RE) !== -1 || bare.search(DECADE_RE) !== -1) return null;
   if (bare.length > 60 || hasFigure(bare)) return null;
   const words = bare.split(/\s+/).length;
   if (!/:$/.test(bare) && (words > 6 || /[.!?]$/.test(bare))) return null;
@@ -416,7 +423,10 @@ function mentionsIn(sentence, sectionKind) {
     if (months && !/^(?:'s|')?\s*(?:of\s+)?(?:\w+\s+){0,3}?experience\b/i.test(trail)) return;
     if (!EXPERIENCE_TRAIL.test(trail)) return;
     // Bare "N years." needs experience named nearby ("Experience: 5+ years").
-    if (/^(?:'s|')?\s*(?:[,;:.)]|$)/.test(trail) && !/\bexp(?:erience)?\b/i.test(sentence)) return;
+    // A line that says only "a year" states a bar; anything else needs the
+    // experience named in the same sentence (#8817).
+    if (/^(?:'s|')?\s*(?:[,;:.)]|$)/.test(trail) && !/\bexp(?:erience)?\b/i.test(sentence)
+      && !/^(?:a|an|one)\s+(?:full\s+)?year$/i.test(sentence.trim())) return;
     const scale = months ? 1 / 12 : 1;
     const lo = Math.round(floor * scale * 10) / 10;
     const hi = ceiling === null ? null : Math.round(ceiling * scale * 10) / 10;
@@ -460,8 +470,24 @@ function mentionsIn(sentence, sectionKind) {
   for (const m of sentence.matchAll(SINGLE_YEAR_RE)) {
     const at = m.index ?? 0;
     if (found.some(f => at >= f.at && at < f.end)) continue;
-    if (!SINGLE_YEAR_TRAIL.test(sentence.slice(at + m[0].length))) continue;
+    // A line that says only "a year" states a bar; anything else has to name
+    // the experience it is about (#8817).
+    const yearTrail = sentence.slice(at + m[0].length);
+    if (yearTrail.trim() !== '' && !SINGLE_YEAR_TRAIL.test(yearTrail)) continue;
     consider(at, at + m[0].length, 1, null, 'year');
+  }
+
+  for (const m of sentence.matchAll(DECADE_RE)) {
+    const at = m.index ?? 0;
+    if (found.some(f => at >= f.at && at < f.end)) continue;
+    const spelled = m[1] ? m[1].toLowerCase() : '';
+    // "a decade" / "an decade" are one; a bare plural ("decades of experience")
+    // is a floor of two, the smallest honest reading.
+    const count = spelled === 'a' || spelled === 'an' ? 1
+      : spelled ? (WORD_NUMBERS[spelled] ?? Number(spelled))
+        : (/decades/i.test(m[0]) ? 2 : 1);
+    if (!Number.isFinite(count) || count <= 0) continue;
+    consider(at, at + m[0].length, count * 10, null, 'year');
   }
 
   const zh = sentence.includes('年') && ZH_EXPERIENCE.test(sentence) ? zhMentionsIn(sentence, sectionKind) : [];

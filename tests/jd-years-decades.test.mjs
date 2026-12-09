@@ -1,0 +1,58 @@
+// tests/jd-years-decades.test.mjs — decades as a unit, "Exp." as an
+// abbreviation, and a line that holds only "a year" (#8817).
+//
+// jd-years reads "N years", so "a decade of experience" and "two decades" were
+// no requirement at all: the JD's real bar was invisible and the posting was
+// kept unlabelled. "Exp. 3-5 years" was lost the same way, because the sentence
+// splitter treated the abbreviation's period as the end of a sentence and the
+// figure that followed no longer had experience named in its own sentence. A
+// short line holding only "a year" was read as a section heading, so its figure
+// never reached the parser.
+import { pass, fail, ROOT } from './helpers.mjs';
+import { join } from 'path';
+import { pathToFileURL } from 'url';
+
+console.log('\njd-years.mjs — decades, the Exp. abbreviation, and a bare "a year" line');
+
+try {
+  const { parseYearsRequirement } = await import(pathToFileURL(join(ROOT, 'jd-years.mjs')).href);
+
+  const check = (jd, floor, ceiling = null) => {
+    const req = parseYearsRequirement(jd);
+    const got = req.mentions.map((m) => [m.floor, m.ceiling]);
+    if (got.length === 1 && got[0][0] === floor && got[0][1] === ceiling) {
+      pass(`${JSON.stringify(jd)} → ${floor}${ceiling === null ? '+' : `-${ceiling}`}`);
+    } else {
+      fail(`${JSON.stringify(jd)} → ${JSON.stringify(got)}, expected one mention ${floor}/${ceiling}`);
+    }
+  };
+
+  const under = (body) => `## Requirements\n\n${body}\n`;
+
+  // ── Decades ─────────────────────────────────────────────────────────────
+  check(under('You will need a decade of experience building web services.'), 10);
+  check(under('You will need two decades of backend experience.'), 20);
+  check(under('You will need decades of experience with distributed systems.'), 20);
+
+  // ── "Exp." is an abbreviation, not the end of a sentence ─────────────────
+  check(under('Exp. 3-5 years'), 3, 5);
+
+  // ── A line that holds only "a year" is a bar, not a heading ──────────────
+  check(under('Requirements:\n\na year\n\nWe move fast.'), 1);
+  check(under('You have a year of experience.'), 1);
+
+  // ── Unchanged: the figures that already worked ───────────────────────────
+  check(under('5+ years of experience required.'), 5);
+  check(under('You have 3 years of experience.'), 3);
+  check(under('Minimum 5 years of experience with Node.js.'), 5);
+
+  // ── Still not a bar: a hyphenated plan, and a company's own history ──────
+  const plan = parseYearsRequirement(under('A 3-year plan for the team.'));
+  if (plan.mentions.length === 0) pass('a 3-year plan is not a bar');
+  else fail(`a 3-year plan → ${JSON.stringify(plan.mentions)}`);
+  const history = parseYearsRequirement(under('Founded in 1998, our team has 50 years of combined experience.'));
+  if (history.mentions.length === 0) pass('a company history is not a bar');
+  else fail(`company history → ${JSON.stringify(history.mentions)}`);
+} catch (err) {
+  fail(`jd-years decades suite threw: ${err && err.stack ? err.stack : err}`);
+}
