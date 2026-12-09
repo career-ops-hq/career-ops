@@ -460,6 +460,300 @@ try {
       : fail(`429 handling: ${jobs.length} jobs, urls=${[...new Set(calls.map((c) => c.url.split('?')[0]))].join(' ')}`);
   }
 
+  // A rate limit is a request to slow down, not a signal that the board ended
+  // (#6633): the walk waits, doubles its page delay per 429, and asks for the
+  // same page again — and the board completes. This fixture's 429s carry NO
+  // Retry-After on purpose: fetchJsonWithRetry only absorbs a 429 whose
+  // Retry-After lands inside its own clamp window (a missing or out-of-window
+  // one is handed to the walk, see the isRetryable contract in eightfold.mjs),
+  // so with it absent every 429 reaches the walk-level retry this test is
+  // about. With a Retry-After of 7s the inner retry recovered the request
+  // itself (two 7s waits) and the walk-level path never ran — santifer's
+  // catch on the previous version of this test.
+  {
+    const waits = [];
+    const calls = [];
+    let failures = 2;
+    const ctx = {
+      transport: 'http',
+      sleep: async (ms) => { waits.push(ms); },
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async (url) => {
+        calls.push(url);
+        if (failures > 0) {
+          failures -= 1;
+          throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}' });
+        }
+        const start = Number(new URL(url).searchParams.get('start') || 0);
+        return start === 0
+          ? { positions: Array.from({ length: 10 }, (_, i) => position(String(i), `R${i}`)), count: 12 }
+          : { positions: [position('10', 'R10'), position('11', 'R11')], count: 12 };
+      },
+    };
+    // Page 1's request 429s twice and is retried at walk level before it
+    // succeeds; page 2 then succeeds on its first try: 4 list requests for
+    // 12 postings. A broken walk-level retry (no re-ask of the same page)
+    // fails here: the board comes back partial or the fetch throws.
+    const jobs = await ef.fetch(TENANT, ctx);
+    jobs.length === 12 && calls.length === 4
+      ? pass('eightfold waits out a mid-walk 429 within its patience budget and completes the board')
+      : fail(`429 patience: jobs=${Array.isArray(jobs) ? jobs.length : jobs} calls=${calls.length} waits=${waits.join(',')}`);
+    // Three waits: two walk-level retry waits, then the page delay before
+    // page 2. No 7s-scale wait: the inner retry never ran (no Retry-After to
+    // honor), which is exactly what routes these 429s to the walk level.
+    // Each walk-level wait is at least the page delay current at that 429:
+    // the delay doubles per 429 (250 -> 500 -> 1000), and a Retry-After-free
+    // retry is never sooner than that pace.
+    waits.length === 3
+      && waits[0] >= 500 && waits[0] < 7000
+      && waits[1] >= 1000 && waits[1] < 7000
+      && waits[2] === 1000
+      ? pass('eightfold walk-level retry waits honor the doubled page delay')
+      : fail(`429 walk-level waits: ${waits.join(',')}`);
+  }
+
+  // Review follow-ups for #8629. A ctx whose list pages answer 429 on demand.
+  const pageOf = (url, n = 10) => {
+    const start = Number(new URL(url).searchParams.get('start') || 0);
+    return { positions: Array.from({ length: n }, (_, i) => position(String(start + i), `R${start + i}`)), count: 1000 };
+  };
+  {
+    // A 429 that fetchJsonWithRetry recovers from inside one request still
+    // slows the walk: every page after the first 429s once, then succeeds.
+    const waits = [];
+    const seen429 = new Set();
+    const ctx = {
+      transport: 'http',
+      sleep: async (ms) => { waits.push(ms); },
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async (url) => {
+        const start = Number(new URL(url).searchParams.get('start') || 0);
+        if (start > 0 && !seen429.has(start)) {
+          seen429.add(start);
+          throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter: '7' });
+        }
+        return pageOf(url);
+      },
+    };
+    await ef.fetch({ ...TENANT, max_pages: 12 }, ctx).catch(() => {});
+    const pacing = waits.filter((w) => w < 7000);
+    pacing[0] === 250 && pacing[1] === 500 && pacing[2] === 1000
+      ? pass('eightfold slows down after a 429 that was retried and recovered inside one request')
+      : fail(`recovered-429 pacing: ${pacing.join(',')}`);
+    // ...and the slowdown stops doubling at 8x the base delay.
+    Math.max(...pacing) === 2000
+      ? pass('eightfold caps the 429 slowdown at 8x the base page delay')
+      : fail(`pacing cap: max ${Math.max(...pacing)} of ${pacing.join(',')}`);
+  }
+  {
+    // Retry-After waits inside fetchJsonWithRetry are charged to the same
+    // 5-minute board budget as the walk-level waits.
+    const waits = [];
+    const ctx = {
+      transport: 'http',
+      sleep: async (ms) => { waits.push(ms); },
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async (url) => {
+        if (Number(new URL(url).searchParams.get('start') || 0) > 0) {
+          throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter: '16' });
+        }
+        return pageOf(url);
+      },
+    };
+    const jobs = await ef.fetch(TENANT, ctx).catch((e) => e);
+    const patience = waits.filter((w) => w >= 1000).reduce((a, b) => a + b, 0);
+    Array.isArray(jobs) && jobs.length === 10 && patience <= 5 * 60 * 1000
+      ? pass('eightfold bills inner and walk-level 429 waits to one 5-minute budget and keeps the pages read')
+      : fail(`429 budget: ${Array.isArray(jobs) ? jobs.length : jobs} jobs, ${patience}ms waited`);
+  }
+  {
+    // A board whose watchdog fired must not sit out a walk-level wait.
+    const { withAbortScope } = await import(pathToFileURL(join(ROOT, 'providers/_connection-scope.mjs')).href);
+    const controller = new AbortController();
+    const ctx = {
+      transport: 'http',
+      sleep: (ms) => (ms >= 7000 ? new Promise(() => {}) : Promise.resolve()),
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async (url) => {
+        if (Number(new URL(url).searchParams.get('start') || 0) > 0) {
+          throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter: '7' });
+        }
+        return pageOf(url);
+      },
+    };
+    setTimeout(() => controller.abort(), 20);
+    const settled = await Promise.race([
+      withAbortScope(controller.signal, () => ef.fetch(TENANT, ctx)).then(() => 'done', () => 'done'),
+      new Promise((r) => setTimeout(() => r('hung'), 1500)),
+    ]);
+    settled === 'done'
+      ? pass('eightfold stops waiting out a 429 once the board is aborted')
+      : fail('eightfold kept sleeping through a board abort');
+  }
+  {
+    // A transient failure that outlasts the patience budget keeps the pages
+    // already read and marks the board partial; with nothing read it throws.
+    const mk = (okPages) => ({
+      transport: 'http',
+      sleep: async () => {},
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async (url) => {
+        if (Number(new URL(url).searchParams.get('start') || 0) / 10 < okPages) return pageOf(url);
+        throw Object.assign(new Error('HTTP 503'), { status: 503, body: '{}' });
+      },
+    });
+    const origError = console.error;
+    console.error = () => {};
+    let kept; let firstPage;
+    try {
+      kept = await ef.fetch(TENANT, mk(1)).catch((e) => e);
+      firstPage = await ef.fetch(TENANT, mk(0)).then(() => null, (e) => e);
+    } finally {
+      console.error = origError;
+    }
+    Array.isArray(kept) && kept.length === 10 && kept.eightfoldTruncated === true
+      ? pass('eightfold keeps the pages it read when a 5xx outlasts the retry budget, and marks the board partial')
+      : fail(`5xx after budget: ${Array.isArray(kept) ? `${kept.length} jobs` : kept}`);
+    firstPage instanceof Error && firstPage.status === 503
+      ? pass('eightfold still throws when the very first page fails with a 5xx')
+      : fail(`first-page 503: ${firstPage}`);
+  }
+  {
+    // A 200 whose body is not JSON is not transient: no retries, no budget spent.
+    let calls = 0;
+    const waits = [];
+    const ctx = {
+      transport: 'http',
+      sleep: async (ms) => { waits.push(ms); },
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async (url) => {
+        calls += 1;
+        if (Number(new URL(url).searchParams.get('start') || 0) > 0) throw new SyntaxError('Unexpected token < in JSON');
+        return pageOf(url);
+      },
+    };
+    const err = await ef.fetch(TENANT, ctx).then(() => null, (e) => e);
+    err instanceof SyntaxError && calls === 2 && waits.every((w) => w <= 250)
+      ? pass('eightfold does not retry or spend budget on a malformed JSON body')
+      : fail(`malformed JSON: ${err}, ${calls} calls, waits=${waits.join(',')}`);
+  }
+  {
+    // Retry-After longer than the request-level clamp is honored as the minimum
+    // wait (v2 clamps to 32s inside fetchJsonWithRetry).
+    const waits = [];
+    let calls = 0;
+    let limited = false;
+    const ctx = {
+      transport: 'http',
+      sleep: async (ms) => { waits.push(ms); },
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async (url) => {
+        calls += 1;
+        if (Number(new URL(url).searchParams.get('start') || 0) > 0 && !limited) {
+          limited = true;
+          throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter: '60' });
+        }
+        return pageOf(url, Number(new URL(url).searchParams.get('start') || 0) > 0 ? 2 : 10);
+      },
+    };
+    const jobs = await ef.fetch(TENANT, ctx).catch((e) => e);
+    Array.isArray(jobs) && jobs.length === 12 && calls === 3 && Math.max(...waits) >= 60000
+      ? pass('eightfold waits at least the full Retry-After when it exceeds the request-level clamp')
+      : fail(`Retry-After 60: ${Array.isArray(jobs) ? jobs.length : jobs} jobs, ${calls} calls, waits=${waits.join(',')}`);
+  }
+  {
+    // Page 2 fails once with the given error, then succeeds; returns what the
+    // walk did about it.
+    const page2Fails = async (makeErr) => {
+      const waits = [];
+      let calls = 0;
+      let failed = false;
+      const ctx = {
+        transport: 'http',
+        sleep: async (ms) => { waits.push(ms); },
+        fetchText: async () => { throw new Error('no fetchText'); },
+        fetchJson: async (url) => {
+          calls += 1;
+          const start = Number(new URL(url).searchParams.get('start') || 0);
+          if (start > 0 && !failed) { failed = true; throw makeErr(); }
+          return pageOf(url, start > 0 ? 2 : 10);
+        },
+      };
+      const origError = console.error;
+      console.error = () => {};
+      let jobs;
+      try { jobs = await ef.fetch(TENANT, ctx).catch((e) => e); } finally { console.error = origError; }
+      return { jobs, waits, calls };
+    };
+    {
+      // Retry-After on a 503 is honored in full too, not clamped by the request-level retry.
+      const r = await page2Fails(() => Object.assign(new Error('HTTP 503'), { status: 503, body: '{}', retryAfter: '60' }));
+      Array.isArray(r.jobs) && r.jobs.length === 12 && r.calls === 3 && Math.max(...r.waits) >= 60000
+        ? pass('eightfold honors a long Retry-After on a 5xx as the minimum wait')
+        : fail(`503 Retry-After 60: ${Array.isArray(r.jobs) ? r.jobs.length : r.jobs} jobs, ${r.calls} calls, waits=${r.waits.join(',')}`);
+    }
+    {
+      // A Cloudflare challenge served as a 429 is not throttling: stop, keep page 1.
+      const r = await page2Fails(() => Object.assign(new Error('HTTP 429 (Cloudflare challenge, cf-mitigated: challenge)'), { status: 429, body: '{}', cfMitigated: 'challenge' }));
+      Array.isArray(r.jobs) && r.jobs.length === 10 && r.jobs.eightfoldTruncated === true && r.calls === 2 && r.waits.every((w) => w <= 250)
+        ? pass('eightfold stops the walk on a Cloudflare challenge instead of waiting it out')
+        : fail(`challenge: ${Array.isArray(r.jobs) ? r.jobs.length : r.jobs} jobs, ${r.calls} calls, waits=${r.waits.join(',')}`);
+    }
+    {
+      // Retry-After: 0 must not mean an immediate retry once the walk has slowed down.
+      const r = await page2Fails(() => Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter: '0' }));
+      // One wait covers the replay: the page delay is not slept a second time.
+      Array.isArray(r.jobs) && r.jobs.length === 12 && r.calls === 3 && r.waits[1] >= 500 && r.waits.length === 2
+        ? pass('eightfold waits at least the slowed page delay before retrying a 429 with Retry-After: 0')
+        : fail(`Retry-After 0: ${Array.isArray(r.jobs) ? r.jobs.length : r.jobs} jobs, ${r.calls} calls, waits=${r.waits.join(',')}`);
+    }
+  }
+  {
+    // A 429 with no Retry-After still waits the slowed page delay: pages 2-4 each
+    // 429 once (recovered inside the request), pushing the delay to its 2000 ms
+    // cap, then page 5 429s with no header at all.
+    const waits = [];
+    let marker = -1;
+    const failedOnce = new Set();
+    const ctx = {
+      transport: 'http',
+      sleep: async (ms) => { waits.push(ms); },
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async (url) => {
+        const start = Number(new URL(url).searchParams.get('start') || 0);
+        if (start >= 10 && !failedOnce.has(start)) {
+          failedOnce.add(start);
+          if (start === 40) {
+            marker = waits.length;
+            throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}' });
+          }
+          throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter: '7' });
+        }
+        return pageOf(url, start >= 50 ? 2 : 10);
+      },
+    };
+    const jobs = await ef.fetch({ ...TENANT, max_pages: 6 }, ctx).catch((e) => e);
+    Array.isArray(jobs) && marker > 0 && waits[marker] >= 2000
+      ? pass('eightfold waits the slowed page delay before retrying a 429 that has no Retry-After')
+      : fail(`no Retry-After: ${Array.isArray(jobs) ? jobs.length : jobs} jobs, wait after failure ${waits[marker]}, waits=${waits.join(',')}`);
+  }
+  {
+    // A body that fails validation is not a transient request failure.
+    let calls = 0;
+    const waits = [];
+    const ctx = {
+      transport: 'http',
+      sleep: async (ms) => { waits.push(ms); },
+      fetchText: async () => { throw new Error('no fetchText'); },
+      fetchJson: async () => { calls += 1; return {}; },
+    };
+    const entry = { ...TENANT, eightfold: { queries: ['data engineer'] } };
+    await ef.fetch(entry, ctx).catch(() => {});
+    calls === 1 && waits.length === 0
+      ? pass('eightfold does not wait out and retry a body that fails validation')
+      : fail(`validation error retried: ${calls} calls, waits=${waits.join(',')}`);
+  }
+
   // PCSX names its fields differently from v2. These keys are a live
   // /api/pcsx/search position (careers.qualcomm.com, 2026-10-07): postedTs and
   // atsJobId, never v2's t_create / ats_job_id / canonicalPositionUrl. Fed

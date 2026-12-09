@@ -57,11 +57,28 @@ Options:
     process.exit(0);
   }
 
-  const url = args.find((a) => !a.startsWith('--'));
+  // A mistyped flag used to be read as part of the positional arguments (or
+  // silently dropped after the URL), so `fetch-jd.mjs --page-only <url>` probed
+  // "--page-only" as the URL and `fetch-jd.mjs <url> --pageonyl` fetched with
+  // the API path the caller meant to skip — each reported as a plain miss at
+  // exit 1, indistinguishable from "the posting is not there".
+  const unknown = args.filter((arg) => arg.startsWith('-') && arg !== '--page-only' && arg !== '--visible');
+  if (unknown.length) {
+    console.error(`fetch-jd: unknown option(s): ${unknown.join(', ')}`);
+    console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible]');
+    process.exit(1);
+  }
+  const positional = args.filter((arg) => !arg.startsWith('-'));
+  if (positional.length > 1) {
+    console.error(`fetch-jd: expected exactly one URL, got ${positional.length} arguments`);
+    console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible]');
+    process.exit(1);
+  }
+  const url = positional[0];
   const visible = args.includes('--visible');
 
   if (!url) {
-    console.error('usage: node fetch-jd.mjs <url>');
+    console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible]');
     process.exit(1);
   }
 

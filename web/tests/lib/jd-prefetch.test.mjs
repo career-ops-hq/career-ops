@@ -321,6 +321,23 @@ test("prefetchJd keeps the posting identity: another job id or another path case
   }
 });
 
+test("prefetchJd keeps a single-page app's posting identity when it lives in the # fragment", async () => {
+  // Hash-routed boards put the posting in the fragment: `#/job/1` and `#/job/2` are different postings.
+  const requested = "https://jobs.example.com/careers#/job/1";
+  for (const finalUrl of ["https://jobs.example.com/careers#/job/2", "https://jobs.example.com/careers", "https://jobs.example.com/careers#/search"]) {
+    const { run } = runner({ code: 1, stdout: "" }, browserOk(BROWSER_JD, { url: finalUrl }));
+    assert.deepEqual(await prefetchJd(requested, run), { text: null, closedEvidence: null }, finalUrl);
+  }
+  // The same route, with a trailing slash or a tracking parameter, is still the same posting.
+  for (const finalUrl of ["https://jobs.example.com/careers#/job/1", "https://www.jobs.example.com/careers/#/job/1/", "https://jobs.example.com/careers#/job/1?utm_source=x"]) {
+    const { run } = runner({ code: 1, stdout: "" }, browserOk(BROWSER_JD, { url: finalUrl }));
+    assert.ok((await prefetchJd(requested, run)).text, finalUrl);
+  }
+  // A plain in-page anchor is not identity: `#apply` and no fragment are the same posting.
+  const { run: anchor } = runner({ code: 1, stdout: "" }, browserOk(BROWSER_JD, { url: "https://jobs.example.com/job/1#apply" }));
+  assert.ok((await prefetchJd("https://jobs.example.com/job/1", anchor)).text);
+});
+
 test("prefetchJd keeps query parameter boundaries: one parameter holding '&' is not two parameters", async () => {
   const requested = "https://jobs.example.com/jobs?jobId=1&lang=en";
   // One parameter, jobId, whose value is "1&lang=en": a different query, so a different page.

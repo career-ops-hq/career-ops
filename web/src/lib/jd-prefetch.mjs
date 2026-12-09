@@ -72,19 +72,27 @@ const TRACKING_PARAM = /^(?:utm_.*|gclid|fbclid|msclkid|mc_cid|mc_eid|_hsenc|_hs
 
 /**
  * Same page? Host without `www.` (case-insensitive) and path without a trailing slash (case kept:
- * paths are case-sensitive), the fragment ignored, and the query compared except for known
- * tracking parameters. A redirect from `/jobs?jobId=1` to `/jobs?jobId=2` is another posting.
+ * paths are case-sensitive), a plain anchor fragment ignored but a route fragment (`#/job/1`) kept,
+ * and the query compared except for known tracking parameters. A redirect from `/jobs?jobId=1` to `/jobs?jobId=2` is another posting.
  */
 function samePage(requested, final) {
   try {
+    const withoutTracking = (params) => [...params]
+      .filter(([key]) => !TRACKING_PARAM.test(key))
+      .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+      .sort()
+      .join("&");
     const norm = (u) => {
       const x = new URL(u);
-      const query = [...x.searchParams]
-        .filter(([key]) => !TRACKING_PARAM.test(key))
-        .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
-        .sort()
-        .join("&");
-      return `${x.hostname.toLowerCase().replace(/^www\./, "")}${x.pathname.replace(/\/+$/, "")}?${query}`;
+      // A hash-routed single-page app keeps the posting in the fragment (`#/job/1`): that is identity.
+      // A plain anchor (`#apply`, `#top`) is not, so only a fragment that starts like a route counts.
+      let route = "";
+      const hash = /^#!?(\/.*)$/.exec(x.hash);
+      if (hash) {
+        const [path, ...rest] = hash[1].split("?");
+        route = `#${path.replace(/\/+$/, "")}?${withoutTracking(new URLSearchParams(rest.join("?")))}`;
+      }
+      return `${x.hostname.toLowerCase().replace(/^www\./, "")}${x.pathname.replace(/\/+$/, "")}?${withoutTracking(x.searchParams)}${route}`;
     };
     return norm(requested) === norm(final);
   } catch { return false; }

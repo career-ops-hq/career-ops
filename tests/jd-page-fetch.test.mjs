@@ -993,6 +993,25 @@ test('fetchJdFromPage visibleFallback: a tag in a comment or script string insid
   } finally { net.restore(); }
 });
 
+test('fetchJdFromPage visibleFallback: a tag inside a quoted attribute value does not move the end of a hidden element', async () => {
+  const wrap = (inner) => `<html><body><div id="wrap"><div hidden>SECRET${inner}HIDDENTAIL</div><section><p>${BODY}</p><p>JOBMARKER</p></section></div><footer>f</footer></body></html>`;
+  const cases = {
+    'a closing tag in a quoted value': `<span title="</div>">x</span>`,
+    'a closing tag in a single-quoted value': `<a data-x='</div>'>x</a>`,
+    'an opener in a quoted value': `<span title="<div>">x</span>`,
+    'a closing tag in the hidden element\'s own sibling opener': `<img alt="</div>">`,
+  };
+  for (const [label, inner] of Object.entries(cases)) {
+    const net = stubNetwork(() => html(wrap(inner)));
+    try {
+      const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+      assert.ok(jd, label);
+      assert.match(jd.text, /JOBMARKER/, label);
+      assert.doesNotMatch(jd.text, /SECRET|HIDDENTAIL/, label);
+    } finally { net.restore(); }
+  }
+});
+
 test('fetchJdFromPage visibleFallback: a hidden element written <tag hidden/> stays open like a browser reads it', async () => {
   for (const tag of ['div', 'b', 'em', 'custom-el']) {
     const doc = `<html><body><main><p>${BODY}</p><${tag} hidden/>SECRETSLASH</${tag}><p>END</p></main></body></html>`;

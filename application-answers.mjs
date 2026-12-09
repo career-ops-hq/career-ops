@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { createHash } from 'crypto';
 import { readFileSync, writeFileSync } from 'fs';
 import { resolve } from 'path';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -95,13 +96,18 @@ function qaLines(entries, { labelKeys, valueKeys, fallback }) {
   }).slice(0, -1);
 }
 
+const COMPACT_CONTINUATION = '   ';
+
 function compactLines(entries, { labelKeys, valueKeys, fallback }) {
   if (entries.length === 0) return ['- None captured.'];
 
   return entries.map((entry, index) => {
     const label = inline(pick(entry, labelKeys)) || `${fallback} ${index + 1}`;
     const value = valueText(pick(entry, valueKeys)) || 'Not recorded';
-    return `${index + 1}. **${label}:** ${value}`;
+    // A multi-line value keeps every line: continuation lines are indented so
+    // the reader attaches them to this entry instead of dropping them.
+    const [first, ...rest] = value.replace(/\r\n/g, '\n').split('\n');
+    return [`${index + 1}. **${label}:** ${first}`, ...rest.map((line) => `${COMPACT_CONTINUATION}${line}`)].join('\n');
   });
 }
 
@@ -127,15 +133,9 @@ export function normalizeApplicationAnswersSnapshot(snapshot = {}) {
   };
 }
 
-export function formatApplicationAnswersSection(snapshot = {}) {
-  const normalized = normalizeApplicationAnswersSnapshot(snapshot);
+function formatSnapshotGroups(normalized, headingPrefix = '###') {
   const lines = [
-    APPLICATION_ANSWERS_HEADING,
-    '',
-    `**Date:** ${normalized.date}`,
-    `**State:** ${normalized.state}`,
-    '',
-    '### Free-text answers',
+    `${headingPrefix} Free-text answers`,
     '',
     ...qaLines(normalized.freeText, {
       labelKeys: ['question', 'field', 'label', 'prompt'],
@@ -143,7 +143,7 @@ export function formatApplicationAnswersSection(snapshot = {}) {
       fallback: 'Answer',
     }),
     '',
-    '### Selections made',
+    `${headingPrefix} Selections made`,
     '',
     ...compactLines(normalized.selections, {
       labelKeys: ['question', 'field', 'label', 'prompt'],
@@ -151,7 +151,7 @@ export function formatApplicationAnswersSection(snapshot = {}) {
       fallback: 'Selection',
     }),
     '',
-    '### Other field values',
+    `${headingPrefix} Other field values`,
     '',
     ...compactLines(normalized.fieldValues, {
       labelKeys: ['question', 'field', 'label', 'prompt'],
@@ -159,12 +159,46 @@ export function formatApplicationAnswersSection(snapshot = {}) {
       fallback: 'Field',
     }),
     '',
-    '### Files used',
+    `${headingPrefix} Files used`,
     '',
     ...fileLines(normalized.files),
   ];
 
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`;
+}
+
+export function formatApplicationAnswersSection(snapshot = {}) {
+  const normalized = normalizeApplicationAnswersSnapshot(snapshot);
+  const header = [
+    APPLICATION_ANSWERS_HEADING,
+    '',
+    `**Date:** ${normalized.date}`,
+    `**State:** ${normalized.state}`,
+    '',
+  ].join('\n');
+
+  return `${header}\n${formatSnapshotGroups(normalized, '###')}`;
+}
+
+/**
+ * Deterministic SHA-256 digest of a snapshot's canonical answer groups
+ * (`freeText`, `selections`, `fieldValues`, `files`), independent of key aliases,
+ * `date`, or `state`. Used to detect content changes across writes and bind
+ * version history entries to what was actually written.
+ *
+ * @param {object} [snapshot]
+ * @returns {string} `'sha256:<hex>'`
+ */
+export function applicationAnswersContentHash(snapshot = {}) {
+  const canonicalInput = formatApplicationAnswersSection({
+    ...snapshot,
+    date: '1970-01-01',
+    state: 'filled',
+  });
+  const parsed = parseApplicationAnswersSection(canonicalInput);
+  const canonicalGroups = formatSnapshotGroups(parsed, '###');
+  const hex = createHash('sha256').update(canonicalGroups, 'utf8').digest('hex');
+  return `sha256:${hex}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -187,25 +221,46 @@ const FREE_TEXT_HEADING = '### Free-text answers';
 const SELECTIONS_HEADING = '### Selections made';
 const FIELD_VALUES_HEADING = '### Other field values';
 const FILES_HEADING = '### Files used';
+const VERSION_HISTORY_HEADING = '### Version history';
 
 const NONE_CAPTURED = '- None captured.';
 const NOT_RECORDED_BLOCK = 'Not recorded.';
 const NOT_RECORDED_INLINE = 'Not recorded';
 
-/** Split a rendered section body into its four `###` groups. */
-function sliceGroups(body) {
-  const order = [
-    ['freeText', FREE_TEXT_HEADING],
-    ['selections', SELECTIONS_HEADING],
-    ['fieldValues', FIELD_VALUES_HEADING],
-    ['files', FILES_HEADING],
-  ];
-  const groups = { freeText: '', selections: '', fieldValues: '', files: '' };
+function extractSectionSpan(report) {
+  const heading = findUnfencedHeading(report, /^## Application Answers[ \t]*$/);
+  if (!heading) return null;
+  const start = heading.index;
+  const afterHeading = start + heading[0].length;
+  const nextHeading = findUnfencedHeading(report.slice(afterHeading), ANSWERS_SECTION_END_RE);
+  const end = nextHeading ? afterHeading + nextHeading.index : report.length;
+  return {
+    start,
+    afterHeading,
+    end,
+    body: report.slice(afterHeading, end),
+  };
+}
 
-  const marks = order
+/** Split a rendered section body into its four `###` groups (stopping before `### Version history`). */
+function sliceGroups(body, headingPrefix = '###') {
+  const order = [
+    ['freeText', `${headingPrefix} Free-text answers`],
+    ['selections', `${headingPrefix} Selections made`],
+    ['fieldValues', `${headingPrefix} Other field values`],
+    ['files', `${headingPrefix} Files used`],
+  ];
+  const groups = { freeText: '', selections: '', fieldValues: '', files: '', history: '' };
+
+  const stopHeadings = [
+    ...order,
+    ...(headingPrefix === '###' ? [['history', VERSION_HISTORY_HEADING]] : []),
+  ];
+
+  const marks = stopHeadings
     .map(([key, heading]) => {
-      const re = new RegExp(`^${heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'm');
-      const hit = re.exec(body);
+      const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const hit = findUnfencedHeading(body, new RegExp(`^${escaped}[ \\t]*$`));
       return hit ? { key, start: hit.index, end: hit.index + hit[0].length } : null;
     })
     .filter(Boolean)
@@ -217,6 +272,38 @@ function sliceGroups(body) {
   });
 
   return groups;
+}
+
+const SECTION_META_LINE_RE = /^\*\*(?:Date|State|Version|Content-Hash|Observed-Hash|Provenance|Supersedes):\*\*/;
+
+/**
+ * Text in a rendered section body that the group parser never reads: lines
+ * before the first `###` group other than the metadata lines, and anything in
+ * the version history outside its `<details>` blocks. Rewriting the section
+ * would drop it without a trace, so callers refuse instead.
+ *
+ * @param {string} body
+ * @returns {string[]}
+ */
+function unconsumedSectionLines(body) {
+  const headings = [
+    '### Free-text answers', '### Selections made', '### Other field values', '### Files used', VERSION_HISTORY_HEADING,
+  ];
+  let first = body.length;
+  for (const heading of headings) {
+    const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const hit = findUnfencedHeading(body, new RegExp(`^${escaped}[ \\t]*$`));
+    if (hit && hit.index < first) first = hit.index;
+  }
+  const lost = body.slice(0, first).split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !SECTION_META_LINE_RE.test(line));
+  const history = sliceGroups(body, '###').history;
+  if (history) {
+    const rest = history.replace(/<details>\s*\n[\s\S]*?\n<\/details>/g, '');
+    for (const line of rest.split('\n')) if (line.trim()) lost.push(line.trim());
+  }
+  return lost;
 }
 
 /** `1. **Label**` followed by a `>` quote block. */
@@ -263,15 +350,31 @@ function parseQaEntries(block, labelKey, valueKey, onSkip) {
 function parseCompactEntries(block, labelKey, valueKey, onSkip) {
   if (!block || block === NONE_CAPTURED) return [];
   const entries = [];
-  for (const line of block.split('\n')) {
-    const hit = /^\d+\.\s+\*\*(.+):\*\*\s*(.*)$/.exec(line);
-    if (!hit) { if (line.trim()) onSkip?.(line); continue; }
-    const value = hit[2].trim();
+  let continuation = null;
+  const flush = () => {
+    if (!continuation) return;
+    const value = continuation.lines.join('\n').trim();
     entries.push({
-      [labelKey]: hit[1].trim(),
+      [labelKey]: continuation.label,
       [valueKey]: value === NOT_RECORDED_INLINE ? '' : value,
     });
+    continuation = null;
+  };
+  for (const line of block.split('\n')) {
+    const hit = /^\d+\.\s+\*\*(.+):\*\*\s*(.*)$/.exec(line);
+    if (hit) {
+      flush();
+      continuation = { label: hit[1].trim(), lines: [hit[2]] };
+      continue;
+    }
+    // An indented line continues the previous value (see compactLines).
+    if (continuation && line.startsWith(COMPACT_CONTINUATION)) {
+      continuation.lines.push(line.slice(COMPACT_CONTINUATION.length));
+      continue;
+    }
+    if (line.trim()) onSkip?.(line);
   }
+  flush();
   return entries;
 }
 
@@ -309,23 +412,12 @@ function parseFileEntries(block, onSkip) {
  *            fieldValues: object[], files: object[]} | null}
  *          `null` when the report has no Application Answers section.
  */
-export function parseApplicationAnswersSection(reportText, { strict = false } = {}) {
+function parseBodySnapshot(body, { strict = false, headingPrefix = '###' } = {}) {
   const skipped = [];
   const onSkip = strict ? (line) => skipped.push(line.trim()) : undefined;
-  const report = String(reportText ?? '').replace(/\r\n/g, '\n');
-  const heading = findUnfencedHeading(report, /^## Application Answers[ \t]*$/);
-  if (!heading) return null;
-
-  const afterHeading = heading.index + heading[0].length;
-  const nextHeading = findUnfencedHeading(report.slice(afterHeading), ANSWERS_SECTION_END_RE);
-  const body = report.slice(
-    afterHeading,
-    nextHeading ? afterHeading + nextHeading.index : report.length,
-  );
-
   const dateHit = /^\*\*Date:\*\*\s*(.*)$/m.exec(body);
   const stateHit = /^\*\*State:\*\*\s*(.*)$/m.exec(body);
-  const groups = sliceGroups(body);
+  const groups = sliceGroups(body, headingPrefix);
 
   const snapshot = {
     date: dateHit ? dateHit[1].trim() : '',
@@ -343,6 +435,13 @@ export function parseApplicationAnswersSection(reportText, { strict = false } = 
     );
   }
   return snapshot;
+}
+
+export function parseApplicationAnswersSection(reportText, { strict = false } = {}) {
+  const report = String(reportText ?? '').replace(/\r\n/g, '\n');
+  const span = extractSectionSpan(report);
+  if (!span) return null;
+  return parseBodySnapshot(span.body, { strict, headingPrefix: '###' });
 }
 
 /**
@@ -507,6 +606,108 @@ export function parseDraftAnswersBlockH(reportText) {
   return { freeText };
 }
 
+function parseVersionMetadata(body) {
+  const versionHit = /^\*\*Version:\*\*\s*(\d+)\s*$/m.exec(body);
+  const contentHashHit = /^\*\*Content-Hash:\*\*\s*(sha256:[0-9a-f]+)\s*$/mi.exec(body);
+  const observedHashHit = /^\*\*Observed-Hash:\*\*\s*(sha256:[0-9a-f]+)\s*$/mi.exec(body);
+  const supersedesHit = /^\*\*Supersedes:\*\*\s*(.+?)\s*$/m.exec(body);
+  const provenanceHit = /^\*\*Provenance:\*\*\s*(.+?)\s*$/m.exec(body);
+  return {
+    version: versionHit ? Number(versionHit[1]) : null,
+    contentHash: contentHashHit ? contentHashHit[1].toLowerCase() : null,
+    observedHash: observedHashHit ? observedHashHit[1].toLowerCase() : null,
+    supersedes: supersedesHit ? supersedesHit[1].trim() : null,
+    provenance: provenanceHit ? provenanceHit[1].trim() : null,
+    hasVersionMeta: Boolean(versionHit || contentHashHit),
+  };
+}
+
+function formatArchiveBlock({ version, date, state, contentHash, observedHash, provenance, supersedes, snapshot }) {
+  const normalized = normalizeApplicationAnswersSnapshot({ ...snapshot, date, state: state || 'filled' });
+  const hash = contentHash || observedHash || applicationAnswersContentHash(normalized);
+  const shortHash = hash.slice(0, 'sha256:'.length + 12);
+  const label = version !== null ? `Version ${version}` : 'Prior on disk (unsealed)';
+  const metaLines = [
+    `**Date:** ${normalized.date || 'Not recorded'}`,
+    `**State:** ${normalized.state}`,
+    ...(version !== null ? [`**Version:** ${version}`] : []),
+    ...(contentHash ? [`**Content-Hash:** ${contentHash}`] : [`**Observed-Hash:** ${hash}`]),
+    ...(provenance ? [`**Provenance:** ${provenance}`] : []),
+    ...(supersedes ? [`**Supersedes:** ${supersedes}`] : []),
+  ];
+  return [
+    '<details>',
+    `<summary>${label} (${normalized.date || 'undated'}, ${normalized.state}, ${shortHash})</summary>`,
+    '',
+    ...metaLines,
+    '',
+    formatSnapshotGroups(normalized, '####').trimEnd(),
+    '',
+    '</details>',
+  ].join('\n');
+}
+
+function splitHistoryDetailsBlocks(historyBody) {
+  if (!historyBody) return [];
+  const blocks = [];
+  for (const match of historyBody.matchAll(/<details>\s*\n([\s\S]*?)\n<\/details>/g)) {
+    blocks.push(`<details>\n${match[1].trimEnd()}\n</details>`);
+  }
+  return blocks;
+}
+
+/**
+ * Parse archived previous versions from the collapsed `### Version history`
+ * blocks inside `## Application Answers`. Returns `[]` when absent.
+ *
+ * @param {string} reportText
+ * @returns {Array<{version: number|null, label: string, date: string, state: string, contentHash: string|null, observedHash: string|null, provenance: string|null, supersedes: string|null, freeText: object[], selections: object[], fieldValues: object[], files: object[]}>}
+ */
+export function parseApplicationAnswersHistory(reportText) {
+  const report = String(reportText ?? '').replace(/\r\n/g, '\n');
+  const span = extractSectionSpan(report);
+  if (!span) return [];
+  const groups = sliceGroups(span.body, '###');
+  const blocks = splitHistoryDetailsBlocks(groups.history);
+  return blocks.map((block) => {
+    const summaryHit = /<summary>\s*(.+?)\s*<\/summary>/.exec(block);
+    const meta = parseVersionMetadata(block);
+    const snapshot = parseBodySnapshot(block, { strict: false, headingPrefix: '####' });
+    return {
+      version: meta.version,
+      label: summaryHit ? summaryHit[1].trim() : (meta.version !== null ? `Version ${meta.version}` : 'Archived version'),
+      date: snapshot.date,
+      state: snapshot.state,
+      contentHash: meta.contentHash,
+      observedHash: meta.observedHash,
+      provenance: meta.provenance,
+      supersedes: meta.supersedes,
+      freeText: snapshot.freeText,
+      selections: snapshot.selections,
+      fieldValues: snapshot.fieldValues,
+      files: snapshot.files,
+    };
+  });
+}
+
+function renderFullSection({ normalized, version, contentHash, supersedes, historyBlocks }) {
+  const metaLines = [
+    APPLICATION_ANSWERS_HEADING,
+    '',
+    `**Date:** ${normalized.date}`,
+    `**State:** ${normalized.state}`,
+    `**Version:** ${version}`,
+    `**Content-Hash:** ${contentHash}`,
+    ...(supersedes ? [`**Supersedes:** ${supersedes}`] : []),
+    '',
+  ].join('\n');
+  const currentBody = formatSnapshotGroups(normalized, '###').trimEnd();
+  if (!historyBlocks.length) {
+    return `${metaLines}\n${currentBody}`;
+  }
+  return `${metaLines}\n${currentBody}\n\n${VERSION_HISTORY_HEADING}\n\n${historyBlocks.join('\n\n')}`;
+}
+
 // A CRLF report is edited as LF and written back as CRLF, so saving the
 // answers does not turn the whole report into LF.
 export function upsertApplicationAnswersSection(reportText, snapshot = {}) {
@@ -516,19 +717,139 @@ export function upsertApplicationAnswersSection(reportText, snapshot = {}) {
 
 function upsertAsLf(reportText, snapshot) {
   const report = String(reportText ?? '').replace(/\r\n/g, '\n');
-  const section = formatApplicationAnswersSection(snapshot).trimEnd();
-  const heading = findUnfencedHeading(report, /^## Application Answers[ \t]*$/);
+  const normalized = normalizeApplicationAnswersSnapshot(snapshot);
+  const nextHash = applicationAnswersContentHash(normalized);
+  const span = extractSectionSpan(report);
 
-  if (!heading) {
+  if (!span) {
+    const section = renderFullSection({
+      normalized,
+      version: 1,
+      contentHash: nextHash,
+      supersedes: null,
+      historyBlocks: [],
+    });
     return `${report.trimEnd()}\n\n${section}\n`;
   }
 
-  const start = heading.index;
-  const afterHeading = start + heading[0].length;
-  const nextHeading = findUnfencedHeading(report.slice(afterHeading), ANSWERS_SECTION_END_RE);
-  const end = nextHeading ? afterHeading + nextHeading.index : report.length;
-  const before = report.slice(0, start).trimEnd();
-  const after = report.slice(end);
+  const before = report.slice(0, span.start).trimEnd();
+  const after = report.slice(span.end);
+  const existingGroups = sliceGroups(span.body, '###');
+  const historyBlocks = splitHistoryDetailsBlocks(existingGroups.history);
+  const existingMeta = parseVersionMetadata(span.body);
+  const prevParsed = parseBodySnapshot(span.body, { strict: false, headingPrefix: '###' });
+
+  let strictReadable = true;
+  try {
+    parseBodySnapshot(span.body, { strict: true, headingPrefix: '###' });
+  } catch {
+    strictReadable = false;
+  }
+
+  const prevState = prevParsed.state || 'filled';
+  // The stored Content-Hash only identifies the body while the body still
+  // hashes to it. A body edited by hand after sealing is archived under its own
+  // observed hash, so replaying the sealed content is not mistaken for a no-op
+  // and the edited text is never overwritten without a history entry.
+  const observedBodyHash = strictReadable || prevState === 'submitted' ? applicationAnswersContentHash(prevParsed) : '';
+  const bodyDiverged = Boolean(existingMeta.contentHash && strictReadable && observedBodyHash !== existingMeta.contentHash);
+  const prevHash = bodyDiverged ? observedBodyHash : (existingMeta.contentHash || observedBodyHash);
+  const sealedContentHash = bodyDiverged ? null : existingMeta.contentHash;
+  const divergedProvenance = bodyDiverged ? 'edited after sealing (body does not match the stored Content-Hash)' : null;
+
+  // A prior section whose entries cannot be read back would be archived as a
+  // lossy parse and the original lines lost. Refuse instead of dropping them.
+  if (!strictReadable && (existingMeta.hasVersionMeta || prevState === 'submitted') && prevHash !== nextHash) {
+    parseBodySnapshot(span.body, { strict: true, headingPrefix: '###' });
+  }
+
+  // A submitted section is never demoted by a write that omits the state.
+  if (snapshot?.state === undefined && prevState === 'submitted' && prevHash !== nextHash) {
+    throw new Error('Application answers are submitted: pass an explicit state (for example --state filled) to change their content');
+  }
+
+  // Guard against accidental replay without --state: keep existing 'submitted'
+  // state when incoming content is identical and caller omitted state.
+  const effectiveState = (snapshot?.state === undefined && prevState === 'submitted' && prevHash === nextHash)
+    ? 'submitted'
+    : normalized.state;
+  const effectiveNormalized = effectiveState === normalized.state ? normalized : { ...normalized, state: effectiveState };
+
+  // Text outside the parsed groups would vanish from the rewritten section and
+  // from the archive. A pure replay (same content, same state) rewrites nothing.
+  const isReplay = prevHash === nextHash && (strictReadable || existingMeta.hasVersionMeta)
+    && prevState === effectiveState && (existingMeta.hasVersionMeta || prevState === 'submitted');
+  // A stub with no group headings, no version metadata and no submission (the
+  // pre-answers placeholder) has nothing structured to lose; replacing it is the
+  // long-standing behavior.
+  const hasStructure = existingMeta.hasVersionMeta || prevState === 'submitted'
+    || /^### (?:Free-text answers|Selections made|Other field values|Files used)[ \t]*$/m.test(span.body);
+  if (!isReplay && hasStructure) {
+    const unconsumed = unconsumedSectionLines(span.body);
+    if (unconsumed.length) {
+      throw new Error(`Application Answers section has ${unconsumed.length} line${unconsumed.length === 1 ? '' : 's'} outside the answer groups that a rewrite would drop: ${unconsumed.join(' | ')}`);
+    }
+  }
+
+  const currentVersion = existingMeta.version ?? 1;
+  let nextVersion = currentVersion;
+  let supersedes = existingMeta.supersedes;
+
+  if (prevHash === nextHash && (strictReadable || existingMeta.hasVersionMeta)) {
+    if (prevState === effectiveState) {
+      // Same content and same state is a replay: keep the original date and
+      // version, for a sealed section or a legacy submitted one.
+      if (existingMeta.hasVersionMeta || prevState === 'submitted') {
+        return report;
+      }
+    } else if (prevState === 'filled' && effectiveState === 'submitted') {
+      // Pure filled -> submitted promotion of identical content keeps version/hash in place.
+    } else if (prevState === 'submitted' && effectiveState === 'filled') {
+      // Explicit withdrawal from submitted preserves the submitted record in history.
+      historyBlocks.push(formatArchiveBlock({
+        version: existingMeta.hasVersionMeta ? currentVersion : null,
+        date: prevParsed.date,
+        state: prevState,
+        contentHash: sealedContentHash,
+        observedHash: sealedContentHash ? null : prevHash,
+        provenance: divergedProvenance || (existingMeta.hasVersionMeta ? null : 'prior-on-disk (unsealed before versioning)'),
+        supersedes: existingMeta.supersedes,
+        snapshot: prevParsed,
+      }));
+      nextVersion = existingMeta.hasVersionMeta ? currentVersion + 1 : 1;
+      supersedes = existingMeta.hasVersionMeta
+        ? `Version ${currentVersion} (${sealedContentHash ?? prevHash})`
+        : `prior-on-disk (${prevHash})`;
+    }
+  } else if (existingMeta.hasVersionMeta || strictReadable || prevState === 'submitted') {
+    const prevObservedHash = prevHash || applicationAnswersContentHash(prevParsed);
+    historyBlocks.push(formatArchiveBlock({
+      version: existingMeta.hasVersionMeta ? currentVersion : null,
+      date: prevParsed.date,
+      state: prevState,
+      contentHash: sealedContentHash,
+      observedHash: sealedContentHash ? null : prevObservedHash,
+      provenance: divergedProvenance || (existingMeta.hasVersionMeta ? null : 'prior-on-disk (unsealed before versioning)'),
+      supersedes: existingMeta.supersedes,
+      snapshot: prevParsed,
+    }));
+    nextVersion = existingMeta.hasVersionMeta ? currentVersion + 1 : 1;
+    supersedes = existingMeta.hasVersionMeta
+      ? `Version ${currentVersion} (${sealedContentHash ?? prevHash})`
+      : `prior-on-disk (${prevObservedHash})`;
+  } else {
+    // Legacy unsealed non-submitted section that fails strict parsing (corrupted bytes).
+    nextVersion = 1;
+    supersedes = null;
+  }
+
+  const section = renderFullSection({
+    normalized: effectiveNormalized,
+    version: nextVersion,
+    contentHash: nextHash,
+    supersedes,
+    historyBlocks,
+  });
 
   const updated = [before, section, after].filter(Boolean).join('\n\n');
   return updated.endsWith('\n') ? updated : `${updated}\n`;

@@ -809,6 +809,16 @@ test("unreadablePostingMessage: any other site gets the generic message and the 
   assert.doesNotMatch(m, /#7182|Dayforce|Workday/);
 });
 
+test("unreadablePostingMessage: names the site the posting is on, without a www. prefix, and caps a long host", () => {
+  assert.match(unreadablePostingMessage("https://www.linkedin.com/jobs/view/123"), /could not read this job posting on linkedin\.com, so nothing was scored/);
+  assert.match(unreadablePostingMessage("https://newsletter.workingnomads.com/jobs/go/1/2/"), /on newsletter\.workingnomads\.com,/);
+  assert.match(unreadablePostingMessage("https://acme.wd1.myworkdayjobs.com/c/job/R/A_JR1"), /on acme\.wd1\.myworkdayjobs\.com,/);
+  const long = unreadablePostingMessage(`https://${"a".repeat(60)}.${"b".repeat(60)}.example.com/x`);
+  assert.ok(long.length <= 1000, `long host: ${long.length}`);
+  // No usable URL: the original wording, no site named.
+  assert.match(unreadablePostingMessage("not a url"), /^The app could not read this job posting, so nothing was scored\./);
+});
+
 test("unreadablePostingMessage: never names tools, hooks or tool discovery, and fits the gate's length limit", () => {
   for (const u of ["https://a.wd5.myworkdayjobs.com/x/job/y", "https://careers.example.com/1", "not a url"]) {
     const m = unreadablePostingMessage(u);

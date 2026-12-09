@@ -236,7 +236,11 @@ export function unreadablePostingMessage(input) {
   if (/(^|\.)(myworkdayjobs|myworkdaysite)\.com$/.test(host)) {
     why = "This employer posts jobs on Workday, which blocks the way this app downloads pages (a Cloudflare check). This is a known issue in the career-ops project (#7182).";
   }
-  return `The app could not read this job posting, so nothing was scored. ${why}\n\nWhat you can do:\n- Option 1: If you were evaluating several postings at once, try this one on its own.\n- Option 2: Evaluate it from your command-line tool instead (for example /career-ops, then paste the job text).\n- Option 3: If your AI tool has a plugin or hook that blocks web fetches, turn it off for this run.`;
+  // Name the site so the person knows which posting page failed. A host is capped so a hostile
+  // or very long one cannot push the message past the gate's length limit.
+  const site = host.replace(/^www\./, "").slice(0, 80);
+  const on = site ? ` on ${site}` : "";
+  return `The app could not read this job posting${on}, so nothing was scored. ${why}\n\nWhat you can do:\n- Option 1: If you were evaluating several postings at once, try this one on its own.\n- Option 2: Evaluate it from your command-line tool instead (for example /career-ops, then paste the job text).\n- Option 3: If your AI tool has a plugin or hook that blocks web fetches, turn it off for this run.`;
 }
 
 /** The worker's instruction for a posting it could not read, with the exact message to give. */

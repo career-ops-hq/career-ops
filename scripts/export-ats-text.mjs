@@ -410,7 +410,8 @@ export function formatAtsText(profile = {}, options = {}) {
       .map(e => {
         const degree = sanitizeAtsText(e.degree || e.degree_name || '');
         const inst = sanitizeAtsText(e.institution || e.school || '');
-        const year = e.year ? `(${sanitizeAtsText(e.year)})` : '';
+        const rawYear = Number.isSafeInteger(e.year) && e.year > 0 ? String(e.year) : e.year;
+        const year = rawYear ? `(${sanitizeAtsText(rawYear)})` : '';
         if (degree && inst) {
           return `${degree} - ${inst}${year ? ` ${year}` : ''}`;
         }
