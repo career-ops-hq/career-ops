@@ -78,6 +78,12 @@ try {
   const bomb = `<html id="cp-html"><body>${'<a href="/x'.repeat(60000)}`;
   let bombOut; try { bombOut = mod.parseJobsPage(bomb, HOST, 'A'); } catch (e) { bombOut = e; }
   if (Date.now() - t0 < 2000 && !(bombOut instanceof Error) && bombOut.jobs.length === 0) pass('a body of unclosed anchor openings is scanned in linear time'); else fail(`bomb took ${Date.now() - t0}ms`);
+  const t1 = Date.now();
+  const bomb2 = `<html id="cp-html"><body>${'<a href="/x'.repeat(60000)}>${card(5, 'Real')}`;
+  let bomb2Out; try { bomb2Out = mod.parseJobsPage(bomb2, HOST, 'A'); } catch (e) { bomb2Out = e; }
+  if (Date.now() - t1 < 2000 && !(bomb2Out instanceof Error) && bomb2Out.jobs.length === 1) pass('many unclosed openings followed by one ">" are scanned once, and the real card after it still parses'); else fail(`bomb2 took ${Date.now() - t1}ms ${bomb2Out?.message ?? ''}`);
+  const upper = mod.parseJobsPage(`<html id="cp-html"><body><A HREF="/jobs/7"><span class="name">Q</span></A><A class="x" href='/jobs/8'><span class="name">R</span></a></body></html>`, HOST, 'A');
+  if (upper.jobs.length === 2 && upper.jobs[1].url === `https://${HOST}/jobs/8`) pass('uppercase and mixed-case anchor tags are read'); else fail(`upper=${JSON.stringify(upper)}`);
   const single = mod.parseJobsPage(`<html id="cp-html"><body><a class="x" href='/jobs/7'><span class="name">Q</span></a></body></html>`, HOST, 'A');
   if (single.jobs.length === 1 && single.jobs[0].url === `https://${HOST}/jobs/7`) pass('single-quoted href on a card is read'); else fail('single quote');
 

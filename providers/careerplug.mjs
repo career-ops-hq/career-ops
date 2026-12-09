@@ -71,16 +71,21 @@ export function parseJobsPage(html, host, companyName) {
   // that tag alone, and the card ends at the next '</a>'. Nothing is searched twice, so a malformed
   // body of unclosed tags cannot trigger a quadratic rescan.
   const anchors = [];
-  for (let at = html.indexOf('<a'); at !== -1; at = html.indexOf('<a', at + 2)) {
-    if (!/[\s>]/.test(html[at + 2] ?? '')) continue;
-    const tagEnd = html.indexOf('>', at);
+  // Tag names match case-insensitively (the cursor lives in `lastIndex`, so offsets stay in `html`),
+  // and the cursor moves past every opening tag it reads, posting or not.
+  const openRe = /<a(?=[\s>])/gi;
+  const closeRe = /<\/a>/gi;
+  for (let m = openRe.exec(html); m; m = openRe.exec(html)) {
+    const tagEnd = html.indexOf('>', m.index);
     if (tagEnd === -1) break;
-    const id = html.slice(at, tagEnd).match(/\bhref=(?:"\/jobs\/(\d+)"|'\/jobs\/(\d+)')/i);
+    openRe.lastIndex = tagEnd + 1;
+    const id = html.slice(m.index, tagEnd).match(/\bhref=(?:"\/jobs\/(\d+)"|'\/jobs\/(\d+)')/i);
     if (!id) continue;
-    const close = html.indexOf('</a>', tagEnd);
-    if (close === -1) break;
-    anchors.push([null, null, id[1] ?? id[2], html.slice(tagEnd + 1, close)]);
-    at = close;
+    closeRe.lastIndex = tagEnd + 1;
+    const close = closeRe.exec(html);
+    if (!close) break;
+    anchors.push([null, null, id[1] ?? id[2], html.slice(tagEnd + 1, close.index)]);
+    openRe.lastIndex = close.index + close[0].length;
   }
   const jobs = [];
   const seen = new Set();
