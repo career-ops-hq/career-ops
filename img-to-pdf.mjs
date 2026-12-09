@@ -29,6 +29,8 @@ import { readFile, writeFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { getCareerOpsRoot } from './path-resolver.mjs';
+import { pathIsInsideCanonical, resolveWorkspaceRootFor } from './tracker-utils.mjs';
 
 const MIME_TYPES = {
   '.png': 'image/png',
@@ -208,6 +210,24 @@ function selfTest() {
   console.log('img-to-pdf self-test OK (mime detection + arg parsing)');
 }
 
+/**
+ * True when the PDF destination is inside the tracker workspace, after links
+ * are resolved.
+ *
+ * generate-pdf.mjs refuses an output outside the same boundary before Chromium
+ * writes through it (isWorkspaceOutputPath). This script writes the artefact
+ * the user uploads, and it accepted any path it was handed, so a mode that
+ * derived the name from a posting or a model reply could write outside the data
+ * root.
+ *
+ * @param {string} outputPath - Absolute destination.
+ * @param {string} [workspaceRoot] - Root the destination must stay inside.
+ * @returns {boolean}
+ */
+export function isWorkspaceOutput(outputPath, workspaceRoot = resolveWorkspaceRootFor(getCareerOpsRoot())) {
+  return pathIsInsideCanonical(outputPath, workspaceRoot);
+}
+
 async function main() {
   const args = process.argv.slice(2);
 
@@ -234,6 +254,15 @@ async function main() {
 
   if (!existsSync(inputPath)) {
     console.error(`❌ Image not found: ${inputPath}`);
+    process.exit(1);
+  }
+  // The same boundary generate-pdf.mjs enforces on its own output: the PDF
+  // belongs in the tracker workspace, not wherever a posting or a model reply
+  // pointed the name. Resolving links matters here — an output/ directory that
+  // is a link to another location is inside by spelling and outside by fact.
+  const workspaceRoot = resolveWorkspaceRootFor(getCareerOpsRoot());
+  if (!isWorkspaceOutput(outputPath, workspaceRoot)) {
+    console.error(`❌ Refusing to write the PDF outside the tracker workspace: ${outputPath}`);
     process.exit(1);
   }
 

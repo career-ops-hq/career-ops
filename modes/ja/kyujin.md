@@ -21,6 +21,7 @@
 
 `modes/oferta.md` の以下のセクションを、そこに書かれたとおりに適用する。どれも Block A の前。そこで止まる gate はここでも止まる。
 
+- **Unattended runs**：質問も待機もしない。候補者に尋ねるはずの gate は、代わりにその段落が示す `needs_confirmation` 行で終える。
 - **Blacklist gate**：`data/blacklist.md` があれば、会社と求人 URL を照合する。一致したら止まり、候補者自身が記録した判断を示して、それでも評価するか尋ねる。Blacklist は score を一切変えない。
 - **Dealbreaker gate**：JD を候補者自身の hard rule（`config/profile.yml` → `dealbreakers` と `compensation.minimum`、`modes/_profile.md`、`modes/_custom.md`）と照合する。Hit には hard rule と、それを破る事実を明記した JD の一文の両方が要る。推測した事実は hit ではなく、給与の記載がないことは下限違反にならない。Interactive session では止まり、rule と JD の一文を引用して「これはあなたの rule に反します：{rule}。それでも評価しますか？」と尋ねる。Headless run では尋ねず、`modes/oferta.md` のとおり SKIP 行と `needs_confirmation` 行（英語のまま）を書く。
 - **Agency confirmation gate**：JD が agency や recruiter の仲介を示す場合（「弊社クライアント」、agency のドメイン、雇用主の名前がない）、どの agency 経由の求人か尋ね、明確な回答を待ってから tracker、report、CV に書き込む。`modes/_shared.md` → **Agency confirmation handoff** に従う。

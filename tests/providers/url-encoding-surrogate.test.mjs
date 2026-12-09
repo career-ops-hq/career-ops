@@ -402,6 +402,14 @@ try {
     (jobs) => jobs.length === 1 && jobs[0].url === 'https://acme.zohorecruit.com/jobs/Careers/101',
   );
 
+  // manatal.parseManatalResponse — for…of over results[]; hash feeds the posting URL.
+  const { parseManatalResponse } = await load('manatal.mjs');
+  check(
+    'manatal.parseManatalResponse',
+    () => parseManatalResponse({ results: [{ hash: `${LONE}bad`, position_name: 'Bad Id' }, { hash: 'AB12', position_name: 'Good Id' }] }, 'Acme', 'acme'),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://www.careers-page.com/acme/job/AB12',
+  );
+
   // paycom.parsePaycom — for…of over jobPostingPreviews; jobId feeds the posting URL.
   const { parsePaycom } = await load('paycom.mjs');
   check(
@@ -558,6 +566,7 @@ try {
     'jibeapply.mjs',
     'kalibrr.mjs',
     'keka.mjs',
+    'manatal.mjs',
     'manfred.mjs',
     'meituan.mjs',
     'mokahr.mjs',
