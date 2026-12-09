@@ -91,13 +91,15 @@ export function parseListPage(html, host, company) {
   while ((m = LINK_RE.exec(source)) !== null) anchors.push({ at: m.index, path: m[1] });
   /** @type {Map<string, { title: string, location: string, department: string }>} */
   const byPath = new Map();
-  const lower = source.toLowerCase();
+  const closeRe = /<\/a>/gi;
   for (let i = 0; i < anchors.length; i++) {
-    // The card is the anchor's own content, up to its `</a>` (never past the next posting link):
-    // a menu link before an unrelated heading must not borrow that heading as its title.
-    const close = lower.indexOf('</a>', anchors[i].at);
-    const end = Math.min(close === -1 ? source.length : close, anchors[i + 1]?.at ?? source.length);
-    const win = source.slice(anchors[i].at, end);
+    // The card is the anchor's own content, up to its `</a>`. An anchor with no `</a>` before the
+    // next posting link has no card of its own and is skipped: a menu link before an unrelated
+    // heading must not borrow that heading as its title. (Offsets stay in `source`.)
+    closeRe.lastIndex = anchors[i].at;
+    const close = closeRe.exec(source);
+    if (!close || close.index > (anchors[i + 1]?.at ?? source.length)) continue;
+    const win = source.slice(anchors[i].at, close.index);
     const title = visibleText(/<h3\b[^>]*>([\s\S]*?)<\/h3>/i.exec(win)?.[1] ?? '');
     const locality = visibleText(/itemprop="addressLocality"[^>]*>([\s\S]*?)<\/span>/i.exec(win)?.[1] ?? '');
     const country = visibleText(/itemprop="addressCountry"[^>]*>([\s\S]*?)<\/span>/i.exec(win)?.[1] ?? '');

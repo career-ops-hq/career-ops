@@ -72,6 +72,16 @@ for (const bad of [
   check(jobs.length === 1 && jobs[0].title === 'Real Title', 'a menu link followed by an unrelated <h3> does not become that title');
   check(parseListPage(page(['<li><a href="/jobs/menu-role-5">menu</a></li><h3>Open positions</h3>']), 'exampleco.odoo.com', 'X').jobs.length === 0, 'a link whose own card has no title yields no posting');
 }
+// an unclosed menu anchor (no </a> before the next posting link) is skipped, not given the next heading
+{
+  const { jobs } = parseListPage(page([
+    '<li><a href="/jobs/menu-role-5" class="dropdown-item">menu<h3>Open positions</h3>',
+    card('/jobs/menu-role-5', 'Real Title'),
+  ]), 'exampleco.odoo.com', 'X');
+  check(jobs.length === 1 && jobs[0].title === 'Real Title', 'an unclosed menu anchor does not lend an unrelated <h3> as the title');
+  const { jobs: jobs2 } = parseListPage(page(['<a href="/jobs/up-role-9"><h3>Upper Role</h3></A>', '<a href="/jobs/second-role-10"><h3>Second</h3></a>']), 'exampleco.odoo.com', 'X');
+  check(jobs2.length === 2, 'an upper-case closing tag still closes the card');
+}
 check(odoo.detect({ careers_url: 'https://exampleco.odoo.com:8443/jobs' })?.url === U, 'detect() resolves a tenant by hostname and drops the port');
 // ── empty vs broken ──
 check(parseListPage(page([]), 'exampleco.odoo.com', 'X').jobs.length === 0, 'a recruitment page with no postings is an empty board');
