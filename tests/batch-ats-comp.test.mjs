@@ -114,3 +114,13 @@ test('apply_ats_comp ignores ats_comp= that appears only inside a note', { skip:
   const out = runApply({ '042-example-co-2026-01-01.md': blank }, 'note: previous ats_comp=90000 USD');
   assert.equal(out['042-example-co-2026-01-01.md'], blank);
 });
+
+test('applyAtsComp keeps a comp_source none report whose Block D has an unattributed range', () => {
+  const md = `${report('advertised_comp: null\ncomp_source: none')}\n## Block D\n\nRange $100K-$130K mentioned in an old thread.\n`;
+  assert.equal(applyAtsComp(md, '120000-160000 USD'), null);
+});
+
+test('applyAtsComp still fills a comp_source none report with no pay text', () => {
+  const md = `${report('advertised_comp: null\ncomp_source: none')}\n## Block D\n\nNo pay stated.\n`;
+  assert.notEqual(applyAtsComp(md, '120000-160000 USD'), null);
+});
