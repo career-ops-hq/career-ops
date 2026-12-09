@@ -25,9 +25,14 @@ export const SKILL_TOKENS = [
   'JavaScript', 'TypeScript', 'Python3', 'Python', 'Ruby', 'Java', 'Golang', 'Rust', 'PHP',
   'Kotlin', 'Swift', 'Scala', 'Elixir', 'C\\+\\+', 'C#', 'C Sharp', '\\.NET', 'dotnet', 'SQL',
   // Frontend / frameworks
-  'React Native', 'ReactJS', 'React', 'Angular', 'Vue\\.?js', 'Svelte', 'Next\\.?js',
+  // A bare "Vue" is also the French noun ("une vue d'ensemble", "vue sur la mer"),
+  // so it does not match before d/de/des/du/sur/en.
+  // "Next JS", "Node JS", "React JS", "Vue JS" and a bare "Vue" are how many
+  // postings write these frameworks. Unlisted, the space splits the name in
+  // jd-skill-gap ("Next", "JS"), and a CV that writes "Next.js" then misses it.
+  'React Native', 'ReactJS', 'React JS', 'React', 'Angular', 'Vue\\.?js', 'Vue JS', 'Vue(?!\\s+(?:d|de|des|du|sur|en)(?!\\w)|\\s+d[\'\u2019])', 'Svelte', 'Next\\.?js', 'Next JS',
   'Django', 'Flask', 'FastAPI', 'Rails', 'Laravel', 'Symfony', 'Spring',
-  'Node\\.?js', 'NodeJS',
+  'Node\\.?js', 'NodeJS', 'Node JS', 'ASP\\.NET',
   // Data stores
   'MongoDB', 'Mongo', 'MySQL', 'PostgreSQL', 'Postgres', 'Redis', 'Elasticsearch',
   'Snowflake', 'BigQuery', 'Databricks', 'DynamoDB', 'Cassandra',
@@ -64,7 +69,7 @@ export const SKILL_TOKENS = [
   // The noun is just as common in that prose, but it is also the skill's name,
   // so it is matched outside this list, and only where it names the skill: see
   // FINE_TUNING_PATTERN.
-  'HuggingFace', 'sklearn',
+  'HuggingFace', 'Hugging-Face', 'ML Ops', 'ML-Ops', 'sklearn',
   'Retrieval-Augmented Generation', 'Retrieval Augmented Generation',
   'Large Language Models?', 'Natural Language Processing',
   // Analytics / enterprise
@@ -376,7 +381,10 @@ export const CANONICAL = {
   // AI / ML (2026-10-04): the other spellings listed after the Data / ML / AI
   // tokens. Each lands on the display name its sibling token already resolves
   // to, so the known-skills set and the gap list meet however the CV spells it.
-  'huggingface': 'Hugging Face',
+  'huggingface': 'Hugging Face', 'hugging-face': 'Hugging Face',
+  'ml ops': 'MLOps', 'ml-ops': 'MLOps',
+  'react js': 'React', 'vue': 'Vue.js', 'vue js': 'Vue.js',
+  'next js': 'Next.js', 'node js': 'Node.js',
   'sklearn': 'scikit-learn',
   'large language model': 'LLMs', 'large language models': 'LLMs',
   'retrieval-augmented generation': 'RAG', 'retrieval augmented generation': 'RAG',
