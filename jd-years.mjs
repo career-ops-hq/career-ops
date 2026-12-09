@@ -114,7 +114,7 @@ const SINGLE_YEAR_RE = /\b(?:a|an|one)\s+(?:full\s+)?year\b/gi;
 // decade is ten years. Bare "decades of experience" states no figure and is
 // left out; "decade" alone is read only with a number or article before it.
 // A range ('1-2 decades', '2 to 3 decades') names both ends.
-const DECADE_RE = new RegExp(`\\b(?:(half)\\s+)?(?:(a|an|one)|(${NUM})(?:\\s*(?:[-~～\\u2013\\u2014]|(?:to|through|thru|and)\\b)\\s*(${NUM}))?)[\\s-]*(?:\\+\\s*)?decades?\\b(?:\\s*\\+)?`, 'gi');
+const DECADE_RE = new RegExp(`\\b(?:(half)\\s+(?:of\\s+)?)?(?:(a|an|one)|(${NUM})(?:\\s*(?:[-~～\\u2013\\u2014]|(?:to|through|thru|and)\\b)\\s*(${NUM}))?)[\\s-]*(?:\\+\\s*)?decades?\\b(?:\\s*\\+)?`, 'gi');
 // A tens word right before a single-year match: the "one" is the tail of a
 // compound dropped by the 20-year cutoff ("twenty-one year"), not a bar.
 const TENS_BEFORE_YEAR_RE = new RegExp(`(?:${TENS_WORDS.join('|')})[\\s\\u2013\\u2014-]+$`, 'i');
@@ -286,7 +286,7 @@ function toLines(input) {
  * @param {string} line
  */
 function sentences(line) {
-  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl|[Ee]xp)[.])\s+(?=[A-Z("0-9])|;\s+|(?<=\b\w+\s+[Ee]xp[.])(?<!\b(?:[Pp]referred|[Rr]equired|[Dd]esired|[Mm]in(?:imum)?|[Mm]ax(?:imum)?|[Ee]xperience)\s+[Ee]xp[.])\s+(?=[A-Z("0-9])|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
+  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl|[Ee]xp)[.])\s+(?=[A-Z("0-9])|;\s+|(?<=\b\w+\s+[Ee]xp[.])(?<!\b(?:[Pp]referred|[Rr]equired|[Dd]esired|[Mm]in(?:imum)?|[Mm]ax(?:imum)?|[Ee]xperience|[Bb]onus|[Nn]ice-to-have|[Ii]deally|[Ii]deal|[Pp]lus)\s+[Ee]xp[.])\s+(?=[A-Z("0-9])|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
 }
 
 /**
@@ -403,6 +403,9 @@ function mentionKind(sentence, at, fallback) {
     for (const y of clause.matchAll(/(?:years?|yrs?|decades?)\b/gi)) {
       if (EXPERIENCE_TRAIL.test(clause.slice((y.index ?? 0) + y[0].length))) return true;
     }
+    // A figure right beside a cue ("preferably 5+ in fintech") is that cue's
+    // own figure, domain qualifier or not.
+    if (/(?:preferred|preferably|prefer|ideally|ideal|required|minimum|min\b|maximum|max\b|bonus|desired|optional)\s*(?:[:=]\s*)?\d|\d\s*\+?\s*(?:preferred|required|minimum|maximum|bonus|desired|optional)/i.test(clause)) return true;
     // "15+ preferred", "ideally 8": a bare figure with only cue words around it
     // is an experience figure whose unit was left off.
     const rest = clause.replace(new RegExp(`\\b(?:${Object.keys(WORD_NUMBERS).join('|')})\\b`, 'gi'), ' ').replace(/[\d.+,()\s-]+/g, ' ');

@@ -69,3 +69,19 @@ test('a cue word before "Exp." keeps the sentence whole', () => {
   const r2 = parseYearsRequirement('3 years of exp. Acme was founded in 2010.');
   assert.equal(r2.status, 'stated');
 });
+
+test('more cue words before "Exp." keep the sentence whole', () => {
+  assert.equal(parseYearsRequirement('Bonus Exp. 3 years.').status, 'preferred-only');
+  assert.equal(parseYearsRequirement('Nice-to-have Exp. 3 years.').status, 'preferred-only');
+});
+
+test('"half of a decade" is five years', () => {
+  const r = parseYearsRequirement('half of a decade of experience');
+  assert.equal(r.min, 5);
+});
+
+test('a preferred figure in its own clause does not take the required minimum', () => {
+  const r = parseYearsRequirement('3 years of experience, preferably 5+ in fintech.');
+  assert.equal(r.status, 'stated');
+  assert.equal(r.min, 3);
+});
