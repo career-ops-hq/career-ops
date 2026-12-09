@@ -10,14 +10,16 @@ import fs from "node:fs";
 import path from "node:path";
 import * as yaml from "js-yaml";
 import { getProfilePath } from "./core/profile-path.mjs";
+import { asciiFold } from "./core/ascii-fold.mjs";
 
 /**
- * Lowercase, non-alphanumeric runs -> single hyphen, trimmed.
+ * Lowercase, accents folded to ASCII (Škoda -> skoda, Ørsted -> orsted),
+ * remaining non-alphanumeric runs -> single hyphen, trimmed.
  * @param {string} s
  * @returns {string}
  */
 export function slugify(s) {
-  return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return asciiFold(s).replace(/ /g, "-");
 }
 
 /**

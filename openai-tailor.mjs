@@ -23,6 +23,7 @@ import { fileURLToPath } from 'url';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
+import { candidateFileSlug } from './lib/candidate-slug.mjs';
 import { validateLockedSections, sectionKey } from './generate-pdf.mjs';
 import { readLockedSections } from './theme-style.mjs';
 import { redactIfEnabled, restoreIfEnabled } from './utils/privacy-filter.mjs';
@@ -452,8 +453,10 @@ try {
   } catch (err) {
     console.warn(`⚠️   Failed to parse profile.yml: ${err.message}`);
   }
-  const candidateName = rawName
-    .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'candidate';
+  // Both intents: the name comes from profile.yml (main) and is folded rather
+  // than stripped, so "José Müller" is jose-muller and not jos-m-ller. The
+  // helper keeps main's "candidate" fallback for a name with no Latin letter.
+  const candidateName = candidateFileSlug(rawName);
 
   // Reports identify applications; one employer can have several requisitions
   // with the same title. Re-tailoring one report may replace its own artifact.

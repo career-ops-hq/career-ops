@@ -206,3 +206,26 @@ test("resolvePdfPaths: profile.yml present but candidate.full_name empty falls b
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("slugify: folds accents and non-decomposing Latin letters instead of dropping them", () => {
+  assert.equal(slugify("Škoda Auto"), "skoda-auto");
+  assert.equal(slugify("Nestlé"), "nestle");
+  assert.equal(slugify("Müller GmbH"), "muller-gmbh");
+  assert.equal(slugify("Ørsted"), "orsted");
+  assert.equal(slugify("Straße AG"), "strasse-ag");
+  assert.equal(slugify("日本電産"), "");
+});
+
+test("resolvePdfPaths: an accented candidate name keeps its letters in the PDF name", () => {
+  const root = makeRoot({ profileYaml: 'candidate:\n  full_name: "José Müller"\n' });
+  try {
+    const dir = join(root, "reports");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "018-acme-2026-03-04.md"), "# r\n");
+    const res = resolvePdfPaths("018", "2026-03-04", root, () => join(dir, "018-acme-2026-03-04.md"));
+    assert.equal(res.ok, true);
+    assert.match(basename(res.paths.finalPdf), /jose-muller/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
