@@ -225,7 +225,7 @@ try {
       other = err;
     }
     check(
-      other?.status === undefined && new RegExp(`redirected \\(${status}`).test(other?.message || ''),
+      other?.status === undefined && String(other?.message).includes(`redirected (${status} `),
       `any other redirect (${status} ${JSON.stringify(location)}) is a named failure, not a 404`,
       other?.message,
     );
