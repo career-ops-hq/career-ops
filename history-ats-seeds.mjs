@@ -24,7 +24,7 @@ const WEB_URL_RE = /https?:\/\/[^\s|)>]+/i;
 // detect() refuses after it has taken a --limit slot.
 const HTTPS_VENDORS = new Set([
   'adp-workforcenow', 'applicantpro', 'breezy', 'comeet', 'csod', 'gem', 'homerun', 'inhire', 'inrecruiting', 'jazzhr',
-  'jobvite', 'join', 'keka', 'manatal', 'mokahr','oraclecloud', 'paylocity', 'personio', 'pinpoint', 'polymer',
+  'jobvite', 'join', 'keka', 'manatal', 'mokahr','oraclecloud', 'paylocity', 'peopleforce', 'personio', 'pinpoint', 'polymer',
   'prevueaps', 'recruitee', 'rippling', 'schoolspring', 'taleez', 'teamtailor',
   'trakstar', 'turbohire', 'velorahr', 'workable', 'zoho-recruit',
 ]);
@@ -32,7 +32,7 @@ const HTTPS_VENDORS = new Set([
 // Vendors whose provider reads the board from the tenant subdomain alone, so
 // every posting on one board reduces to the same origin.
 const TENANT_ORIGIN_VENDORS = new Set([
-  'applicantpro', 'bamboohr', 'breezy', 'icims', 'inhire', 'inrecruiting', 'jazzhr', 'keka', 'personio',
+  'applicantpro', 'bamboohr', 'breezy', 'icims', 'inhire', 'inrecruiting', 'jazzhr', 'keka', 'peopleforce', 'personio',
   'pinpoint', 'prevueaps', 'recruitee', 'schoolspring', 'taleez', 'teamtailor',
   'turbohire', 'zoho-recruit',
 ]);

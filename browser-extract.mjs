@@ -817,6 +817,60 @@ async function fetchHireHiveJd(apiUrl, id, postingUrl, textCap, timeoutMs) {
   }
 }
 
+/**
+ * Shape one PeopleForce per-vacancy answer (`/careers/v/<id>.json`) into a
+ * jd-mode result. Pure, same contract as the other normalizers. The body must
+ * be THIS vacancy's: another id returns null so the caller falls through.
+ *
+ * @param {any} json
+ * @param {string} id - the decimal vacancy id from the posting URL
+ * @param {string} postingUrl
+ * @param {number} [textCap]
+ */
+export function normalizePeopleForceJob(json, id, postingUrl, textCap = JD_TEXT_CAP) {
+  if (!json || String(json.id) !== String(id)) return null;
+  const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+  // PeopleForce's own text form of description_html, paragraphs and lists kept.
+  const body = str(json.description_plain);
+  if (!body) return null;
+  const meta = [];
+  const location = str(json.location?.name);
+  if (location) meta.push(`Location: ${location}`);
+  if (str(json.work_type?.name)) meta.push(`Job type: ${str(json.work_type.name)}`);
+  if (str(json.department?.name)) meta.push(`Department: ${str(json.department.name)}`);
+  // The tenant's own grouping: a business unit on some boards, the hiring
+  // region on others ("United States", "LATAM" beside a "Remote" location).
+  if (str(json.division?.name)) meta.push(`Division: ${str(json.division.name)}`);
+  if (Number.isFinite(json.created_at) && json.created_at > 0) {
+    const d = new Date(json.created_at);
+    if (!Number.isNaN(d.getTime())) meta.push(`Posted: ${d.toISOString().slice(0, 10)}`);
+  }
+  return {
+    url: postingUrl,
+    title: compactText(str(json.title), 300),
+    text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+  };
+}
+
+async function fetchPeopleForceJd(apiUrl, id, postingUrl, textCap, timeoutMs) {
+  if (rejectPrivateOrInvalid(apiUrl)) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(apiUrl, {
+      headers: { accept: 'application/json', 'user-agent': DEFAULT_USER_AGENT },
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    if (!res.ok) return await discard(res);
+    return normalizePeopleForceJob(await res.json(), id, postingUrl, textCap);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // `JobLocationType` as the board labels it. The page maps the number in script
 // it loads from elsewhere, so this was read off rendered pages: on 2026-10-29,
 // of 103 postings read in a browser, the 41 with 1 showed "On-site", the 6
@@ -1157,6 +1211,8 @@ export const JD_FETCHERS = {
     fetchUltiproJd(resolved.apiUrl, resolved.parts.id, url, textCap, timeoutMs),
   hirehive: (resolved, url, textCap, timeoutMs) =>
     fetchHireHiveJd(resolved.apiUrl, resolved.parts.id, url, textCap, timeoutMs),
+  peopleforce: (resolved, url, textCap, timeoutMs) =>
+    fetchPeopleForceJd(resolved.apiUrl, resolved.parts.id, url, textCap, timeoutMs),
   hibob: fetchHibobJd,
 };
 

@@ -226,6 +226,7 @@ try {
       'https://recruiting.paylocity.com/Recruiting/Jobs/All/0A1B2C3D-4E5F-6A7B-8C9D-0E1F2A3B4C5D?x=1',
       'https://recruiting.paylocity.com/recruiting/jobs/all/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d',
       'https://recruiting.paylocity.com/Recruiting/Jobs/All/0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d'],
+    ['peopleforce', 'http://acme.peopleforce.io/careers/v/123-qa-engineer?source=dou', 'https://acme.peopleforce.io/careers/v/456', 'https://acme.peopleforce.io'],
     ['personio', 'https://acme.jobs.personio.de/job/7001?language=en', 'https://acme.jobs.personio.de/job/7002', 'https://acme.jobs.personio.de'],
     ['pinpoint', 'https://acme.pinpointhq.com/en/postings/1234', 'https://acme.pinpointhq.com/en/postings/9999', 'https://acme.pinpointhq.com'],
     ['polymer', 'https://jobs.polymer.co/acme/12345', 'https://jobs.polymer.co/acme/67890', 'https://jobs.polymer.co/acme'],
