@@ -172,6 +172,18 @@ test('repeated vacancy openers without closers are rejected in linear time', () 
   assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
 });
 
+test('a vacancy opened again before its closer is rejected, not silently read as one', () => {
+  assert.throws(() => parseEasycruitList('<VacancyList><Vacancy id="1"><Vacancy id="2"></Vacancy></VacancyList>', 'acme', 'X'), /malformed export/);
+});
+
+test('a title with a length-changing lower-case (dotted capital I) keeps later offsets aligned', () => {
+  const xml = list(vacancy({ id: '1', versions: [{ lang: 'en', title: 'İlan', location: 'Oslo', country: 'Norway' }] }), vacancy({ id: '2' }));
+  const jobs = parseEasycruitList(xml, 'acme', 'X');
+  assert.equal(jobs.length, 2);
+  assert.equal(jobs[0].title, 'İlan');
+  assert.equal(jobs[0].location.startsWith('Oslo'), true);
+});
+
 test('language versions: the default first; ranked ones follow with preferred_languages; all with dedupIncludeLanguage', () => {
   const xml = list(vacancy({ versions: [
     { lang: 'nb', title: 'Produksjonsplanlegger', location: 'Oslo' },

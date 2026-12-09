@@ -54,6 +54,9 @@ function tenantOf(entry) {
   return tenantFromUrl(entry?.api) ?? tenantFromUrl(entry?.careers_url);
 }
 
+/** ASCII-only lower-casing. Unlike `toLowerCase()` it never changes the string length (`İ` -> 2 units), so offsets found in the folded text stay valid in the original. @param {string} s */
+const foldAscii = (s) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+
 /**
  * The first `<tag ...>...</tag>` element of `xml`, found with `indexOf` only, so a
  * malformed document (repeated openers, no closers) costs one pass, never a rescan of
@@ -61,19 +64,27 @@ function tenantOf(entry) {
  * @param {string} xml
  * @param {string} tag
  * @param {number} [from]
- * @param {string} [hay] - `xml.toLowerCase()`, when the caller already holds it.
+ * @param {string} [hay] - `foldAscii(xml)`, when the caller already holds it.
  * @returns {{ attrs: string, inner: string, end: number } | null}
  */
-function element(xml, tag, from = 0, hay = xml.toLowerCase()) {
-  const lower = tag.toLowerCase();
-  for (let at = hay.indexOf(`<${lower}`, from); at !== -1; at = hay.indexOf(`<${lower}`, at + 1)) {
-    const next = hay[at + 1 + lower.length];
-    if (next !== undefined && !/[\s>/]/.test(next)) continue; // <VacancyList for <Vacancy
+function element(xml, tag, from = 0, hay = foldAscii(xml)) {
+  const lower = foldAscii(tag);
+  /** Next real `<tag` opener at or after `i` (`<VacancyList` is not `<Vacancy`). */
+  const opener = (i) => {
+    for (let at = hay.indexOf(`<${lower}`, i); at !== -1; at = hay.indexOf(`<${lower}`, at + 1)) {
+      const next = hay[at + 1 + lower.length];
+      if (next === undefined || /[\s>/]/.test(next)) return at;
+    }
+    return -1;
+  };
+  for (let at = opener(from); at !== -1; at = opener(at + 1)) {
     const open = hay.indexOf('>', at);
     if (open === -1) throw new Error(`easycruit: malformed export — unterminated <${tag}> tag`);
     if (hay[open - 1] === '/') return { attrs: xml.slice(at + 1 + tag.length, open - 1), inner: '', end: open + 1 };
     const close = hay.indexOf(`</${lower}>`, open);
     if (close === -1) throw new Error(`easycruit: malformed export — <${tag}> without </${tag}>`);
+    const nested = opener(open + 1);
+    if (nested !== -1 && nested < close) throw new Error(`easycruit: malformed export — <${tag}> opened again before it was closed`);
     return { attrs: xml.slice(at + 1 + tag.length, open), inner: xml.slice(open + 1, close), end: close + tag.length + 3 };
   }
   return null;
@@ -97,7 +108,7 @@ function part(xml, tag) {
  * @param {string} tag
  */
 function* elements(xml, tag) {
-  const hay = xml.toLowerCase();
+  const hay = foldAscii(xml);
   for (let from = 0; ;) {
     const m = element(xml, tag, from, hay);
     if (!m) return;
