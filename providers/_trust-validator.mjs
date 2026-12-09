@@ -56,6 +56,7 @@ const DEFAULT_ATS_ALLOWLIST = [
   'recruitmentplatform.com',
   'taleez.com',
   'kula.ai',
+  'careers-page.com',
   'wellfound.com',
 ];
 

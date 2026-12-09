@@ -46,12 +46,14 @@ const shared = appliesTo('Modes that require `_shared.md` + their mode file');
 const standalone = appliesTo('Standalone modes with profile and custom context');
 const ownContext = appliesTo('Modes that load only their mode file');
 const delegated = skill.split('### Modes delegated to subagent')[1] ?? '';
+const quickMenu = skill.split('Show this menu by default:')[1]?.split('Show the full command catalog only when the user asks:')[0] ?? '';
+const menu = skill.split('Show the full command catalog only when the user asks:')[1]?.match(/```\n([\s\S]*?)\n```/)?.[1] ?? '';
 
 for (const mode of ['triage', 'calibrate', 'intake', 'ats', 'retro']) {
   const missing = [];
   if (!argumentHint.includes(mode)) missing.push('argument-hint');
   if (!skill.includes(`| \`${mode}\` | \`${mode}\` |`)) missing.push('routing table');
-  if (!new RegExp(`^  /career-ops ${mode} +→`, 'm').test(skill)) missing.push('discovery menu');
+  if (!new RegExp(`^  /career-ops ${mode} +→`, 'm').test(menu)) missing.push('full command catalog');
   // triage reads only modes/_brief.md and tells the agent NOT to read
   // _profile.md or _shared.md (modes/triage.md "Context"), so it must not sit
   // in either list that would load them for it.
@@ -88,7 +90,6 @@ if (routedModes.length < 20) {
 // `reply-watch` were routed but never listed, and `oferta` still read "A-F"
 // after the evaluation grew to A-H (#6214). The per-mode loop above only knows
 // five hard-coded names, so compare the two lists in full.
-const menu = skill.split('Show this menu:')[1]?.match(/```\n([\s\S]*?)\n```/)?.[1] ?? '';
 // The first word after `/career-ops` is the input, whatever arguments follow it.
 // `{JD}` is the auto-pipeline line, not a mode name, so it is checked on its own.
 const menuLines = [...menu.matchAll(/^  \/career-ops (\S+)/gm)].map((m) => m[1]);
@@ -106,7 +107,7 @@ const duplicateInputs = [...new Set(parsedRows.filter(Boolean).map((m) => m[1])
   .filter((input, i, all) => all.indexOf(input) !== i))];
 
 if (menuInputs.length < 20 || routeInputs.size < 20 || unparsedRows.length) {
-  fail(`could not read the discovery menu (${menuInputs.length} entries) or routing table (${routeInputs.size} inputs${unparsedRows.length ? `; unparsed rows: ${unparsedRows.join(' ')}` : ''})`);
+  fail(`could not read the full command catalog (${menuInputs.length} entries) or routing table (${routeInputs.size} inputs${unparsedRows.length ? `; unparsed rows: ${unparsedRows.join(' ')}` : ''})`);
 } else if (duplicateInputs.length) {
   fail(`routing table routes the same input more than once: ${duplicateInputs.join(', ')}`);
 } else if (!menuLines.includes('{JD}')) {
@@ -132,6 +133,24 @@ if (/A-G always/.test(oferta) && /Block H at or above 4\.5/.test(oferta) && !/A-
   pass('discovery menu describes oferta as blocks A-G always, Block H at or above 4.5');
 } else {
   fail(`discovery menu line for oferta should say "A-G always" and "Block H at or above 4.5", not A-F: ${oferta || '(no oferta line found)'}`);
+}
+
+if (
+  quickMenu.includes('🟠 **Career-Ops**')
+  && quickMenu.includes('/career-ops scan')
+  && quickMenu.includes('/career-ops pipeline')
+  && quickMenu.includes('all commands')
+  && !quickMenu.includes('/career-ops oferta')
+) {
+  pass('default discovery stays compact, brand-accented, and points to the full catalog');
+} else {
+  fail('default discovery should show core workflows and direct users to the full catalog');
+}
+
+if (skill.includes('Never emit raw ANSI escapes') && skill.includes('monospace font')) {
+  pass('menu styling respects host fonts and palettes with a plain-text fallback');
+} else {
+  fail('menu styling must not promise host font or color control');
 }
 
 // gambit stops at its Step 3 checkpoint to let the candidate choose a role

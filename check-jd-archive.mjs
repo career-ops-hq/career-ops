@@ -291,6 +291,11 @@ const NON_CONTENT_MARKERS = [
     re: /(404\s*(?:error|not found)|page not found|this job posting is no longer available)/i,
   },
   {
+    category: 'access-denied',
+    reason: 'looks like an Access Denied bot-block page, not a posting',
+    re: /(you don['’]t have permission to access\b[^\n]*\bon this server|reference\s*#([\w.]+)\s+https?:\/\/errors\.edgesuite\.net\/\2\b)/i,
+  },
+  {
     category: 'paywall',
     reason: 'looks like a paywall/subscription interstitial, not a posting',
     re: /(subscribe to continue reading|this content is for subscribers)/i,
