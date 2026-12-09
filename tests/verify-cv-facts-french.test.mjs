@@ -281,6 +281,33 @@ try {
     assert.ok(facts(result).some(claim => claim.startsWith('scope: mené')), JSON.stringify(facts(result)));
   });
 
+  ok('supervision is an ownership claim', () => {
+    const result = check(frCv({ bullets: [
+      'Supervisé la refonte des paiements.',
+      FR_BULLETS[1],
+      FR_BULLETS[2],
+    ] }), srcOf('fr-supervise.md', 'Participé à la refonte des paiements.'));
+    assert.ok(facts(result).some(claim => claim.startsWith('scope: supervisé')), JSON.stringify(facts(result)));
+  });
+
+  ok('aidé à and soutenu are participation, not ownership', () => {
+    const src = srcOf('fr-aide.md', 'Aidé à la migration du système de facturation.');
+    // A participation source does not vouch for an ownership verb.
+    const blocked = check(frCv({ bullets: [
+      'Dirigé la migration du système de facturation.',
+      FR_BULLETS[1],
+      FR_BULLETS[2],
+    ] }), src);
+    assert.ok(facts(blocked).some(claim => claim.startsWith('scope:') && claim.includes('dirigé')), JSON.stringify(facts(blocked)));
+    // Participation rewritten as participation is not a scope finding.
+    const participation = check(frCv({ bullets: [
+      'Soutenu la migration du système de facturation.',
+      FR_BULLETS[1],
+      FR_BULLETS[2],
+    ] }), src);
+    assert.deepStrictEqual(facts(participation).filter(claim => claim.startsWith('scope:')), []);
+  });
+
   ok('a declared French swap clears the drift hint', () => {
     const html = frCv({ bullets: [
       'Négocié la migration du système de facturation.',
