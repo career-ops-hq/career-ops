@@ -21,13 +21,32 @@
 // an employer's own domain is not claimed.
 
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchTextWithRetry, fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry, fetchJsonWithRetry, parseRetryAfterMs, sleep } from './_http.mjs';
 
 const HOST_RE = /^[a-z0-9][a-z0-9-]*\.hireclick\.com$/;
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CRAWL_DELAY_MS = 10_000;
 // Retries wait the Crawl-delay too (the backoff ceiling is maxDelayMs minus the shared 250 ms jitter).
 const RETRY_POLICY = { retries: 2, baseDelayMs: CRAWL_DELAY_MS, maxDelayMs: CRAWL_DELAY_MS + 250 };
+
+/**
+ * The shared retry waits a server's `Retry-After` instead of its own backoff, so a short value
+ * (`Retry-After: 1`) would undercut the Crawl-delay. Lift any shorter value to the Crawl-delay
+ * on the way out of each request; a longer one is kept (the helper still clamps it).
+ * @param {any} ctx
+ */
+function paced(ctx) {
+  const lift = (/** @type {(...a: any[]) => Promise<any>} */ call) => async (/** @type {any[]} */ ...args) => {
+    try {
+      return await call(...args);
+    } catch (err) {
+      const ms = err && typeof err === 'object' ? parseRetryAfterMs(err.retryAfter) : null;
+      if (ms !== null && ms < CRAWL_DELAY_MS) err.retryAfter = String(CRAWL_DELAY_MS / 1000);
+      throw err;
+    }
+  };
+  return { ...ctx, fetchText: lift((...a) => ctx.fetchText(...a)), fetchJson: lift((...a) => ctx.fetchJson(...a)) };
+}
 
 /** @param {any} entry @returns {string | null} the tenant host, or null */
 function resolveHost(entry) {
@@ -112,8 +131,9 @@ export default {
     const host = resolveHost(entry);
     if (!host) throw new Error(`hireclick: cannot derive tenant host for ${entry?.name} — use https://<tenant>.hireclick.com`);
     const company = entry.name || host.split('.')[0];
+    const rctx = paced(ctx);
 
-    const page = await fetchTextWithRetry(ctx, `https://${host}/jobboard/jobboard.aspx`, { redirect: 'error', timeoutMs: 30_000 }, RETRY_POLICY);
+    const page = await fetchTextWithRetry(rctx, `https://${host}/jobboard/jobboard.aspx`, { redirect: 'error', timeoutMs: 30_000 }, RETRY_POLICY);
     const tag = String(page).match(/<input\b[^>]*\bid=["']hdnOrgGuid["'][^>]*>/i)?.[0] ?? '';
     const guid = tag.match(/\bvalue=["']([^"']+)["']/i)?.[1] ?? '';
     if (!GUID_RE.test(guid)) {
@@ -121,7 +141,7 @@ export default {
     }
 
     await sleep(CRAWL_DELAY_MS, ctx);
-    const body = await fetchJsonWithRetry(ctx, `https://${host}/api/Controllers/JobBoard/GetSettingsAndJobs?orgGUID=${encodeURIComponent(guid)}`, { redirect: 'error', timeoutMs: 30_000 }, RETRY_POLICY);
+    const body = await fetchJsonWithRetry(rctx, `https://${host}/api/Controllers/JobBoard/GetSettingsAndJobs?orgGUID=${encodeURIComponent(guid)}`, { redirect: 'error', timeoutMs: 30_000 }, RETRY_POLICY);
     return parseHireClickJobs(body, host, company);
   },
 };

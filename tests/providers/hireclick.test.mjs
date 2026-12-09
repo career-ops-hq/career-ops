@@ -71,6 +71,15 @@ try {
     const waits = slog.filter((l) => l.sleep !== undefined).map((l) => l.sleep);
     check(n === 2 && waits.length >= 2 && waits.every((w) => w >= 10_000), `a retried request also waits the 10 s Crawl-delay (waits ${JSON.stringify(waits)})`);
   }
+  {
+    // a short Retry-After (1 s) must not undercut the 10 s Crawl-delay
+    const slog = [];
+    let n = 0;
+    const limited = { ...mk(rows, slog), fetchJson: async () => { n++; if (n === 1) throw Object.assign(new Error('HTTP 503'), { status: 503, retryAfter: '1' }); return listing(rows); } };
+    await p.fetch(ENTRY, limited);
+    const waits = slog.filter((l) => l.sleep !== undefined).map((l) => l.sleep);
+    check(n === 2 && waits.length >= 2 && waits.every((w) => w >= 10_000), `Retry-After: 1 is lifted to the 10 s Crawl-delay (waits ${JSON.stringify(waits)})`);
+  }
   check(jobs.every((j) => j.listingIdentity === undefined && j.description === undefined), 'no listingIdentity (the id is only in the url) and no teaser description');
 
   // guard: nothing fetched for a bad entry
