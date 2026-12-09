@@ -130,3 +130,11 @@ test('an em-dash decade range keeps both ends', () => {
   assert.equal(r.min, 10);
   assert.equal(r.max, 20);
 });
+
+test('decade ranges take the same separators as year ranges', () => {
+  for (const t of ['1 through 2 decades of experience', '1 thru 2 decades of experience', '1~2 decades of experience', '1 and 2 decades of experience']) {
+    const r = read(t);
+    assert.equal(r.min, 10, t);
+    assert.equal(r.max, 20, t);
+  }
+});

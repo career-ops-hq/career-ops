@@ -114,7 +114,7 @@ const SINGLE_YEAR_RE = /\b(?:a|an|one)\s+(?:full\s+)?year\b/gi;
 // decade is ten years. Bare "decades of experience" states no figure and is
 // left out; "decade" alone is read only with a number or article before it.
 // A range ('1-2 decades', '2 to 3 decades') names both ends.
-const DECADE_RE = new RegExp(`\\b(?:(half)\\s+)?(?:(a|an|one)|(${NUM})(?:\\s*(?:-|\\u2013|\\u2014|to)\\s*(${NUM}))?)[\\s-]*(?:\\+\\s*)?decades?\\b(?:\\s*\\+)?`, 'gi');
+const DECADE_RE = new RegExp(`\\b(?:(half)\\s+)?(?:(a|an|one)|(${NUM})(?:\\s*(?:[-~～\\u2013\\u2014]|(?:to|through|thru|and)\\b)\\s*(${NUM}))?)[\\s-]*(?:\\+\\s*)?decades?\\b(?:\\s*\\+)?`, 'gi');
 // A tens word right before a single-year match: the "one" is the tail of a
 // compound dropped by the 20-year cutoff ("twenty-one year"), not a bar.
 const TENS_BEFORE_YEAR_RE = new RegExp(`(?:${TENS_WORDS.join('|')})[\\s\\u2013\\u2014-]+$`, 'i');
