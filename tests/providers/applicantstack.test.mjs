@@ -86,9 +86,20 @@ try {
   if (two.delays.length === 1 && two.delays[0] === 5000) pass('honours the 5 s Crawl-delay between pages and none before page 1'); else fail(`delays=${JSON.stringify(two.delays)}`);
   if (two.calls.every((c) => c.opts?.redirect === 'error')) pass('every request passes redirect:"error"'); else fail('redirect not error');
 
-  const clamp = makeCtx([full(1, 3, 99)]); // every page returns the same rows
+  const clampPage = page([row('p1', 'Role 1'), row('p2', 'Role 2')]); // no pager: every page returns the same rows
+  const clamp = makeCtx([clampPage]);
   const rc = await provider.fetch(entry, clamp);
-  if (rc.length === 3 && clamp.calls.length === 2) pass('a page with nothing new ends the walk'); else fail(`clamp calls=${clamp.calls.length}`);
+  if (rc.length === 2 && clamp.calls.length === 2) pass('with no pager total, a page with nothing new ends the walk'); else fail(`clamp calls=${clamp.calls.length}`);
+
+  // a repeated intermediate page must not end the walk while the pager total is not reached
+  const rep = makeCtx([full(1, 2, 4), full(1, 2, 4), full(3, 2, 4)]);
+  const rr = await provider.fetch(entry, rep);
+  if (rr.length === 4 && rep.calls.length === 3 && !rr.truncated) pass('a repeated page followed by new postings is still read until the pager total'); else fail(`rep calls=${rep.calls.length} n=${rr.length}`);
+
+  // detail links but the data-table id changed: markup change, not an empty board
+  try { mod.parseOpeningsPage(`<html><link href="https://${HOST}/x.css"><body><table id="renamed"><tr><td><a href="/x/detail/a1">A</a></td></tr></table></body></html>`, HOST, 'A'); fail('renamed table should throw'); } catch (e) {
+    if (/^applicantstack:.*markup changed/.test(e.message)) pass('detail links without the data-table throw'); else fail(e.message);
+  }
 
   // page cap: DEFAULT_MAX_PAGES and max_pages, source keeps claiming more
   const endless = () => Array.from({ length: 130 }, (_, i) => full(i * 2 + 1, 2, 9999));

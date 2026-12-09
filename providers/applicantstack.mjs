@@ -75,7 +75,13 @@ export function parseOpeningsPage(html, host, companyName) {
   }
   const table = html.match(/<table\b[^>]*\bid=["']data-table["'][^>]*>([\s\S]*?)<\/table>/i)?.[1];
   const total = Number(html.match(/class=["']tablepager["'][^>]*>[\s\S]*?\bof\s+(\d+)/i)?.[1]);
-  if (table === undefined) return { jobs: [], rawRows: 0, total: Number.isFinite(total) ? total : undefined };
+  if (table === undefined) {
+    // Detail links without the data-table: the table's id changed, not an empty board.
+    if (/href=["'][^"']*\/x\/detail\/[^"']+["']/i.test(html)) {
+      throw new Error(`applicantstack: ${companyName} has /x/detail/ links but no data-table — markup changed?`);
+    }
+    return { jobs: [], rawRows: 0, total: Number.isFinite(total) ? total : undefined };
+  }
   const jobs = [];
   const seen = new Set();
   let rawRows = 0;
@@ -147,8 +153,10 @@ export default {
         jobs.push(j);
         added += 1;
       }
-      // Natural end: no rows, nothing new (a clamped page), or the pager's total reached.
-      if (parsed.rawRows === 0 || added === 0 || (total !== undefined && jobs.length >= total)) { stop = 'complete'; break; }
+      // Natural end: no rows, or the pager's total reached. A page that adds nothing new ends the
+      // walk only when the board states no total (a clamped page repeats forever); with a total the
+      // pager decides, so a repeated page followed by new postings is still read.
+      if (parsed.rawRows === 0 || (total !== undefined ? jobs.length >= total : added === 0)) { stop = 'complete'; break; }
       if (page === maxPages) stop = 'cap';
     }
     if (stop === 'cap' && !Number.isInteger(ctx?.maxPages)) {
