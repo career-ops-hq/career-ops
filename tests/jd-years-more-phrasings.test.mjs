@@ -1,0 +1,48 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseYearsRequirement } from '../jd-years.mjs';
+
+const bar = (text) => {
+  const r = parseYearsRequirement(text);
+  return { min: r.min, max: r.max, display: r.display };
+};
+
+test('"no less than" and "not less than" are floors, not ceilings', () => {
+  assert.deepEqual(bar('No less than 5 years of experience'), { min: 5, max: null, display: '5+' });
+  assert.deepEqual(bar('Not less than 3 years of experience'), { min: 3, max: null, display: '3+' });
+});
+
+test('"less than" and "fewer than" stay ceilings', () => {
+  assert.equal(parseYearsRequirement('Less than 2 years of experience').min, null);
+  assert.equal(parseYearsRequirement('Fewer than 4 years of experience').min, null);
+});
+
+test('"through" and "thru" join a range', () => {
+  assert.deepEqual(bar('3 through 5 years of experience'), { min: 3, max: 5, display: '3-5' });
+  assert.deepEqual(bar('3 thru 5 years experience'), { min: 3, max: 5, display: '3-5' });
+});
+
+test('a decimal comma reads as a decimal point', () => {
+  assert.deepEqual(bar('1,5 years of experience'), { min: 1.5, max: null, display: '1.5+' });
+  assert.deepEqual(bar('2.5 years of experience'), { min: 2.5, max: null, display: '2.5+' });
+});
+
+test('a thousands-style or listed number is not read as a decimal', () => {
+  assert.equal(parseYearsRequirement('1,500 years of experience').min, null);
+});
+
+test('a range that starts in months and ends in years keeps both ends', () => {
+  assert.deepEqual(bar('6 months to 1 year of experience'), { min: 0.5, max: 1, display: '0.5-1' });
+  assert.deepEqual(bar('6 months - 1 year of experience'), { min: 0.5, max: 1, display: '0.5-1' });
+});
+
+test('the quote of a mixed-unit range is the sentence as written', () => {
+  const r = parseYearsRequirement('Requires 6 months to 1 year of experience.');
+  assert.ok(r.mentions[0].quote.includes('6 months to 1 year'));
+});
+
+test('plain forms are unchanged', () => {
+  assert.deepEqual(bar('3-5 years of experience'), { min: 3, max: 5, display: '3-5' });
+  assert.deepEqual(bar('6-12 months of experience'), { min: 0.5, max: 1, display: '0.5-1' });
+  assert.deepEqual(bar('at least 5 years of experience'), { min: 5, max: null, display: '5+' });
+});

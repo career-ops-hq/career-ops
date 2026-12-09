@@ -95,7 +95,7 @@ const WORD_NUMBERS = /** @type {Record<string, number>} */ ({
 // "twenty" or as "five".
 const TENS_WORDS = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
 const COMPOUND_NUMBER = `(?:${TENS_WORDS.join('|')})[\\s\u2013\u2014-]+(?:one|two|three|four|five|six|seven|eight|nine)`;
-const NUM = `(?:\\d{1,2}(?:\\.\\d)?|${COMPOUND_NUMBER}|${Object.keys(WORD_NUMBERS).join('|')})`;
+const NUM = `(?:\\d{1,2}(?:[.,]\\d(?!\\d))?|${COMPOUND_NUMBER}|${Object.keys(WORD_NUMBERS).join('|')})`;
 // "five (5)" or "5 (five)" — a number restated in the other spelling.
 const RESTATED = `(?:\\s*\\(\\s*(?:\\d{1,2}|${Object.keys(WORD_NUMBERS).join('|')})\\s*\\+?\\s*\\))?`;
 const PLUS = `(?:\\s*\\+|[\\s-]*plus\\b)?`;
@@ -103,7 +103,7 @@ const OR_MORE = `(?:\\s+(?:or\\s+(?:more|greater|longer|higher|above|over)|and\\
 
 const MENTION_RE = new RegExp(
   `\\b(between\\s+)?(${NUM})${RESTATED}${PLUS}${OR_MORE}`
-  + `(?:\\s*((?:[-–—]\\s*to\\s*[-–—]?|[-–—~～]|to\\s*[-–—]?|and))\\s*(${NUM})${RESTATED}${PLUS})?`
+  + `(?:\\s*((?:[-–—]\\s*to\\s*[-–—]?|[-–—~～]|to\\s*[-–—]?|(?:through|thru)\\b|and))\\s*(${NUM})${RESTATED}${PLUS})?`
   + `[\\s-]*(years?|yrs?|months?)\\b`,
   'gi',
 );
@@ -130,7 +130,7 @@ const NON_EXPERIENCE_OF = /^(?:'s|')?\s*of\s+(?:age|college|university|school|sc
 const WINDOW_LEAD = /\b(?:within|after|every|per|ago|the (?:first|next|last|past)|(?:first|next|last|past)|in the|for the|over the|up to the|aged?|age of)\s*$/i;
 // A ceiling, not a floor: "up to 10 years", "less than 8 years", "6 years
 // or less", "5 years maximum". Never a minimum, so never a bar.
-const CEILING_LEAD = /\b(?:up to|less than|fewer than|no more than|not more than|under|at most|maximum of|max(?:imum)?\.?)\s*$/i;
+const CEILING_LEAD = /\b(?:up to|(?<!\b(?:no|not)\s+)(?:less|fewer) than|no more than|not more than|under|at most|maximum of|max(?:imum)?\.?)\s*$/i;
 const CEILING_TRAIL = /^(?:'s|')?\s*(?:\+\s*)?(?:of\s+)?(?:[\w/&-]+\s+){0,4}?(?:experience\s+)?(?:or (?:less|fewer|under)|maximum|max\b|at most|at the most)/i;
 // Sentences about something other than the candidate's experience.
 const NOT_A_REQUIREMENT = /\b(?:year[- ]over[- ]year|years? old|years? of age|ago\b|founded|anniversary|in business|vest(?:s|ed|ing)?\b|contract (?:term|length|duration)|fixed[- ]term|warranty|retention bonus|sabbatical|parental leave|commitment of|\d+[- ]year (?:degree|program|programme|course|plan|contract|term|appointment)|(?:four|two|three)[- ]year (?:degree|college|university|program))/i;
@@ -237,7 +237,8 @@ function toNumber(raw) {
   if (compound.length === 2 && Object.hasOwn(WORD_NUMBERS, compound[0]) && Object.hasOwn(WORD_NUMBERS, compound[1])) {
     return WORD_NUMBERS[compound[0]] + WORD_NUMBERS[compound[1]];
   }
-  return Number(raw);
+  // A decimal comma ("1,5 years") is the spelling in de, fr, nl and es.
+  return Number(raw.replace(',', '.'));
 }
 
 const LIST_MARKER = /^\s*(?:[-*•·]|\d+[.)])(?:\s+|$)/;
@@ -439,6 +440,11 @@ function withYearsUnit(sentence) {
  */
 function mentionsIn(sentence, sectionKind) {
   sentence = withYearsUnit(sentence);
+  // "6 months to 1 year of experience": the first figure is in months and only
+  // the second names the unit, so it read as a bare 1+ bar. Put both in years.
+  const quoted = sentence;
+  sentence = sentence.replace(new RegExp(`\\b(\\d{1,3})\\s*months?\\s*(?:to|[-\u2013\u2014]|through|thru)\\s*(${NUM})\\s*(years?|yrs?)\\b`, 'gi'),
+    (whole, months, top, unit) => (Number(months) < toNumber(top) * 12 ? `${Math.round(Number(months) / 12 * 10) / 10} to ${top} ${unit}` : whole));
   if (NOT_A_REQUIREMENT.test(sentence)) return [];
   if (COMPANY_VOICE.test(sentence) && !CANDIDATE_VOICE.test(sentence)) return [];
   if (THIRD_PARTY_SENTENCE.test(sentence)) return [];
@@ -479,7 +485,7 @@ function mentionsIn(sentence, sectionKind) {
       kind: mentionKind(sentence, at, sectionKind),
       scope,
       degreeAlt: false,
-      quote: sentence.length > 220 ? `${sentence.slice(0, 217)}...` : sentence,
+      quote: quoted.length > 220 ? `${quoted.slice(0, 217)}...` : quoted,
       at,
       end,
     });
