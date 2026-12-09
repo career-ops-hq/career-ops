@@ -1458,6 +1458,7 @@ search_queries:
 #   hrmanager       candidate.hr-manager.net/vacancies/list.aspx?customer=<alias>   (or api: .../JobPortal.svc/<alias>/PositionList/json/; HR Manager, Nordic)
 #   talentech       jobs.talentech.com/<slug>           (any path under it; the feed address is read off the board page, or give api: https://careersites-api.talentech.io/feed/<uuid>?domain_id=<uuid>)
 #   jobylon         cdn.jobylon.com/jobs/companies/<id>/embed/v2/  (or company-groups/<id>; or emp.jobylon.com/companies/<id>; Jobylon, Swedish ATS)
+#   reachmee        webNNN.reachmee.com/ext/I<n>/<customer>/main?site=<n>&validator=<v>   (the embed link off the careers page, or a /job?...&job_id= link of it)
 #   careerpuck      app.careerpuck.com/job-board/<permalink>   (CareerPuck board, any path under it; the list is read from api.careerpuck.com)
 #   solidjobs       solid.jobs/public-api/offers/<division>
 #   comeet          api: https://www.comeet.co/careers-api/2.0/company/<uid>/positions?token=<token>
@@ -1681,6 +1682,11 @@ search_queries:
 # - name: Example Jobylon Co
 #   careers_url: https://emp.jobylon.com/companies/1234/   # or the widget link https://cdn.jobylon.com/jobs/companies/1234/embed/v2/
 #   # Branded careers page: provider: jobylon + api: <widget link> (never auto-detected)
+#   enabled: true
+#
+# - name: Example ReachMee Co
+#   careers_url: https://web103.reachmee.com/ext/I001/1234/main?site=5&validator=0123456789abcdef0123456789abcdef&lang=UK   # the embed link off the careers page
+#   # Branded careers page: provider: reachmee + api: <embed link> (never auto-detected)
 #   enabled: true
 #
 # - name: Example CareerPuck Co
@@ -2867,6 +2873,10 @@ tracked_companies:
 
   - name: Swede Ship
     careers_url: https://emp.jobylon.com/companies/3156/
+    enabled: false
+
+  - name: Andøya Space
+    careers_url: https://web103.reachmee.com/ext/I010/2575/main?site=6&validator=7d1c56c3cd8c332a3258fc623d0fc98d&lang=NO
     enabled: false
 
   - name: YMCA of Greater Toronto
