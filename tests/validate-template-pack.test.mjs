@@ -294,6 +294,13 @@ test('a template that declares or ships section partials is refused', () => {
   has(validatePack(declaredOnly), /cv-template\.plain\.html: sections: /);
 });
 
+test('a font name too long for the filesystem is reported, and in a comment ignored, never thrown', () => {
+  const long = `${'a'.repeat(300)}.woff2`;
+  const active = `<style>@font-face{font-family:x;src:url('./fonts/${long}')}</style>`;
+  has(validatePack(styled(active)), /cv-template\.plain\.html: local-file: /);
+  assert.deepEqual(validatePack(styled(`<!-- url('./fonts/${long}') -->`)), []);
+});
+
 test('inline CSS, data: URLs, placeholders and the shipped fonts are not local files', () => {
   for (const head of [
     '<style>body{color:red}</style>',

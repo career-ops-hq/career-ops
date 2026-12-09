@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, mkdirSync, symlinkSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, chmodSync, lstatSync, realpathSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join, dirname, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -11,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { tryAcquireDirLockSync } from '../lib/dir-lock.mjs';
 import { installPack, removePack, installedPacks, readLock } from '../lib/templates-install.mjs';
 import { runCommand } from '../templates.mjs';
-import { backupPaths } from '../backup.mjs';
+import { backupPaths, runBackup } from '../backup.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SHA = 'b'.repeat(40);
@@ -32,7 +34,13 @@ const manifest = (over = {}) => ({
 
 const tmp = [];
 const mk = (prefix) => { const d = mkdtempSync(join(tmpdir(), prefix)); tmp.push(d); return d; };
-test.after(() => { for (const d of tmp) rmSync(d, { recursive: true, force: true }); });
+// A developer's own profile override would add an outside-root warning to the backup tests.
+const ambientProfile = process.env.CAREER_OPS_PROFILE;
+delete process.env.CAREER_OPS_PROFILE;
+test.after(() => {
+  if (ambientProfile !== undefined) process.env.CAREER_OPS_PROFILE = ambientProfile;
+  for (const d of tmp) rmSync(d, { recursive: true, force: true });
+});
 
 function packDir(m = manifest(), files = {}) {
   const dir = mk('tpl-src-');
@@ -941,11 +949,50 @@ test('a backup fails on a templates.lock it cannot read, and never follows a loc
   assert.match(JSON.stringify(failed), /not valid JSON/);
 });
 
+test('a backup fails when templates.lock changes while it runs, instead of reporting success', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const dest = mk('tpl-bk-');
+  const record = readLock(r).packs.demo;
+  // A forced reinstall lands after the files were listed: swap the lock when the first pack file is copied.
+  const real = fs.copyFileSync;
+  let swapped = false;
+  fs.copyFileSync = (src, ...rest) => {
+    if (!swapped && String(src).includes(join('templates', 'demo'))) {
+      swapped = true;
+      writeFileSync(join(r, 'templates.lock'), lockJson({ demo: { ...record, version: '0.2.0' } }));
+    }
+    return real(src, ...rest);
+  };
+  syncBuiltinESMExports();
+  let result;
+  try {
+    result = runBackup({ dataRoot: r, dest });
+  } finally {
+    fs.copyFileSync = real;
+    syncBuiltinESMExports();
+  }
+  assert.ok(swapped, 'the lock was swapped during the run');
+  assert.match(JSON.stringify(result.failed), /templates\.lock[\s\S]*changed while the backup ran/);
+});
+
+test('a backup of an unchanged templates.lock reports no failure', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const result = runBackup({ dataRoot: r, dest: mk('tpl-bk-') });
+  assert.deepEqual(result.failed, []);
+});
+
 test('git ignores installed pack folders and none of the shipped template folders', (t) => {
-  const git = (...args) => spawnSync('git', args, { cwd: ROOT, encoding: 'utf-8' });
-  const tracked = git('ls-files', 'templates');
+  const tracked = spawnSync('git', ['ls-files', 'templates'], { cwd: ROOT, encoding: 'utf-8' });
   if (tracked.status !== 0 || !tracked.stdout) return t.skip('not a git checkout');
-  const ignored = (p) => git('check-ignore', '--no-index', '-q', p).status === 0;
+  // The reviewed .gitignore in a scratch repository: no developer excludesFile,
+  // global or system config, and no .git/info/exclude of this checkout.
+  const repo = mk('tpl-ignore-');
+  const env = { ...process.env, HOME: repo, XDG_CONFIG_HOME: repo, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  assert.equal(spawnSync('git', ['init', '-q'], { cwd: repo, env }).status, 0);
+  cpSync(join(ROOT, '.gitignore'), join(repo, '.gitignore'));
+  const ignored = (p) => spawnSync('git', ['check-ignore', '--no-index', '-q', p], { cwd: repo, env }).status === 0;
   assert.equal(ignored('templates/demo/cv-template.plain.html'), true);
   const shipped = tracked.stdout.split('\n').filter((f) => f.split('/').length > 2);
   assert.ok(shipped.length > 0);

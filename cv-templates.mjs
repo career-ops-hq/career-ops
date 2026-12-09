@@ -1173,7 +1173,9 @@ const cssStyleBodies = (doc) => doc.styles.filter(({ tag }) => /^(?:text\/css)?$
 const SHIPPED_FONTS_DIR = resolve(__dirname, 'fonts');
 const inlineShippedFonts = (html) => html.replace(SHIPPED_FONT_REF, (match, _quote, name) => {
   const file = resolve(SHIPPED_FONTS_DIR, name);
-  return file.startsWith(SHIPPED_FONTS_DIR + sep) && statSync(file, { throwIfNoEntry: false })?.isFile() ? 'url(data:,)' : match;
+  if (!file.startsWith(SHIPPED_FONTS_DIR + sep)) return match;
+  // A name the filesystem cannot look up (ENAMETOOLONG, ENOTDIR) is not a shipped font: keep the reference.
+  try { return statSync(file, { throwIfNoEntry: false })?.isFile() ? 'url(data:,)' : match; } catch { return match; }
 });
 
 // Requests made by one scanned document, and by every iframe srcdoc inside it.
