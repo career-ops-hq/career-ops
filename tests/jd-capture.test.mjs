@@ -5,7 +5,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { pathToFileURL } from 'url';
 
-const { captureSlug, findCaptureForReport, reportPrefix } = await import(pathToFileURL(join(ROOT, 'jd-capture.mjs')).href);
+const { captureSlug, findCaptureForReport, reportPrefix, companyNameFromReport } = await import(pathToFileURL(join(ROOT, 'jd-capture.mjs')).href);
 
 console.log('\njd-capture.mjs — report-keyed capture lookup');
 
@@ -164,6 +164,40 @@ try {
   // spelling only, so it cannot claim the accented company's capture.
   check('an unaccented name does not claim the accented spelling',
     findCaptureForReport(jds, 90, { companySlug: 'cafe', companyName: 'Cafe' }) === null);
+
+  // ── the name comes from the report format, not from frontmatter ─────────────
+  // A report has no YAML frontmatter: it opens with `# Evaluation: {Company} —
+  // {Role}` and ends with the Machine Summary fence, whose `company:` key is the
+  // schema's own copy of the name (batch/batch-prompt.md). Reading a frontmatter
+  // field would find nothing in a real report and quietly leave every accented
+  // employer on slug-only matching.
+  const report = (title, summary) => [
+    title,
+    '',
+    '**Date:** 2026-12-09',
+    '**Score:** 4.0/5',
+    '',
+    '## Job Description (archived verbatim)',
+    'We are hiring.',
+    '',
+    ...(summary ? ['## Machine Summary', '', '```yaml', ...summary, '```', ''] : []),
+  ].join('\n');
+  const canonical = report('# Evaluation: Café — Barista', ['company: "Café"', 'role: "Barista"']);
+  check('the Machine Summary names the company', companyNameFromReport(canonical) === 'Café');
+  check('a report with no Machine Summary falls back to the Evaluation title',
+    companyNameFromReport(report('# Evaluation: Zoë Café — Barista', null)) === 'Zoë Café');
+  check('a report with neither yields no name',
+    companyNameFromReport('no title and no summary here\n') === null);
+  check('an unfilled template does not yield a name',
+    companyNameFromReport(report('# Evaluation: {Company} — {Role}', ['company: "{company}"'])) === null);
+  // The whole point of reading the name: the capture grammar wrote `caf` for
+  // Café, and the report slug says `cafe`.
+  writeCapture('092-2026-12-09_caf_barista_0123456789abcdef.pdf');
+  const caféReport = canonical;
+  check('a canonical report resolves the capture its own name was written from',
+    findCaptureForReport(jds, 92, { companySlug: 'cafe', companyName: companyNameFromReport(caféReport) })?.filename === '092-2026-12-09_caf_barista_0123456789abcdef.pdf');
+  check('with no name recorded, only the exact slug matches',
+    findCaptureForReport(jds, 92, { companySlug: 'cafe', companyName: companyNameFromReport('no title and no summary here\n') }) === null);
 
   // archive-posting.mjs without --report writes `YYYY-MM-DD_company_...`. Its
   // year must not read as a report number, or report 2026 would resolve to
