@@ -545,9 +545,12 @@ export function mapTrackerCaptureLinks(trackerPath, jdsDir) {
 // `**URL:** N/A (no posting)` and the role it evaluates is the synthetic JD the
 // report itself carries in `## G1) The Synthetic Role` (modes/gambit.md). There
 // is no third-party text to archive and nothing that can go stale, so it is out
-// of scope for this check. Only the `**Mode:** gambit` header line counts.
+// of scope for this check. Only the `**Mode:** gambit` line in the report header
+// counts: the header ends at the first `## ` heading, so a standard report that
+// quotes that line further down (a fenced example, say) is still checked.
 export function isGambitReport(content) {
-  return /^\*\*Mode:\*\*[ \t]*gambit\b/im.test(content);
+  const header = content.split(/^## /m)[0];
+  return /^\*\*Mode:\*\*[ \t]*gambit\b/im.test(header);
 }
 
 // Pure function over an already-resolved reports/jds directory pair, so the
@@ -866,6 +869,8 @@ function runSelfTest() {
     'isGambitReport is false for a standard evaluation report');
   check(!isGambitReport('# Evaluation: Acme\n\nThe gambit mode is discussed in the notes.\n'),
     'isGambitReport needs the **Mode:** header, not the bare word');
+  check(!isGambitReport('# Evaluation: Acme\n\n**URL:** https://example.com\n\n## Notes\n\n```\n**Mode:** gambit\n```\n'),
+    'isGambitReport ignores a **Mode:** gambit line quoted in the report body');
   {
     const gDir = mkdtempSync(join(tmpdir(), 'check-jd-archive-gambit-'));
     try {
@@ -881,9 +886,12 @@ function runSelfTest() {
       ].join('\n'));
       writeFileSync(join(gDir, 'reports', '002-globex-2026-01-16.md'),
         '# Evaluation: Globex — Engineer\n\n**URL:** https://example.com/jobs/globex\n');
+      writeFileSync(join(gDir, 'reports', '003-initech-2026-01-17.md'),
+        '# Evaluation: Initech — Engineer\n\n**URL:** https://example.com/jobs/initech\n\n## Notes\n\n```\n**Mode:** gambit\n```\n');
       const gResult = checkJdArchive(join(gDir, 'reports'), join(gDir, 'jds'));
-      check(gResult.findings.length === 1 && gResult.findings[0].file === '002-globex-2026-01-16.md',
-        'a gambit report is not flagged for a missing JD archive, a standard report without one still is');
+      check(gResult.findings.length === 2
+          && gResult.findings.map((f) => f.file).sort().join() === '002-globex-2026-01-16.md,003-initech-2026-01-17.md',
+        'a gambit report is not flagged for a missing JD archive, a standard report without one still is, even when it quotes the gambit header line in its body');
     } finally {
       rmSync(gDir, { recursive: true, force: true });
     }
