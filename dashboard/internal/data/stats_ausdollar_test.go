@@ -25,3 +25,11 @@ func TestIsDollarPayRejectsCompositeForeignPrefixes(t *testing.T) {
 		}
 	}
 }
+
+func TestIsDollarPayRejectsLowercaseAndSpacedForeignPrefixes(t *testing.T) {
+	for _, in := range []string{"aud$140K-200K", "AU $140K-200K", "au $140K-200K", "can$140K-200K"} {
+		if isDollarPay(in) {
+			t.Errorf("%s counted as dollars", in)
+		}
+	}
+}
