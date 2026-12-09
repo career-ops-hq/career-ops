@@ -446,13 +446,19 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
 // "Home based - Worldwide" is how some Greenhouse boards (Canonical) label
 // remote roles; Greenhouse sends no workplaceType to say so. "Office based"
 // stays an office marker (OFFICE below).
-const REMOTE = /\b(?:remote|work from (?:home|anywhere)|home[ -]?based|distributed)\b/;
+// Words for the same ideas in German, Spanish, French, Italian, Portuguese,
+// Dutch, Swedish and Polish, accent-folded like the text they are tested on.
+// "à distance" folds to a phrase that also reads as English prose, so the
+// French telework word is the only one listed for French.
+const REMOTE_LOCAL = 'remoto|trabajo remoto|trabalho remoto|home ?office|telearbeit|teletravail|teletrabajo|teletrabalho|lavoro da remoto|da remoto|thuiswerk|op afstand|distansarbete|hemarbete|pa distans|praca zdalna|zdalnie';
+const OFFICE_LOCAL = 'hybride|hibrido|ibrido|hybrydowa|hybrydowo|hybridarbete|teilweise home ?office|vor ort|presencial|sur site|sur place|presentiel|in sede|in presenza|op locatie|pa plats|stacjonarnie';
+const REMOTE = new RegExp(String.raw`\b(?:remote|work from (?:home|anywhere)|home[ -]?based|distributed|${REMOTE_LOCAL})\b`);
 // Mirror scan.mjs's titleSignalsRemote marker: "Remote Sensing" describes a
 // discipline, not a work arrangement. The policy must not convert an office
 // job outside onsite_locations into an eligible country-wide remote role.
-const REMOTE_TITLE = /(?<![a-z])remote(?=$|\s*[^a-z\s]|\s+in\b)/;
-const NOT_REMOTE = /\b(?:non|not|no)[^a-z]*remote\b/;
-const OFFICE = /\b(?:hybrid|on[ -]?site|in[ -]?office|office[ -]?based)\b/;
+const REMOTE_TITLE = new RegExp(String.raw`(?<![a-z])(?:remote|${REMOTE_LOCAL})(?=$|\s*[^a-z\s]|\s+in\b)`);
+const NOT_REMOTE = new RegExp(String.raw`\b(?:non|not|no|nicht|kein|keine|ohne|sin|sans|senza|niet|geen|zonder|inte|utan|nie|bez)[^a-z]*(?:remote|${REMOTE_LOCAL})\b`);
+const OFFICE = new RegExp(String.raw`\b(?:hybrid|on[ -]?site|in[ -]?office|office[ -]?based|${OFFICE_LOCAL})\b`);
 const plain = (v) => fold(v).replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag)).replace(/&nbsp;|&#160;/g, ' ').replace(/\s+/g, ' ');
 
 function excludedHome(text, homes) {
