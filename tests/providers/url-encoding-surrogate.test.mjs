@@ -86,6 +86,21 @@ try {
     (jobs) => jobs.length === 1 && jobs[0].url === 'https://x.bamboohr.com/careers/5',
   );
 
+  // emply.parseEmplyPage — slug and short id of a vacancy feed the posting URL.
+  const { parseEmplyPage } = await load('emply.mjs');
+  check(
+    'emply.parseEmplyPage',
+    () => parseEmplyPage(
+      `proceedBatch({ vacancies : JSON.parse('${JSON.stringify([
+        { title: 'Bad Slug', titleAsUrl: `${LONE}bad`, shortId: 'a1' },
+        { title: 'Bad Short Id', titleAsUrl: 'ok', shortId: `${LONE}x` },
+        { title: 'Good', titleAsUrl: 'good-job', shortId: 'b2' },
+      ]).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}') })`,
+      'acme', 'X',
+    ),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://acme.career.emply.com/ad/good-job/b2',
+  );
+
   // inhire.parseInhireResponse — for…of over jobsPage[]; jobId feeds the posting URL.
   const { parseInhireResponse } = await load('inhire.mjs');
   check(
@@ -558,6 +573,7 @@ try {
     'darwinbox.mjs',
     'deel.mjs',
     'dover.mjs',
+    'emply.mjs',
     'epam.mjs',
     'feishu-jobs.mjs',
     'garena.mjs',
