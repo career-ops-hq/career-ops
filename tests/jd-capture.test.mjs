@@ -124,24 +124,32 @@ try {
   check('empty companySlug is treated as supplied and matches nothing',
     findCaptureForReport(jds, 4, { companySlug: '' }) === null);
 
-  // ── a folded report slug finds the capture named before the fold ────────────
+  // ── one employer, two spellings ─────────────────────────────────────────────
   // Report file names fold through asciiFold, which reaches the letters NFKD
-  // leaves whole: Ørsted is `orsted` there. captureSlug() still deletes those
-  // letters, so the capture that report archives is named `rsted`, and the
-  // lookup is handed the report's slug. Reading the two as different companies
-  // reported the archive as missing for every accented employer.
+  // leaves whole (Ørsted -> orsted); captureSlug() deletes them, so the capture
+  // that report archives is named `rsted`. The frontmatter carries the name both
+  // spellings were made from, and only the name can say which letters were
+  // dropped, so the lookup takes the name as well as the report's slug.
   writeCapture('088-2026-12-09_rsted_growth-lead_0123456789abcdef.pdf');
-  check('folded report slug finds the capture the pre-fold grammar named',
-    findCaptureForReport(jds, 88, { companySlug: 'orsted' })?.filename === '088-2026-12-09_rsted_growth-lead_0123456789abcdef.pdf');
-  check('the pre-fold slug still finds its own capture',
+  check('the report name resolves the spelling the capture grammar wrote',
+    findCaptureForReport(jds, 88, { companySlug: 'orsted', companyName: 'Ørsted' })?.filename === '088-2026-12-09_rsted_growth-lead_0123456789abcdef.pdf');
+  check('the name alone resolves it, without the folded slug',
+    findCaptureForReport(jds, 88, { companyName: 'Ørsted' })?.filename === '088-2026-12-09_rsted_growth-lead_0123456789abcdef.pdf');
+  check('the capture grammar slug still resolves on its own',
     findCaptureForReport(jds, 88, { companySlug: 'rsted' })?.filename === '088-2026-12-09_rsted_growth-lead_0123456789abcdef.pdf');
-  // The tolerance is only for the deleted letters: another company under the same
-  // report number is still another company.
   writeCapture('088-2026-12-09_nordisk_growth-lead_0123456789abcdef.pdf');
-  check('a folded slug does not claim a different company capture',
-    findCaptureForReport(jds, 88, { companySlug: 'orsted' })?.filename === '088-2026-12-09_rsted_growth-lead_0123456789abcdef.pdf');
-  check('an unrelated slug matches neither capture',
-    findCaptureForReport(jds, 88, { companySlug: 'vestas' }) === null);
+  check('the name does not reach across to another company under the same number',
+    findCaptureForReport(jds, 88, { companySlug: 'orsted', companyName: 'Ørsted' })?.filename === '088-2026-12-09_rsted_growth-lead_0123456789abcdef.pdf');
+  check('an unrelated company resolves neither capture',
+    findCaptureForReport(jds, 88, { companyName: 'Vestas' }) === null);
+  // A letter that the capture grammar deleted must not stand in for a letter the
+  // name never had: Tesla yields one spelling, so a capture named for Tesa is
+  // another company's posting, not a spelling of this one.
+  writeCapture('089-2026-12-09_tesa_growth-lead_0123456789abcdef.pdf');
+  check('a deleted letter does not stand in for a missing one',
+    findCaptureForReport(jds, 89, { companySlug: 'tesla', companyName: 'Tesla' }) === null);
+  check('the same report resolves its own spelling',
+    findCaptureForReport(jds, 89, { companyName: 'Tesa' })?.filename === '089-2026-12-09_tesa_growth-lead_0123456789abcdef.pdf');
 
   // archive-posting.mjs without --report writes `YYYY-MM-DD_company_...`. Its
   // year must not read as a report number, or report 2026 would resolve to

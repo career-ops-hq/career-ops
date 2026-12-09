@@ -43,11 +43,13 @@ export function companySlug(company) {
   // is not the standard layout, so its spelling is a key after the first one.
   const folded = asciiFold(c).replace(/ /g, "-");
   const legacy = (c.toLowerCase().match(/[a-z0-9]+/g) ?? []).join("-");
-  // A legacy key that is a kind word ("CVé" -> "cv", "Coveré" -> "cover") would
-  // match every cv-*.pdf / *-cover.pdf, whatever the company, so it is dropped.
-  const usable = legacy && legacy !== slug && legacy !== "cv" && legacy !== "cover";
+  // A key after the first that is a kind word ("CVé" -> "cv", "Cøver" -> "cover")
+  // would match every cv-*.pdf / *-cover.pdf, whatever the company, so it is
+  // dropped: only the standard layout's own spelling may be that short.
+  const isKindWord = (key) => key === "cv" || key === "cover";
+  const usable = legacy && legacy !== slug && !isKindWord(legacy);
   const keys = [slug];
-  if (folded && !keys.includes(folded)) keys.push(folded);
+  if (folded && !isKindWord(folded) && !keys.includes(folded)) keys.push(folded);
   if (usable && !keys.includes(legacy)) keys.push(legacy);
   return { slug, first: slug.split("-")[0], legacy: legacy || slug, keys };
 }

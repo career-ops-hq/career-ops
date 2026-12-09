@@ -90,6 +90,17 @@ test("companySlug: both spellings of a folded company name resolve their CV", ()
   assert.ok(!matchesCompanyKeys(matchesTailoredCv, "042-vestas-cv-hakarrr-2026-12-09.pdf", keys));
 });
 
+test("companySlug: a spelling that is a kind word is not a key", () => {
+  // Given a name whose folded spelling is the artifact words themselves ("Cøver"
+  // -> "cover", "CVé" -> "cv"). Such a key matches every *-cover.pdf and
+  // cv-*.pdf in output/, whatever the company, which is the empty-key failure
+  // again one spelling further in, so only the standard layout's own spelling may
+  // be that short.
+  assert.deepEqual(companySlug("Cøver")?.keys, ["c-ver"]);
+  assert.deepEqual(companySlug("CVé")?.keys, ["cve"]);
+  assert.deepEqual(companySlug("Coveré")?.keys, ["covere"]);
+});
+
 test("both tailored-CV lookups derive their key through this module", () => {
   // Given the guard only holds where it is actually called. Each lookup used to
   // build the slug inline, and a call site that rebuilds it would pass every
