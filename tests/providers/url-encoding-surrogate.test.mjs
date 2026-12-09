@@ -570,6 +570,28 @@ try {
     ] } }, 'Acme'),
     (jobs) => jobs.length === 1 && jobs[0].url === 'https://careers.epam.com/en/vacancy/good-blt1_en',
   );
+
+  // flatchr.parseFlatchrResponse — the vacancy slug ends the posting URL.
+  const { parseFlatchrResponse } = await load('flatchr.mjs');
+  check(
+    'flatchr.parseFlatchrResponse',
+    () => parseFlatchrResponse({ items: [
+      { vacancy: { id: 'a', slug: `${LONE}bad`, title: 'Bad' } },
+      { vacancy: { id: 'b', slug: 'good-1', title: 'Good' } },
+    ] }, 'acme', 'Acme'),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://careers.flatchr.io/company/acme/vacancy/good-1/',
+  );
+
+  // bite.parseBitePage — a posting without its own url falls back to jobs.b-ite.com/jobposting/<id>.
+  const { parseBitePage } = await load('bite.mjs');
+  check(
+    'bite.parseBitePage',
+    () => parseBitePage({ jobPostings: [
+      { id: `${LONE}bad`, title: 'Bad' },
+      { id: 'ok1', title: 'Good' },
+    ] }, { customer: 'acme', listing: 'main' }, 'Acme').jobs,
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://jobs.b-ite.com/jobposting/ok1',
+  );
 } catch (e) {
   fail(`per-provider surrogate tests crashed: ${e.message}`);
 }
@@ -603,6 +625,7 @@ try {
     'apple.mjs',
     'arbeitsagentur.mjs',
     'bamboohr.mjs',
+    'bite.mjs',
     'bulldogjob.mjs',
     'candidateportal.mjs',
     'darwinbox.mjs',
@@ -611,6 +634,7 @@ try {
     'emply.mjs',
     'epam.mjs',
     'feishu-jobs.mjs',
+    'flatchr.mjs',
     'garena.mjs',
     'hibob.mjs',
     'inhire.mjs',

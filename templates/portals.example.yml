@@ -1509,6 +1509,12 @@ search_queries:
 #                   same provider; just use whichever host the employer's careers link actually points at.
 #                   A branded host that serves ORC on the employer's own domain needs oracle_host:, see below.)
 #   taleo           <tenant>.taleo.net/careersection/<section>/jobsearch.ftl (Taleo Enterprise Edition public sections)
+#   taleobe         <host>.tbe.taleo.net/<instance>/ats/careers/v2/searchResults?org=<ORG>&cws=<N>  (Taleo Business Edition; org and cws are required)
+#   talentsoft      <tenant>.talent-soft.com            (Talentsoft career site, France; reads /handlers/offerRss.ashx)
+#   flatchr         careers.flatchr.io/[<lang>/]company/<slug>   (Flatchr career site, France)
+#   traffit         <board>.traffit.com                 (Traffit career site, Poland; reads /public/an/list/)
+#   werecruit       careers.werecruit.io/[<lang>/]<tenant>   (WeRecruit career site, France)
+#   bite            cs-assets.b-ite.com/<customer>/jobs-api/<listing>.min.js  (BITE jobs-api listing definition; or provider: bite + bite: { customer, listing })
 #   eightfold       <tenant>.eightfold.ai  (Eightfold AI talent-acquisition boards; a branded host like
 #                   careers.<company>.com is NOT matched unless the entry names it in eightfold_host:. Optional domain:
 #                   for multi-brand tenants. Page size is server-capped at 10, so bound big boards with max_pages)
@@ -1831,6 +1837,35 @@ search_queries:
 #
 # - name: Example Taleez Co
 #   careers_url: https://exampleco.taleez.com             # any <tenant>.taleez.com careers site
+#   enabled: true
+#
+# - name: Example Talentsoft Co
+#   careers_url: https://exampleco-recrute.talent-soft.com/   # any <tenant>.talent-soft.com host
+#   enabled: true
+#
+# - name: Example Flatchr Co
+#   careers_url: https://careers.flatchr.io/company/exampleco   # the company slug
+#   enabled: true
+#
+# - name: Example Traffit Co
+#   careers_url: https://exampleco.traffit.com/career/          # any <board>.traffit.com host
+#   max_pages: 20          # optional page cap (100 adverts/page, default 20, max 100)
+#   enabled: true
+#
+# - name: Example WeRecruit Co
+#   careers_url: https://careers.werecruit.io/en/exampleco      # the tenant page
+#   enabled: true
+#
+# - name: Example Taleo Business Edition Co
+#   careers_url: https://example.tbe.taleo.net/example01/ats/careers/v2/searchResults?org=EXAMPLE&cws=1   # org and cws required
+#   max_pages: 30          # optional page cap (10 rows/page, default 30, max 200)
+#   enabled: true
+#
+# - name: Example BITE Co
+#   careers_url: https://exampleco.example/jobs/   # the employer's own career page (not read)
+#   provider: bite         # required with bite: when the listing definition URL is not given as api:
+#   bite: { customer: exampleco, listing: main }   # the data-bite-jobs-api-listing="<customer>:<listing>" value on the career page
+#   max_pages: 10          # optional page cap (100 postings/page, default 10, max 50)
 #   enabled: true
 #
 # - name: Example Deel Board Co
@@ -4398,6 +4433,38 @@ tracked_companies:
     careers_url: https://jobs.careem.com/
     api: https://boards-api.greenhouse.io/v1/boards/careem/jobs
     notes: "Greenhouse. Technology and operations roles in Pakistan and the Middle East."
+    enabled: false
+
+  # -- Career-site ATS added with the providers above (public boards, one request each) --
+  - name: Bulten Hallstahammar
+    careers_url: https://bulten-career.talent-soft.com/
+    notes: "Talentsoft. RSS offer feed, about 20 offers when checked."
+    enabled: false
+
+  - name: Mercator Ocean International
+    careers_url: https://careers.flatchr.io/company/mercatorocean
+    notes: "Flatchr. A handful of offers when checked."
+    enabled: false
+
+  - name: Welove
+    careers_url: https://welove.traffit.com/career/
+    notes: "Traffit. Polish board, about 15 adverts when checked."
+    enabled: false
+
+  - name: Broadpeak
+    careers_url: https://careers.werecruit.io/en/broadpeak
+    notes: "WeRecruit. Four offers when checked."
+    enabled: false
+
+  - name: Sonaca
+    careers_url: https://lde.tbe.taleo.net/lde01/ats/careers/v2/searchResults?org=SONACA&cws=38
+    notes: "Taleo Business Edition. Twelve requisitions when checked."
+    enabled: false
+
+  - name: Augustiner-Bräu
+    careers_url: https://www.augustiner-braeu.de/unsere-stellenangebote/
+    api: https://cs-assets.b-ite.com/augustiner-braeu/jobs-api/main-listing.min.js
+    notes: "BITE jobs-api. Fourteen postings when checked."
     enabled: false
 
 # ── Job Boards ────────────────────────────────────────────────────────
