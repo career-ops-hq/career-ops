@@ -16,7 +16,7 @@ export const maxDuration = 300; // the agentic drive + interpretation fallbacks 
 export async function POST(req: Request) {
   const body = await readJsonObject<{ url?: string; cliId?: string; agent?: boolean; _noApplyBtn?: boolean; n?: string | number; company?: string }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
-  const url = (body.url ?? "").trim();
+  const url = typeof body.url === "string" ? body.url.trim() : "";
   const blocked = await blockedApplyUrlResponse(url);
   if (blocked) return Response.json({ error: blocked.error }, { status: blocked.status });
   // A stale saved id falls back to the sole installed CLI, as on every other AI
