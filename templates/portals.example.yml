@@ -1550,6 +1550,7 @@ search_queries:
 #   hirehive        <tenant>.hirehive.com  (any path, including a posting link; the board is always read from /api/v2/jobs)
 #   recman          <tenant>.recman.(io|no|page)  (any path; reads /sitemap.xml, then one request per posting page, newest first)
 #   yobber          nya.yobber.se/<company-slug>  (any path under it; reads the app's public Supabase API, whose client key is read from the app bundle at run time)
+#   verismo         <tenant>.verismo.hr  (any path; the whole board is the one /jobs page)
 #   trakstar        <client>.hire.trakstar.com or <client>.recruiterbox.com
 #                   (or api: https://jsapi.recruiterbox.com/v1/openings?client_name=<client>)
 #   talentlink      <tenant>.recruitmentplatform.com/[<site path>/][<page>.html]  (Lumesse TalentLink career page; a
@@ -1730,6 +1731,10 @@ search_queries:
 # - name: Example Yobber Co
 #   careers_url: https://nya.yobber.se/example-ab-12345/jobs   # the company slug is the first path segment
 #   max_pages: 10          # optional page cap (100 jobs/page, default 10, max 50)
+#   enabled: true
+#
+# - name: Example Verismo Co
+#   careers_url: https://exampleco.verismo.hr/jobs   # any <tenant>.verismo.hr host
 #   enabled: true
 #
 # - name: Example TalentLink Co
@@ -2914,6 +2919,11 @@ tracked_companies:
   - name: ICA Maxi Stormarknad Luleå
     careers_url: https://nya.yobber.se/ica-maxi-stormarknad-lulea/jobs
     notes: "Luleå, Sweden. Grocery retail. Board hosted on Yobber."
+    enabled: false
+
+  - name: RMS Sweden
+    careers_url: https://rmsswe.verismo.hr/jobs
+    notes: "Sweden. Scaffolding and weather protection contractor. Board hosted on Verismo (one page lists every ad)."
     enabled: false
 
   - name: YMCA of Greater Toronto
