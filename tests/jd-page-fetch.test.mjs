@@ -1012,6 +1012,17 @@ test('fetchJdFromPage visibleFallback: a tag inside a quoted attribute value doe
   }
 });
 
+test('fetchJdFromPage visibleFallback: a self-closed SVG <g/> inside a hidden <g> does not push the close past its end', async () => {
+  const page = `<html><body><svg><g hidden><g/><g/>SECRET</g></svg><section><p>${BODY}</p><p>JOBMARKER</p></section></body></html>`;
+  const net = stubNetwork(() => html(page));
+  try {
+    const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
+    assert.ok(jd);
+    assert.match(jd.text, /JOBMARKER/);
+    assert.doesNotMatch(jd.text, /SECRET/);
+  } finally { net.restore(); }
+});
+
 test('fetchJdFromPage visibleFallback: a hidden element written <tag hidden/> stays open like a browser reads it', async () => {
   for (const tag of ['div', 'b', 'em', 'custom-el']) {
     const doc = `<html><body><main><p>${BODY}</p><${tag} hidden/>SECRETSLASH</${tag}><p>END</p></main></body></html>`;
