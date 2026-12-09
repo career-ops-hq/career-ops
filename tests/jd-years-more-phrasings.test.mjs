@@ -46,3 +46,19 @@ test('plain forms are unchanged', () => {
   assert.deepEqual(bar('6-12 months of experience'), { min: 0.5, max: 1, display: '0.5-1' });
   assert.deepEqual(bar('at least 5 years of experience'), { min: 5, max: null, display: '5+' });
 });
+
+test('review follow-ups: preferably figure, decimal comma, trailing Exp.', () => {
+  // The required minimum survives a "preferably N+" tail.
+  const a = parseYearsRequirement('3 years of experience, preferably 5+');
+  assert.equal(a.min, 3);
+  assert.notEqual(a.status, 'preferred-only');
+  // A decimal comma is one figure in one clause, so the trailing preferred
+  // cue still belongs to it.
+  const b = parseYearsRequirement('1,5 years of experience preferred');
+  assert.equal(b.status, 'preferred-only');
+  assert.equal(b.display, 'pref 1.5+');
+  // A trailing "Exp." ends the sentence before a new capitalized one.
+  const c = parseYearsRequirement('3 years of exp. Acme was founded in 2010.');
+  assert.equal(c.status, 'stated');
+  assert.equal(c.min, 3);
+});

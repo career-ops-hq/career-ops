@@ -114,7 +114,7 @@ const SINGLE_YEAR_RE = /\b(?:a|an|one)\s+(?:full\s+)?year\b/gi;
 // decade is ten years. Bare "decades of experience" states no figure and is
 // left out; "decade" alone is read only with a number or article before it.
 // A range ('1-2 decades', '2 to 3 decades') names both ends.
-const DECADE_RE = new RegExp(`\\b(?:(half)\\s+)?(?:(a|an|one)|(${NUM})(?:\\s*(?:-|\\u2013|to)\\s*(${NUM}))?)[\\s-]*(?:\\+\\s*)?decades?\\b(?:\\s*\\+)?`, 'gi');
+const DECADE_RE = new RegExp(`\\b(?:(half)\\s+)?(?:(a|an|one)|(${NUM})(?:\\s*(?:-|\\u2013|\\u2014|to)\\s*(${NUM}))?)[\\s-]*(?:\\+\\s*)?decades?\\b(?:\\s*\\+)?`, 'gi');
 // A tens word right before a single-year match: the "one" is the tail of a
 // compound dropped by the 20-year cutoff ("twenty-one year"), not a bar.
 const TENS_BEFORE_YEAR_RE = new RegExp(`(?:${TENS_WORDS.join('|')})[\\s\\u2013\\u2014-]+$`, 'i');
@@ -278,12 +278,14 @@ function toLines(input) {
 
 /**
  * Sentence split that leaves abbreviations ("B.S.", "e.g.", "U.S.") whole:
+ * a leading "Exp." abbreviation stays ("Exp. 3-5 years"), a trailing one ends
+ * the sentence before a capital ("3 years of exp. Acme was founded").
  * a break needs two word characters before the stop. A Chinese full stop
  * (。！？；) always ends a sentence.
  * @param {string} line
  */
 function sentences(line) {
-  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl|[Ee]xp)[.])\s+(?=[A-Z("0-9])|;\s+|(?<=\b[Ee]xp[.])\s+(?=(?:We|Our|Founded|Established|Headquartered|Based|Since|Join|The|This|You|It|They|If|As)\b)|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
+  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl|[Ee]xp)[.])\s+(?=[A-Z("0-9])|;\s+|(?<=\b\w+\s+[Ee]xp[.])\s+(?=[A-Z("0-9])|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
 }
 
 /**
@@ -356,7 +358,7 @@ function latinHeadingKind(line, item) {
  * @param {'required'|'preferred'|'unclear'} fallback
  * @returns {'required'|'preferred'|'unclear'}
  */
-const BARE_FIGURE_WORDS = new Set(['preferred', 'ideally', 'ideal', 'required', 'nice', 'to', 'have', 'plus', 'bonus', 'desired', 'desirable', 'optional', 'a', 'is', 'are', 'but', 'and', 'or', 'better', 'minimum', 'min', 'max', 'of']);
+const BARE_FIGURE_WORDS = new Set(['preferred', 'preferably', 'prefer', 'ideally', 'ideal', 'required', 'nice', 'to', 'have', 'plus', 'bonus', 'desired', 'desirable', 'optional', 'a', 'is', 'are', 'but', 'and', 'or', 'better', 'minimum', 'min', 'max', 'of']);
 
 function mentionKind(sentence, at, fallback) {
   /** @type {{pos: number, kind: 'required'|'preferred'}[]} */
@@ -374,7 +376,10 @@ function mentionKind(sentence, at, fallback) {
   const echoed = [...sentence.matchAll(/\(\s*\d+\s*\)/g)].map(m => [m.index ?? 0, (m.index ?? 0) + m[0].length]);
   for (const m of sentence.matchAll(/[,;()]/g)) {
     const i = m.index ?? 0;
-    if (!echoed.some(([lo, hi]) => i >= lo && i < hi)) bounds.push(i);
+    if (echoed.some(([lo, hi]) => i >= lo && i < hi)) continue;
+    // A decimal comma ("1,5 years") is inside the figure, not a boundary.
+    if (m[0] === ',' && /\d/.test(sentence[i - 1] ?? '') && /\d/.test(sentence[i + 1] ?? '')) continue;
+    bounds.push(i);
   }
   bounds.push(sentence.length);
   const clauseOf = (pos) => {

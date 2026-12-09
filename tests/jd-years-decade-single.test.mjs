@@ -123,3 +123,10 @@ test('year, single-year and decade mentions are read in textual order', () => {
   r = read('Bachelor\'s degree or a year of experience, or 5 years of experience');
   assert.equal(r.min, 5);
 });
+
+test('an em-dash decade range keeps both ends', () => {
+  const r = read('Requirements:\n1—2 decades of experience');
+  assert.equal(r.status, 'stated');
+  assert.equal(r.min, 10);
+  assert.equal(r.max, 20);
+});
