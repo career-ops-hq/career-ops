@@ -49,7 +49,10 @@ export function parseExperienceStart(period) {
   // "Jun - Aug 2022" names both months ahead of the one year, and the role
   // started in the first of them.
   const range = before.match(/\b([a-z]{3})[a-z]*\.?\s*(?:[-\u2013\u2014]|\bto\b)\s*([a-z]+)\.?,?\s*$/i);
-  const month = range ?? before.match(/\b([a-z]{3})[a-z]*\.?,?\s*$/i);
+  // "Jan 1, 2021" and "March 15th 2021" put a day between the month and the year.
+  const month = range
+    ?? before.match(/\b([a-z]{3})[a-z]*\.?\s+(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?,?\s*$/i)
+    ?? before.match(/\b([a-z]{3})[a-z]*\.?,?\s*$/i);
   const first = month ? (MONTHS.get(month[1].toLowerCase()) ?? null) : null;
   const last = range ? (MONTHS.get(range[2].slice(0, 3).toLowerCase()) ?? null) : null;
   // "Nov - Feb 2023" ran past New Year, so the year it names is the end's.
