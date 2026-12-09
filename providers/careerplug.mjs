@@ -18,6 +18,7 @@
 import { decodeEntities } from './_html-entities.mjs';
 import { HTML_TAG_RE } from './_html-to-text.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { employmentTypeField } from './_employment-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const HOST_RE = /^[a-z0-9][a-z0-9-]*\.careerplug\.com$/;
@@ -66,7 +67,21 @@ export function parseJobsPage(html, host, companyName) {
   if (typeof html !== 'string' || !/id=["']cp-html["']|careerplug\.com/i.test(html)) {
     throw new Error(`careerplug: ${companyName} did not return CareerPlug markup`);
   }
-  const anchors = [...html.matchAll(/<a\b([^>]*\bhref=["']\/jobs\/(\d+)["'][^>]*)>([\s\S]*?)<\/a>/gi)];
+  // Forward-only anchor scan: each opening tag is bounded by the next '>', its href is parsed from
+  // that tag alone, and the card ends at the next '</a>'. Nothing is searched twice, so a malformed
+  // body of unclosed tags cannot trigger a quadratic rescan.
+  const anchors = [];
+  for (let at = html.indexOf('<a'); at !== -1; at = html.indexOf('<a', at + 2)) {
+    if (!/[\s>]/.test(html[at + 2] ?? '')) continue;
+    const tagEnd = html.indexOf('>', at);
+    if (tagEnd === -1) break;
+    const id = html.slice(at, tagEnd).match(/\bhref=(?:"\/jobs\/(\d+)"|'\/jobs\/(\d+)')/i);
+    if (!id) continue;
+    const close = html.indexOf('</a>', tagEnd);
+    if (close === -1) break;
+    anchors.push([null, null, id[1] ?? id[2], html.slice(tagEnd + 1, close)]);
+    at = close;
+  }
   const jobs = [];
   const seen = new Set();
   for (const [, , id, inner] of anchors) {
@@ -76,7 +91,8 @@ export function parseJobsPage(html, host, companyName) {
     seen.add(id);
     const location = cellText(inner.match(/<div\b[^>]*\bclass=["']job-location\b[^>]*>([\s\S]*?)<\/div>\s*<\/div>/i)?.[1] ?? '')
       .replace(/^Location:\s*/i, '');
-    jobs.push({ title, url: `https://${host}/jobs/${id}`, company: companyName, location });
+    const type = cellText(inner.match(/<div\b[^>]*\bclass=["']job-type\b[^>]*>([\s\S]*?)<\/div>/i)?.[1] ?? '');
+    jobs.push({ title, url: `https://${host}/jobs/${id}`, company: companyName, location, ...employmentTypeField(type) });
   }
   if (anchors.length > 0 && jobs.length === 0) {
     throw new Error(`careerplug: ${companyName} listed ${anchors.length} posting links but no card could be read — markup changed?`);
@@ -122,14 +138,18 @@ export default {
         jobs.push(j);
         added += 1;
       }
-      if (parsed.rawLinks === 0 || added === 0) { stop = 'complete'; break; }
+      if (parsed.rawLinks === 0) { stop = 'complete'; break; }
+      // The board ends on an empty page. A page of postings we already hold is a source that
+      // clamps or overlaps pages and gives no pager to tell which: stop requesting, but say the
+      // read may be incomplete instead of reporting a finished board.
+      if (added === 0) { stop = 'repeat'; break; }
       if (page === maxPages) stop = 'cap';
     }
     if (stop === 'cap' && !Number.isInteger(ctx?.maxPages)) {
       console.error(`⚠️  careerplug: ${name} hit the ${maxPages}-page cap with ${jobs.length} postings; raise max_pages on this entry`);
     }
-    if (stop === 'cap' || stop === 'fetch-error') {
-      markTruncated(jobs, stop === 'cap' ? 'page-cap' : 'fetch-error', { fetched: jobs.length });
+    if (stop === 'cap' || stop === 'fetch-error' || stop === 'repeat') {
+      markTruncated(jobs, stop === 'cap' ? 'page-cap' : stop === 'repeat' ? 'repeated-page' : 'fetch-error', { fetched: jobs.length });
     }
     return jobs;
   },

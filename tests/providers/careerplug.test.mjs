@@ -70,7 +70,16 @@ try {
   const rep = makeCtx([]);
   rep.fetchText = async (url, opts) => { rep.calls.push({ url, opts }); return repeatPage; }; // a source that clamps ?page=N to page 1
   const rr = await provider.fetch(entry, rep);
-  if (rr.length === 2 && rep.calls.length === 2) pass('a repeated page (nothing new) ends the walk'); else fail(`repeat calls=${rep.calls.length}`);
+  if (rr.length === 2 && rep.calls.length === 2 && rr.truncated?.reason === 'repeated-page') pass('a repeated page (nothing new) stops the walk and marks the read incomplete'); else fail(`repeat calls=${rep.calls.length} t=${JSON.stringify(rr.truncated)}`);
+  const pj = mod.parseJobsPage(page([card(1, 'A')]), HOST, 'A').jobs[0];
+  if (pj.employmentType === 'full_time') pass('the job-type element maps to employmentType'); else fail(`employmentType=${pj.employmentType}`);
+  if (!('employmentType' in mod.parseJobsPage(page([card(2, 'B').replace(/<div class="job-type[\s\S]*?<\/div><\/div>/, '')]), HOST, 'A').jobs[0])) pass('no employmentType when the card has no job-type'); else fail('invented type');
+  const t0 = Date.now();
+  const bomb = `<html id="cp-html"><body>${'<a href="/x'.repeat(60000)}`;
+  let bombOut; try { bombOut = mod.parseJobsPage(bomb, HOST, 'A'); } catch (e) { bombOut = e; }
+  if (Date.now() - t0 < 2000 && !(bombOut instanceof Error) && bombOut.jobs.length === 0) pass('a body of unclosed anchor openings is scanned in linear time'); else fail(`bomb took ${Date.now() - t0}ms`);
+  const single = mod.parseJobsPage(`<html id="cp-html"><body><a class="x" href='/jobs/7'><span class="name">Q</span></a></body></html>`, HOST, 'A');
+  if (single.jobs.length === 1 && single.jobs[0].url === `https://${HOST}/jobs/7`) pass('single-quoted href on a card is read'); else fail('single quote');
 
   const endless = makeCtx(pages(300));
   const warn = []; const realErr = console.error; console.error = (...a) => warn.push(a.join(' '));
