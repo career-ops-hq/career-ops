@@ -26,11 +26,14 @@ export const SKILL_TOKENS = [
   'Kotlin', 'Swift', 'Scala', 'Elixir', 'C\\+\\+', 'C#', 'C Sharp', '\\.NET', 'dotnet', 'SQL',
   // Frontend / frameworks
   // A bare "Vue" is also the French noun ("une vue d'ensemble", "vue sur la mer"),
-  // so it does not match before d/de/des/du/sur/en.
+  // so it does not match before d/de/des/du/sur. "en" is a noun context too
+  // ("une vue en plongée") but also a real technical mention ("applications
+  // Vue en production"), so "Vue en" is rejected only when what follows is not
+  // a deployment word (production, développement, dev, équipe, test).
   // "Next JS", "Node JS", "React JS", "Vue JS" and a bare "Vue" are how many
   // postings write these frameworks. Unlisted, the space splits the name in
   // jd-skill-gap ("Next", "JS"), and a CV that writes "Next.js" then misses it.
-  'React Native', 'ReactJS', 'React JS', 'React', 'Angular', 'Vue\\.?js', 'Vue JS', 'Vue(?!\\s+(?:d|de|des|du|sur|en)(?!\\w)|\\s+d[\'\u2019])', 'Svelte', 'Next\\.?js', 'Next JS',
+  'React Native', 'ReactJS', 'React JS', 'React', 'Angular', 'Vue\\.?js', 'Vue JS', 'Vue(?!\\s+(?:d|de|des|du|sur)(?!\\w)|\\s+d[\'\u2019])(?!\\s+en(?!\\w)(?!\\s*(?:production|d\\u00e9veloppement|developpement|dev|\\u00e9quipe|equipe|test)(?!\\w)))', 'Svelte', 'Next\\.?js', 'Next JS',
   'Django', 'Flask', 'FastAPI', 'Rails', 'Laravel', 'Symfony', 'Spring',
   'Node\\.?js', 'NodeJS', 'Node JS', 'ASP\\.NET',
   // Data stores
