@@ -34,6 +34,7 @@ try {
   check(under('You will need two decades of backend experience.'), 20);
   check(under('You will need decades of experience with distributed systems.'), 20);
   check(under('You bring a full decade of experience.'), 10);
+  check(under('At least half a decade of experience is required.'), 5);
   check(under('You have been building web services for a decade of professional experience.'), 10);
   check(under('You bring two decades of experience deploying services in production.'), 20);
 

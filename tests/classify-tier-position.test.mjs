@@ -103,6 +103,8 @@ try {
   // The bridge noun in a later clause names the person the role sits beside:
   // "Office of the Jr. Program Director" is where an intern works (#8922).
   check('Intern, Office of the Jr. Program Director', 'intern');
+  // The hyphen inside "Co-op" is part of the word, not a clause break.
+  check('Co-op and Intern Program Director', 'senior');
   check('Jr. Program Director', 'senior');
   check('Jr. Program Coordinator', 'entry');
 

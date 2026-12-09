@@ -32,6 +32,16 @@ try {
   one('Compensation: 24 lakhs', 2_400_000, 2_400_000, 'INR');
   one('Compensation: 125.5 lakhs', 12_550_000, 12_550_000, 'INR');
 
+  // ── Whitespace does not split a currency from its figure ─────────────────
+  one('USD          2 lakh', 200_000, 200_000, 'USD');
+
+  // ── A headcount is not pay ───────────────────────────────────────────────
+  {
+    const got = extractJdComp('Salary: INR 1800000 per year\nWe serve 50 lakh users').annual;
+    if (got.length === 1 && got[0].min === 1_800_000) pass('a headcount in lakhs adds no salary figure');
+    else fail(`headcount → ${JSON.stringify(got)}`);
+  }
+
   // ── The rupee marker is written in any case ──────────────────────────────
   one('Salary: rs. 1800000', 1_800_000, 1_800_000, 'INR');
   one('Salary: RS. 1800000', 1_800_000, 1_800_000, 'INR');

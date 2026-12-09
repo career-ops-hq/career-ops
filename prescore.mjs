@@ -847,6 +847,10 @@ const INDIAN_SCALE_RE = /^\s*(lakhs?|lacs?|crores?|crs?)\b/i;
 // The numeric run is whole, so "125.5 lakhs" is 12,550,000 and not the 5 that
 // follows the decimal point, and it cannot start inside a longer number (#8922).
 const INDIAN_SCALE_FIGURE_RE = /(?<![\d.])(\d+(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|crs?)\b/gi;
+// The same word can count people or things instead of money: "we serve 50 lakh
+// users" is a headcount, and reading it as pay invents a salary (#8922). A
+// closed list, and only consulted for a figure with no currency marker.
+const COUNTED_NOUN_RE = /^\s*(?:of\s+)?(?:users?|customers?|people|employees|members|subscribers?|downloads?|installs?|transactions?|orders?|merchants?|sellers?|buyers?|drivers?|riders?|households?|students?|learners?|businesses|companies|visits?|visitors?|calls?|records?|articles?|listings?|partners?|clients?|followers?|views?)\b/i;
 
 // "A$140,000", "C$150,000", "NZ$": a dollar sign with the country letters glued
 // to it names that country's dollar, not the US one. "US$" stays USD.
@@ -1366,15 +1370,18 @@ export function extractJdComp(jdText) {
   // objects are made here so the cadence lookup can see them too: "24 lakhs per
   // month" is a monthly rate, not an annual one.
   const scaleOnly = [];
+  const withCurrency = [...leadingItems.map((item) => item.match), ...trailing, ...lpa];
   for (const m of text.matchAll(INDIAN_SCALE_FIGURE_RE)) {
-    const before = text.slice(Math.max(0, m.index - 8), m.index);
-    // A currency already in front of it belongs to the passes above.
-    if (new RegExp(`(?:${CUR})\\s*$`, 'i').test(before)) continue;
+    // A figure a currency-bearing match already covers belongs to that pass,
+    // however much whitespace sits between the marker and the number
+    // ("USD          2 lakh").
+    if (withCurrency.some((c) => m.index < c.index + c[0].length && c.index < m.index + m[0].length)) continue;
     if (!Number.isFinite(Number(m[1]))) continue;
     if (!INDIAN_SCALE[m[2].toLowerCase().replace(/s$/, '')]) continue;
+    if (COUNTED_NOUN_RE.test(text.slice(m.index + m[0].trimEnd().length))) continue;
     scaleOnly.push(m);
   }
-  const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...leadingItems.map((item) => item.match), ...trailing, ...lpa, ...scaleOnly]);
+  const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...withCurrency, ...scaleOnly]);
   const annual = [];
   let nonAnnual = null;
 

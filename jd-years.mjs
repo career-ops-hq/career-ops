@@ -530,7 +530,11 @@ function mentionsIn(sentence, sectionKind) {
     const floor = lo ?? hi ?? (/decades$/i.test(m[0]) ? 2 : 1);
     const ceiling = lo !== null && hi !== null ? hi : null;
     if (!Number.isFinite(floor) || floor <= 0) continue;
-    consider(at, at + m[0].length, floor * 10, ceiling === null ? null : ceiling * 10, 'year');
+    // "half a decade" is five years: the modifier sits before the unit, which
+    // DECADE_RE reads as a plain "a decade" (#8922).
+    const half = /\bhalf\s+(?:an?\s+)?$/i.test(lead);
+    const years = (count) => count * (half ? 5 : 10);
+    consider(at, at + m[0].length, years(floor), ceiling === null ? null : years(ceiling), 'year');
   }
 
   const zh = sentence.includes('年') && ZH_EXPERIENCE.test(sentence) ? zhMentionsIn(sentence, sectionKind) : [];
