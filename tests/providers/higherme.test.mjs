@@ -57,14 +57,16 @@ try {
         row(5, { attributes: { title: '' } }),
         { id: null, attributes: { title: 'No id', status: 'published' } },
         row('\uD800'),
+        row(' 7 ', { attributes: { title: 'Padded id' } }),
       ]);
     },
   };
   const jobs = await p.fetch({ name: 'ExampleCo', careers_url: 'https://app.higherme.com/careers/acme-co' }, ctx);
-  check(jobs.length === 2, `fetch keeps published, visible rows with id and title (got ${jobs.length})`);
+  check(jobs.length === 3, `fetch keeps published, visible rows with id and title (got ${jobs.length})`);
   check(jobs[0].title === 'Server & Host' && jobs[0].url === 'https://app.higherme.com/jobs/1' && jobs[0].location === 'Springfield, Illinois, United States', 'row is normalized and the title entity is decoded');
   check(jobs[1].url === 'https://app.higherme.com/jobs/abc%2Fdef', 'a host-controlled id is encoded in the url');
   check(JSON.stringify(jobs[0].listingIdentity) === JSON.stringify({ ats_provider: 'higherme', board_slug: 'acme-co', posting_id: '1' }), 'listingIdentity carries provider, brand and payload id');
+  check(jobs[2].url === 'https://app.higherme.com/jobs/7' && !('listingIdentity' in jobs[2]), 'a padded payload id keeps the posting but gets no listingIdentity');
   check(calls.length === 1 && calls.every((c) => c.opts?.redirect === 'error'), 'every request passes redirect: "error"');
   check(calls[0].url.startsWith('https://api.higherme.com/classic/jobs?') && decodeURIComponent(calls[0].url).includes('filters[brand.id]=acme-co'), 'the request is filtered by the entry brand');
 

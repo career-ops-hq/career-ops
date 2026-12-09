@@ -68,12 +68,14 @@ try {
     row(14, { locations: [] , publishTime: 'not a date' }),
     { aliasPosition: 'No id' },
     row('\uD800'),
+    row(' 42 ', { aliasPosition: 'Padded id' }),
   ]), calls));
-  check(jobs.length === 3, `fetch keeps rows with an id and a title (got ${jobs.length})`);
+  check(jobs.length === 4, `fetch keeps rows with an id and a title (got ${jobs.length})`);
   check(jobs[0].title === 'Chef & Baker' && jobs[0].url === 'https://harri.com/AcmeKitchen/job/11' && jobs[0].company === 'Acme Kitchen' && jobs[0].location === 'Leeds, England, United Kingdom', 'row is normalized and the title entity decoded');
   check(jobs[0].postedAt === Date.parse('2026-12-01T10:00:00Z') && jobs[2].postedAt === undefined, 'postedAt is parsed, and a bad date is omitted (NaN-safe)');
   check(jobs[1].url === 'https://harri.com/AcmeKitchen/job/x%2Fy', 'a host-controlled id is encoded in the url');
   check(JSON.stringify(jobs[0].listingIdentity) === JSON.stringify({ ats_provider: 'harri', board_slug: 'AcmeKitchen', posting_id: '11' }), 'listingIdentity carries provider, slug (as configured) and payload id');
+  check(jobs[3].url === 'https://harri.com/AcmeKitchen/job/42' && !('listingIdentity' in jobs[3]), 'a padded payload id keeps the posting but gets no listingIdentity');
   check(calls.length === 2 && calls.every((c) => c.opts?.redirect === 'error'), 'the profile lookup and the search both pass redirect: "error"');
   const body = JSON.parse(calls[1].opts.body);
   check(calls[1].opts.method === 'POST' && body.brand_level_ids[0] === 4242 && body.size === 100 && body.start === 0, 'the search is a POST for the resolved brand id, 100 per page');

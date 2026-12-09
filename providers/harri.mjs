@@ -99,7 +99,8 @@ export function parseHarriPage(json, slug, company) {
       url: `https://harri.com/${baseSlug}/job/${seg}`,
       company: clean(row.brand?.name) || company,
       location: places.join(' | '),
-      listingIdentity: { ats_provider: 'harri', board_slug: slug, posting_id: id },
+      // The payload's own id, never trimmed: a padded id keeps the posting but gets no identity.
+      ...(row.id !== undefined && id === String(row.id) ? { listingIdentity: { ats_provider: 'harri', board_slug: slug, posting_id: id } } : {}),
     };
     const postedAt = toEpochMs(row.publishTime);
     if (postedAt !== undefined) job.postedAt = postedAt;
