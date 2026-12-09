@@ -101,3 +101,16 @@ test('apply_ats_comp leaves the report alone without ats_comp in the notes', { s
   const out = runApply({ '042-example-co-2026-01-01.md': blank }, 'note: curated');
   assert.equal(out['042-example-co-2026-01-01.md'], blank);
 });
+
+test('apply_ats_comp reads the appended cell, not ats_comp= text inside a note', { skip: !FN }, () => {
+  const blank = report('advertised_comp: null');
+  const out = runApply({ '042-example-co-2026-01-01.md': blank },
+    'note: previous ats_comp=90000 USD | ats_comp=120000-160000 USD');
+  assert.equal(readMachineSummary(out['042-example-co-2026-01-01.md']).comp_min, 120000);
+});
+
+test('apply_ats_comp ignores ats_comp= that appears only inside a note', { skip: !FN }, () => {
+  const blank = report('advertised_comp: null');
+  const out = runApply({ '042-example-co-2026-01-01.md': blank }, 'note: previous ats_comp=90000 USD');
+  assert.equal(out['042-example-co-2026-01-01.md'], blank);
+});

@@ -1242,8 +1242,13 @@ has_report_file() {
 # failure here never fails the offer.
 apply_ats_comp() {
   local report_num="$1" notes="$2" ats f
-  [[ "$notes" == *ats_comp=* ]] || return 0
-  ats="${notes#*ats_comp=}"
+  if [[ "$notes" == ats_comp=* ]]; then
+    ats="${notes#ats_comp=}"
+  elif [[ "$notes" == *" | ats_comp="* ]]; then
+    ats="${notes##* | ats_comp=}"
+  else
+    return 0
+  fi
   ats="${ats%% | *}"
   [[ -n "$ats" ]] || return 0
   for f in "$REPORTS_DIR/${report_num}"-*.md; do
