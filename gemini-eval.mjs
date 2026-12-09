@@ -13,7 +13,8 @@ if (process.platform === 'win32') {
  * gemini-eval.mjs — Gemini-powered Job Offer Evaluator for career-ops
  *
  * A free-tier alternative to the Claude-based pipeline.
- * Reads evaluation logic from modes/oferta.md + modes/_shared.md,
+ * Reads evaluation logic from modes/oferta.md + modes/_shared.md (plus the
+ * market layers language.modes_dir selects, via lib/eval-mode-files.mjs),
  * reads the user's resume from cv.md, and evaluates a Job Description
  * passed as a command-line argument.
  *
@@ -43,9 +44,8 @@ if (process.platform === 'win32') {
  * `modelName` below and the `--model` examples accordingly.
  */
 
-import { createHash } from 'crypto';
-import { readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync } from 'fs';
-import { join, dirname, resolve, relative, isAbsolute } from 'path';
+import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'fs';
+import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { TokenAccumulator, formatBreakdown, normalizeGeminiUsage } from './utils/token-tracker.mjs';
 import { redactIfEnabled } from './utils/privacy-filter.mjs';
@@ -58,12 +58,13 @@ const tracker = new TokenAccumulator();
 tracker.recordZeroToken('scan');
 tracker.recordZeroToken('pdf payload');
 import { execFileSync } from 'child_process';
-import { outputLanguageInstruction, parseOutputLanguage } from './profile-language.mjs';
+import { outputLanguageInstruction, parseModesDir, parseOutputLanguage } from './profile-language.mjs';
+import { assembleEvalModeText, describeEvalModeFiles, resolveEvalModeFiles } from './lib/eval-mode-files.mjs';
 import {
   formatReportNumber, releaseReportNumbers, reserveReportNumbers,
 } from './reserve-report-num.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
-import { loadYaml } from './lib/yaml-document.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
 
 // ---------------------------------------------------------------------------
 // Bootstrap: load .env before anything else
@@ -100,9 +101,6 @@ const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 
 const PATHS = {
-  // Primary evaluation logic lives in these two mode files (default values)
-  shared:      join(CODE_ROOT, 'modes', '_shared.md'),
-  oferta:      join(CODE_ROOT, 'modes', 'oferta.md'),
   // Canonical skill path referenced in Issue #344
   evaluate:    join(CODE_ROOT, '.claude', 'skills', 'career-ops', 'SKILL.md'),
   cv:          join(DATA_ROOT, 'cv.md'),
@@ -114,114 +112,17 @@ const PATHS = {
   trackerAdditions: join(DATA_ROOT, 'batch', 'tracker-additions'),
 };
 
-// Determine the localization modes directory/directories and evaluation filename
-// dynamically from config/profile.yml. language.modes_dir may be a single string
-// (one declared market — the historical, still-default shape) or an array of
-// strings (multiple simultaneously-declared candidate markets, #3793). The FIRST
-// declared market is always "primary": it supplies the evaluation-mode file
-// (oferta.md/angebot.md/...), because Block A-F evaluation logic can only run
-// from one such file at a time. Every declared market's _shared.md is loaded
-// into context (see below) so the agent can judge, from the JD's own signals —
-// never from JD language alone — which declared market actually applies.
-let modesDirs = ['modes'];
-let evalFilename = 'oferta.md';
-
 function stripBom(str) {
   return str.charCodeAt(0) === 0xFEFF ? str.slice(1) : str;
 }
 
-/** Validate one modes_dir candidate: must stay inside the project root and exist. */
-function resolveModesDirCandidate(customModesDir) {
-  if (typeof customModesDir !== 'string' || !customModesDir.trim()) return null;
-  const dirPath = resolve(CODE_ROOT, customModesDir);
-  const rel = relative(CODE_ROOT, dirPath);
-  if (rel.startsWith('..') || isAbsolute(customModesDir)) {
-    console.warn(`⚠️   modes_dir "${customModesDir}" escapes project root; skipping`);
-    return null;
-  }
-  if (!existsSync(dirPath)) {
-    console.warn(`⚠️   modes_dir "${customModesDir}" not found; skipping`);
-    return null;
-  }
-  return customModesDir;
-}
-
-// Same recognition as resolveEvalModeFile in web/src/lib/career-ops.ts: the
-// evaluation mode is the markdown file whose title states the block range it
-// produces (A-F, A-G, or A-H; the dash may be ASCII or typographic). A
-// filename allow-list goes stale whenever a market ships under a new name
-// (#6398: annuncio, vacature, gonggo, lowongan, offer, tuyen-dung).
-const EVAL_MODE_TITLE_RE = /A[-\u2010-\u2015][F-H]/;
-
-function findEvaluationModeFile(dir) {
-  let names;
-  try {
-    names = readdirSync(join(CODE_ROOT, dir));
-  } catch {
-    return null;
-  }
-  for (const name of names.sort()) {
-    if (!name.endsWith('.md') || name.startsWith('_') || name === 'README.md') continue;
-    try {
-      const first = readFileSync(join(CODE_ROOT, dir, name), 'utf8').split('\n', 1)[0] ?? '';
-      if (EVAL_MODE_TITLE_RE.test(first)) return name;
-    } catch {
-      // Unreadable file — keep looking.
-    }
-  }
-  return null;
-}
-
-if (existsSync(PATHS.profileYml)) {
-  try {
-    const yamlContent = stripBom(readFileSync(PATHS.profileYml, 'utf-8'));
-    const profile = loadYaml(yamlContent);
-    const rawModesDir = profile && profile.language && profile.language.modes_dir;
-    if (rawModesDir) {
-      const candidates = Array.isArray(rawModesDir) ? rawModesDir : [rawModesDir];
-      // modes/_markets.md "Multiple simultaneous target markets": the FIRST declared entry
-      // is always primary. Resolve IT first, before touching the rest — an
-      // unusable primary falls back to the DEFAULT evaluation mode, and must
-      // NEVER silently promote a later declared market into the primary slot
-      // (that would evaluate against the wrong market's A-F rules without
-      // anyone asking for it).
-      const primaryRaw = candidates[0];
-      const primaryDir = resolveModesDirCandidate(primaryRaw);
-      const primaryEvalFile = primaryDir && findEvaluationModeFile(primaryDir);
-      const extras = candidates.slice(1).map(resolveModesDirCandidate).filter(Boolean);
-      if (primaryDir && primaryEvalFile) {
-        // Primary resolved. Any further declared markets only need to exist —
-        // they contribute _shared.md context (below), never an evaluation
-        // mode file of their own.
-        modesDirs = [primaryDir, ...extras];
-        evalFilename = primaryEvalFile;
-      } else {
-        // Primary directory exists but has no recognizable evaluation-mode
-        // file in it — fall back to the default (modes/oferta.md), not to
-        // any secondary declared market.
-        if (primaryDir) {
-          console.warn(`⚠️   No matching evaluation file found in ${primaryDir}; using default modes/oferta.md`);
-        }
-        // The primary may still have useful _shared.md context even when its
-        // evaluation file is missing. Keep it after the default evaluation
-        // directory, then append valid secondary markets.
-        modesDirs = ['modes', ...(primaryDir && primaryDir !== 'modes' ? [primaryDir] : []), ...extras.filter((dir) => dir !== 'modes' && dir !== primaryDir)];
-      }
-      // else: resolveModesDirCandidate(primaryRaw) already warned why the
-      // primary itself could not be resolved; falling through to the default
-      // modes/oferta.md below.
-    }
-  } catch (err) {
-    console.warn(`⚠️   Could not parse config/profile.yml: ${err.message}`);
-  }
-}
-
-const modesDir = modesDirs[0];
-PATHS.shared = join(CODE_ROOT, modesDir, '_shared.md');
-PATHS.oferta = join(CODE_ROOT, modesDir, evalFilename);
-// Additional declared markets (modes_dir given as an array with 2+ entries):
-// their _shared.md files are read alongside the primary one further below.
-const extraModesDirs = modesDirs.slice(1);
+// language.modes_dir picks the market layers read on top of the English canon.
+// lib/eval-mode-files.mjs owns that resolution for every engine.
+const modeFiles = resolveEvalModeFiles(
+  CODE_ROOT,
+  existsSync(PATHS.profileYml) ? parseModesDir(readFileSync(PATHS.profileYml, 'utf-8')) : undefined,
+);
+for (const warning of modeFiles.warnings) console.warn(`⚠️   ${warning}`);
 
 // ---------------------------------------------------------------------------
 // CLI argument parsing
@@ -414,33 +315,11 @@ function validateEvaluationShape(text) {
 // ---------------------------------------------------------------------------
 console.log('\n📂  Loading context files...');
 
-const sharedLabel = join(modesDir, '_shared.md').replace(/\\/g, '/');
-const ofertaLabel = join(modesDir, evalFilename).replace(/\\/g, '/');
-let sharedContext    = readFile(PATHS.shared,      sharedLabel);
-const ofertaLogic    = readFile(PATHS.oferta,      ofertaLabel);
-// Market evaluation files are a layer over the canonical procedure: they cite
-// its gates, provenance rule and scoring bands, then add local vocabulary.
-// The web focused-evaluation path keeps those canonical rules and appends
-// market text as context that does not replace them (evaluation-options.mjs,
-// "MARKET CONTEXT (canonical scoring rules still apply)"). Gemini inlines
-// both, in that order. modes/oferta.md itself is not included twice.
-const CANONICAL_OFERTA_REL = 'modes/oferta.md';
-const MARKET_CONTEXT_MARK = '\n\n--- MARKET CONTEXT (canonical scoring rules still apply) ---\n';
-const resolvedOfertaRel = relative(CODE_ROOT, PATHS.oferta).replaceAll('\\', '/');
-const ofertaPrompt = resolvedOfertaRel === CANONICAL_OFERTA_REL
-  ? ofertaLogic
-  : `${readFile(join(CODE_ROOT, CANONICAL_OFERTA_REL), CANONICAL_OFERTA_REL)}${MARKET_CONTEXT_MARK}${ofertaLogic}`;
-
-// Multi-market (#3793): fold in every OTHER declared market's _shared.md so the
-// agent has all declared candidates' vocabulary/legal-concept context, not just
-// the primary one. It must pick per-JD by market signal (hiring-entity
-// jurisdiction, currency, benefits/legal vocabulary), never by JD language alone
-// — see modes/_markets.md "Multiple simultaneous target markets".
-for (const extraDir of extraModesDirs) {
-  const extraLabel = join(extraDir, '_shared.md').replace(/\\/g, '/');
-  const extraContent = readFile(join(CODE_ROOT, extraDir, '_shared.md'), extraLabel);
-  sharedContext += `\n\n--- Additional declared market: ${extraDir} (${extraLabel}) ---\n${extraContent}`;
-}
+const { sharedContent: sharedContext, evaluationContent: ofertaPrompt } = assembleEvalModeText(
+  modeFiles,
+  (rel) => readFile(join(CODE_ROOT, rel), rel),
+);
+console.log(`🧭  Mode files: ${describeEvalModeFiles(modeFiles)}`);
 // Opt-in privacy filter (privacy.redact_contact_info in config/profile.yml):
 // keep name/contact details out of the prompt sent to the model.
 const profileYmlRaw  = readFile(PATHS.profileYml,  'config/profile.yml');
@@ -471,20 +350,7 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
 });
 
 if (contextOnly) {
-  const resolvedEvalMode = relative(CODE_ROOT, PATHS.oferta).replaceAll('\\', '/');
-  console.log(`🧭  Evaluation mode: ${resolvedEvalMode}`);
-  // Fingerprints of the strings actually concatenated into the prompt, so a
-  // test can check order without printing the mode files (they name _custom.md,
-  // and an absent _custom.md must stay silent on stdout).
-  const evaluationFingerprint = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
-  if (resolvedEvalMode === CANONICAL_OFERTA_REL) {
-    console.log(`🧭  Evaluation stack: ${CANONICAL_OFERTA_REL} ${evaluationFingerprint(ofertaPrompt)}`);
-  } else {
-    const splitAt = ofertaPrompt.indexOf(MARKET_CONTEXT_MARK);
-    const prefix = splitAt === -1 ? '' : ofertaPrompt.slice(0, splitAt);
-    const suffix = splitAt === -1 ? '' : ofertaPrompt.slice(splitAt + MARKET_CONTEXT_MARK.length);
-    console.log(`🧭  Evaluation stack: ${CANONICAL_OFERTA_REL} ${evaluationFingerprint(prefix)} -> ${resolvedEvalMode} ${evaluationFingerprint(suffix)}`);
-  }
+  console.log(`🧭  Evaluation mode: ${modeFiles.evalModeFile}`);
 }
 
 // Log token budget info
@@ -580,7 +446,7 @@ try {
   // payload and the transmitted one are the same request. The SDK issues its own
   // global fetch, so the ambient interceptor is the backstop for anything this
   // reconstruction misses.
-  const userTurn = `JOB DESCRIPTION TO EVALUATE:\n\n${jdText}`;
+  const userTurn = untrustedInput(jdText);
   assertGoogleRequestAllowed({
     systemInstruction: systemPrompt,
     turns: [userTurn],

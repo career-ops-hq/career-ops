@@ -53,7 +53,24 @@ Options:
     process.exit(0);
   }
 
-  const url = args[0];
+  // A mistyped flag used to be read as part of the positional arguments (or
+  // silently dropped after the URL), so `fetch-jd.mjs --page-only <url>` probed
+  // "--page-only" as the URL and `fetch-jd.mjs <url> --pageonyl` fetched with
+  // the API path the caller meant to skip — each reported as a plain miss at
+  // exit 1, indistinguishable from "the posting is not there".
+  const unknown = args.filter((arg) => arg.startsWith('-') && arg !== '--page-only');
+  if (unknown.length) {
+    console.error(`fetch-jd: unknown option(s): ${unknown.join(', ')}`);
+    console.error('usage: node fetch-jd.mjs <url> [--page-only]');
+    process.exit(1);
+  }
+  const positional = args.filter((arg) => !arg.startsWith('-'));
+  if (positional.length > 1) {
+    console.error(`fetch-jd: expected exactly one URL, got ${positional.length} arguments`);
+    console.error('usage: node fetch-jd.mjs <url> [--page-only]');
+    process.exit(1);
+  }
+  const url = positional[0];
 
   if (!url) {
     console.error('usage: node fetch-jd.mjs <url>');
@@ -63,7 +80,7 @@ Options:
   // Tier 1: the ATS's public API. Tier 2: the page's own JSON-LD JobPosting, for
   // template-driven boards no API covers (Phenom, bespoke sites) whose visible
   // HTML carries no JD at all.
-  const result = (args[1] === '--page-only' ? null : await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS))
+  const result = (args.includes('--page-only') ? null : await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS))
     ?? (await fetchJdFromPage(url, TEXT_CAP, TIMEOUT_MS));
   // No stderr, by design: the caller's browser/WebFetch fallback is the
   // intended next step, and warning on every non-covered host would make the

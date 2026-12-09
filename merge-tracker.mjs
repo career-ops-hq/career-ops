@@ -35,7 +35,7 @@ import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnset
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
 import { atsVendorOf } from './ats-vendor.mjs';
-import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, containedReportTarget, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
+import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
 import { normalizeUrl, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
@@ -590,17 +590,22 @@ export async function mergeTracker(options = {}) {
    *   it is empty, so the backfill can report the two cases separately.
    */
   /**
-   * The absolute path a report cell's link resolves to under REPORTS_ROOT,
-   * without touching the filesystem: null when there is no link or it escapes
-   * REPORTS_ROOT. resolveReportPath() adds the is-a-file check.
+   * The absolute path a report cell's link names under REPORTS_ROOT, without
+   * touching the filesystem: null when there is no link or the spelling escapes
+   * REPORTS_ROOT.
+   *
+   * Deliberately the lexical half (reportLinkPath), not containedReportTarget():
+   * every use here compares two cells by path and reads neither file, and this
+   * runs once per tracker row per addition, under the lock. The canonical guard
+   * is not dropped, it lives where a report is actually read —
+   * resolveReportPath() below, and containedReportFile() in dedup-tracker.mjs
+   * and verify-pipeline.mjs.
    *
    * @param {string} reportField - Report cell, e.g. `[42](reports/042-acme.md)`.
    * @returns {string|null}
    */
   function resolveReportTarget(reportField) {
-    // Containment lives in tracker-utils so dedup-tracker.mjs applies the same
-    // rule when it reads reports — see containedReportTarget().
-    return containedReportTarget(reportField, REPORTS_ROOT);
+    return reportLinkPath(reportField, REPORTS_ROOT);
   }
 
   /**
@@ -2372,8 +2377,10 @@ export async function mergeTracker(options = {}) {
         const addPath = resolveReportPath(addition.report);
         if (addPath) {
           // addPath is already a confirmed file, so an existing row whose link
-          // resolves to the same string names that same file: no stat needed.
-          // Statting every row here cost two syscalls per tracker row for each
+          // resolves to the same string names that same file: no stat needed,
+          // and no canonical inspection either — the spelling settles it, and a
+          // row that spells addPath inherits addPath's containment. Statting (or
+          // resolving) every row here cost syscalls per tracker row for each
           // addition, under the tracker lock.
           duplicate = existingApps.find(app => resolveReportTarget(app.report) === addPath && !urlDiffers(app));
           if (duplicate) { dupReason = 'report-file'; reportNumMatched = true; }

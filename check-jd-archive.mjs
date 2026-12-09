@@ -77,7 +77,7 @@ import { readFileSync, readdirSync, existsSync, mkdtempSync, mkdirSync, writeFil
 import { join, dirname, basename, relative, isAbsolute } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
-import { flagValue } from './lib/cli-flags.mjs';
+import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { findCaptureForReport } from './jd-capture.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { resolveColumns, parseTrackerRow, extractTrackerReportNumbers } from './tracker-parse.mjs';
@@ -117,18 +117,8 @@ const USAGE = `Usage:
   node check-jd-archive.mjs --self-test           # run the in-memory test suite
   node check-jd-archive.mjs --help                # print this usage block and exit`;
 
-// --- CLI args ---
-const args = process.argv.slice(2);
-const summaryMode = args.includes('--summary');
-const selfTestMode = args.includes('--self-test');
-// A path flag given with nothing after it (`--tracker` as the last argument,
-// or `--tracker $EMPTY` unquoted) reads as '', the same as `--tracker=`, so
-// the check below refuses it instead of treating the flag as absent.
-const pathFlag = (flag) => flagValue(args, flag) ?? (args.includes(flag) ? '' : null);
-const reportsDirArg = pathFlag('--reports-dir');
-const jdsDirArg = flagValue(args, '--jds-dir') ?? null;
-const trackerArg = pathFlag('--tracker');
-const noTrackerMode = args.includes('--no-tracker');
+const PATH_FLAGS = ['--reports-dir', '--jds-dir', '--tracker'];
+const KNOWN_FLAGS = [...PATH_FLAGS, '--summary', '--no-tracker', '--self-test', '--help', '-h'];
 
 // --- Report filename parsing ---
 // reports/{###}-{company-slug}-{YYYY-MM-DD}.md (AGENTS.md "Save report .md").
@@ -299,6 +289,11 @@ const NON_CONTENT_MARKERS = [
     category: '404-shell',
     reason: 'looks like a 404 / page-not-found shell, not a posting',
     re: /(404\s*(?:error|not found)|page not found|this job posting is no longer available)/i,
+  },
+  {
+    category: 'access-denied',
+    reason: 'looks like an Access Denied bot-block page, not a posting',
+    re: /(you don['’]t have permission to access\b[^\n]*\bon this server|reference\s*#([\w.]+)\s+https?:\/\/errors\.edgesuite\.net\/\2\b)/i,
   },
   {
     category: 'paywall',
@@ -1264,30 +1259,31 @@ function runSelfTest() {
 
 // --- Run (CLI only; guarded so the module is safely importable for tests) ---
 if (isMainModule(import.meta.url)) {
-  if (args.includes('--help') || args.includes('-h')) {
-    console.log(USAGE);
-    process.exit(0);
-  }
+  const args = process.argv.slice(2);
+  validateFlags(args, KNOWN_FLAGS, USAGE, {
+    valueFlags: PATH_FLAGS,
+    requireOperand: true,
+    usageExitCode: 2,
+  });
 
-  if (selfTestMode) {
-    runSelfTest();
-  }
-
-  // An explicit --reports-dir or --tracker names the data to check, so a path
-  // that does not exist is an error, not an empty archive: a mistyped
-  // --reports-dir passed as "no report files found", and a mistyped --tracker
-  // silently dropped the tracker join. Only the defaults may be absent (a fresh
-  // install has neither). Exit 2, not 1: 1 means a report has no archived JD.
-  // --jds-dir is left alone: a missing capture folder already shows, as every
-  // report without an embedded JD is listed. An empty or missing value
-  // (`--tracker=`, `--tracker ""`, or `--tracker` with nothing after it) is
-  // refused too, rather than read as the flag being absent and the default
-  // checked in its place.
-  for (const [flag, value] of [['--reports-dir', reportsDirArg], ['--tracker', noTrackerMode ? null : trackerArg]]) {
-    if (value === '') {
+  for (const flag of PATH_FLAGS) {
+    if (flagValue(args, flag) === '') {
       console.error(`check-jd-archive: ${flag} requires a path`);
       process.exit(2);
     }
+  }
+
+  if (args.includes('--self-test')) {
+    runSelfTest();
+  }
+
+  const reportsDirArg = flagValue(args, '--reports-dir');
+  const jdsDirArg = flagValue(args, '--jds-dir');
+  const trackerArg = args.includes('--no-tracker') ? null : flagValue(args, '--tracker');
+
+  // Missing explicit report or tracker paths would silently skip selected data.
+  // A missing capture directory is allowed because reports may embed their JDs.
+  for (const [flag, value] of [['--reports-dir', reportsDirArg], ['--tracker', trackerArg]]) {
     if (value && !existsSync(value)) {
       console.error(`check-jd-archive: ${flag} not found: ${value}`);
       process.exit(2);
@@ -1296,12 +1292,12 @@ if (isMainModule(import.meta.url)) {
 
   const reportsDir = reportsDirArg || DEFAULT_REPORTS_DIR;
   const jdsDir = jdsDirArg || DEFAULT_JDS_DIR;
-  const trackerPath = noTrackerMode ? null : (trackerArg || DEFAULT_TRACKER_PATH);
+  const trackerPath = trackerArg === null ? null : (trackerArg ?? DEFAULT_TRACKER_PATH);
 
   const result = checkJdArchive(reportsDir, jdsDir, { trackerPath });
   const unarchivedApplications = findUnarchivedApplications(trackerPath, reportsDir, jdsDir);
 
-  if (summaryMode) {
+  if (args.includes('--summary')) {
     printSummary(result);
     printUnarchivedApplications(unarchivedApplications);
   } else {

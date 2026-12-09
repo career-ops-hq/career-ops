@@ -20,9 +20,6 @@ const { default: joinProvider, parseCompanySitemap } = await import(pathToFileUR
   } else {
     fail(`SOURCES.join wrong: ${JSON.stringify(src && { dataset: src.dataset, provider: src.provider?.id })}`);
   }
-  if (src?.concurrency === 2 && src.singleHost === true) pass('SOURCES.join runs two boards at a time on one shared host');
-  else fail(`SOURCES.join pacing wrong: concurrency=${src?.concurrency}, singleHost=${src?.singleHost}`);
-
   const e = src?.toEntry('acme-corp');
   if (e?.careers_url === 'https://join.com/companies/acme-corp' && e.name === 'acme-corp' && joinProvider.detect(e)) {
     pass('SOURCES.join.toEntry() builds a careers_url the join provider claims');

@@ -481,10 +481,10 @@ for (const [label, detailImpl] of [
 // records anything. The ctx `extra` argument carries the counting sleep so the
 // assertion is driven by the real production code path.
 //
-// INTER_PAGE_DELAY_MS is 250 (workday.mjs). That value is not re-exported, but
-// the test can infer it from the observed calls: every call must be exactly 250.
+// INTER_PAGE_DELAY_MS is 150 (workday.mjs). That value is not re-exported, but
+// the test can infer it from the observed calls: every call must be exactly 150.
 {
-  const EXPECTED_DELAY_MS = 250; // matches INTER_PAGE_DELAY_MS in workday.mjs
+  const EXPECTED_DELAY_MS = 150; // matches INTER_PAGE_DELAY_MS in workday.mjs
   // Four placeholder postings: first costs zero sleeps, the next three each cost
   // one, for a total of three sleep calls — one fewer than the number attempted.
   const PAGE_WITH_PLACEHOLDERS = {

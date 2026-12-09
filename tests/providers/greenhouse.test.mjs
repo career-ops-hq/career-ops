@@ -786,6 +786,33 @@ try {
     };
     const details = (calls) => calls.filter((c) => /\/jobs\/\d+$/.test(c.url));
 
+    // The fetchDetails hint is only offered where the opt-in would act: a title
+    // filter to narrow the reads to. The full ATS scan passes none.
+    const warnings = async (ctx) => {
+      const seen = [];
+      const warn = console.warn; const err = console.error;
+      console.warn = (m) => { seen.push(String(m)); }; console.error = () => {};
+      try {
+        await greenhouse.fetch({ name: 'Big', careers_url: 'https://job-boards.greenhouse.io/big' }, {
+          sleep: async () => {},
+          fetchJson: async (url) => {
+            if (url.includes('content=true')) throw tooLarge();
+            return structuredClone(listing);
+          },
+          ...ctx,
+        });
+      } finally { console.warn = warn; console.error = err; }
+      return seen.filter((m) => m.includes('board too large'));
+    };
+    const withFilter = await warnings({ titleWanted: (t) => /strategy/i.test(t) });
+    const noFilter = await warnings({});
+    if (withFilter.length === 1 && withFilter[0].includes('greenhouse.fetchDetails')
+      && noFilter.length === 1 && !noFilter[0].includes('fetchDetails')) {
+      pass('greenhouse.fetch() suggests fetchDetails for an oversized board only when a title filter would narrow the reads');
+    } else {
+      fail(`greenhouse oversized hint withFilter=${JSON.stringify(withFilter)} noFilter=${JSON.stringify(noFilter)}`);
+    }
+
     const on = await run(optIn);
     const strat = on.rows.find((r) => r.title === 'Strategy Manager');
     const welder = on.rows.find((r) => r.title === 'Welder');

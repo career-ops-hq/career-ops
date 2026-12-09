@@ -1,3 +1,4 @@
+// @ts-check
 // Same-origin / loopback guard for the local dashboard's API surface.
 //
 // The dashboard is local-first: its /api routes spawn child processes and read
@@ -42,7 +43,12 @@
 // directly, this module answers callers who arrive through a browser the user
 // already trusts.
 
-/** Lowercase a Host/authority, drop the port, unwrap a bracketed IPv6 literal. */
+/**
+ * Lowercase a Host/authority, drop the port, unwrap a bracketed IPv6 literal.
+ *
+ * @param {string | null | undefined} hostHeader
+ * @returns {string}
+ */
 export function normalizeHost(hostHeader) {
   if (!hostHeader) return "";
   const host = String(hostHeader).trim().toLowerCase();
@@ -56,7 +62,12 @@ export function normalizeHost(hostHeader) {
   return host.slice(0, colon);
 }
 
-/** True for localhost, the whole 127.0.0.0/8 range, and the IPv6 loopback. */
+/**
+ * True for localhost, the whole 127.0.0.0/8 range, and the IPv6 loopback.
+ *
+ * @param {string | null | undefined} host
+ * @returns {boolean}
+ */
 export function isLoopbackHost(host) {
   const h = normalizeHost(host);
   if (h === "localhost" || h === "::1") return true;
@@ -74,6 +85,9 @@ export function isLoopbackHost(host) {
  *
  * Anything the URL parser refuses falls back to the plain string form, so an
  * unparseable entry still matches itself rather than vanishing from the list.
+ *
+ * @param {string | null | undefined} origin
+ * @returns {string}
  */
 export function normalizeOrigin(origin) {
   if (!origin) return "";
@@ -95,6 +109,9 @@ export function normalizeOrigin(origin) {
  * Parse the origin allowlist ("chrome-extension://abc, http://localhost:3000")
  * into a Set. Unset or blank means an empty Set: no extra origin is trusted
  * unless the user names it, so the guard's default behaviour is unchanged.
+ *
+ * @param {string | undefined} envValue
+ * @returns {Set<string>}
  */
 export function parseAllowedOrigins(envValue) {
   const out = new Set();
@@ -106,7 +123,12 @@ export function parseAllowedOrigins(envValue) {
   return out;
 }
 
-/** Parse the opt-in env value ("host1, host2:port host3") into a Set of hosts. */
+/**
+ * Parse the opt-in env value ("host1, host2:port host3") into a Set of hosts.
+ *
+ * @param {string | undefined} envValue
+ * @returns {Set<string>}
+ */
 export function parseAllowedHosts(envValue) {
   const out = new Set();
   if (!envValue) return out;
@@ -117,6 +139,7 @@ export function parseAllowedHosts(envValue) {
   return out;
 }
 
+/** @param {string} reason */
 function block(reason) {
   return { ok: false, status: 403, reason };
 }

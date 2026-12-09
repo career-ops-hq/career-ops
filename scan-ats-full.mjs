@@ -60,14 +60,14 @@
  */
 
 import { captureWorkplaceEvidence } from './providers/_country.mjs';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream } from 'fs';
+import { readFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream } from 'fs';
 import { finished } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import { createHash } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { renameSyncWithRetry } from './tracker-utils.mjs';
+import { renameSyncWithRetry, writeFileAtomic } from './tracker-utils.mjs';
 
 import { makeHttpCtx, fetchJson, fetchText, fetchTextHead, fetchTextStream } from './providers/_http.mjs';
 import { withConnectionScope, withAbortScope } from './providers/_connection-scope.mjs';
@@ -75,7 +75,7 @@ import { isResolverFailure, dnsPacingStats } from './providers/_dns-cache.mjs';
 import greenhouse from './providers/greenhouse.mjs';
 import lever from './providers/lever.mjs';
 import ashby from './providers/ashby.mjs';
-import workday, { WORKDAY_TRUNCATED_REASON } from './providers/workday.mjs';
+import workday, { WORKDAY_CONCURRENCY, WORKDAY_TRUNCATED_REASON } from './providers/workday.mjs';
 import icims from './providers/icims.mjs';
 import bamboohr from './providers/bamboohr.mjs';
 import paylocity, { boardUrl as paylocityBoardUrl } from './providers/paylocity.mjs';
@@ -149,6 +149,11 @@ const PAYLOCITY_CONCURRENCY = 2;
 // than two workers was no faster and, from four, lost boards whose retries ran
 // out.
 const JOIN_CONCURRENCY = 2;
+// boards-api.greenhouse.io answers a sustained sweep at SINGLE_HOST_CONCURRENCY
+// with HTTP 429 and rate-limit 403s a few thousand boards in, which stops the
+// source (see SUSTAINED_429_LIMIT). Each board is one list request carrying
+// every posting body, so fewer workers is what lowers the request rate here.
+const GREENHOUSE_CONCURRENCY = 2;
 // A refusing resolver fails every lookup in milliseconds, so a sweep that
 // keeps going just feeds it (#2229). Stop after this many consecutive
 // resolver-level failures — high enough that a handful of unlucky boards
@@ -166,7 +171,10 @@ const CHECKPOINT_EVERY = 500;
 const DEAD_BOARDS_PATH = path.join(DATA_ROOT, 'data/dead-boards.tsv');
 const EMPTY_BOARDS_PATH = path.join(DATA_ROOT, 'data/empty-boards.tsv');
 // A source that is still throttling after this many boards in a row (each one
-// already retried with the vendor's Retry-After) is stopped and checkpointed.
+// already retried with the vendor's Retry-After) is parked: its resume point
+// goes into the checkpoint's `parked` map and the sweep moves on to the next
+// source, because the throttle belongs to that vendor's host, not to this
+// machine. --resume continues a parked source from where it stopped.
 const SUSTAINED_429_LIMIT = 8;
 
 export function loadCheckpoint(file = CHECKPOINT_PATH) {
@@ -180,6 +188,7 @@ export function loadCheckpoint(file = CHECKPOINT_PATH) {
     // persist `startAt + resumeAt === NaN` into every later checkpoint — a state
     // no subsequent resume can recover from. Reject the malformed record instead.
     if (cp.current !== null && cp.current !== undefined && !validCheckpointCurrent(cp.current)) return null;
+    if (cp.parked !== undefined && !validParkedSources(cp.parked)) return null;
     return cp;
   } catch {
     return null;
@@ -199,13 +208,36 @@ function validCheckpointCurrent(cur) {
     && (cur.retries === undefined || validIndexList(cur.retries));
 }
 
+// `parked` maps a source name to the same record `current` holds, for each
+// source the sweep left behind on a sustained throttle.
+function validParkedSources(parked) {
+  return parked !== null && typeof parked === 'object' && !Array.isArray(parked)
+    && Object.entries(parked).every(([name, cur]) => validCheckpointCurrent(cur) && cur.name === name);
+}
+
+/**
+ * The record a source resumes from: the checkpoint's `current` when the
+ * interrupted run was inside that source, otherwise its entry in `parked`.
+ * @param {{ current?: { name?: string } | null, parked?: Record<string, object> } | null | undefined} checkpoint
+ * @param {string} name
+ */
+export function checkpointResumeRecord(checkpoint, name) {
+  if (checkpoint?.current?.name === name) return checkpoint.current;
+  const parked = checkpoint?.parked;
+  return parked && Object.hasOwn(parked, name) ? parked[name] : null;
+}
+
 // Explains specifically what settings differed between an existing checkpoint and
 // the current run options. Returns null when the settings are compatible.
 export function checkpointMismatch(cp, opts) {
   if (!cp) return 'missing checkpoint';
   const reasons = [];
 
-  if (opts?.shuffle) {
+  // The interrupted run's shuffle counts as much as this run's: a sweep that
+  // sampled a shuffled list cannot be continued in any order (#8723).
+  if (cp.shuffle) {
+    reasons.push('the checkpoint was written by a --shuffle sweep, which cannot be resumed (order is not reproducible)');
+  } else if (opts?.shuffle) {
     reasons.push('--shuffle is set (order is not reproducible)');
   }
 
@@ -298,16 +330,24 @@ function currentScanRunId() {
   return raw;
 }
 
+function assertNotSymlink(targetPath) {
+  const st = lstatSync(targetPath, { throwIfNoEntry: false });
+  if (st?.isSymbolicLink()) {
+    throw new Error(`refusing to write through symbolic link: ${targetPath}`);
+  }
+}
+
 // Never throws: this runs from parallelEach's `finally`, so an escaping error
 // (ENOSPC, EACCES, read-only volume) would reject the whole sweep and discard
 // every in-memory match from a multi-hour run — the checkpoint killing the work
 // it exists to protect. A failed write costs resumability, not the results.
 function writeCheckpoint(cp) {
   try {
-    mkdirSync(CACHE_DIR, { recursive: true });
-    const tmp = `${CHECKPOINT_PATH}.tmp`;
-    writeFileSync(tmp, JSON.stringify(cp), 'utf-8');
-    renameSyncWithRetry(tmp, CHECKPOINT_PATH); // atomic: a crash mid-write can't corrupt the checkpoint; retries Windows contention
+    const checkpointDir = path.dirname(CHECKPOINT_PATH);
+    mkdirSync(checkpointDir, { recursive: true });
+    assertNotSymlink(checkpointDir);
+    assertNotSymlink(CHECKPOINT_PATH);
+    writeFileAtomic(CHECKPOINT_PATH, JSON.stringify(cp)); // PID+UUID temp file + flush + retry rename
     return true;
   } catch (err) {
     console.error(`\n⚠ checkpoint write failed (${err.message}) — sweep continues, --resume unavailable`);
@@ -552,8 +592,9 @@ const WORKABLE_FEED_PROVIDER = Object.freeze({
 export const SOURCES = {
   greenhouse: {
     provider: greenhouse,
-    // Whole directory behind one host — see SINGLE_HOST_CONCURRENCY.
-    concurrency: SINGLE_HOST_CONCURRENCY,
+    // Whole directory behind one host that throttles a long sweep — see
+    // GREENHOUSE_CONCURRENCY.
+    concurrency: GREENHOUSE_CONCURRENCY,
     // One host means one keep-alive pool, so per-board connection scopes would
     // only add a TLS handshake per board (see boardScope below).
     singleHost: true,
@@ -589,6 +630,11 @@ export const SOURCES = {
   },
   workday: {
     provider: workday,
+    // The provider lets WORKDAY_CONCURRENCY requests out at a time. One board
+    // more than that fills the slot a board leaves idle between its pages;
+    // more boards only queue for a request slot, and the queue time counts
+    // against each board's COMPANY_TIMEOUT_MS.
+    concurrency: WORKDAY_CONCURRENCY + 1,
     dataset: `${DATASET_BASE}/workday_companies.json`,
     // Dataset entries are "tenant|instance|site" triples.
     toEntry: (line) => {
@@ -891,6 +937,9 @@ export function parseArgs(argv) {
 // other format (join: a sitemap). The text is parsed before it is cached, so
 // the cache file always holds the array, like every other source's.
 export async function loadCompanyList(name, url, parseDataset, { cacheDir = CACHE_DIR, fetchJsonFn = fetchJson, fetchTextFn = fetchText } = {}) {
+  if (typeof name !== 'string' || !name || name === '.' || name === '..' || /[\/\\]/.test(name)) {
+    throw new Error(`invalid company cache source name: ${JSON.stringify(name)}`);
+  }
   mkdirSync(cacheDir, { recursive: true });
   const cacheFile = path.join(cacheDir, `${name}.json`);
   if (existsSync(cacheFile)) {
@@ -904,7 +953,13 @@ export async function loadCompanyList(name, url, parseDataset, { cacheDir = CACH
       ? parseDataset(await fetchTextFn(url, { timeoutMs: 30_000 }))
       : await fetchJsonFn(url, { timeoutMs: 30_000 });
     if (Array.isArray(data)) {
-      writeFileSync(cacheFile, JSON.stringify(data), 'utf-8');
+      try {
+        assertNotSymlink(cacheDir);
+        assertNotSymlink(cacheFile);
+        writeFileAtomic(cacheFile, JSON.stringify(data));
+      } catch {
+        // Cache persistence is best-effort; keep the fresh fetched list.
+      }
       return { list: data, status: 'ok' };
     }
   } catch (err) {
@@ -1019,10 +1074,14 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
     let out = null;
     let writeFailed = false;
     const sink = () => {
-      if (!gzip) {
+      if (!gzip && !writeFailed) {
         mkdirSync(cacheDir, { recursive: true });
+        if (lstatSync(cacheDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+          writeFailed = true;
+          return null;
+        }
         gzip = createGzip({ level: 1 });
-        out = createWriteStream(tmp);
+        out = createWriteStream(tmp, { flags: 'wx' });
         gzip.on('error', () => { writeFailed = true; });
         out.on('error', () => { writeFailed = true; });
         gzip.pipe(out);
@@ -1047,7 +1106,7 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
         delivered = true;
         if (!writeFailed) {
           const g = sink();
-          if (!g.write(text) && !writeFailed) await drainOrFailure(g, out);
+          if (g && !g.write(text) && !writeFailed) await drainOrFailure(g, out);
         }
         return onText(text);
       });
@@ -1089,8 +1148,11 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
     commit() {
       if (from !== 'network' || !existsSync(tmp)) return;
       try {
+        assertNotSymlink(cacheDir);
+        assertNotSymlink(file);
+        assertNotSymlink(metaFile);
         renameSyncWithRetry(tmp, file);
-        if (downloadedLastModified) writeFileSync(metaFile, JSON.stringify({ lastModified: downloadedLastModified }), 'utf-8');
+        if (downloadedLastModified) writeFileAtomic(metaFile, JSON.stringify({ lastModified: downloadedLastModified }));
         else removeQuietly(metaFile);
       } catch (err) {
         console.error(`⚠️  workable: could not keep the feed copy (${err.message}); the next run downloads the feed again`);
@@ -1875,7 +1937,10 @@ export function resumeRejected(cp, opts, filters, { freshOnMismatch = false } = 
     console.error(`⚠️  Checkpoint at ${CHECKPOINT_PATH} does not match this run (${why}). Starting a fresh sweep. The checkpoint will be overwritten.`);
     return true;
   }
-  if (mismatch && changed.length > 0) {
+  if (cp?.shuffle) {
+    // No flags make this checkpoint resumable, so do not suggest rerunning with the original ones.
+    console.error(`Error: checkpoint cannot be resumed (${why}) — pass --resume-if-compatible to start fresh, or delete ${CHECKPOINT_PATH} to start fresh.`);
+  } else if (mismatch && changed.length > 0) {
     console.error(`Error: checkpoint was written with different settings (${mismatch}; portals.yml ${changed.join(', ')} changed) — rerun with matching flags and filters, pass --resume-if-compatible to start fresh on mismatch, or delete ${CHECKPOINT_PATH} to start fresh.`);
   } else if (mismatch) {
     console.error(`Error: checkpoint was written with different settings (${mismatch}) — rerun with the original flags, pass --resume-if-compatible to start fresh on mismatch, or delete ${CHECKPOINT_PATH} to start fresh.`);
@@ -2214,7 +2279,7 @@ async function main() {
             checkpointAvailable = writeStopCheckpoint(partialSave) === true;
             if (!checkpointAvailable) {
               const existing = loadCheckpoint();
-              if (existing?.current) {
+              if (existing?.current || existing?.parked) {
                 writeCheckpoint({ ...existing, partialSave });
                 checkpointAvailable = true;
               }
@@ -2306,14 +2371,28 @@ async function main() {
     noDateSkipCompanies, noDateSkipJobs, cappedBoards,
     domainGatedBoards, domainGatedPostings,
   });
+  // Sources stopped by a sustained throttle, each with its resume record (see
+  // SUSTAINED_429_LIMIT). A resumed checkpoint's entries stay here until their
+  // source runs again, so a stop in an earlier source does not lose them.
+  const parkedSources = new Map(Object.entries(checkpoint?.parked || {}));
+  // The resumed checkpoint's `current` belongs to a source that has not run
+  // again yet. A parked source earlier in the order runs first and writes its
+  // own `current`, so the record is carried in `parked` until its source runs;
+  // an interrupted run then still resumes that source from its offset.
+  const carriedCurrent = new Map(checkpoint?.current?.name ? [[checkpoint.current.name, checkpoint.current]] : []);
   const checkpointBase = () => ({
     version: 1,
     cutoffMs: cutoff,
     ats: opts.ats,
     limit: opts.limit === Infinity ? null : opts.limit,
     includeUndated: opts.includeUndated,
+    // Recorded only when set, so an unshuffled sweep's checkpoint keeps its shape.
+    ...(opts.shuffle ? { shuffle: true } : {}),
     filters,
     completedSources: [...completedSources],
+    ...(parkedSources.size || carriedCurrent.size
+      ? { parked: Object.fromEntries([...carriedCurrent, ...parkedSources]) }
+      : {}),
     datasets: Object.fromEntries(Object.keys(datasetStatus).map((n) => [n, { status: datasetStatus[n], available: datasetSizes[n] ?? 0 }])),
     offers: newOffers,
     savedAt: new Date().toISOString(),
@@ -2409,18 +2488,40 @@ async function main() {
     const entriesAll = sampleCompanies(list, opts.limit, opts.shuffle).map(source.toEntry).filter(Boolean);
 
     let startAt = 0;
-    if (checkpoint && checkpoint.current?.name === name && source.restartOnResume) {
+    let resumeRecord = checkpointResumeRecord(checkpoint, name);
+    const wasParked = resumeRecord !== null && resumeRecord !== checkpoint?.current;
+    // This source runs now; whatever it leaves behind is written afresh below.
+    parkedSources.delete(name);
+    carriedCurrent.delete(name);
+    if (resumeRecord && source.restartOnResume) {
       log(`  ${name} — interrupted in the checkpoint; its list is rebuilt, so the pass starts again`);
-    } else if (checkpoint && checkpoint.current?.name === name) {
+      resumeRecord = null;
+    } else if (resumeRecord) {
       // datasetHash is absent in checkpoints written before this guard existed;
       // fall back to the length-only check for those rather than hard-failing.
-      const hashMismatch = checkpoint.current.datasetHash != null
-        && checkpoint.current.datasetHash !== datasetHash;
-      if (checkpoint.current.datasetLen !== list.length || hashMismatch) {
-        console.error(`Error: ${name} company dataset changed since the checkpoint — resume order is no longer valid. Delete ${CHECKPOINT_PATH} and rerun.`);
-        process.exit(1);
+      const hashMismatch = resumeRecord.datasetHash != null
+        && resumeRecord.datasetHash !== datasetHash;
+      if (resumeRecord.datasetLen !== list.length || hashMismatch) {
+        // `current` was already compared before the sweep: --resume exits
+        // there, and a scheduled run drops the stale checkpoint.
+        if (!wasParked) {
+          console.error(`Error: ${name} company dataset changed since the checkpoint — resume order is no longer valid. Delete ${CHECKPOINT_PATH} and rerun.`);
+          process.exit(1);
+        }
+        // A parked source is compared only here, after earlier sources have
+        // run, so a mismatch never exits. A failed download with no cache is
+        // an empty list, not a new dataset: the source stays parked for a
+        // later run instead of finishing on nothing.
+        if (status === 'empty' && resumeRecord.datasetLen > 0) {
+          log(`\n  ⏸ ${name} — company list unavailable, so it stays parked`);
+          parkedSources.set(name, resumeRecord);
+          continue;
+        }
+        log(`  ${name} — company list changed since it was parked, so the pass starts again`);
+        resumeRecord = null;
+      } else {
+        startAt = resumeRecord.resumeAt;
       }
-      startAt = checkpoint.current.resumeAt;
     }
     const entries = entriesAll.slice(startAt);
     totalCompaniesScanned += entries.length;
@@ -2459,11 +2560,7 @@ async function main() {
     // so the sweep never revisits it. Gate-deferred boards are only part of
     // that set: an admitted partial response is queued too, or the rest of
     // the board is lost. Its partial page died with that run.
-    const restored = restorePendingRetries(
-      entriesAll,
-      startAt,
-      checkpoint?.current?.name === name ? checkpoint.current : null,
-    );
+    const restored = restorePendingRetries(entriesAll, startAt, resumeRecord);
     const truncated = restored.truncated;
     const deferred = restored.deferred;
     const pendingRetries = restored.pendingRetries;
@@ -2698,36 +2795,43 @@ async function main() {
     if (resolverOutage) {
       // Deliberately before completedSources/checkpoint: this source did NOT
       // finish, and marking it done would make --resume skip the rest of it.
-      stoppedByOutage = true;
       // Pin the resume point here rather than leaving the last periodic write
       // to stand for it. That one fires every CHECKPOINT_EVERY companies, so
       // it can be up to 500 boards behind where the breaker actually stopped —
-      // and --resume would replay all of them against the resolver that just
+      // and --resume would replay all of them against the host that just
       // refused.
+      const resumePoint = { name, resumeAt: startAt + lastResumeAt, datasetLen: list.length, datasetHash, ...retryCheckpointFields(pendingRetries, deferred) };
+      const parking = stopReason === 'rate-limit';
+      // A throttle belongs to this source's host, so the sweep parks the
+      // source and goes on with the next one. A refusing resolver fails every
+      // host alike, so it still stops the run.
+      if (parking) parkedSources.set(name, resumePoint);
+      else stoppedByOutage = true;
       let checkpointWritten = false;
       if (!opts.dryRun) {
         checkpointWritten = writeCheckpoint({
           ...checkpointBase(),
-          current: { name, resumeAt: startAt + lastResumeAt, datasetLen: list.length, datasetHash, ...retryCheckpointFields(pendingRetries, deferred) },
+          current: parking ? null : resumePoint,
           counters: snapshotCounters(),
         });
-        outageCheckpointWritten = checkpointWritten;
+        if (checkpointWritten) outageCheckpointWritten = true;
       }
       writeStopCheckpoint = () => false;
       liveCounters = restingCounters;
-      if (stopReason === 'rate-limit') {
-        log(`\n  ⛔ stopped ${name}/${resolverOutageCompany}: ${SUSTAINED_429_LIMIT} boards in a row still answered HTTP 429 or a rate-limit 403 after their retries.`);
-        log(`     The host is throttling this client. Rerun later; do not raise concurrency.`);
-      } else {
-        log(`\n  ⛔ stopped ${name}/${resolverOutageCompany}: ${RESOLVER_FAILURE_LIMIT} consecutive DNS failures.`);
-        log(`     Your resolver is refusing queries — it may be rate-limiting this host.`);
-        log(`     Lower CONCURRENCY, raise the resolver's per-client limit, or set`);
-        log(`     CAREER_OPS_NO_DNS_CACHE=1 only if you know the cache is at fault.`);
+      if (parking) {
+        log(`\n  ⏸ parked ${name}/${resolverOutageCompany}: ${SUSTAINED_429_LIMIT} boards in a row still answered HTTP 429 or a rate-limit 403 after their retries.`);
+        log(`     The host is throttling this client, so the sweep moves on to the next source.`);
+        // Only claim resumability when a checkpoint actually exists: --dry-run
+        // writes none, and a failed write (ENOSPC, read-only volume) leaves at
+        // best the last periodic checkpoint — nothing at the offset named here.
+        if (checkpointWritten) log(`     Rerun with --resume later to continue ${name} from company ${resumePoint.resumeAt}.`);
+        continue;
       }
-      // Only claim resumability when a checkpoint actually exists: --dry-run
-      // writes none, and a failed write (ENOSPC, read-only volume) leaves at
-      // best the last periodic checkpoint — nothing at the offset named here.
-      if (checkpointWritten) log(`     Rerun with --resume once the resolver recovers — checkpointed at company ${startAt + lastResumeAt} of ${name}.`);
+      log(`\n  ⛔ stopped ${name}/${resolverOutageCompany}: ${RESOLVER_FAILURE_LIMIT} consecutive DNS failures.`);
+      log(`     Your resolver is refusing queries — it may be rate-limiting this host.`);
+      log(`     Lower CONCURRENCY, raise the resolver's per-client limit, or set`);
+      log(`     CAREER_OPS_NO_DNS_CACHE=1 only if you know the cache is at fault.`);
+      if (checkpointWritten) log(`     Rerun with --resume once the resolver recovers — checkpointed at company ${resumePoint.resumeAt} of ${name}.`);
       break;
     }
     completedSources.add(name);
@@ -2740,6 +2844,10 @@ async function main() {
     liveCounters = restingCounters;
     log(`\n  done (${errors} unreachable boards, ${deadBoardsSkipped} retired boards skipped${emptyBoardsSkipped ? `, ${emptyBoardsSkipped} empty boards skipped (recheck ~${EMPTY_BOARD_RECHECK_DAYS}d)` : ''})`);
   }
+  // A parked source leaves the sweep unfinished just as an outage does: the
+  // seed passes wait for the run that completes it, and the checkpoint stays.
+  const parkedNames = [...parkedSources.keys()];
+  if (parkedNames.length) stoppedByOutage = true;
 
   // ── User tracker + scan-history ATS seeds (#3697) ───────────────
   if (historySeeds.length && !stoppedByOutage) {
@@ -2786,6 +2894,7 @@ async function main() {
   printScanSummaryHeader('Reverse ATS Scan', date, log);
   log(`Companies scanned:  ${totalCompaniesScanned}${capHit ? ` of ${totalCompaniesAvailable} (capped)` : ''}`);
   log(`Unreachable boards: ${totalErrors}${totalRateLimitedBoards ? ` (${totalRateLimitedBoards} rate-limited)` : ''}`);
+  if (parkedNames.length) log(`Parked (throttled): ${parkedNames.join(', ')} — continue with --resume`);
   if (cappedBoards) log(`Page-capped boards: ${cappedBoards} (partial coverage — later postings not scanned)`);
   // Reported whenever the gate RAN, including when it skipped nothing: a zero
   // there is the useful reading that the domain list admitted every board, and
@@ -2842,6 +2951,9 @@ async function main() {
     if (opts.mdOut) {
       try {
         mkdirSync(opts.mdOut, { recursive: true });
+        assertNotSymlink(opts.mdOut);
+        const mdFile = path.join(opts.mdOut, `${date}.md`);
+        assertNotSymlink(mdFile);
         const digest = [
           `# Reverse ATS Scan — ${date}`,
           `> ${offers.length} jobs | since ${opts.sinceDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,
@@ -2852,8 +2964,8 @@ async function main() {
           }),
           '',
         ].join('\n');
-        writeFileSync(path.join(opts.mdOut, `${date}.md`), digest, 'utf-8');
-        log(`Markdown digest saved to ${path.join(opts.mdOut, `${date}.md`)}`);
+        writeFileAtomic(mdFile, digest);
+        log(`Markdown digest saved to ${mdFile}`);
       } catch (err) {
         console.error(`⚠️  Could not write markdown digest: ${err.message}`);
       }
@@ -2863,7 +2975,10 @@ async function main() {
   // Sweep completed — the checkpoint's job is done. A run the breaker stopped
   // did NOT complete: deleting here would destroy the resume point the outage
   // branch just wrote, which is the one case --resume exists for (#2283).
-  if (!opts.dryRun && !stoppedByOutage && existsSync(CHECKPOINT_PATH)) unlinkSync(CHECKPOINT_PATH);
+  if (!opts.dryRun && !stoppedByOutage) {
+    const cpStat = lstatSync(CHECKPOINT_PATH, { throwIfNoEntry: false });
+    if (cpStat && !cpStat.isSymbolicLink()) unlinkSync(CHECKPOINT_PATH);
+  }
 
   // The authoritative machine-readable result: lets a caller (e.g. the web)
   // tell a *degraded* scan (capped / stale dataset / undated dropped) apart
@@ -2883,6 +2998,9 @@ async function main() {
       // stat'ing the checkpoint file itself.
       stoppedByOutage,
       outageCheckpointWritten,
+      // Sources a sustained throttle parked; the sweep went on with the rest.
+      // Non-empty also sets stoppedByOutage, since the run is not complete.
+      parkedSources: parkedNames,
       datasetStatus,
       postingsKept: offers.length,
       postingsDroppedNoDate: droppedNoDate,

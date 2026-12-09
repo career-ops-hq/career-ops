@@ -7,6 +7,7 @@
 // Imported directly (like rank-pipeline.test.mjs) so the pure functions are
 // exercised without spawning the CLI.
 import { pass, fail, ROOT, SANDBOX_DATA_ROOT } from './helpers.mjs';
+import { refused } from './helpers/refusal.mjs';
 import { join, sep } from 'path';
 import { pathToFileURL } from 'url';
 import { execFileSync, spawn } from 'child_process';
@@ -231,15 +232,20 @@ try {
       });
       return { exitCode: 0, stdout };
     } catch (e) {
-      return { exitCode: e.status ?? 1, stderr: (e.stderr || '').toString(), stdout: (e.stdout || '').toString() };
+      // status is null for a killed child; keep it null so a timeout never reads as exit 1.
+      return { exitCode: e.status, signal: e.signal, stderr: (e.stderr || '').toString(), stdout: (e.stdout || '').toString() };
     }
   }
-  check('--input without value exits with error', runCli(['--input', '--dry-run']).exitCode !== 0);
-  check('--pipeline without value exits with error', runCli(['--pipeline', '--dry-run']).exitCode !== 0);
-  check('--state without value exits with error', runCli(['--state', '--dry-run']).exitCode !== 0);
-  check('--input followed by another flag exits with error', runCli(['--input', '--dry-run']).exitCode !== 0);
-  check('--pipeline followed by another flag exits with error', runCli(['--pipeline', '--dry-run']).exitCode !== 0);
-  check('--state followed by another flag exits with error', runCli(['--state', '--state', '--dry-run']).exitCode !== 0);
+  const refusedFor = (args, message) => {
+    const r = runCli(args);
+    return refused({ status: r.exitCode, signal: r.signal, stderr: r.stderr }, { stderr: message });
+  };
+  check('--input without value exits 1 saying it requires a value', refusedFor(['--input', '--dry-run'], '--input requires a value'));
+  check('--pipeline without value exits 1 saying it requires a value', refusedFor(['--pipeline', '--dry-run'], '--pipeline requires a value'));
+  check('--state without value exits 1 saying it requires a value', refusedFor(['--state', '--dry-run'], '--state requires a value'));
+  check('--input followed by another flag exits 1 saying it requires a value', refusedFor(['--input', '--dry-run'], '--input requires a value'));
+  check('--pipeline followed by another flag exits 1 saying it requires a value', refusedFor(['--pipeline', '--dry-run'], '--pipeline requires a value'));
+  check('--state followed by another flag exits 1 saying it requires a value', refusedFor(['--state', '--state', '--dry-run'], '--state requires a value'));
 
   // ── mkdirSync before writeFileSync ──
   // The fixture lives inside the sandbox data root, not beside the checkout:
@@ -436,8 +442,12 @@ try {
     check('--url creates batch-input.tsv with its header when it is missing',
       fresh.exitCode === 0 && readInput().startsWith('# batch-input.tsv') && readInput().endsWith('10\thttps://jobs.example.com/acme/1\tpipeline\trank: 4.2/5 — strong fit\n'));
 
-    check('--url without a value exits with error', runCli(['--url', '--dry-run', ...paths]).exitCode !== 0);
-    check('--url= with an empty value exits with error', runCli(['--url=', '--dry-run', ...paths]).exitCode !== 0);
+    const urlNoValue = runCli(['--url', '--dry-run', ...paths]);
+    check('--url without a value exits 1 saying it requires a value',
+      refused({ status: urlNoValue.exitCode, signal: urlNoValue.signal, stderr: urlNoValue.stderr }, { stderr: '--url requires a value' }));
+    const urlEmpty = runCli(['--url=', '--dry-run', ...paths]);
+    check('--url= with an empty value exits 1 saying it requires a value',
+      refused({ status: urlEmpty.exitCode, signal: urlEmpty.signal, stderr: urlEmpty.stderr }, { stderr: '--url requires a value' }));
 
     // ── aggregator duplicates through the CLI (#7259) ──
     const aggPipeline = join(URL_TMP, 'agg.md');
@@ -510,9 +520,9 @@ try {
     const noSection = join(URL_TMP, 'prune-nosection.md');
     writeFileSync(noSection, '## Processed\n- [x] https://p.example/gone | Acme | G\n', 'utf-8');
     writeFileSync(pruneInput, pruneBody, 'utf-8');
-    const refused = runCli(['--prune', '--pipeline', noSection, '--input', pruneInput, '--state', pruneState]);
+    const noSectionRun = runCli(['--prune', '--pipeline', noSection, '--input', pruneInput, '--state', pruneState]);
     check('--prune refuses a pipeline with no Pending section and writes nothing',
-      refused.exitCode === 1 && /no Pending section/.test(refused.stderr || '') && readFileSync(pruneInput, 'utf-8') === pruneBody);
+      noSectionRun.exitCode === 1 && /no Pending section/.test(noSectionRun.stderr || '') && readFileSync(pruneInput, 'utf-8') === pruneBody);
 
     const withUrl = runCli(['--prune', '--url', 'https://p.example/a', ...pruneArgs]);
     check('--prune with --url exits 1', withUrl.exitCode === 1 && /cannot be combined with --url/.test(withUrl.stderr || ''));

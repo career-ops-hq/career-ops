@@ -71,6 +71,20 @@ Typical loop:
 const args = process.argv.slice(2);
 const KNOWN_FLAGS = ['--since','--min-rows','--limit','--added-only','--out','--summary','--json','--help','-h'];
 const VALUE_FLAGS = ['--since','--min-rows','--limit','--out'];
+// `--since ""` (a shell variable that expanded to nothing) passes
+// requireOperand, and Number("") is 0: an empty --since dropped the 30-day
+// window, an empty --limit emitted no company under "(nothing new — every
+// scanned company is already tracked)", and an empty --out printed the YAML
+// instead of writing the file, all at exit 0. Refused as `--since=` already
+// is, and before validateFlags so `--limit "" --help` fails as
+// `--limit= --help` does.
+for (const flag of VALUE_FLAGS) {
+  const value = flagValue(args, flag);
+  if (typeof value === 'string' && value.trim() === '') {
+    console.error(`Error: ${flag} requires a value`);
+    process.exit(1);
+  }
+}
 validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
 // A flag given twice (in either --flag value or --flag=value form) is an error;

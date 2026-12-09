@@ -392,6 +392,19 @@ test('bad --days / --today / unknown flags fail without touching the tracker', (
   });
 });
 
+test('a cutoff outside the supported calendar range fails before writing', () => {
+  withRoot([row(1, OLD, 'Old Co', 'Applied')], {}, ({ tracker, root }) => {
+    const before = readFileSync(tracker, 'utf-8');
+    for (const days of ['36501', '1000000', '9007199254740991']) {
+      const result = run(root, ['--days', days, '--confirm']);
+      assert.equal(result.status, 2, describeSpawn(result));
+      assert.match(result.stderr, /--days expects a whole number of days between 1 and 36500/);
+      assert.doesNotMatch(result.stderr, /RangeError/);
+      assert.equal(readFileSync(tracker, 'utf-8'), before);
+    }
+  });
+});
+
 test('--summary prints counts and a sample', () => {
   withRoot([row(1, OLD, 'Old Co', 'Applied'), row(2, OLD, 'Interview Co', 'Applied')], {
     'active-interviews.md': '| Company | Role | Round | Date/Time | Interviewer | Status | Notes |\n|---|---|---|---|---|---|---|\n| Interview Co | X | 1 | 2026-06-01 | x | Done | |\n',

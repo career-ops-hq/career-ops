@@ -18,7 +18,8 @@ import { isAbsolute, join, basename } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { findExperienceSections, headingText, boldLineText, toPlainText, normalizePandocLine, isExperienceHeading } from './lib/cv-markdown.mjs';
+import { findExperienceSections, headingText, headingTextWithoutLinks, boldLineText, toPlainText, normalizePandocLine, isExperienceHeading } from './lib/cv-markdown.mjs';
+import { metricNounIndex, isUnspacedScript, CJK_COUNTER_EXCLUSIONS } from './cv-lexicons.mjs';
 
 // Two roots, because this gate compares user-layer files against a user-layer
 // config and previously resolved neither from the user's data root.
@@ -177,6 +178,14 @@ const METRIC_NOUNS = [
   // People a candidate mentored or hired: "Mentored 12 interns" against a
   // source saying 3 passed, because none of these nouns was listed (#5348).
   'interns', 'mentees', 'apprentices', 'hires',
+  // Same headcount claim, but counted by the direct reports' own job title
+  // rather than a generic noun ("a team of 6 Commercial Project Managers"
+  // vs. "a team of 6 employees") — a phrasing at least as common on a
+  // management CV as the generic nouns above, and silently unmatched
+  // without these (#cv-drift-check).
+  'managers', 'directors', 'leads', 'specialists', 'analysts', 'coordinators',
+  'supervisors', 'administrators', 'consultants', 'developers', 'designers',
+  'architects', 'associates', 'representatives',
   // Physical assets and scale, for the same reason.
   'facilities', 'sites', 'buildings', 'rooms', 'labs', 'laboratories', 'plants',
   'machines', 'devices', 'instruments', 'vehicles', 'units', 'locations',
@@ -267,7 +276,7 @@ const METRIC_NOUNS = [
 // Four covers the phrasings seen in real CVs ("live Cloud Run deployments",
 // "active monthly paying customers"). Widening cannot hide an invented number:
 // it only ever extracts MORE claims, on both sides. A number is a hard barrier
-// for the chain — modifiers are alphabetic only — so a wider window still
+// for the chain — modifiers are letters only — so a wider window still
 // cannot jump across an intervening figure to bind an unrelated noun.
 const MODIFIER_WINDOW = 4;
 // The number capture takes a magnitude as part of the number, in both the
@@ -351,6 +360,37 @@ const COUNT_NOUN_ALT = [
   ...BASE_COUNT_NOUNS,
 ].join('|');
 
+// A year is not a count. "Led the 2024 migration" is the shape of one and none
+// of its meaning, and every CV has several. Declared here rather than beside
+// the coverage diagnostic because the CLAIM extractor needs it too: in ja/zh/ko
+// a date IS "number + duration noun" ("2024年" = the year 2024), so without
+// this guard every CJK date would extract as a fabricated "2024 years" claim.
+const YEAR_LIKE = /^(?:19|20)\d{2}$/;
+
+// Non-English surface forms, keyed to the canonical English noun they count.
+// See cv-lexicons.mjs for why the table is organised by concept rather than by
+// language: the CV and cv.md need not be in the same language, so "15 Jahren"
+// and "15 years" have to normalize to the same claim.
+const FOREIGN_NOUNS = metricNounIndex();
+const FOREIGN_FORMS = [...FOREIGN_NOUNS.keys()];
+const UNSPACED_NOUNS = FOREIGN_FORMS.filter(isUnspacedScript);
+const escapeAlt = (list) => list.map(form => form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+const escapeUnspaced = (list) => list.map((form) => {
+  const escaped = form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const excl = CJK_COUNTER_EXCLUSIONS[form];
+  return excl ? `${escaped}(?![${excl}])` : escaped;
+});
+const ENGLISH_AND_SINGULARS = new Set(METRIC_NOUNS);
+for (const noun of METRIC_NOUNS) {
+  if (noun.endsWith('ies')) ENGLISH_AND_SINGULARS.add(`${noun.slice(0, -3)}y`);
+  else if (noun.endsWith('s')) ENGLISH_AND_SINGULARS.add(noun.slice(0, -1));
+}
+const SPACED_NOUN_ALT = [
+  COUNT_NOUN_ALT,
+  ...escapeAlt(FOREIGN_FORMS.filter(form => !isUnspacedScript(form) && !ENGLISH_AND_SINGULARS.has(form))),
+].join('|');
+const MODIFIER_TOKEN = String.raw`[\p{L}][\p{L}\p{M}'’-]*\s+`;
+const CJK_CLASSIFIER = String.raw`\s*[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]{0,2}\s*`;
 const COUNT_CLAIM_RE = new RegExp(
   // LAZY (`{0,N}?`), so the number binds to the NEAREST noun in the window
   // rather than the farthest. Greedy, the quantifier consumed as many filler
@@ -372,24 +412,9 @@ const COUNT_CLAIM_RE = new RegExp(
   // Cloud Run deployments" still yields "5 deployments", because there is only
   // one noun to bind to.
   //
-  // A number glued to letters by a hyphen is a standard's identifier, not a
-  // count: "EIP-712 signed offers" is not a claim of 712 offers, nor
-  // "ERC-4626 vaults" one of 4626 vaults. Without the lookbehind, a tailored
-  // bullet that drops a word the source had inside the modifier window (so
-  // the source yields no claim and the bullet does) fails the gate.
-  //
-  // 1C is an ERP software name, not a count: "1C warehouse and order workflows"
-  // must not become the invented metric "1 workflows".
-  //
-  // Modifiers are any letters (\p{L}), not ASCII only, so German, French and
-  // Spanish modifiers with diacritics ("veröffentlichte") no longer end the
-  // window. `(?:[\p{L}\p{N}]+-)*` lets the counted noun close a hyphenated
-  // compound ("318 TryHackMe-Rooms"): German writes the modifier and the noun
-  // as one hyphenated token, which a whitespace-only window never saw.
-  // COUNT_NOUN_ALT guards the English singulars added for counts of one so an
-  // attributive use ("30 candidate interviews") leaves the number to the head
-  // noun instead of inventing a candidate count.
-  String.raw`(?<![A-Za-z]-)\b(?!1C\b)(\d[\d,.]*(?:[kKmMbB]\b|\s+(?:${SPELLED_MAGNITUDE_ALT})\b)?)\s*\+?\s*(?:\p{L}[\p{L}\p{M}-]*\s+){0,${MODIFIER_WINDOW}}?(?:[\p{L}\p{N}]+-)*(${COUNT_NOUN_ALT})(?![\p{L}\p{N}])`,
+  String.raw`(?<![A-Za-z]-)(?<![\p{L}\p{N}])(?!1C\b)(\d[\d,.]*(?:[kKmMbB]\b|\s+(?:${SPELLED_MAGNITUDE_ALT})\b)?)\s*\+?\s*` +
+  String.raw`(?:${MODIFIER_TOKEN}){0,${MODIFIER_WINDOW}}?(?:[\p{L}\p{N}]+-)*(${SPACED_NOUN_ALT})(?![\p{L}\p{N}])` +
+  String.raw`|(?<!\p{N})(\d[\d,.]*)${CJK_CLASSIFIER}(${escapeUnspaced(UNSPACED_NOUNS).join('|')})`,
   'giu'
 );
 const NOUN_SYNONYMS = new Map([
@@ -411,109 +436,14 @@ const NOUN_SYNONYMS = new Map([
   ['engineer', 'engineers'],
   ['location', 'locations'],
   ['offices', 'facilities'],
-  // German forms fold to the English canonical noun (see METRIC_NOUNS).
-  ['mitarbeiter', 'employees'],
-  ['mitarbeitern', 'employees'],
-  ['mitarbeiterinnen', 'employees'],
-  ['mitarbeitende', 'employees'],
-  ['mitarbeitenden', 'employees'],
-  ['teammitglieder', 'employees'],
-  ['teammitgliedern', 'employees'],
-  ['kunden', 'customers'],
-  ['nutzer', 'users'],
-  ['nutzern', 'users'],
-  ['entwickler', 'engineers'],
-  ['entwicklern', 'engineers'],
-  ['entwicklerinnen', 'engineers'],
-  ['ingenieure', 'engineers'],
-  ['ingenieuren', 'engineers'],
-  ['ingenieurinnen', 'engineers'],
-  ['berater', 'consultants'],
-  ['beratern', 'consultants'],
-  ['beraterinnen', 'consultants'],
-  ['bewerber', 'candidates'],
-  ['bewerbern', 'candidates'],
-  ['bewerbungen', 'applications'],
-  ['kandidaten', 'candidates'],
-  ['studenten', 'students'],
-  ['schüler', 'students'],
-  ['schülern', 'students'],
-  ['azubis', 'trainees'],
-  ['schulen', 'schools'],
-  ['standort', 'locations'],
-  ['niederlassungen', 'locations'],
-  ['benutzer', 'users'],
-  ['benutzern', 'users'],
-  ['leute', 'people'],
-  ['leuten', 'people'],
-  ['personen', 'people'],
-  ['ingenieur', 'engineers'],
-  ['büros', 'facilities'],
-  ['bürogebäude', 'buildings'],
-  ['projekte', 'projects'],
-  ['projekten', 'projects'],
-  ['standorte', 'locations'],
-  ['standorten', 'locations'],
-  ['zertifikate', 'certifications'],
-  ['zertifikaten', 'certifications'],
-  ['blogbeiträge', 'posts'],
-  ['blogbeiträgen', 'posts'],
-  ['beiträge', 'posts'],
-  ['beiträgen', 'posts'],
-  ['werkzeuge', 'tools'],
-  ['werkzeugen', 'tools'],
-  // French forms fold to the English canonical noun (see METRIC_NOUNS).
-  ['collaborateurs', 'employees'],
-  ['collaboratrices', 'employees'],
-  ['salariés', 'employees'],
-  ['salariées', 'employees'],
-  ['employés', 'employees'],
-  ['employées', 'employees'],
-  ['personnes', 'people'],
-  ['utilisateurs', 'users'],
-  ['utilisatrices', 'users'],
-  ['ingénieurs', 'engineers'],
-  ['ingénieures', 'engineers'],
-  ['développeurs', 'engineers'],
-  ['développeuses', 'engineers'],
-  ['techniciens', 'technicians'],
-  ['techniciennes', 'technicians'],
-  ['opérateurs', 'operators'],
-  ['opératrices', 'operators'],
-  ['équipes', 'teams'],
-  ['stagiaires', 'interns'],
-  ['apprentis', 'apprentices'],
-  ['alternants', 'apprentices'],
-  ['étudiants', 'students'],
-  ['étudiantes', 'students'],
-  ['apprenants', 'learners'],
-  ['formateurs', 'instructors'],
-  ['enseignants', 'teachers'],
-  ['chercheurs', 'researchers'],
-  ['bénévoles', 'volunteers'],
-  ['entreprises', 'companies'],
-  ['sociétés', 'companies'],
-  ['partenaires', 'partners'],
-  ['fournisseurs', 'vendors'],
-  ['prestataires', 'contractors'],
-  ['sous-traitants', 'contractors'],
-  ['pays', 'countries'],
-  ['projets', 'projects'],
-  ['chantiers', 'sites'],
-  ['usines', 'plants'],
-  ['bâtiments', 'buildings'],
-  ['agences', 'locations'],
-  ['magasins', 'locations'],
-  ['outils', 'tools'],
-  ['serveurs', 'servers'],
-  ['rapports', 'reports'],
-  ['déploiements', 'deployments'],
-  ['formations', 'courses'],
-  ['clientes', 'clients'],
-  ['recrutements', 'hires'],
-  ['candidats', 'candidates'],
-  ['écoles', 'schools'],
-  ['bureaux', 'facilities'],
+  // Every Romance language counts customers with one word (clientes, clients,
+  // clienti), so the lexicon has a single canonical for them. Unifying the two
+  // English spellings here rather than picking a winner keeps that mapping from
+  // silently changing what an English-only CV means: "50 clients" and "50
+  // customers" are the same paraphrase relationship as personnel/staff above,
+  // and the NUMBER still has to match either way.
+  ['clients', 'customers'],
+  ['developers', 'engineers'],
 ]);
 // One claim, however it is spelled (#5348). Each pattern below is a spelling of
 // a percentage, an amount of money or a multiplier, and canonicalMetric() folds
@@ -1620,7 +1550,9 @@ function sourceExperience(text) {
     const starts = lines.flatMap((line, i) => headingText(line, 3) === null ? [] : [i]);
     return starts.flatMap((start, i) => {
       const block = lines.slice(start, starts[i + 1] ?? lines.length);
-      const company = headingText(block[0], 3).split(/\s+[-–—]+\s+/)[0];
+      // A linked employer (`### [Acme](https://acme.example) — Remote`) is
+      // matched by its link text, as parseCompanyHeading() reads it.
+      const company = headingTextWithoutLinks(block[0], 3).split(/\s+[-–—]+\s+/)[0];
       const body = block.slice(1).filter(line => line.trim());
       // Keep the first record even for an incomplete employer header. Later
       // bold headings only start a new role when followed by employment dates.
@@ -1763,9 +1695,10 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
   // outcome. Never let a different bullet's figure silently support it.
   const stop = new Set(['with', 'from', 'into', 'over', 'have', 'that', 'were', 'while', 'about', 'their', 'there', 'which', 'through', 'across', 'within', 'after', 'before', 'during', 'being', 'been', 'each', 'every', 'other', 'than', 'then', 'them', 'they', 'when', 'where', 'what', 'more', 'most', 'some', 'such', 'only', 'also', 'just', 'like', 'very', 'used', 'using']);
   const words = text => new Set(norm(text).match(/\p{L}{4,}/gu)?.filter(word => !stop.has(word)) || []);
-  const linesWithMetrics = texts => texts.flatMap(text => text.split(/\r?\n/).map(line => ({ line, metrics: metricClaims(line) })));
+  const metricOptions = { zhOwned: comparisonUsesZh(targetText, ...sourceTexts, ...(config.allow_metrics || [])) };
+  const linesWithMetrics = texts => texts.flatMap(text => text.split(/\r?\n/).map(line => ({ line, metrics: metricClaims(line, metricOptions) })));
   const allSourceLines = linesWithMetrics(sourceTexts);
-  const explicitlyAllowed = allowedMetricSet('', config.allow_metrics || []);
+  const explicitlyAllowed = allowedMetricSet('', config.allow_metrics || [], metricOptions);
   const metricContexts = jobContexts.map(context => ({
     lines: findBalancedElements(context.html, /<(li)\b[^>]*>/gi)
       .map(el => stripMarkup(context.html.slice(el.contentStart, el.contentEnd))),
@@ -1775,7 +1708,7 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
   // treating the addressed company or a future plan as employment evidence.
   const prose = removeBalancedElements(String(targetText), classedElementRe('job'));
   for (const statement of sourceStatementsOf(prose)) {
-    if (!metricClaims(statement).size || FORWARD_MARKER_RE.test(statement)) continue;
+    if (!metricClaims(statement, metricOptions).size || FORWARD_MARKER_RE.test(statement)) continue;
     const employers = factClaims(statement).filter(claim => claim.kind === 'employer');
     if (employers.length !== 1) continue;
     const employer = employers[0].value;
@@ -1789,7 +1722,7 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
       // comparison did not run rather than pass quietly, but only when it would
       // have run: a metric the source carries that is not waived, and an
       // employer the source does name.
-      const comparable = [...metricClaims(statement)].some(metric => !explicitlyAllowed.has(metric)
+      const comparable = [...metricClaims(statement, metricOptions)].some(metric => !explicitlyAllowed.has(metric)
         && allSourceLines.some(entry => entry.metrics.has(metric)));
       if (comparable && !allowedFacts.has(employer)
         && sourceTexts.some(text => sourceContainsFact(norm(text), employer))) {
@@ -1804,7 +1737,7 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
   for (const context of metricContexts) {
     const sourceLines = linesWithMetrics(context.sources);
     for (const line of context.lines) {
-      for (const metric of metricClaims(line)) {
+      for (const metric of metricClaims(line, metricOptions)) {
         if (explicitlyAllowed.has(metric)) continue;
         const sources = sourceLines.filter(entry => entry.metrics.has(metric));
         if (sources.some(entry => norm(entry.line).replace(/^[-*+]\s*/, '') === norm(line))) continue;
@@ -2278,14 +2211,21 @@ function isEmployerFigure(clean, match) {
  * @param {string} clean
  * @returns {RegExpMatchArray[]}
  */
-function countMatches(clean, { keepPlanHorizons = false } = {}) {
+function countMatches(clean, { keepPlanHorizons = false, zhOwned = hanOwnedByZh(clean) } = {}) {
   COUNT_CLAIM_RE.lastIndex = 0;
   const allMatches = [...clean.matchAll(COUNT_CLAIM_RE)];
   return allMatches.filter((match) => {
+    if (zhOwned && match[3] !== undefined) return false;
+    if (match[3] !== undefined && YEAR_LIKE.test(match[3].replace(/[,.]/g, ''))) {
+      const classifier = match[0].slice(match[3].length, match[0].length - match[4].length);
+      if (/[年月日期度]|FY/i.test(classifier)) return false;
+    }
     if (isDisclosedRequirement(clean, match, allMatches)) return false;
     if (isEmployerFigure(clean, match)) return false;
     if (keepPlanHorizons) return true;
-    if (!TIME_NOUNS.has(match[2].toLowerCase())) return true;
+    // Groups 1-2 are the boundary-delimited branch, 3-4 the unspaced (CJK) one.
+    // TIME_NOUNS holds canonical English nouns, so fold the matched form first.
+    if (!TIME_NOUNS.has(canonicalNoun((match[2] ?? match[4]).toLowerCase()))) return true;
     const lead = clean.slice(Math.max(0, match.index - 40), match.index);
     if (!HORIZON_LEAD_RE.test(lead)) return true;
     return !FORWARD_MARKER_RE.test(clauseAround(clean, match.index));
@@ -3263,7 +3203,7 @@ function compactMagnitude(raw) {
 // spelling ("3-5年", "3至5年", "三到五年": neither end is a claim, so two
 // spellings of one range cannot disagree), and a number glued to a Latin
 // name ("Python3", "GPT-4").
-const ZH_MEASURES = '年(?![级代度])|个月|人(?![民工])|名|位(?!数)|个|次(?![方元])|倍|家|项(?!目)';
+const ZH_MEASURES = `年(?![级代度])|个月|人(?![${CJK_COUNTER_EXCLUSIONS.人}])|名(?![${CJK_COUNTER_EXCLUSIONS.名}])|位(?!数)|个|次(?![方元])|倍|家|项(?!目)`;
 const ZH_COUNT_RE = new RegExp(
   String.raw`(?<![A-Za-z0-9.,_/#+\-–—－~～第])(?<![\d一二两三四五六七八九十]\s?[至到]\s?)(\d[\d,]*(?:\.\d+)?)\s*[+多余]?\s*(?:(百万|千万|万|亿)\s*[+多余]?\s*)?(${ZH_MEASURES})?`,
   'gu',
@@ -3271,7 +3211,10 @@ const ZH_COUNT_RE = new RegExp(
 // "五年", "十余人", "二十名", "两倍": a spelled number before the measure words
 // a CV counts with. 一 is left alone, as "one" is in English ("一名工程师"), and
 // so are 个 and 次, which follow a numeral in ordinary words ("二次开发").
-const ZH_NUMERAL_RE = /(?<![第数几十百千万亿零〇一二两三四五六七八九\d.])([二两三四五六七八九]?十[一二三四五六七八九]?|[二两三四五六七八九])(?=\s*[多余]?\s*(?:年(?![级代度])|个月|人(?![民工])|名|倍))/gu;
+const ZH_NUMERAL_RE = new RegExp(
+  String.raw`(?<![第数几十百千万亿零〇一二两三四五六七八九\d.])([二两三四五六七八九]?十[一二三四五六七八九]?|[二两三四五六七八九])(?=\s*[多余]?\s*(?:年(?![级代度])|个月|人(?![${CJK_COUNTER_EXCLUSIONS.人}])|名(?![${CJK_COUNTER_EXCLUSIONS.名}])|倍))`,
+  'gu',
+);
 const ZH_NUMERAL_DIGITS = '一二三四五六七八九';
 
 function zhNumeralValue(raw) {
@@ -3303,13 +3246,25 @@ function isZhPlanHorizon(text, index) {
  * @param {string} clean - text with markup already stripped
  * @returns {string[]}
  */
-function zhCountClaims(clean, { keepPlanHorizons = false } = {}) {
-  if (!HAN_RE.test(clean)) return [];
+const ZH_TRAD_TO_SIMP = new Map([
+  ['個', '个'], ['項', '项'], ['萬', '万'], ['億', '亿'],
+  ['餘', '余'], ['兩', '两'], ['幾', '几'], ['級', '级'],
+]);
+const ZH_TRAD_TO_SIMP_RE = /[個項萬億餘兩幾級]/gu;
+
+function zhCountClaims(clean, { keepPlanHorizons = false, zhOwned = hanOwnedByZh(clean) } = {}) {
+  const hasKana = /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(clean);
+  if (!zhOwned && !hasKana) return [];
   const claims = [];
-  const text = clean.replace(ZH_NUMERAL_RE, numeral => String(zhNumeralValue(numeral)));
+  const normalized = clean.replace(ZH_TRAD_TO_SIMP_RE, ch => ZH_TRAD_TO_SIMP.get(ch));
+  const text = normalized.replace(ZH_NUMERAL_RE, numeral => String(zhNumeralValue(numeral)));
   for (const match of text.matchAll(ZH_COUNT_RE)) {
     const [, rawNumber, magnitude, measure] = match;
     if (!magnitude && !measure) continue;
+    // When the lexicon owns the comparison (e.g. Japanese), extract only the
+    // measures the lexicon lacks (multipliers and 万/億 magnitudes) so the
+    // two paths stay disjoint by measure.
+    if (!zhOwned && !magnitude && measure !== '倍') continue;
     const number = rawNumber.replace(/,/g, '');
     if (measure === '年' && !magnitude && YEAR_LIKE.test(number)) continue;
     if (!keepPlanHorizons && !magnitude && (measure === '年' || measure === '个月') && isZhPlanHorizon(text, match.index)) continue;
@@ -3319,8 +3274,24 @@ function zhCountClaims(clean, { keepPlanHorizons = false } = {}) {
   return claims;
 }
 
+/**
+ * Fold a matched noun to the canonical English noun its claim is stated in.
+ *
+ * Two hops, foreign form first: a lexicon entry already names an English
+ * canonical, and that canonical may itself have an English synonym
+ * ("personnel" -> "staff"), so both tables have to apply for a German CV's
+ * count to compare equal to the English cv.md phrasing of the same fact.
+ *
+ * @param {string} noun lowercased surface form as it appeared
+ * @returns {string}
+ */
+function canonicalNoun(noun) {
+  const base = FOREIGN_NOUNS.get(noun) ?? noun;
+  return NOUN_SYNONYMS.get(base) ?? base;
+}
+
 /** Extract metric-like claims that require source evidence. */
-export function metricClaims(text, { keepPlanHorizons = false } = {}) {
+export function metricClaims(text, { keepPlanHorizons = false, zhOwned } = {}) {
   // Expand only known count units in numeric compounds, then run the same
   // plan/disclosure filters as spaced counts. Product IDs remain untouched.
   const clean = spellNumbers(stripMarkup(text, { keepLineBreaks: true })).replace(
@@ -3335,25 +3306,44 @@ export function metricClaims(text, { keepPlanHorizons = false } = {}) {
   for (const pattern of SIMPLE_CLAIM_PATTERNS) {
     for (const match of clean.matchAll(pattern)) claims.add(canonicalMetric(match[0]));
   }
-  for (const match of countMatches(clean, { keepPlanHorizons })) {
-    const noun = match[2].toLowerCase();
-    claims.add(normalizeClaim(`${compactMagnitude(match[1])} ${NOUN_SYNONYMS.get(noun) ?? noun}`));
+  const resolvedZhOwned = zhOwned ?? hanOwnedByZh(clean);
+  for (const match of countMatches(clean, { keepPlanHorizons, zhOwned: resolvedZhOwned })) {
+    // Groups 1-2 are the boundary-delimited branch, 3-4 the unspaced (CJK) one;
+    // exactly one pair participates in any match.
+    const number = match[1] ?? match[3];
+    const canonical = canonicalNoun((match[2] ?? match[4]).toLowerCase());
+    // "2024年" is the year 2024, not a duration — see YEAR_LIKE. Restricted to
+    // the duration concept so an ordinary count that happens to be four digits
+    // ("2019 users") is still checked.
+    if (match[3] !== undefined && canonical === 'years' && YEAR_LIKE.test(number.replace(/[,.]/g, ''))) continue;
+    claims.add(normalizeClaim(`${compactMagnitude(number)} ${canonical}`));
   }
-  for (const claim of zhCountClaims(clean, { keepPlanHorizons })) claims.add(claim);
+  for (const claim of zhCountClaims(clean, { keepPlanHorizons, zhOwned: resolvedZhOwned })) claims.add(claim);
   return claims;
 }
 
 // A number counting a word, in ANY script — the language-agnostic SHAPE of the
-// claims COUNT_CLAIM_RE recognises only when the noun happens to be English.
-// Used solely to answer "were there count claims this gate could not read?",
-// never to build a claim: it has no lexicon, so it cannot say what was counted.
+// claims COUNT_CLAIM_RE recognises only when the noun is in the lexicon. Used
+// solely to answer "were there count claims this gate could not read?", never
+// to build a claim: it has no lexicon, so it cannot say what was counted.
+//
+// The second alternative is the CJK tail. The first requires >= 3 letters after
+// the number, which "45名" (one character) never satisfies, so before this the
+// detector was blind to exactly the scripts most likely to be missing from the
+// lexicon — a ja/zh CV reached 'pass' with neither a claim nor a warning. The
+// lexicon now covers those languages, but this is the backstop for the counter
+// it does not yet know, so it has to see them too.
+//
+// The two alternatives carry their own leading assertion for the same reason
+// COUNT_CLAIM_RE's do: in "3隻の船と45羽の鳥" the second number is preceded by と,
+// a letter, so a shared `(?<![\p{L}\p{N}])` finds only the first count and the
+// two-span floor below is never reached.
 const GENERIC_COUNT_RE = new RegExp(
-  String.raw`(?<![\p{L}\p{N}])(\d[\d,.]*)\s*\+?\s*(?:[\p{L}][\p{L}\p{M}-]*[\s]+){0,${MODIFIER_WINDOW}}([\p{L}][\p{L}\p{M}]{2,})`,
+  String.raw`(?<![\p{L}\p{N}])(\d[\d,.]*)\s*\+?\s*` +
+  String.raw`(?:[\p{L}][\p{L}\p{M}-]*[\s]+){0,${MODIFIER_WINDOW}}([\p{L}][\p{L}\p{M}]{2,})` +
+  String.raw`|(?<!\p{N})(\d[\d,.]*)\s*([\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]{1,3})`,
   'giu',
 );
-// A year is not a count. "Led the 2024 migration" is the shape above and none
-// of its meaning, and every CV has several.
-const YEAR_LIKE = /^(?:19|20)\d{2}$/;
 
 /**
  * Count-shaped spans in `text`, whatever language it is written in.
@@ -3378,11 +3368,13 @@ function countShapedSpans(text) {
 
   const out = [];
   for (const m of clean.matchAll(GENERIC_COUNT_RE)) {
-    if (YEAR_LIKE.test(m[1].replace(/[,.]/g, ''))) continue;
+    // Groups 1-2 are the spaced branch, 3-4 the CJK one; one pair per match.
+    const number = m[1] ?? m[3];
+    if (YEAR_LIKE.test(number.replace(/[,.]/g, ''))) continue;
     // The digits are what a simple pattern would have claimed, so test their
     // position, not the span's — the span starts at the number either way, but
     // a currency match starts one character earlier, at the symbol.
-    if (alreadyChecked(m.index) || alreadyChecked(m.index + m[0].indexOf(m[1]))) continue;
+    if (alreadyChecked(m.index) || alreadyChecked(m.index + m[0].indexOf(number))) continue;
     out.push(m[0].trim());
   }
   return out;
@@ -3391,29 +3383,24 @@ function countShapedSpans(text) {
 /**
  * Whether this document contains count claims the extractor could not read.
  *
- * METRIC_NOUNS is an English word list with German and French forms added.
- * Percentages, currency and multipliers are language-neutral and still checked
- * everywhere — but a COUNT is checked only in those three languages, and this
- * file's own METRIC_NOUNS comment names counts as the class that gets inflated:
- * "Managed 45 staff against a source saying 20 passed the gate silently, which
- * is the exact fabrication class this script exists to catch."
+ * THE BACKSTOP, not the answer. cv-lexicons.mjs supplies noun forms for every
+ * language with a mode set, so counts in those languages are extracted and
+ * compared like English ones — this fires for what the lexicon does NOT reach:
+ * a language shipping no mode set (fi, el, vi, ...), or a noun nobody has added
+ * to the table yet. Percentages, currency and multipliers were always
+ * language-neutral and are checked everywhere regardless.
  *
- * For a CV written in one of the market languages the project ships modes for,
- * that sentence is true of EVERY count, not only the ones outside the list:
- *
- *   ES  "Gestioné 45 empleados en 3 instalaciones."  -> 0 count claims, pass
- *   DE  "Leitete 45 Mitarbeiter an 3 Standorten."    -> 0 count claims, pass
- *   JA  "3拠点で45名のスタッフを管理。"                   -> 0 count claims, pass
- *
- * AGENTS.md makes non-English output a first-class case (`language.output`
- * governs "reports, tracker notes, PDFs, cover letters ... any user-visible
- * prose"), so this is not an edge.
+ * It exists because a count is the class this file's own METRIC_NOUNS comment
+ * names as the one that gets inflated: "Managed 45 staff against a source
+ * saying 20 passed the gate silently, which is the exact fabrication class this
+ * script exists to catch." When the extractor cannot read a document, the
+ * verdict has to say so rather than report a clean scan.
  *
  * Reporting it rather than blocking is the same choice jd-skill-gap.mjs's
  * diagnoseExtraction() and story-provenance-check.mjs's diagnose() make, and
  * for the reason story-provenance states outright: so "an empty/near-empty
  * result isn't misread as 'scanned and clean'". Blocking instead would fail
- * every non-English document, trading a silent gap for a wall.
+ * every document in an uncovered language, trading a silent gap for a wall.
  *
  * DELIBERATELY CONSERVATIVE. It fires only when the document has two or more
  * count-shaped spans and the extractor produced NO count claim at all — a
@@ -3421,27 +3408,12 @@ function countShapedSpans(text) {
  * the language it was written in. Under-reporting is the right direction for a
  * signal added to a gate every generated document already runs.
  *
- * TWO KNOWN BLIND SPOTS, stated rather than implied:
- *
- *   - Partial lexicon. A listed noun ("3 sites") silences the warning for a
- *     document whose other counts use nouns outside the lexicon. The German and
- *     French blocks cover the core forms, not every noun; "45 Spezialisten
- *     beside 10 Schulen" stays under-reported until that noun joins
- *     METRIC_NOUNS. The pinned tests assert this so a later widening is
- *     deliberate.
- *   - CJK. This detector needs whitespace: it locates a count by a digit run
- *     that is not preceded by a letter and is followed by one. Japanese and
- *     Chinese put digits flush against the surrounding text ("3拠点で45名"),
- *     so the second number is preceded by a letter and is not seen at all.
- *     Relaxing the lookbehind to fix that would match digits inside Latin
- *     identifiers, so it needs script-aware segmentation rather than a looser
- *     regex — separate work, and the reason this is a partial answer.
- *
- * So this closes the silent pass for space-delimited languages (de, es, tr, pt,
- * it, pl, ru, ...). Chinese counts are read by zhCountClaims() and compared
- * with the sources like the English ones (#6941); a Chinese count with a
- * measure word outside its list, and every Japanese count, can still reach
- * 'pass' unchecked.
+ * ONE KNOWN BLIND SPOT, stated rather than implied: coincidental coverage. A
+ * single recognised count silences the warning for the whole document, so an
+ * uncovered language that happens to share one noun with a covered one (or with
+ * English) reports nothing about its remaining counts. The lexicon shrank how
+ * often that matters — it no longer describes every non-English CV — but the
+ * shape of the limitation is unchanged.
  *
  * @param {string} targetText
  * @returns {{reason: string, message: string, spans: string[]}|null}
@@ -3463,11 +3435,12 @@ export function diagnoseCoverage(targetText) {
   return {
     reason: 'no-count-claims-recognized',
     message:
-      `${spans.length} count-like claims are present but none matched the metric extractor, whose noun ` +
-      'list is not exhaustive: it reads English, German and French counts, but not every count noun in ' +
-      'those languages, so no count in this document was checked against your sources. ' +
-      'Percentages, currency and multipliers were still checked. Verify the counts by hand, or add ' +
-      'them to allow_metrics in config/cv-facts.json once confirmed.',
+      `${spans.length} count-like claims are present but none matched the metric extractor, so no ` +
+      'count in this document was checked against your sources. The noun tables in cv-lexicons.mjs ' +
+      'cover English plus every language with a mode set under modes/; this document appears to use ' +
+      'nouns outside them. Percentages, currency and multipliers were still checked. Verify the ' +
+      'counts by hand, add the nouns to cv-lexicons.mjs, or list them in allow_metrics in ' +
+      'config/cv-facts.json once confirmed.',
     spans,
   };
 }
@@ -3488,11 +3461,11 @@ export function diagnoseCoverage(targetText) {
  * percentage), so replacing normalizeClaim outright would drop those exceptions
  * instead of widening them. The union can only ever allow more, never less.
  */
-function allowedMetricSet(sourceText, allowMetrics) {
-  const allowed = sourceMetricClaims(sourceText);
+function allowedMetricSet(sourceText, allowMetrics, options) {
+  const allowed = sourceMetricClaims(sourceText, options);
   for (const entry of allowMetrics || []) {
     allowed.add(normalizeClaim(entry));
-    for (const canonical of sourceMetricClaims(String(entry))) allowed.add(canonical);
+    for (const canonical of sourceMetricClaims(String(entry), options)) allowed.add(canonical);
   }
   return allowed;
 }
@@ -3515,8 +3488,9 @@ function sourceMetricClaims(text, options) {
 
 /** Compare generated metric claims against source text without reading files. */
 export function auditClaims(targetText, sourceText, config = {}) {
-  const allowed = allowedMetricSet(sourceText, config.allow_metrics);
-  const invented = [...metricClaims(targetText)].filter(claim => !allowed.has(claim));
+  const metricOptions = { zhOwned: comparisonUsesZh(targetText, sourceText, ...(config.allow_metrics || [])) };
+  const allowed = allowedMetricSet(sourceText, config.allow_metrics, metricOptions);
+  const invented = [...metricClaims(targetText, metricOptions)].filter(claim => !allowed.has(claim));
   // Hoisted: stripMarkup re-ran the whole markup pass once per configured
   // phrase (CodeRabbit, reviewing #2175). Same result, one pass.
   const targetPlain = stripMarkup(targetText).toLowerCase();
@@ -3629,15 +3603,27 @@ const SIMPLIFIED_HAN = '们这个与为开发实现设计负责参协经验从�
  * @param {string} text plain text, after stripMarkup
  * @returns {'en'|'zh'|null}
  */
+/** Whether Han text is Chinese-script (Simplified or Traditional) rather than Japanese. */
+function hanOwnedByZh(text) {
+  if (/\p{Script=Hangul}/u.test(text)) return false;
+  const han = text.match(/\p{Script=Han}/gu) ?? [];
+  if (han.length === 0) return false;
+  const kana = text.match(/[\p{Script=Hiragana}\p{Script=Katakana}]/gu) ?? [];
+  return kana.length <= han.length * 0.05;
+}
+
+export function comparisonUsesZh(...texts) {
+  return hanOwnedByZh(stripMarkup(texts.filter(text => text != null).map(String).join('\n')));
+}
+
 function scopeLanguage(text) {
   const letters = text.match(/\p{L}/gu) ?? [];
   const han = text.match(/\p{Script=Han}/gu) ?? [];
   if (letters.length && han.length / letters.length > 0.3) {
-    const kana = text.match(/[\p{Script=Hiragana}\p{Script=Katakana}]/gu) ?? [];
+    if (!hanOwnedByZh(text)) return null;
     const traditional = han.filter(char => TRADITIONAL_HAN.includes(char)).length;
     const simplified = han.filter(char => SIMPLIFIED_HAN.includes(char)).length;
-    if (kana.length <= han.length * 0.05 && traditional <= simplified) return 'zh';
-    return null;
+    return traditional <= simplified ? 'zh' : null;
   }
   return looksEnglish(text) ? 'en' : null;
 }
@@ -4004,10 +3990,11 @@ function foldPdfPunctuation(text) {
 
 // "TechFin Corp -- Austin, TX" (examples/cv-example.md): in an employment entry,
 // the name before the separator is the employer a document would carry on its
-// own. Only "--" and an em dash count; a single hyphen is too often part of a
-// name. A project's title is matched whole: "Python -- Data tool" must not
-// block every document that lists Python.
-const HEADING_SEPARATOR_RE = /\s+(?:--|\u2014)\s+/;
+// own. "--", Pandoc's "---", an en dash and an em dash count. A single hyphen,
+// which parseCompanyHeading() also reads, is too often part of a name here. A
+// project's title is matched whole: "Python -- Data tool" must not block every
+// document that lists Python.
+const HEADING_SEPARATOR_RE = /\s+(?:-{2,3}|[\u2013\u2014])\s+/;
 
 /**
  * The text a code span shows, as CommonMark reads it: a line ending becomes a
@@ -4140,9 +4127,10 @@ export function verifyFacts(targetText, {
   // line when the drift and authorship checks join soft wraps.
   const sourceText = sourceTexts.join('\n\n');
   const { missing: configMissing, config } = loadFactConfig(resolveInputPath(configPath, cwd));
-  const allowed = allowedMetricSet(sourceText, config.allow_metrics);
-  const targetClaims = metricClaims(targetText);
-  const planned = plannedClaims(targetText, planTexts);
+  const metricOptions = { zhOwned: comparisonUsesZh(targetText, sourceText, ...planTexts, ...(config.allow_metrics || [])) };
+  const allowed = allowedMetricSet(sourceText, config.allow_metrics, metricOptions);
+  const targetClaims = metricClaims(targetText, metricOptions);
+  const planned = plannedClaims(targetText, planTexts, metricOptions);
   const invented = [...targetClaims].filter(claim => !allowed.has(claim) && !planned.has(claim));
   // A markdown link keeps its target in the stripped source: "[Fabrikam](https://…) (Director)"
   // reads as "[fabrikam](https://…) (director)", so a claim that spans a link, such as
@@ -4364,10 +4352,10 @@ function sentenceBounds(text, index) {
   return { start, end };
 }
 
-function pastClaimMetrics(span) {
+function pastClaimMetrics(span, options = {}) {
   const claims = new Set();
   const add = (text) => {
-    for (const claim of metricClaims(text, { keepPlanHorizons: true })) claims.add(claim);
+    for (const claim of metricClaims(text, { ...options, keepPlanHorizons: true })) claims.add(claim);
   };
   for (const match of span.matchAll(PAST_TIME_CLAIM_RE)) add(match[0]);
   for (const [index, segment] of span.split(FORWARD_MARKER_RE).entries()) {
@@ -4390,7 +4378,7 @@ function pastClaimMetrics(span) {
             }
           }
         }
-        for (const claim of metricClaims(clause.slice(verb))) {
+        for (const claim of metricClaims(clause.slice(verb), options)) {
           if (claim.endsWith('%')) claims.add(claim);
         }
       }
@@ -4418,13 +4406,13 @@ function isPlanAssertion(span, sentence) {
  * @param {string[]} planTexts
  * @returns {Set<string>}
  */
-function plannedClaims(targetText, planTexts) {
+function plannedClaims(targetText, planTexts, options = {}) {
   const planText = planTexts.filter(text => typeof text === 'string').join('\n');
   if (!planText.trim()) return new Set();
   // keepPlanHorizons: answers often say "In my first 6 months I will…"; the
   // target-side horizon rule still drops those from invented claims, but the
   // plan evidence must retain the number so the letter can restate it.
-  const inPlans = sourceMetricClaims(planText, { keepPlanHorizons: true });
+  const inPlans = sourceMetricClaims(planText, { ...options, keepPlanHorizons: true });
   const clean = spellNumbers(stripMarkup(targetText, { keepLineBreaks: true }));
   const forward = new Set();
   const past = new Set();
@@ -4434,7 +4422,7 @@ function plannedClaims(targetText, planTexts) {
     const { start: s0, end: s1 } = sentenceBounds(clean, i);
     const sentence = clean.slice(s0, s1);
     const planAssertion = isPlanAssertion(span, sentence);
-    const pastInSpan = pastClaimMetrics(span);
+    const pastInSpan = pastClaimMetrics(span, options);
     const remaining = clean.slice(i, end);
     // In Turkish, uppercase I pairs with dotless ı and uppercase İ with i.
     // Remove only the recognized plan metric before checking the rest of the span.
@@ -4442,7 +4430,7 @@ function plannedClaims(targetText, planTexts) {
       forward.add(canonicalMetric(percent));
       return match.slice(percent.length);
     });
-    for (const claim of metricClaims(nonTurkishPlans)) {
+    for (const claim of metricClaims(nonTurkishPlans, options)) {
       if (pastInSpan.has(claim)) past.add(claim);
       else if (planAssertion) forward.add(claim);
       else past.add(claim);

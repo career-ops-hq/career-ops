@@ -82,14 +82,15 @@ import { normalizeCompany } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { companyTokens, matchCompany, parseCsv } from './linkedin-join.mjs';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
+import { entryPosting, pipelineEntries } from './lib/pipeline-md.mjs';
 import { flagValue, hasFlag, safeIntFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 
 const DATA_ROOT = getCareerOpsRoot();
 const TRACKER_PATH = resolveTrackerPath(DATA_ROOT);
-const PIPELINE_PATH = join(DATA_ROOT, 'data/pipeline.md');
+const PIPELINE_PATH = resolvePipelinePath(DATA_ROOT);
 const CACHE_DIR = join(DATA_ROOT, 'data/cache/sponsor-register');
 const CACHE_CSV = join(CACHE_DIR, 'register.csv');
 const CACHE_META = join(CACHE_DIR, 'register.meta.json');
@@ -787,33 +788,24 @@ export function extractTrackerCompanies(content) {
 /**
  * Employers named by a pipeline inbox list.
  *
- * Pending rows are `- [ ] {url} | {company} | {role} | …`, but processed rows
- * lead with a report number (`- [x] #143 | {url} | {company} | {role} | …`), so
- * the company is the field *after the URL field*, not a fixed position. A row
- * with no company field (a bare pasted URL, which is the documented minimum
- * form) contributes nothing rather than being parsed out of the URL's host —
- * guessing an employer from a multi-tenant ATS hostname is how the wrong entity
- * gets checked. Pre-screen discards (`- [x] #-- | {url} | skipped (…)`) are
- * skipped too: the field after their URL is a discard reason, not a company.
+ * The company is the cell entryPosting() reads after the URL cell
+ * (lib/pipeline-md.mjs has the row shapes, and which rows name no posting). A
+ * row with no company cell (a bare pasted URL, the documented minimum form)
+ * contributes nothing rather than being parsed out of the URL's host: guessing
+ * an employer from a multi-tenant ATS hostname is how the wrong entity gets
+ * checked.
  *
  * @param {string} content - pipeline.md text.
  * @returns {{company: string, rows: object[]}[]}
  */
 export function extractPipelineCompanies(content) {
   const seen = new Map();
-  for (const raw of String(content || '').split('\n')) {
-    const line = raw.trim();
-    const m = /^-\s*\[[^\]]*\]\s*(.+)$/.exec(line);
-    if (!m) continue;
-    const fields = m[1].split('|').map((f) => f.trim());
-    if (fields[0].startsWith('#--')) continue;
-    const urlIndex = fields.findIndex((f) => /^https?:\/\//i.test(f));
-    if (urlIndex < 0) continue;
-    const company = fields[urlIndex + 1];
-    if (!company) continue;
-    const key = normalizeCompany(company) || company.toLowerCase();
-    if (!seen.has(key)) seen.set(key, { company, rows: [] });
-    seen.get(key).rows.push({ url: fields[urlIndex], role: fields[urlIndex + 2] || null });
+  for (const entry of pipelineEntries(content)) {
+    const posting = entryPosting(entry);
+    if (!posting?.company) continue;
+    const key = normalizeCompany(posting.company) || posting.company.toLowerCase();
+    if (!seen.has(key)) seen.set(key, { company: posting.company, rows: [] });
+    seen.get(key).rows.push({ url: posting.url, role: posting.role || null });
   }
   return [...seen.values()];
 }
