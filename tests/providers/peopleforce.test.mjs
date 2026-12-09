@@ -55,6 +55,8 @@ try {
     'https://ACME.peopleforce.io./careers?page=2',
     'https://acme.peopleforce.io/careers/v/123-qa-engineer',
     'https://acme.peopleforce.io:443/careers',
+    // The port is dropped: the feed URL is rebuilt from the tenant alone.
+    'https://acme.peopleforce.io:8443/careers',
   ]) {
     const hit = peopleforce.detect({ name: 'Acme', careers_url });
     check(hit?.url === FEED, `detect() claims ${careers_url}`, hit);
@@ -63,7 +65,6 @@ try {
   check(apiHit?.url === FEED, 'detect() honours an explicit api: URL', apiHit);
   for (const careers_url of [
     'http://acme.peopleforce.io/careers',
-    'https://acme.peopleforce.io:8443/careers',
     'https://user:pw@acme.peopleforce.io/careers',
     'https://app.peopleforce.io/careers',
     'https://app.peopleforce.io/api/careers/v1/vacancies',
