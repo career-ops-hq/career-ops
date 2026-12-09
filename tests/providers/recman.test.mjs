@@ -119,6 +119,7 @@ test('fetch() reads the sitemap, then each posting page, with redirect: error ev
     location: 'Gilching, DE',
     postedAt: Date.parse('2026-11-13'),
     description: 'Welder Pipe welding & fitting.',
+    employmentType: 'full_time',
     listingIdentity: { ats_provider: 'recman', board_slug: HOST, posting_id: '12' },
   });
   assert.equal(jobs[1].title, 'Welder 11');
@@ -175,6 +176,13 @@ test('postings 404/410 are skipped, other failures are counted, all-failed throw
   assert.equal(stale.truncated, undefined, 'a closed posting still in the sitemap is not a failure');
 
   await assert.rejects(recman.fetch(entry, /** @type {any} */ (makeCtx({ map: sitemap(['1', '2']), pages: { 2: boom, 1: boom } }))), /none readable/);
+
+  // 200 pages without a JobPosting payload are unreadable, not closed: all of them throw, a mix is partial.
+  const bare = '<html><body>No structured data</body></html>';
+  await assert.rejects(recman.fetch(entry, /** @type {any} */ (makeCtx({ map: sitemap(['1', '2']), pages: { 2: bare, 1: bare } }))), /none readable .*2 without a JobPosting payload/);
+  const mixed = await recman.fetch(entry, /** @type {any} */ (makeCtx({ map: sitemap(['1', '2']), pages: { 2: bare, 1: posting(1) } })));
+  assert.deepEqual(mixed.map((j) => j.title), ['Welder 1']);
+  assert.deepEqual(boardTruncation(mixed), { reason: 'fetch-error', source: 'truncated', fetched: 1, total: 2 });
 });
 
 test('max_pages caps the posting pages read, newest first, and marks the board truncated', async () => {

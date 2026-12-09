@@ -30,6 +30,7 @@
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { employmentTypeField } from './_employment-type.mjs';
 import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
@@ -153,6 +154,7 @@ export function parsePosting(html, origin, id, company, host) {
     }
     const postedAt = toEpochMs(posting.datePosted);
     if (postedAt !== undefined) job.postedAt = postedAt;
+    Object.assign(job, employmentTypeField(posting.employmentType));
     const description = htmlToText(typeof posting.description === 'string' ? posting.description : '');
     if (description) job.description = description;
     return job;
@@ -182,6 +184,7 @@ export default {
     /** @type {import('./_types.js').Job[]} */
     const jobs = [];
     let failed = 0;
+    let unreadable = 0; // 200 answers without a JobPosting payload (not the closed 404/410 pages)
     let read = 0;
     for (const id of ids.slice(0, pages)) {
       if (read > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
@@ -195,16 +198,16 @@ export default {
         continue;
       }
       const job = parsePosting(html, board.origin, id, company, board.host);
-      if (job) jobs.push(job);
+      if (job) jobs.push(job); else unreadable++;
     }
-    if (read > 0 && !jobs.length && failed === read) {
-      throw new Error(`recman: ${ids.length} postings listed in ${board.origin}/sitemap.xml, none readable`);
+    if (read > 0 && !jobs.length && failed + unreadable === read) {
+      throw new Error(`recman: ${ids.length} postings listed in ${board.origin}/sitemap.xml, none readable (${failed} failed, ${unreadable} without a JobPosting payload)`);
     }
     const capped = !probing && ids.length > pages;
     if (capped) {
       console.warn(`recman: ${entry.name} lists ${ids.length} postings, read the newest ${pages}; raise max_pages on this entry`);
       markTruncated(jobs, 'page-cap', { fetched: jobs.length, total: ids.length });
-    } else if (failed) {
+    } else if (failed || unreadable) {
       markTruncated(jobs, 'fetch-error', { fetched: jobs.length, total: ids.length });
     }
     return jobs;
