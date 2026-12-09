@@ -64,7 +64,7 @@ import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
+import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 // Cyclic with lib/cv-variants.mjs (which imports this module); safe, both use the other's exports only when called.
 import { resolveVariant, variantForArchetype, attributionProblems } from './lib/cv-variants.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -838,7 +838,7 @@ never fuzzy). Warn-only: it edits neither file.
   --self-test   run the built-in cases against no payload
   --help, -h    show this message
 `;
-const KNOWN_FLAGS = ['--summary', '--variant', '--self-test', '--help', '-h'];
+const KNOWN_FLAGS = ['--summary', '--variant', '--archetype', '--self-test', '--help', '-h'];
 
 const summaryMode = args.includes('--summary');
 const selfTestMode = args.includes('--self-test');
@@ -846,9 +846,6 @@ const variantArg = flagValue(args, '--variant');
 const archetype = flagValue(args, '--archetype');
 const variantIdx = args.indexOf('--variant');
 const archetypeIdx = args.indexOf('--archetype');
-// Present without a usable name (`--variant`, `--variant=`, `--variant --summary`) is not an absent flag.
-const variantBad = (hasFlag(args, '--variant') && (!variantArg || variantArg.startsWith('--')))
-  || (hasFlag(args, '--archetype') && (!archetype || archetype.startsWith('--')));
 // An explicit --variant wins; otherwise the archetype's mapped variant, resolved below.
 let variantName = variantArg;
 const payloadPathArg = args.find((a, i) => !a.startsWith('--') && !(variantIdx >= 0 && i === variantIdx + 1) && !(archetypeIdx >= 0 && i === archetypeIdx + 1));
@@ -857,12 +854,13 @@ if (isMainModule(import.meta.url)) {
   // BEFORE any work: an unrecognized or mistyped flag (`--sumary`) was
   // silently ignored and the check ran in the wrong mode. validateFlags
   // rejects the unknown flag first, then handles --help/-h.
-  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--variant'], requireOperand: true });
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--variant', '--archetype'], requireOperand: true });
   if (selfTestMode) {
     runSelfTest();
   } else {
-    if (variantBad) {
-      console.error('Error: --variant requires a name (data/cv-variants/<name>.md); --archetype requires an archetype name');
+    // An empty value (`--variant ""`) is not an absent flag.
+    if (variantArg === '' || archetype === '') {
+      console.error(`Error: ${variantArg === '' ? '--variant' : '--archetype'} requires a value`);
       process.exit(1);
     }
     // stdout stays pure JSON without --summary.
