@@ -41,6 +41,16 @@ const PAGE = board([
   offer('thermal-engineer-aaaa', 'Thermal Engineer (m/f/d) duplicate'),
 ]);
 
+const tagged = (label) => offer('t-1', 'Role').replace('Permanent contract', label);
+for (const [label, want] of [['Fixed-term', 'temporary'], ['Internship | 3 - 6 months', 'internship'], ['Permanent contract', undefined], ['Something else', undefined]]) {
+  const [j] = parseLuccaBoard(board([tagged(label)]), 'exampleco', 'X');
+  check(j.employmentType === want && ('employmentType' in j) === (want !== undefined), `contract tag "${label}" -> employmentType ${want}`);
+}
+{
+  const t0 = Date.now();
+  let err; try { parseLuccaBoard(`<body class="jobBoard">${'<li class="jobBoard-offers-item">'.repeat(40000)}`, 'exampleco', 'X'); } catch (e) { err = e; }
+  check(/closing <\/li>/.test(err?.message ?? '') && Date.now() - t0 < 2000, 'repeated offer openers without closers are rejected in linear time');
+}
 const entry = { name: 'ExampleCo', careers_url: 'https://jobs.world.luccasoftware.com/exampleco' };
 const U = 'https://jobs.world.luccasoftware.com/exampleco';
 

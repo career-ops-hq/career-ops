@@ -23,11 +23,12 @@
 
 import { fetchTextWithRetry } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
+import { employmentTypeField } from './_employment-type.mjs';
 
 const HOST = 'jobs.world.luccasoftware.com';
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,99}$/i;
 
-const OFFER_RE = /<li\b[^>]*\bclass="[^"]*\bjobBoard-offers-item\b[^"]*"[^>]*>([\s\S]*?)<\/li>/gi;
+const OFFER_OPEN_RE = /<li\b[^>]*\bclass="[^"]*\bjobBoard-offers-item\b[^"]*"[^>]*>/gi;
 const LINK_RE = /<a\b[^>]*\bclass="[^"]*\bjobBoard-offers-item-link\b[^"]*"[^>]*\bhref="([^"]*)"[^>]*>([\s\S]*?)<\/a>/i;
 const TIME_RE = /<div\b[^>]*\bclass="[^"]*\bjobBoard-offers-item-time\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i;
 const TAG_RE = /<span\b[^>]*\bclass="tag ([\w -]*)"[^>]*>([\s\S]*?)<\/span>/gi;
@@ -79,6 +80,17 @@ function workModel(text) {
 }
 
 /**
+ * The contract-type tag ("Fixed-term", "Internship | 6 months") as an employmentType. "Permanent
+ * contract" says nothing about hours and the shared helper would read "contract" as a contractor,
+ * so it leaves the field absent.
+ * @param {string} tag
+ */
+function contractTypeField(tag) {
+  const label = tag.split('|')[0].trim();
+  return /^permanent(\s+contract)?$/i.test(label) ? {} : employmentTypeField(label);
+}
+
+/**
  * Parse a Lucca job-board page. Exported for unit tests.
  * @param {string} html
  * @param {string} slug
@@ -92,9 +104,17 @@ export function parseLuccaBoard(html, slug, company) {
   /** @type {import('./_types.js').Job[]} */
   const jobs = [];
   const seen = new Set();
-  OFFER_RE.lastIndex = 0;
-  let m;
-  while ((m = OFFER_RE.exec(source)) !== null) {
+  // Forward-only card scan: each card runs from its opening tag to the next `</li>` and the
+  // scan resumes after it, so repeated openers without closers cannot be rescanned per opener.
+  const lower = source.toLowerCase();
+  OFFER_OPEN_RE.lastIndex = 0;
+  let open;
+  while ((open = OFFER_OPEN_RE.exec(source)) !== null) {
+    const cardStart = open.index + open[0].length;
+    const cardEnd = lower.indexOf('</li>', cardStart);
+    if (cardEnd === -1) throw new Error('lucca: a job offer card has no closing </li> — the board markup changed');
+    OFFER_OPEN_RE.lastIndex = cardEnd + 5;
+    const m = [null, source.slice(cardStart, cardEnd)];
     const link = LINK_RE.exec(m[1]);
     if (!link) continue;
     const href = visibleText(link[1]);
@@ -107,12 +127,14 @@ export function parseLuccaBoard(html, slug, company) {
     let location = '';
     /** @type {'remote' | 'hybrid' | 'onsite' | undefined} */
     let workplaceType;
+    let contract = '';
     TAG_RE.lastIndex = 0;
     let t;
     while ((t = TAG_RE.exec(m[1])) !== null) {
       const text = visibleText(t[2]);
       if (/\bpalette-glacier\b/.test(t[1])) location = location || text;
       else if (/\bpalette-orchid\b/.test(t[1])) workplaceType = workplaceType ?? workModel(text);
+      else if (/\bpalette-lime\b/.test(t[1])) contract = contract || text;
     }
     const when = TIME_RE.exec(m[1]);
     const postedAt = when ? parseLongDate(visibleText(when[1])) : undefined;
@@ -122,6 +144,7 @@ export function parseLuccaBoard(html, slug, company) {
       company,
       location,
       ...(workplaceType ? { workplaceType } : {}),
+      ...contractTypeField(contract),
       ...(postedAt !== undefined ? { postedAt } : {}),
     });
   }
