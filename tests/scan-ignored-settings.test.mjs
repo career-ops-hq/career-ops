@@ -32,8 +32,16 @@ test('the full sweep names the portals.yml keys it does not read', () => {
   assert.deepEqual(ignoredSettings(CONFIG, 'scan-ats-full.mjs'), [
     'max_posting_age_days',
     'salary_filter',
-    'title_filter.seniority_boost',
+    'title_filter',
   ]);
+});
+
+test('title_filter is applied by the full sweep only while title_filter_full is absent', () => {
+  // resolveTitleFilterConfig() is title_filter_full ?? title_filter
+  const both = { title_filter: { positive: ['a'] }, title_filter_full: { positive: ['b'] } };
+  assert.deepEqual(ignoredSettings(both, 'scan-ats-full.mjs'), ['title_filter']);
+  assert.deepEqual(ignoredSettings({ title_filter: { positive: ['a'] } }, 'scan-ats-full.mjs'), []);
+  assert.deepEqual(ignoredSettings({ title_filter_full: { positive: ['b'] } }, 'scan-ats-full.mjs'), []);
 });
 
 test('scan.mjs names the keys only the full sweep reads, and the unread sub-key', () => {
