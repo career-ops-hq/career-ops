@@ -74,3 +74,8 @@ test('accented and long-form junior markers suppress the associate guard', () =>
   assert.equal(classifyTier('Júnior Associate Director'), 'entry');
   assert.equal(classifyTier('Auszubildende, Office of the Associate Dean'), 'intern');
 });
+
+test('accented junior in a programme bridge matches the ASCII reading', () => {
+  assert.equal(classifyTier('Júnior Program Director'), 'senior');
+  assert.equal(classifyTier('Junior Program Director'), 'senior');
+});
