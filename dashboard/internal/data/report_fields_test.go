@@ -64,3 +64,14 @@ func TestLoadReportSummaryReadsColonRemoteAndComp(t *testing.T) {
 		t.Errorf("remote/comp = %q/%q, want Full remote/USD 180K", remote, comp)
 	}
 }
+
+func TestLoadReportSummaryEmptyColonFieldStaysEmpty(t *testing.T) {
+	dir, rel := writeReport(t, "# Report\n\n**Remote:**\n**Comp:** USD 180K\n")
+	_, _, remote, comp := LoadReportSummary(dir, rel)
+	if remote != "" {
+		t.Errorf("remote = %q, want empty (next line must not be captured)", remote)
+	}
+	if comp != "USD 180K" {
+		t.Errorf("comp = %q, want USD 180K", comp)
+	}
+}

@@ -36,8 +36,8 @@ var (
 	reBatchID            = regexp.MustCompile(`(?m)^\*\*Batch ID:\*\*\s*(\d+)`)
 	reDiscardKey         = regexp.MustCompile(`^discard_reasons:\s*$`)
 	reDiscardItem        = regexp.MustCompile(`^\s*-\s+(\S.*)$`)
-	reRemoteColon        = regexp.MustCompile(`(?i)\*\*Remote:\*\*\s*(.+)`)
-	reCompColon          = regexp.MustCompile(`(?i)\*\*Comp:\*\*\s*(.+)`)
+	reRemoteColon        = regexp.MustCompile(`(?i)\*\*Remote:\*\*[ \t]*([^\n]+)`)
+	reCompColon          = regexp.MustCompile(`(?i)\*\*Comp:\*\*[ \t]*([^\n]+)`)
 )
 
 // resolveReportPath converts a report link from the tracker into a path
