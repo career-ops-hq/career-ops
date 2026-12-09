@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import "../helpers/web-ts-alias-loader.mjs";
-import { MAX_ADD_BATCH_BYTES, batchOffersForAdd, utf8Bytes } from "../../src/lib/explore-add-batches.mjs";
+import { MAX_ADD_BATCH_BYTES, addInBatches, batchOffersForAdd, utf8Bytes } from "../../src/lib/explore-add-batches.mjs";
 
 // "Add all" sends the whole addable list in one request, and a scan puts no
 // ceiling on that list. These cases pin the batching that keeps every request
@@ -80,15 +80,71 @@ test("an offer bigger than the whole budget still gets a batch of its own", () =
   assert.deepEqual(batches.flat(), list);
 });
 
-test("the provider sends batches, keeps what landed, and says how far it got", () => {
-  assert.match(PROVIDER, /import\s*{\s*batchOffersForAdd\s*}\s*from\s*"@\/lib\/explore-add-batches\.mjs"/);
-  assert.match(PROVIDER, /const batches = batchOffersForAdd\(fresh\)/);
-  assert.match(PROVIDER, /for \(const batch of batches\)/);
+test("the provider sends batches through addInBatches and finalises in a finally", () => {
+  assert.match(PROVIDER, /import\s*{\s*addInBatches,\s*batchOffersForAdd\s*}\s*from\s*"@\/lib\/explore-add-batches\.mjs"/);
+  assert.match(PROVIDER, /batches: batchOffersForAdd\(fresh\)/);
   // The body carries one batch, not the whole list.
   assert.match(PROVIDER, /JSON\.stringify\(\{ offers: batch \}\)/);
-  // A failed batch stops the loop but keeps the count, and the message says so.
-  assert.match(PROVIDER, /break;/);
+  // The loop lives in the tested module, so the finalisation cannot be skipped by
+  // a rejection: it runs from the finally, and the count comes from the result.
+  assert.match(PROVIDER, /const run = await addInBatches\(/);
+  assert.match(PROVIDER, /} finally {/);
+  assert.match(PROVIDER, /if \(total > 0\) \{/);
   assert.match(PROVIDER, /Added \{done\} of \{total\}; the rest did not go through\./);
+});
+
+// A later batch failing must not discard the batches that already landed. The
+// loop is in the module so this is a real case, not a source check.
+const batchOf = (n, from = 0) => Array.from({ length: n }, (_, i) => offer(from + i));
+
+test("a batch that rejects keeps what the earlier batches added", async () => {
+  const calls = [];
+  const result = await addInBatches({
+    batches: [batchOf(2), batchOf(2, 2), batchOf(2, 4)],
+    post: async (batch) => {
+      calls.push(batch.length);
+      if (calls.length === 2) throw new TypeError("Failed to fetch");
+      return { ok: true, added: batch.length };
+    },
+    onAdded: () => {},
+  });
+
+  assert.deepEqual(result, { added: 2, failure: { kind: "connection" } });
+  assert.deepEqual(calls, [2, 2], "the batches after the failure are not sent");
+});
+
+test("a route refusal in a later batch keeps the count and carries the reason", async () => {
+  let call = 0;
+  const result = await addInBatches({
+    batches: [batchOf(3), batchOf(3, 3)],
+    post: async (batch) => (call++ === 0 ? { ok: true, added: batch.length } : { ok: false, status: 413, error: "too large" }),
+    onAdded: () => {},
+  });
+
+  assert.deepEqual(result, { added: 3, failure: { kind: "route", status: 413, error: "too large" } });
+});
+
+test("onAdded sees exactly the batches that added something", async () => {
+  const seen = [];
+  let call = 0;
+  await addInBatches({
+    batches: [batchOf(2), batchOf(1, 2), batchOf(1, 3)],
+    // The route added rows for the first batch only (the rest were already there).
+    post: async (batch) => ({ ok: true, added: call++ === 0 ? batch.length : 0 }),
+    onAdded: (batch) => seen.push(batch.length),
+  });
+
+  assert.deepEqual(seen, [2], "a batch that added nothing is not announced");
+});
+
+test("a first batch that fails reports nothing added", async () => {
+  const result = await addInBatches({
+    batches: [batchOf(2)],
+    post: async () => {
+      throw new Error("offline");
+    },
+  });
+  assert.deepEqual(result, { added: 0, failure: { kind: "connection" } });
 });
 
 test("one request carrying the whole list adds nothing at all", async () => {

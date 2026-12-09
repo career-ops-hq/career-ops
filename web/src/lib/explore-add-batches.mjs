@@ -48,3 +48,37 @@ export function batchOffersForAdd(offers, maxBytes = MAX_ADD_BATCH_BYTES) {
   if (current.length > 0) batches.push(current);
   return batches;
 }
+
+/**
+ * Send the batches in order and stop at the first one that fails.
+ *
+ * Returns what landed before that, plus why it stopped, and never throws: a
+ * batch that already succeeded has been written by the server, so the caller has
+ * to be able to finalise the run (apply the count, refresh the pipeline, tell
+ * the user how far it got) on every path, including a fetch that rejects.
+ * @template T
+ * @param {object} opts
+ * @param {T[][]} opts.batches
+ * @param {(offers: T[]) => Promise<{ok: boolean, added?: number, status?: number, error?: string}>} opts.post
+ * @param {(offers: T[]) => void} [opts.onAdded] called once per batch that added something
+ * @returns {Promise<{added: number, failure: null | {kind: "connection"} | {kind: "route", status?: number, error?: string}}>}
+ */
+export async function addInBatches({ batches, post, onAdded }) {
+  let added = 0;
+  for (const batch of batches) {
+    let outcome;
+    try {
+      outcome = await post(batch);
+    } catch {
+      // The request never got an answer. What earlier batches added still stands.
+      return { added, failure: { kind: "connection" } };
+    }
+    if (!outcome?.ok) {
+      return { added, failure: { kind: "route", status: outcome?.status, error: outcome?.error } };
+    }
+    const n = outcome.added ?? 0;
+    added += n;
+    if (n > 0) onAdded?.(batch);
+  }
+  return { added, failure: null };
+}
