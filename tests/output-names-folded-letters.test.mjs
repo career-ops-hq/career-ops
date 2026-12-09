@@ -12,6 +12,11 @@ const cases = [
 test('kebab folds letters that do not decompose', () => {
   for (const [input, want] of cases) assert.equal(kebab(input), want, input);
 });
+test('compatibility-form uppercase lowercases after NFKD', () => {
+  // Mathematical bold letters have no case mapping; NFKD turns them into
+  // ASCII uppercase, which a lowercase-then-normalize order would delete.
+  assert.equal(kebab('\u{1D400}\u{1D402}\u{1D40C}\u{1D404} Corp'), 'acme-corp');
+});
 test('kebab still yields an empty slug for a name with no Latin letters', () => {
   assert.equal(kebab('日本電産'), '');
   assert.equal(kebab('Яндекс'), '');

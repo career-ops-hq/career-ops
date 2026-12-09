@@ -13,6 +13,9 @@ test("companySlug folds ø, ß, ł, đ, æ like kebab()", () => {
 test("companySlug keeps the old accent-dropping slug as a legacy key", () => {
   assert.deepEqual(companySlug("Ørsted").keys, ["orsted", "rsted"]);
 });
+test("companySlug lowercases compatibility-form uppercase after NFKD", () => {
+  assert.equal(companySlug("\u{1D400}\u{1D402}\u{1D40C}\u{1D404} Corp").slug, "acme-corp");
+});
 test("companySlug still returns null with no Latin letters", () => {
   assert.equal(companySlug("日本電産"), null);
 });

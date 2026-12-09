@@ -37,7 +37,10 @@ export function companySlug(company) {
   // kebab() in lib/output-names.mjs, which names the standard files (#6667).
   // The letters NFKD leaves whole (ø, ß, ł ...) fold the way lib/ascii-fold.mjs
   // folds them, which is what kebab() now does.
-  let folded = c.toLowerCase().normalize("NFKD").replace(/\p{M}+/gu, "");
+  // Lowercase after NFKD, like lib/ascii-fold.mjs: compatibility forms
+  // (mathematical bold, ...) have no case mapping and NFKD makes them ASCII
+  // uppercase.
+  let folded = c.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase();
   for (const [re, to] of NON_DECOMPOSING_LATIN) folded = folded.replace(re, to);
   const slug = (folded.match(/[a-z0-9]+/g) ?? []).join("-");
   if (!slug) return null;
