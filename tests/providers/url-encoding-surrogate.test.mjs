@@ -404,6 +404,18 @@ try {
     (jobs) => jobs.length === 1 && jobs[0].url === 'https://jobs.polymer.co/acme/1008',
   );
 
+  // ripplehire.parseItem — one search row; jobSeq feeds the posting URL fragment.
+  const { parseItem: rippleParse, resolveBoard: rippleBoard } = await load('ripplehire.mjs');
+  const rippleB = rippleBoard({ careers_url: 'https://acme.ripplehire.com/candidate/?token=AbCdEf0123456789' });
+  check(
+    'ripplehire.parseItem',
+    () => [
+      rippleParse({ jobSeq: `${LONE}bad`, jobTitle: 'Bad Id' }, rippleB, 'Acme'),
+      rippleParse({ jobSeq: '77', jobTitle: 'Good Id' }, rippleB, 'Acme'),
+    ],
+    ([bad, good]) => bad === null && good !== null && good.url.endsWith('#detail/job/77'),
+  );
+
   // yobber.parseListing — one posting row; the row id feeds the posting URL.
   const { parseListing: yobberParse } = await load('yobber.mjs');
   check(
@@ -603,6 +615,7 @@ try {
     'platsbanken.mjs',
     'polymer.mjs',
     'remote-com.mjs',
+    'ripplehire.mjs',
     'taleez.mjs',
     'talentlink.mjs',
     'techinasia.mjs',

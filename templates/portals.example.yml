@@ -1551,6 +1551,7 @@ search_queries:
 #   recman          <tenant>.recman.(io|no|page)  (any path; reads /sitemap.xml, then one request per posting page, newest first)
 #   yobber          nya.yobber.se/<company-slug>  (any path under it; reads the app's public Supabase API, whose client key is read from the app bundle at run time)
 #   verismo         <tenant>.verismo.hr  (any path; the whole board is the one /jobs page)
+#   ripplehire      <tenant>.ripplehire.com/candidate/?token=<token>  (the career-site link; the token is required, a link without one is not claimed)
 #   trakstar        <client>.hire.trakstar.com or <client>.recruiterbox.com
 #                   (or api: https://jsapi.recruiterbox.com/v1/openings?client_name=<client>)
 #   talentlink      <tenant>.recruitmentplatform.com/[<site path>/][<page>.html]  (Lumesse TalentLink career page; a
@@ -1735,6 +1736,11 @@ search_queries:
 #
 # - name: Example Verismo Co
 #   careers_url: https://exampleco.verismo.hr/jobs   # any <tenant>.verismo.hr host
+#   enabled: true
+#
+# - name: Example Ripplehire Co
+#   careers_url: https://exampleco.ripplehire.com/candidate/?token=AbCdEf0123456789&source=CAREERSITE   # the career-site link, token included
+#   max_pages: 40          # optional page cap (50 jobs/page, default 40, max 200)
 #   enabled: true
 #
 # - name: Example TalentLink Co
@@ -2924,6 +2930,12 @@ tracked_companies:
   - name: RMS Sweden
     careers_url: https://rmsswe.verismo.hr/jobs
     notes: "Sweden. Scaffolding and weather protection contractor. Board hosted on Verismo (one page lists every ad)."
+    enabled: false
+
+  - name: LTIMindtree
+    careers_url: https://ltimindtree.ripplehire.com/candidate/?token=xviyQvbnyYZdGtozXoNm&source=CAREERSITE
+    max_pages: 10
+    notes: "Global IT services. Board hosted on Ripplehire (about 1,400 postings; the page cap keeps a scan small)."
     enabled: false
 
   - name: YMCA of Greater Toronto
