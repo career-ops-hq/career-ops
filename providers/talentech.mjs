@@ -164,7 +164,7 @@ export default {
     const feed = feedFromUrl(entry?.api);
     if (feed) return { url: feedUrl(feed) };
     const slug = boardSlugFromUrl(entry?.api) ?? boardSlugFromUrl(entry?.careers_url);
-    return slug ? { url: `https://${BOARD_HOST}/${encodeURIComponent(slug)}` } : null;
+    return slug ? { url: `https://${BOARD_HOST}/${slug}` } : null;
   },
 
   async fetch(entry, ctx) {
@@ -174,7 +174,7 @@ export default {
       if (!slug) {
         throw new Error(`talentech: no jobs.talentech.com/<slug> board or careersites-api feed in careers_url/api for ${entry?.name}`);
       }
-      const html = await fetchTextWithRetry(ctx, `https://${BOARD_HOST}/${encodeURIComponent(slug)}`, { redirect: 'error' });
+      const html = await fetchTextWithRetry(ctx, `https://${BOARD_HOST}/${slug}`, { redirect: 'error' });
       feed = feedFromPage(html);
       if (!feed) {
         throw new Error(`talentech: no careersites-api feed address on the ${slug} board page (unknown board, or the page changed)`);

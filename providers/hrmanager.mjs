@@ -179,7 +179,7 @@ export default {
 
   detect(entry) {
     const alias = aliasFromUrl(entry?.api) ?? aliasFromUrl(entry?.careers_url);
-    return alias ? { url: `${API_BASE}/${encodeURIComponent(alias)}/PositionList/json/` } : null;
+    return alias ? { url: `${API_BASE}/${alias}/PositionList/json/` } : null;
   },
 
   async fetch(entry, ctx) {
@@ -187,7 +187,7 @@ export default {
     if (!alias) {
       throw new Error(`hrmanager: no customer alias for ${entry?.name} — use a candidate.hr-manager.net/vacancies/list.aspx?customer=<alias> link, or provider: hrmanager with customer: <alias>`);
     }
-    const url = `${API_BASE}/${encodeURIComponent(alias)}/PositionList/json/`;
+    const url = `${API_BASE}/${alias}/PositionList/json/`;
     const json = await fetchJsonWithRetry(ctx, url, { redirect: 'error' });
     return parseHrManagerResponse(json, entry.name, alias);
   },
