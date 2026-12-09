@@ -242,10 +242,23 @@ export function normalizeCompany(name) {
   return normalizeTextKey(foldCompanyText(name));
 }
 
+const NATIONAL_ASSOCIATION_RE = /(?<=\b(?:bank|trust))[,\s]+(?:n\.\s?a\.?|na)[,\s]*$/i;
+
+/**
+ * Drops a trailing "N.A." or "NA" after "bank" or "trust". Any other name keeps
+ * it, so "Groupe NA" and "Groupe" stay two employers.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+export function stripNationalAssociation(name) {
+  return String(name ?? '').replace(NATIONAL_ASSOCIATION_RE, '');
+}
+
 /**
  * The three spellings of one employer that case and punctuation folding miss:
- * a leading "The", a Latin-1 accent ("Café"), and a trailing "N.A." ("Acme
- * Bank, N.A."). Accents fold only inside the Latin-1 Supplement block, so ż, ė,
+ * a leading "The", a Latin-1 accent ("Café"), and a trailing "N.A." after bank
+ * or trust ("Acme Bank, N.A."). Accents fold only inside the Latin-1 Supplement block, so ż, ė,
  * ġ, š and the other letters normalizeTextKey() keeps apart stay apart.
  *
  * @param {string} name
@@ -259,8 +272,7 @@ export function foldCompanyText(name) {
       return base.length > 1 ? base[0] : ch;
     })
     .trim()
-    .replace(/(?<=\S)[,\s]+n\.\s?a\.?[,\s]*$/i, '')
-    .replace(/(?<=\b(?:bank|trust))[,\s]+na[,\s]*$/i, '')
+    .replace(NATIONAL_ASSOCIATION_RE, '')
     .replace(/^the(?:\s+|[^\p{L}\p{N}]+)(?=\S)/iu, '');
 }
 

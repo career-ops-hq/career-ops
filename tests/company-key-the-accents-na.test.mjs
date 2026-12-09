@@ -62,3 +62,14 @@ test('trailing punctuation after NA does not block the fold', () => {
   assert.equal(normalizeCompany('Acme Bank NA,'), normalizeCompany('Acme Bank NA'));
   assert.equal(normalizeCompany('Acme Bank, N.A.,'), normalizeCompany('Acme Bank'));
 });
+
+test('a dotted N.A. folds only after a bank-style name, like the undotted form', () => {
+  assert.equal(normalizeCompany('Groupe N.A.'), normalizeCompany('Groupe NA'));
+  assert.notEqual(normalizeCompany('Groupe N.A.'), normalizeCompany('Groupe'));
+});
+
+test('an invite company with a trailing parenthetical still folds N.A.', () => {
+  assert.equal(normalizeCompanyName('Acme Bank, N.A. (US)'), normalizeCompanyName('Acme Bank, N.A.'));
+  assert.equal(normalizeCompanyName('Acme Bank NA (US)'), normalizeCompanyName('Acme Bank'));
+  assert.notEqual(normalizeCompanyName('Groupe NA (US)'), normalizeCompanyName('Groupe'));
+});
