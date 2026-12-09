@@ -187,7 +187,7 @@ export function classifyTier(title) {
     const rest = cleanTitle.slice((bridgeMatch?.index ?? 0) + (bridgeMatch?.[0].length ?? 0));
     const sep = rest.search(/[,;:|/\u2013\u2014]|\s+-\s+/);
     const roleClause = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
-    if (/\b(chief|vp|vice[\s-]+president|director|principal|staff|lead(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))|senior(?![\s-]+living\b)|sr\.?|head\s+of|partner)\b/i.test(roleClause)) {
+    if (/\b(chief|[se]vp|vice[\s-]+president|director|principal|staff|lead(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))|s[eê]nior(?![\s-]+living\b)|sr\.?|head\s+of|partner)\b/i.test(roleClause)) {
       return 'senior';
     }
   }

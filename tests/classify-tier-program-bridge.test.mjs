@@ -24,3 +24,9 @@ test('a hyphenated senior role is not truncated', () => {
 test('a leading context clause is not the role', () => {
   assert.equal(classifyTier('Engineering, Intern Program Director'), 'senior');
 });
+
+test('accented and abbreviated senior markers bridge the guard', () => {
+  assert.equal(classifyTier('Intern Program Sênior Engineer'), 'senior');
+  assert.equal(classifyTier('Intern Program SVP'), 'senior');
+  assert.equal(classifyTier('Intern Program EVP'), 'senior');
+});
