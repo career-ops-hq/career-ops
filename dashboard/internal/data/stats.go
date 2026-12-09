@@ -569,12 +569,12 @@ func deriveSeniority(role string) string {
 	if containsWord(r, "senior") || containsWord(r, "sr") {
 		return "Senior"
 	}
-	if containsWord(r, "lead") || containsWord(r, "manager") {
-		return "Lead / Manager"
-	}
 	if containsWord(r, "junior") || containsWord(r, "jr") || containsWord(r, "intern") || containsWord(r, "interns") || containsWord(r, "internship") || containsWord(r, "internships") || containsWord(r, "student") || containsWord(r, "students") || containsWord(r, "graduate") || containsWord(r, "graduates") ||
 		containsWord(strings.ReplaceAll(r, "-", " "), "entry level") || containsWord(r, "trainee") || containsWord(r, "apprentice") || containsWord(r, "new grad") || containsWord(r, "fresher") || containsWord(r, "freshers") {
 		return "Junior / Entry"
+	}
+	if containsWord(r, "lead") || containsWord(r, "manager") {
+		return "Lead / Manager"
 	}
 	return "Mid-Level"
 }

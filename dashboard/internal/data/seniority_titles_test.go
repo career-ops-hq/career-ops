@@ -26,3 +26,16 @@ func TestDeriveSeniorityReadsCSuiteAndEntryTitles(t *testing.T) {
 		}
 	}
 }
+
+func TestSeniorityEntryQualifierOutranksManager(t *testing.T) {
+	for role, want := range map[string]string{
+		"Entry-Level Account Manager": "Junior / Entry",
+		"Junior Manager":              "Junior / Entry",
+		"Engineering Manager":         "Lead / Manager",
+		"Senior Manager":              "Senior",
+	} {
+		if got := deriveSeniority(role); got != want {
+			t.Errorf("deriveSeniority(%q) = %q, want %q", role, got, want)
+		}
+	}
+}
