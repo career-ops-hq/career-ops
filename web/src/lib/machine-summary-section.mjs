@@ -91,7 +91,8 @@ const SUMMARY_FENCE_INFO = new Set(['', 'yaml', 'yml', 'json']);
  *
  * Between the heading and the fence, prose is skipped, and so is any fenced
  * block whose tag is not one of those four: a `bash` example ahead of the
- * summary is not the summary.
+ * summary is not the summary. The search stops at the next section heading, so
+ * a summary section with no fence cannot borrow one from the section below it.
  *
  * @param {string} markdown
  * @returns {{ body: string, start: number, end: number, tag: string, fence: string } | null}
@@ -130,6 +131,11 @@ export function machineSummaryBlock(markdown) {
       } else {
         skipped = mark[1];
       }
+    } else if (/^ {0,3}#{2,6}[ \t]/.test(line)) {
+      // The summary section ends at the next heading. A fence past it belongs to
+      // that section: the archived JD carries its own Machine Summary block, and
+      // reading it would report the posting's numbers as the report's (#8921).
+      break;
     }
     if (eol < 0) break;
     offset = eol + 1;

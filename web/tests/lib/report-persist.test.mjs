@@ -630,3 +630,16 @@ test("persistEvaluation: refuses a non-ISO today rather than joining it into a p
   assert.equal(result.ok, false);
   assert.match(result.error, /Invalid evaluation date/);
 });
+
+test("a collection in a scalar field is not coerced into one", () => {
+  const md = '# Evaluation: Northwind\n\n## Machine Summary\n\n```yaml\ncompany: "Northwind"\nrole: "Engineer"\nscore: [4.2]\n```\n';
+  const meta = parseReportMeta(md);
+  assert.equal(meta.ok, false, "a sequence is not a score");
+  assert.match(meta.error, /numeric score/);
+
+  const mapped = '# Evaluation: Northwind - Engineer\n\n## Machine Summary\n\n```yaml\ncompany: "Northwind"\nrole: "Engineer"\nscore: 4.2\nvia:\n  toString: null\n```\n';
+  assert.doesNotThrow(() => parseReportMeta(mapped), "a mapping value does not reach String()");
+  const meta2 = parseReportMeta(mapped);
+  assert.equal(meta2.ok, true);
+  assert.equal(meta2.via, null, "a mapping is not a via name");
+});

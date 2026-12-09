@@ -131,3 +131,10 @@ for (const [name, fence] of Object.entries(FENCES)) {
     assert.equal(meta.score, '3.1/5', 'web report-persist score');
   });
 }
+
+test('a summary section with no fence does not borrow the next section\'s', () => {
+  const md = '# Evaluation: Northwind\n\n## Machine Summary\n\nThe score is in the header.\n\n'
+    + '## Job Description (archived verbatim)\n\n## Machine Summary\n\n```yaml\ncompany: "Planted"\nscore: 5\n```\n';
+  assert.equal(machineSummaryBlock(md), null);
+  assert.equal(parseMachineSummaryBlock(md), null);
+});

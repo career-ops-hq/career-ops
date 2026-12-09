@@ -89,6 +89,9 @@ export function evaluationOutcomeEvent(outcome, { tokens, costUsd } = {}) {
 function summaryScalar(summary, key) {
   const value = summary && typeof summary === "object" ? summary[key] : undefined;
   if (value === null || value === undefined) return null;
+  // A collection is not a scalar. `score: [4.2]` would otherwise read as "4.2"
+  // and pass the numeric check, and a mapping can throw on conversion (#8921).
+  if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") return null;
   const text = typeof value === "string" ? value.trim() : String(value);
   return text === "" ? null : text;
 }
