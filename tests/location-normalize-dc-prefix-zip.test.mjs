@@ -55,3 +55,16 @@ test('places that stay uncertain keep their spelling', () => {
   // The marker on its own place, as a suffix does today: the place stays, the mode is reported.
   assert.deepEqual(normalizeLocation('Hybrid - Austin'), { location: 'Austin', workMode: 'hybrid', metro: '' });
 });
+
+test('a region that is also a country code keeps a postal code part', () => {
+  for (const raw of ['Berlin, DE, 10115', 'Pune, IN, 411001']) {
+    assert.equal(normalizeLocation(raw).location, raw, raw);
+  }
+  assert.equal(normalizeLocation('Austin, TX, 78701').location, 'Austin, TX');
+});
+
+test('a repeated mode marker is stripped once canonicalized', () => {
+  assert.deepEqual(normalizeLocation('Hybrid - Hybrid - Austin, TX'), { location: 'Austin, TX', workMode: 'hybrid', metro: 'Austin, TX' });
+  const once = normalizeLocation('Hybrid - Hybrid - Austin, TX');
+  assert.equal(normalizeLocation(once.location).location, once.location);
+});
