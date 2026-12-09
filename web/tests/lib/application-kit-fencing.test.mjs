@@ -34,9 +34,13 @@ const { KNOWN } = await import("../../src/lib/clis.ts");
 // The route resolves the code root when it loads, so pin it for the import.
 const previousCodeRoot = process.env.CAREER_OPS_CODE_ROOT;
 process.env.CAREER_OPS_CODE_ROOT = repoRoot;
-const { POST } = await import("../../src/app/api/application-kit/route.ts");
-if (previousCodeRoot === undefined) delete process.env.CAREER_OPS_CODE_ROOT;
-else process.env.CAREER_OPS_CODE_ROOT = previousCodeRoot;
+let POST;
+try {
+  ({ POST } = await import("../../src/app/api/application-kit/route.ts"));
+} finally {
+  if (previousCodeRoot === undefined) delete process.env.CAREER_OPS_CODE_ROOT;
+  else process.env.CAREER_OPS_CODE_ROOT = previousCodeRoot;
+}
 
 /** Flags only the Claude argv carries. A non-Claude CLI must receive none of them. */
 const CLAUDE_ONLY_FLAGS = ["--strict-mcp-config", "--allowedTools", "--disallowedTools", "--permission-mode"];
@@ -93,7 +97,7 @@ const KIT_REPLY = {
  * pointed at exists, then prints a usable kit and exits 0.
  */
 function fakeCliSource(recordFile) {
-  return `#!${process.execPath}
+  return `#!/usr/bin/env node
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 const prompt = args[args.indexOf("-p") + 1] || "";
