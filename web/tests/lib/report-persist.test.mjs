@@ -638,3 +638,10 @@ test("persistEvaluation: refuses a non-ISO today rather than joining it into a p
   assert.equal(result.ok, false);
   assert.match(result.error, /Invalid evaluation date/);
 });
+
+test("reportSlug: folds accents instead of dropping the letters", async () => {
+  const { reportSlug } = await import("../../src/lib/report-persist.mjs");
+  assert.equal(reportSlug("Škoda Auto", null), "skoda-auto");
+  assert.equal(reportSlug("Nestlé", null), "nestle");
+  assert.equal(reportSlug("?", "Müller Personal"), "confidential-muller-personal");
+});
