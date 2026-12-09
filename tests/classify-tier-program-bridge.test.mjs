@@ -44,3 +44,9 @@ test('"distinguished" must modify the role, not an event series', () => {
   assert.equal(classifyTier('Intern Program Distinguished Engineer'), 'senior');
   assert.equal(classifyTier('Intern Program Distinguished Lecture Series Coordinator'), 'intern');
 });
+
+test('qualified distinguished roles stay senior; the series stays mid', () => {
+  assert.equal(classifyTier('Intern Program Distinguished Software Engineer'), 'senior');
+  assert.equal(classifyTier('Distinguished Lecture Series Coordinator'), 'mid');
+  assert.equal(classifyTier('Distinguished Engineer'), 'senior');
+});

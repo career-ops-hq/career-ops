@@ -43,6 +43,12 @@ export function classifyTier(title) {
     .replace(/\bI\.\s+T\b/ig, 'IT')
     .replace(/\bi\/o\b/ig, 'IO');
 
+  // "distinguished" is senior only when it modifies a role, not an event or
+  // series ("Distinguished Lecture Series"); up to two qualifiers may sit
+  // between ("Distinguished Software Engineer").
+  const DISTINGUISHED_ROLE = "distinguished\\s+(?:[\\w-]+\\s+){0,2}(?:engineer|scientist|architect|fellow|researcher|developer|professor|lecturer|designer)";
+  const DISTINGUISHED_ROLE_RE = new RegExp(`\\b${DISTINGUISHED_ROLE}\\b`, 'i');
+
   // Define matchers with tier and weight (higher weight wins)
   const matchers = [
     // Senior Tier (weight 4)
@@ -58,7 +64,7 @@ export function classifyTier(title) {
     { pattern: /\bs[eéê]nior\b(?![\s-]+living\b)/i, tier: 'senior', weight: 4 },
     { pattern: /\b(?:svp|evp)\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bvice-president\b/i, tier: 'senior', weight: 4 },
-    { pattern: /\bdistinguished\b/i, tier: 'senior', weight: 4 },
+    { pattern: DISTINGUISHED_ROLE_RE, tier: 'senior', weight: 4 },
     { pattern: /\bsr\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bsr\./i, tier: 'senior', weight: 4 },
     { pattern: /\bhead\s+of\b/i, tier: 'senior', weight: 4 },
@@ -187,7 +193,7 @@ export function classifyTier(title) {
     const rest = cleanTitle.slice((bridgeMatch?.index ?? 0) + (bridgeMatch?.[0].length ?? 0));
     const sep = rest.search(/[,;:|/\u2013\u2014]|\s+-\s+/);
     const roleClause = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
-    if (/\b(chief|svp|evp|vp|vice[\s-]+president|director|principal|staff|lead(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))|s[eêé]nior(?![\s-]+living\b)|sr\.?|head\s+of|partner|distinguished\s+(?:engineer|scientist|architect|fellow|researcher|developer|professor|lecturer|designer))\b/i.test(roleClause)) {
+    if (new RegExp(`\\b(chief|svp|evp|vp|vice[\\s-]+president|director|principal|staff|lead(?![\\s-]+(?:generation\\b|gen\\b(?![\\s-]*ai\\b)))|s[eêé]nior(?![\\s-]+living\\b)|sr\\.?|head\\s+of|partner|${DISTINGUISHED_ROLE})\\b`, 'i').test(roleClause)) {
       return 'senior';
     }
   }
