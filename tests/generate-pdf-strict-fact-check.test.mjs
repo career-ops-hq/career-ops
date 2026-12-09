@@ -26,12 +26,12 @@ const sandbox = realpathSync(mkdtempSync(join(outputRoot, 'strict-fact-check-tes
 const script = join(sandbox, 'generate-pdf.mjs');
 
 for (const file of [
-  'generate-pdf.mjs', 'verify-cv-facts.mjs', 'cv-voice.mjs', 'theme-style.mjs', 'cv-experience-order.mjs',
+  'generate-pdf.mjs', 'verify-cv-facts.mjs', 'cv-lexicons.mjs', 'cv-voice.mjs', 'theme-style.mjs', 'cv-experience-order.mjs',
   'tracker-utils.mjs', 'tracker-parse.mjs', 'tracker-aliases.json', 'pipeline-lock.mjs',
   'cv-sections-core.mjs', 'path-resolver.mjs',
 ]) copyFileSync(join(ROOT, file), join(sandbox, file));
 mkdirSync(join(sandbox, 'lib'), { recursive: true });
-for (const file of ['is-main-module.mjs', 'page-format.mjs', 'browser-launch.mjs', 'dir-lock.mjs', 'yaml-document.mjs', 'local-today.mjs', 'cv-markdown.mjs']) {
+for (const file of ['is-main-module.mjs', 'page-format.mjs', 'browser-launch.mjs', 'dir-lock.mjs', 'rename-retry.mjs', 'lock-path.mjs', 'yaml-document.mjs', 'local-today.mjs', 'cv-markdown.mjs', 'cv-section-aliases.mjs']) {
   copyFileSync(join(ROOT, 'lib', file), join(sandbox, 'lib', file));
 }
 mkdirSync(join(sandbox, 'data'), { recursive: true });

@@ -19,7 +19,7 @@ Conductor (headed browser mode)
   └─ End: merge tracker-additions → applications.md + summary
 ```
 
-Each worker is a headless child process with a clean 200K token context. The conductor only orchestrates. See the **Headless / Batch Mode** table in `AGENTS.md` for the correct command per CLI.
+Each worker is a headless child process with a clean 200K token context. The conductor only orchestrates. See the headless command table in `modes/_headless.md` for the correct command per CLI.
 
 ## Pre-screen gate (standard / premium tiers only)
 
@@ -55,7 +55,7 @@ batch/
    d. Execute via Bash:
 
       ```bash
-      # Use your CLI's headless command (see AGENTS.md — Headless / Batch Mode)
+      # Use your CLI's headless command (see `modes/_headless.md`)
       <headless-cmd> "Process this job. URL: {url}. JD: /tmp/batch-jd-{id}.txt. Report: {num}. ID: {id}"
       ```
 
@@ -100,10 +100,10 @@ batch/batch-runner.sh [OPTIONS]
 ```
 
 Options:
-- `--cli NAME` — worker CLI: `claude` (default), `opencode`, `gemini`, `qwen` or `grok`; every CLI except `claude` runs one job at a time, with a single attempt per run (a later run still retries a failed job, up to `--max-retries`)
+- `--cli NAME` — worker CLI: `claude` (default), `opencode`, `gemini`, `qwen` or `grok`. Only `claude` runs jobs in parallel. Claude and `grok` retry a rate limit. The others run one job at a time, one attempt each (a later run still retries a failed job, up to `--max-retries`)
 - `--dry-run` — list pending jobs without executing
 - `--retry-failed` — retry only failed jobs
-- `--resume-paused` — resume jobs paused after a Claude session/rate limit
+- `--resume-paused` — resume jobs paused after a session or rate limit
 - `--start-from N` — start from ID N
 - `--limit N` — max number of jobs to process in this run (positive integer; `0` is rejected, omit the flag for no limit)
 - `--parallel N` — N workers in parallel (`claude` only; other CLIs always use one worker)
@@ -131,6 +131,8 @@ Valid statuses include `pending`, `processing`, `completed`, `failed`, `skipped`
 
 The standalone script cannot ask a human or authenticate a conversational answer. Bring its URL and question (full worker payload in the job log) to the parent session. The parent asks the user; after an explicit answer identifying/confirming the agency or correcting the posting to direct, process that URL interactively through `auto-pipeline`, or dispatch a fresh worker with the exact answer and URL. Reserve a fresh report number and re-check the normal gates. Only after successful artifact creation/merge may the parent mark the batch item completed with the actual report number and score. If the user declines or cannot identify the agency, leave it held. Never change it back to pending just to retry without the answer.
 
+**Blacklist (#8735):** a posting on `data/blacklist.md` is held the same way, with a question that starts `blacklist`. The runner checks each posting's URL (`Scope: domain`) and the company in its notes (`Scope: company`) with the `scan.mjs` matcher before it reserves a report number, so a hit costs no tokens and writes no report, PDF or tracker row. A worker that finds the JD's company on the list returns `needs_confirmation` with reason `blacklist` (`batch/batch-prompt.md` Step 1.4). The parent quotes the entry and asks whether to evaluate it anyway. After an explicit yes, run the URL through `auto-pipeline` with "evaluate anyway", or dispatch a fresh worker whose job message carries `evaluate anyway` and the URL, then close the held row as below. Anything else leaves it held.
+
 **Close the held batch row after interactive completion:** wait until `batch-runner.sh` has exited (do not edit state while it or its workers run). Re-read `batch/batch-state.tsv`, locate the single row matching BOTH the held `id` and exact `url`, and verify the new report's URL and the merged tracker row match that posting. The parent then updates only that row: `status=completed`, `completed_at=<current UTC ISO8601>`, `report_num=<actual new report number>`, `score=<actual numeric score>`, `error=-`; preserve `id`, `url`, `started_at`, and `retries`. Preserve all other rows and the header, and replace the state file atomically using a temporary sibling file. If the row is missing, ambiguous, no longer held, or the artifacts do not match, stop and inspect instead of guessing. Run `batch/batch-runner.sh --status` to verify completion, then `node reconcile-pipeline.mjs` to move the now-completed URL out of Pending. No new consent flag is required: the explicit answer belongs in the parent conversation, and this state update happens only after the confirmed work actually finishes.
 
 - If it crashes → re-run → reads `batch-state.tsv` → skip completed jobs
@@ -139,7 +141,7 @@ The standalone script cannot ask a human or authenticate a conversational answer
 
 ## Workers (headless mode)
 
-Each worker receives `batch-prompt.md` as a system prompt. It is self-contained. Use your CLI's headless command — see the **Headless / Batch Mode** table in `AGENTS.md`.
+Each worker receives `batch-prompt.md` as a system prompt. It is self-contained. Use your CLI's headless command — see the headless command table in `modes/_headless.md`.
 
 The worker produces:
 1. `.md` report in `reports/`

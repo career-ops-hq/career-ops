@@ -89,6 +89,15 @@ export function buildHnTitleFilter(keywords, titleFilter = {}) {
 // location, so the location filter must not judge it.
 const UNKNOWN_LOCATION = 'Remote/Unknown';
 
+// A YAML reply can hold a list (`location: [Remote, NYC]`) or a number
+// (`company: 1010`) where a string is asked for. Calling .trim() on one threw,
+// and the keyword-matched posting was dropped without being counted. A list is
+// joined; anything that is not text is treated as missing.
+function yamlText(value) {
+  const scalar = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+  return Array.isArray(value) ? value.map(scalar).filter(Boolean).join(', ') : scalar(value);
+}
+
 // ── AI Extraction Layer ─────────────────────────────────────────
 export async function extractWithAI(rawText, model) {
   const prompt = `--- BEGIN UNTRUSTED DATA ---\n${rawText.substring(0, 2000)}\n--- END UNTRUSTED DATA ---`;
@@ -115,9 +124,9 @@ export async function extractWithAI(rawText, model) {
 
     if (!parsed || typeof parsed !== 'object') return null;
     return {
-      company: (parsed.company || parsed.COMPANY || '').trim(),
-      title: (parsed.title || parsed.TITLE || '').trim(),
-      location: (parsed.location || parsed.LOCATION || 'Remote/Unknown').trim()
+      company: yamlText(parsed.company || parsed.COMPANY),
+      title: yamlText(parsed.title || parsed.TITLE),
+      location: yamlText(parsed.location || parsed.LOCATION) || UNKNOWN_LOCATION,
     };
   } catch {
     return null;
@@ -237,5 +246,9 @@ if (isMainModule(import.meta.url)) {
   // through to one. Inside the main-module guard because
   // tests/hn-scanner.test.mjs imports this module.
   validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE);
-  main().catch(err => { console.error("Fatal:", err.message); process.exit(1); });
+  // process.exitCode, not process.exit(1): a fatal error here comes after the
+  // HN requests, and on Windows Node 24 aborts when process.exit() runs right
+  // after a request (nodejs/node#56645, the crash in #3788), printing a libuv
+  // assertion and a crash code instead of this message and exit 1.
+  main().catch(err => { console.error("Fatal:", err.message); process.exitCode = 1; });
 }

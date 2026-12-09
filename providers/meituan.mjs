@@ -3,7 +3,7 @@
 
 import { sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 
 // Meituan careers provider — posts to the public zhaopin.meituan.com JSON API
 // (no auth, no browser, no special headers). Verified 2026-07 by capturing the
@@ -75,9 +75,10 @@ export function parseMeituanResponse(json, companyName) {
 
   const jobs = [];
   for (const p of list) {
-    const title = p.name || '';
+    if (!p || typeof p !== 'object') continue;
+    const title = typeof p.name === 'string' ? p.name.trim() : '';
     const id = p.jobUnionId;
-    if (!title || !id) continue;
+    if (!title || id == null || id === '') continue;
     // A lone surrogate in id throws URIError out of encodeURIComponent and
     // aborts this loop, losing every job on the page. Drop just this one.
     const encodedId = safeEncodeURIComponent(id);
@@ -108,11 +109,15 @@ export default {
 
   detect(entry) {
     // Match the host, not a path segment, to avoid spoofed URLs.
+    if (!entry || typeof entry !== 'object') return null;
     const url = entry.careers_url;
     if (typeof url !== 'string') return null;
     let u;
     try { u = new URL(url); } catch { return null; }
-    if (u.protocol !== 'https:' || u.hostname !== API_HOST) return null;
+    if (u.protocol !== 'https:' || u.username || u.password) return null;
+    if (u.port && u.port !== '443') return null;
+    const hostname = u.hostname.replace(/\.$/, '').toLowerCase();
+    if (hostname !== API_HOST) return null;
     return { url };
   },
 
@@ -120,9 +125,11 @@ export default {
     const keywords = Array.isArray(entry.keywords) && entry.keywords.length
       ? entry.keywords
       : DEFAULT_KEYWORDS;
-    const entryMaxPages = Number(entry.max_pages) > 0 ? Number(entry.max_pages) : DEFAULT_MAX_PAGES;
+    const entryLimit = Number(entry.max_pages);
+    const probeLimit = Number(ctx?.maxPages);
+    const entryMaxPages = Number.isSafeInteger(entryLimit) && entryLimit > 0 ? entryLimit : DEFAULT_MAX_PAGES;
     // Honor the ctx.maxPages pagination hint (verify-portals' health probe passes 1).
-    const probeMaxPages = Number(ctx?.maxPages) > 0 ? Number(ctx.maxPages) : Infinity;
+    const probeMaxPages = Number.isSafeInteger(probeLimit) && probeLimit > 0 ? probeLimit : Infinity;
     const maxPages = Math.min(entryMaxPages, probeMaxPages);
 
     /** @type {Map<string, import('./_types.js').Job>} */
@@ -133,7 +140,7 @@ export default {
     /** @type {'source-reports-more' | 'page-cap' | null} */
     let partialReason = null;
 
-    for (const keyword of keywords) {
+    for (const [keywordIndex, keyword] of keywords.entries()) {
       let total = 0;
 
       for (let pageNo = 1; pageNo <= maxPages; pageNo++) {
@@ -162,7 +169,7 @@ export default {
             console.error(`  ⚠ meituan: keyword "${keyword}" page ${pageNo} failed (${err.message}) — keeping the ${seen.size} jobs collected so far`);
             // The rest of the board was never read: the result says so, so scan.mjs
             // logs it partial instead of reachable (ADDING_A_PROVIDER.md).
-            return markTruncated([...seen.values()], partialReason ?? 'fetch-error', { fetched: seen.size });
+            return markKeywordScope(markTruncated([...seen.values()], partialReason ?? 'fetch-error', { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
           }
           const parsed = parseMeituanResponse(json, entry.name || '美团');
           succeededOnce = true;
@@ -197,6 +204,6 @@ export default {
 
     const result = [...seen.values()];
     if (partialReason) markTruncated(result, partialReason, { fetched: result.length });
-    return result;
+    return markKeywordScope(result, 'keywords', keywords);
   },
 };

@@ -93,11 +93,17 @@ export default {
   id: 'amazon',
 
   detect(entry) {
-    const url = entry.api || entry.careers_url || '';
-    if (typeof url !== 'string') return null;
+    if (!entry || typeof entry !== 'object') return null;
+    const url = (typeof entry.api === 'string' && entry.api.trim()) ? entry.api : (entry.careers_url || '');
+    if (typeof url !== 'string' || !url.trim()) return null;
     // Match the host, not a path segment, to avoid spoofed URLs.
     try {
-      const host = new URL(url).host.toLowerCase();
+      const u = new URL(url);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+      if (u.username || u.password) return null;
+      const defaultPort = u.protocol === 'https:' ? '443' : '80';
+      if (u.port && u.port !== defaultPort) return null;
+      const host = u.hostname.replace(/\.$/, '').toLowerCase();
       if (host === 'amazon.jobs' || host.endsWith('.amazon.jobs')) return { url };
     } catch {
       /* not an absolute URL */
@@ -106,7 +112,10 @@ export default {
   },
 
   async fetch(entry, ctx) {
+    /** @type {Awaited<ReturnType<Provider['fetch']>>} */
     const jobs = [];
+    const keyword = new URL(buildQuery(entry, 0)).searchParams.get('base_query')?.trim();
+    if (keyword) jobs.queryScope = { config: 'amazon.base_query', queries: [keyword] };
     const seen = new Set();
     // MAX_PAGES caps a walk only while the total is unknown. The API reports
     // `hits` for the filtered query, and once page 0 answers, that total sizes
@@ -117,7 +126,8 @@ export default {
     // (3,171 postings, 2026-11-07) is then read in full instead of being sliced
     // by keyword queries that miss titles (a "business operations" query found
     // 1,239 CA+NY postings the six keyword slices never returned).
-    const probe = Number(ctx?.maxPages);
+    const probeRaw = Number(ctx?.maxPages);
+    const probe = Number.isInteger(probeRaw) && probeRaw > 0 ? probeRaw : 0;
     let maxPages = probe > 0 ? Math.min(MAX_PAGES, probe) : MAX_PAGES;
     let total = null;
     let ended = false; // set only by a natural end of the board
@@ -141,22 +151,47 @@ export default {
       if (postings.length === 0) { ended = true; break; }
 
       let fresh = 0;
+      let usable = 0;
       for (const j of postings) {
-        const path = j.job_path;
-        if (!path || typeof path !== 'string') continue;
-        const url2 = /^https?:\/\//i.test(path) ? path : ORIGIN + (path.startsWith('/') ? path : '/' + path);
+        if (!j || typeof j !== 'object') continue;
+        const path = typeof j.job_path === 'string' ? j.job_path.trim() : '';
+        if (!path) continue;
+        // A title is required and must be a non-empty string; skip the row before
+        // its URL enters `seen`, so a later valid duplicate is not shadowed.
+        const title = typeof j.title === 'string' ? j.title.trim() : '';
+        if (!title) continue;
+        let url2 = '';
+        if (/^https?:\/\//i.test(path)) {
+          try {
+            const parsed = new URL(path);
+            const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+            if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password && (host === 'amazon.jobs' || host.endsWith('.amazon.jobs'))) {
+              url2 = parsed.href;
+            }
+          } catch {
+            continue;
+          }
+        } else if (!path.startsWith('//')) {
+          url2 = ORIGIN + (path.startsWith('/') ? path : '/' + path);
+        }
+        if (!url2) continue;
+        usable++;
         if (seen.has(url2)) continue;
         seen.add(url2);
         fresh++;
         jobs.push({
-          title: (j.title || '').trim(),
+          title,
           url: url2,
-          company: j.company_name || entry.name,
+          company: (typeof j.company_name === 'string' && j.company_name.trim()) ? j.company_name.trim() : (typeof entry.name === 'string' ? entry.name.trim() : ''),
           location: formatLocation(j),
           postedAt: toEpochMs(j),
         });
       }
-      if (fresh === 0) { ended = true; break; } // API ignored offset / looped
+      // API ignored offset / looped: every row on this page is usable and was already
+      // seen. A page with any skipped row is not shown to be a repeat (its skipped
+      // rows may differ from page to page), and a full page of skipped rows is not a
+      // loop either; later pages may hold valid postings.
+      if (usable === postings.length && fresh === 0) { ended = true; break; }
       if (postings.length < PAGE_SIZE) { ended = true; break; } // last page
     }
     if (!(probe > 0) && !ended) {

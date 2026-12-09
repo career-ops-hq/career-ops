@@ -37,8 +37,9 @@
 
 import {
   accessSync, closeSync, constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync,
-  readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync,
+  readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync,
 } from 'fs';
+import { randomUUID } from 'node:crypto';
 import { homedir, platform as osPlatform } from 'os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
@@ -54,12 +55,67 @@ import {
   isGeneratedTemplateArtifact,
   isUserConfiguredTemplateVariant,
 } from './update-system.mjs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 
 export const DEFAULT_FOLDER = join('Backups', 'career-ops');
 export const PROVIDERS = ['google-drive', 'dropbox', 'onedrive', 'icloud'];
 export const MANIFEST_NAME = '.career-ops-backup.json';
+
+/** Waits between manifest write attempts: up to 4 retries, ~1.1s worst case. */
+export const MANIFEST_RETRY_DELAYS_MS = [100, 200, 300, 500];
+
+/**
+ * Is this the sync client briefly holding the file? On macOS, iCloud's file
+ * provider can answer EDEADLK (errno 11) to an open or rename. libuv has no
+ * name for it, so Node reports "Unknown system error -11" and `code` is not
+ * 'EDEADLK'; match the errno. Elsewhere 11 is EAGAIN, so it is retried too.
+ */
+export function isTransientWriteError(error) {
+  return error?.errno === -11 || error?.code === 'EDEADLK' || error?.code === 'EAGAIN';
+}
+
+/** Error text with the errno, code and syscall that "Unknown system error -11" hides. */
+export function describeFsError(error) {
+  const bits = [];
+  if (error?.code && !String(error.message).includes(error.code)) bits.push(error.code);
+  if (error?.errno !== undefined) bits.push(`errno ${error.errno}`);
+  if (error?.syscall) bits.push(`syscall ${error.syscall}`);
+  return bits.length ? `${error.message} (${bits.join(', ')})` : String(error?.message ?? error);
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Write the manifest through a temp file in the same folder and a rename, so a
+ * sync client never uploads a truncated marker and the open-for-truncate on the
+ * existing file (which iCloud can refuse) is avoided. Retries a transient
+ * sync-client refusal a few times, then rethrows the last error.
+ * A failure to remove the temp file never replaces the manifest error or stops
+ * the retries: it is ignored, and at worst leaves a stray dotfile.
+ * `write`, `remove` and `sleep` are injectable for tests.
+ */
+export function writeManifestWithRetry(path, content, { write = writeFileSync, remove = rmSync, sleep = sleepSync, delays = MANIFEST_RETRY_DELAYS_MS } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    const tmp = join(dirname(path), `.career-ops-${randomUUID()}.part`);
+    try {
+      write(tmp, content);
+      renameSyncWithRetry(tmp, path);
+      return;
+    } catch (error) {
+      try {
+        remove(tmp, { force: true });
+      } catch {
+        // keep the manifest error and the retry budget
+      }
+      if (!isTransientWriteError(error) || attempt >= delays.length) throw error;
+      sleep(delays[attempt]);
+    }
+  }
+}
 // Where --include-claude-memory puts the memory files at the destination. Not
 // a User Layer path, so it cannot collide with one.
 export const CLAUDE_MEMORY_FOLDER = 'claude-memory';
@@ -434,6 +490,13 @@ function listEntry(dataRoot, entry, { include, onError, onSkip = () => {} }) {
       // Nested checkouts (a git-cloned plugin under plugins.local/) are the
       // user's own work, so they are copied rather than skipped.
       allowNestedCheckouts: true,
+      // A symlink nested in a copied directory is skipped (see the default
+      // above), and skipping it silently makes the backup report success while
+      // omitting the user's files. The top-level entry already warns; this makes
+      // the nested case say so too. It goes through the callback `listEntry`
+      // already receives, because `result` belongs to the caller and is not in
+      // scope here.
+      onSkip: (skipped) => onSkip(relative(dataRoot, skipped)),
       skip: (dirent, dir) => {
         const p = join(dir, dirent.name);
         if (isExcluded(relative(dataRoot, p), include)) return true;
@@ -537,12 +600,13 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
     }
     if (unchanged(file, source, target)) { result.unchanged++; return; }
     if (dryRun) { result.copied++; result.bytes += file.size; return; }
-    const part = `${target}.part`;
+    // Keep overlapping copies from renaming or cleaning up each other's file.
+    const part = join(dirname(target), `.career-ops-${randomUUID()}.part`);
     try {
       mkdirSync(dirname(target), { recursive: true });
       copyFileSync(source, part);
       utimesSync(part, new Date(), new Date(file.mtimeMs));
-      renameSync(part, target);
+      renameSyncWithRetry(part, target);
       result.copied++;
       result.bytes += file.size;
     } catch (error) {
@@ -628,7 +692,7 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
   }
   if (!dryRun && result.found > 0) {
     try {
-      writeFileSync(join(dest, MANIFEST_NAME), `${JSON.stringify({
+      writeManifestWithRetry(join(dest, MANIFEST_NAME), `${JSON.stringify({
         lastRun: new Date().toISOString(),
         found: result.found,
         copied: result.copied,
@@ -636,7 +700,7 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
         failed: result.failed.length,
       }, null, 2)}\n`);
     } catch (error) {
-      fail(MANIFEST_NAME, error);
+      fail(MANIFEST_NAME, { message: `files were copied but the marker was not written: ${describeFsError(error)}` });
     }
   }
   return result;

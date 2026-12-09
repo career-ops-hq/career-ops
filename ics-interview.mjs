@@ -112,8 +112,11 @@ export function unescapeText(value) {
 /** Parse an iCalendar DURATION (PT45M, PT1H30M, P1D, P1W, -PT15M) into minutes, or null. */
 export function parseDurationMinutes(value) {
   const m = /^([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/i.exec(String(value ?? '').trim());
-  if (!m || value.trim().length <= 1) return null;
+  if (!m) return null;
   const [, sign, w, d, h, mi, s] = m;
+  // "PT" and "P" carry no length, and a "T" must be followed by a time part.
+  if (w === undefined && d === undefined && h === undefined && mi === undefined && s === undefined) return null;
+  if (/T$/i.test(String(value).trim())) return null;
   const total = (Number(w || 0) * 7 + Number(d || 0)) * 1440 + Number(h || 0) * 60 + Number(mi || 0) + Number(s || 0) / 60;
   return (sign === '-' ? -1 : 1) * Math.round(total);
 }
@@ -268,7 +271,10 @@ function onsetIn(obs, year) {
   if (onset < first) return null;
   if (rule.until) {
     const u = rule.until;
-    const untilMs = Date.UTC(u.y, u.mo - 1, u.d, u.h, u.mi, u.s) + (u.kind === 'utc' ? offsetMinutesToMs(obs.from) : 0);
+    // A DATE-valued UNTIL bounds the whole named day, not its midnight (RFC 5545 3.3.10).
+    const untilMs = u.kind === 'date'
+      ? Date.UTC(u.y, u.mo - 1, u.d + 1) - 1
+      : Date.UTC(u.y, u.mo - 1, u.d, u.h, u.mi, u.s) + (u.kind === 'utc' ? offsetMinutesToMs(obs.from) : 0);
     if (onset > untilMs) return null;
   }
   return onset;

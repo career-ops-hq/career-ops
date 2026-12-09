@@ -26,6 +26,9 @@
 //   max_pages: 60        # a 6,000-posting walk
 
 import { intInRange } from './_config-utils.mjs';
+import { employmentTypeField } from './_employment-type.mjs';
+import { workplaceField } from './_workplace-type.mjs';
+import { departmentTeamFields } from './_department-team.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
@@ -112,6 +115,9 @@ function assertSmartRecruitersUrl(url) {
     throw new Error(`smartrecruiters: invalid URL: ${url}`);
   }
   if (parsed.protocol !== 'https:') throw new Error(`smartrecruiters: URL must use HTTPS: ${url}`);
+  if (parsed.username || parsed.password || parsed.port) {
+    throw new Error(`smartrecruiters: URL must not specify credentials or a custom port: ${url}`);
+  }
   if (!ALLOWED_SMARTRECRUITERS_HOSTS.has(parsed.hostname)) {
     throw new Error(`smartrecruiters: untrusted hostname "${parsed.hostname}" — must be one of: ${[...ALLOWED_SMARTRECRUITERS_HOSTS].join(', ')}`);
   }
@@ -123,15 +129,16 @@ function resolveSlug(entry) {
   // branded page (e.g. https://jobs.continental.com) can stay as careers_url
   // while the SmartRecruiters slug is pinned via
   // api: https://careers.smartrecruiters.com/<slug> in portals.yml.
-  for (const raw of [entry.api, entry.careers_url]) {
-    if (typeof raw !== 'string' || !raw) continue;
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
     let parsed;
     try {
-      parsed = new URL(raw);
+      parsed = new URL(raw.trim());
     } catch {
       continue;
     }
     if (parsed.protocol !== 'https:') continue;
+    if (parsed.username || parsed.password || parsed.port) continue;
     if (!SR_CAREERS_HOSTS.has(parsed.hostname)) continue;
     const slug = parsed.pathname.split('/').filter(Boolean)[0];
     if (slug) return slug;
@@ -144,7 +151,9 @@ function buildPostingsUrl(slug, offset = 0) {
 }
 
 function buildPostingDetailUrl(slug, id) {
-  return `https://api.smartrecruiters.com/v1/companies/${slug}/postings/${encodeURIComponent(id)}`;
+  const seg = safeEncodeURIComponent(id);
+  if (seg === null) return null;
+  return `https://api.smartrecruiters.com/v1/companies/${slug}/postings/${seg}`;
 }
 
 /**
@@ -180,7 +189,7 @@ export default {
 
   async fetch(entry, ctx) {
     const slug = resolveSlug(entry);
-    if (!slug) throw new Error(`smartrecruiters: cannot derive API URL for ${entry.name}`);
+    if (!slug) throw new Error(`smartrecruiters: cannot derive API URL for ${entry?.name}`);
 
     // Honor the ctx.maxPages pagination hint (the portal health probe passes 1)
     // as a ceiling, and don't call that deliberate stop a truncation.
@@ -229,6 +238,7 @@ export default {
         await Promise.all(batch.map(async (job) => {
           try {
             const detailUrl = buildPostingDetailUrl(slug, job.id);
+            if (!detailUrl) return;
             assertSmartRecruitersUrl(detailUrl);
             const detail = await ctx.fetchJson(detailUrl, { redirect: 'error' });
             const description = extractDescription(detail);
@@ -264,7 +274,7 @@ export default {
  *
  * SmartRecruiters returns:
  *   { content: [{ id, name, ref, refNumber, language: { code },
- *                 location: { fullLocation?, city?, region?, country?, remote? } }] }
+ *                 location: { fullLocation?, city?, region?, country?, remote?, hybrid? } }] }
  *
  * - requisitionId: `refNumber`, the employer's requisition id. It is stable
  *   across re-releases of one requisition (each re-release gets a new posting
@@ -275,7 +285,14 @@ export default {
  * Both keys are omitted when the payload carries no usable value.
  *
  * - location: prefer `fullLocation`; else assemble from city/region/country
- *   parts (skipping empties); append "Remote" when `location.remote` is true.
+ *   parts (skipping empties); append "Hybrid" when `location.hybrid` is true,
+ *   else "Remote" when `location.remote` is true.
+ * - workplaceType: from the same two flags, which every posting on the boards
+ *   read on 2026-11-27 carried and never set together (Freshworks, ServiceNow,
+ *   Wise, Experian, Canva, BoschGroup, Sixt, Ubisoft2): `hybrid` → hybrid,
+ *   `remote` → remote, both false → onsite. Omitted unless both flags are
+ *   booleans, so a payload missing either one stays unknown to
+ *   workplace_filter instead of being read as one type.
  * - url: `j.ref` is an `api.smartrecruiters.com/v1/companies/<slug>/postings/<id>`
  *   URL — rewrite to the public `jobs.smartrecruiters.com/<slug>/<id>-<title-slug>`.
  *   The public site has no `/postings/` segment; carrying it over yields a 404,
@@ -290,7 +307,7 @@ export default {
  * @param {any} json
  * @param {string} companyName
  * @param {string} [companySlug] Already-escaped URL.pathname segment from resolveSlug.
- * @returns {Array<{title: string, url: string, company: string, location: string, id?: string, postingId?: string, requisitionId?: string, language?: string}>}
+ * @returns {Array<{title: string, url: string, company: string, location: string, id?: string, postingId?: string, requisitionId?: string, language?: string, workplaceType?: 'remote' | 'hybrid' | 'onsite'}>}
  */
 export function parseSmartRecruitersResponse(json, companyName, companySlug) {
   // { content: [] } is an empty page. Any other envelope ({}, { error }, a bare
@@ -302,25 +319,41 @@ export function parseSmartRecruitersResponse(json, companyName, companySlug) {
     throw new Error(`smartrecruiters: unexpected response for ${companyName} — expected content[], got: [${got}]`);
   }
   return items.flatMap(j => {
+    if (!j || typeof j !== 'object') return [];
     const loc = j.location || {};
-    const fullLocation = loc.fullLocation || [loc.city, loc.region, loc.country].filter(Boolean).join(', ');
-    const remote = loc.remote ? 'Remote' : '';
-    const location = [fullLocation, remote].filter(Boolean).join(', ');
-    const slugified = (j.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const fullLocation = String(loc.fullLocation || '').split(',').map((part) => part.trim()).filter(Boolean).join(', ')
+      || [loc.city, loc.region, loc.country].map((v) => (typeof v === 'string' ? v.trim() : '')).filter(Boolean).join(', ');
+    // A hybrid posting has remote: false and hybrid: true, so reading `remote`
+    // alone showed it as onsite, and workplace_filter saw no type at all.
+    const workModel = loc.hybrid === true ? 'Hybrid' : loc.remote ? 'Remote' : '';
+    const location = [fullLocation, workModel].filter(Boolean).join(', ');
+    // Both flags must be booleans: a payload carrying only one says nothing
+    // about the other, so it stays unknown rather than being filtered as one
+    // type (remote: true alone would otherwise fail allow: [hybrid]).
+    const flagsKnown = typeof loc.remote === 'boolean' && typeof loc.hybrid === 'boolean';
+    const workplaceType = !flagsKnown ? undefined
+      : loc.hybrid ? 'hybrid'
+      : loc.remote ? 'remote'
+      : 'onsite';
+    const rawTitle = typeof j.name === 'string' ? j.name.trim() : '';
+    // A row without a usable title is malformed: skip it, keep its neighbors.
+    if (!rawTitle) return [];
+    const slugified = rawTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
     let url = '';
     if (typeof j.ref === 'string') {
       let parsedRef;
       try { parsedRef = new URL(j.ref); } catch { parsedRef = null; }
       if (parsedRef
           && parsedRef.protocol === 'https:'
+          && !parsedRef.username
+          && !parsedRef.password
+          && !parsedRef.port
           && parsedRef.hostname === 'api.smartrecruiters.com'
           && parsedRef.pathname.startsWith('/v1/companies/')) {
         // /v1/companies/<slug>/postings/<id> → <slug>, <id>
-        const [refSlug, postings, refId] = parsedRef.pathname
-          .slice('/v1/companies/'.length)
-          .split('/')
-          .filter(Boolean);
-        if (refSlug && postings === 'postings' && refId) {
+        const parts = parsedRef.pathname.slice('/v1/companies/'.length).split('/').filter(Boolean);
+        const [refSlug, postings, refId] = parts;
+        if (parts.length === 3 && refSlug && postings === 'postings' && refId) {
           url = `https://jobs.smartrecruiters.com/${refSlug}/${refId}${slugified ? `-${slugified}` : ''}`;
         }
       }
@@ -333,16 +366,19 @@ export function parseSmartRecruitersResponse(json, companyName, companySlug) {
         url = `https://jobs.smartrecruiters.com/${fallbackSlug}/${encodedId}${slugified ? `-${slugified}` : ''}`;
       }
     }
+    // A row with neither a usable ref nor a usable id has no URL to open.
+    if (!url) return [];
     const requisitionId = coerceId(j.refNumber);
     const language = coerceId(j.language?.code);
     // releasedDate is the posting's publish time. Without it every row was
     // undated, and the posting-age and --since filters pass an undated row.
     const postedAt = toEpochMs(j.releasedDate);
     return [{
-      title: j.name || '',
+      title: rawTitle,
       url,
       location,
       company: companyName,
+      ...departmentTeamFields(j.department?.label),
       id: typeof j.id === 'string' || typeof j.id === 'number' ? String(j.id) : undefined,
       // The id exactly as the payload typed it, for the listing identity only:
       // a numeric id is stringified above for the detail call, but identity
@@ -351,6 +387,12 @@ export function parseSmartRecruitersResponse(json, companyName, companySlug) {
       ...(requisitionId ? { requisitionId } : {}),
       ...(language ? { language } : {}),
       ...(postedAt !== undefined ? { postedAt } : {}),
+      ...workplaceField(workplaceType),
+      // typeOfEmployment.label: "Full-time", "Part-time", "Contract", "Intern".
+      // An internship is often labelled "Full-time" with experienceLevel.id
+      // "internship" (BoschGroup, 2026-11-22: 18 of the first 100), so that
+      // level decides, as Workable's experience level does.
+      ...employmentTypeField(j.experienceLevel?.id === 'internship' ? 'Internship' : j.typeOfEmployment?.label),
     }];
   });
 }

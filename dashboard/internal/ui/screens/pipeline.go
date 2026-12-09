@@ -122,15 +122,18 @@ type PipelineDiscardReasonsLoadedMsg struct {
 // PipelineRefreshMsg requests a full tracker reload from disk.
 type PipelineRefreshMsg struct{}
 
-// PipelineHistoryFailedMsg reports that progress still uses the previous data.
-type PipelineHistoryFailedMsg struct {
-	Err string
+// PipelineReloadDegradedMsg reports the reads a reload could not complete:
+// with HistoryErr set, progress still uses the previous data; with ProfileErr
+// set (modes/_profile.md), the stats screen does. One notice names both.
+type PipelineReloadDegradedMsg struct {
+	HistoryErr string
+	ProfileErr string
 }
 
 // PipelineTrackerFailedMsg reports that the tracker could not be read and the
 // screen is still showing the previous applications.
 //
-// Sibling of PipelineHistoryFailedMsg, for the more consequential of the two
+// Sibling of PipelineReloadDegradedMsg, for the more consequential of the two
 // files: rebuilding the pipeline from a failed tracker read empties it, and
 // ComputeProgressMetrics then reports every rate as 0% — an empty pipeline and
 // a search that looks like it is failing, because a file could not be opened.
@@ -154,6 +157,7 @@ var canonicalDiscardReasons = []string{
 	"geo_restriction",
 	"size_mismatch",
 	"company_culture",
+	"posting_closed",
 }
 
 type reportSummary struct {
@@ -661,8 +665,18 @@ func (m PipelineModel) Update(msg tea.Msg) (PipelineModel, tea.Cmd) {
 		return m, nil
 	case StatusUpdateFailedMsg:
 		m.flash = "Could not update status: " + msg.Err
-	case PipelineHistoryFailedMsg:
-		m.flash = "Status history unavailable; progress uses previous data: " + msg.Err
+	case PipelineReloadDegradedMsg:
+		// The lead names every stale screen, so a notice cut to the terminal
+		// width still says which ones are stale.
+		switch {
+		case msg.HistoryErr != "" && msg.ProfileErr != "":
+			m.flash = "Progress and Stats use previous data: " +
+				msg.HistoryErr + "; " + msg.ProfileErr
+		case msg.HistoryErr != "":
+			m.flash = "Status history unavailable; progress uses previous data: " + msg.HistoryErr
+		default:
+			m.flash = "Profile unavailable; Stats use previous data: " + msg.ProfileErr
+		}
 		return m, nil
 	case PipelineTrackerFailedMsg:
 		m.flash = "Tracker unavailable; showing previous applications: " + msg.Err
@@ -2488,6 +2502,10 @@ func (m PipelineModel) renderAppLine(app model.CareerApplication, selected bool)
 			Background(m.theme.Overlay).
 			Width(inner).
 			MaxHeight(1)
+		// Every cell above ends with an ANSI reset, which would cancel the row
+		// background after the first column. Re-apply it after each reset so the
+		// whole line is highlighted.
+		line = keepBackground(line, selStyle)
 		return padStyle.MaxWidth(max(1, m.width)).MaxHeight(1).Render(selStyle.Render(line))
 	}
 	return padStyle.MaxWidth(max(1, m.width)).MaxHeight(1).Render(line)
@@ -2517,6 +2535,21 @@ func truncateToCells(s string, width int) string {
 		}
 	}
 	return ""
+}
+
+// keepBackground re-applies style's background escape after every ANSI reset
+// in s, so pre-styled cells do not cut the highlight short. It is a no-op when
+// the terminal profile emits no colour sequences.
+func keepBackground(s string, style lipgloss.Style) string {
+	const marker = "\x00"
+	rendered := style.UnsetWidth().UnsetMaxHeight().Render(marker)
+	idx := strings.Index(rendered, marker)
+	if idx <= 0 {
+		return s
+	}
+	bg := rendered[:idx]
+	const reset = "\x1b[0m"
+	return strings.ReplaceAll(s, reset, reset+bg)
 }
 
 // renderPreview renders the selected application's details within the current terminal width.

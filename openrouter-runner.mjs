@@ -23,7 +23,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { outputLanguageInstruction, parseOutputLanguage } from './profile-language.mjs';
+import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
+import { outputLanguageInstruction, parseModesDir, parseOutputLanguage } from './profile-language.mjs';
 import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
 import { normalizedTrackerScore } from './lib/tracker-addition.mjs';
 import {
@@ -31,6 +33,7 @@ import {
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { anonymizeContext } from './utils/privacy-filter.mjs';
+import { assembleEvalModeText, describeEvalModeFiles, resolveEvalModeFiles } from './lib/eval-mode-files.mjs';
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
 import {
@@ -85,8 +88,18 @@ function loadEnvFile() {
 // Constants
 // ---------------------------------------------------------------------------
 const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
+
+// Text from the gateway is untrusted output, and it is the one place a request's
+// own key can come back out: an error body, or a 200 carrying an error event,
+// can quote the Authorization value. Redact before printing, and before
+// truncating so a long key cannot survive in pieces (#7807, #7711).
+const redactKey = (text) => redactKeyWith(text, process.env.OPENROUTER_API_KEY || '');
 const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
-const MAX_TOKENS = 8192;
+// Output cap sent as max_tokens. CAREER_OPS_MAX_TOKENS overrides it, the variable
+// openai-eval.mjs and openai-tailor.mjs already read: a reasoning model (glm-5.3,
+// a thinking Qwen) can spend all 8192 tokens reasoning and leave the reply empty,
+// while a full A-G report plus that reasoning fits in openai-eval's 32768.
+const DEFAULT_MAX_TOKENS = 8192;
 const RATE_LIMIT_DELAY_MS = 2500;  // pause between requests on free tier
 const DEFAULT_MODEL_TIMEOUT_MS = 120_000;
 // setTimeout() treats delays above 2^31-1 ms as 1 ms, so larger overrides are rejected.
@@ -103,6 +116,21 @@ const getModelTimeoutMs = () =>
   parseTimeoutOverride(process.env.CAREER_OPS_TIMEOUT_MS) ??
   parseTimeoutOverride(process.env.OPENROUTER_TIMEOUT_MS) ??
   DEFAULT_MODEL_TIMEOUT_MS;
+// Same rules as openai-eval: empty means unset, digits only (so "8k" is not read
+// as 8). An invalid value warns once and keeps the default instead of failing
+// every model in the rotation. Resolved on each call, like the timeout.
+let warnedMaxTokens = null;
+const getMaxTokens = () => {
+  const raw = process.env.CAREER_OPS_MAX_TOKENS?.trim();
+  if (!raw) return DEFAULT_MAX_TOKENS;
+  const parsed = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
+  if (warnedMaxTokens !== raw) {
+    warnedMaxTokens = raw;
+    console.warn(`⚠️  Invalid CAREER_OPS_MAX_TOKENS: "${raw}" (must be a positive integer of output tokens); using ${DEFAULT_MAX_TOKENS}.`);
+  }
+  return DEFAULT_MAX_TOKENS;
+};
 
 // ---------------------------------------------------------------------------
 // Quota & response validation errors
@@ -404,10 +432,16 @@ export function buildCachedSystemMessage(systemPrompt) {
 // still carry every block heading and the score line validateEvaluationResponse
 // checks, so it would be saved as the report. A reply with no finish_reason is
 // accepted: some servers omit the field, and nothing then says it stopped early.
-function assertReplyFinished(data) {
+//
+// It runs before the empty-content check: a reasoning model that spends the
+// whole cap thinking answers with empty content and finish_reason "length",
+// and "Empty response" would hide that raising CAREER_OPS_MAX_TOKENS fixes it.
+function assertReplyFinished(data, maxTokens = getMaxTokens()) {
   const reason = data.choices?.[0]?.finish_reason;
   if (reason == null || reason === 'stop') return;
-  const hint = reason === 'length' ? ` (cut off at max_tokens ${MAX_TOKENS})` : '';
+  const hint = reason === 'length'
+    ? ` (cut off at max_tokens ${maxTokens}; raise CAREER_OPS_MAX_TOKENS for a reasoning model)`
+    : '';
   throw new Error(`Incomplete reply: finish_reason "${String(reason).slice(0, 40)}"${hint}`);
 }
 
@@ -428,13 +462,14 @@ async function callOpenRouter(systemPrompt, userMessage) {
   if (pinnedModel) {
     activeModel = pinnedModel;
     process.stdout.write(`[model] ${pinnedModel} (pinned) ... `);
+    const maxTokens = getMaxTokens();
     const body = JSON.stringify({
       model: pinnedModel,
       messages: [
         buildCachedSystemMessage(systemPrompt),
         { role: 'user', content: userMessage },
       ],
-      max_tokens: MAX_TOKENS,
+      max_tokens: maxTokens,
     });
     const ctrl = new AbortController();
     const timeoutMs = getModelTimeoutMs();
@@ -457,20 +492,20 @@ async function callOpenRouter(systemPrompt, userMessage) {
       if (!resp.ok) {
         const t = await resp.text();
         if (isDailyQuotaExhausted(resp.status, t)) {
-          throw new QuotaExhaustedError(`OpenRouter daily free-tier quota exhausted (${t.slice(0, 120)})`);
+          throw new QuotaExhaustedError(`OpenRouter daily free-tier quota exhausted (${redactKey(t).slice(0, 120)})`);
         }
-        throw new Error(`HTTP ${resp.status}: ${t.slice(0, 120)}`);
+        throw new Error(`HTTP ${resp.status}: ${redactKey(t).slice(0, 120)}`);
       }
       const data = await resp.json();
-      if (data.error) throw new Error(data.error.message);
+      if (data.error) throw new Error(redactKey(data.error.message));
+      assertReplyFinished(data, maxTokens);
       const content = data.choices?.[0]?.message?.content ?? '';
       if (!content) throw new Error('Empty response');
-      assertReplyFinished(data);
       console.log('OK');
       const usage = normalizeOpenAIUsage(data.usage);
       return { content, usage };
     } catch (e) {
-      if (e.name === 'AbortError') throw new Error(`Pinned model timed out after ${timeoutMs / 1000}s`);
+      if (e.name === 'AbortError') throw new Error(`Pinned model timed out after ${timeoutMs / 1000}s (set CAREER_OPS_TIMEOUT_MS to wait longer)`);
       throw e;
     } finally {
       clearTimeout(timerId);
@@ -495,13 +530,14 @@ async function callOpenRouter(systemPrompt, userMessage) {
     process.stdout.write(`[model] ${model} ... `);
 
     try {
+      const maxTokens = getMaxTokens();
       const body = JSON.stringify({
         model,
         messages: [
           buildCachedSystemMessage(systemPrompt),
           { role: 'user', content: userMessage },
         ],
-        max_tokens: MAX_TOKENS,
+        max_tokens: maxTokens,
       });
 
       const controller = new AbortController();
@@ -525,9 +561,9 @@ async function callOpenRouter(systemPrompt, userMessage) {
         if (!resp.ok) {
           const t = await resp.text();
           if (isDailyQuotaExhausted(resp.status, t)) {
-            throw new QuotaExhaustedError(`OpenRouter daily free-tier quota exhausted (${t.slice(0, 120)})`);
+            throw new QuotaExhaustedError(`OpenRouter daily free-tier quota exhausted (${redactKey(t).slice(0, 120)})`);
           }
-          throw new Error(`HTTP ${resp.status}: ${t.slice(0, 120)}`);
+          throw new Error(`HTTP ${resp.status}: ${redactKey(t).slice(0, 120)}`);
         }
         data = await resp.json();
       } catch (e) {
@@ -536,11 +572,11 @@ async function callOpenRouter(systemPrompt, userMessage) {
       } finally {
         clearTimeout(timerId);
       }
-      if (data.error) throw new Error(data.error.message);
+      if (data.error) throw new Error(redactKey(data.error.message));
 
+      assertReplyFinished(data, maxTokens);
       const content = data.choices?.[0]?.message?.content ?? '';
       if (!content) throw new Error('Empty response');
-      assertReplyFinished(data);
 
       const usage = normalizeOpenAIUsage(data.usage);
 
@@ -595,9 +631,11 @@ async function callOpenRouter(systemPrompt, userMessage) {
 // against the real rotation and blacklist logic without a network or a CLI run.
 export {
   callOpenRouter,
+  loadContext,
   rateLimitCounts,
   blacklistedModels,
   getModelTimeoutMs,
+  getMaxTokens,
   cmdEvaluate,
   cmdPipeline,
 };
@@ -605,13 +643,32 @@ export {
 // ---------------------------------------------------------------------------
 // Context loading
 // ---------------------------------------------------------------------------
+function readRequiredSystemFile(relPath) {
+  const text = readSystemFile(relPath);
+  if (text === null) throw new Error(`${relPath} is missing from the career-ops checkout`);
+  return text;
+}
+
 function loadContext() {
+  const profile = readProfile() ?? '';
+  // language.modes_dir picks the market layers read on top of the English canon.
+  const modeFiles = resolveEvalModeFiles(CODE_ROOT, parseModesDir(profile));
+  for (const warning of modeFiles.warnings) console.warn(`⚠️  ${warning}`);
+  // Strip each file before layering: a tool section at the end of the canon
+  // would otherwise run on through the market layer appended after it, and a
+  // heading an English market file repeats would survive the one strip.
+  const { sharedContent, evaluationContent } = assembleEvalModeText(
+    modeFiles,
+    (rel) => stripToolInstructions(readRequiredSystemFile(rel)),
+  );
+  console.log(`🧭 Mode files: ${describeEvalModeFiles(modeFiles)}`);
   // Opt-in (privacy.redact_contact_info in config/profile.yml): keep name and
   // contact details out of the prompt sent to the model.
   return anonymizeContext({
     cv:          readFile('cv.md')               ?? 'CV not found.',
-    profile:     readProfile()                   ?? '',
-    shared:      readSystemFile('modes/_shared.md') ?? '',
+    profile,
+    shared:      sharedContent,
+    evaluation:  evaluationContent,
     profileMode: readFile('modes/_profile.md')   ?? '',
   });
 }
@@ -748,7 +805,7 @@ const MAX_JOB_PAGE_REDIRECTS = 5;
 // a page too short to read (isUnreadableVerdict: nav/footer only, or not
 // rendered yet, which classifyLiveness reports as `uncertain`), a bot wall or
 // a redirect away from the posting.
-const UNREADABLE_PAGE_CODES = new Set(['bot_challenge', 'redirected_off_posting']);
+const UNREADABLE_PAGE_CODES = new Set(['bot_challenge', 'redirected_off_posting', 'sign_in_required']);
 
 // Why a fetched page holds no job description to evaluate, or null when it
 // does. The runner used to send any page to the model, so a 404, a bot wall or
@@ -1102,7 +1159,7 @@ async function cmdScan() {
 async function cmdEvaluate(input, ctx) {
   tracker.recordZeroToken('scan');
   tracker.recordZeroToken('pdf payload');
-  const modeContent = readSystemFile('modes/oferta.md') ?? readSystemFile('modes/auto-pipeline.md') ?? '';
+  const modeContent = ctx.evaluation;
 
   let jdText = input;
   // The posting text alone, for the report's verbatim archive: jdText gains a
@@ -1142,12 +1199,12 @@ async function cmdEvaluate(input, ctx) {
 
   let resultObj;
   try {
-    resultObj = await callOpenRouter(systemPrompt, `Evaluate this job listing:\n\n${jdText}`);
+    resultObj = await callOpenRouter(systemPrompt, `Evaluate this job listing:${untrustedInput(jdText)}`);
   } catch (e) {
     if (e.name === 'QuotaExhaustedError' || e instanceof QuotaExhaustedError) {
       throw e;
     }
-    console.error(`OpenRouter error: ${e.message}`);
+    console.error(`OpenRouter error: ${redactKey(e.message)}`);
     return null;
   }
   tracker.record('evaluation', resultObj.usage);
@@ -1342,7 +1399,7 @@ async function cmdApply(ref, ctx) {
       `Generate application form answers based on this evaluation report:\n\n${reportContent}`
     );
   } catch (e) {
-    console.error(`OpenRouter error: ${e.message}`);
+    console.error(`OpenRouter error: ${redactKey(e.message)}`);
     return false;
   }
   tracker.record('apply', resultObj.usage);

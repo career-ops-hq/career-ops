@@ -35,9 +35,12 @@ short message; otherwise run the LinkedIn power move below.
      on this new role instead of searching cold?"). With more than one match,
      list each briefly and let the candidate pick, or say "search cold
      instead."
-     - If the candidate says yes → skip step 1 entirely, set contact type to
-       **Internal Referral** (see step 2), and go to step 4 using that
-       persona.
+     - If the candidate says yes → skip step 1 entirely and ask whether
+       they had a real prior interaction with this person (an interview, a
+       real conversation). If they did, set contact type to **Internal
+       Referral** (see step 2). If not, classify the contact in step 2 as
+       usual: a company match alone is not a relationship (see step 7).
+       Then go to step 4 using that persona.
      - If the candidate declines, or wants a different/fresh contact →
        continue to step 1 as normal. Nothing here changes step 1's behavior.
    - **If no match exists** (empty `data/contacts.tsv`, or no row for this
@@ -90,7 +93,7 @@ short message; otherwise run the LinkedIn power move below.
    ### Peer (referral)
    - **Sentence 1 (Interest)**: Genuine reference to their work -- blog post, talk, open-source project, or publication
    - **Sentence 2 (Connection)**: Something the candidate is doing in the same space (NOT a job pitch)
-   - **Sentence 3 (CTA)**: "I've been working on similar problems at [company], would love to hear your take on [topic]"
+   - **Sentence 3 (CTA)**: "I've been working on similar problems in my recent work, would love to hear your take on [topic]"
    - **Note**: DO NOT ask for a job. The referral happens naturally if the conversation flows.
 
    ### Interviewer (pre-interview)

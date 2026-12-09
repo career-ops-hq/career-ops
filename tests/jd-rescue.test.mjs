@@ -514,8 +514,12 @@ console.log('\njd-rescue.mjs — JD recovery from structured page data');
     const same = go('https://jobs.example.com/co/abc123');
     const off = go('https://jobs.example.com/co/other-listing');
     const err = go('https://jobs.example.com/co/abc123?error=true');
+    // A board that moves postings under a path prefix (/co/<id> -> /careers-home/co/<id>).
+    const prefixed = go('https://jobs.example.com/careers-home/co/abc123');
     if (same.code === 0) pass('same-document final URL: the page JD is rescued as before');
     else fail(`same-document case broke: ${JSON.stringify(same)}`);
+    if (prefixed.code === 0 && /ld\+json/.test(prefixed.out)) pass('a redirect that only adds a path prefix and keeps the job id: the page JD is rescued');
+    else fail(`prefix redirect treated as another page: ${JSON.stringify(prefixed)}`);
     if (off.code === 4 && /page-unusable/.test(off.out)) pass('off-document final URL: nothing is rescued from the page and the CLI exits 4');
     else fail(`off-document not terminal: ${JSON.stringify(off)}`);
     if (err.code === 3 || err.code === 4) pass('a redirect to an error-style URL is never rescued as this posting');

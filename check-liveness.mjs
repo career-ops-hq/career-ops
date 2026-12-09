@@ -30,12 +30,13 @@ import {
 } from './liveness-browser.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { robotsAllows } from './robots-check.mjs';
-import { planExpiredHistoryRows, trackerLivenessTargets, DEFAULT_TRACKER_STATUSES, planExpiredDiscards, postingClosedNote, DEFAULT_DISCARD_STATUSES, discardableExpiredUrls } from './liveness-core.mjs';
-import { appendToScanHistory, seenJobKey, SCAN_HISTORY_PATH } from './scan.mjs';
+import { planExpiredHistoryRows, pendingPipelineUrls, planPendingExpiry, trackerLivenessTargets, DEFAULT_TRACKER_STATUSES, planExpiredDiscards, postingClosedNote, DEFAULT_DISCARD_STATUSES, discardableExpiredUrls } from './liveness-core.mjs';
+import { appendToScanHistory, seenJobKey, atomicWriteFile, DATA_ROOT, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
+import { mergeLivenessLog, parseLivenessLog } from './lib/posting-facts.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -43,18 +44,20 @@ import { execFileSync } from 'child_process';
 import { createHash } from 'crypto';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
 
 const USAGE = `Usage:
   node check-liveness.mjs [--no-fallback] [--throttle[=ms]] [--no-record] <url1> [url2] ...
   node check-liveness.mjs [--no-fallback] [--throttle[=ms]] [--no-record] --file urls.txt
   node check-liveness.mjs --tracker [--status=Evaluated,Applied]   # postings of tracker rows in these statuses
   node check-liveness.mjs --tracker --discard-expired [--apply]    # dry-run move expired Evaluated rows to Discarded; --apply writes
+  node check-liveness.mjs --pipeline [--discard-expired [--apply]] # open Pending rows of data/pipeline.md; --apply closes expired ones ([x])
   node check-liveness.mjs --no-record             # check only; write nothing to scan-history
   node check-liveness.mjs --help                  # print this usage block and exit
   node check-liveness.mjs -h                      # alias for --help`;
 
 const KNOWN_FLAGS = [
-  '--no-fallback', '--throttle', '--no-record', '--file', '--tracker', '--status',
+  '--no-fallback', '--throttle', '--no-record', '--file', '--tracker', '--pipeline', '--status',
   '--discard-expired', '--apply', '--help', '-h',
 ];
 
@@ -172,6 +175,51 @@ export async function recordExpiredVerdicts(verdicts) {
   });
 }
 
+/**
+ * Local wall time with its UTC offset, YYYY-MM-DDTHH:MM:SS+HH:MM: when one
+ * verdict was observed. The offset keeps the order right across a DST change
+ * or a move to another time zone; the first ten characters stay the local day.
+ */
+export function localStamp(now = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  const off = -now.getTimezoneOffset();
+  const zone = `${off < 0 ? '-' : '+'}${p(Math.floor(Math.abs(off) / 60))}:${p(Math.abs(off) % 60)}`;
+  return `${localToday(now)}T${p(now.getHours())}:${p(now.getMinutes())}:${p(now.getSeconds())}${zone}`;
+}
+
+export const LIVENESS_LOG_PATH = process.env.CAREER_OPS_LIVENESS_LOG || join(DATA_ROOT, 'data', 'liveness-checks.tsv');
+
+/**
+ * Record each conclusive verdict (open or closed) with the time it was
+ * observed, so the Today page can show when a posting was last checked. Uncertain and unreadable
+ * verdicts are skipped: they say nothing about the posting.
+ *
+ * @param {{url: string, result: string, code?: string, checkedAt?: string}[]} verdicts
+ * @returns {Promise<number>} conclusive verdicts applied
+ */
+export async function recordLivenessChecks(verdicts) {
+  mkdirSync(dirname(LIVENESS_LOG_PATH), { recursive: true });
+  return withPipelineLock(LIVENESS_LOG_PATH, async () => {
+    const before = existsSync(LIVENESS_LOG_PATH) ? readFileSync(LIVENESS_LOG_PATH, 'utf-8') : '';
+    const day = localToday();
+    const after = mergeLivenessLog(before, verdicts, day);
+    const touched = [...parseLivenessLog(after).values()].filter((v) => v.day === day).length;
+    if (after !== before) atomicWriteFile(LIVENESS_LOG_PATH, after);
+    return touched;
+  });
+}
+
+// A --tracker or --pipeline sweep walks every Evaluated or Pending posting, so
+// it spaces repeat browser visits to one host. --file and URL arguments keep
+// the old default.
+const SWEEP_THROTTLE_MS = 5000;
+
+export function sweepThrottleBaseMs(args) {
+  const given = throttleBaseMsFrom(args);
+  if (given) return given;
+  return args.includes('--tracker') || args.includes('--pipeline') ? SWEEP_THROTTLE_MS : 0;
+}
+
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 
 function runSetStatus(args, trackerPath) {
@@ -250,7 +298,7 @@ async function main() {
   // Cloudflare flags the session after ~2 rapid hits, so a bulk run needs
   // spacing. Bare --throttle uses a 5000ms base. The space form used to be
   // ignored (the number was checked as a URL) and the base stayed 5000.
-  const throttleBaseMs = throttleBaseMsFrom(args);
+  const throttleBaseMs = sweepThrottleBaseMs(args);
   const record = recordingEnabled(args);
   // `--status Rejected` as well as `--status=Rejected`. Only the `=` form was
   // read, so the space form, and any `--status` with no value, fell back to
@@ -266,17 +314,18 @@ async function main() {
     return;
   }
   const fromTracker = args.includes('--tracker');
+  const fromPipeline = args.includes('--pipeline');
   const discardExpired = args.includes('--discard-expired');
   const applyDiscards = args.includes('--apply');
   const positional = urlPositionals(args);
 
-  if (discardExpired && !fromTracker) {
-    console.error('--discard-expired requires --tracker.');
+  if (discardExpired && !fromTracker && !fromPipeline) {
+    console.error('--discard-expired requires --tracker or --pipeline.');
     process.exitCode = 1;
     return;
   }
 
-  if (positional.length === 0 && !fromTracker && !hasFlag(args, '--file')) {
+  if (positional.length === 0 && !fromTracker && !fromPipeline && !hasFlag(args, '--file')) {
     console.error(USAGE);
     process.exitCode = 1;
     return;
@@ -302,10 +351,21 @@ async function main() {
     console.log(`Tracker rows with status ${statuses.join(' or ')}: ${targets.length} with a posting URL${noUrl.length ? `, ${noUrl.length} without (${noUrl.map((n) => `#${n}`).join(' ')})` : ''}`);
     for (const t of targets) labels.set(t.url, `#${t.num} ${t.company} · ${t.role} (${t.status})`);
     urls = targets.map((t) => t.url);
-  } else if (hasFlag(args, '--file')) {
+  }
+  if (fromPipeline) {
+    if (!existsSync(PIPELINE_PATH)) {
+      console.error(`No pipeline at ${PIPELINE_PATH}.`);
+      process.exitCode = 1;
+      return;
+    }
+    const pending = pendingPipelineUrls(readFileSync(PIPELINE_PATH, 'utf-8'));
+    console.log(`Pending pipeline rows with a posting URL: ${pending.length}`);
+    urls = [...new Set([...(urls ?? []), ...pending])];
+  }
+  if (!fromTracker && !fromPipeline && hasFlag(args, '--file')) {
     const text = await readFile(flagValue(args, '--file'), 'utf-8');
     urls = text.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'));
-  } else {
+  } else if (!fromTracker && !fromPipeline) {
     urls = positional;
   }
 
@@ -375,8 +435,8 @@ async function main() {
       } catch (err) {
         result = 'uncertain';
         code = 'browser_unavailable';
-        const fix = err?.code === 'ERR_MODULE_NOT_FOUND' ? 'npm install' : 'npx playwright install chromium';
-        reason = `browser unavailable (${String(err?.message ?? err).split('\n')[0]}); run \`${fix}\` and re-run`;
+        const fix = err?.code === 'ERR_MODULE_NOT_FOUND' ? 'run `npm install`' : playwrightInstallHint();
+        reason = `browser unavailable (${String(err?.message ?? err).split('\n')[0]}); ${fix}, and re-run`;
       }
     }
 
@@ -386,7 +446,7 @@ async function main() {
     if (result === 'active') active++;
     else if (result === 'expired') expired++;
     else uncertain++;
-    verdicts.push({ url, result, code });
+    verdicts.push({ url, result, code, checkedAt: localStamp() });
   }
 
   if (headed) await headed.close();
@@ -402,6 +462,11 @@ async function main() {
   if (record) {
     const recorded = await recordExpiredVerdicts(verdicts);
     if (recorded > 0) console.log(`Recorded ${recorded} expired posting(s) in ${SCAN_HISTORY_PATH}`);
+    try {
+      await recordLivenessChecks(verdicts);
+    } catch (err) {
+      console.error(`Could not write ${LIVENESS_LOG_PATH}: ${err?.message ?? err}`);
+    }
   }
 
   if (discardExpired) {
@@ -415,12 +480,41 @@ async function main() {
         + '(an unreadable page is unconfirmed, not closed):');
       for (const url of unreadable) console.log(`  · ${url}`);
     }
-    const planned = planExpiredDiscards(trackerText, expiredUrls, {
+    const note = postingClosedNote(localToday());
+    if (fromPipeline) {
+      const pipelineMode = applyDiscards ? 'apply' : 'dry-run';
+      const wasPending = new Set(pendingPipelineUrls(readFileSync(PIPELINE_PATH, 'utf-8')));
+      const closing = expiredUrls.filter((u) => wasPending.has(u));
+      if (applyDiscards && closing.length > 0) {
+        // Re-read under the lock: the sweep takes minutes and a scan may have appended since.
+        const closed = await withPipelineLock(PIPELINE_PATH, async () => {
+          const plan = planPendingExpiry(readFileSync(PIPELINE_PATH, 'utf-8'), closing, localToday());
+          if (plan.closed.length > 0) atomicWriteFile(PIPELINE_PATH, plan.text);
+          return plan.closed;
+        });
+        // Report the rows the write closed, not the plan: a row skipped or
+        // moved during the sweep is left as it is, and is not listed.
+        const closedSet = new Set(closed);
+        console.log(`\nClose expired pending (${pipelineMode}): ${closed.length} pipeline row(s)`);
+        for (const u of closing) if (closedSet.has(u)) console.log(`  ✅ ${u}`);
+        const unchanged = closing.filter((u) => !closedSet.has(u));
+        if (unchanged.length) {
+          console.log(`  ${unchanged.length} no longer an open Pending row, left unchanged:`);
+          for (const u of unchanged) console.log(`  · ${u}`);
+        }
+      } else {
+        console.log(`\nClose expired pending (${pipelineMode}): ${closing.length} pipeline row(s)`);
+        for (const u of closing) console.log(`  · ${u}`);
+        if (closing.length > 0) console.log('Re-run with --apply to write.');
+      }
+    }
+    const planned = fromTracker ? planExpiredDiscards(trackerText, expiredUrls, {
       statuses: DEFAULT_DISCARD_STATUSES,
       reportsRoot,
-    });
-    const note = postingClosedNote(localToday());
-    if (planned.length === 0) {
+    }) : [];
+    if (!fromTracker) {
+      // pipeline-only run: tracker rows are not in scope
+    } else if (planned.length === 0) {
       console.log('\nDiscard expired: no Evaluated rows matched an expired posting.');
     } else {
       const mode = applyDiscards ? 'apply' : 'dry-run';

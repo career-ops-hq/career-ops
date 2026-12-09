@@ -7,16 +7,19 @@
 // Imported directly (like rank-pipeline.test.mjs) so the pure functions are
 // exercised without spawning the CLI.
 import { pass, fail, ROOT, SANDBOX_DATA_ROOT } from './helpers.mjs';
+import { refused } from './helpers/refusal.mjs';
 import { join, sep } from 'path';
 import { pathToFileURL } from 'url';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
+import { acquirePipelineLock } from '../pipeline-lock.mjs';
+import { releaseOrWarn } from '../lib/dir-lock.mjs';
 import { mkdtempSync, rmSync, realpathSync, existsSync, writeFileSync, readFileSync } from 'fs';
 
 console.log('\nsync-batch-input — pipeline "Pending" -> batch-input.tsv');
 
 try {
   const mod = await import(pathToFileURL(join(ROOT, 'sync-batch-input.mjs')).href);
-  const { parsePending, urlsFromTsv, maxTsvId, planBatchRows, buildNotes, lineUrl, lineCompany, extractLabels, isSafePublicHttpUrl } = mod;
+  const { parsePending, urlsFromTsv, maxTsvId, planBatchRows, buildNotes, lineUrl, lineCompany, extractLabels, isSafePublicHttpUrl, dropAggregatorDuplicates, pruneBatchInput, hasPendingSection } = mod;
   const check = (label, cond) => (cond ? pass(label) : fail(label));
 
   // ── section-header matching (lib/pipeline-sections.mjs, shared with reconcile-pipeline) ──
@@ -142,6 +145,73 @@ try {
   check('embedded tabs/newlines are sanitized before TSV row construction', unsafeFieldRows[0].row === '3\thttps://fields.example/1\tpipeline\tline1 line2 line3');
   check('sanitized batch rows remain four columns', unsafeFieldRows[0].row.split('\t').length === 4);
 
+  // ── aggregator duplicates of a pending job (#7259) ──
+  const dedupe = (lines) => dropAggregatorDuplicates(parsePending(['## Pending', ...lines].join('\n'))).map((e) => e.url);
+  check('parsePending carries the title (third cell)', parsePending('## Pending\n- [ ] https://jobs.example.com/1 | Acme | Staff Engineer | Remote\n')[0].title === 'Staff Engineer');
+  check('a bare row has an empty title', parsePending('## Pending\n- [ ] https://jobs.example.com/2 | Acme\n')[0].title === '');
+  const withEmployer = dedupe([
+    '- [ ] https://www.linkedin.com/jobs/view/123 | Acme Inc. | Sr. Engineer',
+    '- [ ] https://jobs.example.com/acme/1 | acme inc | SR ENGINEER!',
+  ]);
+  check('an aggregator row is dropped next to an employer row for the same job', withEmployer.length === 1 && withEmployer[0] === 'https://jobs.example.com/acme/1');
+  const aggOnly = dedupe([
+    '- [ ] https://www.linkedin.com/jobs/view/1 | Acme | Engineer',
+    '- [ ] https://www.indeed.com/viewjob?jk=abc | Acme | Engineer',
+  ]);
+  check('an aggregator-only group is dropped, so no job is scored from an aggregator URL', aggOnly.length === 0);
+  const newBoards = dedupe([
+    '- [ ] https://www.flexjobs.com/job/1 | Acme | Engineer',
+    '- [ ] https://jobs.lever.co/jobgether/abc | Beta | Analyst',
+    '- [ ] https://www.career.com/job/2 | Gamma | Designer',
+  ]);
+  check('rows on the newly listed boards are dropped', newBoards.length === 0);
+  const mixed = dedupe([
+    '- [ ] https://www.linkedin.com/jobs/view/30 | Acme | Engineer',
+    '- [ ] https://jobs.example.com/beta/31 | Beta | Engineer',
+  ]);
+  check('an aggregator row is dropped even when the employer row is for another job', mixed.length === 1 && mixed[0] === 'https://jobs.example.com/beta/31');
+  const noKey = dedupe([
+    '- [ ] https://www.linkedin.com/jobs/view/5',
+    '- [ ] https://www.linkedin.com/jobs/view/6 | | Engineer',
+    '- [ ] https://www.linkedin.com/jobs/view/7 | Acme',
+    '- [ ] https://www.linkedin.com/jobs/view/8 | Acme',
+    '- [ ] https://jobs.example.com/acme/9 | Acme | Engineer',
+  ]);
+  check('aggregator rows with no company or title are dropped, the employer row stays', noKey.length === 1 && noKey[0] === 'https://jobs.example.com/acme/9');
+  const diffTitle = dedupe([
+    '- [ ] https://www.linkedin.com/jobs/view/10 | Acme | Backend Engineer',
+    '- [ ] https://jobs.example.com/acme/11 | Acme | Frontend Engineer',
+  ]);
+  check('an aggregator row is dropped even for a different title at the company', diffTitle.length === 1);
+  const diffCompany = dedupe([
+    '- [ ] https://www.linkedin.com/jobs/view/12 | Acme | Engineer',
+    '- [ ] https://jobs.example.com/beta/13 | Beta | Engineer',
+  ]);
+  check('an aggregator row is dropped even for another company', diffCompany.length === 1);
+  const employers = dedupe([
+    '- [ ] https://jobs.example.com/acme/14 | Acme | Engineer',
+    '- [ ] https://boards.example.org/acme/15 | Acme | Engineer',
+    '- [ ] https://www.linkedin.com/jobs/view/16 | Acme | Engineer',
+  ]);
+  check('two employer rows are both kept; only the aggregator row goes', employers.length === 2 && !employers.some((u) => new URL(u).hostname === 'www.linkedin.com'));
+  check('row order is preserved', dedupe([
+    '- [ ] https://jobs.example.com/z/1 | Zed | Role',
+    '- [ ] https://www.linkedin.com/jobs/view/2 | Zed | Role',
+    '- [ ] https://jobs.example.com/y/3 | Yar | Role',
+  ]).join() === 'https://jobs.example.com/z/1,https://jobs.example.com/y/3');
+
+  // Labeled segments (scan.mjs formatPipelineOffer, rank-pipeline.mjs) are not company/title cells.
+  const labeled = dedupe([
+    '- [ ] https://jobs.example.com/a/20 | posted: 2026-06-18 | trust: 80',
+    '- [ ] https://www.linkedin.com/jobs/view/21 | posted: 2026-06-18 | trust: 80',
+  ]);
+  check('a labeled aggregator row is dropped, the employer row stays', labeled.length === 1 && labeled[0] === 'https://jobs.example.com/a/20');
+  const labeledTitle = dedupe([
+    '- [ ] https://jobs.example.com/a/22 | Acme | posted: 2026-06-18',
+    '- [ ] https://www.linkedin.com/jobs/view/23 | Acme | posted: 2026-06-18',
+  ]);
+  check('a labeled aggregator row is dropped on a titled company too', labeledTitle.length === 1 && labeledTitle[0] === 'https://jobs.example.com/a/22');
+
   // ── SSRF: bracketed unspecified IPv6 address ──
   check('bracketed unspecified IPv6 ([::]) is rejected', !isSafePublicHttpUrl('http://[::]/'));
   check('bracketed unspecified IPv6 with port is rejected', !isSafePublicHttpUrl('http://[::]:8080/'));
@@ -162,15 +232,20 @@ try {
       });
       return { exitCode: 0, stdout };
     } catch (e) {
-      return { exitCode: e.status ?? 1, stderr: (e.stderr || '').toString(), stdout: (e.stdout || '').toString() };
+      // status is null for a killed child; keep it null so a timeout never reads as exit 1.
+      return { exitCode: e.status, signal: e.signal, stderr: (e.stderr || '').toString(), stdout: (e.stdout || '').toString() };
     }
   }
-  check('--input without value exits with error', runCli(['--input', '--dry-run']).exitCode !== 0);
-  check('--pipeline without value exits with error', runCli(['--pipeline', '--dry-run']).exitCode !== 0);
-  check('--state without value exits with error', runCli(['--state', '--dry-run']).exitCode !== 0);
-  check('--input followed by another flag exits with error', runCli(['--input', '--dry-run']).exitCode !== 0);
-  check('--pipeline followed by another flag exits with error', runCli(['--pipeline', '--dry-run']).exitCode !== 0);
-  check('--state followed by another flag exits with error', runCli(['--state', '--state', '--dry-run']).exitCode !== 0);
+  const refusedFor = (args, message) => {
+    const r = runCli(args);
+    return refused({ status: r.exitCode, signal: r.signal, stderr: r.stderr }, { stderr: message });
+  };
+  check('--input without value exits 1 saying it requires a value', refusedFor(['--input', '--dry-run'], '--input requires a value'));
+  check('--pipeline without value exits 1 saying it requires a value', refusedFor(['--pipeline', '--dry-run'], '--pipeline requires a value'));
+  check('--state without value exits 1 saying it requires a value', refusedFor(['--state', '--dry-run'], '--state requires a value'));
+  check('--input followed by another flag exits 1 saying it requires a value', refusedFor(['--input', '--dry-run'], '--input requires a value'));
+  check('--pipeline followed by another flag exits 1 saying it requires a value', refusedFor(['--pipeline', '--dry-run'], '--pipeline requires a value'));
+  check('--state followed by another flag exits 1 saying it requires a value', refusedFor(['--state', '--state', '--dry-run'], '--state requires a value'));
 
   // ── mkdirSync before writeFileSync ──
   // The fixture lives inside the sandbox data root, not beside the checkout:
@@ -367,8 +442,31 @@ try {
     check('--url creates batch-input.tsv with its header when it is missing',
       fresh.exitCode === 0 && readInput().startsWith('# batch-input.tsv') && readInput().endsWith('10\thttps://jobs.example.com/acme/1\tpipeline\trank: 4.2/5 — strong fit\n'));
 
-    check('--url without a value exits with error', runCli(['--url', '--dry-run', ...paths]).exitCode !== 0);
-    check('--url= with an empty value exits with error', runCli(['--url=', '--dry-run', ...paths]).exitCode !== 0);
+    const urlNoValue = runCli(['--url', '--dry-run', ...paths]);
+    check('--url without a value exits 1 saying it requires a value',
+      refused({ status: urlNoValue.exitCode, signal: urlNoValue.signal, stderr: urlNoValue.stderr }, { stderr: '--url requires a value' }));
+    const urlEmpty = runCli(['--url=', '--dry-run', ...paths]);
+    check('--url= with an empty value exits 1 saying it requires a value',
+      refused({ status: urlEmpty.exitCode, signal: urlEmpty.signal, stderr: urlEmpty.stderr }, { stderr: '--url requires a value' }));
+
+    // ── aggregator duplicates through the CLI (#7259) ──
+    const aggPipeline = join(URL_TMP, 'agg.md');
+    const aggInput = join(URL_TMP, 'agg-input.tsv');
+    writeFileSync(aggPipeline, [
+      '## Pending',
+      '- [ ] https://www.linkedin.com/jobs/view/77 | Acme | Engineer',
+      '- [ ] https://jobs.example.com/acme/77 | Acme | Engineer',
+    ].join('\n') + '\n', 'utf-8');
+    const queuedUrls = (file) => readFileSync(file, 'utf-8').split('\n')
+      .filter((l) => l && !l.startsWith('#')).map((l) => l.split('\t')[1]);
+    const aggRun = runCli(['--pipeline', aggPipeline, '--input', aggInput, '--state', urlState]);
+    check('a full sync queues the employer row and drops its aggregator row',
+      aggRun.exitCode === 0 && /1 aggregator row/.test(aggRun.stdout)
+      && queuedUrls(aggInput).length === 1
+      && queuedUrls(aggInput)[0] === 'https://jobs.example.com/acme/77');
+    rmSync(aggInput, { force: true });
+    const aggUrl = runCli(['--url', 'https://www.linkedin.com/jobs/view/77', '--pipeline', aggPipeline, '--input', aggInput, '--state', urlState]);
+    check('--url on an aggregator row still queues it', aggUrl.exitCode === 0 && queuedUrls(aggInput).some((u) => u === 'https://www.linkedin.com/jobs/view/77'));
 
     // A full sync with nothing to add still exits 0: the exit codes are --url only.
     writeFileSync(urlInput, 'id\turl\n1\thttps://only.example.com/1\n', 'utf-8');
@@ -376,6 +474,117 @@ try {
     writeFileSync(onlyPipeline, '## Pending\n- [ ] https://only.example.com/1 | Acme | Role\n', 'utf-8');
     const fullNoop = runCli(['--pipeline', onlyPipeline, '--input', urlInput, '--state', urlState]);
     check('a full sync with nothing to add still exits 0', fullNoop.exitCode === 0 && /nothing to sync/.test(fullNoop.stdout));
+
+    // ── --prune keeps only the rows still Pending ──
+    const pruneHeader = '# batch-input.tsv\n# id<tab>url<tab>source<tab>notes\n';
+    const pruned = pruneBatchInput(
+      pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttps://p.example/gone\tpipeline\t\n3\thttps://p.example/b\tpipeline\tnote: x\n\n',
+      new Set(['https://p.example/a', 'https://p.example/b']),
+    );
+    check('pruneBatchInput drops a row whose URL left Pending', pruned.dropped === 1 && pruned.kept === 2 && !/p\.example\/gone/.test(pruned.text));
+    check('pruneBatchInput keeps surviving rows byte for byte, ids included',
+      pruned.text === pruneHeader + '1\thttps://p.example/a\tpipeline\t\n3\thttps://p.example/b\tpipeline\tnote: x\n\n');
+    check('pruneBatchInput keeps a line with no URL column', pruneBatchInput('7\n', new Set()).kept === 1);
+    check('hasPendingSection reads a localized heading', hasPendingSection('## Pendientes\n') && !hasPendingSection('## Processed\n'));
+
+    const prunePipeline = join(URL_TMP, 'prune.md');
+    const pruneInput = join(URL_TMP, 'prune-input.tsv');
+    const pruneState = join(URL_TMP, 'prune-state.tsv');
+    writeFileSync(prunePipeline, '## Pending\n- [ ] https://p.example/a | Acme | A\n- [ ] https://p.example/new | Acme | N\n## Processed\n- [x] https://p.example/gone | Acme | G\n', 'utf-8');
+    const pruneBody = pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttps://p.example/gone\tpipeline\t\n5\thttps://p.example/stale\tpipeline\t\n';
+    const pruneState9 = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n9\thttps://p.example/done\tcompleted\t-\t-\t1\t4\t\t0\n';
+    const pruneArgs = ['--pipeline', prunePipeline, '--input', pruneInput, '--state', pruneState];
+
+    writeFileSync(pruneInput, pruneBody, 'utf-8');
+    writeFileSync(pruneState, pruneState9, 'utf-8');
+    const dryPrune = runCli(['--prune', '--dry-run', ...pruneArgs]);
+    check('--prune --dry-run reports the rows it would drop and writes nothing',
+      dryPrune.exitCode === 0 && /Would prune 2 rows/.test(dryPrune.stdout) && readFileSync(pruneInput, 'utf-8') === pruneBody);
+
+    const realPrune = runCli(['--prune', ...pruneArgs]);
+    check('--prune drops the rows that left Pending and keeps the ids of the rest',
+      realPrune.exitCode === 0 && /Pruned 2 rows/.test(realPrune.stdout)
+      && readFileSync(pruneInput, 'utf-8') === pruneHeader + '1\thttps://p.example/a\tpipeline\t\n10\thttps://p.example/new\tpipeline\t\n');
+    const prunedTwice = runCli(['--prune', ...pruneArgs]);
+    check('--prune run twice changes nothing the second time',
+      prunedTwice.exitCode === 0 && !/Pruned/.test(prunedTwice.stdout)
+      && readFileSync(pruneInput, 'utf-8') === pruneHeader + '1\thttps://p.example/a\tpipeline\t\n10\thttps://p.example/new\tpipeline\t\n');
+
+    const noPending = join(URL_TMP, 'prune-empty.md');
+    writeFileSync(noPending, '## Pending\n## Processed\n- [x] https://p.example/gone | Acme | G\n', 'utf-8');
+    writeFileSync(pruneInput, pruneBody, 'utf-8');
+    const emptied = runCli(['--prune', '--pipeline', noPending, '--input', pruneInput, '--state', pruneState]);
+    check('--prune on an empty Pending section drops every row and keeps the header',
+      emptied.exitCode === 0 && readFileSync(pruneInput, 'utf-8') === pruneHeader);
+
+    const noSection = join(URL_TMP, 'prune-nosection.md');
+    writeFileSync(noSection, '## Processed\n- [x] https://p.example/gone | Acme | G\n', 'utf-8');
+    writeFileSync(pruneInput, pruneBody, 'utf-8');
+    const noSectionRun = runCli(['--prune', '--pipeline', noSection, '--input', pruneInput, '--state', pruneState]);
+    check('--prune refuses a pipeline with no Pending section and writes nothing',
+      noSectionRun.exitCode === 1 && /no Pending section/.test(noSectionRun.stderr || '') && readFileSync(pruneInput, 'utf-8') === pruneBody);
+
+    const withUrl = runCli(['--prune', '--url', 'https://p.example/a', ...pruneArgs]);
+    check('--prune with --url exits 1', withUrl.exitCode === 1 && /cannot be combined with --url/.test(withUrl.stderr || ''));
+    check('a full sync without --prune leaves rows that left Pending alone',
+      runCli(pruneArgs).exitCode === 0 && /p\.example\/gone/.test(readFileSync(pruneInput, 'utf-8')));
+
+    const spelled = pruneBatchInput('7\thttps://JOBS.Example.com:443/acme/2\tpipeline\tnote: kept\n', new Set(['https://jobs.example.com/acme/2']));
+    check('--prune keeps a hand-typed URL spelling that normalizes to a Pending URL, text unchanged',
+      spelled.dropped === 0 && spelled.text === '7\thttps://JOBS.Example.com:443/acme/2\tpipeline\tnote: kept\n');
+    check('urlsFromTsv keys a hand-typed spelling by its canonical URL',
+      urlsFromTsv('7\thttps://JOBS.Example.com:443/acme/2\tpipeline\t\n', 1).has('https://jobs.example.com/acme/2'));
+
+    const aggPrunePipeline = join(URL_TMP, 'prune-agg.md');
+    writeFileSync(aggPrunePipeline, '## Pending\n- [ ] https://p.example/a | Acme | A\n- [ ] https://www.linkedin.com/jobs/view/123 | Acme | Queued by hand\n', 'utf-8');
+    writeFileSync(pruneInput, pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttps://www.linkedin.com/jobs/view/123\tpipeline\t\n', 'utf-8');
+    writeFileSync(pruneInput, pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttps://www.linkedin.com/jobs/view/123\tpipeline\t\n3\thttps://p.example/stale\tpipeline\t\n', 'utf-8');
+    const aggPruned = runCli(['--prune', '--pipeline', aggPrunePipeline, '--input', pruneInput, '--state', pruneState]);
+    const aggAfter = readFileSync(pruneInput, 'utf-8');
+    check('--prune keeps a Pending aggregator row that --url queued while it drops a stale row',
+      aggPruned.exitCode === 0 && /linkedin\.com\/jobs\/view\/123/.test(aggAfter) && !/p\.example\/stale/.test(aggAfter));
+
+    const pruneMissingPipeline = join(URL_TMP, 'prune-missing.md');
+    writeFileSync(pruneInput, pruneBody, 'utf-8');
+    const missing = runCli(['--prune', '--pipeline', pruneMissingPipeline, '--input', pruneInput, '--state', pruneState]);
+    check('--prune with no pipeline.md exits 1 and writes nothing',
+      missing.exitCode === 1 && /--prune refused/.test(missing.stderr || '') && readFileSync(pruneInput, 'utf-8') === pruneBody);
+    check('a sync without --prune still exits 0 when pipeline.md is missing', runCli(['--pipeline', pruneMissingPipeline, '--input', pruneInput, '--state', pruneState]).exitCode === 0);
+
+    const unsafePipeline = join(URL_TMP, 'prune-unsafe.md');
+    writeFileSync(unsafePipeline, '## Pending\n- [ ] https://p.example/a | Acme | A\n- [ ] http://127.0.0.1/jobs | Local | L\n', 'utf-8');
+    writeFileSync(pruneInput, pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttp://127.0.0.1/jobs\tpipeline\tnote: by hand\n3\thttps://p.example/stale\tpipeline\t\n', 'utf-8');
+    runCli(['--prune', '--pipeline', unsafePipeline, '--input', pruneInput, '--state', pruneState]);
+    check('--prune keeps a hand-entered row whose Pending URL fails the safety filter',
+      readFileSync(pruneInput, 'utf-8') === pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttp://127.0.0.1/jobs\tpipeline\tnote: by hand\n');
+    check('parsePending skips an unsafe URL by default and keeps it with includeUnsafe',
+      parsePending('## Pending\n- [ ] http://127.0.0.1/jobs | L | L\n').length === 0
+      && parsePending('## Pending\n- [ ] http://127.0.0.1/jobs | L | L\n', { includeUnsafe: true }).length === 1);
+
+    // A sync that held the batch lock appends a row for a URL that became Pending
+    // after this prune read the pipeline; the prune must read it under the lock.
+    const racePipeline = join(URL_TMP, 'prune-race.md');
+    const raceInput = join(URL_TMP, 'prune-race.tsv');
+    writeFileSync(racePipeline, '## Pending\n- [ ] https://p.example/a | Acme | A\n', 'utf-8');
+    writeFileSync(raceInput, pruneHeader + '1\thttps://p.example/a\tpipeline\t\n', 'utf-8');
+    const raceLock = await acquirePipelineLock(mod.batchInputLockTarget(raceInput));
+    const child = spawn(process.execPath, [join(ROOT, 'sync-batch-input.mjs'), '--prune', '--pipeline', racePipeline, '--input', raceInput, '--state', pruneState], { cwd: ROOT, stdio: 'ignore' });
+    const childDone = new Promise((resolveDone) => child.on('exit', resolveDone));
+    await new Promise((r) => setTimeout(r, 1500));
+    writeFileSync(racePipeline, '## Pending\n- [ ] https://p.example/a | Acme | A\n- [ ] https://p.example/late | Acme | Late\n', 'utf-8');
+    writeFileSync(raceInput, pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttps://p.example/late\tpipeline\tnote: edited by hand\n', 'utf-8');
+    releaseOrWarn(raceLock);
+    check('the prune child exits 0', (await childDone) === 0);
+    check('--prune builds its keep-set from the pipeline read under the batch lock',
+      readFileSync(raceInput, 'utf-8') === pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttps://p.example/late\tpipeline\tnote: edited by hand\n');
+
+    const noEolPipeline = join(URL_TMP, 'prune-noeol.md');
+    const noEolInput = join(URL_TMP, 'prune-noeol.tsv');
+    writeFileSync(noEolPipeline, '## Pending\n- [ ] https://p.example/a | Acme | A\n- [ ] https://p.example/fresh | Acme | F\n', 'utf-8');
+    writeFileSync(noEolInput, pruneHeader + '1\thttps://p.example/a\tpipeline\t\n2\thttps://p.example/stale\tpipeline\t', 'utf-8');
+    runCli(['--prune', '--pipeline', noEolPipeline, '--input', noEolInput, '--state', pruneState]);
+    check('--prune then append keeps each row on its own line when the file had no final newline',
+      readFileSync(noEolInput, 'utf-8') === pruneHeader + '1\thttps://p.example/a\tpipeline\t\n10\thttps://p.example/fresh\tpipeline\t\n');
   } finally {
     rmSync(URL_TMP, { recursive: true, force: true });
   }

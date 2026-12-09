@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { companySlug } from "@/lib/company-slug.mjs";
 import { ArrowLeft, FileText, ExternalLink, ChevronDown } from "lucide-react";
 import type { Application } from "@/lib/career-ops";
 import { Badge } from "@/components/ui/badge";
@@ -34,6 +35,21 @@ import { cvDiskState } from "@/lib/cv-disk-state.mjs";
 import { reportSpendActions } from "@/lib/report-spend-actions.mjs";
 import { applyPostingUrl } from "@/lib/posting-url.mjs";
 import { PageFrame } from "@/components/page-frame";
+import { RoleChangeRadar } from "@/components/role-change-radar";
+import { ApplicationQuestions } from "@/components/answers/application-questions";
+import { getT } from "@/lib/i18n/server";
+import type { T } from "@/lib/i18n";
+
+function applyLineDisplay(t: T, line: string): string {
+  switch (line) {
+    case "Recommended":
+      return t("Recommended");
+    case "Below the apply line":
+      return t("Below the apply line");
+    default:
+      return line;
+  }
+}
 
 // Progressive disclosure of the report. Current oferta.md writes letter F as
 // Interview Plan (STAR+R), not a verdict — never promote by letter (#3416).
@@ -45,7 +61,7 @@ function isMachine(heading: string): boolean {
   return /machine summary|submitted|submit[-\s]?log/i.test(heading);
 }
 
-export function ReportView({
+export async function ReportView({
   id,
   app,
   report,
@@ -78,6 +94,7 @@ export function ReportView({
   applyHref?: string;
   reportNum?: number | null;
 }) {
+  const t = await getT();
   const meta = report ? parseReport(report) : null;
   const field = (label: string) => meta?.fields.find((f) => f.label === label)?.value;
   const score = app?.score || field("Score");
@@ -93,6 +110,15 @@ export function ReportView({
   const spend = reportSpendActions(Boolean(report));
   const company = app ? companyPresentation(app) : null;
   const companyName = company?.label ?? app?.company ?? meta?.title ?? id;
+  // Shown with or without an evaluation report: preparation files can exist for either.
+  const prepLink = (
+    <Link
+      href={`/output?company=${encodeURIComponent(companySlug(companyName)?.slug ?? "")}`}
+      className="inline-flex items-center justify-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs font-medium text-muted transition-colors hover:border-brand/40 hover:text-brand-text max-sm:min-h-[44px]"
+    >
+      {t("Preparation files")}
+    </Link>
+  );
 
   return (
     <PageFrame className="max-w-3xl xl:max-w-5xl 2xl:max-w-[1600px]">
@@ -100,15 +126,15 @@ export function ReportView({
         href={backHref}
         className="inline-flex items-center gap-1.5 text-sm text-muted transition-colors hover:text-brand-text print:hidden"
       >
-        <ArrowLeft className="size-4" /> Pipeline
+        <ArrowLeft className="size-4" /> {t("Pipeline")}
       </BackLink>
 
       <header className="mt-5">
         <p className="font-mono text-xs uppercase tracking-[0.18em] text-faint">#{id}</p>
         <div className="mt-2 flex items-center gap-3">
-          <CompanyLogo name={company?.logoName ?? meta?.title ?? `Report #${id}`} size={40} />
+          <CompanyLogo name={company?.logoName ?? meta?.title ?? t("Report #{id}", { id })} size={40} />
           <h1 className="font-display text-3xl tracking-tight text-landing">
-            {company?.label ?? meta?.title ?? `Report #${id}`}
+            {company?.label ?? meta?.title ?? t("Report #{id}", { id })}
           </h1>
         </div>
         {app?.role && <p className="mt-1 text-muted">{app.role}</p>}
@@ -127,12 +153,13 @@ export function ReportView({
                 rel="noreferrer"
                 className="inline-flex items-center justify-center gap-1 text-brand-text hover:underline max-sm:min-h-[44px]"
               >
-                posting <ExternalLink className="size-3" />
+                {t("posting")} <ExternalLink className="size-3" />
               </a>
             )}
           </div>
         )}
       </header>
+      {app && <RoleChangeRadar id={id} company={app.company} title={app.role} />}
 
       {report ? (
         <>
@@ -144,7 +171,7 @@ export function ReportView({
             const mainSections = rest.filter((s) => !isMachine(s.heading));
             const reason = verdictReason({
               report,
-              intro,
+              intro: sections.length ? intro : "",
               verdictContent: verdictSection?.content,
             });
             const verdictClass = recommended
@@ -152,17 +179,17 @@ export function ReportView({
               : "border-border bg-surface/50";
             const callout = (
               <div className={`rounded-2xl border px-5 py-5 ${verdictClass}`}>
-                <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-faint">Verdict</p>
+                <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-faint">{t("Verdict")}</p>
                 <div className="mt-2 flex flex-wrap items-end gap-x-3 gap-y-1">
                   {score ? (
                     <p className="font-display text-4xl tabular-nums tracking-tight text-landing">{score}</p>
                   ) : (
-                    <p className="text-sm text-muted">No score on this report.</p>
+                    <p className="text-sm text-muted">{t("No score on this report.")}</p>
                   )}
-                  <p className="pb-1 text-xs text-muted">Apply line is {APPLY_LINE.toFixed(1)}</p>
+                  <p className="pb-1 text-xs text-muted">{t("Apply line is {line}", { line: APPLY_LINE.toFixed(1) })}</p>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
-                  {line && <Badge tone={recommended ? "good" : line === "Below the apply line" ? "muted" : "warn"}>{line}</Badge>}
+                  {line && <Badge tone={recommended ? "good" : line === "Below the apply line" ? "muted" : "warn"}>{applyLineDisplay(t, line)}</Badge>}
                   {decision && <Badge tone="info">{decision}</Badge>}
                   {meta?.legitimacy && <Badge tone={legitimacyTone(meta.legitimacy)}>{meta.legitimacy}</Badge>}
                 </div>
@@ -181,11 +208,14 @@ export function ReportView({
                     href={applyHref}
                     className="inline-flex items-center justify-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs font-medium text-muted transition-colors hover:border-brand/40 hover:text-brand-text max-sm:min-h-[44px]"
                   >
-                    Apply checklist
+                    {t("Apply checklist")}
                   </Link>
                 )}
+                {prepLink}
                 <MarkPdfReadyButton reportNum={reportNum} ready={disk.exists} trackerMarked={trackerMarkedPdf} />
-                <ApplyButton n={id} url={applyUrl} company={companyName} pdfReady={applyPdfReady} quiet={quietApply} />
+                {app?.status !== "Applied" && (
+                  <ApplyButton n={id} url={applyUrl} company={companyName} pdfReady={applyPdfReady} quiet={quietApply}/>
+                )}
                 {coverReady && (
                   <a
                     href={`/api/cover-pdf?application=${encodeURIComponent(id)}`}
@@ -193,7 +223,7 @@ export function ReportView({
                     rel="noreferrer"
                     className="inline-flex items-center justify-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-800 transition-colors hover:bg-emerald-500/15 dark:text-emerald-400 max-sm:min-h-[44px]"
                   >
-                    <FileText className="size-3.5" /> View cover
+                    <FileText className="size-3.5" /> {t("View cover")}
                   </a>
                 )}
                 {disk.note && <p className="basis-full text-sm text-muted">{disk.note}</p>}
@@ -256,7 +286,7 @@ export function ReportView({
                   <div className="print:hidden">
                     <div className="mt-6 flex items-center gap-3 text-[11px] uppercase tracking-[0.14em] text-faint">
                       <span className="h-px flex-1 bg-border" />
-                      Technical details · for developers
+                      {t("Technical details · for developers")}
                       <span className="h-px flex-1 bg-border" />
                     </div>
                     {machine.map((s, i) => (
@@ -284,6 +314,13 @@ export function ReportView({
               guessing one from the report would surface another company's
               history. */}
           {app?.company && <CompanyEvidence company={app.company} />}
+          {/* Follow-up questions the application asks. Deliberately outside the
+              report prose: it is an editable working surface, not a rendered
+              block, and it must work even when the apply flow cannot open the
+              employer's form. */}
+          <div className="print:hidden">
+            <ApplicationQuestions n={id} />
+          </div>
           <div className="print:hidden">
             <ScoreMethodology />
           </div>
@@ -292,8 +329,9 @@ export function ReportView({
         <div className="mt-8 rounded-2xl border border-dashed border-border bg-surface/30 p-5 text-sm text-muted">
           <p>{spend.explanation}</p>
           {app && (
-            <div className="mt-4 print:hidden">
+            <div className="mt-4 flex flex-wrap items-center gap-2.5 print:hidden">
               <StatusSelect n={id} current={app.status} />
+              {prepLink}
             </div>
           )}
           {app && canDelete && (

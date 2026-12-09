@@ -15,8 +15,8 @@
  *
  * JD text on stdout, exit 0, when a known ATS answers with real content.
  * Exit 3 with `CLOSED_POSTING <evidence>` on stdout when the page itself says the
- * posting is closed: a JobPosting past its validThrough date, or closure text
- * in the visible page.
+ * posting is closed: a JobPosting past its validThrough date, closure text
+ * in the visible page, or a page that answers HTTP 404 or 410.
  * Exit 1 with empty stdout and no stderr noise otherwise — a miss is the
  * expected "fall back to the browser path" case, not an error condition, and
  * a visible miss is the whole point: never a fabricated JD.
@@ -52,30 +52,48 @@ async function main() {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) {
     console.log(`Usage:
-  node fetch-jd.mjs <url>
+  node fetch-jd.mjs <url> [--page-only]
   node fetch-jd.mjs --help
 
 Options:
-  --help, -h  Print this usage block and exit`);
+  --page-only  Skip the ATS API after a caller already tried it
+  --help, -h   Print this usage block and exit`);
     process.exit(0);
   }
 
-  const url = args[0];
+  // A mistyped flag used to be read as part of the positional arguments (or
+  // silently dropped after the URL), so `fetch-jd.mjs --page-only <url>` probed
+  // "--page-only" as the URL and `fetch-jd.mjs <url> --pageonyl` fetched with
+  // the API path the caller meant to skip — each reported as a plain miss at
+  // exit 1, indistinguishable from "the posting is not there".
+  const unknown = args.filter((arg) => arg.startsWith('-') && arg !== '--page-only');
+  if (unknown.length) {
+    console.error(`fetch-jd: unknown option(s): ${unknown.join(', ')}`);
+    console.error('usage: node fetch-jd.mjs <url> [--page-only]');
+    process.exit(1);
+  }
+  const positional = args.filter((arg) => !arg.startsWith('-'));
+  if (positional.length > 1) {
+    console.error(`fetch-jd: expected exactly one URL, got ${positional.length} arguments`);
+    console.error('usage: node fetch-jd.mjs <url> [--page-only]');
+    process.exit(1);
+  }
+  const url = positional[0];
 
   if (!url) {
     console.error('usage: node fetch-jd.mjs <url>');
     process.exit(1);
   }
 
-  // Tier 1: the ATS's public API. Tier 2: a host reader for career sites with a
-  // public JD endpoint no ATS entry covers (Oracle Recruiting Cloud, Eightfold,
-  // Google, Apple, Amazon, Walmart, Goldman, ServiceNow, Rippling, Avature;
-  // lib/jd-host-readers.mjs).
-  // A failed host read is a miss here, not an error, so tier 3 still runs.
-  // Tier 3: the page itself (JSON-LD JobPosting, embedded payload, or the
-  // posting's own markup), for boards no API covers (Phenom, iCIMS, Jibe,
-  // SuccessFactors RMK, Radancy, bespoke sites).
-  const result = (await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS))
+  // Tier 1: the ATS's public API (skipped with --page-only, after a caller
+  // already tried it). Tier 2: a host reader for career sites with a public JD
+  // endpoint no ATS entry covers (Oracle Recruiting Cloud, Eightfold, Google,
+  // Apple, Amazon, Walmart, Goldman, ServiceNow, Rippling, Avature;
+  // lib/jd-host-readers.mjs). A failed host read is a miss here, not an
+  // error, so tier 3 still runs. Tier 3: the page itself (JSON-LD JobPosting,
+  // embedded payload, or the posting's own markup), for boards no API covers
+  // (Phenom, iCIMS, Jibe, SuccessFactors RMK, Radancy, bespoke sites).
+  const result = (args.includes('--page-only') ? null : await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS))
     ?? (await fetchJdViaHostReader(url, { textCap: TEXT_CAP, timeoutMs: TIMEOUT_MS }).catch(() => null))
     ?? (await fetchJdFromPage(canonicalPageUrl(url), TEXT_CAP, TIMEOUT_MS));
   // No stderr, by design: the caller's browser/WebFetch fallback is the
@@ -102,7 +120,8 @@ Options:
     return;
   }
 
-  const header = result.title ? `${result.title}\n\n` : '';
+  // The structured-page reader already includes the posting title in its text.
+  const header = result.title && result.method !== 'ld+json' ? `${result.title}\n\n` : '';
   process.stdout.write(header + markCappedAtsText(result.text, TEXT_CAP));
 }
 

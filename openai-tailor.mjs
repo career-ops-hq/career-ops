@@ -27,7 +27,8 @@ import { readLockedSections } from './theme-style.mjs';
 import { redactIfEnabled, restoreIfEnabled } from './utils/privacy-filter.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
-import { endpointHeaders } from './lib/endpoint-headers.mjs';
+import { endpointHeaders, buildTokenLimit } from './lib/endpoint-headers.mjs';
+import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
 
 // Ambient guard over global fetch (idempotent); the explicit gate below is the
 // primary layer.
@@ -102,17 +103,36 @@ let modelName  = process.env.OPENAI_MODEL || 'gpt-4o'; // Tailoring needs a smar
 let baseUrl    = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
 let apiKey     = process.env.OPENAI_API_KEY || '';
 
-for (let i = 0; i < args.length; i++) {
-  if (args[i] === '--jd' && args[i + 1]) {
-    jdPath = args[++i];
-  } else if (args[i] === '--report' && args[i + 1]) {
-    reportPath = args[++i];
-  } else if (args[i] === '--model' && args[i + 1]) {
-    modelName = args[++i];
-  } else if (args[i] === '--url' && args[i + 1]) {
-    baseUrl = args[++i].replace(/\/$/, '');
-  } else if (args[i] === '--key' && args[i + 1]) {
-    apiKey = args[++i];
+// Value flags, in either spelling. The loop below matched each one only as its
+// own token, so `--url=http://127.0.0.1:4000/v1` was skipped and the CV, JD and
+// report went to the default endpoint (api.openai.com) with OPENAI_API_KEY
+// instead of the gateway asked for; `--model=...` and `--key=...` fell back to
+// the environment the same way, each without a word. A flag with an empty or
+// missing value was skipped too; it now stops the run before any request.
+const VALUE_FLAGS = ['--jd', '--report', '--model', '--url', '--key'];
+const argv = args.flatMap((arg) => {
+  const flag = arg.split('=')[0];
+  return VALUE_FLAGS.includes(flag) && arg.includes('=') ? [flag, arg.slice(flag.length + 1)] : [arg];
+});
+for (let i = 0; i < argv.length; i++) {
+  const value = argv[i + 1];
+  if (VALUE_FLAGS.includes(argv[i]) && (value === undefined || !value.trim() || value.startsWith('--'))) {
+    console.error(`❌  ${argv[i]} requires a value`);
+    process.exit(1);
+  }
+}
+
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i] === '--jd' && argv[i + 1]) {
+    jdPath = argv[++i];
+  } else if (argv[i] === '--report' && argv[i + 1]) {
+    reportPath = argv[++i];
+  } else if (argv[i] === '--model' && argv[i + 1]) {
+    modelName = argv[++i];
+  } else if (argv[i] === '--url' && argv[i + 1]) {
+    baseUrl = argv[++i].replace(/\/$/, '');
+  } else if (argv[i] === '--key' && argv[i + 1]) {
+    apiKey = argv[++i];
   }
 }
 
@@ -135,6 +155,9 @@ const reportText = readFileSync(reportPath, 'utf-8').trim();
 
 // The report filename identifies the application being tailored.
 const reportFilename = basename(reportPath);
+
+// Redact the API key from endpoint-derived text before printing it.
+const redactKey = (text) => redactKeyWith(text, apiKey);
 
 // ---------------------------------------------------------------------------
 // Endpoint + security guard.
@@ -278,13 +301,6 @@ export function buildSystemMessage(prompt, host) {
 // so one setting covers both steps of the budget workflow.
 const DEFAULT_MAX_TOKENS = 32768;
 
-// Same host gate as buildSystemMessage: api.openai.com's reasoning models
-// reject `max_tokens` and take `max_completion_tokens`, which its other chat
-// models accept as well; gateways and local servers read `max_tokens`.
-function buildTokenLimit(limit, host) {
-  return host === 'api.openai.com' ? { max_completion_tokens: limit } : { max_tokens: limit };
-}
-
 // ---------------------------------------------------------------------------
 // Ending a run after a request
 // ---------------------------------------------------------------------------
@@ -365,7 +381,10 @@ try {
   if (!res.ok) {
     const body = await res.text();
     console.error(`❌  API error: HTTP ${res.status}`);
-    console.error(`    ${body.slice(0, 300)}`);
+    // The body is the gateway's own text, and the one place this request's key
+    // can come back out. gemini-eval.mjs redacts its key from error text the
+    // same way; redact before truncating so a long key cannot survive in pieces.
+    console.error(`    ${redactKey(body).slice(0, 300)}`);
     if (res.status === 402) {
       console.error(`    → Not enough credit at ${endpointHost} for the prompt plus the ${maxTokens}-token output cap.`);
       console.error(`      Top up, or lower CAREER_OPS_MAX_TOKENS.`);
@@ -398,7 +417,7 @@ try {
     await exitWhenDrained(1);
   }
 } catch (err) {
-  console.error(`❌  API call failed: ${err.message}`);
+  console.error(`❌  API call failed: ${redactKey(err.message)}`);
   await exitWhenDrained(1);
 }
 

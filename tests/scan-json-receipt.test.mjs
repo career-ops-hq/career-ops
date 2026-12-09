@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 import { atomicWriteFile, isIgnorableDirectoryFsyncError } from '../scan.mjs';
@@ -21,8 +21,9 @@ function workspace(portals) {
   return root;
 }
 
-function runJson(root) {
-  return spawnSync(process.execPath, [SCAN, '--dry-run', '--json'], {
+function runJson(root, preload) {
+  const args = preload ? ['--import', pathToFileURL(preload).href] : [];
+  return spawnSync(process.execPath, [...args, SCAN, '--dry-run', '--json'], {
     cwd: root,
     env: {
       ...process.env,
@@ -36,6 +37,41 @@ function runJson(root) {
     maxBuffer: 8 * 1024 * 1024,
   });
 }
+
+test('a completed keyword search is reported as scoped even without truncation', (t) => {
+  const root = workspace(`tracked_companies:
+  - name: Amazon keyword search
+    careers_url: https://www.amazon.jobs/en/search
+    provider: amazon
+    amazon: {base_query: engineering}
+  - name: Amazon regional board
+    careers_url: https://www.amazon.jobs/en/search
+    provider: amazon
+    amazon: {loc_query: Germany}
+  - name: Google keyword search
+    provider: google
+    google: {queries: ["data engineer"]}
+`);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const preload = join(root, 'fetch.mjs');
+  writeFileSync(preload, `globalThis.fetch = async (input) => {
+    const url = new URL(input);
+    if (url.hostname === 'www.amazon.jobs') return Response.json({ jobs: [], hits: 0 });
+    if (url.hostname === 'www.google.com') return new Response('<html><body>No results</body></html>', {
+      headers: { 'content-type': 'text/html' },
+    });
+    throw new Error('Unexpected request: ' + url.href);
+  };`);
+  const result = runJson(root, preload);
+  assert.equal(result.status, 0, describeSpawn(result));
+  const receipt = JSON.parse(result.stdout);
+  assert.deepEqual(receipt.partial, []);
+  assert.deepEqual(receipt.query_scoped, [
+    { company: 'Amazon keyword search', provider: 'amazon', config: 'amazon.base_query', queries: ['engineering'] },
+    { company: 'Google keyword search', provider: 'google', config: 'google.queries', queries: ['data engineer'] },
+  ]);
+  assert.match(result.stderr, /2 target\(s\) read through keyword queries only/);
+});
 
 test('atomicWriteFile replaces content without leaving a temporary file', () => {
   const root = mkdtempSync(join(tmpdir(), 'career-ops-atomic-'));
@@ -121,6 +157,8 @@ test('--json emits exactly one clean successful receipt', () => {
       added: 0,
       added_urls: [],
       errors: [],
+      failed_boards: [],
+      recovered_boards: [],
       unverified_zero: [],
       partial: [],
       dry_run: true,
@@ -168,4 +206,42 @@ test('a receipt larger than the pipe buffer drains completely', () => {
   const receipt = JSON.parse(result.stdout);
   assert.equal(receipt.added_urls.length, 20000);
   assert.ok(Buffer.byteLength(result.stdout) > 65536);
+});
+
+test('--json keeps a failed board when another entry with the same name recovers on retry', () => {
+  // Two portals.yml entries may share a name. Failure state is kept per entry,
+  // so the one that recovers on the transient retry does not erase the other.
+  const root = workspace([
+    'title_filter:',
+    '  positive:',
+    '    - "Engineer"',
+    'tracked_companies:',
+    '  - name: Acme',
+    '    careers_url: https://self-hosted.example.com/broken',
+    '    parser:',
+    '      command: node',
+    '      script: tests/providers/_fixture-local-parser.mjs',
+    '      args: [invalid]',
+    '  - name: Acme',
+    '    careers_url: https://self-hosted.example.com/flaky',
+    '    parser:',
+    '      command: node',
+    '      script: tests/fixtures/flaky-parser.mjs',
+    'job_boards: []',
+    '',
+  ].join('\n'));
+  const before = process.env.CO_TEST_PARSER_MARKER;
+  process.env.CO_TEST_PARSER_MARKER = join(root, 'parser-runs');
+  try {
+    const result = runJson(root);
+    const receipt = JSON.parse(result.stdout);
+    assert.equal(receipt.failed_boards.length, 1, describeSpawn(result));
+    assert.equal(receipt.failed_boards[0].company, 'Acme');
+    assert.match(receipt.failed_boards[0].reason, /invalid JSON/);
+    assert.deepEqual(receipt.recovered_boards, ['Acme']);
+  } finally {
+    if (before === undefined) delete process.env.CO_TEST_PARSER_MARKER;
+    else process.env.CO_TEST_PARSER_MARKER = before;
+    rmSync(root, { recursive: true, force: true });
+  }
 });

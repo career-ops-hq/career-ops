@@ -2,7 +2,6 @@ package data
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,29 +14,6 @@ import (
 	"time"
 )
 
-func TestTrackerLockDirMatchesNodeProtocol(t *testing.T) {
-	t.Setenv("CAREER_OPS_TRACKER_LOCK", "")
-	_, trackerPath := writeTracker(t, insertedColumnTracker)
-	canonicalTracker, err := filepath.EvalSymlinks(trackerPath)
-	if err != nil {
-		t.Fatalf("canonical tracker: %v", err)
-	}
-	canonicalTemp, err := filepath.EvalSymlinks(os.TempDir())
-	if err != nil {
-		t.Fatalf("canonical temp dir: %v", err)
-	}
-	sum := sha256.Sum256([]byte(canonicalTracker))
-	want := filepath.Join(canonicalTemp, fmt.Sprintf("career-ops-merge-tracker-%x.lock", sum[:8]))
-
-	got, err := trackerLockDirFor(trackerPath)
-	if err != nil {
-		t.Fatalf("trackerLockDirFor: %v", err)
-	}
-	if got != want {
-		t.Fatalf("lock dir = %q, want Node-compatible %q", got, want)
-	}
-}
-
 func TestUpdateApplicationStatusWaitsForSharedLock(t *testing.T) {
 	t.Setenv("CAREER_OPS_TRACKER_LOCK", "")
 	tempDir, trackerPath := writeTracker(t, insertedColumnTracker)
@@ -46,14 +22,7 @@ func TestUpdateApplicationStatusWaitsForSharedLock(t *testing.T) {
 		t.Fatalf("expected 1 application, got %d", len(apps))
 	}
 
-	lock, err := acquireTrackerLock(trackerPath, trackerLockOptions{
-		timeout: 2 * time.Second,
-		retry:   10 * time.Millisecond,
-		stale:   time.Minute,
-	})
-	if err != nil {
-		t.Fatalf("acquire first lock: %v", err)
-	}
+	lock := holdNodeTrackerLock(t, trackerPath)
 	done := make(chan error, 1)
 	go func() {
 		done <- UpdateApplicationStatus(tempDir, apps[0], "Interview")
@@ -77,13 +46,9 @@ func TestUpdateApplicationStatusWaitsForSharedLock(t *testing.T) {
 		lock.release()
 		t.Fatalf("simulate concurrent tracker update: %v", err)
 	}
-	// CHECKED, not discarded. release() can return an error without removing
-	// the directory and without marking itself released — os.RemoveAll on a
-	// lock dir whose owner.json still has an open handle fails on Windows where
-	// it succeeds on POSIX. Ignoring it left the lock in place, so the waiter
-	// below blocked for its whole timeout and the test reported "did not resume
-	// after lock release": the message blamed the resume, and the actual cause
-	// had been thrown away.
+	// CHECKED, not discarded: a release that failed leaves the lock in place,
+	// and the waiter below would then time out with a message that blames the
+	// resume instead of the release.
 	if err := lock.release(); err != nil {
 		t.Fatalf("release first lock: %v", err)
 	}
@@ -745,11 +710,13 @@ func TestStatusPrioritySpeculativeBeatsTerminal(t *testing.T) {
 	}
 }
 
-// Regression: when an external writer (set-status.mjs, merge-tracker.mjs,
-// another session) changes a row's status while the dashboard is open, the
-// in-memory "old" status no longer matches the file. The update must still
-// land in the Status column — identified via the header — rather than
-// silently no-opping.
+// When an external writer (set-status.mjs, merge-tracker.mjs, another session)
+// changes a row's status while the dashboard is open, the in-memory "old"
+// status no longer matches the file. That write is now refused: the picker's
+// consent belongs to the application it displayed, not to a row number another
+// session has moved on. The original regression this test guarded — the update
+// silently no-opping instead of landing in the Status column, which is
+// identified via the header — is still checked, after a reload.
 func TestUpdateApplicationStatusWithStaleInMemoryStatus(t *testing.T) {
 	tempDir := t.TempDir()
 	dataDir := filepath.Join(tempDir, "data")
@@ -774,14 +741,25 @@ func TestUpdateApplicationStatusWithStaleInMemoryStatus(t *testing.T) {
 	}
 
 	// Simulate an external writer changing the status on disk after parse.
-	stale := strings.Replace(applications, "| Evaluated |", "| Applied |", 1)
-	if err := os.WriteFile(path, []byte(stale), 0o644); err != nil {
+	external := strings.Replace(applications, "| Evaluated |", "| Applied |", 1)
+	if err := os.WriteFile(path, []byte(external), 0o644); err != nil {
 		t.Fatalf("rewrite tracker: %v", err)
 	}
 
-	// apps[0].Status is still "Evaluated" (stale) — the update must still work.
-	if err := UpdateApplicationStatus(tempDir, apps[0], "Interview"); err != nil {
-		t.Fatalf("UpdateApplicationStatus with stale status: %v", err)
+	// apps[0].Status is still "Evaluated" (stale) — refused, and the file is
+	// left exactly as the external writer left it.
+	stale := UpdateApplicationStatus(tempDir, apps[0], "Interview")
+	if stale == nil || !strings.Contains(stale.Error(), "reloaded, pick the status again") {
+		t.Fatalf("a stale displayed status must be refused, got %v", stale)
+	}
+	if out, err := os.ReadFile(path); err != nil || string(out) != external {
+		t.Fatalf("refused write changed the tracker: %v, %s", err, out)
+	}
+
+	// Reload and retry: the update lands in the Status column, never a no-op.
+	reloaded := mustParseApplications(t, tempDir)
+	if err := UpdateApplicationStatus(tempDir, reloaded[0], "Interview"); err != nil {
+		t.Fatalf("UpdateApplicationStatus after a reload: %v", err)
 	}
 
 	out, err := os.ReadFile(path)
@@ -1023,12 +1001,12 @@ func describeTrackerLock(dir string) string {
 	if err != nil {
 		return fmt.Sprintf("lock dir %s could not be examined: %v", dir, err)
 	}
-	owner, ownerErr := readTrackerLockOwner(dir)
+	pid, token, startedAt, ownerErr := readNodeTrackerLockOwner(dir)
 	if ownerErr != nil {
 		return fmt.Sprintf("lock dir %s STILL EXISTS (mode %v); owner unreadable: %v", dir, info.Mode(), ownerErr)
 	}
 	return fmt.Sprintf("lock dir %s STILL EXISTS, held by pid %d token %s since %s — the release did not remove it",
-		dir, owner.PID, owner.Token, owner.StartedAt)
+		dir, pid, token, startedAt)
 }
 
 func TestReadFileHeadReturnsAtMostNBytes(t *testing.T) {

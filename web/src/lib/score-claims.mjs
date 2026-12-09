@@ -51,3 +51,17 @@ export function leverCopy() {
     strengthsHint: "The strongest matches named for this role.",
   };
 }
+
+/**
+ * The score scale in one line per band, best first, for a legend beside a list
+ * of scores. Bands come from the shared score-action table.
+ *
+ * @returns {{id: string, label: string, range: string}[]}
+ */
+export function scoreLegend() {
+  return SCORE_BANDS.map((band, index) => ({
+    id: band.id,
+    label: band.label,
+    range: index === SCORE_BANDS.length - 1 ? `below ${SCORE_BANDS[index - 1].min.toFixed(1)}` : `${band.min.toFixed(1)} and up`,
+  }));
+}

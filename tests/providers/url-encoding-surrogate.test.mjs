@@ -189,6 +189,17 @@ try {
     (jobs) => jobs.length === 1 && jobs[0].url.includes('g-1'),
   );
 
+  // tiktok.parseTikTokResponse: for…of over data.job_post_list; id builds the posting URL.
+  const { parseTikTokResponse } = await load('tiktok.mjs');
+  check(
+    'tiktok.parseTikTokResponse',
+    () => parseTikTokResponse(
+      { code: 0, data: { job_post_list: [{ title: 'Bad', id: `${LONE}bad` }, { title: 'Good', id: '7100' }], count: 2 } },
+      'Acme',
+    ).jobs,
+    (jobs) => jobs.length === 1 && jobs[0].url.endsWith('/7100'),
+  );
+
   // dover.parseDoverPage — for…of over results[]; id builds the apply URL (the dedup key).
   const { parseDoverPage } = await load('dover.mjs');
   check(
@@ -391,6 +402,22 @@ try {
     (jobs) => jobs.length === 1 && jobs[0].url === 'https://acme.zohorecruit.com/jobs/Careers/101',
   );
 
+  // manatal.parseManatalResponse — for…of over results[]; hash feeds the posting URL.
+  const { parseManatalResponse } = await load('manatal.mjs');
+  check(
+    'manatal.parseManatalResponse',
+    () => parseManatalResponse({ results: [{ hash: `${LONE}bad`, position_name: 'Bad Id' }, { hash: 'AB12', position_name: 'Good Id' }] }, 'Acme', 'acme'),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://www.careers-page.com/acme/job/AB12',
+  );
+
+  // paycom.parsePaycom — for…of over jobPostingPreviews; jobId feeds the posting URL.
+  const { parsePaycom } = await load('paycom.mjs');
+  check(
+    'paycom.parsePaycom',
+    () => parsePaycom({ jobPostingPreviews: [{ jobId: `${LONE}bad`, jobTitle: 'Bad Id' }, { jobId: 101, jobTitle: 'Good Id' }] }, '0123456789ABCDEF0123456789ABCDEF', 'Acme'),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://www.paycomonline.net/v4/ats/web.php/portal/0123456789ABCDEF0123456789ABCDEF/jobs/101',
+  );
+
   // paylocity.parsePaylocityBoard — for…of over window.pageData.Jobs; JobId feeds the posting URL.
   const { parsePaylocityBoard } = await load('paylocity.mjs');
   check(
@@ -483,6 +510,17 @@ try {
     ).jobs,
     (jobs) => jobs.length === 1 && jobs[0].url.endsWith('career_job_req_id=7'),
   );
+
+  // epam.parseSearchPage — for…of over data.jobs; the seo.url slug ends the posting URL.
+  const { parseSearchPage: parseEpamPage } = await load('epam.mjs');
+  check(
+    'epam.parseSearchPage',
+    () => parseEpamPage({ data: { jobs: [
+      { name: 'Bad', seo: { url: `/en/vacancy/bad-${LONE}_en` } },
+      { name: 'Good', seo: { url: '/en/vacancy/good-blt1_en' } },
+    ] } }, 'Acme'),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://careers.epam.com/en/vacancy/good-blt1_en',
+  );
 } catch (e) {
   fail(`per-provider surrogate tests crashed: ${e.message}`);
 }
@@ -520,6 +558,7 @@ try {
     'darwinbox.mjs',
     'deel.mjs',
     'dover.mjs',
+    'epam.mjs',
     'feishu-jobs.mjs',
     'garena.mjs',
     'hibob.mjs',
@@ -527,9 +566,11 @@ try {
     'jibeapply.mjs',
     'kalibrr.mjs',
     'keka.mjs',
+    'manatal.mjs',
     'manfred.mjs',
     'meituan.mjs',
     'mokahr.mjs',
+    'paycom.mjs',
     'paylocity.mjs',
     'phenom.mjs',
     'platsbanken.mjs',
@@ -539,6 +580,7 @@ try {
     'talentlink.mjs',
     'techinasia.mjs',
     'thehub.mjs',
+    'tiktok.mjs',
     'tkms.mjs',
     'trakstar.mjs',
     'turbohire.mjs',

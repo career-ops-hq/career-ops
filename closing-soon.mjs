@@ -92,13 +92,15 @@ const MONTH_RE = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|
 // no date a reader could act on).
 const MARKER_RE = /\b(closes|closing\s+date|closing|deadline|apply\s+by)\b/gi;
 const LEAD_IN_RE = new RegExp(
-  '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)\\s+)?'
+  '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)\\s+)*'
   + '(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\\.?,?\\s+)?',
   'i',
 );
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})(?![\d-])/;
-const MON_D_Y_RE = new RegExp(`^(${MONTH_RE})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\s*,?\\s*(\\d{4})(?!\\d)`, 'i');
-const MON_D_RE = new RegExp(`^(${MONTH_RE})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?![\\d/])(?!\\s*,?\\s*\\d{3,})`, 'i');
+const MON_D_Y_RE = new RegExp(`^(${MONTH_RE})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\s*,?\\s*(\\d{4})(?![\\w/])`, 'i');
+const MON_D_RE = new RegExp(`^(${MONTH_RE})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?![\\w/])(?!\\s+\\d{3,})`, 'i');
+const COMMA_NUMBER_RE = /^\s*,\s*\d/;
+const COMMA_TIME_RE = /^\s*,\s*(?:(?:0?[1-9]|1[0-2])(?::[0-5]\d)?\s*[ap]m|(?:[01]?\d|2[0-3]):[0-5]\d)\b/i;
 const NUMERIC_RE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?!\d)/;
 const DATEISH_RE = new RegExp(`^(?:\\d|${MONTH_RE}\\b)`, 'i');
 
@@ -143,6 +145,11 @@ function readDate(tail, today) {
 
   m = MON_D_RE.exec(tail);
   if (m) {
+    // A numeric suffix after the comma can be a time or an unsupported year.
+    const suffix = tail.slice(m[0].length);
+    if (COMMA_NUMBER_RE.test(suffix) && !COMMA_TIME_RE.test(suffix)) {
+      return { unparsed: 'unrecognized date format' };
+    }
     const month = MONTHS[m[1].toLowerCase()];
     const day = Number(m[2]);
     const year = today.getUTCFullYear();
@@ -247,9 +254,12 @@ function tagEnd(html, start) {
 /**
  * Flatten HTML to plain text for date matching only (never rendered): comments
  * and script/style blocks are dropped, tags (including quoted attribute values)
- * become spaces, and the few entities that matter are decoded. A single linear
- * pass, so hostile markup cannot trigger regex backtracking; best-effort, not
- * an HTML parser.
+ * become spaces, and the few entities that matter are decoded. No regex runs
+ * over the input, so hostile markup cannot trigger backtracking. Each closer is
+ * searched for once, and an unterminated '<' costs nothing when no '>' follows
+ * within MAX_TAG_CHARS. Only a '<' with a quoted '>' in its window scans that
+ * window, so the worst case is MAX_TAG_CHARS per '<'. Best-effort, not an HTML
+ * parser.
  */
 export function htmlToText(html) {
   const lower = html.toLowerCase();
@@ -272,6 +282,7 @@ export function htmlToText(html) {
     return at;
   };
   let out = '';
+  let gt = html.indexOf('>'); // nothing between the last scanned '<' and gt is a '>'
   let i = 0;
   while (i < html.length) {
     const lt = html.indexOf('<', i);
@@ -289,7 +300,13 @@ export function htmlToText(html) {
         const gt = close === -1 ? -1 : lower.indexOf('>', close);
         if (gt !== -1) end = gt + 1;
       }
-      if (end === -1 && /[a-z!/]/i.test(html[lt + 1] ?? '')) end = tagEnd(html, lt);
+      if (end === -1 && /[a-z!/]/i.test(html[lt + 1] ?? '')) {
+        // A tag cannot close without a '>' inside its window, so skip the scan
+        // when the next '>' is beyond it. gt only moves forward, which keeps a
+        // run of unterminated '<' from rescanning the same stretch.
+        if (gt !== -1 && gt <= lt) gt = html.indexOf('>', lt + 1);
+        if (gt !== -1 && gt < lt + MAX_TAG_CHARS) end = tagEnd(html, lt);
+      }
     }
     if (end === -1) { out += '<'; i = lt + 1; } else { out += ' '; i = end; }
   }
@@ -492,6 +509,16 @@ function printSummary(report) {
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
+  // `--tracker ""` (a shell variable that expanded to nothing) passes
+  // requireOperand, which refuses only `--tracker=` and a swallowed flag. Read
+  // as absent, it checked the data root's tracker instead of the one asked for,
+  // and the same went for --jds and --interviews. Checked before validateFlags,
+  // which exits 0 on --help, so `--tracker "" --help` fails like `--tracker= --help`.
+  const emptyPath = ['--tracker', '--jds', '--interviews'].find((flag) => flagValue(args, flag)?.trim() === '');
+  if (emptyPath) {
+    console.error(`Error: ${emptyPath} requires a value`);
+    process.exit(1);
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
 

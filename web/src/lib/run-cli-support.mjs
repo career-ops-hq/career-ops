@@ -6,6 +6,14 @@
 // specified.
 import { isReservedReportFile } from "./report-files.mjs";
 import { claudeUsageTokens } from "./claude-usage.mjs";
+import {
+  AUTH_FAILURE_RE,
+  CLAUDE_CODE_TIP,
+  KEY_FAILURE_RE,
+  KEY_STATUS_RE,
+  RATE_LIMIT_RE,
+  SIGN_IN_REQUEST_RE,
+} from "./cli-failure-patterns.mjs";
 
 /**
  * Dashboard-friendly shape both `parseCodexEvent` and `parseClaudeEvent` return.
@@ -118,9 +126,9 @@ export function isFatalClaudeStderr(line) {
 /**
  * Fallback classifier for a CLI with no `stderrIsFatal` of its own.
  *
- * Only claude and codex define one, so SIX of the eight entries in KNOWN reach
- * this path — including every runtime people pick to spend less than they would
- * on those two.
+ * Only claude and codex define one, so every other entry in KNOWN reaches this
+ * path — including every runtime people pick to spend less than they would on
+ * those two.
  *
  * The terms are ANCHORED. Unanchored, `auth` matched inside ordinary words and a
  * successful run got reported as failed because a word appeared:
@@ -147,7 +155,7 @@ export function isFatalGenericStderr(line) {
 }
 
 const GENERIC_FATAL_STDERR_RE =
-  /\berror\b|\bdenied\b|\bfatal\b|not found|\bunauthorized\b|\bforbidden\b|not authenticated|authentication failed|\blogin\b|log in|\bcredentials?\b|api[ -]?key|\bquota\b|rate limit/i;
+  /\berror\b|\bdenied\b|\bfatal\b|not found|\bunauthorized\b|\bforbidden\b|not authenticated|authentication failed|\blogin\b|log in|\bcredentials?\b|api[ -]?key|\bquota\b|rate limit|too many requests|(?<![\w-])429(?![\w-])/i;
 
 /**
  * The argv that makes `codex exec` emit the JSONL `parseCodexEvent` reads.
@@ -343,6 +351,13 @@ export function parseGrokEvent(line) {
     return { tool: typeof name === "string" && name ? name : "Working" };
   }
 
+  if (ev.type === "error") {
+    const message = typeof ev.message === "string" && ev.message
+      ? ev.message
+      : (typeof ev.error === "string" && ev.error ? ev.error : "Grok failed before finishing");
+    return { error: message };
+  }
+
   if (ev.type === "usage" || ev.type === "end") {
     const usage = ev.usage;
     // No usage block means nothing to report — null rather than {tokens: 0}, so
@@ -366,6 +381,79 @@ export function parseGrokEvent(line) {
   }
 
   return null;
+}
+
+export function kimiStreamArgs(prompt) {
+  return ["--output-format", "stream-json", "-p", prompt];
+}
+
+const KIMI_FATAL_STDERR_RE =
+  /invalid authentication|api key appears to be invalid|insufficient (account )?balance|balance is insufficient|reached your (?:[\w-]+ )+usage limit/i;
+
+export function isFatalKimiStderr(line) {
+  return FATAL_AUTH_STDERR_RE.test(line) || isFatalQuotaStderr(line) || KIMI_FATAL_STDERR_RE.test(line);
+}
+
+export function kimiStderrErrors(chunk) {
+  return String(chunk)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && isFatalKimiStderr(line))
+    .join("\n");
+}
+
+export function createKimiStderrFilter(maxPending = 4096) {
+  let pending = "";
+  return {
+    push(chunk) {
+      pending += String(chunk);
+      const nl = pending.lastIndexOf("\n");
+      let complete = "";
+      if (nl !== -1) {
+        complete = pending.slice(0, nl + 1);
+        pending = pending.slice(nl + 1);
+      }
+      if (pending.length > maxPending) pending = pending.slice(-maxPending);
+      return complete ? kimiStderrErrors(complete) : "";
+    },
+    flush() {
+      const rest = pending;
+      pending = "";
+      return rest ? kimiStderrErrors(rest) : "";
+    },
+  };
+}
+
+function kimiContentText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((part) => part && typeof part === "object" && part.type === "text" && typeof part.text === "string")
+    .map((part) => part.text)
+    .join("");
+}
+
+function kimiToolName(calls) {
+  if (!Array.isArray(calls)) return null;
+  for (const call of calls) {
+    const name = call?.function?.name ?? call?.name;
+    if (typeof name === "string" && name.trim()) return name.trim();
+  }
+  return null;
+}
+
+export function parseKimiEvent(line) {
+  let ev;
+  try {
+    ev = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!ev || typeof ev !== "object" || ev.role !== "assistant") return null;
+  const text = kimiContentText(ev.content);
+  if (text.trim()) return { text: text.endsWith("\n") ? text : `${text}\n` };
+  const tool = kimiToolName(ev.tool_calls);
+  return tool ? { tool } : null;
 }
 
 /**
@@ -458,16 +546,41 @@ export function killMsForKind(kind) {
  * prompt for" to stderr, exits cleanly and writes nothing to stdout, and that
  * line used to be dropped, leaving only "is it installed and authenticated?".
  *
- * With no snippet the text is exactly what it was before this existed.
+ * A rate limit, an empty reply, and any other non-login failure say what they
+ * are. The sign-in sentence is only for a stderr line that is actually about
+ * signing in, so the worker hint does not tell you to sign in for those.
  *
  * @param {{emittedText: boolean, sawError: boolean, cleanExit: boolean, stderrSnippet?: string | null}} state
  * @returns {string | null}
  */
+const SIGN_IN_CORE_RE = /authenticat\w*|please log ?in|sign[ -]?in|unauthorized/i;
+const KEY_MENTION_RE = /(?:credentials?|api[ -]?key)/i;
+
+/** A stderr line asks for sign-in when sign-in failed, not when a key merely loaded. */
+function stderrIsSignIn(line) {
+  if (SIGN_IN_REQUEST_RE.test(line) || AUTH_FAILURE_RE.test(line)) return true;
+  if (SIGN_IN_CORE_RE.test(line)) {
+    if (KEY_STATUS_RE.test(line) && !KEY_FAILURE_RE.test(line)) return false;
+    return true;
+  }
+  if (!KEY_MENTION_RE.test(line)) return false;
+  if (KEY_STATUS_RE.test(line) && !KEY_FAILURE_RE.test(line)) return false;
+  return true;
+}
+
 export function noOutputError({ emittedText, sawError, cleanExit, stderrSnippet }) {
   if (emittedText || sawError) return null;
   const detail = stderrSnippet ? ` (${stderrSnippet})` : "";
-  if (!cleanExit) return `The CLI exited with an error — is it installed and authenticated?${detail}`;
-  return `The CLI produced no output — is it installed and authenticated?${detail} (career-ops is best on Claude Code.)`;
+  if (stderrSnippet && RATE_LIMIT_RE.test(stderrSnippet)) {
+    return `Rate limit. Wait and try again.${detail}`;
+  }
+  if (!cleanExit) {
+    if (stderrSnippet && stderrIsSignIn(stderrSnippet)) {
+      return `The CLI exited with an error — is it installed and authenticated?${detail}`;
+    }
+    return `The CLI exited with an error.${detail}`;
+  }
+  return `The CLI returned nothing.${detail}${CLAUDE_CODE_TIP}`;
 }
 
 // Message for a run the route stopped at its own time limit. It names the limit,

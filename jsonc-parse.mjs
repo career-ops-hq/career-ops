@@ -24,6 +24,9 @@
  * @returns {string} the same document as plain JSON
  */
 export function stripJsoncSyntax(source) {
+  // A UTF-8 byte order mark (Windows editors add one) is not valid JSON, so
+  // JSON.parse would reject an otherwise fine file.
+  if (source.charCodeAt(0) === 0xfeff) source = source.slice(1);
   let out = '';
   let inString = false;
   let escaped = false;
@@ -44,6 +47,9 @@ export function stripJsoncSyntax(source) {
       continue;
     }
     if (comment === 'block') {
+      // Keep line breaks (\n and a lone \r alike) so JSON.parse errors
+      // still name the right line.
+      if (char === '\n' || char === '\r') out += char;
       if (char === '*' && next === '/') {
         comment = null;
         index++;
@@ -112,5 +118,7 @@ export function parseJsonc(source) {
  * @returns {any}
  */
 export function parseConfigByExtension(filePath, source) {
-  return filePath.toLowerCase().endsWith('.jsonc') ? parseJsonc(source) : JSON.parse(source);
+  return filePath.toLowerCase().endsWith('.jsonc')
+    ? parseJsonc(source)
+    : JSON.parse(source.charCodeAt(0) === 0xfeff ? source.slice(1) : source);
 }

@@ -5,6 +5,7 @@ import { scoreTone } from "@/lib/format";
 import { resolveCliId } from "@/lib/saved-cli";
 import { createWorkerFeedback } from "@/lib/worker-feedback.mjs";
 import { readJobStream } from "@/lib/job-stream.mjs";
+import { isClearableJob } from "@/lib/job-gate.mjs";
 import { createJobsPersister, restoreStoredJobs, saveJobsAfterOpen } from "@/lib/jobs-persist.mjs";
 import type { EVALUATION_GATE_REASONS } from "@/lib/evaluation-gate.mjs";
 import { createRunSlots, DEFAULT_MAX_PARALLEL_RUNS, MAX_PARALLEL_RUNS_KEY, parseMaxParallelRuns } from "@/lib/run-slots.mjs";
@@ -21,6 +22,10 @@ export type Job = {
   input?: string; // the URL/posting it processed (links inbox rows to their worker)
   kind?: string;
   evaluationSections?: string[];
+  // A cover run's answers to modes/cover.md Step 6, kept so a failed run still
+  // shows them on its run page and refills the form (#7441). Read through
+  // storedCoverBrief(): a job restored from localStorage may predate this.
+  brief?: Record<string, string>;
   batchId?: string; // groups jobs fired together (e.g. "evaluate all Anthropic")
   status: "running" | "done" | "error" | "gated";
   gate?: JobGate;
@@ -148,6 +153,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
         input: opts.input,
         kind: opts.kind,
         evaluationSections: opts.evaluationSections ? [...opts.evaluationSections] : undefined,
+        brief: opts.brief ? { ...opts.brief } : undefined,
         batchId: opts.batchId,
         status: "running",
         steps: [{ kind: "status", label: "Starting…", ts: Date.now() }],
@@ -294,7 +300,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
     removed.current.add(id);
     setJobs((js) => js.filter((j) => j.id !== id));
   }, []);
-  const clearFinished = useCallback(() => setJobs((js) => js.filter((j) => j.status === "running")), []);
+  const clearFinished = useCallback(() => setJobs((js) => js.filter((j) => !isClearableJob(j))), []);
 
   // A new object only when the list or an action changes, not on every render
   // of this provider (the screen-reader announcement re-renders it too).

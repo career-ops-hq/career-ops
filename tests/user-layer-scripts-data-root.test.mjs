@@ -184,8 +184,11 @@ test('cv-templates.mjs: CAREER_OPS_PROFILE still overrides the data-root profile
 
 for (const mode of MODES) {
   test(`openrouter-runner.mjs reads reports/ and the model blacklist from the data root (${mode})`, (t) => {
-    // tracker-parse.mjs reads its alias table at import time.
-    const f = fixture(t, 'openrouter-runner.mjs', { nodeModules: true, assets: ['tracker-aliases.json'] });
+    // tracker-parse.mjs reads its alias table at import time; the runner reads
+    // the English mode canon from the code root before any command.
+    const f = fixture(t, 'openrouter-runner.mjs', {
+      nodeModules: true, assets: ['tracker-aliases.json', 'modes/_shared.md', 'modes/oferta.md'],
+    });
     write(join(f.data, 'data', 'model-blacklist.json'), JSON.stringify(['a/one:free', 'b/two:free']));
     write(join(f.code, 'data', 'model-blacklist.json'),
       JSON.stringify(['d/1:free', 'd/2:free', 'd/3:free', 'd/4:free', 'd/5:free'])); // decoy

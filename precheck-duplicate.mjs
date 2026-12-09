@@ -42,7 +42,7 @@ import {
   resolveTrackerPath, normalizeCompany, companiesMatchIgnoringCorporateForm,
   loadCanonicalStates, resolveCanonicalStateId,
 } from './tracker-utils.mjs';
-import { canonicalJobKey, normalizeUrl } from './url-key.mjs';
+import { canonicalJobKey, normalizeUrl, PATH_FOLD_HOSTS } from './url-key.mjs';
 import { titleIdentityKey } from './detect-reposts.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -172,8 +172,6 @@ export function companyRelation(a, b) {
   return null;
 }
 
-const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com)$/;
-
 function samePosting(a, b) {
   const job = canonicalJobKey(a);
   if (!job || job !== canonicalJobKey(b)) return false;
@@ -235,11 +233,19 @@ function formatLine(c) {
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
+  const company = flagValue(args, '--company');
+  const url = flagValue(args, '--url');
+  for (const [flag, value] of [['--company', company], ['--url', url]]) {
+    if (value?.trim() === '') {
+      console.error(`precheck-duplicate: ${flag} requires a value.\n${USAGE}`);
+      process.exit(1);
+    }
+  }
   const input = {
-    company: flagValue(args, '--company') || '',
+    company: company ?? '',
     title: flagValue(args, '--title') || '',
     req: flagValue(args, '--req') || '',
-    url: flagValue(args, '--url') || '',
+    url: url ?? '',
   };
   const json = args.includes('--json');
   if (!input.company && !input.url) {

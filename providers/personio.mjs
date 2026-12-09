@@ -1,7 +1,9 @@
 // @ts-check
+import { employmentTypeField } from './_employment-type.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 /** @typedef {import('./_types.js').Provider} Provider */
+/** @typedef {import('./_types.js').Job} Job */
 
 // Personio provider for public, no-auth `<slug>.jobs.personio.(de|com)` career
 // sites (common across DACH/EU companies), auto-detected from that careers
@@ -73,6 +75,9 @@ function assertPersonioUrl(url) {
     throw new Error(`personio: invalid URL: ${url}`);
   }
   if (parsed.protocol !== 'https:') throw new Error(`personio: URL must use HTTPS: ${url}`);
+  if (parsed.username || parsed.password || parsed.port) {
+    throw new Error(`personio: URL must not specify credentials or a custom port: ${url}`);
+  }
   if (!PERSONIO_HOST_RE.test(parsed.hostname))
     throw new Error(`personio: untrusted hostname "${parsed.hostname}" — must match <slug>.jobs.personio.(de|com)`);
   return url;
@@ -86,6 +91,7 @@ function assertPersonioUrl(url) {
 const PERSONIO_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/i;
 
 function resolveHost(entry) {
+  if (!entry || typeof entry !== 'object') return null;
   // An explicit `personio: <slug>` pins the tenant directly. Needed because many
   // companies embed the Personio tenant as an iframe on a branded careers page,
   // so careers_url points at the company domain while the feed lives at
@@ -93,10 +99,10 @@ function resolveHost(entry) {
   // resulting URL still goes through assertPersonioUrl(), so the host allowlist
   // and HTTPS check below remain the only way a request URL is accepted.
   if (typeof entry.personio === 'string') {
-    const slug = entry.personio.trim();
+    const slug = entry.personio.trim().toLowerCase();
     if (PERSONIO_SLUG_RE.test(slug)) return `${slug}.jobs.personio.de`;
   }
-  const raw = typeof entry.careers_url === 'string' ? entry.careers_url : '';
+  const raw = typeof entry.careers_url === 'string' ? entry.careers_url.trim() : '';
   if (!raw) return null;
   let parsed;
   try {
@@ -105,6 +111,7 @@ function resolveHost(entry) {
     return null;
   }
   if (parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password || parsed.port) return null;
   if (!PERSONIO_HOST_RE.test(parsed.hostname)) return null;
   return parsed.hostname;
 }
@@ -128,10 +135,10 @@ export function personioListingIdentity(host, id) {
  * @param {import('./_types.js').PortalEntry} entry
  */
 function preferredLanguage(entry) {
-  if (typeof entry.careers_url !== 'string') return null;
+  if (typeof entry?.careers_url !== 'string') return null;
   let parsed;
   try {
-    parsed = new URL(entry.careers_url);
+    parsed = new URL(entry.careers_url.trim());
   } catch {
     return null;
   }
@@ -171,7 +178,7 @@ export default {
 
   async fetch(entry, ctx) {
     const host = resolveHost(entry);
-    if (!host) throw new Error(`personio: cannot derive feed URL for ${entry.name}`);
+    if (!host) throw new Error(`personio: cannot derive feed URL for ${entry?.name}`);
     const probing = Number(ctx.maxPages) > 0;
     const allLanguages = ctx.dedupIncludeLanguage === true && !probing;
     const preferred = preferredLanguage(entry);
@@ -289,6 +296,7 @@ function listingPostingToJob(posting, companyName, host) {
     company: companyName,
     postedAt: toEpochMs(posting.createdAt),
     ...(language ? { language } : {}),
+    ...employmentTypeField(personioEmploymentType(posting.employmentTypeSlug, posting.scheduleSlug)),
   };
 }
 
@@ -301,6 +309,8 @@ function listingPostingToJob(posting, companyName, host) {
  * @property {string} createdAt
  * @property {string[]} availableLanguages
  * @property {string} currentLocale - The language this page rendered it in; '' when unreadable.
+ * @property {string} employmentTypeSlug - `employment_type_slug` ("permanent", "intern", ...); '' when absent.
+ * @property {string} scheduleSlug - `schedule_slug` ("full-time", "part-time", ...); '' when absent.
  */
 
 /**
@@ -369,6 +379,11 @@ function toListingPosting(raw) {
     createdAt: text(raw.created_at),
     availableLanguages: raw.available_languages.map(languageOf).filter(Boolean),
     currentLocale: languageOf(raw.current_locale),
+    // The slugs are the XML feed's <employmentType> and <schedule> values in
+    // every tenant language; the labels beside them ("Festanstellung",
+    // "Vollzeit") are translated, so only the slugs are read.
+    employmentTypeSlug: text(raw.employment_type_slug),
+    scheduleSlug: text(raw.schedule_slug),
   };
 }
 
@@ -422,6 +437,23 @@ function tagText(block, tag) {
 }
 
 /**
+ * The raw type of a Personio posting, for employmentTypeField(), from the
+ * employment type and the schedule (the careers page's slugs or the feed's
+ * tags; same values). An employment type that names no hours ("permanent",
+ * "working_student") leaves the schedule to decide. "trainee" is a German
+ * apprenticeship (Ausbildung) whatever its hours, and an apprenticeship is
+ * left unknown, as for Welcome to the Jungle. "full-or-part-time" offers both,
+ * so it decides nothing.
+ * @param {string} employmentType
+ * @param {string} schedule
+ * @returns {string[]}
+ */
+function personioEmploymentType(employmentType, schedule) {
+  if (/^trainee$/i.test(employmentType)) return [];
+  return [employmentType, /^full-or-part-time$/i.test(schedule) ? '' : schedule];
+}
+
+/**
  * Parse Personio's public XML jobs feed. Exported for unit tests.
  *
  * Shape: `<workzag-jobs><position>…</position>…</workzag-jobs>`, each position
@@ -436,11 +468,12 @@ function tagText(block, tag) {
  * - location: every `<office>` in the block (primary + additionalOffices),
  *   de-duplicated, joined with ", ".
  * - postedAt: `<createdAt>` → epoch ms (omitted when unparseable/absent).
+ * - employmentType: `<employmentType>` and `<schedule>`, normalized (_employment-type.mjs); absent when unknown.
  *
  * @param {string} xml — raw XML feed body
  * @param {string} companyName — value written into job.company
  * @param {string} host — validated tenant host, e.g. `acme.jobs.personio.de`
- * @returns {Array<{title: string, url: string, company: string, location: string, postedAt?: number}>}
+ * @returns {Job[]}
  */
 export function parsePersonioXml(xml, companyName, host) {
   if (typeof xml !== 'string') return [];
@@ -477,6 +510,9 @@ export function parsePersonioXml(xml, companyName, host) {
       location: offices.join(', '),
       company: companyName,
       postedAt: toEpochMs(tagText(scalar, 'createdAt')),
+      // <employmentType> ("permanent", "intern", "trainee", "working_student", "freelance") and
+      // <schedule> ("full-time", "part-time", "full-or-part-time"); see personioEmploymentType().
+      ...employmentTypeField(personioEmploymentType(tagText(scalar, 'employmentType'), tagText(scalar, 'schedule'))),
     });
   }
   return jobs;
@@ -516,10 +552,10 @@ export function parsePersonioHtml(html, companyName, host) {
   let m;
   while ((m = anchorRe.exec(html))) {
     const attrs = m[1];
-    if (!/\bclass="[^"]*\bjob-box\b[^"]*"/.test(attrs)) continue;
-    const hrefMatch = attrs.match(/\bhref="\/job\/(\d+)(?:\?[^"]*)?"/);
+    if (!/\bclass=(?:"[^"]*\bjob-box\b[^"]*"|'[^']*\bjob-box\b[^']*')/.test(attrs)) continue;
+    const hrefMatch = attrs.match(/\bhref=(?:"(\/job\/(\d+)(?:\?[^"]*)?)"|'(\/job\/(\d+)(?:\?[^']*)?)')/);
     if (!hrefMatch) continue;
-    const id = hrefMatch[1];
+    const id = hrefMatch[2] || hrefMatch[4];
     if (seen.has(id)) continue;
     const block = m[2];
 
@@ -528,7 +564,7 @@ export function parsePersonioHtml(html, companyName, host) {
     const title = decodeEntities(stripTags(titleMatch[1])).trim();
     if (!title) continue;
 
-    const locMatch = block.match(/<span\b[^>]*class="[^"]*jobMetaText[^"]*"[^>]*>([\s\S]*?)<\/span>/);
+    const locMatch = block.match(/<span\b[^>]*class=(?:"[^"]*jobMetaText[^"]*"|'[^']*jobMetaText[^']*')[^>]*>([\s\S]*?)<\/span>/);
     const location = locMatch ? decodeEntities(stripTags(locMatch[1])).trim() : '';
 
     seen.add(id);

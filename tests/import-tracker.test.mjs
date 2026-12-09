@@ -139,6 +139,27 @@ test('a second import of the same file adds nothing', () => {
   });
 });
 
+test('confirm preserves distinct imported applications whose titles fuzzy-match', () => {
+  const csv = [
+    'Company,Job Position,Status,Date Applied',
+    'Northwind Accounts,Corporate Relationship Account Manager Paris,Applied,2026-10-01',
+    'Northwind Accounts,Corporate Relationship Account Manager London,Interviewing,2026-10-12',
+  ].join('\n');
+  withRoot({ csv, tracker: null }, (fx) => {
+    const result = run(fx, ['--confirm']);
+    assert.equal(result.status, 0, describeSpawn(result));
+    const fields = () => rowsOf(readFileSync(fx.trackerPath, 'utf8'))
+      .map((row) => [row[2], row[4], row[6]]);
+    const expected = [
+      ['2026-10-01', 'Corporate Relationship Account Manager Paris', 'Applied'],
+      ['2026-10-12', 'Corporate Relationship Account Manager London', 'Interview'],
+    ];
+    assert.deepEqual(fields(), expected);
+    assert.equal(run(fx, ['--confirm']).status, 0);
+    assert.deepEqual(fields(), expected);
+  });
+});
+
 test('--confirm leaves no reservation or addition file behind', () => {
   withRoot({}, (fx) => {
     assert.equal(run(fx, ['--confirm']).status, 0);
@@ -200,6 +221,31 @@ test('slash dates read day first when the file proves it', () => {
     const text = readFileSync(fx.trackerPath, 'utf-8');
     assert.equal(rowFor(text, 'Acme Example')[2], '2026-04-03');
     assert.equal(rowFor(text, 'Globex Example')[2], '2026-04-25');
+  });
+});
+
+test('dotted dates read day first even when every day fits both orders', () => {
+  // DD.MM.YYYY is the day-first spelling (German, Swiss, Polish, Russian ...
+  // exports). Read month first, 05.11.2026 became 11 May and 12.09.2026 a date
+  // in December.
+  const csv = 'Company,Title,Date Applied\nAcme Example,Analyst,05.11.2026\nGlobex Example,Engineer,12.09.2026\n';
+  withRoot({ csv }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const text = readFileSync(fx.trackerPath, 'utf-8');
+    assert.equal(rowFor(text, 'Acme Example')[2], '2026-11-05');
+    assert.equal(rowFor(text, 'Globex Example')[2], '2026-09-12');
+  });
+});
+
+test('a file mixing dotted dates and month-first slash dates is refused', () => {
+  const csv = 'Company,Title,Date Applied\nAcme Example,Analyst,05.11.2026\nGlobex Example,Engineer,11/25/2026\n';
+  withRoot({ csv }, (fx) => {
+    const before = readFileSync(fx.trackerPath, 'utf-8');
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 1, describeSpawn(r));
+    assert.match(r.stderr, /day\/month\/year and month\/day\/year/);
+    assert.equal(readFileSync(fx.trackerPath, 'utf-8'), before);
   });
 });
 
@@ -271,6 +317,10 @@ function rerunFromElsewhere(fx, retry) {
   writeFileSync(join(fx.root, 'batch', 'batch-state.tsv'), BATCH_HEADER);
   const env = { ...process.env };
   for (const name of ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_TRACKER', 'CAREER_OPS_BATCH_STATE', 'CAREER_OPS_ADDITIONS']) delete env[name];
+  // merge-tracker also reads the CHECKOUT's batch/batch-state.tsv (#6449), which this process cannot
+  // move without an override. Point it at the fixture's cleared file so a failed row left in a
+  // developer's own checkout cannot refuse the row (same isolation as #4742 and #4846).
+  env.CAREER_OPS_BATCH_STATE = join(fx.root, 'batch', 'batch-state.tsv');
   const rerun = spawnSync(getBash(), ['-c', retry], { encoding: 'utf-8', env, cwd: tmpdir(), timeout: 60_000 });
   assert.equal(rerun.status, 0, describeSpawn(rerun));
   assert.ok(rowFor(readFileSync(fx.trackerPath, 'utf-8'), 'Quillfeather Health'), 'the re-run adds the row to the same tracker');
@@ -304,7 +354,7 @@ test('a row merge refuses keeps its file and number and fails the import', () =>
       // import's overrides set: it carries the root and the script's full path.
       const retry = /then run:\n {2}(.+)\n/.exec(result.stderr)?.[1];
       assert.ok(retry, describeSpawn(result));
-      assert.match(retry, new RegExp(`^CAREER_OPS_ROOT=${ARG} CAREER_OPS_ADDITIONS=${ARG} node ${ARG}$`));
+      assert.match(retry, new RegExp(`^CAREER_OPS_ROOT=${ARG} CAREER_OPS_ADDITIONS=${ARG} CAREER_OPS_MERGE_CSV_IMPORT=1 node ${ARG}$`));
       assert.match(retry, /merge-tracker\.mjs'?$/);
       rerunFromElsewhere(fx, retry);
     } finally {

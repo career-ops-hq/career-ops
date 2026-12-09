@@ -10,7 +10,7 @@
  * is that place: an append-only queue the agent drains at the start of a
  * session.
  *
- *   data/agent-inbox.md
+ *   <data root>/data/agent-inbox.md   (CAREER_OPS_INBOX overrides)
  *     - [ ] <stamp> — <request>          (pending)
  *     - [x] <stamp> — <request> → result: <one line>   (resolved)
  *
@@ -28,6 +28,7 @@
  *
  * Usage:
  *   node agent-inbox.mjs add "evaluate https://acme.com/jobs/42"
+ *   node agent-inbox.mjs add "follow-up alert: 5 overdue" --supersede "follow-up alert:"
  *   node agent-inbox.mjs list [--all]                 # pending only, or every item
  *   node agent-inbox.mjs resolve 1 [--expect "Acme"] [--result "scored 4.3 — report 012"]
  */
@@ -36,12 +37,25 @@ import {
   readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync,
   openSync, fstatSync, readSync, closeSync, realpathSync, statSync,
 } from 'fs';
-import { dirname } from 'path';
+import { dirname, join, resolve as resolvePath } from 'path';
+import { fileURLToPath } from 'url';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { localToday } from './lib/local-today.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
+import { getCareerOpsRoot } from './path-resolver.mjs';
 
-const PATH = process.env.CAREER_OPS_INBOX || 'data/agent-inbox.md';
+const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
+const DEFAULT_REL = 'data/agent-inbox.md';
+// The inbox is user data, so it lives under the data root like every other
+// data/ file (learn.mjs reads it from there). It used to be relative to the
+// working directory, so a plugin install, whose scripts run from the plugin
+// copy, queued items into a folder Claude Code replaces on update.
+// CAREER_OPS_INBOX still wins, and a relative value resolves against the
+// working directory like the other path overrides.
+const INBOX_OVERRIDE = process.env.CAREER_OPS_INBOX?.trim();
+const DATA_ROOT = INBOX_OVERRIDE ? null : getCareerOpsRoot();
+const PATH = INBOX_OVERRIDE ? resolvePath(INBOX_OVERRIDE) : join(DATA_ROOT, DEFAULT_REL);
 
 const HEADER = [
   '# Agent Inbox',
@@ -67,13 +81,19 @@ function stamp(now = new Date()) {
 function ensureGitignored() {
   // The inbox is personal data. On installs whose .gitignore predates this
   // feature, make sure the default path is ignored so a first `add` can't
-  // accidentally commit it. Only manages the default, non-overridden path.
-  if (process.env.CAREER_OPS_INBOX || PATH !== 'data/agent-inbox.md') return;
+  // accidentally commit it. Only manages the default, non-overridden path, and
+  // only when the data root is the code checkout: a separate data root (an
+  // environment variable, the marker, a plugin install) is not that checkout's
+  // working tree, and a plugin copy's .gitignore is not ours to edit. Compare
+  // real paths: CAREER_OPS_ROOT may name a symlink to the checkout itself.
+  if (!DATA_ROOT) return;
   try {
-    if (!existsSync('.gitignore')) return; // not a git checkout we should touch
-    const text = readFileSync('.gitignore', 'utf8');
-    if (text.split('\n').some((l) => l.trim() === PATH)) return; // already ignored
-    writeFileSync('.gitignore', text.replace(/\s*$/, '') + `\n${PATH}\n`);
+    if (realpathSync(DATA_ROOT) !== realpathSync(CODE_ROOT)) return;
+    const gitignore = join(DATA_ROOT, '.gitignore');
+    if (!existsSync(gitignore)) return; // not a git checkout we should touch
+    const text = readFileSync(gitignore, 'utf8');
+    if (text.split('\n').some((l) => l.trim() === DEFAULT_REL)) return; // already ignored
+    writeFileSync(gitignore, text.replace(/\s*$/, '') + `\n${DEFAULT_REL}\n`);
   } catch { /* best effort — never block queuing on this */ }
 }
 
@@ -145,28 +165,67 @@ function parseItems() {
   return items;
 }
 
-function opt(name, def = '') {
-  const i = process.argv.indexOf('--' + name);
-  if (i < 0) return def;
-  const v = process.argv[i + 1];
-  return v && !v.startsWith('--') ? v : def;
+// Replace the queue file with `lines` (see the long note in resolve() for why a
+// same-directory temp file and rename, through a symlink, keeping the mode).
+// MUST be called with the queue lock held.
+function writeQueue(lines) {
+  const real = realpathSync(PATH);
+  writeFileAtomic(real, lines.join('\n'), { mode: statSync(real).mode & 0o7777 });
 }
 
-// Every value given for a repeatable flag, in argv order. An occurrence with no
-// value yields '' rather than being dropped, so the caller can reject it:
-// opt() reads only the first occurrence and would never see a later bare one.
+// The request part of an item's text, without the "<stamp> — " prefix `add`
+// writes. A hand-written item with no stamp is matched on its whole text.
+function requestOf(text) {
+  return text.replace(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} — /, '');
+}
+
+function opt(name, def = '') {
+  const [first] = optAll(name);
+  return first || def;
+}
+
+// Every value given for a repeatable flag, in argv order, in both spellings:
+// `--expect Acme` and `--expect=Acme`. Matching only the bare token dropped the
+// second: the guard was skipped and `--result=...` recorded nothing, at exit 0.
+// An occurrence with no value yields '' rather than being dropped, so the
+// caller can reject it: reading only the first occurrence would never see a
+// later bare one.
 function optAll(name) {
+  const flag = '--' + name;
   const values = [];
   process.argv.forEach((arg, i) => {
-    if (arg !== '--' + name) return;
-    const v = process.argv[i + 1];
-    values.push(v && !v.startsWith('--') ? v : '');
+    if (arg.startsWith(`${flag}=`)) {
+      values.push(arg.slice(flag.length + 1));
+    } else if (arg === flag) {
+      const v = process.argv[i + 1];
+      values.push(v && !v.startsWith('--') ? v : '');
+    }
   });
   return values;
 }
 
 async function add() {
-  const text = oneLine(process.argv.slice(3).join(' '));
+  // `--supersede <prefix>` is a flag of `add`, not part of the request, so it is
+  // taken out of the arguments before they are joined into the item text. Both
+  // spellings are read through lib/cli-flags.mjs. Found with indexOf() before,
+  // `--supersede=<prefix>` was joined into the request text instead, and the
+  // pending items it named stayed pending. Every occurrence is checked and taken
+  // out; the first one's prefix is used.
+  const args = process.argv.slice(3);
+  let supersede = null;
+  let at;
+  while ((at = args.findIndex((arg) => hasFlag([arg], '--supersede'))) !== -1) {
+    const spaced = args[at] === '--supersede';
+    const value = spaced ? args[at + 1] : flagValue([args[at]], '--supersede');
+    if (value === undefined || value.startsWith('--') || !value.trim()) {
+      fail('--supersede needs a prefix, e.g. add "follow-up alert: 5 overdue" --supersede "follow-up alert:"');
+    }
+    // Keep the prefix literal: trimming "digest: " to "digest:" would also match
+    // and resolve a pending "digest:x".
+    supersede ??= value;
+    args.splice(at, spaced ? 2 : 1);
+  }
+  const text = oneLine(args.join(' '));
   if (!text) fail('add needs a request, e.g. node agent-inbox.mjs add "evaluate https://..."');
   // Append rather than rewrite. This is the queue's concurrent path — anything
   // running in the background can drop an item in — and a read-whole-file /
@@ -215,11 +274,39 @@ async function add() {
   // narrow: no writer can observe the file until the creator has released, and
   // the creator writes the header before it releases. 'wx' above stays as the
   // guard against writers that are not this function.
+  //
+  // --supersede is for a scheduled job that re-queues the same alert on every
+  // run, which otherwise leaves one pending copy per run. Inside the same lock,
+  // before the append, every PENDING item whose request starts with the prefix
+  // is ticked with a result saying it was superseded. That is a rewrite, so it
+  // goes through the same atomic replace resolve() uses; when nothing matches
+  // the queue is not rewritten and the plain append below is all that runs.
+  // Resolved items are never touched, and the prefix is matched against the
+  // request, not the stamp, so a mid-sentence mention does not match.
+  const superseded = [];
   await withPipelineLock(PATH, () => {
     ensureFile();
-    const separator = needsLeadingNewline(PATH) ? '\n' : '';
-    appendFileSync(PATH, `${separator}- [ ] ${stamp()} — ${text}\n`);
+    // A CRLF inbox gets CRLF lines, so an added item does not leave a bare LF among them.
+    const eol = readFileSync(PATH, 'utf8').includes('\r\n') ? '\r\n' : '\n';
+    if (supersede !== null) {
+      const matches = parseItems().filter((it) => !it.done && requestOf(it.text).startsWith(supersede));
+      if (matches.length) {
+        const lines = readFileSync(PATH, 'utf8').split('\n');
+        for (const it of matches) {
+          // The line's CR belongs after the result, not before it (as in resolve).
+          const cr = lines[it.line].endsWith('\r') ? '\r' : '';
+          let updated = lines[it.line].replace(/\r$/, '').replace('[ ]', '[x]');
+          if (!/→ result:/.test(updated)) updated += ' → result: superseded by a newer item';
+          lines[it.line] = updated + cr;
+          superseded.push(it);
+        }
+        writeQueue(lines);
+      }
+    }
+    const separator = needsLeadingNewline(PATH) ? eol : '';
+    appendFileSync(PATH, `${separator}- [ ] ${stamp()} — ${text}${eol}`);
   }, { timeoutMs: 30_000 });
+  for (const it of superseded) process.stdout.write(`Superseded #${it.num}: ${requestOf(it.text)}\n`);
   process.stdout.write(`Queued: ${text}\n`);
 }
 
@@ -242,6 +329,14 @@ function list() {
 async function resolve() {
   const n = Number(process.argv[3]);
   if (!Number.isInteger(n) || n < 1) fail('resolve needs a 1-based item number (see `list`)');
+  // Before the lock and before anything is written: a flag resolve does not
+  // know (a mistyped --expect among them) was skipped, so the item was
+  // resolved with the guard the caller meant to set turned off. A flag with no
+  // value is refused too: a bare --result recorded nothing at exit 0.
+  validateFlags(process.argv.slice(4), ['--expect', '--result', '--help', '-h'], USAGE, {
+    valueFlags: ['--expect', '--result'],
+    requireOperand: true,
+  });
   const outcome = await withPipelineLock(PATH, () => {
     // The item snapshot, line lookup, and rewrite are one transaction. An
     // add between the old read and write was acknowledged, then overwritten by
@@ -276,9 +371,11 @@ async function resolve() {
     }
     const result = oneLine(opt('result'));
     const lines = readFileSync(PATH, 'utf8').split('\n');
-    let updated = lines[target.line].replace('[ ]', '[x]');
+    // The line's CR belongs after the result, not before it.
+    const cr = lines[target.line].endsWith('\r') ? '\r' : '';
+    let updated = lines[target.line].replace(/\r$/, '').replace('[ ]', '[x]');
     if (result && !/→ result:/.test(updated)) updated += ` → result: ${result}`;
-    lines[target.line] = updated;
+    lines[target.line] = updated + cr;
     // Replace, don't rewrite in place. The lock serialises writers, but `list`
     // and anything reading the file by hand do not take it, and writeFileSync
     // truncates before it writes: a reader in that window, or a crash inside
@@ -290,8 +387,7 @@ async function resolve() {
     // for: write THROUGH a symlinked inbox (rename over the link would swap it
     // for a regular file and leave its target stale), and keep the queue's
     // permissions (a 0600 inbox must not come back 0644 under the umask).
-    const real = realpathSync(PATH);
-    writeFileAtomic(real, lines.join('\n'), { mode: statSync(real).mode & 0o7777 });
+    writeQueue(lines);
     return { target };
   }, { timeoutMs: 30_000 });
   // Fail only after withPipelineLock has released. process.exit() inside the
@@ -307,13 +403,15 @@ function fail(msg) {
 
 const USAGE =
   'Usage:\n' +
-  '  node agent-inbox.mjs add "evaluate https://acme.com/jobs/42"\n' +
+  '  node agent-inbox.mjs add "evaluate https://acme.com/jobs/42" [--supersede "prefix"]\n' +
   '  node agent-inbox.mjs list [--all]\n' +
   '  node agent-inbox.mjs resolve <n> [--expect "substring"] [--result "..."]\n' +
   '\n' +
   'Numbers are stable file positions: `list` shows gaps once items are\n' +
   'resolved, and a batch of resolves read off one `list` stays correct.\n' +
-  '--expect aborts unless the target item contains that substring.\n';
+  '--expect aborts unless the target item contains that substring.\n' +
+  '--supersede resolves pending items whose request starts with the prefix,\n' +
+  'then queues the new one (for a job that re-queues the same alert).\n';
 
 const cmd = process.argv[2];
 if (cmd === 'add') await add();

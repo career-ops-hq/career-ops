@@ -68,8 +68,11 @@ test("the cwd check detects both forbidden forms", () => {
 });
 
 // The assistant spawns an agent CLI that works on the user's files, so its cwd is
-// the data root; it only imports rootScript() to load lib/personalization.
-const AGENT_CWD_ALLOWED = new Set(["app/api/assistant/route.ts"]);
+// the data root; it only imports rootScript() to load lib/personalization. The
+// answers route does the same for the planner half of its draft flow; its own
+// core-script spawn (application-answers) uses resolveCodeRoot like every other
+// route here.
+const AGENT_CWD_ALLOWED = new Set(["app/api/assistant/route.ts", "app/api/answers/route.ts"]);
 
 test("core scripts run with the code checkout as cwd", () => {
   // The CLI runs scripts from the checkout (doctor.mjs, e.g., looks for the MCP

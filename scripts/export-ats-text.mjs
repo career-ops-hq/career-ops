@@ -9,6 +9,7 @@ import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { loadYaml } from '../lib/yaml-document.mjs';
+import { parseCompanyHeading, unescapeMarkdownPunctuation, unwrapPandocLine } from '../lib/cv-markdown.mjs';
 import { isMainModule } from '../lib/is-main-module.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from '../path-resolver.mjs';
 import { validateFlags } from '../lib/cli-flags.mjs';
@@ -26,6 +27,40 @@ export function sanitizeAtsText(text) {
     .replace(/\u00A0/g, ' ')
     .replace(/[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '')
     .trim();
+}
+
+// A job date line. Year-first ("2020-2024"), a month and a year
+// ("Jan 2020 - Present"), or a numeric month ("09/2021 - Present").
+const YEAR_FIRST_DATE = String.raw`\d{4}(?:[-/]\d{1,2}(?:[-/]\d{1,2})?)?\b`;
+const CV_DATE_POINT = String.raw`(?:${YEAR_FIRST_DATE}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{4}|\d{1,2}\/\d{4}\b)`;
+const CV_DATE_LINE = new RegExp(`^${CV_DATE_POINT}`, 'i');
+// A bold line can also be a job title, e.g. "2024 Graduate Engineer".
+const CV_DATE_ONLY = new RegExp(`^${CV_DATE_POINT}(?:\\s*(?:[-–—]+|to)\\s*(?:${CV_DATE_POINT}|present|current|now))?$`, 'i');
+const ROLE_SUBHEADING = /^(?:highlights|achievements|responsibilities):?$/i;
+
+// Strip the field's outer emphasis without changing identifiers such as __dirname.
+function boldValue(line) {
+  return line.match(/^(\*\*|__)(.+?)\1$/)?.[2].trim();
+}
+
+function isEmploymentPeriod(rawLine) {
+  const line = unwrapPandocLine(rawLine).trimEnd();
+  return CV_DATE_ONLY.test(boldValue(line) ?? line);
+}
+
+function bulletItems(body) {
+  return String(body ?? '')
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => /^[-*•]\s+/.test(line))
+    .map(line => line.replace(/^[-*•]\s+/, '').trim())
+    .filter(Boolean);
+}
+
+function firstList(primary, fallback) {
+  if (Array.isArray(primary) && primary.length > 0) return primary;
+  if (Array.isArray(fallback) && fallback.length > 0) return fallback;
+  return [];
 }
 
 /**
@@ -46,6 +81,8 @@ export function parseCvMarkdown(markdown) {
     experience: [],
     education: [],
     skills: [],
+    certifications: [],
+    projects: [],
   };
 
   // 1. Parse top-level Header for Name
@@ -74,15 +111,15 @@ export function parseCvMarkdown(markdown) {
   while ((match = sectionRegex.exec(markdown)) !== null) {
     sections.push({
       title: match[1].trim(),
+      start: match.index,
       index: match.index + match[0].length,
     });
   }
 
   for (let i = 0; i < sections.length; i++) {
     const current = sections[i];
-    const endIndex = (i + 1 < sections.length) ? markdown.indexOf('\n## ', current.index) : markdown.length;
-    const actualEnd = endIndex === -1 ? markdown.length : endIndex;
-    const body = markdown.slice(current.index, actualEnd).trim();
+    const endIndex = (i + 1 < sections.length) ? sections[i + 1].start : markdown.length;
+    const body = markdown.slice(current.index, endIndex).trim();
     const titleLower = current.title.toLowerCase();
 
     if (titleLower.includes('summary')) {
@@ -94,6 +131,7 @@ export function parseCvMarkdown(markdown) {
       while ((h3Match = h3Regex.exec(body)) !== null) {
         h3Sections.push({
           title: h3Match[1].trim(),
+          start: h3Match.index,
           index: h3Match.index + h3Match[0].length,
         });
       }
@@ -101,24 +139,31 @@ export function parseCvMarkdown(markdown) {
       if (h3Sections.length > 0) {
         for (let j = 0; j < h3Sections.length; j++) {
           const h3Curr = h3Sections[j];
-          const h3End = (j + 1 < h3Sections.length) ? body.indexOf('\n### ', h3Curr.index) : body.length;
-          const h3ActualEnd = h3End === -1 ? body.length : h3End;
-          const h3Body = body.slice(h3Curr.index, h3ActualEnd).trim();
+          const h3End = (j + 1 < h3Sections.length) ? h3Sections[j + 1].start : body.length;
+          const h3Body = body.slice(h3Curr.index, h3End).trim();
 
-          const entry = {
-            company: h3Curr.title,
-            role: '',
-            duration: '',
-            bullets: [],
+          const companyTitle = unwrapPandocLine(h3Curr.title);
+          const heading = parseCompanyHeading(`### ${companyTitle}`);
+          const employer = {
+            company: heading?.company ?? unescapeMarkdownPunctuation(boldValue(companyTitle) ?? companyTitle),
+            location: heading ? heading.location : '',
           };
+          let entry = { ...employer, role: '', duration: '', bullets: [] };
 
           const lines = h3Body.split('\n').map(l => l.trim()).filter(Boolean);
-          for (const l of lines) {
-            const roleMatch = l.match(/^\*\*(.+?)\*\*$/);
-            if (roleMatch && !entry.role) {
-              entry.role = roleMatch[1].trim();
-            } else if (/^\d{4}/.test(l) && !entry.duration) {
-              entry.duration = l.trim();
+          for (const [index, l] of lines.entries()) {
+            const line = unwrapPandocLine(l).trimEnd();
+            const bold = boldValue(line);
+            if (bold ? CV_DATE_ONLY.test(bold) : CV_DATE_LINE.test(line)) {
+              entry.duration ||= bold ?? line;
+            } else if (bold) {
+              if (entry.role && ROLE_SUBHEADING.test(bold)) continue;
+              // A later bold heading starts another role only when its dates follow.
+              if (entry.role && entry.duration && isEmploymentPeriod(lines[index + 1])) {
+                result.experience.push(entry);
+                entry = { ...employer, role: '', duration: '', bullets: [] };
+              }
+              entry.role ||= unescapeMarkdownPunctuation(bold);
             } else if (l.startsWith('- ') || l.startsWith('* ') || l.startsWith('• ')) {
               entry.bullets.push(l.replace(/^[-*•]\s+/, '').trim());
             }
@@ -153,6 +198,29 @@ export function parseCvMarkdown(markdown) {
             result.skills.push(item);
           }
         }
+      }
+    } else if (titleLower.includes('certification')) {
+      result.certifications = bulletItems(body);
+    } else if (titleLower.includes('project')) {
+      const h3Regex = /^###\s+(.+)$/gm;
+      let h3Match;
+      const h3Sections = [];
+      while ((h3Match = h3Regex.exec(body)) !== null) {
+        h3Sections.push({
+          title: h3Match[1].trim(),
+          start: h3Match.index,
+          index: h3Match.index + h3Match[0].length,
+        });
+      }
+      if (h3Sections.length > 0) {
+        for (let j = 0; j < h3Sections.length; j++) {
+          const h3Curr = h3Sections[j];
+          const h3End = (j + 1 < h3Sections.length) ? h3Sections[j + 1].start : body.length;
+          const h3Body = body.slice(h3Curr.index, h3End).trim();
+          result.projects.push({ name: h3Curr.title, bullets: bulletItems(h3Body) });
+        }
+      } else {
+        result.projects = bulletItems(body).map(name => ({ name, bullets: [] }));
       }
     }
   }
@@ -207,7 +275,10 @@ export function normalizeProfile(raw = {}, cvData = {}) {
     education = cvData.education;
   }
 
-  return { name, email, phone, location, linkedin, summary, experience, education, skills };
+  const certifications = firstList(raw.certifications, cvData.certifications);
+  const projects = firstList(raw.projects, cvData.projects);
+
+  return { name, email, phone, location, linkedin, summary, experience, education, skills, certifications, projects };
 }
 
 /**
@@ -309,11 +380,13 @@ export function formatAtsText(profile = {}, options = {}) {
       .map(e => {
         const role = sanitizeAtsText(e.role || '');
         const company = sanitizeAtsText(e.company || '');
+        const place = sanitizeAtsText(e.location || '');
+        const where = [company, place].filter(Boolean).join(', ');
         const headerParts = [];
-        if (role && company) {
-          headerParts.push(`${role} at ${company}`);
-        } else if (role || company) {
-          headerParts.push(role || company);
+        if (role && where) {
+          headerParts.push(`${role} at ${where}`);
+        } else if (role || where) {
+          headerParts.push(role || where);
         }
         if (e.duration) {
           headerParts.push(`(${sanitizeAtsText(e.duration)})`);
@@ -337,7 +410,8 @@ export function formatAtsText(profile = {}, options = {}) {
       .map(e => {
         const degree = sanitizeAtsText(e.degree || e.degree_name || '');
         const inst = sanitizeAtsText(e.institution || e.school || '');
-        const year = e.year ? `(${sanitizeAtsText(e.year)})` : '';
+        const rawYear = Number.isSafeInteger(e.year) && e.year > 0 ? String(e.year) : e.year;
+        const year = rawYear ? `(${sanitizeAtsText(rawYear)})` : '';
         if (degree && inst) {
           return `${degree} - ${inst}${year ? ` ${year}` : ''}`;
         }
@@ -354,6 +428,32 @@ export function formatAtsText(profile = {}, options = {}) {
     if (eduText) {
       sections.education = `--- EDUCATION ---\n${eduText}`;
     }
+  }
+
+  if (Array.isArray(normalized.certifications) && normalized.certifications.length > 0) {
+    const lines = normalized.certifications.map(item => {
+      if (typeof item === 'string') return sanitizeAtsText(item);
+      if (item && typeof item === 'object') {
+        const bits = [item.name, item.title, item.org, item.year].filter(bit => typeof bit === 'string' && bit.trim());
+        return sanitizeAtsText(bits.join(', '));
+      }
+      return '';
+    }).filter(Boolean);
+    if (lines.length) sections.certifications = `--- CERTIFICATIONS ---\n${lines.join('\n')}`;
+  }
+
+  if (Array.isArray(normalized.projects) && normalized.projects.length > 0) {
+    const blocks = normalized.projects.map(item => {
+      if (typeof item === 'string') return sanitizeAtsText(item);
+      if (!item || typeof item !== 'object') return '';
+      const name = sanitizeAtsText(item.name || item.title || '');
+      const bullets = Array.isArray(item.bullets)
+        ? item.bullets.filter(b => typeof b === 'string' && b.trim()).map(b => `- ${sanitizeAtsText(b)}`).join('\n')
+        : '';
+      if (name && bullets) return `${name}\n${bullets}`;
+      return name || bullets;
+    }).filter(Boolean);
+    if (blocks.length) sections.projects = `--- PROJECTS ---\n${blocks.join('\n\n')}`;
   }
 
   if (sectionFilter) {
@@ -377,7 +477,7 @@ if (isMainModule(import.meta.url)) {
 Export profile and CV sections as plain text for ATS forms.
 
 Options:
-  --section <name>  Export personal, summary, skills, experience or education only
+  --section <name>  Export personal, summary, skills, experience, education, certifications, or projects only
   --out <path>      Write to a file instead of stdout
   --profile <path>  Profile YAML (default: CAREER_OPS_PROFILE, else config/profile.yml in the data root)
   --cv <path>       CV Markdown (default: CAREER_OPS_CV, else cv.md in the data root, when present)

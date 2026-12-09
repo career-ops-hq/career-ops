@@ -40,12 +40,13 @@ All User Layer files (such as `cv.md`, `config/profile.yml`, `modes/_profile.md`
 ### Data Root Resolution Order:
 1. **Environment Variables**: Check if `CAREER_OPS_ROOT` or `CAREER_OPS_DATA_DIR` is set. If set, use its value (resolved relative to the repository root if it is a relative path).
 2. **Marker File**: If no environment variable is set, check for a `.career-ops-data` file in the repository root. If it exists and contains a non-empty path, use its value (resolved relative to the repository root if it is a relative path).
-3. **Repository Default**: If neither is set, fall back to the repository root directory as the Data Root.
+3. **Plugin Install Default**: If neither is set and the code runs from a Claude Code plugin install copy, use `~/career-ops-data` (see `docs/CLAUDE_PLUGIN.md`).
+4. **Repository Default**: Otherwise, fall back to the repository root directory as the Data Root.
 
 ### Tracker Path Resolution Order:
 * **Explicit override**: If `CAREER_OPS_TRACKER` is set as an environment variable, use it as the absolute path to the tracker file (resolved relative to the repository root if it is a relative path).
 * **Default**: Otherwise, use `{DATA_ROOT}/data/applications.md` if it exists; if not, use `{DATA_ROOT}/applications.md`.
-* **Writing**: All new/boilerplate writes must target `{DATA_ROOT}/data/applications.md`.
+* **Writing**: Write to the tracker the rules above find. Only when the file those rules pick does not exist, create it: at the `CAREER_OPS_TRACKER` path when that is set, otherwise at `{DATA_ROOT}/data/applications.md`. `DATA_CONTRACT.md` → "Tracker Path & Writes" is the source for this rule.
 
 ---
 
@@ -55,7 +56,7 @@ All User Layer files (such as `cv.md`, `config/profile.yml`, `modes/_profile.md`
 
 **Resolution:** Read `spend_tier` from `config/profile.yml`. If the key is absent, default to `standard` (back-compat for existing profiles). Any value other than the three below is treated as invalid -- fall back to `standard` and note the issue to the user once.
 
-**Tier -> model mapping (the only place model/provider names appear in this logic, one row per CLI -- see the Headless / Batch Mode table in `AGENTS.md` for the canonical CLI list):**
+**Tier -> model mapping (the only place model/provider names appear in this logic, one row per CLI -- see the headless command table in `modes/_headless.md` for the canonical CLI list):**
 
 | CLI | economy | standard | premium | Extended thinking |
 |-----|---------|----------|---------|--------------------|
@@ -94,7 +95,7 @@ Decide the Global Score once from these dimensions, applying the user's own scor
 |------|-------|------------------|------------------------|
 | Strong apply | 4.5 to 5.0 | Apply | Apply |
 | Apply | 4.0 to 4.4 | Apply | Apply. Ethical Use in AGENTS.md draws this line at 4.0 |
-| Maybe | 3.0 to 3.9 | Consider | Do not apply unless the user names a reason. Triage still writes the full evaluation at 3.5 and above |
+| Maybe | 3.0 to 3.9 | Consider | Do not apply unless the user names a reason. Triage still writes the full evaluation at or above the triage PASS line (below) |
 | Skip | below 3.0 | Skip | Do not apply |
 
 The same file names the other gates, so they cannot drift from this table:
@@ -208,7 +209,7 @@ override the defaults in this file. If `_profile.md` is missing, has no
 is the target set: classify against it, and a match there counts as targeted.
 
 The table below is a default, not a closed set. It reflects one particular
-search (see AGENTS.md → Origin) and will not describe every user's field: a
+search (see AGENTS.md → Personalization) and will not describe every user's field: a
 silicon design-verification engineer, a quant, a clinician have no archetype
 here at all.
 
@@ -271,7 +272,7 @@ After detecting archetype, read `modes/_profile.md` for the user's specific fram
 7. Be direct and actionable -- no fluff
 8. Native tech English for generated text. Short sentences, action verbs, no passive voice.
 8b. Case study URLs in PDF Professional Summary (recruiter may only read this).
-9. **Tracker additions as TSV** -- NEVER edit applications.md directly. Write TSV in `{DATA_ROOT}/batch/tracker-additions/`: a header row of column labels, then one data row (see AGENTS.md, "TSV Format for Tracker Additions"). The header is what lets `merge-tracker.mjs` resolve fields by name instead of guessing which column is score and which is status.
+9. **Tracker additions as TSV** -- NEVER edit applications.md directly. Write TSV in `{DATA_ROOT}/batch/tracker-additions/`: a header row of column labels, then one data row (read `modes/_tracker-tsv.md` before writing one). The header is what lets `merge-tracker.mjs` resolve fields by name instead of guessing which column is score and which is status.
 10. **Include `**URL:**` in every report header.**
 
 ### Tools
