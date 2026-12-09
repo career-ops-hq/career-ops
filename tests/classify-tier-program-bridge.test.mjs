@@ -39,3 +39,8 @@ test('plain VP and é-accented senior bridge the guard', () => {
 test('a distinguished role bridges the guard', () => {
   assert.equal(classifyTier('Intern Program Distinguished Engineer'), 'senior');
 });
+
+test('"distinguished" must modify the role, not an event series', () => {
+  assert.equal(classifyTier('Intern Program Distinguished Engineer'), 'senior');
+  assert.equal(classifyTier('Intern Program Distinguished Lecture Series Coordinator'), 'intern');
+});
