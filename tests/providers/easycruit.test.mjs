@@ -157,3 +157,39 @@ test('probe: ctx.maxPages issues one request, and a rejection propagates unwrapp
   const boom = Object.assign(new Error('budget reached'), { name: 'ProbePageBudgetReached', status: 599 });
   await assert.rejects(easycruit.fetch(entry, makeCtx(boom, { maxPages: 1 })), (e) => e === boom);
 });
+
+test('a padded vacancy id keeps the posting but gets no listingIdentity', () => {
+  const xml = list(vacancy({ id: '3674489' })).replace('id="3674489"', 'id=" 3674489 "');
+  const [job] = parseEasycruitList(xml, 'acme', 'X');
+  assert.equal(job.title.length > 0, true);
+  assert.equal('listingIdentity' in job, false);
+});
+
+test('repeated vacancy openers without closers are rejected in linear time', () => {
+  const t0 = Date.now();
+  const xml = `<VacancyList>${'<Vacancy id="123">'.repeat(40000)}</VacancyList>`;
+  assert.throws(() => parseEasycruitList(xml, 'acme', 'X'), /malformed export/);
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+});
+
+test('language versions: the default first; ranked ones follow with preferred_languages; all with dedupIncludeLanguage', () => {
+  const xml = list(vacancy({ versions: [
+    { lang: 'nb', title: 'Produksjonsplanlegger', location: 'Oslo' },
+    { lang: 'en', title: 'Production Planner', location: 'Oslo' },
+    { lang: 'sv', title: 'Produktionsplanerare', location: 'Oslo' },
+  ] }));
+  assert.deepEqual(parseEasycruitList(xml, 'acme', 'X').map((j) => j.language), ['nb']);
+  const rank = (l) => ({ en: 0 })[l] ?? -1;
+  const ranked = parseEasycruitList(xml, 'acme', 'X', { preferredLanguageRank: rank });
+  assert.deepEqual(ranked.map((j) => [j.language, j.title]), [['nb', 'Produksjonsplanlegger'], ['en', 'Production Planner']]);
+  const all = parseEasycruitList(xml, 'acme', 'X', { allLanguages: true });
+  assert.deepEqual(all.map((j) => j.language), ['nb', 'en', 'sv']);
+});
+
+test('fetch passes the scan language options to the parser', async () => {
+  const xml = list(vacancy({ versions: [{ lang: 'nb', title: 'A', location: 'Oslo' }, { lang: 'en', title: 'B', location: 'Oslo' }] }));
+  const jobs = await easycruit.fetch(entry, makeCtx(xml, { preferredLanguageRank: (l) => (l === 'en' ? 0 : -1) }));
+  assert.deepEqual(jobs.map((j) => j.language), ['nb', 'en']);
+  const all = await easycruit.fetch(entry, makeCtx(xml, { dedupIncludeLanguage: true }));
+  assert.equal(all.length, 2);
+});

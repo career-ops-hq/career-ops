@@ -55,21 +55,67 @@ function tenantOf(entry) {
 }
 
 /**
+ * The first `<tag ...>...</tag>` element of `xml`, found with `indexOf` only, so a
+ * malformed document (repeated openers, no closers) costs one pass, never a rescan of
+ * the suffix per opener. Null when there is none; throws when an opener has no closer.
+ * @param {string} xml
+ * @param {string} tag
+ * @param {number} [from]
+ * @param {string} [hay] - `xml.toLowerCase()`, when the caller already holds it.
+ * @returns {{ attrs: string, inner: string, end: number } | null}
+ */
+function element(xml, tag, from = 0, hay = xml.toLowerCase()) {
+  const lower = tag.toLowerCase();
+  for (let at = hay.indexOf(`<${lower}`, from); at !== -1; at = hay.indexOf(`<${lower}`, at + 1)) {
+    const next = hay[at + 1 + lower.length];
+    if (next !== undefined && !/[\s>/]/.test(next)) continue; // <VacancyList for <Vacancy
+    const open = hay.indexOf('>', at);
+    if (open === -1) throw new Error(`easycruit: malformed export — unterminated <${tag}> tag`);
+    if (hay[open - 1] === '/') return { attrs: xml.slice(at + 1 + tag.length, open - 1), inner: '', end: open + 1 };
+    const close = hay.indexOf(`</${lower}>`, open);
+    if (close === -1) throw new Error(`easycruit: malformed export — <${tag}> without </${tag}>`);
+    return { attrs: xml.slice(at + 1 + tag.length, open), inner: xml.slice(open + 1, close), end: close + tag.length + 3 };
+  }
+  return null;
+}
+
+/**
  * Text of the first `<tag>` element in `xml` (CDATA unwrapped, entities decoded).
  * @param {string} xml
  * @param {string} tag
  */
 function part(xml, tag) {
-  const m = xml.match(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, 'i'));
+  const m = element(xml, tag);
   if (!m) return '';
-  const inner = m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+  const inner = m.inner.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
   return decodeEntities(inner.replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Every `<tag>` element of `xml` in order (forward-only, see {@link element}).
+ * @param {string} xml
+ * @param {string} tag
+ */
+function* elements(xml, tag) {
+  const hay = xml.toLowerCase();
+  for (let from = 0; ;) {
+    const m = element(xml, tag, from, hay);
+    if (!m) return;
+    yield m;
+    from = m.end;
+  }
 }
 
 /** @param {string} attrs @param {string} name */
 function attr(attrs, name) {
   const m = attrs.match(new RegExp(`\\b${name}="([^"]*)"`, 'i'));
   return m ? decodeEntities(m[1]).trim() : '';
+}
+
+/** The attribute value as written (entities still encoded, not trimmed), or ''. @param {string} attrs @param {string} name */
+function rawAttr(attrs, name) {
+  const m = attrs.match(new RegExp(`\\b${name}="([^"]*)"`, 'i'));
+  return m ? m[1] : '';
 }
 
 /** @param {string} value  YYYY-MM-DD */
@@ -98,42 +144,61 @@ function postingUrl(raw) {
 
 /**
  * Read an export document. Throws unless it is a `<VacancyList>`.
+ *
+ * Each vacancy yields its first `<Version>` (the posting's default language). With
+ * `preferredLanguageRank` the versions in a ranked language follow it, best first, and with
+ * `allLanguages` every further version does, so the scan can keep the version it prefers.
  * @param {string} xml
  * @param {string} tenant
  * @param {string} companyName
+ * @param {{ allLanguages?: boolean, preferredLanguageRank?: ((language: string) => number) | null }} [options]
  * @returns {import('./_types.js').Job[]}
  */
-export function parseEasycruitList(xml, tenant, companyName) {
+export function parseEasycruitList(xml, tenant, companyName, { allLanguages = false, preferredLanguageRank = null } = {}) {
   if (typeof xml !== 'string' || !/<VacancyList\b/i.test(xml)) {
     throw new Error(`easycruit: unexpected response for ${tenant} — expected a <VacancyList> document, got: [${typeof xml === 'string' ? xml.trim().slice(0, 40).replace(/\s+/g, ' ') : typeof xml}]`);
   }
   /** @type {import('./_types.js').Job[]} */
   const jobs = [];
   const seen = new Set();
-  for (const m of xml.matchAll(/<Vacancy\b([^>]*)>([\s\S]*?)<\/Vacancy>/gi)) {
-    const id = attr(m[1], 'id');
-    const version = m[2].match(/<Version\b([^>]*)>([\s\S]*?)<\/Version>/i);
-    const department = m[2].match(/<Department\b[^>]*>([\s\S]*?)<\/Department>/i)?.[1] ?? '';
-    const title = version ? part(version[2], 'Title') : '';
+  for (const vacancy of elements(xml, 'Vacancy')) {
+    const rawId = rawAttr(vacancy.attrs, 'id');
+    const id = decodeEntities(rawId);
+    const versions = [...elements(vacancy.inner, 'Version')];
+    const department = element(vacancy.inner, 'Department')?.inner ?? '';
     const url = postingUrl(part(department, 'VacancyURL'));
-    if (!title || !url || seen.has(url)) continue;
-    seen.add(url);
-    const vbody = version?.[2] ?? '';
-    const place = part(vbody, 'Location');
-    const country = attr(vbody.match(/<Country\b([^>]*)>/i)?.[1] ?? '', 'name');
-    const location = !country ? place : !place ? country : hasWholeWord(place, country) ? place : `${place}, ${country}`;
-    /** @type {import('./_types.js').Job} */
-    const job = { title, url, company: companyName, location };
+    if (!url || seen.has(url) || versions.length === 0) continue;
     const deptName = part(department, 'Name');
-    if (deptName) job.department = deptName;
-    const postedAt = toEpochMs(attr(m[1], 'date_start'));
-    if (postedAt !== undefined) job.postedAt = postedAt;
-    const language = attr(version?.[1] ?? '', 'language');
-    if (language) job.language = language;
-    const extent = vbody.match(/<Item\b[^>]*\btype="extent"[^>]*>([\s\S]*?)<\/Item>/i)?.[1];
-    if (extent) Object.assign(job, employmentTypeField(decodeEntities(extent).trim()));
-    if (/^[1-9]\d{0,15}$/.test(id)) job.listingIdentity = { ats_provider: 'easycruit', board_slug: tenant, posting_id: id };
-    jobs.push(job);
+    const postedAt = toEpochMs(attr(vacancy.attrs, 'date_start'));
+    const tagged = versions.map((v) => ({ v, language: attr(v.attrs, 'language') }));
+    const [first, ...rest] = tagged;
+    const extra = allLanguages
+      ? rest
+      : preferredLanguageRank
+        ? rest.filter((t) => t.language && preferredLanguageRank(t.language) >= 0)
+          .sort((x, y) => preferredLanguageRank(x.language) - preferredLanguageRank(y.language))
+        : [];
+    let kept = false;
+    for (const { v, language } of [first, ...extra]) {
+      const vbody = v.inner;
+      const title = part(vbody, 'Title');
+      if (!title) continue;
+      const place = part(vbody, 'Location');
+      const country = attr(element(vbody, 'Country')?.attrs ?? '', 'name');
+      const location = !country ? place : !place ? country : hasWholeWord(place, country) ? place : `${place}, ${country}`;
+      /** @type {import('./_types.js').Job} */
+      const job = { title, url, company: companyName, location };
+      if (deptName) job.department = deptName;
+      if (postedAt !== undefined) job.postedAt = postedAt;
+      if (language) job.language = language;
+      const extent = [...elements(vbody, 'Item')].find((i) => attr(i.attrs, 'type') === 'extent')?.inner;
+      if (extent) Object.assign(job, employmentTypeField(decodeEntities(extent).trim()));
+      // The identity is the payload's own id, never trimmed: a padded id gets none.
+      if (rawId === id && /^[1-9]\d{0,15}$/.test(rawId)) job.listingIdentity = { ats_provider: 'easycruit', board_slug: tenant, posting_id: rawId };
+      jobs.push(job);
+      kept = true;
+    }
+    if (kept) seen.add(url);
   }
   return jobs;
 }
@@ -156,6 +221,9 @@ export default {
       redirect: 'error',
       headers: { accept: 'application/xml,text/xml' },
     });
-    return parseEasycruitList(xml, tenant, entry.name);
+    return parseEasycruitList(xml, tenant, entry.name, {
+      allLanguages: ctx?.dedupIncludeLanguage === true,
+      preferredLanguageRank: typeof ctx?.preferredLanguageRank === 'function' ? ctx.preferredLanguageRank : null,
+    });
   },
 };
