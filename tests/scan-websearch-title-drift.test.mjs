@@ -97,3 +97,17 @@ for (const [label, actual, expected] of [
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+// The stored title carries the TSV formula escape ("- Designer" is written as
+// "'- Designer"); the released-offer key must compare the decoded title.
+{
+  const header = 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n';
+  const u = 'https://example.com/jobs/88';
+  const old = header + `${u}\t2026-11-04\twebsearch-api\t'- Designer\tAcme\tskipped_title\n`;
+  const literal = { url: u, source: 'websearch-api', title: "'- Designer", company: 'Acme', retitledSkip: true };
+  const decoded = { ...literal, title: '- Designer' };
+  if (unrecordedOffers([literal], 'skipped_title', old).length === 1) pass('a literal apostrophe title is not read as the escaped older title');
+  else fail('literal apostrophe title matched the escaped older title');
+  if (unrecordedOffers([decoded], 'skipped_title', old).length === 0) pass('the decoded older title still dedups');
+  else fail('decoded older title re-recorded');
+}
