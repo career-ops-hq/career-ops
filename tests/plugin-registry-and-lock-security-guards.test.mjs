@@ -98,7 +98,7 @@ test('loadRegistry and loadRegistryFiles skip array entries, non-regular files, 
   const loaded = loadRegistry(root);
   assert.ok(loaded.plugins.some((p) => p?.id === 'demo'));
   assert.equal(findInRegistry(root, 'demo')?.id, 'demo');
-  assert.ok(validateRegistry(root).some((problem) => /registry entry must be a JSON object/.test(problem)));
+  assert.ok(validateRegistry(root).some((problem) => /arr\.json: not a JSON object/.test(problem)));
 
   const legacyRoot = mkdtempSync(path.join(tmpdir(), 'co-reg-legacy-'));
   t.after(() => rmSync(legacyRoot, { recursive: true, force: true }));
