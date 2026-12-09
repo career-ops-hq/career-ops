@@ -141,6 +141,9 @@ func TestCanonicalizeLocation(t *testing.T) {
 		{raw: "Berlin, TX - N/A", expected: ""},
 		{raw: "Austin - TX - USA", expected: "Austin - TX - USA"},
 		{raw: "TX", expected: "TX"},
+		// A non-breaking space is the same separator as an ASCII one (#8831)
+		{raw: "Remote, TX\u00a0-\u00a0USA", expected: "Remote, TX - USA"},
+		{raw: "Remote\u00a0-\u00a0USA", expected: "Remote - USA"},
 	}
 
 	for _, tt := range tests {
