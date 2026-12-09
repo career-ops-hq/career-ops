@@ -85,7 +85,6 @@ function resolveTenant(entry) {
     return null;
   }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
-  if (parsed.port && parsed.port !== '443') return null;
   return peopleForceTenantOf(parsed.hostname);
 }
 
