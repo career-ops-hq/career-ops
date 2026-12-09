@@ -620,7 +620,7 @@ export const LANGUAGE_PARAMS = ['language', 'lang', 'locale'];
  *  @returns {{language: string, script: string}}
  */
 function stripFragmentLanguage(url) {
-  const match = /^#(!?)(\/jobs?\/[^/?#]+\/?)(?:\?([^#]*))?$/i.exec(url.hash);
+  const match = /^#(!?)((?:\/|detail\/)jobs?\/[^/?#]+\/?)(?:\?([^#]*))?$/i.exec(url.hash);
   if (!match?.[3]) return { language: '', script: '' };
   const frag = new URLSearchParams(match[3]);
   let language = '';

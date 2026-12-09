@@ -84,6 +84,12 @@ ok('lang in the fragment and lang in the query name the same job', () => {
     'https://jobs.example.com/careers#/jobs/123?lang=en',
     'https://jobs.example.com/careers?lang=en#/jobs/123'), 'same');
 });
+ok('a language query on a #detail/job/<id> route is folded like the other fragment routes', () => {
+  const base = 'https://acme.ripplehire.com/candidate/?token=t#detail/job/1001';
+  assert.equal(postingUrlRelation(`${base}?lang=en`, `${base}?lang=en-US`), 'same');
+  assert.equal(postingUrlRelation(`${base}?lang=en`, `${base}?lang=de`), 'distinct');
+  assert.equal(postingUrlRelation(`${base}?lang=en`, base), 'one-sided-language');
+});
 ok('a fragment language against the bare fragment job is one-sided', () => {
   assert.equal(postingUrlRelation(
     'https://jobs.example.com/careers#/jobs/123?lang=en',
