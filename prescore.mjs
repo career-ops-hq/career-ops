@@ -857,7 +857,7 @@ const CUR = `[$€£¥₹]|(?:${ISO_CODES.join('|')})`;
 // Cap grouped runs: without this bound the trailing-currency scan retries
 // every suffix of a long grouped number with no currency, taking quadratic time.
 // Five groups already exceed any plausible salary in supported currencies.
-const NUM = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?:[.,]\d+)?\s*[kK]?`;
+const NUM = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?:[.,]\d+)?(?:\s*[kK])?`;
 
 // Range connectors between the two bounds: "-"/"to" in English, "et"/"à" in
 // French ("entre 75 000 EUR et 90 000 EUR", "de 50 000 EUR à 70 000 EUR"),
@@ -868,7 +868,7 @@ const RANGE_CONNECTOR = '(?:[-–—~〜]|to|et|à|bis)';
 
 // Leading currency: "$120,000 - $150,000", "EUR 80k-100k", "£95,000".
 const COMP_LEAD_RE = new RegExp(
-  `(${CUR})\\s*(${NUM})(?:\\s*${RANGE_CONNECTOR}\\s*(?:${CUR})?\\s*(${NUM}))?`,
+  `(${CUR})\\s*(${NUM})(?:\\s*${RANGE_CONNECTOR}\\s*(?:(?:${CUR})\\s*)?(${NUM}))?`,
   'gi',
 );
 // Trailing currency: "80.000 - 100.000 EUR", "1,200,000 JPY". Symbols are not
@@ -878,7 +878,7 @@ const COMP_LEAD_RE = new RegExp(
 // EUR et 90 000 EUR"). Capture groups: 1 = lo, 2 = the code repeated after lo
 // (ignored), 3 = hi, 4 = the code that closes the match.
 const COMP_TRAIL_RE = new RegExp(
-  `\\b(${NUM})\\s*(?:(${ISO_CODES.join('|')}))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*((?:${ISO_CODES.join('|')})\\b|[€£])`,
+  `\\b(${NUM})(?:\\s*(${ISO_CODES.join('|')}))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*((?:${ISO_CODES.join('|')}|euros?)\\b|[€£])`,
   'gi',
 );
 
@@ -1202,21 +1202,95 @@ function isOpenLowerBound(before, after, hi) {
     || (!hi && /\b(?:from|starting\s+at|starts?\s+at|at\s+least)\s*$/i.test(before.trimEnd()));
 }
 
-// An explicit bonus, stipend or budget is not an annual pay band, even when
+// An explicit bonus, stipend, budget or company funding/revenue figure is not an annual pay band, even when
 // it exceeds the magnitude heuristic below. Choose the nearest label within
 // the same short clause so "Base $150k, bonus $50k" keeps its actual salary.
 // Unlabelled bands and localized salary wording remain accepted: requiring an
 // English salary keyword would turn ordinary non-English disclosures unknown.
-const COMP_KIND_RE = /\b(?:(bonus|stipend|allowance|budget|sign[- ]on)|salary|base(?:\s+pay)?|wages?|annual\s+pay|ctc|ote)\b/gi;
+const COMP_KIND_RE = /\b(?:(bonus|stipend|allowance|budget|sign[- ]on|raised|funding|funded|valuation|investment|series\s+[a-f]|revenue|arr)|salary|compensation|base(?:\s+pay)?|wages?|annual\s+pay|ctc|ote)\b/gi;
+const REVISION_AMOUNT = String.raw`(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*\d[\d.,]*(?:\s*(?:-|–|to)\s*\d[\d.,]*)?\s*(?:lpa|lakhs?|crores?|cr|k|m|l)?`;
+const REVISION_TO_RE = new RegExp(String.raw`^\s+(?:from\s+${REVISION_AMOUNT}\s+)?to\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*$`, 'iu');
+const REVISION_FROM_RE = /^\s+from\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*$/i;
+const REVISION_AMOUNT_RE = new RegExp(REVISION_AMOUNT, 'giu');
+// A clause that raises pay has no subject of its own. Aspect and voice words
+// ("was", "has been") and adverbs ("sharply", "hereby", "now") may stand
+// between the pay and "raised"; any other word before the verb is a subject.
+const REVISION_AUX = new Set(['was', 'is', 'were', 'are', 'be', 'been', 'being', 'has', 'have', 'had', 'will', 'shall', 'would', 'got', 'gets', 'get', 'to', 'not', 'then', 'now', 'also', 'just', 'again', 'further', 'later', 'soon', 'still', 'already', 'hereby', 'thus', 'therefore', 'hence', 'once', 'twice', 'recently', 'currently', 'effectively']);
+const REVISION_PRONOUN = new Set(['we', 'they', 'i', 'he', 'she', 'it', 'you', 'who', 'which']);
+// A subordinator opens a new clause that must bring its own subject.
+const CLAUSE_OPENER = /^(?:when|whenever|while|since|because|that|as|if|where|until|though|although|once)$/i;
+// "after" and "before" are salary modifiers only before a pay noun ("after
+// tax", "before deductions"). Anything else after them is a clause of its own
+// ("after Acme raised", "after the round raised", "after we raised").
+const PREPOSITION_OPENER = /^(?:after|before)$/i;
+const PAY_MODIFIERS = new Set(['annual', 'yearly', 'quarterly', 'monthly', 'performance', 'midyear', 'mid-year', 'year-end', 'first', 'second', 'final', 'formal', 'salary', 'compensation', 'pay', 'probation', 'six-month', 'three-month']);
+const PAY_NOUNS = new Set(['tax', 'taxes', 'deduction', 'deductions', 'bonus', 'bonuses', 'commission', 'commissions', 'relocation', 'probation', 'review', 'reviews', 'appraisal', 'appraisals', 'incentive', 'incentives', 'benefits', 'allowances', 'allowance', 'pf', 'epf', 'esop', 'esops', 'equity', 'stock', 'rsu', 'rsus', 'overtime', 'onboarding', 'joining', 'training', 'confirmation']);
+const PAY_DETERMINERS = new Set(['the', 'a', 'an', 'our', 'your', 'their', 'its', 'his', 'her', 'this', 'each', 'every']);
+// A pay noun phrase: optional qualifiers, then a pay noun ("annual review",
+// "tax", "performance appraisal"). Anything else is the start of a clause.
+function followsPayNounPhrase(tokens, from) {
+  for (let i = from; i < tokens.length; i += 1) {
+    const t = tokens[i].toLowerCase();
+    if (PAY_NOUNS.has(t)) return true;
+    if (!PAY_MODIFIERS.has(t) && !PAY_DETERMINERS.has(t)) return false;
+  }
+  return false;
+}
+/**
+ * The text between a pay label and "raised". Inside the label's own noun
+ * phrase ("Salary for our team raised to") the label governs. After a comma, a
+ * previous amount or a subordinator, "raised" is a revision only when that
+ * clause is subjectless: tokens are dropped when they are adverbs or aspect
+ * words, and any word left over is a subject ("we", "our team", "investors").
+ * Without a boundary, a subject pronoun still rejects.
+ */
+function isPayRevisionLead(gap) {
+  const amounts = gap.match(REVISION_AMOUNT_RE) || [];
+  if (amounts.filter((x) => /\d/.test(x)).length > 1) return false;
+  const marked = gap.replace(REVISION_AMOUNT_RE, ' , ');
+  if (!/^[\p{L}\s,'’-]*$/u.test(marked)) return false;
+  const tokens = marked.replace(/,/g, ' , ').split(/\s+/).filter(Boolean);
+  let start = 0;
+  let boundary = false;
+  tokens.forEach((tok, i) => {
+    const opens = CLAUSE_OPENER.test(tok)
+      || (PREPOSITION_OPENER.test(tok) && !followsPayNounPhrase(tokens, i + 1));
+    if (tok === ',' || opens) { start = i + 1; boundary = true; }
+  });
+  const clause = tokens.slice(start).map((t) => t.toLowerCase().replace(/['’]s$/, ''));
+  if (boundary) {
+    return clause.every((t) => REVISION_AUX.has(t) || /^[a-z]+ly$/.test(t));
+  }
+  return !clause.some((t) => REVISION_PRONOUN.has(t));
+}
+// A pay label can sit a determiner and a pay noun phrase before "raised"
+// ("Salary before the annual review raised to"), past CONTEXT_CHARS.
+const REVISION_REACH = 24;
 function isNonSalaryFigure(text, index, length) {
-  const before = text.slice(Math.max(0, index - CONTEXT_CHARS), index).split(/\n|[;!?]|\.\s/).at(-1);
+  const before = text.slice(Math.max(0, index - CONTEXT_CHARS - REVISION_REACH), index).split(/\n|[;!?]|\.\s/).at(-1);
   const after = text.slice(index + length, index + length + CONTEXT_CHARS).split(/\n|[;!?]|\.\s/, 1)[0];
   const context = before + ' '.repeat(length) + after;
   let closest = Infinity;
   let nonSalary = false;
+  // End of the pay label that directly governs the next match, or -1.
+  let payLabelEnd = -1;
   for (const match of context.matchAll(COMP_KIND_RE)) {
     if (match.index >= before.length + length
       && /\b(?:plus|and|with)\b/i.test(context.slice(before.length + length, match.index))) continue;
+    // "Salary raised to ₹8 LPA" is a pay revision, not company capital. A
+    // "raised" is a revision when a pay label governs it: the text between them
+    // is words, plus at most the previous amount ("Salary ₹8 LPA was raised to
+    // ₹18 LPA", "Base ₹8 LPA, raised to ₹10 LPA"), with no company subject
+    // ("Base ₹8 LPA, we raised to INR 10 crore" is funding). Its "to" must lead
+    // straight into the figure, optionally after "from <amount>". "We raised
+    // to date $10M" and "We raised to $10M" keep the funding label.
+    const raisedGoverned = match[1] && /^raised$/i.test(match[1]) && payLabelEnd >= 0
+      && isPayRevisionLead(context.slice(payLabelEnd, match.index));
+    if (!match[1]) payLabelEnd = match.index + match[0].length;
+    else if (!raisedGoverned) payLabelEnd = -1;
+    if (match[1] && raisedGoverned && match.index + match[0].length <= before.length
+      && (REVISION_TO_RE.test(context.slice(match.index + match[0].length, before.length))
+        || REVISION_FROM_RE.test(context.slice(match.index + match[0].length, before.length)))) continue;
     const distance = match.index < before.length
       ? before.length - match.index - match[0].length
       : match.index - before.length - length;
@@ -1238,11 +1312,25 @@ function isNonSalaryFigure(text, index, length) {
  * reached only through a connector, so a long digit run cannot make the two
  * number groups backtrack against each other.
  */
-const LPA_NUM = String.raw`\d{1,4}(?:\.\d+)?`;
-const LPA_RE = new RegExp(`\\b(${LPA_NUM})(?:\\s*(?:[-–—]|to)\\s*(${LPA_NUM}))?\\s*lpa\\b`, 'gi');
+const LPA_NUM = String.raw`(?:\d{1,4}(?:\.\d+)?|\.\d+)`;
+// A figure starts at a digit or a leading dot (".5"), never inside another number;
+// "Rs.5" is the rupee abbreviation followed by 5.
+const LPA_START = String.raw`(?:(?<![\w.])|(?<=\bRs\.))`;
+const LPA_BOUND_CURRENCY = String.raw`(?:(?:₹|INR|Rs\.?)\s*)?`;
+const LPA_RE = new RegExp(`${LPA_START}(${LPA_NUM})(?:\\s*(?:[-–—]|to)\\s*${LPA_BOUND_CURRENCY}(${LPA_NUM}))?\\s*lpa\\b`, 'gi');
 /** The same notation in a single profile value, where one match is all that is wanted. */
 const LPA_FLOOR_RE = new RegExp(LPA_RE.source, 'i');
 const LPA_MULTIPLIER = 100_000;
+/**
+ * "₹18 lakhs", "INR 12-15 lakh", "18 lakh per annum", "₹1.8 crore". Unlike
+ * "LPA" these words carry no cadence or currency of their own, so a figure
+ * counts only with an Indian currency marker in front of it or an annual
+ * marker behind it: "15 lakh users" and "10 crore downloads" stay out.
+ */
+const LAKH_RE = new RegExp(`${LPA_START}(${LPA_NUM})(?:(?:[ \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]*(lakhs?|lacs?|crores?|cr))?\\s*(?:[-–—]|to)\\s*${LPA_BOUND_CURRENCY}(${LPA_NUM}))?[ \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]*(lakhs?|lacs?|crores?|cr)\\b\\.?`, 'gi');
+const LAKH_CURRENCY_BEFORE_RE = /(?:₹|\bINR|\bRs\.?)\s*$/i;
+const LAKH_ANNUAL_AFTER_RE = /^\s*(?:per\s+annum|p\.?\s?a\.?|per\s+year|annually|yearly|\/\s*(?:yr|year))\b(?!\s+active\b)/i;
+const LAKH_MULTIPLIERS = { lakh: 100_000, lac: 100_000, crore: 10_000_000, cr: 10_000_000 };
 
 /**
  * A stated annual figure smaller than this fraction of the user's own floor is
@@ -1262,6 +1350,7 @@ const PLAUSIBLE_FLOOR_FRACTION = 0.25;
 function toCurrencyCode(token) {
   if (!token) return null;
   const trimmed = String(token).trim();
+  if (/^euros?$/i.test(trimmed)) return 'EUR';
   return SYMBOL_CURRENCY[trimmed] ?? (/^[A-Za-z]{3}$/.test(trimmed) ? trimmed.toUpperCase() : null);
 }
 
@@ -1304,6 +1393,22 @@ export function extractJdComp(jdText) {
   const leading = [...text.matchAll(COMP_LEAD_RE)];
   const trailingAll = [...text.matchAll(COMP_TRAIL_RE)];
   const lpa = [...text.matchAll(LPA_RE)];
+  for (const m of text.matchAll(LAKH_RE)) {
+    const before = text.slice(Math.max(0, m.index - 12), m.index).split(/\r?\n/).at(-1);
+    const after = text.slice(m.index + m[0].length, m.index + m[0].length + 20);
+    if (!LAKH_CURRENCY_BEFORE_RE.test(before) && !LAKH_ANNUAL_AFTER_RE.test(after)) continue;
+    // groups: 1 low, 2 optional unit after the low bound ("10 lakh - 2 crore"), 3 high, 4 unit
+    const multiplierOf = (u) => LAKH_MULTIPLIERS[u.toLowerCase().replace(/s$/, '')];
+    const hiMultiplier = multiplierOf(m[4]);
+    lpa.push(Object.assign([m[0], m[1], m[3]], {
+      index: m.index,
+      loMultiplier: m[2] ? multiplierOf(m[2]) : hiMultiplier,
+      hiMultiplier,
+    }));
+  }
+  // A figure the LPA or lakh notation already reads ("₹18 LPA") is not also a
+  // currency-led figure: that read it as 18 rupees next to the real 1,800,000.
+  const overlapsUnit = (m) => lpa.some((u) => m.index < u.index + u[0].length && u.index < m.index + m[0].length);
   // "from US$120,000 to US$150,000": the second bound carries its own glued
   // country letters, which the range pattern cannot consume, so read it as the
   // top of the same range instead of a separate figure below an open "from".
@@ -1312,7 +1417,7 @@ export function extractJdComp(jdText) {
   const leadingItems = [];
   let consumedTo = -1;
   for (const m of leading) {
-    if (m.index < consumedTo) continue;
+    if (m.index < consumedTo || overlapsUnit(m)) continue;
     const tail = m[3] === undefined ? rangeTail.exec(text.slice(m.index + m[0].length)) : null;
     const full = tail ? m[0] + tail[0] : '';
     if (tail && !/[\r\n]/.test(full.trim())) {
@@ -1334,7 +1439,7 @@ export function extractJdComp(jdText) {
   }
   // "€60.000 – 80.000 €" is one band: a trailing symbol match that sits inside
   // a leading one would report it twice.
-  const trailing = trailingAll.filter((m) => !/^[€£]$/.test(m[4]) || !leadingItems.some((item) => m.index < item.match.index + item.match[0].length && item.match.index < m.index + m[0].length));
+  const trailing = trailingAll.filter((m) => !overlapsUnit(m)).filter((m) => !/^[€£]$/.test(m[4]) || !leadingItems.some((item) => m.index < item.match.index + item.match[0].length && item.match.index < m.index + m[0].length));
   const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...leadingItems.map((item) => item.match), ...trailing, ...lpa]);
   const annual = [];
   let nonAnnual = null;
@@ -1390,9 +1495,10 @@ export function extractJdComp(jdText) {
     const { before, after } = figureContext(text, m.index, m[0].trimEnd().length);
     annual.push({
       index: m.index,
-      min: Math.min(lo, hi) * LPA_MULTIPLIER,
-      max: Math.max(lo, hi) * LPA_MULTIPLIER,
-      open: isOpenLowerBound(before, after, m[2]),
+      min: Math.min(lo * (m.loMultiplier ?? LPA_MULTIPLIER), hi * (m.hiMultiplier ?? LPA_MULTIPLIER)),
+      max: Math.max(lo * (m.loMultiplier ?? LPA_MULTIPLIER), hi * (m.hiMultiplier ?? LPA_MULTIPLIER)),
+      // "from ₹18 LPA": the currency mark sits between the cue and the figure.
+      open: isOpenLowerBound(before.replace(LAKH_CURRENCY_BEFORE_RE, ''), after, m[2]),
       currency: 'INR',
       raw: m[0].trim() + (/^\s*\+/.test(after) ? '+' : ''),
       nonSalary: isNonSalaryFigure(text, m.index, m[0].length),
