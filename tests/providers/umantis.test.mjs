@@ -66,7 +66,8 @@ for (const bad of [
   check(jobs.every((j) => !('listingIdentity' in j)), 'no listingIdentity (the only id is inside the url)');
   check(parseListPage(page([row(1, 'T')], null), HOST, 'X').next === null, 'an inactive NextLink is the last page');
   check(parseListPage(page([row(1, 'T')], '?evil=1&x=2'), HOST, 'X').next === null, 'a NextLink that is not a tc<id>=p<n> query is ignored');
-  check(parseListPage(`<table-navigation initial-data-string="{bad"></table-navigation><table class="tableaslist"></table>`, HOST, 'X').next === null, 'an unparsable pager is the last page, not an error');
+  try { parseListPage(`<html><table-navigation initial-data-string="{not json"></table-navigation><table class="tableaslist">${row(1, 'T')}</table></html>`, HOST, 'X'); fail('a malformed pager should throw'); } catch (e) { check(/^umantis: .*not valid JSON/.test(e.message), 'a present but malformed pager throws instead of reading as the last page'); }
+  try { parseListPage('<html><body>Umantis is down for maintenance</body></html>', HOST, 'X'); fail('a vendor-name-only page should throw'); } catch (e) { check(/not an Umantis job list/.test(e.message), 'a page that only names the vendor is not a job list'); }
 }
 
 // ── empty vs broken ──
@@ -105,9 +106,9 @@ const makeCtx = (pages, log = []) => ({
 }
 {
   const log = [];
-  const same = page([row(1, 'One')], N2);
-  const jobs = await umantis.fetch(entry, makeCtx(new Map([[U, same], [`${U}${N2}`, same]]), log));
-  check(jobs.length === 1 && log.length === 2, 'a page that adds nothing new ends the walk');
+  const pages = new Map([[U, page([row(1, 'One')], N2)], [`${U}${N2}`, page([row(1, 'One')], N3)], [`${U}${N3}`, page([row(5, 'Five')], null)]]);
+  const jobs = await umantis.fetch(entry, makeCtx(pages, log));
+  check(jobs.length === 2 && log.length === 3 && !jobs.truncated, 'a duplicate-only page with an active next link does not end the walk');
 }
 {
   const log = [];

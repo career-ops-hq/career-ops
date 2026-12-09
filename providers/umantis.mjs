@@ -37,7 +37,8 @@ const DEFAULT_MAX_PAGES = 50;
 const MAX_PAGES_CAP = 200;
 const INTER_PAGE_DELAY_MS = 250;
 const NEXT_QUERY_RE = /^\?tc\d+=p\d+(?:&_search_token\d+=\d+)?$/;
-const MARKER_RE = /HSTable|tableaslist|table-as-list|umantis/i;
+// Structural listing markup only: the vendor name alone ("Umantis maintenance") is not a job list.
+const MARKER_RE = /HSTable|tableaslist|table-as-list|<table-navigation\b/i;
 
 /** @param {unknown} raw @returns {string | null} */
 function hostOf(raw) {
@@ -114,12 +115,17 @@ export function parseListPage(html, host, company) {
   let next = null;
   const nav = /<table-navigation\b[^>]*\binitial-data-string="([^"]*)"/i.exec(source)?.[1];
   if (nav) {
+    let data;
     try {
-      const data = JSON.parse(decodeEntities(nav));
-      const link = data?.NextLink;
-      const q = typeof link?.EnhancedUrl === 'string' ? decodeEntities(link.EnhancedUrl).replace(/#.*$/, '') : '';
-      if (link?.FieldIsActive !== 0 && NEXT_QUERY_RE.test(q)) next = q;
-    } catch { /* no usable pager: this is the last page */ }
+      data = JSON.parse(decodeEntities(nav));
+    } catch {
+      // A present pager we cannot read is not "the last page": stopping here would return a partial board as complete.
+      throw new Error('umantis: the table-navigation pager data is not valid JSON — the listing markup changed');
+    }
+    const link = data?.NextLink;
+    // A valid pager whose next link is inactive (or absent) is the normal last page.
+    const q = typeof link?.EnhancedUrl === 'string' ? decodeEntities(link.EnhancedUrl).replace(/#.*$/, '') : '';
+    if (link?.FieldIsActive !== 0 && NEXT_QUERY_RE.test(q)) next = q; // any other URL is never followed
   }
   return { jobs, links, next };
 }
@@ -156,14 +162,14 @@ export default {
       if (links > 0 && parsed.length === 0) {
         throw new Error(`umantis: ${url} links to vacancies but no row could be parsed — the listing markup changed`);
       }
-      let fresh = 0;
       for (const job of parsed) {
         if (seen.has(job.url)) continue;
         seen.add(job.url);
         jobs.push(job);
-        fresh++;
       }
-      if (fresh === 0 || !next) break;
+      // The pager decides. A page repeating earlier vacancies may still link onward; the page
+      // ceiling bounds a source that keeps linking.
+      if (!next) break;
       query = next;
       if (page === maxPages && entryMax <= ctxMax) capped = true;
     }
