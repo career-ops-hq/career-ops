@@ -63,12 +63,16 @@ export function parseCareersPage(html, host, companyName) {
     const cut = part.search(/<div\b[^>]*\bclass=["']job-description["']/i);
     const block = cut > 0 ? part.slice(0, cut) : part;
     const link = block.match(/\bhref=["']\/job\/(\d+)(?:\/([A-Za-z0-9-]+))?["']/);
-    const id = block.match(/\bdata-job-id=["'](\d+)["']/)?.[1] ?? link?.[1];
+    const payloadId = block.match(/\bdata-job-id=["'](\d+)["']/)?.[1];
+    const id = payloadId ?? link?.[1];
     const title = cellText(block.match(/<h2\b[^>]*>([\s\S]*?)<\/h2>/i)?.[1] ?? '');
     if (!id || !title || seen.has(id)) continue;
     seen.add(id);
     const location = cellText(block.match(/<div\b[^>]*\bclass=["']job-location["'][^>]*>([\s\S]*?)<\/div>/i)?.[1] ?? '');
-    jobs.push({ title, url: `https://${host}/job/${id}${link && link[1] === id && link[2] ? `/${link[2]}` : ''}`, company: companyName, location });
+    jobs.push({ title, url: `https://${host}/job/${id}${link && link[1] === id && link[2] ? `/${link[2]}` : ''}`, company: companyName, location,
+      // The stable per-posting id is data-job-id; the link-derived fallback id carries no identity.
+      ...(payloadId ? { listingIdentity: { ats_provider: 'hiringthing', board_slug: host.split('.')[0], posting_id: payloadId } } : {}),
+    });
   }
   if (linkCount > 0 && jobs.length === 0) {
     throw new Error(`hiringthing: ${companyName} listed ${linkCount} posting links but no posting could be read — markup changed?`);

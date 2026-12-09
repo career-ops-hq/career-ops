@@ -38,6 +38,8 @@ try {
   const [a, b] = jobs;
   if (a.title === 'Line Cook & Prep') pass('entities in the title are decoded'); else fail(`title=${a.title}`);
   if (a.url === `https://${HOST}/job/11/line-cook` && a.company === 'Acme Example' && a.location === 'Springfield, IL' && b.location === 'Remote' && !('description' in a) && !('postedAt' in a)) pass('url rebuilt on the board host; the description teaser is not used as a description'); else fail(`a=${JSON.stringify(a)}`);
+  const fb = mod.parseCareersPage(page([job(31, 'No payload id').replace(' data-job-id="31"', '')]), HOST, 'A');
+  if (JSON.stringify(jobs[0].listingIdentity) === JSON.stringify({ ats_provider: 'hiringthing', board_slug: 'acme-example', posting_id: '11' }) && fb.length === 1 && !('listingIdentity' in fb[0])) pass('listingIdentity from data-job-id; none for a link-derived fallback id'); else fail(`identity=${JSON.stringify(jobs[0].listingIdentity)} fb=${JSON.stringify(fb)}`);
   const odd = mod.parseCareersPage(page([job(21, 'Odd slug', 'X', 'a b?c')]), HOST, 'A');
   if (odd.length === 1 && odd[0].url === `https://${HOST}/job/21`) pass('a host-controlled slug with unsafe characters is not copied into the url'); else fail(`odd=${JSON.stringify(odd)}`);
   if (mod.parseCareersPage(EMPTY, HOST, 'A').length === 0) pass('a HiringThing page with no postings is an empty board'); else fail('empty board');
