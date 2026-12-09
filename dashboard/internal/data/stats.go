@@ -145,6 +145,15 @@ func canonicalPart(part string) string {
 	if p == "" {
 		return ""
 	}
+	// A spaced dash separates words of casing inside one component too:
+	// "Austin, TX - USA" carries a two-letter state and a region in one part.
+	if strings.Contains(p, " - ") {
+		segments := strings.Split(p, " - ")
+		for i, segment := range segments {
+			segments[i] = canonicalPart(segment)
+		}
+		return strings.Join(segments, " - ")
+	}
 	if canon, ok := regionAcronyms[strings.ToLower(p)]; ok {
 		return canon
 	}
@@ -168,6 +177,11 @@ func CanonicalizeLocation(raw string) string {
 			segments := strings.Split(loc, " - ")
 			for i, segment := range segments {
 				segments[i] = CanonicalizeLocation(segment)
+				// A component the whole-label filter rejects rejects the
+				// location: "Department of CS - USA" is not a place.
+				if segments[i] == "" {
+					return ""
+				}
 			}
 			return strings.Join(segments, " - ")
 		}
