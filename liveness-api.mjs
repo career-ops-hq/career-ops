@@ -393,7 +393,9 @@ const ATS_PROVIDERS = [
     // tenant's per-vacancy JSON (/careers/v/<id>.json). It answers 200 with the
     // vacancy and 404 {"error":"Not found"} once the vacancy is closed, as the
     // posting page itself does; an unknown tenant redirects to /404, which the
-    // request refuses, so it stays inconclusive.
+    // request refuses, so it stays inconclusive. Only that 404 body proves
+    // closure; any other answer is inconclusive.
+    api404Authoritative: false,
     match(u) {
       const tenant = peopleForceTenantOf(u.hostname);
       if (!tenant) return null;

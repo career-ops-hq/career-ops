@@ -94,6 +94,7 @@ test('another id, other bodies and other answers stay inconclusive', async () =>
     [vacancy({ title: '' }), 200],
     [{ error: 'Something else' }, 404],
     [{}, 404],
+    [{}, 410],
     [{}, 500],
   ]) {
     const verdict = await withFetch(async () => json(body, status), () => checkLivenessViaApi(POSTING));
