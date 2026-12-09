@@ -844,7 +844,9 @@ const CURRENCY_WORDS = Object.freeze({
 const INDIAN_SCALE = Object.freeze({ lakh: 100_000, lac: 100_000, crore: 10_000_000, cr: 10_000_000 });
 const INDIAN_SCALE_RE = /^\s*(lakhs?|lacs?|crores?|crs?)\b/i;
 // The same word when it is the figure's only marker: "Compensation: 24 lakhs".
-const INDIAN_SCALE_FIGURE_RE = /\b(\d{1,2}(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|crs?)\b/gi;
+// The numeric run is whole, so "125.5 lakhs" is 12,550,000 and not the 5 that
+// follows the decimal point, and it cannot start inside a longer number (#8922).
+const INDIAN_SCALE_FIGURE_RE = /(?<![\d.])(\d+(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|crs?)\b/gi;
 
 // "A$140,000", "C$150,000", "NZ$": a dollar sign with the country letters glued
 // to it names that country's dollar, not the US one. "US$" stays USD.
@@ -1281,6 +1283,9 @@ const PLAUSIBLE_FLOOR_FRACTION = 0.25;
 function toCurrencyCode(token) {
   if (!token) return null;
   const trimmed = String(token).trim();
+  // Postings write the rupee marker as Rs., rs. and RS. The table holds one
+  // spelling, and the patterns find all of them, so resolve it here (#8922).
+  if (/^rs\.?$/i.test(trimmed)) return 'INR';
   return SYMBOL_CURRENCY[trimmed]
     ?? CURRENCY_WORDS[trimmed.toLowerCase()]
     ?? (/^[A-Za-z]{3}$/.test(trimmed) ? trimmed.toUpperCase() : null);
@@ -1356,7 +1361,20 @@ export function extractJdComp(jdText) {
   // "€60.000 – 80.000 €" is one band: a trailing symbol match that sits inside
   // a leading one would report it twice.
   const trailing = trailingAll.filter((m) => !/^[€£]$/.test(m[4]) || !leadingItems.some((item) => m.index < item.match.index + item.match[0].length && item.match.index < m.index + m[0].length));
-  const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...leadingItems.map((item) => item.match), ...trailing, ...lpa]);
+  // A figure whose only marker is the scale word ("Compensation: 24 lakhs"):
+  // no currency token, so none of the patterns above sees it (#8922). Its match
+  // objects are made here so the cadence lookup can see them too: "24 lakhs per
+  // month" is a monthly rate, not an annual one.
+  const scaleOnly = [];
+  for (const m of text.matchAll(INDIAN_SCALE_FIGURE_RE)) {
+    const before = text.slice(Math.max(0, m.index - 8), m.index);
+    // A currency already in front of it belongs to the passes above.
+    if (new RegExp(`(?:${CUR})\\s*$`, 'i').test(before)) continue;
+    if (!Number.isFinite(Number(m[1]))) continue;
+    if (!INDIAN_SCALE[m[2].toLowerCase().replace(/s$/, '')]) continue;
+    scaleOnly.push(m);
+  }
+  const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...leadingItems.map((item) => item.match), ...trailing, ...lpa, ...scaleOnly]);
   const annual = [];
   let nonAnnual = null;
 
@@ -1410,17 +1428,9 @@ export function extractJdComp(jdText) {
 
   for (const item of leadingItems) consider(item.match, item.token, item.lo, item.hi);
   for (const m of trailing) consider(m, m[4], m[1], m[3]);
-  // A figure whose only marker is the scale word ("Compensation: 24 lakhs"):
-  // no currency token, so none of the patterns above sees it (#8922).
-  const scaleOnly = [...text.matchAll(INDIAN_SCALE_FIGURE_RE)];
   for (const m of scaleOnly) {
-    const before = text.slice(Math.max(0, m.index - 8), m.index);
-    // A currency already in front of it belongs to the passes above.
-    if (new RegExp(`(?:${CUR})\\s*$`, 'i').test(before)) continue;
     const lo = Number(m[1]);
-    if (!Number.isFinite(lo)) continue;
     const scale = INDIAN_SCALE[m[2].toLowerCase().replace(/s$/, '')];
-    if (!scale) continue;
     const { before: ctxBefore, after: ctxAfter } = figureContext(text, m.index, m[0].trimEnd().length);
     if (hasNonAnnualCadence(m)) {
       nonAnnual ??= { raw: m[0].trim() };

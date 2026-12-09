@@ -30,6 +30,11 @@ try {
   one('Rs. 18 lakh per annum', 1_800_000, 1_800_000, 'INR');
   one('INR 1.8 Cr', 18_000_000, 18_000_000, 'INR');
   one('Compensation: 24 lakhs', 2_400_000, 2_400_000, 'INR');
+  one('Compensation: 125.5 lakhs', 12_550_000, 12_550_000, 'INR');
+
+  // ── The rupee marker is written in any case ──────────────────────────────
+  one('Salary: rs. 1800000', 1_800_000, 1_800_000, 'INR');
+  one('Salary: RS. 1800000', 1_800_000, 1_800_000, 'INR');
 
   // ── LPA is read once, by the pass that knows what it means ───────────────
   one('₹18 LPA', 1_800_000, 1_800_000, 'INR');
@@ -61,6 +66,9 @@ try {
   const monthly = extractJdComp('₹18 lakhs per month');
   if (monthly.annual.length === 0 && monthly.nonAnnual) pass('a monthly Indian figure is not an annual band');
   else fail(`monthly Indian figure → ${JSON.stringify(monthly)}`);
+  const monthlyScaleOnly = extractJdComp('Compensation: 24 lakhs per month');
+  if (monthlyScaleOnly.annual.length === 0 && monthlyScaleOnly.nonAnnual) pass('a monthly scale-only figure is not an annual band');
+  else fail(`monthly scale-only figure → ${JSON.stringify(monthlyScaleOnly)}`);
 } catch (err) {
   fail(`prescore Indian notation suite threw: ${err && err.stack ? err.stack : err}`);
 }

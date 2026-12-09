@@ -100,6 +100,11 @@ try {
   check('Junior Talent Director', 'senior');
   check('Junior Talent Lead', 'senior');
   check('Entry-Level Program Director', 'senior');
+  // The bridge noun in a later clause names the person the role sits beside:
+  // "Office of the Jr. Program Director" is where an intern works (#8922).
+  check('Intern, Office of the Jr. Program Director', 'intern');
+  check('Jr. Program Director', 'senior');
+  check('Jr. Program Coordinator', 'entry');
 
   // ── Guard (b) scoping: bridge noun present but NO trailing senior noun → stays at level marker ──
   // These cases prove the guard does not overreach. Removing the trailing-noun

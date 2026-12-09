@@ -33,6 +33,9 @@ try {
   check(under('You will need a decade of experience building web services.'), 10);
   check(under('You will need two decades of backend experience.'), 20);
   check(under('You will need decades of experience with distributed systems.'), 20);
+  check(under('You bring a full decade of experience.'), 10);
+  check(under('You have been building web services for a decade of professional experience.'), 10);
+  check(under('You bring two decades of experience deploying services in production.'), 20);
 
   // ── A decade range keeps both bounds ─────────────────────────────────────
   check(under('1–2 decades of experience required.'), 10, 20);
@@ -46,7 +49,7 @@ try {
   }
 
   // ── A pay phrase and a platform's age are not bars ───────────────────────
-  for (const text of ['Experience-based salary: $100K a year', 'The platform has run for two decades in production.']) {
+  for (const text of ['Experience-based salary: $100K a year', 'The platform has run for two decades in production.', 'The platform has run for two decades.']) {
     const req = parseYearsRequirement(under(text));
     if (req.mentions.length === 0) pass(`${JSON.stringify(text)} is not a bar`);
     else fail(`${JSON.stringify(text)} -> ${JSON.stringify(req.mentions)}`);
@@ -58,6 +61,8 @@ try {
   // ── A line that holds only "a year" is a bar, not a heading ──────────────
   check(under('Requirements:\n\na year\n\nWe move fast.'), 1);
   check(under('You have a year of experience.'), 1);
+  check(under('Requirements:\n\na year.'), 1);
+  check(under('A full year.'), 1);
 
   // ── Unchanged: the figures that already worked ───────────────────────────
   check(under('5+ years of experience required.'), 5);

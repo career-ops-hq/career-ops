@@ -116,8 +116,11 @@ const SINGLE_YEAR_RE = /\b(?:a|an|one)\s+(?:full\s+)?year\b/gi;
 const DECADE_NUM = '(?:\\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten)';
 const DECADE_RE = new RegExp(`\\b(?:(${DECADE_NUM})\\s*(?:[-\u2013\u2014~]|to)\\s*)?(?:(${DECADE_NUM})\\s+)?decades?\\b`, 'gi');
 // The product's own age, not the candidate's bar: "the platform has run for two
-// decades in production" (#8922).
-const DECADE_HISTORY = /\b(?:has|have|had)\s+(?:run|ran|been|operated|operating|served|existed)\b|\bin production\b|\bsince\s+(?:19|20)\d{2}\b/i;
+// decades in production" (#8922). The history verb has to lead the mention and
+// "in production" has to follow it, so a candidate's own tenure still counts:
+// "two decades of experience deploying services in production" is a bar.
+const DECADE_HISTORY_LEAD = /\b(?:has|have|had)\s+(?:run|ran|been|operated|operating|served|existed)\b|\bsince\s+(?:19|20)\d{2}\b/i;
+const DECADE_HISTORY_TRAIL = /^\s*(?:in|of)\s+production\b/i;
 const decadeCount = (token) => {
   if (!token) return null;
   const t = token.toLowerCase();
@@ -455,7 +458,7 @@ function mentionsIn(sentence, sectionKind) {
     // A line that says only "a year" states a bar; anything else needs the
     // experience named in the same sentence (#8817).
     if (/^(?:'s|')?\s*(?:[,;:.)]|$)/.test(trail) && !/\bexp(?:erience)?\b/i.test(sentence)
-      && !/^(?:a|an|one)\s+(?:full\s+)?year$/i.test(sentence.trim())) return;
+      && !/^(?:a|an|one)\s+(?:full\s+)?year\s*[.!?]?$/i.test(sentence.trim())) return;
     const scale = months ? 1 / 12 : 1;
     const lo = Math.round(floor * scale * 10) / 10;
     const hi = ceiling === null ? null : Math.round(ceiling * scale * 10) / 10;
@@ -503,24 +506,31 @@ function mentionsIn(sentence, sectionKind) {
     // the experience it is about, and an empty trail counts only when the whole
     // sentence is that phrase ("$100K a year" is pay, not a bar) (#8817, #8922).
     const yearTrail = sentence.slice(at + m[0].length);
-    const bareYear = /^(?:a|an|one)\s+(?:full\s+)?year$/i.test(sentence.trim());
-    if (yearTrail.trim() === '' ? !bareYear : !SINGLE_YEAR_TRAIL.test(yearTrail)) continue;
+    // "a year." states the same bar as "a year": the stop is the sentence's,
+    // not part of what follows the figure (#8922).
+    const bareYear = /^(?:a|an|one)\s+(?:full\s+)?year\s*[.!?]?$/i.test(sentence.trim());
+    const yearTail = yearTrail.replace(/^[.!?]+/, '').trim();
+    if (yearTail === '' ? !bareYear : !SINGLE_YEAR_TRAIL.test(yearTrail)) continue;
     consider(at, at + m[0].length, 1, null, 'year');
   }
 
-  if (!DECADE_HISTORY.test(sentence)) {
-    for (const m of sentence.matchAll(DECADE_RE)) {
-      const at = m.index ?? 0;
-      if (found.some(f => at >= f.at && at < f.end)) continue;
-      // "1-2 decades" is a range; a bare plural ("decades of experience") is a
-      // floor of two, the smallest honest reading.
-      const lo = decadeCount(m[1]);
-      const hi = decadeCount(m[2]);
-      const floor = lo ?? hi ?? 2;
-      const ceiling = lo !== null && hi !== null ? hi : null;
-      if (!Number.isFinite(floor) || floor <= 0) continue;
-      consider(at, at + m[0].length, floor * 10, ceiling === null ? null : ceiling * 10, 'year');
-    }
+  for (const m of sentence.matchAll(DECADE_RE)) {
+    const at = m.index ?? 0;
+    if (found.some(f => at >= f.at && at < f.end)) continue;
+    // "You have been building services for a decade" is the candidate's own
+    // tenure, however the verb is spelled; the history reading needs a subject
+    // other than the person being addressed.
+    const lead = sentence.slice(0, at);
+    if ((!/\byou\b/i.test(lead) && DECADE_HISTORY_LEAD.test(lead)) || DECADE_HISTORY_TRAIL.test(sentence.slice(at + m[0].length))) continue;
+    // "1-2 decades" is a range; a bare plural ("decades of experience") is a
+    // floor of two, the smallest honest reading, and a bare singular ("a full
+    // decade") is one.
+    const lo = decadeCount(m[1]);
+    const hi = decadeCount(m[2]);
+    const floor = lo ?? hi ?? (/decades$/i.test(m[0]) ? 2 : 1);
+    const ceiling = lo !== null && hi !== null ? hi : null;
+    if (!Number.isFinite(floor) || floor <= 0) continue;
+    consider(at, at + m[0].length, floor * 10, ceiling === null ? null : ceiling * 10, 'year');
   }
 
   const zh = sentence.includes('年') && ZH_EXPERIENCE.test(sentence) ? zhMentionsIn(sentence, sectionKind) : [];

@@ -160,7 +160,14 @@ export function classifyTier(title) {
   // adjacency rule breaks "Junior Staff Accountant" (staff is a senior matcher but
   // not a bridge word for this construction).
   const programBridge = /\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|jr\.?|entry(?:-level)?)\s+(?:program|scheme|talent|cohort)\b/i;
-  if (programBridge.test(cleanTitle)) {
+  const bridgeMatch = programBridge.exec(cleanTitle);
+  // A bridge noun in a later clause names the person the role sits beside, not
+  // the role: "Intern, Office of the Jr. Program Director" is an internship, so
+  // a junior marker ahead of a comma or dash keeps its own level (#8922).
+  const bridgeLead = bridgeMatch ? cleanTitle.slice(0, bridgeMatch.index) : '';
+  const earlierJunior = /\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|entry(?:-level)?)\b/i.exec(bridgeLead);
+  const bridgeInOwnClause = !(earlierJunior && /[,;:–—-]/.test(bridgeLead.slice(earlierJunior.index)));
+  if (bridgeMatch && bridgeInOwnClause) {
     const afterBridge = cleanTitle.replace(programBridge, ' ').trim();
     if (/\b(chief|vp|vice\s+president|director|principal|staff|lead(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))|senior(?![\s-]+living\b)|sr\.?|head\s+of|partner)\b/i.test(afterBridge)) {
       return 'senior';
