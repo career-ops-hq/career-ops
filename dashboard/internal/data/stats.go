@@ -243,7 +243,7 @@ var regionCodes = map[string]bool{
 // CanonicalizeLocation normalizes casing and eliminates noise strings from location data.
 func CanonicalizeLocation(raw string) string {
 	loc := strings.TrimSpace(raw)
-	if loc == "" || loc == "—" || loc == "-" || loc == "N/A" {
+	if loc == "" || loc == "—" || loc == "-" || strings.EqualFold(loc, "n/a") {
 		return ""
 	}
 
