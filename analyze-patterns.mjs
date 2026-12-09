@@ -1338,7 +1338,9 @@ export function extractBlockerType(gap) {
   if (/\b(residency|us[- ]only|canada|location|visa|geo|country|region)\b/.test(desc)) return 'geo-restriction';
   // Check exact-case Go / shared tech mentions before fallback short keywords so
   // English phrases ("ready to go on-site", "go-to-market") never shadow onsite-requirement.
-  if (extractTechMentions(rawDesc).length > 0 || /\b(node|vue)\b/.test(desc)) return 'stack-mismatch';
+  if (extractTechMentions(rawDesc).length > 0) return 'stack-mismatch';
+  // The French expression "point de vue" means "point of view".
+  if (/\b(node|vue)\b/.test(desc.replace(/\bpoints?\s+de\s+vue\b/g, ' '))) return 'stack-mismatch';
   if (/\b(senior|staff|lead|principal|director|manager|head)\b/.test(desc)) return 'seniority-mismatch';
   if (/\b(hybrid|on-?site|office|relocat)\b/.test(desc)) return 'onsite-requirement';
   // Chinese hard stops, in the same order as the English checks above.
