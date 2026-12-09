@@ -99,8 +99,10 @@ export function parseListPage(html, host, company) {
     jobs.push({ title, url, company, location: '' });
   }
   const select = /<select\b[^>]*\bname="page"[^>]*>([\s\S]*?)<\/select>/i.exec(source)?.[1] ?? '';
-  const nums = [...select.matchAll(/<option\b[^>]*\bvalue="(\d+)"/gi)].map((m) => Number(m[1]));
-  return { jobs, rows: parts.length, pages: nums.length ? Math.max(...nums) : 1 };
+  // Loop, not Math.max(...nums): a large pager must not exceed the argument limit.
+  let pages = 1;
+  for (const m of select.matchAll(/<option\b[^>]*\bvalue="(\d+)"/gi)) pages = Math.max(pages, Number(m[1]));
+  return { jobs, rows: parts.length, pages };
 }
 
 /** @type {Provider} */
@@ -126,14 +128,14 @@ export default {
       if (rows > 0 && parsed.length === 0) {
         throw new Error(`concludis: ${url} has postings but none could be parsed — the listing markup changed`);
       }
-      let fresh = 0;
       for (const job of parsed) {
         if (seen.has(job.url)) continue;
         seen.add(job.url);
         jobs.push(job);
-        fresh++;
       }
-      if (rows === 0 || fresh === 0 || page >= pages) break;
+      // The pager decides, not the count left after de-duplication: a page that repeats earlier
+      // postings may still be followed by new ones. The page ceiling bounds a source that lies.
+      if (rows === 0 || page >= pages) break;
       if (page === maxPages && entryMax <= ctxMax) capped = true;
     }
     if (capped) {

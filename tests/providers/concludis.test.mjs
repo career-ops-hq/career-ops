@@ -16,7 +16,7 @@ const check = (cond, msg) => (cond ? pass(msg) : fail(msg));
 const HOST = 'careers.exampleco.example.com';
 const PATH = '/prj/lst/0123456789abcdef0123456789abcdef/List.htm';
 const row = (id, title, host = HOST) => `<div onclick="cJobboard.openJob('https://${host}/prj/shw/h${id}_0/${id}/Job_${id}.htm?b=8&lang=de_DE');" id="line_${id}" class="line_0"><span class="headerlink stellenlink">${title}</span><span class="kurzb">teaser</span></div>`;
-const pager = (n) => (n > 1 ? `<select size="1" NAME="page">${Array.from({ length: n }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join('')}</select>` : '');
+const pager = (n) => (n > 1 ? `<select size="1" NAME="page">${(n > 50 ? [1, n] : Array.from({ length: n }, (_, i) => i + 1)).map((v) => `<option value="${v}">${v}</option>`).join('')}</select>` : '');
 const page = (rows, pages = 1) => `<html><script src="/assets/concludis.min.js"></script><script>cJobboard.init();</script><body><div class="stellen list">${rows.join('')}</div>${pager(pages)}</body></html>`;
 const entry = { name: 'ExampleCo', provider: 'concludis', careers_url: `https://${HOST}${PATH}` };
 const U = `https://${HOST}${PATH}`;
@@ -90,6 +90,13 @@ const makeCtx = (pages, log = []) => ({
   check(jobs.length === 3 && log.length === 2 && log[0].url === U && log[1].url === `${U}?page=2`, 'walks the pager pages, drops any query from the entry, de-duplicates by url');
   check(log.every((c) => c.opts.redirect === 'error'), "every request passes redirect: 'error'");
 }
+{
+  const log = [];
+  const pages = new Map([[U, page([row(1, 'One')], 3)], [`${U}?page=2`, page([row(1, 'One')], 3)], [`${U}?page=3`, page([row(3, 'Three')], 3)]]);
+  const jobs = await concludis.fetch(entry, makeCtx(pages, log));
+  check(jobs.length === 2 && log.length === 3 && !jobs.truncated, 'a page repeating page 1 does not end the walk while the pager advertises more pages');
+}
+check(parseListPage(`<script>cJobboard.init();</script><select NAME="page">${Array.from({ length: 200000 }, (_, i) => `<option value="${i + 1}">`).join('')}</select>`, HOST, 'X').pages === 200000, 'a pager with 200000 options is read without spreading');
 {
   const log = [];
   const jobs = await concludis.fetch(entry, makeCtx(new Map([[U, page([row(1, 'One')])]]), log));
