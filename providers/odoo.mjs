@@ -37,12 +37,16 @@ const INTER_PAGE_DELAY_MS = 250;
 const MARKER_RE = /o_website_hr_recruitment|oe_website_jobs/;
 const LINK_RE = /<a\b[^>]*\bhref="(\/jobs\/(?:detail\/)?[^"\/?#\s]+-\d+)(?:\?[^"]*)?"[^>]*>/gi;
 
-/** @param {unknown} raw @returns {string | null} an https host with no credentials or port */
-function hostOf(raw) {
+/**
+ * @param {unknown} raw
+ * @param {boolean} [ignorePort] - a vendor tenant is resolved by hostname only; the port is dropped
+ * @returns {string | null} an https host with no credentials (and no port unless ignored)
+ */
+function hostOf(raw, ignorePort = false) {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   try {
     const u = new URL(raw.trim());
-    if (u.protocol !== 'https:' || u.username || u.password || u.port) return null;
+    if (u.protocol !== 'https:' || u.username || u.password || (u.port && !ignorePort)) return null;
     return u.hostname.toLowerCase().replace(/\.$/, '');
   } catch {
     return null;
@@ -57,8 +61,8 @@ function isPublicNamedHost(h) {
 
 /** Tenant host of an auto-detected entry (`*.odoo.com` only). @param {any} entry */
 function vendorHost(entry) {
-  const a = hostOf(entry?.api);
-  const c = hostOf(entry?.careers_url);
+  const a = hostOf(entry?.api, true);
+  const c = hostOf(entry?.careers_url, true);
   if (a && c && a !== c) return null;
   const h = a ?? c;
   return h && TENANT_HOST_RE.test(h) ? h : null;
@@ -87,8 +91,13 @@ export function parseListPage(html, host, company) {
   while ((m = LINK_RE.exec(source)) !== null) anchors.push({ at: m.index, path: m[1] });
   /** @type {Map<string, { title: string, location: string, department: string }>} */
   const byPath = new Map();
+  const lower = source.toLowerCase();
   for (let i = 0; i < anchors.length; i++) {
-    const win = source.slice(anchors[i].at, anchors[i + 1]?.at ?? source.length);
+    // The card is the anchor's own content, up to its `</a>` (never past the next posting link):
+    // a menu link before an unrelated heading must not borrow that heading as its title.
+    const close = lower.indexOf('</a>', anchors[i].at);
+    const end = Math.min(close === -1 ? source.length : close, anchors[i + 1]?.at ?? source.length);
+    const win = source.slice(anchors[i].at, end);
     const title = visibleText(/<h3\b[^>]*>([\s\S]*?)<\/h3>/i.exec(win)?.[1] ?? '');
     const locality = visibleText(/itemprop="addressLocality"[^>]*>([\s\S]*?)<\/span>/i.exec(win)?.[1] ?? '');
     const country = visibleText(/itemprop="addressCountry"[^>]*>([\s\S]*?)<\/span>/i.exec(win)?.[1] ?? '');
@@ -138,14 +147,14 @@ export default {
       if (links > 0 && parsed.length === 0) {
         throw new Error(`odoo: ${url} links to postings but no card could be parsed — the listing markup changed`);
       }
-      let fresh = 0;
       for (const job of parsed) {
         if (seen.has(job.url)) continue;
         seen.add(job.url);
         jobs.push(job);
-        fresh++;
       }
-      if (fresh === 0 || !hasPage(page + 1)) break;
+      // Odoo's own pager decides: a page repeating earlier postings may still link onward. The
+      // page ceiling bounds a source that links forever.
+      if (!hasPage(page + 1)) break;
       if (page === maxPages && entryMax <= ctxMax) capped = true;
     }
     if (capped) {

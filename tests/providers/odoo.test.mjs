@@ -38,7 +38,6 @@ for (const bad of [
   { careers_url: 'https://odoo.com/jobs' },
   { careers_url: 'http://exampleco.odoo.com/jobs' },
   { careers_url: 'https://u:p@exampleco.odoo.com/jobs' },
-  { careers_url: 'https://exampleco.odoo.com:8443/jobs' },
   { api: 'https://a.odoo.com/', careers_url: 'https://b.odoo.com/' },
   { careers_url: 'junk' }, { careers_url: null }, { careers_url: 5 }, {}, null, undefined,
 ]) check(odoo.detect(bad) === null, `detect() returns null for ${JSON.stringify(bad)}`);
@@ -58,12 +57,22 @@ for (const bad of [
   check(links === 3, 'only /jobs/<slug>-<id> and /jobs/detail/<slug>-<id> links count; filter and pager links do not');
   check(jobs.length === 2, 'a link repeated in a menu is merged with its card; a card without a title is dropped');
   const [a, b] = jobs;
-  check(a.title === 'Test Engineer & Analyst' && a.url === `${U}/test-engineer-28`.replace('/jobs/', '/jobs/') && a.company === 'ExampleCo', 'title decoded, absolute url on the board host, company');
+  check(a.title === 'Test Engineer & Analyst' && a.url === `${U}/test-engineer-28` && a.company === 'ExampleCo', 'title decoded, absolute url on the board host, company');
   check(a.location === 'Springfield, Exampleland' && a.department === 'Engineering', 'place from the schema.org address, department from the sitemap line');
   check(b.url === 'https://exampleco.odoo.com/jobs/detail/legacy-role-7' && b.location === '1 Example Street' && !('department' in b), 'older markup: detail path kept, street address as place, no department key');
   check(jobs.every((j) => !('postedAt' in j) && !('listingIdentity' in j)), 'no date or listingIdentity invented');
 }
 
+// a menu link before an unrelated heading does not take that heading as its title
+{
+  const { jobs } = parseListPage(page([
+    '<li><a href="/jobs/menu-role-5" class="dropdown-item">menu</a></li><h3>Open positions</h3>',
+    card('/jobs/menu-role-5', 'Real Title'),
+  ]), 'exampleco.odoo.com', 'X');
+  check(jobs.length === 1 && jobs[0].title === 'Real Title', 'a menu link followed by an unrelated <h3> does not become that title');
+  check(parseListPage(page(['<li><a href="/jobs/menu-role-5">menu</a></li><h3>Open positions</h3>']), 'exampleco.odoo.com', 'X').jobs.length === 0, 'a link whose own card has no title yields no posting');
+}
+check(odoo.detect({ careers_url: 'https://exampleco.odoo.com:8443/jobs' })?.url === U, 'detect() resolves a tenant by hostname and drops the port');
 // ── empty vs broken ──
 check(parseListPage(page([]), 'exampleco.odoo.com', 'X').jobs.length === 0, 'a recruitment page with no postings is an empty board');
 for (const [label, run, re] of [
@@ -104,6 +113,10 @@ const makeCtx = (pages, log = []) => ({
   const repeat = page([card('/jobs/a-1', 'A')], 2);
   const again = await odoo.fetch(entry, makeCtx(new Map([[U, repeat], [`${U}/page/2`, repeat]]), log));
   check(again.length === 1 && log.length === 2, 'a page that adds nothing new ends the walk');
+  log.length = 0;
+  const skip = new Map([[U, page([card('/jobs/a-1', 'A')], 2)], [`${U}/page/2`, page([card('/jobs/a-1', 'A')], 3)], [`${U}/page/3`, page([card('/jobs/c-3', 'C')])]]);
+  const three = await odoo.fetch(entry, makeCtx(skip, log));
+  check(three.length === 2 && log.length === 3 && !three.truncated, 'a duplicate-only page that links to the next page does not end the walk');
 }
 {
   const log = [];
