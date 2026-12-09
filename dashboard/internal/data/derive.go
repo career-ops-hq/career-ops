@@ -151,9 +151,9 @@ var reDollarPrefix = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])([A-Za-z]{1,3})( ?)$
 // withDollarPrefix moves a span that starts at "$" back over a currency prefix
 // glued to it, so "A$150K-200K" keeps its Australian identity instead of
 // reading as "$150K-200K". "US$" and "USD$" are dollars and stay as the bare
-// "$" span. A spaced word is kept only when it names a known foreign prefix of
-// two letters or more: "AU $140K" keeps the "AU", while the article "a" and
-// ordinary words before the "$" are left out.
+// "$" span. A spaced word is kept only when it names a known foreign prefix
+// ("AU $140K" keeps the "AU", and so does the uppercase "C" in "C $120K");
+// the lowercase article "a" and ordinary words before the "$" are left out.
 func withDollarPrefix(notes string, start int) int {
 	if start <= 0 || notes[start] != '$' {
 		return start
@@ -170,10 +170,17 @@ func withDollarPrefix(notes string, start int) int {
 	if prefix == "US" || prefix == "USD" {
 		return start
 	}
-	// A spaced prefix names a currency only at two letters or more: a lone
-	// spaced letter is the article ("Offers a $140K-200K base salary").
-	if m[4] != m[5] && (len(prefix) < 2 || !foreignDollarPrefixes[prefix]) {
-		return start
+	// A spaced prefix names a currency only when it is recognized, and a
+	// single-letter one only in uppercase: a lone lowercase letter is the
+	// article ("Offers a $140K-200K base salary"), while "C $120K" is
+	// Canadian and stays.
+	if m[4] != m[5] {
+		if !foreignDollarPrefixes[prefix] {
+			return start
+		}
+		if raw := window[m[2]:m[3]]; len(raw) == 1 && raw != strings.ToUpper(raw) {
+			return start
+		}
 	}
 	return start - (len(window) - m[2])
 }
