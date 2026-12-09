@@ -69,13 +69,13 @@ function runApply(files, notes) {
     for (const [name, body] of Object.entries(files)) writeFileSync(join(root, name), body);
     const script = [
       'set -euo pipefail',
-      `REPORTS_DIR=${JSON.stringify(root)}`,
-      `PROJECT_DIR=${JSON.stringify(ROOT)}`,
+      'REPORTS_DIR=$1',
+      'PROJECT_DIR=$2',
       FN[0],
-      `apply_ats_comp 042 ${JSON.stringify(notes)}`,
+      'apply_ats_comp 042 "$3"',
       'echo done',
     ].join('\n');
-    const r = spawnSync(getBash(), ['-c', script], { encoding: 'utf8', timeout: 20000 });
+    const r = spawnSync(getBash(), ['-c', script, 'bash', root, ROOT, notes], { encoding: 'utf8', timeout: 20000 });
     assert.ifError(r.error);
     assert.equal(r.status, 0, describeSpawn(r));
     assert.equal(r.stdout.trim(), 'done');
