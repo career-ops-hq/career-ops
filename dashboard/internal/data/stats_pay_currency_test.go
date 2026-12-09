@@ -49,6 +49,8 @@ func TestStatsPayFromNotesKeepsDollarPrefixIdentity(t *testing.T) {
 		{"NZ$100K-130K", false, "NZ$100K-130K"},
 		{"HK$800K", false, "HK$800K"},
 		{"S$90K-110K", false, "S$90K-110K"},
+		{"aud$140K-200K", false, "aud$140K-200K"},
+		{"AU $140K-200K", false, "AU $140K-200K"},
 		{"US$140K-180K", true, "$140K-180K"},
 		{"USD$150K-200K", true, "$150K-200K"},
 		{"$140K-180K", true, "$140K-180K"},
