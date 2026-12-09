@@ -73,3 +73,9 @@ test('an invite company with a trailing parenthetical still folds N.A.', () => {
   assert.equal(normalizeCompanyName('Acme Bank NA (US)'), normalizeCompanyName('Acme Bank'));
   assert.notEqual(normalizeCompanyName('Groupe NA (US)'), normalizeCompanyName('Groupe'));
 });
+
+test('a legal form after N.A. does not hide the association suffix', () => {
+  assert.equal(normalizeCompanyName('Acme Bank, N.A. Inc.'), normalizeCompanyName('Acme Bank, N.A.'));
+  assert.equal(normalizeCompanyName('Acme Bank NA Inc'), normalizeCompanyName('Acme Bank'));
+  assert.notEqual(normalizeCompanyName('Groupe NA Inc'), normalizeCompanyName('Groupe'));
+});

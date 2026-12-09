@@ -272,6 +272,12 @@ function stripEdgeFormsAndCollect(name) {
         changed = true;
       }
     }
+    // A legal form can expose "N.A." (already punctuation-folded to "n a").
+    const afterNa = key.replace(/(?<=\b(?:bank|trust))\s+(?:n a|na)$/, '');
+    if (afterNa !== key) {
+      key = afterNa;
+      changed = true;
+    }
   }
 
   for (const word of GENERIC_DESCRIPTORS) {
