@@ -1248,8 +1248,10 @@ function isPayRevisionLead(gap) {
   const amounts = gap.match(REVISION_AMOUNT_RE) || [];
   if (amounts.filter((x) => /\d/.test(x)).length > 1) return false;
   const marked = gap.replace(REVISION_AMOUNT_RE, ' , ');
-  if (!/^[\p{L}\s,'’-]*$/u.test(marked)) return false;
-  const tokens = marked.replace(/,/g, ' , ').split(/\s+/).filter(Boolean);
+  // A colon is the label's own punctuation ("Salary: raised to ...") and
+  // reads as the same clause boundary as the comma.
+  if (!/^[\p{L}\s,:,'’-]*$/u.test(marked.replace(/:/g, ' , '))) return false;
+  const tokens = marked.replace(/[:,]/g, ' , ').split(/\s+/).filter(Boolean);
   let start = 0;
   let boundary = false;
   tokens.forEach((tok, i) => {
@@ -1329,6 +1331,9 @@ const LPA_MULTIPLIER = 100_000;
  */
 const LAKH_RE = new RegExp(`${LPA_START}(${LPA_NUM})(?:(?:[ \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]*(lakhs?|lacs?|crores?|cr))?\\s*(?:[-–—]|to)\\s*${LPA_BOUND_CURRENCY}(${LPA_NUM}))?[ \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]*(lakhs?|lacs?|crores?|cr)\\b\\.?`, 'gi');
 const LAKH_CURRENCY_BEFORE_RE = /(?:₹|\bINR|\bRs\.?)\s*$/i;
+// A lakh figure admitted only by its annual suffix still must not carry an
+// explicit non-INR currency ("USD 10 lakh per annum" is not INR).
+const LAKH_FOREIGN_CURRENCY_RE = /(?:[$€£]|\b(?:USD|EUR|GBP|AUD|CAD|NZD|SGD|HKD|JPY|CNY|CHF|AED))\s*$/i;
 const LAKH_ANNUAL_AFTER_RE = /^\s*(?:per\s+annum|p\.?\s?a\.?|per\s+year|annually|yearly|\/\s*(?:yr|year))\b(?!\s+active\b)/i;
 const LAKH_MULTIPLIERS = { lakh: 100_000, lac: 100_000, crore: 10_000_000, cr: 10_000_000 };
 
@@ -1396,7 +1401,7 @@ export function extractJdComp(jdText) {
   for (const m of text.matchAll(LAKH_RE)) {
     const before = text.slice(Math.max(0, m.index - 12), m.index).split(/\r?\n/).at(-1);
     const after = text.slice(m.index + m[0].length, m.index + m[0].length + 20);
-    if (!LAKH_CURRENCY_BEFORE_RE.test(before) && !LAKH_ANNUAL_AFTER_RE.test(after)) continue;
+    if (!LAKH_CURRENCY_BEFORE_RE.test(before) && (!LAKH_ANNUAL_AFTER_RE.test(after) || LAKH_FOREIGN_CURRENCY_RE.test(before))) continue;
     // groups: 1 low, 2 optional unit after the low bound ("10 lakh - 2 crore"), 3 high, 4 unit
     const multiplierOf = (u) => LAKH_MULTIPLIERS[u.toLowerCase().replace(/s$/, '')];
     const hiMultiplier = multiplierOf(m[4]);
