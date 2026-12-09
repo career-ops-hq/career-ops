@@ -506,6 +506,23 @@ try {
   if (JSON.stringify(areaParsed) === JSON.stringify(areaWant)) pass('parseWorkdayResponse reads "<City> Area" as the named place and keeps regions');
   else fail(`parseWorkdayResponse area suffix: expected ${JSON.stringify(areaWant)}, got ${JSON.stringify(areaParsed)}`);
 
+  // Underscore slugs name a region the same way as hyphenated ones, a hostile separator run is
+  // scanned in linear time, and a non-string locationsText skips to the path instead of throwing.
+  const weirdParsed = parseWorkdayResponse({
+    jobPostings: [
+      { title: 'F', externalPath: '/job/Greater_Boston_Area/F_JR6' },
+      { title: 'G', externalPath: '/job/Getafe-Area/G_JR7', locationsText: { toString: null } },
+      { title: 'H', externalPath: '/job/Getafe-Area/H_JR8', locationsText: 42 },
+    ],
+  }, noLocEntry).map((j) => j.location);
+  if (JSON.stringify(weirdParsed) === JSON.stringify(['Greater Boston Area', 'Getafe', 'Getafe'])) pass('parseWorkdayResponse keeps an underscore region and falls back to the path on a non-string locationsText');
+  else fail(`parseWorkdayResponse weird locations: got ${JSON.stringify(weirdParsed)}`);
+  const sepT0 = Date.now();
+  const sepRun = `City${' '.repeat(40000)}X`;
+  const sepOut = workdayModule.stripAreaSuffix(sepRun) === sepRun && workdayModule.stripAreaSuffix(`City${' '.repeat(40000)}Area`) === 'City';
+  if (sepOut && Date.now() - sepT0 < 500) pass('stripAreaSuffix is linear on a long separator run');
+  else fail(`stripAreaSuffix separator run: ok=${sepOut} took ${Date.now() - sepT0}ms`);
+
   // parseWorkdayResponse — malformed percent-encoding in the URL path segment
   // must not throw (decodeURIComponent) and must not abort processing of
   // other job records in the same response.

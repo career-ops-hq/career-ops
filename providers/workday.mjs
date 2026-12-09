@@ -738,14 +738,26 @@ function minAgeFromPostedOn(label) {
 // suffix is dropped. A region that only ends in "Area" is a region, not a town
 // plus a suffix, and stays: "San Francisco Bay Area", "Greater Boston Area",
 // "… Metro Area".
-const AREA_SUFFIX_RE = /^(.{3,}?)[\s_-]+area$/i;
-const REGION_STEM_RE = /(?:^greater\b|\b(?:bay|metro|metropolitan|capital|tri-?state|service)$)/i;
+const REGION_STEM_RE = /(?:^greater\b|\b(?:bay|metro|metropolitan|capital|tri\s?state|service)$)/i;
+const AREA_SEPARATOR_RE = /[\s_-]/;
 
-/** @param {string} text */
+/**
+ * Linear in the input (no backtracking regex over a separator run, which a hostile
+ * "City" + 40 000 spaces + "X" location would turn quadratic). A non-string is no place: ''.
+ * @param {unknown} text
+ * @returns {string}
+ */
 export function stripAreaSuffix(text) {
-  const m = AREA_SUFFIX_RE.exec(String(text || '').trim());
-  if (!m || REGION_STEM_RE.test(m[1].trim())) return text;
-  return m[1].trim();
+  if (typeof text !== 'string') return '';
+  const t = text.trim();
+  if (t.length < 8 || t.slice(-4).toLowerCase() !== 'area') return text;
+  let end = t.length - 4;
+  while (end > 0 && AREA_SEPARATOR_RE.test(t[end - 1])) end--;
+  const stem = t.slice(0, end).trim();
+  if (end === t.length - 4 || stem.length < 3 || /[\r\n]/.test(stem)) return text;
+  // Underscore and hyphen slugs name regions the same way ("Greater_Boston_Area").
+  if (REGION_STEM_RE.test(stem.replace(/[_-]+/g, ' '))) return text;
+  return stem;
 }
 
 // Workday URL path encodes location as /job/{Location-Slug}/{title-slug}.
@@ -755,7 +767,7 @@ function locationFromPath(externalPath) {
   if (!m) return '';
   let segment;
   try { segment = decodeURIComponent(m[1]); } catch { segment = m[1]; }
-  return stripAreaSuffix(segment).replace(/-/g, ' ');
+  return stripAreaSuffix(segment).replace(/[-_]/g, ' ');
 }
 
 // A Workday tenant can publish the same requisition under several sites
