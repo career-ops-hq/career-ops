@@ -178,10 +178,16 @@ export function classifyTier(title) {
   const bridgeParts = beforeBridge.split(/[,;:|/\u2013\u2014-]/);
   const independentEarlierMarker = bridgeParts.length > 1 && bridgeParts.slice(0, -1).some((clause) => earlierLevel.test(clause));
   if (bridgeAt >= 0 && !independentEarlierMarker) {
-    // Only the role clause counts: a senior word after a separator names the
-    // office, not the role ("Junior Program Analyst, Office of the Director").
-    const afterBridge = cleanTitle.replace(programBridge, ' ').trim().split(/[,;:|/\u2013\u2014-]/)[0];
-    if (/\b(chief|vp|vice[\s-]+president|director|principal|staff|lead(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))|senior(?![\s-]+living\b)|sr\.?|head\s+of|partner)\b/i.test(afterBridge)) {
+    // Only the role clause counts: it runs from the bridge to the next real
+    // separator. A senior word after the separator names the office, not the
+    // role ("Junior Program Analyst, Office of the Director"), and a leading
+    // context clause is not the role either ("Engineering, Intern Program
+    // Director"). A hyphen inside a word ("Vice-President") is no separator.
+    const bridgeMatch = cleanTitle.match(programBridge);
+    const rest = cleanTitle.slice((bridgeMatch?.index ?? 0) + (bridgeMatch?.[0].length ?? 0));
+    const sep = rest.search(/[,;:|/\u2013\u2014]|\s+-\s+/);
+    const roleClause = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
+    if (/\b(chief|vp|vice[\s-]+president|director|principal|staff|lead(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))|senior(?![\s-]+living\b)|sr\.?|head\s+of|partner)\b/i.test(roleClause)) {
       return 'senior';
     }
   }

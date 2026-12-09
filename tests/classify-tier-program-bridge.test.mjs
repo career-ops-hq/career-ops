@@ -16,3 +16,11 @@ test('a senior word after a separator names the office, not the role', () => {
   assert.equal(classifyTier('Júnior Program Analyst, Office of the Director'), 'entry');
   assert.equal(classifyTier('Junior Staff Accountant'), 'entry');
 });
+
+test('a hyphenated senior role is not truncated', () => {
+  assert.equal(classifyTier('Intern Program Vice-President'), 'senior');
+});
+
+test('a leading context clause is not the role', () => {
+  assert.equal(classifyTier('Engineering, Intern Program Director'), 'senior');
+});
