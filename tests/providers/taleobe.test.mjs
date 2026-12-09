@@ -111,6 +111,15 @@ await check('one full page of already-seen rows does not hide the postings after
   assert.equal(jobs.length, 14);
 });
 
+await check('two seen-only pages that are not copies of each other (overlap) do not end the walk', async () => {
+  const a = rowsFrom(1000);
+  const seq = [page(a), page([...a.slice(0, 5), ...a.slice(0, 5)]), page([...a.slice(5), ...a.slice(5)]), page(rowsFrom(2000, 4))];
+  const ctx = stubCtx((url, n) => seq[n - 1]);
+  const jobs = await taleobe.fetch(entry, ctx);
+  assert.equal(ctx.calls.length, 4);
+  assert.equal(jobs.length, 14);
+});
+
 await check('the maintenance page and a non-Taleo page throw; a Taleo page with no rows is []', async () => {
   await assert.rejects(() => taleobe.fetch(entry, stubCtx(() => '<html><head><title>Come Back Soon | Taleo Business Edition</title></head></html>')), /maintenance/);
   await assert.rejects(() => taleobe.fetch(entry, stubCtx(() => '<html>hello</html>')), /did not answer a Taleo/);

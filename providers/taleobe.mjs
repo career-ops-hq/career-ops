@@ -120,7 +120,8 @@ export default {
     const jobs = [];
     const seen = new Set();
     let cookie = '';
-    let dupPages = 0; // consecutive full pages with nothing new
+    let dupPages = 0; // consecutive full pages with nothing new that repeat the page before them
+    let lastSig = '';
     /** @type {'complete' | 'cap' | 'fetch-error'} */
     let stop = 'complete';
     for (let page = 0; page < pages; page++) {
@@ -158,8 +159,12 @@ export default {
       }
       // The end is a short page (by the rows the source returned, not the rows kept). Offset paging
       // can also overlap while listings change, so one full page of already-seen rows does not end
-      // the walk; the source repeats its last page past the end, so two in a row do.
-      dupPages = fresh === 0 ? dupPages + 1 : 0;
+      // the walk; the source repeats its last page past the end, so two repeats of the same page in a row
+      // do. A page of already-seen rows that is NOT a copy of the page before it is overlap from a
+      // changing list, not the end, so it neither ends the walk nor counts toward it.
+      const sig = rows.map((j) => j.url).join('\n');
+      dupPages = fresh === 0 ? (sig === lastSig ? dupPages + 1 : 0) : 0;
+      lastSig = sig;
       if (rawCount < PAGE_SIZE || dupPages >= 2) break;
       if (page === pages - 1 && entryPages <= (probing ? ctxMax : Infinity)) stop = 'cap';
     }
