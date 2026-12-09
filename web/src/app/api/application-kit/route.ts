@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import * as yaml from "js-yaml";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
-import { resolveCli, type CliSpec } from "@/lib/clis";
+import { resolveCli } from "@/lib/clis";
 import { runCoreCli, runSetStatus } from "@/lib/core-cli";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { acquireDirLock } from "@/lib/core/dir-lock.mjs";
@@ -24,7 +24,7 @@ import {
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { TOOL_SCOPES } from "@/lib/claude-invocation.mjs";
+import { kitCliArgs } from "@/lib/application-kit-cli-args.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -431,28 +431,6 @@ function runCli(
       }
     });
   }).finally(() => spill?.cleanup?.());
-}
-
-/**
- * The argv for the kit worker, which runs as CAPS.localReadOnly (see runCli).
- *
- * Claude carries its permissions in the flags the caller passes, so it needs
- * --strict-mcp-config and the localReadOnly allow and deny lists, or
- * verifyClaudeArgs refuses the run (#8917). Read stays allowed so Claude can
- * open a prompt that spillOversizedPrompt moved to a file. Stdout is parsed
- * as plain text, so there is no --output-format. Every other CLI keeps its
- * own argv: spawnHeadlessCli fences it for that runtime.
- */
-export function kitCliArgs(spec: Pick<CliSpec, "id" | "args">, prompt: string): string[] {
-  if (spec.id !== "claude") return spec.args(prompt);
-  const scope = TOOL_SCOPES.localReadOnly;
-  return [
-    "-p", prompt,
-    "--permission-mode", "acceptEdits",
-    "--strict-mcp-config",
-    "--allowedTools", scope.allowed,
-    "--disallowedTools", scope.disallowed,
-  ];
 }
 
 export async function GET() {

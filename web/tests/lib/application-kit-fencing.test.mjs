@@ -4,14 +4,15 @@
 // CLI's argv with the generic `spec.args(prompt)`. For Claude that is
 // `["-p", prompt]`: no --strict-mcp-config and no deny list. verifyClaudeArgs
 // rightly refuses that, so "Analyze and prepare everything" failed before any
-// worker started. The route now gives Claude the localReadOnly tool scope from
-// claude-invocation.mjs and leaves every other CLI's argv as it was.
+// worker started. The argv now comes from application-kit-cli-args.mjs, which
+// gives Claude the localReadOnly tool scope from claude-invocation.mjs and
+// leaves every other CLI's argv as it was.
 //
-// The first two tests check the route's argv builder against the real guard
-// and against the real CLI table. The last three run the real POST handler
-// with fake `claude` and `gemini` binaries first on PATH, so CLI lookup, the
-// oversized-prompt spill, fencing and the spawn are all the shipped code. The
-// fake binary records the argv it was started with.
+// The first two tests check that module against the real guard and the real
+// CLI table. The last three run the real POST handler with fake `claude` and
+// `gemini` binaries first on PATH, so CLI lookup, the oversized-prompt spill,
+// fencing and the spawn are all the shipped code. The fake binary records the
+// argv it was started with.
 //
 // Run:  node --experimental-strip-types --test tests/lib/application-kit-fencing.test.mjs
 import { test } from "node:test";
@@ -20,16 +21,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { kitCliArgs } from "../../src/lib/application-kit-cli-args.mjs";
+import { verifyClaudeArgs, argValue, TOOL_SCOPES } from "../../src/lib/claude-invocation.mjs";
+import { fenceArgs } from "../../src/lib/cli-fencing.mjs";
+import { CAPS } from "../../src/lib/worker-capabilities.mjs";
+// The alias loader is only for the TypeScript modules below: the real CLI
+// table (clis.ts) and the route the POST tests drive.
 import "../helpers/web-ts-alias-loader.mjs";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
+const { KNOWN } = await import("../../src/lib/clis.ts");
+// The route resolves the code root when it loads, so pin it for the import.
 const previousCodeRoot = process.env.CAREER_OPS_CODE_ROOT;
 process.env.CAREER_OPS_CODE_ROOT = repoRoot;
-const { POST, kitCliArgs } = await import("../../src/app/api/application-kit/route.ts");
-const { KNOWN } = await import("../../src/lib/clis.ts");
-const { verifyClaudeArgs, argValue, TOOL_SCOPES } = await import("../../src/lib/claude-invocation.mjs");
-const { fenceArgs } = await import("../../src/lib/cli-fencing.mjs");
-const { CAPS } = await import("../../src/lib/worker-capabilities.mjs");
+const { POST } = await import("../../src/app/api/application-kit/route.ts");
 if (previousCodeRoot === undefined) delete process.env.CAREER_OPS_CODE_ROOT;
 else process.env.CAREER_OPS_CODE_ROOT = previousCodeRoot;
 
@@ -38,21 +43,21 @@ const CLAUDE_ONLY_FLAGS = ["--strict-mcp-config", "--allowedTools", "--disallowe
 const PROMPT = "Create a complete job-application kit. --mcp-config is only text here.";
 const claudeSpec = KNOWN.find((spec) => spec.id === "claude");
 
-test("the Claude argv passes the real fencing guard for the route's capabilities", () => {
+test("the Claude argv passes the real fencing guard and carries exactly the localReadOnly scope", () => {
   const args = kitCliArgs(claudeSpec, PROMPT);
+  // The whole argv: the prompt right after -p, the MCP lock, and the shared
+  // scope rather than a hand-written copy. No --output-format, because the
+  // route parses stdout as plain text, and no --mcp-config.
+  assert.deepEqual(args, [
+    "-p", PROMPT,
+    "--permission-mode", "acceptEdits",
+    "--strict-mcp-config",
+    "--allowedTools", TOOL_SCOPES.localReadOnly.allowed,
+    "--disallowedTools", TOOL_SCOPES.localReadOnly.disallowed,
+  ]);
   assert.doesNotThrow(() => verifyClaudeArgs(args, CAPS.localReadOnly));
   // fenceArgs is what spawnHeadlessCli runs. For Claude it certifies the argv and must not rewrite it.
   assert.deepEqual(fenceArgs({ cliId: "claude", capabilities: CAPS.localReadOnly, args }).args, args);
-
-  assert.deepEqual(args.slice(0, 2), ["-p", PROMPT], "the prompt stays right after -p");
-  assert.ok(args.includes("--strict-mcp-config"), "a non-writing worker loads no MCP server");
-  assert.ok(!args.some((a) => a === "--mcp-config" || a.startsWith("--mcp-config=")), "no MCP config is named");
-  assert.equal(argValue(args, "--permission-mode"), "acceptEdits");
-  // The scope is the shared one, not a hand-written copy of it.
-  assert.equal(argValue(args, "--allowedTools"), TOOL_SCOPES.localReadOnly.allowed);
-  assert.equal(argValue(args, "--disallowedTools"), TOOL_SCOPES.localReadOnly.disallowed);
-  // The route parses stdout as plain text, so it must not ask for stream-json.
-  assert.equal(argValue(args, "--output-format"), "");
 });
 
 test("every non-Claude CLI keeps its own argv and gets no Claude-only flag", () => {
@@ -103,16 +108,22 @@ process.stdout.write(${JSON.stringify(JSON.stringify(KIT_REPLY))});
 `;
 }
 
-/** A data root with a fictional CV and profile, fake CLIs first on PATH, and the env restored afterwards. */
+/**
+ * A data root with a fictional CV and profile, fake CLIs first on PATH, and
+ * the environment restored afterwards. CAREER_OPS_PROFILE is pinned to the
+ * fixture profile: an override inherited from the shell would otherwise
+ * resolve under the temporary root, find nothing, and turn every POST into a 400.
+ */
 function useFixture(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "co-application-kit-fencing-"));
   const root = path.join(base, "data-root");
   const bin = path.join(base, "bin");
   const recordFile = path.join(base, "argv.json");
-  fs.mkdirSync(path.join(root, "config"), { recursive: true });
+  const profileFile = path.join(root, "config", "profile.yml");
+  fs.mkdirSync(path.dirname(profileFile), { recursive: true });
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(root, "cv.md"), "# Fictional Candidate\n\nBuilt reliable software.\n");
-  fs.writeFileSync(path.join(root, "config", "profile.yml"), "name: Fictional Candidate\n");
+  fs.writeFileSync(profileFile, "name: Fictional Candidate\n");
   for (const name of ["claude", "gemini"]) {
     fs.writeFileSync(path.join(bin, name), fakeCliSource(recordFile), { mode: 0o755 });
   }
@@ -120,10 +131,12 @@ function useFixture(t) {
   const previous = {
     CAREER_OPS_ROOT: process.env.CAREER_OPS_ROOT,
     CAREER_OPS_CODE_ROOT: process.env.CAREER_OPS_CODE_ROOT,
+    CAREER_OPS_PROFILE: process.env.CAREER_OPS_PROFILE,
     PATH: process.env.PATH,
   };
   process.env.CAREER_OPS_ROOT = root;
   process.env.CAREER_OPS_CODE_ROOT = repoRoot;
+  process.env.CAREER_OPS_PROFILE = profileFile;
   process.env.PATH = `${bin}${path.delimiter}${process.env.PATH || ""}`;
   t.after(() => {
     for (const [key, value] of Object.entries(previous)) {
@@ -132,7 +145,7 @@ function useFixture(t) {
     }
     fs.rmSync(base, { recursive: true, force: true });
   });
-  return { root, readRecord: () => JSON.parse(fs.readFileSync(recordFile, "utf8")) };
+  return { readRecord: () => JSON.parse(fs.readFileSync(recordFile, "utf8")) };
 }
 
 const prepare = (cliId, jobDescription) => POST(new Request("http://fixture.invalid/api/application-kit", {
@@ -141,6 +154,8 @@ const prepare = (cliId, jobDescription) => POST(new Request("http://fixture.inva
   body: JSON.stringify({ cliId, jobDescription }),
 }));
 
+// Pins #8917: with Claude selected, this request returned 500 with the
+// cli-fencing refusal, and no application kit could be prepared at all.
 test("POST with Claude starts the worker with an argv the fencing guard accepts", posixOnly, async (t) => {
   const { readRecord } = useFixture(t);
   const response = await prepare("claude", "Platform Engineer at Fixture Co. Build internal tools.");
