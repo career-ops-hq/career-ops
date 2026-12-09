@@ -29,6 +29,7 @@
  * Usage:
  *   node agent-inbox.mjs add "evaluate https://acme.com/jobs/42"
  *   node agent-inbox.mjs add "follow-up alert: 5 overdue" --supersede "follow-up alert:"
+ *   node agent-inbox.mjs add "mailbox: ..." --once <key>   # skipped if <key> was ever queued
  *   node agent-inbox.mjs list [--all]                 # pending only, or every item
  *   node agent-inbox.mjs resolve 1 [--expect "Acme"] [--result "scored 4.3 — report 012"]
  */
@@ -225,8 +226,23 @@ async function add() {
     supersede ??= value;
     args.splice(at, spaced ? 2 : 1);
   }
-  const text = oneLine(args.join(' '));
-  if (!text) fail('add needs a request, e.g. node agent-inbox.mjs add "evaluate https://..."');
+  // `--once <key>` makes a retried producer safe: the key goes into the item as
+  // `[once:<key>]`, and an add whose key is already in the file (pending or
+  // resolved) queues nothing. The check runs inside the lock, with the append.
+  let once = null;
+  while ((at = args.findIndex((arg) => hasFlag([arg], '--once'))) !== -1) {
+    const spaced = args[at] === '--once';
+    const value = spaced ? args[at + 1] : flagValue([args[at]], '--once');
+    if (value === undefined || !/^[A-Za-z0-9_.:-]{1,128}$/.test(value)) {
+      fail('--once needs a key of letters, digits and _ . : - (at most 128)');
+    }
+    once ??= value;
+    args.splice(at, spaced ? 2 : 1);
+  }
+  const request = oneLine(args.join(' '));
+  if (!request) fail('add needs a request, e.g. node agent-inbox.mjs add "evaluate https://..."');
+  const marker = once === null ? '' : `[once:${once}]`;
+  const text = marker ? `${request} ${marker}` : request;
   // Append rather than rewrite. This is the queue's concurrent path — anything
   // running in the background can drop an item in — and a read-whole-file /
   // write-whole-file cycle loses every request that lands between the two. With
@@ -284,8 +300,13 @@ async function add() {
   // Resolved items are never touched, and the prefix is matched against the
   // request, not the stamp, so a mid-sentence mention does not match.
   const superseded = [];
+  let duplicate = false;
   await withPipelineLock(PATH, () => {
     ensureFile();
+    if (marker && readFileSync(PATH, 'utf8').includes(marker)) {
+      duplicate = true;
+      return;
+    }
     // A CRLF inbox gets CRLF lines, so an added item does not leave a bare LF among them.
     const eol = readFileSync(PATH, 'utf8').includes('\r\n') ? '\r\n' : '\n';
     if (supersede !== null) {
@@ -306,6 +327,10 @@ async function add() {
     const separator = needsLeadingNewline(PATH) ? eol : '';
     appendFileSync(PATH, `${separator}- [ ] ${stamp()} — ${text}${eol}`);
   }, { timeoutMs: 30_000 });
+  if (duplicate) {
+    process.stdout.write(`Already queued: ${marker}\n`);
+    return;
+  }
   for (const it of superseded) process.stdout.write(`Superseded #${it.num}: ${requestOf(it.text)}\n`);
   process.stdout.write(`Queued: ${text}\n`);
 }
@@ -403,7 +428,7 @@ function fail(msg) {
 
 const USAGE =
   'Usage:\n' +
-  '  node agent-inbox.mjs add "evaluate https://acme.com/jobs/42" [--supersede "prefix"]\n' +
+  '  node agent-inbox.mjs add "evaluate https://acme.com/jobs/42" [--supersede "prefix"] [--once <key>]\n' +
   '  node agent-inbox.mjs list [--all]\n' +
   '  node agent-inbox.mjs resolve <n> [--expect "substring"] [--result "..."]\n' +
   '\n' +
@@ -411,7 +436,9 @@ const USAGE =
   'resolved, and a batch of resolves read off one `list` stays correct.\n' +
   '--expect aborts unless the target item contains that substring.\n' +
   '--supersede resolves pending items whose request starts with the prefix,\n' +
-  'then queues the new one (for a job that re-queues the same alert).\n';
+  'then queues the new one (for a job that re-queues the same alert).\n' +
+  '--once queues nothing when an item with the same key was ever queued\n' +
+  '(for a producer that may retry).\n';
 
 const cmd = process.argv[2];
 if (cmd === 'add') await add();
