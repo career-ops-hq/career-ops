@@ -827,7 +827,20 @@ export function scoreDomain(title) {
 
 // ── Compensation ─────────────────────────────────────────────────────
 
-const SYMBOL_CURRENCY = Object.freeze({ '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY', '₹': 'INR' });
+const SYMBOL_CURRENCY = Object.freeze({ '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY', '₹': 'INR', 'Rs.': 'INR', 'Rs': 'INR' });
+
+// A currency named as a word after the figure: "80k - 100k euros" carried no
+// marker the patterns recognized, so the band was dropped entirely (#8817).
+// Only words that name exactly one currency, so nothing here has to guess.
+const CURRENCY_WORDS = Object.freeze({
+  euro: 'EUR', euros: 'EUR', dollar: 'USD', dollars: 'USD',
+  pound: 'GBP', pounds: 'GBP', rupee: 'INR', rupees: 'INR', yen: 'JPY',
+});
+
+// Indian scale words: the numeric run stops at the unit, so "₹18 lakhs" read as
+// 18 rupees and "INR 1.8 Cr" as 1.8. Lakh and crore are INR by construction.
+const INDIAN_SCALE = Object.freeze({ lakh: 100_000, lac: 100_000, crore: 10_000_000, cr: 10_000_000 });
+const INDIAN_SCALE_RE = /^\s*(lakhs?|lacs?|crores?|crs?)\b/i;
 
 // "A$140,000", "C$150,000", "NZ$": a dollar sign with the country letters glued
 // to it names that country's dollar, not the US one. "US$" stays USD.
@@ -843,7 +856,9 @@ const ISO_CODES = [
   'CNY', 'HKD', 'KRW', 'AED', 'THB', 'MYR', 'IDR', 'HUF',
 ];
 
-const CUR = `[$€£¥₹]|(?:${ISO_CODES.join('|')})`;
+// "Rs. 18 lakh" is how Indian postings write the rupee; without it the figure
+// had no currency marker at all and was not read (#8817).
+const CUR = `[$€£¥₹]|Rs\\.?|(?:${ISO_CODES.join('|')})`;
 // A number with optional grouping/decimal separators and an optional k suffix.
 // `parseAmount` from providers/_salary-text.mjs owns what the separators MEAN (a period is
 // thousands grouping in half of Europe); this pattern only has to find the run.
@@ -878,7 +893,7 @@ const COMP_LEAD_RE = new RegExp(
 // EUR et 90 000 EUR"). Capture groups: 1 = lo, 2 = the code repeated after lo
 // (ignored), 3 = hi, 4 = the code that closes the match.
 const COMP_TRAIL_RE = new RegExp(
-  `\\b(${NUM})\\s*(?:(${ISO_CODES.join('|')}))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*((?:${ISO_CODES.join('|')})\\b|[€£])`,
+  `\\b(${NUM})\\s*(?:(${ISO_CODES.join('|')}))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*((?:${ISO_CODES.join('|')})\\b|[€£]|(?:euros?|dollars?|pounds?|rupees?)\\b)`,
   'gi',
 );
 
@@ -1262,7 +1277,9 @@ const PLAUSIBLE_FLOOR_FRACTION = 0.25;
 function toCurrencyCode(token) {
   if (!token) return null;
   const trimmed = String(token).trim();
-  return SYMBOL_CURRENCY[trimmed] ?? (/^[A-Za-z]{3}$/.test(trimmed) ? trimmed.toUpperCase() : null);
+  return SYMBOL_CURRENCY[trimmed]
+    ?? CURRENCY_WORDS[trimmed.toLowerCase()]
+    ?? (/^[A-Za-z]{3}$/.test(trimmed) ? trimmed.toUpperCase() : null);
 }
 
 /**
@@ -1345,6 +1362,12 @@ export function extractJdComp(jdText) {
     const parsed = parseCapturedRange(lo, hi);
     if (!parsed) return;
     const { before, after } = figureContext(text, match.index, match[0].trimEnd().length);
+    // "₹18 LPA": the LPA pass below reads the same figure as 18 lakh rupees, so
+    // this one would report it a second time as 18 (#8817).
+    if (/^\s*lpa\b/i.test(after)) return;
+    // "₹18 lakhs", "INR 1.8 Cr": apply the scale word the run stopped at.
+    const scaleWord = INDIAN_SCALE_RE.exec(after)?.[1]?.toLowerCase().replace(/s$/, '');
+    const scale = (scaleWord && INDIAN_SCALE[scaleWord]) || 1;
     if (hasNonAnnualCadence(match)) {
       nonAnnual ??= { raw: match[0].trim() };
       return;
@@ -1361,15 +1384,17 @@ export function extractJdComp(jdText) {
     // context local to this figure so a second salary cannot relabel it.
     const currencyText = currencyPrefix.toUpperCase() + ' ' + match[0] + ' ' + currencySuffix.toUpperCase();
     const dollarPrefix = glued && !currencyPrefix && !currencySuffix ? glued[1] : null;
-    const currency = dollarPrefix
-      ? DOLLAR_PREFIX_CURRENCY[dollarPrefix.toUpperCase()]
-      : compensationCurrency(currencyText) ?? toCurrencyCode(currencyToken);
+    const currency = scale !== 1
+      ? 'INR'
+      : dollarPrefix
+        ? DOLLAR_PREFIX_CURRENCY[dollarPrefix.toUpperCase()]
+        : compensationCurrency(currencyText) ?? toCurrencyCode(currencyToken);
     const lowerBoundPrefix = beforeSymbol.replace(new RegExp('(?:' + CUR + ')\\s*$', 'i'), '').trimEnd();
     const open = isOpenLowerBound(lowerBoundPrefix, after, hi);
     annual.push({
       index: match.index,
-      min: parsed.min,
-      max: parsed.max,
+      min: parsed.min * scale,
+      max: parsed.max * scale,
       open,
       currency: currency || null,
       raw: match[0].trim() + (/^\s*\+/.test(after) ? '+' : ''),

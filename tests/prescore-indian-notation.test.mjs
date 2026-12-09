@@ -1,0 +1,53 @@
+// tests/prescore-indian-notation.test.mjs — the Indian ways of writing pay, and
+// a currency named as a word (#8817).
+//
+// extractJdComp's patterns stop the numeric run at the unit, so "₹18 lakhs" was
+// read as 18 rupees and "INR 1.8 Cr" as 1.8: a band no floor is ever compared
+// against. "Rs." was not a currency marker at all, so the figure vanished, and
+// "₹18 LPA" was reported twice — once as 18 by the plain pass and once as
+// 1,800,000 by the LPA pass.
+import { pass, fail, ROOT } from './helpers.mjs';
+import { join } from 'path';
+import { pathToFileURL } from 'url';
+
+console.log('\nprescore.mjs — Indian scale words and word-spelled currencies');
+
+try {
+  const { extractJdComp } = await import(pathToFileURL(join(ROOT, 'prescore.mjs')).href);
+
+  const one = (text, min, max, currency) => {
+    const got = extractJdComp(text).annual;
+    const f = got[0];
+    if (got.length === 1 && f.min === min && f.max === max && f.currency === currency) {
+      pass(`"${text}" → ${min}–${max} ${currency}`);
+    } else {
+      fail(`"${text}" → ${JSON.stringify(got)}, expected one figure ${min}–${max} ${currency}`);
+    }
+  };
+
+  // ── Lakh and crore, in the three spellings postings use ──────────────────
+  one('₹18 lakhs per year', 1_800_000, 1_800_000, 'INR');
+  one('Rs. 18 lakh per annum', 1_800_000, 1_800_000, 'INR');
+  one('INR 1.8 Cr', 18_000_000, 18_000_000, 'INR');
+  one('Compensation: 24 lakhs', 2_400_000, 2_400_000, 'INR');
+
+  // ── LPA is read once, by the pass that knows what it means ───────────────
+  one('₹18 LPA', 1_800_000, 1_800_000, 'INR');
+  one('Salary: 18 LPA', 1_800_000, 1_800_000, 'INR');
+
+  // ── A currency named as a word after the figure ──────────────────────────
+  one('80k - 100k euros', 80_000, 100_000, 'EUR');
+
+  // ── Unchanged: the notations that already worked ─────────────────────────
+  one('€60.000 – 80.000 €', 60_000, 80_000, 'EUR');
+  one('$120,000 - $150,000', 120_000, 150_000, 'USD');
+  one('75 000 EUR et 90 000 EUR', 75_000, 90_000, 'EUR');
+  one('USD 90,000', 90_000, 90_000, 'USD');
+
+  // ── A non-annual cadence is still not an annual band ─────────────────────
+  const monthly = extractJdComp('₹18 lakhs per month');
+  if (monthly.annual.length === 0 && monthly.nonAnnual) pass('a monthly Indian figure is not an annual band');
+  else fail(`monthly Indian figure → ${JSON.stringify(monthly)}`);
+} catch (err) {
+  fail(`prescore Indian notation suite threw: ${err && err.stack ? err.stack : err}`);
+}
