@@ -404,6 +404,17 @@ try {
     (jobs) => jobs.length === 1 && jobs[0].url === 'https://jobs.polymer.co/acme/1008',
   );
 
+  // candidateportal.parseVacancy — one vacancy row; the guid feeds the posting URL.
+  const { parseVacancy: cpParse } = await load('candidateportal.mjs');
+  check(
+    'candidateportal.parseVacancy',
+    () => [
+      cpParse({ guid: `${LONE}bad`, jobTitle: 'Bad Id' }, 'acme', 'Acme'),
+      cpParse({ guid: 'good-1', jobTitle: 'Good Id' }, 'acme', 'Acme'),
+    ],
+    ([bad, good]) => bad === null && good !== null && good.url === 'https://acme.uhigher.com/sv/job-details?job=good-1',
+  );
+
   // ripplehire.parseItem — one search row; jobSeq feeds the posting URL fragment.
   const { parseItem: rippleParse, resolveBoard: rippleBoard } = await load('ripplehire.mjs');
   const rippleB = rippleBoard({ careers_url: 'https://acme.ripplehire.com/candidate/?token=AbCdEf0123456789' });
@@ -593,6 +604,7 @@ try {
     'arbeitsagentur.mjs',
     'bamboohr.mjs',
     'bulldogjob.mjs',
+    'candidateportal.mjs',
     'darwinbox.mjs',
     'deel.mjs',
     'dover.mjs',
