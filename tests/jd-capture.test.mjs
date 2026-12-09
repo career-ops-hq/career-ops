@@ -151,6 +151,20 @@ try {
   check('the same report resolves its own spelling',
     findCaptureForReport(jds, 89, { companyName: 'Tesa' })?.filename === '089-2026-12-09_tesa_growth-lead_0123456789abcdef.pdf');
 
+  // Café: the two grammars disagree inside the word, not at its edge. The name
+  // yields both spellings ("caf" from captureSlug, "cafe" from asciiFold), so a
+  // report slug of `cafe` finds the capture named `caf`.
+  writeCapture('090-2026-12-09_caf_growth-lead_0123456789abcdef.pdf');
+  check('an accented letter inside the name resolves to the capture grammar spelling',
+    findCaptureForReport(jds, 90, { companySlug: 'cafe', companyName: 'Café' })?.filename === '090-2026-12-09_caf_growth-lead_0123456789abcdef.pdf');
+  writeCapture('091-2026-12-09_cafe_growth-lead_0123456789abcdef.pdf');
+  check('the same name resolves a capture named with the folded spelling',
+    findCaptureForReport(jds, 91, { companySlug: 'cafe', companyName: 'Café' })?.filename === '091-2026-12-09_cafe_growth-lead_0123456789abcdef.pdf');
+  // The other direction is not symmetric: a name that never had the accent has one
+  // spelling only, so it cannot claim the accented company's capture.
+  check('an unaccented name does not claim the accented spelling',
+    findCaptureForReport(jds, 90, { companySlug: 'cafe', companyName: 'Cafe' }) === null);
+
   // archive-posting.mjs without --report writes `YYYY-MM-DD_company_...`. Its
   // year must not read as a report number, or report 2026 would resolve to
   // whatever company was captured that year.
