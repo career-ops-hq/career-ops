@@ -481,4 +481,8 @@ ok('the Microsoft fold is limited to the Microsoft host', () => {
   assert.notEqual(
     normalizeUrl('https://careers.example.com/careers/job/42'),
     normalizeUrl('https://careers.example.com/careers?pid=42&domain=example.com'));
+});ok('a #detail/job/<id> fragment route keeps two postings apart', () => {
+  assert.notEqual(
+    normalizeUrl('https://acme.ripplehire.com/candidate/?token=t#detail/job/1001'),
+    normalizeUrl('https://acme.ripplehire.com/candidate/?token=t#detail/job/1002'));
 });

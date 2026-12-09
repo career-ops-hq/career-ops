@@ -447,8 +447,8 @@ export function aggregatorPostingId(raw) {
 }
 
 // A hash-routed board names its posting in the fragment: `#/job/{id}`,
-// `#/jobs/{id}`, with an optional trailing slash, `#!` prefix and query.
-const FRAGMENT_POSTING_ROUTE = /^#!?\/jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i;
+// `#/jobs/{id}`, `#detail/job/{id}` (RippleHire), with an optional trailing slash, `#!` prefix and query.
+const FRAGMENT_POSTING_ROUTE = /^#!?(?:\/|detail\/)jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i;
 
 /**
  * The posting id a recognized `#/job/{id}` or `#/jobs/{id}` fragment route

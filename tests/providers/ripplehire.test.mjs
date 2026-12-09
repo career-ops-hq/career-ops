@@ -165,3 +165,15 @@ test('probe: ctx.maxPages 1 makes one request, and a rejection propagates unwrap
   const budget = new Error('probe budget');
   await assert.rejects(ripplehire.fetch(entry, /** @type {any} */ (makeCtx(() => budget, { maxPages: 1 }))), (err) => err === budget);
 });
+
+test('two postings on one board stay distinct through URL dedup (the #detail/job/<id> route is the identity)', async () => {
+  const { isOfferSeen, markOfferSeen } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+  const board = resolveBoard(entry);
+  const a = parseItem(item(1), board, 'Acme');
+  const b = parseItem(item(2), board, 'Acme');
+  assert.match(a.url, /#detail\/job\/1001$/, 'the public posting URL is unchanged');
+  const seen = new Set();
+  markOfferSeen(a, seen);
+  assert.equal(isOfferSeen(a, seen), true);
+  assert.equal(isOfferSeen(b, seen), false, 'another posting of the same board is not seen');
+});
