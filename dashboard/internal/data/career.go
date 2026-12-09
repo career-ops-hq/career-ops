@@ -1465,7 +1465,10 @@ func LoadReportDiscardReasons(careerOpsPath, reportPath string) []string {
 func yamlScalar(raw string) string {
 	v := strings.TrimSpace(raw)
 	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
-		if u, err := strconv.Unquote(v); err == nil {
+		// YAML double quotes take escapes strconv does not ("\/" for a slash),
+		// so decode those first.
+		y := strings.ReplaceAll(v, `\/`, `/`)
+		if u, err := strconv.Unquote(y); err == nil {
 			return strings.TrimSpace(u)
 		}
 		return strings.TrimSpace(v[1 : len(v)-1])
