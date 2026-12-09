@@ -1235,6 +1235,33 @@ has_report_file() {
   return 1
 }
 
+# Fill a report's comp_* fields from the scanner's ATS salary, which
+# sync-batch-input.mjs carries in the notes as `ats_comp=<cell>` (#3391), when
+# the report's own text states no pay (applyAtsComp in lib/comp-fields.mjs).
+# The notes and paths reach node as argv, never as code. Best effort: a
+# failure here never fails the offer.
+apply_ats_comp() {
+  local report_num="$1" notes="$2" ats f
+  [[ "$notes" == *ats_comp=* ]] || return 0
+  ats="${notes#*ats_comp=}"
+  ats="${ats%% | *}"
+  [[ -n "$ats" ]] || return 0
+  for f in "$REPORTS_DIR/${report_num}"-*.md; do
+    [[ -e "$f" ]] || continue
+    [[ "$f" == *-RESERVED.md ]] && continue
+    node --input-type=module -e '
+      import { pathToFileURL } from "node:url";
+      import { readFileSync } from "node:fs";
+      const [, project, file, ats] = process.argv;
+      const { applyAtsComp } = await import(pathToFileURL(`${project}/lib/comp-fields.mjs`).href);
+      const { writeFileAtomic } = await import(pathToFileURL(`${project}/tracker-utils.mjs`).href);
+      const next = applyAtsComp(readFileSync(file, "utf8"), ats);
+      if (next !== null) writeFileAtomic(file, next);
+    ' "$PROJECT_DIR" "$f" "$ats" >/dev/null 2>&1 || true
+  done
+  return 0
+}
+
 # Move this attempt's report and tracker files aside before a retry reuses the
 # report number. A retry that writes nothing would pass the report-file check
 # on the stale report, and a retry with another slug would leave two reports
@@ -2173,6 +2200,8 @@ process_offer() {
       echo "    ❌ Failed (no report file on disk, attempt $retries)"
       return 0
     fi
+
+    apply_ats_comp "$report_num" "${notes:-}"
 
     # Check min-score gate
     if is_decimal_number "$score" && LC_ALL=C awk -v min="$MIN_SCORE" 'BEGIN{exit !(min > 0)}'; then
