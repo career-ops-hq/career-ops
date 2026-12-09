@@ -20,7 +20,7 @@
  * Usage:
  *   node eval-golden.mjs --replay --model cheap-stub --allow-missing  # offline, deterministic ($0);
  *                                          the stub covers only the 10 v1 cases
- *   node eval-golden.mjs --live   --model gpt-4o-mini    # calls openai-eval.mjs (needs key + cv.md)
+ *   node eval-golden.mjs --live   --model gpt-6-luna     # calls openai-eval.mjs (needs key + cv.md)
  *   npm run eval:golden -- --replay --model claude-opus-5-5
  */
 

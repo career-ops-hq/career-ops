@@ -11,6 +11,8 @@ export const RATES = {
   'MiniMax-M2.7': { input: 0.30 / 1000000, output: 1.20 / 1000000, cachedInput: 0.06 / 1000000 },
 
   // OpenAI models
+  // Standard token rates: https://developers.openai.com/api/docs/models/gpt-6-luna
+  'gpt-6-luna': { input: 0.10 / 1000000, output: 0.50 / 1000000, cachedInput: 0.01 / 1000000 },
   'gpt-4o-mini': { input: 0.150 / 1000000, output: 0.600 / 1000000 },
   'gpt-4o': { input: 2.50 / 1000000, output: 10.00 / 1000000 },
 

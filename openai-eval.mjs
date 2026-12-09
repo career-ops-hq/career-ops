@@ -45,7 +45,7 @@ import {
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
-import { endpointHeaders, buildTokenLimit } from './lib/endpoint-headers.mjs';
+import { endpointHeaders, buildTokenLimit, buildSamplingOptions, OPENAI_API_HOST, OPENAI_DEFAULT_MODEL } from './lib/endpoint-headers.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
@@ -110,8 +110,8 @@ if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
 
   OPTIONS
     --file <path>    Read JD from a file instead of inline text
-    --model <id>     Model id            (env OPENAI_MODEL; MiniMax direct default
-                                         MiniMax-M3.1-Flash, otherwise gpt-4o-mini)
+    --model <id>     Model id            (env OPENAI_MODEL; defaults to ${OPENAI_DEFAULT_MODEL} on OpenAI,
+                                         MiniMax-M3.1-Flash on direct MiniMax, gpt-4o-mini elsewhere)
     --url <base>     OpenAI-compatible base URL, including any /v1
                      (env OPENAI_BASE_URL, default https://api.openai.com/v1)
     --key <key>      API key             (env OPENAI_API_KEY)
@@ -256,12 +256,12 @@ let endpointHost;
     process.exit(1);
   }
   endpointHost = parsed.hostname;
-  // Resolve the default after CLI flags, without replacing saved/custom models.
-  // Limit this to the direct API; subscription and gateway routes are separate.
+  // Resolve the default from the endpoint selected by the CLI flags and environment.
   if (!modelName) {
     const isMiniMax = ['https://api.minimax.io', 'https://api.minimax.cn'].includes(parsed.origin)
       && parsed.pathname === '/v1';
-    modelName = isMiniMax ? 'MiniMax-M3.1-Flash' : 'gpt-4o-mini';
+    const defaultModel = endpointHost === OPENAI_API_HOST ? OPENAI_DEFAULT_MODEL : 'gpt-4o-mini';
+    modelName = isMiniMax ? 'MiniMax-M3.1-Flash' : defaultModel;
   }
   const isLoopback = endpointHost === 'localhost' || endpointHost === '127.0.0.1' || endpointHost === '::1';
 
@@ -488,7 +488,7 @@ try {
       ],
       stream:      true,
       ...(withUsage && { stream_options: { include_usage: true } }),
-      temperature: 0.4,
+      ...buildSamplingOptions(0.4, endpointHost, modelName),
       ...buildTokenLimit(maxTokens, endpointHost),
     });
     assertLlmRequestAllowed(endpoint, requestBody);

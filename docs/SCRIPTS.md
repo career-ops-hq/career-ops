@@ -1952,7 +1952,7 @@ Compares a candidate model's `---SCORE_SUMMARY---` block to the frozen golden ca
 
 ```bash
 npm run eval:golden -- --replay --model cheap-stub     # offline, deterministic, no API key
-npm run eval:golden -- --live --model gpt-4o-mini      # calls openai-eval; needs a key and cv.md
+npm run eval:golden -- --live --model gpt-6-luna      # calls openai-eval; needs a key and cv.md
 ```
 
 `--replay` reads a recorded fixture. `--live` spends tokens.
