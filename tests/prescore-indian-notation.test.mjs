@@ -40,6 +40,9 @@ try {
     const got = extractJdComp('Salary: INR 1800000 per year\nWe serve 50 lakh users').annual;
     if (got.length === 1 && got[0].min === 1_800_000) pass('a headcount in lakhs adds no salary figure');
     else fail(`headcount → ${JSON.stringify(got)}`);
+    const nextLine = extractJdComp('Compensation: 24 lakhs\nEmployees receive health insurance.').annual;
+    if (nextLine.length === 1 && nextLine[0].min === 2_400_000) pass('the next line is not read as the same figure');
+    else fail(`next line → ${JSON.stringify(nextLine)}`);
   }
 
   // ── The rupee marker is written in any case ──────────────────────────────

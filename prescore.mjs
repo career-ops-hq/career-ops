@@ -1378,7 +1378,9 @@ export function extractJdComp(jdText) {
     if (withCurrency.some((c) => m.index < c.index + c[0].length && c.index < m.index + m[0].length)) continue;
     if (!Number.isFinite(Number(m[1]))) continue;
     if (!INDIAN_SCALE[m[2].toLowerCase().replace(/s$/, '')]) continue;
-    if (COUNTED_NOUN_RE.test(text.slice(m.index + m[0].trimEnd().length))) continue;
+    // Same line only: the sentence after a line break belongs to another figure
+    // ("Compensation: 24 lakhs" then "Employees receive health insurance").
+    if (COUNTED_NOUN_RE.test(text.slice(m.index + m[0].trimEnd().length).split(/\r?\n/, 1)[0])) continue;
     scaleOnly.push(m);
   }
   const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...withCurrency, ...scaleOnly]);

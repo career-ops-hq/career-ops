@@ -113,7 +113,7 @@ const SINGLE_YEAR_RE = /\b(?:a|an|one)\s+(?:full\s+)?year\b/gi;
 // "a decade of experience", "two decades": the unit is a decade, which the
 // "N years" patterns never see (#8817). A bare plural ("decades of experience")
 // is a floor of two, the smallest honest reading.
-const DECADE_NUM = '(?:\\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten)';
+const DECADE_NUM = '(?:\\d{1,3}(?:\\.\\d+)?|a|an|one|two|three|four|five|six|seven|eight|nine|ten)';
 const DECADE_RE = new RegExp(`\\b(?:(${DECADE_NUM})\\s*(?:[-\u2013\u2014~]|to)\\s*)?(?:(${DECADE_NUM})\\s+)?decades?\\b`, 'gi');
 // The product's own age, not the candidate's bar: "the platform has run for two
 // decades in production" (#8922). The history verb has to lead the mention and
@@ -524,17 +524,19 @@ function mentionsIn(sentence, sectionKind) {
     if ((!/\byou\b/i.test(lead) && DECADE_HISTORY_LEAD.test(lead)) || DECADE_HISTORY_TRAIL.test(sentence.slice(at + m[0].length))) continue;
     // "1-2 decades" is a range; a bare plural ("decades of experience") is a
     // floor of two, the smallest honest reading, and a bare singular ("a full
-    // decade") is one.
+    // decade") is one. A decimal count ("1.5 decades") is read as written.
     const lo = decadeCount(m[1]);
     const hi = decadeCount(m[2]);
-    const floor = lo ?? hi ?? (/decades$/i.test(m[0]) ? 2 : 1);
+    const base = lo ?? hi ?? (/decades$/i.test(m[0]) ? 2 : 1);
     const ceiling = lo !== null && hi !== null ? hi : null;
+    // A fractional modifier sits before the unit, where DECADE_RE reads a plain
+    // "a decade" or a bare plural: "half a decade" and "half of a decade" are
+    // five years, "one and a half decades" fifteen (#8922).
+    const mixed = /\b(\d+(?:\.\d+)?|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+and\s+(?:a\s+)?half\s*$/i.exec(lead);
+    const half = !mixed && /\bhalf\s+(?:of\s+)?(?:an?\s+)?$/i.test(lead);
+    const floor = mixed ? decadeCount(mixed[1]) + 0.5 : half ? base * 0.5 : base;
     if (!Number.isFinite(floor) || floor <= 0) continue;
-    // "half a decade" is five years: the modifier sits before the unit, which
-    // DECADE_RE reads as a plain "a decade" (#8922).
-    const half = /\bhalf\s+(?:an?\s+)?$/i.test(lead);
-    const years = (count) => count * (half ? 5 : 10);
-    consider(at, at + m[0].length, years(floor), ceiling === null ? null : years(ceiling), 'year');
+    consider(at, at + m[0].length, floor * 10, ceiling === null ? null : (half ? ceiling * 5 : ceiling * 10), 'year');
   }
 
   const zh = sentence.includes('年') && ZH_EXPERIENCE.test(sentence) ? zhMentionsIn(sentence, sectionKind) : [];
