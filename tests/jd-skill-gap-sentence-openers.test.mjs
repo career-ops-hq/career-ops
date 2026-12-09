@@ -76,6 +76,28 @@ test('wrapped Excel proficiency and spreadsheet examples satisfy a spreadsheet r
   }
 });
 
+test('a wrapped Excel qualifier stays within its own item', () => {
+  const sheet = '## Experience\n- Excel at an advanced level, especially in creating\npivot tables';
+  assert.deepEqual(classifySkillGaps(['Excel'], sheet), {
+    existing: [], supportedByResume: ['Excel'], gap: [],
+  });
+  const prose = '## Experience\n- Excel at an advanced level, especially in coordinating teams\n- Create pivot tables';
+  assert.deepEqual(classifySkillGaps(['Excel'], prose), {
+    existing: [], supportedByResume: [], gap: ['Excel'],
+  });
+});
+
+test('an Excel proficiency subject must describe spreadsheet work', () => {
+  const prose = '## Experience\n- Excel at an advanced level of proficiency in stakeholder management';
+  assert.deepEqual(classifySkillGaps(['Excel'], prose), {
+    existing: [], supportedByResume: [], gap: ['Excel'],
+  });
+  const sheet = '## Experience\n- Excel at an advanced level of proficiency in\ncreating workbooks';
+  assert.deepEqual(classifySkillGaps(['Excel'], sheet), {
+    existing: [], supportedByResume: ['Excel'], gap: [],
+  });
+});
+
 test('a capitalized word followed by another one is a name, not an opener', () => {
   assert.ok(skillsOf('- Microsoft Excel and Word').includes('Microsoft'));
   assert.ok(skillsOf('- Apache Kafka in production').includes('Apache'));

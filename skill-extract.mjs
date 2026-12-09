@@ -283,26 +283,37 @@ const EXCEL_SKILL_PATTERN = /(?<!\w)Excel(?!\w)/;
 
 // At the start of a sentence or list item, "Excel at" and "Excel in" can
 // open a verb phrase. A standalone level can name the spreadsheet, and
-// "of proficiency" can continue on the next line. A qualifier such as
-// "especially in stakeholder management" can continue after punctuation.
-// Keep a qualifier that names a spreadsheet feature, such as pivot tables.
+// "of proficiency" can continue on the next line. A subject or qualifier
+// must name a spreadsheet feature, even if its text wraps within the item.
 const EXCEL_VERB_OPENER = new RegExp(String.raw`${SENTENCE_START}Excel\s+(at|in)\b`, 'gm');
 const EXCEL_PROFICIENCY_LEVEL = /^[ \t]+(?:an?[ \t]+)?(?:basic|intermediate|advanced|expert)[ \t]+level\b[ \t]*/;
 const EXCEL_LEVEL_OF_PHRASE = /^(?:(?:\r\n|[\r\n\u2028\u2029])[ \t]*)?of\b([ \t]+proficiency\b)?/i;
-const EXCEL_LEVEL_QUALIFIER = /^[,;:(][ \t]*(?:(?:\r\n|[\r\n\u2028\u2029])[ \t]*)?(?:especially|particularly)[ \t]+(?:in|at|with)\b([^,;.!?)\r\n\u2028\u2029]*)/i;
-const EXCEL_FEATURE = /\b(?:pivot[ \t]*tables?|spreadsheets?|workbooks?|formulas?|macros?|VBA|[HVX]LOOKUP|Power[ \t]+Query)\b/i;
+const EXCEL_PROFICIENCY_SUBJECT = /^(?:(?:\r\n|[\r\n\u2028\u2029])[ \t]*)?(?:in|at|with)\b/i;
+const EXCEL_LEVEL_QUALIFIER = /^[,;:(][ \t]*(?:(?:\r\n|[\r\n\u2028\u2029])[ \t]*)?(?:especially|particularly)[ \t]+(?:in|at|with)\b/i;
+const EXCEL_QUALIFIER_END = /[,;.!?)]|(?:\r\n|\r(?!\n)|[\n\u2028\u2029])[ \t]*(?=[\r\n\u2028\u2029•·]|(?:[-*+]|\d+[.)]|#{1,6})[ \t])/;
+const EXCEL_FEATURE = /\b(?:pivot\s*tables?|spreadsheets?|workbooks?|formulas?|macros?|VBA|[HVX]LOOKUP|Power\s+Query)\b/i;
+
+function hasExcelFeature(clause) {
+  const end = clause.search(EXCEL_QUALIFIER_END);
+  return EXCEL_FEATURE.test(end === -1 ? clause : clause.slice(0, end));
+}
 
 function isExcelProficiency(afterAt) {
   const level = EXCEL_PROFICIENCY_LEVEL.exec(afterAt);
   if (!level) return false;
 
-  const continuation = afterAt.slice(level[0].length);
+  let continuation = afterAt.slice(level[0].length);
   const ofPhrase = EXCEL_LEVEL_OF_PHRASE.exec(continuation);
-  if (ofPhrase) return Boolean(ofPhrase[1]);
+  if (ofPhrase) {
+    if (!ofPhrase[1]) return false;
+    continuation = continuation.slice(ofPhrase[0].length).replace(/^[ \t]+/, '');
+    const subject = EXCEL_PROFICIENCY_SUBJECT.exec(continuation);
+    if (subject) return hasExcelFeature(continuation.slice(subject[0].length));
+  }
   if (!/^(?:$|[\r\n\u2028\u2029.,;:()])/.test(continuation)) return false;
 
   const qualifier = EXCEL_LEVEL_QUALIFIER.exec(continuation);
-  return !qualifier || EXCEL_FEATURE.test(qualifier[1]);
+  return !qualifier || hasExcelFeature(continuation.slice(qualifier[0].length));
 }
 
 // 'Fine-tuning' is not in the list either, and case can't separate it from
