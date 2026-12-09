@@ -1,0 +1,56 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { classifyTier } from '../classify-tier.mjs';
+
+const cases = [
+  // A programme director runs the apprenticeship programme; they are not an apprentice.
+  ['Apprenticeship Programme Director', 'senior'],
+  ['Apprenticeship Program Director', 'senior'],
+  ['Apprentice Programme Lead', 'senior'],
+  ['Apprenticeship Programme Manager', 'intern'],
+  ['Software Apprentice', 'intern'],
+  // "Jr" is the abbreviation of Junior, like "Sr" of Senior.
+  ['Jr. Developer', 'entry'],
+  ['Jr Data Analyst', 'entry'],
+  ['Software Developer (Jr.)', 'entry'],
+  // Accented and translated level words.
+  ['Desenvolvedor Sênior', 'senior'],
+  ['Desarrollador Sénior', 'senior'],
+  ['Desenvolvedor Júnior', 'entry'],
+  ['Analista Júnior', 'entry'],
+  ['Fresher - Java Developer', 'entry'],
+  // Explicit early-career phrases.
+  ['New Grad SWE', 'entry'],
+  ['New Graduate Software Engineer', 'entry'],
+  ['Software Engineer, Early Career', 'entry'],
+  ['Software Engineer - Early-Career', 'entry'],
+  // Internship words from other languages, and apprenticeships.
+  ['Werkstudent Softwareentwicklung', 'intern'],
+  ['Praktikum Softwareentwicklung', 'intern'],
+  ['Azubi Fachinformatiker', 'intern'],
+  ['Stagiaire développeur', 'intern'],
+  ['Becario de Desarrollo', 'intern'],
+  ['Estagiário de TI', 'intern'],
+  ['Working Student, Backend', 'intern'],
+  ['Software Engineer Apprentice', 'intern'],
+  // Senior words that were missing.
+  ['SVP, Engineering', 'senior'],
+  ['EVP Sales', 'senior'],
+  ['Vice-President, Product', 'senior'],
+  ['Associate Vice-President, Product', 'senior'],
+  ['Distinguished Engineer', 'senior'],
+  // Guards that must hold.
+  ['Graduate Software Engineer', 'mid'],
+  ['Senior Living Sales Counselor', 'mid'],
+  ['Sénior Living Sales Counselor', 'mid'],
+  ['Intern - Office of the Vice-President', 'intern'],
+  ['Senior Intern Coordinator', 'senior'],
+  ['Junior Staff Accountant', 'entry'],
+  ['Associate Professor of Physics', 'senior'],
+];
+
+for (const [title, tier] of cases) {
+  test(`${JSON.stringify(title)} is ${tier}`, () => {
+    assert.equal(classifyTier(title), tier);
+  });
+}
