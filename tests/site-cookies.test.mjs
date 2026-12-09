@@ -48,3 +48,8 @@ for (const [url, want, what] of cases) {
   if (r.status === 2 && r.stdout === '') pass('CLI exits 2 on a non-http(s) URL');
   else fail(`CLI bad URL: status ${r.status}, stdout ${JSON.stringify(r.stdout)}`);
 }
+for (const flag of ['--help', '-h']) {
+  const r = spawnSync(process.execPath, [CLI, flag], { encoding: 'utf8' });
+  if (r.status === 0 && r.stdout.startsWith('Usage: node lib/site-cookies.mjs')) pass(`CLI ${flag} prints usage and exits 0`);
+  else fail(`CLI ${flag}: status ${r.status}, stdout ${JSON.stringify(r.stdout)}`);
+}
