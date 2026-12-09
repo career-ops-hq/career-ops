@@ -1394,6 +1394,7 @@ process_offer() {
     # resolve, or any private answer skips the prefetch: the worker falls back
     # to WebFetch.
     local _egress_pin
+    local _site_cookie
     local current_url="$url"
     local redirect_count=0
     local redirect_headers
@@ -1409,6 +1410,10 @@ process_offer() {
         # prefetch block is extracted and run in isolation by
         # tests/batch-runner-jd-prefetch.test.mjs, where $jd_tmp_dir is not set).
         redirect_headers="$(mktemp "${TMPDIR:-/tmp}/batch-jd-headers.XXXXXX")"
+        # A site that sets a fixed cookie with JavaScript before serving any page
+        # (lib/site-cookies.mjs) gets it here, or curl reads the cookie-setting
+        # page instead of the JD. Empty for every other host.
+        _site_cookie="$(node "$PROJECT_DIR/lib/site-cookies.mjs" "$current_url" 2>/dev/null)" || _site_cookie=""
         curl_status=0
         curl --silent --show-error --location --max-redirs 0 \
           --max-time 20 --connect-timeout 5 \
@@ -1417,6 +1422,7 @@ process_offer() {
           --user-agent "Mozilla/5.0 (compatible; career-ops/batch)" \
           --header "Accept: text/html,application/xhtml+xml,*/*;q=0.8" \
           --dump-header "$redirect_headers" \
+          ${_site_cookie:+--cookie "$_site_cookie"} \
           --output "$jd_file" \
           ${_egress_pin:+--resolve "$_egress_pin"} \
           -- "$current_url" 2>/dev/null || curl_status=$?
