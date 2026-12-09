@@ -91,7 +91,7 @@ export function parseHigherMePage(json, brand, company) {
       company,
       location,
       // The payload's own id, never trimmed: a padded id keeps the posting but gets no identity.
-      ...(id === String(row.id) ? { listingIdentity: { ats_provider: 'higherme', board_slug: brand, posting_id: id } } : {}),
+      ...(id === String(row.id) && !/\p{Cc}/u.test(id) ? { listingIdentity: { ats_provider: 'higherme', board_slug: brand, posting_id: id } } : {}),
     });
   }
   return { jobs, rawCount: rows.length, lastPage: Number(json.meta.last_page) };

@@ -69,8 +69,10 @@ try {
     { aliasPosition: 'No id' },
     row('\uD800'),
     row(' 42 ', { aliasPosition: 'Padded id' }),
+    row('a\u0001b', { aliasPosition: 'Control id' }),
   ]), calls));
-  check(jobs.length === 4, `fetch keeps rows with an id and a title (got ${jobs.length})`);
+  check(jobs.length === 5, `fetch keeps rows with an id and a title (got ${jobs.length})`);
+  check(jobs[4].title === 'Control id' && !('listingIdentity' in jobs[4]), 'an id with a control character keeps the posting but gets no listingIdentity');
   check(jobs[0].title === 'Chef & Baker' && jobs[0].url === 'https://harri.com/AcmeKitchen/job/11' && jobs[0].company === 'Acme Kitchen' && jobs[0].location === 'Leeds, England, United Kingdom', 'row is normalized and the title entity decoded');
   check(jobs[0].postedAt === Date.parse('2026-12-01T10:00:00Z') && jobs[2].postedAt === undefined, 'postedAt is parsed, and a bad date is omitted (NaN-safe)');
   check(jobs[1].url === 'https://harri.com/AcmeKitchen/job/x%2Fy', 'a host-controlled id is encoded in the url');
