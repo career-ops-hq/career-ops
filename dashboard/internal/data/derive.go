@@ -102,21 +102,26 @@ func buildMoneySpanRegex(currencies []string) *regexp.Regexp {
 			suffixParts = append(suffixParts, q)
 		}
 	}
+	// A composite dollar prefix ("US$", "USD$") is accepted on the second
+	// endpoint of a range ("$140K to US$210K"). The first endpoint needs no
+	// entry: withDollarPrefix already reads "US$140K" as the bare "$" span.
+	rangePrefixParts = append(rangePrefixParts, `US\$ ?`, `USD\$ ?`)
 	// Left boundary guard (RE2 has no lookbehind) on the amount-first branch
 	// only: stops "G18 EUR" / "IC4 EUR" level codes from being read as tiny
 	// money spans that shadow the real amount later in the string (#4600).
 	// A currency-first span is anchored by its token, so it still matches
 	// right after a letter ("US$120K", "年収¥8M"). Real span: group 1
 	// (currency first) or group 2 (amount first).
-	// A range reads "140-210K", with an en dash or an em dash, or "$140K to
-	// $210K". The "to" form needs a currency on the second amount, so prose like
+	// A range reads "140-210K", with an en dash or an em dash, "140K to
+	// 210K USD", or "$140K to $210K". The "to" form needs a currency on the second amount, so prose like
 	// "$20 to 25 people" is not read as a range.
 	pattern := fmt.Sprintf(
 		`(~?(?:%[1]s)\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?`+
 			`(?:\s*[-–—]\s*(?:%[2]s)?\d[\d,]*(?:\.\d+)?[KkMmBb]?`+
 			`|\s+to\s+(?:%[2]s)\d[\d,]*(?:\.\d+)?[KkMmBb]?)?)`+
 			`|(?:^|[^\p{L}\p{N}])(~?\d[\d,]*(?:\.\d+)?[KkMmBb]?`+
-			`(?:\s*[-–—]\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?)?`+
+			`(?:\s*[-–—]\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?`+
+			`|\s+to\s+\d[\d,]*(?:\.\d+)?[KkMmBb]?)?`+
 			`\s+(?:%[3]s))`,
 		strings.Join(prefixParts, "|"),
 		strings.Join(rangePrefixParts, "|"),

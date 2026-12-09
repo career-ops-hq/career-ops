@@ -29,3 +29,24 @@ func TestDeriveNoteFieldsPayRangeSeparators(t *testing.T) {
 		}
 	}
 }
+
+func TestDeriveNoteFieldsPayRangeReviewFollowUps(t *testing.T) {
+	cases := []struct {
+		notes    string
+		payRange string
+		payMax   float64
+	}{
+		// "to" in an amount-first range keeps both endpoints.
+		{"140K to 210K USD", "140K to 210K USD", 210_000},
+		// A composite dollar prefix on the second endpoint.
+		{"US$140K to US$210K", "$140K to US$210K", 210_000},
+		{"US$140K to $210K", "$140K to $210K", 210_000},
+	}
+	for _, tc := range cases {
+		app := model.CareerApplication{Notes: tc.notes}
+		deriveNoteFields(&app)
+		if app.PayRange != tc.payRange || app.PayMax != tc.payMax {
+			t.Errorf("%q: PayRange=%q PayMax=%v, want %q %v", tc.notes, app.PayRange, app.PayMax, tc.payRange, tc.payMax)
+		}
+	}
+}
