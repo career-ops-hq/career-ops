@@ -58,3 +58,24 @@ func TestCanonicalizeLocationKeepsLaterRegionCodes(t *testing.T) {
 		}
 	}
 }
+
+func TestCanonicalizeLocationReviewFollowUps(t *testing.T) {
+	// "the" is a connector: "US or the UK" keeps it lower case.
+	if got := CanonicalizeLocation("Remote, US or the UK"); got != "Remote, US or the UK" {
+		t.Errorf("the connector: got %q", got)
+	}
+	// A conjunction that names a region code stays a conjunction.
+	if got := CanonicalizeLocation("Remote, US OR Canada"); got != "Remote, US or Canada" {
+		t.Errorf("OR conjunction: got %q", got)
+	}
+	// Region codes in a punctuation-separated run keep their capitals.
+	if got := CanonicalizeLocation("Remote, TX/CA"); got != "Remote, TX/CA" {
+		t.Errorf("TX/CA run: got %q", got)
+	}
+	// A leading empty component does not shift a region into the city slot,
+	// and a second pass returns the same string.
+	once := CanonicalizeLocation(", TX / Remote, Canada")
+	if twice := CanonicalizeLocation(once); twice != once {
+		t.Errorf("idempotence with empty city: %q -> %q", once, twice)
+	}
+}

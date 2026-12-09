@@ -126,7 +126,7 @@ var locationAcronyms = map[string]bool{
 // locationConnectors stay lower case inside a place name or a note
 // ("Aix-en-Provence", "Remote (UK or EU)"), unless they begin the text.
 var locationConnectors = map[string]bool{
-	"en": true, "or": true, "and": true, "of": true, "de": true, "la": true,
+	"en": true, "or": true, "and": true, "of": true, "the": true, "de": true, "la": true,
 	"le": true, "del": true, "der": true, "von": true, "van": true,
 	"du": true, "da": true, "di": true,
 }
@@ -191,16 +191,29 @@ func canonicalRegionPart(part string) string {
 			cased[0] = strings.ToUpper(w)
 			continue
 		}
-		// A later word written as a state or province code ("TX or CA") keeps
-		// its capitals, with any brackets or punctuation around it.
-		if m := reRegionCodeWord.FindStringSubmatch(w); m != nil && regionCodes[m[2]] {
-			cased[i] = m[1] + m[2] + m[3]
+		// A later letter run written as an uppercase state or province code
+		// ("TX or CA", "TX/CA") keeps its capitals, wherever punctuation sits.
+		// A lowercase run ("tx") and a connector run ("OR" the conjunction)
+		// keep the title case.
+		var b strings.Builder
+		last := 0
+		for _, loc := range reLetterRun.FindAllStringIndex(w, -1) {
+			run := w[loc[0]:loc[1]]
+			b.WriteString(cased[i][last:loc[0]])
+			if len([]rune(run)) == 2 && run == strings.ToUpper(run) && regionCodes[run] && !locationConnectors[strings.ToLower(run)] {
+				b.WriteString(run)
+			} else {
+				b.WriteString(cased[i][loc[0]:loc[1]])
+			}
+			last = loc[1]
 		}
+		b.WriteString(cased[i][last:])
+		cased[i] = b.String()
 	}
 	return strings.Join(cased, " ")
 }
 
-var reRegionCodeWord = regexp.MustCompile(`^([^\pL]*)(\pL{2})([^\pL]*)$`)
+var reLetterRun = regexp.MustCompile(`\pL+`)
 
 // regionCodes are the US state and Canadian province codes. A two-letter word
 // in capitals that is one of them stays upper case wherever it sits in a part.
@@ -299,17 +312,22 @@ func CanonicalizeLocation(raw string) string {
 
 	// 3+ parts: normalize every component using the stable casing rule and filter false positives.
 	var normalized []string
-	for i, p := range parts {
+	cityDone := false
+	for _, p := range parts {
 		trimmed := strings.TrimSpace(p)
 		if trimmed == "" {
 			continue
 		}
-		if i == 0 {
+		if !cityDone {
+			// The first NONEMPTY component is the city, wherever it sat in the
+			// raw string; an empty leading component must not shift a region
+			// into the city slot (idempotence).
 			city := CanonicalizeLocation(trimmed)
 			if city == "" {
 				return ""
 			}
 			normalized = append(normalized, city)
+			cityDone = true
 		} else {
 			normalized = append(normalized, canonicalRegionPart(trimmed))
 		}
