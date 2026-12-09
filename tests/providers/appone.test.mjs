@@ -57,6 +57,7 @@ try {
   if (!('postedAt' in b)) pass('an unparseable date leaves postedAt off'); else fail('NaN date leaked');
   if (JSON.stringify(a.listingIdentity) === JSON.stringify({ ats_provider: 'appone', board_slug: 'acme-example', posting_id: 'aaaa1111' })) pass('listingIdentity is the provider id, board slug and payload id');
   else fail(`identity=${JSON.stringify(a.listingIdentity)}`);
+  if (jobs[0].employmentType === 'full_time' && !('employmentType' in jobs[1])) pass('jobType maps to employmentType; absent when the row has none'); else fail(`employmentType=${jobs[0].employmentType}/${jobs[1].employmentType}`);
   const padded = mod.parseAppOneResponse({ jobPosts: [{ jobPostId: ' padded ', jobTitle: 'P' }] }, 'b', 'A');
   if (padded.length === 1 && !('listingIdentity' in padded[0])) pass('a padded id is kept as a row but carries no listingIdentity'); else fail('padded id identity');
 

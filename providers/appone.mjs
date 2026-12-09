@@ -17,6 +17,7 @@
 // from the response. No detail pages are fetched.
 
 import { coerceId } from './_ids.mjs';
+import { employmentTypeField } from './_employment-type.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
@@ -83,6 +84,7 @@ export function parseAppOneResponse(json, board, companyName) {
       company: companyName,
       location,
       ...(postedAt !== undefined ? { postedAt } : {}),
+      ...employmentTypeField(row.jobType),
       ...(rawId === id && !/\p{Cc}/u.test(id) ? { listingIdentity: { ats_provider: 'appone', board_slug: board, posting_id: id } } : {}),
     });
   }
