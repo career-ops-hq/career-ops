@@ -126,7 +126,9 @@ export default {
     try {
       landing = await fetchJsonWithRetry(ctx, `${API}/companies/context/company_landing_page/${encodeURIComponent(tenant)}`, opts);
     } catch (err) {
-      if (err?.status === 403) return []; // contract ended: "Company is not active"
+      // Contract ended: 403 {"errors":"Company is not active"}. Any other 403 (a WAF or
+      // Cloudflare block) is a failure, not an empty board.
+      if (err?.status === 403 && !err?.cfMitigated && /company is not active/i.test(String(err?.body ?? ''))) return [];
       throw err;
     }
     const rows0 = landing && typeof landing === 'object' && Array.isArray(landing.data) ? landing.data : null;

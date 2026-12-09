@@ -104,11 +104,15 @@ test('fetch() reads the landing page then the vacancies; every request refuses r
   assert.equal('postedAt' in jobs[0], false, 'the application deadline is not a posting date');
 });
 
-test('an inactive tenant (403) is an empty board; an unknown tenant (404) and other errors throw', async () => {
-  const e403 = Object.assign(new Error('HTTP 403'), { status: 403 });
+test('an inactive tenant (403 "Company is not active") is an empty board, any other 403 throws; an unknown tenant (404) and other errors throw', async () => {
+  const e403 = Object.assign(new Error('HTTP 403'), { status: 403, body: '{"errors":"Company is not active"}' });
   const ctx = makeCtx({ first: e403 });
   assert.deepEqual(await candidateportal.fetch(entry, /** @type {any} */ (ctx)), []);
   assert.equal(ctx.calls.length, 1);
+  const waf = Object.assign(new Error('HTTP 403'), { status: 403, body: '<html>Access denied</html>' });
+  await assert.rejects(candidateportal.fetch(entry, /** @type {any} */ (makeCtx({ first: waf }))), (e) => e === waf);
+  const cf = Object.assign(new Error('HTTP 403'), { status: 403, body: 'Company is not active', cfMitigated: 'challenge' });
+  await assert.rejects(candidateportal.fetch(entry, /** @type {any} */ (makeCtx({ first: cf }))), (e) => e === cf);
   const e404 = Object.assign(new Error('HTTP 404'), { status: 404 });
   await assert.rejects(candidateportal.fetch(entry, /** @type {any} */ (makeCtx({ first: e404 }))), (e) => e === e404);
 });
