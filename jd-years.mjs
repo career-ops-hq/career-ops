@@ -107,7 +107,17 @@ const SINGLE_YEAR_RE = /\b(?:a|an|one)\s+(?:full\s+)?year\b/gi;
 // "a decade of experience", "two decades": the unit is a decade, which the
 // "N years" patterns never see (#8817). A bare plural ("decades of experience")
 // is a floor of two, the smallest honest reading.
-const DECADE_RE = /\b(?:(\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?decades?\b/gi;
+const DECADE_NUM = '(?:\\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten)';
+const DECADE_RE = new RegExp(`\\b(?:(${DECADE_NUM})\\s*(?:[-\u2013\u2014~]|to)\\s*)?(?:(${DECADE_NUM})\\s+)?decades?\\b`, 'gi');
+// The product's own age, not the candidate's bar: "the platform has run for two
+// decades in production" (#8922).
+const DECADE_HISTORY = /\b(?:has|have|had)\s+(?:run|ran|been|operated|operating|served|existed)\b|\bin production\b|\bsince\s+(?:19|20)\d{2}\b/i;
+const decadeCount = (token) => {
+  if (!token) return null;
+  const t = token.toLowerCase();
+  if (t === 'a' || t === 'an') return 1;
+  return WORD_NUMBERS[t] ?? Number(t);
+};
 const SINGLE_YEAR_TRAIL = /^(?:'s|')?(?:\s+(?:of\s+)?(?:[\w/&-]+\s+){0,3}?(?:experience|exp)\b|\s+(?:in|as|working|managing|leading)\b)/i;
 
 // What may follow "years" for the mention to be about experience.
@@ -265,7 +275,12 @@ function toLines(input) {
  * @param {string} line
  */
 function sentences(line) {
-  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:[Aa]pprox|[Aa]ppr|[Ee]st|[Cc]a|[Mm]in|[Mm]ax|[Nn]o|[Vv]s|[Ii]ncl|[Ee]xcl|[Ee]xp|[Yy]rs|[Yy]r)[.])\s+(?=[A-Z("0-9])|;\s+|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
+  // "Exp. 3-5 years": an experience abbreviation's period is not the end of a
+  // sentence when a figure follows it (#8817). Done here rather than in the
+  // splitter's lookbehind so a trailing abbreviation still ends a sentence
+  // ("5 years exp. Experience with SQL is preferred") (#8922).
+  line = line.replace(/\b([Ee]xp|[Yy]rs?)\.\s+(?=\d)/g, '$1 ');
+  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl)[.])\s+(?=[A-Z("0-9])|;\s+|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
 }
 
 /**
@@ -471,23 +486,27 @@ function mentionsIn(sentence, sectionKind) {
     const at = m.index ?? 0;
     if (found.some(f => at >= f.at && at < f.end)) continue;
     // A line that says only "a year" states a bar; anything else has to name
-    // the experience it is about (#8817).
+    // the experience it is about, and an empty trail counts only when the whole
+    // sentence is that phrase ("$100K a year" is pay, not a bar) (#8817, #8922).
     const yearTrail = sentence.slice(at + m[0].length);
-    if (yearTrail.trim() !== '' && !SINGLE_YEAR_TRAIL.test(yearTrail)) continue;
+    const bareYear = /^(?:a|an|one)\s+(?:full\s+)?year$/i.test(sentence.trim());
+    if (yearTrail.trim() === '' ? !bareYear : !SINGLE_YEAR_TRAIL.test(yearTrail)) continue;
     consider(at, at + m[0].length, 1, null, 'year');
   }
 
-  for (const m of sentence.matchAll(DECADE_RE)) {
-    const at = m.index ?? 0;
-    if (found.some(f => at >= f.at && at < f.end)) continue;
-    const spelled = m[1] ? m[1].toLowerCase() : '';
-    // "a decade" / "an decade" are one; a bare plural ("decades of experience")
-    // is a floor of two, the smallest honest reading.
-    const count = spelled === 'a' || spelled === 'an' ? 1
-      : spelled ? (WORD_NUMBERS[spelled] ?? Number(spelled))
-        : (/decades/i.test(m[0]) ? 2 : 1);
-    if (!Number.isFinite(count) || count <= 0) continue;
-    consider(at, at + m[0].length, count * 10, null, 'year');
+  if (!DECADE_HISTORY.test(sentence)) {
+    for (const m of sentence.matchAll(DECADE_RE)) {
+      const at = m.index ?? 0;
+      if (found.some(f => at >= f.at && at < f.end)) continue;
+      // "1-2 decades" is a range; a bare plural ("decades of experience") is a
+      // floor of two, the smallest honest reading.
+      const lo = decadeCount(m[1]);
+      const hi = decadeCount(m[2]);
+      const floor = lo ?? hi ?? 2;
+      const ceiling = lo !== null && hi !== null ? hi : null;
+      if (!Number.isFinite(floor) || floor <= 0) continue;
+      consider(at, at + m[0].length, floor * 10, ceiling === null ? null : ceiling * 10, 'year');
+    }
   }
 
   const zh = sentence.includes('年') && ZH_EXPERIENCE.test(sentence) ? zhMentionsIn(sentence, sectionKind) : [];

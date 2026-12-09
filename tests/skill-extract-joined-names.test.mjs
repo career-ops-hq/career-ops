@@ -25,6 +25,7 @@ try {
   has('Node JS', 'Node.js');
   has('Vue JS', 'Vue.js');
   has('React JS', 'React');
+  has('Next  JS', 'Next.js');
   has('3 years of Next JS and Node JS experience', 'Next.js');
   has('3 years of Next JS and Node JS experience', 'Node.js');
 
@@ -51,7 +52,9 @@ try {
   has('Requires C++ and C# on .NET, plus SQL.', '.NET');
 
   // ── DISPLAY keeps only canonical spellings: no key derived from an alias ──
-  const bogus = Object.keys(DISPLAY).filter((k) => /[\[\]\\*?+]/.test(k));
+  // '+' is a real key ('c++' survives the backslash strip); brackets and
+  // quantifiers are not (#8922).
+  const bogus = Object.keys(DISPLAY).filter((k) => /[\[\]\\*?]/.test(k));
   if (bogus.length === 0) pass('DISPLAY has no key built from regex syntax');
   else fail(`DISPLAY keys with regex syntax: ${bogus.join(',')}`);
 

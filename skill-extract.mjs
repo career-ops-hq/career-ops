@@ -474,7 +474,9 @@ export const CANONICAL = {
  * @returns {string}
  */
 export function canonicalize(token) {
-  const key = token.toLowerCase();
+  // Aliases are matched with flexible whitespace ("Next  JS"), so the lookup
+  // key collapses runs of it before reading the maps (#8922).
+  const key = token.toLowerCase().replace(/\s+/g, ' ');
   // Alias map first (k8s → Kubernetes), then display casing from the token
   // list (graphql → GraphQL, pytorch → PyTorch) — never title-case, which
   // manufactures keys like "Graphql" that miss the known-skills set.

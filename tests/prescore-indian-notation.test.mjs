@@ -35,6 +35,12 @@ try {
   one('₹18 LPA', 1_800_000, 1_800_000, 'INR');
   one('Salary: 18 LPA', 1_800_000, 1_800_000, 'INR');
 
+  // ── A scale word with no currency marker of its own ──────────────────────
+  one('Compensation: 24 lakhs', 2_400_000, 2_400_000, 'INR');
+
+  // ── A stated currency outranks the scale word's INR default ──────────────
+  one('USD 2 lakh', 200_000, 200_000, 'USD');
+
   // ── A currency named as a word after the figure ──────────────────────────
   one('80k - 100k euros', 80_000, 100_000, 'EUR');
 
@@ -43,6 +49,13 @@ try {
   one('$120,000 - $150,000', 120_000, 150_000, 'USD');
   one('75 000 EUR et 90 000 EUR', 75_000, 90_000, 'EUR');
   one('USD 90,000', 90_000, 90_000, 'USD');
+
+  // ── Nothing here invents a figure out of unrelated words ─────────────────
+  for (const text of ['Salary: $80,000 - $90,000 per year\nUsers 40', '$80,000 - $90,000 per year\nMust lift 50 pounds']) {
+    const got = extractJdComp(text).annual;
+    if (got.length === 1 && got[0].currency === 'USD' && got[0].min === 80_000) pass(`${JSON.stringify(text.split('\n')[1])} adds no figure`);
+    else fail(`${JSON.stringify(text)} -> ${JSON.stringify(got)}`);
+  }
 
   // ── A non-annual cadence is still not an annual band ─────────────────────
   const monthly = extractJdComp('₹18 lakhs per month');

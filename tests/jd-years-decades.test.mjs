@@ -34,6 +34,24 @@ try {
   check(under('You will need two decades of backend experience.'), 20);
   check(under('You will need decades of experience with distributed systems.'), 20);
 
+  // ── A decade range keeps both bounds ─────────────────────────────────────
+  check(under('1–2 decades of experience required.'), 10, 20);
+
+  // ── A trailing abbreviation still ends a sentence ────────────────────────
+  {
+    const req = parseYearsRequirement(under('Minimum 5 years exp. Experience with SQL is preferred.'));
+    const m = req.mentions[0];
+    if (req.mentions.length === 1 && m.floor === 5 && m.kind === 'required') pass('a trailing "exp." does not merge the next sentence');
+    else fail(`trailing exp. -> ${JSON.stringify(req.mentions.map((x) => [x.floor, x.kind]))}`);
+  }
+
+  // ── A pay phrase and a platform's age are not bars ───────────────────────
+  for (const text of ['Experience-based salary: $100K a year', 'The platform has run for two decades in production.']) {
+    const req = parseYearsRequirement(under(text));
+    if (req.mentions.length === 0) pass(`${JSON.stringify(text)} is not a bar`);
+    else fail(`${JSON.stringify(text)} -> ${JSON.stringify(req.mentions)}`);
+  }
+
   // ── "Exp." is an abbreviation, not the end of a sentence ─────────────────
   check(under('Exp. 3-5 years'), 3, 5);
 

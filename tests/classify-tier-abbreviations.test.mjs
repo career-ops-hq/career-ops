@@ -48,6 +48,10 @@ try {
   check('Werkstudent Softwareentwicklung', 'intern');
   check('Werkstudentin Data Science', 'intern');
 
+  // ── The programme exception still holds for the abbreviation ─────────────
+  check('Jr. Program Director', 'senior');
+  check('Junior Program Director', 'senior');
+
   // ── Unchanged: plain titles and the existing markers ─────────────────────
   check('Software Engineer', 'mid');
   check('Junior Software Engineer', 'entry');
