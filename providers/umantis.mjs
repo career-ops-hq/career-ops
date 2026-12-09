@@ -114,7 +114,7 @@ export function parseListPage(html, host, company) {
   /** @type {string | null} */
   let next = null;
   const nav = /<table-navigation\b[^>]*\binitial-data-string="([^"]*)"/i.exec(source)?.[1];
-  if (nav) {
+  if (nav !== undefined) { // an empty attribute is a present pager with unreadable data (it throws below), not a last page
     let data;
     try {
       data = JSON.parse(decodeEntities(nav));

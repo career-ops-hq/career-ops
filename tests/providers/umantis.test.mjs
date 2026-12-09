@@ -66,6 +66,7 @@ for (const bad of [
   check(jobs.every((j) => !('listingIdentity' in j)), 'no listingIdentity (the only id is inside the url)');
   check(parseListPage(page([row(1, 'T')], null), HOST, 'X').next === null, 'an inactive NextLink is the last page');
   check(parseListPage(page([row(1, 'T')], '?evil=1&x=2'), HOST, 'X').next === null, 'a NextLink that is not a tc<id>=p<n> query is ignored');
+  try { parseListPage(`<html><table-navigation initial-data-string=""></table-navigation><table class="tableaslist">${row(1, 'T')}</table></html>`, HOST, 'X'); fail('an empty pager value should throw'); } catch (e) { check(/^umantis: .*not valid JSON/.test(e.message), 'an empty initial-data-string throws instead of reading as the last page'); }
   try { parseListPage(`<html><table-navigation initial-data-string="{not json"></table-navigation><table class="tableaslist">${row(1, 'T')}</table></html>`, HOST, 'X'); fail('a malformed pager should throw'); } catch (e) { check(/^umantis: .*not valid JSON/.test(e.message), 'a present but malformed pager throws instead of reading as the last page'); }
   try { parseListPage('<html><body>Umantis is down for maintenance</body></html>', HOST, 'X'); fail('a vendor-name-only page should throw'); } catch (e) { check(/not an Umantis job list/.test(e.message), 'a page that only names the vendor is not a job list'); }
 }
