@@ -52,7 +52,11 @@ export function parseExperienceStart(period) {
   // The same range with days on both ends ("Jun 1 - Aug 31").
   const day = "(?:0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?";
   const dayRange = before.match(new RegExp(`\\b([a-z]{3})[a-z]*\\.?\\s+${day},?\\s*(?:[-\\u2013\\u2014]|\\bto\\b)\\s*([a-z]{3})[a-z]*\\.?\\s+${day},?\\s*$`, 'i'));
-  const both = range ?? dayRange;
+  // One-sided days count too: "Jun 1 - Aug" and "Jun - Aug 31" still start
+  // in the first month.
+  const dayRangeStart = before.match(new RegExp(`\\b([a-z]{3})[a-z]*\\.?\\s+${day},?\\s*(?:[-\\u2013\\u2014]|\\bto\\b)\\s*([a-z]{3})[a-z]*\\.?,?\\s*$`, 'i'));
+  const dayRangeEnd = before.match(new RegExp(`\\b([a-z]{3})[a-z]*\\.?\\s*(?:[-\\u2013\\u2014]|\\bto\\b)\\s*([a-z]{3})[a-z]*\\.?\\s+${day},?\\s*$`, 'i'));
+  const both = range ?? dayRange ?? dayRangeStart ?? dayRangeEnd;
   // "Jan 1, 2021" and "March 15th 2021" put a day between the month and the year.
   const month = both
     ?? before.match(/\b([a-z]{3})[a-z]*\.?\s+(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?,?\s*$/i)

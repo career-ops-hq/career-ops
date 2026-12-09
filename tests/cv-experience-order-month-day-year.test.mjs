@@ -25,3 +25,8 @@ test('a day-bearing range starts in its first month', () => {
 test('a single day-bearing date keeps its month', () => {
   assert.deepEqual(parseExperienceStart('Jan 1, 2021'), { year: 2021, month: 1 });
 });
+
+test('a one-sided day range still starts in its first month', () => {
+  assert.deepEqual(parseExperienceStart('Jun 1 - Aug 2022'), { year: 2022, month: 6 });
+  assert.deepEqual(parseExperienceStart('Jun - Aug 31 2022'), { year: 2022, month: 6 });
+});
