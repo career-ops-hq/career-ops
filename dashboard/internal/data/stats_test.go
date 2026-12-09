@@ -124,6 +124,16 @@ func TestCanonicalizeLocation(t *testing.T) {
 		{raw: "emea", expected: "EMEA"},
 		{raw: "apac", expected: "APAC"},
 		{raw: "latam", expected: "LATAM"},
+		// A region keeps its capitals after a comma or a dash too (#8831)
+		{raw: "Remote, USA", expected: "Remote, USA"},
+		{raw: "remote, usa", expected: "Remote, USA"},
+		{raw: "Austin, TX, USA", expected: "Austin, TX, USA"},
+		{raw: "Remote - USA", expected: "Remote - USA"},
+		{raw: "remote - usa", expected: "Remote - USA"},
+		{raw: "Remote, EMEA", expected: "Remote, EMEA"},
+		{raw: "Remote, APAC", expected: "Remote, APAC"},
+		{raw: "New York, NY, USA", expected: "New York, NY, USA"},
+		{raw: "Berlin - Germany", expected: "Berlin - Germany"},
 	}
 
 	for _, tt := range tests {

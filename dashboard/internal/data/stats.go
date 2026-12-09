@@ -129,6 +129,31 @@ func titleCase(s string) string {
 	return strings.Join(words, " ")
 }
 
+// regionAcronyms are location words written in capitals that must keep them
+// wherever they appear. A region or city abbreviation is canonical after a
+// comma or a dash too: "Remote, USA" title-cased to "Remote, Usa" (#8831).
+var regionAcronyms = map[string]string{
+	"usa": "USA", "uae": "UAE", "emea": "EMEA", "apac": "APAC", "latam": "LATAM",
+	"nyc": "NYC",
+}
+
+// canonicalPart applies the stable casing rule to one component of a location:
+// a known acronym keeps its capitals, a two-letter component is upper-cased
+// ("tx" -> "TX"), and anything else is title-cased.
+func canonicalPart(part string) string {
+	p := strings.TrimSpace(part)
+	if p == "" {
+		return ""
+	}
+	if canon, ok := regionAcronyms[strings.ToLower(p)]; ok {
+		return canon
+	}
+	if len([]rune(p)) <= 2 {
+		return strings.ToUpper(p)
+	}
+	return titleCase(p)
+}
+
 // CanonicalizeLocation normalizes casing and eliminates noise strings from location data.
 func CanonicalizeLocation(raw string) string {
 	loc := strings.TrimSpace(raw)
@@ -138,9 +163,20 @@ func CanonicalizeLocation(raw string) string {
 
 	parts := strings.Split(loc, ",")
 	if len(parts) == 1 {
+		// "Remote - USA" is one comma-free component but two words of casing.
+		if strings.Contains(loc, " - ") {
+			segments := strings.Split(loc, " - ")
+			for i, segment := range segments {
+				segments[i] = CanonicalizeLocation(segment)
+			}
+			return strings.Join(segments, " - ")
+		}
 		c := strings.ToLower(strings.TrimSpace(parts[0]))
 		if isFalseCityState(c, "") {
 			return ""
+		}
+		if canon, ok := regionAcronyms[c]; ok {
+			return canon
 		}
 		switch c {
 		case "berlin":
@@ -167,26 +203,14 @@ func CanonicalizeLocation(raw string) string {
 			return "Dublin"
 		case "vienna", "wien":
 			return "Vienna"
-		case "usa":
-			return "USA"
 		case "uk":
 			return "UK"
-		case "uae":
-			return "UAE"
 		case "eu":
 			return "EU"
-		case "nyc":
-			return "NYC"
 		case "sf":
 			return "SF"
 		case "la":
 			return "LA"
-		case "emea":
-			return "EMEA"
-		case "apac":
-			return "APAC"
-		case "latam":
-			return "LATAM"
 		default:
 			return titleCase(c)
 		}
@@ -204,11 +228,7 @@ func CanonicalizeLocation(raw string) string {
 		if state == "" {
 			return city
 		}
-		if len(state) <= 2 {
-			state = strings.ToUpper(state)
-		} else {
-			state = titleCase(state)
-		}
+		state = canonicalPart(state)
 		return city + ", " + state
 	}
 
@@ -226,11 +246,7 @@ func CanonicalizeLocation(raw string) string {
 			}
 			normalized = append(normalized, city)
 		} else {
-			if len(trimmed) <= 2 {
-				normalized = append(normalized, strings.ToUpper(trimmed))
-			} else {
-				normalized = append(normalized, titleCase(trimmed))
-			}
+			normalized = append(normalized, canonicalPart(trimmed))
 		}
 	}
 	if len(normalized) >= 2 && isFalseCityState(normalized[0], normalized[1]) {
