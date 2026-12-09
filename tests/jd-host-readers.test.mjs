@@ -301,3 +301,35 @@ test('fetchJdViaHostReader: Rippling and Avature read the posting page as HTML',
   assert.equal((await fetchJdViaHostReader(aUrl, { ctx })).reader, 'avature');
   assert.match(calls[1].opts.headers.accept, /text\/html/);
 });
+
+// A JobPosting whose validThrough has passed, on the posting's own page.
+const expiredPosting = (url) => `<script type="application/ld+json">${JSON.stringify({
+  '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Analyst', url,
+  description: `<p>${'Own the planning cycle and the reporting it feeds. '.repeat(20)}3+ years of experience.</p>`,
+  datePosted: '2024-01-02', validThrough: '2024-02-01',
+})}</script>`;
+
+test('fetchJdViaHostReader: an HTML reader returns closure, not text, for a page that says the posting is closed', async () => {
+  const goldmanUrl = 'https://higher.gs.com/roles/7';
+  const html = nextPage({ props: { pageProps: { role: { roleId: '7', jobTitle: 'Analyst', descriptionHtml: '<p>3+ years of experience.</p>' } } } })
+    .replace('</body>', `${expiredPosting(goldmanUrl)}</body>`);
+  const { ctx } = stubCtx({ [goldmanUrl]: html });
+  const r = await fetchJdViaHostReader(goldmanUrl, { ctx });
+  assert.equal(r.closed, true);
+  assert.equal(r.text, '');
+  assert.ok(r.evidence, 'carries the closure evidence');
+});
+
+test('fetchJdText: a failed host read falls through to the page; a closed host page throws', async () => {
+  const { fetchJdText } = await import('../jd-years.mjs');
+  const goldmanUrl = 'https://higher.gs.com/roles/7';
+  const failing = stubCtx({ [goldmanUrl]: '<html><body>no role data</body></html>' });
+  const pageCalls = [];
+  const fetchPage = async (url) => { pageCalls.push(url); return { url, title: 'Analyst', text: 'Page JD: 3+ years of experience.' }; };
+  assert.equal(await fetchJdText(goldmanUrl, { ctx: failing.ctx, fetchPage }), 'Page JD: 3+ years of experience.');
+  assert.equal(pageCalls.length, 1, 'the page tier ran after the host reader missed');
+  const html = `<html><body>${expiredPosting(goldmanUrl)}</body></html>`;
+  const closed = stubCtx({ [goldmanUrl]: html });
+  await assert.rejects(fetchJdText(goldmanUrl, { ctx: closed.ctx, fetchPage }), /closed/);
+  assert.equal(pageCalls.length, 1, 'a closed posting does not fall through to the page');
+});

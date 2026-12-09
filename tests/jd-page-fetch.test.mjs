@@ -825,3 +825,28 @@ test('elementInnerHtml matches nesting by tag name and stays fast on hostile mar
   assert.equal(typeof elementInnerHtml(hostile, 0), 'string');
   assert.ok(Date.now() - t0 < 1000, 'linear on deep nesting');
 });
+
+test('the requested job id must appear whole: job 12345 is not job 912345', () => {
+  const { pageNamesRequestedJob } = awaitedModule;
+  const url = 'https://careers.example.com/jobs/12345';
+  assert.equal(pageNamesRequestedJob('<a href="/apply/12345?x=1">Apply</a>', url), true);
+  assert.equal(pageNamesRequestedJob('<a href="/apply/912345">Apply</a>', url), false);
+  assert.equal(pageNamesRequestedJob('<a href="/apply/123456">Apply</a>', url), false);
+});
+
+test('a microdata description after an empty JobPosting scope is not the posting\'s', () => {
+  const { inspectPage } = awaitedModule;
+  const src = `<html><body><div itemscope itemtype="http://schema.org/JobPosting"></div>
+<a href="/talentcommunity/apply/1457766833/">Apply</a>
+<span itemprop="description">${RMK_DESC}</span></body></html>`;
+  assert.equal(inspectPage(src, Date.now(), 'https://x.example.com/job/a/1457766833/').found, null);
+});
+
+test('an RMK layout still reads when a dotted capital I (İ) comes before the label', () => {
+  const { inspectPage } = awaitedModule;
+  const token = (label, value) => `<div class="joblayouttoken"><span class="joblayouttoken-label">${label}: </span><span class="rtltextaligneligible">${value}</span></div>`;
+  const src = `<html><head><link rel="canonical" href="https://careers.example.com/job/Senior-Analyst/15583-en_US/"></head><body>
+<p>İstanbul office</p>${token('Requisition Id', '15583')}${token('Job Description', `<div><span><span>${RMK_DESC}</span></span></div>`)}</body></html>`;
+  const r = inspectPage(src, Date.now(), 'https://careers.example.com/job/Senior-Analyst/15583-en_US');
+  assert.equal(r.found?.method, 'rmk-layout');
+});

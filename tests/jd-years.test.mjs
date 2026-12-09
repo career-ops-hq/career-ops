@@ -170,6 +170,10 @@ const PARSE_CASES = [
   ['10+ years of professional experience, including significant experience in business strategy consulting', 'stated', 10, true, '10+'],
   ['5+ years of diverse problem solving experience in business, finance or strategy', 'stated', 5, true, '5+'],
   ['We have been in business for 30 years.', 'none', null, false, 'none stated'],
+  // Company history with the company named, not "we": still not a requirement.
+  ['Acme has 15 years in business.', 'none', null, false, 'none stated'],
+  // A lowercase line under a heading is not joined onto it, so the heading still opens its section.
+  ['Preferred qualifications\nexperience in financial services and payments\n8+ years of experience in fintech', 'preferred-only', null, false, 'pref 8+'],
   // Spelled-out numbers, "approximately", "X-Y+" ranges, spaced dashes
   ['- At least three years of relevant experience in business management, finance, investment banking', 'stated', 3, true, '3+'],
   ['Approximately 1–3+ years of experience in strategy', 'stated', 1, true, '1-3'],

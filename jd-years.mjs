@@ -133,7 +133,7 @@ const WINDOW_LEAD = /\b(?:within|after|every|per|ago|the (?:first|next|last|past
 const CEILING_LEAD = /\b(?:up to|less than|fewer than|no more than|not more than|under|at most|maximum of|max(?:imum)?\.?)\s*$/i;
 const CEILING_TRAIL = /^(?:'s|')?\s*(?:\+\s*)?(?:of\s+)?(?:[\w/&-]+\s+){0,4}?(?:experience\s+)?(?:or (?:less|fewer|under)|maximum|max\b|at most|at the most)/i;
 // Sentences about something other than the candidate's experience.
-const NOT_A_REQUIREMENT = /\b(?:year[- ]over[- ]year|years? old|years? of age|ago\b|founded|anniversary|been in business\b|in business (?:for|since)\b|vest(?:s|ed|ing)?\b|contract (?:term|length|duration)|fixed[- ]term|warranty|retention bonus|sabbatical|parental leave|commitment of|\d+[- ]year (?:degree|program|programme|course|plan|contract|term|appointment)|(?:four|two|three)[- ]year (?:degree|college|university|program))/i;
+const NOT_A_REQUIREMENT = /\b(?:year[- ]over[- ]year|years? old|years? of age|ago\b|founded|anniversary|been in business\b|in business (?:for|since)\b|\b(?:has|have|had|celebrat\w*|marks?|marking)\s+(?:over\s+|more than\s+|nearly\s+|almost\s+)?\d+\+?\s+years? in business\b(?!\s+[a-z])|vest(?:s|ed|ing)?\b|contract (?:term|length|duration)|fixed[- ]term|warranty|retention bonus|sabbatical|parental leave|commitment of|\d+[- ]year (?:degree|program|programme|course|plan|contract|term|appointment)|(?:four|two|three)[- ]year (?:degree|college|university|program))/i;
 // Company voice ("our team has 50 years of combined experience") with no
 // candidate-facing word in the sentence. Case-sensitive "us", so "a US
 // multinational" is not read as the company speaking.
@@ -290,7 +290,11 @@ function toLines(input) {
     // A line or item that opens on OR ("- OR Bachelor's Degree ... AND 4+
     // years", Microsoft) is the other half of the bar above it.
     const wrapped = !item && !marker && /^[a-z]/.test(rest) && !/[.!?:;)]$/.test(prev?.text ?? '.');
-    if (prev && (wrapped || /^OR\b/.test(rest))) {
+    // Never onto a section heading: "Preferred qualifications" + "experience
+    // in payments" is no heading at all, and the bars under it would read as
+    // required.
+    const prevIsHeading = prev && headingKind(prev.text, prev.item) != null;
+    if (prev && !prevIsHeading && (wrapped || /^OR\b/.test(rest))) {
       prev.text = `${prev.text} ${rest}`;
       continue;
     }
@@ -824,7 +828,9 @@ async function readJdPage(url, fetchPage) {
  * Three tiers, first match wins:
  *   1. an ATS API in JD_TEXT_API_ATS (Greenhouse, Lever, Ashby, Workday, ...);
  *   2. a host reader (lib/jd-host-readers.mjs: Oracle Recruiting Cloud,
- *      Eightfold PCSX, Google, Apple, Amazon, Walmart, Goldman, ServiceNow);
+ *      Eightfold PCSX, Google, Apple, Amazon, Walmart, Goldman, ServiceNow,
+ *      Rippling, Avature). A failed host read falls to tier 3; a page that
+ *      says the posting is closed throws;
  *   3. the posting page's own schema.org JobPosting (lib/jd-page-fetch.mjs),
  *      which covers most other career sites (Meta, Radancy/TMP boards, iCIMS,
  *      Jibe, ...). Null when the page holds no single posting. Tier 1 falls to
@@ -841,7 +847,10 @@ async function readJdPage(url, fetchPage) {
 export async function fetchJdText(url, { boardCache, ctx = makeHttpCtx(), fetchPage = fetchJdFromPage } = {}) {
   const resolved = resolveJdApi(url);
   if (!resolved || !JD_TEXT_API_ATS.has(resolved.ats)) {
-    const viaHost = await fetchJdViaHostReader(url, { textCap: JD_TEXT_CAP, timeoutMs: JD_TIMEOUT_MS, ctx });
+    // A failed host read falls through to the page, as it does in fetch-jd.mjs:
+    // the page may still hold the JD. A closed posting does not.
+    const viaHost = await fetchJdViaHostReader(url, { textCap: JD_TEXT_CAP, timeoutMs: JD_TIMEOUT_MS, ctx }).catch(() => null);
+    if (viaHost?.closed) throw new Error(`posting page says closed: ${viaHost.evidence}`);
     if (viaHost) return viaHost.text;
     return readJdPage(url, fetchPage);
   }
