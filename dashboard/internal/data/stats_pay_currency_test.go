@@ -51,6 +51,7 @@ func TestStatsPayFromNotesKeepsDollarPrefixIdentity(t *testing.T) {
 		{"S$90K-110K", false, "S$90K-110K"},
 		{"aud$140K-200K", false, "aud$140K-200K"},
 		{"AU $140K-200K", false, "AU $140K-200K"},
+		{"Offers a $140K-200K base salary", true, "$140K-200K"},
 		{"US$140K-180K", true, "$140K-180K"},
 		{"USD$150K-200K", true, "$150K-200K"},
 		{"$140K-180K", true, "$140K-180K"},
