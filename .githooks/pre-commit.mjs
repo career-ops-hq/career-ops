@@ -243,7 +243,7 @@ function git(root, args) {
 
 /** Staged paths, added or changed (deletions cannot leak anything). */
 function stagedPaths(root) {
-  return git(root, ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'])
+  return git(root, ['diff', '--cached', '--name-only', '--diff-filter=ACMRT', '-z'])
     .split('\0')
     .filter(Boolean);
 }
@@ -265,7 +265,7 @@ function checkPaths(root, staged) {
 function checkSecrets(root) {
   // --no-textconv as well as --no-ext-diff: a local textconv driver could
   // rewrite the added lines before findSecrets reads them.
-  const diff = git(root, ['diff', '--cached', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--diff-filter=ACMR']);
+  const diff = git(root, ['diff', '--cached', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--diff-filter=ACMRT']);
   const hits = findSecrets(diff);
   if (!hits.length) return { ok: true };
   return {
@@ -329,9 +329,34 @@ function checkCoverage(root) {
   return runNode(root, 'validate-system-paths-coverage.mjs', ['--index']);
 }
 
+/**
+ * The file, line and error of each `npm run lint` failure, without the source
+ * line and caret `node --check` prints under them. That line can hold a
+ * credential, and the hook never prints what it scanned. `npm run lint` run by
+ * hand still shows it.
+ *
+ * @param {string} output - scripts/check-syntax.mjs stdout and stderr.
+ * @returns {string}
+ */
+export function lintSummary(output) {
+  return output
+    .split('\n')
+    .filter(
+      (l) =>
+        /^✗ /.test(l) ||
+        /^\S.*:\d+$/.test(l) ||
+        /^[A-Za-z]*Error: /.test(l) ||
+        /^\d+ file\(s\) failed/.test(l) ||
+        /^note: /.test(l),
+    )
+    .join('\n');
+}
+
 function checkLint(root, staged) {
   if (!staged.some((f) => f.endsWith('.mjs'))) return { ok: true, skipped: 'no .mjs file staged' };
-  return runNode(root, join('scripts', 'check-syntax.mjs'));
+  const result = runNode(root, join('scripts', 'check-syntax.mjs'));
+  if (result.ok) return result;
+  return { ok: false, detail: lintSummary(result.detail) || 'scripts/check-syntax.mjs failed' };
 }
 
 export const CHECKS = [

@@ -29,6 +29,7 @@ import {
   blockedPathReason,
   findSecrets,
   isScaffold,
+  lintSummary,
   parseSkip,
   whitespaceSummary,
 } from '../.githooks/pre-commit.mjs';
@@ -339,6 +340,49 @@ test('a key with trailing spaces stays out of the whitespace report', (t) => {
   assert.ok(exitedNonZero(r), describeSpawn(r, 'the commit went through with a key staged'));
   assert.match(r.stderr, /✗ whitespace[\s\S]*src\/k\.mjs:1: trailing whitespace/);
   assert.ok(!r.stderr.includes(key), 'git --check echoed the line holding the key');
+});
+
+test('lintSummary keeps the file, line and error and drops the source line', () => {
+  const key = FAKES['AWS access key ID'];
+  // scripts/check-syntax.mjs output for one file, as node --check words it.
+  const out = [
+    '✗ src/k.mjs',
+    '/repo/src/k.mjs:1',
+    `export const k = '${key}' + ;`,
+    '                            ^',
+    '',
+    "SyntaxError: Unexpected token ';'",
+    '    at checkSyntax (node:internal/main/check_syntax:84:5)',
+    '',
+    'Node.js v26.14.0',
+    '',
+    '1 file(s) failed syntax check.',
+  ].join('\n');
+  assert.equal(
+    lintSummary(out),
+    ['✗ src/k.mjs', '/repo/src/k.mjs:1', "SyntaxError: Unexpected token ';'", '1 file(s) failed syntax check.'].join('\n'),
+  );
+});
+
+test('a symlink replaced by a file holding a key is scanned', (t) => {
+  const { dir, env, git } = hookRepo(t);
+  const run = (args, input) => {
+    const r = spawnSync('git', args, { cwd: dir, encoding: 'utf-8', env, ...(input === undefined ? {} : { input }) });
+    assert.equal(r.status, 0, describeSpawn(r, `git ${args.join(' ')}`));
+    return r.stdout.trim();
+  };
+  // Built in the index rather than on disk, so a checkout without symlink
+  // support (Windows) stages the same type change.
+  const target = run(['hash-object', '-w', '--stdin'], 'docs/target.md');
+  run(['update-index', '--add', '--cacheinfo', `120000,${target},link.md`]);
+  run(['commit', '-q', '--no-verify', '-m', 'add a symlink']);
+
+  const key = FAKES['GitHub token'];
+  const body = run(['hash-object', '-w', '--stdin'], `token: ${key}\n`);
+  run(['update-index', '--cacheinfo', `100644,${body},link.md`]);
+  const r = git('commit', '-q', '-m', 'replace the symlink');
+  assert.ok(exitedNonZero(r), describeSpawn(r, 'the commit went through with a key in a type-changed file'));
+  assert.match(r.stderr, /link\.md:1 {2}GitHub token/);
 });
 
 test('hooks:install sets core.hooksPath, and refuses to replace another value without --force', (t) => {

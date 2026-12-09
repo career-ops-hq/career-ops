@@ -289,14 +289,23 @@ prints the command that restores the old value. After that, every
 
 The hook is opt-in, and `npm install` never enables it. CI runs `lint`,
 `coverage`, `gofmt` (through the dashboard's Go tests) and the user-layer part
-of `paths` (`no-user-data.yml`) on every PR. CI does not scan for secrets,
-whitespace errors, a root-level CV or a `.env` file. Only the hook catches
-those, so a commit made with `--no-verify` reaches the PR unchecked for them.
+of `paths` (`no-user-data.yml`, which includes a root `.env`) on every PR. CI
+does not scan for secrets, whitespace errors, a root-level CV, or an
+environment file under any other name (`.env.local`, `config/.env`). Only the
+hook catches those, so a commit made with `--no-verify` reaches the PR
+unchecked for them.
 `CAREER_OPS_HOOK_SKIP=lint,coverage
 git commit …` skips the named checks for one commit, and `git commit
 --no-verify` skips all of them. For a test that has to hold a fake key, end the
-line with `pragma: allowlist secret`. To turn the hook off again, run
-`git config --unset core.hooksPath`.
+line with `pragma: allowlist secret`.
+
+To turn the hook off again, run `git config --unset core.hooksPath`. If the
+hook still runs, `git config --show-scope --get core.hooksPath` shows where
+the setting comes from. For `global`, either unset it there with
+`git config --global --unset core.hooksPath`, or keep it and switch it off in
+this clone with `git config core.hooksPath /dev/null`, which points git at a
+directory with no hooks in it. `git config --unset core.hooksPath` undoes that
+override.
 
 ### Recommended git settings
 
