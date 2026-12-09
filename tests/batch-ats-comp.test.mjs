@@ -75,7 +75,9 @@ function runApply(files, notes) {
       'apply_ats_comp 042 "$3"',
       'echo done',
     ].join('\n');
-    const r = spawnSync(getBash(), ['-c', script, 'bash', root, ROOT, notes], { encoding: 'utf8', timeout: 20000 });
+    const scriptFile = join(root, 'run-apply.sh');
+    writeFileSync(scriptFile, script);
+    const r = spawnSync(getBash(), [scriptFile, root, ROOT, notes], { encoding: 'utf8', timeout: 20000 });
     assert.ifError(r.error);
     assert.equal(r.status, 0, describeSpawn(r));
     assert.equal(r.stdout.trim(), 'done');
