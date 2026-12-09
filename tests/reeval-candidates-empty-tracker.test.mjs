@@ -58,3 +58,14 @@ test('control: a real --tracker path and no flag still read the tracker', () => 
     }
   });
 });
+
+test('a missing explicit tracker fails without printing an empty report', () => {
+  withRoot((run, root) => {
+    const missing = join(root, 'data', 'typo.md');
+    const result = run('--json', '--tracker', missing);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /--tracker not found/);
+    assert.ok(result.stderr.includes(missing));
+    assert.equal(result.stdout, '');
+  });
+});
