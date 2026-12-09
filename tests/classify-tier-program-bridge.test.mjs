@@ -35,3 +35,7 @@ test('plain VP and é-accented senior bridge the guard', () => {
   assert.equal(classifyTier('Intern Program VP'), 'senior');
   assert.equal(classifyTier('Intern Program Sénior Engineer'), 'senior');
 });
+
+test('a distinguished role bridges the guard', () => {
+  assert.equal(classifyTier('Intern Program Distinguished Engineer'), 'senior');
+});
