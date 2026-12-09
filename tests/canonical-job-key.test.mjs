@@ -194,6 +194,15 @@ const SAME = [
     'https://acme.recruitee.com/o/data-engineer',
   ],
   [
+    'peopleforce vacancy with and without its title slug, a source tag, and its application form',
+    [
+      'https://acme.peopleforce.io/careers/v/235626',
+      'https://acme.peopleforce.io/careers/v/235626-qa-engineer?source=dou',
+      'https://ACME.peopleforce.io/careers/v/235626-QA-Engineer/a/new',
+    ],
+    'https://acme.peopleforce.io/careers/v/235626',
+  ],
+  [
     'google careers posting with and without the title slug, on either host',
     [
       'https://www.google.com/about/careers/applications/jobs/results/123456789-software-engineer',
@@ -295,6 +304,9 @@ const DIFFERENT = [
   ['https://careers.example.com/o/a/c/new', 'https://careers.example.com/o/a'],
   ['https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902?lever-source%5B%5D=LinkedIn', 'https://jobs.lever.co/acme/6bd32457-9f1d-45a5-af8b-4fc03ee88a13?lever-source%5B%5D=LinkedIn'],
   ['https://jobs.example.com/search?lever-source-id=1', 'https://jobs.example.com/search?lever-source-id=2'],
+  ['https://acme.peopleforce.io/careers/v/235626-qa', 'https://acme.peopleforce.io/careers/v/235627-qa'],
+  ['https://acme.peopleforce.io/careers/v/235626', 'https://other.peopleforce.io/careers/v/235626'],
+  ['https://careers.example.com/careers/v/235626-qa', 'https://careers.example.com/careers/v/235626'],
 ];
 
 test('variants of one posting share one key, on the CLI and the web copy', () => {

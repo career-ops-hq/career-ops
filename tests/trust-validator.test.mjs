@@ -386,7 +386,8 @@ section('buildTrustValidator — Rule 4: ATS allowlist bypasses mismatch');
 
 {
   const v = buildTrustValidator({ enabled: true });
-  const r = v({ url: 'https://exampleco.peopleforce.io/careers/v/235626', company: 'ExampleCo' });
+  // The company differs from the tenant subdomain, so only the allowlist entry keeps the flag off.
+  const r = v({ url: 'https://exampleco.peopleforce.io/careers/v/235626', company: 'Globex' });
   assert(!r.flags.includes('company_domain_mismatch'), 'peopleforce.io → ATS allowlist, no mismatch');
 }
 
