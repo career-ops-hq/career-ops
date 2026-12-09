@@ -2186,7 +2186,7 @@ function unrecordedOffersByStatus(buckets, eachLine) {
     if (!url) return;
     const scope = historyScope(rowStatus, scanHistoryRawCell(line, 2));
     const job = seenJobKey(url);
-    for (const key of [scope + job, scope && `${scope}${scanHistoryRawCell(line, 3)}|${job}`]) {
+    for (const key of [scope + job, scope && `${scope}${scanHistoryCell(line, 'title')}|${job}`]) {
       if (key && keys.has(key)) recorded.get(rowStatus).add(key);
     }
   });
