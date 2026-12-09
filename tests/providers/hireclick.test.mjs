@@ -60,6 +60,17 @@ try {
   check(reqs.length === 2 && reqs.every((r) => r.opts?.redirect === 'error'), 'both requests pass redirect: "error"');
   check(reqs[1].url === `https://acme.hireclick.com/api/Controllers/JobBoard/GetSettingsAndJobs?orgGUID=${GUID}`, 'the list is read with the GUID taken from the board page');
   check(log.some((l) => l.sleep === 10_000), 'the 10 s Crawl-delay is honoured between the two requests');
+  const mixed = parseHireClickJobs({ JobList: [job(7, { JobTitle: 'MÃ¼nchen – Team' })] }, 'acme.hireclick.com', 'X');
+  check(mixed[0].title === 'München – Team', 'only the mojibake sequence is repaired; an en dash elsewhere in the title is preserved');
+  check(parseHireClickJobs({ JobList: [job(8, { JobTitle: 'Café – Ã©' })] }, 'acme.hireclick.com', 'X')[0].title === 'Café – é', 'clean accents stay, garbled ones are fixed');
+  {
+    const slog = [];
+    let n = 0;
+    const flaky = { ...mk(rows, slog), fetchJson: async () => { n++; if (n === 1) throw Object.assign(new Error('HTTP 503'), { status: 503 }); return listing(rows); } };
+    await p.fetch(ENTRY, flaky);
+    const waits = slog.filter((l) => l.sleep !== undefined).map((l) => l.sleep);
+    check(n === 2 && waits.length >= 2 && waits.every((w) => w >= 10_000), `a retried request also waits the 10 s Crawl-delay (waits ${JSON.stringify(waits)})`);
+  }
   check(jobs.every((j) => j.listingIdentity === undefined && j.description === undefined), 'no listingIdentity (the id is only in the url) and no teaser description');
 
   // guard: nothing fetched for a bad entry

@@ -26,6 +26,8 @@ import { fetchTextWithRetry, fetchJsonWithRetry, sleep } from './_http.mjs';
 const HOST_RE = /^[a-z0-9][a-z0-9-]*\.hireclick\.com$/;
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CRAWL_DELAY_MS = 10_000;
+// Retries wait the Crawl-delay too (the backoff ceiling is maxDelayMs minus the shared 250 ms jitter).
+const RETRY_POLICY = { retries: 2, baseDelayMs: CRAWL_DELAY_MS, maxDelayMs: CRAWL_DELAY_MS + 250 };
 
 /** @param {any} entry @returns {string | null} the tenant host, or null */
 function resolveHost(entry) {
@@ -43,11 +45,18 @@ function resolveHost(entry) {
   return HOST_RE.test(host) ? host : null;
 }
 
-/** The board's JSON arrives double-encoded in places (UTF-8 read as Latin-1); undo that when it round-trips cleanly. */
+/**
+ * The board's JSON arrives double-encoded in places (UTF-8 read as Latin-1). Repair each mojibake
+ * sequence (a UTF-8 lead byte plus its continuation bytes, all read as Latin-1) on its own, and only
+ * when it round-trips cleanly: the rest of the string, such as an en dash that was never garbled,
+ * is left exactly as it was.
+ * @param {string} s
+ */
 function repairText(s) {
-  if (!/[Â-Ã][\u0080-¿]/.test(s)) return s;
-  const fixed = Buffer.from(s, 'latin1').toString('utf8');
-  return fixed.includes('�') ? s : fixed;
+  return s.replace(/[Â-ß][\u0080-¿]|[à-ï][\u0080-¿]{2}|[ð-ô][\u0080-¿]{3}/g, (run) => {
+    const fixed = Buffer.from(run, 'latin1').toString('utf8');
+    return fixed.includes('�') ? run : fixed;
+  });
 }
 
 /** @param {any} v */
@@ -104,7 +113,7 @@ export default {
     if (!host) throw new Error(`hireclick: cannot derive tenant host for ${entry?.name} — use https://<tenant>.hireclick.com`);
     const company = entry.name || host.split('.')[0];
 
-    const page = await fetchTextWithRetry(ctx, `https://${host}/jobboard/jobboard.aspx`, { redirect: 'error', timeoutMs: 30_000 });
+    const page = await fetchTextWithRetry(ctx, `https://${host}/jobboard/jobboard.aspx`, { redirect: 'error', timeoutMs: 30_000 }, RETRY_POLICY);
     const tag = String(page).match(/<input\b[^>]*\bid=["']hdnOrgGuid["'][^>]*>/i)?.[0] ?? '';
     const guid = tag.match(/\bvalue=["']([^"']+)["']/i)?.[1] ?? '';
     if (!GUID_RE.test(guid)) {
@@ -112,7 +121,7 @@ export default {
     }
 
     await sleep(CRAWL_DELAY_MS, ctx);
-    const body = await fetchJsonWithRetry(ctx, `https://${host}/api/Controllers/JobBoard/GetSettingsAndJobs?orgGUID=${encodeURIComponent(guid)}`, { redirect: 'error', timeoutMs: 30_000 });
+    const body = await fetchJsonWithRetry(ctx, `https://${host}/api/Controllers/JobBoard/GetSettingsAndJobs?orgGUID=${encodeURIComponent(guid)}`, { redirect: 'error', timeoutMs: 30_000 }, RETRY_POLICY);
     return parseHireClickJobs(body, host, company);
   },
 };
