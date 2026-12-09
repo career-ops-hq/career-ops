@@ -64,7 +64,7 @@ test('a missing skill is still a gap under the new spellings', () => {
 });
 
 test('a bare Vue is a skill, the French noun "vue" is not', () => {
-  for (const text of ['Experience with Vue and React', 'Skills: Vue, Nuxt', 'Vue 3', "D\u00e9veloppement d'applications Vue en production", 'Vue en dev', 'exp\u00e9rience de Vue 3']) {
+  for (const text of ['Experience with Vue and React', 'Skills: Vue, Nuxt', 'Vue 3', "D\u00e9veloppement d'applications Vue en production", 'Vue en dev', 'exp\u00e9rience de Vue 3', 'applications en Vue']) {
     assert.ok(extractSkills(text).has('Vue.js'), text);
   }
   for (const text of ['une vue d ensemble', "Vue d'ensemble des projets", 'vue sur la mer', "Une vue d\u2019ensemble du produit", 'une vue en plong\u00e9e', 'point de vue technique', 'une vue claire', 'Une bonne vue technique des projets']) {
