@@ -80,3 +80,10 @@ test('trailing hybrid marker beats a leading on-site marker', () => {
   assert.equal(normalizeLocation('Hybrid - Austin, TX (On-site)').workMode, 'hybrid');
   assert.equal(normalizeLocation('On-site - Austin, TX').workMode, 'onsite');
 });
+
+test('a mode-only body after the prefix still selects hybrid', () => {
+  assert.equal(normalizeLocation('On-site - Hybrid').workMode, 'hybrid');
+  assert.equal(normalizeLocation('On-site - Hybrid').location, '');
+  assert.equal(normalizeLocation('On-site - Austin, TX').workMode, 'onsite');
+  assert.equal(normalizeLocation('Hybrid - On-site').workMode, 'hybrid');
+});
