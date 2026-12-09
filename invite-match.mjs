@@ -278,12 +278,19 @@ function stripEdgeFormsAndCollect(name) {
       key = afterNa;
       changed = true;
     }
+    // A CJK edge form can expose a leading "The".
+    const afterThe = key.replace(/^the\s+(?=\S)/, '');
+    if (afterThe !== key) {
+      key = afterThe;
+      changed = true;
+    }
   }
 
   for (const word of GENERIC_DESCRIPTORS) {
     const re = new RegExp(`\\s${word}$`);
     if (re.test(key)) {
-      key = stripCjkEdgeForms(key.replace(re, '').trim(), cjkForms);
+      key = stripCjkEdgeForms(key.replace(re, '').trim(), cjkForms)
+        .replace(/(?<=\b(?:bank|trust))\s+(?:n a|na)$/, '');
       break;
     }
   }

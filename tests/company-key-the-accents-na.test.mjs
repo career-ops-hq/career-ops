@@ -79,3 +79,12 @@ test('a legal form after N.A. does not hide the association suffix', () => {
   assert.equal(normalizeCompanyName('Acme Bank NA Inc'), normalizeCompanyName('Acme Bank'));
   assert.notEqual(normalizeCompanyName('Groupe NA Inc'), normalizeCompanyName('Groupe'));
 });
+
+test('a CJK legal form does not hide a leading The', () => {
+  assert.equal(normalizeCompanyName('株式会社 The Acme'), normalizeCompanyName('The Acme'));
+});
+
+test('a generic descriptor after N.A. does not hide the association suffix', () => {
+  assert.equal(normalizeCompanyName('Acme Bank, N.A. Holdings'), normalizeCompanyName('Acme Bank, N.A.'));
+  assert.notEqual(normalizeCompanyName('Groupe NA Holdings'), normalizeCompanyName('Groupe'));
+});
