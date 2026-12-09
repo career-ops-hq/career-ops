@@ -69,3 +69,8 @@ test('review follow-ups: separator for own-clause markers, fresher and praktikum
   assert.equal(classifyTier('Praktikum, Office of the Associate Dean'), 'intern');
   assert.equal(classifyTier('Associate Director'), 'senior');
 });
+
+test('accented and long-form junior markers suppress the associate guard', () => {
+  assert.equal(classifyTier('Júnior Associate Director'), 'entry');
+  assert.equal(classifyTier('Auszubildende, Office of the Associate Dean'), 'intern');
+});
