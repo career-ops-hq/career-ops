@@ -281,7 +281,6 @@ export default {
     if (Object.keys(filters).length > 0) {
       const jobs = [];
       const seen = new Set();
-      let lastJson = null;
       for (let page = 1; page <= pageLimit; page++) {
         if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
         const searchUrl = buildHimalayasSearchUrl(filters, page);
@@ -298,20 +297,16 @@ export default {
           throw new Error(`himalayas: unexpected API response - expected { jobs: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`);
         }
         if (json.jobs.length === 0) return jobs;
-        lastJson = json;
         for (const job of parseHimalayasResponse(json)) {
           if (seen.has(job.url)) continue;
           seen.add(job.url);
           jobs.push(job);
         }
       }
-      // If the response metadata proves we reached the end on the cap page, do not mark truncated.
-      const exhaustedByMetadata = lastJson !== null
-        && Number.isInteger(lastJson.totalCount)
-        && Number.isInteger(lastJson.offset)
-        && Number.isInteger(lastJson.limit)
-        && lastJson.offset + lastJson.limit >= lastJson.totalCount;
-      if (probeCap === Infinity && !exhaustedByMetadata) {
+      // Himalayas totalCount is a cached estimate and pages can hold fewer than 20 jobs
+      // before the end, so only an empty page proves exhaustion; stopping on a nonempty
+      // cap page must remain marked truncated.
+      if (probeCap === Infinity) {
         console.error(`⚠️  himalayas: ${entry.name || 'Himalayas'} truncated at max_pages=${maxPages} (${jobs.length} jobs)`);
         markTruncated(jobs, 'page-cap', { fetched: jobs.length });
       }

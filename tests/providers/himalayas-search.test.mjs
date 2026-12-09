@@ -131,16 +131,24 @@ await check('fetch() marks search results truncated when max_pages is hit with m
   }
 });
 
-await check('fetch() does not mark truncated when totalCount proves the cap page was the last page', async () => {
-  const jobs = await himalayas.fetch(
-    { name: 'Himalayas Exact', provider: 'himalayas', q: 'engineer', max_pages: 1 },
-    {
-      sleep: async () => {},
-      fetchJson: async () => ({ jobs: [job(1)], offset: 0, limit: 20, totalCount: 1 }),
-    },
-  );
-  assert.equal(jobs.length, 1);
-  assert.equal(jobs.truncated, undefined);
+await check('fetch() still marks truncated at max_pages even when totalCount <= offset + limit', async () => {
+  const originalError = console.error;
+  const warnings = [];
+  console.error = (...args) => warnings.push(args.join(' '));
+  try {
+    const jobs = await himalayas.fetch(
+      { name: 'Himalayas Exact', provider: 'himalayas', q: 'engineer', max_pages: 1 },
+      {
+        sleep: async () => {},
+        fetchJson: async () => ({ jobs: [job(1)], offset: 0, limit: 20, totalCount: 1 }),
+      },
+    );
+    assert.equal(jobs.length, 1);
+    assert.deepEqual(jobs.truncated, { fetched: 1, reason: 'page-cap' });
+    assert.equal(warnings.length, 1);
+  } finally {
+    console.error = originalError;
+  }
 });
 
 await check('fetch() surfaces HTTP 400 JSON errors from /jobs/api/search cleanly', async () => {
