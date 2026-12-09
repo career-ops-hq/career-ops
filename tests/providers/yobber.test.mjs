@@ -114,7 +114,9 @@ test('clientConfigFromBundle takes only a *.supabase.co host and an anon-role ke
   assert.deepEqual(clientConfigFromBundle(`"${SERVICE}" ${API} "${ANON}"`), { url: API, key: ANON }, 'a non-anon key is skipped');
   assert.equal(clientConfigFromBundle(`${API} "${SERVICE}"`), null);
   assert.equal(clientConfigFromBundle(`"${ANON}"`), null, 'no project host');
-  assert.equal(clientConfigFromBundle(`https://${REF}.supabase.co.evil.example "${jwt('x')}"`), null);
+  assert.equal(clientConfigFromBundle(`https://${REF}.supabase.co.evil.example "${ANON}"`), null, 'a longer host is not the project host, even with a valid anon key');
+  assert.equal(clientConfigFromBundle(`https://${REF}.supabase.coevil.example "${ANON}"`), null);
+  assert.deepEqual(clientConfigFromBundle(`"https://${REF}.supabase.co/rest/v1" "${ANON}"`), { url: API, key: ANON }, 'a path after the host is fine');
   assert.equal(clientConfigFromBundle('"eyJhbGciOi.eyJub3Rqc29u.abcdefghijk" ' + API), null, 'a payload that is not JSON');
   assert.equal(clientConfigFromBundle(null), null);
 });

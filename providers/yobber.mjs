@@ -39,7 +39,8 @@ const ORIGIN = `https://${BOARD_HOST}`;
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/;
 // First path segments of the app that are routes, not company slugs.
 const RESERVED = new Set(['assets', 'api', 'auth', 'login', 'admin', 'static', 'jobs', 'employer', 'privacy', 'terms', 'about', 'blog', 'help']);
-const SUPABASE_URL_RE = /https:\/\/([a-z0-9]{10,40})\.supabase\.co/;
+// The complete project host: `https://<ref>.supabase.co.evil.example` is not a Supabase URL.
+const SUPABASE_URL_RE = /https:\/\/([a-z0-9]{10,40})\.supabase\.co(?![A-Za-z0-9-]|\.[A-Za-z0-9])/;
 const JWT_RE = /["'`](eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})["'`]/g;
 const BUNDLE_PATH_RE = /^\/assets\/[A-Za-z0-9._-]+\.js$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
