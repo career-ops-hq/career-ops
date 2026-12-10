@@ -396,6 +396,15 @@ When choosing a budget-friendly model, you need strong reasoning capabilities to
 > ```
 > As with other hosted providers, this sends your CV and job description to the configured endpoint. How TopxAI handles request content is described at `https://api.topxai.xyz/privacy-policy`.
 >
+> Atlara (`https://api.atlara.ai/v1`) is a local-first, OpenAI-compatible endpoint: one key serves open models such as DeepSeek and Qwen alongside Claude, GPT and Gemini. `GET /v1/models` with your key lists the model ids; docs are at `https://cloud.atlara.ai/docs`:
+> ```bash
+> OPENAI_BASE_URL=https://api.atlara.ai/v1 \
+> OPENAI_MODEL=DeepSeek-V4.1-Flash \
+> OPENAI_API_KEY=your_atlara_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. How Atlara handles request content is described at `https://atlara.ai/privacy`.
+>
 > Run `node openai-eval.mjs --help` for per-provider examples. For 100% local/private use, point `--url` at a local server (LM Studio / llama.cpp / vLLM) or use `node ollama-eval.mjs`.
 
 > NVIDIA NIM also works (hosted `https://integrate.api.nvidia.com/v1` or a self-hosted container's `/v1`), e.g. `--model meta/llama-3.3-70b-instruct`. The hosted free tier can queue for minutes, so raise `OPENAI_TIMEOUT_MS` above the 300s default.
