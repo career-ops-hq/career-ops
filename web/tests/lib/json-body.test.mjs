@@ -24,5 +24,5 @@ test("every API route reads its JSON body through readJsonObject", () => {
     .filter((f) => fs.readFileSync(f, "utf8").includes("req.json()"))
     .map((f) => path.relative(apiDir, f).split(path.sep).join("/"))
     .sort();
-  assert.deepEqual(direct, ["cv/ingest/route.ts", "explore/add/route.ts", "profile/route.ts", "scheduled-jobs/[id]/route.ts", "scheduled-jobs/route.ts"]);
+  assert.deepEqual(direct, ["cv/ingest/route.ts"]);
 });

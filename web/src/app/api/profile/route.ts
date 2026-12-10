@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { profilePatchError } from "@/lib/profile-patch.mjs";
+import { readJsonObject } from "@/lib/json-body";
 import path from "node:path";
 import * as yaml from "js-yaml";
 import { careerOpsRoot } from "@/lib/career-ops";
@@ -18,6 +19,8 @@ export const dynamic = "force-dynamic";
 // existing file we deep-merge ONLY the proposed keys, write atomically (temp +
 // rename), and only ever via the confirm-gated setProfile action. The web
 // orchestrates the real file — no parallel store.
+
+const MAX_PROFILE_BODY_BYTES = 64 * 1024;
 
 type ProfilePatch = {
   name?: string;
@@ -62,12 +65,9 @@ function patchToProfile(p: ProfilePatch): Record<string, unknown> {
 }
 
 export async function POST(req: Request) {
-  let payload: unknown;
-  try {
-    payload = await req.json();
-  } catch {
-    return Response.json({ error: "bad json" }, { status: 400 });
-  }
+  // The patch is a handful of short fields; anything near this cap is not one.
+  const payload = await readJsonObject(req, { maxBytes: MAX_PROFILE_BODY_BYTES });
+  if (!payload) return Response.json({ error: "bad json" }, { status: 400 });
   const error = profilePatchError(payload);
   if (error) return Response.json({ error }, { status: 400 });
   const proposed = patchToProfile(payload as ProfilePatch);
