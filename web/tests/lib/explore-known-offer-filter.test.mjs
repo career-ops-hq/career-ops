@@ -15,6 +15,7 @@ import { makeKnownOfferFilter, makeAiStreamParser, canon } from "../../src/lib/e
 
 const webRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const REMOVED_KNOWN_ROUTE = "src/app/api/explore/ai/known/route.ts";
+const CHECKOUT_MARKERS = ["package.json", "src/app/api/explore/ai/route.ts"];
 const REPO_LOCATION_ENV = new Set([
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
   "GIT_COMMON_DIR",
@@ -33,12 +34,13 @@ function cleanGitEnv(extra = {}) {
 }
 
 /**
- * Returns true when `relPath` is tracked in git (inside a git checkout) or
- * present on disk (outside a git checkout, e.g. a shipped source archive).
- * Untracked local files in a git checkout are ignored and left untouched.
+ * Returns true when `relPath` is tracked in git (inside a git checkout of this
+ * source tree) or present on disk (outside a git checkout, e.g. a shipped
+ * source archive or an archive unpacked inside an unrelated parent repository).
+ * Untracked local files in a tracked checkout are ignored and left untouched.
  */
 function isRouteTrackedOrShipped(rootDir, relPath, env = cleanGitEnv()) {
-  const res = spawnSync("git", ["ls-files", "-z", "--", relPath], {
+  const res = spawnSync("git", ["ls-files", "-z", "--", relPath, ...CHECKOUT_MARKERS], {
     cwd: rootDir,
     encoding: "utf8",
     env,
@@ -55,7 +57,13 @@ function isRouteTrackedOrShipped(rootDir, relPath, env = cleanGitEnv()) {
 
   if (res.status === 0) {
     const tracked = (res.stdout || "").split("\0").filter(Boolean);
-    return tracked.length > 0;
+    if (tracked.includes(relPath)) return true;
+    // If the discovered repo tracks none of this checkout's source markers,
+    // `rootDir` is an untracked copy inside an unrelated parent repository.
+    if (tracked.length === 0) {
+      return existsSync(join(rootDir, relPath));
+    }
+    return false;
   }
 
   const stderr = String(res.stderr ?? "");
@@ -75,7 +83,7 @@ function withTempDir(prefix, fn) {
   }
 }
 
-function initTempGitRepo(dir) {
+function initTempGitRepo(dir, t) {
   const emptyConfig = join(dir, ".test-gitconfig");
   writeFileSync(emptyConfig, "");
   const env = cleanGitEnv({
@@ -85,20 +93,30 @@ function initTempGitRepo(dir) {
   });
   delete env.GIT_CONFIG_PARAMETERS;
   delete env.GIT_CONFIG;
-  const git = (...args) => {
-    const res = spawnSync("git", args, {
+  const runGit = (...args) =>
+    spawnSync("git", args, {
       cwd: dir,
       encoding: "utf8",
       env,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
+  const initRes = runGit("init", "-q", ".");
+  if (initRes.error?.code === "ENOENT") {
+    t.skip("git executable is unavailable");
+    return null;
+  }
+  assert.equal(initRes.error, undefined, initRes.error?.message);
+  assert.equal(initRes.status, 0, `git init -q . failed: ${initRes.stderr}`);
+  const git = (...args) => {
+    const res = runGit(...args);
     assert.equal(res.error, undefined, res.error?.message);
     assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`);
     return res.stdout;
   };
-  git("init", "-q", ".");
   git("config", "core.excludesFile", emptyConfig);
+  writeFileSync(join(dir, "package.json"), "{}\n");
+  git("add", "package.json");
   return { git, env };
 }
 const envelope = (offer) => `<<offer:${JSON.stringify(offer)}>>`;
@@ -151,27 +169,45 @@ test("the known-URL list is no longer served to the browser", () => {
   assert.match(route, /makeKnownOfferFilter\(/);
 });
 
-test("untracked local known route is ignored and left untouched in a git checkout", () => {
+test("untracked local known route is ignored and left untouched in a git checkout", (t) => {
   withTempDir("co-known-untracked-", (dir) => {
-    const { env } = initTempGitRepo(dir);
+    const repo = initTempGitRepo(dir, t);
+    if (!repo) return;
     const localRoute = join(dir, REMOVED_KNOWN_ROUTE);
     mkdirSync(dirname(localRoute), { recursive: true });
     writeFileSync(localRoute, "// local untracked route\n");
 
-    assert.equal(isRouteTrackedOrShipped(dir, REMOVED_KNOWN_ROUTE, env), false);
+    assert.equal(isRouteTrackedOrShipped(dir, REMOVED_KNOWN_ROUTE, repo.env), false);
     assert.equal(readFileSync(localRoute, "utf8"), "// local untracked route\n");
   });
 });
 
-test("tracked known route still fails the check in a git checkout", () => {
+test("tracked known route still fails the check in a git checkout", (t) => {
   withTempDir("co-known-tracked-", (dir) => {
-    const { git, env } = initTempGitRepo(dir);
+    const repo = initTempGitRepo(dir, t);
+    if (!repo) return;
     const trackedRoute = join(dir, REMOVED_KNOWN_ROUTE);
     mkdirSync(dirname(trackedRoute), { recursive: true });
     writeFileSync(trackedRoute, "export async function GET() {}\n");
-    git("add", REMOVED_KNOWN_ROUTE);
+    repo.git("add", REMOVED_KNOWN_ROUTE);
 
-    assert.equal(isRouteTrackedOrShipped(dir, REMOVED_KNOWN_ROUTE, env), true);
+    assert.equal(isRouteTrackedOrShipped(dir, REMOVED_KNOWN_ROUTE, repo.env), true);
+  });
+});
+
+test("untracked source archive inside an unrelated parent git repo falls back to disk check", (t) => {
+  withTempDir("co-known-unrelated-parent-", (dir) => {
+    const repo = initTempGitRepo(dir, t);
+    if (!repo) return;
+    const archiveWebRoot = join(dir, "untracked-archive", "web");
+    mkdirSync(archiveWebRoot, { recursive: true });
+    assert.equal(isRouteTrackedOrShipped(archiveWebRoot, REMOVED_KNOWN_ROUTE, repo.env), false);
+
+    const shippedRoute = join(archiveWebRoot, REMOVED_KNOWN_ROUTE);
+    mkdirSync(dirname(shippedRoute), { recursive: true });
+    writeFileSync(shippedRoute, "export async function GET() {}\n");
+
+    assert.equal(isRouteTrackedOrShipped(archiveWebRoot, REMOVED_KNOWN_ROUTE, repo.env), true);
   });
 });
 
