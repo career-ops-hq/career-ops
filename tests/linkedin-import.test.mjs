@@ -143,6 +143,8 @@ for (const badge of [
   '2 connections',
   '1 school alum',
   '12 school alumni',
+  '1,234 connections',
+  '1,234 school alumni',
   '$180K-$210K / year',
   '$95,000 - $120,000 / year',
 ]) {
@@ -176,6 +178,50 @@ test('several badge lines stacked above the link are all skipped', () => {
   const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
   assert.equal(offer.title, 'Senior Widget Director');
   assert.equal(offer.company, 'Example Corp');
+});
+
+test('a company whose name contains a badge phrase stays the company', () => {
+  const text = [
+    'Senior Widget Director',
+    'Fast Growing Health Systems',
+    'Dallas, TX',
+    '',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000004/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Senior Widget Director');
+  assert.equal(offer.company, 'Fast Growing Health Systems');
+  assert.equal(offer.location, 'Dallas, TX');
+});
+
+test('a title that contains a badge phrase stays the title', () => {
+  const text = [
+    'Fast Growing Markets Analyst',
+    'Example Corp',
+    'Dallas, TX',
+    '',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000005/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Fast Growing Markets Analyst');
+  assert.equal(offer.company, 'Example Corp');
+  assert.equal(offer.location, 'Dallas, TX');
+});
+
+test('a standalone badge below a badge-phrase company is skipped and the company is kept', () => {
+  const text = [
+    'Senior Widget Director',
+    'Fast Growing Health Systems',
+    'Dallas, TX',
+    '',
+    'Fast growing',
+    '2 connections',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000006/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Senior Widget Director');
+  assert.equal(offer.company, 'Fast Growing Health Systems');
+  assert.equal(offer.location, 'Dallas, TX');
 });
 
 test('a tracking number on the link line does not take that posting\'s title', () => {
