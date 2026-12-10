@@ -301,8 +301,10 @@ function warnOrFail(resolved) {
   // The setup steps name the file the loader reads. A plain "copy .env.example
   // to .env" sends anyone with an external data root to the checkout, where
   // the key is never read.
+  // The CLI loads the profile before it dispatches help, so a developer's own
+  // CAREER_OPS_PROFILE is cleared to keep the run inside the fixture root.
   const help = spawnSync(NODE, [join(ROOT, 'openrouter-runner.mjs'), 'help'], {
-    cwd: ROOT, env: env(dir), encoding: 'utf8', timeout: 30_000,
+    cwd: ROOT, env: env(dir, { CAREER_OPS_PROFILE: '' }), encoding: 'utf8', timeout: 30_000,
   });
   if (help.stdout.includes(`Copy .env.example to ${join(dir, '.env')}`)) {
     pass('help names {DATA_ROOT}/.env in its setup steps');
