@@ -95,3 +95,19 @@ test('a "based on models" clause is not a model being built', () => {
   assert.deepEqual(extractTechMentions(description), []);
   assert.equal(extractBlockerType({ description, severity: 'hard' }), 'onsite-requirement');
 });
+
+test('a line break between DBT and the clinical word still reads as therapy', () => {
+  const description = 'On-site work required. Prior DBT\ntherapy experience.';
+  assert.deepEqual(extractTechMentions(description), []);
+  assert.equal(extractBlockerType({ description, severity: 'hard' }), 'onsite-requirement');
+});
+
+test('a wrapped model-building phrase still counts dbt as the data tool', () => {
+  for (const description of [
+    'On-site work required. Must build dbt\ntherapy outcome models',
+    'On-site work required. Must build\ndbt therapy\noutcome models',
+  ]) {
+    assert.deepEqual(extractTechMentions(description), ['dbt']);
+    assert.equal(extractBlockerType({ description, severity: 'hard' }), 'stack-mismatch');
+  }
+});

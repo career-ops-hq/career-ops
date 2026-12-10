@@ -506,12 +506,13 @@ const DBT_THERAPY_NAME = String.raw`dialectical\s+behaviou?r(?:al)?\s+therapy`;
 // A wrapped line can break anywhere around the parentheses.
 const DBT_THERAPY_PREFIX = new RegExp(String.raw`\b${DBT_THERAPY_NAME}\s*\(\s*$`, 'i');
 const DBT_THERAPY_EXPANSION = new RegExp(String.raw`^\s*\(\s*${DBT_THERAPY_NAME}\s*\)`, 'i');
-const DBT_THERAPY_NEXT = /^(?:[ \t]+and[ \t]+CBT)?[ \t]+(?:therapy|therapists?|clinicians?|interventions?)\b/i;
+// Wrapped text can also break between DBT and the word after it.
+const DBT_THERAPY_NEXT = /^(?:\s+and\s+CBT)?\s+(?:therapy|therapists?|clinicians?|interventions?)\b/i;
 // Model-building can use clinical dataset names, as in "build dbt therapy outcome models".
-const DBT_MODEL_VERB = /\b(?:build(?:s|ing)?|develop(?:s|ing)?|maintain(?:s|ing)?)[ \t]+$/i;
+const DBT_MODEL_VERB = /\b(?:build(?:s|ing)?|develop(?:s|ing)?|maintain(?:s|ing)?)\s+$/i;
 // The words before "models" must name the dataset: "interventions based on models
 // of ..." is a clause about the therapy, not a model being built.
-const DBT_MODEL_NEXT = /^(?:[ \t]+(?!(?:and|or|based|on|of|for|from|with|in|by|to|using|about)\b)[\w-]+){1,3}[ \t]+models?\b/i;
+const DBT_MODEL_NEXT = /^(?:\s+(?!(?:and|or|based|on|of|for|from|with|in|by|to|using|about)\b)[\w-]+){1,3}\s+models?\b/i;
 
 /**
  * Canonical tech names mentioned in a gap description.
