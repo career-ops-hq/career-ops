@@ -1230,65 +1230,19 @@ function isNonSalaryFigure(text, index, length) {
 
 /**
  * India's de-facto annual-comp notation: "12 LPA", "22-28 LPA", "CTC 18 LPA"
- * (Lakhs Per Annum; 1 lakh = 100,000), and the same figures written out as
- * lakh, lac, crore or Cr. Matched on its own because a posting or a profile
- * floor written this way carries no ISO code: the unit already implies INR and
- * an annual cadence.
- *
- * Both bounds may repeat the currency and the unit ("₹18 - ₹24 LPA",
- * "₹1.2 Cr - ₹1.6 Cr"), which is how the notation is usually written when the
- * currency symbol is present; reading only the last figure dropped the floor.
+ * (Lakhs Per Annum; 1 lakh = 100,000). Matched on its own because a posting or
+ * a profile floor written this way virtually never also carries a currency
+ * symbol or ISO code: "LPA" already implies INR and an annual cadence.
  *
  * Four digits is more lakhs than any posting states, and the second bound is
  * reached only through a connector, so a long digit run cannot make the two
  * number groups backtrack against each other.
  */
 const LPA_NUM = String.raw`\d{1,4}(?:\.\d+)?`;
-const LPA_UNIT = String.raw`(?:lpa|lakhs?|lacs?|crores?|cr)`;
-const LPA_CURRENCY = String.raw`(?:₹|Rs\.?|INR)?\s*`;
-const LPA_RANGE_RE = new RegExp(`${LPA_CURRENCY}(${LPA_NUM})\\s*${LPA_UNIT}?\\s*(?:[-–—]|to)\\s*${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})\\b`, 'gi');
-const LPA_RE = new RegExp(`${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})\\b`, 'gi');
+const LPA_RE = new RegExp(`\\b(${LPA_NUM})(?:\\s*(?:[-–—]|to)\\s*(${LPA_NUM}))?\\s*lpa\\b`, 'gi');
 /** The same notation in a single profile value, where one match is all that is wanted. */
 const LPA_FLOOR_RE = new RegExp(LPA_RE.source, 'i');
 const LPA_MULTIPLIER = 100_000;
-const CRORE_MULTIPLIER = 10_000_000;
-
-/** Rupee value of one lakh or one crore figure. */
-function lpaMultiplier(unit) {
-  return /^cr/i.test(String(unit ?? '')) ? CRORE_MULTIPLIER : LPA_MULTIPLIER;
-}
-
-/**
- * Every lakh/crore figure in `text`, in document order, each with its own
- * multiplier. A single figure inside a range ("₹24 LPA" in "₹18 - ₹24 LPA")
- * is part of that range, not a second figure.
- *
- * @param {string} text
- * @returns {Array<Array<string> & {index: number, lo: string, hi: string|undefined, unit: string}>}
- */
-function indianUnitMatches(text) {
-  const out = [];
-  for (const m of text.matchAll(LPA_RANGE_RE)) {
-    const match = [m[0]];
-    match.index = m.index;
-    match.lo = m[1];
-    match.hi = m[2];
-    match.unit = m[3];
-    out.push(match);
-  }
-  for (const m of text.matchAll(LPA_RE)) {
-    const start = m.index;
-    const end = start + m[0].trimEnd().length;
-    if (out.some((range) => start < range.index + range[0].trimEnd().length && range.index < end)) continue;
-    const match = [m[0]];
-    match.index = start;
-    match.lo = m[1];
-    match.hi = undefined;
-    match.unit = m[2];
-    out.push(match);
-  }
-  return out.sort((a, b) => a.index - b.index);
-}
 
 /**
  * A stated annual figure smaller than this fraction of the user's own floor is
@@ -1349,7 +1303,7 @@ export function extractJdComp(jdText) {
   const text = String(jdText ?? '');
   const leading = [...text.matchAll(COMP_LEAD_RE)];
   const trailingAll = [...text.matchAll(COMP_TRAIL_RE)];
-  const lpa = indianUnitMatches(text);
+  const lpa = [...text.matchAll(LPA_RE)];
   // "from US$120,000 to US$150,000": the second bound carries its own glued
   // country letters, which the range pattern cannot consume, so read it as the
   // top of the same range instead of a separate figure below an open "from".
@@ -1423,32 +1377,22 @@ export function extractJdComp(jdText) {
     });
   };
 
-  // "₹18-24 LPA" carries a currency symbol, so the generic reader also sees the
-  // digits on their own ("₹18-24", i.e. eighteen rupees a year). The unit owns
-  // those figures, so a generic match that overlaps a lakh/crore figure is the
-  // same number read twice and is dropped.
-  const overlapsIndian = (m) => lpa.some((indian) => m.index < indian.index + indian[0].trimEnd().length
-    && indian.index < m.index + m[0].trim().length);
-
-  for (const item of leadingItems) {
-    if (!overlapsIndian(item.match)) consider(item.match, item.token, item.lo, item.hi);
-  }
-  for (const m of trailing) {
-    if (!overlapsIndian(m)) consider(m, m[4], m[1], m[3]);
-  }
+  for (const item of leadingItems) consider(item.match, item.token, item.lo, item.hi);
+  for (const m of trailing) consider(m, m[4], m[1], m[3]);
   for (const m of lpa) {
-    // Lakh, crore and LPA are annual figures by definition, so a nearby
-    // "paid monthly" describes the payroll, not the cadence of the figure.
-    const lo = Number(m.lo);
-    const hi = m.hi !== undefined ? Number(m.hi) : lo;
+    if (hasNonAnnualCadence(m)) {
+      nonAnnual ??= { raw: m[0].trim() };
+      continue;
+    }
+    const lo = Number(m[1]);
+    const hi = m[2] !== undefined ? Number(m[2]) : lo;
     if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue;
     const { before, after } = figureContext(text, m.index, m[0].trimEnd().length);
-    const scale = lpaMultiplier(m.unit);
     annual.push({
       index: m.index,
-      min: Math.min(lo, hi) * scale,
-      max: Math.max(lo, hi) * scale,
-      open: isOpenLowerBound(before, after, m.hi),
+      min: Math.min(lo, hi) * LPA_MULTIPLIER,
+      max: Math.max(lo, hi) * LPA_MULTIPLIER,
+      open: isOpenLowerBound(before, after, m[2]),
       currency: 'INR',
       raw: m[0].trim() + (/^\s*\+/.test(after) ? '+' : ''),
       nonSalary: isNonSalaryFigure(text, m.index, m[0].length),
@@ -1486,7 +1430,7 @@ export function profileFloor(profile) {
   if (lpa) {
     const lo = Number(lpa[1]);
     if (Number.isFinite(lo)) {
-      return { value: lo * lpaMultiplier(lpa[2]), currency: declared ?? 'INR', raw: rawText };
+      return { value: lo * LPA_MULTIPLIER, currency: declared ?? 'INR', raw: rawText };
     }
   }
 
