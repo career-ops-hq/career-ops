@@ -9,7 +9,14 @@ import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { loadYaml } from '../lib/yaml-document.mjs';
-import { parseCompanyHeading, unescapeMarkdownPunctuation, unwrapPandocLine } from '../lib/cv-markdown.mjs';
+import {
+  headingTextWithoutLinks,
+  isExperienceHeading,
+  parseCompanyHeading,
+  unescapeMarkdownPunctuation,
+  unwrapPandocLine,
+} from '../lib/cv-markdown.mjs';
+import { aliasSectionKey } from '../lib/cv-section-aliases.mjs';
 import { isMainModule } from '../lib/is-main-module.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from '../path-resolver.mjs';
 import { validateFlags } from '../lib/cli-flags.mjs';
@@ -61,6 +68,24 @@ function firstList(primary, fallback) {
   if (Array.isArray(primary) && primary.length > 0) return primary;
   if (Array.isArray(fallback) && fallback.length > 0) return fallback;
   return [];
+}
+
+function exportSectionKey(title) {
+  const plain = headingTextWithoutLinks(`## ${unwrapPandocLine(title)}`, 2) ?? title;
+  const alias = aliasSectionKey(plain);
+  if (alias) return alias === 'competencies' ? 'skills' : alias;
+  if (isExperienceHeading(plain)) return 'experience';
+
+  // Keep the exporter's existing English headings not listed in the shared table,
+  // including the shipped example's Recent engineering and Skills & Competencies.
+  const lower = plain.toLowerCase();
+  if (lower.includes('summary')) return 'summary';
+  if (lower.includes('experience') || lower.includes('work history') || lower.includes('recent engineering')) return 'experience';
+  if (lower.includes('education')) return 'education';
+  if (lower.includes('skills')) return 'skills';
+  if (lower.includes('certification')) return 'certifications';
+  if (lower.includes('project')) return 'projects';
+  return null;
 }
 
 /**
@@ -120,11 +145,11 @@ export function parseCvMarkdown(markdown) {
     const current = sections[i];
     const endIndex = (i + 1 < sections.length) ? sections[i + 1].start : markdown.length;
     const body = markdown.slice(current.index, endIndex).trim();
-    const titleLower = current.title.toLowerCase();
+    const sectionKey = exportSectionKey(current.title);
 
-    if (titleLower.includes('summary')) {
+    if (sectionKey === 'summary') {
       result.summary = body;
-    } else if (titleLower.includes('experience') || titleLower.includes('work history') || titleLower.includes('recent engineering')) {
+    } else if (sectionKey === 'experience') {
       const h3Regex = /^###\s+(.+)$/gm;
       let h3Match;
       const h3Sections = [];
@@ -171,7 +196,7 @@ export function parseCvMarkdown(markdown) {
           result.experience.push(entry);
         }
       }
-    } else if (titleLower.includes('education')) {
+    } else if (sectionKey === 'education') {
       const lines = body.split('\n').map(l => l.trim()).filter(Boolean);
       for (const l of lines) {
         const clean = l.replace(/^[-*•]\s+/, '').trim();
@@ -187,7 +212,7 @@ export function parseCvMarkdown(markdown) {
           result.education.push({ degree: clean });
         }
       }
-    } else if (titleLower.includes('skills')) {
+    } else if (sectionKey === 'skills') {
       const lines = body.split('\n').map(l => l.trim()).filter(Boolean);
       for (const l of lines) {
         let content = l.replace(/^[-*•]\s+/, '').trim();
@@ -199,9 +224,9 @@ export function parseCvMarkdown(markdown) {
           }
         }
       }
-    } else if (titleLower.includes('certification')) {
+    } else if (sectionKey === 'certifications') {
       result.certifications = bulletItems(body);
-    } else if (titleLower.includes('project')) {
+    } else if (sectionKey === 'projects') {
       const h3Regex = /^###\s+(.+)$/gm;
       let h3Match;
       const h3Sections = [];
