@@ -1192,8 +1192,8 @@ export async function fetchJdViaKnownApi(url, textCap = JD_TEXT_CAP, timeoutMs =
 }
 
 /**
- * A challenge or block page served in place of the posting, as a jd-mode
- * failure, or null. Pure — exported for tests.
+ * A Cloudflare challenge or block page served in place of the posting, as a
+ * jd-mode failure, or null. Pure — exported for tests.
  *
  * jdFailure() never rejects a result above the length floor, and a
  * site-branded challenge body clears it (#6713: 838 characters, "Humans
@@ -1201,33 +1201,13 @@ export async function fetchJdViaKnownApi(url, textCap = JD_TEXT_CAP, timeoutMs =
  * itself, and archive-posting.mjs refuses the same pages by that title on an
  * HTTP error (#6724). `bot_challenge` is the code liveness gives the same wall.
  *
- * Only Cloudflare answers with an error status. Every other vendor — PerimeterX
- * / HUMAN, Imperva / Incapsula, DataDome, Sucuri, a generic anti-automation
- * denial — serves its wall with HTTP 200, so the title check above never saw it
- * and a long denial body was emitted as the JD. The body is judged by the shared
- * liveness classifier rather than a second phrase list here: only its
- * `bot_challenge` verdict is a wall, and its other uncertain codes
- * (`insufficient_content`, `no_apply_control`) are not, because those are also
- * what a page that has not painted yet looks like. A false refusal costs one
- * silent fallback to the MCP extractor (see MIN_JD_TEXT_CHARS), while the
- * reverse — a wall emitted as the posting — is evaluated as the JD.
- *
- * @param {{ status?: number, pageTitle?: string, url?: string, bodyText?: string }} page
+ * @param {{ status?: number, pageTitle?: string, url?: string }} page
  */
-export function challengeFailure({ status = 0, pageTitle = '', url = '', bodyText = '' } = {}) {
-  if (status >= 400) {
-    const kind = cloudflareInterstitial(pageTitle);
-    if (!kind) return null;
-    return { error: `HTTP ${status} Cloudflare ${kind} ("${String(pageTitle).trim()}"), not the posting`, code: 'bot_challenge', url };
-  }
-  if (!bodyText) return null;
-  const verdict = classifyLiveness({ status, requestedUrl: url, finalUrl: url, bodyText });
-  if (verdict.code !== 'bot_challenge') return null;
-  return {
-    error: `${String(pageTitle).trim() || 'page'} is a bot wall, not the posting (${verdict.reason})`,
-    code: 'bot_challenge',
-    url,
-  };
+export function challengeFailure({ status = 0, pageTitle = '', url = '' } = {}) {
+  if (!(status >= 400)) return null;
+  const kind = cloudflareInterstitial(pageTitle);
+  if (!kind) return null;
+  return { error: `HTTP ${status} Cloudflare ${kind} ("${String(pageTitle).trim()}"), not the posting`, code: 'bot_challenge', url };
 }
 
 /**
@@ -1738,12 +1718,7 @@ async function main() {
     if (mode === 'listing') {
       process.stdout.write(JSON.stringify(normalizeListing(raw.anchors, finalUrl, max)));
     } else {
-      const challenge = challengeFailure({
-        status: documentStatus,
-        pageTitle: raw.pageTitle,
-        url: finalUrl,
-        bodyText: `${raw.text || ''}\n${raw.bodyText || ''}`,
-      });
+      const challenge = challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, url: finalUrl });
       const result = challenge ? null : normalizeJd(raw, finalUrl, maxChars);
       // Judged whenever the page loaded another document on its own, whether
       // that landed during the hydration wait or mid-read, and whatever
