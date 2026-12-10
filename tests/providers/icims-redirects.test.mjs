@@ -111,7 +111,8 @@ const entry = {
   }
 }
 
-// Only one hop: a moved host that redirects again is a 404, not a chain.
+// Only one hop: a moved host that moves again is not followed, and is not a 404
+// either, since the board may be live further on.
 {
   const AGAIN = 'https://jobs-acmefreight.icims.com';
   const ctx = mkCtx({
@@ -123,7 +124,7 @@ const entry = {
     await icims.fetch({ name: 'acmefreight', careers_url: `${PRIMARY}/jobs/search?ss=1` }, ctx);
     fail('fetch followed a second redirect');
   } catch (err) {
-    if (err.status === 404 && ctx.calls.join() === `${PRIMARY}#0:manual,${MOVED}#0:manual`) pass('a moved host is followed for one hop only');
+    if (err.status === undefined && ctx.calls.join() === `${PRIMARY}#0:manual,${MOVED}#0:manual`) pass('a moved host is followed for one hop only');
     else fail(`hops: status=${err.status} calls=${ctx.calls.join(',')}`);
   }
 }
@@ -131,17 +132,18 @@ const entry = {
 // A later-page 3xx stays what it was: a refused redirect on a live board.
 {
   const ctx = mkCtx({});
+  let laterMode;
   ctx.fetchText = async (url, opts = {}) => {
     const pr = Number(new URL(url).searchParams.get('pr'));
     if (pr === 0) return page(card(PRIMARY, 1, 'Role A'));
-    if (opts.redirect !== 'error') throw new Error('later page must use redirect:error');
+    laterMode = opts.redirect;
     throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
   };
   try {
     await icims.fetch({ name: 'acmefreight', careers_url: `${PRIMARY}/jobs/search?ss=1` }, ctx);
     fail('fetch resolved despite a later-page redirect');
   } catch (err) {
-    if (err.status === undefined && err.firstPage === false) pass('a later-page redirect is not turned into a 404');
-    else fail(`later page: status=${err.status} firstPage=${err.firstPage}`);
+    if (laterMode === 'error' && err.status === undefined && err.firstPage === false) pass('a later-page redirect is not turned into a 404');
+    else fail(`later page: mode=${laterMode} status=${err.status} firstPage=${err.firstPage}`);
   }
 }

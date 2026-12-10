@@ -161,6 +161,9 @@ async function fetchPortal(origin, entry, ctx, hops = 0) {
         const location = /** @type {any} */ (err).location;
         const moved = movedIcimsOrigin(origin, location);
         if (moved && hops < MAX_MOVED_HOPS) return fetchPortal(moved, entry, ctx, hops + 1);
+        // Another move past the cap: the board may well be live further on, so
+        // no status. A 404 here would count as a dead-board miss.
+        if (moved) throw new Error(`icims: more than ${MAX_MOVED_HOPS} moved-host redirect (${status} -> ${location}) — board not checked`);
         const absent = /** @type {Error & { status?: number, firstPage?: boolean, location?: string }} */ (
           new Error(`icims: first page redirected (${status} -> ${location || 'no Location'}) — no board on ${new URL(origin).hostname}`));
         absent.status = 404;
