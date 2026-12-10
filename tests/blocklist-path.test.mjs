@@ -99,27 +99,39 @@ test('the batch runner resolves data/blocklist.md before data/blacklist.md and h
 });
 
 test('suggestion instructions send the row to the file the gate reads', () => {
-  // A row copied into data/blacklist.md while the install renamed the list to
-  // data/blocklist.md is a suggestion the gate never sees: the followup and
-  // interview modes print these instructions to the user (#8638 review).
-  const copyVerb = {
-    'modes/followup.md': /copy/i,
-    'modes/interview-redflag.md': /copy/i,
-    'modes/tr/followup.md': /kopyala/i,
-  };
-  for (const [file, verb] of Object.entries(copyVerb)) {
+  // A row copied into data/blacklist.md while the install renamed the list, or
+  // while an override names a file elsewhere, is a suggestion the gate never
+  // sees: the followup and interview modes print these instructions to the
+  // user (#8638 review).
+  for (const file of ['modes/followup.md', 'modes/interview-redflag.md']) {
     const lines = readFileSync(new URL(`../${file}`, import.meta.url), 'utf-8').split('\n');
-    const instructions = lines.filter((line) => verb.test(line) && line.includes('data/blacklist.md'));
+    const instructions = lines.filter((line) => /copy/i.test(line) && / into /i.test(line) && line.includes('data/blacklist.md'));
     assert.ok(instructions.length > 0, `${file} has no copy instruction naming data/blacklist.md`);
     for (const line of instructions) {
       assert.match(line, /data\/blocklist\.md/, `${file} sends the suggested row to data/blacklist.md only`);
+      assert.match(line, /CAREER_OPS_BLOCKLIST/, `${file} ignores the override that outranks both filenames`);
     }
   }
+
+  // The translated modes are the deferred half of the rename: while the
+  // Turkish gate reads data/blacklist.md alone, its follow-up must not point
+  // the user at a file that gate never opens.
+  const trGate = readFileSync(new URL('../modes/tr/auto-pipeline.md', import.meta.url), 'utf-8');
+  const trLines = readFileSync(new URL('../modes/tr/followup.md', import.meta.url), 'utf-8').split('\n');
+  const trInstructions = trLines.filter((line) => /kopyala/i.test(line) && line.includes('data/blacklist.md'));
+  assert.ok(trInstructions.length > 0, 'modes/tr/followup.md has no copy instruction');
+  if (!trGate.includes('data/blocklist.md')) {
+    for (const line of trInstructions) {
+      assert.ok(!line.includes('data/blocklist.md'), 'the Turkish follow-up names a list the Turkish gate does not read');
+    }
+  }
+
   const printed = readFileSync(new URL('../rejection-latency.mjs', import.meta.url), 'utf-8')
     .split('\n')
     .filter((line) => /copy manually/i.test(line) && line.includes('data/blacklist.md'));
   assert.ok(printed.length > 0, 'rejection-latency.mjs no longer prints a copy-manually instruction');
   for (const line of printed) {
     assert.match(line, /data\/blocklist\.md/, 'rejection-latency.mjs sends the suggested row to data/blacklist.md only');
+    assert.match(line, /CAREER_OPS_BLOCKLIST/, 'rejection-latency.mjs ignores the override that outranks both filenames');
   }
 });

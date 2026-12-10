@@ -506,7 +506,7 @@ function printSummary(result, meta) {
       );
     }
 
-    console.log('\n  Suggested do-not-apply rows (copy manually into `data/blocklist.md` when that file exists, `data/blacklist.md` otherwise; nothing is written for you):\n');
+    console.log('\n  Suggested do-not-apply rows (copy manually into the file the gate reads: CAREER_OPS_BLOCKLIST or CAREER_OPS_BLACKLIST when either is set, otherwise data/blocklist.md when it exists, otherwise data/blacklist.md; nothing is written for you):\n');
     console.log('  | Company | Since | Scope | Reason |');
     console.log('  |---------|-------|-------|--------|');
     for (const f of result.flags) {
