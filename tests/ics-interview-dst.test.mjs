@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { parseIcs, parseIcsDate, wallToInstant, buildRow } from '../ics-interview.mjs';
 
 // RFC 5545 section 3.3.5: first occurrence in an overlap, pre-gap offset
@@ -35,3 +37,23 @@ test('a Paris overlap keeps the first start and the actual 120-minute duration i
   assert.equal(event.durationMinutes, 120);
   assert.match(buildRow(event), /120 min/);
 });
+
+const script = fileURLToPath(new URL('../ics-interview.mjs', import.meta.url));
+for (const [start, end, expected] of [
+  ['20261101T054500Z', '20261101T061500Z', '2026-11-01 01:45 EDT - 01:15 EST'],
+  ['20260308T064500Z', '20260308T071500Z', '2026-03-08 01:45 EST - 03:15 EDT'],
+  ['20261101T034500Z', '20261101T061500Z', '2026-10-31 23:45 EDT - 2026-11-01 01:15 EST'],
+]) {
+  test(`summary and tracker row show both zone abbreviations for ${start}`, () => {
+    const input = [
+      'BEGIN:VCALENDAR', 'BEGIN:VEVENT', `DTSTART:${start}`, `DTEND:${end}`,
+      'END:VEVENT', 'END:VCALENDAR',
+    ].join('\r\n');
+    const summary = execFileSync(process.execPath, [script, '--summary', '--tz', 'America/New_York'], {
+      input, encoding: 'utf8',
+    });
+    const zoneLine = summary.match(/In America\/New_York:[ \t]*([^\n]+)/);
+    assert.equal(zoneLine?.[1], expected);
+    assert.ok(summary.includes(`| ${expected} |`), 'tracker date/time cell');
+  });
+}
