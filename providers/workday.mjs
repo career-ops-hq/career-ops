@@ -1722,7 +1722,13 @@ export default {
         // them into one number would hide that.
         const dated = redated > 0 ? `, ${redated} dated exactly from the detail document` : '';
         const notWanted = skippedByTitle > 0 ? `, ${skippedByTitle} skipped by the title filter` : '';
-        if (!abortLogged) providerInfo(ctx, `ℹ️  workday: ${entry.name} resolved ${resolved} of ${placeholders.length} multi-location placeholder(s)${unreadable}${removed}${unroutable}${capped}${dated}${notWanted}`);
+        const summary = `workday: ${entry.name} resolved ${resolved} of ${placeholders.length} multi-location placeholder(s)${unreadable}${removed}${unroutable}${capped}${dated}${notWanted}`;
+        // Placeholders the cap or the time budget never reached are lost coverage,
+        // not a note, so that line prints even for a caller that quiets ctx.info.
+        if (!abortLogged) {
+          if (capped) console.error(`⚠️  ${summary}`);
+          else providerInfo(ctx, `ℹ️  ${summary}`);
+        }
       }
     }
 
