@@ -85,3 +85,18 @@ test('a Workday posting is read with a cap above the extractor default', async (
   });
   assert.ok(cap > 12_000, `cap=${cap}`);
 });
+
+// A posting often closes after the user applies, which is when its archive is
+// needed: the API's closure (closedPosting()) still archives the JD Workday
+// serves, with the closure stated, instead of navigating into Cloudflare.
+test('a closed Workday posting is archived from the JD the API still serves', async () => {
+  const { normalizeWorkdayJob } = await import('../browser-extract.mjs');
+  const closed = normalizeWorkdayJob({ jobPostingInfo: { title: TITLE, jobDescription: `<p>${TEXT}</p>`, canApply: false } }, WORKDAY_URL);
+  assert.equal(closed.closed, true);
+  const { browser, state } = makeBrowser();
+  const result = await archiveUrl(browser, WORKDAY_URL, { role: TITLE, fetchJd: async () => ({ ...closed, ats: 'workday' }) });
+  assert.equal(state.navigated, false, 'a closed Workday posting must not be navigated by Playwright');
+  assert.match(state.html, /Posting closed \(Workday canApply: false\)/);
+  assert.match(state.html, /Clinical Research Coordinator supports trial operations/);
+  assert.match(result.filename, /\.pdf$/);
+});

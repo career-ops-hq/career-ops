@@ -893,20 +893,17 @@ export async function waitForJobText(page, { status = 0, url = '' } = {}) {
 export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) {
   await assertSafeRemoteUrl(url);
   const viaApi = await fetchApi(url, JD_TEXT_CAP);
+  // The ATS says the posting is closed (Workday canApply, SmartRecruiters
+  // active, ...): a browser read would only lose that. Left pending in
+  // pipeline.md like any unreadable page (#5814): cmdPipeline marks a row done
+  // only when cmdEvaluate returns a report.
+  if (viaApi?.closed) throw new Error(`No job description to evaluate at ${url} (posting closed: ${viaApi.evidence})`);
   if (viaApi?.text) {
     const { title, text } = viaApi;
     // The title leads the content, as fetch-jd.mjs prints it: the normalizers
     // keep it apart from the text and a description need not repeat it.
-    const unreadable = unreadableJobPage({ status: 200, requestedUrl: url, finalUrl: url, text });
-    if (!unreadable) return (title ? `${title}\n\n${text}` : text).slice(0, JD_TEXT_CAP);
-    // The ATS says the posting is closed (Workday canApply, SmartRecruiters
-    // active): a browser read would only lose that. Any other unreadable
-    // reason (too short ...) still falls through to the page.
-    if (classifyLiveness({ status: 200, requestedUrl: url, finalUrl: url, bodyText: text }).result === 'expired') {
-      // Left pending in pipeline.md like any unreadable page (#5814): cmdPipeline
-      // marks a row done only when cmdEvaluate returns a report.
-      throw new Error(`No job description to evaluate at ${url} (${unreadable})`);
-    }
+    // Unreadable (too short ...) falls through to the page.
+    if (!unreadableJobPage({ status: 200, requestedUrl: url, finalUrl: url, text })) return (title ? `${title}\n\n${text}` : text).slice(0, JD_TEXT_CAP);
   }
   let chromium;
   if (!process.env.CAREER_OPS_NO_PLAYWRIGHT) {

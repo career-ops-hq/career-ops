@@ -744,11 +744,19 @@ export function keywordsFromJdText(jdText) {
 
 /**
  * @param {string} url
- * @param {null | { text: string, title?: string, ats?: string }} fetchResult
+ * @param {null | { text: string, title?: string, ats?: string, closed?: boolean, evidence?: string }} fetchResult
  * @param {{ code: string, error?: string } | null} [failure]
  * @returns {JdBody}
  */
 export function gateUrlJdResult(url, fetchResult, failure = null) {
+  if (fetchResult?.closed) {
+    return {
+      ok: false,
+      code: 'unavailable',
+      url,
+      message: `Posting looks unavailable (the ATS says it is closed: ${fetchResult.evidence}).`,
+    };
+  }
   if (!fetchResult) {
     return {
       ok: false,
@@ -795,7 +803,7 @@ export async function resolveUrlJdBody(url, { textCap = TEXT_CAP, timeoutMs = TI
   // Dynamic import: browser-extract pulls Playwright via liveness-browser.
   const { fetchJdViaKnownApi, jdFailure } = await import('./browser-extract.mjs');
   const result = await fetchJdViaKnownApi(url, textCap, timeoutMs);
-  const failure = result ? jdFailure(result, textCap) : null;
+  const failure = result && !result.closed ? jdFailure(result, textCap) : null;
   return gateUrlJdResult(url, result, failure);
 }
 
