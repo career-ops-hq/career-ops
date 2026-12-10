@@ -73,3 +73,17 @@ test('an out-of-range numeric reference is left as written, not decoded to a con
   assert.doesNotMatch(out, /\u0000/);
   assert.match(out, /&#0;/, 'a non-emittable code point stays visible');
 });
+
+// CodeRabbit on #8958: the shared table's floor had the Latin-1 letters but not the
+// Latin-1 symbols, so `&pound;60,000` (a UK salary) came out as written where the
+// removed private map had decoded it.
+test('Latin-1 symbols, including the currency signs, still decode', () => {
+  const out = text('<p>Salary: &pound;60,000 &middot; Tokyo: &yen;8,000,000 &middot; &copy; Acme &reg;</p>');
+  assert.match(out, /Salary: £60,000 · Tokyo: ¥8,000,000 · © Acme ®/);
+  assert.doesNotMatch(out, /&pound;|&yen;|&copy;|&reg;/);
+});
+
+test('a Latin-1 symbol with a case-sensitive name decodes in both cases', () => {
+  const out = text('<p>&eth; &ETH; &thorn; &THORN; &frac12; &times; &divide;</p>');
+  assert.match(out, /ð Ð þ Þ ½ × ÷/);
+});
