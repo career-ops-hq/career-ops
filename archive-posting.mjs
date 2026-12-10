@@ -416,7 +416,12 @@ async function readWorkdayPosting(url, fetchJd) {
   if (!workdayCxsUrl(url)) return null;
   try {
     const posting = await (fetchJd ?? fetchJdViaKnownApi)(url, WORKDAY_ARCHIVE_TEXT_CAP);
-    return posting?.title && posting.text ? posting : null;
+    // A posting often closes after the user applies, which is when its archive
+    // is needed: a closed posting is archived from the text Workday still
+    // serves, with the closure stated for whoever reads the archive.
+    const text = !posting?.closed ? posting?.text
+      : posting.closedPostingText && `Posting closed (${posting.evidence})\n\n${posting.closedPostingText}`;
+    return posting?.title && text ? { ...posting, text } : null;
   } catch {
     return null;
   }
