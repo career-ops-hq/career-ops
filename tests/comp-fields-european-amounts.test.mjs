@@ -50,6 +50,11 @@ test('a decimal comma with no other notation still converts', () => {
   assert.deepEqual(range('1234,56 euros per month'), [14814.72, 14814.72, 'EUR', 'year']);
 });
 
+test('a k suffix still leaves the euros word qualifying the figure', () => {
+  assert.deepEqual(range('45k - 60k euros per year'), [45000, 60000, 'EUR', 'year']);
+  assert.deepEqual(range('45K - 60K euros per year'), [45000, 60000, 'EUR', 'year']);
+});
+
 test('an explicit currency symbol wins over a regional euro term', () => {
   assert.deepEqual(range('$150,000 - $180,000 per year; Euro-zone teams'), [150000, 180000, 'USD', 'year']);
 });
