@@ -426,20 +426,28 @@ const SCHEDULE_DATE_PATTERNS = [
   /(?:date\s+(?:and|&)\s+time|time\s+(?:and|&)\s+date)\s*[:\-]\s*/i,
   /(?:taking\s+place|holding)\s+on\s+/i,
   /look(?:ing)?\s+forward\s+to\s+(?:meeting|speaking|interviewing|seeing\s+you)\s+(?:on\s+)?/i,
-].map((cue) => new RegExp(String.raw`${cue.source}(?=([^\n\r;]{1,60}))`, 'gi'));
+].map((cue) => new RegExp(String.raw`${cue.source}(?=([^\n\r;]{1,60}))`, 'i'));
 
 // Keep the general date signal used for matching separate from the date
 // written to the tracker, which must be tied to the interview schedule.
 export function extractInterviewDate(text) {
   const body = String(text ?? '').replace(/^(?:sent|date|received|from|to|subject|cc|bcc)[ \t]*:[^\r\n]*/gim, '');
   for (const pattern of SCHEDULE_DATE_PATTERNS) {
-    for (const [, candidate] of body.matchAll(pattern)) {
-      // Keep a time abbreviation intact when it leads into a date.
-      const schedule = candidate.replace(/\b([ap])\.m\.(?=[ \t]+(?:on\b|[a-z]+[ \t]+\d|\d{4}-))/gi, '$1m')
-        .split(/[.!?](?=\s|$)|\breply[ \t]+by\b/i, 1)[0];
-      const date = extractDate(schedule);
-      if (date) return date;
-    }
+    const date = findScheduleDate(body, pattern);
+    if (date) return date;
+  }
+  return null;
+}
+
+function findScheduleDate(body, pattern) {
+  while (body) {
+    const match = body.match(pattern);
+    // Keep a time abbreviation intact when it leads into a date.
+    const schedule = match?.[1].replace(/\b([ap])\.m\.(?=[ \t]+(?:on\b|[a-z]+[ \t]+\d|\d{4}-))/gi, '$1m')
+      .split(/[.!?](?=\s|$)/, 1)[0];
+    const date = extractDate(schedule?.split(/\breply[ \t]+by\b/i, 1)[0]);
+    if (date || !match) return date;
+    body = body.slice(match.index + match[0].length);
   }
   return null;
 }
