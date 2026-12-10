@@ -18,6 +18,14 @@
  *
  * Requires: a repo-local tectonic (`node install-latex-engine.mjs`, see
  * install-latex-engine.mjs), or tectonic / pdflatex on PATH.
+ *
+ * LATEX_COMPILE_TIMEOUT_MS sets the engine's budget for one compile. The default
+ * (120 s) is sized for rendering a CV, which is a few seconds on a warm cache.
+ * It is not sized for tectonic's first run on a cold cache, where the same
+ * budget goes to downloading the TeX bundle (#8904): that fetch belongs to a
+ * setup step of its own (`node warm-latex-cache.mjs`), which raises this
+ * variable for its own run instead of leaving the download inside a template
+ * check's budget.
  */
 
 import { readFile, writeFile, stat, copyFile, rm } from 'fs/promises';
@@ -30,6 +38,13 @@ import { validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
+
+// One compile's budget. A caller that expects a cold cache (the setup step)
+// raises it through the environment rather than this file guessing.
+const COMPILE_TIMEOUT_MS = (() => {
+  const raw = Number(process.env.LATEX_COMPILE_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 120_000;
+})();
 
 const INSTALL_HINT = 'node install-latex-engine.mjs';
 
@@ -232,7 +247,7 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
       execFileSync(resolvedEngineBin || 'tectonic', ['--outdir', texDir, compilePath], {
         cwd: texDir,
         stdio: 'pipe',
-        timeout: 120_000,
+        timeout: COMPILE_TIMEOUT_MS,
       });
     } else {
       const pdflatexArgs = [
@@ -242,8 +257,8 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
         `-output-directory=${texDir}`,
         absPath,
       ];
-      execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: 120_000 });
-      execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: 120_000 });
+      execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: COMPILE_TIMEOUT_MS });
+      execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: COMPILE_TIMEOUT_MS });
     }
 
     report.compiled = true;

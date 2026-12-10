@@ -501,7 +501,8 @@ jobs:
     # Skipped on a docs-only PR for the reason given on cv-visual.
     if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
-    # Image build plus the TeX bundle download. Limited for the test job's reason.
+    # Image build, the TeX bundle download and the suites. Limited for the
+    # test job's reason.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -509,12 +510,33 @@ jobs:
           persist-credentials: false
       - name: Build the canonical CV rendering environment
         run: docker build --platform linux/amd64 --tag career-ops-cv-visual tests/cv-visual
+      # Tectonic downloads the TeX bundle a document needs on its first compile,
+      # and that download is the only network-dependent part of this job (#8904).
+      # Sharing a step with the template checks made a slow fetch look like a
+      # broken template: the engine's per-compile budget ran out mid-download and
+      # the job failed with a timeout naming neither cause (#8884, #8823). It
+      # gets its own step, its own budget and its own log, and fills the cache
+      # the check step then renders from. node_modules lives in a named volume so
+      # the second run does not install it again.
+      - name: Prepare the TeX engine and its bundle (network)
+        timeout-minutes: 12
+        run: |
+          mkdir -p "$RUNNER_TEMP/tectonic-cache"
+          docker volume create career-ops-node-modules
+          docker run --rm --init --ipc=host --platform linux/amd64 \
+            --volume "$PWD:/work" --volume career-ops-node-modules:/work/node_modules \
+            --volume "$RUNNER_TEMP/tectonic-cache:/tectonic-cache" \
+            --env TECTONIC_CACHE_DIR=/tectonic-cache \
+            career-ops-cv-visual \
+            sh -c 'npm install --ignore-scripts --package-lock=false && node install-latex-engine.mjs && node warm-latex-cache.mjs'
       - name: Run the suites that need Chromium or a TeX engine
         run: |
           docker run --rm --init --ipc=host --platform linux/amd64 \
-            --volume "$PWD:/work" --volume /work/node_modules \
+            --volume "$PWD:/work" --volume career-ops-node-modules:/work/node_modules \
+            --volume "$RUNNER_TEMP/tectonic-cache:/tectonic-cache" \
+            --env TECTONIC_CACHE_DIR=/tectonic-cache \
             career-ops-cv-visual \
-            sh -c 'npm install --ignore-scripts --package-lock=false && node install-latex-engine.mjs && node test-all.mjs --needs browser,latex'
+            sh -c 'node test-all.mjs --needs browser,latex'
   upgrade-gate:
     name: Upgrade regression gate
     # Skipped in the merge queue for cv-visual's reason above.
