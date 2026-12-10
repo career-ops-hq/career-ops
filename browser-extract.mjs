@@ -128,7 +128,8 @@ export function compactText(s, cap = JD_TEXT_CAP) {
 /**
  * The one result a JD reader returns when the posting's own source says it is
  * closed: an ATS API flag (Workday `canApply: false`, SmartRecruiters
- * `active: false`, Zoho Recruit's filled state, UKG `OpportunityIsClosed`).
+ * `active: false`, Zoho Recruit's filled state, UKG `OpportunityIsClosed`,
+ * Himalayas' 410 expired payload).
  * It is the shape lib/jd-page-fetch.mjs already returns for a closed page,
  * so fetch-jd.mjs, batch/jd-rescue.mjs and every other caller read API and
  * page closures through the same `closed` / `evidence` fields.
@@ -1125,6 +1126,9 @@ async function fetchBambooHrJd(resolved, url, textCap, timeoutMs) {
 
 async function fetchHimalayasJd(_resolved, url, textCap, timeoutMs) {
   const result = await retrieveHimalayasPosting(url, { timeoutMs });
+  // Only the documented 410 expired payload is `closed` (himalayas-posting.mjs);
+  // every other non-open answer stays a miss.
+  if (result.publisherStatus === 'closed') return closedPosting(url, '', 'Himalayas API 410: posting expired');
   if (result.publisherStatus !== 'open') return null;
   const text = jdHtmlToText(result.job.description);
   if (!text) return null;
