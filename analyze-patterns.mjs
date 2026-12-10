@@ -502,7 +502,9 @@ function inStackList(text, start, end) {
 const SWIFT_PROSE_NEXT = /^\s+(?:turnaround|response|reply|delivery|action|decision|resolution|execution|onboarding|hiring|feedback|progress|growth|learner|learners|mover|movers|pace|paced|moving)\b/i;
 
 // Clinical references to DBT use the same letters as the data tool.
-const DBT_THERAPY_PREFIX = /\bdialectical[ \t]+behaviou?r(?:al)?[ \t]+therapy[ \t]*\([ \t]*$/i;
+const DBT_THERAPY_NAME = String.raw`dialectical[ \t]+behaviou?r(?:al)?[ \t]+therapy`;
+const DBT_THERAPY_PREFIX = new RegExp(String.raw`\b${DBT_THERAPY_NAME}[ \t]*\([ \t]*$`, 'i');
+const DBT_THERAPY_EXPANSION = new RegExp(String.raw`^[ \t]*\([ \t]*${DBT_THERAPY_NAME}[ \t]*\)`, 'i');
 const DBT_THERAPY_NEXT = /^(?:[ \t]+and[ \t]+CBT)?[ \t]+(?:therapy|therapists?|clinicians?|interventions?)\b/i;
 
 /**
@@ -518,6 +520,7 @@ export function extractTechMentions(description) {
     if (lower === 'dbt') {
       const tail = text.slice(m.index + m[0].length);
       if (DBT_THERAPY_NEXT.test(tail)
+        || DBT_THERAPY_EXPANSION.test(tail)
         || (/^[ \t]*\)/.test(tail) && DBT_THERAPY_PREFIX.test(text.slice(0, m.index)))) continue;
     }
     const exact = AMBIGUOUS_TECH.get(lower);
