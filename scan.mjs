@@ -83,7 +83,7 @@ import { withPortalHealthLock } from './portal-health-lock.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { resolveBlocklistPath } from './lib/blocklist-path.mjs';
+import { includeBlocklisted, resolveBlocklistPath } from './lib/blocklist-path.mjs';
 import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, forEachScanHistoryLine, forEachScanHistoryTextLine, parseScanHistoryLine, parsedScanHistory, scanHistoryCell, scanHistoryRawCell } from './lib/scan-history-columns.mjs';
 import { closesAtIso } from './lib/posting-close.mjs';
 import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
@@ -5316,7 +5316,7 @@ async function main() {
   // --include-blacklisted: bypass the do-not-apply filter for auditing.
   // Matching postings flow through annotated instead of being counted out.
   // --include-blocklisted is the same flag under the file's newer name (#8638).
-  const includeBlacklisted = args.includes('--include-blacklisted') || args.includes('--include-blocklisted');
+  const includeBlacklisted = includeBlocklisted(args);
   // flagValue reads both `--flag value` and `--flag=value`; a bare indexOf misses
   // the second form entirely and silently falls back to the unfiltered default.
   //

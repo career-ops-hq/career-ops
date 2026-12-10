@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveBlocklistPath, BLOCKLIST_FILENAME, LEGACY_BLOCKLIST_FILENAME } from '../lib/blocklist-path.mjs';
+import { resolveBlocklistPath, includeBlocklisted, BLOCKLIST_FILENAME, LEGACY_BLOCKLIST_FILENAME } from '../lib/blocklist-path.mjs';
+import { blocklistLabel } from '../discover-ats.mjs';
 import { loadBlacklist, findBlacklistEntry } from '../scan.mjs';
 
 const table = rows => '| Company | Since | Scope | Reason |\n|---|---|---|---|\n' + rows.join('\n');
@@ -52,16 +53,36 @@ test('an empty data root resolves to the old name, so a missing list still means
   rmSync(root, { recursive: true, force: true });
 });
 
-test('both scanners accept --include-blocklisted as the same flag as --include-blacklisted', () => {
+test('both scanners take --include-blocklisted as the same switch as --include-blacklisted', () => {
+  // The switch is what a renamed flag would break: an audit run that passes the
+  // newer spelling must let matches through, not filter them.
+  assert.equal(includeBlocklisted(['--include-blacklisted']), true);
+  assert.equal(includeBlocklisted(['--include-blocklisted']), true);
+  assert.equal(includeBlocklisted(['--dry-run']), false);
+  assert.equal(includeBlocklisted([]), false);
   for (const file of ['scan.mjs', 'scan-ats-full.mjs']) {
     const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf-8');
     assert.match(source, /'--include-blocklisted'/, `${file} does not list --include-blocklisted as a known flag`);
-    assert.match(
-      source,
-      /args\.includes\('--include-blacklisted'\) \|\| args\.includes\('--include-blocklisted'\)/,
-      `${file} does not honour --include-blocklisted`,
-    );
+    assert.match(source, /includeBlocklisted\(args\)/, `${file} does not honour --include-blocklisted`);
   }
+});
+
+test('every gate that reads the list names the file the install actually has', () => {
+  // The scanner, the batch worker and the interactive modes all gate on the
+  // same file. One of them naming only the old name is a gate that silently
+  // does not run for a user who renamed it (#8638 review).
+  for (const file of ['modes/auto-pipeline.md', 'modes/oferta.md', 'modes/apply.md', 'batch/batch-prompt.md', 'batch/batch-prompt-match.md']) {
+    const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf-8');
+    assert.match(source, /data\/blocklist\.md/, `${file} still gates only on data/blacklist.md`);
+    assert.match(source, /data\/blacklist\.md/, `${file} dropped the legacy name`);
+  }
+});
+
+test('the scan report names the list the run read, not the legacy filename', () => {
+  const root = dataRoot({ blocklist: true });
+  assert.equal(blocklistLabel(join(root, 'data', 'blocklist.md'), root), join('data', 'blocklist.md'));
+  assert.equal(blocklistLabel('/tmp/elsewhere/my-list.md', root), '/tmp/elsewhere/my-list.md');
+  rmSync(root, { recursive: true, force: true });
 });
 
 test('the batch runner resolves data/blocklist.md before data/blacklist.md and honours the env names', () => {

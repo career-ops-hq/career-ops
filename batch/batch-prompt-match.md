@@ -72,7 +72,7 @@ Run these steps in order.
 
 ### Step 1.4 — Blacklist gate (#1742)
 
-If `data/blacklist.md` exists, check the JD's company (`Scope: company`, the default) and `{{URL}}`'s hostname (`Scope: domain`, exact host or a subdomain) against it, as in `batch/batch-prompt.md` Step 1.4. On a hit, unless the job message carries the user's explicit `evaluate anyway` for this posting, write nothing and return:
+If the candidate's do-not-apply list exists (`data/blocklist.md` when that file is there, `data/blacklist.md` otherwise), check the JD's company (`Scope: company`, the default) and `{{URL}}`'s hostname (`Scope: domain`, exact host or a subdomain) against it, as in `batch/batch-prompt.md` Step 1.4. On a hit, unless the job message carries the user's explicit `evaluate anyway` for this posting, write nothing and return:
 
 ```json
 {

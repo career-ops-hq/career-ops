@@ -65,6 +65,7 @@ import { finished } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import { createHash } from 'crypto';
 import path from 'path';
+import { includeBlocklisted } from './lib/blocklist-path.mjs';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { renameSyncWithRetry, writeFileAtomic } from './tracker-utils.mjs';
@@ -918,7 +919,7 @@ export function parseArgs(argv) {
     mdOut: valueOf('--md-out'),
     json: args.includes('--json'),
     includeUndated: args.includes('--include-undated'),
-    includeBlacklisted: args.includes('--include-blacklisted') || args.includes('--include-blocklisted'),
+    includeBlacklisted: includeBlocklisted(args),
     shuffle: args.includes('--shuffle'),
     resume: args.includes('--resume'),
     resumeIfCompatible: args.includes('--resume-if-compatible'),

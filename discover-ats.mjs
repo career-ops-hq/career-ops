@@ -33,7 +33,7 @@
 
 import { readFileSync, existsSync, writeFileSync, rmSync } from 'fs';
 import { randomUUID } from 'crypto';
-import { dirname, join, resolve } from 'path';
+import { dirname, join, relative, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { renameSyncWithRetry } from './tracker-utils.mjs';
@@ -941,6 +941,19 @@ export async function runDiscovery(companies, { vendors = VENDOR_ORDER, ctx, con
 
 // ── Summary output ────────────────────────────────────────────────────
 
+/**
+ * How the report names the do-not-apply list: the file this run read, relative
+ * to the data root when it lives there. Naming `data/blacklist.md` after a user
+ * renamed the list points them at a file that does not exist (#8638 review).
+ *
+ * @param {string} file resolved list path
+ * @param {string} [dataRoot]
+ * @returns {string}
+ */
+export function blocklistLabel(file, dataRoot = DATA_ROOT) {
+  return file.startsWith(dataRoot + sep) ? relative(dataRoot, file) : file;
+}
+
 function printSummary({ resolved, unresolved, duplicates, blacklisted = [] }) {
   console.log(`\n${'='.repeat(78)}`);
   console.log('  ATS Discovery — career-ops');
@@ -968,7 +981,7 @@ function printSummary({ resolved, unresolved, duplicates, blacklisted = [] }) {
   }
 
   if (blacklisted.length) {
-    console.log('  Skipped — on data/blacklist.md (never added):');
+    console.log(`  Skipped — on ${blocklistLabel(BLACKLIST_PATH)} (never added):`);
     for (const b of blacklisted) {
       console.log(`    - ${b.name} (matched "${b.entry}")${b.reason ? `: ${b.reason}` : ''}`);
     }
