@@ -79,3 +79,19 @@ test('the model context stays within the same phrase', () => {
   assert.deepEqual(extractTechMentions('Requires DBT therapy outcome models'), []);
   assert.deepEqual(extractTechMentions('Build DBT therapy skills and models for client work'), []);
 });
+
+test('a line break just inside the parentheses still reads as the clinical name', () => {
+  for (const description of [
+    'On-site work required. DBT (\nDialectical Behavior Therapy)',
+    'On-site work required. Dialectical Behavior Therapy (\nDBT)',
+  ]) {
+    assert.deepEqual(extractTechMentions(description), []);
+    assert.equal(extractBlockerType({ description, severity: 'hard' }), 'onsite-requirement');
+  }
+});
+
+test('a "based on models" clause is not a model being built', () => {
+  const description = 'On-site work required. Develop DBT interventions based on models of emotional regulation.';
+  assert.deepEqual(extractTechMentions(description), []);
+  assert.equal(extractBlockerType({ description, severity: 'hard' }), 'onsite-requirement');
+});

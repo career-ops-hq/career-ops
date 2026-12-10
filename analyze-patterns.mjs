@@ -503,12 +503,15 @@ const SWIFT_PROSE_NEXT = /^\s+(?:turnaround|response|reply|delivery|action|decis
 
 // Clinical references to DBT use the same letters as the data tool.
 const DBT_THERAPY_NAME = String.raw`dialectical\s+behaviou?r(?:al)?\s+therapy`;
-const DBT_THERAPY_PREFIX = new RegExp(String.raw`\b${DBT_THERAPY_NAME}[ \t]*\([ \t]*$`, 'i');
-const DBT_THERAPY_EXPANSION = new RegExp(String.raw`^[ \t]*\([ \t]*${DBT_THERAPY_NAME}[ \t]*\)`, 'i');
+// A wrapped line can break anywhere around the parentheses.
+const DBT_THERAPY_PREFIX = new RegExp(String.raw`\b${DBT_THERAPY_NAME}\s*\(\s*$`, 'i');
+const DBT_THERAPY_EXPANSION = new RegExp(String.raw`^\s*\(\s*${DBT_THERAPY_NAME}\s*\)`, 'i');
 const DBT_THERAPY_NEXT = /^(?:[ \t]+and[ \t]+CBT)?[ \t]+(?:therapy|therapists?|clinicians?|interventions?)\b/i;
 // Model-building can use clinical dataset names, as in "build dbt therapy outcome models".
 const DBT_MODEL_VERB = /\b(?:build(?:s|ing)?|develop(?:s|ing)?|maintain(?:s|ing)?)[ \t]+$/i;
-const DBT_MODEL_NEXT = /^(?:[ \t]+(?!(?:and|or)\b)[\w-]+){1,3}[ \t]+models?\b/i;
+// The words before "models" must name the dataset: "interventions based on models
+// of ..." is a clause about the therapy, not a model being built.
+const DBT_MODEL_NEXT = /^(?:[ \t]+(?!(?:and|or|based|on|of|for|from|with|in|by|to|using|about)\b)[\w-]+){1,3}[ \t]+models?\b/i;
 
 /**
  * Canonical tech names mentioned in a gap description.
@@ -524,7 +527,7 @@ export function extractTechMentions(description) {
       const head = text.slice(0, m.index);
       const tail = text.slice(m.index + m[0].length);
       if (DBT_THERAPY_EXPANSION.test(tail)
-        || (/^[ \t]*\)/.test(tail) && DBT_THERAPY_PREFIX.test(head))) continue;
+        || (/^\s*\)/.test(tail) && DBT_THERAPY_PREFIX.test(head))) continue;
       if (DBT_THERAPY_NEXT.test(tail)
         && !(DBT_MODEL_VERB.test(head) && DBT_MODEL_NEXT.test(tail))) continue;
     }
