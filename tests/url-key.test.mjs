@@ -238,6 +238,7 @@ ok('the supplement survives: boards the shared list deliberately omits', () => {
     'https://ziprecruiter.com/c/x/job/y',
     'https://dice.com/jobs/detail/1',
     'https://wellfound.com/jobs/1',
+    'https://arc.dev/remote-jobs/details/acme-senior-engineer-x1y2z3',
   ]) assert.equal(isAggregatorUrl(u), true, `${u} must stay an aggregator`);
 });
 
