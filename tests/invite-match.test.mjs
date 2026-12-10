@@ -730,6 +730,20 @@ for (const [placement, separator] of [['on the same line', ' '], ['on a later li
 eq('extractInterviewDate: ignores the reply deadline after a vague scheduling cue',
   extractInterviewDate('Interview on a weekday, reply by December 12, 2026.'),
   null);
+eq('extractInterviewDate: a later cancelled date does not outrank an earlier confirmation',
+  extractInterviewDate([
+    'We can hold an interview on a weekday.',
+    'Confirmed for December 14, 2026.',
+    'Your earlier interview on December 7, 2026 was cancelled.',
+  ].join('\n')),
+  '2026-12-14');
+eq('extractInterviewDate: after vague cues, the earliest dated mention wins',
+  extractInterviewDate([
+    'We can hold an interview on a weekday or see you on a call.',
+    'See you on December 14, 2026 at 10am.',
+    'Your earlier interview on December 7, 2026 was cancelled.',
+  ].join('\n')),
+  '2026-12-14');
 eq('extractInterviewDate: keeps the interview date when the same sentence has an ISO reply deadline',
   extractInterviewDate('Your interview on December 14, 2026, reply by 2026-12-10.'),
   '2026-12-14');

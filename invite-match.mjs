@@ -432,24 +432,30 @@ const SCHEDULE_DATE_PATTERNS = [
 // written to the tracker, which must be tied to the interview schedule.
 export function extractInterviewDate(text) {
   const body = String(text ?? '').replace(/^(?:sent|date|received|from|to|subject|cc|bcc)[ \t]*:[^\r\n]*/gim, '');
+  // The first match of each cue, in cue order.
   for (const pattern of SCHEDULE_DATE_PATTERNS) {
-    const date = findScheduleDate(body, pattern);
+    const match = body.match(pattern);
+    const date = match && scheduleDate(match[1]);
+    if (date) return date;
+  }
+  // A vague first cue ("an interview on a weekday") can be followed by a dated
+  // one. Try the later matches in body order, so a later mention, such as a
+  // cancelled date, cannot outrank an earlier confirmation.
+  const later = SCHEDULE_DATE_PATTERNS
+    .flatMap((pattern) => [...body.matchAll(new RegExp(pattern.source, 'gi'))].slice(1))
+    .sort((a, b) => a.index - b.index);
+  for (const match of later) {
+    const date = scheduleDate(match[1]);
     if (date) return date;
   }
   return null;
 }
 
-function findScheduleDate(body, pattern) {
-  while (body) {
-    const match = body.match(pattern);
-    // Keep a time abbreviation intact when it leads into a date.
-    const schedule = match?.[1].replace(/\b([ap])\.m\.(?=[ \t]+(?:on\b|[a-z]+[ \t]+\d|\d{4}-))/gi, '$1m')
-      .split(/[.!?](?=\s|$)/, 1)[0];
-    const date = extractDate(schedule?.split(/\breply[ \t]+by\b/i, 1)[0]);
-    if (date || !match) return date;
-    body = body.slice(match.index + match[0].length);
-  }
-  return null;
+function scheduleDate(candidate) {
+  // Keep a time abbreviation intact when it leads into a date.
+  const schedule = candidate.replace(/\b([ap])\.m\.(?=[ \t]+(?:on\b|[a-z]+[ \t]+\d|\d{4}-))/gi, '$1m')
+    .split(/[.!?](?=\s|$)/, 1)[0];
+  return extractDate(schedule.split(/\breply[ \t]+by\b/i, 1)[0]);
 }
 
 const INTERVIEWER_PATTERNS = [
