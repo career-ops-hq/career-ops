@@ -17,13 +17,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_SETUP_TIMEOUT_MS, classifySetupFailure, probePayload, setupFailureAdvice, setupTimeoutMs, setupVariants,
 } from '../lib/latex-bundle.mjs';
+import { compileTimeoutMs } from '../generate-latex.mjs';
+import { buildProbeTex } from '../warm-latex-cache.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const WORKFLOW = join(ROOT, '.github', 'workflows', 'test.yml');
@@ -43,19 +45,27 @@ test('setup gets its own budget, and a bad override falls back to it', () => {
   assert.ok(DEFAULT_SETUP_TIMEOUT_MS >= 5 * 60_000, 'a bundle download needs minutes, not seconds');
 });
 
-test('the probe payload builds through build-cv-latex.mjs for both templates', () => {
+test('both budgets demand whole milliseconds, because Node rejects a fractional timeout', () => {
+  // spawnSync and execFileSync throw ERR_OUT_OF_RANGE for 60000.5 before the
+  // engine starts, which would report a broken setup or a failed compile for a
+  // document that is fine. Measured on Node v24: "It must be an unsigned
+  // integer".
+  for (const raw of ['60000.5', '0.5', 'NaN', 'Infinity', '-1.5']) {
+    assert.equal(setupTimeoutMs({ LATEX_SETUP_TIMEOUT_MS: raw }), DEFAULT_SETUP_TIMEOUT_MS, `setup ${raw}`);
+    assert.equal(compileTimeoutMs({ LATEX_COMPILE_TIMEOUT_MS: raw }), 120_000, `compile ${raw}`);
+  }
+  assert.equal(setupTimeoutMs({ LATEX_SETUP_TIMEOUT_MS: '45000' }), 45000);
+  assert.equal(compileTimeoutMs({ LATEX_COMPILE_TIMEOUT_MS: '45000' }), 45000);
+  assert.equal(compileTimeoutMs({}), 120_000, 'the default compile budget is unchanged');
+});
+
+test('the probe builds for both templates in a data root of its own', () => {
   const dir = mkdtempSync(join(tmpdir(), 'latex-bundle-'));
   try {
-    const input = join(dir, 'probe.json');
-    writeFileSync(input, JSON.stringify(probePayload()));
-    for (const [variant, args] of [['standard', []], ['cjk', ['--template=cjk']]]) {
-      const tex = join(dir, `${variant}.tex`);
-      const build = spawnSync(process.execPath, [join(ROOT, 'build-cv-latex.mjs'), input, tex, ...args], {
-        cwd: ROOT, encoding: 'utf-8', timeout: 60_000,
-      });
-      assert.equal(build.status, 0, `${variant}: ${(build.stderr || build.stdout).trim().slice(-400)}`);
-      assert.ok(existsSync(tex), `${variant}: build-cv-latex.mjs wrote no .tex`);
-      const body = readFileSync(tex, 'utf-8');
+    for (const variant of ['standard', 'cjk']) {
+      const build = buildProbeTex(variant, dir);
+      assert.ok(build.ok, `${variant}: ${build.detail}`);
+      const body = readFileSync(build.tex, 'utf-8');
       assert.match(body, /\\documentclass/, `${variant}: the preamble the fetch depends on is missing`);
       assert.match(body, /\\begin\{document\}/, `${variant}: the document never opens`);
     }
@@ -63,6 +73,49 @@ test('the probe payload builds through build-cv-latex.mjs for both templates', (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('the probe never meets the candidate cv.md, which would fact-check its made-up employer', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'latex-bundle-cv-'));
+  try {
+    // A developer machine has a data root with a real cv.md in it. Built
+    // against that root, the probe's "Setup Co" and "Setup University" are
+    // unsourced claims and build-cv-latex.mjs blocks, which would fail the
+    // setup step on exactly the machines that run it by hand.
+    const candidate = join(dir, 'candidate');
+    mkdirSync(candidate, { recursive: true });
+    writeFileSync(join(candidate, 'cv.md'), '# CV\n\nA real person. Python, Go.\n', 'utf-8');
+    const input = join(dir, 'probe.json');
+    writeFileSync(input, JSON.stringify(probePayload()), 'utf-8');
+    const control = spawnSync(process.execPath, [join(ROOT, 'build-cv-latex.mjs'), input, join(dir, 'control.tex'), '--template=standard'], {
+      cwd: ROOT, encoding: 'utf-8', timeout: 60_000,
+      env: { ...process.env, CAREER_OPS_ROOT: candidate, CAREER_OPS_DATA_DIR: '' },
+    });
+    assert.notEqual(control.status, 0, 'the control build should block on the candidate cv.md, or this test proves nothing');
+
+    const build = buildProbeTex('standard', dir);
+    assert.ok(build.ok, `the isolated build failed: ${build.detail}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a TeX error still reads as the template when the engine prefixes its stderr', () => {
+  // execFileSync reports "Command failed: <command>" before stderr, so `!` is
+  // never at index 0 of the message the caller sees.
+  assert.equal(classifySetupFailure("Command failed: tectonic probe.tex\n! LaTeX Error: File `fullpage.sty' not found."), 'tex');
+  assert.equal(classifySetupFailure('Command failed: tectonic probe.tex\n! Undefined control sequence.'), 'tex');
+});
+
+test('--help is documented, so it must not be an unrecognized flag', () => {
+  const result = spawnSync(process.execPath, [join(ROOT, 'warm-latex-cache.mjs'), '--help'], {
+    cwd: ROOT, encoding: 'utf-8', timeout: 60_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Usage: node warm-latex-cache\.mjs/);
+  assert.match(result.stdout, /--check/);
+  assert.doesNotMatch(result.stderr, /unrecognized flag/);
+});
+
 
 test('a failure is read as the template, the network, a timeout, or neither', () => {
   // The TeX markers win over the network ones: a document that does not parse

@@ -40,11 +40,18 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 const ROOT = dirname(fileURLToPath(import.meta.url));
 
 // One compile's budget. A caller that expects a cold cache (the setup step)
-// raises it through the environment rather than this file guessing.
-const COMPILE_TIMEOUT_MS = (() => {
-  const raw = Number(process.env.LATEX_COMPILE_TIMEOUT_MS);
-  return Number.isFinite(raw) && raw > 0 ? raw : 120_000;
-})();
+// raises it through the environment rather than this file guessing. The value
+// has to be a whole number of milliseconds: execFileSync rejects a fractional
+// timeout with ERR_OUT_OF_RANGE before the engine starts, which would report a
+// failed compile for a valid document.
+const DEFAULT_COMPILE_TIMEOUT_MS = 120_000;
+
+export function compileTimeoutMs(env = process.env) {
+  const raw = Number(env.LATEX_COMPILE_TIMEOUT_MS);
+  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_COMPILE_TIMEOUT_MS;
+}
+
+const COMPILE_TIMEOUT_MS = compileTimeoutMs();
 
 const INSTALL_HINT = 'node install-latex-engine.mjs';
 

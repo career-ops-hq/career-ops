@@ -26,7 +26,7 @@
  * printed either way.
  */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'fs';
 import { spawnSync } from 'child_process';
 import { tmpdir, homedir } from 'os';
 import { dirname, join } from 'path';
@@ -48,30 +48,70 @@ export function cacheDirLabel(env = process.env) {
   return env.TECTONIC_CACHE_DIR || join(homedir(), '.cache', 'Tectonic');
 }
 
+const USAGE = `Usage: node warm-latex-cache.mjs [options]
+
+Builds a probe CV for each LaTeX template variant and compiles it, so the
+engine's TeX bundle is downloaded here, in a step of its own, instead of
+inside a template check's compile budget (#8904).
+
+Options:
+  --check   Report what would be warmed; compiles nothing
+  --json    Machine-readable result
+  --help    Print this usage block and exit
+`;
+
 function parseArgs(argv) {
-  validateFlags(argv, ['--check', '--json'], 'warm-latex-cache');
+  validateFlags(argv, ['--check', '--json', '--help', '-h'], USAGE);
   return { check: hasFlag(argv, '--check'), json: hasFlag(argv, '--json') };
+}
+
+/**
+ * A data root of the probe's own. The probe payload is synthetic, so building
+ * it against the user's data root would have build-cv-latex.mjs fact-check
+ * claims like "Setup Co" against their cv.md and block a step that has nothing
+ * to do with their CV.
+ */
+export function probeDataRoot(dir) {
+  const root = join(dir, 'probe-root');
+  mkdirSync(root, { recursive: true });
+  return root;
+}
+
+/**
+ * Build one variant's .tex into `dir`. Engine-independent, so a test can run
+ * it without tectonic or pdflatex.
+ */
+export function buildProbeTex(variant, dir, { probeRoot = probeDataRoot(dir), timeoutMs = BUILD_TIMEOUT_MS } = {}) {
+  const input = join(dir, `${variant}.json`);
+  const tex = join(dir, `${variant}.tex`);
+  writeFileSync(input, JSON.stringify(probePayload()));
+
+  // CAREER_OPS_DATA_DIR is dropped rather than blanked: getDataRoot() prefers
+  // CAREER_OPS_ROOT only while it is non-empty, and a leftover data directory
+  // must not reach back to the real one.
+  const { CAREER_OPS_DATA_DIR: _unused, ...env } = process.env;
+  const build = spawnSync(NODE, [join(ROOT, 'build-cv-latex.mjs'), input, tex, `--template=${variant}`], {
+    cwd: ROOT, encoding: 'utf-8', timeout: timeoutMs,
+    env: { ...env, CAREER_OPS_ROOT: probeRoot },
+  });
+  if (build.status !== 0 || !existsSync(tex)) {
+    return {
+      ok: false,
+      tex,
+      detail: (build.stderr || build.stdout || `build-cv-latex.mjs exited ${build.status}`).trim().split('\n').slice(-4).join(' / '),
+    };
+  }
+  return { ok: true, tex, detail: '' };
 }
 
 /** Build one template variant into `dir` and compile it, returning the outcome. */
 function warmVariant(variant, dir, timeoutMs) {
-  const cjk = variant === 'cjk';
-  const input = join(dir, `${variant}.json`);
-  const tex = join(dir, `${variant}.tex`);
   const pdf = join(dir, `${variant}.pdf`);
-  writeFileSync(input, JSON.stringify(probePayload()));
-
-  const build = spawnSync(NODE, [join(ROOT, 'build-cv-latex.mjs'), input, tex, ...(cjk ? ['--template=cjk'] : [])], {
-    cwd: ROOT, encoding: 'utf-8', timeout: BUILD_TIMEOUT_MS,
-  });
-  if (build.status !== 0 || !existsSync(tex)) {
-    return {
-      variant,
-      ok: false,
-      kind: 'build',
-      detail: (build.stderr || build.stdout || `build-cv-latex.mjs exited ${build.status}`).trim().split('\n').slice(-4).join(' / '),
-    };
+  const build = buildProbeTex(variant, dir);
+  if (!build.ok) {
+    return { variant, ok: false, kind: 'build', detail: build.detail };
   }
+  const tex = build.tex;
 
   const started = Date.now();
   // The setup budget goes to the engine through the variable generate-latex.mjs
