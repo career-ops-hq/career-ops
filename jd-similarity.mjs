@@ -34,9 +34,11 @@ const HAN_RUN = /\p{Script=Han}+/gu;
  * token, and changing one character in it stopped the clause matching at all.
  */
 function hanPairs(run) {
-  if (run.length < 2) return [];
+  // By code point: rarer characters such as 𠮷 sit outside the BMP and take
+  // two UTF-16 units, so slicing the string would split them.
+  const chars = Array.from(run);
   const pairs = [];
-  for (let i = 0; i < run.length - 1; i++) pairs.push(run.slice(i, i + 2));
+  for (let i = 0; i < chars.length - 1; i++) pairs.push(chars[i] + chars[i + 1]);
   return pairs;
 }
 

@@ -36,6 +36,12 @@ const ZH_REWORDED = '职位描述：参与后端系统的设计与开发，基�
 ok('Latin terms inside Chinese text become their own tokens',
   ['go', 'kubernetes', 'mysql', 'redis'].every(token => tokenize(ZH_POSTING).has(token)));
 ok('Chinese text is tokenized into character pairs', tokenize('后端开发').has('后端') && tokenize('后端开发').has('开发'));
+{
+  // 𠮷 is outside the BMP (two UTF-16 units), so pairs are built by code point.
+  const tokens = [...tokenize('𠮷野家')];
+  ok('a Han character outside the BMP pairs whole',
+    tokens.length === 2 && tokens[0] === '𠮷野' && tokens[1] === '野家');
+}
 ok('Chinese stop words are removed inside a run', !tokenize('负责后端开发').has('负责'));
 ok('one changed character in a Chinese posting keeps the reuse recommendation',
   recommendCvReuse(ZH_POSTING, ZH_POSTING.replace('三年', '五年')).decision === 'reuse');
