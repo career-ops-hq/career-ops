@@ -21,6 +21,18 @@ test('crore, lakh, lac and Cr each carry their own multiplier', () => {
   assert.deepEqual(bands('Compensation: 12 Lacs'), [[1200000, 1200000, 'INR']]);
 });
 
+test('each bound keeps its own unit in a lakh-to-crore range', () => {
+  assert.deepEqual(bands('Compensation: ₹80 lakh - ₹1.2 crore'), [[8000000, 12000000, 'INR']]);
+});
+
+test('a floor written as a band is the bottom of that band', () => {
+  const floor = profileFloor({ compensation: { minimum: '18-24 LPA' } });
+  assert.deepEqual([floor.value, floor.currency], [1800000, 'INR']);
+  const scored = scoreComp(extractJdComp('Compensation: ₹18 - ₹22 LPA'), floor);
+  assert.equal(scored.unknown, false);
+  assert.ok(scored.score > 1, scored.evidence);
+});
+
 test('an annual lakh figure paid monthly stays annual', () => {
   const comp = extractJdComp('Compensation: ₹18 - ₹24 LPA, paid monthly');
   assert.deepEqual(comp.annual.map((f) => [f.min, f.max]), [[1800000, 2400000]]);

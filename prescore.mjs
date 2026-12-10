@@ -1245,11 +1245,12 @@ function isNonSalaryFigure(text, index, length) {
  */
 const LPA_NUM = String.raw`\d{1,4}(?:\.\d+)?`;
 const LPA_UNIT = String.raw`(?:lpa|lakhs?|lacs?|crores?|cr)`;
-const LPA_CURRENCY = String.raw`(?:₹|Rs\.?|INR)?\s*`;
-const LPA_RANGE_RE = new RegExp(`${LPA_CURRENCY}(${LPA_NUM})\\s*${LPA_UNIT}?\\s*(?:[-–—]|to)\\s*${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})\\b`, 'gi');
+const LPA_CURRENCY = String.raw`(?:(?:₹|Rs\.?|INR)\s*)?`;
+const LPA_RANGE_RE = new RegExp(`${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})?\\s*(?:[-–—]|to)\\s*${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})\\b`, 'gi');
 const LPA_RE = new RegExp(`${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})\\b`, 'gi');
 /** The same notation in a single profile value, where one match is all that is wanted. */
-const LPA_FLOOR_RE = new RegExp(LPA_RE.source, 'i');
+const LPA_FLOOR_RE = new RegExp(LPA_RANGE_RE.source, 'i');
+const LPA_FLOOR_SINGLE_RE = new RegExp(LPA_RE.source, 'i');
 const LPA_MULTIPLIER = 100_000;
 const CRORE_MULTIPLIER = 10_000_000;
 
@@ -1264,7 +1265,7 @@ function lpaMultiplier(unit) {
  * is part of that range, not a second figure.
  *
  * @param {string} text
- * @returns {Array<Array<string> & {index: number, lo: string, hi: string|undefined, unit: string}>}
+ * @returns {Array<Array<string> & {index: number, lo: string, loUnit: string, hi: string|undefined, hiUnit: string}>}
  */
 function indianUnitMatches(text) {
   const out = [];
@@ -1272,8 +1273,11 @@ function indianUnitMatches(text) {
     const match = [m[0]];
     match.index = m.index;
     match.lo = m[1];
-    match.hi = m[2];
-    match.unit = m[3];
+    // "₹80 lakh - ₹1.2 crore": each bound carries its own unit, and a bound with
+    // none inherits the unit the range states ("18-24 LPA").
+    match.loUnit = m[2] ?? m[4];
+    match.hi = m[3];
+    match.hiUnit = m[4];
     out.push(match);
   }
   for (const m of text.matchAll(LPA_RE)) {
@@ -1283,8 +1287,9 @@ function indianUnitMatches(text) {
     const match = [m[0]];
     match.index = start;
     match.lo = m[1];
+    match.loUnit = m[2];
     match.hi = undefined;
-    match.unit = m[2];
+    match.hiUnit = m[2];
     out.push(match);
   }
   return out.sort((a, b) => a.index - b.index);
@@ -1439,15 +1444,14 @@ export function extractJdComp(jdText) {
   for (const m of lpa) {
     // Lakh, crore and LPA are annual figures by definition, so a nearby
     // "paid monthly" describes the payroll, not the cadence of the figure.
-    const lo = Number(m.lo);
-    const hi = m.hi !== undefined ? Number(m.hi) : lo;
+    const lo = Number(m.lo) * lpaMultiplier(m.loUnit);
+    const hi = (m.hi !== undefined ? Number(m.hi) : Number(m.lo)) * lpaMultiplier(m.hiUnit);
     if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue;
     const { before, after } = figureContext(text, m.index, m[0].trimEnd().length);
-    const scale = lpaMultiplier(m.unit);
     annual.push({
       index: m.index,
-      min: Math.min(lo, hi) * scale,
-      max: Math.max(lo, hi) * scale,
+      min: Math.min(lo, hi),
+      max: Math.max(lo, hi),
       open: isOpenLowerBound(before, after, m.hi),
       currency: 'INR',
       raw: m[0].trim() + (/^\s*\+/.test(after) ? '+' : ''),
@@ -1482,7 +1486,16 @@ export function profileFloor(profile) {
 
   // "18 LPA": `parseAmount` would strip "LPA" as a generic trailing 3-letter
   // code and read the floor as a bare 18, a number no posting fails to clear.
-  const lpa = LPA_FLOOR_RE.exec(rawText);
+  // A floor written as a band ("18-24 LPA") is the bottom of that band.
+  const range = LPA_FLOOR_RE.exec(rawText);
+  if (range) {
+    const lo = Number(range[1]) * lpaMultiplier(range[2] ?? range[4]);
+    const hi = Number(range[3]) * lpaMultiplier(range[4]);
+    if (Number.isFinite(lo) && Number.isFinite(hi)) {
+      return { value: Math.min(lo, hi), currency: declared ?? 'INR', raw: rawText };
+    }
+  }
+  const lpa = LPA_FLOOR_SINGLE_RE.exec(rawText);
   if (lpa) {
     const lo = Number(lpa[1]);
     if (Number.isFinite(lo)) {
