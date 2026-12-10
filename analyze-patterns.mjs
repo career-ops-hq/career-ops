@@ -502,10 +502,13 @@ function inStackList(text, start, end) {
 const SWIFT_PROSE_NEXT = /^\s+(?:turnaround|response|reply|delivery|action|decision|resolution|execution|onboarding|hiring|feedback|progress|growth|learner|learners|mover|movers|pace|paced|moving)\b/i;
 
 // Clinical references to DBT use the same letters as the data tool.
-const DBT_THERAPY_NAME = String.raw`dialectical[ \t]+behaviou?r(?:al)?[ \t]+therapy`;
+const DBT_THERAPY_NAME = String.raw`dialectical\s+behaviou?r(?:al)?\s+therapy`;
 const DBT_THERAPY_PREFIX = new RegExp(String.raw`\b${DBT_THERAPY_NAME}[ \t]*\([ \t]*$`, 'i');
 const DBT_THERAPY_EXPANSION = new RegExp(String.raw`^[ \t]*\([ \t]*${DBT_THERAPY_NAME}[ \t]*\)`, 'i');
 const DBT_THERAPY_NEXT = /^(?:[ \t]+and[ \t]+CBT)?[ \t]+(?:therapy|therapists?|clinicians?|interventions?)\b/i;
+// Model-building can use clinical dataset names, as in "build dbt therapy outcome models".
+const DBT_MODEL_VERB = /\b(?:build(?:s|ing)?|develop(?:s|ing)?|maintain(?:s|ing)?)[ \t]+$/i;
+const DBT_MODEL_NEXT = /^(?:[ \t]+(?!(?:and|or)\b)[\w-]+){1,3}[ \t]+models?\b/i;
 
 /**
  * Canonical tech names mentioned in a gap description.
@@ -518,10 +521,12 @@ export function extractTechMentions(description) {
   for (const m of text.matchAll(TECH_MENTION_RE)) {
     const lower = m[0].toLowerCase();
     if (lower === 'dbt') {
+      const head = text.slice(0, m.index);
       const tail = text.slice(m.index + m[0].length);
+      if (DBT_THERAPY_EXPANSION.test(tail)
+        || (/^[ \t]*\)/.test(tail) && DBT_THERAPY_PREFIX.test(head))) continue;
       if (DBT_THERAPY_NEXT.test(tail)
-        || DBT_THERAPY_EXPANSION.test(tail)
-        || (/^[ \t]*\)/.test(tail) && DBT_THERAPY_PREFIX.test(text.slice(0, m.index)))) continue;
+        && !(DBT_MODEL_VERB.test(head) && DBT_MODEL_NEXT.test(tail))) continue;
     }
     const exact = AMBIGUOUS_TECH.get(lower);
     if (exact) {

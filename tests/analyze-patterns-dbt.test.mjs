@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractBlockerType, extractTechMentions } from '../analyze-patterns.mjs';
+import { extractBlockerType, extractTechMentions, parseMachineSummary } from '../analyze-patterns.mjs';
 
 for (const description of [
   'Requires DBT therapy experience',
@@ -46,4 +46,36 @@ test('a therapy reference does not suppress a separate dbt tool mention', () => 
     assert.deepEqual(extractTechMentions(description), ['dbt'], description);
     assert.equal(extractBlockerType({ description, severity: 'hard' }), 'stack-mismatch');
   }
+});
+
+test('a wrapped clinical name from a hard stop leaves the on-site blocker intact', () => {
+  const summary = parseMachineSummary([
+    '## Machine Summary',
+    '',
+    '```yaml',
+    'hard_stops:',
+    '  - |-',
+    '    On-site work required. Dialectical',
+    '    Behavior Therapy (DBT)',
+    '```',
+  ].join('\n'));
+  const [description] = summary.hard_stops;
+  assert.match(description, /Dialectical\nBehavior/);
+  assert.deepEqual(extractTechMentions(description), []);
+  assert.equal(extractBlockerType({ description, severity: 'hard' }), 'onsite-requirement');
+});
+
+test('omits dbt when the clinical expansion after it wraps', () => {
+  assert.deepEqual(extractTechMentions('Experience in DBT (Dialectical\r\nBehaviour Therapy)'), []);
+});
+
+test('keeps dbt next to a clinical dataset name when the phrase describes building models', () => {
+  const description = 'On-site work required. Must build dbt therapy outcome models';
+  assert.deepEqual(extractTechMentions(description), ['dbt']);
+  assert.equal(extractBlockerType({ description, severity: 'hard' }), 'stack-mismatch');
+});
+
+test('the model context stays within the same phrase', () => {
+  assert.deepEqual(extractTechMentions('Requires DBT therapy outcome models'), []);
+  assert.deepEqual(extractTechMentions('Build DBT therapy skills and models for client work'), []);
 });
