@@ -521,7 +521,7 @@ function formatDisplayRange({ start, end }, style) {
   const to = sameDay ? end.time : `${end.date} ${end.time}`;
   if (start.abbr !== end.abbr) return `${from} ${start.abbr} - ${to} ${end.abbr}`;
   if (style === 'row') return `${from}${sameDay ? '-' : ' - '}${to} ${start.abbr}`;
-  return `${from} ${start.abbr} - ${end.time}`;
+  return `${from} ${start.abbr} - ${to}`;
 }
 
 /** Date/Time cell text for the row (never invents a time the .ics did not carry). */
