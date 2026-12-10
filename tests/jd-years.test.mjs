@@ -54,15 +54,15 @@ const PARSE_CASES = [
   ['Five years experience required', 'stated', 5, true, '5+'],
   // Compound number words above twenty are read whole, never as their last
   // word ("twenty-two" is not "two") or their first ("twenty-five" is not 20)
-  ['Minimum twenty-two years of experience required', 'none', null, false, 'none stated'],
-  ['Minimum twenty five years of experience required', 'none', null, false, 'none stated'],
+  ['Minimum twenty-two years of experience required', 'stated', 22, true, '22+'],
+  ['Minimum twenty five years of experience required', 'stated', 25, true, '25+'],
   // Tens above fifty are read whole too ("sixty-five" is not 5)
-  ['Minimum sixty-five years of experience required', 'none', null, false, 'none stated'],
-  ['Minimum sixty years of experience required', 'none', null, false, 'none stated'],
+  ['Minimum sixty-five years of experience required', 'stated', 65, true, '65+'],
+  ['Minimum sixty years of experience required', 'stated', 60, true, '60+'],
   // En dash compound
-  ['Minimum twenty\u2013five years of experience required', 'none', null, false, 'none stated'],
-  // A discarded compound must not leave its unit as a one-year bar
-  ['Minimum twenty-one year of experience required', 'none', null, false, 'none stated'],
+  ['Minimum twenty\u2013five years of experience required', 'stated', 25, true, '25+'],
+  // The compound is read whole, never leaving its unit as a one-year bar
+  ['Minimum twenty-one year of experience required', 'stated', 21, true, '21+'],
   // The compound's hyphen is not the range joiner: "and" still splits two bars
   ['twenty-five and 3 years of experience required', 'stated', 3, true, '3+'],
   // Control: a standalone one-year bar still counts
@@ -171,6 +171,16 @@ const PARSE_CASES = [
   ['5+ years of diverse problem solving experience in business, finance or strategy', 'stated', 5, true, '5+'],
   ['We have been in business for 30 years.', 'none', null, false, 'none stated'],
   // Company history with the company named, not "we": still not a requirement.
+  ['Acme has 15 years in business.', 'none', null, false, 'none stated'],
+  // Whose years: the sentence's subject decides, not the size of the figure.
+  ['Minimum 25 years of experience required', 'stated', 25, true, '25+'],
+  ['With over 15 years of experience serving clients, Acme is a trusted partner.', 'none', null, false, 'none stated'],
+  ['With over 25 years of experience serving clients, Acme is a trusted partner.', 'none', null, false, 'none stated'],
+  ['Acme brings 12 years of experience in industrial automation.', 'none', null, false, 'none stated'],
+  ['Backed by 18 years of experience, Acme delivers.', 'none', null, false, 'none stated'],
+  ['With 5+ years of experience in finance, you will own the model.', 'stated', 5, true, '5+'],
+  ['The candidate has 6 years of experience in audit.', 'stated', 6, true, '6+'],
+  ['Typically has 15+ years of Industry Experience with 10+ years of Program Management Experience.', 'stated', 10, true, '10/15+'],
   ['Acme has 15 years in business.', 'none', null, false, 'none stated'],
   ['Requirements:\n- 5 years of experience\npreferred qualifications\n- 8 years of experience', 'stated', 5, true, '5+'],
   ['Minimum 3 years of supervisory or management experience required', 'skill-only', null, false, 'skill 3+'],

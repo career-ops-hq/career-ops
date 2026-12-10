@@ -133,7 +133,7 @@ const WINDOW_LEAD = /\b(?:within|after|every|per|ago|the (?:first|next|last|past
 const CEILING_LEAD = /\b(?:up to|less than|fewer than|no more than|not more than|under|at most|maximum of|max(?:imum)?\.?)\s*$/i;
 const CEILING_TRAIL = /^(?:'s|')?\s*(?:\+\s*)?(?:of\s+)?(?:[\w/&-]+\s+){0,4}?(?:experience\s+)?(?:or (?:less|fewer|under)|maximum|max\b|at most|at the most)/i;
 // Sentences about something other than the candidate's experience.
-const NOT_A_REQUIREMENT = /\b(?:year[- ]over[- ]year|years? old|years? of age|ago\b|founded|anniversary|been in business\b|in business (?:for|since)\b|\b(?:has|have|had|celebrat\w*|marks?|marking)\s+(?:over\s+|more than\s+|nearly\s+|almost\s+)?\d+\+?\s+years? in business\b(?!\s+[a-z])|vest(?:s|ed|ing)?\b|contract (?:term|length|duration)|fixed[- ]term|warranty|retention bonus|sabbatical|parental leave|commitment of|\d+[- ]year (?:degree|program|programme|course|plan|contract|term|appointment)|(?:four|two|three)[- ]year (?:degree|college|university|program))/i;
+const NOT_A_REQUIREMENT = /\b(?:year[- ]over[- ]year|years? old|years? of age|ago\b|founded|anniversary|been in business\b|in business (?:for|since)\b|vest(?:s|ed|ing)?\b|contract (?:term|length|duration)|fixed[- ]term|warranty|retention bonus|sabbatical|parental leave|commitment of|\d+[- ]year (?:degree|program|programme|course|plan|contract|term|appointment)|(?:four|two|three)[- ]year (?:degree|college|university|program))/i;
 // Company voice ("our team has 50 years of combined experience") with no
 // candidate-facing word in the sentence. Case-sensitive "us", so "a US
 // multinational" is not read as the company speaking.
@@ -146,6 +146,24 @@ const THIRD_PARTY_SENTENCE = /\b(?:alongside|learn from|mentored by|surrounded b
 // candidates with 10+ years"): their experience, not the candidate's.
 const THIRD_PARTY_AVERAGE = /\baverag(?:e|es|ing)\s+(?:of\s+)?(?:over\s+|more than\s+)?$/i;
 const THIRD_PARTY_OBJECT = /\b(?:manag\w*|lead|leading|supervis\w*|support\w*|serv(?:e|es|ing)|coach\w*|mentor(?:s|ing)?|hir(?:e|es|ing)|recruit\w*|sourc(?:e|es|ing)|interview\w*|team of|group of)\b[^.;]{0,50}\b[a-z]+s\s+with\s+(?:over\s+|more than\s+)?$/i;
+// Someone else owns the figure when the sentence names that owner as its
+// subject: "Acme brings 30 years of experience", "With over 15 years of
+// experience serving clients, Acme is a trusted partner". Read only in a
+// sentence with no candidate-facing word, so "you bring 5 years" and "the
+// candidate has 5 years" stay bars. This is what separates company history
+// from a hiring bar, at any size of figure.
+// The owner is a noun subject: a capitalized name ("Acme") or a company noun
+// ("the firm"). A requirement line often drops its subject ("Typically has 15+
+// years", "OR has 4+ years"), so a word from the closed classes that cannot
+// be a subject (conjunctions, pronouns, -ly adverbs) never counts as one.
+const OWNER_HAS_LEAD = /(?:^|[^\w])(?:(?:[Tt]he\s+|[Oo]ur\s+)?(?:company|firm|team|business|organi[sz]ation|group|practice)|(?!(?:OR|AND|Or|And|But|Also|Then|Still|You|We|I|It|They|He|She|Who|That|This|Which|Someone|Anyone|Candidates?|Applicants?)\b)(?![A-Z][a-z]*ly\b)[A-Z][\w&.'-]*)\s+(?:brings|has|boasts|offers|combines|draws on|leverages|carries)\s+(?:over\s+|more than\s+|nearly\s+|almost\s+|some\s+)?$/;
+const FRONTED_LEAD = /^\s*(?:with|backed by|drawing on|built on|bringing|over|for)\b/i;
+const FRONTED_OWNER_CLAUSE = /^,\s*(?:the\s+)?[A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*)*\s+(?:is|are|was|has|have|delivers?|leads?|provides?|helps?|serves?|offers?|builds?|remains?|continues?|brings?|combines?)\b/;
+function ownedBySomeoneElse(sentence, at) {
+  if (OWNER_HAS_LEAD.test(sentence.slice(Math.max(0, at - 40), at))) return true;
+  const comma = sentence.indexOf(',');
+  return comma > at && FRONTED_LEAD.test(sentence) && FRONTED_OWNER_CLAUSE.test(sentence.slice(comma));
+}
 const COMPANY_VOICE = /\b(?:[Ww]e|[Ww]e've|[Ww]e're|[Oo]ur|us)\b/;
 const CANDIDATE_HAS = /\byou(?:'ve| have| bring| possess|'ll (?:need|have|bring)| will (?:need|have|bring)| should have| must have)\b/i;
 const CANDIDATE_VOICE = /\b(?:you|your|candidate|applicant|required|requirements?|minimum|must|should|ideal(?:ly)?|qualif\w*|looking for|seeking|need)\b/i;
@@ -459,7 +477,8 @@ function withYearsUnit(sentence) {
 function mentionsIn(sentence, sectionKind) {
   sentence = withYearsUnit(sentence);
   if (NOT_A_REQUIREMENT.test(sentence)) return [];
-  if (COMPANY_VOICE.test(sentence) && !CANDIDATE_VOICE.test(sentence)) return [];
+  const candidateVoice = CANDIDATE_VOICE.test(sentence);
+  if (COMPANY_VOICE.test(sentence) && !candidateVoice) return [];
   if (THIRD_PARTY_SENTENCE.test(sentence)) return [];
 
   /** @type {Array<YearsMention & {at: number, end: number}>} */
@@ -468,6 +487,7 @@ function mentionsIn(sentence, sectionKind) {
     const lead = sentence.slice(Math.max(0, at - 40), at);
     const trail = sentence.slice(end);
     if (WINDOW_LEAD.test(lead) || THIRD_PARTY_LEAD.test(lead) || THIRD_PARTY_AVERAGE.test(lead) || THIRD_PARTY_OBJECT.test(lead)) return;
+    if (!candidateVoice && ownedBySomeoneElse(sentence, at)) return;
     if (CEILING_LEAD.test(lead) || CEILING_TRAIL.test(trail)) return;
     if (NON_EXPERIENCE_OF.test(trail)) return;
     const months = /^mo/i.test(unit);
@@ -484,7 +504,6 @@ function mentionsIn(sentence, sectionKind) {
     const scale = months ? 1 / 12 : 1;
     const lo = Math.round(floor * scale * 10) / 10;
     const hi = ceiling === null ? null : Math.round(ceiling * scale * 10) / 10;
-    if (lo > 20) return; // company history, not a hiring bar
     let scope = /** @type {YearsMention['scope']} */ ('overall');
     // "a degree or 4 years" is a substitute only when no earlier bar in the
     // sentence owns that degree; "10 years with a BS, or 8 with an MS" is a
