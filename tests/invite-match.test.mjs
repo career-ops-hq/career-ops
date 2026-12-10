@@ -737,6 +737,13 @@ eq('extractInterviewDate: a later cancelled date does not outrank an earlier con
     'Your earlier interview on December 7, 2026 was cancelled.',
   ].join('\n')),
   '2026-12-14');
+eq('extractInterviewDate: a cancelled date is not read after a vague cue',
+  extractInterviewDate([
+    'We would like to invite you to interview with Acme.',
+    'Your interview on a weekday is not yet scheduled.',
+    'Your earlier interview on December 7, 2026 was cancelled.',
+  ].join('\n')),
+  null);
 eq('extractInterviewDate: after vague cues, the earliest dated mention wins',
   extractInterviewDate([
     'We can hold an interview on a weekday or see you on a call.',

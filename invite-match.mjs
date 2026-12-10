@@ -445,11 +445,16 @@ export function extractInterviewDate(text) {
     .flatMap((pattern) => [...body.matchAll(new RegExp(pattern.source, 'gi'))].slice(1))
     .sort((a, b) => a.index - b.index);
   for (const match of later) {
+    // The first pass never read these later mentions, so one the email calls
+    // off ("... December 7 was cancelled.") must not become the interview date.
+    if (CALLED_OFF.test(match[1].split(/[.!?](?=\s|$)/, 1)[0])) continue;
     const date = scheduleDate(match[1]);
     if (date) return date;
   }
   return null;
 }
+
+const CALLED_OFF = /\b(?:cancell?ed|postponed|rescheduled|called\s+off)\b/i;
 
 function scheduleDate(candidate) {
   // Keep a time abbreviation intact when it leads into a date.
