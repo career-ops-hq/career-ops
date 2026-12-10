@@ -293,8 +293,11 @@ const EXCEL_LEVEL_QUALIFIER = /^[,;:(][ \t]*(?:(?:\r\n|[\r\n\u2028\u2029])[ \t]*
 const EXCEL_QUALIFIER_END = /[,;.!?)]|(?:\r\n|\r(?!\n)|[\n\u2028\u2029])[ \t]*(?=[\r\n\u2028\u2029•·]|(?:[-*+]|\d+[.)]|#{1,6})[ \t])/;
 const EXCEL_FEATURE = /\b(?:pivot\s*tables?|spreadsheets?|workbooks?|formulas?|macros?|VBA|[HVX]LOOKUP|Power\s+Query)\b/i;
 
+// The periods in "e.g." and "i.e." do not end the qualifier.
+const LATIN_ABBREVIATION = /\b(?:e\.g|i\.e)\./gi;
+
 function hasExcelFeature(clause) {
-  const end = clause.search(EXCEL_QUALIFIER_END);
+  const end = clause.replace(LATIN_ABBREVIATION, abbr => abbr.replace(/\./g, ' ')).search(EXCEL_QUALIFIER_END);
   return EXCEL_FEATURE.test(end === -1 ? clause : clause.slice(0, end));
 }
 

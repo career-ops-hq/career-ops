@@ -539,6 +539,8 @@ try {
     '- Excel at an advanced level, especially in creating\npivot tables',
     '- Excel at an advanced level, especially in creating pivot\r\n  tables',
     '- Excel at an advanced level of proficiency in\ncreating workbooks',
+    '- Excel at an advanced level of proficiency with e.g. pivot tables',
+    '- Excel at an advanced level of proficiency in I.E. building workbooks',
     '- Excel at intermediate level; Power BI is a plus', '- Excel at expert level.',
     '- Excel at an advanced level\n- Of the reporting tools, Power BI is optional.'];
   const excelProse = ['You will excel in a fast-paced environment', 'Do you excel under pressure?', 'Ambition to excel', 'Excellent written communication',
@@ -551,6 +553,7 @@ try {
     '- Excel at an advanced level, especially in coordinating teams\n- Create pivot tables',
     '- Excel at an advanced level, especially in coordinating teams\n2) Create pivot tables',
     '- Excel at an advanced level of proficiency in stakeholder management',
+    '- Excel at an advanced level of proficiency with e.g. stakeholder management. Pivot tables are a plus.',
     '- Excel at an advanced level of proficiency\r\n  in stakeholder management',
     '- Excel at an advanced level of proficiency, especially in coordinating teams',
     '- Excel at an advanced level;\r\n  Particularly at coordinating teams',
