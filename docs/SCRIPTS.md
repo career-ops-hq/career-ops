@@ -2050,7 +2050,7 @@ These have no `npm run` binding — modes and agents call them with
 | `node followup-cadence.mjs [--summary]` | Follow-up cadence per active application; flags overdue entries |
 | `node followup-seed.mjs [--backfill]` | Seed `data/follow-ups.md` with a pinned first follow-up date when a row turns Applied |
 | `node reply-watch.mjs` | Classify employer replies from `data/reply-candidates.json`, match to tracker rows, print a review digest |
-| `node mailbox.mjs <dir\|labels\|query\|pending\|plan\|commit\|clean\|todo\|summary\|undo>` | Decisions for the `mailbox` mode: checks the reader's records, plans Gmail label changes (dry run), and on `commit` records them and writes `data/reply-proposals/` drops for `reply-watch.mjs`; never connects to Gmail (`modes/mailbox.md`) |
+| `node mailbox.mjs <dir\|labels\|query\|pending\|plan\|commit\|clean\|todo\|summary\|undo\|keep>` | Decisions for the `mailbox` mode: checks the reader's records, plans Gmail label changes (dry run), and on `commit` records them and writes `data/reply-proposals/` drops for `reply-watch.mjs`; never connects to Gmail (`modes/mailbox.md`) |
 | `node mailbox-status.mjs <plan\|clear\|done\|link>` | Opt-in (`mailbox_status_labels.enabled: true` in `config/profile.yml`): plans Gmail labels that show where each application stands, from the tracker's status, and records the ones applied in `data/mailbox/status-labels.json`; never connects to Gmail (`modes/mailbox.md`, "Status labels") |
 | `node process-quality.mjs [--summary]` | Aggregate `[process-friction]` tags from `data/active-interviews.md` per company |
 | `node reserve-report-num.mjs [--count N]` | Atomically reserve report numbers for parallel workers (fixes the #749 race) |

@@ -17,26 +17,31 @@
  * State, all under <data root>/data/mailbox/ (user layer):
  *   state.json   what each sorted thread was given, so the next run can see
  *                what the user changed (archived a to-do, starred a thread)
- *   plan-<run>.json  one `plan`, consumed by `commit --run <run>`
- *   query.json   the labels `query` was told to skip, read by `plan`
- *   log.jsonl    every label change committed, for `undo`
+ *   log.jsonl    every label change applied, for `undo`
  *   keep.json    senders the user said are never junk (`keep`)
  *   report.md    the last run's report
+ *   run-<id>/    one run's files, from its `query` to its `commit` or `clean`:
+ *     query.json      what the search covered and the state it started from
+ *     fetched.json    the search's thread metadata (written by the agent)
+ *     records-*.json  the reader's answers (written by the agent)
+ *     plan.json       what `plan` decided, consumed by `commit`
+ *     failed.json     label changes that were not applied (written by the agent)
  *
  * Usage:
- *   node mailbox.mjs dir                          the folder for the run's files
+ *   node mailbox.mjs dir                          the folder all of this is in
  *   node mailbox.mjs labels                       the labels the mode uses
- *   node mailbox.mjs query [--skip-label <name>]  the Gmail search for this run
- *   node mailbox.mjs pending <fetched.json>       thread ids to read, 10 per line
- *   node mailbox.mjs plan <fetched.json> [records.json ...]
- *                                                 label changes (one JSON per line);
- *                                                 changes nothing in the mailbox;
- *                                                 prints `run: <id>` on stderr
- *   node mailbox.mjs commit --run <id> [--failed <id,id>]
- *                                                 record what was applied: state,
+ *   node mailbox.mjs query [--skip-label <name>]  start a run: the Gmail search, and
+ *                                                 on stderr `run: <id>` and
+ *                                                 `files: <the run's folder>`
+ *   node mailbox.mjs pending --run <id>           thread ids to read, 10 per line
+ *   node mailbox.mjs plan --run <id>              label changes (one JSON per line);
+ *                                                 changes nothing in the mailbox
+ *   node mailbox.mjs commit --run <id>            record what was applied: state,
  *                                                 log, reply proposals, help requests,
  *                                                 report; prints the summary line
- *   node mailbox.mjs clean [--run <id>]           delete the run's files after a no or HALT
+ *   node mailbox.mjs clean [--run <id>]           delete that run's files after a no or
+ *                                                 a HALT; without an id, the files of
+ *                                                 runs abandoned more than a day ago
  *   node mailbox.mjs todo                         the open to-dos
  *   node mailbox.mjs summary                      one line of counts, for a notify plugin
  *   node mailbox.mjs undo <YYYY-MM-DD>            reverse label changes of that day
@@ -44,8 +49,8 @@
  *                                                 list, add or remove senders whose
  *                                                 mail is never sorted as junk
  *
- * Exit status: 0 done, 2 HALT (the input was refused; nothing was planned or
- * written), 1 any other error.
+ * Exit status: 0 done, 2 HALT (the input was refused: nothing was planned, and a
+ * refused `commit` recorded at most the undo log), 1 any other error.
  */
 
 import { createHash, randomBytes } from 'node:crypto';
@@ -59,21 +64,20 @@ import { loadCanonicalStates, writeFileAtomic } from './tracker-utils.mjs';
 import { matchCandidates } from './reply-matcher.mjs';
 import { loadSelfIdentities } from './followup-cadence.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { validateFlags, flagValue } from './lib/cli-flags.mjs';
+import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { tryAcquireDirLockSync, releaseOrWarn } from './lib/dir-lock.mjs';
 
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 const HELP = ['--help', '-h'];
 const USAGE = `Usage: node mailbox.mjs <command>
-  dir                             the folder for this run's files (under the data root)
+  dir                             the folder of the mode's files (under the data root)
   labels                          the Gmail labels the mode uses
-  query [--skip-label <name>]     the Gmail search for this run
-  pending <fetched.json>          thread ids to read, 10 per line
-  plan <fetched.json> [records…]  label changes, one JSON per line (changes nothing)
-  commit --run <id> [--failed <id,id>]
-                                  record what was applied, write proposals and the report
-  clean [--run <id>]              delete the run's files after a no or a HALT
+  query [--skip-label <name>]     start a run: its Gmail search, run id and folder
+  pending --run <id>              thread ids to read, 10 per line
+  plan --run <id>                 label changes, one JSON per line (changes nothing)
+  commit --run <id>               record what was applied, write proposals and the report
+  clean [--run <id>]              delete a run's files after a no or a HALT
   todo                            the open to-dos
   summary                         one line of counts
   undo <YYYY-MM-DD>               reverse that day's label changes
@@ -89,7 +93,10 @@ const TOOL_LABELS = new Set(Object.values(LABELS));
 // The labels every run's query fetches whatever their date, so the state
 // always knows which threads still carry them.
 const QUEUES = Object.freeze([LABELS.todo, LABELS.review, LABELS.junk]);
-/** Threads with none of the queue labels are forgotten after this long. */
+/**
+ * Threads with none of the queue labels are forgotten this long after their mail,
+ * and unfinished ones this long after the run that could not finish them.
+ */
 const KEEP_DAYS = 365;
 
 /** The reader's categories. Anything else in a record is refused. */
@@ -132,7 +139,8 @@ function cleanText(v, max, { empty = true } = {}) {
 
 /** The address in a From header ("Name <a@b.c>" or "a@b.c"), lowercased, or ''. */
 export function senderAddress(from) {
-  const s = String(from ?? '').trim();
+  if (typeof from !== 'string') return '';
+  const s = from.trim();
   const angle = s.match(/<([^<>\s]+)>\s*$/);
   const addr = (angle ? angle[1] : s).toLowerCase();
   return EMAIL.test(addr) ? addr : '';
@@ -144,9 +152,14 @@ function domainOf(address) {
 
 /** A real calendar date, YYYY-MM-DD. */
 export function isCalendarDate(s) {
-  if (!DATE.test(s)) return false;
+  if (typeof s !== 'string' || !DATE.test(s)) return false;
   const d = new Date(`${s}T00:00:00Z`);
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+/** A Gmail id. A pattern alone would accept ["abc"], which becomes "abc" as text. */
+function isId(v) {
+  return typeof v === 'string' && ID.test(v);
 }
 
 function addDays(day, n) {
@@ -180,11 +193,11 @@ export function parseFetched(value) {
   const threads = value.threads.map((t, i) => {
     const where = `fetched.json thread ${i + 1}`;
     if (!isObject(t)) throw new Halt(`${where} is not an object`);
-    if (!ID.test(String(t.thread_id ?? '')) || !ID.test(String(t.message_id ?? ''))) throw new Halt(`${where}: thread_id and message_id must be Gmail ids`);
+    if (!isId(t.thread_id) || !isId(t.message_id)) throw new Halt(`${where}: thread_id and message_id must be Gmail ids`);
     if (seen.has(t.thread_id)) throw new Halt(`${where}: thread ${t.thread_id} is listed twice`);
     seen.add(t.thread_id);
     if (!cleanText(t.sender, 512) || !cleanText(t.subject ?? '', 1000)) throw new Halt(`${where}: sender and subject must be plain text`);
-    const date = new Date(String(t.date ?? ''));
+    const date = new Date(typeof t.date === 'string' ? t.date : NaN);
     if (Number.isNaN(date.getTime())) throw new Halt(`${where}: date does not parse`);
     if (!Number.isSafeInteger(t.messages) || t.messages < 1) throw new Halt(`${where}: messages must be a positive whole number`);
     if (!Array.isArray(t.labels) || t.labels.some(l => !cleanText(l, 225, { empty: false }))) throw new Halt(`${where}: labels must be a list of label names`);
@@ -206,11 +219,12 @@ export function parseFetched(value) {
  * used. A failed record is never guessed at: its thread goes to Needs review.
  */
 export function checkRecord(rec) {
-  const keys = ['thread_id', 'category', 'company', 'role', 'original_sender', 'deadline', 'time', 'quote'];
+  const keys = ['thread_id', 'message_id', 'category', 'company', 'role', 'original_sender', 'deadline', 'time', 'quote'];
   if (!isObject(rec)) return 'not an object';
   const extra = Object.keys(rec).filter(k => !keys.includes(k));
   // The name is not echoed: a reader could put email text in a key, and errors reach the report.
   if (extra.length) return 'unknown field';
+  if (!isId(rec.message_id)) return 'message_id is not a Gmail id';
   if (!CATEGORIES.includes(rec.category)) return 'unknown category';
   for (const k of ['company', 'role']) if (!cleanText(rec[k] ?? '', 200)) return `${k} is not plain text of at most 200 characters`;
   const original = rec.original_sender ?? '';
@@ -218,7 +232,7 @@ export function checkRecord(rec) {
   const deadline = rec.deadline ?? '';
   if (deadline !== '' && !isCalendarDate(deadline)) return 'deadline is not a YYYY-MM-DD date';
   const time = rec.time ?? '';
-  if (time !== '' && (!TIME.test(time) || deadline === '')) return 'time must be HH:MM and come with a deadline';
+  if (time !== '' && (typeof time !== 'string' || !TIME.test(time) || deadline === '')) return 'time must be HH:MM and come with a deadline';
   const job = rec.category !== 'junk' && rec.category !== 'other';
   const quote = rec.quote ?? '';
   if (!cleanText(quote, 300, { empty: !job })) return job ? 'a job email needs a verbatim quote (at most 300 characters)' : 'quote is not plain text';
@@ -314,18 +328,22 @@ export function emptyState() {
 }
 
 /**
- * Threads with mail nobody has sorted yet: new threads, or known ones with new
- * messages. A thread in the delete queue is left there, unless its sender is
- * kept: new mail from a kept sender must take it out of the queue. A thread
- * whose label change failed is sorted again until one succeeds, whatever labels
- * the failed change left on it.
+ * Threads with mail nobody has sorted yet: new threads, or known ones with a new
+ * latest message. The count alone would miss a reply that arrived after the user
+ * deleted a message; the date keeps a deletion alone, which makes an older message
+ * the latest, from counting as new mail. A thread in the delete queue is left there,
+ * unless its sender is kept: new mail from a kept sender must take it out of the
+ * queue. A thread an earlier run left unfinished is sorted again until a run finishes
+ * it, whatever labels a half-applied change left on it.
  */
 export function pendingThreads(fetched, state, keep = new Set()) {
   const failed = isObject(state.failed) ? state.failed : {};
   const retry = t => Object.hasOwn(failed, t.thread_id);
+  const fresh = (t, known) => !known || t.messages > known.messages
+    || (known.message_id !== undefined && t.message_id !== known.message_id && t.date >= known.date);
   return fetched.threads
     .filter(t => retry(t) || !t.labels.includes(LABELS.junk) || keep.has(t.sender))
-    .filter(t => retry(t) || !state.threads[t.thread_id] || t.messages > state.threads[t.thread_id].messages)
+    .filter(t => retry(t) || fresh(t, state.threads[t.thread_id]))
     .map(t => t.thread_id);
 }
 
@@ -338,7 +356,7 @@ function labelOps(current, target, archive) {
 
 /**
  * Decide this run. Pure: reads nothing, writes nothing.
- * @returns {{ops, threads, proposals, help, events, gone}}
+ * @returns {{ops, threads, proposals, help, events, deferred, gone}}
  */
 export function plan({ fetched, records, state, apps, states, own, trackerPath, keep = new Set(), skipped = [] }) {
   const pending = new Set(pendingThreads(fetched, state, keep));
@@ -349,6 +367,7 @@ export function plan({ fetched, records, state, apps, states, own, trackerPath, 
   const proposals = [];
   const help = [];
   const events = [];
+  const deferred = [];
 
   for (const t of fetched.threads) {
     const prev = state.threads[t.thread_id];
@@ -358,7 +377,19 @@ export function plan({ fetched, records, state, apps, states, own, trackerPath, 
 
     if (pending.has(t.thread_id)) {
       const rec = byThread.get(t.thread_id);
-      const error = !rec ? 'no record' : rec === DOUBLED ? DOUBLED.description : checkRecord(rec);
+      let error = !rec ? 'no record' : rec === DOUBLED ? DOUBLED.description : checkRecord(rec);
+      if (!error && rec.message_id !== t.message_id) {
+        // The reader judged another message than the one this run would label and
+        // quote: a reply arrived since the search. Nothing is decided on it; the
+        // next run searches and reads the thread again. The same disagreement on
+        // the same message twice is not a new reply, so the user looks.
+        if (state.failed?.[t.thread_id]?.unread !== t.message_id) {
+          deferred.push({ thread: t.thread_id, message_id: t.message_id, date: t.date });
+          events.push({ thread: t.thread_id, kind: 'deferred', category: null, app: null, note: 'the reader saw another message than the search did, so it is read again next run' });
+          continue;
+        }
+        error = 'it judged another message than the latest, twice';
+      }
       let kind;
       let app = null;
       let note = '';
@@ -409,7 +440,8 @@ export function plan({ fetched, records, state, apps, states, own, trackerPath, 
       // A kept sender's thread that left the delete queue is no longer junk, so a
       // star on it asks for help like any other.
       const kept = kind === 'none' && prev?.category === 'junk' && keep.has(t.sender);
-      entry = kind === 'none' && prev ? { ...prev, ...(kept && { category: 'other' }), messages: t.messages, labels: target, starred } : {
+      entry = kind === 'none' && prev ? { ...prev, ...(kept && { category: 'other' }), message_id: t.message_id, date: t.date, messages: t.messages, labels: target, starred } : {
+        message_id: t.message_id,
         messages: t.messages,
         category: error ? 'review' : kind === 'none' ? 'other' : rec.category,
         labels: target,
@@ -455,15 +487,16 @@ export function plan({ fetched, records, state, apps, states, own, trackerPath, 
     if (fetchedIds.has(id) || !prev.labels.some(l => QUEUES.includes(l))) continue;
     threads[id] = { ...prev, labels: prev.labels.filter(l => !QUEUES.includes(l)) };
   }
-  // A failed thread that a complete search did not return is gone (deleted, or
+  // An unfinished thread that a complete search did not return is gone (deleted, or
   // moved where the search does not look): the query reached back to its date,
-  // so keeping it would widen every later search for nothing.
+  // so keeping it would widen every later search for nothing. That holds because
+  // `plan` refuses a search made before the state, and its list, last changed.
   const gone = skipped.length || !isObject(state.failed) ? [] : Object.keys(state.failed).filter(id => !fetchedIds.has(id));
 
   if (proposals.length > MAX_PROPOSALS) {
     throw new Halt(`${proposals.length} tracker proposals in one run (limit ${MAX_PROPOSALS}); check the reader's records before trusting this run`);
   }
-  return { ops, threads, proposals, help, events, gone };
+  return { ops, threads, proposals, help, events, deferred, gone };
 }
 
 // ---------------------------------------------------------------- report
@@ -507,6 +540,7 @@ export function summaryLine(state, run = {}) {
   if (c.review) parts.push(`${c.review} need${c.review === 1 ? 's' : ''} review`);
   if (c.junk) parts.push(`${c.junk} to delete`);
   if (run.failed) parts.push(`${run.failed} label change${run.failed === 1 ? '' : 's'} failed`);
+  if (run.deferred) parts.push(`${run.deferred} left for the next run`);
   return `mailbox: ${parts.join(', ')}`;
 }
 
@@ -525,7 +559,8 @@ export function renderReport({ state, apps, today, since, events, proposals, fai
     `- Handled by you (archived to-dos): ${by('handled')}`,
     `- Tracker updates proposed: ${proposals}${proposals ? ' (review them with `node reply-watch.mjs`)' : ''}`,
   ];
-  if (failed) lines.push(`- Label changes that failed: ${failed} (those threads are read again next run)`);
+  if (failed) lines.push(`- Threads whose label changes were not all applied: ${failed} (read again next run)`);
+  if (by('deferred')) lines.push(`- Threads that got new mail while the run was reading: ${by('deferred')} (read again next run)`);
   lines.push('', '## To do', '');
   lines.push(...(items.length ? items.map(todoLine) : ['Nothing open.']));
   const notes = events.filter(e => e.note);
@@ -544,11 +579,19 @@ function paths(root) {
   return {
     dir,
     state: join(dir, 'state.json'),
-    plan: run => join(dir, `plan-${run}.json`),
+    run: id => {
+      const files = join(dir, `run-${id}`);
+      return {
+        dir: files,
+        query: join(files, 'query.json'),
+        fetched: join(files, 'fetched.json'),
+        plan: join(files, 'plan.json'),
+        failed: join(files, 'failed.json'),
+      };
+    },
     log: join(dir, 'log.jsonl'),
     report: join(dir, 'report.md'),
     keep: join(dir, 'keep.json'),
-    query: join(dir, 'query.json'),
     lock: join(dir, 'commit.lock'),
     proposals: join(root, 'data', 'reply-proposals'),
   };
@@ -578,14 +621,54 @@ export function readKeep(file) {
   return k.senders;
 }
 
-/** The labels this run's `query` skipped (query.json), or [] when it skipped none. */
-export function readSkipped(file) {
-  if (!existsSync(file)) return [];
-  const q = readJson(file, 'data/mailbox/query.json');
-  if (!isObject(q) || !Array.isArray(q.skip_labels) || q.skip_labels.some(l => !cleanText(l, 225, { empty: false }))) {
-    throw new Halt('data/mailbox/query.json is not a query record (skip_labels: a list of label names)');
+/**
+ * A run between its `query` and its `plan`: what the search covered, and the state
+ * it was made from. A HALT when another run committed since: that search does not
+ * cover what the commit added (a failed thread it must reach back to), so nothing
+ * may be concluded from what it did not return.
+ */
+function openRun(p, id) {
+  const files = p.run(id);
+  if (!existsSync(files.query)) throw new Halt(`there is no run ${id}: it was committed or cleaned already; start again with \`query\``);
+  const q = readJson(files.query, `run-${id}/query.json`);
+  if (!isObject(q) || !isCalendarDate(q.date) || !isCalendarDate(q.since) || typeof q.based_on !== 'string'
+      || !Array.isArray(q.skip_labels) || q.skip_labels.some(l => !cleanText(l, 225, { empty: false }))) {
+    throw new Halt(`run-${id}/query.json is not a query record; start again with \`query\``);
   }
-  return q.skip_labels;
+  const { text, state } = loadState(p.state);
+  if (q.based_on !== sha256(text)) throw new Halt('the mailbox state changed after this run\'s search (another run committed); start again with `query`');
+  return { files, query: q, state };
+}
+
+/**
+ * The label changes the agent could not apply (failed.json), by thread. Each must be
+ * part of a change the plan printed: the rest of the plan is recorded as applied, so
+ * a mistake here must stop the commit, not be skipped.
+ */
+export function readFailed(file, ops) {
+  const failed = new Map();
+  if (!existsSync(file)) return failed;
+  const refuse = why => new Halt(`failed.json ${why}; correct it and run this commit again`);
+  let list;
+  try {
+    list = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (err) {
+    throw refuse(err instanceof SyntaxError ? 'is not valid JSON' : `cannot be read (${err.code ?? err.message})`);
+  }
+  if (!Array.isArray(list)) throw refuse('is not a list');
+  for (const [i, f] of list.entries()) {
+    const op = isObject(f) ? ops.find(o => o.thread === f.thread) : undefined;
+    if (!op) throw refuse(`entry ${i + 1} names no thread this plan changes`);
+    const add = f.add ?? [];
+    const remove = f.remove ?? [];
+    if (!Array.isArray(add) || !Array.isArray(remove) || !(add.length + remove.length)
+        || add.some(l => !op.add.includes(l)) || remove.some(l => !op.remove.includes(l))) {
+      throw refuse(`entry ${i + 1} must list, in "add" and "remove", label changes the plan printed for that thread`);
+    }
+    const before = failed.get(op.thread) ?? { add: [], remove: [] };
+    failed.set(op.thread, { add: [...before.add, ...add], remove: [...before.remove, ...remove] });
+  }
+  return failed;
 }
 
 /** Add or remove addresses; returns the new list. Addresses come from Gmail metadata or the user. */
@@ -622,7 +705,8 @@ function loadState(file) {
   } catch {
     throw new Halt('data/mailbox/state.json is not valid JSON');
   }
-  if (!isObject(s) || s.version !== 1 || !isObject(s.threads) || (s.failed !== undefined && !isObject(s.failed))) {
+  const unfinished = f => isObject(f) && Object.values(f).every(u => isObject(u) && isCalendarDate(u.date) && isCalendarDate(u.on));
+  if (!isObject(s) || s.version !== 1 || !isObject(s.threads) || (s.failed !== undefined && !unfinished(s.failed))) {
     throw new Halt('data/mailbox/state.json is not a mailbox state file');
   }
   return { text, state: s };
@@ -639,51 +723,49 @@ export function writeProposal(dir, proposal) {
   return true;
 }
 
-/** A plan this old belongs to a run that was abandoned, not one still waiting for its commit. */
-const ABANDONED_PLAN_MS = 24 * 60 * 60 * 1000;
+/** A run this old was abandoned, not one still waiting for its commit. */
+const ABANDONED_MS = 24 * 60 * 60 * 1000;
+
+function isAbandoned(file) {
+  return Date.now() - statSync(file).mtimeMs > ABANDONED_MS;
+}
+
+/** The ids of the runs whose files are still on disk. */
+function runIds(p) {
+  if (!existsSync(p.dir)) return [];
+  return readdirSync(p.dir).map(name => name.match(/^run-([0-9a-f]{12})$/)?.[1]).filter(Boolean).sort();
+}
 
 /**
- * Run ids of plans not yet committed or cleaned: `fresh` ones still wait for their
+ * Runs with a plan not yet committed or cleaned: `fresh` ones still wait for their
  * commit; `aged` ones (older than a day) `commit` refuses, but their label changes
  * may still be applied, so they count until a bare `clean` removes them.
  */
 function pendingPlans(p) {
   const fresh = [];
   const aged = [];
-  if (!existsSync(p.dir)) return { fresh, aged };
-  const now = Date.now();
-  for (const name of readdirSync(p.dir)) {
-    const m = name.match(/^plan-([0-9a-f]{12})\.json$/);
-    if (!m) continue;
+  for (const id of runIds(p)) {
     try {
-      (now - statSync(join(p.dir, name)).mtimeMs <= ABANDONED_PLAN_MS ? fresh : aged).push(m[1]);
-    } catch { /* gone already */ }
+      (isAbandoned(p.run(id).plan) ? aged : fresh).push(id);
+    } catch { /* no plan yet, or gone already */ }
   }
-  return { fresh: fresh.sort(), aged: aged.sort() };
+  return { fresh, aged };
 }
 
-/**
- * The run's scratch files hold subjects and quotes; the state, log and report
- * do not. With a run id, that run's plan goes too, and no other. Without one
- * (a run that halted before `plan` printed an id), no fresh plan is touched,
- * since another run may still commit it; only plans older than a day, left by
- * abandoned runs.
- */
-function removeScratch(p, run = null) {
-  if (!existsSync(p.dir)) return;
-  const now = Date.now();
-  for (const name of readdirSync(p.dir)) {
-    const file = join(p.dir, name);
-    let remove = name === 'fetched.json' || name === 'query.json' || /^records-[\w-]+\.json$/.test(name);
-    if (!remove && /^plan-[0-9a-f]{12}\.json$/.test(name)) {
-      if (run) remove = name === `plan-${run}.json`;
-      else {
-        try {
-          remove = now - statSync(file).mtimeMs > ABANDONED_PLAN_MS;
-        } catch { /* gone already */ }
-      }
+/** Delete one run's files. They hold subjects and quotes; the state, log and report do not. */
+function removeRun(p, id) {
+  rmSync(p.run(id).dir, { recursive: true, force: true });
+}
+
+/** Delete the files of abandoned runs. A fresh run is left alone: another session may be in it. */
+function removeAbandoned(p) {
+  for (const id of runIds(p)) {
+    const files = p.run(id);
+    try {
+      if (isAbandoned([files.plan, files.query].find(f => existsSync(f)) ?? files.dir)) removeRun(p, id);
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err; // another `clean` got there first
     }
-    if (remove) rmSync(file, { force: true });
   }
 }
 
@@ -701,8 +783,8 @@ function queueHelp(run, { thread, text }) {
 
 function cmdQuery(state, args, today) {
   let since = state.last_run ? addDays(state.last_run, -1) : addDays(today, -FIRST_RUN_DAYS);
-  // A thread whose label change failed has no queue label: only the date window reaches it again.
-  if (state.retry_from && addDays(state.retry_from, -1) < since) since = addDays(state.retry_from, -1);
+  // A thread a run left unfinished may have no queue label: only the date window reaches it again.
+  for (const { date } of Object.values(state.failed ?? {})) if (addDays(date, -1) < since) since = addDays(date, -1);
   const skips = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--skip-label') skips.push(args[++i]);
@@ -713,35 +795,28 @@ function cmdQuery(state, args, today) {
   return {
     query: [`{after:${since.replaceAll('-', '/')} ${known}}`, '-in:sent', '-in:chats', ...skips.map(s => `-label:"${s}"`)].join(' '),
     skips: [...new Set(skips)],
+    since,
   };
 }
 
-function commit(p, run, args, root) {
-  if (!existsSync(p.plan(run))) throw new Halt(`no plan ${run} to commit: it was committed already, or cleaned; run \`plan\` again`);
-  const abandoned = Date.now() - statSync(p.plan(run)).mtimeMs > ABANDONED_PLAN_MS;
-  const saved = readJson(p.plan(run), `data/mailbox/plan-${run}.json`);
-  // Only a thread that had a label change can have failed one.
-  const changed = new Set(saved.ops.map(op => op.thread));
-  const failed = new Set((flagValue(args, '--failed') ?? '').split(',').map(s => s.trim()).filter(id => changed.has(id)));
-  const { text: stateText, state } = loadState(p.state);
+/**
+ * Log the label changes of a plan that were applied, for `undo`: all but the failed
+ * ones, so a thread whose archive failed still gets its new label taken off. A commit
+ * run again after an error logs nothing twice.
+ */
+function logApplied(p, run, saved, failed) {
+  const logged = existsSync(p.log) && readFileSync(p.log, 'utf8').includes(`"run":"${run}"`);
+  if (logged) return;
   const stamp = new Date().toISOString();
-  // The applied changes are logged first, so `undo` can reverse them even
-  // when the rest of this commit is refused below.
-  mkdirSync(p.dir, { recursive: true });
-  for (const op of saved.ops) {
-    if (failed.has(op.thread)) continue;
-    appendFileSync(p.log, `${JSON.stringify({ date: saved.today, at: stamp, ...op })}\n`);
-  }
-  if (saved.based_on !== sha256(stateText)) {
-    rmSync(p.plan(run), { force: true });
-    throw new Halt('the mailbox state changed after this plan was made (another run committed); its label changes are logged for `undo`, and the next run reads them as your own edits');
-  }
-  // A plan this old belongs to an abandoned run: its mail may have changed since.
-  if (abandoned) {
-    rmSync(p.plan(run), { force: true });
-    throw new Halt('this plan is more than a day old, so its run counts as abandoned; its label changes are logged for `undo`, and the next run reads them as your own edits');
-  }
-  const since = state.last_run ? addDays(state.last_run, -1) : addDays(saved.today, -FIRST_RUN_DAYS);
+  const lines = saved.ops.map(op => {
+    const not = failed.get(op.thread) ?? { add: [], remove: [] };
+    return { date: saved.today, at: stamp, run, thread: op.thread, add: op.add.filter(l => !not.add.includes(l)), remove: op.remove.filter(l => !not.remove.includes(l)) };
+  }).filter(op => op.add.length || op.remove.length);
+  if (lines.length) appendFileSync(p.log, lines.map(l => `${JSON.stringify(l)}\n`).join(''));
+}
+
+/** Put this run's results in the state, in place. */
+function applyPlan(state, saved, failed) {
   for (const [id, entry] of Object.entries(saved.threads)) {
     if (!failed.has(id)) state.threads[id] = entry;
   }
@@ -749,34 +824,78 @@ function commit(p, run, args, root) {
   for (const [id, t] of Object.entries(state.threads)) {
     if (t.date < forget && !t.labels.some(l => QUEUES.includes(l))) delete state.threads[id];
   }
-  state.last_run = saved.today;
-  // Threads whose label change failed, with the date the query must reach back
-  // to. One leaves the list only when a later run sorts it without a failure,
-  // not when an unrelated run succeeds; a run that did not fetch it changes nothing.
-  const unfinished = isObject(state.failed) ? { ...state.failed } : {};
-  for (const e of saved.events) if (e.kind !== 'handled' && !failed.has(e.thread)) delete unfinished[e.thread];
-  for (const id of Array.isArray(saved.gone) ? saved.gone : []) delete unfinished[id];
-  for (const id of failed) unfinished[id] = saved.threads[id]?.date ?? since;
-  for (const [id, day] of Object.entries(unfinished)) if (day < forget) delete unfinished[id];
-  const retry = Object.values(unfinished).sort()[0];
-  if (retry) {
-    state.failed = unfinished;
-    state.retry_from = retry;
-  } else {
-    delete state.failed;
-    delete state.retry_from;
+  // The day of the search, not of the plan: mail that came in between was not seen.
+  state.last_run = saved.searched;
+  // Threads this mode still owes a decision or a label change: `date` is how far back
+  // the query must reach, `on` the last run that left it unfinished, `unread` the
+  // message the reader did not judge. One leaves the list when a later run finishes
+  // it, when a complete search no longer finds it, or a year after `on`, for searches
+  // that always skip a label and so never prove it gone. An unrelated run changes nothing.
+  const unfinished = { ...state.failed };
+  for (const e of saved.events) if (e.kind !== 'handled') delete unfinished[e.thread];
+  for (const id of saved.gone) delete unfinished[id];
+  for (const id of failed.keys()) unfinished[id] = { date: saved.threads[id].date, on: saved.today };
+  for (const d of saved.deferred) unfinished[d.thread] = { date: d.date, on: saved.today, unread: d.message_id };
+  for (const [id, u] of Object.entries(unfinished)) if (u.on < forget) delete unfinished[id];
+  if (Object.keys(unfinished).length) state.failed = unfinished;
+  else delete state.failed;
+}
+
+function commit(p, run, root) {
+  const files = p.run(run);
+  if (!existsSync(files.plan)) throw new Halt(`no plan ${run} to commit: it was committed already, or cleaned, or never planned; start again with \`query\``);
+  const saved = readJson(files.plan, `run-${run}/plan.json`);
+  const failed = readFailed(files.failed, saved.ops);
+  const { text: stateText, state } = loadState(p.state);
+  // A commit that stopped after writing the state only has its report left to write.
+  if (state.last_commit !== run) {
+    // The applied changes are logged first, so `undo` can reverse them even
+    // when the rest of this commit is refused below.
+    logApplied(p, run, saved, failed);
+    if (saved.based_on !== sha256(stateText)) {
+      removeRun(p, run);
+      throw new Halt('the mailbox state changed after this plan was made (another run committed); its label changes are logged for `undo`, and the next run reads them as your own edits: start again with `query`');
+    }
+    // A plan this old belongs to an abandoned run: its mail may have changed since.
+    if (isAbandoned(files.plan)) {
+      removeRun(p, run);
+      throw new Halt('this plan is more than a day old, so its run counts as abandoned; its label changes are logged for `undo`, and the next run reads them as your own edits: start again with `query`');
+    }
+    applyPlan(state, saved, failed);
+    state.last_commit = run;
+    for (const proposal of saved.proposals) writeProposal(p.proposals, proposal);
+    // A failed thread keeps its old state, so its star is seen, and queued, next run.
+    // A commit run again after a failure here does not queue the delivered ones again.
+    for (const h of saved.help) if (!failed.has(h.thread)) queueHelp(run, h);
+    writeFileAtomic(p.state, `${JSON.stringify(state, null, 2)}\n`);
   }
-  let written = 0;
-  for (const proposal of saved.proposals) if (writeProposal(p.proposals, proposal)) written++;
-  // A failed thread keeps its old state, so its star is seen, and queued, next run.
-  // A commit retried after a failure here does not queue the delivered ones again.
-  for (const h of saved.help) if (!failed.has(h.thread)) queueHelp(run, h);
-  writeFileAtomic(p.state, `${JSON.stringify(state, null, 2)}\n`);
+  const proposals = saved.proposals.length;
   const { apps } = loadTracker(root);
-  writeFileAtomic(p.report, renderReport({ state, apps, today: saved.today, since, events: saved.events, proposals: written, failed: failed.size }));
-  removeScratch(p, run);
-  console.log(summaryLine(state, { sorted: saved.events.filter(e => e.kind !== 'handled').length, proposals: written, failed: failed.size }));
+  writeFileAtomic(p.report, renderReport({ state, apps, today: saved.today, since: saved.since, events: saved.events, proposals, failed: failed.size }));
+  removeRun(p, run);
+  console.log(summaryLine(state, { sorted: sortedCount(saved.events), proposals, failed: failed.size, deferred: saved.deferred.length }));
   return 0;
+}
+
+/** Threads a run read and sorted: not to-dos the user handled, nor ones left for the next run. */
+function sortedCount(events) {
+  return events.filter(e => e.kind !== 'handled' && e.kind !== 'deferred').length;
+}
+
+/** The label changes on stdout, one JSON per line, and the counts on stderr. */
+function printPlan(result) {
+  for (const op of result.ops) console.log(JSON.stringify(op));
+  const used = new Set(result.ops.flatMap(o => o.add));
+  console.error(`plan: ${sortedCount(result.events)} sorted, ${result.ops.length} label changes, ${result.proposals.length} tracker proposals, ${result.help.length} help requests${result.deferred.length ? `, ${result.deferred.length} left for the next run` : ''}`);
+  if (used.size) console.error(`labels used: ${[...used].join(', ')}`);
+  return 0;
+}
+
+/** The --run id, which names a folder: 12 hex digits, never a path. */
+function runArg(args, usage) {
+  const run = flagValue(args, '--run');
+  if (!/^[0-9a-f]{12}$/.test(run ?? '')) throw new Error(`usage: node mailbox.mjs ${usage} (the id \`query\` printed)`);
+  return run;
 }
 
 function main(argv) {
@@ -793,10 +912,13 @@ function main(argv) {
     }
     case 'clean': {
       validateFlags(args, [...HELP, '--run'], USAGE, { valueFlags: ['--run'], requireOperand: true });
-      const run = flagValue(args, '--run');
-      if (run !== undefined && !/^[0-9a-f]{12}$/.test(run)) throw new Error('usage: node mailbox.mjs clean [--run <id>] (the id `plan` printed)');
-      removeScratch(p, run ?? null);
-      console.error('clean: the run\'s files are deleted; nothing was recorded');
+      if (hasFlag(args, '--run')) {
+        removeRun(p, runArg(args, 'clean [--run <id>]'));
+        console.error('clean: the run\'s files are deleted; nothing was recorded');
+      } else {
+        removeAbandoned(p);
+        console.error('clean: the files of runs older than a day are deleted; nothing was recorded');
+      }
       return 0;
     }
     case 'labels': {
@@ -806,60 +928,60 @@ function main(argv) {
     }
     case 'query': {
       validateFlags(args, [...HELP, '--skip-label'], USAGE, { valueFlags: ['--skip-label'], requireOperand: true });
-      const { query, skips } = cmdQuery(readState(p.state), args, today);
-      // `plan` needs to know the search left threads out (see plan()).
-      mkdirSync(p.dir, { recursive: true });
-      writeFileAtomic(p.query, `${JSON.stringify({ skip_labels: skips }, null, 2)}\n`);
+      const { text, state } = loadState(p.state);
+      const { query, skips, since } = cmdQuery(state, args, today);
+      // Each run keeps its files apart under its own id, so two runs never read, or
+      // delete, each other's, and `commit` records exactly the plan the user saw.
+      const run = randomBytes(6).toString('hex');
+      const files = p.run(run);
+      mkdirSync(files.dir, { recursive: true });
+      writeFileAtomic(files.query, `${JSON.stringify({ date: today, since, skip_labels: skips, based_on: sha256(text) }, null, 2)}\n`);
+      console.error(`run: ${run}`);
+      console.error(`files: ${files.dir}`);
       console.log(query);
       return 0;
     }
     case 'pending': {
-      validateFlags(args, HELP, USAGE);
-      if (!args[0]) throw new Error('usage: node mailbox.mjs pending <fetched.json>');
-      const fetched = parseFetched(readJson(args[0], 'fetched.json'));
-      const ids = pendingThreads(fetched, readState(p.state), new Set(readKeep(p.keep)));
+      validateFlags(args, [...HELP, '--run'], USAGE, { valueFlags: ['--run'], requireOperand: true });
+      const { files, state } = openRun(p, runArg(args, 'pending --run <id>'));
+      const fetched = parseFetched(readJson(files.fetched, 'fetched.json'));
+      const ids = pendingThreads(fetched, state, new Set(readKeep(p.keep)));
       for (let i = 0; i < ids.length; i += BATCH) console.log(ids.slice(i, i + BATCH).join(','));
       return 0;
     }
     case 'plan': {
-      validateFlags(args, HELP, USAGE);
-      if (!args[0]) throw new Error('usage: node mailbox.mjs plan <fetched.json> [records.json ...]');
-      const fetched = parseFetched(readJson(args[0], 'fetched.json'));
+      validateFlags(args, [...HELP, '--run'], USAGE, { valueFlags: ['--run'], requireOperand: true });
+      const run = runArg(args, 'plan --run <id>');
+      // A run has one plan: its label changes may be applied already, and `commit`
+      // must record those. Asked again, it prints that plan, whatever changed since.
+      if (existsSync(p.run(run).plan)) {
+        console.error('plan: this run is planned already; this is the same plan');
+        return printPlan(readJson(p.run(run).plan, `run-${run}/plan.json`));
+      }
+      const { files, query, state } = openRun(p, run);
+      const fetched = parseFetched(readJson(files.fetched, 'fetched.json'));
       // A reader answer that is not JSON is the reader failing, not the run:
       // its threads simply have no record and go to Needs review.
-      const records = args.slice(1).map(f => {
-        try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return []; }
+      const records = readdirSync(files.dir).filter(name => /^records-[\w-]+\.json$/.test(name)).sort().map(name => {
+        try { return JSON.parse(readFileSync(join(files.dir, name), 'utf8')); } catch { return []; }
       });
-      const { text: stateText, state } = loadState(p.state);
       const { path: trackerPath, apps } = loadTracker(root);
       const states = loadCanonicalStates(join(CODE_ROOT, 'templates', 'states.yml'));
       const own = loadSelfIdentities(getProfilePath(root));
       const keep = new Set(readKeep(p.keep));
-      const skipped = readSkipped(p.query);
-      const result = plan({ fetched, records, state, apps, states, own, trackerPath, keep, skipped });
-      mkdirSync(p.dir, { recursive: true });
-      // Each plan has its own file and id, so `commit` records exactly the plan the
-      // user saw and applied, even if another `plan` ran since. A run that halts
-      // prints no id, so nothing of it can be committed.
-      const run = randomBytes(6).toString('hex');
-      writeFileAtomic(p.plan(run), `${JSON.stringify({ run, based_on: sha256(stateText), today, ...result }, null, 2)}\n`);
-      console.error(`run: ${run}`);
-      for (const op of result.ops) console.log(JSON.stringify(op));
-      const used = new Set(result.ops.flatMap(o => o.add));
-      console.error(`plan: ${result.events.length} sorted, ${result.ops.length} label changes, ${result.proposals.length} tracker proposals, ${result.help.length} help requests`);
-      if (used.size) console.error(`labels used: ${[...used].join(', ')}`);
-      return 0;
+      const result = plan({ fetched, records, state, apps, states, own, trackerPath, keep, skipped: query.skip_labels });
+      writeFileAtomic(files.plan, `${JSON.stringify({ run, based_on: query.based_on, searched: query.date, since: query.since, today, ...result }, null, 2)}\n`);
+      return printPlan(result);
     }
     case 'commit': {
-      validateFlags(args, [...HELP, '--failed', '--run'], USAGE, { valueFlags: ['--failed', '--run'], requireOperand: true });
-      const run = flagValue(args, '--run');
-      if (!/^[0-9a-f]{12}$/.test(run ?? '')) throw new Error('usage: node mailbox.mjs commit --run <id> [--failed <id,id>] (the id `plan` printed)');
+      validateFlags(args, [...HELP, '--run'], USAGE, { valueFlags: ['--run'], requireOperand: true });
+      const run = runArg(args, 'commit --run <id>');
       // One commit at a time: each reads the state, checks it against its plan and
       // writes it back, and two overlapping ones would both pass the check.
       const lock = tryAcquireDirLockSync(p.lock, { staleMs: 10 * 60 * 1000, createParent: true, owner: { mailbox: 'commit', run } });
-      if (!lock) throw new Halt('another mailbox commit is running; run this commit again when it has finished');
+      if (!lock) throw new Halt('another mailbox commit is running; keep this plan and run this commit again when the other one has finished');
       try {
-        return commit(p, run, args, root);
+        return commit(p, run, root);
       } finally {
         releaseOrWarn(lock);
       }
