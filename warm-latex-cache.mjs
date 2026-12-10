@@ -78,6 +78,26 @@ export function probeDataRoot(dir) {
 }
 
 /**
+ * The environment the probe builds in: the caller's, with the candidate's own
+ * workspace and profile dropped and the probe's root put in their place.
+ *
+ * CAREER_OPS_DATA_DIR and CAREER_OPS_PROFILE are dropped rather than blanked
+ * so nothing can reach back to the real workspace: getDataRoot() prefers
+ * CAREER_OPS_ROOT only while it is non-empty, and getProfilePath() hands the
+ * profile override the last word over the data root, which would put a
+ * developer's page_format (a4, say) into a probe that is meant to test the
+ * template alone.
+ *
+ * @param {string} probeRoot Data root the probe builds against
+ * @param {NodeJS.ProcessEnv} [base] Environment to derive from
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function probeEnv(probeRoot, base = process.env) {
+  const { CAREER_OPS_DATA_DIR: _dir, CAREER_OPS_PROFILE: _profile, ...env } = base;
+  return { ...env, CAREER_OPS_ROOT: probeRoot };
+}
+
+/**
  * Build one variant's .tex into `dir`. Engine-independent, so a test can run
  * it without tectonic or pdflatex.
  */
@@ -86,13 +106,9 @@ export function buildProbeTex(variant, dir, { probeRoot = probeDataRoot(dir), ti
   const tex = join(dir, `${variant}.tex`);
   writeFileSync(input, JSON.stringify(probePayload()));
 
-  // CAREER_OPS_DATA_DIR is dropped rather than blanked: getDataRoot() prefers
-  // CAREER_OPS_ROOT only while it is non-empty, and a leftover data directory
-  // must not reach back to the real one.
-  const { CAREER_OPS_DATA_DIR: _unused, ...env } = process.env;
   const build = spawnSync(NODE, [join(ROOT, 'build-cv-latex.mjs'), input, tex, `--template=${variant}`], {
     cwd: ROOT, encoding: 'utf-8', timeout: timeoutMs,
-    env: { ...env, CAREER_OPS_ROOT: probeRoot },
+    env: probeEnv(probeRoot),
   });
   if (build.status !== 0 || !existsSync(tex)) {
     return {

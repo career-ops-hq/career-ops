@@ -26,7 +26,7 @@ import {
 } from '../lib/latex-bundle.mjs';
 import { compileTimeoutMs } from '../generate-latex.mjs';
 import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
-import { buildProbeTex } from '../warm-latex-cache.mjs';
+import { buildProbeTex, probeEnv } from '../warm-latex-cache.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const WORKFLOW = join(ROOT, '.github', 'workflows', 'test.yml');
@@ -112,6 +112,59 @@ test('the probe never meets the candidate cv.md, which would fact-check its made
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the probe environment keeps the probe root and drops the candidate overrides', () => {
+  const env = probeEnv('/tmp/probe-root', {
+    CAREER_OPS_ROOT: '/home/dev/workspace',
+    CAREER_OPS_DATA_DIR: '/home/dev/workspace/data',
+    CAREER_OPS_PROFILE: '/home/dev/workspace/config/profile.yml',
+    PATH: '/usr/bin',
+  });
+  assert.equal(env.CAREER_OPS_ROOT, '/tmp/probe-root');
+  assert.equal(env.CAREER_OPS_DATA_DIR, undefined, 'a data directory would reach back to the real workspace');
+  assert.equal(env.CAREER_OPS_PROFILE, undefined, 'a profile override outranks the probe root for the sheet size');
+  assert.equal(env.PATH, '/usr/bin', 'unrelated environment must survive');
+});
+
+test('the probe ignores the profile override, which decides the sheet size', () => {
+  // getProfilePath() lets CAREER_OPS_PROFILE outrank the data root, so a
+  // developer whose profile says a4 got an a4 probe from the setup step that
+  // is supposed to exercise the template and nothing else.
+  const dir = mkdtempSync(join(tmpdir(), 'latex-bundle-profile-'));
+  try {
+    const profile = join(dir, 'dev-profile.yml');
+    writeFileSync(profile, 'page_format: a4\n', 'utf-8');
+    const input = join(dir, 'probe.json');
+    writeFileSync(input, JSON.stringify(probePayload()), 'utf-8');
+
+    // Control: with the override in place the builder really does take a4 from
+    // it, so the assertion below tests the isolation and not a profile the
+    // builder never reads.
+    const controlTex = join(dir, 'control.tex');
+    const control = spawnSync(process.execPath, [join(ROOT, 'build-cv-latex.mjs'), input, controlTex, '--template=standard'], {
+      cwd: ROOT, encoding: 'utf-8', timeout: 60_000,
+      env: { ...process.env, CAREER_OPS_PROFILE: profile, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '' },
+    });
+    assert.equal(control.status, 0, describeSpawn(control, 'the control build should read the profile override'));
+    const controlBody = readFileSync(controlTex, 'utf-8');
+    assert.ok(controlBody.includes('a4paper'), 'the control build ignored page_format from the profile, so this test proves nothing');
+
+    const inherited = process.env.CAREER_OPS_PROFILE;
+    process.env.CAREER_OPS_PROFILE = profile;
+    try {
+      const build = buildProbeTex('standard', dir);
+      assert.ok(build.ok, `the probe failed under a profile override: ${build.detail}`);
+      const body = readFileSync(build.tex, 'utf-8');
+      assert.ok(body.includes('letterpaper'), 'the probe took its sheet size from the developer profile');
+      assert.ok(!body.includes('a4paper'), 'the probe took its sheet size from the developer profile');
+    } finally {
+      if (inherited === undefined) delete process.env.CAREER_OPS_PROFILE;
+      else process.env.CAREER_OPS_PROFILE = inherited;
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
