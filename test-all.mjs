@@ -19847,7 +19847,7 @@ try {
     fail('followup mode missing the rejection-latency.mjs check step');
   }
 
-  if (/Never write to `data\/blacklist\.md`/.test(followupModeDoc)) {
+  if (/Never write to the do-not-apply list \(`data\/blocklist\.md` or `data\/blacklist\.md`\)/.test(followupModeDoc)) {
     pass('followup mode restates the suggestion-only blacklist guarantee (#1742)');
   } else {
     fail('followup mode missing the never-write blacklist guarantee for latency flags');

@@ -97,3 +97,29 @@ test('the batch runner resolves data/blocklist.md before data/blacklist.md and h
   );
   assert.doesNotMatch(source, /-f "\$DATA_ROOT\/data\/blacklist\.md" \]\] && ! blacklist_hold/, 'the gate still tests only the old path');
 });
+
+test('suggestion instructions send the row to the file the gate reads', () => {
+  // A row copied into data/blacklist.md while the install renamed the list to
+  // data/blocklist.md is a suggestion the gate never sees: the followup and
+  // interview modes print these instructions to the user (#8638 review).
+  const copyVerb = {
+    'modes/followup.md': /copy/i,
+    'modes/interview-redflag.md': /copy/i,
+    'modes/tr/followup.md': /kopyala/i,
+  };
+  for (const [file, verb] of Object.entries(copyVerb)) {
+    const lines = readFileSync(new URL(`../${file}`, import.meta.url), 'utf-8').split('\n');
+    const instructions = lines.filter((line) => verb.test(line) && line.includes('data/blacklist.md'));
+    assert.ok(instructions.length > 0, `${file} has no copy instruction naming data/blacklist.md`);
+    for (const line of instructions) {
+      assert.match(line, /data\/blocklist\.md/, `${file} sends the suggested row to data/blacklist.md only`);
+    }
+  }
+  const printed = readFileSync(new URL('../rejection-latency.mjs', import.meta.url), 'utf-8')
+    .split('\n')
+    .filter((line) => /copy manually/i.test(line) && line.includes('data/blacklist.md'));
+  assert.ok(printed.length > 0, 'rejection-latency.mjs no longer prints a copy-manually instruction');
+  for (const line of printed) {
+    assert.match(line, /data\/blocklist\.md/, 'rejection-latency.mjs sends the suggested row to data/blacklist.md only');
+  }
+});
