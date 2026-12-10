@@ -122,6 +122,23 @@ test('a live posting that lists Sucuri Website Firewall as a skill stays active'
   assert.equal(verdict.result, 'active', `got ${verdict.code}: ${verdict.reason}`);
 });
 
+// CodeRabbit follow-up on #8956: the pattern has to require a denial of access, not any
+// blocked-request wording on the same line as the product name.
+test('a posting that mentions blocked requests behind Sucuri stays active', () => {
+  const body = 'Site Reliability Engineer. You will triage requests blocked by our edge, '
+    + 'which runs Sucuri Website Firewall - blocked traffic is logged and reviewed daily. '
+    + 'We offer a competitive salary and remote work.';
+  const verdict = classifyLiveness({
+    status: 200,
+    requestedUrl: POSTING_URL,
+    finalUrl: POSTING_URL,
+    bodyText: body,
+    applyControls: ['Apply for this job'],
+    expectedTitle: 'Site Reliability Engineer',
+  });
+  assert.equal(verdict.result, 'active', `got ${verdict.code}: ${verdict.reason}`);
+});
+
 test('the Sucuri block page itself is still a challenge', () => {
   const verdict = classify('Sucuri WebSite Firewall - Access Denied. You are not allowed to '
     + 'access the requested page.');
