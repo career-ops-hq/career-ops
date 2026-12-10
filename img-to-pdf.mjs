@@ -30,7 +30,7 @@ import { existsSync } from 'fs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { pathIsInsideCanonical, resolveWorkspaceRootFor } from './tracker-utils.mjs';
+import { isWorkspaceOutput, resolveWorkspaceRootFor } from './tracker-utils.mjs';
 
 const MIME_TYPES = {
   '.png': 'image/png',
@@ -224,9 +224,7 @@ function selfTest() {
  * @param {string} [workspaceRoot] - Root the destination must stay inside.
  * @returns {boolean}
  */
-export function isWorkspaceOutput(outputPath, workspaceRoot = resolveWorkspaceRootFor(getCareerOpsRoot())) {
-  return pathIsInsideCanonical(outputPath, workspaceRoot);
-}
+export { isWorkspaceOutput };
 
 async function main() {
   const args = process.argv.slice(2);

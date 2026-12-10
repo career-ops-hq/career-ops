@@ -43,7 +43,7 @@ import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { validateLockedSections, sectionKey } from './generate-pdf.mjs';
 import { readLockedSections } from './theme-style.mjs';
 import { hasRequiredFields, templateSlotWarnings, validatePayload } from './lib/cv-payload-schema.mjs';
-import { resolveTrackerPath, resolveWorkspaceRoot } from './tracker-utils.mjs';
+import { isWorkspaceOrTempOutput, resolveTrackerPath, resolveWorkspaceRoot, resolveWorkspaceRootFor } from './tracker-utils.mjs';
 import { PAGE_WIDTHS, resolvePageFormat } from './lib/page-format.mjs';
 import { PARTIAL_SECTIONS, declaredSections, parseMeta } from './lib/template-manifest.mjs';
 
@@ -51,6 +51,10 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 const trackerPath = resolveTrackerPath(DATA_ROOT);
 const workspaceRoot = resolveWorkspaceRoot(trackerPath);
+// The output boundary keeps the tracker path's spelling, so a `data/` symlink
+// does not move the workspace out from under a valid `output/...` destination
+// (#5374). `workspaceRoot` above is the canonical form used to read cv.md.
+const outputBoundary = resolveWorkspaceRootFor(DATA_ROOT);
 const TEMPLATE_PATH = resolve(__dirname, 'templates', 'cv-template.html');
 const CONTACT_ROW_RE = /<div class="contact-row">[\s\S]*?<\/div>/;
 const TITLE_BLOCK_RE = /\n([ \t]*)\{\{TITLE_BLOCK\}\}/g;
@@ -1054,6 +1058,10 @@ async function runMarkdown(args) {
   const absInput = resolve(inputPath);
   const absOutput = resolve(outputPath);
   const templatePath = templateArg ? resolve(templateArg) : TEMPLATE_PATH;
+  if (!isWorkspaceOrTempOutput(absOutput, outputBoundary)) {
+    console.error(`Refusing to write the CV outside the tracker workspace: ${absOutput}`);
+    process.exit(1);
+  }
   if (!existsSync(absInput)) {
     console.error(`Input file not found: ${absInput}`);
     process.exit(1);
@@ -1161,6 +1169,10 @@ async function main() {
   const absOutput = resolve(outputPath);
   const templatePath = templateArg ? resolve(templateArg) : TEMPLATE_PATH;
 
+  if (!isWorkspaceOrTempOutput(absOutput, outputBoundary)) {
+    console.error(`Refusing to write the CV outside the tracker workspace: ${absOutput}`);
+    process.exit(1);
+  }
   if (!existsSync(absInput)) {
     console.error(`Input file not found: ${absInput}`);
     process.exit(1);
