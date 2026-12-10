@@ -214,7 +214,12 @@ export const BOT_CHALLENGE_PATTERNS = [
   /access to this page has been denied/i, // PerimeterX / HUMAN
   /incapsula incident id/i, // Imperva / Incapsula
   /protected by datadome/i, // DataDome
-  /sucuri website firewall/i, // Sucuri
+  // Sucuri's block page is 'Sucuri WebSite Firewall - Access Denied', but the product name
+  // alone is also a skill a posting lists ('Experience with Sucuri Website Firewall'), and
+  // the challenge check runs before the apply control, so a live posting that names it
+  // would read as a wall and never get the apply-control verdict (CodeRabbit on #8956).
+  // The denial wording has to be there too.
+  /sucuri website firewall[^\n]{0,40}\b(?:access denied|denied|blocked|not allowed)\b/i,
   /unusual traffic from your computer network/i, // generic anti-automation access denied
 ];
 
