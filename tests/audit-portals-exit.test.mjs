@@ -116,3 +116,15 @@ test('an error after the requests exits 1 with its message, without calling proc
   assert.equal(result.stdout, '');
   assert.equal(result.stderr, 'audit-portals failed: stdout closed\n');
 });
+
+test('malformed baseline rows are refused before any board request', () => {
+  const result = runAudit((dir) => {
+    const baseline = join(dir, 'baseline.json');
+    writeFileSync(baseline, JSON.stringify({ rows: [{ name: 'Fictional Employer', count: '20' }] }));
+    return ['--baseline', baseline, '--strict'];
+  });
+  assert.equal(result.status, 1, describeSpawn(result));
+  assert.match(result.stderr, /invalid row 1/);
+  assert.match(result.stderr, /no board request was made/);
+  assert.equal(result.stdout, '');
+});

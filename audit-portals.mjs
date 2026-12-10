@@ -508,6 +508,13 @@ async function main() {
       process.exitCode = 1;
       return;
     }
+    const invalidRow = baseline.findIndex((row) => !row || typeof row.name !== 'string'
+      || !row.name.trim() || (row.count !== null && (!Number.isInteger(row.count) || row.count < 0)));
+    if (invalidRow !== -1) {
+      console.error(`Error: baseline ${baselinePath} has invalid row ${invalidRow + 1}: expected a name and a non-negative count or null`);
+      process.exitCode = 1;
+      return;
+    }
   }
 
   const providers = await loadProviders(PROVIDERS_DIR);
