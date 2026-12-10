@@ -2508,6 +2508,17 @@ search_queries:
 #
 # - name: Himalayas
 #   provider: himalayas
+#   # Optional server-side filters (switches to https://himalayas.app/jobs/api/search):
+#   # q: "AI Engineer"               # free-text search query
+#   # country: US                    # ISO alpha-2, country name, or slug
+#   # worldwide: true                # limit to worldwide-friendly roles
+#   # exclude_worldwide: false       # exclude worldwide matches when country is set
+#   # seniority: [Mid-level, Senior] # Entry-level, Mid-level, Senior, Manager, Director, Executive
+#   # employment_type: Full Time     # Full Time, Part Time, Contractor, Temporary, Intern, Volunteer, Other
+#   # company: linear                # canonical company slug(s)
+#   # timezone: UTC-5                # numeric UTC offset or UTC+/-N
+#   # sort: recent                   # relevant | recent | salaryAsc | salaryDesc | nameAToZ | nameZToA | jobs
+#   # max_pages: 10                  # page cap (20 jobs/page, default 10, max 50)
 # - name: Landing.jobs                    # tech board, Europe-focused
 #   provider: landingjobs
 #   enabled: true
