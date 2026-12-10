@@ -213,7 +213,7 @@ if (isDirect) {
   if (args.includes('--test')) {
     runTests();
   } else if (args.length > 0) {
-    console.log(classifyTier(args[0]));
+    console.log(classifyTier(args.join(' ')));
   } else {
     console.log(USAGE);
   }
