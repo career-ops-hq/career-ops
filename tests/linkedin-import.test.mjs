@@ -209,6 +209,27 @@ test('single-job alert: the preamble above the card does not become title or com
   assert.equal(offer.location, 'Utrecht');
 });
 
+test('single-job alert: a hiring-status line above the card is a chip, not a field', () => {
+  // This alert prints "This company is actively hiring" directly above the
+  // link, with the card fields above a blank line. Unrecognised, it took one of
+  // the three card slots and the row read company "Zeist", title "PGGM".
+  const text = [
+    'Hi Roberto,',
+    'Example Pensioen is hiring for a Security Engineer - Blue Team role. This i=',
+    's based on your alert for ("Security Engineer" OR "Security Analyst").           =20',
+    'Security Engineer - Blue Team',
+    'Example Pensioen',
+    'Zeist',
+    '',
+    'This company is actively hiring',
+    `View job: https://www.linkedin.com/comm/jobs/view/${A}?trackingId=3Dx`,
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Security Engineer - Blue Team');
+  assert.equal(offer.company, 'Example Pensioen');
+  assert.equal(offer.location, 'Zeist');
+});
+
 test('a pasted title or company longer than the bound is cut, and one at the bound is kept', () => {
   const atLimit = 'T'.repeat(MAX_FIELD_LENGTH);
   const tooLong = `Northwind Market ${'operations '.repeat(40)}`.trim();
