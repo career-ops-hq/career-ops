@@ -43,6 +43,7 @@ test('failureCause gives one stable label per kind of failure', () => {
     [Object.assign(new Error('signal timed out'), { name: 'TimeoutError' }), 'timeout'],
     [new SyntaxError('Unexpected token < in JSON'), 'parse'],
     [Object.assign(new Error('This operation was aborted'), { name: 'AbortError', timedOut: true }), 'timeout'],
+    [Object.assign(new Error('still truncated'), { truncated: true }), 'truncated'],
     [new Error('something else'), 'other'],
     [undefined, 'other'],
   ];
@@ -207,6 +208,36 @@ provider.fetch = async (entry) => (entry.name === 'late-a'
     assert.equal(run.status, 0, run.stderr);
     assert.equal(JSON.parse(run.stdout).unreachableBoards, 1, run.stdout);
     assert.deepEqual([...sweep.rows().keys()], ['lever\thttps://jobs.lever.co/late-a']);
+  } finally {
+    rmSync(sweep.dir, { recursive: true, force: true });
+  }
+});
+
+test('a board still truncated after its retry is counted once, with a cause and a row', () => {
+  // Both boards come back truncated on both passes. The third watchdog is the
+  // first board's retry: it fires at once and the fetch returns afterwards.
+  const sweep = stubbedSweep('workday', ['late|wd5|careers', 'tail|wd5|careers'], `
+let release;
+let watchdogs = 0;
+let lateCalls = 0;
+globalThis.setTimeout = (fn, ms, ...args) => {
+  if (ms === 300000 && ++watchdogs === 3) {
+    return realSetTimeout(() => { fn(); setImmediate(() => release(truncated())); }, 20);
+  }
+  return realSetTimeout(fn, ms, ...args);
+};
+const truncated = () => Object.assign([], { workdayTruncated: 'transient' });
+provider.fetch = async (entry) => {
+  if (entry.name === 'late' && ++lateCalls === 2) return new Promise((resolve) => { release = resolve; });
+  return new Promise((resolve) => realSetTimeout(() => resolve(truncated()), lateCalls === 2 ? 300 : 0));
+};`);
+  try {
+    const run = spawnSync(process.execPath, sweep.argv, { cwd: ROOT, env: sweep.env, encoding: 'utf8', timeout: 60_000 });
+    assert.equal(run.status, 0, run.stderr);
+    const summary = JSON.parse(run.stdout);
+    assert.equal(summary.unreachableBoards, 2, run.stdout);
+    assert.deepEqual(summary.unreachableByCause, { timeout: 1, truncated: 1 });
+    assert.deepEqual([...sweep.rows().values()].map((row) => row.cause).sort(), ['timeout', 'truncated']);
   } finally {
     rmSync(sweep.dir, { recursive: true, force: true });
   }
