@@ -501,6 +501,10 @@ function inStackList(text, start, end) {
 }
 const SWIFT_PROSE_NEXT = /^\s+(?:turnaround|response|reply|delivery|action|decision|resolution|execution|onboarding|hiring|feedback|progress|growth|learner|learners|mover|movers|pace|paced|moving)\b/i;
 
+// Clinical references to DBT use the same letters as the data tool.
+const DBT_THERAPY_PREFIX = /\bdialectical[ \t]+behaviou?r(?:al)?[ \t]+therapy[ \t]*\([ \t]*$/i;
+const DBT_THERAPY_NEXT = /^(?:[ \t]+and[ \t]+CBT)?[ \t]+(?:therapy|therapists?|clinicians?|interventions?)\b/i;
+
 /**
  * Canonical tech names mentioned in a gap description.
  * @param {string} description
@@ -510,17 +514,22 @@ export function extractTechMentions(description) {
   const text = String(description ?? '');
   const hits = [];
   for (const m of text.matchAll(TECH_MENTION_RE)) {
-    const exact = AMBIGUOUS_TECH.get(m[0].toLowerCase());
+    const lower = m[0].toLowerCase();
+    if (lower === 'dbt') {
+      const tail = text.slice(m.index + m[0].length);
+      if (DBT_THERAPY_NEXT.test(tail)
+        || (/^[ \t]*\)/.test(tail) && DBT_THERAPY_PREFIX.test(text.slice(0, m.index)))) continue;
+    }
+    const exact = AMBIGUOUS_TECH.get(lower);
     if (exact) {
       const tail = text.slice(m.index + m[0].length);
-      const lower = m[0].toLowerCase();
       const shouted = SHOUTED_TECH.has(lower) && m[0] === m[0].toUpperCase();
       if (m[0] !== exact && !shouted && !AMBIGUOUS_TECH_CONTEXT[lower]?.test(tail)
         && !(SHOUTED_TECH.has(lower) && inStackList(text, m.index, m.index + m[0].length))) continue;
       if (exact === 'Swift' && SWIFT_PROSE_NEXT.test(text.slice(m.index + m[0].length))) continue;
       if (exact === 'Ruby' && RUBY_PROSE_NEXT.test(text.slice(m.index + m[0].length))) continue;
     }
-    hits.push({ index: m.index, tech: TECH_CANONICAL.get(m[0].toLowerCase()) || m[0] });
+    hits.push({ index: m.index, tech: TECH_CANONICAL.get(lower) || m[0] });
   }
   const goAt = new Set();
   for (const m of text.matchAll(RUBY_ON_RAILS_RE)) {
