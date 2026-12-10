@@ -92,6 +92,19 @@ test('a lakh figure already marked per annum is not marked twice', () => {
   assert.equal(parseCompText('18-24 lakhs per annum').min, 1800000);
 });
 
+test('a lakh figure and a crore figure in one range are not scaled by one unit', () => {
+  assert.equal(parseCompText('18 LPA - 1.5 Cr'), null);
+  assert.equal(parseCompText('₹0.5Cr - ₹90 LPA'), null);
+  assert.equal(parseCompText('₹80 lakh - ₹1.2 crore'), null);
+});
+
+test('a payroll word before the figure does not make an annual LPA band monthly', () => {
+  const range = parseCompText('Monthly payroll: 18-24 LPA');
+  assert.deepEqual([range.min, range.max, range.period], [1800000, 2400000, 'year']);
+  const single = parseCompText('Monthly payroll: 24 LPA');
+  assert.deepEqual([single.min, single.max, single.period], [2400000, 2400000, 'year']);
+});
+
 test('a report that states pay in LPA gets real comp fields', () => {
   const md = `# Evaluation: Senior Backend Engineer at Acme
 
