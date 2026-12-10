@@ -25,6 +25,7 @@ import {
   DEFAULT_SETUP_TIMEOUT_MS, classifySetupFailure, probePayload, setupFailureAdvice, setupTimeoutMs, setupVariants,
 } from '../lib/latex-bundle.mjs';
 import { compileTimeoutMs } from '../generate-latex.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 import { buildProbeTex } from '../warm-latex-cache.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -90,7 +91,7 @@ test('the probe never meets the candidate cv.md, which would fact-check its made
       cwd: ROOT, encoding: 'utf-8', timeout: 60_000,
       env: { ...process.env, CAREER_OPS_ROOT: candidate, CAREER_OPS_DATA_DIR: '' },
     });
-    assert.notEqual(control.status, 0, 'the control build should block on the candidate cv.md, or this test proves nothing');
+    assert.ok(exitedNonZero(control), describeSpawn(control, 'the control build should block on the candidate cv.md, or this test proves nothing'));
 
     const build = buildProbeTex('standard', dir);
     assert.ok(build.ok, `the isolated build failed: ${build.detail}`);
