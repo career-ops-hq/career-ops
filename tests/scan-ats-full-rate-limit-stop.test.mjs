@@ -134,14 +134,18 @@ for (const status of [429, 403]) {
       assert.equal(summary.stoppedByOutage, true, JSON.stringify(summary));
       assert.equal(summary.outageCheckpointWritten, true, JSON.stringify(summary));
       assert.deepEqual(summary.parkedSources, ['greenhouse'], JSON.stringify(summary));
-      assert.equal(summary.rateLimitedBoards > 0, true, JSON.stringify(summary));
+      // Every board of the streak is fetched again on resume, so none is
+      // reported unreachable now (rateLimitRewind).
+      assert.equal(summary.rateLimitedBoards, 0, JSON.stringify(summary));
       assert.equal(existsSync(checkpointPath), true);
       const checkpoint = readCheckpoint();
       assert.equal(checkpoint.current, null);
       const parked = checkpoint.parked?.greenhouse;
       assert.equal(parked?.name, 'greenhouse');
       assert.equal(Number.isInteger(parked?.resumeAt), true);
-      assert.equal(parked.resumeAt > 0 && parked.resumeAt < 30, true);
+      // The first board already answered 429, so the streak, and the resume
+      // point, start at the first company.
+      assert.equal(parked.resumeAt, 0);
       assert.deepEqual(checkpoint.completedSources, []);
       assert.match(result.stderr, /throttling this client/i);
     } finally {
@@ -164,7 +168,7 @@ test('a parked Greenhouse lets Lever run, and --resume finishes Greenhouse from 
     const checkpoint = JSON.parse(readFileSync(join(dir, CHECKPOINT_REL), 'utf8'));
     assert.deepEqual(checkpoint.completedSources, ['lever']);
     const resumeAt = checkpoint.parked?.greenhouse?.resumeAt;
-    assert.equal(Number.isInteger(resumeAt) && resumeAt > 0 && resumeAt < 30, true, JSON.stringify(checkpoint.parked));
+    assert.equal(Number.isInteger(resumeAt) && resumeAt >= 0 && resumeAt < 30, true, JSON.stringify(checkpoint.parked));
 
     writeFileSync(logFile, '', 'utf8');
     const resumed = runIn(dir, { preloadBody: loggingPreload(logFile, 200), ats: 'greenhouse,lever', args: ['--resume'] });
@@ -340,3 +344,146 @@ globalThis.fetch = async (url) => {
   } finally {
     cleanup();
   }});
+
+test('a parked source resumes from the first board of the 429 streak, not past it', async () => {
+  const live = Array.from({ length: 5 }, (_, i) => `live-co-${i}`);
+  const throttled = Array.from({ length: 25 }, (_, i) => `slow-co-${i}`);
+  const greenhouse = [...live, ...throttled];
+  const dir = makeSandbox({ greenhouse, lever: [] });
+  const logFile = join(dir, 'requests.log');
+  // live-co-* answer an empty board, every other board 429.
+  const preloadBody = `import { appendFileSync } from 'node:fs';
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+globalThis.fetch = async (url) => {
+  const slug = String(url).match(/boards-api\\.greenhouse\\.io\\/v1\\/boards\\/([^/?]+)/)?.[1];
+  if (!slug) return json({}, 404);
+  appendFileSync(${JSON.stringify(logFile)}, 'greenhouse ' + slug + '\\n');
+  return slug.startsWith('live-co-') ? json({ jobs: [] }) : json({}, 429);
+};
+`;
+  try {
+    const first = runIn(dir, { preloadBody });
+    assert.equal(first.status, 0, first.stderr);
+    const summary = JSON.parse(first.stdout);
+    assert.deepEqual(summary.parkedSources, ['greenhouse'], JSON.stringify(summary));
+    assert.equal(summary.rateLimitedBoards, 0, JSON.stringify(summary));
+    assert.equal(summary.companiesScanned, live.length, JSON.stringify(summary));
+    const checkpoint = JSON.parse(readFileSync(join(dir, CHECKPOINT_REL), 'utf8'));
+    assert.equal(checkpoint.parked?.greenhouse?.resumeAt, live.length, JSON.stringify(checkpoint.parked));
+
+    writeFileSync(logFile, '', 'utf8');
+    const resumed = runIn(dir, { preloadBody: loggingPreload(logFile, 200), args: ['--resume'] });
+    assert.equal(resumed.status, 0, resumed.stderr);
+    assert.deepEqual(loggedSlugs(logFile, 'greenhouse').sort(), throttled.sort(), 'every throttled board is fetched again');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rateLimitRewind moves the resume point to the streak start and gives back its counts', async () => {
+  const { rateLimitRewind } = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
+  const tallies = new Map([
+    [9, { deadSkipped: 1 }],
+    [10, { errors: 1, rateLimited: 1 }],
+    [11, { errors: 1, rateLimited: 1 }],
+    [13, { deadSkipped: 1 }],
+    [14, { droppedNoDate: 3 }],
+  ]);
+  assert.deepEqual(
+    rateLimitRewind({ streak: [11, 10], tallies, resumeAt: 15 }),
+    { resumeAt: 10, replayed: { errors: 2, rateLimited: 2, deadSkipped: 1, droppedNoDate: 3 } },
+  );
+  assert.deepEqual(rateLimitRewind({ streak: [], tallies, resumeAt: 7 }), { resumeAt: 7, replayed: {} });
+  // Never moves the resume point forward.
+  assert.equal(rateLimitRewind({ streak: [20], resumeAt: 18 }).resumeAt, 18);
+});
+
+// Greenhouse runs two workers, so one slow board can still be in flight while
+// the other worker trips the breaker. Each case below puts board 0 or 1 in that
+// position: everything from the streak start is fetched again on resume, so
+// none of it may stay in this pass's counts.
+function replaySweep({ slow, slugs, portals, retired = [], missedOnce = [] }) {
+  const dir = makeSandbox({ greenhouse: slugs, lever: [] });
+  if (portals) writeFileSync(join(dir, 'portals.yml'), portals, 'utf8');
+  const missRows = [...retired.map((slug) => [slug, 3]), ...missedOnce.map((slug) => [slug, 1])];
+  if (missRows.length) {
+    const rows = missRows.map(([slug, misses]) => `greenhouse\thttps://job-boards.greenhouse.io/${slug}\t${misses}\t${new Date().toISOString()}`);
+    writeFileSync(join(dir, 'data', 'dead-boards.tsv'), `ats\tboard\tmisses\tlast_checked\n${rows.join('\n')}\n`, 'utf8');
+  }
+  // `slow.slug` answers late; every other board answers 429 at once.
+  const preloadBody = `const SLOW = ${JSON.stringify(slow)};
+const json = (body, status) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+globalThis.fetch = async (url) => {
+  const slug = String(url).match(/boards-api\\.greenhouse\\.io\\/v1\\/boards\\/([^/?]+)/)?.[1];
+  if (!slug) return json({}, 404);
+  if (slug !== SLOW.slug) return json({}, 429);
+  await new Promise((resolve) => realSetTimeout(resolve, 500));
+  return json(SLOW.body ?? {}, SLOW.status);
+};
+`;
+  try {
+    const result = runIn(dir, { preloadBody });
+    assert.equal(result.status, 0, result.stderr);
+    const summary = JSON.parse(result.stdout);
+    const checkpoint = JSON.parse(readFileSync(join(dir, CHECKPOINT_REL), 'utf8'));
+    assert.equal(checkpoint.parked?.greenhouse?.resumeAt, 0, JSON.stringify(checkpoint.parked));
+    const deadPath = join(dir, 'data', 'dead-boards.tsv');
+    const misses = Object.fromEntries((existsSync(deadPath) ? readFileSync(deadPath, 'utf8') : '')
+      .split('\n').slice(1).filter(Boolean)
+      .map((line) => line.split('\t'))
+      .map(([, board, count]) => [board.split('/').pop(), Number(count)]));
+    return { summary, checkpoint, misses };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const SLOW_THEN_THROTTLED = Array.from({ length: 20 }, (_, i) => `board-${i}`);
+const REPLAYED_JOBS = {
+  jobs: [
+    { title: 'Software Engineer', absolute_url: 'https://example.com/a', first_published: new Date().toISOString() },
+    { title: 'Staff Engineer', absolute_url: 'https://example.com/b' },
+  ],
+};
+
+test('a retired board skipped before the first 429 answers is not counted when it will be replayed', () => {
+  const { summary } = replaySweep({
+    slugs: SLOW_THEN_THROTTLED,
+    slow: { slug: 'board-0', status: 429 },
+    retired: ['board-1'],
+  });
+  assert.equal(summary.retiredBoardsSkipped, 0, JSON.stringify(summary));
+  assert.equal(summary.companiesScanned, 0, JSON.stringify(summary));
+});
+
+test('a non-429 failure in the replayed range is not counted as unreachable', () => {
+  const { summary } = replaySweep({ slugs: SLOW_THEN_THROTTLED, slow: { slug: 'board-1', status: 404 } });
+  assert.equal(summary.unreachableBoards, 0, JSON.stringify(summary));
+  assert.equal(summary.retiringBoards, 0, JSON.stringify(summary));
+  assert.deepEqual(summary.unreachableByCause, {}, JSON.stringify(summary));
+});
+
+test('a successful board in the replayed range gives back its dropped-posting counts', () => {
+  const { summary, checkpoint } = replaySweep({
+    slugs: SLOW_THEN_THROTTLED,
+    slow: { slug: 'board-1', status: 200, body: REPLAYED_JOBS },
+  });
+  assert.equal(summary.postingsDroppedNoDate, 0, JSON.stringify(summary));
+  assert.equal(checkpoint.counters.droppedNoDate, 0, JSON.stringify(checkpoint.counters));
+});
+
+test('a board gated by domain_filter in the replayed range is not counted twice', () => {
+  const { summary, checkpoint } = replaySweep({
+    slugs: SLOW_THEN_THROTTLED,
+    slow: { slug: 'board-1', status: 200, body: REPLAYED_JOBS },
+    portals: 'title_filter:\n  positive:\n    - engineer\ndomain_filter:\n  - fintech\n',
+  });
+  assert.equal(summary.domainGatedBoards, 0, JSON.stringify(summary));
+  assert.equal(checkpoint.counters.domainGatedPostings, 0, JSON.stringify(checkpoint.counters));
+});
+
+test('a 404 in the replayed range adds no strike toward retiring the board until it is replayed', () => {
+  const slow = { slug: 'board-1', status: 404 };
+  assert.equal(replaySweep({ slugs: SLOW_THEN_THROTTLED, slow }).misses['board-1'], undefined);
+  assert.equal(replaySweep({ slugs: SLOW_THEN_THROTTLED, slow, missedOnce: ['board-1'] }).misses['board-1'], 1);
+});
