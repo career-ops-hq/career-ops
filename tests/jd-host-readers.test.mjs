@@ -19,6 +19,8 @@ import {
   normalizeAvaturePage,
 } from '../lib/jd-host-readers.mjs';
 import { parseYearsRequirement } from '../jd-years.mjs';
+import { markCappedAtsText, TRUNCATION_NOTICE } from '../lib/jd-page-fetch.mjs';
+import { spawnSync } from 'node:child_process';
 
 const nextPage = (data) => `<html><body><div>shell</div><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(data)}</script></body></html>`;
 
@@ -235,7 +237,9 @@ test('fetchJdViaHostReader: JSON and HTML readers through the transport, capped'
   assert.equal(calls[0].opts.headers.accept, 'application/json');
   const b = await fetchJdViaHostReader(goldmanUrl, { ctx, textCap: 10 });
   assert.equal(b.reader, 'goldman');
-  assert.equal(b.text.length, 10, 'text is capped');
+  assert.equal(b.text.length, 11, 'text is capped');
+  assert.ok(b.text.endsWith('\u2026'), 'a cut text carries compactText\'s bare ellipsis');
+  assert.match(markCappedAtsText(b.text, 10), new RegExp(TRUNCATION_NOTICE(10).slice(0, 20).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'so fetch-jd marks it truncated');
   assert.match(calls[1].opts.headers.accept, /text\/html/);
 });
 
@@ -332,4 +336,39 @@ test('fetchJdText: a failed host read falls through to the page; a closed host p
   const closed = stubCtx({ [goldmanUrl]: html });
   await assert.rejects(fetchJdText(goldmanUrl, { ctx: closed.ctx, fetchPage }), /closed/);
   assert.equal(pageCalls.length, 1, 'a closed posting does not fall through to the page');
+});
+
+test('normalizeAvaturePage: the section limit counts failed reads too', () => {
+  const unclosed = (n) => '<article class="article--details">'.repeat(n);
+  const good = '<article class="article--details"><p>Requires 3+ years of experience in finance and strategy work.</p></article>';
+  const page = (n) => `<html><a href="/apply?jobId=4622">Apply</a>${unclosed(n)}${good}</html>`;
+  assert.match(normalizeAvaturePage(page(3), '4622')?.text ?? '', /3\+ years/, 'a few broken sections do not hide the real one');
+  assert.equal(normalizeAvaturePage(page(13), '4622'), null, 'past the limit the reader stops, broken reads included');
+});
+
+test('fetchJdViaHostReader: ServiceNow\'s inactive SmartRecruiters posting returns closure, not text', async () => {
+  const url = 'https://careers.servicenow.com/jobs/744000162378899/senior-manager/';
+  const api = resolveHostReader(url).apiUrl;
+  const ad = { id: '744000162378899', name: 'Senior Manager', jobAd: { sections: { qualifications: { text: '<p>5+ years of experience.</p>' } } } };
+  const closed = await fetchJdViaHostReader(url, { ctx: stubCtx({ [api]: { ...ad, active: false } }).ctx });
+  assert.equal(closed.closed, true);
+  assert.equal(closed.text, '');
+  assert.match(closed.evidence, /active: false/);
+  const open = await fetchJdViaHostReader(url, { ctx: stubCtx({ [api]: { ...ad, active: true } }).ctx });
+  assert.equal(open.closed, undefined);
+  assert.match(open.text, /5\+ years/);
+});
+
+test('fetchJdViaHostReader: refuses to request anything when the private-address guard is off', () => {
+  const script = `
+    import { fetchJdViaHostReader } from ${JSON.stringify(new URL('../lib/jd-host-readers.mjs', import.meta.url).href)};
+    let called = 0;
+    const answer = async () => { called++; return {}; };
+    const ctx = { fetchJson: answer, fetchText: answer, sleep: async () => {} };
+    try { await fetchJdViaHostReader('https://higher.gs.com/roles/7', { ctx }); console.log('resolved', called); }
+    catch (e) { console.log('threw', called, /guard is off/.test(e.message)); }`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, CAREER_OPS_NO_DNS_CACHE: '1' }, encoding: 'utf8',
+  });
+  assert.equal(r.stdout.trim(), 'threw 0 true', r.stderr);
 });

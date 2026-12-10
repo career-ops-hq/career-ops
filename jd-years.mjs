@@ -178,7 +178,11 @@ const LIST_THEN_EXPERIENCE = new RegExp(`^(?:'s|')?\\s+(?:(?!(?:${LIST_STOP})\\b
 // experience", "5 years managing direct reports": a bar on managing people,
 // a part of the overall bar, never the overall bar itself. "Leading a team"
 // and "as a tech lead" stay overall bars: a JD often states its only bar so.
-const SUPERVISORY_TRAIL = /^(?:'s|')?\s*(?:\+\s*)?(?:of\s+)?(?:(?:direct|formal|prior|proven|demonstrated|relevant)\s+)?(?:(?:supervisory|supervisor|managerial|people[- ]management|people[- ]leadership|people[- ]manager)\s+(?:experience|exp)\b|(?:experience\s+)?(?:managing|supervising)\s+(?:people|direct reports|staff|employees|associates|others)\b)/i;
+// The supervisory word may come with alternatives ("supervisory or management
+// experience", "managerial/supervisory experience"): still a bar on managing
+// people. "Management" alone stays an overall bar ("product management").
+const SUPERVISORY_WORD = 'supervisory|supervisor|managerial|people[- ]management|people[- ]leadership|people[- ]manager';
+const SUPERVISORY_TRAIL = new RegExp(`^(?:'s|')?\\s*(?:\\+\\s*)?(?:of\\s+)?(?:(?:direct|formal|prior|proven|demonstrated|relevant)\\s+)?(?:(?:${SUPERVISORY_WORD})(?:\\s*(?:,|/|\\bor\\b|\\band\\b)\\s*(?:${SUPERVISORY_WORD}|management|leadership))*\\s+(?:experience|exp)\\b|(?:experience\\s+)?(?:managing|supervising)\\s+(?:people|direct reports|staff|employees|associates|others)\\b)`, 'i');
 const SKILL_TRAIL = /^(?:'s|')?\s*(?:\+\s*)?(?:of\s+)?(?:(?:hands[- ]on|direct|professional|practical|relevant|production|commercial)\s+)?(?:experience\s+)?(?:with|using|programming|coding|writing|scripting)\b/i;
 
 // "or an equivalent combination of education and experience": the bar can
@@ -290,11 +294,14 @@ function toLines(input) {
     // A line or item that opens on OR ("- OR Bachelor's Degree ... AND 4+
     // years", Microsoft) is the other half of the bar above it.
     const wrapped = !item && !marker && /^[a-z]/.test(rest) && !/[.!?:;)]$/.test(prev?.text ?? '.');
-    // Never onto a section heading: "Preferred qualifications" + "experience
-    // in payments" is no heading at all, and the bars under it would read as
-    // required.
-    const prevIsHeading = prev && headingKind(prev.text, prev.item) != null;
-    if (prev && !prevIsHeading && (wrapped || /^OR\b/.test(rest))) {
+    // A section heading is never half of a joined sentence, on either side:
+    // "Preferred qualifications" + "experience in payments" is no heading at
+    // all, so the bars under it read as required; "- 5 years of experience" +
+    // "preferred qualifications" turns the 5 preferred and leaves the section
+    // below it required.
+    const isHeading = (t, it) => headingKind(t, it) != null;
+    if (prev && !isHeading(prev.text, prev.item) && !isHeading(rest, item || marker)
+      && (wrapped || /^OR\b/.test(rest))) {
       prev.text = `${prev.text} ${rest}`;
       continue;
     }

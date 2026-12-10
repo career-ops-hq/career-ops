@@ -172,6 +172,9 @@ const PARSE_CASES = [
   ['We have been in business for 30 years.', 'none', null, false, 'none stated'],
   // Company history with the company named, not "we": still not a requirement.
   ['Acme has 15 years in business.', 'none', null, false, 'none stated'],
+  ['Requirements:\n- 5 years of experience\npreferred qualifications\n- 8 years of experience', 'stated', 5, true, '5+'],
+  ['Minimum 3 years of supervisory or management experience required', 'skill-only', null, false, 'skill 3+'],
+  ['5 years of managerial/supervisory experience', 'skill-only', null, false, 'skill 5+'],
   // A lowercase line under a heading is not joined onto it, so the heading still opens its section.
   ['Preferred qualifications\nexperience in financial services and payments\n8+ years of experience in fintech', 'preferred-only', null, false, 'pref 8+'],
   // Spelled-out numbers, "approximately", "X-Y+" ranges, spaced dashes
