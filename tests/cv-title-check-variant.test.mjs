@@ -168,3 +168,20 @@ test('a new unsupported bullet is shown for review and does not fail the run (#6
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /Unverified, review before tailoring: .*mentored junior designers/i);
 });
+
+test('a variant identical to a cv.md with a linked employer heading passes (#6792)', () => {
+  const cv = '# J\n\n## Experience\n\n### [Acme](https://example.com) — Remote\n**Engineer**\n2020 - 2024\n\n- Built APIs\n';
+  const r = run(['--variant', 'a', '--summary'], { 'a.md': cv }, cv);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  // A linked heading with no dates is still reported.
+  const lost = run(['--variant', 'a', '--summary'], { 'a.md': `${cv}\n### [Beta](https://example.com) — Remote\n**Dev**\n` }, cv);
+  assert.equal(lost.status, 1, lost.stdout);
+  assert.match(lost.stderr, /no title or dates found for Beta/);
+});
+
+test('dates on the title line are the header, not a claim (#6792)', () => {
+  const beta = '\n### Beta — Remote\n**Dev**\n2015 - 2018\n\n- Audited 2020 - 2024 budgets\n';
+  const job = (head) => `# J\n\n## Experience\n\n### Acme — Remote\n${head}\n\n- Built APIs\n${beta}`;
+  const r = run(['--variant', 'a', '--summary'], { 'a.md': job('**Engineer** (2020 - 2024)') }, job('**Engineer**\n2020 - 2024'));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
