@@ -116,6 +116,51 @@ start the run.
 10. If a `notify` plugin is enabled, send the summary line (counts only):
     `node plugins.mjs run <id> notify "<summary line>"`.
 
+If the user turned on the **Status labels** below, they are set after step 9.
+
+## Status labels (optional)
+
+Off unless `config/profile.yml` sets `mailbox_status_labels.enabled: true`. Do not turn
+it on, or suggest it on every run: the four labels above are enough for most people, and
+this adds up to six more. It is for a user who wants to browse mail by where each
+application stands:
+
+| Label, under `prefix` (default `career-ops/Status`) | Tracker status |
+|---|---|
+| `Ongoing` | Applied, Responded, Assessment, Interview |
+| `Offers` | Offer |
+| `Past` and `Past/Accepted` | Hired |
+| `Past` and `Past/Rejected` | Rejected |
+| `Past` and `Past/Withdrawn` | Discarded (you withdrew, or the posting closed) |
+
+Evaluated, Speculative and SKIP get none. The tracker decides, so a rejection moves the
+thread after the user accepts it in `reply-watch.mjs`, not when the email arrives. These
+labels never archive a thread, and the four labels above work the same with or without them.
+
+When it is on, after step 9, and also on a run that found no new mail, but never after a
+HALT:
+
+1. `node mailbox-status.mjs plan`. It prints one label change per line,
+   `{"thread", "add": [...], "remove": [...]}`, and on stderr `plan: <id>`, the count and
+   the labels used. No lines: nothing to do.
+2. Show the user the count and ask once: **apply these status label changes?** On a no,
+   stop: the next run offers them again.
+3. On a yes, create each label named on stderr that does not exist yet. For each line
+   add the labels in `add`, then remove the ones in `remove`. A label to remove that the
+   thread does not have, or that does not exist, counts as removed.
+4. `node mailbox-status.mjs done --plan <id> <thread> ...` with the threads whose changes
+   all worked, and those Gmail says no longer exist. The rest are planned again next run.
+
+**With the user:**
+
+- **Move a label by hand:** it stays until that application's status changes.
+- **A thread with no application, or the wrong one:**
+  `node mailbox-status.mjs link <thread id> <tracker #>`. The next plan labels it, and the
+  link wins over what the mode matched.
+- **Turn it off:** set `enabled: false`. To take the labels off too, apply what
+  `node mailbox-status.mjs clear` prints and record it with `done`, as in steps 2 to 4.
+  `node mailbox.mjs undo` does not cover these labels.
+
 ## The reader
 
 Use a subagent whose only tool is reading one Gmail thread, so this session never

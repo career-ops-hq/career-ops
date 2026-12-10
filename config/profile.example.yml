@@ -194,6 +194,15 @@ language:
 #   min_new_merged_prs: 5
 #   max_age_days: 30
 
+# Optional, off by default. Gmail labels that show where each application stands
+# (`mailbox` mode, "Status labels"). The mode's four labels say what a mail needs from
+# you; with this on it also keeps Ongoing, Offers and Past (Accepted, Rejected,
+# Withdrawn) in line with the tracker. They sit under `prefix`; set it to a label you
+# already have, such as "Applications", to use your own. Each change still needs your yes.
+# mailbox_status_labels:
+#   enabled: false
+#   prefix: "career-ops/Status"
+
 # Controls which model tier evaluates your offers. Valid values:
 #   economy  -- cheapest/fastest model, no extended thinking. Best for high-volume scanning.
 #   standard -- balanced model, no extended thinking. Default if this key is absent.
