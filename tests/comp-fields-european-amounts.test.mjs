@@ -46,6 +46,18 @@ test('the word euro or euros names the currency', () => {
   assert.deepEqual(range('Gehalt 45.000 - 60.000 Euro'), [45000, 60000, 'EUR', 'year']);
 });
 
+test('a decimal comma with no other notation still converts', () => {
+  assert.deepEqual(range('1234,56 euros per month'), [14814.72, 14814.72, 'EUR', 'year']);
+});
+
+test('an explicit currency symbol wins over a regional euro term', () => {
+  assert.deepEqual(range('$150,000 - $180,000 per year; Euro-zone teams'), [150000, 180000, 'USD', 'year']);
+});
+
+test('a regional euro term does not make a bare number read as pay', () => {
+  assert.equal(parseCompText('Competitive; founded 2015 in euro-zone'), null);
+});
+
 test('US and Indian groupings are untouched', () => {
   assert.deepEqual(range('$1,250,000 - $1,500,000'), [1250000, 1500000, 'USD', 'year']);
   assert.deepEqual(range('₹12,00,000 - ₹18,00,000 per annum'), [1200000, 1800000, 'INR', 'year']);
