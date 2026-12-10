@@ -100,12 +100,13 @@ const entry = {
 
 // A redirect off iCIMS is not followed: the request never leaves *.icims.com.
 {
-  const ctx = mkCtx({ [PRIMARY]: redirect('https://careers.acmefreight.com/jobs') });
+  const OFF = 'https://careers.acmefreight.com/jobs';
+  const ctx = mkCtx({ [PRIMARY]: redirect(OFF) });
   try {
     await icims.fetch({ name: 'acmefreight', careers_url: `${PRIMARY}/jobs/search?ss=1` }, ctx);
     fail('fetch resolved for a board that left iCIMS');
   } catch (err) {
-    if (err.status === 404 && ctx.calls.length === 1 && err.message.includes('careers.acmefreight.com')) pass('a redirect off iCIMS is a 404 naming the target, with no request off-host');
+    if (err.status === 404 && ctx.calls.length === 1 && err.location === OFF) pass('a redirect off iCIMS is a 404 carrying the target, with no request off-host');
     else fail(`off-icims: status=${err.status} calls=${ctx.calls.join(',')} msg=${err.message}`);
   }
 }
@@ -122,7 +123,7 @@ const entry = {
     await icims.fetch({ name: 'acmefreight', careers_url: `${PRIMARY}/jobs/search?ss=1` }, ctx);
     fail('fetch followed a second redirect');
   } catch (err) {
-    if (err.status === 404 && !ctx.calls.some((c) => c.startsWith(AGAIN))) pass('a moved host is followed for one hop only');
+    if (err.status === 404 && ctx.calls.join() === `${PRIMARY}#0:manual,${MOVED}#0:manual`) pass('a moved host is followed for one hop only');
     else fail(`hops: status=${err.status} calls=${ctx.calls.join(',')}`);
   }
 }
