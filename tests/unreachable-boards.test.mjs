@@ -7,9 +7,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { platform, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -42,6 +42,7 @@ test('failureCause gives one stable label per kind of failure', () => {
     [new Error('This operation was aborted'), 'aborted'],
     [Object.assign(new Error('signal timed out'), { name: 'TimeoutError' }), 'timeout'],
     [new SyntaxError('Unexpected token < in JSON'), 'parse'],
+    [Object.assign(new Error('This operation was aborted'), { name: 'AbortError', timedOut: true }), 'timeout'],
     [new Error('something else'), 'other'],
     [undefined, 'other'],
   ];
@@ -94,7 +95,7 @@ test('a sweep reports unreachable boards by cause, counts 404s as retiring, and 
     mkdirSync(join(dir, 'data', 'cache', 'ats-companies'), { recursive: true });
     writeFileSync(join(dir, 'data', 'cache', 'ats-companies', 'lever.json'), JSON.stringify(['ok-a', 'gone-b', 'gone-c', 'down-d', 'nodns-e']), 'utf8');
     // Seed a row for a board that answers this time: it must leave the file.
-    writeFileSync(join(dir, 'data', 'unreachable-boards.tsv'), `${store.UNREACHABLE_HEADER}\nlever\tok-a\ttimeout\t\told\t2026-01-01T00:00:00.000Z\n`, 'utf8');
+    writeFileSync(join(dir, 'data', 'unreachable-boards.tsv'), `${store.UNREACHABLE_HEADER}\nlever\thttps://jobs.lever.co/ok-a\ttimeout\t\told\t2026-01-01T00:00:00.000Z\n`, 'utf8');
     const preload = join(dir, 'preload.mjs');
     writeFileSync(preload, `const realSetTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms < 2000 ? 0 : ms, ...args);
@@ -132,8 +133,8 @@ globalThis.fetch = async (url) => {
     const file = join(dir, 'data', 'unreachable-boards.tsv');
     assert.equal(existsSync(file), true);
     const rows = store.loadUnreachableBoards(file);
-    assert.deepEqual([...rows.keys()].sort(), ['lever\tdown-d', 'lever\tgone-b', 'lever\tgone-c', 'lever\tnodns-e']);
-    assert.equal(rows.get('lever\tnodns-e').cause, 'dns');
+    assert.deepEqual([...rows.keys()].sort(), ['down-d', 'gone-b', 'gone-c', 'nodns-e'].map((slug) => `lever\thttps://jobs.lever.co/${slug}`));
+    assert.equal(rows.get('lever\thttps://jobs.lever.co/nodns-e').cause, 'dns');
 
     const text = run([]);
     assert.equal(text.status, 0, text.stderr);
@@ -143,5 +144,109 @@ globalThis.fetch = async (url) => {
     assert.match(out, /Retiring boards: +2 \(answered 404; skipped after 3 misses in a row\)/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A throwaway data root with a stubbed provider: no network, and board
+// behaviour keyed on the entry's careers_url.
+function stubbedSweep(ats, list, body) {
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-unreachable-stub-'));
+  writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - director\n', 'utf8');
+  mkdirSync(join(dir, 'data', 'cache', 'ats-companies'), { recursive: true });
+  writeFileSync(join(dir, 'data', 'cache', 'ats-companies', `${ats}.json`), JSON.stringify(list), 'utf8');
+  const preload = join(dir, 'preload.mjs');
+  writeFileSync(preload, `import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', `${ats}.mjs`)).href)};
+provider.fetchListing = undefined;
+const realSetTimeout = globalThis.setTimeout;
+globalThis.fetch = async () => { throw new Error('Unexpected network request'); };
+${body}
+`, 'utf8');
+  const env = {
+    ...process.env,
+    CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: '', CAREER_OPS_PORTALS: '',
+    CAREER_OPS_PIPELINE: '', CAREER_OPS_SCAN_HISTORY: '', CAREER_OPS_TRACKER: '',
+    CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_CONNECTION_SCOPE: '0',
+  };
+  const argv = ['--import', pathToFileURL(preload).href, join(ROOT, 'scan-ats-full.mjs'), '--ats', ats, '--json'];
+  const rows = () => store.loadUnreachableBoards(join(dir, 'data', 'unreachable-boards.tsv'));
+  return { dir, env, argv, rows };
+}
+
+test('two boards of one tenant keep separate rows', () => {
+  const sweep = stubbedSweep('workday', ['acme|wd5|careers', 'acme|wd5|careers_intl'], `
+provider.fetch = async (entry) => {
+  if (entry.careers_url.endsWith('/careers')) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+  return [];
+};`);
+  try {
+    const run = spawnSync(process.execPath, sweep.argv, { cwd: ROOT, env: sweep.env, encoding: 'utf8', timeout: 60_000 });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual([...sweep.rows().keys()], ['workday\thttps://acme.wd5.myworkdayjobs.com/careers']);
+  } finally {
+    rmSync(sweep.dir, { recursive: true, force: true });
+  }
+});
+
+test('a fetch that returns after the board timed out leaves its row', () => {
+  // The first board's watchdog fires at once and its fetch then returns; the
+  // second board keeps the sweep running past that late return.
+  const sweep = stubbedSweep('lever', ['late-a', 'tail-b'], `
+let release;
+let watchdogs = 0;
+globalThis.setTimeout = (fn, ms, ...args) => {
+  if (ms === 300000 && watchdogs++ === 0) {
+    return realSetTimeout(() => { fn(); setImmediate(() => release([])); }, 20);
+  }
+  return realSetTimeout(fn, ms, ...args);
+};
+provider.fetch = async (entry) => (entry.name === 'late-a'
+  ? new Promise((resolve) => { release = resolve; })
+  : new Promise((resolve) => realSetTimeout(() => resolve([]), 300)));`);
+  try {
+    const run = spawnSync(process.execPath, sweep.argv, { cwd: ROOT, env: sweep.env, encoding: 'utf8', timeout: 60_000 });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(JSON.parse(run.stdout).unreachableBoards, 1, run.stdout);
+    assert.deepEqual([...sweep.rows().keys()], ['lever\thttps://jobs.lever.co/late-a']);
+  } finally {
+    rmSync(sweep.dir, { recursive: true, force: true });
+  }
+});
+
+// child.kill('SIGTERM') never reaches a handler on Windows.
+test('a --json stop saves the report and includes the cause counts', { skip: platform() === 'win32' }, async () => {
+  const sweep = stubbedSweep('lever', ['down-a', 'match-b', 'hang-c'], `
+provider.fetch = async (entry) => {
+  if (entry.name === 'down-a') throw Object.assign(new Error('HTTP 503'), { status: 503 });
+  if (entry.name === 'match-b') {
+    await new Promise((resolve) => realSetTimeout(resolve, 50));
+    return [{ title: 'Director of Engineering', url: 'https://jobs.example/match-b/1', company: 'Match', location: 'Remote', postedAt: Date.now(), description: '' }];
+  }
+  return new Promise(() => realSetTimeout(() => {}, 60000));
+};`);
+  try {
+    const stopped = await new Promise((resolve) => {
+      const child = spawn(process.execPath, sweep.argv, { cwd: ROOT, env: sweep.env });
+      let stdout = '';
+      let stderr = '';
+      let sent = false;
+      const hard = setTimeout(() => child.kill('SIGKILL'), 20_000);
+      child.stderr.on('data', (buf) => {
+        stderr += buf;
+        if (!sent && stderr.includes('jobs.example/match-b/1')) {
+          sent = true;
+          setTimeout(() => child.kill('SIGTERM'), 100);
+        }
+      });
+      child.stdout.on('data', (buf) => { stdout += buf; });
+      child.on('close', (status) => { clearTimeout(hard); resolve({ status, stdout, stderr }); });
+    });
+    assert.equal(stopped.status, 0, stopped.stderr);
+    const summary = JSON.parse(stopped.stdout);
+    assert.equal(summary.stoppedEarly, true, stopped.stdout);
+    assert.equal(summary.retiringBoards, 0);
+    assert.deepEqual(summary.unreachableByCause, { 'http-5xx': 1 });
+    assert.deepEqual([...sweep.rows().keys()], ['lever\thttps://jobs.lever.co/down-a']);
+  } finally {
+    rmSync(sweep.dir, { recursive: true, force: true });
   }
 });

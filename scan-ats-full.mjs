@@ -2297,6 +2297,7 @@ async function main() {
           // the report must not promise a resume.
           let checkpointAvailable = false;
           if (!opts.dryRun) {
+            flushBoardStores();
             checkpointAvailable = writeStopCheckpoint(partialSave) === true;
             if (!checkpointAvailable) {
               const existing = loadCheckpoint();
@@ -2332,6 +2333,8 @@ async function main() {
             postingsDroppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
             unreachableBoards: live.totalErrors,
             rateLimitedBoards: live.totalRateLimitedBoards || 0,
+            retiringBoards: totalRetiringBoards,
+            unreachableByCause,
             domainFilterActive: Boolean(domainFilter),
             domainGatedBoards,
             domainGatedPostings,
@@ -2567,7 +2570,7 @@ async function main() {
     // Per-source tally for the `done` line.
     const causeCounts = {};
     const noteFailure = (entry, err) => {
-      const cause = recordUnreachableBoard(unreachableBoards, name, entry.name, err);
+      const cause = recordUnreachableBoard(unreachableBoards, name, boardKey(entry), err);
       causeCounts[cause] = (causeCounts[cause] || 0) + 1;
       unreachableByCause[cause] = (unreachableByCause[cause] || 0) + 1;
       if (isRetiringFailure(err)) totalRetiringBoards++;
@@ -2641,7 +2644,7 @@ async function main() {
         // The whole per-company unit — fetch AND processJobs (which may issue
         // per-job detail-page requests via provider.enrichDate) — runs inside
         // one watchdog, so enrichment latency can't blow past COMPANY_TIMEOUT_MS.
-        await boardScope(source, `${name}/${entry.name}`, COMPANY_TIMEOUT_MS, async () => {
+        await boardScope(source, `${name}/${entry.name}`, COMPANY_TIMEOUT_MS, async (signal) => {
           // Most boards in a public directory hold nothing the title filter
           // wants; where the provider can list a board cheaply, find that out
           // before downloading every posting body.
@@ -2650,7 +2653,7 @@ async function main() {
             if (!listingMayMatch(listing, { cutoff, titleFilter, companySlug: entry.name })) {
               if (!opts.includeUndated) droppedNoDate += undatedInListing(listing, cutoff);
               recordBoardResult(deadBoards, name, deadBoard, 200);
-              clearUnreachableBoard(unreachableBoards, name, entry.name);
+              if (!signal.aborted) clearUnreachableBoard(unreachableBoards, name, deadBoard);
               consecutive429 = 0;
               consecutiveResolverFailures = 0;
               return;
@@ -2658,7 +2661,9 @@ async function main() {
           }
           const jobs = await source.provider.fetch(entry, sourceCtx);
           recordBoardResult(deadBoards, name, deadBoard, 200);
-          clearUnreachableBoard(unreachableBoards, name, entry.name);
+          // A fetch that returns after the watchdog fired (Workday hands back
+          // the pages it had) must not drop the row the timeout recorded.
+          if (!signal.aborted) clearUnreachableBoard(unreachableBoards, name, deadBoard);
           if (emptyBoards) recordEmptyBoard(emptyBoards, name, deadBoard, jobs.length);
           consecutive429 = 0;
           consecutiveResolverFailures = 0;
@@ -2768,7 +2773,7 @@ async function main() {
             retrySignal = signal;
             const jobs = await source.provider.fetch(entry, sourceCtx);
             recordBoardResult(deadBoards, name, boardKey(entry), 200);
-            clearUnreachableBoard(unreachableBoards, name, entry.name);
+            if (!signal.aborted) clearUnreachableBoard(unreachableBoards, name, boardKey(entry));
             // Where a board deferred by the parallel sweep is actually decided.
             // A board the sweep already admitted is never gated here, and one
             // still truncated is admitted rather than counted as gated.

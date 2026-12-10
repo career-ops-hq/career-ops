@@ -861,7 +861,8 @@ export function failureCause(err) {
   for (let e = err, depth = 0; e && typeof e === 'object' && depth < 5; e = e.cause, depth++) {
     const code = typeof e.code === 'string' ? e.code : '';
     for (const [re, label] of CAUSE_CODES) if (code && re.test(code)) return label;
-    if (e.name === 'TimeoutError') return 'timeout';
+    // fetchInContext tags its own timer's abort, which arrives as an AbortError.
+    if (e.timedOut === true || e.name === 'TimeoutError') return 'timeout';
     if (e.name === 'AbortError') return 'aborted';
     if (e.name === 'SyntaxError') return 'parse';
   }
