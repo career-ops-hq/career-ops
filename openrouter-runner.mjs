@@ -14,7 +14,8 @@
  *
  * Setup:
  *   1. copy .env.example to .env in the data root (the checkout, unless
- *      CAREER_OPS_ROOT or CAREER_OPS_DATA_DIR points elsewhere)
+ *      CAREER_OPS_ROOT, CAREER_OPS_DATA_DIR or a .career-ops-data marker
+ *      file points elsewhere)
  *   2. Add OPENROUTER_API_KEY=sk-or-v1-... to .env
  *   3. Free API key: https://openrouter.ai
  */

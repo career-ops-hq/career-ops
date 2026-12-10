@@ -282,11 +282,16 @@ function warnOrFail(resolved) {
 // The runner read .env beside the script, so with CAREER_OPS_DATA_DIR set a key
 // in the data root's .env was missed and a stale key in the checkout's filled the
 // gap. The variable is one no other file sets, so only this .env can supply it.
+// The file is written after the import: the runner imports scan.mjs, which
+// loads {DATA_ROOT}/.env itself when dotenv is installed, and a file already in
+// place would set the probe whether or not loadEnvFile works.
 {
   const dir = makeDataRoot();
-  writeFileSync(join(dir, '.env'), 'CAREER_OPS_ENV_PROBE_8676=from-data-root\n');
+  const envFile = JSON.stringify(join(dir, '.env'));
   const seen = inDataRoot(dir, [
     "const { loadEnvFile } = await import('./openrouter-runner.mjs');",
+    "const { writeFileSync } = await import('node:fs');",
+    `writeFileSync(${envFile}, 'CAREER_OPS_ENV_PROBE_8676=from-data-root\\n');`,
     'loadEnvFile();',
     "console.log(process.env.CAREER_OPS_ENV_PROBE_8676 ?? 'unset');",
   ].join(' '), { CAREER_OPS_ENV_PROBE_8676: undefined });
