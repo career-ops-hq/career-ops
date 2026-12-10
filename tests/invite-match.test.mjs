@@ -722,6 +722,18 @@ eq('extractInterviewDate: extracts named date tied to "see you on"',
   extractInterviewDate('See you on July 9, 2026 for the technical screen.'),
   '2026-07-09');
 
+for (const [placement, separator] of [['on the same line', ' '], ['on a later line', '\n']]) {
+  eq('extractInterviewDate: finds a confirmation ' + placement + ' after a vague cue',
+    extractInterviewDate(['We can hold an interview on a weekday.', 'Your interview on December 14, 2026 is confirmed.'].join(separator)),
+    '2026-12-14');
+}
+eq('extractInterviewDate: ignores the reply deadline after a vague scheduling cue',
+  extractInterviewDate('Interview on a weekday, reply by December 12, 2026.'),
+  null);
+eq('extractInterviewDate: keeps the interview date when the same sentence has an ISO reply deadline',
+  extractInterviewDate('Your interview on December 14, 2026, reply by 2026-12-10.'),
+  '2026-12-14');
+
 // --- #5016: classifyEmail phraseStrength on invite ---
 
 eq('classifyEmail: strong invite phrase reports phraseStrength "strong"',

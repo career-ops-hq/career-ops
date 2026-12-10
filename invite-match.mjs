@@ -415,29 +415,31 @@ export function extractDate(text) {
   return null;
 }
 
+// Look ahead for the candidate so it cannot consume another cue on the same line.
 const SCHEDULE_DATE_PATTERNS = [
-  /(?:interview|round|screen|session|call|chat|meeting)\s+(?:scheduled\s+)?(?:for|on|at|is\s+on)\s+([^\n\r;]{1,60})/i,
-  /scheduled\s+(?:our\s+)?(?:interview|call|conversation|meeting|chat\s+)?(?:for|on)\s+([^\n\r;]{1,60})/i,
-  /see\s+you\s+(?:on\s+)?([^\n\r;]{1,60})/i,
-  /(?:speaking|meeting|chatting)\s+(?:with\s+[^\n,;]+\s+)?(?:on\s+)([^\n\r;]{1,60})/i,
-  /confirmed\s+for\s+([^\n\r;]{1,60})/i,
-  /(?:interview|appointment)\s+date\s*[:\-]\s*([^\n\r;]{1,60})/i,
-  /(?:date\s+(?:and|&)\s+time|time\s+(?:and|&)\s+date)\s*[:\-]\s*([^\n\r;]{1,60})/i,
-  /(?:taking\s+place|holding)\s+on\s+([^\n\r;]{1,60})/i,
-  /look(?:ing)?\s+forward\s+to\s+(?:meeting|speaking|interviewing|seeing\s+you)\s+(?:on\s+)?([^\n\r;]{1,60})/i,
-];
+  /(?:interview|round|screen|session|call|chat|meeting)\s+(?:scheduled\s+)?(?:for|on|at|is\s+on)\s+/i,
+  /scheduled\s+(?:our\s+)?(?:interview|call|conversation|meeting|chat\s+)?(?:for|on)\s+/i,
+  /see\s+you\s+(?:on\s+)?/i,
+  /(?:speaking|meeting|chatting)\s+(?:with\s+[^\n,;]+\s+)?(?:on\s+)/i,
+  /confirmed\s+for\s+/i,
+  /(?:interview|appointment)\s+date\s*[:\-]\s*/i,
+  /(?:date\s+(?:and|&)\s+time|time\s+(?:and|&)\s+date)\s*[:\-]\s*/i,
+  /(?:taking\s+place|holding)\s+on\s+/i,
+  /look(?:ing)?\s+forward\s+to\s+(?:meeting|speaking|interviewing|seeing\s+you)\s+(?:on\s+)?/i,
+].map((cue) => new RegExp(String.raw`${cue.source}(?=([^\n\r;]{1,60}))`, 'gi'));
 
 // Keep the general date signal used for matching separate from the date
 // written to the tracker, which must be tied to the interview schedule.
 export function extractInterviewDate(text) {
   const body = String(text ?? '').replace(/^(?:sent|date|received|from|to|subject|cc|bcc)[ \t]*:[^\r\n]*/gim, '');
   for (const pattern of SCHEDULE_DATE_PATTERNS) {
-    const match = body.match(pattern);
-    // Keep a time abbreviation intact when it leads into a date.
-    const schedule = match?.[1].replace(/\b([ap])\.m\.(?=[ \t]+(?:on\b|[a-z]+[ \t]+\d|\d{4}-))/gi, '$1m')
-      .split(/[.!?](?=\s|$)/, 1)[0];
-    const date = extractDate(schedule);
-    if (date) return date;
+    for (const [, candidate] of body.matchAll(pattern)) {
+      // Keep a time abbreviation intact when it leads into a date.
+      const schedule = candidate.replace(/\b([ap])\.m\.(?=[ \t]+(?:on\b|[a-z]+[ \t]+\d|\d{4}-))/gi, '$1m')
+        .split(/[.!?](?=\s|$)|\breply[ \t]+by\b/i, 1)[0];
+      const date = extractDate(schedule);
+      if (date) return date;
+    }
   }
   return null;
 }
