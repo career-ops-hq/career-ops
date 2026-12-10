@@ -13,8 +13,9 @@
  *   node openrouter-runner.mjs help              → Show this help
  *
  * Setup:
- *   1. copy .env.example to .env in the data root, the checkout unless you
- *      moved your data. `node openrouter-runner.mjs help` prints the path.
+ *   1. copy .env.example to .env in the data root (the checkout in a plain
+ *      clone, ~/career-ops-data in a plugin install, or the folder you chose).
+ *      `node openrouter-runner.mjs help` prints the exact path.
  *   2. Add OPENROUTER_API_KEY=sk-or-v1-... to .env
  *   3. Free API key: https://openrouter.ai
  */
