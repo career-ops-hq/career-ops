@@ -387,10 +387,20 @@ export function extractCompany(text) {
   return null;
 }
 
+const ENGLISH_MONTHS = [
+  'january', 'february', 'march', 'april', 'may', 'june',
+  'july', 'august', 'september', 'october', 'november', 'december',
+];
+const ENGLISH_MONTH_PATTERN = ENGLISH_MONTHS.join('|');
+const NAMED_INVITE_DATE_RE = new RegExp(
+  String.raw`\b(?:(${ENGLISH_MONTH_PATTERN})\s+(\d{1,2}),?|(\d{1,2})\s+(${ENGLISH_MONTH_PATTERN}))\s+(\d{4})\b`,
+  'gi',
+);
+
 /**
- * Best-effort extraction of a date mentioned in the invite (interview date,
- * not necessarily the email send date). Only matches unambiguous ISO or
- * "Month D, YYYY" forms — anything else is left for the human to read.
+ * Best-effort extraction of a date mentioned in the invite (interview date
+ * or email send date). Matches ISO dates and English dates with a full
+ * month name in either order.
  *
  * A date that does not exist on the calendar ("February 31, 2026",
  * "2026-13-45") is skipped rather than reported: it is a typo or not a date,
@@ -405,11 +415,11 @@ export function extractDate(text) {
     if (parseDate(iso[0])) return iso[0];
   }
 
-  const months = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
-  for (const named of text.matchAll(new RegExp(`\\b(${months.join('|')})\\s+(\\d{1,2}),?\\s+(\\d{4})\\b`, 'gi'))) {
-    const month = String(months.indexOf(named[1].toLowerCase()) + 1).padStart(2, '0');
-    const day = String(named[2]).padStart(2, '0');
-    const date = `${named[3]}-${month}-${day}`;
+  for (const [, leadingMonth, trailingDay, leadingDay, trailingMonth, year] of text.matchAll(NAMED_INVITE_DATE_RE)) {
+    const monthName = (leadingMonth ?? trailingMonth).toLowerCase();
+    const month = String(ENGLISH_MONTHS.indexOf(monthName) + 1).padStart(2, '0');
+    const day = (trailingDay ?? leadingDay).padStart(2, '0');
+    const date = `${year}-${month}-${day}`;
     if (parseDate(date)) return date;
   }
   return null;
@@ -427,14 +437,19 @@ const SCHEDULE_DATE_PATTERNS = [
   /look(?:ing)?\s+forward\s+to\s+(?:meeting|speaking|interviewing|seeing\s+you)\s+(?:on\s+)?([^\n\r;]{1,60})/i,
 ];
 
+const SCHEDULE_TIME_ABBREVIATION_RE = new RegExp(
+  String.raw`\b([ap])\.m\.(?=[ \t]+(?:on\b|[a-z]+[ \t]+\d|\d{4}-|\d{1,2}[ \t]+(?:${ENGLISH_MONTH_PATTERN})[ \t]+\d{4}\b))`,
+  'gi',
+);
+
 // Keep the general date signal used for matching separate from the date
 // written to the tracker, which must be tied to the interview schedule.
 export function extractInterviewDate(text) {
   const body = String(text ?? '').replace(/^(?:sent|date|received|from|to|subject|cc|bcc)[ \t]*:[^\r\n]*/gim, '');
   for (const pattern of SCHEDULE_DATE_PATTERNS) {
     const match = body.match(pattern);
-    // Keep a time abbreviation intact when it leads into a date.
-    const schedule = match?.[1].replace(/\b([ap])\.m\.(?=[ \t]+(?:on\b|[a-z]+[ \t]+\d|\d{4}-))/gi, '$1m')
+    // Keep a time abbreviation from ending a schedule phrase before its date.
+    const schedule = match?.[1].replace(SCHEDULE_TIME_ABBREVIATION_RE, '$1m')
       .split(/[.!?](?=\s|$)/, 1)[0];
     const date = extractDate(schedule);
     if (date) return date;
