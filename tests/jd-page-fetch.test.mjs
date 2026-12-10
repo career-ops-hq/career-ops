@@ -573,17 +573,11 @@ test('a page with no extractable JD but a closure banner is closed, not a plain 
   } finally { net.restore(); }
 });
 
-test('named Latin-1 entities decode in visible text, case-sensitively', async () => {
-  const net = stubNetwork(() => html(page(`<p>${BODY}</p>`, { body: '<p>Ce poste est ferm&eacute; &mdash; M&uuml;nchen &Eacute;cole.</p>' })));
-  try {
-    const out = await fetchJdFromPage('https://careers.example.com/job/1');
-    assert.ok(out);
-  } finally { net.restore(); }
-  const { LATIN1_ENTITIES } = await import('../lib/jd-parse.mjs');
-  assert.equal(LATIN1_ENTITIES.eacute, 'é');
-  assert.equal(LATIN1_ENTITIES.Eacute, 'É');
-  assert.equal(LATIN1_ENTITIES.uuml, 'ü');
-  assert.equal(Object.hasOwn(LATIN1_ENTITIES, 'nbsp'), false);
+test('named Latin-1 entities decode in visible text, case-sensitively', () => {
+  const found = jdFromPageHtml(page(`<p>${BODY}</p><p>Ce poste est ferm&eacute; &mdash; M&uuml;nchen &Eacute;cole.</p>`));
+  assert.ok(found);
+  assert.match(found.text, /fermé — München École/);
+  assert.doesNotMatch(found.text, /&eacute;|&Eacute;|&uuml;|&mdash;/);
 });
 
 test('a closure banner on a page that names several postings is not attributed to the URL', async () => {

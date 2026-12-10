@@ -73,7 +73,7 @@ const NAMED_ENTITIES = {
   // reads the full table in _html-entity-table.mjs, not this one.
   colon: ':', sol: '/',
   Tab: '\t', NewLine: '\n',
-  lsquo: '\u2018', rsquo: '\u2019', ldquo: '\u201C', rdquo: '\u201D', middot: '·', euro: '€',
+  lsquo: '\u2018', rsquo: '\u2019', ldquo: '\u201C', rdquo: '\u201D', middot: '·', euro: '€', bull: '•', trade: '™', minus: '−',
 };
 
 // HTML maps the numeric references 0x80-0x9F to windows-1252; five of them have no mapping and stay C1 controls.
