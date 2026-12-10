@@ -160,28 +160,29 @@ test('digest cards: blank lines, chips and padding above the link do not shift t
     '---------------------------------------------------------',
     ' =20',
     '           =20',
+    'Medewerker ICT servicedesk/ functioneel beheer',
+    'Municipality of Voorbeeldorp',
+    'Gemeente Voorbeeldorp',
+    '',
+    '12 school alumni',
+    `View job: https://www.linkedin.com/comm/jobs/view/${B}?trackingId=3Dy`,
+    '',
+    '---------------------------------------------------------',
+    ' =20',
+    '           =20',
     'Functioneel applicatiebeheerder EPLAN',
     'Example Marine BV',
     'Schiedam',
     'Fast growing',
     'Apply with resume & profile',
     `View job: https://www.linkedin.com/comm/jobs/view/${C}?trackingId=3Dz`,
-    '',
-    '---------------------------------------------------------',
-    ' =20',
-    '           =20',
-    'Systeembeheerder',
-    'Example Systems BV',
-    'Ede',
-    'Top applicant',
-    `View job: https://www.linkedin.com/comm/jobs/view/${B}?trackingId=3Dy`,
   ].join('\n');
   const offers = linkedInOffers(linkedInJobsFromText(text), text);
   assert.equal(offers.length, 3);
   assert.deepEqual(offers.map((offer) => [offer.title, offer.company, offer.location]), [
     ['Systeembeheerder', 'Northwind Nederland', 'Amsterdam'],
+    ['Medewerker ICT servicedesk/ functioneel beheer', 'Municipality of Voorbeeldorp', ''],
     ['Functioneel applicatiebeheerder EPLAN', 'Example Marine BV', 'Schiedam'],
-    ['Systeembeheerder', 'Example Systems BV', 'Ede'],
   ]);
 });
 
