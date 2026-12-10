@@ -318,6 +318,23 @@ try {
     assert.strictEqual(result.coverage, null);
   });
 
+  ok('an English job title in a short French CV does not make the document mixed', () => {
+    // The role line and the bullet were the only statements that voted, so
+    // "Head of Engineering" was half the evidence: the document read as mixed
+    // and the scope, drift and adoption checks silently did not run (#8926
+    // review). A title is metadata the template prints, not a sentence.
+    const bullets = ['Dirigé la migration du système de facturation pour cette équipe.'];
+    const french = check(cv('mars 2021 - aujourd\'hui', bullets));
+    const titled = check(cv('mars 2021 - aujourd\'hui', bullets, { role: 'Head of Engineering' }));
+    assert.strictEqual(french.coverage, null);
+    assert.strictEqual(titled.coverage, null, 'an English title must not stop the French checks');
+    assert.deepStrictEqual(
+      advisories(titled).filter(entry => !entry.startsWith('title:')),
+      advisories(french),
+      'the English role changes nothing the checks read',
+    );
+  });
+
   ok('company-wide reach needs reach evidence, not a mention of the company', () => {
     const result = check(frCv({ bullets: [
       FR_BULLETS[0],

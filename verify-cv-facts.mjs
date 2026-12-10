@@ -3888,6 +3888,21 @@ const FRENCH_SHARED_FUNCTION_WORDS = new Set(['la', 'de', 'en', 'a', 'le']);
 // The words that vote French on their own, for the mixed-language test below.
 const FRENCH_VOTE_WORDS = new Set([...FRENCH_FUNCTION_WORDS].filter(word => !FRENCH_SHARED_FUNCTION_WORDS.has(word)));
 
+/**
+ * Whether a word sits between two capitalised ones, the shape of a job title
+ * ("Head of Engineering", "Directeur de l'Ingenierie"). A title is metadata the
+ * template prints, not prose the checks read, so its connectives are evidence
+ * for neither language.
+ *
+ * @param {string[]} words the statement's words, in order
+ * @param {number} index position of the word being weighed
+ * @returns {boolean}
+ */
+function insideCapitalisedRun(words, index) {
+  const capitalised = word => /^\p{Lu}/u.test(word ?? '');
+  return capitalised(words[index - 1]) && capitalised(words[index + 1]);
+}
+
 /** A text with addresses and host names removed, for the function-word votes. */
 function proseForLanguageVotes(text) {
   // Addresses are not prose. "com" is Portuguese for "with", so the contact
@@ -3907,11 +3922,15 @@ function proseForLanguageVotes(text) {
  * while the report says the checks ran (#8926 review).
  *
  * A sentence votes only when it holds a function word of one language and none
- * of the other, so a noun-phrase bullet ("Migration du systeme") does not vote
- * and an English job title inside French prose does not make a document mixed.
- * The minority side must also be at least a third of the sentences that voted:
- * one English bullet among four French ones is still a French document, and
- * calling it mixed would trade a real check for a warning.
+ * of the other, so a noun-phrase bullet ("Migration du systeme") does not vote.
+ * A connective inside a run of capitalised words is a job title rather than
+ * prose ("Head of Engineering", "VP of Sales") and votes for neither side: in a
+ * short French CV one English role plus one French bullet was half the votes,
+ * so the document read as mixed and the scope, drift and adoption checks
+ * silently stopped running (#8926 review). The minority side must also be at
+ * least a third of the sentences that voted: one English bullet among four
+ * French ones is still a French document, and calling it mixed would trade a
+ * real check for a warning.
  *
  * @param {string} text plain text, after stripMarkup
  * @returns {boolean}
@@ -3920,13 +3939,18 @@ function mixesCoveredLanguages(text) {
   let french = 0;
   let english = 0;
   for (const sentence of frFactStatements(text)) {
+    const words = [...proseForLanguageVotes(sentence).matchAll(/[\p{L}]+/gu)].map(match => match[0]);
     let fr = 0;
     let en = 0;
-    for (const [word] of proseForLanguageVotes(sentence).matchAll(/[\p{L}]+/gu)) {
+    for (let index = 0; index < words.length; index++) {
+      const word = words[index];
       if (word.length > 1 && word === word.toUpperCase()) continue;
       const lower = word.toLowerCase();
-      if (FRENCH_VOTE_WORDS.has(lower)) fr++;
-      else if (ENGLISH_FUNCTION_WORDS.has(lower)) en++;
+      if (FRENCH_VOTE_WORDS.has(lower)) {
+        if (!insideCapitalisedRun(words, index)) fr++;
+      } else if (ENGLISH_FUNCTION_WORDS.has(lower)) {
+        if (!insideCapitalisedRun(words, index)) en++;
+      }
     }
     if (fr > 0 && en === 0) french++;
     else if (en > 0 && fr === 0) english++;
