@@ -91,7 +91,7 @@ import { SEED_SOURCES, toPortalEntries } from './seeds/vc-portfolios.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { EMPTY_BOARD_RECHECK_DAYS, loadEmptyBoards, recordEmptyBoard, saveEmptyBoards, shouldSkipEmptyBoard } from './empty-boards.mjs';
-import { boardKey, loadDeadBoards, recordBoardFailure, recordBoardResult, saveDeadBoards, shouldSkipDeadBoard } from './dead-boards.mjs';
+import { boardKey, boardRestorer, loadDeadBoards, recordBoardFailure, recordBoardResult, saveDeadBoards, shouldSkipDeadBoard } from './dead-boards.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { barePrefixDomainKeywords, buildDomainFilter } from './title-keywords.mjs';
 import { KNOWN_ATS_VENDORS } from './ats-vendor.mjs';
@@ -2577,6 +2577,8 @@ async function main() {
     // board added to the counts; see rateLimitRewind().
     const rateLimitStreak = new Set();
     const boardTallies = new Map();
+    // Undo for each 404 strike this pass added, keyed the same way.
+    const boardStrikes = new Map();
     const endRateLimitStreak = () => {
       consecutive429 = 0;
       // Once the breaker has tripped, the streak is what the rewind needs: a
@@ -2740,6 +2742,7 @@ async function main() {
           rateLimitedBoards++;
           count('rateLimited');
         }
+        if (source.stopOn429 && err?.status === 404) boardStrikes.set(idx, boardRestorer(deadBoards, name, deadBoard));
         recordBoardFailure(deadBoards, name, deadBoard, err);
         if (source.stopOn429) {
           if (isRateLimitedBoardError(err)) {
@@ -2804,6 +2807,7 @@ async function main() {
       cappedBoards -= back('cappedBoards');
       noDateSkipCompanies -= back('noDateSkipCompanies');
       noDateSkipJobs -= back('noDateSkipJobs');
+      for (const [index, restore] of boardStrikes) if (index >= resumeAt) restore();
       lastResumeAt = resumeAt;
       lastDone = Math.min(lastDone, resumeAt);
     }

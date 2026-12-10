@@ -402,11 +402,12 @@ test('rateLimitRewind moves the resume point to the streak start and gives back 
 // the other worker trips the breaker. Each case below puts board 0 or 1 in that
 // position: everything from the streak start is fetched again on resume, so
 // none of it may stay in this pass's counts.
-function replaySweep({ slow, slugs, portals, retired = [] }) {
+function replaySweep({ slow, slugs, portals, retired = [], missedOnce = [] }) {
   const dir = makeSandbox({ greenhouse: slugs, lever: [] });
   if (portals) writeFileSync(join(dir, 'portals.yml'), portals, 'utf8');
-  if (retired.length) {
-    const rows = retired.map((slug) => `greenhouse\thttps://job-boards.greenhouse.io/${slug}\t3\t${new Date().toISOString()}`);
+  const missRows = [...retired.map((slug) => [slug, 3]), ...missedOnce.map((slug) => [slug, 1])];
+  if (missRows.length) {
+    const rows = missRows.map(([slug, misses]) => `greenhouse\thttps://job-boards.greenhouse.io/${slug}\t${misses}\t${new Date().toISOString()}`);
     writeFileSync(join(dir, 'data', 'dead-boards.tsv'), `ats\tboard\tmisses\tlast_checked\n${rows.join('\n')}\n`, 'utf8');
   }
   // `slow.slug` answers late; every other board answers 429 at once.
@@ -426,7 +427,12 @@ globalThis.fetch = async (url) => {
     const summary = JSON.parse(result.stdout);
     const checkpoint = JSON.parse(readFileSync(join(dir, CHECKPOINT_REL), 'utf8'));
     assert.equal(checkpoint.parked?.greenhouse?.resumeAt, 0, JSON.stringify(checkpoint.parked));
-    return { summary, checkpoint };
+    const deadPath = join(dir, 'data', 'dead-boards.tsv');
+    const misses = Object.fromEntries((existsSync(deadPath) ? readFileSync(deadPath, 'utf8') : '')
+      .split('\n').slice(1).filter(Boolean)
+      .map((line) => line.split('\t'))
+      .map(([, board, count]) => [board.split('/').pop(), Number(count)]));
+    return { summary, checkpoint, misses };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -472,4 +478,10 @@ test('a board gated by domain_filter in the replayed range is not counted twice'
   });
   assert.equal(summary.domainGatedBoards, 0, JSON.stringify(summary));
   assert.equal(checkpoint.counters.domainGatedPostings, 0, JSON.stringify(checkpoint.counters));
+});
+
+test('a 404 in the replayed range adds no strike toward retiring the board until it is replayed', () => {
+  const slow = { slug: 'board-1', status: 404 };
+  assert.equal(replaySweep({ slugs: SLOW_THEN_THROTTLED, slow }).misses['board-1'], undefined);
+  assert.equal(replaySweep({ slugs: SLOW_THEN_THROTTLED, slow, missedOnce: ['board-1'] }).misses['board-1'], 1);
 });
