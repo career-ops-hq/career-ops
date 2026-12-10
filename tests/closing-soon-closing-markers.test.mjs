@@ -40,6 +40,13 @@ test('a bare close with no date after it is not a marker', () => {
   assert.deepEqual(unparsed('close the loop with the recruiter'), []);
 });
 
+test('a month word inside prose after a bare close is not a date', () => {
+  assert.deepEqual(dates('close the loop, we may follow up'), []);
+  assert.deepEqual(unparsed('close the loop, we may follow up'), []);
+  // A day-first date is still a claim that cannot be read.
+  assert.deepEqual(unparsed('close 4 Nov 2026'), ['unrecognized date format']);
+});
+
 test('closed stays a past fact, not a closing date', () => {
   assert.deepEqual(dates('closed on 2026-12-01'), []);
 });
