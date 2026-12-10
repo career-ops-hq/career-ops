@@ -253,6 +253,71 @@ try {
     assert.strictEqual(result.verdict, 'pass', JSON.stringify(advisories(result)));
   });
 
+  ok('a coordinator before an unaccented present-tense verb still splits the clause', () => {
+    // Folding a participle lands on the present tense, so "dirige" is the same
+    // verb as "dirigé". Without the folded spellings in the split, the source
+    // stayed one participation clause and blocked a truthful bullet.
+    const result = check(frCv({ bullets: [
+      'Dirigé la refonte des paiements pour cette équipe.',
+      FR_BULLETS[1],
+      FR_BULLETS[2],
+    ] }), sourceWith('fr-et-present.md', FR_SOURCE.replace(FR_BULLETS[0], 'Participe a la migration du systeme de facturation et dirige la refonte des paiements pour cette equipe.')));
+    assert.deepStrictEqual(facts(result), []);
+    assert.strictEqual(result.verdict, 'pass', JSON.stringify(advisories(result)));
+  });
+
+  ok('a clause that opens with a bare subject pronoun is read by its verb', () => {
+    // "Je participe" used to open with the word "je", which read as no verb at
+    // all and gave the clause an Infinity tier: it then vouched for any
+    // ownership claim built on the same object.
+    const blocked = check(frCv({ bullets: [
+      'Dirigé la migration du système de facturation pour cette équipe.',
+      FR_BULLETS[1],
+      FR_BULLETS[2],
+    ] }), srcOf('fr-je-participe.md', 'Je participe à la migration du système de facturation pour cette équipe.'));
+    assert.ok(facts(blocked).some(claim => claim.startsWith('scope:') && claim.includes('dirigé')), JSON.stringify(facts(blocked)));
+
+    // Same verb, same tier: the source makes the claim the bullet makes.
+    const allowed = check(frCv({ bullets: [
+      'Dirigé la migration du système de facturation pour cette équipe.',
+      FR_BULLETS[1],
+      FR_BULLETS[2],
+    ] }), srcOf('fr-je-dirige.md', 'Je dirige la migration du système de facturation pour cette équipe.'));
+    assert.deepStrictEqual(facts(allowed).filter(claim => claim.startsWith('scope:')), []);
+  });
+
+  ok('a reach phrase that opens on an accented word is still checked', () => {
+    // \b is ASCII and does not fire before "à", so this phrasing escaped the
+    // adoption check entirely, with nothing in the source behind it.
+    const result = check(frCv({ bullets: [
+      FR_BULLETS[0],
+      "Fondé un outil interne à l'échelle de l'entreprise.",
+      FR_BULLETS[2],
+    ] }), srcOf('fr-reach-accent.md', 'Fondé un outil interne pour cette entreprise.'));
+    assert.ok(advisories(result).some(entry => entry.startsWith('adoption:') && entry.includes('échelle')), JSON.stringify(advisories(result)));
+  });
+
+  ok('a document that mixes French and English is reported unchecked, not read as French', () => {
+    // The French function words outnumber the English ones, so this used to
+    // read as French: the English clause was never read and the report said the
+    // checks ran.
+    const result = check(frCv({ bullets: [
+      'Dirige les équipes et des projets avec la direction.',
+      'I led the team.',
+      FR_BULLETS[1],
+    ] }));
+    assert.ok(result.coverage, 'a mixed document must not read as checked and clean');
+    assert.strictEqual(result.coverage.reason, 'scope-not-checked');
+    assert.match(result.coverage.message, /mixes more than one language/);
+  });
+
+  ok('one foreign bullet among four does not turn a French CV into a mixed one', () => {
+    // The minority side has to be a material share: calling this document mixed
+    // would trade a real French check for a warning.
+    const result = check(frCv({ bullets: [...FR_BULLETS, 'Led the migration of the billing system.'] }));
+    assert.strictEqual(result.coverage, null);
+  });
+
   ok('company-wide reach needs reach evidence, not a mention of the company', () => {
     const result = check(frCv({ bullets: [
       FR_BULLETS[0],

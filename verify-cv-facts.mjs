@@ -3209,9 +3209,15 @@ const FR_SCOPE_VERB_TIERS = new Map([
   ['fondé', 3], ['fonder', 3], ['établi', 3], ['établir', 3],
   ['défini', 3], ['définir', 3],
 ]);
-const FR_SCOPE_VERB_WORDS = [...FR_SCOPE_VERB_TIERS.keys()].sort((a, b) => b.length - a.length);
 // The same table keyed without accents, for a CV written without them.
 const FR_SCOPE_VERB_FOLDED = new Map([...FR_SCOPE_VERB_TIERS].map(([verb, tier]) => [stripAccents(verb), tier]));
+// Both spellings for the clause split. Folding a participle lands on the
+// present tense ("dirigé" -> "dirige", "géré" -> "gere"), so a source that
+// writes "et dirige la refonte" or the same words without accents is split at
+// the coordinator. Without this the participation clause swallowed the
+// ownership one and a truthful bullet was blocked (#8926 review).
+const FR_SCOPE_VERB_WORDS = [...new Set([...FR_SCOPE_VERB_TIERS.keys(), ...FR_SCOPE_VERB_FOLDED.keys()])]
+  .sort((a, b) => b.length - a.length);
 
 /** Split a French document into statements: . ! ? ;, newlines and the block breaks stripMarkup leaves. */
 function frFactStatements(text) {
@@ -3246,7 +3252,11 @@ function frScopeClauses(statement) {
 // A bullet or paragraph opens with its subject ("J'ai", "Nous avons") and often
 // an adverb ("Également", "Seul"). Both are stripped before the verb is read, so
 // "J'ai dirigé la migration" is an ownership claim and "J'ai participé" is not.
-const FR_SUBJECT_RE = /^(?:j\s*['\u2019]\s*ai|j\s*['\u2019]|nous\s+avons|nous|il\s+a|elle\s+a|ils\s+ont|elles\s+ont|on\s+a|on)\s+/iu;
+// The bare pronouns matter as much as the compound forms: "Je dirige la
+// migration" opens with a subject, and a head that opens with "je" reads as
+// no verb at all, which gave the clause an Infinity tier and let a
+// participation source vouch for any ownership claim (#8926 review).
+const FR_SUBJECT_RE = /^(?:j\s*['\u2019]\s*ai|j\s*['\u2019]|nous\s+avons|nous|il\s+a|elle\s+a|ils\s+ont|elles\s+ont|on\s+a|on|je|il|elle|ils|elles)\s+/iu;
 const FR_LEADING_ADVERB_RE = /^(?:egalement|également|aussi|ensuite|puis|notamment|principalement|directement|entierement|entièrement|activement|conjointement|simultanement|simultanément|rapidement|quotidiennement|seul|seule|seuls|seules|en\s+charge\s+de|responsable\s+de)\s+/iu;
 
 /** A French clause with its list marker, subject and leading adverbs removed, so it opens with the verb. */
@@ -3310,7 +3320,10 @@ const FR_ADOPTION_CHECKS = [
   { target: /\b(?:adopt[ée]e?s?|repris[es]?|g[ée]n[ée]ralis[ée]e?s?)\s+par\b/giu, source: /adopt|reprend|g[ée]n[ée]ralis|utilis|d[ée]ploy/iu },
   // Reach, not a mention: a source that says "pour cette entreprise" says nothing
   // about the whole company, so the evidence has to be a reach expression.
-  { target: /\b(?:toute\s+l['’]entreprise|à\s+l['’]échelle\s+de\s+(?:l['’]entreprise|tout)|l['’]ensemble\s+de\s+l['’]entreprise|au\s+niveau\s+du\s+groupe)\b/giu, source: /toute\s+l['’]entreprise|à\s+l['’]échelle\s+de|ensemble\s+de\s+l['’]entreprise|entreprise\s+entière|tout\s+le\s+groupe|généralis|à\s+travers\s+l['’]entreprise|partout/iu },
+  // A Unicode letter boundary, not \b: \b is ASCII, so it never matched before
+  // "à l'échelle de", and that reach phrase went unchecked even with no
+  // evidence behind it (#8926 review).
+  { target: /(?<![\p{L}\p{N}])(?:toute\s+l['’]entreprise|à\s+l['’]échelle\s+de\s+(?:l['’]entreprise|tout)|l['’]ensemble\s+de\s+l['’]entreprise|au\s+niveau\s+du\s+groupe)(?![\p{L}\p{N}])/giu, source: /toute\s+l['’]entreprise|à\s+l['’]échelle\s+de|ensemble\s+de\s+l['’]entreprise|entreprise\s+entière|tout\s+le\s+groupe|généralis|à\s+travers\s+l['’]entreprise|partout/iu },
   { target: /\b(?:DAU|MAU|utilisateurs\s+actifs)\b/giu, source: /DAU|MAU|utilisateurs\s+actifs|quotidien|mensuel/iu },
   { target: /\b(?:utilis[ée]e?s?|d[ée]ploy[ée]e?s?)\s+(?:par|dans|chez)\b/giu, source: /utilis|d[ée]ploy|adopt|install|client|équipe/iu },
   { target: /\b\d[\d\s.,]*\s+(?:utilisateurs|clients|comptes)\b/giu, source: /utilisateurs|clients|comptes|\d/iu },
@@ -3872,6 +3885,9 @@ const FRENCH_FUNCTION_WORDS = new Set([
 // "de", and a Spanish one does not collect French votes from them.
 const FRENCH_SHARED_FUNCTION_WORDS = new Set(['la', 'de', 'en', 'a', 'le']);
 
+// The words that vote French on their own, for the mixed-language test below.
+const FRENCH_VOTE_WORDS = new Set([...FRENCH_FUNCTION_WORDS].filter(word => !FRENCH_SHARED_FUNCTION_WORDS.has(word)));
+
 /** A text with addresses and host names removed, for the function-word votes. */
 function proseForLanguageVotes(text) {
   // Addresses are not prose. "com" is Portuguese for "with", so the contact
@@ -3880,6 +3896,43 @@ function proseForLanguageVotes(text) {
   // Start each address at a token boundary instead of retrying every suffix
   // of a long non-address token (quadratic time for pasted text/OCR).
   return text.replace(/(?<!\S)(?:\S+@\S+|\S+:\/\/\S+)|(?<![\p{L}\p{N}-])[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+\S*/gu, ' ');
+}
+
+/**
+ * Whether a text carries a material share of two languages the checks read.
+ *
+ * The scope, drift and adoption checks pick one language for a comparison, and
+ * French is decided by a function-word count. A paragraph that mixes French and
+ * English can therefore read as French: the English clause is then never read,
+ * while the report says the checks ran (#8926 review).
+ *
+ * A sentence votes only when it holds a function word of one language and none
+ * of the other, so a noun-phrase bullet ("Migration du systeme") does not vote
+ * and an English job title inside French prose does not make a document mixed.
+ * The minority side must also be at least a third of the sentences that voted:
+ * one English bullet among four French ones is still a French document, and
+ * calling it mixed would trade a real check for a warning.
+ *
+ * @param {string} text plain text, after stripMarkup
+ * @returns {boolean}
+ */
+function mixesCoveredLanguages(text) {
+  let french = 0;
+  let english = 0;
+  for (const sentence of frFactStatements(text)) {
+    let fr = 0;
+    let en = 0;
+    for (const [word] of proseForLanguageVotes(sentence).matchAll(/[\p{L}]+/gu)) {
+      if (word.length > 1 && word === word.toUpperCase()) continue;
+      const lower = word.toLowerCase();
+      if (FRENCH_VOTE_WORDS.has(lower)) fr++;
+      else if (ENGLISH_FUNCTION_WORDS.has(lower)) en++;
+    }
+    if (fr > 0 && en === 0) french++;
+    else if (en > 0 && fr === 0) english++;
+  }
+  if (!french || !english) return false;
+  return Math.min(french, english) / (french + english) >= 1 / 3;
 }
 
 /**
@@ -3956,7 +4009,7 @@ const SIMPLIFIED_HAN = '们这个与为开发实现设计负责参协经验从�
  * looksEnglish exactly as before.
  *
  * @param {string} text plain text, after stripMarkup
- * @returns {'en'|'zh'|'fr'|null}
+ * @returns {'en'|'zh'|'fr'|'mixed'|null}
  */
 /** Whether Han text is Chinese-script (Simplified or Traditional) rather than Japanese. */
 function hanOwnedByZh(text) {
@@ -3984,8 +4037,11 @@ function scopeLanguage(text) {
   // positive one goes first: a French source with no "la"/"de" in it (one short
   // bullet) used to read as English, and the coverage sentence then blamed the
   // wrong side of the comparison.
-  if (looksFrench(text)) return 'fr';
-  return looksEnglish(text) ? 'en' : null;
+  const language = looksFrench(text) ? 'fr' : looksEnglish(text) ? 'en' : null;
+  if (!language) return null;
+  // One language for the whole comparison is wrong when the text mixes two:
+  // the checks would read half of it and the report would still say they ran.
+  return mixesCoveredLanguages(text) ? 'mixed' : language;
 }
 
 /**
@@ -3997,13 +4053,20 @@ function scopeLanguage(text) {
  * document they could not read. Reporting the gap through `coverage` keeps
  * that from reading as "checked and clean".
  *
- * @param {'en'|'zh'|'fr'|null} targetLanguage
- * @param {'en'|'zh'|'fr'|null} sourceLanguage
+ * @param {'en'|'zh'|'fr'|'mixed'|null} targetLanguage
+ * @param {'en'|'zh'|'fr'|'mixed'|null} sourceLanguage
  * @returns {string|null}
  */
 function scopeLanguageGap(targetLanguage, sourceLanguage) {
-  if (targetLanguage && targetLanguage === sourceLanguage) return null;
   const advice = 'Check ownership verbs and adoption claims by hand.';
+  if (targetLanguage === 'mixed' || sourceLanguage === 'mixed') {
+    const subject = targetLanguage === 'mixed' && sourceLanguage === 'mixed'
+      ? 'The document and its sources mix'
+      : targetLanguage === 'mixed' ? 'The document mixes' : 'Its sources mix';
+    return `${subject} more than one language these checks read, so the scope-verb, bullet-drift and adoption checks did not run: ` +
+      `they compare a document with its sources one language at a time. ${advice}`;
+  }
+  if (targetLanguage && targetLanguage === sourceLanguage) return null;
   const covered = new Set(['en', 'zh', 'fr']);
   if (!covered.has(targetLanguage) || !covered.has(sourceLanguage)) {
     const targetCovered = covered.has(targetLanguage);
