@@ -2050,7 +2050,7 @@ These have no `npm run` binding — modes and agents call them with
 | `node followup-cadence.mjs [--summary]` | Follow-up cadence per active application; flags overdue entries |
 | `node followup-seed.mjs [--backfill]` | Seed `data/follow-ups.md` with a pinned first follow-up date when a row turns Applied |
 | `node reply-watch.mjs` | Classify employer replies from `data/reply-candidates.json`, match to tracker rows, print a review digest |
-| `node mailbox.mjs <dir\|labels\|query\|pending\|plan\|commit\|clean\|todo\|summary\|undo>` | Decisions for the `mailbox` mode: checks the reader's records, plans Gmail label changes (dry run), and on `commit` records them and writes `data/reply-proposals/` drops for `reply-watch.mjs`; never connects to Gmail (`modes/mailbox.md`) |
+| `node mailbox.mjs <dir\|labels\|query\|pending\|plan\|commit\|clean\|todo\|summary\|undo\|keep>` | Decisions for the `mailbox` mode: checks the reader's records, plans Gmail label changes (dry run), and on `commit` records them and writes `data/reply-proposals/` drops for `reply-watch.mjs`; never connects to Gmail (`modes/mailbox.md`) |
 | `node process-quality.mjs [--summary]` | Aggregate `[process-friction]` tags from `data/active-interviews.md` per company |
 | `node reserve-report-num.mjs [--count N]` | Atomically reserve report numbers for parallel workers (fixes the #749 race) |
 | `node agent-inbox.mjs add "..." [--supersede "prefix"]` | Append a request to the queue the agent drains at the next session start; `--supersede` first resolves pending items whose request starts with the prefix, so a recurring alert leaves one pending item |
