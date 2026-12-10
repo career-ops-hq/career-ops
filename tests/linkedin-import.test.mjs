@@ -186,6 +186,29 @@ test('digest cards: blank lines, chips and padding above the link do not shift t
   ]);
 });
 
+test('single-job alert: the preamble above the card does not become title or company', () => {
+  // A one-job alert has no separator above its only card, and the preamble
+  // ("Hi Roberto, <Company> is hiring for a … role. This is based on your
+  // alert for …") sits directly above the title. The walk collected the
+  // preamble, the greeting and a Content-ID line, so the row read company
+  // "Hi Roberto,", title "Content-ID: text-body", location = the company.
+  const text = [
+    'Hi Roberto,',
+    'Example Rail is hiring for a Technisch applicatiebeheerder CDE Connect role. Thi=',
+    's is based on your alert for ("Systeembeheerder" OR "Applicatiebeheerder").           =20',
+    'Technisch applicatiebeheerder CDE Connect',
+    'Example Rail BV',
+    'Utrecht',
+    '',
+    '58 school alumni',
+    `View job: https://www.linkedin.com/comm/jobs/view/${A}?trackingId=3Dx`,
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Technisch applicatiebeheerder CDE Connect');
+  assert.equal(offer.company, 'Example Rail BV');
+  assert.equal(offer.location, 'Utrecht');
+});
+
 test('a pasted title or company longer than the bound is cut, and one at the bound is kept', () => {
   const atLimit = 'T'.repeat(MAX_FIELD_LENGTH);
   const tooLong = `Northwind Market ${'operations '.repeat(40)}`.trim();
