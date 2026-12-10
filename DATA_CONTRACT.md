@@ -39,6 +39,8 @@ These files contain your personal data, customizations, and work product. Update
 | `opencode.json` | Your OpenCode project config (MCP servers, model, formatter, LSP) — gitignored, copy `opencode.example.json` to start |
 | `plugins.local/` | Your own / private plugins (never auto-updated) |
 | `plugins.lock` | Integrity pins + recorded consent for your enabled plugins (generated; never auto-updated) |
+| `templates.lock` | Which template packs `templates.mjs` installed, from where, with a sha256 per file. Lives in the data root; the packs themselves install under `templates/<id>/` in the checkout. Records are grouped by checkout (its path from the data root), so checkouts that share a data root do not touch each other's packs (generated; never auto-updated) |
+| `templates/<id>/*` | Files `templates.mjs` installed from a template pack, each listed in `templates.lock`. They are yours once installed: never auto-updated, and the updater's stale-file prune only deletes files upstream once shipped, which these never were. `templates.mjs add` refuses an `<id>` whose directory already exists unless the lock says it installed it. |
 | `data/applications.md` | Your application tracker (source of truth) |
 | `data/role-change-radar/*.json` | Local Role Change Radar baselines, plain-text captures, provenance, timestamps, SHA-256 hashes, comparisons and per-comparison review state. Written only by manually triggered Radar actions through `role-change-radar.mjs`, using locks and atomic replacement. Never overwrites archived reports or the tracker. Gitignored by `data/*`; deleting it loses Radar history and future-check baselines. |
 | `data/career-profile.yml` | Your source-backed Master Career Profile; written only after explicit review of imported CV facts |
@@ -206,6 +208,7 @@ These files contain system logic, scripts, templates, and instructions that impr
 | `plugin-install.mjs` / `plugin-audit.mjs` / `validate-plugin-registry.mjs` | Plugin install/audit/registry-validation utilities |
 | `templates-registry/` | Curated community template packs, one `<id>.json` per pack (the trust root) |
 | `validate-template-registry.mjs` / `lib/templates-registry.mjs` | Template-pack registry shape gate and loader |
+| `templates.mjs` / `lib/templates-install.mjs` | Template-pack CLI (list/available/add/remove) and its installer |
 | `seeds/` | Scanner seed sources: the VC portfolio fetchers (`seeds/vc-portfolios.mjs`) and the employer registry's tools: validator, inbox rules, importer and fold (`seeds/employers-*.mjs`) |
 | `config/plugins.example.yml` | Plugin activation template (seed for `config/plugins.yml`) |
 | `opencode.example.json` | OpenCode project config template (seed for `opencode.json`; ships Playwright MCP registration) |

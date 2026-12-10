@@ -5,14 +5,14 @@
 // templates/cv-template.html (name "standard"), identical to prior behavior.
 
 import { readdirSync, readFileSync, existsSync, statSync } from 'fs';
-import { resolve, dirname } from 'path';
+import { resolve, dirname, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
 import { getProfilePath, getCareerOpsRoot } from './path-resolver.mjs';
 import {
-  parseMeta, PARTIAL_SECTIONS, declaredSections, checkDeclaredSections,
+  parseMeta, PARTIAL_SECTIONS, declaredSections, checkDeclaredSections, SHIPPED_FONT_REF,
 } from './lib/template-manifest.mjs';
 
 // The manifest block and the section vocabulary live in lib/template-manifest.mjs
@@ -1165,6 +1165,19 @@ function fetchedUrls({ raw, name, media, svg, ns, frameset }) {
   return urls;
 }
 
+// A style element with another type is not CSS; browsers ignore it.
+const cssStyleBodies = (doc) => doc.styles.filter(({ tag }) => /^(?:text\/css)?$/i.test(attrValue(tag, 'type') ?? '')).map(({ body }) => body);
+
+// What generate-pdf.mjs does before the browser sees a page: each shipped font
+// becomes a data: URL. Whatever still names a local file afterwards stays one.
+const SHIPPED_FONTS_DIR = resolve(__dirname, 'fonts');
+const inlineShippedFonts = (html) => html.replace(SHIPPED_FONT_REF, (match, _quote, name) => {
+  const file = resolve(SHIPPED_FONTS_DIR, name);
+  if (!file.startsWith(SHIPPED_FONTS_DIR + sep)) return match;
+  // A name the filesystem cannot look up (ENAMETOOLONG, ENOTDIR) is not a shipped font: keep the reference.
+  try { return statSync(file, { throwIfNoEntry: false })?.isFile() ? 'url(data:,)' : match; } catch { return match; }
+});
+
 // Requests made by one scanned document, and by every iframe srcdoc inside it.
 // `inheritedBase` is the base URL of the document that holds the markup: a
 // srcdoc document inherits its parent's, and its own <base> wins. A srcdoc
@@ -1174,6 +1187,7 @@ const requestCache = new WeakMap();
 function scanRequests(doc, depth = 0, inheritedBase = new URL(DOCUMENT_URL), shallow = false) {
   if (depth === 0 && requestCache.has(doc)) return requestCache.get(doc);
   const remote = [];
+  const local = [];
   const capped = [];
   // A relative URL resolves against an absolute remote <base href>, so it is
   // a remote request too. Only the first <base> counts, as in a browser.
@@ -1204,6 +1218,20 @@ function scanRequests(doc, depth = 0, inheritedBase = new URL(DOCUMENT_URL), sha
       return false;
     }
   };
+  // A file on this machine, as opposed to a remote, data: or same-document URL.
+  const isLocal = (u, { sameDocFragment = false } = {}) => {
+    const v = normalizeUrl(u);
+    if (v === '' || v.startsWith('{{')) return false;
+    // `#id` is the page itself unless a <base> sends it to a file. In CSS url()
+    // it is always a reference inside the page, as isRemote reads it.
+    if (v.startsWith('#') && (sameDocFragment || base.href === DOCUMENT_URL)) return false;
+    try {
+      const url = new URL(v, base);
+      return url.protocol === 'file:' && (url.host === '' || url.host === 'localhost');
+    } catch {
+      return false;
+    }
+  };
   for (const tagInfo of doc.tags) {
     const { raw, name, ns, media } = tagInfo;
     // An svg or math iframe is a foreign element and loads no srcdoc (probed).
@@ -1214,30 +1242,34 @@ function scanRequests(doc, depth = 0, inheritedBase = new URL(DOCUMENT_URL), sha
         else if (depth < MAX_SRCDOC_DEPTH) {
           const inner = scanRequests(scanHtml(srcdoc), depth + 1, base);
           remote.push(...inner.remote);
+          local.push(...inner.local);
           capped.push(...inner.capped);
         } else {
           const innerDoc = scanHtml(srcdoc);
           const inner = scanRequests(innerDoc, depth + 1, base, true);
+          local.push(...inner.local);
           if (inner.remote.length || inner.capped.length || LOCAL_RULES.some(({ detect }) => detect(innerDoc).length)) capped.push(excerpt(raw));
         }
       }
     }
-    if (fetchedUrls(tagInfo).some((u) => isRemote(u))) remote.push(excerpt(raw));
+    const urls = fetchedUrls(tagInfo);
+    if (urls.some((u) => isRemote(u))) remote.push(excerpt(raw));
+    local.push(...urls.filter((u) => isLocal(u)).map((u) => excerpt(u)));
   }
   // Only CSS-bearing content: <style> bodies and style="" values. A title or
   // visible text that happens to contain url(...) is prose, not a request.
-  const sources = doc.styles
-    // A style element with another type is not CSS; browsers ignore it.
-    .filter(({ tag }) => /^(?:text\/css)?$/i.test(attrValue(tag, 'type') ?? ''))
-    .map(({ body }) => body);
+  const sources = cssStyleBodies(doc);
   for (const { raw } of doc.tags) {
     const inline = attrValue(raw, 'style');
     if (inline) sources.push(inline);
   }
   for (const source of sources) {
-    for (const u of cssRequestUrls(source)) if (isRemote(u, { sameDocFragment: true })) remote.push(excerpt(`url(${u})`));
+    for (const u of cssRequestUrls(source)) {
+      if (isRemote(u, { sameDocFragment: true })) remote.push(excerpt(`url(${u})`));
+      else if (isLocal(u, { sameDocFragment: true })) local.push(excerpt(u));
+    }
   }
-  const result = { remote, capped };
+  const result = { remote, local, capped };
   if (depth === 0) requestCache.set(doc, result);
   return result;
 }
@@ -1297,6 +1329,21 @@ function documentsIn(doc, depth = 0) {
   }
   if (depth === 0) nestedDocuments.set(doc, docs);
   return docs;
+}
+
+/**
+ * The local files a template asks the renderer to load: stylesheets, images,
+ * fonts and the rest, except the fonts career-ops ships. Not a renderLint rule,
+ * because a user's own template may sit beside its files; a template pack
+ * installs only the HTML it declares (#5953).
+ *
+ * @param {string} path Template file to read.
+ * @returns {string[]} one URL per reference, empty when the file cannot be read
+ */
+export function localReferences(path) {
+  let html;
+  try { html = readFileSync(path, 'utf-8'); } catch { return []; } // renderLint reports the read error
+  return scanRequests(scanHtml(inlineShippedFonts(html))).local;
 }
 
 const RENDER_RULES = [

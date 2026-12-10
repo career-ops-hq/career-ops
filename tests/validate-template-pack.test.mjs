@@ -220,3 +220,99 @@ test('--help prints usage and does not validate', () => {
   assert.match(r.stdout, /Usage: node validate-template-pack\.mjs/);
   assert.doesNotMatch(r.stdout, /✓/);
 });
+
+// The installer copies only the declared HTML, so a file it asks for beside
+// itself never arrives and the CV renders without it (#5953).
+const styled = (head) => pack(basePack(), {
+  'templates/cv-template.plain.html': CV.replace('<body>', `<head>${head}</head><body>`),
+  'templates/theme.css': 'body{color:red}',
+});
+
+test('a template that loads a local file is refused', () => {
+  for (const head of [
+    '<link rel="stylesheet" href="theme.css">',
+    '<LINK REL="alternate STYLESHEET" HREF=./theme.css>',
+    '<link rel="stylesheet" href="theme&#46;css">',
+    '<style>@import "theme.css";</style>',
+    '<style>@import url(theme.css);</style>',
+    '<style>@import url("theme.css") screen;</style>',
+    '</head><body><img src="theme.png">',
+    '</head><body><img srcset="theme.png 2x">',
+    '</head><body><div style="background:url(theme.png)">x</div>',
+    '<style>body{background:url("../theme.png")}</style>',
+    '<style>@font-face{font-family:x;src:url("./fonts/theme.woff2")}</style>',
+    '<style>@font-face{font-family:x;src:url("fonts/dm-sans-latin.woff2")}</style>',
+    '<style>@font-face{font-family:x;src:url("./fonts/../theme.css")}</style>',
+    '</head><body><img src="./fonts/dm-sans-latin.woff2" alt="theme">',
+    '</head><body><iframe srcdoc="<img src=theme.png>"></iframe>',
+  ]) {
+    has(validatePack(styled(head)), /cv-template\.plain\.html: local-file: .*(theme|dm-sans)/);
+  }
+});
+
+test('a font spelling the renderer does not inline is refused', () => {
+  for (const src of [
+    "URL('./fonts/dm-sans-latin.woff2')",
+    'url("./fonts/\\64 m-sans-latin.woff2")',
+    'url(./fonts/dm-sans\\-latin.woff2)',
+    "image-set('./fonts/dm-sans-latin.woff2' 1x)",
+  ]) {
+    has(validatePack(styled(`<style>@font-face{font-family:x;src:${src}}</style>`)), /cv-template\.plain\.html: local-file: .*dm-sans/);
+  }
+});
+
+test('a #fragment is a local file when a local <base> points it at one', () => {
+  for (const head of [
+    '<base href="file:///tmp/theme.svg"></head><body><img src="#logo">',
+    '<base href="theme.svg"></head><body><svg><image href="#logo"/></svg>',
+  ]) {
+    has(validatePack(styled(head)), /cv-template\.plain\.html: local-file: #logo/);
+  }
+  for (const head of [
+    '</head><body><img src="#logo">',
+    '<base href="https://example.com/"><style>p{fill:url(#theme)}</style>',
+    '<base href="theme.svg"><style>p{filter:none;mask:url(#theme)}</style>',
+  ]) {
+    assert.deepEqual(validatePack(styled(head)).filter((p) => /local-file/.test(p)), [], head);
+  }
+});
+
+// Only the declared HTML is installed, so section partials never arrive: a
+// template that declares them cannot be resolved, and one that merely ships
+// them renders with the built-in sections instead.
+test('a template that declares or ships section partials is refused', () => {
+  for (const declared of ['sections: experience', 'sections: all', 'sections:']) {
+    const dir = pack(basePack(), {
+      'templates/cv-template.plain.html': `<!-- career-ops-template\n${declared}\n-->\n${CV}`,
+      'templates/sections/experience.html': '<div></div>',
+    });
+    has(validatePack(dir), /cv-template\.plain\.html: sections: /);
+  }
+  const undeclared = pack(basePack(), { 'templates/sections/experience.html': '<div></div>' });
+  has(validatePack(undeclared), /cv-template\.plain\.html: sections: /);
+  const declaredOnly = pack(basePack(), { 'templates/cv-template.plain.html': `<!-- career-ops-template\nsections: experience\n-->\n${CV}` });
+  has(validatePack(declaredOnly), /cv-template\.plain\.html: sections: /);
+});
+
+test('a font name too long for the filesystem is reported, and in a comment ignored, never thrown', () => {
+  const long = `${'a'.repeat(300)}.woff2`;
+  const active = `<style>@font-face{font-family:x;src:url('./fonts/${long}')}</style>`;
+  has(validatePack(styled(active)), /cv-template\.plain\.html: local-file: /);
+  assert.deepEqual(validatePack(styled(`<!-- url('./fonts/${long}') -->`)), []);
+});
+
+test('inline CSS, data: URLs, placeholders and the shipped fonts are not local files', () => {
+  for (const head of [
+    '<style>body{color:red}</style>',
+    "<style>@font-face{font-family:x;src:url('./fonts/dm-sans-latin.woff2') format('woff2')}</style>",
+    '<style>/* @import "theme.css"; */ p::after{content:"@import url(theme.css)"}</style>',
+    '<style>@import url("data:text/css,body{}");</style>',
+    '<link rel="stylesheet" href="data:text/css,body{}">',
+    '<link rel="icon" href="theme.css">',
+    '</head><body><img src="{{PHOTO}}"><a href="theme.html">x</a>',
+    '</head><body><svg><rect fill="url(#theme)"/></svg>',
+  ]) {
+    assert.deepEqual(validatePack(styled(head)), [], head);
+  }
+});
+
