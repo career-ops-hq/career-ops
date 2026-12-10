@@ -14,9 +14,10 @@
  * Zero LLM. The report only reads. It writes nothing, and no tracker
  * column is added (issue #5412).
  *
- * Recognized dates, each introduced by `closes`, `closing date`, `closing`,
- * `deadline` or `apply by` (optionally followed by `:`, `on`, `by`, `is` and a
- * weekday name):
+ * Recognized dates, each introduced by `closes`, `close`, `closing date`,
+ * `closing`, `deadline`, `apply by`, `apply before`, `last date` (optionally
+ * `last date to apply`), `due by` or `open until` (optionally followed by `:`,
+ * `on`, `by`, `is` and a weekday name):
  *   - ISO              2026-10-22
  *   - Mon D, YYYY      Oct 22, 2026   (month names or 3-letter abbreviations)
  *   - Mon D            Oct 22         (this year, or next year when the date
@@ -89,8 +90,12 @@ const MONTH_RE = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|
 
 // `closing date` is listed before `closing` so the longer form wins at the same
 // position; `closed` is deliberately not a marker (it states a past fact, with
-// no date a reader could act on).
-const MARKER_RE = /\b(closes|closing\s+date|closing|deadline|apply\s+by)\b/gi;
+// no date a reader could act on). A plural subject puts the verb in the plural
+// ("applications close"), and the same deadline is also written "apply before",
+// "last date to apply", "due by" and "open until", so those read too. Like
+// `closing`, a bare `close` with no date after it is not a marker ("close the
+// loop").
+const MARKER_RE = /\b(closes|close|closing\s+date|closing|deadline|apply\s+before|apply\s+by|last\s+date(?:\s+to\s+apply)?|due\s+by|open\s+until)\b/gi;
 const LEAD_IN_RE = new RegExp(
   '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)\\s+)*'
   + '(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\\.?,?\\s+)?',
@@ -192,7 +197,7 @@ export function extractClosingDates(text, today, { strictMarkers = true } = {}) 
       dates.push({ date: isoDay(read.date), form: read.form, marker });
     } else if (read && read.unparsed) {
       unparsed.push({ marker, text: `${match[0]}${after}`.slice(0, 48).trim(), reason: read.unparsed });
-    } else if (strictMarkers && marker !== 'closing') {
+    } else if (strictMarkers && marker !== 'closing' && marker !== 'close') {
       unparsed.push({ marker, text: `${match[0]}${after}`.slice(0, 48).trim(), reason: 'no date after marker' });
     }
   }
