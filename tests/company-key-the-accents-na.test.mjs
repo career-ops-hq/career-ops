@@ -88,3 +88,12 @@ test('a generic descriptor after N.A. does not hide the association suffix', () 
   assert.equal(normalizeCompanyName('Acme Bank, N.A. Holdings'), normalizeCompanyName('Acme Bank, N.A.'));
   assert.notEqual(normalizeCompanyName('Groupe NA Holdings'), normalizeCompanyName('Groupe'));
 });
+
+test('a parenthetical before The still folds the article', () => {
+  assert.equal(normalizeCompanyName('(US) The Acme'), 'acme');
+});
+
+test('a bare The with a parenthetical keeps a non-empty key', () => {
+  assert.equal(normalizeCompanyName('The (US)'), 'the');
+  assert.equal(normalizeCompanyName('The'), 'the');
+});

@@ -222,7 +222,10 @@ export function stripCjkEdgeForms(rawKey, collected = null) {
 }
 
 function stripEdgeFormsAndCollect(name) {
-  const pre = foldCompanyText(name)
+  const folded = foldCompanyText(name);
+  // Folding "The" off "The (US)" leaves only a parenthetical, which the strip
+  // below empties; keep the original so a bare "The" keeps a non-empty key.
+  const pre = (folded.replace(/\([^)]*\)/g, '').trim() ? folded : String(name ?? ''))
     // NFKC before folding so full-width and half-width spellings of the same
     // name compare equal, matching the shared normalizeTextKey() contract.
     .normalize('NFKC')
