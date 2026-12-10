@@ -178,6 +178,10 @@ const PARSE_CASES = [
   ['With over 25 years of experience serving clients, Acme is a trusted partner.', 'none', null, false, 'none stated'],
   ['Acme brings 12 years of experience in industrial automation.', 'none', null, false, 'none stated'],
   ['Backed by 18 years of experience, Acme delivers.', 'none', null, false, 'none stated'],
+  // The owner follows a later comma when the fields are a list.
+  ['With over 25 years of experience in finance, technology and consulting, Acme is a trusted partner.', 'none', null, false, 'none stated'],
+  ['With 30 years in banking, insurance, and wealth management, Acme Partners helps clients grow.', 'none', null, false, 'none stated'],
+  ['With 5+ years of experience in finance, technology and consulting, you will lead the plan.', 'stated', 5, true, '5+'],
   ['With 5+ years of experience in finance, you will own the model.', 'stated', 5, true, '5+'],
   ['The candidate has 6 years of experience in audit.', 'stated', 6, true, '6+'],
   ['Typically has 15+ years of Industry Experience with 10+ years of Program Management Experience.', 'stated', 10, true, '10/15+'],

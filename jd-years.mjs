@@ -116,7 +116,8 @@ const MENTION_RE = new RegExp(
 // after it: "$100K a year, depending on experience" is pay, not a bar.
 const SINGLE_YEAR_RE = /\b(?:a|an|one)\s+(?:full\s+)?year\b/gi;
 // A tens word right before a single-year match: the "one" is the tail of a
-// compound dropped by the 20-year cutoff ("twenty-one year"), not a bar.
+// compound the main pattern already read whole ("twenty-one year"), not a
+// second, one-year bar.
 const TENS_BEFORE_YEAR_RE = new RegExp(`(?:${TENS_WORDS.join('|')})[\\s\\u2013\\u2014-]+$`, 'i');
 const SINGLE_YEAR_TRAIL = /^(?:'s|')?(?:\s+(?:of\s+)?(?:[\w/&-]+\s+){0,3}?(?:experience|exp)\b|\s+(?:in|as|working|managing|leading)\b)/i;
 
@@ -159,10 +160,16 @@ const THIRD_PARTY_OBJECT = /\b(?:manag\w*|lead|leading|supervis\w*|support\w*|se
 const OWNER_HAS_LEAD = /(?:^|[^\w])(?:(?:[Tt]he\s+|[Oo]ur\s+)?(?:company|firm|team|business|organi[sz]ation|group|practice)|(?!(?:OR|AND|Or|And|But|Also|Then|Still|You|We|I|It|They|He|She|Who|That|This|Which|Someone|Anyone|Candidates?|Applicants?)\b)(?![A-Z][a-z]*ly\b)[A-Z][\w&.'-]*)\s+(?:brings|has|boasts|offers|combines|draws on|leverages|carries)\s+(?:over\s+|more than\s+|nearly\s+|almost\s+|some\s+)?$/;
 const FRONTED_LEAD = /^\s*(?:with|backed by|drawing on|built on|bringing|over|for)\b/i;
 const FRONTED_OWNER_CLAUSE = /^,\s*(?:the\s+)?[A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*)*\s+(?:is|are|was|has|have|delivers?|leads?|provides?|helps?|serves?|offers?|builds?|remains?|continues?|brings?|combines?)\b/;
+// The fronted phrase ends at whichever comma the main clause follows, not
+// at the first one: "With over 25 years of experience in finance, technology
+// and consulting, Acme is..." lists fields before the owner is named.
 function ownedBySomeoneElse(sentence, at) {
   if (OWNER_HAS_LEAD.test(sentence.slice(Math.max(0, at - 40), at))) return true;
-  const comma = sentence.indexOf(',');
-  return comma > at && FRONTED_LEAD.test(sentence) && FRONTED_OWNER_CLAUSE.test(sentence.slice(comma));
+  if (!FRONTED_LEAD.test(sentence)) return false;
+  for (let comma = sentence.indexOf(',', at); comma !== -1; comma = sentence.indexOf(',', comma + 1)) {
+    if (FRONTED_OWNER_CLAUSE.test(sentence.slice(comma))) return true;
+  }
+  return false;
 }
 const COMPANY_VOICE = /\b(?:[Ww]e|[Ww]e've|[Ww]e're|[Oo]ur|us)\b/;
 const CANDIDATE_HAS = /\byou(?:'ve| have| bring| possess|'ll (?:need|have|bring)| will (?:need|have|bring)| should have| must have)\b/i;
@@ -235,10 +242,11 @@ const ZH_EXPERIENCE = /经验|经历|工作年限|从业|工龄|經驗|經歷|�
 const ZH_CEILING_LEAD = /(?:不超过|不多于|(?<!不)少于|(?<!不)低于|小于|最多|不满|未满|不足)\s*$/;
 const ZH_CEILING_TRAIL = /^\s*(?:及)?(?:以下|以内|之内)/;
 const ZH_WINDOW_LEAD = /(?:近|过去|未来|今后|此前|每|满|過去|未來)\s*$/;
-// The company's own history, or other people's experience. A bare 团队 is the
+// The company's own history, or other people's experience: the company as the
+// subject, with any of its history verbs ("公司深耕行业25年"). A bare 团队 is the
 // subject only when the verb follows it at once ("团队拥有10年以上行业经验");
 // "团队希望候选人拥有10年经验" is about the candidate.
-const ZH_NOT_CANDIDATE_LEAD = /(?:成立|创立|创办|上市|运营|深耕|沉淀|平均|創立|創辦)(?:已|了|至今|已经|已有|超过|逾)*\s*$|(?:我们|我司|本公司|公司|团队成员|创始人|创始团队|我們)[^，,；;。]{0,8}(?:拥有|具有|积累|有)[^，,；;。]{0,6}$|(?:团队|團隊)(?:已|已经|共|均|都)?(?:拥有|具有|具备|积累了?|有|擁有)[^，,；;。]{0,6}$/;
+const ZH_NOT_CANDIDATE_LEAD = /(?:成立|创立|创办|上市|运营|深耕|沉淀|平均|創立|創辦)(?:已|了|至今|已经|已有|超过|逾)*\s*$|(?:我们|我司|本公司|公司|集团|团队成员|创始人|创始团队|我們|集團)[^，,；;。]{0,8}(?:拥有|具有|积累|有|深耕|沉淀|扎根|专注|成立|创立|运营|擁有|專注)[^，,；;。]{0,6}$|(?:团队|團隊)(?:已|已经|共|均|都)?(?:拥有|具有|具备|积累了?|有|擁有)[^，,；;。]{0,6}$/;
 // A contract, service or probation term: "合同期5年以上", "服务期不少于3年".
 // The word has to name the term itself, right before the figure:
 // "合同管理5年以上工作经验" is experience in managing contracts.
@@ -618,7 +626,7 @@ function zhMentionsIn(sentence, sectionKind) {
     const end = at + m[0].length;
     const floor = zhNumber(m[1]);
     const ceiling = m[3] ? zhNumber(m[3]) : null;
-    if (Number.isNaN(floor) || Number.isNaN(ceiling) || floor > 20) continue;
+    if (Number.isNaN(floor) || Number.isNaN(ceiling)) continue;
     const clause = clauseAround(sentence, at, end);
     const lead = sentence.slice(clause.start, at);
     const trail = sentence.slice(end, clause.close);

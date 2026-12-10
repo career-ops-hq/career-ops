@@ -38,6 +38,9 @@ const CASES = [
   ['团队希望候选人拥有10年经验', 'stated', 10, null, true, '10+'],
   ['合同管理5年以上工作经验', 'stated', 5, null, true, '5+'],
   ['十五年以上从业经验', 'stated', 15, null, true, '15+'],
+  // No size cap: a figure above 20 is read whole, whose it is decides.
+  ['需要25年以上工作经验', 'stated', 25, null, true, '25+'],
+  ['二十五年以上从业经验', 'stated', 25, null, true, '25+'],
   ['两年以上工作经验', 'stated', 2, null, true, '2+'],
   ['2.5年以上工作经验', 'stated', 2.5, null, true, '2.5+'],
   ['5年后端开发经验', 'stated', 5, null, true, '5+'],
@@ -89,6 +92,10 @@ const NOT_A_BAR = [
   '我们团队拥有10年行业经验',             // the team's experience
   '团队成员平均8年经验',
   '团队拥有10年以上行业经验',
+  '公司成立30年，拥有丰富的行业经验',
+  '我们团队拥有25年行业经验',
+  '公司深耕行业25年以上，经验丰富',
+  '公司深耕行业10年以上，经验丰富',           // the same at any size
   '5年内有相关经验',                      // a time window
   '近3年有互联网行业经验',
   '过去五年的项目经验',
