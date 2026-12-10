@@ -202,6 +202,20 @@ export const BOT_CHALLENGE_PATTERNS = [
   /\bray id\b/i,
   /\bcf-ray\b/i,
   /please complete the security check/i,
+  // The walls that are not Cloudflare. Without these, a vendor denial page falls
+  // through to the content heuristics below, and which one it lands on depends
+  // only on how much boilerplate the vendor prints around the denial: a short one
+  // reads as insufficient_content, a long one as no_apply_control. Neither is a
+  // challenge code, so liveness-browser.isChallengeResult() never offers the
+  // headed-browser retry that clears a Cloudflare wall, and openrouter-runner's
+  // UNREADABLE_PAGE_CODES lets the long shape through to be judged as if it were
+  // the posting. Match the interstitial's own wording, not the vendor name: a
+  // posting hosted by a bot-protection company names these vendors on purpose.
+  /access to this page has been denied/i, // PerimeterX / HUMAN
+  /incapsula incident id/i, // Imperva / Incapsula
+  /protected by datadome/i, // DataDome
+  /sucuri website firewall/i, // Sucuri
+  /unusual traffic from your computer network/i, // generic anti-automation access denied
 ];
 
 // Cloudflare titles its own interstitials, whatever the site's branding in the

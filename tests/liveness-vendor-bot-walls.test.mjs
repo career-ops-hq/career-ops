@@ -1,0 +1,105 @@
+// Non-Cloudflare anti-bot walls must read as a challenge, not as content.
+//
+// classifyLiveness() only recognises Cloudflare-flavoured interstitials. Every
+// other vendor's denial page falls through to the content heuristics, and which
+// one it lands on depends only on how much chrome the vendor prints around the
+// denial:
+//
+//   short denial body  -> insufficient_content ("likely nav/footer only")
+//   long denial body   -> no_apply_control  ("content present but no apply control")
+//
+// Neither is a challenge code, so two consumers mis-handle the page:
+//
+//   liveness-browser.mjs isChallengeResult() gates the headed-browser retry on
+//   bot_challenge/access_blocked, so the escape hatch that clears a Cloudflare
+//   wall never runs for a PerimeterX or Imperva wall.
+//
+//   openrouter-runner.mjs UNREADABLE_PAGE_CODES (bot_challenge,
+//   redirected_off_posting, sign_in_required) decides whether a page is too
+//   unreadable to judge, so a long denial page is handed to the model as if it
+//   were the posting body.
+//
+// The same class of page is already refused on the archive side
+// (check-jd-archive.mjs NON_CONTENT_MARKERS, see #8939); this covers the
+// liveness side, which decides a posting's status and gates the retry.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { classifyLiveness } from '../liveness-core.mjs';
+import { isChallengeResult } from '../liveness-browser.mjs';
+
+const POSTING_URL = 'https://acme.example/jobs/senior-backend-engineer';
+
+// A denial body padded with the boilerplate these vendors print around it, so the
+// page is comfortably over MIN_CONTENT_CHARS. Without the challenge check this is
+// the shape that reads as `no_apply_control` instead of a wall.
+const PADDING = 'This page is protected by security software. If you are a visitor of this '
+  + 'website, please complete the verification below to continue. Your support ID is 12345678 '
+  + 'and the incident was logged automatically for the site owner to review later today.';
+
+const DENIAL_PAGES = {
+  'PerimeterX / HUMAN': 'Access to this page has been denied because we believe you are using '
+    + 'automation tools to browse this website. Reference ID: 6f2c1a30-9b2e-11ef-8f1a-0242ac120002',
+  'Imperva / Incapsula': 'Request unsuccessful. Incapsula incident ID: '
+    + '1234-5678901234567890-987654321',
+  'DataDome': 'Please enable JS and disable any ad blocker. This page is protected by DataDome.',
+  'Sucuri': 'Sucuri WebSite Firewall - Access Denied. You are not allowed to access the '
+    + 'requested page.',
+  'anti-automation access denied': 'Our systems have detected unusual traffic from your computer '
+    + 'network. This page checks to see if it is really you sending the requests, and not a robot.',
+};
+
+const classify = (bodyText, extra = {}) => classifyLiveness({
+  status: 200,
+  requestedUrl: POSTING_URL,
+  finalUrl: POSTING_URL,
+  bodyText,
+  applyControls: [],
+  expectedTitle: 'Senior Backend Engineer',
+  ...extra,
+});
+
+for (const [vendor, denial] of Object.entries(DENIAL_PAGES)) {
+  test(`${vendor}: a short denial page is a bot challenge, not missing content`, () => {
+    const verdict = classify(denial);
+    assert.equal(verdict.result, 'uncertain');
+    assert.equal(verdict.code, 'bot_challenge', `got ${verdict.code}: ${verdict.reason}`);
+  });
+
+  test(`${vendor}: a long denial page is a bot challenge, not a posting with no apply control`, () => {
+    const verdict = classify(`${denial} ${PADDING} ${PADDING}`);
+    assert.equal(verdict.result, 'uncertain');
+    assert.equal(verdict.code, 'bot_challenge', `got ${verdict.code}: ${verdict.reason}`);
+  });
+
+  test(`${vendor}: the challenge code reaches the headed-browser retry`, () => {
+    assert.equal(isChallengeResult(classify(`${denial} ${PADDING}`)), true);
+  });
+}
+
+// The vendor names themselves are ordinary words in this industry: a posting
+// hosted BY a bot-protection company talks about its own product. Naming a vendor
+// is not a wall; the interstitial phrasing is what makes it one.
+test('a real posting that names a bot-protection vendor is still a live posting', () => {
+  const body = 'DataDome is hiring a Senior Backend Engineer to scale our bot protection '
+    + 'platform. You will work on the detection pipeline that separates real users from '
+    + 'automation, and on the challenge pages our customers see. We also benchmark against '
+    + 'PerimeterX, Imperva and Sucuri. Our systems detect unusual traffic from a computer '
+    + 'network and score it in real time.';
+  const verdict = classifyLiveness({
+    status: 200,
+    requestedUrl: POSTING_URL,
+    finalUrl: POSTING_URL,
+    bodyText: body,
+    applyControls: ['Apply for this job'],
+    expectedTitle: 'Senior Backend Engineer',
+  });
+  assert.equal(verdict.result, 'active', `got ${verdict.code}: ${verdict.reason}`);
+});
+
+test('a long denial page with no apply control is never closure evidence', () => {
+  const verdict = classify(`${DENIAL_PAGES['Imperva / Incapsula']} ${PADDING}`);
+  assert.notEqual(verdict.result, 'expired');
+  assert.equal(isChallengeResult(verdict), true);
+});
