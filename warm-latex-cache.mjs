@@ -31,6 +31,7 @@ import { spawnSync } from 'child_process';
 import { tmpdir, homedir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
+import { isMainModule } from './lib/is-main-module.mjs';
 import { hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { resolveLatexEngine } from './generate-latex.mjs';
 import {
@@ -144,7 +145,7 @@ function main(argv = process.argv.slice(2)) {
   return ok ? 0 : 1;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMainModule(import.meta.url)) {
   process.exit(main());
 }
 
