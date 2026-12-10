@@ -1713,7 +1713,11 @@ export default {
       }
       if (allPlaceholders.length > 0) {
         const stopCause = stoppedByTime ? `${Math.round(WORKDAY_SOFT_BUDGET_MS / 1000)}s time budget` : `${MAX_DETAIL_REQUESTS}-request cap`;
-        const capped = pending.length > attempted ? `, ${pending.length - attempted} left unresolved by the ${stopCause}` : '';
+        // The deadline can also cut off the last pending request, which leaves
+        // nothing unattempted to count and is still a time-budget shortfall.
+        const capped = pending.length > attempted
+          ? `, ${pending.length - attempted} left unresolved by the ${stopCause}`
+          : stoppedByTime ? `, stopped by the ${stopCause}` : '';
         const unreadable = failed - gone > 0 ? `, ${failed - gone} detail document(s) unreadable` : '';
         const removed = gone > 0 ? `, ${gone} posting(s) no longer listed (404)` : '';
         const unroutable = unaddressable > 0 ? `, ${unaddressable} with no site-relative path` : '';
