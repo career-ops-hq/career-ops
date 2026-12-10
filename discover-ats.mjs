@@ -57,11 +57,14 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { DEFAULT_SMALL_THRESHOLD, isSmallBoard, smallBoardDetail } from './lib/small-board.mjs';
 import { findBlacklistEntry, loadBlacklist } from './scan.mjs';
 import { BOARD_URL_BUILDERS, SLUG_RE } from './lib/ats-board-url.mjs';
+import { resolveBlocklistPath } from './lib/blocklist-path.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || join(DATA_ROOT, 'portals.yml');
-const BLACKLIST_PATH = process.env.CAREER_OPS_BLACKLIST || join(DATA_ROOT, 'data', 'blacklist.md');
+// data/blocklist.md when the user has renamed the list, data/blacklist.md
+// otherwise, and CAREER_OPS_BLOCKLIST / CAREER_OPS_BLACKLIST when set (#8638).
+const BLACKLIST_PATH = resolveBlocklistPath(DATA_ROOT);
 
 // Safe charset for a slug that will be interpolated into an ATS URL. Consistent
 // with the SLUG_RE guard in scan-ats-full.mjs and seeds/vc-portfolios.mjs — a

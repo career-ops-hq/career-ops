@@ -1277,7 +1277,24 @@ reserve_report_num_retrying() {
   return 1
 }
 
-# Print the hold line for a posting on data/blacklist.md, or nothing (#8735).
+# The candidate's do-not-apply list, resolved the way the CLI resolves it
+# (lib/blocklist-path.mjs, #8638): an explicit CAREER_OPS_BLOCKLIST or
+# CAREER_OPS_BLACKLIST, then data/blocklist.md when the user has renamed the
+# file, then data/blacklist.md. Prints the path; it may not exist, which means
+# no gate.
+blacklist_path() {
+  local override="${CAREER_OPS_BLOCKLIST:-${CAREER_OPS_BLACKLIST:-}}"
+  if [[ -n "$override" ]]; then
+    printf '%s' "$override"
+  elif [[ -f "$DATA_ROOT/data/blocklist.md" ]]; then
+    printf '%s' "$DATA_ROOT/data/blocklist.md"
+  else
+    printf '%s' "$DATA_ROOT/data/blacklist.md"
+  fi
+}
+
+# Print the hold line for a posting on the candidate's do-not-apply list
+# (data/blocklist.md or data/blacklist.md), or nothing (#8735).
 # scan.mjs owns the match (#1742): a domain rule against the URL's host, a
 # company rule against the company in the notes, read the way --company reads
 # them (batch/company-scope.mjs). The URL and notes reach node as argv, never
@@ -1295,7 +1312,7 @@ blacklist_hold_line() {
       const reason = entry.reason ? `: ${one(entry.reason)}` : "";
       process.stdout.write(`blacklist "${one(entry.company)}"${since}${reason} - rerun in a session with "evaluate anyway" to evaluate`);
     }
-  ' "$PROJECT_DIR" "$DATA_ROOT/data/blacklist.md" "$1" "$2"
+  ' "$PROJECT_DIR" "$3" "$1" "$2"
 }
 
 # Process a single offer
@@ -1315,7 +1332,9 @@ process_offer() {
   # 1.4). No file means no gate; a check that cannot run leaves the offer
   # pending.
   local blacklist_hold=""
-  if [[ -f "$DATA_ROOT/data/blacklist.md" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes"); then
+  local blacklist_file
+  blacklist_file=$(blacklist_path)
+  if [[ -f "$blacklist_file" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes" "$blacklist_file"); then
     echo "    ❌ Blacklist check failed for offer id=$id — leaving it pending for next run." >&2
     return 1
   fi
