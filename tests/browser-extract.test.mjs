@@ -217,15 +217,18 @@ try {
     fail(`normalizeWorkdayJob => ${JSON.stringify(wd)}`);
   }
 
-  // canApply:false is a liveness signal and must reach the JD text.
+  // canApply:false is a closure, returned as one: no JD text a caller could
+  // score as live, and the served JD kept apart for the archive.
   const closed = normalizeWorkdayJob(
     { jobPostingInfo: { title: 'X', jobDescription: '<p>Body</p>', canApply: false } },
     'https://acme.wd5.myworkdayjobs.com/External/job/Loc/X_1',
   );
-  if (closed && closed.text.includes('Applications closed (canApply: false)')) {
-    pass('normalizeWorkdayJob surfaces canApply: false');
+  const closedNoBody = normalizeWorkdayJob({ jobPostingInfo: { title: 'X', canApply: false } }, 'https://acme.wd5.myworkdayjobs.com/External/job/Loc/X_1');
+  if (closed?.closed === true && closed.text === '' && closed.evidence === 'Workday canApply: false'
+      && closed.closedPostingText === 'Body' && closedNoBody?.closed === true) {
+    pass('normalizeWorkdayJob returns canApply: false as a structured closure, with or without a description');
   } else {
-    fail(`normalizeWorkdayJob canApply => ${JSON.stringify(closed)}`);
+    fail(`normalizeWorkdayJob canApply => ${JSON.stringify({ closed, closedNoBody })}`);
   }
 
 
@@ -246,7 +249,8 @@ try {
         && facts.jobPostingInfo.externalPath === info.externalPath
         && (state === 'boolean' ? facts.jobPostingInfo.canApply === value : !Object.hasOwn(facts.jobPostingInfo, 'canApply'))
         && !JSON.stringify(facts).includes('fictional-not-forwarded') && !Object.hasOwn(facts, 'open')
-        && normalized.text.includes('Applications closed') === (value === false)) {
+        && (value === false ? normalized.closed === true && normalized.text === ''
+          : !normalized.closed && normalized.text.includes('Own a fictional product.'))) {
       pass(`Workday parsed ${label} canApply and actual identity fields survive without inferred open status`);
     } else fail(`Workday ${label} source facts => ${JSON.stringify(normalized)}`);
   }
@@ -445,18 +449,19 @@ try {
   if (srNulls.every((v) => v === null)) pass('normalizeSmartRecruitersJob returns null without a description body');
   else fail(`normalizeSmartRecruitersJob nulls => ${JSON.stringify(srNulls)}`);
 
-  // A closed posting can still ship its ad. The marker carries `active: false`
-  // with the text, the way Workday carries `canApply: false`.
+  // A closed posting can still ship its ad. `active: false` is returned as a
+  // structured closure, the way Workday returns `canApply: false`.
   const srAd = { sections: { jobDescription: { title: 'Job Description', text: '<p>Own the API.</p>' } } };
   const srClosed = normalizeSmartRecruitersJob({ name: 'X', active: false, jobAd: srAd }, 'https://x/1');
   const srOpen = normalizeSmartRecruitersJob({ name: 'X', active: true, jobAd: srAd }, 'https://x/1');
   const srUnflagged = normalizeSmartRecruitersJob({ name: 'X', jobAd: srAd }, 'https://x/1');
-  if (srClosed?.text.startsWith('Applications closed (active: false)')
-      && srClosed.text.includes('Own the API.')
-      && srOpen?.text.includes('Own the API.')
-      && !srOpen.text.includes('Applications closed')
-      && srUnflagged?.text === srOpen.text) {
-    pass('normalizeSmartRecruitersJob keeps an inactive posting with an Applications closed marker; active or unflagged ones carry none');
+  const srClosedNoAd = normalizeSmartRecruitersJob({ name: 'X', active: false, jobAd: { sections: {} } }, 'https://x/1');
+  if (srClosed?.closed === true && srClosed.text === '' && srClosed.evidence === 'SmartRecruiters active: false'
+      && srClosed.closedPostingText.includes('Own the API.')
+      && srClosedNoAd?.closed === true
+      && srOpen?.text.includes('Own the API.') && !srOpen.closed
+      && srUnflagged?.text === srOpen.text && !srUnflagged.closed) {
+    pass('normalizeSmartRecruitersJob returns an inactive posting as a structured closure; active or unflagged ones are live JDs');
   } else {
     fail(`normalizeSmartRecruitersJob active flag => ${JSON.stringify({ srClosed, srOpen, srUnflagged })}`);
   }
@@ -478,9 +483,10 @@ try {
     fail(`normalizeZohoJob => ${JSON.stringify(zoho)}`);
   }
   const zohoLocked = normalizeZohoJob(zohoFixture('zoho-recruit-detail-locked.html'), '100000000009803001', ZOHO_URL);
-  if (zohoLocked?.text.includes('Location: New Britain, United States')
-      && zohoLocked.text.includes('Applications closed (the career site shows the posting as filled)')) {
-    pass('normalizeZohoJob surfaces a filled posting as closed');
+  if (zohoLocked?.closed === true && zohoLocked.text === ''
+      && zohoLocked.evidence === 'Zoho Recruit shows the posting as filled'
+      && zohoLocked.closedPostingText.includes('Location: New Britain, United States')) {
+    pass('normalizeZohoJob returns a filled posting as a structured closure');
   } else {
     fail(`normalizeZohoJob locked => ${JSON.stringify(zohoLocked)}`);
   }

@@ -126,6 +126,30 @@ export function compactText(s, cap = JD_TEXT_CAP) {
 }
 
 /**
+ * The one result a JD reader returns when the posting's own source says it is
+ * closed: an ATS API flag (Workday `canApply: false`, SmartRecruiters
+ * `active: false`, Zoho Recruit's filled state, UKG `OpportunityIsClosed`).
+ * It is the shape lib/jd-page-fetch.mjs already returns for a closed page,
+ * so fetch-jd.mjs, batch/jd-rescue.mjs and every other caller read API and
+ * page closures through the same `closed` / `evidence` fields.
+ *
+ * `text` is empty on purpose. The closure used to be a line inside the JD text,
+ * and every caller that read `text` got a live-looking JD: fetch-jd.mjs exited
+ * 0 with it. With no text, a caller that never checks `closed` gets nothing to
+ * score. The posting's own text, when the source still serves it, rides in
+ * `closedPostingText`: only archiving reads it, because a posting often closes
+ * after the user applies, and that is when its archive is needed.
+ *
+ * @param {string} url - the posting URL the caller passed
+ * @param {string} title
+ * @param {string} evidence - the flag as the source states it, one line
+ * @param {string} [closedPostingText]
+ */
+export function closedPosting(url, title, evidence, closedPostingText = '') {
+  return { url, title, text: '', closed: true, evidence, closedPostingText };
+}
+
+/**
  * Shape a JD-mode result from the raw DOM read. Pure — exported for tests.
  * @param {{ title?: string, text?: string }} raw
  * @param {string} finalUrl
@@ -243,8 +267,8 @@ export function jdHtmlToText(html) {
  * The metadata header is prepended to `text` because each of those fields is
  * evaluation signal the rendered page shows and the description alone does not
  * — location for the location filter, `jobReqId` for the tracker's same-title
- * disambiguation rule, and `canApply: false` as a liveness signal on a posting
- * still served but no longer accepting applications.
+ * disambiguation rule. `canApply: false` (a posting still served but no longer
+ * accepting applications) is not a header line: it returns closedPosting().
  *
  * @param {any} json - parsed CXS response body
  * @param {string} postingUrl
@@ -255,7 +279,6 @@ export function normalizeWorkdayJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   if (!info || typeof info !== 'object') return null;
 
   const body = jdHtmlToText(info.jobDescription);
-  if (!body) return null;
 
   const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
   const locations = [
@@ -268,7 +291,8 @@ export function normalizeWorkdayJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   if (str(info.timeType)) meta.push(`Job type: ${str(info.timeType)}`);
   if (str(info.postedOn)) meta.push(`Posted: ${str(info.postedOn)}`);
   if (str(info.jobReqId)) meta.push(`Req ID: ${str(info.jobReqId)}`);
-  if (info.canApply === false) meta.push('Applications closed (canApply: false)');
+  const title = compactText(str(info.title), 300);
+  const text = body ? compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap) : '';
 
   // Retain bounded facts from this SAME parsed response. Missing or malformed
   // canApply is unknown, never true; no canonical path is made from the input.
@@ -283,12 +307,11 @@ export function normalizeWorkdayJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   const sourceFacts = { type: 'workday-cxs', canApplyState: !hasCanApply ? 'absent'
     : typeof info.canApply === 'boolean' ? 'boolean' : 'invalid', jobPostingInfo };
 
-  return {
-    url: postingUrl,
-    title: compactText(str(info.title), 300),
-    text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
-    sourceFacts,
-  };
+  // Closed is known from the flag alone, with or without a description. The
+  // facts ride along: read-known-jd.mjs records them as the closure's evidence.
+  if (info.canApply === false) return { ...closedPosting(postingUrl, title, 'Workday canApply: false', text), sourceFacts };
+  if (!body) return null;
+  return { url: postingUrl, title, text, sourceFacts };
 }
 
 /**
@@ -665,13 +688,13 @@ export function normalizeSmartRecruitersJob(json, postingUrl, textCap = JD_TEXT_
   if (!sections || typeof sections !== 'object') return null;
 
   const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+  const title = compactText(str(json?.name), 300);
   const blocks = ['companyDescription', 'jobDescription', 'qualifications', 'additionalInformation']
     .map((key) => {
       const body = jdHtmlToText(sections[key]?.text);
       return body ? [str(sections[key]?.title), body].filter(Boolean).join('\n') : '';
     })
     .filter(Boolean);
-  if (!blocks.length) return null;
 
   const loc = json?.location || {};
   const meta = [];
@@ -679,16 +702,13 @@ export function normalizeSmartRecruitersJob(json, postingUrl, textCap = JD_TEXT_
   if (where) meta.push(`Location: ${where}`);
   if (loc.remote === true) meta.push('Work model: Remote');
   else if (loc.hybrid === true) meta.push('Work model: Hybrid');
-  // A closed posting can still ship its ad. The marker carries `active: false`
-  // with the text the way Workday carries `canApply: false`, so the caller
-  // reads the closure instead of falling back to a page that hides it.
-  if (json?.active === false) meta.push('Applications closed (active: false)');
+  const text = blocks.length ? compactText([meta.join('\n'), ...blocks].filter(Boolean).join('\n\n'), textCap) : '';
+  // A closed posting can still ship its ad. The closure is returned as such,
+  // so the caller does not fall back to a page that hides it.
+  if (json?.active === false) return closedPosting(postingUrl, title, 'SmartRecruiters active: false', text);
+  if (!blocks.length) return null;
 
-  return {
-    url: postingUrl,
-    title: compactText(str(json?.name), 300),
-    text: compactText([meta.join('\n'), ...blocks].filter(Boolean).join('\n\n'), textCap),
-  };
+  return { url: postingUrl, title, text };
 }
 
 async function fetchSmartRecruitersJd(apiUrl, postingUrl, textCap, timeoutMs) {
@@ -727,7 +747,6 @@ export function normalizeZohoJob(html, id, postingUrl, textCap = JD_TEXT_CAP) {
   const record = parseZohoDetailPage(html);
   if (!record || String(record.id) !== String(id)) return null;
   const body = jdHtmlToText(record.Job_Description);
-  if (!body) return null;
 
   const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
   const meta = [];
@@ -737,13 +756,12 @@ export function normalizeZohoJob(html, id, postingUrl, textCap = JD_TEXT_CAP) {
   if (str(record.Job_Type)) meta.push(`Job type: ${str(record.Job_Type)}`);
   if (str(record.Salary)) meta.push(`Salary: ${str(record.Salary)}`);
   if (str(record.Date_Opened)) meta.push(`Posted: ${str(record.Date_Opened)}`);
-  if (isZohoRecordClosed(record)) meta.push('Applications closed (the career site shows the posting as filled)');
+  const title = compactText(str(record.Posting_Title) || str(record.Job_Opening_Name), 300);
+  const text = body ? compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap) : '';
+  if (isZohoRecordClosed(record)) return closedPosting(postingUrl, title, 'Zoho Recruit shows the posting as filled', text);
+  if (!body) return null;
 
-  return {
-    url: postingUrl,
-    title: compactText(str(record.Posting_Title) || str(record.Job_Opening_Name), 300),
-    text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
-  };
+  return { url: postingUrl, title, text };
 }
 
 async function fetchZohoJd(apiUrl, id, postingUrl, textCap, timeoutMs) {
@@ -860,8 +878,8 @@ function ultiproYears(min, max) {
  * because compactText cuts the tail, and a long description must not push the
  * requirements out.
  *
- * A closed posting keeps its record, so its JD is still returned, with the
- * closure in the header, as normalizeWorkdayJob does for `canApply: false`.
+ * A closed posting keeps its record. It returns closedPosting(), as
+ * normalizeWorkdayJob does for `canApply: false`, with the JD it still serves.
  *
  * @param {any} html - the detail page's body
  * @param {string} id - the posting's opportunityId, lower-cased as the rung requests it
@@ -878,7 +896,6 @@ export function normalizeUltiproJob(html, id, postingUrl, textCap = JD_TEXT_CAP)
     return null;
   }
   const body = jdHtmlToText(record.Description);
-  if (!body) return null;
 
   const str = (v) => (typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' ').trim() : '');
   const meta = [];
@@ -904,7 +921,6 @@ export function normalizeUltiproJob(html, id, postingUrl, textCap = JD_TEXT_CAP)
   const posted = str(record.PostedDate).match(/^\d{4}-\d{2}-\d{2}/);
   if (posted) meta.push(`Posted: ${posted[0]}`);
   if (str(record.RequisitionNumber)) meta.push(`Req ID: ${str(record.RequisitionNumber)}`);
-  if (record.OpportunityIsClosed === true) meta.push('Applications closed (OpportunityIsClosed: true)');
 
   const qualifications = [];
   for (const [key, label, words] of ULTIPRO_CRITERIA) {
@@ -918,15 +934,16 @@ export function normalizeUltiproJob(html, id, postingUrl, textCap = JD_TEXT_CAP)
     }
   }
 
-  return {
-    url: postingUrl,
-    title: compactText(str(record.Title), 300),
-    text: compactText([
-      meta.join('\n'),
-      qualifications.length ? `Qualifications:\n${qualifications.join('\n')}` : '',
-      body,
-    ].filter(Boolean).join('\n\n'), textCap),
-  };
+  const title = compactText(str(record.Title), 300);
+  const text = body ? compactText([
+    meta.join('\n'),
+    qualifications.length ? `Qualifications:\n${qualifications.join('\n')}` : '',
+    body,
+  ].filter(Boolean).join('\n\n'), textCap) : '';
+  if (record.OpportunityIsClosed === true) return closedPosting(postingUrl, title, 'UKG OpportunityIsClosed: true', text);
+  if (!body) return null;
+
+  return { url: postingUrl, title, text };
 }
 
 async function fetchUltiproJd(apiUrl, id, postingUrl, textCap, timeoutMs) {
@@ -1170,9 +1187,11 @@ export const JD_FETCHERS = {
  * @param {string} url
  * @param {number} [textCap]
  * @param {number} [timeoutMs]
- * @returns {Promise<{url: string, title: string, text: string, ats: string}|null>}
+ * @returns {Promise<{url: string, title: string, text: string, ats: string, closed?: true, evidence?: string, closedPostingText?: string}|null>}
  *   null = not a JD_TEXT_API_ATS host, or the fetch/parse was inconclusive —
- *   caller should fall through to a browser-backed read.
+ *   caller should fall through to a browser-backed read. `closed: true` = the
+ *   ATS says the posting is closed (closedPosting()): `text` is empty and
+ *   `evidence` names the flag; the caller must not fall back to the page.
  */
 export async function fetchJdViaKnownApi(url, textCap = JD_TEXT_CAP, timeoutMs = WORKDAY_TIMEOUT_MS) {
   const resolved = resolveJdApi(url);
@@ -1616,22 +1635,18 @@ async function main() {
   // Inconclusive -> fall through to Playwright, unchanged.
   if (mode === 'jd') {
     const apiResult = await fetchJdViaKnownApi(url, maxChars, timeout);
-    if (apiResult) {
-      emitJd(apiResult, maxChars);
+    // Jobicy exposes its description as structured data on the posting page.
+    const result = apiResult ?? (isJobicyPosting(url) ? await fetchJdFromPage(url, maxChars, timeout) : null);
+    // Closed by the ATS API or by the page: terminal either way, so no browser
+    // read can return the JD as live.
+    if (result?.closed) {
+      console.error(JSON.stringify({ error: result.evidence, code: 'unavailable', url }));
+      process.exitCode = 1;
       return;
     }
-    // Jobicy exposes its description as structured data on the posting page.
-    if (isJobicyPosting(url)) {
-      const result = await fetchJdFromPage(url, maxChars, timeout);
-      if (result?.closed) {
-        console.error(JSON.stringify({ error: result.evidence, code: 'unavailable', url }));
-        process.exitCode = 1;
-        return;
-      }
-      if (result) {
-        emitJd({ url, title: result.title, text: result.text }, maxChars);
-        return;
-      }
+    if (result) {
+      emitJd(apiResult ?? { url, title: result.title, text: result.text }, maxChars);
+      return;
     }
   }
 
