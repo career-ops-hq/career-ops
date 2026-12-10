@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { resolveBlocklistPath, BLOCKLIST_FILENAME, LEGACY_BLOCKLIST_FILENAME } from '../lib/blocklist-path.mjs';
+import { loadBlacklist, findBlacklistEntry } from '../scan.mjs';
+
+const table = rows => '| Company | Since | Scope | Reason |\n|---|---|---|---|\n' + rows.join('\n');
+
+function dataRoot({ blocklist = false, blacklist = false } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'career-ops-blocklist-'));
+  mkdirSync(join(root, 'data'), { recursive: true });
+  if (blocklist) writeFileSync(join(root, 'data', BLOCKLIST_FILENAME), table(['| Blocklist Co | 2026-01-01 | company | renamed file |']), 'utf-8');
+  if (blacklist) writeFileSync(join(root, 'data', LEGACY_BLOCKLIST_FILENAME), table(['| Legacy Co | 2026-01-01 | company | old file |']), 'utf-8');
+  return root;
+}
+
+test('an install that never renamed the file keeps reading data/blacklist.md', () => {
+  const root = dataRoot({ blacklist: true });
+  assert.equal(resolveBlocklistPath(root, { env: {} }), join(root, 'data', 'blacklist.md'));
+  const list = loadBlacklist(resolveBlocklistPath(root, { env: {} }));
+  assert.equal(findBlacklistEntry(list, 'Legacy Co', 'https://legacy.example/1')?.reason, 'old file');
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('data/blocklist.md is read when it exists, alone or next to the old name', () => {
+  const only = dataRoot({ blocklist: true });
+  assert.equal(resolveBlocklistPath(only, { env: {} }), join(only, 'data', 'blocklist.md'));
+  const list = loadBlacklist(resolveBlocklistPath(only, { env: {} }));
+  assert.equal(findBlacklistEntry(list, 'Blocklist Co', 'https://blocklist.example/1')?.reason, 'renamed file');
+  rmSync(only, { recursive: true, force: true });
+
+  const both = dataRoot({ blocklist: true, blacklist: true });
+  assert.equal(resolveBlocklistPath(both, { env: {} }), join(both, 'data', 'blocklist.md'));
+  rmSync(both, { recursive: true, force: true });
+});
+
+test('CAREER_OPS_BLOCKLIST is an alias for CAREER_OPS_BLACKLIST, and the newer name wins', () => {
+  const root = dataRoot({ blocklist: true, blacklist: true });
+  assert.equal(resolveBlocklistPath(root, { env: { CAREER_OPS_BLOCKLIST: '/tmp/from-blocklist.md' } }), '/tmp/from-blocklist.md');
+  assert.equal(resolveBlocklistPath(root, { env: { CAREER_OPS_BLACKLIST: '/tmp/from-blacklist.md' } }), '/tmp/from-blacklist.md');
+  assert.equal(resolveBlocklistPath(root, { env: { CAREER_OPS_BLOCKLIST: '/tmp/new.md', CAREER_OPS_BLACKLIST: '/tmp/old.md' } }), '/tmp/new.md');
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('an empty data root resolves to the old name, so a missing list still means no filtering', () => {
+  const root = dataRoot();
+  const path = resolveBlocklistPath(root, { env: {} });
+  assert.equal(path, join(root, 'data', 'blacklist.md'));
+  assert.equal(loadBlacklist(path).size, 0);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('both scanners accept --include-blocklisted as the same flag as --include-blacklisted', () => {
+  for (const file of ['scan.mjs', 'scan-ats-full.mjs']) {
+    const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf-8');
+    assert.match(source, /'--include-blocklisted'/, `${file} does not list --include-blocklisted as a known flag`);
+    assert.match(
+      source,
+      /args\.includes\('--include-blacklisted'\) \|\| args\.includes\('--include-blocklisted'\)/,
+      `${file} does not honour --include-blocklisted`,
+    );
+  }
+});
+
+test('the batch runner resolves data/blocklist.md before data/blacklist.md and honours the env names', () => {
+  const source = readFileSync(new URL('../batch/batch-runner.sh', import.meta.url), 'utf-8');
+  const fn = source.slice(source.indexOf('blacklist_path()'), source.indexOf('# Print the hold line for a posting'));
+  assert.ok(fn.length > 0, 'batch-runner.sh has no blacklist_path() helper');
+  assert.match(fn, /CAREER_OPS_BLOCKLIST/);
+  assert.match(fn, /CAREER_OPS_BLACKLIST/);
+  assert.ok(
+    fn.indexOf('data/blocklist.md') < fn.indexOf('data/blacklist.md'),
+    'batch-runner.sh checks data/blacklist.md before data/blocklist.md',
+  );
+  assert.doesNotMatch(source, /-f "\$DATA_ROOT\/data\/blacklist\.md" \]\] && ! blacklist_hold/, 'the gate still tests only the old path');
+});
