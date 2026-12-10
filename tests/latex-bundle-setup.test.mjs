@@ -93,8 +93,26 @@ test('the probe never meets the candidate cv.md, which would fact-check its made
     });
     assert.ok(exitedNonZero(control), describeSpawn(control, 'the control build should block on the candidate cv.md, or this test proves nothing'));
 
-    const build = buildProbeTex('standard', dir);
-    assert.ok(build.ok, `the isolated build failed: ${build.detail}`);
+    // The probe has to ignore the root it inherits, not just the one a clean
+    // checkout happens to have. CI has no cv.md at the code root, so a build
+    // that inherited the environment would still pass here and the isolation
+    // could be deleted without a red test. The candidate root therefore goes
+    // into the environment this test hands to buildProbeTex, where only the
+    // override inside it keeps the fact gate from blocking.
+    const inherited = {};
+    for (const key of ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR']) {
+      inherited[key] = process.env[key];
+      process.env[key] = candidate;
+    }
+    try {
+      const build = buildProbeTex('standard', dir);
+      assert.ok(build.ok, `the probe inherited the candidate root instead of isolating itself: ${build.detail}`);
+    } finally {
+      for (const [key, value] of Object.entries(inherited)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
