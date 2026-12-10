@@ -103,3 +103,27 @@ test('a long denial page with no apply control is never closure evidence', () =>
   assert.notEqual(verdict.result, 'expired');
   assert.equal(isChallengeResult(verdict), true);
 });
+
+// CodeRabbit on #8956: the Sucuri pattern matched the product name alone, and the
+// challenge check runs before the apply control, so a live posting that lists the
+// product as a skill read as a wall. The denial wording has to be there too.
+test('a live posting that lists Sucuri Website Firewall as a skill stays active', () => {
+  const body = 'Senior Backend Engineer. You will operate our edge security stack: Akamai, '
+    + 'Sucuri Website Firewall, and our own rate limiters. Experience with Sucuri Website '
+    + 'Firewall in production is a plus. We offer a competitive salary and remote work.';
+  const verdict = classifyLiveness({
+    status: 200,
+    requestedUrl: POSTING_URL,
+    finalUrl: POSTING_URL,
+    bodyText: body,
+    applyControls: ['Apply for this job'],
+    expectedTitle: 'Senior Backend Engineer',
+  });
+  assert.equal(verdict.result, 'active', `got ${verdict.code}: ${verdict.reason}`);
+});
+
+test('the Sucuri block page itself is still a challenge', () => {
+  const verdict = classify('Sucuri WebSite Firewall - Access Denied. You are not allowed to '
+    + 'access the requested page.');
+  assert.equal(verdict.code, 'bot_challenge');
+});
