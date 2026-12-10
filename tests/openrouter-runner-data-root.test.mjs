@@ -277,6 +277,23 @@ function warnOrFail(resolved) {
   }
 }
 
+// ── .env: read from the data root, like scan.mjs and the evaluators (#8676) ──
+//
+// The runner read .env beside the script, so with CAREER_OPS_DATA_DIR set a key
+// in the data root's .env was missed and a stale key in the checkout's filled the
+// gap. The variable is one no other file sets, so only this .env can supply it.
+{
+  const dir = makeDataRoot();
+  writeFileSync(join(dir, '.env'), 'CAREER_OPS_ENV_PROBE_8676=from-data-root\n');
+  const seen = inDataRoot(dir, [
+    "const { loadEnvFile } = await import('./openrouter-runner.mjs');",
+    'loadEnvFile();',
+    "console.log(process.env.CAREER_OPS_ENV_PROBE_8676 ?? 'unset');",
+  ].join(' '), { CAREER_OPS_ENV_PROBE_8676: undefined });
+  if (seen === 'from-data-root') pass('loadEnvFile reads {DATA_ROOT}/.env');
+  else fail(`loadEnvFile did not read {DATA_ROOT}/.env (probe was ${JSON.stringify(seen)})`);
+}
+
 for (const dir of cleanup) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
 // ── the census: every remaining __dirname use is accounted for ──────────────
@@ -293,11 +310,9 @@ for (const dir of cleanup) rmSync(dir, { recursive: true, force: true, maxRetrie
 {
   const src = readFileSync(join(ROOT, 'openrouter-runner.mjs'), 'utf8');
 
-  // The one legitimate use, with its reason. .env ships beside the script and is
-  // read by loadDotenv before any data path is resolved; it is configuration for
-  // the process, not user data, so it does NOT follow the data root.
+  // .env is not on this list: it follows the data root like every other .env
+  // reader (#8676).
   const ALLOWED = [
-    { pattern: /path\.join\(__dirname, '\.env'\)/, why: '.env is process configuration, read beside the script' },
     { pattern: /^const __dirname = /m, why: 'the declaration itself' },
     { pattern: /^const CODE_ROOT = __dirname;$/, why: 'system-layer modes ship beside the script and never follow the data root (#5115)' },
   ];
@@ -310,7 +325,7 @@ for (const dir of cleanup) rmSync(dir, { recursive: true, force: true, maxRetrie
     .filter(({ line }) => !ALLOWED.some(({ pattern }) => pattern.test(line)));
 
   if (offenders.length === 0) {
-    pass('every __dirname use in openrouter-runner.mjs is the declaration, .env or CODE_ROOT');
+    pass('every __dirname use in openrouter-runner.mjs is the declaration or CODE_ROOT');
   } else {
     fail('these lines resolve a path against the script\'s own directory rather than '
       + 'the data root — if one of them is deliberate, add it to ALLOWED in this test '

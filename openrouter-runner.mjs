@@ -13,7 +13,8 @@
  *   node openrouter-runner.mjs help              → Show this help
  *
  * Setup:
- *   1. copy .env.example .env
+ *   1. copy .env.example to .env in the data root (the checkout, unless
+ *      CAREER_OPS_ROOT or CAREER_OPS_DATA_DIR points elsewhere)
  *   2. Add OPENROUTER_API_KEY=sk-or-v1-... to .env
  *   3. Free API key: https://openrouter.ai
  */
@@ -73,8 +74,12 @@ let activeModel = null;
 // in test-all.mjs) must NOT mutate process.env — a module-level loader here
 // leaked every .env key (including CAREER_OPS_CLI) into the importing process
 // and broke later CLI-resolution tests.
-function loadEnvFile() {
-  const envPath = path.join(__dirname, '.env');
+//
+// The file is {DATA_ROOT}/.env, the one scan.mjs, doctor.mjs and the other
+// evaluators read. Reading the checkout's let a stale key there fill in for one
+// the data root's file left unset (#8676).
+export function loadEnvFile() {
+  const envPath = path.join(DATA_ROOT, '.env');
   if (!fs.existsSync(envPath)) return;
   for (const line of fs.readFileSync(envPath, 'utf-8').split('\n')) {
     const m = line.trim().match(/^([A-Z_][A-Z0-9_]*)=(.*)$/);
