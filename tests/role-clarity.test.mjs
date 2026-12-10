@@ -216,6 +216,7 @@ test('supervisor: a generic team, office or unit is not a named department', () 
     'Thrive in a fast-paced team environment.',
     'Share knowledge with the rest of the team.',
     'Our team ships every week.',
+    'Join Our team.',
     'Strong skills in Microsoft Office and MS Office suite.',
   ]) {
     const p = analyzeRoleClarity(`Reports to the CTO.\n${other}`).points.find((x) => x.id === 'supervisor');

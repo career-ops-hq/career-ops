@@ -175,7 +175,7 @@ const NAMED_DEPARTMENT = new RegExp([
   String.raw`\b(?:[Ii]n|[Ww]ithin|[Oo]f|[Ff]or|[Ff]rom)\s+(?:[Tt]he\s+)?[\w&\s-]{2,40}?\b(?:[Dd]epartment|[Dd]ivision)\b`,
   String.raw`\b(?:[Ii]n|[Ww]ithin|[Oo]f|[Ff]or|[Ff]rom)\s+(?:[Tt]he|[Oo]ur)\s+(?!(?:rest|whole|entire|same|wider|broader)\b)[\w&-]{2,}(?:\s+[\w&-]+){0,3}\s+(?:team|group|office|unit)\b`,
   String.raw`\b(?!(?:Our|The|This|That|Your|Their|Its|A|An|Microsoft|MS)\b)[A-Z][\w&-]*\s+(?:Department|Division|Team|Group|Office|Unit|DEPARTMENT|DIVISION|TEAM|GROUP|OFFICE|UNIT)\b`,
-  String.raw`(?<=[a-z,]\s)(?!(?:Microsoft|MS)\b)[A-Z][\w&-]*(?:\s+[A-Z][\w&-]*)*\s+(?:department|division|team|group|office|unit)\b`,
+  String.raw`(?<=[a-z,]\s)(?!(?:Our|The|This|That|Your|Their|Its|A|An|Microsoft|MS)\b)[A-Z][\w&-]*(?:\s+[A-Z][\w&-]*)*\s+(?:department|division|team|group|office|unit)\b`,
   String.raw`\b(?:[Dd]epartment|[Dd]ivision)\s+of\s+[A-Z]\w+`,
 ].join('|'));
 const SUPERVISOR_WORD = /\b(?:supervisor|line\s+manager|manager|director|head\s+of|team\s+lead|lead)\b/i;
