@@ -297,6 +297,18 @@ function warnOrFail(resolved) {
   ].join(' '), { CAREER_OPS_ENV_PROBE_8676: undefined });
   if (seen === 'from-data-root') pass('loadEnvFile reads {DATA_ROOT}/.env');
   else fail(`loadEnvFile did not read {DATA_ROOT}/.env (probe was ${JSON.stringify(seen)})`);
+
+  // The setup steps name the file the loader reads. A plain "copy .env.example
+  // to .env" sends anyone with an external data root to the checkout, where
+  // the key is never read.
+  const help = spawnSync(NODE, [join(ROOT, 'openrouter-runner.mjs'), 'help'], {
+    cwd: ROOT, env: env(dir), encoding: 'utf8', timeout: 30_000,
+  });
+  if (help.stdout.includes(`Copy .env.example to ${join(dir, '.env')}`)) {
+    pass('help names {DATA_ROOT}/.env in its setup steps');
+  } else {
+    fail(`help does not name ${join(dir, '.env')} in its setup steps:\n${help.stdout}${help.stderr}`);
+  }
 }
 
 for (const dir of cleanup) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
