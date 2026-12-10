@@ -96,6 +96,14 @@ const MONTH_RE = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|
 // `closing`, a bare `close` with no date after it is not a marker ("close the
 // loop").
 const MARKER_RE = /\b(closes|close|closing\s+date|closing|deadline|apply\s+before|apply\s+by|last\s+date(?:\s+to\s+apply)?|due\s+by|open\s+until)\b/gi;
+
+// `close` is also ordinary prose, so it states a deadline only when the text
+// makes it one: a subject that pluralises the verb ("applications close"), or
+// a date-shaped tail ("close 4 Nov 2026", "close TBD"). Quantity prose such as
+// "close 3 positions" is neither, and reading it as an unreadable deadline
+// would hide the date a capture states.
+const CLOSE_SUBJECT_RE = /\b(?:applications?|postings?|listings?|entries|submissions?|roles?|jobs?)\s+$/i;
+const CLOSE_DATE_CLAIM_RE = new RegExp(`\\b${MONTH_RE}\\b|^\\d{1,2}\\s*[\\/.-]\\s*\\d|^\\d{4}-\\d{2}-\\d{2}|^\\s*(?:TBD|DOE|ASAP)\\b`, 'i');
 const LEAD_IN_RE = new RegExp(
   '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)\\s+)*'
   + '(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\\.?,?\\s+)?',
@@ -192,12 +200,16 @@ export function extractClosingDates(text, today, { strictMarkers = true } = {}) 
     const after = source.slice(match.index + match[0].length, match.index + match[0].length + 60);
     const tail = after.replace(LEAD_IN_RE, '');
     const read = readDate(tail, today);
+    // A bare `close` that names no subject and no date shape is prose.
+    const proseClose = marker === 'close'
+      && !CLOSE_SUBJECT_RE.test(source.slice(0, match.index))
+      && !CLOSE_DATE_CLAIM_RE.test(tail);
 
     if (read && read.date) {
       dates.push({ date: isoDay(read.date), form: read.form, marker });
     } else if (read && read.unparsed) {
-      unparsed.push({ marker, text: `${match[0]}${after}`.slice(0, 48).trim(), reason: read.unparsed });
-    } else if (strictMarkers && marker !== 'closing' && marker !== 'close') {
+      if (!proseClose) unparsed.push({ marker, text: `${match[0]}${after}`.slice(0, 48).trim(), reason: read.unparsed });
+    } else if (strictMarkers && marker !== 'closing' && !proseClose) {
       unparsed.push({ marker, text: `${match[0]}${after}`.slice(0, 48).trim(), reason: 'no date after marker' });
     }
   }
