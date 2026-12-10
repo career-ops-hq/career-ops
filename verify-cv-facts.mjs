@@ -13,7 +13,8 @@
  */
 
 import { createHash } from 'crypto';
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, rmdirSync } from 'fs';
+import { tmpdir } from 'os';
 import { isAbsolute, join, basename } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -4540,7 +4541,7 @@ a hidden one, or more than one stops the check with an error.`;
 }
 
 /** Exercise the metric extraction regressions that the shared gate depends on. */
-function runSelfTest() {
+function runSelfTest(missingConfigPath) {
   let passed = 0;
   let failed = 0;
   const equal = (label, actual, expected) => {
@@ -4641,13 +4642,13 @@ function runSelfTest() {
   // filtered matches turned a false block into a false warn whose message blamed
   // the English-only noun list for counts that were English and recognized.
   const verdictOf = (t) => {
-    const r = verifyFacts(t, { sourcePaths: [], configPath: '/nonexistent' });
+    const r = verifyFacts(t, { sourcePaths: [], configPath: missingConfigPath });
     return `${r.verdict}${r.coverage ? ' +' + r.coverage.reason : ''}`;
   };
   // --json names the source line behind a claim that passed (#1033), and only
   // when asked: the text report and the PDF generators get the same result.
   const exampleCv = fileURLToPath(new URL('./examples/cv-example.md', import.meta.url));
-  const backed = verifyFacts('- Reduced model deployment time to 4 hours.', { sourcePaths: [exampleCv], configPath: '/nonexistent', evidence: true });
+  const backed = verifyFacts('- Reduced model deployment time to 4 hours.', { sourcePaths: [exampleCv], configPath: missingConfigPath, evidence: true });
   equal('a passing claim names the source line behind it', [backed.verdict, backed.evidence], ['pass', [{
     kind: 'metric', value: '4 hours', source: exampleCv, line: 23,
     text: '- Reduced model deployment time from 2 weeks to 4 hours with CI/CD pipeline (GitHub Actions + SageMaker)',
@@ -4657,7 +4658,7 @@ function runSelfTest() {
   equal('a line break before a link label stays before it',
     collapseMarkdownLinks('[\nKafka](https://example.invalid) [\nSpark][r]', { keepLines: true }), '\nKafka \nSpark');
   equal('no evidence unless asked',
-    'evidence' in verifyFacts('- Reduced model deployment time to 4 hours.', { sourcePaths: [exampleCv], configPath: '/nonexistent' }), false);
+    'evidence' in verifyFacts('- Reduced model deployment time to 4 hours.', { sourcePaths: [exampleCv], configPath: missingConfigPath }), false);
   equal('two plan horizons do not trigger a coverage warning',
     verdictOf("I'd approach the first 90 days by listening, and the first 30 days by shipping."), 'pass');
   equal(
@@ -5248,7 +5249,14 @@ export function newFactWarnings(first, second) {
 
 /** Run the fact validator CLI and return its process exit code. */
 export function runCli(args = process.argv.slice(2)) {
-  if (args.length === 1 && args[0] === '--self-test') return runSelfTest();
+  if (args.length === 1 && args[0] === '--self-test') {
+    const fixtureDir = mkdtempSync(join(tmpdir(), 'career-ops-cv-facts-'));
+    try {
+      return runSelfTest(join(fixtureDir, 'cv-facts.json'));
+    } finally {
+      rmdirSync(fixtureDir);
+    }
+  }
   let parsed;
   try {
     parsed = parseCliArgs(args);
