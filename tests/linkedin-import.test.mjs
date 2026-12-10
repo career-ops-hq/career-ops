@@ -140,6 +140,51 @@ test('a tracking number on the link line does not take that posting\'s title', (
   assert.equal(offers[1].company, 'Sundial Pharmacy');
 });
 
+test('digest cards: blank lines, chips and padding above the link do not shift title, company or location', () => {
+  // The shape of a real LinkedIn alert digest (email_job_alert_digest_01):
+  // a blank line between the location and the alumni chip, chips between the
+  // last card field and the link, `=20` padding lines, and `-----` separators.
+  // The old walk stopped at the first blank it met after collecting anything
+  // and capped at four lines, so card 1 read title "31 school alumni" /
+  // company "LinkedIn" and card 3 read title "Example Marine BV" / company "Schiedam".
+  const text = [
+    '4 new jobs match your preferences.',
+    '           =20',
+    'Systeembeheerder',
+    'Northwind Nederland',
+    'Amsterdam',
+    '',
+    '31 school alumni',
+    `View job: https://www.linkedin.com/comm/jobs/view/${A}?trackingId=3Dx`,
+    '',
+    '---------------------------------------------------------',
+    ' =20',
+    '           =20',
+    'Functioneel applicatiebeheerder EPLAN',
+    'Example Marine BV',
+    'Schiedam',
+    'Fast growing',
+    'Apply with resume & profile',
+    `View job: https://www.linkedin.com/comm/jobs/view/${C}?trackingId=3Dz`,
+    '',
+    '---------------------------------------------------------',
+    ' =20',
+    '           =20',
+    'Systeembeheerder',
+    'Example Systems BV',
+    'Ede',
+    'Top applicant',
+    `View job: https://www.linkedin.com/comm/jobs/view/${B}?trackingId=3Dy`,
+  ].join('\n');
+  const offers = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offers.length, 3);
+  assert.deepEqual(offers.map((offer) => [offer.title, offer.company, offer.location]), [
+    ['Systeembeheerder', 'Northwind Nederland', 'Amsterdam'],
+    ['Functioneel applicatiebeheerder EPLAN', 'Example Marine BV', 'Schiedam'],
+    ['Systeembeheerder', 'Example Systems BV', 'Ede'],
+  ]);
+});
+
 test('a pasted title or company longer than the bound is cut, and one at the bound is kept', () => {
   const atLimit = 'T'.repeat(MAX_FIELD_LENGTH);
   const tooLong = `Northwind Market ${'operations '.repeat(40)}`.trim();
