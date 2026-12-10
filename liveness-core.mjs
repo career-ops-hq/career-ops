@@ -218,8 +218,10 @@ export const BOT_CHALLENGE_PATTERNS = [
   // alone is also a skill a posting lists ('Experience with Sucuri Website Firewall'), and
   // the challenge check runs before the apply control, so a live posting that names it
   // would read as a wall and never get the apply-control verdict (CodeRabbit on #8956).
-  // The denial wording has to be there too.
-  /sucuri website firewall[^\n]{0,40}\b(?:access denied|denied|blocked|not allowed)\b/i,
+  // So the denial wording has to be there too, on the same line as the product name and
+  // spelled as a denial of access: a page that says the firewall logs blocked requests is
+  // not a block page (CodeRabbit follow-up on #8956).
+  /sucuri website firewall[^\n]{0,40}\baccess denied\b/i,
   /unusual traffic from your computer network/i, // generic anti-automation access denied
 ];
 
