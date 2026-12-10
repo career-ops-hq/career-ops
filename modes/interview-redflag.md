@@ -185,17 +185,17 @@ Write the following structure:
 - "Before accepting: ask [specific questions] to verify the concern."
 - "Reconsider: the pattern across {N} rounds suggests [specific risk]."}
 
-{If Warning level is 🚩 Reconsider (score 4+), append a blacklist suggestion sub-block. Synthesize the one-line reason from the signal table in Step 3/4 — name the specific pattern(s) at 2+ sessions, not a generic label. This is a suggestion only: present the row in `data/blacklist.md`'s table format so the user can copy it in themselves. Never write to `data/blacklist.md`. Render the heading and instructional sentences in `{language.output}` per the project's language-mode rules (see AGENTS.md § "Output Language vs Market Modes") — only the table's column headers (`Company | Since | Scope | Reason`) and the literal `company` scope value stay fixed, since they must match `data/blacklist.md`'s actual file format regardless of output language.
+{If Warning level is 🚩 Reconsider (score 4+), append a blacklist suggestion sub-block. Synthesize the one-line reason from the signal table in Step 3/4 — name the specific pattern(s) at 2+ sessions, not a generic label. This is a suggestion only: present the row in the do-not-apply list's table format (`data/blocklist.md` when that file is there, `data/blacklist.md` otherwise) so the user can copy it in themselves. Never write to that list. Render the heading and instructional sentences in `{language.output}` per the project's language-mode rules (see AGENTS.md § "Output Language vs Market Modes") — only the table's column headers (`Company | Since | Scope | Reason`) and the literal `company` scope value stay fixed, since they must match `data/blacklist.md`'s actual file format regardless of output language.
 
 #### Consider adding to blacklist [heading — render in {language.output}]
 
-[Render in {language.output}: an instruction telling the user that if they agree with this assessment, they should copy the row below into `data/blacklist.md` (see `templates/blacklist.example.md` for the file's column format).]
+[Render in {language.output}: an instruction telling the user that if they agree with this assessment, they should copy the row below into the list the blacklist gate reads, `data/blocklist.md` when that file is there and `data/blacklist.md` otherwise (see `templates/blacklist.example.md` for the file's column format).]
 
 | Company | Since | Scope | Reason |
 |---------|-------|-------|--------|
 | {Company} | {today's date, YYYY-MM-DD} | company | {1-line reason drawn from the Step 3/4 signal breakdown, e.g. "2+ rounds: defensive closure + evaluator competency gap"} |
 
-[Render in {language.output}: a note that this is a suggestion only — nothing is written to `data/blacklist.md` automatically.]}
+[Render in {language.output}: a note that this is a suggestion only — nothing is written to the list automatically.]}
 
 *Analysis based on interviewer behaviour only. Candidate decides.*
 ```
@@ -282,7 +282,7 @@ Company          Rounds   Level
 
 ## Scope / Non-Goals
 
-- **No auto-action** — never edits `portals.yml`, `modes/_profile.md`, `data/applications.md`, or `data/blacklist.md`. At `🚩 Reconsider`, the output suggests a ready-to-copy blacklist row; the user (or their agent, on explicit instruction) still has to add it themselves. Advisory only.
+- **No auto-action** — never edits `portals.yml`, `modes/_profile.md`, `data/applications.md`, or the do-not-apply list (`data/blocklist.md` or `data/blacklist.md`). At `🚩 Reconsider`, the output suggests a ready-to-copy blacklist row; the user (or their agent, on explicit instruction) still has to add it themselves. Advisory only.
 - **No new dependencies** — prompt-level analysis over local files.
 - **Privacy** — reads only local, gitignored session files. Nothing leaves the machine.
 - **Not a Glassdoor replacement** — analyses this candidate's live experience in this process, not crowd-sourced opinion.

@@ -506,7 +506,7 @@ function printSummary(result, meta) {
       );
     }
 
-    console.log('\n  Suggested data/blacklist.md rows (copy manually — nothing is written for you):\n');
+    console.log('\n  Suggested do-not-apply rows (copy manually into `data/blocklist.md` when that file exists, `data/blacklist.md` otherwise; nothing is written for you):\n');
     console.log('  | Company | Since | Scope | Reason |');
     console.log('  |---------|-------|-------|--------|');
     for (const f of result.flags) {
