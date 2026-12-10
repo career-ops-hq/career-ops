@@ -208,6 +208,33 @@ test('supervisor: present only with a named department; incomplete text is not e
   assert.deepEqual(incomplete.points.find((p) => p.id === 'supervisor').evidence, []);
 });
 
+test('supervisor: a generic team, office or unit is not a named department', () => {
+  for (const other of [
+    'Write unit tests for the payment service.',
+    'You will join a small but growing team.',
+    'Work from your home office two days a week.',
+    'Thrive in a fast-paced team environment.',
+    'Share knowledge with the rest of the team.',
+    'Our team ships every week.',
+    'Strong skills in Microsoft Office and MS Office suite.',
+  ]) {
+    const p = analyzeRoleClarity(`Reports to the CTO.\n${other}`).points.find((x) => x.id === 'supervisor');
+    assert.equal(p.status, 'partial', other);
+    assert.deepEqual(p.evidence, ['Reports to the CTO.'], other);
+  }
+  for (const named of [
+    'You will sit in the Analytics Department.',
+    'Join the Engineering team.',
+    'You will be part of the product team.',
+    'Work within our data platform group.',
+    'Based in the finance department.',
+    'The Student Services Team runs intake.',
+    'INFORMATION SERVICES DEPARTMENT',
+  ]) {
+    assert.equal(status(analyzeRoleClarity(`Reports to the CTO.\n${named}`), 'supervisor'), 'present', named);
+  }
+});
+
 test('supervisor: a "Reports to:" label line names the reporting line', () => {
   for (const line of [
     'Reports to: Head of ML Platform',
