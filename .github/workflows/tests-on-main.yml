@@ -1,0 +1,48 @@
+name: Tests on main
+
+# #8687: a commit that reaches main gets the same Tests run its pull request got.
+#
+# The merge queue covers a queued merge: it runs the full matrix on the entry it
+# is about to land. What that leaves uncovered is a commit pushed to main
+# directly, a repository with the queue switched off, and a merge method that
+# bypasses it. Those land with nothing having run on them, and the next pull
+# request is then checked against code no workflow ever saw.
+#
+# This file is a caller, not a copy. It runs .github/workflows/test.yml, so the
+# checks on main cannot drift from the checks on a pull request, and it inherits
+# that workflow's own permissions (contents: read) and docs-only classifier.
+
+on:
+  push:
+    branches: [main]
+    # The maintenance jobs commit prose and images to main on every merge
+    # (SIGNATURES.md, HIRED.md, docs/hired-count.json, the badge SVGs). Nothing
+    # in those pushes can change what runs, and the classifier inside test.yml
+    # would skip the same jobs for them; ignoring the paths keeps them from
+    # starting a run at all. A push that also changes anything else still runs
+    # everything, because paths-ignore only skips a push where every changed
+    # file matches.
+    paths-ignore:
+      - 'SIGNATURES.md'
+      - 'HIRED.md'
+      - 'README.md'
+      - 'docs/hired-count.json'
+      - 'docs/*.svg'
+
+permissions:
+  contents: read
+
+# Each push to main is the record of what that commit was checked on, so a later
+# push waits behind an earlier run instead of cancelling it. The run that
+# matters is the one for the commit main is on now.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    # The merge queue lands the group's own commit itself, and that commit
+    # already ran every OS in the queue. Running it again on main would only
+    # duplicate the work #8687 is about, not fill a gap.
+    if: ${{ github.actor != 'github-merge-queue[bot]' }}
+    uses: ./.github/workflows/test.yml

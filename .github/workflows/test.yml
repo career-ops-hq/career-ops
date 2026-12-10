@@ -7,6 +7,10 @@ on:
   # same required checks to report on it; without this trigger every queued
   # PR would wait forever on `test (...)`.
   merge_group:
+  # tests-on-main.yml runs this workflow for a commit that lands on main, so the
+  # commit main is on gets the same checks its PR got (#8687). A called workflow
+  # is not triggered on its own; only that caller uses this entry point.
+  workflow_call:
 
 # merge_group runs carry the base repo's GITHUB_TOKEN (write-capable by
 # default, unlike a fork pull_request) while executing code that came from a
@@ -16,10 +20,12 @@ permissions:
   contents: read
 
 # A force-push supersedes the running matrix; cancel it instead of letting
-# stale legs occupy runners (3 jobs per push at this repo's PR volume).
+# stale legs occupy runners (3 jobs per push at this repo's PR volume). A push
+# to main is not superseded that way: its run is the record of what main was
+# checked on, so a later push queues behind it instead of cancelling it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   changes:
@@ -57,6 +63,10 @@ jobs:
         run: node base/.github/scripts/docs-only-change.mjs
         env:
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          # A push carries the commit main was on before it here. Empty on the
+          # other two events, where the merge commit's parents are the base.
+          PUSH_BASE_SHA: ${{ github.event.before }}
+          PUSH_HEAD_SHA: ${{ github.sha }}
 
   suite-ubuntu:
     name: suite (ubuntu-latest, ${{ matrix.shard }}/2)
@@ -190,12 +200,12 @@ jobs:
 
   suite-macos:
     name: suite (macos-latest, ${{ matrix.shard }}/2)
-    # macOS in the merge queue, split 2 ways (test-all.mjs --shard,
-    # tests/shard.mjs). Not on a pull request, and not for a
-    # docs-only change: the job is skipped whole, so no macOS runner is
+    # macOS in the merge queue and on a push to main, split 2 ways
+    # (test-all.mjs --shard, tests/shard.mjs). Not on a pull request, and not for
+    # a docs-only change: the job is skipped whole, so no macOS runner is
     # taken. A failed classifier runs it.
     needs: changes
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'push') && needs.changes.outputs.docs_only != 'true' }}
     strategy:
       # One shard failing must not cancel the others' evidence.
       fail-fast: false
@@ -291,12 +301,12 @@ jobs:
 
   suite-windows:
     name: suite (windows-latest, ${{ matrix.shard }}/3)
-    # Windows in the merge queue, split 3 ways (test-all.mjs --shard,
-    # tests/shard.mjs). Three, not two: the same suites take about twice as long as on Ubuntu (tests/helpers.mjs, NODE_TEST_BUDGET_FACTOR). Not on a pull request, and not for a
+    # Windows in the merge queue and on a push to main, split 3 ways
+    # (test-all.mjs --shard, tests/shard.mjs). Three, not two: the same suites take about twice as long as on Ubuntu (tests/helpers.mjs, NODE_TEST_BUDGET_FACTOR). Not on a pull request, and not for a
     # docs-only change: the job is skipped whole, so no Windows runner is
     # taken. A failed classifier runs it.
     needs: changes
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'push') && needs.changes.outputs.docs_only != 'true' }}
     strategy:
       # One shard failing must not cancel the others' evidence.
       fail-fast: false

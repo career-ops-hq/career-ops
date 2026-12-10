@@ -213,6 +213,65 @@ test('a queue base that is not on disk is not docs-only', () => {
   assert.match(reason, /could not read the diff/);
 });
 
+/**
+ * A clone holding what actions/checkout gives a push to main with fetch-depth:
+ * 2: the pushed commits, and nothing older than the first one's parent.
+ */
+function pushCheckout(...changes) {
+  const origin = tempDir();
+  git(origin, 'init', '-q', '-b', 'main');
+  write(origin, 'scan.mjs', 'export {};\n');
+  write(origin, 'README.md', '# hello\n');
+  write(origin, 'docs/a.md', 'a\n');
+  commitAll(origin, 'base');
+  const shas = [git(origin, 'rev-parse', 'HEAD').trim()];
+  for (const change of changes) {
+    change(origin);
+    commitAll(origin, 'a push');
+    shas.push(git(origin, 'rev-parse', 'HEAD').trim());
+  }
+  const clone = join(tempDir(), 'clone');
+  git(dirname(clone), 'clone', '-q', '--depth=2', pathToFileURL(origin).href, clone);
+  return { clone, shas };
+}
+
+test('a docs-only push to main is docs-only', () => {
+  const { clone, shas } = pushCheckout((repo) => write(repo, 'SIGNATURES.md', 'someone\n'));
+  assert.equal(classifyCheckout(clone, '', shas[0], shas[1]).docsOnly, true);
+});
+
+test('a push that changes code is not docs-only, and says which file', () => {
+  const { clone, shas } = pushCheckout(editCode);
+  const { docsOnly, reason } = classifyCheckout(clone, '', shas[0], shas[1]);
+  assert.equal(docsOnly, false);
+  assert.match(reason, /scan\.mjs/);
+});
+
+test('a push of several commits is judged on the whole push, not its last commit', () => {
+  const { clone, shas } = pushCheckout(editCode, editDocs);
+  // shas[0] is two commits back, so it is not in the shallow clone and the diff
+  // cannot be read: the answer is the full run, never a skip.
+  const { docsOnly, reason } = classifyCheckout(clone, '', shas[0], shas[2]);
+  assert.equal(docsOnly, false);
+  assert.match(reason, /could not read the diff/);
+});
+
+test('a branch creation carries an all-zero before, and is not docs-only', () => {
+  const { clone, shas } = pushCheckout(editDocs);
+  assert.equal(classifyCheckout(clone, '', '0'.repeat(40), shas[1]).docsOnly, false);
+});
+
+test('the push is read from the event, not from whatever HEAD points at', () => {
+  // The workflow checks the base commit out a second time (for the classifier's
+  // own copy), and that can leave the workspace on the base. Reading HEAD then
+  // would diff the base against itself and call every push docs-only.
+  for (const [change, expected] of [[editCode, false], [editDocs, true]]) {
+    const { clone, shas } = pushCheckout(change);
+    git(clone, 'checkout', '-q', '--detach', shas[0]);
+    assert.equal(classifyCheckout(clone, '', shas[0], shas[1]).docsOnly, expected);
+  }
+});
+
 // ── The command line, as the workflow step runs it ──────────────────────────
 
 function runScript(cwd, env = {}, args = []) {
@@ -298,11 +357,11 @@ test('Ubuntu runs the whole suite for every change, in two shards, and its gate 
 
 const SHARDED = { macos: { suite: 'suite-macos', gate: 'test-macos', os: 'macos-latest', n: 2 }, windows: { suite: 'suite-windows', gate: 'test-windows', os: 'windows-latest', n: 3 } };
 
-test('macOS and Windows shards run only in the merge queue, for a change that is not docs-only', () => {
+test('macOS and Windows shards run in the merge queue and on a push to main, for a change that is not docs-only', () => {
   for (const { suite, os, n } of Object.values(SHARDED)) {
     const job = jobs[suite];
     assert.equal(job['runs-on'], os);
-    assert.equal(job.if, "${{ !cancelled() && github.event_name == 'merge_group' && needs.changes.outputs.docs_only != 'true' }}", suite);
+    assert.equal(job.if, "${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'push') && needs.changes.outputs.docs_only != 'true' }}", suite);
     assert.deepEqual(job.strategy.matrix.shard, Array.from({ length: n }, (_, i) => i + 1), suite);
     assert.equal(job.strategy['fail-fast'], false, `${suite}: one shard failing must not cancel the others`);
     const run = job.steps.find((step) => String(step.run).startsWith('node test-all.mjs'));
@@ -310,11 +369,13 @@ test('macOS and Windows shards run only in the merge queue, for a change that is
   }
 });
 
-test('the shard rule, evaluated: the queue runs them for code, never on a PR, and a failed classifier runs them', () => {
-  const runs = ({ event, docsOnly }) => event === 'merge_group' && docsOnly !== 'true';
+test('the shard rule, evaluated: the queue and main run them for code, never a PR, and a failed classifier runs them', () => {
+  const runs = ({ event, docsOnly }) => (event === 'merge_group' || event === 'push') && docsOnly !== 'true';
   assert.equal(runs({ event: 'merge_group', docsOnly: 'false' }), true);
   assert.equal(runs({ event: 'merge_group', docsOnly: '' }), true, 'classifier failed');
   assert.equal(runs({ event: 'merge_group', docsOnly: 'true' }), false);
+  assert.equal(runs({ event: 'push', docsOnly: 'false' }), true, 'a commit on main gets the OSes its PR got');
+  assert.equal(runs({ event: 'push', docsOnly: 'true' }), false, 'a docs-only push does not take macOS and Windows runners');
   assert.equal(runs({ event: 'pull_request', docsOnly: 'false' }), false);
 });
 
@@ -347,6 +408,14 @@ test('the workflow still runs in the merge queue', () => {
   assert.ok(Object.hasOwn(on, 'merge_group'), 'without merge_group the queue would never run the macOS and Windows shards');
 });
 
+test('main can run this workflow, through the caller that owns the push trigger', () => {
+  const on = load(readFileSync(join(ROOT, '.github', 'workflows', 'test.yml'), 'utf8')).on;
+  // #8687: tests-on-main.yml runs this workflow for a push to main. Without the
+  // entry point the caller fails at startup and main goes unchecked.
+  assert.ok(Object.hasOwn(on, 'workflow_call'), 'test.yml needs a workflow_call trigger');
+  assert.deepEqual(Object.keys(on).sort(), ['merge_group', 'pull_request', 'workflow_call'], 'a push trigger here would run every PR path twice on main');
+});
+
 test('the Go dashboard tests start early and still decide the leg (shard 1 only when sharded)', () => {
   for (const id of ['suite-ubuntu', 'suite-macos', 'suite-windows']) {
     const steps = jobs[id].steps;
@@ -377,6 +446,12 @@ test('the classifier runs in the merge queue too, and is told the base', () => {
   assert.equal(jobs.changes.if, undefined, 'a condition here could leave the queue on the full matrix unnoticed');
   const step = jobs.changes.steps.find((s) => s.id === 'classify');
   assert.equal(step.env.MERGE_GROUP_BASE_SHA, '${{ github.event.merge_group.base_sha }}');
+});
+
+test('a push to main is classified against the commit main was on before it', () => {
+  const step = jobs.changes.steps.find((s) => s.id === 'classify');
+  assert.equal(step.env.PUSH_BASE_SHA, '${{ github.event.before }}');
+  assert.equal(step.env.PUSH_HEAD_SHA, '${{ github.sha }}', 'the pushed commit, because the base checkout moves HEAD');
 });
 
 test('the classifier sees both parents of the test merge', () => {

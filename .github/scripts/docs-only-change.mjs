@@ -10,6 +10,8 @@
 //
 // Env: GITHUB_OUTPUT (the step's output file; absent when run by hand)
 //      MERGE_GROUP_BASE_SHA (github.event.merge_group.base_sha; empty on a pull_request)
+//      PUSH_BASE_SHA (github.event.before; set only on a push)
+//      PUSH_HEAD_SHA (github.sha; the pushed commit, read with PUSH_BASE_SHA)
 
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
@@ -69,12 +71,28 @@ export function changedFiles(base, head, cwd) {
  * several commits, under a merge method other than squash) fails the diff, which
  * answers false.
  *
+ * push (tests-on-main.yml, #8687): HEAD is the commit that landed on main and
+ * the base is the commit main was on before it, which actions/checkout has on
+ * disk when the push carried one commit. A push of several commits, a branch
+ * creation (an all-zero before) or a force-push leaves a base that is not
+ * there, and the diff below answers false.
+ *
  * Never throws: failing to decide is reported as not docs-only.
  *
  * @returns {{ docsOnly: boolean, reason: string }}
  */
-export function classifyCheckout(cwd = process.cwd(), mergeGroupBase = process.env.MERGE_GROUP_BASE_SHA) {
-  if (!mergeGroupBase) {
+export function classifyCheckout(
+  cwd = process.cwd(),
+  mergeGroupBase = process.env.MERGE_GROUP_BASE_SHA,
+  pushBase = process.env.PUSH_BASE_SHA,
+  pushHead = process.env.PUSH_HEAD_SHA,
+) {
+  const base = mergeGroupBase || pushBase || '';
+  // Named rather than HEAD: on a push the workflow checks the base commit out a
+  // second time (for the classifier's own copy), and a diff is only right when
+  // both ends are the shas the event named.
+  const head = !mergeGroupBase && pushBase && pushHead ? pushHead : 'HEAD';
+  if (!base) {
     try {
       git(['rev-parse', '--verify', '--quiet', 'HEAD^2'], cwd);
     } catch {
@@ -83,7 +101,7 @@ export function classifyCheckout(cwd = process.cwd(), mergeGroupBase = process.e
     }
   }
   try {
-    const files = changedFiles(mergeGroupBase || 'HEAD^1', 'HEAD', cwd);
+    const files = changedFiles(base || 'HEAD^1', head, cwd);
     if (isDocsOnly(files)) return { docsOnly: true, reason: `${files.length} docs file(s) changed` };
     const other = files.find((file) => !isDocsPath(file));
     // The name comes from the PR, so it is quoted: a raw name could start a
@@ -97,7 +115,7 @@ export function classifyCheckout(cwd = process.cwd(), mergeGroupBase = process.e
 function main() {
   if (process.argv.includes('--help') || process.argv.includes('-h')) {
     console.log('Usage: node .github/scripts/docs-only-change.mjs\n\n'
-      + 'Run from a CI checkout of a pull_request or merge_group event. Prints why, and writes docs_only=true|false to $GITHUB_OUTPUT.');
+      + 'Run from a CI checkout of a pull_request, merge_group or push event. Prints why, and writes docs_only=true|false to $GITHUB_OUTPUT.');
     return;
   }
   const { docsOnly, reason } = classifyCheckout();
