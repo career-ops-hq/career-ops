@@ -2773,7 +2773,7 @@ async function main() {
             retrySignal = signal;
             const jobs = await source.provider.fetch(entry, sourceCtx);
             recordBoardResult(deadBoards, name, boardKey(entry), 200);
-            if (!signal.aborted) clearUnreachableBoard(unreachableBoards, name, boardKey(entry));
+            if (!signal.aborted && !jobs.workdayTruncated) clearUnreachableBoard(unreachableBoards, name, boardKey(entry));
             // Where a board deferred by the parallel sweep is actually decided.
             // A board the sweep already admitted is never gated here, and one
             // still truncated is admitted rather than counted as gated.
@@ -2784,8 +2784,10 @@ async function main() {
             } else {
               await processJobs(jobs, name, source.provider, entry.name);
             }
-            if (jobs.workdayTruncated) {
+            // After a timeout the catch below has already counted this board.
+            if (jobs.workdayTruncated && !signal.aborted) {
               errors++; // still not fully covered — move on
+              noteFailure(entry, Object.assign(new Error(`still truncated after sequential retry (${jobs.workdayTruncated})`), { truncated: true }));
               // A board pushed here as 'transient' can legitimately come back
               // 'structural': the retry's root crawl succeeded, the clamp got
               // detected for the first time, and the split then hit its own

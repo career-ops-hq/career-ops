@@ -843,7 +843,8 @@ const CAUSE_CODES = [
  * glance what to fix. Labels: `rate-limited`, `http-404`, `http-403`,
  * `http-4xx`, `http-5xx`, `redirect` (a 3xx, refused or surfaced), `timeout`,
  * `aborted`, `dns`, `connection`, `tls`, `blocked-address`, `too-large`,
- * `parse` (the body was not what the provider expected), `other`.
+ * `parse` (the body was not what the provider expected), `truncated` (the
+ * board answered, but not all of it could be read), `other`.
  *
  * @param {any} err
  * @returns {string}
@@ -858,6 +859,7 @@ export function failureCause(err) {
     if (status >= 400) return 'http-4xx';
   }
   if (isRefusedRedirectError(err)) return 'redirect';
+  if (err?.truncated === true) return 'truncated';
   for (let e = err, depth = 0; e && typeof e === 'object' && depth < 5; e = e.cause, depth++) {
     const code = typeof e.code === 'string' ? e.code : '';
     for (const [re, label] of CAUSE_CODES) if (code && re.test(code)) return label;
