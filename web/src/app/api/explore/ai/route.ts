@@ -83,8 +83,8 @@ export async function POST(req: Request) {
   let profile: unknown = null;
   try {
     const profileText = fs.readFileSync(profilePath, "utf8");
-    // js-yaml 5 throws on a document with no content; an empty or comment-only profile keeps the default.
-    if (profileText.split(/\r\n|\r|\n/).some(line => line.trim() && !line.trim().startsWith("#"))) profile = yaml.load(profileText);
+    // js-yaml 5 throws on a document with no content; loadAll returns [] for an empty or comment-only profile and still rejects malformed input.
+    if (yaml.loadAll(profileText).length) profile = yaml.load(profileText);
   } catch (err) {
     // A missing profile keeps the generous default; any other failure is reported.
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
