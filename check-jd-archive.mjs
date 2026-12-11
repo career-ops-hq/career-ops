@@ -278,6 +278,14 @@ function isPathOnlyPointer(strippedSection) {
 // login-wall/404-shell/paywall/JS-required shapes the issue calls out are
 // rejected here, not every possible "closed" phrasing — over-rejecting a
 // real archived-but-closed posting would be its own bug (#3829 analysis).
+//
+// The bot-wall vendors below are the same class as the Akamai denial in the
+// access-denied entry (#8755): a fetch that a site's protection refuses gets
+// back a page of chrome that clears MIN_ARCHIVE_CHARS, so the report says
+// "(archived verbatim)" over a denial and the evaluator then reads the denial
+// as the posting. Each one matches a SENTENCE of the interstitial, never the
+// vendor's name alone: a security-engineering posting may legitimately name
+// Cloudflare, DataDome, Imperva or Sucuri in its requirements.
 const NON_CONTENT_MARKERS = [
   {
     category: 'service-unavailable',
@@ -300,6 +308,34 @@ const NON_CONTENT_MARKERS = [
     re: /(you don['’]t have permission to access\b[^\n]*\bon this server|reference\s*#([\w.]+)\s+https?:\/\/errors\.edgesuite\.net\/\2\b)/i,
   },
   {
+    category: 'access-denied',
+    // PerimeterX/HUMAN's denial, which is what a blocked fetch of a retail or
+    // ATS page comes back with. The whole sentence is matched, not the bare
+    // "Access to this page has been denied": a support or security posting can
+    // quote the short form when describing user reports, and the automation
+    // clause is what makes it the page rather than prose. The two clauses sit on
+    // separate lines in the real page, and the audit path keeps line breaks, so
+    // the span crosses them.
+    reason: 'looks like a PerimeterX/HUMAN Access Denied page, not a posting',
+    re: /access to this page has been denied[\s\S]{0,120}?\b(?:automation tools|press (?:&|and) hold)\b/i,
+  },
+  {
+    category: 'access-denied',
+    // Imperva/Incapsula answers a refused request with this pair and nothing
+    // else. Both halves are required: "request unsuccessful" alone is what a
+    // 500 shell says, and "incident ID" alone says nothing.
+    reason: 'looks like an Imperva/Incapsula denial, not a posting',
+    re: /request unsuccessful[\s\S]{0,120}?incapsula incident id/i,
+  },
+  {
+    category: 'access-denied',
+    // Sucuri's block page is titled with this line. Anchored to the separator
+    // so a posting that names the product ("our stack runs behind the Sucuri
+    // Website Firewall; you will tune rules") is not read as the block page.
+    reason: 'looks like a Sucuri firewall denial, not a posting',
+    re: /sucuri website firewall\s*(?:-|–|—|\|)\s*access denied/i,
+  },
+  {
     category: 'paywall',
     reason: 'looks like a paywall/subscription interstitial, not a posting',
     re: /(subscribe to continue reading|this content is for subscribers)/i,
@@ -307,7 +343,10 @@ const NON_CONTENT_MARKERS = [
   {
     category: 'js-required',
     reason: 'looks like a "please enable JavaScript" shell, not a posting',
-    re: /(please enable javascript|this site requires javascript|<noscript)/i,
+    // "Enable JavaScript and cookies to continue" is Cloudflare's own
+    // interstitial sentence, which the phrase list in liveness-core.mjs also
+    // matches; without it the page cleared the length gate and archived.
+    re: /(please enable javascript|enable javascript and cookies to continue|this site requires javascript|<noscript)/i,
   },
   {
     category: 'paraphrase',
@@ -330,7 +369,7 @@ const NON_CONTENT_MARKERS = [
     // These phrases are how the actual interstitial page renders, not a
     // topic a JD would describe.
     reason: 'looks like a bot-verification/challenge page, not a posting',
-    re: /(checking your browser before accessing|verify(?:ing)? (?:that )?you are (?:a )?human|please stand by,? while we (?:are )?check(?:ing)? your browser|cloudflare ray id|captcha verification required to continue)/i,
+    re: /(checking your browser before accessing|verify(?:ing)? (?:that )?you are (?:a )?human|please stand by,? while we (?:are )?check(?:ing)? your browser|cloudflare ray id|captcha verification required to continue|please enable js and disable any ad blocker|our systems have detected unusual traffic)/i,
   },
 ];
 
