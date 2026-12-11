@@ -1094,6 +1094,100 @@ test("renderAndMarkPdf: an ATS exit 0 that writes nothing removes the previous A
   }
 });
 
+// generate-pdf.mjs's stderr when the verifier refuses a render (#1926). With
+// a file already at the output path it reports that file as kept, which stops
+// being true here.
+function verifierRefusal(hadPrevious) {
+  return [
+    "❌ PDF generation failed: PDF verification failed:",
+    "  - the file uses no fonts, so it has no text layer",
+    "  - pdftotext extracted 0 non-whitespace character(s); at least 50 expected from selectable text",
+    `${hadPrevious ? "The existing PDF was left unchanged" : "Nothing was written to the output path"}, and data/pdf-index.tsv was not updated.`,
+  ].join("\n");
+}
+
+async function renderWithRefusedAts(dir, reportNum, { previousAts, atsChild = null }) {
+  const pdfPaths = makePdfPaths(dir, reportNum);
+  writeFileSync(pdfPaths.html, "<html>styled</html>");
+  const atsHtml = join(dir, `cv-web-${reportNum}.ats.html`);
+  writeFileSync(atsHtml, "<html>ats</html>");
+  const atsPdf = join(dir, "output", "cv-jane-acme-2026-07-26.ats.pdf");
+  if (previousAts) writeFileSync(atsPdf, previousAts);
+  let generateCalls = 0;
+  const spawnFn = (execPath, args) => {
+    const script = String(args[0]);
+    if (script.endsWith("generate-pdf.mjs")) {
+      generateCalls += 1;
+      return fakeChild(generateCalls === 1
+        ? { exitCode: 0, writes: pdfPaths.finalPdf }
+        : atsChild?.(atsPdf) ?? { exitCode: 1, stderr: verifierRefusal(previousAts !== null) });
+    }
+    if (script.endsWith("mark-pdf-ready.mjs")) {
+      return fakeChild({ exitCode: 0, stdout: JSON.stringify({ changed: true }) });
+    }
+    throw new Error(script);
+  };
+  const result = await renderAndMarkPdf({
+    spawnFn,
+    execPath: "node",
+    coreRoot: "/root",
+    pdfPaths,
+    format: "letter",
+    reportNum,
+    ats: { html: atsHtml, finalPdf: atsPdf },
+  });
+  return { result, pdfPaths, atsPdf };
+}
+
+test("renderAndMarkPdf: a refused ATS render says the previous ATS PDF was removed", async () => {
+  const dir = makeScratchDir();
+  try {
+    const { result, pdfPaths, atsPdf } = await renderWithRefusedAts(dir, "12", { previousAts: "%PDF-1.4 earlier ATS render" });
+    assert.equal(result.kind, "rendered");
+    assert.equal(readFileSync(pdfPaths.finalPdf, "utf8"), "%PDF-fake");
+    assert.equal(existsSync(atsPdf), false);
+    const warning = result.warnings.find((w) => w.startsWith("ATS PDF was not created"));
+    assert.ok(warning, result.warnings.join("\n"));
+    assert.match(warning, /PDF verification failed:\n {2}- the file uses no fonts/);
+    assert.match(warning, /The existing PDF was left unchanged, and data\/pdf-index\.tsv was not updated\. The previous ATS PDF cv-jane-acme-2026-07-26\.ats\.pdf was then removed because it was built from the earlier CV\. Apply will use the styled PDF\.$/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("renderAndMarkPdf: a refused first ATS render reports no removal", async () => {
+  const dir = makeScratchDir();
+  try {
+    const { result, atsPdf } = await renderWithRefusedAts(dir, "13", { previousAts: null });
+    assert.equal(result.kind, "rendered");
+    assert.equal(existsSync(atsPdf), false);
+    const warning = result.warnings.find((w) => w.startsWith("ATS PDF was not created"));
+    assert.ok(warning, result.warnings.join("\n"));
+    assert.doesNotMatch(warning, /was then removed/);
+    assert.ok(!result.warnings.some((w) => w.startsWith("Could not remove")));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("renderAndMarkPdf: an ATS render that fails after writing names the file it wrote", async () => {
+  const dir = makeScratchDir();
+  try {
+    const { result, atsPdf } = await renderWithRefusedAts(dir, "14", {
+      previousAts: "%PDF-1.4 earlier ATS render",
+      atsChild: (atsPdf) => ({ exitCode: 1, writes: atsPdf, stderr: "❌ PDF generation failed: the shared PDF browser did not report verification" }),
+    });
+    assert.equal(result.kind, "rendered");
+    assert.equal(existsSync(atsPdf), false);
+    const warning = result.warnings.find((w) => w.startsWith("ATS PDF was not created"));
+    assert.ok(warning, result.warnings.join("\n"));
+    assert.match(warning, /The ATS PDF this render wrote to cv-jane-acme-2026-07-26\.ats\.pdf was then removed\./);
+    assert.doesNotMatch(warning, /built from the earlier CV/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("renderAndMarkPdf: a new ATS PDF replaces the previous file", async () => {
   const dir = makeScratchDir();
   const pdfPaths = makePdfPaths(dir, "11");

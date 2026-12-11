@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -35,7 +35,7 @@ const SEEDED_MANIFEST = `${[
 ].join('\n')}\n`;
 
 const CHILD = `
-const [genUrl, fixturesUrl, outPath, workspace, mode, verdict, bytesKind] = process.argv.slice(2);
+const [genUrl, fixturesUrl, outPath, workspace, mode, verdict, bytesKind, report = '007'] = process.argv.slice(2);
 const { renderHtmlToPdf } = await import(genUrl);
 const fixtures = await import(fixturesUrl);
 const { appendFileSync } = await import('node:fs');
@@ -53,12 +53,18 @@ const verifiers = {
   tamper: async (file) => { appendFileSync(file, 'x'); return pass; },
   hang: async () => { process.stdout.write('VERIFYING\\n'); await new Promise((r) => setTimeout(r, 60_000)); return pass; },
 };
-const result = await renderHtmlToPdf('<!doctype html><html><body>cv</body></html>', outPath, {
-  reportNum: '007', workspaceRoot: workspace, styleTokens: {}, launchBrowser, kind: 'cv',
-  ...(mode === 'unset' ? {} : { verifyPdf: mode }),
-  ...(verdict === 'real' ? {} : { pdfVerifier: verifiers[verdict] }),
-});
-process.stdout.write('RESULT ' + JSON.stringify({ verification: result.verification }) + '\\n');
+let result;
+try {
+  result = await renderHtmlToPdf('<!doctype html><html><body>cv</body></html>', outPath, {
+    ...(report === 'none' ? {} : { reportNum: report }), workspaceRoot: workspace, styleTokens: {}, launchBrowser, kind: 'cv',
+    ...(mode === 'unset' ? {} : { verifyPdf: mode }),
+    ...(verdict === 'real' ? {} : { pdfVerifier: verifiers[verdict] }),
+  });
+} catch (err) {
+  console.error('❌ PDF generation failed:', err.message);
+  process.exitCode = 1;
+}
+if (result) process.stdout.write('RESULT ' + JSON.stringify({ verification: result.verification }) + '\\n');
 `;
 
 function sandbox() {
@@ -281,5 +287,50 @@ test('writeVerifiedPdf hands the verifier the temp file, never the output path',
     assert.deepEqual(readdirSync(dir), ['cv.pdf']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const WEB_PDF_RENDER = join(ROOT, 'web', 'src', 'lib', 'pdf-render.mjs');
+
+test('the dashboard reports the ATS PDF it removes after a refused ATS render', {
+  skip: existsSync(WEB_PDF_RENDER) ? false : 'web/ is not in this checkout',
+}, async () => {
+  const { renderAndMarkPdf } = await import(pathToFileURL(WEB_PDF_RENDER).href);
+  // The web flow renders the styled CV, then the ATS copy without --report.
+  // Each spawn runs renderHtmlToPdf in the child above, which reports a failure
+  // the way the CLI does: the styled render passes, the ATS render is refused
+  // by the verifier, and the warning is built from that stderr.
+  const box = sandbox();
+  try {
+    const scratch = join(box.dir, 'scratch');
+    mkdirSync(scratch);
+    const pdfPaths = { html: join(scratch, 'cv-web-007.html'), finalPdf: box.outPath };
+    writeFileSync(pdfPaths.html, '<!doctype html><html><body>cv</body></html>');
+    const ats = { html: join(scratch, 'cv-web-007.ats.html'), finalPdf: join(box.dir, 'output', 'cv.ats.pdf') };
+    writeFileSync(ats.html, '<!doctype html><html><body>cv</body></html>');
+    writeFileSync(ats.finalPdf, PREVIOUS);
+    const spawnFn = (execPath, args) => {
+      if (String(args[0]).endsWith('mark-pdf-ready.mjs')) {
+        return spawn(process.execPath, ['-e', 'process.stdout.write(JSON.stringify({ changed: true }))']);
+      }
+      const styled = args.some((arg) => String(arg).startsWith('--report='));
+      return spawn(process.execPath, [
+        box.script, GENERATE_PDF_URL, FIXTURES_URL, args[2], box.dir, 'auto', styled ? 'pass' : 'fail', 'validPdf', styled ? '007' : 'none',
+      ], { env: box.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    };
+    const result = await renderAndMarkPdf({
+      spawnFn, execPath: process.execPath, coreRoot: ROOT, pdfPaths, format: 'letter', reportNum: '007', ats,
+    });
+    assert.equal(result.kind, 'rendered', JSON.stringify(result));
+    assert.notDeepEqual(readFileSync(box.outPath), PREVIOUS, 'the styled PDF is the new render');
+    assert.equal(readdirSync(join(box.dir, 'output')).includes('cv.ats.pdf'), false);
+    const warning = result.warnings.find((w) => w.startsWith('ATS PDF was not created'));
+    assert.ok(warning, result.warnings.join('\n'));
+    assert.match(warning, /^ATS PDF was not created: ❌ PDF generation failed: PDF verification failed:\s+- fixture says no text layer/);
+    assert.match(warning, /The existing PDF was left unchanged, and data\/pdf-index\.tsv was not updated\. The previous ATS PDF cv\.ats\.pdf was then removed because it was built from the earlier CV\. Apply will use the styled PDF\.$/);
+    assert.doesNotMatch(readFileSync(box.manifest, 'utf8'), /cv\.ats\.pdf/);
+    assert.deepEqual(leftovers(box), []);
+  } finally {
+    box.cleanup();
   }
 });
