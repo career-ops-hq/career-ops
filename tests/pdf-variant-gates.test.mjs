@@ -81,3 +81,7 @@ test('the ATS gate gets the advisory metric-context review, and a confirmed find
   assert.match(gate, /advisory `metric-context`/);
   assert.match(gate, /confirmed finding[^.]*like a gate failure/);
 });
+
+test('a payload fix re-runs the ATS fold, so a removed claim cannot come back from the old fold (#6792)', () => {
+  assert.match(STEP_21A, /fix the Step 17 payload \(not either HTML file\), re-run the fold above/);
+});
