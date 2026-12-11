@@ -56,7 +56,9 @@ export function compVerdict(feat, profile) {
   if (!isPosted(feat?.comp_source) || !text) return { status: 'unknown', bucket: 'unknown', posted: null, label: 'pay not posted' };
   const bucket = classifyComp(feat, profile);
   const status = bucket === 'belowFloor' ? 'below' : bucket === 'meetsFloor' || bucket === 'aboveTarget' ? 'meets' : 'unknown';
-  return { status, bucket, posted: text, label: `${text} (${BUCKET_LABEL[bucket]})` };
+  const openEnded = bucket === 'unknown' && feat.pay_max == null && feat.pay_min != null;
+  const why = openEnded ? `posted pay is open-ended (from ${Number(feat.pay_min).toLocaleString('en-US')})` : BUCKET_LABEL[bucket];
+  return { status, bucket, posted: text, label: `${text} (${why})` };
 }
 
 function flagsFor(row) {
