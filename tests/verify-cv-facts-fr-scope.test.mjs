@@ -123,6 +123,41 @@ try {
     assert.strictEqual(result.coverage?.reason, 'scope-not-checked');
   });
 
+  ok('a short French pair is reported as not checked, not passed as English', () => {
+    const src = join(work, 'short-src.md');
+    writeFileSync(src, '- Contribué à la migration.');
+    const result = check('Dirigé la migration.', src);
+    assert.strictEqual(result.coverage?.reason, 'scope-not-checked');
+    assert.match(result.coverage.message, /French/);
+    assert.notStrictEqual(result.verdict, 'pass');
+    // One side short is enough: the document is read as French either way.
+    const long = check(list('Dirigé la migration du système de facturation pour les équipes.'), src);
+    assert.strictEqual(long.coverage?.reason, 'scope-not-checked');
+    assert.match(long.coverage.message, /French/);
+  });
+
+  ok('positive French evidence is read before the English default', () => {
+    // "cette", "chez", "ces" and "sont" are French-only words that the English
+    // default does not count: these used to read as English and pass.
+    const src = join(work, 'evidence-src.md');
+    writeFileSync(src, '- Contribué à cette migration chez Acme.\n- Ces outils sont conçus chez Initech.\n');
+    const inflated = check("J'ai dirigé cette migration chez Acme.", src);
+    assert.strictEqual(inflated.coverage, null);
+    assert.strictEqual(inflated.verdict, 'block');
+    assert.deepStrictEqual(inflated.unsupportedFacts.filter(claim => claim.kind === 'scope').length, 1);
+    const adopted = check('Ces outils sont utilisés quotidiennement.', src);
+    assert.strictEqual(adopted.coverage, null);
+    assert.deepStrictEqual(adopted.advisoryFacts.filter(claim => claim.kind === 'adoption').map(claim => claim.value), ['utilisés quotidiennement']);
+  });
+
+  ok('an English text with a French name in it is still English', () => {
+    const src = join(work, 'en-names.md');
+    writeFileSync(src, '- Contributed to the billing migration for the payments team in Des Moines.');
+    const result = check('<ul><li>Led the billing migration for the payments team in Des Moines.</li></ul>', src);
+    assert.strictEqual(result.coverage, null);
+    assert.strictEqual(result.verdict, 'block');
+  });
+
   ok('English still reads as English and still blocks the same inflation', () => {
     const src = join(work, 'en-cv.md');
     writeFileSync(src, '- Contributed to the billing migration for the payments team.');
