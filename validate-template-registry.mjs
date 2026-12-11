@@ -23,7 +23,7 @@ export function validateRegistry(root) {
   // guarantee: two packs cannot claim one id without touching the same file.
   for (const { file, entry } of loadRegistryFiles(root)) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) { problems.push(`${file}: not a JSON object`); continue; }
-    if (entry.id && `${entry.id}.json` !== file) problems.push(`${file}: filename must equal "<id>.json" (id is "${entry.id}")`);
+    if (typeof entry.id === 'string' && `${entry.id}.json` !== file) problems.push(`${file}: filename must equal "<id>.json" (id is "${entry.id}")`);
   }
   const names = new Set();
   const ids = new Set();
@@ -46,12 +46,12 @@ if (isMainModule(import.meta.url)) {
     '1 with one line per problem otherwise. No network; no pack content is read.',
   ].join('\n');
   const fail = (msg) => { process.stderr.write(`${usage}\n${msg}\n`); process.exit(2); };
+  const operandAt = argv.indexOf('--root') + 1;
+  if (argv.some((a, i) => !a.startsWith('-') && !(i === operandAt && operandAt > 0))) fail('unexpected argument');
   validateFlags(argv, ['--root', '--help', '-h'], usage, { valueFlags: ['--root'], requireOperand: true, usageExitCode: 2 });
   const rootArg = flagValue(argv, '--root');
   const rootFlags = argv.filter((a) => a === '--root' || a.startsWith('--root='));
   if (rootFlags.length > 1) fail('--root given more than once');
-  const operandAt = argv.indexOf('--root') + 1;
-  if (argv.some((a, i) => !a.startsWith('-') && !(i === operandAt && operandAt > 0))) fail('unexpected argument');
   if (hasFlag(argv, '--root') && !rootArg?.trim()) fail('--root needs a directory');
   const root = rootArg ? path.resolve(rootArg) : DEFAULT_ROOT;
   if (!existsSync(root) || !statSync(root).isDirectory()) fail(`--root ${root} is not a directory`);

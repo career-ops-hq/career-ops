@@ -396,6 +396,15 @@ When choosing a budget-friendly model, you need strong reasoning capabilities to
 > ```
 > As with other hosted providers, this sends your CV and job description to the configured endpoint. How TopxAI handles request content is described at `https://api.topxai.xyz/privacy-policy`.
 >
+> IteraCompute (`https://api.iteracompute.com/v1`) is another OpenAI-compatible endpoint that works the same way, for example with `deepseek/deepseek-v4.1-flash-1017` or `anthropic/claude-sonnet-5-5`. Live vendor-prefixed model ids are listed at `https://iteracompute.com/models/` (and `https://api.iteracompute.com/v1/models`):
+> ```bash
+> OPENAI_BASE_URL=https://api.iteracompute.com/v1 \
+> OPENAI_MODEL=deepseek/deepseek-v4.1-flash-1017 \
+> OPENAI_API_KEY=your_iteracompute_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. IteraCompute forwards each request to the model's upstream provider, and request-content handling is described at `https://iteracompute.com/privacy.html`.
+>
 > bf16.ai (`https://api.bf16.ai/v1`) is another OpenAI-compatible endpoint that works the same way, serving 1M-context uncensored open-weight models (`deepseek/deepseek-v4.1-flash-uncensored`, `qwen/qwen4-35b-a3b-uncensored`, `zai-org/glm-5.3-flash-uncensored`, `zai-org/glm-5.3-uncensored`, `moonshotai/kimi-k3.1-pro-uncensored`) and router aliases (`bf16/auto`). Models and prices are listed at `https://bf16.ai/pricing` (and publicly at `https://api.bf16.ai/v1/models` with no key required):
 > ```bash
 > OPENAI_BASE_URL=https://api.bf16.ai/v1 \
