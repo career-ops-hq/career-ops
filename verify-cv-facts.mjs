@@ -1862,6 +1862,29 @@ function joinSoftWraps(text) {
     .join('');
 }
 
+/** A line that is only an emphasised label: `**Expérience**`, `__Expérience__`, `*Expérience*`. */
+const EMPHASIS_LABEL_LINE_RE = /^[ \t]*(?:\*\*(?=\S)[^*\n]*[^*\s]\*\*|__(?=\S)[^_\n]*[^_\s]__|\*(?=[^\s*])[^*\n]*[^*\s]\*)[ \t]*$/u;
+/** A line ended by a Markdown hard break: two trailing spaces, or a backslash. */
+const HARD_BREAK_LINE_RE = /\S(?:[ \t]{2,}|\\)$/u;
+
+/**
+ * Put a blank line after a line that stripMarkup would stop recognising as a
+ * block end: an emphasised label alone on its line (the markers are removed,
+ * so BLOCK_END_RE no longer sees the bold-only label) and a hard break (the
+ * trailing spaces collapse). joinSoftWraps then keeps each as a boundary.
+ * Only the language detection calls this, before stripMarkup.
+ */
+function markEmphasisBoundaries(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  return lines
+    .flatMap((line, i) => {
+      const boundary = lines[i + 1]?.trim()
+        && (EMPHASIS_LABEL_LINE_RE.test(line) || HARD_BREAK_LINE_RE.test(line));
+      return boundary ? [line, ''] : [line];
+    })
+    .join('\n');
+}
+
 /** factStatements for source documents: soft-wrapped lines are one statement. */
 function sourceStatementsOf(text) {
   return factStatements(joinSoftWraps(text));
@@ -4775,8 +4798,9 @@ export function verifyFacts(targetText, {
   // word opening one ("Chez Acme, ...") is a sentence start, not part of a name.
   // A line the source wrapped mid-sentence is joined first (joinSoftWraps): "Des"
   // opening a continuation line is part of a name, as on one line. A heading, a
-  // blank line and a list item stay boundaries.
-  const languageText = text => joinSoftWraps(stripMarkup(text, { keepLineBreaks: true, keepBlankLines: true }));
+  // blank line and a list item stay boundaries, and so do a label alone on its line in
+  // bold or italic and a hard break, which stripMarkup would otherwise erase first.
+  const languageText = text => joinSoftWraps(stripMarkup(markEmphasisBoundaries(text), { keepLineBreaks: true, keepBlankLines: true }));
   const scopeTargetLanguage = scopeLanguage(languageText(targetText));
   const languageGap = scopeLanguageGap(scopeTargetLanguage, scopeLanguage(languageText(sourceText)));
   const scopeFacts = languageGap ? [] : scopeInflationClaims(targetText, sourceText, scopeTargetLanguage);
