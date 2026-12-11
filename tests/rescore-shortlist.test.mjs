@@ -143,6 +143,15 @@ test('classifyComp: the target line is compared on the active profile conversion
   assert.equal(classifyComp(row, usd), 'aboveTarget');
 });
 
+test('compVerdict: open-ended pay that cannot be judged is not blamed on a missing period or currency', () => {
+  const rules = resolveRules(undefined);
+  const profile = { currency: 'GBP', fxRates: {}, floor: 150000, targetMin: 170000, targetMax: 200000 };
+  const row = buildRow('/x/reports/017.md', gbpReport('From GBP 100,000 per year'), { profile, rules });
+  const v = compVerdict(row, profile);
+  assert.equal(v.bucket, 'unknown');
+  assert.doesNotMatch(v.label, /period or currency/);
+});
+
 test('classifyComp: an open-ended posting that may or may not clear the floor stays unknown', () => {
   const rules = resolveRules(undefined);
   const profile = { currency: 'GBP', fxRates: {}, floor: 150000, targetMin: 170000, targetMax: 200000 };
