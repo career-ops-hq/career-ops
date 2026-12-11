@@ -248,3 +248,42 @@ test("refuses Markdown it cannot read whole, and says why", () => {
   assert.equal(read("").ok, false);
   assert.equal(read(undefined).ok, false);
 });
+
+const BASE = `# Jane Doe
+
+## Experience
+
+### Globex -- Remote
+
+**Analyst**
+2020 - 2024
+
+- Shipped the weekly report
+`;
+
+test("keeps an Education date range whole", () => {
+  const p = payloadOf(`${BASE}
+## Education
+
+### PhD, Statistics
+
+Example University
+2023 - Present
+`);
+  assert.deepEqual(p.education, [{ title: "PhD, Statistics", org: "Example University", year: "2023 - Present" }]);
+  assert.equal(payloadOf(`${BASE}\n## Education\n\n### MS Statistics\n\nExample University\n2016\n`).education[0].year, "2016");
+});
+
+test("refuses a certification or award with text the template cannot show", () => {
+  assert.match(
+    reasonOf(`${BASE}\n## Certifications\n\n### Cloud Practitioner\n\nExample Cloud\n2023\nSpecialty: security\n`),
+    /"Cloud Practitioner" in "Certifications" has text beyond a title, an issuer and a year/,
+  );
+  assert.match(reasonOf(`${BASE}\n## Awards\n\n### Best Paper\n\nExample Society, Example City\n2021\n`), /"Best Paper" in "Awards"/);
+  assert.deepEqual(payloadOf(`${BASE}\n## Awards\n\n### Best Paper\n\nExample Society\n2021\n`).awards, [{ title: "Best Paper", org: "Example Society", year: "2021" }]);
+});
+
+test("keeps a heading-only skill as a skill line", () => {
+  const p = payloadOf(`${BASE}\n## Skills\n\n### Python\n\n### Data\n\n- SQL\n- dbt\n`);
+  assert.deepEqual(p.skills, [{ items: "Python" }, { category: "Data", items: "SQL, dbt" }]);
+});

@@ -139,6 +139,15 @@ export function ApplicationWorkspace() {
     setDrafts(prev => ({ ...prev, [updated.id]: updated }));
   }, []);
 
+  // A kit PDF finishes after its request started, maybe once the user has
+  // edited the kit or opened another one. Merge only cvPdf into that kit,
+  // wherever it is held, and never switch the active view.
+  const recordKitPdf = useCallback((kitId: string, cvPdf: string) => {
+    setKits(old => old.map(k => k.id === kitId ? { ...k, cvPdf } : k));
+    setDrafts(prev => prev[kitId] ? { ...prev, [kitId]: { ...prev[kitId], cvPdf } } : prev);
+    setKit(current => current && current.id === kitId ? { ...current, cvPdf } : current);
+  }, []);
+
   if (!mounted) {
     return (
       <div className="mx-auto max-w-5xl px-6 py-10">
@@ -368,6 +377,7 @@ export function ApplicationWorkspace() {
           <KitView
             kit={kit}
             updateActiveKit={updateActiveKit}
+            recordKitPdf={recordKitPdf}
             updateAnswer={updateAnswer}
             markApplied={markApplied}
             markingApplied={markingApplied}
@@ -469,6 +479,7 @@ function slugify(text: string) {
 function KitView({
   kit,
   updateActiveKit,
+  recordKitPdf,
   updateAnswer,
   markApplied,
   markingApplied,
@@ -476,6 +487,7 @@ function KitView({
 }: {
   kit: Kit;
   updateActiveKit: (k: Kit) => void;
+  recordKitPdf: (kitId: string, cvPdf: string) => void;
   updateAnswer: (i: number, v: string) => void;
   markApplied: () => void;
   markingApplied: boolean;
@@ -741,7 +753,7 @@ function KitView({
         <div className="flex items-center justify-between text-xs text-muted">
           <span><FileText className="mr-1 inline size-4" />{kit.cvFileUsed || kit.cvFile}</span>
           <div className="flex items-center gap-2">
-            <KitPdfButton key={kit.id} kitId={kit.id} initialPdf={kit.cvPdf} onGenerated={(pdf) => updateActiveKit({ ...kit, cvPdf: pdf })} announce={announce} />
+            <KitPdfButton key={kit.id} kitId={kit.id} initialPdf={kit.cvPdf} onGenerated={(pdf) => recordKitPdf(kit.id, pdf)} announce={announce} />
             <a
               href="/api/cv-pdf?type=cv"
               target="_blank"
@@ -1017,9 +1029,9 @@ function DownloadButton({ text, filename, label = "Download" }: { text: string; 
 // Render this kit's tailored CV to PDF the way the Pipeline PDF is rendered:
 // the user's template, the CV fact gate, locked sections and the page budget
 // (#8918). An over-budget CV is refused, not trimmed.
-// The PDF is recorded on the active kit (onGenerated), not only in this
-// button's state: the button remounts per kit, and switching kits and back
-// would otherwise lose Open PDF.
+// The PDF is recorded on its kit (onGenerated), not only in this button's
+// state: the button remounts per kit, and switching kits and back would
+// otherwise lose Open PDF.
 function KitPdfButton({ kitId, initialPdf, onGenerated, announce }: { kitId: string; initialPdf?: string; onGenerated: (pdf: string) => void; announce: (msg: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [pdf, setPdf] = useState<string | undefined>(initialPdf);

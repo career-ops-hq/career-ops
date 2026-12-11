@@ -225,7 +225,9 @@ function educationFromHeading(block, cvMarkdown) {
   for (const line of lines) {
     const year = line.match(YEAR);
     const yearOnly = /^\(?\s*(?:19|20)\d{2}(?:\s*[-–]\s*(?:(?:19|20)\d{2}|present))?\s*\)?$/i.test(line);
-    if (yearOnly) entry.year = year[year.length - 1];
+    // A range ("2023 - Present") is kept whole: cutting it to its first year
+    // would turn an ongoing degree into a finished one.
+    if (yearOnly) entry.year = line.replace(/^\(\s*|\s*\)$/g, "");
     else if (!entry.org) {
       const [org, ...where] = line.replace(/\s*\(\s*(?:19|20)\d{2}\s*\)\s*$/, "").split(",").map((p) => p.trim());
       entry.org = org;
@@ -367,7 +369,10 @@ export function kitMarkdownToPayload(markdown, cvMarkdown, aliasSectionKey) {
     const entries = [
       ...[...lead.bullets, ...lead.text].flatMap((t) => educationEntries(t, cvMarkdown)),
       ...blocks.map((b) => educationFromHeading(b, cvMarkdown)),
-    ].filter((e) => e.title).map(({ location, description, ...rest }) => rest);
+    ].filter((e) => e.title);
+    // The builder renders a certification or award as title, org and year only.
+    const extra = entries.find((e) => e.location || e.description);
+    if (extra) return fail(`"${extra.title}" in "${found.section.title}" has text beyond a title, an issuer and a year, which the template cannot show.`);
     if (entries.length) {
       payload[key] = entries;
       payload.sections[key] = found.section.title;
@@ -378,8 +383,10 @@ export function kitMarkdownToPayload(markdown, cvMarkdown, aliasSectionKey) {
   const skills = skillSections.flatMap((s) => readBlocks(s.lines, cvMarkdown).flatMap((b) => (
     b.heading === null
       ? [...b.bullets, ...b.text].map((t) => skillLine(t, cvMarkdown))
-      : [hasContent(b) ? { category: cvMarkdown.toPlainText(b.heading), items: [...b.bullets, ...b.text].map((t) => cvMarkdown.toPlainText(t)).join(", ") } : null]
-  ))).filter(Boolean);
+      : [hasContent(b)
+        ? { category: cvMarkdown.toPlainText(b.heading), items: [...b.bullets, ...b.text].map((t) => cvMarkdown.toPlainText(t)).join(", ") }
+        : { items: cvMarkdown.toPlainText(b.heading) }]
+  ))).filter((line) => line && line.items);
   if (skills.length) {
     payload.skills = skills;
     payload.sections.skills = skillSections[0].title;
