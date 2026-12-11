@@ -382,6 +382,9 @@ func (m ViewerModel) renderAll() []string {
 		}
 
 		if isSpecialBlockLine(trimmed) {
+			if num := strings.TrimSpace(m.app.ReportNumber); num != "" && strings.HasPrefix(trimmed, "**Date:**") {
+				styled = append(styled, m.styleLine("**#:** "+num))
+			}
 			styled = append(styled, m.styleLine(line))
 			i++
 			continue
