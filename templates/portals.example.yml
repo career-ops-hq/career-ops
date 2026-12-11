@@ -1456,6 +1456,12 @@ search_queries:
 #   darwinbox       <tenant>.darwinbox.in/ms/candidatev2/<companyId>/careers/...   (or darwinbox.com; the company id is required; a bare tenant host is not claimed)
 #   turbohire       <tenant>.turbohire.co               (TurboHire careers page, any path; the org id is looked up from the subdomain)
 #   varbi           <tenant>.varbi.com                  (HTTPS careers_url or api; reads /what:rssfeed/)
+#   hrmanager       candidate.hr-manager.net/vacancies/list.aspx?customer=<alias>   (or api: .../JobPortal.svc/<alias>/PositionList/json/; HR Manager, Nordic)
+#   talentech       jobs.talentech.com/<slug>           (any path under it; the feed address is read off the board page, or give api: https://careersites-api.talentech.io/feed/<uuid>?domain_id=<uuid>)
+#   jobylon         cdn.jobylon.com/jobs/companies/<id>/embed/v2/  (or company-groups/<id>; or emp.jobylon.com/companies/<id>; Jobylon, Swedish ATS)
+#   reachmee        webNNN.reachmee.com/ext/I<n>/<customer>/main?site=<n>&validator=<v>   (the embed link off the careers page, or a /job?...&job_id= link of it)
+#   emply           <tenant>.career.emply.com/<vacancy list page>   (Emply, Danish ATS; use the vacancy-list link, whose path differs per tenant)
+#   easycruit       <tenant>.easycruit.com              (any link on it; the vacancy export /export/xml/vacancy/list.xml is read; Norwegian ATS)
 #   careerpuck      app.careerpuck.com/job-board/<permalink>   (CareerPuck board, any path under it; the list is read from api.careerpuck.com)
 #   solidjobs       solid.jobs/public-api/offers/<division>
 #   comeet          api: https://www.comeet.co/careers-api/2.0/company/<uid>/positions?token=<token>
@@ -1497,6 +1503,12 @@ search_queries:
 #                   same provider; just use whichever host the employer's careers link actually points at.
 #                   A branded host that serves ORC on the employer's own domain needs oracle_host:, see below.)
 #   taleo           <tenant>.taleo.net/careersection/<section>/jobsearch.ftl (Taleo Enterprise Edition public sections)
+#   taleobe         <host>.tbe.taleo.net/<instance>/ats/careers/v2/searchResults?org=<ORG>&cws=<N>  (Taleo Business Edition; org and cws are required)
+#   talentsoft      <tenant>.talent-soft.com            (Talentsoft career site, France; reads /handlers/offerRss.ashx)
+#   flatchr         careers.flatchr.io/[<lang>/]company/<slug>   (Flatchr career site, France)
+#   traffit         <board>.traffit.com                 (Traffit career site, Poland; reads /public/an/list/)
+#   werecruit       careers.werecruit.io/[<lang>/]<tenant>   (WeRecruit career site, France)
+#   bite            cs-assets.b-ite.com/<customer>/jobs-api/<listing>.min.js  (BITE jobs-api listing definition; or provider: bite + bite: { customer, listing })
 #   eightfold       <tenant>.eightfold.ai  (Eightfold AI talent-acquisition boards; a branded host like
 #                   careers.<company>.com is NOT matched unless the entry names it in eightfold_host:. Optional domain:
 #                   for multi-brand tenants. Page size is server-capped at 10, so bound big boards with max_pages)
@@ -1511,6 +1523,10 @@ search_queries:
 #   jazzhr          <tenant>.applytojob.com or <tenant>.applytojob.com/apply
 #   applicantpro    <tenant>.applicantpro.com (ApplicantPro / isolved Talent Acquisition; also a
 #                   www.applicantpro.com/openings/<tenant>/… link. One entry per tenant subdomain)
+#   applicantstack  <board>.applicantstack.com (ApplicantStack openings table; one entry per board subdomain)
+#   appone          jobs.appone.com/<board>  (AppOne career portal; one entry per board)
+#   careerplug      <board>.careerplug.com  (CareerPlug job list; one entry per board subdomain)
+#   hiringthing     <board>.hiringthing.com  (HiringThing careers page; vendor host only, a custom domain needs provider: hiringthing)
 #   pythonorg       python.org/jobs
 #   generalist-world generalist.world/jobs/  (curated generalist / operator roles board; SSR HTML, one fetch; or provider: generalist-world)
 #   applitrack      www.applitrack.com/<district>/onlineapp/  (Frontline AppliTrack K-12 board; optional default_location: "City, ST" is appended to site names that name no place)
@@ -1543,6 +1559,11 @@ search_queries:
 #                   /Jobs/Details/<id> link carries no board id and is NOT claimed)
 #   remote-com      apply.remote.com  (Remote's own ATS, single company; any path, the board is always read whole)
 #   hirehive        <tenant>.hirehive.com  (any path, including a posting link; the board is always read from /api/v2/jobs)
+#   recman          <tenant>.recman.(io|no|page)  (any path; reads /sitemap.xml, then one request per posting page, newest first)
+#   yobber          nya.yobber.se/<company-slug>  (any path under it; reads the app's public Supabase API, whose client key is read from the app bundle at run time)
+#   verismo         <tenant>.verismo.hr  (any path; the whole board is the one /jobs page)
+#   ripplehire      <tenant>.ripplehire.com/candidate/?token=<token>  (the career-site link; the token is required, a link without one is not claimed)
+#   candidateportal <tenant>.uhigher.com  (Higher CandidatePortal career site, any path; the list is read from api.uhigher.com)
 #   trakstar        <client>.hire.trakstar.com or <client>.recruiterbox.com
 #                   (or api: https://jsapi.recruiterbox.com/v1/openings?client_name=<client>)
 #   talentlink      <tenant>.recruitmentplatform.com/[<site path>/][<page>.html]  (Lumesse TalentLink career page; a
@@ -1570,6 +1591,13 @@ search_queries:
 # to claim. Set `provider: bizneo` + `careers_url` pointed at the site (only the
 # host is used, and it must be a public named https host: no credentials, port,
 # IP address or local name; the provider reads its `/jobs` list).
+#
+# concludis is explicit-only as well: its job boards run on the employer's own
+# host (careers.<company>.com). Set `provider: concludis` + `careers_url` pointed
+# at the board's list page /prj/lst/<32 hex>/<name>.htm (host and path are used;
+# the host must be a public named https host). The same applies to an Odoo website
+# or an Abacus Umantis careers page on the employer's own domain: `provider: odoo`
+# / `provider: umantis` + `careers_url` (only the host is used).
 #
 # Eploy is also explicit-only: standard tenants use unrelated branded domains,
 # so a URL cannot be distinguished safely from a non-Eploy careers site. Set
@@ -1623,6 +1651,47 @@ search_queries:
 #   max_pages: 30          # optional page cap (default 30, max 100)
 #   enabled: true
 #
+# - name: Example Concludis Co
+#   careers_url: https://careers.exampleco.com/prj/lst/0123456789abcdef0123456789abcdef/List.htm   # the board's list page
+#   provider: concludis    # required — branded hosts cannot auto-detect
+#   max_pages: 20          # optional page cap (25 postings/page, default 20, max 100)
+#   enabled: true
+#
+# - name: Example CVWarehouse Co
+#   careers_url: https://jobpage.cvwarehouse.com/?companyGuid=00000000-0000-0000-0000-000000000000
+#   enabled: true
+#
+# - name: Example HRlab Co
+#   careers_url: https://app.hrlab.de/en/jobs/exampleco   # any <lang>, tenant slug required
+#   # hrlab: { fetchDetails: true, detailLimit: 25 }       # optional: place, date and text from each posting page (default off)
+#   enabled: true
+#
+# - name: Example Lucca Co
+#   careers_url: https://jobs.world.luccasoftware.com/exampleco
+#   enabled: true
+#
+# - name: Example Odoo Co
+#   careers_url: https://exampleco.odoo.com/jobs          # any <tenant>.odoo.com host
+#   # Odoo website on its own domain: careers_url: https://careers.exampleco.com/jobs + provider: odoo
+#   max_pages: 30          # optional page cap (default 30, max 100)
+#   enabled: true
+#
+# - name: Example Onlyfy Co
+#   careers_url: https://exampleco.onlyfy.jobs/en         # any <tenant>.onlyfy.jobs host
+#   max_pages: 50          # optional page cap (default 50, max 200)
+#   enabled: true
+#
+# - name: Example Prospective Co
+#   careers_url: https://exampleco.prospective.ch/        # any <tenant>.prospective.ch host
+#   max_pages: 30          # optional page cap (default 30, max 100)
+#   enabled: true
+#
+# - name: Example Umantis Co
+#   careers_url: https://recruitingapp-1234.de.umantis.com/Jobs/All   # hosted tenant
+#   # Branded host: careers_url: https://jobs.exampleco.com/Jobs/All + provider: umantis
+#   max_pages: 50          # optional page cap (10 rows/page, default 50, max 200)
+#   enabled: true
+#
 # - name: Example Homerun Co
 #   careers_url: https://exampleco.homerun.co            # any <slug>.homerun.co host
 #   # Branded careers domain: api: https://feed.homerun.co/exampleco (the feed the careers page links)
@@ -1667,6 +1736,35 @@ search_queries:
 #   careers_url: https://exampleco.varbi.com/se/
 #   enabled: true
 #
+# - name: Example HR Manager Co
+#   careers_url: https://candidate.hr-manager.net/vacancies/list.aspx?customer=exampleco   # the vacancy-page link off the careers page; customer is the alias
+#   # Branded careers page: provider: hrmanager + customer: exampleco (never auto-detected)
+#   enabled: true
+#
+# - name: Example Talentech Co
+#   careers_url: https://jobs.talentech.com/exampleco   # the career-site link off the careers page; any path under it works
+#   enabled: true
+#
+# - name: Example Jobylon Co
+#   careers_url: https://emp.jobylon.com/companies/1234/   # or the widget link https://cdn.jobylon.com/jobs/companies/1234/embed/v2/
+#   # Branded careers page: provider: jobylon + api: <widget link> (never auto-detected)
+#   enabled: true
+#
+# - name: Example ReachMee Co
+#   careers_url: https://web103.reachmee.com/ext/I001/1234/main?site=5&validator=0123456789abcdef0123456789abcdef&lang=UK   # the embed link off the careers page
+#   # Branded careers page: provider: reachmee + api: <embed link> (never auto-detected)
+#   enabled: true
+#
+# - name: Example Emply Co
+#   careers_url: https://exampleco.career.emply.com/en/available-positions   # the career site's vacancy-list link (the path is tenant-specific)
+#   # Branded careers page: provider: emply + api: <career.emply.com vacancy-list link> (never auto-detected)
+#   enabled: true
+#
+# - name: Example EasyCruit Co
+#   careers_url: https://exampleco.easycruit.com/   # any <tenant>.easycruit.com link
+#   # Branded careers page: provider: easycruit + api: https://<tenant>.easycruit.com/ (never auto-detected)
+#   enabled: true
+#
 # - name: Example CareerPuck Co
 #   careers_url: https://app.careerpuck.com/job-board/exampleco   # the board link off the careers page
 #   enabled: true
@@ -1683,6 +1781,30 @@ search_queries:
 #
 # - name: Example HireHive Co
 #   careers_url: https://exampleco.hirehive.com/   # any <tenant>.hirehive.com host
+#   max_pages: 20          # optional page cap (100 jobs/page, default 20, max 100)
+#   enabled: true
+#
+# - name: Example Recman Co
+#   careers_url: https://exampleco.recman.io/jobs   # any <tenant>.recman.io, .recman.no or .recman.page host
+#   max_pages: 50          # optional cap on posting pages read, one request each, newest first (default 50, max 500)
+#   enabled: true
+#
+# - name: Example Yobber Co
+#   careers_url: https://nya.yobber.se/example-ab-12345/jobs   # the company slug is the first path segment
+#   max_pages: 10          # optional page cap (100 jobs/page, default 10, max 50)
+#   enabled: true
+#
+# - name: Example Verismo Co
+#   careers_url: https://exampleco.verismo.hr/jobs   # any <tenant>.verismo.hr host
+#   enabled: true
+#
+# - name: Example Ripplehire Co
+#   careers_url: https://exampleco.ripplehire.com/candidate/?token=AbCdEf0123456789&source=CAREERSITE   # the career-site link, token included
+#   max_pages: 40          # optional page cap (50 jobs/page, default 40, max 200)
+#   enabled: true
+#
+# - name: Example CandidatePortal Co
+#   careers_url: https://exampleco.uhigher.com/en/jobs   # any <tenant>.uhigher.com host
 #   max_pages: 20          # optional page cap (100 jobs/page, default 20, max 100)
 #   enabled: true
 #
@@ -1717,6 +1839,35 @@ search_queries:
 #
 # - name: Example Taleez Co
 #   careers_url: https://exampleco.taleez.com             # any <tenant>.taleez.com careers site
+#   enabled: true
+#
+# - name: Example Talentsoft Co
+#   careers_url: https://exampleco-recrute.talent-soft.com/   # any <tenant>.talent-soft.com host
+#   enabled: true
+#
+# - name: Example Flatchr Co
+#   careers_url: https://careers.flatchr.io/company/exampleco   # the company slug
+#   enabled: true
+#
+# - name: Example Traffit Co
+#   careers_url: https://exampleco.traffit.com/career/          # any <board>.traffit.com host
+#   max_pages: 20          # optional page cap (100 adverts/page, default 20, max 100)
+#   enabled: true
+#
+# - name: Example WeRecruit Co
+#   careers_url: https://careers.werecruit.io/en/exampleco      # the tenant page
+#   enabled: true
+#
+# - name: Example Taleo Business Edition Co
+#   careers_url: https://example.tbe.taleo.net/example01/ats/careers/v2/searchResults?org=EXAMPLE&cws=1   # org and cws required
+#   max_pages: 30          # optional page cap (10 rows/page, default 30, max 200)
+#   enabled: true
+#
+# - name: Example BITE Co
+#   careers_url: https://exampleco.example/jobs/   # the employer's own career page (not read)
+#   provider: bite         # required with bite: when the listing definition URL is not given as api:
+#   bite: { customer: exampleco, listing: main }   # the data-bite-jobs-api-listing="<customer>:<listing>" value on the career page
+#   max_pages: 10          # optional page cap (100 postings/page, default 10, max 50)
 #   enabled: true
 #
 # - name: Example Deel Board Co
@@ -2033,6 +2184,32 @@ search_queries:
 #     fetchDetails: false # optional: true fetches each posting's JSON-LD page for the description
 #     detailLimit: 25     # optional max detail calls when fetchDetails=true (max 100)
 #     # domainId: 12345   # optional: pin the site id instead of reading it from /jobs/
+#   enabled: true
+#
+# - name: Example ApplicantStack Co
+#   # ApplicantStack board. Auto-detects any <board>.applicantstack.com host. Reads the
+#   # server-rendered openings table; the host's robots.txt states Crawl-delay: 5, which is
+#   # the pause between pages.
+#   careers_url: https://exampleco.applicantstack.com/x/openings
+#   max_pages: 20          # optional cap on pages (default 20, max 100)
+#   enabled: true
+#
+# - name: Example AppOne Co
+#   # AppOne career portal. Auto-detects jobs.appone.com/<board>. One JSON request returns the whole board.
+#   careers_url: https://jobs.appone.com/exampleco
+#   enabled: true
+#
+# - name: Example CareerPlug Co
+#   # CareerPlug board. Auto-detects any <board>.careerplug.com host. Walks /jobs?page=N until an empty page.
+#   careers_url: https://exampleco.careerplug.com/jobs
+#   max_pages: 50          # optional cap on pages (default 50, max 200)
+#   enabled: true
+#
+# - name: Example HiringThing Co
+#   # HiringThing board. Auto-detects any <board>.hiringthing.com host; one request lists every open posting.
+#   # A white-labelled custom domain is not auto-detected: add `provider: hiringthing` and the
+#   # <board>.hiringthing.com address as api: instead.
+#   careers_url: https://exampleco.hiringthing.com/
 #   enabled: true
 #
 # - name: Example PeopleSoft Co
@@ -3721,6 +3898,50 @@ tracked_companies:
     notes: "Madrid. Food and dairy group (Pascual, Cafés Saula, Priégola); a few dozen offers at most, mostly operations, supply chain and administration. Velora HR is a Spanish ATS."
     enabled: false
 
+  # -- Europe (concludis, CVWarehouse, HRlab, Lucca, Odoo, onlyfy, prospective.ch, Umantis career sites; checked 2026-12-09) --
+
+  - name: TOPTICA Photonics
+    careers_url: https://careers.toptica.com/prj/lst/a181a603769c1f98ad927e7367c7aa51/GesamtlisteOffenePositionen.htm
+    provider: concludis
+    notes: "Gräfelfing / Munich. Laser systems. concludis board on its own host (47 postings on 2026-12-09, 2 pages); the list has no place."
+    enabled: false
+
+  - name: Antwerp Space
+    careers_url: https://jobpage.cvwarehouse.com/?companyGuid=cb184417-1e4e-4b70-850f-be503d361263
+    notes: "Hoboken (Antwerp). Space electronics. CVWarehouse job page (12 postings on 2026-12-09, full texts in the list)."
+    enabled: false
+
+  - name: Swagelok B.E.S.T. Munich
+    careers_url: https://app.hrlab.de/en/jobs/karriere-best-fs
+    notes: "Garching. Fluid systems. HRlab vacancy list (3 postings on 2026-12-09); the list has no place, hrlab.fetchDetails fills it."
+    enabled: false
+
+  - name: Atmos Space Cargo
+    careers_url: https://jobs.world.luccasoftware.com/atmos-space-cargo
+    notes: "Lichtenau (Bavaria). Return capsules. Lucca Talent board (27 postings on 2026-12-09)."
+    enabled: false
+
+  - name: Arkadia Space
+    careers_url: https://arkadia-space.odoo.com/jobs
+    notes: "Castellon de la Plana (Spain). Propulsion. Odoo Recruitment website (11 postings on 2026-12-09)."
+    enabled: false
+
+  - name: EUMETSAT
+    careers_url: https://eumetsat.onlyfy.jobs/en
+    notes: "Darmstadt. Meteorological satellites. onlyfy career site (9 postings on 2026-12-09)."
+    enabled: false
+
+  - name: Pilatus Aircraft
+    careers_url: https://pilatus.prospective.ch/
+    notes: "Stans (Switzerland). Aircraft. prospective.ch classic paged list (22 pages of 10 on 2026-12-09)."
+    enabled: false
+
+  - name: Alfred-Wegener-Institut
+    careers_url: https://jobs.awi.de/Jobs/All
+    provider: umantis
+    notes: "Bremerhaven. Polar research. Abacus Umantis careers page on its own host (explicit provider); the list has no labelled place."
+    enabled: false
+
   # -- AI / Developer Tools --
 
   - name: Perplexity
@@ -3829,6 +4050,32 @@ tracked_companies:
   - name: ROMTech
     careers_url: https://www.paycomonline.net/v4/ats/web.php/portal/74B8425BF3D1B3ACB19CC1353DC5FA0E/career-page
     notes: "Connected rehabilitation devices. Paycom career page."
+    enabled: false
+
+  # -- Boards on smaller ATS platforms (public pages; verified 2026-12-09) --
+  - name: Alba Restaurant
+    careers_url: https://harri.com/Albacareers
+    notes: "London restaurant. Harri hospitality career page."
+    enabled: false
+
+  - name: Amorino
+    careers_url: https://app.higherme.com/careers/amorino
+    notes: "Gelato shops, US and Europe. HigherMe career page."
+    enabled: false
+
+  - name: 30 Hop
+    careers_url: https://30hop.hireclick.com
+    notes: "Restaurant group, US Midwest. HireClick job board."
+    enabled: false
+
+  - name: Prime Inc.
+    careers_url: https://pulse.tenstreet.com/share_app_index.php?company_id=767
+    notes: "Trucking carrier, US. Tenstreet Driver Pulse page."
+    enabled: false
+
+  - name: Jimmy John's
+    careers_url: https://www.workstream.us/j/0d53fcf1/jimmy-johns
+    notes: "Sandwich shops, US. Workstream career site."
     enabled: false
 
   # ============================================================
@@ -4202,6 +4449,38 @@ tracked_companies:
     careers_url: https://jobs.careem.com/
     api: https://boards-api.greenhouse.io/v1/boards/careem/jobs
     notes: "Greenhouse. Technology and operations roles in Pakistan and the Middle East."
+    enabled: false
+
+  # -- Career-site ATS added with the providers above (public boards, one request each) --
+  - name: Bulten Hallstahammar
+    careers_url: https://bulten-career.talent-soft.com/
+    notes: "Talentsoft. RSS offer feed, about 20 offers when checked."
+    enabled: false
+
+  - name: Mercator Ocean International
+    careers_url: https://careers.flatchr.io/company/mercatorocean
+    notes: "Flatchr. A handful of offers when checked."
+    enabled: false
+
+  - name: Welove
+    careers_url: https://welove.traffit.com/career/
+    notes: "Traffit. Polish board, about 15 adverts when checked."
+    enabled: false
+
+  - name: Broadpeak
+    careers_url: https://careers.werecruit.io/en/broadpeak
+    notes: "WeRecruit. Four offers when checked."
+    enabled: false
+
+  - name: Sonaca
+    careers_url: https://lde.tbe.taleo.net/lde01/ats/careers/v2/searchResults?org=SONACA&cws=38
+    notes: "Taleo Business Edition. Twelve requisitions when checked."
+    enabled: false
+
+  - name: Augustiner-Bräu
+    careers_url: https://www.augustiner-braeu.de/unsere-stellenangebote/
+    api: https://cs-assets.b-ite.com/augustiner-braeu/jobs-api/main-listing.min.js
+    notes: "BITE jobs-api. Fourteen postings when checked."
     enabled: false
 
 # ── Job Boards ────────────────────────────────────────────────────────

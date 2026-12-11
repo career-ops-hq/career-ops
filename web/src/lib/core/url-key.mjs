@@ -48,15 +48,16 @@ function foldHostname(host) {
 /**
  * Promote a known identity-bearing SPA fragment into a functional query key
  * before generic URL normalization drops the fragment. Most fragments are
- * presentation-only. The narrow exceptions are recognized `#/job/{id}` and
- * `#/jobs/{id}` routes, including a trailing slash and a `#!` prefix.
+ * presentation-only. The narrow exceptions are recognized `#/job/{id}`,
+ * `#/jobs/{id}` and `#detail/job/{id}` (RippleHire) routes, including a
+ * trailing slash and a `#!` prefix.
  * A lang, language, or locale query inside that fragment is copied onto the
  * comparison URL. MokaHR keeps its established board-specific key.
  *
  * @param {URL} url
  */
 export function promoteKnownFragmentIdentity(url) {
-  const match = /^#!?\/jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i.exec(url.hash);
+  const match = /^#!?(?:\/|detail\/)jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i.exec(url.hash);
   if (!match) return;
   let jobId;
   try { jobId = decodeURIComponent(match[1]); } catch { return; }
@@ -163,7 +164,7 @@ export const LANGUAGE_PARAMS = ["language", "lang", "locale"];
  *  @returns {{language: string, script: string}}
  */
 function stripFragmentLanguage(url) {
-  const match = /^#(!?)(\/jobs?\/[^/?#]+\/?)(?:\?([^#]*))?$/i.exec(url.hash);
+  const match = /^#(!?)((?:\/|detail\/)jobs?\/[^/?#]+\/?)(?:\?([^#]*))?$/i.exec(url.hash);
   if (!match?.[3]) return { language: "", script: "" };
   const frag = new URLSearchParams(match[3]);
   let language = "";
