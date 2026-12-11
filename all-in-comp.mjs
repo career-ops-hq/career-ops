@@ -126,6 +126,7 @@ export function currentPackage({ current }) {
     notGiven: [
       ...Object.keys(label).filter((k) => current[k] == null).map((k) => `${label[k]}: not in profile data, left out`),
       'health: not in profile data, left out', 'commute cost: not in profile data, left out',
+      'equity: not in profile data, left out',
     ],
   };
 }

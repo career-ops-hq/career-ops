@@ -148,3 +148,8 @@ test('the usage header single-quotes the dollar range so the shell keeps it', ()
   assert.ok(src.includes("--range '$168,000 - $210,000'"));
   assert.ok(!src.includes('--range "$'));
 });
+
+test('the current package lists omitted equity in notGiven', () => {
+  const pkg = currentPackage(resolvePackageConstants({ current: { base: 100000 } }));
+  assert.ok(pkg.notGiven.includes('equity: not in profile data, left out'));
+});
