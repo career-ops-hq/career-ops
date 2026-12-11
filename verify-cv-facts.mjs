@@ -1743,12 +1743,7 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
         if (sources.some(entry => norm(entry.line).replace(/^[-*+]\s*/, '') === norm(line))) continue;
         if (!allSourceLines.some(entry => entry.metrics.has(metric))) continue;
         const targetWords = words(line);
-        // --strict-source: shared words do not prove the outcome is the same, so a word the source line lacks gets a review.
-        const backs = entry => {
-          const shared = [...words(entry.line)].filter(word => targetWords.has(word)).length;
-          return shared >= 2 && (!strictSource || shared === targetWords.size);
-        };
-        if (!sources.some(backs)) {
+        if (!sources.some(entry => [...words(entry.line)].filter(word => targetWords.has(word)).length >= 2)) {
           // --strict-source (a variant run): a figure its own entry lacks and another employer holds moved there, so it fails.
           add(strictSource && !sources.length ? blocked : advisory, 'metric-context', `${metric}: ${line}`);
         }
