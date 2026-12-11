@@ -235,3 +235,4 @@ public commit with a stated reason.
 - @chxxlk | Chris Stevanus Lekpey | 2026-11-30 | "A human decides. Always." | id:90612822 | src:https://github.com/career-ops-hq/career-ops/discussions/8058 | n:187
 - @Nogiso | Nagisa | 2026-12-11 | "The tool for all the applicants to help them to find a job" | id:82038397 | src:https://github.com/career-ops-hq/career-ops/discussions/8092 | n:188
 - @joeltone | Joel Tone | 2026-12-11 | id:14822285 | src:https://github.com/career-ops-hq/career-ops/discussions/8152 | n:189
+- @N-alsharafi | Nuh Al-Sharafi | 2026-12-11 | "I started being ghosted less with the tailored CVs" | id:103935821 | src:https://github.com/career-ops-hq/career-ops/discussions/8177 | n:190
