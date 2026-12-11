@@ -1444,6 +1444,7 @@ search_queries:
 #   recruitee       <slug>.recruitee.com
 #   bamboohr        <tenant>.bamboohr.com               (or api: field)
 #   breezy          <tenant>.breezy.hr                  (or api: field)
+#   dvinci          <tenant>.dvinci-hr.com              (or provider: dvinci for a tenant on its own domain)
 #   taleez          <tenant>.taleez.com                 (or api: field)
 #   inhire          <tenant>.inhire.app                 (or api: field; Brazilian ATS, one list request per tenant)
 #   deel            jobs.deel.com/<slug>                (Deel job board; a tenant that redirects off-host is not readable)
@@ -1451,8 +1452,10 @@ search_queries:
 #   keka            <tenant>.keka.com                   (Keka careers page, /careers; the feed id is read off that page)
 #   velorahr        <tenant>.career.velorahr.com/<slug>-<siteId>   (Velora HR career site, any path under it; the site id ending the first path segment is required)
 #   kula            careers.kula.ai/<slug>              (Kula career site, any path under it; reads the tenant RSS feed /<slug>/feed)
+#   manatal         (www.)careers-page.com/<slug>       (Manatal career page, any path under it; reads the public Career Page API)
 #   darwinbox       <tenant>.darwinbox.in/ms/candidatev2/<companyId>/careers/...   (or darwinbox.com; the company id is required; a bare tenant host is not claimed)
 #   turbohire       <tenant>.turbohire.co               (TurboHire careers page, any path; the org id is looked up from the subdomain)
+#   varbi           <tenant>.varbi.com                  (HTTPS careers_url or api; reads /what:rssfeed/)
 #   careerpuck      app.careerpuck.com/job-board/<permalink>   (CareerPuck board, any path under it; the list is read from api.careerpuck.com)
 #   solidjobs       solid.jobs/public-api/offers/<division>
 #   comeet          api: https://www.comeet.co/careers-api/2.0/company/<uid>/positions?token=<token>
@@ -1481,6 +1484,7 @@ search_queries:
 #   avature         <tenant>.avature.net  (branded host → provider: avature + api: the /careers/SearchJobs URL)
 #   amazon          amazon.jobs           (global board; provider: amazon + an amazon: filter block, see below)
 #   goldman         higher.gs.com         (Goldman Sachs careers; optional goldman: { experiences: [...] }, see below)
+#   tiktok          lifeattiktok.com, careers.tiktok.com  (TikTok careers; the whole board, see below)
 #   successfactors  *.successfactors.(eu|com) / *.jobs2web.com  (SAP SF Recruiting Marketing / RMK boards;
 #                   branded hosts like jobs.<company>.com need provider: successfactors + api: <board origin>)
 #   successfactors-classic  career<N>.successfactors.(eu|com)/career?company=<ID>  (SAP's own hosted
@@ -1645,6 +1649,11 @@ search_queries:
 #   careers_url: https://careers.kula.ai/exampleco        # any careers.kula.ai/<slug> page
 #   enabled: true
 #
+# - name: Example Manatal Co
+#   careers_url: https://www.careers-page.com/exampleco   # any careers-page.com/<slug> page
+#   max_pages: 50          # optional page cap (100 jobs/page, default 50, max 500)
+#   enabled: true
+#
 # - name: Example Darwinbox Co
 #   careers_url: https://exampleco.darwinbox.in/ms/candidatev2/main/careers/allJobs   # keep the id after /candidatev2/ as your link has it
 #   max_pages: 20          # optional page cap (50 jobs/page, default 20, max 200)
@@ -1652,6 +1661,10 @@ search_queries:
 #
 # - name: Example TurboHire Co
 #   careers_url: https://exampleco.turbohire.co/          # any <tenant>.turbohire.co host
+#   enabled: true
+#
+# - name: Example Varbi Co
+#   careers_url: https://exampleco.varbi.com/se/
 #   enabled: true
 #
 # - name: Example CareerPuck Co
@@ -1696,6 +1709,10 @@ search_queries:
 #
 # - name: Example Breezy Co
 #   careers_url: https://exampleco.breezy.hr              # any *.breezy.hr host
+#   enabled: true
+#
+# - name: Example d.vinci Co
+#   careers_url: https://exampleco.dvinci-hr.com/de/jobs   # any *.dvinci-hr.com host; a branded host also needs provider: dvinci
 #   enabled: true
 #
 # - name: Example Taleez Co
@@ -1847,6 +1864,8 @@ search_queries:
 #
 # - name: Example Workday Co
 #   careers_url: https://exampleco.wd5.myworkdayjobs.com/en-US/exampleco-careers  # any <tenant>.wd<N>.myworkdayjobs.com
+#   keywords: ["Engineer", "Data"]  # optional: each keyword is a server-side CXS searchText
+#                                   # query, results deduped; omit to walk the whole tenant
 #   max_pages: 100         # optional page cap (20 jobs/page, default 100, max 1500) —
 #                          # raise it for a tenant with 2000+ open postings (a warning
 #                          # is logged if the cap truncates real results)
@@ -2200,6 +2219,11 @@ search_queries:
 #   max_pages: 20          # optional page cap (100 roles/page, default 20, max 100)
 #   enabled: true
 #
+# - name: TikTok                          # one company: TikTok's own careers search API
+#   careers_url: https://lifeattiktok.com/   # auto-detected (lifeattiktok.com, careers.tiktok.com)
+#   max_pages: 60          # optional page cap (100 postings/page, default 60, max 200)
+#   enabled: true
+#
 # - name: Google                          # Google Careers (Alphabet companies included)
 #   provider: google
 #   google:
@@ -2441,6 +2465,11 @@ search_queries:
 #   max_pages: 20         # optional page cap (100 rows/request, default 20, max 200)
 #   enabled: true
 #
+# - name: Instahyre                       # India tech job board
+#   provider: instahyre                   # or careers_url: https://www.instahyre.com (auto-detected)
+#   max_pages: 100        # optional page cap (35 jobs/page, default 100, max 285 = the API's 10,000-row result window)
+#   enabled: true
+#
 # - name: Tech in Asia                   # SEA startup-ecosystem board
 #   provider: techinasia
 #   max_pages: 5          # optional page cap (1000 rows/request, default 5, max 50)
@@ -2479,6 +2508,17 @@ search_queries:
 #
 # - name: Himalayas
 #   provider: himalayas
+#   # Optional server-side filters (switches to https://himalayas.app/jobs/api/search):
+#   # q: "AI Engineer"               # free-text search query
+#   # country: US                    # ISO alpha-2, country name, or slug
+#   # worldwide: true                # limit to worldwide-friendly roles
+#   # exclude_worldwide: false       # exclude worldwide matches when country is set
+#   # seniority: [Mid-level, Senior] # Entry-level, Mid-level, Senior, Manager, Director, Executive
+#   # employment_type: Full Time     # Full Time, Part Time, Contractor, Temporary, Intern, Volunteer, Other
+#   # company: linear                # canonical company slug(s)
+#   # timezone: UTC-5                # numeric UTC offset or UTC+/-N
+#   # sort: recent                   # relevant | recent | salaryAsc | salaryDesc | nameAToZ | nameZToA | jobs
+#   # max_pages: 10                  # page cap (20 jobs/page, default 10, max 50)
 # - name: Landing.jobs                    # tech board, Europe-focused
 #   provider: landingjobs
 #   enabled: true
@@ -2552,15 +2592,6 @@ search_queries:
 #
 # - name: Jobspresso                      # curated remote roles (public WordPress feed)
 #   provider: jobspresso
-#   enabled: true
-#
-# - name: The Muse                        # board-wide search page (server-rendered HTML)
-#   # Availability: Cloudflare challenges this board from US and Canadian egresses
-#   # (2026-11-15), so a scan may fail with a named "Cloudflare challenge" error.
-#   # See The Muse in docs/SUPPORTED_JOB_BOARDS.md.
-#   provider: themuse
-#   location: Germany                     # optional: narrows the search (country or city)
-#   posted: 30                            # optional: 1, 7 or 30 (days) — keeps the run small
 #   enabled: true
 #
 # - name: LaraJobs                        # Laravel / PHP jobs (public RSS feed)
@@ -2812,6 +2843,15 @@ search_queries:
 
 tracked_companies:
 
+  - name: Västra Götalandsregionen
+    careers_url: https://vgregion.varbi.com/se/
+    enabled: true
+
+  # d.vinci tenant. Disabled so copying this file does not scan it.
+  - name: Hansgrohe
+    careers_url: https://hansgrohe.dvinci-hr.com/de/jobs
+    enabled: false
+
   - name: YMCA of Greater Toronto
     careers_url: https://recruiting.ultipro.ca/YMC5001YMGT/JobBoard/7fde8f3e-7920-4d9d-8394-87bd44cc2330/
     provider: ultipro
@@ -2841,14 +2881,18 @@ tracked_companies:
 
   - name: OpenAI
     careers_url: https://openai.com/careers
-    scan_method: websearch
-    scan_query: 'site:openai.com/careers "Solutions" OR "Forward Deployed" OR "AI Engineer"'
+    api: https://api.ashbyhq.com/posting-api/job-board/openai?includeCompensation=true
     enabled: true
 
   - name: ByteDance
     careers_url: https://jobs.bytedance.com
     keywords: ["AI", "大模型", "Agent"]
     enabled: true
+
+  - name: TikTok
+    careers_url: https://lifeattiktok.com/
+    notes: "Global hiring across the US, Europe, Asia and Latin America. Lists every role on its own careers site, which the scanner reads directly (no posting dates)."
+    enabled: false
 
   - name: DeepSeek
     careers_url: https://app.mokahr.com/social-recruitment/high-flyer/140576
@@ -2995,15 +3039,13 @@ tracked_companies:
 
   - name: Talkdesk
     careers_url: https://www.talkdesk.com/careers
-    scan_method: websearch
-    scan_query: 'site:talkdesk.com/careers "AI" OR "Solutions Architect" OR "AI Engineer"'
+    api: https://boards-api.greenhouse.io/v1/boards/talkdesk2/jobs
     notes: "Lisbon. Contact center AI. EMEA friendly."
     enabled: true
 
   - name: Twilio
     careers_url: https://jobs.twilio.com
-    scan_method: websearch
-    scan_query: 'site:jobs.twilio.com "AI" OR "Voice" "Solutions" OR "Architect"'
+    api: https://boards-api.greenhouse.io/v1/boards/twilio/jobs
     notes: "Voice/messaging infrastructure."
     enabled: true
 
@@ -3080,8 +3122,7 @@ tracked_companies:
 
   - name: Make.com (Celonis)
     careers_url: https://www.make.com/en/careers
-    scan_method: websearch
-    scan_query: 'site:make.com/en/careers OR "make.com" "engineer" OR "solutions" site:jobs.ashbyhq.com'
+    api: https://boards-api.greenhouse.io/v1/boards/make/jobs
     notes: "Celonis parent company. Automation platform."
     enabled: true
 
@@ -3529,9 +3570,9 @@ tracked_companies:
 
   - name: Bosch
     careers_url: https://jobs.bosch.com
-    scan_method: websearch
-    scan_query: 'site:jobs.bosch.com "Java" OR "Backend" OR "Cloud"'
-    notes: "Germany/Remote. IoT and automotive. Custom e-spirit CaaS portal (bosch-i3-caas-api.e-spirit.cloud)."
+    api: https://careers.smartrecruiters.com/BoschGroup
+    max_pages: 60          # about 5,100 postings, past the default 50-page cap
+    notes: "Germany/Remote. IoT and automotive. jobs.bosch.com links its country boards to SmartRecruiters (BoschGroup)."
     enabled: true
 
   - name: BMW Group
@@ -3722,6 +3763,11 @@ tracked_companies:
   - name: Kula
     careers_url: https://careers.kula.ai/hire
     notes: "Recruiting software. The vendor's own careers site, read through its public RSS feed."
+    enabled: false
+
+  - name: Manatal
+    careers_url: https://www.careers-page.com/manatal
+    notes: "Recruiting software. The vendor's own career page, read through its public Career Page API."
     enabled: false
 
   - name: Qase

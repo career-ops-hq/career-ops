@@ -282,13 +282,24 @@ try {
   const warnings = [];
   const realError = console.error;
   console.error = (...a) => warnings.push(a.join(' '));
+  const partial = [];
   try {
     const short = listJson();
     short.data.jobCount = 120;
-    await provider.fetch(entry, makeCtx({ fetchJson: async () => short }));
+    partial.push(await provider.fetch(entry, makeCtx({ fetchJson: async () => short })));
+    partial.push(await provider.fetch({ ...entry, applicantpro: { fetchDetails: true, detailLimit: 2 } }, makeCtx({ fetchJson: async () => short })));
   } finally { console.error = realError; }
   if (warnings.some((w) => /applicantpro: Acme Example returned 9 of 120/.test(w))) pass('warns when jobCount exceeds the rows returned');
   else fail(`no incomplete-list warning: ${JSON.stringify(warnings)}`);
+  // The rows past the response are unread: a role missing from it is not
+  // shown to be gone, so the list says it was read in part.
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+  const cut = partial.map((jobs) => boardTruncation(jobs));
+  if (cut.every((t) => t?.reason === 'unread-postings' && t.fetched === 9 && t.total === 120)) pass('a list shorter than jobCount is marked truncated, with or without fetchDetails');
+  else fail(`short list not marked truncated: ${JSON.stringify(cut)}`);
+  const whole = await provider.fetch(entry, makeCtx());
+  if (boardTruncation(whole) === null) pass('a list as long as jobCount is not marked truncated');
+  else fail(`full list marked truncated: ${JSON.stringify(boardTruncation(whole))}`);
 
   // ── fetchDetails ──
   const detailCtx = makeCtx();

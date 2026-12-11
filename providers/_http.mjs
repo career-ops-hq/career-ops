@@ -56,7 +56,7 @@ const MAX_TIMER_MS = 2_147_483_647; // setTimeout rewrites anything above this t
  * @returns {number} Milliseconds.
  */
 export function resolveDefaultTimeoutMs(raw, fallback = 10_000) {
-  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  if (raw === undefined || raw === null || typeof raw === 'boolean' || String(raw).trim() === '') return fallback;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed < 1 || parsed > MAX_TIMER_MS) return fallback;
   return parsed;
@@ -70,7 +70,8 @@ let directTransportPromise = null;
 
 // Preserve test stubs installed either before module load (--import/--require)
 // or after load (globalThis.fetch = ...), while routing unstubbed native
-// Node fetch through an undici Agent that omits ALPNProtocols (#7785).
+// Node fetch through an undici Agent built on directConnect, which sets the TLS
+// ClientHello per host (see providers/_tls-connect.mjs).
 function isNativeFetch(fn) {
   if (typeof fn !== 'function' || fn !== INITIAL_GLOBAL_FETCH) return false;
   return Function.prototype.toString.call(fn).includes('internal/deps/undici/undici');
@@ -368,6 +369,9 @@ function bodyTooLarge(size, maxBytes) {
  */
 function resolveMaxBytes(value) {
   if (value === undefined || value === null) return DEFAULT_MAX_BODY_BYTES;
+  if (typeof value === 'boolean' || (typeof value === 'string' && value.trim() === '')) {
+    throw new TypeError(`maxBytes must be a positive finite number, got ${JSON.stringify(value)}`);
+  }
   const bytes = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(bytes)) {
     throw new TypeError(`maxBytes must be a positive finite number, got ${JSON.stringify(value)}`);
@@ -404,7 +408,7 @@ function resolveMaxBytes(value) {
  * @param {{truncate?: boolean, charset?: string}} [opts]
  * @returns {Promise<string>} The body, decoded as UTF-8 unless `charset` names another encoding.
  */
-async function readBodyCapped(res, maxBytes, { truncate = false, charset } = {}) {
+export async function readBodyCapped(res, maxBytes, { truncate = false, charset } = {}) {
   const decoder = charset ? new TextDecoder(charset) : null;
   const declared = Number(res.headers.get('content-length'));
   if (!truncate && Number.isFinite(declared) && declared > maxBytes) {
@@ -432,7 +436,7 @@ async function readBodyCapped(res, maxBytes, { truncate = false, charset } = {})
     const bytes = Buffer.byteLength(text, 'utf8');
     if (bytes > maxBytes) {
       if (!truncate) throw bodyTooLarge(bytes, maxBytes);
-      return Buffer.from(text, 'utf8').subarray(0, maxBytes).toString('utf8');
+      return new TextDecoder('utf-8').decode(Buffer.from(text, 'utf8').subarray(0, maxBytes), { stream: true });
     }
     return text;
   }
@@ -482,6 +486,8 @@ async function readBoardText(url, opts, maxBytes, conditional) {
     return {
       body: text,
       etag: res.headers.get('etag'),
+      status: res.status,
+      headers: Object.fromEntries(res.headers),
       noStore: cacheControl.toLowerCase().includes('no-store'),
     };
   });
@@ -534,18 +540,25 @@ export async function fetchJson(url, opts = {}) {
  * @throws {HttpError} On a non-2xx response.
  */
 export async function fetchTextHead(url, opts = {}) {
-  const maxBytes = opts.maxBytes ?? 8192;
+  const maxBytes = resolveMaxBytes(opts.maxBytes ?? 8192);
   return fetchWithTimeout(url, opts, async (res) => {
     const reader = res.body?.getReader?.();
-    if (!reader) return String(await res.text()).slice(0, maxBytes);
+    if (!reader) {
+      const bytes = Buffer.from(String(await res.text()), 'utf8');
+      return new TextDecoder('utf-8').decode(bytes.subarray(0, maxBytes), { stream: true });
+    }
     const chunks = [];
     let total = 0;
     try {
       while (total < maxBytes) {
         const { done, value } = await reader.read();
         if (done) break;
-        chunks.push(Buffer.from(value));
-        total += value.length;
+        const view = value instanceof Uint8Array ? value : Buffer.from(value);
+        const slice = view.subarray(0, maxBytes - total);
+        if (slice.length > 0) {
+          chunks.push(Buffer.from(slice));
+          total += slice.length;
+        }
       }
     } finally {
       try {
@@ -554,7 +567,7 @@ export async function fetchTextHead(url, opts = {}) {
         /* body already closed */
       }
     }
-    return Buffer.concat(chunks).toString('utf8');
+    return new TextDecoder('utf-8').decode(Buffer.concat(chunks), { stream: true });
   });
 }
 
@@ -770,10 +783,22 @@ export function abortableSleep(ms, ctx, signal) {
  * @returns {(number | null)}
  */
 export function parseRetryAfterMs(value) {
-  if (!value) return null;
-  const secs = Number(value);
-  if (Number.isFinite(secs) && secs >= 0) return secs * 1000;
-  const dateMs = Date.parse(value);
+  if (value === null || value === undefined || typeof value === 'boolean') return null;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0) return null;
+    return value === 0 ? 0 : value * 1000;
+  }
+  const trimmed = String(value).trim();
+  if (!trimmed) return null;
+  // Handle numeric delay strings before Date.parse(): V8 parses negative
+  // numeric tokens like "-5" or "-120" as historical dates and Math.max(0, ...)
+  // would turn an invalid header into an immediate 0ms retry.
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(trimmed)) {
+    const secs = Number(trimmed);
+    if (!Number.isFinite(secs) || secs < 0) return null;
+    return secs === 0 ? 0 : secs * 1000;
+  }
+  const dateMs = Date.parse(trimmed);
   return Number.isFinite(dateMs) ? Math.max(0, dateMs - Date.now()) : null;
 }
 
@@ -894,7 +919,10 @@ export function isRetryableError(err) {
  *
  * @param {() => Promise<any>} request - Performs one attempt.
  * @param {{ sleep?: (ms: number) => Promise<void> }} ctx - Transport context (may supply a test clock).
- * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number, maxAttempts?: number,
+ * `deadlineAt` (epoch ms), when set, stops retrying once a backoff would end
+ * past it; the rethrown error carries `deadlineExceeded: true`.
+ *
+ * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number, maxAttempts?: number, deadlineAt?: number,
  *   isRetryable?: (err: any) => boolean, rateLimit?: { retries?: number, baseDelayMs?: number, maxDelayMs?: number } }} [policy]
  * @returns {Promise<any>} Whatever `request` resolves to on its first success.
  */
@@ -940,6 +968,13 @@ async function withRetry(request, ctx, policy = {}) {
       const delayMs = retryAfterMs !== null
         ? Math.min(retryAfterMs, clamp)
         : backoff + Math.random() * jitterMs;
+      // A caller's own deadline (epoch ms): a retry whose backoff would end past
+      // it is not scheduled, so the caller gets the failure back in time to
+      // keep what it already has instead of losing it to an outer watchdog.
+      if (Number.isFinite(policy.deadlineAt) && Date.now() + delayMs >= policy.deadlineAt) {
+        if (err !== null && (typeof err === 'object' || typeof err === 'function')) err.deadlineExceeded = true;
+        throw err;
+      }
       const retryBudget = policy.retryBudget;
       if (retryBudget) {
         if (retryBudget.spentMs + delayMs > retryBudget.maxMs) {
@@ -953,6 +988,11 @@ async function withRetry(request, ctx, policy = {}) {
       // a doomed attempt (#5570).
       await abortableSleep(delayMs, ctx, currentAbortSignal());
       if (currentAbortSignal()?.aborted) throw err;
+      // A sleep can overrun its delay; never start an attempt past the deadline.
+      if (Number.isFinite(policy.deadlineAt) && Date.now() >= policy.deadlineAt) {
+        if (err !== null && (typeof err === 'object' || typeof err === 'function')) err.deadlineExceeded = true;
+        throw err;
+      }
     }
   }
 }

@@ -15,13 +15,14 @@ import { appendFileSync, existsSync, readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { buildLocationFilter, extractPipelineCompanyRole, seenJobKey, APPLICATIONS_PATH, PORTALS_PATH, SCAN_HISTORY_PATH, PIPELINE_PATH } from './scan.mjs';
+import { buildLocationFilter, seenJobKey, APPLICATIONS_PATH, PORTALS_PATH, SCAN_HISTORY_PATH, PIPELINE_PATH } from './scan.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
 import { mergeProviderPlugins } from './plugins/_engine.mjs';
 import { parseTrackerRow, resolveColumns } from './tracker-parse.mjs';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { entryPosting, pipelineEntries } from './lib/pipeline-md.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
@@ -154,9 +155,9 @@ const hostOf = (url) => {
 // Every posting on disk that names a URL: scan history, pipeline and tracker.
 function knownPostings(ctx) {
   const rows = [...ctx.history.values()].map(row => ({ url: row[0], company: row[4], source: 'scan history' }));
-  for (const line of ctx.pipelineText.split('\n')) {
-    const entry = extractPipelineCompanyRole(line);
-    if (entry) rows.push({ url: entry.url, company: entry.company, source: 'pipeline' });
+  for (const entry of pipelineEntries(ctx.pipelineText)) {
+    const posting = entryPosting(entry);
+    if (posting) rows.push({ url: posting.url, company: posting.company, source: 'pipeline' });
   }
   const trackerLines = (ctx.trackerText || '').split('\n');
   const colmap = resolveColumns(trackerLines);

@@ -1,5 +1,7 @@
 import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers } from './tracker-parse.mjs';
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
+import { sectionKind } from './lib/pipeline-sections.mjs';
+import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
 
 // Portals write closure banners with typographic punctuation and accents:
 // WTTJ renders "Cette offre n’est plus disponible." with U+2019, not ASCII "'".
@@ -73,7 +75,29 @@ const HARD_EXPIRED_PATTERNS = [
   // allows (d->- is word->non-word, so \b matches; the lookahead is what
   // catches closed-loop / closed-form / closed-source). "closedown" is
   // rejected by \b alone (d->o is word->word).
-  /this (?:job|role|position)(?: listing)? is closed\b(?!-)/i,
+  //
+  // "now" is optional for NHS Jobs (jobs.nhs.uk), which keeps a closed advert's
+  // whole page, attachments included, under "This job is now closed". An
+  // attachment named "HOW TO APPLY.pdf" reads as an Apply control, so a closed
+  // advert read active when it had one and uncertain when it did not.
+  //
+  // "Closed to" takes the same guard as "no longer open to" above. "This role
+  // is now closed to external applicants; internal candidates can still apply"
+  // closes the posting to one group of applicants and leaves it open to the
+  // other, so it is not a closure. "Closed to new applicants" is.
+  /this (?:job|role|position)(?: listing)? is (?:now )?closed\b(?!-)(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))/i,
+  // Apply for a public appointment (apply-for-public-appointment.service.gov.uk)
+  // keeps a closed role's whole page under a banner: "You can't apply for this
+  // appointment" over "The application deadline has passed or the appointment
+  // has been closed for applications." Every role page, open or closed, links
+  // the service's name, "Apply for a public appointment", outside its <nav>
+  // and has a "How to apply" accordion button. Both read as Apply controls, so
+  // a closed role read active. Either pattern decides it, so a reworded clause
+  // leaves the other. The heading counts only with the deadline clause after
+  // it: a department's eligibility copy can say "you can't apply for this
+  // appointment if you are a serving civil servant".
+  /\byou (?:can't|cannot) apply for this appointment\W+the application deadline has passed\b/i,
+  /\bthe appointment has been closed for applications\b/i,
   /job (listing )?not found/i,
   // Built In keeps a removed posting's full JD and its APPLY control, and says
   // it is gone only in a banner under the title: "Sorry, this job was removed
@@ -526,8 +550,27 @@ function firstStatedMatch(patterns, lines = '') {
   return undefined;
 }
 
-function hasApplyControl(controls = []) {
-  return controls.some((control) => APPLY_PATTERNS.some((pattern) => pattern.test(control)));
+// Labels that mean Apply on one host only. Elsewhere "Submit Resume" can be a
+// talent-pool button, so it says nothing about the posting.
+const HOST_APPLY_PATTERNS = new Map([
+  // Apple labels Apply "Submit Resume". Without this a live Apple posting read
+  // no_apply_control. Only at the start of the label, so a link that merely
+  // mentions submitting a resume is not Apply. Accent-free: controls go through
+  // normalizeForMatch, so "Résumé" arrives as "Resume".
+  ['jobs.apple.com', [/^submit resume\b/i]],
+]);
+
+function hostApplyPatterns(url) {
+  try {
+    return HOST_APPLY_PATTERNS.get(new URL(url).hostname) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function hasApplyControl(controls = [], url = '') {
+  const patterns = [...APPLY_PATTERNS, ...hostApplyPatterns(url)];
+  return controls.some((control) => patterns.some((pattern) => pattern.test(control)));
 }
 
 // A stored title can carry a trailing location tag ("Engineer - Remote United
@@ -686,7 +729,7 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
     return { result: 'expired', code: 'deadline_passed', reason: `application deadline passed: ${pastDeadline}` };
   }
 
-  if (hasApplyControl(applyControls)) {
+  if (hasApplyControl(applyControls, finalUrl)) {
     return { result: 'active', code: 'apply_control_visible', reason: 'visible apply control detected' };
   }
 
@@ -935,4 +978,69 @@ export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAU
     rows.push({ num: row.num, company: row.company, role: row.role, status: row.status, url });
   }
   return rows;
+}
+
+const PIPELINE_CHECKBOX = /^(\s*-\s*)\[([ xX])\](.*)$/;
+
+// Only the first Pending section, up to the next `##` heading: the rows the
+// Skip writer (applyInboxSkip) can close, and the ones scan.mjs,
+// sync-batch-input.mjs and the inbox read. A second Pending heading further
+// down is not checked, so the sweep never reports a row it cannot close.
+function pipelinePendingRows(text) {
+  const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
+  let inPending = false;
+  const rows = [];
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (/^##[ \t]/.test(t)) {
+      if (inPending) break;
+      inPending = sectionKind(t) === 'pending';
+    }
+    if (!inPending) continue;
+    const m = lines[i].match(PIPELINE_CHECKBOX);
+    if (!m || m[2] !== ' ') continue;
+    const url = m[3].split('|')[0].trim();
+    if (/^https?:\/\/\S+$/i.test(url) && postingUrl(url)) rows.push({ index: i, url });
+  }
+  return { lines, rows };
+}
+
+/**
+ * Posting URLs of the open (`- [ ]`) rows under `## Pending` in pipeline.md,
+ * once each. `local:` JD rows and rows with no http(s) URL are not checkable.
+ *
+ * @param {string} pipelineText
+ * @returns {string[]}
+ */
+export function pendingPipelineUrls(pipelineText) {
+  return [...new Set(pipelinePendingRows(pipelineText).rows.map((r) => r.url))];
+}
+
+/**
+ * Close open Pending rows whose posting is in `closedUrls`. The checkbox flip
+ * is the inbox Skip button's own writer (applyInboxSkip), so the row leaves the
+ * inbox and the batch queue the same way; a `closed YYYY-MM-DD` cell is then
+ * appended to each row that flipped. No line is removed.
+ *
+ * @param {string} pipelineText
+ * @param {Iterable<string>} closedUrls
+ * @param {string} day YYYY-MM-DD
+ * @returns {{text: string, closed: string[]}}
+ */
+export function planPendingExpiry(pipelineText, closedUrls, day) {
+  const closed = new Set([...closedUrls].filter(Boolean));
+  const nl = String(pipelineText ?? '').includes('\r\n') ? '\r\n' : '\n';
+  let text = String(pipelineText ?? '');
+  const hit = [];
+  for (const url of new Set(pipelinePendingRows(text).rows.map((r) => r.url))) {
+    if (!closed.has(url)) continue;
+    const before = text.split(/\r?\n/);
+    const res = applyInboxSkip(text, url, true);
+    if (!res.ok || res.changed === 0) continue;
+    const after = res.text.split(/\r?\n/);
+    for (let i = 0; i < after.length; i++) if (after[i] !== before[i]) after[i] += ` | closed ${day}`;
+    text = after.join(nl);
+    for (let n = 0; n < res.changed; n++) hit.push(url);
+  }
+  return { text, closed: hit };
 }

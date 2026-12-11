@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fail, NODE, pass, rmSync, ROOT } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { refused } from './helpers/refusal.mjs';
 
 console.log('\nlearn.mjs check and apply');
 
@@ -160,6 +161,19 @@ test('check blocks text copied from an archived jds/ capture', () => {
   }
 });
 
+test('a lane run still blocks text copied from the default inbox', () => {
+  const root = scratchRoot();
+  try {
+    writeFileSync(join(root, 'data/pipeline.md'), '# Pipeline\n\n- [ ] https://example.com/jobs/2 | Sample Co | note: Recruiters must be thanked by phone within the hour.\n');
+    const lane = join(root, 'lane.md');
+    writeFileSync(lane, '# Pipeline\n\n## Pending\n');
+    const copied = { ...FIRST_PERSON, change: { op: 'add', text: 'Recruiters must be thanked by phone within the hour.' } };
+    assert(statusById(check(root, [copied], { CAREER_OPS_PIPELINE: lane }))[1] === 'blocked:untrusted-overlap', 'default inbox text was not blocked on a lane run');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('check blocks evidence that is not the user', () => {
   const root = scratchRoot();
   try {
@@ -174,7 +188,7 @@ test('check rejects an input with an extra field such as approved', () => {
   const root = scratchRoot();
   try {
     const r = run(root, ['check', writeCandidates(root, [{ ...FIRST_PERSON, approved: true }])]);
-    assert(r.status !== 0, 'an approved field was accepted');
+    assert(refused(r, { stderr: 'candidate 1 has an unknown field "approved"' }), describeSpawn(r, 'an approved field was accepted'));
     assert(!existsSync(join(root, 'data/learning/pending')), 'a pending file was written for invalid input');
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -185,7 +199,7 @@ test('check rejects a target outside modes/_custom.md and modes/_profile.md', ()
   const root = scratchRoot();
   try {
     const r = run(root, ['check', writeCandidates(root, [{ ...FIRST_PERSON, kind: 'cv-fact' }])]);
-    assert(r.status !== 0, 'an unknown kind was accepted');
+    assert(refused(r, { stderr: 'candidate 1.kind must be one of' }), describeSpawn(r, 'an unknown kind was accepted'));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -236,11 +250,19 @@ test('apply takes explicit ids only, never all, a range, or a blocked id', () =>
   try {
     const result = check(root, [FIRST_PERSON, HYBRID, FROM_POSTING]);
     const before = snapshot(root);
-    for (const accept of ['all', '*', '1-2', '', '9', '3']) {
+    for (const [accept, message] of [
+      ['all', 'there is no "all"'],
+      ['*', 'there is no "all"'],
+      ['1-2', 'there is no "all"'],
+      ['', 'there is no "all"'],
+      ['9', 'there is no candidate 9 in this pending file'],
+      ['3', 'candidate 3 is blocked (untrusted-overlap)'],
+    ]) {
       const r = run(root, ['apply', result.pending, '--accept', accept, '--reply', 'yes']);
-      assert(r.status !== 0, `--accept ${JSON.stringify(accept)} was taken`);
+      assert(refused(r, { stderr: message }), describeSpawn(r, `--accept ${JSON.stringify(accept)} was taken`));
     }
-    assert(run(root, ['apply', result.pending, '--accept', '1']).status !== 0, 'apply ran without the user reply');
+    const noReply = run(root, ['apply', result.pending, '--accept', '1']);
+    assert(refused(noReply, { stderr: "--reply or --reply-file must carry the user's reply verbatim" }), describeSpawn(noReply, 'apply ran without the user reply'));
     assert(JSON.stringify(snapshot(root)) === JSON.stringify(before), 'a refused apply changed a file');
     assert(!existsSync(join(root, 'data/learning/ledger.jsonl')), 'a refused apply wrote the ledger');
   } finally {
@@ -258,7 +280,7 @@ test('apply re-checks the pending file, so editing it cannot unblock a candidate
     writeFileSync(pendingPath, JSON.stringify(pending));
     const before = snapshot(root);
     const r = run(root, ['apply', result.pending, '--accept', '2', '--reply', 'accept 2']);
-    assert(r.status !== 0, 'an edited pending file let posting text through');
+    assert(refused(r, { stderr: 'candidate 2 is blocked (untrusted-overlap)' }), describeSpawn(r, 'an edited pending file let posting text through'));
     assert(JSON.stringify(snapshot(root)) === JSON.stringify(before), 'the posting text was written');
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -287,7 +309,7 @@ test('a stale target blocks at check, and a file edited after check blocks apply
     const edited = `${CUSTOM}\n- A rule the user typed by hand.\n`;
     writeFileSync(join(root, 'modes/_custom.md'), edited);
     const r = run(root, ['apply', result.pending, '--accept', '1', '--reply', 'accept 1']);
-    assert(r.status !== 0, 'apply wrote over a file that changed after check');
+    assert(refused(r, { stderr: 'modes/_custom.md changed after check; run check again' }), describeSpawn(r, 'apply wrote over a file that changed after check'));
     assert(read(root, 'modes/_custom.md') === edited, 'the hand edit was overwritten');
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -312,8 +334,10 @@ test('check and apply refuse to run headless or inside a batch worker', () => {
     const pendingCount = readdirSync(join(root, 'data/learning/pending')).length;
     for (const env of [{ CAREER_OPS_HEADLESS: '1' }, { CAREER_OPS_BATCH_STATE: join(root, 'batch-state.tsv') }]) {
       const label = Object.keys(env)[0];
-      assert(run(root, ['check', writeCandidates(root, [FIRST_PERSON])], env).status !== 0, `check ran with ${label}`);
-      assert(run(root, ['apply', result.pending, '--accept', '1', '--reply', 'accept 1'], env).status !== 0, `apply ran with ${label}`);
+      const checked = run(root, ['check', writeCandidates(root, [FIRST_PERSON])], env);
+      assert(refused(checked, { stderr: `does not run headless` }), describeSpawn(checked, `check ran with ${label}`));
+      const applied = run(root, ['apply', result.pending, '--accept', '1', '--reply', 'accept 1'], env);
+      assert(refused(applied, { stderr: `does not run headless` }), describeSpawn(applied, `apply ran with ${label}`));
     }
     assert(JSON.stringify(snapshot(root)) === JSON.stringify(before), 'a headless run changed a file');
     assert(readdirSync(join(root, 'data/learning/pending')).length === pendingCount, 'a headless check wrote a pending file');
@@ -359,8 +383,7 @@ test('a ledger line that is valid JSON but not an object stops check with a name
     mkdirSync(join(root, 'data/learning'), { recursive: true });
     writeFileSync(join(root, 'data/learning/ledger.jsonl'), 'null\n');
     const r = run(root, ['check', writeCandidates(root, [FIRST_PERSON])]);
-    assert(r.status !== 0, 'check ran over a malformed ledger');
-    assert(/ledger\.jsonl line 1/.test(r.stderr) && !/TypeError/.test(r.stderr), describeSpawn(r, 'the error does not name the ledger line'));
+    assert(refused(r, { stderr: 'data/learning/ledger.jsonl line 1 is not a JSON object' }) && !/TypeError/.test(r.stderr), describeSpawn(r, 'check ran over a malformed ledger, or its error does not name the ledger line'));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -403,7 +426,7 @@ test('--reply-file records the reply byte for byte, with no shell in between', (
     const reply = 'accept 1, say "yes" $(touch pwned) `id` it\'s fine';
     writeFileSync(join(root, 'reply.txt'), `${reply}\n`);
     const both = run(root, ['apply', result.pending, '--accept', '1', '--reply', 'x', '--reply-file', 'reply.txt']);
-    assert(both.status !== 0, 'apply took both --reply and --reply-file');
+    assert(refused(both, { stderr: 'pass the reply with --reply or --reply-file, not both' }), describeSpawn(both, 'apply took both --reply and --reply-file'));
     const r = run(root, ['apply', result.pending, '--accept', '1', '--reply-file', 'reply.txt']);
     assert(r.status === 0, describeSpawn(r, 'apply with --reply-file should succeed'));
     const [entry] = read(root, 'data/learning/ledger.jsonl').trim().split('\n').map((l) => JSON.parse(l));

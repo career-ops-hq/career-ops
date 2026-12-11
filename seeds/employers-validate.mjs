@@ -45,8 +45,8 @@ import { fileURLToPath } from 'node:url';
 import {
   ADP_MYJOBS_RESERVED,
   BOARD_ATS,
-  CLEARCOMPANY_SITE_RE,
   DNS_LABEL_ATS,
+  LOWERCASE_GUID_RE,
   OPTIONAL_REGION_BOARD_URL_BUILDERS,
   REGIONAL_BOARD_URL_BUILDERS,
   ORACLECLOUD_HOST_RE,
@@ -61,6 +61,8 @@ import {
   CSOD_SITE_RE,
   CSOD_TENANT_RE,
   CSOD_TENANT_TEST_RE,
+  PAGEUP_BOARD_RE,
+  isPageupTestSite,
   SF_CLASSIC_DOMAINS,
   SF_CLASSIC_LABEL_RE,
   SLUG_RE,
@@ -234,6 +236,12 @@ export function boardProblem(ats, board) {
   if (ats === 'workday') return workdayBoardProblem(board);
   if (ats === 'successfactors-classic') return sfClassicBoardProblem(board);
   if (ats === 'csod') return csodBoardProblem(board);
+  if (ats === 'paylocity') return LOWERCASE_GUID_RE.test(board) ? null : "paylocity boards are the tenant's id, a lowercase GUID";
+  if (ats === 'pageup') {
+    if (!PAGEUP_BOARD_RE.test(board)) return 'pageup board must be tenant/site/lang with a 1- to 5-digit tenant without leading zeros, a lowercase alphanumeric site of up to 20 characters, and a lowercase language code';
+    const site = board.split('/')[1];
+    return isPageupTestSite(site) ? `pageup site ${show(site)} is a test site` : null;
+  }
   if (ats === 'oraclecloud') return oraclecloudBoardProblem(board);
   if (OWN_DOMAIN_ATS.includes(ats)) {
     if (ownDomainBoardUrl(ats, board) === null) {
@@ -283,7 +291,7 @@ function slugProblem(ats, slug, label) {
   }
   if (ats === 'rippling' && !/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(slug)) return `rippling ${label}s are letters, digits and hyphens`;
   if (ats === 'workable' && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(slug)) return `workable ${label}s are letters, digits, "_" and "-"`;
-  if (ats === 'clearcompany' && !CLEARCOMPANY_SITE_RE.test(slug)) return `clearcompany ${label}s are the career site's id, a lowercase GUID`;
+  if (ats === 'clearcompany' && !LOWERCASE_GUID_RE.test(slug)) return `clearcompany ${label}s are the career site's id, a lowercase GUID`;
   if (ats === 'adp-myjobs' && ADP_MYJOBS_RESERVED.includes(slug.toLowerCase())) return `${label} ${show(slug)} is one of myjobs.adp.com's own routes, not a career site`;
   if (ats === 'adp-myjobs' && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(slug)) return `adp-myjobs ${label}s are letters, digits, "_" and "-"`;
   return null;

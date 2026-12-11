@@ -33,6 +33,7 @@ import { localToday } from '../lib/local-today.mjs';
 // directoryDenyBinds is shared with tests/mark-pdf-ready.test.mjs so the two
 // write-failure setups cannot drift apart again (#3423).
 import { pass, fail, ROOT, directoryDenyBinds } from './helpers.mjs';
+import { refused } from './helpers/refusal.mjs';
 
 console.log('\nset-status.mjs — canonical tracker status writes');
 const NODE = process.execPath;
@@ -53,7 +54,8 @@ function runSetStatus(args, sandbox, extraEnv = {}) {
     });
     return { code: 0, stdout, stderr: '' };
   } catch (e) {
-    return { code: e.status ?? 1, stdout: e.stdout || '', stderr: e.stderr || '' };
+    // status is null for a killed child; keep it null so a timeout never reads as exit 1.
+    return { code: e.status, signal: e.signal, stdout: e.stdout || '', stderr: e.stderr || '' };
   }
 }
 
@@ -1345,8 +1347,8 @@ for (const bad of ['correction', 'backfill', 'cell-edit', 'nonsense']) {
   const r = runSetStatus(['2', 'Applied', '--source', bad, '--json'], sb);
   let wrote = true;
   try { readFileSync(join(sb.dir, 'status-log.tsv'), 'utf-8'); } catch { wrote = false; }
-  if (r.code !== 0 && !wrote) {
-    pass(`--source ${bad}: rejected non-zero and nothing written`);
+  if (refused({ status: r.code, signal: r.signal, stderr: r.stderr }, { stderr: `--source expects one of set-status, web, reply-watch, got "${bad}"` }) && !wrote) {
+    pass(`--source ${bad}: exits 1 naming the allowed sources, and nothing written`);
   } else {
     fail(`--source ${bad}: expected rejection, got code=${r.code} wrote=${wrote}`);
   }
@@ -1437,7 +1439,7 @@ for (const bad of ['correction', 'backfill', 'cell-edit', 'nonsense']) {
     const sb = makeSandbox(CUSTOM);
     try {
       const r = runSetStatus(['--report', '99', 'Interview', '--dry-run'], sb);
-      if (r.code !== 0) pass('#3075: an unlinked report number is still not found');
+      if (refused({ status: r.code, signal: r.signal, stderr: r.stderr }, { status: 2, stderr: 'No tracker row links report #99' })) pass('#3075: an unlinked report number is still not found');
       else fail('#3075: --report 99 resolved a row nothing links');
     } finally { rmSync(sb.dir, { recursive: true, force: true }); }
   }
@@ -1452,7 +1454,7 @@ for (const bad of ['correction', 'backfill', 'cell-edit', 'nonsense']) {
     const sb = makeSandbox(NOISY);
     try {
       const r = runSetStatus(['--report', '9', 'Interview', '--dry-run'], sb);
-      if (r.code !== 0) pass('#3075: a non-report link in Notes does not claim a report number');
+      if (refused({ status: r.code, signal: r.signal, stderr: r.stderr }, { status: 2, stderr: 'No tracker row links report #9' })) pass('#3075: a non-report link in Notes does not claim a report number');
       else fail('#3075: --report 9 matched a non-report markdown link in Notes');
     } finally { rmSync(sb.dir, { recursive: true, force: true }); }
   }
@@ -1466,7 +1468,7 @@ for (const bad of ['correction', 'backfill', 'cell-edit', 'nonsense']) {
     const sb = makeSandbox(CONFLICT);
     try {
       const r = runSetStatus(['--report', '77', 'Interview', '--dry-run'], sb);
-      if (r.code !== 0) pass('#3075: Notes is a fallback only — a populated Report cell wins');
+      if (refused({ status: r.code, signal: r.signal, stderr: r.stderr }, { status: 2, stderr: 'No tracker row links report #77' })) pass('#3075: Notes is a fallback only — a populated Report cell wins');
       else fail('#3075: a Notes link overrode a populated Report cell');
     } finally { rmSync(sb.dir, { recursive: true, force: true }); }
   }
