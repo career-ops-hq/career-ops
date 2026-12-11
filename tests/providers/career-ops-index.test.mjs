@@ -376,9 +376,9 @@ test('fetch waits until indexNotBefore before its first request, and not at all 
 
 // ── switch and consent ──────────────────────────────────────────────
 
-test('the default lives in one constant and is off on this branch', () => {
-  assert.equal(INDEX_DEFAULT, 'off');
-  assert.deepEqual(resolveIndexSetting({}), { setting: 'off', explicit: false, warning: null });
+test('the default lives in one constant and is ask', () => {
+  assert.equal(INDEX_DEFAULT, 'ask');
+  assert.deepEqual(resolveIndexSetting({}), { setting: 'ask', explicit: false, warning: null });
   assert.equal(resolveIndexSetting({ index: 'on' }).setting, 'on');
   assert.equal(resolveIndexSetting({ index: 'ASK' }).setting, 'ask');
   assert.equal(resolveIndexSetting({ index: true }).setting, 'on');
@@ -490,7 +490,7 @@ test('settleIndexUse without a terminal neither asks, sends nor stores', async (
   }
 });
 
-test('settleIndexUse: on/off in the config win over the stored answer, and the default off never asks', async () => {
+test('settleIndexUse: on/off in the config win over the stored answer, and the default asks once on a terminal', async () => {
   const root = dataRoot();
   try {
     const never = async () => assert.fail('asked');
@@ -501,7 +501,12 @@ test('settleIndexUse: on/off in the config win over the stored answer, and the d
     const fresh = dataRoot();
     try {
       const { setting } = resolveIndexSetting({});
-      assert.equal((await settleIndexUse({ setting, dataRoot: fresh, interactive: true, ask: never })).use, false);
+      assert.equal((await settleIndexUse({ setting, dataRoot: fresh, interactive: false, ask: never })).use, false, 'no terminal: never asks');
+      let asked = 0;
+      const yes = async () => { asked += 1; return 'yes'; };
+      assert.equal((await settleIndexUse({ setting, dataRoot: fresh, interactive: true, ask: yes })).use, true);
+      assert.equal((await settleIndexUse({ setting, dataRoot: fresh, interactive: true, ask: never })).use, true, 'the stored yes, not asked again');
+      assert.equal(asked, 1);
     } finally {
       rmSync(fresh, { recursive: true, force: true });
     }

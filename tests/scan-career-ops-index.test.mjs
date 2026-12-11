@@ -2,8 +2,8 @@
 // root, with globalThis.fetch replaced by an --import preload that serves one
 // fake Greenhouse board and a fake index, and logs every request. No network.
 //
-// Covers: off by default sends nothing; ask without a terminal sends and
-// stores nothing; the config wins over a stored answer; dedup of index cards
+// Covers: the default (ask) without a terminal sends and stores nothing;
+// ask without a terminal sends and stores nothing; the config wins over a stored answer; dedup of index cards
 // against the user's portal, scan-history and pipeline (the portal keeps its
 // copy); the watermark write; a dead server leaves the scan running with one
 // line; --index-debug prints and sends nothing.
@@ -116,7 +116,7 @@ function runScan({ index, state = null, args = ['--dry-run', '--json'], down = f
   return { result, requests, indexRequests, savedState, receipt };
 }
 
-test('index absent: the default (off) sends nothing to the index', () => {
+test('index absent: the default (ask) without a terminal sends and stores nothing', () => {
   const { result, indexRequests, receipt, savedState } = runScan({});
   assert.equal(result.status, 0, describeSpawn(result));
   assert.deepEqual(indexRequests, []);
