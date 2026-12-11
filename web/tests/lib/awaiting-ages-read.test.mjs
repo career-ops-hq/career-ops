@@ -43,13 +43,17 @@ test("a later uncertain sweep remains visible alongside the last conclusive chec
 function useRoot() {
   const root = mkdtempSync(join(tmpdir(), "co-ages-read-"));
   const saved = process.env.CAREER_OPS_ROOT;
+  const savedPortals = process.env.CAREER_OPS_PORTALS;
   process.env.CAREER_OPS_ROOT = root;
+  delete process.env.CAREER_OPS_PORTALS;
   mkdirSync(join(root, "data"));
   writeFileSync(join(root, "data", "liveness-checks.tsv"), `url\tchecked_at\tresult\n${POSTING}\t2026-11-21\texpired\n`);
   return {
     restore() {
       if (saved === undefined) delete process.env.CAREER_OPS_ROOT;
       else process.env.CAREER_OPS_ROOT = saved;
+      if (savedPortals === undefined) delete process.env.CAREER_OPS_PORTALS;
+      else process.env.CAREER_OPS_PORTALS = savedPortals;
       rmSync(root, { recursive: true, force: true });
     },
   };
@@ -120,5 +124,23 @@ test("portals.yml max_posting_age_days sets the stale threshold; 60 days without
     assert.equal(ages["1"].staleAfter, 30);
   } finally {
     fixture.restore();
+  }
+});
+
+test("a CAREER_OPS_PORTALS override in the environment does not reach the fixture", async () => {
+  const saved = process.env.CAREER_OPS_PORTALS;
+  const other = join(tmpdir(), `co-ages-other-${process.pid}.yml`);
+  writeFileSync(other, "max_posting_age_days: 90\n");
+  process.env.CAREER_OPS_PORTALS = other;
+  const fixture = useRoot();
+  try {
+    const ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].staleAfter, 60);
+  } finally {
+    fixture.restore();
+    assert.equal(process.env.CAREER_OPS_PORTALS, other);
+    rmSync(other, { force: true });
+    if (saved === undefined) delete process.env.CAREER_OPS_PORTALS;
+    else process.env.CAREER_OPS_PORTALS = saved;
   }
 });
