@@ -396,7 +396,7 @@ When choosing a budget-friendly model, you need strong reasoning capabilities to
 > ```
 > As with other hosted providers, this sends your CV and job description to the configured endpoint. How TopxAI handles request content is described at `https://api.topxai.xyz/privacy-policy`.
 >
-> Atlara (`https://api.atlara.ai/v1`) is a local-first, OpenAI-compatible endpoint: one key serves open models such as DeepSeek and Qwen alongside Claude, GPT and Gemini. `GET /v1/models` with your key lists the model ids; docs are at `https://cloud.atlara.ai/docs`:
+> Atlara (`https://api.atlara.ai/v1`) is an OpenAI-compatible endpoint: one key serves open models such as DeepSeek and Qwen alongside Claude, GPT and Gemini. `GET /v1/models` with your key lists the model ids; docs are at `https://cloud.atlara.ai/docs`:
 > ```bash
 > OPENAI_BASE_URL=https://api.atlara.ai/v1 \
 > OPENAI_MODEL=DeepSeek-V4.1-Flash \
