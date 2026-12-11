@@ -482,6 +482,19 @@ try {
     }
   });
 
+  ok('"par" + a capitalised name is a passive agent even when the name is a manner word', () => {
+    const source = 'Utilisé Kafka pour les équipes du service de paiement.';
+    // "Cycle" is lower-cased by the clause reader and then matches the manner list: the capital is the evidence.
+    for (const agent of ['par Cycle Conseil', 'par Étape Conseil', 'par Lot Express']) {
+      assert.deepStrictEqual(drift(`Développé ${agent}, le service de paiement utilise Kafka pour les équipes.`, source), [], agent);
+    }
+    // In lower case the same words stay manners: the active predicate is still read.
+    for (const manner of ['par cycles', 'par étapes', 'par lots']) {
+      const found = drift(`Développé ${manner} un service de paiement avec Kafka pour les équipes`, source);
+      assert.deepStrictEqual(found.map(claim => [claim.added, claim.blocking]), [[['developpe'], true]], manner);
+    }
+  });
+
   ok('an allow_swaps entry that holds a function word matches a source that says it', () => {
     const source = 'Utilisé l’outil Kafka pour le traitement des événements dans le service de paiement.';
     const target = list('Supervisé le traitement des événements Kafka dans le service de paiement');
