@@ -549,6 +549,39 @@ try {
     fail(`normalizeLeverJob html intro => ${JSON.stringify(leverHtmlIntro)}`);
   }
 
+  // The pay section sits between the lists and the closing copy on the
+  // rendered page. Some boards put the whole requirements block in it, so it
+  // has to come before the closing copy that compactText cuts first.
+  const leverPay = normalizeLeverJob(
+    {
+      text: 'Test Automation Engineer',
+      descriptionPlain: 'For our client we are looking for a tester.',
+      lists: [{ text: 'Tasks', content: '<li>Write tests</li>' }],
+      salaryDescriptionPlain: 'Your Profile\nStrong Selenium WebDriver experience',
+      additionalPlain: 'Why join us?',
+    },
+    'https://jobs.lever.co/acme/2',
+  );
+  const payAt = (needle) => (leverPay ? leverPay.text.indexOf(needle) : -1);
+  if (leverPay && payAt('Strong Selenium WebDriver experience') >= 0
+      && payAt('Write tests') >= 0 && payAt('Why join us?') >= 0
+      && payAt('Write tests') < payAt('Strong Selenium WebDriver experience')
+      && payAt('Strong Selenium WebDriver experience') < payAt('Why join us?')) {
+    pass('normalizeLeverJob puts the pay section between the lists and the additional text');
+  } else {
+    fail(`normalizeLeverJob pay section => ${JSON.stringify(leverPay)}`);
+  }
+
+  const leverPayHtml = normalizeLeverJob(
+    { text: 'X', descriptionPlain: 'Intro.', salaryDescriptionPlain: '', salaryDescription: '<div><b>Your Profile</b></div><ul><li>Java</li></ul>' },
+    'https://jobs.lever.co/acme/3',
+  );
+  if (leverPayHtml && leverPayHtml.text.includes('Your Profile') && leverPayHtml.text.includes('Java')) {
+    pass('normalizeLeverJob falls back to the salaryDescription HTML when salaryDescriptionPlain is empty');
+  } else {
+    fail(`normalizeLeverJob pay html => ${JSON.stringify(leverPayHtml)}`);
+  }
+
   const leverNulls = [
     normalizeLeverJob(null, 'https://x/1'),
     normalizeLeverJob({}, 'https://x/1'),
