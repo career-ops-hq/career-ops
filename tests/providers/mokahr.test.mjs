@@ -200,6 +200,16 @@ try {
     fail(`parseMokaHrJobs() entity-safe description = ${JSON.stringify(entityJob?.description)}`);
   }
 
+  // The joined description is cut at 4,000 characters.
+  const longJob = parseMokaHrJobs({
+    data: { jobs: [{ id: 'long-description-fixture', title: '长描述岗位', jobDescription: `<p>${'职'.repeat(5000)}</p>` }] },
+  }, 'Example Labs', tenantUrl)[0];
+  if (longJob?.description?.length === 4000 && longJob.description.startsWith('职')) {
+    pass('parseMokaHrJobs() cuts the description at 4000 characters');
+  } else {
+    fail(`parseMokaHrJobs() long description length = ${longJob?.description?.length}`);
+  }
+
   if (j1 && j1.postedAt === undefined) {
     pass('parseMokaHrJobs() omits timezone-less createdAt values instead of emitting host-dependent epochs');
   } else {
