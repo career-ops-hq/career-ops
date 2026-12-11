@@ -230,6 +230,27 @@ try {
     }
   });
 
+  ok('trailing spaces are whitespace in HTML, a hard break only in Markdown', () => {
+    const enSrc = join(work, 'en-html-spaces.md');
+    writeFileSync(enSrc, '- Contributed to migrations in Des Moines, working with Chez Panisse.');
+    // HTML: the two trailing spaces are not a boundary, so the wrapped names stay English and the scope gap blocks.
+    const html = check('<ul><li>Led migrations in  \nDes Moines, working with  \nChez Panisse.</li></ul>', enSrc);
+    assert.strictEqual(html.coverage, null);
+    assert.strictEqual(html.verdict, 'block');
+    assert.strictEqual(html.unsupportedFacts.filter(claim => claim.kind === 'scope').length, 1);
+    // Markdown: the same two trailing spaces, and a backslash, still end the line.
+    const frSrc2 = join(work, 'fr-md-hard-break.md');
+    writeFileSync(frSrc2, '- Chez Acme, participé à la migration pour le client.');
+    for (const target of [
+      'Travaillé sur la migration.  \nChez Acme, dirigé la migration pour le client.',
+      'Travaillé sur la migration.\\\nChez Acme, dirigé la migration pour le client.',
+    ]) {
+      const result = check(target, frSrc2);
+      assert.strictEqual(result.coverage, null, target);
+      assert.strictEqual(result.verdict, 'block', target);
+    }
+  });
+
   ok('a real continuation line stays joined: a wrapped name is not French evidence, under a label or inline emphasis too', () => {
     const enSrc3 = join(work, 'en-soft-wrap-2.md');
     writeFileSync(enSrc3, '- Contributed to migrations in Des Moines, working with Chez Panisse.');
