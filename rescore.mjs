@@ -93,11 +93,13 @@ export function classifyComp(row, profile = loadProfile()) {
   if (profile?.floor == null) return 'noTarget';
   if (row.comp_mid == null || row.comp_high == null) return 'unknown';
   // Posted pay is judged on its top (pay_max), anything else on pay_mid (lib/pay-record.mjs).
-  const clears = row.pay_source ? clearsFloor(payInProfileCurrency(row, profile), profile.floor) : row.comp_high >= profile.floor;
+  const posted = row.pay_source ? payInProfileCurrency(row, profile) : null;
+  const clears = posted ? clearsFloor(posted, profile.floor) : row.comp_high >= profile.floor;
   if (clears === null) return 'unknown';
   if (clears === false) return 'belowFloor';
   const line = compTargetLine(profile);
-  if (line != null && row.comp_mid >= line) return 'aboveTarget';
+  const mid = posted ? posted.pay_usd_mid : row.comp_mid;
+  if (line != null && mid != null && mid >= line) return 'aboveTarget';
   return 'meetsFloor';
 }
 
