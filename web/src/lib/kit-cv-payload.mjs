@@ -67,7 +67,14 @@ function readSections(markdown, cvMarkdown, aliasSectionKey) {
   const doc = { name: "", preamble: [], sections: [] };
   let current = null;
   // HTML comments (notes to the author, one line or many) are not CV text.
-  const text = String(markdown ?? "").replace(/<!--[\s\S]*?-->/g, "").replace(/\r\n?/g, "\n");
+  // Stripped until nothing changes: one pass over "<!<!---->--" would leave a
+  // new "<!--" behind. (build-cv-html.mjs escapes every value regardless.)
+  let text = String(markdown ?? "");
+  for (let prev = null; prev !== text;) {
+    prev = text;
+    text = text.replace(/<!--[\s\S]*?-->/g, "");
+  }
+  text = text.replace(/\r\n?/g, "\n");
   for (const raw of text.split("\n")) {
     const line = normalizePandocLine(raw).trimEnd();
     const h1 = headingText(line, 1);

@@ -287,3 +287,9 @@ test("keeps a heading-only skill as a skill line", () => {
   const p = payloadOf(`${BASE}\n## Skills\n\n### Python\n\n### Data\n\n- SQL\n- dbt\n`);
   assert.deepEqual(p.skills, [{ items: "Python" }, { category: "Data", items: "SQL, dbt" }]);
 });
+
+test("strips nested HTML comment markers until none are left", () => {
+  const p = payloadOf(`${BASE}\n## Skills\n\n- **Tools:** dbt<!<!---->-- hidden -->\n`);
+  assert.deepEqual(p.skills, [{ category: "Tools", items: "dbt" }]);
+  assert.ok(!JSON.stringify(p).includes("<!--"));
+});
