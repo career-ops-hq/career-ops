@@ -16,7 +16,9 @@
 // cannot resolve (a function parameter, a computed path) is skipped rather than
 // guessed at: a guard that invents findings is worse than one that covers less.
 //
-// Run:  node tests/copy-closure-complete.test.mjs
+// Run:  node test-all.mjs --only copy-closure-complete
+//       (this file reports through pass/fail and exits 0 on its own; the
+//       runner reads those counters and exits 1 when one failed)
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';

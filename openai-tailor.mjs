@@ -23,7 +23,7 @@ import { fileURLToPath } from 'url';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { candidateFileSlug } from './lib/candidate-slug.mjs';
+import { candidateFileSlug, artifactStemFor } from './lib/candidate-slug.mjs';
 import { validateLockedSections, sectionKey } from './generate-pdf.mjs';
 import { readLockedSections } from './theme-style.mjs';
 import { redactIfEnabled, restoreIfEnabled } from './utils/privacy-filter.mjs';
@@ -460,9 +460,17 @@ try {
 
   // Reports identify applications; one employer can have several requisitions
   // with the same title. Re-tailoring one report may replace its own artifact.
-  const artifactStem = `cv-${candidateName}-${reportFilename.replace(/\.md$/i, '')}`;
+  const { stem: artifactStem, reusedLegacy } = artifactStemFor({
+    candidateName,
+    legacyName: rawName,
+    reportFilename,
+    outputDir: PATHS.output,
+  });
   const filename = `${artifactStem}.html`;
   const htmlPath = join(PATHS.output, filename);
+  if (reusedLegacy) {
+    console.log(`\n♻️   Re-tailoring the artifact this report already has: output/${filename}`);
+  }
 
   const lockedKeys = readLockedSections(PATHS.profile, sectionKey);
   const cvMarkdown = readFileSync(PATHS.cv, 'utf-8');
