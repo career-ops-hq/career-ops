@@ -4118,9 +4118,11 @@ const FRENCH_SHARED_WORDS = new Set([
 ]);
 // A French function word written with a capital, in the middle of a sentence
 // and before another capitalised word, is part of a name ("Des Moines", "Chez
-// Panisse"), not French. At the start of a sentence or a list item ("Chez
-// Acme, j'ai dirigé ...") the capital is only the sentence, and a lower-case
-// "chez Acme" is a preposition: both still count.
+// Panisse"), not French. At the start of a sentence, a line, a heading or a
+// list item ("Chez Acme, j'ai dirigé ...") the capital is only the sentence,
+// and a lower-case "chez Acme" is a preposition: both still count. The
+// lookbehind accepts spaces and tabs only, so a line break (which
+// stripMarkup keeps for this check) is a boundary.
 const FRENCH_NAME_WORD_RE = new RegExp(
   `(?<=[\\p{L}\\p{N}][,;)]?[ \\t]+)(?:${[...FRENCH_FUNCTION_WORDS].map(word => word[0].toUpperCase() + word.slice(1)).join('|')})(?=[ \\t]+\\p{Lu}\\p{L})`,
   'gu',
@@ -4768,8 +4770,12 @@ export function verifyFacts(targetText, {
   // in the sources, which is a different question: an inflated bullet whose
   // words happen to occur elsewhere in cv.md would be dropped, and the whole
   // finding is that the source says something WEAKER about the same entry.
-  const scopeTargetLanguage = scopeLanguage(stripMarkup(targetText));
-  const languageGap = scopeLanguageGap(scopeTargetLanguage, scopeLanguage(stripMarkup(sourceText)));
+  // The language is read on text that keeps its line breaks: a heading, a
+  // paragraph or a list item is a boundary, so a capitalised French function
+  // word opening one ("Chez Acme, ...") is a sentence start, not part of a name.
+  const languageText = text => stripMarkup(text, { keepLineBreaks: true });
+  const scopeTargetLanguage = scopeLanguage(languageText(targetText));
+  const languageGap = scopeLanguageGap(scopeTargetLanguage, scopeLanguage(languageText(sourceText)));
   const scopeFacts = languageGap ? [] : scopeInflationClaims(targetText, sourceText, scopeTargetLanguage);
   // A bullet the scope check already reported is not reported twice: the
   // scope finding names the tier, which is the more specific diagnosis. A
