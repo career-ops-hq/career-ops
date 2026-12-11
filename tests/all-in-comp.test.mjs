@@ -153,3 +153,10 @@ test('the current package lists omitted equity in notGiven', () => {
   const pkg = currentPackage(resolvePackageConstants({ current: { base: 100000 } }));
   assert.ok(pkg.notGiven.includes('equity: not in profile data, left out'));
 });
+
+test('a zero current total keeps the dollar delta and reports no percentage', () => {
+  const r = buildResult(['--base', '100000'], resolvePackageConstants({ current: { base: 0 } }));
+  assert.equal(r.delta.dollars, r.allIn);
+  assert.equal(r.delta.percent, null);
+  assert.equal(r.verdict, null);
+});

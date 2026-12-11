@@ -41,7 +41,7 @@ const USAGE = `Usage: node all-in-comp.mjs [options]
   --commute-days <n>          Office days per week (context only, not in the sum).
   --commute-monthly <dollars> Monthly commute cost. Left out when not given.
   --equity <dollars>          Annualized equity value. Left out when not given.
-  --range "$low - $high"      Posted range; its midpoint is the base when --base is absent.
+  --range '$low - $high'      Posted range; its midpoint is the base when --base is absent.
   --json                      Structured JSON output (default).
   --summary                   Human-readable breakdown.
   --self-test                 Run internal assertions and exit.
@@ -201,7 +201,7 @@ export function buildResult(args, constants = readPackageConstants()) {
   const current = currentPackage(constants);
   const currentComp = current && computeAllIn(current);
   const deltaDollars = current ? roleComp.allIn - currentComp.allIn : null;
-  const deltaPct = current ? (deltaDollars / currentComp.allIn) * 100 : null;
+  const deltaPct = current && currentComp.allIn > 0 ? (deltaDollars / currentComp.allIn) * 100 : null;
 
   return {
     components: { ...roleComp, commuteDays: role.commuteDays },
@@ -213,7 +213,7 @@ export function buildResult(args, constants = readPackageConstants()) {
       notGiven: current.notGiven,
     },
     delta: current && { dollars: deltaDollars, percent: deltaPct },
-    verdict: current ? verdictFor(deltaPct) : null,
+    verdict: deltaPct != null ? verdictFor(deltaPct) : null,
     match401kGap: matchGap(role.matchGiven ? role.matchPct : null, role.base, constants.matchBaselinePct),
     notGiven: role.notGiven,
     range: role.range,
@@ -256,8 +256,8 @@ function printSummary(result) {
     console.log('\n  Comparison:');
     console.log(`      role all-in          ${fmtUSD(result.allIn)}`);
     console.log(`      current all-in       ${fmtUSD(result.current.allIn)}`);
-    console.log(`      delta                ${fmtUSD(result.delta.dollars)} (${fmtPct(result.delta.percent)})`);
-    console.log(`      verdict: ${result.verdict}`);
+    console.log(`      delta                ${fmtUSD(result.delta.dollars)} (${result.delta.percent == null ? 'percent unavailable' : fmtPct(result.delta.percent)})`);
+    if (result.verdict) console.log(`      verdict: ${result.verdict}`);
   }
 
   if (result.match401kGap) {
