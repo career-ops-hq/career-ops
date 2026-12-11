@@ -486,6 +486,13 @@ test('a bullet moved from the senior role to the earlier role under one heading 
   assert.deepEqual(attributionProblems(variant, TWO_ROLES).map((p) => p.type), ['attribution']);
 });
 
+test('a bold Highlights line over bullets is not a role, so its bullets stay with the role above (#6792)', () => {
+  const cv = '# Jane Doe\n\n## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2022 – Present\n\n**Highlights**\n\n- Shipped X\n\n**Engineer**\n2019 – 2022\n\n- Built the onboarding tool\n';
+  assert.deepEqual(attributionProblems(cv, cv), []);
+  const variant = cv.replace('**Highlights**\n\n- Shipped X\n\n', '').replace('- Built the onboarding tool', '- Built the onboarding tool\n- Shipped X');
+  assert.deepEqual(attributionProblems(variant, cv).map((p) => p.type), ['attribution']);
+});
+
 test('concurrent roles with the same company and dates are not attribution problems (#6792)', () => {
   const cv = `# Jane Doe\n\n## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2020-2024\n\n- Led the platform team through two cloud migrations\n\n### Acme Corp -- Sydney\n\n**Board Advisor**\n2020-2024\n\n- Advised the board on cloud strategy and annual spend\n`;
   assert.deepEqual(attributionProblems(cv, cv), []);
