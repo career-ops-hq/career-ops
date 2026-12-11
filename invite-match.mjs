@@ -223,6 +223,7 @@ export function stripCjkEdgeForms(rawKey, collected = null) {
 
 function stripEdgeFormsAndCollect(name) {
   const folded = foldCompanyText(name);
+  const articleFolded = /^the(?:\s+|[^\p{L}\p{N}\p{Ps}]+)(?=\S)/iu.test(String(name ?? '').normalize('NFKC').trim());
   // Folding "The" off "The (US)" leaves only a parenthetical, which the strip
   // below empties; keep the original so a bare "The" keeps a non-empty key.
   const pre = (folded.replace(/\([^)]*\)/g, '').trim() ? folded : String(name ?? ''))
@@ -264,7 +265,8 @@ function stripEdgeFormsAndCollect(name) {
   while (changed) {
     changed = false;
     const afterCjk = stripCjkEdgeForms(key, cjkForms);
-    if (afterCjk !== key) {
+    const cjkStripped = afterCjk !== key;
+    if (cjkStripped) {
       key = afterCjk;
       changed = true;
     }
@@ -282,12 +284,16 @@ function stripEdgeFormsAndCollect(name) {
       changed = true;
     }
     // A CJK edge form can expose a leading "The".
-    const afterThe = key.replace(/^the\s+(?=\S)/, '');
+    const afterThe = cjkStripped || !articleFolded ? key.replace(/^the\s+(?=\S)/, '') : key;
     if (afterThe !== key) {
       key = afterThe;
       changed = true;
     }
   }
+
+  // Legal-form removal emptied a name that was only "The" plus a form: keep
+  // the bare article, as before folding existed, so the key is not empty.
+  if (!key && articleFolded) key = 'the';
 
   for (const word of GENERIC_DESCRIPTORS) {
     const re = new RegExp(`\\s${word}$`);

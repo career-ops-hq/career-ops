@@ -102,3 +102,11 @@ test('The followed by a parenthetical keeps the parenthesis for the strip', () =
   assert.equal(normalizeCompanyName('The(US) Acme'), 'acme');
   assert.equal(normalizeCompanyName('The Acme'), 'acme');
 });
+
+test('a doubled leading The is not collapsed without a CJK form', () => {
+  assert.notEqual(normalizeCompanyName('The The Acme'), normalizeCompanyName('The Acme'));
+});
+
+test('The plus only a CJK legal form keeps the bare The key', () => {
+  assert.equal(normalizeCompanyName('The 株式会社'), 'the');
+});
