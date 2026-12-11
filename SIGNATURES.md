@@ -238,3 +238,4 @@ public commit with a stated reason.
 - @N-alsharafi | Nuh Al-Sharafi | 2026-12-11 | "I started being ghosted less with the tailored CVs" | id:103935821 | src:https://github.com/career-ops-hq/career-ops/discussions/8177 | n:190
 - @parithimalsuri-hue | 2026-12-11 | id:363629235 | src:https://github.com/career-ops-hq/career-ops/discussions/8211 | n:191
 - @themortalcoil | Scott Williams | 2026-12-11 | "Just because you hold a scalpel doesn't make you a surgeon; just because you use an agent doesn't make you an Agent Engineer" | id:655657 | src:https://github.com/career-ops-hq/career-ops/discussions/8224 | n:192
+- @PeraSoluciones | Pablo Aucapiña | 2026-12-11 | "Keep pushing tools that connect enterprises with talent all over the world." | id:81398624 | src:https://github.com/career-ops-hq/career-ops/discussions/8231 | n:193
