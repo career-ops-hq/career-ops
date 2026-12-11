@@ -4813,7 +4813,11 @@ export function verifyFacts(targetText, {
   // bold or italic and a hard break, which stripMarkup would otherwise erase first.
   const languageText = text => joinSoftWraps(stripMarkup(markEmphasisBoundaries(text), { keepLineBreaks: true, keepBlankLines: true }));
   const scopeTargetLanguage = scopeLanguage(languageText(targetText));
-  const languageGap = scopeLanguageGap(scopeTargetLanguage, scopeLanguage(languageText(sourceText)));
+  // Each source decides for itself whether a hard break is Markdown or HTML
+  // whitespace: joined first, one HTML source would turn the hard breaks off in
+  // every Markdown source. sourceText itself stays joined for the other checks.
+  const sourceLanguageText = sourceTexts.map(languageText).join('\n\n');
+  const languageGap = scopeLanguageGap(scopeTargetLanguage, scopeLanguage(sourceLanguageText));
   const scopeFacts = languageGap ? [] : scopeInflationClaims(targetText, sourceText, scopeTargetLanguage);
   // A bullet the scope check already reported is not reported twice: the
   // scope finding names the tier, which is the more specific diagnosis. A
