@@ -62,7 +62,7 @@ test("follow-up steps run in pipeline order with their flags", () => {
     assert.deepEqual(steps[2].args, ["batch/batch-runner.sh", "--model", "claude-haiku-5-5", "--limit", "40", "--liveness-gate"]);
     assert.equal(steps[3].args.at(-1), "--resume-paused");
     assert.deepEqual(steps.filter((step) => step.scanLock).map((step) => step.name), ["liveness"]);
-    assert.equal(steps[1].args.at(-1), "--uncertain-ok");
+    assert.deepEqual(steps[1].args.slice(-2), ["--uncertain-ok", "--expired-ok"]);
     assert.deepEqual(steps.find((step) => step.name === "archive").args, ["archive-posting.mjs", "--pipeline", "--failures-ok"]);
     assert.deepEqual(steps.filter((step) => !step.optional).map((step) => step.name), ["scoring", "refresh", "refresh", "refresh", "refresh"]);
 
