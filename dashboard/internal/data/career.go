@@ -34,8 +34,10 @@ var (
 	// unescape in tracker-parse.mjs markdownLinkDestination().
 	reMarkdownDestEscape = regexp.MustCompile(`\\([\\()<> ])`)
 	reBatchID            = regexp.MustCompile(`(?m)^\*\*Batch ID:\*\*\s*(\d+)`)
-	reDiscardReasons     = regexp.MustCompile(`(?s)discard_reasons:\s*\n((?:\s*-\s*.+?\n)+)`)
-	reDiscardItem        = regexp.MustCompile(`\s*-\s*([^\n]+)`)
+	reDiscardKey         = regexp.MustCompile(`^discard_reasons:\s*$`)
+	reDiscardItem        = regexp.MustCompile(`^\s*-\s+(\S.*)$`)
+	reRemoteColon        = regexp.MustCompile(`(?i)\*\*Remote:\*\*[ \t]*([^\n]+)`)
+	reCompColon          = regexp.MustCompile(`(?i)\*\*Comp:\*\*[ \t]*([^\n]+)`)
 )
 
 // resolveReportPath converts a report link from the tracker into a path
@@ -778,9 +780,13 @@ func LoadReportSummary(careerOpsPath, reportPath string) (archetype, tldr, remot
 
 	if m := reRemote.FindStringSubmatch(text); m != nil {
 		remote = cleanTableCell(m[1])
+	} else if m := reRemoteColon.FindStringSubmatch(text); m != nil {
+		remote = cleanTableCell(m[1])
 	}
 
 	if m := reComp.FindStringSubmatch(text); m != nil {
+		comp = cleanTableCell(m[1])
+	} else if m := reCompColon.FindStringSubmatch(text); m != nil {
 		comp = cleanTableCell(m[1])
 	}
 
@@ -1431,17 +1437,74 @@ func LoadReportDiscardReasons(careerOpsPath, reportPath string) []string {
 	}
 	text := string(content)
 
-	match := reDiscardReasons.FindStringSubmatch(text)
-	if len(match) < 2 {
-		return nil
-	}
-
-	itemsMatch := reDiscardItem.FindAllStringSubmatch(match[1], -1)
+	// Read the YAML list line by line: it ends at the first line that is not
+	// an item, so the closing "---" of the front matter is never a reason.
 	var reasons []string
-	for _, item := range itemsMatch {
-		reasons = append(reasons, strings.TrimSpace(item[1]))
+	inList := false
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if !inList {
+			inList = reDiscardKey.MatchString(line)
+			continue
+		}
+		m := reDiscardItem.FindStringSubmatch(line)
+		if m == nil {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			break
+		}
+		if reason := SanitizeTerminalText(yamlScalar(m[1])); reason != "" {
+			reasons = append(reasons, reason)
+		}
 	}
 	return reasons
+}
+
+// yamlScalar returns a one-line YAML scalar without its surrounding quotes.
+// yamlSlashEscapes rewrites YAML escape pairs for strconv, left to right, so a
+// doubled backslash stays doubled and only an unescaped backslash-slash becomes a
+// slash (strconv does not know that YAML-only escape).
+func yamlSlashEscapes(v string) string {
+	if !strings.Contains(v, `\/`) {
+		return v
+	}
+	var b strings.Builder
+	b.Grow(len(v))
+	for i := 0; i < len(v); {
+		if v[i] == '\\' && i+1 < len(v) {
+			if v[i+1] == '/' {
+				b.WriteByte('/')
+				i += 2
+				continue
+			}
+			if v[i+1] == '\\' {
+				b.WriteByte('\\')
+				b.WriteByte('\\')
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(v[i])
+		i++
+	}
+	return b.String()
+}
+
+func yamlScalar(raw string) string {
+	v := strings.TrimSpace(raw)
+	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+		// YAML double quotes take escapes strconv does not (a backslash-slash for a
+		// slash), so decode those first, keeping an escaped backslash intact.
+		if u, err := strconv.Unquote(yamlSlashEscapes(v)); err == nil {
+			return strings.TrimSpace(u)
+		}
+		return strings.TrimSpace(v[1 : len(v)-1])
+	}
+	if len(v) >= 2 && v[0] == '\'' && v[len(v)-1] == '\'' {
+		return strings.TrimSpace(strings.ReplaceAll(v[1:len(v)-1], "''", "'"))
+	}
+	return v
 }
 
 // SaveAnonymousStat records an anonymized win stat to data/reported-hires.tsv.
