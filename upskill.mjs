@@ -102,7 +102,9 @@ function readTextIfExists(path) {
 // a v1 gap list and a v2 one are not comparable — a gap "appearing" in v2 may
 // simply be a word the v1 vocabulary could not see, and a gap "closing" may be
 // an employer name that v1 mistook for a skill.
-export const SCHEMA_VERSION = 2;
+// v3 (2026-12-11): a cv.md link counts by its text, not its URL, so a skill
+// named only in a link target is a gap in v3 where v2 counted it as known.
+export const SCHEMA_VERSION = 3;
 
 // Reports below this global score count as "low fit" — the population whose
 // gaps matter most. Matches the apply threshold in Ethical Use (CLAUDE.md).
