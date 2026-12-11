@@ -1131,3 +1131,16 @@ test('a repeated figure in separate bullets keeps only the outcome each one meas
   ]) assert.deepEqual(attributionProblems(...variantOf(acme, v)).map((x) => x.type), ['metric'], v);
   assert.deepEqual(attributionProblems(...variantOf('Cut US latency 30%\n- Cut EU costs 30%', 'Cut EU costs 30%\n- Cut US latency 30%')), []);
 });
+
+test('a later role with inline or bracketed dates owns its own bullets (#6792)', () => {
+  for (const lead of ['**Lead** (2021 - 2023)', '**Lead**\n(2021 - 2023)']) {
+    const cv = (a, b) => `# J\n\n## Experience\n\n### Acme — Remote\n**Engineer**\n2019 - 2021\n\n${a}\n\n${lead}\n\n${b}\n`;
+    const source = cv('- Built billing APIs', '- Cut costs 30%');
+    assert.deepEqual(attributionProblems(source, source), [], lead);
+    const moved = cv('- Built billing APIs\n- Cut costs 30%', '');
+    assert.deepEqual(attributionProblems(moved, source).map((p) => p.type), ['attribution'], lead);
+    // The later role kept alone under its own heading is its own entry.
+    const alone = `# J\n\n## Experience\n\n### Acme — Remote\n${lead}\n\n- Cut costs 30%\n`;
+    assert.deepEqual(attributionProblems(alone, source), [], lead);
+  }
+});
