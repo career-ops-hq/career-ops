@@ -79,7 +79,8 @@ export function compTargetLine(profile) {
 // (the profile's fx_rates first, as normalizeSalary does).
 function payInProfileCurrency(row, profile) {
   const cur = row.pay_currency;
-  const rate = cur ? (profile.fxRates?.[cur] ?? fxRate(cur, profile.currency || 'USD')) : null;
+  const home = profile.currency || 'USD';
+  const rate = !cur ? null : cur === home ? 1 : (profile.fxRates?.[cur] ?? fxRate(cur, home));
   const conv = (n) => (n == null || rate == null ? null : Math.round(n * rate));
   return { ...row, pay_usd_min: conv(row.pay_min), pay_usd_max: conv(row.pay_max), pay_usd_mid: conv(row.pay_mid) };
 }
