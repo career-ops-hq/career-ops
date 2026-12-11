@@ -30,6 +30,8 @@ const cases = [
   [{ expired: 1, uncertain: 0 }, { uncertainOk: true }, 1, 'an expired posting exits 1 with the flag'],
   [{ expired: 1, uncertain: 3 }, { uncertainOk: true }, 1, 'expired plus uncertain exits 1 with the flag'],
   [{ expired: 1, uncertain: 0 }, {}, 1, 'an expired posting exits 1 without the flag'],
+  [{ expired: 3, uncertain: 0 }, { uncertainOk: true, expiredOk: true }, 0, 'expired postings exit 0 with --expired-ok'],
+  [{ expired: 3, uncertain: 2 }, { expiredOk: true }, 1, 'uncertain postings still exit 1 with only --expired-ok'],
   [{ expired: 0, uncertain: 0 }, {}, 0, 'all active exits 0'],
 ];
 for (const [counts, opts, want, label] of cases) {
