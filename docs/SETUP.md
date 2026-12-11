@@ -5,7 +5,7 @@
 - An AI coding CLI — [Claude Code](https://claude.ai/code), Codex, Qwen Code, OpenCode, Pi, Oh My Pi, GitHub Copilot CLI, Antigravity CLI, Grok Build CLI, or Hermes Agent (see [Supported CLIs](SUPPORTED_CLIS.md))
 - [Node.js](https://nodejs.org) 22.13+ and `git` (`npx` ships with Node — the installer refuses to run without them). 22.13 is the first release where `node:sqlite`, used by the tracker index (see [tracker](SCRIPTS.md#tracker)), needs no flag
 - (Optional) Go 1.26+ (for the dashboard TUI)
-- (Optional, recommended) Poppler's `pdfinfo`, `pdffonts` and `pdftotext`, so each generated PDF is checked before it is indexed (see [Checking generated PDFs](#checking-generated-pdfs))
+- (Optional, recommended) Poppler's `pdfinfo`, `pdffonts` and `pdftotext`, so each generated PDF is checked before it is indexed. Without them, PDFs are published unverified (see [Checking generated PDFs](#checking-generated-pdfs))
 
 ## Quick Start
 
@@ -148,7 +148,7 @@ winget install oschwartz10612.Poppler   # Windows (or: scoop install poppler)
 
 On Windows, open a new terminal afterwards and check that `pdfinfo -v` runs. Xpdf's tools of the same names also work. The flake dev shell ([NIXOS.md](NIXOS.md)) already includes Poppler.
 
-Without Poppler, PDFs still render: each one is indexed with a warning that it was not verified, and `doctor` reports the missing tools. `CAREER_OPS_PDF_VERIFY` changes that, in your shell or the data-root `.env`:
+Without Poppler, PDFs still render and are published unverified: that is the default (`auto`). Each one is written and indexed with a warning that it was not verified, `data/pdf-index.tsv` does not record which PDFs were checked, and `doctor` reports the missing tools. `CAREER_OPS_PDF_VERIFY` changes that, in your shell or the data-root `.env`; set it to `require` if an unverified PDF should never be published:
 
 | Value | Without Poppler | With Poppler |
 |---|---|---|
