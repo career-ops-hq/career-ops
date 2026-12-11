@@ -2330,6 +2330,8 @@ async function main() {
             source: o.source,
           }));
           const live = liveCounters();
+          // What a pending rewind will fetch again is not part of this result.
+          const back = (key) => live.replayed?.[key] || 0;
           process.stdout.write(JSON.stringify({
             date,
             sources: opts.ats,
@@ -2340,14 +2342,14 @@ async function main() {
             capHit,
             datasetStatus,
             postingsKept: partial.length,
-            postingsDroppedNoDate: droppedNoDate,
-            postingsDroppedEmploymentType: employmentTypeGate.dropped,
-            postingsDroppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
+            postingsDroppedNoDate: droppedNoDate - back('droppedNoDate'),
+            postingsDroppedEmploymentType: employmentTypeGate.dropped - back('droppedEmploymentType'),
+            postingsDroppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown - back('droppedEmploymentTypeUnknown'),
             unreachableBoards: live.totalErrors,
             rateLimitedBoards: live.totalRateLimitedBoards || 0,
             domainFilterActive: Boolean(domainFilter),
-            domainGatedBoards,
-            domainGatedPostings,
+            domainGatedBoards: domainGatedBoards - back('domainGatedBoards'),
+            domainGatedPostings: domainGatedPostings - back('domainGatedPostings'),
             saved,
             offers: partial,
           }) + '\n', () => process.exit(0));
@@ -2635,7 +2637,7 @@ async function main() {
     liveCounters = () => {
       const rewind = pendingRewind();
       const back = (key) => rewind?.replayed[key] || 0;
-      return stoppedScanCounts({
+      const counts = stoppedScanCounts({
         phase: checkpointPhase,
         totalCompaniesScanned,
         totalErrors,
@@ -2646,6 +2648,7 @@ async function main() {
         errors: errors - back('errors'),
         rateLimitedBoards: rateLimitedBoards - back('rateLimited'),
       });
+      return { ...counts, replayed: rewind?.replayed || {} };
     };
     writeStopCheckpoint = (partialSave) => {
       if (opts.dryRun) return false;
@@ -2689,7 +2692,11 @@ async function main() {
         count('emptySkipped');
         return;
       }
-      if (source.stopOn429) boardUndos.push([idx, boardRestorer(deadBoards, name, deadBoard), deadBoards]);
+      // Taken right before each write, not before the fetch: a board listed
+      // twice may be recorded by the other copy while this one is in flight.
+      const undoDeadBoard = () => {
+        if (source.stopOn429) boardUndos.push([idx, boardRestorer(deadBoards, name, deadBoard), deadBoards]);
+      };
       try {
         // The whole per-company unit — fetch AND processJobs (which may issue
         // per-job detail-page requests via provider.enrichDate) — runs inside
@@ -2706,6 +2713,7 @@ async function main() {
                 droppedNoDate += undated;
                 count('droppedNoDate', undated);
               }
+              undoDeadBoard();
               recordBoardResult(deadBoards, name, deadBoard, 200);
               endRateLimitStreak();
               consecutiveResolverFailures = 0;
@@ -2713,6 +2721,7 @@ async function main() {
             }
           }
           const jobs = await source.provider.fetch(entry, sourceCtx);
+          undoDeadBoard();
           recordBoardResult(deadBoards, name, deadBoard, 200);
           if (emptyBoards) {
             if (source.stopOn429) boardUndos.push([idx, emptyBoardRestorer(emptyBoards, name, deadBoard), emptyBoards]);
@@ -2775,6 +2784,7 @@ async function main() {
           rateLimitedBoards++;
           count('rateLimited');
         }
+        undoDeadBoard();
         recordBoardFailure(deadBoards, name, deadBoard, err);
         if (source.stopOn429) {
           if (isRateLimitedBoardError(err)) {

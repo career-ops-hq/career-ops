@@ -402,7 +402,12 @@ test('rateLimitRewind moves the resume point to the streak start and gives back 
 // the other worker trips the breaker. Each case below puts board 0 or 1 in that
 // position: everything from the streak start is fetched again on resume, so
 // none of it may stay in this pass's counts.
-function replaySweep({ slow, slugs, portals, retired = [], missedOnce = [], gone = [] }) {
+function replaySweep(options) {
+  return replaySweepAt(0, options);
+}
+
+// The same sweep, for a case whose 429 streak starts past the first board.
+function replaySweepAt(resumeAt, { slow, slugs, portals, retired = [], missedOnce = [], gone = [] }) {
   const dir = makeSandbox({ greenhouse: slugs, lever: [] });
   if (portals) writeFileSync(join(dir, 'portals.yml'), portals, 'utf8');
   const missRows = [...retired.map((slug) => [slug, 3]), ...missedOnce.map((slug) => [slug, 1])];
@@ -412,11 +417,17 @@ function replaySweep({ slow, slugs, portals, retired = [], missedOnce = [], gone
   }
   // `slow.slug` answers late; a `gone` board 404s and every other one 429s, at once.
   const preloadBody = `const SLOW = ${JSON.stringify(slow)};
+const missed = new Set();
 const json = (body, status) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 globalThis.fetch = async (url) => {
   const slug = String(url).match(/boards-api\\.greenhouse\\.io\\/v1\\/boards\\/([^/?]+)/)?.[1];
   if (!slug) return json({}, 404);
-  if (slug !== SLOW.slug) return json({}, ${JSON.stringify(gone)}.includes(slug) ? 404 : 429);
+  // A slug that is both answers 404 once, then late.
+  if (${JSON.stringify(gone)}.includes(slug) && (slug !== SLOW.slug || !missed.has(slug))) {
+    missed.add(slug);
+    return json({}, 404);
+  }
+  if (slug !== SLOW.slug) return json({}, 429);
   await new Promise((resolve) => realSetTimeout(resolve, 500));
   return json(SLOW.body ?? {}, SLOW.status);
 };
@@ -426,7 +437,7 @@ globalThis.fetch = async (url) => {
     assert.equal(result.status, 0, result.stderr);
     const summary = JSON.parse(result.stdout);
     const checkpoint = JSON.parse(readFileSync(join(dir, CHECKPOINT_REL), 'utf8'));
-    assert.equal(checkpoint.parked?.greenhouse?.resumeAt, 0, JSON.stringify(checkpoint.parked));
+    assert.equal(checkpoint.parked?.greenhouse?.resumeAt, resumeAt, JSON.stringify(checkpoint.parked));
     const deadPath = join(dir, 'data', 'dead-boards.tsv');
     const misses = Object.fromEntries((existsSync(deadPath) ? readFileSync(deadPath, 'utf8') : '')
       .split('\n').slice(1).filter(Boolean)
@@ -593,6 +604,37 @@ globalThis.fetch = async (url) => {
     assert.equal(checkpoint.counters.totalCompaniesScanned, 0, JSON.stringify(checkpoint.counters));
     assert.equal(checkpoint.counters.totalRateLimitedBoards, 0, JSON.stringify(checkpoint.counters));
     assert.ok(readFileSync(deadPath, 'utf8').includes(stale), readFileSync(deadPath, 'utf8'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a replayed copy of a board listed twice keeps the strike the first copy added', () => {
+  // Both copies are in flight together; only the second is in the replayed range.
+  const slugs = ['twice', 'twice', ...SLOW_THEN_THROTTLED];
+  const { checkpoint, misses } = replaySweepAt(1, { slugs, slow: { slug: 'twice', status: 429 }, gone: ['twice'] });
+  assert.equal(misses.twice, 1, JSON.stringify(checkpoint.parked));
+});
+
+test('a stop after the breaker trips leaves replayed postings out of the partial result', () => {
+  const dir = makeSandbox({ greenhouse: SLOW_THEN_THROTTLED, lever: [] });
+  // board-0 never answers, so the rewind is still pending when the signal lands.
+  const preloadBody = `let throttled = 0;
+globalThis.fetch = async (url) => {
+  const json = (body, status) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  if (!String(url).includes('boards-api.greenhouse.io')) return json({}, 404);
+  if (String(url).includes('/board-0/')) return new Promise(() => {});
+  if (String(url).includes('/board-1/')) return json(${JSON.stringify(REPLAYED_JOBS)}, 200);
+  if (++throttled === 24) realSetTimeout(() => process.emit('SIGTERM'), 300);
+  return json({}, 429);
+};
+`;
+  try {
+    const result = runIn(dir, { preloadBody });
+    assert.equal(result.status, 0, result.stderr);
+    const summary = JSON.parse(result.stdout);
+    assert.equal(summary.companiesScanned, 0, JSON.stringify(summary));
+    assert.equal(summary.postingsDroppedNoDate, 0, JSON.stringify(summary));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
