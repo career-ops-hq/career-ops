@@ -28,8 +28,8 @@ function setup(t, from, saved) {
   const file = join(data, 'contacts.tsv');
   writeFileSync(file, ['# name\tcompany\ttype\ttitle\tphone\temail\tlinkedin\ttracker\tnotes', ...saved, ''].join('\n'));
   const message = join(root, 'message.txt');
-  writeFileSync(message, `Subject: Interview with Acme\nFrom: ${from}\n\nCan you meet on Friday?\n`);
-  function importMessage() {
+  function importMessage(body = 'Can you meet on Friday?') {
+    writeFileSync(message, `Subject: Interview with Acme\nFrom: ${from}\n\n${body}\n`);
     execFileSync(NODE, [join(ROOT, 'contact-extract.mjs'), '--file', message, '--tracker', '12', '--yes'], {
       cwd: root, env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: tracker }, timeout: 30000, stdio: 'pipe',
     });
@@ -109,13 +109,21 @@ test('a decoded-name contact can update its address when no old row matches', (t
   assert.equal(saved[0].phone, '5550101');
 });
 
-test('an existing generated note refreshes when a legacy row is renamed', (t) => {
-  const notes = 'extracted from pasted reply, 2000-01-02; reply type: rejection';
-  const saved = setup(t, sender, [row(oldName, { notes })]).importMessage();
-  assert.equal(saved.length, 1);
-  assert.equal(saved[0].name, decodedName);
-  assert.match(saved[0].notes, /^extracted from pasted reply, \d{4}-\d{2}-\d{2}; reply type: /);
-  assert.notEqual(saved[0].notes, notes);
+for (const priorType of ['Interview', 'Need Action']) {
+  test(`a generated ${priorType} note refreshes when a legacy row is renamed`, (t) => {
+    const notes = `extracted from pasted reply, 2000-01-02; reply type: ${priorType}`;
+    const saved = setup(t, sender, [row(oldName, { notes })]).importMessage('We will not be moving forward.');
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].name, decodedName);
+    assert.match(saved[0].notes, /^extracted from pasted reply, \d{4}-\d{2}-\d{2}; reply type: Rejected$/);
+    assert.ok(!saved[0].notes.includes('2000-01-02'));
+  });
+}
+
+test('a hand-edited Need Action note survives reimport', (t) => {
+  const notes = 'extracted from pasted reply, 2000-01-02; reply type: Need Action after manager review';
+  const saved = setup(t, sender, [row(oldName, { notes })]).importMessage('We will not be moving forward.');
+  assert.equal(saved[0].notes, notes);
 });
 
 test('an ordinary sender still refreshes the import note', (t) => {

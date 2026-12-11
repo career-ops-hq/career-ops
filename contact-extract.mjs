@@ -208,7 +208,7 @@ export async function appendContact(contact, contactsPath = CONTACTS_PATH, legac
     const savedNotes = previous.slice(8).join(' ');
     // Keep hand-written notes across the rename and subsequent imports. The
     // date and classification on our own generated import note can refresh.
-    const keepNotes = legacySender && savedNotes && !/^extracted from pasted reply, \d{4}-\d{2}-\d{2}; reply type: [\w-]+$/.test(savedNotes);
+    const keepNotes = legacySender && savedNotes && !/^extracted from pasted reply, \d{4}-\d{2}-\d{2}; reply type: (?:Need Action|[\w-]+)$/.test(savedNotes);
     const values = [
       contact.name, contact.company, contact.type || previous[2] || '',
       contact.title || previous[3] || '', contact.phone || previous[4] || '',
