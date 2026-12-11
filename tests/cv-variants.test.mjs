@@ -470,6 +470,11 @@ test('a figure that keeps its own outcome words, or is a metric change, is not a
   assert.deepEqual(attributionProblems(twoJobs('Cut US costs 30%', 'Built APIs in Python'), both).map((p) => p.type), ['metric']);
   // Another job holds "costs" but with 12%, not the variant's 30%: no figure is shared.
   assert.deepEqual(attributionProblems(twoJobs('Cut costs 30%', 'Reduced costs 12%'), twoJobs('Cut latency 30%', 'Reduced costs 12%')), []);
+  // A hyphenated term both jobs share is one word of each, not a move.
+  for (const [acme, globex] of [['Built real-time pipeline for 1M events', 'Designed real-time dashboards for 1M users'], ['Led cross-functional team of 12', 'Led cross-functional team of 12']]) {
+    const same = twoJobs(acme, globex);
+    assert.deepEqual(attributionProblems(same, same), [], acme);
+  }
 });
 
 // Two roles under one ### heading: each role's bullets belong to that role (#6792).
