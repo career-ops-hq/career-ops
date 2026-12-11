@@ -252,3 +252,4 @@ public commit with a stated reason.
 - @flasheante | Mariano Gonzalez | 2026-12-11 | "Best career search engine ever!" | id:2325648 | src:https://github.com/career-ops-hq/career-ops/discussions/8905 | n:204
 - @AnkitParekh007 | Ankit Parekh | 2026-12-11 | id:155077196 | src:https://github.com/career-ops-hq/career-ops/discussions/8950 | n:205
 - @rajeshrai248 | Rajesh Rai | 2026-12-11 | "Never though job search could be this easy and interesting :)" | id:13273287 | src:https://github.com/career-ops-hq/career-ops/discussions/8954 | n:206
+- @carlosfsan82 | 2026-12-11 | "career-ops is a game changer" | id:86970231 | src:https://github.com/career-ops-hq/career-ops/discussions/8980 | n:207
