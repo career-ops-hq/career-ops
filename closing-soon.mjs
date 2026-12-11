@@ -104,7 +104,7 @@ const MARKER_RE = /\b(closes|close|closing\s+date|closing|deadline|apply\s+befor
 // would hide the date a capture states. The tail is matched from its start, so
 // a month word inside prose ("close the loop, we may follow up") is not a date.
 const CLOSE_SUBJECT_RE = /\b(?:applications?|postings?|listings?|entries|submissions?|roles?|jobs?)\s+$/i;
-const CLOSE_DATE_CLAIM_RE = new RegExp(`^\\s*(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\s*[\\/.-]\\s*\\d|\\d{1,2}(?:st|nd|rd|th)?\\s+${MONTH_RE}\\b|${MONTH_RE}\\.?\\s+\\d{1,2}\\b|(?:TBD|DOE|ASAP)\\b)`, 'i');
+const CLOSE_DATE_CLAIM_RE = new RegExp(`^\\s*(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\s*[\\/.-]\\s*\\d|\\d{1,2}(?:st|nd|rd|th)?\\s+${MONTH_RE}\\b|${MONTH_RE}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?\\b|(?:TBD|DOE|ASAP)\\b)`, 'i');
 const LEAD_IN_RE = new RegExp(
   '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)\\s+)*'
   + '(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\\.?,?\\s+)?',
