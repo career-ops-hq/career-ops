@@ -251,6 +251,37 @@ try {
     }
   });
 
+  ok('each source decides for itself: an unrelated HTML source does not turn off a Markdown source hard break', () => {
+    const mdSrc = join(work, 'fr-md-source-hard-break.md');
+    writeFileSync(mdSrc, 'Expérience  \nChez Acme, participé à la migration pour le client.');
+    const htmlSrc = join(work, 'annex.html');
+    writeFileSync(htmlSrc, '<p>Annexe</p>');
+    const target = 'Chez Acme, dirigé la migration pour le client.';
+    const both = verifyFacts(target, { sourcePaths: [mdSrc, htmlSrc], configPath: cfg });
+    const alone = verifyFacts(target, { sourcePaths: [mdSrc], configPath: cfg });
+    for (const result of [both, alone]) {
+      assert.strictEqual(result.coverage, null);
+      assert.strictEqual(result.verdict, 'block');
+      assert.strictEqual(result.unsupportedFacts.filter(claim => claim.kind === 'scope').length, 1);
+    }
+    // The order of the sources does not matter.
+    const reversed = verifyFacts(target, { sourcePaths: [htmlSrc, mdSrc], configPath: cfg });
+    assert.strictEqual(reversed.coverage, null);
+    assert.strictEqual(reversed.verdict, 'block');
+  });
+
+  ok('an HTML source with trailing spaces stays joined next to a Markdown source, and the target decides on its own', () => {
+    const htmlSrc = join(work, 'en-html-spaces-src.html');
+    writeFileSync(htmlSrc, '<ul><li>Contributed to migrations in  \nDes Moines, working with  \nChez Panisse.</li></ul>');
+    const mdSrc = join(work, 'en-md-unrelated.md');
+    writeFileSync(mdSrc, 'Experience  \nWorked on the billing service.');
+    // The HTML target and the HTML source: the trailing spaces are not boundaries, the pair stays blocked.
+    const result = verifyFacts('<ul><li>Led migrations in  \nDes Moines, working with  \nChez Panisse.</li></ul>', { sourcePaths: [htmlSrc, mdSrc], configPath: cfg });
+    assert.strictEqual(result.coverage, null);
+    assert.strictEqual(result.verdict, 'block');
+    assert.strictEqual(result.unsupportedFacts.filter(claim => claim.kind === 'scope').length, 1);
+  });
+
   ok('a real continuation line stays joined: a wrapped name is not French evidence, under a label or inline emphasis too', () => {
     const enSrc3 = join(work, 'en-soft-wrap-2.md');
     writeFileSync(enSrc3, '- Contributed to migrations in Des Moines, working with Chez Panisse.');
