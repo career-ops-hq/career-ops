@@ -68,3 +68,16 @@ test('Step 19 has an advisory metric-context finding reviewed against the bullet
   assert.match(step19, /advisory `metric-context`[^\n]*source job[^\n]*before rendering/i);
   assert.match(step19, /supported paraphrase/i);
 });
+
+test('Step 19 removes a confirmed metric-context claim from the payload, not only the HTML, before Step 21a folds it (#6792)', () => {
+  const step19 = PDF_MODE.match(/^19\. [\s\S]*?(?=^20\. )/m)?.[0] ?? '';
+  assert.match(step19, /claim from the Step 17 payload, not only the HTML/,
+    'an HTML-only removal comes back in the ATS copy, which is built from the payload');
+  assert.match(step19, /re-run this gate before Step 21a folds/);
+});
+
+test('the ATS gate gets the advisory metric-context review, and a confirmed finding is handled like a gate failure (#6792)', () => {
+  const gate = STEP_21A.split('\n').find((l) => l.includes('Gate it:')) ?? '';
+  assert.match(gate, /advisory `metric-context`/);
+  assert.match(gate, /confirmed finding[^.]*like a gate failure/);
+});
