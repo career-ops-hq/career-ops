@@ -128,6 +128,13 @@ test('classifyComp: the floor and posted pay are compared in one currency, with 
   assert.equal(classifyComp(over, usd), 'meetsFloor');
 });
 
+test('classifyComp: same-currency pay ignores an fx override for that currency', () => {
+  const rules = resolveRules(undefined);
+  const gbp = { currency: 'GBP', fxRates: { GBP: 1.5 }, floor: 130000, targetMin: 150000, targetMax: 170000 };
+  const row = buildRow('/x/reports/015.md', gbpReport('GBP 85,000 - 90,000 per year'), { profile: gbp, rules });
+  assert.equal(classifyComp(row, gbp), 'belowFloor');
+});
+
 test('classifyComp: an open-ended posting that may or may not clear the floor stays unknown', () => {
   const rules = resolveRules(undefined);
   const profile = { currency: 'GBP', fxRates: {}, floor: 150000, targetMin: 170000, targetMax: 200000 };
