@@ -3320,10 +3320,15 @@ function frScopeClauses(statement) {
     .filter(Boolean);
 }
 
+/** A French clause with the typographic apostrophe folded and the quote marks and list marker removed, case kept. */
+function frCasedClause(clause) {
+  return stripListMarker(clause).replace(HEADING_RE, '')
+    .replace(/[‘’]/gu, "'").replace(/^["«»“”\s]+/u, '').trim();
+}
+
 /** A French clause lower-cased, with the typographic apostrophe folded and the quote marks and list marker removed. */
 function frLowerClause(clause) {
-  return stripListMarker(clause).replace(HEADING_RE, '').toLowerCase()
-    .replace(/[‘’]/gu, "'").replace(/^["«»“”\s]+/u, '').trim();
+  return frCasedClause(clause).toLowerCase();
 }
 
 /** A French clause with its subject and leading adverbs removed, so it opens with the verb. */
@@ -3597,8 +3602,11 @@ function frPredicateWords(statement) {
   const opensObject = word => FR_DRIFT_OBJECT_OPENERS.has(frFold(word ?? '')) || /^\d/u.test(word ?? '');
   // What follows "par": a closed list of adverbial phrases, so that any other
   // word, a determiner or a name, stays an agent ("par le prestataire").
-  const isMannerPhrase = following => FR_DRIFT_MANNER_PHRASES.has(following.slice(0, 2).map(frFold).join(' '))
-    || FR_DRIFT_MANNER_PHRASES.has(frFold(following[0] ?? ''));
+  // A capitalised word after "par" is a name ("par Cycle Conseil"), read before
+  // the clause is lower-cased: only "par cycles" in lower case is a manner.
+  const isMannerPhrase = (following, cased) => !/^\p{Lu}/u.test(cased?.[0] ?? '')
+    && (FR_DRIFT_MANNER_PHRASES.has(following.slice(0, 2).map(frFold).join(' '))
+      || FR_DRIFT_MANNER_PHRASES.has(frFold(following[0] ?? '')));
   const text = stripListMarker(statement);
   const label = text.match(/^([^,;:.!?]{1,60}):\s+(?=\S)/u);
   if (label) {
@@ -3608,7 +3616,13 @@ function frPredicateWords(statement) {
     }
   }
   frScopeClauses(label ? text.slice(label[0].length) : text).forEach((clause, index) => {
-    let raw = (frLowerClause(clause).replace(/'/gu, ' ').match(/[\p{L}\p{N}][\p{L}\p{N}+#.-]*/gu) ?? []);
+    const tokens = text => text.replace(/'/gu, ' ').match(/[\p{L}\p{N}][\p{L}\p{N}+#.-]*/gu) ?? [];
+    let raw = tokens(frLowerClause(clause));
+    // The same words with their capitals, aligned with `raw` (a rare case change
+    // that splits a word leaves no alignment, and no capital evidence).
+    const cased = tokens(frCasedClause(clause));
+    const aligned = cased.length === raw.length;
+    const total = raw.length;
     let hadSubject = false;
     while (raw.length) {
       const subject = FR_DRIFT_SUBJECTS.has(frFold(raw[0]));
@@ -3627,7 +3641,8 @@ function frPredicateWords(statement) {
     if (FR_DRIFT_FUNCTION_WORDS.has(folded) || !/\p{L}/u.test(first)) return;
     // The subject of a passive is not the candidate: "Dirigée par le prestataire".
     // "par étapes" is a manner, not an agent: "Développé par étapes un service".
-    if (isAnyParticiple(first) && frFold(next ?? '') === 'par' && !isMannerPhrase(raw.slice(2))) return;
+    if (isAnyParticiple(first) && frFold(next ?? '') === 'par'
+      && !isMannerPhrase(raw.slice(2), aligned ? cased.slice(total - raw.length + 2) : undefined)) return;
     const takesObject = opensObject(next);
     if (index === 0) {
       let certain = takesObject || (hadSubject && isAnyParticiple(first)) || isIrregular(first);
