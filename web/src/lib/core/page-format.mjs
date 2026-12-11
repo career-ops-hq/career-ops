@@ -51,6 +51,11 @@ async function loadCore(coreRoot) {
  *   or null when it states none the core accepts.
  * @property {string[]} letterCountries - The core's Letter countries, sorted, for
  *   the `auto` prompt. Empty unless `setting` is `auto`.
+ * @property {boolean} coreUnavailable - The core module could not be loaded, so
+ *   the profile was never read. `setting: null` alone cannot say that: it also
+ *   means "the profile states nothing", and the two must not be reported as the
+ *   same thing, or a user whose profile says `auto` silently gets the agent's
+ *   pick with no warning (#8997 review).
  */
 
 /**
@@ -61,19 +66,21 @@ async function loadCore(coreRoot) {
 export async function readPageFormatSetting(coreRoot, profilePath) {
   const none = { setting: null, letterCountries: [] };
   const mod = await loadCore(coreRoot);
-  if (typeof mod?.readProfilePageSetting !== "function") return none;
+  if (typeof mod?.readProfilePageSetting !== "function") return { ...none, coreUnavailable: true };
   let setting;
   try {
     setting = mod.readProfilePageSetting(profilePath);
   } catch {
-    return none;
+    return { ...none, coreUnavailable: false };
   }
-  if (!SETTINGS.has(setting)) return none;
-  if (setting !== "auto") return { setting, letterCountries: [] };
+  if (!SETTINGS.has(setting)) return { ...none, coreUnavailable: false };
+  if (setting !== "auto") return { setting, letterCountries: [], coreUnavailable: false };
   const letterCountries = mod.LETTER_COUNTRIES instanceof Set ? [...mod.LETTER_COUNTRIES].sort() : [];
   // A prompt that asks for a country but cannot say which ones mean Letter would
   // leave the body width a guess. Fall back to the agent's own pick instead.
-  return letterCountries.length > 0 ? { setting, letterCountries } : none;
+  return letterCountries.length > 0
+    ? { setting, letterCountries, coreUnavailable: false }
+    : { ...none, coreUnavailable: false };
 }
 
 /**
@@ -109,7 +116,7 @@ export async function normalizeChosenPageFormat(coreRoot, value) {
  * @param {{setting?: "a4"|"letter"|"auto"|null, declared?: "a4"|"letter"|null, country?: string|null}} args
  * @returns {Promise<{format: "a4"|"letter", warnings: string[]}>}
  */
-export async function resolveRenderPageFormat(coreRoot, { setting = null, declared = null, country = null } = {}) {
+export async function resolveRenderPageFormat(coreRoot, { setting = null, declared = null, country = null, coreUnavailable = false } = {}) {
   const warnings = [];
   if (setting === "a4" || setting === "letter") {
     if (declared && declared !== setting) {
@@ -139,6 +146,15 @@ export async function resolveRenderPageFormat(coreRoot, { setting = null, declar
       ? mod.resolvePageFormat("auto", { country })
       : known ?? DEFAULT_PAGE_FORMAT;
     return { format: PAGE_FORMATS.has(format) ? format : DEFAULT_PAGE_FORMAT, warnings };
+  }
+  // Nothing was stated: the agent's pick, else the default. When the core could
+  // not be loaded, the profile was never read, so the user's own stance may be
+  // the one being ignored. Say that rather than let a null look like "nothing
+  // set".
+  if (coreUnavailable) {
+    warnings.push(
+      `The core module could not be loaded, so page_format in your profile was not read; this renders ${declared && PAGE_FORMATS.has(declared) ? `the ${declared} the agent declared` : `the ${DEFAULT_PAGE_FORMAT} default`}.`,
+    );
   }
   if (declared && PAGE_FORMATS.has(declared)) return { format: declared, warnings };
   warnings.push(`The agent declared no page format; defaulting to ${DEFAULT_PAGE_FORMAT}.`);
