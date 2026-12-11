@@ -115,7 +115,10 @@ export function parseListPage(html, host, company) {
     if (!v.title) continue;
     jobs.push({ title: v.title, url: `https://${host}${path}`, company, location: v.location, ...(v.department ? { department: v.department } : {}) });
   }
-  return { jobs, links: byPath.size, hasPage: (n) => new RegExp(`href="/jobs/page/${n}(?:[?"#])`).test(source) };
+  // `links` counts every matched posting anchor, including one skipped above for having no
+  // closing `</a>`: a page whose only posting link is unclosed must read as a markup change
+  // (links > 0, no cards), not as an empty board.
+  return { jobs, links: new Set(anchors.map((a) => a.path)).size, hasPage: (n) => new RegExp(`href="/jobs/page/${n}(?:[?"#])`).test(source) };
 }
 
 /** @type {Provider} */

@@ -98,6 +98,15 @@ for (const [label, run, re] of [
   try { await odoo.fetch(entry, { fetchText: async () => page([card('/jobs/x-1', ' ')]), sleep: async () => {} }); } catch (e) { msg = e.message; }
   check(/markup changed/.test(msg), 'posting links with no parseable card throw (markup change, not an empty board)');
 }
+// an unclosed posting link is skipped as a card but still counts as a posting link
+{
+  const unclosed = page(['<a href="/jobs/engineer-1">']);
+  const parsed = parseListPage(unclosed, 'exampleco.odoo.com', 'X');
+  check(parsed.jobs.length === 0 && parsed.links === 1, 'a page whose only posting link is unclosed still counts that link');
+  let msg = '';
+  try { await odoo.fetch(entry, { fetchText: async () => unclosed, sleep: async () => {} }); } catch (e) { msg = e.message; }
+  check(/markup changed/.test(msg), 'an unclosed posting link with no parseable card throws (markup change, not an empty board)');
+}
 
 // ── fetch ──
 const makeCtx = (pages, log = []) => ({
