@@ -4773,7 +4773,10 @@ export function verifyFacts(targetText, {
   // The language is read on text that keeps its line breaks: a heading, a
   // paragraph or a list item is a boundary, so a capitalised French function
   // word opening one ("Chez Acme, ...") is a sentence start, not part of a name.
-  const languageText = text => stripMarkup(text, { keepLineBreaks: true });
+  // A line the source wrapped mid-sentence is joined first (joinSoftWraps): "Des"
+  // opening a continuation line is part of a name, as on one line. A heading, a
+  // blank line and a list item stay boundaries.
+  const languageText = text => joinSoftWraps(stripMarkup(text, { keepLineBreaks: true, keepBlankLines: true }));
   const scopeTargetLanguage = scopeLanguage(languageText(targetText));
   const languageGap = scopeLanguageGap(scopeTargetLanguage, scopeLanguage(languageText(sourceText)));
   const scopeFacts = languageGap ? [] : scopeInflationClaims(targetText, sourceText, scopeTargetLanguage);
