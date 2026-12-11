@@ -83,8 +83,12 @@ export async function POST(req: Request) {
   let profile: unknown = null;
   try {
     profile = yaml.load(fs.readFileSync(profilePath, "utf8"));
-  } catch {
-    // A missing or broken profile keeps the generous default.
+  } catch (err) {
+    // A missing profile keeps the generous default; any other failure is reported.
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      const reason = err instanceof Error ? err.message.split("\n")[0] : String(err);
+      return Response.json({ code: "PROFILE_INVALID", error: `Cannot read ${profilePath}: ${reason}` }, { status: 400 });
+    }
   }
   const locationClause = exploreLocationClause(exploreFilterFromProfile(profile), profilePath);
   const prompt = `${profileNote(profileRef(careerOpsRoot()))}${mode}${OUTPUT_CONTRACT}${locationClause}${memoryLine}${knownBlock}\n\n--- USER INTENT ---\n${query}\n`;
