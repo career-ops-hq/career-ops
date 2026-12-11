@@ -118,7 +118,9 @@ function resolveLocation(categories, workplaceType) {
  * boards put a pay range or a pay-transparency note there, but some put the
  * whole responsibilities and requirements block in it. Lever can leave a
  * plain-text field empty while still providing its HTML counterpart
- * (`description`, `salaryDescription`, `additional`).
+ * (`description`, `salaryDescription`, `additional`). The HTML is converted
+ * without a length cap, like the plain fields, so a keyword late in a long
+ * section still reaches the filters.
  *
  * Exported for tests.
  *
@@ -127,12 +129,13 @@ function resolveLocation(categories, workplaceType) {
  */
 export function leverDescription(j) {
   const str = (/** @type {unknown} */ v) => (typeof v === 'string' ? v.trim() : '');
-  const intro = str(j?.descriptionPlain) || htmlToText(j?.description);
+  const html = (/** @type {unknown} */ v) => htmlToText(v, { cap: Infinity });
+  const intro = str(j?.descriptionPlain) || html(j?.description);
   const lists = Array.isArray(j?.lists)
-    ? j.lists.map((/** @type {any} */ l) => [str(l?.text), htmlToText(l?.content)].filter(Boolean).join('\n'))
+    ? j.lists.map((/** @type {any} */ l) => [str(l?.text), html(l?.content)].filter(Boolean).join('\n'))
     : [];
-  const pay = str(j?.salaryDescriptionPlain) || htmlToText(j?.salaryDescription);
-  const closing = str(j?.additionalPlain) || htmlToText(j?.additional);
+  const pay = str(j?.salaryDescriptionPlain) || html(j?.salaryDescription);
+  const closing = str(j?.additionalPlain) || html(j?.additional);
   return [intro, ...lists, pay, closing].filter(Boolean).join('\n\n');
 }
 

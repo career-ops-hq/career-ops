@@ -252,6 +252,15 @@ try {
     pass('leverDescription falls back to the salaryDescription HTML when salaryDescriptionPlain is empty');
   else fail(`leverDescription pay html => ${JSON.stringify(payHtml)}`);
 
+  // An HTML fallback keeps its whole text, the same as a plain field: a
+  // keyword at the end of a long section still reaches content_filter.
+  const longHtml = `<div>${'filler text '.repeat(600)}Fluent German</div>`;
+  const uncapped = leverModule.leverDescription({ description: longHtml, lists: [{ text: 'Tasks', content: longHtml }], salaryDescription: longHtml, additional: longHtml });
+  const germanCount = uncapped.split('Fluent German').length - 1;
+  if (germanCount === 4)
+    pass('leverDescription keeps the full text of every HTML fallback, with no length cap');
+  else fail(`leverDescription long html kept "Fluent German" ${germanCount} of 4 times`);
+
   const [viaFetch] = await lever.fetch(
     { name: 'Acme', careers_url: 'https://jobs.lever.co/acme' },
     { fetchJson: async () => [{ text: 'X', hostedUrl: 'https://jobs.lever.co/acme/6', descriptionPlain: 'Intro.', lists: [{ text: 'Requirements', content: '<li>EVM</li>' }] }] },
