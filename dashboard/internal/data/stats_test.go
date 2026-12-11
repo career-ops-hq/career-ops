@@ -124,6 +124,26 @@ func TestCanonicalizeLocation(t *testing.T) {
 		{raw: "emea", expected: "EMEA"},
 		{raw: "apac", expected: "APAC"},
 		{raw: "latam", expected: "LATAM"},
+		// A region keeps its capitals after a comma or a dash too (#8831)
+		{raw: "Remote, USA", expected: "Remote, USA"},
+		{raw: "remote, usa", expected: "Remote, USA"},
+		{raw: "Austin, TX, USA", expected: "Austin, TX, USA"},
+		{raw: "Remote - USA", expected: "Remote - USA"},
+		{raw: "remote - usa", expected: "Remote - USA"},
+		{raw: "Remote, EMEA", expected: "Remote, EMEA"},
+		{raw: "Remote, APAC", expected: "Remote, APAC"},
+		{raw: "New York, NY, USA", expected: "New York, NY, USA"},
+		{raw: "Berlin - Germany", expected: "Berlin - Germany"},
+		{raw: "Austin, TX - USA", expected: "Austin, TX - USA"},
+		{raw: "remote - emea", expected: "Remote - EMEA"},
+		// A rejected dash component rejects the whole location
+		{raw: "Department of CS - USA", expected: ""},
+		{raw: "Berlin, TX - N/A", expected: ""},
+		{raw: "Austin - TX - USA", expected: "Austin - TX - USA"},
+		{raw: "TX", expected: "TX"},
+		// A non-breaking space is the same separator as an ASCII one (#8831)
+		{raw: "Remote, TX\u00a0-\u00a0USA", expected: "Remote, TX - USA"},
+		{raw: "Remote\u00a0-\u00a0USA", expected: "Remote - USA"},
 	}
 
 	for _, tt := range tests {

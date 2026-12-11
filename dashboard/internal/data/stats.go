@@ -129,15 +129,86 @@ func titleCase(s string) string {
 	return strings.Join(words, " ")
 }
 
+// regionAcronyms are location words written in capitals that must keep them
+// wherever they appear. A region or city abbreviation is canonical after a
+// comma or a dash too: "Remote, USA" title-cased to "Remote, Usa" (#8831).
+var regionAcronyms = map[string]string{
+	"usa": "USA", "uae": "UAE", "emea": "EMEA", "apac": "APAC", "latam": "LATAM",
+	"nyc": "NYC",
+}
+
+// isNoiseLocation reports a value that names no place, the same strings the
+// whole-label filter rejects.
+func isNoiseLocation(p string) bool {
+	switch strings.TrimSpace(p) {
+	case "", "—", "-", "N/A":
+		return true
+	}
+	return false
+}
+
+// canonicalWord applies the stable casing rule to one word of a location: a
+// known acronym keeps its capitals, a two-letter word is upper-cased
+// ("tx" -> "TX"), and anything else is title-cased.
+func canonicalWord(word string) string {
+	w := strings.TrimSpace(word)
+	if canon, ok := regionAcronyms[strings.ToLower(w)]; ok {
+		return canon
+	}
+	if len([]rune(w)) <= 2 {
+		return strings.ToUpper(w)
+	}
+	return titleCase(w)
+}
+
+// canonicalPart cases one component of a location, which may itself hold two
+// words of casing around a spaced dash ("TX - USA"). ok is false when a word of
+// that component names no place, which rejects the location: "Berlin, TX -
+// N/A" is not a location with a state.
+func canonicalPart(part string) (string, bool) {
+	p := strings.TrimSpace(part)
+	if p == "" {
+		return "", true
+	}
+	if !strings.Contains(p, " - ") {
+		return canonicalWord(p), true
+	}
+	segments := strings.Split(p, " - ")
+	for i, segment := range segments {
+		if isNoiseLocation(segment) {
+			return "", false
+		}
+		segments[i] = canonicalWord(segment)
+	}
+	return strings.Join(segments, " - "), true
+}
+
 // CanonicalizeLocation normalizes casing and eliminates noise strings from location data.
 func CanonicalizeLocation(raw string) string {
-	loc := strings.TrimSpace(raw)
+	// One pass of whitespace normalization, so a non-breaking space around a
+	// dash or between words is the ASCII space the rules below look for. A
+	// value that skipped this stored "Remote, Tx - Usa" while the statistics
+	// label, canonicalized again, showed "Remote, TX - USA" (#8831).
+	loc := strings.Join(strings.Fields(raw), " ")
 	if loc == "" || loc == "—" || loc == "-" || loc == "N/A" {
 		return ""
 	}
 
 	parts := strings.Split(loc, ",")
 	if len(parts) == 1 {
+		// "Remote - USA" is one comma-free component but two words of casing.
+		if strings.Contains(loc, " - ") {
+			segments := strings.Split(loc, " - ")
+			for i, segment := range segments {
+				segments[i] = CanonicalizeLocation(segment)
+				// A component the whole-label filter rejects rejects the
+				// location: "Department of CS - USA" is not a place.
+				if segments[i] == "" {
+					return ""
+				}
+			}
+			return strings.Join(segments, " - ")
+		}
 		c := strings.ToLower(strings.TrimSpace(parts[0]))
 		if isFalseCityState(c, "") {
 			return ""
@@ -167,28 +238,8 @@ func CanonicalizeLocation(raw string) string {
 			return "Dublin"
 		case "vienna", "wien":
 			return "Vienna"
-		case "usa":
-			return "USA"
-		case "uk":
-			return "UK"
-		case "uae":
-			return "UAE"
-		case "eu":
-			return "EU"
-		case "nyc":
-			return "NYC"
-		case "sf":
-			return "SF"
-		case "la":
-			return "LA"
-		case "emea":
-			return "EMEA"
-		case "apac":
-			return "APAC"
-		case "latam":
-			return "LATAM"
 		default:
-			return titleCase(c)
+			return canonicalWord(c)
 		}
 	} else if len(parts) == 2 {
 		city := CanonicalizeLocation(parts[0])
@@ -204,12 +255,11 @@ func CanonicalizeLocation(raw string) string {
 		if state == "" {
 			return city
 		}
-		if len(state) <= 2 {
-			state = strings.ToUpper(state)
-		} else {
-			state = titleCase(state)
+		canonicalState, ok := canonicalPart(state)
+		if !ok {
+			return ""
 		}
-		return city + ", " + state
+		return city + ", " + canonicalState
 	}
 
 	// 3+ parts: normalize every component using the stable casing rule and filter false positives.
@@ -226,11 +276,11 @@ func CanonicalizeLocation(raw string) string {
 			}
 			normalized = append(normalized, city)
 		} else {
-			if len(trimmed) <= 2 {
-				normalized = append(normalized, strings.ToUpper(trimmed))
-			} else {
-				normalized = append(normalized, titleCase(trimmed))
+			canonical, ok := canonicalPart(trimmed)
+			if !ok {
+				return ""
 			}
+			normalized = append(normalized, canonical)
 		}
 	}
 	if len(normalized) >= 2 && isFalseCityState(normalized[0], normalized[1]) {
