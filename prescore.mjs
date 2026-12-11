@@ -1442,8 +1442,15 @@ export function extractJdComp(jdText) {
     if (!overlapsIndian(m)) consider(m, m[4], m[1], m[3]);
   }
   for (const m of lpa) {
-    // Lakh, crore and LPA are annual figures by definition, so a nearby
-    // "paid monthly" describes the payroll, not the cadence of the figure.
+    // LPA is per annum by definition, so "18-24 LPA, paid monthly" describes
+    // the payroll and stays annual. A bare lakh or crore states a magnitude,
+    // not a cadence: "₹6 lakh per month" is monthly pay, and reading it as
+    // 600000 a year would compare it with an annual floor it never stated.
+    const unit = m.hiUnit ?? m.loUnit;
+    if (!/^lpa$/i.test(String(unit)) && hasNonAnnualCadence(m)) {
+      nonAnnual ??= { raw: m[0].trim() };
+      continue;
+    }
     const lo = Number(m.lo) * lpaMultiplier(m.loUnit);
     const hi = (m.hi !== undefined ? Number(m.hi) : Number(m.lo)) * lpaMultiplier(m.hiUnit);
     if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue;
@@ -1483,6 +1490,14 @@ export function profileFloor(profile) {
   if (raw === undefined || raw === null || String(raw).trim() === '') return null;
   const rawText = String(raw).trim();
   const declared = comp?.currency ? String(comp.currency).trim().toUpperCase() : null;
+
+  // "6 lakh per month" states a magnitude on a monthly cadence, so it cannot
+  // be compared with an annual posting. Report it as a floor that could not be
+  // read, rather than letting the lakh branch turn it into 600000 a year.
+  // LPA is per annum by definition, so a floor that says LPA keeps its value.
+  if (!/\blpa\b/i.test(rawText) && /\b(?:lakhs?|lacs?|crores?|cr)\b/i.test(rawText) && NON_ANNUAL_RE.test(rawText)) {
+    return { value: null, currency: declared ?? 'INR', raw: rawText };
+  }
 
   // "18 LPA": `parseAmount` would strip "LPA" as a generic trailing 3-letter
   // code and read the floor as a bare 18, a number no posting fails to clear.

@@ -53,3 +53,20 @@ test('the score compares a lakh band with a lakh floor', () => {
 test('a crore floor reads as crores, not lakhs', () => {
   assert.equal(profileFloor({ compensation: { minimum: '1.2 Cr' } }).value, 12000000);
 });
+
+test('a lakh figure on a monthly cadence is not annual pay', () => {
+  const comp = extractJdComp('Salary: ₹6 lakh per month');
+  assert.deepEqual(comp.annual, []);
+  assert.equal(comp.nonAnnual.raw, '₹6 lakh');
+  const floor = profileFloor({ compensation: { minimum: '20 LPA' } });
+  assert.equal(scoreComp(comp, floor).unknown, true);
+});
+
+test('a monthly lakh floor is unreadable, while annual lakh floors keep their value', () => {
+  const monthly = profileFloor({ compensation: { minimum: '6 lakh per month', currency: 'INR' } });
+  assert.equal(monthly.value, null);
+  assert.equal(monthly.raw, '6 lakh per month');
+  assert.equal(profileFloor({ compensation: { minimum: '6-8 lakh per month', currency: 'INR' } }).value, null);
+  assert.equal(profileFloor({ compensation: { minimum: '6 lakh', currency: 'INR' } }).value, 600000);
+  assert.equal(profileFloor({ compensation: { minimum: '18-24 LPA', currency: 'INR' } }).value, 1800000);
+});
