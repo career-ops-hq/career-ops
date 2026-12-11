@@ -122,9 +122,22 @@ test("strict Codex search can locate the default profile from its empty cwd", as
   assert.ok(launch.prompt.includes(JSON.stringify(path.join(root, "config", "profile.yml"))));
 });
 
-for (const [name, profile] of [["flexible", flexible], ["missing", undefined], ["malformed", "location: ["]]) {
+for (const [name, profile] of [["flexible", flexible], ["missing", undefined]]) {
   test(`${name} profile keeps the flexible default`, async t => {
     fixture(t, profile);
     assert.equal(countHardFilters((await search()).prompt), 0);
   });
 }
+
+test("malformed profile is reported and no search starts", async t => {
+  fixture(t, "location: [");
+  const response = await POST(new Request("http://fixture.invalid/api/explore/ai", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "platform engineering roles", cliId: "claude" }),
+  }));
+  assert.equal(response.status, 400);
+  const body = await response.json();
+  assert.equal(body.code, "PROFILE_INVALID");
+  assert.match(body.error, /profile\.yml/);
+  assert.equal(globalThis.__locationLaunch, undefined);
+});
