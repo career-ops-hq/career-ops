@@ -454,20 +454,30 @@ export function extractInterviewDate(text) {
   return null;
 }
 
-// "cancelled", "postponed", "called off", or "rescheduled" but not
-// "rescheduled from", which names the old date and keeps the one at the cue.
-const CALLED_OFF = /\b(?:cancell?ed|postponed|called\s+off|rescheduled(?!\s+from\b))\b/i;
+// "cancelled", "postponed", "called off", or "rescheduled". "rescheduled from
+// December 7" names the old date and keeps the one at the cue, unless a "to"
+// follows: "rescheduled from December 7 to December 16" moves the date away.
+const CALLED_OFF = /\b(?:cancell?ed|postponed|called\s+off|rescheduled(?!\s+from\b(?![^.!?;\n]*\bto\b)))\b/i;
 const NOT_CALLED_OFF = /(?:\bnot|n't|\bnever)\s+(?:been\s+)?(?:cancell?ed|postponed|called\s+off|rescheduled)\b/gi;
+// A contrast starts a clause about another appointment: "We cancelled the old
+// appointment, but your interview on ... is confirmed."
+const CONTRAST = /\b(?:but|however|whereas|while|although|though|yet)\b/gi;
 
-// Whether the sentence holding the cue at `index` calls the interview off. The
-// whole sentence is read, so "We cancelled your interview on ..." counts, and
+// Whether the clause holding the cue at `index` calls the interview off. The
+// whole clause is read, so "We cancelled your interview on ..." counts, and
 // "a.m." and "p.m." do not end it.
 function calledOff(body, index) {
   const text = body.replace(/\b([ap])\.m\./gi, '$1m  ');
-  const start = text.slice(0, index).search(/[^.!?;\n]*$/);
-  const end = text.slice(index).search(/[.!?](?=\s|$)|[;\n]/);
-  const sentence = text.slice(start, end === -1 ? text.length : index + end);
-  return CALLED_OFF.test(sentence.replace(NOT_CALLED_OFF, ''));
+  const sentenceStart = text.slice(0, index).search(/[^.!?;\n]*$/);
+  let start = sentenceStart;
+  let end = text.slice(index).search(/[.!?](?=\s|$)|[;\n]/);
+  end = end === -1 ? text.length : index + end;
+  for (const contrast of text.slice(sentenceStart, end).matchAll(CONTRAST)) {
+    const at = sentenceStart + contrast.index;
+    if (at < index) start = at;
+    else { end = at; break; }
+  }
+  return CALLED_OFF.test(text.slice(start, end).replace(NOT_CALLED_OFF, ''));
 }
 
 function scheduleDate(candidate) {
