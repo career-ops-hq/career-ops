@@ -18,7 +18,7 @@ import { payRecord, NO_PAY } from './lib/pay-record.mjs';
 import { companyTypeOf, readScoringRules } from './lib/scoring-profile.mjs';
 import { localToday } from './lib/local-today.mjs';
 import {
-  COMP_FIELDS, compFromAts, normalizeCompFields, normalizeSalary, readMachineSummary, readProfileTarget,
+  COMP_FIELDS, compFromAts, isPosted, normalizeCompFields, normalizeSalary, readMachineSummary, readProfileTarget,
 } from './lib/comp-fields.mjs';
 
 // reports/ and data/features.json are USER layer: resolve at the DATA root
@@ -83,7 +83,10 @@ export function buildRow(file, md, { profile, rules }) {
   const advertised = typeof ms.advertised_comp === 'string' ? ms.advertised_comp : '';
   // A report scored before comp_* existed: the same parser reads its
   // advertised_comp, so no second, looser reading of the pay text exists.
-  const structured = normalizeCompFields(ms) ?? (advertised ? compFromAts(advertised) : null);
+  // A posted advertised_comp outranks a recorded `none` or `estimate`, as in compFromReport().
+  const recorded = normalizeCompFields(ms);
+  const fromAdvertised = advertised ? compFromAts(advertised) : null;
+  const structured = recorded && (isPosted(recorded.comp_source) || !fromAdvertised) ? recorded : (fromAdvertised ?? recorded);
   const compFields = Object.fromEntries(COMP_FIELDS.map((k) => [k, structured ? structured[k] : null]));
   const salary = normalizeSalary(structured, { currency: profile.currency, fxRates: profile.fxRates, text: advertised });
   const pay = (structured && payRecord(structured, { text: advertised, derivedOn: localToday() })) || NO_PAY;
