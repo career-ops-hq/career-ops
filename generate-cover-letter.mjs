@@ -503,6 +503,26 @@ function collectInputText(value) {
 }
 
 /** A cover letter is one page by convention; a CV's default budget is 2. */
+/**
+ * Messages from the writing-profile module. A checkout can keep an older
+ * writing-profile.mjs next to this file, one without staleProfile or
+ * newerProfile, so each export is used only when it is a function and a
+ * missing one never hides the profile notes.
+ */
+export function writingProfileMessages(mod, html, root) {
+  const call = (name, ...args) => (typeof mod[name] === "function" ? mod[name](...args) : undefined);
+  const args = root ? [root] : [];
+  const profile = call("loadProfile", ...args) ?? null;
+  const out = [];
+  if (!profile && call("staleProfile", ...args)) {
+    out.push("Writing profile predates the current measurements; rebuild it: node writing-profile.mjs");
+  } else if (!profile && call("newerProfile", ...args)) {
+    out.push("Writing profile was built by a newer career-ops; update this checkout instead of rebuilding it.");
+  }
+  if (profile && typeof mod.profileNotes === "function") out.push(...mod.profileNotes(profile, html));
+  return out;
+}
+
 export const DEFAULT_COVER_MAX_PAGES = 1;
 
 /**
@@ -735,8 +755,8 @@ async function main() {
     }
     // The person's own habits, from data/writing-profile.json when they built one.
     try {
-      const { loadProfile, profileNotes } = await import("./writing-profile.mjs");
-      for (const note of profileNotes(loadProfile(), html)) console.error(note);
+      const profileMod = await import("./writing-profile.mjs");
+      for (const note of writingProfileMessages(profileMod, html)) console.error(note);
     } catch (err) {
       console.error(`Writing profile check skipped: ${err.message}`);
     }
