@@ -418,9 +418,8 @@ export function parseKulaFeed(xml, slug, companyName = '', opts = {}) {
     if (postedAt !== undefined && (agg.postedAt === undefined || postedAt < agg.postedAt)) agg.postedAt = postedAt;
     if (!agg.description && desc) {
       // CDATA unwrapped in place (a body split into several sections to escape
-      // `]]>` rejoins), then the shared two-pass decode + strip. Kept whole:
-      // the description filters read the end of a JD too.
-      agg.description = htmlToText(desc[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1'), { cap: Infinity });
+      // `]]>` rejoins), then the shared two-pass decode + strip.
+      agg.description = htmlToText(desc[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1'));
     }
     if (!agg.employmentType) agg.employmentType = tagText(meta, 'job:employmentType');
     const workplace = tagText(meta, 'job:workplace').toUpperCase();

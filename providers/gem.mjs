@@ -93,10 +93,9 @@ function toEpochMs(value) {
 // decode, then strip whatever the decode revealed. Decoding first turned an
 // escaped "&lt;" in prose into a tag opener, and the strip then deleted
 // everything up to the next ">" — the rest of the paragraph, visa wording
-// included. Uncapped, unlike the other providers: these sections used to reach
-// scan.mjs whole, and the description filters read the end of a JD too.
+// included.
 function htmlToText(html) {
-  return sharedHtmlToText(html, { cap: Infinity });
+  return sharedHtmlToText(html);
 }
 
 // Concatenate intro + body + outro in page order, then append compensationHtml

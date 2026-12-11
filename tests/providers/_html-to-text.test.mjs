@@ -11,10 +11,7 @@ console.log('\nShared — _html-to-text');
 
 try {
   const mod = await import(pathToFileURL(join(ROOT, 'providers/_html-to-text.mjs')).href);
-  const { htmlToText, DESCRIPTION_CAP } = mod;
-
-  if (DESCRIPTION_CAP === 4000) pass('DESCRIPTION_CAP is 4000 (alibaba precedent)');
-  else fail(`DESCRIPTION_CAP = ${JSON.stringify(DESCRIPTION_CAP)}, expected 4000`);
+  const { htmlToText } = mod;
 
   // Non-string and empty inputs degrade to "" — never a thrown error.
   if (htmlToText(null) === '' && htmlToText(undefined) === '' && htmlToText(42) === '' && htmlToText('') === '') {
@@ -152,20 +149,21 @@ try {
   }
 
   const longBody = `<p>${'word '.repeat(1200)}</p>`;
-  // The cap slices after trim+collapse, so the cut can land mid-pattern
-  // (greenhouse behaves identically) — assert only the budget, not the tail.
-  const capped = htmlToText(longBody);
-  if (capped.length === 4000 && capped.startsWith('word')) {
-    pass('htmlToText() caps output at DESCRIPTION_CAP characters');
+  // No limit by default: the description filters read the end of a JD too.
+  const uncapped = htmlToText(longBody);
+  if (uncapped.length === 'word '.repeat(1200).trim().length) {
+    pass('htmlToText() returns the whole text by default');
   } else {
-    fail(`cap: length=${capped.length}, tail=${JSON.stringify(capped.slice(-10))}`);
+    fail(`default: length=${uncapped.length}`);
   }
 
-  const uncapped = htmlToText(longBody, { cap: Infinity });
-  if (uncapped.length === 'word '.repeat(1200).trim().length) {
-    pass('htmlToText(content, { cap: Infinity }) returns the whole text');
+  // The cap slices after trim+collapse, so the cut can land mid-pattern —
+  // assert only the budget, not the tail.
+  const capped = htmlToText(longBody, { cap: 100 });
+  if (capped.length === 100 && capped.startsWith('word')) {
+    pass('htmlToText(content, { cap }) cuts the output at cap characters');
   } else {
-    fail(`cap Infinity: length=${uncapped.length}`);
+    fail(`cap 100: length=${capped.length}, tail=${JSON.stringify(capped.slice(-10))}`);
   }
 
   // Linear-time guard: text with many `<` openers and no closing `>` must not

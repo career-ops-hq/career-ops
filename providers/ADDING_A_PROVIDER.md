@@ -160,6 +160,11 @@ export default {
   per-posting detail on every scan, with no config switch, defeats the
   opt-in and puts the per-posting request fan-out back on the default path;
   `detailLimit` is the cap on that loop, never the thing that turns it on.
+- Keep the `description` whole: do not cut it to a fixed length. The
+  description filters read the end of a JD too, where visa and location
+  wording usually sits, and `scan.mjs` stores only a fingerprint of the text.
+  `htmlToText()` in `providers/_html-to-text.mjs` has no length limit by
+  default.
 - A teaser, summary or excerpt is not a `description`: `content_filter`
   reads any description as the full JD, so a short blurb that lacks a
   required keyword drops the posting. When such a blurb states where the
