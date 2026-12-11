@@ -152,6 +152,24 @@ test('compVerdict: open-ended pay that cannot be judged is not blamed on a missi
   assert.doesNotMatch(v.label, /period or currency/);
 });
 
+test('compVerdict: a "from X" posting under the floor says the pay is open-ended', () => {
+  const rules = resolveRules(undefined);
+  const profile = { currency: 'GBP', fxRates: {}, floor: 150000, targetMin: 170000, targetMax: 200000 };
+  const row = buildRow('/x/reports/018.md', gbpReport('From GBP 100,000 per year'), { profile, rules });
+  const v = compVerdict(row, profile);
+  assert.equal(v.bucket, 'unknown');
+  assert.match(v.label, /posted pay is open-ended \(from 100,?000\)/);
+});
+
+test('compVerdict: an "up to Y" posting is judged on its top, so it is never labelled open-ended', () => {
+  const rules = resolveRules(undefined);
+  const profile = { currency: 'GBP', fxRates: {}, floor: 150000, targetMin: 170000, targetMax: 200000 };
+  const row = buildRow('/x/reports/019.md', gbpReport('Up to GBP 100,000 per year').replace('comp_min: 85000', 'comp_max: 100000').replace('comp_max: 90000', 'comp_min: 100000'), { profile, rules });
+  const v = compVerdict(row, profile);
+  assert.equal(v.bucket, 'belowFloor');
+  assert.doesNotMatch(v.label, /open-ended/);
+});
+
 test('classifyComp: an open-ended posting that may or may not clear the floor stays unknown', () => {
   const rules = resolveRules(undefined);
   const profile = { currency: 'GBP', fxRates: {}, floor: 150000, targetMin: 170000, targetMax: 200000 };
