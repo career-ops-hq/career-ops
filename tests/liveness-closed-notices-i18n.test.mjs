@@ -79,9 +79,12 @@ test('a labelled closing date in the past reads as expired', () => {
     // The posting's own date still closes it when a related-jobs block follows.
     'Closing date: 10 June 2026\nSimilar jobs',
   ]) {
-    const v = classify(`${PAD}\n${line}\n`, ['Apply now']);
+    const v = classify(`${PAD}\n${line}\n`);
     assert.equal(v.result, 'expired', line);
     assert.equal(v.code, 'deadline_passed', line);
+    // A live Apply control keeps the posting active: the labelled deadline is
+    // read below the apply-control check (#8339).
+    assert.equal(classify(`${PAD}\n${line}\n`, ['Apply now']).result, 'active', line);
   }
 });
 
