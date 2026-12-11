@@ -47,12 +47,17 @@ export function classifyTier(title) {
     // Senior Tier (weight 4)
     { pattern: /\bchief\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bvp\b/i, tier: 'senior', weight: 4 },
-    { pattern: /\bvice\s+president\b/i, tier: 'senior', weight: 4 },
+    { pattern: /\bvice[\s-]+president\b/i, tier: 'senior', weight: 4 },
+    // "SVP" is the abbreviation, and \bvp\b cannot see it: the S before VP is a
+    // word character, so there is no boundary to match (#8817).
+    { pattern: /\bsvp\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bdirector\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bprincipal\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bstaff\b/i, tier: 'senior', weight: 4 },
     { pattern: /\blead\b(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))/i, tier: 'senior', weight: 4 },
-    { pattern: /\bsenior\b(?![\s-]+living\b)/i, tier: 'senior', weight: 4 },
+    // The accented spellings are the same word: "Desenvolvedor Sênior" (pt),
+    // "Ingénieur Sénior" (fr) (#8817).
+    { pattern: /\bs[eéê]nior\b(?![\s-]+living\b)/i, tier: 'senior', weight: 4 },
     { pattern: /\bsr\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bsr\./i, tier: 'senior', weight: 4 },
     { pattern: /\bhead\s+of\b/i, tier: 'senior', weight: 4 },
@@ -61,6 +66,8 @@ export function classifyTier(title) {
     // Mid Tier (weight 3)
     { pattern: /\bmid-level\b/i, tier: 'mid', weight: 3 },
     { pattern: /\bmid\b/i, tier: 'mid', weight: 3 },
+    // "Pleno" is the Portuguese mid rung, between Júnior and Sênior (#8817).
+    { pattern: /\bpleno\b/i, tier: 'mid', weight: 3 },
     { pattern: /\b[a-z]{2,}[\s-](ii)\b/i, tier: 'mid', weight: 3 },
     { pattern: /\b(l4|l5)\b/i, tier: 'mid', weight: 3 },
 
@@ -69,6 +76,11 @@ export function classifyTier(title) {
     { pattern: /\bentry\b/i, tier: 'entry', weight: 2 },
     { pattern: /\bassociate\b/i, tier: 'entry', weight: 2 },
     { pattern: /\bjunior\b/i, tier: 'entry', weight: 2 },
+    { pattern: /\bj[uú]nior\b/i, tier: 'entry', weight: 2 },
+    // "Jr." and "Jr" are how US postings write junior (#8817).
+    { pattern: /\bjr\b\.?/i, tier: 'entry', weight: 2 },
+    // "New Grad" is the campus-hire title; it is an entry role, not a mid one.
+    { pattern: /\bnew\s+grad(?:uate)?\b/i, tier: 'entry', weight: 2 },
     { pattern: /\b[a-z]{2,}[\s-](i)\b/i, tier: 'entry', weight: 2 },
     { pattern: /\b(l1|l2)\b/i, tier: 'entry', weight: 2 },
 
@@ -76,6 +88,8 @@ export function classifyTier(title) {
     { pattern: /\binternship\b/i, tier: 'intern', weight: 1 },
     { pattern: /\bintern\b/i, tier: 'intern', weight: 1 },
     { pattern: /\btrainee\b/i, tier: 'intern', weight: 1 },
+    // "Werkstudent" is the German student job: an internship, not a mid role (#8817).
+    { pattern: /\bwerkstudent(?:in)?\b/i, tier: 'intern', weight: 1 },
     { pattern: /\bco-op\b/i, tier: 'intern', weight: 1 },
     {
       pattern: {
@@ -145,8 +159,19 @@ export function classifyTier(title) {
   // not itself an internship. The bridge-noun set is a closed list — a generic
   // adjacency rule breaks "Junior Staff Accountant" (staff is a senior matcher but
   // not a bridge word for this construction).
-  const programBridge = /\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|entry(?:-level)?)\s+(?:program|scheme|talent|cohort)\b/i;
-  if (programBridge.test(cleanTitle)) {
+  const programBridge = /\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|jr\.?|entry(?:-level)?)\s+(?:program|scheme|talent|cohort)\b/i;
+  const bridgeMatch = programBridge.exec(cleanTitle);
+  // A bridge noun in a later clause names the person the role sits beside, not
+  // the role: "Intern, Office of the Jr. Program Director" is an internship, so
+  // a junior marker ahead of a comma or dash keeps its own level (#8922).
+  const bridgeLead = bridgeMatch ? cleanTitle.slice(0, bridgeMatch.index) : '';
+  const earlierJunior = /\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|jr\.?|entry(?:-level)?)\b/i.exec(bridgeLead);
+  // From the END of the marker, and only punctuation that separates clauses: a
+  // comma, colon or semicolon, an en or em dash with or without spaces, or a
+  // spaced ASCII hyphen. An unspaced hyphen belongs to a word ("Co-op"),
+  // wherever it sits (#8922).
+  const bridgeInOwnClause = !(earlierJunior && /[,;:]|[–—]|\s-\s/.test(bridgeLead.slice(earlierJunior.index + earlierJunior[0].length)));
+  if (bridgeMatch && bridgeInOwnClause) {
     const afterBridge = cleanTitle.replace(programBridge, ' ').trim();
     if (/\b(chief|vp|vice\s+president|director|principal|staff|lead(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))|senior(?![\s-]+living\b)|sr\.?|head\s+of|partner)\b/i.test(afterBridge)) {
       return 'senior';
