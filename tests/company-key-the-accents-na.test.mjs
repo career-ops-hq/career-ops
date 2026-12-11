@@ -97,3 +97,8 @@ test('a bare The with a parenthetical keeps a non-empty key', () => {
   assert.equal(normalizeCompanyName('The (US)'), 'the');
   assert.equal(normalizeCompanyName('The'), 'the');
 });
+
+test('The followed by a parenthetical keeps the parenthesis for the strip', () => {
+  assert.equal(normalizeCompanyName('The(US) Acme'), 'acme');
+  assert.equal(normalizeCompanyName('The Acme'), 'acme');
+});

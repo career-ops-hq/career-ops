@@ -273,7 +273,7 @@ export function foldCompanyText(name) {
     })
     .trim()
     .replace(NATIONAL_ASSOCIATION_RE, '')
-    .replace(/^the(?:\s+|[^\p{L}\p{N}]+)(?=\S)/iu, '');
+    .replace(/^the(?:\s+|[^\p{L}\p{N}\p{Ps}]+)(?=\S)/iu, '');
 }
 
 // True legal-entity suffixes, stripped repeatedly (chained) since a name can
