@@ -103,6 +103,10 @@ try {
   // The bridge noun in a later clause names the person the role sits beside:
   // "Office of the Jr. Program Director" is where an intern works (#8922).
   check('Intern, Office of the Jr. Program Director', 'intern');
+  // An en or em dash separates clauses with or without spaces around it; only
+  // an unspaced hyphen is part of a word (#8922).
+  check('Intern—Office of the Jr. Program Director', 'intern');
+  check('Intern–Office of the Jr. Program Director', 'intern');
   // The hyphen inside "Co-op" is part of the word, not a clause break, wherever
   // it sits.
   check('Co-op and Intern Program Director', 'senior');

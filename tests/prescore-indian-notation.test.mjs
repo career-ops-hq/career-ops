@@ -82,6 +82,12 @@ try {
   const monthlyScaleOnly = extractJdComp('Compensation: 24 lakhs per month');
   if (monthlyScaleOnly.annual.length === 0 && monthlyScaleOnly.nonAnnual) pass('a monthly scale-only figure is not an annual band');
   else fail(`monthly scale-only figure → ${JSON.stringify(monthlyScaleOnly)}`);
+  // The same figure split across a line break: the cadence lookup reads one
+  // line at a time, so a match spanning two lines reached the annual pass
+  // unread and 24 lakh a month became 2,400,000 a year (#8922).
+  const wrapped = extractJdComp('Compensation: 24\nlakhs per month');
+  if (wrapped.annual.length === 0) pass('a scale figure split across a line break is not an annual band');
+  else fail(`wrapped scale figure → ${JSON.stringify(wrapped.annual)}`);
 } catch (err) {
   fail(`prescore Indian notation suite threw: ${err && err.stack ? err.stack : err}`);
 }

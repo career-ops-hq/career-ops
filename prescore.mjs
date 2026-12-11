@@ -846,7 +846,10 @@ const INDIAN_SCALE_RE = /^\s*(lakhs?|lacs?|crores?|crs?)\b/i;
 // The same word when it is the figure's only marker: "Compensation: 24 lakhs".
 // The numeric run is whole, so "125.5 lakhs" is 12,550,000 and not the 5 that
 // follows the decimal point, and it cannot start inside a longer number (#8922).
-const INDIAN_SCALE_FIGURE_RE = /(?<![\d.])(\d+(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|crs?)\b/gi;
+// The gap holds spaces only: "Compensation: 24" then "lakhs per month" on the
+// next line is a cadence the cadence lookup never sees, so a multiline match
+// was read as annual pay (#8922).
+const INDIAN_SCALE_FIGURE_RE = /(?<![\d.])(\d+(?:\.\d+)?)[^\S\r\n]*(lakhs?|lacs?|crores?|crs?)\b/gi;
 // The same word can count people or things instead of money: "we serve 50 lakh
 // users" is a headcount, and reading it as pay invents a salary (#8922). A
 // closed list, and only consulted for a figure with no currency marker.

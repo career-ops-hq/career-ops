@@ -38,6 +38,14 @@ try {
   check(under('You need half of a decade of experience.'), 5);
   check(under('You need one and a half decades of experience.'), 15);
   check(under('You need 1.5 decades of experience.'), 15);
+  // A ceiling covers the fractional expression too: the span has to start at
+  // "one and a half", not at "decades", or the guard never sees "No more than"
+  // and a 12-year candidate is dropped (#8922).
+  for (const text of ['No more than one and a half decades of experience required.', 'No more than half a decade of experience required.']) {
+    const req = parseYearsRequirement(under(text));
+    if (req.mentions.length === 0) pass(`${JSON.stringify(text)} is a ceiling, not a bar`);
+    else fail(`${JSON.stringify(text)} -> ${JSON.stringify(req.mentions.map((m) => m.floor))}`);
+  }
   check(under('You have been building web services for a decade of professional experience.'), 10);
   check(under('You bring two decades of experience deploying services in production.'), 20);
 

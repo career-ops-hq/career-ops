@@ -533,10 +533,15 @@ function mentionsIn(sentence, sectionKind) {
     // "a decade" or a bare plural: "half a decade" and "half of a decade" are
     // five years, "one and a half decades" fifteen (#8922).
     const mixed = /\b(\d+(?:\.\d+)?|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+and\s+(?:a\s+)?half\s*$/i.exec(lead);
-    const half = !mixed && /\bhalf\s+(?:of\s+)?(?:an?\s+)?$/i.test(lead);
+    const halfMatch = mixed ? null : /\bhalf\s+(?:of\s+)?(?:an?\s+)?$/i.exec(lead);
+    const half = Boolean(halfMatch);
     const floor = mixed ? decadeCount(mixed[1]) + 0.5 : half ? base * 0.5 : base;
     if (!Number.isFinite(floor) || floor <= 0) continue;
-    consider(at, at + m[0].length, floor * 10, ceiling === null ? null : (half ? ceiling * 5 : ceiling * 10), 'year');
+    // The span starts at the fractional modifier, not at the unit, so the
+    // ceiling guard in consider() still sees "No more than" and drops the bar
+    // instead of reading "No more than one and a half decades" as 15+ (#8922).
+    const start = mixed ? at - mixed[0].length : half ? at - halfMatch[0].length : at;
+    consider(start, at + m[0].length, floor * 10, ceiling === null ? null : (half ? ceiling * 5 : ceiling * 10), 'year');
   }
 
   const zh = sentence.includes('年') && ZH_EXPERIENCE.test(sentence) ? zhMentionsIn(sentence, sectionKind) : [];

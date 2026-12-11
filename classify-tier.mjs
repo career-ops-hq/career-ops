@@ -167,9 +167,10 @@ export function classifyTier(title) {
   const bridgeLead = bridgeMatch ? cleanTitle.slice(0, bridgeMatch.index) : '';
   const earlierJunior = /\b(?:intern(?:ship)?|trainee|co-op|graduate|junior|jr\.?|entry(?:-level)?)\b/i.exec(bridgeLead);
   // From the END of the marker, and only punctuation that separates clauses: a
-  // comma or colon, or a spaced dash. An unspaced hyphen belongs to a word
-  // ("Co-op"), wherever it sits (#8922).
-  const bridgeInOwnClause = !(earlierJunior && /[,;:]|\s[–—-]\s/.test(bridgeLead.slice(earlierJunior.index + earlierJunior[0].length)));
+  // comma, colon or semicolon, an en or em dash with or without spaces, or a
+  // spaced ASCII hyphen. An unspaced hyphen belongs to a word ("Co-op"),
+  // wherever it sits (#8922).
+  const bridgeInOwnClause = !(earlierJunior && /[,;:]|[–—]|\s-\s/.test(bridgeLead.slice(earlierJunior.index + earlierJunior[0].length)));
   if (bridgeMatch && bridgeInOwnClause) {
     const afterBridge = cleanTitle.replace(programBridge, ' ').trim();
     if (/\b(chief|vp|vice\s+president|director|principal|staff|lead(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))|senior(?![\s-]+living\b)|sr\.?|head\s+of|partner)\b/i.test(afterBridge)) {
