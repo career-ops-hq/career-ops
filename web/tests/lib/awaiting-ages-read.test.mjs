@@ -144,3 +144,13 @@ test("a CAREER_OPS_PORTALS override in the environment does not reach the fixtur
     else process.env.CAREER_OPS_PORTALS = saved;
   }
 });
+
+test("a malformed portals.yml is reported, not replaced by the default", async () => {
+  const fixture = useRoot();
+  try {
+    writeFileSync(join(process.env.CAREER_OPS_ROOT, "portals.yml"), "max_posting_age_days: [\n");
+    await assert.rejects(readAwaitingAges([{ n: "1", url: POSTING }], TODAY), { name: "YAMLException" });
+  } finally {
+    fixture.restore();
+  }
+});
