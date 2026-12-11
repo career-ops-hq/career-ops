@@ -206,7 +206,7 @@ function main() {
     console.error(`Unknown argument: ${unknown[0]}\n\n${USAGE}`);
     process.exit(1);
   }
-  const { rows, skipped } = loadRows({ profile: readProfileTarget(DATA_ROOT), rules: readScoringRules(DATA_ROOT) });
+  const { rows, skipped } = loadRows({ profile: readProfileTarget(), rules: readScoringRules() });
 
   if (args.includes('--summary')) {
     printSummary(rows);
