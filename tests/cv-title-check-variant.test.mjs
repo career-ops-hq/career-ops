@@ -227,3 +227,9 @@ test('a later heading with no title or dates is reported even after an earlier h
   assert.equal(r.status, 1, r.stdout);
   assert.match(r.stderr, /no title or dates found for Acme Corp/);
 });
+
+test('a bold Highlights line over bullets is not a role, so an identical variant passes (#6792)', () => {
+  const cv = '## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2022 – Present\n\n**Highlights**\n\n- Shipped X\n\n**Engineer**\n2019 – 2022\n\n- Built the onboarding tool\n';
+  const r = run(['--variant', 'a', '--summary'], { 'a.md': cv }, cv);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
