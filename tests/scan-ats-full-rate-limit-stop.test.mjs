@@ -493,3 +493,45 @@ test('a board listed twice gets back both of its 404 strikes', () => {
   assert.equal(replaySweep({ slugs, slow, gone: ['twice'] }).misses.twice, undefined);
   assert.equal(replaySweep({ slugs, slow, gone: ['twice'], missedOnce: ['twice'] }).misses.twice, 1);
 });
+
+// Paylocity also remembers empty boards and skips them, so a board that
+// answered empty inside the replayed range has to be forgotten again, or the
+// resumed run skips it and neither run counts it.
+test('an empty board in the replayed range is fetched and counted by the resumed run', () => {
+  const guid = (i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+  const rows = Array.from({ length: 20 }, (_, i) => ({ guid: guid(i), name: `Co ${i}`, jobs: 0 }));
+  const dir = makeSandbox({ paylocity: rows });
+  // While `throttle`, every board but the second answers 429, and the second
+  // answers empty only after eight of them have used all four attempts, which
+  // is what trips the breaker. Retry-After keeps the retry waits short.
+  const preloadBody = (throttle) => `process.env.CAREER_OPS_PAYLOCITY_MIN_INTERVAL_MS = '0';
+const empty = () => new Response('<script>window.pageData = {"Jobs":[]};</script>', { status: 200 });
+let throttled = 0;
+globalThis.fetch = async (url) => {
+  const href = String(url);
+  if (!href.startsWith('https://recruiting.paylocity.com/')) return new Response('{}', { status: 404 });
+  if (!${throttle}) return empty();
+  if (href.includes('${guid(1)}')) {
+    while (throttled < 32) await new Promise((resolve) => realSetTimeout(resolve, 20));
+    await new Promise((resolve) => realSetTimeout(resolve, 200));
+    return empty();
+  }
+  throttled++;
+  return new Response('', { status: 429, headers: { 'retry-after': '1' } });
+};
+`;
+  try {
+    const first = runIn(dir, { preloadBody: preloadBody(true), ats: 'paylocity' });
+    assert.equal(first.status, 0, first.stderr);
+    const parked = JSON.parse(first.stdout);
+    assert.deepEqual(parked.parkedSources, ['paylocity'], JSON.stringify(parked));
+    assert.equal(parked.companiesScanned, 0, JSON.stringify(parked));
+
+    const resumed = runIn(dir, { preloadBody: preloadBody(false), ats: 'paylocity', args: ['--resume'] });
+    assert.equal(resumed.status, 0, resumed.stderr);
+    const summary = JSON.parse(resumed.stdout);
+    assert.equal(summary.companiesScanned, rows.length, JSON.stringify(summary));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

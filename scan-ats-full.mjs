@@ -90,7 +90,7 @@ import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { SEED_SOURCES, toPortalEntries } from './seeds/vc-portfolios.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { EMPTY_BOARD_RECHECK_DAYS, loadEmptyBoards, recordEmptyBoard, saveEmptyBoards, shouldSkipEmptyBoard } from './empty-boards.mjs';
+import { EMPTY_BOARD_RECHECK_DAYS, emptyBoardRestorer, loadEmptyBoards, recordEmptyBoard, saveEmptyBoards, shouldSkipEmptyBoard } from './empty-boards.mjs';
 import { boardKey, boardRestorer, loadDeadBoards, recordBoardFailure, recordBoardResult, saveDeadBoards, shouldSkipDeadBoard } from './dead-boards.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { barePrefixDomainKeywords, buildDomainFilter } from './title-keywords.mjs';
@@ -2577,8 +2577,9 @@ async function main() {
     // board added to the counts; see rateLimitRewind().
     const rateLimitStreak = new Set();
     const boardTallies = new Map();
-    // Undo for each 404 strike this pass added, keyed the same way.
-    const boardStrikes = new Map();
+    // Undo for each 404 strike and empty-board record this pass added, oldest
+    // first, with the board's local index.
+    const boardUndos = [];
     const endRateLimitStreak = () => {
       consecutive429 = 0;
       // Once the breaker has tripped, the streak is what the rewind needs: a
@@ -2684,7 +2685,10 @@ async function main() {
           }
           const jobs = await source.provider.fetch(entry, sourceCtx);
           recordBoardResult(deadBoards, name, deadBoard, 200);
-          if (emptyBoards) recordEmptyBoard(emptyBoards, name, deadBoard, jobs.length);
+          if (emptyBoards) {
+            if (source.stopOn429) boardUndos.push([idx, emptyBoardRestorer(emptyBoards, name, deadBoard)]);
+            recordEmptyBoard(emptyBoards, name, deadBoard, jobs.length);
+          }
           endRateLimitStreak();
           consecutiveResolverFailures = 0;
           // Queued BEFORE the gate, deliberately: a board the gate cannot yet
@@ -2742,7 +2746,7 @@ async function main() {
           rateLimitedBoards++;
           count('rateLimited');
         }
-        if (source.stopOn429 && err?.status === 404) boardStrikes.set(idx, boardRestorer(deadBoards, name, deadBoard));
+        if (source.stopOn429 && err?.status === 404) boardUndos.push([idx, boardRestorer(deadBoards, name, deadBoard)]);
         recordBoardFailure(deadBoards, name, deadBoard, err);
         if (source.stopOn429) {
           if (isRateLimitedBoardError(err)) {
@@ -2807,9 +2811,9 @@ async function main() {
       cappedBoards -= back('cappedBoards');
       noDateSkipCompanies -= back('noDateSkipCompanies');
       noDateSkipJobs -= back('noDateSkipJobs');
-      // Newest first: a board listed twice has two undos, and the older one
+      // Newest first: a board listed twice has two records, and the older one
       // holds the row from before this pass, so it has to run last.
-      for (const [index, restore] of [...boardStrikes].reverse()) if (index >= resumeAt) restore();
+      for (const [index, restore] of boardUndos.reverse()) if (index >= resumeAt) restore();
       lastResumeAt = resumeAt;
       lastDone = Math.min(lastDone, resumeAt);
     }
