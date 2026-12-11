@@ -291,9 +291,9 @@ function stripEdgeFormsAndCollect(name) {
     }
   }
 
-  // Legal-form removal emptied a name that was only "The" plus a form: keep
+  // Legal-form removal left a name that was only "The" plus a form: keep
   // the bare article, as before folding existed, so the key is not empty.
-  if (!key && articleFolded) key = 'the';
+  if (articleFolded && (!key || LEGAL_SUFFIXES.includes(key))) key = 'the';
 
   for (const word of GENERIC_DESCRIPTORS) {
     const re = new RegExp(`\\s${word}$`);

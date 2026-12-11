@@ -110,3 +110,9 @@ test('a doubled leading The is not collapsed without a CJK form', () => {
 test('The plus only a CJK legal form keeps the bare The key', () => {
   assert.equal(normalizeCompanyName('The 株式会社'), 'the');
 });
+
+test('The plus only a Latin legal form keeps the bare The key', () => {
+  assert.equal(normalizeCompanyName('The Inc.'), 'the');
+  assert.equal(normalizeCompanyName('The Co'), 'the');
+  assert.equal(normalizeCompanyName('The Acme Inc.'), 'acme');
+});
