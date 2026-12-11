@@ -233,3 +233,9 @@ test('a bold Highlights line over bullets is not a role, so an identical variant
   const r = run(['--variant', 'a', '--summary'], { 'a.md': cv }, cv);
   assert.equal(r.status, 0, r.stdout + r.stderr);
 });
+
+test('a title in underscore bold is the header, not a claim (#6792)', () => {
+  const cv = (title) => `# J\n\n## Experience\n\n### Acme — Remote\n${title}\n2020-2024\n\n- Built APIs\n\n### Beta — Remote\n**Dev**\n2015-2018\n\n- Audited 2020-2024 budgets\n`;
+  const r = run(['--variant', 'a', '--summary'], { 'a.md': cv('__Engineer__') }, cv('**Engineer**'));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
