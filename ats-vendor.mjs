@@ -88,6 +88,8 @@ export const ATS_HOST_PATTERNS = [
     id: 'zoho-recruit',
     test: (h) => /(^|\.)zohorecruit\.(?:com|ca|eu|in|com\.au|jp|sa|com\.cn)$/.test(h),
   },
+  { id: 'varbi', test: (h) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.varbi\.com$/.test(h) && h !== 'www.varbi.com' },
+  { id: 'adp-myjobs', test: (h) => h === 'myjobs.adp.com' },
 ];
 
 export const KNOWN_ATS_VENDORS = Object.freeze(ATS_HOST_PATTERNS.map(({ id }) => id));
