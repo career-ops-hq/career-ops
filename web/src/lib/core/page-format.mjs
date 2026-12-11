@@ -113,7 +113,7 @@ export async function normalizeChosenPageFormat(coreRoot, value) {
  * - Nothing stated: the declared format, else the project default.
  *
  * @param {string} coreRoot Absolute path to the career-ops code checkout.
- * @param {{setting?: "a4"|"letter"|"auto"|null, declared?: "a4"|"letter"|null, country?: string|null}} args
+ * @param {{setting?: "a4"|"letter"|"auto"|null, declared?: "a4"|"letter"|null, country?: string|null, coreUnavailable?: boolean}} args
  * @returns {Promise<{format: "a4"|"letter", warnings: string[]}>}
  */
 export async function resolveRenderPageFormat(coreRoot, { setting = null, declared = null, country = null, coreUnavailable = false } = {}) {
