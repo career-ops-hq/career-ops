@@ -146,6 +146,19 @@ test('build-features then shortlist: ranked rows, and a report that decided Skip
   });
 });
 
+test('CAREER_OPS_PROFILE redirects the scoring bar and the pay floor', () => {
+  withDataRoot((dataRoot) => {
+    const override = join(dataRoot, 'alt-profile.yml');
+    writeFileSync(override, 'compensation:\n  currency: "USD"\n  minimum: "$250K"\n  target_range: "$260K-$300K"\nscoring:\n  apply_bar: 1.5\n');
+    const env = { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_PROFILE: override };
+    const go = (script, args) => spawnSync(process.execPath, [join(ROOT, script), ...args], { cwd: dataRoot, encoding: 'utf-8', timeout: 60_000, env });
+    assert.equal(go('build-features.mjs', []).status, 0);
+    const out = JSON.parse(go('shortlist.mjs', ['--json', '--include-skipped']).stdout);
+    assert.equal(out.minFit, 1.5);
+    assert.equal(out.rows.find((r) => r.report_num === 1).comp_bucket, 'belowFloor');
+  });
+});
+
 test('build-features --help prints usage and writes nothing', () => {
   withDataRoot((dataRoot) => {
     const r = run(dataRoot, 'build-features.mjs', ['--help']);
