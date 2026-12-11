@@ -128,6 +128,15 @@ test('classifyComp: the floor and posted pay are compared in one currency, with 
   assert.equal(classifyComp(over, usd), 'meetsFloor');
 });
 
+test('classifyComp: an open-ended posting that may or may not clear the floor stays unknown', () => {
+  const rules = resolveRules(undefined);
+  const profile = { currency: 'GBP', fxRates: {}, floor: 150000, targetMin: 170000, targetMax: 200000 };
+  const below = buildRow('/x/reports/013.md', gbpReport('From GBP 100,000 per year'), { profile, rules });
+  assert.equal(classifyComp(below, profile), 'unknown');
+  const above = buildRow('/x/reports/014.md', gbpReport('From GBP 160,000 per year').replace('comp_min: 100000', 'comp_min: 160000'), { profile, rules });
+  assert.equal(classifyComp(above, profile), 'meetsFloor');
+});
+
 function withDataRoot(fn) {
   const dataRoot = mkdtempSync(join(tmpdir(), 'career-ops-rescore-'));
   try {
