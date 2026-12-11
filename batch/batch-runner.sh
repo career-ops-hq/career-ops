@@ -1680,6 +1680,13 @@ process_offer() {
   prompt="$prompt Report number: $report_num"
   prompt="$prompt Date: $date"
   prompt="$prompt Batch ID: $id"
+  # The worker gate has to read the same list the runner just checked (#8638
+  # review): an override or a renamed file would otherwise leave the worker
+  # looking at a file this run never opened. The path is already resolved, so
+  # it travels in the per-job prompt instead of a sed replacement.
+  if [[ -f "$blacklist_file" ]]; then
+    prompt="$prompt Do-not-apply list: $blacklist_file"
+  fi
 
   local log_file="$LOGS_DIR/${report_num}-${id}.log"
 
