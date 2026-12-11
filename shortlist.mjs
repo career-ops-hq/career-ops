@@ -47,7 +47,7 @@ const BUCKET_LABEL = {
   meetsFloor: 'clears the floor',
   aboveTarget: 'at or above target',
   noTarget: 'no floor in config/profile.yml',
-  unknown: 'period or currency not stated',
+  unknown: 'cannot tell whether pay clears the floor',
 };
 
 // --- comp verdict for one role: the posted pay against the profile ---
