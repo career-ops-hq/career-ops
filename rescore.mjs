@@ -16,7 +16,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { readProfileTarget } from './lib/comp-fields.mjs';
+import { fxRate, readProfileTarget } from './lib/comp-fields.mjs';
 import { clearsFloor } from './lib/pay-record.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { readScoringRules, readScoringWeights } from './lib/scoring-profile.mjs';
@@ -74,6 +74,16 @@ export function compTargetLine(profile) {
   return profile?.floor != null ? profile.floor * 1.2 : null;
 }
 
+// clearsFloor() reads the pay_usd_* bounds against the floor. The floor is in
+// the profile currency, so those bounds carry the posted pay in that currency
+// (the profile's fx_rates first, as normalizeSalary does).
+function payInProfileCurrency(row, profile) {
+  const cur = row.pay_currency;
+  const rate = cur ? (profile.fxRates?.[cur] ?? fxRate(cur, profile.currency || 'USD')) : null;
+  const conv = (n) => (n == null || rate == null ? null : Math.round(n * rate));
+  return { ...row, pay_usd_min: conv(row.pay_min), pay_usd_max: conv(row.pay_max), pay_usd_mid: conv(row.pay_mid) };
+}
+
 // Comp bucket vs the profile floor. Uses band reach: only dock when
 // the top of band cannot reach the floor; reward only when the midpoint
 // reaches the target line. comp_* here is already annual, in the profile
@@ -82,7 +92,7 @@ export function classifyComp(row, profile = loadProfile()) {
   if (profile?.floor == null) return 'noTarget';
   if (row.comp_mid == null || row.comp_high == null) return 'unknown';
   // Posted pay is judged on its top (pay_max), anything else on pay_mid (lib/pay-record.mjs).
-  const clears = row.pay_source ? clearsFloor(row, profile.floor) : row.comp_high >= profile.floor;
+  const clears = row.pay_source ? clearsFloor(payInProfileCurrency(row, profile), profile.floor) : row.comp_high >= profile.floor;
   if (clears === false) return 'belowFloor';
   const line = compTargetLine(profile);
   if (line != null && row.comp_mid >= line) return 'aboveTarget';
