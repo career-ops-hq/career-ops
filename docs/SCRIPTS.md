@@ -15,6 +15,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run fix-report-links` | `fix-report-links.mjs` | Rewrite tracker Report cells whose link points at a missing file to `—` |
 | `npm run merge` | `merge-tracker.mjs` | Merge batch TSVs into applications.md |
 | `npm run pdf` | `generate-pdf.mjs` | Convert HTML to ATS-optimized PDF |
+| `npm run pdf:verify` | `verify-pdf.mjs` | Check a PDF on disk the way `pdf` checks each render: structure, encryption, embedded Unicode fonts, selectable text |
 | `npm run jd:similarity` | `jd-similarity.mjs` | Compare a new JD with a previous JD/CV and recommend reuse, edits, or regeneration |
 | `npm run img-to-pdf` | `img-to-pdf.mjs` | Convert a single screenshot/image into a single-page PDF |
 | `node build-cv-latex.mjs` | `build-cv-latex.mjs` | Build .tex from structured JSON payload |
@@ -341,7 +342,27 @@ Generation fails when the Work Experience entries are not newest-first, and the 
 
 Generation also fails when the CV states a metric or fact that `cv.md` and `article-digest.md` do not back (the same gate as `verify-cv-facts.mjs`); it runs whenever the workspace has a `cv.md`. Pass `--skip-fact-check` to render anyway. With `--batch`, every manifest entry goes through the gate: a blocked entry is recorded as failed in `<manifest>.results.json` and the rest still render.
 
-**Exit codes:** `0` PDF generated, `1` missing arguments or generation failure.
+The rendered PDF is verified before it is published (`lib/pdf-verify.mjs`, #1926). The bytes Chromium returned go to a hidden temp file beside the output; Poppler's `pdfinfo`, `pdffonts` and `pdftotext` read that file, and it is renamed into place only if it parses, is not encrypted, has every font embedded with a Unicode map, and yields selectable text. Only then is `data/pdf-index.tsv` updated. A failure prints why and exits `1`; the PDF already at the output path and the manifest are left as they were. Without Poppler the default (`CAREER_OPS_PDF_VERIFY=auto`) still publishes, with a "not verified" warning on stderr; `require` refuses instead, and `off` skips the check. With `--batch`, each entry in `<manifest>.results.json` carries `verification`: `verified`, `unverified` or `skipped`. [SETUP.md](SETUP.md#checking-generated-pdfs) has the install commands.
+
+The check does not prove who produced a file. `pdfinfo`'s Producer (`Skia/PDF …` for Chromium) is a string any tool can write, so it is never a pass condition; what ties a published PDF to the render is that the verified file is the one renamed into place.
+
+**Exit codes:** `0` PDF generated, `1` missing arguments, generation failure, or a PDF that failed verification.
+
+---
+
+## pdf:verify
+
+Runs the same checks on a PDF already on disk. A PDF that was copied, renamed or edited after `generate-pdf.mjs` wrote it is a different file: run this on the exact file you are about to upload.
+
+```bash
+npm run pdf:verify -- output/cv-jordan-example-acme-2026-12-11.pdf
+npm run pdf:verify -- some.pdf --json            # the full result: checks, fonts, metadata
+npm run pdf:verify -- cover.pdf --min-text=20    # lower the selectable-text floor (default 50 characters)
+```
+
+It prints the Producer as metadata only; it cannot tell who made the file.
+
+**Exit codes:** `0` verified, `1` failed or usage error, `2` Poppler not found on PATH (nothing beyond the byte structure was checked).
 
 ---
 
