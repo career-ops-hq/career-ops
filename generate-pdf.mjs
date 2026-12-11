@@ -2810,7 +2810,7 @@ function reportVerification({ verification, result }) {
     for (const warning of result.warnings || []) console.warn(`⚠️  Poppler noted, while reading the PDF: ${warning}`);
   } else if (verification === 'unverified') {
     const missing = result?.missing?.length ? result.missing.join(', ') : 'Poppler';
-    console.warn(`⚠️  PDF not verified: ${missing} not found on PATH, so fonts and selectable text were not checked before indexing. ${POPPLER_INSTALL_HINT} Set ${VERIFY_MODE_ENV}=require to refuse unverified PDFs.`);
+    console.warn(`⚠️  PDF not verified: ${missing} not found on PATH, so the checks that need ${result?.missing?.length === 1 ? 'it' : 'them'} did not run before indexing. ${POPPLER_INSTALL_HINT} Set ${VERIFY_MODE_ENV}=require to refuse unverified PDFs.`);
   } else if (verification === 'skipped') {
     console.warn(`⚠️  PDF verification skipped (${VERIFY_MODE_ENV}=off).`);
   }

@@ -79,7 +79,7 @@ async function main() {
   } else {
     console.error(`❌ ${file}`);
     for (const error of result.errors) console.error(`   - ${error}`);
-    if (result.missing?.length) console.error(`   (${result.missing.join(', ')} not found on PATH, so fonts and text were not checked)`);
+    if (result.missing?.length) console.error(`   (${result.missing.join(', ')} not found on PATH, so the checks that need ${result.missing.length > 1 ? 'them' : 'it'} did not run)`);
   }
   if (result.status === 'verified') return 0;
   return result.status === 'unavailable' ? 2 : 1;

@@ -48,7 +48,7 @@ test('without Poppler on PATH: exit 2 for a sound file, exit 1 for a broken one'
     const broken = run([join(dir, 'cut.pdf')], env);
     assert.equal(broken.status, 1, broken.stdout + broken.stderr);
     assert.match(broken.stderr, /%%EOF/);
-    assert.match(broken.stderr, /not found on PATH, so fonts and text were not checked/);
+    assert.match(broken.stderr, /not found on PATH, so the checks that need them did not run/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1420,15 +1420,24 @@ function checkFonts() {
 async function checkPdfVerifier() {
   let mode;
   try {
-    mode = resolveVerifyMode(undefined, { projectRoot: getCareerOpsRoot() });
+    mode = resolveVerifyMode(undefined, { projectRoot });
   } catch (err) {
     return { pass: false, label: err.message, fix: `Unset ${VERIFY_MODE_ENV}, or set it to auto, require or off.` };
   }
   if (mode === 'off') {
     return { warn: true, label: `PDF verification is off (${VERIFY_MODE_ENV}=off): PDFs are indexed without checking fonts or selectable text` };
   }
-  const { available, missing } = await probePoppler();
+  const { available, missing, unusable } = await probePoppler();
   if (available) return { pass: true, label: 'PDF verification ready (Poppler: pdfinfo, pdffonts, pdftotext)' };
+  // A tool that is installed but cannot run does not fall back to unverified
+  // publishing: every render fails until it is fixed, whatever the mode.
+  if (unusable.length) {
+    return {
+      pass: false,
+      label: `PDF verification cannot run: ${unusable.map(({ tool, reason }) => `${tool} ${reason}`).join('; ')}, so every PDF render will fail`,
+      fix: 'Check that the Poppler tools on PATH are executable (run pdfinfo -v), or reinstall Poppler.',
+    };
+  }
   const label = `PDF verification unavailable: ${missing.join(', ')} not found on PATH`;
   return mode === 'require'
     ? { pass: false, label: `${label}, and ${VERIFY_MODE_ENV}=require refuses every PDF until it is installed`, fix: POPPLER_INSTALL_HINT }

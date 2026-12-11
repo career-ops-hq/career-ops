@@ -13,7 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import {
@@ -28,6 +28,7 @@ import {
   runTool,
   verifyModeSetting,
   verifyPdfFile,
+  writeVerifiedPdf,
 } from '../lib/pdf-verify.mjs';
 import { encryptedPdf, missingFontPdf, notAPdf, textlessPdf, truncatedPdf, validPdf } from './helpers/pdf-fixtures.mjs';
 import { toolRequired } from './required-tools.mjs';
@@ -64,6 +65,33 @@ test('a missing tool makes the result unavailable, never verified', () => {
   const result = evaluatePopplerRuns(runs({ fonts: missing(), text: missing() }));
   assert.equal(result.status, 'unavailable');
   assert.deepEqual(result.missing, ['pdffonts', 'pdftotext']);
+});
+
+test('a missing tool does not hide what the other tools found', async () => {
+  const textless = evaluatePopplerRuns(runs({ fonts: missing(), text: ok('\f') }));
+  assert.equal(textless.status, 'failed');
+  assert.match(textless.errors.join('\n'), /pdftotext extracted 0/);
+  assert.deepEqual(textless.missing, ['pdffonts']);
+  const timedOut = { ...ok(''), code: null, signal: 'SIGTERM', timedOut: true };
+  const stalled = evaluatePopplerRuns(runs({ fonts: missing(), text: timedOut }));
+  assert.equal(stalled.status, 'failed');
+  assert.match(stalled.errors.join('\n'), /^pdftotext did not finish/m);
+  assert.doesNotMatch(stalled.errors.join('\n'), /pdffonts/, 'the missing tool is not reported as a failure');
+  const clean = evaluatePopplerRuns(runs({ fonts: missing() }));
+  assert.equal(clean.status, 'unavailable');
+  assert.deepEqual(clean.errors, []);
+
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-verify-'));
+  try {
+    const out = join(dir, 'cv.pdf');
+    await assert.rejects(
+      writeVerifiedPdf(out, validPdf(), { mode: 'auto', verifier: async () => stalled }),
+      (err) => err.code === 'PDF_VERIFICATION_FAILED' && /did not finish/.test(err.message),
+    );
+    assert.equal(existsSync(out), false, 'auto mode does not publish a file another tool failed');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('an encrypted file fails', () => {
@@ -147,6 +175,15 @@ test('the byte structure catches what Poppler repairs silently', () => {
   assert.match(checkPdfStructure(truncatedPdf()).join('\n'), /%%EOF/);
   const misplaced = Buffer.from(validPdf().toString('latin1').replace(/startxref\n\d+/, 'startxref\n9'), 'latin1');
   assert.match(checkPdfStructure(misplaced).join('\n'), /startxref points to byte 9/);
+
+  // startxref may name an object only when that object is a cross-reference stream.
+  const latin = validPdf().toString('latin1');
+  const firstObject = /\d+ 0 obj/.exec(latin).index;
+  const atObject = Buffer.from(latin.replace(/startxref\n\d+/, `startxref\n${firstObject}`), 'latin1');
+  assert.match(checkPdfStructure(atObject).join('\n'), new RegExp(`startxref points to byte ${firstObject}`));
+  const head = '%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n';
+  const xrefStream = `${head}3 0 obj\n<< /Type/XRef /Size 4 /W [1 2 1] /Root 1 0 R /Length 0 >>\nstream\n\nendstream\nendobj\nstartxref\n${head.length}\n%%EOF\n`;
+  assert.deepEqual(checkPdfStructure(Buffer.from(xrefStream, 'latin1')), []);
 });
 
 test('verification modes: auto by default, exact values only', () => {
@@ -233,11 +270,38 @@ test('runTool stops a tool that hangs and reports the timeout', async () => {
   assert.equal(absent.missing, true);
   const xpdfLike = await probePoppler({ run: async () => ({ ...ok(''), code: 99, stderr: 'pdfinfo version 4.05\n' }) });
   assert.equal(xpdfLike.available, true);
-  // A Windows install missing a DLL exits 0xC0000135 without running.
-  const broken = await probePoppler({ run: async () => ({ ...ok(''), code: 0xC0000135 }) });
+  // A Windows install missing a DLL exits 0xC0000135 without running; runTool
+  // marks that missing on win32, and a render treats it the same way.
+  const broken = await probePoppler({ run: async () => ({ ...ok(''), code: 0xC0000135, missing: true }) });
   assert.deepEqual(broken.missing, ['pdfinfo', 'pdffonts', 'pdftotext']);
+  assert.deepEqual(broken.unusable, []);
   const silent = await probePoppler({ run: async () => ok('') });
   assert.equal(silent.available, false, 'exit 0 with no version line is not Poppler');
+  assert.deepEqual(silent.missing, []);
+  assert.deepEqual(silent.unusable.map((u) => u.reason), ['it printed no version', 'it printed no version', 'it printed no version']);
+  const denied = await probePoppler({
+    run: async (tool) => (tool === 'pdffonts'
+      ? { ...ok(''), code: null, error: 'EACCES' }
+      : { ...ok(''), stdout: `${tool} version 26.12.0\n` }),
+  });
+  assert.equal(denied.available, false);
+  assert.deepEqual(denied.missing, []);
+  assert.deepEqual(denied.unusable, [{ tool: 'pdffonts', reason: 'could not run (EACCES)' }]);
+});
+
+test('runTool tells a file it cannot execute from one that is absent', { skip: process.platform === 'win32' && 'POSIX execute permission' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-verify-'));
+  try {
+    const tool = join(dir, 'pdfinfo');
+    writeFileSync(tool, '#!/bin/sh\necho pdfinfo version 0\n');
+    chmodSync(tool, 0o644);
+    const denied = await runTool(tool, ['-v']);
+    assert.equal(denied.missing, false);
+    assert.match(denied.error, /^(EACCES|EPERM)$/);
+    assert.equal((await runTool(join(dir, 'absent'), ['-v'])).missing, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 function popplerInstalled() {
