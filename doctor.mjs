@@ -1303,6 +1303,29 @@ function emptyYamlPrereqs(root) {
   });
 }
 
+const SAMPLE_IDENTITY_REASON = 'still carries the example\'s sample email (copied from config/profile.example.yml)';
+const SAMPLE_IDENTITY_IMPACT = 'CVs, cover letters and form answers would carry the example\'s name and email, not yours';
+
+// A config/profile.yml copied from the example and never edited has settings,
+// so the empty-file check passes it, but it is not this user's profile. The
+// example's own email decides it, read from the example rather than hardcoded:
+// it sits on a reserved domain, so no real user has it. The name alone decides
+// nothing: a real person can share the sample name, and a profile with a name
+// and no email yet is still the user's own.
+function sampleIdentityProfile(root) {
+  const prereq = USER_LAYER_PREREQS.find(({ path }) => path === 'config/profile.yml');
+  if (!prereqPresent(root, prereq) || !EXAMPLE_PATH || !existsSync(EXAMPLE_PATH)) return false;
+  try {
+    const sample = loadYaml(readFileSync(EXAMPLE_PATH, 'utf-8'))?.candidate || {};
+    const candidate = loadYaml(readFileSync(prereqFile(root, prereq), 'utf-8'))?.candidate;
+    if (!candidate || typeof candidate !== 'object') return false;
+    const text = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+    return Boolean(text(sample.email)) && text(candidate.email) === text(sample.email);
+  } catch {
+    return false; // unreadable or invalid YAML is the other checks' job
+  }
+}
+
 // The root's .env names a profile. scan.mjs, the evaluators, openai-tailor.mjs and
 // openrouter-runner.mjs load a .env, and all four follow CAREER_OPS_PROFILE once
 // it is loaded (scan.mjs from the data root, the evaluators and openai-tailor.mjs
@@ -1356,6 +1379,13 @@ function checkPrereq(prereq) {
   if (invalid) return invalid;
   if (emptyYamlPrereqs(projectRoot).includes(prereq)) {
     return { warn: true, label: `${path} ${EMPTY_YAML_REASON}; ${prereq.emptyImpact}`, fix };
+  }
+  if (path === 'config/profile.yml' && sampleIdentityProfile(projectRoot)) {
+    return {
+      warn: true,
+      label: `${path} ${SAMPLE_IDENTITY_REASON}; ${SAMPLE_IDENTITY_IMPACT}`,
+      fix: ['Open your AI CLI here and say "set up my profile again", or put your own name and email under candidate:'],
+    };
   }
   if (prereqPresent(projectRoot, prereq)) {
     return { pass: true, label: `${path} found` };
@@ -2016,9 +2046,11 @@ function onboardingState(root) {
   // user-data layer and may point elsewhere under split-checkout installs.
   const mcpCheck = checkPlaywrightMcp(process.cwd(), activeCli);
   const emptyPrereqs = emptyYamlPrereqs(root);
+  const sampleProfile = sampleIdentityProfile(root);
   const unpersonalized = [
     ...unpersonalizedFiles(root),
     ...emptyPrereqs.map(({ path, emptyImpact }) => ({ path, reason: EMPTY_YAML_REASON, impact: emptyImpact })),
+    ...(sampleProfile ? [{ path: 'config/profile.yml', reason: SAMPLE_IDENTITY_REASON, impact: SAMPLE_IDENTITY_IMPACT }] : []),
   ];
   const titleFilterIssues = titleFilterConflicts(root);
   // Every other check in this function is data-layer and correctly uses this
@@ -2062,7 +2094,7 @@ function onboardingState(root) {
     });
   } catch { plugins = []; }
   return {
-    onboardingNeeded: missing.length > 0 || emptyPrereqs.length > 0,
+    onboardingNeeded: missing.length > 0 || emptyPrereqs.length > 0 || sampleProfile,
     data_root: root,
     project_root: codeRoot,
     missing,

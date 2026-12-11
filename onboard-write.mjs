@@ -3,8 +3,8 @@
 // answers. The templates are copied line for line and only the answered
 // fields change, so every comment and every tracked company survives.
 
-import { existsSync, mkdirSync, readFileSync } from 'fs';
-import { dirname, join, resolve } from 'path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { compileKeyword, foldTitle } from './title-keywords.mjs';
@@ -24,7 +24,8 @@ const USAGE = `
 
   node onboard-write.mjs --answers <file.json | -> [--target <dir>] [--force] [--only profile|portals]
 
-  Existing files are kept unless --force. --only limits the run to one file. Prints {"written":[],"kept":[]} as JSON.
+  Existing files are kept unless --force, which first copies each replaced file to {file}.bak-{timestamp}.
+  --only limits the run to one file. Prints {"written":[],"kept":[],"backedUp":[]} as JSON.
   Answers shape:
   {
     "candidate": { "full_name", "email", "location", "phone"?, "linkedin"?, "portfolio_url"?, "github"?, "twitter"?, "years_of_experience"? },
@@ -415,6 +416,22 @@ export function main(argv = process.argv.slice(2)) {
     keep: (opts.only !== undefined && opts.only !== t.key) || (existsSync(t.path) && !opts.force),
   }));
   const texts = planned.map((t) => (t.keep ? null : t.build()));
+  // --force rebuilds the whole file from the template and the answers, so a
+  // setting the answers don't carry would be lost. Copy the file first, named
+  // like safe-write.ts's backups ({file}.bak-{ts}, gitignored by *.bak*). A
+  // failed copy stops the run before anything is replaced.
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  const backedUp = [];
+  planned.forEach((t) => {
+    if (t.keep || !existsSync(t.path)) return;
+    const backup = `${t.path}.bak-${ts}`;
+    copyFileSync(t.path, backup);
+    // Report where the copy really is: relative to the data root when it sits
+    // inside it, else absolute (CAREER_OPS_PROFILE / CAREER_OPS_PORTALS can
+    // point outside the root).
+    const fromRoot = relative(root, resolve(backup));
+    backedUp.push(fromRoot && !fromRoot.startsWith('..') && !isAbsolute(fromRoot) ? fromRoot.split(sep).join('/') : resolve(backup));
+  });
   planned.forEach((t, i) => {
     if (t.keep) return;
     mkdirSync(dirname(t.path), { recursive: true });
@@ -423,6 +440,7 @@ export function main(argv = process.argv.slice(2)) {
   console.log(JSON.stringify({
     written: planned.filter((t) => !t.keep).map((t) => t.rel),
     kept: planned.filter((t) => t.keep).map((t) => t.rel),
+    backedUp,
   }));
   return 0;
 }
