@@ -158,6 +158,40 @@ try {
     assert.strictEqual(result.verdict, 'block');
   });
 
+  ok('a name made of French function words stays English: "Des Moines", "Chez Panisse"', () => {
+    const src = join(work, 'en-two-names.md');
+    writeFileSync(src, '- Contributed to migrations in Des Moines, working with Chez Panisse.');
+    const result = check('<ul><li>Led migrations in Des Moines, working with Chez Panisse.</li></ul>', src);
+    assert.strictEqual(result.coverage, null);
+    assert.strictEqual(result.verdict, 'block');
+    assert.strictEqual(result.unsupportedFacts.filter(claim => claim.kind === 'scope').length, 1);
+  });
+
+  ok('"Chez Acme" opening a sentence, or "chez Acme" in lower case, is still French evidence', () => {
+    // Only "chez" and "pour" are French here: without "chez" the text is too short to read as French.
+    for (const target of [
+      'Chez Acme, dirigé la migration pour le client.',
+      'Travaillé chez Acme, dirigé la migration pour le client.',
+    ]) {
+      const result = check(list(target));
+      assert.strictEqual(result.coverage, null, target);
+    }
+    // The same two words as part of a name are not.
+    const name = check(list('Travaillé à Des Moines, dirigé la migration pour le client.'));
+    assert.strictEqual(name.coverage?.reason, 'scope-not-checked');
+  });
+
+  ok('Spanish "les" is no French evidence: the pair is still reported as not checked', () => {
+    const src = join(work, 'es-les.md');
+    writeFileSync(src, 'Les ayudé en la migración de la plataforma de facturación y les facilité la documentación.');
+    const result = check('Les dirigí la migración de la plataforma de facturación y les asigné tareas.', src);
+    assert.strictEqual(result.coverage?.reason, 'scope-not-checked');
+    assert.notStrictEqual(result.verdict, 'pass');
+    // A French text keeps its evidence without "les": "des", "du" and "pour" carry it.
+    const fr = check(list('Dirigé des migrations du système de facturation pour les équipes.'));
+    assert.strictEqual(fr.coverage, null);
+  });
+
   ok('English still reads as English and still blocks the same inflation', () => {
     const src = join(work, 'en-cv.md');
     writeFileSync(src, '- Contributed to the billing migration for the payments team.');
