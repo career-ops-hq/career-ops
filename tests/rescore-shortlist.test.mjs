@@ -110,6 +110,24 @@ test('compTargetLine: a single-value target is the line, the floor fallback only
   assert.equal(compTargetLine({ floor: 150000, targetMin: null, targetMax: null }), 180000);
 });
 
+function gbpReport(range) {
+  return report([
+    'company: Northwind Labs', 'role: Staff Platform Engineer', 'score: 3.8',
+    `advertised_comp: "${range}"`, 'comp_currency: GBP', 'comp_period: year', 'comp_type: base', 'comp_source: jd_stated',
+    ...(range.startsWith('From') ? ['comp_min: 100000'] : ['comp_min: 85000', 'comp_max: 90000']),
+  ]);
+}
+
+test('classifyComp: the floor and posted pay are compared in one currency, with fx overrides', () => {
+  const rules = resolveRules(undefined);
+  const gbp = { currency: 'GBP', fxRates: {}, floor: 100000, targetMin: 120000, targetMax: 140000 };
+  const row = buildRow('/x/reports/011.md', gbpReport('GBP 85,000 - 90,000 per year'), { profile: gbp, rules });
+  assert.equal(classifyComp(row, gbp), 'belowFloor');
+  const usd = { currency: 'USD', fxRates: { GBP: 1.5 }, floor: 130000, targetMin: 150000, targetMax: 170000 };
+  const over = buildRow('/x/reports/012.md', gbpReport('GBP 85,000 - 90,000 per year'), { profile: usd, rules });
+  assert.equal(classifyComp(over, usd), 'meetsFloor');
+});
+
 function withDataRoot(fn) {
   const dataRoot = mkdtempSync(join(tmpdir(), 'career-ops-rescore-'));
   try {
