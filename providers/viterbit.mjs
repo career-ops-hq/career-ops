@@ -5,6 +5,7 @@
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, isCloudflareChallenge } from './_http.mjs';
 import { workplaceField } from './_workplace-type.mjs';
+import { relativeAgeMs } from '../lib/relative-age.mjs';
 
 // Viterbit (viterbit.com) — the Spanish ATS behind the careers sites of
 // employers such as Prosegur, one `tracked_companies:` entry per site:
@@ -79,22 +80,10 @@ function text(html) {
   return decodeEntities(html.replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
 }
 
-const HOUR_MS = 3_600_000;
-const DAY_MS = 24 * HOUR_MS;
 
-/** Age units in the Spanish and English the sites render, in milliseconds. */
-const UNIT_MS = /** @type {Array<[RegExp, number]>} */ ([
-  [/^(segundo|second)/i, 1000],
-  [/^(minuto|minute)/i, 60_000],
-  [/^(hora|hour)/i, HOUR_MS],
-  [/^(d[ií]a|day)/i, DAY_MS],
-  [/^(semana|week)/i, 7 * DAY_MS],
-  [/^(mes|month)/i, 30 * DAY_MS],
-  [/^(a[nñ]o|year)/i, 365 * DAY_MS],
-]);
 
 /**
- * "hace 3 días", "hace 19 horas", "2 days ago", "hoy": the UTC midnight of the
+ * "hace 3 días", "hace 19 horas", "2 days ago", "hoy", "vor einem Monat": the UTC midnight of the
  * calendar day that age implies (the elapsed time is subtracted from `nowMs`
  * first, so "19 hours ago" at 15:30 UTC is the day before), so the same
  * posting keeps the same date from one run to the next. Undefined when the
@@ -104,14 +93,7 @@ const UNIT_MS = /** @type {Array<[RegExp, number]>} */ ([
  * @returns {number | undefined}
  */
 export function parsePostedAt(label, nowMs = Date.now()) {
-  let ageMs;
-  if (/\b(hoy|today)\b/i.test(label)) ageMs = 0;
-  else if (/\b(ayer|yesterday)\b/i.test(label)) ageMs = DAY_MS;
-  else {
-    const m = /(\d+)\s*([a-zñáíé]+)/i.exec(label);
-    const unit = m && UNIT_MS.find(([re]) => re.test(m[2]));
-    if (m && unit) ageMs = Number(m[1]) * unit[1];
-  }
+  const ageMs = relativeAgeMs(label);
   if (ageMs === undefined) return undefined;
   const then = new Date(nowMs - ageMs);
   return Date.UTC(then.getUTCFullYear(), then.getUTCMonth(), then.getUTCDate());
