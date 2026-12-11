@@ -11,7 +11,7 @@
 // "Posted 5 Days Ago", "Posted 30+ Days Ago"); postedAt is derived from it
 // and omitted for the unbounded "30+ Days Ago" form.
 
-import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isRetryableError, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isRetryableError, sleep, providerInfo } from './_http.mjs';
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 import { currentAbortSignal } from './_connection-scope.mjs';
 
@@ -1713,7 +1713,11 @@ export default {
       }
       if (allPlaceholders.length > 0) {
         const stopCause = stoppedByTime ? `${Math.round(WORKDAY_SOFT_BUDGET_MS / 1000)}s time budget` : `${MAX_DETAIL_REQUESTS}-request cap`;
-        const capped = pending.length > attempted ? `, ${pending.length - attempted} left unresolved by the ${stopCause}` : '';
+        // The deadline can also cut off the last pending request, which leaves
+        // nothing unattempted to count and is still a time-budget shortfall.
+        const capped = pending.length > attempted
+          ? `, ${pending.length - attempted} left unresolved by the ${stopCause}`
+          : stoppedByTime ? `, stopped by the ${stopCause}` : '';
         const unreadable = failed - gone > 0 ? `, ${failed - gone} detail document(s) unreadable` : '';
         const removed = gone > 0 ? `, ${gone} posting(s) no longer listed (404)` : '';
         const unroutable = unaddressable > 0 ? `, ${unaddressable} with no site-relative path` : '';
@@ -1722,7 +1726,13 @@ export default {
         // them into one number would hide that.
         const dated = redated > 0 ? `, ${redated} dated exactly from the detail document` : '';
         const notWanted = skippedByTitle > 0 ? `, ${skippedByTitle} skipped by the title filter` : '';
-        if (!abortLogged) console.error(`ℹ️  workday: ${entry.name} resolved ${resolved} of ${placeholders.length} multi-location placeholder(s)${unreadable}${removed}${unroutable}${capped}${dated}${notWanted}`);
+        const summary = `workday: ${entry.name} resolved ${resolved} of ${placeholders.length} multi-location placeholder(s)${unreadable}${removed}${unroutable}${capped}${dated}${notWanted}`;
+        // Placeholders the cap or the time budget never reached are lost coverage,
+        // not a note, so that line prints even for a caller that quiets ctx.info.
+        if (!abortLogged) {
+          if (capped) console.error(`⚠️  ${summary}`);
+          else providerInfo(ctx, `ℹ️  ${summary}`);
+        }
       }
     }
 
