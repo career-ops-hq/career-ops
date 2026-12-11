@@ -255,3 +255,4 @@ public commit with a stated reason.
 - @carlosfsan82 | 2026-12-11 | "career-ops is a game changer" | id:86970231 | src:https://github.com/career-ops-hq/career-ops/discussions/8980 | n:207
 - @Wintch | Wintch | 2026-12-11 | "Nice" | id:7455947 | src:https://github.com/career-ops-hq/career-ops/discussions/8985 | n:208
 - @ivintoms | 2026-12-11 | "Humans over AI" | id:85807912 | src:https://github.com/career-ops-hq/career-ops/discussions/8987 | n:209
+- @pigg613 | 2026-12-11 | "Career-Ops just feels like the moral way to use AI." | id:40378145 | src:https://github.com/career-ops-hq/career-ops/discussions/8994 | n:210
